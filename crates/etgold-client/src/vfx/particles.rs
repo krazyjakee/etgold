@@ -11,6 +11,7 @@ use bevy_hanabi::{
     RoundModifier, SetAttributeModifier, SetPositionSphereModifier, SetVelocitySphereModifier,
     ShapeDimension, SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
 };
+use etgold_cgame::CGameModule;
 use serde::{Deserialize, Serialize};
 
 use crate::bridge::ClientGameSession;
@@ -427,6 +428,31 @@ pub enum SpawnVfxEvent {
         start: Vec3,
         end: Vec3,
     },
+    /// A body breaking a water surface (`EV_WATER_TOUCH` / `_UNDER` on the way in,
+    /// `EV_WATER_LEAVE` / `_CLEAR` on the way out): a crown of droplets leaning along the
+    /// body's travel and a puff of mist, plus a rebound jet and entrained bubbles on hard
+    /// entries. `pos` is the point on the surface, `vel` the body's velocity and `intensity`
+    /// (about `0.25` wading .. `2.0` a long fall) how hard the surface was hit. `around_viewer`
+    /// marks the first-person viewer's own splash, which leaves out the centre jet that would
+    /// otherwise shoot up through the camera.
+    WaterSplash {
+        pos: Vec3,
+        vel: Vec3,
+        intensity: f32,
+        exit: bool,
+        around_viewer: bool,
+    },
+    /// Water running off a body that just came out of the water, for `duration_sec` at `rate`
+    /// drips per second. `follow` is the player entity the emitter rides (`offset` above its
+    /// origin); without one it stays at `pos`.
+    WaterDrips {
+        pos: Vec3,
+        vel: Vec3,
+        follow: Option<i32>,
+        offset: Vec3,
+        duration_sec: f32,
+        rate: f32,
+    },
 }
 
 /// Casing model of an ejected shell (`cgs.media.smallgunBrassModel` / `machinegunBrassModel` /
@@ -586,6 +612,40 @@ pub struct UnderwaterBubble {
     pub rise_speed: f32,
     pub wobble_phase: f32,
     pub wobble_amp: f32,
+}
+
+/// Keeps a continuous emitter riding player entity `entity_num` (`offset` from its origin, Bevy
+/// space) while it lives, e.g. the drips of a body that just left the water.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct FollowPlayerVfx {
+    pub entity_num: i32,
+    pub offset: Vec3,
+}
+
+/// Share of the body's own velocity its drips leave with.
+const DRIP_INHERIT_VELOCITY: f32 = 0.85;
+
+/// Vertical stretch of the drip emitter volume (a standing body is taller than it is wide).
+const DRIP_VOLUME_STRETCH: f32 = 1.7;
+
+/// `drift` property of a drip emitter for a body moving at `vel` (Bevy space), undoing the
+/// emitter's vertical stretch so the drips leave at the body's real speed.
+fn drip_drift(vel: Vec3) -> Vec3 {
+    if !vel.is_finite() {
+        return Vec3::ZERO;
+    }
+    let v = vel.clamp_length_max(600.0) * DRIP_INHERIT_VELOCITY;
+    Vec3::new(v.x, v.y / DRIP_VOLUME_STRETCH, v.z)
+}
+
+/// Uniform `0.0..1.0` triple for the `seq`-th decorative spawn (bubble placement).
+fn hash3(seq: u32) -> (f32, f32, f32) {
+    let s = seq as f32;
+    (
+        ((s * 12.9898).sin() * 43_758.547).fract().abs(),
+        ((s * 78.233).sin() * 23_421.63).fract().abs(),
+        ((s * 39.425).sin() * 17_813.29).fract().abs(),
+    )
 }
 
 impl VfxEffectPresets {
@@ -1536,6 +1596,9 @@ enum BurstArchetype {
     BlastSmoke,
     BlastDirt,
     Bubbles,
+    WaterSpray,
+    WaterColumn,
+    WaterMist,
 }
 
 impl BurstArchetype {
@@ -1544,7 +1607,10 @@ impl BurstArchetype {
             Self::ExplosionFireball
             | Self::ExplosionEmbers
             | Self::MuzzleFlash
-            | Self::ToolSparks => 8,
+            | Self::ToolSparks
+            | Self::WaterSpray
+            | Self::WaterMist => 8,
+            Self::WaterColumn => 4,
             Self::ImpactSparks | Self::ImpactDust | Self::Bubbles => 16,
             Self::BloodPuff | Self::BloodDroplets | Self::FlamethrowerJet => 12,
             Self::ImpactDirt | Self::ImpactWood | Self::ImpactSnow | Self::ImpactGlass => 12,
@@ -1563,7 +1629,10 @@ impl BurstArchetype {
             | Self::ImpactSnow
             | Self::BloodPuff
             | Self::BloodDroplets
-            | Self::GibBurst => Some(LitParticleKind::DustOrDebris),
+            | Self::GibBurst
+            | Self::WaterSpray
+            | Self::WaterColumn
+            | Self::WaterMist => Some(LitParticleKind::DustOrDebris),
             Self::ExplosionFireball
             | Self::ExplosionEmbers
             | Self::MuzzleFlash
@@ -1581,15 +1650,19 @@ impl BurstArchetype {
             Self::ExplosionEmbers | Self::ImpactSparks | Self::ToolSparks => Some(&sprites.spark),
             Self::BloodPuff | Self::GibBurst => Some(&sprites.blood_cloud),
             Self::BloodDroplets => Some(&sprites.blood_splat),
-            Self::ImpactDust | Self::ImpactSnow | Self::Shockwave | Self::BlastSmoke => {
-                Some(&sprites.smoke_puff)
-            }
+            Self::ImpactDust
+            | Self::ImpactSnow
+            | Self::Shockwave
+            | Self::BlastSmoke
+            | Self::WaterMist => Some(&sprites.smoke_puff),
             Self::ImpactDirt | Self::BlastDirt => Some(&sprites.ground_splash),
             Self::MuzzleFlash
             | Self::FlamethrowerJet
             | Self::ImpactWood
             | Self::ImpactGlass
-            | Self::Bubbles => None,
+            | Self::Bubbles
+            | Self::WaterSpray
+            | Self::WaterColumn => None,
         }
     }
 
@@ -1614,6 +1687,9 @@ impl BurstArchetype {
             Self::BlastSmoke => 4.8,
             Self::BlastDirt => 1.85,
             Self::Bubbles => 1.65,
+            Self::WaterSpray => 0.9,
+            Self::WaterColumn => 1.05,
+            Self::WaterMist => 1.0,
         }
     }
 }
@@ -1832,6 +1908,8 @@ pub struct VfxSpawnState {
     reset: VfxResetWatch,
     spawned_tracers_this_run: Vec<Entity>,
     spawned_shells_this_run: Vec<Entity>,
+    /// Running counter seeding the placement of decorative one-off spawns (splash bubbles).
+    decor_seq: u32,
 }
 
 type PooledBurstQuery<'w, 's> = Query<
@@ -2630,6 +2708,7 @@ pub fn handle_spawn_vfx_events(
     state.spawned_shells_this_run.clear();
     let spawned_tracers_this_run = &mut state.spawned_tracers_this_run;
     let spawned_shells_this_run = &mut state.spawned_shells_this_run;
+    let decor_seq = &mut state.decor_seq;
 
     let gore = gore.map(|g| *g).unwrap_or_default();
     let Some(presets) = presets.as_deref_mut() else {
@@ -3434,6 +3513,210 @@ pub fn handle_spawn_vfx_events(
                     );
                 }
             }
+            SpawnVfxEvent::WaterSplash {
+                pos,
+                vel,
+                intensity,
+                exit,
+                around_viewer,
+            } => {
+                if !pos.is_finite() {
+                    continue;
+                }
+                let k = if intensity.is_finite() {
+                    intensity.clamp(0.1, 2.0)
+                } else {
+                    0.5
+                };
+                // The crown leans the way the body is travelling (more so on the way out,
+                // when the body drags the water along with it).
+                let travel = if vel.is_finite() {
+                    Vec3::new(vel.x, 0.0, vel.z)
+                } else {
+                    Vec3::ZERO
+                };
+                let lean = (travel / 700.0).clamp_length_max(if *exit { 0.55 } else { 0.4 });
+                let rot = Quat::from_rotation_arc(Vec3::Y, (Vec3::Y + lean).normalize_or(Vec3::Y));
+                let surface = Transform::from_translation(*pos + Vec3::Y);
+                let (spray_count, spray_scale, mist_count) = if *exit {
+                    (8.0 + 14.0 * k, 0.4 + 0.3 * k, 1.0 + 3.0 * k)
+                } else {
+                    (16.0 + 44.0 * k, 0.55 + 0.5 * k, 2.0 + 5.0 * k)
+                };
+                emit_pooled_burst(
+                    &mut commands,
+                    burst_pool,
+                    &mut pooled,
+                    BurstArchetype::WaterSpray,
+                    presets.fx.water_spray.clone(),
+                    &presets.sprites,
+                    None,
+                    scaled_burst_count(spray_count, *quality, 256),
+                    surface
+                        .with_rotation(rot)
+                        .with_scale(Vec3::splat(spray_scale)),
+                    None,
+                    now_secs,
+                );
+                emit_pooled_burst(
+                    &mut commands,
+                    burst_pool,
+                    &mut pooled,
+                    BurstArchetype::WaterMist,
+                    presets.fx.water_mist.clone(),
+                    &presets.sprites,
+                    None,
+                    scaled_burst_count(mist_count, *quality, 64),
+                    surface.with_scale(Vec3::splat(0.6 + 0.5 * k)),
+                    None,
+                    now_secs,
+                );
+                if *exit {
+                    continue;
+                }
+                // Hard entries close the cavity behind the body: a jet rebounds straight up.
+                if k >= 0.75 && !*around_viewer {
+                    emit_pooled_burst(
+                        &mut commands,
+                        burst_pool,
+                        &mut pooled,
+                        BurstArchetype::WaterColumn,
+                        presets.fx.water_column.clone(),
+                        &presets.sprites,
+                        None,
+                        scaled_burst_count(4.0 + 9.0 * k, *quality, 96),
+                        surface.with_scale(Vec3::splat(0.5 + 0.45 * k)),
+                        None,
+                        now_secs,
+                    );
+                }
+                // Air dragged under with the body rises back as bubbles; they pop at the
+                // surface (and at once where the water is too shallow to hold them).
+                if k >= 0.5 {
+                    let bubbles = scaled_burst_count(3.0 + 7.0 * k, *quality, 24) as u32;
+                    for _ in 0..bubbles {
+                        *decor_seq = decor_seq.wrapping_add(1);
+                        let (h1, h2, h3) = hash3(*decor_seq);
+                        let angle = h1 * std::f32::consts::TAU;
+                        let ring = (3.0 + 13.0 * h2) * (0.6 + 0.4 * k);
+                        let depth = 6.0 + h3 * (12.0 + 26.0 * k);
+                        let at = *pos + Vec3::new(angle.cos() * ring, -depth, angle.sin() * ring);
+                        commands.spawn((
+                            Mesh3d(presets.bubble_mesh.clone()),
+                            MeshMaterial3d(presets.bubble_material.clone()),
+                            Transform::from_translation(at)
+                                .with_scale(Vec3::splat(0.35 + 0.6 * h2)),
+                            NotShadowCaster,
+                            NotShadowReceiver,
+                            UnderwaterBubble {
+                                rise_speed: 26.0 + 26.0 * h1,
+                                wobble_phase: angle,
+                                wobble_amp: 5.0 + 5.0 * h3,
+                            },
+                            EphemeralVfx {
+                                remaining_sec: 0.7 + 0.9 * h2,
+                            },
+                        ));
+                    }
+                }
+            }
+            SpawnVfxEvent::WaterDrips {
+                pos,
+                vel,
+                follow,
+                offset,
+                duration_sec,
+                rate,
+            } => {
+                let at = *pos + *offset;
+                if !at.is_finite() {
+                    continue;
+                }
+                let duration = if duration_sec.is_finite() {
+                    duration_sec.clamp(0.2, 4.0)
+                } else {
+                    1.0
+                };
+                let rate = if rate.is_finite() {
+                    rate.clamp(2.0, 60.0)
+                } else {
+                    20.0
+                };
+                let props = EffectProperties::default().with_properties([
+                    ("drift".to_owned(), drip_drift(*vel).into()),
+                    (PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into()),
+                ]);
+                // One cycle shedding the whole count evenly over `duration`.
+                let spawner = SpawnerSettings::new(
+                    scaled_burst_count(rate * duration, *quality, 128).into(),
+                    duration.into(),
+                    duration.into(),
+                    1,
+                );
+                let mut ec = commands.spawn((
+                    ParticleEffect::new(presets.fx.water_drips.clone()),
+                    EffectSpawner::new(&spawner),
+                    props,
+                    Transform::from_translation(at).with_scale(Vec3::new(
+                        1.0,
+                        DRIP_VOLUME_STRETCH,
+                        1.0,
+                    )),
+                    EphemeralVfx {
+                        remaining_sec: duration + 0.7,
+                    },
+                    LitParticleEmitter::new(LitParticleKind::DustOrDebris),
+                ));
+                if let Some(entity_num) = follow {
+                    ec.insert(FollowPlayerVfx {
+                        entity_num: *entity_num,
+                        offset: *offset,
+                    });
+                }
+                let entity = ec.id();
+                track_capped(&mut commands, &mut rings.tinted, entity);
+            }
+        }
+    }
+}
+
+/// Moves [`FollowPlayerVfx`] emitters with the player they ride (the predicted local player or
+/// an interpolated remote one) and hands their drips the player's current velocity. An emitter
+/// whose player left the snapshot stays where it was.
+pub fn follow_player_vfx_system(
+    session: Option<Res<ClientGameSession>>,
+    mut followers: Query<(
+        &FollowPlayerVfx,
+        &mut Transform,
+        Option<&mut EffectProperties>,
+    )>,
+) {
+    if followers.is_empty() {
+        return;
+    }
+    let Some(session) = session.as_deref() else {
+        return;
+    };
+    let ps = session.cgame.prediction.predicted_player_state();
+    let entities = session.cgame.interpolated_entities();
+    for (follow, mut tf, props) in &mut followers {
+        let (origin, velocity) = if follow.entity_num == ps.client_num {
+            (ps.origin, ps.velocity)
+        } else if let Some(ent) = entities.iter().find(|e| e.number == follow.entity_num) {
+            (ent.origin, ent.velocity)
+        } else {
+            continue;
+        };
+        let pos = crate::vfx::et_pos_to_bevy(origin) + follow.offset;
+        if !pos.is_finite() {
+            continue;
+        }
+        if tf.translation != pos {
+            tf.translation = pos;
+        }
+        if let Some(props) = props {
+            let drift = drip_drift(crate::vfx::et_dir_to_bevy(velocity));
+            let _ = EffectProperties::set_if_changed(props, "drift", drift.into());
         }
     }
 }

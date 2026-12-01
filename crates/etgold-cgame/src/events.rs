@@ -2216,11 +2216,19 @@ impl EventDispatcher {
                         1.0,
                     );
                 }
+                // Feet crossing the surface (`scale` 1.0) or the head going under / coming back
+                // up (`scale` 0.5); the client sizes the splash from the player's speed.
+                let (kind, scale) = match event {
+                    EntityEvent::WaterTouch => (VfxKind::WaterEnter, 1.0),
+                    EntityEvent::WaterUnder => (VfxKind::WaterEnter, 0.5),
+                    EntityEvent::WaterLeave => (VfxKind::WaterExit, 1.0),
+                    _ => (VfxKind::WaterExit, 0.5),
+                };
                 out.vfx.push(CGameVfxEvent {
-                    kind: VfxKind::WaterSplash,
+                    kind,
                     origin,
                     direction_or_end: Vec3::Z,
-                    scale: 1.0,
+                    scale,
                     color: [0.85, 0.92, 1.0, 0.8],
                     duration_ms: 400,
                 });
@@ -5293,6 +5301,15 @@ mod tests {
             let out = fire(&mut dispatcher, &ctx, &temp_event(190 + i as i32, ev, parm));
             assert_eq!(sounds_of(&out), paths, "{ev:?}");
             assert!(sounds(&out).iter().all(|(_, c)| *c == CHAN_AUTO));
+            // Entering / leaving water splashes; head-only transitions are half scale.
+            let (kind, scale) = match ev {
+                EntityEvent::WaterTouch => (VfxKind::WaterEnter, 1.0),
+                EntityEvent::WaterUnder => (VfxKind::WaterEnter, 0.5),
+                EntityEvent::WaterLeave => (VfxKind::WaterExit, 1.0),
+                _ => (VfxKind::WaterExit, 0.5),
+            };
+            let splashes: Vec<_> = out.vfx.iter().map(|v| (v.kind, v.scale)).collect();
+            assert_eq!(splashes, [(kind, scale)], "{ev:?}");
         }
         let out = fire(
             &mut dispatcher,

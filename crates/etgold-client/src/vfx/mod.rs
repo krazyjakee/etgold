@@ -398,6 +398,7 @@ impl Plugin for EtVfxPlugin {
                     fragments::tick_fragment_fade_system.after(particles::tick_ephemeral_vfx),
                     particles::tick_shell_casings,
                     particles::tick_underwater_bubbles_system,
+                    particles::follow_player_vfx_system.after(particles::handle_spawn_vfx_events),
                     smoke::tick_smoke_plumes,
                     lights::handle_combat_light_events,
                     lights::tick_combat_light_pool,
