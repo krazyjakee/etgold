@@ -25,11 +25,14 @@ use crate::vfx::seasonal::SeasonalTheme;
 pub const SANTA_HAT_GLB: &[u8] = include_bytes!("../../assets/seasonal/santa_hat.glb");
 /// Material template key shared by every Santa hat.
 pub const SANTA_HAT_MATERIAL_KEY: &str = "*seasonal/santa_hat";
-/// Brim height as a fraction of the replaced helmet's height, from its lowest point (brow level:
-/// helmets reach down over the ears and neck).
-pub const HAT_BRIM_HEIGHT_FRACTION: f32 = 0.3;
+/// How far below the replaced helmet's top the brim sits, as a fraction of the helmet's width.
+/// Measured from the top because helmets reach down over the ears and neck by varying amounts.
+/// Puts the brim just above the brow on the stock helmets and caps.
+pub const HAT_BRIM_BELOW_TOP: f32 = 0.47;
 /// Brim diameter relative to the replaced helmet's widest horizontal extent.
-pub const HAT_WIDTH_FACTOR: f32 = 1.05;
+pub const HAT_WIDTH_FACTOR: f32 = 1.15;
+/// Extra vertical stretch so the (rather flat) hat clears the top of the head.
+pub const HAT_HEIGHT_STRETCH: f32 = 1.6;
 /// Helmets narrower or wider than this (units) are not fitted (broken or exotic models).
 const HAT_FIT_WIDTH_RANGE: (f32, f32) = (2.0, 64.0);
 /// Upper bound on the embedded hat's vertex count (it has a few hundred).
@@ -136,8 +139,8 @@ pub struct SeasonalHatPiece {
     pub mesh: Handle<Mesh>,
     /// Shared hat material.
     pub material: ModelMaterial,
-    /// Uniform scale fitting it to the helmet it replaced.
-    pub scale: f32,
+    /// Scale fitting it to the helmet it replaced.
+    pub scale: Vec3,
     /// Whether the material samples the lightgrid.
     pub lit: bool,
 }
@@ -198,8 +201,9 @@ pub fn init_santa_hat_asset(
 }
 
 /// Bevy accessory-space transform placing the unit Santa hat over `helmet` (frame 0): centred on
-/// its footprint, brim at [`HAT_BRIM_HEIGHT_FRACTION`] of its height, brim diameter
-/// [`HAT_WIDTH_FACTOR`] × its widest horizontal extent. `None` for empty or implausible bounds.
+/// its footprint, brim [`HAT_BRIM_BELOW_TOP`] × its width below its top, brim diameter
+/// [`HAT_WIDTH_FACTOR`] × its width, stretched [`HAT_HEIGHT_STRETCH`] × upwards. `None` for
+/// empty or implausible bounds.
 #[must_use]
 pub fn hat_fit_transform(helmet: &Md3Model) -> Option<Transform> {
     let (mut lo, mut hi) = (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
@@ -221,11 +225,13 @@ pub fn hat_fit_transform(helmet: &Md3Model) -> Option<Transform> {
     let base = glam::Vec3::new(
         (lo.x + hi.x) * 0.5,
         (lo.y + hi.y) * 0.5,
-        lo.z + size.z * HAT_BRIM_HEIGHT_FRACTION,
+        (hi.z - width * HAT_BRIM_BELOW_TOP).max(lo.z),
     );
+    let s = width * HAT_WIDTH_FACTOR;
+    // Bevy Y is up.
     Some(
         Transform::from_translation(et_to_bevy_pos(base))
-            .with_scale(Vec3::splat(width * HAT_WIDTH_FACTOR)),
+            .with_scale(Vec3::new(s, s * HAT_HEIGHT_STRETCH, s)),
     )
 }
 
