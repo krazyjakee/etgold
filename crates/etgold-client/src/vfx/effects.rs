@@ -262,11 +262,19 @@ fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) -> EffectAsse
                 .expr(),
         )
     });
+    // Age (seconds) at which fading starts. Snapshotted at spawn because the roll feeds the
+    // render-stage `OrientModifier`, and hanabi's render shader has no property binding.
+    let spin_fade_start = match (spec.spin, fade) {
+        (true, Some(f)) => Some(SetAttributeModifier::new(
+            Attribute::F32_2,
+            (writer.prop(f) * writer.attr(Attribute::LIFETIME)).expr(),
+        )),
+        _ => None,
+    };
     let rotation = match (spec.spin, fade) {
-        (true, Some(f)) => {
-            let fading_secs = (writer.attr(Attribute::AGE)
-                - writer.prop(f) * writer.attr(Attribute::LIFETIME))
-            .max(writer.lit(0.0));
+        (true, Some(_)) => {
+            let fading_secs = (writer.attr(Attribute::AGE) - writer.attr(Attribute::F32_2))
+                .max(writer.lit(0.0));
             Some(
                 (writer.attr(Attribute::F32_1) + writer.attr(Attribute::F32_0) * fading_secs)
                     .expr(),
@@ -340,6 +348,10 @@ fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) -> EffectAsse
         asset = asset.init(m);
     }
     if let Some(m) = spin_phase {
+        asset = asset.init(m);
+    }
+    // After `init_lifetime`, which it reads.
+    if let Some(m) = spin_fade_start {
         asset = asset.init(m);
     }
     if let Some(m) = accel {
