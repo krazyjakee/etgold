@@ -665,7 +665,7 @@ mod tests {
     #[test]
     fn deterministic_seed_derivation_is_reproducible_and_resets_per_epoch() {
         let mut c1 = PresentationClock::frozen(12_000, Some(7));
-        let mut c2 = PresentationClock::frozen(12_000, Some(7));
+        let c2 = PresentationClock::frozen(12_000, Some(7));
         let c_other = PresentationClock::frozen(12_000, Some(8));
 
         assert_eq!(
