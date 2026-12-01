@@ -1196,7 +1196,22 @@ impl ViewState {
         let dead = !PmFlags::from_bits_truncate(snap.pm_flags as u32).contains(PmFlags::LIMBO)
             && snap.stats[STAT_HEALTH] <= 0;
         if third_person {
-            let eye = input.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32);
+            // `CG_CalcViewValues` (`cg_view.c:1417-1433`): a third-person MG42 / AA gunner's
+            // camera pivots `36` (`40` for the AA gun) units behind the gun along the view, at
+            // the player's height, so it stays locked behind the barrel while traversing.
+            let mut base = input.origin;
+            if let Some(target) = input.viewlock_target
+                && eflags(ps).intersects(EntityFlags::AAGUN_ACTIVE | EntityFlags::MG42_ACTIVE)
+            {
+                let back = if eflags(ps).contains(EntityFlags::AAGUN_ACTIVE) {
+                    -40.0
+                } else {
+                    -36.0
+                };
+                base = target + angle_vectors(ps.viewangles).0 * back;
+                base.z = input.origin.z;
+            }
+            let eye = base + Vec3::new(0.0, 0.0, ps.viewheight as f32);
             (origin, angles) = self.third_person_view(ps, eye, angles, world);
         } else if dead {
             // Like the reference this is unreachable while `cg.renderingThirdPerson` includes

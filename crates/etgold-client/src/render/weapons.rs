@@ -660,6 +660,9 @@ pub struct MuzzleAnchors {
     pub akimbo_fire: HashMap<i32, bool>,
     /// Third-person brass sources by entity number.
     pub third_person_brass: HashMap<i32, ThirdPersonBrass>,
+    /// World-space (Bevy) origin of the tank-top gun (`tank->mountedMG42.origin`) by gunner
+    /// entity number, where third-person tank MG brass leaves (`CG_MachineGunEjectBrass`).
+    pub mounted_guns: HashMap<i32, Vec3>,
     /// The local viewmodel's brass ejection.
     pub first_person_brass: Option<FirstPersonBrass>,
     /// Entities that fired this frame, populated once per frame by [`record_fire_hands_system`]
@@ -711,6 +714,13 @@ pub struct MuzzleAnchor {
     pub entity_num: i32,
     /// `true` on the left-hand (`tag_weapon2`) akimbo pistol.
     pub left_hand: bool,
+}
+
+/// Marks the third-person tank-top gun model (`tank->mountedMG42`) manned by `gunner`.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct MountedGunAnchor {
+    /// Server entity number of the gunner.
+    pub gunner: i32,
 }
 
 /// `PostUpdate`, between the cgame frame and the VFX routing: records `cent->akimboFire` for
@@ -1556,9 +1566,16 @@ pub fn update_held_weapons_system(
 pub fn record_muzzle_anchors_system(
     mut anchors: ResMut<MuzzleAnchors>,
     nodes: Query<(&MuzzleAnchor, &GlobalTransform)>,
+    guns: Query<(&MountedGunAnchor, &GlobalTransform)>,
 ) {
     anchors.entities.clear();
     anchors.entities_b.clear();
+    anchors.mounted_guns.clear();
+    for (gun, transform) in &guns {
+        anchors
+            .mounted_guns
+            .insert(gun.gunner, transform.translation());
+    }
     for (anchor, transform) in &nodes {
         // The node's local +X is the tag's forward axis (ET +X): the normalized first basis
         // column, sign-corrected for mirrored bases exactly like

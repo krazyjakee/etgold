@@ -124,12 +124,20 @@ const MOUNTED_TANK_MG42_KEY: i32 = -100;
 const MOUNTED_TANK_BROWNING_KEY: i32 = -101;
 /// Tank `script_mover` `entityState_t::density` bit selecting the Allied Browning 30cal.
 const TANK_BROWNING_DENSITY_BIT: i32 = 8;
-/// Base view-space offset (`x` forward, `y` left, `z` up) of the first-person mounted tank MG.
-const MOUNTED_TANK_MG_OFFSET: glam::Vec3 = glam::Vec3::new(12.0, 0.0, -7.5);
+/// Base view-space offset (`x` forward, `y` left, `z` up) of the first-person mounted tank MG
+/// (`CG_AddViewWeapon`, `cg_weapons.c:2884-2895`: `gunoff[0] = 20`, `-10 * viewaxis[1]`,
+/// `-8 * viewaxis[2]`).
+const MOUNTED_TANK_MG_OFFSET: glam::Vec3 = glam::Vec3::new(20.0, -10.0, -8.0);
 /// Recoil kick decay window (ms) for the mounted tank MG.
 const MOUNTED_TANK_MG_RECOIL_MS: i32 = 85;
-/// Fallback muzzle pose (ET model space) when a mounted MG model has no `tag_flash`.
-const MOUNTED_TANK_FALLBACK_FLASH: glam::Vec3 = glam::Vec3::new(26.0, 0.0, 2.0);
+/// Fallback muzzle pose (ET model space) when a mounted MG model has no `tag_flash`
+/// (`v_mg42.md3`'s `tag_flash`).
+const MOUNTED_TANK_FALLBACK_FLASH: glam::Vec3 = glam::Vec3::new(70.3, 1.1, -9.6);
+/// `VectorMA(flash.origin, 22, flash.axis[0], flash.origin)`: the first-person mounted tank MG
+/// flash sits 22 units past the gun's `tag_flash` (`cg_weapons.c:2925`).
+const MOUNTED_TANK_FLASH_FORWARD: f32 = 22.0;
+/// `CG_Scale(&flash, 0.6)`: first-person mounted tank MG flash scale (`cg_weapons.c:2928`).
+const MOUNTED_TANK_FLASH_SCALE: f32 = 0.6;
 
 /// Team whose gun / sleeve skins the first-person weapon wears (`CG_AddPlayerWeapon`): the
 /// player's team, flipped while disguised (`PW_OPS_DISGUISED`), except for the satchel.
@@ -768,27 +776,24 @@ pub fn mounted_tank_uses_browning(tank_density: Option<i32>, team: i32) -> bool 
     }
 }
 
-/// Ordered VFS `.md3`/`.mdc` model candidates for the first-person mounted tank MG, with clean
-/// fallbacks across stock W:ET (`pak0`) and ET:Legacy (`pak3`).
+/// Ordered VFS `.md3`/`.mdc` model candidates for the first-person mounted tank MG: ET:Legacy
+/// `cgs.media.hMountedFPBrowning` (`models/multiplayer/browning/tankmounted.md3`) /
+/// `hMountedFPMG42` (`models/multiplayer/mg42/v_mg42.md3`, `cg_main.c:1496-1497`) first, then
+/// clean fallbacks when a pack lacks them.
 #[must_use]
 pub const fn mounted_tank_mg_model_candidates(browning: bool) -> &'static [&'static str] {
     if browning {
         &[
-            "models/mapobjects/tanks_sd/browning.md3",
-            "models/weapons2/browning/v_browning.md3",
+            "models/multiplayer/browning/tankmounted.md3",
             "models/weapons2/browning/v_brown30cal.md3",
-            "models/weapons2/browning/brown30cal_3rd.md3",
-            "models/mapobjects/tanks_sd/mg42.md3",
             "models/multiplayer/mg42/v_mg42.md3",
-            "models/mapobjects/weapons_sd/mg42_b.md3",
+            "models/mapobjects/tanks_sd/mg42.md3",
         ]
     } else {
         &[
-            "models/mapobjects/tanks_sd/mg42.md3",
             "models/multiplayer/mg42/v_mg42.md3",
+            "models/mapobjects/tanks_sd/mg42.md3",
             "models/mapobjects/weapons_sd/mg42_b.md3",
-            "models/multiplayer/mg42/mg42_3rd.md3",
-            "models/weapons2/browning/v_brown30cal.md3",
         ]
     }
 }
@@ -1223,6 +1228,8 @@ struct ViewModelContent {
     akimbo: Option<AkimboFlashes>,
     /// Hands `tag_brass` indices by fire hand (`[EV_FIRE_WEAPON, EV_FIRE_WEAPONB]`).
     hands_tag_brass: [Option<usize>; 2],
+    /// Mounted tank MG brass point in gun space (`tag_brass` + 6 forward, `cg_weapons.c:226-235`).
+    mounted_brass: Option<glam::Vec3>,
     /// `ejectBrassFunc` and `firstPerson.ejectBrassOffset` (forward, right, up).
     brass: Option<(EjectBrassFunc, glam::Vec3)>,
     /// Rifle grenade (`modModels[0]` on hands' animated `tag_scope` or gun's `tag_flash`) for
@@ -1473,7 +1480,11 @@ impl ViewModelRig {
             .or(Some(TagPose {
                 origin: MOUNTED_TANK_FALLBACK_FLASH,
                 axis: glam::Mat3::IDENTITY,
-            }));
+            }))
+            .map(|tag| TagPose {
+                origin: tag.origin + tag.axis.x_axis * MOUNTED_TANK_FLASH_FORWARD,
+                axis: tag.axis,
+            });
         let assets = cache.weapon(
             vfs,
             if browning {
@@ -1490,13 +1501,17 @@ impl ViewModelRig {
                 ChildOf(gun_node),
             ))
             .id();
-        let flash_model = assets
-            .file
-            .first_person
-            .flash_model
-            .as_deref()
-            .and_then(|p| cache.model(vfs, p))
-            .or_else(|| cache.model(vfs, "models/weapons2/machinegun/mg42_flash.md3"))
+        // `cgs.media.mg42muzzleflash` (`cg_weapons.c:2918`), not the handheld `.weap` flash.
+        let flash_model = cache
+            .model(vfs, "models/weapons2/machinegun/mg42_flash.md3")
+            .or_else(|| {
+                assets
+                    .file
+                    .first_person
+                    .flash_model
+                    .as_deref()
+                    .and_then(|p| cache.model(vfs, p))
+            })
             .or_else(|| cache.model(vfs, "models/multiplayer/mg42/v_mg42_flash.md3"))
             .or_else(|| cache.model(vfs, "models/weapons2/mp40/f_mp40.md3"));
         if let Some(flash_model) = flash_model {
@@ -1513,7 +1528,17 @@ impl ViewModelRig {
                 tag_model_deform_entity(commands, child, &mesh, ctx.material_animations);
             }
         }
-        let brass = Some(mounted_tank_mg_brass(&assets.file));
+        // `CG_PositionRotatedEntityOnTag(&brass, handRefEnt, "tag_brass")` + 6 along its forward
+        // (`browning/tankmounted.md3` has no `tag_brass`: the gun origin).
+        let mounted_brass = Some(
+            gun_model
+                .as_ref()
+                .and_then(|m| m.interpolate_tag_pose("tag_brass", 0, 0, 0.0))
+                .map_or(glam::Vec3::new(6.0, 0.0, 0.0), |t| {
+                    t.origin + t.axis.x_axis * 6.0
+                }),
+        );
+        let brass = Some((mounted_tank_mg_brass(&assets.file).0, glam::Vec3::ZERO));
         Some(ViewModelContent {
             entity: content,
             assets,
@@ -1524,6 +1549,7 @@ impl ViewModelRig {
             flash_node,
             akimbo: None,
             hands_tag_brass: [None, None],
+            mounted_brass,
             brass,
             rifle_grenade: None,
             satchel_det: None,
@@ -1906,6 +1932,7 @@ impl ViewModelRig {
             flash_node,
             akimbo,
             hands_tag_brass,
+            mounted_brass: None,
             brass,
             rifle_grenade,
             satchel_det,
@@ -2660,7 +2687,11 @@ pub fn sync_viewmodel_system(
             origin: glam::Vec3::ZERO,
             axis: angles_to_axis(glam::Vec3::new(0.0, 0.0, roll)),
         });
-        let scale = flash_scale(assets.file.first_person.flash_scale);
+        let scale = if mounted_tank {
+            MOUNTED_TANK_FLASH_SCALE
+        } else {
+            flash_scale(assets.file.first_person.flash_scale)
+        };
         tag_pose_to_bevy(&rolled).with_scale(Vec3::splat(scale))
     };
     let akimbo_tags = content.akimbo.map(|a| {
@@ -2726,6 +2757,9 @@ pub fn sync_viewmodel_system(
     // the akimbo `EV_FIRE_WEAPON` hand) plus `firstPerson.ejectBrassOffset`.
     if let Some((func, offset)) = content.brass {
         let points = content.hands_tag_brass.map(|i| {
+            if let Some(local) = content.mounted_brass {
+                return hand.origin + hand.axis * local;
+            }
             let tag = content
                 .hands
                 .as_ref()
