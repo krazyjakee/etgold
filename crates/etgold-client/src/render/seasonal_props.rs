@@ -135,14 +135,17 @@ impl SeasonalProp {
         }
     }
 
-    /// Footprint relative to the stock model's widest horizontal extent. Small throwables are
-    /// drawn larger so they read at a distance.
+    /// Footprint relative to the stock model's widest horizontal extent. Most props are drawn
+    /// well above the stock size so they read at a distance; the stocking is already twice as
+    /// tall as it is wide, so it keeps the stock footprint.
     const fn size_factor(self) -> f32 {
         match self {
-            Self::SnowGlobe => 1.6,
-            Self::CandyCane => 1.5,
-            Self::PresentGold | Self::Sack => 1.2,
-            Self::Present | Self::PresentBlue | Self::Stocking | Self::Sleigh => 1.0,
+            Self::SnowGlobe => 2.4,
+            Self::CandyCane => 2.2,
+            Self::PresentGold | Self::Sack => 1.8,
+            Self::Present | Self::PresentBlue => 1.6,
+            Self::Sleigh => 1.4,
+            Self::Stocking => 1.0,
         }
     }
 
