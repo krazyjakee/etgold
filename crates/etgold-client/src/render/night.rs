@@ -729,15 +729,21 @@ pub fn sync_night_lighting_post_system(
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NightLightingPlugin;
 
+/// Register the embedded `night_lighting.wgsl` shader under [`NIGHT_LIGHTING_SHADER_HANDLE`].
+pub(crate) fn register_night_lighting_shader(app: &mut App) {
+    super::shader_reload::register_embedded_shader(
+        app,
+        &NIGHT_LIGHTING_SHADER_HANDLE,
+        "night_lighting.wgsl",
+        "embedded://etgold_client/night_lighting.wesl",
+        super::shader_reload::ShaderKind::Wesl,
+        NIGHT_LIGHTING_SHADER_SOURCE,
+    );
+}
+
 impl Plugin for NightLightingPlugin {
     fn build(&self, app: &mut App) {
-        if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
-            let shader = Shader::from_wesl(
-                NIGHT_LIGHTING_SHADER_SOURCE,
-                "embedded://etgold_client/night_lighting.wesl",
-            );
-            let _ = shaders.insert(&NIGHT_LIGHTING_SHADER_HANDLE, shader);
-        }
+        register_night_lighting_shader(app);
         app.init_resource::<NightLighting>()
             .init_resource::<NightShelterMap>()
             .add_plugins((

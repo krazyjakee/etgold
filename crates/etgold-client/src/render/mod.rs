@@ -32,6 +32,7 @@ pub mod overhead;
 pub mod pipeline_warmup;
 pub mod presets;
 pub mod ragdoll;
+pub mod shader_reload;
 pub mod shader_remap;
 pub mod sky;
 pub mod splash;
@@ -110,35 +111,56 @@ impl EtRenderPlugin {
     }
 }
 
+/// Register the core embedded 3D shaders (`q3_enhanced.wgsl`, `q3_foliage_sway.wgsl`,
+/// `q3_sky.wgsl`, and `light_beam.wgsl`) under their stable UUID handles.
+pub(crate) fn register_core_render_shaders(app: &mut App) {
+    shader_reload::register_embedded_shader(
+        app,
+        &Q3_ENHANCED_SHADER_HANDLE,
+        "q3_enhanced.wgsl",
+        "embedded://etgold_client/q3_enhanced.wesl",
+        shader_reload::ShaderKind::Wesl,
+        Q3_ENHANCED_SHADER_SOURCE,
+    );
+    // Foliage sway vertex stage (#195), sharing `q3_enhanced.wgsl`'s uniform structs.
+    shader_reload::register_composed_shader(
+        app,
+        &visual_lab::Q3_FOLIAGE_SWAY_SHADER_HANDLE,
+        shader_reload::ComposedShaderSpec {
+            primary_file_name: "q3_foliage_sway.wgsl",
+            dependency_file_name: "q3_enhanced.wgsl",
+            embedded_path: "embedded://etgold_client/q3_foliage_sway.wesl",
+            kind: shader_reload::ShaderKind::Wesl,
+            embedded_primary: visual_lab::Q3_FOLIAGE_SWAY_SHADER_BODY,
+            embedded_dependency: Q3_ENHANCED_SHADER_SOURCE,
+            compose: visual_lab::foliage_sway_shader_source_with_body,
+        },
+    );
+    shader_reload::register_embedded_shader(
+        app,
+        &sky::Q3_SKY_SHADER_HANDLE,
+        "q3_sky.wgsl",
+        "embedded://etgold_client/q3_sky.wesl",
+        shader_reload::ShaderKind::Wesl,
+        sky::Q3_SKY_SHADER_SOURCE,
+    );
+    shader_reload::register_embedded_shader(
+        app,
+        &light_beams::LIGHT_BEAM_SHADER_HANDLE,
+        "light_beam.wgsl",
+        "embedded://etgold_client/light_beam.wesl",
+        shader_reload::ShaderKind::Wesl,
+        light_beams::LIGHT_BEAM_SHADER_SOURCE,
+    );
+}
+
 impl Plugin for EtRenderPlugin {
     fn build(&self, app: &mut App) {
         // Register the embedded WESL/WGSL shaders into Assets<Shader>.
-        if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
-            let shader = Shader::from_wesl(
-                Q3_ENHANCED_SHADER_SOURCE,
-                "embedded://etgold_client/q3_enhanced.wesl",
-            );
-            let _ = shaders.insert(&Q3_ENHANCED_SHADER_HANDLE, shader);
-            // Foliage sway vertex stage (#195), sharing `q3_enhanced.wgsl`'s uniform structs.
-            if let Some(source) = visual_lab::foliage_sway_shader_source(Q3_ENHANCED_SHADER_SOURCE)
-            {
-                let sway =
-                    Shader::from_wesl(source, "embedded://etgold_client/q3_foliage_sway.wesl");
-                let _ = shaders.insert(&visual_lab::Q3_FOLIAGE_SWAY_SHADER_HANDLE, sway);
-            } else {
-                error!("q3_enhanced.wgsl no longer defines the foliage sway material structs");
-            }
-            let sky = Shader::from_wesl(
-                sky::Q3_SKY_SHADER_SOURCE,
-                "embedded://etgold_client/q3_sky.wesl",
-            );
-            let _ = shaders.insert(&sky::Q3_SKY_SHADER_HANDLE, sky);
-            let beam = Shader::from_wesl(
-                light_beams::LIGHT_BEAM_SHADER_SOURCE,
-                "embedded://etgold_client/light_beam.wesl",
-            );
-            let _ = shaders.insert(&light_beams::LIGHT_BEAM_SHADER_HANDLE, beam);
-        }
+        register_core_render_shaders(app);
+
+        #[cfg(feature = "dev-hot-reload")]
+        app.add_plugins(shader_reload::ShaderHotReloadPlugin);
 
         app.add_plugins((
             MaterialPlugin::<Q3EnhancedMaterial>::default(),

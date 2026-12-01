@@ -58,7 +58,7 @@ pub const Q3_FOLIAGE_SWAY_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("e7601d00-93a1-4b22-8f64-000000001104");
 
 /// Embedded body of the sway vertex shader (see [`foliage_sway_shader_source`]).
-const Q3_FOLIAGE_SWAY_SHADER_BODY: &str =
+pub(crate) const Q3_FOLIAGE_SWAY_SHADER_BODY: &str =
     include_str!("../../../assets/shaders/q3_foliage_sway.wgsl");
 
 /// Line of [`Q3_FOLIAGE_SWAY_SHADER_BODY`] replaced by the material structs.
@@ -81,19 +81,26 @@ fn wgsl_struct<'a>(source: &'a str, name: &str) -> Option<&'a str> {
     Some(&source[start..start + len + 2])
 }
 
-/// Full source of the sway vertex shader: [`Q3_FOLIAGE_SWAY_SHADER_BODY`] with the material
+/// Full source of the sway vertex shader: `body` (`q3_foliage_sway.wgsl`) with the material
 /// uniform structs spliced in from `q3_enhanced` (the fragment shader of the same material), so
-/// both stages always agree on the uniform layout. `None` if a struct is missing.
+/// both stages always agree on the uniform layout. `None` if the marker or any struct is missing.
 #[must_use]
-pub fn foliage_sway_shader_source(q3_enhanced: &str) -> Option<String> {
+pub fn foliage_sway_shader_source_with_body(body: &str, q3_enhanced: &str) -> Option<String> {
     let mut structs = String::new();
     for name in MATERIAL_STRUCTS {
         structs.push_str(wgsl_struct(q3_enhanced, name)?);
         structs.push_str("\n\n");
     }
-    Q3_FOLIAGE_SWAY_SHADER_BODY
-        .contains(MATERIAL_STRUCTS_MARKER)
-        .then(|| Q3_FOLIAGE_SWAY_SHADER_BODY.replacen(MATERIAL_STRUCTS_MARKER, &structs, 1))
+    body.contains(MATERIAL_STRUCTS_MARKER)
+        .then(|| body.replacen(MATERIAL_STRUCTS_MARKER, &structs, 1))
+}
+
+/// Full source of the sway vertex shader: [`Q3_FOLIAGE_SWAY_SHADER_BODY`] with the material
+/// uniform structs spliced in from `q3_enhanced` (the fragment shader of the same material), so
+/// both stages always agree on the uniform layout. `None` if a struct is missing.
+#[must_use]
+pub fn foliage_sway_shader_source(q3_enhanced: &str) -> Option<String> {
+    foliage_sway_shader_source_with_body(Q3_FOLIAGE_SWAY_SHADER_BODY, q3_enhanced)
 }
 
 /// Vertex buffer entry of [`ATTRIBUTE_FOLIAGE_SWAY_WEIGHT`] for a pipeline drawing a mesh with

@@ -131,6 +131,74 @@ isolated homepath, gives CPU phase means. For per-system spans, build with
 binary always writes a trace, so set `TRACE_CHROME=/dev/null` for screenshot runs. `perf` isn't
 available on the main dev box (`perf_event_paranoid = 4`).
 
+## Fast iteration builds
+
+Two opt-in Cargo features on `etgold-client` shorten the **edit → see** loop for render work.
+**Both are OFF by default and must never be enabled in release builds or CI.**
+
+| Feature | What it does |
+|---|---|
+| `dev-hot-reload` | Polls `crates/etgold-client/assets/shaders/*.wgsl` (all 13 client shaders) every ~200 ms and updates `Assets<Shader>` under the same stable UUID handles without rebuilding or restarting. Also re-composes `q3_foliage_sway.wgsl` whenever either `q3_foliage_sway.wgsl` or `q3_enhanced.wgsl` changes. If an edit fails WESL/naga compilation, Bevy logs the error and ETGold automatically restores the last known good shader so rendering continues without panicking. Default/release builds keep all shaders embedded via `include_str!` with zero filesystem I/O. |
+| `dev-fast-link` | Enables `bevy/dynamic_linking` (`libbevy_dylib`) so incremental edits to `etgold-client` skip statically re-linking Bevy. Dev builds only — do not combine with `--release`. |
+
+### Commands
+
+```bash
+# Live WGSL/WESL shader hot reload (edits to crates/etgold-client/assets/shaders/*.wgsl apply live)
+./scripts/run_dev.sh --hot-reload --map oasis
+
+# Combine shader hot reload with dynamic Bevy linking for fast Rust + shader iteration
+./scripts/run_dev.sh --hot-reload --fast-link --map oasis
+
+# Equivalent direct Cargo commands (writes to Cargo's configured target-dir)
+cargo build -p etgold-client --features dev-hot-reload
+cargo build -p etgold-client --features dev-hot-reload,dev-fast-link
+```
+
+Override the watched shader directory (for example in a separate git worktree) with
+`ETGOLD_SHADER_DIR=/path/to/assets/shaders`.
+
+### Fast linkers (`mold` / `lld`)
+
+On Linux, pairing a fast linker with `dev-fast-link` cuts link time significantly. Add one of
+the following to `~/.cargo/config.toml` (never commit machine-local linker settings to the repo)
+or pass `RUSTFLAGS` per command:
+
+```toml
+# ~/.cargo/config.toml (Linux x86_64)
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]   # or -fuse-ld=lld (matches CI)
+```
+
+### Measuring incremental rebuild time locally
+
+Incremental rebuild times vary by machine, CPU, storage, and linker (`ld` vs `lld` vs `mold`).
+To measure a one-line change in `render/` on your box before deciding whether to keep
+`dev-fast-link` enabled in your local loop:
+
+```bash
+# Baseline incremental link (default static Bevy + your configured linker)
+cargo build -p etgold-client
+touch crates/etgold-client/src/render/sky.rs
+time cargo build -p etgold-client
+
+# Dynamic Bevy link (`dev-fast-link`, first build compiles libbevy_dylib once)
+RUSTFLAGS="-C link-arg=-fuse-ld=mold" cargo build -p etgold-client --features dev-fast-link
+touch crates/etgold-client/src/render/sky.rs
+time RUSTFLAGS="-C link-arg=-fuse-ld=mold" cargo build -p etgold-client --features dev-fast-link
+```
+
+### Which binary each command produces
+
+| How you built | Target directory | Binary path |
+|---|---|---|
+| `cargo build -p etgold-client [...]` | `$(cargo metadata --format-version 1 \| jq -r .target_directory)` (e.g. `/mnt/Rusty/cargo-target` on the main dev box) | `<target_directory>/debug/etgold-client` |
+| `./scripts/run_dev.sh [...]` | `${CARGO_TARGET_DIR:-<repo>/target}` (printed as `==> Target dir:` / `==> Binary:` on launch and in `--dry-run`) | `<TARGET_DIR>/debug/etgold-client` (`release/etgold-client` with `--release`) |
+
+Always verify the path and mtime of the binary before running scripted captures so you never
+capture against a stale build.
+
 ## Planned tooling (epic #40)
 
 Not implemented yet. **Don't use these flags until the issue is closed and this section is
@@ -142,7 +210,6 @@ updated.**
 | [#42](https://github.com/krazyjakee/etgold/issues/42) | Deterministic capture clock + seeded VFX (`frozen_ms`, `fixed_step_ms`, `seed`) | One A/B pair is enough, even for animated content. |
 | [#43](https://github.com/krazyjakee/etgold/issues/43) | Synthetic scene entities (players, models, `.etgfx` effects, dlights, weather) | Gameplay visuals without `etlded`. |
 | [#44](https://github.com/krazyjakee/etgold/issues/44) | `--watch` session + stdin/socket control channel (JSON replies) | About a second per edit and render cycle, scriptable by agents. |
-| [#45](https://github.com/krazyjakee/etgold/issues/45) | WGSL hot reload (`dev-hot-reload` feature) + fast-link dev builds | Shader edits without rebuild or relaunch. |
 | [#46](https://github.com/krazyjakee/etgold/issues/46) | `scripts/scene.sh` wrapper; `visual_ab`/gallery migrated to `scenes/*.toml` | One correct entry point (homepath, binary, xvfb, sheets). |
 
 Planned scene file shape (subject to the issues; final syntax goes here when #41 lands):

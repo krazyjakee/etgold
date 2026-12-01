@@ -11,6 +11,8 @@ AUTO_CONNECT=1
 AUTO_ET_DIR=1
 DEBUG_LOG=0
 DRY_RUN=0
+HOT_RELOAD=0
+FAST_LINK=0
 SERVER_LOG=""
 
 CLIENT_ARGS=()
@@ -29,13 +31,15 @@ are forwarded directly to etgold-client.
 
 Script options:
   --release            Build and run with Cargo's release profile (faster 3D FPS)
+  --hot-reload         Enable dev-hot-reload (live-reload assets/shaders/*.wgsl on edit)
+  --fast-link          Enable dev-fast-link (bevy/dynamic_linking; dev profile only)
   --server             Also start a local etlded server (scripts/etlded/run_test_server.sh)
   --with-server        Alias for --server
   --no-connect         With --server, do not auto-pass +connect 127.0.0.1:<port>
   --server-log <path>  Write etlded stdout/stderr to <path> (default: temp file)
   --no-auto-et-dir     Do not auto-pass --et-dir (useful to test the setup wizard)
   -v, --debug-log      Enable debug logging for etgold_* crates
-  --dry-run            Print the resolved command(s) without executing
+  --dry-run            Print the resolved target dir, binary path, and command(s) without running
   -h, --help           Show this help message
   --                   Forward all remaining arguments verbatim to etgold-client
 
@@ -45,13 +49,21 @@ Environment variables:
   ETGOLD_PRESET        Default visual preset (classic | enhanced | ultra)
   ETGOLD_PORT          Local etlded UDP port with --server (default: 27969)
   ETGOLD_MOD           Local etlded fs_game mod with --server (default: legacy)
+  ETGOLD_SHADER_DIR    Override watched shader folder when --hot-reload is active
   RUST_LOG             Tracing filter (default: info,wgpu=warn,naga=warn)
   RUST_BACKTRACE       Backtrace level (default: 1)
   CARGO_TARGET_DIR     Cargo target directory (default: <repo>/target)
 
+Binary paths:
+  This script always builds to: ${CARGO_TARGET_DIR:-<repo>/target}/{debug,release}/etgold-client
+  Plain `cargo build` instead uses Cargo's configured target-dir (for example ~/.cargo/config.toml;
+  check `cargo metadata --format-version 1 | jq -r .target_directory`). Do not mix the two when
+  capturing screenshots or you may run a stale binary.
+
 Examples:
   ./scripts/run_dev.sh
   ./scripts/run_dev.sh --map oasis --preset enhanced
+  ./scripts/run_dev.sh --hot-reload --fast-link --map oasis
   ./scripts/run_dev.sh --release --map goldrush
   ./scripts/run_dev.sh --server
   ETGOLD_MAP=radar ./scripts/run_dev.sh --server --release +set name DevPlayer
@@ -78,6 +90,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --release)
       PROFILE="release"
+      shift
+      ;;
+    --hot-reload)
+      HOT_RELOAD=1
+      shift
+      ;;
+    --fast-link)
+      FAST_LINK=1
       shift
       ;;
     --server|--with-server)
@@ -160,9 +180,35 @@ if [[ "${#CLIENT_ARGS[@]}" -gt 0 ]]; then
   FINAL_CLIENT_ARGS+=("${CLIENT_ARGS[@]}")
 fi
 
+if [[ "$FAST_LINK" -eq 1 && "$PROFILE" == "release" ]]; then
+  echo "ERROR: --fast-link (dev-fast-link / bevy/dynamic_linking) is for dev builds only; omit --release" >&2
+  exit 2
+fi
+
+FEATURES=()
+if [[ "$HOT_RELOAD" -eq 1 ]]; then
+  FEATURES+=(dev-hot-reload)
+fi
+if [[ "$FAST_LINK" -eq 1 ]]; then
+  FEATURES+=(dev-fast-link)
+fi
+FEATURES_CSV=""
+if [[ "${#FEATURES[@]}" -gt 0 ]]; then
+  FEATURES_CSV="$(IFS=,; echo "${FEATURES[*]}")"
+fi
+
+PROFILE_SUBDIR="debug"
+if [[ "$PROFILE" == "release" ]]; then
+  PROFILE_SUBDIR="release"
+fi
+BINARY_PATH="${TARGET_DIR}/${PROFILE_SUBDIR}/etgold-client"
+
 CARGO_FLAGS=(-p etgold-client --target-dir "$TARGET_DIR")
 if [[ "$PROFILE" == "release" ]]; then
   CARGO_FLAGS=(--release "${CARGO_FLAGS[@]}")
+fi
+if [[ -n "$FEATURES_CSV" ]]; then
+  CARGO_FLAGS+=(--features "$FEATURES_CSV")
 fi
 
 print_cmd() {
@@ -173,6 +219,11 @@ print_cmd() {
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "RUST_LOG=$RUST_LOG"
   echo "RUST_BACKTRACE=$RUST_BACKTRACE"
+  echo "Target:  $TARGET_DIR"
+  echo "Binary:  $BINARY_PATH"
+  if [[ -n "$FEATURES_CSV" ]]; then
+    echo "Features: $FEATURES_CSV"
+  fi
   if [[ "$WITH_SERVER" -eq 1 ]]; then
     echo "Server: $ROOT_DIR/scripts/etlded/run_test_server.sh (port=$SERVER_PORT, mod=${ETGOLD_MOD:-legacy}, map=${ETGOLD_MAP:-oasis})"
     printf 'Build:  '
@@ -188,6 +239,12 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
 fi
 
 cd "$ROOT_DIR"
+
+echo "==> Target dir: $TARGET_DIR"
+echo "==> Binary:     $BINARY_PATH"
+if [[ -n "$FEATURES_CSV" ]]; then
+  echo "==> Features:   $FEATURES_CSV"
+fi
 
 if [[ "$WITH_SERVER" -eq 0 ]]; then
   if [[ "${#FINAL_CLIENT_ARGS[@]}" -gt 0 ]]; then

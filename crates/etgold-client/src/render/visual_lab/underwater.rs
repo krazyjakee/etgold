@@ -44,7 +44,7 @@ use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
 
 /// Stable handle of the embedded `underwater_ripple.wgsl` post-process shader.
-const UNDERWATER_RIPPLE_SHADER_HANDLE: Handle<Shader> =
+pub(crate) const UNDERWATER_RIPPLE_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("e7601d00-93a1-4b22-8f64-000000001196");
 
 /// Embedded underwater ripple shader source (WESL).
@@ -409,15 +409,22 @@ pub fn sync_underwater_lens_ripple_system(
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UnderwaterLensRipplePlugin;
 
+/// Register the embedded `underwater_ripple.wgsl` shader under
+/// [`UNDERWATER_RIPPLE_SHADER_HANDLE`].
+pub(crate) fn register_underwater_ripple_shader(app: &mut App) {
+    crate::render::shader_reload::register_embedded_shader(
+        app,
+        &UNDERWATER_RIPPLE_SHADER_HANDLE,
+        "underwater_ripple.wgsl",
+        "embedded://etgold_client/underwater_ripple.wesl",
+        crate::render::shader_reload::ShaderKind::Wesl,
+        UNDERWATER_RIPPLE_SHADER_SOURCE,
+    );
+}
+
 impl Plugin for UnderwaterLensRipplePlugin {
     fn build(&self, app: &mut App) {
-        if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
-            let shader = Shader::from_wesl(
-                UNDERWATER_RIPPLE_SHADER_SOURCE,
-                "embedded://etgold_client/underwater_ripple.wesl",
-            );
-            let _ = shaders.insert(&UNDERWATER_RIPPLE_SHADER_HANDLE, shader);
-        }
+        register_underwater_ripple_shader(app);
         app.add_plugins((
             ExtractComponentPlugin::<UnderwaterLensRipple>::default(),
             UniformComponentPlugin::<UnderwaterLensRipple>::default(),
