@@ -77,7 +77,6 @@ pub const CV_SVS_BALANCEDTEAMS: u32 = 256;
 /// Next map allowed.
 pub const CV_SVS_NEXTMAP: u32 = 512;
 
-
 /// One fixed vote / referee button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VoteOption {
@@ -351,7 +350,9 @@ const VOTE_BUTTON_HEIGHT: f32 = 24.0;
 #[must_use]
 pub fn grid_button_width(row_width: f32, gap: f32) -> f32 {
     let row_width = row_width.max(VOTE_BUTTON_MIN_WIDTH);
-    let cols = ((row_width + gap) / (VOTE_BUTTON_MIN_WIDTH + gap)).floor().max(1.0);
+    let cols = ((row_width + gap) / (VOTE_BUTTON_MIN_WIDTH + gap))
+        .floor()
+        .max(1.0);
     ((row_width - gap * (cols - 1.0)) / cols).floor()
 }
 

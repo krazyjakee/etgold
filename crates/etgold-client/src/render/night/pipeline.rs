@@ -2,26 +2,21 @@
 //! MSAA-aware depth binding and the `Core3d` pass node.
 
 use bevy::core_pipeline::FullscreenShader;
-use bevy::render::extract_component::{
-    ComponentUniforms, DynamicUniformIndex,
-};
+use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
     sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer,
 };
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId,
-    CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
-    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat, TextureSampleType,
-    TextureUsages, TextureViewId,
+    CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState, Operations,
+    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
+    Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, SpecializedRenderPipeline,
+    SpecializedRenderPipelines, TextureFormat, TextureSampleType, TextureUsages, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::{FallbackImage, GpuImage};
-use bevy::render::view::{
-    ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarget,
-};
+use bevy::render::view::{ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarget};
 
 use super::*;
 

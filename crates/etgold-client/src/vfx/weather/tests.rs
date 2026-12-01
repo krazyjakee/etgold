@@ -10,7 +10,7 @@ use bevy::render::render_resource::TextureFormat;
 use etgold_bsp::{BspMap, FaceType};
 use etgold_shader::ShaderLibrary;
 
-use crate::vfx::et_pos_to_bevy;
+use crate::render::coords::et_to_bevy_pos;
 use etgold_bsp::{
     BSP_MAGIC, BSP_VERSION, BspDrawVert, BspEntity, BspFace, BspFog, BspHeader, BspModel,
     BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
@@ -141,23 +141,23 @@ fn sky_ceiling_map_clips_indoor_bunker_and_allows_outdoor_courtyard() {
     let map = SkyCeilingMap::from_bsp(&bsp, 16.0);
 
     // Under bunker roof: ET (64, 64, 48) -> Bevy (64, 48, -64). Roof is at Y = 160.
-    let inside_bunker = et_pos_to_bevy(glam::Vec3::new(64.0, 64.0, 48.0));
+    let inside_bunker = et_to_bevy_pos(glam::Vec3::new(64.0, 64.0, 48.0));
     assert!(map.is_sheltered(inside_bunker));
     assert!(map.should_clip_particle(inside_bunker));
 
     // Above bunker roof: ET (64, 64, 200) -> Bevy (64, 200, -64). Open to sky!
-    let above_bunker = et_pos_to_bevy(glam::Vec3::new(64.0, 64.0, 200.0));
+    let above_bunker = et_to_bevy_pos(glam::Vec3::new(64.0, 64.0, 200.0));
     assert!(!map.is_sheltered(above_bunker));
     assert!(!map.should_clip_particle(above_bunker));
 
     // Outdoor courtyard: ET (200, 200, 48) -> Bevy (200, 48, -200). Only ground at Y = 0
     // (sky brush at Y = 256 must NOT shelter the courtyard!).
-    let courtyard_air = et_pos_to_bevy(glam::Vec3::new(200.0, 200.0, 48.0));
+    let courtyard_air = et_to_bevy_pos(glam::Vec3::new(200.0, 200.0, 48.0));
     assert!(!map.is_sheltered(courtyard_air));
     assert!(!map.should_clip_particle(courtyard_air));
 
     // Hitting courtyard ground at Y <= 0 clips the raindrop.
-    let courtyard_ground = et_pos_to_bevy(glam::Vec3::new(200.0, 200.0, 0.0));
+    let courtyard_ground = et_to_bevy_pos(glam::Vec3::new(200.0, 200.0, 0.0));
     assert!(map.should_clip_particle(courtyard_ground));
 }
 
@@ -336,7 +336,7 @@ fn gpu_weather_emitter_clips_indoors_and_falls_back_when_effects_absent() {
         .world_mut()
         .spawn((
             Camera3d::default(),
-            GlobalTransform::from(Transform::from_translation(et_pos_to_bevy(
+            GlobalTransform::from(Transform::from_translation(et_to_bevy_pos(
                 glam::Vec3::new(200.0, 200.0, 48.0),
             ))),
         ))
@@ -356,7 +356,7 @@ fn gpu_weather_emitter_clips_indoors_and_falls_back_when_effects_absent() {
     // doorways/windows (per-column GPU clipping prevents any drop from rendering under the
     // bunker roof).
     let indoor_clip = compute_weather_clip_volume(
-        et_pos_to_bevy(glam::Vec3::new(64.0, 64.0, 48.0)),
+        et_to_bevy_pos(glam::Vec3::new(64.0, 64.0, 48.0)),
         &WeatherConfig {
             kind: WeatherKind::Rain,
             ..default()
@@ -423,7 +423,7 @@ fn gpu_weather_emitter_clips_indoors_and_falls_back_when_effects_absent() {
     app.world_mut()
         .entity_mut(cam)
         .insert(GlobalTransform::from(Transform::from_translation(
-            et_pos_to_bevy(glam::Vec3::new(64.0, 64.0, 48.0)),
+            et_to_bevy_pos(glam::Vec3::new(64.0, 64.0, 48.0)),
         )));
     app.world_mut().resource_mut::<WeatherConfig>().kind = WeatherKind::None;
     app.update();
@@ -447,7 +447,7 @@ fn occluded_world_pauses_weather_emitter_until_visible() {
         .add_systems(Update, tick_weather_particles);
     app.world_mut().spawn((
         Camera3d::default(),
-        GlobalTransform::from(Transform::from_translation(et_pos_to_bevy(
+        GlobalTransform::from(Transform::from_translation(et_to_bevy_pos(
             glam::Vec3::new(200.0, 200.0, 48.0),
         ))),
     ));
@@ -793,7 +793,7 @@ fn railgun_snow_capacity_column_fill_and_prefill_burst() {
         ..default()
     };
     let clip = compute_weather_clip_volume(
-        et_pos_to_bevy(glam::Vec3::new(200.0, 200.0, 48.0)),
+        et_to_bevy_pos(glam::Vec3::new(200.0, 200.0, 48.0)),
         &snow_cfg,
         &ceiling,
     );
@@ -847,7 +847,7 @@ fn railgun_snow_capacity_column_fill_and_prefill_burst() {
         .add_systems(Update, tick_weather_particles);
     app.world_mut().spawn((
         Camera3d::default(),
-        GlobalTransform::from(Transform::from_translation(et_pos_to_bevy(
+        GlobalTransform::from(Transform::from_translation(et_to_bevy_pos(
             glam::Vec3::new(200.0, 200.0, 48.0),
         ))),
     ));
@@ -941,9 +941,9 @@ fn sky_ceiling_map_includes_opaque_trans_roofs_and_skips_foliage_and_pole_caps()
     let map = SkyCeilingMap::from_bsp_with_shaders(&bsp, Some(&shaders), 16.0);
 
     // Opaque `surfaceparm trans` roof must shelter the barn interior at ET (64, 64, 48).
-    assert!(map.is_sheltered(et_pos_to_bevy(glam::Vec3::new(64.0, 64.0, 48.0))));
+    assert!(map.is_sheltered(et_to_bevy_pos(glam::Vec3::new(64.0, 64.0, 48.0))));
     // Tiny 12x12 pole cap at Z = 200 must NOT turn the courtyard into a sheltered room.
-    assert!(!map.is_sheltered(et_pos_to_bevy(glam::Vec3::new(200.0, 200.0, 48.0))));
+    assert!(!map.is_sheltered(et_to_bevy_pos(glam::Vec3::new(200.0, 200.0, 48.0))));
 }
 
 mod atmosphere_tests {

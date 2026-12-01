@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use etgold_cgame::bg_public::PW_OPS_DISGUISED;
+use etgold_cgame::bg_public::{EF_ZOOMING, PW_OPS_DISGUISED};
 use etgold_cgame::weapons::WeaponId;
 use etgold_cgame::{CGameModule, CGameRenderEvent};
 use etgold_models::weap::weap_anim;
@@ -26,15 +26,17 @@ use etgold_physics::{PERS_HWEAPON_USE, PERS_TEAM, PmFlags, WeaponState};
 
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource};
 use super::characters::EF_FIRING;
+use super::et_to_bevy_pos;
 use super::lighting::{lightgrid_et_tint, sample_viewmodel_lightgrid_et};
 use super::material::LightgridVariantKey;
-use super::models::{ModelMaterial, Q3ModelAssetParams, et_axis_to_bevy_rotation, tag_pose_to_bevy};
+use super::models::{
+    ModelMaterial, Q3ModelAssetParams, et_axis_to_bevy_rotation, tag_pose_to_bevy,
+};
 use super::weapons::{
-    EF_PRONE_MOVING, EF_ZOOMING, EjectBrassFunc, FirstPersonBrass, MUZZLE_FLASH_TIME_MS,
-    MuzzleAnchors, WeaponAssetCache, WeaponAssets, entity_fired_this_frame, et_anchor_to_bevy,
+    EF_PRONE_MOVING, EjectBrassFunc, FirstPersonBrass, MUZZLE_FLASH_TIME_MS, MuzzleAnchors,
+    WeaponAssetCache, WeaponAssets, entity_fired_this_frame, et_anchor_to_bevy,
     held_ammo_custom_shader, syringe_custom_shader, weapon_draws_muzzle_flash_model,
 };
-use super::et_to_bevy_pos;
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::ui::CvarStore;
@@ -42,17 +44,17 @@ use crate::ui::CvarStore;
 mod pose;
 mod rig;
 
-pub use pose::{flash_scale, mounted_tank_uses_browning};
 use pose::{
     ProneCrawlTracker, RifleGrenadeAttachment, ViewModelHideInput, angle_normalize_180,
     apply_lean_weapon_adjust, barrel_heat_glow, clamp_rifle_grenade_detach_frames, depth_compress,
     effective_weap_anim, etl_dynamic_gun_fov_shift, first_person_brass_point,
-    garand_reload_part_pose, gun_fov_z_offset, gun_offset_cvars, heated_base_color, is_set_mortar,
-    is_set_weapon, mounted_tank_mg_motion, mounted_tank_viewmodel_visible, mounted_tank_weapon,
-    part_hidden, prone_crawl_retraction_offset, resolve_mounted_weapon_angles,
-    rifle_grenade_attachment, rifle_grenade_muzzle_pose, satchel_det_indicator, set_weapon_gun_pose,
-    set_weapon_part_pose, viewmodel_hidden, viewmodel_skin_team,
+    garand_reload_part_pose, gun_fov_z_offset, gun_offset_cvars, heated_base_color, is_set_weapon,
+    mounted_tank_mg_motion, mounted_tank_viewmodel_visible, mounted_tank_weapon, part_hidden,
+    prone_crawl_retraction_offset, resolve_mounted_weapon_angles, rifle_grenade_attachment,
+    rifle_grenade_muzzle_pose, satchel_det_indicator, set_weapon_gun_pose, set_weapon_part_pose,
+    viewmodel_hidden, viewmodel_skin_team,
 };
+pub use pose::{flash_scale, is_set_mortar, mounted_tank_uses_browning};
 use rig::spawn_viewmodel_root;
 
 /// Uniform scale toward the eye applied to the viewmodel (depth compression).
@@ -517,17 +519,20 @@ pub fn sync_viewmodel_system(
         0.0
     };
     let heat_q = (heat_glow * 31.0).round().clamp(0.0, 31.0) as u8;
-    let lightgrid = loaded_map.as_ref().and_then(|m| m.bsp.as_deref()).map(|bsp| {
-        let overbright = asset_params.settings.lightmap_overbright;
-        let dir_sample = sample_viewmodel_lightgrid_et(bsp, *eye, overbright);
-        let key = match dir_sample {
-            Some((ambient, directed, dir)) => {
-                LightgridVariantKey::directional(ambient, directed, dir)
-            }
-            None => LightgridVariantKey::flat(lightgrid_et_tint(bsp, *eye)),
-        };
-        (bsp, dir_sample, key)
-    });
+    let lightgrid = loaded_map
+        .as_ref()
+        .and_then(|m| m.bsp.as_deref())
+        .map(|bsp| {
+            let overbright = asset_params.settings.lightmap_overbright;
+            let dir_sample = sample_viewmodel_lightgrid_et(bsp, *eye, overbright);
+            let key = match dir_sample {
+                Some((ambient, directed, dir)) => {
+                    LightgridVariantKey::directional(ambient, directed, dir)
+                }
+                None => LightgridVariantKey::flat(lightgrid_et_tint(bsp, *eye)),
+            };
+            (bsp, dir_sample, key)
+        });
     let stale = match &lightgrid {
         Some((_, _, key)) => {
             content.last_lightgrid != Some(*key) || content.last_heat_q != Some(heat_q)
@@ -686,8 +691,15 @@ pub fn sync_viewmodel_system(
         let po = part_frame(&assets.anims, part_anim, part.index, old);
         let pf = part_frame(&assets.anims, part_anim, part.index, cur);
         let (positions, normals) = (&mut scratch.positions, &mut scratch.normals);
-        part.anim
-            .update(meshes, po, pf, backlerp, smooth_animations, positions, normals);
+        part.anim.update(
+            meshes,
+            po,
+            pf,
+            backlerp,
+            smooth_animations,
+            positions,
+            normals,
+        );
         (po, pf)
     };
     let mut mortar_part3_legs: Option<(TagPose, Option<TagPose>, Option<TagPose>)> = None;
@@ -751,7 +763,12 @@ pub fn sync_viewmodel_system(
                     if let Some((in_node, out_node)) = light_nodes {
                         let tag = part.anim.tag(tag_idx, po, pf, backlerp);
                         place(&mut nodes, in_node, tag.as_ref(), tag.is_some() && in_range);
-                        place(&mut nodes, out_node, tag.as_ref(), tag.is_some() && !in_range);
+                        place(
+                            &mut nodes,
+                            out_node,
+                            tag.as_ref(),
+                            tag.is_some() && !in_range,
+                        );
                     }
                 }
                 if let Some(needle_node) = sd.needle_node {

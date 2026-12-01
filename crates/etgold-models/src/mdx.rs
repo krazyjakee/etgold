@@ -358,7 +358,6 @@ impl MdxSkeleton {
         );
         Ok(())
     }
-
 }
 
 /// Shared bone info table parser used by both `.mdx` and `.mds`.

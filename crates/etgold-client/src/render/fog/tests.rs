@@ -511,7 +511,7 @@ fn display_space_forward_z_fog_preserves_shadow_contrast_and_matches_et_table() 
     let plain = srgb_decode_vec3(Vec3::splat(0.8) * (1.0 - alpha_mid));
     assert!(att_mid.x > plain.x);
     let behind = railgun.color * alpha_mid;
-    let et_add = srgb_decode_vec3(behind + Vec3::splat(0.8) * (1.0 - alpha_mid))
-        - srgb_decode_vec3(behind);
+    let et_add =
+        srgb_decode_vec3(behind + Vec3::splat(0.8) * (1.0 - alpha_mid)) - srgb_decode_vec3(behind);
     assert!((att_mid - et_add).length() < 1e-5);
 }

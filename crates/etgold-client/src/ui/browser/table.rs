@@ -86,8 +86,7 @@ pub(super) fn render_server_table(
             let w_type = 46.0;
             let w_players = 84.0;
             let w_map = 128.0;
-            let w_name =
-                (table_w - w_fav - w_mod - w_ping - w_type - w_players - w_map).max(120.0);
+            let w_name = (table_w - w_fav - w_mod - w_ping - w_type - w_players - w_map).max(120.0);
 
             // Clickable column header tabs
             ui.horizontal(|ui| {
@@ -195,10 +194,8 @@ pub(super) fn render_server_table(
                 scroll.show_rows(ui, row_h, rows.len(), |ui, row_range| {
                     for idx in row_range {
                         let srv = &rows[idx];
-                        let (row_rect, _) = ui.allocate_exact_size(
-                            egui::vec2(table_w, row_h),
-                            egui::Sense::hover(),
-                        );
+                        let (row_rect, _) = ui
+                            .allocate_exact_size(egui::vec2(table_w, row_h), egui::Sense::hover());
                         let selected = browser.selected == Some(srv.address);
                         let data_rect = egui::Rect::from_min_max(
                             row_rect.min,
@@ -275,9 +272,7 @@ pub(super) fn render_server_table(
                             let mut cell = ui.new_child(
                                 egui::UiBuilder::new()
                                     .max_rect(rect)
-                                    .layout(egui::Layout::left_to_right(
-                                        egui::Align::Center,
-                                    )),
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
                             );
                             cell.set_clip_rect(rect.intersect(scroll_clip));
                             cell.spacing_mut().item_spacing.x = 4.0;
@@ -319,14 +314,10 @@ pub(super) fn render_server_table(
                             let mut cell = ui.new_child(
                                 egui::UiBuilder::new()
                                     .max_rect(rect)
-                                    .layout(egui::Layout::left_to_right(
-                                        egui::Align::Center,
-                                    )),
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
                             );
                             cell.set_clip_rect(rect.intersect(scroll_clip));
-                            cell.label(
-                                egui::RichText::new(&srv.map_name).size(11.5).monospace(),
-                            );
+                            cell.label(egui::RichText::new(&srv.map_name).size(11.5).monospace());
                         }
                         x += w_map;
 
@@ -336,9 +327,7 @@ pub(super) fn render_server_table(
                             let mut cell = ui.new_child(
                                 egui::UiBuilder::new()
                                     .max_rect(rect)
-                                    .layout(egui::Layout::left_to_right(
-                                        egui::Align::Center,
-                                    )),
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
                             );
                             cell.set_clip_rect(rect.intersect(scroll_clip));
                             let players_text = if srv.bot_players > 0 {
@@ -349,9 +338,7 @@ pub(super) fn render_server_table(
                             } else {
                                 format!("{}/{}", srv.human_players, srv.max_players)
                             };
-                            cell.label(
-                                egui::RichText::new(players_text).size(11.5).monospace(),
-                            );
+                            cell.label(egui::RichText::new(players_text).size(11.5).monospace());
                         }
                         x += w_players;
 
@@ -361,9 +348,7 @@ pub(super) fn render_server_table(
                             let mut cell = ui.new_child(
                                 egui::UiBuilder::new()
                                     .max_rect(rect)
-                                    .layout(egui::Layout::left_to_right(
-                                        egui::Align::Center,
-                                    )),
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
                             );
                             cell.set_clip_rect(rect.intersect(scroll_clip));
                             let gametype = extras
@@ -386,9 +371,7 @@ pub(super) fn render_server_table(
                             let mut cell = ui.new_child(
                                 egui::UiBuilder::new()
                                     .max_rect(rect)
-                                    .layout(egui::Layout::left_to_right(
-                                        egui::Align::Center,
-                                    )),
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
                             );
                             cell.set_clip_rect(rect.intersect(scroll_clip));
                             let ping_color = if srv.ping_ms < 60 {
@@ -398,13 +381,12 @@ pub(super) fn render_server_table(
                             } else {
                                 egui_colors::ACCENT_CRIMSON
                             };
-                            let ping_text = if srv.ping_ms
-                                >= crate::bridge::master::UNREACHABLE_PING_MS
-                            {
-                                "---".to_owned()
-                            } else {
-                                format!("{} ms", srv.ping_ms)
-                            };
+                            let ping_text =
+                                if srv.ping_ms >= crate::bridge::master::UNREACHABLE_PING_MS {
+                                    "---".to_owned()
+                                } else {
+                                    format!("{} ms", srv.ping_ms)
+                                };
                             cell.label(
                                 egui::RichText::new(ping_text)
                                     .size(11.5)
@@ -420,9 +402,7 @@ pub(super) fn render_server_table(
                             let mut cell = ui.new_child(
                                 egui::UiBuilder::new()
                                     .max_rect(rect)
-                                    .layout(egui::Layout::left_to_right(
-                                        egui::Align::Center,
-                                    )),
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
                             );
                             cell.set_clip_rect(rect.intersect(scroll_clip));
                             cell.spacing_mut().item_spacing.x = 4.0;
@@ -457,8 +437,7 @@ pub(super) fn render_server_table(
                                 }
                                 ModCompatibility::Unsupported { mod_name, reason } => {
                                     if let Some(tex) = icon_tex {
-                                        draw_icon(&mut cell, tex, 14.0)
-                                            .on_hover_text(reason);
+                                        draw_icon(&mut cell, tex, 14.0).on_hover_text(reason);
                                         cell.label(
                                             egui::RichText::new(mod_name)
                                                 .size(11.0)
@@ -484,26 +463,20 @@ pub(super) fn render_server_table(
                             let mut cell = ui.new_child(
                                 egui::UiBuilder::new()
                                     .max_rect(cell_rect(x, w_fav))
-                                    .layout(egui::Layout::left_to_right(
-                                        egui::Align::Center,
-                                    )),
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
                             );
                             cell.spacing_mut().item_spacing.x = 2.0;
                             let is_fav = browser.is_favorite(srv.address);
                             if cell
                                 .add(
                                     egui::Button::new(
-                                        egui::RichText::new(if is_fav {
-                                            "★"
-                                        } else {
-                                            "☆"
-                                        })
-                                        .size(12.0)
-                                        .color(if is_fav {
-                                            egui_colors::ACCENT_GOLD
-                                        } else {
-                                            egui_colors::TEXT_MUTED
-                                        }),
+                                        egui::RichText::new(if is_fav { "★" } else { "☆" })
+                                            .size(12.0)
+                                            .color(if is_fav {
+                                                egui_colors::ACCENT_GOLD
+                                            } else {
+                                                egui_colors::TEXT_MUTED
+                                            }),
                                     )
                                     .frame(false),
                                 )

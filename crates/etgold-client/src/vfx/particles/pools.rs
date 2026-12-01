@@ -156,18 +156,6 @@ pub struct BurstEffectPool {
 }
 
 impl BurstEffectPool {
-    /// Total pooled emitter entities across every archetype ring.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.rings.values().map(|r| r.entities.len()).sum()
-    }
-
-    /// Returns `true` when no pooled emitter has been spawned yet.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
     /// Empties every ring (map change / disconnect), returning the emitters to despawn so their
     /// GPU particle slabs are released instead of lingering into the next level.
     pub fn drain_entities(&mut self) -> Vec<Entity> {
@@ -428,7 +416,9 @@ impl BurstEmitter<'_, '_, '_> {
         cap: u32,
         transform: Transform,
     ) {
-        self.emit_with(commands, archetype, handle, base, cap, transform, None, None);
+        self.emit_with(
+            commands, archetype, handle, base, cap, transform, None, None,
+        );
     }
 
     /// [`Self::emit`] with an optional `#200` scene-depth material and first-person muzzle
@@ -666,7 +656,13 @@ impl ShellShot {
     #[allow(clippy::type_complexity)]
     fn state(
         &self,
-    ) -> (Transform, Visibility, ShellCasingPhysics, EphemeralVfx, PooledShellCasing) {
+    ) -> (
+        Transform,
+        Visibility,
+        ShellCasingPhysics,
+        EphemeralVfx,
+        PooledShellCasing,
+    ) {
         (
             Transform::from_translation(self.pos).with_scale(Vec3::splat(self.model.size_scale())),
             Visibility::Inherited,
@@ -713,11 +709,21 @@ impl ShellShot {
         match brass_parts.map(|p| p.as_slice()) {
             Some([(mesh, ModelMaterial::Standard(mat))]) => self.insert_with_bounce(
                 commands.spawn_empty(),
-                (self.state(), Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), shadowless),
+                (
+                    self.state(),
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(mat.clone()),
+                    shadowless,
+                ),
             ),
             Some([(mesh, ModelMaterial::Enhanced(mat))]) => self.insert_with_bounce(
                 commands.spawn_empty(),
-                (self.state(), Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), shadowless),
+                (
+                    self.state(),
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(mat.clone()),
+                    shadowless,
+                ),
             ),
             Some(parts) if !parts.is_empty() => {
                 let root = self.insert_with_bounce(commands.spawn_empty(), self.state());

@@ -5,13 +5,13 @@ use bevy::prelude::*;
 use etgold_bsp::BspMap;
 use etgold_shader::DeformVertexes;
 
-use crate::render::coords::et_to_bevy_pos;
-use crate::render::image_quality::RenderCvarState;
-use crate::render::presets::RenderSettings;
 use super::deforms::*;
 use super::inline_models::*;
 use super::pvs::*;
 use super::*;
+use crate::render::coords::et_to_bevy_pos;
+use crate::render::image_quality::RenderCvarState;
+use crate::render::presets::RenderSettings;
 use etgold_bsp::{
     BSP_MAGIC, BSP_VERSION, BspHeader, BspLeaf, BspNode, BspPlane, BspVisData, LUMP_COUNT,
     LightGrid, LumpDirEntry,
@@ -99,9 +99,7 @@ fn inline_brush_rotation_is_identity_at_zero_angles_and_turns_model_forward() {
     assert!((q * Vec3::X - Vec3::NEG_Z).length() < 1e-5);
     // Same convention as the live brush pose (`bridge::world::model_rotation`).
     let a = glam::Vec3::new(10.0, 33.0, -5.0);
-    assert!(
-        inline_brush_rotation(a).abs_diff_eq(crate::bridge::world::model_rotation(a), 1e-5)
-    );
+    assert!(inline_brush_rotation(a).abs_diff_eq(crate::bridge::world::model_rotation(a), 1e-5));
 }
 
 #[test]
@@ -147,12 +145,7 @@ fn area_mask_bits_follow_r_mark_leaves() {
     let behind_door = PvsCluster::single(1);
     assert!(behind_door.is_visible_through_areas(&bsp, 0, &areas, &AreaMask::default()));
     assert!(!behind_door.is_visible_through_areas(&bsp, 0, &areas, &AreaMask(vec![0b10])));
-    assert!(PvsCluster::single(0).is_visible_through_areas(
-        &bsp,
-        0,
-        &areas,
-        &AreaMask(vec![0b10])
-    ));
+    assert!(PvsCluster::single(0).is_visible_through_areas(&bsp, 0, &areas, &AreaMask(vec![0b10])));
     // Outside the clustered world (`viewCluster == -1`) ET draws everything.
     assert!(behind_door.is_visible_through_areas(&bsp, -1, &areas, &AreaMask(vec![0b10])));
 }

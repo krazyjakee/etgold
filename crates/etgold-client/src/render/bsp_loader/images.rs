@@ -148,10 +148,11 @@ fn decode_with_limits(bytes: &[u8], format: Option<ImageFormat>) -> Option<RgbaI
     Some(rgba)
 }
 
-fn decode_image_bytes(bytes: &[u8], path: &str) -> Option<RgbaImage> {
-    // TGA has no magic header, so magic-byte sniffing cannot auto-detect it; use the
-    // filename extension first and fall back to magic-byte sniffing, enforcing dimension
-    // and allocation limits on untrusted assets (#360).
+/// Decodes `.tga` / `.jpg` / `.png` / `.dds` bytes to RGBA8, enforcing dimension and allocation
+/// limits on untrusted assets (#360). TGA has no magic header, so the filename extension is tried
+/// first, then magic-byte sniffing.
+#[must_use]
+pub fn decode_rgba(bytes: &[u8], path: &str) -> Option<RgbaImage> {
     if let Some((_, ext)) = path.rsplit_once('.')
         && let Some(fmt) = ImageFormat::from_extension(ext)
         && let Some(rgba) = decode_with_limits(bytes, Some(fmt))
@@ -204,7 +205,7 @@ pub(crate) fn decode_rgba_from_vfs(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
     // Prefer highest-precedence VFS layer across all candidate extensions.
     let mut failed_candidate: Option<String> = None;
     if let Ok((resolved, bytes)) = vfs.read_first_by_layer_precedence(&candidates) {
-        if let Some(rgba) = decode_image_bytes(&bytes, resolved) {
+        if let Some(rgba) = decode_rgba(&bytes, resolved) {
             return Some(rgba);
         }
         failed_candidate = Some(resolved.to_owned());
@@ -221,7 +222,7 @@ pub(crate) fn decode_rgba_from_vfs(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
         }
         if vfs.exists(candidate)
             && let Ok(bytes) = vfs.read_bytes(candidate)
-            && let Some(rgba) = decode_image_bytes(&bytes, candidate)
+            && let Some(rgba) = decode_rgba(&bytes, candidate)
         {
             return Some(rgba);
         }

@@ -2,8 +2,8 @@ use bevy::asset::{AssetPlugin, RenderAssetUsages};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use etgold_bsp::{
     BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspDrawVert, BspFace, BspHeader, BspLeaf,
-    BspMap, BspModel, BspNode, BspPlane, BspShader, BspVisData, FaceType, LUMP_COUNT,
-    LightGrid, LumpDirEntry,
+    BspMap, BspModel, BspNode, BspPlane, BspShader, BspVisData, FaceType, LUMP_COUNT, LightGrid,
+    LumpDirEntry,
 };
 use etgold_physics::{CONTENTS_SOLID, CONTENTS_WATER, ClipMap, MASK_WATER};
 
@@ -49,8 +49,7 @@ fn make_quad(
 #[test]
 fn water_subdivision_enforces_vertex_budget_and_skips_waterfalls() {
     // Horizontal 512x512 ocean quad subdivides cleanly at tier 1 & tier 2 with finite attrs.
-    let (mut p, mut n, mut uv0, mut uv1, mut c, mut t, mut idx) =
-        make_quad(512.0, [0.0, 1.0, 0.0]);
+    let (mut p, mut n, mut uv0, mut uv1, mut c, mut t, mut idx) = make_quad(512.0, [0.0, 1.0, 0.0]);
     let mut budget = MAX_ADAPTIVE_WATER_VERTICES;
     let added = subdivide_horizontal_water_mesh(
         &mut WaterSubdivGeometry {
@@ -123,8 +122,7 @@ fn water_subdivision_enforces_vertex_budget_and_skips_waterfalls() {
 #[test]
 fn edge_and_small_pool_damping_pin_boundaries_and_attenuate_basins() {
     // Large subdivided ocean quad: boundary vertices pinned (0.0), interior vertices > 0.5.
-    let (mut p, mut n, mut uv0, mut uv1, mut c, mut t, mut idx) =
-        make_quad(512.0, [0.0, 1.0, 0.0]);
+    let (mut p, mut n, mut uv0, mut uv1, mut c, mut t, mut idx) = make_quad(512.0, [0.0, 1.0, 0.0]);
     let mut budget = MAX_ADAPTIVE_WATER_VERTICES;
     subdivide_horizontal_water_mesh(
         &mut WaterSubdivGeometry {
@@ -179,8 +177,7 @@ fn edge_and_small_pool_damping_pin_boundaries_and_attenuate_basins() {
 
 #[test]
 fn water_waves_animate_live_and_restore_bit_for_bit_on_classic_or_water_quality_zero() {
-    let (mut p, mut n, mut uv0, mut uv1, mut c, mut t, mut idx) =
-        make_quad(512.0, [0.0, 1.0, 0.0]);
+    let (mut p, mut n, mut uv0, mut uv1, mut c, mut t, mut idx) = make_quad(512.0, [0.0, 1.0, 0.0]);
     let mut budget = MAX_ADAPTIVE_WATER_VERTICES;
     subdivide_horizontal_water_mesh(
         &mut WaterSubdivGeometry {
@@ -548,8 +545,7 @@ fn fully_pinned_water_returns_none_and_paused_or_culled_water_emits_no_uploads()
     );
 
     // Subdivided ocean quad: off-screen or paused frames must not emit AssetEvent::Modified.
-    let (mut p, mut n, mut uv0, mut uv1, mut c, mut t, mut idx) =
-        make_quad(512.0, [0.0, 1.0, 0.0]);
+    let (mut p, mut n, mut uv0, mut uv1, mut c, mut t, mut idx) = make_quad(512.0, [0.0, 1.0, 0.0]);
     let mut budget = MAX_ADAPTIVE_WATER_VERTICES;
     subdivide_horizontal_water_mesh(
         &mut WaterSubdivGeometry {
@@ -642,9 +638,8 @@ fn smooth_animations_lifts_near_water_throttle_while_preserving_far_and_paused_b
     let far_d2 = 1500.0_f32 * 1500.0;
     assert_eq!(water_wave_update_interval(near_d2, true), 0.0);
     assert!(
-        (water_wave_update_interval(near_d2, false)
-            - f64::from(WATER_WAVES_NEAR_UPDATE_INTERVAL))
-        .abs()
+        (water_wave_update_interval(near_d2, false) - f64::from(WATER_WAVES_NEAR_UPDATE_INTERVAL))
+            .abs()
             < 1e-6
     );
     assert!(
@@ -653,8 +648,7 @@ fn smooth_animations_lifts_near_water_throttle_while_preserving_far_and_paused_b
             < 1e-6
     );
 
-    let (mut p, mut n, mut uv0, mut uv1, mut c, mut t, mut idx) =
-        make_quad(512.0, [0.0, 1.0, 0.0]);
+    let (mut p, mut n, mut uv0, mut uv1, mut c, mut t, mut idx) = make_quad(512.0, [0.0, 1.0, 0.0]);
     let mut budget = MAX_ADAPTIVE_WATER_VERTICES;
     subdivide_horizontal_water_mesh(
         &mut WaterSubdivGeometry {
@@ -740,8 +734,7 @@ fn smooth_animations_lifts_near_water_throttle_while_preserving_far_and_paused_b
     // Long-uptime `f64` precision check: wave displacement still advances smoothly at 360 Hz
     // after 100,000 seconds without f32 drift.
     let (d0, _) = evaluate_water_wave(128.0, 128.0, 100_000.0, 1.0, Vec3::Y);
-    let (d1, _) =
-        evaluate_water_wave(128.0, 128.0, 100_000.0 + (1.0 / 360.0), 1.0, Vec3::Y);
+    let (d1, _) = evaluate_water_wave(128.0, 128.0, 100_000.0 + (1.0 / 360.0), 1.0, Vec3::Y);
     assert!(d0.is_finite() && d1.is_finite());
     assert!((d1 - d0).length() > 1e-4, "360 Hz step must remain smooth");
 }

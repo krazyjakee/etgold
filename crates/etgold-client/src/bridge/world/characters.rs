@@ -1,7 +1,7 @@
 //! Player and corpse `.char` selection (`CG_CharacterForClientinfo`, Covert Ops disguises).
 
-use etgold_cgame::{Team as CgTeam, WeaponId};
 use etgold_cgame::bg_public::{PW_OPS_CLASS_1, PW_OPS_DISGUISED};
+use etgold_cgame::{Team as CgTeam, WeaponId};
 
 use super::ET_CORPSE;
 use super::ET_PLAYER;

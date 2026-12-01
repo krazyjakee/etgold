@@ -10,10 +10,10 @@ use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use etgold_bsp::{BspFace, BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType};
 use etgold_physics::{SURF_NODRAW, SURF_SKY};
-use etgold_shader::{DeformVertexes, MapSource, ShaderDef, TcGen};
 use etgold_shader::eval::{
     AUTOSPRITE_QUAD_UVS, deform_hides_surface, has_animated_deform, has_autosprite,
 };
+use etgold_shader::{DeformVertexes, MapSource, ShaderDef, TcGen};
 
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos, et_to_bevy_tangent};
 use crate::render::lighting::{LightmapTile, MapLightmaps};
@@ -225,7 +225,12 @@ impl MeshBatchBuilder {
         mapped.to_array()
     }
 
-    pub(super) fn capture_deform_vertex(&mut self, position: glam::Vec3, normal: glam::Vec3, uv: glam::Vec2) {
+    pub(super) fn capture_deform_vertex(
+        &mut self,
+        position: glam::Vec3,
+        normal: glam::Vec3,
+        uv: glam::Vec2,
+    ) {
         if let Some(capture) = self.deform.as_mut() {
             capture.et_positions.push(position);
             capture.et_normals.push(normal);

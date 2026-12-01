@@ -15,9 +15,8 @@ use etgold_physics::{CONTENTS_BODY, DynamicEntityCollider, angle_vectors};
 use glam::{Mat3, Vec3};
 use serde::{Deserialize, Serialize};
 
-pub use crate::bg_public::EF_PATH_LINK;
 use crate::bg_public::{
-    EF_FAKEBMODEL, EF_NONSOLID_BMODEL, EF_TELEPORT_BIT, ET_BEAM_2, ET_EBS_FIRETEAM,
+    EF_FAKEBMODEL, EF_NONSOLID_BMODEL, EF_PATH_LINK, EF_TELEPORT_BIT, ET_BEAM_2, ET_EBS_FIRETEAM,
     ET_EBS_SHOUTCAST, ET_ITEM, ET_MOVER, ET_OID_TRIGGER, ET_TELEPORT_TRIGGER,
 };
 use crate::splines::SplinePaths;
@@ -25,12 +24,12 @@ use crate::splines::SplinePaths;
 mod movers;
 mod trajectory;
 
+pub(crate) use movers::carry_point_with_mover;
 pub use movers::{
     adjust_position_for_mover_num, angles_to_axis, attach_to_tag, axis_to_angles,
     entity_transform_at,
 };
 use movers::{adjust_position_for_mover_num_sorted, find_entity_sorted};
-pub(crate) use movers::carry_point_with_mover;
 pub use trajectory::{
     beam_endpoints_at, bg_evaluate_trajectory, bg_evaluate_trajectory_delta,
     bg_evaluate_trajectory_delta_with_gravity, bg_evaluate_trajectory_ex,

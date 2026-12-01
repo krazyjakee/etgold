@@ -521,7 +521,13 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         let caster = batch
             .shadow_caster_group
             .and_then(|group_idx| caster_entities.get(group_idx).copied());
-        spawn_world_batch(&mut params.commands, &mut params.meshes, batch, material, caster);
+        spawn_world_batch(
+            &mut params.commands,
+            &mut params.meshes,
+            batch,
+            material,
+            caster,
+        );
     }
 
     let volumetric_beams = params.settings.preset == VisualPreset::EtGold;
@@ -591,7 +597,9 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
                         &mut params.beam_materials,
                     );
                     params.commands.spawn((
-                        Name::new(format!("InlineModel_{model_idx}_beam_{part_idx}_{beam_idx}")),
+                        Name::new(format!(
+                            "InlineModel_{model_idx}_beam_{part_idx}_{beam_idx}"
+                        )),
                         MapEntity,
                         beam,
                         placement.transform,

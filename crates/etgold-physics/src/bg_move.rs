@@ -30,8 +30,8 @@ use crate::pmove::{
 };
 use crate::slide::{OVERCLIP, pm_clip_velocity, pm_slide_move, pm_step_slide_move};
 use crate::weapon::{
-    ANIM_TOGGLEBIT, WEAP_ALTSWITCHFROM, WEAP_ALTSWITCHTO, WEAPON_TYPE_MORTAR, WEAPON_TYPE_SCOPED,
-    SK_HEAVY_WEAPONS, WEAPON_TYPE_SET, WeaponState, weapon_entry, weapon_has_all_types,
+    ANIM_TOGGLEBIT, SK_HEAVY_WEAPONS, WEAP_ALTSWITCHFROM, WEAP_ALTSWITCHTO, WEAPON_TYPE_MORTAR,
+    WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET, WeaponState, weapon_entry, weapon_has_all_types,
     weapon_has_type,
 };
 use crate::wet_move::{PRONE_VIEWHEIGHT, PW_ADRENALINE, STAND_MAXS, STAND_MINS, STAT_SPRINTTIME};

@@ -220,7 +220,12 @@ pub fn update_q3_materials_system(
         }
     }
     if inputs_changed {
-        sync_shared_uniforms(&mut shared, fog.as_deref(), render_cvars.as_deref(), &mut materials);
+        sync_shared_uniforms(
+            &mut shared,
+            fog.as_deref(),
+            render_cvars.as_deref(),
+            &mut materials,
+        );
     } else if !shared.shared.is_default() && !scratch_ids.is_empty() {
         // O(delta): only newly added materials need the current shared fog / overbright uniforms.
         for id in scratch_ids.drain(..) {

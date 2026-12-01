@@ -254,9 +254,7 @@ pub(super) fn poll_input_system(
         }
     }
 
-    let suppressed = |key: InputKey, command: &str| {
-        matches!(key, InputKey::Pad(pad) if gamepad::is_analog_translated(pad, command, &settings.joy))
-    };
+    let suppressed = |key: InputKey, command: &str| matches!(key, InputKey::Pad(pad) if gamepad::is_analog_translated(pad, command, &settings.joy));
     // A shoutcaster's F1-F12 follow players instead of firing their binds
     // (`CGAME_EVENT_SHOUTCAST`).
     if shoutcaster.is_some_and(|sc| sc.follow_keys_active) {

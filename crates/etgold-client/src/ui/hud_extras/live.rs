@@ -7,9 +7,11 @@ use etgold_cgame::{
     CGameState, GT_WOLF_LMS, PlayerClass as CgClass, Team as CgTeam, TeamLandmineSupply, WeaponId,
 };
 use etgold_net::PlayerState;
-use etgold_physics::{EntityFlags, GameProfile, HOLDBREATHTIME, PW_ADRENALINE, PmFlags, owns_weapon};
-use etgold_physics::pmove::{PERS_TEAM, STAT_AIRLEFT, STAT_HEALTH, STAT_PLAYER_CLASS};
 use etgold_physics::STAT_SPRINTTIME;
+use etgold_physics::pmove::{PERS_TEAM, STAT_AIRLEFT, STAT_HEALTH, STAT_PLAYER_CLASS};
+use etgold_physics::{
+    EntityFlags, GameProfile, HOLDBREATHTIME, PW_ADRENALINE, PmFlags, owns_weapon,
+};
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
@@ -18,10 +20,10 @@ use crate::input::{InputKey, KeyBindTable};
 use crate::ui::overlays::ResolvedCursorHint;
 use crate::ui::state::{HudViewModel, UiScreen};
 
-use super::{BannerPrint, RANK_MINI_NAMES, SPRINTTIME, strip_banner_chat};
 use super::charge::{ChargeBar, ChargeInputs, charge_bar};
 use super::mortar::{MortarTracker, is_set_mortar};
 use super::skills::{SkillColumn, skill_blocks, skill_columns};
+use super::{BannerPrint, RANK_MINI_NAMES, SPRINTTIME, strip_banner_chat};
 
 /// Snapshot-derived values of the components in this module.
 #[derive(Resource, Debug, Clone, Default, PartialEq)]

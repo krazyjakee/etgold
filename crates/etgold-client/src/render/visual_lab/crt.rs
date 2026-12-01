@@ -42,8 +42,7 @@ const CRT_MONITOR_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("e7601d00-93a1-4b22-8f64-000000001377");
 
 /// Embedded CRT monitor shader source (WESL).
-const CRT_MONITOR_SHADER_SOURCE: &str =
-    include_str!("../../../assets/shaders/crt_monitor.wgsl");
+const CRT_MONITOR_SHADER_SOURCE: &str = include_str!("../../../assets/shaders/crt_monitor.wgsl");
 
 /// Maximum barrel curvature factor at `r_expCrtCurvature 1.0` (matches `ninja-master` `100 * 0.0018`).
 const CRT_MAX_CURVATURE: f32 = 0.18;

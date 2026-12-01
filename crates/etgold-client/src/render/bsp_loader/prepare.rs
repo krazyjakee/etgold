@@ -16,28 +16,29 @@ use etgold_vfs::Vfs;
 
 use super::inline_models::{inline_placements, prepare_inline_models};
 use super::{
-    MeshBatchBuilder, OfflineSpin, PvsCluster, Q3DeformedSurface, StagedImages, TextureCache, build_face_cluster_map, decode_rgba_from_vfs, load_shader_textures, only_cache_holds, placed_bounds_et,
+    MeshBatchBuilder, OfflineSpin, PvsCluster, Q3DeformedSurface, StagedImages, TextureCache,
+    build_face_cluster_map, decode_rgba_from_vfs, load_shader_textures, only_cache_holds,
+    placed_bounds_et,
 };
 use crate::render::characters::CharacterCache;
-use crate::vfx::SkyCeilingMap;
 use crate::render::coords::{et_angles_to_bevy_quat, et_to_bevy_pos};
 use crate::render::deluxemap::{MapDeluxemaps, build_map_deluxemaps};
 use crate::render::image_quality::{RenderCvarState, StreamSurfaceBound};
 use crate::render::lighting::{MapLightmaps, build_map_lightmaps};
 use crate::render::material::{
-    Q3LightingModel, is_fog_only_shader,
-    lighting_model, map_alpha_mode, material_is_unlit,
+    Q3LightingModel, is_fog_only_shader, lighting_model, map_alpha_mode, material_is_unlit,
 };
 use crate::render::presets::RenderSettings;
 use crate::render::sky::PrefetchedSkyFarbox;
-use crate::render::visual_lab::{VisualLabFoliageSway, adaptive_patch_subdivisions};
 use crate::render::visual_lab::alpha_shadows::AlphaCutoutShadowBatch;
 use crate::render::visual_lab::tinted_glass::{
     TintedGlassProjections, evaluate_tinted_glass_color, extract_tinted_glass_projections,
     is_translucent_glass_shader,
 };
 use crate::render::visual_lab::water_waves::VisualLabWaterWaves;
+use crate::render::visual_lab::{VisualLabFoliageSway, adaptive_patch_subdivisions};
 use crate::render::weapons::WeaponAssetCache;
+use crate::vfx::SkyCeilingMap;
 
 /// Choose a sensible initial viewer camera [`Transform`] in Bevy Y-up space from map spawn entities.
 #[must_use]
@@ -356,7 +357,9 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     // compiles with the exact `DISTANCE_FOG` state this map needs (e.g. off on `fueldump`, on on
     // `oasis` / `radar` / `goldrush` / `battery`). Maps with liquids count as fogged: their
     // camera keeps an inert fog so diving underwater never recompiles the world's pipelines.
-    let has_global_fog = crate::render::fog::map_fog_sources(&bsp, &shaders).0.is_some();
+    let has_global_fog = crate::render::fog::map_fog_sources(&bsp, &shaders)
+        .0
+        .is_some();
     let needs_fog_pipeline = has_global_fog || crate::render::fog::map_has_liquid(&bsp);
     fog_hint.store(if needs_fog_pipeline { 2 } else { 1 }, Ordering::Release);
 
@@ -511,7 +514,12 @@ fn run_bsp_passes(
     map_name: &str,
     overbright: f32,
     images: &mut StagedImages,
-) -> (SkyCeilingMap, Arc<ClipMap>, Vec<BTreeSet<i32>>, MapLightmaps) {
+) -> (
+    SkyCeilingMap,
+    Arc<ClipMap>,
+    Vec<BTreeSet<i32>>,
+    MapLightmaps,
+) {
     // Always rasterize `SkyCeilingMap` so HDR Sky IBL shelter masking (#10) suppresses outdoor
     // sky reflections inside bunkers/tunnels on both dry and weather maps.
     let ceiling = || {
@@ -674,7 +682,12 @@ impl MapTextureSources<'_> {
     }
 
     /// Loads every texture of model shader `name`.
-    fn load_model_shader(&self, name: &str, textures: &mut TextureCache, images: &mut StagedImages) {
+    fn load_model_shader(
+        &self,
+        name: &str,
+        textures: &mut TextureCache,
+        images: &mut StagedImages,
+    ) {
         crate::render::models::prewarm_model_shader_textures(
             name,
             self.vfs,

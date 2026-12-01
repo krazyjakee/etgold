@@ -5,8 +5,8 @@ use bevy::prelude::*;
 use crate::input::{
     BindKeyInput, ConsoleCommandEvent, GamepadTelemetry, InputState, PadKey, PadKeyInput,
 };
-use crate::ui::{UiOverlays, UiScreen};
 use crate::ui::ingame_menu::IngameMenuState;
+use crate::ui::{UiOverlays, UiScreen};
 
 use super::{QuickMessageMenu, WHEEL_POINTER_RANGE, WHEEL_STICK_THRESHOLD, wheel_hover};
 

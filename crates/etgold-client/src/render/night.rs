@@ -32,14 +32,11 @@ use bevy::post_process::auto_exposure::{AutoExposure, AutoExposureCompensationCu
 use bevy::post_process::bloom::bloom;
 use bevy::prelude::*;
 use bevy::render::extract_component::{
-    ExtractComponent, ExtractComponentPlugin,
-    UniformComponentPlugin,
+    ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin,
 };
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::{
-    Extent3d,
-    ShaderType, SpecializedRenderPipelines, TextureDimension,
-    TextureFormat,
+    Extent3d, ShaderType, SpecializedRenderPipelines, TextureDimension, TextureFormat,
 };
 use bevy::render::view::prepare_view_targets;
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
@@ -55,7 +52,11 @@ use super::visual_lab::{CachedEffectiveVisualLab, VisualLabConfig};
 use crate::vfx::SkyCeilingMap;
 
 mod pipeline;
-pub use pipeline::*;
+pub(in crate::render) use pipeline::night_lighting_pass;
+use pipeline::{
+    NightLightingPipeline, configure_night_lighting_depth_usage, init_night_lighting_pipeline,
+    prepare_night_lighting_pipelines,
+};
 
 /// Stable handle of the embedded `night_lighting.wgsl` post-process shader.
 pub const NIGHT_LIGHTING_SHADER_HANDLE: Handle<Shader> =
@@ -950,4 +951,3 @@ mod tests {
         assert!(build_night_shelter_texture(&SkyCeilingMap::empty()).is_none());
     }
 }
-

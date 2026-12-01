@@ -280,8 +280,7 @@ pub fn is_fog_only_shader(shader: &ShaderDef) -> bool {
 /// `RB_IterateStagesGeneric`; `fog off` only matters on `nofog` shaders, #279).
 #[must_use]
 pub fn shader_uses_global_fog(shader: &ShaderDef) -> bool {
-    !shader.no_fog
-        || primary_diffuse_stage(shader).is_some_and(|stage| stage.fog == Some(true))
+    !shader.no_fog || primary_diffuse_stage(shader).is_some_and(|stage| stage.fog == Some(true))
 }
 
 /// Pipeline depth flags of `shader` ([`Q3_FLAG_DEPTH_WRITE_ON`] / `_OFF`, [`Q3_FLAG_DEPTH_EQUAL`]):
@@ -674,11 +673,7 @@ pub fn standard_pbr_scalars(
 
 /// `StandardMaterial::specular_transmission` of a surface: see-through blended water refracts
 /// the scene behind it unless the preset turns water quality off.
-pub(super) fn water_transmission(
-    is_water: bool,
-    alpha_mode: AlphaMode,
-    water_quality: f32,
-) -> f32 {
+pub(super) fn water_transmission(is_water: bool, alpha_mode: AlphaMode, water_quality: f32) -> f32 {
     if is_water && alpha_mode == AlphaMode::Blend && water_quality > 0.05 {
         1.0
     } else {

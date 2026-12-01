@@ -13,9 +13,11 @@ use crate::ui::state::{CvarStore, UiScreen};
 use crate::ui::vfs_assets::{UiVfsImages, VfsImageSlot, ensure_ui_image, vfs_image_bundle};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
 
-use super::{BannerPrint, MORTAR_TARGET, MORTAR_TARGET_ARROW, SKILL_BLOCKS, SKILL_PICS, SKILL_STAR};
 use super::live::{HudExtrasState, artillery_hint_text};
 use super::skills::SkillBlock;
+use super::{
+    BannerPrint, MORTAR_TARGET, MORTAR_TARGET_ARROW, SKILL_BLOCKS, SKILL_PICS, SKILL_STAR,
+};
 
 /// Stock `clipbar` rectangle.
 const CLIP_BAR_RECT: VRect = VRect::new(610.0, 388.0, 12.0, 72.0);

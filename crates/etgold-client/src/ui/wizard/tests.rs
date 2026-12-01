@@ -73,8 +73,7 @@ fn etkey_detection_and_import_keep_identity() {
 
     let etgold_home = root.join(".etgold");
     let mut cvars = CvarRegistry::new();
-    let guid =
-        finalize_player_identity(&mut cvars, &etgold_home, Some(&found[0].path)).unwrap();
+    let guid = finalize_player_identity(&mut cvars, &etgold_home, Some(&found[0].path)).unwrap();
     assert_eq!(guid, "101C78A2CF5FAAFA3B38855362F6F579");
     assert_eq!(cvars.get_str("cl_guid"), Some(guid.as_str()));
 
@@ -93,9 +92,11 @@ fn candidate_paths_include_linux_windows_macos_steam_gog_and_flatpak() {
     assert!(candidates.contains(&home.join("etlegacy")));
     assert!(candidates.contains(&home.join(".etlegacy")));
     assert!(candidates.contains(&home.join(".var/app/com.etlegacy.ETLegacy/data/etlegacy")));
-    assert!(candidates.contains(
-        &home.join(".local/share/Steam/steamapps/common/Wolfenstein Enemy Territory")
-    ));
+    assert!(
+        candidates.contains(
+            &home.join(".local/share/Steam/steamapps/common/Wolfenstein Enemy Territory")
+        )
+    );
     assert!(candidates.contains(&PathBuf::from("/usr/share/games/et")));
     assert!(candidates.contains(&home.join("Library/Application Support/etlegacy")));
     assert!(candidates.contains(&PathBuf::from(

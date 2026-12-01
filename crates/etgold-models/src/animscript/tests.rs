@@ -1,7 +1,7 @@
 use super::parse::tokenize;
 use super::*;
-use crate::error::ModelError;
 use crate::anim::AnimGroup;
+use crate::error::ModelError;
 
 const GROUP: &str = r#"animgroup
 {
@@ -246,8 +246,7 @@ fn parse_errors_are_reported_with_lines() {
     let unterminated = "ANIMATIONS\nSTATE COMBAT\n{\n idle\n {\n";
     assert!(AnimScript::parse(unterminated, &mut anims).is_err());
     // unknown weapons are only warnings
-    let s =
-        AnimScript::parse("DEFINES\nset weapons x = Raygun AND Luger\n", &mut anims).unwrap();
+    let s = AnimScript::parse("DEFINES\nset weapons x = Raygun AND Luger\n", &mut anims).unwrap();
     assert_eq!(s.warnings.len(), 1);
     assert_eq!(s.defines[cond::WEAPON][0].1, 1 << 2);
 }

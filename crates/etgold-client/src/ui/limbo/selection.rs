@@ -2,7 +2,9 @@
 
 use bevy::prelude::*;
 use bevy_egui::egui;
-use etgold_cgame::{CGameState, PlayerClass as CgClass, Team as CgTeam, TeamRestrictions, WeaponId};
+use etgold_cgame::{
+    CGameState, PlayerClass as CgClass, Team as CgTeam, TeamRestrictions, WeaponId,
+};
 
 use crate::ui::state::{LimboViewModel, PlayerClass, Team};
 use crate::ui::theme::egui_colors;

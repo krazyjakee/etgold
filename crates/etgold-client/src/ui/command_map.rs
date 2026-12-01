@@ -35,7 +35,6 @@ mod objectives;
 mod paint;
 mod projection;
 
-pub use projection::{MapProjection, compass_rotation_deg, rotate};
 pub use icons::{LiveMapView, MapIcon, MapIconKind, MapIconPriority, collect_map_icons_into};
 pub use objectives::{PrimaryObjectiveSummary, format_map_distance, primary_objective_summary};
 pub use paint::{
@@ -43,6 +42,7 @@ pub use paint::{
     objective_breathe_alpha, paint_map_background, paint_map_icons, priority_accent_color,
     team_color,
 };
+pub use projection::{MapProjection, compass_rotation_deg, rotate};
 
 /// `AUTOMAP_ZOOM`: default `cg_automapZoom`.
 pub const AUTOMAP_ZOOM_DEFAULT: f32 = 5.159;
@@ -64,7 +64,6 @@ const ET_TANK_INDICATOR_DEAD: i32 = 39;
 const UNIT_TO_METER: f32 = 0.0254;
 /// `UNIT_TO_FEET` (Quake units to feet).
 const UNIT_TO_FEET: f32 = 0.083_333_3;
-
 
 /// Icon art loaded once per VFS (missing files fall back to procedural shapes).
 pub const MAP_ICON_PATHS: &[&str] = &[

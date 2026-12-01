@@ -5,20 +5,23 @@ use super::classify::{
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use super::buffered::{BUFFERED_SOUND_FALLBACK_MS, MAX_BUFFERED_SOUND_SCRIPTS};
 use super::spawn::streamed_wav_sample;
 use super::*;
 use crate::audio::buses::{EffectsBusPool, EffectsSpatialPool, VoiceBusPool};
 use crate::audio::cache::SoundCache;
 use crate::audio::scripts::parse_sound_scripts;
 use crate::audio::stream::test_pcm_wav;
-use super::buffered::{BUFFERED_SOUND_FALLBACK_MS, MAX_BUFFERED_SOUND_SCRIPTS};
 
 #[test]
 fn repetitive_sfx_get_subtle_pitch_variation() {
     let gun = Some(GUNSHOT_PITCH_VARIATION);
     assert_eq!(pitch_variation("sound/weapons/mp40/mp40_fire.wav"), gun);
     assert_eq!(pitch_variation("sound/weapons/mg42/mg42_far.wav"), gun);
-    assert_eq!(pitch_variation("sound/weapons/luger/luger_silence.wav"), gun);
+    assert_eq!(
+        pitch_variation("sound/weapons/luger/luger_silence.wav"),
+        gun
+    );
     assert_eq!(
         pitch_variation("sound/player/footsteps/stone1.wav"),
         Some(FOOTSTEP_PITCH_VARIATION)
@@ -28,7 +31,11 @@ fn repetitive_sfx_get_subtle_pitch_variation() {
         "sound/weapons/dynamite/dynamite_expl_far.wav",
         "sound/weapons/artillery/artillery_expl_1.wav",
     ] {
-        assert_eq!(pitch_variation(expl), Some(EXPLOSION_PITCH_VARIATION), "{expl}");
+        assert_eq!(
+            pitch_variation(expl),
+            Some(EXPLOSION_PITCH_VARIATION),
+            "{expl}"
+        );
     }
     assert_eq!(
         pitch_variation("sound/weapons/impact/stone2.wav"),

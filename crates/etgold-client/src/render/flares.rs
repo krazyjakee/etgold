@@ -18,7 +18,7 @@ use etgold_physics::{ClipMap, MASK_SOLID};
 use super::bsp_loader::{LoadedMapAssets, PvsCluster};
 use super::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use super::fog::MapCollision;
-use super::image_quality::RenderCvarState;
+use super::image_quality::{RenderCvarState, linear_to_srgb_u8_exact};
 use super::lighting::MapEntity;
 use super::sky::SkyPortalCamera;
 use crate::vfx::smoke::{ActiveSmokePlume, smoke_occludes_sightline};
@@ -454,16 +454,6 @@ fn corona_halo_radiance(dx: f32, dy: f32) -> f32 {
     ((core * 0.852 + inner * 0.11 + halo * 0.018 + glint) * window).clamp(0.0, 1.0)
 }
 
-fn linear_to_srgb_u8(linear: f32) -> u8 {
-    let l = linear.clamp(0.0, 1.0);
-    let s = if l <= 0.003_130_8 {
-        l * 12.92
-    } else {
-        1.055 * l.powf(1.0 / 2.4) - 0.055
-    };
-    (s.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
 /// High-resolution sRGB-encoded simulated HDR radial halo texture (sRGB encoding allocates extra
 /// precision to the dim exponential atmospheric tail to eliminate concentric 8-bit banding).
 fn simulated_corona_image() -> Image {
@@ -473,7 +463,7 @@ fn simulated_corona_image() -> Image {
         let dy = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
         for x in 0..SIZE {
             let dx = (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
-            let b = linear_to_srgb_u8(corona_halo_radiance(dx, dy));
+            let b = linear_to_srgb_u8_exact(corona_halo_radiance(dx, dy));
             data.extend_from_slice(&[b, b, b, 255]);
         }
     }

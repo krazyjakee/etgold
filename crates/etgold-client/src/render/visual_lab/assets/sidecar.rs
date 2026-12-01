@@ -231,10 +231,7 @@ impl CosmeticSidecarPacks {
         if entries.is_empty() {
             return None;
         }
-        Some(Arc::new(Self {
-            archives,
-            entries,
-        }))
+        Some(Arc::new(Self { archives, entries }))
     }
 
     #[cfg(test)]
@@ -287,4 +284,3 @@ pub fn resolve_cosmetic_sidecar_with_packs(
     }
     packs.and_then(|p| p.resolve(texture_path, suffix))
 }
-

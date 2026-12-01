@@ -901,7 +901,6 @@ impl CvarRegistry {
             .map(|(_, cvar)| cvar.name.as_str())
             .collect()
     }
-
 }
 
 fn validate_cvar_name(name: &str) -> Result<(), CvarError> {

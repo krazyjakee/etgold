@@ -9,6 +9,7 @@ use bevy::prelude::*;
 use etgold_cvar::{CvarFlags, CvarRegistry};
 
 use super::{PBR_SIDECAR_SUBDIR, VisualLabRuntimeAssets};
+use crate::bridge::net_loop::raw_map_name;
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::ui::CvarStore;
@@ -357,18 +358,6 @@ impl Default for VisualLabConfig {
     }
 }
 
-/// Normalized map stem helper (e.g., `"maps/Oasis.bsp"` -> `"oasis"`).
-#[must_use]
-pub fn canonical_map_stem(map_name: &str) -> String {
-    let trimmed = map_name.trim().replace('\\', "/");
-    let no_dir = trimmed.rsplit('/').next().unwrap_or(&trimmed);
-    let no_ext = no_dir
-        .strip_suffix(".bsp")
-        .or_else(|| no_dir.strip_suffix(".BSP"))
-        .unwrap_or(no_dir);
-    no_ext.to_ascii_lowercase()
-}
-
 fn read_bool(reg: &CvarRegistry, name: &str, dst: &mut bool) {
     if let Some(v) = reg.get_bool(name) {
         *dst = v;
@@ -391,7 +380,7 @@ fn disabled_map_stems(raw: &str) -> Vec<String> {
     let mut entries: Vec<String> = raw
         .split(is_map_list_separator)
         .filter(|s| !s.is_empty())
-        .map(canonical_map_stem)
+        .map(raw_map_name)
         .filter(|s| !s.is_empty())
         .collect();
     entries.sort();
@@ -430,7 +419,10 @@ impl VisualLabConfig {
             ("r_expParticleLighting", &mut cfg.particle_lighting),
             ("r_expWaterWaves", &mut cfg.water_waves),
             ("r_expAlphaShadows", &mut cfg.alpha_shadows),
-            ("r_expVolumetricLocalLights", &mut cfg.volumetric_local_lights),
+            (
+                "r_expVolumetricLocalLights",
+                &mut cfg.volumetric_local_lights,
+            ),
             ("r_expContactShadows", &mut cfg.contact_shadows),
             ("r_expTintedGlassShadows", &mut cfg.tinted_glass_shadows),
             ("r_expRayTracing", &mut cfg.ray_tracing),
@@ -447,8 +439,18 @@ impl VisualLabConfig {
         }
         for (name, lo, hi, dst) in [
             ("r_expIblIntensity", 0.0, 2.0, &mut cfg.ibl_intensity),
-            ("r_expVolumetricIntensity", 0.0, 2.0, &mut cfg.volumetric_intensity),
-            ("r_expMicroDetailStrength", 0.0, 1.0, &mut cfg.micro_detail_strength),
+            (
+                "r_expVolumetricIntensity",
+                0.0,
+                2.0,
+                &mut cfg.volumetric_intensity,
+            ),
+            (
+                "r_expMicroDetailStrength",
+                0.0,
+                1.0,
+                &mut cfg.micro_detail_strength,
+            ),
             ("r_expSharpen", 0.0, 1.0, &mut cfg.sharpen),
             ("r_expMipBias", -1.5, 0.5, &mut cfg.mip_bias),
             ("r_expMotionBlur", 0.0, 1.0, &mut cfg.motion_blur),
@@ -456,7 +458,12 @@ impl VisualLabConfig {
             ("r_expCrtScanlines", 0.0, 1.0, &mut cfg.crt_scanlines),
             ("r_expLightmapAo", 0.0, 1.0, &mut cfg.lightmap_ao),
             ("r_expHybridSun", 0.0, 1.0, &mut cfg.hybrid_sun),
-            ("r_expAerialPerspective", 0.0, 1.0, &mut cfg.aerial_perspective),
+            (
+                "r_expAerialPerspective",
+                0.0,
+                1.0,
+                &mut cfg.aerial_perspective,
+            ),
             ("r_expContrast", 0.8, 1.5, &mut cfg.contrast),
             ("r_expSaturation", 0.5, 1.6, &mut cfg.saturation),
             ("r_expNightLighting", 0.0, 1.0, &mut cfg.night_lighting),
@@ -498,7 +505,7 @@ impl VisualLabConfig {
         let Some(name) = map_name else {
             return false;
         };
-        let stem = canonical_map_stem(name);
+        let stem = raw_map_name(name);
         if stem.is_empty() {
             return false;
         }
@@ -515,7 +522,7 @@ impl VisualLabConfig {
                 if is_canonical {
                     entry == stem
                 } else {
-                    canonical_map_stem(entry) == stem
+                    raw_map_name(entry) == stem
                 }
             })
     }
@@ -809,7 +816,7 @@ pub fn reset_all_visual_lab_cvars(reg: &mut CvarRegistry) {
 
 /// Adds or removes `map_name` from `r_expDisabledMaps`.
 pub fn toggle_map_disabled_in_cvars(reg: &mut CvarRegistry, map_name: &str) -> bool {
-    let stem = canonical_map_stem(map_name);
+    let stem = raw_map_name(map_name);
     if stem.is_empty() {
         return false;
     }

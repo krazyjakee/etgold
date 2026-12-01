@@ -16,6 +16,17 @@ use etgold_shader::{
 use etgold_vfs::{Vfs, VfsConfig};
 use image::{ImageFormat, RgbaImage};
 
+use super::deforms::*;
+use super::images::*;
+use super::inline_models::*;
+use super::mesh_builder::*;
+use super::pipeline::*;
+use super::prepare::*;
+use super::pvs::*;
+use super::raycast::*;
+use super::shader_material::*;
+use super::texture_cache::*;
+use super::*;
 use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use crate::render::image_quality::{RenderCvarState, TextureLoadFlags};
 use crate::render::lighting::{LightmapTile, MapEntity, SUN_SHADOW_CASTER_LAYER};
@@ -30,20 +41,8 @@ use crate::render::sky::SkyRenderState;
 use crate::render::visual_lab::adaptive_patch_subdivisions;
 use crate::ui::CvarStore;
 use crate::ui::video::VidRestartEvent;
-use super::deforms::*;
-use super::images::*;
-use super::inline_models::*;
-use super::mesh_builder::*;
-use super::pipeline::*;
-use super::prepare::*;
-use super::pvs::*;
-use super::raycast::*;
-use super::shader_material::*;
-use super::texture_cache::*;
-use super::*;
 use etgold_bsp::{
-    BSP_MAGIC, BSP_VERSION, LIGHTMAP_BYTES, LIGHTMAP_HEIGHT, LIGHTMAP_WIDTH, LUMP_COUNT,
-    LumpKind,
+    BSP_MAGIC, BSP_VERSION, LIGHTMAP_BYTES, LIGHTMAP_HEIGHT, LIGHTMAP_WIDTH, LUMP_COUNT, LumpKind,
 };
 
 #[test]
@@ -269,8 +268,7 @@ fn batch_builder_converts_planar_and_patch_faces_with_all_attributes() {
     assert_eq!(mesh.count_vertices(), 17);
     assert!(matches!(mesh.indices(), Some(Indices::U16(_))));
     // Mixed planar + patch batch: patch vertices keep their analytic tangents (#213).
-    let Some(VertexAttributeValues::Float32x4(tangents)) =
-        mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
+    let Some(VertexAttributeValues::Float32x4(tangents)) = mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
     else {
         panic!("tangents");
     };
@@ -354,10 +352,7 @@ fn vid_restart_reloads_latched_cvars_and_requests_active_map_reload() {
     #[derive(Resource, Default)]
     struct CapturedLoads(Vec<String>);
 
-    fn collect_loads(
-        mut reader: MessageReader<LoadMapRequest>,
-        mut out: ResMut<CapturedLoads>,
-    ) {
+    fn collect_loads(mut reader: MessageReader<LoadMapRequest>, mut out: ResMut<CapturedLoads>) {
         for req in reader.read() {
             out.0.push(req.map_name.clone());
         }
@@ -441,9 +436,7 @@ fn vid_restart_reloads_latched_cvars_and_requests_active_map_reload() {
 
 #[test]
 fn resolve_pvs_cluster_freezes_cluster_while_r_lockpvs_is_enabled() {
-    use etgold_bsp::{
-        BspHeader, BspLeaf, BspNode, BspPlane, BspVisData, LightGrid, LumpDirEntry,
-    };
+    use etgold_bsp::{BspHeader, BspLeaf, BspNode, BspPlane, BspVisData, LightGrid, LumpDirEntry};
     let bsp = BspMap {
         header: BspHeader {
             magic: BSP_MAGIC,
@@ -710,10 +703,8 @@ fn deformed_batches_get_padded_bounds_instead_of_no_frustum_culling() {
     let aabb = builder
         .deform_aabb(&deforms)
         .expect("deformed batch has bounds");
-    let surface = Q3DeformedSurface::from_capture(
-        deforms.clone(),
-        builder.deform.clone().expect("capture"),
-    );
+    let surface =
+        Q3DeformedSurface::from_capture(deforms.clone(), builder.deform.clone().expect("capture"));
     // Every evaluated position over a full period stays inside the padded bounds.
     for step in 0..64 {
         let (positions, _) = surface.evaluate(step as f32 / 64.0, None);
@@ -901,13 +892,8 @@ fn model_deforms_wave_shared_meshes_and_follow_external_reposing() {
     };
     // Static `wave` deforms do not animate the mesh: nothing to register.
     assert!(
-        Q3DeformedSurface::for_model(
-            &[DeformVertexes::AutoSprite],
-            &[glam::Vec3::ZERO],
-            &[],
-            &[]
-        )
-        .is_none()
+        Q3DeformedSurface::for_model(&[DeformVertexes::AutoSprite], &[glam::Vec3::ZERO], &[], &[])
+            .is_none()
     );
     let deforms = [DeformVertexes::Move {
         offset: glam::Vec3::new(0.0, 0.0, 4.0),
@@ -1051,9 +1037,7 @@ fn deform_system_skips_mesh_upload_for_culled_batches() {
 /// Two-cluster map split at `x = 0`: `+X` = cluster 0 (sees only itself), `-X` = cluster 1
 /// (sees both).
 fn two_cluster_map() -> BspMap {
-    use etgold_bsp::{
-        BspHeader, BspLeaf, BspNode, BspPlane, BspVisData, LightGrid, LumpDirEntry,
-    };
+    use etgold_bsp::{BspHeader, BspLeaf, BspNode, BspPlane, BspVisData, LightGrid, LumpDirEntry};
     let leaf = |cluster: i32, mins: [i32; 3], maxs: [i32; 3]| BspLeaf {
         cluster,
         area: 0,
@@ -2233,8 +2217,7 @@ fn adjacent_patches_stay_crack_free_on_shared_edges_at_every_tier() {
 #[test]
 fn pbr_sidecar_contracts_support_independent_m_ao_orm_and_pk3_packs() {
     use std::io::Write;
-    let home =
-        std::env::temp_dir().join(format!("etgold_bsp_pbr_sidecars_{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("etgold_bsp_pbr_sidecars_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let etmain_tex = home.join("etmain/textures/wood");
     let sidecar_root = home.join(crate::render::visual_lab::PBR_SIDECAR_SUBDIR);
@@ -2302,8 +2285,7 @@ fn pbr_sidecar_contracts_support_independent_m_ao_orm_and_pk3_packs() {
         zw.finish().expect("finish pbr pk3");
     }
 
-    let vfs =
-        Vfs::mount(etgold_vfs::VfsConfig::new(&home, &home, "etmain")).expect("mount vfs");
+    let vfs = Vfs::mount(etgold_vfs::VfsConfig::new(&home, &home, "etmain")).expect("mount vfs");
     assert_eq!(
         vfs.is_pak_path_active(&pbr_pak),
         None,

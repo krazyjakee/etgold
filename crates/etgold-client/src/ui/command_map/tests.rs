@@ -1,11 +1,11 @@
-use super::*;
-use etgold_cgame::Team as CgTeam;
-use bevy_egui::egui;
-use etgold_cgame::{MapEntityInfo, map_entity_type};
-use super::paint::{CIRCLE_SEGMENTS, map_textures_signature, objective_pulse_ring};
-use super::objectives::primary_objective_oids;
 use super::icons::classify_map_entity;
+use super::objectives::primary_objective_oids;
+use super::paint::{CIRCLE_SEGMENTS, map_textures_signature, objective_pulse_ring};
 use super::projection::{clip_to_unit_uv_into, hit_spawn};
+use super::*;
+use bevy_egui::egui;
+use etgold_cgame::Team as CgTeam;
+use etgold_cgame::{MapEntityInfo, map_entity_type};
 
 fn collect_map_icons(
     state: &CGameState,
@@ -336,9 +336,7 @@ fn map_textures_sync_early_outs_until_art_changes() {
 
 #[test]
 fn primary_objective_resolution_and_icon_enrichment() {
-    use etgold_cgame::{
-        CS_MAIN_ALLIES_OBJECTIVE, CS_MULTI_INFO, CS_MULTI_OBJECTIVE, CS_OID_DATA,
-    };
+    use etgold_cgame::{CS_MAIN_ALLIES_OBJECTIVE, CS_MULTI_INFO, CS_MULTI_OBJECTIVE, CS_OID_DATA};
     use map_entity_type as me;
 
     let mut state = CGameState::new();

@@ -37,12 +37,12 @@ use crate::bg_public::{
     EF_TELEPORT_BIT, ET_CONSTRUCTIBLE, ET_MOVER, ET_OID_TRIGGER, STAT_ANTIWARP_DELAY,
 };
 use crate::interp::{
-    ENTITYNUM_MAX_NORMAL, InterpolatedEntity, SOLID_BMODEL,
-    adjust_position_for_mover_num, carry_point_with_mover, entity_angles_at, entity_transform_at,
-    interpolate_player_state, is_prediction_solid,
+    ENTITYNUM_MAX_NORMAL, InterpolatedEntity, SOLID_BMODEL, adjust_position_for_mover_num,
+    carry_point_with_mover, entity_angles_at, entity_transform_at, interpolate_player_state,
+    is_prediction_solid,
 };
-use etgold_cvar::{atoi, info_value};
 use crate::splines::SplinePaths;
+use etgold_cvar::{atoi, info_value};
 
 mod convert;
 mod movers;

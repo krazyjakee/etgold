@@ -5,13 +5,12 @@ use bevy_hanabi::EffectSpawner;
 
 use super::*;
 use crate::render::bsp_loader::LoadedMapAssets;
-use crate::render::coords::bevy_to_et_pos;
+use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use crate::render::fog::{GlobalFogState, MapCollision, SubmersionMedium, is_submerged};
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::sky::SkyPortalCamera;
 use crate::render::visual_lab::VisualLabConfig;
 use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
-use crate::vfx::et_pos_to_bevy;
 
 /// `PostUpdate` (after `viewmodel::sync_viewmodel_system`, before `TransformSystems::Propagate`):
 /// locks active local first-person muzzle emitters (`LocalMuzzleFollow`) to this frame's exact
@@ -228,8 +227,8 @@ pub fn tick_shell_casings(
                         commands.entity(entity).try_despawn();
                         continue;
                     }
-                    let hit_pos = et_pos_to_bevy(hit_et);
-                    let n = et_pos_to_bevy(tr.plane_normal).normalize_or(Vec3::Y);
+                    let hit_pos = et_to_bevy_pos(hit_et);
+                    let n = et_to_bevy_pos(tr.plane_normal).normalize_or(Vec3::Y);
                     let bounce_factor = world_bounce.as_ref().map_or(0.3, |b| b.bounce_factor);
                     // `CG_ReflectVelocity`: evaluate velocity at impact fraction and reflect.
                     let hit_vel = prev_vel.lerp(phys.velocity, tr.fraction.clamp(0.0, 1.0));
@@ -330,7 +329,7 @@ fn trace_bounce(clip: &etgold_physics::ClipMap, from: Vec3, to: Vec3) -> Option<
         etgold_physics::MASK_SOLID,
     );
     (tr.fraction < 1.0 && !tr.start_solid).then(|| {
-        let n = et_pos_to_bevy(tr.plane_normal).normalize_or(Vec3::Y);
+        let n = et_to_bevy_pos(tr.plane_normal).normalize_or(Vec3::Y);
         (from.lerp(to, tr.fraction), n)
     })
 }

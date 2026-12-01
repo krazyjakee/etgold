@@ -141,8 +141,7 @@ fn volumetric_fog_attaches_removes_and_auto_bypasses_live() {
     let vols = fog_volumes(&mut app);
     assert_eq!(vols.len(), 1);
     assert!(
-        (vols[0].density_factor - VOLUMETRIC_TARGET_DENSITY * 0.6 * VOLUMETRIC_MIN_FRACTION)
-            .abs()
+        (vols[0].density_factor - VOLUMETRIC_TARGET_DENSITY * 0.6 * VOLUMETRIC_MIN_FRACTION).abs()
             < 1e-9
     );
 
@@ -403,8 +402,7 @@ fn local_volumetric_lights_activate_fog_volume_without_sun_and_teardown_cleanly(
     let vols = fog_volumes(&mut app);
     assert_eq!(vols.len(), 1);
     assert!(
-        (vols[0].density_factor - VOLUMETRIC_TARGET_DENSITY * 0.6 * VOLUMETRIC_MIN_FRACTION)
-            .abs()
+        (vols[0].density_factor - VOLUMETRIC_TARGET_DENSITY * 0.6 * VOLUMETRIC_MIN_FRACTION).abs()
             < 1e-9
     );
 

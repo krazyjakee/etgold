@@ -1,30 +1,29 @@
-use etgold_cgame::{
-    CGameState, ClassChargeConfig, PlayerClass as CgClass, SkillCategory, SkillLevelTable,
-    WeaponId,
-};
 use etgold_cgame::events::EntityEvent;
+use etgold_cgame::{
+    CGameState, ClassChargeConfig, PlayerClass as CgClass, SkillCategory, SkillLevelTable, WeaponId,
+};
 use etgold_net::{EntityState, PlayerState, ProtocolProfile, Snapshot};
-use etgold_physics::{EntityFlags, PW_ADRENALINE, weapon_entry};
 use etgold_physics::pmove::{PERS_TEAM, STAT_HEALTH, STAT_PLAYER_CLASS};
+use etgold_physics::{EntityFlags, PW_ADRENALINE, weapon_entry};
 use glam::Vec3;
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
-use etgold_physics::STAT_SPRINTTIME;
-use etgold_cgame::bg_public::ET_MISSILE;
 use crate::ui::crosshair::fade_alpha;
 use crate::ui::hud::HudVitalsGroup;
 use crate::ui::hud_layout::HudLayout;
 use crate::ui::state::UiScreen;
 use crate::ui::vfs_assets::UiVfsImages;
+use etgold_cgame::bg_public::ET_MISSILE;
+use etgold_physics::STAT_SPRINTTIME;
 
-use super::*;
-use super::nodes::{ExtraText, SkillsRoot};
+use super::charge::{ChargeBar, ChargeInputs, charge_ability_weapon, charge_bar};
 use super::live::{
     ArtilleryHint, artillery_hint, artillery_hint_text, clip_fraction_for, write_sprint_text,
 };
-use super::charge::{ChargeBar, ChargeInputs, charge_ability_weapon, charge_bar};
+use super::nodes::{ExtraText, SkillsRoot};
 use super::skills::{SkillBlock, skill_blocks, skill_columns};
+use super::*;
 
 fn inputs(class: CgClass, weapon: WeaponId, elapsed_ms: i32) -> ChargeInputs<'static> {
     ChargeInputs {
@@ -128,7 +127,11 @@ fn charge_bar_uses_team_charge_times_and_disabled_skills() {
 fn skill_columns_follow_class_and_weapon() {
     assert_eq!(
         skill_columns(CgClass::Medic, WeaponId::Mp40.as_i32(), 0),
-        [SkillCategory::FirstAid as usize, SkillCategory::BattleSense as usize, SkillCategory::LightWeapons as usize]
+        [
+            SkillCategory::FirstAid as usize,
+            SkillCategory::BattleSense as usize,
+            SkillCategory::LightWeapons as usize
+        ]
     );
     // Non-soldier on a mounted MG shows Heavy Weapons.
     assert_eq!(
@@ -137,11 +140,19 @@ fn skill_columns_follow_class_and_weapon() {
             WeaponId::Thompson.as_i32(),
             EntityFlags::MG42_ACTIVE.bits() as i32
         ),
-        [SkillCategory::ExplosivesAndConstruction as usize, SkillCategory::BattleSense as usize, SkillCategory::HeavyWeapons as usize]
+        [
+            SkillCategory::ExplosivesAndConstruction as usize,
+            SkillCategory::BattleSense as usize,
+            SkillCategory::HeavyWeapons as usize
+        ]
     );
     assert_eq!(
         skill_columns(CgClass::Soldier, WeaponId::Panzerfaust.as_i32(), 0),
-        [SkillCategory::HeavyWeapons as usize, SkillCategory::BattleSense as usize, SkillCategory::LightWeapons as usize]
+        [
+            SkillCategory::HeavyWeapons as usize,
+            SkillCategory::BattleSense as usize,
+            SkillCategory::LightWeapons as usize
+        ]
     );
 }
 
@@ -366,9 +377,8 @@ fn plugin_routes_banner_and_draws_skill_columns() {
         snap.player_state.persistant[PERS_TEAM] = 2;
         session.cgame.interpolator.push_snapshot(snap);
         session.cgame.interpolator.advance_time(1000);
-        let mut info =
-            etgold_cgame::PlayerInfo::parse_configstring(0, "\\n\\Medic\\t\\2\\c\\1")
-                .expect("player info");
+        let mut info = etgold_cgame::PlayerInfo::parse_configstring(0, "\\n\\Medic\\t\\2\\c\\1")
+            .expect("player info");
         info.skill_levels[SkillCategory::FirstAid as usize] = 2;
         session.cgame.state.players.insert(0, info);
         let mut frame = world.resource_mut::<LiveFrame>();
@@ -504,8 +514,8 @@ fn adrenaline_uses_slot_11_and_mortar_alt_weapons_map_correctly() {
 fn clip_fraction_for_scales_riflenade_by_engineer_skill_and_handles_akimbo() {
     // rifle grenade capacity scales from 5 (Eng lv 0) to 9 (Eng lv >= 1).
     let mut gs = CGameState::new();
-    let mut eng = etgold_cgame::PlayerInfo::parse_configstring(0, r"\n\Eng\t\2\c\2")
-        .expect("engineer info");
+    let mut eng =
+        etgold_cgame::PlayerInfo::parse_configstring(0, r"\n\Eng\t\2\c\2").expect("engineer info");
     gs.players.insert(0, eng.clone());
     let mut ps = PlayerState {
         client_num: 0,

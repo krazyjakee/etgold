@@ -268,8 +268,7 @@ fn stock_goldrush_misc_gamemodels_resolve_when_present() {
     paths.sort_unstable();
     paths.dedup();
     for path in paths {
-        let set =
-            Md3LodSet::load_from_vfs(&vfs, path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let set = Md3LodSet::load_from_vfs(&vfs, path).unwrap_or_else(|e| panic!("{path}: {e}"));
         assert!(!set.lods[0].surfaces.is_empty(), "{path}");
     }
 }

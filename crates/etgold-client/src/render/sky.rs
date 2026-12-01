@@ -43,13 +43,13 @@ mod portal;
 #[cfg(test)]
 mod tests;
 
-pub use material::{
-    PrefetchedSkyFarbox, SkyMaterial, SkyUniform, prefetch_sky_farbox, select_sky_shader,
-    sky_cloud_stages,
-};
 use material::{
     BuiltSky, build_sky_material, inward_cube_mesh, remap_sky_shader, secondary_sky_faces,
     sky_faces_mesh,
+};
+pub use material::{
+    PrefetchedSkyFarbox, SkyMaterial, SkyUniform, prefetch_sky_farbox, select_sky_shader,
+    sky_cloud_stages,
 };
 pub use portal::{
     SkyPortal, SkyPortalCamera, SkyPortalFog, SkyPortalState, update_sky_portal_camera_system,

@@ -176,7 +176,10 @@ pub const fn is_mortar_weapon(weapon: i32) -> bool {
 /// Whether `weapon` is a rifle grenade (`WEAPON_TYPE_RIFLENADE`, `CG_LerpRifleGrenadeDir`, #393).
 #[must_use]
 pub const fn is_riflenade_weapon(weapon: i32) -> bool {
-    matches!(WeaponId::from_i32(weapon), Some(WeaponId::Gpg40 | WeaponId::M7))
+    matches!(
+        WeaponId::from_i32(weapon),
+        Some(WeaponId::Gpg40 | WeaponId::M7)
+    )
 }
 
 /// Per-entity smoothed travel direction for airborne rifle grenades (`CG_LerpRifleGrenadeDir`,

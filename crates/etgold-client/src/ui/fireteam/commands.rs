@@ -15,11 +15,11 @@ use crate::ui::quickmessage::QuickMessageMenu;
 use crate::ui::state::{CvarStore, UiScreen};
 use crate::ui::stats::UiServerCommand;
 
+use super::menus::{FT_ADMIN_MENU, FT_MSG_MENU, fireteam_admin_menus, fireteam_message_menus};
 use super::{
     FireteamTable, PM_INTERMISSION, apply_selectbuddy, fireteam_of, sorted_members,
     vsay_buddy_command,
 };
-use super::menus::{FT_ADMIN_MENU, FT_MSG_MENU, fireteam_admin_menus, fireteam_message_menus};
 
 /// Pending fireteam request answered with `vote yes` / `vote no`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

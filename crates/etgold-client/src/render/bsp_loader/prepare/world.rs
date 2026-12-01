@@ -18,7 +18,6 @@ use crate::render::bsp_loader::{
 };
 use crate::render::coords::et_to_bevy_pos;
 use crate::render::material::{Q3_META_ALLOW_FOLIAGE_SWAY, compute_exp_meta_flags, map_alpha_mode};
-use crate::render::visual_lab::{ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, VisualLabFoliageSway};
 use crate::render::visual_lab::alpha_shadows::{
     AlphaCutoutShadowBatch, compute_batch_bounds_sphere, is_alpha_cutout_shadow_eligible,
 };
@@ -26,7 +25,7 @@ use crate::render::visual_lab::water_waves::{
     MAX_ADAPTIVE_WATER_VERTICES, VisualLabWaterWaves, WaterSubdivGeometry,
     subdivide_horizontal_water_mesh,
 };
-
+use crate::render::visual_lab::{ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, VisualLabFoliageSway};
 
 /// Batches worldspawn faces and builds their meshes (see [`batch_worldspawn`]).
 pub(super) fn prepare_world(

@@ -19,18 +19,18 @@ use crate::ui::state::{CvarStore, UiScreen};
 use crate::ui::theme::{HUD_BG, HUD_BORDER};
 use crate::ui::vfs_assets::{UiVfsImages, ensure_ui_image};
 
-use super::{
-    BREATHBAR_RECT, BreathBar, BreathBarFill, CURSORHINTBAR_RECT, CURSORHINT_RECT, CursorHintBar,
-    CursorHintBarFill, CursorHintIcon, OPTICS_READOUT_COLOR, POWERUPS_RECT, PowerupIcon,
-    ReticleRoot, ScopeBearingLabel, ScopeGpuRoot, ScopeGpuSurface, ScopeZoomLabel, abs_node,
-    breath_fraction, breath_visible, lerp_rgba, overlay_image_paths, powerup_icon,
-    weapon_flash_color,
-};
 use super::cursor_hint::{
     CursorHintInput, CursorHintResolver, ResolvedCursorHint, cursor_hint_pulse,
     resolve_local_cursor_hint,
 };
 use super::scope_material::ScopeReticleMaterial;
+use super::{
+    BREATHBAR_RECT, BreathBar, BreathBarFill, CURSORHINT_RECT, CURSORHINTBAR_RECT, CursorHintBar,
+    CursorHintBarFill, CursorHintIcon, OPTICS_READOUT_COLOR, POWERUPS_RECT, PowerupIcon,
+    ReticleRoot, ScopeBearingLabel, ScopeGpuRoot, ScopeGpuSurface, ScopeZoomLabel, abs_node,
+    breath_fraction, breath_visible, lerp_rgba, overlay_image_paths, powerup_icon,
+    weapon_flash_color,
+};
 
 pub(super) fn spawn_overlays_system(
     mut commands: Commands,

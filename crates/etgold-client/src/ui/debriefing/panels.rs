@@ -13,22 +13,22 @@ pub(super) fn render_reopen_hint(ctx: &egui::Context) {
                 egui_colors::ET_BORDER,
                 egui::Margin::symmetric(10, 4),
             )
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("INTERMISSION")
-                                .size(12.0)
-                                .strong()
-                                .color(egui_colors::ACCENT_GOLD),
-                        );
-                        ui.separator();
-                        crate::ui::input_hints::render_input_hint_row(
-                            ui,
-                            &[("TAB", "Debriefing"), ("L", "Limbo")],
-                            12.0,
-                        );
-                    });
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("INTERMISSION")
+                            .size(12.0)
+                            .strong()
+                            .color(egui_colors::ACCENT_GOLD),
+                    );
+                    ui.separator();
+                    crate::ui::input_hints::render_input_hint_row(
+                        ui,
+                        &[("TAB", "Debriefing"), ("L", "Limbo")],
+                        12.0,
+                    );
                 });
+            });
         });
 }
 

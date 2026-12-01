@@ -7,6 +7,8 @@ use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3Material
 use crate::render::models::ModelMaterial;
 use crate::render::visual_lab::VisualLabConfig;
 
+use super::lightgrid::*;
+use super::lightmaps::*;
 use super::*;
 
 #[test]
@@ -104,7 +106,11 @@ fn lightmap_atlas_packs_slabs_into_shared_pages() {
 #[test]
 fn external_lightmap_atlas_packs_mixed_sizes_and_spills_pages() {
     let make = |w: u32, h: u32, tag: u8| -> (u32, u32, Vec<u8>) {
-        (w, h, vec![tag; (w as usize) * (h as usize) * F16_BYTES_PER_PIXEL])
+        (
+            w,
+            h,
+            vec![tag; (w as usize) * (h as usize) * F16_BYTES_PER_PIXEL],
+        )
     };
     // Mix of 256×256 and 512×512 (like `battery`) packs into a single <= 2048² page.
     let inputs = vec![
@@ -519,8 +525,8 @@ fn dark_interior_lightgrid_keeps_readable_floor_and_safe_direction() {
         }
     });
     let (amb, _, _) = sample_lightgrid_directional_et(&dim, glam::Vec3::ZERO).unwrap();
-    let sun = sample_lightgrid_directional_et(&two_cell_lightgrid_bsp(), glam::Vec3::X * 64.0)
-        .unwrap();
+    let sun =
+        sample_lightgrid_directional_et(&two_cell_lightgrid_bsp(), glam::Vec3::X * 64.0).unwrap();
     assert!(amb.x < sun.0.x);
     assert_finite_sample((amb, Vec3::ZERO, Vec3::Y));
 
@@ -528,8 +534,7 @@ fn dark_interior_lightgrid_keeps_readable_floor_and_safe_direction() {
     // lightmapped world brightness (~1.0–1.5x) in both sun and shadow (#317).
     let exposure = bevy::camera::Exposure::default().exposure();
     let enhanced = super::super::presets::VisualPreset::EtGold.profile();
-    let sun_diffuse =
-        (1_650.0 * enhanced.sun_illuminance_scale / std::f32::consts::PI) * exposure;
+    let sun_diffuse = (1_650.0 * enhanced.sun_illuminance_scale / std::f32::consts::PI) * exposure;
     let ambient_fill = enhanced.ambient_brightness * exposure;
     let total = sun_diffuse + ambient_fill;
     assert!(
@@ -774,9 +779,7 @@ fn spawn_map_lighting_disables_lightmapped_diffuse_on_static_point_lights() {
     let mut sun_q = world.query::<(&MapSunLight, &DirectionalLight)>();
     let (sun_meta, dir_light) = sun_q.single(world).expect("map sun");
     assert!(!dir_light.affects_lightmapped_mesh_diffuse);
-    assert!(
-        (sun_meta.base_illuminance - sun_base_illuminance_from_intensity(60.0)).abs() < 1e-3
-    );
+    assert!((sun_meta.base_illuminance - sun_base_illuminance_from_intensity(60.0)).abs() < 1e-3);
 }
 
 #[test]
@@ -834,7 +837,7 @@ fn lightgrid_irradiance_volume_computes_spatial_hull_gradient_and_skips_solid_wa
     });
     let near_wall = sample_lightgrid_volume_et_combined(&wall_bsp, glam::Vec3::new(64.0, 0.0, 0.0))
         .1
-    .expect("near wall");
+        .expect("near wall");
     assert!(
         near_wall.gradient_bevy.x.abs() < 0.002,
         "solid wall voxel must not induce a false dark gradient across uniform room: {:?}",

@@ -360,4 +360,3 @@ fn entity_tag_model(ent: &BspEntity) -> Option<String> {
         None
     }
 }
-

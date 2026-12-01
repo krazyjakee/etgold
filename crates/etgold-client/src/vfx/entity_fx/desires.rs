@@ -5,10 +5,7 @@
 use bevy::prelude::*;
 use etgold_cgame::bg_public::{
     EF_AAGUN_ACTIVE, EF_CROUCHING, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_PRONE, EF_ZOOMING, ET_CORPSE,
-    ET_RAMJET,
-};
-pub(super) use etgold_cgame::bg_public::{
-    ET_FLAMEBARREL, ET_MISSILE, ET_PLAYER, ET_SMOKER, PW_INVULNERABLE,
+    ET_FLAMEBARREL, ET_MISSILE, ET_PLAYER, ET_RAMJET, ET_SMOKER, PW_INVULNERABLE,
 };
 use etgold_cgame::{InterpolatedEntity, WeaponId};
 use etgold_models::WeaponFile;
@@ -16,13 +13,12 @@ use etgold_net::TrajectoryType;
 use etgold_physics::ClipMap;
 use etgold_physics::contents::{CONTENTS_WATER, MASK_WATER};
 
-pub(super) use crate::bridge::world::ET_FLAMETHROWER_CHUNK;
-use crate::bridge::world::ET_FIRE_COLUMN_SMOKE;
+use crate::bridge::world::{ET_FIRE_COLUMN_SMOKE, ET_FLAMETHROWER_CHUNK};
 use crate::render::characters::{EF_DEAD, EF_FIRING};
+use crate::render::coords::et_to_bevy_pos;
 use crate::render::weapons::{EF_PRONE_MOVING, WP_FLAMETHROWER};
 use crate::vfx::lights::CombatLightKind;
 use crate::vfx::pyro_smoke::pyro_rate_for_speed;
-use crate::vfx::et_pos_to_bevy;
 
 pub(super) const EF_SMOKINGBLACK: i32 = 0x0000_0800;
 const EF_SMOKING: i32 = 0x0000_2000;
@@ -223,7 +219,7 @@ fn smoker_desire(s: &etgold_net::EntityState, pos: Vec3) -> FxDesire {
             glam::Vec3::ZERO
         }
     };
-    d.dir = et_pos_to_bevy(finite(vel));
+    d.dir = et_to_bevy_pos(finite(vel));
     let jitter = finite(jitter);
     d.spread = Vec3::new(jitter.x, jitter.z, jitter.y);
     d.tint = tint;
@@ -243,33 +239,34 @@ pub(super) fn point_contents(clip: Option<&ClipMap>, p: glam::Vec3) -> u32 {
     clip.map_or(0, |c| c.point_contents(p, 0))
 }
 
-/// Supported `.weap` `missileTrailFunc` values (`CG_RW_ParseClient`).
+/// Supported `.weap` `missileTrailFunc` values (`CG_RW_ParseClient`): `GrenadeTrail`,
+/// `RocketTrail`, `PyroSmokeTrail` and `DynamiteTrail`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MissileTrailFunc {
+pub enum MissileTrail {
     /// `CG_GrenadeTrail`: light flight smoke in air, bubbles in water.
-    GrenadeTrail,
+    Grenade,
     /// `CG_RocketTrail`: heavy rocket exhaust in air, bubbles in water.
-    RocketTrail,
+    Rocket,
     /// `CG_PyroSmokeTrail`: team-colored marker smoke (or 1 s warning smoke on triggered
     /// `WP_LANDMINE`).
-    PyroSmokeTrail,
+    PyroSmoke,
     /// `CG_DynamiteTrail`: forced fuse dynamic light (driven by `bridge::world`).
-    DynamiteTrail,
+    Dynamite,
 }
 
-impl MissileTrailFunc {
+impl MissileTrail {
     /// Parses a `.weap` `missileTrailFunc` string (case-insensitive, matching `Q_stricmp`).
     #[must_use]
     pub fn parse(name: Option<&str>) -> Option<Self> {
         let name = name?.trim();
         if name.eq_ignore_ascii_case("GrenadeTrail") {
-            Some(Self::GrenadeTrail)
+            Some(Self::Grenade)
         } else if name.eq_ignore_ascii_case("RocketTrail") {
-            Some(Self::RocketTrail)
+            Some(Self::Rocket)
         } else if name.eq_ignore_ascii_case("PyroSmokeTrail") {
-            Some(Self::PyroSmokeTrail)
+            Some(Self::PyroSmoke)
         } else if name.eq_ignore_ascii_case("DynamiteTrail") {
-            Some(Self::DynamiteTrail)
+            Some(Self::Dynamite)
         } else {
             None
         }
@@ -279,13 +276,13 @@ impl MissileTrailFunc {
     #[must_use]
     pub const fn stock_default(weapon: i32) -> Option<Self> {
         match weapon {
-            WP_PANZERFAUST | WP_BAZOOKA => Some(Self::RocketTrail),
+            WP_PANZERFAUST | WP_BAZOOKA => Some(Self::Rocket),
             WP_GRENADE_LAUNCHER | WP_GRENADE_PINEAPPLE | WP_MAPMORTAR | WP_SMOKE_BOMB
             | WP_MORTAR | WP_GPG40 | WP_M7 | WP_MORTAR_SET | WP_MORTAR2 | WP_MORTAR2_SET => {
-                Some(Self::GrenadeTrail)
+                Some(Self::Grenade)
             }
-            WP_ARTY | WP_SMOKE_MARKER | WP_LANDMINE => Some(Self::PyroSmokeTrail),
-            WP_DYNAMITE => Some(Self::DynamiteTrail),
+            WP_ARTY | WP_SMOKE_MARKER | WP_LANDMINE => Some(Self::PyroSmoke),
+            WP_DYNAMITE => Some(Self::Dynamite),
             _ => None,
         }
     }
@@ -381,7 +378,7 @@ pub fn entity_fx_desires(
     out: &mut Vec<FxDesire>,
 ) {
     let s = &ent.state;
-    let pos = et_pos_to_bevy(ent.origin);
+    let pos = et_to_bevy_pos(ent.origin);
     let moving = s.pos.tr_type != TrajectoryType::Stationary;
 
     match ent.e_type {
@@ -401,12 +398,12 @@ pub fn entity_fx_desires(
                 out.push(d);
             } else {
                 let trail = if ent.e_type != ET_MISSILE {
-                    Some(MissileTrailFunc::RocketTrail)
+                    Some(MissileTrail::Rocket)
                 } else {
-                    MissileTrailFunc::resolve(weapon, weap)
+                    MissileTrail::resolve(weapon, weap)
                 };
                 match trail {
-                    Some(MissileTrailFunc::PyroSmokeTrail) => {
+                    Some(MissileTrail::PyroSmoke) => {
                         let is_landmine = ent.e_type == ET_MISSILE && weapon == WP_LANDMINE;
                         if !is_landmine
                             || landmine_warning_smoke_active(
@@ -445,7 +442,7 @@ pub fn entity_fx_desires(
                             out.push(d);
                         }
                     }
-                    Some(MissileTrailFunc::RocketTrail) => {
+                    Some(MissileTrail::Rocket) => {
                         // `CG_RocketTrail` stops for stationary objects (except the ramjet).
                         if moving || ent.e_type == ET_RAMJET {
                             let contents = point_contents(clip, ent.origin);
@@ -475,7 +472,7 @@ pub fn entity_fx_desires(
                             }
                         }
                     }
-                    Some(MissileTrailFunc::GrenadeTrail) => {
+                    Some(MissileTrail::Grenade) => {
                         // `CG_GrenadeTrail` (`cg_weapons.c:663-745`): bubbles under water, light
                         // 1 s smoke ribbon in air, silent when stationary.
                         if moving {
@@ -499,7 +496,7 @@ pub fn entity_fx_desires(
                             }
                         }
                     }
-                    Some(MissileTrailFunc::DynamiteTrail) | None => {}
+                    Some(MissileTrail::Dynamite) | None => {}
                 }
             }
         }
@@ -508,7 +505,7 @@ pub fn entity_fx_desires(
             let mut d = FxDesire::new(EntityFxKind::FlameChunk, pos);
             d.rate = 30.0;
             d.size = 18.0;
-            d.dir = et_pos_to_bevy(ent.velocity) * 0.2;
+            d.dir = et_to_bevy_pos(ent.velocity) * 0.2;
             // Every third chunk carries the stream's dlight (the jet spawns dozens of chunks).
             if ent.number % 3 == 0 {
                 d.light = Some(flame_light());
@@ -555,7 +552,7 @@ pub fn entity_fx_desires(
             if ent.e_flags & EF_FIRING != 0 {
                 let mut d = FxDesire::new(EntityFxKind::FlameStream, pos + Vec3::Y * nozzle_z);
                 let (pitch, yaw) = (ent.angles.x.to_radians(), ent.angles.y.to_radians());
-                d.dir = et_pos_to_bevy(glam::Vec3::new(
+                d.dir = et_to_bevy_pos(glam::Vec3::new(
                     pitch.cos() * yaw.cos(),
                     pitch.cos() * yaw.sin(),
                     -pitch.sin(),

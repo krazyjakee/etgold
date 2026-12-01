@@ -91,7 +91,6 @@ impl MdcTag {
             axis: angles_to_axis(angles),
         }
     }
-
 }
 
 /// One `.mdc` surface with base frames and compressed frame offsets.

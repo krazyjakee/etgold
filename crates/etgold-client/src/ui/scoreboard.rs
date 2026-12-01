@@ -19,9 +19,9 @@ use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::bridge::viewmodels::ui_class;
 use crate::cmd::{ForwardToServerCommand, LocalCommandEvent};
-use crate::ui::limbo::fit_image_size;
 use crate::ui::debriefing::{DebriefingState, parse_endgame_awards, select_awards};
 use crate::ui::fireteam::FireteamTable;
+use crate::ui::limbo::fit_image_size;
 use crate::ui::state::{PlayerClass, ScoreboardViewModel, Team, UiOverlays, UiScreen};
 use crate::ui::theme::{
     egui_colors, et_subwindow, et_subwindow_frame, label_quake_colored, quake_colored_layout_job,

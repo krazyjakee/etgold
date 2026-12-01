@@ -1,11 +1,11 @@
 //! HUD vitals, match timers and feedback from `cg.snap->ps` (`cg_draw_hud.c`).
 
+use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK};
 use etgold_cgame::{
     CGameState, GameStateKind, PlayerClass as CgClass, Team as CgTeam, TeamLandmineSupply,
     WeaponId, calculate_charge_fraction, class_recharge_time_ms, rank_for_xp, rank_title,
 };
 use etgold_net::{ENTITYNUM_NONE, PlayerState};
-use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK};
 
 use super::ammo::player_ammo_value;
 use super::{

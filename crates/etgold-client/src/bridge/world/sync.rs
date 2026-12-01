@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use etgold_cgame::bg_public::EF_MOUNTEDTANK;
 use etgold_cgame::classes::SkillCategory;
 use etgold_cgame::{CGameModule, CGameRenderEvent, EF_TAGCONNECT, Team as CgTeam};
 use etgold_physics::PERS_TEAM;
 use tracing::debug;
-use etgold_cgame::bg_public::EF_MOUNTEDTANK;
 
 use super::airstrike::AirstrikeFlyout;
 use super::airstrike::airstrike_visual;

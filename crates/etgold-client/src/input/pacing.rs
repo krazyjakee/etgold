@@ -22,7 +22,9 @@ use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::time::{TimeSystems, TimeUpdateStrategy};
-use bevy::window::{Monitor, OnMonitor, PresentMode, PrimaryMonitor, PrimaryWindow, WindowOccluded};
+use bevy::window::{
+    Monitor, OnMonitor, PresentMode, PrimaryMonitor, PrimaryWindow, WindowOccluded,
+};
 
 use self::display::{
     MonitorSnapshot, VisualLabVrrParams, active_monitor_refresh_millihertz, vrr_target_fps,
@@ -77,7 +79,11 @@ pub fn render_target_interval_us(
     vrr_enabled: bool,
 ) -> u64 {
     let us_for_fps = |fps: i32| 1_000_000u64 / u64::from(fps.clamp(1, 2000) as u32);
-    let r_maxfps_us = if r_maxfps > 0 { us_for_fps(r_maxfps) } else { 0 };
+    let r_maxfps_us = if r_maxfps > 0 {
+        us_for_fps(r_maxfps)
+    } else {
+        0
+    };
     let mut vrr_paced = false;
     let mut target_us = if minimized {
         match maxfps_minimized {

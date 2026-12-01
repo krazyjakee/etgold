@@ -14,8 +14,8 @@ use crate::bridge::viewmodels::ui_class;
 use crate::cmd::ForwardToServerCommand;
 use crate::input::{InputKey, KeyBindTable};
 use crate::render::characters::EF_DEAD;
-use crate::ui::hud::layout;
 use crate::ui::command_map::CommandMapData;
+use crate::ui::hud::layout;
 use crate::ui::hud_layout::HudLayout;
 use crate::ui::state::{CvarStore, FireteamViewModel, HudViewModel, UiOverlays, UiScreen};
 use crate::ui::theme::{
@@ -26,14 +26,14 @@ use crate::ui::vfs_assets::{
 };
 use crate::ui::virtual_screen::VirtualScreen;
 
+use super::commands::{FireteamUiState, prompt_text};
+use super::menus::fireteam_menu;
 use super::{
     ET_PLAYER, FIRETEAM_RECT, FT_COLORLESS_NAME, FT_HEALTH_TEXT, FT_LATCHED_CLASS,
     FT_MINI_HEALTH_BAR, FT_NO_HEADER, FT_SPAWN_POINT, FT_SPAWN_POINT_LOC, FT_STATUS_COLOR_NAME,
-    FT_STATUS_COLOR_ROW, FireteamRow, FireteamTable, MAX_FIRETEAMS, STAT_HEALTH,
-    align_name, build_rows, fireteam_of, parse_color, status_color, truncate_visible,
+    FT_STATUS_COLOR_ROW, FireteamRow, FireteamTable, MAX_FIRETEAMS, STAT_HEALTH, align_name,
+    build_rows, fireteam_of, parse_color, status_color, truncate_visible,
 };
-use super::commands::{FireteamUiState, prompt_text};
-use super::menus::fireteam_menu;
 
 fn icon(ui: &mut egui::Ui, tex: egui::TextureId, size: f32) {
     ui.add(egui::Image::new(egui::load::SizedTexture::new(

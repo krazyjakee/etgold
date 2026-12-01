@@ -7,8 +7,7 @@ use bevy_hanabi::{
 };
 
 use super::gibs::{
-    GIB_SPRAY_SCALE, emit_gore_spray, launch_gib_burst_chunks, nearest_gib_models,
-    spawn_gib_chunk,
+    GIB_SPRAY_SCALE, emit_gore_spray, launch_gib_burst_chunks, nearest_gib_models, spawn_gib_chunk,
 };
 use super::pools::*;
 use super::water::{WaterDrips, emit_water_splash, spawn_water_drips};
@@ -599,7 +598,9 @@ pub fn handle_spawn_vfx_events(
                 let midpoint = *start + dir * (streak * 0.5);
                 let width = (gore.tracer_width / 0.8).max(0.05);
                 let shot = TracerShot {
-                    material: presets.tracer_materials.get_or_insert(*color, &mut materials),
+                    material: presets
+                        .tracer_materials
+                        .get_or_insert(*color, &mut materials),
                     transform: Transform::from_translation(midpoint)
                         .with_rotation(Quat::from_rotation_arc(Vec3::Z, dir))
                         .with_scale(Vec3::new(width, width, streak)),
@@ -839,7 +840,11 @@ fn spawn_impact_chips(
     let (mesh, mat, chips) = match surface {
         ImpactSurface::Wood => (&presets.debris_wood_mesh, &presets.debris_wood_material, 3),
         ImpactSurface::Snow => (&presets.debris_stone_mesh, &presets.debris_snow_material, 3),
-        _ => (&presets.debris_stone_mesh, &presets.debris_stone_material, 2),
+        _ => (
+            &presets.debris_stone_mesh,
+            &presets.debris_stone_material,
+            2,
+        ),
     };
     let tangent = if up.y.abs() < 0.9 {
         up.cross(Vec3::Y).normalize_or(Vec3::X)

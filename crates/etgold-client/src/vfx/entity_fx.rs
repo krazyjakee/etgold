@@ -24,22 +24,21 @@ use bevy::prelude::*;
 use bevy_hanabi::{
     EffectAsset, EffectMaterial, EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettings,
 };
+use etgold_cgame::bg_public::{ET_MISSILE, ET_PLAYER};
 use etgold_cgame::{CGameModule, InterpolatedEntity};
 use etgold_net::TrajectoryType;
 use etgold_physics::ClipMap;
 use etgold_physics::contents::{MASK_SHOT, MASK_WATER};
 
 pub use desires::{
-    EntityFxKind, FxDesire, MissileTrailFunc, entity_fx_desires, entity_on_fire,
-    landmine_warning_smoke_active, local_player_entity_from_ps, missile_dlight_spec,
+    EntityFxKind, FxDesire, entity_fx_desires, local_player_entity_from_ps, missile_dlight_spec,
 };
-use desires::{
-    ET_FLAMETHROWER_CHUNK, ET_MISSILE, ET_PLAYER, SMOKER_MAX_LIFE_SECS, WP_LANDMINE, point_contents,
-};
+use desires::{SMOKER_MAX_LIFE_SECS, WP_LANDMINE, point_contents};
 
 use crate::bridge::ClientGameSession;
+use crate::bridge::world::ET_FLAMETHROWER_CHUNK;
 use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource};
-use crate::render::coords::bevy_to_et_pos;
+use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use crate::render::fog::MapCollision;
 use crate::render::weapons::{MuzzleAnchors, WP_FLAMETHROWER, WeaponAssetCache};
 use crate::vfx::arty_flight::{ArtyFlights, ShellView};
@@ -52,7 +51,6 @@ use crate::vfx::smoke::{
     ActiveSmokePlume, COVERT_SMOKE_DEFAULT_RADIUS, COVERT_SMOKE_FADE_OUT_SEC, smoke_pvs_cluster,
     spawn_smoke_plume_with,
 };
-use crate::vfx::et_pos_to_bevy;
 
 /// Flamethrower stream reach (`FLAME_START_SPEED * FLAME_LIFETIME` order of magnitude).
 const FLAME_RANGE: f32 = 640.0;
@@ -351,7 +349,7 @@ pub fn sync_entity_fx_system(
             if now >= *next_light {
                 *next_light = now + f64::from(LIGHT_REFRESH_SEC);
                 lights.write(SpawnCombatLightEvent {
-                    pos: et_pos_to_bevy(ent.origin),
+                    pos: et_to_bevy_pos(ent.origin),
                     color,
                     intensity,
                     range,
@@ -386,13 +384,13 @@ pub fn sync_entity_fx_system(
                     spawn_lingering_fire(
                         &mut commands,
                         presets,
-                        et_pos_to_bevy(tr.end_pos),
+                        et_to_bevy_pos(tr.end_pos),
                         density,
                     );
                 }
                 decals.write(SpawnDecalEvent {
-                    pos: et_pos_to_bevy(tr.end_pos),
-                    normal: et_pos_to_bevy(normal),
+                    pos: et_to_bevy_pos(tr.end_pos),
+                    normal: et_to_bevy_pos(normal),
                     radius: 14.0,
                     kind: DecalKind::ScorchMark,
                     rotation: None,
@@ -584,11 +582,11 @@ pub fn sync_entity_fx_system(
             t.next_linger_secs = now + 0.3;
             if lingering_count < MAX_LINGERING_FIRE {
                 lingering_count += 1;
-                spawn_lingering_fire(&mut commands, presets, et_pos_to_bevy(hit_pos), density);
+                spawn_lingering_fire(&mut commands, presets, et_to_bevy_pos(hit_pos), density);
             }
             decals.write(SpawnDecalEvent {
-                pos: et_pos_to_bevy(hit_pos),
-                normal: et_pos_to_bevy(hit_normal),
+                pos: et_to_bevy_pos(hit_pos),
+                normal: et_to_bevy_pos(hit_normal),
                 radius: 16.0,
                 kind: DecalKind::ScorchMark,
                 rotation: None,

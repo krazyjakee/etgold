@@ -212,7 +212,10 @@ impl ViewModelState {
             // Look sway (lagged spring damping toward 0). The yaw delta takes the shortest way
             // round so turning across the `±180°` seam never reads as a `±358°` swing.
             let look_delta_deg = if look_delta_deg.is_finite() {
-                Vec2::new(look_delta_deg.x, shortest_angle_delta(0.0, look_delta_deg.y))
+                Vec2::new(
+                    look_delta_deg.x,
+                    shortest_angle_delta(0.0, look_delta_deg.y),
+                )
             } else {
                 Vec2::ZERO
             };

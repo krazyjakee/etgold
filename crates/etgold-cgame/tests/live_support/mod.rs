@@ -21,8 +21,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use etgold_bsp::BspMap;
-use etgold_cgame::events::et_events_base;
 use etgold_cgame::bg_public::ET_PLAYER;
+use etgold_cgame::events::et_events_base;
 use etgold_cgame::interp::adjust_position_for_mover_num;
 use etgold_cgame::objectives::CS_MODINFO;
 use etgold_cgame::{

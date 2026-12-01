@@ -118,11 +118,7 @@ pub struct Q3MaterialAnimations {
 
 impl Q3MaterialAnimations {
     /// Registers the deform state of a model surface mesh.
-    pub fn register_model_deform(
-        &mut self,
-        mesh: &Handle<Mesh>,
-        surface: Q3DeformedSurface,
-    ) {
+    pub fn register_model_deform(&mut self, mesh: &Handle<Mesh>, surface: Q3DeformedSurface) {
         self.model_deforms
             .insert(mesh.id(), Q3ModelDeform::new(surface));
     }

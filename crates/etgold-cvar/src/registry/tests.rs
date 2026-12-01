@@ -190,10 +190,12 @@ fn nodefault_and_unsafe_archive_semantics() {
     assert!(nd.contains("seta con_autoclear \"0\"\n"));
 
     // The `unsafe` marker round-trips through `seta`.
-    assert!(crate::parse_cfg(&all).contains(&crate::ConfigCommand::SetA {
-        name: "r_mode".into(),
-        value: "4".into(),
-    }));
+    assert!(
+        crate::parse_cfg(&all).contains(&crate::ConfigCommand::SetA {
+            name: "r_mode".into(),
+            value: "4".into(),
+        })
+    );
 }
 
 #[test]
@@ -221,7 +223,11 @@ fn unset_trim_restart_and_server_flags() {
     reg.force_set("fs_game", "legacy").unwrap();
     assert_eq!(reg.get_str("fs_game"), Some("legacy"));
     let created = reg
-        .register("sv_newthing", "1", CvarFlags::SERVER_CREATED | CvarFlags::ROM)
+        .register(
+            "sv_newthing",
+            "1",
+            CvarFlags::SERVER_CREATED | CvarFlags::ROM,
+        )
         .unwrap();
     assert!(
         created

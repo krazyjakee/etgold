@@ -19,8 +19,8 @@ use crate::render::presets::VisualPreset;
 use crate::ui::vfs_assets::rank_icon_path;
 
 use super::{
-    CharacterAnimState, CharacterCache, CharacterPreview, CharacterRig, AttachKind, RigAttachment,
-    RigSurface, LeanInput, GIB_TAG_NAMES,
+    AttachKind, CharacterAnimState, CharacterCache, CharacterPreview, CharacterRig, GIB_TAG_NAMES,
+    LeanInput, RigAttachment, RigSurface,
 };
 
 /// Shader path for a player's 3D rank badge accessory (`AccessoryKind::Rank`, `rankicons[rank]`).

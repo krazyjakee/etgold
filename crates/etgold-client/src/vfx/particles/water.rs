@@ -6,8 +6,8 @@ use bevy_hanabi::{EffectProperties, EffectSpawner, ParticleEffect, SpawnerSettin
 use super::pools::{BurstArchetype, BurstEmitter};
 use super::*;
 use crate::bridge::ClientGameSession;
+use crate::render::coords::et_to_bevy_pos;
 use crate::vfx::particle_lighting::{LitParticleEmitter, LitParticleKind, PARTICLE_LIGHT_PROP};
-use crate::vfx::et_pos_to_bevy;
 use etgold_cgame::CGameModule;
 
 /// Keeps a continuous emitter riding player entity `entity_num` (`offset` from its origin, Bevy
@@ -213,7 +213,7 @@ pub fn follow_player_vfx_system(
         } else {
             continue;
         };
-        let pos = et_pos_to_bevy(origin) + follow.offset;
+        let pos = et_to_bevy_pos(origin) + follow.offset;
         if !pos.is_finite() {
             continue;
         }
@@ -221,7 +221,7 @@ pub fn follow_player_vfx_system(
             tf.translation = pos;
         }
         if let Some(props) = props {
-            let drift = drip_drift(et_pos_to_bevy(velocity));
+            let drift = drip_drift(et_to_bevy_pos(velocity));
             let _ = EffectProperties::set_if_changed(props, "drift", drift.into());
         }
     }

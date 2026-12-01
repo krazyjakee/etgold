@@ -8,6 +8,7 @@ use crate::render::material::{
     Q3_META_ALLOW_POM, Q3_META_IS_DYNAMIC_MODEL, Q3EnhancedMaterial,
 };
 use crate::render::models::{ModelMaterial, Q3ModelAssetCtx};
+use etgold_cgame::bg_public::EF_CROUCHING;
 use etgold_models::project_radius;
 
 #[test]
@@ -354,16 +355,12 @@ fn character_surface_materials_are_lit_and_carry_lightgrid_templates() {
 
     // Omitted-rgbGen body shader, blend rank badge, and bare texture must all be lit &
     // lightgrid-eligible (`Q3_META_IS_DYNAMIC_MODEL`, `unlit: false`, no fullbright flags).
-    let body =
-        character_surface_material(&mut ctx, "models/players/temperate/axis/soldier/body")
-            .expect("body material");
-    let rank =
-        character_surface_material(&mut ctx, "gfx/hud/ranks/rank3").expect("rank material");
-    let bare =
-        character_surface_material(&mut ctx, "models/players/temperate/allied/helmet.tga")
-            .expect("bare material");
-    let additive =
-        character_surface_material(&mut ctx, "models/players/glow_fx").expect("glow");
+    let body = character_surface_material(&mut ctx, "models/players/temperate/axis/soldier/body")
+        .expect("body material");
+    let rank = character_surface_material(&mut ctx, "gfx/hud/ranks/rank3").expect("rank material");
+    let bare = character_surface_material(&mut ctx, "models/players/temperate/allied/helmet.tga")
+        .expect("bare material");
+    let additive = character_surface_material(&mut ctx, "models/players/glow_fx").expect("glow");
 
     for mat in [&body, &rank, &bare] {
         assert!(
@@ -480,8 +477,7 @@ fn smooth_character_budget_caps_near_field_count_and_keeps_far_and_classic_quant
     );
     // Off-screen shadow-only rig NEVER uses smooth steps even if passed `smooth = true`.
     assert_eq!(
-        character_pose_key_with_smooth(&a, &a, glam::Vec3::ZERO, shadow_only, true)
-            .backlerp_steps,
+        character_pose_key_with_smooth(&a, &a, glam::Vec3::ZERO, shadow_only, true).backlerp_steps,
         SHADOW_ONLY_BACKLERP_STEPS
     );
     // Distant rig (outside smooth budget -> `smooth = false`) stays on low LOD cadence.

@@ -3,8 +3,8 @@
 use bevy::prelude::*;
 use etgold_cvar::{EtColor, parse_color_spans};
 
-use crate::ui::theme;
 use crate::ui::fonts::{CustomFonts, EtVfsFonts, layout_et_text};
+use crate::ui::theme;
 use crate::ui::virtual_screen::et_textscale_to_virtual_px;
 
 use super::{HudBitmapLabel, HudBitmapTwin, HudFontPx, HudViewport};

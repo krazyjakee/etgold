@@ -1,9 +1,9 @@
 use etgold_net::{EntityState, Trajectory, TrajectoryType};
 
 use super::autoswitch::handle_pickup_autoswitch;
-use crate::bg_public::WEAPON_RELOADING;
 use super::frame::{allow_free_look, sync_prediction_inputs};
 use super::*;
+use crate::bg_public::WEAPON_RELOADING;
 use crate::engine_api::RecordingEngineApi;
 use crate::events::EntityEvent;
 use crate::objectives::{
@@ -738,4 +738,3 @@ fn auto_triggering_speakers_play_on_chan_item_with_a_random_wait() {
     // Plays at once, waits 5000 +- 200 ms, then plays again.
     assert_eq!(plays, [true, false, true]);
 }
-

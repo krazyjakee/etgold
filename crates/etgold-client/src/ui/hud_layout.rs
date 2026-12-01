@@ -25,8 +25,8 @@ mod huds_file;
 mod json;
 mod plugin;
 
-use json::Json;
 use huds_file::{hud_to_json, parse_huds_json};
+use json::Json;
 pub use plugin::{HudComponentTag, HudLayoutPlugin, register_hud_layout_cvars, save_huds};
 
 /// HUD JSON version written by [`HudLayout::to_json`] (ET:Legacy `CURRENT_HUD_JSON_VERSION`).

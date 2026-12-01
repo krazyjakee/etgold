@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::pk3::Pk3Layer;
 use super::loose::resolve_loose_file;
+use super::pk3::Pk3Layer;
 use super::{Vfs, canonical_or_owned};
 use crate::checksum::com_block_checksum_key;
 use crate::pure::PakInfo;

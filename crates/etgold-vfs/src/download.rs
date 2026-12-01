@@ -19,8 +19,8 @@ mod udp;
 mod url;
 
 pub use udp::{UdpBlockStatus, UdpDownloadSession};
-pub use url::{is_public_ip, validate_http_url};
 use url::{DestinationResolver, ParsedUrl, parse_http_url, percent_encode_path, resolve_redirect};
+pub use url::{is_public_ip, validate_http_url};
 
 /// Default maximum size for a single downloaded `.pk3` (512 MiB).
 pub const DEFAULT_MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;

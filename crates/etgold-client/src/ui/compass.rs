@@ -16,15 +16,14 @@ use glam::Vec2;
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
-use crate::ui::hud::layout;
 use crate::ui::command_map::{
     AUTOMAP_ZOOM_DEFAULT, AutomapState, CommandMapData, LiveMapView, MapIcon, MapIconKind,
     MapIconPriority, MapPaintOptions, MapPaintScratch, MapProjection, MapShape, MapTextures,
     PrimaryObjectiveSummary, collect_map_icons_into, format_map_distance, objective_breathe_alpha,
-    paint_map_background, paint_map_icons, primary_objective_summary,
-    priority_accent_color,
+    paint_map_background, paint_map_icons, primary_objective_summary, priority_accent_color,
 };
 use crate::ui::fireteam::{FireteamTable, fireteam_of};
+use crate::ui::hud::layout;
 use crate::ui::state::{CvarStore, HudViewModel, UiOverlays, UiScreen};
 use crate::ui::theme::egui_colors;
 use crate::ui::virtual_screen::{HAnchor, VAnchor, VRect, VirtualScreen};

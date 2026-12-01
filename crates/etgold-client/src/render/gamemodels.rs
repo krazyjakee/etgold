@@ -690,7 +690,12 @@ pub fn spawn_misc_gamemodels_system(
     let mut cache: HashMap<String, Option<LodParts>> = loaded_map
         .prefetched_gamemodels
         .iter()
-        .map(|(lower, set)| (lower.clone(), build_lod_parts(Arc::clone(set), None, &mut ctx)))
+        .map(|(lower, set)| {
+            (
+                lower.clone(),
+                build_lod_parts(Arc::clone(set), None, &mut ctx),
+            )
+        })
         .collect();
     let use_directional = !bsp.light_grid.is_empty();
 

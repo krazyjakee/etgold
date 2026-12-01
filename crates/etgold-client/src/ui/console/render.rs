@@ -13,11 +13,12 @@ use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_tab_button, monospace_quake_colored,
 };
 
-use super::{
-    BASE_FONT_SIZE, ConsoleState, DEFAULT_CONSOLE_HEIGHT, DEFAULT_NOTIFY_TIME, DEFAULT_NUM_NOTIFIES,
-    DEFAULT_OPEN_SPEED, MAX_NOTIFY_LINES, parse_console_background, toggle_console,
-};
 use super::devtools::{render_dev_tools_window, render_netgraph_window, render_shader_overlay_hud};
+use super::{
+    BASE_FONT_SIZE, ConsoleState, DEFAULT_CONSOLE_HEIGHT, DEFAULT_NOTIFY_TIME,
+    DEFAULT_NUM_NOTIFIES, DEFAULT_OPEN_SPEED, MAX_NOTIFY_LINES, parse_console_background,
+    toggle_console,
+};
 
 /// Optional UI/gameplay resources inspected by the console notify overlay to suppress or hand off
 /// notify lines cleanly when modal menus or the combat HUD chat feed are active.

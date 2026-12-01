@@ -55,8 +55,8 @@ mod widgets;
 mod window;
 
 pub use controls_tab::{KEYBIND_CATEGORIES, capture_keybind_remap_system};
-pub use import::import_etconfig_cfg;
 use import::EtConfigImportReport;
+pub use import::import_etconfig_cfg;
 pub use window::render_settings_window_system;
 
 use audio_tab::*;

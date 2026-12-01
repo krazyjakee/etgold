@@ -9,8 +9,8 @@ use image::RgbaImage;
 use super::{ImageSink, TextureCache};
 use crate::render::image_quality::TextureLoadFlags;
 use crate::render::material::{
-    MultiscaleLuma, Q3EnhancedMaterial, Q3MaterialAnimation, Q3MaterialAnimations,
-    Q3MaterialBuildInputs, Q3PbrSidecarInputs, Q3StageAnimation, Q3_MAX_STAGE_LAYERS,
+    MultiscaleLuma, Q3_MAX_STAGE_LAYERS, Q3EnhancedMaterial, Q3MaterialAnimation,
+    Q3MaterialAnimations, Q3MaterialBuildInputs, Q3PbrSidecarInputs, Q3StageAnimation,
     build_q3_enhanced_material_with_pbr, compute_exp_meta_flags, is_fog_only_shader,
     material_is_unlit, plan_stage_layers, primary_diffuse_stage, stage_texture_frames,
     standard_pbr_scalars,

@@ -1,3 +1,7 @@
+use etgold_cgame::bg_public::{
+    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, ET_FLAMEBARREL, ET_SMOKER,
+    PW_INVULNERABLE,
+};
 use etgold_models::WeaponFile;
 use etgold_net::EntityState;
 use etgold_physics::contents::CONTENTS_WATER;
@@ -5,9 +9,7 @@ use etgold_physics::contents::CONTENTS_WATER;
 use super::desires::*;
 use super::*;
 use crate::render::characters::{EF_DEAD, EF_FIRING};
-use crate::render::weapons::{
-    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_PRONE_MOVING, EF_ZOOMING,
-};
+use crate::render::weapons::EF_PRONE_MOVING;
 use crate::vfx::lights::CombatLightKind;
 
 fn entity(e_type: i32, weapon: i32, f: impl FnOnce(&mut EntityState)) -> InterpolatedEntity {
@@ -52,7 +54,7 @@ fn smoke_bomb_grows_a_tactical_cloud_from_effect1time() {
     let d = desires_for(&live, 0);
     assert_eq!(kinds(&d), vec![EntityFxKind::CovertSmoke]);
     assert!((d[0].radius - 300.0).abs() < 1e-3);
-    assert!(d[0].pos.y > et_pos_to_bevy(live.origin).y + 31.0);
+    assert!(d[0].pos.y > et_to_bevy_pos(live.origin).y + 31.0);
 }
 
 #[test]
@@ -312,20 +314,44 @@ fn triggered_landmine_emits_one_second_team_colored_warning_smoke() {
 
     // Within the 1000 ms burst window: emits team-colored MarkerSmoke.
     out.clear();
-    entity_fx_desires(&triggered_allied, 5500, None, None, Some(5000), None, &mut out);
+    entity_fx_desires(
+        &triggered_allied,
+        5500,
+        None,
+        None,
+        Some(5000),
+        None,
+        &mut out,
+    );
     assert_eq!(kinds(&out), vec![EntityFxKind::MarkerSmoke]);
     let allied_c = out[0].tint.to_srgba();
     assert!(allied_c.blue > allied_c.red, "allied mine smoke is blue");
 
     out.clear();
-    entity_fx_desires(&triggered_axis, 6000, None, None, Some(5000), None, &mut out);
+    entity_fx_desires(
+        &triggered_axis,
+        6000,
+        None,
+        None,
+        Some(5000),
+        None,
+        &mut out,
+    );
     assert_eq!(kinds(&out), vec![EntityFxKind::MarkerSmoke]);
     let axis_c = out[0].tint.to_srgba();
     assert!(axis_c.red > axis_c.blue, "axis mine smoke is red");
 
     // After 1000 ms: warning smoke burst stops.
     out.clear();
-    entity_fx_desires(&triggered_allied, 6001, None, None, Some(5000), None, &mut out);
+    entity_fx_desires(
+        &triggered_allied,
+        6001,
+        None,
+        None,
+        Some(5000),
+        None,
+        &mut out,
+    );
     assert!(out.is_empty(), "landmine warning smoke stops after 1 s");
 }
 

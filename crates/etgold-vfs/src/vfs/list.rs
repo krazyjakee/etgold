@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use super::{LayerIndex, Vfs};
 use super::loose::collect_loose_dir_files;
 use super::pk3::Pk3Layer;
+use super::{LayerIndex, Vfs};
 use crate::error::VfsError;
 use crate::path::normalize_vfs_dir;
 
@@ -35,7 +35,10 @@ impl Vfs {
             if !pk3.is_base_game_layer() {
                 continue;
             }
-            results.extend(pk3.matching_entries(&norm_dir, norm_ext.as_deref(), false).cloned());
+            results.extend(
+                pk3.matching_entries(&norm_dir, norm_ext.as_deref(), false)
+                    .cloned(),
+            );
         }
 
         Ok(results.into_iter().collect())
@@ -168,13 +171,7 @@ impl Vfs {
         }
 
         for dir_layer in &self.dir_layers {
-            collect_loose_dir_files(
-                &dir_layer.root,
-                &norm_dir,
-                ext,
-                recursive,
-                &mut results,
-            )?;
+            collect_loose_dir_files(&dir_layer.root, &norm_dir, ext, recursive, &mut results)?;
         }
 
         for &idx in &self.active_pk3_indices {
@@ -255,4 +252,3 @@ fn matches_dir_and_ext(
     }
     true
 }
-

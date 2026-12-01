@@ -43,13 +43,11 @@ pub use camera::apply_visual_lab_camera_system;
 pub use config::{
     CachedEffectiveVisualLab, EffectiveVisualLab, GRADUATED_VISUAL_LAB_CVARS,
     GraduatedEnhancements, VISUAL_LAB_CVARS, VisualLabAaMode, VisualLabConfig, VisualLabMoodPreset,
-    VisualLabShadowFilter, VisualLabTonemap, canonical_map_stem, is_graduated_visual_lab_cvar,
+    VisualLabShadowFilter, VisualLabTonemap, is_graduated_visual_lab_cvar,
     refresh_effective_visual_lab_system, register_visual_lab_cvars_system,
     reset_all_visual_lab_cvars, sync_visual_lab_cvars_system, toggle_map_disabled_in_cvars,
     write_graduated_visual_lab_cvars,
 };
-pub use contact_shadows::ContactShadowsPlugin;
-pub use crt::{CrtMonitorPlugin, sync_crt_monitor_system};
 pub use diagnostics::{
     FRAME_DELTA_MIN_SAMPLES, FRAME_DELTA_SETTLE_FRAMES, FeatureNoteInputs, FeatureStatus,
     FrameTimeDelta, IblProbeMode, ReloadOnlySnapshot, VisualLabDiagnostics, VrrBypassReason,
@@ -62,6 +60,6 @@ pub use foliage::{
 };
 pub use lights::{MAX_DYNAMIC_SHADOW_LIGHTS, update_visual_lab_lights_system};
 pub use materials::sync_visual_lab_materials_system;
-pub use ray_tracing::{RayTracingProbePlugin, sync_ray_tracing_capability_system};
+pub use ray_tracing::sync_ray_tracing_capability_system;
 pub use tinted_glass::{TintedGlassProjections, update_tinted_glass_shadows_system};
 pub use water_waves::update_water_waves_system;

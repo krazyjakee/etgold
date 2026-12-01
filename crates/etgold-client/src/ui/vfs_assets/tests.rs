@@ -102,7 +102,10 @@ fn weapon_names_map_to_stock_icons() {
         weapon_icon_path("Ka-Bar Knife"),
         Some("icons/iconw_knife_kbar_1_select")
     );
-    assert_eq!(weapon_icon_path("Knife"), Some("icons/iconw_knife_1_select"));
+    assert_eq!(
+        weapon_icon_path("Knife"),
+        Some("icons/iconw_knife_1_select")
+    );
     assert_eq!(
         weapon_icon_path("M7 Rifle Grenade"),
         Some("icons/iconw_m1_garand_gren_1_select")
@@ -460,8 +463,7 @@ fn command_map_and_et_clouds_loaders_build_mipmaps_and_expected_formats() {
 
 #[test]
 fn levelshot_cache_evicts_lru_entries_beyond_cap() {
-    let root =
-        std::env::temp_dir().join(format!("etgold-levelshot-lru-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("etgold-levelshot-lru-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (base, home) = (root.join("base"), root.join("home"));
     std::fs::create_dir_all(base.join("etmain/levelshots")).unwrap();
@@ -561,8 +563,7 @@ fn shader_aliased_image_materializes_egui_copy_from_target_path() {
 
     // A second shader alias pointing at the same target reuses the materialized egui handle
     // without re-queueing it.
-    let alt =
-        ensure_ui_image(&res, "sprites/cm_medic_revive_alt", &mut assets, &mut ui).unwrap();
+    let alt = ensure_ui_image(&res, "sprites/cm_medic_revive_alt", &mut assets, &mut ui).unwrap();
     assert_eq!(alt.egui_handle, img.egui_handle);
     assert!(!ui.egui_pending("sprites/cm_medic_revive_alt"));
 

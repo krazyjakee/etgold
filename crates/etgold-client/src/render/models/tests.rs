@@ -135,8 +135,7 @@ fn skinned_prefix_update_writes_only_the_lod_prefix_and_swizzles_unit_normals() 
     assert_eq!(pos[1], et_to_bevy_pos(positions[1]).to_array());
     // Vertices past the LOD prefix keep their previous contents.
     assert_eq!(pos[3], et_to_bevy_pos(glam::Vec3::ONE).to_array());
-    let Some(VertexAttributeValues::Float32x3(nrm)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
-    else {
+    let Some(VertexAttributeValues::Float32x3(nrm)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else {
         panic!("expected Float32x3 normal attribute");
     };
     assert_eq!(nrm[0], et_to_bevy_normal(glam::Vec3::X).to_array());
@@ -470,8 +469,7 @@ fn unscripted_model_materials_use_opaque_unless_texture_has_alpha() {
         .save(dir.join("leaf_cutout.png"))
         .expect("write cutout png");
 
-    let vfs =
-        Vfs::mount(etgold_vfs::VfsConfig::new(&root, "", "etmain")).expect("mount temp VFS");
+    let vfs = Vfs::mount(etgold_vfs::VfsConfig::new(&root, "", "etmain")).expect("mount temp VFS");
     let mut meshes = Assets::<Mesh>::default();
     let mut std_mats = Assets::<StandardMaterial>::default();
     let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
@@ -561,8 +559,7 @@ fn evaluated_mesh_generates_mikktspace_tangents_with_consistent_handedness_and_f
         indices: vec![0, 1, 2],
     };
     let mesh = evaluated_mesh_to_bevy_mesh(&standard);
-    let Some(VertexAttributeValues::Float32x4(tangents)) =
-        mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
+    let Some(VertexAttributeValues::Float32x4(tangents)) = mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
     else {
         panic!("MD3/MDC mesh must include ATTRIBUTE_TANGENT");
     };

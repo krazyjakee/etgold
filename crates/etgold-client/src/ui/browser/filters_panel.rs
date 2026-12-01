@@ -205,11 +205,7 @@ pub(super) fn render_filters_panel(
                         .width((ui.available_width() - 4.0).max(90.0))
                         .selected_text(current)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut extras.filters.gametype,
-                                None,
-                                "All",
-                            );
+                            ui.selectable_value(&mut extras.filters.gametype, None, "All");
                             for (i, (name, _)) in GAMETYPES.iter().enumerate() {
                                 ui.selectable_value(
                                     &mut extras.filters.gametype,
@@ -229,10 +225,7 @@ pub(super) fn render_filters_panel(
                             .size(11.5)
                             .color(egui_colors::ET_TEXT_BUTTON),
                     );
-                    ui.add(
-                        egui::Slider::new(&mut browser.max_ping_ms, 0..=500)
-                            .suffix(" ms"),
-                    );
+                    ui.add(egui::Slider::new(&mut browser.max_ping_ms, 0..=500).suffix(" ms"));
                 });
                 cols[0].horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -255,9 +248,7 @@ pub(super) fn render_filters_panel(
                 // Col 2: Empty/Full, Password, Friendly Fire, Max Lives
                 cols[1].horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if let Some(tex) =
-                        textures.get("ui/assets/filter_emptyfull")
-                    {
+                    if let Some(tex) = textures.get("ui/assets/filter_emptyfull") {
                         draw_icon(ui, tex, 14.0);
                     }
                     bool_check_toggle(
@@ -266,12 +257,7 @@ pub(super) fn render_filters_panel(
                         &tr("Non-empty"),
                         &mut browser.filter_non_empty,
                     );
-                    bool_check_toggle(
-                        ui,
-                        textures,
-                        &tr("Not full"),
-                        &mut browser.filter_not_full,
-                    );
+                    bool_check_toggle(ui, textures, &tr("Not full"), &mut browser.filter_not_full);
                 });
                 tri_filter_row(
                     &mut cols[1],
@@ -332,25 +318,22 @@ pub(super) fn render_filters_panel(
                         &tr("Humans"),
                         &mut extras.filters.humans,
                     );
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            let more_label = if extras.show_filters {
-                                tr("Less")
-                            } else {
-                                tr("More...")
-                            };
-                            if ui
-                                .selectable_label(
-                                    extras.show_filters,
-                                    egui::RichText::new(more_label).size(11.0),
-                                )
-                                .clicked()
-                            {
-                                extras.show_filters = !extras.show_filters;
-                            }
-                        },
-                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let more_label = if extras.show_filters {
+                            tr("Less")
+                        } else {
+                            tr("More...")
+                        };
+                        if ui
+                            .selectable_label(
+                                extras.show_filters,
+                                egui::RichText::new(more_label).size(11.0),
+                            )
+                            .clicked()
+                        {
+                            extras.show_filters = !extras.show_filters;
+                        }
+                    });
                 });
             });
 
@@ -379,9 +362,7 @@ pub(super) fn render_filters_panel(
                 });
             }
 
-            if extras.show_filters
-                || extras.source == BrowserSource::Favourites
-            {
+            if extras.show_filters || extras.source == BrowserSource::Favourites {
                 ui.add_space(3.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -391,17 +372,12 @@ pub(super) fn render_filters_panel(
                             .color(egui_colors::TEXT_MUTED),
                     );
                     ui.add(
-                        egui::TextEdit::singleline(
-                            &mut extras.add_favourite_input,
-                        )
-                        .desired_width(150.0)
-                        .hint_text("ip[:port]"),
+                        egui::TextEdit::singleline(&mut extras.add_favourite_input)
+                            .desired_width(150.0)
+                            .hint_text("ip[:port]"),
                     );
-                    if et_button(ui, &tr("ADD"), egui::vec2(48.0, 20.0))
-                        .clicked()
-                    {
-                        match parse_server_address(&extras.add_favourite_input)
-                        {
+                    if et_button(ui, &tr("ADD"), egui::vec2(48.0, 20.0)).clicked() {
+                        match parse_server_address(&extras.add_favourite_input) {
                             Some(addr) => {
                                 browser.favorites.insert(addr);
                                 pings.write(BrowserPingRequest {
@@ -409,13 +385,11 @@ pub(super) fn render_filters_panel(
                                     with_status: false,
                                 });
                                 extras.add_favourite_input.clear();
-                                extras.add_favourite_status =
-                                    format!("Added {addr}.");
+                                extras.add_favourite_status = format!("Added {addr}.");
                             }
                             None => {
                                 extras.add_favourite_status =
-                                    "Enter IP[:port], e.g. 192.0.2.1:27960"
-                                        .to_owned();
+                                    "Enter IP[:port], e.g. 192.0.2.1:27960".to_owned();
                             }
                         }
                     }

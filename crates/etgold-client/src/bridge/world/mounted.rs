@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
+use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK};
 use etgold_cgame::{EF_TAGCONNECT, InterpolatedEntity, angles_to_axis};
 use etgold_models::TagPose;
-use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK};
 
 use super::assets::{LiveAssets, model_parts_q3};
 use super::spawn::spawn_model_children;

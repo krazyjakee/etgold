@@ -114,7 +114,8 @@ impl WorldViewOcclusion {
         self.occluded
     }
 
-    /// Test / tooling constructor with a fixed occlusion state.
+    /// Test constructor with a fixed occlusion state.
+    #[cfg(test)]
     #[must_use]
     pub const fn with_occluded(occluded: bool) -> Self {
         Self {

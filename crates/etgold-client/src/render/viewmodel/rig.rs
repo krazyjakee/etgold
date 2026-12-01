@@ -9,6 +9,7 @@ use etgold_models::{Md3Model, SkinMapping, TagPose, WeapLerpFrame};
 use etgold_physics::weapon::{ATTRIBUT_AKIMBO, WP_AMMO, WP_SATCHEL_DET};
 use etgold_physics::weapon_entry;
 
+use crate::bridge::world::FirstPersonViewModel;
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, evaluated_mesh_to_bevy_mesh, md3_parts_q3,
     md3_parts_q3_or_custom, model_material_q3, tag_model_deform_entity, tag_pose_to_bevy,
@@ -18,16 +19,15 @@ use crate::render::weapons::{
     EjectBrassFunc, WeaponAssetCache, WeaponAssets, select_team_skin, third_person_skin,
     weapon_draws_muzzle_flash_model,
 };
-use crate::bridge::world::FirstPersonViewModel;
 
 use super::pose::{
-    first_person_hand_tags, adjusted_mod_tag, carries_rifle_grenade_mod, carries_scope_mods,
+    adjusted_mod_tag, carries_rifle_grenade_mod, carries_scope_mods, first_person_hand_tags,
     is_set_mortar, mod_model_attachments, mounted_tank_mg_brass, mounted_tank_mg_model_candidates,
     mounted_tank_weapon,
 };
 use super::{
-    AkimboFlashes, AnimatedModel, PartRig, SatchelDetParts, ViewModelContent, ViewModelKey,
-    ViewModelRig, MOUNTED_TANK_BROWNING_KEY, MOUNTED_TANK_MG42_KEY, WP_GARAND, WP_GARAND_SCOPE,
+    AkimboFlashes, AnimatedModel, MOUNTED_TANK_BROWNING_KEY, MOUNTED_TANK_MG42_KEY, PartRig,
+    SatchelDetParts, ViewModelContent, ViewModelKey, ViewModelRig, WP_GARAND, WP_GARAND_SCOPE,
     WP_MEDIC_SYRINGE,
 };
 
@@ -409,7 +409,12 @@ impl ViewModelRig {
     ) -> Option<ViewModelContent> {
         let root = self.root?;
         let mut lit_materials = Vec::new();
-        let content = spawn_node(commands, "ViewModelMountedTankMg", root, Visibility::Inherited);
+        let content = spawn_node(
+            commands,
+            "ViewModelMountedTankMg",
+            root,
+            Visibility::Inherited,
+        );
         let gun_node = spawn_node(commands, "ViewModelGun", content, Visibility::Inherited);
         let gun_model = mounted_tank_mg_model_candidates(browning)
             .iter()
@@ -592,7 +597,12 @@ impl ViewModelRig {
             && let Some(path) = file.mod_models[0].as_deref()
             && let Some(model) = cache.model(vfs, path)
         {
-            let node = spawn_node(commands, "ViewModelRifleGrenade", content, Visibility::Hidden);
+            let node = spawn_node(
+                commands,
+                "ViewModelRifleGrenade",
+                content,
+                Visibility::Hidden,
+            );
             let parts = md3_parts_q3(&model, 0, gun_skin.as_deref(), ctx);
             spawn_parts(commands, node, parts, ctx, Some(&mut lit_materials));
             Some((hands_tag("tag_scope"), node))

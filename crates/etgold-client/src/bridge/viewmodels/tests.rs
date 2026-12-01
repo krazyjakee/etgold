@@ -3,27 +3,27 @@ use super::crosshair::*;
 use super::feeds::*;
 use super::hud::*;
 use super::panels::*;
-use etgold_physics::weapon_entry;
 use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, PW_OPS_DISGUISED};
+use etgold_physics::weapon_entry;
 
+use crate::ui::state::{BigPopupKind, HitKind, PopupKind, PopupRequest};
+use crate::ui::{
+    ChatEntry, FireteamViewModel, HudViewModel, PlayerClass, ScoreboardViewModel, Team,
+};
 use bevy::prelude::*;
+use etgold_cgame::{
+    CGameChatMessage, CGameHudAlert, CGameKillFeedEntry, CS_PLAYERS, CS_SERVERINFO,
+};
 use etgold_cgame::{
     CGameHitEvent, CGameOutput, CGameRenderEvent, CGameState, GameStateKind, HudAlertChannel,
     InterpolatedEntity, MeansOfDeath, PlayerClass as CgClass, PopupIcon, SkillCategory,
     SkillLevelTable, Team as CgTeam, TeamLandmineSupply, WeaponId, rank_title,
 };
+use etgold_net::EntityState;
 use etgold_net::{PlayerState, Snapshot};
 use etgold_physics::DynamicEntityCollider;
 use etgold_physics::contents::{CONTENTS_BODY, CONTENTS_SOLID};
 use etgold_physics::weapon::WeaponState;
-use crate::ui::state::{BigPopupKind, HitKind, PopupKind, PopupRequest};
-use crate::ui::{
-    ChatEntry, FireteamViewModel, HudViewModel, PlayerClass, ScoreboardViewModel, Team,
-};
-use etgold_cgame::{
-    CGameChatMessage, CGameHudAlert, CGameKillFeedEntry, CS_PLAYERS, CS_SERVERINFO,
-};
-use etgold_net::EntityState;
 
 use super::*;
 use crate::ui::ChatChannel;

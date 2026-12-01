@@ -231,7 +231,6 @@ impl MultiscaleLuma {
         }
         (self.width, self.height, out)
     }
-
 }
 
 #[inline]
@@ -884,7 +883,11 @@ mod tests {
                 .iter()
                 .all(|&v| v == 255)
         );
-        assert!(orm_ao(&wall, MaterialClass::Glass).iter().all(|&v| v == 255));
+        assert!(
+            orm_ao(&wall, MaterialClass::Glass)
+                .iter()
+                .all(|&v| v == 255)
+        );
     }
 
     #[test]

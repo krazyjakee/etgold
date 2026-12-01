@@ -164,7 +164,10 @@ const BAR_RECT: VRect = VRect::new(265.0, 183.0, 110.0, 10.0);
 /// `weaponstability`.
 const STABILITY_RECT: VRect = VRect::new(50.0, 208.0, 10.0, 64.0);
 
-pub(super) fn spawn_crosshair_info_system(mut commands: Commands, root: Query<Entity, With<HudRoot>>) {
+pub(super) fn spawn_crosshair_info_system(
+    mut commands: Commands,
+    root: Query<Entity, With<HudRoot>>,
+) {
     let Ok(root) = root.single() else {
         return;
     };

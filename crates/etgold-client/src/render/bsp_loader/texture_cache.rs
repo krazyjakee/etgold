@@ -12,7 +12,9 @@ use etgold_shader::{MaterialClass, normalize_shader_name};
 use etgold_vfs::Vfs;
 use image::RgbaImage;
 
-use super::{ImageSink, create_missing_texture_image, decode_rgba_from_vfs, read_vfs_texture_bytes};
+use super::{
+    ImageSink, create_missing_texture_image, decode_rgba_from_vfs, read_vfs_texture_bytes,
+};
 use crate::render::image_quality::{
     MAX_TEXTURE_DIM, MipFilterMode, PendingStreamRegistration, StreamedMipTail, TextureLoadFlags,
     TextureQuality, apply_picmip, build_normal_texture_image_from_raw,
@@ -494,7 +496,10 @@ impl TextureCache {
 
     /// Applies `r_picmip` to a texture loaded with default [`TextureLoadFlags`].
     fn picmip(&self, rgba: RgbaImage) -> RgbaImage {
-        apply_picmip(rgba, TextureLoadFlags::default().picmip_levels(&self.quality))
+        apply_picmip(
+            rgba,
+            TextureLoadFlags::default().picmip_levels(&self.quality),
+        )
     }
 
     /// Decodes `path` from the VFS, remembering absent paths (#211).
@@ -832,5 +837,4 @@ impl TextureCache {
         self.diffuse.insert(key, entry);
         found_handle
     }
-
 }

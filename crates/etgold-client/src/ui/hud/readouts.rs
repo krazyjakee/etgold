@@ -67,7 +67,11 @@ const fn team_color_code(team: Team) -> char {
 }
 
 /// Text for a HUD readout role (`None` = leave unchanged).
-pub(super) fn role_text(role: HudTextRole, hud: &HudViewModel, overlays: &UiOverlays) -> Option<String> {
+pub(super) fn role_text(
+    role: HudTextRole,
+    hud: &HudViewModel,
+    overlays: &UiOverlays,
+) -> Option<String> {
     Some(match role {
         HudTextRole::Timer => {
             format_clock(round_clock_secs(hud.round_time_secs, hud.round_limit_secs))

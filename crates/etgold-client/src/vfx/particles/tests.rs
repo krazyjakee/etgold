@@ -12,15 +12,14 @@ use crate::vfx::decals::SpawnDecalEvent;
 use crate::vfx::gore::GoreSettings;
 use crate::vfx::lights::{CombatLightKind, SpawnCombatLightEvent};
 use crate::vfx::particle_lighting::PARTICLE_LIGHT_PROP;
+use crate::vfx::smoke::smoke_fairness_spec;
 use crate::vfx::smoke::{ActiveSmokePlume, MAX_ACTIVE_SMOKE_PLUMES};
 use crate::vfx::soft_particles::{SoftDepthParticle, SoftParticleDepth};
-use crate::vfx::smoke::smoke_fairness_spec;
 
 #[test]
 fn vfx_quality_presets_scale_decorations_but_keep_covert_smoke_fair() {
     assert!(
-        VfxQuality::Ultra.particle_density_scale()
-            > VfxQuality::Enhanced.particle_density_scale()
+        VfxQuality::Ultra.particle_density_scale() > VfxQuality::Enhanced.particle_density_scale()
     );
     assert!(
         VfxQuality::Enhanced.particle_density_scale()
@@ -262,8 +261,7 @@ fn count_with<T: Component>(app: &mut App) -> usize {
 
 fn empty_bsp() -> etgold_bsp::BspMap {
     use etgold_bsp::{
-        BSP_MAGIC, BSP_VERSION, BspHeader, BspMap, BspVisData, LUMP_COUNT, LightGrid,
-        LumpDirEntry,
+        BSP_MAGIC, BSP_VERSION, BspHeader, BspMap, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
     };
     BspMap {
         header: BspHeader {
@@ -440,8 +438,7 @@ fn map_change_clears_pooled_bursts_and_transient_vfx() {
     assert_eq!(count_with::<ActiveSmokePlume>(&mut app), 1);
 
     // Loading a different BSP releases every pooled emitter and transient entity.
-    app.world_mut().resource_mut::<LoadedMapAssets>().bsp =
-        Some(std::sync::Arc::new(empty_bsp()));
+    app.world_mut().resource_mut::<LoadedMapAssets>().bsp = Some(std::sync::Arc::new(empty_bsp()));
     app.update();
     assert_eq!(count_with::<PooledBurstEffect>(&mut app), 0);
     assert_eq!(count_with::<ShellCasingPhysics>(&mut app), 0);
@@ -648,8 +645,7 @@ fn pooled_bursts_drop_the_depth_material_when_soft_particles_turn_off() {
         .clone();
     let mut q = app
         .world_mut()
-        .query_filtered::<(&ParticleEffect, Option<&EffectMaterial>), With<PooledBurstEffect>>(
-        );
+        .query_filtered::<(&ParticleEffect, Option<&EffectMaterial>), With<PooledBurstEffect>>();
     for (pe, mat) in q.iter(app.world()) {
         if pe.handle == fireball {
             assert!(
@@ -754,8 +750,7 @@ fn combat_debris_pool_is_capped_and_unknown_surfaces_fall_back_to_neutral_chips(
             "frame {frame}: debris pool exceeded its cap"
         );
         assert!(
-            count_with::<ShellCasingPhysics>(&mut app)
-                <= MAX_EXP_COMBAT_DEBRIS + MAX_SHELL_CASINGS
+            count_with::<ShellCasingPhysics>(&mut app) <= MAX_EXP_COMBAT_DEBRIS + MAX_SHELL_CASINGS
         );
     }
     assert_eq!(
@@ -1224,8 +1219,7 @@ fn pooled_tracers_and_shells_reuse_entities_in_place_and_clear_on_map_change() {
         })
         .add_systems(
             Update,
-            (tick_tracers, tick_shell_casings, tick_ephemeral_vfx)
-                .after(handle_spawn_vfx_events),
+            (tick_tracers, tick_shell_casings, tick_ephemeral_vfx).after(handle_spawn_vfx_events),
         );
     app.update();
 
@@ -1324,8 +1318,7 @@ fn pooled_tracers_and_shells_reuse_entities_in_place_and_clear_on_map_change() {
     );
 
     // Map swap despawns pooled tracers and pooled shell casings cleanly.
-    app.world_mut().resource_mut::<LoadedMapAssets>().bsp =
-        Some(std::sync::Arc::new(empty_bsp()));
+    app.world_mut().resource_mut::<LoadedMapAssets>().bsp = Some(std::sync::Arc::new(empty_bsp()));
     app.update();
     assert_eq!(count_with::<TracerBeam>(&mut app), 0);
     assert_eq!(count_with::<PooledShellCasing>(&mut app), 0);

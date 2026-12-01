@@ -1,8 +1,8 @@
 //! Class charge bar (`CG_DrawWeapRecharge`, `CG_CalcPowerState`, `CS_CHARGETIMES`).
 
 use etgold_cgame::{ClassChargeConfig, PlayerClass as CgClass, SkillLevelTable, WeaponId};
-use etgold_physics::{EntityFlags, owns_weapon, weapon_entry};
 use etgold_physics::weapon::ATTRIBUT_CHARGE_TIME;
+use etgold_physics::{EntityFlags, owns_weapon, weapon_entry};
 
 use super::skills::skill_available;
 

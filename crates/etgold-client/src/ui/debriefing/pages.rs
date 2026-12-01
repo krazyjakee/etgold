@@ -82,21 +82,21 @@ pub(super) fn render_scoreboard_panel(
             egui_colors::ET_BORDER,
             egui::Margin::symmetric(8, 4),
         )
-            .show(ui, |ui| {
-                ui.set_width((width - 18.0).max(200.0));
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!("SPECTATORS ({}):", specs.len()))
-                            .size(10.5)
-                            .strong()
-                            .color(egui_colors::TEXT_MUTED),
-                    );
-                    for p in &specs {
-                        label_quake_colored(ui, &p.name);
-                        ui.add_space(6.0);
-                    }
-                });
+        .show(ui, |ui| {
+            ui.set_width((width - 18.0).max(200.0));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("SPECTATORS ({}):", specs.len()))
+                        .size(10.5)
+                        .strong()
+                        .color(egui_colors::TEXT_MUTED),
+                );
+                for p in &specs {
+                    label_quake_colored(ui, &p.name);
+                    ui.add_space(6.0);
+                }
             });
+        });
     }
 }
 
@@ -313,10 +313,12 @@ pub(super) fn render_mission_panel(
                 if let Some(win_team) = winner
                     && let Some(flag_tex) = icons.win_flag(win_team)
                 {
-                    et_box_frame(egui_colors::BG_DARK, accent, egui::Margin::same(2))
-                        .show(ui, |ui| {
+                    et_box_frame(egui_colors::BG_DARK, accent, egui::Margin::same(2)).show(
+                        ui,
+                        |ui| {
                             let _ = draw_icon(ui, flag_tex, egui::vec2(avail_w - 24.0, 120.0));
-                        });
+                        },
+                    );
                     ui.add_space(4.0);
                 }
                 let used_wordmark = winner.is_some_and(|t| {

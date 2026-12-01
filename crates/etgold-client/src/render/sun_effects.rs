@@ -247,8 +247,7 @@ fn sync_sun_effects_post_system(
             }
             continue;
         }
-        let next =
-            build_sun_effects_post(strength, shaft_scale, cam, projection, sun_dir, sun_col);
+        let next = build_sun_effects_post(strength, shaft_scale, cam, projection, sun_dir, sun_col);
         match current {
             Some(mut cur) => {
                 if *cur != next {

@@ -241,14 +241,14 @@ fn fit_cone(points: &[Vec3]) -> Option<BeamCone> {
     // A rim's radius: three quarters of its mean corner distance from the axis (a round shaft
     // of roughly the box's cross-section, rather than its circumscribed circle).
     let rim_radius = |centre: Vec3, keep: &dyn Fn(f32) -> bool| -> f32 {
-        let (sum, count) = points
-            .iter()
-            .filter(|p| keep(along(**p)))
-            .fold((0.0_f32, 0_usize), |(sum, count), p| {
+        let (sum, count) = points.iter().filter(|p| keep(along(**p))).fold(
+            (0.0_f32, 0_usize),
+            |(sum, count), p| {
                 let d = *p - centre;
                 let radial = d - axis_ab * d.dot(axis_ab);
                 (sum + radial.length(), count + 1)
-            });
+            },
+        );
         if count == 0 {
             0.0
         } else {
@@ -479,7 +479,12 @@ mod tests {
             for i in 0..4 {
                 let j = (i + 1) % 4;
                 let base = positions.len();
-                for (x, yz) in [(19.0, near[i]), (19.0, near[j]), (468.0, far[j]), (468.0, far[i])] {
+                for (x, yz) in [
+                    (19.0, near[i]),
+                    (19.0, near[j]),
+                    (468.0, far[j]),
+                    (468.0, far[i]),
+                ] {
                     positions.push([sign * x, yz[0], yz[1]]);
                 }
                 indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -544,7 +549,10 @@ mod tests {
         for tri in indices.as_chunks::<3>().0 {
             let [a, b, c] = tri.map(|i| Vec3::from_array(positions[i]));
             let normal = (b - a).cross(c - a);
-            assert!(normal.dot((a + b + c) / 3.0 - centre) > 0.0, "outward winding");
+            assert!(
+                normal.dot((a + b + c) / 3.0 - centre) > 0.0,
+                "outward winding"
+            );
         }
         // Every rim vertex lies on or outside the cone's surface.
         for p in &positions[..2 * HULL_SIDES] {
@@ -577,7 +585,11 @@ mod tests {
             }
             ",
         );
-        assert!(is_light_beam_shader(lib.get("textures/sfx/beam_dusty2").unwrap()));
-        assert!(!is_light_beam_shader(lib.get("textures/sfx/beam_wall").unwrap()));
+        assert!(is_light_beam_shader(
+            lib.get("textures/sfx/beam_dusty2").unwrap()
+        ));
+        assert!(!is_light_beam_shader(
+            lib.get("textures/sfx/beam_wall").unwrap()
+        ));
     }
 }

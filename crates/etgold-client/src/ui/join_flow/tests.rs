@@ -457,8 +457,7 @@ fn fixed_grid_widths_never_overflow_and_cover_every_class_loadout() {
     let max_sub_w = JOIN_FLOW_MAX_WIDTH - JOIN_FLOW_WINDOW_INSET - 8.0;
     let max_card_w = fixed_grid_card_width(max_sub_w, WEAPON_GRID_COLS, CARD_GRID_GAP);
     assert_eq!(
-        max_card_w * (WEAPON_GRID_COLS as f32)
-            + CARD_GRID_GAP * ((WEAPON_GRID_COLS - 1) as f32),
+        max_card_w * (WEAPON_GRID_COLS as f32) + CARD_GRID_GAP * ((WEAPON_GRID_COLS - 1) as f32),
         max_sub_w
     );
 

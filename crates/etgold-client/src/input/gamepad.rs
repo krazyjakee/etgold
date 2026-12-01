@@ -273,7 +273,9 @@ pub fn poll_gamepads_system(
         .then(|| {
             let idx = active_pad_index(joy, telemetry.connected.len());
             let entity = telemetry.connected.get(idx)?.entity;
-            pads.get(entity).ok().map(|(_, gamepad, _)| (idx, entity, gamepad))
+            pads.get(entity)
+                .ok()
+                .map(|(_, gamepad, _)| (idx, entity, gamepad))
         })
         .flatten();
 
@@ -331,7 +333,11 @@ pub fn poll_gamepads_system(
 
 /// `in_joystickNo`, falling back to the first pad when it is out of range.
 fn active_pad_index(joy: &JoystickSettings, connected: usize) -> usize {
-    if joy.device < connected { joy.device } else { 0 }
+    if joy.device < connected {
+        joy.device
+    } else {
+        0
+    }
 }
 
 /// Zeroes the analog axes, touching `state` (change detection) only when they were non-zero.

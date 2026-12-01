@@ -544,7 +544,6 @@ pub(super) fn render_map_vote_list_pane(
                         }
                     },
                 );
-
             });
         },
     );

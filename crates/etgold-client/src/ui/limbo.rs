@@ -31,8 +31,8 @@ use crate::ui::state::{
     UiScreen,
 };
 use crate::ui::theme::{
-    egui_colors, et_button, et_dossier_plate_frame, et_led_lamp, et_limbo_frame, et_parchment_frame,
-    et_primary_button, et_split_flap_counter, paint_bevel_and_rivets,
+    egui_colors, et_button, et_dossier_plate_frame, et_led_lamp, et_limbo_frame,
+    et_parchment_frame, et_primary_button, et_split_flap_counter, paint_bevel_and_rivets,
 };
 use crate::ui::vfs_assets::{
     UiVfsImages, class_icon_path, egui_texture, stock_weapon_icon_fallback, team_flag_path,

@@ -316,9 +316,7 @@ impl ConfigstringDecoder {
                 },
                 xp: Box::new(parse_team_maps_xp(value)),
             },
-            CS_INTERMISSION_START_TIME => {
-                ExtendedConfigstring::IntermissionStartTime(atoi(value))
-            }
+            CS_INTERMISSION_START_TIME => ExtendedConfigstring::IntermissionStartTime(atoi(value)),
             CS_FILTERCAMS => ExtendedConfigstring::FilterCams(atoi(value) != 0),
             i if (CS_CUSTMOTD..(CS_CUSTMOTD + MAX_MOTDLINES)).contains(&i) => {
                 ExtendedConfigstring::CustomMotd {

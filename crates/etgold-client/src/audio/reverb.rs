@@ -355,8 +355,8 @@ pub fn update_environmental_reverb(
 
     let intermission = session.as_deref().is_some_and(in_intermission);
     let active = amount > 0.0 && clip.is_some() && listener_pos.is_some() && !intermission;
-    let teleported = active
-        && listener_pos.is_some_and(|p| listener_teleported(state.last_listener_pos, p));
+    let teleported =
+        active && listener_pos.is_some_and(|p| listener_teleported(state.last_listener_pos, p));
     for mut node in &mut reverb {
         if node.pause == active {
             node.pause = !active;
@@ -516,9 +516,15 @@ mod tests {
     #[test]
     fn teleports_are_large_single_frame_jumps() {
         let a = Vec3::new(10.0, 0.0, 10.0);
-        assert!(!listener_teleported(None, a), "first frame is not a teleport");
+        assert!(
+            !listener_teleported(None, a),
+            "first frame is not a teleport"
+        );
         assert!(!listener_teleported(Some(a), a + Vec3::X * 40.0), "running");
-        assert!(listener_teleported(Some(a), a + Vec3::Z * 2000.0), "spawn / intermission");
+        assert!(
+            listener_teleported(Some(a), a + Vec3::Z * 2000.0),
+            "spawn / intermission"
+        );
         assert!(listener_teleported(Some(a), Vec3::NAN));
     }
 

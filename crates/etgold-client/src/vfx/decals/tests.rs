@@ -2,7 +2,11 @@ use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use image::RgbaImage;
 
-use super::images::{MAX_DECAL_IMAGE_DIM, prepare_decal_rgba, validate_decal_image_dims};
+use super::assets::PROCEDURAL_BLOOD_VARIANTS;
+use super::images::{
+    MAX_DECAL_IMAGE_DIM, prepare_decal_rgba, procedural_blood_decal_image,
+    validate_decal_image_dims,
+};
 use super::*;
 
 #[test]
@@ -401,9 +405,8 @@ fn decals_fade_out_over_the_last_sixteenth_of_their_life() {
 
 #[test]
 fn decal_meshes_lie_flush_in_the_impact_plane() {
-    let projector =
-        MarkProjector::new(glam::Vec3::new(64.0, 0.0, 32.0), glam::Vec3::X, 4.0, 0.3)
-            .expect("valid projector");
+    let projector = MarkProjector::new(glam::Vec3::new(64.0, 0.0, 32.0), glam::Vec3::X, 4.0, 0.3)
+        .expect("valid projector");
     let fragments = flat_mark(&projector);
     let (mesh, aabb) = build_decal_mesh_with_aabb(&fragments, 0);
     assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);

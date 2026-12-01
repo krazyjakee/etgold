@@ -380,60 +380,59 @@ pub(super) fn render_title_bar(
                 egui_colors::ET_BORDER,
                 egui::Margin::symmetric(8, 3),
             )
-                .show(ui, |ui| {
-                    ui.set_width((width - 18.0).max(200.0));
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(&headline)
-                                .strong()
-                                .size(14.0)
-                                .color(accent),
-                        );
-                        if let Some((badge, badge_color)) = local_round_outcome(winner, local_team)
-                        {
-                            et_box_frame(
-                                egui_colors::BG_DARK,
-                                badge_color,
-                                egui::Margin::symmetric(5, 1),
-                            )
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        egui::RichText::new(badge)
-                                            .strong()
-                                            .size(10.0)
-                                            .color(badge_color),
-                                    );
-                                });
-                        }
-                        ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new(meta)
-                                .size(11.0)
-                                .color(egui_colors::TEXT_PARCHMENT),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if et_close_x_button(ui).clicked() {
-                                *close = true;
-                            }
-                            if show_map_vote && !voted && db.active_panel != DebriefPanel::MapVote {
-                                ui.add_space(6.0);
-                                let btn = egui::Button::new(
-                                    egui::RichText::new("VOTE NOW")
-                                        .size(10.5)
-                                        .strong()
-                                        .color(egui::Color32::from_rgb(255, 232, 64)),
-                                )
-                                .fill(egui::Color32::from_rgba_premultiplied(150, 32, 24, 210))
-                                .stroke(egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD))
-                                .corner_radius(egui::CornerRadius::ZERO)
-                                .min_size(egui::vec2(78.0, 18.0));
-                                if ui.add(btn).clicked() {
-                                    db.active_panel = DebriefPanel::MapVote;
-                                }
-                            }
+            .show(ui, |ui| {
+                ui.set_width((width - 18.0).max(200.0));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(&headline)
+                            .strong()
+                            .size(14.0)
+                            .color(accent),
+                    );
+                    if let Some((badge, badge_color)) = local_round_outcome(winner, local_team) {
+                        et_box_frame(
+                            egui_colors::BG_DARK,
+                            badge_color,
+                            egui::Margin::symmetric(5, 1),
+                        )
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(badge)
+                                    .strong()
+                                    .size(10.0)
+                                    .color(badge_color),
+                            );
                         });
+                    }
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(meta)
+                            .size(11.0)
+                            .color(egui_colors::TEXT_PARCHMENT),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if et_close_x_button(ui).clicked() {
+                            *close = true;
+                        }
+                        if show_map_vote && !voted && db.active_panel != DebriefPanel::MapVote {
+                            ui.add_space(6.0);
+                            let btn = egui::Button::new(
+                                egui::RichText::new("VOTE NOW")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(255, 232, 64)),
+                            )
+                            .fill(egui::Color32::from_rgba_premultiplied(150, 32, 24, 210))
+                            .stroke(egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD))
+                            .corner_radius(egui::CornerRadius::ZERO)
+                            .min_size(egui::vec2(78.0, 18.0));
+                            if ui.add(btn).clicked() {
+                                db.active_panel = DebriefPanel::MapVote;
+                            }
+                        }
                     });
                 });
+            });
         },
     );
 }

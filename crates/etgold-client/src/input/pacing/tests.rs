@@ -58,32 +58,86 @@ fn decoupled_render_pacing_and_tick_interval() {
 
     // Focused uncapped (`r_maxfps 0`): 0 us target (no CPU sleep / no 1 ms quantization).
     assert_eq!(
-        render_target_interval_us(0, -1, -1, true, false, PresentMode::AutoNoVsync, None, false),
+        render_target_interval_us(
+            0,
+            -1,
+            -1,
+            true,
+            false,
+            PresentMode::AutoNoVsync,
+            None,
+            false
+        ),
         0
     );
     // Focused capped at 240 FPS: exact microsecond interval (~4166 us).
     assert_eq!(
-        render_target_interval_us(240, -1, -1, true, false, PresentMode::AutoNoVsync, None, false),
+        render_target_interval_us(
+            240,
+            -1,
+            -1,
+            true,
+            false,
+            PresentMode::AutoNoVsync,
+            None,
+            false
+        ),
         4_166
     );
     // VSync at 60 Hz skips CPU sleep when `r_maxfps 144` is faster than refresh.
     assert_eq!(
-        render_target_interval_us(144, -1, -1, true, false, PresentMode::Fifo, Some(60_000), false),
+        render_target_interval_us(
+            144,
+            -1,
+            -1,
+            true,
+            false,
+            PresentMode::Fifo,
+            Some(60_000),
+            false
+        ),
         0
     );
     // Unfocused with `r_maxfps 0` and `com_maxfpsUnfocused -1` defaults to 60 FPS; `0` stays
     // uncapped.
     assert_eq!(
-        render_target_interval_us(0, -1, -1, false, false, PresentMode::AutoNoVsync, None, false),
+        render_target_interval_us(
+            0,
+            -1,
+            -1,
+            false,
+            false,
+            PresentMode::AutoNoVsync,
+            None,
+            false
+        ),
         16_666
     );
     assert_eq!(
-        render_target_interval_us(0, 0, -1, false, false, PresentMode::AutoNoVsync, None, false),
+        render_target_interval_us(
+            0,
+            0,
+            -1,
+            false,
+            false,
+            PresentMode::AutoNoVsync,
+            None,
+            false
+        ),
         0
     );
     // Minimized defaults to 10 FPS (100_000 us).
     assert_eq!(
-        render_target_interval_us(0, -1, -1, false, true, PresentMode::AutoNoVsync, None, false),
+        render_target_interval_us(
+            0,
+            -1,
+            -1,
+            false,
+            true,
+            PresentMode::AutoNoVsync,
+            None,
+            false
+        ),
         100_000
     );
 }
@@ -149,16 +203,7 @@ fn vrr_render_interval_is_not_zeroed_by_vsync() {
         PresentMode::FifoRelaxed,
     ] {
         assert_eq!(
-            render_target_interval_us(
-                0,
-                -1,
-                -1,
-                true,
-                false,
-                mode,
-                Some(144_000),
-                true,
-            ),
+            render_target_interval_us(0, -1, -1, true, false, mode, Some(144_000), true,),
             1_000_000 / 141
         );
     }
@@ -311,11 +356,7 @@ fn active_monitor_resolution_tracks_window_across_multimonitor_layout() {
     win.mode = WindowMode::Windowed;
     win.position = WindowPosition::Automatic;
     assert_eq!(
-        resolve_active_monitor_refresh_millihertz(
-            Some(&win),
-            Some(secondary_entity),
-            &monitors,
-        ),
+        resolve_active_monitor_refresh_millihertz(Some(&win), Some(secondary_entity), &monitors,),
         Some(144_000)
     );
     assert_eq!(

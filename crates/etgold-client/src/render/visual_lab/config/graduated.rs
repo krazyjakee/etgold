@@ -211,11 +211,20 @@ impl GraduatedEnhancements {
         let _ = reg.set_bool("r_expSkyAtmosphere", self.sky_atmosphere);
         let _ = reg.set_bool("r_expPbrSidecars", self.pbr_sidecars);
         let _ = reg.set_bool("r_expAlphaShadows", self.alpha_shadows);
-        let _ = reg.set("r_expMipBias", &hundredths(f32::from(self.mip_bias_hundredths)));
+        let _ = reg.set(
+            "r_expMipBias",
+            &hundredths(f32::from(self.mip_bias_hundredths)),
+        );
         let _ = reg.set("r_expShadowFilter", self.shadow_filter.cvar_value());
         let _ = reg.set_bool("r_expContactShadows", self.contact_shadows);
-        let _ = reg.set("r_expLightmapAo", &hundredths(f32::from(self.lightmap_ao_pct)));
-        let _ = reg.set("r_expHybridSun", &hundredths(f32::from(self.hybrid_sun_pct)));
+        let _ = reg.set(
+            "r_expLightmapAo",
+            &hundredths(f32::from(self.lightmap_ao_pct)),
+        );
+        let _ = reg.set(
+            "r_expHybridSun",
+            &hundredths(f32::from(self.hybrid_sun_pct)),
+        );
         let _ = reg.set_bool("r_expMaterialRealism", self.material_realism);
         let _ = reg.set(
             "r_expAerialPerspective",

@@ -21,10 +21,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::prelude::*;
 use bevy_egui::{EguiPrimaryContextPass, egui};
+use etgold_cgame::bg_public::{ET_PLAYER, PM_INTERMISSION};
 use etgold_cgame::{
     CGameState, CS_FIRETEAMS, FireteamInfo, PlayerClass as CgClass, PlayerInfo, Team as CgTeam,
 };
-use etgold_cgame::bg_public::{ET_PLAYER, PM_INTERMISSION};
 use etgold_cvar::CmdArgs;
 use etgold_physics::pmove::STAT_HEALTH;
 

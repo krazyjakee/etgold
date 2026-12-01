@@ -748,7 +748,9 @@ pub fn gamepad_rumble_system(
     // Queue subtle crisp haptic pulse on gameplay weapon fire (when gamepad was last used)
     // and strong low-frequency kick when taking damage.
     if state.capture_gameplay_input && telemetry.last_input_was_gamepad {
-        let attack_down = state.buttons.is_active_id(super::kbutton::KButtonId::Attack);
+        let attack_down = state
+            .buttons
+            .is_active_id(super::kbutton::KButtonId::Attack);
         if attack_down && !*last_attack_down {
             queue.push(0.22, 0.45, 0.07);
         }

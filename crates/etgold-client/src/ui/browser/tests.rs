@@ -27,8 +27,7 @@ fn favourites_and_recents_round_trip_through_the_list_file() {
     let _ = std::fs::remove_dir_all(&dir);
 
     // Garbage and duplicates are skipped; a bare IP gets the default port.
-    let parsed =
-        parse_server_list("// comment\nnot-an-address\n192.0.2.1\n192.0.2.1:27960 dup\n");
+    let parsed = parse_server_list("// comment\nnot-an-address\n192.0.2.1\n192.0.2.1:27960 dup\n");
     assert_eq!(parsed, vec![(a, String::new())]);
 }
 

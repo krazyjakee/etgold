@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
+use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING};
 use etgold_cgame::weapons::WeaponId;
 use etgold_cgame::{SkillCategory, SkillLevelTable};
 use etgold_models::{TagPose, WeaponFile, angles_to_axis};
@@ -20,9 +21,8 @@ use super::fire::{
     EjectBrassFunc, MuzzleAnchor, MuzzleAnchors, ThirdPersonBrass, collect_frame_shooters_into,
 };
 use super::{
-    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_PRONE_MOVING, EF_ZOOMING,
-    MUZZLE_FLASH_TIME_MS, ModelParts, SYRINGE_VISUAL_RECOVERY_TIME_MS, WeaponAssetCache,
-    weapon_draws_muzzle_flash_model,
+    EF_PRONE_MOVING, MUZZLE_FLASH_TIME_MS, ModelParts, SYRINGE_VISUAL_RECOVERY_TIME_MS,
+    WeaponAssetCache, weapon_draws_muzzle_flash_model,
 };
 use crate::bridge::net_loop::LiveFrame;
 use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource};
@@ -31,6 +31,7 @@ use crate::render::material::ModelMaterialCache;
 use crate::render::models::{
     Q3ModelAssetCtx, Q3ModelAssetParams, tag_model_deform_entity, tag_pose_to_bevy,
 };
+use crate::ui::hud_extras::skill_available;
 
 /// Third-person held weapon state on a character root.
 #[derive(Component, Debug, Clone, Default)]
@@ -87,11 +88,7 @@ pub(super) const fn post_throw_hide_window_ms(weapon: i32) -> Option<(i32, i32)>
 /// Whether `weapon` is inside its third-person post-throw hide window (`cg.time > fired + start`
 /// and `cg.time < fired + end`).
 #[must_use]
-pub(super) const fn post_throw_hidden(
-    weapon: i32,
-    fired_ms: Option<i32>,
-    now_ms: i32,
-) -> bool {
+pub(super) const fn post_throw_hidden(weapon: i32, fired_ms: Option<i32>, now_ms: i32) -> bool {
     let (Some((start, end)), Some(fired)) = (post_throw_hide_window_ms(weapon), fired_ms) else {
         return false;
     };
@@ -263,7 +260,8 @@ fn spawn_third_person_weapon_mods(
         ThirdPersonMod::MgBipod { frame } => {
             let bipod_path = weap.mod_models[0].as_deref()?;
             let tag_bipod = gun_model.interpolate_tag_pose("tag_bipod", 0, 0, 0.0)?;
-            let bipod_parts = cache.static_parts_frame_custom(bipod_path, frame, None, None, ctx)?;
+            let bipod_parts =
+                cache.static_parts_frame_custom(bipod_path, frame, None, None, ctx)?;
             let bipod = commands
                 .spawn((
                     Name::new("WeaponModBipod"),
@@ -276,21 +274,6 @@ fn spawn_third_person_weapon_mods(
             None
         }
     }
-}
-
-/// Checks `BG_IsSkillAvailable` for `(skill, level)` against a player's skill levels and optional
-/// server `CS_UPGRADERANGE` skill-level table.
-#[must_use]
-pub(super) fn skill_available(
-    skills: &[u8; 7],
-    table: Option<&SkillLevelTable>,
-    skill: SkillCategory,
-    level: u8,
-) -> bool {
-    let idx = skill as usize;
-    let enabled = level == 0
-        || table.is_none_or(|t| t[idx].get(usize::from(level - 1)).is_none_or(|&xp| xp >= 0));
-    enabled && skills[idx] >= level
 }
 
 /// Custom shader override (`modModels[slot]`) for `WP_MEDIC_SYRINGE` (`cg_weapons.c:1709-1720`,
@@ -312,7 +295,7 @@ pub fn syringe_custom_shader<'a>(
     });
     if recovering {
         file.mod_models[1].as_deref()
-    } else if skill_available(skills, skill_table, SkillCategory::FirstAid, 4) {
+    } else if skill_available(skills, skill_table, SkillCategory::FirstAid as i32, 4) {
         file.mod_models[0].as_deref()
     } else {
         None
@@ -327,7 +310,7 @@ pub fn held_ammo_custom_shader<'a>(
     skills: &[u8; 7],
     skill_table: Option<&SkillLevelTable>,
 ) -> Option<&'a str> {
-    if skill_available(skills, skill_table, SkillCategory::Signals, 1) {
+    if skill_available(skills, skill_table, SkillCategory::Signals as i32, 1) {
         file.mod_models[0].as_deref()
     } else {
         None
@@ -461,7 +444,8 @@ pub struct HeldWeaponAssetParams<'w> {
 impl HeldWeaponAssetParams<'_> {
     /// Model asset context over these resources and `vfs` (shared material templates).
     pub fn ctx<'a>(&'a mut self, vfs: &'a MapVfsResource) -> Q3ModelAssetCtx<'a> {
-        self.assets.ctx(Some(vfs), self.material_cache.as_deref_mut())
+        self.assets
+            .ctx(Some(vfs), self.material_cache.as_deref_mut())
     }
 }
 

@@ -22,10 +22,7 @@ fn fixed(buf: &mut Vec<u8>, s: &str, len: usize) {
 }
 
 fn pack(dx: i32, dy: i32, dz: i32, normal: u32) -> u32 {
-    ((127 + dx) as u32)
-        | (((127 + dy) as u32) << 8)
-        | (((127 + dz) as u32) << 16)
-        | (normal << 24)
+    ((127 + dx) as u32) | (((127 + dy) as u32) << 8) | (((127 + dz) as u32) << 16) | (normal << 24)
 }
 
 /// 3 frames: frame 0 = base 0, frame 1 = base 0 + compressed 0, frame 2 = base 1.

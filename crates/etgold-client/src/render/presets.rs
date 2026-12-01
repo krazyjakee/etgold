@@ -13,8 +13,7 @@ mod sync;
 mod tests;
 
 pub use apply::{
-    AppliedRenderSettings, apply_preset_to_camera, apply_render_settings_system, make_bloom,
-    sun_cascade_config,
+    apply_preset_to_camera, apply_render_settings_system, make_bloom, sun_cascade_config,
 };
 pub use sync::{preset_hotkey_system, sync_graphics_cvars_system, sync_render_scale_system};
 

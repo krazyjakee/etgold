@@ -1,5 +1,7 @@
+use super::decoder::{
+    REINF_BLUEDELT, REINF_REDDELT, parse_charge_times, parse_reinforcement_seeds,
+};
 use super::*;
-use super::decoder::{REINF_BLUEDELT, REINF_REDDELT, parse_charge_times, parse_reinforcement_seeds};
 
 #[test]
 fn configstring_decoder_handles_players_objectives_votes_and_wolfinfo() {
@@ -93,9 +95,8 @@ fn configstring_decoder_handles_players_objectives_votes_and_wolfinfo() {
 fn fireteam_configstring_parses_et_legacy_bitmask_layout() {
     // `G_UpdateFireteamConfigString`: ident 3 (-1), leader 32, private, members 32 and 2.
     let raw = r"\id\3\l\32\p\1\c\0000000100000004";
-    let axis =
-        FireteamInfo::parse_configstring_for(5, raw, |c| (c == 32).then_some(Team::Axis))
-            .expect("in use");
+    let axis = FireteamInfo::parse_configstring_for(5, raw, |c| (c == 32).then_some(Team::Axis))
+        .expect("in use");
     assert_eq!(axis.id, 3);
     assert_eq!(axis.name, "Dora");
     assert_eq!(axis.team, Team::Axis);
@@ -109,8 +110,7 @@ fn fireteam_configstring_parses_et_legacy_bitmask_layout() {
 
     // `id -1` is an unused slot.
     assert!(FireteamInfo::parse_configstring(0, r"\id\-1").is_none());
-    let empty =
-        FireteamInfo::parse_configstring(0, r"\id\0\l\4\p\0\c\0000000000000000").unwrap();
+    let empty = FireteamInfo::parse_configstring(0, r"\id\0\l\4\p\0\c\0000000000000000").unwrap();
     assert!(empty.members.is_empty());
     assert!(!empty.private);
     assert_eq!(empty.name, "Able");

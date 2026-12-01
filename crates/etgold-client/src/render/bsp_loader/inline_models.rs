@@ -1,24 +1,23 @@
 //! Inline brush submodel (`*1`, `*2`, ...) spawning and initial placement helpers.
 
+use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoAutoAabb;
 use bevy::light::NotShadowCaster;
 use bevy::pbr::Lightmap;
 use bevy::prelude::*;
-use std::collections::{BTreeSet, HashMap};
-use bevy::asset::RenderAssetUsages;
 use etgold_bsp::BspMap;
 use etgold_physics::{CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER};
 use etgold_shader::DeformVertexes;
+use std::collections::{BTreeSet, HashMap};
 
 use super::prepare::{
     BatchContext, PreparedPart, PreparedPlacement, parallel_map_chunks, should_skip_shadow_caster,
     take_deform,
 };
 use super::{
-    BatchLightmap, MeshBatchBuilder, OfflineSpin, PvsCluster, ShadowCasterBuilder, face_lightmap_key,
-    should_skip_face,
-    InlineLiquidVolume, SubmodelMeshPart, SunShadowCasterBatch, all_scene_layers,
-    sun_shadow_caster_layers,
+    BatchLightmap, InlineLiquidVolume, MeshBatchBuilder, OfflineSpin, PvsCluster,
+    ShadowCasterBuilder, SubmodelMeshPart, SunShadowCasterBatch, all_scene_layers,
+    face_lightmap_key, should_skip_face, sun_shadow_caster_layers,
 };
 use crate::render::coords::{bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_pos};
 use crate::render::lighting::MapEntity;

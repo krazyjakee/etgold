@@ -14,7 +14,6 @@ use etgold_physics::{PERS_TEAM, PmFlags, STAT_HEALTH, TEAM_SPECTATOR};
 use crate::audio::announcer::reinforce_seconds;
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
-use etgold_cgame::bg_public::ET_PLAYER;
 use crate::cmd::{CmdSystems, LocalCommandEvent};
 use crate::demo_play::DemoPlayback;
 use crate::input::{InputKey, KeyBindTable};
@@ -24,6 +23,7 @@ use crate::render::multiview::{MultiviewCamera, MultiviewViews};
 use crate::ui::CvarStore;
 use crate::ui::join_flow::JoinFlowState;
 use crate::ui::theme::{egui_colors, et_ingame_frame, et_primary_button, quake_colored_layout_job};
+use etgold_cgame::bg_public::ET_PLAYER;
 
 /// `persEnum_t::PERS_RESPAWNS_LEFT` (`-1` = unlimited).
 pub const PERS_RESPAWNS_LEFT: usize = 7;

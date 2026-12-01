@@ -2,8 +2,8 @@
 
 use bevy::prelude::*;
 use etgold_cgame::{
-    CGameHitEvent, CGameOutput, CGameState, HudAlertChannel, LocationGrid, MeansOfDeath,
-    PopupIcon, Team as CgTeam, rank_title,
+    CGameHitEvent, CGameOutput, CGameState, HudAlertChannel, LocationGrid, MeansOfDeath, PopupIcon,
+    Team as CgTeam, rank_title,
 };
 use etgold_net::{PlayerState, Snapshot};
 

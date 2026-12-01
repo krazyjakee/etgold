@@ -12,8 +12,8 @@ use bevy::prelude::*;
 use bevy_seedling::prelude::{SamplePlayer, SpatialListener3D};
 use etgold_cgame::{Team, VoiceChatMode};
 
-pub use energy_tap::track_play_sound_bus_energy;
 use energy_tap::AudioEnergyTap;
+pub use energy_tap::track_play_sound_bus_energy;
 pub use music_player::{MENU_MUSIC_TRACK, MusicPlayer, drive_music, is_menu_music_screen};
 pub use ui_audio::{
     PendingUiAudio, UiAudioCue, drain_egui_ui_audio, flush_pending_ui_audio, queue_egui_ui_audio,
@@ -29,7 +29,6 @@ use crate::audio::playback::{
     start_channel_sound,
 };
 use crate::audio::scripts::{AudioRng, SoundScripts};
-use crate::bridge::net_loop::raw_map_name;
 use crate::audio::settings::voice_cvars;
 use crate::audio::speakers::{
     ScriptSpeakerCommand, ScriptSpeakers, SpeakerCue, SpeakerListener, SpeakerScriptLoad,
@@ -41,6 +40,7 @@ use crate::audio::voice::{
 };
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
+use crate::bridge::net_loop::raw_map_name;
 use crate::cmd::LocalCommandEvent;
 use crate::input::ConsoleCommandEvent;
 use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
@@ -165,9 +165,10 @@ pub fn tick_script_speakers(
         }
     }
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
-    let listener = listeners.iter().next().map(|tf| {
-        SpeakerListener::new(bevy_to_et_pos(tf.translation()), bsp)
-    });
+    let listener = listeners
+        .iter()
+        .next()
+        .map(|tf| SpeakerListener::new(bevy_to_et_pos(tf.translation()), bsp));
     let now_ms = time.elapsed_secs_f64() * 1000.0;
     for cue in speakers.tick_for_listener(now_ms, listener, || rng.crandom()) {
         let (SpeakerCue::StartLoop(i) | SpeakerCue::StopLoop(i) | SpeakerCue::PlayOnce(i)) = cue;

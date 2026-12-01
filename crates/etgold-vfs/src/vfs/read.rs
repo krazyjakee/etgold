@@ -339,7 +339,11 @@ fn normalize_candidates<S: AsRef<str>>(
     let normalized: Vec<_> = candidates
         .iter()
         .enumerate()
-        .filter_map(|(i, c)| normalize_vfs_path_cow(c.as_ref()).ok().map(|norm| (i, norm)))
+        .filter_map(|(i, c)| {
+            normalize_vfs_path_cow(c.as_ref())
+                .ok()
+                .map(|norm| (i, norm))
+        })
         .collect();
     if normalized.is_empty() {
         return Err(VfsError::NotFound(String::new()));
