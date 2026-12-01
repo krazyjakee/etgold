@@ -13,10 +13,12 @@
 
 use bevy::prelude::*;
 use bevy::ui_render::prelude::UiMaterialPlugin;
+use etgold_cgame::bg_public::{PW_INVULNERABLE, PW_OPS_DISGUISED};
+use etgold_cgame::items::{PW_BLUEFLAG, PW_REDFLAG};
 use etgold_cvar::{CvarFlags, CvarRegistry};
 use etgold_physics::pmove::{HOLDBREATHTIME, TEAM_SPECTATOR};
 use etgold_physics::weapon::WeaponState;
-use etgold_physics::PmFlags;
+use etgold_physics::{PW_ADRENALINE, PmFlags};
 
 use crate::bridge::viewmodels::PMF_LIMBO;
 use crate::ui::state::CvarStore;
@@ -48,20 +50,6 @@ use hud_nodes::{
     update_hud_overlays_system,
 };
 use reticle_nodes::{update_gpu_scope_optics_system, update_reticle_system};
-
-/// Powerup slots (`powerup_t`).
-pub mod pw {
-    /// `PW_INVULNERABLE` (spawn shield).
-    pub const INVULNERABLE: usize = 1;
-    /// `PW_REDFLAG` (carrying the Allied objective).
-    pub const REDFLAG: usize = 5;
-    /// `PW_BLUEFLAG` (carrying the Axis objective).
-    pub const BLUEFLAG: usize = 6;
-    /// `PW_OPS_DISGUISED`.
-    pub const OPS_DISGUISED: usize = 7;
-    /// `PW_ADRENALINE`.
-    pub const ADRENALINE: usize = 11;
-}
 
 const TEAM_AXIS: i32 = 1;
 const WEAPON_RAISING: i32 = WeaponState::Raising as i32;
@@ -114,9 +102,9 @@ pub fn powerup_icon(powerups: &[i32], team: i32, pm_flags: i32) -> Option<(&'sta
     let pw = |i: usize| powerups.get(i).copied().unwrap_or(0);
     if team == TEAM_SPECTATOR {
         None
-    } else if pw(pw::REDFLAG) != 0 || pw(pw::BLUEFLAG) != 0 {
+    } else if pw(PW_REDFLAG as usize) != 0 || pw(PW_BLUEFLAG as usize) != 0 {
         Some(("sprites/objective", false))
-    } else if pw(pw::OPS_DISGUISED) != 0 {
+    } else if pw(PW_OPS_DISGUISED) != 0 {
         Some((
             if team == TEAM_AXIS {
                 "sprites/uniform_allied_hud"
@@ -125,9 +113,9 @@ pub fn powerup_icon(powerups: &[i32], team: i32, pm_flags: i32) -> Option<(&'sta
             },
             false,
         ))
-    } else if pw(pw::ADRENALINE) > 0 {
+    } else if pw(PW_ADRENALINE) > 0 {
         Some(("gfx/hud/adrenaline", true))
-    } else if pw(pw::INVULNERABLE) != 0 && pm_flags & PMF_LIMBO == 0 {
+    } else if pw(PW_INVULNERABLE) != 0 && pm_flags & PMF_LIMBO == 0 {
         Some(("sprites/shield", false))
     } else {
         None

@@ -18,12 +18,14 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
-use etgold_cgame::objectives::CS_MODINFO;
+use etgold_cgame::bg_public::PM_INTERMISSION;
+use etgold_cgame::objectives::{CS_ENDGAME_STATS, CS_MODINFO};
 use etgold_cgame::{
-    CGameState, CS_SERVERINFO, CS_WOLFINFO, GameStateKind, SK_NUM_SKILLS, SKILL_XP_THRESHOLDS,
-    SkillLevelTable, Team as CgTeam, objectives::c_atoi as atoi, rank_title,
+    CGameState, CS_SERVERINFO, CS_WOLFINFO, GT_WOLF_LMS, GameStateKind, SK_NUM_SKILLS,
+    SKILL_XP_THRESHOLDS, SkillLevelTable, Team as CgTeam, objectives::c_atoi as atoi, rank_title,
 };
 use etgold_cvar::{CmdArgs, InfoString};
+use etgold_net::systeminfo::AA_STATSDUMP;
 use etgold_vfs::Vfs;
 
 use crate::audio::{MusicCommand, intermission_music_command};
@@ -64,12 +66,8 @@ use parse::*;
 use progress::*;
 use window::*;
 
-/// `CS_ENDGAME_STATS`.
-pub const CS_ENDGAME_STATS: u16 = 37;
 /// `GT_WOLF_CAMPAIGN`.
 pub const GT_WOLF_CAMPAIGN: i32 = 4;
-/// `GT_WOLF_LMS` (no team skill XP).
-pub const GT_WOLF_LMS: i32 = 5;
 /// `GT_WOLF_MAPVOTE`.
 pub const GT_WOLF_MAPVOTE: i32 = 6;
 /// `MAX_MAPS_PER_CAMPAIGN`.
@@ -78,8 +76,6 @@ pub const MAX_MAPS_PER_CAMPAIGN: usize = 10;
 const MAX_GSTATS_REQUESTS: u8 = 3;
 /// `immaphistory` requests before moving on (mods without map history never answer it).
 const MAX_HISTORY_REQUESTS: u8 = 2;
-/// `PM_INTERMISSION` (`pmtype_t`).
-const PM_INTERMISSION: i32 = 5;
 /// `EF_READY` (`playerState_t::eFlags`): player is ready to advance from intermission.
 const EF_READY: i32 = 0x0000_0008;
 /// `EF_VOTED` (`playerState_t::eFlags`): player already cast a map vote this intermission.
@@ -88,8 +84,6 @@ const EF_VOTED: i32 = 0x0000_4000;
 const NEW_MAP_PLAYED_THRESHOLD: i32 = 3;
 /// Short skill headers of the team XP table (`skillPics` order).
 const SKILL_SHORT: [&str; SK_NUM_SKILLS] = ["BS", "EN", "FA", "SI", "LW", "HW", "CO"];
-/// `cg_autoAction` bit: dump stats at intermission (`AA_STATSDUMP`).
-pub const AA_STATSDUMP: i32 = 4;
 
 /// `awardNames[]` (ET:Legacy, `FEATURE_RATING` build: 22 entries).
 pub const AWARD_NAMES: [&str; 22] = [

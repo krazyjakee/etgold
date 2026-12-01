@@ -131,7 +131,6 @@ fn discover_paks_from_sidecar_root(sidecar_root: &Path) -> Vec<PathBuf> {
 /// are never altered. Diffuse textures, shaders, scripts, and traversal paths are ignored at index
 /// time and cannot be read through this index.
 pub struct CosmeticSidecarPacks {
-    signature: Vec<(PathBuf, u64)>,
     archives: Vec<Mutex<ZipArchive<BufReader<File>>>>,
     entries: HashMap<(String, &'static str), SidecarPakEntry>,
 }
@@ -169,7 +168,6 @@ impl CosmeticSidecarPacks {
         if paths.is_empty() {
             return None;
         }
-        let signature = pak_paths_signature(paths);
         let mut archives: Vec<Mutex<ZipArchive<BufReader<File>>>> = Vec::new();
         let mut entries: HashMap<(String, &'static str), SidecarPakEntry> = HashMap::new();
 
@@ -234,16 +232,9 @@ impl CosmeticSidecarPacks {
             return None;
         }
         Some(Arc::new(Self {
-            signature,
             archives,
             entries,
         }))
-    }
-
-    /// Signature `(path, byte_len)` of the `.pk3` archives inspected when building this index.
-    #[must_use]
-    pub fn signature(&self) -> &[(PathBuf, u64)] {
-        &self.signature
     }
 
     #[cfg(test)]

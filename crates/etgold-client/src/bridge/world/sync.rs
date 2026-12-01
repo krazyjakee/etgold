@@ -50,14 +50,11 @@ use crate::audio::ClearLoopingSoundsEvent;
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster};
-use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
+use crate::render::material::ModelMaterialCache;
 use crate::render::model_fade::ModelFade;
-use crate::render::models::Q3ModelAssetCtx;
-use crate::render::presets::RenderSettings;
+use crate::render::models::Q3ModelAssetParams;
 use crate::render::weapons::{EF_MOUNTEDTANK, EF_NODRAW, WeaponAssetCache};
-use crate::render::{
-    CharacterAnimState, CharacterCache, MapVfsResource, TextureCache, et_to_bevy_pos,
-};
+use crate::render::{CharacterAnimState, CharacterCache, MapVfsResource, et_to_bevy_pos};
 use crate::ui::CvarStore;
 use crate::vfx::arty_flight::ArtyFlights;
 use etgold_bsp::BspMap;
@@ -98,13 +95,7 @@ pub struct LiveSyncScratch {
 /// Bundled asset resources for [`sync_live_entities_system`].
 #[derive(SystemParam)]
 pub struct WorldModelAssets<'w> {
-    meshes: ResMut<'w, Assets<Mesh>>,
-    materials: ResMut<'w, Assets<StandardMaterial>>,
-    q3_materials: ResMut<'w, Assets<Q3EnhancedMaterial>>,
-    material_animations: ResMut<'w, Q3MaterialAnimations>,
-    images: ResMut<'w, Assets<Image>>,
-    textures: ResMut<'w, TextureCache>,
-    settings: Res<'w, RenderSettings>,
+    assets: Q3ModelAssetParams<'w>,
     material_cache: ResMut<'w, ModelMaterialCache>,
     /// BSP for live entity PVS clusters (#214).
     loaded_map: Option<Res<'w, LoadedMapAssets>>,
@@ -225,8 +216,8 @@ pub fn sync_live_entities_system(
             // Release match-scoped GPU model/material caches on disconnect to menus (#372).
             weapons.sync_gpu_state(
                 0,
-                u64::from(model_assets.textures.epoch()),
-                model_assets.settings.preset,
+                u64::from(model_assets.assets.textures.epoch()),
+                model_assets.assets.settings.preset,
             );
             clear_loops.write(ClearLoopingSoundsEvent);
         }
@@ -243,22 +234,13 @@ pub fn sync_live_entities_system(
         .as_deref()
         .and_then(|m| m.bsp.as_ref());
     let map_ptr = map_bsp.map_or(0, |b| Arc::as_ptr(b) as usize);
-    let texture_epoch = u64::from(model_assets.textures.epoch());
-    weapons.sync_gpu_state(map_ptr, texture_epoch, model_assets.settings.preset);
+    let texture_epoch = u64::from(model_assets.assets.textures.epoch());
+    weapons.sync_gpu_state(map_ptr, texture_epoch, model_assets.assets.settings.preset);
     world.assets.sync_map(map_bsp);
     world.assets.sync_texture_epoch(texture_epoch);
-    let mut ctx = Q3ModelAssetCtx {
-        meshes: &mut model_assets.meshes,
-        materials: &mut model_assets.materials,
-        q3_materials: &mut model_assets.q3_materials,
-        material_animations: &mut model_assets.material_animations,
-        images: &mut model_assets.images,
-        textures: &mut model_assets.textures,
-        vfs: vfs.as_ref().map(|r| &*r.vfs),
-        shaders: vfs.as_ref().map(|r| &*r.shaders),
-        settings: &model_assets.settings,
-        material_cache: Some(&mut *model_assets.material_cache),
-    };
+    let mut ctx = model_assets
+        .assets
+        .ctx(vfs.as_deref(), Some(&mut *model_assets.material_cache));
     let bsp = model_assets
         .loaded_map
         .as_ref()

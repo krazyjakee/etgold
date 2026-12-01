@@ -95,7 +95,7 @@ pub fn apply_player_state_with_context(
     hud.yaw_deg = ps.viewangles.y.rem_euclid(360.0);
 }
 
-/// Writes match timers, objective line, and the active vote into the HUD.
+/// Writes match timers and the active vote into the HUD.
 pub fn apply_match_state(hud: &mut HudViewModel, state: &CGameState, server_time_ms: i32) {
     let info = &state.match_info;
     hud.reinforce_secs = match hud.team {
@@ -105,12 +105,6 @@ pub fn apply_match_state(hud: &mut HudViewModel, state: &CGameState, server_time
     };
     hud.round_time_secs = floor_secs(server_time_ms - info.level_start_time_ms);
     hud.round_limit_secs = (info.time_limit_min.max(0.0) * 60.0).round() as u32;
-    let objective = if info.map_message.trim().is_empty() {
-        &info.map_name
-    } else {
-        &info.map_message
-    };
-    set_str(&mut hud.objective_summary, objective);
 
     let vote = state
         .active_vote

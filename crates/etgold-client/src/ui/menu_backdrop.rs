@@ -548,10 +548,7 @@ impl BackdropModalState<'_> {
     fn any_center_modal_open(&self) -> bool {
         self.overlays.as_deref().is_some_and(|o| o.show_settings)
             || self.map_explorer.as_deref().is_some_and(|m| m.open)
-            || self
-                .profile_manager
-                .as_deref()
-                .is_some_and(|p| p.open || p.initial_create.is_some())
+            || self.profile_manager.as_deref().is_some_and(|p| p.open)
             || self
                 .credits
                 .as_deref()

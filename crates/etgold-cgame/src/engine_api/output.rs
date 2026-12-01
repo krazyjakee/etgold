@@ -258,10 +258,8 @@ pub struct CGameVfxEvent {
 /// Persistent world surface decal kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DecalKind {
-    /// Standard bullet hole on stone/wood/concrete.
+    /// Bullet hole; the client picks the material variant from the struck surface flags.
     BulletHole,
-    /// Metallic bullet scorch / dent.
-    BulletHoleMetal,
     /// Explosive blast scorch mark.
     BlastScorch,
     /// Blood splatter decal.

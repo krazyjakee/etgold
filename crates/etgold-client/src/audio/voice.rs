@@ -23,7 +23,7 @@ pub const MAX_VOICE_SOUNDS: usize = 64;
 /// Default `cg_voiceSpriteTime` in ms.
 pub const DEFAULT_VOICE_SPRITE_TIME_MS: i32 = 6000;
 /// `MAX_CLIENTS`: entity numbers below this are player bodies.
-const MAX_CLIENTS: i32 = 64;
+const MAX_CLIENTS: i32 = etgold_cgame::MAX_CLIENTS as i32;
 /// Distance (ET units, ~25 m) within which a visible sender's voice chat comes from their body
 /// instead of the radio (`cg_voiceChatsPositional`).
 pub const VOICE_NEARBY_RADIUS: f32 = 1000.0;

@@ -22,12 +22,6 @@ fn temp_vfs_dir(label: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn map_names_are_bare() {
-    assert_eq!(bare_map_name("maps/Oasis.bsp"), "oasis");
-    assert_eq!(bare_map_name("goldrush"), "goldrush");
-}
-
-#[test]
 fn sound_cache_clears_automatically_when_audio_vfs_changes() {
     let root = temp_vfs_dir("cache-reset");
     let base = root.join("base");

@@ -6,17 +6,12 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 use etgold_cgame::CGameShaderRemap;
+use etgold_cgame::objectives::{CS_FOGVARS, CS_GLOBALFOGVARS, CS_SKYBOXORG};
 use etgold_net::ConnectionState;
 
 use super::ClientGameSession;
 use crate::render::{AreaMask, GlobalFogState, ShaderRemapEvent, ShaderRemapState, SkyPortalState};
 
-/// `CS_FOGVARS`.
-pub const CS_FOGVARS: u16 = 18;
-/// `CS_SKYBOXORG`.
-pub const CS_SKYBOXORG: u16 = 19;
-/// `CS_GLOBALFOGVARS`.
-pub const CS_GLOBALFOGVARS: u16 = 33;
 
 /// Last applied server values, to apply only changes.
 #[derive(Default)]

@@ -3,29 +3,26 @@
 //! and its `.weap` file.
 
 use bevy::prelude::*;
-use etgold_cgame::InterpolatedEntity;
+use etgold_cgame::bg_public::{
+    EF_AAGUN_ACTIVE, EF_CROUCHING, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_PRONE, EF_ZOOMING, ET_CORPSE,
+    ET_RAMJET,
+};
+pub(super) use etgold_cgame::bg_public::{
+    ET_FLAMEBARREL, ET_MISSILE, ET_PLAYER, ET_SMOKER, PW_INVULNERABLE,
+};
+use etgold_cgame::{InterpolatedEntity, WeaponId};
 use etgold_models::WeaponFile;
 use etgold_net::TrajectoryType;
 use etgold_physics::ClipMap;
 use etgold_physics::contents::{CONTENTS_WATER, MASK_WATER};
 
-use crate::render::characters::{EF_CROUCHING, EF_DEAD, EF_FIRING, EF_PRONE};
-use crate::render::weapons::{
-    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_PRONE_MOVING, EF_ZOOMING, WP_FLAMETHROWER,
-};
+pub(super) use crate::bridge::world::ET_FLAMETHROWER_CHUNK;
+use crate::bridge::world::ET_FIRE_COLUMN_SMOKE;
+use crate::render::characters::{EF_DEAD, EF_FIRING};
+use crate::render::weapons::{EF_PRONE_MOVING, WP_FLAMETHROWER};
 use crate::vfx::lights::CombatLightKind;
 use crate::vfx::pyro_smoke::pyro_rate_for_speed;
 use crate::vfx::et_pos_to_bevy;
-
-// `entityType_t`.
-pub(super) const ET_PLAYER: i32 = 1;
-pub(super) const ET_MISSILE: i32 = 3;
-pub(super) const ET_FLAMEBARREL: i32 = 21;
-const ET_FIRE_COLUMN_SMOKE: i32 = 24;
-const ET_RAMJET: i32 = 25;
-pub(super) const ET_FLAMETHROWER_CHUNK: i32 = 26;
-const ET_CORPSE: i32 = 41;
-pub(super) const ET_SMOKER: i32 = 42;
 
 pub(super) const EF_SMOKINGBLACK: i32 = 0x0000_0800;
 const EF_SMOKING: i32 = 0x0000_2000;
@@ -37,28 +34,26 @@ const FLAME_LIGHT_RANGE: f32 = 320.0;
 const EF_FLAMETHROWER_HIDDEN: i32 =
     EF_DEAD | EF_ZOOMING | EF_MG42_ACTIVE | EF_AAGUN_ACTIVE | EF_MOUNTEDTANK;
 
-/// `PW_INVULNERABLE` powerup index (`cg_players.c:51`).
-pub(super) const PW_INVULNERABLE: usize = 1;
 /// Duration (ms) of a local player's burning visual (`cg_players.c:62`: `onFireStart + 2000`).
 const LOCAL_ON_FIRE_DURATION_MS: i32 = 2000;
 
 // Internal (ET:Legacy) `weapon_t` numbers.
-pub(super) const WP_GRENADE_LAUNCHER: i32 = 4;
-pub(super) const WP_PANZERFAUST: i32 = 5;
-pub(super) const WP_GRENADE_PINEAPPLE: i32 = 9;
-const WP_ARTY: i32 = 13;
-const WP_DYNAMITE: i32 = 15;
-const WP_MAPMORTAR: i32 = 17;
-pub(super) const WP_SMOKE_MARKER: i32 = 22;
-pub(super) const WP_LANDMINE: i32 = 26;
-pub(super) const WP_SMOKE_BOMB: i32 = 29;
-const WP_MORTAR: i32 = 34;
-pub(super) const WP_GPG40: i32 = 37;
-pub(super) const WP_M7: i32 = 38;
-const WP_MORTAR_SET: i32 = 43;
-const WP_MORTAR2: i32 = 51;
-const WP_MORTAR2_SET: i32 = 52;
-const WP_BAZOOKA: i32 = 53;
+pub(super) const WP_GRENADE_LAUNCHER: i32 = WeaponId::GrenadeLauncher.as_i32();
+pub(super) const WP_PANZERFAUST: i32 = WeaponId::Panzerfaust.as_i32();
+pub(super) const WP_GRENADE_PINEAPPLE: i32 = WeaponId::GrenadePineapple.as_i32();
+const WP_ARTY: i32 = WeaponId::Artillery.as_i32();
+const WP_DYNAMITE: i32 = WeaponId::Dynamite.as_i32();
+const WP_MAPMORTAR: i32 = WeaponId::MapMortar.as_i32();
+pub(super) const WP_SMOKE_MARKER: i32 = WeaponId::SmokeMarker.as_i32();
+pub(super) const WP_LANDMINE: i32 = WeaponId::Landmine.as_i32();
+pub(super) const WP_SMOKE_BOMB: i32 = WeaponId::SmokeGrenade.as_i32();
+const WP_MORTAR: i32 = WeaponId::Mortar.as_i32();
+pub(super) const WP_GPG40: i32 = WeaponId::Gpg40.as_i32();
+pub(super) const WP_M7: i32 = WeaponId::M7.as_i32();
+const WP_MORTAR_SET: i32 = WeaponId::MortarSet.as_i32();
+const WP_MORTAR2: i32 = WeaponId::Mortar2.as_i32();
+const WP_MORTAR2_SET: i32 = WeaponId::Mortar2Set.as_i32();
+const WP_BAZOOKA: i32 = WeaponId::Bazooka.as_i32();
 
 /// `TEAM_ALLIES`.
 pub(super) const TEAM_ALLIES: i32 = 2;

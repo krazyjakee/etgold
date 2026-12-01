@@ -15,7 +15,6 @@ use zip::ZipArchive;
 
 use crate::bridge::ClientGameSession;
 use crate::render::TextureCache;
-use crate::ui::asset_downloader::file_sha256_hex;
 use crate::ui::state::UiScreen;
 use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_primary_button, et_progress_bar, et_subwindow,
@@ -488,7 +487,7 @@ fn download_and_verify(
         },
     )?;
     let _ = tx.send(InstallUpdate::Progress(InstallProgress::Verifying));
-    if file_sha256_hex(&pak_path)? != release.sha256 {
+    if etgold_vfs::file_sha256_hex(&pak_path).map_err(io::Error::other)? != release.sha256 {
         return Err(io::Error::other(
             "HD texture pack failed SHA-256 verification.",
         ));

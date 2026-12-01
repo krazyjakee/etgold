@@ -15,7 +15,7 @@ use super::{ET_ALARMBOX, ET_CONSTRUCTIBLE_MARKER, ET_EXPLOSIVE, ET_MOVER, SOLID_
 use crate::bridge::ClientGameSession;
 use crate::render::flares::FlareMaterials;
 use crate::render::models::{
-    ModelMaterial, Q3ModelAssetCtx, et_scale_to_bevy, md3_parts_q3_custom,
+    ModelMaterial, Q3ModelAssetCtx, et_scale_to_bevy, md3_parts_q3_or_custom,
 };
 use crate::render::weapons::WeaponAssetCache;
 
@@ -549,21 +549,7 @@ pub(super) fn model_parts_q3(
             let mut lods: Vec<_> = set
                 .lods
                 .iter()
-                .map(|model| {
-                    let parts: Vec<_> =
-                        md3_parts_q3_custom(model, 0, skin_map.as_deref(), shader, ctx)
-                            .into_iter()
-                            .map(|(_, mesh, material)| (mesh, material))
-                            .collect();
-                    if parts.is_empty() && shader.is_some() {
-                        md3_parts_q3_custom(model, 0, skin_map.as_deref(), None, ctx)
-                            .into_iter()
-                            .map(|(_, mesh, material)| (mesh, material))
-                            .collect()
-                    } else {
-                        parts
-                    }
-                })
+                .map(|model| md3_parts_q3_or_custom(model, 0, skin_map.as_deref(), shader, ctx))
                 .collect();
             // A LOD without drawable surfaces would make the model vanish at that distance.
             if let Some(empty) = lods.iter().position(Vec::is_empty) {

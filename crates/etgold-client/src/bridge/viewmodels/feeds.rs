@@ -2,14 +2,14 @@
 
 use bevy::prelude::*;
 use etgold_cgame::{
-    CGameHitEvent, CGameOutput, CGameState, HudAlertChannel, MeansOfDeath, PopupIcon,
-    Team as CgTeam, rank_title,
+    CGameHitEvent, CGameOutput, CGameState, HudAlertChannel, LocationGrid, MeansOfDeath,
+    PopupIcon, Team as CgTeam, rank_title,
 };
 use etgold_net::{PlayerState, Snapshot};
 
 use super::{FeedbackTracker, MAX_CHAT_LINES, PMF_LIMBO, ui_team};
 use crate::bridge::ClientGameSession;
-use crate::ui::chat::{IncomingChat, LocationGrid, format_chat_line, hidden_by_team_chats_only};
+use crate::ui::chat::{IncomingChat, format_chat_line, hidden_by_team_chats_only};
 use crate::ui::damage::{damage_angle, damage_kick};
 use crate::ui::state::{
     BigPopupKind, BigPopupRequest, DamageHit, HitKind, ObituaryInfo, PopupKind, PopupRequest,
@@ -150,7 +150,7 @@ pub fn apply_cgame_hud_feeds(
             let c = chat.client_num?;
             let grid = ctx.grid?;
             let info = state.team_info.get(&c)?;
-            Some(grid.location(info.location.x, info.location.y))
+            Some(grid.cell(info.location.x, info.location.y))
         });
         let formatted = format_chat_line(
             &IncomingChat {

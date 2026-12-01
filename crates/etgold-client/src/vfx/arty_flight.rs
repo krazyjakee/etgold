@@ -17,7 +17,8 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 use etgold_cgame::interp::bg_evaluate_trajectory;
-use etgold_cgame::{CGameModule, InterpolatedEntity};
+use etgold_cgame::bg_public::{ET_MISSILE, ET_PLAYER};
+use etgold_cgame::{CGameModule, InterpolatedEntity, WeaponId};
 use etgold_net::{EntityState, Trajectory, TrajectoryType};
 use etgold_physics::ClipMap;
 use etgold_physics::contents::{CONTENTS_MISSILECLIP, CONTENTS_SOLID};
@@ -26,12 +27,8 @@ use glam::{Vec2, Vec3};
 use crate::bridge::ClientGameSession;
 use crate::render::fog::MapCollision;
 
-/// `ET_MISSILE`.
-const ET_MISSILE: i32 = 3;
-/// `ET_PLAYER`.
-const ET_PLAYER: i32 = 1;
 /// `WP_ARTY`.
-pub const WP_ARTY: i32 = 13;
+pub const WP_ARTY: i32 = WeaponId::Artillery.as_i32();
 
 /// `MASK_MISSILESHOT` against the static world (no bodies in the clip map).
 const MASK_ARTY: u32 = CONTENTS_SOLID | CONTENTS_MISSILECLIP;

@@ -10,12 +10,11 @@ mod tests;
 
 use bevy::prelude::*;
 use bevy_hanabi::{
-    AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
+    AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
     ColorOverLifetimeModifier, CompiledParticleEffect, EffectAsset, EffectMaterial,
     EffectProperties, EffectSimulation, EffectSpawner, ExprHandle, ExprWriter, Gradient,
     KillAabbModifier, Module, OrientMode, OrientModifier, ParticleEffect, SetAttributeModifier,
-    SetPositionCircleModifier, ShapeDimension, SimulationSpace, SizeOverLifetimeModifier,
-    SlotDimension, SpawnerSettings,
+    SetPositionCircleModifier, ShapeDimension, SimulationSpace, SlotDimension, SpawnerSettings,
 };
 use serde::{Deserialize, Serialize};
 
@@ -146,9 +145,6 @@ pub fn rain_streak_scale(drop_weight: f32, wind: Vec3) -> Vec2 {
 pub struct WeatherAssets {
     pub rain_effect: Handle<EffectAsset>,
     pub snow_effect: Handle<EffectAsset>,
-    /// Droplet crown of a raindrop striking a surface. Nothing spawns it any more; only
-    /// `render::pipeline_warmup` still pre-compiles it.
-    pub rain_splash: Handle<EffectAsset>,
 }
 
 /// Marker component attached to the active GPU `bevy_hanabi` weather emitter entity.
@@ -435,12 +431,10 @@ pub fn init_weather_assets(mut commands: Commands, effects: Option<ResMut<Assets
     };
     let rain_effect = effects.add(build_rain_effect());
     let snow_effect = effects.add(build_snow_effect());
-    let rain_splash = effects.add(build_rain_splash_effect());
 
     commands.insert_resource(WeatherAssets {
         rain_effect,
         snow_effect,
-        rain_splash,
     });
 }
 
@@ -748,55 +742,4 @@ pub fn tick_weather_particles(
             ec.insert(EffectMaterial { images: vec![img] });
         }
     }
-}
-
-/// Builds the one-shot droplet crown of a raindrop striking a surface.
-#[must_use]
-pub fn build_rain_splash_effect() -> EffectAsset {
-    let mut colors = Gradient::new();
-    colors.add_key(0.0, Vec4::new(0.56, 0.63, 0.70, 0.28));
-    colors.add_key(1.0, Vec4::new(0.56, 0.63, 0.70, 0.0));
-    let mut sizes = Gradient::new();
-    sizes.add_key(0.0, Vec3::new(0.9, 0.9, 1.0));
-    sizes.add_key(1.0, Vec3::new(0.45, 0.45, 1.0));
-    let writer = ExprWriter::new();
-    let init_pos = SetPositionCircleModifier {
-        center: writer.lit(Vec3::ZERO).expr(),
-        axis: writer.lit(Vec3::Y).expr(),
-        radius: writer.lit(1.5).expr(),
-        dimension: ShapeDimension::Volume,
-    };
-    let init_vel = SetAttributeModifier::new(
-        Attribute::VELOCITY,
-        writer
-            .lit(Vec3::new(-20.0, 26.0, -20.0))
-            .uniform(writer.lit(Vec3::new(20.0, 52.0, 20.0)))
-            .expr(),
-    );
-    let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
-    let init_lifetime = SetAttributeModifier::new(
-        Attribute::LIFETIME,
-        writer.lit(0.18).uniform(writer.lit(0.3)).expr(),
-    );
-    let gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -520.0, 0.0)).expr());
-    EffectAsset::new(16, SpawnerSettings::once(5.0.into()), writer.finish())
-        .with_name("et_weather_rain_splash")
-        .with_simulation_space(SimulationSpace::Global)
-        .with_alpha_mode(HanabiAlphaMode::Blend)
-        .init(init_pos)
-        .init(init_vel)
-        .init(init_age)
-        .init(init_lifetime)
-        .update(gravity)
-        .render(ColorOverLifetimeModifier {
-            gradient: colors,
-            blend: ColorBlendMode::Overwrite,
-            mask: ColorBlendMask::RGBA,
-        })
-        .render(SizeOverLifetimeModifier {
-            gradient: sizes,
-            screen_space_size: false,
-        })
-        .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(crate::vfx::soft_particles::SoftPuffModifier::SOFT)
 }

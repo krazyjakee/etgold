@@ -28,6 +28,7 @@ use crate::cmd::{
 };
 use crate::input::{BindKeyInput, GameplayKeyGate, InputSets};
 use crate::render::SkyPortalCamera;
+use crate::render::coords::et_to_bevy_pos;
 use crate::render::multiview::MultiviewCamera;
 use crate::ui::command_map::register_local_command;
 use crate::ui::hud_layout::HudLayout;
@@ -313,7 +314,7 @@ fn render_shoutcaster_overlay_system(
                 .iter()
                 .filter_map(|(_, p)| {
                     camera
-                        .world_to_viewport(cam_xf, crate::vfx::et_pos_to_bevy(*p))
+                        .world_to_viewport(cam_xf, et_to_bevy_pos(*p))
                         .ok()
                 })
                 .map(|v| egui::pos2(v.x * to_points, v.y * to_points))

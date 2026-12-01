@@ -334,14 +334,7 @@ pub struct ProfileManagerState {
     pub name_input: String,
     /// Last result line (errors in red).
     pub status: Option<(String, bool)>,
-    /// Never set since onboarding moved into the first-launch wizard (`ui::wizard`); still read
-    /// by the modal coordinators in `ui`.
-    pub initial_create: Option<InitialProfileDraft>,
 }
-
-/// Placeholder for the retired initial-profile modal; see [`ProfileManagerState::initial_create`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct InitialProfileDraft;
 
 /// `fs_homepath/<fs_game>` from a profile folder (`<fs_game>/profiles/<name>`), where crash
 /// logs are written.

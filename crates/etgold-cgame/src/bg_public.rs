@@ -96,3 +96,12 @@ pub const STAT_DEAD_YAW: usize = 2;
 pub const STAT_ANTIWARP_DELAY: usize = 9;
 /// `persEnum_t::PERS_SPAWN_COUNT`.
 pub const PERS_SPAWN_COUNT: usize = 4;
+
+// ET:Legacy `powerup_t` slots (snapshots are normalised to this numbering, see
+// `GameProfile::powerup_index_from_wire`); also the bit index in `entityState_t.powerups`.
+/// `PW_INVULNERABLE`.
+pub const PW_INVULNERABLE: usize = 1;
+/// `PW_OPS_DISGUISED`.
+pub const PW_OPS_DISGUISED: usize = 7;
+/// `PW_OPS_CLASS_1`: first of the three disguise-class bits (`PW_OPS_CLASS_1..3`).
+pub const PW_OPS_CLASS_1: usize = 8;

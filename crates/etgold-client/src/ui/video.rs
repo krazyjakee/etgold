@@ -650,7 +650,7 @@ pub fn apply_video_settings_system(
     // Only touch display-geometry fields that differ: any write marks the window changed and
     // unchanged values would still cost a swapchain / render-target reconfigure. Swapchain
     // presentation (`present_mode`, `desired_maximum_frame_latency`) is owned by
-    // `input::pacing::apply_swap_interval_system` so `vid_restart` never fights VRR.
+    // `input::pacing::display::apply_swap_interval_system` so `vid_restart` never fights VRR.
     if window.mode != plan.mode {
         window.mode = plan.mode;
     }

@@ -20,7 +20,7 @@ pub use ui_audio::{
 
 use crate::audio::announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerInput, AnnouncerState};
 use crate::audio::buses::AudioBus;
-use crate::audio::cache::{AudioVfs, SoundCache, normalize_sound_path};
+use crate::audio::cache::{AudioVfs, SoundCache};
 use crate::audio::channels::{LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags};
 use crate::audio::playback::{
     BufferedSoundScripts, ChannelRequest, ChannelSounds, PlaySoundEvent, SoundLoader,
@@ -28,6 +28,7 @@ use crate::audio::playback::{
     start_channel_sound,
 };
 use crate::audio::scripts::{AudioRng, SoundScripts};
+use crate::bridge::net_loop::raw_map_name;
 use crate::audio::settings::voice_cvars;
 use crate::audio::speakers::{
     ScriptSpeakerCommand, ScriptSpeakers, SpeakerCue, SpeakerListener, SpeakerScriptLoad,
@@ -59,14 +60,6 @@ pub fn clear_sound_cache_on_vfs_change(vfs: Option<Res<AudioVfs>>, mut cache: Re
     }
 }
 
-/// Bare map name (`maps/Oasis.bsp` -> `oasis`).
-#[must_use]
-pub fn bare_map_name(name: &str) -> String {
-    let lower = normalize_sound_path(name);
-    let base = lower.rsplit('/').next().unwrap_or(&lower);
-    base.strip_suffix(".bsp").unwrap_or(base).to_owned()
-}
-
 /// Loads the team `.voice` lists whenever the VFS is (re)mounted.
 pub fn load_voice_lists(vfs: Option<Res<AudioVfs>>, mut lists: ResMut<VoiceChatLists>) {
     if let Some(vfs) = vfs
@@ -88,10 +81,10 @@ pub fn load_map_audio_scripts(
 ) {
     let mut map = None;
     for req in map_requests.read() {
-        map = Some(bare_map_name(&req.map_name));
+        map = Some(raw_map_name(&req.map_name));
     }
     for req in speaker_loads.read() {
-        map = Some(bare_map_name(&req.map));
+        map = Some(raw_map_name(&req.map));
     }
     let Some(map) = map else { return };
     speakers.clear(&mut commands);

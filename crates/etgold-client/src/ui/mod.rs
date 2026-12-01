@@ -523,9 +523,7 @@ pub(crate) fn sync_gameplay_input_capture_system(
     prompts: Option<Res<server_prompts::ServerPromptState>>,
     mut input_state: ResMut<InputState>,
 ) {
-    let extra_modal_open = profiles
-        .as_deref()
-        .is_some_and(|p| p.open || p.initial_create.is_some())
+    let extra_modal_open = profiles.as_deref().is_some_and(|p| p.open)
         || demos.as_deref().is_some_and(|d| d.show_browser)
         || credits
             .as_deref()

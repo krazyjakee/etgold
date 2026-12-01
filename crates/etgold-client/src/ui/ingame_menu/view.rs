@@ -1,6 +1,7 @@
 //! In-game menu drawing: docked main menu and the sub-page windows.
 
 use super::*;
+use crate::ui::limbo::fit_image_size;
 
 /// Docked main menu outer width in logical pixels (`ui/ingame_main.menu` parity).
 pub(super) const MAIN_MENU_INNER_WIDTH: f32 = 218.0;
@@ -17,16 +18,6 @@ pub(super) const fn favorite_button_label(is_favorite: bool) -> &'static str {
     } else {
         "FAVORITE"
     }
-}
-
-/// Scales `natural` to fit inside `max_size` while preserving aspect ratio.
-#[must_use]
-pub(super) fn fit_image_size(natural: egui::Vec2, max_size: egui::Vec2) -> egui::Vec2 {
-    if natural.x <= 0.0 || natural.y <= 0.0 {
-        return max_size;
-    }
-    let scale = (max_size.x / natural.x).min(max_size.y / natural.y);
-    egui::vec2((natural.x * scale).max(1.0), (natural.y * scale).max(1.0))
 }
 
 pub(super) struct LiveServer {

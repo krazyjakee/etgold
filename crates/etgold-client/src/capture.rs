@@ -242,7 +242,6 @@ fn populate_sample_hud(hud: &mut HudViewModel) {
     hud.reinforce_secs = 14;
     hud.round_time_secs = 412;
     hud.round_limit_secs = 1800;
-    hud.objective_summary = "Defend the Old City Wall & Anti-Tank Guns".to_owned();
     hud.feedback.playing = true;
     hud.feedback.free_spectating = false;
     hud.feedback.time_limit_ms = 1_800_000;

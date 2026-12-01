@@ -11,7 +11,7 @@ use glam::Vec3;
 use crate::bridge::world::ET_MISSILE;
 
 /// `MAX_CLIENTS`.
-const MAX_CLIENTS: usize = 64;
+const MAX_CLIENTS: usize = etgold_cgame::MAX_CLIENTS as usize;
 
 /// Mortar impact / fire / artillery request memory (`cg.mortarImpactPos`, `mortarImpactTime`,
 /// `mortarImpactOutOfMap`, `mortarFireAngles`, `lastFiredWeapon`, `predictedPlayerEntity.
