@@ -28,7 +28,9 @@ use super::LaunchArgs;
 
 mod scene;
 mod synthetic;
+mod watch;
 pub(crate) use scene::SceneLaunchConfig;
+pub(crate) use watch::WatchControlChannel;
 
 /// Internal state machine for `--screenshot <path>` automated frame capture.
 #[derive(Resource, Debug, Default)]
@@ -84,9 +86,11 @@ pub(super) fn configure(app: &mut App) {
     let launch = app.world().resource::<LaunchArgs>();
     let track_pipelines_idle = launch.screenshot_path.is_some()
         || launch.benchmark_frames.is_some()
-        || launch.scene.is_some();
+        || launch.scene.is_some()
+        || launch.watch;
     let benchmark_frames = launch.benchmark_frames;
     let scene_cfg = launch.scene.clone();
+    let watch_mode = launch.watch;
     if let Some(frames) = benchmark_frames {
         app.insert_resource(BenchmarkState {
             recorder: BenchmarkRecorder::new(frames, BENCHMARK_WARMUP_FRAMES),
@@ -95,7 +99,7 @@ pub(super) fn configure(app: &mut App) {
         });
     }
     if let Some(scene_cfg) = scene_cfg {
-        app.insert_resource(scene::SceneRunnerState::new(scene_cfg));
+        app.insert_resource(scene::SceneRunnerState::new(scene_cfg, watch_mode));
     }
     app.init_resource::<ScreenshotCaptureState>();
     app.init_resource::<synthetic::SyntheticSceneState>();
@@ -112,13 +116,16 @@ pub(super) fn configure(app: &mut App) {
             scene::scene_batch_system
                 .after(apply_screenshot_screen_system)
                 .after(suppress_world_screenshot_ui_system),
+            watch::watch_control_and_poll_system.after(scene::scene_batch_system),
             synthetic::sync_scene_weather_system
                 .after(scene::scene_batch_system)
+                .after(watch::watch_control_and_poll_system)
                 .before(crate::vfx::weather::update_atmosphere_system),
             benchmark_frames_system,
             apply_options_tab_system,
         ),
     );
+    app.add_systems(Last, watch::watch_idle_pacing_system);
     app.add_systems(
         PostUpdate,
         (

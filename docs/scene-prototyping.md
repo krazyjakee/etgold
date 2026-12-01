@@ -66,6 +66,8 @@ Most of these flags are **not** listed in `--help`. Source: `parse_launch_args_f
 | `--screenshot-meta <JSON>` | Write layout metadata JSON for any capture. |
 | `--scene <FILE.toml>` | Batch render every `[[shot]]` × `[shot.variants]` from a TOML scene file in one launch (groups shots by map for one map load per map, writes PNGs + `manifest.json` + `manifest.tsv`, then exits). Implies `com_ignorecrash 1` and free-cam viewer mode. Invalid files fail before startup with exit code 2. |
 | `--scene-out <DIR>` | Override the scene file's `out` directory (default: `target/scenes/<file-stem>` when neither `out` nor `--scene-out` is set). |
+| `--watch` | Keep the client running after the initial `--scene` batch finishes, poll the scene file (and referenced `.cfg`/`.etgfx` files) every ~200 ms, re-render on edits (reloading the BSP only when the map or a load-time cvar changed), write `<out>/last.json`, and accept line commands on **stdin** with single-line JSON replies on **stdout**. Requires `--scene`. Implies `com_ignorecrash 1` and idle frame capping (~25 FPS). |
+| `--control <PATH>` | Opt-in local Unix domain socket (`0o600`, Unix only, implies `--watch`) accepting the same line-based control commands and returning one JSON line per command. Never binds TCP/network ports and has no default path. Requires `--scene`. |
 | `--time-ms <MS>` | Deterministic capture timestamp (`0..=86400000`). Alone, freezes presentation time at `<MS>` (`dt = 0`). Combined with `--fixed-step-ms`, sets `start_ms`. Overrides `[time]` in `--scene`. |
 | `--fixed-step-ms <MS>` | Advance presentation time by exact `<MS>` per frame (`1..=1000`) after render pipelines settle. Overrides `[time]` in `--scene`. |
 | `--seed <N>` | Deterministic unsigned 64-bit RNG seed for `bevy_hanabi` particles, atmosphere gusts, and procedural VFX. Overrides `[time] seed` in `--scene`. |
@@ -466,6 +468,141 @@ fov = 90
   on  = { r_expSoftParticles = 1 }
 ```
 
+## Watch mode & control channel (`--watch` / `--control`)
+
+Keep a single ETGold process running across edits so you pay startup, VFS mount, BSP load, and
+shader/pipeline warm-up **once** instead of on every capture.
+
+```bash
+HOMEP=$(mktemp -d)
+CTRL_DIR=$(mktemp -d)
+xvfb-run -a -s '-screen 0 1280x720x24' "$BIN" \
+  --et-dir ~/etlegacy --scene /tmp/iter.toml --scene-out /tmp/iter_out \
+  --watch --control "$CTRL_DIR/etgold.sock" \
+  +set fs_homepath "$HOMEP"
+```
+
+### How hot-reload works
+
+- **File polling (~200 ms):** Watches the active `--scene` `.toml` file plus any `.cfg` or `.etgfx`
+  files referenced by startup `+exec`, scene cvars, or synthetic `[[entity]]` effects (using mtime +
+  FNV-1a content hash so rapid same-length saves on coarse-timestamp filesystems are still caught).
+- **Smart diffing (no needless BSP reloads):**
+  - Editing only cameras (`pos`, `look`, `angles`, `fov`), live cvars, `[time]`, `[[entity]]`, or
+    `[weather]` applies changes in place and re-captures **without reloading the BSP** (`map_reloaded: false`).
+  - Changing the map or a load-time / latched renderer cvar triggers a clean BSP reload (`map_reloaded: true`).
+- **Crash-safe on broken edits:** If a saved `.toml` file has a syntax, validation, or unsupported-cvar
+  error, ETGold logs a warning, **keeps the last good scene on screen** (never panics or exits),
+  and writes `<out>/last.json` with an incremented `generation`, `"ok": false`, and `"error"`.
+- **Idle CPU cap:** While waiting for edits or control commands, `--watch` caps its idle loop (~25 FPS)
+  so headless / `xvfb-run` sessions do not spin a CPU core at 100%.
+
+### Completion marker (`<out>/last.json`)
+
+After every completed batch, ad-hoc `shot`, or failed reload, ETGold atomically writes
+`<out>/last.json` (via sibling temp file + rename) with a monotonically increasing `generation`:
+
+```json
+{
+  "generation": 2,
+  "ok": true,
+  "map_reloaded": false,
+  "files": [
+    "/tmp/iter_out/wall_sun_off.png",
+    "/tmp/iter_out/wall_sun_on.png"
+  ],
+  "error": null
+}
+```
+
+On a broken scene edit, `generation` still increments and `"error"` holds the readable reason while
+the previously rendered PNGs and live view remain intact:
+
+```json
+{
+  "generation": 3,
+  "ok": false,
+  "map_reloaded": false,
+  "files": [],
+  "error": "TOML parse error: expected `=`"
+}
+```
+
+### Control channel command reference
+
+When `--watch` is active, ETGold reads newline-delimited commands in **strict FIFO order** from
+**stdin** (replied on **stdout**; logs go to **stderr**) and optionally from the local Unix domain
+socket passed to `--control <path>` (`0o600`, opt-in only, never TCP/network, unlinked on exit).
+Reaching EOF on stdin stops reading stdin cleanly without terminating `--watch` unless `quit` was
+sent, and all queued commands before `quit` finish in order before exit.
+
+Every non-empty command is tokenized with the engine's `CmdArgs::tokenize` and returns **exactly one
+JSON line**:
+
+| Command | Behavior | JSON reply |
+|---|---|---|
+| `shot <name> [variant]` | Captures to `<out>/<name>[_<variant>].png` (using the matching shot/variant's cvars/entities if defined in the scene, or the current live view if ad-hoc or camera-overridden), waits for settle + PNG write, updates `last.json`. | `{"ok":true,"path":"<out>/<file>.png","generation":N}` |
+| `cam <x> <y> <z> <lx> <ly> <lz> [fov]` | Moves the camera in **ET Z-up** coordinates (`pos`, `look`, optional horizontal 4:3 `fov` in `10..=170`). | `{"ok":true}` |
+| `cam angles <pitch> <yaw> <roll> [fov]` | Rotates the camera in **ET Z-up** Euler degrees (`[pitch, yaw, roll]`, optional `fov`), keeping the current eye position. | `{"ok":true}` |
+| `set <cvar> <value>` (or any console command) | Routes directly through the in-game `CommandRegistry` / `CvarStore` (`set`, `reset`, `toggle`, `exec`, `r_gamma`, `map`, `vid_restart`, ...). | `{"ok":true}` or `{"ok":true,"output":"..."}` or `{"ok":false,"error":"..."}` |
+| `reload` | Immediately re-parses and re-renders the current scene file (skipping BSP reload if map/load-time cvars are unchanged). | `{"ok":true,"generation":N,"map_reloaded":false,"files":[...]}` |
+| `scene <path>` | Switches to a new `.toml` scene file (reloading the BSP only if the map changed) and renders its shot queue. | `{"ok":true,"generation":N,"map_reloaded":true,"files":[...]}` |
+| `quit` | Flushes the reply line and exits cleanly with status 0. | `{"ok":true}` |
+
+Invalid arguments or console errors always return `{"ok":false,"error":"<message>"}` (plus
+`"generation":N` when `last.json` was bumped).
+
+### Piped stdin one-liner
+
+```bash
+HOMEP=$(mktemp -d)
+printf 'cam 0 0 200 100 0 200\nshot test\nquit\n' | \
+  xvfb-run -a -s '-screen 0 1280x720x24' "$BIN" \
+    --et-dir ~/etlegacy --scene /tmp/iter.toml --scene-out /tmp/iter_out --watch \
+    +set fs_homepath "$HOMEP"
+# stdout:
+# {"ok":true}
+# {"ok":true,"path":"/tmp/iter_out/test.png","generation":2}
+# {"ok":true}
+```
+
+### Agent iteration loop (edit → wait for `generation` → read PNG)
+
+```bash
+HOMEP=$(mktemp -d)
+OUT=/tmp/iter_out
+CTRL_DIR=$(mktemp -d)
+SOCK="$CTRL_DIR/ctrl.sock"
+
+# 1. Start the persistent watch session in the background
+xvfb-run -a -s '-screen 0 1280x720x24' "$BIN" \
+  --et-dir ~/etlegacy --scene /tmp/iter.toml --scene-out "$OUT" \
+  --watch --control "$SOCK" \
+  +set fs_homepath "$HOMEP" 2>/tmp/etgold_watch.log &
+WATCH_PID=$!
+
+# 2. Wait for initial generation 1
+until [ -f "$OUT/last.json" ] && [ "$(jq -r .generation "$OUT/last.json")" -ge 1 ]; do
+  sleep 0.2
+done
+
+# 3. Edit /tmp/iter.toml (camera, cvars, [time], [[entity]], [weather]), then wait for generation > PREV
+PREV=$(jq -r .generation "$OUT/last.json")
+# ... edit /tmp/iter.toml ...
+until [ "$(jq -r .generation "$OUT/last.json")" -gt "$PREV" ]; do
+  sleep 0.1
+done
+jq . "$OUT/last.json"       # check .ok == true and inspect .files[] (or .error on broken TOML)
+
+# 4. Or drive ad-hoc camera / cvar tweaks directly over the local Unix socket
+printf 'set r_expSoftParticles 0\ncam 1234 -560 420 1300 -500 400 90\nshot check_off\n' \
+  | socat - UNIX-CONNECT:"$SOCK"
+
+# 5. Shut down cleanly when done
+printf 'quit\n' | socat - UNIX-CONNECT:"$SOCK"
+wait "$WATCH_PID"
+```
+
 ## Comparing renders: `ab_diff`
 
 Headless helper, `crates/etgold-client/examples/ab_diff.rs`
@@ -586,5 +723,4 @@ updated.**
 
 | Issue | Feature | What it changes for you |
 |---|---|---|
-| [#44](https://github.com/krazyjakee/etgold/issues/44) | `--watch` session + stdin/socket control channel (JSON replies) | About a second per edit and render cycle, scriptable by agents. |
 | [#46](https://github.com/krazyjakee/etgold/issues/46) | `scripts/scene.sh` wrapper; `visual_ab`/gallery migrated to `scenes/*.toml` | One correct entry point (homepath, binary, xvfb, sheets). |
