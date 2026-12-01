@@ -1,7 +1,8 @@
 //! Seasonal themes (#20 / #21): the Christmas mode's client-only presentation layer.
 //!
 //! `cg_seasonal` (`0` off, `1` auto, `2` always) turns the theme on; `auto` follows the
-//! 15 December – 6 January window (UTC date). While it is on:
+//! 15 December – 6 January window (UTC date), and is also on whenever the connected server sets
+//! the serverinfo key `etgold_season xmas`. While it is on:
 //!
 //! - health / ammo pickups burst into glitter and confetti, like a present being torn open,
 //! - explosions throw an extra layer of confetti and glitter on top of the stock blast,
@@ -131,16 +132,40 @@ pub fn server_allows_model_swaps(session: Option<&ClientGameSession>) -> bool {
     let Some(session) = session else {
         return true;
     };
-    if !session.vfs.as_deref().is_some_and(Vfs::is_pure) {
-        return true;
-    }
+    !session.vfs.as_deref().is_some_and(Vfs::is_pure) || server_requests_christmas(session)
+}
+
+/// Whether the connected server's serverinfo sets `etgold_season xmas`.
+#[must_use]
+pub fn server_requests_christmas(session: &ClientGameSession) -> bool {
     session
         .net
         .as_ref()
         .and_then(NetClient::gamestate)
         .and_then(|gs| gs.configstrings.get(&CS_SERVERINFO))
         .and_then(|info| info_value(info, SERVER_OPT_IN_KEY))
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("xmas"))
+        .is_some_and(is_christmas_value)
+}
+
+/// `xmas` / `christmas`, ignoring case, blanks and `^N` colour codes (admins may paste coloured
+/// values). Allocation-free: it runs every frame while connected.
+#[must_use]
+pub fn is_christmas_value(value: &str) -> bool {
+    let mut plain = [0u8; 9];
+    let mut len = 0;
+    let mut bytes = value.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'^' {
+            bytes.next();
+        } else if !b.is_ascii_whitespace() {
+            let Some(slot) = plain.get_mut(len) else {
+                return false;
+            };
+            *slot = b.to_ascii_lowercase();
+            len += 1;
+        }
+    }
+    matches!(&plain[..len], b"xmas" | b"christmas")
 }
 
 /// Seasonal particle effect assets.
@@ -221,14 +246,15 @@ pub fn update_seasonal_theme_system(
         SeasonalMode::Christmas => true,
         SeasonalMode::Auto => {
             let now = time.elapsed_secs_f64();
-            match *date {
+            let in_window = match *date {
                 Some((checked, active)) if now - checked < DATE_RECHECK_SECS => active,
                 _ => {
                     let active = christmas_today();
                     *date = Some((now, active));
                     active
                 }
-            }
+            };
+            in_window || session.as_deref().is_some_and(server_requests_christmas)
         }
     };
     let next = SeasonalTheme {
@@ -635,6 +661,16 @@ mod tests {
         assert_eq!(SeasonalMode::parse("2"), SeasonalMode::Christmas);
         assert_eq!(SeasonalMode::parse("Xmas"), SeasonalMode::Christmas);
         assert_eq!(SeasonalMode::parse("garbage"), SeasonalMode::Auto);
+    }
+
+    #[test]
+    fn server_season_value_ignores_case_blanks_and_colour_codes() {
+        assert!(is_christmas_value("xmas"));
+        assert!(is_christmas_value("xmas^7"));
+        assert!(is_christmas_value(" XMAS "));
+        assert!(is_christmas_value("^1Christmas"));
+        assert!(!is_christmas_value(""));
+        assert!(!is_christmas_value("halloween"));
     }
 
     #[test]
