@@ -132,7 +132,8 @@ fn arena_tokens(text: &str) -> Vec<String> {
     out
 }
 
-/// `.arena` `longname` and `briefing` (`*` = line break) for `map`.
+/// `.arena` `longname` and `briefing` for `map`. Both the stock `*` line break and the literal
+/// `\n` escape community mappers use (e.g. `xmas-town`) become real newlines.
 #[must_use]
 pub fn parse_arena(text: &str, map: &str) -> Option<(String, String)> {
     let tokens = arena_tokens(text);
@@ -158,7 +159,7 @@ pub fn parse_arena(text: &str, map: &str) -> Option<(String, String)> {
                 block
                     .iter()
                     .find(|(k, _)| k == key)
-                    .map(|(_, v)| v.replace('*', "\n"))
+                    .map(|(_, v)| v.replace("\\n", "\n").replace('*', "\n"))
                     .unwrap_or_default()
             };
             let briefing = get("briefing");
@@ -617,6 +618,23 @@ mod tests {
             Some(("Siwa Oasis".to_owned(), "Axis\ndefend.".to_owned()))
         );
         assert_eq!(parse_arena(text, "fueldump"), None);
+    }
+
+    /// Community `.arena` files write line breaks as a literal `\n` escape.
+    #[test]
+    fn arena_literal_backslash_n_is_a_line_break() {
+        let text = r#"{
+            map "xmas-town"
+            longname "Xmas Town"
+            briefing "Xmas Town\n\nHave fun\nwww.example.com"
+        }"#;
+        assert_eq!(
+            parse_arena(text, "xmas-town"),
+            Some((
+                "Xmas Town".to_owned(),
+                "Xmas Town\n\nHave fun\nwww.example.com".to_owned()
+            ))
+        );
     }
 
     /// Stock `oasis.arena` (0x92 `’`) and `radar.arena` (0xFC `ü`) use Windows-1252 bytes; both
