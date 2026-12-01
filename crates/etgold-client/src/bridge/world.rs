@@ -31,7 +31,7 @@ use etgold_models::{
 };
 use etgold_net::{ENTITYNUM_NONE, EntityState, TrajectoryType};
 use etgold_physics::{PERS_TEAM, STAT_PLAYER_CLASS};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::ClientGameSession;
 use super::net_loop::LiveFrame;
@@ -42,6 +42,7 @@ use crate::render::flares::{FLARE_TEXTURE, FlareMaterials, corona_billboard_bund
 use crate::render::gamemodels::ModelLods;
 use crate::render::lighting::{LightgridLit, multiply_srgb_colors};
 use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
+use crate::render::missing_model::{MARKER_WIDTH, spawn_missing_model_marker};
 use crate::render::model_fade::ModelFade;
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, et_scale_to_bevy,
@@ -1764,6 +1765,9 @@ struct LiveModelParts {
     lods: Vec<Vec<(Handle<Mesh>, ModelMaterial)>>,
     /// Unscaled frame-0 bounding radius of the full-detail model (`R_ComputeLOD`).
     radius: f32,
+    /// The model file failed to load (missing or unparsable): spawners draw the "ERROR"
+    /// marker instead (#27). `false` for a loaded model with no drawable surface.
+    missing: bool,
 }
 
 impl LiveAssets {
@@ -1817,7 +1821,7 @@ impl LiveAssets {
             .entry(path.to_ascii_lowercase())
             .or_insert_with(|| {
                 MdsModel::load_from_vfs(vfs, path)
-                    .map_err(|err| debug!(path, %err, "failed to load .mds model"))
+                    .map_err(|err| warn!(path, %err, "failed to load .mds model"))
                     .ok()
                     .map(Arc::new)
             })
@@ -2719,7 +2723,7 @@ fn model_parts_q3(
         return Arc::clone(parts);
     }
     let built = Md3LodSet::load_from_vfs(vfs, path)
-        .map_err(|err| debug!(path, %err, "failed to load live entity model"))
+        .map_err(|err| warn!(path, %err, "failed to load live entity model"))
         .ok()
         .map(|set| {
             let skin_map = skin.and_then(|s| weapons.skin(vfs, s));
@@ -2749,9 +2753,13 @@ fn model_parts_q3(
             LiveModelParts {
                 lods,
                 radius: set.radius(0, glam::Vec3::ONE),
+                missing: false,
             }
         })
-        .unwrap_or_default();
+        .unwrap_or(LiveModelParts {
+            missing: true,
+            ..LiveModelParts::default()
+        });
     let built = Arc::new(built);
     assets.static_models.insert(key, Arc::clone(&built));
     built
@@ -2778,17 +2786,21 @@ fn spawn_surfaces(
 
 /// Spawns `parts` under `root` at `local`: one child per surface, or one level entity per LOD
 /// driven by [`ModelLods`] (`render::gamemodels::update_model_lods_system`). Lit surfaces carry
-/// their template and share one [`LightgridLit`] on `root`. Returns `false` when the model has
-/// no drawable surface.
+/// their template and share one [`LightgridLit`] on `root`. A model that failed to load gets
+/// the "ERROR" marker (#27). Returns `false` when the model loaded but has no drawable surface.
 fn spawn_model_children(
     commands: &mut Commands,
     root: Entity,
-    ctx: &Q3ModelAssetCtx<'_>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
     parts: &LiveModelParts,
     local: Transform,
     root_scale: Vec3,
     shadow_caster: bool,
 ) -> bool {
+    if parts.missing {
+        spawn_missing_model_marker(commands, ctx, root, local, MARKER_WIDTH);
+        return true;
+    }
     let Some(first) = parts.lods.first().filter(|lod| !lod.is_empty()) else {
         return false;
     };
@@ -2828,7 +2840,7 @@ fn spawn_model_children(
 fn spawn_cabinet_parts(
     commands: &mut Commands,
     root: Entity,
-    ctx: &Q3ModelAssetCtx<'_>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
     stand_parts: &LiveModelParts,
     item_parts: &LiveModelParts,
     tag_poses: &[Transform],
@@ -3044,6 +3056,7 @@ fn spawn_visual(
 
     let mut visual = visual;
     let fallback;
+    let mut fallback_from_character = false;
     if let LiveVisual::Character {
         path,
         rank,
@@ -3056,6 +3069,7 @@ fn spawn_visual(
             return root;
         }
         fallback = LiveVisual::Player(character_fallback_team(path));
+        fallback_from_character = ctx.vfs.is_some();
         visual = &fallback;
     }
 
@@ -3079,6 +3093,11 @@ fn spawn_visual(
                 true,
                 Some(LightgridLit::new()),
             );
+            // The capsule stands in for a `.char` that failed to load (#27): flag it.
+            if fallback_from_character {
+                let above_head = Transform::from_xyz(0.0, PLAYER_CENTER_HEIGHT + 40.0, 0.0);
+                spawn_missing_model_marker(commands, ctx, root, above_head, MARKER_WIDTH);
+            }
         }
         LiveVisual::Missile { path, skin, shader } => {
             let spawned = path.as_deref().is_some_and(|p| {
@@ -3189,6 +3208,9 @@ fn spawn_visual(
                         .entity(root)
                         .insert(MdsModelInstance::new(model, surfaces));
                 }
+            } else if ctx.vfs.is_some() {
+                let local = Transform::IDENTITY;
+                spawn_missing_model_marker(commands, ctx, root, local, MARKER_WIDTH);
             }
         }
         LiveVisual::OnStand {
@@ -7218,7 +7240,7 @@ mod tests {
             unlit: true,
             ..default()
         }));
-        let ctx = Q3ModelAssetCtx {
+        let mut ctx = Q3ModelAssetCtx {
             meshes: &mut meshes,
             materials: &mut std_mats,
             q3_materials: &mut q3_mats,
@@ -7236,6 +7258,7 @@ mod tests {
                 vec![(mesh, lit)],
             ],
             radius: 10.0,
+            missing: false,
         };
 
         let mut world = World::new();
@@ -7245,11 +7268,13 @@ mod tests {
             let root = commands.spawn(Transform::IDENTITY).id();
             let local = Transform::IDENTITY;
             let scale = Vec3::splat(2.0);
-            let ok = spawn_model_children(&mut commands, root, &ctx, &parts, local, scale, false);
+            let ok =
+                spawn_model_children(&mut commands, root, &mut ctx, &parts, local, scale, false);
             assert!(ok);
             let bare = commands.spawn(Transform::IDENTITY).id();
             let empty = LiveModelParts::default();
-            let none = spawn_model_children(&mut commands, bare, &ctx, &empty, local, scale, true);
+            let none =
+                spawn_model_children(&mut commands, bare, &mut ctx, &empty, local, scale, true);
             assert!(!none, "no drawable surface");
             (root, bare)
         };
@@ -8054,7 +8079,7 @@ mod tests {
         let settings = RenderSettings::default();
         let mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
         let mat = ModelMaterial::Standard(std_mats.add(StandardMaterial::default()));
-        let ctx = Q3ModelAssetCtx {
+        let mut ctx = Q3ModelAssetCtx {
             meshes: &mut meshes,
             materials: &mut std_mats,
             q3_materials: &mut q3_mats,
@@ -8069,10 +8094,12 @@ mod tests {
         let stand_parts = LiveModelParts {
             lods: vec![vec![(mesh.clone(), mat.clone())]],
             radius: 16.0,
+            missing: false,
         };
         let item_parts = LiveModelParts {
             lods: vec![vec![(mesh, mat)]],
             radius: 6.0,
+            missing: false,
         };
         let missing_parts = LiveModelParts::default();
         let six_tags: Vec<Transform> = (0..MAX_CABINET_TAGS)
@@ -8084,15 +8111,15 @@ mod tests {
         let mut queue = CommandQueue::default();
         let (full_root, partial_root, empty_root, bounded_root, missing_item_root) = {
             let mut commands = Commands::new(&mut queue, &ecs);
-            let spawn_case = |commands: &mut Commands,
-                              item: &LiveModelParts,
-                              tags: &[Transform],
-                              stock: usize| {
+            let mut spawn_case = |commands: &mut Commands,
+                                  item: &LiveModelParts,
+                                  tags: &[Transform],
+                                  stock: usize| {
                 let root = commands.spawn(Transform::IDENTITY).id();
                 let packs = spawn_cabinet_parts(
                     commands,
                     root,
-                    &ctx,
+                    &mut ctx,
                     &stand_parts,
                     item,
                     tags,

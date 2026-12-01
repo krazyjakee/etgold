@@ -24,6 +24,7 @@ use tracing::debug;
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource};
 use super::characters::{CharacterAnimState, CharacterRig, EF_DEAD};
 use super::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
+use super::missing_model::{SMALL_MARKER_WIDTH, spawn_missing_model_marker};
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, md3_parts_q3, md3_parts_q3_custom, tag_model_deform_entity,
     tag_pose_to_bevy,
@@ -1215,7 +1216,13 @@ pub fn spawn_weapon_model_with_shader(
     anchor: Option<(i32, bool)>,
 ) -> Option<(Entity, Option<Entity>)> {
     let vfs = ctx.vfs?;
-    let parts = cache.static_parts_frame_custom(model_path, 0, skin, custom_shader, ctx)?;
+    let parts = cache.static_parts_frame_custom(model_path, 0, skin, custom_shader, ctx);
+    // A held model that failed to load shows the "ERROR" marker (#27); one that loaded without
+    // drawable surfaces still draws nothing.
+    let missing = parts.is_none() && cache.model(vfs, model_path).is_none();
+    if parts.is_none() && !missing {
+        return None;
+    }
     let holder = commands
         .spawn((
             Name::new("HeldWeapon"),
@@ -1224,7 +1231,11 @@ pub fn spawn_weapon_model_with_shader(
             ChildOf(parent),
         ))
         .id();
-    for (mesh, material) in parts.iter() {
+    if missing {
+        let local = Transform::IDENTITY;
+        spawn_missing_model_marker(commands, ctx, holder, local, SMALL_MARKER_WIDTH);
+    }
+    for (mesh, material) in parts.iter().flat_map(|p| p.iter()) {
         // Held weapons vanish inside the character's own shadow (#213), and sample the character
         // root's `LightgridLit` via `LightgridTemplate` (#366).
         let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
