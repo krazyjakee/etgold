@@ -1,4 +1,4 @@
-//! UI fonts (Issue #44): a bundled SIL-OFL Unicode font for `bevy_ui` and egui, plus runtime
+//! UI fonts: a bundled SIL-OFL Unicode font for `bevy_ui` and egui, plus runtime
 //! use of the stock W:ET `fonts/*.dat` glyph atlases from the user's VFS for HUD readouts.
 //!
 //! W:ET's own fonts (Arial Black / Courier Bold atlases) are proprietary and only cover
@@ -7,7 +7,7 @@
 //! no game data is mounted — uses the bundled Noto Sans Bold / Noto Sans Mono Bold faces
 //! (`assets/fonts/`, SIL Open Font License 1.1, see `assets/fonts/OFL.txt`).
 //!
-//! ET:Legacy custom TrueType fonts (Issue #103): `cg_customFont1` replaces the HUD font (all
+//! ET:Legacy custom TrueType fonts: `cg_customFont1` replaces the HUD font (all
 //! `bevy_ui` HUD text, taking precedence over the stock glyph atlas) and `cg_customFont2`
 //! the menu / console font (egui). Values are VFS paths (`fonts/myfont.ttf`, extension
 //! optional) or files under `fs_homepath/<fs_game>` / absolute paths.

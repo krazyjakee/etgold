@@ -1,4 +1,4 @@
-//! Server-requested prompts from the cgame (`CGameOutput.prompts`, #63): the teamkill
+//! Server-requested prompts from the cgame (`CGameOutput.prompts`): the teamkill
 //! complaint question (`complaint <client>`), its result banner (`complaint <code>`) and the
 //! tap-out request (`reqforcespawn`, `UIMENU_WM_TAPOUT[_LMS]`).
 
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn vote_yes_answers_tap_out_with_forcetapout() {
-        // #298: F1 (`vote yes`) on `reqforcespawn` taps out.
+        // F1 (`vote yes`) on `reqforcespawn` taps out.
         let mut app = prompt_app(ActivePrompt::TapOut {
             last_man_standing: false,
         });

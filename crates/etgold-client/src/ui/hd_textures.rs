@@ -157,7 +157,7 @@ fn list_pk3s_descending(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Discovers optional cosmetic PBR sidecar `.pk3` archives under `<home>/etgold-packs/`
-/// strictly outside `etgold_vfs::Vfs` pure-server checksums (`#14`):
+/// strictly outside `etgold_vfs::Vfs` pure-server checksums:
 ///
 /// 1. `<home>/etgold-packs/etgold-pbr/installed/*.pk3` (highest `.pk3` precedence),
 /// 2. `<home>/etgold-packs/etgold-hd/installed/*.pk3` when the HD pack is enabled
