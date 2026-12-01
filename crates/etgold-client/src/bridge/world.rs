@@ -2085,6 +2085,9 @@ struct TankBitsNodes {
     base: Entity,
     upper: Entity,
     gun: Entity,
+    /// Mesh holders under `upper` / `gun`: the first-person hide toggles these, because
+    /// `pvs_visibility_system` owns the roots' `Visibility` (they carry the tank's `PvsCluster`).
+    top_meshes: [Entity; 2],
     browning: bool,
     /// Nest and gun hidden for the first-person gunner (the viewmodel replaces them).
     top_hidden: bool,
@@ -4156,6 +4159,7 @@ fn sync_tank_bits(
                 mounted_tank_gun_model(bits.browning),
             ];
             let mut spawned = [Entity::PLACEHOLDER; 3];
+            let mut top_meshes = [Entity::PLACEHOLDER; 2];
             for (i, (path, pose)) in models.into_iter().zip(poses).enumerate() {
                 let root = commands
                     .spawn((
@@ -4169,10 +4173,21 @@ fn sync_tank_bits(
                         crate::render::multiview::dynamic_scene_layers(),
                     ))
                     .id();
+                // The nest and gun meshes hang off a holder whose `Visibility` the first-person
+                // hide owns.
+                let holder = if i == 0 {
+                    root
+                } else {
+                    let holder = commands
+                        .spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(root)))
+                        .id();
+                    top_meshes[i - 1] = holder;
+                    holder
+                };
                 let parts = model_parts_q3(&mut world.assets, weapons, ctx, path, None, None);
                 spawn_model_children(
                     commands,
-                    root,
+                    holder,
                     ctx,
                     &parts,
                     Transform::IDENTITY,
@@ -4185,6 +4200,7 @@ fn sync_tank_bits(
                 base: spawned[0],
                 upper: spawned[1],
                 gun: spawned[2],
+                top_meshes,
                 browning: bits.browning,
                 top_hidden: false,
                 gunner: None,
@@ -4197,8 +4213,9 @@ fn sync_tank_bits(
             } else {
                 Visibility::Inherited
             };
-            commands.entity(nodes.upper).insert(vis);
-            commands.entity(nodes.gun).insert(vis);
+            for holder in nodes.top_meshes {
+                commands.entity(holder).insert(vis);
+            }
         }
         if nodes.gunner != bits.gunner {
             nodes.gunner = bits.gunner;
