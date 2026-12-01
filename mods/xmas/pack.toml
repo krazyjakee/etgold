@@ -1,0 +1,175 @@
+# Christmas pack (#29). Tier 1: stock-compatible model overrides that ET:Legacy clients see too.
+# Tier 2 (etgold only) lives in src/scripts/xmas.etgfx. See mods/README.md and README.md here.
+#
+# Sizes and offsets reproduce the old built-in client mode: each prop is centred on the stock
+# model's frame-0 footprint, stands on its lowest point, and is scaled to a multiple of its
+# widest horizontal extent (stock bounds measured from pak0.pk3 / legacy_v2.83.2.pk3).
+
+[pack]
+name = "zz_etgold_xmas"
+version = 1
+
+[[model]]
+src = "src/models/present.glb"
+out = "models/multiplayer/medpack/medpack.md3"
+shader_prefix = "models/etgold_xmas/present"
+fit_width = 24.94
+offset = [-0.73, 5.36, -8.44]
+
+[[model]]
+src = "src/models/present.glb"
+out = "models/multiplayer/medpack/medpack_pickup.md3"
+shader_prefix = "models/etgold_xmas/present"
+fit_width = 33.06
+offset = [0.0, 0.0, 0.0]
+
+[[model]]
+src = "src/models/stocking.glb"
+out = "models/multiplayer/ammopack/ammopack.md3"
+shader_prefix = "models/etgold_xmas/stocking"
+fit_width = 13.45
+offset = [-0.8, 5.07, -8.39]
+
+[[model]]
+src = "src/models/stocking.glb"
+out = "models/multiplayer/ammopack/ammopack_pickup.md3"
+shader_prefix = "models/etgold_xmas/stocking"
+fit_width = 18.0
+offset = [0.0, 0.0, 0.0]
+
+[[model]]
+src = "src/models/snowglobe.glb"
+out = "models/ammo/grenade1.md3"
+shader_prefix = "models/etgold_xmas/snowglobe"
+fit_width = 8.26
+offset = [-0.02, -0.28, -5.56]
+
+[[model]]
+src = "src/models/snowglobe.glb"
+out = "models/weapons2/grenade/pineapple.md3"
+shader_prefix = "models/etgold_xmas/snowglobe"
+fit_width = 9.79
+offset = [0.62, -0.14, -3.14]
+
+[[model]]
+src = "src/models/present_gold.glb"
+out = "models/multiplayer/dynamite/dynamite.md3"
+shader_prefix = "models/etgold_xmas/present_gold"
+fit_width = 21.46
+offset = [5.96, 0.34, -12.03]
+
+[[model]]
+src = "src/models/present_blue.glb"
+out = "models/multiplayer/landmine/landmine.md3"
+shader_prefix = "models/etgold_xmas/present_blue"
+fit_width = 24.5
+offset = [7.66, 0.14, -4.34]
+
+[[model]]
+src = "src/models/sack.glb"
+out = "models/multiplayer/satchel/satchel_world.md3"
+shader_prefix = "models/etgold_xmas/sack"
+fit_width = 29.74
+offset = [4.01, 0.95, -11.45]
+
+[[model]]
+src = "src/models/candy_cane.glb"
+out = "models/multiplayer/smokebomb/smokebomb.md3"
+shader_prefix = "models/etgold_xmas/candy_cane"
+fit_width = 14.92
+offset = [-0.78, 1.93, -6.78]
+
+[[model]]
+src = "src/models/candy_cane.glb"
+out = "models/multiplayer/smokegrenade/smokegrenade.md3"
+shader_prefix = "models/etgold_xmas/candy_cane"
+fit_width = 14.92
+offset = [-0.78, 1.93, -6.78]
+
+[[model]]
+src = "src/models/present.glb"
+out = "models/mapobjects/etl_plane/bomb.md3"
+shader_prefix = "models/etgold_xmas/present"
+fit_width = 102.0
+offset = [-33.97, -0.02, -8.8]
+
+[[model]]
+src = "src/models/sleigh.glb"
+out = "models/mapobjects/etl_plane/junker88.md3"
+shader_prefix = "models/etgold_xmas/sleigh"
+fit_width = 851.69
+offset = [-44.39, 0.01, -11.92]
+
+[[model]]
+src = "src/models/sleigh.glb"
+out = "models/mapobjects/etl_plane/b-25.md3"
+shader_prefix = "models/etgold_xmas/sleigh"
+fit_width = 1009.38
+offset = [0.0, 0.0, -34.2]
+
+[[model]]
+src = "src/models/santa_hat.glb"
+out = "models/players/temperate/allied/helmet.md3"
+shader_prefix = "models/etgold_xmas/santa_hat"
+fit_width = 16.78
+fit_height = 12.33
+offset = [0.91, 0.03, 5.66]
+
+[[model]]
+src = "src/models/santa_hat.glb"
+out = "models/players/temperate/allied/helmet_1.md3"
+shader_prefix = "models/etgold_xmas/santa_hat"
+fit_width = 16.78
+fit_height = 12.33
+offset = [0.91, 0.03, 5.66]
+
+[[model]]
+src = "src/models/santa_hat.glb"
+out = "models/players/temperate/allied/helmet_2.md3"
+shader_prefix = "models/etgold_xmas/santa_hat"
+fit_width = 16.78
+fit_height = 12.33
+offset = [0.91, 0.03, 5.66]
+
+[[model]]
+src = "src/models/santa_hat.glb"
+out = "models/players/temperate/axis/helmet.md3"
+shader_prefix = "models/etgold_xmas/santa_hat"
+fit_width = 17.62
+fit_height = 12.94
+offset = [1.16, 0.05, 5.4]
+
+[[model]]
+src = "src/models/santa_hat.glb"
+out = "models/players/temperate/axis/helmet_1.md3"
+shader_prefix = "models/etgold_xmas/santa_hat"
+fit_width = 17.62
+fit_height = 12.94
+offset = [1.16, 0.05, 5.4]
+
+[[model]]
+src = "src/models/santa_hat.glb"
+out = "models/players/temperate/allied/cap.md3"
+shader_prefix = "models/etgold_xmas/santa_hat"
+fit_width = 14.83
+fit_height = 10.9
+offset = [0.54, 0.07, 6.26]
+
+[[model]]
+src = "src/models/santa_hat.glb"
+out = "models/players/temperate/axis/cap.md3"
+shader_prefix = "models/etgold_xmas/santa_hat"
+fit_width = 14.83
+fit_height = 10.9
+offset = [0.54, 0.07, 6.26]
+
+# Rank badges would sit inside the hat: a speck of geometry hides them (the old mode hid them too).
+[[model]]
+src = "src/models/rank_hidden.glb"
+out = "models/players/temperate/common/rank_helmet.md3"
+shader_prefix = "models/etgold_xmas/rank_hidden"
+
+[[model]]
+src = "src/models/rank_hidden.glb"
+out = "models/players/temperate/common/rank_cap.md3"
+shader_prefix = "models/etgold_xmas/rank_hidden"
