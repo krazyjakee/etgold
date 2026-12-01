@@ -192,6 +192,9 @@ pub const Q3_EXP_POM: u32 = 1 << 3;
 pub const Q3_EXP_WEATHER_RAIN: u32 = 1 << 4;
 /// Visual Lab (`#194`) experimental uniform flag: `SkyCeilingMap`-masked snow frost glint.
 pub const Q3_EXP_WEATHER_SNOW: u32 = 1 << 5;
+/// Visual Lab (`#195`) experimental uniform flag: vertex-stage foliage / banner wind sway
+/// (`q3_foliage_sway.wgsl`; the sway vector is `exp_wind.xz`).
+pub const Q3_EXP_FOLIAGE_SWAY: u32 = 1 << 6;
 /// Visual Lab (`#195`) experimental uniform flag: foliage backlight translucency.
 pub const Q3_EXP_FOLIAGE_BACKLIGHT: u32 = 1 << 7;
 /// Visual Lab (`#196`) experimental uniform flag: depth-aware water foam & absorption.
@@ -694,11 +697,19 @@ impl MaterialExtension for Q3EnhancedExtension {
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
-        _layout: &MeshVertexBufferLayoutRef,
+        layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         let mesh_key = key.mesh_key;
         let key = key.bind_group_data;
+        // Foliage / banner batches with a sway weight attribute (#195) swap Bevy's mesh vertex
+        // stage (forward, prepass and shadow passes) for the wind sway one.
+        if let Some(sway_weight) = super::visual_lab::foliage_sway_vertex_attribute(layout)
+            && let Some(buffer) = descriptor.vertex.buffers.first_mut()
+        {
+            buffer.attributes.push(sway_weight);
+            descriptor.vertex.shader = super::visual_lab::Q3_FOLIAGE_SWAY_SHADER_HANDLE;
+        }
         let has_def = |defs: &[ShaderDefVal], name: &str| {
             defs.iter()
                 .any(|d| matches!(d, ShaderDefVal::Bool(n, true) if n == name))

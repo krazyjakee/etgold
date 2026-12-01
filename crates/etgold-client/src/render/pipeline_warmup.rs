@@ -48,7 +48,7 @@ use super::occlusion::WorldViewOcclusion;
 use super::presets::RenderSettings;
 use super::sky::{SKY_MAIN_LAYER, SkyMaterial, SkyPortalCamera};
 use super::visual_lab::underwater::UnderwaterLensRipple;
-use super::visual_lab::{IBL_CUBEMAP_FACE_SIZE, VisualLabConfig};
+use super::visual_lab::{ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, IBL_CUBEMAP_FACE_SIZE, VisualLabConfig};
 use crate::vfx::MapFogSettings;
 use crate::vfx::particles::{VfxEffectPresets, VfxQuality};
 use crate::vfx::soft_particles::{SOFT_DEPTH_SLOT, SoftParticleDepth};
@@ -150,6 +150,9 @@ pub struct PipelineWarmupState {
     flat_height: Option<Handle<Image>>,
     /// Cached degenerate 3-vertex meshes indexed by `(uv1 << 0) | (color << 1) | (tangent << 2)`.
     degenerate_meshes: [Option<Handle<Mesh>>; 8],
+    /// [`Self::degenerate_meshes`] with the foliage sway weight attribute (`#195`), whose
+    /// pipelines run the sway vertex stage.
+    sway_degenerate_meshes: [Option<Handle<Mesh>>; 8],
     /// Cached degenerate sky mesh (`POSITION + NORMAL`).
     sky_mesh: Option<Handle<Mesh>>,
     /// Cached degenerate shadow-caster mesh (`POSITION` only).
@@ -317,27 +320,27 @@ impl PipelineWarmupState {
             usize::from(has_uv1) | (usize::from(has_color) << 1) | (usize::from(has_tangent) << 2);
         self.degenerate_meshes[idx]
             .get_or_insert_with(|| {
-                let mut mesh = Mesh::new(
-                    PrimitiveTopology::TriangleList,
-                    RenderAssetUsages::RENDER_WORLD,
+                meshes.add(degenerate_proxy_mesh(has_uv1, has_color, has_tangent))
+            })
+            .clone()
+    }
+
+    /// [`Self::degenerate_mesh`] carrying the foliage sway weight attribute.
+    fn sway_degenerate_mesh(
+        &mut self,
+        meshes: &mut Assets<Mesh>,
+        has_uv1: bool,
+        has_color: bool,
+        has_tangent: bool,
+    ) -> Handle<Mesh> {
+        let idx =
+            usize::from(has_uv1) | (usize::from(has_color) << 1) | (usize::from(has_tangent) << 2);
+        self.sway_degenerate_meshes[idx]
+            .get_or_insert_with(|| {
+                meshes.add(
+                    degenerate_proxy_mesh(has_uv1, has_color, has_tangent)
+                        .with_inserted_attribute(ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, vec![0.0_f32; 3]),
                 )
-                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32; 3]; 3])
-                .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0_f32, 1.0, 0.0]; 3])
-                .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0_f32; 2]; 3])
-                .with_inserted_indices(Indices::U16(vec![0, 1, 2]));
-                if has_uv1 {
-                    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0_f32; 2]; 3]);
-                }
-                if has_color {
-                    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0_f32; 4]; 3]);
-                }
-                if has_tangent {
-                    mesh.insert_attribute(
-                        Mesh::ATTRIBUTE_TANGENT,
-                        vec![[1.0_f32, 0.0, 0.0, 1.0]; 3],
-                    );
-                }
-                meshes.add(mesh)
             })
             .clone()
     }
@@ -374,12 +377,36 @@ impl PipelineWarmupState {
     }
 }
 
+/// Zero-area 3-vertex proxy mesh with the vertex layout of a world batch (`POSITION`, `NORMAL`,
+/// `UV_0` plus the optional attributes).
+fn degenerate_proxy_mesh(has_uv1: bool, has_color: bool, has_tangent: bool) -> Mesh {
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32; 3]; 3])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0_f32, 1.0, 0.0]; 3])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0_f32; 2]; 3])
+    .with_inserted_indices(Indices::U16(vec![0, 1, 2]));
+    if has_uv1 {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0_f32; 2]; 3]);
+    }
+    if has_color {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0_f32; 4]; 3]);
+    }
+    if has_tangent {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1.0_f32, 0.0, 0.0, 1.0]; 3]);
+    }
+    mesh
+}
+
 /// Compact pipeline-equivalence signature for deduplicating Phase-2 map warmup proxies.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct MapPipelineSignature {
     has_uv1: bool,
     has_color: bool,
     has_tangent: bool,
+    has_sway: bool,
     has_lightmap: bool,
     casts_shadows: bool,
     alpha_mode: u8,
@@ -967,6 +994,7 @@ pub fn spawn_map_pipeline_warmup_system(
             let has_uv1 = mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_some();
             let has_color = mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_some();
             let has_tangent = mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some();
+            let has_sway = mesh.attribute(ATTRIBUTE_FOLIAGE_SWAY_WEIGHT).is_some();
             let mut standard_key = StandardMaterialKey::from(&mat.base);
             if !has_tangent {
                 standard_key.remove(StandardMaterialKey::NORMAL_MAP);
@@ -975,6 +1003,7 @@ pub fn spawn_map_pipeline_warmup_system(
                 has_uv1,
                 has_color,
                 has_tangent,
+                has_sway,
                 has_lightmap: lightmap.is_some(),
                 casts_shadows: !not_shadow_caster,
                 alpha_mode: alpha_mode_discriminant(mat.base.alpha_mode),
@@ -984,7 +1013,11 @@ pub fn spawn_map_pipeline_warmup_system(
             if !seen.insert(sig) {
                 continue;
             }
-            let proxy_mesh = state.degenerate_mesh(&mut meshes, has_uv1, has_color, has_tangent);
+            let proxy_mesh = if has_sway {
+                state.sway_degenerate_mesh(&mut meshes, has_uv1, has_color, has_tangent)
+            } else {
+                state.degenerate_mesh(&mut meshes, has_uv1, has_color, has_tangent)
+            };
             let mut ec = commands.spawn((
                 Name::new("PipelineWarmupMap"),
                 PipelineWarmupProxy,

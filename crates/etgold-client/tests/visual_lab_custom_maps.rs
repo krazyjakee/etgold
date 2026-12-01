@@ -70,10 +70,10 @@ use etgold_client::render::visual_lab::{
     FeatureStatus, GRADUATED_VISUAL_LAB_CVARS, IblProbeMode, MAX_ADAPTIVE_PATCH_VERTICES,
     MAX_DYNAMIC_SHADOW_LIGHTS, PBR_SIDECAR_SUBDIR, VISUAL_LAB_CVARS, VisualLabAaMode,
     VisualLabConfig, VisualLabDiagnostics, VisualLabFoliageSway, VisualLabRuntimeAssets,
-    adaptive_patch_subdivisions, apply_visual_lab_camera_system,
-    refresh_visual_lab_map_assets_system, register_visual_lab_cvars_system,
+    adaptive_patch_subdivisions, apply_visual_lab_camera_system, foliage_sway_offset,
+    foliage_sway_vector, refresh_visual_lab_map_assets_system, register_visual_lab_cvars_system,
     reset_all_visual_lab_cvars, resolve_cosmetic_sidecar_image, sync_visual_lab_cvars_system,
-    sync_visual_lab_materials_system, toggle_map_disabled_in_cvars, update_foliage_sway_system,
+    sync_visual_lab_materials_system, toggle_map_disabled_in_cvars,
     update_visual_lab_diagnostics_system, update_visual_lab_lights_system,
 };
 use etgold_client::render::{
@@ -750,75 +750,38 @@ fn custom_map_guardrails_block_solid_grass_sway_decal_pom_and_patch_oom() {
 }
 
 #[test]
-fn foliage_sway_displaces_and_restores_exact_rest_positions() {
-    let mut app = App::new();
-    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-        .init_asset::<Mesh>()
-        .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
-        .init_resource::<LoadedMapAssets>()
-        .insert_resource(VisualLabConfig {
-            enabled: true,
-            foliage: true,
-            ..Default::default()
-        })
-        .insert_resource(WeatherConfig::default())
-        .add_systems(Update, update_foliage_sway_system);
-
+fn foliage_sway_pins_bases_and_moves_tips_within_the_padded_bounds() {
     let rest = vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 20.0, 0.0]];
     let uvs = vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
-    let mesh_h = app.world_mut().resource_mut::<Assets<Mesh>>().add(
-        Mesh::new(
-            bevy::mesh::PrimitiveTopology::TriangleList,
-            bevy::asset::RenderAssetUsages::default(),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, rest.clone())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs.clone()),
-    );
-    app.world_mut().spawn((
-        Mesh3d(mesh_h.clone()),
-        VisualLabFoliageSway::from_geometry(&rest, &uvs),
-        Visibility::Inherited,
-        // No visibility pass runs headless: mark the batch as on screen last frame.
-        InheritedVisibility::VISIBLE,
-        ViewVisibility::VISIBLE,
-    ));
+    let (sway, weights) =
+        VisualLabFoliageSway::from_geometry(&rest, &uvs).expect("batch with a free tip sways");
+    // Base vertices (uv.y == 1.0 -> weight 0) stay pinned; the tip vertex (uv.y == 0.0) sways.
+    assert_eq!(weights, vec![0.0, 0.0, 1.0]);
 
-    app.world_mut()
-        .resource_mut::<Time>()
-        .advance_by(Duration::from_secs_f32(0.5));
-    app.update();
+    let wind = foliage_sway_vector(WeatherConfig::default().wind);
+    let aabb = sway.padded_aabb();
+    let mut tip_moved = false;
+    for step in 0..200 {
+        let t = step as f32 * 0.05;
+        for (pos, &w) in rest.iter().zip(&weights) {
+            let rest = Vec3::from_array(*pos);
+            let offset = foliage_sway_offset(rest, w, wind, t);
+            if w == 0.0 {
+                assert_eq!(offset, Vec3::ZERO);
+            } else {
+                tip_moved |= offset.length() > 0.5;
+            }
+            let p = rest + offset;
+            assert!(
+                p.cmpge(Vec3::from(aabb.min())).all() && p.cmple(Vec3::from(aabb.max())).all(),
+                "swayed vertex {p} left the padded bounds"
+            );
+        }
+    }
+    assert!(tip_moved);
 
-    let pos_swayed = match app
-        .world()
-        .resource::<Assets<Mesh>>()
-        .get(&mesh_h)
-        .unwrap()
-        .attribute(Mesh::ATTRIBUTE_POSITION)
-        .unwrap()
-    {
-        bevy::mesh::VertexAttributeValues::Float32x3(v) => v.clone(),
-        _ => panic!("expected Float32x3"),
-    };
-    // Base vertices (uv.y == 1.0 -> weight 0) stay pinned; tip vertex (uv.y == 0.0) sways!
-    assert_eq!(pos_swayed[0], rest[0]);
-    assert_eq!(pos_swayed[1], rest[1]);
-    assert_ne!(pos_swayed[2], rest[2]);
-
-    // Turning foliage sway off restores exact rest coordinates.
-    app.world_mut().resource_mut::<VisualLabConfig>().foliage = false;
-    app.update();
-    let pos_restored = match app
-        .world()
-        .resource::<Assets<Mesh>>()
-        .get(&mesh_h)
-        .unwrap()
-        .attribute(Mesh::ATTRIBUTE_POSITION)
-        .unwrap()
-    {
-        bevy::mesh::VertexAttributeValues::Float32x3(v) => v.clone(),
-        _ => panic!("expected Float32x3"),
-    };
-    assert_eq!(pos_restored, rest);
+    // A fully anchored batch is a plain static mesh.
+    assert!(VisualLabFoliageSway::from_geometry(&rest, &[[0.0, 1.0]; 3]).is_none());
 }
 
 #[test]
@@ -1647,13 +1610,11 @@ fn map_matrix_app(vfs: Vfs) -> (App, Entity) {
                 apply_visual_lab_camera_system.after(refresh_visual_lab_map_assets_system),
                 sync_visual_lab_materials_system.after(refresh_visual_lab_map_assets_system),
                 update_visual_lab_lights_system.after(handle_load_map_requests_system),
-                update_foliage_sway_system.after(handle_load_map_requests_system),
                 update_dynamic_lightgrid_system.after(sync_visual_lab_cvars_system),
                 update_sky_system.after(refresh_visual_lab_map_assets_system),
                 update_visual_lab_diagnostics_system
                     .after(apply_visual_lab_camera_system)
-                    .after(update_visual_lab_lights_system)
-                    .after(update_foliage_sway_system),
+                    .after(update_visual_lab_lights_system),
             ),
         );
     let cam = app

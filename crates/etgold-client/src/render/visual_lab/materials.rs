@@ -5,18 +5,18 @@ use bevy::prelude::*;
 
 use super::{
     CachedEffectiveVisualLab, EffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets,
-    ensure_neutral_fallback_image,
+    ensure_neutral_fallback_image, foliage_sway_vector,
 };
 use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache};
 use crate::render::fog::GlobalFogState;
 use crate::render::lighting::sun_base_illuminance_from_intensity;
 use crate::render::material::{
-    Q3_EXP_AERIAL_PERSPECTIVE, Q3_EXP_FOLIAGE_BACKLIGHT, Q3_EXP_HYBRID_SUN, Q3_EXP_IBL,
-    Q3_EXP_LIGHTMAP_AO, Q3_EXP_MATERIAL_REALISM, Q3_EXP_MICRO_DETAIL, Q3_EXP_POM,
+    Q3_EXP_AERIAL_PERSPECTIVE, Q3_EXP_FOLIAGE_BACKLIGHT, Q3_EXP_FOLIAGE_SWAY, Q3_EXP_HYBRID_SUN,
+    Q3_EXP_IBL, Q3_EXP_LIGHTMAP_AO, Q3_EXP_MATERIAL_REALISM, Q3_EXP_MICRO_DETAIL, Q3_EXP_POM,
     Q3_EXP_UNDERWATER_CAUSTICS, Q3_EXP_WATER_DEPTH, Q3_EXP_WATER_SSR, Q3_EXP_WATER_WAVES,
     Q3_EXP_WEATHER_RAIN, Q3_EXP_WEATHER_SNOW, Q3_FLAG_IS_WATER, Q3_FLAG_POLYGON_OFFSET,
-    Q3_META_ALLOW_FOLIAGE_BACKLIGHT, Q3_META_ALLOW_MICRO_DETAIL, Q3_META_ALLOW_POM,
-    Q3_META_BAKED_METAL, Q3EnhancedMaterial,
+    Q3_META_ALLOW_FOLIAGE_BACKLIGHT, Q3_META_ALLOW_FOLIAGE_SWAY, Q3_META_ALLOW_MICRO_DETAIL,
+    Q3_META_ALLOW_POM, Q3_META_BAKED_METAL, Q3EnhancedMaterial,
 };
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::vfx::{WeatherConfig, WeatherKind};
@@ -31,6 +31,7 @@ pub const VISUAL_LAB_SYNC_EXP_FLAGS: u32 = Q3_EXP_IBL
     | Q3_EXP_POM
     | Q3_EXP_WEATHER_RAIN
     | Q3_EXP_WEATHER_SNOW
+    | Q3_EXP_FOLIAGE_SWAY
     | Q3_EXP_FOLIAGE_BACKLIGHT
     | Q3_EXP_WATER_DEPTH
     | Q3_EXP_UNDERWATER_CAUSTICS
@@ -65,6 +66,9 @@ struct VisualLabMaterialSyncKey {
     /// Quantized to 0.1 steps so continuous weather gust ramps do not re-upload every material
     /// in the map every frame.
     weather_intensity_tenths: u32,
+    /// Foliage sway vector ([`foliage_sway_vector`], already rounded to coarse steps), zero
+    /// while `r_expFoliage` is off.
+    foliage_sway_bits: [u32; 2],
     underwater: bool,
     water_fog_bits: [u32; 4],
     ceiling_valid: bool,
@@ -316,6 +320,17 @@ pub fn sync_visual_lab_materials_system(
     // `q3_enhanced.wgsl` only consumes `exp_wind.w` (water fog density); keep `.xyz` constant so
     // per-frame wind gusts never force full-map material uniform re-uploads.
     let w_wind = Vec3::ZERO;
+    // #195 Only sway-eligible foliage / banner materials carry the (coarsely stepped) sway
+    // vector in `exp_wind.xz`, read by the `q3_foliage_sway.wgsl` vertex stage.
+    let foliage_sway = if eff.foliage {
+        foliage_sway_vector(
+            weather
+                .as_ref()
+                .map_or(WeatherConfig::default().wind, |w| w.wind),
+        )
+    } else {
+        Vec2::ZERO
+    };
     // #196 Water depth / underwater FX follow `r_waterQuality`: Classic water (`0`) gets neither.
     let water_fx = settings.water_quality() > 0.05;
     let (water_fog_rgb, water_fog_density) = fog_state
@@ -353,6 +368,7 @@ pub fn sync_visual_lab_materials_system(
         water_fx,
         weather_kind: w_kind,
         weather_intensity_tenths,
+        foliage_sway_bits: [foliage_sway.x.to_bits(), foliage_sway.y.to_bits()],
         underwater: fog_state.underwater,
         water_fog_bits: vec4_bits(water_fog_vec),
         ceiling_valid: runtime.ceiling_valid,
@@ -494,6 +510,12 @@ pub fn sync_visual_lab_materials_system(
         }
         if eff.foliage && (meta & Q3_META_ALLOW_FOLIAGE_BACKLIGHT) != 0 {
             exp_flags |= Q3_EXP_FOLIAGE_BACKLIGHT;
+        }
+        let mut wind_vec = wind_vec;
+        if eff.foliage && (meta & Q3_META_ALLOW_FOLIAGE_SWAY) != 0 {
+            exp_flags |= Q3_EXP_FOLIAGE_SWAY;
+            wind_vec.x = foliage_sway.x;
+            wind_vec.z = foliage_sway.y;
         }
         if eff.water_depth && water_fx && (base_flags & Q3_FLAG_IS_WATER) != 0 {
             exp_flags |= Q3_EXP_WATER_DEPTH;
@@ -1198,7 +1220,10 @@ mod tests {
         );
         let bush = add(
             &mut app,
-            material_with_meta(Q3_META_ALLOW_FOLIAGE_BACKLIGHT, 0),
+            material_with_meta(
+                Q3_META_ALLOW_FOLIAGE_BACKLIGHT | Q3_META_ALLOW_FOLIAGE_SWAY,
+                0,
+            ),
         );
         let water = add(&mut app, material_with_meta(0, Q3_FLAG_IS_WATER));
 
@@ -1214,9 +1239,33 @@ mod tests {
             "experimental material flags must stay off by default"
         );
         assert_ne!(exp_bits(&app, &bush) & Q3_EXP_FOLIAGE_BACKLIGHT, 0);
+        // #195 Only sway-eligible materials get the sway bit and the sway vector (`exp_wind.xz`)
+        // read by the `q3_foliage_sway.wgsl` vertex stage.
+        assert_ne!(exp_bits(&app, &bush) & Q3_EXP_FOLIAGE_SWAY, 0);
+        let sway = foliage_sway_vector(WeatherConfig::default().wind);
+        let bush_wind = get(&app, &bush).extension.params.exp_wind;
+        assert_eq!(Vec2::new(bush_wind.x, bush_wind.z), sway);
+        assert!(sway.length() > 1.0);
+        assert_eq!(exp_bits(&app, &stone) & Q3_EXP_FOLIAGE_SWAY, 0);
+        assert_eq!(
+            get(&app, &stone).extension.params.exp_wind.xyz(),
+            Vec3::ZERO
+        );
         assert_eq!(
             exp_bits(&app, &water) & (Q3_EXP_WATER_DEPTH | Q3_EXP_WATER_WAVES),
             0
+        );
+
+        // A wind change reaches the sway materials (and only them).
+        app.world_mut().resource_mut::<WeatherConfig>().wind = Vec3::new(0.0, 0.0, -40.0);
+        app.update();
+        let gust = foliage_sway_vector(Vec3::new(0.0, 0.0, -40.0));
+        assert_ne!(gust, sway);
+        let bush_wind = get(&app, &bush).extension.params.exp_wind;
+        assert_eq!(Vec2::new(bush_wind.x, bush_wind.z), gust);
+        assert_eq!(
+            get(&app, &stone).extension.params.exp_wind.xyz(),
+            Vec3::ZERO
         );
 
         // Classic strictly clears all graduated flags.
