@@ -653,6 +653,8 @@ fn all_on_config() -> VisualLabConfig {
         tonemap: VisualLabTonemap::AgX,
         contrast: 1.05,
         saturation: 1.15,
+        night_lighting: 1.0,
+        lamp_shadows: true,
         ..Default::default()
     }
 }

@@ -347,7 +347,8 @@ fn classic_preset_keeps_sdr_fast_path_with_default_gamma() {
     write_preset_graphics_cvars(&mut reg, VisualPreset::EtGold);
     assert_eq!(reg.get_bool("r_expIbl"), Some(true));
     assert_eq!(reg.get_str("r_expShadowFilter"), Some("gaussian"));
-    assert_eq!(reg.get_bool("r_expContactShadows"), Some(true));
+    // Contact shadows are a deprecated experimental opt-in, so ET Gold leaves them off.
+    assert_eq!(reg.get_bool("r_expContactShadows"), Some(false));
     assert_eq!(reg.get_bool("r_textureStreaming"), Some(true));
     assert_eq!(reg.get_i32("r_textureVramBudgetMb"), Some(0));
 
@@ -583,7 +584,10 @@ fn sync_render_scale_updates_settings_and_primary_window() {
 #[test]
 fn make_bloom_targets_hdr_highlights_without_darkening_ldr_scene() {
     let et_gold = VisualPreset::EtGold.profile();
-    let default_cvar = et_gold.bloom_intensity.expect("ET Gold enables bloom");
+    // Bloom is opt-in on ET Gold (`r_bloomIntensity` defaults to 0); calibrate at the former
+    // default opt-in level.
+    assert!(et_gold.bloom_intensity.is_none());
+    let default_cvar = 0.18;
     let bloom = make_bloom(default_cvar);
     assert!(
         bloom.prefilter.threshold > 1.0,
@@ -606,7 +610,7 @@ fn make_bloom_targets_hdr_highlights_without_darkening_ldr_scene() {
     );
     assert!(
         (0.08..=0.12).contains(&bloom.intensity),
-        "default ET Gold bloom intensity should calibrate to ~0.10, got {}",
+        "r_bloomIntensity 0.18 should calibrate to ~0.10, got {}",
         bloom.intensity
     );
     assert_eq!(make_bloom(f32::NAN).intensity, 0.0);

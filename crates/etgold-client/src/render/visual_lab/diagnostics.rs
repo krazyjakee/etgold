@@ -334,6 +334,7 @@ pub fn update_visual_lab_diagnostics_system(
     ui_overlays: Option<Res<crate::ui::UiOverlays>>,
     point_lights: Query<(&MapPointLight, &PointLight)>,
     foliage: Query<(), With<VisualLabFoliageSway>>,
+    night: Option<Res<crate::render::night::NightLighting>>,
     mut diag: ResMut<VisualLabDiagnostics>,
     mut tracker: Local<DiagnosticsTracker>,
 ) {
@@ -359,7 +360,8 @@ pub fn update_visual_lab_diagnostics_system(
         || weather.as_ref().is_some_and(|w| w.is_changed())
         || portal_state.is_changed()
         || fog_state.as_ref().is_some_and(|f| f.is_changed())
-        || cached_eff.as_ref().is_some_and(|c| c.is_changed());
+        || cached_eff.as_ref().is_some_and(|c| c.is_changed())
+        || night.as_ref().is_some_and(|n| n.is_changed());
 
     if !eff.active && !state_changed {
         // Visual Lab is off and no diagnostic inputs changed: avoid mutating
@@ -448,6 +450,7 @@ pub fn update_visual_lab_diagnostics_system(
         rt_supported: runtime.rt_supported,
         vrr_status: runtime.vrr_status,
         loaded_with: tracker.loaded_with,
+        night_amount: night.as_ref().map_or(0.0, |n| n.effective_amount()),
     };
     let key = (inputs, config.last_changed());
     if tracker.last_inputs != Some(key) {

@@ -557,7 +557,12 @@ mod tests {
                 sun_dir_bevy: Vec3::new(0.0, 0.6, -0.8).normalize(),
                 ..Default::default()
             })
-            .init_resource::<VisualLabConfig>()
+            // Contact shadows are an experimental opt-in (`r_expEnabled` + `r_expContactShadows`).
+            .insert_resource(VisualLabConfig {
+                enabled: true,
+                contact_shadows: true,
+                ..Default::default()
+            })
             .add_plugins(ContactShadowsPlugin);
         let cam = app
             .world_mut()
@@ -659,13 +664,18 @@ mod tests {
         app.update();
         assert!(app.world().get::<ContactShadowsSettings>(cam).is_none());
 
-        // ET Gold keeps graduated contact shadows active even with `r_expEnabled = 0`;
-        // turning `r_expContactShadows` off removes `ContactShadowsSettings` cleanly.
+        // Back on ET Gold it re-attaches; `r_expEnabled = 0` bypasses the experimental opt-in,
+        // and turning `r_expContactShadows` off removes `ContactShadowsSettings` cleanly.
         app.world_mut()
             .resource_mut::<RenderSettings>()
             .set_preset(VisualPreset::EtGold);
         app.update();
-        assert!(!app.world().resource::<VisualLabConfig>().enabled);
+        assert!(app.world().get::<ContactShadowsSettings>(cam).is_some());
+        app.world_mut().resource_mut::<VisualLabConfig>().enabled = false;
+        app.update();
+        assert!(app.world().get::<ContactShadowsSettings>(cam).is_none());
+        app.world_mut().resource_mut::<VisualLabConfig>().enabled = true;
+        app.update();
         assert!(app.world().get::<ContactShadowsSettings>(cam).is_some());
         app.world_mut()
             .resource_mut::<VisualLabConfig>()
