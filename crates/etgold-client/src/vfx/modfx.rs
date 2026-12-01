@@ -401,7 +401,7 @@ pub fn reload_mod_fx_system(
     let enabled = cvars
         .as_deref()
         .and_then(|c| c.0.get_str(MOD_EFFECTS_CVAR))
-        .is_none_or(|v| v.trim().parse::<f32>().map_or(true, |f| f != 0.0));
+        .is_none_or(|v| v.trim().parse::<f32>() != Ok(0.0));
     if enabled != modfx.enabled {
         modfx.enabled = enabled;
         modfx.generation += 1;

@@ -595,7 +595,7 @@ fn read_primitive(
     {
         return Err(malformed("primitive", "attribute counts disagree"));
     }
-    if indices.len() % 3 != 0 {
+    if !indices.len().is_multiple_of(3) {
         return Err(malformed("indices", "not a multiple of 3"));
     }
     if indices.iter().any(|&i| i as usize >= count) {
@@ -623,7 +623,7 @@ fn read_primitive(
         *p = world.transform_point3(*p);
     }
     if det < 0.0 {
-        for tri in indices.chunks_exact_mut(3) {
+        for tri in indices.as_chunks_mut::<3>().0 {
             tri.swap(1, 2);
         }
     }
@@ -653,7 +653,7 @@ fn read_primitive(
 fn face_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
     let key = |p: Vec3| (p.x.to_bits(), p.y.to_bits(), p.z.to_bits());
     let mut by_position: HashMap<(u32, u32, u32), Vec3> = HashMap::new();
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| positions[i as usize]);
         let n = (b - a).cross(c - a);
         for p in [a, b, c] {
