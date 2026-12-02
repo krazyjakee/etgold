@@ -147,7 +147,7 @@ impl ClockSkewEstimator {
             let dc = client_ms - prev_cli;
             // Require a meaningful observation interval (at least 1000 ms) to suppress quantization
             // noise, and reject step jumps (> 15 ms drift in one interval = time-sync correction).
-            if ds >= 1000 && ds <= 30_000 {
+            if (1000..=30_000).contains(&ds) {
                 let drift_ms = dc - ds;
                 if drift_ms.abs() <= 15 {
                     let ppm = (drift_ms as f64 / ds as f64) * 1_000_000.0;
@@ -156,7 +156,7 @@ impl ClockSkewEstimator {
                     }
                 }
                 self.last_sample = Some((server_ms, client_ms));
-            } else if ds > 30_000 || ds < 0 {
+            } else if !(0..=30_000).contains(&ds) {
                 self.last_sample = Some((server_ms, client_ms));
             }
         } else {
