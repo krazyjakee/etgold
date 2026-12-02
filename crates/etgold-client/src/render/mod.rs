@@ -14,6 +14,7 @@ pub mod characters;
 pub mod clock;
 pub mod coords;
 pub mod deluxemap;
+pub mod egw_world;
 pub mod flares;
 pub mod fog;
 pub mod freecam;
@@ -67,6 +68,7 @@ pub use clock::{PresentationClock, PresentationClockMode, sync_presentation_cloc
 pub use coords::{
     bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_normal, et_to_bevy_pos,
 };
+pub use egw_world::{EgwRenderBudget, EgwWorldRenderState};
 pub use fog::{GlobalFogState, MapCollision};
 pub use freecam::{
     DEFAULT_CAMERA_FAR, DEFAULT_CAMERA_NEAR, FreeCamController, freecam_movement_system,
@@ -194,6 +196,7 @@ impl Plugin for EtRenderPlugin {
             .init_resource::<ShaderRemapState>()
             .init_resource::<GlobalFogState>()
             .init_resource::<MapCollision>()
+            .init_resource::<EgwWorldRenderState>()
             .init_resource::<SkyPortalState>()
             .init_resource::<SkyRenderState>()
             .init_resource::<CharacterCache>()

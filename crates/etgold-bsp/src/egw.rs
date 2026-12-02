@@ -1,0 +1,1455 @@
+//! ETGold World (`.egw`) large-scale map manifest and `EHF1` 16-bit heightfield format.
+//!
+//! This module is 100% pure Rust (Bevy-free) and preserves native id Tech 3 **right-handed
+//! Z-up `f32`** Quake units (`glam::Vec3`) across all coordinates, bounds, tiles, brushes,
+//! instances, and heightfield normals.
+
+use etgold_vfs::{Vfs, normalize_vfs_path};
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+
+/// Supported ETGold World (`.egw`) manifest schema version.
+pub const EGW_FORMAT_VERSION: u32 = 1;
+
+/// Hard absolute coordinate bound (`±65_536.0` Quake units) enforced on all `.egw` manifests.
+pub const EGW_HARD_COORD_BOUND: f32 = 65_536.0;
+
+/// Recommended absolute coordinate bound (`±40_000.0` Quake units) for optimal `f32` precision.
+pub const EGW_RECOMMENDED_COORD_BOUND: f32 = 40_000.0;
+
+/// Maximum accepted `.egw` manifest size in bytes (4 MiB).
+pub const MAX_EGW_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum number of terrain heightfield tiles per `.egw` world.
+pub const MAX_EGW_TILES: usize = 256;
+
+/// Maximum width or height (in height samples) of a single `EHF1` heightfield tile.
+pub const MAX_EGW_TILE_RESOLUTION: u32 = 1025;
+
+/// Maximum number of instanced static props per `.egw` world.
+pub const MAX_EGW_INSTANCES: usize = 32_768;
+
+/// Maximum number of LOD entries per [`EgwInstance`].
+pub const MAX_EGW_LODS_PER_INSTANCE: usize = 6;
+
+/// Maximum total number of convex collision brushes across world and inline models.
+pub const MAX_EGW_BRUSHES: usize = 65_536;
+
+/// Maximum number of clipping planes per [`EgwCollisionBrush`].
+pub const MAX_EGW_PLANES_PER_BRUSH: usize = 64;
+
+/// Maximum number of inline brush submodels (`*1`, `*2`, ...) per `.egw` world.
+pub const MAX_EGW_INLINE_MODELS: usize = 1024;
+
+/// Maximum number of area-portal regions per `.egw` world.
+pub const MAX_EGW_PORTAL_AREAS: usize = 256;
+
+/// Maximum number of embedded IBSP interior prefabs per `.egw` world.
+pub const MAX_EGW_PREFABS: usize = 256;
+
+/// Maximum number of strategic territory regions per `.egw` world.
+pub const MAX_EGW_TERRITORIES: usize = 128;
+
+/// Maximum number of irradiance probe cells in an [`EgwProbeVolume`].
+pub const MAX_EGW_PROBE_CELLS: usize = 65_536;
+
+/// Magic header bytes for binary 16-bit ETGold Heightfield (`EHF1`) tile files.
+///
+/// Binary layout (all little-endian):
+/// - `[0..4]`: magic `"EHF1"`
+/// - `[4..8]`: `u32` width (`2..=MAX_EGW_TILE_RESOLUTION`)
+/// - `[8..12]`: `u32` height (`2..=MAX_EGW_TILE_RESOLUTION`)
+/// - `[12..16]`: `f32` `min_z`
+/// - `[16..20]`: `f32` `max_z`
+/// - `[20..]`: `width * height` little-endian `u16` normalized height samples
+pub const EHF_MAGIC: [u8; 4] = *b"EHF1";
+
+/// Fixed byte length of the `EHF1` binary header (`4 + 4 + 4 + 4 + 4 = 20` bytes).
+const EHF_HEADER_BYTES: usize = 20;
+
+/// Maximum number of territory graph edges accepted per manifest.
+const MAX_EGW_TERRITORY_LINKS: usize = MAX_EGW_TERRITORIES * 8;
+
+/// Maximum number of interior lightmap paths accepted per manifest.
+const MAX_EGW_INTERIOR_LIGHTMAPS: usize = 2048;
+
+/// Maximum number of material references accepted per manifest.
+const MAX_EGW_MATERIALS: usize = 8192;
+
+/// Maximum number of terrain splat material layers per tile.
+const MAX_EGW_MATERIAL_LAYERS_PER_TILE: usize = 16;
+
+/// Errors returned while loading, parsing, validating, or serializing `.egw` manifests and `EHF1`
+/// heightfield tiles.
+#[derive(Debug, thiserror::Error)]
+pub enum EgwError {
+    /// Input manifest exceeds [`MAX_EGW_MANIFEST_BYTES`].
+    #[error("EGW manifest exceeds maximum size of {MAX_EGW_MANIFEST_BYTES} bytes")]
+    TooLarge,
+
+    /// Manifest `version` does not equal [`EGW_FORMAT_VERSION`].
+    #[error("unsupported EGW format version (expected {EGW_FORMAT_VERSION})")]
+    UnsupportedVersion,
+
+    /// Manifest TOML syntax, UTF-8, VFS read, or serialization failure.
+    #[error("EGW manifest parse error: {0}")]
+    Parse(String),
+
+    /// A manifest collection or resolution exceeds its hard safety cap.
+    #[error("EGW limit exceeded: {0}")]
+    LimitExceeded(String),
+
+    /// A coordinate, bound, or plane distance is non-finite, inverted, or exceeds
+    /// `±EGW_HARD_COORD_BOUND`.
+    #[error("EGW coordinate out of bounds: {0}")]
+    OutOfBounds(String),
+
+    /// An `EHF1` heightfield header, payload length, or tile resolution is invalid.
+    #[error("invalid EGW heightfield: {0}")]
+    InvalidHeightfield(String),
+}
+
+fn default_instance_scale() -> f32 {
+    1.0
+}
+
+fn default_portal_area() -> i32 {
+    -1
+}
+
+/// Top-level ETGold World (`.egw`) manifest describing a large-scale Z-up world.
+///
+/// Scalar and primitive-array fields are declared before nested tables and array-of-table fields
+/// to guarantee clean, valid TOML serialization.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwManifest {
+    /// Format version (must equal [`EGW_FORMAT_VERSION`]).
+    pub version: u32,
+    /// Human-readable map/world name.
+    pub name: String,
+    /// World-space Z-up minimum coordinate bound (`[x, y, z]`).
+    pub world_mins: [f32; 3],
+    /// World-space Z-up maximum coordinate bound (`[x, y, z]`).
+    pub world_maxs: [f32; 3],
+    /// Optional VFS path to a navigation mesh asset.
+    #[serde(default)]
+    pub navmesh_path: Option<String>,
+    /// Raw id Tech 3 entity definition block (same format as IBSP Lump 0).
+    #[serde(default)]
+    pub entity_string: String,
+    /// Undirected strategic supply/capture links between [`EgwTerritoryRegion::id`] pairs.
+    #[serde(default)]
+    pub territory_links: Vec<(String, String)>,
+    /// VFS paths to baked interior lightmap textures.
+    #[serde(default)]
+    pub interior_lightmaps: Vec<String>,
+    /// Primary directional sun and ambient lighting settings.
+    #[serde(default)]
+    pub sun: EgwSunLight,
+    /// Optional volumetric irradiance probe grid for indirect lighting.
+    #[serde(default)]
+    pub probe_volume: Option<EgwProbeVolume>,
+    /// Optional 2D command map / minimap projection metadata.
+    #[serde(default)]
+    pub command_map: Option<EgwCommandMap>,
+    /// Terrain heightfield tiles covering the outdoor landscape.
+    #[serde(default)]
+    pub tiles: Vec<EgwHeightfieldTile>,
+    /// Instanced static props (buildings, foliage, cover) with optional LODs and HLOD clustering.
+    #[serde(default)]
+    pub instances: Vec<EgwInstance>,
+    /// Static world convex collision brushes.
+    #[serde(default)]
+    pub collision_brushes: Vec<EgwCollisionBrush>,
+    /// Inline brush submodels (`*1`, `*2`, ...) for doors, movers, and constructibles.
+    #[serde(default)]
+    pub inline_models: Vec<EgwInlineModel>,
+    /// Area-portal regions used for indoor/outdoor visibility culling.
+    #[serde(default)]
+    pub portal_areas: Vec<EgwPortalArea>,
+    /// Embedded IBSP interior prefabs placed in world space.
+    #[serde(default)]
+    pub bsp_prefabs: Vec<EgwBspPrefab>,
+    /// Strategic territory / sector regions for large-scale game modes.
+    #[serde(default)]
+    pub territories: Vec<EgwTerritoryRegion>,
+    /// Material definitions supporting KTX2 (BC7/BC5) with TGA/PNG/JPG fallbacks.
+    #[serde(default)]
+    pub materials: Vec<EgwMaterialRef>,
+}
+
+/// Metadata for a single terrain heightfield tile in an [`EgwManifest`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwHeightfieldTile {
+    /// World-space XY minimum corner of the tile (`[x, y]`).
+    pub origin_xy: [f32; 2],
+    /// Side length of the square tile along X and Y in Quake units.
+    pub tile_size: f32,
+    /// Sample grid width/height (`2..=MAX_EGW_TILE_RESOLUTION`).
+    pub resolution: u32,
+    /// Minimum Z elevation mapped to sample value `0`.
+    pub min_z: f32,
+    /// Maximum Z elevation mapped to sample value `u16::MAX`.
+    pub max_z: f32,
+    /// VFS path to the binary `EHF1` heightfield payload.
+    pub height_path: String,
+    /// Optional VFS path to a terrain material splat map.
+    #[serde(default)]
+    pub splat_path: Option<String>,
+    /// Combined id Tech 3 `SURF_*` flags reported on terrain collisions.
+    #[serde(default)]
+    pub surface_flags: u32,
+    /// Ordered material names referenced by the splat map channels.
+    #[serde(default)]
+    pub material_layers: Vec<String>,
+}
+
+/// Instanced static model placement in native Z-up world coordinates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwInstance {
+    /// VFS path to the primary (LOD0) model asset.
+    pub model_path: String,
+    /// World-space Z-up position (`[x, y, z]`).
+    pub origin: [f32; 3],
+    /// Euler orientation `[pitch, yaw, roll]` in degrees.
+    #[serde(default)]
+    pub angles_deg: [f32; 3],
+    /// Uniform positive scale factor.
+    #[serde(default = "default_instance_scale")]
+    pub scale: f32,
+    /// Optional hierarchical LOD cluster identifier.
+    #[serde(default)]
+    pub hlod_cluster: Option<u32>,
+    /// Whether this instance contributes to gameplay line-of-sight occlusion.
+    #[serde(default)]
+    pub gameplay_occluder: bool,
+    /// Area-portal region ID (`-1` for outdoor / unassigned).
+    #[serde(default = "default_portal_area")]
+    pub portal_area: i32,
+    /// Distance-ordered LOD replacement meshes.
+    #[serde(default)]
+    pub lod_models: Vec<EgwLodEntry>,
+}
+
+/// Single distance-switched LOD mesh entry on an [`EgwInstance`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwLodEntry {
+    /// Maximum view distance (in Quake units) at which this LOD is active.
+    pub max_distance: f32,
+    /// VFS path to the LOD model asset.
+    pub model_path: String,
+}
+
+/// Single outward-facing clipping plane on an [`EgwCollisionBrush`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwBrushPlane {
+    /// Outward unit plane normal in Z-up space.
+    pub normal: [f32; 3],
+    /// Signed plane distance (`normal.dot(p) == dist`).
+    pub dist: f32,
+    /// Combined id Tech 3 `SURF_*` flags for this brush face.
+    #[serde(default)]
+    pub surface_flags: u32,
+}
+
+/// Convex collision brush defined by an axial bounding box and outward half-space planes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwCollisionBrush {
+    /// Conservative axial minimum bound (`[x, y, z]`).
+    pub mins: [f32; 3],
+    /// Conservative axial maximum bound (`[x, y, z]`).
+    pub maxs: [f32; 3],
+    /// Combined id Tech 3 `CONTENTS_*` bitmask.
+    pub contents: u32,
+    /// Outward-facing clipping planes bounding this convex solid.
+    #[serde(default)]
+    pub planes: Vec<EgwBrushPlane>,
+}
+
+/// Inline brush submodel (`*1`, `*2`, ...) stored in an [`EgwManifest`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwInlineModel {
+    /// Local-space axial minimum bound (`[x, y, z]`).
+    pub mins: [f32; 3],
+    /// Local-space axial maximum bound (`[x, y, z]`).
+    pub maxs: [f32; 3],
+    /// Convex collision brushes belonging to this submodel.
+    #[serde(default)]
+    pub brushes: Vec<EgwCollisionBrush>,
+}
+
+/// Area-portal volume for indoor/outdoor visibility partitioning.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwPortalArea {
+    /// Zero-based portal area index (`0..MAX_EGW_PORTAL_AREAS`).
+    pub area_id: i32,
+    /// World-space Z-up minimum bound of the portal area volume.
+    pub mins: [f32; 3],
+    /// World-space Z-up maximum bound of the portal area volume.
+    pub maxs: [f32; 3],
+    /// Area IDs connected to this area via initially open portals.
+    #[serde(default)]
+    pub connected_areas: Vec<i32>,
+}
+
+/// Embedded IBSP interior prefab placed inside an `.egw` world.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwBspPrefab {
+    /// VFS path to the `.bsp` interior prefab.
+    pub bsp_path: String,
+    /// World-space Z-up placement origin.
+    pub origin: [f32; 3],
+    /// Euler orientation `[pitch, yaw, roll]` in degrees.
+    #[serde(default)]
+    pub angles_deg: [f32; 3],
+    /// Portal area ID assigned to this interior (`-1` if unassigned).
+    #[serde(default = "default_portal_area")]
+    pub portal_area: i32,
+}
+
+/// Primary directional sunlight and ambient sky illumination parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwSunLight {
+    /// World-space Z-up direction vector of incoming sunlight.
+    pub direction: [f32; 3],
+    /// Linear RGB sun light color.
+    pub color: [f32; 3],
+    /// Non-negative sun light intensity multiplier.
+    pub intensity: f32,
+    /// Linear RGB ambient fill color.
+    pub ambient: [f32; 3],
+}
+
+impl Default for EgwSunLight {
+    fn default() -> Self {
+        Self {
+            direction: [0.3, -0.4, -0.866_025_4],
+            color: [1.0, 0.96, 0.9],
+            intensity: 1.0,
+            ambient: [0.2, 0.22, 0.26],
+        }
+    }
+}
+
+/// Volumetric irradiance probe grid covering part or all of an `.egw` world.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwProbeVolume {
+    /// World-space Z-up minimum corner of the probe grid.
+    pub mins: [f32; 3],
+    /// World-space Z-up maximum corner of the probe grid.
+    pub maxs: [f32; 3],
+    /// Positive cell spacing along `[x, y, z]` in Quake units.
+    pub cell_size: [f32; 3],
+    /// Optional VFS path to pre-baked probe spherical-harmonics data.
+    #[serde(default)]
+    pub probe_data_path: Option<String>,
+}
+
+/// 2D command-map / overhead tactical map projection bounds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwCommandMap {
+    /// VFS path to the command map texture.
+    pub image_path: String,
+    /// World-space XY minimum corner mapped to UV `(0, 0)`.
+    pub world_mins_xy: [f32; 2],
+    /// World-space XY maximum corner mapped to UV `(1, 1)`.
+    pub world_maxs_xy: [f32; 2],
+}
+
+/// Strategic territory / sector volume used by large-scale objective modes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwTerritoryRegion {
+    /// Unique non-empty territory identifier.
+    pub id: String,
+    /// Display name for HUD and command map labels.
+    pub name: String,
+    /// World-space Z-up minimum bound of the territory.
+    pub mins: [f32; 3],
+    /// World-space Z-up maximum bound of the territory.
+    pub maxs: [f32; 3],
+    /// Optional team name (`"allies"`, `"axis"`, etc.) if this territory is a permanent HQ.
+    #[serde(default)]
+    pub is_hq_team: Option<String>,
+}
+
+/// Material texture reference supporting KTX2 (BC7/BC5) with TGA/PNG/JPG fallbacks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwMaterialRef {
+    /// Logical material name referenced by terrain layers or models.
+    pub name: String,
+    /// Optional VFS path to BC7/KTX2 albedo texture.
+    #[serde(default)]
+    pub ktx2_path: Option<String>,
+    /// Required VFS path to TGA/PNG/JPG fallback albedo texture.
+    pub fallback_path: String,
+    /// Optional VFS path to BC5/KTX2 normal map texture.
+    #[serde(default)]
+    pub normal_ktx2_path: Option<String>,
+    /// Optional VFS path to TGA/PNG/JPG fallback normal map texture.
+    #[serde(default)]
+    pub normal_fallback_path: Option<String>,
+}
+
+/// Decoded 16-bit heightfield sample grid (`EHF1` binary payload).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwHeightfieldTileData {
+    /// Number of height samples along the X axis (`2..=MAX_EGW_TILE_RESOLUTION`).
+    pub width: u32,
+    /// Number of height samples along the Y axis (`2..=MAX_EGW_TILE_RESOLUTION`).
+    pub height: u32,
+    /// Minimum Z elevation mapped to sample value `0`.
+    pub min_z: f32,
+    /// Maximum Z elevation mapped to sample value `u16::MAX`.
+    pub max_z: f32,
+    /// Row-major (`y * width + x`) 16-bit normalized height samples.
+    pub samples: Vec<u16>,
+}
+
+impl EgwHeightfieldTileData {
+    /// Encode this heightfield tile into the binary `EHF1` format.
+    #[must_use]
+    pub fn encode_ehf(&self) -> Vec<u8> {
+        let cap = EHF_HEADER_BYTES.saturating_add(self.samples.len().saturating_mul(2));
+        let mut out = Vec::with_capacity(cap);
+        out.extend_from_slice(&EHF_MAGIC);
+        out.extend_from_slice(&self.width.to_le_bytes());
+        out.extend_from_slice(&self.height.to_le_bytes());
+        out.extend_from_slice(&self.min_z.to_le_bytes());
+        out.extend_from_slice(&self.max_z.to_le_bytes());
+        for &sample in &self.samples {
+            out.extend_from_slice(&sample.to_le_bytes());
+        }
+        out
+    }
+
+    /// Decode and strictly validate a binary `EHF1` heightfield payload without panicking or OOM.
+    pub fn decode_ehf(bytes: &[u8]) -> Result<Self, EgwError> {
+        if bytes.len() < EHF_HEADER_BYTES {
+            return Err(EgwError::InvalidHeightfield(format!(
+                "truncated EHF1 header: expected at least {EHF_HEADER_BYTES} bytes, got {}",
+                bytes.len()
+            )));
+        }
+
+        if bytes[0..4] != EHF_MAGIC {
+            return Err(EgwError::InvalidHeightfield(format!(
+                "invalid EHF1 magic bytes: {:?}",
+                &bytes[0..4]
+            )));
+        }
+
+        let width = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        let height = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+        let min_z = f32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+        let max_z = f32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+
+        if !(2..=MAX_EGW_TILE_RESOLUTION).contains(&width)
+            || !(2..=MAX_EGW_TILE_RESOLUTION).contains(&height)
+        {
+            return Err(EgwError::InvalidHeightfield(format!(
+                "invalid EHF1 dimensions {width}x{height} (must be 2..={MAX_EGW_TILE_RESOLUTION})"
+            )));
+        }
+
+        if !is_valid_coord(min_z) || !is_valid_coord(max_z) || min_z > max_z {
+            return Err(EgwError::InvalidHeightfield(format!(
+                "invalid EHF1 elevation bounds [{min_z}, {max_z}]"
+            )));
+        }
+
+        let sample_count = (width as usize)
+            .checked_mul(height as usize)
+            .ok_or_else(|| EgwError::InvalidHeightfield("EHF1 sample count overflow".to_owned()))?;
+        let payload_bytes = sample_count
+            .checked_mul(2)
+            .ok_or_else(|| EgwError::InvalidHeightfield("EHF1 byte length overflow".to_owned()))?;
+        let expected_bytes = EHF_HEADER_BYTES
+            .checked_add(payload_bytes)
+            .ok_or_else(|| EgwError::InvalidHeightfield("EHF1 total size overflow".to_owned()))?;
+
+        if bytes.len() != expected_bytes {
+            return Err(EgwError::InvalidHeightfield(format!(
+                "EHF1 size mismatch: expected {expected_bytes} bytes ({width}x{height}), got {}",
+                bytes.len()
+            )));
+        }
+
+        let mut samples = Vec::with_capacity(sample_count);
+        for chunk in bytes[EHF_HEADER_BYTES..expected_bytes].chunks_exact(2) {
+            samples.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+        }
+
+        Ok(Self {
+            width,
+            height,
+            min_z,
+            max_z,
+            samples,
+        })
+    }
+
+    /// Return the decoded Z elevation at integer grid coordinates `(x, y)` (clamped to bounds).
+    #[inline]
+    #[must_use]
+    pub fn grid_height(&self, x: usize, y: usize) -> f32 {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if w == 0 || h == 0 || self.samples.is_empty() {
+            return self.min_z;
+        }
+        let cx = x.min(w - 1);
+        let cy = y.min(h - 1);
+        let Some(idx) = cy.checked_mul(w).and_then(|row| row.checked_add(cx)) else {
+            return self.min_z;
+        };
+        let Some(&raw) = self.samples.get(idx) else {
+            return self.min_z;
+        };
+        self.min_z + (f32::from(raw) / f32::from(u16::MAX)) * (self.max_z - self.min_z)
+    }
+
+    /// Bilinearly sample the world-space Z elevation at normalized tile coordinates `(u, v)`
+    /// clamped to `[0.0, 1.0]`.
+    #[must_use]
+    pub fn sample_height_at_uv(&self, u: f32, v: f32) -> f32 {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let Some(required) = w.checked_mul(h) else {
+            return self.min_z;
+        };
+        if w == 0 || h == 0 || self.samples.len() < required {
+            return self.min_z;
+        }
+
+        let u_clamped = if u.is_finite() {
+            u.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let v_clamped = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        let max_x = w - 1;
+        let max_y = h - 1;
+        let fx = u_clamped * (max_x as f32);
+        let fy = v_clamped * (max_y as f32);
+
+        let x0 = (fx.floor() as usize).min(max_x);
+        let y0 = (fy.floor() as usize).min(max_y);
+        let x1 = (x0 + 1).min(max_x);
+        let y1 = (y0 + 1).min(max_y);
+
+        let tx = (fx - x0 as f32).clamp(0.0, 1.0);
+        let ty = (fy - y0 as f32).clamp(0.0, 1.0);
+
+        let h00 = self.grid_height(x0, y0);
+        let h10 = self.grid_height(x1, y0);
+        let h01 = self.grid_height(x0, y1);
+        let h11 = self.grid_height(x1, y1);
+
+        let hx0 = h00 + (h10 - h00) * tx;
+        let hx1 = h01 + (h11 - h01) * tx;
+        hx0 + (hx1 - hx0) * ty
+    }
+
+    /// Estimate the upward-facing unit surface normal in right-handed Z-up space at normalized
+    /// tile coordinates `(u, v)` for a tile of world width/height `tile_size`.
+    #[must_use]
+    pub fn sample_normal_at_uv(&self, u: f32, v: f32, tile_size: f32) -> Vec3 {
+        if self.width < 2 || self.height < 2 || !tile_size.is_finite() || tile_size <= 0.0 {
+            return Vec3::Z;
+        }
+
+        let u_clamped = if u.is_finite() {
+            u.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let v_clamped = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        let du = 1.0 / (self.width - 1) as f32;
+        let dv = 1.0 / (self.height - 1) as f32;
+        let u_lo = (u_clamped - du).max(0.0);
+        let u_hi = (u_clamped + du).min(1.0);
+        let v_lo = (v_clamped - dv).max(0.0);
+        let v_hi = (v_clamped + dv).min(1.0);
+
+        let dx = (u_hi - u_lo) * tile_size;
+        let dy = (v_hi - v_lo) * tile_size;
+
+        let dh_dx = if dx > 0.0 {
+            (self.sample_height_at_uv(u_hi, v_clamped) - self.sample_height_at_uv(u_lo, v_clamped))
+                / dx
+        } else {
+            0.0
+        };
+        let dh_dy = if dy > 0.0 {
+            (self.sample_height_at_uv(u_clamped, v_hi) - self.sample_height_at_uv(u_clamped, v_lo))
+                / dy
+        } else {
+            0.0
+        };
+
+        let normal = Vec3::new(-dh_dx, -dh_dy, 1.0).normalize_or_zero();
+        if normal == Vec3::ZERO {
+            Vec3::Z
+        } else {
+            normal
+        }
+    }
+}
+
+impl EgwManifest {
+    /// Parse and strictly validate an `.egw` TOML manifest from text.
+    ///
+    /// Enforces [`MAX_EGW_MANIFEST_BYTES`], [`EGW_FORMAT_VERSION`], all `MAX_EGW_*` resource
+    /// caps, finite coordinates within `±EGW_HARD_COORD_BOUND`, non-inverted AABBs, and safe
+    /// relative VFS asset paths.
+    pub fn parse(text: &str) -> Result<Self, EgwError> {
+        if text.len() > MAX_EGW_MANIFEST_BYTES {
+            return Err(EgwError::TooLarge);
+        }
+
+        let manifest: Self =
+            toml::from_str(text).map_err(|err| EgwError::Parse(err.to_string()))?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    /// Serialize this manifest to a TOML string.
+    pub fn to_manifest_string(&self) -> Result<String, EgwError> {
+        toml::to_string_pretty(self).map_err(|err| EgwError::Parse(err.to_string()))
+    }
+
+    /// Load and parse an `.egw` manifest from a mounted [`Vfs`].
+    ///
+    /// Accepts either a bare map name (`"open_valley"` -> `"maps/open_valley.egw"`) or an
+    /// explicit VFS path (`"maps/open_valley.egw"` or `"maps/open_valley"`).
+    pub fn load_from_vfs(vfs: &Vfs, map_name: &str) -> Result<Self, EgwError> {
+        let vfs_path = resolve_egw_vfs_path(map_name);
+        let bytes = vfs
+            .read_bytes(&vfs_path)
+            .map_err(|err| EgwError::Parse(format!("failed to read '{vfs_path}': {err}")))?;
+        if bytes.len() > MAX_EGW_MANIFEST_BYTES {
+            return Err(EgwError::TooLarge);
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|err| {
+            EgwError::Parse(format!("manifest '{vfs_path}' is not valid UTF-8: {err}"))
+        })?;
+        Self::parse(text)
+    }
+
+    /// Returns `true` if world bounds or placed world geometry exceed
+    /// `±EGW_RECOMMENDED_COORD_BOUND` (`±40_000.0` Quake units).
+    #[must_use]
+    pub fn exceeds_recommended_bounds(&self) -> bool {
+        if self
+            .world_mins
+            .iter()
+            .chain(self.world_maxs.iter())
+            .any(|&c| c.abs() > EGW_RECOMMENDED_COORD_BOUND)
+        {
+            return true;
+        }
+        if self.tiles.iter().any(|t| {
+            t.origin_xy[0].abs() > EGW_RECOMMENDED_COORD_BOUND
+                || t.origin_xy[1].abs() > EGW_RECOMMENDED_COORD_BOUND
+                || (t.origin_xy[0] + t.tile_size).abs() > EGW_RECOMMENDED_COORD_BOUND
+                || (t.origin_xy[1] + t.tile_size).abs() > EGW_RECOMMENDED_COORD_BOUND
+                || t.min_z.abs() > EGW_RECOMMENDED_COORD_BOUND
+                || t.max_z.abs() > EGW_RECOMMENDED_COORD_BOUND
+        }) {
+            return true;
+        }
+        if self
+            .instances
+            .iter()
+            .any(|inst| inst.origin.iter().any(|&c| c.abs() > EGW_RECOMMENDED_COORD_BOUND))
+        {
+            return true;
+        }
+        self.collision_brushes.iter().any(|b| {
+            b.mins
+                .iter()
+                .chain(b.maxs.iter())
+                .any(|&c| c.abs() > EGW_RECOMMENDED_COORD_BOUND)
+        })
+    }
+
+    /// Validate all structural, numeric, cap, and path safety invariants on this manifest.
+    pub fn validate(&self) -> Result<(), EgwError> {
+        if self.version != EGW_FORMAT_VERSION {
+            return Err(EgwError::UnsupportedVersion);
+        }
+
+        if self.name.trim().is_empty() {
+            return Err(EgwError::Parse("manifest name must not be empty".to_owned()));
+        }
+
+        validate_bounds3("world", self.world_mins, self.world_maxs)?;
+        validate_sun(&self.sun)?;
+
+        if let Some(pv) = &self.probe_volume {
+            validate_probe_volume(pv)?;
+        }
+
+        if let Some(cm) = &self.command_map {
+            validate_vfs_path("command_map.image_path", &cm.image_path)?;
+            validate_bounds2("command_map", cm.world_mins_xy, cm.world_maxs_xy)?;
+        }
+
+        if let Some(navmesh) = &self.navmesh_path {
+            validate_vfs_path("navmesh_path", navmesh)?;
+        }
+
+        if self.tiles.len() > MAX_EGW_TILES {
+            return Err(EgwError::LimitExceeded(format!(
+                "tile count {} exceeds MAX_EGW_TILES ({MAX_EGW_TILES})",
+                self.tiles.len()
+            )));
+        }
+        for (idx, tile) in self.tiles.iter().enumerate() {
+            validate_tile(idx, tile)?;
+        }
+
+        if self.instances.len() > MAX_EGW_INSTANCES {
+            return Err(EgwError::LimitExceeded(format!(
+                "instance count {} exceeds MAX_EGW_INSTANCES ({MAX_EGW_INSTANCES})",
+                self.instances.len()
+            )));
+        }
+        for (idx, inst) in self.instances.iter().enumerate() {
+            validate_instance(idx, inst)?;
+        }
+
+        if self.collision_brushes.len() > MAX_EGW_BRUSHES {
+            return Err(EgwError::LimitExceeded(format!(
+                "collision_brushes count {} exceeds MAX_EGW_BRUSHES ({MAX_EGW_BRUSHES})",
+                self.collision_brushes.len()
+            )));
+        }
+        let mut total_brushes = self.collision_brushes.len();
+        for (idx, brush) in self.collision_brushes.iter().enumerate() {
+            validate_brush(&format!("collision_brushes[{idx}]"), brush)?;
+        }
+
+        if self.inline_models.len() > MAX_EGW_INLINE_MODELS {
+            return Err(EgwError::LimitExceeded(format!(
+                "inline_models count {} exceeds MAX_EGW_INLINE_MODELS ({MAX_EGW_INLINE_MODELS})",
+                self.inline_models.len()
+            )));
+        }
+        for (idx, model) in self.inline_models.iter().enumerate() {
+            validate_bounds3(&format!("inline_models[{idx}]"), model.mins, model.maxs)?;
+            total_brushes = total_brushes
+                .checked_add(model.brushes.len())
+                .ok_or_else(|| EgwError::LimitExceeded("total brush count overflow".to_owned()))?;
+            if total_brushes > MAX_EGW_BRUSHES {
+                return Err(EgwError::LimitExceeded(format!(
+                    "total brush count {total_brushes} exceeds MAX_EGW_BRUSHES ({MAX_EGW_BRUSHES})"
+                )));
+            }
+            for (b_idx, brush) in model.brushes.iter().enumerate() {
+                validate_brush(&format!("inline_models[{idx}].brushes[{b_idx}]"), brush)?;
+            }
+        }
+
+        if self.portal_areas.len() > MAX_EGW_PORTAL_AREAS {
+            return Err(EgwError::LimitExceeded(format!(
+                "portal_areas count {} exceeds MAX_EGW_PORTAL_AREAS ({MAX_EGW_PORTAL_AREAS})",
+                self.portal_areas.len()
+            )));
+        }
+        for (idx, area) in self.portal_areas.iter().enumerate() {
+            validate_portal_area(idx, area)?;
+        }
+
+        if self.bsp_prefabs.len() > MAX_EGW_PREFABS {
+            return Err(EgwError::LimitExceeded(format!(
+                "bsp_prefabs count {} exceeds MAX_EGW_PREFABS ({MAX_EGW_PREFABS})",
+                self.bsp_prefabs.len()
+            )));
+        }
+        for (idx, prefab) in self.bsp_prefabs.iter().enumerate() {
+            validate_vfs_path(&format!("bsp_prefabs[{idx}].bsp_path"), &prefab.bsp_path)?;
+            validate_vec3_bound(&format!("bsp_prefabs[{idx}].origin"), prefab.origin)?;
+            validate_vec3_finite(&format!("bsp_prefabs[{idx}].angles_deg"), prefab.angles_deg)?;
+        }
+
+        if self.territories.len() > MAX_EGW_TERRITORIES {
+            return Err(EgwError::LimitExceeded(format!(
+                "territories count {} exceeds MAX_EGW_TERRITORIES ({MAX_EGW_TERRITORIES})",
+                self.territories.len()
+            )));
+        }
+        for (idx, territory) in self.territories.iter().enumerate() {
+            if territory.id.trim().is_empty() || territory.name.trim().is_empty() {
+                return Err(EgwError::Parse(format!(
+                    "territories[{idx}] id and name must not be empty"
+                )));
+            }
+            validate_bounds3(
+                &format!("territories[{idx}]"),
+                territory.mins,
+                territory.maxs,
+            )?;
+        }
+
+        if self.territory_links.len() > MAX_EGW_TERRITORY_LINKS {
+            return Err(EgwError::LimitExceeded(format!(
+                "territory_links count {} exceeds limit ({MAX_EGW_TERRITORY_LINKS})",
+                self.territory_links.len()
+            )));
+        }
+        for (idx, (a, b)) in self.territory_links.iter().enumerate() {
+            if a.trim().is_empty() || b.trim().is_empty() {
+                return Err(EgwError::Parse(format!(
+                    "territory_links[{idx}] endpoints must not be empty"
+                )));
+            }
+        }
+
+        if self.interior_lightmaps.len() > MAX_EGW_INTERIOR_LIGHTMAPS {
+            return Err(EgwError::LimitExceeded(format!(
+                "interior_lightmaps count {} exceeds limit ({MAX_EGW_INTERIOR_LIGHTMAPS})",
+                self.interior_lightmaps.len()
+            )));
+        }
+        for (idx, lm) in self.interior_lightmaps.iter().enumerate() {
+            validate_vfs_path(&format!("interior_lightmaps[{idx}]"), lm)?;
+        }
+
+        if self.materials.len() > MAX_EGW_MATERIALS {
+            return Err(EgwError::LimitExceeded(format!(
+                "materials count {} exceeds limit ({MAX_EGW_MATERIALS})",
+                self.materials.len()
+            )));
+        }
+        for (idx, mat) in self.materials.iter().enumerate() {
+            validate_material(idx, mat)?;
+        }
+
+        Ok(())
+    }
+}
+
+fn resolve_egw_vfs_path(map_name: &str) -> String {
+    let trimmed = map_name.trim().replace('\\', "/");
+    let bytes = trimmed.as_bytes();
+    let has_egw_ext = bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".egw");
+
+    if trimmed.contains('/') {
+        if has_egw_ext {
+            trimmed
+        } else {
+            format!("{trimmed}.egw")
+        }
+    } else if has_egw_ext {
+        format!("maps/{trimmed}")
+    } else {
+        format!("maps/{trimmed}.egw")
+    }
+}
+
+fn is_valid_coord(v: f32) -> bool {
+    v.is_finite() && (-EGW_HARD_COORD_BOUND..=EGW_HARD_COORD_BOUND).contains(&v)
+}
+
+fn validate_vec3_finite(label: &str, v: [f32; 3]) -> Result<(), EgwError> {
+    if v.iter().all(|c| c.is_finite()) {
+        Ok(())
+    } else {
+        Err(EgwError::OutOfBounds(format!(
+            "{label} contains non-finite value: {v:?}"
+        )))
+    }
+}
+
+fn validate_vec3_bound(label: &str, v: [f32; 3]) -> Result<(), EgwError> {
+    if v.iter().all(|&c| is_valid_coord(c)) {
+        Ok(())
+    } else {
+        Err(EgwError::OutOfBounds(format!(
+            "{label} {v:?} exceeds hard coordinate bound ±{EGW_HARD_COORD_BOUND}"
+        )))
+    }
+}
+
+fn validate_bounds3(label: &str, mins: [f32; 3], maxs: [f32; 3]) -> Result<(), EgwError> {
+    validate_vec3_bound(&format!("{label}.mins"), mins)?;
+    validate_vec3_bound(&format!("{label}.maxs"), maxs)?;
+    for axis in 0..3 {
+        if mins[axis] > maxs[axis] {
+            return Err(EgwError::OutOfBounds(format!(
+                "{label} has inverted bounds on axis {axis}: {} > {}",
+                mins[axis], maxs[axis]
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_bounds2(label: &str, mins: [f32; 2], maxs: [f32; 2]) -> Result<(), EgwError> {
+    for axis in 0..2 {
+        if !is_valid_coord(mins[axis]) || !is_valid_coord(maxs[axis]) {
+            return Err(EgwError::OutOfBounds(format!(
+                "{label} 2D bounds exceed hard coordinate bound ±{EGW_HARD_COORD_BOUND}"
+            )));
+        }
+        if mins[axis] > maxs[axis] {
+            return Err(EgwError::OutOfBounds(format!(
+                "{label} has inverted 2D bounds on axis {axis}: {} > {}",
+                mins[axis], maxs[axis]
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_vfs_path(field: &str, path: &str) -> Result<(), EgwError> {
+    normalize_vfs_path(path).map_err(|err| EgwError::Parse(format!("invalid {field}: {err}")))?;
+    Ok(())
+}
+
+fn validate_sun(sun: &EgwSunLight) -> Result<(), EgwError> {
+    validate_vec3_finite("sun.direction", sun.direction)?;
+    validate_vec3_finite("sun.color", sun.color)?;
+    validate_vec3_finite("sun.ambient", sun.ambient)?;
+    if !sun.intensity.is_finite() || sun.intensity < 0.0 {
+        return Err(EgwError::OutOfBounds(format!(
+            "sun.intensity must be finite and non-negative, got {}",
+            sun.intensity
+        )));
+    }
+    if Vec3::from_array(sun.direction).length_squared() <= 1e-12 {
+        return Err(EgwError::OutOfBounds(
+            "sun.direction must be non-zero".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_probe_volume(pv: &EgwProbeVolume) -> Result<(), EgwError> {
+    validate_bounds3("probe_volume", pv.mins, pv.maxs)?;
+    let mut total_cells: usize = 1;
+    for axis in 0..3 {
+        let step = pv.cell_size[axis];
+        if !step.is_finite() || step <= 0.0 {
+            return Err(EgwError::OutOfBounds(format!(
+                "probe_volume.cell_size[{axis}] must be finite and positive, got {step}"
+            )));
+        }
+        let span = pv.maxs[axis] - pv.mins[axis];
+        let count_f = (span / step).ceil().max(1.0);
+        if !count_f.is_finite() || count_f > MAX_EGW_PROBE_CELLS as f32 {
+            return Err(EgwError::LimitExceeded(format!(
+                "probe_volume cell count exceeds MAX_EGW_PROBE_CELLS ({MAX_EGW_PROBE_CELLS})"
+            )));
+        }
+        total_cells = total_cells
+            .checked_mul(count_f as usize)
+            .ok_or_else(|| {
+                EgwError::LimitExceeded(format!(
+                    "probe_volume cell count exceeds MAX_EGW_PROBE_CELLS ({MAX_EGW_PROBE_CELLS})"
+                ))
+            })?;
+        if total_cells > MAX_EGW_PROBE_CELLS {
+            return Err(EgwError::LimitExceeded(format!(
+                "probe_volume cells {total_cells} exceed limit ({MAX_EGW_PROBE_CELLS})"
+            )));
+        }
+    }
+    if let Some(path) = &pv.probe_data_path {
+        validate_vfs_path("probe_volume.probe_data_path", path)?;
+    }
+    Ok(())
+}
+
+fn validate_tile(idx: usize, tile: &EgwHeightfieldTile) -> Result<(), EgwError> {
+    if !tile.tile_size.is_finite() || tile.tile_size <= 0.0 {
+        return Err(EgwError::OutOfBounds(format!(
+            "tiles[{idx}].tile_size must be finite and positive, got {}",
+            tile.tile_size
+        )));
+    }
+    let max_x = tile.origin_xy[0] + tile.tile_size;
+    let max_y = tile.origin_xy[1] + tile.tile_size;
+    validate_bounds2(&format!("tiles[{idx}]"), tile.origin_xy, [max_x, max_y])?;
+
+    if tile.resolution > MAX_EGW_TILE_RESOLUTION {
+        return Err(EgwError::LimitExceeded(format!(
+            "tiles[{idx}].resolution {} exceeds limit ({MAX_EGW_TILE_RESOLUTION})",
+            tile.resolution
+        )));
+    }
+    if tile.resolution < 2 {
+        return Err(EgwError::InvalidHeightfield(format!(
+            "tiles[{idx}].resolution {} must be at least 2",
+            tile.resolution
+        )));
+    }
+
+    if !is_valid_coord(tile.min_z) || !is_valid_coord(tile.max_z) || tile.min_z > tile.max_z {
+        return Err(EgwError::OutOfBounds(format!(
+            "tiles[{idx}] elevation bounds [{}, {}] are invalid",
+            tile.min_z, tile.max_z
+        )));
+    }
+
+    validate_vfs_path(&format!("tiles[{idx}].height_path"), &tile.height_path)?;
+    if let Some(splat) = &tile.splat_path {
+        validate_vfs_path(&format!("tiles[{idx}].splat_path"), splat)?;
+    }
+    if tile.material_layers.len() > MAX_EGW_MATERIAL_LAYERS_PER_TILE {
+        return Err(EgwError::LimitExceeded(format!(
+            "tiles[{idx}].material_layers {} exceeds limit ({MAX_EGW_MATERIAL_LAYERS_PER_TILE})",
+            tile.material_layers.len()
+        )));
+    }
+    for (layer_idx, layer) in tile.material_layers.iter().enumerate() {
+        if layer.trim().is_empty() {
+            return Err(EgwError::Parse(format!(
+                "tiles[{idx}].material_layers[{layer_idx}] must not be empty"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_instance(idx: usize, inst: &EgwInstance) -> Result<(), EgwError> {
+    validate_vfs_path(&format!("instances[{idx}].model_path"), &inst.model_path)?;
+    validate_vec3_bound(&format!("instances[{idx}].origin"), inst.origin)?;
+    validate_vec3_finite(&format!("instances[{idx}].angles_deg"), inst.angles_deg)?;
+    if !inst.scale.is_finite() || inst.scale <= 0.0 {
+        return Err(EgwError::OutOfBounds(format!(
+            "instances[{idx}].scale must be finite and positive, got {}",
+            inst.scale
+        )));
+    }
+    if inst.lod_models.len() > MAX_EGW_LODS_PER_INSTANCE {
+        return Err(EgwError::LimitExceeded(format!(
+            "instances[{idx}].lod_models {} exceeds limit ({MAX_EGW_LODS_PER_INSTANCE})",
+            inst.lod_models.len()
+        )));
+    }
+    for (lod_idx, lod) in inst.lod_models.iter().enumerate() {
+        if !lod.max_distance.is_finite() || lod.max_distance <= 0.0 {
+            return Err(EgwError::OutOfBounds(format!(
+                "instances[{idx}].lod_models[{lod_idx}].max_distance must be finite and positive"
+            )));
+        }
+        validate_vfs_path(
+            &format!("instances[{idx}].lod_models[{lod_idx}].model_path"),
+            &lod.model_path,
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_brush(label: &str, brush: &EgwCollisionBrush) -> Result<(), EgwError> {
+    validate_bounds3(label, brush.mins, brush.maxs)?;
+    if brush.planes.len() > MAX_EGW_PLANES_PER_BRUSH {
+        return Err(EgwError::LimitExceeded(format!(
+            "{label}.planes count {} exceeds MAX_EGW_PLANES_PER_BRUSH ({MAX_EGW_PLANES_PER_BRUSH})",
+            brush.planes.len()
+        )));
+    }
+    // A diagonal plane at (±EGW_HARD_COORD_BOUND, ±EGW_HARD_COORD_BOUND, ±EGW_HARD_COORD_BOUND)
+    // has distance up to sqrt(3) * EGW_HARD_COORD_BOUND (< 2.0 * EGW_HARD_COORD_BOUND).
+    let max_plane_dist = EGW_HARD_COORD_BOUND * 2.0;
+    for (p_idx, plane) in brush.planes.iter().enumerate() {
+        validate_vec3_finite(&format!("{label}.planes[{p_idx}].normal"), plane.normal)?;
+        if Vec3::from_array(plane.normal).length_squared() <= 1e-12 {
+            return Err(EgwError::OutOfBounds(format!(
+                "{label}.planes[{p_idx}].normal must be non-zero"
+            )));
+        }
+        if !plane.dist.is_finite() || !(-max_plane_dist..=max_plane_dist).contains(&plane.dist) {
+            return Err(EgwError::OutOfBounds(format!(
+                "{label}.planes[{p_idx}].dist {} is out of bounds",
+                plane.dist
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_portal_area(idx: usize, area: &EgwPortalArea) -> Result<(), EgwError> {
+    let max_area = MAX_EGW_PORTAL_AREAS as i32;
+    if !(0..max_area).contains(&area.area_id) {
+        return Err(EgwError::OutOfBounds(format!(
+            "portal_areas[{idx}].area_id {} out of range 0..{max_area}",
+            area.area_id
+        )));
+    }
+    validate_bounds3(&format!("portal_areas[{idx}]"), area.mins, area.maxs)?;
+    if area.connected_areas.len() > MAX_EGW_PORTAL_AREAS {
+        return Err(EgwError::LimitExceeded(format!(
+            "portal_areas[{idx}].connected_areas exceeds limit ({MAX_EGW_PORTAL_AREAS})"
+        )));
+    }
+    for &connected in &area.connected_areas {
+        if !(0..max_area).contains(&connected) {
+            return Err(EgwError::OutOfBounds(format!(
+                "portal_areas[{idx}] connected area {connected} out of range 0..{max_area}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_material(idx: usize, mat: &EgwMaterialRef) -> Result<(), EgwError> {
+    if mat.name.trim().is_empty() {
+        return Err(EgwError::Parse(format!(
+            "materials[{idx}].name must not be empty"
+        )));
+    }
+    validate_vfs_path(
+        &format!("materials[{idx}].fallback_path"),
+        &mat.fallback_path,
+    )?;
+    if let Some(p) = &mat.ktx2_path {
+        validate_vfs_path(&format!("materials[{idx}].ktx2_path"), p)?;
+    }
+    if let Some(p) = &mat.normal_ktx2_path {
+        validate_vfs_path(&format!("materials[{idx}].normal_ktx2_path"), p)?;
+    }
+    if let Some(p) = &mat.normal_fallback_path {
+        validate_vfs_path(&format!("materials[{idx}].normal_fallback_path"), p)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_manifest() -> EgwManifest {
+        EgwManifest {
+            version: EGW_FORMAT_VERSION,
+            name: "test_valley".to_owned(),
+            world_mins: [-16_384.0, -16_384.0, -512.0],
+            world_maxs: [16_384.0, 16_384.0, 4_096.0],
+            navmesh_path: Some("maps/test_valley.nav".to_owned()),
+            entity_string: "{\n\"classname\" \"worldspawn\"\n}\n".to_owned(),
+            territory_links: vec![("hq_allies".to_owned(), "bridge".to_owned())],
+            interior_lightmaps: vec!["maps/test_valley/lm_0000.tga".to_owned()],
+            sun: EgwSunLight::default(),
+            probe_volume: Some(EgwProbeVolume {
+                mins: [-1024.0, -1024.0, 0.0],
+                maxs: [1024.0, 1024.0, 512.0],
+                cell_size: [256.0, 256.0, 128.0],
+                probe_data_path: Some("maps/test_valley/probes.bin".to_owned()),
+            }),
+            command_map: Some(EgwCommandMap {
+                image_path: "levelshots/test_valley_cc.tga".to_owned(),
+                world_mins_xy: [-16_384.0, -16_384.0],
+                world_maxs_xy: [16_384.0, 16_384.0],
+            }),
+            tiles: vec![EgwHeightfieldTile {
+                origin_xy: [-4096.0, -4096.0],
+                tile_size: 8192.0,
+                resolution: 65,
+                min_z: -128.0,
+                max_z: 1024.0,
+                height_path: "maps/test_valley/tile_0_0.ehf".to_owned(),
+                splat_path: Some("maps/test_valley/tile_0_0_splat.png".to_owned()),
+                surface_flags: 0x0010_0000,
+                material_layers: vec!["grass".to_owned(), "rock".to_owned()],
+            }],
+            instances: vec![EgwInstance {
+                model_path: "models/mapobjects/barn.glb".to_owned(),
+                origin: [128.0, -256.0, 64.0],
+                angles_deg: [0.0, 90.0, 0.0],
+                scale: 1.0,
+                hlod_cluster: Some(3),
+                gameplay_occluder: true,
+                portal_area: 0,
+                lod_models: vec![EgwLodEntry {
+                    max_distance: 2048.0,
+                    model_path: "models/mapobjects/barn_lod1.glb".to_owned(),
+                }],
+            }],
+            collision_brushes: vec![EgwCollisionBrush {
+                mins: [0.0, 0.0, 0.0],
+                maxs: [64.0, 64.0, 128.0],
+                contents: 1,
+                planes: vec![
+                    EgwBrushPlane {
+                        normal: [1.0, 0.0, 0.0],
+                        dist: 64.0,
+                        surface_flags: 0,
+                    },
+                    EgwBrushPlane {
+                        normal: [-1.0, 0.0, 0.0],
+                        dist: 0.0,
+                        surface_flags: 0,
+                    },
+                ],
+            }],
+            inline_models: vec![EgwInlineModel {
+                mins: [-32.0, -8.0, 0.0],
+                maxs: [32.0, 8.0, 96.0],
+                brushes: vec![EgwCollisionBrush {
+                    mins: [-32.0, -8.0, 0.0],
+                    maxs: [32.0, 8.0, 96.0],
+                    contents: 1,
+                    planes: vec![EgwBrushPlane {
+                        normal: [0.0, 0.0, 1.0],
+                        dist: 96.0,
+                        surface_flags: 0,
+                    }],
+                }],
+            }],
+            portal_areas: vec![
+                EgwPortalArea {
+                    area_id: 0,
+                    mins: [-512.0, -512.0, 0.0],
+                    maxs: [0.0, 512.0, 256.0],
+                    connected_areas: vec![1],
+                },
+                EgwPortalArea {
+                    area_id: 1,
+                    mins: [0.0, -512.0, 0.0],
+                    maxs: [512.0, 512.0, 256.0],
+                    connected_areas: vec![0],
+                },
+            ],
+            bsp_prefabs: vec![EgwBspPrefab {
+                bsp_path: "maps/prefabs/bunker.bsp".to_owned(),
+                origin: [512.0, 256.0, 0.0],
+                angles_deg: [0.0, 180.0, 0.0],
+                portal_area: 1,
+            }],
+            territories: vec![
+                EgwTerritoryRegion {
+                    id: "hq_allies".to_owned(),
+                    name: "Allied HQ".to_owned(),
+                    mins: [-4000.0, -1000.0, -100.0],
+                    maxs: [-2000.0, 1000.0, 500.0],
+                    is_hq_team: Some("allies".to_owned()),
+                },
+                EgwTerritoryRegion {
+                    id: "bridge".to_owned(),
+                    name: "Stone Bridge".to_owned(),
+                    mins: [-500.0, -500.0, -100.0],
+                    maxs: [500.0, 500.0, 500.0],
+                    is_hq_team: None,
+                },
+            ],
+            materials: vec![EgwMaterialRef {
+                name: "grass".to_owned(),
+                ktx2_path: Some("textures/terrain/grass.ktx2".to_owned()),
+                fallback_path: "textures/terrain/grass.tga".to_owned(),
+                normal_ktx2_path: Some("textures/terrain/grass_n.ktx2".to_owned()),
+                normal_fallback_path: Some("textures/terrain/grass_n.png".to_owned()),
+            }],
+        }
+    }
+
+    #[test]
+    fn round_trip_parse_and_serialize_manifest() {
+        let original = sample_manifest();
+        assert!(!original.exceeds_recommended_bounds());
+
+        let toml_text = original
+            .to_manifest_string()
+            .expect("manifest must serialize to TOML");
+        let reparsed = EgwManifest::parse(&toml_text).expect("serialized TOML must parse");
+        assert_eq!(reparsed, original);
+    }
+
+    #[test]
+    fn rejects_hard_coord_bound_and_flags_recommended_bounds() {
+        let mut recommended = sample_manifest();
+        recommended.world_maxs = [50_000.0, 16_384.0, 4_096.0];
+        assert!(recommended.exceeds_recommended_bounds());
+        let text = recommended
+            .to_manifest_string()
+            .expect("within hard bound must serialize");
+        assert!(EgwManifest::parse(&text).is_ok());
+
+        let mut oob = sample_manifest();
+        oob.world_maxs = [EGW_HARD_COORD_BOUND + 1.0, 1000.0, 1000.0];
+        let oob_text = oob.to_manifest_string().expect("serialize oob");
+        assert!(matches!(
+            EgwManifest::parse(&oob_text),
+            Err(EgwError::OutOfBounds(_))
+        ));
+
+        let mut neg_oob = sample_manifest();
+        neg_oob.world_mins = [-EGW_HARD_COORD_BOUND - 0.5, -1000.0, -100.0];
+        let neg_text = neg_oob.to_manifest_string().expect("serialize neg oob");
+        assert!(matches!(
+            EgwManifest::parse(&neg_text),
+            Err(EgwError::OutOfBounds(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_version_size_and_cap_violations() {
+        // Oversized manifest
+        let huge = "a".repeat(MAX_EGW_MANIFEST_BYTES + 1);
+        assert!(matches!(EgwManifest::parse(&huge), Err(EgwError::TooLarge)));
+
+        // Wrong version
+        let mut bad_ver = sample_manifest();
+        bad_ver.version = 2;
+        let bad_ver_text = bad_ver.to_manifest_string().expect("serialize");
+        assert!(matches!(
+            EgwManifest::parse(&bad_ver_text),
+            Err(EgwError::UnsupportedVersion)
+        ));
+
+        // Tile resolution cap
+        let mut bad_res = sample_manifest();
+        bad_res.tiles[0].resolution = MAX_EGW_TILE_RESOLUTION + 1;
+        let bad_res_text = bad_res.to_manifest_string().expect("serialize");
+        assert!(matches!(
+            EgwManifest::parse(&bad_res_text),
+            Err(EgwError::LimitExceeded(_))
+        ));
+
+        // LODs per instance cap
+        let mut bad_lods = sample_manifest();
+        bad_lods.instances[0].lod_models = (0..=MAX_EGW_LODS_PER_INSTANCE)
+            .map(|i| EgwLodEntry {
+                max_distance: 100.0 * (i as f32 + 1.0),
+                model_path: format!("models/lod_{i}.glb"),
+            })
+            .collect();
+        let bad_lods_text = bad_lods.to_manifest_string().expect("serialize");
+        assert!(matches!(
+            EgwManifest::parse(&bad_lods_text),
+            Err(EgwError::LimitExceeded(_))
+        ));
+
+        // Planes per brush cap
+        let mut bad_planes = sample_manifest();
+        bad_planes.collision_brushes[0].planes = (0..=MAX_EGW_PLANES_PER_BRUSH)
+            .map(|_| EgwBrushPlane {
+                normal: [0.0, 0.0, 1.0],
+                dist: 1.0,
+                surface_flags: 0,
+            })
+            .collect();
+        let bad_planes_text = bad_planes.to_manifest_string().expect("serialize");
+        assert!(matches!(
+            EgwManifest::parse(&bad_planes_text),
+            Err(EgwError::LimitExceeded(_))
+        ));
+
+        // Probe volume cell cap
+        let mut bad_probes = sample_manifest();
+        bad_probes.probe_volume = Some(EgwProbeVolume {
+            mins: [0.0, 0.0, 0.0],
+            maxs: [4096.0, 4096.0, 4096.0],
+            cell_size: [16.0, 16.0, 16.0],
+            probe_data_path: None,
+        });
+        let bad_probes_text = bad_probes.to_manifest_string().expect("serialize");
+        assert!(matches!(
+            EgwManifest::parse(&bad_probes_text),
+            Err(EgwError::LimitExceeded(_))
+        ));
+
+        // Unsafe traversal path rejected
+        let mut bad_path = sample_manifest();
+        bad_path.tiles[0].height_path = "../secrets/tile.ehf".to_owned();
+        let bad_path_text = bad_path.to_manifest_string().expect("serialize");
+        assert!(matches!(
+            EgwManifest::parse(&bad_path_text),
+            Err(EgwError::Parse(_))
+        ));
+    }
+
+    #[test]
+    fn ehf1_encode_decode_bilinear_sampling_and_corrupt_rejection() {
+        // 3x3 heightfield sloping uniformly upward along +X from z=0 to z=256 over tile_size=512
+        // (slope dh/dx = 0.5, dh/dy = 0.0).
+        let samples = vec![
+            0_u16,
+            u16::MAX / 2,
+            u16::MAX,
+            0,
+            u16::MAX / 2,
+            u16::MAX,
+            0,
+            u16::MAX / 2,
+            u16::MAX,
+        ];
+        let tile = EgwHeightfieldTileData {
+            width: 3,
+            height: 3,
+            min_z: 0.0,
+            max_z: 256.0,
+            samples,
+        };
+
+        let encoded = tile.encode_ehf();
+        assert_eq!(&encoded[0..4], &EHF_MAGIC);
+        assert_eq!(encoded.len(), 20 + 9 * 2);
+
+        let decoded = EgwHeightfieldTileData::decode_ehf(&encoded).expect("valid EHF1 must decode");
+        assert_eq!(decoded, tile);
+
+        // Bilinear height checks
+        assert!((decoded.sample_height_at_uv(0.0, 0.5) - 0.0).abs() < 1e-2);
+        assert!((decoded.sample_height_at_uv(0.25, 0.5) - 64.0).abs() < 1e-2);
+        assert!((decoded.sample_height_at_uv(0.5, 0.5) - 128.0).abs() < 1e-2);
+        assert!((decoded.sample_height_at_uv(1.0, 0.5) - 256.0).abs() < 1e-2);
+
+        // Surface normal on slope z = 0.5 * x should be (-0.5, 0.0, 1.0).normalize()
+        let expected_n = Vec3::new(-0.5, 0.0, 1.0).normalize();
+        let sampled_n = decoded.sample_normal_at_uv(0.5, 0.5, 512.0);
+        assert!(
+            (sampled_n - expected_n).length() < 1e-3,
+            "expected normal {expected_n:?}, got {sampled_n:?}"
+        );
+        assert!(sampled_n.z > 0.0);
+
+        // Reject truncated header
+        assert!(matches!(
+            EgwHeightfieldTileData::decode_ehf(&encoded[..10]),
+            Err(EgwError::InvalidHeightfield(_))
+        ));
+
+        // Reject truncated payload
+        assert!(matches!(
+            EgwHeightfieldTileData::decode_ehf(&encoded[..encoded.len() - 2]),
+            Err(EgwError::InvalidHeightfield(_))
+        ));
+
+        // Reject bad magic
+        let mut bad_magic = encoded.clone();
+        bad_magic[0..4].copy_from_slice(b"NOPE");
+        assert!(matches!(
+            EgwHeightfieldTileData::decode_ehf(&bad_magic),
+            Err(EgwError::InvalidHeightfield(_))
+        ));
+
+        // Reject excessive resolution (OOM defense)
+        let mut huge_res = encoded.clone();
+        huge_res[4..8].copy_from_slice(&(MAX_EGW_TILE_RESOLUTION + 1).to_le_bytes());
+        assert!(matches!(
+            EgwHeightfieldTileData::decode_ehf(&huge_res),
+            Err(EgwError::InvalidHeightfield(_))
+        ));
+
+        // Reject inverted min_z > max_z
+        let mut bad_z = encoded;
+        bad_z[12..16].copy_from_slice(&500.0_f32.to_le_bytes());
+        bad_z[16..20].copy_from_slice(&100.0_f32.to_le_bytes());
+        assert!(matches!(
+            EgwHeightfieldTileData::decode_ehf(&bad_z),
+            Err(EgwError::InvalidHeightfield(_))
+        ));
+    }
+}

@@ -12,6 +12,8 @@
 pub mod convert;
 pub mod manifest;
 pub mod texture;
+pub mod trenchbroom;
+pub mod world;
 
 use std::collections::BTreeMap;
 use std::fs;
