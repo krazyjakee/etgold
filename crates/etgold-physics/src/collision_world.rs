@@ -336,8 +336,7 @@ impl IbspCollisionWorld {
                 && required <= bsp.vis_data.vecs.len()
             {
                 (nv, vs, Some(bsp.vis_data.vecs[..required].to_vec()))
-            } else if vs > 0 {
-                let safe_rows = bsp.vis_data.vecs.len() / vs;
+            } else if let Some(safe_rows) = bsp.vis_data.vecs.len().checked_div(vs) {
                 let safe_len = safe_rows.saturating_mul(vs);
                 if safe_rows > 0 && safe_len > 0 {
                     (safe_rows, vs, Some(bsp.vis_data.vecs[..safe_len].to_vec()))

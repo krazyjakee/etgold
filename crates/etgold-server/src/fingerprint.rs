@@ -173,7 +173,7 @@ impl ClockSkewEstimator {
         let mut sorted = self.ppm_samples.clone();
         sorted.sort_by(f64::total_cmp);
         let mid = sorted.len() / 2;
-        let median_ppm = if sorted.len() % 2 == 1 {
+        let median_ppm = if !sorted.len().is_multiple_of(2) {
             sorted[mid]
         } else {
             0.5 * (sorted[mid - 1] + sorted[mid])
