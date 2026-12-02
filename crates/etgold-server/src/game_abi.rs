@@ -627,14 +627,14 @@ unsafe fn dispatch_game_import(
         game_import::G_FS_FOPEN_FILE => {
             // SAFETY: `a0` is VFS path, `a1` is `*mut i32` file handle output, `a2` is mode.
             let path = unsafe { read_c_str(a0, 512) };
-            if a2 == 0 {
-                if let Some((handle, len)) = engine.fs_open_read(&path) {
-                    if a1 != 0 {
-                        // SAFETY: `a1` points to caller's `fileHandle_t` (`i32`).
-                        unsafe { *(a1 as *mut i32) = handle };
-                    }
-                    return len as isize;
+            if a2 == 0
+                && let Some((handle, len)) = engine.fs_open_read(&path)
+            {
+                if a1 != 0 {
+                    // SAFETY: `a1` points to caller's `fileHandle_t` (`i32`).
+                    unsafe { *(a1 as *mut i32) = handle };
                 }
+                return len as isize;
             }
             if a1 != 0 {
                 // SAFETY: `a1` points to caller's `fileHandle_t` (`i32`).
@@ -1097,9 +1097,10 @@ impl GameHost for NativeGameHost {
     }
 
     fn client_player_state(&self, client_num: i32) -> PlayerState {
-        let mut ps = PlayerState::default();
-        ps.client_num = client_num;
-        ps
+        PlayerState {
+            client_num,
+            ..Default::default()
+        }
     }
 
     fn snapshot_entities(&self) -> Vec<EntityState> {
@@ -1195,16 +1196,20 @@ impl GameHost for BuiltinClassicGameHost {
         client_num: i32,
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
-        let mut pm_ps = PmovePlayerState::default();
-        pm_ps.origin = self.spawn_origin;
-        pm_ps.command_time = engine.milliseconds();
-        pm_ps.view_height = STAND_VIEWHEIGHT;
+        let pm_ps = PmovePlayerState {
+            origin: self.spawn_origin,
+            command_time: engine.milliseconds(),
+            view_height: STAND_VIEWHEIGHT,
+            ..Default::default()
+        };
 
-        let mut wire_ps = PlayerState::default();
-        wire_ps.client_num = client_num;
-        wire_ps.origin = pm_ps.origin;
-        wire_ps.command_time = pm_ps.command_time;
-        wire_ps.viewheight = STAND_VIEWHEIGHT;
+        let wire_ps = PlayerState {
+            client_num,
+            origin: pm_ps.origin,
+            command_time: pm_ps.command_time,
+            viewheight: STAND_VIEWHEIGHT,
+            ..Default::default()
+        };
 
         self.players
             .insert(client_num, BuiltinPlayer { pm_ps, wire_ps });
@@ -1305,10 +1310,9 @@ impl GameHost for BuiltinClassicGameHost {
         self.players
             .get(&client_num)
             .map(|p| p.wire_ps.clone())
-            .unwrap_or_else(|| {
-                let mut ps = PlayerState::default();
-                ps.client_num = client_num;
-                ps
+            .unwrap_or_else(|| PlayerState {
+                client_num,
+                ..Default::default()
             })
     }
 
@@ -1317,12 +1321,14 @@ impl GameHost for BuiltinClassicGameHost {
             .players
             .iter()
             .map(|(&client_num, player)| {
-                let mut es = EntityState::default();
-                es.number = client_num;
-                es.client_num = client_num;
+                let mut es = EntityState {
+                    number: client_num,
+                    client_num,
+                    solid: encode_player_solid(player.pm_ps.view_height),
+                    ..Default::default()
+                };
                 es.pos.tr_base = player.wire_ps.origin;
                 es.apos.tr_base = player.wire_ps.viewangles;
-                es.solid = encode_player_solid(player.pm_ps.view_height);
                 es
             })
             .collect();

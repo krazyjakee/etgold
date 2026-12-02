@@ -252,6 +252,7 @@ pub struct ClientDownload {
 
 impl ClientDownload {
     /// Start a download session for `requested_path` against `manifest`.
+    #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub fn begin(
         requested_path: &str,

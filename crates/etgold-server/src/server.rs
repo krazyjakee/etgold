@@ -1333,7 +1333,7 @@ impl DedicatedServer {
     }
 
     fn process_pending_drops(&mut self, now: Instant) {
-        let drops: Vec<(usize, String)> = self.state.pending_drops.drain(..).collect();
+        let drops = std::mem::take(&mut self.state.pending_drops);
         for (slot_idx, reason) in drops {
             let _ = self
                 .game
@@ -1603,9 +1603,11 @@ mod tests {
                 }
             }
             if client.state() >= ConnectionState::Primed {
-                let mut cmd = UserCmd::default();
-                cmd.server_time = (step + 1) * 50;
-                cmd.forward_move = 127;
+                let cmd = UserCmd {
+                    server_time: (step + 1) * 50,
+                    forward_move: 127,
+                    ..Default::default()
+                };
                 client.push_usercmd(cmd);
                 let _ = client.send_packet(false);
             }
