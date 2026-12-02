@@ -86,9 +86,9 @@ pub use slide::{
 pub use vehicle::{
     DEFAULT_VMOVE_MSEC, MAX_VEHICLE_SEATS, SeatRole, SeatSpec, SeatWorldPose, TANK_SPEC,
     TRANSPORT_TRUCK_SPEC, VehicleMoveInput, VehicleMoveState, VehicleSpec, VehicleType,
-    VmoveConfig, approach_angle_deg, find_clear_exit_origin, normalize_deg_360,
-    shortest_deg_delta, tank_cannon_muzzle, tank_top_mg_muzzle, vehicle_local_to_world,
-    vehicle_seat_world_transform, vehicle_spec, vehicle_world_bounds, vmove,
+    VmoveConfig, approach_angle_deg, find_clear_exit_origin, normalize_deg_360, shortest_deg_delta,
+    tank_cannon_muzzle, tank_top_mg_muzzle, vehicle_local_to_world, vehicle_seat_world_transform,
+    vehicle_spec, vehicle_world_bounds, vmove,
 };
 pub use wet_move::{
     CROUCH_MAXS, CROUCH_MINS, CROUCH_VIEWHEIGHT, DEAD_VIEWHEIGHT, MAX_SPRINT_TIME, PRONE_MAXS,

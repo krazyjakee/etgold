@@ -649,11 +649,8 @@ pub fn select_entities_for_observer(
         }
 
         relevant_nums.insert(entity.state.number);
-        let inc = entity_priority_increment(
-            dist,
-            entity.is_player || entity.is_vehicle,
-            is_enemy_target,
-        );
+        let inc =
+            entity_priority_increment(dist, entity.is_player || entity.is_vehicle, is_enemy_target);
         let acc = interest_state
             .priority_accumulator
             .entry(entity.state.number)
@@ -685,17 +682,15 @@ pub fn select_entities_for_observer(
             }
             relevant_nums.insert(num);
             let dist = observer.eye_origin.distance(origin);
-            let inc = entity_priority_increment(
-                dist,
-                true,
-                observer.team.is_enemy_of(entity.team),
-            )
-            .max(PRIORITY_SEND_THRESHOLD);
+            let inc = entity_priority_increment(dist, true, observer.team.is_enemy_of(entity.team))
+                .max(PRIORITY_SEND_THRESHOLD);
             let acc = interest_state
                 .priority_accumulator
                 .entry(num)
                 .or_insert(0.0);
-            *acc = (*acc + inc).max(PRIORITY_SEND_THRESHOLD).min(MAX_ACCUMULATED_PRIORITY);
+            *acc = (*acc + inc)
+                .max(PRIORITY_SEND_THRESHOLD)
+                .min(MAX_ACCUMULATED_PRIORITY);
             eligible.push((*acc, idx));
         }
     }
@@ -837,6 +832,8 @@ mod tests {
             mins: PLAYER_MINS,
             maxs: PLAYER_MAXS,
             estimated_wire_bytes: wire_bytes,
+            is_vehicle: false,
+            vehicle_exposed_occupants: Vec::new(),
         }
     }
 

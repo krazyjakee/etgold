@@ -120,10 +120,19 @@ pub fn build_tank_glb(lod1: bool) -> Result<Vec<u8>, String> {
         TANK_SPEC.cannon_muzzle_offset,
         Vec::new(),
     );
-    let barrel_node = b.add_node("barrel", Some(barrel_mesh), Vec3::ZERO, vec![tag_muzzle_cannon]);
+    let barrel_node = b.add_node(
+        "barrel",
+        Some(barrel_mesh),
+        Vec3::ZERO,
+        vec![tag_muzzle_cannon],
+    );
 
-    let tag_muzzle_top_mg =
-        b.add_node("tag_muzzle_top_mg", None, Vec3::new(38.0, 0.0, 1.0), Vec::new());
+    let tag_muzzle_top_mg = b.add_node(
+        "tag_muzzle_top_mg",
+        None,
+        Vec3::new(38.0, 0.0, 1.0),
+        Vec::new(),
+    );
     let top_mg_node = b.add_node(
         "top_mg_mount",
         Some(mg_mesh),
@@ -142,7 +151,12 @@ pub fn build_tank_glb(lod1: bool) -> Result<Vec<u8>, String> {
     );
 
     let tread_l_node = b.add_node("tread_left", Some(left_tread_mesh), Vec3::ZERO, Vec::new());
-    let tread_r_node = b.add_node("tread_right", Some(right_tread_mesh), Vec3::ZERO, Vec::new());
+    let tread_r_node = b.add_node(
+        "tread_right",
+        Some(right_tread_mesh),
+        Vec3::ZERO,
+        Vec::new(),
+    );
     let tag_seat_driver = b.add_node(
         TANK_SPEC.seats[0].tag_name,
         None,
@@ -194,7 +208,10 @@ pub fn build_truck_glb(lod1: bool) -> Result<Vec<u8>, String> {
     bed_geo.push_box(Vec3::new(-106.0, 36.0, 34.0), Vec3::new(18.0, 42.0, 62.0));
     bed_geo.push_box(Vec3::new(-106.0, -42.0, 34.0), Vec3::new(18.0, -36.0, 62.0));
     // Low rear tailgate (open top so rear-bed passengers are clearly visible).
-    bed_geo.push_box(Vec3::new(-108.0, -40.0, 34.0), Vec3::new(-102.0, 40.0, 52.0));
+    bed_geo.push_box(
+        Vec3::new(-108.0, -40.0, 34.0),
+        Vec3::new(-102.0, 40.0, 52.0),
+    );
     if !lod1 {
         // Left & right wooden troop benches for the 6 rear passengers.
         bed_geo.push_box(Vec3::new(-98.0, 16.0, 34.0), Vec3::new(10.0, 34.0, 44.0));
@@ -214,10 +231,30 @@ pub fn build_truck_glb(lod1: bool) -> Result<Vec<u8>, String> {
     }
     let wheel_mesh = b.add_mesh("truck_wheel_mesh", &wheel_geo, mat_tire)?;
 
-    let wheel_fl = b.add_node("wheel_fl", Some(wheel_mesh), Vec3::new(72.0, 38.0, r), Vec::new());
-    let wheel_fr = b.add_node("wheel_fr", Some(wheel_mesh), Vec3::new(72.0, -38.0, r), Vec::new());
-    let wheel_rl = b.add_node("wheel_rl", Some(wheel_mesh), Vec3::new(-64.0, 38.0, r), Vec::new());
-    let wheel_rr = b.add_node("wheel_rr", Some(wheel_mesh), Vec3::new(-64.0, -38.0, r), Vec::new());
+    let wheel_fl = b.add_node(
+        "wheel_fl",
+        Some(wheel_mesh),
+        Vec3::new(72.0, 38.0, r),
+        Vec::new(),
+    );
+    let wheel_fr = b.add_node(
+        "wheel_fr",
+        Some(wheel_mesh),
+        Vec3::new(72.0, -38.0, r),
+        Vec::new(),
+    );
+    let wheel_rl = b.add_node(
+        "wheel_rl",
+        Some(wheel_mesh),
+        Vec3::new(-64.0, 38.0, r),
+        Vec::new(),
+    );
+    let wheel_rr = b.add_node(
+        "wheel_rr",
+        Some(wheel_mesh),
+        Vec3::new(-64.0, -38.0, r),
+        Vec::new(),
+    );
     let bed_node = b.add_node("cargo_bed", Some(bed_mesh), Vec3::ZERO, Vec::new());
 
     let mut hull_children = vec![bed_node, wheel_fl, wheel_fr, wheel_rl, wheel_rr];
@@ -503,7 +540,9 @@ impl GlbBuilder {
             self.bin.push(0);
         }
 
-        let mut json = String::from(r#"{"asset":{"version":"2.0","generator":"etgold-modkit"},"scene":0,"scenes":[{"nodes":["#);
+        let mut json = String::from(
+            r#"{"asset":{"version":"2.0","generator":"etgold-modkit"},"scene":0,"scenes":[{"nodes":["#,
+        );
         for (i, n) in root_nodes.iter().enumerate() {
             if i > 0 {
                 json.push(',');
@@ -646,7 +685,10 @@ mod tests {
         assert!(has_tag(&tank_lod0, "tag_muzzle_top_mg"));
         let lod0_verts: usize = tank_lod0.primitives.iter().map(|p| p.positions.len()).sum();
         let lod1_verts: usize = tank_lod1.primitives.iter().map(|p| p.positions.len()).sum();
-        assert!(lod0_verts > lod1_verts, "LOD1 must reduce tank vertex count");
+        assert!(
+            lod0_verts > lod1_verts,
+            "LOD1 must reduce tank vertex count"
+        );
 
         let truck = build_transport_truck_glbs().expect("build truck GLBs");
         let truck_lod0 = GlbScene::from_bytes(&truck.lod0_bytes, &GlbLimits::runtime_prop())
@@ -660,8 +702,16 @@ mod tests {
                 seat.tag_name
             );
         }
-        let t_lod0_verts: usize = truck_lod0.primitives.iter().map(|p| p.positions.len()).sum();
-        let t_lod1_verts: usize = truck_lod1.primitives.iter().map(|p| p.positions.len()).sum();
+        let t_lod0_verts: usize = truck_lod0
+            .primitives
+            .iter()
+            .map(|p| p.positions.len())
+            .sum();
+        let t_lod1_verts: usize = truck_lod1
+            .primitives
+            .iter()
+            .map(|p| p.positions.len())
+            .sum();
         assert!(
             t_lod0_verts > t_lod1_verts,
             "LOD1 must reduce truck vertex count"

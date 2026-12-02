@@ -881,8 +881,8 @@ fn vmove_single(
                 fwd_speed -= fwd_speed.signum() * decel;
             }
         } else if throttle.abs() > 0.01 {
-            let reversing_momentum = (throttle > 0.0 && fwd_speed < -4.0)
-                || (throttle < 0.0 && fwd_speed > 4.0);
+            let reversing_momentum =
+                (throttle > 0.0 && fwd_speed < -4.0) || (throttle < 0.0 && fwd_speed > 4.0);
             let accel = if reversing_momentum {
                 spec.brake_decel
             } else {
@@ -956,8 +956,8 @@ fn vmove_single(
                 .x
                 .clamp(seat0.pitch_min_deg, seat0.pitch_max_deg);
             let pitch_delta = (target_pitch - state.turret_pitch).clamp(-max_slew, max_slew);
-            state.turret_pitch = (state.turret_pitch + pitch_delta)
-                .clamp(seat0.pitch_min_deg, seat0.pitch_max_deg);
+            state.turret_pitch =
+                (state.turret_pitch + pitch_delta).clamp(seat0.pitch_min_deg, seat0.pitch_max_deg);
         }
 
         if let Some(mg_aim) = input.top_gunner_aim_angles {
@@ -1003,8 +1003,11 @@ fn probe_ground_plane(
     for off in offsets {
         let start =
             vehicle_local_to_world(state.origin, yaw_only, off + Vec3::new(0.0, 0.0, probe_top));
-        let end =
-            vehicle_local_to_world(state.origin, yaw_only, off + Vec3::new(0.0, 0.0, probe_bottom));
+        let end = vehicle_local_to_world(
+            state.origin,
+            yaw_only,
+            off + Vec3::new(0.0, 0.0, probe_bottom),
+        );
         let tr = world.trace_world_and_entities(
             start,
             end,
@@ -1139,7 +1142,8 @@ fn vehicle_step_slide_move(
         state.origin = stepped_origin;
         state.velocity = stepped_vel;
         if down_tr.fraction < 1.0 && down_tr.plane_normal.z >= MIN_DRIVEABLE_NORMAL_Z {
-            state.velocity = pm_clip_velocity(state.velocity, down_tr.plane_normal, VEHICLE_OVERCLIP);
+            state.velocity =
+                pm_clip_velocity(state.velocity, down_tr.plane_normal, VEHICLE_OVERCLIP);
         }
     }
 }
@@ -1291,7 +1295,10 @@ mod tests {
             vmove(&mut client_tank, &input, &world, 500, &cfg);
         }
 
-        assert_eq!(tank, client_tank, "server/client bg_vmove must be bit-identical");
+        assert_eq!(
+            tank, client_tank,
+            "server/client bg_vmove must be bit-identical"
+        );
         assert!(tank.origin.distance(start_pos) > 50.0);
     }
 
@@ -1308,8 +1315,12 @@ mod tests {
             assert!(s.can_fire_personal_weapon);
         }
 
-        let mut truck =
-            VehicleMoveState::spawn(VehicleType::TransportTruck, Vec3::new(0.0, 0.0, 8.0), 0.0, 0);
+        let mut truck = VehicleMoveState::spawn(
+            VehicleType::TransportTruck,
+            Vec3::new(0.0, 0.0, 8.0),
+            0.0,
+            0,
+        );
         // Stationary steering must not pivot hull yaw.
         for step in 1..=20 {
             let input = VehicleMoveInput {

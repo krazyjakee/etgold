@@ -634,12 +634,8 @@ mod tests {
             vec![EgwHeightfieldData::new(tile_meta, tile_data)],
         );
 
-        let mut server_tank = VehicleMoveState::spawn(
-            VehicleType::Tank,
-            Vec3::new(-9_200.0, -800.0, 24.0),
-            0.0,
-            0,
-        );
+        let mut server_tank =
+            VehicleMoveState::spawn(VehicleType::Tank, Vec3::new(-9_200.0, -800.0, 24.0), 0.0, 0);
         let mut client_tank = server_tank.clone();
         let vcfg = VmoveConfig::default();
 
