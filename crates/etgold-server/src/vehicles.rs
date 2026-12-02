@@ -964,7 +964,10 @@ impl NativeVehicleGameHost {
         }
         if !self.player_spawns.is_empty() {
             let idx = (client_num.max(0) as usize) % self.player_spawns.len();
-            return (self.player_spawns[idx].origin, self.player_spawns[idx].yaw_deg);
+            return (
+                self.player_spawns[idx].origin,
+                self.player_spawns[idx].yaw_deg,
+            );
         }
         (Vec3::new(0.0, 0.0, 48.0), 0.0)
     }
@@ -1012,8 +1015,15 @@ impl NativeVehicleGameHost {
         });
 
         let end = muzzle + dir * VEHICLE_WEAPON_MAX_RANGE;
-        let tr =
-            world.trace_world_and_entities(muzzle, end, Vec3::ZERO, Vec3::ZERO, vehicle_ent, MASK_SHOT, false);
+        let tr = world.trace_world_and_entities(
+            muzzle,
+            end,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            vehicle_ent,
+            MASK_SHOT,
+            false,
+        );
         let impact = tr.end_pos;
 
         // Direct + explosive splash damage to vehicles in radius (excluding self).
@@ -1028,7 +1038,10 @@ impl NativeVehicleGameHost {
                     Some((v.entity_num, spec.main_cannon_damage))
                 } else if d <= splash_r {
                     let falloff = (1.0 - d / splash_r).clamp(0.15, 1.0);
-                    Some((v.entity_num, (spec.main_cannon_damage as f32 * falloff) as i32))
+                    Some((
+                        v.entity_num,
+                        (spec.main_cannon_damage as f32 * falloff) as i32,
+                    ))
                 } else {
                     None
                 }
@@ -1081,9 +1094,9 @@ impl NativeVehicleGameHost {
         let vehicle_ent = self.vehicles[vehicle_idx].entity_num;
         self.vehicles[vehicle_idx].top_mg_next_fire_time =
             level_time.saturating_add(spec.top_mg_fire_interval_ms);
-        self.vehicles[vehicle_idx].top_mg_heat =
-            (self.vehicles[vehicle_idx].top_mg_heat + f32::from(spec.top_mg_heat_per_shot))
-                .min(255.0);
+        self.vehicles[vehicle_idx].top_mg_heat = (self.vehicles[vehicle_idx].top_mg_heat
+            + f32::from(spec.top_mg_heat_per_shot))
+        .min(255.0);
         if self.vehicles[vehicle_idx].top_mg_heat >= 255.0 {
             self.vehicles[vehicle_idx].top_mg_overheated = true;
         }
@@ -1118,8 +1131,15 @@ impl NativeVehicleGameHost {
         world: &dyn CollisionWorld,
     ) {
         let end = origin + dir * VEHICLE_WEAPON_MAX_RANGE;
-        let tr =
-            world.trace_world_and_entities(origin, end, Vec3::ZERO, Vec3::ZERO, pass_ent, MASK_SHOT, false);
+        let tr = world.trace_world_and_entities(
+            origin,
+            end,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            pass_ent,
+            MASK_SHOT,
+            false,
+        );
         let max_t = origin.distance(tr.end_pos);
         let shooter_team = self
             .players
@@ -1184,7 +1204,8 @@ impl NativeVehicleGameHost {
                 let Some(cid) = occ else {
                     continue;
                 };
-                if let Some(pose) = vehicle_seat_world_transform(&vehicle.move_state, seat_idx as u8)
+                if let Some(pose) =
+                    vehicle_seat_world_transform(&vehicle.move_state, seat_idx as u8)
                     && let Some(player) = self.players.get_mut(cid)
                 {
                     player.pm_ps.origin = pose.origin;
@@ -1345,7 +1366,8 @@ impl GameHost for NativeVehicleGameHost {
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
         let cmd = engine.get_usercmd(client_num);
-        let Some(prev_activate) = self.players.get(&client_num).map(|p| p.prev_activate_down) else {
+        let Some(prev_activate) = self.players.get(&client_num).map(|p| p.prev_activate_down)
+        else {
             return Ok(());
         };
 
@@ -1649,7 +1671,9 @@ mod tests {
     use etgold_bsp::{
         EGW_FORMAT_VERSION, EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest, EgwSunLight,
     };
-    use etgold_net::{UserCmd, angle2short, decode_entity_vehicle_seat, decode_player_vehicle_seat};
+    use etgold_net::{
+        UserCmd, angle2short, decode_entity_vehicle_seat, decode_player_vehicle_seat,
+    };
     use etgold_physics::{EgwCollisionWorld, EgwHeightfieldData};
 
     use super::*;
@@ -1856,8 +1880,12 @@ mod tests {
         }
 
         // Board tank: client 0 -> seat 0 (driver/cannon), client 2 -> seat 1 (top MG).
-        let s0 = host.try_enter_nearest_vehicle(0).expect("driver enters tank");
-        let s2 = host.try_enter_nearest_vehicle(2).expect("gunner enters tank");
+        let s0 = host
+            .try_enter_nearest_vehicle(0)
+            .expect("driver enters tank");
+        let s2 = host
+            .try_enter_nearest_vehicle(2)
+            .expect("gunner enters tank");
         assert_eq!(s0.seat_index, 0);
         assert_eq!(s2.seat_index, 1);
         assert_eq!(s0.vehicle_entity_num, s2.vehicle_entity_num);
@@ -1871,9 +1899,15 @@ mod tests {
         assert_eq!(t5.seat_index, 2);
 
         // Verify PlayerState and EntityState seat bindings encode cleanly.
-        assert_eq!(decode_player_vehicle_seat(&host.client_player_state(0)), Some(s0));
+        assert_eq!(
+            decode_player_vehicle_seat(&host.client_player_state(0)),
+            Some(s0)
+        );
         let snap_ents = host.snapshot_entities();
-        let es2 = snap_ents.iter().find(|e| e.number == 2).expect("client 2 entity");
+        let es2 = snap_ents
+            .iter()
+            .find(|e| e.number == 2)
+            .expect("client 2 entity");
         assert_eq!(decode_entity_vehicle_seat(es2), Some(s2));
 
         // Drive the tank forward while top gunner fires independently.
@@ -1885,7 +1919,11 @@ mod tests {
                 UserCmd {
                     server_time: t,
                     forward_move: 127,
-                    buttons: if step == 10 { buttons::BUTTON_ATTACK } else { 0 },
+                    buttons: if step == 10 {
+                        buttons::BUTTON_ATTACK
+                    } else {
+                        0
+                    },
                     angles: [0, angle2short(0.0) as i32, 0],
                     ..Default::default()
                 },
@@ -1922,20 +1960,34 @@ mod tests {
             byte_budget: DEFAULT_SNAPSHOT_MTU_BUDGET,
         };
         let mut istate = ClientInterestState::new();
-        let (selected, visible_enemies) =
-            select_entities_for_observer(bridge.collision_world(), &grid, &tracked, &observer, &mut istate);
+        let (selected, visible_enemies) = select_entities_for_observer(
+            bridge.collision_world(),
+            &grid,
+            &tracked,
+            &observer,
+            &mut istate,
+        );
         assert!(selected.iter().any(|e| e.number == s0.vehicle_entity_num));
-        assert!(visible_enemies.contains(&2), "exposed tank top gunner must be visible");
+        assert!(
+            visible_enemies.contains(&2),
+            "exposed tank top gunner must be visible"
+        );
 
         // Destroy the truck -> ejects all occupants, then respawns after 2s.
-        let destroyed = host.damage_vehicle(t1.vehicle_entity_num, 500, 1000, bridge.collision_world());
+        let destroyed =
+            host.damage_vehicle(t1.vehicle_entity_num, 500, 1000, bridge.collision_world());
         assert!(destroyed);
         assert!(host.player_seat(1).is_none());
         assert!(host.player_seat(3).is_none());
         assert!(host.player_seat(5).is_none());
         host.run_frame(3500, &mut bridge).expect("respawn frame");
-        let truck = host.vehicle_by_entity(t1.vehicle_entity_num).expect("truck");
+        let truck = host
+            .vehicle_by_entity(t1.vehicle_entity_num)
+            .expect("truck");
         assert!(!truck.is_destroyed());
-        assert_eq!(truck.health, vehicle_spec(VehicleType::TransportTruck).max_health);
+        assert_eq!(
+            truck.health,
+            vehicle_spec(VehicleType::TransportTruck).max_health
+        );
     }
 }

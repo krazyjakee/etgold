@@ -111,7 +111,10 @@ pub struct VehicleHudState {
 /// Convert a decoded [`VehicleNetState`] into a [`VehicleMoveState`] suitable for `bg_vmove`
 /// prediction or seat-transform evaluation.
 #[must_use]
-pub fn net_state_to_vehicle_move(net: &VehicleNetState, command_time: i32) -> Option<VehicleMoveState> {
+pub fn net_state_to_vehicle_move(
+    net: &VehicleNetState,
+    command_time: i32,
+) -> Option<VehicleMoveState> {
     let vehicle_type = VehicleType::from_wire_u8(net.vehicle_type_id)?;
     Some(VehicleMoveState {
         vehicle_type,
@@ -265,7 +268,9 @@ pub fn compute_vehicle_camera(
         SeatRole::DriverGunner => Vec3::new(vehicle.turret_pitch, vehicle.turret_yaw, 0.0),
         SeatRole::Gunner => Vec3::new(vehicle.top_mg_pitch, vehicle.top_mg_yaw, 0.0),
         SeatRole::Driver | SeatRole::Passenger => Vec3::new(
-            player_aim_deg.x.clamp(seat.pitch_min_deg, seat.pitch_max_deg),
+            player_aim_deg
+                .x
+                .clamp(seat.pitch_min_deg, seat.pitch_max_deg),
             player_aim_deg.y,
             0.0,
         ),

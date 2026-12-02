@@ -92,10 +92,7 @@ pub fn render_vehicle_hud_system(
                     let label = if state.cannon_ready {
                         "MAIN CANNON: READY".to_owned()
                     } else {
-                        format!(
-                            "MAIN CANNON: {:.0}%",
-                            state.cannon_reload_fraction * 100.0
-                        )
+                        format!("MAIN CANNON: {:.0}%", state.cannon_reload_fraction * 100.0)
                     };
                     ui.add(
                         egui::ProgressBar::new(state.cannon_reload_fraction)

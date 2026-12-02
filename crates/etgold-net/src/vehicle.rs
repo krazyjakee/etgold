@@ -218,7 +218,8 @@ impl VehicleNetState {
         if es.e_type != ET_VEHICLE {
             return None;
         }
-        let seat_count = (es.origin2.z.round() as i32).clamp(0, WIRE_MAX_VEHICLE_SEATS as i32) as u8;
+        let seat_count =
+            (es.origin2.z.round() as i32).clamp(0, WIRE_MAX_VEHICLE_SEATS as i32) as u8;
         let lo = es.effect1_time.to_le_bytes();
         let hi = es.effect2_time.to_le_bytes();
         let raw_occ = [lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3]];
@@ -403,8 +404,14 @@ mod tests {
         let es = original.to_entity_state(10_000, 0x0010_2030);
         let profile = ProtocolProfile::EtGoldNative;
         let mut writer = MsgWriter::new(MAX_MSGLEN);
-        write_delta_entity(&mut writer, &EntityState::default(), Some(&es), true, profile)
-            .expect("encode native vehicle entity");
+        write_delta_entity(
+            &mut writer,
+            &EntityState::default(),
+            Some(&es),
+            true,
+            profile,
+        )
+        .expect("encode native vehicle entity");
         let bytes = writer.into_bytes();
         let mut reader = MsgReader::new(&bytes);
         let num = reader
@@ -444,8 +451,14 @@ mod tests {
         };
         encode_entity_vehicle_seat(&mut es, Some(binding));
         let mut ewriter = MsgWriter::new(MAX_MSGLEN);
-        write_delta_entity(&mut ewriter, &EntityState::default(), Some(&es), true, profile)
-            .expect("encode seated player entity");
+        write_delta_entity(
+            &mut ewriter,
+            &EntityState::default(),
+            Some(&es),
+            true,
+            profile,
+        )
+        .expect("encode seated player entity");
         let ebytes = ewriter.into_bytes();
         let mut ereader = MsgReader::new(&ebytes);
         let num = ereader

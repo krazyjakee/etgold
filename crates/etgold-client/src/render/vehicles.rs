@@ -253,6 +253,7 @@ pub fn sync_vehicle_entities_system(
         }
 
         let xforms = vehicle_part_transforms(&net);
+        let body_mat = assets.body_material(net.team_num, net.destroyed);
         if let Some(rig) = assets.spawned.get_mut(&net.entity_num) {
             if let Ok(mut tf) = transforms.get_mut(rig.root) {
                 *tf = xforms.hull;
@@ -280,7 +281,6 @@ pub fn sync_vehicle_entities_system(
                 }
             }
             if rig.destroyed != net.destroyed || rig.team_num != net.team_num {
-                let body_mat = assets.body_material(net.team_num, net.destroyed);
                 for &part in &rig.hull_mesh_entities {
                     if let Ok(mut mh) = mat_handles.get_mut(part) {
                         mh.0 = body_mat.clone();
