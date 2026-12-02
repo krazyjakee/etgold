@@ -102,6 +102,9 @@ pub(super) fn spawn_gib_chunk(
         if on_fire {
             child.spawn((
                 ParticleEffect::new(presets.fx.fire.clone()),
+                EffectMaterial {
+                    images: vec![presets.sprites.flame_fire.clone()],
+                },
                 EffectSpawner::new(&SpawnerSettings::rate(18.0.into())),
                 EffectProperties::default().with_properties([
                     ("size".to_owned(), 10.0_f32.into()),

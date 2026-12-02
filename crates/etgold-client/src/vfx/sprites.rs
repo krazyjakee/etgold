@@ -1,11 +1,16 @@
-//! Stock W:ET particle sprite textures (`sprites/bloodCloud.tga`, `gfx/misc/smokepuff.tga`,
-//! `models/weaphits/blood201.tga`, `models/weaphits/splash2_1.tga`, `sprites/spark.tga`,
-//! `sprites/explode1/spr004.tga`) bound to `bevy_hanabi` emitters via [`ParticleTextureModifier`].
+//! Particle sprite & flipbook textures bound to `bevy_hanabi` emitters via
+//! [`ParticleTextureModifier`] (and [`FlipbookModifier`] for animated sheets).
 //!
-//! Six persistent [`Handle<Image>`] slots are allocated at startup with soft procedural fallbacks
-//! and updated in-place whenever a [`MapVfsResource`] mounts or remounts, so existing
-//! [`EffectAsset`] pipelines and pooled emitters switch seamlessly to the original W:ET artwork
-//! without rebuilding GPU slabs or failing when no VFS is mounted.
+//! - Four stock W:ET particle sprites (`sprites/bloodCloud.tga`, `models/weaphits/blood201.tga`,
+//!   `models/weaphits/splash2_1.tga`, `sprites/spark.tga`) allocate persistent `128x128`
+//!   [`Handle<Image>`] slots with soft procedural fallbacks and update in-place whenever a
+//!   [`MapVfsResource`] mounts or remounts, so existing [`EffectAsset`] pipelines and pooled
+//!   emitters switch seamlessly to the original W:ET artwork without rebuilding GPU slabs or
+//!   failing when no VFS is mounted.
+//! - Four realistic volumetric Houdini flipbooks from Unity Labs Paris (**CC0 1.0 Public Domain**,
+//!   embedded under `assets/vfx/`) drive billowing smoke (`Cloud01` 8x8), swirling wispy smoke
+//!   (`WispySmoke01` 8x8), detonating explosions (`Explosion02HD` 5x5), and roaring flames
+//!   (`FireBall01` 8x8).
 
 use std::sync::Arc;
 
@@ -14,9 +19,10 @@ use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy_hanabi::{
-    EffectMaterial, ImageSampleMapping, Module, ParticleTextureModifier, SlotDimension,
+    Attribute, EffectMaterial, ExprWriter, FlipbookModifier, ImageSampleMapping, Module,
+    ParticleTextureModifier, ScalarType, SetAttributeModifier, SlotDimension,
 };
-use image::RgbaImage;
+use image::{ImageFormat, RgbaImage};
 
 use crate::render::bsp_loader::MapVfsResource;
 use crate::ui::vfs_assets::{decode_rgba, resolve_image_path};
@@ -32,6 +38,20 @@ const VFX_SPRITE_SIZE: u32 = 128;
 /// Maximum accepted width or height for untrusted VFS particle sprite images (#360).
 const MAX_VFX_SPRITE_DIM: u32 = 4096;
 
+/// Unity Labs Paris CC0 Houdini billowing volumetric cloud flipbook (`Cloud01`, 8x8 = 64 frames).
+const SMOKE_CLOUD_FLIPBOOK_PNG: &[u8] =
+    include_bytes!("../../assets/vfx/smoke_cloud_flipbook_8x8.png");
+
+/// Unity Labs Paris CC0 Houdini wispy swirling smoke flipbook (`WispySmoke01`, 8x8 = 64 frames).
+const SMOKE_WISPY_FLIPBOOK_PNG: &[u8] =
+    include_bytes!("../../assets/vfx/smoke_wispy_flipbook_8x8.png");
+
+/// Unity Labs Paris CC0 Houdini explosion detonation flipbook (`Explosion02HD`, 5x5 = 25 frames).
+const EXPLOSION_FLIPBOOK_PNG: &[u8] = include_bytes!("../../assets/vfx/explosion_flipbook_5x5.png");
+
+/// Unity Labs Paris CC0 Houdini roaring flame flipbook (`FireBall01`, 8x8 = 64 frames).
+const FLAME_FLIPBOOK_PNG: &[u8] = include_bytes!("../../assets/vfx/flame_flipbook_8x8.png");
+
 /// Distinct particle sprite categories bound to `bevy_hanabi` emitters (#351).
 ///
 /// Each variant carries a unique `TextureSlot` name because `bevy_hanabi 0.20`'s
@@ -42,25 +62,31 @@ pub enum VfxSpriteKind {
     BloodCloud,
     /// `models/weaphits/blood201.tga` — crisp blood droplet / splatter mask.
     BloodSplat,
-    /// `gfx/misc/smokepuff.tga` — billowing smoke, dust, snow and shockwave puff.
+    /// Embedded CC0 `Cloud01` 8x8 volumetric flipbook — dense smoke, dust, snow and mist puffs.
     SmokePuff,
+    /// Embedded CC0 `WispySmoke01` 8x8 volumetric flipbook — swirling trails and burning plumes.
+    SmokeWispy,
     /// `models/weaphits/splash2_1.tga` — dirt / sand / ground-hit debris splash.
     GroundSplash,
     /// `sprites/spark.tga` — sharp metallic impact spark / explosion ember.
     Spark,
-    /// `sprites/explode1/spr004.tga` — classic W:ET explosion fireball sprite.
+    /// Embedded CC0 `Explosion02HD` 5x5 volumetric flipbook — fireball-to-soot detonation.
     ExplosionFire,
+    /// Embedded CC0 `FireBall01` 8x8 volumetric flipbook — roaring flamethrower and surface fire.
+    FlameFire,
 }
 
 impl VfxSpriteKind {
-    /// All six distinct sprite categories.
-    pub const ALL: [Self; 6] = [
+    /// All eight distinct sprite categories.
+    pub const ALL: [Self; 8] = [
         Self::BloodCloud,
         Self::BloodSplat,
         Self::SmokePuff,
+        Self::SmokeWispy,
         Self::GroundSplash,
         Self::Spark,
         Self::ExplosionFire,
+        Self::FlameFire,
     ];
 
     /// Unique `bevy_hanabi` texture slot name for this sprite so every sprite produces a distinct
@@ -71,11 +97,105 @@ impl VfxSpriteKind {
             Self::BloodCloud => "etgold_vfx_blood_cloud",
             Self::BloodSplat => "etgold_vfx_blood_splat",
             Self::SmokePuff => "etgold_vfx_smoke_puff",
+            Self::SmokeWispy => "etgold_vfx_smoke_wispy",
             Self::GroundSplash => "etgold_vfx_ground_splash",
             Self::Spark => "etgold_vfx_spark",
             Self::ExplosionFire => "etgold_vfx_explosion_fire",
+            Self::FlameFire => "etgold_vfx_flame_fire",
         }
     }
+
+    /// Flipbook grid dimensions `(cols, rows)` for animated sprite sheets, or `None` for single
+    /// sprites.
+    #[must_use]
+    pub const fn flipbook_grid(self) -> Option<UVec2> {
+        match self {
+            Self::SmokePuff | Self::SmokeWispy | Self::FlameFire => Some(UVec2::new(8, 8)),
+            Self::ExplosionFire => Some(UVec2::new(5, 5)),
+            Self::BloodCloud | Self::BloodSplat | Self::GroundSplash | Self::Spark => None,
+        }
+    }
+
+    /// Whether each particle starts at a random frame and wraps across the flipbook (true for
+    /// continuously boiling smoke / flame sheets; false for chronological detonation blasts).
+    #[must_use]
+    pub const fn flipbook_random_offset(self) -> bool {
+        matches!(self, Self::SmokePuff | Self::SmokeWispy | Self::FlameFire)
+    }
+}
+
+/// Init, update, and render modifiers driving [`Attribute::SPRITE_INDEX`] across a flipbook sheet.
+///
+/// Uses [`Attribute::F32_4`] when [`VfxSpriteKind::flipbook_random_offset`] is enabled so it never
+/// collides with `F32_0..=F32_3` used by smoke roll/spin/size effects.
+pub struct FlipbookAnimation {
+    pub init_offset: Option<SetAttributeModifier>,
+    pub init_index: SetAttributeModifier,
+    pub update_index: SetAttributeModifier,
+    pub render: FlipbookModifier,
+}
+
+/// Builds the [`FlipbookAnimation`] modifiers for `kind` using `writer`, or `None` for single
+/// non-animated sprites.
+#[must_use]
+pub fn build_flipbook_animation(
+    writer: &ExprWriter,
+    kind: VfxSpriteKind,
+) -> Option<FlipbookAnimation> {
+    let grid = kind.flipbook_grid()?;
+    let frame_count = (grid.x * grid.y).max(1) as i32;
+    let frame_count_f = frame_count as f32;
+    let max_idx_f = (frame_count - 1).max(0) as f32;
+    let t = (writer.attr(Attribute::AGE) / writer.attr(Attribute::LIFETIME).max(writer.lit(1e-4)))
+        .clamp(writer.lit(0.0), writer.lit(1.0));
+
+    let (init_offset, init_index, update_index) = if kind.flipbook_random_offset() {
+        let init_offset = SetAttributeModifier::new(
+            Attribute::F32_4,
+            writer
+                .lit(0.0)
+                .uniform(writer.lit(frame_count_f))
+                .floor()
+                .expr(),
+        );
+        let init_index = SetAttributeModifier::new(
+            Attribute::SPRITE_INDEX,
+            writer
+                .attr(Attribute::F32_4)
+                .cast(ScalarType::Int)
+                .rem(writer.lit(frame_count))
+                .expr(),
+        );
+        let update_index = SetAttributeModifier::new(
+            Attribute::SPRITE_INDEX,
+            (writer.attr(Attribute::F32_4) + (t * writer.lit(frame_count_f)).floor())
+                .cast(ScalarType::Int)
+                .rem(writer.lit(frame_count))
+                .expr(),
+        );
+        (Some(init_offset), init_index, update_index)
+    } else {
+        let init_index =
+            SetAttributeModifier::new(Attribute::SPRITE_INDEX, writer.lit(0_i32).expr());
+        let update_index = SetAttributeModifier::new(
+            Attribute::SPRITE_INDEX,
+            (t * writer.lit(frame_count_f))
+                .floor()
+                .clamp(writer.lit(0.0), writer.lit(max_idx_f))
+                .cast(ScalarType::Int)
+                .expr(),
+        );
+        (None, init_index, update_index)
+    };
+
+    Some(FlipbookAnimation {
+        init_offset,
+        init_index,
+        update_index,
+        render: FlipbookModifier {
+            sprite_grid_size: grid,
+        },
+    })
 }
 
 /// Registers the unique [`VfxSpriteKind::slot_name`] on `module` and returns the matching
@@ -96,34 +216,56 @@ pub fn attach_sprite_slot(module: &mut Module, kind: VfxSpriteKind) -> ParticleT
     }
 }
 
-/// Persistent handles to stock W:ET particle sprite textures (updated in-place on VFS mount).
+/// Persistent handles to VFX particle sprite and flipbook textures.
 #[derive(Debug, Clone, Default)]
 pub struct VfxSpriteTextures {
     /// `sprites/bloodCloud.tga` — wispy blood mist / gib cloud mask.
     pub blood_cloud: Handle<Image>,
     /// `models/weaphits/blood201.tga` — crisp blood droplet / splatter mask.
     pub blood_splat: Handle<Image>,
-    /// `gfx/misc/smokepuff.tga` — billowing smoke, dust, snow and shockwave puff.
+    /// Embedded CC0 `Cloud01` 8x8 volumetric flipbook — dense smoke, dust, snow and mist puffs.
     pub smoke_puff: Handle<Image>,
+    /// Embedded CC0 `WispySmoke01` 8x8 volumetric flipbook — swirling trails and burning plumes.
+    pub smoke_wispy: Handle<Image>,
     /// `models/weaphits/splash2_1.tga` — dirt / sand / ground-hit debris splash.
     pub ground_splash: Handle<Image>,
     /// `sprites/spark.tga` — sharp metallic impact spark / explosion ember.
     pub spark: Handle<Image>,
-    /// `sprites/explode1/spr004.tga` — classic W:ET explosion fireball sprite.
+    /// Embedded CC0 `Explosion02HD` 5x5 volumetric flipbook — fireball-to-soot detonation.
     pub explosion_fire: Handle<Image>,
+    /// Embedded CC0 `FireBall01` 8x8 volumetric flipbook — roaring flamethrower and surface fire.
+    pub flame_fire: Handle<Image>,
 }
 
 impl VfxSpriteTextures {
-    /// Allocates the six persistent sprite image handles with clean procedural radial fallbacks.
+    /// Allocates the eight persistent sprite/flipbook handles: VFS slots start with soft radial
+    /// fallbacks while the four CC0 Unity Labs flipbooks decode directly from embedded PNGs.
     #[must_use]
     pub fn new(images: &mut Assets<Image>) -> Self {
         Self {
             blood_cloud: images.add(procedural_radial_sprite(0.20)),
             blood_splat: images.add(procedural_radial_sprite(0.45)),
-            smoke_puff: images.add(procedural_radial_sprite(0.25)),
+            smoke_puff: images.add(load_embedded_flipbook(SMOKE_CLOUD_FLIPBOOK_PNG, 0.25)),
+            smoke_wispy: images.add(load_embedded_flipbook(SMOKE_WISPY_FLIPBOOK_PNG, 0.25)),
             ground_splash: images.add(procedural_radial_sprite(0.35)),
             spark: images.add(procedural_radial_sprite(0.10)),
-            explosion_fire: images.add(procedural_radial_sprite(0.22)),
+            explosion_fire: images.add(load_embedded_flipbook(EXPLOSION_FLIPBOOK_PNG, 0.22)),
+            flame_fire: images.add(load_embedded_flipbook(FLAME_FLIPBOOK_PNG, 0.25)),
+        }
+    }
+
+    /// Returns the texture handle corresponding to `kind`.
+    #[must_use]
+    pub const fn handle(&self, kind: VfxSpriteKind) -> &Handle<Image> {
+        match kind {
+            VfxSpriteKind::BloodCloud => &self.blood_cloud,
+            VfxSpriteKind::BloodSplat => &self.blood_splat,
+            VfxSpriteKind::SmokePuff => &self.smoke_puff,
+            VfxSpriteKind::SmokeWispy => &self.smoke_wispy,
+            VfxSpriteKind::GroundSplash => &self.ground_splash,
+            VfxSpriteKind::Spark => &self.spark,
+            VfxSpriteKind::ExplosionFire => &self.explosion_fire,
+            VfxSpriteKind::FlameFire => &self.flame_fire,
         }
     }
 
@@ -143,6 +285,32 @@ impl VfxSpriteTextures {
             },
         }
     }
+}
+
+/// Decodes an embedded RGBA8 PNG flipbook asset, falling back gracefully to a procedural sprite
+/// if decoding ever fails.
+fn load_embedded_flipbook(png_bytes: &[u8], fallback_inner: f32) -> Image {
+    match image::load_from_memory_with_format(png_bytes, ImageFormat::Png) {
+        Ok(decoded) => {
+            let rgba = decoded.into_rgba8();
+            let (w, h) = rgba.dimensions();
+            if let Some(img) = build_sprite_image(w, h, rgba.into_raw()) {
+                return img;
+            }
+            tracing::warn!(
+                w,
+                h,
+                "embedded VFX flipbook had invalid dimensions; using fallback"
+            );
+        }
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "failed to decode embedded VFX flipbook PNG; using fallback"
+            );
+        }
+    }
+    procedural_radial_sprite(fallback_inner)
 }
 
 /// Generates a soft circular white-alpha fallback sprite (`128x128` sRGB RGBA8) used before a VFS
@@ -264,7 +432,10 @@ pub fn sync_vfx_sprite_textures_system(
     }
     *loaded_from = Some(source);
 
-    let slots: [(&Handle<Image>, &[&str], bool); 6] = [
+    // Only single-frame stock W:ET VFS sprites sync from the mounted pk3s; the four volumetric
+    // smoke / explosion / flame slots hold embedded CC0 flipbook atlases and must keep their grid
+    // dimensions intact.
+    let slots: [(&Handle<Image>, &[&str], bool); 4] = [
         (
             &presets.sprites.blood_cloud,
             &[
@@ -284,25 +455,11 @@ pub fn sync_vfx_sprite_textures_system(
             true,
         ),
         (
-            &presets.sprites.smoke_puff,
-            &[
-                "gfx/misc/smokepuff",
-                "sprites/smokepuff",
-                "gfx/misc/smokepuff2b",
-            ],
-            false,
-        ),
-        (
             &presets.sprites.ground_splash,
             &["models/weaphits/splash2_1", "gfx/misc/smokepuff"],
             false,
         ),
         (&presets.sprites.spark, &["sprites/spark"], false),
-        (
-            &presets.sprites.explosion_fire,
-            &["sprites/explode1/spr004", "sprites/explode1/spr008"],
-            false,
-        ),
     ];
 
     let mut updated = false;
@@ -332,6 +489,24 @@ mod tests {
             .map(VfxSpriteKind::slot_name)
             .collect();
         assert_eq!(names.len(), VfxSpriteKind::ALL.len());
+    }
+
+    #[test]
+    fn embedded_cc0_flipbooks_decode_to_full_atlas_dimensions() {
+        for (name, bytes) in [
+            ("smoke_cloud", SMOKE_CLOUD_FLIPBOOK_PNG),
+            ("smoke_wispy", SMOKE_WISPY_FLIPBOOK_PNG),
+            ("explosion", EXPLOSION_FLIPBOOK_PNG),
+            ("flame", FLAME_FLIPBOOK_PNG),
+        ] {
+            let img = load_embedded_flipbook(bytes, 0.25);
+            assert_eq!(
+                (img.width(), img.height()),
+                (1024, 1024),
+                "{name} flipbook decoded unexpectedly"
+            );
+            assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
+        }
     }
 
     #[test]

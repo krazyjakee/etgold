@@ -234,40 +234,43 @@ pub fn init_vfx_presets(
     });
 }
 
-/// Fireball burst for grenades, panzerfausts, dynamite and artillery.
+/// Fireball burst for grenades, panzerfausts, dynamite and artillery (Unity Labs CC0
+/// `Explosion02HD` 5x5 volumetric flipbook: white-hot ignition -> turbulent fireball -> dark soot).
 const EXPLOSION_FIREBALL: FxSpec = FxSpec {
     name: "et_explosion_fireball",
     capacity: 256,
     burst: 72.0,
     colors: &[
-        (0.0, [4.0, 3.2, 1.6, 1.0]),
-        (0.22, [2.8, 1.1, 0.2, 0.95]),
-        (0.55, [0.55, 0.22, 0.08, 0.65]),
-        (1.0, [0.12, 0.12, 0.12, 0.0]),
+        (0.0, [2.4, 2.1, 1.6, 1.0]),
+        (0.18, [1.5, 1.3, 1.1, 1.0]),
+        (0.42, [1.0, 1.0, 1.0, 0.96]),
+        (0.80, [0.95, 0.95, 0.95, 0.72]),
+        (1.0, [0.85, 0.85, 0.85, 0.0]),
     ],
     size: Size::Gradient(&[
-        (0.0, [6.0, 6.0, 6.0]),
-        (0.35, [22.0, 22.0, 22.0]),
-        (1.0, [34.0, 34.0, 34.0]),
+        (0.0, [10.0, 10.0, 10.0]),
+        (0.28, [34.0, 34.0, 34.0]),
+        (1.0, [52.0, 52.0, 52.0]),
     ]),
-    pos_radius: 12.0,
-    velocity: Velocity::Sphere(45.0, 150.0),
-    lifetime: (0.45, 0.95),
-    accel: Vec3::new(0.0, 65.0, 0.0),
-    drag: 3.2,
+    pos_radius: 16.0,
+    velocity: Velocity::Sphere(35.0, 130.0),
+    lifetime: (0.65, 1.15),
+    accel: Vec3::new(0.0, 55.0, 0.0),
+    drag: 3.0,
     drag_first: true,
     sprite: Some(VfxSpriteKind::ExplosionFire),
     ..DEFAULT_SPEC
 };
 
-/// Classic hard-edge fireball (denser mid-life alpha).
+/// Classic fireball (denser late-life smoke alpha).
 const EXPLOSION_FIREBALL_CLASSIC: FxSpec = FxSpec {
     name: "et_explosion_fireball_classic",
     colors: &[
-        (0.0, [4.0, 3.2, 1.6, 1.0]),
-        (0.22, [2.8, 1.1, 0.2, 0.95]),
-        (0.55, [0.55, 0.22, 0.08, 0.8]),
-        (1.0, [0.12, 0.12, 0.12, 0.0]),
+        (0.0, [2.4, 2.1, 1.6, 1.0]),
+        (0.18, [1.5, 1.3, 1.1, 1.0]),
+        (0.42, [1.0, 1.0, 1.0, 0.98]),
+        (0.80, [0.95, 0.95, 0.95, 0.85]),
+        (1.0, [0.85, 0.85, 0.85, 0.0]),
     ],
     ..EXPLOSION_FIREBALL
 };
@@ -487,15 +490,15 @@ const FLAMETHROWER_JET: FxSpec = FxSpec {
     capacity: 128,
     burst: 22.0,
     colors: &[
-        (0.0, [3.2, 2.4, 1.1, 0.95]),
-        (0.3, [2.5, 0.95, 0.15, 0.85]),
-        (0.75, [0.9, 0.22, 0.04, 0.45]),
-        (1.0, [0.18, 0.14, 0.12, 0.0]),
+        (0.0, [2.4, 1.9, 1.1, 0.95]),
+        (0.3, [1.8, 0.85, 0.25, 0.85]),
+        (0.75, [0.75, 0.25, 0.08, 0.45]),
+        (1.0, [0.15, 0.10, 0.08, 0.0]),
     ],
     size: Size::Gradient(&[
-        (0.0, [4.5, 4.5, 4.5]),
-        (0.5, [14.0, 14.0, 14.0]),
-        (1.0, [22.0, 22.0, 22.0]),
+        (0.0, [6.5, 6.5, 6.5]),
+        (0.5, [18.0, 18.0, 18.0]),
+        (1.0, [28.0, 28.0, 28.0]),
     ]),
     pos_radius: 2.0,
     velocity: Velocity::Box(Vec3::new(-24.0, -14.0, 260.0), Vec3::new(24.0, 28.0, 380.0)),
@@ -504,18 +507,17 @@ const FLAMETHROWER_JET: FxSpec = FxSpec {
     drag: 1.6,
     drag_first: true,
     additive: true,
-    edge: Edge::SoftPuff(0.25),
+    sprite: Some(VfxSpriteKind::FlameFire),
     ..DEFAULT_SPEC
 };
 
 const FLAMETHROWER_JET_CLASSIC: FxSpec = FxSpec {
     name: "et_flamethrower_jet_classic",
     colors: &[
-        (0.0, [3.2, 2.4, 1.1, 0.95]),
-        (0.3, [2.5, 0.95, 0.15, 0.85]),
-        (0.75, [0.9, 0.22, 0.04, 0.65]),
-        (1.0, [0.18, 0.14, 0.12, 0.0]),
+        (0.0, [2.4, 1.9, 1.1, 0.95]),
+        (0.3, [1.8, 0.85, 0.25, 0.85]),
+        (0.75, [0.75, 0.25, 0.08, 0.65]),
+        (1.0, [0.15, 0.10, 0.08, 0.0]),
     ],
-    edge: Edge::Hard,
     ..FLAMETHROWER_JET
 };

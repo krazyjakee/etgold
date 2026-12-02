@@ -43,21 +43,10 @@ fn resolve_hanabi_slot_image(
         return weather_ceiling.cloned();
     }
     let sprites = &presets?.sprites;
-    if slot_name == VfxSpriteKind::BloodCloud.slot_name() {
-        Some(sprites.blood_cloud.clone())
-    } else if slot_name == VfxSpriteKind::BloodSplat.slot_name() {
-        Some(sprites.blood_splat.clone())
-    } else if slot_name == VfxSpriteKind::SmokePuff.slot_name() {
-        Some(sprites.smoke_puff.clone())
-    } else if slot_name == VfxSpriteKind::GroundSplash.slot_name() {
-        Some(sprites.ground_splash.clone())
-    } else if slot_name == VfxSpriteKind::Spark.slot_name() {
-        Some(sprites.spark.clone())
-    } else if slot_name == VfxSpriteKind::ExplosionFire.slot_name() {
-        Some(sprites.explosion_fire.clone())
-    } else {
-        None
-    }
+    VfxSpriteKind::ALL
+        .into_iter()
+        .find(|kind| kind.slot_name() == slot_name)
+        .map(|kind| sprites.handle(kind).clone())
 }
 
 /// Spawns dormant `bevy_hanabi` warmup proxies (`spawn_count = 0`, `active = false`) for active

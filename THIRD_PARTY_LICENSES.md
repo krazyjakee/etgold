@@ -14,6 +14,15 @@ It bundles or incorporates the following third-party components and open-source 
 
 ---
 
+## Bundled VFX Flipbook Textures
+
+### Unity Labs Paris — Free VFX Image Sequences & Flipbooks
+- **Source:** https://unity.com/blog/engine-platform/free-vfx-image-sequences-flipbooks
+- **License:** Creative Commons Zero 1.0 Universal (CC0 — Public Domain)
+- **Files:** `crates/etgold-client/assets/vfx/smoke_cloud_flipbook_8x8.png` (`Cloud01`), `smoke_wispy_flipbook_8x8.png` (`WispySmoke01`), `explosion_flipbook_5x5.png` (`Explosion02HD`), `flame_flipbook_8x8.png` (`FireBall01`)
+
+---
+
 ## Official Game Data Notice
 
 Wolfenstein: Enemy Territory base game archives (`pak0.pk3`, `pak1.pk3`, `pak2.pk3`) are **not bundled** in ETGold installers or archives. On first run, players review and accept the official id Software Limited Use Software License Agreement (`EULA_Wolfenstein_Enemy_Territory.txt`) before ETGold downloads and verifies those free official archives directly from public mirrors.

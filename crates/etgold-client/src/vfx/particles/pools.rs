@@ -86,6 +86,7 @@ impl BurstArchetype {
     const fn sprite(self, sprites: &VfxSpriteTextures) -> Option<&Handle<Image>> {
         match self {
             Self::ExplosionFireball => Some(&sprites.explosion_fire),
+            Self::FlamethrowerJet => Some(&sprites.flame_fire),
             Self::ExplosionEmbers | Self::ImpactSparks | Self::ToolSparks => Some(&sprites.spark),
             Self::BloodPuff | Self::GibBurst => Some(&sprites.blood_cloud),
             Self::BloodDroplets => Some(&sprites.blood_splat),
@@ -96,7 +97,6 @@ impl BurstArchetype {
             | Self::WaterMist => Some(&sprites.smoke_puff),
             Self::ImpactDirt | Self::BlastDirt => Some(&sprites.ground_splash),
             Self::MuzzleFlash
-            | Self::FlamethrowerJet
             | Self::ImpactWood
             | Self::ImpactGlass
             | Self::Bubbles
@@ -109,7 +109,7 @@ impl BurstArchetype {
     /// idle and can be hidden.
     const fn max_lifetime_secs(self) -> f32 {
         match self {
-            Self::ExplosionFireball => 1.1,
+            Self::ExplosionFireball => 1.3,
             Self::ExplosionEmbers => 1.5,
             Self::MuzzleFlash => 0.15,
             Self::ImpactSparks => 0.55,
