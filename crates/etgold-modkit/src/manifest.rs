@@ -115,6 +115,16 @@ pub struct ModelEntry {
     /// Texture file format (`tga` or `jpg`).
     #[serde(default)]
     pub texture_format: TextureFormat,
+    /// MD3 surface name for a single-surface model, instead of the glTF material name. Set it
+    /// to the name stock `.skin` files map (e.g. `helmet`) when the model replaces a stock one.
+    #[serde(default)]
+    pub surface_name: Option<String>,
+    /// Extra shader names defined with this model's texture: the names stock `.skin` files assign
+    /// to the surface (e.g. `models/players/temperate/axis/medic/helmet`). Stock clients draw a
+    /// skinned surface with the skin's shader, so without these they would show the stock
+    /// image, or the default texture if the surface name is unknown to the skin.
+    #[serde(default)]
+    pub skin_shaders: Vec<String>,
 }
 
 impl Manifest {
@@ -173,6 +183,25 @@ impl Manifest {
             if !model.rotate_z_deg.is_finite() || model.offset.iter().any(|v| !v.is_finite()) {
                 return Err(at("rotate_z_deg and offset must be finite".to_owned()));
             }
+            if let Some(name) = &model.surface_name
+                && (name.is_empty()
+                    || name.len() > 40
+                    || !name.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b)
+                    }))
+            {
+                return Err(at(
+                    "surface_name must be 1-40 characters of a-z, 0-9, '_' or '-'".to_owned(),
+                ));
+            }
+            for shader in &model.skin_shaders {
+                check_pk3_path(shader).map_err(|m| at(format!("skin_shaders: {m}")))?;
+                if Path::new(shader).extension().is_some() {
+                    return Err(at(
+                        "skin_shaders entries must not have an extension".to_owned()
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -208,6 +237,40 @@ pub(crate) fn check_pk3_path(path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_skin_override_fields() {
+        let text = r#"
+[pack]
+name = "p"
+version = 1
+
+[[model]]
+src = "hat.glb"
+out = "models/players/temperate/axis/helmet.md3"
+shader_prefix = "models/p/hat"
+surface_name = "helmet"
+skin_shaders = ["models/players/temperate/axis/medic/helmet"]
+"#;
+        let m = Manifest::parse(text, Path::new("pack.toml")).expect("parse");
+        assert_eq!(m.model[0].surface_name.as_deref(), Some("helmet"));
+        assert_eq!(m.model[0].skin_shaders.len(), 1);
+        for bad in [
+            "surface_name = \"Helmet\"",
+            "surface_name = \"\"",
+            "skin_shaders = [\"models/x.tga\"]",
+            "skin_shaders = [\"../x\"]",
+        ] {
+            let text = format!(
+                "[pack]\nname = \"p\"\nversion = 1\n[[model]]\nsrc = \"a.glb\"\n\
+                 out = \"x.md3\"\nshader_prefix = \"s\"\n{bad}\n"
+            );
+            assert!(
+                Manifest::parse(&text, Path::new("pack.toml")).is_err(),
+                "{bad}"
+            );
+        }
+    }
 
     #[test]
     fn parses_the_documented_example() {

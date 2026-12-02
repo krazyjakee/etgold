@@ -107,6 +107,13 @@ pub fn convert(
         groups.entry(prim.material).or_default().push(i);
     }
     let single = groups.len() == 1;
+    if (entry.surface_name.is_some() || !entry.skin_shaders.is_empty()) && !single {
+        return Err(format!(
+            "surface_name / skin_shaders need a single-surface model (one glTF material), \
+             found {}",
+            groups.len()
+        ));
+    }
     let mut surfaces = Vec::new();
     let mut textures = Vec::new();
     let mut shaders = Vec::new();
@@ -119,7 +126,10 @@ pub fn convert(
             .or(first.mesh_name.as_deref())
             .or(first.node_name.as_deref())
             .unwrap_or("surface");
-        let name = unique_surface_name(base, &mut used_names);
+        let name = unique_surface_name(
+            entry.surface_name.as_deref().unwrap_or(base),
+            &mut used_names,
+        );
         let shader = if single {
             entry.shader_prefix.clone()
         } else {
@@ -156,6 +166,9 @@ pub fn convert(
             .map_err(|e| format!("surface '{name}': {e}"))?;
         textures.push((image_path.clone(), image));
         shaders.push(shader_text(&shader, &image_path, mat));
+        for skin_shader in &entry.skin_shaders {
+            shaders.push(shader_text(skin_shader, &image_path, mat));
+        }
         let surface = Md3StaticSurface {
             name,
             shader,
@@ -165,6 +178,14 @@ pub fn convert(
             triangles,
         };
         surfaces.extend(split_surface(surface, limits, &mut used_names));
+    }
+
+    if entry.surface_name.is_some() && surfaces.len() > 1 {
+        return Err(format!(
+            "surface_name: the model splits into {} surfaces (MD3 limits); skins can only \
+             name one",
+            surfaces.len()
+        ));
     }
 
     let model = Md3StaticModel {
