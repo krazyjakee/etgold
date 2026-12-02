@@ -196,14 +196,7 @@ mod tests {
         let tokens = tokenize_entity_string(src);
         assert_eq!(
             tokens,
-            vec![
-                "{",
-                "classname",
-                "worldspawn",
-                "message",
-                "Test Map",
-                "}"
-            ]
+            vec!["{", "classname", "worldspawn", "message", "Test Map", "}"]
         );
     }
 

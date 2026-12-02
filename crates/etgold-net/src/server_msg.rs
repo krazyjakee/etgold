@@ -727,17 +727,12 @@ mod tests {
                     no_delta,
                     profile,
                 );
-                let parsed = parse_client_message(
-                    &mut payload,
-                    challenge,
-                    checksum_feed,
-                    profile,
-                    |ack| {
+                let parsed =
+                    parse_client_message(&mut payload, challenge, checksum_feed, profile, |ack| {
                         assert_eq!(ack, reliable_ack);
                         server_cmd.as_slice()
-                    },
-                )
-                .unwrap();
+                    })
+                    .unwrap();
 
                 assert_eq!(parsed.server_id, server_id);
                 assert_eq!(parsed.message_acknowledge, message_ack);

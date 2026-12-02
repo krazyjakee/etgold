@@ -117,7 +117,9 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedCli, String> {
             "--port" => {
                 i += 1;
                 let val = args.get(i).ok_or("--port requires a value")?;
-                port = val.parse::<u16>().map_err(|_| format!("invalid port '{val}'"))?;
+                port = val
+                    .parse::<u16>()
+                    .map_err(|_| format!("invalid port '{val}'"))?;
             }
             "--basepath" => {
                 i += 1;
@@ -176,7 +178,9 @@ fn apply_cvar_arg(
     val: &str,
 ) -> Result<(), String> {
     if key.eq_ignore_ascii_case("net_port") {
-        *port = val.parse::<u16>().map_err(|_| format!("invalid net_port '{val}'"))?;
+        *port = val
+            .parse::<u16>()
+            .map_err(|_| format!("invalid net_port '{val}'"))?;
     } else if key.eq_ignore_ascii_case("sv_hostname") {
         config.hostname = val.to_owned();
     } else if key.eq_ignore_ascii_case("fs_basepath") {

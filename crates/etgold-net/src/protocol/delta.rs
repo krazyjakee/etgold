@@ -690,8 +690,8 @@ mod tests {
         let mut w_ps = MsgWriter::new(512);
         write_delta_playerstate(&mut w_ps, None, &ps, native).unwrap();
         let ps_bytes = w_ps.into_bytes();
-        let decoded_ps = read_delta_playerstate(&mut MsgReader::new(&ps_bytes), None, native)
-            .unwrap();
+        let decoded_ps =
+            read_delta_playerstate(&mut MsgReader::new(&ps_bytes), None, native).unwrap();
         assert_eq!(decoded_ps, ps);
     }
 }

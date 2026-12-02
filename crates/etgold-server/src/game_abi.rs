@@ -366,7 +366,10 @@ pub const fn qagame_library_name() -> &'static str {
     {
         "qagame.mp.aarch64.so"
     }
-    #[cfg(all(target_os = "linux", not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "x86_64", target_arch = "aarch64"))
+    ))]
     {
         "qagame.mp.i386.so"
     }
@@ -458,8 +461,7 @@ impl ActiveBridgeGuard {
         // unconditionally clears the TLS slot before `engine` can be moved or dropped.
         // SAFETY: `transmute` only erases the trait-object lifetime while `ActiveBridgeGuard`
         // keeps `engine` borrowed on the stack and clears TLS in `Drop`.
-        let static_raw: *mut (dyn GameEngineBridge + 'static) =
-            unsafe { std::mem::transmute(raw) };
+        let static_raw: *mut (dyn GameEngineBridge + 'static) = unsafe { std::mem::transmute(raw) };
         ACTIVE_ENGINE_BRIDGE.with(|cell| {
             *cell.borrow_mut() = Some(static_raw);
         });
@@ -765,9 +767,7 @@ unsafe fn dispatch_game_import(
             let p2 = unsafe { read_opt_vec3(a1) };
             isize::from(engine.in_pvs_ignore_portals(p1, p2))
         }
-        game_import::G_AREAS_CONNECTED => {
-            isize::from(engine.areas_connected(a0 as i32, a1 as i32))
-        }
+        game_import::G_AREAS_CONNECTED => isize::from(engine.areas_connected(a0 as i32, a1 as i32)),
         game_import::G_ENTITIES_IN_BOX => {
             // SAFETY: `a0` and `a1` point to `const vec3_t`, `a2` is `*mut i32` of length `a3`.
             let mins = unsafe { read_opt_vec3(a0) };
@@ -1135,15 +1135,8 @@ impl PmoveWorld for CollisionWorldPmoveAdapter<'_> {
         maxs: Vec3,
         content_mask: u32,
     ) -> TraceResult {
-        self.0.trace_world_and_entities(
-            start,
-            end,
-            mins,
-            maxs,
-            ENTITYNUM_NONE,
-            content_mask,
-            true,
-        )
+        self.0
+            .trace_world_and_entities(start, end, mins, maxs, ENTITYNUM_NONE, content_mask, true)
     }
 
     fn point_contents(&self, point: Vec3) -> u32 {
@@ -1212,10 +1205,8 @@ impl GameHost for BuiltinClassicGameHost {
         wire_ps.command_time = pm_ps.command_time;
         wire_ps.viewheight = STAND_VIEWHEIGHT;
 
-        self.players.insert(
-            client_num,
-            BuiltinPlayer { pm_ps, wire_ps },
-        );
+        self.players
+            .insert(client_num, BuiltinPlayer { pm_ps, wire_ps });
         Ok(())
     }
 
@@ -1281,7 +1272,12 @@ impl GameHost for BuiltinClassicGameHost {
             weapon: i32::from(cmd.weapon),
         };
         let world_adapter = CollisionWorldPmoveAdapter(engine.collision_world());
-        pmove(&mut player.pm_ps, &input, &world_adapter, &self.pmove_config);
+        pmove(
+            &mut player.pm_ps,
+            &input,
+            &world_adapter,
+            &self.pmove_config,
+        );
         player.wire_ps.command_time = player.pm_ps.command_time;
         player.wire_ps.origin = player.pm_ps.origin;
         player.wire_ps.velocity = player.pm_ps.velocity;

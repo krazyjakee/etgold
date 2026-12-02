@@ -223,7 +223,10 @@ mod tests {
             guard.check(ip, "", "pw", t0),
             RconVerdict::Denied("No rconpassword set on the server.\n")
         );
-        assert_eq!(guard.check(ip, "secret", "secret", t0), RconVerdict::RateLimited);
+        assert_eq!(
+            guard.check(ip, "secret", "secret", t0),
+            RconVerdict::RateLimited
+        );
         assert_eq!(
             guard.check(ip, "secret", "wrong", t0 + RCON_MIN_INTERVAL),
             RconVerdict::Denied("Bad rconpassword.\n")

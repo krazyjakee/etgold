@@ -117,9 +117,7 @@ pub fn generate_scripted_usercmd(
     server_time: i32,
     seed: u64,
 ) -> UserCmd {
-    let client_mix = splitmix64(
-        seed ^ (client_index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
-    );
+    let client_mix = splitmix64(seed ^ (client_index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let tick_mix = splitmix64(client_mix ^ tick);
     let base_yaw = ((client_mix & 0xFFFF) as f32 / 65536.0) * 360.0;
     let phase = (client_mix >> 16) % 32;
@@ -134,7 +132,13 @@ pub fn generate_scripted_usercmd(
     let (pitch, yaw) = match behavior {
         SwarmBehavior::Patrol => {
             cmd.forward_move = 127;
-            let yaw = (base_yaw + if (t / 40).is_multiple_of(2) { 0.0 } else { 180.0 }) % 360.0;
+            let yaw = (base_yaw
+                + if (t / 40).is_multiple_of(2) {
+                    0.0
+                } else {
+                    180.0
+                })
+                % 360.0;
             let pitch = (((t % 20) as f32) - 10.0) * 0.5;
             (pitch, yaw)
         }
@@ -556,7 +560,10 @@ mod tests {
                 let server_time = (tick as i32) * 50;
                 let a = generate_scripted_usercmd(behavior, idx, tick, server_time, seed);
                 let b = generate_scripted_usercmd(behavior, idx, tick, server_time, seed);
-                assert_eq!(a, b, "non-deterministic command for {behavior:?} tick {tick}");
+                assert_eq!(
+                    a, b,
+                    "non-deterministic command for {behavior:?} tick {tick}"
+                );
                 assert_eq!(a.server_time, server_time);
                 assert!((-127..=127).contains(&a.forward_move));
                 assert!((-127..=127).contains(&a.right_move));
@@ -635,8 +642,8 @@ mod tests {
             classic.clients()[0].client().config().profile,
             ProtocolProfile::EtLegacy
         );
-        let etgold = parse_userinfo_etgold(&classic.clients()[0].client().config().userinfo)
-            .unwrap();
+        let etgold =
+            parse_userinfo_etgold(&classic.clients()[0].client().config().userinfo).unwrap();
         assert!(
             !etgold
                 .capabilities
