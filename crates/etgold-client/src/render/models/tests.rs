@@ -763,7 +763,7 @@ fn synthetic_quad_glb_bytes() -> Vec<u8> {
 "textures":[{{"source":0}}],
 "images":[{{"bufferView":4,"mimeType":"image/png"}}],
 "accessors":[
-{{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3"}},
+{{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[-4,0,-4],"max":[4,0,4]}},
 {{"bufferView":1,"componentType":5126,"count":4,"type":"VEC3"}},
 {{"bufferView":2,"componentType":5126,"count":4,"type":"VEC2"}},
 {{"bufferView":3,"componentType":5123,"count":6,"type":"SCALAR"}}],
