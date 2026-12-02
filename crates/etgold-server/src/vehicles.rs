@@ -330,15 +330,14 @@ impl ServerVehicle {
             }
         }
 
-        let cannon_reload_byte = if spec.main_cannon_reload_ms <= 0 {
-            255
-        } else if level_time >= self.cannon_ready_time {
-            255
-        } else {
-            let remaining = (self.cannon_ready_time - level_time).max(0) as f32;
-            let frac = 1.0 - (remaining / (spec.main_cannon_reload_ms as f32)).clamp(0.0, 1.0);
-            (frac * 255.0).round().clamp(0.0, 255.0) as u8
-        };
+        let cannon_reload_byte =
+            if spec.main_cannon_reload_ms <= 0 || level_time >= self.cannon_ready_time {
+                255
+            } else {
+                let remaining = (self.cannon_ready_time - level_time).max(0) as f32;
+                let frac = 1.0 - (remaining / (spec.main_cannon_reload_ms as f32)).clamp(0.0, 1.0);
+                (frac * 255.0).round().clamp(0.0, 255.0) as u8
+            };
 
         VehicleNetState {
             entity_num: self.entity_num,

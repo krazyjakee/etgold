@@ -384,7 +384,7 @@ pub fn build_vehicle_hud(
         health_fraction,
         speed_kmh: net.forward_speed * QUAKE_UNITS_PER_SEC_TO_KMH,
         has_main_cannon: spec.main_cannon_damage > 0,
-        cannon_ready: net.cannon_reload_byte >= 255,
+        cannon_ready: net.cannon_reload_byte == u8::MAX,
         cannon_reload_fraction: f32::from(net.cannon_reload_byte) / 255.0,
         has_top_mg: spec.top_mg_damage > 0,
         top_mg_heat_fraction: f32::from(net.top_mg_heat) / 255.0,

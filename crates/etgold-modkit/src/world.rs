@@ -654,6 +654,12 @@ mod tests {
         }
 
         assert_eq!(server_tank, client_tank);
-        assert!(server_tank.origin.x > -9_000.0);
+        // 80 x 16 ms from rest: the tank accelerates to ~220 u/s and covers ~130 units.
+        assert!(
+            server_tank.origin.x > -9_100.0 && server_tank.velocity.x > 100.0,
+            "tank should drive forward out of the motor pool, got {:?} / {:?}",
+            server_tank.origin,
+            server_tank.velocity
+        );
     }
 }
