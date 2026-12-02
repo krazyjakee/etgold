@@ -156,6 +156,13 @@ pub fn handle_spawn_vfx_events(
         },
     };
 
+    // A mod `on gib { suppress blood }` binding hides the gib's own blood too (#34): the gore
+    // cloud, droplet spray, chunk blood trails and landing marks, not just `BloodPuff`s.
+    let blood_suppressed = |pos: Vec3| {
+        modfx
+            .as_deref()
+            .is_some_and(|m| m.suppresses(etgold_cgame::etgfx::StockEffect::Blood, pos))
+    };
     for event in events.read() {
         // A server `.etgfx` binding that fired here hides this stock effect (#32).
         if modfx.as_deref().is_some_and(|m| m.suppresses_vfx(event)) {
@@ -492,10 +499,13 @@ pub fn handle_spawn_vfx_events(
                 let tf = Transform::from_translation(*pos)
                     .with_rotation(rot)
                     .with_scale(Vec3::splat(s));
-                emit_gore_spray(&mut commands, &mut bursts, presets, tf);
+                let bleeds = !blood_suppressed(*pos);
+                if bleeds {
+                    emit_gore_spray(&mut commands, &mut bursts, presets, tf);
+                }
                 let models = nearest_gib_models(&gib_rigs, *pos);
                 for chunk in launch_gib_burst_chunks(models, *pos, up) {
-                    spawn_gib_chunk(&mut commands, presets, rings, &chunk, false);
+                    spawn_gib_chunk(&mut commands, presets, rings, &chunk, false, bleeds);
                 }
             }
             SpawnVfxEvent::PlayerGibs { chunks, on_fire } => {
@@ -504,9 +514,10 @@ pub fn handle_spawn_vfx_events(
                 }
                 // A thick cloud of blood and arterial spray bursting out of the body's centre,
                 // thrown along the average chunk flight direction.
-                if !chunks.is_empty() {
-                    let n = chunks.len() as f32;
-                    let center = chunks.iter().map(|c| c.pos).sum::<Vec3>() / n;
+                let n = chunks.len() as f32;
+                let center = chunks.iter().map(|c| c.pos).sum::<Vec3>() / n.max(1.0);
+                let bleeds = !blood_suppressed(center);
+                if bleeds && !chunks.is_empty() {
                     let up =
                         (chunks.iter().map(|c| c.velocity).sum::<Vec3>() / n).normalize_or(Vec3::Y);
                     let tf = Transform::from_translation(center)
@@ -515,7 +526,7 @@ pub fn handle_spawn_vfx_events(
                     emit_gore_spray(&mut commands, &mut bursts, presets, tf);
                 }
                 for chunk in chunks {
-                    spawn_gib_chunk(&mut commands, presets, rings, chunk, *on_fire);
+                    spawn_gib_chunk(&mut commands, presets, rings, chunk, *on_fire, bleeds);
                 }
             }
             SpawnVfxEvent::FlamethrowerJet {

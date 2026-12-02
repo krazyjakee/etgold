@@ -45,12 +45,16 @@ pub(super) fn emit_gore_spray(
 }
 
 /// Spawns one ballistic gib chunk (`CG_LaunchGib`) tracked by `rings.gib_chunks`.
+///
+/// `bleeds = false` (a mod `on gib { suppress blood }` binding) drops the chunk's blood trail
+/// and its blood mark on landing.
 pub(super) fn spawn_gib_chunk(
     commands: &mut Commands,
     presets: &VfxEffectPresets,
     rings: &mut TransientVfxRings,
     chunk: &PlayerGibChunk,
     on_fire: bool,
+    bleeds: bool,
 ) {
     let mut ec = commands.spawn((
         Mesh3d(presets.gib_chunk_mesh.clone()),
@@ -67,7 +71,10 @@ pub(super) fn spawn_gib_chunk(
             bounces_remaining: 3,
             bounce_factor: 0.35,
         },
-        GibChunk::default(),
+        GibChunk {
+            can_leave_mark: bleeds,
+            ..GibChunk::default()
+        },
         EphemeralVfx {
             remaining_sec: chunk.lifetime_sec,
         },
@@ -78,18 +85,20 @@ pub(super) fn spawn_gib_chunk(
         },
     ));
     ec.with_children(|child| {
-        child.spawn((
-            GibBloodTrail,
-            ParticleEffect::new(presets.fx.blood_trail.clone()),
-            EffectMaterial {
-                images: vec![presets.sprites.blood_splat.clone()],
-            },
-            EffectSpawner::new(&SpawnerSettings::rate(64.0.into())),
-            EffectProperties::default()
-                .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
-            LitParticleEmitter::new(LitParticleKind::DustOrDebris),
-            Transform::default(),
-        ));
+        if bleeds {
+            child.spawn((
+                GibBloodTrail,
+                ParticleEffect::new(presets.fx.blood_trail.clone()),
+                EffectMaterial {
+                    images: vec![presets.sprites.blood_splat.clone()],
+                },
+                EffectSpawner::new(&SpawnerSettings::rate(64.0.into())),
+                EffectProperties::default()
+                    .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
+                LitParticleEmitter::new(LitParticleKind::DustOrDebris),
+                Transform::default(),
+            ));
+        }
         if on_fire {
             child.spawn((
                 ParticleEffect::new(presets.fx.fire.clone()),
