@@ -2198,7 +2198,7 @@ mod tests {
             MASK_SOLID,
         );
         assert!(!box_hit.start_solid && !box_hit.all_solid);
-        assert!((box_hit.end_pos.x - 84.0).abs() < 0.1);
+        assert!((box_hit.end_pos.x - (84.0 - SURFACE_CLIP_EPSILON)).abs() < 1e-3);
         assert_eq!(box_hit.plane_normal, -Vec3::X);
         assert_eq!(box_hit.surface_flags, SURF_METAL);
         assert_eq!(box_hit.contents, CONTENTS_SOLID);
@@ -2214,7 +2214,7 @@ mod tests {
             MASK_PLAYERSOLID,
         );
         assert!(!cap_hit.start_solid && !cap_hit.all_solid);
-        assert!((cap_hit.end_pos.x - 82.0).abs() < 0.1);
+        assert!((cap_hit.end_pos.x - (82.0 - SURFACE_CLIP_EPSILON)).abs() < 1e-3);
         assert_eq!(cap_hit.plane_normal, -Vec3::X);
         assert_eq!(cap_hit.contents, CONTENTS_SOLID);
 
@@ -2289,7 +2289,7 @@ mod tests {
             angles,
         );
         assert!(tr.fraction < 1.0);
-        assert!((tr.end_pos.x - 192.0).abs() < 0.1);
+        assert!((tr.end_pos.x - (192.0 - SURFACE_CLIP_EPSILON)).abs() < 1e-3);
         assert!((tr.plane_normal - (-Vec3::X)).length() < 1e-3);
 
         assert_eq!(
@@ -2332,7 +2332,7 @@ mod tests {
             false,
         );
         assert_eq!(ent_hit.entity_num, 42);
-        assert!((ent_hit.end_pos.x - 192.0).abs() < 0.1);
+        assert!((ent_hit.end_pos.x - (192.0 - SURFACE_CLIP_EPSILON)).abs() < 1e-3);
 
         let ignored = world.trace_world_and_entities(
             Vec3::new(100.0, 0.0, 64.0),
