@@ -688,9 +688,7 @@ pub fn select_entities_for_observer(
                 .priority_accumulator
                 .entry(num)
                 .or_insert(0.0);
-            *acc = (*acc + inc)
-                .max(PRIORITY_SEND_THRESHOLD)
-                .min(MAX_ACCUMULATED_PRIORITY);
+            *acc = (*acc + inc).clamp(PRIORITY_SEND_THRESHOLD, MAX_ACCUMULATED_PRIORITY);
             eligible.push((*acc, idx));
         }
     }
