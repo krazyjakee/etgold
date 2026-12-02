@@ -721,7 +721,7 @@ pub fn spawn_player_gibs_system(
     }
     let gore = gore.map(|g| *g).unwrap_or_default();
     let clip = session.link.clipmap.as_deref();
-    let legacy = session.cgame.events.profile() == ProtocolProfile::EtLegacy;
+    let legacy = session.cgame.events.profile() != ProtocolProfile::Et260b;
     let entities = session.cgame.interpolated_entities();
     let rng = &mut *rng;
 

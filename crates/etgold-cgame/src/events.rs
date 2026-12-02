@@ -234,7 +234,7 @@ impl EventDispatcher {
     fn decode(&self, raw: i32) -> EntityEvent {
         match self.profile {
             // ETGold's internal numbering (ET:Legacy's plus the vanilla-only events).
-            ProtocolProfile::EtLegacy => EntityEvent::from_raw(raw),
+            ProtocolProfile::EtLegacy | ProtocolProfile::EtGoldNative => EntityEvent::from_raw(raw),
             ProtocolProfile::Et260b => EntityEvent::from_raw_for_profile(raw, self.profile),
         }
     }

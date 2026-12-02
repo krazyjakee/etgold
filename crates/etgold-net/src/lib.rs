@@ -28,6 +28,8 @@ pub mod protocol;
 pub mod server_cmd;
 pub mod server_msg;
 pub mod snapshot;
+#[cfg(any(test, feature = "load-test-swarm"))]
+pub mod swarm;
 pub mod systeminfo;
 pub mod transport;
 
@@ -98,13 +100,18 @@ pub use pacing::{
     create_new_usercmds_with_interval, is_lan_address, ready_to_send_packet, send_packet_if_ready,
 };
 pub use protocol::{
-    ANIM_BITS, CMD_BACKUP, CMD_MASK, ClcOp, ENTITY_STATE_FIELDS, ENTITYNUM_NONE, EntityState,
-    FLOAT_INT_BIAS, FLOAT_INT_BITS, GENTITYNUM_BITS, MAX_CONFIGSTRINGS, MAX_GENTITIES,
-    MAX_HOLDABLE, MAX_MAP_AREA_BYTES, MAX_PACKET_USERCMDS, MAX_PERSISTANT, MAX_POWERUPS,
-    MAX_PS_EVENTS, MAX_RELIABLE_COMMANDS, MAX_STATS, MAX_WEAPONS, NetFieldSpec, PACKET_BACKUP,
-    PACKET_MASK, PLAYER_STATE_FIELDS, PROTOCOL_VERSION, PlayerState, ProtocolProfile, SvcOp,
-    Trajectory, TrajectoryType, UserCmd, buttons, read_delta_entity, read_delta_playerstate,
-    read_delta_usercmd_key, write_delta_entity, write_delta_playerstate, write_delta_usercmd_key,
+    ANIM_BITS, CLASSIC_MAX_CLIENTS, CMD_BACKUP, CMD_MASK, ClcOp, ClientBitset,
+    ENTITY_STATE_FIELDS, ENTITYNUM_NONE, EntityState, FLOAT_INT_BIAS, FLOAT_INT_BITS,
+    GENTITYNUM_BITS, MAX_CLIENT_BITSET_BYTES, MAX_CONFIGSTRINGS, MAX_GENTITIES, MAX_HOLDABLE,
+    MAX_MAP_AREA_BYTES, MAX_PACKET_USERCMDS, MAX_PERSISTANT, MAX_POWERUPS, MAX_PS_EVENTS,
+    MAX_RELIABLE_COMMANDS, MAX_STATS, MAX_WEAPONS, NATIVE_ENTITY_STATE_FIELDS,
+    NATIVE_ENTITYNUM_NONE, NATIVE_GENTITYNUM_BITS, NATIVE_MAX_CLIENTS, NATIVE_MAX_GENTITIES,
+    NATIVE_PLAYER_STATE_FIELDS, NetFieldSpec, PACKET_BACKUP, PACKET_MASK, PLAYER_STATE_FIELDS,
+    POSITION_COARSE_STEP, POSITION_FULL_DISTANCE_SQ, POSITION_MEDIUM_DISTANCE_SQ,
+    POSITION_MEDIUM_STEP, PROTOCOL_VERSION, PlayerState, PositionPrecision, ProtocolProfile, SvcOp,
+    Trajectory, TrajectoryType, UserCmd, buttons, quantize_position, read_delta_entity,
+    read_delta_playerstate, read_delta_usercmd_key, select_position_precision, write_delta_entity,
+    write_delta_playerstate, write_delta_usercmd_key,
 };
 pub use server_cmd::{
     ERR_BCS_OVERFLOW, ERR_CS_RANGE, ERR_RELIABLE_CYCLED_OUT, ServerCommandAction,
@@ -123,13 +130,18 @@ pub use snapshot::{
     parse_packet_entities, parse_server_message, write_download_block, write_gamestate,
     write_snapshot,
 };
+#[cfg(any(test, feature = "load-test-swarm"))]
+pub use swarm::{
+    DEFAULT_SWARM_TICK_MS, LoadTestSwarm, MAX_SWARM_CLIENTS, SwarmBehavior, SwarmClient,
+    SwarmConfig, SwarmStats, generate_scripted_usercmd,
+};
 pub use systeminfo::{
-    CS_SVCVAR, CS_SYSTEMINFO, ET_VERSION, ETGOLD_CLIENT_VERSION, ETGOLD_USERINFO_KEY,
-    EtGoldCapabilities, EtGoldUserInfo, MAX_ETGOLD_USERINFO_LEN, MAX_SEMVER_LEN, SemVer,
-    SystemInfoChange, apply_system_info, client_etgold_userinfo, client_uinfo,
-    current_client_semver, format_etgold_userinfo, invalid_game_dir, is_client_compatible,
-    parse_etgold_userinfo, parse_semver, parse_userinfo_etgold, satisfies_etgold_min,
-    sync_userinfo_cvars,
+    CS_SVCVAR, CS_SYSTEMINFO, ET_VERSION, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY,
+    ETGOLD_USERINFO_KEY, EtGoldCapabilities, EtGoldUserInfo, MAX_ETGOLD_USERINFO_LEN,
+    MAX_SEMVER_LEN, SemVer, SystemInfoChange, apply_system_info, client_etgold_userinfo,
+    client_uinfo, current_client_semver, format_etgold_userinfo, invalid_game_dir,
+    is_client_compatible, parse_etgold_userinfo, parse_semver, parse_systeminfo_profile,
+    parse_userinfo_etgold, satisfies_etgold_min, sync_userinfo_cvars,
 };
 pub use transport::{
     DEFAULT_RECV_BUFFER_SIZE, DEFAULT_SEND_BUFFER_SIZE, UdpTransport, UdpTransportConfig,

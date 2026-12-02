@@ -14,6 +14,8 @@ use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign};
 use etgold_cvar::{CvarError, CvarFlags, CvarRegistry, InfoString};
 use serde::{Deserialize, Serialize};
 
+use crate::protocol::ProtocolProfile;
+
 /// `CS_SYSTEMINFO` configstring index.
 pub const CS_SYSTEMINFO: u16 = 1;
 /// ET:Legacy `CS_SVCVAR` configstring index (`sv_cvar` restrictions).
@@ -30,6 +32,9 @@ pub const ET_VERSION: &str = "ET Legacy v2.83.2 linux-x86_64";
 /// Userinfo key sent by ETGold clients (`<semver> <capability-hex>`). Legacy ET 2.60b and
 /// ET:Legacy servers ignore unknown userinfo keys.
 pub const ETGOLD_USERINFO_KEY: &str = "etgold";
+/// `CS_SYSTEMINFO` key advertised by ETGold servers to select the wire [`ProtocolProfile`]
+/// (`"native"` -> [`ProtocolProfile::EtGoldNative`], `"classic"` -> [`ProtocolProfile::EtLegacy`]).
+pub const ETGOLD_PROFILE_KEY: &str = "etgold_profile";
 /// Semantic version string of this ETGold build (workspace crate version).
 pub const ETGOLD_CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Maximum accepted byte length of an untrusted semantic version string (`u32.u32.u32`).
@@ -318,6 +323,23 @@ pub fn parse_etgold_userinfo(value: &str) -> Option<EtGoldUserInfo> {
 pub fn parse_userinfo_etgold(info: &InfoString) -> Option<EtGoldUserInfo> {
     info.get(ETGOLD_USERINFO_KEY)
         .and_then(parse_etgold_userinfo)
+}
+
+/// Parses the [`ETGOLD_PROFILE_KEY`] (`etgold_profile`) key from a `CS_SYSTEMINFO` [`InfoString`].
+///
+/// - `"native"` (case-insensitive, trimmed) -> `Some(ProtocolProfile::EtGoldNative)`
+/// - `"classic"` (case-insensitive, trimmed) -> `Some(ProtocolProfile::EtLegacy)`
+/// - Absent or unrecognized value -> `None`
+#[must_use]
+pub fn parse_systeminfo_profile(sys: &InfoString) -> Option<ProtocolProfile> {
+    let raw = sys.get(ETGOLD_PROFILE_KEY)?.trim();
+    if raw.eq_ignore_ascii_case("native") {
+        Some(ProtocolProfile::EtGoldNative)
+    } else if raw.eq_ignore_ascii_case("classic") {
+        Some(ProtocolProfile::EtLegacy)
+    } else {
+        None
+    }
 }
 
 /// Client flag bits in `cg_uinfo` (`CGF_*`, `bg_public.h`).
@@ -755,5 +777,32 @@ mod tests {
         ] {
             assert_eq!(parse_semver(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn systeminfo_profile_switch_parsing() {
+        let native = InfoString::parse(r"\sv_serverid\7\etgold_profile\native");
+        assert_eq!(
+            parse_systeminfo_profile(&native),
+            Some(ProtocolProfile::EtGoldNative)
+        );
+
+        let native_ci = InfoString::parse(r"\etgold_profile\ NATIVE ");
+        assert_eq!(
+            parse_systeminfo_profile(&native_ci),
+            Some(ProtocolProfile::EtGoldNative)
+        );
+
+        let classic = InfoString::parse(r"\etgold_profile\classic");
+        assert_eq!(
+            parse_systeminfo_profile(&classic),
+            Some(ProtocolProfile::EtLegacy)
+        );
+
+        let absent = InfoString::parse(r"\sv_serverid\7\sv_fps\20");
+        assert_eq!(parse_systeminfo_profile(&absent), None);
+
+        let unknown = InfoString::parse(r"\etgold_profile\experimental");
+        assert_eq!(parse_systeminfo_profile(&unknown), None);
     }
 }

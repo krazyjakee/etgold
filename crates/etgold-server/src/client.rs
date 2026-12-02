@@ -13,6 +13,7 @@ use etgold_net::{
 };
 
 use crate::pure::ClientDownload;
+use crate::timing::ClientTimingGuard;
 
 /// Lifecycle state of a server client slot (`clientState_t`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +82,8 @@ pub struct ServerClient {
     pub snapshot_ring: Vec<Option<Snapshot>>,
     /// Active `.pk3` download transfer, if any.
     pub download: Option<ClientDownload>,
+    /// Per-client command timing / speedhack / antiwarp validator (#51).
+    pub timing_guard: ClientTimingGuard,
     /// Display score for `statusResponse`.
     pub score: i32,
     /// Estimated ping in milliseconds for `statusResponse`.
@@ -125,6 +128,7 @@ impl ServerClient {
             gamestate_sent: false,
             snapshot_ring: vec![None; PACKET_BACKUP],
             download: None,
+            timing_guard: ClientTimingGuard::new(0),
             score: 0,
             ping_ms: 0,
         }
@@ -321,6 +325,7 @@ impl ServerClient {
         self.delta_message = -1;
         self.force_no_delta = true;
         self.download = None;
+        self.timing_guard = ClientTimingGuard::new(0);
         self.snapshot_ring.fill(None);
     }
 }

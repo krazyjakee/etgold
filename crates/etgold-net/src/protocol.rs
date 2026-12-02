@@ -4,6 +4,9 @@
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
+use crate::error::NetError;
+use crate::msg::{MsgReader, MsgWriter};
+
 mod delta;
 mod netfields;
 
@@ -22,6 +25,40 @@ pub const GENTITYNUM_BITS: i32 = 10;
 pub const MAX_GENTITIES: usize = 1 << (GENTITYNUM_BITS as usize);
 /// Sentinel entity number indicating entity removal / end of packet entities (`MAX_GENTITIES - 1`).
 pub const ENTITYNUM_NONE: i32 = (MAX_GENTITIES as i32) - 1;
+/// Entity index bit width for [`ProtocolProfile::EtGoldNative`] (`13` bits = `8192` entities).
+pub const NATIVE_GENTITYNUM_BITS: i32 = 13;
+/// Maximum number of networked entities for [`ProtocolProfile::EtGoldNative`] (`8192`).
+pub const NATIVE_MAX_GENTITIES: usize = 1 << (NATIVE_GENTITYNUM_BITS as usize);
+/// Sentinel entity number for [`ProtocolProfile::EtGoldNative`] (`8191`).
+pub const NATIVE_ENTITYNUM_NONE: i32 = (NATIVE_MAX_GENTITIES as i32) - 1;
+/// Maximum client slots in classic Protocol 84 (`Et260b` / `EtLegacy`).
+pub const CLASSIC_MAX_CLIENTS: usize = 64;
+/// Maximum client slots in [`ProtocolProfile::EtGoldNative`].
+pub const NATIVE_MAX_CLIENTS: usize = 128;
+/// Maximum byte length of a [`ClientBitset`] (`NATIVE_MAX_CLIENTS / 8 = 16`).
+pub const MAX_CLIENT_BITSET_BYTES: usize = NATIVE_MAX_CLIENTS / 8;
+
+const fn widen_entity_num_fields<const N: usize>(
+    mut fields: [NetFieldSpec; N],
+    indices: &[usize],
+) -> [NetFieldSpec; N] {
+    let mut i = 0;
+    while i < indices.len() {
+        let idx = indices[i];
+        assert!(fields[idx].bits == GENTITYNUM_BITS);
+        fields[idx].bits = NATIVE_GENTITYNUM_BITS;
+        i += 1;
+    }
+    fields
+}
+
+/// `entityStateFields[]` for [`ProtocolProfile::EtGoldNative`] with 13-bit entity indices.
+pub const NATIVE_ENTITY_STATE_FIELDS: [NetFieldSpec; 71] =
+    widen_entity_num_fields(ENTITY_STATE_FIELDS, &[34, 35, 36]);
+
+/// `playerStateFields[]` for [`ProtocolProfile::EtGoldNative`] with 13-bit entity indices.
+pub const NATIVE_PLAYER_STATE_FIELDS: [NetFieldSpec; 77] =
+    widen_entity_num_fields(PLAYER_STATE_FIELDS, &[20]);
 /// Animation index bit width (`ANIM_BITS`).
 pub const ANIM_BITS: i32 = 10;
 /// Maximum configstrings (`MAX_CONFIGSTRINGS`).
@@ -91,7 +128,7 @@ pub mod buttons {
     pub const WBUTTON_PRONE: u8 = 128;
 }
 
-/// Target server wire dialect isolating vanilla ET 2.60b vs ET:Legacy quirks.
+/// Target server wire dialect isolating vanilla ET 2.60b, ET:Legacy, and ETGold Native.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProtocolProfile {
     /// Vanilla Wolfenstein: Enemy Territory 2.60b (`etmain`).
@@ -99,6 +136,8 @@ pub enum ProtocolProfile {
     /// ET:Legacy (`etlded`, `legacy` mod / compatible Protocol 84 extensions).
     #[default]
     EtLegacy,
+    /// ETGold Native extended profile (128 clients, 8192 entities, 13-bit entity indices).
+    EtGoldNative,
 }
 
 impl ProtocolProfile {
@@ -114,16 +153,64 @@ impl ProtocolProfile {
         matches!(self, Self::Et260b)
     }
 
+    /// Wire bit width used for entity indices (`10` for Classic, `13` for [`Self::EtGoldNative`]).
+    #[must_use]
+    pub const fn entity_num_bits(self) -> i32 {
+        match self {
+            Self::Et260b | Self::EtLegacy => GENTITYNUM_BITS,
+            Self::EtGoldNative => NATIVE_GENTITYNUM_BITS,
+        }
+    }
+
+    /// Maximum networked entity count (`1024` for Classic, `8192` for [`Self::EtGoldNative`]).
+    #[must_use]
+    pub const fn max_gentities(self) -> usize {
+        match self {
+            Self::Et260b | Self::EtLegacy => MAX_GENTITIES,
+            Self::EtGoldNative => NATIVE_MAX_GENTITIES,
+        }
+    }
+
+    /// Sentinel entity number (`1023` for Classic, `8191` for [`Self::EtGoldNative`]).
+    #[must_use]
+    pub const fn entitynum_none(self) -> i32 {
+        match self {
+            Self::Et260b | Self::EtLegacy => ENTITYNUM_NONE,
+            Self::EtGoldNative => NATIVE_ENTITYNUM_NONE,
+        }
+    }
+
+    /// Maximum client slots (`64` for Classic, `128` for [`Self::EtGoldNative`]).
+    #[must_use]
+    pub const fn max_clients(self) -> usize {
+        match self {
+            Self::Et260b | Self::EtLegacy => CLASSIC_MAX_CLIENTS,
+            Self::EtGoldNative => NATIVE_MAX_CLIENTS,
+        }
+    }
+
+    /// Returns `true` when this profile uses the ETGold Native extended wire layout.
+    #[must_use]
+    pub const fn is_native(self) -> bool {
+        matches!(self, Self::EtGoldNative)
+    }
+
     /// Canonical `entityState_t` netfield table for this profile.
     #[must_use]
     pub const fn entity_state_fields(self) -> &'static [NetFieldSpec] {
-        &ENTITY_STATE_FIELDS
+        match self {
+            Self::Et260b | Self::EtLegacy => &ENTITY_STATE_FIELDS,
+            Self::EtGoldNative => &NATIVE_ENTITY_STATE_FIELDS,
+        }
     }
 
     /// Canonical `playerState_t` netfield table for this profile.
     #[must_use]
     pub const fn player_state_fields(self) -> &'static [NetFieldSpec] {
-        &PLAYER_STATE_FIELDS
+        match self {
+            Self::Et260b | Self::EtLegacy => &PLAYER_STATE_FIELDS,
+            Self::EtGoldNative => &NATIVE_PLAYER_STATE_FIELDS,
+        }
     }
 }
 
@@ -970,5 +1057,319 @@ impl UserCmd {
         self.angles[0] = i32::from(crate::msg::angle2short(pitch) as u16);
         self.angles[1] = i32::from(crate::msg::angle2short(yaw) as u16);
         self.angles[2] = i32::from(crate::msg::angle2short(roll) as u16);
+    }
+}
+
+/// Variable-length wire bitset covering `0..=128` client slots (`MAX_CLIENT_BITSET_BYTES = 16`).
+///
+/// Serializes as a 1-byte length prefix (`0..=16`) followed by that many little-endian bitmask
+/// bytes, using zero heap allocations and rejecting oversized wire lengths before reading payload.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ClientBitset {
+    bytes: [u8; MAX_CLIENT_BITSET_BYTES],
+    byte_len: u8,
+}
+
+impl ClientBitset {
+    /// Create a zeroed bitset sized for `num_clients` slots (clamped to [`NATIVE_MAX_CLIENTS`]).
+    #[must_use]
+    pub const fn new(num_clients: usize) -> Self {
+        let clamped = if num_clients > NATIVE_MAX_CLIENTS {
+            NATIVE_MAX_CLIENTS
+        } else {
+            num_clients
+        };
+        Self {
+            bytes: [0u8; MAX_CLIENT_BITSET_BYTES],
+            byte_len: clamped.div_ceil(8) as u8,
+        }
+    }
+
+    /// Create a zeroed bitset sized for `profile.max_clients()`.
+    #[must_use]
+    pub const fn for_profile(profile: ProtocolProfile) -> Self {
+        Self::new(profile.max_clients())
+    }
+
+    /// Active wire byte length (`0..=MAX_CLIENT_BITSET_BYTES`).
+    #[must_use]
+    pub const fn byte_len(&self) -> usize {
+        self.byte_len as usize
+    }
+
+    /// Number of addressable bit slots (`byte_len * 8`).
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        (self.byte_len as usize) * 8
+    }
+
+    /// Borrow the active bitset bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.byte_len)]
+    }
+
+    /// Set the bit for client `slot`. Out-of-range slots are ignored without panicking.
+    pub fn set(&mut self, slot: usize) {
+        let byte_idx = slot >> 3;
+        if byte_idx < usize::from(self.byte_len) {
+            self.bytes[byte_idx] |= 1u8 << (slot & 7);
+        }
+    }
+
+    /// Clear the bit for client `slot`. Out-of-range slots are ignored without panicking.
+    pub fn clear(&mut self, slot: usize) {
+        let byte_idx = slot >> 3;
+        if byte_idx < usize::from(self.byte_len) {
+            self.bytes[byte_idx] &= !(1u8 << (slot & 7));
+        }
+    }
+
+    /// Returns `true` if client `slot` is set in this bitset.
+    #[must_use]
+    pub const fn contains(&self, slot: usize) -> bool {
+        let byte_idx = slot >> 3;
+        if byte_idx >= self.byte_len as usize {
+            return false;
+        }
+        (self.bytes[byte_idx] & (1u8 << (slot & 7))) != 0
+    }
+
+    /// Count the number of set client bits.
+    #[must_use]
+    pub fn count_ones(&self) -> u32 {
+        self.as_bytes().iter().map(|b| b.count_ones()).sum()
+    }
+
+    /// Returns `true` when no client bits are set.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.count_ones() == 0
+    }
+
+    /// Serialize this bitset to `writer` as a 1-byte length followed by its active bytes.
+    pub fn write_to(&self, writer: &mut MsgWriter) -> Result<(), NetError> {
+        writer.write_byte(self.byte_len)?;
+        writer.write_data(self.as_bytes())
+    }
+
+    /// Read a bounded [`ClientBitset`] from `reader`, rejecting lengths past
+    /// [`MAX_CLIENT_BITSET_BYTES`] so untrusted packets cannot OOM or over-read.
+    pub fn read_from(reader: &mut MsgReader<'_>) -> Result<Self, NetError> {
+        let byte_len = usize::from(reader.read_byte()?);
+        if byte_len > MAX_CLIENT_BITSET_BYTES {
+            return Err(NetError::Protocol(format!(
+                "client bitset byte length {byte_len} exceeds maximum {MAX_CLIENT_BITSET_BYTES}"
+            )));
+        }
+        let mut bytes = [0u8; MAX_CLIENT_BITSET_BYTES];
+        for slot in &mut bytes[..byte_len] {
+            *slot = reader.read_byte()?;
+        }
+        Ok(Self {
+            bytes,
+            byte_len: byte_len as u8,
+        })
+    }
+}
+
+/// Squared distance threshold (id Tech 3 units^2) within which full float precision is kept
+/// (`1024` units).
+pub const POSITION_FULL_DISTANCE_SQ: f32 = 1024.0 * 1024.0;
+/// Squared distance threshold (id Tech 3 units^2) within which medium (4-unit) quantization is
+/// used (`4096` units); beyond this, coarse (16-unit) quantization applies.
+pub const POSITION_MEDIUM_DISTANCE_SQ: f32 = 4096.0 * 4096.0;
+/// Grid step in id Tech 3 units for [`PositionPrecision::Medium`].
+pub const POSITION_MEDIUM_STEP: f32 = 4.0;
+/// Grid step in id Tech 3 units for [`PositionPrecision::Coarse`].
+pub const POSITION_COARSE_STEP: f32 = 16.0;
+
+/// Distance-tiered spatial quantization precision for entity positions and coarse sound origins.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PositionPrecision {
+    /// Full floating-point precision (near the viewer).
+    #[default]
+    Full,
+    /// Quantized to a 4-unit grid (mid-to-far entities).
+    Medium,
+    /// Quantized to a 16-unit grid (very distant entities or out-of-sight coarse sound origins).
+    Coarse,
+}
+
+impl PositionPrecision {
+    /// Grid step in id Tech 3 units, or `0.0` for [`Self::Full`].
+    #[must_use]
+    pub const fn grid_step(self) -> f32 {
+        match self {
+            Self::Full => 0.0,
+            Self::Medium => POSITION_MEDIUM_STEP,
+            Self::Coarse => POSITION_COARSE_STEP,
+        }
+    }
+}
+
+/// Select a [`PositionPrecision`] tier from the squared distance (`distance_sq`, in id Tech 3
+/// units^2) between viewer and entity.
+#[must_use]
+pub fn select_position_precision(distance_sq: f32) -> PositionPrecision {
+    if distance_sq.is_nan() || distance_sq <= POSITION_FULL_DISTANCE_SQ {
+        PositionPrecision::Full
+    } else if distance_sq <= POSITION_MEDIUM_DISTANCE_SQ {
+        PositionPrecision::Medium
+    } else {
+        PositionPrecision::Coarse
+    }
+}
+
+/// Quantize `pos` (id Tech 3 Z-up) according to `precision`.
+///
+/// - [`PositionPrecision::Full`]: returned unmodified.
+/// - [`PositionPrecision::Medium`]: snapped to the nearest 4-unit grid point.
+/// - [`PositionPrecision::Coarse`]: snapped to the nearest 16-unit grid point.
+///
+/// Non-finite components are replaced with `0.0` so quantized coordinates stay well-formed.
+#[must_use]
+pub fn quantize_position(pos: Vec3, precision: PositionPrecision) -> Vec3 {
+    let step = precision.grid_step();
+    if step == 0.0 {
+        return pos;
+    }
+    let snap = |v: f32| -> f32 {
+        if !v.is_finite() {
+            return 0.0;
+        }
+        let q = (v / step).round() * step;
+        if q == 0.0 { 0.0 } else { q }
+    };
+    Vec3::new(snap(pos.x), snap(pos.y), snap(pos.z))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_profile_limits_and_native_fields() {
+        for classic in [ProtocolProfile::Et260b, ProtocolProfile::EtLegacy] {
+            assert_eq!(classic.entity_num_bits(), GENTITYNUM_BITS);
+            assert_eq!(classic.max_gentities(), MAX_GENTITIES);
+            assert_eq!(classic.entitynum_none(), ENTITYNUM_NONE);
+            assert_eq!(classic.max_clients(), CLASSIC_MAX_CLIENTS);
+            assert!(!classic.is_native());
+            assert_eq!(classic.entity_state_fields().len(), 71);
+            assert_eq!(classic.entity_state_fields()[34].bits, 10);
+            assert_eq!(classic.player_state_fields()[20].bits, 10);
+        }
+
+        let native = ProtocolProfile::EtGoldNative;
+        assert_eq!(native.protocol_version(), PROTOCOL_VERSION);
+        assert!(!native.strip_high_ascii());
+        assert_eq!(native.entity_num_bits(), NATIVE_GENTITYNUM_BITS);
+        assert_eq!(native.max_gentities(), NATIVE_MAX_GENTITIES);
+        assert_eq!(native.entitynum_none(), NATIVE_ENTITYNUM_NONE);
+        assert_eq!(native.max_clients(), NATIVE_MAX_CLIENTS);
+        assert!(native.is_native());
+        assert_eq!(native.entity_state_fields()[34].bits, 13);
+        assert_eq!(native.entity_state_fields()[35].bits, 13);
+        assert_eq!(native.entity_state_fields()[36].bits, 13);
+        assert_eq!(native.player_state_fields()[20].bits, 13);
+    }
+
+    #[test]
+    fn client_bitset_roundtrip_64_and_128_and_hostile_length() {
+        // 64-client classic bitset.
+        let mut bs64 = ClientBitset::new(CLASSIC_MAX_CLIENTS);
+        assert_eq!(bs64.byte_len(), 8);
+        assert_eq!(bs64.capacity(), 64);
+        assert!(bs64.is_empty());
+        bs64.set(0);
+        bs64.set(31);
+        bs64.set(63);
+        bs64.set(64); // out of range -> ignored
+        bs64.set(999);
+        assert_eq!(bs64.count_ones(), 3);
+        assert!(bs64.contains(0) && bs64.contains(31) && bs64.contains(63));
+        assert!(!bs64.contains(64));
+        bs64.clear(31);
+        assert!(!bs64.contains(31));
+        assert_eq!(bs64.count_ones(), 2);
+
+        let mut w = MsgWriter::new(64);
+        bs64.write_to(&mut w).unwrap();
+        let bytes = w.into_bytes();
+        let decoded64 = ClientBitset::read_from(&mut MsgReader::new(&bytes)).unwrap();
+        assert_eq!(decoded64, bs64);
+
+        // 128-client native bitset.
+        let mut bs128 = ClientBitset::for_profile(ProtocolProfile::EtGoldNative);
+        assert_eq!(bs128.byte_len(), MAX_CLIENT_BITSET_BYTES);
+        assert_eq!(bs128.capacity(), 128);
+        for slot in [0usize, 1, 63, 64, 95, 127] {
+            bs128.set(slot);
+        }
+        bs128.set(128); // out of range -> ignored
+        assert_eq!(bs128.count_ones(), 6);
+        assert!(bs128.contains(64) && bs128.contains(127) && !bs128.contains(128));
+
+        let mut w128 = MsgWriter::new(64);
+        bs128.write_to(&mut w128).unwrap();
+        let bytes128 = w128.into_bytes();
+        let decoded128 = ClientBitset::read_from(&mut MsgReader::new(&bytes128)).unwrap();
+        assert_eq!(decoded128, bs128);
+
+        // Hostile oversized length must be rejected before reading payload.
+        for bad_len in [MAX_CLIENT_BITSET_BYTES as u8 + 1, 100, u8::MAX] {
+            let mut w_bad = MsgWriter::new(32);
+            w_bad.write_byte(bad_len).unwrap();
+            let raw = w_bad.into_bytes();
+            let err = ClientBitset::read_from(&mut MsgReader::new(&raw));
+            assert!(matches!(err, Err(NetError::Protocol(_))), "len {bad_len}");
+        }
+    }
+
+    #[test]
+    fn position_precision_tiers_and_quantization() {
+        assert_eq!(select_position_precision(0.0), PositionPrecision::Full);
+        assert_eq!(
+            select_position_precision(POSITION_FULL_DISTANCE_SQ),
+            PositionPrecision::Full
+        );
+        assert_eq!(
+            select_position_precision(POSITION_FULL_DISTANCE_SQ + 1.0),
+            PositionPrecision::Medium
+        );
+        assert_eq!(
+            select_position_precision(POSITION_MEDIUM_DISTANCE_SQ),
+            PositionPrecision::Medium
+        );
+        assert_eq!(
+            select_position_precision(POSITION_MEDIUM_DISTANCE_SQ + 1.0),
+            PositionPrecision::Coarse
+        );
+        assert_eq!(
+            select_position_precision(f32::NAN),
+            PositionPrecision::Full
+        );
+        assert_eq!(
+            select_position_precision(f32::INFINITY),
+            PositionPrecision::Coarse
+        );
+
+        let pos = Vec3::new(101.7, -25.2, 63.9);
+        assert_eq!(quantize_position(pos, PositionPrecision::Full), pos);
+        assert_eq!(
+            quantize_position(pos, PositionPrecision::Medium),
+            Vec3::new(100.0, -24.0, 64.0)
+        );
+        assert_eq!(
+            quantize_position(pos, PositionPrecision::Coarse),
+            Vec3::new(96.0, -32.0, 64.0)
+        );
+
+        // Non-finite components and `-0.0` are sanitized safely.
+        let edge = Vec3::new(-0.1, f32::NAN, f32::INFINITY);
+        let q = quantize_position(edge, PositionPrecision::Medium);
+        assert_eq!(q, Vec3::ZERO);
+        assert!(!q.x.is_sign_negative());
     }
 }

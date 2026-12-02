@@ -10,11 +10,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::NetError;
 use crate::msg::{MAX_MSGLEN, MsgReader, MsgWriter};
+#[cfg(test)]
+use crate::protocol::{ENTITYNUM_NONE, GENTITYNUM_BITS};
 use crate::protocol::{
-    ENTITYNUM_NONE, EntityState, GENTITYNUM_BITS, MAX_CONFIGSTRINGS, MAX_GENTITIES,
-    MAX_MAP_AREA_BYTES, PACKET_BACKUP, PACKET_MASK, PlayerState, ProtocolProfile, SvcOp,
-    read_delta_entity, read_delta_entity_opt, read_delta_playerstate, write_delta_entity,
-    write_delta_playerstate,
+    EntityState, MAX_CONFIGSTRINGS, MAX_GENTITIES, MAX_MAP_AREA_BYTES, NATIVE_MAX_GENTITIES,
+    PACKET_BACKUP, PACKET_MASK, PlayerState, ProtocolProfile, SvcOp, read_delta_entity,
+    read_delta_entity_opt, read_delta_playerstate, write_delta_entity, write_delta_playerstate,
 };
 
 /// Sentinel block index indicating a WWW HTTP download redirect (`DLTYPE_WWW = -1`).
@@ -31,9 +32,9 @@ pub struct Gamestate {
     pub server_command_sequence: i32,
     /// Configstring table (`0..1024`), where `0 = CS_SERVERINFO` and `1 = CS_SYSTEMINFO`.
     pub configstrings: BTreeMap<u16, String>,
-    /// Entity baselines keyed by entity index (`0..1024`).
+    /// Entity baselines keyed by entity index (`0..1024` Classic, `0..8192` Native).
     pub baselines: BTreeMap<u16, EntityState>,
-    /// Local client slot number (`0..63`).
+    /// Local client slot number (`0..63` Classic, `0..127` Native).
     pub client_num: i32,
     /// Checksum feed used for `sv_pure 1` pak checksums and `clc_move` delta keys.
     pub checksum_feed: i32,
@@ -280,12 +281,19 @@ impl SnapshotHistory {
     }
 
     /// Populate the flat entity baseline table from a sparse map without cloning the map.
+    ///
+    /// Keeps the compact [`MAX_GENTITIES`] (`1024`) allocation for Classic games and grows on
+    /// demand up to [`NATIVE_MAX_GENTITIES`] (`8192`) when native entity baselines are present.
     pub(crate) fn load_baselines(&mut self, baselines: &BTreeMap<u16, EntityState>) {
-        if baselines.is_empty() {
+        let Some((&max_key, _)) = baselines.last_key_value() else {
             self.baselines = default_baselines();
             return;
-        }
-        if let Some(slice) = Arc::get_mut(&mut self.baselines) {
+        };
+        let target_len = (usize::from(max_key) + 1).clamp(MAX_GENTITIES, NATIVE_MAX_GENTITIES);
+        if let Some(slice) = Arc::get_mut(&mut self.baselines)
+            && slice.len() >= target_len
+            && (target_len > MAX_GENTITIES || slice.len() == MAX_GENTITIES)
+        {
             slice.fill(EntityState::default());
             for (&num, &state) in baselines {
                 if let Some(slot) = slice.get_mut(usize::from(num)) {
@@ -293,7 +301,7 @@ impl SnapshotHistory {
                 }
             }
         } else {
-            let mut table = vec![EntityState::default(); MAX_GENTITIES];
+            let mut table = vec![EntityState::default(); target_len];
             for (&num, &state) in baselines {
                 if let Some(slot) = table.get_mut(usize::from(num)) {
                     *slot = state;
@@ -693,8 +701,8 @@ pub fn parse_gamestate(
                 configstrings.insert(idx as u16, val);
             }
             SvcOp::Baseline => {
-                let newnum = reader.read_bits(GENTITYNUM_BITS)?;
-                if newnum < 0 || (newnum as usize) >= MAX_GENTITIES {
+                let newnum = reader.read_bits(profile.entity_num_bits())?;
+                if newnum < 0 || (newnum as usize) >= profile.max_gentities() {
                     return Err(NetError::Protocol(format!(
                         "baseline entity number out of range: {newnum}"
                     )));
@@ -787,19 +795,23 @@ fn parse_packet_entities_with<'a>(
     let mut old_index = 0usize;
     let mut out = Vec::with_capacity(old_slice.len());
     let default_baseline = EntityState::default();
+    let max_gentities = profile.max_gentities();
+    let max_gentities_i32 = max_gentities as i32;
+    let entity_num_bits = profile.entity_num_bits();
+    let entitynum_none = profile.entitynum_none();
 
     let next_old_num = |idx: usize| -> i32 {
         old_slice
             .get(idx)
-            .map_or(MAX_GENTITIES as i32, |e| e.number)
+            .map_or(max_gentities_i32, |e| e.number)
     };
 
     let mut old_num = next_old_num(old_index);
     let mut last_new_num = -1i32;
 
     loop {
-        let new_num = reader.read_bits(GENTITYNUM_BITS)?;
-        if new_num >= ENTITYNUM_NONE {
+        let new_num = reader.read_bits(entity_num_bits)?;
+        if new_num >= entitynum_none {
             break;
         }
         if reader.is_eof() {
@@ -815,7 +827,7 @@ fn parse_packet_entities_with<'a>(
             )));
         }
         last_new_num = new_num;
-        if out.len() >= MAX_GENTITIES {
+        if out.len() >= max_gentities {
             return Err(NetError::Protocol(
                 "parse_packet_entities: too many entities".to_owned(),
             ));
@@ -961,16 +973,19 @@ fn write_snapshot_with<'a>(
     let old_ents = old_snap.map_or(&[][..], |o| o.entities.as_slice());
     let new_ents = snap.entities.as_slice();
     let default_baseline = EntityState::default();
+    let max_gentities_i32 = profile.max_gentities() as i32;
+    let entity_num_bits = profile.entity_num_bits();
+    let entitynum_none = profile.entitynum_none();
     let mut old_idx = 0usize;
     let mut new_idx = 0usize;
 
     while old_idx < old_ents.len() || new_idx < new_ents.len() {
         let old_num = old_ents
             .get(old_idx)
-            .map_or(MAX_GENTITIES as i32, |e| e.number);
+            .map_or(max_gentities_i32, |e| e.number);
         let new_num = new_ents
             .get(new_idx)
-            .map_or(MAX_GENTITIES as i32, |e| e.number);
+            .map_or(max_gentities_i32, |e| e.number);
 
         if new_num == old_num {
             write_delta_entity(
@@ -992,9 +1007,182 @@ fn write_snapshot_with<'a>(
         }
     }
 
-    writer.write_bits(ENTITYNUM_NONE, GENTITYNUM_BITS)?;
+    writer.write_bits(entitynum_none, entity_num_bits)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod native_tests {
+    use glam::Vec3;
+
+    use super::*;
+    use crate::protocol::{NATIVE_ENTITYNUM_NONE, Trajectory, TrajectoryType};
+
+    fn make_entity(number: i32, e_type: i32, origin: Vec3) -> EntityState {
+        EntityState {
+            number,
+            e_type,
+            pos: Trajectory {
+                tr_type: TrajectoryType::Stationary,
+                tr_type_raw: TrajectoryType::Stationary.as_i32(),
+                tr_base: origin,
+                ..Trajectory::default()
+            },
+            ..EntityState::default()
+        }
+    }
+
+    #[test]
+    fn etgold_native_gamestate_and_snapshot_roundtrip_13bit_entities() {
+        let native = ProtocolProfile::EtGoldNative;
+
+        let mut configstrings = BTreeMap::new();
+        configstrings.insert(0, r"\mapname\goldrush_xl\sv_maxclients\128".to_owned());
+        configstrings.insert(1, r"\sv_serverid\99\etgold_profile\native".to_owned());
+
+        let mut baselines = BTreeMap::new();
+        let base_5000 = make_entity(5000, 1, Vec3::new(1024.0, -512.0, 64.0));
+        let base_8190 = make_entity(8190, 2, Vec3::new(-2048.0, 4096.0, 128.0));
+        baselines.insert(5000, base_5000);
+        baselines.insert(8190, base_8190);
+
+        let gs = Gamestate {
+            server_command_sequence: 12,
+            configstrings,
+            baselines: baselines.clone(),
+            client_num: 127,
+            checksum_feed: 0x1234_5678,
+        };
+
+        let mut w_gs = MsgWriter::new(MAX_MSGLEN);
+        w_gs.write_long(0).unwrap();
+        write_gamestate(&mut w_gs, &gs, native).unwrap();
+        w_gs.write_byte(SvcOp::Eof as u8).unwrap();
+        let gs_bytes = w_gs.into_bytes();
+
+        let mut history = SnapshotHistory::new();
+        let mut cmd_seq = 0;
+        let parsed_gs_msg = parse_server_message(
+            &mut MsgReader::new(&gs_bytes),
+            1,
+            &mut cmd_seq,
+            &mut history,
+            native,
+        )
+        .unwrap();
+        assert_eq!(parsed_gs_msg.events, vec![ServerEvent::Gamestate(gs)]);
+        assert_eq!(history.baselines().len(), 8191);
+        assert_eq!(history.baselines()[5000], base_5000);
+        assert_eq!(history.baselines()[8190], base_8190);
+
+        // Snapshot 1 (uncompressed) carrying entities #127, #5000, and #8190.
+        let ent_127 = make_entity(127, 1, Vec3::new(16.0, 32.0, 0.0));
+        let ent_5000_moved = make_entity(5000, 1, Vec3::new(1040.0, -512.0, 64.0));
+        let snap1 = Snapshot {
+            server_time: 1000,
+            message_num: 2,
+            delta_num: -1,
+            snap_flags: 0,
+            area_mask: vec![0xFF],
+            player_state: PlayerState {
+                client_num: 127,
+                ground_entity_num: NATIVE_ENTITYNUM_NONE,
+                ..PlayerState::default()
+            },
+            entities: vec![ent_127, ent_5000_moved, base_8190],
+            server_command_num: 12,
+            valid: true,
+        };
+
+        let mut w_s1 = MsgWriter::new(MAX_MSGLEN);
+        w_s1.write_long(0).unwrap();
+        write_snapshot(&mut w_s1, &snap1, None, &baselines, native).unwrap();
+        w_s1.write_byte(SvcOp::Eof as u8).unwrap();
+        let s1_bytes = w_s1.into_bytes();
+
+        let parsed_s1 = parse_server_message(
+            &mut MsgReader::new(&s1_bytes),
+            2,
+            &mut cmd_seq,
+            &mut history,
+            native,
+        )
+        .unwrap();
+        assert_eq!(parsed_s1.events, vec![ServerEvent::Snapshot(snap1.clone())]);
+
+        // Snapshot 2 (delta from snap1) updates #5000 and removes #8190.
+        let ent_5000_s2 = make_entity(5000, 1, Vec3::new(1056.0, -500.0, 64.0));
+        let snap2 = Snapshot {
+            server_time: 1050,
+            message_num: 3,
+            delta_num: 2,
+            snap_flags: 0,
+            area_mask: vec![0xFF],
+            player_state: snap1.player_state.clone(),
+            entities: vec![ent_127, ent_5000_s2],
+            server_command_num: 12,
+            valid: true,
+        };
+
+        let mut w_s2 = MsgWriter::new(MAX_MSGLEN);
+        w_s2.write_long(0).unwrap();
+        write_snapshot(&mut w_s2, &snap2, Some(&snap1), &baselines, native).unwrap();
+        w_s2.write_byte(SvcOp::Eof as u8).unwrap();
+        let s2_bytes = w_s2.into_bytes();
+
+        let parsed_s2 = parse_server_message(
+            &mut MsgReader::new(&s2_bytes),
+            3,
+            &mut cmd_seq,
+            &mut history,
+            native,
+        )
+        .unwrap();
+        assert_eq!(parsed_s2.events, vec![ServerEvent::Snapshot(snap2)]);
+    }
+
+    #[test]
+    fn classic_profiles_remain_10bit_exact_and_reject_native_indices() {
+        let mut baselines = BTreeMap::new();
+        baselines.insert(42, make_entity(42, 1, Vec3::new(10.0, 20.0, 30.0)));
+        let gs = Gamestate {
+            server_command_sequence: 1,
+            baselines: baselines.clone(),
+            client_num: 3,
+            checksum_feed: 7,
+            ..Gamestate::default()
+        };
+
+        for classic in [ProtocolProfile::Et260b, ProtocolProfile::EtLegacy] {
+            let mut w = MsgWriter::new(MAX_MSGLEN);
+            write_gamestate(&mut w, &gs, classic).unwrap();
+            let bytes = w.into_bytes();
+            let mut r = MsgReader::new(&bytes);
+            assert_eq!(r.read_byte().unwrap(), SvcOp::Gamestate as u8);
+            let parsed = parse_gamestate(&mut r, classic).unwrap();
+            assert_eq!(parsed, gs);
+
+            // Snapshot baseline slice stays compact (MAX_GENTITIES = 1024) for classic.
+            let mut history = SnapshotHistory::new();
+            history.reset_with_baselines(&parsed.baselines);
+            assert_eq!(history.baselines().len(), MAX_GENTITIES);
+
+            // Out-of-range classic entity #5000 fails to serialize.
+            let bad_snap = Snapshot {
+                server_time: 100,
+                message_num: 1,
+                entities: vec![make_entity(5000, 1, Vec3::ZERO)],
+                valid: true,
+                ..Snapshot::default()
+            };
+            let mut w_bad = MsgWriter::new(MAX_MSGLEN);
+            assert!(matches!(
+                write_snapshot(&mut w_bad, &bad_snap, None, &baselines, classic),
+                Err(NetError::Protocol(_))
+            ));
+        }
+    }
+}
