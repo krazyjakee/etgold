@@ -826,7 +826,8 @@ unsafe fn dispatch_game_import(
             if a0 != 0 {
                 // SAFETY: `a0` points to mutable `vec3_t`.
                 let v = unsafe { &mut *(a0 as *mut [f32; 3]) };
-                let snapped = snap_vector(Vec3::from_array(*v));
+                let mut snapped = Vec3::from_array(*v);
+                snap_vector(&mut snapped);
                 *v = snapped.to_array();
             }
             0

@@ -776,7 +776,7 @@ impl DedicatedServer {
             return String::new();
         }
         let args = CmdArgs::tokenize(trimmed);
-        let cmd = args.argv(0);
+        let cmd = args.argv(0).to_owned();
         if cmd.eq_ignore_ascii_case("status") {
             let mut out = format!(
                 "map: {} (mode: {})\nnum score ping name address\n",
@@ -1011,7 +1011,7 @@ impl DedicatedServer {
         let qport = userinfo
             .get("qport")
             .and_then(|v| v.trim().parse::<i32>().ok())
-            .map(|v| (v as u16))
+            .map(|v| v as u16)
             .unwrap_or(0);
 
         // 5. Reuse existing slot for same `(addr, qport)` or allocate a free slot.
