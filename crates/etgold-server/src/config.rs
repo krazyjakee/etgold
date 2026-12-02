@@ -136,10 +136,7 @@ pub fn validate_etgold_required_message(override_msg: Option<&str>) -> (String, 
             ),
         );
     }
-    if trimmed
-        .bytes()
-        .any(|b| b < 0x20 || b == 0x7F || b == b'"')
-    {
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7F || b == b'"') {
         return (
             DEFAULT_ETGOLD_REQUIRED_MESSAGE.to_owned(),
             Some(

@@ -529,8 +529,7 @@ impl SharedBanEntry {
             "subnet",
             &fp.network.subnet.to_bucket_string(),
         );
-        let handshake_hash =
-            keyed_bucket_hash(shared_secret, "handshake", &fp.handshake.ja3_hash);
+        let handshake_hash = keyed_bucket_hash(shared_secret, "handshake", &fp.handshake.ja3_hash);
         let clock_skew_hash = fp.clock_skew.filter(|c| c.confidence >= 0.4).map(|c| {
             keyed_bucket_hash(
                 shared_secret,
@@ -640,7 +639,10 @@ impl FingerprintStore {
     pub fn active_bans(&self, now_epoch_secs: u64) -> Vec<(&str, &PlayerFingerprint)> {
         self.records
             .iter()
-            .filter(|(_, fp)| fp.ban_expires_epoch_secs.is_some_and(|exp| exp > now_epoch_secs))
+            .filter(|(_, fp)| {
+                fp.ban_expires_epoch_secs
+                    .is_some_and(|exp| exp > now_epoch_secs)
+            })
             .map(|(k, fp)| (k.as_str(), fp))
             .collect()
     }
@@ -878,16 +880,15 @@ mod tests {
         };
 
         let secret = b"community-banlist-key-v1";
-        let export = SharedBanEntry::from_fingerprint(
-            &banned,
-            secret,
-            "aimbot clip #42",
-            1_800_000_000,
-        );
+        let export =
+            SharedBanEntry::from_fingerprint(&banned, secret, "aimbot clip #42", 1_800_000_000);
         assert!(!export.subnet_hash.contains("203.0.113"));
         assert!(!export.handshake_hash.contains("SECRET_GUID"));
 
-        assert_eq!(export.match_candidate(&banned, secret), MatchConfidence::High);
+        assert_eq!(
+            export.match_candidate(&banned, secret),
+            MatchConfidence::High
+        );
         assert_eq!(
             export.match_candidate(&banned, b"wrong-key"),
             MatchConfidence::None

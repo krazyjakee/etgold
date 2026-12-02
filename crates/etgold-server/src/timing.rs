@@ -253,9 +253,7 @@ impl ClientTimingGuard {
             };
         };
 
-        self.accumulated_real_time_ms = self
-            .accumulated_real_time_ms
-            .saturating_add(real_delta_ms);
+        self.accumulated_real_time_ms = self.accumulated_real_time_ms.saturating_add(real_delta_ms);
 
         // 4. Speedhack drift detection: compare claimed client command time against the
         //    calibrated real server clock timeline (`server_time_ms + clock_offset_ms`).
@@ -286,9 +284,7 @@ impl ClientTimingGuard {
         }
 
         // 5. ET-style antiwarp burst budget smoothing and single-command delta cap.
-        let max_allowed = self
-            .antiwarp_budget_ms
-            .min(i64::from(MAX_SINGLE_CMD_MSEC));
+        let max_allowed = self.antiwarp_budget_ms.min(i64::from(MAX_SINGLE_CMD_MSEC));
         if max_allowed <= 0 {
             tracing::debug!(
                 raw_delta_ms,
@@ -305,9 +301,7 @@ impl ClientTimingGuard {
         let prev_effective = self.last_effective_cmd_time_ms.unwrap_or(cmd.server_time);
         let effective_server_time = prev_effective.saturating_add(clamped_delta as i32);
         self.last_effective_cmd_time_ms = Some(effective_server_time);
-        self.accumulated_cmd_time_ms = self
-            .accumulated_cmd_time_ms
-            .saturating_add(clamped_delta);
+        self.accumulated_cmd_time_ms = self.accumulated_cmd_time_ms.saturating_add(clamped_delta);
 
         CommandTimingVerdict::Accept {
             effective_server_time,

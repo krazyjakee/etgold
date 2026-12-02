@@ -41,9 +41,8 @@ pub use client::{ClientSlotState, ServerClient, detect_client_profile};
 pub use config::{
     CLASSIC_MAX_CLIENTS, CLASSIC_MAX_GAMETYPE, CLASSIC_MAX_GENTITIES,
     DEFAULT_ETGOLD_REQUIRED_MESSAGE, DEFAULT_SV_FPS, DEFAULT_SV_TIMEOUT_SECS,
-    DEFAULT_SV_ZOMBIETIME_SECS, MAX_ETGOLD_REQUIRED_MESSAGE_LEN, MapDescriptor,
-    NATIVE_MAX_CLIENTS, NATIVE_MAX_GENTITIES, ServerConfig, check_mixed_map_rotation,
-    validate_etgold_required_message,
+    DEFAULT_SV_ZOMBIETIME_SECS, MAX_ETGOLD_REQUIRED_MESSAGE_LEN, MapDescriptor, NATIVE_MAX_CLIENTS,
+    NATIVE_MAX_GENTITIES, ServerConfig, check_mixed_map_rotation, validate_etgold_required_message,
 };
 pub use error::ServerError;
 pub use fingerprint::{

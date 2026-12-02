@@ -641,9 +641,12 @@ pub fn select_entities_for_observer(
 
     // Highest accumulated priority first; deterministic tie-break on ascending entity number.
     eligible.sort_by(|&(score_a, idx_a), &(score_b, idx_b)| {
-        score_b
-            .total_cmp(&score_a)
-            .then_with(|| entities[idx_a].state.number.cmp(&entities[idx_b].state.number))
+        score_b.total_cmp(&score_a).then_with(|| {
+            entities[idx_a]
+                .state
+                .number
+                .cmp(&entities[idx_b].state.number)
+        })
     });
 
     let mut used_bytes = 0usize;
@@ -901,8 +904,20 @@ mod tests {
     #[test]
     fn spatial_grid_radius_query_is_exact_and_deterministic() {
         let entities = vec![
-            make_entity(1, Vec3::new(100.0, 0.0, 0.0), EntityTeam::Neutral, false, 32),
-            make_entity(2, Vec3::new(600.0, 0.0, 0.0), EntityTeam::Neutral, false, 32),
+            make_entity(
+                1,
+                Vec3::new(100.0, 0.0, 0.0),
+                EntityTeam::Neutral,
+                false,
+                32,
+            ),
+            make_entity(
+                2,
+                Vec3::new(600.0, 0.0, 0.0),
+                EntityTeam::Neutral,
+                false,
+                32,
+            ),
             make_entity(
                 3,
                 Vec3::new(2000.0, 2000.0, 0.0),
@@ -1041,10 +1056,27 @@ mod tests {
         let world = make_wall_world();
 
         let hidden_enemy = make_entity(10, Vec3::new(200.0, 0.0, 0.0), EntityTeam::Axis, true, 32);
-        let open_enemy = make_entity(11, Vec3::new(-200.0, 200.0, 0.0), EntityTeam::Axis, true, 32);
-        let wall_ally = make_entity(12, Vec3::new(200.0, 40.0, 0.0), EntityTeam::Allies, true, 32);
-        let wall_prop =
-            make_entity(13, Vec3::new(200.0, -40.0, 0.0), EntityTeam::Neutral, false, 32);
+        let open_enemy = make_entity(
+            11,
+            Vec3::new(-200.0, 200.0, 0.0),
+            EntityTeam::Axis,
+            true,
+            32,
+        );
+        let wall_ally = make_entity(
+            12,
+            Vec3::new(200.0, 40.0, 0.0),
+            EntityTeam::Allies,
+            true,
+            32,
+        );
+        let wall_prop = make_entity(
+            13,
+            Vec3::new(200.0, -40.0, 0.0),
+            EntityTeam::Neutral,
+            false,
+            32,
+        );
 
         let observer = ObserverView {
             client_num: 0,
@@ -1130,22 +1162,10 @@ mod tests {
         let mut seq_states = vec![ClientInterestState::new(); observers.len()];
         let mut par_states = vec![ClientInterestState::new(); observers.len()];
 
-        let seq_results = evaluate_interest_parallel(
-            &world,
-            &grid,
-            &entities,
-            &observers,
-            &mut seq_states,
-            1,
-        );
-        let par_results = evaluate_interest_parallel(
-            &world,
-            &grid,
-            &entities,
-            &observers,
-            &mut par_states,
-            4,
-        );
+        let seq_results =
+            evaluate_interest_parallel(&world, &grid, &entities, &observers, &mut seq_states, 1);
+        let par_results =
+            evaluate_interest_parallel(&world, &grid, &entities, &observers, &mut par_states, 4);
 
         assert_eq!(seq_results.len(), 128);
         assert_eq!(par_results.len(), 128);

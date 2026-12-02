@@ -165,7 +165,9 @@ impl ServerClient {
         &mut self,
         command: impl Into<String>,
     ) -> Result<i32, &'static str> {
-        let unacked = self.reliable_sequence.wrapping_sub(self.reliable_acknowledge);
+        let unacked = self
+            .reliable_sequence
+            .wrapping_sub(self.reliable_acknowledge);
         if unacked as usize >= MAX_RELIABLE_COMMANDS - 1 {
             return Err("Server command overflow");
         }

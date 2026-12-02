@@ -1220,7 +1220,11 @@ mod tests {
         assert_eq!(dyn_world.num_inline_models(), 0);
         assert_eq!(dyn_world.inline_model_bounds(0), None);
         assert_eq!(dyn_world.point_leafnum(Vec3::ZERO), 0);
-        assert!(dyn_world.box_leafnums(Vec3::splat(-10.0), Vec3::splat(10.0), 16).is_empty());
+        assert!(
+            dyn_world
+                .box_leafnums(Vec3::splat(-10.0), Vec3::splat(10.0), 16)
+                .is_empty()
+        );
         assert_eq!(dyn_world.leaf_cluster(0), -1);
         assert_eq!(dyn_world.leaf_area(0), -1);
         assert_eq!(dyn_world.num_clusters(), 0);
@@ -1245,7 +1249,10 @@ mod tests {
         assert_eq!(tr.fraction, 1.0);
         assert_eq!(tr.entity_num, ENTITYNUM_NONE);
         assert_eq!(dyn_world.point_contents(Vec3::ZERO, 0), 0);
-        assert_eq!(dyn_world.point_contents_world_and_entities(Vec3::ZERO, ENTITYNUM_NONE), 0);
+        assert_eq!(
+            dyn_world.point_contents_world_and_entities(Vec3::ZERO, ENTITYNUM_NONE),
+            0
+        );
         assert!(
             dyn_world
                 .entities_in_box(Vec3::splat(-100.0), Vec3::splat(100.0), usize::MAX)
@@ -1377,7 +1384,10 @@ mod tests {
             world.point_contents_world_and_entities(Vec3::new(0.0, 0.0, 32.0), ENTITYNUM_NONE),
             CONTENTS_BODY
         );
-        assert_eq!(world.point_contents_world_and_entities(Vec3::new(0.0, 0.0, 32.0), 1), 0);
+        assert_eq!(
+            world.point_contents_world_and_entities(Vec3::new(0.0, 0.0, 32.0), 1),
+            0
+        );
         // World floor solid check + PmoveWorld delegation.
         let floor_hit = PmoveWorld::trace(
             &world,
@@ -1389,7 +1399,10 @@ mod tests {
         );
         assert_eq!(floor_hit.entity_num, ENTITYNUM_WORLD);
         assert!(floor_hit.fraction < 1.0);
-        assert_eq!(PmoveWorld::point_contents(&world, Vec3::new(0.0, 0.0, -10.0)), CONTENTS_SOLID);
+        assert_eq!(
+            PmoveWorld::point_contents(&world, Vec3::new(0.0, 0.0, -10.0)),
+            CONTENTS_SOLID
+        );
     }
 
     #[test]
@@ -1574,7 +1587,10 @@ mod tests {
             world.point_contents_world_and_entities(Vec3::new(-200.0, 0.0, 40.0), ENTITYNUM_NONE),
             CONTENTS_WATER
         );
-        assert_eq!(world.point_contents_world_and_entities(Vec3::new(-200.0, 0.0, 40.0), 43), 0);
+        assert_eq!(
+            world.point_contents_world_and_entities(Vec3::new(-200.0, 0.0, 40.0), 43),
+            0
+        );
     }
 
     #[test]
@@ -1597,7 +1613,11 @@ mod tests {
         assert_eq!(world.num_clusters(), 0);
         assert_eq!(world.cluster_pvs(0), None);
         assert_eq!(world.point_leafnum(Vec3::ZERO), 0);
-        assert!(world.box_leafnums(Vec3::splat(-50.0), Vec3::splat(50.0), usize::MAX).is_empty());
+        assert!(
+            world
+                .box_leafnums(Vec3::splat(-50.0), Vec3::splat(50.0), usize::MAX)
+                .is_empty()
+        );
 
         let mut bits = [0_u8; MAX_MAP_AREA_BYTES];
         let written = world.write_area_bits(0, &mut bits);

@@ -534,9 +534,21 @@ mod tests {
         ];
         let manifest = PureManifest::from_paks(42, paks.clone(), paks);
 
-        assert!(manifest.resolve_downloadable_pak("etmain/pak0.pk3").is_none());
-        assert!(manifest.resolve_downloadable_pak("../etmain/custom_map.pk3").is_none());
-        assert!(manifest.resolve_downloadable_pak("etmain/server.cfg").is_none());
+        assert!(
+            manifest
+                .resolve_downloadable_pak("etmain/pak0.pk3")
+                .is_none()
+        );
+        assert!(
+            manifest
+                .resolve_downloadable_pak("../etmain/custom_map.pk3")
+                .is_none()
+        );
+        assert!(
+            manifest
+                .resolve_downloadable_pak("etmain/server.cfg")
+                .is_none()
+        );
         assert!(manifest.resolve_downloadable_pak("/etc/passwd").is_none());
         assert_eq!(
             manifest

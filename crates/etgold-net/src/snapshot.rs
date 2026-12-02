@@ -800,11 +800,8 @@ fn parse_packet_entities_with<'a>(
     let entity_num_bits = profile.entity_num_bits();
     let entitynum_none = profile.entitynum_none();
 
-    let next_old_num = |idx: usize| -> i32 {
-        old_slice
-            .get(idx)
-            .map_or(max_gentities_i32, |e| e.number)
-    };
+    let next_old_num =
+        |idx: usize| -> i32 { old_slice.get(idx).map_or(max_gentities_i32, |e| e.number) };
 
     let mut old_num = next_old_num(old_index);
     let mut last_new_num = -1i32;

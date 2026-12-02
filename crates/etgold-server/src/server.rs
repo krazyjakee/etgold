@@ -110,7 +110,11 @@ impl ServerState {
         let _ = info.set("sv_pure", if self.config.sv_pure { "1" } else { "0" });
         let _ = info.set(
             "sv_allowDownload",
-            if self.config.sv_allow_download { "1" } else { "0" },
+            if self.config.sv_allow_download {
+                "1"
+            } else {
+                "0"
+            },
         );
         if self.config.advertise_etgold_info {
             let _ = set_etgold_server_info(&mut info, self.mode, self.config.etgold_min_version);
@@ -259,9 +263,7 @@ impl GameEngineBridge for ServerState {
             for client in self.clients.iter_mut().flatten() {
                 if matches!(
                     client.state,
-                    ClientSlotState::Connected
-                        | ClientSlotState::Primed
-                        | ClientSlotState::Active
+                    ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
                 ) {
                     let _ = client.queue_server_command(text);
                 }
@@ -687,12 +689,13 @@ impl DedicatedServer {
         self.state.world.replace_map(&descriptor.name, collision);
 
         // Resize client table if entering Native mode with higher max_clients.
-        let target_slots = descriptor
-            .max_clients
-            .clamp(1, match next_mode {
+        let target_slots = descriptor.max_clients.clamp(
+            1,
+            match next_mode {
                 EtGoldServerMode::Classic => CLASSIC_MAX_CLIENTS,
                 EtGoldServerMode::Native => NATIVE_MAX_CLIENTS,
-            });
+            },
+        );
         self.state.config.max_clients = target_slots;
         self.state.config.max_entities = descriptor.max_entities;
         self.state.config.gametype = descriptor.gametype;
@@ -750,7 +753,8 @@ impl DedicatedServer {
         self.process_pending_console_commands(now);
 
         self.state.level_time_ms = self.state.level_time_ms.saturating_add(dt_ms.max(0));
-        self.game.run_frame(self.state.level_time_ms, &mut self.state)?;
+        self.game
+            .run_frame(self.state.level_time_ms, &mut self.state)?;
         self.process_pending_drops(now);
 
         self.expire_zombies_and_timeouts(now);
@@ -781,9 +785,7 @@ impl DedicatedServer {
             for client in self.state.clients.iter().flatten() {
                 if matches!(
                     client.state,
-                    ClientSlotState::Connected
-                        | ClientSlotState::Primed
-                        | ClientSlotState::Active
+                    ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
                 ) {
                     out.push_str(&format!(
                         "{:<3} {:<5} {:<4} {} {}\n",
@@ -808,8 +810,7 @@ impl DedicatedServer {
             let mut kicked = Vec::new();
             for slot in self.state.clients.iter_mut() {
                 if let Some(c) = slot.as_mut()
-                    && (c.name().eq_ignore_ascii_case(target)
-                        || c.client_num.to_string() == target)
+                    && (c.name().eq_ignore_ascii_case(target) || c.client_num.to_string() == target)
                 {
                     let addr = c.addr;
                     let name = c.name().to_owned();
@@ -867,9 +868,7 @@ impl DedicatedServer {
             if let Some(client) = slot.as_mut()
                 && matches!(
                     client.state,
-                    ClientSlotState::Connected
-                        | ClientSlotState::Primed
-                        | ClientSlotState::Active
+                    ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
                 )
             {
                 let addr = client.addr;
@@ -1017,17 +1016,27 @@ impl DedicatedServer {
 
         // 5. Reuse existing slot for same `(addr, qport)` or allocate a free slot.
         let max_clients = self.state.effective_max_clients();
-        let existing_slot = self.state.clients.iter().take(max_clients).position(|slot| {
-            slot.as_ref()
-                .is_some_and(|c| c.addr == from && c.netchan.qport == qport)
-        });
+        let existing_slot = self
+            .state
+            .clients
+            .iter()
+            .take(max_clients)
+            .position(|slot| {
+                slot.as_ref()
+                    .is_some_and(|c| c.addr == from && c.netchan.qport == qport)
+            });
         let slot_idx = match existing_slot {
             Some(idx) => idx,
             None => {
-                match self.state.clients.iter().take(max_clients).position(|slot| {
-                    slot.as_ref()
-                        .is_none_or(|c| c.state == ClientSlotState::Free)
-                }) {
+                match self
+                    .state
+                    .clients
+                    .iter()
+                    .take(max_clients)
+                    .position(|slot| {
+                        slot.as_ref()
+                            .is_none_or(|c| c.state == ClientSlotState::Free)
+                    }) {
                     Some(idx) => idx,
                     None => {
                         let reply = build_oob_print_reply("Server is full.\n");
@@ -1044,10 +1053,12 @@ impl DedicatedServer {
         self.state.clients[slot_idx] = Some(client);
 
         // Ask the game module whether this client may join (`GAME_CLIENT_CONNECT`).
-        match self
-            .game
-            .client_connect(slot_idx as i32, existing_slot.is_none(), false, &mut self.state)
-        {
+        match self.game.client_connect(
+            slot_idx as i32,
+            existing_slot.is_none(),
+            false,
+            &mut self.state,
+        ) {
             Ok(None) => {
                 let _ = self.transport.send_to(&build_connect_response(), from);
                 tracing::info!(client_num = slot_idx, %from, "client connected");
@@ -1373,9 +1384,7 @@ impl DedicatedServer {
         }
 
         for idx in timed_out {
-            self.state
-                .pending_drops
-                .push((idx, "Timed out".to_owned()));
+            self.state.pending_drops.push((idx, "Timed out".to_owned()));
         }
         self.process_pending_drops(now);
     }
@@ -1503,11 +1512,7 @@ fn register_server_cvars(
         &config.gametype.to_string(),
         CvarFlags::SERVERINFO | CvarFlags::LATCH,
     );
-    let _ = cvars.register(
-        "sv_fps",
-        &config.sv_fps.to_string(),
-        CvarFlags::SYSTEMINFO,
-    );
+    let _ = cvars.register("sv_fps", &config.sv_fps.to_string(), CvarFlags::SYSTEMINFO);
     let _ = cvars.register(
         "sv_pure",
         if config.sv_pure { "1" } else { "0" },
@@ -1648,7 +1653,9 @@ mod tests {
         assert_eq!(info.etgold_mode, Some(EtGoldServerMode::Native));
 
         // 2. Get challenge.
-        raw_client.send_to(&build_getchallenge(), server_addr).unwrap();
+        raw_client
+            .send_to(&build_getchallenge(), server_addr)
+            .unwrap();
         server.tick(50, now).unwrap();
         let (len, _) = raw_client
             .recv_with_timeout(&mut buf, Duration::from_secs(1))

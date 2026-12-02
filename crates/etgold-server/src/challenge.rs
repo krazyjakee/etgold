@@ -151,10 +151,7 @@ mod tests {
         // Immediate retry is rate-limited.
         assert!(table.issue(addr, t0).is_none());
         // Retry after interval returns the same challenge.
-        assert_eq!(
-            table.issue(addr, t0 + CHALLENGE_MIN_INTERVAL),
-            Some(ch)
-        );
+        assert_eq!(table.issue(addr, t0 + CHALLENGE_MIN_INTERVAL), Some(ch));
         // Wrong challenge or wrong address fails verification.
         assert!(!table.verify(addr, ch.wrapping_add(1), t0 + CHALLENGE_MIN_INTERVAL));
         assert!(!table.verify(
