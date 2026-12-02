@@ -30,7 +30,7 @@ use crate::vfx::particle_lighting::{
     add_particle_light_property, particle_light_color_writer_expr,
 };
 use crate::vfx::soft_particles::{AlphaDiscardModifier, SoftDepthParams};
-use crate::vfx::sprites::{VfxSpriteKind, attach_sprite_slot};
+use crate::vfx::sprites::{VfxSpriteKind, attach_sprite_slot, build_flipbook_animation};
 
 /// Particle budget of one emitter: a fast trail spawns up to [`PYRO_MAX_RATE`] puffs a second
 /// living up to 7.6 s.
@@ -147,6 +147,7 @@ pub fn build_pyro_smoke_effect(depth: Option<SoftDepthParams>) -> EffectAsset {
     .expr();
     let drag = LinearDragModifier::new(writer.lit(0.35).expr());
     let buoyancy = AccelModifier::new(writer.lit(Vec3::new(0.0, 3.0, 0.0)).expr());
+    let flipbook = build_flipbook_animation(&writer, VfxSpriteKind::SmokePuff);
 
     let mut module = writer.finish();
     let depth_fade = depth.map(|d| d.attach(&mut module, false));
@@ -163,7 +164,7 @@ pub fn build_pyro_smoke_effect(depth: Option<SoftDepthParams>) -> EffectAsset {
     } else {
         "et_pyro_smoke"
     };
-    let asset = EffectAsset::new(
+    let mut asset = EffectAsset::new(
         PYRO_SMOKE_CAPACITY,
         SpawnerSettings::rate(PYRO_BASE_RATE.into()),
         module,
@@ -179,19 +180,36 @@ pub fn build_pyro_smoke_effect(depth: Option<SoftDepthParams>) -> EffectAsset {
     .init(init_mix)
     .init(init_phase)
     .init(init_spin)
-    .init(init_color)
-    .update(drag)
-    .update(buoyancy)
-    .update(update_size)
-    .update(update_color)
-    .render(ColorOverLifetimeModifier {
-        gradient: alpha,
-        blend: ColorBlendMode::Modulate,
-        mask: ColorBlendMask::RGBA,
-    })
-    .render(OrientModifier::new(OrientMode::FaceCameraPosition).with_rotation(rotation))
-    .render(sprite)
-    .render(AlphaDiscardModifier);
+    .init(init_color);
+    let (flipbook_update, flipbook_render) = if let Some(fb) = flipbook {
+        if let Some(m) = fb.init_offset {
+            asset = asset.init(m);
+        }
+        asset = asset.init(fb.init_index);
+        (Some(fb.update_index), Some(fb.render))
+    } else {
+        (None, None)
+    };
+    asset = asset
+        .update(drag)
+        .update(buoyancy)
+        .update(update_size)
+        .update(update_color);
+    if let Some(m) = flipbook_update {
+        asset = asset.update(m);
+    }
+    asset = asset
+        .render(ColorOverLifetimeModifier {
+            gradient: alpha,
+            blend: ColorBlendMode::Modulate,
+            mask: ColorBlendMask::RGBA,
+        })
+        .render(OrientModifier::new(OrientMode::FaceCameraPosition).with_rotation(rotation))
+        .render(sprite);
+    if let Some(fb) = flipbook_render {
+        asset = asset.render(fb);
+    }
+    asset = asset.render(AlphaDiscardModifier);
     if let Some(fade) = depth_fade {
         asset.render(fade)
     } else {

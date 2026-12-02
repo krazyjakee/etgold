@@ -298,7 +298,7 @@ const ROCKET_TRAIL: FxSpec = FxSpec {
     accel: Vec3::new(0.0, 10.0, 0.0),
     drag: 0.5,
     lit: true,
-    sprite: Some(VfxSpriteKind::SmokePuff),
+    sprite: Some(VfxSpriteKind::SmokeWispy),
     ..DEFAULT_SPEC
 };
 
@@ -308,14 +308,14 @@ const FIRE: FxSpec = FxSpec {
     capacity: 192,
     spawner_rate: Some(40.0),
     colors: &[
-        (0.0, [3.4, 2.2, 0.8, 0.0]),
-        (0.1, [3.2, 1.9, 0.6, 0.9]),
-        (0.55, [1.8, 0.6, 0.1, 0.7]),
-        (1.0, [0.4, 0.12, 0.04, 0.0]),
+        (0.0, [2.2, 1.7, 0.9, 0.0]),
+        (0.1, [2.0, 1.4, 0.6, 0.92]),
+        (0.55, [1.3, 0.55, 0.15, 0.72]),
+        (1.0, [0.35, 0.12, 0.04, 0.0]),
     ],
     size: Size::Property {
-        start: 0.6,
-        end: 0.25,
+        start: 0.75,
+        end: 0.35,
     },
     pos_radius: 6.0,
     velocity: Velocity::Box(Vec3::new(-10.0, 30.0, -10.0), Vec3::new(10.0, 80.0, 10.0)),
@@ -323,6 +323,7 @@ const FIRE: FxSpec = FxSpec {
     accel: Vec3::new(0.0, 60.0, 0.0),
     additive: true,
     drift: true,
+    sprite: Some(VfxSpriteKind::FlameFire),
     ..DEFAULT_SPEC
 };
 
@@ -332,15 +333,15 @@ const FLAME_STREAM: FxSpec = FxSpec {
     capacity: 512,
     spawner_rate: Some(90.0),
     colors: &[
-        (0.0, [3.6, 2.6, 1.2, 0.9]),
-        (0.3, [3.0, 1.2, 0.2, 0.85]),
-        (0.8, [1.0, 0.25, 0.05, 0.45]),
-        (1.0, [0.2, 0.15, 0.12, 0.0]),
+        (0.0, [2.4, 1.9, 1.1, 0.9]),
+        (0.3, [2.0, 1.0, 0.25, 0.85]),
+        (0.8, [0.85, 0.28, 0.08, 0.45]),
+        (1.0, [0.18, 0.12, 0.08, 0.0]),
     ],
     size: Size::Gradient(&[
-        (0.0, [4.0, 4.0, 1.0]),
-        (0.5, [20.0, 20.0, 1.0]),
-        (1.0, [34.0, 34.0, 1.0]),
+        (0.0, [6.0, 6.0, 1.0]),
+        (0.5, [24.0, 24.0, 1.0]),
+        (1.0, [40.0, 40.0, 1.0]),
     ]),
     pos_radius: 1.5,
     velocity: Velocity::Box(Vec3::new(-28.0, -20.0, 0.0), Vec3::new(28.0, 32.0, 0.0)),
@@ -350,6 +351,7 @@ const FLAME_STREAM: FxSpec = FxSpec {
     additive: true,
     speed_prop: true,
     life_prop: true,
+    sprite: Some(VfxSpriteKind::FlameFire),
     ..DEFAULT_SPEC
 };
 

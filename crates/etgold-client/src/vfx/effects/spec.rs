@@ -307,6 +307,32 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
         }
         _ => None,
     };
+    let flipbook = spec
+        .sprite
+        .and_then(|kind| crate::vfx::sprites::build_flipbook_animation(&writer, kind));
+    // Give volumetric flipbook puffs (smoke, explosions, fire) a random initial roll and gentle
+    // spin unless the effect already runs `P_SMOKE` spin or aligns along velocity.
+    let (puff_roll_init, puff_spin_init, rotation) = match rotation {
+        Some(r) => (None, None, Some(r)),
+        None if flipbook.is_some() && !spec.along_velocity => {
+            let roll = SetAttributeModifier::new(
+                Attribute::F32_5,
+                writer
+                    .lit(0.0)
+                    .uniform(writer.lit(std::f32::consts::TAU))
+                    .expr(),
+            );
+            let spin = SetAttributeModifier::new(
+                Attribute::F32_6,
+                writer.lit(-0.35).uniform(writer.lit(0.35)).expr(),
+            );
+            let rot = (writer.attr(Attribute::F32_5)
+                + writer.attr(Attribute::F32_6) * writer.attr(Attribute::AGE))
+            .expr();
+            (Some(roll), Some(spin), Some(rot))
+        }
+        None => (None, None, None),
+    };
     let update_size = match (spec.size, size_prop) {
         (Size::Property { start, end }, Some(s)) => {
             let t = writer.attr(Attribute::AGE) / writer.attr(Attribute::LIFETIME);
@@ -384,6 +410,21 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
     if let Some(m) = spin_fade_start {
         asset = asset.init(m);
     }
+    if let Some(m) = puff_roll_init {
+        asset = asset.init(m);
+    }
+    if let Some(m) = puff_spin_init {
+        asset = asset.init(m);
+    }
+    let (flipbook_update, flipbook_render) = if let Some(fb) = flipbook {
+        if let Some(m) = fb.init_offset {
+            asset = asset.init(m);
+        }
+        asset = asset.init(fb.init_index);
+        (Some(fb.update_index), Some(fb.render))
+    } else {
+        (None, None)
+    };
     if let Some(m) = drag.filter(|_| spec.drag_first) {
         asset = asset.update(m);
     }
@@ -397,6 +438,9 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
         asset = asset.update(m);
     }
     if let Some(m) = update_color {
+        asset = asset.update(m);
+    }
+    if let Some(m) = flipbook_update {
         asset = asset.update(m);
     }
     asset = asset.render(ColorOverLifetimeModifier {
@@ -429,6 +473,9 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
     asset = asset.render(orient);
     if let Some(tex) = sprite_tex {
         asset = asset.render(tex);
+        if let Some(fb) = flipbook_render {
+            asset = asset.render(fb);
+        }
         if spec.alpha_discard && !spec.additive {
             asset = asset.render(AlphaDiscardModifier);
         }

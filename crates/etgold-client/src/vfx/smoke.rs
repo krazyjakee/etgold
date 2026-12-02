@@ -21,7 +21,9 @@ use crate::vfx::particle_lighting::{
 };
 use crate::vfx::particles::{SmokeKind, VfxEffectPresets, VfxQuality};
 use crate::vfx::soft_particles::{AlphaDiscardModifier, SoftDepthParams, SoftDepthParticle};
-use crate::vfx::sprites::{VfxSpriteKind, VfxSpriteTextures, attach_sprite_slot};
+use crate::vfx::sprites::{
+    VfxSpriteKind, VfxSpriteTextures, attach_sprite_slot, build_flipbook_animation,
+};
 
 /// Concurrent smoke plume cap; spawning past it evicts the oldest plume (ET:Legacy bounds smoke
 /// with a fixed `MAX_SMOKESPRITES = 512` sprite pool) (#215).
@@ -277,6 +279,21 @@ pub fn build_covert_smoke_effect_with_depth(
     );
     let init_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
     let update_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
+    let init_roll = SetAttributeModifier::new(
+        Attribute::F32_5,
+        writer
+            .lit(0.0)
+            .uniform(writer.lit(std::f32::consts::TAU))
+            .expr(),
+    );
+    let init_spin = SetAttributeModifier::new(
+        Attribute::F32_6,
+        writer.lit(-0.25).uniform(writer.lit(0.25)).expr(),
+    );
+    let rotation = (writer.attr(Attribute::F32_5)
+        + writer.attr(Attribute::F32_6) * writer.attr(Attribute::AGE))
+    .expr();
+    let flipbook = build_flipbook_animation(&writer, VfxSpriteKind::SmokePuff);
     let update_drag = LinearDragModifier::new(writer.lit(1.8).expr());
     let update_buoyancy = AccelModifier::new(writer.lit(Vec3::new(0.0, 12.0, 0.0)).expr());
     let mut module = writer.finish();
@@ -290,7 +307,7 @@ pub fn build_covert_smoke_effect_with_depth(
         (false, true) => "et_covert_smoke_classic_soft_depth",
     };
 
-    let asset = EffectAsset::new(256, SpawnerSettings::rate(spec.spawn_rate.into()), module)
+    let mut asset = EffectAsset::new(256, SpawnerSettings::rate(spec.spawn_rate.into()), module)
         .with_name(name)
         .with_simulation_space(SimulationSpace::Global)
         // Keep simulating while PVS-culled so a plume never "resumes" thinner when it re-enters
@@ -302,9 +319,25 @@ pub fn build_covert_smoke_effect_with_depth(
         .init(init_age)
         .init(init_lifetime)
         .init(init_light)
+        .init(init_roll)
+        .init(init_spin);
+    let (flipbook_update, flipbook_render) = if let Some(fb) = flipbook {
+        if let Some(m) = fb.init_offset {
+            asset = asset.init(m);
+        }
+        asset = asset.init(fb.init_index);
+        (Some(fb.update_index), Some(fb.render))
+    } else {
+        (None, None)
+    };
+    asset = asset
         .update(update_drag)
         .update(update_buoyancy)
-        .update(update_light)
+        .update(update_light);
+    if let Some(m) = flipbook_update {
+        asset = asset.update(m);
+    }
+    asset = asset
         .render(ColorOverLifetimeModifier {
             gradient: color_gradient,
             blend: ColorBlendMode::Modulate,
@@ -314,9 +347,12 @@ pub fn build_covert_smoke_effect_with_depth(
             gradient: size_gradient,
             screen_space_size: false,
         })
-        .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(sprite_tex)
-        .render(AlphaDiscardModifier);
+        .render(OrientModifier::new(OrientMode::FaceCameraPosition).with_rotation(rotation))
+        .render(sprite_tex);
+    if let Some(fb) = flipbook_render {
+        asset = asset.render(fb);
+    }
+    asset = asset.render(AlphaDiscardModifier);
     if let Some(fade) = depth_fade {
         asset.render(fade)
     } else {
@@ -347,7 +383,7 @@ const BURNING_TANK_SMOKE: FxSpec = FxSpec {
     drag: 0.45,
     drag_first: true,
     lit: true,
-    sprite: Some(VfxSpriteKind::SmokePuff),
+    sprite: Some(VfxSpriteKind::SmokeWispy),
     ..DEFAULT_SPEC
 };
 
@@ -433,14 +469,17 @@ pub fn spawn_smoke_plume_with(
         (SmokeKind::BurningTank, _, true) => presets.smoke_burning_tank_soft_depth.clone(),
     };
 
-    let lit_kind = match kind {
-        SmokeKind::CovertSmoke => LitParticleKind::CovertSmoke,
-        SmokeKind::BurningTank => LitParticleKind::BurningTankSmoke,
+    let (lit_kind, sprite) = match kind {
+        SmokeKind::CovertSmoke => (LitParticleKind::CovertSmoke, &presets.sprites.smoke_puff),
+        SmokeKind::BurningTank => (
+            LitParticleKind::BurningTankSmoke,
+            &presets.sprites.smoke_wispy,
+        ),
     };
 
     let mut ec = commands.spawn((
         ParticleEffect::new(handle),
-        VfxSpriteTextures::material(&presets.sprites.smoke_puff, depth_material),
+        VfxSpriteTextures::material(sprite, depth_material),
         EffectProperties::default()
             .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
         LitParticleEmitter::new(lit_kind),

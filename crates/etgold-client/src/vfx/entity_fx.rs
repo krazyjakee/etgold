@@ -575,16 +575,23 @@ pub fn sync_entity_fx_system(
                                 kind: d.kind,
                             },
                         ));
-                        if matches!(
-                            d.kind,
+                        let sprite = match d.kind {
                             EntityFxKind::MarkerSmoke
-                                | EntityFxKind::Smoker
-                                | EntityFxKind::Smoking
-                                | EntityFxKind::BodySmoke
-                                | EntityFxKind::RocketTrail
-                        ) {
+                            | EntityFxKind::Smoker
+                            | EntityFxKind::Smoking
+                            | EntityFxKind::BodySmoke => Some(presets.sprites.smoke_puff.clone()),
+                            EntityFxKind::RocketTrail => Some(presets.sprites.smoke_wispy.clone()),
+                            EntityFxKind::BarrelFire
+                            | EntityFxKind::FlameChunk
+                            | EntityFxKind::BodyFire
+                            | EntityFxKind::FlameStream => Some(presets.sprites.flame_fire.clone()),
+                            EntityFxKind::CovertSmoke
+                            | EntityFxKind::BurningWreck
+                            | EntityFxKind::Bubbles => None,
+                        };
+                        if let Some(sprite) = sprite {
                             ec.insert(EffectMaterial {
-                                images: vec![presets.sprites.smoke_puff.clone()],
+                                images: vec![sprite],
                             });
                         }
                         ec.id()
@@ -677,6 +684,9 @@ fn spawn_lingering_fire(
     commands.spawn((
         LingeringFire,
         ParticleEffect::new(presets.fx.fire.clone()),
+        EffectMaterial {
+            images: vec![presets.sprites.flame_fire.clone()],
+        },
         EffectSpawner::new(&SpawnerSettings::rate((24.0 * density).max(4.0).into())),
         EffectProperties::default().with_properties([
             ("size".to_owned(), 16.0_f32.into()),
