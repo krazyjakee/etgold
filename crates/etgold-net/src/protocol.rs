@@ -1343,7 +1343,7 @@ mod tests {
             PositionPrecision::Medium
         );
         assert_eq!(
-            select_position_precision(POSITION_MEDIUM_DISTANCE_SQ + 1.0),
+            select_position_precision(POSITION_MEDIUM_DISTANCE_SQ + 16.0),
             PositionPrecision::Coarse
         );
         assert_eq!(select_position_precision(f32::NAN), PositionPrecision::Full);

@@ -970,19 +970,22 @@ fn write_snapshot_with<'a>(
     let old_ents = old_snap.map_or(&[][..], |o| o.entities.as_slice());
     let new_ents = snap.entities.as_slice();
     let default_baseline = EntityState::default();
-    let max_gentities_i32 = profile.max_gentities() as i32;
     let entity_num_bits = profile.entity_num_bits();
     let entitynum_none = profile.entitynum_none();
+    for ent in new_ents {
+        if ent.number < 0 || ent.number >= entitynum_none {
+            return Err(NetError::Protocol(format!(
+                "write_snapshot: entity number {} out of range for {profile:?}",
+                ent.number
+            )));
+        }
+    }
     let mut old_idx = 0usize;
     let mut new_idx = 0usize;
 
     while old_idx < old_ents.len() || new_idx < new_ents.len() {
-        let old_num = old_ents
-            .get(old_idx)
-            .map_or(max_gentities_i32, |e| e.number);
-        let new_num = new_ents
-            .get(new_idx)
-            .map_or(max_gentities_i32, |e| e.number);
+        let old_num = old_ents.get(old_idx).map_or(i32::MAX, |e| e.number);
+        let new_num = new_ents.get(new_idx).map_or(i32::MAX, |e| e.number);
 
         if new_num == old_num {
             write_delta_entity(
