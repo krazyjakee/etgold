@@ -72,6 +72,9 @@ pub struct ServerClient {
     pub force_no_delta: bool,
     /// Most recent `usercmd_t` received from this client.
     pub last_usercmd: UserCmd,
+    /// `serverTime` of the newest executed usercmd exactly as the client sent it (before Native
+    /// antiwarp adjustment); `SV_UserMove` skips duplicate cmds at or below it.
+    pub last_raw_usercmd_time: i32,
     /// Last `server_id` echoed by the client.
     pub last_server_id: i32,
     /// `true` once `sv_pure 1` `cp` verification succeeded (or when `sv_pure 0`).
@@ -123,6 +126,7 @@ impl ServerClient {
             delta_message: -1,
             force_no_delta: true,
             last_usercmd: UserCmd::default(),
+            last_raw_usercmd_time: 0,
             last_server_id: 0,
             pure_verified: false,
             gamestate_sent: false,
