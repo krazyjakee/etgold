@@ -480,6 +480,13 @@ impl ClipMap {
         self.patches.len()
     }
 
+    /// Number of models stored in this clip map (`*0` worldspawn plus `*1`, `*2`, ... inline
+    /// brush submodels).
+    #[must_use]
+    pub fn num_models(&self) -> usize {
+        self.models.len()
+    }
+
     /// Return the local-space AABB `(mins, maxs)` for `model_idx`, if present.
     #[must_use]
     pub fn model_bounds(&self, model_idx: usize) -> Option<(Vec3, Vec3)> {
@@ -663,7 +670,6 @@ impl ClipMap {
     /// model (`*1`, `*2`, ...).
     ///
     /// Exact native Z-up port of id Tech 3 `CM_TransformedBoxTrace`.
-    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub fn transformed_box_trace(
@@ -688,7 +694,6 @@ impl ClipMap {
     /// Exact native Z-up port of ET `CM_TransformedBoxTrace(..., capsule = qtrue)`
     /// (`trap_CM_TransformedCapsuleTrace`): the capsule's sphere offset is rotated into the
     /// model frame together with the trace line.
-    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub fn transformed_capsule_trace(
@@ -881,6 +886,29 @@ impl ClipMap {
         }
 
         0
+    }
+
+    /// Return the combined `CONTENTS_*` flags at `point` inside a translated & rotated model
+    /// (`*0` worldspawn or `*1`, `*2`, ... inline brush submodel).
+    ///
+    /// Exact native Z-up port of id Tech 3 `CM_TransformedPointContents`.
+    #[must_use]
+    pub fn transformed_point_contents(
+        &self,
+        point: Vec3,
+        model_idx: usize,
+        origin: Vec3,
+        angles_deg: Vec3,
+    ) -> u32 {
+        if model_idx > 0
+            && self
+                .models
+                .get(model_idx)
+                .is_none_or(|m| m.leaf.num_brushes == 0)
+        {
+            return 0;
+        }
+        self.transformed_point_contents_unchecked_bounds(point, model_idx, origin, angles_deg)
     }
 
     /// Combined `CONTENTS_*` flags at `point` inside a translated & rotated inline model, for
