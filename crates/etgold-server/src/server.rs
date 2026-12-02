@@ -9,26 +9,29 @@ use std::time::Instant;
 use etgold_bsp::BspMap;
 use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry, InfoString};
 use etgold_net::{
-    CS_SYSTEMINFO, DownloadMessage, ETGOLD_CLIENT_VERSION, EtGoldServerMode, MAX_PACKETLEN,
-    PROTOCOL_VERSION, SNAPFLAG_SERVERCOUNT, ServerOobRequest, Snapshot, StatusPlayer,
-    UdpTransport, UdpTransportConfig, UserCmd, build_challenge_response, build_connect_response,
-    build_info_response, build_oob_error_dialog, build_oob_print_reply, build_status_response,
-    is_oob_packet, parse_client_message, parse_server_oob_packet, parse_userinfo_etgold,
-    set_etgold_server_info,
+    CS_SYSTEMINFO, DownloadMessage, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY, EtGoldServerMode,
+    MAX_PACKETLEN, PROTOCOL_VERSION, SNAPFLAG_SERVERCOUNT, ServerOobRequest, Snapshot,
+    StatusPlayer, UdpTransport, UdpTransportConfig, UserCmd, build_challenge_response,
+    build_connect_response, build_info_response, build_oob_error_dialog, build_oob_print_reply,
+    build_status_response, is_oob_packet, parse_client_message, parse_server_oob_packet,
+    parse_userinfo_etgold, set_etgold_server_info,
 };
 use etgold_physics::{CollisionWorld, IbspCollisionWorld, MAX_MAP_AREA_BYTES, TraceResult};
 use etgold_vfs::{Vfs, VfsConfig};
 use glam::Vec3;
 
+use crate::anticheat::{AdminReviewState, RollingDemoBuffer, ServerDemoFrame, SuspicionTracker};
 use crate::challenge::ChallengeTable;
 use crate::client::{ClientSlotState, ServerClient};
 use crate::config::{
     CLASSIC_MAX_CLIENTS, MapDescriptor, NATIVE_MAX_CLIENTS, ServerConfig, check_mixed_map_rotation,
 };
 use crate::error::ServerError;
+use crate::fingerprint::FingerprintStore;
 use crate::game_abi::{BuiltinClassicGameHost, GameEngineBridge, GameHost};
 use crate::master::{MasterManager, RconGuard, RconVerdict};
 use crate::pure::{ClientDownload, PureManifest, PureVerifyResult};
+use crate::timing::{CommandTimingVerdict, NATIVE_PMOVE_MSEC, NATIVE_SV_FPS};
 use crate::world::ServerWorld;
 
 /// Upper bound on UDP datagrams processed per [`DedicatedServer::poll_network`] call so a flood
@@ -118,10 +121,20 @@ impl ServerState {
     fn build_systeminfo(&self) -> InfoString {
         let mut info = InfoString::new();
         let _ = info.set("sv_serverid", &self.server_id.to_string());
-        let _ = info.set("sv_fps", &self.config.sv_fps.to_string());
+        let sv_fps = if self.mode == EtGoldServerMode::Native {
+            NATIVE_SV_FPS
+        } else {
+            self.config.sv_fps
+        };
+        let _ = info.set("sv_fps", &sv_fps.to_string());
         let _ = info.set("sv_pure", if self.config.sv_pure { "1" } else { "0" });
         let _ = info.set("fs_game", &self.config.fs_game);
         let _ = info.set("cm_optimizePatchPlanes", "0");
+        if self.mode == EtGoldServerMode::Native {
+            let _ = info.set(ETGOLD_PROFILE_KEY, "native");
+            let _ = info.set("pmove_fixed", "1");
+            let _ = info.set("pmove_msec", &NATIVE_PMOVE_MSEC.to_string());
+        }
         if self.config.sv_pure && !self.pure_manifest.paks.is_empty() {
             let _ = info.set("sv_paks", &self.pure_manifest.sv_paks_string());
             let _ = info.set("sv_pakNames", &self.pure_manifest.sv_pak_names_string());
@@ -405,6 +418,10 @@ pub struct DedicatedServer {
     challenges: ChallengeTable,
     master: MasterManager,
     rcon_guard: RconGuard,
+    suspicion: SuspicionTracker,
+    demo_buffer: RollingDemoBuffer,
+    admin_review: AdminReviewState,
+    fingerprints: FingerprintStore,
     game: Box<dyn GameHost>,
     rx_buf: Vec<u8>,
     frame_count: u64,
@@ -482,6 +499,10 @@ impl DedicatedServer {
             challenges: ChallengeTable::new(),
             master,
             rcon_guard: RconGuard::new(),
+            suspicion: SuspicionTracker::default(),
+            demo_buffer: RollingDemoBuffer::default(),
+            admin_review: AdminReviewState::new(),
+            fingerprints: FingerprintStore::default(),
             game,
             rx_buf: vec![0u8; MAX_PACKETLEN * 2],
             frame_count: 0,
@@ -546,6 +567,50 @@ impl DedicatedServer {
     #[must_use]
     pub const fn pure_manifest(&self) -> &PureManifest {
         &self.state.pure_manifest
+    }
+
+    /// Server-side cheat detection tracker (flag-for-review only, never auto-bans; #55).
+    #[must_use]
+    pub const fn suspicion(&self) -> &SuspicionTracker {
+        &self.suspicion
+    }
+
+    /// Mutable access to [`SuspicionTracker`].
+    pub fn suspicion_mut(&mut self) -> &mut SuspicionTracker {
+        &mut self.suspicion
+    }
+
+    /// Rolling server demo ring buffer for report/flag evidence clips (#55).
+    #[must_use]
+    pub const fn demo_buffer(&self) -> &RollingDemoBuffer {
+        &self.demo_buffer
+    }
+
+    /// Mutable access to [`RollingDemoBuffer`].
+    pub fn demo_buffer_mut(&mut self) -> &mut RollingDemoBuffer {
+        &mut self.demo_buffer
+    }
+
+    /// Admin review console state (first-person spectate, flagged queue, clips; #55).
+    #[must_use]
+    pub const fn admin_review(&self) -> &AdminReviewState {
+        &self.admin_review
+    }
+
+    /// Mutable access to [`AdminReviewState`].
+    pub fn admin_review_mut(&mut self) -> &mut AdminReviewState {
+        &mut self.admin_review
+    }
+
+    /// Per-server passive player fingerprint store (#55).
+    #[must_use]
+    pub const fn fingerprints(&self) -> &FingerprintStore {
+        &self.fingerprints
+    }
+
+    /// Mutable access to [`FingerprintStore`].
+    pub fn fingerprints_mut(&mut self) -> &mut FingerprintStore {
+        &mut self.fingerprints
     }
 
     /// Load a map from the VFS by [`MapDescriptor`] (resolving IBSP v47 `.bsp`), decide Classic vs
@@ -689,6 +754,7 @@ impl DedicatedServer {
         self.process_pending_drops(now);
 
         self.expire_zombies_and_timeouts(now);
+        self.record_demo_frame();
         self.send_client_messages();
 
         for (target, pkt) in self.master.poll_due(now) {
@@ -1097,7 +1163,33 @@ impl DedicatedServer {
                 if enter_game {
                     let _ = self.game.client_begin(slot_idx as i32, &mut self.state);
                 }
-                for cmd in msg.usercmds {
+                for mut cmd in msg.usercmds {
+                    if self.state.mode == EtGoldServerMode::Native {
+                        let level_time_ms = self.state.level_time_ms;
+                        let verdict = self.state.clients[slot_idx]
+                            .as_mut()
+                            .map(|c| c.timing_guard.validate_usercmd(&cmd, level_time_ms));
+                        match verdict {
+                            Some(CommandTimingVerdict::Accept {
+                                effective_server_time,
+                                ..
+                            }) => {
+                                cmd.server_time = effective_server_time;
+                            }
+                            Some(CommandTimingVerdict::RateLimited) => continue,
+                            Some(CommandTimingVerdict::DropViolation(reason)) => {
+                                tracing::warn!(
+                                    client_num = slot_idx,
+                                    %from,
+                                    reason = %reason,
+                                    "dropping client for hard command timing violation"
+                                );
+                                self.state.pending_drops.push((slot_idx, reason));
+                                break;
+                            }
+                            None => break,
+                        }
+                    }
                     if let Some(client) = self.state.clients[slot_idx].as_mut() {
                         client.last_usercmd = cmd;
                     }
@@ -1286,6 +1378,26 @@ impl DedicatedServer {
                 .push((idx, "Timed out".to_owned()));
         }
         self.process_pending_drops(now);
+    }
+
+    fn record_demo_frame(&mut self) {
+        if self.state.active_client_count() == 0 {
+            return;
+        }
+        let players = self
+            .state
+            .clients
+            .iter()
+            .flatten()
+            .filter(|c| c.state == ClientSlotState::Active)
+            .map(|c| self.game.client_player_state(c.client_num as i32))
+            .collect();
+        let entities = self.game.snapshot_entities();
+        self.demo_buffer.push_frame(ServerDemoFrame {
+            server_time_ms: self.state.level_time_ms,
+            players,
+            entities,
+        });
     }
 
     fn send_client_messages(&mut self) {
