@@ -212,10 +212,10 @@ pub fn build_terrain_preview_glb(
     }
 
     let mut normal_acc = vec![Vec3::ZERO; positions.len()];
-    for tri in indices.chunks_exact(3) {
-        let i0 = tri[0] as usize;
-        let i1 = tri[1] as usize;
-        let i2 = tri[2] as usize;
+    for &[t0, t1, t2] in indices.as_chunks::<3>().0 {
+        let i0 = t0 as usize;
+        let i1 = t1 as usize;
+        let i2 = t2 as usize;
         let a = Vec3::from(positions[i0]);
         let b = Vec3::from(positions[i1]);
         let c = Vec3::from(positions[i2]);
@@ -283,6 +283,18 @@ pub fn build_terrain_preview_glb(
             r#"{{"buffer":0,"byteOffset":{idx_off},"byteLength":{idx_len},"target":34963}}"#,
             r#"],"buffers":[{{"byteLength":{bin_len}}}]}}"#
         ),
+        vert_count = vert_count,
+        pos_min = pos_min,
+        pos_max = pos_max,
+        idx_count = idx_count,
+        pos_off = pos_off,
+        pos_len = pos_len,
+        nrm_off = nrm_off,
+        nrm_len = nrm_len,
+        uv_off = uv_off,
+        uv_len = uv_len,
+        idx_off = idx_off,
+        idx_len = idx_len,
         bin_len = bin.len(),
     );
 
