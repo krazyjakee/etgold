@@ -16,9 +16,7 @@ use etgold_bsp::{
 use etgold_physics::{CONTENTS_SOLID, SURF_GRASS, SURF_GRAVEL};
 use glam::Vec3;
 
-use crate::trenchbroom::{
-    MapBrush, MapEntity, build_terrain_preview_glb, parse_trenchbroom_map,
-};
+use crate::trenchbroom::{MapBrush, MapEntity, build_terrain_preview_glb, parse_trenchbroom_map};
 use crate::{BuildReport, ModkitError, write_pk3};
 
 /// Source heightfield input for [`compile_world`].
@@ -386,7 +384,9 @@ pub fn tank_arena_height(x: f32, y: f32) -> f32 {
     // Two hull-down north/south combat ridges with gentle drivable slopes (~8-12 degrees) and an
     // open central east-west vehicle highway around `y = 0`.
     let highway_flatten = (y.abs() / 1600.0).clamp(0.0, 1.0);
-    let ridges = 96.0 * (nx * std::f32::consts::TAU).cos() * (ny * std::f32::consts::PI).sin().abs()
+    let ridges = 96.0
+        * (nx * std::f32::consts::TAU).cos()
+        * (ny * std::f32::consts::PI).sin().abs()
         * highway_flatten;
 
     // Gentle central ramp mound at `(0, 0)` for on-foot & vehicle elevation testing.

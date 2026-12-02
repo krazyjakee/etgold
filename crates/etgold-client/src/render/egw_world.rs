@@ -334,8 +334,8 @@ impl EgwWorldRenderState {
                 let cx = tile.origin_xy[0] + tile.tile_size * 0.5;
                 let cy = tile.origin_xy[1] + tile.tile_size * 0.5;
                 let cz = (tile.min_z + tile.max_z) * 0.5;
-                let dist = (camera_et.distance(Vec3::new(cx, cy, cz)) - tile.tile_size * 0.5)
-                    .max(0.0);
+                let dist =
+                    (camera_et.distance(Vec3::new(cx, cy, cz)) - tile.tile_size * 0.5).max(0.0);
                 let lod = select_cdlod_level(dist, &self.budget);
                 (idx, dist, lod)
             })
@@ -464,13 +464,8 @@ mod tests {
         ];
 
         let visible_areas = HashSet::from([1]);
-        let batches = cull_and_batch_instances(
-            &instances,
-            Vec3::ZERO,
-            None,
-            Some(&visible_areas),
-            &budget,
-        );
+        let batches =
+            cull_and_batch_instances(&instances, Vec3::ZERO, None, Some(&visible_areas), &budget);
         assert_eq!(batches.culled_count, 2);
         assert!(batches.mesh_batches.contains_key("models/hedge_wall.glb"));
         assert!(batches.hlod_clusters.contains(&7));
