@@ -10,6 +10,7 @@ pub mod body;
 pub mod clipmap;
 pub mod collision_world;
 pub mod contents;
+pub mod egw_collision;
 pub mod game_profile;
 pub mod patch_collide;
 pub mod pm_debug;
@@ -52,6 +53,7 @@ pub use clipmap::{
 pub use collision_world::{
     CollisionWorld, IbspCollisionWorld, LinkedEntity, MAX_AREA_PORTALS, MAX_MAP_AREA_BYTES,
 };
+pub use egw_collision::{EgwCollisionWorld, EgwHeightfieldData};
 pub use contents::{
     CONTENTS_AREAPORTAL, CONTENTS_BODY, CONTENTS_CLUSTERPORTAL, CONTENTS_CORPSE, CONTENTS_DETAIL,
     CONTENTS_DONOTENTER, CONTENTS_DONOTENTER_LARGE, CONTENTS_FOG, CONTENTS_ITEM, CONTENTS_JUMPPAD,

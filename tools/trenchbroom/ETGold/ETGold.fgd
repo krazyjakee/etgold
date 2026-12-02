@@ -1,0 +1,152 @@
+// ETGold Forge Game Data (FGD) for TrenchBroom
+// Coordinate system: id Tech 3 Z-up (1 meter ~= 32 id units, hard bounds +-65536)
+
+@BaseClass = Targetname
+[
+    targetname(target_source) : "Name" : "" : "Identifier targeted by other entities and map scripts"
+]
+
+@BaseClass = Target
+[
+    target(target_destination) : "Target" : "" : "Targetname of entity to trigger or link to"
+]
+
+@BaseClass = Angles
+[
+    angle(float) : "Yaw Angle" : 0 : "Horizontal facing angle in degrees (0 = +X, 90 = +Y)"
+    angles(string) : "Pitch Yaw Roll" : "0 0 0" : "Euler orientation in degrees (pitch yaw roll)"
+]
+
+@SolidClass = worldspawn : "ETGold World Spawn"
+[
+    message(string) : "Map Title" : "" : "Display name shown on the loading screen and scoreboard"
+    sun_direction(string) : "Sun Direction" : "-0.4 -0.3 -0.86" : "Normalized directional sun vector in id Tech 3 Z-up space"
+    sun_color(color255) : "Sun Color" : "255 245 225" : "Directional sunlight RGB color"
+    egw_terrain(string) : "ETGold Terrain Path" : "" : "Relative path to the 16-bit heightfield source or tile manifest"
+    egw_command_map(string) : "Command Map Texture" : "" : "Relative path to the overhead command map image"
+]
+
+// -----------------------------------------------------------------------------
+// Player Spawns & Cameras
+// -----------------------------------------------------------------------------
+
+@PointClass base(Targetname, Angles) color(0 220 0) size(-18 -18 -24, 18 18 48) = info_player_deathmatch : "Generic / Neutral Player Spawn" []
+
+@PointClass base(Targetname, Angles) color(220 40 40) size(-18 -18 -24, 18 18 48) = team_CTF_redspawn : "Axis Player Spawn"
+[
+    spawnflags(flags) =
+    [
+        1 : "Invulnerable" : 0
+        2 : "Start Active" : 1
+    ]
+]
+
+@PointClass base(Targetname, Angles) color(40 120 255) size(-18 -18 -24, 18 18 48) = team_CTF_bluespawn : "Allies Player Spawn"
+[
+    spawnflags(flags) =
+    [
+        1 : "Invulnerable" : 0
+        2 : "Start Active" : 1
+    ]
+]
+
+@PointClass base(Targetname, Target, Angles) color(220 220 0) size(-16 -16 -16, 16 16 16) = info_player_intermission : "Intermission / Lobby Camera" []
+
+// -----------------------------------------------------------------------------
+// Static Props & Vehicles
+// -----------------------------------------------------------------------------
+
+@PointClass base(Targetname) color(180 140 255) size(-16 -16 -16, 16 16 16) model({ "path": model }) = misc_gltf_prop : "Static glTF 2.0 World Prop Instance"
+[
+    model(string) : "glTF / GLB Model" : "" : "Path to the LOD0 .glb asset relative to the search path"
+    angles(string) : "Pitch Yaw Roll" : "0 0 0" : "Orientation in degrees (pitch yaw roll)"
+    scale(float) : "Uniform Scale" : "1.0" : "Uniform model scale factor"
+    lod1_model(string) : "LOD1 Model" : "" : "Optional lower-detail .glb asset used beyond lod1_dist"
+    lod1_dist(float) : "LOD1 Switch Distance" : "2048.0" : "Distance in id units where LOD1 replaces LOD0"
+    hlod_cluster(string) : "HLOD Cluster ID" : "" : "Optional HLOD cluster name for distant merged geometry"
+    gameplay_occluder(choices) : "Gameplay Occluder" : 0 : "Keep rendered across all hardware tiers for sightline fairness" =
+    [
+        0 : "No (Cosmetic)"
+        1 : "Yes (Gameplay Occluder)"
+    ]
+]
+
+@PointClass base(Targetname) color(255 160 40) size(-64 -64 0, 64 64 64) = vehicle_spawn : "Drivable Vehicle Spawn Point"
+[
+    vehicle_type(choices) : "Vehicle Type" : "tank" : "Archetype spawned at this pad" =
+    [
+        "tank" : "Tank (2-seat: Driver/Main Gunner + Top MG)"
+        "transport_truck" : "Transport Truck (Driver + Rear-Bed Passengers)"
+    ]
+    team(choices) : "Team Ownership" : "neutral" : "Team allowed to enter initially (or neutral)" =
+    [
+        "neutral" : "Neutral"
+        "axis" : "Axis"
+        "allies" : "Allies"
+    ]
+    respawn_time(float) : "Respawn Time (sec)" : "30.0" : "Delay in seconds after destruction before respawning"
+    angle(float) : "Initial Yaw" : 0 : "Initial hull yaw angle in degrees"
+]
+
+// -----------------------------------------------------------------------------
+// Inline Brush Entities (*N) & Triggers
+// -----------------------------------------------------------------------------
+
+@SolidClass base(Targetname) color(128 180 220) = func_static : "Static Inline Brush Model" []
+
+@SolidClass base(Targetname, Target, Angles) color(80 180 220) = func_door : "Sliding Inline Brush Door"
+[
+    speed(float) : "Speed" : "100.0" : "Movement speed in id units per second"
+    wait(float) : "Wait Before Return" : "3.0" : "Seconds to stay open (-1 = stay open)"
+    lip(float) : "Lip" : "8.0" : "Remaining protrusion in id units when open"
+]
+
+@SolidClass base(Targetname, Target) color(220 100 60) = func_explosive : "Destructible Inline Brush Entity"
+[
+    health(integer) : "Health" : 100 : "Damage required to destroy (0 = dynamite/satchel only)"
+    mass(integer) : "Debris Mass" : 75 : "Relative weight of generated debris"
+]
+
+@SolidClass base(Targetname, Target) color(220 220 60) = trigger_multiple : "Repeatable Trigger Volume"
+[
+    wait(float) : "Reset Delay" : "0.5" : "Minimum seconds between consecutive activations"
+]
+
+// -----------------------------------------------------------------------------
+// Territory / Frontline / Conquest Mode Entities
+// -----------------------------------------------------------------------------
+
+@SolidClass base(Targetname) color(100 220 180) = territory_region : "Territory Mode Region Volume"
+[
+    region_id(string) : "Region ID" : "" : "Unique short identifier for this territory node"
+    region_name(string) : "Region Name" : "" : "Human-readable name shown on the HUD and command map"
+    is_hq_team(choices) : "HQ Team" : "" : "Optional team for which this region acts as an uncapturable HQ" =
+    [
+        "" : "None (Capturable)"
+        "axis" : "Axis HQ"
+        "allies" : "Allies HQ"
+    ]
+]
+
+@PointClass base(Targetname) color(100 220 255) size(-16 -16 -16, 16 16 16) = territory_link : "Territory Adjacency Lattice Link"
+[
+    from_region(string) : "From Region ID" : "" : "First territory_region ID in the undirected lattice edge"
+    to_region(string) : "To Region ID" : "" : "Second territory_region ID in the undirected lattice edge"
+]
+
+@SolidClass base(Targetname) color(255 210 60) = territory_capture_point : "Territory Capture Point Volume"
+[
+    region_id(string) : "Parent Region ID" : "" : "ID of the territory_region that owns this capture point"
+    point_name(string) : "Point Name" : "A" : "Short label shown on the HUD and command map (e.g. A, B, C)"
+    model(string) : "Optional Flag / Beacon Model" : "" : "Optional .glb prop rendered at the capture point"
+]
+
+@PointClass base(Targetname) color(255 100 220) size(-24 -24 0, 24 24 48) = team_hq : "Team Headquarters Marker"
+[
+    team(choices) : "Team" : "axis" : "Team that starts in this HQ region" =
+    [
+        "axis" : "Axis"
+        "allies" : "Allies"
+    ]
+    region_id(string) : "HQ Region ID" : "" : "ID of the territory_region designated as this team's HQ"
+]

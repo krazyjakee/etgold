@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::time::Instant;
 
-use etgold_bsp::BspMap;
+use etgold_bsp::{BspMap, EgwHeightfieldTileData, EgwManifest};
 use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry, InfoString};
 use etgold_net::{
     CS_SYSTEMINFO, DownloadMessage, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY, EtGoldServerMode,
@@ -16,7 +16,10 @@ use etgold_net::{
     build_status_response, is_oob_packet, parse_client_message, parse_server_oob_packet,
     parse_userinfo_etgold, set_etgold_server_info,
 };
-use etgold_physics::{CollisionWorld, IbspCollisionWorld, MAX_MAP_AREA_BYTES, TraceResult};
+use etgold_physics::{
+    CollisionWorld, EgwCollisionWorld, EgwHeightfieldData, IbspCollisionWorld, MAX_MAP_AREA_BYTES,
+    TraceResult,
+};
 use etgold_vfs::{Vfs, VfsConfig};
 use glam::Vec3;
 
@@ -615,10 +618,28 @@ impl DedicatedServer {
         &mut self.fingerprints
     }
 
-    /// Load a map from the VFS by [`MapDescriptor`] (resolving IBSP v47 `.bsp`), decide Classic vs
-    /// Native mode (#50), disconnect legacy clients on Classic -> Native transitions (#50), and
-    /// initialize the game module.
+    /// Load a map from the VFS by [`MapDescriptor`] (resolving ETGold World `.egw` when
+    /// `descriptor.is_egw_world` or `maps/<name>.egw` is present, otherwise IBSP v47 `.bsp`),
+    /// decide Classic vs Native mode (#50), disconnect legacy clients on Classic -> Native
+    /// transitions (#50), and initialize the game module.
     pub fn load_map_from_vfs(&mut self, descriptor: &MapDescriptor) -> Result<(), ServerError> {
+        let egw_path = format!("maps/{}.egw", descriptor.name);
+        if descriptor.is_egw_world || self.state.vfs.exists(&egw_path) {
+            let manifest = EgwManifest::load_from_vfs(&self.state.vfs, &descriptor.name)
+                .map_err(|err| ServerError::Config(err.to_string()))?;
+            let mut tile_data = Vec::with_capacity(manifest.tiles.len());
+            for tile in &manifest.tiles {
+                let bytes = self.state.vfs.read_bytes(&tile.height_path)?;
+                let decoded = EgwHeightfieldTileData::decode_ehf(&bytes)
+                    .map_err(|err| ServerError::Config(err.to_string()))?;
+                tile_data.push(EgwHeightfieldData::new(tile.clone(), decoded));
+            }
+            let world = EgwCollisionWorld::from_manifest(&manifest, tile_data);
+            let mut egw_desc = descriptor.clone();
+            egw_desc.is_egw_world = true;
+            return self.load_map_with_world(&egw_desc, Box::new(world));
+        }
+
         let map_path = format!("maps/{}.bsp", descriptor.name);
         let raw_bytes = self
             .state
