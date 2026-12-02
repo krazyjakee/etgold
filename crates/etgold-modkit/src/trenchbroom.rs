@@ -532,9 +532,7 @@ fn parse_entity(lexer: &mut MapLexer<'_>, total_brushes: &mut usize) -> Result<M
                         *total_brushes += 1;
                         brushes.push(brush);
                     }
-                    Some(Token::Word(kw))
-                        if matches!(kw, "patchDef2" | "patchDef3" | "brushDef" | "brushDef3") =>
-                    {
+                    Some(Token::Word("patchDef2" | "patchDef3" | "brushDef" | "brushDef3")) => {
                         skip_balanced_block(lexer, block_line)?;
                     }
                     other => {
