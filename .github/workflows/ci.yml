@@ -47,7 +47,7 @@ jobs:
         run: cargo test --workspace
       - name: Verify Bevy-free domain crates
         run: |
-          for crate in etgold-cvar etgold-vfs etgold-bsp etgold-models etgold-shader etgold-net etgold-physics etgold-cgame etgold-update etgold-mirror-pack etgold-modkit; do
+          for crate in etgold-cvar etgold-vfs etgold-bsp etgold-models etgold-shader etgold-net etgold-physics etgold-cgame etgold-update etgold-mirror-pack etgold-modkit etgold-server; do
             if cargo tree -p "$crate" | grep -q "bevy "; then
               echo "ERROR: $crate must not depend on bevy"
               exit 1
