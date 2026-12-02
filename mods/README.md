@@ -85,6 +85,8 @@ face = "+X"               # optional: source forward axis (default "+X")
 rotate_z_deg = 0.0        # optional: extra yaw, degrees, counter-clockwise from above
 offset = [0.0, 0.0, 0.0]  # optional: translation in game units, applied last
 texture_format = "tga"    # optional: "tga" (default, keeps alpha) or "jpg"
+surface_name = "helmet"   # optional: MD3 surface name (single-surface models only)
+skin_shaders = ["models/players/temperate/axis/medic/helmet"]  # optional, see below
 ```
 
 ### Coordinates and transform
@@ -117,6 +119,16 @@ shader is lightgrid-lit (`rgbGen lightingDiffuse`); `doubleSided` adds `cull dis
 `alphaMode` MASK adds `alphaFunc GE128` and BLEND adds an alpha blend.
 
 Nodes named `tag_*` become MD3 tags (origin and axes, in game axes).
+
+### Replacing a skinned stock model
+
+Some stock models are drawn through a `.skin` file (player heads, helmets, caps), which maps
+each **surface name** to a shader and overrides the shader stored in the MD3. A replacement
+must therefore use the surface name the stock skins expect (`surface_name`) and define the
+shader names they assign (`skin_shaders`, each emitted with this model's texture). Otherwise
+stock ET:Legacy and 2.60b clients draw it with the default texture (an orange-and-black box).
+Stock skins name plain images rather than script shaders, so a shader of the same name in the
+pack takes priority without copying any stock file. Both fields need a single-surface model.
 
 ### MD3 limits
 
