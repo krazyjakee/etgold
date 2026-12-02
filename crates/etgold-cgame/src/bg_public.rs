@@ -51,6 +51,8 @@ pub const ET_AAGUN: i32 = 50;
 pub const ET_EBS_FIRETEAM: i32 = 57;
 /// `ET_EBS_SHOUTCAST`.
 pub const ET_EBS_SHOUTCAST: i32 = 58;
+/// Native-only drivable multi-crew vehicle (`ET_VEHICLE = 60`, issue #58).
+pub const ET_VEHICLE: i32 = etgold_net::ET_VEHICLE;
 
 /// `EF_DEAD`.
 pub const EF_DEAD: i32 = EntityFlags::DEAD.bits() as i32;

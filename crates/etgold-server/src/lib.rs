@@ -27,6 +27,7 @@ pub mod master;
 pub mod pure;
 pub mod server;
 pub mod timing;
+pub mod vehicles;
 pub mod world;
 
 pub use anticheat::{
@@ -75,5 +76,11 @@ pub use timing::{
     ClientTimingGuard, CommandTimingVerdict, MAX_ANTILAG_REWIND_MS, MAX_COMMANDS_PER_SECOND,
     MAX_SINGLE_CMD_MSEC, NATIVE_PMOVE_MSEC, NATIVE_SV_FPS, SPEEDHACK_DRIFT_LIMIT_MS,
     clamp_antilag_rewind_ms, native_pmove_config,
+};
+pub use vehicles::{
+    NativeVehicleGameHost, PlayerSpawnDef, ServerVehicle, VEHICLE_ENTER_RADIUS,
+    VEHICLE_ENTITY_BASE, VEHICLE_REPAIR_HP_PER_SEC, VEHICLE_REPAIR_RADIUS,
+    VEHICLE_WEAPON_MAX_RANGE, VehicleAntilagSample, VehicleSoundEvent, VehicleSoundKind,
+    VehicleSpawnDef, WP_PLIERS, parse_player_spawns, parse_vehicle_spawns,
 };
 pub use world::{ServerWorld, tokenize_entity_string};

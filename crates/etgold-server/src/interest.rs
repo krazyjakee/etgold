@@ -87,7 +87,8 @@ impl EntityTeam {
     }
 }
 
-/// Server-tracked entity snapshot candidate with team, player flag, local bounds, and wire cost.
+/// Server-tracked entity snapshot candidate with team, player/vehicle flags, local bounds, and
+/// wire cost.
 #[derive(Debug, Clone)]
 pub struct TrackedEntity {
     /// Networked Protocol 84 entity state.
@@ -96,6 +97,12 @@ pub struct TrackedEntity {
     pub team: EntityTeam,
     /// `true` if this entity represents a player client.
     pub is_player: bool,
+    /// `true` if this entity represents a Native drivable vehicle (padded-bounds LOS filtering).
+    pub is_vehicle: bool,
+    /// Client entity numbers of externally exposed occupants seated in this vehicle (e.g. tank top
+    /// MG gunner, transport truck rear-bed passengers) who must be replicated whenever this
+    /// vehicle is visible to an observer (plan §7b.3, issue #58).
+    pub vehicle_exposed_occupants: Vec<i32>,
     /// Local bounding box minimum in native Z-up Quake units.
     pub mins: Vec3,
     /// Local bounding box maximum in native Z-up Quake units.
@@ -118,10 +125,21 @@ impl TrackedEntity {
             state,
             team,
             is_player,
+            is_vehicle: false,
+            vehicle_exposed_occupants: Vec::new(),
             mins,
             maxs,
             estimated_wire_bytes: DEFAULT_ENTITY_WIRE_BYTES,
         }
+    }
+
+    /// Mark this entity as a drivable vehicle with the list of currently exposed occupant client
+    /// entity numbers (replicated whenever the vehicle passes LOS filtering).
+    #[must_use]
+    pub fn with_vehicle(mut self, exposed_occupants: Vec<i32>) -> Self {
+        self.is_vehicle = true;
+        self.vehicle_exposed_occupants = exposed_occupants;
+        self
     }
 
     /// Canonical world-space Z-up origin for this entity (`pos.tr_base`, falling back to `origin`).
@@ -397,7 +415,7 @@ pub fn is_enemy_visible(
     observer: &ObserverView,
     target: &TrackedEntity,
 ) -> bool {
-    if !target.is_player || !observer.team.is_enemy_of(target.team) {
+    if (!target.is_player && !target.is_vehicle) || !observer.team.is_enemy_of(target.team) {
         return true;
     }
 
@@ -583,8 +601,9 @@ pub fn select_entities_for_observer(
     let mut relevant_nums = HashSet::with_capacity(candidate_indices.len());
     let mut eligible: Vec<(f32, usize)> = Vec::with_capacity(candidate_indices.len());
     let mut visible_enemy_nums: Vec<i32> = Vec::new();
+    let mut forced_exposed_occupants: HashSet<i32> = HashSet::new();
 
-    for idx in candidate_indices {
+    for &idx in &candidate_indices {
         let Some(entity) = entities.get(idx) else {
             continue;
         };
@@ -600,8 +619,9 @@ pub fn select_entities_for_observer(
             continue;
         }
 
-        let is_enemy_player = entity.is_player && observer.team.is_enemy_of(entity.team);
-        if is_enemy_player {
+        let is_enemy_target =
+            (entity.is_player || entity.is_vehicle) && observer.team.is_enemy_of(entity.team);
+        if is_enemy_target {
             if !is_enemy_visible(world, observer, entity) {
                 continue;
             }
@@ -620,8 +640,20 @@ pub fn select_entities_for_observer(
             }
         }
 
+        if entity.is_vehicle {
+            for &occ in &entity.vehicle_exposed_occupants {
+                if occ != observer.client_num {
+                    forced_exposed_occupants.insert(occ);
+                }
+            }
+        }
+
         relevant_nums.insert(entity.state.number);
-        let inc = entity_priority_increment(dist, entity.is_player, is_enemy_player);
+        let inc = entity_priority_increment(
+            dist,
+            entity.is_player || entity.is_vehicle,
+            is_enemy_target,
+        );
         let acc = interest_state
             .priority_accumulator
             .entry(entity.state.number)
@@ -631,6 +663,40 @@ pub fn select_entities_for_observer(
 
         if score >= PRIORITY_SEND_THRESHOLD {
             eligible.push((score, idx));
+        }
+    }
+
+    // Guarantee that exposed occupants of any visible vehicle (e.g. tank top MG gunner, transport
+    // truck bed passengers) are included in the snapshot even if an individual point trace to the
+    // occupant's body was clipped by the vehicle hull or turret (plan §7b.3, issue #58).
+    if !forced_exposed_occupants.is_empty() {
+        for (idx, entity) in entities.iter().enumerate() {
+            let num = entity.state.number;
+            if !forced_exposed_occupants.contains(&num) || relevant_nums.contains(&num) {
+                continue;
+            }
+            let origin = entity.world_origin();
+            if !origin.is_finite() {
+                continue;
+            }
+            if observer.team.is_enemy_of(entity.team) {
+                interest_state.visible_enemies.insert(num);
+                visible_enemy_nums.push(num);
+            }
+            relevant_nums.insert(num);
+            let dist = observer.eye_origin.distance(origin);
+            let inc = entity_priority_increment(
+                dist,
+                true,
+                observer.team.is_enemy_of(entity.team),
+            )
+            .max(PRIORITY_SEND_THRESHOLD);
+            let acc = interest_state
+                .priority_accumulator
+                .entry(num)
+                .or_insert(0.0);
+            *acc = (*acc + inc).max(PRIORITY_SEND_THRESHOLD).min(MAX_ACCUMULATED_PRIORITY);
+            eligible.push((*acc, idx));
         }
     }
 

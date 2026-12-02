@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use etgold_net::PORT_SERVER;
 use etgold_server::{
-    BuiltinClassicGameHost, DedicatedServer, GameHost, MapDescriptor, NativeGameHost, ServerConfig,
+    BuiltinClassicGameHost, DedicatedServer, GameHost, MapDescriptor, NativeGameHost,
+    NativeVehicleGameHost, ServerConfig,
 };
 use glam::Vec3;
 use tracing_subscriber::EnvFilter;
@@ -30,6 +31,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let game: Box<dyn GameHost> = if let Some(ref qagame_path) = parsed.qagame_path {
         Box::new(NativeGameHost::load(qagame_path)?)
+    } else if parsed.force_native {
+        Box::new(NativeVehicleGameHost::new())
     } else {
         Box::new(BuiltinClassicGameHost::new(Vec3::ZERO))
     };
@@ -49,7 +52,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             max_clients: if parsed.force_native { 128 } else { 32 },
             max_entities: if parsed.force_native { 8192 } else { 1024 },
             gametype: 2,
-            uses_vehicles: false,
+            uses_vehicles: parsed.force_native,
         };
         if let Err(err) = server.load_map_from_vfs(&desc) {
             tracing::warn!(%err, "could not load initial map from VFS; running with empty world");

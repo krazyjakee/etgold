@@ -41,6 +41,7 @@ pub mod state;
 pub mod stats;
 pub mod theme;
 pub mod update;
+pub mod vehicle_hud;
 pub mod vfs_assets;
 pub mod video;
 pub mod virtual_screen;
@@ -108,6 +109,7 @@ impl Plugin for EtUiPlugin {
             browser::BrowserUiPlugin,
             ingame_menu::IngameMenuPlugin,
             video::VideoSettingsPlugin,
+            vehicle_hud::VehicleHudPlugin,
         ));
 
         app.init_state::<UiScreen>()
