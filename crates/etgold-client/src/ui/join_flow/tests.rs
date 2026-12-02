@@ -476,3 +476,25 @@ fn fixed_grid_widths_never_overflow_and_cover_every_class_loadout() {
         }
     }
 }
+
+#[test]
+fn joining_outside_the_flow_closes_it_once_spawned() {
+    let mut flow = JoinFlowState::default();
+    let mut limbo = LimboViewModel::default();
+    let ready = base_snap(Some(conn(2002)));
+    flow.sync_lifecycle(&ready, &mut limbo, None);
+    assert!(flow.open);
+
+    // Console `team r 1`: on Axis but still waiting to spawn, the flow stays up.
+    let mut joined = ready;
+    joined.local_team = Some(Team::Axis);
+    flow.sync_lifecycle(&joined, &mut limbo, None);
+    assert!(flow.open);
+
+    // Spawned: the flow gets out of the way and does not come back.
+    joined.local_alive = true;
+    flow.sync_lifecycle(&joined, &mut limbo, None);
+    assert!(!flow.open);
+    flow.sync_lifecycle(&joined, &mut limbo, None);
+    assert!(!flow.open);
+}

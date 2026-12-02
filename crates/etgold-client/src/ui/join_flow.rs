@@ -464,7 +464,13 @@ impl JoinFlowState {
                     };
                 }
             }
-            DeployStatus::Ready | DeployStatus::Rejected { .. } => {}
+            DeployStatus::Ready | DeployStatus::Rejected { .. } => {
+                // The flow only sends `team` from Step 4, so a player alive on a team here joined
+                // some other way (console `team`, a key bind, the server): stop covering the view.
+                if snap.local_alive && matches!(snap.local_team, Some(Team::Allies | Team::Axis)) {
+                    self.close();
+                }
+            }
         }
     }
 
