@@ -53,7 +53,6 @@ pub use clipmap::{
 pub use collision_world::{
     CollisionWorld, IbspCollisionWorld, LinkedEntity, MAX_AREA_PORTALS, MAX_MAP_AREA_BYTES,
 };
-pub use egw_collision::{EgwCollisionWorld, EgwHeightfieldData};
 pub use contents::{
     CONTENTS_AREAPORTAL, CONTENTS_BODY, CONTENTS_CLUSTERPORTAL, CONTENTS_CORPSE, CONTENTS_DETAIL,
     CONTENTS_DONOTENTER, CONTENTS_DONOTENTER_LARGE, CONTENTS_FOG, CONTENTS_ITEM, CONTENTS_JUMPPAD,
@@ -69,6 +68,7 @@ pub use contents::{
     SURF_RUBBLE, SURF_SKIP, SURF_SKY, SURF_SLICK, SURF_SNOW, SURF_SPLASH, SURF_WOOD,
     SURFACE_CLIP_EPSILON,
 };
+pub use egw_collision::{EgwCollisionWorld, EgwHeightfieldData};
 pub use pmove::{
     Buttons, ChargeTimes, CompositeWorld, DT_BACK, DT_FORWARD, DynamicEntityCollider,
     EXTENDEDPRONE_TIME, EntityFlags, ForcedWeaponSelect, GroundState, HOLDBREATHTIME, INV_BINOCS,

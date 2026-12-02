@@ -668,11 +668,11 @@ impl EgwManifest {
         }) {
             return true;
         }
-        if self
-            .instances
-            .iter()
-            .any(|inst| inst.origin.iter().any(|&c| c.abs() > EGW_RECOMMENDED_COORD_BOUND))
-        {
+        if self.instances.iter().any(|inst| {
+            inst.origin
+                .iter()
+                .any(|&c| c.abs() > EGW_RECOMMENDED_COORD_BOUND)
+        }) {
             return true;
         }
         self.collision_brushes.iter().any(|b| {
@@ -690,7 +690,9 @@ impl EgwManifest {
         }
 
         if self.name.trim().is_empty() {
-            return Err(EgwError::Parse("manifest name must not be empty".to_owned()));
+            return Err(EgwError::Parse(
+                "manifest name must not be empty".to_owned(),
+            ));
         }
 
         validate_bounds3("world", self.world_mins, self.world_maxs)?;
@@ -953,13 +955,11 @@ fn validate_probe_volume(pv: &EgwProbeVolume) -> Result<(), EgwError> {
                 "probe_volume cell count exceeds MAX_EGW_PROBE_CELLS ({MAX_EGW_PROBE_CELLS})"
             )));
         }
-        total_cells = total_cells
-            .checked_mul(count_f as usize)
-            .ok_or_else(|| {
-                EgwError::LimitExceeded(format!(
-                    "probe_volume cell count exceeds MAX_EGW_PROBE_CELLS ({MAX_EGW_PROBE_CELLS})"
-                ))
-            })?;
+        total_cells = total_cells.checked_mul(count_f as usize).ok_or_else(|| {
+            EgwError::LimitExceeded(format!(
+                "probe_volume cell count exceeds MAX_EGW_PROBE_CELLS ({MAX_EGW_PROBE_CELLS})"
+            ))
+        })?;
         if total_cells > MAX_EGW_PROBE_CELLS {
             return Err(EgwError::LimitExceeded(format!(
                 "probe_volume cells {total_cells} exceed limit ({MAX_EGW_PROBE_CELLS})"

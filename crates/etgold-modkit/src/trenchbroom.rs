@@ -125,10 +125,14 @@ pub fn build_terrain_preview_glb(
     tile_size: f32,
 ) -> Result<Vec<u8>, String> {
     if width < 2 || height < 2 {
-        return Err(format!("heightfield dimensions must be at least 2x2 (got {width}x{height})"));
+        return Err(format!(
+            "heightfield dimensions must be at least 2x2 (got {width}x{height})"
+        ));
     }
     if !tile_size.is_finite() || tile_size <= 0.0 {
-        return Err(format!("tile_size must be finite and positive (got {tile_size})"));
+        return Err(format!(
+            "tile_size must be finite and positive (got {tile_size})"
+        ));
     }
     if !min_z.is_finite() || !max_z.is_finite() || max_z < min_z {
         return Err(format!(
@@ -235,8 +239,16 @@ pub fn build_terrain_preview_glb(
         (offset, bytes.len())
     };
 
-    let pos_bytes: Vec<u8> = positions.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
-    let nrm_bytes: Vec<u8> = normals.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+    let pos_bytes: Vec<u8> = positions
+        .iter()
+        .flatten()
+        .flat_map(|f| f.to_le_bytes())
+        .collect();
+    let nrm_bytes: Vec<u8> = normals
+        .iter()
+        .flatten()
+        .flat_map(|f| f.to_le_bytes())
+        .collect();
     let uv_bytes: Vec<u8> = uvs.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
     let idx_bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
 
@@ -660,8 +672,8 @@ fn parse_brush(lexer: &mut MapLexer<'_>, start_line: usize) -> Result<MapBrush, 
         ));
     }
 
-    let (mins, maxs) = compute_brush_bounds(&exact_planes)
-        .map_err(|msg| format!("line {start_line}: {msg}"))?;
+    let (mins, maxs) =
+        compute_brush_bounds(&exact_planes).map_err(|msg| format!("line {start_line}: {msg}"))?;
     let is_collision_hull = planes.iter().any(|p| is_collision_shader(&p.shader));
 
     Ok(MapBrush {
@@ -697,13 +709,17 @@ fn parse_point(lexer: &mut MapLexer<'_>) -> Result<DVec3, String> {
 fn parse_finite_f64(lexer: &mut MapLexer<'_>, line: usize) -> Result<f64, String> {
     match lexer.next_token()? {
         Some(Token::Word(w)) => {
-            let v: f64 = w.parse().map_err(|_| format!("line {line}: invalid coordinate '{w}'"))?;
+            let v: f64 = w
+                .parse()
+                .map_err(|_| format!("line {line}: invalid coordinate '{w}'"))?;
             if !v.is_finite() {
                 return Err(format!("line {line}: non-finite coordinate '{w}'"));
             }
             Ok(v)
         }
-        other => Err(format!("line {line}: expected numeric coordinate, found {other:?}")),
+        other => Err(format!(
+            "line {line}: expected numeric coordinate, found {other:?}"
+        )),
     }
 }
 
@@ -726,7 +742,10 @@ fn compute_brush_bounds(planes: &[(DVec3, f64)]) -> Result<(Vec3, Vec3), String>
                 if !p.is_finite() {
                     continue;
                 }
-                if planes.iter().all(|&(n, d)| n.dot(p) <= d + PLANE_INCLUSION_EPSILON) {
+                if planes
+                    .iter()
+                    .all(|&(n, d)| n.dot(p) <= d + PLANE_INCLUSION_EPSILON)
+                {
                     mins = mins.min(p);
                     maxs = maxs.max(p);
                     found = true;
@@ -936,7 +955,10 @@ textures/common/caulk
         assert_eq!(scene.primitives.len(), 1);
         let prim = &scene.primitives[0];
         assert_eq!(prim.positions.len(), (width * height) as usize);
-        assert_eq!(prim.indices.len(), ((width - 1) * (height - 1) * 6) as usize);
+        assert_eq!(
+            prim.indices.len(),
+            ((width - 1) * (height - 1) * 6) as usize
+        );
 
         let (lo, hi) = scene.bounds().expect("bounds");
         assert!((lo - Vec3::new(-16384.0, -128.0, -16384.0)).length() < 1e-2);

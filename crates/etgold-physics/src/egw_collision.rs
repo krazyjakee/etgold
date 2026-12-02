@@ -739,11 +739,7 @@ impl EgwCollisionWorld {
         for inline in &manifest.inline_models {
             let lo = Vec3::from_array(inline.mins);
             let hi = Vec3::from_array(inline.maxs);
-            let sub_brushes = inline
-                .brushes
-                .iter()
-                .map(EgwBrush::from_manifest)
-                .collect();
+            let sub_brushes = inline.brushes.iter().map(EgwBrush::from_manifest).collect();
             models.push(EgwClipModel::new(lo.min(hi), lo.max(hi), sub_brushes));
         }
 
@@ -877,14 +873,8 @@ impl EgwCollisionWorld {
             SphereMode::Capsule => Some(TraceSphere::from_symmetric_size(size_maxs)),
             SphereMode::Explicit(s) => Some(s),
         };
-        let tw = EgwTraceWork::with_sphere(
-            tw_start,
-            tw_end,
-            size_mins,
-            size_maxs,
-            content_mask,
-            sphere,
-        );
+        let tw =
+            EgwTraceWork::with_sphere(tw_start, tw_end, size_mins, size_maxs, content_mask, sphere);
         let is_position_test = start == end;
 
         if model_idx > 0 {
@@ -1938,12 +1928,8 @@ impl CollisionWorld for EgwCollisionWorld {
             }
 
             if let Some(model_idx) = ent.inline_model {
-                contents |= self.transformed_point_contents(
-                    point,
-                    model_idx,
-                    ent.origin,
-                    ent.angles_deg,
-                );
+                contents |=
+                    self.transformed_point_contents(point, model_idx, ent.origin, ent.angles_deg);
             } else if ent.contents != 0 {
                 let wmin = ent.origin + ent.mins;
                 let wmax = ent.origin + ent.maxs;
@@ -2328,7 +2314,11 @@ mod tests {
         );
         world.link_entity(door);
         assert_eq!(
-            world.entities_in_box(Vec3::new(150.0, -50.0, 0.0), Vec3::new(250.0, 50.0, 128.0), 8),
+            world.entities_in_box(
+                Vec3::new(150.0, -50.0, 0.0),
+                Vec3::new(250.0, 50.0, 128.0),
+                8
+            ),
             vec![42]
         );
 
