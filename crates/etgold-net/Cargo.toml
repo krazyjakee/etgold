@@ -11,6 +11,11 @@ readme.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# Headless 128-client load-test swarm; intentionally omitted from default/release builds.
+load-test-swarm = []
+
 [dependencies]
 etgold-cvar.workspace = true
 etgold-vfs.workspace = true

@@ -27,7 +27,7 @@ pub const ET_EVENTS_LEGACY: i32 = 62;
 pub const fn et_events_base(profile: ProtocolProfile) -> i32 {
     match profile {
         ProtocolProfile::Et260b => ET_EVENTS_ETMAIN,
-        ProtocolProfile::EtLegacy => ET_EVENTS_LEGACY,
+        ProtocolProfile::EtLegacy | ProtocolProfile::EtGoldNative => ET_EVENTS_LEGACY,
     }
 }
 
@@ -244,7 +244,7 @@ impl EntityEvent {
     pub const fn max_events(profile: ProtocolProfile) -> i32 {
         match profile {
             ProtocolProfile::Et260b => EV_MAX_EVENTS_ETMAIN,
-            ProtocolProfile::EtLegacy => EV_MAX_EVENTS_LEGACY,
+            ProtocolProfile::EtLegacy | ProtocolProfile::EtGoldNative => EV_MAX_EVENTS_LEGACY,
         }
     }
 
@@ -319,7 +319,7 @@ impl EntityEvent {
     pub const fn from_raw_for_profile(raw: i32, profile: ProtocolProfile) -> Self {
         let ev = raw & EV_EVENT_MASK;
         match profile {
-            ProtocolProfile::EtLegacy => {
+            ProtocolProfile::EtLegacy | ProtocolProfile::EtGoldNative => {
                 let decoded = Self::from_raw(ev);
                 if ev >= EV_MAX_EVENTS_LEGACY || decoded.is_etmain_only() {
                     Self::Unknown(ev)

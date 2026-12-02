@@ -3,10 +3,7 @@
 use crate::error::NetError;
 use crate::msg::{MsgReader, MsgWriter};
 
-use super::{
-    ENTITYNUM_NONE, EntityState, FLOAT_INT_BIAS, FLOAT_INT_BITS, GENTITYNUM_BITS, MAX_GENTITIES,
-    PlayerState, ProtocolProfile, UserCmd,
-};
+use super::{EntityState, FLOAT_INT_BIAS, FLOAT_INT_BITS, PlayerState, ProtocolProfile, UserCmd};
 
 /// Write a keyed delta `usercmd_t` (`MSG_WriteDeltaUsercmdKey`).
 pub fn write_delta_usercmd_key(
@@ -125,13 +122,15 @@ pub fn write_delta_entity(
     profile: ProtocolProfile,
 ) -> Result<(), NetError> {
     let fields = profile.entity_state_fields();
+    let entity_num_bits = profile.entity_num_bits();
+    let max_gentities = profile.max_gentities() as i32;
     let Some(to) = to else {
-        writer.write_bits(from.number, GENTITYNUM_BITS)?;
+        writer.write_bits(from.number, entity_num_bits)?;
         writer.write_bits(1, 1)?; // remove
         return Ok(());
     };
 
-    if to.number < 0 || to.number >= MAX_GENTITIES as i32 {
+    if to.number < 0 || to.number >= max_gentities {
         return Err(NetError::Protocol(format!(
             "write_delta_entity: bad entity number {}",
             to.number
@@ -150,13 +149,13 @@ pub fn write_delta_entity(
         if !force {
             return Ok(());
         }
-        writer.write_bits(to.number, GENTITYNUM_BITS)?;
+        writer.write_bits(to.number, entity_num_bits)?;
         writer.write_bits(0, 1)?; // not removed
         writer.write_bits(0, 1)?; // no delta
         return Ok(());
     }
 
-    writer.write_bits(to.number, GENTITYNUM_BITS)?;
+    writer.write_bits(to.number, entity_num_bits)?;
     writer.write_bits(0, 1)?; // not removed
     writer.write_bits(1, 1)?; // has delta
     writer.write_byte(lc as u8)?;
@@ -204,7 +203,7 @@ pub(crate) fn read_delta_entity_opt(
     number: i32,
     profile: ProtocolProfile,
 ) -> Result<Option<EntityState>, NetError> {
-    if number < 0 || number >= MAX_GENTITIES as i32 {
+    if number < 0 || number >= profile.max_gentities() as i32 {
         return Err(NetError::Protocol(format!(
             "read_delta_entity: bad entity number {number}"
         )));
@@ -262,7 +261,8 @@ pub(crate) fn read_delta_entity_opt(
 /// Read a delta-compressed `entityState_t` (`MSG_ReadDeltaEntity`) after `number` has already been
 /// read from `reader`.
 ///
-/// If the entity was delta-removed, returns an `EntityState` with `number == ENTITYNUM_NONE`.
+/// If the entity was delta-removed, returns an `EntityState` with
+/// `number == profile.entitynum_none()`.
 pub fn read_delta_entity(
     reader: &mut MsgReader<'_>,
     from: &EntityState,
@@ -271,7 +271,7 @@ pub fn read_delta_entity(
 ) -> Result<EntityState, NetError> {
     Ok(
         read_delta_entity_opt(reader, from, number, profile)?.unwrap_or(EntityState {
-            number: ENTITYNUM_NONE,
+            number: profile.entitynum_none(),
             ..EntityState::default()
         }),
     )
@@ -521,8 +521,8 @@ mod tests {
     use super::*;
     use crate::msg::angle2short;
     use crate::protocol::{
-        MAX_HOLDABLE, MAX_PERSISTANT, MAX_POWERUPS, MAX_STATS, MAX_WEAPONS, Trajectory,
-        TrajectoryType, buttons,
+        GENTITYNUM_BITS, MAX_HOLDABLE, MAX_PERSISTANT, MAX_POWERUPS, MAX_STATS, MAX_WEAPONS,
+        NATIVE_ENTITYNUM_NONE, NATIVE_GENTITYNUM_BITS, Trajectory, TrajectoryType, buttons,
     };
 
     #[test]
@@ -638,6 +638,60 @@ mod tests {
 
         let mut r2 = MsgReader::new(&ps_bytes);
         let decoded_ps = read_delta_playerstate(&mut r2, None, profile).unwrap();
+        assert_eq!(decoded_ps, ps);
+    }
+
+    #[test]
+    fn delta_entity_native_13bit_indices_and_removal() {
+        let native = ProtocolProfile::EtGoldNative;
+        let base_ent = EntityState::default();
+        let ent = EntityState {
+            number: 5000,
+            e_type: 1,
+            other_entity_num: 6123,
+            other_entity_num2: 8190,
+            ground_entity_num: NATIVE_ENTITYNUM_NONE,
+            client_num: 127,
+            ..EntityState::default()
+        };
+
+        // Classic profiles reject entity numbers >= 1024.
+        for classic in [ProtocolProfile::Et260b, ProtocolProfile::EtLegacy] {
+            let mut w_bad = MsgWriter::new(256);
+            assert!(matches!(
+                write_delta_entity(&mut w_bad, &base_ent, Some(&ent), true, classic),
+                Err(NetError::Protocol(_))
+            ));
+        }
+
+        // Native profile round-trips 13-bit entity numbers and entity-ref fields.
+        let mut w = MsgWriter::new(1024);
+        write_delta_entity(&mut w, &base_ent, Some(&ent), true, native).unwrap();
+        write_delta_entity(&mut w, &ent, None, true, native).unwrap();
+        let bytes = w.into_bytes();
+
+        let mut r = MsgReader::new(&bytes);
+        let num = r.read_bits(NATIVE_GENTITYNUM_BITS).unwrap();
+        assert_eq!(num, 5000);
+        let decoded = read_delta_entity(&mut r, &base_ent, num, native).unwrap();
+        assert_eq!(decoded, ent);
+
+        let rem_num = r.read_bits(NATIVE_GENTITYNUM_BITS).unwrap();
+        assert_eq!(rem_num, 5000);
+        let removed = read_delta_entity(&mut r, &ent, rem_num, native).unwrap();
+        assert_eq!(removed.number, NATIVE_ENTITYNUM_NONE);
+
+        // PlayerState ground_entity_num also uses 13 bits in EtGoldNative.
+        let ps = PlayerState {
+            client_num: 127,
+            ground_entity_num: NATIVE_ENTITYNUM_NONE,
+            ..PlayerState::default()
+        };
+        let mut w_ps = MsgWriter::new(512);
+        write_delta_playerstate(&mut w_ps, None, &ps, native).unwrap();
+        let ps_bytes = w_ps.into_bytes();
+        let decoded_ps = read_delta_playerstate(&mut MsgReader::new(&ps_bytes), None, native)
+            .unwrap();
         assert_eq!(decoded_ps, ps);
     }
 }
