@@ -8,17 +8,34 @@
 //! - Native-mode gating at map load, `[err_dialog]` legacy-client rejection with
 //!   `sv_etgoldRequiredMessage` validation, Classic → Native `disconnect`, and mixed-rotation
 //!   startup warnings (#50).
+//! - Spatial + line-of-sight interest management, priority accumulator, MTU byte budgeting,
+//!   parallel visibility workers, forced 20 Hz / `pmove_fixed 1` / `pmove_msec 8`, and command
+//!   timing / speedhack / antiwarp guards (#51).
+//! - Server-side cheat detection suspicion signals, rolling server demo buffer with incident
+//!   evidence clips, admin review tools, and passive server-side player fingerprinting with
+//!   keyed-hash shared ban lists (#55).
 
+pub mod anticheat;
 pub mod challenge;
 pub mod client;
 pub mod config;
 pub mod error;
+pub mod fingerprint;
 pub mod game_abi;
+pub mod interest;
 pub mod master;
 pub mod pure;
 pub mod server;
+pub mod timing;
 pub mod world;
 
+pub use anticheat::{
+    AIM_SNAP_THRESHOLD_DEG, AdminReviewState, DEFAULT_DEMO_BUFFER_FRAMES,
+    DEFAULT_SUSPICION_FLAG_THRESHOLD, EvidenceClip, FlaggedPlayerEntry, MIN_STAT_SAMPLE_SHOTS,
+    PlayerSuspicionProfile, RollingDemoBuffer, SUBHUMAN_REACTION_MS, ServerCombatBaseline,
+    ServerDemoFrame, SuspicionEvent, SuspicionSignalKind, SuspicionTracker,
+    scaled_votekick_threshold,
+};
 pub use challenge::{CHALLENGE_MIN_INTERVAL, CHALLENGE_TTL, ChallengeTable, MAX_CHALLENGES};
 pub use client::{ClientSlotState, ServerClient, detect_client_profile};
 pub use config::{
@@ -29,9 +46,22 @@ pub use config::{
     validate_etgold_required_message,
 };
 pub use error::ServerError;
+pub use fingerprint::{
+    ClockSkewEstimator, ClockSkewSignal, DEFAULT_RETENTION_DAYS, FingerprintAction,
+    FingerprintMatcher, FingerprintStore, HandshakeSignal, IdentityHints, InputSignatureEstimator,
+    InputSignatureSignal, MIN_CLOCK_SKEW_SAMPLES, MIN_INPUT_SIGNATURE_SAMPLES, MatchBreakdown,
+    MatchConfidence, NetworkSignal, PRIVACY_DISCLOSURE_NOTICE, PlayerFingerprint, SECS_PER_DAY,
+    SharedBanEntry, SubnetPrefix, ipv4_subnet, ipv6_subnet,
+};
 pub use game_abi::{
     BuiltinClassicGameHost, CPlane, CQTime, CTrace, GameEngineBridge, GameExport, GameHost,
     LocatedGameData, NativeGameHost, SyscallFn, game_import, qagame_library_name,
+};
+pub use interest::{
+    COARSE_SOUND_QUANT_STEP, ClientInterestState, DEFAULT_CELL_SIZE, DEFAULT_SNAPSHOT_MTU_BUDGET,
+    ENEMY_LOS_PADDING, EntityTeam, FAR_ENTITY_DISTANCE, NEAR_ENTITY_DISTANCE, ObserverView,
+    SpatialGrid, TrackedEntity, evaluate_interest_parallel, is_enemy_visible,
+    quantize_out_of_sight_sound_origin, select_entities_for_observer,
 };
 pub use master::{
     MASTER_HEARTBEAT_INTERVAL, MAX_MASTER_SERVERS, MasterManager, RCON_MIN_INTERVAL, RconGuard,
@@ -42,4 +72,9 @@ pub use pure::{
     PureVerifyResult,
 };
 pub use server::{DedicatedServer, MAX_DATAGRAMS_PER_FRAME};
+pub use timing::{
+    ClientTimingGuard, CommandTimingVerdict, MAX_ANTILAG_REWIND_MS, MAX_COMMANDS_PER_SECOND,
+    MAX_SINGLE_CMD_MSEC, NATIVE_PMOVE_MSEC, NATIVE_SV_FPS, SPEEDHACK_DRIFT_LIMIT_MS,
+    clamp_antilag_rewind_ms, native_pmove_config,
+};
 pub use world::{ServerWorld, tokenize_entity_string};
