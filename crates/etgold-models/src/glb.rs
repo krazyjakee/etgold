@@ -1117,7 +1117,7 @@ mod tests {
 "textures":[{{"source":0}}],
 "images":[{{"bufferView":3,"mimeType":"image/png"}}],
 "accessors":[
-{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}},
+{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
 {{"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}},
 {{"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}}],
 "bufferViews":[{}],
