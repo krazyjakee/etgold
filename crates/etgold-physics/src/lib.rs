@@ -8,6 +8,7 @@
 pub mod bg_move;
 pub mod body;
 pub mod clipmap;
+pub mod collision_world;
 pub mod contents;
 pub mod game_profile;
 pub mod patch_collide;
@@ -47,6 +48,9 @@ pub use game_profile::GameProfile;
 pub use clipmap::{
     ClipMap, ClipPlane, RADIUS_EPSILON, TraceResult, TraceSphere, angle_vectors,
     vanilla_patch_planes_for_server,
+};
+pub use collision_world::{
+    CollisionWorld, IbspCollisionWorld, LinkedEntity, MAX_AREA_PORTALS, MAX_MAP_AREA_BYTES,
 };
 pub use contents::{
     CONTENTS_AREAPORTAL, CONTENTS_BODY, CONTENTS_CLUSTERPORTAL, CONTENTS_CORPSE, CONTENTS_DETAIL,
