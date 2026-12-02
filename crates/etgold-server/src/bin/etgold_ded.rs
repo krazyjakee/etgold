@@ -46,13 +46,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     if let Some(map_name) = parsed.initial_map {
-        let desc = MapDescriptor {
-            name: map_name,
-            is_egw_world: parsed.force_native,
-            max_clients: if parsed.force_native { 128 } else { 32 },
-            max_entities: if parsed.force_native { 8192 } else { 1024 },
-            gametype: 2,
-            uses_vehicles: parsed.force_native,
+        // `--native` forces a Native ETGold World map with vehicles; otherwise the configured
+        // `sv_maxclients` / `g_gametype` and the map's format decide (#50).
+        let desc = if parsed.force_native {
+            MapDescriptor {
+                name: map_name,
+                is_egw_world: true,
+                max_clients: 128,
+                max_entities: 8192,
+                gametype: 2,
+                uses_vehicles: true,
+            }
+        } else {
+            server.map_descriptor(&map_name)
         };
         if let Err(err) = server.load_map_from_vfs(&desc) {
             tracing::warn!(%err, "could not load initial map from VFS; running with empty world");
@@ -166,6 +172,15 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedCli, String> {
     }
 
     config.bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
+    // Rebuild rotation entries with the final limits/gametype (`+set` order doesn't matter).
+    let rotation: Vec<String> = config.map_rotation.iter().map(|m| m.name.clone()).collect();
+    config.map_rotation = rotation
+        .into_iter()
+        .map(|name| config.descriptor_for_map(name, false, false))
+        .collect();
+    if initial_map.is_none() {
+        initial_map = config.map_rotation.first().map(|m| m.name.clone());
+    }
     Ok(ParsedCli {
         config,
         initial_map,
@@ -212,6 +227,13 @@ fn apply_cvar_arg(
         config.sv_www_base_url = val.to_owned();
     } else if key.eq_ignore_ascii_case("rconPassword") {
         config.rcon_password = val.to_owned();
+    } else if key.eq_ignore_ascii_case("sv_mapRotation") {
+        // Space- or comma-separated map list, checked at startup for mixed Classic/Native maps.
+        config.map_rotation = val
+            .split([' ', ','])
+            .filter(|name| !name.is_empty())
+            .map(MapDescriptor::classic)
+            .collect();
     } else if key.eq_ignore_ascii_case("sv_etgoldRequiredMessage") {
         config.etgold_required_message_override = Some(val.to_owned());
     } else if key.to_ascii_lowercase().starts_with("sv_master") && !val.trim().is_empty() {

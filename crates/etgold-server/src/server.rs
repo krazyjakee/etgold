@@ -27,7 +27,8 @@ use crate::anticheat::{AdminReviewState, RollingDemoBuffer, ServerDemoFrame, Sus
 use crate::challenge::ChallengeTable;
 use crate::client::{ClientSlotState, ServerClient};
 use crate::config::{
-    CLASSIC_MAX_CLIENTS, MapDescriptor, NATIVE_MAX_CLIENTS, ServerConfig, check_mixed_map_rotation,
+    CLASSIC_MAX_CLIENTS, CLASSIC_MAX_GENTITIES, MapDescriptor, NATIVE_MAX_CLIENTS,
+    NATIVE_MAX_GENTITIES, ServerConfig, check_mixed_map_rotation,
 };
 use crate::error::ServerError;
 use crate::fingerprint::FingerprintStore;
@@ -441,7 +442,7 @@ impl DedicatedServer {
     /// `sv_etgoldRequiredMessage` and mixed Classic/Native rotation warnings), and initialize a
     /// [`DedicatedServer`] with the provided [`GameHost`].
     pub fn bind_with_game(
-        config: ServerConfig,
+        mut config: ServerConfig,
         game: Box<dyn GameHost>,
     ) -> Result<Self, ServerError> {
         let transport = UdpTransport::bind(config.bind_addr, UdpTransportConfig::default())?;
@@ -452,6 +453,13 @@ impl DedicatedServer {
             fs_basegame: config.fs_basegame.clone(),
         };
         let mut vfs = Vfs::mount(vfs_cfg)?;
+
+        // Rotation entries that ship as ETGold World maps are Native whatever the operator wrote.
+        for map in &mut config.map_rotation {
+            if vfs.exists(&format!("maps/{}.egw", map.name)) {
+                map.is_egw_world = true;
+            }
+        }
 
         let mut startup_warnings = Vec::new();
         let (effective_etgold_message, msg_warn) = config.resolved_etgold_required_message();
@@ -625,6 +633,38 @@ impl DedicatedServer {
     /// `descriptor.is_egw_world` or `maps/<name>.egw` is present, otherwise IBSP v47 `.bsp`),
     /// decide Classic vs Native mode (#50), disconnect legacy clients on Classic -> Native
     /// transitions (#50), and initialize the game module.
+    /// Describe `name` for a map change (`map` command or startup `+map`).
+    ///
+    /// As in ET, the latched `sv_maxclients` and `g_gametype` take effect on the map change, so
+    /// `set sv_maxclients 128; map oasis` enters Native mode and a later `set sv_maxclients 32;
+    /// map oasis` returns to Classic. An ETGold World (`maps/<name>.egw`) is always Native.
+    pub fn map_descriptor(&mut self, name: &str) -> MapDescriptor {
+        let cvars = &mut self.state.cvars;
+        cvars.apply_latched_cvar("sv_maxclients");
+        cvars.apply_latched_cvar("g_gametype");
+        let max_clients = cvars
+            .get("sv_maxclients")
+            .map_or(self.state.config.max_clients, |c| {
+                usize::try_from(c.as_i32()).unwrap_or(1)
+            })
+            .clamp(1, NATIVE_MAX_CLIENTS);
+        let gametype = cvars
+            .get("g_gametype")
+            .map_or(self.state.config.gametype, |c| c.as_i32());
+        let mut desc = MapDescriptor {
+            name: name.to_owned(),
+            is_egw_world: self.state.vfs.exists(&format!("maps/{name}.egw")),
+            max_clients,
+            max_entities: CLASSIC_MAX_GENTITIES,
+            gametype,
+            uses_vehicles: false,
+        };
+        if desc.required_mode() == EtGoldServerMode::Native {
+            desc.max_entities = NATIVE_MAX_GENTITIES;
+        }
+        desc
+    }
+
     pub fn load_map_from_vfs(&mut self, descriptor: &MapDescriptor) -> Result<(), ServerError> {
         let egw_path = format!("maps/{}.egw", descriptor.name);
         if descriptor.is_egw_world || self.state.vfs.exists(&egw_path) {
@@ -852,10 +892,7 @@ impl DedicatedServer {
         }
         if cmd.eq_ignore_ascii_case("map") && args.argc() >= 2 {
             let map_name = args.argv(1).to_owned();
-            let desc = self
-                .state
-                .config
-                .descriptor_for_map(map_name.clone(), false, false);
+            let desc = self.map_descriptor(&map_name);
             return match self.load_map_from_vfs(&desc) {
                 Ok(()) => format!("Loaded map {map_name}\n"),
                 Err(err) => format!("Failed to load map {map_name}: {err}\n"),

@@ -15,7 +15,12 @@ pub const NATIVE_PMOVE_MSEC: i32 = 8;
 
 /// Maximum sustained `usercmd_t` rate per client in a 1-second sliding window before soft
 /// throttling engages.
-pub const MAX_COMMANDS_PER_SECOND: u32 = 160;
+///
+/// The server only executes cmds whose `serverTime` advances (ET:Legacy `SV_UserMove`), so an
+/// honest client tops out at one cmd per millisecond whatever its `com_maxfps` (125, 250, 333
+/// and higher are all common in ET). Claimed time running ahead of real time is the speedhack
+/// check's job, not this one.
+pub const MAX_COMMANDS_PER_SECOND: u32 = 1_000;
 
 /// Maximum lag-compensation (antilag) rewind window in milliseconds.
 pub const MAX_ANTILAG_REWIND_MS: i32 = 250;
@@ -32,7 +37,10 @@ const RATE_WINDOW_MS: i64 = 1_000;
 
 /// Hard command-rate flood threshold above [`MAX_COMMANDS_PER_SECOND`] that triggers an immediate
 /// protocol violation drop rather than soft throttling.
-const HARD_FLOOD_COMMANDS_PER_SECOND: u32 = MAX_COMMANDS_PER_SECOND + 32;
+/// The extra headroom matches [`SPEEDHACK_DRIFT_LIMIT_MS`]: a client catching up after a stall
+/// (for example the map load) may legally send that many extra 1 ms cmds at once.
+const HARD_FLOOD_COMMANDS_PER_SECOND: u32 =
+    MAX_COMMANDS_PER_SECOND + SPEEDHACK_DRIFT_LIMIT_MS as u32;
 
 /// Maximum antiwarp movement burst budget (milliseconds) that may be consumed in a single server
 /// frame after a client stall (2 server frames at 20 Hz, strictly `<= MAX_SINGLE_CMD_MSEC`).
@@ -469,9 +477,9 @@ mod tests {
         let mut saw_rate_limit = false;
         let mut dropped_reason: Option<String> = None;
 
-        // Flood 300 commands within a 300 ms span (1000 cmds/s >> MAX_COMMANDS_PER_SECOND).
-        for i in 1..=300_i32 {
-            let t = 5_000 + i;
+        // Flood 3000 commands within a 300 ms span (10000 cmds/s >> MAX_COMMANDS_PER_SECOND).
+        for i in 1..=3_000_i32 {
+            let t = 5_000 + i / 10;
             match guard.validate_usercmd(&cmd_at(t), t) {
                 CommandTimingVerdict::Accept { .. } => {}
                 CommandTimingVerdict::RateLimited => {
@@ -493,6 +501,34 @@ mod tests {
             reason.contains("flood"),
             "unexpected flood drop reason: {reason}"
         );
+    }
+
+    #[test]
+    fn high_fps_client_catching_up_after_a_stall_is_not_dropped() {
+        // `com_maxfps 333` (3 ms cmds) for 2 s, then a 400 ms stall (map load / hitch) whose
+        // cmds all arrive in one server frame, then normal play again.
+        let mut guard = ClientTimingGuard::new(1_000);
+        let mut t = 1_000;
+        let deliver = |guard: &mut ClientTimingGuard, cmd_time: i32, recv: i32| {
+            let verdict = guard.validate_usercmd(&cmd_at(cmd_time), recv);
+            assert!(
+                !matches!(verdict, CommandTimingVerdict::DropViolation(_)),
+                "honest cmd at {cmd_time} (received {recv}) dropped: {verdict:?}"
+            );
+        };
+        while t < 3_000 {
+            t += 3;
+            deliver(&mut guard, t, t - t % 50 + 50);
+        }
+        let recv = t + 400;
+        while t < recv {
+            t += 3;
+            deliver(&mut guard, t, recv);
+        }
+        while t < 5_000 {
+            t += 3;
+            deliver(&mut guard, t, t - t % 50 + 50);
+        }
     }
 
     #[test]
