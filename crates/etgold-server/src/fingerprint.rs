@@ -251,9 +251,9 @@ impl InputSignatureEstimator {
         if self.nonzero_angle_deltas.len() < MIN_INPUT_SIGNATURE_SAMPLES {
             return None;
         }
-        // Find the largest candidate step `g` in `2..=256` that divides >= 85% of observed deltas
-        // (robust to occasional rounding +/- 1 LSB, unlike strict mathematical GCD which collapses
-        // to 1 on a single outlier).
+        // Find the largest candidate step `g` in `2..=256` that cleanly divides >= 85% of observed
+        // deltas (robust to occasional outliers while refusing to hallucinate a step on smoothed
+        // or accelerated continuous mouse input).
         let total = self.nonzero_angle_deltas.len() as f32;
         let mut best_step = 1u16;
         let mut best_fit = 0.0f32;
@@ -261,10 +261,7 @@ impl InputSignatureEstimator {
             let matching = self
                 .nonzero_angle_deltas
                 .iter()
-                .filter(|&&d| {
-                    let rem = d % candidate;
-                    rem == 0 || rem == 1 || rem == candidate - 1
-                })
+                .filter(|&&d| d.is_multiple_of(candidate))
                 .count() as f32;
             let fit = matching / total;
             if fit >= 0.85 {
