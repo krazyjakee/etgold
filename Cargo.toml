@@ -58,7 +58,6 @@ etgold-net = { path = "crates/etgold-net" }
 etgold-physics = { path = "crates/etgold-physics" }
 etgold-cgame = { path = "crates/etgold-cgame" }
 etgold-update = { path = "crates/etgold-update" }
-etgold-server = { path = "crates/etgold-server" }
 
 # Core / Pure-Rust dependencies
 glam = { version = "0.33.2", features = ["serde"] }
