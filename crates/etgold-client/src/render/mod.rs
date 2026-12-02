@@ -39,6 +39,7 @@ pub mod shader_remap;
 pub mod sky;
 pub mod splash;
 pub mod sun_effects;
+pub mod vehicles;
 pub mod viewmodel;
 pub mod visual_lab;
 pub mod weapons;
@@ -89,6 +90,10 @@ pub use presets::{
 };
 pub use shader_remap::{ShaderRemapEvent, ShaderRemapState};
 pub use sky::{SkyMaterial, SkyPortalCamera, SkyPortalState, SkyRenderState};
+pub use vehicles::{
+    VehicleArticulationTransforms, VehicleRenderPlugin, VehicleVisualAssets, VehicleVisualRoot,
+    et_model_angles_to_bevy_quat, vehicle_part_transforms,
+};
 pub use visual_lab::{
     CachedEffectiveVisualLab, VisualLabConfig, VisualLabDiagnostics, VisualLabRuntimeAssets,
     apply_visual_lab_camera_system, refresh_effective_visual_lab_system,
@@ -179,6 +184,7 @@ impl Plugin for EtRenderPlugin {
             visual_lab::ray_tracing::RayTracingProbePlugin,
             night::NightLightingPlugin,
             sun_effects::SunEffectsPlugin,
+            vehicles::VehicleRenderPlugin,
         ));
         if !app.is_plugin_added::<WireframePlugin>() {
             app.add_plugins(WireframePlugin::default());

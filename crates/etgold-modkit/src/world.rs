@@ -17,6 +17,7 @@ use etgold_physics::{CONTENTS_SOLID, SURF_GRASS, SURF_GRAVEL};
 use glam::Vec3;
 
 use crate::trenchbroom::{MapBrush, MapEntity, build_terrain_preview_glb, parse_trenchbroom_map};
+use crate::vehicles::build_all_vehicle_glbs;
 use crate::{BuildReport, ModkitError, write_pk3};
 
 /// Source heightfield input for [`compile_world`].
@@ -72,6 +73,8 @@ pub struct CompiledWorld {
     pub manifest_toml: String,
     /// Encoded `EHF1` binary heightfield files `(vfs_path, bytes)`.
     pub heightfield_files: Vec<(String, Vec<u8>)>,
+    /// Additional original VFS assets packaged with the world (e.g. vehicle `.glb` models).
+    pub extra_files: Vec<(String, Vec<u8>)>,
     /// Optional TrenchBroom terrain preview `.glb` bytes.
     pub preview_glb: Option<Vec<u8>>,
 }
@@ -241,12 +244,13 @@ pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String>
         manifest: validated,
         manifest_toml,
         heightfield_files,
+        extra_files: Vec::new(),
         preview_glb,
     })
 }
 
-/// Package a [`CompiledWorld`] into a deterministic `.pk3` archive (`maps/<name>.egw` + `EHF1`
-/// heightfields).
+/// Package a [`CompiledWorld`] into a deterministic `.pk3` archive (`maps/<name>.egw`, `EHF1`
+/// heightfields, and any bundled original assets such as vehicle `.glb` models).
 pub fn write_compiled_world_pk3(
     world: &CompiledWorld,
     out_pk3: &Path,
@@ -257,6 +261,9 @@ pub fn write_compiled_world_pk3(
         world.manifest_toml.as_bytes().to_vec(),
     );
     for (path, bytes) in &world.heightfield_files {
+        files.insert(path.clone(), bytes.clone());
+    }
+    for (path, bytes) in &world.extra_files {
         files.insert(path.clone(), bytes.clone());
     }
     if let Some(parent) = out_pk3.parent()
@@ -355,7 +362,16 @@ pub fn compile_tank_arena() -> Result<CompiledWorld, String> {
         generate_preview_glb: true,
     };
 
-    compile_world(&input)
+    let mut compiled = compile_world(&input)?;
+    for bundle in build_all_vehicle_glbs()? {
+        compiled
+            .extra_files
+            .push((bundle.lod0_path, bundle.lod0_bytes));
+        compiled
+            .extra_files
+            .push((bundle.lod1_path, bundle.lod1_bytes));
+    }
+    Ok(compiled)
 }
 
 /// Deterministic Z-up elevation function for the original **Tank Arena** bowl.
@@ -519,7 +535,8 @@ fn format_entity_block(ent: &MapEntity, inline_model_idx: Option<usize>) -> Stri
 mod tests {
     use etgold_models::{GlbLimits, GlbScene};
     use etgold_physics::{
-        EgwCollisionWorld, EgwHeightfieldData, PmoveConfig, PmoveInput, PmovePlayerState, pmove,
+        EgwCollisionWorld, EgwHeightfieldData, PmoveConfig, PmoveInput, PmovePlayerState,
+        VehicleMoveInput, VehicleMoveState, VehicleType, VmoveConfig, pmove, vmove,
     };
 
     use super::*;
@@ -590,5 +607,57 @@ mod tests {
             "player should stand on Tank Arena ground, got z={}",
             server_ps.origin.z
         );
+    }
+
+    #[test]
+    fn tank_arena_bundles_vehicle_glbs_and_matches_vmove_parity() {
+        let compiled = compile_tank_arena().expect("compile Tank Arena");
+        assert_eq!(compiled.extra_files.len(), 4);
+        for (path, bytes) in &compiled.extra_files {
+            let scene = GlbScene::from_bytes(bytes, &GlbLimits::runtime_prop())
+                .unwrap_or_else(|e| panic!("invalid vehicle GLB {path}: {e}"));
+            assert!(!scene.primitives.is_empty());
+        }
+
+        let tile_meta = compiled.manifest.tiles[0].clone();
+        let tile_data = EgwHeightfieldTileData::decode_ehf(&compiled.heightfield_files[0].1)
+            .expect("decode EHF1");
+        let server_world = EgwCollisionWorld::from_manifest(
+            &compiled.manifest,
+            vec![EgwHeightfieldData::new(
+                tile_meta.clone(),
+                tile_data.clone(),
+            )],
+        );
+        let client_world = EgwCollisionWorld::from_manifest(
+            &compiled.manifest,
+            vec![EgwHeightfieldData::new(tile_meta, tile_data)],
+        );
+
+        let mut server_tank = VehicleMoveState::spawn(
+            VehicleType::Tank,
+            Vec3::new(-9_200.0, -800.0, 24.0),
+            0.0,
+            0,
+        );
+        let mut client_tank = server_tank.clone();
+        let vcfg = VmoveConfig::default();
+
+        for step in 1..=80 {
+            let input = VehicleMoveInput {
+                server_time: step * 16,
+                forward_move: 127,
+                right_move: if step > 40 { 32 } else { 0 },
+                up_move: 0,
+                driver_aim_angles: Vec3::new(-6.0, 15.0, 0.0),
+                has_driver: true,
+                top_gunner_aim_angles: Some(Vec3::new(-10.0, 30.0, 0.0)),
+            };
+            vmove(&mut server_tank, &input, &server_world, 512, &vcfg);
+            vmove(&mut client_tank, &input, &client_world, 512, &vcfg);
+        }
+
+        assert_eq!(server_tank, client_tank);
+        assert!(server_tank.origin.x > -9_000.0);
     }
 }

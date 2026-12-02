@@ -24,10 +24,11 @@ pub mod skill_rating;
 pub mod splines;
 pub mod state;
 pub mod tank_audio;
+pub mod vehicles;
 pub mod view;
 pub mod weapons;
 
-pub use bg_public::{EF_TAGCONNECT, EF_TELEPORT_BIT, ET_GAMEMANAGER};
+pub use bg_public::{EF_TAGCONNECT, EF_TELEPORT_BIT, ET_GAMEMANAGER, ET_VEHICLE};
 pub use classes::{
     ClassChargeConfig, NUM_RANKS, PlayerClass, RANK_XP_THRESHOLDS, SK_NUM_SKILLS,
     SKILL_XP_THRESHOLDS, SkillCategory, Team, adrenaline_fov_boost_deg, calculate_charge_fraction,
@@ -112,6 +113,11 @@ pub use splines::{SplinePath, SplinePaths};
 pub use state::{
     CGameRuntime, CGameState, HQ_MESSAGES, LimboState, MAX_KILL_FEED_ENTRIES, PendingComplaint,
     UserCmdValue, unescape_unicode,
+};
+pub use vehicles::{
+    ClientVehiclePredictor, VehicleCameraMode, VehicleCameraPose, VehicleHudSeat, VehicleHudState,
+    build_vehicle_hud, compute_vehicle_camera, net_state_to_vehicle_move,
+    resolve_seated_entity_pose,
 };
 pub use view::{
     DUCK_TIME, PRONE_TIME, ViewHeightEvent, ViewInput, ViewOutput, ViewSettings, ViewState,

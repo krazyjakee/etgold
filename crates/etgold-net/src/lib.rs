@@ -32,6 +32,7 @@ pub mod snapshot;
 pub mod swarm;
 pub mod systeminfo;
 pub mod transport;
+pub mod vehicle;
 
 pub use address::{AddressFamily, PORT_SERVER, ServerTarget, resolve_server_address};
 pub use agent::{PRODUCT_LABEL, UserAgent};
@@ -145,4 +146,11 @@ pub use systeminfo::{
 };
 pub use transport::{
     DEFAULT_RECV_BUFFER_SIZE, DEFAULT_SEND_BUFFER_SIZE, UdpTransport, UdpTransportConfig,
+};
+pub use vehicle::{
+    EF_VEHICLE_SEATED, ET_VEHICLE, PlayerVehicleSeat, SEAT_EMPTY_OCCUPANT,
+    VEHICLE_FLAG_CANNON_FIRING, VEHICLE_FLAG_DESTROYED, VEHICLE_FLAG_MG_FIRING,
+    VEHICLE_FLAG_MG_OVERHEATED, VIEWLOCK_VEHICLE_BASE, VehicleNetState, WIRE_MAX_VEHICLE_SEATS,
+    decode_entity_vehicle_seat, decode_player_vehicle_seat, encode_entity_vehicle_seat,
+    encode_player_vehicle_seat,
 };

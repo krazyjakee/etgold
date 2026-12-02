@@ -1,12 +1,12 @@
 # Plan: Large-Scale Warfare — ETGold Native Server, Large Maps & Territory Modes
 
 - **Status:** Draft (proposal, not scheduled). Decisions recorded in §13.
-- **Date:** 2026-12-01
-- **Issue:** epic #57; phases #47–#56 (§11)
+- **Date:** 2026-12-01 (updated 2026-12-02)
+- **Issue:** epic #57; phases #47–#56, #58 (§11)
 - **Scope:** new `etgold-server` crate + `etgold-ded` binary, `etgold-net` (new protocol profile),
-  `etgold-physics` (collision backend only), `etgold-modkit` (world compiler), `etgold-cgame`
-  (modes/HUD), `etgold-client` (world renderer, LOD), a forked game module (C, separate repo),
-  TrenchBroom game config.
+  `etgold-physics` (collision backend and `bg_vmove` vehicle simulation), `etgold-modkit` (world
+  compiler), `etgold-cgame` (modes/vehicles/HUD), `etgold-client` (world renderer, vehicles, LOD),
+  a forked game module (C, separate repo), TrenchBroom game config.
 
 ---
 
@@ -28,11 +28,16 @@
      ET:Legacy and ETGold clients.
 6. **A clear upgrade path for legacy players:** an ET:Legacy (or 2.60b) client that connects to
    an ETGold-only server gets an error dialog telling them to install ETGold.
+7. **Drivable multi-crew vehicles:** Native maps support server-authoritative drivable vehicles,
+   starting with a two-seat tank (driver/main gunner + top-mounted MG gunner) and a multi-seat
+   transport truck (driver + passengers in the rear bed), proven first on an original **Tank
+   Arena** test map (§7b).
 
 ### Non-Goals
 
 - Changing ET's movement feel. `etgold-physics` stays an exact `bg_pmove` port; only the
-  collision backend behind its traces grows.
+  collision backend behind its traces grows, and drivable vehicles live in a separate
+  deterministic `bg_vmove` module alongside `bg_pmove`.
 - Altering or retiring the Protocol 84 wire format. `etgold-net` stays bit-exact with
   ET:Legacy for the existing profiles.
 - Recreating any existing game's content (maps, art, names, UI). We borrow genre mechanics
@@ -52,8 +57,8 @@ An ETGold server always runs in exactly one of two modes, decided at map load:
 | **Native** | Protocol 84 handshake, then `EtGoldNative` profile | Extended (128 clients, 8192 entities) | ETGold World **or** IBSP v47 | ETGold game fork | ETGold only (legacy clients get the install dialog) |
 
 A server enters Native mode if **any** of these is true for the current map: the map uses the
-ETGold World format, the configured player or entity limits exceed the stock values, or the
-gametype is one of the new modes in §7.
+ETGold World format, the configured player or entity limits exceed the stock values, the map uses
+drivable vehicles (§7b), or the gametype is one of the new modes in §7.
 
 | Client ↓ / Server → | ET 2.60b / ET:Legacy server | ETGold Classic | ETGold Native |
 |---|---|---|---|
@@ -199,8 +204,8 @@ fallback is a 40 Hz snapshot rate for nearby entities with server frames staying
   licenses are compatible. It lives in a separate repo because it is C.
 - Raise the compile-time limits (`MAX_CLIENTS`, `MAX_GENTITIES`, client bitmasks, fireteam
   sizes). The game module and engine share entity structs by layout, so both sides must match.
-- Add the new gametypes (§7). Stock ET modes (Objective, Stopwatch, Campaign, LMS) keep working
-  unchanged.
+- Add the new gametypes (§7) and drivable multi-crew vehicles (§7b). Stock ET modes (Objective,
+  Stopwatch, Campaign, LMS) keep working unchanged.
 - Classic mode continues to run any unmodified stock mod.
 
 ---
@@ -412,6 +417,65 @@ Shared rules, configured per map and per server:
 
 ---
 
+## 7b. Drivable Vehicles & First Test Map (Tank Arena)
+
+### 7b.1 First Test Map: Tank Arena
+
+The first original ETGold World (`.egw`) test map is a **Tank Arena** with drivable vehicles rather
+than a bare terrain blockout:
+
+- **Layout:** an open outdoor arena/bowl with rolling heightfield terrain, vehicle lanes,
+  hull-down ridges, ramps, cover structures and opposing motor pools.
+- **Role in the phased rollout:**
+  - **Phase 4 (#52):** validates the `.egw` terrain heightfield, convex brush hulls, glTF props,
+    TrenchBroom FGD and server/client `CollisionWorld` parity on the arena map geometry.
+  - **Phase 4b (#58):** populates the arena with drivable tanks and transport trucks to prove
+    multi-crew vehicle physics, turret/seat replication, combat and troop transport end to end
+    before scaling up to 128-player Territory maps.
+- **Assets:** all arena geometry and vehicle models are original content (§9; no copyrighted ET
+  assets).
+
+### 7b.2 Initial Vehicle Archetypes (Native-only)
+
+| Vehicle | Seats | Seat roles | Controls & weapons |
+|---|---|---|---|
+| **Tank** | 2 | **Driver / Main Gunner** (seat 0); **Top Gunner** (seat 1) | Seat 0 drives the tracked hull (throttle, reverse, steer/pivot), aims the main turret and fires the main cannon (armour/splash damage, reload timer). Seat 1 mans the top-mounted machine gun on the turret roof with independent yaw/pitch and heat/ammo management, exposed to enemy small-arms fire. |
+| **Transport Truck** | 1 driver + multiple rear-bed passengers (e.g. 6–8, configurable per vehicle def) | **Driver** (seat 0); **Passengers** (seats 1..N in the open rear bed) | Seat 0 drives the wheeled chassis (throttle, brake, steering with turning radius). Passengers sit in the back, move with the truck, can look around and fire personal weapons (or bail out at any time) and remain targetable in the open bed. |
+
+### 7b.3 Seats, Physics, Networking & Client
+
+- **Shared seat system:** Every vehicle is a server-authoritative entity with a fixed list of typed
+  seats (`driver`, `gunner`, `passenger`), each bound to a named model attachment bone/tag for
+  camera, player pose and weapon muzzle. Players enter and exit with `+activate` (using exit
+  clearance traces so they never clip into terrain or walls) and can switch to an open seat while
+  inside.
+- **Deterministic vehicle physics (`bg_vmove`):** A dedicated `bg_vmove` module in `etgold-physics`
+  (separate from `bg_pmove`, which stays bit-identical for infantry) runs at the same fixed
+  `pmove_msec 8` step against `CollisionWorld` (§4.2) on both server and client, giving drivers
+  client-predicted steering and terrain contact without rubber-banding. Handling is grounded
+  arcade-tactile (hull box sweeps and suspension rays over heightfield slopes and brushes; tracked
+  pivot vs wheeled steering) — never a generic third-party physics engine.
+- **Networking (`ProtocolProfile::EtGoldNative`):**
+  - Vehicle entities replicate hull origin, orientation (pitch/yaw/roll), velocity, health/damage
+    state, turret angles and seat-occupant mapping.
+  - Seated players' `playerState` references `vehicleEnt` + `seatIndex`; world transforms derive
+    from the vehicle's seat tag on both server (hitboxes, antilag rewind) and client (rendering,
+    camera), avoiding passenger drift or jitter.
+  - **Interest management & anti-cheat (§10.2):** Enemy vehicles use the same line-of-sight
+    filtering as infantry (padded vehicle bounds). When a vehicle is visible, exposed occupants
+    (tank top gunner, truck bed passengers) are always included in the snapshot so they can be seen
+    and shot. Out-of-sight engine and cannon audio carries coarse quantised positions.
+- **Authoring & client (`etgold-cgame` + `etgold-client`):**
+  - TrenchBroom FGD entity `vehicle_spawn` (vehicle type, team/neutral ownership, respawn timer,
+    initial yaw).
+  - glTF 2.0 vehicle models with named hierarchy nodes (hull, wheels/treads, main turret, barrel,
+    top MG mount, seat tags) and LOD chains budgeted for the 2012 `Low` tier (§6.2).
+  - Vehicle HUD showing seat occupancy, hull health, cannon reload / MG heat and speed.
+  - Engineers can repair damaged vehicles with the pliers/wrench; destroyed vehicles leave a short
+    wreck before respawning at their `vehicle_spawn`.
+
+---
+
 ## 8. Backwards-Compatibility Guarantees (Release Gates)
 
 Every phase must keep these passing:
@@ -574,8 +638,9 @@ seconds.
 | 1 | **Classic dedicated server** | `etgold-server` + `etgold-ded`, Protocol 84, game ABI host, IBSP collision | Stock `legacy` mod runs a full campaign with 2.60b, ET:Legacy and ETGold clients; release gate §8.2 |
 | 2 | **Legacy rejection** | Native-mode gating, `[err_dialog]` reject, `disconnect` on mode change | §8.3 verified with ET:Legacy and 2.60b clients |
 | 3 | **Native profile + limits** | `EtGoldNative`, game fork with raised limits, line-of-sight interest management (§10.2), priority/budget, command timing checks (§10.3), load-test swarm | 128 swarm clients on an existing large map; bandwidth and server tick (including visibility traces) within budget; hidden enemies never appear in client snapshots |
-| 4 | **ETGold World** | `.egw` format, world compiler, `CollisionWorld`, terrain/instance/HLOD renderer, TrenchBroom game config | Original test map plays end to end, and client prediction matches the server |
-| 5 | **Territory modes** | Territory / Frontline / Conquest, spawns, squads, command-map overlay, HUD | Full round of each preset with the swarm and human testers |
+| 4 | **ETGold World** (#52) | `.egw` format, world compiler, `CollisionWorld`, terrain/instance/HLOD renderer, TrenchBroom game config, Tank Arena map geometry | Tank Arena terrain/arena plays end to end on foot, and client prediction matches the server |
+| 4b | **Drivable vehicles & Tank Arena** (#58, after 4; parallel with 5) | `bg_vmove` vehicle physics, shared seat system, 2-seat tank (driver + main gun, top MG gunner), multi-seat transport truck (driver + rear-bed passengers), vehicle HUD/models, playable Tank Arena (§7b) | Human testers and swarm drive, crew and fight in tanks and transport trucks on Tank Arena with matching client prediction and server authority |
+| 5 | **Territory modes** (#53) | Territory / Frontline / Conquest, spawns, squads, command-map overlay, HUD | Full round of each preset with the swarm and human testers |
 | 6 | **Low-end performance pass** | Tier settings, impostors, animation LOD, fairness occluders, 1 GB VRAM texture budget, timedemo benchmark | §6.1 targets met on the reference 2012 `Low` machine |
 | 6b | **Detection & review tooling** (parallel with 5–6) | Suspicion signals (§10.4), rolling demo buffer, report clips, admin spectate, server-side fingerprint + validation of clock-skew and input signals (§10.5) | Seeded cheating bots in the swarm get flagged with clips; no flags on honest swarm runs; a seeded "banned" player who rejoins with a new GUID and IP is matched |
 | 7 | **Public test** | Original showcase map, operator docs (Classic vs Native), https://etgold.app download page live and linked from the install message | Community playtest at 128 players |
@@ -595,6 +660,10 @@ legacy players to ETGold. Later phases build on them.
   could limit how far `Low` can be reduced.
 - **Bot support on new maps:** navmesh generation and Omni-bot goal integration are
   unscheduled.
+- **Vehicle physics & seat-parented antilag:** keeping `bg_vmove` deterministic across client
+  prediction and server authority on heightfield slopes, and rewinding seat-parented occupant
+  hitboxes (top gunner, truck passengers) accurately during lag-compensated hit checks, will need
+  careful testing in Phase 4b.
 - **2012 `Low` target:** low renderer risk, since Kepler/GCN 1.0 have first-class Vulkan
   backends. The risk is performance: 128 players on a 2 km map on a 1 GB GPU and a 2C/4T CPU.
   The reference machine is a release gate from Phase 0b onward, so regressions show up early.
@@ -604,6 +673,8 @@ legacy players to ETGold. Later phases build on them.
 - **To decide:**
   - Whether Classic servers advertise ETGold extras.
   - Whether the game fork repo lives under the same GitHub organisation.
+  - Whether truck rear-bed passengers can fire all personal weapons or only small arms (excluding
+    panzerfaust/mortar), and whether drivers use first-person only or an optional third-person view.
 - **To verify:**
   - ET 2.60b `[err_dialog]` handling (§3.3).
   - How the ET:Legacy server browser shows servers that advertise `etgold_mode`.
@@ -623,3 +694,4 @@ legacy players to ETGold. Later phases build on them.
 | 2026-12-01 | **`Low` tier = 2012 hardware; no compute fallbacks** | First GPUs with first-class wgpu backends (Kepler, GCN 1.0, Haswell iGPU on DX12). No renderer changes needed. Older GPUs get a clear unsupported-GPU dialog and can use ET:Legacy on Classic servers (§6.1.1, §6.1.2). |
 | 2026-12-01 | **Anti-cheat is server-side only; login never required** | Line-of-sight interest management, authoritative checks, flag-for-review detection, replay tooling and layered bans without accounts (§10). |
 | 2026-12-01 | **Bans use a server-side player fingerprint, not the ET GUID** | Cloudflare-style passive fingerprint (network, handshake, clock skew, input signature) with weighted matching; the GUID is a weak input only. Flag-by-default, keyed-hash sharing, 90-day retention (§10.5.1, §10.5.2). |
+| 2026-12-02 | **First test map is a Tank Arena with drivable multi-crew vehicles** | Native-only drivable vehicles via deterministic `bg_vmove` and a shared seat system: a 2-seat tank (driver + main cannon, top-mounted MG gunner) and a multi-seat transport truck (driver + rear-bed passengers), proven first on an original Tank Arena `.egw` map (§7b, Phase 4b #58). |
