@@ -1975,7 +1975,7 @@ mod tests {
     use crate::collision_world::{CollisionWorld, LinkedEntity};
     use crate::contents::{
         CONTENTS_SOLID, ENTITYNUM_NONE, ENTITYNUM_WORLD, MASK_PLAYERSOLID, MASK_SOLID, SURF_GRASS,
-        SURF_METAL,
+        SURF_METAL, SURFACE_CLIP_EPSILON,
     };
     use crate::pmove::{PmoveConfig, PmoveInput, PmovePlayerState, pmove};
     use crate::wet_move::{STAND_MAXS, STAND_MINS};
