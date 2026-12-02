@@ -178,6 +178,9 @@ impl ServerState {
         let _ = info.set("sv_maxclients", &self.effective_max_clients().to_string());
         let _ = info.set("gametype", &self.config.gametype.to_string());
         let _ = info.set("game", &self.config.fs_game);
+        // ET:Legacy clients (`CL_ServerInfoPacketCheck`) refuse to connect unless the
+        // `infoResponse` carries `gamename` = GAMENAME_STRING ("et"), as `SVC_Info` sends.
+        let _ = info.set("gamename", "et");
         let _ = info.set("pure", if self.config.sv_pure { "1" } else { "0" });
         let _ = info.set(
             "version",
@@ -1195,7 +1198,18 @@ impl DedicatedServer {
                 if enter_game {
                     let _ = self.game.client_begin(slot_idx as i32, &mut self.state);
                 }
+                // ET:Legacy `SV_UserMove`: skip cmds newer than the packet's last one (from
+                // before a map_restart) and cmds already executed (the `cl_packetdup` resends,
+                // and the `serverTime 0` cmds a client sends before its first snapshot).
+                let newest_time = msg.usercmds.last().map_or(0, |c| c.server_time);
                 for mut cmd in msg.usercmds {
+                    let last_time = self.state.clients[slot_idx]
+                        .as_ref()
+                        .map_or(0, |c| c.last_raw_usercmd_time);
+                    if cmd.server_time > newest_time || cmd.server_time <= last_time {
+                        continue;
+                    }
+                    let raw_time = cmd.server_time;
                     if self.state.mode == EtGoldServerMode::Native {
                         let level_time_ms = self.state.level_time_ms;
                         let verdict = self.state.clients[slot_idx]
@@ -1224,6 +1238,7 @@ impl DedicatedServer {
                     }
                     if let Some(client) = self.state.clients[slot_idx].as_mut() {
                         client.last_usercmd = cmd;
+                        client.last_raw_usercmd_time = raw_time;
                     }
                     let _ = self.game.client_think(slot_idx as i32, &mut self.state);
                 }
@@ -1673,6 +1688,7 @@ mod tests {
             .expect("infoResponse");
         let info = parse_info_response(&buf[..len], server_addr, 1).unwrap();
         assert_eq!(info.info.get("protocol"), Some("84"));
+        assert_eq!(info.info.get("gamename"), Some("et"));
         assert_eq!(info.etgold_mode, Some(EtGoldServerMode::Native));
 
         // 2. Get challenge.
