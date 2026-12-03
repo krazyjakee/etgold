@@ -7988,10 +7988,12 @@ mod tests {
         let manifest_text = manifest.to_manifest_string().expect("serialize egw");
         fs::write(maps_dir.join("valley_front.egw"), manifest_text).unwrap();
 
-        let mut obs_ps = PlayerState::default();
-        obs_ps.origin = Vec3::new(0.0, 0.0, 64.0);
+        let mut obs_ps = PlayerState {
+            origin: Vec3::new(0.0, 0.0, 64.0),
+            pm_type: PmType::Normal as i32,
+            ..Default::default()
+        };
         obs_ps.stats[STAT_HEALTH] = 100;
-        obs_ps.pm_type = PmType::Normal as i32;
         obs_ps.persistant[PERS_TEAM] = 1;
 
         let host = MockNativeInterestHost {
