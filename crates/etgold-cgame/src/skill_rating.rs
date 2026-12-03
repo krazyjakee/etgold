@@ -300,14 +300,15 @@ mod tests {
         assert_eq!(sr.sorted_ratings[0], 0.5);
         assert_eq!(sr.sorted_ratings[127], 127.5);
 
-        // Oversized `sr` is also capped at MAX_CLIENTS_NATIVE.
+        // Oversized `sr` is bounded by `MAX_STRING_TOKENS` (256 tokens -> 127 rating/delta pairs
+        // after `"sr" <axis> <allies>`) and `MAX_CLIENTS_NATIVE`.
         let mut huge_sr = String::from("sr 50.0 50.0");
         for i in 0..160 {
             huge_sr.push_str(&format!(" {i}.25 0.1"));
         }
         sr.parse_sra(&tok(&huge_sr), true);
-        assert_eq!(sr.sorted_ratings.len(), usize::from(MAX_CLIENTS_NATIVE));
-        assert_eq!(sr.sorted_ratings[127], 127.25);
+        assert_eq!(sr.sorted_ratings.len(), 127);
+        assert_eq!(sr.sorted_ratings[126], 126.25);
 
         // Short / odd / garbage / oversized `imsr`.
         sr.parse_imsr(&tok("imsr"));
@@ -324,9 +325,9 @@ mod tests {
             huge_imsr.push_str(&format!(" {i}.0 0.25"));
         }
         sr.parse_imsr(&tok(&huge_imsr));
-        assert_eq!(sr.debrief_ratings.len(), usize::from(MAX_CLIENTS_NATIVE));
-        assert_eq!(sr.debrief_rating(127), Some((127.0, 0.25)));
-        assert_eq!(sr.debrief_rating(128), None);
+        assert_eq!(sr.debrief_ratings.len(), 127);
+        assert_eq!(sr.debrief_rating(126), Some((126.0, 0.25)));
+        assert_eq!(sr.debrief_rating(127), None);
     }
 
     #[test]
