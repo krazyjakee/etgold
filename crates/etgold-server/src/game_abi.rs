@@ -5450,7 +5450,7 @@ mod tests {
                 etgold_qagame_syscall(
                     game_import::G_SET_BRUSH_MODEL,
                     std::ptr::from_mut(&mut ents[43]),
-                    b"*1\0".as_ptr(),
+                    c"*1".as_ptr(),
                 );
                 // Match `SP_trigger_objective_info`: override `r.contents = CONTENTS_TRIGGER` on
                 // an inline bmodel whose BSP brush shader only has `CONTENTS_SOLID`.
