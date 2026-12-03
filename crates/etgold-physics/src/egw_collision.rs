@@ -6,13 +6,16 @@
 //! [`PmoveWorld`] so `bg_pmove` runs identically on server and client prediction.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use etgold_bsp::{EgwCollisionBrush, EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest};
 use glam::Vec3;
 
 use crate::clipmap::{ClipMap, ClipPlane, RADIUS_EPSILON, TraceResult, TraceSphere, angle_vectors};
-use crate::collision_world::{CollisionWorld, LinkedEntity, MAX_AREA_PORTALS, MAX_MAP_AREA_BYTES};
+use crate::collision_world::{
+    CollisionWorld, LinkedEntity, LinkedEntityIndex, MAX_AREA_PORTALS, MAX_MAP_AREA_BYTES,
+    dda_traverse_2d,
+};
 use crate::contents::{CONTENTS_SOLID, ENTITYNUM_NONE, ENTITYNUM_WORLD, SURFACE_CLIP_EPSILON};
 use crate::pmove::PmoveWorld;
 
@@ -25,6 +28,12 @@ const MAX_GRID_DIM: usize = 128;
 
 /// Minimum spatial broadphase cell width in Quake units.
 const MIN_GRID_CELL_SIZE: f32 = 256.0;
+
+/// Reduction factor per axis for each level of the heightfield coarse `max_z` mip-pyramid (`4×4`).
+const HF_MIP_FACTOR: usize = 4;
+
+/// Maximum number of coarse `max_z` mip levels built per heightfield tile (`4^4 = 256` quads/block).
+const HF_MAX_MIP_LEVELS: usize = 4;
 
 /// Paired heightfield tile metadata and decoded `EHF1` height samples for [`EgwCollisionWorld`].
 #[derive(Debug, Clone, PartialEq)]
@@ -147,6 +156,156 @@ impl EgwClipModel {
     }
 }
 
+/// Single level of a coarse `max_z` mip-pyramid over a heightfield's quad grid.
+#[derive(Debug, Clone)]
+struct MaxZMipLevel {
+    /// Fine quads covered per block along each axis (`4`, `16`, `64`, ...).
+    block_quads: usize,
+    /// Number of coarse blocks along X.
+    cols: usize,
+    /// Number of coarse blocks along Y.
+    rows: usize,
+    /// Row-major maximum elevation (`max_z`) across every vertex in each coarse block.
+    max_z: Vec<f32>,
+}
+
+/// Build a hierarchical `4×4` `max_z` mip-pyramid over `(width - 1) × (height - 1)` quads.
+fn build_max_z_pyramid(
+    width: usize,
+    height: usize,
+    data: &EgwHeightfieldTileData,
+) -> Vec<MaxZMipLevel> {
+    let quad_w = width - 1;
+    let quad_h = height - 1;
+    if quad_w <= HF_MIP_FACTOR && quad_h <= HF_MIP_FACTOR {
+        return Vec::new();
+    }
+
+    let mut levels = Vec::new();
+
+    // Level 0: 4×4 quad blocks directly from decoded height samples.
+    let cols0 = quad_w.div_ceil(HF_MIP_FACTOR);
+    let rows0 = quad_h.div_ceil(HF_MIP_FACTOR);
+    let mut max_z0 = Vec::with_capacity(cols0 * rows0);
+    for br in 0..rows0 {
+        let gy0 = br * HF_MIP_FACTOR;
+        let gy1 = (gy0 + HF_MIP_FACTOR).min(quad_h);
+        for bc in 0..cols0 {
+            let gx0 = bc * HF_MIP_FACTOR;
+            let gx1 = (gx0 + HF_MIP_FACTOR).min(quad_w);
+            let mut m = f32::NEG_INFINITY;
+            for gy in gy0..=gy1 {
+                for gx in gx0..=gx1 {
+                    m = m.max(data.grid_height(gx, gy));
+                }
+            }
+            max_z0.push(m);
+        }
+    }
+    levels.push(MaxZMipLevel {
+        block_quads: HF_MIP_FACTOR,
+        cols: cols0,
+        rows: rows0,
+        max_z: max_z0,
+    });
+
+    // Higher mip levels reduce the previous level by 4×4 blocks.
+    while levels.len() < HF_MAX_MIP_LEVELS {
+        let Some(prev) = levels.last() else {
+            break;
+        };
+        if prev.cols <= HF_MIP_FACTOR && prev.rows <= HF_MIP_FACTOR {
+            break;
+        }
+        let cols = prev.cols.div_ceil(HF_MIP_FACTOR);
+        let rows = prev.rows.div_ceil(HF_MIP_FACTOR);
+        let block_quads = prev.block_quads.saturating_mul(HF_MIP_FACTOR);
+        let mut max_z = Vec::with_capacity(cols * rows);
+        for br in 0..rows {
+            let pr0 = br * HF_MIP_FACTOR;
+            let pr1 = (pr0 + HF_MIP_FACTOR).min(prev.rows);
+            for bc in 0..cols {
+                let pc0 = bc * HF_MIP_FACTOR;
+                let pc1 = (pc0 + HF_MIP_FACTOR).min(prev.cols);
+                let mut m = f32::NEG_INFINITY;
+                for pr in pr0..pr1 {
+                    let row_base = pr * prev.cols;
+                    for pc in pc0..pc1 {
+                        m = m.max(prev.max_z[row_base + pc]);
+                    }
+                }
+                max_z.push(m);
+            }
+        }
+        levels.push(MaxZMipLevel {
+            block_quads,
+            cols,
+            rows,
+            max_z,
+        });
+    }
+
+    levels
+}
+
+/// Minimum Z reached by the swept box bottom while its XY footprint overlaps
+/// `[min_x, max_x] × [min_y, max_y]` within `t in [0.0, max_frac]`, or `None` if disjoint.
+#[inline]
+fn ray_min_z_in_xy_box(
+    tw: &EgwTraceWork,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    max_frac: f32,
+) -> Option<f32> {
+    let mut t0 = 0.0_f32;
+    let mut t1 = max_frac.clamp(0.0, 1.0);
+
+    let dx = tw.end.x - tw.start.x;
+    let ex_min_x = min_x - tw.half_ext.x;
+    let ex_max_x = max_x + tw.half_ext.x;
+    if dx.abs() <= 1e-12 {
+        if !(ex_min_x..=ex_max_x).contains(&tw.start.x) {
+            return None;
+        }
+    } else {
+        let inv = 1.0 / dx;
+        let a = (ex_min_x - tw.start.x) * inv;
+        let b = (ex_max_x - tw.start.x) * inv;
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        t0 = t0.max(lo);
+        t1 = t1.min(hi);
+        if t0 > t1 + 1e-6 {
+            return None;
+        }
+    }
+
+    let dy = tw.end.y - tw.start.y;
+    let ex_min_y = min_y - tw.half_ext.y;
+    let ex_max_y = max_y + tw.half_ext.y;
+    if dy.abs() <= 1e-12 {
+        if !(ex_min_y..=ex_max_y).contains(&tw.start.y) {
+            return None;
+        }
+    } else {
+        let inv = 1.0 / dy;
+        let a = (ex_min_y - tw.start.y) * inv;
+        let b = (ex_max_y - tw.start.y) * inv;
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        t0 = t0.max(lo);
+        t1 = t1.min(hi);
+        if t0 > t1 + 1e-6 {
+            return None;
+        }
+    }
+
+    let dz = tw.end.z - tw.start.z;
+    let z_a = tw.start.z + t0.min(t1) * dz;
+    let z_b = tw.start.z + t1.max(t0) * dz;
+    Some(z_a.min(z_b) - tw.half_ext.z)
+}
+
 /// Precomputed Z-up heightfield tile collider.
 #[derive(Debug, Clone)]
 struct EgwHeightfieldCollider {
@@ -163,6 +322,7 @@ struct EgwHeightfieldCollider {
     width: usize,
     height: usize,
     surface_flags: u32,
+    mip_levels: Vec<MaxZMipLevel>,
     data: EgwHeightfieldTileData,
 }
 
@@ -193,6 +353,7 @@ impl EgwHeightfieldCollider {
         let max_z = entry.data.max_z.max(entry.tile.max_z);
         let cell_dx = entry.tile.tile_size / (width - 1) as f32;
         let cell_dy = entry.tile.tile_size / (height - 1) as f32;
+        let mip_levels = build_max_z_pyramid(width, height, &entry.data);
 
         Some(Self {
             min_x,
@@ -208,6 +369,7 @@ impl EgwHeightfieldCollider {
             width,
             height,
             surface_flags: entry.tile.surface_flags,
+            mip_levels,
             data: entry.data,
         })
     }
@@ -295,6 +457,189 @@ impl EgwHeightfieldCollider {
     }
 
     fn trace(&self, tw: &EgwTraceWork, trace: &mut TraceResult) {
+        if (CONTENTS_SOLID & tw.brush_mask) == 0 || !tw.start.is_finite() || !tw.end.is_finite() {
+            return;
+        }
+        if tw.bounds_maxs.x < self.min_x
+            || tw.bounds_mins.x > self.max_x
+            || tw.bounds_maxs.y < self.min_y
+            || tw.bounds_mins.y > self.max_y
+            || tw.bounds_maxs.z < self.bottom_z
+            || tw.bounds_mins.z > self.max_z
+        {
+            return;
+        }
+
+        if let Some(top_idx) = self.mip_levels.len().checked_sub(1) {
+            let top = &self.mip_levels[top_idx];
+            self.trace_mip_region(top_idx, 0, top.cols, 0, top.rows, tw, trace);
+        } else {
+            self.trace_fine_region(0, self.width - 1, 0, self.height - 1, tw, trace);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trace_mip_region(
+        &self,
+        level_idx: usize,
+        c0: usize,
+        c1: usize,
+        r0: usize,
+        r1: usize,
+        tw: &EgwTraceWork,
+        trace: &mut TraceResult,
+    ) {
+        let level = &self.mip_levels[level_idx];
+        let sub_cols = c1.saturating_sub(c0);
+        let sub_rows = r1.saturating_sub(r0);
+        if sub_cols == 0 || sub_rows == 0 {
+            return;
+        }
+
+        let block_quads = level.block_quads;
+        let block_quads_f = block_quads as f32;
+        let blk_dx = self.cell_dx * block_quads_f;
+        let blk_dy = self.cell_dy * block_quads_f;
+        let inv_blk_dx = self.inv_cell_dx / block_quads_f;
+        let inv_blk_dy = self.inv_cell_dy / block_quads_f;
+        let origin_x = self.min_x + (c0 * block_quads) as f32 * self.cell_dx;
+        let origin_y = self.min_y + (r0 * block_quads) as f32 * self.cell_dy;
+
+        dda_traverse_2d(
+            origin_x,
+            origin_y,
+            inv_blk_dx,
+            inv_blk_dy,
+            sub_cols,
+            sub_rows,
+            tw.start.x,
+            tw.start.y,
+            tw.end.x,
+            tw.end.y,
+            tw.half_ext.x,
+            tw.half_ext.y,
+            trace.fraction,
+            |lc, lr| {
+                let bc = c0 + lc;
+                let br = r0 + lr;
+                let block_max_z = level.max_z[br * level.cols + bc];
+                if tw.bounds_mins.z > block_max_z {
+                    return trace.fraction;
+                }
+                let bmin_x = self.min_x + (bc * block_quads) as f32 * self.cell_dx;
+                let bmax_x = (bmin_x + blk_dx).min(self.max_x);
+                let bmin_y = self.min_y + (br * block_quads) as f32 * self.cell_dy;
+                let bmax_y = (bmin_y + blk_dy).min(self.max_y);
+                let Some(min_z) =
+                    ray_min_z_in_xy_box(tw, bmin_x, bmin_y, bmax_x, bmax_y, trace.fraction)
+                else {
+                    return trace.fraction;
+                };
+                if min_z > block_max_z {
+                    return trace.fraction;
+                }
+
+                if level_idx == 0 {
+                    let qc0 = bc * block_quads;
+                    let qc1 = (qc0 + block_quads).min(self.width - 1);
+                    let qr0 = br * block_quads;
+                    let qr1 = (qr0 + block_quads).min(self.height - 1);
+                    self.trace_fine_region(qc0, qc1, qr0, qr1, tw, trace);
+                } else {
+                    let child = &self.mip_levels[level_idx - 1];
+                    let cc0 = bc * HF_MIP_FACTOR;
+                    let cc1 = (cc0 + HF_MIP_FACTOR).min(child.cols);
+                    let cr0 = br * HF_MIP_FACTOR;
+                    let cr1 = (cr0 + HF_MIP_FACTOR).min(child.rows);
+                    self.trace_mip_region(level_idx - 1, cc0, cc1, cr0, cr1, tw, trace);
+                }
+
+                if trace.fraction == 0.0 {
+                    -1.0
+                } else {
+                    trace.fraction
+                }
+            },
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trace_fine_region(
+        &self,
+        qc0: usize,
+        qc1: usize,
+        qr0: usize,
+        qr1: usize,
+        tw: &EgwTraceWork,
+        trace: &mut TraceResult,
+    ) {
+        let sub_cols = qc1.saturating_sub(qc0);
+        let sub_rows = qr1.saturating_sub(qr0);
+        if sub_cols == 0 || sub_rows == 0 {
+            return;
+        }
+        let origin_x = self.min_x + (qc0 as f32) * self.cell_dx;
+        let origin_y = self.min_y + (qr0 as f32) * self.cell_dy;
+
+        dda_traverse_2d(
+            origin_x,
+            origin_y,
+            self.inv_cell_dx,
+            self.inv_cell_dy,
+            sub_cols,
+            sub_rows,
+            tw.start.x,
+            tw.start.y,
+            tw.end.x,
+            tw.end.y,
+            tw.half_ext.x,
+            tw.half_ext.y,
+            trace.fraction,
+            |lc, lr| {
+                let cx = qc0 + lc;
+                let cy = qr0 + lr;
+                let v00 = self.vertex(cx, cy);
+                let v10 = self.vertex(cx + 1, cy);
+                let v01 = self.vertex(cx, cy + 1);
+                let v11 = self.vertex(cx + 1, cy + 1);
+
+                let quad_max_z = v00.z.max(v10.z).max(v01.z).max(v11.z);
+                if tw.bounds_mins.z > quad_max_z {
+                    return trace.fraction;
+                }
+
+                trace_through_heightfield_triangle(
+                    v00,
+                    v10,
+                    v11,
+                    self.bottom_z,
+                    self.surface_flags,
+                    tw,
+                    trace,
+                );
+                if trace.fraction == 0.0 {
+                    return -1.0;
+                }
+                trace_through_heightfield_triangle(
+                    v00,
+                    v11,
+                    v01,
+                    self.bottom_z,
+                    self.surface_flags,
+                    tw,
+                    trace,
+                );
+                if trace.fraction == 0.0 {
+                    -1.0
+                } else {
+                    trace.fraction
+                }
+            },
+        );
+    }
+
+    #[cfg(test)]
+    fn trace_brute_force(&self, tw: &EgwTraceWork, trace: &mut TraceResult) {
         if (CONTENTS_SOLID & tw.brush_mask) == 0 {
             return;
         }
@@ -518,6 +863,36 @@ impl SpatialGrid2D {
         let (c0, _, r0, _) = self.cell_range(px, py, px, py)?;
         Some(r0 * self.cols + c0)
     }
+
+    /// 2D Amanatides-Woo DDA traversal with swept-box expansion and early exit once
+    /// `next_t > best_frac`.
+    fn dda_traverse(
+        &self,
+        tw: &EgwTraceWork,
+        best_frac: f32,
+        mut visit_cell: impl FnMut(usize) -> f32,
+    ) {
+        if self.cols == 0 || self.rows == 0 || !tw.start.is_finite() || !tw.end.is_finite() {
+            return;
+        }
+        let cols = self.cols;
+        dda_traverse_2d(
+            self.origin_x,
+            self.origin_y,
+            self.inv_cell_size,
+            self.inv_cell_size,
+            self.cols,
+            self.rows,
+            tw.start.x,
+            tw.start.y,
+            tw.end.x,
+            tw.end.y,
+            tw.half_ext.x,
+            tw.half_ext.y,
+            best_frac,
+            |c, r| visit_cell(r * cols + c),
+        );
+    }
 }
 
 /// Portal area bounding box entry for point/box area lookups.
@@ -540,6 +915,7 @@ enum SphereMode {
 struct EgwTraceWork {
     start: Vec3,
     end: Vec3,
+    half_ext: Vec3,
     bounds_mins: Vec3,
     bounds_maxs: Vec3,
     offsets: [Vec3; 8],
@@ -577,22 +953,18 @@ impl EgwTraceWork {
             );
         }
 
-        let (bounds_mins, bounds_maxs) = if let Some(s) = sphere {
-            let half = s.offset.abs() + Vec3::splat(s.radius);
-            (
-                start.min(end) - half - Vec3::ONE,
-                start.max(end) + half + Vec3::ONE,
-            )
+        let half_ext = if let Some(s) = sphere {
+            s.offset.abs() + Vec3::splat(s.radius) + Vec3::ONE
         } else {
-            (
-                start.min(end) + size_mins - Vec3::ONE,
-                start.max(end) + size_maxs + Vec3::ONE,
-            )
+            size_mins.abs().max(size_maxs.abs()) + Vec3::ONE
         };
+        let bounds_mins = start.min(end) - half_ext;
+        let bounds_maxs = start.max(end) + half_ext;
 
         Self {
             start,
             end,
+            half_ext,
             bounds_mins,
             bounds_maxs,
             offsets,
@@ -693,7 +1065,7 @@ pub struct EgwCollisionWorld {
     area_portals: Vec<i32>,
     area_flood_num: Vec<i32>,
     entity_string: String,
-    entities: BTreeMap<i32, LinkedEntity>,
+    entities: LinkedEntityIndex,
 }
 
 impl EgwCollisionWorld {
@@ -710,7 +1082,7 @@ impl EgwCollisionWorld {
             area_portals: Vec::new(),
             area_flood_num: Vec::new(),
             entity_string: String::new(),
-            entities: BTreeMap::new(),
+            entities: LinkedEntityIndex::new(),
         }
     }
 
@@ -795,7 +1167,7 @@ impl EgwCollisionWorld {
             area_portals,
             area_flood_num: vec![0_i32; num_areas],
             entity_string: manifest.entity_string.clone(),
-            entities: BTreeMap::new(),
+            entities: LinkedEntityIndex::new(),
         };
         world.flood_area_connections();
         world
@@ -816,7 +1188,7 @@ impl EgwCollisionWorld {
     /// Look up a currently linked dynamic entity by entity number.
     #[must_use]
     pub fn linked_entity(&self, entity_num: i32) -> Option<&LinkedEntity> {
-        self.entities.get(&entity_num)
+        self.entities.get(entity_num)
     }
 
     /// Recompute connected area components via iterative flood fill (`CM_FloodAreaConnections`).
@@ -897,65 +1269,90 @@ impl EgwCollisionWorld {
                     }
                 }
             }
-        } else if let Some((c0, c1, r0, r1)) = self.grid.cell_range(
-            tw.bounds_mins.x,
-            tw.bounds_mins.y,
-            tw.bounds_maxs.x,
-            tw.bounds_maxs.y,
-        ) {
-            EGW_CHECK_COUNTS.with_borrow_mut(|checks| {
-                let cc = checks.begin_trace(self.brushes.len(), self.heightfields.len());
-                'cells: for r in r0..=r1 {
-                    let row_base = r * self.grid.cols;
-                    for c in c0..=c1 {
-                        let cell_idx = row_base + c;
-                        for &raw_b in &self.grid.brush_cells[cell_idx] {
-                            let b_idx = raw_b as usize;
-                            let Some(brush) = self.brushes.get(b_idx) else {
-                                continue;
-                            };
-                            if (brush.contents & tw.brush_mask) == 0
-                                || !checks.mark_brush(b_idx, cc)
-                            {
-                                continue;
-                            }
-                            if is_position_test {
+        } else if is_position_test {
+            if let Some((c0, c1, r0, r1)) = self.grid.cell_range(
+                tw.bounds_mins.x,
+                tw.bounds_mins.y,
+                tw.bounds_maxs.x,
+                tw.bounds_maxs.y,
+            ) {
+                EGW_CHECK_COUNTS.with_borrow_mut(|checks| {
+                    let cc = checks.begin_trace(self.brushes.len(), self.heightfields.len());
+                    'cells: for r in r0..=r1 {
+                        let row_base = r * self.grid.cols;
+                        for c in c0..=c1 {
+                            let cell_idx = row_base + c;
+                            for &raw_b in &self.grid.brush_cells[cell_idx] {
+                                let b_idx = raw_b as usize;
+                                let Some(brush) = self.brushes.get(b_idx) else {
+                                    continue;
+                                };
+                                if (brush.contents & tw.brush_mask) == 0
+                                    || !checks.mark_brush(b_idx, cc)
+                                {
+                                    continue;
+                                }
                                 test_box_in_brush(brush, &tw, &mut trace);
                                 if trace.all_solid {
                                     break 'cells;
                                 }
-                            } else {
-                                trace_through_brush(brush, &tw, &mut trace);
-                                if trace.fraction == 0.0 {
-                                    break 'cells;
-                                }
                             }
-                        }
 
-                        if (CONTENTS_SOLID & tw.brush_mask) != 0 {
-                            for &raw_t in &self.grid.tile_cells[cell_idx] {
-                                let t_idx = raw_t as usize;
-                                let Some(tile) = self.heightfields.get(t_idx) else {
-                                    continue;
-                                };
-                                if !checks.mark_tile(t_idx, cc) {
-                                    continue;
-                                }
-                                if is_position_test {
+                            if (CONTENTS_SOLID & tw.brush_mask) != 0 {
+                                for &raw_t in &self.grid.tile_cells[cell_idx] {
+                                    let t_idx = raw_t as usize;
+                                    let Some(tile) = self.heightfields.get(t_idx) else {
+                                        continue;
+                                    };
+                                    if !checks.mark_tile(t_idx, cc) {
+                                        continue;
+                                    }
                                     tile.position_test(&tw, &mut trace);
                                     if trace.all_solid {
-                                        break 'cells;
-                                    }
-                                } else {
-                                    tile.trace(&tw, &mut trace);
-                                    if trace.fraction == 0.0 {
                                         break 'cells;
                                     }
                                 }
                             }
                         }
                     }
-                }
+                });
+            }
+        } else if self.grid.cols > 0 && self.grid.rows > 0 {
+            EGW_CHECK_COUNTS.with_borrow_mut(|checks| {
+                let cc = checks.begin_trace(self.brushes.len(), self.heightfields.len());
+                self.grid.dda_traverse(&tw, trace.fraction, |cell_idx| {
+                    for &raw_b in &self.grid.brush_cells[cell_idx] {
+                        let b_idx = raw_b as usize;
+                        let Some(brush) = self.brushes.get(b_idx) else {
+                            continue;
+                        };
+                        if (brush.contents & tw.brush_mask) == 0 || !checks.mark_brush(b_idx, cc) {
+                            continue;
+                        }
+                        trace_through_brush(brush, &tw, &mut trace);
+                        if trace.fraction == 0.0 {
+                            return -1.0;
+                        }
+                    }
+
+                    if (CONTENTS_SOLID & tw.brush_mask) != 0 {
+                        for &raw_t in &self.grid.tile_cells[cell_idx] {
+                            let t_idx = raw_t as usize;
+                            let Some(tile) = self.heightfields.get(t_idx) else {
+                                continue;
+                            };
+                            if !checks.mark_tile(t_idx, cc) {
+                                continue;
+                            }
+                            tile.trace(&tw, &mut trace);
+                            if trace.fraction == 0.0 {
+                                return -1.0;
+                            }
+                        }
+                    }
+
+                    trace.fraction
+                });
             });
         }
 
@@ -1732,43 +2129,22 @@ impl CollisionWorld for EgwCollisionWorld {
         bytes
     }
 
-    fn link_entity(&mut self, mut entity: LinkedEntity) {
-        entity.linked = true;
-        self.entities.insert(entity.entity_num, entity);
+    fn link_entity(&mut self, entity: LinkedEntity) {
+        self.entities.link(entity);
     }
 
     fn unlink_entity(&mut self, entity_num: i32) {
-        self.entities.remove(&entity_num);
+        self.entities.unlink(entity_num);
     }
 
     fn entities_in_box(&self, mins: Vec3, maxs: Vec3, max_count: usize) -> Vec<i32> {
-        if max_count == 0 || self.entities.is_empty() {
-            return Vec::new();
-        }
-        let lo = mins.min(maxs);
-        let hi = mins.max(maxs);
-        let mut out = Vec::with_capacity(max_count.min(self.entities.len()));
-
-        for ent in self.entities.values() {
-            if !ent.linked {
-                continue;
-            }
-            if ent.abs_mins.x > hi.x
-                || ent.abs_mins.y > hi.y
-                || ent.abs_mins.z > hi.z
-                || ent.abs_maxs.x < lo.x
-                || ent.abs_maxs.y < lo.y
-                || ent.abs_maxs.z < lo.z
-            {
-                continue;
-            }
-            out.push(ent.entity_num);
-            if out.len() >= max_count {
-                break;
-            }
-        }
-
+        let mut out = Vec::new();
+        self.entities_in_box_into(mins, maxs, &mut out, max_count);
         out
+    }
+
+    fn entities_in_box_into(&self, mins: Vec3, maxs: Vec3, out: &mut Vec<i32>, max_count: usize) {
+        self.entities.query_box_into(mins, maxs, out, max_count);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1793,7 +2169,7 @@ impl CollisionWorld for EgwCollisionWorld {
 
         let pass_owner_num = if pass_entity_num != ENTITYNUM_NONE {
             self.entities
-                .get(&pass_entity_num)
+                .get(pass_entity_num)
                 .map_or(ENTITYNUM_NONE, |e| e.owner_num)
         } else {
             ENTITYNUM_NONE
@@ -1806,100 +2182,104 @@ impl CollisionWorld for EgwCollisionWorld {
         let half_ext = sym_mins
             .abs()
             .max(sym_maxs.abs())
-            .max(Vec3::new(radius, radius, sym_maxs.z));
+            .max(Vec3::new(radius, radius, sym_maxs.z))
+            + Vec3::splat(2.0);
         let start_c = start + offset;
         let end_c = end + offset;
-        let trace_mins = start_c.min(end_c) - half_ext - Vec3::splat(2.0);
-        let trace_maxs = start_c.max(end_c) + half_ext + Vec3::splat(2.0);
+        let trace_mins = start_c.min(end_c) - half_ext;
+        let trace_maxs = start_c.max(end_c) + half_ext;
 
-        for ent in self.entities.values() {
-            if !ent.linked || (ent.contents & content_mask) == 0 {
-                continue;
-            }
-            if pass_entity_num != ENTITYNUM_NONE {
-                if ent.entity_num == pass_entity_num || ent.owner_num == pass_entity_num {
-                    continue;
+        self.entities
+            .for_each_in_sweep(start_c, end_c, half_ext, best.fraction, |ent| {
+                if (ent.contents & content_mask) == 0 {
+                    return best.fraction;
                 }
-                if pass_owner_num != ENTITYNUM_NONE
-                    && (ent.entity_num == pass_owner_num || ent.owner_num == pass_owner_num)
+                if pass_entity_num != ENTITYNUM_NONE {
+                    if ent.entity_num == pass_entity_num || ent.owner_num == pass_entity_num {
+                        return best.fraction;
+                    }
+                    if pass_owner_num != ENTITYNUM_NONE
+                        && (ent.entity_num == pass_owner_num || ent.owner_num == pass_owner_num)
+                    {
+                        return best.fraction;
+                    }
+                }
+
+                if trace_maxs.x < ent.abs_mins.x
+                    || trace_mins.x > ent.abs_maxs.x
+                    || trace_maxs.y < ent.abs_mins.y
+                    || trace_mins.y > ent.abs_maxs.y
+                    || trace_maxs.z < ent.abs_mins.z
+                    || trace_mins.z > ent.abs_maxs.z
                 {
-                    continue;
+                    return best.fraction;
                 }
-            }
 
-            if trace_maxs.x < ent.abs_mins.x
-                || trace_mins.x > ent.abs_maxs.x
-                || trace_maxs.y < ent.abs_mins.y
-                || trace_mins.y > ent.abs_maxs.y
-                || trace_maxs.z < ent.abs_mins.z
-                || trace_mins.z > ent.abs_maxs.z
-            {
-                continue;
-            }
-
-            let mut candidate = if let Some(model_idx) = ent.inline_model {
-                if capsule {
-                    self.transformed_capsule_trace(
+                let mut candidate = if let Some(model_idx) = ent.inline_model {
+                    if capsule {
+                        self.transformed_capsule_trace(
+                            start,
+                            end,
+                            mins,
+                            maxs,
+                            model_idx,
+                            content_mask,
+                            ent.origin,
+                            ent.angles_deg,
+                        )
+                    } else {
+                        self.transformed_box_trace(
+                            start,
+                            end,
+                            mins,
+                            maxs,
+                            model_idx,
+                            content_mask,
+                            ent.origin,
+                            ent.angles_deg,
+                        )
+                    }
+                } else if capsule {
+                    ClipMap::trace_temp_box_capsule(
                         start,
                         end,
                         mins,
                         maxs,
-                        model_idx,
-                        content_mask,
                         ent.origin,
-                        ent.angles_deg,
+                        ent.mins,
+                        ent.maxs,
+                        ent.contents,
                     )
                 } else {
-                    self.transformed_box_trace(
+                    ClipMap::trace_temp_box(
                         start,
                         end,
                         mins,
                         maxs,
-                        model_idx,
-                        content_mask,
                         ent.origin,
-                        ent.angles_deg,
+                        ent.mins,
+                        ent.maxs,
+                        ent.contents,
                     )
-                }
-            } else if capsule {
-                ClipMap::trace_temp_box_capsule(
-                    start,
-                    end,
-                    mins,
-                    maxs,
-                    ent.origin,
-                    ent.mins,
-                    ent.maxs,
-                    ent.contents,
-                )
-            } else {
-                ClipMap::trace_temp_box(
-                    start,
-                    end,
-                    mins,
-                    maxs,
-                    ent.origin,
-                    ent.mins,
-                    ent.maxs,
-                    ent.contents,
-                )
-            };
+                };
 
-            if candidate.all_solid {
-                candidate.start_solid = true;
-                candidate.entity_num = ent.entity_num;
-                return candidate;
-            }
-            if candidate.start_solid {
-                best.start_solid = true;
-            }
-            if candidate.fraction < best.fraction {
-                let old_start_solid = best.start_solid;
-                candidate.entity_num = ent.entity_num;
-                best = candidate;
-                best.start_solid |= old_start_solid;
-            }
-        }
+                if candidate.all_solid {
+                    candidate.start_solid = true;
+                    candidate.entity_num = ent.entity_num;
+                    best = candidate;
+                    return -1.0;
+                }
+                if candidate.start_solid {
+                    best.start_solid = true;
+                }
+                if candidate.fraction < best.fraction {
+                    let old_start_solid = best.start_solid;
+                    candidate.entity_num = ent.entity_num;
+                    best = candidate;
+                    best.start_solid |= old_start_solid;
+                }
+                best.fraction
+            });
 
         best
     }
@@ -1910,23 +2290,10 @@ impl CollisionWorld for EgwCollisionWorld {
             return contents;
         }
 
-        for ent in self.entities.values() {
-            if !ent.linked {
-                continue;
-            }
+        self.entities.for_each_at_point(point, |ent| {
             if pass_entity_num != ENTITYNUM_NONE && ent.entity_num == pass_entity_num {
-                continue;
+                return;
             }
-            if point.x < ent.abs_mins.x
-                || point.x > ent.abs_maxs.x
-                || point.y < ent.abs_mins.y
-                || point.y > ent.abs_maxs.y
-                || point.z < ent.abs_mins.z
-                || point.z > ent.abs_maxs.z
-            {
-                continue;
-            }
-
             if let Some(model_idx) = ent.inline_model {
                 contents |=
                     self.transformed_point_contents(point, model_idx, ent.origin, ent.angles_deg);
@@ -1940,7 +2307,7 @@ impl CollisionWorld for EgwCollisionWorld {
                     contents |= ent.contents;
                 }
             }
-        }
+        });
 
         contents
     }
@@ -2424,5 +2791,323 @@ mod tests {
         world.adjust_area_portal_state(0, 1, false);
         assert!(!world.areas_connected(0, 1));
         assert!(!world.in_pvs(p0, p1));
+    }
+
+    #[test]
+    fn heightfield_dda_and_mip_pyramid_match_brute_force() {
+        let res = 65_u32; // 64x64 quads -> 2 coarse max_z mip levels (16x16 and 4x4)
+        let min_z = 0.0_f32;
+        let max_z = 320.0_f32;
+        let mut samples = Vec::with_capacity((res * res) as usize);
+        for gy in 0..res {
+            let y = -1024.0 + (gy as f32) * (2048.0 / (res - 1) as f32);
+            for gx in 0..res {
+                let x = -1024.0 + (gx as f32) * (2048.0 / (res - 1) as f32);
+                // Keep y < -512 low (valley <= 40) and build rolling hills elsewhere up to ~280.
+                let z = if y < -512.0 {
+                    20.0 + 15.0 * (x * 0.005).sin()
+                } else {
+                    120.0
+                        + 90.0 * (x * 0.0045).sin() * (y * 0.0045).cos()
+                        + 50.0 * ((x + y) * 0.003).cos()
+                };
+                let norm = ((z - min_z) / (max_z - min_z)).clamp(0.0, 1.0);
+                samples.push((norm * f32::from(u16::MAX)).round() as u16);
+            }
+        }
+        let tile = EgwHeightfieldTile {
+            origin_xy: [-1024.0, -1024.0],
+            tile_size: 2048.0,
+            resolution: res,
+            min_z,
+            max_z,
+            height_path: "maps/test/hills.ehf".to_owned(),
+            splat_path: None,
+            surface_flags: SURF_GRASS,
+            material_layers: vec!["grass".to_owned()],
+        };
+        let data = EgwHeightfieldTileData {
+            width: res,
+            height: res,
+            min_z,
+            max_z,
+            samples,
+        };
+        let collider =
+            super::EgwHeightfieldCollider::from_entry(EgwHeightfieldData::new(tile, data))
+                .expect("valid heightfield collider");
+        assert_eq!(collider.mip_levels.len(), 2);
+
+        let rays: [(&str, Vec3, Vec3, Vec3, Vec3, bool); 13] = [
+            // Diagonal rays in all 4 quadrants
+            (
+                "diag +X+Y",
+                Vec3::new(-900.0, -900.0, 260.0),
+                Vec3::new(900.0, 900.0, 20.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                false,
+            ),
+            (
+                "diag -X-Y",
+                Vec3::new(900.0, 900.0, 260.0),
+                Vec3::new(-900.0, -900.0, 10.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                false,
+            ),
+            (
+                "diag -X+Y",
+                Vec3::new(900.0, -900.0, 240.0),
+                Vec3::new(-900.0, 900.0, 20.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                false,
+            ),
+            (
+                "diag +X-Y",
+                Vec3::new(-900.0, 900.0, 240.0),
+                Vec3::new(900.0, -900.0, 10.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                false,
+            ),
+            // Vertical interior & boundary rays
+            (
+                "vertical interior",
+                Vec3::new(128.0, 256.0, 350.0),
+                Vec3::new(128.0, 256.0, -20.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                false,
+            ),
+            (
+                "vertical max border",
+                Vec3::new(1024.0, 1024.0, 350.0),
+                Vec3::new(1024.0, 1024.0, -20.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                false,
+            ),
+            // Axis-aligned rays
+            (
+                "axis +X",
+                Vec3::new(-1200.0, 100.0, 150.0),
+                Vec3::new(1200.0, 100.0, 150.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                false,
+            ),
+            (
+                "axis -Y",
+                Vec3::new(200.0, 1200.0, 160.0),
+                Vec3::new(200.0, -1200.0, 80.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                false,
+            ),
+            // Swept player capsule
+            (
+                "swept capsule",
+                Vec3::new(-700.0, -200.0, 280.0),
+                Vec3::new(700.0, 600.0, 40.0),
+                STAND_MINS,
+                STAND_MAXS,
+                true,
+            ),
+            // Oversized vehicle hull box spanning multiple quads/coarse blocks
+            (
+                "swept tank hull",
+                Vec3::new(-800.0, -300.0, 260.0),
+                Vec3::new(800.0, 500.0, 60.0),
+                Vec3::new(-96.0, -56.0, 0.0),
+                Vec3::new(96.0, 56.0, 68.0),
+                false,
+            ),
+            // Elevated ray over low valley (skipped by coarse max_z pyramid)
+            (
+                "elevated valley miss",
+                Vec3::new(-950.0, -800.0, 120.0),
+                Vec3::new(950.0, -700.0, 120.0),
+                Vec3::splat(-8.0),
+                Vec3::splat(8.0),
+                false,
+            ),
+            // High elevated ray above whole tile
+            (
+                "elevated sky miss",
+                Vec3::new(-1200.0, -1200.0, 400.0),
+                Vec3::new(1200.0, 1200.0, 380.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                false,
+            ),
+            // Outside-to-outside diagonal ray crossing the tile
+            (
+                "outside to outside",
+                Vec3::new(-1600.0, -1400.0, 260.0),
+                Vec3::new(1600.0, 1400.0, 30.0),
+                Vec3::splat(-12.0),
+                Vec3::splat(12.0),
+                false,
+            ),
+        ];
+
+        for (label, start, end, mins, maxs, capsule) in rays {
+            let offset = (mins + maxs) * 0.5;
+            let size_mins = mins - offset;
+            let size_maxs = maxs - offset;
+            let sphere =
+                capsule.then(|| crate::clipmap::TraceSphere::from_symmetric_size(size_maxs));
+            let tw = super::EgwTraceWork::with_sphere(
+                start + offset,
+                end + offset,
+                size_mins,
+                size_maxs,
+                MASK_SOLID,
+                sphere,
+            );
+
+            let mut dda = crate::clipmap::TraceResult::clear(end);
+            let mut brute = crate::clipmap::TraceResult::clear(end);
+            collider.trace(&tw, &mut dda);
+            collider.trace_brute_force(&tw, &mut brute);
+
+            assert!(
+                (dda.fraction - brute.fraction).abs() <= 1e-6,
+                "{label}: fraction mismatch dda={} vs brute={}",
+                dda.fraction,
+                brute.fraction
+            );
+            assert_eq!(dda.start_solid, brute.start_solid, "{label}: start_solid");
+            assert_eq!(dda.all_solid, brute.all_solid, "{label}: all_solid");
+            assert_eq!(dda.contents, brute.contents, "{label}: contents");
+            assert_eq!(
+                dda.surface_flags, brute.surface_flags,
+                "{label}: surface_flags"
+            );
+            if brute.fraction < 1.0 {
+                assert!(
+                    (dda.plane_normal - brute.plane_normal).length() <= 1e-4,
+                    "{label}: normal mismatch dda={:?} vs brute={:?}",
+                    dda.plane_normal,
+                    brute.plane_normal
+                );
+            }
+        }
+
+        // Degenerate NaN / Inf inputs must safely no-op without panic or hang.
+        for bad_end in [
+            Vec3::new(f32::NAN, 0.0, 0.0),
+            Vec3::new(f32::INFINITY, 0.0, 0.0),
+            Vec3::new(0.0, f32::NEG_INFINITY, 0.0),
+        ] {
+            let tw = super::EgwTraceWork::with_sphere(
+                Vec3::new(0.0, 0.0, 200.0),
+                bad_end,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                MASK_SOLID,
+                None,
+            );
+            let mut tr = crate::clipmap::TraceResult::clear(bad_end);
+            collider.trace(&tw, &mut tr);
+            assert_eq!(tr.fraction, 1.0);
+        }
+    }
+
+    #[test]
+    fn spatial_grid_2d_dda_and_entity_index_queries() {
+        let mut manifest = base_manifest();
+        // Two walls along the +X/+Y diagonal: near wall at (200, 200), far wall at (900, 900).
+        manifest.collision_brushes.push(make_box_brush(
+            Vec3::new(160.0, 160.0, 0.0),
+            Vec3::new(240.0, 240.0, 128.0),
+            CONTENTS_SOLID,
+            SURF_METAL,
+        ));
+        manifest.collision_brushes.push(make_box_brush(
+            Vec3::new(860.0, 860.0, 0.0),
+            Vec3::new(940.0, 940.0, 128.0),
+            CONTENTS_SOLID,
+            SURF_GRASS,
+        ));
+
+        let mut world = EgwCollisionWorld::from_manifest(&manifest, Vec::new());
+
+        // Forward diagonal ray hits near wall (SURF_METAL); reverse hits far wall (SURF_GRASS).
+        let fwd = world.box_trace(
+            Vec3::new(-400.0, -400.0, 64.0),
+            Vec3::new(1200.0, 1200.0, 64.0),
+            Vec3::splat(-8.0),
+            Vec3::splat(8.0),
+            0,
+            MASK_SOLID,
+        );
+        assert!(fwd.fraction < 0.5);
+        assert_eq!(fwd.surface_flags, SURF_METAL);
+
+        let rev = world.box_trace(
+            Vec3::new(1200.0, 1200.0, 64.0),
+            Vec3::new(-400.0, -400.0, 64.0),
+            Vec3::splat(-8.0),
+            Vec3::splat(8.0),
+            0,
+            MASK_SOLID,
+        );
+        assert!(rev.fraction < 0.5);
+        assert_eq!(rev.surface_flags, SURF_GRASS);
+
+        // Linked entity spatial index + zero-alloc `entities_in_box_into` scratch reuse.
+        let e1 = LinkedEntity::with_world_bounds(
+            12,
+            Vec3::new(-200.0, -200.0, 64.0),
+            Vec3::ZERO,
+            Vec3::splat(-24.0),
+            Vec3::splat(24.0),
+            crate::contents::CONTENTS_BODY,
+            None,
+            ENTITYNUM_NONE,
+        );
+        let e2 = LinkedEntity::with_world_bounds(
+            4,
+            Vec3::new(-180.0, -180.0, 64.0),
+            Vec3::ZERO,
+            Vec3::splat(-24.0),
+            Vec3::splat(24.0),
+            crate::contents::CONTENTS_BODY,
+            None,
+            ENTITYNUM_NONE,
+        );
+        world.link_entity(e1);
+        world.link_entity(e2);
+
+        let mut scratch = vec![777];
+        world.entities_in_box_into(
+            Vec3::new(-250.0, -250.0, 0.0),
+            Vec3::new(-100.0, -100.0, 128.0),
+            &mut scratch,
+            8,
+        );
+        assert_eq!(scratch, vec![4, 12]);
+        world.entities_in_box_into(
+            Vec3::new(-250.0, -250.0, 0.0),
+            Vec3::new(-100.0, -100.0, 128.0),
+            &mut scratch,
+            1,
+        );
+        assert_eq!(scratch, vec![4]);
+
+        let ent_tr = world.trace_world_and_entities(
+            Vec3::new(-400.0, -400.0, 64.0),
+            Vec3::new(1200.0, 1200.0, 64.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            ENTITYNUM_NONE,
+            crate::contents::MASK_SHOT,
+            false,
+        );
+        assert_eq!(ent_tr.entity_num, 12);
+        assert!(ent_tr.fraction < fwd.fraction);
     }
 }
