@@ -1044,7 +1044,8 @@ fn vehicles_predict_as_oriented_hulls_not_packed_squares() {
         teleported: false,
         state,
     };
-    let colliders = SnapshotInterpolator::new().build_dynamic_colliders(&[vehicle.clone()], 0);
+    let interp = SnapshotInterpolator::new();
+    let colliders = interp.build_dynamic_colliders(std::slice::from_ref(&vehicle), 0);
     assert_eq!(
         colliders,
         vec![DynamicEntityCollider::OrientedBox {
