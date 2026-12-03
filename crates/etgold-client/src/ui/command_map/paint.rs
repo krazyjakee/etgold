@@ -751,14 +751,13 @@ pub const fn classify_territory_link(
     if a.contested || b.contested {
         return TerritoryLinkStyle::Frontline;
     }
-    let a_active = matches!(a.owner, CgTeam::Axis | CgTeam::Allies);
-    let b_active = matches!(b.owner, CgTeam::Axis | CgTeam::Allies);
-    if a_active && b_active && a.owner == b.owner {
-        TerritoryLinkStyle::Supplied(a.owner)
-    } else if a_active || b_active {
-        TerritoryLinkStyle::Frontline
-    } else {
-        TerritoryLinkStyle::Neutral
+    match (a.owner, b.owner) {
+        (CgTeam::Axis, CgTeam::Axis) => TerritoryLinkStyle::Supplied(CgTeam::Axis),
+        (CgTeam::Allies, CgTeam::Allies) => TerritoryLinkStyle::Supplied(CgTeam::Allies),
+        (CgTeam::Axis | CgTeam::Allies, _) | (_, CgTeam::Axis | CgTeam::Allies) => {
+            TerritoryLinkStyle::Frontline
+        }
+        _ => TerritoryLinkStyle::Neutral,
     }
 }
 
