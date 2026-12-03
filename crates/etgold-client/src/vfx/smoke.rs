@@ -4,10 +4,10 @@
 use bevy::prelude::*;
 use bevy_hanabi::{
     AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
-    ColorOverLifetimeModifier, EffectAsset, EffectMaterial, EffectProperties, EffectSpawner,
-    ExprWriter, Gradient, LinearDragModifier, OrientMode, OrientModifier, ParticleEffect,
-    SetAttributeModifier, SetPositionSphereModifier, SetVelocitySphereModifier, ShapeDimension,
-    SimulationCondition, SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
+    ColorOverLifetimeModifier, EffectAsset, EffectMaterial, EffectSpawner, ExprWriter, Gradient,
+    LinearDragModifier, OrientMode, OrientModifier, SetAttributeModifier,
+    SetPositionSphereModifier, SetVelocitySphereModifier, ShapeDimension, SimulationCondition,
+    SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
 };
 use etgold_bsp::BspMap;
 
@@ -16,14 +16,13 @@ use crate::render::coords::bevy_to_et_pos;
 use crate::render::occlusion::WorldViewOcclusion;
 use crate::vfx::effects::{DEFAULT_SPEC, FxSpec, Size, Velocity, build_with_depth};
 use crate::vfx::particle_lighting::{
-    LitParticleEmitter, LitParticleKind, PARTICLE_LIGHT_PROP, add_particle_light_property,
+    LitParticleEmitter, LitParticleKind, add_particle_light_property,
     build_particle_light_color_expr,
 };
 use crate::vfx::particles::{SmokeKind, VfxEffectPresets, VfxQuality};
 use crate::vfx::soft_particles::{AlphaDiscardModifier, SoftDepthParams, SoftDepthParticle};
-use crate::vfx::sprites::{
-    VfxSpriteKind, VfxSpriteTextures, attach_sprite_slot, build_flipbook_animation,
-};
+use crate::vfx::sorted_smoke::SortedSmokeEmitter;
+use crate::vfx::sprites::{VfxSpriteKind, attach_sprite_slot, build_flipbook_animation};
 
 /// Concurrent smoke plume cap; spawning past it evicts the oldest plume (ET:Legacy bounds smoke
 /// with a fixed `MAX_SMOKESPRITES = 512` sprite pool) (#215).
@@ -434,14 +433,15 @@ pub fn smoke_pvs_cluster(
     PvsCluster { primary, clusters }
 }
 
-/// Spawns a smoke plume entity using the preset corresponding to `(quality, kind)`, carrying its
-/// precomputed [`PvsCluster`] from spawn so PVS culling never inserts/removes it later. With
-/// `depth_material` (`#200` soft particles active) the plume uses the depth-soft variant of its
-/// preset; the [`ActiveSmokePlume`] occlusion radius / core opacity are identical either way.
+/// Spawns a smoke plume entity using the depth-sorted volumetric smoke renderer corresponding to
+/// `(quality, kind)`, carrying its precomputed [`PvsCluster`] from spawn so PVS culling never
+/// inserts/removes it later. When `depth_material` is present (`#200` soft particles active),
+/// attaches [`SoftDepthParticle`] while keeping the [`ActiveSmokePlume`] occlusion radius / core
+/// opacity strictly identical.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_smoke_plume_with(
     commands: &mut Commands,
-    presets: &VfxEffectPresets,
+    _presets: &VfxEffectPresets,
     quality: VfxQuality,
     pos: Vec3,
     radius: f32,
@@ -459,31 +459,22 @@ pub fn spawn_smoke_plume_with(
         if radius > 0.0 { radius } else { base_radius } * spec.occlusion_radius_scale;
     let scale = (effective_radius / base_radius).clamp(0.25, 4.0);
 
-    let soft = depth_material.is_some();
-    let handle = match (kind, spec.soft_edge_fade, soft) {
-        (SmokeKind::CovertSmoke, true, false) => presets.smoke_covert_enhanced.clone(),
-        (SmokeKind::CovertSmoke, false, false) => presets.smoke_covert_classic.clone(),
-        (SmokeKind::CovertSmoke, true, true) => presets.smoke_covert_enhanced_soft_depth.clone(),
-        (SmokeKind::CovertSmoke, false, true) => presets.smoke_covert_classic_soft_depth.clone(),
-        (SmokeKind::BurningTank, _, false) => presets.smoke_burning_tank.clone(),
-        (SmokeKind::BurningTank, _, true) => presets.smoke_burning_tank_soft_depth.clone(),
-    };
-
-    let (lit_kind, sprite) = match kind {
-        SmokeKind::CovertSmoke => (LitParticleKind::CovertSmoke, &presets.sprites.smoke_puff),
+    let (lit_kind, emitter) = match kind {
+        SmokeKind::CovertSmoke => (
+            LitParticleKind::CovertSmoke,
+            SortedSmokeEmitter::covert_smoke(spec),
+        ),
         SmokeKind::BurningTank => (
             LitParticleKind::BurningTankSmoke,
-            &presets.sprites.smoke_wispy,
+            SortedSmokeEmitter::burning_tank(spec),
         ),
     };
 
     let mut ec = commands.spawn((
-        ParticleEffect::new(handle),
-        VfxSpriteTextures::material(sprite, depth_material),
-        EffectProperties::default()
-            .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
+        emitter,
         LitParticleEmitter::new(lit_kind),
         Transform::from_translation(pos).with_scale(Vec3::splat(scale)),
+        Visibility::Inherited,
         ActiveSmokePlume {
             kind,
             center: pos,
@@ -503,11 +494,17 @@ pub fn spawn_smoke_plume_with(
 /// Advances active smoke plume lifetimes, halts new particle emission during tail fade-out
 /// and while an opaque menu / cinematic hides the world (#209), and despawns expired plumes
 /// cleanly.
+#[allow(clippy::type_complexity)]
 pub fn tick_smoke_plumes(
     mut commands: Commands,
     (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     occlusion: Option<Res<WorldViewOcclusion>>,
-    mut query: Query<(Entity, &mut ActiveSmokePlume, Option<&mut EffectSpawner>)>,
+    mut query: Query<(
+        Entity,
+        &mut ActiveSmokePlume,
+        Option<&mut EffectSpawner>,
+        Option<&mut SortedSmokeEmitter>,
+    )>,
 ) {
     let dt = crate::vfx::clamp_visual_dt(crate::render::PresentationClock::resolve_delta_secs(
         clock.as_deref(),
@@ -516,7 +513,7 @@ pub fn tick_smoke_plumes(
     let occluded = occlusion
         .as_deref()
         .is_some_and(WorldViewOcclusion::is_occluded);
-    for (entity, mut plume, spawner) in &mut query {
+    for (entity, mut plume, spawner, sorted_smoke) in &mut query {
         plume.elapsed_sec += dt;
 
         // Stop emitting new puffs near the end so existing puffs dissipate smoothly; the
@@ -527,6 +524,11 @@ pub fn tick_smoke_plumes(
             && spawner.active != emitting
         {
             spawner.active = emitting;
+        }
+        if let Some(mut sorted_smoke) = sorted_smoke
+            && sorted_smoke.active != emitting
+        {
+            sorted_smoke.active = emitting;
         }
 
         if plume.elapsed_sec >= plume.duration_sec + COVERT_SMOKE_FADE_OUT_SEC {

@@ -25,6 +25,7 @@ use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::visual_lab::{VisualLabConfig, VisualLabRuntimeAssets};
 use crate::vfx::entity_fx::{EntityFx, EntityFxKind};
 use crate::vfx::lights::{ActiveCombatLight, CombatLightPool};
+use crate::vfx::sorted_smoke::SortedSmokeEmitter;
 
 /// Name of the `Vec4` `bevy_hanabi` effect property carrying per-emitter RGB lighting gain
 /// (alpha channel always `1.0`).
@@ -297,14 +298,20 @@ pub fn update_particle_lighting_system(
     combat_lights: Option<Res<CombatLightPool>>,
     mut emitters: Query<
         (
-            &GlobalTransform,
-            &mut EffectProperties,
+            Option<&GlobalTransform>,
+            Option<&Transform>,
+            Option<&mut EffectProperties>,
+            Option<&mut SortedSmokeEmitter>,
             Option<&LitParticleEmitter>,
             Option<&EntityFx>,
             Option<&ViewVisibility>,
             Option<&InheritedVisibility>,
         ),
-        Or<(With<LitParticleEmitter>, With<EntityFx>)>,
+        Or<(
+            With<LitParticleEmitter>,
+            With<EntityFx>,
+            With<SortedSmokeEmitter>,
+        )>,
     >,
     mut was_active: Local<bool>,
 ) {
@@ -321,15 +328,22 @@ pub fn update_particle_lighting_system(
             return;
         }
         *was_active = false;
-        for (_, props, lit, entity_fx, _, _) in &mut emitters {
+        for (_, _, props, sorted_smoke, lit, entity_fx, _, _) in &mut emitters {
             let is_lit = lit.is_some()
                 || entity_fx.is_some_and(|efx| entity_fx_lit_kind(efx.kind).is_some());
             if !is_lit {
                 continue;
             }
-            if stored_particle_light(&props) != Some(Vec4::ONE) {
+            if let Some(props) = props
+                && stored_particle_light(&props) != Some(Vec4::ONE)
+            {
                 let _ =
                     EffectProperties::set_if_changed(props, PARTICLE_LIGHT_PROP, Vec4::ONE.into());
+            }
+            if let Some(mut smoke) = sorted_smoke
+                && smoke.light_rgb != Vec3::ONE
+            {
+                smoke.light_rgb = Vec3::ONE;
             }
         }
         return;
@@ -342,7 +356,7 @@ pub fn update_particle_lighting_system(
         .as_deref()
         .map_or(&[], CombatLightPool::active_lights);
 
-    for (gtf, props, lit, entity_fx, view_vis, inh_vis) in &mut emitters {
+    for (gtf, tf, props, sorted_smoke, lit, entity_fx, view_vis, inh_vis) in &mut emitters {
         // Skip PVS-culled, hidden, or off-screen emitters (including idle pooled burst emitters).
         if inh_vis.is_some_and(|v| !v.get()) || view_vis.is_some_and(|v| !v.get()) {
             continue;
@@ -353,14 +367,23 @@ pub fn update_particle_lighting_system(
         else {
             continue;
         };
-        let tint = compute_particle_light_tint(gtf.translation(), kind, bsp, sun, active_lights);
+        let pos = gtf.map_or_else(
+            || tf.map_or(Vec3::ZERO, |t| t.translation),
+            GlobalTransform::translation,
+        );
+        let tint = compute_particle_light_tint(pos, kind, bsp, sun, active_lights);
         let target = particle_light_vec4(tint);
-        if stored_particle_light(&props)
-            .is_some_and(|cur| (cur - target).abs().max_element() < PARTICLE_LIGHT_EPSILON)
+        if let Some(props) = props
+            && !stored_particle_light(&props)
+                .is_some_and(|cur| (cur - target).abs().max_element() < PARTICLE_LIGHT_EPSILON)
         {
-            continue;
+            let _ = EffectProperties::set_if_changed(props, PARTICLE_LIGHT_PROP, target.into());
         }
-        let _ = EffectProperties::set_if_changed(props, PARTICLE_LIGHT_PROP, target.into());
+        if let Some(mut smoke) = sorted_smoke
+            && (smoke.light_rgb - tint).abs().max_element() >= PARTICLE_LIGHT_EPSILON
+        {
+            smoke.light_rgb = tint;
+        }
     }
 }
 

@@ -32,7 +32,6 @@ pub(super) enum BurstArchetype {
     ImpactSnow,
     ImpactGlass,
     Shockwave,
-    BlastSmoke,
     BlastDirt,
     Bubbles,
     WaterSpray,
@@ -53,13 +52,12 @@ impl BurstArchetype {
             Self::ImpactSparks | Self::ImpactDust | Self::Bubbles => 16,
             Self::BloodPuff | Self::BloodDroplets | Self::FlamethrowerJet => 12,
             Self::ImpactDirt | Self::ImpactWood | Self::ImpactSnow | Self::ImpactGlass => 12,
-            Self::GibBurst | Self::Shockwave | Self::BlastSmoke | Self::BlastDirt => 6,
+            Self::GibBurst | Self::Shockwave | Self::BlastDirt => 6,
         }
     }
 
     const fn lit_kind(self) -> Option<LitParticleKind> {
         match self {
-            Self::BlastSmoke => Some(LitParticleKind::ExplosionSmoke),
             Self::BlastDirt
             | Self::Shockwave
             | Self::ImpactDust
@@ -90,11 +88,9 @@ impl BurstArchetype {
             Self::ExplosionEmbers | Self::ImpactSparks | Self::ToolSparks => Some(&sprites.spark),
             Self::BloodPuff | Self::GibBurst => Some(&sprites.blood_cloud),
             Self::BloodDroplets => Some(&sprites.blood_splat),
-            Self::ImpactDust
-            | Self::ImpactSnow
-            | Self::Shockwave
-            | Self::BlastSmoke
-            | Self::WaterMist => Some(&sprites.smoke_puff),
+            Self::ImpactDust | Self::ImpactSnow | Self::Shockwave | Self::WaterMist => {
+                Some(&sprites.smoke_puff)
+            }
             Self::ImpactDirt | Self::BlastDirt => Some(&sprites.ground_splash),
             Self::MuzzleFlash
             | Self::ImpactWood
@@ -123,7 +119,6 @@ impl BurstArchetype {
             Self::ImpactSnow => 1.3,
             Self::ImpactGlass => 1.0,
             Self::Shockwave => 0.6,
-            Self::BlastSmoke => 4.8,
             Self::BlastDirt => 1.85,
             Self::Bubbles => 1.65,
             Self::WaterSpray => 0.9,

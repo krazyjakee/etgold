@@ -91,7 +91,6 @@ pub(super) fn spawn_hanabi_warmup_proxies(
             fx.debris_tinted.clone(),
             fx.shockwave.clone(),
             fx.blast_dirt.clone(),
-            fx.rocket_trail.clone(),
             fx.bubbles.clone(),
             fx.blood_trail.clone(),
             fx.water_spray.clone(),
@@ -103,17 +102,6 @@ pub(super) fn spawn_hanabi_warmup_proxies(
             handles.extend([
                 presets.explosion_fireball_soft_depth.clone(),
                 presets.flamethrower_jet_soft_depth.clone(),
-                if quality.soft_particles_enabled() {
-                    presets.smoke_covert_enhanced_soft_depth.clone()
-                } else {
-                    presets.smoke_covert_classic_soft_depth.clone()
-                },
-                presets.smoke_burning_tank_soft_depth.clone(),
-                fx.blast_smoke_soft_depth.clone(),
-                fx.smoke_puff_soft_depth.clone(),
-                fx.smoke_column_soft_depth.clone(),
-                fx.smoker_soft_depth.clone(),
-                fx.pyro_smoke_soft_depth.clone(),
                 fx.fire_soft_depth.clone(),
                 fx.flame_stream_soft_depth.clone(),
             ]);
@@ -121,17 +109,6 @@ pub(super) fn spawn_hanabi_warmup_proxies(
             handles.extend([
                 presets.fireball_for(quality),
                 presets.flamethrower_for(quality),
-                if quality.soft_particles_enabled() {
-                    presets.smoke_covert_enhanced.clone()
-                } else {
-                    presets.smoke_covert_classic.clone()
-                },
-                presets.smoke_burning_tank.clone(),
-                fx.blast_smoke.clone(),
-                fx.smoke_puff.clone(),
-                fx.smoke_column.clone(),
-                fx.smoker.clone(),
-                fx.pyro_smoke.clone(),
                 fx.fire.clone(),
                 fx.flame_stream.clone(),
             ]);

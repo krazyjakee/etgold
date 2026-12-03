@@ -180,6 +180,7 @@ pub fn sync_soft_particle_depth_system(
         ),
     >,
     mut soft_effects: Query<(&mut EffectMaterial, Option<&Visibility>), With<SoftDepthParticle>>,
+    sorted_smoke: Option<Res<crate::vfx::sorted_smoke::SortedSmokePool>>,
     mut cached: Local<Option<(Handle<Image>, UVec2)>>,
 ) {
     let preset = settings
@@ -219,10 +220,11 @@ pub fn sync_soft_particle_depth_system(
         None => {}
     }
 
-    // Track whether at least one soft-depth emitter is active/visible so `soft_depth_copy_pass`
-    // can skip the fullscreen `R16Float` copy pass completely when no soft particles are active
-    // (#371), while keeping live soft effects synchronized on slot 0.
-    let mut has_active_emitters = false;
+    // Track whether at least one soft-depth emitter (Hanabi or depth-sorted smoke) is
+    // active/visible so `soft_depth_copy_pass` can skip the fullscreen `R16Float` copy pass
+    // completely when no soft particles are active (#371), while keeping live soft effects
+    // synchronized on slot 0.
+    let mut has_active_emitters = sorted_smoke.as_deref().is_some_and(|pool| !pool.is_empty());
     let active_depth_image = depth.image.as_ref();
     for (mut material, vis) in &mut soft_effects {
         if vis.is_none_or(|v| *v != Visibility::Hidden) {

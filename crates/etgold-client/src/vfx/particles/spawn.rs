@@ -27,6 +27,7 @@ use crate::vfx::lights::{
 use crate::vfx::particle_lighting::{LitParticleEmitter, LitParticleKind, PARTICLE_LIGHT_PROP};
 use crate::vfx::smoke::{ActiveSmokePlume, smoke_pvs_cluster, spawn_smoke_plume_with};
 use crate::vfx::soft_particles::{SoftDepthParticle, SoftParticleDepth};
+use crate::vfx::sorted_smoke::SortedSmokeEmitter;
 
 /// Consumes [`SpawnVfxEvent`] messages and spawns Hanabi effects, tracers, shell casings,
 /// smoke plumes, and companion combat lights.
@@ -208,19 +209,16 @@ pub fn handle_spawn_vfx_events(
                 // column; grenades get a lighter smoke / dirt kick outside Classic.
                 if kind.is_major() || *quality != VfxQuality::Classic {
                     let weight = if kind.is_major() { 1.0 } else { 0.45 };
-                    bursts.emit_with(
+                    let blast_count =
+                        scaled_burst_count(24.0 * weight, *quality, 64).round() as u32;
+                    spawn_sorted_smoke_burst(
                         &mut commands,
-                        BurstArchetype::BlastSmoke,
-                        if depth_material.is_some() {
-                            presets.fx.blast_smoke_soft_depth.clone()
-                        } else {
-                            presets.fx.blast_smoke.clone()
-                        },
-                        24.0 * weight,
-                        64,
+                        &mut rings.tinted,
+                        SortedSmokeEmitter::blast_smoke_burst(blast_count),
                         tf,
-                        depth_material.as_ref(),
-                        None,
+                        depth_material.is_some(),
+                        4.8,
+                        LitParticleKind::ExplosionSmoke,
                     );
                     bursts.emit(
                         &mut commands,
@@ -653,28 +651,21 @@ pub fn handle_spawn_vfx_events(
                 duration_sec,
             } => {
                 let life = duration_sec.clamp(0.2, 10.0);
-                let props = EffectProperties::default().with_properties([
-                    ("tint".to_owned(), tint_value(*color).into()),
-                    ("size".to_owned(), radius.clamp(2.0, 256.0).into()),
-                    ("drift".to_owned(), (*drift).into()),
-                    ("life".to_owned(), life.into()),
-                    (PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into()),
-                ]);
-                spawn_tinted_burst(
+                let count = scaled_burst_count(6.0, *quality, 48).round() as u32;
+                spawn_sorted_smoke_burst(
                     &mut commands,
                     &mut rings.tinted,
-                    if depth_material.is_some() {
-                        presets.fx.smoke_puff_soft_depth.clone()
-                    } else {
-                        presets.fx.smoke_puff.clone()
-                    },
-                    Some(&presets.sprites.smoke_puff),
-                    depth_material.as_ref(),
-                    scaled_burst_count(6.0, *quality, 48),
+                    SortedSmokeEmitter::smoke_puff_burst(
+                        count,
+                        tint_value(*color),
+                        radius.clamp(2.0, 256.0),
+                        *drift,
+                        life,
+                    ),
                     Transform::from_translation(*pos),
-                    props,
+                    depth_material.is_some(),
                     life * 1.25 + 0.1,
-                    Some(LitParticleKind::DustOrDebris),
+                    LitParticleKind::DustOrDebris,
                 );
             }
             SpawnVfxEvent::Debris {
@@ -703,31 +694,21 @@ pub fn handle_spawn_vfx_events(
                     Some(LitParticleKind::DustOrDebris),
                 );
                 let dust = color.to_srgba().mix(&Srgba::new(0.7, 0.68, 0.64, 1.0), 0.5);
-                let puff = EffectProperties::default().with_properties([
-                    (
-                        "tint".to_owned(),
-                        tint_value(Color::Srgba(dust.with_alpha(0.6))).into(),
-                    ),
-                    ("size".to_owned(), (18.0 * s).into()),
-                    ("drift".to_owned(), (up * 12.0).into()),
-                    ("life".to_owned(), 1.6_f32.into()),
-                    (PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into()),
-                ]);
-                spawn_tinted_burst(
+                let count = scaled_burst_count(5.0, *quality, 48).round() as u32;
+                spawn_sorted_smoke_burst(
                     &mut commands,
                     &mut rings.tinted,
-                    if depth_material.is_some() {
-                        presets.fx.smoke_puff_soft_depth.clone()
-                    } else {
-                        presets.fx.smoke_puff.clone()
-                    },
-                    Some(&presets.sprites.smoke_puff),
-                    depth_material.as_ref(),
-                    scaled_burst_count(5.0, *quality, 48),
+                    SortedSmokeEmitter::smoke_puff_burst(
+                        count,
+                        tint_value(Color::Srgba(dust.with_alpha(0.6))),
+                        18.0 * s,
+                        up * 12.0,
+                        1.6,
+                    ),
                     Transform::from_translation(*pos),
-                    puff,
+                    depth_material.is_some(),
                     2.2,
-                    Some(LitParticleKind::DustOrDebris),
+                    LitParticleKind::DustOrDebris,
                 );
             }
             SpawnVfxEvent::BubbleTrail { start, end } => {
@@ -853,6 +834,31 @@ fn spawn_tinted_burst(
     }
     if let Some(kind) = lit_kind {
         ec.insert(LitParticleEmitter::new(kind));
+    }
+    let entity = ec.id();
+    track_capped(commands, ring, entity);
+}
+
+/// Spawns a one-shot depth-sorted smoke burst tracked by `ring`.
+#[allow(clippy::too_many_arguments)]
+fn spawn_sorted_smoke_burst(
+    commands: &mut Commands,
+    ring: &mut VfxEntityRing,
+    emitter: SortedSmokeEmitter,
+    transform: Transform,
+    soft_depth: bool,
+    remaining_sec: f32,
+    lit_kind: LitParticleKind,
+) {
+    let mut ec = commands.spawn((
+        emitter,
+        transform,
+        Visibility::Inherited,
+        EphemeralVfx { remaining_sec },
+        LitParticleEmitter::new(lit_kind),
+    ));
+    if soft_depth {
+        ec.insert(SoftDepthParticle);
     }
     let entity = ec.id();
     track_capped(commands, ring, entity);
