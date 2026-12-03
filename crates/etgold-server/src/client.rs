@@ -261,10 +261,7 @@ impl ServerClient {
             return None;
         }
         self.snapshot_sent_at[idx].0 = -1;
-        let sample_ms = now
-            .saturating_duration_since(sent_at)
-            .as_millis()
-            .min(999) as i32;
+        let sample_ms = now.saturating_duration_since(sent_at).as_millis().min(999) as i32;
         if !self.has_ping_sample {
             self.ping_ms = sample_ms;
             self.has_ping_sample = true;
@@ -471,7 +468,8 @@ impl ServerClient {
         snapshot: Option<Snapshot>,
         baselines: &BTreeMap<u16, EntityState>,
     ) -> Result<Vec<Vec<u8>>, NetError> {
-        let payload = self.build_outbound_payload(gamestate, download, snapshot, baselines, None)?;
+        let payload =
+            self.build_outbound_payload(gamestate, download, snapshot, baselines, None)?;
         self.netchan.transmit_all(&payload)
     }
 
@@ -735,7 +733,9 @@ mod tests {
         let now = Instant::now();
         let mut client = make_etlegacy_client(now);
         for i in 0..(MAX_RELIABLE_COMMANDS - 1) {
-            client.queue_server_command(format!("print \"{i}\"")).unwrap();
+            client
+                .queue_server_command(format!("print \"{i}\""))
+                .unwrap();
         }
         assert!(client.queue_server_command("overflow").is_err());
 

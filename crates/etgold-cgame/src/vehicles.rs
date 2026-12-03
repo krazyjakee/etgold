@@ -518,10 +518,9 @@ pub fn local_vehicle_view(
     let (pitch_min, pitch_max) = match mode {
         VehicleCameraMode::FirstPerson => (seat.pitch_min_deg, seat.pitch_max_deg),
         // Chase camera allows looking further down into the Tank Arena bowl from ridges.
-        VehicleCameraMode::ThirdPerson => (
-            seat.pitch_min_deg.min(-25.0),
-            seat.pitch_max_deg.max(24.0),
-        ),
+        VehicleCameraMode::ThirdPerson => {
+            (seat.pitch_min_deg.min(-25.0), seat.pitch_max_deg.max(24.0))
+        }
     };
     angles.x = angles.x.clamp(pitch_min, pitch_max);
     angles.z = 0.0;
@@ -799,7 +798,8 @@ mod tests {
         let cfg = VmoveConfig::default();
         let mut occupants = [None; WIRE_MAX_VEHICLE_SEATS];
         occupants[0] = Some(0);
-        let start = VehicleMoveState::spawn(VehicleType::Tank, Vec3::new(0.0, 0.0, 24.0), 0.0, 1000);
+        let start =
+            VehicleMoveState::spawn(VehicleType::Tank, Vec3::new(0.0, 0.0, 24.0), 0.0, 1000);
         let cmds: Vec<UserCmd> = (1..=150)
             .map(|i| UserCmd {
                 server_time: 1000 + i * 8,

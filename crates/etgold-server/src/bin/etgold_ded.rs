@@ -333,9 +333,8 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedCli, String> {
                     startup_commands.push(StartupCommand::Map(map_name));
                 } else {
                     seen_runtime_cmd = true;
-                    startup_commands.push(StartupCommand::Command(format_quake_cmd(
-                        cmd, &cmd_args,
-                    )));
+                    startup_commands
+                        .push(StartupCommand::Command(format_quake_cmd(cmd, &cmd_args)));
                 }
             }
             other => {

@@ -75,7 +75,9 @@ pub fn parse_master_target_spec(raw: &str) -> Option<MasterTargetSpec> {
     if trimmed.contains(':') {
         return None;
     }
-    Some(MasterTargetSpec::HostPort(format!("{trimmed}:{PORT_MASTER}")))
+    Some(MasterTargetSpec::HostPort(format!(
+        "{trimmed}:{PORT_MASTER}"
+    )))
 }
 
 #[derive(Debug, Clone)]
@@ -683,9 +685,7 @@ mod tests {
         );
         assert_eq!(
             parse_master_target_spec("127.0.0.1"),
-            Some(MasterTargetSpec::Socket(
-                "127.0.0.1:27950".parse().unwrap()
-            ))
+            Some(MasterTargetSpec::Socket("127.0.0.1:27950".parse().unwrap()))
         );
         assert_eq!(
             parse_master_target_spec("master.etlegacy.com"),

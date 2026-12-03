@@ -408,9 +408,7 @@ impl ClientTimingGuard {
 
         // One-time bounded re-anchor when a late-joiner who initially sent pre-snapshot timestamps
         // near 0 receives their first snapshot and snaps `cmd.server_time` to `level_time_ms`.
-        if self.awaiting_late_join_resync
-            && measured_offset_ms.abs() <= MAX_INITIAL_CLOCK_SKEW_MS
-        {
+        if self.awaiting_late_join_resync && measured_offset_ms.abs() <= MAX_INITIAL_CLOCK_SKEW_MS {
             self.awaiting_late_join_resync = false;
             self.set_clock_offset_ns(measured_offset_ns);
             let max_allowed = self.antiwarp_budget_ms.min(i64::from(MAX_SINGLE_CMD_MSEC));
@@ -461,9 +459,8 @@ impl ClientTimingGuard {
             let max_step_ns = real_delta_ms.saturating_mul(MAX_CLOCK_DRIFT_PPM);
             let raw_step_ns = (i128::from(error_ns) * i128::from(real_delta_ms))
                 / i128::from(CLOCK_FILTER_TAU_MS);
-            let clamped_step_ns = raw_step_ns
-                .clamp(-i128::from(max_step_ns), i128::from(max_step_ns))
-                as i64;
+            let clamped_step_ns =
+                raw_step_ns.clamp(-i128::from(max_step_ns), i128::from(max_step_ns)) as i64;
             self.set_clock_offset_ns(clock_offset_ns.saturating_add(clamped_step_ns));
         }
 
@@ -829,7 +826,10 @@ mod tests {
         }
         assert!(saw_rate_limited);
         let lagged = guard.last_effective_server_time().unwrap_or(0);
-        assert!(lagged < 1_800, "antiwarp should lag immediately after stall");
+        assert!(
+            lagged < 1_800,
+            "antiwarp should lag immediately after stall"
+        );
 
         // Resume normal 20 Hz (50 ms) commands; effective_server_time must smoothly re-converge
         // to level_time_ms without locking in a permanent 500 ms lag offset.
