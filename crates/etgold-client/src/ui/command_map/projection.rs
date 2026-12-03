@@ -257,7 +257,6 @@ pub fn hit_spawn(flags: &[(u8, Vec2)], click: Vec2, half: f32) -> Option<u8> {
         .map(|(id, _)| *id)
 }
 
-
 #[cfg(test)]
 mod clip_tests {
     use super::*;
