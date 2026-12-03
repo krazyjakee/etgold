@@ -2575,8 +2575,8 @@ mod tests {
     };
     use glam::Vec3;
 
-    use super::{EgwCollisionWorld, EgwHeightfieldData};
-    use crate::collision_world::{CollisionWorld, LinkedEntity};
+    use super::{EgwBspPrefabCollider, EgwCollisionWorld, EgwHeightfieldData};
+    use crate::collision_world::{CollisionWorld, IbspCollisionWorld, LinkedEntity};
     use crate::contents::{
         CONTENTS_SOLID, ENTITYNUM_NONE, ENTITYNUM_WORLD, MASK_PLAYERSOLID, MASK_SOLID, SURF_GRASS,
         SURF_METAL, SURFACE_CLIP_EPSILON,

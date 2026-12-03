@@ -9669,8 +9669,11 @@ mod tests {
             "\"point_name\" \"AlliesHQ\"\n\"origin\" \"2200 0 48\"\n\"radius\" \"256\"\n}\n",
         );
         let manifest = EgwManifest {
-            format_version: EGW_FORMAT_VERSION,
-            map_name: "frontline_bridge".to_owned(),
+            version: EGW_FORMAT_VERSION,
+            name: "frontline_bridge".to_owned(),
+            world_mins: [-4096.0, -4096.0, -512.0],
+            world_maxs: [4096.0, 4096.0, 2048.0],
+            navmesh_path: None,
             entity_string: entity_lump.to_owned(),
             territory_links: vec![
                 ("axis_hq".to_owned(), "mid".to_owned()),
