@@ -558,8 +558,10 @@ mod tests {
 
     #[test]
     fn resolved_bind_addr_and_initial_cvars_work() {
-        let mut cfg = ServerConfig::default();
-        cfg.net_ip = Some("127.0.0.1".to_owned());
+        let mut cfg = ServerConfig {
+            net_ip: Some("127.0.0.1".to_owned()),
+            ..ServerConfig::default()
+        };
         assert_eq!(
             cfg.resolved_bind_addr().unwrap(),
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT_SERVER)
