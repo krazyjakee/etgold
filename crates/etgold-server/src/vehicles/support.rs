@@ -1,0 +1,682 @@
+//! Native host class support abilities (#137): medic health packs, syringe revives, medic
+//! regeneration and the ET team max-health bonus; field ops ammo packs, smoke-marker airstrikes
+//! and binocular artillery; spawn protection and the wounded / tap-out window before respawn.
+
+use etgold_physics::bg_classes::{self, PC_FIELDOPS, PC_MEDIC, TEAM_ALLIES, TEAM_AXIS};
+use etgold_physics::weapon::{WEAPON_TYPE_GRENADE, WEAPON_TYPE_SYRINGUE};
+use etgold_physics::{
+    CollisionWorld, ENTITYNUM_NONE, EntityFlags, MASK_SHOT, MASK_SOLID, MAX_WEAPONS, PmFlags,
+    PmType, PmovePlayerState, STAND_MAXS, STAND_MINS, STAT_HEALTH, WP_NUM_WEAPONS, angle_vectors,
+    bg_add_predictable_event, owns_weapon, snap_vector, weapon_entry,
+};
+use glam::Vec3;
+
+use super::ordnance::{
+    self, AIRSTRIKE_BOMB, ARTILLERY_SHELL, DroppedPack, EV_ITEM_PICKUP, EV_PLAYER_REVIVE, ITEM_MAXS,
+    ITEM_MINS, Launch, LiveOrdnance, MAX_PACKS_PER_CLIENT, MAX_PENDING_STRIKES, Motion,
+    OrdnanceKind, OrdnanceSpec, PW_INVULNERABLE, PackKind, Path, PendingStrike,
+    means_of_death::MOD_ARTY, temp_event_state,
+};
+use super::{
+    NativeVehicleGameHost, aabb_overlaps, clamp_i16, ray_aabb_distance, sync_pmove_weapon_state,
+    weapon_slot,
+};
+use crate::interest::EntityTeam;
+
+/// `item_health` quantity.
+const HEALTH_PACK_HEAL: i32 = 20;
+
+/// The thrower cannot pick their own pack back up this soon after throwing it.
+const PACK_OWNER_PICKUP_DELAY_MS: i32 = 1_000;
+
+/// `MagicSink`: dropped packs vanish after this long.
+const PACK_LIFETIME_MS: i32 = 30_000;
+
+/// Dropped packs keep this share of their speed per bounce (`G_BounceItem`).
+const PACK_BOUNCE: f32 = 0.5;
+
+/// Medic syringe reach from the eye.
+const SYRINGE_RANGE: f32 = 72.0;
+
+/// Spawn protection after a revive.
+const REVIVE_SHIELD_MS: i32 = 3_000;
+
+/// Medic self-regeneration per second (`ClientTimerActions`).
+const MEDIC_REGEN_PER_SEC: i32 = 3;
+
+/// A wounded player cannot tap out during the first second after dying.
+pub(super) const TAPOUT_GRACE_MS: i32 = 1_000;
+
+/// Fastest respawn after death (tapping out right away).
+pub(super) const TAPOUT_RESPAWN_MS: i32 = 3_000;
+
+/// Bombs per airstrike, their spacing along the strike line and the delay before the first.
+const AIRSTRIKE_BOMBS: usize = 10;
+const AIRSTRIKE_SPACING: f32 = 100.0;
+const AIRSTRIKE_DELAY_MS: i32 = 1_000;
+
+/// Artillery fire mission: shells, scatter radius, delay before the first and spacing.
+const ARTILLERY_SHELLS: usize = 7;
+const ARTILLERY_SPREAD: f32 = 250.0;
+const ARTILLERY_DELAY_MS: i32 = 4_000;
+const ARTILLERY_INTERVAL_MS: i32 = 700;
+
+/// Binocular target designation range.
+const ARTILLERY_RANGE: f32 = 8192.0;
+
+/// The red / blue smoke spotter shown at an artillery target until the barrage is over.
+const ARTILLERY_SPOTTER: OrdnanceSpec = OrdnanceSpec {
+    kind: OrdnanceKind::Spotter,
+    weapon: bg_classes::WP_SMOKE_MARKER,
+    splash_damage: 0,
+    splash_radius: 0.0,
+    means_of_death: MOD_ARTY,
+};
+
+const fn team_id(team: EntityTeam) -> i32 {
+    if matches!(team, EntityTeam::Allies) {
+        TEAM_ALLIES
+    } else {
+        TEAM_AXIS
+    }
+}
+
+fn give_weapon_bit(weapons: &mut [i32; 2], weapon: i32) {
+    if let Ok(w) = usize::try_from(weapon)
+        && w < 64
+    {
+        weapons[w / 32] |= 1 << (w % 32);
+    }
+}
+
+/// `BG_AddMagicAmmo(ps, .., 1)`: one grenade (back up to the class spawn count, re-granting the
+/// grenade weapon after the last throw), one syringe, and one clip of reserve for every other
+/// owned ammo weapon (capped at `maxAmmo`). Returns whether anything was added.
+fn add_magic_ammo(ps: &mut PmovePlayerState, team: EntityTeam, class: i32) -> bool {
+    let def = bg_classes::player_class_def(team_id(team), class);
+    let mut added = false;
+    let grenade = def.grenade;
+    if grenade.weapon > 0 {
+        let slot = weapon_slot(weapon_entry(grenade.weapon).clip_index);
+        let cap = grenade.starting_clip.max(1);
+        if ps.ammoclip[slot] < cap {
+            ps.ammoclip[slot] += 1;
+            give_weapon_bit(&mut ps.weapons, grenade.weapon);
+            added = true;
+        }
+    }
+    let mut topped = [false; MAX_WEAPONS];
+    for weapon in 1..WP_NUM_WEAPONS as i32 {
+        if weapon == grenade.weapon || !owns_weapon(ps.weapons, weapon) {
+            continue;
+        }
+        let wd = weapon_entry(weapon);
+        if !wd.use_ammo || wd.kind & WEAPON_TYPE_GRENADE != 0 {
+            continue;
+        }
+        if wd.kind & WEAPON_TYPE_SYRINGUE != 0 {
+            let slot = weapon_slot(wd.clip_index);
+            if ps.ammoclip[slot] < wd.max_ammo {
+                ps.ammoclip[slot] = (ps.ammoclip[slot] + 1).min(wd.max_ammo);
+                added = true;
+            }
+            continue;
+        }
+        let slot = weapon_slot(wd.ammo_index);
+        if std::mem::replace(&mut topped[slot], true) {
+            continue;
+        }
+        if ps.ammo[slot] < wd.max_ammo {
+            ps.ammo[slot] = ps.ammo[slot]
+                .saturating_add(wd.max_clip.max(1))
+                .min(wd.max_ammo);
+            added = true;
+        }
+    }
+    added
+}
+
+impl NativeVehicleGameHost {
+    /// `CG_GetPlayerMaxHealth` / `AddMedicTeamBonus`: 100 + 10 per medic on the team (at most
+    /// 125), medics themselves x1.12.
+    pub(super) fn refresh_max_health(&mut self) {
+        let (mut axis, mut allies) = (0i32, 0i32);
+        for p in self.players.values() {
+            if p.spectator || p.player_class != PC_MEDIC {
+                continue;
+            }
+            match p.team {
+                EntityTeam::Axis => axis += 1,
+                EntityTeam::Allies => allies += 1,
+                EntityTeam::Neutral => {}
+            }
+        }
+        for p in self.players.values_mut() {
+            let medics = match p.team {
+                EntityTeam::Axis => axis,
+                EntityTeam::Allies => allies,
+                EntityTeam::Neutral => 0,
+            };
+            let mut max = (100 + 10 * medics).min(125);
+            if p.player_class == PC_MEDIC {
+                max = (max as f32 * 1.12) as i32;
+            }
+            p.max_health = max;
+        }
+    }
+
+    /// `ClientSpawn` tail shared by every (re)spawn: full class / team max health and spawn
+    /// protection (`ps.powerups[PW_INVULNERABLE]`, broken by firing).
+    pub(super) fn finish_spawn(&mut self, client: i32, now: i32) {
+        self.refresh_max_health();
+        let shield = self.spawn_shield_ms;
+        if let Some(p) = self.players.get_mut(&client)
+            && !p.spectator
+        {
+            p.health = p.max_health;
+            p.pm_ps.stats[STAT_HEALTH] = p.health;
+            p.wire_ps.stats[STAT_HEALTH] = clamp_i16(p.health);
+            p.wire_ps.powerups[PW_INVULNERABLE] = if shield > 0 {
+                now.saturating_add(shield)
+            } else {
+                0
+            };
+            p.died_at_ms = 0;
+        }
+    }
+
+    /// Per-frame player upkeep: spawn protection expiry and, once a second, medic regeneration,
+    /// over-max decay and the team max-health bonus.
+    pub(super) fn tick_player_upkeep(&mut self, level_time: i32) {
+        for p in self.players.values_mut() {
+            let until = p.wire_ps.powerups[PW_INVULNERABLE];
+            if until != 0 && level_time >= until {
+                p.wire_ps.powerups[PW_INVULNERABLE] = 0;
+            }
+        }
+        if level_time < self.next_regen_ms {
+            return;
+        }
+        self.next_regen_ms = level_time.saturating_add(1_000);
+        self.refresh_max_health();
+        for p in self.players.values_mut() {
+            if p.spectator || p.health <= 0 {
+                continue;
+            }
+            let before = p.health;
+            if p.player_class == PC_MEDIC && p.health < p.max_health {
+                p.health = (p.health + MEDIC_REGEN_PER_SEC).min(p.max_health);
+            } else if p.health > p.max_health {
+                p.health -= 1;
+            }
+            if p.health != before {
+                p.pm_ps.stats[STAT_HEALTH] = p.health;
+                p.wire_ps.stats[STAT_HEALTH] = clamp_i16(p.health);
+            }
+        }
+    }
+
+    /// Tap out of the wounded state (`limbo`): no more revives, respawn as soon as the minimum
+    /// death time has passed.
+    pub(super) fn tap_out(&mut self, client: i32, now: i32) {
+        let Some(p) = self.players.get_mut(&client) else {
+            return;
+        };
+        if p.spectator
+            || p.health > 0
+            || p.respawn_at_ms <= 0
+            || p.pm_ps.pm_flags.contains(PmFlags::LIMBO)
+            || now < p.died_at_ms.saturating_add(TAPOUT_GRACE_MS)
+        {
+            return;
+        }
+        p.pm_ps.pm_flags.insert(PmFlags::LIMBO);
+        p.wire_ps.pm_flags |= PmFlags::LIMBO.bits() as i32;
+        let earliest = now.max(p.died_at_ms.saturating_add(TAPOUT_RESPAWN_MS));
+        p.respawn_at_ms = p.respawn_at_ms.min(earliest);
+    }
+
+    /// `Weapon_Medic` / `Weapon_MagicAmmo`: toss a pack 64 units ahead (`LaunchItem`).
+    pub(super) fn throw_pack(
+        &mut self,
+        client: i32,
+        kind: PackKind,
+        now: i32,
+        world: &dyn CollisionWorld,
+    ) {
+        let Some((origin, view_height, angles)) = self
+            .players
+            .get(&client)
+            .filter(|p| !p.spectator && p.health > 0)
+            .map(|p| (p.pm_ps.origin, p.pm_ps.view_height, p.pm_ps.view_angles))
+        else {
+            return;
+        };
+        let (forward, _, _) = angle_vectors(angles);
+        if !origin.is_finite() || !forward.is_finite() {
+            return;
+        }
+        let mut offset = forward * 64.0;
+        offset.z += view_height as f32 * 0.5;
+        let mut velocity = forward * 75.0;
+        velocity.z += 50.0 + self.crandom() * 25.0;
+        snap_vector(&mut velocity);
+        let tr = world.trace_world_and_entities(
+            origin,
+            origin + offset,
+            ITEM_MINS,
+            ITEM_MAXS,
+            ENTITYNUM_NONE,
+            MASK_SOLID,
+            false,
+        );
+        let start = if tr.start_solid || tr.all_solid {
+            origin
+        } else {
+            tr.end_pos
+        };
+
+        let owned = self
+            .ordnance
+            .packs
+            .iter()
+            .filter(|p| p.owner == client)
+            .count();
+        if owned >= MAX_PACKS_PER_CLIENT
+            && let Some(oldest) = self
+                .ordnance
+                .packs
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.owner == client)
+                .min_by_key(|(_, p)| p.spawned_ms)
+                .map(|(idx, _)| idx)
+        {
+            let gone = self.ordnance.packs.remove(oldest);
+            self.ordnance.pool.free(gone.entity_num, now);
+        }
+        let Some(entity_num) = self.ordnance.pool.alloc(now) else {
+            tracing::warn!(client, "ordnance entity pool exhausted; pack discarded");
+            return;
+        };
+        self.ordnance.packs.push(DroppedPack {
+            entity_num,
+            owner: client,
+            kind,
+            path: Path::gravity(start, velocity, now),
+            origin: start,
+            last_step_ms: now,
+            spawned_ms: now,
+            expire_at_ms: now.saturating_add(PACK_LIFETIME_MS),
+        });
+    }
+
+    /// `Touch_Item` / `Pickup_Health` / `Pickup_Weapon` (magic ammo) for `client`. Returns
+    /// whether the pack was used (packs that would do nothing stay on the ground).
+    fn apply_pack(&mut self, client: i32, kind: PackKind) -> bool {
+        let Some(p) = self.players.get_mut(&client) else {
+            return false;
+        };
+        let used = match kind {
+            PackKind::Health => {
+                if p.health >= p.max_health {
+                    false
+                } else {
+                    p.health = (p.health + HEALTH_PACK_HEAL).min(p.max_health);
+                    true
+                }
+            }
+            PackKind::Ammo => add_magic_ammo(&mut p.pm_ps, p.team, p.player_class),
+        };
+        if !used {
+            return false;
+        }
+        p.pm_ps.stats[STAT_HEALTH] = p.health;
+        // `G_AddEvent(other, EV_ITEM_PICKUP, ..)`: the picker hears it through the playerstate,
+        // everyone else through the entity.
+        bg_add_predictable_event(&mut p.pm_ps, EV_ITEM_PICKUP, kind.item_index());
+        sync_pmove_weapon_state(&p.pm_ps, &mut p.wire_ps, p.health);
+        p.push_entity_event(EV_ITEM_PICKUP, kind.item_index());
+        true
+    }
+
+    /// Fly, bounce and expire dropped packs; hand them to the first player touching one who can
+    /// use it.
+    pub(super) fn run_packs(&mut self, now: i32, world: &dyn CollisionWorld) {
+        let packs = std::mem::take(&mut self.ordnance.packs);
+        let mut kept = Vec::with_capacity(packs.len());
+        for mut pack in packs {
+            let motion = ordnance::step_body(
+                &mut pack.path,
+                &mut pack.origin,
+                &mut pack.last_step_ms,
+                now,
+                (ITEM_MINS, ITEM_MAXS),
+                Some(PACK_BOUNCE),
+                world,
+                &[],
+                -1,
+            );
+            let mut used = matches!(motion, Motion::Lost) || now >= pack.expire_at_ms;
+            if !used
+                && !pack.path.is_moving()
+                && ordnance::unsupported(world, pack.origin, (ITEM_MINS, ITEM_MAXS))
+            {
+                pack.path = Path::gravity(pack.origin, Vec3::ZERO, now);
+            }
+            if !used {
+                let (item_mins, item_maxs) = (pack.origin + ITEM_MINS, pack.origin + ITEM_MAXS);
+                let mut takers: Vec<i32> = self
+                    .players
+                    .iter()
+                    .filter(|&(&cid, p)| {
+                        if p.spectator || p.health <= 0 || p.seat.is_some() {
+                            return false;
+                        }
+                        if cid == pack.owner
+                            && now < pack.spawned_ms.saturating_add(PACK_OWNER_PICKUP_DELAY_MS)
+                        {
+                            return false;
+                        }
+                        let (mins, maxs) = if p.pm_ps.maxs.z > p.pm_ps.mins.z {
+                            (p.pm_ps.mins, p.pm_ps.maxs)
+                        } else {
+                            (STAND_MINS, STAND_MAXS)
+                        };
+                        let o = p.wire_ps.origin;
+                        aabb_overlaps(item_mins, item_maxs, o + mins, o + maxs)
+                    })
+                    .map(|(&cid, _)| cid)
+                    .collect();
+                takers.sort_unstable();
+                used = takers.into_iter().any(|cid| self.apply_pack(cid, pack.kind));
+            }
+            if used {
+                self.ordnance.pool.free(pack.entity_num, now);
+            } else {
+                kept.push(pack);
+            }
+        }
+        kept.append(&mut self.ordnance.packs);
+        self.ordnance.packs = kept;
+    }
+
+    /// `Weapon_Syringe`: revive the wounded teammate the medic's syringe points at.
+    pub(super) fn syringe_revive(&mut self, medic: i32, now: i32, world: &dyn CollisionWorld) {
+        let Some((eye, forward, team)) = self
+            .players
+            .get(&medic)
+            .filter(|p| !p.spectator && p.health > 0 && p.seat.is_none())
+            .map(|p| {
+                let (forward, _, _) = angle_vectors(p.pm_ps.view_angles);
+                (
+                    p.pm_ps.origin + Vec3::new(0.0, 0.0, p.pm_ps.view_height as f32),
+                    forward.normalize_or_zero(),
+                    p.team,
+                )
+            })
+        else {
+            return;
+        };
+        if forward == Vec3::ZERO || !eye.is_finite() {
+            return;
+        }
+        let mut best: Option<(i32, f32)> = None;
+        for (&cid, p) in &self.players {
+            if cid == medic
+                || p.spectator
+                || p.team != team
+                || p.health > 0
+                || p.respawn_at_ms <= 0
+                || p.pm_ps.pm_flags.contains(PmFlags::LIMBO)
+            {
+                continue;
+            }
+            // The body lies at the death spot (`DEAD` box, slightly generous).
+            let o = p.wire_ps.origin;
+            let (bmin, bmax) = (o + Vec3::new(-24.0, -24.0, -32.0), o + Vec3::new(24.0, 24.0, 8.0));
+            let Some(t) = ray_aabb_distance(eye, forward, bmin, bmax, SYRINGE_RANGE) else {
+                continue;
+            };
+            if best.is_some_and(|(_, b)| b <= t) {
+                continue;
+            }
+            let tr = world.trace_world_and_entities(
+                eye,
+                eye + forward * t,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                ENTITYNUM_NONE,
+                MASK_SOLID,
+                false,
+            );
+            if !tr.start_solid && tr.fraction >= 1.0 {
+                best = Some((cid, t));
+            }
+        }
+        if let Some((target, _)) = best {
+            self.revive_player(target, medic, now);
+        }
+    }
+
+    /// `ReviveEntity`: back on their feet at half health with brief protection.
+    pub(super) fn revive_player(&mut self, target: i32, medic: i32, now: i32) {
+        let shield = if self.spawn_shield_ms > 0 {
+            REVIVE_SHIELD_MS
+        } else {
+            0
+        };
+        self.refresh_max_health();
+        let Some(p) = self.players.get_mut(&target) else {
+            return;
+        };
+        if p.spectator || p.health > 0 {
+            return;
+        }
+        p.health = ((p.max_health + 1) / 2).max(1);
+        p.pm_ps.stats[STAT_HEALTH] = p.health;
+        p.wire_ps.stats[STAT_HEALTH] = clamp_i16(p.health);
+        p.pm_ps.pm_type = PmType::Normal;
+        p.wire_ps.pm_type = PmType::Normal as i32;
+        p.pm_ps.eflags.remove(EntityFlags::DEAD);
+        p.wire_ps.e_flags &= !(EntityFlags::DEAD.bits() as i32);
+        p.pm_ps.pm_flags.remove(PmFlags::LIMBO);
+        p.wire_ps.pm_flags &= !(PmFlags::LIMBO.bits() as i32);
+        p.pm_ps.velocity = Vec3::ZERO;
+        p.wire_ps.velocity = Vec3::ZERO;
+        p.respawn_at_ms = 0;
+        p.died_at_ms = 0;
+        p.wire_ps.powerups[PW_INVULNERABLE] = if shield > 0 {
+            now.saturating_add(shield)
+        } else {
+            0
+        };
+        let origin = p.wire_ps.origin;
+        let mut es = temp_event_state(0, origin, EV_PLAYER_REVIVE, 0);
+        es.client_num = medic;
+        if self.ordnance.spawn_temp_event(es, now).is_none() {
+            tracing::debug!(target, medic, "no free entity slot for a revive event");
+        }
+    }
+
+    /// `weapon_callAirStrike`: ten bombs along the thrower -> marker line, starting a second
+    /// after the call, if the marker sees open sky.
+    pub(super) fn call_airstrike(
+        &mut self,
+        owner: i32,
+        team: EntityTeam,
+        marker: Vec3,
+        thrower: Vec3,
+        now: i32,
+        world: &dyn CollisionWorld,
+    ) {
+        if !ordnance::open_sky_above(world, marker) {
+            self.ordnance.notify(
+                owner,
+                "cpm \"Airstrike aborted: no clear sky above the marker.\"".to_owned(),
+            );
+            return;
+        }
+        if self.ordnance.strikes.len() + AIRSTRIKE_BOMBS > MAX_PENDING_STRIKES {
+            self.ordnance.notify(
+                owner,
+                "cpm \"Airstrike denied: too many fire missions in progress.\"".to_owned(),
+            );
+            return;
+        }
+        let mut axis = marker - thrower;
+        axis.z = 0.0;
+        let mut axis = axis.normalize_or_zero();
+        if axis == Vec3::ZERO || !axis.is_finite() {
+            axis = Vec3::X;
+        }
+        let side = Vec3::new(-axis.y, axis.x, 0.0);
+        let half = (AIRSTRIKE_BOMBS as f32 - 1.0) * 0.5;
+        for i in 0..AIRSTRIKE_BOMBS {
+            let along = (i as f32 - half) * AIRSTRIKE_SPACING;
+            let point = marker + axis * along + side * (self.crandom() * 32.0);
+            let Some(hit) = ordnance::drop_point(world, point.x, point.y, marker.z) else {
+                continue;
+            };
+            let jitter = (self.crandom() * 50.0) as i32;
+            let at = now.saturating_add(AIRSTRIKE_DELAY_MS + i as i32 * 100 + jitter);
+            self.ordnance.strikes.push(PendingStrike {
+                at_ms: at.max(now.saturating_add(1)),
+                origin: hit,
+                owner,
+                team,
+                spec: AIRSTRIKE_BOMB,
+            });
+        }
+        self.ordnance.notify(owner, "cpm \"Airstrike inbound!\"".to_owned());
+    }
+
+    /// `Weapon_Artillery`: a field ops with a full charge bar designates the spot their
+    /// binoculars point at; a smoke spotter marks it and seven shells land around it.
+    pub(super) fn call_artillery(&mut self, owner: i32, now: i32, world: &dyn CollisionWorld) {
+        let Some((eye, forward, team, class, charge_time)) = self
+            .players
+            .get(&owner)
+            .filter(|p| !p.spectator && p.health > 0 && p.seat.is_none())
+            .map(|p| {
+                let (forward, _, _) = angle_vectors(p.pm_ps.view_angles);
+                (
+                    p.pm_ps.origin + Vec3::new(0.0, 0.0, p.pm_ps.view_height as f32),
+                    forward.normalize_or_zero(),
+                    p.team,
+                    p.player_class,
+                    p.pm_ps.class_weapon_time,
+                )
+            })
+        else {
+            return;
+        };
+        if class != PC_FIELDOPS || forward == Vec3::ZERO || !eye.is_finite() {
+            return;
+        }
+        let full_bar = self.pmove_config.charge_times.fieldops;
+        if full_bar > 0 && now.saturating_sub(charge_time) < full_bar {
+            self.ordnance.notify(
+                owner,
+                "cp \"You do not have enough charge for a fire mission.\"".to_owned(),
+            );
+            return;
+        }
+        let tr = world.trace_world_and_entities(
+            eye,
+            eye + forward * ARTILLERY_RANGE,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            ENTITYNUM_NONE,
+            MASK_SHOT,
+            false,
+        );
+        if tr.start_solid || tr.fraction >= 1.0 {
+            self.ordnance.notify(owner, "cp \"Invalid artillery target.\"".to_owned());
+            return;
+        }
+        let target = tr.end_pos + tr.plane_normal * 2.0;
+        if !ordnance::open_sky_above(world, target) {
+            self.ordnance.notify(
+                owner,
+                "cp \"Artillery target is not under open sky.\"".to_owned(),
+            );
+            return;
+        }
+        if self.ordnance.strikes.len() + ARTILLERY_SHELLS > MAX_PENDING_STRIKES {
+            self.ordnance.notify(
+                owner,
+                "cp \"Fire mission denied: too many in progress.\"".to_owned(),
+            );
+            return;
+        }
+        if let Some(p) = self.players.get_mut(&owner) {
+            p.pm_ps.class_weapon_time = now;
+            p.wire_ps.class_weapon_time = now;
+        }
+        let last_shell = ARTILLERY_DELAY_MS + ARTILLERY_SHELLS as i32 * ARTILLERY_INTERVAL_MS;
+        if let Some(entity_num) = self.ordnance.pool.alloc(now) {
+            let launch = Launch {
+                start: target,
+                path: Path::stationary(target, now),
+            };
+            let mut spotter =
+                LiveOrdnance::new(entity_num, ARTILLERY_SPOTTER, owner, team, launch, now);
+            spotter.expire_at_ms = now.saturating_add(last_shell + 1_000);
+            self.ordnance.live.push(spotter);
+        }
+        for i in 0..ARTILLERY_SHELLS {
+            let ox = self.crandom() * ARTILLERY_SPREAD;
+            let oy = self.crandom() * ARTILLERY_SPREAD;
+            let Some(hit) = ordnance::drop_point(world, target.x + ox, target.y + oy, target.z)
+            else {
+                continue;
+            };
+            let jitter = (self.crandom() * 200.0) as i32;
+            let delay = ARTILLERY_DELAY_MS + i as i32 * ARTILLERY_INTERVAL_MS + jitter;
+            let at = now.saturating_add(delay);
+            self.ordnance.strikes.push(PendingStrike {
+                at_ms: at.max(now.saturating_add(1)),
+                origin: hit,
+                owner,
+                team,
+                spec: ARTILLERY_SHELL,
+            });
+        }
+        self.ordnance.notify(owner, "cpm \"Fire mission called!\"".to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use etgold_physics::bg_classes::{PC_SOLDIER, WP_GRENADE_LAUNCHER, WP_MP40};
+
+    use super::*;
+
+    #[test]
+    fn magic_ammo_restores_clips_and_grenades() {
+        let mut ps = PmovePlayerState::default();
+        let _ = bg_classes::set_wolf_spawn_weapons(&mut ps, TEAM_AXIS, PC_SOLDIER, 0, 0, &[0; 7]);
+        let mp40 = weapon_entry(WP_MP40);
+        let gren = weapon_entry(WP_GRENADE_LAUNCHER);
+        let (ammo_slot, gren_slot) = (weapon_slot(mp40.ammo_index), weapon_slot(gren.clip_index));
+        let full_grenades = ps.ammoclip[gren_slot];
+        assert!(full_grenades > 0, "soldiers spawn with grenades");
+        ps.ammo[ammo_slot] = 0;
+        ps.ammoclip[gren_slot] = 0;
+        assert!(add_magic_ammo(&mut ps, EntityTeam::Axis, PC_SOLDIER));
+        assert_eq!(ps.ammo[ammo_slot], mp40.max_clip);
+        assert_eq!(ps.ammoclip[gren_slot], 1);
+        assert!(owns_weapon(ps.weapons, WP_GRENADE_LAUNCHER));
+        // Saturates instead of overflowing.
+        for _ in 0..100 {
+            let _ = add_magic_ammo(&mut ps, EntityTeam::Axis, PC_SOLDIER);
+        }
+        assert_eq!(ps.ammo[ammo_slot], mp40.max_ammo);
+        assert!(!add_magic_ammo(&mut ps, EntityTeam::Axis, PC_SOLDIER));
+        let mut weapons = [0, 0];
+        give_weapon_bit(&mut weapons, 70);
+        give_weapon_bit(&mut weapons, -1);
+        assert_eq!(weapons, [0, 0]);
+    }
+}
