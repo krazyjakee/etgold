@@ -145,7 +145,7 @@ pub fn net_state_to_vehicle_move(
         top_mg_pitch: net.top_mg_pitch,
         wheel_spin_deg: net.wheel_spin_deg,
         steer_angle_deg: net.steer_angle_deg,
-        grounded: true,
+        grounded: false,
         ground_normal: Vec3::Z,
         destroyed: net.destroyed,
     })
