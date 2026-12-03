@@ -50,8 +50,7 @@ pub const SORTED_SMOKE_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("e7601d00-93a1-4b22-8f64-000000001201");
 
 /// Embedded WESL source for [`SortedSmokeMaterial`].
-pub const SORTED_SMOKE_SHADER_SOURCE: &str =
-    include_str!("../../assets/shaders/sorted_smoke.wgsl");
+pub const SORTED_SMOKE_SHADER_SOURCE: &str = include_str!("../../assets/shaders/sorted_smoke.wgsl");
 
 /// Hard global cap on concurrent depth-sorted smoke particles so untrusted server entity spam can
 /// never cause unbounded memory growth or OOM.
@@ -547,7 +546,10 @@ impl SmokeParticle {
             } => {
                 let grad = if soft_edge_fade {
                     let keys = [
-                        (0.0, [SMOKE_GREY + 0.04, SMOKE_GREY + 0.04, SMOKE_GREY + 0.05, 0.0]),
+                        (
+                            0.0,
+                            [SMOKE_GREY + 0.04, SMOKE_GREY + 0.04, SMOKE_GREY + 0.05, 0.0],
+                        ),
                         (
                             0.18,
                             [
@@ -557,8 +559,14 @@ impl SmokeParticle {
                                 core_opacity,
                             ],
                         ),
-                        (0.78, [SMOKE_GREY, SMOKE_GREY, SMOKE_GREY + 0.01, core_opacity]),
-                        (1.0, [SMOKE_GREY - 0.03, SMOKE_GREY - 0.03, SMOKE_GREY - 0.02, 0.0]),
+                        (
+                            0.78,
+                            [SMOKE_GREY, SMOKE_GREY, SMOKE_GREY + 0.01, core_opacity],
+                        ),
+                        (
+                            1.0,
+                            [SMOKE_GREY - 0.03, SMOKE_GREY - 0.03, SMOKE_GREY - 0.02, 0.0],
+                        ),
                     ];
                     sample_vec4_gradient(&keys, t)
                 } else {
@@ -581,8 +589,19 @@ impl SmokeParticle {
                                 core_opacity,
                             ],
                         ),
-                        (0.85, [SMOKE_GREY - 0.01, SMOKE_GREY - 0.01, SMOKE_GREY, core_opacity]),
-                        (1.0, [SMOKE_GREY - 0.03, SMOKE_GREY - 0.03, SMOKE_GREY - 0.02, 0.0]),
+                        (
+                            0.85,
+                            [
+                                SMOKE_GREY - 0.01,
+                                SMOKE_GREY - 0.01,
+                                SMOKE_GREY,
+                                core_opacity,
+                            ],
+                        ),
+                        (
+                            1.0,
+                            [SMOKE_GREY - 0.03, SMOKE_GREY - 0.03, SMOKE_GREY - 0.02, 0.0],
+                        ),
                     ];
                     sample_vec4_gradient(&keys, t)
                 };
@@ -640,7 +659,12 @@ impl SmokeParticle {
                 self.base_color * lit * sample_vec4_gradient(&keys, t)
             }
         };
-        [c.x.max(0.0), c.y.max(0.0), c.z.max(0.0), c.w.clamp(0.0, 1.0)]
+        [
+            c.x.max(0.0),
+            c.y.max(0.0),
+            c.z.max(0.0),
+            c.w.clamp(0.0, 1.0),
+        ]
     }
 
     /// Continuous flipbook frame position for smooth GPU inter-frame blending.
@@ -775,7 +799,12 @@ impl SortedSmokePool {
                 .enumerate()
                 .filter(|(_, p)| !p.kind.is_tactical())
                 .min_by_key(|(_, p)| p.spawn_id)
-                .or_else(|| self.particles.iter().enumerate().min_by_key(|(_, p)| p.spawn_id))
+                .or_else(|| {
+                    self.particles
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, p)| p.spawn_id)
+                })
                 .map(|(i, _)| i);
             if let Some(idx) = victim {
                 self.particles[idx] = particle;
@@ -849,8 +878,8 @@ impl SortedSmokePool {
                 }
             }
             SortedSmokeEmitterKind::CovertSmoke { particle_size, .. } => {
-                let offset = self.rng.unit_sphere_volume()
-                    * (COVERT_SMOKE_DEFAULT_RADIUS * 0.55 * scale);
+                let offset =
+                    self.rng.unit_sphere_volume() * (COVERT_SMOKE_DEFAULT_RADIUS * 0.55 * scale);
                 let vel_dir = offset.normalize_or_zero();
                 let vel_dir = if vel_dir.length_squared() > 1e-6 {
                     vel_dir
@@ -917,9 +946,10 @@ impl SortedSmokePool {
                 let offset = self.rng.unit_sphere_volume() * 0.5;
                 let jitter = self.rng.vec3_box(Vec3::NEG_ONE, Vec3::ONE) * emitter.spread;
                 let lifetime = emitter.life_scale.max(0.05);
-                let spin_rate = self
-                    .rng
-                    .range(4.0_f32 * 12.5_f32.to_radians(), 12.0_f32 * 12.5_f32.to_radians());
+                let spin_rate = self.rng.range(
+                    4.0_f32 * 12.5_f32.to_radians(),
+                    12.0_f32 * 12.5_f32.to_radians(),
+                );
                 SmokeParticle {
                     spawn_id,
                     atlas,
@@ -1006,8 +1036,8 @@ impl SortedSmokePool {
             }
             SortedSmokeEmitterKind::BlastSmoke => {
                 let offset = rot * (self.rng.unit_sphere_volume() * (22.0 * scale));
-                let vel = rot
-                    * (self.rng.unit_sphere_surface() * self.rng.range(18.0, 72.0) * scale);
+                let vel =
+                    rot * (self.rng.unit_sphere_surface() * self.rng.range(18.0, 72.0) * scale);
                 SmokeParticle {
                     spawn_id,
                     atlas,

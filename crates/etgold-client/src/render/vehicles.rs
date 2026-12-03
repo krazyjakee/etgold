@@ -1320,7 +1320,8 @@ pub fn vehicle_weapon_fx_system(
                 });
             }
         }
-        if net.mg_overheated && !prev.mg_overheated
+        if net.mg_overheated
+            && !prev.mg_overheated
             && let Some(sounds) = sound_writer.as_deref_mut()
         {
             let heat_path = if net.team_num == 1 {
@@ -1381,9 +1382,9 @@ fn spawn_stock_md3_vehicle_rig(
     let hull_local = Transform::from_translation(model.hull_offset_bevy);
     let mut track_surfaces = Vec::new();
     for part in &model.hull_parts {
-        let child = part
-            .material
-            .spawn_child(commands, part.mesh.clone(), hull_local, root, true, None);
+        let child =
+            part.material
+                .spawn_child(commands, part.mesh.clone(), hull_local, root, true, None);
         if let Some((left_side, ref fwd, ref back)) = part.track_anim {
             track_surfaces.push(AnimatedTrackSurface {
                 entity: child,

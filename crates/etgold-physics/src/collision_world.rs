@@ -494,10 +494,7 @@ pub(crate) fn dda_traverse_2d(
     let max_steps = cols.saturating_add(rows).saturating_add(4);
     for _ in 0..max_steps {
         let next_t = t_next_x.min(t_next_y);
-        if !next_t.is_finite()
-            || next_t > t_exit + 1e-9
-            || next_t > f64::from(best_frac) + 1e-9
-        {
+        if !next_t.is_finite() || next_t > t_exit + 1e-9 || next_t > f64::from(best_frac) + 1e-9 {
             break;
         }
 
@@ -878,10 +875,8 @@ impl LinkedEntityIndex {
             }
         }
         if !self.cells.is_empty()
-            && let (Some(cx), Some(cy)) = (
-                world_to_entity_cell(point.x),
-                world_to_entity_cell(point.y),
-            )
+            && let (Some(cx), Some(cy)) =
+                (world_to_entity_cell(point.x), world_to_entity_cell(point.y))
         {
             for &raw_id in &self.cells[entity_grid_bucket(cx, cy)] {
                 if let Some(entry) = self.slots.get(usize::from(raw_id)).and_then(Option::as_ref) {
@@ -2370,7 +2365,12 @@ mod tests {
         let mut world = IbspCollisionWorld::empty();
 
         // Out-of-bounds and negative entity numbers must be ignored safely without panic or OOM.
-        for bad_id in [-1, i32::MIN, super::MAX_LINKED_ENTITY_INDEX as i32, i32::MAX] {
+        for bad_id in [
+            -1,
+            i32::MIN,
+            super::MAX_LINKED_ENTITY_INDEX as i32,
+            i32::MAX,
+        ] {
             world.link_entity(LinkedEntity::with_world_bounds(
                 bad_id,
                 Vec3::ZERO,

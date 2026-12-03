@@ -864,7 +864,10 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
 
-        write_stored_pk3(&dir.join("etmain/pak0.pk3"), &[("maps/oasis.bsp", b"oasis-bsp")]);
+        write_stored_pk3(
+            &dir.join("etmain/pak0.pk3"),
+            &[("maps/oasis.bsp", b"oasis-bsp")],
+        );
         write_stored_pk3(
             &dir.join("etmain/shared_maps.pk3"),
             &[
@@ -872,7 +875,10 @@ mod tests {
                 ("models/shared/crate.md3", b"crate-md3"),
             ],
         );
-        write_stored_pk3(&dir.join("etmain/unused_map.pk3"), &[("maps/unused.bsp", b"unused-bsp")]);
+        write_stored_pk3(
+            &dir.join("etmain/unused_map.pk3"),
+            &[("maps/unused.bsp", b"unused-bsp")],
+        );
         std::fs::create_dir_all(dir.join("etmain/mapscripts")).unwrap();
         std::fs::write(dir.join("etmain/mapscripts/oasis.script"), b"loose-script").unwrap();
         std::fs::write(dir.join("etmain/maps_loose.lua"), b"loose-lua").unwrap();
@@ -890,12 +896,18 @@ mod tests {
         assert_eq!(manifest.sv_referenced_paks_string(), "");
 
         // Loose server files remain readable.
-        assert_eq!(vfs.read_bytes("mapscripts/oasis.script").unwrap(), b"loose-script");
+        assert_eq!(
+            vfs.read_bytes("mapscripts/oasis.script").unwrap(),
+            b"loose-script"
+        );
         assert_eq!(vfs.read_bytes("maps_loose.lua").unwrap(), b"loose-lua");
 
         // Map load + GAME_INIT read from stock pak0 and a multi-map asset pack.
         assert_eq!(vfs.read_bytes("maps/oasis.bsp").unwrap(), b"oasis-bsp");
-        assert_eq!(vfs.read_bytes("models/shared/crate.md3").unwrap(), b"crate-md3");
+        assert_eq!(
+            vfs.read_bytes("models/shared/crate.md3").unwrap(),
+            b"crate-md3"
+        );
 
         manifest.refresh_referenced_from_vfs(&vfs);
         let ref_names: Vec<&str> = manifest
@@ -1117,7 +1129,10 @@ mod tests {
         assert_eq!(url, "https://example.com/fallback");
         assert_eq!(flags, DL_FLAG_URL);
 
-        assert_eq!(non_www.handle_wwwdl("done", true), WwwdlAction::ClearDownload);
+        assert_eq!(
+            non_www.handle_wwwdl("done", true),
+            WwwdlAction::ClearDownload
+        );
         assert!(matches!(
             non_www.handle_wwwdl("bbl8r", true),
             WwwdlAction::Disconnect(_)

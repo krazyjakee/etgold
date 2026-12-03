@@ -508,13 +508,12 @@ pub(super) fn render_server_table(
                                 egui::pos2(x, row_rect.top()),
                                 egui::pos2(x + w_fav, row_rect.bottom()),
                             );
-                            let mut cell = ui.new_child(
-                                egui::UiBuilder::new()
-                                    .max_rect(rect)
-                                    .layout(egui::Layout::centered_and_justified(
+                            let mut cell =
+                                ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
+                                    egui::Layout::centered_and_justified(
                                         egui::Direction::LeftToRight,
-                                    )),
-                            );
+                                    ),
+                                ));
                             cell.set_clip_rect(rect.intersect(scroll_clip));
                             let is_fav = browser.is_favorite(srv.address);
                             if cell

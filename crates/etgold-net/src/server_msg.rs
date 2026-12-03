@@ -1170,21 +1170,23 @@ mod tests {
             }
             w.write_byte(0).unwrap();
             w.write_byte(ClcOp::Eof as u8).unwrap();
-            netchan_encode_from_header(w.as_bytes_mut(), challenge, strip, |_| server_cmd)
-                .unwrap();
+            netchan_encode_from_header(w.as_bytes_mut(), challenge, strip, |_| server_cmd).unwrap();
 
             let mut payload = w.into_bytes();
-            let parsed = parse_client_message(
-                &mut payload,
-                challenge,
-                checksum_feed,
-                profile,
-                |_| server_cmd.as_slice(),
-            )
-            .unwrap();
+            let parsed =
+                parse_client_message(&mut payload, challenge, checksum_feed, profile, |_| {
+                    server_cmd.as_slice()
+                })
+                .unwrap();
 
-            assert_eq!(parsed.reliable_commands, vec![(1, expected_text.to_owned())]);
-            assert_eq!(parsed.reliable_command_bytes, vec![(1, expected_raw.to_vec())]);
+            assert_eq!(
+                parsed.reliable_commands,
+                vec![(1, expected_text.to_owned())]
+            );
+            assert_eq!(
+                parsed.reliable_command_bytes,
+                vec![(1, expected_raw.to_vec())]
+            );
 
             // Round-trip a server reply scrambled with `reliable_command_bytes` against a client
             // that decodes using its original 1-byte raw buffer.

@@ -45,10 +45,8 @@ pub const SVF_CLIENTMASK: i32 = 0x0000_2000;
 /// (`(major << 24) | (minor << 16) | (patch << 8) | commit`).
 #[must_use]
 pub const fn etl_version(major: u8, minor: u8, patch: u8, commit: u8) -> i32 {
-    (((major as u32) << 24)
-        | ((minor as u32) << 16)
-        | ((patch as u32) << 8)
-        | (commit as u32)) as i32
+    (((major as u32) << 24) | ((minor as u32) << 16) | ((patch as u32) << 8) | (commit as u32))
+        as i32
 }
 
 /// ET:Legacy server version integer passed to `GAME_INIT` (`2.83.2.0` -> `0x0253_0200`).
@@ -839,13 +837,7 @@ pub trait GameEngineBridge {
     fn entities_in_box(&self, mins: Vec3, maxs: Vec3, max_count: usize) -> Vec<i32>;
     /// Scratch-buffer variant of [`Self::entities_in_box`] avoiding per-call `Vec` allocation
     /// inside `G_ENTITIES_IN_BOX` (#75).
-    fn entities_in_box_into(
-        &self,
-        mins: Vec3,
-        maxs: Vec3,
-        out: &mut Vec<i32>,
-        max_count: usize,
-    ) {
+    fn entities_in_box_into(&self, mins: Vec3, maxs: Vec3, out: &mut Vec<i32>, max_count: usize) {
         out.clear();
         if max_count == 0 {
             return;
@@ -887,7 +879,11 @@ pub trait GameEngineBridge {
     /// `G_FS_FCLOSE_FILE`: close an open VFS file handle.
     fn fs_close(&mut self, handle: i32);
     /// `G_SET_BRUSH_MODEL`: resolve an inline brush model `*N` and return `(index, mins, maxs)`.
-    fn set_brush_model(&mut self, _entity_num: i32, _model_name: &str) -> Option<(i32, Vec3, Vec3)> {
+    fn set_brush_model(
+        &mut self,
+        _entity_num: i32,
+        _model_name: &str,
+    ) -> Option<(i32, Vec3, Vec3)> {
         None
     }
     /// `G_LINKENTITY`: register/update a linked entity collider in the active [`CollisionWorld`].
@@ -931,9 +927,7 @@ pub trait GameEngineBridge {
             "trap_SnapshotSetClientMask_Game" => {
                 Some(game_import::G_SNAPSHOT_SETCLIENTMASK.to_string())
             }
-            "trap_Cvar_SetDescription_Game" => {
-                Some(game_import::G_CVAR_SETDESCRIPTION.to_string())
-            }
+            "trap_Cvar_SetDescription_Game" => Some(game_import::G_CVAR_SETDESCRIPTION.to_string()),
             "engine_version" => Some(format!(
                 "ET Legacy v2.83.2 ETGold/{}",
                 env!("CARGO_PKG_VERSION")
@@ -2064,8 +2058,8 @@ fn preprocess_pc_file<F>(
             match directive {
                 "ifdef" => {
                     let parent_active = pc_cond_is_active(&cond_stack);
-                    let cond = split_first_ident(rest)
-                        .is_some_and(|(name, _)| defines.contains_key(name));
+                    let cond =
+                        split_first_ident(rest).is_some_and(|(name, _)| defines.contains_key(name));
                     let active = parent_active && cond;
                     cond_stack.push(PcCondFrame {
                         parent_active,
@@ -3089,8 +3083,7 @@ unsafe fn dispatch_game_import(
                 let mut out = [[0.0f32; 3]; 3];
                 for (out_row, m1_row) in out.iter_mut().zip(m1.iter()) {
                     for (c, cell) in out_row.iter_mut().enumerate() {
-                        *cell =
-                            m1_row[0] * m2[0][c] + m1_row[1] * m2[1][c] + m1_row[2] * m2[2][c];
+                        *cell = m1_row[0] * m2[0][c] + m1_row[1] * m2[1][c] + m1_row[2] * m2[2][c];
                     }
                 }
                 // SAFETY: `p_out` is non-null, aligned, and points to caller's `float[3][3]`.
@@ -3111,21 +3104,13 @@ unsafe fn dispatch_game_import(
             if let Some(right) = aligned_mut_ptr::<[f32; 3]>(a2) {
                 // SAFETY: `right` is non-null, aligned, and points to caller's `vec3_t`.
                 unsafe {
-                    *right = [
-                        -sr * sp * cy + cr * sy,
-                        -sr * sp * sy - cr * cy,
-                        -sr * cp,
-                    ];
+                    *right = [-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp];
                 }
             }
             if let Some(up) = aligned_mut_ptr::<[f32; 3]>(a3) {
                 // SAFETY: `up` is non-null, aligned, and points to caller's `vec3_t`.
                 unsafe {
-                    *up = [
-                        cr * sp * cy + sr * sy,
-                        cr * sp * sy - sr * cy,
-                        cr * cp,
-                    ];
+                    *up = [cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp];
                 }
             }
             0
@@ -3175,7 +3160,8 @@ unsafe fn dispatch_game_import(
                 Some(etgold_vfs::decode_et_text(&inc_bytes))
             };
             host.pc_sources
-                .load_with_includes(path.into_owned(), &content, &mut include_loader) as isize
+                .load_with_includes(path.into_owned(), &content, &mut include_loader)
+                as isize
         }
         game_import::BOTLIB_PC_FREE_SOURCE => host.pc_sources.free(a0 as i32) as isize,
         game_import::BOTLIB_PC_READ_TOKEN => {
@@ -3513,7 +3499,8 @@ impl GameHost for NativeGameHost {
         let loc = self.host_ctx.located;
         let idx = usize::try_from(client_num).unwrap_or(usize::MAX);
         if idx < CLASSIC_MAX_CLIENTS
-            && let Some(ptr) = validated_strided_ptr::<CPlayerState>(loc.clients, loc.client_size, idx)
+            && let Some(ptr) =
+                validated_strided_ptr::<CPlayerState>(loc.clients, loc.client_size, idx)
         {
             // SAFETY: `G_LOCATE_GAME_DATA` registered the `gclient_t` table owned by
             // `self.loaded` with stride `loc.client_size >= size_of::<CPlayerState>()`, whose
@@ -4185,10 +4172,10 @@ pub(crate) fn link_static_inline_models(
 
     let mut linked_nums = Vec::new();
     for model_idx in 1..num_models {
-        let (is_non_solid, origin, angles) = meta
-            .get(&model_idx)
-            .copied()
-            .unwrap_or((false, Vec3::ZERO, Vec3::ZERO));
+        let (is_non_solid, origin, angles) =
+            meta.get(&model_idx)
+                .copied()
+                .unwrap_or((false, Vec3::ZERO, Vec3::ZERO));
         if is_non_solid {
             continue;
         }
@@ -4929,7 +4916,11 @@ mod tests {
         fn fs_close(&mut self, handle: i32) {
             self.open_files.remove(&handle);
         }
-        fn set_brush_model(&mut self, _entity_num: i32, model_name: &str) -> Option<(i32, Vec3, Vec3)> {
+        fn set_brush_model(
+            &mut self,
+            _entity_num: i32,
+            model_name: &str,
+        ) -> Option<(i32, Vec3, Vec3)> {
             let idx = model_name.strip_prefix('*')?.parse::<usize>().ok()?;
             let (mins, maxs) = self.world.inline_model_bounds(idx)?;
             Some((idx as i32, mins, maxs))
@@ -4944,7 +4935,8 @@ mod tests {
         }
         fn register_sound(&mut self, sample: &str, compressed: bool) -> i32 {
             let duration_ms = (sample.len() as i32) * 100;
-            self.sounds.push((sample.to_owned(), compressed, duration_ms));
+            self.sounds
+                .push((sample.to_owned(), compressed, duration_ms));
             self.sounds.len() as i32
         }
         fn get_sound_length(&self, sfx_handle: i32) -> i32 {
@@ -5141,7 +5133,11 @@ mod tests {
         let cmd = b"chat \"J\xf6rg\"\0";
         // SAFETY: Valid `int` clientNum and NUL-terminated C string for `G_SEND_SERVER_COMMAND`.
         unsafe {
-            etgold_qagame_syscall(game_import::G_SEND_SERVER_COMMAND, -1 as c_int, cmd.as_ptr());
+            etgold_qagame_syscall(
+                game_import::G_SEND_SERVER_COMMAND,
+                -1 as c_int,
+                cmd.as_ptr(),
+            );
         }
 
         // 3-arg syscall: G_CVAR_LATCHED_VARIABLE_STRING_BUFFER returns latched value ("4")
@@ -5184,7 +5180,10 @@ mod tests {
 
         drop(guard);
         assert_eq!(engine.printed, vec!["Würzburg"]);
-        assert_eq!(engine.server_cmds_raw, vec![(-1, b"chat \"J\xf6rg\"".to_vec())]);
+        assert_eq!(
+            engine.server_cmds_raw,
+            vec![(-1, b"chat \"J\xf6rg\"".to_vec())]
+        );
     }
 
     #[test]
@@ -5560,7 +5559,10 @@ mod tests {
                 Some(String::from_utf8_lossy(&buf[..end]).into_owned())
             };
 
-            assert_eq!(query_ext(b"trap_DemoSupport_Game\0").as_deref(), Some("701"));
+            assert_eq!(
+                query_ext(b"trap_DemoSupport_Game\0").as_deref(),
+                Some("701")
+            );
             assert_eq!(
                 query_ext(b"trap_SnapshotCallbackExt_Game\0").as_deref(),
                 Some("702")
@@ -5601,7 +5603,10 @@ mod tests {
 
         let expected_mask = (0x0000_0005_0000_000Au64 as isize) as u64;
         assert!(host.snapshot_callback_ext);
-        assert_eq!(host.entity_client_masks.get(&12).copied(), Some(expected_mask));
+        assert_eq!(
+            host.entity_client_masks.get(&12).copied(),
+            Some(expected_mask)
+        );
         // `G_CVAR_SETDESCRIPTION` must record description without clobbering the cvar value.
         assert_eq!(engine.cvar_string("g_warmup"), "20");
         assert_eq!(
@@ -5783,7 +5788,13 @@ mod tests {
                 .position(|&b| b == 0)
                 .unwrap_or(tok.string.len());
             let text = String::from_utf8_lossy(&tok.string[..end]).into_owned();
-            tokens.push((tok.token_type, tok.subtype, tok.intvalue, tok.floatvalue, text));
+            tokens.push((
+                tok.token_type,
+                tok.subtype,
+                tok.intvalue,
+                tok.floatvalue,
+                text,
+            ));
         }
 
         // `damage 0x1A`

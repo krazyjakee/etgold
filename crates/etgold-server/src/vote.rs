@@ -143,7 +143,10 @@ impl CallVoteManager {
                 );
                 return;
             }
-            (format!("Change map to {map_name}"), format!("map {map_name}"))
+            (
+                format!("Change map to {map_name}"),
+                format!("map {map_name}"),
+            )
         } else if sub.eq_ignore_ascii_case("maprestart") {
             ("Restart map".to_owned(), "map_restart 0".to_owned())
         } else if sub.eq_ignore_ascii_case("nextmap") {
@@ -471,12 +474,21 @@ mod tests {
         // Valid map starts a vote; with 2 players, 1 yes is not yet a majority.
         bridge.set_cmd(&["callvote", "map", "tank_arena"]);
         assert!(mgr.handle_client_command(0, 2, 1000, &mut bridge));
-        assert_eq!(bridge.configstrings.get(&CS_VOTE_TIME).map(String::as_str), Some("1000"));
         assert_eq!(
-            bridge.configstrings.get(&CS_VOTE_STRING).map(String::as_str),
+            bridge.configstrings.get(&CS_VOTE_TIME).map(String::as_str),
+            Some("1000")
+        );
+        assert_eq!(
+            bridge
+                .configstrings
+                .get(&CS_VOTE_STRING)
+                .map(String::as_str),
             Some("Change map to tank_arena")
         );
-        assert_eq!(bridge.configstrings.get(&CS_VOTE_YES).map(String::as_str), Some("1"));
+        assert_eq!(
+            bridge.configstrings.get(&CS_VOTE_YES).map(String::as_str),
+            Some("1")
+        );
         assert!(bridge.console_cmds.is_empty());
 
         // Second player votes yes -> majority passes and queues `map tank_arena`.

@@ -244,13 +244,19 @@ fn paint_tactical_gauge(
     if clamped > 0.0 {
         let fill_rect = egui::Rect::from_min_size(
             rect.min + egui::vec2(1.0, 1.0),
-            egui::vec2((rect.width() - 2.0) * clamped, (rect.height() - 2.0).max(1.0)),
+            egui::vec2(
+                (rect.width() - 2.0) * clamped,
+                (rect.height() - 2.0).max(1.0),
+            ),
         );
         painter.rect_filled(fill_rect, egui::CornerRadius::ZERO, fill);
         // Subtle top bevel sheen matching W:ET steel plates.
         painter.line_segment(
             [fill_rect.left_top(), fill_rect.right_top()],
-            egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
+            egui::Stroke::new(
+                1.0,
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 42),
+            ),
         );
     }
 
@@ -330,12 +336,7 @@ fn paint_tank_orientation_schematic(
 
     let hw = size * 0.21;
     let hl = size * 0.32;
-    let hull_pts = vec![
-        rot(-hw, -hl),
-        rot(hw, -hl),
-        rot(hw, hl),
-        rot(-hw, hl),
-    ];
+    let hull_pts = vec![rot(-hw, -hl), rot(hw, -hl), rot(hw, hl), rot(-hw, hl)];
     painter.add(egui::Shape::convex_polygon(
         hull_pts,
         egui::Color32::from_rgba_unmultiplied(62, 74, 65, 190),
@@ -601,7 +602,10 @@ pub fn render_vehicle_hud_system(
         };
         let prompt_y = content.bottom() - vs.px(116.0);
         egui::Area::new(egui::Id::new("etgold_vehicle_board_prompt"))
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -(content.bottom() - prompt_y)))
+            .anchor(
+                egui::Align2::CENTER_BOTTOM,
+                egui::vec2(0.0, -(content.bottom() - prompt_y)),
+            )
             .order(egui::Order::Middle)
             .interactable(false)
             .show(ctx, |ui| {
@@ -680,10 +684,8 @@ pub fn render_vehicle_hud_system(
 
                     // Signature W:ET olive-slate horizontal gradient titlebar.
                     let bar_h = (20.0 * ts).clamp(18.0, 28.0);
-                    let (title_rect, _) = ui.allocate_exact_size(
-                        egui::vec2(panel_width, bar_h),
-                        egui::Sense::hover(),
-                    );
+                    let (title_rect, _) = ui
+                        .allocate_exact_size(egui::vec2(panel_width, bar_h), egui::Sense::hover());
                     paint_et_titlebar_bg(ui.painter(), title_rect, 0.48);
 
                     // Left team stripe inside the titlebar.
@@ -834,10 +836,7 @@ pub fn render_vehicle_hud_system(
 
                             if state.has_top_mg {
                                 let (fill, text) = if state.top_mg_overheated {
-                                    (
-                                        egui_colors::ACCENT_CRIMSON,
-                                        "TOP MG  OVERHEATED".to_owned(),
-                                    )
+                                    (egui_colors::ACCENT_CRIMSON, "TOP MG  OVERHEATED".to_owned())
                                 } else {
                                     let heat_col = if state.top_mg_heat_fraction > 0.72 {
                                         egui::Color32::from_rgb(0xc6, 0x60, 0x2c)

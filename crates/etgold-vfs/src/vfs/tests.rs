@@ -293,25 +293,38 @@ fn rekey_server_paks_computes_pure_checksums_without_locking_out_loose_files() {
     let dir = TempVfsDir::new("rekey-server");
     let pak_crc = dir.write_pk3("etmain/pak0.pk3", &[("maps/oasis.bsp", b"oasis-bsp-bytes")]);
     fs::create_dir_all(dir.0.join("etmain/mapscripts")).unwrap();
-    fs::write(dir.0.join("etmain/mapscripts/oasis.script"), b"loose-script").unwrap();
+    fs::write(
+        dir.0.join("etmain/mapscripts/oasis.script"),
+        b"loose-script",
+    )
+    .unwrap();
     fs::write(dir.0.join("etmain/shrubbot.cfg"), b"loose-cfg").unwrap();
 
     let mut vfs = Vfs::mount(VfsConfig::new(&dir.0, "", "etmain")).unwrap();
     let before_pure = vfs.paks()[0].pure_checksum;
 
     // Simulate reading the map BSP before `rekey_server_paks` runs.
-    assert_eq!(vfs.read_bytes("maps/oasis.bsp").unwrap(), b"oasis-bsp-bytes");
+    assert_eq!(
+        vfs.read_bytes("maps/oasis.bsp").unwrap(),
+        b"oasis-bsp-bytes"
+    );
     assert_eq!(vfs.referenced_paks(), vec![pak_crc]);
 
     let feed = 0x1357_2468_i32;
     vfs.rekey_server_paks(feed);
 
-    assert!(!vfs.is_pure(), "server VFS must never enter client is_pure lockdown");
+    assert!(
+        !vfs.is_pure(),
+        "server VFS must never enter client is_pure lockdown"
+    );
     let after_pure = vfs.paks()[0].pure_checksum;
     assert_ne!(after_pure, before_pure);
 
     // Loose server files remain completely readable after rekeying.
-    assert_eq!(vfs.read_bytes("mapscripts/oasis.script").unwrap(), b"loose-script");
+    assert_eq!(
+        vfs.read_bytes("mapscripts/oasis.script").unwrap(),
+        b"loose-script"
+    );
     assert_eq!(vfs.read_bytes("shrubbot.cfg").unwrap(), b"loose-cfg");
 
     // Existing pak read references survive rekeying with updated `pure_checksum`.
@@ -399,16 +412,25 @@ fn list_dirs_and_get_file_list_strip_prefix_and_support_slash_ext() {
         vfs.get_file_list("scripts", Some(".campaign")).unwrap(),
         vec!["cmpgn_centraleurope.campaign", "custom.campaign"]
     );
-    assert_eq!(vfs.get_file_list("scripts/", Some("arena")).unwrap(), vec!["oasis.arena"]);
+    assert_eq!(
+        vfs.get_file_list("scripts/", Some("arena")).unwrap(),
+        vec!["oasis.arena"]
+    );
     // Root directory leaves filenames intact.
-    assert_eq!(vfs.get_file_list("", Some("cfg")).unwrap(), vec!["autoexec.cfg"]);
+    assert_eq!(
+        vfs.get_file_list("", Some("cfg")).unwrap(),
+        vec!["autoexec.cfg"]
+    );
 
     // `ext == "/"` and `list_dirs` return immediate subdirectories across loose + pk3 layers.
     assert_eq!(
         vfs.get_file_list("models/players", Some("/")).unwrap(),
         vec!["arctic", "hud", "temperate"]
     );
-    assert_eq!(vfs.list_dirs("models/players/").unwrap(), vec!["arctic", "hud", "temperate"]);
+    assert_eq!(
+        vfs.list_dirs("models/players/").unwrap(),
+        vec!["arctic", "hud", "temperate"]
+    );
     // Root listing skips quarantined `dlcache`.
     assert_eq!(vfs.list_dirs("").unwrap(), vec!["models", "scripts"]);
 }

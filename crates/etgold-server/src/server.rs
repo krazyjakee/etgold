@@ -118,12 +118,7 @@ fn parse_tag_file(bytes: &[u8]) -> Option<Vec<LoadedTag>> {
         let name_end = name_raw.iter().position(|&b| b == 0).unwrap_or(64);
         let name = String::from_utf8_lossy(&name_raw[..name_end]).into_owned();
         let read_f32 = |off: usize| -> f32 {
-            f32::from_le_bytes([
-                bytes[off],
-                bytes[off + 1],
-                bytes[off + 2],
-                bytes[off + 3],
-            ])
+            f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
         };
         let origin = [
             read_f32(base + 64),
@@ -270,8 +265,8 @@ pub fn discover_qagame_library(
 
     // 2. Optional `fs_basegame` layer.
     if let Some(ref basegame) = config.fs_basegame
-        && let Some(p) = check(&config.fs_homepath, basegame)
-            .or_else(|| check(&config.fs_basepath, basegame))
+        && let Some(p) =
+            check(&config.fs_homepath, basegame).or_else(|| check(&config.fs_basepath, basegame))
     {
         return Some((p, None));
     }
@@ -279,16 +274,16 @@ pub fn discover_qagame_library(
     // 3. Standard ET:Legacy `legacy/` mod dir when operator did not pin `--fs-game`.
     if !fs_game_explicit
         && config.fs_game.eq_ignore_ascii_case("etmain")
-        && let Some(p) = check(&config.fs_homepath, "legacy")
-            .or_else(|| check(&config.fs_basepath, "legacy"))
+        && let Some(p) =
+            check(&config.fs_homepath, "legacy").or_else(|| check(&config.fs_basepath, "legacy"))
     {
         return Some((p, Some("legacy".to_owned())));
     }
 
     // 4. Stock `etmain/` fallback if `fs_game` is a custom mod without its own binary.
     if !config.fs_game.eq_ignore_ascii_case("etmain")
-        && let Some(p) = check(&config.fs_homepath, "etmain")
-            .or_else(|| check(&config.fs_basepath, "etmain"))
+        && let Some(p) =
+            check(&config.fs_homepath, "etmain").or_else(|| check(&config.fs_basepath, "etmain"))
     {
         return Some((p, None));
     }
@@ -1053,16 +1048,18 @@ impl GameEngineBridge for ServerState {
             } else {
                 home_root.join(&norm_dir)
             };
-            let norm_ext = (!dirs_only).then(|| {
-                ext_opt.map(|e| {
-                    let lower = e.trim().to_ascii_lowercase();
-                    if lower.starts_with('.') {
-                        lower
-                    } else {
-                        format!(".{lower}")
-                    }
+            let norm_ext = (!dirs_only)
+                .then(|| {
+                    ext_opt.map(|e| {
+                        let lower = e.trim().to_ascii_lowercase();
+                        if lower.starts_with('.') {
+                            lower
+                        } else {
+                            format!(".{lower}")
+                        }
+                    })
                 })
-            }).flatten();
+                .flatten();
             if let Ok(entries) = fs::read_dir(&target_dir) {
                 for entry in entries.flatten() {
                     let Ok(ft) = entry.file_type() else {
@@ -1114,7 +1111,10 @@ impl GameEngineBridge for ServerState {
                 // look past active-map scoping and accept ETGold World (`maps/<name>.egw`) maps.
                 self.vfs
                     .read_discoverable_bytes(&norm)
-                    .or_else(|_| self.vfs.read_discoverable_bytes(&format!("maps/{stem}.egw")))
+                    .or_else(|_| {
+                        self.vfs
+                            .read_discoverable_bytes(&format!("maps/{stem}.egw"))
+                    })
                     .ok()?
             } else if let Some(stem) = direct_stem(&norm, "scripts/", ".arena") {
                 // Look past active-map scoping for `.arena` scripts in custom map paks, and
@@ -1227,9 +1227,9 @@ impl GameEngineBridge for ServerState {
         match entry {
             OpenGameFile::Read { data, cursor } => {
                 let base = match origin {
-                    0 => *cursor as i64,     // FS_SEEK_CUR
-                    1 => data.len() as i64,  // FS_SEEK_END
-                    2 => 0,                  // FS_SEEK_SET
+                    0 => *cursor as i64,    // FS_SEEK_CUR
+                    1 => data.len() as i64, // FS_SEEK_END
+                    2 => 0,                 // FS_SEEK_SET
                     _ => return -1,
                 };
                 let Some(target) = base.checked_add(offset) else {
@@ -1309,7 +1309,10 @@ impl GameEngineBridge for ServerState {
             return 0;
         }
         let Ok(bytes) = self.vfs.read_bytes(trimmed) else {
-            tracing::debug!(filename = trimmed, "G_REGISTERTAG: .tag file not found in VFS");
+            tracing::debug!(
+                filename = trimmed,
+                "G_REGISTERTAG: .tag file not found in VFS"
+            );
             return 0;
         };
         let Some(tags) = parse_tag_file(&bytes) else {
@@ -1368,7 +1371,10 @@ impl GameEngineBridge for ServerState {
                 read_sound(&format!("{trimmed}.wav"))
             }
         });
-        let length_ms = bytes.as_deref().and_then(parse_wav_duration_ms).unwrap_or(0);
+        let length_ms = bytes
+            .as_deref()
+            .and_then(parse_wav_duration_ms)
+            .unwrap_or(0);
         self.sounds.push(RegisteredSound {
             name: trimmed.to_owned(),
             length_ms,
@@ -1377,7 +1383,10 @@ impl GameEngineBridge for ServerState {
     }
 
     fn get_sound_length(&self, sfx_handle: i32) -> i32 {
-        let Some(idx) = sfx_handle.checked_sub(1).and_then(|v| usize::try_from(v).ok()) else {
+        let Some(idx) = sfx_handle
+            .checked_sub(1)
+            .and_then(|v| usize::try_from(v).ok())
+        else {
             return 0;
         };
         self.sounds.get(idx).map_or(0, |s| s.length_ms)
@@ -1566,25 +1575,26 @@ impl DedicatedServer {
     /// if installed, otherwise falling back to [`BuiltinClassicGameHost`]) and Native `.egw` maps
     /// ([`NativeVehicleGameHost`]), selecting the active host automatically per map.
     pub fn bind(mut config: ServerConfig) -> Result<Self, ServerError> {
-        let classic_game: Box<dyn GameHost> =
-            if let Some((path, inferred_fs_game)) = discover_qagame_library(&config, false) {
-                if let Some(mod_dir) = inferred_fs_game {
-                    config.fs_game = mod_dir;
+        let classic_game: Box<dyn GameHost> = if let Some((path, inferred_fs_game)) =
+            discover_qagame_library(&config, false)
+        {
+            if let Some(mod_dir) = inferred_fs_game {
+                config.fs_game = mod_dir;
+            }
+            match NativeGameHost::load(&path) {
+                Ok(host) => Box::new(host),
+                Err(err) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        %err,
+                        "could not load discovered qagame module; falling back to built-in Classic host"
+                    );
+                    Box::new(BuiltinClassicGameHost::new(Vec3::ZERO))
                 }
-                match NativeGameHost::load(&path) {
-                    Ok(host) => Box::new(host),
-                    Err(err) => {
-                        tracing::warn!(
-                            path = %path.display(),
-                            %err,
-                            "could not load discovered qagame module; falling back to built-in Classic host"
-                        );
-                        Box::new(BuiltinClassicGameHost::new(Vec3::ZERO))
-                    }
-                }
-            } else {
-                Box::new(BuiltinClassicGameHost::new(Vec3::ZERO))
-            };
+            }
+        } else {
+            Box::new(BuiltinClassicGameHost::new(Vec3::ZERO))
+        };
         Self::bind_with_hosts(config, classic_game, Box::new(NativeVehicleGameHost::new()))
     }
 
@@ -1710,7 +1720,10 @@ impl DedicatedServer {
             .map_or(self.state.config.gametype, |c| c.as_i32());
         let mut desc = MapDescriptor {
             name: name.to_owned(),
-            is_egw_world: self.state.vfs.exists_discoverable(&format!("maps/{name}.egw")),
+            is_egw_world: self
+                .state
+                .vfs
+                .exists_discoverable(&format!("maps/{name}.egw")),
             max_clients,
             max_entities: CLASSIC_MAX_GENTITIES,
             gametype,
@@ -1861,10 +1874,9 @@ impl DedicatedServer {
                     )
                 {
                     let addr = client.addr;
-                    for dgram in client.drop_with_reason(
-                        "Server switched to a map with fewer player slots",
-                        now,
-                    ) {
+                    for dgram in client
+                        .drop_with_reason("Server switched to a map with fewer player slots", now)
+                    {
                         let _ = self.transport.send_to(&dgram, addr);
                     }
                 }
@@ -1931,11 +1943,12 @@ impl DedicatedServer {
         // `SV_SpawnServer` `GAME_CLIENT_CONNECT(..., firstTime = false)`) and proactively send
         // the new map's gamestate (#66).
         for slot_idx in surviving_slots {
-            match self
-                .hosts
-                .active_mut()
-                .client_connect(slot_idx as i32, false, false, &mut self.state)
-            {
+            match self.hosts.active_mut().client_connect(
+                slot_idx as i32,
+                false,
+                false,
+                &mut self.state,
+            ) {
                 Ok(None) => {
                     self.send_gamestate_to_client(slot_idx, now);
                 }
@@ -2059,9 +2072,7 @@ impl DedicatedServer {
             .clients
             .get(slot_idx)
             .and_then(Option::as_ref)
-            .is_some_and(|c| {
-                !matches!(c.state, ClientSlotState::Free | ClientSlotState::Zombie)
-            });
+            .is_some_and(|c| !matches!(c.state, ClientSlotState::Free | ClientSlotState::Zombie));
         if !is_live {
             return false;
         }
@@ -2088,9 +2099,7 @@ impl DedicatedServer {
             .clients
             .get(slot_idx)
             .and_then(Option::as_ref)
-            .is_some_and(|c| {
-                !matches!(c.state, ClientSlotState::Free | ClientSlotState::Zombie)
-            });
+            .is_some_and(|c| !matches!(c.state, ClientSlotState::Free | ClientSlotState::Zombie));
         live && !self
             .state
             .pending_drops
@@ -2269,13 +2278,37 @@ impl DedicatedServer {
                     continue;
                 }
                 let f = cvar.flags();
-                let s = if f.contains(CvarFlags::SERVERINFO) { 'S' } else { ' ' };
-                let u = if f.contains(CvarFlags::USERINFO) { 'U' } else { ' ' };
+                let s = if f.contains(CvarFlags::SERVERINFO) {
+                    'S'
+                } else {
+                    ' '
+                };
+                let u = if f.contains(CvarFlags::USERINFO) {
+                    'U'
+                } else {
+                    ' '
+                };
                 let r = if f.contains(CvarFlags::ROM) { 'R' } else { ' ' };
-                let i = if f.contains(CvarFlags::INIT) { 'I' } else { ' ' };
-                let a = if f.contains(CvarFlags::ARCHIVE) { 'A' } else { ' ' };
-                let l = if f.contains(CvarFlags::LATCH) { 'L' } else { ' ' };
-                let c = if f.contains(CvarFlags::CHEAT) { 'C' } else { ' ' };
+                let i = if f.contains(CvarFlags::INIT) {
+                    'I'
+                } else {
+                    ' '
+                };
+                let a = if f.contains(CvarFlags::ARCHIVE) {
+                    'A'
+                } else {
+                    ' '
+                };
+                let l = if f.contains(CvarFlags::LATCH) {
+                    'L'
+                } else {
+                    ' '
+                };
+                let c = if f.contains(CvarFlags::CHEAT) {
+                    'C'
+                } else {
+                    ' '
+                };
                 out.push_str(&format!(
                     "{s}{u}{r}{i}{a}{l}{c} {} \"{}\"\n",
                     cvar.name(),
@@ -2780,7 +2813,11 @@ impl DedicatedServer {
         }
 
         let private_slots = self.state.config.sv_private_clients.min(max_clients);
-        let start_slot = if has_private_password { 0 } else { private_slots };
+        let start_slot = if has_private_password {
+            0
+        } else {
+            private_slots
+        };
         let slot_idx = match existing_slot {
             Some(idx) => {
                 if self.game_initialized {
@@ -3350,11 +3387,12 @@ impl DedicatedServer {
         }
 
         for (slot_idx, was_active) in reattach {
-            match self
-                .hosts
-                .active_mut()
-                .client_connect(slot_idx as i32, false, false, &mut self.state)
-            {
+            match self.hosts.active_mut().client_connect(
+                slot_idx as i32,
+                false,
+                false,
+                &mut self.state,
+            ) {
                 Ok(None) => {
                     if was_active {
                         let _ = self
@@ -3502,13 +3540,14 @@ impl DedicatedServer {
 
             let Some((client_state, client_profile, outgoing_seq, reliable_seq)) =
                 self.state.clients[slot_idx].as_ref().and_then(|c| {
-                    matches!(c.state, ClientSlotState::Primed | ClientSlotState::Active)
-                        .then_some((
+                    matches!(c.state, ClientSlotState::Primed | ClientSlotState::Active).then_some(
+                        (
                             c.state,
                             c.profile,
                             c.netchan.outgoing_sequence,
                             c.reliable_sequence,
-                        ))
+                        ),
+                    )
                 })
             else {
                 continue;
@@ -3564,9 +3603,8 @@ impl DedicatedServer {
                 } else {
                     usize::MAX
                 };
-                let mut visible_entities = Vec::with_capacity(
-                    snapshot_entries.len().min(MAX_SNAPSHOT_ENTITIES),
-                );
+                let mut visible_entities =
+                    Vec::with_capacity(snapshot_entries.len().min(MAX_SNAPSHOT_ENTITIES));
                 for entry in &snapshot_entries {
                     if (entry.sv_flags & SVF_NOCLIENT) != 0 {
                         continue;
@@ -3678,13 +3716,8 @@ impl DedicatedServer {
                     )
                 })
             });
-            match client.build_paced_outbound_datagram(
-                None,
-                dl_msg.as_ref(),
-                snap,
-                &baselines,
-                now,
-            ) {
+            match client.build_paced_outbound_datagram(None, dl_msg.as_ref(), snap, &baselines, now)
+            {
                 Ok(dgram) => {
                     let has_more_fragments = client.has_unsent_fragments();
                     if let Some(Some((
@@ -3906,8 +3939,11 @@ fn sync_server_config_cvar(config: &mut ServerConfig, name: &str, value: &str) -
 
 fn ext_matches_ci(ext_opt: Option<&str>, target: &str) -> bool {
     ext_opt.is_none()
-        || ext_opt
-            .is_some_and(|e| e.trim().trim_start_matches('.').eq_ignore_ascii_case(target))
+        || ext_opt.is_some_and(|e| {
+            e.trim()
+                .trim_start_matches('.')
+                .eq_ignore_ascii_case(target)
+        })
 }
 
 /// Strip a leading `"<norm_dir>/"` prefix so `G_FS_GETFILELIST` returns filenames relative to
@@ -3923,7 +3959,11 @@ fn strip_dir_prefix<'a>(path: &'a str, norm_dir: &str) -> &'a str {
 
 /// Extract `<stem>` from a direct single-segment path like `"maps/<stem>.bsp"` or
 /// `"scripts/<stem>.arena"`.
-fn direct_stem<'a>(normalized_path: &'a str, dir_prefix: &str, ext_suffix: &str) -> Option<&'a str> {
+fn direct_stem<'a>(
+    normalized_path: &'a str,
+    dir_prefix: &str,
+    ext_suffix: &str,
+) -> Option<&'a str> {
     let rest = normalized_path.strip_prefix(dir_prefix)?;
     if rest.contains('/') {
         return None;
@@ -4102,11 +4142,7 @@ fn register_server_cvars(
         if config.sv_www_download { "1" } else { "0" },
         CvarFlags::ARCHIVE,
     );
-    let _ = cvars.register(
-        "sv_wwwBaseURL",
-        &config.sv_www_base_url,
-        CvarFlags::ARCHIVE,
-    );
+    let _ = cvars.register("sv_wwwBaseURL", &config.sv_www_base_url, CvarFlags::ARCHIVE);
     let _ = cvars.register(
         "sv_wwwDlDisconnected",
         if config.sv_www_dl_disconnected {
@@ -4171,7 +4207,11 @@ fn register_server_cvars(
         CvarFlags::SERVERINFO | CvarFlags::ROM,
     );
     let _ = cvars.register("dedicated", &config.dedicated.to_string(), CvarFlags::INIT);
-    let _ = cvars.register("gamename", &config.fs_game, CvarFlags::SERVERINFO | CvarFlags::ROM);
+    let _ = cvars.register(
+        "gamename",
+        &config.fs_game,
+        CvarFlags::SERVERINFO | CvarFlags::ROM,
+    );
     let _ = cvars.register(
         "sv_etgoldRequiredMessage",
         effective_etgold_msg,
@@ -4530,10 +4570,8 @@ mod tests {
 
     #[test]
     fn egw_maps_appear_in_qagame_file_list_and_arena_probes_for_map_vote() {
-        let root = std::env::temp_dir().join(format!(
-            "etgold-server-egw-mapvote-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("etgold-server-egw-mapvote-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let etmain = root.join("etmain");
         let maps_dir = etmain.join("maps");
@@ -4792,10 +4830,8 @@ mod tests {
 
     #[test]
     fn wwwdl_commands_and_protocol_hardening_work() {
-        let root = std::env::temp_dir().join(format!(
-            "etgold-server-wwwdl-test-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("etgold-server-wwwdl-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let pk3_path = root.join("etmain/custom.pk3");
         fs::create_dir_all(pk3_path.parent().unwrap()).unwrap();
@@ -4959,7 +4995,12 @@ mod tests {
         assert_eq!(chunks.concat(), huge_text);
     }
 
-    fn build_test_pcm_wav(sample_rate: u32, channels: u16, bits: u16, data_bytes: usize) -> Vec<u8> {
+    fn build_test_pcm_wav(
+        sample_rate: u32,
+        channels: u16,
+        bits: u16,
+        data_bytes: usize,
+    ) -> Vec<u8> {
         let byte_rate = sample_rate * u32::from(channels) * u32::from(bits / 8);
         let block_align = channels * (bits / 8);
         let riff_size = (36 + data_bytes) as u32;
@@ -5035,10 +5076,8 @@ mod tests {
 
     #[test]
     fn trap_get_value_wav_sound_length_and_pk3_qagame_extraction() {
-        let root = std::env::temp_dir().join(format!(
-            "etgold-server-p68-test-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("etgold-server-p68-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let basepath = root.join("base");
         let homepath = root.join("home");
@@ -5064,11 +5103,9 @@ mod tests {
         assert_eq!(extracted, homepath.join("etmain").join(candidate));
         assert_eq!(fs::read(&extracted).unwrap(), payload);
 
-        let mut server = DedicatedServer::bind_with_game(
-            cfg,
-            Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
-        )
-        .expect("bind");
+        let mut server =
+            DedicatedServer::bind_with_game(cfg, Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)))
+                .expect("bind");
 
         // `"//trap_GetValue" = "700"` with `ROM | NOTABCOMPLETE` (#68).
         let trap_cv = server
@@ -5083,10 +5120,7 @@ mod tests {
         let h1 = server.state.register_sound("sound/vo/alert.wav", false);
         assert!(h1 > 0);
         assert_eq!(server.state.get_sound_length(h1), 1500);
-        assert_eq!(
-            server.state.register_sound("sound/vo/alert.wav", false),
-            h1
-        );
+        assert_eq!(server.state.register_sound("sound/vo/alert.wav", false), h1);
         let h_bad = server.state.register_sound("sound/vo/corrupt.wav", false);
         assert!(h_bad > 0);
         assert_eq!(server.state.get_sound_length(h_bad), 0);
@@ -5192,7 +5226,12 @@ mod tests {
             OobPacket::ConnectResponse
         );
         // 2nd public client sees "Server is full.\n" because 1 slot is reserved.
-        let full = connect_helper(&mut server, "1003", "join", now + Duration::from_millis(100));
+        let full = connect_helper(
+            &mut server,
+            "1003",
+            "join",
+            now + Duration::from_millis(100),
+        );
         assert!(matches!(full, OobPacket::Print(ref s) if s.contains("Server is full")));
         // Client with `sv_privatePassword` claims the reserved private slot.
         assert_eq!(

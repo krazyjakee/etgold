@@ -38,10 +38,10 @@ use etgold_physics::{
 use glam::Vec3;
 
 use crate::error::ServerError;
-use crate::vote::CallVoteManager;
 use crate::game_abi::{GameEngineBridge, GameHost};
 use crate::interest::{EntityTeam, TrackedEntity, quantize_out_of_sight_sound_origin};
 use crate::timing::{MAX_ANTILAG_REWIND_MS, native_pmove_config};
+use crate::vote::CallVoteManager;
 use crate::world::tokenize_entity_string;
 
 /// First entity slot reserved for Native drivable vehicles (leaves `0..128` for clients and

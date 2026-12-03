@@ -576,7 +576,10 @@ mod tests {
         assert!(wire.len() < BIG_INFO_STRING);
         assert!(BigInfoString::validate(&wire));
         assert!(!InfoString::validate(&wire));
-        assert_eq!(BigInfoString::parse(&wire).get("sv_pakNames"), Some(pak_names.as_str()));
+        assert_eq!(
+            BigInfoString::parse(&wire).get("sv_pakNames"),
+            Some(pak_names.as_str())
+        );
 
         // Exact `BIG_INFO_STRING - 1` (8191) byte fit succeeds, 8192 fails cleanly.
         let mut exact = BigInfoString::new();

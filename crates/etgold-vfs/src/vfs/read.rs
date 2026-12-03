@@ -334,7 +334,10 @@ impl Vfs {
         self.dir_layers
             .iter()
             .any(|dir| resolve_loose_file(dir, key).is_some())
-            || self.pk3_layers.iter().any(|pk3| pk3.entries.contains_key(key))
+            || self
+                .pk3_layers
+                .iter()
+                .any(|pk3| pk3.entries.contains_key(key))
     }
 
     /// Read a file's raw bytes looking past active map-pak scoping (e.g. `scripts/<map>.arena` or
