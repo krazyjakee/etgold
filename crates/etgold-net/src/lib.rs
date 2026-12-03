@@ -134,15 +134,19 @@ pub use snapshot::{
 };
 #[cfg(any(test, feature = "load-test-swarm"))]
 pub use swarm::{
-    DEFAULT_SWARM_TICK_MS, LoadTestSwarm, MAX_SWARM_CLIENTS, SwarmBehavior, SwarmClient,
-    SwarmConfig, SwarmStats, generate_scripted_usercmd,
+    DEFAULT_ACTIVATE_PULSE_TICKS, DEFAULT_SWARM_TICK_MS, LoadTestSwarm, MAX_SWARM_CLIENTS,
+    SwarmBehavior, SwarmClient, SwarmConfig, SwarmStats, SwarmVehicleConfig, SwarmVehicleContext,
+    SwarmVehicleRole, VEHICLE_TYPE_TANK, VEHICLE_TYPE_TRANSPORT_TRUCK, generate_scripted_usercmd,
+    generate_vehicle_usercmd,
 };
 pub use systeminfo::{
     CS_SVCVAR, CS_SYSTEMINFO, ET_VERSION, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY,
     ETGOLD_USERINFO_KEY, EtGoldCapabilities, EtGoldUserInfo, MAX_ETGOLD_USERINFO_LEN,
-    MAX_SEMVER_LEN, SemVer, SystemInfoChange, apply_system_info, client_etgold_userinfo,
-    client_uinfo, current_client_semver, format_etgold_userinfo, invalid_game_dir,
-    is_client_compatible, parse_etgold_userinfo, parse_semver, parse_systeminfo_profile,
+    MAX_SEMVER_LEN, MAX_SERVER_FOG_DIST, MAX_SERVER_VIEW_DIST, MIN_SERVER_FOG_DIST,
+    MIN_SERVER_VIEW_DIST, SV_FOG_DIST_KEY, SV_MIN_VIEW_DIST_KEY, SemVer, ServerViewLimits,
+    SystemInfoChange, apply_system_info, client_etgold_userinfo, client_uinfo,
+    current_client_semver, format_etgold_userinfo, invalid_game_dir, is_client_compatible,
+    parse_etgold_userinfo, parse_semver, parse_systeminfo_profile, parse_systeminfo_view_limits,
     parse_userinfo_etgold, satisfies_etgold_min, sync_userinfo_cvars,
 };
 pub use transport::{

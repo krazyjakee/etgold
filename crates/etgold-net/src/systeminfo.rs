@@ -35,6 +35,20 @@ pub const ETGOLD_USERINFO_KEY: &str = "etgold";
 /// `CS_SYSTEMINFO` key advertised by ETGold servers to select the wire [`ProtocolProfile`]
 /// (`"native"` -> [`ProtocolProfile::EtGoldNative`], `"classic"` -> [`ProtocolProfile::EtLegacy`]).
 pub const ETGOLD_PROFILE_KEY: &str = "etgold_profile";
+/// `CS_SYSTEMINFO` key for the server-enforced minimum view / gameplay-occluder distance in Quake
+/// units (plan §6.2 fairness rule, #54).
+pub const SV_MIN_VIEW_DIST_KEY: &str = "sv_minViewDist";
+/// `CS_SYSTEMINFO` key for the server-enforced maximum fog visibility distance in Quake units
+/// (plan §6.2 fairness rule, #54).
+pub const SV_FOG_DIST_KEY: &str = "sv_fogDist";
+/// Lower bound (Quake units) accepted for [`SV_MIN_VIEW_DIST_KEY`].
+pub const MIN_SERVER_VIEW_DIST: f32 = 256.0;
+/// Upper bound (Quake units) accepted for [`SV_MIN_VIEW_DIST_KEY`] (matches `.egw` hard bound).
+pub const MAX_SERVER_VIEW_DIST: f32 = 65_536.0;
+/// Lower bound (Quake units) accepted for [`SV_FOG_DIST_KEY`].
+pub const MIN_SERVER_FOG_DIST: f32 = 256.0;
+/// Upper bound (Quake units) accepted for [`SV_FOG_DIST_KEY`] (matches `.egw` hard bound).
+pub const MAX_SERVER_FOG_DIST: f32 = 65_536.0;
 /// Semantic version string of this ETGold build (workspace crate version).
 pub const ETGOLD_CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Maximum accepted byte length of an untrusted semantic version string (`u32.u32.u32`).
@@ -342,6 +356,66 @@ pub fn parse_systeminfo_profile(sys: &InfoString) -> Option<ProtocolProfile> {
     }
 }
 
+/// Server-enforced visibility and fog fairness bounds parsed from `CS_SYSTEMINFO`
+/// ([`SV_MIN_VIEW_DIST_KEY`] / [`SV_FOG_DIST_KEY`]; plan §6.2, #54).
+///
+/// - `min_view_dist`: minimum distance (Quake units) at which gameplay occluders and players must
+///   remain visible on every hardware tier so `Low` settings never reveal more or cull players
+///   unfairly.
+/// - `fog_dist`: maximum opaque fog horizon (Quake units); client graphics settings may never see
+///   farther than this distance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct ServerViewLimits {
+    /// Server-enforced minimum view / occluder distance in Quake units (`sv_minViewDist`).
+    pub min_view_dist: Option<f32>,
+    /// Server-enforced maximum fog visibility distance in Quake units (`sv_fogDist`).
+    pub fog_dist: Option<f32>,
+}
+
+impl ServerViewLimits {
+    /// Returns `true` when neither `min_view_dist` nor `fog_dist` is enforced.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.min_view_dist.is_none() && self.fog_dist.is_none()
+    }
+}
+
+/// Parses a bounded positive finite distance from an untrusted info string value.
+///
+/// Returns `None` for absent, empty, overlong (> 24 bytes), non-finite, zero, or negative values;
+/// clamps valid positive values into `[min, max]`.
+fn parse_bounded_dist(info: &InfoString, key: &str, min: f32, max: f32) -> Option<f32> {
+    let raw = info.get(key)?.trim();
+    if raw.is_empty() || raw.len() > 24 {
+        return None;
+    }
+    let val = raw.parse::<f32>().ok()?;
+    if !val.is_finite() || val <= 0.0 {
+        return None;
+    }
+    Some(val.clamp(min, max))
+}
+
+/// Extracts server-enforced [`ServerViewLimits`] (`sv_minViewDist`, `sv_fogDist`) from a
+/// `CS_SYSTEMINFO` [`InfoString`] (#54).
+#[must_use]
+pub fn parse_systeminfo_view_limits(sys: &InfoString) -> ServerViewLimits {
+    ServerViewLimits {
+        min_view_dist: parse_bounded_dist(
+            sys,
+            SV_MIN_VIEW_DIST_KEY,
+            MIN_SERVER_VIEW_DIST,
+            MAX_SERVER_VIEW_DIST,
+        ),
+        fog_dist: parse_bounded_dist(
+            sys,
+            SV_FOG_DIST_KEY,
+            MIN_SERVER_FOG_DIST,
+            MAX_SERVER_FOG_DIST,
+        ),
+    }
+}
+
 /// Client flag bits in `cg_uinfo` (`CGF_*`, `bg_public.h`).
 pub const CGF_AUTORELOAD: i32 = 0x01;
 /// `CGF_STATSDUMP`.
@@ -356,7 +430,7 @@ pub const CGF_ACTIVATELEAN: i32 = 0x10;
 pub const AA_STATSDUMP: i32 = 0x04;
 
 /// Result of applying a systeminfo string.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SystemInfoChange {
     /// `sv_serverid`.
     pub server_id: i32,
@@ -374,6 +448,8 @@ pub struct SystemInfoChange {
     pub pmove_msec: Option<i32>,
     /// `g_synchronousClients` sent by the server.
     pub synchronous_clients: Option<bool>,
+    /// Server-enforced visibility and fog bounds (`sv_minViewDist`, `sv_fogDist`, #54).
+    pub view_limits: ServerViewLimits,
     /// Cvars written.
     pub applied: Vec<String>,
     /// Keys the server was not allowed to set (or invalid `fs_game` values).
@@ -418,6 +494,7 @@ pub fn apply_system_info(cvars: &mut CvarRegistry, system_info: &str) -> SystemI
         sv_fps: if sv_fps <= 0 { DEFAULT_SV_FPS } else { sv_fps },
         cheats: info_i32(&info, "sv_cheats") != 0,
         pure: info_i32(&info, "sv_pure") != 0,
+        view_limits: parse_systeminfo_view_limits(&info),
         ..SystemInfoChange::default()
     };
     // `Cvar_SetCheatState` (and `cl_connectedToCheatServer` unlocking CHEAT cvars).
@@ -443,6 +520,8 @@ pub fn apply_system_info(cvars: &mut CvarRegistry, system_info: &str) -> SystemI
                     || SERVER_SETTABLE_CVARS
                         .iter()
                         .any(|k| k.eq_ignore_ascii_case(key))
+                    || key.eq_ignore_ascii_case(SV_MIN_VIEW_DIST_KEY)
+                    || key.eq_ignore_ascii_case(SV_FOG_DIST_KEY)
                 {
                     cvars.set_safe(key, value).map(|_| ())
                 } else {
@@ -804,5 +883,43 @@ mod tests {
 
         let unknown = InfoString::parse(r"\etgold_profile\experimental");
         assert_eq!(parse_systeminfo_profile(&unknown), None);
+    }
+
+    #[test]
+    fn systeminfo_view_limits_parsing_bounds_and_sanitization() {
+        let info = InfoString::parse(r"\sv_minViewDist\12000\sv_fogDist\18000");
+        let limits = parse_systeminfo_view_limits(&info);
+        assert!(!limits.is_empty());
+        assert_eq!(limits.min_view_dist, Some(12_000.0));
+        assert_eq!(limits.fog_dist, Some(18_000.0));
+
+        // Positive values outside safe range clamp into [MIN, MAX].
+        let clamped = parse_systeminfo_view_limits(&InfoString::parse(
+            r"\sv_minViewDist\12\sv_fogDist\9999999",
+        ));
+        assert_eq!(clamped.min_view_dist, Some(MIN_SERVER_VIEW_DIST));
+        assert_eq!(clamped.fog_dist, Some(MAX_SERVER_FOG_DIST));
+
+        // Untrusted, zero, negative, non-finite, or overlong values degrade safely to None.
+        let overlong = format!(r"\sv_minViewDist\{}", "9".repeat(32));
+        for bad in [
+            r"\sv_serverid\1",
+            r"\sv_minViewDist\0\sv_fogDist\0",
+            r"\sv_minViewDist\-500\sv_fogDist\-1",
+            r"\sv_minViewDist\NaN\sv_fogDist\inf",
+            r"\sv_minViewDist\garbage\sv_fogDist\",
+            overlong.as_str(),
+        ] {
+            let parsed = parse_systeminfo_view_limits(&InfoString::parse(bad));
+            assert!(parsed.is_empty(), "{bad:?} -> {parsed:?}");
+        }
+
+        // `apply_system_info` populates `view_limits` and registers server-controlled ROM cvars.
+        let mut cvars = client_cvars();
+        let change = apply_system_info(&mut cvars, r"\sv_minViewDist\14000\sv_fogDist\16000");
+        assert_eq!(change.view_limits.min_view_dist, Some(14_000.0));
+        assert_eq!(change.view_limits.fog_dist, Some(16_000.0));
+        assert_eq!(cvars.get_str(SV_MIN_VIEW_DIST_KEY), Some("14000"));
+        assert_eq!(cvars.get_str(SV_FOG_DIST_KEY), Some("16000"));
     }
 }
