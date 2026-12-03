@@ -33,6 +33,12 @@ pub const DEFAULT_SV_FPS: u32 = 20;
 pub const DEFAULT_SV_TIMEOUT_SECS: u64 = 240;
 /// Default zombie slot hold time (`sv_zombietime`, seconds).
 pub const DEFAULT_SV_ZOMBIETIME_SECS: u64 = 2;
+/// Default per-IP concurrent client cap (`sv_maxClientsPerIp`; `0` disables the cap).
+pub const DEFAULT_SV_MAX_CLIENTS_PER_IP: usize = 8;
+/// Default maximum per-client downstream rate (`sv_maxRate`, bytes/sec; `0` = unlimited).
+pub const DEFAULT_SV_MAX_RATE: u32 = 25_000;
+/// Default `dedicated` mode (`2` = internet dedicated server announcing to master servers).
+pub const DEFAULT_DEDICATED: u8 = 2;
 
 /// Describes a map entry's requirements so the server can decide Classic vs Native mode at map
 /// load (plan §2, issue #50).
@@ -191,6 +197,10 @@ pub fn check_mixed_map_rotation(rotation: &[MapDescriptor]) -> Option<String> {
 pub struct ServerConfig {
     /// Local UDP bind address (default `0.0.0.0:27960`).
     pub bind_addr: SocketAddr,
+    /// Optional explicit interface IP (`net_ip`, e.g. `"127.0.0.1"`, `"::"`, `"localhost"`).
+    pub net_ip: Option<String>,
+    /// Dedicated server mode (`dedicated`: `1` = LAN, `2` = internet with master heartbeats).
+    pub dedicated: u8,
     /// Advertised server name (`sv_hostname`).
     pub hostname: String,
     /// Base game installation directory containing `etmain/` and `<fs_game>/` (`fs_basepath`).
@@ -203,6 +213,22 @@ pub struct ServerConfig {
     pub fs_basegame: Option<String>,
     /// Maximum concurrent client slots (`sv_maxclients`).
     pub max_clients: usize,
+    /// Maximum concurrent clients allowed from a single IP (`sv_maxClientsPerIp`; `0` = unlimited).
+    pub sv_max_clients_per_ip: usize,
+    /// Reserved private player slots (`sv_privateClients`).
+    pub sv_private_clients: usize,
+    /// Password granting access to reserved private slots (`sv_privatePassword`).
+    pub sv_private_password: String,
+    /// Server join password (`g_password`). Empty means public (no password required).
+    pub g_password: String,
+    /// Maximum per-client downstream rate in bytes/sec (`sv_maxRate`; `0` = unlimited).
+    pub sv_max_rate: u32,
+    /// Minimum client ping advertised/enforced (`sv_minPing`, ms; `0` = disabled).
+    pub sv_min_ping: i32,
+    /// Maximum client ping advertised/enforced (`sv_maxPing`, ms; `0` = disabled).
+    pub sv_max_ping: i32,
+    /// Whether anonymous connections are advertised as allowed (`sv_allowAnonymous`).
+    pub sv_allow_anonymous: bool,
     /// Maximum entity count (`1024` Classic, up to `8192` Native).
     pub max_entities: usize,
     /// Active gametype (`g_gametype`, default `2` = Objective).
@@ -223,8 +249,13 @@ pub struct ServerConfig {
     pub sv_www_fallback_url: String,
     /// Optional RCON password (`rconPassword`). Empty disables RCON.
     pub rcon_password: String,
-    /// Optional master server hostnames/addresses (`sv_master1..5`).
+    /// Legacy master server list kept for backwards compatibility; prefer [`Self::sv_masters`].
     pub master_servers: Vec<String>,
+    /// 5-slot `sv_master1..5` hostname/address entries (`None` = cleared slot).
+    pub sv_masters: [Option<String>; 5],
+    /// Initial CLI cvars `(name, value, CvarFlags::bits())` applied to `CvarRegistry` before
+    /// `GAME_INIT` (#67).
+    pub initial_cvars: Vec<(String, String, u32)>,
     /// Optional operator override for `sv_etgoldRequiredMessage`.
     pub etgold_required_message_override: Option<String>,
     /// Minimum ETGold client version advertised in `etgold_min`.
@@ -243,12 +274,22 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), PORT_SERVER),
+            net_ip: None,
+            dedicated: DEFAULT_DEDICATED,
             hostname: "ETGold Dedicated Server".to_owned(),
             fs_basepath: PathBuf::new(),
             fs_homepath: PathBuf::new(),
             fs_game: "etmain".to_owned(),
             fs_basegame: None,
             max_clients: 32,
+            sv_max_clients_per_ip: DEFAULT_SV_MAX_CLIENTS_PER_IP,
+            sv_private_clients: 0,
+            sv_private_password: String::new(),
+            g_password: String::new(),
+            sv_max_rate: DEFAULT_SV_MAX_RATE,
+            sv_min_ping: 0,
+            sv_max_ping: 0,
+            sv_allow_anonymous: false,
             max_entities: CLASSIC_MAX_GENTITIES,
             gametype: 2,
             sv_fps: DEFAULT_SV_FPS,
@@ -260,6 +301,8 @@ impl Default for ServerConfig {
             sv_www_fallback_url: String::new(),
             rcon_password: String::new(),
             master_servers: Vec::new(),
+            sv_masters: [None, None, None, None, None],
+            initial_cvars: Vec::new(),
             etgold_required_message_override: None,
             etgold_min_version: None,
             map_rotation: Vec::new(),
@@ -271,6 +314,83 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
+    /// Set or clear one of the five canonical `sv_master1..5` slots (1-based index).
+    ///
+    /// Passing an empty or whitespace-only `value` clears the slot. Returns `false` if
+    /// `slot_1_based` is outside `1..=5`.
+    pub fn set_master_slot(&mut self, slot_1_based: usize, value: &str) -> bool {
+        if !(1..=5).contains(&slot_1_based) {
+            return false;
+        }
+        let trimmed = value.trim();
+        self.sv_masters[slot_1_based - 1] = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        self.master_servers = self.sv_masters.iter().flatten().cloned().collect();
+        true
+    }
+
+    /// Return the effective 5-slot `sv_master1..5` configuration, falling back to legacy
+    /// [`Self::master_servers`] entries when all five slots are unset.
+    #[must_use]
+    pub fn effective_master_slots(&self) -> [Option<String>; 5] {
+        if self.sv_masters.iter().any(Option::is_some) || self.master_servers.is_empty() {
+            return self.sv_masters.clone();
+        }
+        let mut slots: [Option<String>; 5] = [None, None, None, None, None];
+        for (slot, host) in slots.iter_mut().zip(self.master_servers.iter()) {
+            let trimmed = host.trim();
+            if !trimmed.is_empty() {
+                *slot = Some(trimmed.to_owned());
+            }
+        }
+        slots
+    }
+
+    /// Record an initial CLI cvar `(name, value, CvarFlags::bits())` to seed `CvarRegistry`
+    /// before `GAME_INIT`. Updates in place (ORing flags) if the same cvar was already queued.
+    pub fn set_initial_cvar(
+        &mut self,
+        name: impl Into<String>,
+        value: impl Into<String>,
+        flags: u32,
+    ) {
+        let name = name.into();
+        let value = value.into();
+        if let Some(existing) = self
+            .initial_cvars
+            .iter_mut()
+            .find(|(k, _, _)| k.eq_ignore_ascii_case(&name))
+        {
+            existing.1 = value;
+            existing.2 |= flags;
+        } else {
+            self.initial_cvars.push((name, value, flags));
+        }
+    }
+
+    /// Resolve the effective UDP bind address, honoring [`Self::net_ip`] when configured.
+    pub fn resolved_bind_addr(&self) -> Result<SocketAddr, String> {
+        let Some(ref raw_ip) = self.net_ip else {
+            return Ok(self.bind_addr);
+        };
+        let trimmed = raw_ip.trim();
+        if trimmed.is_empty() || trimmed == "*" {
+            return Ok(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                self.bind_addr.port(),
+            ));
+        }
+        if trimmed.eq_ignore_ascii_case("localhost") {
+            return Ok(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                self.bind_addr.port(),
+            ));
+        }
+        let ip = trimmed
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .map_err(|_| format!("invalid net_ip '{trimmed}'"))?;
+        Ok(SocketAddr::new(ip, self.bind_addr.port()))
+    }
     /// Resolve the validated `sv_etgoldRequiredMessage`, logging a startup warning if an invalid
     /// operator override fell back to [`DEFAULT_ETGOLD_REQUIRED_MESSAGE`].
     #[must_use]
@@ -405,5 +525,62 @@ mod tests {
         let warning = check_mixed_map_rotation(&mixed).expect("mixed rotation should warn");
         assert!(warning.contains("oasis"));
         assert!(warning.contains("tank_arena"));
+    }
+
+    #[test]
+    fn master_slots_replace_clear_and_fallback_from_legacy_vec() {
+        let mut cfg = ServerConfig::default();
+        assert!(!cfg.set_master_slot(0, "master.example.com"));
+        assert!(!cfg.set_master_slot(6, "master.example.com"));
+        assert!(cfg.set_master_slot(1, "master1.example.com"));
+        assert!(cfg.set_master_slot(1, "master1-override.example.com"));
+        assert!(cfg.set_master_slot(3, "2001:db8::1"));
+        assert_eq!(
+            cfg.sv_masters[0].as_deref(),
+            Some("master1-override.example.com")
+        );
+        assert_eq!(cfg.sv_masters[2].as_deref(), Some("2001:db8::1"));
+        // Clearing slot 1 with empty string removes it cleanly.
+        assert!(cfg.set_master_slot(1, ""));
+        assert!(cfg.sv_masters[0].is_none());
+        assert_eq!(cfg.master_servers, vec!["2001:db8::1".to_owned()]);
+
+        // Legacy `master_servers` populates `effective_master_slots` when `sv_masters` is empty.
+        let legacy = ServerConfig {
+            master_servers: vec!["legacy.example.com".to_owned()],
+            ..ServerConfig::default()
+        };
+        assert_eq!(
+            legacy.effective_master_slots()[0].as_deref(),
+            Some("legacy.example.com")
+        );
+    }
+
+    #[test]
+    fn resolved_bind_addr_and_initial_cvars_work() {
+        let mut cfg = ServerConfig::default();
+        cfg.net_ip = Some("127.0.0.1".to_owned());
+        assert_eq!(
+            cfg.resolved_bind_addr().unwrap(),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT_SERVER)
+        );
+        cfg.net_ip = Some("localhost".to_owned());
+        assert_eq!(
+            cfg.resolved_bind_addr().unwrap(),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT_SERVER)
+        );
+        cfg.net_ip = Some("2001:db8::1".to_owned());
+        assert_eq!(
+            cfg.resolved_bind_addr().unwrap().to_string(),
+            format!("[2001:db8::1]:{PORT_SERVER}")
+        );
+        cfg.net_ip = Some("not-an-ip".to_owned());
+        assert!(cfg.resolved_bind_addr().is_err());
+
+        cfg.set_initial_cvar("timelimit", "15", 0x0004);
+        cfg.set_initial_cvar("TIMELIMIT", "20", 0x0001);
+        assert_eq!(cfg.initial_cvars.len(), 1);
+        assert_eq!(cfg.initial_cvars[0].1, "20");
+        assert_eq!(cfg.initial_cvars[0].2, 0x0005);
     }
 }

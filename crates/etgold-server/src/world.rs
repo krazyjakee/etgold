@@ -101,6 +101,30 @@ impl ServerWorld {
         self.baselines.insert(entity_num, state);
     }
 
+    /// Populate static entity baselines from post-settle linked entities (`SV_CreateBaseline`).
+    ///
+    /// Replaces any previously stored baselines and returns the number of entries recorded.
+    pub fn populate_baselines(&mut self, entities: &[EntityState]) -> usize {
+        self.baselines.clear();
+        for entity in entities {
+            if let Ok(num) = u16::try_from(entity.number) {
+                self.baselines.insert(num, entity.clone());
+            }
+        }
+        self.baselines.len()
+    }
+
+    /// Remove all recorded entity baselines.
+    pub fn clear_baselines(&mut self) {
+        self.baselines.clear();
+    }
+
+    /// Look up a single recorded entity baseline by entity number.
+    #[must_use]
+    pub fn baseline(&self, entity_num: u16) -> Option<&EntityState> {
+        self.baselines.get(&entity_num)
+    }
+
     /// All populated entity baselines.
     #[must_use]
     pub const fn baselines(&self) -> &BTreeMap<u16, EntityState> {
@@ -209,5 +233,46 @@ mod tests {
         assert!(world.set_configstring(0, ""));
         assert_eq!(world.get_configstring(0), "");
         assert!(!world.set_configstring(MAX_CONFIGSTRINGS as u16, "overflow"));
+    }
+
+    #[test]
+    fn populate_baselines_replaces_entries_and_populates_gamestate() {
+        let mut world = ServerWorld::default();
+        let stale = EntityState {
+            number: 99,
+            modelindex: 7,
+            ..Default::default()
+        };
+        world.set_baseline(99, stale);
+
+        let e1 = EntityState {
+            number: 64,
+            modelindex: 2,
+            ..Default::default()
+        };
+        let e2 = EntityState {
+            number: 120,
+            modelindex: 5,
+            ..Default::default()
+        };
+        let negative = EntityState {
+            number: -1,
+            modelindex: 3,
+            ..Default::default()
+        };
+
+        let count = world.populate_baselines(&[e1, e2, negative]);
+        assert_eq!(count, 2);
+        assert!(world.baseline(99).is_none());
+        assert_eq!(world.baseline(64).map(|e| e.modelindex), Some(2));
+        assert_eq!(world.baseline(120).map(|e| e.modelindex), Some(5));
+
+        let gs = world.build_gamestate(0, 1, 42);
+        assert_eq!(gs.baselines.len(), 2);
+        assert!(gs.baselines.contains_key(&64));
+        assert!(gs.baselines.contains_key(&120));
+
+        world.clear_baselines();
+        assert!(world.baselines().is_empty());
     }
 }

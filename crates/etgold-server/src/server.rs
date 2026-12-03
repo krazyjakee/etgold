@@ -7,17 +7,17 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use etgold_bsp::{BspMap, EgwHeightfieldTileData, EgwManifest};
-use etgold_cvar::{BigInfoString, CmdArgs, CvarFlags, CvarRegistry, InfoString};
+use etgold_cvar::{BigInfoString, CmdArgs, Cvar, CvarFlags, CvarRegistry, InfoString};
 use etgold_net::{
     CS_SYSTEMINFO, DownloadMessage, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY, EtGoldServerMode,
-    MAX_PACKETLEN, PROTOCOL_VERSION, SNAPFLAG_SERVERCOUNT, ServerOobRequest, Snapshot,
-    StatusPlayer, UdpTransport, UdpTransportConfig, UserCmd, build_challenge_response,
-    build_connect_response, build_info_response, build_oob_error_dialog, build_oob_print_reply,
-    build_status_response, is_oob_packet, parse_client_message, parse_server_oob_packet,
-    parse_userinfo_etgold, set_etgold_server_info,
+    MAX_PACKETLEN, PROTOCOL_VERSION, ProtocolProfile, SNAPFLAG_NOT_ACTIVE, SNAPFLAG_SERVERCOUNT,
+    ServerOobRequest, Snapshot, StatusPlayer, UdpTransport, UdpTransportConfig, UserCmd,
+    build_challenge_response, build_connect_response, build_info_response, build_oob_error_dialog,
+    build_oob_print_reply, build_status_response, is_oob_packet, parse_client_message,
+    parse_server_oob_packet, parse_userinfo_etgold, set_etgold_server_info,
 };
 use etgold_physics::{
     CollisionWorld, EgwCollisionWorld, EgwHeightfieldData, IbspCollisionWorld, LinkedEntity,
@@ -31,15 +31,17 @@ use crate::challenge::ChallengeTable;
 use crate::client::{ClientSlotState, ServerClient};
 use crate::config::{
     CLASSIC_MAX_CLIENTS, CLASSIC_MAX_GENTITIES, MapDescriptor, NATIVE_MAX_CLIENTS,
-    NATIVE_MAX_GENTITIES, ServerConfig, check_mixed_map_rotation,
+    NATIVE_MAX_GENTITIES, ServerConfig, check_mixed_map_rotation, validate_etgold_required_message,
 };
 use crate::error::ServerError;
 use crate::fingerprint::FingerprintStore;
 use crate::game_abi::{
-    BuiltinClassicGameHost, GameEngineBridge, GameHost, NativeGameHost, qagame_library_name,
+    BuiltinClassicGameHost, GameEngineBridge, GameHost, NativeGameHost, SVF_BROADCAST,
+    SVF_CLIENTMASK, SVF_NOCLIENT, SVF_NOTSINGLECLIENT, SVF_SINGLECLIENT, SnapshotEntityEntry,
+    game_import, qagame_library_candidates,
 };
-use crate::master::{MasterManager, RconGuard, RconVerdict};
-use crate::pure::{ClientDownload, PureManifest, PureVerifyResult};
+use crate::master::{MasterManager, OobQueryLimiter, RconGuard, RconVerdict};
+use crate::pure::{ClientDownload, PureManifest, PureVerifyResult, WwwdlAction};
 use crate::timing::{CommandTimingVerdict, NATIVE_PMOVE_MSEC, NATIVE_SV_FPS};
 use crate::vehicles::NativeVehicleGameHost;
 use crate::world::ServerWorld;
@@ -47,8 +49,24 @@ use crate::world::ServerWorld;
 /// Upper bound on UDP datagrams processed per [`DedicatedServer::poll_network`] call so a flood
 /// cannot starve simulation frames.
 pub const MAX_DATAGRAMS_PER_FRAME: usize = 2048;
+/// Maximum number of entities included in a Classic Protocol 84 snapshot (`MAX_SNAPSHOT_ENTITIES`).
+pub const MAX_SNAPSHOT_ENTITIES: usize = 256;
 /// Maximum open file handles held concurrently by a game module (`MAX_FILE_HANDLES`).
 const MAX_GAME_FILE_HANDLES: usize = 64;
+/// Maximum sound samples cached via `G_REGISTERSOUND` per map.
+const MAX_REGISTERED_SOUNDS: usize = 512;
+/// Maximum nested `vstr` expansion depth before aborting to prevent infinite loops (#67).
+const MAX_VSTR_DEPTH: usize = 16;
+/// Maximum text payload bytes per OOB `print\n` RCON reply chunk (`4 + 6 + 1290 = 1300` bytes).
+const MAX_RCON_CHUNK_BYTES: usize = 1290;
+/// Defensive byte cap on captured `G_PRINT` output during a single RCON invocation.
+const MAX_RCON_REDIRECT_BYTES: usize = 65_536;
+/// Minimum interval between broadcasting a client's `userinfo` changes to `qagame` (#66).
+const USERINFO_MIN_INTERVAL: Duration = Duration::from_secs(1);
+/// Minimum interval between chat (`say`/`say_team`/`say_buddy`) commands per client (#66).
+const SAY_MIN_INTERVAL: Duration = Duration::from_millis(250);
+/// Minimum interval between retransmitting full `svc_gamestate` payloads on stale `server_id` (#66).
+const GAMESTATE_RESEND_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Active file handle opened by the game module via `G_FS_FOPEN_FILE`.
 #[derive(Debug)]
@@ -134,7 +152,92 @@ fn parse_tag_file(bytes: &[u8]) -> Option<Vec<LoadedTag>> {
     Some(tags)
 }
 
-/// Discover a native `qagame.mp.*` shared library for Classic maps from `config`.
+/// Cached sound duration entry registered via `G_REGISTERSOUND`.
+#[derive(Debug, Clone)]
+struct RegisteredSound {
+    name: String,
+    length_ms: i32,
+}
+
+/// Parse a RIFF/WAVE PCM or IEEE-float file header and return playback duration in milliseconds.
+///
+/// Untrusted or truncated inputs return `None` without panicking or dividing by zero (#68).
+fn parse_wav_duration_ms(bytes: &[u8]) -> Option<i32> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+
+    let mut pos = 12usize;
+    let mut byte_rate = 0u32;
+    let mut sample_rate = 0u32;
+    let mut channels = 0u16;
+    let mut bits_per_sample = 0u16;
+    let mut data_bytes: Option<u64> = None;
+
+    while let Some(header_end) = pos.checked_add(8)
+        && header_end <= bytes.len()
+    {
+        let chunk_id = &bytes[pos..pos + 4];
+        let chunk_size = u32::from_le_bytes(bytes[pos + 4..header_end].try_into().ok()?) as usize;
+        let data_start = header_end;
+        let avail = bytes.len().saturating_sub(data_start);
+
+        if chunk_id == b"fmt " && chunk_size >= 16 && avail >= 16 {
+            let audio_format =
+                u16::from_le_bytes(bytes[data_start..data_start + 2].try_into().ok()?);
+            // Accept PCM (1) and IEEE float (3).
+            if audio_format == 1 || audio_format == 3 {
+                channels =
+                    u16::from_le_bytes(bytes[data_start + 2..data_start + 4].try_into().ok()?);
+                sample_rate =
+                    u32::from_le_bytes(bytes[data_start + 4..data_start + 8].try_into().ok()?);
+                byte_rate =
+                    u32::from_le_bytes(bytes[data_start + 8..data_start + 12].try_into().ok()?);
+                bits_per_sample =
+                    u16::from_le_bytes(bytes[data_start + 14..data_start + 16].try_into().ok()?);
+            }
+        } else if chunk_id == b"data" {
+            data_bytes = Some(chunk_size.min(avail) as u64);
+        }
+
+        if data_bytes.is_some() && (byte_rate > 0 || sample_rate > 0) {
+            break;
+        }
+        let pad = chunk_size & 1;
+        pos = data_start.checked_add(chunk_size)?.checked_add(pad)?;
+    }
+
+    let payload_bytes = data_bytes?;
+    let bytes_per_sec = if byte_rate > 0 {
+        u64::from(byte_rate)
+    } else {
+        u64::from(sample_rate)
+            .checked_mul(u64::from(channels))?
+            .checked_mul(u64::from(bits_per_sample / 8))?
+    };
+    if bytes_per_sec == 0 {
+        return None;
+    }
+    let duration_ms = payload_bytes.saturating_mul(1000) / bytes_per_sec;
+    Some(duration_ms.min(i32::MAX as u64) as i32)
+}
+
+/// Consistent platform-aware server `version` string across cvars, `CS_SERVERINFO`, and
+/// `infoResponse` (#69).
+fn server_version_string() -> String {
+    format!(
+        "ET Legacy v2.83.2 {}-{} ETGold/{ETGOLD_CLIENT_VERSION}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
+}
+
+/// Discover a native `qagame` shared library for Classic maps from `config`.
+///
+/// Probes all platform-specific [`qagame_library_candidates`] (including macOS `qagame_mac` and
+/// `.bundle` layouts) as loose files first, then falls back to extracting a matching candidate
+/// from mounted `.pk3` archives into `fs_homepath/<fs_game>/<candidate>` matching `Sys_LoadDll`
+/// (#68).
 ///
 /// Returns `(library_path, inferred_fs_game)` where `inferred_fs_game` is `Some("legacy")` when
 /// `fs_game_explicit` is `false`, `config.fs_game` is still `"etmain"`, and `qagame` was found in
@@ -144,13 +247,18 @@ pub fn discover_qagame_library(
     config: &ServerConfig,
     fs_game_explicit: bool,
 ) -> Option<(PathBuf, Option<String>)> {
-    let lib_name = qagame_library_name();
+    let candidates = qagame_library_candidates();
     let check = |root: &Path, sub: &str| -> Option<PathBuf> {
         if root.as_os_str().is_empty() || sub.trim().is_empty() {
             return None;
         }
-        let candidate = root.join(sub).join(lib_name);
-        candidate.is_file().then_some(candidate)
+        for rel in candidates {
+            let candidate = root.join(sub).join(rel);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
     };
 
     // 1. Active `fs_game` directory (homepath overrides basepath).
@@ -183,6 +291,92 @@ pub fn discover_qagame_library(
             .or_else(|| check(&config.fs_basepath, "etmain"))
     {
         return Some((p, None));
+    }
+
+    // 5. Fallback: extract a matching candidate from mounted `.pk3` archives (e.g. `mp_bin.pk3`,
+    //    `legacy_*.pk3`) into `fs_homepath/<fs_game>/<candidate>` (#68).
+    if config.fs_homepath.as_os_str().is_empty() {
+        return None;
+    }
+
+    let mut search_games: Vec<(&str, Option<String>)> = vec![(&config.fs_game, None)];
+    if !fs_game_explicit
+        && config.fs_game.eq_ignore_ascii_case("etmain")
+        && (config.fs_homepath.join("legacy").is_dir()
+            || config.fs_basepath.join("legacy").is_dir())
+    {
+        search_games.push(("legacy", Some("legacy".to_owned())));
+    }
+
+    for (target_game, inferred) in search_games {
+        let trimmed_game = target_game.trim();
+        let mut game_comps = Path::new(trimmed_game).components();
+        if !matches!(
+            (game_comps.next(), game_comps.next()),
+            (Some(Component::Normal(_)), None)
+        ) {
+            continue;
+        }
+        let vfs_cfg = VfsConfig {
+            base_path: config.fs_basepath.clone(),
+            home_path: config.fs_homepath.clone(),
+            fs_game: trimmed_game.to_owned(),
+            fs_basegame: config.fs_basegame.clone(),
+        };
+        let Ok(vfs) = Vfs::mount(vfs_cfg) else {
+            continue;
+        };
+        for &rel in candidates {
+            let rel_path = Path::new(rel);
+            if !rel_path
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)))
+            {
+                continue;
+            }
+            let Ok(bytes) = vfs
+                .read_bytes(rel)
+                .or_else(|_| vfs.read_discoverable_bytes(rel))
+            else {
+                continue;
+            };
+            if bytes.is_empty() {
+                continue;
+            }
+            let dest = config.fs_homepath.join(trimmed_game).join(rel_path);
+            if let Some(parent) = dest.parent()
+                && fs::create_dir_all(parent).is_err()
+            {
+                continue;
+            }
+            let tmp_name = format!(
+                ".{}.tmp.{}",
+                dest.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("qagame"),
+                std::process::id()
+            );
+            let tmp_path = dest.with_file_name(tmp_name);
+            if fs::write(&tmp_path, &bytes).is_err() {
+                let _ = fs::remove_file(&tmp_path);
+                continue;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755));
+            }
+            if fs::rename(&tmp_path, &dest).is_err() {
+                let _ = fs::remove_file(&tmp_path);
+                continue;
+            }
+            tracing::info!(
+                candidate = rel,
+                dest = %dest.display(),
+                "extracted qagame library from .pk3 archive"
+            );
+            return Some((dest, inferred));
+        }
     }
 
     None
@@ -233,8 +427,11 @@ struct ServerState {
     open_files: HashMap<i32, OpenGameFile>,
     next_file_handle: i32,
     tag_files: Vec<LoadedTagFile>,
+    sounds: Vec<RegisteredSound>,
     vm_cvar_handles: Vec<String>,
     vm_cvar_index: HashMap<String, i32>,
+    rcon_redirect: Option<String>,
+    master_dirty: bool,
     fatal_game_error: Option<String>,
 }
 
@@ -309,13 +506,11 @@ impl ServerState {
         let _ = info.set("sv_hostname", &self.config.hostname);
         let _ = info.set("mapname", &self.world.map_name);
         let _ = info.set("protocol", &PROTOCOL_VERSION.to_string());
+        let _ = info.set("clients", &self.active_client_count().to_string());
         let _ = info.set("sv_maxclients", &self.effective_max_clients().to_string());
         let _ = info.set("g_gametype", &self.config.gametype.to_string());
         let _ = info.set("gamename", &self.config.fs_game);
-        let _ = info.set(
-            "version",
-            &format!("ET Legacy v2.83.2 ETGold/{ETGOLD_CLIENT_VERSION}"),
-        );
+        let _ = info.set("version", &server_version_string());
         let _ = info.set("sv_pure", if self.config.sv_pure { "1" } else { "0" });
         let _ = info.set(
             "sv_allowDownload",
@@ -325,8 +520,28 @@ impl ServerState {
                 "0"
             },
         );
+        let _ = info.set(
+            "g_needpass",
+            if self.config.g_password.is_empty() {
+                "0"
+            } else {
+                "1"
+            },
+        );
         if self.config.advertise_etgold_info {
             let _ = set_etgold_server_info(&mut info, self.mode, self.config.etgold_min_version);
+        }
+        // Append all live `CVAR_SERVERINFO` cvars (including mod-registered cvars like `P`,
+        // `g_antilag`, `g_friendlyFire`, `timelimit`, `mod_version`, `omnibot_playing`),
+        // preserving canonical casing while keeping dynamic core keys authoritative (#67).
+        for cvar in self.cvars.iter() {
+            if !cvar.flags().contains(CvarFlags::SERVERINFO) {
+                continue;
+            }
+            if info.contains_key(cvar.name()) {
+                continue;
+            }
+            let _ = info.set(cvar.name(), cvar.value());
         }
         info
     }
@@ -362,6 +577,15 @@ impl ServerState {
                 &self.pure_manifest.sv_referenced_pak_names_string(),
             );
         }
+        for cvar in self.cvars.iter() {
+            if !cvar.flags().contains(CvarFlags::SYSTEMINFO) {
+                continue;
+            }
+            if info.contains_key(cvar.name()) {
+                continue;
+            }
+            let _ = info.set(cvar.name(), cvar.value());
+        }
         info
     }
 
@@ -372,26 +596,84 @@ impl ServerState {
         self.world.set_configstring(CS_SYSTEMINFO, &systeminfo);
     }
 
+    fn sync_and_broadcast_info_configstrings(&mut self, flags: CvarFlags) {
+        if flags.contains(CvarFlags::SERVERINFO) {
+            let serverinfo = self.build_serverinfo().to_wire_string();
+            self.set_configstring(0, &serverinfo);
+        }
+        if flags.contains(CvarFlags::SYSTEMINFO) {
+            let systeminfo = self.build_systeminfo().to_wire_string();
+            self.set_configstring(CS_SYSTEMINFO, &systeminfo);
+        }
+    }
+
+    fn sync_config_from_cvar(&mut self, name: &str, value: &str) {
+        if sync_server_config_cvar(&mut self.config, name, value) {
+            self.master_dirty = true;
+        }
+        if name.eq_ignore_ascii_case("g_password") {
+            let needpass = if self.config.g_password.is_empty() {
+                "0"
+            } else {
+                "1"
+            };
+            let _ = self.cvars.force_set("g_needpass", needpass);
+            self.sync_and_broadcast_info_configstrings(CvarFlags::SERVERINFO);
+        } else if name.eq_ignore_ascii_case("sv_maxRate") {
+            let sv_max_rate = self.config.sv_max_rate;
+            for client in self.clients.iter_mut().flatten() {
+                client.update_rate_from_userinfo(sv_max_rate);
+            }
+        } else if name.eq_ignore_ascii_case("sv_etgoldRequiredMessage") {
+            let (msg, warn) = validate_etgold_required_message(Some(value));
+            if let Some(w) = warn {
+                tracing::warn!("{w}");
+            }
+            self.effective_etgold_message = msg;
+        }
+    }
+
     fn build_info_response_info(&self, challenge: Option<&str>) -> InfoString {
         let mut info = InfoString::new();
         if let Some(ch) = challenge {
             let _ = info.set("challenge", ch);
         }
+        let active_clients = self.active_client_count();
         let _ = info.set("protocol", &PROTOCOL_VERSION.to_string());
         let _ = info.set("hostname", &self.config.hostname);
         let _ = info.set("mapname", &self.world.map_name);
-        let _ = info.set("clients", &self.active_client_count().to_string());
+        let _ = info.set("clients", &active_clients.to_string());
+        let _ = info.set("g_humanplayers", &active_clients.to_string());
         let _ = info.set("sv_maxclients", &self.effective_max_clients().to_string());
+        let _ = info.set(
+            "sv_privateClients",
+            &self.config.sv_private_clients.to_string(),
+        );
+        let _ = info.set(
+            "g_needpass",
+            if self.config.g_password.is_empty() {
+                "0"
+            } else {
+                "1"
+            },
+        );
+        let _ = info.set("sv_minPing", &self.config.sv_min_ping.to_string());
+        let _ = info.set("sv_maxPing", &self.config.sv_max_ping.to_string());
+        let _ = info.set(
+            "sv_allowAnonymous",
+            if self.config.sv_allow_anonymous {
+                "1"
+            } else {
+                "0"
+            },
+        );
         let _ = info.set("gametype", &self.config.gametype.to_string());
         let _ = info.set("game", &self.config.fs_game);
         // ET:Legacy clients (`CL_ServerInfoPacketCheck`) refuse to connect unless the
         // `infoResponse` carries `gamename` = GAMENAME_STRING ("et"), as `SVC_Info` sends.
         let _ = info.set("gamename", "et");
         let _ = info.set("pure", if self.config.sv_pure { "1" } else { "0" });
-        let _ = info.set(
-            "version",
-            &format!("ET Legacy v2.83.2 ETGold/{ETGOLD_CLIENT_VERSION}"),
-        );
+        let _ = info.set("version", &server_version_string());
         if self.config.advertise_etgold_info {
             let _ = set_etgold_server_info(&mut info, self.mode, self.config.etgold_min_version);
         }
@@ -419,6 +701,20 @@ impl ServerState {
 
 impl GameEngineBridge for ServerState {
     fn print(&mut self, text: &str) {
+        if let Some(ref mut buf) = self.rcon_redirect
+            && buf.len() < MAX_RCON_REDIRECT_BYTES
+        {
+            let remaining = MAX_RCON_REDIRECT_BYTES - buf.len();
+            if text.len() <= remaining {
+                buf.push_str(text);
+            } else {
+                let mut end = remaining;
+                while end > 0 && !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                buf.push_str(&text[..end]);
+            }
+        }
         let trimmed = text.trim_end_matches(['\r', '\n']);
         if !trimmed.is_empty() {
             tracing::info!(target: "qagame", "{trimmed}");
@@ -443,27 +739,31 @@ impl GameEngineBridge for ServerState {
     ) -> (i32, i32, f32, i32, String) {
         let lower = name.to_ascii_lowercase();
         let cvar_flags = CvarFlags::from_bits_truncate(flags);
-        if self.cvars.get(&lower).is_none() {
-            let _ = self.cvars.register(&lower, default_value, cvar_flags);
-        } else if !cvar_flags.is_empty() {
-            self.cvars.add_flags(&lower, cvar_flags);
-        }
+        let prev_flags = self.cvars.get(name).map(Cvar::flags);
+        let prev_val = self.cvars.get_str(name).map(str::to_owned);
+        // Preserve canonical casing (`P` stays `P`) and let `CvarRegistry::register` merge flags,
+        // update `reset_value`, and apply any latched value (#67).
+        let _ = self.cvars.register(name, default_value, cvar_flags);
         let handle = if let Some(&h) = self.vm_cvar_index.get(&lower) {
             h
         } else {
             let h = (self.vm_cvar_handles.len() + 1) as i32;
-            self.vm_cvar_handles.push(lower.clone());
-            self.vm_cvar_index.insert(lower.clone(), h);
+            self.vm_cvar_handles.push(name.to_owned());
+            self.vm_cvar_index.insert(lower, h);
             h
         };
-        if let Some(cv) = self.cvars.get(&lower) {
-            (
-                handle,
-                cv.modification_count() as i32,
-                cv.as_f32(),
-                cv.as_i32(),
-                cv.as_str().to_owned(),
-            )
+        if let Some(cv) = self.cvars.get(name) {
+            let new_flags = cv.flags();
+            let mod_count = cv.modification_count() as i32;
+            let fval = cv.as_f32();
+            let ival = cv.as_i32();
+            let sval = cv.as_str().to_owned();
+            if new_flags.intersects(CvarFlags::SERVERINFO | CvarFlags::SYSTEMINFO)
+                && (prev_flags != Some(new_flags) || prev_val.as_deref() != Some(sval.as_str()))
+            {
+                self.sync_and_broadcast_info_configstrings(new_flags);
+            }
+            (handle, mod_count, fval, ival, sval)
         } else {
             let f = default_value.parse::<f32>().unwrap_or(0.0);
             let i = default_value.parse::<i32>().unwrap_or(f as i32);
@@ -484,7 +784,17 @@ impl GameEngineBridge for ServerState {
     }
 
     fn cvar_set(&mut self, name: &str, value: &str) {
-        let _ = self.cvars.force_set(name, value);
+        let prev_val = self.cvars.get_str(name).map(str::to_owned);
+        if let Ok(cv) = self.cvars.set(name, value) {
+            let flags = cv.flags();
+            let active_val = cv.value().to_owned();
+            if prev_val.as_deref() != Some(active_val.as_str()) {
+                self.sync_config_from_cvar(name, &active_val);
+                if flags.intersects(CvarFlags::SERVERINFO | CvarFlags::SYSTEMINFO) {
+                    self.sync_and_broadcast_info_configstrings(flags);
+                }
+            }
+        }
     }
 
     fn cvar_integer(&self, name: &str) -> i32 {
@@ -529,16 +839,38 @@ impl GameEngineBridge for ServerState {
 
     fn send_server_command(&mut self, client_num: i32, text: &str) {
         if client_num < 0 {
-            for client in self.clients.iter_mut().flatten() {
-                if matches!(
-                    client.state,
-                    ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
-                ) {
-                    let _ = client.queue_server_command(text);
+            for (slot_idx, slot) in self.clients.iter_mut().enumerate() {
+                if let Some(client) = slot.as_mut()
+                    && matches!(
+                        client.state,
+                        ClientSlotState::Connected
+                            | ClientSlotState::Primed
+                            | ClientSlotState::Active
+                    )
+                    && let Err(reason) = client.queue_server_command(text)
+                {
+                    tracing::warn!(
+                        client_num = slot_idx,
+                        %reason,
+                        "queuing client drop after server command overflow"
+                    );
+                    self.pending_drops.push((slot_idx, reason.to_owned()));
                 }
             }
-        } else if let Some(Some(client)) = self.clients.get_mut(client_num as usize) {
-            let _ = client.queue_server_command(text);
+        } else if let Ok(slot_idx) = usize::try_from(client_num)
+            && let Some(Some(client)) = self.clients.get_mut(slot_idx)
+            && matches!(
+                client.state,
+                ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
+            )
+            && let Err(reason) = client.queue_server_command(text)
+        {
+            tracing::warn!(
+                client_num = slot_idx,
+                %reason,
+                "queuing client drop after server command overflow"
+            );
+            self.pending_drops.push((slot_idx, reason.to_owned()));
         }
     }
 
@@ -1005,6 +1337,52 @@ impl GameEngineBridge for ServerState {
             .map(|t| (t.origin, t.axis))
     }
 
+    fn register_sound(&mut self, sample: &str, _compressed: bool) -> i32 {
+        let trimmed = sample.trim();
+        if trimmed.is_empty() {
+            return 0;
+        }
+        if let Some(pos) = self
+            .sounds
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case(trimmed))
+        {
+            return (pos + 1) as i32;
+        }
+        if self.sounds.len() >= MAX_REGISTERED_SOUNDS {
+            tracing::warn!(sample = trimmed, "MAX_REGISTERED_SOUNDS reached");
+            return 0;
+        }
+
+        let read_sound = |path: &str| -> Option<Vec<u8>> {
+            self.resolve_home_file_path(path)
+                .filter(|p| p.is_file())
+                .and_then(|p| fs::read(p).ok())
+                .or_else(|| self.vfs.read_bytes(path).ok())
+                .or_else(|| self.vfs.read_discoverable_bytes(path).ok())
+        };
+        let bytes = read_sound(trimmed).or_else(|| {
+            if trimmed.to_ascii_lowercase().ends_with(".wav") {
+                None
+            } else {
+                read_sound(&format!("{trimmed}.wav"))
+            }
+        });
+        let length_ms = bytes.as_deref().and_then(parse_wav_duration_ms).unwrap_or(0);
+        self.sounds.push(RegisteredSound {
+            name: trimmed.to_owned(),
+            length_ms,
+        });
+        self.sounds.len() as i32
+    }
+
+    fn get_sound_length(&self, sfx_handle: i32) -> i32 {
+        let Some(idx) = sfx_handle.checked_sub(1).and_then(|v| usize::try_from(v).ok()) else {
+            return 0;
+        };
+        self.sounds.get(idx).map_or(0, |s| s.length_ms)
+    }
+
     fn collision_world(&self) -> &dyn CollisionWorld {
         self.world.collision()
     }
@@ -1021,6 +1399,7 @@ pub struct DedicatedServer {
     challenges: ChallengeTable,
     master: MasterManager,
     rcon_guard: RconGuard,
+    oob_limiter: OobQueryLimiter,
     suspicion: SuspicionTracker,
     demo_buffer: RollingDemoBuffer,
     admin_review: AdminReviewState,
@@ -1046,7 +1425,9 @@ impl DedicatedServer {
         classic_game: Box<dyn GameHost>,
         native_game: Box<dyn GameHost>,
     ) -> Result<Self, ServerError> {
-        let transport = UdpTransport::bind(config.bind_addr, UdpTransportConfig::default())?;
+        let bind_addr = config.resolved_bind_addr().map_err(ServerError::Config)?;
+        config.bind_addr = bind_addr;
+        let transport = UdpTransport::bind(bind_addr, UdpTransportConfig::default())?;
         let vfs_cfg = VfsConfig {
             base_path: config.fs_basepath.clone(),
             home_path: config.fs_homepath.clone(),
@@ -1063,7 +1444,7 @@ impl DedicatedServer {
         }
 
         let mut startup_warnings = Vec::new();
-        let (effective_etgold_message, msg_warn) = config.resolved_etgold_required_message();
+        let (mut effective_etgold_message, msg_warn) = config.resolved_etgold_required_message();
         if let Some(warning) = msg_warn {
             tracing::warn!("{warning}");
             startup_warnings.push(warning);
@@ -1076,7 +1457,37 @@ impl DedicatedServer {
         let mut cvars = CvarRegistry::new();
         register_server_cvars(&mut cvars, &config, &effective_etgold_message);
 
-        let master = MasterManager::from_hostnames(&config.master_servers);
+        // Apply all CLI `+set*` cvars into `CvarRegistry` before `GAME_INIT` and sync `ServerConfig`
+        // so arbitrary mod cvars and engine settings take effect immediately (#67).
+        let initial_cvars = config.initial_cvars.clone();
+        for (name, value, raw_flags) in &initial_cvars {
+            let extra_flags = CvarFlags::from_bits_truncate(*raw_flags);
+            let _ = cvars.force_set(name, value);
+            if !extra_flags.is_empty() {
+                cvars.add_flags(name, extra_flags);
+            }
+            let _ = sync_server_config_cvar(&mut config, name, value);
+            if name.eq_ignore_ascii_case("sv_cheats") {
+                cvars.set_cheats_enabled(value.trim() != "0");
+            } else if name.eq_ignore_ascii_case("sv_etgoldRequiredMessage") {
+                let (msg, warn) = validate_etgold_required_message(Some(value));
+                if let Some(w) = warn {
+                    tracing::warn!("{w}");
+                    startup_warnings.push(w);
+                }
+                effective_etgold_message = msg;
+            }
+        }
+        let _ = cvars.force_set(
+            "g_needpass",
+            if config.g_password.is_empty() {
+                "0"
+            } else {
+                "1"
+            },
+        );
+
+        let master = MasterManager::from_slots(&config.effective_master_slots(), config.dedicated);
         let checksum_feed = 0x5EED_4784_i32;
         let pure_manifest = PureManifest::from_vfs(&mut vfs, checksum_feed, None);
         let max_slots = config.max_clients.clamp(1, NATIVE_MAX_CLIENTS);
@@ -1108,8 +1519,11 @@ impl DedicatedServer {
             open_files: HashMap::new(),
             next_file_handle: 1,
             tag_files: Vec::new(),
+            sounds: Vec::new(),
             vm_cvar_handles: Vec::new(),
             vm_cvar_index: HashMap::new(),
+            rcon_redirect: None,
+            master_dirty: false,
             fatal_game_error: None,
         };
         state.sync_info_configstrings();
@@ -1120,6 +1534,7 @@ impl DedicatedServer {
             challenges: ChallengeTable::new(),
             master,
             rcon_guard: RconGuard::new(),
+            oob_limiter: OobQueryLimiter::default(),
             suspicion: SuspicionTracker::default(),
             demo_buffer: RollingDemoBuffer::default(),
             admin_review: AdminReviewState::new(),
@@ -1419,6 +1834,7 @@ impl DedicatedServer {
         self.state.level_time_ms = 100;
         self.state.fatal_game_error = None;
         self.state.tag_files.clear();
+        self.state.sounds.clear();
         self.state.world.replace_map(&descriptor.name, collision);
 
         // Resize client table for the new map's max_clients. When transitioning from a larger
@@ -1503,20 +1919,26 @@ impl DedicatedServer {
                 .active_mut()
                 .run_frame(self.state.level_time_ms, &mut self.state)?;
         }
+        // Populate static entity baselines (`SV_CreateBaseline`) after map-load settle frames (#64).
+        let baseline_entities = self.hosts.active().snapshot_entities();
+        self.state.world.populate_baselines(&baseline_entities);
         self.state
             .pure_manifest
             .refresh_referenced_from_vfs(&self.state.vfs);
         self.state.sync_info_configstrings();
 
         // Re-register surviving clients with the newly initialized game host (matching
-        // `SV_SpawnServer` `GAME_CLIENT_CONNECT(..., firstTime = false)`).
+        // `SV_SpawnServer` `GAME_CLIENT_CONNECT(..., firstTime = false)`) and proactively send
+        // the new map's gamestate (#66).
         for slot_idx in surviving_slots {
             match self
                 .hosts
                 .active_mut()
                 .client_connect(slot_idx as i32, false, false, &mut self.state)
             {
-                Ok(None) => {}
+                Ok(None) => {
+                    self.send_gamestate_to_client(slot_idx, now);
+                }
                 Ok(Some(reason)) => {
                     if let Some(client) = self.state.clients[slot_idx].as_mut() {
                         let addr = client.addr;
@@ -1580,8 +2002,9 @@ impl DedicatedServer {
 
         self.expire_zombies_and_timeouts(now);
         self.record_demo_frame();
-        self.send_client_messages();
+        self.send_client_messages(now);
 
+        self.sync_master_if_dirty();
         for (target, pkt) in self.master.poll_due(now) {
             let _ = self.transport.send_to(&pkt, target);
         }
@@ -1590,9 +2013,137 @@ impl DedicatedServer {
         Ok(())
     }
 
-    /// Execute a console / RCON command string on the server, returning human-readable output.
+    /// Execute a console / RCON command string on the server (splitting `;`-chained commands and
+    /// enforcing a `vstr` recursion cap), returning human-readable output (#67).
     pub fn execute_console_command(&mut self, line: &str, now: Instant) -> String {
-        let trimmed = line.trim();
+        self.execute_console_command_inner(line, now, 0)
+    }
+
+    fn execute_console_command_inner(
+        &mut self,
+        line: &str,
+        now: Instant,
+        vstr_depth: usize,
+    ) -> String {
+        let pieces = split_console_commands(line);
+        if pieces.is_empty() {
+            return String::new();
+        }
+        let mut out = String::new();
+        for piece in pieces {
+            let part = self.execute_single_console_command(&piece, now, vstr_depth);
+            out.push_str(&part);
+        }
+        self.sync_master_if_dirty();
+        out
+    }
+
+    fn sync_master_if_dirty(&mut self) {
+        if !self.state.master_dirty {
+            return;
+        }
+        self.state.master_dirty = false;
+        self.master.set_dedicated(self.state.config.dedicated);
+        let slots = self.state.config.effective_master_slots();
+        for (idx, slot) in slots.iter().enumerate() {
+            let _ = self.master.set_slot(idx + 1, slot.as_deref());
+        }
+    }
+
+    /// Idempotently disconnect and zombie a single client slot, notifying `qagame` once when
+    /// initialized, transmitting reliable `disconnect "<reason>"` datagrams, and clearing any
+    /// active download (#66).
+    fn drop_client_slot(&mut self, slot_idx: usize, reason: &str, now: Instant) -> bool {
+        let is_live = self
+            .state
+            .clients
+            .get(slot_idx)
+            .and_then(Option::as_ref)
+            .is_some_and(|c| {
+                !matches!(c.state, ClientSlotState::Free | ClientSlotState::Zombie)
+            });
+        if !is_live {
+            return false;
+        }
+        if self.game_initialized {
+            let _ = self
+                .hosts
+                .active_mut()
+                .client_disconnect(slot_idx as i32, &mut self.state);
+        }
+        if let Some(Some(client)) = self.state.clients.get_mut(slot_idx) {
+            let addr = client.addr;
+            let dgrams = client.drop_with_reason(reason, now);
+            for d in dgrams {
+                let _ = self.transport.send_to(&d, addr);
+            }
+            client.download = None;
+        }
+        true
+    }
+
+    fn is_client_slot_live_and_undropped(&self, slot_idx: usize) -> bool {
+        let live = self
+            .state
+            .clients
+            .get(slot_idx)
+            .and_then(Option::as_ref)
+            .is_some_and(|c| {
+                !matches!(c.state, ClientSlotState::Free | ClientSlotState::Zombie)
+            });
+        live && !self
+            .state
+            .pending_drops
+            .iter()
+            .any(|(idx, _)| *idx == slot_idx)
+    }
+
+    fn set_console_cvar(
+        &mut self,
+        name: &str,
+        value: &str,
+        extra_flags: CvarFlags,
+        latched: bool,
+    ) -> String {
+        let prev_val = self.state.cvars.get_str(name).map(str::to_owned);
+        let prev_flags = self.state.cvars.get(name).map(Cvar::flags);
+        let res = if latched {
+            self.state.cvars.set_latched(name, value)
+        } else {
+            self.state.cvars.set_with_flags(name, value, extra_flags)
+        };
+        match res {
+            Ok(cv) => {
+                let canonical = cv.name().to_owned();
+                let active_val = cv.value().to_owned();
+                let pending_latch = cv.latched_value().map(str::to_owned);
+                let flags = cv.flags();
+                let active_changed = prev_val.as_deref() != Some(active_val.as_str());
+                let flags_changed = prev_flags != Some(flags);
+                if active_changed {
+                    self.state.sync_config_from_cvar(&canonical, &active_val);
+                }
+                if (active_changed || flags_changed)
+                    && flags.intersects(CvarFlags::SERVERINFO | CvarFlags::SYSTEMINFO)
+                {
+                    self.state.sync_and_broadcast_info_configstrings(flags);
+                }
+                if pending_latch.is_some() {
+                    format!("\"{canonical}\" will be changed upon restarting.\n")
+                } else {
+                    format!("\"{canonical}\" set to \"{active_val}\"\n")
+                }
+            }
+            Err(err) => format!("{err}\n"),
+        }
+    }
+
+    fn execute_single_console_command(
+        &mut self,
+        trimmed: &str,
+        now: Instant,
+        vstr_depth: usize,
+    ) -> String {
         if trimmed.is_empty() {
             return String::new();
         }
@@ -1628,17 +2179,31 @@ impl DedicatedServer {
         }
         if cmd.eq_ignore_ascii_case("kick") && args.argc() >= 2 {
             let target = args.argv(1);
-            let mut kicked = Vec::new();
-            for slot in self.state.clients.iter_mut() {
-                if let Some(c) = slot.as_mut()
-                    && (c.name().eq_ignore_ascii_case(target) || c.client_num.to_string() == target)
-                {
-                    let addr = c.addr;
-                    let name = c.name().to_owned();
-                    let dgrams = c.drop_with_reason("was kicked", now);
-                    for d in dgrams {
-                        let _ = self.transport.send_to(&d, addr);
+            let matches: Vec<(usize, String)> = self
+                .state
+                .clients
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, slot)| {
+                    let c = slot.as_ref()?;
+                    if !matches!(
+                        c.state,
+                        ClientSlotState::Connected
+                            | ClientSlotState::Primed
+                            | ClientSlotState::Active
+                    ) {
+                        return None;
                     }
+                    if c.name().eq_ignore_ascii_case(target) || c.client_num.to_string() == target {
+                        Some((idx, c.name().to_owned()))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let mut kicked = Vec::new();
+            for (slot_idx, name) in matches {
+                if self.drop_client_slot(slot_idx, "was kicked", now) {
                     kicked.push(name);
                 }
             }
@@ -1647,9 +2212,146 @@ impl DedicatedServer {
             }
             return format!("Kicked: {}\n", kicked.join(", "));
         }
+        if cmd.eq_ignore_ascii_case("clientkick") && args.argc() >= 2 {
+            let raw_slot = args.argv(1);
+            let reason = if args.argc() >= 3 {
+                args.args_from(2)
+            } else {
+                "was kicked".to_owned()
+            };
+            if let Ok(slot_idx) = raw_slot.parse::<usize>()
+                && self.drop_client_slot(slot_idx, &reason, now)
+            {
+                return format!("Kicked client {slot_idx}\n");
+            }
+            return format!("Client slot '{raw_slot}' is not active.\n");
+        }
+        if cmd.eq_ignore_ascii_case("kickall") {
+            let reason = if args.argc() >= 2 {
+                args.args_from(1)
+            } else {
+                "was kicked".to_owned()
+            };
+            let slots: Vec<usize> = self
+                .state
+                .clients
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, slot)| {
+                    let c = slot.as_ref()?;
+                    matches!(
+                        c.state,
+                        ClientSlotState::Connected
+                            | ClientSlotState::Primed
+                            | ClientSlotState::Active
+                    )
+                    .then_some(idx)
+                })
+                .collect();
+            let mut count = 0usize;
+            for slot_idx in slots {
+                if self.drop_client_slot(slot_idx, &reason, now) {
+                    count += 1;
+                }
+            }
+            return format!("Kicked {count} client(s).\n");
+        }
+        if cmd.eq_ignore_ascii_case("cvarlist") {
+            let prefix = if args.argc() >= 2 {
+                args.argv(1).to_ascii_lowercase()
+            } else {
+                String::new()
+            };
+            let mut out = String::new();
+            let mut count = 0usize;
+            for cvar in self.state.cvars.iter() {
+                if !prefix.is_empty() && !cvar.name().to_ascii_lowercase().starts_with(&prefix) {
+                    continue;
+                }
+                let f = cvar.flags();
+                let s = if f.contains(CvarFlags::SERVERINFO) { 'S' } else { ' ' };
+                let u = if f.contains(CvarFlags::USERINFO) { 'U' } else { ' ' };
+                let r = if f.contains(CvarFlags::ROM) { 'R' } else { ' ' };
+                let i = if f.contains(CvarFlags::INIT) { 'I' } else { ' ' };
+                let a = if f.contains(CvarFlags::ARCHIVE) { 'A' } else { ' ' };
+                let l = if f.contains(CvarFlags::LATCH) { 'L' } else { ' ' };
+                let c = if f.contains(CvarFlags::CHEAT) { 'C' } else { ' ' };
+                out.push_str(&format!(
+                    "{s}{u}{r}{i}{a}{l}{c} {} \"{}\"\n",
+                    cvar.name(),
+                    cvar.value()
+                ));
+                count += 1;
+            }
+            out.push_str(&format!("{count} total cvars\n"));
+            return out;
+        }
+        if cmd.eq_ignore_ascii_case("reset") && args.argc() >= 2 {
+            let name = args.argv(1).to_owned();
+            let prev_val = self.state.cvars.get_str(&name).map(str::to_owned);
+            return match self.state.cvars.reset(&name) {
+                Ok(cv) => {
+                    let canonical = cv.name().to_owned();
+                    let active_val = cv.value().to_owned();
+                    let pending_latch = cv.latched_value().map(str::to_owned);
+                    let flags = cv.flags();
+                    if prev_val.as_deref() != Some(active_val.as_str()) {
+                        self.state.sync_config_from_cvar(&canonical, &active_val);
+                        if flags.intersects(CvarFlags::SERVERINFO | CvarFlags::SYSTEMINFO) {
+                            self.state.sync_and_broadcast_info_configstrings(flags);
+                        }
+                    }
+                    if pending_latch.is_some() {
+                        format!("\"{canonical}\" will be reset upon restarting.\n")
+                    } else {
+                        format!("\"{canonical}\" reset to \"{active_val}\"\n")
+                    }
+                }
+                Err(err) => format!("{err}\n"),
+            };
+        }
+        if cmd.eq_ignore_ascii_case("serverinfo") {
+            let info = self.state.build_serverinfo();
+            let mut out = String::from("Server info settings:\n");
+            for (k, v) in info.iter() {
+                out.push_str(&format!("{k:<24} {v}\n"));
+            }
+            return out;
+        }
+        if cmd.eq_ignore_ascii_case("systeminfo") {
+            let info = self.state.build_systeminfo();
+            let mut out = String::from("System info settings:\n");
+            for (k, v) in info.iter() {
+                out.push_str(&format!("{k:<24} {v}\n"));
+            }
+            return out;
+        }
+        if cmd.eq_ignore_ascii_case("dumpuser") && args.argc() >= 2 {
+            let target = args.argv(1);
+            let found = self.state.clients.iter().flatten().find(|c| {
+                matches!(
+                    c.state,
+                    ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
+                ) && (c.client_num.to_string() == target || c.name().eq_ignore_ascii_case(target))
+            });
+            let Some(client) = found else {
+                return format!("Player '{target}' is not on the server.\n");
+            };
+            let mut out = String::from("userinfo\n--------\n");
+            for (k, v) in client.userinfo.iter() {
+                out.push_str(&format!("{k:<20} {v}\n"));
+            }
+            return out;
+        }
         if (cmd.eq_ignore_ascii_case("map") || cmd.eq_ignore_ascii_case("devmap"))
             && args.argc() >= 2
         {
+            let cheats = cmd.eq_ignore_ascii_case("devmap");
+            self.state.cvars.set_cheats_enabled(cheats);
+            let _ = self
+                .state
+                .cvars
+                .force_set("sv_cheats", if cheats { "1" } else { "0" });
             let map_name = args.argv(1).to_owned();
             let desc = self.map_descriptor(&map_name);
             return match self.load_map_from_vfs(&desc) {
@@ -1735,18 +2437,26 @@ impl DedicatedServer {
         {
             let name = args.argv(1).to_owned();
             let value = args.args_from(2);
-            if self.state.cvars.get(&name).is_none() {
-                let _ = self.state.cvars.register(&name, &value, CvarFlags::empty());
+            let extra_flags = if cmd.eq_ignore_ascii_case("seta") {
+                CvarFlags::ARCHIVE
+            } else if cmd.eq_ignore_ascii_case("sets") {
+                CvarFlags::SERVERINFO
+            } else if cmd.eq_ignore_ascii_case("setu") {
+                CvarFlags::USERINFO
             } else {
-                let _ = self.state.cvars.force_set(&name, &value);
-            }
-            return format!("\"{name}\" set to \"{value}\"\n");
+                CvarFlags::empty()
+            };
+            let latched = cmd.eq_ignore_ascii_case("setl");
+            return self.set_console_cvar(&name, &value, extra_flags, latched);
         }
         if cmd.eq_ignore_ascii_case("vstr") && args.argc() >= 2 {
+            if vstr_depth >= MAX_VSTR_DEPTH {
+                tracing::warn!(depth = vstr_depth, "aborted recursive vstr expansion");
+                return "vstr recursion limit exceeded\n".to_owned();
+            }
             let name = args.argv(1);
             if let Some(val) = self.state.cvars.get_str(name).map(str::to_owned) {
-                self.state.send_console_command(0, &val);
-                return String::new();
+                return self.execute_console_command_inner(&val, now, vstr_depth + 1);
             }
             return format!("Cvar \"{name}\" not found\n");
         }
@@ -1784,8 +2494,10 @@ impl DedicatedServer {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
             {
-                self.state.send_console_command(0, &next_cmd);
-                return String::new();
+                if vstr_depth >= MAX_VSTR_DEPTH {
+                    return "vstr recursion limit exceeded\n".to_owned();
+                }
+                return self.execute_console_command_inner(&next_cmd, now, vstr_depth + 1);
             }
             if !self.state.config.map_rotation.is_empty() {
                 let current = &self.state.world.map_name;
@@ -1810,7 +2522,24 @@ impl DedicatedServer {
         self.state.cmd_args = args;
         match self.hosts.active_mut().console_command(&mut self.state) {
             Ok(true) => String::new(),
-            Ok(false) => format!("Unknown command \"{cmd}\"\n"),
+            Ok(false) => {
+                if let Some(cv) = self.state.cvars.get(&cmd) {
+                    if self.state.cmd_args.argc() == 1 {
+                        let canonical = cv.name().to_owned();
+                        let val = cv.value().to_owned();
+                        let def = cv.reset_value().to_owned();
+                        if let Some(latched) = cv.latched_value() {
+                            return format!(
+                                "\"{canonical}\" is:\"{val}\" default:\"{def}\" latched:\"{latched}\"\n"
+                            );
+                        }
+                        return format!("\"{canonical}\" is:\"{val}\" default:\"{def}\"\n");
+                    }
+                    let val = self.state.cmd_args.args_from(1);
+                    return self.set_console_cvar(&cmd, &val, CvarFlags::empty(), false);
+                }
+                format!("Unknown command \"{cmd}\"\n")
+            }
             Err(err) => format!("Game error: {err}\n"),
         }
     }
@@ -1822,19 +2551,8 @@ impl DedicatedServer {
             return;
         }
         self.shutting_down = true;
-        for slot in self.state.clients.iter_mut() {
-            if let Some(client) = slot.as_mut()
-                && matches!(
-                    client.state,
-                    ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
-                )
-            {
-                let addr = client.addr;
-                let dgrams = client.drop_with_reason("Server quit", now);
-                for d in dgrams {
-                    let _ = self.transport.send_to(&d, addr);
-                }
-            }
+        for slot_idx in 0..self.state.clients.len() {
+            let _ = self.drop_client_slot(slot_idx, "Server quit", now);
         }
         if self.game_initialized {
             self.hosts.active_mut().shutdown(false, &mut self.state);
@@ -1844,6 +2562,7 @@ impl DedicatedServer {
         for handle in open_handles {
             self.state.fs_close(handle);
         }
+        self.sync_master_if_dirty();
         for (target, pkt) in self.master.build_shutdown_packets() {
             let _ = self.transport.send_to(&pkt, target);
         }
@@ -1890,11 +2609,17 @@ impl DedicatedServer {
 
         match req {
             ServerOobRequest::GetInfo { challenge } => {
+                if !self.oob_limiter.allow(from.ip(), now) {
+                    return;
+                }
                 let info = self.state.build_info_response_info(challenge.as_deref());
                 let reply = build_info_response(&info);
                 let _ = self.transport.send_to(&reply, from);
             }
             ServerOobRequest::GetStatus { challenge } => {
+                if !self.oob_limiter.allow(from.ip(), now) {
+                    return;
+                }
                 let mut info = self.state.build_serverinfo();
                 if let Some(ch) = challenge {
                     let _ = info.set("challenge", &ch);
@@ -1921,9 +2646,16 @@ impl DedicatedServer {
                 ) {
                     RconVerdict::Allowed => {
                         tracing::info!(%from, command = %command, "rcon command executed");
-                        let output = self.execute_console_command(&command, now);
-                        let reply = build_oob_print_reply(&output);
-                        let _ = self.transport.send_to(&reply, from);
+                        self.state.rcon_redirect = Some(String::new());
+                        let mut output = self.execute_console_command(&command, now);
+                        let redirected = self.state.rcon_redirect.take().unwrap_or_default();
+                        if !redirected.is_empty() {
+                            output.push_str(&redirected);
+                        }
+                        for chunk in chunk_rcon_output(&output, MAX_RCON_CHUNK_BYTES) {
+                            let reply = build_oob_print_reply(chunk);
+                            let _ = self.transport.send_to(&reply, from);
+                        }
                     }
                     RconVerdict::Denied(msg) => {
                         let reply = build_oob_print_reply(msg);
@@ -1937,6 +2669,13 @@ impl DedicatedServer {
     }
 
     fn handle_direct_connect(&mut self, mut userinfo: InfoString, from: SocketAddr, now: Instant) {
+        // 0. Validate raw InfoString structure and length (#66).
+        if !InfoString::validate(&userinfo.to_wire_string()) {
+            let reply = build_oob_print_reply("Invalid userinfo.\n");
+            let _ = self.transport.send_to(&reply, from);
+            return;
+        }
+
         // 1. Validate protocol version.
         let protocol = userinfo
             .get("protocol")
@@ -1950,7 +2689,7 @@ impl DedicatedServer {
             return;
         }
 
-        // 2. Verify challenge token.
+        // 2. Verify challenge token (consumed on first verification to block replay, #66).
         let challenge = userinfo
             .get("challenge")
             .and_then(|v| v.trim().parse::<i32>().ok())
@@ -1972,14 +2711,35 @@ impl DedicatedServer {
             return;
         }
 
-        // 4. Parse client `qport`.
+        // 4. Validate `g_password` and check `sv_privatePassword` (#69).
+        let provided_password = userinfo.get("password").unwrap_or("");
+        let has_private_password = !self.state.config.sv_private_password.is_empty()
+            && provided_password == self.state.config.sv_private_password;
+        if !self.state.config.g_password.is_empty()
+            && provided_password != self.state.config.g_password
+            && !has_private_password
+        {
+            let reply = build_oob_print_reply("Invalid password\n");
+            let _ = self.transport.send_to(&reply, from);
+            return;
+        }
+
+        // 5. Parse client `qport` and strip/replace server-owned `ip` key (rejecting on overflow
+        //    so a ~1024 B userinfo cannot omit or spoof `ip`, #66).
         let qport = userinfo
             .get("qport")
             .and_then(|v| v.trim().parse::<i32>().ok())
             .map(|v| v as u16)
             .unwrap_or(0);
+        userinfo.remove("ip");
+        if userinfo.set("ip", &from.to_string()).is_err() {
+            let reply = build_oob_print_reply("Userinfo string too long.\n");
+            let _ = self.transport.send_to(&reply, from);
+            return;
+        }
 
-        // 5. Reuse existing slot for same `(addr, qport)` or allocate a free slot.
+        // 6. Reuse an active (non-Free, non-Zombie) slot for same `(addr, qport)`, enforce
+        //    `sv_maxClientsPerIp`, or allocate a free slot honoring `sv_privateClients` (#66, #69).
         let max_clients = self.state.effective_max_clients();
         let existing_slot = self
             .state
@@ -1987,21 +2747,64 @@ impl DedicatedServer {
             .iter()
             .take(max_clients)
             .position(|slot| {
-                slot.as_ref()
-                    .is_some_and(|c| c.addr == from && c.netchan.qport == qport)
+                slot.as_ref().is_some_and(|c| {
+                    c.addr == from
+                        && c.netchan.qport == qport
+                        && !matches!(c.state, ClientSlotState::Free | ClientSlotState::Zombie)
+                })
             });
+
+        if existing_slot.is_none() && self.state.config.sv_max_clients_per_ip > 0 {
+            let ip_count = self
+                .state
+                .clients
+                .iter()
+                .take(max_clients)
+                .filter(|slot| {
+                    slot.as_ref().is_some_and(|c| {
+                        c.addr.ip() == from.ip()
+                            && matches!(
+                                c.state,
+                                ClientSlotState::Connected
+                                    | ClientSlotState::Primed
+                                    | ClientSlotState::Active
+                            )
+                    })
+                })
+                .count();
+            if ip_count >= self.state.config.sv_max_clients_per_ip {
+                let reply = build_oob_print_reply("Too many connections from your IP address.\n");
+                let _ = self.transport.send_to(&reply, from);
+                return;
+            }
+        }
+
+        let private_slots = self.state.config.sv_private_clients.min(max_clients);
+        let start_slot = if has_private_password { 0 } else { private_slots };
         let slot_idx = match existing_slot {
-            Some(idx) => idx,
+            Some(idx) => {
+                if self.game_initialized {
+                    let _ = self
+                        .hosts
+                        .active_mut()
+                        .client_disconnect(idx as i32, &mut self.state);
+                }
+                idx
+            }
             None => {
-                match self
+                let found = self
                     .state
                     .clients
                     .iter()
+                    .enumerate()
                     .take(max_clients)
-                    .position(|slot| {
+                    .skip(start_slot)
+                    .find_map(|(idx, slot)| {
                         slot.as_ref()
                             .is_none_or(|c| c.state == ClientSlotState::Free)
-                    }) {
+                            .then_some(idx)
+                    });
+                match found {
                     Some(idx) => idx,
                     None => {
                         let reply = build_oob_print_reply("Server is full.\n");
@@ -2012,12 +2815,9 @@ impl DedicatedServer {
             }
         };
 
-        // Server-owned `ip` key required by `qagame` (`SV_UserinfoChanged`); overwrite any
-        // client-supplied value so clients cannot spoof their address.
-        let _ = userinfo.set("ip", &from.to_string());
-
         let mut client =
             ServerClient::new_connected(slot_idx, from, qport, challenge, userinfo, now);
+        client.update_rate_from_userinfo(self.state.config.sv_max_rate);
         client.pure_verified = !self.state.config.sv_pure;
         self.state.clients[slot_idx] = Some(client);
 
@@ -2101,38 +2901,81 @@ impl DedicatedServer {
         };
 
         let mut new_commands = Vec::new();
-        {
+        let (command_jump_too_large, ping_update) = {
             let Some(client) = self.state.clients[slot_idx].as_mut() else {
                 return;
             };
-            client.reliable_acknowledge = msg.reliable_acknowledge;
-            client.delta_message = if msg.delta_move {
-                msg.message_acknowledge
-            } else {
-                -1
-            };
-            client.force_no_delta = !msg.delta_move;
+            if !client.update_reliable_acknowledge(msg.reliable_acknowledge) {
+                tracing::debug!(
+                    client_num = slot_idx,
+                    %from,
+                    ack = msg.reliable_acknowledge,
+                    seq = client.reliable_sequence,
+                    "ignored client packet with out-of-range reliable_acknowledge"
+                );
+                return;
+            }
+            let ping_update = client.update_ping_from_ack(msg.message_acknowledge, now);
+            client.force_no_delta = msg.explicit_no_delta;
+            if msg.explicit_no_delta {
+                client.delta_message = -1;
+            } else if msg.delta_move {
+                client.delta_message = msg.message_acknowledge;
+            }
             client.last_server_id = msg.server_id;
 
+            let mut jump_too_large = false;
             let mut raw_iter = msg.reliable_command_bytes.into_iter();
             for (seq, cmd) in msg.reliable_commands {
                 let raw = raw_iter
                     .next()
                     .map(|(_, bytes)| bytes)
                     .unwrap_or_else(|| cmd.as_bytes().to_vec());
+                if client.is_client_command_jump_too_large(seq) {
+                    jump_too_large = true;
+                    break;
+                }
                 if client.record_client_command(seq, raw) {
                     new_commands.push(cmd);
                 }
             }
+            (jump_too_large, ping_update)
+        };
+
+        if let Some(ping_ms) = ping_update {
+            self.hosts
+                .active_mut()
+                .set_client_ping(slot_idx as i32, ping_ms);
         }
 
-        // Send initial gamestate if not yet sent (or if client echoed a stale server_id).
-        if !gamestate_already_sent || msg.server_id != self.state.server_id {
-            self.send_gamestate_to_client(slot_idx);
+        if command_jump_too_large {
+            self.drop_client_slot(slot_idx, "Client command overflow", now);
+            return;
+        }
+
+        let stale_server_id = msg.server_id != self.state.server_id;
+        // Send initial gamestate if not yet sent, or rate-limit resends on stale `server_id` (#66).
+        if !gamestate_already_sent {
+            self.send_gamestate_to_client(slot_idx, now);
+        } else if stale_server_id {
+            let can_resend = self.state.clients[slot_idx].as_ref().is_some_and(|c| {
+                !c.has_unsent_fragments() && c.can_resend_gamestate(now, GAMESTATE_RESEND_INTERVAL)
+            });
+            if can_resend {
+                self.send_gamestate_to_client(slot_idx, now);
+            }
         }
 
         for cmd in new_commands {
-            self.execute_client_command(slot_idx, &cmd, now);
+            if !self.is_client_slot_live_and_undropped(slot_idx) {
+                break;
+            }
+            self.execute_client_command(slot_idx, &cmd, stale_server_id, now);
+        }
+
+        // Skip stale-map `usercmds` and stop processing if client disconnected / was dropped (#66).
+        if stale_server_id || !self.is_client_slot_live_and_undropped(slot_idx) {
+            return;
         }
 
         // Feed incoming usercmds into the game host (`GAME_CLIENT_THINK`).
@@ -2160,6 +3003,9 @@ impl DedicatedServer {
                 // and the `serverTime 0` cmds a client sends before its first snapshot).
                 let newest_time = msg.usercmds.last().map_or(0, |c| c.server_time);
                 for mut cmd in msg.usercmds {
+                    if !self.is_client_slot_live_and_undropped(slot_idx) {
+                        break;
+                    }
                     let last_time = self.state.clients[slot_idx]
                         .as_ref()
                         .map_or(0, |c| c.last_raw_usercmd_time);
@@ -2206,36 +3052,46 @@ impl DedicatedServer {
         }
     }
 
-    fn send_gamestate_to_client(&mut self, slot_idx: usize) {
-        let (addr, dgrams) = {
+    fn send_gamestate_to_client(&mut self, slot_idx: usize, now: Instant) {
+        let sent = {
             let Some(client) = self.state.clients[slot_idx].as_mut() else {
                 return;
             };
+            let outgoing_seq = client.netchan.outgoing_sequence;
             let gs = self.state.world.build_gamestate(
                 slot_idx as i32,
                 client.reliable_sequence,
                 self.state.checksum_feed,
             );
-            let dgrams = match client.build_outbound_datagrams(
+            match client.build_paced_outbound_datagram(
                 Some(&gs),
                 None,
                 None,
                 self.state.world.baselines(),
+                now,
             ) {
-                Ok(d) => d,
-                Err(err) => {
-                    tracing::warn!(client_num = slot_idx, %err, "failed to build gamestate datagrams");
-                    Vec::new()
+                Ok(first) => {
+                    client.mark_gamestate_sent(outgoing_seq, now);
+                    Some((client.addr, first))
                 }
-            };
-            (client.addr, dgrams)
+                Err(err) => {
+                    tracing::warn!(client_num = slot_idx, %err, "failed to build gamestate datagram");
+                    None
+                }
+            }
         };
-        for d in dgrams {
-            let _ = self.transport.send_to(&d, addr);
+        if let Some((addr, dgram)) = sent {
+            let _ = self.transport.send_to(&dgram, addr);
         }
     }
 
-    fn execute_client_command(&mut self, slot_idx: usize, raw_cmd: &str, now: Instant) {
+    fn execute_client_command(
+        &mut self,
+        slot_idx: usize,
+        raw_cmd: &str,
+        stale_server_id: bool,
+        now: Instant,
+    ) {
         let args = CmdArgs::tokenize(raw_cmd);
         let cmd = args.argv(0);
         if cmd.is_empty() {
@@ -2243,15 +3099,7 @@ impl DedicatedServer {
         }
 
         if cmd.eq_ignore_ascii_case("disconnect") {
-            let _ = self
-                .hosts
-                .active_mut()
-                .client_disconnect(slot_idx as i32, &mut self.state);
-            if let Some(client) = self.state.clients[slot_idx].as_mut() {
-                client.state = ClientSlotState::Zombie;
-                client.zombie_since = Some(now);
-                client.download = None;
-            }
+            let _ = self.drop_client_slot(slot_idx, "disconnected", now);
             return;
         }
 
@@ -2277,20 +3125,6 @@ impl DedicatedServer {
                     self.state.pending_drops.push((slot_idx, reason));
                 }
             }
-            return;
-        }
-
-        if cmd.eq_ignore_ascii_case("userinfo") && args.argc() >= 2 {
-            let mut new_info = InfoString::parse(args.argv(1));
-            if let Some(client) = self.state.clients[slot_idx].as_mut() {
-                let _ = new_info.set("ip", &client.addr.to_string());
-                client.userinfo = new_info;
-                client.etgold_info = parse_userinfo_etgold(&client.userinfo);
-            }
-            let _ = self
-                .hosts
-                .active_mut()
-                .client_userinfo_changed(slot_idx as i32, &mut self.state);
             return;
         }
 
@@ -2321,18 +3155,114 @@ impl DedicatedServer {
                 && let Some(dl) = client.download.as_mut()
             {
                 dl.ack_block(block);
+                if dl.is_udp_complete() {
+                    client.download = None;
+                }
+            }
+            return;
+        }
+
+        if cmd.eq_ignore_ascii_case("wwwdl") {
+            let subcmd = args.argv(1);
+            let action = self.state.clients[slot_idx]
+                .as_mut()
+                .and_then(|c| c.download.as_mut())
+                .map_or(WwwdlAction::Ignored, |dl| {
+                    dl.handle_wwwdl(subcmd, self.state.config.sv_allow_download)
+                });
+            match action {
+                WwwdlAction::Continue | WwwdlAction::Ignored => {}
+                WwwdlAction::ClearDownload => {
+                    if let Some(client) = self.state.clients[slot_idx].as_mut() {
+                        client.download = None;
+                    }
+                }
+                WwwdlAction::Disconnect(reason) => {
+                    let _ = self.drop_client_slot(slot_idx, reason, now);
+                }
             }
             return;
         }
 
         if cmd.eq_ignore_ascii_case("stopdl") || cmd.eq_ignore_ascii_case("donedl") {
-            if let Some(client) = self.state.clients[slot_idx].as_mut() {
-                client.download = None;
-            }
+            let had_download = self.state.clients[slot_idx]
+                .as_mut()
+                .is_some_and(|client| client.download.take().is_some());
             if cmd.eq_ignore_ascii_case("donedl") {
-                self.send_gamestate_to_client(slot_idx);
+                let can_send = had_download
+                    || self.state.clients[slot_idx].as_ref().is_some_and(|c| {
+                        !c.has_unsent_fragments()
+                            && c.can_resend_gamestate(now, GAMESTATE_RESEND_INTERVAL)
+                    });
+                if can_send {
+                    self.send_gamestate_to_client(slot_idx, now);
+                }
             }
             return;
+        }
+
+        // Ignore stale-map `userinfo` and game commands until the client matches `server_id` (#66).
+        if stale_server_id {
+            return;
+        }
+
+        if cmd.eq_ignore_ascii_case("userinfo") && args.argc() >= 2 {
+            let raw_info = args.argv(1);
+            if !InfoString::validate(raw_info) {
+                tracing::debug!(client_num = slot_idx, "rejected malformed client userinfo");
+                return;
+            }
+            let mut new_info = InfoString::parse(raw_info);
+            new_info.remove("ip");
+            let should_notify = {
+                let Some(client) = self.state.clients[slot_idx].as_mut() else {
+                    return;
+                };
+                if new_info.set("ip", &client.addr.to_string()).is_err() {
+                    tracing::debug!(
+                        client_num = slot_idx,
+                        "rejected oversized client userinfo after adding server ip"
+                    );
+                    return;
+                }
+                client.userinfo = new_info;
+                client.etgold_info = parse_userinfo_etgold(&client.userinfo);
+                client.update_rate_from_userinfo(self.state.config.sv_max_rate);
+                let throttled = client.last_userinfo_broadcast_at.is_some_and(|prev| {
+                    now.saturating_duration_since(prev) < USERINFO_MIN_INTERVAL
+                });
+                if throttled {
+                    false
+                } else {
+                    client.last_userinfo_broadcast_at = Some(now);
+                    true
+                }
+            };
+            if should_notify {
+                let _ = self
+                    .hosts
+                    .active_mut()
+                    .client_userinfo_changed(slot_idx as i32, &mut self.state);
+            }
+            return;
+        }
+
+        if cmd.eq_ignore_ascii_case("say")
+            || cmd.eq_ignore_ascii_case("say_team")
+            || cmd.eq_ignore_ascii_case("say_buddy")
+        {
+            let throttled = self.state.clients[slot_idx].as_mut().is_some_and(|client| {
+                let too_fast = client
+                    .last_say_at
+                    .is_some_and(|prev| now.saturating_duration_since(prev) < SAY_MIN_INTERVAL);
+                if !too_fast {
+                    client.last_say_at = Some(now);
+                }
+                too_fast
+            });
+            if throttled {
+                return;
+            }
         }
 
         // Forward game-level client command to `GAME_CLIENT_COMMAND`.
@@ -2346,17 +3276,7 @@ impl DedicatedServer {
     fn process_pending_drops(&mut self, now: Instant) {
         let drops = std::mem::take(&mut self.state.pending_drops);
         for (slot_idx, reason) in drops {
-            let _ = self
-                .hosts
-                .active_mut()
-                .client_disconnect(slot_idx as i32, &mut self.state);
-            if let Some(Some(client)) = self.state.clients.get_mut(slot_idx) {
-                let addr = client.addr;
-                let dgrams = client.drop_with_reason(&reason, now);
-                for d in dgrams {
-                    let _ = self.transport.send_to(&d, addr);
-                }
-            }
+            let _ = self.drop_client_slot(slot_idx, &reason, now);
         }
     }
 
@@ -2384,6 +3304,7 @@ impl DedicatedServer {
         self.state.snap_flag_server_bit ^= SNAPFLAG_SERVERCOUNT;
         self.state.fatal_game_error = None;
         self.state.tag_files.clear();
+        self.state.sounds.clear();
         self.state.world.reset_entity_tokens();
         // Clear any linked entity colliders left over from before `map_restart` (`SV_ClearWorld`).
         for ent_num in 0..self.state.config.max_entities as i32 {
@@ -2406,6 +3327,9 @@ impl DedicatedServer {
                 .active_mut()
                 .run_frame(self.state.level_time_ms, &mut self.state)?;
         }
+        // Populate static entity baselines (`SV_CreateBaseline`) after map-restart settle frames (#64).
+        let baseline_entities = self.hosts.active().snapshot_entities();
+        self.state.world.populate_baselines(&baseline_entities);
 
         self.state.send_server_command(-1, "map_restart");
 
@@ -2466,7 +3390,11 @@ impl DedicatedServer {
     }
 
     fn process_pending_console_commands(&mut self, now: Instant) {
-        while let Some(cmd) = self.state.pending_console_cmds.pop_front() {
+        const MAX_PENDING_PER_TICK: usize = 256;
+        for _ in 0..MAX_PENDING_PER_TICK {
+            let Some(cmd) = self.state.pending_console_cmds.pop_front() else {
+                break;
+            };
             let output = self.execute_console_command(&cmd, now);
             let trimmed = output.trim();
             if trimmed.starts_with("Unknown command") || trimmed.starts_with("Failed") {
@@ -2532,10 +3460,189 @@ impl DedicatedServer {
         });
     }
 
-    fn send_client_messages(&mut self) {
+    fn send_client_messages(&mut self, now: Instant) {
+        let has_snapshot_clients = self.state.clients.iter().flatten().any(|c| {
+            matches!(c.state, ClientSlotState::Primed | ClientSlotState::Active)
+                && !c.has_unsent_fragments()
+        });
         let baselines: BTreeMap<u16, _> = self.state.world.baselines().clone();
+        let snapshot_entries = if has_snapshot_clients {
+            self.hosts.active().snapshot_entities_with_meta()
+        } else {
+            Vec::new()
+        };
 
         for slot_idx in 0..self.state.clients.len() {
+            // 1. Drain any staged paced Netchan fragments first per client rate budget (#66).
+            let fragment_to_send = {
+                let Some(client) = self.state.clients[slot_idx].as_mut() else {
+                    continue;
+                };
+                if !matches!(
+                    client.state,
+                    ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
+                ) {
+                    continue;
+                }
+                if client.has_unsent_fragments() {
+                    let next = client.poll_next_fragment(now).map(|d| (client.addr, d));
+                    Some((next, client.has_unsent_fragments()))
+                } else {
+                    None
+                }
+            };
+            if let Some((maybe_dgram, still_has_fragments)) = fragment_to_send {
+                if let Some((addr, dgram)) = maybe_dgram {
+                    let _ = self.transport.send_to(&dgram, addr);
+                }
+                if still_has_fragments {
+                    continue;
+                }
+            }
+
+            let Some((client_state, client_profile, outgoing_seq, reliable_seq)) =
+                self.state.clients[slot_idx].as_ref().and_then(|c| {
+                    matches!(c.state, ClientSlotState::Primed | ClientSlotState::Active)
+                        .then_some((
+                            c.state,
+                            c.profile,
+                            c.netchan.outgoing_sequence,
+                            c.reliable_sequence,
+                        ))
+                })
+            else {
+                continue;
+            };
+
+            // 2. Poll active `.pk3` download transfer (#65).
+            let dl_msg: Option<DownloadMessage> = {
+                let Some(client) = self.state.clients[slot_idx].as_mut() else {
+                    continue;
+                };
+                let msg = client
+                    .download
+                    .as_mut()
+                    .and_then(|dl| dl.next_message_at(now));
+                if client
+                    .download
+                    .as_ref()
+                    .is_some_and(ClientDownload::is_udp_complete)
+                {
+                    client.download = None;
+                }
+                msg
+            };
+
+            // 3. Emit snapshots for BOTH `Active` and `Primed` clients when no download block
+            //    is being streamed (`SNAPFLAG_NOT_ACTIVE` for `Primed`), honoring `SVF_*`,
+            //    bmodel AABB PVS, `GAME_SNAPSHOT_CALLBACK_EXT`, `ps.client_num`, and the 256-entity
+            //    Classic snapshot cap (#64, #69).
+            let snap = if dl_msg.is_none() {
+                let ps = self.hosts.active().client_player_state(slot_idx as i32);
+                if let Some(client) = self.state.clients[slot_idx].as_mut() {
+                    // `PERS_SCORE = 0` in `persEnum_t` (#69).
+                    client.score = i32::from(ps.persistant[0]);
+                }
+                let view_client_num = ps.client_num;
+                let (view_cluster, view_area, area_mask) = {
+                    let world = self.state.world.collision();
+                    let leaf = world.point_leafnum(ps.origin);
+                    let cluster = world.leaf_cluster(leaf);
+                    let area = world.leaf_area(leaf);
+                    let mut mask = vec![0u8; MAX_MAP_AREA_BYTES];
+                    let mask_len = world.write_area_bits(area, &mut mask);
+                    mask.truncate(mask_len.max(1));
+                    (cluster, area, mask)
+                };
+
+                let classic_cap = matches!(
+                    client_profile,
+                    ProtocolProfile::Et260b | ProtocolProfile::EtLegacy
+                );
+                let max_snap_entities = if classic_cap {
+                    MAX_SNAPSHOT_ENTITIES
+                } else {
+                    usize::MAX
+                };
+                let mut visible_entities = Vec::with_capacity(
+                    snapshot_entries.len().min(MAX_SNAPSHOT_ENTITIES),
+                );
+                for entry in &snapshot_entries {
+                    if (entry.sv_flags & SVF_NOCLIENT) != 0 {
+                        continue;
+                    }
+                    if entry.entity.number == view_client_num {
+                        continue;
+                    }
+                    if (entry.sv_flags & SVF_SINGLECLIENT) != 0
+                        && entry.single_client != view_client_num
+                    {
+                        continue;
+                    }
+                    if (entry.sv_flags & SVF_NOTSINGLECLIENT) != 0
+                        && entry.single_client == view_client_num
+                    {
+                        continue;
+                    }
+                    if (entry.sv_flags & SVF_CLIENTMASK) != 0 {
+                        let mask = if entry.client_mask != 0 {
+                            entry.client_mask
+                        } else {
+                            u64::from(entry.single_client as u32)
+                        };
+                        if !(0..64).contains(&view_client_num)
+                            || (mask & (1u64 << view_client_num)) == 0
+                        {
+                            continue;
+                        }
+                    }
+                    if (entry.sv_flags & SVF_BROADCAST) == 0
+                        && !entry_visible_in_pvs(
+                            self.state.world.collision(),
+                            ps.origin,
+                            view_cluster,
+                            view_area,
+                            entry,
+                        )
+                    {
+                        continue;
+                    }
+                    if entry.snapshot_callback
+                        && !self.hosts.active_mut().snapshot_callback_ext(
+                            entry.entity.number,
+                            view_client_num,
+                            slot_idx as i32,
+                            &mut self.state,
+                        )
+                    {
+                        continue;
+                    }
+                    visible_entities.push(entry.entity);
+                    if visible_entities.len() >= max_snap_entities {
+                        break;
+                    }
+                }
+
+                let mut snap_flags = self.state.snap_flag_server_bit;
+                if client_state == ClientSlotState::Primed {
+                    snap_flags |= SNAPFLAG_NOT_ACTIVE;
+                }
+
+                Some(Snapshot {
+                    server_time: self.state.level_time_ms,
+                    message_num: outgoing_seq,
+                    delta_num: -1,
+                    snap_flags,
+                    area_mask,
+                    player_state: ps,
+                    entities: visible_entities,
+                    server_command_num: reliable_seq,
+                    valid: true,
+                })
+            } else {
+                None
+            };
+
             let Some(client) = self.state.clients[slot_idx].as_mut() else {
                 continue;
             };
@@ -2545,45 +3652,6 @@ impl DedicatedServer {
             ) {
                 continue;
             }
-
-            let dl_msg: Option<DownloadMessage> = client
-                .download
-                .as_mut()
-                .and_then(ClientDownload::next_message);
-
-            let snap = if client.state == ClientSlotState::Active && dl_msg.is_none() {
-                let ps = self.hosts.active().client_player_state(slot_idx as i32);
-                let leaf = self.state.world.collision().point_leafnum(ps.origin);
-                let area = self.state.world.collision().leaf_area(leaf);
-                let mut area_mask = vec![0u8; MAX_MAP_AREA_BYTES];
-                let mask_len = self
-                    .state
-                    .world
-                    .collision()
-                    .write_area_bits(area, &mut area_mask);
-                area_mask.truncate(mask_len.max(1));
-
-                let visible_entities = self.hosts.active().snapshot_entities_for_client(
-                    slot_idx as i32,
-                    ps.origin,
-                    self.state.world.collision(),
-                );
-
-                Some(Snapshot {
-                    server_time: self.state.level_time_ms,
-                    message_num: client.netchan.outgoing_sequence,
-                    delta_num: -1,
-                    snap_flags: self.state.snap_flag_server_bit,
-                    area_mask,
-                    player_state: ps,
-                    entities: visible_entities,
-                    server_command_num: client.reliable_sequence,
-                    valid: true,
-                })
-            } else {
-                None
-            };
-
             if dl_msg.is_none()
                 && snap.is_none()
                 && client.reliable_sent == client.reliable_sequence
@@ -2592,7 +3660,7 @@ impl DedicatedServer {
             }
 
             let addr = client.addr;
-            let debug_info = (self.frame_count % 20 == 0).then(|| {
+            let debug_info = (self.frame_count.is_multiple_of(20)).then(|| {
                 snap.as_ref().map(|s| {
                     (
                         s.player_state.command_time,
@@ -2610,8 +3678,15 @@ impl DedicatedServer {
                     )
                 })
             });
-            match client.build_outbound_datagrams(None, dl_msg.as_ref(), snap, &baselines) {
-                Ok(dgrams) => {
+            match client.build_paced_outbound_datagram(
+                None,
+                dl_msg.as_ref(),
+                snap,
+                &baselines,
+                now,
+            ) {
+                Ok(dgram) => {
+                    let has_more_fragments = client.has_unsent_fragments();
                     if let Some(Some((
                         cmd_time,
                         pm_type,
@@ -2642,25 +3717,191 @@ impl DedicatedServer {
                             rel_seq,
                             rel_ack,
                             ents,
-                            dgrams = dgrams.len(),
+                            fragmented = has_more_fragments,
                             "snapshot heartbeat"
                         );
                     }
-                    for d in dgrams {
-                        let _ = self.transport.send_to(&d, addr);
-                    }
+                    let _ = self.transport.send_to(&dgram, addr);
                 }
                 Err(err) => {
                     tracing::warn!(
                         client_num = slot_idx,
                         %addr,
                         %err,
-                        "failed to build outbound snapshot datagrams"
+                        "failed to build outbound snapshot datagram"
                     );
                 }
             }
         }
     }
+}
+
+/// Evaluate BSP leaf-cluster PVS and area-portal visibility across an entity's world AABB
+/// (`absmin..absmax`), falling back to `in_pvs(view_origin, entity.pos.tr_base)` for point
+/// entities or empty leaf lists (#64).
+fn entry_visible_in_pvs(
+    world: &dyn CollisionWorld,
+    view_origin: Vec3,
+    view_cluster: i32,
+    view_area: i32,
+    entry: &SnapshotEntityEntry,
+) -> bool {
+    let valid_aabb = entry.absmin.x < entry.absmax.x
+        && entry.absmin.y < entry.absmax.y
+        && entry.absmin.z < entry.absmax.z;
+    if !valid_aabb {
+        return world.in_pvs(view_origin, entry.entity.pos.tr_base);
+    }
+    let leaves = world.box_leafnums(entry.absmin, entry.absmax, 128);
+    if leaves.is_empty() {
+        return world.in_pvs(view_origin, entry.entity.pos.tr_base);
+    }
+    if let Some(pvs) = world.cluster_pvs(view_cluster) {
+        leaves.into_iter().any(|leaf| {
+            let cluster = world.leaf_cluster(leaf);
+            if cluster < 0 {
+                return false;
+            }
+            let area = world.leaf_area(leaf);
+            if view_area >= 0 && area >= 0 && !world.areas_connected(view_area, area) {
+                return false;
+            }
+            let byte_idx = (cluster as usize) >> 3;
+            let bit = 1u8 << ((cluster as usize) & 7);
+            pvs.get(byte_idx).is_some_and(|&b| (b & bit) != 0)
+        })
+    } else {
+        leaves.into_iter().any(|leaf| {
+            let area = world.leaf_area(leaf);
+            view_area < 0 || area < 0 || world.areas_connected(view_area, area)
+        })
+    }
+}
+
+/// Split RCON output text into chunks of at most `max_bytes` UTF-8 bytes so every OOB `print\n`
+/// UDP datagram stays `<= 1300` bytes (`SV_FlushRedirect`, #67).
+fn chunk_rcon_output(text: &str, max_bytes: usize) -> Vec<&str> {
+    if text.is_empty() || max_bytes == 0 {
+        return vec![""];
+    }
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    while start < text.len() {
+        let remaining = text.len() - start;
+        if remaining <= max_bytes {
+            chunks.push(&text[start..]);
+            break;
+        }
+        let mut end = start + max_bytes;
+        while end > start && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end == start {
+            end = text[start..]
+                .chars()
+                .next()
+                .map_or(text.len(), |c| start + c.len_utf8());
+        } else if let Some(nl) = text[start..end].rfind('\n')
+            && nl > 0
+        {
+            // Prefer splitting on a newline boundary so RCON lines are not broken mid-row.
+            end = start + nl + 1;
+        }
+        chunks.push(&text[start..end]);
+        start = end;
+    }
+    chunks
+}
+
+/// Synchronize engine-owned [`ServerConfig`] fields when a matching cvar changes.
+///
+/// Returns `true` if master server configuration (`dedicated` or `sv_master1..5`) changed.
+fn sync_server_config_cvar(config: &mut ServerConfig, name: &str, value: &str) -> bool {
+    let mut master_changed = false;
+    if name.eq_ignore_ascii_case("sv_hostname") {
+        config.hostname = value.to_owned();
+    } else if name.eq_ignore_ascii_case("sv_maxclients") {
+        if let Ok(n) = value.trim().parse::<usize>() {
+            config.max_clients = n;
+        }
+    } else if name.eq_ignore_ascii_case("sv_maxClientsPerIp") {
+        if let Ok(n) = value.trim().parse::<usize>() {
+            config.sv_max_clients_per_ip = n;
+        }
+    } else if name.eq_ignore_ascii_case("sv_privateClients") {
+        if let Ok(n) = value.trim().parse::<usize>() {
+            config.sv_private_clients = n;
+        }
+    } else if name.eq_ignore_ascii_case("sv_privatePassword") {
+        config.sv_private_password = value.to_owned();
+    } else if name.eq_ignore_ascii_case("g_password") {
+        config.g_password = value.to_owned();
+    } else if name.eq_ignore_ascii_case("g_gametype") {
+        if let Ok(n) = value.trim().parse::<i32>() {
+            config.gametype = n;
+        }
+    } else if name.eq_ignore_ascii_case("sv_fps") {
+        if let Ok(n) = value.trim().parse::<u32>() {
+            config.sv_fps = n;
+        }
+    } else if name.eq_ignore_ascii_case("sv_pure") {
+        config.sv_pure = value.trim() != "0";
+    } else if name.eq_ignore_ascii_case("sv_allowDownload") {
+        config.sv_allow_download = value.trim() != "0";
+    } else if name.eq_ignore_ascii_case("sv_wwwDownload") {
+        config.sv_www_download = value.trim() != "0";
+    } else if name.eq_ignore_ascii_case("sv_wwwBaseURL") {
+        config.sv_www_base_url = value.to_owned();
+    } else if name.eq_ignore_ascii_case("sv_wwwDlDisconnected") {
+        config.sv_www_dl_disconnected = value.trim() != "0";
+    } else if name.eq_ignore_ascii_case("sv_wwwFallbackURL") {
+        config.sv_www_fallback_url = value.to_owned();
+    } else if name.eq_ignore_ascii_case("sv_timeout") {
+        if let Ok(secs) = value.trim().parse::<u64>() {
+            config.client_timeout = Duration::from_secs(secs);
+        }
+    } else if name.eq_ignore_ascii_case("sv_zombietime") {
+        if let Ok(secs) = value.trim().parse::<u64>() {
+            config.zombie_timeout = Duration::from_secs(secs);
+        }
+    } else if name.eq_ignore_ascii_case("sv_maxRate") {
+        if let Ok(rate) = value.trim().parse::<u32>() {
+            config.sv_max_rate = rate;
+        }
+    } else if name.eq_ignore_ascii_case("sv_minPing") {
+        if let Ok(p) = value.trim().parse::<i32>() {
+            config.sv_min_ping = p;
+        }
+    } else if name.eq_ignore_ascii_case("sv_maxPing") {
+        if let Ok(p) = value.trim().parse::<i32>() {
+            config.sv_max_ping = p;
+        }
+    } else if name.eq_ignore_ascii_case("sv_allowAnonymous") {
+        config.sv_allow_anonymous = value.trim() != "0";
+    } else if name.eq_ignore_ascii_case("rconPassword") {
+        config.rcon_password = value.to_owned();
+    } else if name.eq_ignore_ascii_case("dedicated") {
+        if let Ok(d) = value.trim().parse::<u8>() {
+            config.dedicated = d;
+            master_changed = true;
+        }
+    } else if name.eq_ignore_ascii_case("sv_mapRotation") {
+        config.map_rotation = value
+            .split([' ', ','])
+            .filter(|m| !m.is_empty())
+            .map(|m| config.descriptor_for_map(m, false, false))
+            .collect();
+    } else if let Some(slot_str) = name
+        .to_ascii_lowercase()
+        .strip_prefix("sv_master")
+        .map(str::to_owned)
+        && let Ok(slot) = slot_str.parse::<usize>()
+        && (1..=5).contains(&slot)
+    {
+        config.set_master_slot(slot, value);
+        master_changed = true;
+    }
+    master_changed
 }
 
 fn ext_matches_ci(ext_opt: Option<&str>, target: &str) -> bool {
@@ -2816,6 +4057,31 @@ fn register_server_cvars(
         CvarFlags::SERVERINFO | CvarFlags::LATCH,
     );
     let _ = cvars.register(
+        "sv_maxClientsPerIp",
+        &config.sv_max_clients_per_ip.to_string(),
+        CvarFlags::ARCHIVE,
+    );
+    let _ = cvars.register(
+        "sv_privateClients",
+        &config.sv_private_clients.to_string(),
+        CvarFlags::SERVERINFO,
+    );
+    let _ = cvars.register(
+        "sv_privatePassword",
+        &config.sv_private_password,
+        CvarFlags::empty(),
+    );
+    let _ = cvars.register("g_password", &config.g_password, CvarFlags::empty());
+    let _ = cvars.register(
+        "g_needpass",
+        if config.g_password.is_empty() {
+            "0"
+        } else {
+            "1"
+        },
+        CvarFlags::SERVERINFO,
+    );
+    let _ = cvars.register(
         "g_gametype",
         &config.gametype.to_string(),
         CvarFlags::SERVERINFO | CvarFlags::LATCH,
@@ -2824,8 +4090,68 @@ fn register_server_cvars(
     let _ = cvars.register(
         "sv_pure",
         if config.sv_pure { "1" } else { "0" },
-        CvarFlags::SYSTEMINFO,
+        CvarFlags::SYSTEMINFO | CvarFlags::SERVERINFO,
     );
+    let _ = cvars.register(
+        "sv_allowDownload",
+        if config.sv_allow_download { "1" } else { "0" },
+        CvarFlags::SERVERINFO | CvarFlags::ARCHIVE,
+    );
+    let _ = cvars.register(
+        "sv_wwwDownload",
+        if config.sv_www_download { "1" } else { "0" },
+        CvarFlags::ARCHIVE,
+    );
+    let _ = cvars.register(
+        "sv_wwwBaseURL",
+        &config.sv_www_base_url,
+        CvarFlags::ARCHIVE,
+    );
+    let _ = cvars.register(
+        "sv_wwwDlDisconnected",
+        if config.sv_www_dl_disconnected {
+            "1"
+        } else {
+            "0"
+        },
+        CvarFlags::ARCHIVE,
+    );
+    let _ = cvars.register(
+        "sv_wwwFallbackURL",
+        &config.sv_www_fallback_url,
+        CvarFlags::ARCHIVE,
+    );
+    let _ = cvars.register(
+        "sv_maxRate",
+        &config.sv_max_rate.to_string(),
+        CvarFlags::SERVERINFO | CvarFlags::ARCHIVE,
+    );
+    let _ = cvars.register(
+        "sv_minPing",
+        &config.sv_min_ping.to_string(),
+        CvarFlags::SERVERINFO | CvarFlags::ARCHIVE,
+    );
+    let _ = cvars.register(
+        "sv_maxPing",
+        &config.sv_max_ping.to_string(),
+        CvarFlags::SERVERINFO | CvarFlags::ARCHIVE,
+    );
+    let _ = cvars.register(
+        "sv_allowAnonymous",
+        if config.sv_allow_anonymous { "1" } else { "0" },
+        CvarFlags::SERVERINFO,
+    );
+    let _ = cvars.register(
+        "sv_timeout",
+        &config.client_timeout.as_secs().to_string(),
+        CvarFlags::ARCHIVE,
+    );
+    let _ = cvars.register(
+        "sv_zombietime",
+        &config.zombie_timeout.as_secs().to_string(),
+        CvarFlags::ARCHIVE,
+    );
+    let _ = cvars.register("rconPassword", &config.rcon_password, CvarFlags::empty());
     let _ = cvars.register(
         "fs_game",
         &config.fs_game,
@@ -2833,9 +4159,10 @@ fn register_server_cvars(
     );
     let _ = cvars.register("mapname", "", CvarFlags::SERVERINFO | CvarFlags::ROM);
     let _ = cvars.register("sv_serverid", "1", CvarFlags::SYSTEMINFO | CvarFlags::ROM);
+    let _ = cvars.register("sv_cheats", "0", CvarFlags::SYSTEMINFO | CvarFlags::ROM);
     let _ = cvars.register(
         "version",
-        &format!("ET Legacy v2.83.2 linux-x86_64 ETGold/{ETGOLD_CLIENT_VERSION}"),
+        &server_version_string(),
         CvarFlags::SERVERINFO | CvarFlags::ROM,
     );
     let _ = cvars.register(
@@ -2843,12 +4170,24 @@ fn register_server_cvars(
         &PROTOCOL_VERSION.to_string(),
         CvarFlags::SERVERINFO | CvarFlags::ROM,
     );
-    let _ = cvars.register("dedicated", "2", CvarFlags::INIT);
+    let _ = cvars.register("dedicated", &config.dedicated.to_string(), CvarFlags::INIT);
     let _ = cvars.register("gamename", &config.fs_game, CvarFlags::SERVERINFO | CvarFlags::ROM);
     let _ = cvars.register(
         "sv_etgoldRequiredMessage",
         effective_etgold_msg,
         CvarFlags::ARCHIVE,
+    );
+    let master_slots = config.effective_master_slots();
+    for (idx, slot) in master_slots.iter().enumerate() {
+        let name = format!("sv_master{}", idx + 1);
+        let val = slot.as_deref().unwrap_or("");
+        let _ = cvars.register(&name, val, CvarFlags::ARCHIVE);
+    }
+    // ET:Legacy `vm_ext.h` extension discovery sentinel (#68).
+    let _ = cvars.register(
+        "//trap_GetValue",
+        &game_import::TRAP_GETVALUE.to_string(),
+        CvarFlags::ROM | CvarFlags::NOTABCOMPLETE,
     );
 }
 
@@ -2866,16 +4205,16 @@ fn extract_raw_entity_lump(raw_bytes: &[u8], bsp: &BspMap) -> String {
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr};
-    use std::time::Duration;
 
     use etgold_net::{
-        ClientEvent, ConnectionState, ETGOLD_USERINFO_KEY, NetClient, NetClientConfig, OobPacket,
-        ServerPrint, UdpTransport, UdpTransportConfig, build_connect_packet, build_getchallenge,
-        build_getinfo, build_rcon, client_etgold_userinfo, parse_challenge_response,
-        parse_info_response, parse_oob_packet,
+        ClientEvent, ConnectionState, ETGOLD_USERINFO_KEY, EntityState, MAX_RELIABLE_COMMANDS,
+        NetClient, NetClientConfig, OobPacket, PlayerState, ServerPrint, build_connect_packet,
+        build_getchallenge, build_getinfo, build_rcon, client_etgold_userinfo,
+        parse_challenge_response, parse_info_response, parse_oob_packet,
     };
 
     use super::*;
+    use crate::challenge::CHALLENGE_MIN_INTERVAL;
     use crate::config::DEFAULT_ETGOLD_REQUIRED_MESSAGE;
 
     fn test_server_config() -> ServerConfig {
@@ -3022,14 +4361,43 @@ mod tests {
         }
         assert_eq!(server.active_client_count(), 0);
 
-        // 4. Connect WITH `etgold` key -> accepted (`connectResponse`).
+        // 4. Replaying the consumed challenge must be rejected (#66).
         let mut etgold_info = legacy_info;
         etgold_info
             .set(ETGOLD_USERINFO_KEY, &client_etgold_userinfo())
             .unwrap();
+        let replay_connect = build_connect_packet(&etgold_info).unwrap();
+        raw_client.send_to(&replay_connect, server_addr).unwrap();
+        server.tick(50, now).unwrap();
+        let (len, _) = raw_client
+            .recv_with_timeout(&mut buf, Duration::from_secs(1))
+            .unwrap()
+            .expect("replay rejection");
+        let replay_oob = parse_oob_packet(&buf[..len], server_addr, 0).unwrap();
+        assert!(matches!(
+            replay_oob,
+            OobPacket::Print(ref s) if s.contains("challenge")
+        ));
+        assert_eq!(server.active_client_count(), 0);
+
+        // 5. Request a fresh challenge and connect WITH `etgold` key -> accepted (`connectResponse`).
+        let t_fresh = now + CHALLENGE_MIN_INTERVAL;
+        raw_client
+            .send_to(&build_getchallenge(), server_addr)
+            .unwrap();
+        server.tick(50, t_fresh).unwrap();
+        let (len, _) = raw_client
+            .recv_with_timeout(&mut buf, Duration::from_secs(1))
+            .unwrap()
+            .expect("fresh challengeResponse");
+        let fresh_challenge = parse_challenge_response(&buf[..len]).unwrap().challenge;
+        assert_ne!(fresh_challenge, challenge);
+        etgold_info
+            .set("challenge", &fresh_challenge.to_string())
+            .unwrap();
         let etgold_connect = build_connect_packet(&etgold_info).unwrap();
         raw_client.send_to(&etgold_connect, server_addr).unwrap();
-        server.tick(50, now).unwrap();
+        server.tick(50, t_fresh).unwrap();
 
         let (len, _) = raw_client
             .recv_with_timeout(&mut buf, Duration::from_secs(1))
@@ -3214,5 +4582,623 @@ mod tests {
         server.state.fs_close(bsp_handle);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    struct MockVisibilityHost {
+        entries: Vec<SnapshotEntityEntry>,
+        view_client_num: i32,
+        score: i16,
+        callback_deny_ent: i32,
+    }
+
+    impl GameHost for MockVisibilityHost {
+        fn init(
+            &mut self,
+            _level_time: i32,
+            _random_seed: i32,
+            _restart: bool,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn shutdown(&mut self, _restart: bool, _engine: &mut dyn GameEngineBridge) {}
+        fn client_connect(
+            &mut self,
+            _client_num: i32,
+            _first_time: bool,
+            _is_bot: bool,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<Option<String>, ServerError> {
+            Ok(None)
+        }
+        fn client_begin(
+            &mut self,
+            _client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn client_userinfo_changed(
+            &mut self,
+            _client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn client_disconnect(
+            &mut self,
+            _client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn client_command(
+            &mut self,
+            _client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn client_think(
+            &mut self,
+            _client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn run_frame(
+            &mut self,
+            _level_time: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn console_command(
+            &mut self,
+            engine: &mut dyn GameEngineBridge,
+        ) -> Result<bool, ServerError> {
+            if engine.argv(0).eq_ignore_ascii_case("gprint_test") {
+                engine.print("captured from qagame\n");
+                return Ok(true);
+            }
+            Ok(false)
+        }
+        fn client_player_state(&self, _client_num: i32) -> PlayerState {
+            let mut ps = PlayerState {
+                client_num: self.view_client_num,
+                ..PlayerState::default()
+            };
+            ps.persistant[0] = self.score;
+            ps
+        }
+        fn snapshot_entities(&self) -> Vec<EntityState> {
+            self.entries.iter().map(|e| e.entity).collect()
+        }
+        fn snapshot_entities_with_meta(&self) -> Vec<SnapshotEntityEntry> {
+            self.entries.clone()
+        }
+        fn snapshot_callback_ext(
+            &mut self,
+            entity_num: i32,
+            _view_client_num: i32,
+            _real_client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> bool {
+            entity_num != self.callback_deny_ent
+        }
+    }
+
+    fn make_meta_entry(
+        number: i32,
+        sv_flags: i32,
+        single_client: i32,
+        client_mask: u64,
+        snapshot_callback: bool,
+    ) -> SnapshotEntityEntry {
+        SnapshotEntityEntry {
+            entity: EntityState {
+                number,
+                ..EntityState::default()
+            },
+            sv_flags,
+            single_client,
+            client_mask,
+            absmin: Vec3::ZERO,
+            absmax: Vec3::ZERO,
+            snapshot_callback,
+        }
+    }
+
+    #[test]
+    fn snapshot_filters_svf_flags_callbacks_spectator_client_num_classic_cap_and_primed_flag() {
+        let mut entries = vec![
+            make_meta_entry(0, 0, 0, 0, false), // slot_idx, must be included when viewing client 5
+            make_meta_entry(5, 0, 0, 0, false), // ps.client_num, must be excluded
+            make_meta_entry(10, SVF_NOCLIENT, 0, 0, false),
+            make_meta_entry(11, SVF_SINGLECLIENT, 5, 0, false),
+            make_meta_entry(12, SVF_SINGLECLIENT, 3, 0, false),
+            make_meta_entry(13, SVF_NOTSINGLECLIENT, 5, 0, false),
+            make_meta_entry(14, SVF_NOTSINGLECLIENT, 3, 0, false),
+            make_meta_entry(15, SVF_CLIENTMASK, 0, 1u64 << 5, false),
+            make_meta_entry(16, SVF_CLIENTMASK, 0, 1u64 << 2, false),
+            make_meta_entry(17, SVF_BROADCAST, 0, 0, true), // allowed by callback
+            make_meta_entry(18, SVF_BROADCAST, 0, 0, true), // denied by callback
+        ];
+        // Add extra entities to verify Classic MAX_SNAPSHOT_ENTITIES = 256 cap.
+        for ent_num in 100..400 {
+            entries.push(make_meta_entry(ent_num, SVF_BROADCAST, 0, 0, false));
+        }
+
+        let host = MockVisibilityHost {
+            entries,
+            view_client_num: 5,
+            score: 42,
+            callback_deny_ent: 18,
+        };
+        let mut server =
+            DedicatedServer::bind_with_game(test_server_config(), Box::new(host)).expect("bind");
+        let desc = MapDescriptor::classic("oasis");
+        server
+            .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
+            .expect("load map");
+
+        // Baselines must be populated after map-load settle frames (#64).
+        assert!(server.state.world.baseline(11).is_some());
+        assert!(server.state.world.baseline(17).is_some());
+
+        let now = Instant::now();
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 34567);
+        let mut uinfo = InfoString::new();
+        uinfo.set("name", "SpecPlayer").unwrap();
+        uinfo.set("etVersion", "ET Legacy v2.83").unwrap();
+        let mut client = ServerClient::new_connected(0, addr, 1111, 999, uinfo, now);
+        client.state = ClientSlotState::Primed;
+        client.pure_verified = true;
+        server.state.clients[0] = Some(client);
+
+        server.send_client_messages(now);
+
+        let slot = server.state.clients[0].as_ref().expect("slot 0");
+        assert_eq!(slot.score, 42, "score must sync from PERS_SCORE");
+        let snap = slot
+            .snapshot_ring
+            .iter()
+            .flatten()
+            .next()
+            .expect("Primed client must receive initial snapshot");
+        assert_ne!(
+            snap.snap_flags & SNAPFLAG_NOT_ACTIVE,
+            0,
+            "Primed snapshot must carry SNAPFLAG_NOT_ACTIVE"
+        );
+        assert_eq!(
+            snap.entities.len(),
+            MAX_SNAPSHOT_ENTITIES,
+            "Classic profile must cap snapshots at 256 entities"
+        );
+        let nums: Vec<i32> = snap.entities.iter().map(|e| e.number).collect();
+        assert!(nums.contains(&0));
+        assert!(!nums.contains(&5));
+        assert!(!nums.contains(&10));
+        assert!(nums.contains(&11));
+        assert!(!nums.contains(&12));
+        assert!(!nums.contains(&13));
+        assert!(nums.contains(&14));
+        assert!(nums.contains(&15));
+        assert!(!nums.contains(&16));
+        assert!(nums.contains(&17));
+        assert!(!nums.contains(&18));
+    }
+
+    #[test]
+    fn wwwdl_commands_and_protocol_hardening_work() {
+        let root = std::env::temp_dir().join(format!(
+            "etgold-server-wwwdl-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let pk3_path = root.join("etmain/custom.pk3");
+        fs::create_dir_all(pk3_path.parent().unwrap()).unwrap();
+        fs::write(&pk3_path, vec![0x5Au8; 2048]).unwrap();
+
+        let mut cfg = test_server_config();
+        cfg.sv_allow_download = true;
+        cfg.sv_www_download = true;
+        cfg.sv_www_base_url = "https://dl.example.com".to_owned();
+        cfg.sv_max_clients_per_ip = 1;
+        let mut server = DedicatedServer::bind(cfg).expect("bind");
+        let desc = MapDescriptor::classic("oasis");
+        server
+            .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
+            .unwrap();
+        let pak = etgold_vfs::PakInfo {
+            name: "custom".to_owned(),
+            game_dir: "etmain".to_owned(),
+            path: pk3_path,
+            checksum: 123,
+            pure_checksum: 456,
+            entry_count: 1,
+        };
+        server.state.pure_manifest = PureManifest::from_paks(77, vec![pak.clone()], vec![pak]);
+
+        let now = Instant::now();
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40001);
+        let mut uinfo = InfoString::new();
+        uinfo.set("name", "Downloader").unwrap();
+        uinfo.set("cl_wwwDownload", "1").unwrap();
+        let mut client = ServerClient::new_connected(0, addr, 2222, 1234, uinfo, now);
+        client.state = ClientSlotState::Primed;
+        server.state.clients[0] = Some(client);
+
+        server.execute_client_command(0, "download etmain/custom.pk3", false, now);
+        assert!(server.state.clients[0].as_ref().unwrap().download.is_some());
+        server.execute_client_command(0, "wwwdl ack", false, now);
+        assert!(server.state.clients[0].as_ref().unwrap().download.is_some());
+        server.execute_client_command(0, "wwwdl done", false, now);
+        assert!(server.state.clients[0].as_ref().unwrap().download.is_none());
+
+        // `wwwdl bbl8r` drops client cleanly into Zombie state.
+        server.execute_client_command(0, "download etmain/custom.pk3", false, now);
+        server.execute_client_command(0, "wwwdl bbl8r", false, now);
+        assert_eq!(
+            server.state.clients[0].as_ref().unwrap().state,
+            ClientSlotState::Zombie
+        );
+        // Dropping an already-Zombie slot is idempotent.
+        assert!(!server.drop_client_slot(0, "again", now));
+
+        // Reliable queue overflow queues a pending drop instead of discarding the error (#66).
+        let mut overflow_client =
+            ServerClient::new_connected(1, addr, 2223, 1235, InfoString::new(), now);
+        overflow_client.state = ClientSlotState::Active;
+        server.state.clients[1] = Some(overflow_client);
+        for i in 0..MAX_RELIABLE_COMMANDS {
+            server
+                .state
+                .send_server_command(1, &format!("print \"msg {i}\""));
+        }
+        assert!(
+            server
+                .state
+                .pending_drops
+                .iter()
+                .any(|(slot, reason)| *slot == 1 && reason.contains("overflow"))
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn console_chaining_vstr_cap_cvar_flags_serverinfo_sync_and_rcon_chunking() {
+        let host = MockVisibilityHost {
+            entries: Vec::new(),
+            view_client_num: 0,
+            score: 0,
+            callback_deny_ent: -1,
+        };
+        let mut cfg = test_server_config();
+        cfg.set_initial_cvar("custom_mod_cvar", "hello", CvarFlags::SERVERINFO.bits());
+        let mut server = DedicatedServer::bind_with_game(cfg, Box::new(host)).expect("bind");
+        let desc = MapDescriptor::classic("oasis");
+        server
+            .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
+            .unwrap();
+        let now = Instant::now();
+
+        // Initial CLI cvar landed in CvarRegistry and CS_SERVERINFO (#67).
+        assert_eq!(server.cvars().get_str("custom_mod_cvar"), Some("hello"));
+        assert_eq!(
+            server.state.build_serverinfo().get("custom_mod_cvar"),
+            Some("hello")
+        );
+
+        // `;`-chained commands execute in order and `vstr` recursion aborts cleanly (#67).
+        let chained = server.execute_console_command("set a \"vstr a\"; vstr a", now);
+        assert!(chained.contains("vstr recursion limit exceeded"));
+
+        // `ROM` cvars cannot be overwritten via console `set` or `G_CVAR_SET`; `LATCH` latches.
+        let rom_out = server.execute_console_command("set mapname hacked", now);
+        assert!(rom_out.contains("read-only"));
+        assert_eq!(server.cvars().get_str("mapname"), Some("oasis"));
+        let latch_out = server.execute_console_command("set sv_maxclients 16", now);
+        assert!(latch_out.contains("restarting"));
+
+        // `G_CVAR_REGISTER` preserves canonical uppercase `P` and updates `CS_SERVERINFO` (#67).
+        let _ = server
+            .state
+            .cvar_register("P", "1210", CvarFlags::SERVERINFO.bits());
+        assert_eq!(server.state.build_serverinfo().get("P"), Some("1210"));
+        assert!(server.state.get_serverinfo().contains("\\P\\1210"));
+
+        // Inspection commands (`cvarlist`, `serverinfo`, `systeminfo`, `reset`, `kickall`).
+        assert!(
+            server
+                .execute_console_command("cvarlist sv_", now)
+                .contains("sv_hostname")
+        );
+        assert!(
+            server
+                .execute_console_command("serverinfo", now)
+                .contains("sv_hostname")
+        );
+        assert!(
+            server
+                .execute_console_command("systeminfo", now)
+                .contains("sv_serverid")
+        );
+        assert!(
+            server
+                .execute_console_command("set sv_hostname Renamed", now)
+                .contains("Renamed")
+        );
+        let reset_out = server.execute_console_command("reset sv_hostname", now);
+        assert!(reset_out.contains("ETGold Loopback Test"));
+        assert!(
+            server
+                .execute_console_command("kickall", now)
+                .contains("Kicked 0")
+        );
+
+        // RCON redirect captures `G_PRINT` output and chunks replies to `<= 1300` bytes (#67).
+        server.state.rcon_redirect = Some(String::new());
+        let _ = server.execute_console_command("gprint_test", now);
+        let captured = server.state.rcon_redirect.take().unwrap_or_default();
+        assert_eq!(captured, "captured from qagame\n");
+
+        let huge_text = "player_row 0 100 50 VeryLongPlayerName 127.0.0.1:27960\n".repeat(80);
+        let chunks = chunk_rcon_output(&huge_text, MAX_RCON_CHUNK_BYTES);
+        assert!(chunks.len() > 1);
+        for chunk in &chunks {
+            let pkt = build_oob_print_reply(chunk);
+            assert!(
+                pkt.len() <= 1300,
+                "RCON reply datagram exceeded 1300 bytes: {}",
+                pkt.len()
+            );
+        }
+        assert_eq!(chunks.concat(), huge_text);
+    }
+
+    fn build_test_pcm_wav(sample_rate: u32, channels: u16, bits: u16, data_bytes: usize) -> Vec<u8> {
+        let byte_rate = sample_rate * u32::from(channels) * u32::from(bits / 8);
+        let block_align = channels * (bits / 8);
+        let riff_size = (36 + data_bytes) as u32;
+        let mut out = Vec::with_capacity(44 + data_bytes);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&riff_size.to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        out.extend_from_slice(&channels.to_le_bytes());
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&byte_rate.to_le_bytes());
+        out.extend_from_slice(&block_align.to_le_bytes());
+        out.extend_from_slice(&bits.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(data_bytes as u32).to_le_bytes());
+        out.resize(44 + data_bytes, 0);
+        out
+    }
+
+    fn write_stored_pk3_file(path: &Path, entry_name: &str, data: &[u8]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let crc = etgold_vfs::crc32_bytes(data);
+        let name_bytes = entry_name.as_bytes();
+        let mut out = Vec::new();
+        // Local file header
+        out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // stored
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+        let cd_offset = out.len() as u32;
+        // Central directory header
+        out.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        let cd_size = (out.len() as u32) - cd_offset;
+        // End of central directory
+        out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn trap_get_value_wav_sound_length_and_pk3_qagame_extraction() {
+        let root = std::env::temp_dir().join(format!(
+            "etgold-server-p68-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let basepath = root.join("base");
+        let homepath = root.join("home");
+        fs::create_dir_all(homepath.join("etmain/sound/vo")).unwrap();
+
+        // 1.5 seconds of 22050 Hz, 16-bit mono PCM = 66150 bytes.
+        let wav = build_test_pcm_wav(22_050, 1, 16, 66_150);
+        fs::write(homepath.join("etmain/sound/vo/alert.wav"), &wav).unwrap();
+        fs::write(homepath.join("etmain/sound/vo/corrupt.wav"), b"RIFFbad").unwrap();
+
+        let candidate = qagame_library_candidates()[0];
+        let payload = b"FAKE_QAGAME_BINARY_BYTES";
+        write_stored_pk3_file(&basepath.join("etmain/mp_bin.pk3"), candidate, payload);
+
+        let mut cfg = test_server_config();
+        cfg.fs_basepath = basepath;
+        cfg.fs_homepath = homepath.clone();
+
+        // `.pk3` extraction fallback extracts qagame into `fs_homepath/<fs_game>/<candidate>` (#68).
+        let (extracted, inferred) =
+            discover_qagame_library(&cfg, false).expect("extract qagame from pk3");
+        assert!(inferred.is_none());
+        assert_eq!(extracted, homepath.join("etmain").join(candidate));
+        assert_eq!(fs::read(&extracted).unwrap(), payload);
+
+        let mut server = DedicatedServer::bind_with_game(
+            cfg,
+            Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+        )
+        .expect("bind");
+
+        // `"//trap_GetValue" = "700"` with `ROM | NOTABCOMPLETE` (#68).
+        let trap_cv = server
+            .cvars()
+            .get("//trap_GetValue")
+            .expect("//trap_GetValue registered");
+        assert_eq!(trap_cv.value(), "700");
+        assert!(trap_cv.flags().contains(CvarFlags::ROM));
+        assert!(trap_cv.flags().contains(CvarFlags::NOTABCOMPLETE));
+
+        // WAV duration lookup (`G_REGISTERSOUND` / `G_GET_SOUND_LENGTH`, #68).
+        let h1 = server.state.register_sound("sound/vo/alert.wav", false);
+        assert!(h1 > 0);
+        assert_eq!(server.state.get_sound_length(h1), 1500);
+        assert_eq!(
+            server.state.register_sound("sound/vo/alert.wav", false),
+            h1
+        );
+        let h_bad = server.state.register_sound("sound/vo/corrupt.wav", false);
+        assert!(h_bad > 0);
+        assert_eq!(server.state.get_sound_length(h_bad), 0);
+        assert_eq!(server.state.get_sound_length(999), 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn browser_telemetry_passwords_private_slots_version_and_master_slots() {
+        let mut cfg = test_server_config();
+        cfg.max_clients = 2;
+        cfg.sv_private_clients = 1;
+        cfg.sv_private_password = "vip".to_owned();
+        cfg.g_password = "join".to_owned();
+        cfg.sv_min_ping = 10;
+        cfg.sv_max_ping = 250;
+        cfg.sv_allow_anonymous = true;
+        cfg.dedicated = 1;
+        cfg.set_master_slot(1, "127.0.0.1:27950");
+
+        let mut server = DedicatedServer::bind(cfg).expect("bind");
+        let desc = MapDescriptor {
+            name: "oasis".to_owned(),
+            is_egw_world: false,
+            max_clients: 2,
+            max_entities: CLASSIC_MAX_GENTITIES,
+            gametype: 2,
+            uses_vehicles: false,
+        };
+        server
+            .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
+            .unwrap();
+
+        // Consistent OS/arch version across cvars, serverinfo, and infoResponse (#69).
+        let expected_ver = server_version_string();
+        assert!(expected_ver.contains(std::env::consts::OS));
+        assert!(expected_ver.contains(std::env::consts::ARCH));
+        assert_eq!(
+            server.cvars().get_str("version"),
+            Some(expected_ver.as_str())
+        );
+        assert_eq!(
+            server.state.build_serverinfo().get("version"),
+            Some(expected_ver.as_str())
+        );
+        let info = server.state.build_info_response_info(Some("chal"));
+        assert_eq!(info.get("version"), Some(expected_ver.as_str()));
+        assert_eq!(info.get("g_needpass"), Some("1"));
+        assert_eq!(info.get("sv_privateClients"), Some("1"));
+        assert_eq!(info.get("g_humanplayers"), Some("0"));
+        assert_eq!(info.get("sv_minPing"), Some("10"));
+        assert_eq!(info.get("sv_maxPing"), Some("250"));
+        assert_eq!(info.get("sv_allowAnonymous"), Some("1"));
+
+        // Master manager respects `dedicated = 1` and syncs live `sv_master1` changes (#69).
+        let now = Instant::now();
+        assert!(server.master_mut().poll_due(now).is_empty());
+        let _ = server.execute_console_command("set sv_master2 127.0.0.1:27951", now);
+        assert_eq!(server.master_mut().targets().len(), 2);
+
+        let connect_helper =
+            |srv: &mut DedicatedServer, qport: &str, pw: &str, ts: Instant| -> OobPacket {
+                let sock = UdpTransport::bind(
+                    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                    UdpTransportConfig::default(),
+                )
+                .unwrap();
+                let addr = srv.local_addr();
+                sock.send_to(&build_getchallenge(), addr).unwrap();
+                srv.tick(50, ts).unwrap();
+                let mut buf = [0u8; 4096];
+                let (len, _) = sock
+                    .recv_with_timeout(&mut buf, Duration::from_secs(1))
+                    .unwrap()
+                    .expect("challengeResponse");
+                let ch = parse_challenge_response(&buf[..len]).unwrap().challenge;
+                let mut ui = InfoString::new();
+                ui.set("protocol", "84").unwrap();
+                ui.set("qport", qport).unwrap();
+                ui.set("challenge", &ch.to_string()).unwrap();
+                ui.set("name", "Player").unwrap();
+                if !pw.is_empty() {
+                    ui.set("password", pw).unwrap();
+                }
+                sock.send_to(&build_connect_packet(&ui).unwrap(), addr)
+                    .unwrap();
+                srv.tick(50, ts).unwrap();
+                let (len, _) = sock
+                    .recv_with_timeout(&mut buf, Duration::from_secs(1))
+                    .unwrap()
+                    .expect("connect reply");
+                parse_oob_packet(&buf[..len], addr, 0).unwrap()
+            };
+
+        // Wrong password rejected (#69).
+        let bad_pw = connect_helper(&mut server, "1001", "wrong", now);
+        assert!(matches!(bad_pw, OobPacket::Print(ref s) if s.contains("Invalid password")));
+
+        // 1st public client fills the single non-private slot.
+        assert_eq!(
+            connect_helper(&mut server, "1002", "join", now + Duration::from_millis(50)),
+            OobPacket::ConnectResponse
+        );
+        // 2nd public client sees "Server is full.\n" because 1 slot is reserved.
+        let full = connect_helper(&mut server, "1003", "join", now + Duration::from_millis(100));
+        assert!(matches!(full, OobPacket::Print(ref s) if s.contains("Server is full")));
+        // Client with `sv_privatePassword` claims the reserved private slot.
+        assert_eq!(
+            connect_helper(&mut server, "1004", "vip", now + Duration::from_millis(150)),
+            OobPacket::ConnectResponse
+        );
+        assert_eq!(server.active_client_count(), 2);
     }
 }

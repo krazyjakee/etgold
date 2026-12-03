@@ -191,7 +191,7 @@ intptr_t etgold_qagame_syscall(intptr_t cmd, ...) {
         case 29:
         /* 109: G_PERPENDICULARVECTOR(vec3_t dst, const vec3_t src) */
         case 109:
-        /* 704: TRAP_FORCE_CVAR(const char *cvarName, const char *value) */
+        /* 704: G_CVAR_SETDESCRIPTION(const char *cvarName, const char *description) */
         case 704:
             ARG_PTR(0);
             ARG_PTR(1);

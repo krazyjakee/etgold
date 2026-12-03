@@ -5,14 +5,23 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use etgold_net::{DL_FLAG_DISCON, DL_FLAG_URL, DownloadBlock, DownloadMessage};
 use etgold_vfs::{PakInfo, Vfs};
 
 /// UDP download block payload size (`MAX_DOWNLOAD_BLKSIZE` safe under `FRAGMENT_SIZE = 1300`).
 pub const MAX_DOWNLOAD_BLOCK_SIZE: usize = 1024;
-/// Maximum file size the server will stream to a client (512 MiB cap against OOM / abuse).
+/// Maximum number of unacknowledged UDP download blocks allowed in flight (`MAX_DOWNLOAD_WINDOW`).
+pub const MAX_DOWNLOAD_WINDOW: usize = 8;
+/// Maximum `.pk3` size eligible for UDP block streaming (`65534` data blocks + trailing 0-byte EOF
+/// block at index `65534`, strictly below `65535 == DLTYPE_WWW as u16` so block indices never wrap
+/// or collide with `DLTYPE_WWW = -1`). Larger files require HTTP (`sv_wwwDownload`).
+pub const MAX_UDP_DOWNLOAD_FILE_BYTES: u64 = 65_534 * (MAX_DOWNLOAD_BLOCK_SIZE as u64);
+/// Maximum file size the server will offer to a client (512 MiB cap against OOM / abuse).
 pub const MAX_DOWNLOAD_FILE_BYTES: u64 = 512 * 1024 * 1024;
+/// Retransmission timeout for unacknowledged in-flight UDP download blocks.
+pub const UDP_DOWNLOAD_RETRANSMIT_TIMEOUT: Duration = Duration::from_secs(1);
 /// Stock base `.pk3` names in `etmain/` that servers never offer for download.
 const STOCK_ETMAIN_PAKS: [&str; 4] = ["pak0", "pak1", "pak2", "mp_bin"];
 
@@ -176,6 +185,8 @@ impl PureManifest {
             );
         };
 
+        let mut attested_pures = HashSet::new();
+
         // Check module pure checksums before `@` (cgame / ui).
         for &tok in &rest[..at_pos] {
             let Ok(pure) = tok.parse::<i32>() else {
@@ -186,6 +197,7 @@ impl PureManifest {
                     "Unpure client detected. Invalid .PK3 files referenced!".to_owned(),
                 );
             }
+            attested_pures.insert(pure);
         }
 
         // Tokens after `@` are `<ref_pure_0> ... <ref_pure_N-1> <digest>`.
@@ -193,6 +205,13 @@ impl PureManifest {
         let Some((digest_tok, ref_toks)) = after_at.split_last() else {
             return PureVerifyResult::Invalid("missing pure checksum digest".to_owned());
         };
+        // Reject empty attested pak lists (`cp <server_id> @ <checksum_feed>`) whenever the server
+        // has paks loaded so unpure clients cannot bypass verification using the public feed (#65).
+        if ref_toks.is_empty() {
+            return PureVerifyResult::Invalid(
+                "Unpure client detected. No referenced .PK3 files attested!".to_owned(),
+            );
+        }
         let Ok(client_digest) = digest_tok.parse::<i32>() else {
             return PureVerifyResult::Invalid("malformed pure checksum digest".to_owned());
         };
@@ -207,6 +226,7 @@ impl PureManifest {
                     "Unpure client detected. Invalid .PK3 files referenced!".to_owned(),
                 );
             }
+            attested_pures.insert(pure);
             xor ^= pure;
         }
 
@@ -217,8 +237,69 @@ impl PureManifest {
             );
         }
 
+        // Verify the client attested every active map/mod pak referenced by the server (#65).
+        if !self.referenced_paks.is_empty()
+            && !self
+                .referenced_paks
+                .iter()
+                .all(|pak| attested_pures.contains(&pak.pure_checksum))
+        {
+            return PureVerifyResult::Invalid(
+                "Unpure client detected. Missing required .PK3 files!".to_owned(),
+            );
+        }
+
         PureVerifyResult::Valid
     }
+}
+
+/// Explicit state machine for an active per-client `.pk3` download (#65).
+#[derive(Debug)]
+pub enum ClientDownloadState {
+    /// Streaming UDP blocks with sliding window (`MAX_DOWNLOAD_WINDOW`) and retransmission.
+    Udp {
+        /// Next sequential block index to transmit (`0..=eof_block + 1`).
+        next_block: u32,
+        /// Highest block index acknowledged by client `nextdl <block>`, or `None` before block 0.
+        client_acked_block: Option<u32>,
+        /// Block index of the mandatory trailing 0-byte EOF block.
+        eof_block: u32,
+        /// `true` once the trailing 0-byte EOF block has been emitted for the current pass.
+        eof_sent: bool,
+        /// Timestamp when the most recent UDP block was sent (drives retransmission timeout).
+        last_send_at: Option<Instant>,
+    },
+    /// HTTP (`DLTYPE_WWW`) download redirect awaiting `wwwdl` lifecycle commands.
+    WwwPending {
+        /// One-shot `DownloadMessage::WwwRedirect` queued for transmission.
+        pending_redirect: Option<DownloadMessage>,
+        /// `true` once the client sent `wwwdl ack`.
+        acked: bool,
+        /// `true` if the active redirect already used `sv_wwwFallbackURL` (`DL_FLAG_URL`).
+        is_fallback: bool,
+        /// Optional fallback web page URL (`sv_wwwFallbackURL`) for `wwwdl fail`.
+        fallback_url: String,
+        /// Whether `DL_FLAG_DISCON` is enabled (`sv_wwwDlDisconnected`).
+        disconnected: bool,
+    },
+    /// Terminal error state (emits one-shot `DownloadMessage::Error`, then remains idle).
+    Error {
+        /// One-shot `DownloadMessage::Error` queued for transmission.
+        pending_error: Option<DownloadMessage>,
+    },
+}
+
+/// Action for the server to execute after processing a client `wwwdl <subcmd>` command (#65).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WwwdlAction {
+    /// Keep the download session active (e.g. `ack`, or transitioned to fallback URL / UDP).
+    Continue,
+    /// Download finished; clear `client.download = None` (e.g. `done`).
+    ClearDownload,
+    /// Drop the client cleanly with the given reason and clear `client.download`.
+    Disconnect(&'static str),
+    /// Command ignored (unknown subcommand or download is not in `WwwPending` state).
+    Ignored,
 }
 
 /// Active per-client `.pk3` download state (`SV_WriteDownloadToClient`).
@@ -230,14 +311,8 @@ pub struct ClientDownload {
     pub file_path: PathBuf,
     /// Total file size in bytes.
     pub total_size: i32,
-    /// Next sequential block index to transmit (`0`, `1`, ...).
-    pub next_block: u16,
-    /// Highest block index acknowledged by client `nextdl <block>`, or `None` before block 0.
-    pub client_acked_block: Option<u16>,
-    /// `true` once the trailing EOF block has been sent.
-    pub eof_sent: bool,
-    /// Pending one-shot HTTP redirect or error message instead of UDP blocks.
-    pub pending_oneshot: Option<DownloadMessage>,
+    /// Explicit transfer state (`Udp`, `WwwPending`, or `Error`).
+    pub state: ClientDownloadState,
 }
 
 impl ClientDownload {
@@ -273,44 +348,72 @@ impl ClientDownload {
         let total_size = len as i32;
         let canonical_rel = format!("{}/{}.pk3", pak.game_dir, pak.name);
 
-        if www_enabled && client_www_capable && !www_base_url.trim().is_empty() {
-            let mut flags = 0i32;
-            if www_disconnected {
-                flags |= DL_FLAG_DISCON;
+        if www_enabled {
+            let base = www_base_url.trim().trim_end_matches('/');
+            let fallback = www_fallback_url.trim();
+            let discon_flag = if www_disconnected { DL_FLAG_DISCON } else { 0 };
+
+            // Automated HTTP redirect (`sv_wwwBaseURL/<file>`) goes first for `cl_wwwDownload 1`
+            // clients; `sv_wwwFallbackURL` + `DL_FLAG_URL` is reserved for `!client_www_capable`
+            // clients or explicit `wwwdl fail` / `chkfail` (#65).
+            if client_www_capable && !base.is_empty() {
+                let url = format!("{base}/{canonical_rel}");
+                return Self {
+                    remote_name: canonical_rel,
+                    file_path: pak.path.clone(),
+                    total_size,
+                    state: ClientDownloadState::WwwPending {
+                        pending_redirect: Some(DownloadMessage::WwwRedirect {
+                            url,
+                            size: total_size,
+                            flags: discon_flag,
+                        }),
+                        acked: false,
+                        is_fallback: false,
+                        fallback_url: fallback.to_owned(),
+                        disconnected: www_disconnected,
+                    },
+                };
             }
-            let url = if !www_fallback_url.trim().is_empty() {
-                flags |= DL_FLAG_URL;
-                www_fallback_url.trim().to_owned()
-            } else {
-                format!(
-                    "{}/{}",
-                    www_base_url.trim().trim_end_matches('/'),
-                    canonical_rel
-                )
-            };
-            return Self {
-                remote_name: canonical_rel,
-                file_path: pak.path.clone(),
-                total_size,
-                next_block: 0,
-                client_acked_block: None,
-                eof_sent: true,
-                pending_oneshot: Some(DownloadMessage::WwwRedirect {
-                    url,
-                    size: total_size,
-                    flags,
-                }),
-            };
+            if !client_www_capable && !fallback.is_empty() {
+                return Self {
+                    remote_name: canonical_rel,
+                    file_path: pak.path.clone(),
+                    total_size,
+                    state: ClientDownloadState::WwwPending {
+                        pending_redirect: Some(DownloadMessage::WwwRedirect {
+                            url: fallback.to_owned(),
+                            size: total_size,
+                            flags: discon_flag | DL_FLAG_URL,
+                        }),
+                        acked: false,
+                        is_fallback: true,
+                        fallback_url: fallback.to_owned(),
+                        disconnected: www_disconnected,
+                    },
+                };
+            }
         }
 
+        if len > MAX_UDP_DOWNLOAD_FILE_BYTES {
+            return Self::error(
+                requested_path,
+                "Requested file exceeds maximum UDP download size; HTTP download (sv_wwwDownload) is required.",
+            );
+        }
+
+        let eof_block = len.div_ceil(MAX_DOWNLOAD_BLOCK_SIZE as u64) as u32;
         Self {
             remote_name: canonical_rel,
             file_path: pak.path.clone(),
             total_size,
-            next_block: 0,
-            client_acked_block: None,
-            eof_sent: false,
-            pending_oneshot: None,
+            state: ClientDownloadState::Udp {
+                next_block: 0,
+                client_acked_block: None,
+                eof_block,
+                eof_sent: false,
+                last_send_at: None,
+            },
         }
     }
 
@@ -319,80 +422,212 @@ impl ClientDownload {
             remote_name: requested_path.to_owned(),
             file_path: PathBuf::new(),
             total_size: 0,
-            next_block: 0,
-            client_acked_block: None,
-            eof_sent: true,
-            pending_oneshot: Some(DownloadMessage::Error(reason.to_owned())),
+            state: ClientDownloadState::Error {
+                pending_error: Some(DownloadMessage::Error(reason.to_owned())),
+            },
         }
+    }
+
+    /// Returns `true` once a UDP download's trailing 0-byte EOF block has been acknowledged.
+    #[must_use]
+    pub const fn is_udp_complete(&self) -> bool {
+        matches!(
+            self.state,
+            ClientDownloadState::Udp {
+                client_acked_block: Some(ack),
+                eof_block,
+                ..
+            } if ack >= eof_block
+        )
     }
 
     /// Record a client `nextdl <block>` acknowledgement.
+    ///
+    /// Ignored unless the download is in [`ClientDownloadState::Udp`], preventing `nextdl` from
+    /// bypassing `WwwPending` redirects or `Error` states (#65). A duplicate `nextdl` rewinds
+    /// `next_block` to immediately retransmit the missing block.
     pub fn ack_block(&mut self, block: u16) {
-        self.client_acked_block = Some(block);
-        let expected_next = block.wrapping_add(1);
-        if expected_next != self.next_block {
-            self.next_block = expected_next;
-            self.eof_sent = false;
-        }
-    }
-
-    /// Produce the next `svc_download` message to include in a server packet, if ready.
-    pub fn next_message(&mut self) -> Option<DownloadMessage> {
-        if let Some(msg) = self.pending_oneshot.take() {
-            return Some(msg);
-        }
-        if self.eof_sent {
-            return None;
-        }
-        // Wait for the client to acknowledge the previous block before advancing past block 0.
-        if self.next_block > 0 {
-            let expected_ack = self.next_block.wrapping_sub(1);
-            if self.client_acked_block != Some(expected_ack) {
-                return None;
-            }
-        }
-
-        let block_idx = self.next_block;
-        let offset = u64::from(block_idx) * (MAX_DOWNLOAD_BLOCK_SIZE as u64);
-        let total = self.total_size as u64;
-
-        let data = if offset >= total {
-            self.eof_sent = true;
-            Vec::new()
-        } else {
-            let to_read = (total - offset).min(MAX_DOWNLOAD_BLOCK_SIZE as u64) as usize;
-            let Ok(mut file) = File::open(&self.file_path) else {
-                self.eof_sent = true;
-                return Some(DownloadMessage::Error(
-                    "Server failed to read download file.".to_owned(),
-                ));
-            };
-            if file.seek(SeekFrom::Start(offset)).is_err() {
-                self.eof_sent = true;
-                return Some(DownloadMessage::Error(
-                    "Server failed to seek download file.".to_owned(),
-                ));
-            }
-            let mut buf = vec![0u8; to_read];
-            if file.read_exact(&mut buf).is_err() {
-                self.eof_sent = true;
-                return Some(DownloadMessage::Error(
-                    "Server failed to read download block.".to_owned(),
-                ));
-            }
-            if offset + (to_read as u64) >= total && to_read < MAX_DOWNLOAD_BLOCK_SIZE {
-                self.eof_sent = true;
-            }
-            buf
+        let ClientDownloadState::Udp {
+            next_block,
+            client_acked_block,
+            eof_block,
+            eof_sent,
+            last_send_at,
+        } = &mut self.state
+        else {
+            return;
         };
 
-        self.next_block = self.next_block.wrapping_add(1);
-        Some(DownloadMessage::Block(DownloadBlock {
-            block: block_idx,
-            total_size: (block_idx == 0).then_some(self.total_size),
-            data,
-        }))
+        let ack = u32::from(block);
+        if ack > *eof_block || ack >= *next_block {
+            return;
+        }
+        if *client_acked_block == Some(ack) {
+            // Duplicate `nextdl <block>` signals packet loss on `block + 1`: rewind immediately.
+            let target = ack + 1;
+            if target <= *eof_block {
+                *next_block = target;
+                *eof_sent = false;
+                *last_send_at = None;
+            }
+            return;
+        }
+        if client_acked_block.is_none_or(|prev| ack > prev) {
+            *client_acked_block = Some(ack);
+            let min_next = ack + 1;
+            if *next_block < min_next {
+                *next_block = min_next;
+            }
+        }
     }
+
+    /// Handle a client `wwwdl <subcmd>` command (`ack`, `done`, `fail`, `bbl8r`, `chkfail`) (#65).
+    pub fn handle_wwwdl(&mut self, subcmd: &str, allow_udp_fallback: bool) -> WwwdlAction {
+        let ClientDownloadState::WwwPending {
+            pending_redirect,
+            acked,
+            is_fallback,
+            fallback_url,
+            disconnected,
+        } = &mut self.state
+        else {
+            return WwwdlAction::Ignored;
+        };
+
+        if subcmd.eq_ignore_ascii_case("ack") {
+            *acked = true;
+            return WwwdlAction::Continue;
+        }
+        if subcmd.eq_ignore_ascii_case("done") {
+            return WwwdlAction::ClearDownload;
+        }
+        if subcmd.eq_ignore_ascii_case("bbl8r") {
+            return WwwdlAction::Disconnect("Disconnected for HTTP download");
+        }
+        if subcmd.eq_ignore_ascii_case("fail") || subcmd.eq_ignore_ascii_case("chkfail") {
+            if !*is_fallback && !fallback_url.is_empty() {
+                let flags = DL_FLAG_URL | if *disconnected { DL_FLAG_DISCON } else { 0 };
+                *pending_redirect = Some(DownloadMessage::WwwRedirect {
+                    url: fallback_url.clone(),
+                    size: self.total_size,
+                    flags,
+                });
+                *is_fallback = true;
+                *acked = false;
+                return WwwdlAction::Continue;
+            }
+            if allow_udp_fallback
+                && self.total_size > 0
+                && (self.total_size as u64) <= MAX_UDP_DOWNLOAD_FILE_BYTES
+            {
+                let eof_block =
+                    (self.total_size as u64).div_ceil(MAX_DOWNLOAD_BLOCK_SIZE as u64) as u32;
+                self.state = ClientDownloadState::Udp {
+                    next_block: 0,
+                    client_acked_block: None,
+                    eof_block,
+                    eof_sent: false,
+                    last_send_at: None,
+                };
+                return WwwdlAction::Continue;
+            }
+            self.state = ClientDownloadState::Error {
+                pending_error: Some(DownloadMessage::Error("HTTP download failed.".to_owned())),
+            };
+            return WwwdlAction::Disconnect("HTTP download failed");
+        }
+
+        WwwdlAction::Ignored
+    }
+
+    /// Produce the next `svc_download` message to include in a server packet at `now`, if ready.
+    ///
+    /// Enforces [`MAX_DOWNLOAD_WINDOW`] in-flight blocks, always emits the mandatory trailing
+    /// 0-byte EOF block when `offset >= total`, and retransmits from the first unacknowledged
+    /// block after [`UDP_DOWNLOAD_RETRANSMIT_TIMEOUT`] on packet loss (#65).
+    pub fn next_message_at(&mut self, now: Instant) -> Option<DownloadMessage> {
+        let outcome = match &mut self.state {
+            ClientDownloadState::WwwPending {
+                pending_redirect, ..
+            } => return pending_redirect.take(),
+            ClientDownloadState::Error { pending_error } => return pending_error.take(),
+            ClientDownloadState::Udp {
+                next_block,
+                client_acked_block,
+                eof_block,
+                eof_sent,
+                last_send_at,
+            } => {
+                let first_unacked = client_acked_block.map_or(0, |b| b + 1);
+                if first_unacked > *eof_block {
+                    return None;
+                }
+
+                let in_flight = next_block.saturating_sub(first_unacked);
+                let stalled = *eof_sent || in_flight >= MAX_DOWNLOAD_WINDOW as u32;
+                if stalled {
+                    if last_send_at.is_some_and(|t| {
+                        now.saturating_duration_since(t) >= UDP_DOWNLOAD_RETRANSMIT_TIMEOUT
+                    }) {
+                        *next_block = first_unacked;
+                        *eof_sent = false;
+                    } else {
+                        return None;
+                    }
+                }
+
+                let block_idx = *next_block;
+                let offset = u64::from(block_idx) * (MAX_DOWNLOAD_BLOCK_SIZE as u64);
+                let total = self.total_size as u64;
+
+                let data_res = if offset >= total {
+                    *eof_sent = true;
+                    Ok(Vec::new())
+                } else {
+                    let to_read = (total - offset).min(MAX_DOWNLOAD_BLOCK_SIZE as u64) as usize;
+                    read_download_block(&self.file_path, offset, to_read)
+                };
+
+                match data_res {
+                    Ok(data) => {
+                        *next_block = block_idx + 1;
+                        *last_send_at = Some(now);
+                        Ok(DownloadMessage::Block(DownloadBlock {
+                            block: block_idx as u16,
+                            total_size: (block_idx == 0).then_some(self.total_size),
+                            data,
+                        }))
+                    }
+                    Err(err_msg) => Err(err_msg),
+                }
+            }
+        };
+
+        match outcome {
+            Ok(msg) => Some(msg),
+            Err(err_msg) => {
+                self.state = ClientDownloadState::Error {
+                    pending_error: None,
+                };
+                Some(DownloadMessage::Error(err_msg.to_owned()))
+            }
+        }
+    }
+
+    /// Produce the next `svc_download` message using `Instant::now()`.
+    pub fn next_message(&mut self) -> Option<DownloadMessage> {
+        self.next_message_at(Instant::now())
+    }
+}
+
+fn read_download_block(path: &Path, offset: u64, to_read: usize) -> Result<Vec<u8>, &'static str> {
+    let mut file = File::open(path).map_err(|_| "Server failed to read download file.")?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|_| "Server failed to seek download file.")?;
+    let mut buf = vec![0u8; to_read];
+    file.read_exact(&mut buf)
+        .map_err(|_| "Server failed to read download block.")?;
+    Ok(buf)
 }
 
 fn collect_referenced_paks(vfs: &Vfs) -> Vec<PakInfo> {
@@ -680,6 +915,213 @@ mod tests {
         let digest = feed ^ p0 ^ p1 ^ 2;
         let cp = format!("cp 42 @ {p0} {p1} {digest}");
         assert_eq!(manifest.verify_cp_command(&cp, 42), PureVerifyResult::Valid);
+
+        // Empty attested pak list (`cp <id> @ <feed>`) must be rejected (#65).
+        let empty_cp = format!("cp 42 @ {feed}");
+        assert!(matches!(
+            manifest.verify_cp_command(&empty_cp, 42),
+            PureVerifyResult::Invalid(_)
+        ));
+
+        // Omitting a required active referenced pak must be rejected (#65).
+        let partial_digest = feed ^ p0 ^ 1;
+        let partial_cp = format!("cp 42 @ {p0} {partial_digest}");
+        assert!(matches!(
+            manifest.verify_cp_command(&partial_cp, 42),
+            PureVerifyResult::Invalid(_)
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn temp_pk3_manifest(tag: &str, payload: &[u8]) -> (PathBuf, PureManifest) {
+        let dir = std::env::temp_dir().join(format!(
+            "etgold-server-dl-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pk3_path = dir.join("etmain/custom_map.pk3");
+        std::fs::create_dir_all(pk3_path.parent().unwrap()).unwrap();
+        std::fs::write(&pk3_path, payload).unwrap();
+        let pak = PakInfo {
+            name: "custom_map".to_owned(),
+            game_dir: "etmain".to_owned(),
+            path: pk3_path,
+            checksum: 1234,
+            pure_checksum: 5678,
+            entry_count: 1,
+        };
+        let manifest = PureManifest::from_paks(99, vec![pak.clone()], vec![pak]);
+        (dir, manifest)
+    }
+
+    #[test]
+    fn udp_download_always_emits_trailing_zero_byte_eof_block() {
+        // Non-multiple of MAX_DOWNLOAD_BLOCK_SIZE (1024 + 300 = 1324 bytes).
+        let payload = vec![0xABu8; MAX_DOWNLOAD_BLOCK_SIZE + 300];
+        let (dir, manifest) = temp_pk3_manifest("eof", &payload);
+
+        let mut dl = ClientDownload::begin(
+            "etmain/custom_map.pk3",
+            &manifest,
+            true,
+            false,
+            "",
+            false,
+            "",
+            false,
+        );
+        let t0 = Instant::now();
+
+        let Some(DownloadMessage::Block(b0)) = dl.next_message_at(t0) else {
+            panic!("expected block 0");
+        };
+        assert_eq!(b0.block, 0);
+        assert_eq!(b0.total_size, Some(payload.len() as i32));
+        assert_eq!(b0.data.len(), MAX_DOWNLOAD_BLOCK_SIZE);
+
+        let Some(DownloadMessage::Block(b1)) = dl.next_message_at(t0) else {
+            panic!("expected block 1");
+        };
+        assert_eq!(b1.block, 1);
+        assert_eq!(b1.total_size, None);
+        assert_eq!(b1.data.len(), 300);
+
+        // Mandatory trailing 0-byte EOF block MUST be emitted even though block 1 < 1024 bytes.
+        let Some(DownloadMessage::Block(b2)) = dl.next_message_at(t0) else {
+            panic!("expected 0-byte EOF block 2");
+        };
+        assert_eq!(b2.block, 2);
+        assert_eq!(b2.total_size, None);
+        assert!(b2.data.is_empty());
+
+        dl.ack_block(0);
+        dl.ack_block(1);
+        dl.ack_block(2);
+        assert!(dl.is_udp_complete());
+        // No spurious retransmit after EOF is acknowledged.
+        assert!(
+            dl.next_message_at(t0 + UDP_DOWNLOAD_RETRANSMIT_TIMEOUT * 2)
+                .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn udp_download_sliding_window_and_retransmit_on_duplicate_ack_or_timeout() {
+        let payload = vec![0xCDu8; MAX_DOWNLOAD_BLOCK_SIZE * 10];
+        let (dir, manifest) = temp_pk3_manifest("window", &payload);
+
+        let mut dl = ClientDownload::begin(
+            "etmain/custom_map.pk3",
+            &manifest,
+            true,
+            false,
+            "",
+            false,
+            "",
+            false,
+        );
+        let t0 = Instant::now();
+
+        // Up to MAX_DOWNLOAD_WINDOW (8) blocks can be transmitted without acks.
+        for expected in 0..MAX_DOWNLOAD_WINDOW {
+            let Some(DownloadMessage::Block(blk)) = dl.next_message_at(t0) else {
+                panic!("expected block {expected}");
+            };
+            assert_eq!(blk.block, expected as u16);
+        }
+        // Window is now full -> returns None before timeout.
+        assert!(dl.next_message_at(t0).is_none());
+
+        // Timeout retransmits from block 0.
+        let t1 = t0 + UDP_DOWNLOAD_RETRANSMIT_TIMEOUT;
+        let Some(DownloadMessage::Block(re_b0)) = dl.next_message_at(t1) else {
+            panic!("expected timeout retransmit of block 0");
+        };
+        assert_eq!(re_b0.block, 0);
+
+        // Advance past blocks 0 and 1, then send duplicate `nextdl 0` -> immediately rewinds to 1.
+        let Some(DownloadMessage::Block(re_b1)) = dl.next_message_at(t1) else {
+            panic!("expected block 1");
+        };
+        assert_eq!(re_b1.block, 1);
+        dl.ack_block(0);
+        dl.ack_block(0);
+        let Some(DownloadMessage::Block(dup_b1)) = dl.next_message_at(t1) else {
+            panic!("expected immediate retransmit of block 1 on duplicate nextdl");
+        };
+        assert_eq!(dup_b1.block, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn www_redirect_uses_base_url_first_blocks_nextdl_bypass_and_handles_wwwdl() {
+        let payload = vec![0xEEu8; 2048];
+        let (dir, manifest) = temp_pk3_manifest("www", &payload);
+        let t0 = Instant::now();
+
+        // Capable client gets sv_wwwBaseURL/<file> first (NOT sv_wwwFallbackURL!).
+        let mut dl = ClientDownload::begin(
+            "etmain/custom_map.pk3",
+            &manifest,
+            true,
+            true,
+            "https://dl.example.com/et/",
+            true,
+            "https://example.com/fallback",
+            true,
+        );
+        let Some(DownloadMessage::WwwRedirect { url, size, flags }) = dl.next_message_at(t0) else {
+            panic!("expected initial WwwRedirect");
+        };
+        assert_eq!(url, "https://dl.example.com/et/etmain/custom_map.pk3");
+        assert_eq!(size, 2048);
+        assert_eq!(flags, DL_FLAG_DISCON);
+        assert_eq!(flags & DL_FLAG_URL, 0);
+
+        // Sending `nextdl 0` must NOT bypass WwwPending and trigger UDP blocks.
+        dl.ack_block(0);
+        assert!(dl.next_message_at(t0).is_none());
+
+        assert_eq!(dl.handle_wwwdl("ack", true), WwwdlAction::Continue);
+        // `wwwdl fail` falls back to sv_wwwFallbackURL + DL_FLAG_URL.
+        assert_eq!(dl.handle_wwwdl("fail", true), WwwdlAction::Continue);
+        let Some(DownloadMessage::WwwRedirect { url, flags, .. }) = dl.next_message_at(t0) else {
+            panic!("expected fallback WwwRedirect");
+        };
+        assert_eq!(url, "https://example.com/fallback");
+        assert_eq!(flags, DL_FLAG_DISCON | DL_FLAG_URL);
+
+        // Non-WWW-capable client gets sv_wwwFallbackURL + DL_FLAG_URL directly.
+        let mut non_www = ClientDownload::begin(
+            "etmain/custom_map.pk3",
+            &manifest,
+            true,
+            true,
+            "https://dl.example.com/et",
+            false,
+            "https://example.com/fallback",
+            false,
+        );
+        let Some(DownloadMessage::WwwRedirect { url, flags, .. }) = non_www.next_message_at(t0)
+        else {
+            panic!("expected fallback redirect for !client_www_capable");
+        };
+        assert_eq!(url, "https://example.com/fallback");
+        assert_eq!(flags, DL_FLAG_URL);
+
+        assert_eq!(non_www.handle_wwwdl("done", true), WwwdlAction::ClearDownload);
+        assert!(matches!(
+            non_www.handle_wwwdl("bbl8r", true),
+            WwwdlAction::Disconnect(_)
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

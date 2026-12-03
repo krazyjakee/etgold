@@ -39,12 +39,17 @@ pub use anticheat::{
     scaled_votekick_threshold,
 };
 pub use challenge::{CHALLENGE_MIN_INTERVAL, CHALLENGE_TTL, ChallengeTable, MAX_CHALLENGES};
-pub use client::{ClientSlotState, ServerClient, detect_client_profile};
+pub use client::{
+    ClientSlotState, DEFAULT_CLIENT_RATE_BPS, GAMESTATE_RESEND_MIN_INTERVAL,
+    MAX_UNBOUNDED_CLIENT_RATE_BPS, MIN_CLIENT_RATE_BPS, ServerClient, detect_client_profile,
+    parse_client_rate,
+};
 pub use config::{
-    CLASSIC_MAX_CLIENTS, CLASSIC_MAX_GAMETYPE, CLASSIC_MAX_GENTITIES,
-    DEFAULT_ETGOLD_REQUIRED_MESSAGE, DEFAULT_SV_FPS, DEFAULT_SV_TIMEOUT_SECS,
-    DEFAULT_SV_ZOMBIETIME_SECS, MAX_ETGOLD_REQUIRED_MESSAGE_LEN, MapDescriptor, NATIVE_MAX_CLIENTS,
-    NATIVE_MAX_GENTITIES, ServerConfig, check_mixed_map_rotation, validate_etgold_required_message,
+    CLASSIC_MAX_CLIENTS, CLASSIC_MAX_GAMETYPE, CLASSIC_MAX_GENTITIES, DEFAULT_DEDICATED,
+    DEFAULT_ETGOLD_REQUIRED_MESSAGE, DEFAULT_SV_FPS, DEFAULT_SV_MAX_CLIENTS_PER_IP,
+    DEFAULT_SV_MAX_RATE, DEFAULT_SV_TIMEOUT_SECS, DEFAULT_SV_ZOMBIETIME_SECS,
+    MAX_ETGOLD_REQUIRED_MESSAGE_LEN, MapDescriptor, NATIVE_MAX_CLIENTS, NATIVE_MAX_GENTITIES,
+    ServerConfig, check_mixed_map_rotation, validate_etgold_required_message,
 };
 pub use error::ServerError;
 pub use fingerprint::{
@@ -55,8 +60,10 @@ pub use fingerprint::{
     SharedBanEntry, SubnetPrefix, ipv4_subnet, ipv6_subnet,
 };
 pub use game_abi::{
-    BuiltinClassicGameHost, CPlane, CQTime, CTrace, GameEngineBridge, GameExport, GameHost,
-    LocatedGameData, NativeGameHost, SyscallFn, game_import, qagame_library_name,
+    BuiltinClassicGameHost, COrientation, CPlane, CQTime, CTrace, ET_LEGACY_SERVER_VERSION_INT,
+    GameEngineBridge, GameExport, GameHost, LocatedGameData, NativeGameHost, SVF_BROADCAST,
+    SVF_CLIENTMASK, SVF_NOCLIENT, SVF_NOTSINGLECLIENT, SVF_SINGLECLIENT, SnapshotEntityEntry,
+    SyscallFn, etl_version, game_import, qagame_library_candidates, qagame_library_name,
 };
 pub use interest::{
     COARSE_SOUND_QUANT_STEP, ClientInterestState, DEFAULT_CELL_SIZE, DEFAULT_SNAPSHOT_MTU_BUDGET,
@@ -65,14 +72,19 @@ pub use interest::{
     quantize_out_of_sight_sound_origin, select_entities_for_observer,
 };
 pub use master::{
-    MASTER_HEARTBEAT_INTERVAL, MAX_MASTER_SERVERS, MasterManager, RCON_MIN_INTERVAL, RconGuard,
-    RconVerdict,
+    MASTER_DNS_REFRESH_INTERVAL, MASTER_DNS_RETRY_INTERVAL, MASTER_HEARTBEAT_INTERVAL,
+    MAX_MASTER_SERVERS, MAX_OOB_QUERY_TRACKED_IPS, MasterManager, MasterTargetSpec,
+    OOB_QUERY_MAX_PER_WINDOW, OOB_QUERY_WINDOW, OobQueryLimiter, RCON_MAX_BACKOFF,
+    RCON_MIN_INTERVAL, RconGuard, RconVerdict, parse_master_target_spec,
 };
 pub use pure::{
-    ClientDownload, MAX_DOWNLOAD_BLOCK_SIZE, MAX_DOWNLOAD_FILE_BYTES, PureManifest,
-    PureVerifyResult,
+    ClientDownload, ClientDownloadState, MAX_DOWNLOAD_BLOCK_SIZE, MAX_DOWNLOAD_FILE_BYTES,
+    MAX_DOWNLOAD_WINDOW, MAX_UDP_DOWNLOAD_FILE_BYTES, PureManifest, PureVerifyResult,
+    UDP_DOWNLOAD_RETRANSMIT_TIMEOUT, WwwdlAction,
 };
-pub use server::{DedicatedServer, MAX_DATAGRAMS_PER_FRAME, discover_qagame_library};
+pub use server::{
+    DedicatedServer, MAX_DATAGRAMS_PER_FRAME, MAX_SNAPSHOT_ENTITIES, discover_qagame_library,
+};
 pub use timing::{
     ClientTimingGuard, CommandTimingVerdict, MAX_ANTILAG_REWIND_MS, MAX_COMMANDS_PER_SECOND,
     MAX_SINGLE_CMD_MSEC, NATIVE_PMOVE_MSEC, NATIVE_SV_FPS, SPEEDHACK_DRIFT_LIMIT_MS,

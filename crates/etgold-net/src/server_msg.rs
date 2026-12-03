@@ -82,8 +82,17 @@ pub fn parse_server_oob_packet(packet: &[u8]) -> Result<ServerOobRequest, NetErr
     }
 
     let raw_body = &packet[4..];
-    if raw_body.starts_with(b"connect ") {
-        return parse_connect_packet(packet).map(ServerOobRequest::Connect);
+    if raw_body
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"connect "))
+    {
+        return if raw_body.starts_with(b"connect ") {
+            parse_connect_packet(packet).map(ServerOobRequest::Connect)
+        } else {
+            let mut normalized = packet.to_vec();
+            normalized[4..12].copy_from_slice(b"connect ");
+            parse_connect_packet(&normalized).map(ServerOobRequest::Connect)
+        };
     }
 
     let decoded = etgold_vfs::decode_et_wire_text(raw_body);
@@ -216,6 +225,9 @@ pub struct ClientMessage {
     /// `true` for `ClcOp::Move` (delta snapshot allowed), `false` for `ClcOp::MoveNoDelta` or no
     /// movement payload.
     pub delta_move: bool,
+    /// `true` ONLY when the client explicitly sent `ClcOp::MoveNoDelta` (false on command-only
+    /// packets and on `ClcOp::Move`).
+    pub explicit_no_delta: bool,
 }
 
 /// Descramble and decode a reassembled client-to-server Netchan payload
@@ -248,6 +260,7 @@ where
     let mut reliable_command_bytes = Vec::new();
     let mut usercmds = Vec::new();
     let mut delta_move = false;
+    let mut explicit_no_delta = false;
 
     loop {
         if reader.is_eof() {
@@ -276,6 +289,7 @@ where
             }
             ClcOp::Move | ClcOp::MoveNoDelta => {
                 delta_move = matches!(op, ClcOp::Move);
+                explicit_no_delta = matches!(op, ClcOp::MoveNoDelta);
                 let count = usize::from(reader.read_byte()?);
                 if count > MAX_PACKET_USERCMDS {
                     return Err(NetError::Protocol(format!(
@@ -311,6 +325,7 @@ where
         reliable_command_bytes,
         usercmds,
         delta_move,
+        explicit_no_delta,
     })
 }
 
@@ -555,6 +570,13 @@ mod tests {
         let connect_pkt = build_connect_packet(&userinfo).unwrap();
         assert_eq!(
             parse_server_oob_packet(&connect_pkt).unwrap(),
+            ServerOobRequest::Connect(userinfo.clone())
+        );
+
+        let mut upper_connect = connect_pkt.clone();
+        upper_connect[4..12].copy_from_slice(b"CoNnEcT ");
+        assert_eq!(
+            parse_server_oob_packet(&upper_connect).unwrap(),
             ServerOobRequest::Connect(userinfo)
         );
 
@@ -757,10 +779,12 @@ mod tests {
                 );
                 assert_eq!(parsed.usercmds, cmds);
                 assert_eq!(parsed.delta_move, !no_delta);
+                assert_eq!(parsed.explicit_no_delta, no_delta);
             }
         }
 
-        // Reliable-only packet (no clc_move) yields delta_move == false and empty usercmds.
+        // Reliable-only packet (no clc_move) yields delta_move == false, explicit_no_delta == false,
+        // and empty usercmds.
         let mut no_move_payload = build_cl_write_packet(
             challenge,
             server_id,
@@ -782,6 +806,7 @@ mod tests {
         )
         .unwrap();
         assert!(!parsed.delta_move);
+        assert!(!parsed.explicit_no_delta);
         assert!(parsed.usercmds.is_empty());
         assert_eq!(parsed.reliable_commands, vec![(9, "disconnect".to_owned())]);
     }

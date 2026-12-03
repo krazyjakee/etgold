@@ -12,6 +12,7 @@ name = "etgold-ded"
 path = "src/bin/etgold_ded.rs"
 
 [dependencies]
+ctrlc = { version = "3", features = ["termination"] }
 etgold-bsp.workspace = true
 etgold-cvar.workspace = true
 etgold-net.workspace = true
