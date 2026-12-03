@@ -663,7 +663,7 @@ fn split_evaluated_mesh_by_y(eval: &EvaluatedMesh) -> (EvaluatedMesh, EvaluatedM
     let mut l_map: HashMap<u32, u32> = HashMap::new();
     let mut r_map: HashMap<u32, u32> = HashMap::new();
 
-    for tri in eval.indices.chunks_exact(3) {
+    for tri in eval.indices.as_chunks::<3>().0 {
         let i0 = tri[0] as usize;
         let i1 = tri[1] as usize;
         let i2 = tri[2] as usize;
@@ -957,12 +957,14 @@ pub fn sync_vehicle_entities_system(
             is_axis: net.team_num == 1,
             destroyed: net.destroyed,
         };
-        if !assets.stock_md3.contains_key(&stock_key) {
-            let mut ctx = model_assets.ctx(vfs_res.as_deref(), mat_cache.as_deref_mut());
-            let loaded = StockMd3VehicleModel::load(stock_key, &mut ctx).map(Arc::new);
-            assets.stock_md3.insert(stock_key, loaded);
-        }
-        let stock_model = assets.stock_md3.get(&stock_key).cloned().flatten();
+        let stock_model = assets
+            .stock_md3
+            .entry(stock_key)
+            .or_insert_with(|| {
+                let mut ctx = model_assets.ctx(vfs_res.as_deref(), mat_cache.as_deref_mut());
+                StockMd3VehicleModel::load(stock_key, &mut ctx).map(Arc::new)
+            })
+            .clone();
         if stock_model.is_none() && !assets.glb.contains_key(&vtype) {
             let model = vfs_res.as_deref().and_then(|v| {
                 VehicleGlbModel::load(
