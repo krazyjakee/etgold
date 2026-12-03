@@ -3,7 +3,7 @@
 //! mod-free Classic servers (#49).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::{CString, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -21,6 +21,51 @@ use glam::Vec3;
 use crate::config::CLASSIC_MAX_CLIENTS;
 use crate::error::ServerError;
 use crate::vote::CallVoteManager;
+
+/// Server entity visibility flag: never send entity to clients (`SVF_NOCLIENT`).
+pub const SVF_NOCLIENT: i32 = 0x0000_0001;
+/// Server entity visibility flag: send entity to all clients regardless of PVS (`SVF_BROADCAST`).
+pub const SVF_BROADCAST: i32 = 0x0000_0020;
+/// Server entity visibility flag: send entity only to `single_client` (`SVF_SINGLECLIENT`).
+pub const SVF_SINGLECLIENT: i32 = 0x0000_0100;
+/// Server entity visibility flag: send to all clients except `single_client`
+/// (`SVF_NOTSINGLECLIENT`).
+pub const SVF_NOTSINGLECLIENT: i32 = 0x0000_0800;
+/// Server entity visibility flag: filter visibility via client bitmask (`SVF_CLIENTMASK`).
+pub const SVF_CLIENTMASK: i32 = 0x0000_2000;
+
+/// Encode an ET:Legacy `etLegacyVersion` integer matching `ETL_VERSION_INT`
+/// (`(major << 24) | (minor << 16) | (patch << 8) | commit`).
+#[must_use]
+pub const fn etl_version(major: u8, minor: u8, patch: u8, commit: u8) -> i32 {
+    (((major as u32) << 24)
+        | ((minor as u32) << 16)
+        | ((patch as u32) << 8)
+        | (commit as u32)) as i32
+}
+
+/// ET:Legacy server version integer passed to `GAME_INIT` (`2.83.2.0` -> `0x0253_0200`).
+pub const ET_LEGACY_SERVER_VERSION_INT: i32 = etl_version(2, 83, 2, 0);
+
+/// Entity state paired with server-side visibility metadata exported by
+/// [`GameHost::snapshot_entities_with_meta`].
+#[derive(Debug, Clone)]
+pub struct SnapshotEntityEntry {
+    /// Wire `entityState_t` to serialize into the snapshot if visible.
+    pub entity: EntityState,
+    /// Server entity visibility flags (`SVF_*`).
+    pub sv_flags: i32,
+    /// Target client slot for `SVF_SINGLECLIENT` / `SVF_NOTSINGLECLIENT` (or 32-bit mask).
+    pub single_client: i32,
+    /// 64-bit client visibility mask (`SVF_CLIENTMASK` / `G_SNAPSHOT_SETCLIENTMASK`).
+    pub client_mask: u64,
+    /// World-space AABB minimum (`r.absmin`), used for bmodel leaf-cluster PVS checks.
+    pub absmin: Vec3,
+    /// World-space AABB maximum (`r.absmax`), used for bmodel leaf-cluster PVS checks.
+    pub absmax: Vec3,
+    /// Whether `r.snapshotCallback != 0` (`GAME_SNAPSHOT_CALLBACK` / `GAME_SNAPSHOT_CALLBACK_EXT`).
+    pub snapshot_callback: bool,
+}
 
 /// Canonical W:ET / ET:Legacy `gameExport_t` command opcodes (`src/game/g_public.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +173,7 @@ pub mod game_import {
     pub const G_DEMOSUPPORT: isize = 701;
     pub const G_SNAPSHOT_CALLBACK_EXT: isize = 702;
     pub const G_SNAPSHOT_SETCLIENTMASK: isize = 703;
-    pub const TRAP_FORCE_CVAR: isize = 704;
+    pub const G_CVAR_SETDESCRIPTION: isize = 704;
     pub const TRAP_SET_USERCMD_VALUE: isize = 705;
     pub const TRAP_FS_SEEK: isize = 706;
     pub const TRAP_FS_TELL: isize = 707;
@@ -815,12 +860,37 @@ pub trait GameEngineBridge {
     ) -> Option<([f32; 3], [[f32; 3]; 3])> {
         None
     }
-    /// `vm_ext.h` `trap_GetValue`: query ET:Legacy engine extension trap IDs by name.
+    /// `G_REGISTERSOUND`: register a sound asset and return its 1-based `sfxHandle_t` (`0` on
+    /// failure).
+    fn register_sound(&mut self, _sample: &str, _compressed: bool) -> i32 {
+        0
+    }
+    /// `G_GET_SOUND_LENGTH`: return the playback duration of `sfx_handle` in milliseconds (`0` if
+    /// unknown).
+    fn get_sound_length(&self, _sfx_handle: i32) -> i32 {
+        0
+    }
+    /// `G_CVAR_SETDESCRIPTION`: attach a human-readable description to a cvar (ET:Legacy
+    /// `vm_ext.h`).
+    fn cvar_set_description(&mut self, _name: &str, _description: &str) {}
+    /// `vm_ext.h` `trap_GetValue`: query ET:Legacy server engine extension trap IDs by name.
     fn vm_ext_get_value(&self, key: &str) -> Option<String> {
         match key {
             "trap_GetValue" => Some(game_import::TRAP_GETVALUE.to_string()),
-            "trap_ForceCvar" => Some(game_import::TRAP_FORCE_CVAR.to_string()),
-            "trap_SetUserCmdValue" => Some(game_import::TRAP_SET_USERCMD_VALUE.to_string()),
+            "trap_DemoSupport_Game" => Some(game_import::G_DEMOSUPPORT.to_string()),
+            "trap_SnapshotCallbackExt_Game" => {
+                Some(game_import::G_SNAPSHOT_CALLBACK_EXT.to_string())
+            }
+            "trap_SnapshotSetClientMask_Game" => {
+                Some(game_import::G_SNAPSHOT_SETCLIENTMASK.to_string())
+            }
+            "trap_Cvar_SetDescription_Game" => {
+                Some(game_import::G_CVAR_SETDESCRIPTION.to_string())
+            }
+            "engine_version" => Some(format!(
+                "ET Legacy v2.83.2 ETGold/{}",
+                env!("CARGO_PKG_VERSION")
+            )),
             "trap_FS_Seek" => Some(game_import::TRAP_FS_SEEK.to_string()),
             "trap_FS_Tell" => Some(game_import::TRAP_FS_TELL.to_string()),
             _ => None,
@@ -894,8 +964,56 @@ pub trait GameHost {
     fn client_player_state(&self, client_num: i32) -> PlayerState;
     /// Collect current active `EntityState`s sorted by ascending entity number.
     fn snapshot_entities(&self) -> Vec<EntityState>;
+    /// Collect current active entities paired with server visibility metadata (`SVF_*`, AABB
+    /// bounds, client masks, and `snapshotCallback` flag) sorted by ascending entity number.
+    fn snapshot_entities_with_meta(&self) -> Vec<SnapshotEntityEntry> {
+        self.snapshot_entities()
+            .into_iter()
+            .map(|entity| {
+                let origin = entity.pos.tr_base;
+                SnapshotEntityEntry {
+                    entity,
+                    sv_flags: 0,
+                    single_client: 0,
+                    client_mask: 0,
+                    absmin: origin,
+                    absmax: origin,
+                    snapshot_callback: false,
+                }
+            })
+            .collect()
+    }
+    /// `GAME_SNAPSHOT_CALLBACK` / `GAME_SNAPSHOT_CALLBACK_EXT`: ask the game module whether
+    /// `entity_num` should be included in `client_num`'s snapshot.
+    fn snapshot_callback(
+        &mut self,
+        _entity_num: i32,
+        _client_num: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        true
+    }
+    /// Extended snapshot callback passing both `view_client_num` (`ps.client_num`) and
+    /// `real_client_num` (receiving client slot) for ET:Legacy `GAME_SNAPSHOT_CALLBACK_EXT`.
+    fn snapshot_callback_ext(
+        &mut self,
+        entity_num: i32,
+        view_client_num: i32,
+        _real_client_num: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        self.snapshot_callback(entity_num, view_client_num, engine)
+    }
+    /// Return any per-client visibility bitmask set via `G_SNAPSHOT_SETCLIENTMASK` for the
+    /// current frame (`0` if unset).
+    fn snapshot_client_mask(&self, _client_num: i32) -> u64 {
+        0
+    }
+    /// Write a client's measured ping in milliseconds into `playerState_t::ping` (`SV_UpdatePing`).
+    fn set_client_ping(&mut self, _client_num: i32, _ping_ms: i32) {}
     /// Collect entities visible to `client_num` at `observer_origin`, honoring server visibility
-    /// flags (`SVF_BROADCAST`, `SVF_SINGLECLIENT`, `SVF_NOTSINGLECLIENT`) and PVS/area checks.
+    /// flags (`SVF_BROADCAST`, `SVF_SINGLECLIENT`, `SVF_NOTSINGLECLIENT`, `SVF_CLIENTMASK`) and
+    /// PVS/area checks.
     fn snapshot_entities_for_client(
         &self,
         client_num: i32,
@@ -942,6 +1060,47 @@ pub const fn qagame_library_name() -> &'static str {
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         "qagame.mp.so"
+    }
+}
+
+/// Ordered candidate relative paths for the native W:ET / ET:Legacy `qagame` shared library on
+/// the current platform (including `qagame_mac` and `.bundle` layouts on macOS).
+#[must_use]
+pub const fn qagame_library_candidates() -> &'static [&'static str] {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        &["qagame.mp.x86_64.so"]
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        &["qagame.mp.aarch64.so"]
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "x86_64", target_arch = "aarch64"))
+    ))]
+    {
+        &["qagame.mp.i386.so"]
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        &["qagame_mp_x64.dll"]
+    }
+    #[cfg(all(target_os = "windows", not(target_arch = "x86_64")))]
+    {
+        &["qagame_mp_x86.dll"]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        &[
+            "qagame_mac",
+            "qagame_mac.bundle/Contents/MacOS/qagame_mac",
+            "qagame.mp.mac.dylib",
+        ]
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        &["qagame.mp.so"]
     }
 }
 
@@ -1046,9 +1205,94 @@ struct PcSourceTable {
     next_handle: i32,
 }
 
+/// Canonical id Tech 3 / W:ET BotLib preprocessor token types and punctuation subtypes
+/// (`src/botlib/l_script.h`).
+#[allow(missing_docs, dead_code)]
+pub mod pc_token {
+    pub const TT_STRING: i32 = 1;
+    pub const TT_LITERAL: i32 = 2;
+    pub const TT_NUMBER: i32 = 3;
+    pub const TT_NAME: i32 = 4;
+    pub const TT_PUNCTUATION: i32 = 5;
+
+    pub const TT_DECIMAL: i32 = 0x0008;
+    pub const TT_HEX: i32 = 0x0100;
+    pub const TT_OCTAL: i32 = 0x0200;
+    pub const TT_BINARY: i32 = 0x0400;
+    pub const TT_FLOAT: i32 = 0x0800;
+    pub const TT_INTEGER: i32 = 0x1000;
+    pub const TT_LONG: i32 = 0x2000;
+    pub const TT_UNSIGNED: i32 = 0x4000;
+
+    pub const P_RSHIFT_ASSIGN: i32 = 1;
+    pub const P_LSHIFT_ASSIGN: i32 = 2;
+    pub const P_PARMS: i32 = 3;
+    pub const P_PRECOMPMERGE: i32 = 4;
+    pub const P_LOGIC_AND: i32 = 5;
+    pub const P_LOGIC_OR: i32 = 6;
+    pub const P_LOGIC_GEQ: i32 = 7;
+    pub const P_LOGIC_LEQ: i32 = 8;
+    pub const P_LOGIC_EQ: i32 = 9;
+    pub const P_LOGIC_UNEQ: i32 = 10;
+    pub const P_MUL_ASSIGN: i32 = 11;
+    pub const P_DIV_ASSIGN: i32 = 12;
+    pub const P_MOD_ASSIGN: i32 = 13;
+    pub const P_ADD_ASSIGN: i32 = 14;
+    pub const P_SUB_ASSIGN: i32 = 15;
+    pub const P_INC: i32 = 16;
+    pub const P_DEC: i32 = 17;
+    pub const P_BIN_AND_ASSIGN: i32 = 18;
+    pub const P_BIN_OR_ASSIGN: i32 = 19;
+    pub const P_BIN_XOR_ASSIGN: i32 = 20;
+    pub const P_RSHIFT: i32 = 21;
+    pub const P_LSHIFT: i32 = 22;
+    pub const P_POINTERREF: i32 = 23;
+    pub const P_CPP1: i32 = 24;
+    pub const P_CPP2: i32 = 25;
+    pub const P_MUL: i32 = 26;
+    pub const P_DIV: i32 = 27;
+    pub const P_MOD: i32 = 28;
+    pub const P_ADD: i32 = 29;
+    pub const P_SUB: i32 = 30;
+    pub const P_ASSIGN: i32 = 31;
+    pub const P_BIN_AND: i32 = 32;
+    pub const P_BIN_OR: i32 = 33;
+    pub const P_BIN_XOR: i32 = 34;
+    pub const P_BIN_NOT: i32 = 35;
+    pub const P_LOGIC_NOT: i32 = 36;
+    pub const P_LOGIC_GREATER: i32 = 37;
+    pub const P_LOGIC_LESS: i32 = 38;
+    pub const P_REF: i32 = 39;
+    pub const P_COMMA: i32 = 40;
+    pub const P_SEMICOLON: i32 = 41;
+    pub const P_COLON: i32 = 42;
+    pub const P_QUESTIONMARK: i32 = 43;
+    pub const P_PARENTHESESOPEN: i32 = 44;
+    pub const P_PARENTHESESCLOSE: i32 = 45;
+    pub const P_BRACEOPEN: i32 = 46;
+    pub const P_BRACECLOSE: i32 = 47;
+    pub const P_SQBRACKETOPEN: i32 = 48;
+    pub const P_SQBRACKETCLOSE: i32 = 49;
+    pub const P_BACKSLASH: i32 = 50;
+    pub const P_PRECOMP: i32 = 51;
+    pub const P_DOLLAR: i32 = 52;
+}
+
+const PC_MAX_INCLUDE_DEPTH: usize = 16;
+const PC_MAX_MACRO_DEPTH: usize = 16;
+const PC_MAX_TOKENS: usize = 262_144;
+
 impl PcSourceTable {
-    fn load(&mut self, filename: String, content: &str) -> i32 {
-        let tokens = tokenize_pc_source(content);
+    fn load_with_includes<F>(
+        &mut self,
+        filename: String,
+        content: &str,
+        read_include: &mut F,
+    ) -> i32
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        let tokens = preprocess_and_tokenize_pc_source(&filename, content, read_include);
         self.next_handle = self.next_handle.wrapping_add(1).max(1);
         let handle = self.next_handle;
         self.sources.insert(
@@ -1109,26 +1353,615 @@ impl PcSourceTable {
     }
 }
 
-fn tokenize_pc_source(input: &str) -> Vec<PcTokenEntry> {
-    const TT_STRING: i32 = 1;
-    const TT_NUMBER: i32 = 3;
-    const TT_NAME: i32 = 4;
-    const TT_PUNCTUATION: i32 = 5;
-    const TT_INTEGER: i32 = 0x1000;
-    const TT_FLOAT: i32 = 0x0800;
-    const TT_DECIMAL: i32 = 0x0008;
+#[derive(Debug, Clone, Copy)]
+struct PcCondFrame {
+    parent_active: bool,
+    branch_taken: bool,
+    active: bool,
+    seen_else: bool,
+}
 
+#[inline]
+fn pc_cond_is_active(stack: &[PcCondFrame]) -> bool {
+    stack.last().is_none_or(|f| f.active)
+}
+
+#[cfg(test)]
+fn tokenize_pc_source(input: &str) -> Vec<PcTokenEntry> {
+    preprocess_and_tokenize_pc_source("", input, &mut |_| None)
+}
+
+fn preprocess_and_tokenize_pc_source<F>(
+    filename: &str,
+    input: &str,
+    read_include: &mut F,
+) -> Vec<PcTokenEntry>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let mut defines: HashMap<String, Vec<PcTokenEntry>> = HashMap::new();
+    let mut out = Vec::new();
+    preprocess_pc_file(filename, input, 0, &mut defines, read_include, &mut out);
+    out
+}
+
+fn read_pc_directive_line(bytes: &[u8], i: &mut usize, line: &mut i32) -> String {
+    let len = bytes.len();
+    let mut out = String::new();
+    while *i < len {
+        let b = bytes[*i];
+        if b == b'\n' {
+            *i += 1;
+            *line += 1;
+            break;
+        }
+        if b == b'\r' {
+            *i += 1;
+            continue;
+        }
+        // Backslash line continuation (`\` + `\n` or `\` + `\r\n`).
+        if b == b'\\' {
+            if *i + 1 < len && bytes[*i + 1] == b'\n' {
+                *i += 2;
+                *line += 1;
+                out.push(' ');
+                continue;
+            }
+            if *i + 2 < len && bytes[*i + 1] == b'\r' && bytes[*i + 2] == b'\n' {
+                *i += 3;
+                *line += 1;
+                out.push(' ');
+                continue;
+            }
+        }
+        // Preserve quoted string contents verbatim so `//` inside `"..."` is not stripped.
+        if b == b'"' {
+            out.push('"');
+            *i += 1;
+            while *i < len && bytes[*i] != b'\n' {
+                let ch = bytes[*i];
+                out.push(ch as char);
+                *i += 1;
+                if ch == b'\\' && *i < len && bytes[*i] != b'\n' {
+                    out.push(bytes[*i] as char);
+                    *i += 1;
+                } else if ch == b'"' {
+                    break;
+                }
+            }
+            continue;
+        }
+        // Line comment `//` ends directive content at the newline.
+        if b == b'/' && *i + 1 < len && bytes[*i + 1] == b'/' {
+            *i += 2;
+            while *i < len && bytes[*i] != b'\n' {
+                *i += 1;
+            }
+            continue;
+        }
+        // Block comment `/* ... */` inside a directive line.
+        if b == b'/' && *i + 1 < len && bytes[*i + 1] == b'*' {
+            *i += 2;
+            while *i + 1 < len && !(bytes[*i] == b'*' && bytes[*i + 1] == b'/') {
+                if bytes[*i] == b'\n' {
+                    *line += 1;
+                }
+                *i += 1;
+            }
+            *i = (*i + 2).min(len);
+            out.push(' ');
+            continue;
+        }
+        out.push(b as char);
+        *i += 1;
+    }
+    out
+}
+
+fn split_first_ident(input: &str) -> Option<(&str, &str)> {
+    let trimmed = input.trim_start();
+    let bytes = trimmed.as_bytes();
+    let first = *bytes.first()?;
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return None;
+    }
+    let mut end = 1usize;
+    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+        end += 1;
+    }
+    Some((&trimmed[..end], &trimmed[end..]))
+}
+
+fn parse_include_path(rest: &str) -> Option<String> {
+    let trimmed = rest.trim();
+    if let Some(after_quote) = trimmed.strip_prefix('"') {
+        let end = after_quote.find('"')?;
+        let path = after_quote[..end].trim();
+        return (!path.is_empty()).then(|| path.to_owned());
+    }
+    if let Some(after_lt) = trimmed.strip_prefix('<') {
+        let end = after_lt.find('>')?;
+        let path = after_lt[..end].trim();
+        return (!path.is_empty()).then(|| path.to_owned());
+    }
+    None
+}
+
+fn eval_pc_if_expr(expr: &str, defines: &HashMap<String, Vec<PcTokenEntry>>) -> bool {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(inner) = trimmed.strip_prefix('!') {
+        return !eval_pc_if_expr(inner, defines);
+    }
+    if let Some(after_def) = trimmed.strip_prefix("defined") {
+        let after = after_def.trim_start();
+        let name = if let Some(paren) = after.strip_prefix('(') {
+            paren.split_once(')').map_or("", |(n, _)| n.trim())
+        } else {
+            split_first_ident(after).map_or("", |(n, _)| n)
+        };
+        return !name.is_empty() && defines.contains_key(name);
+    }
+    let mut toks = Vec::new();
+    lex_pc_raw_tokens(trimmed, 1, &mut toks);
+    let Some(first) = toks.first() else {
+        return false;
+    };
+    match first.token_type {
+        pc_token::TT_NUMBER => first.intvalue != 0,
+        pc_token::TT_NAME => defines.get(&first.text).is_some_and(|rep| {
+            rep.first()
+                .is_none_or(|tok| tok.token_type != pc_token::TT_NUMBER || tok.intvalue != 0)
+        }),
+        _ => false,
+    }
+}
+
+fn match_pc_punctuation(bytes: &[u8]) -> Option<(&'static str, i32)> {
+    const MULTI: &[(&[u8], &str, i32)] = &[
+        (b">>=", ">>=", pc_token::P_RSHIFT_ASSIGN),
+        (b"<<=", "<<=", pc_token::P_LSHIFT_ASSIGN),
+        (b"...", "...", pc_token::P_PARMS),
+        (b"##", "##", pc_token::P_PRECOMPMERGE),
+        (b"&&", "&&", pc_token::P_LOGIC_AND),
+        (b"||", "||", pc_token::P_LOGIC_OR),
+        (b">=", ">=", pc_token::P_LOGIC_GEQ),
+        (b"<=", "<=", pc_token::P_LOGIC_LEQ),
+        (b"==", "==", pc_token::P_LOGIC_EQ),
+        (b"!=", "!=", pc_token::P_LOGIC_UNEQ),
+        (b"*=", "*=", pc_token::P_MUL_ASSIGN),
+        (b"/=", "/=", pc_token::P_DIV_ASSIGN),
+        (b"%=", "%=", pc_token::P_MOD_ASSIGN),
+        (b"+=", "+=", pc_token::P_ADD_ASSIGN),
+        (b"-=", "-=", pc_token::P_SUB_ASSIGN),
+        (b"++", "++", pc_token::P_INC),
+        (b"--", "--", pc_token::P_DEC),
+        (b"&=", "&=", pc_token::P_BIN_AND_ASSIGN),
+        (b"|=", "|=", pc_token::P_BIN_OR_ASSIGN),
+        (b"^=", "^=", pc_token::P_BIN_XOR_ASSIGN),
+        (b">>", ">>", pc_token::P_RSHIFT),
+        (b"<<", "<<", pc_token::P_LSHIFT),
+        (b"->", "->", pc_token::P_POINTERREF),
+    ];
+    for &(pat, text, subtype) in MULTI {
+        if bytes.starts_with(pat) {
+            return Some((text, subtype));
+        }
+    }
+    let first = *bytes.first()?;
+    let (text, subtype) = match first {
+        b'*' => ("*", pc_token::P_MUL),
+        b'/' => ("/", pc_token::P_DIV),
+        b'%' => ("%", pc_token::P_MOD),
+        b'+' => ("+", pc_token::P_ADD),
+        b'-' => ("-", pc_token::P_SUB),
+        b'=' => ("=", pc_token::P_ASSIGN),
+        b'&' => ("&", pc_token::P_BIN_AND),
+        b'|' => ("|", pc_token::P_BIN_OR),
+        b'^' => ("^", pc_token::P_BIN_XOR),
+        b'~' => ("~", pc_token::P_BIN_NOT),
+        b'!' => ("!", pc_token::P_LOGIC_NOT),
+        b'>' => (">", pc_token::P_LOGIC_GREATER),
+        b'<' => ("<", pc_token::P_LOGIC_LESS),
+        b'.' => (".", pc_token::P_REF),
+        b',' => (",", pc_token::P_COMMA),
+        b';' => (";", pc_token::P_SEMICOLON),
+        b':' => (":", pc_token::P_COLON),
+        b'?' => ("?", pc_token::P_QUESTIONMARK),
+        b'(' => ("(", pc_token::P_PARENTHESESOPEN),
+        b')' => (")", pc_token::P_PARENTHESESCLOSE),
+        b'{' => ("{", pc_token::P_BRACEOPEN),
+        b'}' => ("}", pc_token::P_BRACECLOSE),
+        b'[' => ("[", pc_token::P_SQBRACKETOPEN),
+        b']' => ("]", pc_token::P_SQBRACKETCLOSE),
+        b'\\' => ("\\", pc_token::P_BACKSLASH),
+        b'#' => ("#", pc_token::P_PRECOMP),
+        b'$' => ("$", pc_token::P_DOLLAR),
+        _ => return None,
+    };
+    Some((text, subtype))
+}
+
+fn lex_one_pc_token(bytes: &[u8], i: &mut usize, line: &mut i32) -> PcTokenEntry {
+    let len = bytes.len();
+    let b = bytes[*i];
+    let start_line = *line;
+
+    // Quoted string `"..."`
+    if b == b'"' {
+        *i += 1;
+        let mut s = String::new();
+        while *i < len && bytes[*i] != b'"' {
+            if bytes[*i] == b'\\' && *i + 1 < len {
+                *i += 1;
+                match bytes[*i] {
+                    b'n' => s.push('\n'),
+                    b'r' => s.push('\r'),
+                    b't' => s.push('\t'),
+                    other => s.push(other as char),
+                }
+                *i += 1;
+            } else {
+                if bytes[*i] == b'\n' {
+                    *line += 1;
+                }
+                s.push(bytes[*i] as char);
+                *i += 1;
+            }
+        }
+        if *i < len && bytes[*i] == b'"' {
+            *i += 1;
+        }
+        return PcTokenEntry {
+            token_type: pc_token::TT_STRING,
+            subtype: s.len() as i32,
+            intvalue: 0,
+            floatvalue: 0.0,
+            text: s,
+            line: start_line,
+        };
+    }
+
+    // Character literal `'a'`
+    if b == b'\'' {
+        *i += 1;
+        let mut s = String::new();
+        while *i < len && bytes[*i] != b'\'' {
+            if bytes[*i] == b'\\' && *i + 1 < len {
+                *i += 1;
+                match bytes[*i] {
+                    b'n' => s.push('\n'),
+                    b'r' => s.push('\r'),
+                    b't' => s.push('\t'),
+                    other => s.push(other as char),
+                }
+                *i += 1;
+            } else {
+                if bytes[*i] == b'\n' {
+                    *line += 1;
+                }
+                s.push(bytes[*i] as char);
+                *i += 1;
+            }
+        }
+        if *i < len && bytes[*i] == b'\'' {
+            *i += 1;
+        }
+        let ch_val = s.bytes().next().map_or(0, i32::from);
+        return PcTokenEntry {
+            token_type: pc_token::TT_LITERAL,
+            subtype: ch_val,
+            intvalue: ch_val,
+            floatvalue: ch_val as f32,
+            text: s,
+            line: start_line,
+        };
+    }
+
+    // Hexadecimal integer `0x...` / `0X...`
+    if b == b'0' && *i + 1 < len && (bytes[*i + 1] == b'x' || bytes[*i + 1] == b'X') {
+        let start = *i;
+        *i += 2;
+        let digits_start = *i;
+        while *i < len && bytes[*i].is_ascii_hexdigit() {
+            *i += 1;
+        }
+        let digits_end = *i;
+        let mut suffix_flags = 0i32;
+        while *i < len {
+            match bytes[*i] {
+                b'u' | b'U' => {
+                    suffix_flags |= pc_token::TT_UNSIGNED;
+                    *i += 1;
+                }
+                b'l' | b'L' => {
+                    suffix_flags |= pc_token::TT_LONG;
+                    *i += 1;
+                }
+                _ => break,
+            }
+        }
+        let digits = std::str::from_utf8(&bytes[digits_start..digits_end]).unwrap_or("");
+        let val = u64::from_str_radix(digits, 16).unwrap_or(0);
+        let intvalue = val as u32 as i32;
+        let floatvalue = (val as u32) as f32;
+        let text = String::from_utf8_lossy(&bytes[start..*i]).into_owned();
+        return PcTokenEntry {
+            token_type: pc_token::TT_NUMBER,
+            subtype: pc_token::TT_HEX | pc_token::TT_INTEGER | suffix_flags,
+            intvalue,
+            floatvalue,
+            text,
+            line: start_line,
+        };
+    }
+
+    // Binary integer `0b...` / `0B...`
+    if b == b'0' && *i + 1 < len && (bytes[*i + 1] == b'b' || bytes[*i + 1] == b'B') {
+        let start = *i;
+        *i += 2;
+        let digits_start = *i;
+        while *i < len && matches!(bytes[*i], b'0' | b'1') {
+            *i += 1;
+        }
+        let digits_end = *i;
+        let mut suffix_flags = 0i32;
+        while *i < len {
+            match bytes[*i] {
+                b'u' | b'U' => {
+                    suffix_flags |= pc_token::TT_UNSIGNED;
+                    *i += 1;
+                }
+                b'l' | b'L' => {
+                    suffix_flags |= pc_token::TT_LONG;
+                    *i += 1;
+                }
+                _ => break,
+            }
+        }
+        let digits = std::str::from_utf8(&bytes[digits_start..digits_end]).unwrap_or("");
+        let val = u64::from_str_radix(digits, 2).unwrap_or(0);
+        let intvalue = val as u32 as i32;
+        let floatvalue = (val as u32) as f32;
+        let text = String::from_utf8_lossy(&bytes[start..*i]).into_owned();
+        return PcTokenEntry {
+            token_type: pc_token::TT_NUMBER,
+            subtype: pc_token::TT_BINARY | pc_token::TT_INTEGER | suffix_flags,
+            intvalue,
+            floatvalue,
+            text,
+            line: start_line,
+        };
+    }
+
+    // Decimal, octal, or floating-point number
+    if b.is_ascii_digit() || (b == b'.' && *i + 1 < len && bytes[*i + 1].is_ascii_digit()) {
+        let start = *i;
+        let mut is_float = false;
+        if b == b'.' {
+            is_float = true;
+            *i += 1;
+            while *i < len && bytes[*i].is_ascii_digit() {
+                *i += 1;
+            }
+        } else {
+            while *i < len && bytes[*i].is_ascii_digit() {
+                *i += 1;
+            }
+            if *i < len && bytes[*i] == b'.' {
+                is_float = true;
+                *i += 1;
+                while *i < len && bytes[*i].is_ascii_digit() {
+                    *i += 1;
+                }
+            }
+        }
+        // Optional scientific exponent `e[+-]?digits`
+        if *i < len && (bytes[*i] == b'e' || bytes[*i] == b'E') {
+            let mut exp_i = *i + 1;
+            if exp_i < len && (bytes[exp_i] == b'+' || bytes[exp_i] == b'-') {
+                exp_i += 1;
+            }
+            if exp_i < len && bytes[exp_i].is_ascii_digit() {
+                is_float = true;
+                *i = exp_i;
+                while *i < len && bytes[*i].is_ascii_digit() {
+                    *i += 1;
+                }
+            }
+        }
+        let num_end = *i;
+        let mut suffix_flags = 0i32;
+        if is_float {
+            if *i < len && (bytes[*i] == b'f' || bytes[*i] == b'F') {
+                *i += 1;
+            }
+        } else {
+            while *i < len {
+                match bytes[*i] {
+                    b'u' | b'U' => {
+                        suffix_flags |= pc_token::TT_UNSIGNED;
+                        *i += 1;
+                    }
+                    b'l' | b'L' => {
+                        suffix_flags |= pc_token::TT_LONG;
+                        *i += 1;
+                    }
+                    b'f' | b'F' => {
+                        is_float = true;
+                        *i += 1;
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        let text = String::from_utf8_lossy(&bytes[start..*i]).into_owned();
+        let num_str = std::str::from_utf8(&bytes[start..num_end]).unwrap_or("0");
+        let (subtype, intvalue, floatvalue) = if is_float {
+            let f = num_str.parse::<f32>().unwrap_or(0.0);
+            (pc_token::TT_DECIMAL | pc_token::TT_FLOAT, f as i32, f)
+        } else if num_str.len() > 1
+            && num_str.starts_with('0')
+            && num_str.bytes().all(|d| matches!(d, b'0'..=b'7'))
+        {
+            let val = u64::from_str_radix(num_str, 8).unwrap_or(0);
+            (
+                pc_token::TT_OCTAL | pc_token::TT_INTEGER | suffix_flags,
+                val as u32 as i32,
+                (val as u32) as f32,
+            )
+        } else {
+            let val = num_str.parse::<i64>().unwrap_or(0);
+            (
+                pc_token::TT_DECIMAL | pc_token::TT_INTEGER | suffix_flags,
+                val as i32,
+                val as f32,
+            )
+        };
+        return PcTokenEntry {
+            token_type: pc_token::TT_NUMBER,
+            subtype,
+            intvalue,
+            floatvalue,
+            text,
+            line: start_line,
+        };
+    }
+
+    // Identifier / name
+    if b.is_ascii_alphabetic() || b == b'_' {
+        let start = *i;
+        *i += 1;
+        while *i < len && (bytes[*i].is_ascii_alphanumeric() || bytes[*i] == b'_') {
+            *i += 1;
+        }
+        let text = String::from_utf8_lossy(&bytes[start..*i]).into_owned();
+        return PcTokenEntry {
+            token_type: pc_token::TT_NAME,
+            subtype: text.len() as i32,
+            intvalue: 0,
+            floatvalue: 0.0,
+            text,
+            line: start_line,
+        };
+    }
+
+    // Punctuation (multi-character or single-character with id Tech 3 `P_*` subtypes)
+    if let Some((text, subtype)) = match_pc_punctuation(&bytes[*i..]) {
+        *i += text.len();
+        return PcTokenEntry {
+            token_type: pc_token::TT_PUNCTUATION,
+            subtype,
+            intvalue: 0,
+            floatvalue: 0.0,
+            text: text.to_owned(),
+            line: start_line,
+        };
+    }
+
+    *i += 1;
+    PcTokenEntry {
+        token_type: pc_token::TT_PUNCTUATION,
+        subtype: i32::from(b),
+        intvalue: 0,
+        floatvalue: 0.0,
+        text: (b as char).to_string(),
+        line: start_line,
+    }
+}
+
+fn lex_pc_raw_tokens(input: &str, start_line: i32, out: &mut Vec<PcTokenEntry>) {
     let bytes = input.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
-    let mut line = 1i32;
-    let mut out = Vec::new();
-
+    let mut line = start_line;
     while i < len {
         let b = bytes[i];
         if b == b'\n' {
             line += 1;
             i += 1;
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    line += 1;
+                }
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+        out.push(lex_one_pc_token(bytes, &mut i, &mut line));
+    }
+}
+
+fn emit_pc_token_with_macros(
+    tok: PcTokenEntry,
+    line: i32,
+    defines: &HashMap<String, Vec<PcTokenEntry>>,
+    expanding: &mut Vec<String>,
+    out: &mut Vec<PcTokenEntry>,
+) {
+    if out.len() >= PC_MAX_TOKENS {
+        return;
+    }
+    if tok.token_type == pc_token::TT_NAME
+        && expanding.len() < PC_MAX_MACRO_DEPTH
+        && !expanding.iter().any(|n| n == &tok.text)
+        && let Some(replacement) = defines.get(&tok.text)
+    {
+        expanding.push(tok.text);
+        for rep in replacement {
+            let mut rep_tok = rep.clone();
+            rep_tok.line = line;
+            emit_pc_token_with_macros(rep_tok, line, defines, expanding, out);
+        }
+        expanding.pop();
+        return;
+    }
+    out.push(tok);
+}
+
+fn preprocess_pc_file<F>(
+    current_file: &str,
+    input: &str,
+    depth: usize,
+    defines: &mut HashMap<String, Vec<PcTokenEntry>>,
+    read_include: &mut F,
+    out: &mut Vec<PcTokenEntry>,
+) where
+    F: FnMut(&str) -> Option<String>,
+{
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut line = 1i32;
+    let mut at_line_start = true;
+    let mut cond_stack: Vec<PcCondFrame> = Vec::new();
+    let mut expanding: Vec<String> = Vec::new();
+
+    while i < len && out.len() < PC_MAX_TOKENS {
+        let b = bytes[i];
+        if b == b'\n' {
+            line += 1;
+            i += 1;
+            at_line_start = true;
             continue;
         }
         if b.is_ascii_whitespace() {
@@ -1155,104 +1988,153 @@ fn tokenize_pc_source(input: &str) -> Vec<PcTokenEntry> {
             i = (i + 2).min(len);
             continue;
         }
-        // Quoted string `"..."`
-        if b == b'"' {
-            let start_line = line;
-            i += 1;
-            let mut s = String::new();
-            while i < len && bytes[i] != b'"' {
-                if bytes[i] == b'\\' && i + 1 < len {
-                    i += 1;
-                    match bytes[i] {
-                        b'n' => s.push('\n'),
-                        b'r' => s.push('\r'),
-                        b't' => s.push('\t'),
-                        other => s.push(other as char),
-                    }
-                    i += 1;
-                } else {
-                    if bytes[i] == b'\n' {
-                        line += 1;
-                    }
-                    s.push(bytes[i] as char);
-                    i += 1;
-                }
-            }
-            if i < len && bytes[i] == b'"' {
-                i += 1;
-            }
-            out.push(PcTokenEntry {
-                token_type: TT_STRING,
-                subtype: s.len() as i32,
-                intvalue: 0,
-                floatvalue: 0.0,
-                text: s,
-                line: start_line,
-            });
-            continue;
-        }
-        // Number (digits or `.digit`)
-        if b.is_ascii_digit() || (b == b'.' && i + 1 < len && bytes[i + 1].is_ascii_digit()) {
-            let start = i;
-            let mut is_float = b == b'.';
-            i += 1;
-            while i < len
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_')
-            {
-                if bytes[i] == b'.' {
-                    is_float = true;
-                }
-                i += 1;
-            }
-            let text = String::from_utf8_lossy(&bytes[start..i]).into_owned();
-            let floatvalue = text.parse::<f32>().unwrap_or(0.0);
-            let intvalue = text
-                .parse::<i32>()
-                .unwrap_or_else(|_| floatvalue as i32);
-            let subtype = TT_DECIMAL | if is_float { TT_FLOAT } else { TT_INTEGER };
-            out.push(PcTokenEntry {
-                token_type: TT_NUMBER,
-                subtype,
-                intvalue,
-                floatvalue,
-                text,
-                line,
-            });
-            continue;
-        }
-        // Identifier / name
-        if b.is_ascii_alphabetic() || b == b'_' {
-            let start = i;
-            i += 1;
-            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            let text = String::from_utf8_lossy(&bytes[start..i]).into_owned();
-            out.push(PcTokenEntry {
-                token_type: TT_NAME,
-                subtype: text.len() as i32,
-                intvalue: 0,
-                floatvalue: 0.0,
-                text,
-                line,
-            });
-            continue;
-        }
-        // Punctuation (single character)
-        let text = (b as char).to_string();
-        i += 1;
-        out.push(PcTokenEntry {
-            token_type: TT_PUNCTUATION,
-            subtype: i32::from(b),
-            intvalue: 0,
-            floatvalue: 0.0,
-            text,
-            line,
-        });
-    }
 
-    out
+        // Preprocessor directive at logical line start (`#include`, `#define`, `#undef`,
+        // `#ifdef`, `#ifndef`, `#if`, `#elif`, `#else`, `#endif`).
+        if at_line_start && b == b'#' {
+            let dir_line = line;
+            i += 1;
+            let raw_dir = read_pc_directive_line(bytes, &mut i, &mut line);
+            at_line_start = true;
+            let Some((directive, rest)) = split_first_ident(&raw_dir) else {
+                continue;
+            };
+            match directive {
+                "ifdef" => {
+                    let parent_active = pc_cond_is_active(&cond_stack);
+                    let cond = split_first_ident(rest)
+                        .is_some_and(|(name, _)| defines.contains_key(name));
+                    let active = parent_active && cond;
+                    cond_stack.push(PcCondFrame {
+                        parent_active,
+                        branch_taken: active,
+                        active,
+                        seen_else: false,
+                    });
+                }
+                "ifndef" => {
+                    let parent_active = pc_cond_is_active(&cond_stack);
+                    let cond = split_first_ident(rest)
+                        .is_some_and(|(name, _)| !defines.contains_key(name));
+                    let active = parent_active && cond;
+                    cond_stack.push(PcCondFrame {
+                        parent_active,
+                        branch_taken: active,
+                        active,
+                        seen_else: false,
+                    });
+                }
+                "if" => {
+                    let parent_active = pc_cond_is_active(&cond_stack);
+                    let active = parent_active && eval_pc_if_expr(rest, defines);
+                    cond_stack.push(PcCondFrame {
+                        parent_active,
+                        branch_taken: active,
+                        active,
+                        seen_else: false,
+                    });
+                }
+                "elif" => {
+                    if let Some(frame) = cond_stack.last_mut()
+                        && !frame.seen_else
+                    {
+                        if frame.parent_active
+                            && !frame.branch_taken
+                            && eval_pc_if_expr(rest, defines)
+                        {
+                            frame.active = true;
+                            frame.branch_taken = true;
+                        } else {
+                            frame.active = false;
+                        }
+                    }
+                }
+                "else" => {
+                    if let Some(frame) = cond_stack.last_mut()
+                        && !frame.seen_else
+                    {
+                        frame.seen_else = true;
+                        frame.active = frame.parent_active && !frame.branch_taken;
+                        frame.branch_taken = true;
+                    }
+                }
+                "endif" => {
+                    cond_stack.pop();
+                }
+                "define" if pc_cond_is_active(&cond_stack) => {
+                    if let Some((name, body)) = split_first_ident(rest) {
+                        let mut body_tokens = Vec::new();
+                        lex_pc_raw_tokens(body, dir_line, &mut body_tokens);
+                        defines.insert(name.to_owned(), body_tokens);
+                    }
+                }
+                "undef" if pc_cond_is_active(&cond_stack) => {
+                    if let Some((name, _)) = split_first_ident(rest) {
+                        defines.remove(name);
+                    }
+                }
+                "include" if pc_cond_is_active(&cond_stack) => {
+                    if depth < PC_MAX_INCLUDE_DEPTH
+                        && let Some(inc_name) = parse_include_path(rest)
+                    {
+                        let loaded = read_include(&inc_name).or_else(|| {
+                            let dir = current_file.rsplit_once('/').map_or("", |(d, _)| d);
+                            if dir.is_empty() {
+                                None
+                            } else {
+                                read_include(&format!("{dir}/{inc_name}"))
+                            }
+                        });
+                        if let Some(inc_content) = loaded {
+                            preprocess_pc_file(
+                                &inc_name,
+                                &inc_content,
+                                depth + 1,
+                                defines,
+                                read_include,
+                                out,
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        if !pc_cond_is_active(&cond_stack) {
+            at_line_start = false;
+            if b == b'"' || b == b'\'' {
+                let quote = b;
+                i += 1;
+                while i < len && bytes[i] != quote {
+                    if bytes[i] == b'\\' && i + 1 < len {
+                        i += 2;
+                    } else {
+                        if bytes[i] == b'\n' {
+                            line += 1;
+                        }
+                        i += 1;
+                    }
+                }
+                if i < len && bytes[i] == quote {
+                    i += 1;
+                }
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+
+        at_line_start = false;
+        let tok_line = line;
+        let tok = lex_one_pc_token(bytes, &mut i, &mut line);
+        emit_pc_token_with_macros(tok, tok_line, defines, &mut expanding, out);
+    }
 }
+
+/// W:ET / ET:Legacy `SVF_CAPSULE` (`entityShared_t::svFlags`, `src/qcommon/q_shared.h`).
+const SVF_CAPSULE: i32 = 0x0000_0200;
 
 /// Per-[`NativeGameHost`] mutable syscall state scoped to a single host instance so multiple
 /// hosts on the same thread never leak `LocatedGameData`, `PcSourceTable`, or cached entity areas.
@@ -1261,6 +2143,9 @@ struct NativeHostContext {
     located: LocatedGameData,
     pc_sources: PcSourceTable,
     entity_areas: HashMap<i32, (i32, i32)>,
+    linked_entities: BTreeSet<i32>,
+    snapshot_callback_ext: bool,
+    entity_client_masks: HashMap<i32, u64>,
 }
 
 impl NativeHostContext {
@@ -1268,6 +2153,15 @@ impl NativeHostContext {
         self.located = LocatedGameData::default();
         self.pc_sources.clear();
         self.entity_areas.clear();
+        self.linked_entities.clear();
+        self.snapshot_callback_ext = false;
+        self.entity_client_masks.clear();
+    }
+
+    const fn has_located_entities(&self) -> bool {
+        self.located.gentities != 0
+            && self.located.gentity_size >= std::mem::size_of::<CSharedEntity>()
+            && self.located.num_gentities > 0
     }
 }
 
@@ -1407,6 +2301,24 @@ fn validated_strided_ptr<T>(base: usize, stride: usize, idx: usize) -> Option<*c
         return None;
     }
     Some(ptr)
+}
+
+/// Compute a validated, aligned mutable pointer to element `idx` in a stride-indexed C array.
+#[inline]
+fn validated_strided_mut_ptr<T>(base: usize, stride: usize, idx: usize) -> Option<*mut T> {
+    validated_strided_ptr::<T>(base, stride, idx).map(<*const T>::cast_mut)
+}
+
+/// Decode an id Tech 3 VM float-as-int syscall argument (`_vmf`).
+#[inline]
+fn vmf(raw: isize) -> f32 {
+    f32::from_bits(raw as u32)
+}
+
+/// Encode an `f32` return value using id Tech 3's `FloatAsInt` convention.
+#[inline]
+fn float_as_int(value: f32) -> isize {
+    (value.to_bits() as i32) as isize
 }
 
 /// Safely read an optional `const vec3_t` (`*const [f32; 3]`), returning `Vec3::ZERO` if null or
@@ -1756,6 +2668,7 @@ unsafe fn dispatch_game_import(
                 // SAFETY: `ent_ptr` is non-null, aligned, and points to `gentity_t`.
                 let ent = unsafe { &mut *ent_ptr };
                 ent.r.linked = 0;
+                host.linked_entities.remove(&ent.s.number);
                 engine.unlink_entity(ent.s.number);
             }
             0
@@ -1780,7 +2693,21 @@ unsafe fn dispatch_game_import(
             let end = unsafe { read_opt_vec3(a4) };
             let pass_ent = a5 as i32;
             let mask = a6 as u32;
-            let tr = engine.trace(start, end, mins, maxs, pass_ent, mask, capsule);
+            let tr = if host.has_located_entities() {
+                sv_trace_live(
+                    host,
+                    engine.collision_world(),
+                    start,
+                    end,
+                    mins,
+                    maxs,
+                    pass_ent,
+                    mask,
+                    capsule,
+                )
+            } else {
+                engine.trace(start, end, mins, maxs, pass_ent, mask, capsule)
+            };
             if let Some(dst) = aligned_mut_ptr::<CTrace>(a0) {
                 // SAFETY: `dst` is non-null, aligned, and points to caller's `trace_t`.
                 unsafe { *dst = CTrace::from(tr) };
@@ -1790,7 +2717,13 @@ unsafe fn dispatch_game_import(
         game_import::G_POINT_CONTENTS => {
             // SAFETY: `a0` points to `const vec3_t`.
             let point = unsafe { read_opt_vec3(a0) };
-            engine.point_contents(point, a1 as i32) as isize
+            let pass_ent = a1 as i32;
+            let contents = if host.has_located_entities() {
+                sv_point_contents_live(host, engine.collision_world(), point, pass_ent)
+            } else {
+                engine.point_contents(point, pass_ent)
+            };
+            contents as isize
         }
         game_import::G_IN_PVS => {
             // SAFETY: `a0` and `a1` point to `const vec3_t`.
@@ -1828,7 +2761,6 @@ unsafe fn dispatch_game_import(
         }
         game_import::G_AREAS_CONNECTED => isize::from(engine.areas_connected(a0 as i32, a1 as i32)),
         game_import::G_ENTITY_CONTACT | game_import::G_ENTITY_CONTACTCAPSULE => {
-            const SVF_CAPSULE: i32 = 0x0000_0400;
             let Some(ent_ptr) = aligned_const_ptr::<CSharedEntity>(a2) else {
                 return (0, false);
             };
@@ -1918,7 +2850,11 @@ unsafe fn dispatch_game_import(
             // SAFETY: `a1` points to `const vec3_t`.
             let maxs = unsafe { read_opt_vec3(a1) };
             let max_count = usize::try_from(a3).unwrap_or(0).min(8192);
-            let hits = engine.entities_in_box(mins, maxs, max_count);
+            let hits = if host.has_located_entities() {
+                sv_entities_in_box_live(host, mins, maxs, max_count)
+            } else {
+                engine.entities_in_box(mins, maxs, max_count)
+            };
             if let Some(dst) = aligned_mut_ptr::<i32>(a2) {
                 for (i, &ent) in hits.iter().enumerate() {
                     // SAFETY: `hits.len() <= max_count` and `dst` is aligned and holds `max_count`
@@ -1998,6 +2934,12 @@ unsafe fn dispatch_game_import(
                 0
             }
         }
+        game_import::G_REGISTERSOUND => {
+            // SAFETY: `a0` is a C sound path string per `G_REGISTERSOUND`.
+            let sample = unsafe { read_c_str(a0, 512) };
+            engine.register_sound(&sample, a1 != 0) as isize
+        }
+        game_import::G_GET_SOUND_LENGTH => engine.get_sound_length(a0 as i32) as isize,
         game_import::G_REAL_TIME => {
             let (unix_secs, qtime) = CQTime::now();
             if let Some(dst) = aligned_mut_ptr::<CQTime>(a0) {
@@ -2022,6 +2964,116 @@ unsafe fn dispatch_game_import(
             }
             a0
         }
+        game_import::G_STRNCPY => {
+            if a0 != 0 && a1 != 0 && a2 > 0 {
+                let count = a2 as usize;
+                let dst = a0 as *mut u8;
+                let src = a1 as *const u8;
+                let mut i = 0usize;
+                while i < count {
+                    // SAFETY: Caller provides valid readable `src` (up to NUL or `count` bytes)
+                    // and writable `dst` of `count` bytes per C `strncpy` / `G_STRNCPY`.
+                    let byte = unsafe { *src.add(i) };
+                    // SAFETY: `i < count` and `dst` is writable for `count` bytes.
+                    unsafe { *dst.add(i) = byte };
+                    i += 1;
+                    if byte == 0 {
+                        break;
+                    }
+                }
+                if i < count {
+                    // SAFETY: Zero-pad remaining `count - i` bytes of `dst` per C `strncpy`.
+                    unsafe { std::ptr::write_bytes(dst.add(i), 0, count - i) };
+                }
+            }
+            a0
+        }
+        game_import::G_SIN => float_as_int(vmf(a0).sin()),
+        game_import::G_COS => float_as_int(vmf(a0).cos()),
+        game_import::G_ATAN2 => float_as_int(vmf(a0).atan2(vmf(a1))),
+        game_import::G_SQRT => float_as_int(vmf(a0).sqrt()),
+        game_import::G_MATRIXMULTIPLY => {
+            if let (Some(p1), Some(p2), Some(p_out)) = (
+                aligned_const_ptr::<[[f32; 3]; 3]>(a0),
+                aligned_const_ptr::<[[f32; 3]; 3]>(a1),
+                aligned_mut_ptr::<[[f32; 3]; 3]>(a2),
+            ) {
+                // SAFETY: `p1` and `p2` are non-null, aligned `float[3][3]` inputs per
+                // `G_MATRIXMULTIPLY`; reading by value handles aliasing with `p_out`.
+                let (m1, m2) = unsafe { (*p1, *p2) };
+                let mut out = [[0.0f32; 3]; 3];
+                for (out_row, m1_row) in out.iter_mut().zip(m1.iter()) {
+                    for (c, cell) in out_row.iter_mut().enumerate() {
+                        *cell =
+                            m1_row[0] * m2[0][c] + m1_row[1] * m2[1][c] + m1_row[2] * m2[2][c];
+                    }
+                }
+                // SAFETY: `p_out` is non-null, aligned, and points to caller's `float[3][3]`.
+                unsafe { *p_out = out };
+            }
+            0
+        }
+        game_import::G_ANGLEVECTORS => {
+            // SAFETY: `a0` points to `const vec3_t` Euler angles `(pitch, yaw, roll)` in degrees.
+            let angles = unsafe { read_opt_vec3(a0) };
+            let (sp, cp) = angles.x.to_radians().sin_cos();
+            let (sy, cy) = angles.y.to_radians().sin_cos();
+            let (sr, cr) = angles.z.to_radians().sin_cos();
+            if let Some(fwd) = aligned_mut_ptr::<[f32; 3]>(a1) {
+                // SAFETY: `fwd` is non-null, aligned, and points to caller's `vec3_t`.
+                unsafe { *fwd = [cp * cy, cp * sy, -sp] };
+            }
+            if let Some(right) = aligned_mut_ptr::<[f32; 3]>(a2) {
+                // SAFETY: `right` is non-null, aligned, and points to caller's `vec3_t`.
+                unsafe {
+                    *right = [
+                        -sr * sp * cy + cr * sy,
+                        -sr * sp * sy - cr * cy,
+                        -sr * cp,
+                    ];
+                }
+            }
+            if let Some(up) = aligned_mut_ptr::<[f32; 3]>(a3) {
+                // SAFETY: `up` is non-null, aligned, and points to caller's `vec3_t`.
+                unsafe {
+                    *up = [
+                        cr * sp * cy + sr * sy,
+                        cr * sp * sy - sr * cy,
+                        cr * cp,
+                    ];
+                }
+            }
+            0
+        }
+        game_import::G_PERPENDICULARVECTOR => {
+            if let Some(dst) = aligned_mut_ptr::<[f32; 3]>(a0) {
+                // SAFETY: `a1` points to `const vec3_t` per `G_PERPENDICULARVECTOR`.
+                let src = unsafe { read_opt_vec3(a1) };
+                let src_arr = src.to_array();
+                let mut pos = 0usize;
+                let mut min_elem = 1.0f32;
+                for (idx, &comp) in src_arr.iter().enumerate() {
+                    if comp.abs() < min_elem {
+                        pos = idx;
+                        min_elem = comp.abs();
+                    }
+                }
+                let mut axis = [0.0f32; 3];
+                axis[pos] = 1.0;
+                let temp = Vec3::from_array(axis);
+                let n2 = src.length_squared();
+                let perp = if n2 > 0.0 {
+                    (temp - src * (src.dot(temp) / n2)).normalize_or_zero()
+                } else {
+                    Vec3::ZERO
+                };
+                // SAFETY: `dst` is non-null, aligned, and points to caller's `vec3_t`.
+                unsafe { *dst = perp.to_array() };
+            }
+            0
+        }
+        game_import::G_FLOOR => float_as_int(vmf(a0).floor()),
+        game_import::G_CEIL => float_as_int(vmf(a0).ceil()),
         game_import::BOTLIB_PC_LOAD_SOURCE => {
             // SAFETY: `a0` is a C filename string per `BOTLIB_PC_LOAD_SOURCE`.
             let path = unsafe { read_c_str(a0, 512) };
@@ -2031,7 +3083,14 @@ unsafe fn dispatch_game_import(
             let bytes = engine.fs_read(fh, usize::try_from(len).unwrap_or(0));
             engine.fs_close(fh);
             let content = etgold_vfs::decode_et_text(&bytes);
-            host.pc_sources.load(path, &content) as isize
+            let mut include_loader = |inc_path: &str| -> Option<String> {
+                let (inc_fh, inc_len) = engine.fs_open_read(inc_path)?;
+                let inc_bytes = engine.fs_read(inc_fh, usize::try_from(inc_len).unwrap_or(0));
+                engine.fs_close(inc_fh);
+                Some(etgold_vfs::decode_et_text(&inc_bytes))
+            };
+            host.pc_sources
+                .load_with_includes(path, &content, &mut include_loader) as isize
         }
         game_import::BOTLIB_PC_FREE_SOURCE => host.pc_sources.free(a0 as i32) as isize,
         game_import::BOTLIB_PC_READ_TOKEN => {
@@ -2073,13 +3132,36 @@ unsafe fn dispatch_game_import(
                 0
             }
         }
-        game_import::TRAP_FORCE_CVAR => {
-            // SAFETY: `a0` and `a1` are C strings per `trap_ForceCvar`.
-            let name = unsafe { read_c_str(a0, 256) };
-            // SAFETY: `a1` is value C string.
-            let val = unsafe { read_c_str(a1, 1024) };
-            engine.cvar_set(&name, &val);
+        game_import::G_DEMOSUPPORT => {
+            // SAFETY: `a0` is an optional C command string per `G_DEMOSUPPORT`.
+            let cmd_text = unsafe { read_c_str(a0, 512) };
+            if !cmd_text.is_empty() {
+                tracing::debug!(cmd = %cmd_text, "qagame G_DEMOSUPPORT");
+            }
+            0
+        }
+        game_import::G_SNAPSHOT_CALLBACK_EXT => {
+            host.snapshot_callback_ext = a0 != 0;
             1
+        }
+        game_import::G_SNAPSHOT_SETCLIENTMASK => {
+            let entity_num = a0 as i32;
+            let mask = a1 as u64;
+            if mask == 0 {
+                host.entity_client_masks.remove(&entity_num);
+            } else {
+                host.entity_client_masks.insert(entity_num, mask);
+            }
+            0
+        }
+        game_import::G_CVAR_SETDESCRIPTION => {
+            // SAFETY: `a0` (cvar name) and `a1` (description) are C strings per
+            // `G_CVAR_SETDESCRIPTION`.
+            let name = unsafe { read_c_str(a0, 256) };
+            // SAFETY: `a1` is description C string.
+            let description = unsafe { read_c_str(a1, 1024) };
+            engine.cvar_set_description(&name, &description);
+            0
         }
         game_import::TRAP_FS_SEEK => engine.fs_seek(a0 as i32, a1 as i64, a2 as i32) as isize,
         game_import::TRAP_FS_TELL => engine.fs_tell(a0 as i32) as isize,
@@ -2229,7 +3311,7 @@ impl GameHost for NativeGameHost {
         // ET:Legacy `G_InitGame(levelTime, randomSeed, restart, etLegacyServer, etLegacyVersion)`.
         // Vanilla ET 2.60b mods ignore extra args beyond `restart`.
         args[3] = 1;
-        args[4] = 0x0002_8302;
+        args[4] = ET_LEGACY_SERVER_VERSION_INT as c_int;
         self.call_vm(GameExport::Init, args, engine)?;
         Ok(())
     }
@@ -2328,6 +3410,7 @@ impl GameHost for NativeGameHost {
         level_time: i32,
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
+        self.host_ctx.entity_client_masks.clear();
         let mut args = [0 as c_int; 12];
         args[0] = level_time as c_int;
         self.call_vm(GameExport::RunFrame, args, engine)?;
@@ -2359,6 +3442,13 @@ impl GameHost for NativeGameHost {
     }
 
     fn snapshot_entities(&self) -> Vec<EntityState> {
+        self.snapshot_entities_with_meta()
+            .into_iter()
+            .map(|entry| entry.entity)
+            .collect()
+    }
+
+    fn snapshot_entities_with_meta(&self) -> Vec<SnapshotEntityEntry> {
         let loc = self.host_ctx.located;
         if loc.gentities == 0 || loc.gentity_size < std::mem::size_of::<CSharedEntity>() {
             return Vec::new();
@@ -2376,15 +3466,95 @@ impl GameHost for NativeGameHost {
             // `gentity_size >= size_of::<CSharedEntity>()`, and `validated_strided_ptr` verified
             // alignment and overflow-free address arithmetic.
             let ent = unsafe { &*ptr };
-            // Skip unlinked entities and `SVF_NOCLIENT` (0x00000001).
-            if ent.r.linked == 0 || (ent.r.sv_flags & 1) != 0 {
+            if ent.r.linked == 0 || (ent.r.sv_flags & SVF_NOCLIENT) != 0 {
                 continue;
             }
+            let ent_num = idx as i32;
             let mut es = EntityState::from(&ent.s);
-            es.number = idx as i32;
-            ents.push(es);
+            es.number = ent_num;
+            let client_mask = self
+                .host_ctx
+                .entity_client_masks
+                .get(&ent_num)
+                .copied()
+                .unwrap_or_else(|| {
+                    if (ent.r.sv_flags & SVF_CLIENTMASK) != 0 {
+                        u64::from(ent.r.single_client as u32)
+                    } else {
+                        0
+                    }
+                });
+            ents.push(SnapshotEntityEntry {
+                entity: es,
+                sv_flags: ent.r.sv_flags,
+                single_client: ent.r.single_client,
+                client_mask,
+                absmin: Vec3::from_array(ent.r.absmin),
+                absmax: Vec3::from_array(ent.r.absmax),
+                snapshot_callback: ent.r.snapshot_callback != 0,
+            });
         }
         ents
+    }
+
+    fn snapshot_callback(
+        &mut self,
+        entity_num: i32,
+        client_num: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        self.snapshot_callback_ext(entity_num, client_num, client_num, engine)
+    }
+
+    fn snapshot_callback_ext(
+        &mut self,
+        entity_num: i32,
+        view_client_num: i32,
+        real_client_num: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        if self.loaded.is_none() {
+            return true;
+        }
+        let mut args = [0 as c_int; 12];
+        args[0] = entity_num as c_int;
+        args[1] = view_client_num as c_int;
+        let export = if self.host_ctx.snapshot_callback_ext {
+            args[2] = real_client_num as c_int;
+            GameExport::SnapshotCallbackExt
+        } else {
+            GameExport::SnapshotCallback
+        };
+        match self.call_vm(export, args, engine) {
+            Ok(ret) => ret != 0,
+            Err(_) => false,
+        }
+    }
+
+    fn snapshot_client_mask(&self, client_num: i32) -> u64 {
+        self.host_ctx
+            .entity_client_masks
+            .get(&client_num)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn set_client_ping(&mut self, client_num: i32, ping_ms: i32) {
+        let loc = self.host_ctx.located;
+        let idx = usize::try_from(client_num).unwrap_or(usize::MAX);
+        if idx < CLASSIC_MAX_CLIENTS
+            && let Some(ptr) =
+                validated_strided_mut_ptr::<CPlayerState>(loc.clients, loc.client_size, idx)
+        {
+            // SAFETY: `G_LOCATE_GAME_DATA` registered the writable `gclient_t` table owned by
+            // `self.loaded` with stride `loc.client_size >= size_of::<CPlayerState>()`, whose
+            // prefix is `playerState_t`. `validated_strided_mut_ptr` verified alignment and
+            // overflow-free indexing within `CLASSIC_MAX_CLIENTS`, and `&mut self` ensures
+            // exclusive access.
+            unsafe {
+                (*ptr).ping = ping_ms;
+            }
+        }
     }
 
     fn snapshot_entities_for_client(
@@ -2393,11 +3563,6 @@ impl GameHost for NativeGameHost {
         observer_origin: Vec3,
         world: &dyn CollisionWorld,
     ) -> Vec<EntityState> {
-        const SVF_NOCLIENT: i32 = 0x0000_0001;
-        const SVF_BROADCAST: i32 = 0x0000_0020;
-        const SVF_SINGLECLIENT: i32 = 0x0000_0800;
-        const SVF_NOTSINGLECLIENT: i32 = 0x0000_2000;
-
         let loc = self.host_ctx.located;
         if loc.gentities == 0 || loc.gentity_size < std::mem::size_of::<CSharedEntity>() {
             return Vec::new();
@@ -2431,6 +3596,17 @@ impl GameHost for NativeGameHost {
             }
             if (ent.r.sv_flags & SVF_NOTSINGLECLIENT) != 0 && ent.r.single_client == client_num {
                 continue;
+            }
+            if (ent.r.sv_flags & SVF_CLIENTMASK) != 0 {
+                let mask = self
+                    .host_ctx
+                    .entity_client_masks
+                    .get(&(idx as i32))
+                    .copied()
+                    .unwrap_or_else(|| u64::from(ent.r.single_client as u32));
+                if !(0..64).contains(&client_num) || (mask & (1u64 << client_num)) == 0 {
+                    continue;
+                }
             }
 
             let visible = if (ent.r.sv_flags & SVF_BROADCAST) != 0 {
@@ -2518,6 +3694,7 @@ fn link_shared_entity(
     // across `G_UNLINKENTITY` so destructible walls can open portals right after unlinking).
     let areas = compute_entity_areas(engine.collision_world(), absmin, absmax);
     host.entity_areas.insert(ent.s.number, areas);
+    host.linked_entities.insert(ent.s.number);
 
     // Encode `s.solid` for client prediction (`SV_LinkEntity`: `SOLID_BMODEL` for brush models,
     // packed bbox only when `CONTENTS_SOLID | CONTENTS_BODY` is set).
@@ -2548,6 +3725,282 @@ fn link_shared_entity(
         linked: true,
     };
     engine.link_entity(linked);
+}
+
+fn live_shared_entity(host: &NativeHostContext, ent_num: i32) -> Option<&CSharedEntity> {
+    let idx = usize::try_from(ent_num).ok()?;
+    let loc = host.located;
+    if loc.gentities == 0
+        || loc.gentity_size < std::mem::size_of::<CSharedEntity>()
+        || idx >= loc.num_gentities.min(8192)
+    {
+        return None;
+    }
+    let ptr = validated_strided_ptr::<CSharedEntity>(loc.gentities, loc.gentity_size, idx)?;
+    // SAFETY: `G_LOCATE_GAME_DATA` registered `gentities` with `num_gentities` entries of stride
+    // `gentity_size >= size_of::<CSharedEntity>()` in the loaded `qagame` module's static array,
+    // which stays valid and unaliased for the duration of this synchronous `syscall` invocation.
+    Some(unsafe { &*ptr })
+}
+
+/// Live `SV_AreaEntities` query reading `ent->r.linked` and `ent->r.absmin`/`absmax` directly
+/// from `qagame`'s `g_entities` memory so in-place toggles (e.g. `G_TempTraceIgnoreEntities`)
+/// take effect immediately without a `G_UNLINKENTITY` call.
+fn sv_entities_in_box_live(
+    host: &NativeHostContext,
+    mins: Vec3,
+    maxs: Vec3,
+    max_count: usize,
+) -> Vec<i32> {
+    if max_count == 0 {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for &ent_num in &host.linked_entities {
+        let Some(ent) = live_shared_entity(host, ent_num) else {
+            continue;
+        };
+        if ent.r.linked == 0 {
+            continue;
+        }
+        if maxs.x < ent.r.absmin[0]
+            || mins.x > ent.r.absmax[0]
+            || maxs.y < ent.r.absmin[1]
+            || mins.y > ent.r.absmax[1]
+            || maxs.z < ent.r.absmin[2]
+            || mins.z > ent.r.absmax[2]
+        {
+            continue;
+        }
+        hits.push(ent_num);
+        if hits.len() >= max_count {
+            break;
+        }
+    }
+    hits
+}
+
+/// Live `SV_Trace` / `SV_ClipMoveToEntities` matching ET:Legacy `sv_world.c`: traces world `*0`
+/// first, honors `pass_entity_num == -2` (world-only), and clips against linked entities using
+/// their live `sharedEntity_t` fields (`r.linked`, `r.contents`, `r.ownerNum`, `r.absmin`/`absmax`,
+/// `r.currentOrigin`/`currentAngles`, `r.mins`/`maxs`, `r.bmodel`, `r.svFlags & SVF_CAPSULE`).
+#[allow(clippy::too_many_arguments)]
+fn sv_trace_live(
+    host: &NativeHostContext,
+    world: &dyn CollisionWorld,
+    start: Vec3,
+    end: Vec3,
+    mins: Vec3,
+    maxs: Vec3,
+    pass_entity_num: i32,
+    content_mask: u32,
+    capsule: bool,
+) -> TraceResult {
+    let mut best = if capsule {
+        world.capsule_trace(start, end, mins, maxs, 0, content_mask)
+    } else {
+        world.box_trace(start, end, mins, maxs, 0, content_mask)
+    };
+    if best.all_solid
+        || best.fraction == 0.0
+        || pass_entity_num == -2
+        || host.linked_entities.is_empty()
+        || content_mask == 0
+    {
+        return best;
+    }
+
+    let pass_owner_num = if pass_entity_num >= 0 && pass_entity_num != ENTITYNUM_NONE {
+        live_shared_entity(host, pass_entity_num).map_or(ENTITYNUM_NONE, |e| e.r.owner_num)
+    } else {
+        ENTITYNUM_NONE
+    };
+
+    let offset = (mins + maxs) * 0.5;
+    let sym_mins = mins - offset;
+    let sym_maxs = maxs - offset;
+    let radius = sym_maxs.x.min(sym_maxs.z);
+    let half_ext = sym_mins
+        .abs()
+        .max(sym_maxs.abs())
+        .max(Vec3::new(radius, radius, sym_maxs.z));
+    let start_c = start + offset;
+    let end_c = end + offset;
+    let trace_mins = start_c.min(end_c) - half_ext - Vec3::splat(2.0);
+    let trace_maxs = start_c.max(end_c) + half_ext + Vec3::splat(2.0);
+
+    for &ent_num in &host.linked_entities {
+        let Some(ent) = live_shared_entity(host, ent_num) else {
+            continue;
+        };
+        if ent.r.linked == 0 {
+            continue;
+        }
+        if trace_maxs.x < ent.r.absmin[0]
+            || trace_mins.x > ent.r.absmax[0]
+            || trace_maxs.y < ent.r.absmin[1]
+            || trace_mins.y > ent.r.absmax[1]
+            || trace_maxs.z < ent.r.absmin[2]
+            || trace_mins.z > ent.r.absmax[2]
+        {
+            continue;
+        }
+        if pass_entity_num != ENTITYNUM_NONE {
+            if ent_num == pass_entity_num || ent.r.owner_num == pass_entity_num {
+                continue;
+            }
+            if pass_owner_num >= 0
+                && pass_owner_num != ENTITYNUM_NONE
+                && (ent_num == pass_owner_num || ent.r.owner_num == pass_owner_num)
+            {
+                continue;
+            }
+        }
+
+        let ent_contents = ent.r.contents as u32;
+        if (ent_contents & content_mask) == 0 {
+            continue;
+        }
+
+        let ent_origin = Vec3::from_array(ent.r.current_origin);
+        let mut candidate = if ent.r.bmodel != 0 && ent.s.modelindex > 0 {
+            let model_idx = ent.s.modelindex as usize;
+            let ent_angles = Vec3::from_array(ent.r.current_angles);
+            if capsule {
+                world.transformed_capsule_trace(
+                    start,
+                    end,
+                    mins,
+                    maxs,
+                    model_idx,
+                    content_mask,
+                    ent_origin,
+                    ent_angles,
+                )
+            } else {
+                world.transformed_box_trace(
+                    start,
+                    end,
+                    mins,
+                    maxs,
+                    model_idx,
+                    content_mask,
+                    ent_origin,
+                    ent_angles,
+                )
+            }
+        } else {
+            let ent_mins = Vec3::from_array(ent.r.mins);
+            let ent_maxs = Vec3::from_array(ent.r.maxs);
+            if (ent.r.sv_flags & SVF_CAPSULE) != 0 {
+                ClipMap::trace_temp_capsule(
+                    start,
+                    end,
+                    mins,
+                    maxs,
+                    ent_origin,
+                    ent_mins,
+                    ent_maxs,
+                    ent_contents,
+                    content_mask,
+                    capsule,
+                )
+            } else if capsule {
+                ClipMap::trace_temp_box_capsule(
+                    start,
+                    end,
+                    mins,
+                    maxs,
+                    ent_origin,
+                    ent_mins,
+                    ent_maxs,
+                    ent_contents,
+                )
+            } else {
+                ClipMap::trace_temp_box(
+                    start,
+                    end,
+                    mins,
+                    maxs,
+                    ent_origin,
+                    ent_mins,
+                    ent_maxs,
+                    ent_contents,
+                )
+            }
+        };
+
+        if candidate.all_solid {
+            candidate.start_solid = true;
+            candidate.entity_num = ent_num;
+            return candidate;
+        }
+        if candidate.start_solid {
+            best.start_solid = true;
+        }
+        if candidate.fraction < best.fraction {
+            let old_start_solid = best.start_solid;
+            candidate.entity_num = ent_num;
+            best = candidate;
+            best.start_solid |= old_start_solid;
+        }
+    }
+
+    best
+}
+
+/// Live `SV_PointContents` matching ET:Legacy `sv_world.c`, honoring live `ent->r.linked` and
+/// entity transforms in `g_entities`.
+fn sv_point_contents_live(
+    host: &NativeHostContext,
+    world: &dyn CollisionWorld,
+    point: Vec3,
+    pass_entity_num: i32,
+) -> u32 {
+    let mut contents = world.point_contents(point, 0);
+    for &ent_num in &host.linked_entities {
+        if ent_num == pass_entity_num {
+            continue;
+        }
+        let Some(ent) = live_shared_entity(host, ent_num) else {
+            continue;
+        };
+        if ent.r.linked == 0 {
+            continue;
+        }
+        if point.x < ent.r.absmin[0]
+            || point.x > ent.r.absmax[0]
+            || point.y < ent.r.absmin[1]
+            || point.y > ent.r.absmax[1]
+            || point.z < ent.r.absmin[2]
+            || point.z > ent.r.absmax[2]
+        {
+            continue;
+        }
+        let ent_origin = Vec3::from_array(ent.r.current_origin);
+        if ent.r.bmodel != 0 && ent.s.modelindex > 0 {
+            let ent_angles = Vec3::from_array(ent.r.current_angles);
+            contents |= world.transformed_point_contents(
+                point,
+                ent.s.modelindex as usize,
+                ent_origin,
+                ent_angles,
+            );
+        } else {
+            let bmin = ent_origin + Vec3::from_array(ent.r.mins);
+            let bmax = ent_origin + Vec3::from_array(ent.r.maxs);
+            if point.x >= bmin.x
+                && point.x <= bmax.x
+                && point.y >= bmin.y
+                && point.y <= bmax.y
+                && point.z >= bmin.z
+                && point.z <= bmax.z
+            {
+                contents |= ent.r.contents as u32;
+            }
+        }
+    }
+    contents
 }
 
 /// Pure-Rust Classic game host used when no external C `qagame.mp.*` library is present (and for
@@ -2844,6 +4297,8 @@ mod tests {
         next_fh: i32,
         linked: Vec<LinkedEntity>,
         unlinked: Vec<i32>,
+        cvar_descriptions: HashMap<String, String>,
+        sounds: Vec<(String, bool, i32)>,
     }
 
     impl MockEngine {
@@ -2862,6 +4317,8 @@ mod tests {
                 next_fh: 1,
                 linked: Vec::new(),
                 unlinked: Vec::new(),
+                cvar_descriptions: HashMap::new(),
+                sounds: Vec::new(),
             }
         }
     }
@@ -2995,6 +4452,22 @@ mod tests {
         fn unlink_entity(&mut self, entity_num: i32) {
             self.unlinked.push(entity_num);
             self.world.unlink_entity(entity_num);
+        }
+        fn register_sound(&mut self, sample: &str, compressed: bool) -> i32 {
+            let duration_ms = (sample.len() as i32) * 100;
+            self.sounds.push((sample.to_owned(), compressed, duration_ms));
+            self.sounds.len() as i32
+        }
+        fn get_sound_length(&self, sfx_handle: i32) -> i32 {
+            usize::try_from(sfx_handle)
+                .ok()
+                .and_then(|h| h.checked_sub(1))
+                .and_then(|idx| self.sounds.get(idx))
+                .map_or(0, |&(_, _, ms)| ms)
+        }
+        fn cvar_set_description(&mut self, name: &str, description: &str) {
+            self.cvar_descriptions
+                .insert(name.to_owned(), description.to_owned());
         }
         fn collision_world(&self) -> &dyn CollisionWorld {
             &self.world
@@ -3539,7 +5012,7 @@ mod tests {
         assert!(validated_strided_ptr::<CPlayerState>(base, stride, 1).is_some());
 
         // `NativeGameHost::client_player_state` clamps at `CLASSIC_MAX_CLIENTS` (64).
-        let host = NativeGameHost {
+        let mut host = NativeGameHost {
             path: PathBuf::new(),
             loaded: None,
             host_ctx: NativeHostContext {
@@ -3550,8 +5023,7 @@ mod tests {
                     clients: base,
                     client_size: stride,
                 },
-                pc_sources: PcSourceTable::default(),
-                entity_areas: HashMap::new(),
+                ..NativeHostContext::default()
             },
             fatal_error: None,
         };
@@ -3560,5 +5032,384 @@ mod tests {
         let oob = host.client_player_state(CLASSIC_MAX_CLIENTS as i32);
         assert_eq!(oob.client_num, CLASSIC_MAX_CLIENTS as i32);
         assert_eq!(oob.origin, Vec3::ZERO);
+
+        // `set_client_ping` writes `CPlayerState::ping` safely within `CLASSIC_MAX_CLIENTS`.
+        host.set_client_ping(1, 42);
+        host.set_client_ping(CLASSIC_MAX_CLIENTS as i32, 999);
+        assert_eq!(buf[0].ping, 0);
+        assert_eq!(buf[1].ping, 42);
+    }
+
+    #[test]
+    fn et_legacy_version_encoding_and_vm_ext_discovery_traps() {
+        assert_eq!(etl_version(2, 83, 2, 0), 0x0253_0200);
+        assert_eq!(ET_LEGACY_SERVER_VERSION_INT, 0x0253_0200);
+
+        let mut engine = MockEngine::new(IbspCollisionWorld::empty());
+        engine.cvars.insert("g_warmup".to_owned(), "20".to_owned());
+        let mut host = NativeHostContext::default();
+
+        {
+            let _guard = ActiveCallGuard::install(&mut engine, &mut host);
+
+            let query_ext = |key: &[u8]| -> Option<String> {
+                let mut buf = [0u8; 128];
+                // SAFETY: Valid writable buffer and NUL-terminated key string under
+                // `ActiveCallGuard`.
+                let found = unsafe {
+                    etgold_qagame_syscall(
+                        game_import::TRAP_GETVALUE,
+                        buf.as_mut_ptr(),
+                        buf.len() as c_int,
+                        key.as_ptr(),
+                    )
+                };
+                if found == 0 {
+                    return None;
+                }
+                let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                Some(String::from_utf8_lossy(&buf[..end]).into_owned())
+            };
+
+            assert_eq!(query_ext(b"trap_DemoSupport_Game\0").as_deref(), Some("701"));
+            assert_eq!(
+                query_ext(b"trap_SnapshotCallbackExt_Game\0").as_deref(),
+                Some("702")
+            );
+            assert_eq!(
+                query_ext(b"trap_SnapshotSetClientMask_Game\0").as_deref(),
+                Some("703")
+            );
+            assert_eq!(
+                query_ext(b"trap_Cvar_SetDescription_Game\0").as_deref(),
+                Some("704")
+            );
+            let ver = query_ext(b"engine_version\0").expect("engine_version");
+            assert!(ver.starts_with("ET Legacy v2.83.2 ETGold/"));
+
+            let demo_cmd = b"status\0";
+            let cvar_name = b"g_warmup\0";
+            let cvar_desc = b"Warmup duration in seconds\0";
+            // SAFETY: Valid variadic syscall arguments matching traps 701..704.
+            let (demo_ret, cb_ret) = unsafe {
+                let r1 = etgold_qagame_syscall(game_import::G_DEMOSUPPORT, demo_cmd.as_ptr());
+                let r2 = etgold_qagame_syscall(game_import::G_SNAPSHOT_CALLBACK_EXT, 1 as c_int);
+                etgold_qagame_syscall(
+                    game_import::G_SNAPSHOT_SETCLIENTMASK,
+                    12 as c_int,
+                    0x0000_0005_0000_000Au64 as isize,
+                );
+                etgold_qagame_syscall(
+                    game_import::G_CVAR_SETDESCRIPTION,
+                    cvar_name.as_ptr(),
+                    cvar_desc.as_ptr(),
+                );
+                (r1, r2)
+            };
+            assert_eq!(demo_ret, 0);
+            assert_eq!(cb_ret, 1);
+        }
+
+        let expected_mask = (0x0000_0005_0000_000Au64 as isize) as u64;
+        assert!(host.snapshot_callback_ext);
+        assert_eq!(host.entity_client_masks.get(&12).copied(), Some(expected_mask));
+        // `G_CVAR_SETDESCRIPTION` must record description without clobbering the cvar value.
+        assert_eq!(engine.cvar_string("g_warmup"), "20");
+        assert_eq!(
+            engine.cvar_descriptions.get("g_warmup").map(String::as_str),
+            Some("Warmup duration in seconds")
+        );
+    }
+
+    #[test]
+    fn secondary_math_string_and_sound_traps() {
+        let mut engine = MockEngine::new(IbspCollisionWorld::empty());
+        let mut host = NativeHostContext::default();
+        let _guard = ActiveCallGuard::install(&mut engine, &mut host);
+
+        // `G_REGISTERSOUND` (49) & `G_GET_SOUND_LENGTH` (50)
+        let sample = b"sound/weapons/mp40.wav\0";
+        // SAFETY: Valid C string and `c_int` arguments for traps 49/50.
+        let sfx = unsafe {
+            etgold_qagame_syscall(game_import::G_REGISTERSOUND, sample.as_ptr(), 1 as c_int)
+        };
+        assert_eq!(sfx, 1);
+        // SAFETY: Valid handle argument for trap 50.
+        let duration =
+            unsafe { etgold_qagame_syscall(game_import::G_GET_SOUND_LENGTH, sfx as c_int) };
+        assert_eq!(duration, 2200);
+
+        // `G_STRNCPY` (102) copies and NUL-pads remainder
+        let src = b"abc\0";
+        let mut dst = [b'X'; 8];
+        // SAFETY: Valid readable `src`, writable `dst`, and `size_t` count.
+        let ret_ptr = unsafe {
+            etgold_qagame_syscall(
+                game_import::G_STRNCPY,
+                dst.as_mut_ptr(),
+                src.as_ptr(),
+                dst.len(),
+            )
+        };
+        assert_eq!(ret_ptr, dst.as_mut_ptr() as isize);
+        assert_eq!(&dst, b"abc\0\0\0\0\0");
+
+        // Float-as-int math traps: `G_SIN`, `G_COS`, `G_ATAN2`, `G_SQRT`, `G_FLOOR`, `G_CEIL`
+        let f_bits = |v: f32| -> c_int { v.to_bits() as c_int };
+        let from_ret = |r: isize| -> f32 { f32::from_bits(r as u32) };
+        // SAFETY: Valid `c_int` float-bit arguments for traps 103..106, 110..111.
+        unsafe {
+            let sin_val = from_ret(etgold_qagame_syscall(
+                game_import::G_SIN,
+                f_bits(std::f32::consts::FRAC_PI_2),
+            ));
+            let cos_val = from_ret(etgold_qagame_syscall(game_import::G_COS, f_bits(0.0)));
+            let atan_val = from_ret(etgold_qagame_syscall(
+                game_import::G_ATAN2,
+                f_bits(1.0),
+                f_bits(1.0),
+            ));
+            let sqrt_val = from_ret(etgold_qagame_syscall(game_import::G_SQRT, f_bits(9.0)));
+            let floor_val = from_ret(etgold_qagame_syscall(game_import::G_FLOOR, f_bits(2.7)));
+            let ceil_val = from_ret(etgold_qagame_syscall(game_import::G_CEIL, f_bits(2.2)));
+            assert!((sin_val - 1.0).abs() < 1e-5);
+            assert!((cos_val - 1.0).abs() < 1e-5);
+            assert!((atan_val - std::f32::consts::FRAC_PI_4).abs() < 1e-5);
+            assert!((sqrt_val - 3.0).abs() < 1e-5);
+            assert_eq!(floor_val, 2.0);
+            assert_eq!(ceil_val, 3.0);
+        }
+
+        // `G_MATRIXMULTIPLY` (107)
+        let m1 = [[1.0f32, 2.0, 0.0], [0.0, 1.0, 3.0], [0.0, 0.0, 1.0]];
+        let m2 = [[2.0f32, 0.0, 0.0], [0.0, 2.0, 0.0], [1.0, 0.0, 2.0]];
+        let mut m_out = [[0.0f32; 3]; 3];
+        // SAFETY: Valid `float[3][3]` pointers for `G_MATRIXMULTIPLY`.
+        unsafe {
+            etgold_qagame_syscall(
+                game_import::G_MATRIXMULTIPLY,
+                std::ptr::from_ref(&m1),
+                std::ptr::from_ref(&m2),
+                std::ptr::from_mut(&mut m_out),
+            );
+        }
+        assert_eq!(m_out[0], [2.0, 4.0, 0.0]);
+        assert_eq!(m_out[1], [3.0, 2.0, 6.0]);
+        assert_eq!(m_out[2], [1.0, 0.0, 2.0]);
+
+        // `G_ANGLEVECTORS` (108) with yaw=90 deg -> forward=(0,1,0), right=(1,0,0), up=(0,0,1)
+        let angles = [0.0f32, 90.0, 0.0];
+        let mut fwd = [0.0f32; 3];
+        let mut right = [0.0f32; 3];
+        let mut up = [0.0f32; 3];
+        // SAFETY: Valid `vec3_t` pointers for `G_ANGLEVECTORS`.
+        unsafe {
+            etgold_qagame_syscall(
+                game_import::G_ANGLEVECTORS,
+                angles.as_ptr(),
+                fwd.as_mut_ptr(),
+                right.as_mut_ptr(),
+                up.as_mut_ptr(),
+            );
+        }
+        assert!((Vec3::from_array(fwd) - Vec3::Y).length() < 1e-5);
+        assert!((Vec3::from_array(right) - Vec3::X).length() < 1e-5);
+        assert!((Vec3::from_array(up) - Vec3::Z).length() < 1e-5);
+
+        // `G_PERPENDICULARVECTOR` (109)
+        let src_vec = [0.6f32, 0.8, 0.0];
+        let mut perp = [0.0f32; 3];
+        // SAFETY: Valid `vec3_t` pointers for `G_PERPENDICULARVECTOR`.
+        unsafe {
+            etgold_qagame_syscall(
+                game_import::G_PERPENDICULARVECTOR,
+                perp.as_mut_ptr(),
+                src_vec.as_ptr(),
+            );
+        }
+        let p = Vec3::from_array(perp);
+        assert!((p.length() - 1.0).abs() < 1e-5);
+        assert!(p.dot(Vec3::from_array(src_vec)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn pc_tokenizer_supports_hex_octal_punctuation_and_preprocessor() {
+        let mut engine = MockEngine::new(IbspCollisionWorld::empty());
+        engine.vfs_files.insert(
+            "weapons/defs.h".to_owned(),
+            b"#define BASE_DAMAGE 0x1A\n#define OCT_MASK 077\n#define FEATURE_ON\n".to_vec(),
+        );
+        engine.vfs_files.insert(
+            "weapons/self.h".to_owned(),
+            b"#include \"weapons/self.h\"\nreached\n".to_vec(),
+        );
+        engine.vfs_files.insert(
+            "weapons/mp40.weap".to_owned(),
+            concat!(
+                "#include \"weapons/defs.h\"\n",
+                "#ifdef FEATURE_ON\n",
+                "damage BASE_DAMAGE\n",
+                "mask OCT_MASK\n",
+                "#else\n",
+                "damage 999\n",
+                "#endif\n",
+                "#undef FEATURE_ON\n",
+                "#ifndef FEATURE_ON\n",
+                "rate 1.5f\n",
+                "#endif\n",
+                "a == b != c <= d >= e && f || g += h -> i\n",
+                "#include \"weapons/self.h\"\n",
+            )
+            .as_bytes()
+            .to_vec(),
+        );
+
+        let mut host = NativeHostContext::default();
+        let _guard = ActiveCallGuard::install(&mut engine, &mut host);
+
+        let path = b"weapons/mp40.weap\0";
+        // SAFETY: Valid C filename under `ActiveCallGuard`.
+        let handle = unsafe {
+            etgold_qagame_syscall(game_import::BOTLIB_PC_LOAD_SOURCE, path.as_ptr()) as c_int
+        };
+        assert!(handle > 0);
+
+        let mut tokens = Vec::new();
+        loop {
+            let mut tok = CPcToken::default();
+            // SAFETY: Valid writable `CPcToken` pointer under `ActiveCallGuard`.
+            let ok = unsafe {
+                etgold_qagame_syscall(
+                    game_import::BOTLIB_PC_READ_TOKEN,
+                    handle,
+                    std::ptr::from_mut(&mut tok),
+                )
+            };
+            if ok == 0 {
+                break;
+            }
+            let end = tok
+                .string
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(tok.string.len());
+            let text = String::from_utf8_lossy(&tok.string[..end]).into_owned();
+            tokens.push((tok.token_type, tok.subtype, tok.intvalue, tok.floatvalue, text));
+        }
+
+        // `damage 0x1A`
+        assert_eq!(tokens[0].4, "damage");
+        assert_eq!(tokens[1].0, pc_token::TT_NUMBER);
+        assert_eq!(tokens[1].1, pc_token::TT_HEX | pc_token::TT_INTEGER);
+        assert_eq!(tokens[1].2, 26);
+        assert_eq!(tokens[1].3, 26.0);
+
+        // `mask 077`
+        assert_eq!(tokens[2].4, "mask");
+        assert_eq!(tokens[3].0, pc_token::TT_NUMBER);
+        assert_eq!(tokens[3].1, pc_token::TT_OCTAL | pc_token::TT_INTEGER);
+        assert_eq!(tokens[3].2, 63);
+        assert_eq!(tokens[3].3, 63.0);
+
+        // `rate 1.5f` (proves `#undef FEATURE_ON` + `#ifndef FEATURE_ON` + float suffix)
+        assert_eq!(tokens[4].4, "rate");
+        assert_eq!(tokens[5].0, pc_token::TT_NUMBER);
+        assert_eq!(tokens[5].1, pc_token::TT_DECIMAL | pc_token::TT_FLOAT);
+        assert!((tokens[5].3 - 1.5).abs() < 1e-6);
+
+        // Multi-character punctuation with canonical id Tech 3 `P_*` subtypes
+        let puncts: Vec<(&str, i32)> = tokens
+            .iter()
+            .filter(|t| t.0 == pc_token::TT_PUNCTUATION)
+            .map(|t| (t.4.as_str(), t.1))
+            .collect();
+        assert_eq!(
+            puncts,
+            vec![
+                ("==", pc_token::P_LOGIC_EQ),
+                ("!=", pc_token::P_LOGIC_UNEQ),
+                ("<=", pc_token::P_LOGIC_LEQ),
+                (">=", pc_token::P_LOGIC_GEQ),
+                ("&&", pc_token::P_LOGIC_AND),
+                ("||", pc_token::P_LOGIC_OR),
+                ("+=", pc_token::P_ADD_ASSIGN),
+                ("->", pc_token::P_POINTERREF),
+            ]
+        );
+        // Recursive self-include terminated cleanly within `PC_MAX_INCLUDE_DEPTH`.
+        assert!(tokens.iter().any(|t| t.4 == "reached"));
+
+        // Standalone `tokenize_pc_source` handles self-referential `#define` without looping.
+        let direct = tokenize_pc_source("#define LOOP LOOP\nLOOP << 2");
+        assert_eq!(direct.len(), 3);
+        assert_eq!(direct[0].text, "LOOP");
+        assert_eq!(direct[1].subtype, pc_token::P_LSHIFT);
+        assert_eq!(direct[2].intvalue, 2);
+    }
+
+    #[test]
+    fn snapshot_entities_with_meta_exposes_sv_flags_bounds_and_client_masks() {
+        let mut ents = [
+            zeroed_shared_entity(),
+            zeroed_shared_entity(),
+            zeroed_shared_entity(),
+            zeroed_shared_entity(),
+        ];
+        // Entity 0: unlinked -> skipped
+        ents[0].r.linked = 0;
+        // Entity 1: SVF_NOCLIENT -> skipped
+        ents[1].r.linked = 1;
+        ents[1].r.sv_flags = SVF_NOCLIENT;
+        // Entity 2: SVF_BROADCAST + snapshot_callback + bmodel bounds
+        ents[2].r.linked = 1;
+        ents[2].r.sv_flags = SVF_BROADCAST;
+        ents[2].r.absmin = [-10.0, -20.0, -30.0];
+        ents[2].r.absmax = [10.0, 20.0, 30.0];
+        ents[2].r.snapshot_callback = 1;
+        // Entity 3: SVF_CLIENTMASK with 64-bit mask overridden via `G_SNAPSHOT_SETCLIENTMASK`
+        ents[3].r.linked = 1;
+        ents[3].r.sv_flags = SVF_CLIENTMASK;
+        ents[3].r.single_client = 0b0010;
+
+        let mut host_ctx = NativeHostContext {
+            located: LocatedGameData {
+                gentities: ents.as_ptr() as usize,
+                num_gentities: ents.len(),
+                gentity_size: std::mem::size_of::<CSharedEntity>(),
+                clients: 0,
+                client_size: 0,
+            },
+            ..NativeHostContext::default()
+        };
+        host_ctx.entity_client_masks.insert(3, 1u64 << 40);
+
+        let host = NativeGameHost {
+            path: PathBuf::new(),
+            loaded: None,
+            host_ctx,
+            fatal_error: None,
+        };
+
+        let meta = host.snapshot_entities_with_meta();
+        assert_eq!(meta.len(), 2);
+
+        assert_eq!(meta[0].entity.number, 2);
+        assert_eq!(meta[0].sv_flags, SVF_BROADCAST);
+        assert_eq!(meta[0].absmin, Vec3::new(-10.0, -20.0, -30.0));
+        assert_eq!(meta[0].absmax, Vec3::new(10.0, 20.0, 30.0));
+        assert!(meta[0].snapshot_callback);
+
+        assert_eq!(meta[1].entity.number, 3);
+        assert_eq!(meta[1].sv_flags, SVF_CLIENTMASK);
+        assert_eq!(meta[1].single_client, 0b0010);
+        assert_eq!(meta[1].client_mask, 1u64 << 40);
+        assert!(!meta[1].snapshot_callback);
+    }
+
+    #[test]
+    fn qagame_library_candidates_contains_primary_name() {
+        let candidates = qagame_library_candidates();
+        assert!(!candidates.is_empty());
+        assert!(candidates.contains(&qagame_library_name()));
     }
 }
