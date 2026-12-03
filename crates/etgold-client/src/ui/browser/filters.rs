@@ -78,26 +78,6 @@ impl TriFilter {
     }
 }
 
-/// Stock ET:Legacy tri-state checkbox icon (`ui/assets/check*`) for a [`TriFilter`].
-#[must_use]
-pub const fn check_icon_path(filter: TriFilter) -> &'static str {
-    match filter {
-        TriFilter::Any => "ui/assets/check_no",
-        TriFilter::With => "ui/assets/check",
-        TriFilter::Without => "ui/assets/check_not",
-    }
-}
-
-/// Text fallback indicator for a [`TriFilter`] when stock VFS checkbox icons are unavailable.
-#[must_use]
-pub const fn tri_filter_fallback_glyph(filter: TriFilter) -> &'static str {
-    match filter {
-        TriFilter::Any => "[ ]",
-        TriFilter::With => "[✔]",
-        TriFilter::Without => "[✖]",
-    }
-}
-
 /// ET gametypes (`gametype_t`), index = `g_gametype` value.
 pub const GAMETYPES: &[(&str, &str)] = &[
     ("Single Player", "SP"),

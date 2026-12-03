@@ -160,16 +160,6 @@ fn tabs_split_sources_and_list_offline_favourites() {
 }
 
 #[test]
-fn check_icon_paths_and_fallback_glyphs_match_tristate() {
-    assert_eq!(check_icon_path(TriFilter::Any), "ui/assets/check_no");
-    assert_eq!(check_icon_path(TriFilter::With), "ui/assets/check");
-    assert_eq!(check_icon_path(TriFilter::Without), "ui/assets/check_not");
-    assert_eq!(tri_filter_fallback_glyph(TriFilter::Any), "[ ]");
-    assert_eq!(tri_filter_fallback_glyph(TriFilter::With), "[✔]");
-    assert_eq!(tri_filter_fallback_glyph(TriFilter::Without), "[✖]");
-}
-
-#[test]
 fn browser_window_size_scales_and_clamps_safely() {
     let large = browser_window_size(egui::vec2(1920.0, 1080.0));
     assert_eq!(large, egui::vec2(1160.0, 680.0));

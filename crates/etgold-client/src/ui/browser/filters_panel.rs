@@ -2,6 +2,105 @@
 
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CheckboxVisual {
+    Unchecked,
+    Checked,
+    Excluded,
+}
+
+fn et_filter_checkbox(
+    ui: &mut egui::Ui,
+    label: &str,
+    state: CheckboxVisual,
+    tooltip: Option<&str>,
+) -> egui::Response {
+    let box_size = 13.0;
+    let gap = 5.0;
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::proportional(11.5),
+        egui::Color32::PLACEHOLDER,
+    );
+    let desired = egui::vec2(
+        box_size + gap + galley.size().x + 2.0,
+        galley.size().y.max(box_size) + 2.0,
+    );
+    let (rect, mut resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    if let Some(tip) = tooltip {
+        resp = resp.on_hover_text(tip);
+    }
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let box_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.center().y - box_size * 0.5),
+            egui::vec2(box_size, box_size),
+        );
+        let (fill, stroke_color) = match state {
+            CheckboxVisual::Unchecked => (
+                egui::Color32::from_rgba_premultiplied(16, 18, 16, 210),
+                if hovered {
+                    egui_colors::ET_BORDER_HOVER
+                } else {
+                    egui_colors::ET_BORDER
+                },
+            ),
+            CheckboxVisual::Checked => (
+                egui::Color32::from_rgba_premultiplied(30, 50, 32, 225),
+                if hovered {
+                    egui_colors::ET_TEXT_HOVER
+                } else {
+                    egui_colors::ACCENT_COMPATIBLE
+                },
+            ),
+            CheckboxVisual::Excluded => (
+                egui::Color32::from_rgba_premultiplied(56, 20, 20, 225),
+                if hovered {
+                    egui_colors::ET_TEXT_HOVER
+                } else {
+                    egui_colors::ACCENT_CRIMSON
+                },
+            ),
+        };
+        let painter = ui.painter();
+        painter.rect_filled(box_rect, egui::CornerRadius::ZERO, fill);
+        painter.rect_stroke(
+            box_rect,
+            egui::CornerRadius::ZERO,
+            egui::Stroke::new(1.0, stroke_color),
+            egui::StrokeKind::Inside,
+        );
+        let inner = box_rect.shrink(3.0);
+        match state {
+            CheckboxVisual::Unchecked => {}
+            CheckboxVisual::Checked => {
+                let stroke = egui::Stroke::new(1.8, egui_colors::ET_TEXT_HOVER);
+                let p1 = egui::pos2(inner.left(), inner.center().y + 0.5);
+                let p2 = egui::pos2(inner.left() + inner.width() * 0.36, inner.bottom());
+                let p3 = egui::pos2(inner.right(), inner.top());
+                painter.line_segment([p1, p2], stroke);
+                painter.line_segment([p2, p3], stroke);
+            }
+            CheckboxVisual::Excluded => {
+                let stroke = egui::Stroke::new(1.8, egui::Color32::from_rgb(0xe8, 0x52, 0x4c));
+                painter.line_segment([inner.left_top(), inner.right_bottom()], stroke);
+                painter.line_segment([inner.right_top(), inner.left_bottom()], stroke);
+            }
+        }
+        let text_color = if hovered || state != CheckboxVisual::Unchecked {
+            egui_colors::ET_TEXT_HOVER
+        } else {
+            egui_colors::ET_TEXT_BUTTON
+        };
+        let text_pos = egui::pos2(
+            box_rect.right() + gap,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        painter.galley(text_pos, galley, text_color);
+    }
+    resp
+}
+
 pub(super) fn tri_filter_row(
     ui: &mut egui::Ui,
     textures: &BrowserTextures,
@@ -13,19 +112,15 @@ pub(super) fn tri_filter_row(
         "{label}{} — click to cycle: any / only with / only without",
         value.suffix()
     );
+    let state = match *value {
+        TriFilter::Any => CheckboxVisual::Unchecked,
+        TriFilter::With => CheckboxVisual::Checked,
+        TriFilter::Without => CheckboxVisual::Excluded,
+    };
     let mut clicked = false;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if let Some(tex) = textures.get(icon_path)
-            && draw_icon(ui, tex, 14.0)
-                .interact(egui::Sense::click())
-                .on_hover_text(&tooltip)
-                .clicked()
-        {
-            clicked = true;
-        }
-        let check_path = check_icon_path(*value);
-        if let Some(tex) = textures.get(check_path) {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        if let Some(tex) = textures.get(icon_path) {
             if draw_icon(ui, tex, 14.0)
                 .interact(egui::Sense::click())
                 .on_hover_text(&tooltip)
@@ -33,34 +128,10 @@ pub(super) fn tri_filter_row(
             {
                 clicked = true;
             }
-            let text_color = if *value == TriFilter::Any {
-                egui_colors::ET_TEXT_BUTTON
-            } else {
-                egui_colors::ET_TEXT_HOVER
-            };
-            if ui
-                .selectable_label(
-                    *value != TriFilter::Any,
-                    egui::RichText::new(label)
-                        .monospace()
-                        .size(11.0)
-                        .color(text_color),
-                )
-                .on_hover_text(&tooltip)
-                .clicked()
-            {
-                clicked = true;
-            }
-        } else if ui
-            .selectable_label(
-                *value != TriFilter::Any,
-                egui::RichText::new(format!("{} {label}", tri_filter_fallback_glyph(*value)))
-                    .monospace()
-                    .size(11.0),
-            )
-            .on_hover_text(&tooltip)
-            .clicked()
-        {
+        } else {
+            ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+        }
+        if et_filter_checkbox(ui, label, state, Some(&tooltip)).clicked() {
             clicked = true;
         }
     });
@@ -69,54 +140,13 @@ pub(super) fn tri_filter_row(
     }
 }
 
-pub(super) fn bool_check_toggle(
-    ui: &mut egui::Ui,
-    textures: &BrowserTextures,
-    label: &str,
-    checked: &mut bool,
-) {
-    let check_path = if *checked {
-        "ui/assets/check"
+pub(super) fn bool_check_toggle(ui: &mut egui::Ui, label: &str, checked: &mut bool) {
+    let state = if *checked {
+        CheckboxVisual::Checked
     } else {
-        "ui/assets/check_no"
+        CheckboxVisual::Unchecked
     };
-    let mut toggled = false;
-    if let Some(tex) = textures.get(check_path) {
-        if draw_icon(ui, tex, 14.0)
-            .interact(egui::Sense::click())
-            .clicked()
-        {
-            toggled = true;
-        }
-        let color = if *checked {
-            egui_colors::ET_TEXT_HOVER
-        } else {
-            egui_colors::ET_TEXT_BUTTON
-        };
-        if ui
-            .selectable_label(
-                *checked,
-                egui::RichText::new(label)
-                    .monospace()
-                    .size(11.0)
-                    .color(color),
-            )
-            .clicked()
-        {
-            toggled = true;
-        }
-    } else if ui
-        .selectable_label(
-            *checked,
-            egui::RichText::new(format!("{} {label}", if *checked { "[✔]" } else { "[ ]" }))
-                .monospace()
-                .size(11.0),
-        )
-        .clicked()
-    {
-        toggled = true;
-    }
-    if toggled {
+    if et_filter_checkbox(ui, label, state, None).clicked() {
         *checked = !*checked;
     }
 }
@@ -215,9 +245,10 @@ pub(super) fn render_filters_panel(
                             }
                         });
                 });
-                cols[0].checkbox(
+                bool_check_toggle(
+                    &mut cols[0],
+                    &tr("Compatible only"),
                     &mut browser.filter_compatible_only,
-                    egui::RichText::new(tr("Compatible only")).size(11.5),
                 );
                 cols[0].horizontal(|ui| {
                     ui.label(
@@ -247,17 +278,15 @@ pub(super) fn render_filters_panel(
 
                 // Col 2: Empty/Full, Password, Friendly Fire, Max Lives
                 cols[1].horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().item_spacing.x = 5.0;
                     if let Some(tex) = textures.get("ui/assets/filter_emptyfull") {
                         draw_icon(ui, tex, 14.0);
+                    } else {
+                        ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
                     }
-                    bool_check_toggle(
-                        ui,
-                        textures,
-                        &tr("Non-empty"),
-                        &mut browser.filter_non_empty,
-                    );
-                    bool_check_toggle(ui, textures, &tr("Not full"), &mut browser.filter_not_full);
+                    bool_check_toggle(ui, &tr("Non-empty"), &mut browser.filter_non_empty);
+                    ui.add_space(4.0);
+                    bool_check_toggle(ui, &tr("Not full"), &mut browser.filter_not_full);
                 });
                 tri_filter_row(
                     &mut cols[1],
