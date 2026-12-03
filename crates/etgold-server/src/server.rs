@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 use etgold_bsp::{BspMap, EgwHeightfieldTileData, EgwManifest};
-use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry, InfoString};
+use etgold_cvar::{BigInfoString, CmdArgs, CvarFlags, CvarRegistry, InfoString};
 use etgold_net::{
     CS_SYSTEMINFO, DownloadMessage, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY, EtGoldServerMode,
     MAX_PACKETLEN, PROTOCOL_VERSION, SNAPFLAG_SERVERCOUNT, ServerOobRequest, Snapshot,
@@ -331,8 +331,8 @@ impl ServerState {
         info
     }
 
-    fn build_systeminfo(&self) -> InfoString {
-        let mut info = InfoString::new();
+    fn build_systeminfo(&self) -> BigInfoString {
+        let mut info = BigInfoString::new();
         let _ = info.set("sv_serverid", &self.server_id.to_string());
         let sv_fps = if self.mode == EtGoldServerMode::Native {
             NATIVE_SV_FPS
@@ -495,6 +495,13 @@ impl GameEngineBridge for ServerState {
         self.cvars.get_str(name).unwrap_or_default().to_owned()
     }
 
+    fn cvar_latched_string(&self, name: &str) -> String {
+        self.cvars
+            .get(name)
+            .map(|c| c.latched_value().unwrap_or_else(|| c.as_str()).to_owned())
+            .unwrap_or_default()
+    }
+
     fn argc(&self) -> usize {
         self.cmd_args.argc()
     }
@@ -539,7 +546,46 @@ impl GameEngineBridge for ServerState {
         if self.world.set_configstring(index, value) {
             let escaped = value.replace('"', "");
             let cmd = format!("cs {index} \"{escaped}\"");
-            self.send_server_command(-1, &cmd);
+            // `MAX_STRING_CHARS` is 1024; split oversized runtime configstrings via canonical
+            // `bcs0`/`bcs1`/`bcs2` commands matching `SV_SendConfigstring` and `ServerCommandFilter`.
+            const MAX_CS_CMD_BYTES: usize = 1000;
+            const MAX_BCS_CHUNK_BYTES: usize = 960;
+            if cmd.len() < MAX_CS_CMD_BYTES {
+                self.send_server_command(-1, &cmd);
+            } else {
+                let mut chunks: Vec<&str> = Vec::new();
+                let mut start = 0;
+                while start < escaped.len() {
+                    let mut end = (start + MAX_BCS_CHUNK_BYTES).min(escaped.len());
+                    while end > start && !escaped.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    if end == start {
+                        // Single char larger than chunk budget (impossible here, defensive).
+                        end = escaped[start..]
+                            .chars()
+                            .next()
+                            .map_or(escaped.len(), |c| start + c.len_utf8());
+                    }
+                    chunks.push(&escaped[start..end]);
+                    start = end;
+                }
+                if chunks.len() == 1 {
+                    self.send_server_command(-1, &format!("bcs0 {index} \"{}\"", chunks[0]));
+                    self.send_server_command(-1, &format!("bcs2 {index} \"\""));
+                } else {
+                    for (i, chunk) in chunks.iter().enumerate() {
+                        let op = if i == 0 {
+                            "bcs0"
+                        } else if i + 1 == chunks.len() {
+                            "bcs2"
+                        } else {
+                            "bcs1"
+                        };
+                        self.send_server_command(-1, &format!("{op} {index} \"{chunk}\""));
+                    }
+                }
+            }
         }
     }
 
@@ -1375,7 +1421,9 @@ impl DedicatedServer {
         self.state.tag_files.clear();
         self.state.world.replace_map(&descriptor.name, collision);
 
-        // Resize client table if entering Native mode with higher max_clients.
+        // Resize client table for the new map's max_clients. When transitioning from a larger
+        // Native slot table to a smaller Classic table, disconnect and truncate slots >= target
+        // BEFORE initializing the next host so `qagame` never receives an OOB client slot (#62).
         let target_slots = descriptor.max_clients.clamp(
             1,
             match next_mode {
@@ -1386,7 +1434,28 @@ impl DedicatedServer {
         self.state.config.max_clients = target_slots;
         self.state.config.max_entities = descriptor.max_entities;
         self.state.config.gametype = descriptor.gametype;
-        if self.state.clients.len() < target_slots {
+        if self.state.clients.len() > target_slots {
+            for slot in &mut self.state.clients[target_slots..] {
+                if let Some(client) = slot.as_mut()
+                    && matches!(
+                        client.state,
+                        ClientSlotState::Connected
+                            | ClientSlotState::Primed
+                            | ClientSlotState::Active
+                    )
+                {
+                    let addr = client.addr;
+                    for dgram in client.drop_with_reason(
+                        "Server switched to a map with fewer player slots",
+                        now,
+                    ) {
+                        let _ = self.transport.send_to(&dgram, addr);
+                    }
+                }
+                *slot = None;
+            }
+            self.state.clients.truncate(target_slots);
+        } else if self.state.clients.len() < target_slots {
             self.state.clients.resize_with(target_slots, || None);
         }
 
@@ -1425,6 +1494,15 @@ impl DedicatedServer {
             &mut self.state,
         )?;
         self.game_initialized = true;
+        // Standard idTech3 / ET:Legacy `SV_SpawnServer` settle frames (+100 ms x 3) so deferred
+        // map entity spawns (`FinishSpawningItem`, `G_FindTeams`, `func_constructible`) complete
+        // before publishing referenced paks and re-attaching surviving clients (#60).
+        for _ in 0..3 {
+            self.state.level_time_ms = self.state.level_time_ms.saturating_add(100);
+            self.hosts
+                .active_mut()
+                .run_frame(self.state.level_time_ms, &mut self.state)?;
+        }
         self.state
             .pure_manifest
             .refresh_referenced_from_vfs(&self.state.vfs);
@@ -1453,6 +1531,13 @@ impl DedicatedServer {
                         %err,
                         "GAME_CLIENT_CONNECT failed for surviving client after map change"
                     );
+                    if let Some(client) = self.state.clients[slot_idx].as_mut() {
+                        let addr = client.addr;
+                        let reason = format!("Reconnect failed on map change: {err}");
+                        for dgram in client.drop_with_reason(&reason, now) {
+                            let _ = self.transport.send_to(&dgram, addr);
+                        }
+                    }
                 }
             }
         }
@@ -2029,8 +2114,13 @@ impl DedicatedServer {
             client.force_no_delta = !msg.delta_move;
             client.last_server_id = msg.server_id;
 
+            let mut raw_iter = msg.reliable_command_bytes.into_iter();
             for (seq, cmd) in msg.reliable_commands {
-                if client.record_client_command(seq, cmd.clone()) {
+                let raw = raw_iter
+                    .next()
+                    .map(|(_, bytes)| bytes)
+                    .unwrap_or_else(|| cmd.as_bytes().to_vec());
+                if client.record_client_command(seq, raw) {
                     new_commands.push(cmd);
                 }
             }
