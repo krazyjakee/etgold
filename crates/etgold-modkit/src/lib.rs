@@ -11,6 +11,7 @@
 
 pub mod convert;
 pub mod manifest;
+pub mod pbr;
 pub mod showcase;
 pub mod texture;
 pub mod trenchbroom;

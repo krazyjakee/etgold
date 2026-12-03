@@ -1,0 +1,79 @@
+# Würzburg Radar PBR sidecar pilot scene (#16).
+#
+# Renders deterministic A/B comparisons across the four pilot material zones on `radar`:
+#   1. Compound overlook (steel radar dishes + roofs + wet road in one frame)
+#   2. Radar dish & truss bare/weathered steel
+#   3. Wet courtyard asphalt & puddles (`road`, `road_bigpuddle`, `road_puddle1`)
+#   4. Compound stone masonry & wooden watchhouse structures
+#
+# Usage:
+#   scripts/scene.sh scenes/examples/radar_pbr_pilot.toml --sheet
+#
+# Pair with loose sidecars in `<fs_homepath>/etgold_pbr/` or `z_etgold_pbr_v1.pk3` under
+# `<fs_homepath>/etgold-packs/etgold-pbr/installed/`. Refine viewpoints in-game with `scene_shot`.
+# Coordinates are id Tech 3 Z-up (+X East, +Y North, +Z Up). No copyrighted assets are bundled.
+
+map = "radar"
+preset = "etgold"
+width = 1280
+height = 720
+
+# Never set fs_homepath here; scripts/scene.sh always passes an isolated temp homepath.
+cvars = { cg_draw2D = 0, cg_drawGun = 0, cg_drawCrosshair = 0, s_volume = 0, con_notifytime = 0, con_numNotifies = 0 }
+
+[settle]
+frames = 16
+delay_secs = 0.0
+
+# Lock presentation time and RNG seed so classic / procedural / sidecar variants are pixel-comparable.
+[time]
+frozen_ms = 12000
+seed = 7
+
+# Shot 1: Default spectator overlook framing the wet compound, roofs, and radar dishes.
+[[shot]]
+name = "compound_overlook"
+pos = [-1008.0, -1424.0, 1800.0]
+look = [-1028.1, -1677.4, 1769.8]
+fov = 90
+
+  [shot.variants]
+  00_classic = { r_expEnabled = 0 }
+  01_procedural = { r_expEnabled = 1, r_expIbl = 1, r_expDeluxemaps = 1, r_expMultiScaleNormals = 1, r_expPom = 1, r_expWeatherSurfaces = 1, r_expSsr = 1, r_expPbrSidecars = 0 }
+  02_sidecars = { r_expEnabled = 1, r_expIbl = 1, r_expDeluxemaps = 1, r_expMultiScaleNormals = 1, r_expPom = 1, r_expWeatherSurfaces = 1, r_expSsr = 1, r_expPbrSidecars = 1 }
+
+# Shot 2: Bare and weathered painted steel on the west radar dish assembly.
+[[shot]]
+name = "radar_dish_steel"
+pos = [-960.0, 160.0, 1590.0]
+look = [-760.0, 420.0, 1520.0]
+fov = 85
+
+  [shot.variants]
+  00_classic = { r_expEnabled = 0 }
+  01_procedural = { r_expEnabled = 1, r_expIbl = 1, r_expDeluxemaps = 1, r_expMultiScaleNormals = 1, r_expPom = 1, r_expWeatherSurfaces = 1, r_expSsr = 1, r_expPbrSidecars = 0 }
+  02_sidecars = { r_expEnabled = 1, r_expIbl = 1, r_expDeluxemaps = 1, r_expMultiScaleNormals = 1, r_expPom = 1, r_expWeatherSurfaces = 1, r_expSsr = 1, r_expPbrSidecars = 1 }
+
+# Shot 3: Low grazing angle across wet courtyard asphalt and puddles (`road_bigpuddle`, `road_puddle1`).
+[[shot]]
+name = "courtyard_puddles"
+pos = [-760.0, -1680.0, 1345.0]
+look = [-1020.0, -1520.0, 1290.0]
+fov = 90
+
+  [shot.variants]
+  00_classic = { r_expEnabled = 0 }
+  01_procedural = { r_expEnabled = 1, r_expIbl = 1, r_expDeluxemaps = 1, r_expMultiScaleNormals = 1, r_expPom = 1, r_expWeatherSurfaces = 1, r_expSsr = 1, r_expPbrSidecars = 0 }
+  02_sidecars = { r_expEnabled = 1, r_expIbl = 1, r_expDeluxemaps = 1, r_expMultiScaleNormals = 1, r_expPom = 1, r_expWeatherSurfaces = 1, r_expSsr = 1, r_expPbrSidecars = 1 }
+
+# Shot 4: Rough stone retaining masonry and painted wooden watchhouse structures.
+[[shot]]
+name = "masonry_watchhouse"
+pos = [-320.0, -1380.0, 1410.0]
+look = [-120.0, -1120.0, 1380.0]
+fov = 90
+
+  [shot.variants]
+  00_classic = { r_expEnabled = 0 }
+  01_procedural = { r_expEnabled = 1, r_expIbl = 1, r_expDeluxemaps = 1, r_expMultiScaleNormals = 1, r_expPom = 1, r_expWeatherSurfaces = 1, r_expSsr = 1, r_expPbrSidecars = 0 }
+  02_sidecars = { r_expEnabled = 1, r_expIbl = 1, r_expDeluxemaps = 1, r_expMultiScaleNormals = 1, r_expPom = 1, r_expWeatherSurfaces = 1, r_expSsr = 1, r_expPbrSidecars = 1 }
