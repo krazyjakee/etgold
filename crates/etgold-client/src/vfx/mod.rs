@@ -20,6 +20,7 @@ pub mod pyro_smoke;
 pub mod routing;
 pub mod smoke;
 pub mod soft_particles;
+pub mod sorted_smoke;
 pub mod sprites;
 pub mod weather;
 
@@ -367,10 +368,18 @@ impl Plugin for EtVfxPlugin {
         if !app.is_plugin_added::<HanabiPlugin>() {
             app.add_plugins(HanabiPlugin);
         }
+        sorted_smoke::register_sorted_smoke_shader(app);
+        if app.world().contains_resource::<AssetServer>()
+            && !app.is_plugin_added::<MaterialPlugin<sorted_smoke::SortedSmokeMaterial>>()
+        {
+            app.add_plugins(MaterialPlugin::<sorted_smoke::SortedSmokeMaterial>::default());
+        }
         app.add_plugins(soft_particles::SoftParticleDepthPlugin)
             .add_plugins(ExtractResourcePlugin::<HanabiTextureBindGeneration>::default());
 
         app.init_resource::<HanabiTextureBindGeneration>()
+            .init_resource::<sorted_smoke::SortedSmokePool>()
+            .init_resource::<sorted_smoke::SortedSmokeRenderer>()
             .init_resource::<VfxQuality>()
             .init_resource::<ParticleQualityBudget>()
             .init_resource::<CombatLightPool>()
@@ -391,6 +400,8 @@ impl Plugin for EtVfxPlugin {
                 Startup,
                 (
                     particles::init_vfx_presets,
+                    sorted_smoke::init_sorted_smoke_renderer_system
+                        .after(particles::init_vfx_presets),
                     decals::init_decal_assets,
                     weather::init_weather_assets,
                     gore::register_gore_cvars_system,
@@ -426,6 +437,11 @@ impl Plugin for EtVfxPlugin {
                         .after(entity_fx::sync_entity_fx_system)
                         .after(lights::handle_combat_light_events)
                         .after(lights::tick_combat_light_pool),
+                    sorted_smoke::simulate_sorted_smoke_system
+                        .after(particles::handle_spawn_vfx_events)
+                        .after(entity_fx::sync_entity_fx_system)
+                        .after(smoke::tick_smoke_plumes)
+                        .after(particle_lighting::update_particle_lighting_system),
                 ),
             )
             .add_systems(
@@ -485,6 +501,9 @@ impl Plugin for EtVfxPlugin {
                         .after(soft_particles::attach_soft_depth_to_new_effects_system)
                         .before(EffectSystems::CompileEffects)
                         .before(EffectSystems::TickSpawners),
+                    sorted_smoke::build_sorted_smoke_meshes_system
+                        .after(TransformSystems::Propagate)
+                        .after(soft_particles::sync_soft_particle_depth_system),
                 ),
             );
 

@@ -51,6 +51,7 @@ use crate::vfx::smoke::{
     ActiveSmokePlume, COVERT_SMOKE_DEFAULT_RADIUS, COVERT_SMOKE_FADE_OUT_SEC, smoke_pvs_cluster,
     spawn_smoke_plume_with,
 };
+use crate::vfx::sorted_smoke::SortedSmokeEmitter;
 
 /// Flamethrower stream reach (`FLAME_START_SPEED * FLAME_LIFETIME` order of magnitude).
 const FLAME_RANGE: f32 = 640.0;
@@ -96,11 +97,13 @@ pub struct EntityFxState {
 fn effect_for(presets: &VfxEffectPresets, kind: EntityFxKind) -> Option<Handle<EffectAsset>> {
     let fx = &presets.fx;
     Some(match kind {
-        EntityFxKind::CovertSmoke | EntityFxKind::BurningWreck => return None,
-        EntityFxKind::Smoker => fx.smoker.clone(),
-        EntityFxKind::MarkerSmoke => fx.pyro_smoke.clone(),
-        EntityFxKind::Smoking | EntityFxKind::BodySmoke => fx.smoke_column.clone(),
-        EntityFxKind::RocketTrail => fx.rocket_trail.clone(),
+        EntityFxKind::CovertSmoke
+        | EntityFxKind::BurningWreck
+        | EntityFxKind::Smoker
+        | EntityFxKind::MarkerSmoke
+        | EntityFxKind::Smoking
+        | EntityFxKind::BodySmoke
+        | EntityFxKind::RocketTrail => return None,
         EntityFxKind::BarrelFire | EntityFxKind::FlameChunk | EntityFxKind::BodyFire => {
             fx.fire.clone()
         }
@@ -199,6 +202,7 @@ pub fn sync_entity_fx_system(
         Option<&mut EffectSpawner>,
         Option<&mut EffectProperties>,
         Option<&mut ActiveSmokePlume>,
+        Option<&mut SortedSmokeEmitter>,
     )>,
     lingering_fires: Query<(), With<LingeringFire>>,
     flights: Option<Res<ArtyFlights>>,
@@ -447,7 +451,7 @@ pub fn sync_entity_fx_system(
         let Some(t) = state.tracked.remove(&key) else {
             continue;
         };
-        if let Ok((_, spawner, _, plume)) = emitters.get_mut(t.entity) {
+        if let Ok((_, spawner, _, plume, sorted_smoke)) = emitters.get_mut(t.entity) {
             if let Some(mut plume) = plume {
                 // `effect1Time == -1` / despawned canister: let the cloud dissipate.
                 plume.duration_sec =
@@ -456,6 +460,9 @@ pub fn sync_entity_fx_system(
             }
             if let Some(mut spawner) = spawner {
                 spawner.active = false;
+            }
+            if let Some(mut smoke) = sorted_smoke {
+                smoke.active = false;
             }
             commands.entity(t.entity).try_insert(EphemeralVfx {
                 remaining_sec: retirement_secs(key.1),
@@ -479,7 +486,7 @@ pub fn sync_entity_fx_system(
         };
         let tracked = state.tracked.get(&key).copied();
         match tracked.and_then(|t| emitters.get_mut(t.entity).ok().map(|q| (t, q))) {
-            Some((_, (mut tf, spawner, props, plume))) => {
+            Some((_, (mut tf, spawner, props, plume, sorted_smoke))) => {
                 let prev_pos = tf.translation;
                 if tf.translation != d.pos || tf.rotation != rotation {
                     tf.translation = d.pos;
@@ -494,6 +501,29 @@ pub fn sync_entity_fx_system(
                     }
                     // Keep the cloud alive (and emitting) while the canister reports smoke.
                     plume.duration_sec = plume.elapsed_sec + COVERT_SMOKE_FADE_OUT_SEC + 0.5;
+                }
+                if let Some(mut smoke) = sorted_smoke {
+                    let next_rate = (d.rate * density).max(0.0);
+                    if d.rate > 0.0 && (smoke.rate - next_rate).abs() > 1e-3 {
+                        smoke.rate = next_rate;
+                    }
+                    let should_emit = d.rate > 0.0;
+                    if smoke.active != should_emit {
+                        smoke.active = should_emit;
+                    }
+                    if d.kind == EntityFxKind::MarkerSmoke {
+                        // Spread this frame's puffs back along the path the emitter just flew.
+                        smoke.streak = pyro_streak(prev_pos, d.pos);
+                    }
+                    if matches!(
+                        d.kind,
+                        EntityFxKind::MarkerSmoke
+                            | EntityFxKind::Smoker
+                            | EntityFxKind::Smoking
+                            | EntityFxKind::BodySmoke
+                    ) {
+                        smoke.drift = d.dir;
+                    }
                 }
                 if let Some(mut spawner) = spawner {
                     let rate = SpawnerSettings::rate((d.rate * density).max(0.0).into());
@@ -556,6 +586,57 @@ pub fn sync_entity_fx_system(
                         });
                         e
                     }
+                    EntityFxKind::MarkerSmoke
+                    | EntityFxKind::Smoker
+                    | EntityFxKind::Smoking
+                    | EntityFxKind::BodySmoke
+                    | EntityFxKind::RocketTrail => {
+                        if state.tracked.len() >= MAX_TRACKED_ENTITY_FX {
+                            continue;
+                        }
+                        let rate = (d.rate * density).max(1.0);
+                        let emitter = match d.kind {
+                            EntityFxKind::MarkerSmoke => SortedSmokeEmitter::pyro_smoke(
+                                rate,
+                                tint_value(d.tint),
+                                d.size,
+                                d.dir,
+                                d.life,
+                            ),
+                            EntityFxKind::Smoker => SortedSmokeEmitter::smoker(
+                                rate,
+                                tint_value(d.tint),
+                                d.size,
+                                d.size_end,
+                                d.dir,
+                                d.spread,
+                                d.life,
+                                d.fade,
+                            ),
+                            EntityFxKind::Smoking | EntityFxKind::BodySmoke => {
+                                SortedSmokeEmitter::smoke_column(
+                                    rate,
+                                    tint_value(d.tint),
+                                    d.size,
+                                    d.dir,
+                                    d.life,
+                                )
+                            }
+                            EntityFxKind::RocketTrail => SortedSmokeEmitter::rocket_trail(rate),
+                            _ => unreachable!(),
+                        };
+                        commands
+                            .spawn((
+                                emitter,
+                                Transform::from_translation(d.pos).with_rotation(rotation),
+                                Visibility::Inherited,
+                                EntityFx {
+                                    entity_num: key.0,
+                                    kind: d.kind,
+                                },
+                            ))
+                            .id()
+                    }
                     _ => {
                         if state.tracked.len() >= MAX_TRACKED_ENTITY_FX {
                             continue;
@@ -576,18 +657,11 @@ pub fn sync_entity_fx_system(
                             },
                         ));
                         let sprite = match d.kind {
-                            EntityFxKind::MarkerSmoke
-                            | EntityFxKind::Smoker
-                            | EntityFxKind::Smoking
-                            | EntityFxKind::BodySmoke => Some(presets.sprites.smoke_puff.clone()),
-                            EntityFxKind::RocketTrail => Some(presets.sprites.smoke_wispy.clone()),
                             EntityFxKind::BarrelFire
                             | EntityFxKind::FlameChunk
                             | EntityFxKind::BodyFire
                             | EntityFxKind::FlameStream => Some(presets.sprites.flame_fire.clone()),
-                            EntityFxKind::CovertSmoke
-                            | EntityFxKind::BurningWreck
-                            | EntityFxKind::Bubbles => None,
+                            _ => None,
                         };
                         if let Some(sprite) = sprite {
                             ec.insert(EffectMaterial {

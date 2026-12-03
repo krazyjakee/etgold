@@ -548,8 +548,6 @@ fn soft_particles_use_depth_variants_on_every_quality_and_keep_smoke_fair() {
         let presets = (
             presets.explosion_fireball_soft_depth.clone(),
             presets.flamethrower_jet_soft_depth.clone(),
-            presets.smoke_covert_enhanced_soft_depth.clone(),
-            presets.smoke_covert_classic_soft_depth.clone(),
         );
         let mut q = app.world_mut().query::<(
             &ParticleEffect,
@@ -570,19 +568,24 @@ fn soft_particles_use_depth_variants_on_every_quality_and_keep_smoke_fair() {
                 .unwrap_or_else(|| panic!("{quality:?}: depth-soft burst missing"));
             assert!(*has_mat && *soft);
         }
-        let covert_soft = if smoke_fairness_spec(quality, SmokeKind::CovertSmoke).soft_edge_fade {
-            &presets.2
-        } else {
-            &presets.3
-        };
-        assert!(
-            effects.iter().any(|(h, m, s)| h == covert_soft && *m && *s),
-            "{quality:?}: covert smoke not depth-soft"
-        );
-        // Gameplay occlusion of the plume is identical to the stock (non-soft) spec.
-        let mut plumes = app.world_mut().query::<&ActiveSmokePlume>();
-        let plume = *plumes.single(app.world()).unwrap();
+        // Covert Ops smoke uses the depth-sorted smoke renderer with `SoftDepthParticle` and
+        // preserves identical gameplay occlusion across qualities.
+        let mut plumes = app.world_mut().query::<(
+            &ActiveSmokePlume,
+            &crate::vfx::sorted_smoke::SortedSmokeEmitter,
+            Has<SoftDepthParticle>,
+        )>();
+        let (plume, smoke_emitter, has_soft) = plumes.single(app.world()).unwrap();
+        assert!(has_soft, "{quality:?}: covert smoke not depth-soft");
         let spec = smoke_fairness_spec(quality, SmokeKind::CovertSmoke);
+        assert_eq!(
+            smoke_emitter.kind,
+            crate::vfx::sorted_smoke::SortedSmokeEmitterKind::CovertSmoke {
+                soft_edge_fade: spec.soft_edge_fade,
+                particle_size: spec.particle_size,
+                core_opacity: spec.core_opacity,
+            }
+        );
         assert_eq!(plume.core_opacity, crate::vfx::COVERT_SMOKE_CORE_OPACITY);
         assert_eq!(spec.core_opacity, crate::vfx::COVERT_SMOKE_CORE_OPACITY);
         assert_eq!(
@@ -845,9 +848,18 @@ fn major_blasts_add_shockwave_smoke_and_dirt_stages() {
     app.update();
     let fx = app.world().resource::<VfxEffectPresets>().fx.clone();
     let handles = effect_handles(&mut app);
-    for stage in [fx.shockwave, fx.blast_smoke, fx.blast_dirt] {
+    for stage in [fx.shockwave, fx.blast_dirt] {
         assert!(handles.contains(&stage));
     }
+    let mut blast_smoke = app
+        .world_mut()
+        .query::<&crate::vfx::sorted_smoke::SortedSmokeEmitter>();
+    assert!(
+        blast_smoke
+            .iter(app.world())
+            .any(|e| e.kind == crate::vfx::sorted_smoke::SortedSmokeEmitterKind::BlastSmoke),
+        "major blasts must spawn depth-sorted blast smoke"
+    );
 }
 
 #[test]
