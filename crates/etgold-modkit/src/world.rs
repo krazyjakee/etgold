@@ -3,15 +3,23 @@
 //! Compiles TrenchBroom `.map` files (brushes, `col_*` hulls, inline `*N` models, entities),
 //! 16-bit heightfield tiles (`EHF1`), and glTF prop placements into a validated `.egw` manifest,
 //! terrain preview `.glb`, and optional `.pk3` archive.
+//!
+//! Prop collision (#84): every instance whose `.glb` is available at compile time
+//! ([`WorldCompileInput::model_sources`] or a file under
+//! [`WorldCompileInput::model_search_dirs`]) contributes one convex, invisible (`SURF_NODRAW`)
+//! `CONTENTS_SOLID` brush per primitive of each glTF node named `col_*`, transformed by the
+//! instance origin, angles and scale. See [`crate::prop_collision`] for the full convention.
+//! World brushes get axial bevel planes so axis-aligned box traces stay exact.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use etgold_bsp::{
     EGW_FORMAT_VERSION, EgwBrushPlane, EgwCollisionBrush, EgwCommandMap, EgwHeightfieldTile,
     EgwHeightfieldTileData, EgwInlineModel, EgwInstance, EgwManifest, EgwMaterialRef,
-    EgwProbeVolume, EgwSunLight, EgwTerritoryRegion, MAX_EGW_TERRITORIES,
+    EgwProbeVolume, EgwSunLight, EgwTerritoryRegion, MAX_EGW_BRUSHES, MAX_EGW_PLANES_PER_BRUSH,
+    MAX_EGW_TERRITORIES,
 };
 use etgold_physics::{CONTENTS_SOLID, SURF_GRASS, SURF_GRAVEL};
 use glam::Vec3;
@@ -62,6 +70,12 @@ pub struct WorldCompileInput {
     pub materials: Vec<EgwMaterialRef>,
     /// Whether to emit a TrenchBroom terrain preview `.glb` for the first heightfield tile.
     pub generate_preview_glb: bool,
+    /// Prop `.glb` bytes available at compile time, keyed by VFS path (e.g. generated models
+    /// that are packaged alongside the world). Their `col_*` nodes become instance collision.
+    pub model_sources: BTreeMap<String, Vec<u8>>,
+    /// Directories searched as `<dir>/<model_path>` for instance `.glb` files missing from
+    /// [`Self::model_sources`] (e.g. the `src/` tree of a pack being built).
+    pub model_search_dirs: Vec<PathBuf>,
 }
 
 /// Compiled `.egw` world output ready to write to disk or package into a `.pk3`.
@@ -183,6 +197,30 @@ pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String>
             &raw_capture_points,
             &raw_team_hqs,
         )?;
+    }
+
+    // Prop collision: `col_*` glTF nodes of every instance whose model is available now.
+    let inline_brushes: usize = inline_models.iter().map(|m| m.brushes.len()).sum();
+    let budget = MAX_EGW_BRUSHES.saturating_sub(collision_brushes.len() + inline_brushes);
+    let prop = crate::prop_collision::compile_instance_collision(
+        &input.instances,
+        &input.model_sources,
+        &input.model_search_dirs,
+        budget,
+    );
+    if !prop.brushes.is_empty() || prop.skipped_pieces > 0 {
+        tracing::info!(
+            brushes = prop.brushes.len(),
+            models = prop.models_with_collision,
+            instances = prop.instances_with_collision,
+            skipped = prop.skipped_pieces,
+            "compiled col_* prop collision"
+        );
+    }
+    for brush in prop.brushes {
+        world_mins = world_mins.min(Vec3::from_array(brush.mins));
+        world_maxs = world_maxs.max(Vec3::from_array(brush.maxs));
+        collision_brushes.push(brush);
     }
 
     let mut tiles = Vec::with_capacity(input.heightfields.len());
@@ -429,6 +467,8 @@ pub fn compile_tank_arena() -> Result<CompiledWorld, String> {
             },
         ],
         generate_preview_glb: true,
+        model_sources: BTreeMap::new(),
+        model_search_dirs: Vec::new(),
     };
 
     let mut compiled = compile_world(&input)?;
@@ -597,7 +637,7 @@ fn push_axis_box_brush(out: &mut String, mins: [f32; 3], maxs: [f32; 3], shader:
 }
 
 fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {
-    let planes = brush
+    let mut planes: Vec<EgwBrushPlane> = brush
         .planes
         .iter()
         .map(|p| EgwBrushPlane {
@@ -606,6 +646,27 @@ fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {
             surface_flags: 0,
         })
         .collect();
+    // Axial bevels (q3map `AddBrushBevels`): tangent planes at the exact vertex bounds so box
+    // traces do not snag beyond the corners of rotated / sloped brushes.
+    if brush.mins.is_finite() && brush.maxs.is_finite() {
+        for (axis, dist) in [
+            (Vec3::X, brush.maxs.x),
+            (Vec3::NEG_X, -brush.mins.x),
+            (Vec3::Y, brush.maxs.y),
+            (Vec3::NEG_Y, -brush.mins.y),
+            (Vec3::Z, brush.maxs.z),
+            (Vec3::NEG_Z, -brush.mins.z),
+        ] {
+            let present = brush.planes.iter().any(|p| p.normal.dot(axis) >= 0.99999);
+            if !present && planes.len() < MAX_EGW_PLANES_PER_BRUSH {
+                planes.push(EgwBrushPlane {
+                    normal: axis.to_array(),
+                    dist,
+                    surface_flags: 0,
+                });
+            }
+        }
+    }
     EgwCollisionBrush {
         mins: brush.mins.to_array(),
         maxs: brush.maxs.to_array(),
@@ -1170,6 +1231,8 @@ mod tests {
             command_map: None,
             materials: Vec::new(),
             generate_preview_glb: false,
+            model_sources: BTreeMap::new(),
+            model_search_dirs: Vec::new(),
         }
     }
 
@@ -1271,5 +1334,76 @@ mod tests {
         let err = compile_world(&territory_compile_input(bad_cap))
             .expect_err("capture point for unknown region must fail");
         assert!(err.contains("missing"), "unexpected error: {err}");
+    }
+
+    fn col_prop_glb() -> Vec<u8> {
+        use crate::glb::{GeoAccum, GlbBuilder, oriented_box_mesh};
+        let mut b = GlbBuilder::new();
+        let mat = b.add_material("crate", [0.5, 0.4, 0.3, 1.0], 0.0, 0.9);
+        let mut geo = GeoAccum::default();
+        geo.push_box(Vec3::new(-32.0, -32.0, 0.0), Vec3::new(32.0, 32.0, 64.0));
+        let mesh = b.add_mesh("crate", &geo, mat).expect("mesh");
+        let (v, t) = oriented_box_mesh(
+            Vec3::new(0.0, 0.0, 32.0),
+            [Vec3::X, Vec3::Y, Vec3::Z],
+            Vec3::splat(32.0),
+        );
+        let col = b.add_collision_mesh("col_crate", &v, &t).expect("col");
+        let n0 = b.add_node("crate", Some(mesh), Vec3::ZERO, Vec::new());
+        let n1 = b.add_node("col_wood_crate", Some(col), Vec3::ZERO, Vec::new());
+        b.finish(vec![n0, n1]).expect("glb")
+    }
+
+    #[test]
+    fn instance_col_nodes_compile_into_solid_brushes_from_sources_and_search_dirs() {
+        let instance = |path: &str, x: f32| EgwInstance {
+            model_path: path.to_owned(),
+            origin: [x, 0.0, 0.0],
+            angles_deg: [0.0, 45.0, 0.0],
+            scale: 1.0,
+            hlod_cluster: None,
+            gameplay_occluder: false,
+            portal_area: -1,
+            lod_models: Vec::new(),
+        };
+        let dir = std::env::temp_dir().join(format!("etgold-modkit-col-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("models")).expect("mkdir");
+        fs::write(dir.join("models/disk_crate.glb"), col_prop_glb()).expect("write glb");
+
+        let mut input = territory_compile_input(String::new());
+        input.trenchbroom_map = None;
+        input.instances = vec![
+            instance("models/mem_crate.glb", 0.0),
+            instance("models/disk_crate.glb", 512.0),
+            instance("models/missing.glb", 1024.0),
+        ];
+        input
+            .model_sources
+            .insert("models/mem_crate.glb".to_owned(), col_prop_glb());
+        input.model_search_dirs = vec![dir.clone()];
+        let compiled = compile_world(&input).expect("compile");
+        let _ = fs::remove_dir_all(&dir);
+
+        // One brush per available instance; the missing model contributes none.
+        assert_eq!(compiled.manifest.collision_brushes.len(), 2);
+        let world = EgwCollisionWorld::from_manifest(&compiled.manifest, Vec::new());
+        use etgold_physics::CollisionWorld;
+        for x in [0.0f32, 512.0] {
+            assert_ne!(
+                world.point_contents(Vec3::new(x, 0.0, 32.0), 0) & CONTENTS_SOLID,
+                0
+            );
+            // A corner of the unrotated box lies outside the 45-degree yawed hull.
+            assert_eq!(
+                world.point_contents(Vec3::new(x + 30.0, 30.0, 32.0), 0) & CONTENTS_SOLID,
+                0
+            );
+        }
+        let brush = &compiled.manifest.collision_brushes[0];
+        // 4 yawed sides + top/bottom + 4 axial bevels, all invisible wood.
+        assert_eq!(brush.planes.len(), 10);
+        assert!(brush.planes.iter().all(|p| p.surface_flags
+            == etgold_physics::SURF_WOOD | etgold_physics::SURF_NODRAW));
     }
 }
