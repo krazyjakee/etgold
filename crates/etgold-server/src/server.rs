@@ -1402,7 +1402,8 @@ impl GameEngineBridge for ServerState {
                             .read_discoverable_bytes(&format!("maps/{stem}.egw"))
                     })
                     .ok()?
-            } else if let Some(stem) = direct_stem(&norm, "scripts/", ".arena") {
+            } else {
+                let stem = direct_stem(&norm, "scripts/", ".arena")?;
                 // Look past active-map scoping for `.arena` scripts in custom map paks, and
                 // synthesize a fallback `.arena` for `.egw` maps that do not ship one.
                 if let Ok(bytes) = self.vfs.read_discoverable_bytes(&norm) {
@@ -1414,8 +1415,6 @@ impl GameEngineBridge for ServerState {
                         .ok()?;
                     synthesize_egw_arena(stem, &egw_bytes).into_bytes()
                 }
-            } else {
-                return None;
             }
         };
         let len = i32::try_from(data.len()).ok()?;

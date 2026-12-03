@@ -416,11 +416,11 @@ impl ServerClient {
         &self.client_commands[(seq as usize) & (MAX_RELIABLE_COMMANDS - 1)]
     }
 
-    fn pending_commands_iter<'a>(
-        server_commands: &'a [String],
+    fn pending_commands_iter(
+        server_commands: &[String],
         reliable_acknowledge: i32,
         reliable_sequence: i32,
-    ) -> impl Iterator<Item = (i32, &'a str)> {
+    ) -> impl Iterator<Item = (i32, &str)> {
         let unacked = reliable_sequence.wrapping_sub(reliable_acknowledge);
         let count = if unacked <= 0 {
             0
@@ -450,12 +450,12 @@ impl ServerClient {
         self.pending_server_commands_iter().collect()
     }
 
-    fn delta_reference_from_ring<'a>(
-        snapshot_ring: &'a [Option<Snapshot>],
+    fn delta_reference_from_ring(
+        snapshot_ring: &[Option<Snapshot>],
         outgoing_sequence: i32,
         delta_message: i32,
         force_no_delta: bool,
-    ) -> Option<&'a Snapshot> {
+    ) -> Option<&Snapshot> {
         if force_no_delta || delta_message <= 0 {
             return None;
         }
