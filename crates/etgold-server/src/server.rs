@@ -5216,7 +5216,7 @@ impl DedicatedServer {
             let ps = self.hosts.active().client_player_state(slot_idx as i32);
             let team = team_from_player_state(&ps);
             let alive = is_player_alive_for_territory(&ps);
-            let &(last_input_ms, _) = self
+            let (last_input_ms, _) = *self
                 .territory_last_input
                 .entry(slot_idx)
                 .or_insert((level_time_ms, client.last_usercmd.angles));
