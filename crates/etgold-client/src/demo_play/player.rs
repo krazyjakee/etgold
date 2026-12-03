@@ -588,7 +588,27 @@ pub fn finish_demo(
     reason: &str,
 ) {
     if let Some(stats) = demo.timedemo.as_ref() {
-        console.push_line(stats.summary());
+        let summary = stats.summary();
+        if let Some(p) = stats.percentiles() {
+            info!(
+                demo = %demo.name,
+                frames = stats.frames,
+                avg_fps = format_args!("{:.1}", p.avg_fps),
+                p1_low_fps = format_args!("{:.1}", p.p1_low_fps),
+                min_fps = format_args!("{:.1}", p.min_fps),
+                p99_frame_ms = format_args!("{:.2}", p.p99_frame_ms),
+                summary = %summary,
+                "timedemo complete"
+            );
+        } else {
+            info!(
+                demo = %demo.name,
+                frames = stats.frames,
+                summary = %summary,
+                "timedemo complete"
+            );
+        }
+        console.push_line(summary);
     }
     if !reason.is_empty() {
         console.push_line(reason.to_owned());

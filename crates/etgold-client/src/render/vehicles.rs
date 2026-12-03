@@ -38,12 +38,15 @@ use etgold_physics::{
 
 use crate::audio::{AudioBus, PlaySoundEvent, SOUND_RANGE_DEFAULT};
 use crate::bridge::ClientGameSession;
+use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::render::coords::et_to_bevy_pos;
 use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial};
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, evaluated_mesh_to_bevy_mesh,
     md3_parts_q3_custom, model_material_q3,
 };
+use crate::render::multiview::MultiviewCamera;
+use crate::render::sky::SkyPortalCamera;
 
 // Original W:ET tank & truck `.md3` asset paths (`pak0.pk3`).
 const CHURCHILL_HULL_ALLIES: &str = "models/mapobjects/tanks_sd/churchhill.md3";
@@ -201,6 +204,81 @@ struct AnimatedTrackSurface {
     current: TrackMotion,
 }
 
+/// Geometric detail level for fallback `.glb` vehicle hulls (#58, #54).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum VehicleGlbLod {
+    /// Full-detail fallback glTF rig (`*_lod0.glb`).
+    #[default]
+    Lod0,
+    /// Simplified distant fallback glTF rig (`*_lod1.glb`).
+    Lod1,
+}
+
+/// Hysteresis band (Quake units) preventing rapid LOD0 <-> LOD1 flicker at the switch boundary.
+pub const VEHICLE_LOD1_HYSTERESIS: f32 = 128.0;
+
+/// Resolve the VFS path for `vtype` at `lod` from [`TANK_SPEC`] / [`TRANSPORT_TRUCK_SPEC`].
+#[must_use]
+pub const fn vehicle_glb_path(vtype: VehicleType, lod: VehicleGlbLod) -> &'static str {
+    let spec = match vtype {
+        VehicleType::Tank => &TANK_SPEC,
+        VehicleType::TransportTruck => &TRANSPORT_TRUCK_SPEC,
+    };
+    match lod {
+        VehicleGlbLod::Lod0 => spec.model_path,
+        VehicleGlbLod::Lod1 => spec.lod1_model_path,
+    }
+}
+
+/// Distance (Quake units) beyond which fallback `.glb` vehicles swap from LOD0 to LOD1,
+/// calibrated per [`HardwareTier`] (#58, #54).
+#[must_use]
+pub const fn vehicle_lod1_distance_for_tier(tier: HardwareTier) -> f32 {
+    match tier {
+        HardwareTier::High => 4096.0,
+        HardwareTier::Mid => 2816.0,
+        HardwareTier::Low => 1536.0,
+        HardwareTier::Software => 1024.0,
+    }
+}
+
+/// Choose `Lod0` or `Lod1` for a fallback `.glb` vehicle at `distance_qu` Quake units from the
+/// main camera, applying [`VEHICLE_LOD1_HYSTERESIS`] around `switch_distance` and degrading
+/// safely to `Lod0` when LOD1 is absent or `distance_qu` is non-finite.
+#[must_use]
+pub fn select_vehicle_glb_lod(
+    distance_qu: f32,
+    switch_distance: f32,
+    current_lod: VehicleGlbLod,
+    has_lod1: bool,
+) -> VehicleGlbLod {
+    if !has_lod1
+        || !distance_qu.is_finite()
+        || distance_qu < 0.0
+        || !switch_distance.is_finite()
+        || switch_distance <= 0.0
+    {
+        return VehicleGlbLod::Lod0;
+    }
+    match current_lod {
+        VehicleGlbLod::Lod0 => {
+            if distance_qu >= switch_distance {
+                VehicleGlbLod::Lod1
+            } else {
+                VehicleGlbLod::Lod0
+            }
+        }
+        VehicleGlbLod::Lod1 => {
+            let back_threshold = (switch_distance - VEHICLE_LOD1_HYSTERESIS).max(0.0);
+            if distance_qu < back_threshold {
+                VehicleGlbLod::Lod0
+            } else {
+                VehicleGlbLod::Lod1
+            }
+        }
+    }
+}
+
 /// Tracks child entity handles for one spawned Bevy vehicle hierarchy.
 #[derive(Debug, Clone)]
 struct SpawnedVehicleRig {
@@ -209,6 +287,8 @@ struct SpawnedVehicleRig {
     /// `true` when spawned from original W:ET `.md3` assets (wreck/team changes respawn the rig
     /// so broken hull models and team camo swap cleanly).
     is_stock_md3: bool,
+    /// Active fallback `.glb` LOD level (`None` for stock `.md3` or cuboid rigs).
+    glb_lod: Option<VehicleGlbLod>,
     turret: Option<Entity>,
     /// Pivot offset of the turret in Bevy Y-up hull space (stock Churchill vs GLB/primitive).
     turret_pivot_bevy: Vec3,
@@ -285,9 +365,9 @@ pub struct VehicleVisualAssets {
     spawned: HashMap<i32, SpawnedVehicleRig>,
     /// Original W:ET `.md3` vehicle rigs from `pak0.pk3`, keyed by archetype / team / wreck state.
     stock_md3: HashMap<StockModelKey, Option<Arc<StockMd3VehicleModel>>>,
-    /// Fallback glTF vehicle models (`models/vehicles/<name>_lod0.glb`) per archetype, read
+    /// Fallback glTF vehicle models (`*_lod0.glb` / `*_lod1.glb`) per archetype & LOD, read
     /// from the VFS of [`Self::vfs_key`] when `pak0.pk3` is absent.
-    glb: HashMap<VehicleType, Option<Arc<VehicleGlbModel>>>,
+    glb: HashMap<(VehicleType, VehicleGlbLod), Option<Arc<VehicleGlbModel>>>,
     vfs_key: usize,
 }
 
@@ -697,15 +777,12 @@ impl VehicleGlbModel {
     fn load(
         vfs: &etgold_vfs::Vfs,
         vtype: VehicleType,
+        lod: VehicleGlbLod,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
     ) -> Option<Self> {
-        let name = match vtype {
-            VehicleType::Tank => "tank",
-            VehicleType::TransportTruck => "transport_truck",
-        };
-        let path = format!("models/vehicles/{name}_lod0.glb");
-        let scene = crate::render::egw_world::read_glb_scene(vfs, &path)?;
+        let path = vehicle_glb_path(vtype, lod);
+        let scene = crate::render::egw_world::read_glb_scene(vfs, path)?;
         let mats: Vec<(Handle<StandardMaterial>, bool)> = scene
             .materials
             .iter()
@@ -764,7 +841,12 @@ impl VehicleGlbModel {
                 body,
             });
         }
-        tracing::info!(%path, parts = model.parts.len(), "loaded fallback glTF vehicle model");
+        tracing::info!(
+            %path,
+            ?lod,
+            parts = model.parts.len(),
+            "loaded fallback glTF vehicle model"
+        );
         (!model.parts.is_empty()).then_some(model)
     }
 }
@@ -908,9 +990,18 @@ pub fn sync_vehicle_entities_system(
     mut commands: Commands,
     session: Option<Res<ClientGameSession>>,
     vfs_res: Option<Res<crate::render::MapVfsResource>>,
+    hw_profile: Option<Res<HardwareProfileState>>,
     mut assets: ResMut<VehicleVisualAssets>,
     mut model_assets: Q3ModelAssetParams,
     mut mat_cache: Option<ResMut<ModelMaterialCache>>,
+    cameras: Query<
+        &GlobalTransform,
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<MultiviewCamera>,
+        ),
+    >,
     mut transforms: Query<&mut Transform>,
     mut std_mats: Query<&mut MeshMaterial3d<StandardMaterial>>,
     mut q3_mats: Query<&mut MeshMaterial3d<Q3EnhancedMaterial>>,
@@ -918,6 +1009,11 @@ pub fn sync_vehicle_entities_system(
     let Some(session) = session else {
         return;
     };
+    let tier = hw_profile
+        .as_deref()
+        .map_or(HardwareTier::High, |hp| hp.recommendation.tier);
+    let lod1_switch_dist = vehicle_lod1_distance_for_tier(tier);
+    let cam_pos = cameras.iter().next().map(GlobalTransform::translation);
     let seated = session.cgame.prediction.seated_vehicle();
     let vfs_key = vfs_res
         .as_deref()
@@ -965,31 +1061,53 @@ pub fn sync_vehicle_entities_system(
                 StockMd3VehicleModel::load(stock_key, &mut ctx).map(Arc::new)
             })
             .clone();
-        if stock_model.is_none() && !assets.glb.contains_key(&vtype) {
-            let model = vfs_res.as_deref().and_then(|v| {
-                VehicleGlbModel::load(
-                    &v.vfs,
-                    vtype,
-                    &mut model_assets.meshes,
-                    &mut model_assets.materials,
-                )
-            });
-            assets.glb.insert(vtype, model.map(Arc::new));
+        if stock_model.is_none() {
+            for lod in [VehicleGlbLod::Lod0, VehicleGlbLod::Lod1] {
+                if !assets.glb.contains_key(&(vtype, lod)) {
+                    let model = vfs_res.as_deref().and_then(|v| {
+                        VehicleGlbModel::load(
+                            &v.vfs,
+                            vtype,
+                            lod,
+                            &mut model_assets.meshes,
+                            &mut model_assets.materials,
+                        )
+                    });
+                    assets.glb.insert((vtype, lod), model.map(Arc::new));
+                }
+            }
         }
 
-        // Respawn when the archetype changes, or when a stock MD3 rig switches intact/wreck or team
-        // camo (Churchill temperate vs oasis, or intact vs broken hull).
+        let xforms = vehicle_part_transforms(&net);
+        let has_lod1 = assets
+            .glb
+            .get(&(vtype, VehicleGlbLod::Lod1))
+            .is_some_and(Option::is_some);
+        let current_lod = assets
+            .spawned
+            .get(&net.entity_num)
+            .and_then(|rig| rig.glb_lod)
+            .unwrap_or(VehicleGlbLod::Lod0);
+        let distance_qu = cam_pos.map_or(0.0, |cam| cam.distance(xforms.hull.translation));
+        let desired_lod =
+            select_vehicle_glb_lod(distance_qu, lod1_switch_dist, current_lod, has_lod1);
+
+        // Respawn when the archetype changes, when a stock MD3 rig switches intact/wreck or team
+        // camo (Churchill temperate vs oasis, or intact vs broken hull), or when a distant
+        // fallback `.glb` vehicle swaps between LOD0 and LOD1.
         let needs_respawn = assets.spawned.get(&net.entity_num).is_some_and(|rig| {
             let state_changed = rig.destroyed != net.destroyed || rig.team_num != net.team_num;
+            let lod_changed =
+                stock_model.is_none() && rig.glb_lod.is_some_and(|lod| lod != desired_lod);
             rig.vehicle_type != vtype
                 || (rig.is_stock_md3 && state_changed)
                 || (!rig.is_stock_md3 && stock_model.is_some())
+                || lod_changed
         });
         if needs_respawn && let Some(old) = assets.spawned.remove(&net.entity_num) {
             commands.entity(old.root).despawn();
         }
 
-        let xforms = vehicle_part_transforms(&net);
         let body_mat = assets.body_material(net.team_num, net.destroyed);
         if let Some(rig) = assets.spawned.get_mut(&net.entity_num) {
             if let Ok(mut tf) = transforms.get_mut(rig.root) {
@@ -1060,8 +1178,22 @@ pub fn sync_vehicle_entities_system(
         } else {
             let rig = if let Some(stock) = stock_model {
                 spawn_stock_md3_vehicle_rig(&mut commands, &stock, &net, vtype, &xforms)
-            } else if let Some(glb) = assets.glb.get(&vtype).cloned().flatten() {
-                spawn_glb_vehicle_rig(&mut commands, &assets, &glb, &net, vtype)
+            } else if let Some((chosen_lod, glb)) = assets
+                .glb
+                .get(&(vtype, desired_lod))
+                .cloned()
+                .flatten()
+                .map(|m| (desired_lod, m))
+                .or_else(|| {
+                    assets
+                        .glb
+                        .get(&(vtype, VehicleGlbLod::Lod0))
+                        .cloned()
+                        .flatten()
+                        .map(|m| (VehicleGlbLod::Lod0, m))
+                })
+            {
+                spawn_glb_vehicle_rig(&mut commands, &assets, &glb, &net, vtype, chosen_lod)
             } else {
                 spawn_vehicle_rig(&mut commands, &assets, &net, vtype, &xforms)
             };
@@ -1518,6 +1650,7 @@ fn spawn_stock_md3_vehicle_rig(
         root,
         vehicle_type: vtype,
         is_stock_md3: true,
+        glb_lod: None,
         turret,
         turret_pivot_bevy: model.turret_pivot_bevy,
         barrel: None,
@@ -1539,6 +1672,7 @@ fn spawn_glb_vehicle_rig(
     model: &VehicleGlbModel,
     net: &VehicleNetState,
     vtype: VehicleType,
+    lod: VehicleGlbLod,
 ) -> SpawnedVehicleRig {
     let xforms = vehicle_part_transforms(net);
     let body_mat = assets.body_material(net.team_num, net.destroyed);
@@ -1626,6 +1760,7 @@ fn spawn_glb_vehicle_rig(
         root,
         vehicle_type: vtype,
         is_stock_md3: false,
+        glb_lod: Some(lod),
         turret,
         turret_pivot_bevy: xforms.turret_local.translation,
         barrel,
@@ -1729,6 +1864,7 @@ fn spawn_vehicle_rig(
                 root,
                 vehicle_type: vtype,
                 is_stock_md3: false,
+                glb_lod: None,
                 turret: Some(turret),
                 turret_pivot_bevy: xforms.turret_local.translation,
                 barrel: Some(barrel),
@@ -1792,6 +1928,7 @@ fn spawn_vehicle_rig(
                 root,
                 vehicle_type: vtype,
                 is_stock_md3: false,
+                glb_lod: None,
                 turret: None,
                 turret_pivot_bevy: Vec3::ZERO,
                 barrel: None,
@@ -1870,6 +2007,66 @@ mod tests {
         assert_eq!(
             compute_track_motion(0.0, 0.0),
             (TrackMotion::Idle, TrackMotion::Idle)
+        );
+    }
+
+    #[test]
+    fn vehicle_glb_lod1_paths_and_distance_thresholds_scale_with_tier_and_hysteresis() {
+        assert_eq!(
+            vehicle_glb_path(VehicleType::Tank, VehicleGlbLod::Lod0),
+            TANK_SPEC.model_path
+        );
+        assert_eq!(
+            vehicle_glb_path(VehicleType::Tank, VehicleGlbLod::Lod1),
+            TANK_SPEC.lod1_model_path
+        );
+        assert_eq!(
+            vehicle_glb_path(VehicleType::TransportTruck, VehicleGlbLod::Lod0),
+            TRANSPORT_TRUCK_SPEC.model_path
+        );
+        assert_eq!(
+            vehicle_glb_path(VehicleType::TransportTruck, VehicleGlbLod::Lod1),
+            TRANSPORT_TRUCK_SPEC.lod1_model_path
+        );
+
+        let low = vehicle_lod1_distance_for_tier(HardwareTier::Low);
+        let mid = vehicle_lod1_distance_for_tier(HardwareTier::Mid);
+        let high = vehicle_lod1_distance_for_tier(HardwareTier::High);
+        assert!(low < mid && mid < high);
+
+        // Near vehicle stays LOD0; crossing `low` switches to LOD1.
+        assert_eq!(
+            select_vehicle_glb_lod(low - 1.0, low, VehicleGlbLod::Lod0, true),
+            VehicleGlbLod::Lod0
+        );
+        assert_eq!(
+            select_vehicle_glb_lod(low, low, VehicleGlbLod::Lod0, true),
+            VehicleGlbLod::Lod1
+        );
+
+        // Hysteresis keeps LOD1 active until clearly inside `low - VEHICLE_LOD1_HYSTERESIS`.
+        assert_eq!(
+            select_vehicle_glb_lod(low - 32.0, low, VehicleGlbLod::Lod1, true),
+            VehicleGlbLod::Lod1
+        );
+        assert_eq!(
+            select_vehicle_glb_lod(
+                low - VEHICLE_LOD1_HYSTERESIS - 1.0,
+                low,
+                VehicleGlbLod::Lod1,
+                true
+            ),
+            VehicleGlbLod::Lod0
+        );
+
+        // Missing LOD1 asset or invalid distance safely degrades to LOD0.
+        assert_eq!(
+            select_vehicle_glb_lod(low * 4.0, low, VehicleGlbLod::Lod0, false),
+            VehicleGlbLod::Lod0
+        );
+        assert_eq!(
+            select_vehicle_glb_lod(f32::NAN, low, VehicleGlbLod::Lod1, true),
+            VehicleGlbLod::Lod0
         );
     }
 }

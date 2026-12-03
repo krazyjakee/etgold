@@ -252,6 +252,7 @@ pub struct CommandMapData {
     /// Icon art keyed by [`MAP_ICON_PATHS`] entry.
     pub icons: HashMap<&'static str, UiVfsImage>,
     bsp_key: Option<usize>,
+    egw_key: Option<usize>,
     vfs_key: Option<usize>,
 }
 
@@ -288,6 +289,7 @@ pub fn load_command_map_system(
         data.icons.clear();
         data.map_name.clear();
         data.bsp_key = None;
+        data.egw_key = None;
         if let Some(v) = &vfs {
             // Shared with the HUD / popups through `UiVfsImages` (decoded once).
             for &path in MAP_ICON_PATHS {
@@ -300,6 +302,8 @@ pub fn load_command_map_system(
 
     let bsp = loaded.as_ref().and_then(|l| l.bsp.clone());
     let bsp_key = bsp.as_ref().map(|b| Arc::as_ptr(b) as usize);
+    let egw = loaded.as_ref().and_then(|l| l.egw.as_ref());
+    let egw_key = egw.map(|e| Arc::as_ptr(e) as usize);
     let server_map = &session.cgame.state.match_info.map_name;
     let map_name = if server_map.is_empty() {
         loaded
@@ -310,11 +314,12 @@ pub fn load_command_map_system(
     } else {
         raw_map_name(server_map)
     };
-    if map_name == data.map_name && bsp_key == data.bsp_key {
+    if map_name == data.map_name && bsp_key == data.bsp_key && egw_key == data.egw_key {
         return;
     }
     data.map_name = map_name.clone();
     data.bsp_key = bsp_key;
+    data.egw_key = egw_key;
     data.coords = None;
     data.levelshot = None;
     data.locations = LocationTable::default();
@@ -322,7 +327,16 @@ pub fn load_command_map_system(
         return;
     }
 
-    if let Some(ws) = bsp.as_ref().and_then(|b| b.worldspawn()) {
+    let egw_cm = egw.and_then(|e| e.manifest.command_map.as_ref());
+    if let Some(cm) = egw_cm {
+        data.coords = MapCoords::new(
+            Vec2::new(cm.world_mins_xy[0], cm.world_maxs_xy[1]),
+            Vec2::new(cm.world_maxs_xy[0], cm.world_mins_xy[1]),
+        );
+    }
+    if data.coords.is_none()
+        && let Some(ws) = bsp.as_ref().and_then(|b| b.worldspawn())
+    {
         data.coords = MapCoords::from_worldspawn(ws.get("mapcoordsmins"), ws.get("mapcoordsmaxs"));
     }
     data.locations.grid = data.coords.as_ref().map(MapCoords::location_grid);
@@ -330,11 +344,16 @@ pub fn load_command_map_system(
     let Some(v) = &vfs else {
         return;
     };
-    for candidate in [
-        format!("levelshots/{map_name}_cc"),
-        format!("levelshots/{map_name}_0_cc"),
-    ] {
-        if let Some(img) = load_command_map_image(&v.vfs, &candidate, &mut images) {
+    let mut levelshot_candidates = Vec::with_capacity(3);
+    if let Some(cm) = egw_cm
+        && !cm.image_path.is_empty()
+    {
+        levelshot_candidates.push(cm.image_path.clone());
+    }
+    levelshot_candidates.push(format!("levelshots/{map_name}_cc"));
+    levelshot_candidates.push(format!("levelshots/{map_name}_0_cc"));
+    for candidate in &levelshot_candidates {
+        if let Some(img) = load_command_map_image(&v.vfs, candidate, &mut images) {
             data.levelshot = Some(img);
             break;
         }
@@ -467,3 +486,121 @@ impl Plugin for CommandMapPlugin {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod egw_tests {
+    use std::fs;
+    use std::sync::Arc;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use etgold_bsp::{EGW_FORMAT_VERSION, EgwCommandMap, EgwManifest, EgwSunLight};
+    use etgold_vfs::{Vfs, VfsConfig};
+
+    use super::*;
+    use crate::render::egw_world::EgwWorldAssets;
+
+    fn test_png_bytes(width: u32, height: u32) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(width, height, image::Rgba([64, 128, 96, 255]));
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut cursor, image::ImageFormat::Png)
+            .expect("encode png");
+        cursor.into_inner()
+    }
+
+    fn test_egw_manifest(image_path: &str) -> EgwManifest {
+        EgwManifest {
+            version: EGW_FORMAT_VERSION,
+            name: "test_egw_cm".to_owned(),
+            world_mins: [-8192.0, -8192.0, -256.0],
+            world_maxs: [8192.0, 8192.0, 2048.0],
+            navmesh_path: None,
+            entity_string: "{\n\"classname\" \"worldspawn\"\n}\n".to_owned(),
+            territory_links: Vec::new(),
+            interior_lightmaps: Vec::new(),
+            sun: EgwSunLight::default(),
+            probe_volume: None,
+            command_map: Some(EgwCommandMap {
+                image_path: image_path.to_owned(),
+                world_mins_xy: [-8192.0, -8192.0],
+                world_maxs_xy: [8192.0, 8192.0],
+            }),
+            tiles: Vec::new(),
+            instances: Vec::new(),
+            collision_brushes: Vec::new(),
+            inline_models: Vec::new(),
+            portal_areas: Vec::new(),
+            bsp_prefabs: Vec::new(),
+            territories: Vec::new(),
+            materials: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn load_command_map_system_uses_egw_command_map_image_and_falls_back_to_cc() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("etgold_cm_egw_{}_{}", std::process::id(), nanos));
+        let etmain = root.join("etmain");
+        fs::create_dir_all(etmain.join("levelshots")).expect("create levelshots");
+        fs::write(
+            etmain.join("levelshots/custom_cm.png"),
+            test_png_bytes(64, 64),
+        )
+        .expect("write custom cm");
+        fs::write(
+            etmain.join("levelshots/test_egw_cm_cc.png"),
+            test_png_bytes(32, 32),
+        )
+        .expect("write fallback cm");
+        let vfs = Arc::new(Vfs::mount(VfsConfig::new(&root, &root, "etmain")).expect("mount vfs"));
+
+        // 1. Custom `cm.image_path` present in VFS is loaded and upscaled 2x (64 -> 128).
+        let manifest = test_egw_manifest("levelshots/custom_cm.png");
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<UiVfsImages>()
+            .init_resource::<CommandMapData>()
+            .init_resource::<ClientGameSession>()
+            .insert_resource(MapVfsResource { vfs: vfs.clone() })
+            .insert_resource(LoadedMapAssets {
+                map_name: Some("test_egw_cm".to_owned()),
+                egw: Some(Arc::new(EgwWorldAssets {
+                    manifest,
+                    tiles: Vec::new(),
+                })),
+                ..Default::default()
+            })
+            .add_systems(Update, load_command_map_system);
+        app.update();
+
+        {
+            let data = app.world().resource::<CommandMapData>();
+            assert_eq!(
+                data.coords,
+                Some(MapCoords {
+                    mins: Vec2::new(-8192.0, 8192.0),
+                    maxs: Vec2::new(8192.0, -8192.0),
+                })
+            );
+            let shot = data.levelshot.as_ref().expect("custom levelshot loaded");
+            assert_eq!(shot.size, UVec2::new(128, 128));
+            assert!(data.locations.grid.is_some());
+        }
+
+        // 2. Missing `cm.image_path` falls back cleanly to `levelshots/<map>_cc` (32 -> 64).
+        let fallback_manifest = test_egw_manifest("levelshots/missing_cm.png");
+        app.world_mut().resource_mut::<LoadedMapAssets>().egw = Some(Arc::new(EgwWorldAssets {
+            manifest: fallback_manifest,
+            tiles: Vec::new(),
+        }));
+        app.update();
+
+        let data = app.world().resource::<CommandMapData>();
+        let fallback_shot = data.levelshot.as_ref().expect("fallback levelshot loaded");
+        assert_eq!(fallback_shot.size, UVec2::new(64, 64));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

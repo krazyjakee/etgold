@@ -31,7 +31,10 @@ use config_state::{
     OID_OBJECTIVE_DESTROYED, SPAWN_DISABLED_FLAG,
 };
 use decoder::{CampaignMapsXp, MAX_GENTITIES};
-pub use decoder::{ConfigstringDecoder, DecodedConfigstring};
+pub use decoder::{
+    ConfigstringDecoder, DecodedConfigstring, decode_fireteam_member_mask, fireteam_callsign,
+    looks_like_fireteam_configstring, parse_fireteam_configstring, parse_fireteam_configstring_for,
+};
 pub use models::{
     ActiveVote, FIRETEAM_NAMES_ALLIES, FIRETEAM_NAMES_AXIS, FireteamInfo, GT_WOLF_LMS,
     GameStateKind, MatchInfo, ObjectiveMarker, ObjectiveState, PlayerInfo, SkillLevelTable,
@@ -157,8 +160,24 @@ pub const MAX_DLIGHT_CONFIGSTRINGS: u16 = 16;
 pub const MAX_SPLINE_CONFIGSTRINGS: u16 = 8;
 /// Maximum tag-connect configstrings (`MAX_TAGCONNECTS`).
 pub const MAX_TAGCONNECTS: u16 = 64;
-/// Maximum fireteam slots (`MAX_FIRETEAMS`).
+/// Maximum fireteam slots in Classic Protocol 84 (`MAX_FIRETEAMS`).
 pub const MAX_FIRETEAMS: u16 = 12;
+/// Maximum expanded fireteams per team in ETGold Native 128-player mode (`16` Axis + `16` Allies).
+pub const MAX_NATIVE_FIRETEAMS_PER_TEAM: usize = 16;
+/// Maximum total expanded fireteams across both teams in ETGold Native mode (`32`).
+pub const MAX_NATIVE_FIRETEAMS: u16 = (MAX_NATIVE_FIRETEAMS_PER_TEAM * 2) as u16;
+/// Additional extended fireteam configstring slots beyond Classic [`MAX_FIRETEAMS`] (`20`).
+pub const MAX_FIRETEAMS_EXT: u16 = MAX_NATIVE_FIRETEAMS - MAX_FIRETEAMS;
+/// Phonetic callsigns for up to 16 expanded Native Allied fireteams (matching `etgold-server`).
+pub const NATIVE_FIRETEAM_NAMES_ALLIES: [&str; MAX_NATIVE_FIRETEAMS_PER_TEAM] = [
+    "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel", "India", "Juliet",
+    "Kilo", "Lima", "Mike", "November", "Oscar", "Papa",
+];
+/// Phonetic callsigns for up to 16 expanded Native Axis fireteams (matching `etgold-server`).
+pub const NATIVE_FIRETEAM_NAMES_AXIS: [&str; MAX_NATIVE_FIRETEAMS_PER_TEAM] = [
+    "Anton", "Bruno", "Casar", "Dora", "Emil", "Fritz", "Gustav", "Heinrich", "Ida", "Julius",
+    "Kaufmann", "Ludwig", "Martha", "Nordpol", "Otto", "Paula",
+];
 /// Maximum custom MOTD lines (`MAX_MOTDLINES`).
 pub const MAX_MOTDLINES: u16 = 6;
 /// Maximum generic string configstrings (`MAX_CSSTRINGS`).
@@ -198,11 +217,32 @@ pub const CS_FIRETEAMS: u16 = CS_TAGCONNECTS + MAX_TAGCONNECTS;
 pub const CS_CUSTMOTD: u16 = CS_FIRETEAMS + MAX_FIRETEAMS;
 /// `CS_STRINGS` (`911`), `911..943`.
 pub const CS_STRINGS: u16 = CS_CUSTMOTD + MAX_MOTDLINES;
+/// `CS_FIRETEAMS_EXT` (`923`), `923..943`: ETGold Native extended fireteam slots `12..32`
+/// sharing the upper tail of `CS_STRINGS` only when the payload is a fireteam infostring
+/// ([`looks_like_fireteam_configstring`]), preserving 100% Classic `CS_STRINGS` compatibility.
+pub const CS_FIRETEAMS_EXT: u16 = CS_MAX - MAX_FIRETEAMS_EXT;
 /// `CS_MAX` (`943`): one past the last game-assigned configstring.
 pub const CS_MAX: u16 = CS_STRINGS + MAX_CSSTRINGS;
 /// `CS_PLAYERS_EXT` (`960`), `960..1024`: ETGold Native extended player-info configstrings for
 /// client slots `64..128` (strictly above `CS_MAX` and within `MAX_CONFIGSTRINGS`).
 pub const CS_PLAYERS_EXT: u16 = 960;
+
+/// Map a fireteam configstring `(index, value)` to its zero-based fireteam slot (`0..32`),
+/// supporting both stock Classic `CS_FIRETEAMS..CS_FIRETEAMS + 12` (`0..12`) and Native
+/// `CS_FIRETEAMS_EXT..CS_FIRETEAMS_EXT + 20` (`12..32`, only when `value` is a fireteam
+/// infostring so stock `CS_STRINGS` popup texts remain untouched).
+#[must_use]
+pub fn fireteam_configstring_slot(index: u16, value: &str) -> Option<u8> {
+    if (CS_FIRETEAMS..CS_FIRETEAMS + MAX_FIRETEAMS).contains(&index) {
+        Some((index - CS_FIRETEAMS) as u8)
+    } else if (CS_FIRETEAMS_EXT..CS_FIRETEAMS_EXT + MAX_FIRETEAMS_EXT).contains(&index)
+        && looks_like_fireteam_configstring(value)
+    {
+        Some((MAX_FIRETEAMS + (index - CS_FIRETEAMS_EXT)) as u8)
+    } else {
+        None
+    }
+}
 
 /// Map a player-info configstring index (`CS_PLAYERS..CS_PLAYERS + 64` for slots `0..64`, or
 /// `CS_PLAYERS_EXT..CS_PLAYERS_EXT + 64` for Native slots `64..128`) to its client slot number.
@@ -225,6 +265,11 @@ const _: () = assert!(
 const _: () = assert!(
     CS_MAX <= MAX_CONFIGSTRINGS,
     "overflow: CS_MAX > MAX_CONFIGSTRINGS"
+);
+
+const _: () = assert!(
+    CS_FIRETEAMS_EXT >= CS_STRINGS && CS_FIRETEAMS_EXT + MAX_FIRETEAMS_EXT <= CS_MAX,
+    "CS_FIRETEAMS_EXT must fit strictly within CS_STRINGS..=CS_MAX"
 );
 
 const _: () = assert!(
