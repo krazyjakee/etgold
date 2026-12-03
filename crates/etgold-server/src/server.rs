@@ -2839,9 +2839,14 @@ impl DedicatedServer {
         let args = CmdArgs::tokenize(trimmed);
         let cmd = args.argv(0).to_owned();
         if cmd.eq_ignore_ascii_case("status") {
+            let map_display = if self.state.world.map_name.is_empty() {
+                "empty"
+            } else {
+                &self.state.world.map_name
+            };
             let mut out = format!(
-                "map: {} (mode: {})\nnum score ping name address\n",
-                self.state.world.map_name, self.state.mode
+                "map: {map_display} (mode: {})\nnum score ping name address\n",
+                self.state.mode
             );
             for client in self.state.clients.iter().flatten() {
                 if matches!(
