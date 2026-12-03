@@ -6998,7 +6998,7 @@ mod tests {
     fn native_profile_min_version_gate_and_reversion_to_classic() {
         let mut cfg = test_server_config();
         cfg.max_clients = 128;
-        cfg.etgold_min_version = Some("9.0.0".to_owned());
+        cfg.etgold_min_version = etgold_net::parse_semver("9.0.0");
         let mut server = DedicatedServer::bind(cfg).expect("bind");
         let native = MapDescriptor::native_world("tank_arena");
         server
@@ -7414,7 +7414,7 @@ mod tests {
         let mut cfg = test_server_config();
         cfg.fs_basepath = root.clone();
         cfg.fs_homepath = root.clone();
-        let server = DedicatedServer::bind(cfg).expect("bind");
+        let mut server = DedicatedServer::bind(cfg).expect("bind");
 
         let desc = server.map_descriptor("panzer_bsp");
         assert!(desc.uses_vehicles);

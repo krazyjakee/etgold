@@ -1378,7 +1378,7 @@ pub fn build_sorted_smoke_meshes_system(
         let needs_mat_update = materials.get(&bucket.material).is_some_and(|mat| {
             mat.scene_depth != depth_img || (mat.params.soft.x - soft_enabled).abs() > 0.5
         });
-        if needs_mat_update && let Some(mat) = materials.get_mut(&bucket.material) {
+        if needs_mat_update && let Some(mut mat) = materials.get_mut(&bucket.material) {
             mat.scene_depth = depth_img.clone();
             mat.params.soft.x = soft_enabled;
         }
@@ -1453,7 +1453,7 @@ pub fn build_sorted_smoke_meshes_system(
             continue;
         }
 
-        if let Some(mesh) = meshes.get_mut(&bucket.mesh) {
+        if let Some(mut mesh) = meshes.get_mut(&bucket.mesh) {
             mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pool.positions.clone());
             mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, pool.normals.clone());
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, pool.uvs_a.clone());
