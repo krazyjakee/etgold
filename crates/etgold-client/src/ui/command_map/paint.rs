@@ -1526,7 +1526,6 @@ pub fn limbo_command_map_with_territory(
     hit_spawn(&scratch.flags, vec(click?), half)
 }
 
-
 #[cfg(test)]
 mod clip_tests {
     use super::*;
@@ -1561,8 +1560,15 @@ mod clip_tests {
 
         // Round views cannot be scissored, so the whole box must fit; rect views are scissored.
         assert!(!fits_unscissored(circle, rim_box));
-        assert!(fits_unscissored(square, rim_box.translate(egui::vec2(500.0, 0.0))));
-        assert!(!disc_fits_unscissored(circle, center + egui::vec2(48.0, 0.0), 3.0));
+        assert!(fits_unscissored(
+            square,
+            rim_box.translate(egui::vec2(500.0, 0.0))
+        ));
+        assert!(!disc_fits_unscissored(
+            circle,
+            center + egui::vec2(48.0, 0.0),
+            3.0
+        ));
 
         // Degenerate shapes produce no clip region, so nothing is painted.
         let dot = MapShape::Circle {
