@@ -815,3 +815,33 @@ fn sra_sr_sc0_sc1_and_imsr_server_commands_populate_cgame_state() {
     assert_eq!(state.skill_rating.client_rating(6), None);
     assert_eq!(state.skill_rating.debrief_rating(3), None);
 }
+
+#[test]
+fn native_client_slots_64_to_127_flow_through_scores_tinfo_and_cast() {
+    use crate::objectives::CS_PLAYERS_EXT;
+
+    let mut state = CGameState::new();
+    let mut out = CGameOutput::new();
+
+    // Slot 95 = CS_PLAYERS_EXT + 31.
+    state.apply_configstring(CS_PLAYERS_EXT + 31, r"\n\Native95\t\2\c\1\sc\1");
+    assert_eq!(
+        state.players.get(&95).map(|p| p.clean_name.as_str()),
+        Some("Native95")
+    );
+    assert!(state.cast.is_shoutcaster(95));
+
+    // Scoreboard `sc0` must preserve client_num 95 (not clamp to 0 or drop).
+    state.apply_server_command("sc0 10 20 1 95 450 38 14 0 0 -1", &mut out);
+    assert_eq!(state.scores.len(), 1);
+    assert_eq!(state.scores[0].client_num, 95);
+    assert_eq!(state.scores[0].score, 450);
+    assert_eq!(state.players[&95].score, 450);
+    assert_eq!(state.players[&95].ping, 38);
+
+    // `tinfo` must retain teammate slot 95.
+    state.apply_server_command("tinfo 1 95 128 -256 64 92 0 41", &mut out);
+    assert_eq!(state.team_info[&95].health, 92);
+    assert_eq!(state.team_info[&95].ping, 41);
+    assert_eq!(state.players[&95].ping, 41);
+}

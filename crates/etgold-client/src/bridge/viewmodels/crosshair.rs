@@ -6,7 +6,7 @@ use etgold_cgame::{
     CGameModule, CGameRenderEvent, CGameState, EF_TAGCONNECT, InterpolatedEntity, MAX_CLIENTS,
     PlayerClass as CgClass, SkillCategory, Team as CgTeam,
 };
-use etgold_net::{PlayerState, Snapshot};
+use etgold_net::{NATIVE_MAX_CLIENTS, PlayerState, Snapshot};
 use etgold_physics::contents::{CONTENTS_BODY, CONTENTS_ITEM, CONTENTS_SOLID};
 use etgold_physics::{
     ClipMap, CompositeWorld, DynamicEntityCollider, ENTITYNUM_WORLD, angle_vectors,
@@ -193,7 +193,10 @@ pub fn scan_crosshair_target(
         let parent_num = *state.tag_parents.get(&ent.number)?;
         ent = entities.iter().find(|e| e.number == parent_num)?;
     }
-    if ent.number < i32::from(MAX_CLIENTS) {
+    let is_player_entity = (0..i32::from(MAX_CLIENTS)).contains(&ent.number)
+        || ((i32::from(MAX_CLIENTS)..NATIVE_MAX_CLIENTS as i32).contains(&ent.number)
+            && (ent.e_type == ET_PLAYER || state.players.contains_key(&ent.number)));
+    if is_player_entity {
         if spectator && shoutcaster {
             return None;
         }
@@ -303,5 +306,69 @@ pub(super) fn disguise_identity(
         class,
         rank,
         team: viewer_team,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use etgold_cgame::PlayerInfo;
+    use etgold_net::EntityState;
+
+    #[test]
+    fn crosshair_scan_identifies_native_player_slots_64_to_127() {
+        let mut state = CGameState::new();
+        let mate = PlayerInfo::parse_configstring(75, r"\n\^2NativeMate\t\2\c\1")
+            .expect("native player info");
+        state.players.insert(75, mate);
+        let ps = PlayerState {
+            client_num: 2,
+            ..PlayerState::default()
+        };
+        let view = CrosshairView {
+            origin: glam::Vec3::new(0.0, 0.0, 20.0),
+            angles_deg: glam::Vec3::ZERO,
+            third_person: false,
+        };
+        let mate_ent = InterpolatedEntity {
+            number: 75,
+            e_type: ET_PLAYER,
+            e_flags: 0,
+            origin: glam::Vec3::new(200.0, 0.0, 0.0),
+            angles: glam::Vec3::ZERO,
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 0,
+            weapon: 8,
+            client_num: 75,
+            team_num: 2,
+            teleported: false,
+            state: EntityState {
+                number: 75,
+                e_type: ET_PLAYER,
+                client_num: 75,
+                ..EntityState::default()
+            },
+        };
+        let mate_collider = DynamicEntityCollider::TempBox {
+            entity_num: 75,
+            origin: mate_ent.origin,
+            mins: glam::Vec3::new(-18.0, -18.0, -24.0),
+            maxs: glam::Vec3::new(18.0, 18.0, 48.0),
+            contents: CONTENTS_BODY,
+        };
+        let target = scan_crosshair_target(
+            Team::Allies,
+            &ps,
+            &state,
+            view,
+            None,
+            &[mate_ent],
+            &[mate_collider],
+        )
+        .expect("slot 75 teammate identified");
+        assert_eq!(target.client_num, 75);
+        assert_eq!(target.name, "^2NativeMate");
+        assert!(target.is_player);
     }
 }

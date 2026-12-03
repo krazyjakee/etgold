@@ -7,7 +7,7 @@ use etgold_cvar::{CmdArgs, InfoString, atof, atoi};
 use serde::{Deserialize, Serialize};
 
 use crate::classes::Team;
-use crate::objectives::{MAX_CLIENTS, ScoreEntry};
+use crate::objectives::{MAX_CLIENTS_NATIVE, ScoreEntry};
 
 /// Parse a float with C `atof` semantics, replacing `NaN` / `±inf` with `0.0` so
 /// untrusted server commands can never inject non-finite floats into UI or state.
@@ -18,13 +18,13 @@ pub(crate) fn parse_finite_f32(s: &str) -> f32 {
 }
 
 /// Parse `imsr <rating> <delta> ...` (`CG_Debriefing_ParseSkillRating`) into
-/// `(client_num, (rating, delta))` pairs in client-slot order (`0..MAX_CLIENTS`).
+/// `(client_num, (rating, delta))` pairs in client-slot order (`0..MAX_CLIENTS_NATIVE`).
 ///
-/// Capped at `MAX_CLIENTS` slots; empty, truncated, oversized, or non-finite/garbage
+/// Capped at `MAX_CLIENTS_NATIVE` slots; empty, truncated, oversized, or non-finite/garbage
 /// argument lists never panic.
 #[must_use]
 pub fn parse_imsr_pairs(args: &CmdArgs) -> Vec<(i32, (f32, f32))> {
-    let count = (args.argc().saturating_sub(1) / 2).min(usize::from(MAX_CLIENTS));
+    let count = (args.argc().saturating_sub(1) / 2).min(usize::from(MAX_CLIENTS_NATIVE));
     (0..count)
         .map(|i| {
             (
@@ -113,7 +113,7 @@ impl SkillRatingState {
         self.allies_prob = parse_finite_f32(args.argv(2));
         self.sorted_ratings.clear();
         let step = if skip_delta { 2 } else { 1 };
-        let max_clients = usize::from(MAX_CLIENTS);
+        let max_clients = usize::from(MAX_CLIENTS_NATIVE);
         let mut r = 3usize;
         while self.sorted_ratings.len() < max_clients && r < args.argc() {
             self.sorted_ratings.push(parse_finite_f32(args.argv(r)));
@@ -290,24 +290,24 @@ mod tests {
         assert_eq!(sr.sorted_ratings, vec![0.0, 0.0, 0.0, 14.5]);
         assert!(sr.sorted_ratings.iter().all(|v| v.is_finite()));
 
-        // Oversized `sra` (> MAX_CLIENTS) is capped at MAX_CLIENTS.
+        // Oversized `sra` (> MAX_CLIENTS_NATIVE) is capped at MAX_CLIENTS_NATIVE.
         let mut huge_sra = String::from("sra 50.0 50.0");
         for i in 0..200 {
             huge_sra.push_str(&format!(" {i}.5"));
         }
         sr.parse_sra(&tok(&huge_sra), false);
-        assert_eq!(sr.sorted_ratings.len(), usize::from(MAX_CLIENTS));
+        assert_eq!(sr.sorted_ratings.len(), usize::from(MAX_CLIENTS_NATIVE));
         assert_eq!(sr.sorted_ratings[0], 0.5);
-        assert_eq!(sr.sorted_ratings[63], 63.5);
+        assert_eq!(sr.sorted_ratings[127], 127.5);
 
-        // Oversized `sr` is also capped at MAX_CLIENTS.
+        // Oversized `sr` is also capped at MAX_CLIENTS_NATIVE.
         let mut huge_sr = String::from("sr 50.0 50.0");
-        for i in 0..100 {
+        for i in 0..160 {
             huge_sr.push_str(&format!(" {i}.25 0.1"));
         }
         sr.parse_sra(&tok(&huge_sr), true);
-        assert_eq!(sr.sorted_ratings.len(), usize::from(MAX_CLIENTS));
-        assert_eq!(sr.sorted_ratings[63], 63.25);
+        assert_eq!(sr.sorted_ratings.len(), usize::from(MAX_CLIENTS_NATIVE));
+        assert_eq!(sr.sorted_ratings[127], 127.25);
 
         // Short / odd / garbage / oversized `imsr`.
         sr.parse_imsr(&tok("imsr"));
@@ -320,13 +320,13 @@ mod tests {
         assert_eq!(sr.debrief_rating(1), Some((0.0, 0.0)));
 
         let mut huge_imsr = String::from("imsr");
-        for i in 0..100 {
+        for i in 0..160 {
             huge_imsr.push_str(&format!(" {i}.0 0.25"));
         }
         sr.parse_imsr(&tok(&huge_imsr));
-        assert_eq!(sr.debrief_ratings.len(), usize::from(MAX_CLIENTS));
-        assert_eq!(sr.debrief_rating(63), Some((63.0, 0.25)));
-        assert_eq!(sr.debrief_rating(64), None);
+        assert_eq!(sr.debrief_ratings.len(), usize::from(MAX_CLIENTS_NATIVE));
+        assert_eq!(sr.debrief_rating(127), Some((127.0, 0.25)));
+        assert_eq!(sr.debrief_rating(128), None);
     }
 
     #[test]

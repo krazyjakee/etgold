@@ -2,8 +2,10 @@
 //! the local trace fallback when the server sends no hint.
 
 use bevy::prelude::*;
+use etgold_cgame::bg_public::ET_PLAYER;
 use etgold_cgame::cursor_hints::{HINT_FORCENONE, HINT_KNIFE, HINT_LADDER, HINT_NONE, HINT_WATER};
 use etgold_cgame::{InterpolatedEntity, MAX_CLIENTS};
+use etgold_net::NATIVE_MAX_CLIENTS;
 use etgold_physics::contents::{CONTENTS_WATER, MASK_PLAYERSOLID, SURF_LADDER};
 use etgold_physics::pmove::TEAM_SPECTATOR;
 use etgold_physics::weapon::WEAPON_TYPE_MELEE;
@@ -172,7 +174,10 @@ pub fn resolve_local_cursor_hint(
         return None;
     }
     let ent = entities.iter().find(|e| e.number == tr.entity_num)?;
-    if tr.entity_num >= i32::from(MAX_CLIENTS)
+    let is_client = (0..i32::from(MAX_CLIENTS)).contains(&tr.entity_num)
+        || ((i32::from(MAX_CLIENTS)..NATIVE_MAX_CLIENTS as i32).contains(&tr.entity_num)
+            && ent.e_type == ET_PLAYER);
+    if !is_client
         && matches!(
             ent.state.powerups,
             STATE_INVISIBLE | STATE_UNDERCONSTRUCTION
@@ -180,10 +185,7 @@ pub fn resolve_local_cursor_hint(
     {
         return None;
     }
-    if tr.entity_num >= 0
-        && tr.entity_num < i32::from(MAX_CLIENTS)
-        && (weapon_entry(ps_weapon).kind & WEAPON_TYPE_MELEE != 0)
-        && dist <= CH_KNIFE_DIST
+    if is_client && (weapon_entry(ps_weapon).kind & WEAPON_TYPE_MELEE != 0) && dist <= CH_KNIFE_DIST
     {
         let (pforward, _, _) = angle_vectors(glam::Vec3::new(0.0, ps_view_yaw_deg, 0.0));
         let (eforward, _, _) = angle_vectors(glam::Vec3::new(0.0, ent.angles.y, 0.0));
@@ -343,5 +345,78 @@ impl CursorHintResolver {
             text,
             alpha,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use etgold_cgame::WeaponId;
+    use etgold_net::EntityState;
+
+    #[test]
+    fn local_cursor_hint_recognises_native_players_in_slots_64_to_127() {
+        let view = CrosshairView {
+            origin: glam::Vec3::new(0.0, 0.0, 20.0),
+            angles_deg: glam::Vec3::ZERO,
+            third_person: false,
+        };
+        let native_player = InterpolatedEntity {
+            number: 75,
+            e_type: ET_PLAYER,
+            e_flags: 0,
+            origin: glam::Vec3::new(40.0, 0.0, 0.0),
+            angles: glam::Vec3::ZERO,
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 0,
+            weapon: 0,
+            client_num: 75,
+            team_num: 1,
+            teleported: false,
+            state: EntityState {
+                number: 75,
+                e_type: ET_PLAYER,
+                // Bit 0 powerup on a player must not trigger non-client STATE_INVISIBLE bailout.
+                powerups: STATE_INVISIBLE,
+                ..EntityState::default()
+            },
+        };
+        let collider = DynamicEntityCollider::TempBox {
+            entity_num: 75,
+            origin: native_player.origin,
+            mins: glam::Vec3::new(-18.0, -18.0, -24.0),
+            maxs: glam::Vec3::new(18.0, 18.0, 48.0),
+            contents: etgold_physics::CONTENTS_BODY,
+        };
+        assert_eq!(
+            resolve_local_cursor_hint(
+                view,
+                WeaponId::Knife.as_i32(),
+                0,
+                0.0,
+                50,
+                None,
+                &[native_player.clone()],
+                &[collider.clone()],
+            ),
+            Some((HINT_KNIFE, CH_KNIFE_FADE_MS))
+        );
+
+        let mut non_player = native_player;
+        non_player.e_type = 0;
+        assert_eq!(
+            resolve_local_cursor_hint(
+                view,
+                WeaponId::Knife.as_i32(),
+                0,
+                0.0,
+                50,
+                None,
+                &[non_player],
+                &[collider],
+            ),
+            None
+        );
     }
 }

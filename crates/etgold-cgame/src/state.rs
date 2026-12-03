@@ -39,11 +39,11 @@ use crate::locations::{LOC_TCHAT, MapLocations};
 use crate::objectives::{
     ActiveVote, CS_CHARACTERS, CS_SHADERSTATE, CS_SKINS, CS_STRINGS, ConfigstringDecoder,
     DecodedConfigstring, DlightStyle, FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CHARACTERS,
-    MAX_CLIENTS, MAX_CS_SKINS, MAX_CSSTRINGS, MapEntityInfo, MatchInfo, ObjectiveConfigState,
-    ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry, ScreenFade, SkillLevelTable,
-    SpawnPointInfo, TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS, chat_localized,
-    parse_map_entities, parse_shader_state, parse_team_chat, parse_team_info, parse_voice_chat,
-    strip_localization_markers,
+    MAX_CLIENTS_NATIVE, MAX_CS_SKINS, MAX_CSSTRINGS, MapEntityInfo, MatchInfo,
+    ObjectiveConfigState, ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry, ScreenFade,
+    SkillLevelTable, SpawnPointInfo, TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS,
+    chat_localized, parse_map_entities, parse_shader_state, parse_team_chat, parse_team_info,
+    parse_voice_chat, strip_localization_markers,
 };
 use crate::predict::{
     MoverPose, PredictionFrame, PredictionState, TriggerVolume, can_touch_triggers,

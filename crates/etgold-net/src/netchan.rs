@@ -19,6 +19,9 @@ use crate::msg::{MAX_MSGLEN, MsgReader, sanitize_net_byte};
 pub const MAX_PACKETLEN: usize = 1400;
 /// Fragment chunk size (`FRAGMENT_SIZE = MAX_PACKETLEN - 100`).
 pub const FRAGMENT_SIZE: usize = 1300;
+/// Maximum `unsent_buffer` capacity retained after a fragmented transmission completes; larger
+/// bursts (e.g. 16-32 KiB gamestates) are released so steady-state clients don't pin 32 KiB each.
+const UNSENT_BUFFER_SHRINK_THRESHOLD: usize = FRAGMENT_SIZE * 2;
 /// High bit of the 32-bit sequence header marking a fragmented packet (`FRAGMENT_BIT`).
 pub const FRGMNT_BIT: u32 = 1 << 31;
 /// Alias for [`FRGMNT_BIT`].
@@ -224,6 +227,12 @@ impl Netchan {
         if self.unsent_fragment_start == self.unsent_length && fragment_len != FRAGMENT_SIZE {
             self.outgoing_sequence = self.outgoing_sequence.wrapping_add(1);
             self.unsent_fragments = false;
+            self.unsent_length = 0;
+            self.unsent_fragment_start = 0;
+            self.unsent_buffer.clear();
+            if self.unsent_buffer.capacity() > UNSENT_BUFFER_SHRINK_THRESHOLD {
+                self.unsent_buffer.shrink_to(0);
+            }
         }
 
         true
@@ -926,5 +935,40 @@ mod tests {
         assert_eq!(rx_buf, big);
         assert_eq!(tx_buf.as_ptr(), tx_ptr);
         assert_eq!(rx_buf.as_ptr(), rx_ptr);
+    }
+
+    #[test]
+    fn unsent_buffer_shrinks_after_large_gamestate_burst_completes() {
+        let mut server = Netchan::new(NetSource::Server, 0);
+        let mut client = Netchan::new_client(27961);
+        let mut tx_buf = Vec::with_capacity(MAX_PACKETLEN);
+        let mut rx_buf = Vec::with_capacity(MAX_MSGLEN);
+
+        // Large 24 KiB gamestate burst expands `unsent_buffer`, then releases it on completion.
+        let gamestate: Vec<u8> = (0..24_576).map(|i| ((i * 19 + 3) & 0xff) as u8).collect();
+        assert!(server.transmit_into(&gamestate, &mut tx_buf).unwrap());
+        assert!(server.unsent_buffer.capacity() >= gamestate.len());
+
+        let mut completed = client.process_into(&tx_buf, &mut rx_buf).unwrap();
+        while server.unsent_fragments {
+            assert!(completed.is_none());
+            assert!(server.transmit_next_fragment_into(&mut tx_buf));
+            completed = client.process_into(&tx_buf, &mut rx_buf).unwrap();
+        }
+        assert!(completed.is_some());
+        assert_eq!(rx_buf, gamestate);
+        assert!(!server.unsent_fragments);
+        assert_eq!(server.unsent_buffer.len(), 0);
+        assert_eq!(server.unsent_buffer.capacity(), 0);
+
+        // Small 2-fragment payload stays at or below threshold without shrinking to 0.
+        let small_frag: Vec<u8> = (0..FRAGMENT_SIZE + 200).map(|i| (i & 0xff) as u8).collect();
+        assert!(server.transmit_into(&small_frag, &mut tx_buf).unwrap());
+        assert!(client.process_into(&tx_buf, &mut rx_buf).unwrap().is_none());
+        assert!(server.transmit_next_fragment_into(&mut tx_buf));
+        assert!(client.process_into(&tx_buf, &mut rx_buf).unwrap().is_some());
+        assert_eq!(rx_buf, small_frag);
+        assert!(server.unsent_buffer.capacity() <= UNSENT_BUFFER_SHRINK_THRESHOLD);
+        assert!(server.unsent_buffer.capacity() >= small_frag.len());
     }
 }

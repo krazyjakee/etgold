@@ -19,7 +19,7 @@ use crate::protocol::{
 };
 use crate::snapshot::{
     DLTYPE_WWW, DownloadMessage, Gamestate, Snapshot, write_download_block, write_gamestate,
-    write_snapshot,
+    write_snapshot, write_snapshot_with_slice,
 };
 
 /// Default Wolfenstein: Enemy Territory master server heartbeat game identifier.
@@ -455,6 +455,72 @@ where
         lookup_client_cmd,
     )?;
     Ok(payload)
+}
+
+/// Build and XOR-scramble a complete Protocol 84 server-to-client Netchan payload
+/// (`SV_SendMessageToClient`) into a caller-owned reusable [`MsgWriter`].
+///
+/// Resets `writer`, accepts any iterator of `(sequence, &str)` server commands (avoiding temporary
+/// `Vec`/`String` cloning), and takes flat `&[EntityState]` baselines via
+/// [`write_snapshot_with_slice`] (`O(1)` lookup, zero `BTreeMap` cloning). Returns the scrambled
+/// slice borrowed from `writer` for zero-copy handoff to [`crate::Netchan::transmit_into`].
+#[allow(clippy::too_many_arguments)]
+pub fn build_server_message_into<'w, 'c, 'a, I, S, F>(
+    writer: &'w mut MsgWriter,
+    reliable_acknowledge: i32,
+    server_commands: I,
+    gamestate: Option<&Gamestate>,
+    download: Option<&DownloadMessage>,
+    snapshot: Option<(&Snapshot, Option<&Snapshot>, &[EntityState])>,
+    challenge: i32,
+    outgoing_sequence: i32,
+    profile: ProtocolProfile,
+    lookup_client_cmd: F,
+) -> Result<&'w [u8], NetError>
+where
+    I: IntoIterator<Item = (i32, &'c str)>,
+    S: AsRef<[u8]> + ?Sized + 'a,
+    F: FnOnce(i32) -> &'a S,
+{
+    let strip_high_ascii = profile.strip_high_ascii();
+    writer.reset();
+    writer.set_bitstream();
+    writer.set_strip_high_ascii(strip_high_ascii);
+
+    writer.write_long(reliable_acknowledge)?;
+
+    for (seq, cmd) in server_commands {
+        write_server_command(writer, seq, cmd)?;
+    }
+
+    if let Some(gs) = gamestate {
+        write_gamestate(writer, gs, profile)?;
+    }
+
+    if let Some(dl) = download {
+        match dl {
+            DownloadMessage::Block(block) => write_download_block(writer, block)?,
+            DownloadMessage::WwwRedirect { url, size, flags } => {
+                write_download_www_redirect(writer, url, *size, *flags)?;
+            }
+            DownloadMessage::Error(err_msg) => write_download_error(writer, err_msg)?,
+        }
+    }
+
+    if let Some((snap, old_snap, baselines)) = snapshot {
+        write_snapshot_with_slice(writer, snap, old_snap, baselines, profile)?;
+    }
+
+    writer.write_byte(SvcOp::Eof as u8)?;
+
+    encode_server_message(
+        writer.as_bytes_mut(),
+        challenge,
+        outgoing_sequence,
+        strip_high_ascii,
+        lookup_client_cmd,
+    )?;
+    Ok(writer.as_bytes())
 }
 
 #[cfg(test)]
@@ -1215,6 +1281,89 @@ mod tests {
                     raw: b"print \"ok\"\n".to_vec(),
                 }]
             );
+        }
+    }
+
+    #[test]
+    fn build_server_message_into_reuses_writer_and_matches_allocating_builder() {
+        let mut writer = MsgWriter::new(MAX_MSGLEN);
+        let challenge = 0x2468_1357;
+
+        let mut baselines_map = BTreeMap::new();
+        let b10 = EntityState {
+            number: 10,
+            e_type: 1,
+            origin: Vec3::new(10.0, 20.0, 30.0),
+            ..EntityState::default()
+        };
+        let b4096 = EntityState {
+            number: 4096,
+            e_type: 2,
+            origin: Vec3::new(-100.0, 50.0, 12.0),
+            ..EntityState::default()
+        };
+        baselines_map.insert(10, b10);
+        baselines_map.insert(4096, b4096);
+
+        let mut flat = vec![EntityState::default(); crate::protocol::NATIVE_MAX_GENTITIES];
+        flat[10] = b10;
+        flat[4096] = b4096;
+
+        let cmds = [(1, "print \"first\"\n"), (2, "cs 0 \"\\mapname\\oasis\"")];
+
+        for (seq, profile) in [
+            (1, ProtocolProfile::EtLegacy),
+            (2, ProtocolProfile::EtGoldNative),
+            (3, ProtocolProfile::Et260b),
+        ] {
+            let entities = if profile.is_native() {
+                vec![b10, b4096]
+            } else {
+                vec![b10]
+            };
+            let snap = Snapshot {
+                server_time: 1000 + seq * 50,
+                message_num: seq,
+                delta_num: -1,
+                snap_flags: 0,
+                area_mask: vec![0xFF, 0x0F],
+                player_state: PlayerState {
+                    client_num: 2,
+                    ..PlayerState::default()
+                },
+                entities,
+                server_command_num: 2,
+                valid: true,
+            };
+
+            let expected = build_server_message(
+                seq,
+                &cmds,
+                None,
+                None,
+                Some((&snap, None, &baselines_map)),
+                challenge,
+                seq,
+                profile,
+                |_| "team b 1 8",
+            )
+            .unwrap();
+
+            let actual = build_server_message_into(
+                &mut writer,
+                seq,
+                cmds.iter().copied(),
+                None,
+                None,
+                Some((&snap, None, flat.as_slice())),
+                challenge,
+                seq,
+                profile,
+                |_| "team b 1 8",
+            )
+            .unwrap();
+
+            assert_eq!(actual, expected.as_slice(), "profile {profile:?}");
         }
     }
 }

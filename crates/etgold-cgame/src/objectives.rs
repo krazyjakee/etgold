@@ -143,8 +143,10 @@ pub const MAX_CS_SHADERS: u16 = 32;
 pub const MAX_CS_SKINS: u16 = 64;
 /// Maximum character configstrings (`MAX_CHARACTERS`).
 pub const MAX_CHARACTERS: u16 = 16;
-/// Maximum player slots (`MAX_CLIENTS`).
+/// Maximum player slots in Classic Protocol 84 (`MAX_CLIENTS`).
 pub const MAX_CLIENTS: u16 = 64;
+/// Maximum player slots in ETGold Native mode (`NATIVE_MAX_CLIENTS = 128`).
+pub const MAX_CLIENTS_NATIVE: u16 = 128;
 /// Maximum spawnpoint entries (`MAX_MULTI_SPAWNTARGETS`).
 pub const MAX_MULTI_SPAWNTARGETS: u16 = 16;
 /// Maximum objective info triggers (`MAX_OID_TRIGGERS`).
@@ -201,6 +203,24 @@ pub const CS_MAX: u16 = CS_STRINGS + MAX_CSSTRINGS;
 /// `CS_PLAYERS_EXT` (`960`), `960..1024`: ETGold Native extended player-info configstrings for
 /// client slots `64..128` (strictly above `CS_MAX` and within `MAX_CONFIGSTRINGS`).
 pub const CS_PLAYERS_EXT: u16 = 960;
+
+/// Map a player-info configstring index (`CS_PLAYERS..CS_PLAYERS + 64` for slots `0..64`, or
+/// `CS_PLAYERS_EXT..CS_PLAYERS_EXT + 64` for Native slots `64..128`) to its client slot number.
+#[must_use]
+pub const fn configstring_to_client_num(index: u16) -> Option<i32> {
+    if index >= CS_PLAYERS && index < CS_PLAYERS + MAX_CLIENTS {
+        Some((index - CS_PLAYERS) as i32)
+    } else if index >= CS_PLAYERS_EXT && index < CS_PLAYERS_EXT + MAX_CLIENTS {
+        Some((MAX_CLIENTS + (index - CS_PLAYERS_EXT)) as i32)
+    } else {
+        None
+    }
+}
+
+const _: () = assert!(
+    MAX_CLIENTS_NATIVE as usize == etgold_net::NATIVE_MAX_CLIENTS,
+    "MAX_CLIENTS_NATIVE must match etgold_net::NATIVE_MAX_CLIENTS"
+);
 
 const _: () = assert!(
     CS_MAX <= MAX_CONFIGSTRINGS,

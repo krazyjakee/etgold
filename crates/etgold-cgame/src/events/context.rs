@@ -3,9 +3,10 @@ use std::collections::BTreeMap;
 use etgold_physics::{ClipMap, GameProfile};
 use glam::Vec3;
 
+use crate::bg_public::ET_PLAYER;
 use crate::classes::Team;
 use crate::interp::InterpolatedEntity;
-use crate::objectives::{ObjectiveMarker, PlayerInfo};
+use crate::objectives::{MAX_CLIENTS, MAX_CLIENTS_NATIVE, ObjectiveMarker, PlayerInfo};
 use crate::weapons::WeaponAssetTable;
 
 /// Lookup context passed to [`EventDispatcher`] when decoding events.
@@ -158,5 +159,19 @@ impl EventContext<'_> {
 
     pub(super) fn cs_string(&self, index: i32) -> &str {
         self.cs_strings.get(&index).map_or("", String::as_str)
+    }
+
+    /// Returns `true` when `entity_num` refers to a player slot (`0..64` always, or `64..128` in
+    /// ETGold Native mode when present in `players` or as an `ET_PLAYER` entity).
+    pub(super) fn is_client_entity(&self, entity_num: i32) -> bool {
+        if (0..i32::from(MAX_CLIENTS)).contains(&entity_num) {
+            return true;
+        }
+        (i32::from(MAX_CLIENTS)..i32::from(MAX_CLIENTS_NATIVE)).contains(&entity_num)
+            && (self.players.contains_key(&entity_num)
+                || self
+                    .entities
+                    .iter()
+                    .any(|e| e.number == entity_num && e.e_type == ET_PLAYER))
     }
 }

@@ -263,7 +263,7 @@ impl EventDispatcher {
         // with binoculars.
         let impact = origin;
         let shooter = ent.other_entity_num;
-        let flesh = (0..64).contains(&ent.other_entity_num2);
+        let flesh = ctx.is_client_entity(ent.other_entity_num2);
         let shooter_zoomed = (shooter == ctx.local_client_num
             && ctx.view_e_flags & EF_ZOOMING != 0)
             || ctx

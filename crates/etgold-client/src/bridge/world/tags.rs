@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use etgold_cgame::{
     CGameRenderEvent, EF_TAGCONNECT, InterpolatedEntity, angles_to_axis, attach_to_tag,
 };
-use etgold_net::EntityState;
+use etgold_net::{EntityState, NATIVE_MAX_CLIENTS};
 
 use super::assets::{LiveAssets, is_renderable_model_path, is_tag_file_path};
 use super::configstrings::cs_tag_model_ref;
@@ -94,7 +94,20 @@ pub(super) fn lookup_entity_tag_pose(
 /// For `ET_PLAYER` riders (`EF_MOUNTEDTANK`, #318), missing/out-of-snapshot parents or missing
 /// client-side tag geometry fall back to the server-computed networked pose (`origin`, `angles`)
 /// instead of hiding the player or collapsing them inside the tank hull. Non-player attachments
-/// return `None` when their parent is missing, a client (`tagParent < MAX_CLIENTS`), or cyclic.
+/// return `None` when their parent is missing, a client slot (`0..64` Classic or `0..128` Native),
+/// or cyclic.
+pub(super) fn is_client_tag_parent(ctx: &TagAttachCtx<'_>, entity_num: i32) -> bool {
+    let max_clients = ctx.session.cgame.events.profile().max_clients() as i32;
+    entity_num < MAX_CLIENTS
+        || entity_num < max_clients
+        || (entity_num < NATIVE_MAX_CLIENTS as i32
+            && (ctx.session.cgame.state.players.contains_key(&entity_num)
+                || ctx
+                    .interp_index
+                    .get(&entity_num)
+                    .is_some_and(|&i| ctx.interp[i].e_type == ET_PLAYER)))
+}
+
 pub(super) fn resolve_tag_attachment(
     ctx: &TagAttachCtx<'_>,
     assets: &mut LiveAssets,
@@ -128,7 +141,7 @@ pub(super) fn resolve_tag_attachment(
     }
     // Placeholder first: a cycle back to this entity resolves as hidden.
     out.insert(entity_num, None);
-    if parent < MAX_CLIENTS || parent == entity_num || depth >= MAX_TAG_DEPTH {
+    if is_client_tag_parent(ctx, parent) || parent == entity_num || depth >= MAX_TAG_DEPTH {
         if is_player {
             out.insert(entity_num, Some(own_pose));
             return Some(own_pose);
@@ -200,4 +213,102 @@ pub(super) fn resolve_tag_attachment(
     };
     out.insert(entity_num, Some(pose));
     Some(pose)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_client_slots_are_rejected_as_tag_parents_without_blocking_classic_movers() {
+        let sync =
+            |entity_num: i32, e_type: i32, origin: glam::Vec3| CGameRenderEvent::EntitySync {
+                entity_num,
+                origin,
+                angles_deg: glam::Vec3::ZERO,
+                inline_model: None,
+                model_path: None,
+                weapon: None,
+                e_type,
+            };
+        let interp = |number: i32, e_type: i32, e_flags: i32| InterpolatedEntity {
+            number,
+            e_type,
+            e_flags,
+            origin: glam::Vec3::ZERO,
+            angles: glam::Vec3::ZERO,
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 0,
+            weapon: 0,
+            client_num: number,
+            team_num: 0,
+            teleported: false,
+            state: EntityState {
+                number,
+                e_type,
+                ..EntityState::default()
+            },
+        };
+        // Entity 70 is a Native `ET_PLAYER`, entity 100 is a mover, entity 200 is attached to 70,
+        // and entity 71 is a Native `ET_PLAYER` attached to 70.
+        let render = vec![
+            sync(70, ET_PLAYER, glam::Vec3::new(10.0, 0.0, 0.0)),
+            sync(71, ET_PLAYER, glam::Vec3::new(20.0, 0.0, 0.0)),
+            sync(100, ET_MOVER, glam::Vec3::new(300.0, 0.0, 0.0)),
+            sync(200, 0, glam::Vec3::ZERO),
+            sync(201, 0, glam::Vec3::ZERO),
+        ];
+        let entities = vec![
+            interp(70, ET_PLAYER, 0),
+            interp(71, ET_PLAYER, EF_TAGCONNECT),
+            interp(100, ET_MOVER, 0),
+            interp(200, 0, EF_TAGCONNECT),
+            interp(201, 0, EF_TAGCONNECT),
+        ];
+        let mut session = ClientGameSession::default();
+        session.cgame.state.tag_parents.insert(71, 70);
+        session.cgame.state.tag_parents.insert(200, 70);
+        session.cgame.state.tag_parents.insert(201, 100);
+        let interp_index: HashMap<i32, usize> = entities
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.number, i))
+            .collect();
+        let syncs: HashMap<i32, usize> = render
+            .iter()
+            .enumerate()
+            .filter_map(|(i, ev)| match ev {
+                CGameRenderEvent::EntitySync { entity_num, .. } => Some((*entity_num, i)),
+                _ => None,
+            })
+            .collect();
+        let ctx = TagAttachCtx {
+            render: &render,
+            session: &session,
+            interp: &entities,
+            interp_index: &interp_index,
+            syncs: &syncs,
+            vfs: None,
+            frames: &HashMap::new(),
+        };
+        let mut assets = LiveAssets::default();
+        let mut out = HashMap::new();
+
+        assert_eq!(
+            resolve_tag_attachment(&ctx, &mut assets, &mut out, 200, 0),
+            None,
+            "Native client slot 70 must not act as a tag parent"
+        );
+        assert_eq!(
+            resolve_tag_attachment(&ctx, &mut assets, &mut out, 71, 0),
+            Some((glam::Vec3::new(20.0, 0.0, 0.0), glam::Vec3::ZERO)),
+            "ET_PLAYER rider keeps networked fallback pose"
+        );
+        assert_eq!(
+            resolve_tag_attachment(&ctx, &mut assets, &mut out, 201, 0),
+            Some((glam::Vec3::new(300.0, 0.0, 0.0), glam::Vec3::ZERO)),
+            "Classic mover entity 100 remains a valid tag parent"
+        );
+    }
 }

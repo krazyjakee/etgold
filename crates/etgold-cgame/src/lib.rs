@@ -76,11 +76,11 @@ pub use objectives::{
     CS_SHADERSTATE, CS_SOUNDS, CS_SYSTEMINFO, CS_TEAMRESTRICTIONS, CS_UPGRADERANGE, CS_VERSIONINFO,
     CS_VOTE_NO, CS_VOTE_STRING, CS_VOTE_TIME, CS_VOTE_YES, CS_WARMUP, CS_WOLFINFO,
     ConfigstringDecoder, DecodedConfigstring, FIRETEAM_NAMES_ALLIES, FIRETEAM_NAMES_AXIS,
-    FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CLIENTS, MAX_MODELS, MAX_MULTI_SPAWNTARGETS,
-    MAX_OID_TRIGGERS, MAX_SOUNDS, MapEntityInfo, MatchInfo, ObjectiveMarker, ObjectiveState,
-    PlayerInfo, ScoreEntry, SkillLevelTable, SpawnPointInfo, TeamInfoEntry, TeamLandmineSupply,
-    TeamRestrictions, VOTE_DURATION_MS, extract_int, map_entity_type, parse_map_entities,
-    parse_shader_state, parse_upgrade_range,
+    FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CLIENTS, MAX_CLIENTS_NATIVE, MAX_MODELS,
+    MAX_MULTI_SPAWNTARGETS, MAX_OID_TRIGGERS, MAX_SOUNDS, MapEntityInfo, MatchInfo,
+    ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry, SkillLevelTable, SpawnPointInfo,
+    TeamInfoEntry, TeamLandmineSupply, TeamRestrictions, VOTE_DURATION_MS, extract_int,
+    map_entity_type, parse_map_entities, parse_shader_state, parse_upgrade_range,
 };
 pub use predict::{
     DEFAULT_ERROR_DECAY_MS, MAX_PREDICT_ERROR_UNITS, MIN_PREDICT_ERROR_UNITS, PredictionState,

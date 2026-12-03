@@ -342,14 +342,14 @@ impl CGameState {
         } else {
             2
         };
-        let count = atoi(args.argv(offset - 1)).clamp(0, i32::from(MAX_CLIENTS)) as usize;
+        let count = atoi(args.argv(offset - 1)).clamp(0, i32::from(MAX_CLIENTS_NATIVE)) as usize;
         for j in 0..count {
-            if self.scores.len() >= usize::from(MAX_CLIENTS) {
+            if self.scores.len() >= usize::from(MAX_CLIENTS_NATIVE) {
                 break;
             }
             let v = |k: usize| atoi(args.argv(offset + k + j * 7));
             let mut client_num = v(0);
-            if !(0..i32::from(MAX_CLIENTS)).contains(&client_num) {
+            if !(0..i32::from(MAX_CLIENTS_NATIVE)).contains(&client_num) {
                 client_num = 0;
             }
             let entry = ScoreEntry {

@@ -17,7 +17,7 @@ use etgold_cgame::bg_public::{EF_CROUCHING, EF_PRONE};
 use etgold_cgame::events::{EV_EVENT_MASK, EntityEvent, decode_byte_dir};
 use etgold_cgame::{CGameModule, InterpolatedEntity, VfxKind};
 use etgold_models::{AccessoryKind, LoadedCharacter, TagPose, angles_to_axis};
-use etgold_net::ProtocolProfile;
+use etgold_net::{NATIVE_MAX_CLIENTS, ProtocolProfile};
 use etgold_vfs::Vfs;
 
 use super::decals::{DecalKind, SpawnDecalEvent};
@@ -506,32 +506,34 @@ pub fn hat_model(character: &LoadedCharacter) -> Option<FragmentModel> {
 
 /// Per-client last-seen raw `entity_event_t` for [`spawn_lost_hats_system`].
 #[derive(Debug, Clone)]
-pub struct ClientEventHistory([Option<i32>; MAX_CLIENTS]);
+pub struct ClientEventHistory([Option<i32>; NATIVE_MAX_CLIENTS]);
 
 impl Default for ClientEventHistory {
     fn default() -> Self {
-        Self([None; MAX_CLIENTS])
+        Self([None; NATIVE_MAX_CLIENTS])
     }
 }
 
-/// Calls `on_event` for each client entity (`0..64`) whose raw `entity_event_t` changed since the
-/// previous frame and matches `event`, then clears slots for clients absent from this snapshot
-/// (`CG_CheckEvents`) using a `u64` seen bitmask in a single `O(E)` pass.
-pub fn for_each_client_event<'a>(
-    previous: &mut [Option<i32>; MAX_CLIENTS],
+/// Calls `on_event` for each client entity (`0..max_clients`) whose raw `entity_event_t`
+/// changed since the previous frame and matches `event`, then clears slots for clients absent
+/// from this snapshot (`CG_CheckEvents`) using a `u128` seen bitmask in a single `O(E)` pass.
+pub fn for_each_client_event_in<'a>(
+    previous: &mut [Option<i32>],
+    max_clients: usize,
     entities: impl IntoIterator<Item = &'a InterpolatedEntity>,
     event: EntityEvent,
     mut on_event: impl FnMut(&'a InterpolatedEntity),
 ) {
-    let mut seen: u64 = 0;
+    let limit = max_clients.min(previous.len()).min(u128::BITS as usize);
+    let mut seen: u128 = 0;
     for ent in entities {
         let Ok(slot) = usize::try_from(ent.number) else {
             continue;
         };
-        if slot >= MAX_CLIENTS {
+        if slot >= limit {
             continue;
         }
-        seen |= 1u64 << slot;
+        seen |= 1u128 << slot;
         let raw = ent.state.event;
         if previous[slot].replace(raw) == Some(raw) {
             continue;
@@ -541,10 +543,20 @@ pub fn for_each_client_event<'a>(
         }
     }
     for (slot, prev) in previous.iter_mut().enumerate() {
-        if seen & (1u64 << slot) == 0 {
+        if slot >= limit || (seen & (1u128 << slot)) == 0 {
             *prev = None;
         }
     }
+}
+
+/// Classic 64-slot wrapper over [`for_each_client_event_in`].
+pub fn for_each_client_event<'a>(
+    previous: &mut [Option<i32>; MAX_CLIENTS],
+    entities: impl IntoIterator<Item = &'a InterpolatedEntity>,
+    event: EntityEvent,
+    on_event: impl FnMut(&'a InterpolatedEntity),
+) {
+    for_each_client_event_in(previous, MAX_CLIENTS, entities, event, on_event);
 }
 
 /// Raw xorshift32 step (`rand()`).
@@ -633,8 +645,10 @@ pub fn spawn_lost_hats_system(
     }
     // `G_AddEvent(targ, EV_LOSE_HAT, ...)` lands on the headshot client's own entity.
     let rng = &mut *rng;
-    for_each_client_event(
+    let max_clients = session.cgame.events.profile().max_clients();
+    for_each_client_event_in(
         &mut previous.0,
+        max_clients,
         session.cgame.interpolated_entities(),
         EntityEvent::LoseHat,
         |ent| {
@@ -973,5 +987,79 @@ pub fn attach_fragment_models_system(
                 .spawn_mesh(&mut commands, mesh.clone(), Transform::IDENTITY, entity)
                 .insert(NotShadowCaster);
         }
+    }
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+    use etgold_net::EntityState;
+
+    #[test]
+    fn native_client_event_history_tracks_slots_64_to_127() {
+        let ent = |number: i32, event: i32, parm: i32| InterpolatedEntity {
+            number,
+            e_type: 1,
+            e_flags: 0,
+            origin: glam::Vec3::ZERO,
+            angles: glam::Vec3::ZERO,
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 0,
+            weapon: 0,
+            client_num: number,
+            team_num: 0,
+            teleported: false,
+            state: EntityState {
+                number,
+                event,
+                event_parm: parm,
+                ..EntityState::default()
+            },
+        };
+        let lose_hat = EntityEvent::LoseHat.as_raw();
+        let mut history = ClientEventHistory::default();
+        let frame = [
+            ent(64, lose_hat, 10),
+            ent(127, lose_hat, 20),
+            ent(128, lose_hat, 30),
+        ];
+
+        // Classic 64-slot limit ignores slot 64.
+        let mut classic_fired = Vec::new();
+        for_each_client_event_in(
+            &mut history.0,
+            MAX_CLIENTS,
+            &frame,
+            EntityEvent::LoseHat,
+            |e| {
+                classic_fired.push((e.number, e.state.event_parm));
+            },
+        );
+        assert!(classic_fired.is_empty());
+
+        // Native 128-slot limit fires 64 and 127 while ignoring 128.
+        let mut native_fired = Vec::new();
+        for_each_client_event_in(
+            &mut history.0,
+            NATIVE_MAX_CLIENTS,
+            &frame,
+            EntityEvent::LoseHat,
+            |e| {
+                native_fired.push((e.number, e.state.event_parm));
+            },
+        );
+        assert_eq!(native_fired, [(64, 10), (127, 20)]);
+
+        // Absent slots clear via the u128 bitmask and fire again on re-entry.
+        for_each_client_event_in(
+            &mut history.0,
+            NATIVE_MAX_CLIENTS,
+            &[],
+            EntityEvent::LoseHat,
+            |_| {},
+        );
+        assert_eq!(history.0[64], None);
+        assert_eq!(history.0[127], None);
     }
 }

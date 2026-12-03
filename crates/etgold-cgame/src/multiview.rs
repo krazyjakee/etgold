@@ -16,7 +16,7 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::bg_public::{EF_CROUCHING, EF_ZOOMING};
-use crate::objectives::{CS_MODINFO, CS_PLAYERS, MAX_CLIENTS, PlayerInfo};
+use crate::objectives::{CS_MODINFO, PlayerInfo, configstring_to_client_num};
 
 /// `PW_MVCLIENTLIST`: powerup slot carrying the merged-client bitmask.
 pub const PW_MVCLIENTLIST: usize = 15;
@@ -63,8 +63,7 @@ impl CastInfo {
                 .get("MV")
                 .and_then(|v| v.trim().parse::<i32>().ok())
                 .is_some_and(|v| v != 0);
-        } else if (CS_PLAYERS..CS_PLAYERS + MAX_CLIENTS).contains(&index) {
-            let client = i32::from(index - CS_PLAYERS);
+        } else if let Some(client) = configstring_to_client_num(index) {
             let info = InfoString::parse(value);
             let sc = info
                 .get("sc")
@@ -623,6 +622,8 @@ mod tests {
 
     #[test]
     fn cast_info_parses_modinfo_and_shoutcasters() {
+        use crate::objectives::{CS_PLAYERS, CS_PLAYERS_EXT};
+
         let mut cast = CastInfo::default();
         cast.apply_configstring(CS_MODINFO, r"\X\0\MV\1\fp\0");
         assert!(cast.mv_allowed);
@@ -635,6 +636,11 @@ mod tests {
         cast.apply_configstring(CS_PLAYERS + 4, r"\n\B\sc\1");
         cast.apply_configstring(CS_PLAYERS + 4, "");
         assert!(!cast.is_shoutcaster(4));
+        // Native extended player configstrings (`CS_PLAYERS_EXT`, slots 64..128).
+        cast.apply_configstring(CS_PLAYERS_EXT + 10, r"\n\NativeCaster\t\3\sc\1");
+        assert!(cast.is_shoutcaster(74));
+        cast.apply_configstring(CS_PLAYERS_EXT + 10, "");
+        assert!(!cast.is_shoutcaster(74));
     }
 
     #[test]

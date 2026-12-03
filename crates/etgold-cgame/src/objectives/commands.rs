@@ -138,15 +138,16 @@ pub fn parse_map_entities(args: &[String], layers: bool) -> Vec<MapEntityInfo> {
 #[must_use]
 pub fn parse_team_info(args: &CmdArgs, legacy: bool) -> Vec<TeamInfoEntry> {
     let n = atoi(args.argv(1));
-    if !(0..i32::from(MAX_CLIENTS)).contains(&n) {
+    let stride = if legacy { 7 } else { 5 };
+    if !(0..=i32::from(MAX_CLIENTS_NATIVE)).contains(&n) || args.argc() < 2 + (n as usize) * stride
+    {
         return Vec::new();
     }
-    let stride = if legacy { 7 } else { 5 };
     let mut out = Vec::with_capacity(n as usize);
     for i in 0..n as usize {
         let v = |k: usize| atoi(args.argv(i * stride + 2 + k));
         let client_num = v(0);
-        if !(0..i32::from(MAX_CLIENTS)).contains(&client_num) {
+        if !(0..i32::from(MAX_CLIENTS_NATIVE)).contains(&client_num) {
             break;
         }
         out.push(if legacy {

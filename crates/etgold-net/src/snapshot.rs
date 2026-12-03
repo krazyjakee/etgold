@@ -17,6 +17,7 @@ use crate::protocol::{
     PACKET_BACKUP, PACKET_MASK, PlayerState, ProtocolProfile, SvcOp, read_delta_entity,
     read_delta_entity_opt, read_delta_playerstate, write_delta_entity, write_delta_playerstate,
 };
+use crate::systeminfo::{CS_SYSTEMINFO, parse_systeminfo_profile};
 
 /// Sentinel block index indicating a WWW HTTP download redirect (`DLTYPE_WWW = -1`).
 pub const DLTYPE_WWW: i16 = -1;
@@ -57,6 +58,12 @@ impl Gamestate {
             .get(&1)
             .map(|s| InfoString::parse(s))
             .unwrap_or_default()
+    }
+
+    /// Extract `etgold_profile` from `CS_SYSTEMINFO` (`Some(EtGoldNative)` or `Some(EtLegacy)`).
+    #[must_use]
+    pub fn protocol_profile(&self) -> Option<ProtocolProfile> {
+        parse_systeminfo_profile(&self.system_info())
     }
 
     /// Extract `sv_serverid` from `CS_SYSTEMINFO` (`0` if absent).
@@ -216,6 +223,115 @@ pub enum DownloadMessage {
     },
     /// Server reported a download error on block 0 (`size < 0`).
     Error(String),
+}
+
+/// Resolve the active [`ProtocolProfile`] when a `CS_SYSTEMINFO` [`InfoString`] arrives.
+///
+/// - Explicit `etgold_profile=native` switches to [`ProtocolProfile::EtGoldNative`].
+/// - Explicit `etgold_profile=classic` switches to [`ProtocolProfile::EtLegacy`].
+/// - Absent or unrecognized `etgold_profile` while currently in [`ProtocolProfile::EtGoldNative`]
+///   reverts to [`ProtocolProfile::EtLegacy`] (matching Native -> Classic map changes where
+///   `etgold_profile` is omitted from `CS_SYSTEMINFO`).
+/// - Absent or unrecognized `etgold_profile` while in Classic (`Et260b` / `EtLegacy`) preserves
+///   `current`.
+#[must_use]
+pub(crate) fn resolve_systeminfo_profile(
+    current: ProtocolProfile,
+    sys: &InfoString,
+) -> ProtocolProfile {
+    match parse_systeminfo_profile(sys) {
+        Some(next) => next,
+        None if current == ProtocolProfile::EtGoldNative => ProtocolProfile::EtLegacy,
+        None => current,
+    }
+}
+
+/// Stack-allocated inline portal visibility bitmask (`[u8; MAX_MAP_AREA_BYTES]` + `u8` length).
+///
+/// Avoids a per-snapshot heap allocation for the `<= 32`-byte Protocol 84 `areamask`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct InlineAreaMask {
+    bytes: [u8; MAX_MAP_AREA_BYTES],
+    len: u8,
+}
+
+impl InlineAreaMask {
+    /// Create an empty inline area mask (`len == 0`).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            bytes: [0u8; MAX_MAP_AREA_BYTES],
+            len: 0,
+        }
+    }
+
+    /// Construct from a slice, truncating to [`MAX_MAP_AREA_BYTES`] if longer.
+    #[must_use]
+    pub fn from_slice(src: &[u8]) -> Self {
+        let len = src.len().min(MAX_MAP_AREA_BYTES);
+        let mut bytes = [0u8; MAX_MAP_AREA_BYTES];
+        bytes[..len].copy_from_slice(&src[..len]);
+        Self {
+            bytes,
+            len: len as u8,
+        }
+    }
+
+    /// Borrow the active area-mask bytes.
+    #[must_use]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
+
+    /// Active byte length (`0..=MAX_MAP_AREA_BYTES`).
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// Returns `true` when the mask has zero bytes.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl std::ops::Deref for InlineAreaMask {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl AsRef<[u8]> for InlineAreaMask {
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl From<&[u8]> for InlineAreaMask {
+    fn from(value: &[u8]) -> Self {
+        Self::from_slice(value)
+    }
+}
+
+impl From<Vec<u8>> for InlineAreaMask {
+    fn from(value: Vec<u8>) -> Self {
+        Self::from_slice(&value)
+    }
+}
+
+impl PartialEq<[u8]> for InlineAreaMask {
+    fn eq(&self, other: &[u8]) -> bool {
+        self.as_slice() == other
+    }
+}
+
+impl PartialEq<Vec<u8>> for InlineAreaMask {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        self.as_slice() == other.as_slice()
+    }
 }
 
 /// Decoded world snapshot (`clSnapshot_t`).
@@ -536,8 +652,9 @@ pub(crate) fn parse_server_message_shared(
     history: &mut SnapshotHistory,
     profile: ProtocolProfile,
 ) -> Result<SharedServerMessage, NetError> {
+    let mut active_profile = profile;
     reader.set_bitstream();
-    reader.set_strip_high_ascii(profile.strip_high_ascii());
+    reader.set_strip_high_ascii(active_profile.strip_high_ascii());
 
     let reliable_acknowledge = reader.read_long()?;
     let mut events = Vec::new();
@@ -569,7 +686,11 @@ pub(crate) fn parse_server_message_shared(
                     )));
                 }
                 seen_gamestate = true;
-                let gs = parse_gamestate(reader, profile)?;
+                let gs = parse_gamestate(reader, active_profile)?;
+                if gs.configstrings.contains_key(&CS_SYSTEMINFO) {
+                    active_profile = resolve_systeminfo_profile(active_profile, &gs.system_info());
+                    reader.set_strip_high_ascii(active_profile.strip_high_ascii());
+                }
                 *server_command_sequence = gs.server_command_sequence;
                 history.reset_with_baselines(&gs.baselines);
                 events.push(SharedServerEvent::Gamestate(gs));
@@ -616,7 +737,7 @@ pub(crate) fn parse_server_message_shared(
                     reader,
                     message_num,
                     *server_command_sequence,
-                    profile,
+                    active_profile,
                 )?;
                 events.push(SharedServerEvent::Snapshot(snap));
             }
@@ -682,6 +803,7 @@ pub fn parse_gamestate(
     let mut configstrings = BTreeMap::new();
     let mut baselines = BTreeMap::new();
     let null_state = EntityState::default();
+    let mut active_profile = profile;
 
     loop {
         let cmd_byte = reader.read_byte()?;
@@ -698,16 +820,22 @@ pub fn parse_gamestate(
                     )));
                 }
                 let val = reader.read_big_string()?;
-                configstrings.insert(idx as u16, val);
+                let key = idx as u16;
+                if key == CS_SYSTEMINFO {
+                    let sys = InfoString::parse(&val);
+                    active_profile = resolve_systeminfo_profile(active_profile, &sys);
+                    reader.set_strip_high_ascii(active_profile.strip_high_ascii());
+                }
+                configstrings.insert(key, val);
             }
             SvcOp::Baseline => {
-                let newnum = reader.read_bits(profile.entity_num_bits())?;
-                if newnum < 0 || (newnum as usize) >= profile.max_gentities() {
+                let newnum = reader.read_bits(active_profile.entity_num_bits())?;
+                if newnum < 0 || (newnum as usize) >= active_profile.max_gentities() {
                     return Err(NetError::Protocol(format!(
                         "baseline entity number out of range: {newnum}"
                     )));
                 }
-                let state = read_delta_entity(reader, &null_state, newnum, profile)?;
+                let state = read_delta_entity(reader, &null_state, newnum, active_profile)?;
                 baselines.insert(newnum as u16, state);
             }
             _ => {
@@ -919,8 +1047,9 @@ pub fn write_snapshot(
     )
 }
 
-/// Write an `svc_snapshot` using a flat `MAX_GENTITIES`-indexed entity baseline slice.
-pub(crate) fn write_snapshot_with_slice(
+/// Write an `svc_snapshot` using a flat `MAX_GENTITIES`-indexed entity baseline slice (`O(1)`
+/// lookup, zero `BTreeMap` cloning).
+pub fn write_snapshot_with_slice(
     writer: &mut MsgWriter,
     snap: &Snapshot,
     old_snap: Option<&Snapshot>,
@@ -1184,5 +1313,161 @@ mod native_tests {
                 Err(NetError::Protocol(_))
             ));
         }
+    }
+
+    #[test]
+    fn parse_gamestate_switches_classic_to_native_and_back_from_systeminfo() {
+        // 1. Classic client receives a Native gamestate (`etgold_profile=native`) + Native snapshot
+        //    in the same server message: `parse_gamestate` switches BEFORE decoding 13-bit
+        //    baselines, and `parse_server_message` uses Native for the trailing snapshot too.
+        let mut native_cs = BTreeMap::new();
+        native_cs.insert(0, r"\mapname\xl_arena".to_owned());
+        native_cs.insert(1, r"\sv_serverid\42\etgold_profile\native".to_owned());
+
+        let mut native_baselines = BTreeMap::new();
+        let base_5000 = make_entity(5000, 1, Vec3::new(100.0, 200.0, 300.0));
+        let base_8190 = make_entity(8190, 2, Vec3::new(-50.0, 25.0, 10.0));
+        native_baselines.insert(5000, base_5000);
+        native_baselines.insert(8190, base_8190);
+
+        let native_gs = Gamestate {
+            server_command_sequence: 5,
+            configstrings: native_cs,
+            baselines: native_baselines.clone(),
+            client_num: 96,
+            checksum_feed: 0x55AA_1234,
+        };
+        let native_snap = Snapshot {
+            server_time: 2000,
+            message_num: 1,
+            delta_num: -1,
+            snap_flags: 0,
+            area_mask: vec![0xFF],
+            player_state: PlayerState {
+                client_num: 96,
+                ground_entity_num: NATIVE_ENTITYNUM_NONE,
+                ..PlayerState::default()
+            },
+            entities: vec![base_5000, base_8190],
+            server_command_num: 5,
+            valid: true,
+        };
+
+        let mut w = MsgWriter::new(MAX_MSGLEN);
+        w.write_long(0).unwrap();
+        write_gamestate(&mut w, &native_gs, ProtocolProfile::EtGoldNative).unwrap();
+        write_snapshot(
+            &mut w,
+            &native_snap,
+            None,
+            &native_baselines,
+            ProtocolProfile::EtGoldNative,
+        )
+        .unwrap();
+        w.write_byte(SvcOp::Eof as u8).unwrap();
+        let bytes = w.into_bytes();
+
+        let mut history = SnapshotHistory::new();
+        let mut cmd_seq = 0;
+        let parsed = parse_server_message(
+            &mut MsgReader::new(&bytes),
+            1,
+            &mut cmd_seq,
+            &mut history,
+            ProtocolProfile::EtLegacy,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.events,
+            vec![
+                ServerEvent::Gamestate(native_gs),
+                ServerEvent::Snapshot(native_snap),
+            ]
+        );
+
+        // 2. Native client transitions back to Classic when `CS_SYSTEMINFO` omits `etgold_profile`
+        //    OR sets `etgold_profile=classic`: 10-bit baselines decode cleanly.
+        for sysinfo in [
+            r"\sv_serverid\43\sv_fps\20",
+            r"\sv_serverid\44\etgold_profile\classic",
+        ] {
+            let mut cs = BTreeMap::new();
+            cs.insert(1, sysinfo.to_owned());
+            let mut classic_baselines = BTreeMap::new();
+            classic_baselines.insert(42, make_entity(42, 1, Vec3::new(1.0, 2.0, 3.0)));
+            let classic_gs = Gamestate {
+                server_command_sequence: 7,
+                configstrings: cs,
+                baselines: classic_baselines,
+                client_num: 3,
+                checksum_feed: 99,
+            };
+
+            let mut wc = MsgWriter::new(MAX_MSGLEN);
+            write_gamestate(&mut wc, &classic_gs, ProtocolProfile::EtLegacy).unwrap();
+            let cbytes = wc.into_bytes();
+            let mut r = MsgReader::new(&cbytes);
+            assert_eq!(r.read_byte().unwrap(), SvcOp::Gamestate as u8);
+            let decoded = parse_gamestate(&mut r, ProtocolProfile::EtGoldNative).unwrap();
+            assert_eq!(decoded, classic_gs);
+        }
+    }
+
+    #[test]
+    fn write_snapshot_with_slice_matches_btreemap_and_inline_area_mask() {
+        let mut baselines_map = BTreeMap::new();
+        let b42 = make_entity(42, 1, Vec3::new(16.0, 32.0, 48.0));
+        let b5000 = make_entity(5000, 2, Vec3::new(-16.0, 64.0, 0.0));
+        baselines_map.insert(42, b42);
+        baselines_map.insert(5000, b5000);
+
+        let mut flat = vec![EntityState::default(); NATIVE_MAX_GENTITIES];
+        flat[42] = b42;
+        flat[5000] = b5000;
+
+        let mask = InlineAreaMask::from_slice(&[0xFF, 0x0F]);
+        assert_eq!(mask.len(), 2);
+        assert!(!mask.is_empty());
+        assert_eq!(mask.as_slice(), &[0xFF, 0x0F]);
+
+        let snap = Snapshot {
+            server_time: 1050,
+            message_num: 4,
+            delta_num: -1,
+            snap_flags: 0,
+            area_mask: mask.as_slice().to_vec(),
+            player_state: PlayerState {
+                client_num: 7,
+                ..PlayerState::default()
+            },
+            entities: vec![
+                make_entity(42, 1, Vec3::new(20.0, 32.0, 48.0)),
+                make_entity(5000, 2, Vec3::new(-16.0, 64.0, 0.0)),
+            ],
+            server_command_num: 1,
+            valid: true,
+        };
+
+        let mut w_map = MsgWriter::new(MAX_MSGLEN);
+        write_snapshot(
+            &mut w_map,
+            &snap,
+            None,
+            &baselines_map,
+            ProtocolProfile::EtGoldNative,
+        )
+        .unwrap();
+
+        let mut w_slice = MsgWriter::new(MAX_MSGLEN);
+        write_snapshot_with_slice(
+            &mut w_slice,
+            &snap,
+            None,
+            &flat,
+            ProtocolProfile::EtGoldNative,
+        )
+        .unwrap();
+
+        assert_eq!(w_map.as_bytes(), w_slice.as_bytes());
     }
 }

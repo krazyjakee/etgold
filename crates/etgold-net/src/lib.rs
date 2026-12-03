@@ -122,14 +122,15 @@ pub use server_msg::{
     ClientMessage, DEFAULT_MASTER_HEARTBEAT, FLATLINE_HEARTBEAT,
     MAX_CLIENT_RELIABLE_COMMANDS_PER_PACKET, ServerOobRequest, build_challenge_response,
     build_connect_response, build_master_heartbeat, build_oob_error_dialog, build_oob_print_reply,
-    build_server_message, encode_server_message, parse_client_message, parse_server_oob_packet,
-    write_download_error, write_download_www_redirect, write_server_command,
+    build_server_message, build_server_message_into, encode_server_message, parse_client_message,
+    parse_server_oob_packet, write_download_error, write_download_www_redirect,
+    write_server_command,
 };
 pub use snapshot::{
     DL_FLAG_DISCON, DL_FLAG_URL, DLTYPE_WWW, DownloadBlock, DownloadMessage, Gamestate,
-    ServerEvent, ServerMessage, Snapshot, SnapshotHistory, parse_download, parse_gamestate,
-    parse_packet_entities, parse_server_message, write_download_block, write_gamestate,
-    write_snapshot,
+    InlineAreaMask, ServerEvent, ServerMessage, Snapshot, SnapshotHistory, parse_download,
+    parse_gamestate, parse_packet_entities, parse_server_message, write_download_block,
+    write_gamestate, write_snapshot, write_snapshot_with_slice,
 };
 #[cfg(any(test, feature = "load-test-swarm"))]
 pub use swarm::{
@@ -145,7 +146,8 @@ pub use systeminfo::{
     parse_userinfo_etgold, satisfies_etgold_min, sync_userinfo_cvars,
 };
 pub use transport::{
-    DEFAULT_RECV_BUFFER_SIZE, DEFAULT_SEND_BUFFER_SIZE, UdpTransport, UdpTransportConfig,
+    DEFAULT_RECV_BUFFER_SIZE, DEFAULT_SEND_BUFFER_SIZE, MAX_BATCH_SIZE, SERVER_RECV_BUFFER_SIZE,
+    SERVER_SEND_BUFFER_SIZE, UdpTransport, UdpTransportConfig,
 };
 pub use vehicle::{
     EF_VEHICLE_SEATED, ET_VEHICLE, PlayerVehicleSeat, SEAT_EMPTY_OCCUPANT,
