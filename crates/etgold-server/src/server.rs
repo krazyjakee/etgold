@@ -8066,9 +8066,9 @@ mod tests {
         client.pure_verified = true;
         server.state.set_client_slot(0, client);
 
-        for step in 0..12 {
+        for step in 0u64..12 {
             server
-                .tick(1000, now + Duration::from_millis(u64::from(step) * 50))
+                .tick(1000, now + Duration::from_millis(step * 50))
                 .expect("tick territory");
         }
         assert_eq!(
