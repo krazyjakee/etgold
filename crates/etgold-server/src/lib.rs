@@ -33,10 +33,12 @@ pub mod world;
 
 pub use anticheat::{
     AIM_SNAP_THRESHOLD_DEG, AdminReviewState, DEFAULT_DEMO_BUFFER_FRAMES,
-    DEFAULT_SUSPICION_FLAG_THRESHOLD, EvidenceClip, FlaggedPlayerEntry, MIN_STAT_SAMPLE_SHOTS,
-    PlayerSuspicionProfile, RollingDemoBuffer, SUBHUMAN_REACTION_MS, ServerCombatBaseline,
+    DEFAULT_DEMO_BUFFER_MAX_BYTES, DEFAULT_DEMO_KEYFRAME_INTERVAL, DEFAULT_SUSPICION_DECAY_PER_SEC,
+    DEFAULT_SUSPICION_FLAG_THRESHOLD, DemoEntityPose, DemoPlayerPose, EvidenceClip,
+    FlaggedPlayerEntry, MAX_ADMIN_CLIPS, MIN_STAT_SAMPLE_SHOTS, PlayerSuspicionProfile,
+    RollingDemoBuffer, STAT_ANOMALY_COOLDOWN_MS, SUBHUMAN_REACTION_MS, ServerCombatBaseline,
     ServerDemoFrame, SuspicionEvent, SuspicionSignalKind, SuspicionTracker,
-    scaled_votekick_threshold,
+    scaled_votekick_threshold, suspicion_scaled_votekick_threshold,
 };
 pub use challenge::{CHALLENGE_MIN_INTERVAL, CHALLENGE_TTL, ChallengeTable, MAX_CHALLENGES};
 pub use client::{
@@ -53,11 +55,12 @@ pub use config::{
 };
 pub use error::ServerError;
 pub use fingerprint::{
-    ClockSkewEstimator, ClockSkewSignal, DEFAULT_RETENTION_DAYS, FingerprintAction,
+    CLOCK_SKEW_BIN_US, CLOCK_SKEW_MAX_WINDOW_US, CLOCK_SKEW_MIN_WINDOW_US, ClockSkewEstimator,
+    ClockSkewSignal, DEFAULT_MAX_FINGERPRINT_RECORDS, DEFAULT_RETENTION_DAYS, FingerprintAction,
     FingerprintMatcher, FingerprintStore, HandshakeSignal, IdentityHints, InputSignatureEstimator,
     InputSignatureSignal, MIN_CLOCK_SKEW_SAMPLES, MIN_INPUT_SIGNATURE_SAMPLES, MatchBreakdown,
     MatchConfidence, NetworkSignal, PRIVACY_DISCLOSURE_NOTICE, PlayerFingerprint, SECS_PER_DAY,
-    SharedBanEntry, SubnetPrefix, ipv4_subnet, ipv6_subnet,
+    SharedBanEntry, SubnetPrefix, hmac_sha256_hex, ipv4_subnet, ipv6_subnet,
 };
 pub use game_abi::{
     BuiltinClassicGameHost, COrientation, CPlane, CQTime, CTrace, ET_LEGACY_SERVER_VERSION_INT,
@@ -66,10 +69,14 @@ pub use game_abi::{
     SyscallFn, etl_version, game_import, qagame_library_candidates, qagame_library_name,
 };
 pub use interest::{
-    COARSE_SOUND_QUANT_STEP, ClientInterestState, DEFAULT_CELL_SIZE, DEFAULT_SNAPSHOT_MTU_BUDGET,
-    ENEMY_LOS_PADDING, EntityTeam, FAR_ENTITY_DISTANCE, NEAR_ENTITY_DISTANCE, ObserverView,
-    SpatialGrid, TrackedEntity, evaluate_interest_parallel, is_enemy_visible,
-    quantize_out_of_sight_sound_origin, select_entities_for_observer,
+    AssembledSnapshotEntities, COARSE_SOUND_QUANT_STEP, ClientInterestState, DEFAULT_CELL_SIZE,
+    DEFAULT_MTU_PAYLOAD_LIMIT, DEFAULT_MTU_TRAILER_RESERVE, DEFAULT_SNAPSHOT_MTU_BUDGET,
+    DynamicMtuBudget, ENEMY_LOS_PADDING, EntityTeam, FAR_ENTITY_DISTANCE, InterestEngine,
+    InterestResult, InterestWorkerPool, LOS_OPAQUE_MASK, NEAR_ENTITY_DISTANCE, ObserverView,
+    QuantizedSoundOrigin, SpatialGrid, TrackedEntity, evaluate_interest_parallel,
+    evaluate_observer_interest, is_enemy_visible, measure_delta_entity_bits,
+    quantize_out_of_sight_sound_origin, remaining_mtu_budget, route_sound_origin_for_observer,
+    select_entities_for_observer, select_entities_with_dynamic_mtu,
 };
 pub use master::{
     MASTER_DNS_REFRESH_INTERVAL, MASTER_DNS_RETRY_INTERVAL, MASTER_HEARTBEAT_INTERVAL,

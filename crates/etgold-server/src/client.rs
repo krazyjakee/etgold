@@ -7,11 +7,16 @@ use std::time::{Duration, Instant};
 
 use etgold_cvar::InfoString;
 use etgold_net::{
-    DownloadMessage, EntityState, EtGoldUserInfo, Gamestate, MAX_RELIABLE_COMMANDS, NetError,
-    NetSource, Netchan, PACKET_BACKUP, PACKET_MASK, ProtocolProfile, Snapshot, UserCmd,
-    build_server_message, parse_userinfo_etgold,
+    DownloadMessage, EntityState, EtGoldCapabilities, EtGoldServerMode, EtGoldUserInfo, Gamestate,
+    MAX_MSGLEN, MAX_RELIABLE_COMMANDS, MsgWriter, NATIVE_MAX_GENTITIES, NetError, NetSource,
+    Netchan, PACKET_BACKUP, PACKET_MASK, ProtocolProfile, SemVer, Snapshot, UserCmd,
+    build_server_message_into, parse_userinfo_etgold, satisfies_etgold_min,
 };
 
+use crate::fingerprint::{ClockSkewEstimator, HandshakeSignal, InputSignatureEstimator};
+use crate::interest::{
+    AssembledSnapshotEntities, ClientInterestState, InterestResult, QuantizedSoundOrigin,
+};
 use crate::pure::ClientDownload;
 use crate::timing::ClientTimingGuard;
 
@@ -110,8 +115,25 @@ pub struct ServerClient {
     pub snapshot_sent_at: [(i32, Instant); PACKET_BACKUP],
     /// Active `.pk3` download transfer, if any.
     pub download: Option<ClientDownload>,
-    /// Per-client command timing / speedhack / antiwarp validator (#51).
+    /// Per-client command timing / speedhack / antiwarp validator (#51, #72).
     pub timing_guard: ClientTimingGuard,
+    /// Per-client spatial/LOS interest state, priority accumulators, and visible enemy IDs (#71).
+    pub interest_state: ClientInterestState,
+    /// Latest spatial sound cues routed (exact if visible, quantized if occluded) for this client
+    /// (#71).
+    pub routed_sounds: Vec<QuantizedSoundOrigin>,
+    /// Passive hardware crystal clock-skew estimator (#82).
+    pub clock_skew: ClockSkewEstimator,
+    /// Passive mouse angle-step / command-cadence input-signature estimator (#82).
+    pub input_signature: InputSignatureEstimator,
+    /// Server-local fingerprint store record ID for this client session (#82).
+    pub fingerprint_id: Option<String>,
+    /// Connect-time JA3-style handshake signal (#82).
+    pub handshake_signal: Option<HandshakeSignal>,
+    /// Last timestamp when periodic fingerprint estimation ran for this client (#82).
+    pub last_fingerprint_eval_at: Instant,
+    /// Timestamp of the last `/report` command issued by this client (spam throttle, #81).
+    pub last_report_at: Option<Instant>,
     /// Display score for `statusResponse`.
     pub score: i32,
     /// Estimated smoothed round-trip ping in milliseconds for `statusResponse` / scoreboard (#69).
@@ -168,6 +190,14 @@ impl ServerClient {
             snapshot_sent_at: [(-1, now); PACKET_BACKUP],
             download: None,
             timing_guard: ClientTimingGuard::new(0),
+            interest_state: ClientInterestState::new(),
+            routed_sounds: Vec::new(),
+            clock_skew: ClockSkewEstimator::default(),
+            input_signature: InputSignatureEstimator::default(),
+            fingerprint_id: None,
+            handshake_signal: None,
+            last_fingerprint_eval_at: now,
+            last_report_at: None,
             score: 0,
             ping_ms: 0,
             has_ping_sample: false,
@@ -178,6 +208,29 @@ impl ServerClient {
     #[must_use]
     pub const fn is_legacy_client(&self) -> bool {
         self.etgold_info.is_none()
+    }
+
+    /// Returns `true` if this client advertises `EtGoldCapabilities::NATIVE_PROTOCOL` and meets
+    /// the optional minimum ETGold version requirement (#70).
+    #[must_use]
+    pub const fn is_native_compatible(&self, min_version: Option<SemVer>) -> bool {
+        match self.etgold_info {
+            Some(info) => {
+                info.capabilities
+                    .contains(EtGoldCapabilities::NATIVE_PROTOCOL)
+                    && satisfies_etgold_min(info.version, min_version)
+            }
+            None => false,
+        }
+    }
+
+    /// Synchronize [`Self::profile`] with the active server `mode` (#70):
+    /// - In [`EtGoldServerMode::Native`], Native-capable ETGold clients use
+    ///   [`ProtocolProfile::EtGoldNative`].
+    /// - In [`EtGoldServerMode::Classic`], ETGold clients revert to [`ProtocolProfile::EtLegacy`]
+    ///   (and vanilla 2.60b clients stay on [`ProtocolProfile::Et260b`]).
+    pub fn update_profile_for_mode(&mut self, mode: EtGoldServerMode) {
+        self.profile = detect_client_profile_for_mode(&self.userinfo, mode);
     }
 
     /// Client's current display name from `userinfo` (or `"UnnamedPlayer"`).
@@ -288,14 +341,23 @@ impl ServerClient {
         self.next_fragment_send_at = now + Duration::from_millis(delay_ms);
     }
 
+    /// Emit the next staged Netchan fragment into `out` if [`Self::next_fragment_send_at`] has
+    /// been reached, returning `true` when a datagram was written (#66, #78).
+    pub fn poll_next_fragment_into(&mut self, now: Instant, out: &mut Vec<u8>) -> bool {
+        if !self.netchan.unsent_fragments || now < self.next_fragment_send_at {
+            return false;
+        }
+        if !self.netchan.transmit_next_fragment_into(out) {
+            return false;
+        }
+        self.advance_rate_budget(out.len(), now);
+        true
+    }
+
     /// Emit the next staged Netchan fragment if [`Self::next_fragment_send_at`] has been reached.
     pub fn poll_next_fragment(&mut self, now: Instant) -> Option<Vec<u8>> {
-        if !self.netchan.unsent_fragments || now < self.next_fragment_send_at {
-            return None;
-        }
-        let dgram = self.netchan.transmit_next_fragment()?;
-        self.advance_rate_budget(dgram.len(), now);
-        Some(dgram)
+        let mut out = Vec::new();
+        self.poll_next_fragment_into(now, &mut out).then_some(out)
     }
 
     /// Queue a reliable server command (`SV_AddServerCommand`).
@@ -354,87 +416,149 @@ impl ServerClient {
         &self.client_commands[(seq as usize) & (MAX_RELIABLE_COMMANDS - 1)]
     }
 
+    fn pending_commands_iter<'a>(
+        server_commands: &'a [String],
+        reliable_acknowledge: i32,
+        reliable_sequence: i32,
+    ) -> impl Iterator<Item = (i32, &'a str)> {
+        let unacked = reliable_sequence.wrapping_sub(reliable_acknowledge);
+        let count = if unacked <= 0 {
+            0
+        } else {
+            (unacked as usize).min(MAX_RELIABLE_COMMANDS - 1)
+        };
+        (1..=count).map(move |offset| {
+            let seq = reliable_acknowledge.wrapping_add(offset as i32);
+            let idx = (seq as usize) & (MAX_RELIABLE_COMMANDS - 1);
+            (seq, server_commands[idx].as_str())
+        })
+    }
+
+    /// Borrow an iterator over all unacknowledged server reliable commands as `(seq, &str)`
+    /// without heap allocation (#78).
+    pub fn pending_server_commands_iter(&self) -> impl Iterator<Item = (i32, &str)> {
+        Self::pending_commands_iter(
+            &self.server_commands,
+            self.reliable_acknowledge,
+            self.reliable_sequence,
+        )
+    }
+
     /// Collect all unacknowledged server reliable commands as `(seq, &str)`.
     #[must_use]
     pub fn pending_server_commands(&self) -> Vec<(i32, &str)> {
-        let unacked = self
-            .reliable_sequence
-            .wrapping_sub(self.reliable_acknowledge);
-        if unacked <= 0 {
-            return Vec::new();
+        self.pending_server_commands_iter().collect()
+    }
+
+    fn delta_reference_from_ring<'a>(
+        snapshot_ring: &'a [Option<Snapshot>],
+        outgoing_sequence: i32,
+        delta_message: i32,
+        force_no_delta: bool,
+    ) -> Option<&'a Snapshot> {
+        if force_no_delta || delta_message <= 0 {
+            return None;
         }
-        let count = (unacked as usize).min(MAX_RELIABLE_COMMANDS - 1);
-        let mut out = Vec::with_capacity(count);
-        for offset in 1..=count {
-            let seq = self.reliable_acknowledge.wrapping_add(offset as i32);
-            let idx = (seq as usize) & (MAX_RELIABLE_COMMANDS - 1);
-            out.push((seq, self.server_commands[idx].as_str()));
+        let age = outgoing_sequence.wrapping_sub(delta_message);
+        if age <= 0 || age as usize >= PACKET_BACKUP {
+            return None;
         }
-        out
+        let idx = (delta_message as usize) & PACKET_MASK;
+        snapshot_ring[idx]
+            .as_ref()
+            .filter(|s| s.message_num == delta_message)
     }
 
     /// Look up the delta reference snapshot matching `self.delta_message`, if valid and within
     /// `PACKET_BACKUP`.
     #[must_use]
     pub fn delta_reference_snapshot(&self) -> Option<&Snapshot> {
-        if self.force_no_delta || self.delta_message <= 0 {
-            return None;
-        }
-        let age = self
-            .netchan
-            .outgoing_sequence
-            .wrapping_sub(self.delta_message);
-        if age <= 0 || age as usize >= PACKET_BACKUP {
-            return None;
-        }
-        let idx = (self.delta_message as usize) & PACKET_MASK;
-        self.snapshot_ring[idx]
-            .as_ref()
-            .filter(|s| s.message_num == self.delta_message)
+        Self::delta_reference_from_ring(
+            &self.snapshot_ring,
+            self.netchan.outgoing_sequence,
+            self.delta_message,
+            self.force_no_delta,
+        )
     }
 
-    fn build_outbound_payload(
+    /// Recycle the `entities` and `area_mask` buffers from the `snapshot_ring` slot about to be
+    /// overwritten by `self.netchan.outgoing_sequence` (which is at least `PACKET_BACKUP` ticks
+    /// old and can never be referenced by [`Self::delta_reference_snapshot`]), preserving heap
+    /// capacity across ticks (#78).
+    pub fn take_reusable_snapshot_buffers(&mut self) -> (Vec<EntityState>, Vec<u8>) {
+        let idx = (self.netchan.outgoing_sequence as usize) & PACKET_MASK;
+        match self.snapshot_ring[idx].take() {
+            Some(mut old) => {
+                old.entities.clear();
+                old.area_mask.clear();
+                (old.entities, old.area_mask)
+            }
+            None => (Vec::new(), Vec::new()),
+        }
+    }
+
+    /// Assemble carry-forward snapshot entities from `result` against this client's acknowledged
+    /// delta reference snapshot while synchronizing [`Self::interest_state`] via split field
+    /// borrows (zero snapshot clones, #71, #78).
+    pub fn assemble_interest_snapshot(
         &mut self,
+        result: &InterestResult,
+        max_entities: usize,
+    ) -> AssembledSnapshotEntities {
+        let old_snap = Self::delta_reference_from_ring(
+            &self.snapshot_ring,
+            self.netchan.outgoing_sequence,
+            self.delta_message,
+            self.force_no_delta,
+        );
+        result.assemble_snapshot_entities(old_snap, max_entities, Some(&mut self.interest_state))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_outbound_payload_into<'w>(
+        &mut self,
+        writer: &'w mut MsgWriter,
         gamestate: Option<&Gamestate>,
         download: Option<&DownloadMessage>,
         mut snapshot: Option<Snapshot>,
-        baselines: &BTreeMap<u16, EntityState>,
+        baselines: &[EntityState],
         now: Option<Instant>,
-    ) -> Result<Vec<u8>, NetError> {
+    ) -> Result<&'w [u8], NetError> {
         let outgoing_seq = self.netchan.outgoing_sequence;
-        let pending_owned: Vec<(i32, String)> = self
-            .pending_server_commands()
-            .into_iter()
-            .map(|(s, c)| (s, c.to_owned()))
-            .collect();
-        let pending_refs: Vec<(i32, &str)> = pending_owned
-            .iter()
-            .map(|(s, c)| (*s, c.as_str()))
-            .collect();
-
         if let Some(ref mut snap) = snapshot {
             snap.message_num = outgoing_seq;
         }
-        let delta_ref = if snapshot.is_some() {
-            self.delta_reference_snapshot().cloned()
-        } else {
-            None
-        };
-        let snap_tuple = snapshot
-            .as_ref()
-            .map(|s| (s, delta_ref.as_ref(), baselines));
-
-        let payload = build_server_message(
-            self.last_client_command,
-            &pending_refs,
-            gamestate,
-            download,
-            snap_tuple,
-            self.challenge,
-            outgoing_seq,
-            self.profile,
-            |seq| self.client_command_bytes(seq),
-        )?;
+        {
+            let delta_ref = if snapshot.is_some() {
+                Self::delta_reference_from_ring(
+                    &self.snapshot_ring,
+                    outgoing_seq,
+                    self.delta_message,
+                    self.force_no_delta,
+                )
+            } else {
+                None
+            };
+            let snap_tuple = snapshot.as_ref().map(|s| (s, delta_ref, baselines));
+            let pending_iter = Self::pending_commands_iter(
+                &self.server_commands,
+                self.reliable_acknowledge,
+                self.reliable_sequence,
+            );
+            let client_cmds: &[Vec<u8>] = &self.client_commands;
+            let _ = build_server_message_into(
+                writer,
+                self.last_client_command,
+                pending_iter,
+                gamestate,
+                download,
+                snap_tuple,
+                self.challenge,
+                outgoing_seq,
+                self.profile,
+                |seq| client_cmds[(seq as usize) & (MAX_RELIABLE_COMMANDS - 1)].as_slice(),
+            )?;
+        }
 
         self.reliable_sent = self.reliable_sequence;
         if let Some(snap) = snapshot {
@@ -455,7 +579,34 @@ impl ServerClient {
                 self.state = ClientSlotState::Primed;
             }
         }
-        Ok(payload)
+        Ok(writer.as_bytes())
+    }
+
+    /// Build, XOR-scramble, and start paced Netchan transmission into reusable `writer` and
+    /// `tx_buf` buffers using flat `&[EntityState]` baselines (`O(1)` lookup, zero per-tick
+    /// `MsgWriter` / snapshot / reliable-command / baseline clones, #78).
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_paced_outbound_datagram_into(
+        &mut self,
+        writer: &mut MsgWriter,
+        gamestate: Option<&Gamestate>,
+        download: Option<&DownloadMessage>,
+        snapshot: Option<Snapshot>,
+        baselines: &[EntityState],
+        now: Instant,
+        tx_buf: &mut Vec<u8>,
+    ) -> Result<(), NetError> {
+        let payload = self.build_outbound_payload_into(
+            writer,
+            gamestate,
+            download,
+            snapshot,
+            baselines,
+            Some(now),
+        )?;
+        self.netchan.transmit_into(payload, tx_buf)?;
+        self.advance_rate_budget(tx_buf.len(), now);
+        Ok(())
     }
 
     /// Build, XOR-scramble, and Netchan-fragment a server message containing pending reliable
@@ -468,9 +619,17 @@ impl ServerClient {
         snapshot: Option<Snapshot>,
         baselines: &BTreeMap<u16, EntityState>,
     ) -> Result<Vec<Vec<u8>>, NetError> {
-        let payload =
-            self.build_outbound_payload(gamestate, download, snapshot, baselines, None)?;
-        self.netchan.transmit_all(&payload)
+        let flat_baselines = baselines_map_to_flat(baselines);
+        let mut writer = MsgWriter::new(MAX_MSGLEN);
+        let payload = self.build_outbound_payload_into(
+            &mut writer,
+            gamestate,
+            download,
+            snapshot,
+            &flat_baselines,
+            None,
+        )?;
+        self.netchan.transmit_all(payload)
     }
 
     /// Build, XOR-scramble, and start paced Netchan transmission of a server message at `now`,
@@ -484,11 +643,19 @@ impl ServerClient {
         baselines: &BTreeMap<u16, EntityState>,
         now: Instant,
     ) -> Result<Vec<u8>, NetError> {
-        let payload =
-            self.build_outbound_payload(gamestate, download, snapshot, baselines, Some(now))?;
-        let first = self.netchan.transmit(&payload)?;
-        self.advance_rate_budget(first.len(), now);
-        Ok(first)
+        let flat_baselines = baselines_map_to_flat(baselines);
+        let mut writer = MsgWriter::new(MAX_MSGLEN);
+        let mut out = Vec::new();
+        self.build_paced_outbound_datagram_into(
+            &mut writer,
+            gamestate,
+            download,
+            snapshot,
+            &flat_baselines,
+            now,
+            &mut out,
+        )?;
+        Ok(out)
     }
 
     /// Transition this client into [`ClientSlotState::Zombie`] and emit a reliable
@@ -505,13 +672,21 @@ impl ServerClient {
             self.reliable_acknowledge = self.reliable_sequence;
             let _ = self.queue_server_command(cmd);
         }
-        let empty_baselines = BTreeMap::new();
+        let mut writer = MsgWriter::new(MAX_MSGLEN);
         let datagrams = self
-            .build_outbound_datagrams(None, None, None, &empty_baselines)
+            .build_outbound_payload_into(&mut writer, None, None, None, &[], None)
+            .and_then(|payload| self.netchan.transmit_all(payload))
             .unwrap_or_default();
         self.state = ClientSlotState::Zombie;
         self.zombie_since = Some(now);
         self.download = None;
+        self.interest_state.clear();
+        self.routed_sounds.clear();
+        self.clock_skew = ClockSkewEstimator::default();
+        self.input_signature = InputSignatureEstimator::default();
+        self.fingerprint_id = None;
+        self.handshake_signal = None;
+        self.last_report_at = None;
         datagrams
     }
 
@@ -528,11 +703,27 @@ impl ServerClient {
         self.last_raw_usercmd_time = 0;
         self.download = None;
         self.timing_guard = ClientTimingGuard::new(0);
+        self.interest_state.clear();
+        self.routed_sounds.clear();
         self.snapshot_ring.fill(None);
         for entry in &mut self.snapshot_sent_at {
             entry.0 = -1;
         }
     }
+}
+
+fn baselines_map_to_flat(baselines: &BTreeMap<u16, EntityState>) -> Vec<EntityState> {
+    let Some((&max_key, _)) = baselines.last_key_value() else {
+        return Vec::new();
+    };
+    let len = (usize::from(max_key) + 1).min(NATIVE_MAX_GENTITIES);
+    let mut flat = vec![EntityState::default(); len];
+    for (&num, &ent) in baselines {
+        if let Some(slot) = flat.get_mut(usize::from(num)) {
+            *slot = ent;
+        }
+    }
+    flat
 }
 
 /// Parse and clamp `userinfo["rate"]` against `sv_max_rate` (`0` = unlimited up to
@@ -551,8 +742,9 @@ pub fn parse_client_rate(userinfo: &InfoString, sv_max_rate: u32) -> u32 {
     raw.clamp(MIN_CLIENT_RATE_BPS, cap)
 }
 
-/// Infer [`ProtocolProfile`] from client `userinfo`: ET:Legacy / ETGold clients carry `etVersion`
-/// starting with `"ET Legacy"` (or an `etgold` key), while vanilla ET 2.60b clients do not.
+/// Infer Classic [`ProtocolProfile`] from client `userinfo`: ET:Legacy / ETGold clients carry
+/// `etVersion` starting with `"ET Legacy"` (or an `etgold` key), while vanilla ET 2.60b clients
+/// do not.
 #[must_use]
 pub fn detect_client_profile(userinfo: &InfoString) -> ProtocolProfile {
     if parse_userinfo_etgold(userinfo).is_some() {
@@ -564,6 +756,27 @@ pub fn detect_client_profile(userinfo: &InfoString) -> ProtocolProfile {
         return ProtocolProfile::EtLegacy;
     }
     ProtocolProfile::Et260b
+}
+
+/// Infer [`ProtocolProfile`] from client `userinfo` for a specific server operating `mode` (#70):
+/// - In [`EtGoldServerMode::Native`], ETGold clients advertising
+///   [`EtGoldCapabilities::NATIVE_PROTOCOL`] use [`ProtocolProfile::EtGoldNative`].
+/// - In [`EtGoldServerMode::Classic`], ETGold clients use [`ProtocolProfile::EtLegacy`] (restoring
+///   Classic wire encoding on Native -> Classic transitions).
+#[must_use]
+pub fn detect_client_profile_for_mode(
+    userinfo: &InfoString,
+    mode: EtGoldServerMode,
+) -> ProtocolProfile {
+    if mode == EtGoldServerMode::Native
+        && parse_userinfo_etgold(userinfo).is_some_and(|info| {
+            info.capabilities
+                .contains(EtGoldCapabilities::NATIVE_PROTOCOL)
+        })
+    {
+        return ProtocolProfile::EtGoldNative;
+    }
+    detect_client_profile(userinfo)
 }
 
 #[cfg(test)]
@@ -747,5 +960,117 @@ mod tests {
             client.pending_server_commands()[0].1,
             "disconnect \"Server command overflow\""
         );
+    }
+
+    #[test]
+    fn native_profile_activation_compatibility_and_reversion_to_classic() {
+        let now = Instant::now();
+        let mut userinfo = InfoString::new();
+        userinfo.set("name", "NativeSoldier").unwrap();
+        let caps = EtGoldCapabilities::ETGFX | EtGoldCapabilities::NATIVE_PROTOCOL;
+        userinfo
+            .set(
+                etgold_net::ETGOLD_USERINFO_KEY,
+                &etgold_net::format_etgold_userinfo("0.2.0", caps),
+            )
+            .unwrap();
+
+        assert_eq!(
+            detect_client_profile_for_mode(&userinfo, EtGoldServerMode::Classic),
+            ProtocolProfile::EtLegacy
+        );
+        assert_eq!(
+            detect_client_profile_for_mode(&userinfo, EtGoldServerMode::Native),
+            ProtocolProfile::EtGoldNative
+        );
+
+        let mut client = ServerClient::new_connected(
+            0,
+            SocketAddr::from(([127, 0, 0, 1], 27962)),
+            27962,
+            0x2468_ACE0,
+            userinfo,
+            now,
+        );
+        assert!(client.is_native_compatible(None));
+        assert!(client.is_native_compatible(Some(SemVer::new(0, 2, 0))));
+        assert!(!client.is_native_compatible(Some(SemVer::new(0, 3, 0))));
+
+        client.update_profile_for_mode(EtGoldServerMode::Native);
+        assert_eq!(client.profile, ProtocolProfile::EtGoldNative);
+
+        client.update_profile_for_mode(EtGoldServerMode::Classic);
+        assert_eq!(client.profile, ProtocolProfile::EtLegacy);
+
+        // ETGold client lacking `NATIVE_PROTOCOL` is NOT native-compatible.
+        let mut old_caps_ui = InfoString::new();
+        old_caps_ui
+            .set(
+                etgold_net::ETGOLD_USERINFO_KEY,
+                &etgold_net::format_etgold_userinfo("0.2.0", EtGoldCapabilities::ETGFX),
+            )
+            .unwrap();
+        let old_client = ServerClient::new_connected(
+            1,
+            SocketAddr::from(([127, 0, 0, 1], 27963)),
+            27963,
+            123,
+            old_caps_ui,
+            now,
+        );
+        assert!(!old_client.is_native_compatible(None));
+    }
+
+    #[test]
+    fn reused_msg_writer_and_snapshot_ring_buffers_roundtrip_without_clones() {
+        let now = Instant::now();
+        let mut client = make_etlegacy_client(now);
+        client.state = ClientSlotState::Active;
+        let mut writer = MsgWriter::new(MAX_MSGLEN);
+        let mut tx_buf = Vec::with_capacity(1400);
+        let flat_baselines = vec![EntityState::default(); 16];
+
+        // Emit PACKET_BACKUP + 2 snapshots so the ring wraps and recycles entity/area_mask Vecs.
+        for tick in 1..=(PACKET_BACKUP as i32 + 2) {
+            let (mut ents, mut area_mask) = client.take_reusable_snapshot_buffers();
+            ents.push(EntityState {
+                number: 5,
+                modelindex: tick,
+                ..EntityState::default()
+            });
+            area_mask.push(0xFF);
+            let snap = Snapshot {
+                server_time: tick * 50,
+                message_num: client.netchan.outgoing_sequence,
+                delta_num: -1,
+                snap_flags: 0,
+                area_mask,
+                player_state: etgold_net::PlayerState::default(),
+                entities: ents,
+                server_command_num: client.reliable_sequence,
+                valid: true,
+            };
+            client
+                .build_paced_outbound_datagram_into(
+                    &mut writer,
+                    None,
+                    None,
+                    Some(snap),
+                    &flat_baselines,
+                    now + Duration::from_millis((tick as u64) * 50),
+                    &mut tx_buf,
+                )
+                .expect("build paced outbound datagram into");
+            assert!(!tx_buf.is_empty());
+            client.delta_message = client.netchan.outgoing_sequence - 1;
+        }
+        assert!(client.delta_reference_snapshot().is_some());
+
+        // Interest/fingerprint state clears cleanly on drop_with_reason.
+        client.interest_state.set_visible_enemies(&[5, 7]);
+        client.fingerprint_id = Some("fp:test".to_owned());
+        let _ = client.drop_with_reason("bye", now);
+        assert!(client.interest_state.visible_enemies().is_empty());
+        assert!(client.fingerprint_id.is_none());
     }
 }

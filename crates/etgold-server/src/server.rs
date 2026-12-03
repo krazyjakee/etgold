@@ -2,31 +2,37 @@
 //! mode gating (#50), `sv_pure` verification, pk3 downloads, RCON, master heartbeats, and game
 //! module hosting (#49).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use etgold_bsp::{BspMap, EgwHeightfieldTileData, EgwManifest};
 use etgold_cvar::{BigInfoString, CmdArgs, Cvar, CvarFlags, CvarRegistry, InfoString};
 use etgold_net::{
-    CS_SYSTEMINFO, DownloadMessage, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY, EtGoldServerMode,
-    MAX_PACKETLEN, PROTOCOL_VERSION, ProtocolProfile, SNAPFLAG_NOT_ACTIVE, SNAPFLAG_SERVERCOUNT,
-    ServerOobRequest, Snapshot, StatusPlayer, UdpTransport, UdpTransportConfig, UserCmd,
-    build_challenge_response, build_connect_response, build_info_response, build_oob_error_dialog,
-    build_oob_print_reply, build_status_response, is_oob_packet, parse_client_message,
-    parse_server_oob_packet, parse_userinfo_etgold, set_etgold_server_info,
+    CS_SYSTEMINFO, DownloadMessage, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY, EntityState,
+    EtGoldCapabilities, EtGoldServerMode, MAX_BATCH_SIZE, MAX_MSGLEN, MAX_PACKETLEN, MsgWriter,
+    OOB_HEADER, PROTOCOL_VERSION, PlayerState, ProtocolProfile, SNAPFLAG_NOT_ACTIVE,
+    SNAPFLAG_SERVERCOUNT, ServerOobRequest, Snapshot, UdpTransport, UdpTransportConfig, UserCmd,
+    build_challenge_response, build_connect_response, build_oob_error_dialog,
+    build_oob_print_reply, is_oob_packet, parse_client_message, parse_server_oob_packet,
+    parse_userinfo_etgold, satisfies_etgold_min, set_etgold_server_info, short2angle,
 };
 use etgold_physics::{
     CollisionWorld, EgwCollisionWorld, EgwHeightfieldData, IbspCollisionWorld, LinkedEntity,
-    MAX_MAP_AREA_BYTES, TraceResult,
+    MAX_MAP_AREA_BYTES, PERS_TEAM, TraceResult,
 };
 use etgold_vfs::{Vfs, VfsConfig, normalize_vfs_dir, normalize_vfs_path};
 use glam::Vec3;
 
-use crate::anticheat::{AdminReviewState, RollingDemoBuffer, ServerDemoFrame, SuspicionTracker};
+use crate::anticheat::{
+    AdminReviewState, DEFAULT_DEMO_BUFFER_MAX_BYTES, RollingDemoBuffer, SuspicionTracker,
+};
 use crate::challenge::ChallengeTable;
 use crate::client::{ClientSlotState, ServerClient};
 use crate::config::{
@@ -34,20 +40,30 @@ use crate::config::{
     NATIVE_MAX_GENTITIES, ServerConfig, check_mixed_map_rotation, validate_etgold_required_message,
 };
 use crate::error::ServerError;
-use crate::fingerprint::FingerprintStore;
+use crate::fingerprint::{
+    DEFAULT_MAX_FINGERPRINT_RECORDS, DEFAULT_RETENTION_DAYS, FingerprintAction, FingerprintMatcher,
+    FingerprintStore, HandshakeSignal, IdentityHints, NetworkSignal, PRIVACY_DISCLOSURE_NOTICE,
+    PlayerFingerprint, SECS_PER_DAY, SharedBanEntry,
+};
 use crate::game_abi::{
     BuiltinClassicGameHost, GameEngineBridge, GameHost, NativeGameHost, SVF_BROADCAST,
     SVF_CLIENTMASK, SVF_NOCLIENT, SVF_NOTSINGLECLIENT, SVF_SINGLECLIENT, SnapshotEntityEntry,
     game_import, qagame_library_candidates,
 };
+use crate::interest::{
+    ClientInterestState, DEFAULT_CELL_SIZE, DEFAULT_MTU_PAYLOAD_LIMIT, DEFAULT_MTU_TRAILER_RESERVE,
+    DynamicMtuBudget, EntityTeam, FAR_ENTITY_DISTANCE, InterestEngine, ObserverView,
+    QuantizedSoundOrigin,
+};
 use crate::master::{MasterManager, OobQueryLimiter, RconGuard, RconVerdict};
 use crate::pure::{ClientDownload, PureManifest, PureVerifyResult, WwwdlAction};
 use crate::timing::{CommandTimingVerdict, NATIVE_PMOVE_MSEC, NATIVE_SV_FPS};
-use crate::vehicles::NativeVehicleGameHost;
+use crate::vehicles::{NativeVehicleGameHost, parse_vehicle_spawns};
+use crate::vote::CallVoteManager;
 use crate::world::ServerWorld;
 
 /// Upper bound on UDP datagrams processed per [`DedicatedServer::poll_network`] call so a flood
-/// cannot starve simulation frames.
+/// cannot starve simulation frames (scaled up dynamically with `max_clients`, #80).
 pub const MAX_DATAGRAMS_PER_FRAME: usize = 2048;
 /// Maximum number of entities included in a Classic Protocol 84 snapshot (`MAX_SNAPSHOT_ENTITIES`).
 pub const MAX_SNAPSHOT_ENTITIES: usize = 256;
@@ -65,14 +81,166 @@ const MAX_RCON_REDIRECT_BYTES: usize = 65_536;
 const USERINFO_MIN_INTERVAL: Duration = Duration::from_secs(1);
 /// Minimum interval between chat (`say`/`say_team`/`say_buddy`) commands per client (#66).
 const SAY_MIN_INTERVAL: Duration = Duration::from_millis(250);
+/// Minimum interval between `/report` commands per client (#81).
+const REPORT_MIN_INTERVAL: Duration = Duration::from_secs(10);
 /// Minimum interval between retransmitting full `svc_gamestate` payloads on stale `server_id` (#66).
 const GAMESTATE_RESEND_INTERVAL: Duration = Duration::from_secs(1);
+/// Maximum spatial interest query radius in Native mode (Quake units, #71).
+const DEFAULT_NATIVE_VIEW_DISTANCE: f32 = FAR_ENTITY_DISTANCE * 4.0;
+/// Bounded channel capacity for non-blocking `FS_APPEND_SYNC` background file appends (#80).
+const ASYNC_APPEND_CHANNEL_CAPACITY: usize = 4096;
+/// Evidence clip capture window in milliseconds (30 seconds, #81).
+const DEFAULT_EVIDENCE_CLIP_WINDOW_MS: i32 = 30_000;
+/// Interval between periodic passive fingerprint evaluations per active client (#82).
+const FINGERPRINT_EVAL_INTERVAL: Duration = Duration::from_secs(30);
+/// Interval between periodic expired-record purges on [`FingerprintStore`] (#82).
+const FINGERPRINT_PURGE_INTERVAL: Duration = Duration::from_secs(300);
+/// Default fingerprint ban duration in days when omitted from `fp_ban` (#82).
+const DEFAULT_FP_BAN_DAYS: u64 = 30;
+
+/// Command dispatched to the background `FS_APPEND_SYNC` file-append worker thread (#80).
+enum AsyncAppendCmd {
+    Open {
+        handle: i32,
+        file: File,
+    },
+    Write {
+        handle: i32,
+        data: Vec<u8>,
+    },
+    Close {
+        handle: i32,
+    },
+    #[cfg(test)]
+    FlushAll(mpsc::SyncSender<()>),
+    Shutdown,
+}
+
+/// Non-blocking bounded-channel background writer offloading `FS_APPEND_SYNC` `qagame` log appends
+/// off the simulation tick thread, flushed cleanly on shutdown / [`Drop`] (#80).
+struct AsyncAppendLogWriter {
+    tx: mpsc::SyncSender<AsyncAppendCmd>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for AsyncAppendLogWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AsyncAppendLogWriter")
+            .field("running", &self.handle.is_some())
+            .finish()
+    }
+}
+
+impl AsyncAppendLogWriter {
+    fn spawn() -> Option<Self> {
+        let (tx, rx) = mpsc::sync_channel::<AsyncAppendCmd>(ASYNC_APPEND_CHANNEL_CAPACITY);
+        let handle = thread::Builder::new()
+            .name("etgold-fs-append".to_owned())
+            .spawn(move || run_async_append_worker(rx))
+            .ok()?;
+        Some(Self {
+            tx,
+            handle: Some(handle),
+        })
+    }
+
+    fn open(&self, handle: i32, file: File) -> Result<(), File> {
+        match self.tx.send(AsyncAppendCmd::Open { handle, file }) {
+            Ok(()) => Ok(()),
+            Err(mpsc::SendError(AsyncAppendCmd::Open { file, .. })) => Err(file),
+            Err(_) => unreachable!("send error carries the original Open command"),
+        }
+    }
+
+    fn try_write(&self, handle: i32, data: &[u8]) {
+        if let Err(err) = self.tx.try_send(AsyncAppendCmd::Write {
+            handle,
+            data: data.to_vec(),
+        }) {
+            tracing::debug!(handle, %err, "dropped async FS_APPEND_SYNC chunk under disk pressure");
+        }
+    }
+
+    fn close(&self, handle: i32) {
+        let _ = self.tx.send(AsyncAppendCmd::Close { handle });
+    }
+
+    #[cfg(test)]
+    fn flush_all(&self) {
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        if self.tx.send(AsyncAppendCmd::FlushAll(ack_tx)).is_ok() {
+            let _ = ack_rx.recv();
+        }
+    }
+
+    fn shutdown(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            let _ = self.tx.send(AsyncAppendCmd::Shutdown);
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for AsyncAppendLogWriter {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn run_async_append_worker(rx: mpsc::Receiver<AsyncAppendCmd>) {
+    let mut files: HashMap<i32, File> = HashMap::new();
+    while let Ok(cmd) = rx.recv() {
+        match cmd {
+            AsyncAppendCmd::Open { handle, file } => {
+                files.insert(handle, file);
+            }
+            AsyncAppendCmd::Write { handle, data } => {
+                if let Some(file) = files.get_mut(&handle) {
+                    let _ = file.write_all(&data);
+                    let _ = file.flush();
+                }
+            }
+            AsyncAppendCmd::Close { handle } => {
+                if let Some(mut file) = files.remove(&handle) {
+                    let _ = file.flush();
+                }
+            }
+            #[cfg(test)]
+            AsyncAppendCmd::FlushAll(ack) => {
+                for file in files.values_mut() {
+                    let _ = file.flush();
+                }
+                let _ = ack.send(());
+            }
+            AsyncAppendCmd::Shutdown => {
+                for (_, mut file) in files.drain() {
+                    let _ = file.flush();
+                }
+                break;
+            }
+        }
+    }
+    for (_, mut file) in files.drain() {
+        let _ = file.flush();
+    }
+}
+
+/// Cached pre-formatted OOB `getinfo` / `getstatus` payload components, invalidated whenever
+/// serverinfo or connected player score/ping/name state changes (#80).
+#[derive(Debug, Default)]
+struct OobReplyCache {
+    dirty: bool,
+    info_base: String,
+    status_info: String,
+    status_players: String,
+}
 
 /// Active file handle opened by the game module via `G_FS_FOPEN_FILE`.
 #[derive(Debug)]
 enum OpenGameFile {
     Read { data: Vec<u8>, cursor: usize },
     Write { file: File, sync: bool },
+    AsyncAppendSync { bytes_written: u64 },
 }
 
 /// Maximum number of `.tag` files loaded concurrently by a game module (`MAX_TAG_FILES`).
@@ -407,6 +575,24 @@ struct ServerState {
     vfs: Vfs,
     world: ServerWorld,
     clients: Vec<Option<ServerClient>>,
+    /// `O(1)` lookup from `(client_addr, qport)` to client slot index (#80).
+    client_index: HashMap<(SocketAddr, u16), usize>,
+    /// Incremental count of `Connected | Primed | Active` client slots (#80).
+    active_client_count: usize,
+    /// Flat `entity_num`-indexed baseline table for zero-clone `write_snapshot_with_slice` (#78).
+    flat_baselines: Vec<EntityState>,
+    /// Cached formatted `getinfo`/`getstatus` OOB replies (#80).
+    oob_cache: OobReplyCache,
+    /// Lazily spawned background writer offloading `FS_APPEND_SYNC` disk appends (#80).
+    async_log_writer: Option<AsyncAppendLogWriter>,
+    /// Whether passive player fingerprinting & privacy notice are enabled
+    /// (`sv_fingerprintEnabled`).
+    fingerprint_enabled: bool,
+    /// Whether high-confidence fingerprint matches auto-kick (`sv_fingerprintAutoKick`).
+    fingerprint_auto_kick: bool,
+    /// Set when `sv_demoRecord` or `sv_demoMaxMiB` changes so `DedicatedServer` syncs
+    /// `demo_buffer`.
+    demo_cvars_dirty: bool,
     pure_manifest: PureManifest,
     mode: EtGoldServerMode,
     effective_etgold_message: String,
@@ -431,6 +617,121 @@ struct ServerState {
 }
 
 impl ServerState {
+    const fn is_live_client_state(state: ClientSlotState) -> bool {
+        matches!(
+            state,
+            ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
+        )
+    }
+
+    fn invalidate_oob_cache(&mut self) {
+        self.oob_cache.dirty = true;
+    }
+
+    fn rebuild_flat_baselines(&mut self) {
+        let baselines = self.world.baselines();
+        let Some((&max_key, _)) = baselines.last_key_value() else {
+            self.flat_baselines.clear();
+            return;
+        };
+        let len = (usize::from(max_key) + 1).min(NATIVE_MAX_GENTITIES);
+        self.flat_baselines.clear();
+        self.flat_baselines.resize(len, EntityState::default());
+        for (&num, &ent) in baselines {
+            if let Some(slot) = self.flat_baselines.get_mut(usize::from(num)) {
+                *slot = ent;
+            }
+        }
+    }
+
+    fn set_client_slot(&mut self, slot_idx: usize, client: ServerClient) {
+        if let Some(prev) = self.clients[slot_idx].take()
+            && Self::is_live_client_state(prev.state)
+        {
+            if self.client_index.get(&(prev.addr, prev.netchan.qport)) == Some(&slot_idx) {
+                self.client_index.remove(&(prev.addr, prev.netchan.qport));
+            }
+            self.active_client_count = self.active_client_count.saturating_sub(1);
+        }
+        if Self::is_live_client_state(client.state) {
+            self.client_index
+                .insert((client.addr, client.netchan.qport), slot_idx);
+            self.active_client_count = self.active_client_count.saturating_add(1);
+        }
+        self.clients[slot_idx] = Some(client);
+        self.invalidate_oob_cache();
+    }
+
+    fn remove_client_slot(&mut self, slot_idx: usize) {
+        if let Some(prev) = self.clients[slot_idx].take()
+            && Self::is_live_client_state(prev.state)
+        {
+            if self.client_index.get(&(prev.addr, prev.netchan.qport)) == Some(&slot_idx) {
+                self.client_index.remove(&(prev.addr, prev.netchan.qport));
+            }
+            self.active_client_count = self.active_client_count.saturating_sub(1);
+            self.invalidate_oob_cache();
+        }
+    }
+
+    fn mark_client_zombie_in_index(
+        &mut self,
+        slot_idx: usize,
+        addr: SocketAddr,
+        qport: u16,
+        was_live: bool,
+    ) {
+        if self.client_index.get(&(addr, qport)) == Some(&slot_idx) {
+            self.client_index.remove(&(addr, qport));
+        }
+        if was_live {
+            self.active_client_count = self.active_client_count.saturating_sub(1);
+            self.invalidate_oob_cache();
+        }
+    }
+
+    fn lookup_client_slot(&self, addr: SocketAddr, qport: u16) -> Option<usize> {
+        let &idx = self.client_index.get(&(addr, qport))?;
+        self.clients
+            .get(idx)
+            .and_then(Option::as_ref)
+            .is_some_and(|c| {
+                c.addr == addr && c.netchan.qport == qport && Self::is_live_client_state(c.state)
+            })
+            .then_some(idx)
+    }
+
+    fn shutdown_async_log_writer(&mut self) {
+        if let Some(mut writer) = self.async_log_writer.take() {
+            writer.shutdown();
+        }
+    }
+
+    fn refresh_oob_cache(&mut self) {
+        if !self.oob_cache.dirty {
+            return;
+        }
+        self.oob_cache.info_base = self.build_info_response_info(None).to_wire_string();
+        self.oob_cache.status_info = self.build_serverinfo().to_wire_string();
+        self.oob_cache.status_players.clear();
+        for client in self.clients.iter().flatten() {
+            if !Self::is_live_client_state(client.state) {
+                continue;
+            }
+            let clean_name: String = client
+                .name()
+                .chars()
+                .filter(|c| !matches!(c, '"' | '\r' | '\n' | '\0'))
+                .collect();
+            let _ = writeln!(
+                self.oob_cache.status_players,
+                "{} {} \"{}\"",
+                client.score, client.ping_ms, clean_name
+            );
+        }
+        self.oob_cache.dirty = false;
+    }
+
     fn home_game_dir(&self) -> Option<PathBuf> {
         if self.config.fs_homepath.as_os_str().is_empty() {
             return None;
@@ -472,20 +773,8 @@ impl ServerState {
         None
     }
 
-    fn active_client_count(&self) -> usize {
-        self.clients
-            .iter()
-            .filter(|slot| {
-                slot.as_ref().is_some_and(|c| {
-                    matches!(
-                        c.state,
-                        ClientSlotState::Connected
-                            | ClientSlotState::Primed
-                            | ClientSlotState::Active
-                    )
-                })
-            })
-            .count()
+    const fn active_client_count(&self) -> usize {
+        self.active_client_count
     }
 
     fn effective_max_clients(&self) -> usize {
@@ -538,6 +827,9 @@ impl ServerState {
             }
             let _ = info.set(cvar.name(), cvar.value());
         }
+        if self.fingerprint_enabled && !info.contains_key("sv_privacyNotice") {
+            let _ = info.set("sv_privacyNotice", PRIVACY_DISCLOSURE_NOTICE);
+        }
         info
     }
 
@@ -589,12 +881,14 @@ impl ServerState {
         let systeminfo = self.build_systeminfo().to_wire_string();
         self.world.set_configstring(0, &serverinfo);
         self.world.set_configstring(CS_SYSTEMINFO, &systeminfo);
+        self.invalidate_oob_cache();
     }
 
     fn sync_and_broadcast_info_configstrings(&mut self, flags: CvarFlags) {
         if flags.contains(CvarFlags::SERVERINFO) {
             let serverinfo = self.build_serverinfo().to_wire_string();
             self.set_configstring(0, &serverinfo);
+            self.invalidate_oob_cache();
         }
         if flags.contains(CvarFlags::SYSTEMINFO) {
             let systeminfo = self.build_systeminfo().to_wire_string();
@@ -606,6 +900,7 @@ impl ServerState {
         if sync_server_config_cvar(&mut self.config, name, value) {
             self.master_dirty = true;
         }
+        self.invalidate_oob_cache();
         if name.eq_ignore_ascii_case("g_password") {
             let needpass = if self.config.g_password.is_empty() {
                 "0"
@@ -625,6 +920,15 @@ impl ServerState {
                 tracing::warn!("{w}");
             }
             self.effective_etgold_message = msg;
+        } else if name.eq_ignore_ascii_case("sv_demoRecord")
+            || name.eq_ignore_ascii_case("sv_demoMaxMiB")
+        {
+            self.demo_cvars_dirty = true;
+        } else if name.eq_ignore_ascii_case("sv_fingerprintEnabled") {
+            self.fingerprint_enabled = value.trim() != "0";
+            self.sync_and_broadcast_info_configstrings(CvarFlags::SERVERINFO);
+        } else if name.eq_ignore_ascii_case("sv_fingerprintAutoKick") {
+            self.fingerprint_auto_kick = value.trim() != "0";
         }
     }
 
@@ -673,24 +977,6 @@ impl ServerState {
             let _ = set_etgold_server_info(&mut info, self.mode, self.config.etgold_min_version);
         }
         info
-    }
-
-    fn status_players(&self) -> Vec<StatusPlayer> {
-        self.clients
-            .iter()
-            .flatten()
-            .filter(|c| {
-                matches!(
-                    c.state,
-                    ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
-                )
-            })
-            .map(|c| StatusPlayer {
-                score: c.score,
-                ping: c.ping_ms,
-                name: c.name().to_owned(),
-            })
-            .collect()
     }
 }
 
@@ -1165,6 +1451,37 @@ impl GameEngineBridge for ServerState {
             }
         };
         let handle = self.alloc_file_handle()?;
+        // Offload `FS_APPEND_SYNC` (e.g. `g_logSync 1` game logs) onto a bounded background writer
+        // thread so disk flushes never stall the simulation tick thread (#80).
+        if append && sync {
+            let initial_len = file.metadata().map_or(0, |m| m.len());
+            if self.async_log_writer.is_none() {
+                self.async_log_writer = AsyncAppendLogWriter::spawn();
+            }
+            if let Some(ref writer) = self.async_log_writer {
+                match writer.open(handle, file) {
+                    Ok(()) => {
+                        self.open_files.insert(
+                            handle,
+                            OpenGameFile::AsyncAppendSync {
+                                bytes_written: initial_len,
+                            },
+                        );
+                        return Some(handle);
+                    }
+                    Err(returned_file) => {
+                        self.open_files.insert(
+                            handle,
+                            OpenGameFile::Write {
+                                file: returned_file,
+                                sync,
+                            },
+                        );
+                        return Some(handle);
+                    }
+                }
+            }
+        }
         self.open_files
             .insert(handle, OpenGameFile::Write { file, sync });
         Some(handle)
@@ -1182,17 +1499,28 @@ impl GameEngineBridge for ServerState {
     }
 
     fn fs_write(&mut self, handle: i32, data: &[u8]) -> usize {
-        let Some(OpenGameFile::Write { file, sync }) = self.open_files.get_mut(&handle) else {
-            return 0;
-        };
-        if let Err(err) = file.write_all(data) {
-            tracing::warn!(handle, %err, "qagame G_FS_WRITE failed");
-            return 0;
+        match self.open_files.get_mut(&handle) {
+            Some(OpenGameFile::Write { file, sync }) => {
+                if let Err(err) = file.write_all(data) {
+                    tracing::warn!(handle, %err, "qagame G_FS_WRITE failed");
+                    return 0;
+                }
+                if *sync {
+                    let _ = file.flush();
+                }
+                data.len()
+            }
+            Some(OpenGameFile::AsyncAppendSync { bytes_written }) => {
+                if let Some(ref writer) = self.async_log_writer {
+                    writer.try_write(handle, data);
+                    *bytes_written = bytes_written.saturating_add(data.len() as u64);
+                    data.len()
+                } else {
+                    0
+                }
+            }
+            _ => 0,
         }
-        if *sync {
-            let _ = file.flush();
-        }
-        data.len()
     }
 
     fn fs_rename(&mut self, from: &str, to: &str) -> bool {
@@ -1255,6 +1583,7 @@ impl GameEngineBridge for ServerState {
                 };
                 if file.seek(pos).is_ok() { 0 } else { -1 }
             }
+            OpenGameFile::AsyncAppendSync { .. } => -1,
         }
     }
 
@@ -1269,12 +1598,23 @@ impl GameEngineBridge for ServerState {
                 .ok()
                 .and_then(|pos| i32::try_from(pos).ok())
                 .unwrap_or(-1),
+            OpenGameFile::AsyncAppendSync { bytes_written } => {
+                i32::try_from(*bytes_written).unwrap_or(-1)
+            }
         }
     }
 
     fn fs_close(&mut self, handle: i32) {
-        if let Some(OpenGameFile::Write { mut file, .. }) = self.open_files.remove(&handle) {
-            let _ = file.flush();
+        match self.open_files.remove(&handle) {
+            Some(OpenGameFile::Write { mut file, .. }) => {
+                let _ = file.flush();
+            }
+            Some(OpenGameFile::AsyncAppendSync { .. }) => {
+                if let Some(ref writer) = self.async_log_writer {
+                    writer.close(handle);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1409,15 +1749,28 @@ pub struct DedicatedServer {
     master: MasterManager,
     rcon_guard: RconGuard,
     oob_limiter: OobQueryLimiter,
+    interest_engine: InterestEngine,
+    callvote: CallVoteManager,
     suspicion: SuspicionTracker,
     demo_buffer: RollingDemoBuffer,
     admin_review: AdminReviewState,
     fingerprints: FingerprintStore,
+    fingerprint_matcher: FingerprintMatcher,
+    fingerprint_store_path: Option<PathBuf>,
+    last_fingerprint_purge_at: Instant,
     hosts: GameHostPair,
     game_initialized: bool,
     restart_time_ms: Option<i32>,
     last_restart_frame: Option<u64>,
-    rx_buf: Vec<u8>,
+    msg_writer: MsgWriter,
+    tx_buf: Vec<u8>,
+    tx_batch: Vec<(Vec<u8>, SocketAddr)>,
+    tx_pool: Vec<Vec<u8>>,
+    rx_batch_bufs: Vec<Vec<u8>>,
+    rx_batch_meta: Vec<(usize, SocketAddr)>,
+    reassembled_buf: Vec<u8>,
+    demo_players_scratch: Vec<PlayerState>,
+    visible_enemies_scratch: Vec<i32>,
     frame_count: u64,
     shutting_down: bool,
 }
@@ -1436,7 +1789,7 @@ impl DedicatedServer {
     ) -> Result<Self, ServerError> {
         let bind_addr = config.resolved_bind_addr().map_err(ServerError::Config)?;
         config.bind_addr = bind_addr;
-        let transport = UdpTransport::bind(bind_addr, UdpTransportConfig::default())?;
+        let transport = UdpTransport::bind(bind_addr, UdpTransportConfig::server())?;
         let vfs_cfg = VfsConfig {
             base_path: config.fs_basepath.clone(),
             home_path: config.fs_homepath.clone(),
@@ -1507,12 +1860,54 @@ impl DedicatedServer {
             .first()
             .map_or(EtGoldServerMode::Classic, MapDescriptor::required_mode);
 
+        let demo_enabled = cvars.get_i32("sv_demoRecord").unwrap_or(1) != 0;
+        let demo_max_mib = cvars
+            .get_i32("sv_demoMaxMiB")
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(DEFAULT_DEMO_BUFFER_MAX_BYTES / (1024 * 1024))
+            .clamp(1, 2048);
+        let mut demo_buffer = RollingDemoBuffer::default();
+        demo_buffer.set_enabled(demo_enabled);
+        demo_buffer.set_max_bytes(demo_max_mib.saturating_mul(1024 * 1024));
+
+        let fingerprint_enabled = cvars.get_i32("sv_fingerprintEnabled").unwrap_or(1) != 0;
+        let fingerprint_auto_kick = cvars.get_i32("sv_fingerprintAutoKick").unwrap_or(0) != 0;
+        let fingerprint_matcher = FingerprintMatcher {
+            auto_kick_high_confidence: fingerprint_auto_kick,
+            ..FingerprintMatcher::default()
+        };
+        let (fingerprints, fingerprint_store_path) = if config.fs_homepath.as_os_str().is_empty() {
+            (FingerprintStore::default(), None)
+        } else {
+            let path = FingerprintStore::default_store_path(&config.fs_homepath);
+            let store = FingerprintStore::load_or_default(
+                &path,
+                DEFAULT_RETENTION_DAYS,
+                DEFAULT_MAX_FINGERPRINT_RECORDS,
+            );
+            (store, Some(path))
+        };
+
+        let interest_threads = thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 8));
+        let now = Instant::now();
+
         let mut state = ServerState {
             config,
             cvars,
             vfs,
             world: ServerWorld::default(),
             clients,
+            client_index: HashMap::with_capacity(max_slots),
+            active_client_count: 0,
+            flat_baselines: Vec::new(),
+            oob_cache: OobReplyCache {
+                dirty: true,
+                ..OobReplyCache::default()
+            },
+            async_log_writer: None,
+            fingerprint_enabled,
+            fingerprint_auto_kick,
+            demo_cvars_dirty: false,
             pure_manifest,
             mode: initial_mode,
             effective_etgold_message,
@@ -1521,7 +1916,7 @@ impl DedicatedServer {
             snap_flag_server_bit: 0,
             checksum_feed,
             level_time_ms: 0,
-            started_at: Instant::now(),
+            started_at: now,
             cmd_args: CmdArgs::tokenize(""),
             pending_console_cmds: VecDeque::new(),
             pending_drops: Vec::new(),
@@ -1544,10 +1939,15 @@ impl DedicatedServer {
             master,
             rcon_guard: RconGuard::new(),
             oob_limiter: OobQueryLimiter::default(),
+            interest_engine: InterestEngine::new(DEFAULT_CELL_SIZE, interest_threads),
+            callvote: CallVoteManager::default(),
             suspicion: SuspicionTracker::default(),
-            demo_buffer: RollingDemoBuffer::default(),
+            demo_buffer,
             admin_review: AdminReviewState::new(),
-            fingerprints: FingerprintStore::default(),
+            fingerprints,
+            fingerprint_matcher,
+            fingerprint_store_path,
+            last_fingerprint_purge_at: now,
             hosts: GameHostPair {
                 classic: classic_game,
                 native: native_game,
@@ -1556,7 +1956,17 @@ impl DedicatedServer {
             game_initialized: false,
             restart_time_ms: None,
             last_restart_frame: None,
-            rx_buf: vec![0u8; MAX_PACKETLEN * 2],
+            msg_writer: MsgWriter::new(MAX_MSGLEN),
+            tx_buf: Vec::with_capacity(MAX_PACKETLEN + 64),
+            tx_batch: Vec::with_capacity(MAX_BATCH_SIZE),
+            tx_pool: Vec::with_capacity(MAX_BATCH_SIZE),
+            rx_batch_bufs: (0..MAX_BATCH_SIZE)
+                .map(|_| vec![0u8; MAX_PACKETLEN * 2])
+                .collect(),
+            rx_batch_meta: Vec::with_capacity(MAX_BATCH_SIZE),
+            reassembled_buf: Vec::with_capacity(MAX_MSGLEN),
+            demo_players_scratch: Vec::with_capacity(max_slots),
+            visible_enemies_scratch: Vec::with_capacity(64),
             frame_count: 0,
             shutting_down: false,
         })
@@ -1629,9 +2039,9 @@ impl DedicatedServer {
         &self.state.world.map_name
     }
 
-    /// Number of connected/primed/active clients.
+    /// Number of connected/primed/active clients (`O(1)` incremental count, #80).
     #[must_use]
-    pub fn active_client_count(&self) -> usize {
+    pub const fn active_client_count(&self) -> usize {
         self.state.active_client_count()
     }
 
@@ -1696,15 +2106,41 @@ impl DedicatedServer {
         &mut self.fingerprints
     }
 
-    /// Load a map from the VFS by [`MapDescriptor`] (resolving ETGold World `.egw` when
-    /// `descriptor.is_egw_world` or `maps/<name>.egw` is present, otherwise IBSP v47 `.bsp`),
-    /// decide Classic vs Native mode (#50), disconnect legacy clients on Classic -> Native
-    /// transitions (#50), and initialize the game module.
-    /// Describe `name` for a map change (`map` command or startup `+map`).
+    /// Active server-side callvote manager (scaled vote-kick, #81).
+    #[must_use]
+    pub const fn callvote(&self) -> &CallVoteManager {
+        &self.callvote
+    }
+
+    /// Privacy disclosure notice surfaced to players when fingerprinting is enabled (#82).
+    #[must_use]
+    pub const fn privacy_notice(&self) -> Option<&'static str> {
+        if self.state.fingerprint_enabled {
+            Some(PRIVACY_DISCLOSURE_NOTICE)
+        } else {
+            None
+        }
+    }
+
+    /// Most recent routed spatial sound cues (exact if visible, quantized if occluded) for
+    /// `slot_idx` (#71).
+    #[must_use]
+    pub fn last_routed_sounds(&self, slot_idx: usize) -> &[QuantizedSoundOrigin] {
+        self.state
+            .clients
+            .get(slot_idx)
+            .and_then(Option::as_ref)
+            .map_or(&[], |c| c.routed_sounds.as_slice())
+    }
+
+    /// Describe `name` for a map change (`map` command or startup `+map`), auto-detecting
+    /// ETGold World (`.egw`) maps and `vehicle_spawn` entities in both `.egw` and `.bsp` maps
+    /// (#50, #73).
     ///
     /// As in ET, the latched `sv_maxclients` and `g_gametype` take effect on the map change, so
     /// `set sv_maxclients 128; map oasis` enters Native mode and a later `set sv_maxclients 32;
-    /// map oasis` returns to Classic. An ETGold World (`maps/<name>.egw`) is always Native.
+    /// map oasis` returns to Classic. An ETGold World (`maps/<name>.egw`) or any map containing
+    /// `vehicle_spawn` entities is always Native.
     pub fn map_descriptor(&mut self, name: &str) -> MapDescriptor {
         let cvars = &mut self.state.cvars;
         cvars.apply_latched_cvar("sv_maxclients");
@@ -1718,16 +2154,38 @@ impl DedicatedServer {
         let gametype = cvars
             .get("g_gametype")
             .map_or(self.state.config.gametype, |c| c.as_i32());
+        let egw_path = format!("maps/{name}.egw");
+        let is_egw_world = self.state.vfs.exists_discoverable(&egw_path);
+        let uses_vehicles = if is_egw_world {
+            self.state
+                .vfs
+                .read_discoverable_bytes(&egw_path)
+                .ok()
+                .and_then(|bytes| {
+                    let text = etgold_vfs::decode_et_text(&bytes);
+                    EgwManifest::parse(&text).ok()
+                })
+                .is_some_and(|manifest| !parse_vehicle_spawns(&manifest.entity_string).is_empty())
+        } else {
+            let bsp_path = format!("maps/{name}.bsp");
+            self.state
+                .vfs
+                .read_discoverable_bytes(&bsp_path)
+                .ok()
+                .and_then(|bytes| {
+                    let lump = bsp_entity_lump_slice(&bytes)?;
+                    let entity_text = etgold_vfs::decode_et_text(lump);
+                    Some(!parse_vehicle_spawns(&entity_text).is_empty())
+                })
+                .unwrap_or(false)
+        };
         let mut desc = MapDescriptor {
             name: name.to_owned(),
-            is_egw_world: self
-                .state
-                .vfs
-                .exists_discoverable(&format!("maps/{name}.egw")),
+            is_egw_world,
             max_clients,
             max_entities: CLASSIC_MAX_GENTITIES,
             gametype,
-            uses_vehicles: false,
+            uses_vehicles,
         };
         if desc.required_mode() == EtGoldServerMode::Native {
             desc.max_entities = NATIVE_MAX_GENTITIES;
@@ -1735,6 +2193,10 @@ impl DedicatedServer {
         desc
     }
 
+    /// Load a map from the VFS by [`MapDescriptor`] (resolving ETGold World `.egw` when
+    /// `descriptor.is_egw_world` or `maps/<name>.egw` is present, otherwise IBSP v47 `.bsp`),
+    /// decide Classic vs Native mode (#50, #73), disconnect legacy clients on Classic -> Native
+    /// transitions (#50), and initialize the game module.
     pub fn load_map_from_vfs(&mut self, descriptor: &MapDescriptor) -> Result<(), ServerError> {
         let egw_path = format!("maps/{}.egw", descriptor.name);
         if descriptor.is_egw_world || self.state.vfs.exists_discoverable(&egw_path) {
@@ -1748,6 +2210,7 @@ impl DedicatedServer {
             let manifest_text = etgold_vfs::decode_et_text(&manifest_bytes);
             let manifest = EgwManifest::parse(&manifest_text)
                 .map_err(|err| ServerError::Config(err.to_string()))?;
+            let has_vehicles = !parse_vehicle_spawns(&manifest.entity_string).is_empty();
             let mut tile_data = Vec::with_capacity(manifest.tiles.len());
             for tile in &manifest.tiles {
                 let bytes = self
@@ -1762,6 +2225,7 @@ impl DedicatedServer {
             let world = EgwCollisionWorld::from_manifest(&manifest, tile_data);
             let mut egw_desc = descriptor.clone();
             egw_desc.is_egw_world = true;
+            egw_desc.uses_vehicles = egw_desc.uses_vehicles || has_vehicles;
             egw_desc.max_entities = egw_desc.max_entities.max(NATIVE_MAX_GENTITIES);
             return self.load_map_with_world(&egw_desc, Box::new(world));
         }
@@ -1776,7 +2240,14 @@ impl DedicatedServer {
             .map_err(|_| ServerError::MapNotFound(descriptor.name.clone()))?;
         let bsp = BspMap::parse(&raw_bytes)?;
         let raw_entities = extract_raw_entity_lump(&raw_bytes, &bsp);
+        let has_vehicles = !parse_vehicle_spawns(&raw_entities).is_empty();
         let world = IbspCollisionWorld::from_bsp(&bsp, raw_entities);
+        if has_vehicles && !descriptor.uses_vehicles {
+            let mut bsp_desc = descriptor.clone();
+            bsp_desc.uses_vehicles = true;
+            bsp_desc.max_entities = bsp_desc.max_entities.max(NATIVE_MAX_GENTITIES);
+            return self.load_map_with_world(&bsp_desc, Box::new(world));
+        }
         self.load_map_with_world(descriptor, Box::new(world))
     }
 
@@ -1803,30 +2274,35 @@ impl DedicatedServer {
             self.state.fs_close(handle);
         }
 
-        // Classic -> Native transition (#50, plan §3.4): disconnect every connected legacy client
-        // with a reliable `disconnect "<message>"` command BEFORE switching map state.
+        // Prevent cross-map evidence clip contamination (#77) and clear any active vote (#81).
+        self.demo_buffer.clear();
+        self.callvote.reset(&mut self.state);
+
+        // Classic -> Native transition (#50, #70, plan §3.4): disconnect every connected legacy or
+        // Native-incompatible client with a reliable `disconnect "<message>"` command BEFORE
+        // switching map state (so the packet is still encoded with their Classic profile).
         if prev_mode == EtGoldServerMode::Classic && next_mode == EtGoldServerMode::Native {
             let reason = self.state.effective_etgold_message.clone();
-            for slot in self.state.clients.iter_mut() {
-                if let Some(client) = slot.as_mut()
-                    && client.is_legacy_client()
-                    && matches!(
-                        client.state,
-                        ClientSlotState::Connected
-                            | ClientSlotState::Primed
-                            | ClientSlotState::Active
-                    )
-                {
-                    let addr = client.addr;
-                    let dgrams = client.drop_with_reason(&reason, now);
-                    for dgram in dgrams {
-                        let _ = self.transport.send_to(&dgram, addr);
-                    }
+            let min_ver = self.state.config.etgold_min_version;
+            let to_drop: Vec<usize> = self
+                .state
+                .clients
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, slot)| {
+                    let c = slot.as_ref()?;
+                    (ServerState::is_live_client_state(c.state) && !c.is_native_compatible(min_ver))
+                        .then_some(idx)
+                })
+                .collect();
+            for slot_idx in to_drop {
+                let addr = self.state.clients[slot_idx].as_ref().map(|c| c.addr);
+                if self.drop_client_slot(slot_idx, &reason, now) {
                     tracing::info!(
-                        client_num = client.client_num,
-                        %addr,
+                        client_num = slot_idx,
+                        ?addr,
                         map = %descriptor.name,
-                        "dropped legacy client on Classic -> Native map change"
+                        "dropped legacy/incompatible client on Classic -> Native map change"
                     );
                 }
             }
@@ -1848,6 +2324,7 @@ impl DedicatedServer {
         self.state.fatal_game_error = None;
         self.state.tag_files.clear();
         self.state.sounds.clear();
+        self.state.flat_baselines.clear();
         self.state.world.replace_map(&descriptor.name, collision);
 
         // Resize client table for the new map's max_clients. When transitioning from a larger
@@ -1864,23 +2341,13 @@ impl DedicatedServer {
         self.state.config.max_entities = descriptor.max_entities;
         self.state.config.gametype = descriptor.gametype;
         if self.state.clients.len() > target_slots {
-            for slot in &mut self.state.clients[target_slots..] {
-                if let Some(client) = slot.as_mut()
-                    && matches!(
-                        client.state,
-                        ClientSlotState::Connected
-                            | ClientSlotState::Primed
-                            | ClientSlotState::Active
-                    )
-                {
-                    let addr = client.addr;
-                    for dgram in client
-                        .drop_with_reason("Server switched to a map with fewer player slots", now)
-                    {
-                        let _ = self.transport.send_to(&dgram, addr);
-                    }
-                }
-                *slot = None;
+            for slot_idx in target_slots..self.state.clients.len() {
+                let _ = self.drop_client_slot(
+                    slot_idx,
+                    "Server switched to a map with fewer player slots",
+                    now,
+                );
+                self.state.remove_client_slot(slot_idx);
             }
             self.state.clients.truncate(target_slots);
         } else if self.state.clients.len() < target_slots {
@@ -1900,16 +2367,15 @@ impl DedicatedServer {
             .cvars
             .force_set("sv_serverid", &self.state.server_id.to_string());
 
-        // Reset remaining connected (ETGold or Classic) clients for the new map gamestate.
+        // Reset remaining connected (ETGold or Classic) clients for the new map gamestate and
+        // switch their wire `ProtocolProfile` in lockstep with the new map's mode (#70).
         let mut surviving_slots = Vec::new();
         for (slot_idx, slot) in self.state.clients.iter_mut().enumerate() {
             if let Some(client) = slot.as_mut()
-                && matches!(
-                    client.state,
-                    ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
-                )
+                && ServerState::is_live_client_state(client.state)
             {
                 client.reset_for_map_change();
+                client.update_profile_for_mode(next_mode);
                 client.pure_verified = !self.state.config.sv_pure;
                 surviving_slots.push(slot_idx);
             }
@@ -1934,15 +2400,20 @@ impl DedicatedServer {
         // Populate static entity baselines (`SV_CreateBaseline`) after map-load settle frames (#64).
         let baseline_entities = self.hosts.active().snapshot_entities();
         self.state.world.populate_baselines(&baseline_entities);
+        self.state.rebuild_flat_baselines();
         self.state
             .pure_manifest
             .refresh_referenced_from_vfs(&self.state.vfs);
         self.state.sync_info_configstrings();
 
         // Re-register surviving clients with the newly initialized game host (matching
-        // `SV_SpawnServer` `GAME_CLIENT_CONNECT(..., firstTime = false)`) and proactively send
-        // the new map's gamestate (#66).
+        // `SV_SpawnServer` `GAME_CLIENT_CONNECT(..., firstTime = false)`), calibrate their timing
+        // guards to the settled `level_time_ms` (#72), and send the new map's gamestate (#66).
+        let settled_time_ms = self.state.level_time_ms;
         for slot_idx in surviving_slots {
+            if let Some(client) = self.state.clients[slot_idx].as_mut() {
+                client.timing_guard.reset_for_active(settled_time_ms);
+            }
             match self.hosts.active_mut().client_connect(
                 slot_idx as i32,
                 false,
@@ -1953,12 +2424,7 @@ impl DedicatedServer {
                     self.send_gamestate_to_client(slot_idx, now);
                 }
                 Ok(Some(reason)) => {
-                    if let Some(client) = self.state.clients[slot_idx].as_mut() {
-                        let addr = client.addr;
-                        for dgram in client.drop_with_reason(&reason, now) {
-                            let _ = self.transport.send_to(&dgram, addr);
-                        }
-                    }
+                    let _ = self.drop_client_slot(slot_idx, &reason, now);
                 }
                 Err(err) => {
                     tracing::warn!(
@@ -1966,13 +2432,8 @@ impl DedicatedServer {
                         %err,
                         "GAME_CLIENT_CONNECT failed for surviving client after map change"
                     );
-                    if let Some(client) = self.state.clients[slot_idx].as_mut() {
-                        let addr = client.addr;
-                        let reason = format!("Reconnect failed on map change: {err}");
-                        for dgram in client.drop_with_reason(&reason, now) {
-                            let _ = self.transport.send_to(&dgram, addr);
-                        }
-                    }
+                    let reason = format!("Reconnect failed on map change: {err}");
+                    let _ = self.drop_client_slot(slot_idx, &reason, now);
                 }
             }
         }
@@ -1989,14 +2450,15 @@ impl DedicatedServer {
         Ok(())
     }
 
-    /// Drain incoming UDP datagrams (bounded by [`MAX_DATAGRAMS_PER_FRAME`]), process OOB and
-    /// sequenced client messages, step the game frame, emit snapshots/downloads, and send due
-    /// master heartbeats.
+    /// Drain incoming UDP datagrams (bounded and scaled by `max_clients`), process OOB and
+    /// sequenced client messages, step the game frame, evaluate combat suspicion/votes, emit
+    /// snapshots/downloads, and send due master heartbeats.
     pub fn tick(&mut self, dt_ms: i32, now: Instant) -> Result<(), ServerError> {
         if self.shutting_down {
             return Ok(());
         }
 
+        self.sync_runtime_cvars_if_dirty();
         self.poll_network(now);
         self.process_pending_drops(now);
         self.process_pending_console_commands(now);
@@ -2011,11 +2473,38 @@ impl DedicatedServer {
         self.hosts
             .active_mut()
             .run_frame(self.state.level_time_ms, &mut self.state)?;
+        self.drain_and_evaluate_combat_events();
+        if self.callvote.is_active() {
+            let active = self.state.active_client_count();
+            self.callvote
+                .tick(self.state.level_time_ms, active, &mut self.state);
+        }
         self.process_pending_drops(now);
 
+        // Passive suspicion decay once per second (every 20 ticks at 20 Hz, #81).
+        if self.frame_count.is_multiple_of(20) {
+            self.suspicion.decay_all(self.state.level_time_ms);
+        }
+        self.periodic_fingerprint_maintenance(now);
+
         self.expire_zombies_and_timeouts(now);
-        self.record_demo_frame();
-        self.send_client_messages(now);
+
+        // Fetch `snapshot_entities_with_meta()` ONCE per tick and share it between
+        // `record_demo_frame` and `send_client_messages_with_entries` (#77).
+        let has_snapshot_clients = self.state.clients.iter().flatten().any(|c| {
+            matches!(c.state, ClientSlotState::Primed | ClientSlotState::Active)
+                && !c.has_unsent_fragments()
+        });
+        let need_demo = self.demo_buffer.is_enabled() && self.state.active_client_count() > 0;
+        let snapshot_entries = if has_snapshot_clients || need_demo {
+            self.hosts.active().snapshot_entities_with_meta()
+        } else {
+            Vec::new()
+        };
+        if need_demo {
+            self.record_demo_frame(&snapshot_entries);
+        }
+        self.send_client_messages_with_entries(now, &snapshot_entries);
 
         self.sync_master_if_dirty();
         for (target, pkt) in self.master.poll_due(now) {
@@ -2048,7 +2537,27 @@ impl DedicatedServer {
             out.push_str(&part);
         }
         self.sync_master_if_dirty();
+        self.sync_runtime_cvars_if_dirty();
         out
+    }
+
+    fn sync_runtime_cvars_if_dirty(&mut self) {
+        self.fingerprint_matcher.auto_kick_high_confidence = self.state.fingerprint_auto_kick;
+        if !self.state.demo_cvars_dirty {
+            return;
+        }
+        self.state.demo_cvars_dirty = false;
+        let enabled = self.state.cvars.get_i32("sv_demoRecord").unwrap_or(1) != 0;
+        let max_mib = self
+            .state
+            .cvars
+            .get_i32("sv_demoMaxMiB")
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(DEFAULT_DEMO_BUFFER_MAX_BYTES / (1024 * 1024))
+            .clamp(1, 2048);
+        self.demo_buffer.set_enabled(enabled);
+        self.demo_buffer
+            .set_max_bytes(max_mib.saturating_mul(1024 * 1024));
     }
 
     fn sync_master_if_dirty(&mut self) {
@@ -2063,18 +2572,24 @@ impl DedicatedServer {
         }
     }
 
-    /// Idempotently disconnect and zombie a single client slot, notifying `qagame` once when
-    /// initialized, transmitting reliable `disconnect "<reason>"` datagrams, and clearing any
-    /// active download (#66).
+    /// Idempotently disconnect and zombie a single client slot, capturing a final fingerprint
+    /// estimate (#82), notifying `qagame` once when initialized, transmitting reliable
+    /// `disconnect "<reason>"` datagrams, updating the `O(1)` lookup index / active count (#80),
+    /// and cleaning up suspicion, admin review, and active kick vote state (#81).
     fn drop_client_slot(&mut self, slot_idx: usize, reason: &str, now: Instant) -> bool {
-        let is_live = self
+        let Some((addr, qport)) = self
             .state
             .clients
             .get(slot_idx)
             .and_then(Option::as_ref)
-            .is_some_and(|c| !matches!(c.state, ClientSlotState::Free | ClientSlotState::Zombie));
-        if !is_live {
+            .and_then(|c| {
+                ServerState::is_live_client_state(c.state).then_some((c.addr, c.netchan.qport))
+            })
+        else {
             return false;
+        };
+        if self.state.fingerprint_enabled {
+            self.update_client_fingerprint(slot_idx, current_unix_epoch_secs(), false);
         }
         if self.game_initialized {
             let _ = self
@@ -2083,13 +2598,19 @@ impl DedicatedServer {
                 .client_disconnect(slot_idx as i32, &mut self.state);
         }
         if let Some(Some(client)) = self.state.clients.get_mut(slot_idx) {
-            let addr = client.addr;
             let dgrams = client.drop_with_reason(reason, now);
             for d in dgrams {
                 let _ = self.transport.send_to(&d, addr);
             }
             client.download = None;
         }
+        self.state
+            .mark_client_zombie_in_index(slot_idx, addr, qport, true);
+        self.suspicion.remove_client(slot_idx as i32);
+        self.admin_review.remove_client(slot_idx as i32);
+        let remaining_active = self.state.active_client_count();
+        self.callvote
+            .client_disconnected(slot_idx as i32, remaining_active, &mut self.state);
         true
     }
 
@@ -2099,7 +2620,7 @@ impl DedicatedServer {
             .clients
             .get(slot_idx)
             .and_then(Option::as_ref)
-            .is_some_and(|c| !matches!(c.state, ClientSlotState::Free | ClientSlotState::Zombie));
+            .is_some_and(|c| ServerState::is_live_client_state(c.state));
         live && !self
             .state
             .pending_drops
@@ -2430,9 +2951,8 @@ impl DedicatedServer {
                     None
                 } else {
                     let not_warmup = req_gs != 2;
-                    if (cur_gs == 4 || cur_gs == 3) && not_warmup {
-                        None
-                    } else if cur_gs == 5 && req_gs != 4 && not_warmup {
+                    if ((cur_gs == 4 || cur_gs == 3) || (cur_gs == 5 && req_gs != 4)) && not_warmup
+                    {
                         None
                     } else if req_gs == 5 {
                         Some(2)
@@ -2550,6 +3070,218 @@ impl DedicatedServer {
             }
             return "No nextmap configured.\n".to_owned();
         }
+        if cmd.eq_ignore_ascii_case("review") || cmd.eq_ignore_ascii_case("review_list") {
+            let flagged = self.admin_review.flagged_players();
+            if flagged.is_empty() {
+                return "No flagged players in review queue.\n".to_owned();
+            }
+            let mut out = String::from("slot score  clips reports name\n");
+            for entry in flagged {
+                let clips: Vec<String> = entry.clip_ids.iter().map(u64::to_string).collect();
+                let _ = writeln!(
+                    out,
+                    "{:<4} {:<6.1} [{}] ({}) {}",
+                    entry.client_num,
+                    entry.suspicion_score,
+                    clips.join(","),
+                    entry.reports.len(),
+                    entry.player_name
+                );
+            }
+            return out;
+        }
+        if cmd.eq_ignore_ascii_case("review_clip") {
+            if args.argc() < 2 {
+                return "Usage: review_clip <clip_id> [save]\n".to_owned();
+            }
+            let Ok(clip_id) = args.argv(1).parse::<u64>() else {
+                return "Invalid clip_id.\n".to_owned();
+            };
+            let Some(clip) = self.admin_review.clip(clip_id) else {
+                return format!("Evidence clip #{clip_id} not found.\n");
+            };
+            let mut out = format!(
+                "Clip #{}: slot={} map={} window={}..{}ms frames={} bytes={} reason=\"{}\"\n",
+                clip.clip_id,
+                clip.subject_client,
+                clip.map_name,
+                clip.start_time_ms,
+                clip.end_time_ms,
+                clip.frames.len(),
+                clip.estimated_bytes(),
+                clip.reason
+            );
+            if args.argc() >= 3
+                && args.argv(2).eq_ignore_ascii_case("save")
+                && let Some(home_dir) = self.state.home_game_dir()
+            {
+                let path = home_dir
+                    .join("evidence_clips")
+                    .join(format!("clip_{clip_id}.egcl"));
+                let _ = clip.flush_to_path_async(path.clone());
+                let _ = writeln!(out, "Queued async clip flush to {}", path.display());
+            }
+            return out;
+        }
+        if cmd.eq_ignore_ascii_case("review_clear") {
+            if args.argc() < 2 {
+                return "Usage: review_clear <slot>\n".to_owned();
+            }
+            let Ok(target_slot) = args.argv(1).parse::<i32>() else {
+                return "Invalid client slot.\n".to_owned();
+            };
+            let cleared = self.admin_review.clear_flag(target_slot);
+            self.suspicion.clear_flag(target_slot);
+            return if cleared {
+                format!("Cleared review flag for client {target_slot}.\n")
+            } else {
+                format!("Client {target_slot} was not flagged.\n")
+            };
+        }
+        if cmd.eq_ignore_ascii_case("spectate_flag") {
+            if args.argc() < 2 {
+                return "Usage: spectate_flag <admin_slot> [target_slot|next|off]\n".to_owned();
+            }
+            let Ok(admin_slot) = args.argv(1).parse::<i32>() else {
+                return "Invalid admin slot.\n".to_owned();
+            };
+            let target = if args.argc() < 3 || args.argv(2).eq_ignore_ascii_case("off") {
+                None
+            } else if args.argv(2).eq_ignore_ascii_case("next") {
+                self.admin_review
+                    .flagged_players()
+                    .first()
+                    .map(|entry| entry.client_num)
+            } else {
+                match args.argv(2).parse::<i32>() {
+                    Ok(t) => Some(t),
+                    Err(_) => return "Invalid target slot.\n".to_owned(),
+                }
+            };
+            self.admin_review
+                .set_first_person_spectate(admin_slot, target);
+            return match target {
+                Some(t) => format!("Admin {admin_slot} now spectating flagged client {t}.\n"),
+                None => format!("Cleared first-person spectate target for admin {admin_slot}.\n"),
+            };
+        }
+        if cmd.eq_ignore_ascii_case("fp_list") || cmd.eq_ignore_ascii_case("fp_bans") {
+            let now_epoch = current_unix_epoch_secs();
+            let bans = self.fingerprints.active_bans(now_epoch);
+            let mut out = format!(
+                "Fingerprints stored: {} (active bans: {})\n",
+                self.fingerprints.len(),
+                bans.len()
+            );
+            for (id, fp) in bans {
+                let _ = writeln!(
+                    out,
+                    "  {id} subnet={} expires={} clip={:?} names=[{}]",
+                    fp.network.subnet.to_bucket_string(),
+                    fp.ban_expires_epoch_secs.unwrap_or(0),
+                    fp.evidence_clip_id,
+                    fp.identity.names.join(", ")
+                );
+            }
+            return out;
+        }
+        if cmd.eq_ignore_ascii_case("fp_ban") {
+            if args.argc() < 2 {
+                return "Usage: fp_ban <slot_or_record_id> [days] [clip_id]\n".to_owned();
+            }
+            let target = args.argv(1).to_owned();
+            let days = if args.argc() >= 3 {
+                args.argv(2)
+                    .parse::<u64>()
+                    .unwrap_or(DEFAULT_FP_BAN_DAYS)
+                    .clamp(1, 3650)
+            } else {
+                DEFAULT_FP_BAN_DAYS
+            };
+            let clip_id = if args.argc() >= 4 {
+                args.argv(3).parse::<u64>().ok()
+            } else {
+                None
+            };
+            let now_epoch = current_unix_epoch_secs();
+            let expires = now_epoch.saturating_add(days.saturating_mul(SECS_PER_DAY));
+            let resolved_slot = target.parse::<usize>().ok().filter(|&idx| {
+                self.state
+                    .clients
+                    .get(idx)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|c| ServerState::is_live_client_state(c.state))
+            });
+            let record_id = if let Some(slot_idx) = resolved_slot {
+                self.update_client_fingerprint(slot_idx, now_epoch, false);
+                self.state.clients[slot_idx]
+                    .as_ref()
+                    .and_then(|c| c.fingerprint_id.clone())
+            } else {
+                Some(target.clone())
+            };
+            let Some(record_id) = record_id else {
+                return format!("No fingerprint record associated with '{target}'.\n");
+            };
+            if !self
+                .fingerprints
+                .set_ban(&record_id, Some(expires), clip_id)
+            {
+                return format!("Fingerprint record '{record_id}' not found.\n");
+            }
+            self.persist_fingerprints();
+            if let Some(slot_idx) = resolved_slot {
+                let _ = self.drop_client_slot(slot_idx, "Banned from server", now);
+            }
+            return format!("Banned fingerprint '{record_id}' for {days} day(s).\n");
+        }
+        if cmd.eq_ignore_ascii_case("fp_unban") {
+            if args.argc() < 2 {
+                return "Usage: fp_unban <record_id>\n".to_owned();
+            }
+            let record_id = args.argv(1).to_owned();
+            if !self.fingerprints.set_ban(&record_id, None, None) {
+                return format!("Fingerprint record '{record_id}' not found.\n");
+            }
+            self.persist_fingerprints();
+            return format!("Cleared ban on fingerprint '{record_id}'.\n");
+        }
+        if cmd.eq_ignore_ascii_case("fp_export") {
+            if args.argc() < 3 {
+                return "Usage: fp_export <record_id> <shared_secret> [reason]\n".to_owned();
+            }
+            let record_id = args.argv(1);
+            let secret = args.argv(2);
+            let reason = if args.argc() >= 4 {
+                args.args_from(3)
+            } else {
+                "banned".to_owned()
+            };
+            let Some(fp) = self.fingerprints.get(record_id) else {
+                return format!("Fingerprint record '{record_id}' not found.\n");
+            };
+            let expires = fp.ban_expires_epoch_secs.unwrap_or_else(|| {
+                current_unix_epoch_secs().saturating_add(DEFAULT_FP_BAN_DAYS * SECS_PER_DAY)
+            });
+            let entry = SharedBanEntry::from_fingerprint(fp, secret.as_bytes(), reason, expires);
+            return format!(
+                "SharedBanEntry record={record_id} subnet_hash={} handshake_hash={} \
+                 clock_skew={} input_step={} clip={:?} expires={}\n",
+                entry.subnet_hash,
+                entry.handshake_hash,
+                entry.clock_skew_hashes.is_some(),
+                entry.input_step_hashes.is_some(),
+                entry.evidence_clip_id,
+                entry.expires_epoch_secs
+            );
+        }
+        if cmd.eq_ignore_ascii_case("fp_purge") {
+            let purged = self.fingerprints.purge_expired(current_unix_epoch_secs());
+            if purged > 0 {
+                self.persist_fingerprints();
+            }
+            return format!("Purged {purged} expired fingerprint record(s).\n");
+        }
 
         // Delegate to game host console command handler.
         self.state.cmd_args = args;
@@ -2577,8 +3309,9 @@ impl DedicatedServer {
         }
     }
 
-    /// Perform a clean server shutdown: notify clients, shut down the game module, and emit
-    /// `heartbeat flatline\n` to every configured master server.
+    /// Perform a clean server shutdown: notify clients, persist fingerprints, shut down the game
+    /// module, flush async log writers, and emit `heartbeat flatline\n` to every configured master
+    /// server.
     pub fn shutdown(&mut self, now: Instant) {
         if self.shutting_down {
             return;
@@ -2587,6 +3320,8 @@ impl DedicatedServer {
         for slot_idx in 0..self.state.clients.len() {
             let _ = self.drop_client_slot(slot_idx, "Server quit", now);
         }
+        self.callvote.clear_local();
+        self.persist_fingerprints();
         if self.game_initialized {
             self.hosts.active_mut().shutdown(false, &mut self.state);
             self.game_initialized = false;
@@ -2595,6 +3330,7 @@ impl DedicatedServer {
         for handle in open_handles {
             self.state.fs_close(handle);
         }
+        self.state.shutdown_async_log_writer();
         self.sync_master_if_dirty();
         for (target, pkt) in self.master.build_shutdown_packets() {
             let _ = self.transport.send_to(&pkt, target);
@@ -2609,26 +3345,86 @@ impl DedicatedServer {
     }
 
     fn poll_network(&mut self, now: Instant) {
-        for _ in 0..MAX_DATAGRAMS_PER_FRAME {
-            let recv = match self.transport.try_recv_from(&mut self.rx_buf) {
-                Ok(Some(pkt)) => pkt,
-                Ok(None) => break,
+        let max_datagrams =
+            MAX_DATAGRAMS_PER_FRAME.max(self.state.effective_max_clients().saturating_mul(32));
+        let mut processed = 0usize;
+        while processed < max_datagrams {
+            let batch_cap = (max_datagrams - processed).min(self.rx_batch_bufs.len());
+            let count = match self.transport.recv_batch(
+                &mut self.rx_batch_bufs[..batch_cap],
+                &mut self.rx_batch_meta,
+            ) {
+                Ok(0) => break,
+                Ok(n) => n,
                 Err(err) => {
-                    tracing::debug!(%err, "UDP receive error");
+                    tracing::debug!(%err, "UDP batch receive error");
                     break;
                 }
             };
-            let (len, from) = recv;
-            if len == 0 {
-                continue;
+            for i in 0..count {
+                let (len, from) = self.rx_batch_meta[i];
+                if len == 0 {
+                    continue;
+                }
+                let pkt = std::mem::take(&mut self.rx_batch_bufs[i]);
+                let slice = &pkt[..len.min(pkt.len())];
+                if is_oob_packet(slice) {
+                    self.handle_oob_packet(slice, from, now);
+                } else {
+                    self.handle_client_packet(slice, from, now);
+                }
+                self.rx_batch_bufs[i] = pkt;
             }
-            let packet = self.rx_buf[..len].to_vec();
-            if is_oob_packet(&packet) {
-                self.handle_oob_packet(&packet, from, now);
-            } else {
-                self.handle_client_packet(&packet, from, now);
+            processed += count;
+            if count < batch_cap {
+                break;
             }
         }
+    }
+
+    fn send_cached_info_response(&mut self, challenge: Option<&str>, to: SocketAddr) {
+        self.state.refresh_oob_cache();
+        self.tx_buf.clear();
+        self.tx_buf.extend_from_slice(&OOB_HEADER);
+        self.tx_buf.extend_from_slice(b"infoResponse\n");
+        let base_start = self.tx_buf.len();
+        self.tx_buf
+            .extend_from_slice(self.state.oob_cache.info_base.as_bytes());
+        if let Some(ch) = challenge.filter(|c| is_valid_oob_challenge(c)) {
+            let suffix_len = 11 + ch.len(); // `\challenge\` + ch
+            if self.tx_buf.len() + suffix_len <= MAX_PACKETLEN {
+                self.tx_buf.extend_from_slice(b"\\challenge\\");
+                self.tx_buf.extend_from_slice(ch.as_bytes());
+            }
+        }
+        truncate_oob_infostring(&mut self.tx_buf, base_start, MAX_PACKETLEN);
+        let _ = self.transport.send_to(&self.tx_buf, to);
+    }
+
+    fn send_cached_status_response(&mut self, challenge: Option<&str>, to: SocketAddr) {
+        self.state.refresh_oob_cache();
+        self.tx_buf.clear();
+        self.tx_buf.extend_from_slice(&OOB_HEADER);
+        self.tx_buf.extend_from_slice(b"statusResponse\n");
+        let info_start = self.tx_buf.len();
+        self.tx_buf
+            .extend_from_slice(self.state.oob_cache.status_info.as_bytes());
+        if let Some(ch) = challenge.filter(|c| is_valid_oob_challenge(c)) {
+            let suffix_len = 11 + ch.len();
+            if self.tx_buf.len() + suffix_len < MAX_PACKETLEN {
+                self.tx_buf.extend_from_slice(b"\\challenge\\");
+                self.tx_buf.extend_from_slice(ch.as_bytes());
+            }
+        }
+        truncate_oob_infostring(&mut self.tx_buf, info_start, MAX_PACKETLEN - 1);
+        self.tx_buf.push(b'\n');
+        for line in self.state.oob_cache.status_players.split_inclusive('\n') {
+            if self.tx_buf.len() + line.len() > MAX_PACKETLEN {
+                break;
+            }
+            self.tx_buf.extend_from_slice(line.as_bytes());
+        }
+        let _ = self.transport.send_to(&self.tx_buf, to);
     }
 
     fn handle_oob_packet(&mut self, packet: &[u8], from: SocketAddr, now: Instant) {
@@ -2645,21 +3441,13 @@ impl DedicatedServer {
                 if !self.oob_limiter.allow(from.ip(), now) {
                     return;
                 }
-                let info = self.state.build_info_response_info(challenge.as_deref());
-                let reply = build_info_response(&info);
-                let _ = self.transport.send_to(&reply, from);
+                self.send_cached_info_response(challenge.as_deref(), from);
             }
             ServerOobRequest::GetStatus { challenge } => {
                 if !self.oob_limiter.allow(from.ip(), now) {
                     return;
                 }
-                let mut info = self.state.build_serverinfo();
-                if let Some(ch) = challenge {
-                    let _ = info.set("challenge", &ch);
-                }
-                let players = self.state.status_players();
-                let reply = build_status_response(&info, &players);
-                let _ = self.transport.send_to(&reply, from);
+                self.send_cached_status_response(challenge.as_deref(), from);
             }
             ServerOobRequest::GetChallenge { .. } => {
                 if let Some(challenge) = self.challenges.issue(from, now) {
@@ -2668,7 +3456,7 @@ impl DedicatedServer {
                 }
             }
             ServerOobRequest::Connect(userinfo) => {
-                self.handle_direct_connect(userinfo, from, now);
+                self.handle_direct_connect(userinfo, from, packet.len(), now);
             }
             ServerOobRequest::Rcon { password, command } => {
                 match self.rcon_guard.check(
@@ -2701,7 +3489,13 @@ impl DedicatedServer {
         }
     }
 
-    fn handle_direct_connect(&mut self, mut userinfo: InfoString, from: SocketAddr, now: Instant) {
+    fn handle_direct_connect(
+        &mut self,
+        mut userinfo: InfoString,
+        from: SocketAddr,
+        packet_len: usize,
+        now: Instant,
+    ) {
         // 0. Validate raw InfoString structure and length (#66).
         if !InfoString::validate(&userinfo.to_wire_string()) {
             let reply = build_oob_print_reply("Invalid userinfo.\n");
@@ -2733,15 +3527,56 @@ impl DedicatedServer {
             return;
         }
 
-        // 3. Native-mode legacy client gate (#50, plan §3.3):
-        //    Reject clients without the `etgold` userinfo key using `print\n[err_dialog]<msg>\n`.
-        //    NEVER use `[err_update]` or `[err_prot]`.
-        if self.state.mode == EtGoldServerMode::Native && parse_userinfo_etgold(&userinfo).is_none()
-        {
-            let reply = build_oob_error_dialog(&self.state.effective_etgold_message);
-            let _ = self.transport.send_to(&reply, from);
-            tracing::info!(%from, "rejected legacy client on Native server with [err_dialog]");
-            return;
+        // 3. Native-mode compatibility & legacy client gate (#50, #70, plan §3.3):
+        //    Require `etgold` userinfo key, `EtGoldCapabilities::NATIVE_PROTOCOL`, and
+        //    `config.etgold_min_version`, replying with `print\n[err_dialog]<msg>\n` (NEVER
+        //    `[err_update]` or `[err_prot]`).
+        if self.state.mode == EtGoldServerMode::Native {
+            match parse_userinfo_etgold(&userinfo) {
+                None => {
+                    let reply = build_oob_error_dialog(&self.state.effective_etgold_message);
+                    let _ = self.transport.send_to(&reply, from);
+                    tracing::info!(%from, "rejected legacy client on Native server with [err_dialog]");
+                    return;
+                }
+                Some(eg_info) => {
+                    if !eg_info
+                        .capabilities
+                        .contains(EtGoldCapabilities::NATIVE_PROTOCOL)
+                    {
+                        let reply = build_oob_error_dialog(&self.state.effective_etgold_message);
+                        let _ = self.transport.send_to(&reply, from);
+                        tracing::info!(
+                            %from,
+                            version = %eg_info.version,
+                            caps = %format!("{:x}", eg_info.capabilities),
+                            "rejected ETGold client lacking NATIVE_PROTOCOL on Native server"
+                        );
+                        return;
+                    }
+                    if !satisfies_etgold_min(eg_info.version, self.state.config.etgold_min_version)
+                    {
+                        let min_str = self
+                            .state
+                            .config
+                            .etgold_min_version
+                            .map_or_else(String::new, |v| v.to_string());
+                        let msg = format!(
+                            "{} (requires ETGold >= {min_str}, yours is {})",
+                            self.state.effective_etgold_message, eg_info.version
+                        );
+                        let reply = build_oob_error_dialog(&msg);
+                        let _ = self.transport.send_to(&reply, from);
+                        tracing::info!(
+                            %from,
+                            client_ver = %eg_info.version,
+                            min_ver = %min_str,
+                            "rejected outdated ETGold client on Native server"
+                        );
+                        return;
+                    }
+                }
+            }
         }
 
         // 4. Validate `g_password` and check `sv_privatePassword` (#69).
@@ -2757,7 +3592,103 @@ impl DedicatedServer {
             return;
         }
 
-        // 5. Parse client `qport` and strip/replace server-owned `ip` key (rejecting on overflow
+        // 5. Passive connect-time fingerprint check & record preparation (#82).
+        let mut fp_record_id: Option<String> = None;
+        let mut fp_handshake: Option<HandshakeSignal> = None;
+        let mut fp_flag_note: Option<String> = None;
+        if self.state.fingerprint_enabled {
+            let now_epoch = current_unix_epoch_secs();
+            let handshake = HandshakeSignal::from_connect(&userinfo, 0, packet_len);
+            let network = NetworkSignal::new(from.ip(), None, false);
+            let player_name = userinfo
+                .get("name")
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or("UnnamedPlayer")
+                .to_owned();
+            let identity = IdentityHints {
+                et_guid: userinfo
+                    .get("cl_guid")
+                    .map(str::trim)
+                    .filter(|g| !g.is_empty())
+                    .map(ToOwned::to_owned),
+                names: vec![player_name],
+                auth_account: None,
+            };
+            let candidate = PlayerFingerprint {
+                network: network.clone(),
+                handshake: handshake.clone(),
+                clock_skew: None,
+                input_signature: None,
+                identity: identity.clone(),
+                last_seen_epoch_secs: now_epoch,
+                ban_expires_epoch_secs: None,
+                evidence_clip_id: None,
+            };
+            if let Some((matched_id, breakdown)) =
+                self.fingerprints
+                    .find_best_match(&candidate, &self.fingerprint_matcher, now_epoch)
+            {
+                match breakdown.action {
+                    FingerprintAction::AutoKick => {
+                        tracing::warn!(
+                            %from,
+                            matched_id,
+                            score = breakdown.total_score,
+                            "rejected connect matching banned fingerprint (AutoKick)"
+                        );
+                        let reply = build_oob_error_dialog("You are banned from this server.");
+                        let _ = self.transport.send_to(&reply, from);
+                        return;
+                    }
+                    FingerprintAction::FlagForReview => {
+                        tracing::info!(
+                            %from,
+                            matched_id,
+                            score = breakdown.total_score,
+                            confidence = ?breakdown.confidence,
+                            "connect matched banned fingerprint; flagging for admin review"
+                        );
+                        fp_flag_note = Some(format!(
+                            "fingerprint {:?} match against {matched_id} (score {:.2})",
+                            breakdown.confidence, breakdown.total_score
+                        ));
+                    }
+                    FingerprintAction::None => {}
+                }
+            }
+            let ja3_prefix = &handshake.ja3_hash[..handshake.ja3_hash.len().min(16)];
+            let record_id = format!("fp:{ja3_prefix}:{}", network.subnet.to_bucket_string());
+            let merged = if let Some(existing) = self.fingerprints.get(&record_id).cloned() {
+                let mut names = existing.identity.names;
+                for name in &identity.names {
+                    if !names.iter().any(|n| n == name) && names.len() < 16 {
+                        names.push(name.clone());
+                    }
+                }
+                PlayerFingerprint {
+                    network,
+                    handshake: handshake.clone(),
+                    clock_skew: existing.clock_skew,
+                    input_signature: existing.input_signature,
+                    identity: IdentityHints {
+                        et_guid: identity.et_guid.or(existing.identity.et_guid),
+                        names,
+                        auth_account: identity.auth_account.or(existing.identity.auth_account),
+                    },
+                    last_seen_epoch_secs: now_epoch,
+                    ban_expires_epoch_secs: existing.ban_expires_epoch_secs,
+                    evidence_clip_id: existing.evidence_clip_id,
+                }
+            } else {
+                candidate
+            };
+            self.fingerprints.upsert(record_id.clone(), merged);
+            fp_record_id = Some(record_id);
+            fp_handshake = Some(handshake);
+        }
+
+        // 6. Parse client `qport` and strip/replace server-owned `ip` key (rejecting on overflow
         //    so a ~1024 B userinfo cannot omit or spoof `ip`, #66).
         let qport = userinfo
             .get("qport")
@@ -2771,21 +3702,14 @@ impl DedicatedServer {
             return;
         }
 
-        // 6. Reuse an active (non-Free, non-Zombie) slot for same `(addr, qport)`, enforce
-        //    `sv_maxClientsPerIp`, or allocate a free slot honoring `sv_privateClients` (#66, #69).
+        // 7. Reuse an active (non-Free, non-Zombie) slot for same `(addr, qport)` via `O(1)` map,
+        //    enforce `sv_maxClientsPerIp`, or allocate a free slot honoring `sv_privateClients`
+        //    (#66, #69, #80).
         let max_clients = self.state.effective_max_clients();
         let existing_slot = self
             .state
-            .clients
-            .iter()
-            .take(max_clients)
-            .position(|slot| {
-                slot.as_ref().is_some_and(|c| {
-                    c.addr == from
-                        && c.netchan.qport == qport
-                        && !matches!(c.state, ClientSlotState::Free | ClientSlotState::Zombie)
-                })
-            });
+            .lookup_client_slot(from, qport)
+            .filter(|&idx| idx < max_clients);
 
         if existing_slot.is_none() && self.state.config.sv_max_clients_per_ip > 0 {
             let ip_count = self
@@ -2795,13 +3719,7 @@ impl DedicatedServer {
                 .take(max_clients)
                 .filter(|slot| {
                     slot.as_ref().is_some_and(|c| {
-                        c.addr.ip() == from.ip()
-                            && matches!(
-                                c.state,
-                                ClientSlotState::Connected
-                                    | ClientSlotState::Primed
-                                    | ClientSlotState::Active
-                            )
+                        c.addr.ip() == from.ip() && ServerState::is_live_client_state(c.state)
                     })
                 })
                 .count();
@@ -2826,6 +3744,8 @@ impl DedicatedServer {
                         .active_mut()
                         .client_disconnect(idx as i32, &mut self.state);
                 }
+                self.suspicion.remove_client(idx as i32);
+                self.admin_review.remove_client(idx as i32);
                 idx
             }
             None => {
@@ -2854,9 +3774,16 @@ impl DedicatedServer {
 
         let mut client =
             ServerClient::new_connected(slot_idx, from, qport, challenge, userinfo, now);
+        client.update_profile_for_mode(self.state.mode);
+        client
+            .timing_guard
+            .reset_for_active(self.state.level_time_ms);
         client.update_rate_from_userinfo(self.state.config.sv_max_rate);
         client.pure_verified = !self.state.config.sv_pure;
-        self.state.clients[slot_idx] = Some(client);
+        client.fingerprint_id = fp_record_id;
+        client.handshake_signal = fp_handshake;
+        let client_name = client.name().to_owned();
+        self.state.set_client_slot(slot_idx, client);
 
         // Ask the game module whether this client may join (`GAME_CLIENT_CONNECT`).
         match self.hosts.active_mut().client_connect(
@@ -2866,16 +3793,31 @@ impl DedicatedServer {
             &mut self.state,
         ) {
             Ok(None) => {
+                if let Some(note) = fp_flag_note {
+                    let clip = self.demo_buffer.capture_clip(
+                        slot_idx as i32,
+                        self.state.world.map_name.clone(),
+                        note.clone(),
+                        DEFAULT_EVIDENCE_CLIP_WINDOW_MS,
+                    );
+                    let _ = self.admin_review.record_flag_with_clip(
+                        slot_idx as i32,
+                        client_name,
+                        self.suspicion.score(slot_idx as i32),
+                        note,
+                        clip,
+                    );
+                }
                 let _ = self.transport.send_to(&build_connect_response(), from);
                 tracing::info!(client_num = slot_idx, %from, "client connected");
             }
             Ok(Some(reject_reason)) => {
-                self.state.clients[slot_idx] = None;
+                self.state.remove_client_slot(slot_idx);
                 let reply = build_oob_error_dialog(&reject_reason);
                 let _ = self.transport.send_to(&reply, from);
             }
             Err(err) => {
-                self.state.clients[slot_idx] = None;
+                self.state.remove_client_slot(slot_idx);
                 tracing::error!(%err, "GAME_CLIENT_CONNECT failed");
             }
         }
@@ -2886,23 +3828,20 @@ impl DedicatedServer {
             return;
         }
         let qport = u16::from_le_bytes([datagram[4], datagram[5]]);
-        let Some(slot_idx) = self.state.clients.iter().position(|slot| {
-            slot.as_ref().is_some_and(|c| {
-                c.addr == from
-                    && c.netchan.qport == qport
-                    && !matches!(c.state, ClientSlotState::Free | ClientSlotState::Zombie)
-            })
-        }) else {
+        let Some(slot_idx) = self.state.lookup_client_slot(from, qport) else {
             return;
         };
 
-        let mut reassembled = Vec::new();
+        self.reassembled_buf.clear();
         let (challenge, profile, gamestate_already_sent) = {
             let Some(client) = self.state.clients[slot_idx].as_mut() else {
                 return;
             };
             client.last_packet_at = now;
-            match client.netchan.process_into(datagram, &mut reassembled) {
+            match client
+                .netchan
+                .process_into(datagram, &mut self.reassembled_buf)
+            {
                 Ok(Some(_hdr)) => (client.challenge, client.profile, client.gamestate_sent),
                 Ok(None) => return,
                 Err(err) => {
@@ -2917,7 +3856,7 @@ impl DedicatedServer {
                 return;
             };
             parse_client_message(
-                &mut reassembled,
+                &mut self.reassembled_buf,
                 challenge,
                 self.state.checksum_feed,
                 profile,
@@ -2983,6 +3922,7 @@ impl DedicatedServer {
             self.hosts
                 .active_mut()
                 .set_client_ping(slot_idx as i32, ping_ms);
+            self.state.invalidate_oob_cache();
         }
 
         if command_jump_too_large {
@@ -3027,6 +3967,9 @@ impl DedicatedServer {
                     && client.state == ClientSlotState::Primed
                 {
                     client.state = ClientSlotState::Active;
+                    client
+                        .timing_guard
+                        .reset_for_active(self.state.level_time_ms);
                     enter_game = true;
                 }
                 if enter_game {
@@ -3034,11 +3977,18 @@ impl DedicatedServer {
                         .hosts
                         .active_mut()
                         .client_begin(slot_idx as i32, &mut self.state);
+                    if self.state.fingerprint_enabled {
+                        self.state.send_server_command(
+                            slot_idx as i32,
+                            &format!("print \"^3Privacy: {PRIVACY_DISCLOSURE_NOTICE}\\n\""),
+                        );
+                    }
                 }
                 // ET:Legacy `SV_UserMove`: skip cmds newer than the packet's last one (from
                 // before a map_restart) and cmds already executed (the `cl_packetdup` resends,
                 // and the `serverTime 0` cmds a client sends before its first snapshot).
                 let newest_time = msg.usercmds.last().map_or(0, |c| c.server_time);
+                let mut packet_cmd_elapsed_ms: i32 = 0;
                 for mut cmd in msg.usercmds {
                     if !self.is_client_slot_live_and_undropped(slot_idx) {
                         break;
@@ -3050,75 +4000,121 @@ impl DedicatedServer {
                         continue;
                     }
                     let raw_time = cmd.server_time;
-                    if self.state.mode == EtGoldServerMode::Native {
-                        let level_time_ms = self.state.level_time_ms;
-                        let verdict = self.state.clients[slot_idx]
-                            .as_mut()
-                            .map(|c| c.timing_guard.validate_usercmd(&cmd, level_time_ms));
-                        match verdict {
-                            Some(CommandTimingVerdict::Accept {
-                                effective_server_time,
-                                ..
-                            }) => {
+                    let level_time_ms = self.state.level_time_ms;
+                    let is_native = self.state.mode == EtGoldServerMode::Native;
+                    let verdict = self.state.clients[slot_idx].as_mut().map(|c| {
+                        if is_native {
+                            c.timing_guard.validate_usercmd(&cmd, level_time_ms)
+                        } else {
+                            c.timing_guard.validate_usercmd_classic(&cmd, level_time_ms)
+                        }
+                    });
+                    match verdict {
+                        Some(CommandTimingVerdict::Accept {
+                            effective_server_time,
+                            ..
+                        }) => {
+                            if is_native {
                                 cmd.server_time = effective_server_time;
                             }
-                            Some(CommandTimingVerdict::RateLimited) => continue,
-                            Some(CommandTimingVerdict::DropViolation(reason)) => {
-                                tracing::warn!(
-                                    client_num = slot_idx,
-                                    %from,
-                                    reason = %reason,
-                                    "dropping client for hard command timing violation"
-                                );
-                                self.state.pending_drops.push((slot_idx, reason));
-                                break;
-                            }
-                            None => break,
+                        }
+                        Some(CommandTimingVerdict::RateLimited) => continue,
+                        Some(CommandTimingVerdict::DropViolation(reason)) => {
+                            tracing::warn!(
+                                client_num = slot_idx,
+                                %from,
+                                reason = %reason,
+                                "dropping client for hard command timing violation"
+                            );
+                            self.state.pending_drops.push((slot_idx, reason));
+                            break;
+                        }
+                        None => break,
+                    }
+
+                    if last_time > 0 {
+                        let cmd_dt = raw_time.wrapping_sub(last_time);
+                        if (1..=200).contains(&cmd_dt) {
+                            packet_cmd_elapsed_ms = packet_cmd_elapsed_ms.saturating_add(cmd_dt);
                         }
                     }
+
                     if let Some(client) = self.state.clients[slot_idx].as_mut() {
                         client.last_usercmd = cmd;
                         client.last_raw_usercmd_time = raw_time;
+                        if self.state.fingerprint_enabled {
+                            client.input_signature.record_usercmd(
+                                raw_time,
+                                cmd.angles[0],
+                                cmd.angles[1],
+                            );
+                        }
                     }
+
+                    let view_angles = Vec3::new(
+                        short2angle(cmd.angles[0] as i16),
+                        short2angle(cmd.angles[1] as i16),
+                        short2angle(cmd.angles[2] as i16),
+                    );
+                    self.suspicion.record_view_angles(
+                        slot_idx as i32,
+                        self.state.level_time_ms,
+                        view_angles,
+                    );
+
                     let _ = self
                         .hosts
                         .active_mut()
                         .client_think(slot_idx as i32, &mut self.state);
+                }
+                self.drain_and_evaluate_combat_events();
+
+                // Feed wall-clock arrival cadence into ClockSkewEstimator once per move packet
+                // (never invoking `.estimate()` on the hot packet path, #82).
+                if self.state.fingerprint_enabled
+                    && packet_cmd_elapsed_ms > 0
+                    && let Some(client) = self.state.clients[slot_idx].as_mut()
+                {
+                    let arrival_us = now
+                        .saturating_duration_since(self.state.started_at)
+                        .as_micros()
+                        .min(i64::MAX as u128) as i64;
+                    client.clock_skew.record_packet_arrival(
+                        arrival_us,
+                        i64::from(packet_cmd_elapsed_ms).saturating_mul(1000),
+                    );
                 }
             }
         }
     }
 
     fn send_gamestate_to_client(&mut self, slot_idx: usize, now: Instant) {
-        let sent = {
-            let Some(client) = self.state.clients[slot_idx].as_mut() else {
-                return;
-            };
-            let outgoing_seq = client.netchan.outgoing_sequence;
-            let gs = self.state.world.build_gamestate(
-                slot_idx as i32,
-                client.reliable_sequence,
-                self.state.checksum_feed,
-            );
-            match client.build_paced_outbound_datagram(
-                Some(&gs),
-                None,
-                None,
-                self.state.world.baselines(),
-                now,
-            ) {
-                Ok(first) => {
-                    client.mark_gamestate_sent(outgoing_seq, now);
-                    Some((client.addr, first))
-                }
-                Err(err) => {
-                    tracing::warn!(client_num = slot_idx, %err, "failed to build gamestate datagram");
-                    None
-                }
-            }
+        let Some(client) = self.state.clients[slot_idx].as_mut() else {
+            return;
         };
-        if let Some((addr, dgram)) = sent {
-            let _ = self.transport.send_to(&dgram, addr);
+        let outgoing_seq = client.netchan.outgoing_sequence;
+        let gs = self.state.world.build_gamestate(
+            slot_idx as i32,
+            client.reliable_sequence,
+            self.state.checksum_feed,
+        );
+        match client.build_paced_outbound_datagram_into(
+            &mut self.msg_writer,
+            Some(&gs),
+            None,
+            None,
+            &self.state.flat_baselines,
+            now,
+            &mut self.tx_buf,
+        ) {
+            Ok(()) => {
+                client.mark_gamestate_sent(outgoing_seq, now);
+                let addr = client.addr;
+                let _ = self.transport.send_to(&self.tx_buf, addr);
+            }
+            Err(err) => {
+                tracing::warn!(client_num = slot_idx, %err, "failed to build gamestate datagram");
+            }
         }
     }
 
@@ -3275,12 +4271,119 @@ impl DedicatedServer {
                     true
                 }
             };
+            self.state.invalidate_oob_cache();
             if should_notify {
                 let _ = self
                     .hosts
                     .active_mut()
                     .client_userinfo_changed(slot_idx as i32, &mut self.state);
             }
+            return;
+        }
+
+        if cmd.eq_ignore_ascii_case("report") {
+            let throttled = self.state.clients[slot_idx].as_mut().is_some_and(|client| {
+                let too_fast = client
+                    .last_report_at
+                    .is_some_and(|prev| now.saturating_duration_since(prev) < REPORT_MIN_INTERVAL);
+                if !too_fast {
+                    client.last_report_at = Some(now);
+                }
+                too_fast
+            });
+            if throttled {
+                self.state.send_server_command(
+                    slot_idx as i32,
+                    "cpm \"Please wait before submitting another report.\"",
+                );
+                return;
+            }
+            if args.argc() < 2 {
+                self.state.send_server_command(
+                    slot_idx as i32,
+                    "cpm \"Usage: report <slot|name> [reason]\"",
+                );
+                return;
+            }
+            let Some((target_slot, target_name)) = self.resolve_live_client_target(args.argv(1))
+            else {
+                self.state
+                    .send_server_command(slot_idx as i32, "cpm \"Player not found.\"");
+                return;
+            };
+            if target_slot == slot_idx {
+                self.state
+                    .send_server_command(slot_idx as i32, "cpm \"You cannot report yourself.\"");
+                return;
+            }
+            let reason = if args.argc() >= 3 {
+                args.args_from(2)
+            } else {
+                "player report".to_owned()
+            };
+            let safe_reason = reason.replace('"', "'");
+            let clip = self.demo_buffer.capture_clip(
+                target_slot as i32,
+                self.state.world.map_name.clone(),
+                format!("reported by slot {slot_idx}: {safe_reason}"),
+                DEFAULT_EVIDENCE_CLIP_WINDOW_MS,
+            );
+            let clip_id = self.admin_review.record_flag_with_clip(
+                target_slot as i32,
+                target_name.clone(),
+                self.suspicion.score(target_slot as i32),
+                format!("report(slot {slot_idx}): {safe_reason}"),
+                clip,
+            );
+            self.state.send_server_command(
+                slot_idx as i32,
+                &format!("cpm \"Report filed for {target_name} (clip #{clip_id}).\""),
+            );
+            return;
+        }
+
+        if (cmd.eq_ignore_ascii_case("callvote") || cmd.eq_ignore_ascii_case("cv"))
+            && args.argc() >= 2
+            && (args.argv(1).eq_ignore_ascii_case("kick")
+                || args.argv(1).eq_ignore_ascii_case("clientkick"))
+        {
+            if args.argc() < 3 {
+                self.state.send_server_command(
+                    slot_idx as i32,
+                    "cpm \"Usage: callvote kick <slot|name>\"",
+                );
+                return;
+            }
+            let Some((target_slot, target_name)) = self.resolve_live_client_target(args.argv(2))
+            else {
+                self.state
+                    .send_server_command(slot_idx as i32, "cpm \"Player not found.\"");
+                return;
+            };
+            let target_suspicion = self.suspicion.score(target_slot as i32);
+            let active_players = self.state.active_client_count();
+            let _ = self.callvote.start_kick_vote(
+                slot_idx as i32,
+                target_slot as i32,
+                &target_name,
+                target_suspicion,
+                None,
+                active_players,
+                self.state.level_time_ms,
+                &mut self.state,
+            );
+            return;
+        }
+
+        if cmd.eq_ignore_ascii_case("vote") && self.callvote.is_active() {
+            self.state.cmd_args = args;
+            let active_players = self.state.active_client_count();
+            let _ = self.callvote.handle_client_command(
+                slot_idx as i32,
+                active_players,
+                self.state.level_time_ms,
+                &mut self.state,
+            );
             return;
         }
 
@@ -3331,6 +4434,7 @@ impl DedicatedServer {
             gamestate = self.state.cvars.get_i32("gamestate").unwrap_or(-1),
             "restarting map in place (map_restart)"
         );
+        self.callvote.reset(&mut self.state);
         self.hosts.active_mut().shutdown(true, &mut self.state);
         self.game_initialized = false;
         let open_handles: Vec<i32> = self.state.open_files.keys().copied().collect();
@@ -3367,21 +4471,23 @@ impl DedicatedServer {
         // Populate static entity baselines (`SV_CreateBaseline`) after map-restart settle frames (#64).
         let baseline_entities = self.hosts.active().snapshot_entities();
         self.state.world.populate_baselines(&baseline_entities);
+        self.state.rebuild_flat_baselines();
 
         self.state.send_server_command(-1, "map_restart");
 
+        let settled_time_ms = self.state.level_time_ms;
         let mut reattach = Vec::new();
         for (slot_idx, slot) in self.state.clients.iter_mut().enumerate() {
             if let Some(client) = slot.as_mut()
-                && matches!(
-                    client.state,
-                    ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
-                )
+                && ServerState::is_live_client_state(client.state)
             {
                 let was_active = client.state == ClientSlotState::Active;
                 client.delta_message = -1;
                 client.force_no_delta = true;
                 client.last_raw_usercmd_time = 0;
+                client.timing_guard.reset_for_active(settled_time_ms);
+                client.interest_state.clear();
+                client.routed_sounds.clear();
                 reattach.push((slot_idx, was_active));
             }
         }
@@ -3402,12 +4508,7 @@ impl DedicatedServer {
                     }
                 }
                 Ok(Some(reason)) => {
-                    if let Some(client) = self.state.clients[slot_idx].as_mut() {
-                        let addr = client.addr;
-                        for dgram in client.drop_with_reason(&reason, now) {
-                            let _ = self.transport.send_to(&dgram, addr);
-                        }
-                    }
+                    let _ = self.drop_client_slot(slot_idx, &reason, now);
                 }
                 Err(err) => {
                     tracing::warn!(
@@ -3478,248 +4579,469 @@ impl DedicatedServer {
         self.process_pending_drops(now);
     }
 
-    fn record_demo_frame(&mut self) {
-        if self.state.active_client_count() == 0 {
+    fn record_demo_frame(&mut self, snapshot_entries: &[SnapshotEntityEntry]) {
+        if !self.demo_buffer.is_enabled() || self.state.active_client_count() == 0 {
             return;
         }
-        let players = self
-            .state
-            .clients
-            .iter()
-            .flatten()
-            .filter(|c| c.state == ClientSlotState::Active)
-            .map(|c| self.hosts.active().client_player_state(c.client_num as i32))
-            .collect();
-        let entities = self.hosts.active().snapshot_entities();
-        self.demo_buffer.push_frame(ServerDemoFrame {
-            server_time_ms: self.state.level_time_ms,
-            players,
-            entities,
-        });
+        self.demo_players_scratch.clear();
+        for client in self.state.clients.iter().flatten() {
+            if client.state == ClientSlotState::Active {
+                self.demo_players_scratch.push(
+                    self.hosts
+                        .active()
+                        .client_player_state(client.client_num as i32),
+                );
+            }
+        }
+        self.demo_buffer.record_snapshot_iter(
+            self.state.level_time_ms,
+            self.demo_players_scratch.iter(),
+            snapshot_entries.iter().map(|entry| &entry.entity),
+        );
     }
 
+    #[cfg(test)]
     fn send_client_messages(&mut self, now: Instant) {
         let has_snapshot_clients = self.state.clients.iter().flatten().any(|c| {
             matches!(c.state, ClientSlotState::Primed | ClientSlotState::Active)
                 && !c.has_unsent_fragments()
         });
-        let baselines: BTreeMap<u16, _> = self.state.world.baselines().clone();
         let snapshot_entries = if has_snapshot_clients {
             self.hosts.active().snapshot_entities_with_meta()
         } else {
             Vec::new()
         };
+        self.send_client_messages_with_entries(now, &snapshot_entries);
+    }
 
-        for slot_idx in 0..self.state.clients.len() {
-            // 1. Drain any staged paced Netchan fragments first per client rate budget (#66).
-            let fragment_to_send = {
-                let Some(client) = self.state.clients[slot_idx].as_mut() else {
-                    continue;
-                };
-                if !matches!(
-                    client.state,
-                    ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
-                ) {
-                    continue;
-                }
-                if client.has_unsent_fragments() {
-                    let next = client.poll_next_fragment(now).map(|d| (client.addr, d));
-                    Some((next, client.has_unsent_fragments()))
-                } else {
-                    None
-                }
-            };
-            if let Some((maybe_dgram, still_has_fragments)) = fragment_to_send {
-                if let Some((addr, dgram)) = maybe_dgram {
-                    let _ = self.transport.send_to(&dgram, addr);
-                }
-                if still_has_fragments {
-                    continue;
-                }
+    fn send_client_messages_with_entries(
+        &mut self,
+        now: Instant,
+        snapshot_entries: &[SnapshotEntityEntry],
+    ) {
+        // 1. Drain staged paced Netchan fragments first per client rate budget (#66, #80).
+        let client_slots = self.state.clients.len();
+        for slot_idx in 0..client_slots {
+            let needs_poll = self.state.clients[slot_idx].as_ref().is_some_and(|c| {
+                ServerState::is_live_client_state(c.state) && c.has_unsent_fragments()
+            });
+            if !needs_poll {
+                continue;
             }
+            let mut tx_dgram = self.pop_tx_buf();
+            let sent_addr = self.state.clients[slot_idx].as_mut().and_then(|client| {
+                client
+                    .poll_next_fragment_into(now, &mut tx_dgram)
+                    .then_some(client.addr)
+            });
+            if let Some(addr) = sent_addr {
+                self.tx_batch.push((tx_dgram, addr));
+                if self.tx_batch.len() >= MAX_BATCH_SIZE {
+                    self.flush_tx_batch();
+                }
+            } else {
+                self.recycle_tx_buf(tx_dgram);
+            }
+        }
 
-            let Some((client_state, client_profile, outgoing_seq, reliable_seq)) =
-                self.state.clients[slot_idx].as_ref().and_then(|c| {
-                    matches!(c.state, ClientSlotState::Primed | ClientSlotState::Active).then_some(
-                        (
-                            c.state,
-                            c.profile,
-                            c.netchan.outgoing_sequence,
-                            c.reliable_sequence,
-                        ),
-                    )
+        // 2. Poll active `.pk3` downloads and gather snapshot-eligible clients (#65).
+        struct ReadyClient {
+            slot_idx: usize,
+            client_state: ClientSlotState,
+            profile: ProtocolProfile,
+            outgoing_seq: i32,
+            reliable_seq: i32,
+            dl_msg: Option<DownloadMessage>,
+            ps: Option<PlayerState>,
+        }
+
+        let mut ready_clients: Vec<ReadyClient> = Vec::with_capacity(client_slots);
+        let mut snap_ready_indices: Vec<usize> = Vec::new();
+        for slot_idx in 0..client_slots {
+            let Some((client_state, profile, outgoing_seq, reliable_seq, dl_msg)) =
+                self.state.clients[slot_idx].as_mut().and_then(|client| {
+                    if !matches!(
+                        client.state,
+                        ClientSlotState::Primed | ClientSlotState::Active
+                    ) || client.has_unsent_fragments()
+                    {
+                        return None;
+                    }
+                    let dl_msg = client
+                        .download
+                        .as_mut()
+                        .and_then(|dl| dl.next_message_at(now));
+                    if client
+                        .download
+                        .as_ref()
+                        .is_some_and(ClientDownload::is_udp_complete)
+                    {
+                        client.download = None;
+                    }
+                    Some((
+                        client.state,
+                        client.profile,
+                        client.netchan.outgoing_sequence,
+                        client.reliable_sequence,
+                        dl_msg,
+                    ))
                 })
             else {
                 continue;
             };
 
-            // 2. Poll active `.pk3` download transfer (#65).
-            let dl_msg: Option<DownloadMessage> = {
-                let Some(client) = self.state.clients[slot_idx].as_mut() else {
-                    continue;
-                };
-                let msg = client
-                    .download
-                    .as_mut()
-                    .and_then(|dl| dl.next_message_at(now));
-                if client
-                    .download
-                    .as_ref()
-                    .is_some_and(ClientDownload::is_udp_complete)
-                {
-                    client.download = None;
-                }
-                msg
-            };
-
-            // 3. Emit snapshots for BOTH `Active` and `Primed` clients when no download block
-            //    is being streamed (`SNAPFLAG_NOT_ACTIVE` for `Primed`), honoring `SVF_*`,
-            //    bmodel AABB PVS, `GAME_SNAPSHOT_CALLBACK_EXT`, `ps.client_num`, and the 256-entity
-            //    Classic snapshot cap (#64, #69).
-            let snap = if dl_msg.is_none() {
+            let ps = if dl_msg.is_none() {
                 let ps = self.hosts.active().client_player_state(slot_idx as i32);
                 if let Some(client) = self.state.clients[slot_idx].as_mut() {
                     // `PERS_SCORE = 0` in `persEnum_t` (#69).
                     client.score = i32::from(ps.persistant[0]);
                 }
-                let view_client_num = ps.client_num;
-                let (view_cluster, view_area, area_mask) = {
-                    let world = self.state.world.collision();
-                    let leaf = world.point_leafnum(ps.origin);
-                    let cluster = world.leaf_cluster(leaf);
-                    let area = world.leaf_area(leaf);
-                    let mut mask = vec![0u8; MAX_MAP_AREA_BYTES];
-                    let mask_len = world.write_area_bits(area, &mut mask);
-                    mask.truncate(mask_len.max(1));
-                    (cluster, area, mask)
-                };
-
-                let classic_cap = matches!(
-                    client_profile,
-                    ProtocolProfile::Et260b | ProtocolProfile::EtLegacy
-                );
-                let max_snap_entities = if classic_cap {
-                    MAX_SNAPSHOT_ENTITIES
-                } else {
-                    usize::MAX
-                };
-                let mut visible_entities =
-                    Vec::with_capacity(snapshot_entries.len().min(MAX_SNAPSHOT_ENTITIES));
-                for entry in &snapshot_entries {
-                    if (entry.sv_flags & SVF_NOCLIENT) != 0 {
-                        continue;
-                    }
-                    if entry.entity.number == view_client_num {
-                        continue;
-                    }
-                    if (entry.sv_flags & SVF_SINGLECLIENT) != 0
-                        && entry.single_client != view_client_num
-                    {
-                        continue;
-                    }
-                    if (entry.sv_flags & SVF_NOTSINGLECLIENT) != 0
-                        && entry.single_client == view_client_num
-                    {
-                        continue;
-                    }
-                    if (entry.sv_flags & SVF_CLIENTMASK) != 0 {
-                        let mask = if entry.client_mask != 0 {
-                            entry.client_mask
-                        } else {
-                            u64::from(entry.single_client as u32)
-                        };
-                        if !(0..64).contains(&view_client_num)
-                            || (mask & (1u64 << view_client_num)) == 0
-                        {
-                            continue;
-                        }
-                    }
-                    if (entry.sv_flags & SVF_BROADCAST) == 0
-                        && !entry_visible_in_pvs(
-                            self.state.world.collision(),
-                            ps.origin,
-                            view_cluster,
-                            view_area,
-                            entry,
-                        )
-                    {
-                        continue;
-                    }
-                    if entry.snapshot_callback
-                        && !self.hosts.active_mut().snapshot_callback_ext(
-                            entry.entity.number,
-                            view_client_num,
-                            slot_idx as i32,
-                            &mut self.state,
-                        )
-                    {
-                        continue;
-                    }
-                    visible_entities.push(entry.entity);
-                    if visible_entities.len() >= max_snap_entities {
-                        break;
-                    }
-                }
-
-                let mut snap_flags = self.state.snap_flag_server_bit;
-                if client_state == ClientSlotState::Primed {
-                    snap_flags |= SNAPFLAG_NOT_ACTIVE;
-                }
-
-                Some(Snapshot {
-                    server_time: self.state.level_time_ms,
-                    message_num: outgoing_seq,
-                    delta_num: -1,
-                    snap_flags,
-                    area_mask,
-                    player_state: ps,
-                    entities: visible_entities,
-                    server_command_num: reliable_seq,
-                    valid: true,
-                })
+                snap_ready_indices.push(ready_clients.len());
+                Some(ps)
             } else {
                 None
             };
 
-            let Some(client) = self.state.clients[slot_idx].as_mut() else {
-                continue;
+            ready_clients.push(ReadyClient {
+                slot_idx,
+                client_state,
+                profile,
+                outgoing_seq,
+                reliable_seq,
+                dl_msg,
+                ps,
+            });
+        }
+
+        // 3. Emit snapshots for BOTH `Active` and `Primed` clients when no download block is
+        //    being streamed (`SNAPFLAG_NOT_ACTIVE` for `Primed`):
+        //    - Native mode runs `InterestEngine` (spatial CSR grid, LOS enemy occlusion, dynamic
+        //      MTU byte packing, Protocol 84 carry-forward, and coarse sound routing, #71, #76).
+        //    - Classic mode preserves exact `SVF_*` / bmodel AABB PVS / `snapshot_callback_ext` /
+        //      `MAX_SNAPSHOT_ENTITIES` (256) parity (#64, #69).
+        let mut snapshots: Vec<Option<Snapshot>> = (0..ready_clients.len()).map(|_| None).collect();
+
+        if !snap_ready_indices.is_empty() {
+            let tracked = if self.state.mode == EtGoldServerMode::Native {
+                self.hosts.active().tracked_entities()
+            } else {
+                Vec::new()
             };
-            if !matches!(
-                client.state,
-                ClientSlotState::Primed | ClientSlotState::Active
-            ) {
-                continue;
+            let use_interest_engine = self.state.mode == EtGoldServerMode::Native
+                && (!tracked.is_empty() || snapshot_entries.is_empty());
+
+            if use_interest_engine {
+                let sound_events = self.hosts.active().last_sound_events();
+                self.interest_engine.rebuild_grid(&tracked);
+
+                let mut observer_views = Vec::with_capacity(snap_ready_indices.len());
+                let mut observer_states = Vec::with_capacity(snap_ready_indices.len());
+                let mut valid_indices = Vec::with_capacity(snap_ready_indices.len());
+                for &rc_idx in &snap_ready_indices {
+                    let rc = &ready_clients[rc_idx];
+                    let Some(ps) = rc.ps.as_ref() else {
+                        continue;
+                    };
+                    let eye_origin = ps.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32);
+                    observer_views.push(ObserverView {
+                        client_num: ps.client_num,
+                        eye_origin,
+                        velocity: ps.velocity,
+                        team: team_from_player_state(ps),
+                        view_distance: DEFAULT_NATIVE_VIEW_DISTANCE,
+                        byte_budget: DEFAULT_MTU_PAYLOAD_LIMIT
+                            .saturating_sub(DEFAULT_MTU_TRAILER_RESERVE),
+                    });
+                    let interest_state = self.state.clients[rc.slot_idx]
+                        .as_mut()
+                        .map_or_else(ClientInterestState::new, |c| {
+                            std::mem::take(&mut c.interest_state)
+                        });
+                    observer_states.push(interest_state);
+                    valid_indices.push(rc_idx);
+                }
+
+                let assembled_list = {
+                    let baselines_map = self.state.world.baselines();
+                    let budgets: Vec<DynamicMtuBudget<'_>> = valid_indices
+                        .iter()
+                        .map(|&rc_idx| {
+                            let rc = &ready_clients[rc_idx];
+                            let old_snap = self.state.clients[rc.slot_idx]
+                                .as_ref()
+                                .and_then(ServerClient::delta_reference_snapshot);
+                            let max_entities = if matches!(
+                                rc.profile,
+                                ProtocolProfile::Et260b | ProtocolProfile::EtLegacy
+                            ) {
+                                MAX_SNAPSHOT_ENTITIES
+                            } else {
+                                usize::MAX
+                            };
+                            DynamicMtuBudget {
+                                old_snap,
+                                baselines: baselines_map,
+                                profile: rc.profile,
+                                remaining_bytes: DEFAULT_MTU_PAYLOAD_LIMIT
+                                    .saturating_sub(DEFAULT_MTU_TRAILER_RESERVE)
+                                    .saturating_sub(128),
+                                max_entities,
+                            }
+                        })
+                        .collect();
+                    self.interest_engine.evaluate_batch_with_mtu(
+                        self.state.world.collision(),
+                        &tracked,
+                        &observer_views,
+                        &budgets,
+                        &mut observer_states,
+                    )
+                };
+
+                for ((rc_idx, assembled), state) in valid_indices
+                    .into_iter()
+                    .zip(assembled_list)
+                    .zip(observer_states)
+                {
+                    let rc = &mut ready_clients[rc_idx];
+                    self.suspicion.update_visible_enemies(
+                        rc.slot_idx as i32,
+                        &assembled.visible_enemies,
+                        self.state.level_time_ms,
+                    );
+                    let mut area_mask =
+                        if let Some(client) = self.state.clients[rc.slot_idx].as_mut() {
+                            client.interest_state = state;
+                            client.routed_sounds.clear();
+                            for ev in &sound_events {
+                                client.routed_sounds.push(
+                                    assembled.route_sound_origin(ev.vehicle_entity_num, ev.origin),
+                                );
+                            }
+                            let (_recycled_ents, mask) = client.take_reusable_snapshot_buffers();
+                            mask
+                        } else {
+                            Vec::new()
+                        };
+
+                    let Some(ps) = rc.ps.take() else {
+                        continue;
+                    };
+                    {
+                        let world = self.state.world.collision();
+                        let leaf = world.point_leafnum(ps.origin);
+                        let area = world.leaf_area(leaf);
+                        area_mask.resize(MAX_MAP_AREA_BYTES, 0);
+                        area_mask.fill(0);
+                        let mask_len = world.write_area_bits(area, &mut area_mask);
+                        area_mask.truncate(mask_len.max(1));
+                    }
+
+                    let mut snap_flags = self.state.snap_flag_server_bit;
+                    if rc.client_state == ClientSlotState::Primed {
+                        snap_flags |= SNAPFLAG_NOT_ACTIVE;
+                    }
+                    snapshots[rc_idx] = Some(Snapshot {
+                        server_time: self.state.level_time_ms,
+                        message_num: rc.outgoing_seq,
+                        delta_num: -1,
+                        snap_flags,
+                        area_mask,
+                        player_state: ps,
+                        entities: assembled.entities,
+                        server_command_num: rc.reliable_seq,
+                        valid: true,
+                    });
+                }
+            } else {
+                let mut player_teams = [EntityTeam::Neutral; NATIVE_MAX_CLIENTS];
+                for slot_idx in 0..client_slots.min(NATIVE_MAX_CLIENTS) {
+                    if self.state.clients[slot_idx]
+                        .as_ref()
+                        .is_some_and(|c| c.state == ClientSlotState::Active)
+                    {
+                        let other_ps = self.hosts.active().client_player_state(slot_idx as i32);
+                        player_teams[slot_idx] = team_from_player_state(&other_ps);
+                    }
+                }
+
+                for &rc_idx in &snap_ready_indices {
+                    let rc = &mut ready_clients[rc_idx];
+                    let Some(ps) = rc.ps.take() else {
+                        continue;
+                    };
+                    let view_client_num = ps.client_num;
+                    let obs_team = team_from_player_state(&ps);
+                    let (mut visible_entities, mut area_mask) =
+                        self.state.clients[rc.slot_idx].as_mut().map_or_else(
+                            || (Vec::new(), Vec::new()),
+                            ServerClient::take_reusable_snapshot_buffers,
+                        );
+                    let (view_cluster, view_area) = {
+                        let world = self.state.world.collision();
+                        let leaf = world.point_leafnum(ps.origin);
+                        let cluster = world.leaf_cluster(leaf);
+                        let area = world.leaf_area(leaf);
+                        area_mask.resize(MAX_MAP_AREA_BYTES, 0);
+                        area_mask.fill(0);
+                        let mask_len = world.write_area_bits(area, &mut area_mask);
+                        area_mask.truncate(mask_len.max(1));
+                        (cluster, area)
+                    };
+
+                    let classic_cap = matches!(
+                        rc.profile,
+                        ProtocolProfile::Et260b | ProtocolProfile::EtLegacy
+                    );
+                    let max_snap_entities = if classic_cap {
+                        MAX_SNAPSHOT_ENTITIES
+                    } else {
+                        usize::MAX
+                    };
+                    let desired_cap = snapshot_entries.len().min(MAX_SNAPSHOT_ENTITIES);
+                    if visible_entities.capacity() < desired_cap {
+                        visible_entities.reserve(desired_cap - visible_entities.len());
+                    }
+                    self.visible_enemies_scratch.clear();
+                    for entry in snapshot_entries {
+                        if (entry.sv_flags & SVF_NOCLIENT) != 0 {
+                            continue;
+                        }
+                        if entry.entity.number == view_client_num {
+                            continue;
+                        }
+                        if (entry.sv_flags & SVF_SINGLECLIENT) != 0
+                            && entry.single_client != view_client_num
+                        {
+                            continue;
+                        }
+                        if (entry.sv_flags & SVF_NOTSINGLECLIENT) != 0
+                            && entry.single_client == view_client_num
+                        {
+                            continue;
+                        }
+                        if (entry.sv_flags & SVF_CLIENTMASK) != 0 {
+                            let mask = if entry.client_mask != 0 {
+                                entry.client_mask
+                            } else {
+                                u64::from(entry.single_client as u32)
+                            };
+                            if !(0..64).contains(&view_client_num)
+                                || (mask & (1u64 << view_client_num)) == 0
+                            {
+                                continue;
+                            }
+                        }
+                        if (entry.sv_flags & SVF_BROADCAST) == 0
+                            && !entry_visible_in_pvs(
+                                self.state.world.collision(),
+                                ps.origin,
+                                view_cluster,
+                                view_area,
+                                entry,
+                            )
+                        {
+                            continue;
+                        }
+                        if entry.snapshot_callback
+                            && !self.hosts.active_mut().snapshot_callback_ext(
+                                entry.entity.number,
+                                view_client_num,
+                                rc.slot_idx as i32,
+                                &mut self.state,
+                            )
+                        {
+                            continue;
+                        }
+                        if let Ok(ent_slot) = usize::try_from(entry.entity.number)
+                            && ent_slot < NATIVE_MAX_CLIENTS
+                            && obs_team.is_enemy_of(player_teams[ent_slot])
+                        {
+                            self.visible_enemies_scratch.push(entry.entity.number);
+                        }
+                        visible_entities.push(entry.entity);
+                        if visible_entities.len() >= max_snap_entities {
+                            break;
+                        }
+                    }
+
+                    self.suspicion.update_visible_enemies(
+                        rc.slot_idx as i32,
+                        &self.visible_enemies_scratch,
+                        self.state.level_time_ms,
+                    );
+
+                    let mut snap_flags = self.state.snap_flag_server_bit;
+                    if rc.client_state == ClientSlotState::Primed {
+                        snap_flags |= SNAPFLAG_NOT_ACTIVE;
+                    }
+                    snapshots[rc_idx] = Some(Snapshot {
+                        server_time: self.state.level_time_ms,
+                        message_num: rc.outgoing_seq,
+                        delta_num: -1,
+                        snap_flags,
+                        area_mask,
+                        player_state: ps,
+                        entities: visible_entities,
+                        server_command_num: rc.reliable_seq,
+                        valid: true,
+                    });
+                }
             }
-            if dl_msg.is_none()
-                && snap.is_none()
-                && client.reliable_sent == client.reliable_sequence
-            {
+        }
+
+        // 4. Encode outbound messages reusing `self.msg_writer` and `self.state.flat_baselines`,
+        //    sending datagrams via batched `UdpTransport::send_batch` (#78, #80).
+        for (rc, snap) in ready_clients.into_iter().zip(snapshots) {
+            let slot_idx = rc.slot_idx;
+            let should_send = self.state.clients[slot_idx].as_ref().is_some_and(|client| {
+                matches!(
+                    client.state,
+                    ClientSlotState::Primed | ClientSlotState::Active
+                ) && (rc.dl_msg.is_some()
+                    || snap.is_some()
+                    || client.reliable_sent != client.reliable_sequence)
+            });
+            if !should_send {
                 continue;
             }
 
-            let addr = client.addr;
-            let debug_info = (self.frame_count.is_multiple_of(20)).then(|| {
-                snap.as_ref().map(|s| {
-                    (
-                        s.player_state.command_time,
-                        s.player_state.pm_type,
-                        s.player_state.pm_flags,
-                        s.player_state.stats[0],
-                        s.player_state.persistant[3],
-                        s.player_state.origin,
-                        s.entities.len(),
-                        client.last_raw_usercmd_time,
-                        client.netchan.outgoing_sequence,
-                        client.delta_message,
-                        client.reliable_sequence,
-                        client.reliable_acknowledge,
-                    )
-                })
+            let mut tx_dgram = self.pop_tx_buf();
+            let send_outcome = self.state.clients[slot_idx].as_mut().map(|client| {
+                let addr = client.addr;
+                let debug_info = (self.frame_count.is_multiple_of(20)).then(|| {
+                    snap.as_ref().map(|s| {
+                        (
+                            s.player_state.command_time,
+                            s.player_state.pm_type,
+                            s.player_state.pm_flags,
+                            s.player_state.stats[0],
+                            s.player_state.persistant[3],
+                            s.player_state.origin,
+                            s.entities.len(),
+                            client.last_raw_usercmd_time,
+                            client.netchan.outgoing_sequence,
+                            client.delta_message,
+                            client.reliable_sequence,
+                            client.reliable_acknowledge,
+                        )
+                    })
+                });
+                let res = client.build_paced_outbound_datagram_into(
+                    &mut self.msg_writer,
+                    None,
+                    rc.dl_msg.as_ref(),
+                    snap,
+                    &self.state.flat_baselines,
+                    now,
+                    &mut tx_dgram,
+                );
+                let has_more_fragments = client.has_unsent_fragments();
+                (res, addr, debug_info, has_more_fragments)
             });
-            match client.build_paced_outbound_datagram(None, dl_msg.as_ref(), snap, &baselines, now)
-            {
-                Ok(dgram) => {
-                    let has_more_fragments = client.has_unsent_fragments();
+
+            match send_outcome {
+                Some((Ok(()), addr, debug_info, has_more_fragments)) => {
                     if let Some(Some((
                         cmd_time,
                         pm_type,
@@ -3754,9 +5076,13 @@ impl DedicatedServer {
                             "snapshot heartbeat"
                         );
                     }
-                    let _ = self.transport.send_to(&dgram, addr);
+                    self.tx_batch.push((tx_dgram, addr));
+                    if self.tx_batch.len() >= MAX_BATCH_SIZE {
+                        self.flush_tx_batch();
+                    }
                 }
-                Err(err) => {
+                Some((Err(err), addr, _, _)) => {
+                    self.recycle_tx_buf(tx_dgram);
                     tracing::warn!(
                         client_num = slot_idx,
                         %addr,
@@ -3764,6 +5090,301 @@ impl DedicatedServer {
                         "failed to build outbound snapshot datagram"
                     );
                 }
+                None => {
+                    self.recycle_tx_buf(tx_dgram);
+                }
+            }
+        }
+
+        self.flush_tx_batch();
+    }
+
+    fn drain_and_evaluate_combat_events(&mut self) {
+        let events = self.hosts.active_mut().drain_combat_events();
+        for event in events {
+            let attacker_slot = usize::try_from(event.attacker).ok();
+            let aimed_at_hidden = if event.hit
+                && event.victim >= 0
+                && !event.indirect
+                && self.state.mode == EtGoldServerMode::Native
+            {
+                let attacker_team = team_from_player_state(
+                    &self.hosts.active().client_player_state(event.attacker),
+                );
+                let victim_team =
+                    team_from_player_state(&self.hosts.active().client_player_state(event.victim));
+                if attacker_team.is_enemy_of(victim_team) {
+                    attacker_slot.and_then(|slot| {
+                        let client = self.state.clients.get(slot)?.as_ref()?;
+                        if client.state == ClientSlotState::Active
+                            && client.netchan.outgoing_sequence > 1
+                            && !client.interest_state.is_enemy_emitted(event.victim)
+                        {
+                            Some(event.victim)
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if self
+                .suspicion
+                .record_combat_event(&event, None, aimed_at_hidden)
+            {
+                let player_name = attacker_slot
+                    .and_then(|slot| self.state.clients.get(slot))
+                    .and_then(Option::as_ref)
+                    .map_or_else(
+                        || format!("slot_{}", event.attacker),
+                        |c| c.name().to_owned(),
+                    );
+                let score = self.suspicion.score(event.attacker);
+                let reason = format!(
+                    "auto-flagged: suspicion score {score:.1} (slot {})",
+                    event.attacker
+                );
+                let clip = self.demo_buffer.capture_clip(
+                    event.attacker,
+                    self.state.world.map_name.clone(),
+                    reason.clone(),
+                    DEFAULT_EVIDENCE_CLIP_WINDOW_MS,
+                );
+                let clip_id = self.admin_review.record_flag_with_clip(
+                    event.attacker,
+                    player_name,
+                    score,
+                    reason,
+                    clip,
+                );
+                tracing::info!(
+                    client_num = event.attacker,
+                    score,
+                    clip_id,
+                    "flagged player for admin review with evidence clip"
+                );
+            }
+        }
+    }
+
+    fn periodic_fingerprint_maintenance(&mut self, now: Instant) {
+        if !self.state.fingerprint_enabled {
+            return;
+        }
+        let now_epoch = current_unix_epoch_secs();
+        if now.saturating_duration_since(self.last_fingerprint_purge_at)
+            >= FINGERPRINT_PURGE_INTERVAL
+        {
+            self.last_fingerprint_purge_at = now;
+            let purged = self.fingerprints.purge_expired(now_epoch);
+            if purged > 0 {
+                self.persist_fingerprints();
+            }
+        }
+
+        let mut due_slots = Vec::new();
+        for (slot_idx, slot) in self.state.clients.iter_mut().enumerate() {
+            if let Some(client) = slot.as_mut()
+                && client.state == ClientSlotState::Active
+                && now.saturating_duration_since(client.last_fingerprint_eval_at)
+                    >= FINGERPRINT_EVAL_INTERVAL
+            {
+                client.last_fingerprint_eval_at = now;
+                due_slots.push(slot_idx);
+            }
+        }
+        for slot_idx in due_slots {
+            self.update_client_fingerprint(slot_idx, now_epoch, true);
+        }
+    }
+
+    fn update_client_fingerprint(
+        &mut self,
+        slot_idx: usize,
+        now_epoch_secs: u64,
+        allow_actions: bool,
+    ) {
+        let Some((record_id, addr, player_name, guid, handshake, clock_skew, input_signature)) =
+            self.state
+                .clients
+                .get(slot_idx)
+                .and_then(Option::as_ref)
+                .and_then(|c| {
+                    let id = c.fingerprint_id.clone()?;
+                    let handshake = c
+                        .handshake_signal
+                        .clone()
+                        .unwrap_or_else(|| HandshakeSignal::from_connect(&c.userinfo, 0, 0));
+                    let guid = c
+                        .userinfo
+                        .get("cl_guid")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+                    Some((
+                        id,
+                        c.addr,
+                        c.name().to_owned(),
+                        guid,
+                        handshake,
+                        c.clock_skew.estimate(),
+                        c.input_signature.estimate(),
+                    ))
+                })
+        else {
+            return;
+        };
+
+        let network = NetworkSignal::new(addr.ip(), None, false);
+        let updated = if let Some(existing) = self.fingerprints.get(&record_id).cloned() {
+            let mut names = existing.identity.names;
+            if !names.iter().any(|n| n.eq_ignore_ascii_case(&player_name)) && names.len() < 16 {
+                names.push(player_name.clone());
+            }
+            PlayerFingerprint {
+                network,
+                handshake,
+                clock_skew: clock_skew.or(existing.clock_skew),
+                input_signature: input_signature.or(existing.input_signature),
+                identity: IdentityHints {
+                    et_guid: guid.or(existing.identity.et_guid),
+                    names,
+                    auth_account: existing.identity.auth_account,
+                },
+                last_seen_epoch_secs: now_epoch_secs,
+                ban_expires_epoch_secs: existing.ban_expires_epoch_secs,
+                evidence_clip_id: existing.evidence_clip_id,
+            }
+        } else {
+            PlayerFingerprint {
+                network,
+                handshake,
+                clock_skew,
+                input_signature,
+                identity: IdentityHints {
+                    et_guid: guid,
+                    names: vec![player_name.clone()],
+                    auth_account: None,
+                },
+                last_seen_epoch_secs: now_epoch_secs,
+                ban_expires_epoch_secs: None,
+                evidence_clip_id: None,
+            }
+        };
+
+        self.fingerprints.upsert(record_id, updated.clone());
+
+        if allow_actions
+            && let Some((matched_id, breakdown)) = self.fingerprints.find_best_match(
+                &updated,
+                &self.fingerprint_matcher,
+                now_epoch_secs,
+            )
+        {
+            match breakdown.action {
+                FingerprintAction::AutoKick => {
+                    tracing::warn!(
+                        client_num = slot_idx,
+                        matched_id,
+                        score = breakdown.total_score,
+                        "queuing AutoKick for active client matching banned fingerprint"
+                    );
+                    self.state
+                        .pending_drops
+                        .push((slot_idx, "Banned from server".to_owned()));
+                }
+                FingerprintAction::FlagForReview => {
+                    let already_flagged = self
+                        .admin_review
+                        .flagged_players()
+                        .iter()
+                        .any(|e| e.client_num == slot_idx as i32);
+                    if !already_flagged {
+                        let note = format!(
+                            "fingerprint {:?} match against {matched_id} (score {:.2})",
+                            breakdown.confidence, breakdown.total_score
+                        );
+                        let clip = self.demo_buffer.capture_clip(
+                            slot_idx as i32,
+                            self.state.world.map_name.clone(),
+                            note.clone(),
+                            DEFAULT_EVIDENCE_CLIP_WINDOW_MS,
+                        );
+                        let _ = self.admin_review.record_flag_with_clip(
+                            slot_idx as i32,
+                            player_name,
+                            self.suspicion.score(slot_idx as i32),
+                            note,
+                            clip,
+                        );
+                    }
+                }
+                FingerprintAction::None => {}
+            }
+        }
+    }
+
+    fn persist_fingerprints(&self) {
+        let Some(ref path) = self.fingerprint_store_path else {
+            return;
+        };
+        if let Err(err) = self.fingerprints.save_to_path(path) {
+            tracing::warn!(path = %path.display(), %err, "failed to persist fingerprint store");
+        }
+    }
+
+    fn resolve_live_client_target(&self, token: &str) -> Option<(usize, String)> {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Ok(slot_idx) = trimmed.parse::<usize>()
+            && let Some(Some(client)) = self.state.clients.get(slot_idx)
+            && ServerState::is_live_client_state(client.state)
+        {
+            return Some((slot_idx, client.name().to_owned()));
+        }
+        self.state
+            .clients
+            .iter()
+            .enumerate()
+            .find_map(|(idx, slot)| {
+                let c = slot.as_ref()?;
+                (ServerState::is_live_client_state(c.state)
+                    && c.name().eq_ignore_ascii_case(trimmed))
+                .then(|| (idx, c.name().to_owned()))
+            })
+    }
+
+    fn pop_tx_buf(&mut self) -> Vec<u8> {
+        let mut buf = self
+            .tx_pool
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(MAX_PACKETLEN + 64));
+        buf.clear();
+        buf
+    }
+
+    fn recycle_tx_buf(&mut self, mut buf: Vec<u8>) {
+        buf.clear();
+        if self.tx_pool.len() < MAX_BATCH_SIZE * 2 {
+            self.tx_pool.push(buf);
+        }
+    }
+
+    fn flush_tx_batch(&mut self) {
+        if self.tx_batch.is_empty() {
+            return;
+        }
+        let _ = self.transport.send_batch(&self.tx_batch);
+        for (mut buf, _) in self.tx_batch.drain(..) {
+            buf.clear();
+            if self.tx_pool.len() < MAX_BATCH_SIZE * 2 {
+                self.tx_pool.push(buf);
             }
         }
     }
@@ -4217,6 +5838,14 @@ fn register_server_cvars(
         effective_etgold_msg,
         CvarFlags::ARCHIVE,
     );
+    let _ = cvars.register("sv_demoRecord", "1", CvarFlags::ARCHIVE);
+    let _ = cvars.register(
+        "sv_demoMaxMiB",
+        &(DEFAULT_DEMO_BUFFER_MAX_BYTES / (1024 * 1024)).to_string(),
+        CvarFlags::ARCHIVE,
+    );
+    let _ = cvars.register("sv_fingerprintEnabled", "1", CvarFlags::ARCHIVE);
+    let _ = cvars.register("sv_fingerprintAutoKick", "0", CvarFlags::ARCHIVE);
     let master_slots = config.effective_master_slots();
     for (idx, slot) in master_slots.iter().enumerate() {
         let name = format!("sv_master{}", idx + 1);
@@ -4229,6 +5858,70 @@ fn register_server_cvars(
         &game_import::TRAP_GETVALUE.to_string(),
         CvarFlags::ROM | CvarFlags::NOTABCOMPLETE,
     );
+}
+
+fn team_from_player_state(ps: &PlayerState) -> EntityTeam {
+    match ps.persistant[PERS_TEAM] {
+        1 => EntityTeam::Axis,
+        2 => EntityTeam::Allies,
+        _ => EntityTeam::Neutral,
+    }
+}
+
+fn current_unix_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn is_valid_oob_challenge(ch: &str) -> bool {
+    !ch.is_empty()
+        && ch.len() <= 128
+        && !ch
+            .bytes()
+            .any(|b| matches!(b, b'\\' | b'"' | b';' | b'\r' | b'\n' | 0))
+}
+
+fn truncate_oob_infostring(buf: &mut Vec<u8>, start: usize, max_len: usize) {
+    if buf.len() <= max_len {
+        return;
+    }
+    let limit = max_len.max(start).min(buf.len());
+    let mut last_complete_end = start;
+    let mut pos = start;
+    while pos < limit {
+        if buf[pos] != b'\\' {
+            break;
+        }
+        let Some(val_rel) = buf[pos + 1..limit].iter().position(|&b| b == b'\\') else {
+            break;
+        };
+        let val_start = pos + 1 + val_rel + 1;
+        let next_rel = buf[val_start..limit].iter().position(|&b| b == b'\\');
+        let pair_end = match next_rel {
+            Some(r) => val_start + r,
+            None => {
+                if limit == buf.len() || buf.get(limit) == Some(&b'\\') {
+                    limit
+                } else {
+                    break;
+                }
+            }
+        };
+        last_complete_end = pair_end;
+        pos = pair_end;
+    }
+    buf.truncate(last_complete_end);
+}
+
+fn bsp_entity_lump_slice(raw_bytes: &[u8]) -> Option<&[u8]> {
+    if raw_bytes.len() < 16 || &raw_bytes[0..4] != b"IBSP" {
+        return None;
+    }
+    let off = usize::try_from(i32::from_le_bytes(raw_bytes[8..12].try_into().ok()?)).ok()?;
+    let len = usize::try_from(i32::from_le_bytes(raw_bytes[12..16].try_into().ok()?)).ok()?;
+    let end = off.checked_add(len)?;
+    raw_bytes.get(off..end)
 }
 
 fn extract_raw_entity_lump(raw_bytes: &[u8], bsp: &BspMap) -> String {
@@ -4249,13 +5942,24 @@ mod tests {
     use etgold_net::{
         ClientEvent, ConnectionState, ETGOLD_USERINFO_KEY, EntityState, MAX_RELIABLE_COMMANDS,
         NetClient, NetClientConfig, OobPacket, PlayerState, ServerPrint, build_connect_packet,
-        build_getchallenge, build_getinfo, build_rcon, client_etgold_userinfo,
-        parse_challenge_response, parse_info_response, parse_oob_packet,
+        build_getchallenge, build_getinfo, build_getstatus, build_rcon, client_etgold_userinfo,
+        format_etgold_userinfo, parse_challenge_response, parse_info_response, parse_oob_packet,
+        parse_status_response,
     };
 
     use super::*;
     use crate::challenge::CHALLENGE_MIN_INTERVAL;
     use crate::config::DEFAULT_ETGOLD_REQUIRED_MESSAGE;
+    use crate::game_abi::HostCombatEvent;
+    use crate::interest::TrackedEntity;
+    use crate::vehicles::{VehicleSoundEvent, VehicleSoundKind};
+
+    fn native_etgold_userinfo() -> String {
+        format_etgold_userinfo(
+            ETGOLD_CLIENT_VERSION,
+            EtGoldCapabilities::CLIENT_CAPABILITIES | EtGoldCapabilities::NATIVE_PROTOCOL,
+        )
+    }
 
     fn test_server_config() -> ServerConfig {
         ServerConfig {
@@ -4404,7 +6108,7 @@ mod tests {
         // 4. Replaying the consumed challenge must be rejected (#66).
         let mut etgold_info = legacy_info;
         etgold_info
-            .set(ETGOLD_USERINFO_KEY, &client_etgold_userinfo())
+            .set(ETGOLD_USERINFO_KEY, &native_etgold_userinfo())
             .unwrap();
         let replay_connect = build_connect_packet(&etgold_info).unwrap();
         raw_client.send_to(&replay_connect, server_addr).unwrap();
@@ -4420,8 +6124,42 @@ mod tests {
         ));
         assert_eq!(server.active_client_count(), 0);
 
-        // 5. Request a fresh challenge and connect WITH `etgold` key -> accepted (`connectResponse`).
-        let t_fresh = now + CHALLENGE_MIN_INTERVAL;
+        // 5. ETGold client lacking `NATIVE_PROTOCOL` capability is rejected with `[err_dialog]`
+        //    (#70).
+        let t_nocap = now + CHALLENGE_MIN_INTERVAL;
+        raw_client
+            .send_to(&build_getchallenge(), server_addr)
+            .unwrap();
+        server.tick(50, t_nocap).unwrap();
+        let (len, _) = raw_client
+            .recv_with_timeout(&mut buf, Duration::from_secs(1))
+            .unwrap()
+            .expect("nocap challengeResponse");
+        let nocap_challenge = parse_challenge_response(&buf[..len]).unwrap().challenge;
+        let mut nocap_info = etgold_info.clone();
+        nocap_info
+            .set("challenge", &nocap_challenge.to_string())
+            .unwrap();
+        nocap_info
+            .set(ETGOLD_USERINFO_KEY, &client_etgold_userinfo())
+            .unwrap();
+        raw_client
+            .send_to(&build_connect_packet(&nocap_info).unwrap(), server_addr)
+            .unwrap();
+        server.tick(50, t_nocap).unwrap();
+        let (len, _) = raw_client
+            .recv_with_timeout(&mut buf, Duration::from_secs(1))
+            .unwrap()
+            .expect("nocap [err_dialog]");
+        let nocap_oob = parse_oob_packet(&buf[..len], server_addr, 0).unwrap();
+        assert!(matches!(
+            nocap_oob,
+            OobPacket::Print(ref s) if s.starts_with("[err_dialog]")
+        ));
+        assert_eq!(server.active_client_count(), 0);
+
+        // 6. Request a fresh challenge and connect WITH `etgold` + `NATIVE_PROTOCOL` -> accepted.
+        let t_fresh = t_nocap + CHALLENGE_MIN_INTERVAL;
         raw_client
             .send_to(&build_getchallenge(), server_addr)
             .unwrap();
@@ -4446,6 +6184,10 @@ mod tests {
         let oob = parse_oob_packet(&buf[..len], server_addr, 0).unwrap();
         assert_eq!(oob, OobPacket::ConnectResponse);
         assert_eq!(server.active_client_count(), 1);
+        assert_eq!(
+            server.state.clients[0].as_ref().unwrap().profile,
+            ProtocolProfile::EtGoldNative
+        );
     }
 
     #[test]
@@ -4456,7 +6198,7 @@ mod tests {
             .load_map_with_world(&classic, Box::new(IbspCollisionWorld::empty()))
             .unwrap();
 
-        // Connect a legacy client (no `etgold` key) and an ETGold client.
+        // Connect a legacy client (no `etgold` key) and a Native-capable ETGold client.
         let mut legacy_cfg = NetClientConfig::default();
         legacy_cfg.userinfo.remove(ETGOLD_USERINFO_KEY);
         legacy_cfg.userinfo.set("name", "LegacyUser").unwrap();
@@ -4466,7 +6208,7 @@ mod tests {
         let mut etgold_cfg = NetClientConfig::default();
         etgold_cfg
             .userinfo
-            .set(ETGOLD_USERINFO_KEY, &client_etgold_userinfo())
+            .set(ETGOLD_USERINFO_KEY, &native_etgold_userinfo())
             .unwrap();
         etgold_cfg.userinfo.set("name", "EtGoldUser").unwrap();
         let mut etgold = NetClient::bind_ephemeral(etgold_cfg).unwrap();
@@ -4493,6 +6235,18 @@ mod tests {
             .unwrap();
         assert_eq!(server.mode(), EtGoldServerMode::Native);
         assert_eq!(server.active_client_count(), 1);
+        assert_eq!(
+            server.state.build_systeminfo().get(ETGOLD_PROFILE_KEY),
+            Some("native")
+        );
+        let surviving = server
+            .state
+            .clients
+            .iter()
+            .flatten()
+            .find(|c| ServerState::is_live_client_state(c.state))
+            .expect("surviving ETGold client");
+        assert_eq!(surviving.profile, ProtocolProfile::EtGoldNative);
 
         let mut legacy_disconnect_reason = None;
         for _ in 0..10 {
@@ -5239,5 +6993,779 @@ mod tests {
             OobPacket::ConnectResponse
         );
         assert_eq!(server.active_client_count(), 2);
+    }
+
+    #[test]
+    fn native_profile_min_version_gate_and_reversion_to_classic() {
+        let mut cfg = test_server_config();
+        cfg.max_clients = 128;
+        cfg.etgold_min_version = Some("9.0.0".to_owned());
+        let mut server = DedicatedServer::bind(cfg).expect("bind");
+        let native = MapDescriptor::native_world("tank_arena");
+        server
+            .load_map_with_world(&native, Box::new(IbspCollisionWorld::empty()))
+            .unwrap();
+        assert_eq!(
+            server.state.build_systeminfo().get(ETGOLD_PROFILE_KEY),
+            Some("native")
+        );
+
+        let raw = UdpTransport::bind(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            UdpTransportConfig::default(),
+        )
+        .unwrap();
+        let addr = server.local_addr();
+        let now = Instant::now();
+        let mut buf = [0u8; 4096];
+
+        // Client below `etgold_min_version` is rejected with `[err_dialog]` (#70).
+        raw.send_to(&build_getchallenge(), addr).unwrap();
+        server.tick(50, now).unwrap();
+        let (len, _) = raw
+            .recv_with_timeout(&mut buf, Duration::from_secs(1))
+            .unwrap()
+            .expect("challenge");
+        let ch1 = parse_challenge_response(&buf[..len]).unwrap().challenge;
+        let mut old_info = InfoString::new();
+        old_info.set("protocol", "84").unwrap();
+        old_info.set("qport", "5101").unwrap();
+        old_info.set("challenge", &ch1.to_string()).unwrap();
+        old_info.set("name", "OldClient").unwrap();
+        old_info
+            .set(ETGOLD_USERINFO_KEY, &native_etgold_userinfo())
+            .unwrap();
+        raw.send_to(&build_connect_packet(&old_info).unwrap(), addr)
+            .unwrap();
+        server.tick(50, now).unwrap();
+        let (len, _) = raw
+            .recv_with_timeout(&mut buf, Duration::from_secs(1))
+            .unwrap()
+            .expect("old version rejection");
+        let oob = parse_oob_packet(&buf[..len], addr, 0).unwrap();
+        assert!(matches!(
+            oob,
+            OobPacket::Print(ref s) if s.starts_with("[err_dialog]") && s.contains("9.0.0")
+        ));
+        assert_eq!(server.active_client_count(), 0);
+
+        // Client meeting `etgold_min_version` + `NATIVE_PROTOCOL` connects with `EtGoldNative`.
+        let t2 = now + CHALLENGE_MIN_INTERVAL;
+        raw.send_to(&build_getchallenge(), addr).unwrap();
+        server.tick(50, t2).unwrap();
+        let (len, _) = raw
+            .recv_with_timeout(&mut buf, Duration::from_secs(1))
+            .unwrap()
+            .expect("challenge 2");
+        let ch2 = parse_challenge_response(&buf[..len]).unwrap().challenge;
+        let mut ok_info = old_info;
+        ok_info.set("challenge", &ch2.to_string()).unwrap();
+        ok_info
+            .set(
+                ETGOLD_USERINFO_KEY,
+                &format_etgold_userinfo(
+                    "9.0.0",
+                    EtGoldCapabilities::CLIENT_CAPABILITIES | EtGoldCapabilities::NATIVE_PROTOCOL,
+                ),
+            )
+            .unwrap();
+        raw.send_to(&build_connect_packet(&ok_info).unwrap(), addr)
+            .unwrap();
+        server.tick(50, t2).unwrap();
+        let (len, _) = raw
+            .recv_with_timeout(&mut buf, Duration::from_secs(1))
+            .unwrap()
+            .expect("connectResponse");
+        assert_eq!(
+            parse_oob_packet(&buf[..len], addr, 0).unwrap(),
+            OobPacket::ConnectResponse
+        );
+        assert_eq!(
+            server.state.clients[0].as_ref().unwrap().profile,
+            ProtocolProfile::EtGoldNative
+        );
+
+        // Native -> Classic transition restores `EtLegacy` and clears `etgold_profile` (#70).
+        let classic = MapDescriptor::classic("oasis");
+        server
+            .load_map_with_world(&classic, Box::new(IbspCollisionWorld::empty()))
+            .unwrap();
+        assert_eq!(server.mode(), EtGoldServerMode::Classic);
+        assert_eq!(
+            server.state.build_systeminfo().get(ETGOLD_PROFILE_KEY),
+            None
+        );
+        assert_eq!(
+            server.state.clients[0].as_ref().unwrap().profile,
+            ProtocolProfile::EtLegacy
+        );
+    }
+
+    struct MockNativeInterestHost {
+        tracked: Vec<TrackedEntity>,
+        sounds: Vec<VehicleSoundEvent>,
+        combat: Vec<HostCombatEvent>,
+        observer_ps: PlayerState,
+    }
+
+    impl GameHost for MockNativeInterestHost {
+        fn init(
+            &mut self,
+            _level_time: i32,
+            _random_seed: i32,
+            _restart: bool,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn shutdown(&mut self, _restart: bool, _engine: &mut dyn GameEngineBridge) {}
+        fn client_connect(
+            &mut self,
+            _client_num: i32,
+            _first_time: bool,
+            _is_bot: bool,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<Option<String>, ServerError> {
+            Ok(None)
+        }
+        fn client_begin(
+            &mut self,
+            _client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn client_userinfo_changed(
+            &mut self,
+            _client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn client_disconnect(
+            &mut self,
+            _client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn client_command(
+            &mut self,
+            _client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn client_think(
+            &mut self,
+            _client_num: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn run_frame(
+            &mut self,
+            _level_time: i32,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<(), ServerError> {
+            Ok(())
+        }
+        fn console_command(
+            &mut self,
+            _engine: &mut dyn GameEngineBridge,
+        ) -> Result<bool, ServerError> {
+            Ok(false)
+        }
+        fn client_player_state(&self, client_num: i32) -> PlayerState {
+            let mut ps = self.observer_ps.clone();
+            ps.client_num = client_num;
+            ps.persistant[PERS_TEAM] = if client_num == 0 { 1 } else { 2 };
+            ps
+        }
+        fn snapshot_entities(&self) -> Vec<EntityState> {
+            self.tracked.iter().map(|t| t.state).collect()
+        }
+        fn tracked_entities(&self) -> Vec<TrackedEntity> {
+            self.tracked.clone()
+        }
+        fn last_sound_events(&self) -> Vec<VehicleSoundEvent> {
+            self.sounds.clone()
+        }
+        fn drain_combat_events(&mut self) -> Vec<HostCombatEvent> {
+            std::mem::take(&mut self.combat)
+        }
+    }
+
+    #[test]
+    fn native_interest_engine_los_occlusion_carry_forward_and_sound_routing() {
+        use etgold_bsp::{EgwBrushPlane, EgwCollisionBrush};
+        use etgold_physics::CONTENTS_SOLID;
+
+        let mut manifest =
+            EgwManifest::parse("version = 1\nname = \"wall_test\"\n").expect("parse manifest");
+        // Solid wall across X = [180..220], Y = [-512..512], Z = [-128..512].
+        let mins = [180.0, -512.0, -128.0];
+        let maxs = [220.0, 512.0, 512.0];
+        manifest.collision_brushes.push(EgwCollisionBrush {
+            mins,
+            maxs,
+            contents: CONTENTS_SOLID,
+            planes: vec![
+                EgwBrushPlane {
+                    normal: [1.0, 0.0, 0.0],
+                    dist: maxs[0],
+                    surface_flags: 0,
+                },
+                EgwBrushPlane {
+                    normal: [-1.0, 0.0, 0.0],
+                    dist: -mins[0],
+                    surface_flags: 0,
+                },
+                EgwBrushPlane {
+                    normal: [0.0, 1.0, 0.0],
+                    dist: maxs[1],
+                    surface_flags: 0,
+                },
+                EgwBrushPlane {
+                    normal: [0.0, -1.0, 0.0],
+                    dist: -mins[1],
+                    surface_flags: 0,
+                },
+                EgwBrushPlane {
+                    normal: [0.0, 0.0, 1.0],
+                    dist: maxs[2],
+                    surface_flags: 0,
+                },
+                EgwBrushPlane {
+                    normal: [0.0, 0.0, -1.0],
+                    dist: -mins[2],
+                    surface_flags: 0,
+                },
+            ],
+        });
+        let world = EgwCollisionWorld::from_manifest(&manifest, Vec::new());
+
+        let mut obs_ps = PlayerState {
+            client_num: 0,
+            origin: Vec3::new(0.0, 0.0, 24.0),
+            viewheight: 48,
+            ..PlayerState::default()
+        };
+        obs_ps.persistant[PERS_TEAM] = 1; // Axis
+
+        let mut visible_enemy = EntityState {
+            number: 1,
+            ..EntityState::default()
+        };
+        visible_enemy.pos.tr_base = Vec3::new(96.0, 0.0, 24.0);
+
+        let mut hidden_enemy = EntityState {
+            number: 2,
+            ..EntityState::default()
+        };
+        hidden_enemy.pos.tr_base = Vec3::new(360.0, 0.0, 24.0);
+
+        let mut visible_veh = EntityState {
+            number: 200,
+            ..EntityState::default()
+        };
+        visible_veh.pos.tr_base = Vec3::new(80.0, 33.0, 12.0);
+
+        let host = MockNativeInterestHost {
+            tracked: vec![
+                TrackedEntity::new(
+                    visible_enemy,
+                    EntityTeam::Allies,
+                    true,
+                    Vec3::new(-18.0, -18.0, -24.0),
+                    Vec3::new(18.0, 18.0, 48.0),
+                ),
+                TrackedEntity::new(
+                    hidden_enemy,
+                    EntityTeam::Allies,
+                    true,
+                    Vec3::new(-18.0, -18.0, -24.0),
+                    Vec3::new(18.0, 18.0, 48.0),
+                ),
+                TrackedEntity::new(
+                    visible_veh,
+                    EntityTeam::Neutral,
+                    false,
+                    Vec3::new(-40.0, -40.0, -20.0),
+                    Vec3::new(40.0, 40.0, 40.0),
+                )
+                .with_vehicle(Vec::new()),
+            ],
+            sounds: vec![
+                VehicleSoundEvent {
+                    vehicle_entity_num: 200,
+                    kind: VehicleSoundKind::Engine,
+                    origin: Vec3::new(80.0, 33.0, 12.0),
+                    server_time_ms: 400,
+                },
+                VehicleSoundEvent {
+                    vehicle_entity_num: 201,
+                    kind: VehicleSoundKind::MainCannonFire,
+                    origin: Vec3::new(355.0, 17.0, 19.0),
+                    server_time_ms: 400,
+                },
+            ],
+            combat: Vec::new(),
+            observer_ps: obs_ps,
+        };
+
+        let mut server = DedicatedServer::bind_with_hosts(
+            test_server_config(),
+            Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+            Box::new(host),
+        )
+        .expect("bind");
+        let desc = MapDescriptor::native_world("wall_test");
+        server
+            .load_map_with_world(&desc, Box::new(world))
+            .expect("load native map");
+
+        let now = Instant::now();
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 41000);
+        let mut uinfo = InfoString::new();
+        uinfo.set("name", "Observer").unwrap();
+        uinfo
+            .set(ETGOLD_USERINFO_KEY, &native_etgold_userinfo())
+            .unwrap();
+        let mut client = ServerClient::new_connected(0, addr, 6100, 777, uinfo, now);
+        client.update_profile_for_mode(EtGoldServerMode::Native);
+        client.state = ClientSlotState::Active;
+        client.pure_verified = true;
+        server.state.set_client_slot(0, client);
+
+        server.send_client_messages(now);
+
+        let c0 = server.state.clients[0].as_ref().unwrap();
+        assert_eq!(c0.interest_state.visible_enemies(), &[1]);
+        assert!(
+            !c0.interest_state.is_enemy_emitted(2),
+            "enemy behind solid wall must be occluded"
+        );
+        let routed = server.last_routed_sounds(0);
+        assert_eq!(routed.len(), 2);
+        assert!(routed[0].in_line_of_sight);
+        assert_eq!(routed[0].origin, Vec3::new(80.0, 33.0, 12.0));
+        assert!(!routed[1].in_line_of_sight);
+        assert_eq!(routed[1].origin, Vec3::new(384.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn timing_guard_calibrates_on_primed_to_active_and_validates_classic_usercmds() {
+        let mut server = DedicatedServer::bind(test_server_config()).expect("bind");
+        let desc = MapDescriptor::classic("oasis");
+        server
+            .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
+            .unwrap();
+        // Simulate a server that has already been running for 120 seconds before a late joiner.
+        server.state.level_time_ms = 120_000;
+
+        let now = Instant::now();
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 42000);
+        let mut uinfo = InfoString::new();
+        uinfo.set("name", "LateJoiner").unwrap();
+        let mut client = ServerClient::new_connected(0, addr, 6200, 888, uinfo, now);
+        client.state = ClientSlotState::Primed;
+        client.pure_verified = true;
+        server.state.set_client_slot(0, client);
+
+        // Calibrate on Primed -> Active and verify Classic usercmd validation runs (#72).
+        let c = server.state.clients[0].as_mut().unwrap();
+        c.timing_guard.reset_for_active(server.state.level_time_ms);
+        let valid_cmd = UserCmd {
+            server_time: 120_016,
+            forward_move: 127,
+            ..UserCmd::default()
+        };
+        assert!(matches!(
+            c.timing_guard
+                .validate_usercmd_classic(&valid_cmd, server.state.level_time_ms),
+            CommandTimingVerdict::Accept { .. }
+        ));
+    }
+
+    #[test]
+    fn map_descriptor_autodetects_bsp_vehicle_spawn_into_native_mode() {
+        let root =
+            std::env::temp_dir().join(format!("etgold-server-bsp-veh-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let maps_dir = root.join("etmain/maps");
+        fs::create_dir_all(&maps_dir).unwrap();
+
+        // Build a minimal IBSP header with lump 0 pointing to an entity string containing
+        // `vehicle_spawn` (#73).
+        let entity_text = concat!(
+            "{\n\"classname\" \"worldspawn\"\n}\n",
+            "{\n\"classname\" \"vehicle_spawn\"\n\"vehicle_type\" \"panzer\"\n",
+            "\"origin\" \"0 0 64\"\n}\n\0",
+        )
+        .as_bytes();
+        let mut bsp = vec![0u8; 144];
+        bsp[0..4].copy_from_slice(b"IBSP");
+        bsp[4..8].copy_from_slice(&47i32.to_le_bytes());
+        bsp[8..12].copy_from_slice(&(144i32).to_le_bytes());
+        bsp[12..16].copy_from_slice(&(entity_text.len() as i32).to_le_bytes());
+        bsp.extend_from_slice(entity_text);
+        fs::write(maps_dir.join("panzer_bsp.bsp"), &bsp).unwrap();
+
+        let mut cfg = test_server_config();
+        cfg.fs_basepath = root.clone();
+        cfg.fs_homepath = root.clone();
+        let server = DedicatedServer::bind(cfg).expect("bind");
+
+        let desc = server.map_descriptor("panzer_bsp");
+        assert!(desc.uses_vehicles);
+        assert_eq!(desc.required_mode(), EtGoldServerMode::Native);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn single_snapshot_demo_capture_map_clear_and_demo_cvars() {
+        let mut server = DedicatedServer::bind(test_server_config()).expect("bind");
+        let desc = MapDescriptor::classic("oasis");
+        server
+            .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
+            .unwrap();
+
+        let now = Instant::now();
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 43000);
+        let mut uinfo = InfoString::new();
+        uinfo.set("name", "DemoPlayer").unwrap();
+        let mut client = ServerClient::new_connected(0, addr, 6300, 900, uinfo, now);
+        client.state = ClientSlotState::Active;
+        client.pure_verified = true;
+        server.state.set_client_slot(0, client);
+
+        server.tick(50, now).unwrap();
+        assert_eq!(server.demo_buffer().len(), 1);
+
+        // `sv_demoRecord 0` pauses recording; `sv_demoMaxMiB` updates budget (#77).
+        let _ = server.execute_console_command("set sv_demoRecord 0; set sv_demoMaxMiB 16", now);
+        assert!(!server.demo_buffer().is_enabled());
+        assert_eq!(server.demo_buffer().max_bytes(), 16 * 1024 * 1024);
+        server.tick(50, now + Duration::from_millis(50)).unwrap();
+        assert_eq!(server.demo_buffer().len(), 1);
+
+        // Map change clears the rolling demo buffer to prevent cross-map contamination (#77).
+        let desc2 = MapDescriptor::classic("goldrush");
+        server
+            .load_map_with_world(&desc2, Box::new(IbspCollisionWorld::empty()))
+            .unwrap();
+        assert!(server.demo_buffer().is_empty());
+    }
+
+    #[test]
+    fn o1_client_routing_cached_oob_replies_and_async_append_sync_flush() {
+        let root =
+            std::env::temp_dir().join(format!("etgold-server-p80-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut cfg = test_server_config();
+        cfg.fs_homepath = root.clone();
+        let mut server = DedicatedServer::bind(cfg).expect("bind");
+        let desc = MapDescriptor::classic("oasis");
+        server
+            .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
+            .unwrap();
+
+        // 1. O(1) client index + incremental active_client_count (#80).
+        let now = Instant::now();
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 44000);
+        let mut uinfo = InfoString::new();
+        uinfo.set("name", "IndexedPlayer").unwrap();
+        let mut client = ServerClient::new_connected(0, addr, 6400, 901, uinfo, now);
+        client.state = ClientSlotState::Active;
+        server.state.set_client_slot(0, client);
+        assert_eq!(server.state.lookup_client_slot(addr, 6400), Some(0));
+        assert_eq!(server.active_client_count(), 1);
+
+        // 2. Cached `getinfo` and `getstatus` replies stay <= MAX_PACKETLEN and refresh on change.
+        let sock = UdpTransport::bind(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            UdpTransportConfig::default(),
+        )
+        .unwrap();
+        let srv_addr = server.local_addr();
+        sock.send_to(&build_getstatus(Some("c1")), srv_addr)
+            .unwrap();
+        server.tick(50, now).unwrap();
+        let mut buf = [0u8; 4096];
+        let (len, _) = sock
+            .recv_with_timeout(&mut buf, Duration::from_secs(1))
+            .unwrap()
+            .expect("statusResponse");
+        assert!(len <= MAX_PACKETLEN);
+        let status = parse_status_response(&buf[..len], srv_addr, 1).unwrap();
+        assert_eq!(status.players.len(), 1);
+        assert_eq!(status.players[0].name, "IndexedPlayer");
+
+        // 3. `FS_APPEND_SYNC` offloads to background thread and flushes cleanly on close/shutdown.
+        let fh = server
+            .state
+            .fs_open_write("server_events.log", true, true)
+            .expect("open async append");
+        assert_eq!(server.state.fs_write(fh, b"line1\n"), 6);
+        assert_eq!(server.state.fs_write(fh, b"line2\n"), 6);
+        server.state.fs_close(fh);
+        if let Some(writer) = server.state.async_log_writer.as_ref() {
+            writer.flush_all();
+        }
+        let log_path = root.join("etmain/server_events.log");
+        assert_eq!(fs::read_to_string(&log_path).unwrap(), "line1\nline2\n");
+
+        // Dropping client clears O(1) index and decrements active count.
+        assert!(server.drop_client_slot(0, "bye", now));
+        assert_eq!(server.state.lookup_client_slot(addr, 6400), None);
+        assert_eq!(server.active_client_count(), 0);
+
+        server.shutdown(now);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn suspicion_clips_rcon_report_scaled_votekick_and_disconnect_cleanup() {
+        let mut obs_ps = PlayerState::default();
+        obs_ps.persistant[PERS_TEAM] = 1;
+        let host = MockNativeInterestHost {
+            tracked: Vec::new(),
+            sounds: Vec::new(),
+            combat: vec![
+                HostCombatEvent {
+                    attacker: 0,
+                    victim: 1,
+                    hit: true,
+                    headshot: true,
+                    indirect: false,
+                    damage: 50,
+                    time_ms: 400,
+                },
+                HostCombatEvent {
+                    attacker: 0,
+                    victim: 1,
+                    hit: true,
+                    headshot: true,
+                    indirect: false,
+                    damage: 50,
+                    time_ms: 410,
+                },
+                HostCombatEvent {
+                    attacker: 0,
+                    victim: 1,
+                    hit: true,
+                    headshot: true,
+                    indirect: false,
+                    damage: 50,
+                    time_ms: 420,
+                },
+                HostCombatEvent {
+                    attacker: 0,
+                    victim: 1,
+                    hit: true,
+                    headshot: true,
+                    indirect: false,
+                    damage: 50,
+                    time_ms: 430,
+                },
+            ],
+            observer_ps: obs_ps,
+        };
+        let mut server = DedicatedServer::bind_with_hosts(
+            test_server_config(),
+            Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+            Box::new(host),
+        )
+        .expect("bind");
+        let desc = MapDescriptor::native_world("review_arena");
+        server
+            .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
+            .unwrap();
+
+        let now = Instant::now();
+        for (slot, name) in [(0, "Suspect"), (1, "Reporter"), (2, "Admin")] {
+            let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 45000 + slot as u16);
+            let mut uinfo = InfoString::new();
+            uinfo.set("name", name).unwrap();
+            uinfo
+                .set(ETGOLD_USERINFO_KEY, &native_etgold_userinfo())
+                .unwrap();
+            let mut c =
+                ServerClient::new_connected(slot, addr, 6500 + slot as u16, 910, uinfo, now);
+            c.update_profile_for_mode(EtGoldServerMode::Native);
+            c.state = ClientSlotState::Active;
+            c.pure_verified = true;
+            c.netchan.outgoing_sequence = 5; // simulate snapshots already sent
+            server.state.set_client_slot(slot, c);
+        }
+
+        // Prime demo buffer and drain combat events (hidden-target hits trigger auto-flag + clip).
+        server.tick(50, now).unwrap();
+        assert!(server.suspicion().score(0) >= 45.0);
+        let flagged = server.admin_review().flagged_players();
+        assert_eq!(flagged.len(), 1);
+        assert_eq!(flagged[0].client_num, 0);
+        let clip_id = flagged[0].clip_ids[0];
+
+        // RCON review commands (#81).
+        let list_out = server.execute_console_command("review", now);
+        assert!(list_out.contains("Suspect"));
+        let clip_out = server.execute_console_command(&format!("review_clip {clip_id}"), now);
+        assert!(clip_out.contains(&format!("Clip #{clip_id}")));
+        let spec_out = server.execute_console_command("spectate_flag 2 next", now);
+        assert!(spec_out.contains("spectating flagged client 0"));
+        assert_eq!(server.admin_review().spectate_target(2), Some(0));
+
+        // Client `/report` command files an additional clip and note.
+        server.execute_client_command(1, "report 0 snapping through walls", false, now);
+        assert!(server.admin_review().clip_count() >= 2);
+
+        // Client `/callvote kick` starts a suspicion-scaled vote targeting slot 0.
+        server.execute_client_command(1, "callvote kick 0", false, now);
+        assert_eq!(server.callvote().active_kick_target(), Some(0));
+
+        // Disconnecting slot 0 clears suspicion, review entry, spectate target, and kick vote.
+        assert!(server.drop_client_slot(0, "left", now));
+        assert_eq!(server.suspicion().score(0), 0.0);
+        assert!(server.admin_review().flagged_players().is_empty());
+        assert_eq!(server.admin_review().spectate_target(2), None);
+        assert!(!server.callvote().is_active());
+        // Clips remain retained for post-disconnect admin review.
+        assert!(server.admin_review().clip(clip_id).is_some());
+    }
+
+    #[test]
+    fn fingerprint_persistence_connect_matching_rcon_and_privacy_notice() {
+        let root =
+            std::env::temp_dir().join(format!("etgold-server-p82-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+
+        let mut cfg = test_server_config();
+        cfg.fs_homepath = root.clone();
+        let mut server = DedicatedServer::bind(cfg.clone()).expect("bind");
+        let desc = MapDescriptor::classic("oasis");
+        server
+            .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
+            .unwrap();
+
+        // Privacy disclosure notice is advertised in `sv_privacyNotice` serverinfo (#82).
+        assert_eq!(server.privacy_notice(), Some(PRIVACY_DISCLOSURE_NOTICE));
+        assert_eq!(
+            server.state.build_serverinfo().get("sv_privacyNotice"),
+            Some(PRIVACY_DISCLOSURE_NOTICE)
+        );
+
+        // Connect a player so a passive fingerprint record is created, then ban via `fp_ban`.
+        let sock = UdpTransport::bind(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            UdpTransportConfig::default(),
+        )
+        .unwrap();
+        let srv_addr = server.local_addr();
+        let now = Instant::now();
+        let mut buf = [0u8; 4096];
+        sock.send_to(&build_getchallenge(), srv_addr).unwrap();
+        server.tick(50, now).unwrap();
+        let (len, _) = sock
+            .recv_with_timeout(&mut buf, Duration::from_secs(1))
+            .unwrap()
+            .expect("challenge");
+        let ch = parse_challenge_response(&buf[..len]).unwrap().challenge;
+        let mut uinfo = InfoString::new();
+        uinfo.set("protocol", "84").unwrap();
+        uinfo.set("qport", "7100").unwrap();
+        uinfo.set("challenge", &ch.to_string()).unwrap();
+        uinfo.set("name", "FpPlayer").unwrap();
+        uinfo.set("cl_guid", "ABCDEF0123456789").unwrap();
+        let pkt1 = build_connect_packet(&uinfo).unwrap();
+        let pkt1_bucket = pkt1.len() / 16;
+        sock.send_to(&pkt1, srv_addr).unwrap();
+        server.tick(50, now).unwrap();
+        let (len, _) = sock
+            .recv_with_timeout(&mut buf, Duration::from_secs(1))
+            .unwrap()
+            .expect("connectResponse");
+        assert_eq!(
+            parse_oob_packet(&buf[..len], srv_addr, 0).unwrap(),
+            OobPacket::ConnectResponse
+        );
+
+        let record_id = server.state.clients[0]
+            .as_ref()
+            .unwrap()
+            .fingerprint_id
+            .clone()
+            .expect("fingerprint_id assigned");
+
+        let ban_out = server.execute_console_command("fp_ban 0 7", now);
+        assert!(ban_out.contains("Banned fingerprint"));
+        let export_out = server
+            .execute_console_command(&format!("fp_export {record_id} secret123 cheater"), now);
+        assert!(export_out.contains("SharedBanEntry"));
+        assert!(!export_out.contains("127.0.0.1"));
+
+        let store_path = FingerprintStore::default_store_path(&root);
+        assert!(store_path.is_file(), "fp_ban must persist store to disk");
+        server.shutdown(now);
+
+        // Restarting a fresh server reloads the persisted ban and flags a matching reconnect (#82).
+        let mut server2 = DedicatedServer::bind(cfg).expect("bind 2");
+        server2
+            .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
+            .unwrap();
+        assert_eq!(
+            server2
+                .fingerprints()
+                .active_bans(current_unix_epoch_secs())
+                .len(),
+            1
+        );
+
+        let t2 = now + Duration::from_secs(5);
+        sock.send_to(&build_getchallenge(), server2.local_addr())
+            .unwrap();
+        server2.tick(50, t2).unwrap();
+        let (len, _) = sock
+            .recv_with_timeout(&mut buf, Duration::from_secs(1))
+            .unwrap()
+            .expect("challenge 2");
+        let ch2 = parse_challenge_response(&buf[..len]).unwrap().challenge;
+        uinfo.set("challenge", &ch2.to_string()).unwrap();
+        // Keep the connect packet in the same 16-byte length bucket regardless of random challenge
+        // decimal width so the JA3 handshake bucket is deterministic across test runs.
+        let mut pkt2 = build_connect_packet(&uinfo).unwrap();
+        if pkt2.len() / 16 != pkt1_bucket {
+            for pad_len in 0..24 {
+                let name = format!("FpPlayer{}", "x".repeat(pad_len));
+                uinfo.set("name", &name).unwrap();
+                let candidate = build_connect_packet(&uinfo).unwrap();
+                if candidate.len() / 16 == pkt1_bucket {
+                    pkt2 = candidate;
+                    break;
+                }
+            }
+        }
+        sock.send_to(&pkt2, server2.local_addr()).unwrap();
+        server2.tick(50, t2).unwrap();
+        // Default policy is flag-only (`sv_fingerprintAutoKick 0`): client connects AND is flagged.
+        assert_eq!(server2.active_client_count(), 1);
+        assert!(
+            server2
+                .admin_review()
+                .flagged_players()
+                .iter()
+                .any(|e| e.client_num == 0),
+            "reconnecting banned fingerprint must be flagged for admin review"
+        );
+
+        let unban_out = server2.execute_console_command(&format!("fp_unban {record_id}"), t2);
+        assert!(unban_out.contains("Cleared ban"));
+        let purge_out = server2.execute_console_command("fp_purge", t2);
+        assert!(purge_out.contains("Purged"));
+
+        server2.shutdown(t2);
+        let _ = fs::remove_dir_all(&root);
     }
 }
