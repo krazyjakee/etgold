@@ -5455,10 +5455,7 @@ mod tests {
                 // Match `SP_trigger_objective_info`: override `r.contents = CONTENTS_TRIGGER` on
                 // an inline bmodel whose BSP brush shader only has `CONTENTS_SOLID`.
                 ents[43].r.contents = CONTENTS_TRIGGER as i32;
-                etgold_qagame_syscall(
-                    game_import::G_LINKENTITY,
-                    std::ptr::from_mut(&mut ents[43]),
-                );
+                etgold_qagame_syscall(game_import::G_LINKENTITY, std::ptr::from_mut(&mut ents[43]));
 
                 let start = [-40.0f32, 0.0, 0.0];
                 let end = [0.0f32, 0.0, 0.0];

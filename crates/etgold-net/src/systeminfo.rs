@@ -1002,8 +1002,7 @@ mod tests {
         );
         assert_eq!(formatted, "goldrush iron_valley oasis tank_arena");
 
-        let info =
-            InfoString::parse(&format!(r"\{SV_ETGOLD_MAPS_KEY}\{formatted} ../bad;cmd"));
+        let info = InfoString::parse(&format!(r"\{SV_ETGOLD_MAPS_KEY}\{formatted} ../bad;cmd"));
         assert_eq!(
             parse_systeminfo_maps(&info),
             vec!["goldrush", "iron_valley", "oasis", "tank_arena"]

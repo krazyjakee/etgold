@@ -82,20 +82,25 @@ impl MaterialExtension for EgwTerrainExtension {
     }
 }
 
+/// Register the embedded `egw_terrain.wgsl` WESL shader.
+pub fn register_egw_terrain_shader(app: &mut App) {
+    register_embedded_shader(
+        app,
+        &EGW_TERRAIN_SHADER_HANDLE,
+        "egw_terrain.wgsl",
+        "embedded://etgold_client/egw_terrain.wesl",
+        ShaderKind::Wesl,
+        EGW_TERRAIN_SHADER_SOURCE,
+    );
+}
+
 /// Registers the terrain splat shader and [`EgwTerrainMaterial`]'s render pipeline.
 #[derive(Debug, Default)]
 pub struct EgwTerrainMaterialPlugin;
 
 impl Plugin for EgwTerrainMaterialPlugin {
     fn build(&self, app: &mut App) {
-        register_embedded_shader(
-            app,
-            &EGW_TERRAIN_SHADER_HANDLE,
-            "egw_terrain.wgsl",
-            "embedded://etgold_client/egw_terrain.wesl",
-            ShaderKind::Wesl,
-            EGW_TERRAIN_SHADER_SOURCE,
-        );
+        register_egw_terrain_shader(app);
         app.add_plugins(MaterialPlugin::<EgwTerrainMaterial>::default());
     }
 }

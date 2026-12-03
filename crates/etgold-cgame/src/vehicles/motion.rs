@@ -242,7 +242,7 @@ pub fn smooth_damp(
         *velocity = 0.0;
         return if target.is_finite() { target } else { current };
     }
-    if !(dt > 0.0) {
+    if dt <= 0.0 || dt.is_nan() {
         return current;
     }
     let omega = 2.0 / smooth_time.max(1e-4);
@@ -257,10 +257,10 @@ pub fn smooth_damp(
 /// Exponential approach factor `1 - e^(-dt / tau)` (frame-rate independent first-order blend).
 #[must_use]
 pub fn exp_blend(dt: f32, tau: f32) -> f32 {
-    if !(dt > 0.0) {
+    if dt <= 0.0 || dt.is_nan() {
         return 0.0;
     }
-    if !(tau > 0.0) {
+    if tau <= 0.0 || tau.is_nan() {
         return 1.0;
     }
     1.0 - (-dt / tau).exp()
@@ -482,7 +482,7 @@ impl VehiclePoseSmoother {
         let Some((origin, angles)) = self.pose else {
             return self.snap(target_origin, target_angles);
         };
-        if !(dt > 0.0) {
+        if dt <= 0.0 || dt.is_nan() {
             return (origin, angles);
         }
         let dt = dt.min(0.1);

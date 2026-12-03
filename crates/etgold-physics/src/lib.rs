@@ -88,10 +88,10 @@ pub use vehicle::{
     DEFAULT_VMOVE_MSEC, MAX_VEHICLE_SEATS, OrientedBox, SeatRole, SeatSpec, SeatWorldPose,
     TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleMoveInput, VehicleMoveState, VehicleSpec, VehicleType,
     VmoveConfig, approach_angle_deg, find_clear_exit_origin, is_oriented_hull_entity,
-    mark_oriented_hull_entity, normalize_deg_360, oriented_box_world_bounds,
-    point_in_oriented_box, shortest_deg_delta, tank_cannon_muzzle, tank_top_mg_muzzle,
-    trace_oriented_box, vehicle_local_to_world, vehicle_roof_exit_origin,
-    vehicle_seat_world_transform, vehicle_spec, vehicle_world_bounds, vmove,
+    mark_oriented_hull_entity, normalize_deg_360, oriented_box_world_bounds, point_in_oriented_box,
+    shortest_deg_delta, tank_cannon_muzzle, tank_top_mg_muzzle, trace_oriented_box,
+    vehicle_local_to_world, vehicle_roof_exit_origin, vehicle_seat_world_transform, vehicle_spec,
+    vehicle_world_bounds, vmove,
 };
 pub use wet_move::{
     CROUCH_MAXS, CROUCH_MINS, CROUCH_VIEWHEIGHT, DEAD_VIEWHEIGHT, MAX_SPRINT_TIME, PRONE_MAXS,

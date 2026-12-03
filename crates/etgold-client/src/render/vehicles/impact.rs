@@ -52,7 +52,12 @@ pub struct ShotTarget {
 /// (`0` when it starts inside), or `None` when it misses within `max_t`.
 #[must_use]
 pub fn ray_target_distance(start: Vec3, dir: Vec3, target: &ShotTarget, max_t: f32) -> Option<f32> {
-    if !start.is_finite() || !dir.is_finite() || !target.origin.is_finite() || !(max_t > 0.0) {
+    if !start.is_finite()
+        || !dir.is_finite()
+        || !target.origin.is_finite()
+        || max_t <= 0.0
+        || max_t.is_nan()
+    {
         return None;
     }
     let (fwd, right, up) = angle_vectors(target.angles);
@@ -238,8 +243,9 @@ mod tests {
             &[target],
         );
         assert_eq!(kind, ShotHitKind::Vehicle);
-        // Rotated 90 deg, the hull's 56-unit half width (+6 inflation) faces the shooter.
-        assert!((impact.x - (1000.0 - 62.0)).abs() < 1e-2, "{impact:?}");
+        // Rotated 90 deg, the hull's 70-unit half width (+6 inflation) faces the shooter.
+        let half_w = vehicle_spec(VehicleType::Tank).hull_maxs.y + VEHICLE_IMPACT_HULL_INFLATE;
+        assert!((impact.x - (1000.0 - half_w)).abs() < 1e-2, "{impact:?}");
 
         // A miss above the hull falls through to the world / range end.
         let (impact, kind) =
@@ -275,9 +281,11 @@ mod tests {
         let side_ray = ray_target_distance(Vec3::new(-400.0, -550.0, 30.0), along, &diag, 2000.0);
         assert!(side_ray.is_none());
         let centre_ray = ray_target_distance(Vec3::new(-400.0, -400.0, 30.0), along, &diag, 2000.0);
-        // Enters the nose face: 565.7 units to the centre minus the 102-unit inflated half length.
+        // Enters the rear face: 565.7 units to the centre minus the 154-unit inflated rear extent.
+        let rear = -vehicle_spec(VehicleType::Tank).hull_mins.x + VEHICLE_IMPACT_HULL_INFLATE;
+        let expected_t = 400.0 * std::f32::consts::SQRT_2 - rear;
         assert!(
-            centre_ray.is_some_and(|t| (t - 463.7).abs() < 0.5),
+            centre_ray.is_some_and(|t| (t - expected_t).abs() < 0.5),
             "{centre_ray:?}"
         );
         // Starting inside reports distance zero; non-finite input never hits.

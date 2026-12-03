@@ -327,7 +327,11 @@ fn pine(lod1: bool, seed: u64, tiers: u32, trunk_h: f32, radius: f32) -> PropBui
         let base_z = trunk_h * 0.35 + f * (total_h - trunk_h * 0.55);
         let r = radius * (1.0 - f * 0.72) * rng.range(0.9, 1.08);
         let h = (total_h - base_z) * if t + 1 == tiers { 1.0 } else { 0.62 };
-        let m = if t % 2 == 0 { needles } else { needles2 };
+        let m = if t.is_multiple_of(2) {
+            needles
+        } else {
+            needles2
+        };
         pb.geo(m).push_frustum(Frustum {
             base: Vec3::new(rng.range(-4.0, 4.0), rng.range(-4.0, 4.0), base_z),
             r0: r,
@@ -417,7 +421,7 @@ fn broadleaf(lod1: bool, seed: u64, spread: bool) -> PropBuilder {
                 crown_z + rng.range(-30.0, 40.0) + if i == 0 { 50.0 } else { 0.0 },
             );
             let r = crown_r * rng.range(0.52, 0.68);
-            let m = if i % 2 == 0 { leaf_a } else { leaf_b };
+            let m = if i.is_multiple_of(2) { leaf_a } else { leaf_b };
             blob(pb.geo(m), c, Vec3::new(r, r, r * 0.78), 1, seed as u32 + i);
         }
         pb.col_box(
@@ -481,7 +485,7 @@ fn bush(lod1: bool, seed: u64, low: bool) -> PropBuilder {
         let off = if lod1 { 0.0 } else { r * 0.7 };
         let c = Vec3::new(ang.cos() * off, ang.sin() * off, r * h * 0.6);
         let rr = r * if lod1 { 1.5 } else { rng.range(0.8, 1.1) };
-        let m = if i % 2 == 0 { a } else { b };
+        let m = if i.is_multiple_of(2) { a } else { b };
         blob(
             pb.geo(m),
             c,
@@ -501,7 +505,7 @@ fn rock(lod1: bool, seed: u32, size: Vec3, mossy: bool) -> PropBuilder {
         "stone",
         if mossy {
             [0.42, 0.42, 0.38]
-        } else if seed % 2 == 0 {
+        } else if seed.is_multiple_of(2) {
             [0.50, 0.46, 0.40]
         } else {
             [0.47, 0.47, 0.46]

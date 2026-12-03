@@ -69,7 +69,7 @@ impl EgwPropModelInfo {
                 hi = hi.max(*p);
             }
             let mut area = 0.0_f32;
-            for tri in prim.indices.chunks_exact(3) {
+            for tri in prim.indices.as_chunks::<3>().0 {
                 let (Some(a), Some(b), Some(c)) = (
                     prim.positions.get(tri[0] as usize),
                     prim.positions.get(tri[1] as usize),
@@ -283,7 +283,7 @@ impl HlodProxyBuilder {
                 self.colors.push(color);
             }
             let count = prim.positions.len();
-            for tri in prim.indices.chunks_exact(3) {
+            for tri in prim.indices.as_chunks::<3>().0 {
                 if tri.iter().all(|&i| (i as usize) < count) {
                     self.indices
                         .extend(tri.iter().map(|&i| base.saturating_add(i)));
@@ -527,7 +527,7 @@ mod tests {
             panic!("indices");
         };
         let box_center = Vec3::new(100.0, 0.0, 0.0);
-        for tri in idx[6..].chunks_exact(3) {
+        for tri in idx[6..].as_chunks::<3>().0 {
             let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| Vec3::from_array(pos[i as usize]));
             let normal = (b - a).cross(c - a);
             assert!(normal.dot((a + b + c) / 3.0 - box_center) > 0.0);

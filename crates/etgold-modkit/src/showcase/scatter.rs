@@ -281,7 +281,7 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
         if !ctx.clear(p, 40.0, 40.0, 0.75) {
             return;
         }
-        let kind = if h % 3 == 0 {
+        let kind = if h.is_multiple_of(3) {
             PropKind::BushLow
         } else {
             PropKind::BushRound
