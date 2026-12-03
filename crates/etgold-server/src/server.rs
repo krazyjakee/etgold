@@ -2,8 +2,11 @@
 //! mode gating (#50), `sv_pure` verification, pk3 downloads, RCON, master heartbeats, and game
 //! module hosting (#49).
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
 use std::net::SocketAddr;
+use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 use etgold_bsp::{BspMap, EgwHeightfieldTileData, EgwManifest};
@@ -17,10 +20,10 @@ use etgold_net::{
     parse_userinfo_etgold, set_etgold_server_info,
 };
 use etgold_physics::{
-    CollisionWorld, EgwCollisionWorld, EgwHeightfieldData, IbspCollisionWorld, MAX_MAP_AREA_BYTES,
-    TraceResult,
+    CollisionWorld, EgwCollisionWorld, EgwHeightfieldData, IbspCollisionWorld, LinkedEntity,
+    MAX_MAP_AREA_BYTES, TraceResult,
 };
-use etgold_vfs::{Vfs, VfsConfig};
+use etgold_vfs::{Vfs, VfsConfig, normalize_vfs_dir, normalize_vfs_path};
 use glam::Vec3;
 
 use crate::anticheat::{AdminReviewState, RollingDemoBuffer, ServerDemoFrame, SuspicionTracker};
@@ -32,23 +35,103 @@ use crate::config::{
 };
 use crate::error::ServerError;
 use crate::fingerprint::FingerprintStore;
-use crate::game_abi::{BuiltinClassicGameHost, GameEngineBridge, GameHost};
+use crate::game_abi::{
+    BuiltinClassicGameHost, GameEngineBridge, GameHost, NativeGameHost, qagame_library_name,
+};
 use crate::master::{MasterManager, RconGuard, RconVerdict};
 use crate::pure::{ClientDownload, PureManifest, PureVerifyResult};
 use crate::timing::{CommandTimingVerdict, NATIVE_PMOVE_MSEC, NATIVE_SV_FPS};
+use crate::vehicles::NativeVehicleGameHost;
 use crate::world::ServerWorld;
 
 /// Upper bound on UDP datagrams processed per [`DedicatedServer::poll_network`] call so a flood
 /// cannot starve simulation frames.
 pub const MAX_DATAGRAMS_PER_FRAME: usize = 2048;
-/// Maximum open read-only VFS handles held concurrently by a game module (`MAX_FILE_HANDLES`).
+/// Maximum open file handles held concurrently by a game module (`MAX_FILE_HANDLES`).
 const MAX_GAME_FILE_HANDLES: usize = 64;
 
-/// Active read-only VFS file cursor opened by the game module via `G_FS_FOPEN_FILE`.
+/// Active file handle opened by the game module via `G_FS_FOPEN_FILE`.
 #[derive(Debug)]
-struct OpenVfsFile {
-    data: Vec<u8>,
-    cursor: usize,
+enum OpenGameFile {
+    Read { data: Vec<u8>, cursor: usize },
+    Write { file: File, sync: bool },
+}
+
+/// Discover a native `qagame.mp.*` shared library for Classic maps from `config`.
+///
+/// Returns `(library_path, inferred_fs_game)` where `inferred_fs_game` is `Some("legacy")` when
+/// `fs_game_explicit` is `false`, `config.fs_game` is still `"etmain"`, and `qagame` was found in
+/// the standard ET:Legacy `legacy/` directory.
+#[must_use]
+pub fn discover_qagame_library(
+    config: &ServerConfig,
+    fs_game_explicit: bool,
+) -> Option<(PathBuf, Option<String>)> {
+    let lib_name = qagame_library_name();
+    let check = |root: &Path, sub: &str| -> Option<PathBuf> {
+        if root.as_os_str().is_empty() || sub.trim().is_empty() {
+            return None;
+        }
+        let candidate = root.join(sub).join(lib_name);
+        candidate.is_file().then_some(candidate)
+    };
+
+    // 1. Active `fs_game` directory (homepath overrides basepath).
+    if let Some(p) = check(&config.fs_homepath, &config.fs_game)
+        .or_else(|| check(&config.fs_basepath, &config.fs_game))
+    {
+        return Some((p, None));
+    }
+
+    // 2. Optional `fs_basegame` layer.
+    if let Some(ref basegame) = config.fs_basegame
+        && let Some(p) = check(&config.fs_homepath, basegame)
+            .or_else(|| check(&config.fs_basepath, basegame))
+    {
+        return Some((p, None));
+    }
+
+    // 3. Standard ET:Legacy `legacy/` mod dir when operator did not pin `--fs-game`.
+    if !fs_game_explicit
+        && config.fs_game.eq_ignore_ascii_case("etmain")
+        && let Some(p) = check(&config.fs_homepath, "legacy")
+            .or_else(|| check(&config.fs_basepath, "legacy"))
+    {
+        return Some((p, Some("legacy".to_owned())));
+    }
+
+    // 4. Stock `etmain/` fallback if `fs_game` is a custom mod without its own binary.
+    if !config.fs_game.eq_ignore_ascii_case("etmain")
+        && let Some(p) = check(&config.fs_homepath, "etmain")
+            .or_else(|| check(&config.fs_basepath, "etmain"))
+    {
+        return Some((p, None));
+    }
+
+    None
+}
+
+/// Pair of game hosts owned by [`DedicatedServer`], selected automatically per loaded map.
+struct GameHostPair {
+    classic: Box<dyn GameHost>,
+    native: Box<dyn GameHost>,
+    active: EtGoldServerMode,
+}
+
+impl GameHostPair {
+    fn active(&self) -> &dyn GameHost {
+        match self.active {
+            EtGoldServerMode::Classic => self.classic.as_ref(),
+            EtGoldServerMode::Native => self.native.as_ref(),
+        }
+    }
+
+    fn active_mut(&mut self) -> &mut dyn GameHost {
+        match self.active {
+            EtGoldServerMode::Classic => self.classic.as_mut(),
+            EtGoldServerMode::Native => self.native.as_mut(),
+        }
+    }
 }
 
 /// Mutable server state exposed to [`GameHost`] through [`GameEngineBridge`].
@@ -63,18 +146,62 @@ struct ServerState {
     effective_etgold_message: String,
     startup_warnings: Vec<String>,
     server_id: i32,
+    snap_flag_server_bit: u8,
     checksum_feed: i32,
     level_time_ms: i32,
     started_at: Instant,
     cmd_args: CmdArgs,
     pending_console_cmds: VecDeque<String>,
     pending_drops: Vec<(usize, String)>,
-    open_files: HashMap<i32, OpenVfsFile>,
+    open_files: HashMap<i32, OpenGameFile>,
     next_file_handle: i32,
+    vm_cvar_handles: Vec<String>,
+    vm_cvar_index: HashMap<String, i32>,
     fatal_game_error: Option<String>,
 }
 
 impl ServerState {
+    fn home_game_dir(&self) -> Option<PathBuf> {
+        if self.config.fs_homepath.as_os_str().is_empty() {
+            return None;
+        }
+        let raw_game = self.config.fs_game.trim();
+        let game_dir = if raw_game.is_empty() {
+            "etmain"
+        } else {
+            raw_game
+        };
+        let mut comps = Path::new(game_dir).components();
+        match (comps.next(), comps.next()) {
+            (Some(Component::Normal(_)), None) => Some(self.config.fs_homepath.join(game_dir)),
+            _ => None,
+        }
+    }
+
+    fn resolve_home_file_path(&self, vfs_path: &str) -> Option<PathBuf> {
+        let base = self.home_game_dir()?;
+        let normalized = normalize_vfs_path(vfs_path).ok()?;
+        let rel = Path::new(&normalized);
+        if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+            return None;
+        }
+        Some(base.join(rel))
+    }
+
+    fn alloc_file_handle(&mut self) -> Option<i32> {
+        if self.open_files.len() >= MAX_GAME_FILE_HANDLES {
+            return None;
+        }
+        for _ in 0..=MAX_GAME_FILE_HANDLES {
+            let candidate = self.next_file_handle.max(1);
+            self.next_file_handle = candidate.wrapping_add(1).max(1);
+            if !self.open_files.contains_key(&candidate) {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
     fn active_client_count(&self) -> usize {
         self.clients
             .iter()
@@ -230,6 +357,54 @@ impl GameEngineBridge for ServerState {
         self.started_at.elapsed().as_millis().min(i32::MAX as u128) as i32
     }
 
+    fn cvar_register(
+        &mut self,
+        name: &str,
+        default_value: &str,
+        flags: u32,
+    ) -> (i32, i32, f32, i32, String) {
+        let lower = name.to_ascii_lowercase();
+        let cvar_flags = CvarFlags::from_bits_truncate(flags);
+        if self.cvars.get(&lower).is_none() {
+            let _ = self.cvars.register(&lower, default_value, cvar_flags);
+        } else if !cvar_flags.is_empty() {
+            self.cvars.add_flags(&lower, cvar_flags);
+        }
+        let handle = if let Some(&h) = self.vm_cvar_index.get(&lower) {
+            h
+        } else {
+            let h = (self.vm_cvar_handles.len() + 1) as i32;
+            self.vm_cvar_handles.push(lower.clone());
+            self.vm_cvar_index.insert(lower.clone(), h);
+            h
+        };
+        if let Some(cv) = self.cvars.get(&lower) {
+            (
+                handle,
+                cv.modification_count() as i32,
+                cv.as_f32(),
+                cv.as_i32(),
+                cv.as_str().to_owned(),
+            )
+        } else {
+            let f = default_value.parse::<f32>().unwrap_or(0.0);
+            let i = default_value.parse::<i32>().unwrap_or(f as i32);
+            (handle, 0, f, i, default_value.to_owned())
+        }
+    }
+
+    fn cvar_update(&self, handle: i32) -> Option<(i32, f32, i32, String)> {
+        let idx = usize::try_from(handle.checked_sub(1)?).ok()?;
+        let name = self.vm_cvar_handles.get(idx)?;
+        let cv = self.cvars.get(name)?;
+        Some((
+            cv.modification_count() as i32,
+            cv.as_f32(),
+            cv.as_i32(),
+            cv.as_str().to_owned(),
+        ))
+    }
+
     fn cvar_set(&mut self, name: &str, value: &str) {
         let _ = self.cvars.force_set(name, value);
     }
@@ -251,9 +426,11 @@ impl GameEngineBridge for ServerState {
     }
 
     fn send_console_command(&mut self, _exec_when: i32, text: &str) {
-        let trimmed = text.trim();
-        if !trimmed.is_empty() && self.pending_console_cmds.len() < 256 {
-            self.pending_console_cmds.push_back(trimmed.to_owned());
+        for piece in split_console_commands(text) {
+            if self.pending_console_cmds.len() >= 256 {
+                break;
+            }
+            self.pending_console_cmds.push_back(piece);
         }
     }
 
@@ -380,35 +557,231 @@ impl GameEngineBridge for ServerState {
 
     fn fs_get_file_list(&self, dir: &str, ext: &str) -> Vec<String> {
         let ext_opt = (!ext.trim().is_empty()).then_some(ext);
-        self.vfs.list_files(dir, ext_opt).unwrap_or_default()
+        let mut files: BTreeSet<String> = self
+            .vfs
+            .list_files(dir, ext_opt)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
+        // Also include live files written at runtime under `fs_homepath/<fs_game>`.
+        if let Some(home_root) = self.home_game_dir()
+            && let Ok(norm_dir) = normalize_vfs_dir(dir)
+        {
+            let target_dir = if norm_dir.is_empty() {
+                home_root
+            } else {
+                home_root.join(&norm_dir)
+            };
+            let norm_ext = ext_opt.map(|e| {
+                let lower = e.trim().to_ascii_lowercase();
+                if lower.starts_with('.') {
+                    lower
+                } else {
+                    format!(".{lower}")
+                }
+            });
+            if let Ok(entries) = fs::read_dir(&target_dir) {
+                for entry in entries.flatten() {
+                    let Ok(ft) = entry.file_type() else {
+                        continue;
+                    };
+                    if !ft.is_file() {
+                        continue;
+                    }
+                    let Some(name) = entry.file_name().to_str().map(str::to_ascii_lowercase) else {
+                        continue;
+                    };
+                    if let Some(ref wanted_ext) = norm_ext
+                        && !name.ends_with(wanted_ext)
+                    {
+                        continue;
+                    }
+                    let vfs_entry = if norm_dir.is_empty() {
+                        name
+                    } else {
+                        format!("{norm_dir}/{name}")
+                    };
+                    files.insert(vfs_entry);
+                }
+            }
+        }
+
+        files.into_iter().collect()
     }
 
     fn fs_open_read(&mut self, path: &str) -> Option<(i32, i32)> {
         if self.open_files.len() >= MAX_GAME_FILE_HANDLES {
             return None;
         }
-        let data = self.vfs.read_bytes(path).ok()?;
+        // Check live writable `fs_homepath/<fs_game>` first so runtime writes (e.g. `qagame`
+        // session JSON files) are immediately readable even if the directory did not exist at
+        // VFS mount time.
+        let data = if let Some(home_path) = self.resolve_home_file_path(path)
+            && home_path.is_file()
+        {
+            fs::read(&home_path).ok()?
+        } else {
+            self.vfs.read_bytes(path).ok()?
+        };
         let len = i32::try_from(data.len()).ok()?;
-        let handle = self.next_file_handle;
-        self.next_file_handle = self.next_file_handle.wrapping_add(1).max(1);
+        let handle = self.alloc_file_handle()?;
         self.open_files
-            .insert(handle, OpenVfsFile { data, cursor: 0 });
+            .insert(handle, OpenGameFile::Read { data, cursor: 0 });
         Some((handle, len))
     }
 
+    fn fs_open_write(&mut self, path: &str, append: bool, sync: bool) -> Option<i32> {
+        if self.open_files.len() >= MAX_GAME_FILE_HANDLES {
+            return None;
+        }
+        let disk_path = self.resolve_home_file_path(path)?;
+        if let Some(parent) = disk_path.parent()
+            && let Err(err) = fs::create_dir_all(parent)
+        {
+            tracing::warn!(path = %disk_path.display(), %err, "failed to create parent dirs for qagame write");
+            return None;
+        }
+        let mut opts = OpenOptions::new();
+        opts.create(true).write(true);
+        if append {
+            opts.append(true);
+        } else {
+            opts.truncate(true);
+        }
+        let file = match opts.open(&disk_path) {
+            Ok(f) => f,
+            Err(err) => {
+                tracing::warn!(path = %disk_path.display(), %err, "failed to open qagame file for write");
+                return None;
+            }
+        };
+        let handle = self.alloc_file_handle()?;
+        self.open_files
+            .insert(handle, OpenGameFile::Write { file, sync });
+        Some(handle)
+    }
+
     fn fs_read(&mut self, handle: i32, len: usize) -> Vec<u8> {
-        let Some(file) = self.open_files.get_mut(&handle) else {
+        let Some(OpenGameFile::Read { data, cursor }) = self.open_files.get_mut(&handle) else {
             return Vec::new();
         };
-        let remaining = file.data.len().saturating_sub(file.cursor);
+        let remaining = data.len().saturating_sub(*cursor);
         let take = remaining.min(len);
-        let start = file.cursor;
-        file.cursor += take;
-        file.data[start..start + take].to_vec()
+        let start = *cursor;
+        *cursor += take;
+        data[start..start + take].to_vec()
+    }
+
+    fn fs_write(&mut self, handle: i32, data: &[u8]) -> usize {
+        let Some(OpenGameFile::Write { file, sync }) = self.open_files.get_mut(&handle) else {
+            return 0;
+        };
+        if let Err(err) = file.write_all(data) {
+            tracing::warn!(handle, %err, "qagame G_FS_WRITE failed");
+            return 0;
+        }
+        if *sync {
+            let _ = file.flush();
+        }
+        data.len()
+    }
+
+    fn fs_rename(&mut self, from: &str, to: &str) -> bool {
+        let Some(from_path) = self.resolve_home_file_path(from) else {
+            return false;
+        };
+        let Some(to_path) = self.resolve_home_file_path(to) else {
+            return false;
+        };
+        if let Some(parent) = to_path.parent()
+            && let Err(err) = fs::create_dir_all(parent)
+        {
+            tracing::warn!(path = %to_path.display(), %err, "failed to create parent dirs for qagame rename");
+            return false;
+        }
+        if let Err(err) = fs::rename(&from_path, &to_path) {
+            tracing::warn!(
+                from = %from_path.display(),
+                to = %to_path.display(),
+                %err,
+                "qagame G_FS_RENAME failed"
+            );
+            return false;
+        }
+        true
+    }
+
+    fn fs_seek(&mut self, handle: i32, offset: i64, origin: i32) -> i32 {
+        let Some(entry) = self.open_files.get_mut(&handle) else {
+            return -1;
+        };
+        match entry {
+            OpenGameFile::Read { data, cursor } => {
+                let base = match origin {
+                    0 => *cursor as i64,     // FS_SEEK_CUR
+                    1 => data.len() as i64,  // FS_SEEK_END
+                    2 => 0,                  // FS_SEEK_SET
+                    _ => return -1,
+                };
+                let Some(target) = base.checked_add(offset) else {
+                    return -1;
+                };
+                if target < 0 || target as usize > data.len() {
+                    return -1;
+                }
+                *cursor = target as usize;
+                0
+            }
+            OpenGameFile::Write { file, .. } => {
+                let pos = match origin {
+                    0 => SeekFrom::Current(offset),
+                    1 => SeekFrom::End(offset),
+                    2 => {
+                        let Ok(u) = u64::try_from(offset) else {
+                            return -1;
+                        };
+                        SeekFrom::Start(u)
+                    }
+                    _ => return -1,
+                };
+                if file.seek(pos).is_ok() { 0 } else { -1 }
+            }
+        }
+    }
+
+    fn fs_tell(&mut self, handle: i32) -> i32 {
+        let Some(entry) = self.open_files.get_mut(&handle) else {
+            return -1;
+        };
+        match entry {
+            OpenGameFile::Read { cursor, .. } => i32::try_from(*cursor).unwrap_or(-1),
+            OpenGameFile::Write { file, .. } => file
+                .stream_position()
+                .ok()
+                .and_then(|pos| i32::try_from(pos).ok())
+                .unwrap_or(-1),
+        }
     }
 
     fn fs_close(&mut self, handle: i32) {
-        self.open_files.remove(&handle);
+        if let Some(OpenGameFile::Write { mut file, .. }) = self.open_files.remove(&handle) {
+            let _ = file.flush();
+        }
+    }
+
+    fn set_brush_model(&mut self, _entity_num: i32, model_name: &str) -> Option<(i32, Vec3, Vec3)> {
+        let idx = model_name.strip_prefix('*')?.parse::<usize>().ok()?;
+        let (mins, maxs) = self.world.collision().inline_model_bounds(idx)?;
+        Some((idx as i32, mins, maxs))
+    }
+
+    fn link_entity(&mut self, entity: LinkedEntity) {
+        self.world.collision_mut().link_entity(entity);
+    }
+
+    fn unlink_entity(&mut self, entity_num: i32) {
+        self.world.collision_mut().unlink_entity(entity_num);
     }
 
     fn collision_world(&self) -> &dyn CollisionWorld {
@@ -431,7 +804,10 @@ pub struct DedicatedServer {
     demo_buffer: RollingDemoBuffer,
     admin_review: AdminReviewState,
     fingerprints: FingerprintStore,
-    game: Box<dyn GameHost>,
+    hosts: GameHostPair,
+    game_initialized: bool,
+    restart_time_ms: Option<i32>,
+    last_restart_frame: Option<u64>,
     rx_buf: Vec<u8>,
     frame_count: u64,
     shutting_down: bool,
@@ -440,10 +816,14 @@ pub struct DedicatedServer {
 impl DedicatedServer {
     /// Bind the UDP socket, mount the VFS, validate startup configuration (including #50
     /// `sv_etgoldRequiredMessage` and mixed Classic/Native rotation warnings), and initialize a
-    /// [`DedicatedServer`] with the provided [`GameHost`].
-    pub fn bind_with_game(
+    /// [`DedicatedServer`] with explicit Classic and Native [`GameHost`] implementations.
+    ///
+    /// At every map load, the server automatically activates `classic_game` for Classic IBSP maps
+    /// and `native_game` for Native ETGold World / vehicle / >64-player maps.
+    pub fn bind_with_hosts(
         mut config: ServerConfig,
-        game: Box<dyn GameHost>,
+        classic_game: Box<dyn GameHost>,
+        native_game: Box<dyn GameHost>,
     ) -> Result<Self, ServerError> {
         let transport = UdpTransport::bind(config.bind_addr, UdpTransportConfig::default())?;
         let vfs_cfg = VfsConfig {
@@ -497,6 +877,7 @@ impl DedicatedServer {
             effective_etgold_message,
             startup_warnings,
             server_id: 1,
+            snap_flag_server_bit: 0,
             checksum_feed,
             level_time_ms: 0,
             started_at: Instant::now(),
@@ -505,6 +886,8 @@ impl DedicatedServer {
             pending_drops: Vec::new(),
             open_files: HashMap::new(),
             next_file_handle: 1,
+            vm_cvar_handles: Vec::new(),
+            vm_cvar_index: HashMap::new(),
             fatal_game_error: None,
         };
         state.sync_info_configstrings();
@@ -519,16 +902,53 @@ impl DedicatedServer {
             demo_buffer: RollingDemoBuffer::default(),
             admin_review: AdminReviewState::new(),
             fingerprints: FingerprintStore::default(),
-            game,
+            hosts: GameHostPair {
+                classic: classic_game,
+                native: native_game,
+                active: initial_mode,
+            },
+            game_initialized: false,
+            restart_time_ms: None,
+            last_restart_frame: None,
             rx_buf: vec![0u8; MAX_PACKETLEN * 2],
             frame_count: 0,
             shutting_down: false,
         })
     }
 
-    /// Bind a [`DedicatedServer`] using the built-in pure-Rust [`BuiltinClassicGameHost`].
-    pub fn bind(config: ServerConfig) -> Result<Self, ServerError> {
-        Self::bind_with_game(config, Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)))
+    /// Bind a [`DedicatedServer`] with a custom Classic [`GameHost`] and the built-in
+    /// [`NativeVehicleGameHost`] for Native maps.
+    pub fn bind_with_game(
+        config: ServerConfig,
+        classic_game: Box<dyn GameHost>,
+    ) -> Result<Self, ServerError> {
+        Self::bind_with_hosts(config, classic_game, Box::new(NativeVehicleGameHost::new()))
+    }
+
+    /// Bind a [`DedicatedServer`] that supports both Classic maps (auto-discovering `qagame.mp.*`
+    /// if installed, otherwise falling back to [`BuiltinClassicGameHost`]) and Native `.egw` maps
+    /// ([`NativeVehicleGameHost`]), selecting the active host automatically per map.
+    pub fn bind(mut config: ServerConfig) -> Result<Self, ServerError> {
+        let classic_game: Box<dyn GameHost> =
+            if let Some((path, inferred_fs_game)) = discover_qagame_library(&config, false) {
+                if let Some(mod_dir) = inferred_fs_game {
+                    config.fs_game = mod_dir;
+                }
+                match NativeGameHost::load(&path) {
+                    Ok(host) => Box::new(host),
+                    Err(err) => {
+                        tracing::warn!(
+                            path = %path.display(),
+                            %err,
+                            "could not load discovered qagame module; falling back to built-in Classic host"
+                        );
+                        Box::new(BuiltinClassicGameHost::new(Vec3::ZERO))
+                    }
+                }
+            } else {
+                Box::new(BuiltinClassicGameHost::new(Vec3::ZERO))
+            };
+        Self::bind_with_hosts(config, classic_game, Box::new(NativeVehicleGameHost::new()))
     }
 
     /// Local bound UDP address.
@@ -680,6 +1100,7 @@ impl DedicatedServer {
             let world = EgwCollisionWorld::from_manifest(&manifest, tile_data);
             let mut egw_desc = descriptor.clone();
             egw_desc.is_egw_world = true;
+            egw_desc.max_entities = egw_desc.max_entities.max(NATIVE_MAX_GENTITIES);
             return self.load_map_with_world(&egw_desc, Box::new(world));
         }
 
@@ -696,7 +1117,8 @@ impl DedicatedServer {
     }
 
     /// Load a map using an explicit [`CollisionWorld`] (useful for unit/integration tests and
-    /// future ETGold World `.egw` loaders), enforcing all #50 mode-gating transitions.
+    /// future ETGold World `.egw` loaders), enforcing all #50 mode-gating transitions and
+    /// automatically selecting the Classic or Native [`GameHost`] for the map.
     pub fn load_map_with_world(
         &mut self,
         descriptor: &MapDescriptor,
@@ -706,9 +1128,15 @@ impl DedicatedServer {
         let prev_mode = self.state.mode;
         let next_mode = descriptor.required_mode();
 
-        // Shut down previous map cleanly in the game module.
-        if self.state.server_id > 1 || self.state.world.map_name != "empty" {
-            self.game.shutdown(false, &mut self.state);
+        // Shut down previous map cleanly in the currently active game host.
+        if self.game_initialized {
+            self.hosts.active_mut().shutdown(false, &mut self.state);
+            self.game_initialized = false;
+        }
+        // Flush and close any file handles left open by the previous game host.
+        let open_handles: Vec<i32> = self.state.open_files.keys().copied().collect();
+        for handle in open_handles {
+            self.state.fs_close(handle);
         }
 
         // Classic -> Native transition (#50, plan §3.4): disconnect every connected legacy client
@@ -740,15 +1168,19 @@ impl DedicatedServer {
             }
         }
 
+        self.restart_time_ms = None;
+        self.last_restart_frame = None;
         self.state.mode = next_mode;
+        self.hosts.active = next_mode;
         self.state.server_id = self.state.server_id.wrapping_add(1).max(1);
+        self.state.snap_flag_server_bit ^= SNAPFLAG_SERVERCOUNT;
         self.state.checksum_feed = self
             .state
             .checksum_feed
             .wrapping_mul(1_664_525)
             .wrapping_add(1_013_904_223)
             ^ self.state.server_id;
-        self.state.level_time_ms = 0;
+        self.state.level_time_ms = 100;
         self.state.fatal_game_error = None;
         self.state.world.replace_map(&descriptor.name, collision);
 
@@ -781,17 +1213,54 @@ impl DedicatedServer {
             .force_set("sv_serverid", &self.state.server_id.to_string());
 
         // Reset remaining connected (ETGold or Classic) clients for the new map gamestate.
-        for client in self.state.clients.iter_mut().flatten() {
-            if matches!(
-                client.state,
-                ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
-            ) {
+        let mut surviving_slots = Vec::new();
+        for (slot_idx, slot) in self.state.clients.iter_mut().enumerate() {
+            if let Some(client) = slot.as_mut()
+                && matches!(
+                    client.state,
+                    ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
+                )
+            {
                 client.reset_for_map_change();
+                surviving_slots.push(slot_idx);
             }
         }
 
-        self.game
-            .init(0, self.state.checksum_feed, false, &mut self.state)?;
+        self.hosts.active_mut().init(
+            self.state.level_time_ms,
+            self.state.checksum_feed,
+            false,
+            &mut self.state,
+        )?;
+        self.game_initialized = true;
+
+        // Re-register surviving clients with the newly initialized game host (matching
+        // `SV_SpawnServer` `GAME_CLIENT_CONNECT(..., firstTime = false)`).
+        for slot_idx in surviving_slots {
+            match self
+                .hosts
+                .active_mut()
+                .client_connect(slot_idx as i32, false, false, &mut self.state)
+            {
+                Ok(None) => {}
+                Ok(Some(reason)) => {
+                    if let Some(client) = self.state.clients[slot_idx].as_mut() {
+                        let addr = client.addr;
+                        for dgram in client.drop_with_reason(&reason, now) {
+                            let _ = self.transport.send_to(&dgram, addr);
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        client_num = slot_idx,
+                        %err,
+                        "GAME_CLIENT_CONNECT failed for surviving client after map change"
+                    );
+                }
+            }
+        }
+
         self.master.request_immediate_heartbeat();
 
         tracing::info!(
@@ -817,7 +1286,14 @@ impl DedicatedServer {
         self.process_pending_console_commands(now);
 
         self.state.level_time_ms = self.state.level_time_ms.saturating_add(dt_ms.max(0));
-        self.game
+        if let Some(restart_at) = self.restart_time_ms
+            && self.state.level_time_ms >= restart_at
+        {
+            self.restart_time_ms = None;
+            self.perform_map_restart(now)?;
+        }
+        self.hosts
+            .active_mut()
             .run_frame(self.state.level_time_ms, &mut self.state)?;
         self.process_pending_drops(now);
 
@@ -890,7 +1366,9 @@ impl DedicatedServer {
             }
             return format!("Kicked: {}\n", kicked.join(", "));
         }
-        if cmd.eq_ignore_ascii_case("map") && args.argc() >= 2 {
+        if (cmd.eq_ignore_ascii_case("map") || cmd.eq_ignore_ascii_case("devmap"))
+            && args.argc() >= 2
+        {
             let map_name = args.argv(1).to_owned();
             let desc = self.map_descriptor(&map_name);
             return match self.load_map_from_vfs(&desc) {
@@ -898,20 +1376,103 @@ impl DedicatedServer {
                 Err(err) => format!("Failed to load map {map_name}: {err}\n"),
             };
         }
+        if cmd.eq_ignore_ascii_case("map_restart") {
+            // Match ET:Legacy `SV_MapRestart_f` (`com_frameTime == sv.serverId` guard): ignore a
+            // second `map_restart` queued during the same server frame (e.g. `G_configSet`
+            // re-emitting `map_restart 0 5` inside `GAME_INIT(..., restart = qtrue)`).
+            if self.last_restart_frame == Some(self.frame_count) {
+                return String::new();
+            }
+            let delay_secs = if args.argc() >= 2 {
+                args.argv(1).parse::<i32>().unwrap_or(0)
+            } else {
+                0
+            };
+            if delay_secs > 0 {
+                self.restart_time_ms = Some(
+                    self.state
+                        .level_time_ms
+                        .saturating_add(delay_secs.saturating_mul(1000)),
+                );
+                self.state.send_server_command(
+                    -1,
+                    &format!("cp \"Restarting in {delay_secs} seconds...\n\""),
+                );
+                return format!("Scheduled map_restart in {delay_secs}s\n");
+            }
+            let cur_gs = self.state.cvars.get_i32("gamestate").unwrap_or(-1);
+            let has_gs_arg = args.argc() > 2;
+            let req_gs = if has_gs_arg {
+                args.argv(2).parse::<i32>().unwrap_or(0)
+            } else {
+                0
+            };
+            let target_gs = if has_gs_arg {
+                if req_gs == 0 && cur_gs == 3 {
+                    Some(2)
+                } else if req_gs == cur_gs && req_gs != 0 {
+                    None
+                } else {
+                    let not_warmup = req_gs != 2;
+                    if (cur_gs == 4 || cur_gs == 3) && not_warmup {
+                        None
+                    } else if cur_gs == 5 && req_gs != 4 && not_warmup {
+                        None
+                    } else if req_gs == 5 {
+                        Some(2)
+                    } else {
+                        Some(req_gs)
+                    }
+                }
+            } else if cur_gs == 3 {
+                Some(2)
+            } else if cur_gs == 4 || cur_gs == 5 {
+                None
+            } else {
+                Some(0)
+            };
+            let Some(new_gs) = target_gs else {
+                return String::new();
+            };
+            let _ = self.state.cvars.force_set("gamestate", &new_gs.to_string());
+            self.restart_time_ms = None;
+            return match self.perform_map_restart(now) {
+                Ok(()) => "Map restarted.\n".to_owned(),
+                Err(err) => format!("Failed to restart map: {err}\n"),
+            };
+        }
         if cmd.eq_ignore_ascii_case("quit") {
             self.shutdown(now);
             return "Server shutting down.\n".to_owned();
         }
-        if cmd.eq_ignore_ascii_case("set") && args.argc() >= 3 {
+        if (cmd.eq_ignore_ascii_case("set")
+            || cmd.eq_ignore_ascii_case("seta")
+            || cmd.eq_ignore_ascii_case("sets")
+            || cmd.eq_ignore_ascii_case("setu")
+            || cmd.eq_ignore_ascii_case("setl"))
+            && args.argc() >= 3
+        {
             let name = args.argv(1).to_owned();
             let value = args.args_from(2);
-            let _ = self.state.cvars.force_set(&name, &value);
+            if self.state.cvars.get(&name).is_none() {
+                let _ = self.state.cvars.register(&name, &value, CvarFlags::empty());
+            } else {
+                let _ = self.state.cvars.force_set(&name, &value);
+            }
             return format!("\"{name}\" set to \"{value}\"\n");
+        }
+        if cmd.eq_ignore_ascii_case("vstr") && args.argc() >= 2 {
+            let name = args.argv(1);
+            if let Some(val) = self.state.cvars.get_str(name).map(str::to_owned) {
+                self.state.send_console_command(0, &val);
+                return String::new();
+            }
+            return format!("Cvar \"{name}\" not found\n");
         }
 
         // Delegate to game host console command handler.
         self.state.cmd_args = args;
-        match self.game.console_command(&mut self.state) {
+        match self.hosts.active_mut().console_command(&mut self.state) {
             Ok(true) => String::new(),
             Ok(false) => format!("Unknown command \"{cmd}\"\n"),
             Err(err) => format!("Game error: {err}\n"),
@@ -939,7 +1500,14 @@ impl DedicatedServer {
                 }
             }
         }
-        self.game.shutdown(false, &mut self.state);
+        if self.game_initialized {
+            self.hosts.active_mut().shutdown(false, &mut self.state);
+            self.game_initialized = false;
+        }
+        let open_handles: Vec<i32> = self.state.open_files.keys().copied().collect();
+        for handle in open_handles {
+            self.state.fs_close(handle);
+        }
         for (target, pkt) in self.master.build_shutdown_packets() {
             let _ = self.transport.send_to(&pkt, target);
         }
@@ -1032,7 +1600,7 @@ impl DedicatedServer {
         }
     }
 
-    fn handle_direct_connect(&mut self, userinfo: InfoString, from: SocketAddr, now: Instant) {
+    fn handle_direct_connect(&mut self, mut userinfo: InfoString, from: SocketAddr, now: Instant) {
         // 1. Validate protocol version.
         let protocol = userinfo
             .get("protocol")
@@ -1108,13 +1676,17 @@ impl DedicatedServer {
             }
         };
 
+        // Server-owned `ip` key required by `qagame` (`SV_UserinfoChanged`); overwrite any
+        // client-supplied value so clients cannot spoof their address.
+        let _ = userinfo.set("ip", &from.to_string());
+
         let mut client =
             ServerClient::new_connected(slot_idx, from, qport, challenge, userinfo, now);
         client.pure_verified = !self.state.config.sv_pure;
         self.state.clients[slot_idx] = Some(client);
 
         // Ask the game module whether this client may join (`GAME_CLIENT_CONNECT`).
-        match self.game.client_connect(
+        match self.hosts.active_mut().client_connect(
             slot_idx as i32,
             existing_slot.is_none(),
             false,
@@ -1159,7 +1731,11 @@ impl DedicatedServer {
             client.last_packet_at = now;
             match client.netchan.process_into(datagram, &mut reassembled) {
                 Ok(Some(_hdr)) => (client.challenge, client.profile, client.gamestate_sent),
-                Ok(None) | Err(_) => return,
+                Ok(None) => return,
+                Err(err) => {
+                    tracing::debug!(client_num = slot_idx, %from, %err, "netchan rejected client datagram");
+                    return;
+                }
             }
         };
 
@@ -1233,7 +1809,10 @@ impl DedicatedServer {
                     enter_game = true;
                 }
                 if enter_game {
-                    let _ = self.game.client_begin(slot_idx as i32, &mut self.state);
+                    let _ = self
+                        .hosts
+                        .active_mut()
+                        .client_begin(slot_idx as i32, &mut self.state);
                 }
                 // ET:Legacy `SV_UserMove`: skip cmds newer than the packet's last one (from
                 // before a map_restart) and cmds already executed (the `cl_packetdup` resends,
@@ -1277,7 +1856,10 @@ impl DedicatedServer {
                         client.last_usercmd = cmd;
                         client.last_raw_usercmd_time = raw_time;
                     }
-                    let _ = self.game.client_think(slot_idx as i32, &mut self.state);
+                    let _ = self
+                        .hosts
+                        .active_mut()
+                        .client_think(slot_idx as i32, &mut self.state);
                 }
             }
         }
@@ -1293,9 +1875,18 @@ impl DedicatedServer {
                 client.reliable_sequence,
                 self.state.checksum_feed,
             );
-            let dgrams = client
-                .build_outbound_datagrams(Some(&gs), None, None, self.state.world.baselines())
-                .unwrap_or_default();
+            let dgrams = match client.build_outbound_datagrams(
+                Some(&gs),
+                None,
+                None,
+                self.state.world.baselines(),
+            ) {
+                Ok(d) => d,
+                Err(err) => {
+                    tracing::warn!(client_num = slot_idx, %err, "failed to build gamestate datagrams");
+                    Vec::new()
+                }
+            };
             (client.addr, dgrams)
         };
         for d in dgrams {
@@ -1312,7 +1903,8 @@ impl DedicatedServer {
 
         if cmd.eq_ignore_ascii_case("disconnect") {
             let _ = self
-                .game
+                .hosts
+                .active_mut()
                 .client_disconnect(slot_idx as i32, &mut self.state);
             if let Some(client) = self.state.clients[slot_idx].as_mut() {
                 client.state = ClientSlotState::Zombie;
@@ -1348,13 +1940,15 @@ impl DedicatedServer {
         }
 
         if cmd.eq_ignore_ascii_case("userinfo") && args.argc() >= 2 {
-            let new_info = InfoString::parse(args.argv(1));
+            let mut new_info = InfoString::parse(args.argv(1));
             if let Some(client) = self.state.clients[slot_idx].as_mut() {
+                let _ = new_info.set("ip", &client.addr.to_string());
                 client.userinfo = new_info;
                 client.etgold_info = parse_userinfo_etgold(&client.userinfo);
             }
             let _ = self
-                .game
+                .hosts
+                .active_mut()
                 .client_userinfo_changed(slot_idx as i32, &mut self.state);
             return;
         }
@@ -1402,14 +1996,18 @@ impl DedicatedServer {
 
         // Forward game-level client command to `GAME_CLIENT_COMMAND`.
         self.state.cmd_args = args;
-        let _ = self.game.client_command(slot_idx as i32, &mut self.state);
+        let _ = self
+            .hosts
+            .active_mut()
+            .client_command(slot_idx as i32, &mut self.state);
     }
 
     fn process_pending_drops(&mut self, now: Instant) {
         let drops = std::mem::take(&mut self.state.pending_drops);
         for (slot_idx, reason) in drops {
             let _ = self
-                .game
+                .hosts
+                .active_mut()
                 .client_disconnect(slot_idx as i32, &mut self.state);
             if let Some(Some(client)) = self.state.clients.get_mut(slot_idx) {
                 let addr = client.addr;
@@ -1421,9 +2019,114 @@ impl DedicatedServer {
         }
     }
 
+    /// Restart the active map in place (`SV_MapRestart_f`): shut down and re-initialize the
+    /// active game host with `restart = true`, toggle `SNAPFLAG_SERVERCOUNT`, broadcast
+    /// `map_restart`, and re-register connected clients without forcing them to reload the BSP.
+    fn perform_map_restart(&mut self, now: Instant) -> Result<(), ServerError> {
+        if !self.game_initialized {
+            return Ok(());
+        }
+        self.last_restart_frame = Some(self.frame_count);
+        tracing::info!(
+            map = %self.state.world.map_name,
+            level_time = self.state.level_time_ms,
+            gamestate = self.state.cvars.get_i32("gamestate").unwrap_or(-1),
+            "restarting map in place (map_restart)"
+        );
+        self.hosts.active_mut().shutdown(true, &mut self.state);
+        self.game_initialized = false;
+        let open_handles: Vec<i32> = self.state.open_files.keys().copied().collect();
+        for handle in open_handles {
+            self.state.fs_close(handle);
+        }
+
+        self.state.snap_flag_server_bit ^= SNAPFLAG_SERVERCOUNT;
+        self.state.fatal_game_error = None;
+        self.state.world.reset_entity_tokens();
+        // Clear any linked entity colliders left over from before `map_restart` (`SV_ClearWorld`).
+        for ent_num in 0..self.state.config.max_entities as i32 {
+            self.state.world.collision_mut().unlink_entity(ent_num);
+        }
+
+        self.hosts.active_mut().init(
+            self.state.level_time_ms,
+            self.state.checksum_feed,
+            true,
+            &mut self.state,
+        )?;
+        self.game_initialized = true;
+
+        // Standard ET:Legacy 6-frame settle after `GAME_INIT(..., restart = qtrue)` so
+        // world entities and spawn points finish initializing before re-attaching clients.
+        for _ in 0..6 {
+            self.state.level_time_ms = self.state.level_time_ms.saturating_add(100);
+            self.hosts
+                .active_mut()
+                .run_frame(self.state.level_time_ms, &mut self.state)?;
+        }
+
+        self.state.send_server_command(-1, "map_restart");
+
+        let mut reattach = Vec::new();
+        for (slot_idx, slot) in self.state.clients.iter_mut().enumerate() {
+            if let Some(client) = slot.as_mut()
+                && matches!(
+                    client.state,
+                    ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
+                )
+            {
+                let was_active = client.state == ClientSlotState::Active;
+                client.delta_message = -1;
+                client.force_no_delta = true;
+                client.last_raw_usercmd_time = 0;
+                reattach.push((slot_idx, was_active));
+            }
+        }
+
+        for (slot_idx, was_active) in reattach {
+            match self
+                .hosts
+                .active_mut()
+                .client_connect(slot_idx as i32, false, false, &mut self.state)
+            {
+                Ok(None) => {
+                    if was_active {
+                        let _ = self
+                            .hosts
+                            .active_mut()
+                            .client_begin(slot_idx as i32, &mut self.state);
+                    }
+                }
+                Ok(Some(reason)) => {
+                    if let Some(client) = self.state.clients[slot_idx].as_mut() {
+                        let addr = client.addr;
+                        for dgram in client.drop_with_reason(&reason, now) {
+                            let _ = self.transport.send_to(&dgram, addr);
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        client_num = slot_idx,
+                        %err,
+                        "GAME_CLIENT_CONNECT failed after map_restart"
+                    );
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     fn process_pending_console_commands(&mut self, now: Instant) {
         while let Some(cmd) = self.state.pending_console_cmds.pop_front() {
-            let _ = self.execute_console_command(&cmd, now);
+            let output = self.execute_console_command(&cmd, now);
+            let trimmed = output.trim();
+            if trimmed.starts_with("Unknown command") || trimmed.starts_with("Failed") {
+                tracing::warn!(cmd = %cmd, output = %trimmed, "queued console command failed");
+            } else if !trimmed.is_empty() {
+                tracing::debug!(cmd = %cmd, output = %trimmed, "executed queued console command");
+            }
         }
     }
 
@@ -1472,9 +2175,9 @@ impl DedicatedServer {
             .iter()
             .flatten()
             .filter(|c| c.state == ClientSlotState::Active)
-            .map(|c| self.game.client_player_state(c.client_num as i32))
+            .map(|c| self.hosts.active().client_player_state(c.client_num as i32))
             .collect();
-        let entities = self.game.snapshot_entities();
+        let entities = self.hosts.active().snapshot_entities();
         self.demo_buffer.push_frame(ServerDemoFrame {
             server_time_ms: self.state.level_time_ms,
             players,
@@ -1483,7 +2186,6 @@ impl DedicatedServer {
     }
 
     fn send_client_messages(&mut self) {
-        let all_entities = self.game.snapshot_entities();
         let baselines: BTreeMap<u16, _> = self.state.world.baselines().clone();
 
         for slot_idx in 0..self.state.clients.len() {
@@ -1503,7 +2205,7 @@ impl DedicatedServer {
                 .and_then(ClientDownload::next_message);
 
             let snap = if client.state == ClientSlotState::Active && dl_msg.is_none() {
-                let ps = self.game.client_player_state(slot_idx as i32);
+                let ps = self.hosts.active().client_player_state(slot_idx as i32);
                 let leaf = self.state.world.collision().point_leafnum(ps.origin);
                 let area = self.state.world.collision().leaf_area(leaf);
                 let mut area_mask = vec![0u8; MAX_MAP_AREA_BYTES];
@@ -1514,28 +2216,17 @@ impl DedicatedServer {
                     .write_area_bits(area, &mut area_mask);
                 area_mask.truncate(mask_len.max(1));
 
-                let visible_entities = all_entities
-                    .iter()
-                    .copied()
-                    .filter(|e| {
-                        e.number != slot_idx as i32
-                            && self
-                                .state
-                                .world
-                                .collision()
-                                .in_pvs(ps.origin, e.pos.tr_base)
-                    })
-                    .collect();
+                let visible_entities = self.hosts.active().snapshot_entities_for_client(
+                    slot_idx as i32,
+                    ps.origin,
+                    self.state.world.collision(),
+                );
 
                 Some(Snapshot {
                     server_time: self.state.level_time_ms,
                     message_num: client.netchan.outgoing_sequence,
                     delta_num: -1,
-                    snap_flags: if (self.state.server_id & 1) != 0 {
-                        SNAPFLAG_SERVERCOUNT
-                    } else {
-                        0
-                    },
+                    snap_flags: self.state.snap_flag_server_bit,
                     area_mask,
                     player_state: ps,
                     entities: visible_entities,
@@ -1554,15 +2245,110 @@ impl DedicatedServer {
             }
 
             let addr = client.addr;
-            if let Ok(dgrams) =
-                client.build_outbound_datagrams(None, dl_msg.as_ref(), snap, &baselines)
-            {
-                for d in dgrams {
-                    let _ = self.transport.send_to(&d, addr);
+            let debug_info = (self.frame_count % 20 == 0).then(|| {
+                snap.as_ref().map(|s| {
+                    (
+                        s.player_state.command_time,
+                        s.player_state.pm_type,
+                        s.player_state.pm_flags,
+                        s.player_state.stats[0],
+                        s.player_state.persistant[3],
+                        s.player_state.origin,
+                        s.entities.len(),
+                        client.last_raw_usercmd_time,
+                        client.netchan.outgoing_sequence,
+                        client.delta_message,
+                        client.reliable_sequence,
+                        client.reliable_acknowledge,
+                    )
+                })
+            });
+            match client.build_outbound_datagrams(None, dl_msg.as_ref(), snap, &baselines) {
+                Ok(dgrams) => {
+                    if let Some(Some((
+                        cmd_time,
+                        pm_type,
+                        pm_flags,
+                        health,
+                        team,
+                        origin,
+                        ents,
+                        last_ucmd,
+                        out_seq,
+                        delta_msg,
+                        rel_seq,
+                        rel_ack,
+                    ))) = debug_info
+                    {
+                        tracing::debug!(
+                            client_num = slot_idx,
+                            level_time = self.state.level_time_ms,
+                            cmd_time,
+                            pm_type,
+                            pm_flags,
+                            health,
+                            team,
+                            origin = ?origin.to_array(),
+                            last_ucmd,
+                            out_seq,
+                            delta_msg,
+                            rel_seq,
+                            rel_ack,
+                            ents,
+                            dgrams = dgrams.len(),
+                            "snapshot heartbeat"
+                        );
+                    }
+                    for d in dgrams {
+                        let _ = self.transport.send_to(&d, addr);
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        client_num = slot_idx,
+                        %addr,
+                        %err,
+                        "failed to build outbound snapshot datagrams"
+                    );
                 }
             }
         }
     }
+}
+
+fn split_console_commands(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    for ch in text.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                current.push(ch);
+            }
+            '\n' | '\r' => {
+                in_quotes = false;
+                let trimmed = current.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_owned());
+                }
+                current.clear();
+            }
+            ';' if !in_quotes => {
+                let trimmed = current.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_owned());
+                }
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    let trimmed = current.trim();
+    if !trimmed.is_empty() {
+        out.push(trimmed.to_owned());
+    }
+    out
 }
 
 fn register_server_cvars(
@@ -1598,6 +2384,18 @@ fn register_server_cvars(
     );
     let _ = cvars.register("mapname", "", CvarFlags::SERVERINFO | CvarFlags::ROM);
     let _ = cvars.register("sv_serverid", "1", CvarFlags::SYSTEMINFO | CvarFlags::ROM);
+    let _ = cvars.register(
+        "version",
+        &format!("ET Legacy v2.83.2 linux-x86_64 ETGold/{ETGOLD_CLIENT_VERSION}"),
+        CvarFlags::SERVERINFO | CvarFlags::ROM,
+    );
+    let _ = cvars.register(
+        "protocol",
+        &PROTOCOL_VERSION.to_string(),
+        CvarFlags::SERVERINFO | CvarFlags::ROM,
+    );
+    let _ = cvars.register("dedicated", "2", CvarFlags::INIT);
+    let _ = cvars.register("gamename", &config.fs_game, CvarFlags::SERVERINFO | CvarFlags::ROM);
     let _ = cvars.register(
         "sv_etgoldRequiredMessage",
         effective_etgold_msg,

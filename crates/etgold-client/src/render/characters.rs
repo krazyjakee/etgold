@@ -271,6 +271,8 @@ pub struct CharacterAnimState {
     /// `groundEntityNum != ENTITYNUM_NONE` of a live player's body; `None` when unknown
     /// (corpses, previews), which keeps the body from ragdolling.
     pub on_ground: Option<bool>,
+    /// Rides a Native vehicle seat (#58): drawn in the crouched idle of its weapon.
+    pub vehicle_seated: bool,
     /// Ragdoll of a wounded body thrown through the air (`cg_ragdoll`).
     ragdoll: RagdollSlot,
     /// Output / state: smoothed lean offset (`pe.leanDirection`, units, `+` = right).
@@ -310,6 +312,7 @@ impl CharacterAnimState {
             corpse: false,
             team: 0,
             on_ground: None,
+            vehicle_seated: false,
             ragdoll: RagdollSlot::default(),
             lean: 0.0,
             smoothed_velocity: glam::Vec3::ZERO,

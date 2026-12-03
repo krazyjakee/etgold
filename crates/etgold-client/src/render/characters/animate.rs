@@ -258,9 +258,42 @@ pub fn animate_characters_system(
         state.torso_yaw = torso_angles.y;
         state.torso_pitch = torso_angles.x;
 
-        // Local turn shuffle (`CG_PlayerAnimation`: legs yawing -> TURNLEFT / TURNRIGHT).
+        // Native vehicle crew (#58) ride in the crouched idle of their weapon; a live player
+        // whose server sends no animation at all (`legsAnim == torsoAnim == 0`, e.g. a game
+        // host without animation scripts) stands idle / runs instead of lying in frame 0.
         let mut legs_anim = state.legs_anim;
+        let mut torso_override = None;
+        let no_server_anim = state.legs_anim == 0 && state.torso_anim == 0;
         if !dead
+            && !state.corpse
+            && (state.vehicle_seated || no_server_anim)
+            && let Some(script) = &ch.script
+        {
+            let mut conds = AnimConditions::default();
+            conds.set(cond::WEAPON, state.weapon);
+            let crouch = state.vehicle_seated || state.e_flags & EF_CROUCHING != 0;
+            let mt = if crouch {
+                conds.set(cond::CROUCHING, 1);
+                movetype::IDLECR
+            } else if state.velocity.truncate().length() > 60.0 {
+                movetype::RUN
+            } else {
+                movetype::IDLE
+            };
+            let command = script
+                .script_animation(&conds, 0, mt, state.client_num)
+                .or_else(|| script.script_animation(&conds, 0, movetype::IDLE, state.client_num));
+            if let Some(command) = command {
+                if let Some(legs) = command.parts[0] {
+                    legs_anim = legs.anim_index as i32;
+                }
+                torso_override = command.parts[1].map(|torso| torso.anim_index as i32);
+            }
+        }
+
+        // Local turn shuffle (`CG_PlayerAnimation`: legs yawing -> TURNLEFT / TURNRIGHT).
+        if !dead
+            && !state.vehicle_seated
             && idle
             && state.angles.legs_yawing != Swing::None
             && let Some(script) = &ch.script
@@ -286,9 +319,11 @@ pub fn animate_characters_system(
         // A ragdolling body holds its death fall at the lying-down frame until it has landed,
         // and restarts from a lying frame when the ragdoll hands back.
         let legs_anim = state.ragdoll.anim_input(anims, LerpPart::Legs, legs_anim);
-        let torso_anim = state
-            .ragdoll
-            .anim_input(anims, LerpPart::Torso, state.torso_anim);
+        let torso_anim = state.ragdoll.anim_input(
+            anims,
+            LerpPart::Torso,
+            torso_override.unwrap_or(state.torso_anim),
+        );
         if ragdoll_plan.hand_back {
             hand_back(&mut state.legs, anims, legs_anim, LerpPart::Legs, now_ms);
             hand_back(&mut state.torso, anims, torso_anim, LerpPart::Torso, now_ms);

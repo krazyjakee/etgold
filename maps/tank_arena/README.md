@@ -42,6 +42,39 @@ into a self-contained `.pk3` containing the `.egw` manifest and runtime assets:
 cargo run -p etgold-modkit -- build --out dist/ maps/tank_arena
 ```
 
+`maps/tank_arena/` has no `pack.toml`: `build` recognises it as a built-in procedurally generated
+world and writes `dist/tank_arena.pk3` (the `.egw` manifest, its `EHF1` heightfield and the
+original tank / transport truck `.glb` models).
+
+## Playing Tank Arena
+
+1. Put `tank_arena.pk3` in the `etmain/` of the dedicated server's homepath and of every client
+   (or let clients download it).
+2. Start the dedicated server (Classic vs Native mode and the built-in vehicle game host are selected automatically from the loaded map):
+
+   ```bash
+   cargo run --release -p etgold-server --bin etgold-ded -- +map tank_arena
+   ```
+
+3. Connect with `etgold-client` (`connect 127.0.0.1`). Players alternate Axis / Allies (`team
+   axis` / `team allies` switches) and spawn beside their motor pool.
+
+In game:
+
+- `+activate` (default `F`) boards the nearest vehicle within 220 units into its first free seat
+  (shown by an on-foot boarding prompt), and exits again onto a clear spot.
+- Keys `1`–`7` (or `seat <N>` in console, 1-based) switch seats directly; bare `seat` cycles to the
+  next free seat.
+- Drivers steer with the movement keys (`Space` or `C` engages the handbrake; tanks pivot in place,
+  trucks steer with speed) and get a chase camera by default. Pressing `RMB` (`weapalt`) toggles
+  First-Person Gunner Optic / cab view; the tank driver aims and fires the main cannon (`+attack`).
+  The top-MG gunner and truck passengers look from their seat (`cg_thirdPerson 1` gives everyone
+  the chase camera).
+- When `pak0.pk3` is mounted, vehicles render using the original W:ET Churchill Mk VII (temperate
+  Allies with Browning / desert Axis with MG42, animated tracks and broken wrecks) and Opel Blitz
+  truck models with authentic vehicle audio, falling back to the bundled `.glb` models otherwise.
+- Driver movement is client-predicted with the same `bg_vmove` and EGW collision the server runs.
+
 ## Opening the Terrain Preview in TrenchBroom
 
 1. Copy or symlink `tools/trenchbroom/ETGold/` into your TrenchBroom `games/` configuration

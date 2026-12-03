@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use etgold_net::PORT_SERVER;
 use etgold_server::{
     BuiltinClassicGameHost, DedicatedServer, GameHost, MapDescriptor, NativeGameHost,
-    NativeVehicleGameHost, ServerConfig,
+    NativeVehicleGameHost, ServerConfig, discover_qagame_library,
 };
 use glam::Vec3;
 use tracing_subscriber::EnvFilter;
@@ -27,18 +27,48 @@ fn main() {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let parsed = parse_cli_args(&args)?;
+    let mut parsed = parse_cli_args(&args)?;
 
-    let game: Box<dyn GameHost> = if let Some(ref qagame_path) = parsed.qagame_path {
+    // Classic maps use `qagame.mp.*` (explicit `--qagame` or auto-discovered from basepath/homepath)
+    // with a built-in fallback; Native `.egw` / vehicle / >64-player maps automatically activate
+    // `NativeVehicleGameHost` per loaded map with no mode flags required.
+    let classic_game: Box<dyn GameHost> = if let Some(ref qagame_path) = parsed.qagame_path {
         Box::new(NativeGameHost::load(qagame_path)?)
-    } else if parsed.force_native {
-        Box::new(NativeVehicleGameHost::new())
+    } else if let Some((discovered, inferred_fs_game)) =
+        discover_qagame_library(&parsed.config, parsed.fs_game_explicit)
+    {
+        if let Some(mod_dir) = inferred_fs_game {
+            tracing::info!(
+                fs_game = %mod_dir,
+                qagame = %discovered.display(),
+                "auto-discovered qagame module"
+            );
+            parsed.config.fs_game = mod_dir;
+        }
+        match NativeGameHost::load(&discovered) {
+            Ok(host) => Box::new(host),
+            Err(err) => {
+                tracing::warn!(
+                    path = %discovered.display(),
+                    %err,
+                    "failed to load auto-discovered qagame module; falling back to built-in Classic host"
+                );
+                Box::new(BuiltinClassicGameHost::new(Vec3::ZERO))
+            }
+        }
     } else {
+        tracing::info!(
+            "no qagame module found; Classic maps will use the built-in Classic host and Native maps will use NativeVehicleGameHost"
+        );
         Box::new(BuiltinClassicGameHost::new(Vec3::ZERO))
     };
 
     let frame_dur = parsed.config.frame_duration();
-    let mut server = DedicatedServer::bind_with_game(parsed.config, game)?;
+    let mut server = DedicatedServer::bind_with_hosts(
+        parsed.config,
+        classic_game,
+        Box::new(NativeVehicleGameHost::new()),
+    )?;
     tracing::info!(
         addr = %server.local_addr(),
         mode = %server.mode(),
@@ -46,20 +76,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     if let Some(map_name) = parsed.initial_map {
-        // `--native` forces a Native ETGold World map with vehicles; otherwise the configured
-        // `sv_maxclients` / `g_gametype` and the map's format decide (#50).
-        let desc = if parsed.force_native {
-            MapDescriptor {
-                name: map_name,
-                is_egw_world: true,
-                max_clients: 128,
-                max_entities: 8192,
-                gametype: 2,
-                uses_vehicles: true,
-            }
-        } else {
-            server.map_descriptor(&map_name)
-        };
+        let desc = server.map_descriptor(&map_name);
         if let Err(err) = server.load_map_from_vfs(&desc) {
             tracing::warn!(%err, "could not load initial map from VFS; running with empty world");
             server.load_map_with_world(
@@ -109,7 +126,7 @@ struct ParsedCli {
     config: ServerConfig,
     initial_map: Option<String>,
     qagame_path: Option<PathBuf>,
-    force_native: bool,
+    fs_game_explicit: bool,
 }
 
 fn parse_cli_args(args: &[String]) -> Result<ParsedCli, String> {
@@ -117,7 +134,7 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedCli, String> {
     let mut port = PORT_SERVER;
     let mut initial_map = None;
     let mut qagame_path = None;
-    let mut force_native = false;
+    let mut fs_game_explicit = false;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -144,6 +161,7 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedCli, String> {
                 i += 1;
                 let val = args.get(i).ok_or("--fs-game requires a value")?;
                 config.fs_game = val.clone();
+                fs_game_explicit = true;
             }
             "--qagame" => {
                 i += 1;
@@ -151,7 +169,9 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedCli, String> {
                 qagame_path = Some(PathBuf::from(val));
             }
             "--native" => {
-                force_native = true;
+                tracing::warn!(
+                    "--native is deprecated and ignored; Classic vs Native mode is selected automatically per map"
+                );
             }
             "+map" => {
                 i += 1;
@@ -161,6 +181,9 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedCli, String> {
             "+set" => {
                 let key = args.get(i + 1).ok_or("+set requires <cvar> <value>")?;
                 let val = args.get(i + 2).ok_or("+set requires <cvar> <value>")?;
+                if key.eq_ignore_ascii_case("fs_game") {
+                    fs_game_explicit = true;
+                }
                 apply_cvar_arg(&mut config, &mut port, key, val)?;
                 i += 2;
             }
@@ -185,7 +208,7 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedCli, String> {
         config,
         initial_map,
         qagame_path,
-        force_native,
+        fs_game_explicit,
     })
 }
 

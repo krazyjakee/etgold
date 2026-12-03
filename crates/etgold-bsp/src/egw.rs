@@ -1127,9 +1127,89 @@ fn validate_material(idx: usize, mat: &EgwMaterialRef) -> Result<(), EgwError> {
     Ok(())
 }
 
+impl crate::BspMap {
+    /// Geometry-free IBSP stand-in for an ETGold World so BSP-keyed client systems (cgame map
+    /// entities, spawn lookup, loading-state gates) run unchanged on `.egw` maps (#58).
+    ///
+    /// Carries the manifest's entity string and the clip-model bounds of `EgwCollisionWorld`
+    /// (`*0` = world bounds, `*1..` = inline brush models); faces, brushes, PVS and lightgrid stay
+    /// empty — collision comes from the EGW world and rendering from the terrain/prop meshes.
+    #[must_use]
+    pub fn from_egw_manifest(manifest: &EgwManifest) -> Self {
+        use crate::types::{
+            BSP_MAGIC, BSP_VERSION, BspModel, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
+        };
+        let entities = crate::parse_entities(&manifest.entity_string).unwrap_or_else(|err| {
+            tracing::warn!(map = %manifest.name, %err, "malformed .egw entity string");
+            Vec::new()
+        });
+        let model = |mins: [f32; 3], maxs: [f32; 3]| {
+            let (lo, hi) = (Vec3::from_array(mins), Vec3::from_array(maxs));
+            BspModel {
+                mins: lo.min(hi),
+                maxs: lo.max(hi),
+                first_face: 0,
+                num_faces: 0,
+                first_brush: 0,
+                num_brushes: 0,
+            }
+        };
+        let mut models = Vec::with_capacity(1 + manifest.inline_models.len());
+        models.push(model(manifest.world_mins, manifest.world_maxs));
+        models.extend(manifest.inline_models.iter().map(|m| model(m.mins, m.maxs)));
+        Self {
+            header: crate::types::BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities,
+            shaders: Vec::new(),
+            planes: Vec::new(),
+            nodes: Vec::new(),
+            leaves: Vec::new(),
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models,
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid::empty(),
+            vis_data: BspVisData::default(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bsp_stand_in_carries_entities_and_world_and_inline_model_bounds() {
+        let mut manifest = sample_manifest();
+        manifest.entity_string = "{\n\"classname\" \"worldspawn\"\n}\n{\n\"classname\" \"vehicle_spawn\"\n\"origin\" \"1 2 3\"\n}\n".to_owned();
+        manifest.inline_models.push(EgwInlineModel {
+            mins: [64.0, 0.0, 0.0],
+            maxs: [0.0, 32.0, 16.0],
+            brushes: Vec::new(),
+        });
+        let bsp = crate::BspMap::from_egw_manifest(&manifest);
+        assert_eq!(bsp.entities.len(), 2);
+        assert_eq!(bsp.models.len(), 2);
+        assert_eq!(bsp.models[0].mins, Vec3::from_array(manifest.world_mins));
+        assert_eq!(bsp.models[0].maxs, Vec3::from_array(manifest.world_maxs));
+        // Inverted authored bounds are normalised like `EgwCollisionWorld` does.
+        assert_eq!(bsp.models[1].mins, Vec3::new(0.0, 0.0, 0.0));
+        assert_eq!(bsp.models[1].maxs, Vec3::new(64.0, 32.0, 16.0));
+        assert!(bsp.faces.is_empty() && bsp.brushes.is_empty() && bsp.leaves.is_empty());
+    }
 
     fn sample_manifest() -> EgwManifest {
         EgwManifest {

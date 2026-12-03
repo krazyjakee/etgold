@@ -11,7 +11,8 @@ USAGE:
     etgold-modkit build [OPTIONS] --out <DIR> <PACK_DIR>...
 
 ARGS:
-    <PACK_DIR>...       Pack directories, each holding a pack.toml and a src/ tree
+    <PACK_DIR>...       Pack directories, each holding a pack.toml and a src/ tree, or a
+                        built-in ETGold World map directory (maps/tank_arena -> tank_arena.pk3)
 
 OPTIONS:
     -o, --out <DIR>     Output directory; each pack becomes <DIR>/<name>_v<version>.pk3
@@ -46,7 +47,12 @@ fn main() -> ExitCode {
         }
     };
     for pack in &args.packs {
-        match etgold_modkit::build_pack(pack, &args.out) {
+        let built = if pack.join(etgold_modkit::MANIFEST_FILE).exists() {
+            None
+        } else {
+            etgold_modkit::world::build_builtin_world(pack, &args.out)
+        };
+        match built.unwrap_or_else(|| etgold_modkit::build_pack(pack, &args.out)) {
             Ok(report) => println!("{}", report.pk3.display()),
             Err(err) => {
                 tracing::error!(pack = %pack.display(), "{err}");

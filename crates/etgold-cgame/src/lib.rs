@@ -115,8 +115,9 @@ pub use state::{
     UserCmdValue, unescape_unicode,
 };
 pub use vehicles::{
-    ClientVehiclePredictor, VehicleCameraMode, VehicleCameraPose, VehicleHudSeat, VehicleHudState,
-    build_vehicle_hud, compute_vehicle_camera, net_state_to_vehicle_move,
+    ClientVehiclePredictor, LocalSeatedVehicle, VehicleCameraMode, VehicleCameraPose,
+    VehicleHudSeat, VehicleHudState, build_vehicle_hud, compute_vehicle_camera,
+    interpolated_vehicle_move, local_vehicle_view, net_state_to_vehicle_move,
     resolve_seated_entity_pose,
 };
 pub use view::{

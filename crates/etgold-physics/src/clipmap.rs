@@ -3,12 +3,15 @@
 //! `trap_TraceCapsule`, `trap_CM_CapsuleTrace`, `trap_CM_TransformedCapsuleTrace`).
 
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use etgold_bsp::BspMap;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
+use crate::collision_world::CollisionWorld;
 use crate::contents::{ENTITYNUM_NONE, ENTITYNUM_WORLD};
+use crate::egw_collision::EgwCollisionWorld;
 use crate::patch_collide::PatchCollide;
 
 mod capsule;
@@ -430,6 +433,10 @@ thread_local! {
 
 /// Native Z-up BSP collision map built from an [`etgold_bsp::BspMap`].
 ///
+/// A clip map built with [`ClipMap::from_egw`] instead answers every world query from an ETGold
+/// World ([`EgwCollisionWorld`] — the exact collision the Native server runs), so client
+/// prediction, camera and weapon traces work unchanged on `.egw` maps (#58).
+///
 /// All query methods take `&self` and are safe to share across threads.
 #[derive(Debug, Clone)]
 pub struct ClipMap {
@@ -442,6 +449,8 @@ pub struct ClipMap {
     brush_sides: Vec<ClipBrushSide>,
     patches: Vec<PatchCollide>,
     models: Vec<ClipModel>,
+    /// ETGold World backend; when set it answers all world / inline-model queries.
+    egw: Option<Arc<EgwCollisionWorld>>,
 }
 
 impl ClipMap {
@@ -458,7 +467,24 @@ impl ClipMap {
             brush_sides: Vec::new(),
             patches: Vec::new(),
             models: Vec::new(),
+            egw: None,
         }
+    }
+
+    /// Clip map whose world and inline-model queries are answered by an ETGold World collision
+    /// model (`.egw` terrain heightfields, convex brushes and inline brush models).
+    #[must_use]
+    pub fn from_egw(world: Arc<EgwCollisionWorld>) -> Self {
+        Self {
+            egw: Some(world),
+            ..Self::empty()
+        }
+    }
+
+    /// The ETGold World backend of a clip map built with [`ClipMap::from_egw`].
+    #[must_use]
+    pub fn egw_world(&self) -> Option<&EgwCollisionWorld> {
+        self.egw.as_deref()
     }
 
     /// Build a [`ClipMap`] from a parsed IBSP v47 [`BspMap`], generating convex brush
@@ -484,12 +510,18 @@ impl ClipMap {
     /// brush submodels).
     #[must_use]
     pub fn num_models(&self) -> usize {
+        if let Some(egw) = &self.egw {
+            return egw.num_inline_models();
+        }
         self.models.len()
     }
 
     /// Return the local-space AABB `(mins, maxs)` for `model_idx`, if present.
     #[must_use]
     pub fn model_bounds(&self, model_idx: usize) -> Option<(Vec3, Vec3)> {
+        if let Some(egw) = &self.egw {
+            return egw.inline_model_bounds(model_idx);
+        }
         self.models.get(model_idx).map(|m| (m.mins, m.maxs))
     }
 
@@ -504,6 +536,13 @@ impl ClipMap {
         origin: Vec3,
         angles_deg: Vec3,
     ) -> ModelWorldBounds {
+        if let Some(egw) = &self.egw {
+            return if model_idx < egw.num_inline_models() {
+                ModelWorldBounds::Unbounded
+            } else {
+                ModelWorldBounds::Missing
+            };
+        }
         match self.models.get(model_idx) {
             Some(model)
                 if model_idx > 0 && model.leaf.num_brushes == 0 && model.leaf.num_patches == 0 =>
@@ -534,6 +573,9 @@ impl ClipMap {
         model_idx: usize,
         brush_mask: u32,
     ) -> TraceResult {
+        if let Some(egw) = &self.egw {
+            return egw.box_trace(start, end, mins, maxs, model_idx, brush_mask);
+        }
         self.trace_internal(
             start,
             end,
@@ -561,6 +603,9 @@ impl ClipMap {
         model_idx: usize,
         brush_mask: u32,
     ) -> TraceResult {
+        if let Some(egw) = &self.egw {
+            return egw.capsule_trace(start, end, mins, maxs, model_idx, brush_mask);
+        }
         self.trace_internal(
             start,
             end,
@@ -751,6 +796,17 @@ impl ClipMap {
         if brush_mask == 0 {
             return TraceResult::clear(end);
         }
+        if let Some(egw) = &self.egw {
+            return if capsule {
+                egw.transformed_capsule_trace(
+                    start, end, mins, maxs, model_idx, brush_mask, origin, angles_deg,
+                )
+            } else {
+                egw.transformed_box_trace(
+                    start, end, mins, maxs, model_idx, brush_mask, origin, angles_deg,
+                )
+            };
+        }
 
         // Shift into symmetric box space around the model's world origin.
         let offset = (mins + maxs) * 0.5;
@@ -868,6 +924,9 @@ impl ClipMap {
     /// Exact native Z-up port of id Tech 3 `CM_PointContents`.
     #[must_use]
     pub fn point_contents(&self, point: Vec3, model_idx: usize) -> u32 {
+        if let Some(egw) = &self.egw {
+            return egw.point_contents(point, model_idx);
+        }
         if model_idx > 0 {
             let Some(model) = self.models.get(model_idx) else {
                 return 0;
@@ -900,6 +959,9 @@ impl ClipMap {
         origin: Vec3,
         angles_deg: Vec3,
     ) -> u32 {
+        if let Some(egw) = &self.egw {
+            return egw.transformed_point_contents(point, model_idx, origin, angles_deg);
+        }
         if model_idx > 0
             && self
                 .models
@@ -922,6 +984,9 @@ impl ClipMap {
         origin: Vec3,
         angles_deg: Vec3,
     ) -> u32 {
+        if let Some(egw) = &self.egw {
+            return egw.transformed_point_contents(point, model_idx, origin, angles_deg);
+        }
         let rel = point - origin;
         let local = if angles_deg != Vec3::ZERO {
             let (fwd, right, up) = angle_vectors(angles_deg);

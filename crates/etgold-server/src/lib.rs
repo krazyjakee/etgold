@@ -71,7 +71,7 @@ pub use pure::{
     ClientDownload, MAX_DOWNLOAD_BLOCK_SIZE, MAX_DOWNLOAD_FILE_BYTES, PureManifest,
     PureVerifyResult,
 };
-pub use server::{DedicatedServer, MAX_DATAGRAMS_PER_FRAME};
+pub use server::{DedicatedServer, MAX_DATAGRAMS_PER_FRAME, discover_qagame_library};
 pub use timing::{
     ClientTimingGuard, CommandTimingVerdict, MAX_ANTILAG_REWIND_MS, MAX_COMMANDS_PER_SECOND,
     MAX_SINGLE_CMD_MSEC, NATIVE_PMOVE_MSEC, NATIVE_SV_FPS, SPEEDHACK_DRIFT_LIMIT_MS,

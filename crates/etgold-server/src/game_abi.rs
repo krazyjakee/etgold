@@ -6,19 +6,19 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use etgold_net::{EntityState, PlayerState, UserCmd, short2angle};
+use etgold_net::{EntityState, PlayerState, Trajectory, TrajectoryType, UserCmd, short2angle};
 use etgold_physics::{
     Buttons, CROUCH_MAXS, CROUCH_MINS, CROUCH_VIEWHEIGHT, CollisionWorld, ENTITYNUM_NONE,
-    PmoveConfig, PmoveInput, PmovePlayerState, PmoveWorld, STAND_MAXS, STAND_MINS,
+    LinkedEntity, PmoveConfig, PmoveInput, PmovePlayerState, PmoveWorld, STAND_MAXS, STAND_MINS,
     STAND_VIEWHEIGHT, TraceResult, WButtons, pmove, snap_vector,
 };
 use glam::Vec3;
 
 use crate::error::ServerError;
 
-/// Canonical id Tech 3 / ET:Legacy `gameExport_t` command opcodes (`src/game/g_public.h`).
+/// Canonical W:ET / ET:Legacy `gameExport_t` command opcodes (`src/game/g_public.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub enum GameExport {
@@ -33,11 +33,12 @@ pub enum GameExport {
     RunFrame = 8,
     ConsoleCommand = 9,
     SnapshotCallback = 10,
-    BotAiStartFrame = 11,
-    MessageReceived = 12,
+    MessageReceived = 14,
+    DemoStateChanged = 15,
+    SnapshotCallbackExt = 16,
 }
 
-/// Canonical id Tech 3 / W:ET / ET:Legacy `gameImport_t` engine syscall numbers
+/// Canonical W:ET / ET:Legacy `gameImport_t` engine syscall numbers
 /// (`src/game/g_public.h` and `src/qcommon/vm_ext.h`).
 #[allow(missing_docs)]
 pub mod game_import {
@@ -49,53 +50,50 @@ pub mod game_import {
     pub const G_CVAR_SET: isize = 5;
     pub const G_CVAR_VARIABLE_INTEGER_VALUE: isize = 6;
     pub const G_CVAR_VARIABLE_STRING_BUFFER: isize = 7;
-    pub const G_ARGC: isize = 8;
-    pub const G_ARGV: isize = 9;
-    pub const G_FS_FOPEN_FILE: isize = 10;
-    pub const G_FS_READ: isize = 11;
-    pub const G_FS_WRITE: isize = 12;
-    pub const G_FS_RENAME: isize = 13;
-    pub const G_FS_FCLOSE_FILE: isize = 14;
-    pub const G_SEND_CONSOLE_COMMAND: isize = 15;
-    pub const G_LOCATE_GAME_DATA: isize = 16;
-    pub const G_DROP_CLIENT: isize = 17;
-    pub const G_SEND_SERVER_COMMAND: isize = 18;
-    pub const G_SET_CONFIGSTRING: isize = 19;
-    pub const G_GET_CONFIGSTRING: isize = 20;
-    pub const G_GET_USERINFO: isize = 21;
-    pub const G_SET_USERINFO: isize = 22;
-    pub const G_GET_SERVERINFO: isize = 23;
-    pub const G_SET_BRUSH_MODEL: isize = 24;
-    pub const G_TRACE: isize = 25;
-    pub const G_POINT_CONTENTS: isize = 26;
-    pub const G_IN_PVS: isize = 27;
-    pub const G_IN_PVS_IGNORE_PORTALS: isize = 28;
-    pub const G_ADJUST_AREA_PORTAL_STATE: isize = 29;
-    pub const G_AREAS_CONNECTED: isize = 30;
-    pub const G_LINKENTITY: isize = 31;
-    pub const G_UNLINKENTITY: isize = 32;
-    pub const G_ENTITIES_IN_BOX: isize = 33;
-    pub const G_ENTITY_CONTACT: isize = 34;
-    pub const G_BOT_ALLOCATE_CLIENT: isize = 35;
-    pub const G_BOT_FREE_CLIENT: isize = 36;
-    pub const G_GET_USERCMD: isize = 37;
-    pub const G_GET_ENTITY_TOKEN: isize = 38;
-    pub const G_FS_GETFILELIST: isize = 39;
-    pub const G_DEBUG_POLYGON_CREATE: isize = 40;
-    pub const G_DEBUG_POLYGON_DELETE: isize = 41;
-    pub const G_REAL_TIME: isize = 42;
-    pub const G_SNAPVECTOR: isize = 43;
-    pub const G_TRACECAPSULE: isize = 44;
-    pub const G_ENTITY_CONTACTCAPSULE: isize = 45;
-    pub const G_GETTAG: isize = 46;
-    pub const G_REGISTERTAG: isize = 47;
-    pub const G_REGISTERSOUND: isize = 48;
-    pub const G_GET_SOUND_LENGTH: isize = 49;
-    pub const G_GET_CONFIGSTRING_LEN: isize = 50;
-    pub const G_CVAR_LATCHED_VARIABLE_STRING_BUFFER: isize = 51;
-    pub const G_SENDMESSAGE: isize = 52;
-    pub const G_MESSAGESTATUS: isize = 53;
-    pub const G_PB_STAT_REPORT: isize = 54;
+    pub const G_CVAR_LATCHED_VARIABLE_STRING_BUFFER: isize = 8;
+    pub const G_ARGC: isize = 9;
+    pub const G_ARGV: isize = 10;
+    pub const G_FS_FOPEN_FILE: isize = 11;
+    pub const G_FS_READ: isize = 12;
+    pub const G_FS_WRITE: isize = 13;
+    pub const G_FS_RENAME: isize = 14;
+    pub const G_FS_FCLOSE_FILE: isize = 15;
+    pub const G_SEND_CONSOLE_COMMAND: isize = 16;
+    pub const G_LOCATE_GAME_DATA: isize = 17;
+    pub const G_DROP_CLIENT: isize = 18;
+    pub const G_SEND_SERVER_COMMAND: isize = 19;
+    pub const G_SET_CONFIGSTRING: isize = 20;
+    pub const G_GET_CONFIGSTRING: isize = 21;
+    pub const G_GET_USERINFO: isize = 22;
+    pub const G_SET_USERINFO: isize = 23;
+    pub const G_GET_SERVERINFO: isize = 24;
+    pub const G_SET_BRUSH_MODEL: isize = 25;
+    pub const G_TRACE: isize = 26;
+    pub const G_POINT_CONTENTS: isize = 27;
+    pub const G_IN_PVS: isize = 28;
+    pub const G_IN_PVS_IGNORE_PORTALS: isize = 29;
+    pub const G_ADJUST_AREA_PORTAL_STATE: isize = 30;
+    pub const G_AREAS_CONNECTED: isize = 31;
+    pub const G_LINKENTITY: isize = 32;
+    pub const G_UNLINKENTITY: isize = 33;
+    pub const G_ENTITIES_IN_BOX: isize = 34;
+    pub const G_ENTITY_CONTACT: isize = 35;
+    pub const G_BOT_ALLOCATE_CLIENT: isize = 36;
+    pub const G_GET_USERCMD: isize = 38;
+    pub const G_GET_ENTITY_TOKEN: isize = 39;
+    pub const G_FS_GETFILELIST: isize = 40;
+    pub const G_DEBUG_POLYGON_CREATE: isize = 41;
+    pub const G_DEBUG_POLYGON_DELETE: isize = 42;
+    pub const G_REAL_TIME: isize = 43;
+    pub const G_SNAPVECTOR: isize = 44;
+    pub const G_TRACECAPSULE: isize = 45;
+    pub const G_ENTITY_CONTACTCAPSULE: isize = 46;
+    pub const G_GETTAG: isize = 47;
+    pub const G_REGISTERTAG: isize = 48;
+    pub const G_REGISTERSOUND: isize = 49;
+    pub const G_GET_SOUND_LENGTH: isize = 50;
+
+    // Q3 VM math/memory traps (retained for compatibility).
     pub const G_MEMSET: isize = 100;
     pub const G_MEMCPY: isize = 101;
     pub const G_STRNCPY: isize = 102;
@@ -111,13 +109,24 @@ pub mod game_import {
     pub const G_TESTPRINTINT: isize = 112;
     pub const G_TESTPRINTFLOAT: isize = 113;
 
+    pub const BOTLIB_PC_LOAD_SOURCE: isize = 579;
+    pub const BOTLIB_PC_FREE_SOURCE: isize = 580;
+    pub const BOTLIB_PC_READ_TOKEN: isize = 581;
+    pub const BOTLIB_PC_SOURCE_FILE_AND_LINE: isize = 582;
+    pub const BOTLIB_PC_UNREAD_TOKEN: isize = 583;
+    pub const G_PB_STAT_REPORT: isize = 584;
+    pub const G_SENDMESSAGE: isize = 585;
+    pub const G_MESSAGESTATUS: isize = 586;
+
     // ET:Legacy `vm_ext.h` extension discovery traps.
     pub const TRAP_GETVALUE: isize = 700;
-    pub const TRAP_R_ADDREFENTITYTOSCENE2: isize = 701;
-    pub const TRAP_FORCE_CVAR: isize = 702;
-    pub const TRAP_SET_USERCMD_VALUE: isize = 703;
-    pub const TRAP_FS_SEEK: isize = 704;
-    pub const TRAP_FS_TELL: isize = 705;
+    pub const G_DEMOSUPPORT: isize = 701;
+    pub const G_SNAPSHOT_CALLBACK_EXT: isize = 702;
+    pub const G_SNAPSHOT_SETCLIENTMASK: isize = 703;
+    pub const TRAP_FORCE_CVAR: isize = 704;
+    pub const TRAP_SET_USERCMD_VALUE: isize = 705;
+    pub const TRAP_FS_SEEK: isize = 706;
+    pub const TRAP_FS_TELL: isize = 707;
 }
 
 /// C-compatible `cplane_t` layout used inside `trace_t`.
@@ -201,6 +210,397 @@ pub struct CQTime {
     pub tm_isdst: i32,
 }
 
+/// C-compatible `vmCvar_t` layout (272 bytes) exchanged on `G_CVAR_REGISTER` / `G_CVAR_UPDATE`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CVmCvar {
+    pub handle: i32,
+    pub modification_count: i32,
+    pub value: f32,
+    pub integer: i32,
+    pub string: [u8; 256],
+}
+
+impl CVmCvar {
+    fn write_fields(&mut self, handle: i32, mod_count: i32, value: f32, integer: i32, text: &str) {
+        self.handle = handle;
+        self.modification_count = mod_count;
+        self.value = value;
+        self.integer = integer;
+        self.string.fill(0);
+        let bytes = text.as_bytes();
+        let copy_len = bytes.len().min(255);
+        self.string[..copy_len].copy_from_slice(&bytes[..copy_len]);
+    }
+}
+
+/// C-compatible `usercmd_t` layout (28 bytes) returned on `G_GET_USERCMD`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CUserCmd {
+    pub server_time: i32,
+    pub buttons: u8,
+    pub wbuttons: u8,
+    pub weapon: u8,
+    pub flags: u8,
+    pub angles: [i32; 3],
+    pub forwardmove: i8,
+    pub rightmove: i8,
+    pub upmove: i8,
+    pub double_tap: u8,
+    pub ident_client: u8,
+    pub pad: [u8; 3],
+}
+
+impl From<UserCmd> for CUserCmd {
+    fn from(cmd: UserCmd) -> Self {
+        Self {
+            server_time: cmd.server_time,
+            buttons: cmd.buttons,
+            wbuttons: cmd.wbuttons,
+            weapon: cmd.weapon,
+            flags: cmd.flags,
+            angles: cmd.angles,
+            forwardmove: cmd.forward_move,
+            rightmove: cmd.right_move,
+            upmove: cmd.up_move,
+            double_tap: cmd.double_tap,
+            ident_client: cmd.ident_client,
+            pad: [0; 3],
+        }
+    }
+}
+
+/// C-compatible `trajectory_t` (36 bytes).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CTrajectory {
+    pub tr_type: i32,
+    pub tr_time: i32,
+    pub tr_duration: i32,
+    pub tr_base: [f32; 3],
+    pub tr_delta: [f32; 3],
+}
+
+impl From<CTrajectory> for Trajectory {
+    fn from(t: CTrajectory) -> Self {
+        Self {
+            tr_type: TrajectoryType::from_i32(t.tr_type),
+            tr_type_raw: t.tr_type,
+            tr_time: t.tr_time,
+            tr_duration: t.tr_duration,
+            tr_base: Vec3::from_array(t.tr_base),
+            tr_delta: Vec3::from_array(t.tr_delta),
+        }
+    }
+}
+
+/// C-compatible `entityState_t` (288 bytes) matching W:ET 2.60b / ET:Legacy.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CEntityState {
+    pub number: i32,
+    pub e_type: i32,
+    pub e_flags: i32,
+    pub pos: CTrajectory,
+    pub apos: CTrajectory,
+    pub time: i32,
+    pub time2: i32,
+    pub origin: [f32; 3],
+    pub origin2: [f32; 3],
+    pub angles: [f32; 3],
+    pub angles2: [f32; 3],
+    pub other_entity_num: i32,
+    pub other_entity_num2: i32,
+    pub ground_entity_num: i32,
+    pub constant_light: i32,
+    pub dl_intensity: i32,
+    pub loop_sound: i32,
+    pub modelindex: i32,
+    pub modelindex2: i32,
+    pub client_num: i32,
+    pub frame: i32,
+    pub solid: i32,
+    pub event: i32,
+    pub event_parm: i32,
+    pub event_sequence: i32,
+    pub events: [i32; 4],
+    pub event_parms: [i32; 4],
+    pub powerups: i32,
+    pub weapon: i32,
+    pub legs_anim: i32,
+    pub torso_anim: i32,
+    pub density: i32,
+    pub dmg_flags: i32,
+    pub on_fire_start: i32,
+    pub on_fire_end: i32,
+    pub next_weapon: i32,
+    pub team_num: i32,
+    pub effect1_time: i32,
+    pub effect2_time: i32,
+    pub effect3_time: i32,
+    pub ai_state: i32,
+    pub anim_movetype: i32,
+}
+
+impl From<&CEntityState> for EntityState {
+    fn from(s: &CEntityState) -> Self {
+        Self {
+            number: s.number,
+            e_type: s.e_type,
+            e_flags: s.e_flags,
+            pos: s.pos.into(),
+            apos: s.apos.into(),
+            time: s.time,
+            time2: s.time2,
+            origin: Vec3::from_array(s.origin),
+            origin2: Vec3::from_array(s.origin2),
+            angles: Vec3::from_array(s.angles),
+            angles2: Vec3::from_array(s.angles2),
+            other_entity_num: s.other_entity_num,
+            other_entity_num2: s.other_entity_num2,
+            ground_entity_num: s.ground_entity_num,
+            loop_sound: s.loop_sound,
+            constant_light: s.constant_light,
+            dl_intensity: s.dl_intensity,
+            modelindex: s.modelindex,
+            modelindex2: s.modelindex2,
+            frame: s.frame,
+            client_num: s.client_num,
+            solid: s.solid,
+            event: s.event,
+            event_parm: s.event_parm,
+            event_sequence: s.event_sequence,
+            events: s.events,
+            event_parms: s.event_parms,
+            powerups: s.powerups,
+            weapon: s.weapon,
+            legs_anim: s.legs_anim,
+            torso_anim: s.torso_anim,
+            density: s.density,
+            dmg_flags: s.dmg_flags,
+            on_fire_start: s.on_fire_start,
+            on_fire_end: s.on_fire_end,
+            next_weapon: s.next_weapon,
+            team_num: s.team_num,
+            effect1_time: s.effect1_time,
+            effect2_time: s.effect2_time,
+            effect3_time: s.effect3_time,
+            anim_movetype: s.anim_movetype,
+            ai_state: s.ai_state,
+        }
+    }
+}
+
+/// C-compatible `entityShared_t` (112 bytes) matching W:ET 2.60b / ET:Legacy.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CEntityShared {
+    pub linked: i32,
+    pub linkcount: i32,
+    pub sv_flags: i32,
+    pub single_client: i32,
+    pub bmodel: i32,
+    pub mins: [f32; 3],
+    pub maxs: [f32; 3],
+    pub contents: i32,
+    pub absmin: [f32; 3],
+    pub absmax: [f32; 3],
+    pub current_origin: [f32; 3],
+    pub current_angles: [f32; 3],
+    pub owner_num: i32,
+    pub event_time: i32,
+    pub worldflags: i32,
+    pub snapshot_callback: i32,
+}
+
+/// C-compatible `sharedEntity_t` prefix (400 bytes) of every `gentity_t`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CSharedEntity {
+    pub s: CEntityState,
+    pub r: CEntityShared,
+}
+
+/// C-compatible `playerState_t` (1452 bytes) prefix of every `gclient_t`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CPlayerState {
+    pub command_time: i32,
+    pub pm_type: i32,
+    pub bob_cycle: i32,
+    pub pm_flags: i32,
+    pub pm_time: i32,
+    pub origin: [f32; 3],
+    pub velocity: [f32; 3],
+    pub weapon_time: i32,
+    pub weapon_delay: i32,
+    pub grenade_time_left: i32,
+    pub gravity: i32,
+    pub leanf: f32,
+    pub speed: i32,
+    pub delta_angles: [i32; 3],
+    pub ground_entity_num: i32,
+    pub legs_timer: i32,
+    pub legs_anim: i32,
+    pub torso_timer: i32,
+    pub torso_anim: i32,
+    pub movement_dir: i32,
+    pub e_flags: i32,
+    pub event_sequence: i32,
+    pub events: [i32; 4],
+    pub event_parms: [i32; 4],
+    pub old_event_sequence: i32,
+    pub external_event: i32,
+    pub external_event_parm: i32,
+    pub external_event_time: i32,
+    pub client_num: i32,
+    pub weapon: i32,
+    pub weaponstate: i32,
+    pub item: i32,
+    pub viewangles: [f32; 3],
+    pub viewheight: i32,
+    pub damage_event: i32,
+    pub damage_yaw: i32,
+    pub damage_pitch: i32,
+    pub damage_count: i32,
+    pub stats: [i32; 16],
+    pub persistant: [i32; 16],
+    pub powerups: [i32; 16],
+    pub ammo: [i32; 64],
+    pub ammoclip: [i32; 64],
+    pub holdable: [i32; 16],
+    pub holding: i32,
+    pub weapons: [i32; 2],
+    pub mins: [f32; 3],
+    pub maxs: [f32; 3],
+    pub crouch_max_z: f32,
+    pub crouch_view_height: f32,
+    pub stand_view_height: f32,
+    pub dead_view_height: f32,
+    pub run_speed_scale: f32,
+    pub sprint_speed_scale: f32,
+    pub crouch_speed_scale: f32,
+    pub viewlocked: i32,
+    pub viewlocked_ent_num: i32,
+    pub friction: f32,
+    pub next_weapon: i32,
+    pub team_num: i32,
+    pub on_fire_start: i32,
+    pub server_cursor_hint: i32,
+    pub server_cursor_hint_val: i32,
+    pub server_cursor_hint_trace: CTrace,
+    pub ping: i32,
+    pub pmove_framecount: i32,
+    pub entity_event_sequence: i32,
+    pub sprint_exert_time: i32,
+    pub class_weapon_time: i32,
+    pub jump_time: i32,
+    pub weap_anim: i32,
+    pub released_fire: i32,
+    pub aim_spread_scale_float: f32,
+    pub aim_spread_scale: i32,
+    pub last_fire_time: i32,
+    pub quick_gren_time: i32,
+    pub lean_stop_debounce_time: i32,
+    pub weap_heat: [i32; 64],
+    pub cur_weap_heat: i32,
+    pub identify_client: i32,
+    pub identify_client_health: i32,
+    pub ai_state: i32,
+}
+
+impl From<&CPlayerState> for PlayerState {
+    fn from(ps: &CPlayerState) -> Self {
+        let mut stats = [0i16; 16];
+        for (dst, &src) in stats.iter_mut().zip(ps.stats.iter()) {
+            *dst = src as i16;
+        }
+        let mut persistant = [0i16; 16];
+        for (dst, &src) in persistant.iter_mut().zip(ps.persistant.iter()) {
+            *dst = src as i16;
+        }
+        let mut holdable = [0i16; 16];
+        for (dst, &src) in holdable.iter_mut().zip(ps.holdable.iter()) {
+            *dst = src as i16;
+        }
+        let mut ammo = [0i16; 64];
+        for (dst, &src) in ammo.iter_mut().zip(ps.ammo.iter()) {
+            *dst = src as i16;
+        }
+        let mut ammoclip = [0i16; 64];
+        for (dst, &src) in ammoclip.iter_mut().zip(ps.ammoclip.iter()) {
+            *dst = src as i16;
+        }
+        Self {
+            command_time: ps.command_time,
+            pm_type: ps.pm_type,
+            bob_cycle: ps.bob_cycle,
+            pm_flags: ps.pm_flags,
+            pm_time: ps.pm_time,
+            origin: Vec3::from_array(ps.origin),
+            velocity: Vec3::from_array(ps.velocity),
+            weapon_time: ps.weapon_time,
+            weapon_delay: ps.weapon_delay,
+            grenade_time_left: ps.grenade_time_left,
+            gravity: ps.gravity,
+            leanf: ps.leanf,
+            speed: ps.speed,
+            delta_angles: ps.delta_angles,
+            ground_entity_num: ps.ground_entity_num,
+            legs_timer: ps.legs_timer,
+            torso_timer: ps.torso_timer,
+            legs_anim: ps.legs_anim,
+            torso_anim: ps.torso_anim,
+            movement_dir: ps.movement_dir,
+            e_flags: ps.e_flags,
+            event_sequence: ps.event_sequence,
+            events: ps.events,
+            event_parms: ps.event_parms,
+            client_num: ps.client_num,
+            weapons: ps.weapons,
+            weapon: ps.weapon,
+            weaponstate: ps.weaponstate,
+            weap_anim: ps.weap_anim,
+            viewangles: Vec3::from_array(ps.viewangles),
+            viewheight: ps.viewheight,
+            damage_event: ps.damage_event,
+            damage_yaw: ps.damage_yaw,
+            damage_pitch: ps.damage_pitch,
+            damage_count: ps.damage_count,
+            mins: Vec3::from_array(ps.mins),
+            maxs: Vec3::from_array(ps.maxs),
+            crouch_max_z: ps.crouch_max_z,
+            crouch_view_height: ps.crouch_view_height,
+            stand_view_height: ps.stand_view_height,
+            dead_view_height: ps.dead_view_height,
+            run_speed_scale: ps.run_speed_scale,
+            sprint_speed_scale: ps.sprint_speed_scale,
+            crouch_speed_scale: ps.crouch_speed_scale,
+            friction: ps.friction,
+            viewlocked: ps.viewlocked,
+            viewlocked_ent_num: ps.viewlocked_ent_num,
+            next_weapon: ps.next_weapon,
+            team_num: ps.team_num,
+            on_fire_start: ps.on_fire_start,
+            cur_weap_heat: ps.cur_weap_heat,
+            aim_spread_scale: ps.aim_spread_scale,
+            server_cursor_hint: ps.server_cursor_hint,
+            server_cursor_hint_val: ps.server_cursor_hint_val,
+            class_weapon_time: ps.class_weapon_time,
+            identify_client: ps.identify_client,
+            identify_client_health: ps.identify_client_health,
+            ai_state: ps.ai_state,
+            stats,
+            persistant,
+            holdable,
+            powerups: ps.powerups,
+            ammo,
+            ammoclip,
+        }
+    }
+}
+
 /// Engine callback surface exposed to both native `qagame` libraries and pure-Rust game hosts.
 pub trait GameEngineBridge {
     /// `G_PRINT`: log/print text from the game module.
@@ -209,6 +609,27 @@ pub trait GameEngineBridge {
     fn error(&mut self, text: &str);
     /// `G_MILLISECONDS`: monotonic server clock in milliseconds.
     fn milliseconds(&self) -> i32;
+    /// `G_CVAR_REGISTER`: register/lookup a cvar and return `(handle, mod_count, float, int, string)`.
+    fn cvar_register(
+        &mut self,
+        name: &str,
+        default_value: &str,
+        _flags: u32,
+    ) -> (i32, i32, f32, i32, String) {
+        let val = self.cvar_string(name);
+        let eff = if val.is_empty() {
+            default_value.to_owned()
+        } else {
+            val
+        };
+        let f = eff.parse::<f32>().unwrap_or(0.0);
+        let i = eff.parse::<i32>().unwrap_or(f as i32);
+        (0, 0, f, i, eff)
+    }
+    /// `G_CVAR_UPDATE`: refresh a registered `vmCvar_t` by handle.
+    fn cvar_update(&self, _handle: i32) -> Option<(i32, f32, i32, String)> {
+        None
+    }
     /// `G_CVAR_SET`: set a server cvar.
     fn cvar_set(&mut self, name: &str, value: &str);
     /// `G_CVAR_VARIABLE_INTEGER_VALUE`: read an integer cvar value.
@@ -267,17 +688,44 @@ pub trait GameEngineBridge {
     fn fs_get_file_list(&self, dir: &str, ext: &str) -> Vec<String>;
     /// `G_FS_FOPEN_FILE` (read-only VFS open returning handle and byte length).
     fn fs_open_read(&mut self, path: &str) -> Option<(i32, i32)>;
+    /// `G_FS_FOPEN_FILE` (writable open under `fs_homepath/<fs_game>` for `FS_WRITE` / `FS_APPEND` /
+    /// `FS_APPEND_SYNC`).
+    fn fs_open_write(&mut self, _path: &str, _append: bool, _sync: bool) -> Option<i32> {
+        None
+    }
     /// `G_FS_READ`: read bytes from an open VFS file handle.
     fn fs_read(&mut self, handle: i32, len: usize) -> Vec<u8>;
+    /// `G_FS_WRITE`: write bytes to an open writable file handle, returning bytes written.
+    fn fs_write(&mut self, _handle: i32, _data: &[u8]) -> usize {
+        0
+    }
+    /// `G_FS_RENAME`: rename a file within `fs_homepath/<fs_game>`.
+    fn fs_rename(&mut self, _from: &str, _to: &str) -> bool {
+        false
+    }
+    /// `TRAP_FS_SEEK`: seek an open file handle (`0 = CUR`, `1 = END`, `2 = SET`); returns `0` on
+    /// success or `-1` on error.
+    fn fs_seek(&mut self, _handle: i32, _offset: i64, _origin: i32) -> i32 {
+        -1
+    }
+    /// `TRAP_FS_TELL`: return the current byte offset of an open file handle, or `-1` on error.
+    fn fs_tell(&mut self, _handle: i32) -> i32 {
+        -1
+    }
     /// `G_FS_FCLOSE_FILE`: close an open VFS file handle.
     fn fs_close(&mut self, handle: i32);
+    /// `G_SET_BRUSH_MODEL`: resolve an inline brush model `*N` and return `(index, mins, maxs)`.
+    fn set_brush_model(&mut self, _entity_num: i32, _model_name: &str) -> Option<(i32, Vec3, Vec3)> {
+        None
+    }
+    /// `G_LINKENTITY`: register/update a linked entity collider in the active [`CollisionWorld`].
+    fn link_entity(&mut self, _entity: LinkedEntity) {}
+    /// `G_UNLINKENTITY`: remove a linked entity collider from the active [`CollisionWorld`].
+    fn unlink_entity(&mut self, _entity_num: i32) {}
     /// `vm_ext.h` `trap_GetValue`: query ET:Legacy engine extension trap IDs by name.
     fn vm_ext_get_value(&self, key: &str) -> Option<String> {
         match key {
             "trap_GetValue" => Some(game_import::TRAP_GETVALUE.to_string()),
-            "trap_R_AddRefEntityToScene2" => {
-                Some(game_import::TRAP_R_ADDREFENTITYTOSCENE2.to_string())
-            }
             "trap_ForceCvar" => Some(game_import::TRAP_FORCE_CVAR.to_string()),
             "trap_SetUserCmdValue" => Some(game_import::TRAP_SET_USERCMD_VALUE.to_string()),
             "trap_FS_Seek" => Some(game_import::TRAP_FS_SEEK.to_string()),
@@ -353,6 +801,19 @@ pub trait GameHost {
     fn client_player_state(&self, client_num: i32) -> PlayerState;
     /// Collect current active `EntityState`s sorted by ascending entity number.
     fn snapshot_entities(&self) -> Vec<EntityState>;
+    /// Collect entities visible to `client_num` at `observer_origin`, honoring server visibility
+    /// flags (`SVF_BROADCAST`, `SVF_SINGLECLIENT`, `SVF_NOTSINGLECLIENT`) and PVS/area checks.
+    fn snapshot_entities_for_client(
+        &self,
+        client_num: i32,
+        observer_origin: Vec3,
+        world: &dyn CollisionWorld,
+    ) -> Vec<EntityState> {
+        self.snapshot_entities()
+            .into_iter()
+            .filter(|e| e.number != client_num && world.in_pvs(observer_origin, e.pos.tr_base))
+            .collect()
+    }
 }
 
 /// Platform filename for the native ET / ET:Legacy `qagame` shared library.
@@ -438,6 +899,260 @@ pub struct LocatedGameData {
     pub client_size: usize,
 }
 
+/// C-compatible `pc_token_t` (1048 bytes) returned by `BOTLIB_PC_READ_TOKEN`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CPcToken {
+    pub token_type: i32,
+    pub subtype: i32,
+    pub intvalue: i32,
+    pub floatvalue: f32,
+    pub string: [u8; 1024],
+    pub line: i32,
+    pub linescrossed: i32,
+}
+
+impl Default for CPcToken {
+    fn default() -> Self {
+        Self {
+            token_type: 0,
+            subtype: 0,
+            intvalue: 0,
+            floatvalue: 0.0,
+            string: [0; 1024],
+            line: 0,
+            linescrossed: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PcTokenEntry {
+    token_type: i32,
+    subtype: i32,
+    intvalue: i32,
+    floatvalue: f32,
+    text: String,
+    line: i32,
+}
+
+#[derive(Debug)]
+struct PcSource {
+    filename: String,
+    tokens: Vec<PcTokenEntry>,
+    cursor: usize,
+    last_line: i32,
+}
+
+#[derive(Debug, Default)]
+struct PcSourceTable {
+    sources: HashMap<i32, PcSource>,
+    next_handle: i32,
+}
+
+impl PcSourceTable {
+    fn load(&mut self, filename: String, content: &str) -> i32 {
+        let tokens = tokenize_pc_source(content);
+        self.next_handle = self.next_handle.wrapping_add(1).max(1);
+        let handle = self.next_handle;
+        self.sources.insert(
+            handle,
+            PcSource {
+                filename,
+                tokens,
+                cursor: 0,
+                last_line: 1,
+            },
+        );
+        handle
+    }
+
+    fn free(&mut self, handle: i32) -> i32 {
+        i32::from(self.sources.remove(&handle).is_some())
+    }
+
+    fn read_token(&mut self, handle: i32) -> Option<CPcToken> {
+        let src = self.sources.get_mut(&handle)?;
+        let tok = src.tokens.get(src.cursor)?;
+        src.cursor += 1;
+        let linescrossed = (tok.line - src.last_line).max(0);
+        src.last_line = tok.line;
+        let mut out = CPcToken {
+            token_type: tok.token_type,
+            subtype: tok.subtype,
+            intvalue: tok.intvalue,
+            floatvalue: tok.floatvalue,
+            string: [0; 1024],
+            line: tok.line,
+            linescrossed,
+        };
+        let bytes = tok.text.as_bytes();
+        let copy_len = bytes.len().min(1023);
+        out.string[..copy_len].copy_from_slice(&bytes[..copy_len]);
+        Some(out)
+    }
+
+    fn unread_token(&mut self, handle: i32) -> i32 {
+        if let Some(src) = self.sources.get_mut(&handle)
+            && src.cursor > 0
+        {
+            src.cursor -= 1;
+            return 1;
+        }
+        0
+    }
+
+    fn file_and_line(&self, handle: i32) -> Option<(&str, i32)> {
+        let src = self.sources.get(&handle)?;
+        Some((src.filename.as_str(), src.last_line))
+    }
+}
+
+fn tokenize_pc_source(input: &str) -> Vec<PcTokenEntry> {
+    const TT_STRING: i32 = 1;
+    const TT_NUMBER: i32 = 3;
+    const TT_NAME: i32 = 4;
+    const TT_PUNCTUATION: i32 = 5;
+    const TT_INTEGER: i32 = 0x1000;
+    const TT_FLOAT: i32 = 0x0800;
+    const TT_DECIMAL: i32 = 0x0008;
+
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut line = 1i32;
+    let mut out = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'\n' {
+            line += 1;
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        // Line comment `//`
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment `/* ... */`
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    line += 1;
+                }
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+        // Quoted string `"..."`
+        if b == b'"' {
+            let start_line = line;
+            i += 1;
+            let mut s = String::new();
+            while i < len && bytes[i] != b'"' {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 1;
+                    match bytes[i] {
+                        b'n' => s.push('\n'),
+                        b'r' => s.push('\r'),
+                        b't' => s.push('\t'),
+                        other => s.push(other as char),
+                    }
+                    i += 1;
+                } else {
+                    if bytes[i] == b'\n' {
+                        line += 1;
+                    }
+                    s.push(bytes[i] as char);
+                    i += 1;
+                }
+            }
+            if i < len && bytes[i] == b'"' {
+                i += 1;
+            }
+            out.push(PcTokenEntry {
+                token_type: TT_STRING,
+                subtype: s.len() as i32,
+                intvalue: 0,
+                floatvalue: 0.0,
+                text: s,
+                line: start_line,
+            });
+            continue;
+        }
+        // Number (digits or `.digit`)
+        if b.is_ascii_digit() || (b == b'.' && i + 1 < len && bytes[i + 1].is_ascii_digit()) {
+            let start = i;
+            let mut is_float = b == b'.';
+            i += 1;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_')
+            {
+                if bytes[i] == b'.' {
+                    is_float = true;
+                }
+                i += 1;
+            }
+            let text = String::from_utf8_lossy(&bytes[start..i]).into_owned();
+            let floatvalue = text.parse::<f32>().unwrap_or(0.0);
+            let intvalue = text
+                .parse::<i32>()
+                .unwrap_or_else(|_| floatvalue as i32);
+            let subtype = TT_DECIMAL | if is_float { TT_FLOAT } else { TT_INTEGER };
+            out.push(PcTokenEntry {
+                token_type: TT_NUMBER,
+                subtype,
+                intvalue,
+                floatvalue,
+                text,
+                line,
+            });
+            continue;
+        }
+        // Identifier / name
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let text = String::from_utf8_lossy(&bytes[start..i]).into_owned();
+            out.push(PcTokenEntry {
+                token_type: TT_NAME,
+                subtype: text.len() as i32,
+                intvalue: 0,
+                floatvalue: 0.0,
+                text,
+                line,
+            });
+            continue;
+        }
+        // Punctuation (single character)
+        let text = (b as char).to_string();
+        i += 1;
+        out.push(PcTokenEntry {
+            token_type: TT_PUNCTUATION,
+            subtype: i32::from(b),
+            intvalue: 0,
+            floatvalue: 0.0,
+            text,
+            line,
+        });
+    }
+
+    out
+}
+
 thread_local! {
     static ACTIVE_ENGINE_BRIDGE: RefCell<Option<*mut dyn GameEngineBridge>> =
         const { RefCell::new(None) };
@@ -448,6 +1163,7 @@ thread_local! {
         clients: 0,
         client_size: 0,
     }) };
+    static PC_SOURCES: RefCell<PcSourceTable> = RefCell::new(PcSourceTable::default());
 }
 
 struct ActiveBridgeGuard;
@@ -592,6 +1308,31 @@ unsafe fn dispatch_game_import(
             0
         }
         game_import::G_MILLISECONDS => engine.milliseconds() as isize,
+        game_import::G_CVAR_REGISTER => {
+            // SAFETY: `a1` (name) and `a2` (default) are C strings; `a0` is optional `*mut CVmCvar`.
+            let name = unsafe { read_c_str(a1, 256) };
+            // SAFETY: `a2` is a C string per `G_CVAR_REGISTER`.
+            let default_val = unsafe { read_c_str(a2, 1024) };
+            let (handle, mod_count, fval, ival, sval) =
+                engine.cvar_register(&name, &default_val, a3 as u32);
+            if a0 != 0 {
+                // SAFETY: `a0` points to caller-allocated `vmCvar_t` (`CVmCvar`).
+                unsafe {
+                    (*(a0 as *mut CVmCvar)).write_fields(handle, mod_count, fval, ival, &sval);
+                }
+            }
+            0
+        }
+        game_import::G_CVAR_UPDATE => {
+            if a0 != 0 {
+                // SAFETY: `a0` points to caller-allocated `vmCvar_t` (`CVmCvar`).
+                let vm_cvar = unsafe { &mut *(a0 as *mut CVmCvar) };
+                if let Some((mod_count, fval, ival, sval)) = engine.cvar_update(vm_cvar.handle) {
+                    vm_cvar.write_fields(vm_cvar.handle, mod_count, fval, ival, &sval);
+                }
+            }
+            0
+        }
         game_import::G_CVAR_SET => {
             // SAFETY: `a0` (name) and `a1` (value) are C strings per `G_CVAR_SET`.
             let name = unsafe { read_c_str(a0, 256) };
@@ -627,14 +1368,31 @@ unsafe fn dispatch_game_import(
         game_import::G_FS_FOPEN_FILE => {
             // SAFETY: `a0` is VFS path, `a1` is `*mut i32` file handle output, `a2` is mode.
             let path = unsafe { read_c_str(a0, 512) };
-            if a2 == 0
-                && let Some((handle, len)) = engine.fs_open_read(&path)
-            {
-                if a1 != 0 {
-                    // SAFETY: `a1` points to caller's `fileHandle_t` (`i32`).
-                    unsafe { *(a1 as *mut i32) = handle };
+            match a2 {
+                // `FS_READ`
+                0 => {
+                    if let Some((handle, len)) = engine.fs_open_read(&path) {
+                        if a1 != 0 {
+                            // SAFETY: `a1` points to caller's `fileHandle_t` (`i32`).
+                            unsafe { *(a1 as *mut i32) = handle };
+                        } else {
+                            // Existence/length probe (`f == NULL`): do not leak the handle.
+                            engine.fs_close(handle);
+                        }
+                        return len as isize;
+                    }
                 }
-                return len as isize;
+                // `FS_WRITE` (1), `FS_APPEND` (2), `FS_APPEND_SYNC` (3)
+                1..=3 if a1 != 0 => {
+                    let append = a2 >= 2;
+                    let sync = a2 == 3;
+                    if let Some(handle) = engine.fs_open_write(&path, append, sync) {
+                        // SAFETY: `a1` points to caller's `fileHandle_t` (`i32`).
+                        unsafe { *(a1 as *mut i32) = handle };
+                        return 0;
+                    }
+                }
+                _ => {}
             }
             if a1 != 0 {
                 // SAFETY: `a1` points to caller's `fileHandle_t` (`i32`).
@@ -654,6 +1412,23 @@ unsafe fn dispatch_game_import(
                 }
             }
             data.len() as isize
+        }
+        game_import::G_FS_WRITE => {
+            let len = usize::try_from(a1).unwrap_or(0).min(16 * 1024 * 1024);
+            if a0 == 0 || len == 0 {
+                return 0;
+            }
+            // SAFETY: `a0` is a readable caller buffer of at least `len` bytes per `G_FS_WRITE`.
+            let bytes = unsafe { std::slice::from_raw_parts(a0 as *const u8, len) };
+            engine.fs_write(a2 as i32, bytes) as isize
+        }
+        game_import::G_FS_RENAME => {
+            // SAFETY: `a0` and `a1` are C path strings per `G_FS_RENAME`.
+            let from = unsafe { read_c_str(a0, 512) };
+            // SAFETY: `a1` is destination C path string.
+            let to = unsafe { read_c_str(a1, 512) };
+            let _ = engine.fs_rename(&from, &to);
+            0
         }
         game_import::G_FS_FCLOSE_FILE => {
             engine.fs_close(a0 as i32);
@@ -706,9 +1481,6 @@ unsafe fn dispatch_game_import(
             unsafe { write_c_str(a1, buf_len, &val) };
             0
         }
-        game_import::G_GET_CONFIGSTRING_LEN => u16::try_from(a0)
-            .map(|idx| engine.get_configstring(idx).len() as isize)
-            .unwrap_or(0),
         game_import::G_GET_USERINFO => {
             let val = engine.get_userinfo(a0 as i32);
             let buf_len = usize::try_from(a2).unwrap_or(0).min(4096);
@@ -727,6 +1499,51 @@ unsafe fn dispatch_game_import(
             let buf_len = usize::try_from(a1).unwrap_or(0).min(4096);
             // SAFETY: `a0` is writable for `buf_len` bytes per `G_GET_SERVERINFO`.
             unsafe { write_c_str(a0, buf_len, &val) };
+            0
+        }
+        game_import::G_SET_BRUSH_MODEL => {
+            if a0 != 0 && a1 != 0 {
+                // SAFETY: `a0` is `*mut CSharedEntity`, `a1` is C string model name (`"*N"`).
+                let ent = unsafe { &mut *(a0 as *mut CSharedEntity) };
+                // SAFETY: `a1` is a C string per `G_SET_BRUSH_MODEL`.
+                let model_name = unsafe { read_c_str(a1, 256) };
+                if let Some((idx, mins, maxs)) = engine.set_brush_model(ent.s.number, &model_name) {
+                    ent.s.modelindex = idx;
+                    ent.r.bmodel = 1;
+                    // Match `SV_SetBrushModel`: solid brush entities (`func_explosive`,
+                    // `func_constructible`, `func_door`, `func_static`, `script_mover`) rely on
+                    // the engine setting `r.contents = -1`; triggers override it afterwards.
+                    ent.r.contents = -1;
+                    ent.r.mins = mins.to_array();
+                    ent.r.maxs = maxs.to_array();
+                    link_shared_entity(ent, engine);
+                }
+            }
+            0
+        }
+        game_import::G_LINKENTITY => {
+            if a0 != 0 {
+                // SAFETY: `a0` points to a valid `gentity_t` (`CSharedEntity` prefix).
+                let ent = unsafe { &mut *(a0 as *mut CSharedEntity) };
+                link_shared_entity(ent, engine);
+            }
+            0
+        }
+        game_import::G_UNLINKENTITY => {
+            if a0 != 0 {
+                // SAFETY: `a0` points to a valid `gentity_t` (`CSharedEntity` prefix).
+                let ent = unsafe { &mut *(a0 as *mut CSharedEntity) };
+                ent.r.linked = 0;
+                engine.unlink_entity(ent.s.number);
+            }
+            0
+        }
+        game_import::G_GET_USERCMD => {
+            if a1 != 0 {
+                let cmd = engine.get_usercmd(a0 as i32);
+                // SAFETY: `a1` points to caller-allocated `usercmd_t` (`CUserCmd`).
+                unsafe { *(a1 as *mut CUserCmd) = CUserCmd::from(cmd) };
+            }
             0
         }
         game_import::G_TRACE | game_import::G_TRACECAPSULE => {
@@ -767,7 +1584,92 @@ unsafe fn dispatch_game_import(
             let p2 = unsafe { read_opt_vec3(a1) };
             isize::from(engine.in_pvs_ignore_portals(p1, p2))
         }
+        game_import::G_ADJUST_AREA_PORTAL_STATE => {
+            if a0 != 0 {
+                // SAFETY: `a0` points to a valid `gentity_t` (`CSharedEntity` prefix).
+                let ent = unsafe { &*(a0 as *const CSharedEntity) };
+                let absmin = Vec3::from_array(ent.r.absmin);
+                let absmax = Vec3::from_array(ent.r.absmax);
+                let leaves = engine.collision_world().box_leafnums(absmin, absmax, 128);
+                let mut area1 = -1i32;
+                let mut area2 = -1i32;
+                for leaf in leaves {
+                    let area = engine.collision_world().leaf_area(leaf);
+                    if area < 0 {
+                        continue;
+                    }
+                    if area1 < 0 {
+                        area1 = area;
+                    } else if area != area1 {
+                        area2 = area;
+                        break;
+                    }
+                }
+                if area1 >= 0 && area2 >= 0 {
+                    engine.adjust_area_portal_state(area1, area2, a1 != 0);
+                }
+            }
+            0
+        }
         game_import::G_AREAS_CONNECTED => isize::from(engine.areas_connected(a0 as i32, a1 as i32)),
+        game_import::G_ENTITY_CONTACT | game_import::G_ENTITY_CONTACTCAPSULE => {
+            if a2 == 0 {
+                return 0;
+            }
+            let capsule = cmd == game_import::G_ENTITY_CONTACTCAPSULE;
+            // SAFETY: `a0` and `a1` are `const vec3_t`, `a2` is `*const CSharedEntity`.
+            let mins = unsafe { read_opt_vec3(a0) };
+            // SAFETY: `a1` is `const vec3_t`.
+            let maxs = unsafe { read_opt_vec3(a1) };
+            // SAFETY: `a2` points to caller's `gentity_t` (`CSharedEntity` prefix).
+            let ent = unsafe { &*(a2 as *const CSharedEntity) };
+
+            let origin = (mins + maxs) * 0.5;
+            let local_mins = mins - origin;
+            let local_maxs = maxs - origin;
+            let ent_origin = Vec3::from_array(ent.r.current_origin);
+            let ent_angles = Vec3::from_array(ent.r.current_angles);
+
+            if ent.r.bmodel != 0 && ent.s.modelindex > 0 {
+                let model_idx = ent.s.modelindex as usize;
+                let tr = if capsule {
+                    engine.collision_world().transformed_capsule_trace(
+                        origin,
+                        origin,
+                        local_mins,
+                        local_maxs,
+                        model_idx,
+                        u32::MAX,
+                        ent_origin,
+                        ent_angles,
+                    )
+                } else {
+                    engine.collision_world().transformed_box_trace(
+                        origin,
+                        origin,
+                        local_mins,
+                        local_maxs,
+                        model_idx,
+                        u32::MAX,
+                        ent_origin,
+                        ent_angles,
+                    )
+                };
+                isize::from(tr.start_solid)
+            } else {
+                let ent_mins = Vec3::from_array(ent.r.mins);
+                let ent_maxs = Vec3::from_array(ent.r.maxs);
+                let world_mins = ent_origin + ent_mins;
+                let world_maxs = ent_origin + ent_maxs;
+                let overlaps = mins.x <= world_maxs.x
+                    && maxs.x >= world_mins.x
+                    && mins.y <= world_maxs.y
+                    && maxs.y >= world_mins.y
+                    && mins.z <= world_maxs.z
+                    && maxs.z >= world_mins.z;
+                isize::from(overlaps)
+            }
+        }
         game_import::G_ENTITIES_IN_BOX => {
             // SAFETY: `a0` and `a1` point to `const vec3_t`, `a2` is `*mut i32` of length `a3`.
             let mins = unsafe { read_opt_vec3(a0) };
@@ -855,6 +1757,52 @@ unsafe fn dispatch_game_import(
             }
             a0
         }
+        game_import::BOTLIB_PC_LOAD_SOURCE => {
+            // SAFETY: `a0` is a C filename string per `BOTLIB_PC_LOAD_SOURCE`.
+            let path = unsafe { read_c_str(a0, 512) };
+            let Some((fh, len)) = engine.fs_open_read(&path) else {
+                return 0;
+            };
+            let bytes = engine.fs_read(fh, usize::try_from(len).unwrap_or(0));
+            engine.fs_close(fh);
+            let content = String::from_utf8_lossy(&bytes);
+            PC_SOURCES.with(|tbl| tbl.borrow_mut().load(path, &content)) as isize
+        }
+        game_import::BOTLIB_PC_FREE_SOURCE => {
+            PC_SOURCES.with(|tbl| tbl.borrow_mut().free(a0 as i32)) as isize
+        }
+        game_import::BOTLIB_PC_READ_TOKEN => {
+            if a1 == 0 {
+                return 0;
+            }
+            let tok = PC_SOURCES.with(|tbl| tbl.borrow_mut().read_token(a0 as i32));
+            if let Some(tok) = tok {
+                // SAFETY: `a1` points to caller-allocated `pc_token_t` (`CPcToken`).
+                unsafe { *(a1 as *mut CPcToken) = tok };
+                1
+            } else {
+                0
+            }
+        }
+        game_import::BOTLIB_PC_SOURCE_FILE_AND_LINE => {
+            PC_SOURCES.with(|tbl| {
+                let tbl = tbl.borrow();
+                if let Some((file, line)) = tbl.file_and_line(a0 as i32) {
+                    // SAFETY: `a1` is filename output buffer (MAX_QPATH=64), `a2` is `*mut i32`.
+                    unsafe { write_c_str(a1, 64, file) };
+                    if a2 != 0 {
+                        // SAFETY: `a2` points to caller's `int *line`.
+                        unsafe { *(a2 as *mut i32) = line };
+                    }
+                    1
+                } else {
+                    0
+                }
+            })
+        }
+        game_import::BOTLIB_PC_UNREAD_TOKEN => {
+            PC_SOURCES.with(|tbl| tbl.borrow_mut().unread_token(a0 as i32)) as isize
+        }
         game_import::TRAP_GETVALUE => {
             // ET:Legacy `vm_ext.h`: `qboolean trap_GetValue(char *value, int valueSize, const char *key)`
             let buf_len = usize::try_from(a1).unwrap_or(0).min(4096);
@@ -876,6 +1824,8 @@ unsafe fn dispatch_game_import(
             engine.cvar_set(&name, &val);
             1
         }
+        game_import::TRAP_FS_SEEK => engine.fs_seek(a0 as i32, a1 as i64, a2 as i32) as isize,
+        game_import::TRAP_FS_TELL => engine.fs_tell(a0 as i32) as isize,
         _ => {
             tracing::trace!(cmd, "unhandled qagame syscall returning 0");
             0
@@ -883,20 +1833,16 @@ unsafe fn dispatch_game_import(
     }
 }
 
-/// Native dynamic library host for `qagame.mp.*` (`dllEntry` + `vmMain`).
-pub struct NativeGameHost {
+/// Active loaded `qagame` dynamic library handle and its `vmMain` entry point.
+struct LoadedQagame {
     _library: libloading::Library,
     vm_main: VmMainFn,
-    last_located: LocatedGameData,
-    fatal_error: Option<String>,
 }
 
-impl NativeGameHost {
-    /// Load a native `qagame.mp.*` shared library from `path` and bind its `dllEntry` / `vmMain`.
-    pub fn load(path: impl AsRef<Path>) -> Result<Self, ServerError> {
-        let path = path.as_ref();
+impl LoadedQagame {
+    fn open(path: &Path) -> Result<Self, ServerError> {
         // SAFETY: Loading a dynamic game module shared library (`qagame.mp.*`) explicitly
-        // configured by the server operator. Library lifetime is bound to `Self::_library`.
+        // configured or discovered from the server installation. Lifetime is bound to `Self`.
         let library = unsafe { libloading::Library::new(path) }.map_err(|err| {
             ServerError::GameAbi(format!("failed to load {}: {err}", path.display()))
         })?;
@@ -929,6 +1875,31 @@ impl NativeGameHost {
         Ok(Self {
             _library: library,
             vm_main,
+        })
+    }
+}
+
+/// Native dynamic library host for `qagame.mp.*` (`dllEntry` + `vmMain`).
+///
+/// Unloads the shared library on [`GameHost::shutdown`] and reloads it fresh on [`GameHost::init`]
+/// (matching id Tech 3 / ET:Legacy `VM_Free` + `VM_Create`) so map changes and Classic ↔ Native
+/// host switches always start with clean C static/BSS state.
+pub struct NativeGameHost {
+    path: PathBuf,
+    loaded: Option<LoadedQagame>,
+    last_located: LocatedGameData,
+    fatal_error: Option<String>,
+}
+
+impl NativeGameHost {
+    /// Load a native `qagame.mp.*` shared library from `path` and bind its `dllEntry` / `vmMain`.
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, ServerError> {
+        let path = path.as_ref().to_path_buf();
+        let loaded = LoadedQagame::open(&path)?;
+
+        Ok(Self {
+            path,
+            loaded: Some(loaded),
             last_located: LocatedGameData::default(),
             fatal_error: None,
         })
@@ -944,9 +1915,13 @@ impl NativeGameHost {
         if let Some(ref err) = self.fatal_error {
             return Err(ServerError::GameAbi(err.clone()));
         }
+        let vm_main = self
+            .loaded
+            .as_ref()
+            .ok_or_else(|| ServerError::GameAbi("qagame module is not loaded".to_owned()))?
+            .vm_main;
         let _guard = ActiveBridgeGuard::install(engine);
-        let vm_main = self.vm_main;
-        // SAFETY: `vm_main` was resolved from `self._library` (kept alive by `self`), and
+        // SAFETY: `vm_main` was resolved from `self.loaded._library` (kept alive by `self`), and
         // `ActiveBridgeGuard` provides the thread-local engine bridge for any callbacks.
         let ret = unsafe {
             vm_main(
@@ -990,18 +1965,37 @@ impl GameHost for NativeGameHost {
         restart: bool,
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
+        if self.loaded.is_none() {
+            self.loaded = Some(LoadedQagame::open(&self.path)?);
+        }
+        self.fatal_error = None;
+        self.last_located = LocatedGameData::default();
+        LOCATED_GAME_DATA.with(|c| *c.borrow_mut() = LocatedGameData::default());
+
         let mut args = [0isize; 12];
         args[0] = level_time as isize;
         args[1] = random_seed as isize;
         args[2] = isize::from(restart);
+        // ET:Legacy `G_InitGame(levelTime, randomSeed, restart, etLegacyServer, etLegacyVersion)`.
+        // Vanilla ET 2.60b mods ignore extra args beyond `restart`.
+        args[3] = 1;
+        args[4] = 0x0002_8302;
         self.call_vm(GameExport::Init, args, engine)?;
         Ok(())
     }
 
     fn shutdown(&mut self, restart: bool, engine: &mut dyn GameEngineBridge) {
-        let mut args = [0isize; 12];
-        args[0] = isize::from(restart);
-        let _ = self.call_vm(GameExport::Shutdown, args, engine);
+        if self.loaded.is_some() {
+            let mut args = [0isize; 12];
+            args[0] = isize::from(restart);
+            let _ = self.call_vm(GameExport::Shutdown, args, engine);
+        }
+        self.last_located = LocatedGameData::default();
+        LOCATED_GAME_DATA.with(|c| *c.borrow_mut() = LocatedGameData::default());
+        self.fatal_error = None;
+        if !restart {
+            self.loaded = None;
+        }
     }
 
     fn client_connect(
@@ -1097,6 +2091,18 @@ impl GameHost for NativeGameHost {
     }
 
     fn client_player_state(&self, client_num: i32) -> PlayerState {
+        let loc = self.last_located;
+        let idx = usize::try_from(client_num).unwrap_or(usize::MAX);
+        if loc.clients != 0
+            && loc.client_size >= std::mem::size_of::<CPlayerState>()
+            && idx < 128
+        {
+            let ptr = (loc.clients + idx * loc.client_size) as *const CPlayerState;
+            // SAFETY: `G_LOCATE_GAME_DATA` registered the `gclient_t` table owned by `self._library`
+            // with stride `loc.client_size >= size_of::<CPlayerState>()`, whose prefix is `playerState_t`.
+            let raw = unsafe { &*ptr };
+            return PlayerState::from(raw);
+        }
         PlayerState {
             client_num,
             ..Default::default()
@@ -1104,8 +2110,154 @@ impl GameHost for NativeGameHost {
     }
 
     fn snapshot_entities(&self) -> Vec<EntityState> {
-        Vec::new()
+        let loc = self.last_located;
+        if loc.gentities == 0 || loc.gentity_size < std::mem::size_of::<CSharedEntity>() {
+            return Vec::new();
+        }
+        let count = loc.num_gentities.min(8192);
+        let mut ents = Vec::new();
+        for idx in 0..count {
+            let ptr = (loc.gentities + idx * loc.gentity_size) as *const CSharedEntity;
+            // SAFETY: `G_LOCATE_GAME_DATA` registered the `gentity_t` table owned by `self._library`
+            // with `num_gentities` entries and stride `gentity_size >= size_of::<CSharedEntity>()`.
+            let ent = unsafe { &*ptr };
+            // Skip unlinked entities and `SVF_NOCLIENT` (0x00000001).
+            if ent.r.linked == 0 || (ent.r.sv_flags & 1) != 0 {
+                continue;
+            }
+            let mut es = EntityState::from(&ent.s);
+            es.number = idx as i32;
+            ents.push(es);
+        }
+        ents
     }
+
+    fn snapshot_entities_for_client(
+        &self,
+        client_num: i32,
+        observer_origin: Vec3,
+        world: &dyn CollisionWorld,
+    ) -> Vec<EntityState> {
+        const SVF_NOCLIENT: i32 = 0x0000_0001;
+        const SVF_BROADCAST: i32 = 0x0000_0020;
+        const SVF_SINGLECLIENT: i32 = 0x0000_0800;
+        const SVF_NOTSINGLECLIENT: i32 = 0x0000_2000;
+
+        let loc = self.last_located;
+        if loc.gentities == 0 || loc.gentity_size < std::mem::size_of::<CSharedEntity>() {
+            return Vec::new();
+        }
+
+        let obs_leaf = world.point_leafnum(observer_origin);
+        let obs_cluster = world.leaf_cluster(obs_leaf);
+        let obs_area = world.leaf_area(obs_leaf);
+        let obs_pvs = world.cluster_pvs(obs_cluster);
+
+        let count = loc.num_gentities.min(8192);
+        let mut ents = Vec::new();
+        for idx in 0..count {
+            if idx as i32 == client_num {
+                continue;
+            }
+            let ptr = (loc.gentities + idx * loc.gentity_size) as *const CSharedEntity;
+            // SAFETY: `G_LOCATE_GAME_DATA` registered the `gentity_t` table owned by `self.loaded`
+            // with `num_gentities` entries and stride `gentity_size >= size_of::<CSharedEntity>()`.
+            let ent = unsafe { &*ptr };
+            if ent.r.linked == 0 || (ent.r.sv_flags & SVF_NOCLIENT) != 0 {
+                continue;
+            }
+            if (ent.r.sv_flags & SVF_SINGLECLIENT) != 0 && ent.r.single_client != client_num {
+                continue;
+            }
+            if (ent.r.sv_flags & SVF_NOTSINGLECLIENT) != 0 && ent.r.single_client == client_num {
+                continue;
+            }
+
+            let visible = if (ent.r.sv_flags & SVF_BROADCAST) != 0 {
+                true
+            } else if let Some(pvs) = obs_pvs {
+                let absmin = Vec3::from_array(ent.r.absmin);
+                let absmax = Vec3::from_array(ent.r.absmax);
+                let leaves = world.box_leafnums(absmin, absmax, 128);
+                if leaves.is_empty() {
+                    world.in_pvs(observer_origin, Vec3::from_array(ent.r.current_origin))
+                } else {
+                    leaves.into_iter().any(|leaf| {
+                        let cluster = world.leaf_cluster(leaf);
+                        if cluster < 0 {
+                            return false;
+                        }
+                        let area = world.leaf_area(leaf);
+                        if obs_area >= 0 && area >= 0 && !world.areas_connected(obs_area, area) {
+                            return false;
+                        }
+                        let byte_idx = (cluster as usize) >> 3;
+                        let bit = 1u8 << ((cluster as usize) & 7);
+                        pvs.get(byte_idx).is_some_and(|&b| (b & bit) != 0)
+                    })
+                }
+            } else {
+                true
+            };
+
+            if !visible {
+                continue;
+            }
+            let mut es = EntityState::from(&ent.s);
+            es.number = idx as i32;
+            ents.push(es);
+        }
+        ents
+    }
+}
+
+fn link_shared_entity(ent: &mut CSharedEntity, engine: &mut dyn GameEngineBridge) {
+    let origin = Vec3::from_array(ent.r.current_origin);
+    let angles = Vec3::from_array(ent.r.current_angles);
+    let mins = Vec3::from_array(ent.r.mins);
+    let maxs = Vec3::from_array(ent.r.maxs);
+
+    // Match `SV_LinkEntity` in ET:Legacy `sv_world.c`: compute world AABB (radius-expanded if rotated).
+    let (absmin, absmax) = if ent.r.bmodel != 0 && angles != Vec3::ZERO {
+        let r = mins.abs().max(maxs.abs()).length();
+        (origin - Vec3::splat(r + 1.0), origin + Vec3::splat(r + 1.0))
+    } else {
+        (origin + mins - Vec3::ONE, origin + maxs + Vec3::ONE)
+    };
+    ent.r.absmin = absmin.to_array();
+    ent.r.absmax = absmax.to_array();
+    ent.r.linked = 1;
+    ent.r.linkcount = ent.r.linkcount.wrapping_add(1);
+
+    // Encode `s.solid` for client prediction (`SV_LinkEntity`: `SOLID_BMODEL` for brush models,
+    // packed bbox only when `CONTENTS_SOLID | CONTENTS_BODY` is set).
+    const CONTENTS_SOLID_OR_BODY: i32 = 0x0200_0001;
+    if ent.r.bmodel != 0 {
+        ent.s.solid = 0x00ff_ffff; // SOLID_BMODEL
+    } else if (ent.r.contents & CONTENTS_SOLID_OR_BODY) != 0 {
+        let x = (maxs.x as i32).clamp(1, 255);
+        let zd = ((-mins.z) as i32).clamp(1, 255);
+        let zu = ((maxs.z + 32.0) as i32).clamp(1, 255);
+        ent.s.solid = (zu << 16) | (zd << 8) | x;
+    } else {
+        ent.s.solid = 0;
+    }
+
+    let bmodel_index = (ent.r.bmodel != 0 && ent.s.modelindex > 0).then_some(ent.s.modelindex as usize);
+    let linked = LinkedEntity {
+        entity_num: ent.s.number,
+        origin,
+        angles_deg: angles,
+        mins,
+        maxs,
+        abs_mins: absmin,
+        abs_maxs: absmax,
+        contents: ent.r.contents as u32,
+        inline_model: bmodel_index,
+        owner_num: ent.r.owner_num,
+        linked: true,
+    };
+    engine.link_entity(linked);
 }
 
 /// Pure-Rust Classic game host used when no external C `qagame.mp.*` library is present (and for

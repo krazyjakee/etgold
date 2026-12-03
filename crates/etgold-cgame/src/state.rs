@@ -365,6 +365,9 @@ pub struct CGameRuntime {
     /// Cached `CG_PointContents(snap_ps.origin + crouchViewHeight, clientNum) & MASK_WATER != 0`
     /// evaluated against the latest frame's collision world for `weapalt` mortar deployment.
     crouch_eye_in_water: bool,
+    /// When `true`, a seated vehicle driver uses first-person gunner optic / cab view instead of
+    /// third-person chase camera (toggled with `weapalt` / RMB; resets on disembark).
+    pub vehicle_driver_first_person: bool,
 }
 
 /// `usercmd_t` values owned by the cgame (`trap_SetUserCmdValue`).
@@ -443,6 +446,7 @@ impl CGameRuntime {
             local_tick_interp: LocalTickInterp::default(),
             latest_view_base_origin: Vec3::ZERO,
             crouch_eye_in_water: false,
+            vehicle_driver_first_person: false,
         }
     }
 
@@ -568,6 +572,25 @@ impl CGameRuntime {
         let Some(snap) = self.interpolator.snap() else {
             return Some(out);
         };
+        // Native drivable vehicles (#58): when seated in a vehicle without personal weapons,
+        // `weaponbank <N>` (keys `1`..`7`) switches directly to seat `N`, and `weapalt` (RMB)
+        // toggles the driver's first-person gunner optic vs third-person chase view.
+        if let Some(seated) = self.prediction.seated_vehicle() {
+            let spec = etgold_physics::vehicle_spec(seated.state.vehicle_type);
+            let seat_spec = spec.seats.get(usize::from(seated.seat_index));
+            if name == "weapalt" && seated.role.is_driver() {
+                self.vehicle_driver_first_person = !self.vehicle_driver_first_person;
+                return Some(out);
+            }
+            if name == "weaponbank"
+                && seat_spec.is_some_and(|s| !s.can_fire_personal_weapon)
+                && let Ok(slot) = args.argv(1).parse::<usize>()
+                && (1..=spec.seats.len()).contains(&slot)
+            {
+                out.console_commands.push(format!("seat {slot}"));
+                return Some(out);
+            }
+        }
         let snap_ps = &snap.player_state;
         let ps = self.prediction.predicted_player_state();
         let ctx = WeaponSelectContext {

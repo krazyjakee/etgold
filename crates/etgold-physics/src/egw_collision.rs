@@ -2088,6 +2088,57 @@ mod tests {
     }
 
     #[test]
+    fn egw_backed_clipmap_answers_like_the_egw_world_and_pmove_matches() {
+        let reference = make_flat_and_ramp_world();
+        let clip = crate::ClipMap::from_egw(std::sync::Arc::new(make_flat_and_ramp_world()));
+        assert!(clip.egw_world().is_some());
+        assert_eq!(clip.num_models(), reference.num_inline_models());
+        assert_eq!(clip.model_bounds(0), reference.inline_model_bounds(0));
+
+        for (start, end) in [
+            (
+                Vec3::new(-200.0, 0.0, 200.0),
+                Vec3::new(-200.0, 0.0, -100.0),
+            ),
+            (Vec3::new(-300.0, 50.0, 40.0), Vec3::new(400.0, 50.0, 40.0)),
+        ] {
+            let a = clip.box_trace(start, end, STAND_MINS, STAND_MAXS, 0, MASK_PLAYERSOLID);
+            let b = reference.box_trace(start, end, STAND_MINS, STAND_MAXS, 0, MASK_PLAYERSOLID);
+            assert!(a.fraction < 1.0, "trace should hit the terrain");
+            assert_eq!((a.fraction, a.end_pos), (b.fraction, b.end_pos));
+            let a = clip.capsule_trace(start, end, STAND_MINS, STAND_MAXS, 0, MASK_PLAYERSOLID);
+            let b =
+                reference.capsule_trace(start, end, STAND_MINS, STAND_MAXS, 0, MASK_PLAYERSOLID);
+            assert_eq!((a.fraction, a.end_pos), (b.fraction, b.end_pos));
+        }
+        let below = Vec3::new(-200.0, 0.0, -8.0);
+        assert_eq!(
+            clip.point_contents(below, 0),
+            CollisionWorld::point_contents(&reference, below, 0)
+        );
+
+        // Client prediction on the EGW-backed clip map runs `bg_pmove` bit-identically to the
+        // server's EGW collision world.
+        let config = PmoveConfig::default();
+        let mut on_clip = PmovePlayerState {
+            origin: Vec3::new(-300.0, 0.0, 40.0),
+            ..Default::default()
+        };
+        let mut on_world = on_clip.clone();
+        for i in 1..=120 {
+            let input = PmoveInput {
+                server_time: i * 8,
+                forward_move: 127,
+                ..Default::default()
+            };
+            pmove(&mut on_clip, &input, &clip, &config);
+            pmove(&mut on_world, &input, &reference, &config);
+            assert_eq!(on_clip.origin, on_world.origin, "diverged at command {i}");
+        }
+        assert!(on_clip.origin.x > 0.0, "walked onto the ramp");
+    }
+
+    #[test]
     fn pmove_heightfield_standing_ramp_climbing_and_determinism() {
         let server_world = make_flat_and_ramp_world();
         let client_world = make_flat_and_ramp_world();

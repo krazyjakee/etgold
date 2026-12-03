@@ -242,7 +242,9 @@ pub(super) fn update_character_anim(
             ps.velocity,
         );
         anim.set_on_ground(Some(ps.ground_entity_num != ENTITYNUM_NONE));
+        anim.vehicle_seated = etgold_net::decode_player_vehicle_seat(ps).is_some();
     } else if let Some(ent) = e.ent {
+        anim.vehicle_seated = etgold_net::decode_entity_vehicle_seat(&ent.state).is_some();
         // When `next_snap` is temporarily absent for a `TR_INTERPOLATE` player, `ent.velocity`
         // drops to zero; fall back to the server's `pos.trDelta` velocity so travel lean and
         // locomotion speed do not snap to zero on a late snapshot.
