@@ -397,8 +397,8 @@ mod tests {
                 0.0,
                 50,
                 None,
-                &[native_player.clone()],
-                &[collider.clone()],
+                std::slice::from_ref(&native_player),
+                std::slice::from_ref(&collider),
             ),
             Some((HINT_KNIFE, CH_KNIFE_FADE_MS))
         );

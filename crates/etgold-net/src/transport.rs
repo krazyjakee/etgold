@@ -682,8 +682,10 @@ mod tests {
         let cfg = UdpTransportConfig::server();
         assert_eq!(cfg.recv_buffer_size, Some(SERVER_RECV_BUFFER_SIZE));
         assert_eq!(cfg.send_buffer_size, Some(SERVER_SEND_BUFFER_SIZE));
-        assert!(SERVER_RECV_BUFFER_SIZE >= 4 * 1024 * 1024);
-        assert!(SERVER_SEND_BUFFER_SIZE >= 4 * 1024 * 1024);
+        const {
+            assert!(SERVER_RECV_BUFFER_SIZE >= 4 * 1024 * 1024);
+            assert!(SERVER_SEND_BUFFER_SIZE >= 4 * 1024 * 1024);
+        }
 
         let custom = UdpTransportConfig::default().with_buffer_sizes(1024 * 1024, 2 * 1024 * 1024);
         assert_eq!(custom.recv_buffer_size, Some(1024 * 1024));

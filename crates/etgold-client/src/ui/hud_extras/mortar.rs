@@ -334,7 +334,7 @@ mod tests {
         let snap1 = Snapshot {
             server_time: 10_000,
             message_num: 1,
-            entities: vec![req.clone()],
+            entities: vec![req],
             ..Snapshot::default()
         };
         assert!(!classic.scan_snapshot(&snap1, ProtocolProfile::EtLegacy, 2, 2));

@@ -849,7 +849,9 @@ mod tests {
         let Some(Indices::U32(idx)) = mesh.indices() else {
             panic!("u32 indices");
         };
-        idx.chunks_exact(3)
+        idx.as_chunks::<3>()
+            .0
+            .iter()
             .map(|t| [t[0], t[1], t[2]].map(|i| Vec3::from_array(pos[i as usize])))
             .collect()
     }
