@@ -221,7 +221,7 @@ parser and hard limits on every count and size. It references:
 |---|---|---|
 | Terrain | 16-bit heightfield tiles + material splat masks | Tiled so it can stream; LOD rendering (§6) |
 | Static geometry | glTF 2.0 instances with LOD chains | Reuses the bounded GLB reader (`crates/etgold-models/src/glb.rs`) |
-| Collision | `col_*` hull nodes compiled to convex brushes | Existing brush trace code keeps working |
+| Collision | `col_*` hull nodes compiled to convex brushes (implemented, §5.3) | Existing brush trace code keeps working |
 | Inline models (`*N`) | Brush or glTF sub-models | **Required:** ET doors, bridges, constructibles and destructibles depend on them |
 | Entities | ET entity string | Map scripts (`.script`) work unchanged |
 | Interiors | Portal areas + optional embedded IBSP v47 prefabs | Lets Radiant/TrenchBroom brushwork be reused |
@@ -253,6 +253,18 @@ parser and hard limits on every count and size. It references:
   2. **Phase 2, fork (GPL-3.0, compatible):** fork only when terrain editing or large-world
      editor performance becomes the bottleneck. Candidate features: heightfield sculpt and paint,
      region-based editing and loading, and an instance placement brush.
+- **Prop collision (`col_*` nodes, implemented #84):** any glTF node whose name starts with
+  `col_` (case-insensitive) is collision-only. The client never draws it. At compile time
+  (`crates/etgold-modkit/src/prop_collision.rs`) each of its triangle primitives becomes one
+  convex `CONTENTS_SOLID` brush. The brush is the convex hull of the primitive's vertices, or an
+  oriented box for pieces with more than 64 vertices or 40 faces. It is transformed by the node
+  transform and the instance origin, angles and scale, and gets outward planes and axial bevels.
+  Every face carries `SURF_NODRAW`. An optional keyword after the prefix sets the surface:
+  `col_wood_*`, `col_metal_*`, `col_glass_*`, `col_grass_*`, `col_gravel_*`, `col_snow_*`,
+  `col_roof_*`, `col_rubble_*`, `col_ladder_*` (climbable) or `col_slick_*`. Flat, non-finite or
+  oversized pieces are skipped with a warning. Models are found through
+  `WorldCompileInput::model_sources` (in-memory) and `model_search_dirs` (on disk). Pair every
+  solid render piece with a `col_` piece. Leave doorways and windows open in both.
 
 ---
 
