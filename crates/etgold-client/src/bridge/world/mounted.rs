@@ -788,6 +788,7 @@ mod tests {
     use super::*;
     use crate::bridge::ClientGameSession;
     use etgold_cgame::CGameRenderEvent;
+    use etgold_models::{TAG_MAGIC_WET, TAG_VERSION};
     use etgold_net::EntityState;
 
     #[test]
@@ -864,12 +865,35 @@ mod tests {
                 ..EntityState::default()
             },
         };
+        let root = std::env::temp_dir().join(format!("etgold_mnt_tag_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let tag_rel = "models/mapobjects/tanks_sd/test_native_tank.tag";
+        let tag_full = root.join("etmain").join(tag_rel);
+        std::fs::create_dir_all(tag_full.parent().expect("parent")).expect("mkdir");
+        let mut tag_bytes = Vec::new();
+        tag_bytes.extend_from_slice(TAG_MAGIC_WET);
+        tag_bytes.extend_from_slice(&TAG_VERSION.to_le_bytes());
+        tag_bytes.extend_from_slice(&1_i32.to_le_bytes());
+        tag_bytes.extend_from_slice(&(16_i32 + 112_i32).to_le_bytes());
+        let mut tag_name = [0_u8; 64];
+        tag_name[..10].copy_from_slice(b"tag_player");
+        tag_bytes.extend_from_slice(&tag_name);
+        for v in [0.0_f32, 0.0, 64.0] {
+            tag_bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [1.0_f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] {
+            tag_bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(&tag_full, &tag_bytes).expect("write .tag");
+        let vfs = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, "", "etmain"))
+            .expect("mount temp VFS");
+
         let render = vec![CGameRenderEvent::EntitySync {
             entity_num: 200,
             origin: glam::Vec3::new(100.0, 0.0, 0.0),
             angles_deg: glam::Vec3::ZERO,
             inline_model: None,
-            model_path: None,
+            model_path: Some(tag_rel.to_owned()),
             weapon: None,
             e_type: ET_MOVER,
         }];
@@ -888,7 +912,7 @@ mod tests {
             interp: &entities,
             interp_index: &interp_index,
             syncs: &syncs,
-            vfs: None,
+            vfs: Some(&vfs),
             frames: &HashMap::new(),
         };
         let mut assets = LiveAssets::default();
@@ -903,5 +927,6 @@ mod tests {
         );
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].gunner, Some(75));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
