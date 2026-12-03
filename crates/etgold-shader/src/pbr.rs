@@ -8,11 +8,12 @@ use crate::ir::{BlendFunc, MapSource, ShaderDef, SurfaceParms, TcGen};
 /// roughness bounds, and cavity AO modulation when no hand-authored PBR sidecar textures exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum MaterialClass {
-    /// Unpainted structural steel, iron, girders, grates, railings, pipes, and weapon metal.
+    /// Unpainted structural steel, iron, girders, grates, railings, and pipes.
     BareMetal,
     /// Polished metal, chrome, brass, gold, or environment-mapped bare metal.
     Chrome,
-    /// Painted military armor and vehicle hulls (dielectric satin-matte finish).
+    /// Painted military armor, vehicle hulls, and blued/parkerized weapon finishes (dielectric
+    /// satin-matte finish).
     PaintedArmor,
     /// Weathered concrete, plaster, stucco, tiles, roofs, and bunker/town walls.
     WeatheredConcrete,
@@ -188,12 +189,13 @@ impl PbrSurfaceHint {
 }
 
 /// Curated stock `pak0.pk3` path prefixes whose material family overrides generic filename tokens
-/// (e.g. camouflaged military vehicles whose diffuse coat is matte painted steel, never bare
-/// metal or chrome).
+/// (e.g. camouflaged military vehicles and dark blued/parkerized WWII weapons whose shaders
+/// already composite selective `envmap_slate` highlights over dark diffuse coats).
 const STOCK_PRIORITY_PREFIXES: &[(&str, MaterialClass)] = &[
     ("models/mapobjects/tanks_sd/", MaterialClass::PaintedArmor),
     ("models/mapobjects/blitz_sd/", MaterialClass::PaintedArmor),
     ("models/mapobjects/vehicles/", MaterialClass::PaintedArmor),
+    ("models/weapons2/", MaterialClass::PaintedArmor),
     ("models/multiplayer/gold/", MaterialClass::Chrome),
 ];
 
@@ -203,7 +205,6 @@ const STOCK_DIR_FAMILIES: &[(&str, MaterialClass)] = &[
     // Bare metal families
     ("textures/metals_sd/", MaterialClass::BareMetal),
     ("textures/metal_misc/", MaterialClass::BareMetal),
-    ("models/weapons2/", MaterialClass::BareMetal),
     // Weathered concrete / bunkers / town & lab interiors
     ("textures/battery_wall/", MaterialClass::WeatheredConcrete),
     ("textures/bunker_sd/", MaterialClass::WeatheredConcrete),
@@ -558,6 +559,8 @@ const PAINTED_ARMOR_TOKENS: &[&str] = &[
     "armour",
     "tankhull",
     "turret",
+    "weapon",
+    "weapons",
 ];
 
 const BARE_METAL_TOKENS: &[&str] = &[
@@ -588,8 +591,6 @@ const BARE_METAL_TOKENS: &[&str] = &[
     "handrails",
     "barrel",
     "barrels",
-    "weapon",
-    "weapons",
     "truss",
     "atruss",
     "duct",

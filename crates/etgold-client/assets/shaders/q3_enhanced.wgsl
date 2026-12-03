@@ -2114,9 +2114,12 @@ fn q3_interior_ibl_specular(
     let ndotv = clamp(dot(n_detail, view_dir), 0.0, 1.0);
     let f0_dielectric = 0.16 * reflectance * reflectance;
     let f0 = mix(f0_dielectric, max(base_color, vec3<f32>(0.0)), m);
+    // Micro-occluded grazing attenuation (Frostbite / Filament `f90`): prevents near-black
+    // metallic textures from picking up an unphysical pure-white Fresnel rim at grazing angles.
+    let f90 = clamp(dot(f0, vec3<f32>(50.0 * 0.33)), 0.0, 1.0);
     let one_minus_nv = 1.0 - ndotv;
     let om2 = one_minus_nv * one_minus_nv;
-    let fresnel_env = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * (om2 * om2 * one_minus_nv);
+    let fresnel_env = f0 + (max(vec3<f32>(f90 * (1.0 - rough)), f0) - f0) * (om2 * om2 * one_minus_nv);
 
     // Subtle ceiling-vs-floor reflection gradient so bunker steel shifts convincingly with camera angle.
     let refl_dir = reflect(-view_dir, n_detail);
@@ -2124,8 +2127,10 @@ fn q3_interior_ibl_specular(
     let probe = max(probe_radiance, vec3<f32>(0.02));
     var local_rad = probe;
     if local_baked.x >= 0.0 {
+        let local_lum = dot(max(local_baked, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722));
+        let dark_atten = smoothstep(0.01, 0.14, local_lum);
         let clamped_local = clamp(local_baked, probe * 0.45, vec3<f32>(0.45));
-        local_rad = mix(probe, clamped_local, 0.55);
+        local_rad = mix(max(local_baked, vec3<f32>(0.0)), mix(probe, clamped_local, 0.55), dark_atten);
     }
     let rough_atten = 1.0 - 0.55 * rough * rough;
     let gain = (0.45 + 0.55 * clamp(ibl_intensity, 0.0, 2.0)) * shelter_weight * spec_occlusion;
