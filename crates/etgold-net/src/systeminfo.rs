@@ -1009,7 +1009,7 @@ mod tests {
         );
 
         let many_bsp: Vec<String> = (0..160).map(|i| format!("custom_bsp_{i:03}")).collect();
-        let bounded = format_systeminfo_maps(&["iron_valley"], &many_bsp);
+        let bounded = format_systeminfo_maps(&["iron_valley".to_owned()], &many_bsp);
         assert!(bounded.len() <= MAX_SV_ETGOLD_MAPS_LEN);
         assert!(bounded.split_whitespace().any(|m| m == "iron_valley"));
     }
