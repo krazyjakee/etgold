@@ -4,6 +4,7 @@
 use glam::Vec3;
 
 use crate::clipmap::{ClipMap, ModelWorldBounds, TraceResult};
+use crate::vehicle::{oriented_box_world_bounds, point_in_oriented_box, trace_oriented_box};
 
 /// Collision query interface required by `bg_pmove` (implemented by [`ClipMap`] and dynamic worlds).
 pub trait PmoveWorld {
@@ -45,7 +46,8 @@ impl PmoveWorld for ClipMap {
     }
 }
 
-/// Dynamic entity collider (inline rotated brush model OR axis-aligned temp box) for [`CompositeWorld`].
+/// Dynamic entity collider (inline rotated brush model, axis-aligned temp box or oriented vehicle
+/// hull box) for [`CompositeWorld`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DynamicEntityCollider {
     /// Axis-aligned dynamic entity bounding box (other players, crates, ammo packs).
@@ -63,6 +65,29 @@ pub enum DynamicEntityCollider {
         origin: Vec3,
         angles_deg: Vec3,
     },
+    /// Box `[mins, maxs]` rotated by `angles_deg` around `origin` (ETGold drivable vehicle
+    /// hulls, #86 / #87): the same shape the server traces via
+    /// [`crate::vehicle::trace_oriented_box`].
+    OrientedBox {
+        entity_num: i32,
+        origin: Vec3,
+        angles_deg: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        contents: u32,
+    },
+}
+
+impl DynamicEntityCollider {
+    /// Entity number this collider belongs to.
+    #[must_use]
+    pub const fn entity_num(&self) -> i32 {
+        match *self {
+            Self::TempBox { entity_num, .. }
+            | Self::InlineModel { entity_num, .. }
+            | Self::OrientedBox { entity_num, .. } => entity_num,
+        }
+    }
 }
 
 /// World adapter combining a static [`ClipMap`] with a slice of dynamic entity colliders.
@@ -205,6 +230,37 @@ impl CompositeWorld<'_> {
                     }
                     tr
                 }
+                DynamicEntityCollider::OrientedBox {
+                    entity_num,
+                    origin,
+                    angles_deg,
+                    mins: box_mins,
+                    maxs: box_maxs,
+                    contents,
+                } => {
+                    if (contents & content_mask) == 0 {
+                        continue;
+                    }
+                    let (wmin, wmax) =
+                        oriented_box_world_bounds(origin, angles_deg, box_mins, box_maxs);
+                    if trace_maxs.x < wmin.x
+                        || trace_mins.x > wmax.x
+                        || trace_maxs.y < wmin.y
+                        || trace_mins.y > wmax.y
+                        || trace_maxs.z < wmin.z
+                        || trace_mins.z > wmax.z
+                    {
+                        continue;
+                    }
+                    let mut tr = trace_oriented_box(
+                        start, end, mins, maxs, origin, angles_deg, box_mins, box_maxs, contents,
+                        capsule,
+                    );
+                    if tr.fraction < 1.0 || tr.start_solid || tr.all_solid {
+                        tr.entity_num = entity_num;
+                    }
+                    tr
+                }
             };
 
             if candidate.all_solid {
@@ -295,6 +351,20 @@ impl PmoveWorld for CompositeWorld<'_> {
                     contents |= self.clipmap.transformed_point_contents_unchecked_bounds(
                         point, model_idx, origin, angles_deg,
                     );
+                }
+                DynamicEntityCollider::OrientedBox {
+                    origin,
+                    angles_deg,
+                    mins,
+                    maxs,
+                    contents: box_contents,
+                    ..
+                } => {
+                    if box_contents != 0
+                        && point_in_oriented_box(point, origin, angles_deg, mins, maxs)
+                    {
+                        contents |= box_contents;
+                    }
                 }
             }
         }

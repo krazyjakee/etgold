@@ -41,9 +41,13 @@ impl CGameState {
     }
 
     /// Re-detect [`Self::game_profile`] from the server's `gamename` / `fs_game`
-    /// ([`GameProfile::detect`]) once either is known.
+    /// ([`GameProfile::detect`]) once either is known. An ETGold Native server
+    /// ([`Self::server_etgold_native`]) runs ETGold's own game module in the internal (ET:Legacy)
+    /// numbering, whatever mod directory it advertises.
     fn refresh_game_profile(&mut self) {
-        if self.server_gamename.is_some() || self.server_fs_game.is_some() {
+        if self.server_etgold_native {
+            self.game_profile = GameProfile::Legacy;
+        } else if self.server_gamename.is_some() || self.server_fs_game.is_some() {
             self.game_profile = GameProfile::detect(
                 self.server_gamename.as_deref(),
                 self.server_fs_game.as_deref(),
@@ -144,6 +148,9 @@ impl CGameState {
             }
             DecodedConfigstring::SystemInfo(info) => {
                 self.server_fs_game = Some(info.get("fs_game").unwrap_or_default().to_owned());
+                self.server_etgold_native = info
+                    .get("etgold_profile")
+                    .is_some_and(|p| p.trim().eq_ignore_ascii_case("native"));
                 self.refresh_game_profile();
                 if let Some(fps) = info
                     .get("sv_fps")

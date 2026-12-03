@@ -21,6 +21,7 @@ use crate::collision_world::{
 };
 use crate::contents::{CONTENTS_SOLID, ENTITYNUM_NONE, ENTITYNUM_WORLD, SURFACE_CLIP_EPSILON};
 use crate::pmove::PmoveWorld;
+use crate::vehicle::{is_oriented_hull_entity, point_in_oriented_box, trace_oriented_box};
 
 /// Solid depth below a heightfield tile's `min_z` treated as solid ground for `point_contents`
 /// and start-in-solid checks.
@@ -2502,6 +2503,21 @@ impl CollisionWorld for EgwCollisionWorld {
                             ent.angles_deg,
                         )
                     }
+                } else if is_oriented_hull_entity(ent) {
+                    // Vehicle hulls rotate with their angles (#86, #87) instead of the axial
+                    // `CM_TempBoxModel` box.
+                    trace_oriented_box(
+                        start,
+                        end,
+                        mins,
+                        maxs,
+                        ent.origin,
+                        ent.angles_deg,
+                        ent.mins,
+                        ent.maxs,
+                        ent.contents,
+                        capsule,
+                    )
                 } else if capsule {
                     ClipMap::trace_temp_box_capsule(
                         start,
@@ -2560,6 +2576,12 @@ impl CollisionWorld for EgwCollisionWorld {
             if let Some(model_idx) = ent.inline_model {
                 contents |=
                     self.transformed_point_contents(point, model_idx, ent.origin, ent.angles_deg);
+            } else if is_oriented_hull_entity(ent) {
+                if ent.contents != 0
+                    && point_in_oriented_box(point, ent.origin, ent.angles_deg, ent.mins, ent.maxs)
+                {
+                    contents |= ent.contents;
+                }
             } else if ent.contents != 0 {
                 let wmin = ent.origin + ent.mins;
                 let wmax = ent.origin + ent.maxs;
