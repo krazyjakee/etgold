@@ -7,14 +7,17 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use etgold_bsp::{EgwCollisionBrush, EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest};
+use etgold_bsp::{
+    EgwBspPrefab, EgwCollisionBrush, EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest,
+};
 use glam::Vec3;
 
 use crate::clipmap::{ClipMap, ClipPlane, RADIUS_EPSILON, TraceResult, TraceSphere, angle_vectors};
 use crate::collision_world::{
-    CollisionWorld, LinkedEntity, LinkedEntityIndex, MAX_AREA_PORTALS, MAX_MAP_AREA_BYTES,
-    dda_traverse_2d,
+    CollisionWorld, IbspCollisionWorld, LinkedEntity, LinkedEntityIndex, MAX_AREA_PORTALS,
+    MAX_MAP_AREA_BYTES, dda_traverse_2d,
 };
 use crate::contents::{CONTENTS_SOLID, ENTITYNUM_NONE, ENTITYNUM_WORLD, SURFACE_CLIP_EPSILON};
 use crate::pmove::PmoveWorld;
@@ -1049,6 +1052,188 @@ thread_local! {
         const { RefCell::new(EgwCheckCounts::new()) };
 }
 
+/// Embedded IBSP v47 interior prefab placed inside an [`EgwCollisionWorld`] (#52).
+///
+/// Transforms world-space traces and `point_contents` queries into the prefab's local frame
+/// (inverse origin + inverse `angles_deg` rotation), evaluates [`IbspCollisionWorld`], and
+/// transforms hit `end_pos` and `plane_normal` back to world space.
+#[derive(Debug, Clone)]
+pub struct EgwBspPrefabCollider {
+    /// World-space Z-up placement origin.
+    pub origin: Vec3,
+    /// Euler orientation `[pitch, yaw, roll]` in degrees.
+    pub angles_deg: Vec3,
+    /// Portal area ID assigned to this interior (`-1` if unassigned).
+    pub portal_area: i32,
+    /// Compiled IBSP collision world for the prefab's local geometry.
+    pub world: Arc<IbspCollisionWorld>,
+    world_mins: Vec3,
+    world_maxs: Vec3,
+    has_bounds: bool,
+}
+
+impl EgwBspPrefabCollider {
+    /// Construct a placed IBSP prefab collider at `origin` and `angles_deg`.
+    #[must_use]
+    pub fn new(
+        origin: Vec3,
+        angles_deg: Vec3,
+        portal_area: i32,
+        world: impl Into<Arc<IbspCollisionWorld>>,
+    ) -> Self {
+        let world = world.into();
+        let (world_mins, world_maxs, has_bounds) =
+            compute_prefab_world_bounds(&world, origin, angles_deg);
+        Self {
+            origin,
+            angles_deg,
+            portal_area,
+            world,
+            world_mins,
+            world_maxs,
+            has_bounds,
+        }
+    }
+
+    /// Construct a placed IBSP prefab collider from an [`EgwBspPrefab`] manifest entry.
+    #[must_use]
+    pub fn from_prefab(prefab: &EgwBspPrefab, world: impl Into<Arc<IbspCollisionWorld>>) -> Self {
+        Self::new(
+            Vec3::from_array(prefab.origin),
+            Vec3::from_array(prefab.angles_deg),
+            prefab.portal_area,
+            world,
+        )
+    }
+
+    /// Conservative world-space AABB of this prefab, if its IBSP `*0` bounds are valid.
+    #[must_use]
+    pub fn world_bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.has_bounds
+            .then_some((self.world_mins, self.world_maxs))
+    }
+
+    /// Trace an axial box or capsule in world space against this transformed IBSP prefab.
+    #[must_use]
+    pub fn trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        content_mask: u32,
+        capsule: bool,
+    ) -> TraceResult {
+        if content_mask == 0 {
+            return TraceResult::clear(end);
+        }
+        if self.has_bounds {
+            let offset = (mins + maxs) * 0.5;
+            let sym_mins = mins - offset;
+            let sym_maxs = maxs - offset;
+            let mut ext = if self.angles_deg != Vec3::ZERO {
+                Vec3::splat(sym_mins.abs().max(sym_maxs.abs()).length())
+            } else {
+                sym_mins.abs().max(sym_maxs.abs())
+            };
+            if capsule {
+                let s = TraceSphere::from_symmetric_size(sym_maxs);
+                ext = ext.max(Vec3::new(s.radius, s.radius, s.half_height));
+            }
+            let pad = Vec3::splat(1.0 + RADIUS_EPSILON);
+            let start_c = start + offset;
+            let end_c = end + offset;
+            let trace_mins = start_c.min(end_c) - (ext + pad);
+            let trace_maxs = start_c.max(end_c) + (ext + pad);
+            if trace_maxs.x < self.world_mins.x
+                || trace_mins.x > self.world_maxs.x
+                || trace_maxs.y < self.world_mins.y
+                || trace_mins.y > self.world_maxs.y
+                || trace_maxs.z < self.world_mins.z
+                || trace_mins.z > self.world_maxs.z
+            {
+                return TraceResult::clear(end);
+            }
+        }
+        if capsule {
+            self.world.transformed_capsule_trace(
+                start,
+                end,
+                mins,
+                maxs,
+                0,
+                content_mask,
+                self.origin,
+                self.angles_deg,
+            )
+        } else {
+            self.world.transformed_box_trace(
+                start,
+                end,
+                mins,
+                maxs,
+                0,
+                content_mask,
+                self.origin,
+                self.angles_deg,
+            )
+        }
+    }
+
+    /// Combined `CONTENTS_*` flags at world-space `point` inside this transformed IBSP prefab.
+    #[must_use]
+    pub fn point_contents(&self, point: Vec3) -> u32 {
+        if self.has_bounds
+            && (point.x < self.world_mins.x
+                || point.x > self.world_maxs.x
+                || point.y < self.world_mins.y
+                || point.y > self.world_maxs.y
+                || point.z < self.world_mins.z
+                || point.z > self.world_maxs.z)
+        {
+            return 0;
+        }
+        self.world
+            .transformed_point_contents(point, 0, self.origin, self.angles_deg)
+    }
+}
+
+fn compute_prefab_world_bounds(
+    world: &IbspCollisionWorld,
+    origin: Vec3,
+    angles_deg: Vec3,
+) -> (Vec3, Vec3, bool) {
+    let Some((raw_mins, raw_maxs)) = world.inline_model_bounds(0) else {
+        return (Vec3::ZERO, Vec3::ZERO, false);
+    };
+    if !origin.is_finite()
+        || !angles_deg.is_finite()
+        || !raw_mins.is_finite()
+        || !raw_maxs.is_finite()
+    {
+        return (Vec3::ZERO, Vec3::ZERO, false);
+    }
+    let lo = raw_mins.min(raw_maxs);
+    let hi = raw_mins.max(raw_maxs);
+    if angles_deg == Vec3::ZERO {
+        return (origin + lo, origin + hi, true);
+    }
+    let (fwd, right, up) = angle_vectors(angles_deg);
+    let left = -right;
+    let mut wmin = Vec3::splat(f32::INFINITY);
+    let mut wmax = Vec3::splat(f32::NEG_INFINITY);
+    for sx in [lo.x, hi.x] {
+        for sy in [lo.y, hi.y] {
+            for sz in [lo.z, hi.z] {
+                let corner = origin + fwd * sx + left * sy + up * sz;
+                wmin = wmin.min(corner);
+                wmax = wmax.max(corner);
+            }
+        }
+    }
+    (wmin, wmax, true)
+}
+
 /// Concrete ETGold World (`.egw`) [`CollisionWorld`] and [`PmoveWorld`] implementation.
 ///
 /// Combines convex world collision brushes, Z-up heightfield terrain tiles, a uniform 2D XY
@@ -1058,6 +1243,7 @@ thread_local! {
 pub struct EgwCollisionWorld {
     brushes: Vec<EgwBrush>,
     heightfields: Vec<EgwHeightfieldCollider>,
+    bsp_prefabs: Vec<EgwBspPrefabCollider>,
     grid: SpatialGrid2D,
     models: Vec<EgwClipModel>,
     portal_areas: Vec<EgwPortalVolume>,
@@ -1075,6 +1261,7 @@ impl EgwCollisionWorld {
         Self {
             brushes: Vec::new(),
             heightfields: Vec::new(),
+            bsp_prefabs: Vec::new(),
             grid: SpatialGrid2D::default(),
             models: Vec::new(),
             portal_areas: Vec::new(),
@@ -1160,6 +1347,7 @@ impl EgwCollisionWorld {
         let mut world = Self {
             brushes,
             heightfields,
+            bsp_prefabs: Vec::new(),
             grid,
             models,
             portal_areas,
@@ -1171,6 +1359,27 @@ impl EgwCollisionWorld {
         };
         world.flood_area_connections();
         world
+    }
+
+    /// Attach a placed IBSP interior prefab collider to this world (#52).
+    pub fn add_bsp_prefab(&mut self, prefab: EgwBspPrefabCollider) {
+        self.bsp_prefabs.push(prefab);
+    }
+
+    /// Attach placed IBSP interior prefab colliders to this world (#52).
+    #[must_use]
+    pub fn with_bsp_prefabs(
+        mut self,
+        prefabs: impl IntoIterator<Item = EgwBspPrefabCollider>,
+    ) -> Self {
+        self.bsp_prefabs.extend(prefabs);
+        self
+    }
+
+    /// Number of embedded IBSP interior prefab colliders attached to this world.
+    #[must_use]
+    pub fn bsp_prefab_count(&self) -> usize {
+        self.bsp_prefabs.len()
     }
 
     /// Number of static world convex collision brushes.
@@ -1356,6 +1565,32 @@ impl EgwCollisionWorld {
             });
         }
 
+        if model_idx == 0
+            && !self.bsp_prefabs.is_empty()
+            && !trace.all_solid
+            && trace.fraction > 0.0
+        {
+            let capsule = !matches!(sphere_mode, SphereMode::Box);
+            for prefab in &self.bsp_prefabs {
+                let mut candidate = prefab.trace(start, end, mins, maxs, content_mask, capsule);
+                if candidate.all_solid {
+                    candidate.start_solid = true;
+                    candidate.entity_num = ENTITYNUM_WORLD;
+                    trace = candidate;
+                    break;
+                }
+                if candidate.start_solid {
+                    trace.start_solid = true;
+                }
+                if candidate.fraction < trace.fraction {
+                    let old_start_solid = trace.start_solid;
+                    candidate.entity_num = ENTITYNUM_WORLD;
+                    trace = candidate;
+                    trace.start_solid |= old_start_solid;
+                }
+            }
+        }
+
         if trace.fraction == 1.0 {
             trace.end_pos = end;
         } else {
@@ -1502,21 +1737,23 @@ impl EgwCollisionWorld {
             return contents;
         }
 
-        let Some(cell_idx) = self.grid.point_cell(point.x, point.y) else {
-            return 0;
-        };
         let mut contents = 0_u32;
-        for &raw_b in &self.grid.brush_cells[cell_idx] {
-            if let Some(brush) = self.brushes.get(raw_b as usize)
-                && brush.contains_point(point)
-            {
-                contents |= brush.contents;
+        if let Some(cell_idx) = self.grid.point_cell(point.x, point.y) {
+            for &raw_b in &self.grid.brush_cells[cell_idx] {
+                if let Some(brush) = self.brushes.get(raw_b as usize)
+                    && brush.contains_point(point)
+                {
+                    contents |= brush.contents;
+                }
+            }
+            for &raw_t in &self.grid.tile_cells[cell_idx] {
+                if let Some(tile) = self.heightfields.get(raw_t as usize) {
+                    contents |= tile.point_contents(point);
+                }
             }
         }
-        for &raw_t in &self.grid.tile_cells[cell_idx] {
-            if let Some(tile) = self.heightfields.get(raw_t as usize) {
-                contents |= tile.point_contents(point);
-            }
+        for prefab in &self.bsp_prefabs {
+            contents |= prefab.point_contents(point);
         }
         contents
     }
@@ -3109,5 +3346,166 @@ mod tests {
         );
         assert_eq!(ent_tr.entity_num, 12);
         assert!(ent_tr.fraction < fwd.fraction);
+    }
+
+    fn single_box_ibsp_world(mins: Vec3, maxs: Vec3, contents: u32) -> IbspCollisionWorld {
+        use etgold_bsp::{
+            BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspLeaf, BspMap, BspModel, BspPlane,
+            BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
+        };
+
+        let planes = vec![
+            BspPlane {
+                normal: Vec3::NEG_X,
+                dist: -mins.x,
+            },
+            BspPlane {
+                normal: Vec3::X,
+                dist: maxs.x,
+            },
+            BspPlane {
+                normal: Vec3::NEG_Y,
+                dist: -mins.y,
+            },
+            BspPlane {
+                normal: Vec3::Y,
+                dist: maxs.y,
+            },
+            BspPlane {
+                normal: Vec3::NEG_Z,
+                dist: -mins.z,
+            },
+            BspPlane {
+                normal: Vec3::Z,
+                dist: maxs.z,
+            },
+        ];
+        let brush_sides: Vec<BspBrushSide> = (0..6)
+            .map(|plane_num| BspBrushSide {
+                plane_num,
+                shader_num: 0,
+            })
+            .collect();
+        let bsp = BspMap {
+            header: etgold_bsp::BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: vec![BspShader {
+                name: "textures/prefab/wall".to_owned(),
+                surface_flags: 0,
+                content_flags: contents as i32,
+            }],
+            planes,
+            nodes: Vec::new(),
+            leaves: vec![BspLeaf {
+                cluster: 0,
+                area: 0,
+                mins: [mins.x as i32, mins.y as i32, mins.z as i32],
+                maxs: [maxs.x as i32, maxs.y as i32, maxs.z as i32],
+                first_leaf_face: 0,
+                num_leaf_faces: 0,
+                first_leaf_brush: 0,
+                num_leaf_brushes: 1,
+            }],
+            leaf_faces: Vec::new(),
+            leaf_brushes: vec![0],
+            models: vec![BspModel {
+                mins,
+                maxs,
+                first_face: 0,
+                num_faces: 0,
+                first_brush: 0,
+                num_brushes: 1,
+            }],
+            brushes: vec![BspBrush {
+                first_side: 0,
+                num_sides: 6,
+                shader_num: 0,
+            }],
+            brush_sides,
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid::empty(),
+            vis_data: BspVisData::default(),
+        };
+        IbspCollisionWorld::from_bsp(&bsp, "")
+    }
+
+    #[test]
+    fn bsp_prefab_collider_transforms_traces_normals_and_point_contents() {
+        let local_mins = Vec3::new(-32.0, -64.0, 0.0);
+        let local_maxs = Vec3::new(32.0, 64.0, 128.0);
+        let ibsp = single_box_ibsp_world(local_mins, local_maxs, CONTENTS_SOLID);
+
+        // Place prefab at (1000, 500, 100) rotated +90 deg yaw so local +X faces world +Y.
+        let origin = Vec3::new(1000.0, 500.0, 100.0);
+        let angles_deg = Vec3::new(0.0, 90.0, 0.0);
+        let prefab = EgwBspPrefabCollider::new(origin, angles_deg, -1, ibsp);
+        let world = EgwCollisionWorld::empty().with_bsp_prefabs([prefab]);
+        assert_eq!(world.bsp_prefab_count(), 1);
+
+        // Local X [-32, 32] rotates onto world Y [500-32, 500+32] = [468, 532].
+        // Local Y [-64, 64] rotates onto world X [1000-64, 1000+64] = [936, 1064].
+        // Sweep along -Y from (1000, 700, 164) to (1000, 400, 164): hits +Y face at y = 532.
+        let hit = world.box_trace(
+            Vec3::new(1000.0, 700.0, 164.0),
+            Vec3::new(1000.0, 400.0, 164.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0,
+            CONTENTS_SOLID,
+        );
+        assert!(hit.fraction < 1.0, "expected trace to hit rotated prefab");
+        assert!(
+            (hit.end_pos.y - 532.0).abs() < 0.5,
+            "end_pos.y={} expected ~532",
+            hit.end_pos.y
+        );
+        assert!(
+            hit.plane_normal.y > 0.99 && hit.plane_normal.x.abs() < 1e-3,
+            "expected world +Y normal, got {:?}",
+            hit.plane_normal
+        );
+        assert_eq!(hit.entity_num, ENTITYNUM_WORLD);
+
+        // Capsule trace against the rotated prefab also hits cleanly.
+        let cap = world.capsule_trace(
+            Vec3::new(1000.0, 700.0, 164.0),
+            Vec3::new(1000.0, 400.0, 164.0),
+            Vec3::new(-16.0, -16.0, -24.0),
+            Vec3::new(16.0, 16.0, 24.0),
+            0,
+            CONTENTS_SOLID,
+        );
+        assert!(cap.fraction < 1.0);
+        assert!((cap.end_pos.y - 548.0).abs() < 0.5);
+
+        // Miss outside rotated footprint (x = 1050 is inside rotated [-64, 64] = [936, 1064],
+        // whereas y = 550 is outside [468, 532]).
+        assert_eq!(
+            world.point_contents(Vec3::new(1050.0, 500.0, 164.0), 0),
+            CONTENTS_SOLID
+        );
+        assert_eq!(world.point_contents(Vec3::new(1000.0, 550.0, 164.0), 0), 0);
+        assert_eq!(world.point_contents(Vec3::new(900.0, 500.0, 164.0), 0), 0);
+
+        let miss = world.box_trace(
+            Vec3::new(1000.0, 700.0, 164.0),
+            Vec3::new(1000.0, 560.0, 164.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0,
+            CONTENTS_SOLID,
+        );
+        assert_eq!(miss.fraction, 1.0);
     }
 }

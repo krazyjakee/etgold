@@ -1139,10 +1139,41 @@ impl crate::BspMap {
         use crate::types::{
             BSP_MAGIC, BSP_VERSION, BspModel, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
         };
-        let entities = crate::parse_entities(&manifest.entity_string).unwrap_or_else(|err| {
+        let mut entities = crate::parse_entities(&manifest.entity_string).unwrap_or_else(|err| {
             tracing::warn!(map = %manifest.name, %err, "malformed .egw entity string");
             Vec::new()
         });
+        if let Some(cm) = &manifest.command_map {
+            // W:ET worldspawn `mapcoordsmins` is top-left (min X, max Y) and `mapcoordsmaxs` is
+            // bottom-right (max X, min Y) so North (+Y) maps to the top of the command map.
+            let mins_str = format!("{} {}", cm.world_mins_xy[0], cm.world_maxs_xy[1]);
+            let maxs_str = format!("{} {}", cm.world_maxs_xy[0], cm.world_mins_xy[1]);
+            if let Some(ws) = entities
+                .iter_mut()
+                .find(|e| e.classname() == Some("worldspawn"))
+            {
+                if !ws
+                    .properties
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case("mapcoordsmins"))
+                {
+                    ws.properties.insert("mapcoordsmins".to_owned(), mins_str);
+                }
+                if !ws
+                    .properties
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case("mapcoordsmaxs"))
+                {
+                    ws.properties.insert("mapcoordsmaxs".to_owned(), maxs_str);
+                }
+            } else {
+                let mut properties = std::collections::HashMap::new();
+                properties.insert("classname".to_owned(), "worldspawn".to_owned());
+                properties.insert("mapcoordsmins".to_owned(), mins_str);
+                properties.insert("mapcoordsmaxs".to_owned(), maxs_str);
+                entities.insert(0, crate::BspEntity { properties });
+            }
+        }
         let model = |mins: [f32; 3], maxs: [f32; 3]| {
             let (lo, hi) = (Vec3::from_array(mins), Vec3::from_array(maxs));
             BspModel {
@@ -1209,6 +1240,37 @@ mod tests {
         assert_eq!(bsp.models[1].mins, Vec3::new(0.0, 0.0, 0.0));
         assert_eq!(bsp.models[1].maxs, Vec3::new(64.0, 32.0, 16.0));
         assert!(bsp.faces.is_empty() && bsp.brushes.is_empty() && bsp.leaves.is_empty());
+    }
+
+    #[test]
+    fn bsp_stand_in_populates_worldspawn_mapcoords_from_command_map() {
+        // Case 1: worldspawn without mapcoords gets populated from manifest.command_map.
+        let manifest = sample_manifest();
+        let bsp = crate::BspMap::from_egw_manifest(&manifest);
+        let ws = bsp.worldspawn().expect("worldspawn present");
+        assert_eq!(ws.get("mapcoordsmins"), Some("-16384 16384"));
+        assert_eq!(ws.get("mapcoordsmaxs"), Some("16384 -16384"));
+
+        // Case 2: empty entity_string synthesizes a worldspawn entity carrying mapcoords.
+        let mut empty_ent_manifest = sample_manifest();
+        empty_ent_manifest.entity_string.clear();
+        let bsp_empty = crate::BspMap::from_egw_manifest(&empty_ent_manifest);
+        let ws_empty = bsp_empty.worldspawn().expect("synthesized worldspawn");
+        assert_eq!(ws_empty.get("mapcoordsmins"), Some("-16384 16384"));
+        assert_eq!(ws_empty.get("mapcoordsmaxs"), Some("16384 -16384"));
+
+        // Case 3: explicit mapcoords already authored in entity_string are preserved.
+        let mut custom = sample_manifest();
+        custom.entity_string = concat!(
+            "{\n\"classname\" \"worldspawn\"\n",
+            "\"mapcoordsmins\" \"-100 100\"\n",
+            "\"mapcoordsmaxs\" \"100 -100\"\n}\n",
+        )
+        .to_owned();
+        let bsp_custom = crate::BspMap::from_egw_manifest(&custom);
+        let ws_custom = bsp_custom.worldspawn().expect("custom worldspawn");
+        assert_eq!(ws_custom.get("mapcoordsmins"), Some("-100 100"));
+        assert_eq!(ws_custom.get("mapcoordsmaxs"), Some("100 -100"));
     }
 
     fn sample_manifest() -> EgwManifest {
