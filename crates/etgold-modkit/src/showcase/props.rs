@@ -407,7 +407,7 @@ fn broadleaf(lod1: bool, seed: u64, spread: bool) -> PropBuilder {
             );
             pb.geo(bark).push_flat(&v, &t);
         }
-        let blobs = if spread { 6 } else { 5 };
+        let blobs: u32 = if spread { 6 } else { 5 };
         for i in 0..blobs {
             let a = i as f32 / blobs as f32 * std::f32::consts::TAU + rng.range(-0.3, 0.3);
             let ring = if i == 0 {
@@ -479,7 +479,7 @@ fn bush(lod1: bool, seed: u64, low: bool) -> PropBuilder {
     } else {
         (3, 40.0, 0.85)
     };
-    let n = if lod1 { 1 } else { n };
+    let n: u32 = if lod1 { 1 } else { n };
     for i in 0..n {
         let ang = i as f32 * 2.3;
         let off = if lod1 { 0.0 } else { r * 0.7 };
