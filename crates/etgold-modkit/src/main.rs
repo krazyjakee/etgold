@@ -12,7 +12,7 @@ USAGE:
 
 ARGS:
     <PACK_DIR>...       Pack directories, each holding a pack.toml and a src/ tree, or a
-                        built-in ETGold World map directory (maps/tank_arena -> tank_arena.pk3)
+                        built-in ETGold World map directory (maps/tank_arena, maps/iron_valley)
 
 OPTIONS:
     -o, --out <DIR>     Output directory; each pack becomes <DIR>/<name>_v<version>.pk3

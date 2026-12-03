@@ -4,14 +4,14 @@
 //! 16-bit heightfield tiles (`EHF1`), and glTF prop placements into a validated `.egw` manifest,
 //! terrain preview `.glb`, and optional `.pk3` archive.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
 use etgold_bsp::{
     EGW_FORMAT_VERSION, EgwBrushPlane, EgwCollisionBrush, EgwCommandMap, EgwHeightfieldTile,
     EgwHeightfieldTileData, EgwInlineModel, EgwInstance, EgwManifest, EgwMaterialRef,
-    EgwProbeVolume, EgwSunLight,
+    EgwProbeVolume, EgwSunLight, EgwTerritoryRegion, MAX_EGW_TERRITORIES,
 };
 use etgold_physics::{CONTENTS_SOLID, SURF_GRASS, SURF_GRAVEL};
 use glam::Vec3;
@@ -93,17 +93,25 @@ pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String>
     let mut collision_brushes = Vec::new();
     let mut inline_models = Vec::new();
     let mut entity_blocks = Vec::new();
+    let mut territories = Vec::new();
+    let mut territory_links = Vec::new();
     let mut world_mins = Vec3::splat(f32::INFINITY);
     let mut world_maxs = Vec3::splat(f32::NEG_INFINITY);
 
     if let Some(ref map_text) = input.trenchbroom_map {
         let entities = parse_trenchbroom_map(map_text)?;
+        let mut region_index_by_id: BTreeMap<String, usize> = BTreeMap::new();
+        let mut raw_links: Vec<(String, String)> = Vec::new();
+        let mut raw_capture_points: Vec<String> = Vec::new();
+        let mut raw_team_hqs: Vec<(String, String)> = Vec::new();
+
         for (ent_idx, ent) in entities.iter().enumerate() {
-            let is_worldspawn = ent
+            let classname = ent
                 .properties
                 .get("classname")
-                .is_some_and(|c| c.eq_ignore_ascii_case("worldspawn"))
-                || ent_idx == 0;
+                .map(String::as_str)
+                .unwrap_or("");
+            let is_worldspawn = classname.eq_ignore_ascii_case("worldspawn") || ent_idx == 0;
 
             if is_worldspawn {
                 for brush in &ent.brushes {
@@ -112,6 +120,33 @@ pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String>
                     world_maxs = world_maxs.max(Vec3::from_array(compiled.maxs));
                     collision_brushes.push(compiled);
                 }
+                entity_blocks.push(format_entity_block(ent, None));
+            } else if classname.eq_ignore_ascii_case("territory_region") {
+                let region = parse_territory_region_entity(ent)?;
+                if region_index_by_id.contains_key(&region.id) {
+                    return Err(format!("duplicate territory_region id '{}'", region.id));
+                }
+                world_mins = world_mins.min(Vec3::from_array(region.mins));
+                world_maxs = world_maxs.max(Vec3::from_array(region.maxs));
+                let idx = territories.len();
+                region_index_by_id.insert(region.id.clone(), idx);
+                territories.push(region);
+                entity_blocks.push(format_entity_block(ent, None));
+            } else if classname.eq_ignore_ascii_case("territory_link") {
+                let link = parse_territory_link_entity(ent)?;
+                raw_links.push(link);
+                entity_blocks.push(format_entity_block(ent, None));
+            } else if classname.eq_ignore_ascii_case("territory_capture_point") {
+                let (region_id, bounds) = parse_territory_capture_point_entity(ent)?;
+                if let Some((b_mins, b_maxs)) = bounds {
+                    world_mins = world_mins.min(b_mins);
+                    world_maxs = world_maxs.max(b_maxs);
+                }
+                raw_capture_points.push(region_id);
+                entity_blocks.push(format_capture_point_entity_block(ent, bounds));
+            } else if classname.eq_ignore_ascii_case("team_hq") {
+                let hq = parse_team_hq_entity(ent)?;
+                raw_team_hqs.push(hq);
                 entity_blocks.push(format_entity_block(ent, None));
             } else if !ent.brushes.is_empty() {
                 let model_idx = inline_models.len() + 1;
@@ -140,6 +175,14 @@ pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String>
                 entity_blocks.push(format_entity_block(ent, None));
             }
         }
+
+        territory_links = finalize_territory_graph(
+            &mut territories,
+            &region_index_by_id,
+            &raw_links,
+            &raw_capture_points,
+            &raw_team_hqs,
+        )?;
     }
 
     let mut tiles = Vec::with_capacity(input.heightfields.len());
@@ -218,7 +261,7 @@ pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String>
         world_maxs: world_maxs.to_array(),
         navmesh_path: None,
         entity_string: entity_blocks.join("\n"),
-        territory_links: Vec::new(),
+        territory_links,
         interior_lightmaps: Vec::new(),
         sun: input.sun.clone(),
         probe_volume,
@@ -229,7 +272,7 @@ pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String>
         inline_models,
         portal_areas: Vec::new(),
         bsp_prefabs: Vec::new(),
-        territories: Vec::new(),
+        territories,
         materials: input.materials.clone(),
     };
 
@@ -283,7 +326,7 @@ pub fn write_compiled_world_pk3(
 
 /// Built-in procedurally generated ETGold Worlds that `etgold-modkit build` compiles from a
 /// map directory without a `pack.toml` (e.g. `maps/tank_arena`).
-pub const BUILTIN_WORLDS: &[&str] = &["tank_arena"];
+pub const BUILTIN_WORLDS: &[&str] = &["tank_arena", "iron_valley"];
 
 /// Compile the built-in world named by `pack_dir`'s last path component into
 /// `<out_dir>/<name>.pk3`; `None` when `pack_dir` does not name a built-in world.
@@ -297,6 +340,7 @@ pub fn build_builtin_world(
     }
     let compiled = match name {
         "tank_arena" => compile_tank_arena(),
+        "iron_valley" => crate::showcase::compile_iron_valley(),
         _ => return None,
     };
     Some(
@@ -582,6 +626,284 @@ fn format_entity_block(ent: &MapEntity, inline_model_idx: Option<usize>) -> Stri
     s
 }
 
+fn compute_entity_brush_bounds(brushes: &[MapBrush]) -> Option<(Vec3, Vec3)> {
+    if brushes.is_empty() {
+        return None;
+    }
+    let mut mins = Vec3::splat(f32::INFINITY);
+    let mut maxs = Vec3::splat(f32::NEG_INFINITY);
+    for brush in brushes {
+        mins = mins.min(brush.mins);
+        maxs = maxs.max(brush.maxs);
+    }
+    if mins.is_finite() && maxs.is_finite() {
+        Some((mins, maxs))
+    } else {
+        None
+    }
+}
+
+fn parse_vec3_prop(raw: &str) -> Option<Vec3> {
+    let mut parts = raw.split_whitespace();
+    let x = parts.next()?.parse::<f32>().ok()?;
+    let y = parts.next()?.parse::<f32>().ok()?;
+    let z = parts.next()?.parse::<f32>().ok()?;
+    if parts.next().is_some() || !x.is_finite() || !y.is_finite() || !z.is_finite() {
+        return None;
+    }
+    Some(Vec3::new(x, y, z))
+}
+
+fn normalize_hq_team(raw: &str, context: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("axis") {
+        Ok("axis".to_owned())
+    } else if trimmed.eq_ignore_ascii_case("allies") {
+        Ok("allies".to_owned())
+    } else {
+        Err(format!(
+            "{context}: invalid team '{trimmed}' (expected 'axis' or 'allies')"
+        ))
+    }
+}
+
+fn validate_region_id(raw: &str, context: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{context}: region_id must not be empty"));
+    }
+    if trimmed
+        .chars()
+        .any(|c| matches!(c, ',' | '|' | ';' | '"' | '\\' | '\r' | '\n') || c.is_control())
+    {
+        return Err(format!(
+            "{context}: region_id '{trimmed}' contains invalid control or delimiter characters"
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn parse_territory_region_entity(ent: &MapEntity) -> Result<EgwTerritoryRegion, String> {
+    let raw_id = ent
+        .properties
+        .get("region_id")
+        .or_else(|| ent.properties.get("targetname"))
+        .map(String::as_str)
+        .unwrap_or("");
+    let id = validate_region_id(raw_id, "territory_region")?;
+
+    let name = ent
+        .properties
+        .get("region_name")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&id)
+        .to_owned();
+
+    let is_hq_team = match ent
+        .properties
+        .get("is_hq_team")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(normalize_hq_team(
+            raw,
+            &format!("territory_region '{id}'.is_hq_team"),
+        )?),
+        None => None,
+    };
+
+    let (mins, maxs) = if let Some(bounds) = compute_entity_brush_bounds(&ent.brushes) {
+        bounds
+    } else if let (Some(mins_raw), Some(maxs_raw)) =
+        (ent.properties.get("mins"), ent.properties.get("maxs"))
+    {
+        let mins = parse_vec3_prop(mins_raw)
+            .ok_or_else(|| format!("territory_region '{id}': invalid mins '{mins_raw}'"))?;
+        let maxs = parse_vec3_prop(maxs_raw)
+            .ok_or_else(|| format!("territory_region '{id}': invalid maxs '{maxs_raw}'"))?;
+        (mins, maxs)
+    } else {
+        return Err(format!(
+            "territory_region '{id}' must contain at least one brush volume"
+        ));
+    };
+
+    Ok(EgwTerritoryRegion {
+        id,
+        name,
+        mins: mins.to_array(),
+        maxs: maxs.to_array(),
+        is_hq_team,
+    })
+}
+
+fn parse_territory_link_entity(ent: &MapEntity) -> Result<(String, String), String> {
+    let from = validate_region_id(
+        ent.properties
+            .get("from_region")
+            .map(String::as_str)
+            .unwrap_or(""),
+        "territory_link.from_region",
+    )?;
+    let to = validate_region_id(
+        ent.properties
+            .get("to_region")
+            .map(String::as_str)
+            .unwrap_or(""),
+        "territory_link.to_region",
+    )?;
+    if from == to {
+        return Err(format!(
+            "territory_link cannot connect region '{from}' to itself"
+        ));
+    }
+    Ok((from, to))
+}
+
+fn parse_territory_capture_point_entity(
+    ent: &MapEntity,
+) -> Result<(String, Option<(Vec3, Vec3)>), String> {
+    let region_id = validate_region_id(
+        ent.properties
+            .get("region_id")
+            .map(String::as_str)
+            .unwrap_or(""),
+        "territory_capture_point",
+    )?;
+    let bounds = compute_entity_brush_bounds(&ent.brushes);
+    let has_origin = ent
+        .properties
+        .get("origin")
+        .map(String::as_str)
+        .and_then(parse_vec3_prop)
+        .is_some();
+    if bounds.is_none() && !has_origin {
+        return Err(format!(
+            "territory_capture_point in region '{region_id}' must define brush geometry \
+             or a valid origin"
+        ));
+    }
+    Ok((region_id, bounds))
+}
+
+fn parse_team_hq_entity(ent: &MapEntity) -> Result<(String, String), String> {
+    let team = normalize_hq_team(
+        ent.properties.get("team").map(String::as_str).unwrap_or(""),
+        "team_hq.team",
+    )?;
+    let region_id = validate_region_id(
+        ent.properties
+            .get("region_id")
+            .map(String::as_str)
+            .unwrap_or(""),
+        "team_hq",
+    )?;
+    Ok((team, region_id))
+}
+
+fn format_capture_point_entity_block(ent: &MapEntity, bounds: Option<(Vec3, Vec3)>) -> String {
+    let mut props = ent.properties.clone();
+    if let Some((mins, maxs)) = bounds {
+        let center = (mins + maxs) * 0.5;
+        props
+            .entry("mins".to_owned())
+            .or_insert_with(|| format!("{} {} {}", mins.x, mins.y, mins.z));
+        props
+            .entry("maxs".to_owned())
+            .or_insert_with(|| format!("{} {} {}", maxs.x, maxs.y, maxs.z));
+        props
+            .entry("origin".to_owned())
+            .or_insert_with(|| format!("{} {} {}", center.x, center.y, center.z));
+    }
+    props
+        .entry("point_name".to_owned())
+        .or_insert_with(|| "A".to_owned());
+    let mut s = String::from("{\n");
+    for (k, v) in &props {
+        s.push_str(&format!("\"{k}\" \"{v}\"\n"));
+    }
+    s.push('}');
+    s
+}
+
+fn finalize_territory_graph(
+    territories: &mut [EgwTerritoryRegion],
+    region_index_by_id: &BTreeMap<String, usize>,
+    raw_links: &[(String, String)],
+    raw_capture_points: &[String],
+    raw_team_hqs: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    if territories.len() > MAX_EGW_TERRITORIES {
+        return Err(format!(
+            "territory_region count {} exceeds MAX_EGW_TERRITORIES ({MAX_EGW_TERRITORIES})",
+            territories.len()
+        ));
+    }
+
+    for (team, region_id) in raw_team_hqs {
+        let &idx = region_index_by_id.get(region_id).ok_or_else(|| {
+            format!("team_hq for '{team}' references unknown territory_region '{region_id}'")
+        })?;
+        if let Some(existing) = territories[idx].is_hq_team.as_deref()
+            && !existing.eq_ignore_ascii_case(team)
+        {
+            return Err(format!(
+                "territory_region '{region_id}' has conflicting HQ teams '{existing}' and '{team}'"
+            ));
+        }
+        territories[idx].is_hq_team = Some(team.clone());
+    }
+
+    for region_id in raw_capture_points {
+        if !region_index_by_id.contains_key(region_id) {
+            return Err(format!(
+                "territory_capture_point references unknown territory_region '{region_id}'"
+            ));
+        }
+    }
+
+    let mut seen_edges: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut validated_links = Vec::with_capacity(raw_links.len());
+    for (from, to) in raw_links {
+        if !region_index_by_id.contains_key(from) {
+            return Err(format!(
+                "territory_link references unknown from_region '{from}'"
+            ));
+        }
+        if !region_index_by_id.contains_key(to) {
+            return Err(format!(
+                "territory_link references unknown to_region '{to}'"
+            ));
+        }
+        let canonical = if from <= to {
+            (from.clone(), to.clone())
+        } else {
+            (to.clone(), from.clone())
+        };
+        if seen_edges.insert(canonical) {
+            validated_links.push((from.clone(), to.clone()));
+        }
+    }
+
+    if !territories.is_empty() {
+        let has_axis_hq = territories
+            .iter()
+            .any(|r| r.is_hq_team.as_deref() == Some("axis"));
+        let has_allies_hq = territories
+            .iter()
+            .any(|r| r.is_hq_team.as_deref() == Some("allies"));
+        if !has_axis_hq || !has_allies_hq {
+            return Err(format!(
+                "territory map requires both an Axis HQ and an Allies HQ \
+                 (axis_hq={has_axis_hq}, allies_hq={has_allies_hq})"
+            ));
+        }
+    }
+
+    Ok(validated_links)
+}
+
 #[cfg(test)]
 mod tests {
     use etgold_models::{GlbLimits, GlbScene};
@@ -755,5 +1077,199 @@ mod tests {
             server_tank.origin,
             server_tank.velocity
         );
+    }
+
+    fn build_territory_test_map(extra_entities: &str, include_allies_hq: bool) -> String {
+        let mut out = String::new();
+        out.push_str("{\n\"classname\" \"worldspawn\"\n\"message\" \"Territory Test\"\n}\n");
+
+        // Axis HQ region (designated via is_hq_team property)
+        out.push_str(
+            "{\n\"classname\" \"territory_region\"\n\"region_id\" \"axis_hq\"\n\
+             \"region_name\" \"Axis Depot\"\n\"is_hq_team\" \"axis\"\n",
+        );
+        push_axis_box_brush(
+            &mut out,
+            [-4096.0, -1024.0, -64.0],
+            [-2048.0, 1024.0, 512.0],
+            "textures/common/trigger",
+        );
+        out.push_str("}\n");
+
+        // Midfield region with two capture points
+        out.push_str(
+            "{\n\"classname\" \"territory_region\"\n\"region_id\" \"bridge\"\n\
+             \"region_name\" \"River Bridge\"\n",
+        );
+        push_axis_box_brush(
+            &mut out,
+            [-1024.0, -1024.0, -64.0],
+            [1024.0, 1024.0, 512.0],
+            "textures/common/trigger",
+        );
+        out.push_str("}\n");
+
+        // Capture point A in midfield
+        out.push_str(
+            "{\n\"classname\" \"territory_capture_point\"\n\"region_id\" \"bridge\"\n\
+             \"point_name\" \"A\"\n",
+        );
+        push_axis_box_brush(
+            &mut out,
+            [-256.0, -256.0, 0.0],
+            [256.0, 256.0, 192.0],
+            "textures/common/trigger",
+        );
+        out.push_str("}\n");
+
+        // Allies HQ region (designated via team_hq marker entity below)
+        out.push_str(
+            "{\n\"classname\" \"territory_region\"\n\"region_id\" \"allies_hq\"\n\
+             \"region_name\" \"Allied Airfield\"\n",
+        );
+        push_axis_box_brush(
+            &mut out,
+            [2048.0, -1024.0, -64.0],
+            [4096.0, 1024.0, 512.0],
+            "textures/common/trigger",
+        );
+        out.push_str("}\n");
+
+        if include_allies_hq {
+            out.push_str(
+                "{\n\"classname\" \"team_hq\"\n\"team\" \"allies\"\n\
+                 \"region_id\" \"allies_hq\"\n\"origin\" \"3072 0 64\"\n}\n",
+            );
+        }
+
+        // Links (including reverse duplicate that must be deduplicated cleanly)
+        out.push_str(
+            "{\n\"classname\" \"territory_link\"\n\"from_region\" \"axis_hq\"\n\
+             \"to_region\" \"bridge\"\n}\n",
+        );
+        out.push_str(
+            "{\n\"classname\" \"territory_link\"\n\"from_region\" \"bridge\"\n\
+             \"to_region\" \"axis_hq\"\n}\n",
+        );
+        out.push_str(
+            "{\n\"classname\" \"territory_link\"\n\"from_region\" \"bridge\"\n\
+             \"to_region\" \"allies_hq\"\n}\n",
+        );
+
+        out.push_str(extra_entities);
+        out
+    }
+
+    fn territory_compile_input(map_text: String) -> WorldCompileInput {
+        WorldCompileInput {
+            name: "territory_test".to_owned(),
+            trenchbroom_map: Some(map_text),
+            heightfields: Vec::new(),
+            instances: Vec::new(),
+            sun: EgwSunLight::default(),
+            command_map: None,
+            materials: Vec::new(),
+            generate_preview_glb: false,
+        }
+    }
+
+    #[test]
+    fn compiles_territory_entities_into_validated_egw_manifest() {
+        let map_text = build_territory_test_map("", true);
+        let compiled = compile_world(&territory_compile_input(map_text))
+            .expect("valid territory map should compile");
+
+        assert_eq!(compiled.manifest.territories.len(), 3);
+        assert_eq!(compiled.manifest.territories[0].id, "axis_hq");
+        assert_eq!(compiled.manifest.territories[0].name, "Axis Depot");
+        assert_eq!(
+            compiled.manifest.territories[0].is_hq_team.as_deref(),
+            Some("axis")
+        );
+        assert_eq!(compiled.manifest.territories[1].id, "bridge");
+        assert_eq!(compiled.manifest.territories[1].is_hq_team, None);
+        assert_eq!(compiled.manifest.territories[2].id, "allies_hq");
+        assert_eq!(
+            compiled.manifest.territories[2].is_hq_team.as_deref(),
+            Some("allies")
+        );
+
+        // Reverse duplicate (bridge -> axis_hq) is deduplicated to 2 unique undirected links.
+        assert_eq!(
+            compiled.manifest.territory_links,
+            vec![
+                ("axis_hq".to_owned(), "bridge".to_owned()),
+                ("bridge".to_owned(), "allies_hq".to_owned()),
+            ]
+        );
+
+        // Territory brush volumes must NOT become solid inline collision models.
+        assert!(compiled.manifest.inline_models.is_empty());
+
+        // Capture point brush volume is preserved in entity_string with computed center/bounds.
+        assert!(
+            compiled
+                .manifest
+                .entity_string
+                .contains("\"classname\" \"territory_capture_point\"")
+        );
+        assert!(
+            compiled
+                .manifest
+                .entity_string
+                .contains("\"origin\" \"0 0 96\"")
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_territory_links_missing_hq_and_unknown_refs() {
+        // Unknown link endpoint
+        let bad_link = build_territory_test_map(
+            "{\n\"classname\" \"territory_link\"\n\"from_region\" \"bridge\"\n\
+             \"to_region\" \"ghost_sector\"\n}\n",
+            true,
+        );
+        let err = compile_world(&territory_compile_input(bad_link))
+            .expect_err("unknown link target must fail");
+        assert!(err.contains("ghost_sector"), "unexpected error: {err}");
+
+        // Self-loop link
+        let self_link = build_territory_test_map(
+            "{\n\"classname\" \"territory_link\"\n\"from_region\" \"bridge\"\n\
+             \"to_region\" \"bridge\"\n}\n",
+            true,
+        );
+        let err = compile_world(&territory_compile_input(self_link))
+            .expect_err("self-loop link must fail");
+        assert!(err.contains("itself"), "unexpected error: {err}");
+
+        // Missing Allies HQ
+        let missing_hq = build_territory_test_map("", false);
+        let err = compile_world(&territory_compile_input(missing_hq))
+            .expect_err("missing Allies HQ must fail");
+        assert!(err.contains("Allies HQ"), "unexpected error: {err}");
+
+        // Conflicting team_hq on Axis HQ region
+        let conflict_hq = build_territory_test_map(
+            "{\n\"classname\" \"team_hq\"\n\"team\" \"allies\"\n\
+             \"region_id\" \"axis_hq\"\n}\n",
+            true,
+        );
+        let err = compile_world(&territory_compile_input(conflict_hq))
+            .expect_err("conflicting HQ team must fail");
+        assert!(
+            err.contains("conflicting HQ teams"),
+            "unexpected error: {err}"
+        );
+
+        // Capture point referencing nonexistent region
+        let bad_cap = build_territory_test_map(
+            "{\n\"classname\" \"territory_capture_point\"\n\"region_id\" \"missing\"\n\
+             \"point_name\" \"B\"\n\"origin\" \"0 0 32\"\n}\n",
+            true,
+        );
+        let err = compile_world(&territory_compile_input(bad_cap))
+            .expect_err("capture point for unknown region must fail");
+        assert!(err.contains("missing"), "unexpected error: {err}");
     }
 }

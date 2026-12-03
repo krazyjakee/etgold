@@ -1,0 +1,349 @@
+# ETGold Dedicated Server Operations Guide (`etgold-ded`)
+
+`etgold-ded` is ETGold's pure-Rust, Bevy-free dedicated server binary (`crates/etgold-server`). It serves as a drop-in replacement for `etlded` on Classic Protocol 84 servers while automatically unlocking ETGold Native large-scale battles (up to 128 players, `.egw` worlds, drivable multi-crew vehicles, line-of-sight anti-ESP interest management, and territory modes).
+
+---
+
+## 1. Installing and Launching `etgold-ded`
+
+### 1.1 Drop-In Replacement for `etlded`
+
+Point `etgold-ded` at your existing `fs_basepath` (containing `etmain/` and any mod directories such as `legacy/`) and writable `fs_homepath`.
+
+```bash
+etgold-ded \
+  --basepath /opt/et \
+  --homepath /var/lib/etgold \
+  --fs-game legacy \
+  +set net_ip 0.0.0.0 \
+  +set net_port 27960 \
+  +set dedicated 2 \
+  +exec server.cfg \
+  +map oasis
+```
+
+If `--qagame` is omitted on Classic maps, `etgold-ded` automatically discovers `qagame.mp.*` inside `fs_homepath` and `fs_basepath`, or falls back to the built-in `BuiltinClassicGameHost` when no external game library is present. Native `.egw`, vehicle, or `> 64`-player maps automatically run on `NativeVehicleGameHost`.
+
+### 1.2 CLI Options
+
+| Flag | Description | Default |
+| :--- | :--- | :--- |
+| `-h`, `--help` | Print CLI usage and exit | — |
+| `--port <PORT>` | UDP listen port (`net_port`) | `27960` |
+| `--basepath <DIR>` | Base directory containing `etmain/` (`fs_basepath`) | Current working directory |
+| `--homepath <DIR>` | Writable server data directory (`fs_homepath`) | Unix: `$XDG_DATA_HOME/etgold` or `~/.local/share/etgold`; Windows: `%APPDATA%\etgold` or `%USERPROFILE%\etgold`; fallback: `fs_basepath` |
+| `--fs-game <MOD>` | Active mod directory (`fs_game`) | `etmain` |
+| `--qagame <PATH>` | Explicit path to `qagame.mp.*` shared library for Classic maps | Auto-discovered, else built-in fallback |
+| `--allow-empty-world` | Boot an empty collision world if `+map` fails to load from VFS (for smoke testing without map assets) | Off (fails fast) |
+| `--native` | Deprecated and ignored; mode selection is automatic per map | — |
+
+### 1.3 Startup Commands (`+cmd`)
+
+Startup `+` commands execute in exact Quake command-buffer order before the tick loop begins:
+
+- `+set <cvar> <value>` — seed initial cvar before `GAME_INIT`
+- `+seta <cvar> <value>` — seed with `ARCHIVE` flag
+- `+sets <cvar> <value>` — seed with `SERVERINFO` flag
+- `+setu <cvar> <value>` — seed with `USERINFO` flag
+- `+setl <cvar> <value>` — seed with `LATCH` flag
+- `+exec <file.cfg>` — execute a configuration script from VFS/`fs_homepath`
+- `+vstr <cvar>` — execute a `vstr` command chain
+- `+map <name>` — load a map from VFS (if no `+map` is given, `etgold-ded` falls back to the first entry in `sv_mapRotation`)
+- `+devmap <name>` — set `sv_cheats 1` and load a map from VFS
+
+### 1.4 Core Network, Path, and Slot Cvars
+
+| Cvar | Description | Default |
+| :--- | :--- | :--- |
+| `net_ip` | Bind IP (`127.0.0.1`, `::`, `localhost`, or `*` for `0.0.0.0`) | `0.0.0.0` |
+| `net_port` | UDP listen port (CLI `--port`) | `27960` |
+| `dedicated` | `1` = LAN only, `2` = internet server announcing to master servers | `2` |
+| `sv_master1` .. `sv_master5` | Master server hostnames/addresses | Unset (configured via cfg/CLI) |
+| `fs_basepath` | Read-only base installation path | Current working directory |
+| `fs_homepath` | Writable state, logs, clips, and fingerprint DB path | Platform default above |
+| `fs_game` | Active mod directory (`etmain`, `legacy`, etc.) | `etmain` |
+| `fs_basegame` | Optional intermediate VFS layer between `fs_game` and `etmain` | Unset |
+| `sv_hostname` | Server browser name | `"ETGold Dedicated Server"` |
+| `rconPassword` | Remote console password (empty disables RCON) | `""` |
+| `sv_maxclients` | Maximum player slots (`1..=128`) | `32` |
+| `sv_maxClientsPerIp` | Concurrent connection cap per IP (`0` disables) | `8` |
+| `sv_privateClients` | Reserved private slots | `0` |
+| `sv_privatePassword` | Password for reserved private slots | `""` |
+| `g_password` | Server join password (`""` = public) | `""` |
+| `sv_maxRate` | Max downstream bytes/sec per client (`0` = unlimited) | `25000` |
+| `sv_minPing` / `sv_maxPing` | Enforced/advertised client ping bounds in ms (`0` = disabled) | `0` |
+| `sv_allowAnonymous` | Advertise anonymous connections allowed (`0`/`1`) | `0` |
+| `sv_timeout` | Client inactivity timeout in seconds | `240` |
+| `sv_zombietime` | Disconnected slot linger duration in seconds | `2` |
+
+### 1.5 Graceful Shutdown (`SIGINT` / `SIGTERM`)
+
+`etgold-ded` installs a `SIGINT` (`Ctrl+C`) and `SIGTERM` (`systemctl stop`) handler. On termination signal, the server cleanly exits the tick loop and runs `DedicatedServer::shutdown()`:
+
+1. Drops every connected client with `"Server quit"`.
+2. Persists the passive fingerprint store (`<fs_homepath>/etgold-fingerprints.dat`) atomically.
+3. Shuts down the active `GameHost` and closes open VFS file handles.
+4. Flushes the asynchronous `FS_APPEND_SYNC` log writer.
+5. Sends `heartbeat flatline\n` to every configured master server (`sv_master1..5`).
+
+Example `systemd` unit (`/etc/systemd/system/etgold-ded.service`):
+
+```ini
+[Unit]
+Description=ETGold Dedicated Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=etgold
+Group=etgold
+ExecStart=/usr/local/bin/etgold-ded \
+  --basepath /opt/etgold \
+  --homepath /var/lib/etgold \
+  --fs-game legacy \
+  +exec native_128.cfg \
+  +map iron_valley
+KillSignal=SIGTERM
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+```
+
+---
+
+## 2. Classic vs Native Mode & Legacy Client Handling
+
+### 2.1 Automatic Mode Detection
+
+At every map load, `etgold-ded` inspects the map's `MapDescriptor` and selects **Classic** (`EtGoldServerMode::Classic`) or **Native** (`EtGoldServerMode::Native`) automatically—no `--native` flag is needed.
+
+A map enters **Native** mode if **any** of the following hold:
+
+1. The map uses the ETGold World (`.egw`) format (`maps/<name>.egw` exists in VFS) instead of IBSP v47 (`.bsp`).
+2. `sv_maxclients > 64` (up to `128`).
+3. Entity ceiling exceeds stock (`> 1024`, up to `8192`).
+4. The map enables drivable vehicles (`vehicle_spawn` entities).
+5. `g_gametype > 6` (stock gametypes `2..=6`, including `GT_WOLF_MAPVOTE = 6`, stay Classic on `.bsp` maps; `>= 7` enters Native territory modes).
+
+Otherwise the server runs in **Classic** mode, remaining wire-compatible with ET 2.60b, ET:Legacy, and ETGold clients.
+
+### 2.2 Mixed Map Rotation Warning
+
+At startup, `etgold-ded` scans `sv_mapRotation` (space- or comma-separated) and auto-detects `.egw` maps in VFS. If a rotation mixes Classic and Native maps, the server logs a warning:
+
+> Transitioning from a Classic map to a Native map disconnects all legacy ET 2.60b and ET:Legacy clients.
+
+**Best practice:** Run separate server instances (on distinct UDP ports and `fs_homepath`/configs) for Classic 64-player rotations and Native 128-player rotations.
+
+### 2.3 Legacy Client `[err_dialog]` & `sv_etgoldRequiredMessage`
+
+Native servers still answer `getinfo` with `protocol 84` alongside `etgold_mode = native` (and optional `etgold_min`), so legacy server browsers display the server cleanly. When a legacy ET 2.60b or ET:Legacy client—or an older ETGold client missing `NATIVE_PROTOCOL`—attempts to connect to a Native server, `etgold-ded` rejects the handshake with an OOB `print\n[err_dialog]<message>\n` packet so the client displays a modal download prompt instead of silently timing out.
+
+Default `sv_etgoldRequiredMessage` (156 ASCII characters):
+
+```text
+This server runs ETGold large-battle mode and needs the free ETGold client. Download it at https://etgold.app - ETGold also plays on every ET:Legacy server.
+```
+
+You can customize `sv_etgoldRequiredMessage`, subject to strict validation rules:
+- Maximum **256** bytes/characters.
+- **7-bit printable ASCII only** (no UTF-8 / high-ASCII characters such as em-dashes or accents).
+- No control characters (`\0`, `\r`, `\n`, `< 0x20`, `0x7F`) and no double quotes (`"`).
+
+Any override violating these rules logs a startup warning and safely falls back to the default message above.
+
+---
+
+## 3. Tuning a 128-Player Native Server
+
+### 3.1 Fixed Simulation and Movement Rates
+
+In Native mode, `etgold-ded` locks physics and snapshot cadence to keep 128-player CPU and bandwidth predictable:
+
+- **`sv_fps 20` (forced):** Native mode always ticks at `20` Hz (`50 ms` frame step), ignoring lower or higher `sv_fps` settings.
+- **`pmove_fixed 1` and `pmove_msec 8` (forced):** Both `bg_pmove` (infantry) and `bg_vmove` (vehicles) step at a deterministic `125` Hz (`8 ms`) regardless of client frame rate.
+- **Command timing guards:** Server-side speedhack drift protection, ET-style stall antiwarp, per-client command rate limits, and clamped lag-compensation rewind protect movement and hit registration.
+
+### 3.2 UDP Socket Buffers & Linux Kernel Sysctls
+
+`etgold-ded` requests **4 MiB** `SO_RCVBUF` (`4194304` bytes) and **8 MiB** `SO_SNDBUF` (`8388608` bytes) with batched `recvmmsg`/`sendmmsg` (`64` datagrams per batch) to absorb 128-player connect storms and map-change `gamestate` fragments.
+
+On Linux, the kernel silently clamps socket buffer sizes to `net.core.rmem_max` and `net.core.wmem_max` (often ~208 KiB by default). Raise these in `/etc/sysctl.d/99-etgold.conf`:
+
+```ini
+net.core.rmem_max = 8388608
+net.core.wmem_max = 8388608
+net.core.rmem_default = 4194304
+```
+
+Apply immediately with:
+
+```bash
+sudo sysctl --system
+```
+
+### 3.3 Spatial + Line-of-Sight Interest Management
+
+To prevent 128-player snapshots from saturating UDP MTUs or leaking enemy positions to wallhack/ESP clients:
+
+- **Parallel visibility worker pool:** Visibility traces run across a persistent worker pool (up to 8 threads) alongside simulation ticks.
+- **Spatial grid + priority accumulator:** Uses `512`-unit spatial cells, sending nearby entities (`<= 1024` units) every tick (`20` Hz) and throttling distant entities (`>= 4096` units) down to `2–5` Hz within a `1200`-byte per-snapshot MTU target.
+- **LOS occlusion filtering:** Enemy infantry and vehicles are omitted from snapshots unless conservative padded ray traces (`36`-unit padding + velocity peek lookahead) confirm line of sight against terrain, brushes, and occluder geometry.
+- **Coarse out-of-sight audio:** Footsteps, gunfire, and vehicle sounds from occluded entities are quantized to a `128`-unit grid so players hear direction without gaining pinpoint aim through walls.
+
+### 3.4 `sv_pure` and Fast HTTP Downloads (`sv_wwwBaseURL`)
+
+Large `.egw` showcase `.pk3` archives (supported up to `512 MiB` by `PureManifest`) should **not** be served over in-band UDP downloads during a 128-player map change. Configure fast HTTP redirects instead:
+
+```cfg
+set sv_pure 1
+set sv_allowDownload 1
+set sv_wwwDownload 1
+set sv_wwwBaseURL "https://dl.example.com/etgold"
+set sv_wwwDlDisconnected 1
+set sv_wwwFallbackURL "https://example.com/maps"
+set sv_maxRate 45000
+```
+
+Mirror your `<fs_game>/*.pk3` files under `<sv_wwwBaseURL>/<fs_game>/` over HTTPS with proper range/content-length headers. Setting `sv_wwwDlDisconnected 1` frees client slots while players fetch large `.pk3` files over HTTP.
+
+---
+
+## 4. Server-Side Anti-Cheat & Replay Review Workflow
+
+ETGold's anti-cheat is **100% server-side** and **never requires an account/login**. Hard protocol/timing violations (malformed packets, impossible command timing) drop the client immediately; statistical suspicion signals **only flag players for human admin review** and never auto-ban.
+
+### 4.1 Rolling Server Demo Buffer (`sv_demoRecord`, `sv_demoMaxMiB`)
+
+| Cvar | Description | Default |
+| :--- | :--- | :--- |
+| `sv_demoRecord` | Enable rolling in-memory server demo ring (`1` = on, `0` = pause) | `1` |
+| `sv_demoMaxMiB` | Hard memory budget in MiB (`1..=2048`) | `64` |
+
+At `20` Hz, the rolling buffer retains up to `3600` frames (`3` minutes across all players, keyframes every `20` frames / `1` s) within the configured byte budget. Whenever a player crosses the suspicion threshold (`45.0` points, decaying at `0.25`/s during clean play), receives a `/report`, or reconnects matching a banned fingerprint, the server captures a `30`-second (`30_000 ms`) incident `EvidenceClip`.
+
+Recorded suspicion signal categories:
+- `SubhumanReaction` — firing/aiming `< 90 ms` after an enemy first enters LOS
+- `AimSnapBeforeHit` — single-command angular jump `>= 45°` directly before a hit
+- `StatisticalAnomaly` — hit/headshot ratio far above server and personal baselines (`>= 25` hits, `30 s` cooldown)
+- `HiddenTargetTracking` — aiming at or firing toward an enemy never sent by LOS filtering (indirect explosive/mortar splash is excluded from reaction/snap/stat scoring)
+
+### 4.2 Player `/report` and Suspicion-Scaled `/callvote kick`
+
+- **`/report <slot|name> [reason]`** (player command, `10 s` per-player cooldown): captures a `30 s` evidence clip of the target and adds it to the admin review queue.
+- **`/callvote kick <slot|name>`** (or `cv kick`): uses suspicion-scaled vote thresholds:
+  - `<= 4` players: all active players (`max(1)`)
+  - `5..=12` players: simple majority + 1 (minimum `3`)
+  - `13..=48` players: `55%` of active players
+  - `49..=128` players: `35%` of active players (clamped `20..=40` votes)
+  - When the target's suspicion score is `>= 45.0`, required "yes" votes smoothly scale down by `10%..=25%` (minimum `2` votes). Disconnecting cancels an active kick vote targeting that slot so a rejoining player in the same slot cannot be kicked unfairly.
+
+### 4.3 RCON / Console Admin Review Workflow
+
+| Command | Usage | Purpose |
+| :--- | :--- | :--- |
+| `review` / `review_list` | `review` | List flagged players sorted by descending suspicion score (`slot`, `score`, `clips`, `reports`, `name`) |
+| `review_clip` | `review_clip <clip_id> [save]` | Inspect clip metadata; `save` queues an async write to `<fs_homepath>/<fs_game>/evidence_clips/clip_<id>.egcl` |
+| `spectate_flag` | `spectate_flag <admin_slot> [target_slot\|next\|off]` | Lock an admin's first-person spectator view onto a flagged player, the highest-scoring flagged target (`next`), or clear (`off`) |
+| `review_clear` | `review_clear <slot>` | Clear a player's review flag after manual inspection |
+
+Typical review loop:
+1. Run `rcon review` to inspect flagged slots and attached clip IDs.
+2. Run `rcon spectate_flag <your_slot> next` to watch the highest-scoring suspect in first person.
+3. Run `rcon review_clip <clip_id> save` to archive the `30 s` `.egcl` evidence clip to disk.
+4. Either `rcon fp_ban <slot> <days> <clip_id>` if confirmed, or `rcon review_clear <slot>` if clean.
+
+---
+
+## 5. Player Fingerprinting, Shared Bans, and Privacy Obligations
+
+### 5.1 Passive Signals & False-Positive Protection
+
+Instead of trusting easily regenerated `etkey` GUIDs, `etgold-ded` observes passive connection and input signals already present in server packets (zero client probing):
+
+1. **Network (`max 0.18`):** IP address, `/24` (IPv4) or `/48` (IPv6) subnet prefix, optional ASN/VPN flag.
+2. **Handshake (`max 0.15`):** JA3-style SHA-256 digest of userinfo key order, `etVersion`, `etgold` capability string, connect RTT bucket, and packet size bucket.
+3. **Clock Skew (`max 0.35`, hard signal):** Crystal-oscillator drift rate in ppm estimated over `30–120 s` windows using `5 s` lower-hull jitter filtering (requires `>= 12` clean samples).
+4. **Input Signature (`max 0.35`, hard signal):** Dominant 16-bit angle-delta divisor (`2..=256`, reflecting mouse DPI × sensitivity) and median command interval; automatically down-weights smoothed/accelerated mice.
+5. **Weak Identity Hints (`max 0.12`):** `et_guid`, player names, optional auth account.
+
+**False-positive guard:** Network + handshake + weak hints alone can **never** reach high confidence. `MatchConfidence::High` (`>= 0.65`) strictly requires at least one agreeing **hard signal** (clock skew or input signature).
+
+| Cvar | Description | Default |
+| :--- | :--- | :--- |
+| `sv_fingerprintEnabled` | Enable passive fingerprint collection and matching (`1`/`0`) | `1` |
+| `sv_fingerprintAutoKick` | Auto-kick `High` confidence ban matches (`0` = flag for admin review only, `1` = auto-kick) | `0` |
+
+### 5.2 Persistence, Retention, and RCON Ban Commands
+
+- **Storage path:** `<fs_homepath>/etgold-fingerprints.dat` (outside `fs_game` mod folders so VFS never mounts it), SHA-256 integrity-verified and saved atomically.
+- **Capacity & retention:** Up to `16,384` records (unbanned records are LRU-evicted before banned records). Unbanned records expire after **90 days** (`DEFAULT_RETENTION_DAYS = 90`); banned records remain until `ban_expires_epoch_secs`.
+
+| Command | Usage | Purpose |
+| :--- | :--- | :--- |
+| `fp_list` / `fp_bans` | `fp_list` | Show total stored fingerprints and active bans (`record_id`, subnet bucket, expiry, linked clip, names) |
+| `fp_ban` | `fp_ban <slot_or_record_id> [days] [clip_id]` | Ban a live slot or stored record ID (default `30` days), persist to disk, and kick if online |
+| `fp_unban` | `fp_unban <record_id>` | Remove ban from a record and persist |
+| `fp_export` | `fp_export <record_id> <shared_secret> [reason]` | Export a keyed-hash `SharedBanEntry` for cross-server sharing |
+| `fp_purge` | `fp_purge` | Immediately purge expired non-banned records and expired bans |
+
+### 5.3 Keyed-Hash Shared Ban Export & Import
+
+`fp_export` generates a `SharedBanEntry` containing **only RFC 2104 HMAC-SHA256 digests** keyed with your federation's `<shared_secret>`—raw IPs, GUIDs, and raw signal values never leave the server:
+- `subnet_hash` (`/24` IPv4 or `/48` IPv6 bucket)
+- `handshake_hash` (JA3 digest)
+- `clock_skew_hashes` (dual-shifted overlapping 15 ppm buckets so boundary values still match)
+- `input_step_hashes` (dual-shifted overlapping 2 ms interval buckets)
+- Optional `evidence_clip_id`, `reason`, and `expires_epoch_secs`
+
+Receiving servers validate imported `SharedBanEntry` records via `etgold_server::fingerprint::SharedBanEntry::match_candidate(candidate, shared_secret)` using the shared key, enforcing the same hard-signal requirement before reaching `MatchConfidence::High`. *(Note: RCON `fp_export` is built into `etgold-ded`; automated multi-server `fp_import` feed ingestion is configured at the `etgold-server` library/federation layer.)*
+
+### 5.4 Operator Privacy Disclosure Obligations
+
+`etgold-ded` automatically publishes `PRIVACY_DISCLOSURE_NOTICE` (`crates/etgold-server/src/fingerprint.rs`) in server `infoResponse` (`sv_privacyNotice`) and client connection notices:
+
+> "This server records passive connection and input fingerprints (network prefix, handshake metadata, clock drift, and input step signature) for anti-cheat and ban enforcement. Records are retained for up to 90 days (or until ban expiry) and shared ban lists contain only keyed hashes, never raw data."
+
+As a server operator, you remain the data controller for your server instance:
+- **Do not strip or obscure** the `sv_privacyNotice` disclosure on public servers.
+- **Establish your legal basis** (e.g., legitimate interest in fraud and abuse prevention under GDPR or equivalent local privacy frameworks) and publish a server rules/privacy contact if required in your jurisdiction.
+- **Honor retention & removal requests:** keep the default 90-day retention (`fp_purge`) and use `fp_unban <record_id>` when overturning an appeal.
+
+---
+
+## 6. Example 128-Player Native Configuration (`native_128.cfg`)
+
+```cfg
+set sv_hostname "ETGold Iron Valley 128p [EU]"
+set dedicated 2
+set sv_master1 "master.etlegacy.com"
+
+// Native 128-player settings
+set sv_maxclients 128
+set sv_maxClientsPerIp 6
+set sv_maxRate 45000
+set g_gametype 7
+
+// Pure & HTTP downloads
+set sv_pure 1
+set sv_allowDownload 1
+set sv_wwwDownload 1
+set sv_wwwBaseURL "https://dl.example.com/etgold"
+set sv_wwwDlDisconnected 1
+
+// Anti-cheat & passive fingerprinting
+set sv_demoRecord 1
+set sv_demoMaxMiB 128
+set sv_fingerprintEnabled 1
+set sv_fingerprintAutoKick 0
+
+// Legacy client redirect message (<= 256 ASCII chars)
+set sv_etgoldRequiredMessage "This server runs ETGold 128p Iron Valley and needs the free ETGold client. Get it at https://etgold.app"
+
+set sv_mapRotation "iron_valley"
+```
