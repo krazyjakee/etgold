@@ -502,14 +502,20 @@ pub(super) fn render_server_table(
                         }
                         x += w_mod;
 
-                        // FAV (+ remove button on Recent tab)
+                        // FAV
                         {
+                            let rect = egui::Rect::from_min_max(
+                                egui::pos2(x, row_rect.top()),
+                                egui::pos2(x + w_fav, row_rect.bottom()),
+                            );
                             let mut cell = ui.new_child(
                                 egui::UiBuilder::new()
-                                    .max_rect(cell_rect(x, w_fav))
-                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                    .max_rect(rect)
+                                    .layout(egui::Layout::centered_and_justified(
+                                        egui::Direction::LeftToRight,
+                                    )),
                             );
-                            cell.spacing_mut().item_spacing.x = 2.0;
+                            cell.set_clip_rect(rect.intersect(scroll_clip));
                             let is_fav = browser.is_favorite(srv.address);
                             if cell
                                 .add(
@@ -532,21 +538,6 @@ pub(super) fn render_server_table(
                                 .clicked()
                             {
                                 intents.toggle_fav = Some(srv.address);
-                            }
-                            if extras.source == BrowserSource::Recent
-                                && cell
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new("✖")
-                                                .size(10.5)
-                                                .color(egui_colors::ACCENT_CRIMSON),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .on_hover_text("Remove from recent")
-                                    .clicked()
-                            {
-                                intents.remove_recent = Some(srv.address);
                             }
                         }
                     }

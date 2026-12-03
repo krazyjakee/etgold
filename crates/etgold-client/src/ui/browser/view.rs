@@ -207,7 +207,6 @@ pub(super) struct BrowserIntents {
     pub(super) connect_to: Option<String>,
     pub(super) select: Option<SocketAddr>,
     pub(super) refresh_one: Option<SocketAddr>,
-    pub(super) remove_recent: Option<SocketAddr>,
     pub(super) join_entry: Option<ServerEntry>,
     pub(super) refresh_list: bool,
     pub(super) switched_source: Option<BrowserSource>,
@@ -378,9 +377,6 @@ pub(super) fn render_server_browser(
         && !browser.toggle_favorite(addr)
     {
         extras.favourite_names.remove(&addr);
-    }
-    if let Some(addr) = intents.remove_recent {
-        extras.recent.retain(|(a, _)| *a != addr);
     }
     if let Some(addr) = intents.select
         && browser.selected != Some(addr)
