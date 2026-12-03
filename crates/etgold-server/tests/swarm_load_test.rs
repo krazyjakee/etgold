@@ -586,7 +586,11 @@ fn native_128_client_egw_swarm_mtu_cs_players_ext_and_los_occlusion() {
     for tick_idx in 0..6_i32 {
         let cmd_time = level_time_ms + 50;
         for c in &mut clients {
-            let yaw = if c.index.is_multiple_of(2) { 180.0 } else { 0.0 };
+            let yaw = if c.index.is_multiple_of(2) {
+                180.0
+            } else {
+                0.0
+            };
             let cmd = UserCmd {
                 server_time: cmd_time,
                 forward_move: if tick_idx % 2 == 0 { 40 } else { -40 },
