@@ -71,6 +71,8 @@ Startup `+` commands execute in exact Quake command-buffer order before the tick
 | `sv_privatePassword` | Password for reserved private slots | `""` |
 | `g_password` | Server join password (`""` = public) | `""` |
 | `sv_maxRate` | Max downstream bytes/sec per client (`0` = unlimited) | `25000` |
+| `sv_quicDownload` | Serve ETGold clients' `.pk3` downloads over QUIC on the game port (`0`/`1`) | `1` |
+| `sv_dlRate` | `.pk3` download bandwidth in KB/s, shared by all QUIC downloads and separately by all UDP downloads (`0` = unlimited) | `10240` |
 | `sv_minPing` / `sv_maxPing` | Enforced/advertised client ping bounds in ms (`0` = disabled) | `0` |
 | `sv_allowAnonymous` | Advertise anonymous connections allowed (`0`/`1`) | `0` |
 | `sv_timeout` | Client inactivity timeout in seconds | `240` |
@@ -196,21 +198,31 @@ To prevent 128-player snapshots from saturating UDP MTUs or leaking enemy positi
 - **LOS occlusion filtering:** Enemy infantry and vehicles are omitted from snapshots unless conservative padded ray traces (`36`-unit padding + velocity peek lookahead) confirm line of sight against terrain, brushes, and occluder geometry.
 - **Coarse out-of-sight audio:** Footsteps, gunfire, and vehicle sounds from occluded entities are quantized to a `128`-unit grid so players hear direction without gaining pinpoint aim through walls.
 
-### 3.4 `sv_pure` and Fast HTTP Downloads (`sv_wwwBaseURL`)
+### 3.4 Map Downloads: QUIC for ETGold, HTTP and UDP for Everyone Else
 
-Large `.egw` showcase `.pk3` archives (supported up to `512 MiB` by `PureManifest`) should **not** be served over in-band UDP downloads during a 128-player map change. Configure fast HTTP redirects instead:
+When a client is missing a referenced `.pk3`, `etgold-ded` offers it in up to three ways:
+
+1. **QUIC on the game port (ETGold clients, `sv_quicDownload 1`, default on).** The server advertises `etgold_quicdl` in `CS_SYSTEMINFO`, and ETGold clients fetch each pak over a QUIC connection to the same UDP port the game uses. No extra port, web server or configuration is needed. Transfers are congestion-controlled (they fill the link instead of waiting for per-block acknowledgements), encrypted with TLS 1.3 against a certificate the server generates at startup, resumed after a dropped connection, and verified against the server's pak checksums. Only players connected from the same IP with their connection challenge can download, and only paks the server references. Native servers only admit ETGold clients, so this covers every download there. If a QUIC transfer fails, the client falls back to the methods below.
+2. **HTTP redirects (`sv_wwwDownload`, `sv_wwwBaseURL`)** for ET:Legacy and ET 2.60b clients on Classic servers.
+3. **In-band UDP blocks** as the last resort.
 
 ```cfg
 set sv_pure 1
 set sv_allowDownload 1
+set sv_quicDownload 1
+set sv_dlRate 10240
+// Optional, for ET:Legacy clients on Classic servers:
 set sv_wwwDownload 1
 set sv_wwwBaseURL "https://dl.example.com/etgold"
 set sv_wwwDlDisconnected 1
 set sv_wwwFallbackURL "https://example.com/maps"
-set sv_maxRate 45000
 ```
 
-Mirror your `<fs_game>/*.pk3` files under `<sv_wwwBaseURL>/<fs_game>/` over HTTPS with proper range/content-length headers. Setting `sv_wwwDlDisconnected 1` frees client slots while players fetch large `.pk3` files over HTTP.
+For HTTP, mirror your `<fs_game>/*.pk3` files under `<sv_wwwBaseURL>/<fs_game>/` over HTTPS with proper range/content-length headers. Setting `sv_wwwDlDisconnected 1` frees client slots while players fetch large `.pk3` files over HTTP.
+
+`sv_dlRate` (KB/s, default `10240`; ET:Legacy uses `100`) caps download bandwidth: once for all QUIC downloads together and once for all UDP block downloads together. Lower it on a small uplink so a map-change rush does not starve game traffic, or set `0` to remove the cap. Downloads do not use the client's `rate` / `sv_maxRate`.
+
+UDP block downloads send 1 KiB blocks with up to 48 unacknowledged blocks per client (ET:Legacy's window). One client can reach about 1 MiB/s at low ping (48 KiB per server frame); higher pings get less, because acknowledgements are read once per frame.
 
 ---
 

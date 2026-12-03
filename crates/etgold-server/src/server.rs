@@ -8,7 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -28,6 +28,7 @@ use etgold_physics::{
     CollisionWorld, EgwCollisionWorld, EgwHeightfieldData, IbspCollisionWorld, LinkedEntity,
     MAX_MAP_AREA_BYTES, PERS_TEAM, PmFlags, PmType, STAT_HEALTH, STAT_PLAYER_CLASS, TraceResult,
 };
+use etgold_quicdl::{QuicDlServer, SYSTEMINFO_KEY as QUICDL_SYSTEMINFO_KEY};
 use etgold_vfs::{Vfs, VfsConfig, normalize_vfs_dir, normalize_vfs_path};
 use glam::Vec3;
 
@@ -58,7 +59,11 @@ use crate::interest::{
     QuantizedSoundOrigin,
 };
 use crate::master::{MasterManager, OobQueryLimiter, RconGuard, RconVerdict};
-use crate::pure::{ClientDownload, PureManifest, PureVerifyResult, WwwdlAction};
+use crate::pure::{
+    ClientDownload, DownloadRateLimiter, MAX_DOWNLOAD_WINDOW, PureManifest, PureVerifyResult,
+    WwwdlAction,
+};
+use crate::quicdl::{QuicDlPlayer, ServerQuicDlPolicy};
 use crate::territory::{
     GT_WOLF_TERRITORY, MAX_NATIVE_FIRETEAMS_PER_TEAM, MatchOutcome, NATIVE_FIRETEAM_NAMES_ALLIES,
     NATIVE_FIRETEAM_NAMES_AXIS, PlayerPresence, SpawnOptionKind, TerritoryConfig, TerritoryEngine,
@@ -677,6 +682,8 @@ struct ServerState {
     fatal_game_error: Option<String>,
     territory_client_sync: HashMap<i32, TerritoryClientSync>,
     pending_territory_host_events: Vec<String>,
+    /// `etgold_quicdl` systeminfo value while QuicDL runs on the game port.
+    quicdl_offer: Option<String>,
 }
 
 impl ServerState {
@@ -933,6 +940,12 @@ impl ServerState {
         if let Some(fog_dist) = self.config.effective_sv_fog_dist() {
             let _ = info.set(SV_FOG_DIST_KEY, &fog_dist.to_string());
         }
+        if let Some(offer) = self.quicdl_offer.as_deref()
+            && self.config.sv_quic_download
+            && self.config.sv_allow_download
+        {
+            let _ = info.set(QUICDL_SYSTEMINFO_KEY, offer);
+        }
         for cvar in self.cvars.iter() {
             if !cvar.flags().contains(CvarFlags::SYSTEMINFO) {
                 continue;
@@ -975,6 +988,11 @@ impl ServerState {
             self.master_dirty = true;
         }
         self.invalidate_oob_cache();
+        if name.eq_ignore_ascii_case("sv_quicDownload")
+            || name.eq_ignore_ascii_case("sv_allowDownload")
+        {
+            self.sync_and_broadcast_info_configstrings(CvarFlags::SYSTEMINFO);
+        }
         if name.eq_ignore_ascii_case("g_password") {
             let needpass = if self.config.g_password.is_empty() {
                 "0"
@@ -1880,6 +1898,17 @@ pub struct DedicatedServer {
     tx_buf: Vec<u8>,
     tx_batch: Vec<(Vec<u8>, SocketAddr)>,
     tx_pool: Vec<Vec<u8>>,
+    /// `sv_dlRate` budget shared by every UDP `.pk3` download.
+    download_rate: DownloadRateLimiter,
+    /// Client slot that gets the first download block next frame (round-robin fairness).
+    download_cursor: usize,
+    /// QUIC downloads for ETGold clients on the game port (`sv_quicDownload`).
+    quicdl: Option<QuicDlServer>,
+    quicdl_policy: Arc<ServerQuicDlPolicy>,
+    /// Players last published to [`Self::quicdl_policy`].
+    quicdl_players: Vec<QuicDlPlayer>,
+    /// `server_id` whose pure manifest [`Self::quicdl_policy`] serves.
+    quicdl_server_id: Option<i32>,
     rx_batch_bufs: Vec<Vec<u8>>,
     rx_batch_meta: Vec<(usize, SocketAddr)>,
     reassembled_buf: Vec<u8>,
@@ -1904,6 +1933,14 @@ impl DedicatedServer {
         let bind_addr = config.resolved_bind_addr().map_err(ServerError::Config)?;
         config.bind_addr = bind_addr;
         let transport = UdpTransport::bind(bind_addr, UdpTransportConfig::server())?;
+        let quicdl_policy = Arc::new(ServerQuicDlPolicy::default());
+        let quicdl = if config.sv_quic_download {
+            QuicDlServer::start(transport.as_std(), Arc::clone(&quicdl_policy) as _)
+                .inspect_err(|err| tracing::warn!(%err, "QUIC pak downloads disabled"))
+                .ok()
+        } else {
+            None
+        };
         let vfs_cfg = VfsConfig {
             base_path: config.fs_basepath.clone(),
             home_path: config.fs_homepath.clone(),
@@ -2045,6 +2082,7 @@ impl DedicatedServer {
             fatal_game_error: None,
             territory_client_sync: HashMap::new(),
             pending_territory_host_events: Vec::new(),
+            quicdl_offer: quicdl.as_ref().map(QuicDlServer::offer),
         };
         state.sync_info_configstrings();
 
@@ -2082,6 +2120,12 @@ impl DedicatedServer {
             tx_buf: Vec::with_capacity(MAX_PACKETLEN + 64),
             tx_batch: Vec::with_capacity(MAX_BATCH_SIZE),
             tx_pool: Vec::with_capacity(MAX_BATCH_SIZE),
+            download_rate: DownloadRateLimiter::default(),
+            download_cursor: 0,
+            quicdl,
+            quicdl_policy,
+            quicdl_players: Vec::new(),
+            quicdl_server_id: None,
             rx_batch_bufs: (0..MAX_BATCH_SIZE)
                 .map(|_| vec![0u8; MAX_PACKETLEN * 2])
                 .collect(),
@@ -2640,6 +2684,7 @@ impl DedicatedServer {
         self.periodic_fingerprint_maintenance(now);
 
         self.expire_zombies_and_timeouts(now);
+        self.sync_quicdl_policy();
 
         // Fetch `snapshot_entities_with_meta()` ONCE per tick and share it between
         // `record_demo_frame` and `send_client_messages_with_entries` (#77).
@@ -3499,6 +3544,7 @@ impl DedicatedServer {
         for (target, pkt) in self.master.build_shutdown_packets() {
             let _ = self.transport.send_to(&pkt, target);
         }
+        self.quicdl = None;
         tracing::info!("ETGold dedicated server shut down cleanly");
     }
 
@@ -3512,7 +3558,7 @@ impl DedicatedServer {
         let max_datagrams =
             MAX_DATAGRAMS_PER_FRAME.max(self.state.effective_max_clients().saturating_mul(32));
         let mut processed = 0usize;
-        while processed < max_datagrams {
+        while processed < max_datagrams && !self.quicdl_routing() {
             let batch_cap = (max_datagrams - processed).min(self.rx_batch_bufs.len());
             let count = match self.transport.recv_batch(
                 &mut self.rx_batch_bufs[..batch_cap],
@@ -3532,7 +3578,13 @@ impl DedicatedServer {
                 }
                 let pkt = std::mem::take(&mut self.rx_batch_bufs[i]);
                 let slice = &pkt[..len.min(pkt.len())];
-                if is_oob_packet(slice) {
+                if self
+                    .quicdl
+                    .as_mut()
+                    .is_some_and(|quicdl| quicdl.intercept(slice, from))
+                {
+                    // QUIC datagram for QuicDL (the router reads the socket from now on).
+                } else if is_oob_packet(slice) {
                     self.handle_oob_packet(slice, from, now);
                 } else {
                     self.handle_client_packet(slice, from, now);
@@ -3543,6 +3595,60 @@ impl DedicatedServer {
             if count < batch_cap {
                 break;
             }
+        }
+        // Once QuicDL routes the socket, game datagrams arrive in order through its queue.
+        while processed < max_datagrams {
+            let Some((pkt, from)) = self.quicdl.as_ref().and_then(QuicDlServer::recv_game) else {
+                break;
+            };
+            if is_oob_packet(&pkt) {
+                self.handle_oob_packet(&pkt, from, now);
+            } else {
+                self.handle_client_packet(&pkt, from, now);
+            }
+            processed += 1;
+        }
+    }
+
+    /// Whether QuicDL's router reads the game socket (see [`QuicDlServer`]).
+    fn quicdl_routing(&self) -> bool {
+        self.quicdl.as_ref().is_some_and(QuicDlServer::is_routing)
+    }
+
+    /// Publishes connected players, offered paks and limits to the QuicDL workers.
+    fn sync_quicdl_policy(&mut self) {
+        if self.quicdl.is_none() {
+            return;
+        }
+        let config = &self.state.config;
+        self.quicdl_policy.set_limits(
+            config.sv_quic_download && config.sv_allow_download,
+            config.sv_dl_rate,
+        );
+        let players: Vec<QuicDlPlayer> = self
+            .state
+            .clients
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, client)| {
+                let client = client
+                    .as_ref()
+                    .filter(|c| ServerState::is_live_client_state(c.state))?;
+                Some((
+                    u16::try_from(slot).ok()?,
+                    client.addr.ip(),
+                    client.challenge,
+                ))
+            })
+            .collect();
+        if players != self.quicdl_players {
+            self.quicdl_policy.set_players(&players);
+            self.quicdl_players = players;
+        }
+        if self.quicdl_server_id != Some(self.state.server_id) {
+            self.quicdl_policy
+                .set_manifest(self.state.pure_manifest.clone());
+            self.quicdl_server_id = Some(self.state.server_id);
         }
     }
 
@@ -4889,7 +4995,7 @@ impl DedicatedServer {
         let mut ready_clients: Vec<ReadyClient> = Vec::with_capacity(client_slots);
         let mut snap_ready_indices: Vec<usize> = Vec::new();
         for slot_idx in 0..client_slots {
-            let Some((client_state, profile, outgoing_seq, reliable_seq, dl_msg)) =
+            let Some((client_state, profile, outgoing_seq, reliable_seq, dl_msg, streaming)) =
                 self.state.clients[slot_idx].as_mut().and_then(|client| {
                     if !matches!(
                         client.state,
@@ -4898,10 +5004,6 @@ impl DedicatedServer {
                     {
                         return None;
                     }
-                    let dl_msg = client
-                        .download
-                        .as_mut()
-                        .and_then(|dl| dl.next_message_at(now));
                     if client
                         .download
                         .as_ref()
@@ -4909,19 +5011,35 @@ impl DedicatedServer {
                     {
                         client.download = None;
                     }
+                    // UDP blocks are streamed by `pump_udp_downloads` (step 5); only one-shot
+                    // redirect / error messages go out here. A client receiving UDP blocks gets
+                    // no snapshots (`SV_SendClientMessages`).
+                    let streaming = client
+                        .download
+                        .as_ref()
+                        .is_some_and(ClientDownload::is_udp_streaming);
+                    let dl_msg = if streaming {
+                        None
+                    } else {
+                        client
+                            .download
+                            .as_mut()
+                            .and_then(|dl| dl.next_message_at(now))
+                    };
                     Some((
                         client.state,
                         client.profile,
                         client.netchan.outgoing_sequence,
                         client.reliable_sequence,
                         dl_msg,
+                        streaming,
                     ))
                 })
             else {
                 continue;
             };
 
-            let ps = if dl_msg.is_none() {
+            let ps = if dl_msg.is_none() && !streaming {
                 let ps = self.hosts.active().client_player_state(slot_idx as i32);
                 if let Some(client) = self.state.clients[slot_idx].as_mut() {
                     // `PERS_SCORE = 0` in `persEnum_t` (#69).
@@ -5331,7 +5449,85 @@ impl DedicatedServer {
             }
         }
 
+        // 5. Stream UDP `.pk3` blocks.
+        self.pump_udp_downloads(now);
+
         self.flush_tx_batch();
+    }
+
+    /// `SV_SendDownloadMessages` rounds: sends one UDP `.pk3` block per downloading client per
+    /// round, starting at a rotating slot, until every client's window
+    /// ([`MAX_DOWNLOAD_WINDOW`]) is full or the shared `sv_dlRate` budget for this frame is spent.
+    /// Each block travels in its own netchan message.
+    fn pump_udp_downloads(&mut self, now: Instant) {
+        self.download_rate.refill(now, self.state.config.sv_dl_rate);
+        let client_slots = self.state.clients.len();
+        if client_slots == 0 {
+            return;
+        }
+        let start = self.download_cursor % client_slots;
+        self.download_cursor = (start + 1) % client_slots;
+        'rounds: for _ in 0..MAX_DOWNLOAD_WINDOW {
+            let mut sent_any = false;
+            for offset in 0..client_slots {
+                if !self.download_rate.has_allowance() {
+                    break 'rounds;
+                }
+                let slot_idx = (start + offset) % client_slots;
+                let Some(msg) = self.state.clients[slot_idx].as_mut().and_then(|client| {
+                    if !matches!(
+                        client.state,
+                        ClientSlotState::Primed | ClientSlotState::Active
+                    ) || client.has_unsent_fragments()
+                    {
+                        return None;
+                    }
+                    client
+                        .download
+                        .as_mut()
+                        .filter(|dl| dl.is_udp_streaming())?
+                        .next_message_at(now)
+                }) else {
+                    continue;
+                };
+                let mut tx_dgram = self.pop_tx_buf();
+                let Some(client) = self.state.clients[slot_idx].as_mut() else {
+                    self.recycle_tx_buf(tx_dgram);
+                    continue;
+                };
+                let addr = client.addr;
+                match client.build_paced_outbound_datagram_into(
+                    &mut self.msg_writer,
+                    None,
+                    Some(&msg),
+                    None,
+                    &self.state.flat_baselines,
+                    now,
+                    &mut tx_dgram,
+                ) {
+                    Ok(()) => {
+                        self.download_rate.spend(tx_dgram.len());
+                        sent_any = true;
+                        self.tx_batch.push((tx_dgram, addr));
+                        if self.tx_batch.len() >= MAX_BATCH_SIZE {
+                            self.flush_tx_batch();
+                        }
+                    }
+                    Err(err) => {
+                        self.recycle_tx_buf(tx_dgram);
+                        tracing::warn!(
+                            client_num = slot_idx,
+                            %addr,
+                            %err,
+                            "failed to build outbound download datagram"
+                        );
+                    }
+                }
+            }
+            if !sent_any {
+                break;
+            }
+        }
     }
 
     fn init_territory_engine_if_applicable(
@@ -6981,6 +7177,12 @@ fn sync_server_config_cvar(config: &mut ServerConfig, name: &str, value: &str) -
         config.sv_pure = value.trim() != "0";
     } else if name.eq_ignore_ascii_case("sv_allowDownload") {
         config.sv_allow_download = value.trim() != "0";
+    } else if name.eq_ignore_ascii_case("sv_quicDownload") {
+        config.sv_quic_download = value.trim() != "0";
+    } else if name.eq_ignore_ascii_case("sv_dlRate") {
+        if let Ok(rate) = value.trim().parse::<u32>() {
+            config.sv_dl_rate = rate;
+        }
     } else if name.eq_ignore_ascii_case("sv_wwwDownload") {
         config.sv_www_download = value.trim() != "0";
     } else if name.eq_ignore_ascii_case("sv_wwwBaseURL") {
@@ -7248,6 +7450,16 @@ fn register_server_cvars(
         "sv_allowDownload",
         if config.sv_allow_download { "1" } else { "0" },
         CvarFlags::SERVERINFO | CvarFlags::ARCHIVE,
+    );
+    let _ = cvars.register(
+        "sv_dlRate",
+        &config.sv_dl_rate.to_string(),
+        CvarFlags::SERVERINFO | CvarFlags::ARCHIVE,
+    );
+    let _ = cvars.register(
+        "sv_quicDownload",
+        if config.sv_quic_download { "1" } else { "0" },
+        CvarFlags::ARCHIVE,
     );
     let _ = cvars.register(
         "sv_wwwDownload",
@@ -8213,6 +8425,97 @@ mod tests {
                 .iter()
                 .any(|(slot, reason)| *slot == 1 && reason.contains("overflow"))
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn udp_download_streams_a_full_window_per_frame_paced_by_sv_dl_rate() {
+        let root =
+            std::env::temp_dir().join(format!("etgold-server-udpdl-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let pk3_path = root.join("etmain/custom.pk3");
+        fs::create_dir_all(pk3_path.parent().unwrap()).unwrap();
+        // Pseudo-random bytes, like deflated `.pk3` data (~9 Huffman bits per byte, so a 1 KiB
+        // block stays one unfragmented datagram).
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let payload: Vec<u8> = (0..crate::pure::MAX_DOWNLOAD_BLOCK_SIZE * MAX_DOWNLOAD_WINDOW * 2)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed >> 56) as u8
+            })
+            .collect();
+        fs::write(&pk3_path, payload).unwrap();
+
+        let mut cfg = test_server_config();
+        cfg.sv_allow_download = true;
+        cfg.sv_dl_rate = 0;
+        let mut server = DedicatedServer::bind(cfg).expect("bind");
+        server
+            .load_map_with_world(
+                &MapDescriptor::classic("oasis"),
+                Box::new(IbspCollisionWorld::empty()),
+            )
+            .unwrap();
+        let pak = etgold_vfs::PakInfo {
+            name: "custom".to_owned(),
+            game_dir: "etmain".to_owned(),
+            path: pk3_path,
+            checksum: 123,
+            pure_checksum: 456,
+            entry_count: 1,
+        };
+        server.state.pure_manifest = PureManifest::from_paks(77, vec![pak.clone()], vec![pak]);
+
+        let peer = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        peer.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let drain = || {
+            let mut buf = [0u8; MAX_PACKETLEN * 2];
+            let mut datagrams = 0;
+            while peer.recv(&mut buf).is_ok() {
+                datagrams += 1;
+            }
+            datagrams
+        };
+
+        let now = Instant::now();
+        let mut client = ServerClient::new_connected(
+            0,
+            peer.local_addr().unwrap(),
+            2222,
+            1234,
+            InfoString::new(),
+            now,
+        );
+        client.state = ClientSlotState::Primed;
+        server.state.clients[0] = Some(client);
+        server.execute_client_command(0, "download etmain/custom.pk3", false, now);
+
+        // Unlimited `sv_dlRate`: the whole window goes out in one frame, with no snapshot.
+        server.send_client_messages(now);
+        assert_eq!(drain(), MAX_DOWNLOAD_WINDOW);
+        // Window full: nothing more until blocks are acknowledged.
+        server.send_client_messages(now);
+        assert_eq!(drain(), 0);
+        for block in 0..10 {
+            server.execute_client_command(0, &format!("nextdl {block}"), false, now);
+        }
+        server.send_client_messages(now);
+        assert_eq!(drain(), 10);
+
+        // `sv_dlRate 100` (KB/s): a 50 ms frame carries about 5 KiB of 1 KiB blocks.
+        server.state.config.sv_dl_rate = 100;
+        for block in 10..40 {
+            server.execute_client_command(0, &format!("nextdl {block}"), false, now);
+        }
+        server.send_client_messages(now);
+        assert_eq!(drain(), 0, "no allowance earned yet");
+        server.send_client_messages(now + Duration::from_millis(50));
+        let paced = drain();
+        assert!((3..=6).contains(&paced), "sent {paced} blocks in 50 ms");
 
         let _ = fs::remove_dir_all(&root);
     }

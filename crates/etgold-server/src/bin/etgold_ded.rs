@@ -705,6 +705,13 @@ fn apply_cvar_arg(
         config.sv_pure = val.trim() != "0";
     } else if key.eq_ignore_ascii_case("sv_allowDownload") {
         config.sv_allow_download = val.trim() != "0";
+    } else if key.eq_ignore_ascii_case("sv_quicDownload") {
+        config.sv_quic_download = val.trim() != "0";
+    } else if key.eq_ignore_ascii_case("sv_dlRate") {
+        config.sv_dl_rate = val
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| format!("invalid sv_dlRate '{val}'"))?;
     } else if key.eq_ignore_ascii_case("sv_wwwDownload") {
         config.sv_www_download = val.trim() != "0";
     } else if key.eq_ignore_ascii_case("sv_wwwBaseURL") {

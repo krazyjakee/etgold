@@ -12,8 +12,10 @@ use etgold_vfs::{PakInfo, Vfs};
 
 /// UDP download block payload size (`MAX_DOWNLOAD_BLKSIZE` safe under `FRAGMENT_SIZE = 1300`).
 pub const MAX_DOWNLOAD_BLOCK_SIZE: usize = 1024;
-/// Maximum number of unacknowledged UDP download blocks allowed in flight (`MAX_DOWNLOAD_WINDOW`).
-pub const MAX_DOWNLOAD_WINDOW: usize = 8;
+/// Maximum number of unacknowledged UDP download blocks allowed in flight (`MAX_DOWNLOAD_WINDOW`,
+/// `48` as in ET:Legacy / ioquake3). Each block is acknowledged with its own reliable `nextdl`,
+/// so ET:Legacy notes that a larger window overflows clients' reliable command buffers.
+pub const MAX_DOWNLOAD_WINDOW: usize = 48;
 /// Maximum `.pk3` size eligible for UDP block streaming (`65534` data blocks + trailing 0-byte EOF
 /// block at index `65534`, strictly below `65535 == DLTYPE_WWW as u16` so block indices never wrap
 /// or collide with `DLTYPE_WWW = -1`). Larger files require HTTP (`sv_wwwDownload`).
@@ -450,6 +452,13 @@ impl ClientDownload {
         self.file.is_some()
     }
 
+    /// Returns `true` while UDP blocks are being streamed (`SV_WriteDownloadToClient`); the
+    /// client gets no snapshots meanwhile.
+    #[must_use]
+    pub const fn is_udp_streaming(&self) -> bool {
+        matches!(self.state, ClientDownloadState::Udp { .. })
+    }
+
     /// Returns `true` once a UDP download's trailing 0-byte EOF block has been acknowledged.
     #[must_use]
     pub const fn is_udp_complete(&self) -> bool {
@@ -657,6 +666,56 @@ impl ClientDownload {
     /// Produce the next `svc_download` message using `Instant::now()`.
     pub fn next_message(&mut self) -> Option<DownloadMessage> {
         self.next_message_at(Instant::now())
+    }
+}
+
+/// Server-wide UDP download bandwidth budget (`sv_dlRate` in KB/s, `SV_SendQueuedPackets`).
+///
+/// Refilled once per server frame; every UDP download datagram spends its size. Unused allowance
+/// carries over for at most [`Self::MAX_CARRY`] so an idle server does not burst.
+#[derive(Debug, Clone, Default)]
+pub struct DownloadRateLimiter {
+    /// Remaining bytes this frame (may dip one datagram below zero); `None` = unlimited.
+    allowance: Option<i64>,
+    last_refill: Option<Instant>,
+}
+
+impl DownloadRateLimiter {
+    /// Longest stretch of unused allowance kept (at least one frame at the `sv_fps 10` minimum).
+    pub const MAX_CARRY: Duration = Duration::from_millis(100);
+
+    /// Adds the allowance earned since the previous refill at `rate_kbps` KB/s (`0` = unlimited).
+    pub fn refill(&mut self, now: Instant, rate_kbps: u32) {
+        let elapsed = self
+            .last_refill
+            .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+        self.last_refill = Some(now);
+        if rate_kbps == 0 {
+            self.allowance = None;
+            return;
+        }
+        let bytes_per_sec = u128::from(rate_kbps) * 1024;
+        let bytes_in = |d: Duration| {
+            i64::try_from(bytes_per_sec * d.as_micros() / 1_000_000).unwrap_or(i64::MAX)
+        };
+        let earned = self
+            .allowance
+            .unwrap_or(0)
+            .saturating_add(bytes_in(elapsed));
+        self.allowance = Some(earned.min(bytes_in(Self::MAX_CARRY)));
+    }
+
+    /// Whether another download datagram may be sent this frame.
+    #[must_use]
+    pub fn has_allowance(&self) -> bool {
+        self.allowance.is_none_or(|bytes| bytes > 0)
+    }
+
+    /// Spends `bytes` of the allowance.
+    pub fn spend(&mut self, bytes: usize) {
+        if let Some(allowance) = self.allowance.as_mut() {
+            *allowance = allowance.saturating_sub(i64::try_from(bytes).unwrap_or(i64::MAX));
+        }
     }
 }
 
@@ -1081,7 +1140,7 @@ mod tests {
 
     #[test]
     fn udp_download_sliding_window_and_retransmit_on_duplicate_ack_or_timeout() {
-        let payload = vec![0xCDu8; MAX_DOWNLOAD_BLOCK_SIZE * 10];
+        let payload = vec![0xCDu8; MAX_DOWNLOAD_BLOCK_SIZE * (MAX_DOWNLOAD_WINDOW + 2)];
         let (dir, manifest) = temp_pk3_manifest("window", &payload);
 
         let mut dl = ClientDownload::begin(
@@ -1096,7 +1155,8 @@ mod tests {
         );
         let t0 = Instant::now();
 
-        // Up to MAX_DOWNLOAD_WINDOW (8) blocks can be transmitted without acks.
+        assert!(dl.is_udp_streaming());
+        // Up to MAX_DOWNLOAD_WINDOW (48) blocks can be transmitted without acks.
         for expected in 0..MAX_DOWNLOAD_WINDOW {
             let Some(DownloadMessage::Block(blk)) = dl.next_message_at(t0) else {
                 panic!("expected block {expected}");
@@ -1129,6 +1189,38 @@ mod tests {
     }
 
     #[test]
+    fn download_rate_limiter_paces_sv_dl_rate_without_idle_bursts() {
+        let t0 = Instant::now();
+        let mut limiter = DownloadRateLimiter::default();
+        // First refill only starts the clock.
+        limiter.refill(t0, 100);
+        assert!(!limiter.has_allowance());
+
+        // 100 KB/s for one 50 ms frame (`sv_fps 20`) = 5120 bytes = five 1 KiB blocks.
+        limiter.refill(t0 + Duration::from_millis(50), 100);
+        let mut sent = 0;
+        while limiter.has_allowance() {
+            limiter.spend(MAX_DOWNLOAD_BLOCK_SIZE);
+            sent += 1;
+        }
+        assert_eq!(sent, 5);
+
+        // A long idle stretch only carries MAX_CARRY (100 ms = 10 blocks) forward.
+        limiter.refill(t0 + Duration::from_secs(10), 100);
+        let mut sent = 0;
+        while limiter.has_allowance() {
+            limiter.spend(MAX_DOWNLOAD_BLOCK_SIZE);
+            sent += 1;
+        }
+        assert_eq!(sent, 10);
+
+        // `sv_dlRate 0` is unlimited.
+        limiter.refill(t0 + Duration::from_secs(11), 0);
+        limiter.spend(usize::MAX);
+        assert!(limiter.has_allowance());
+    }
+
+    #[test]
     fn www_redirect_uses_base_url_first_blocks_nextdl_bypass_and_handles_wwwdl() {
         let payload = vec![0xEEu8; 2048];
         let (dir, manifest) = temp_pk3_manifest("www", &payload);
@@ -1145,6 +1237,7 @@ mod tests {
             "https://example.com/fallback",
             true,
         );
+        assert!(!dl.is_udp_streaming());
         let Some(DownloadMessage::WwwRedirect { url, size, flags }) = dl.next_message_at(t0) else {
             panic!("expected initial WwwRedirect");
         };

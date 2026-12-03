@@ -15,9 +15,11 @@ use crate::error::VfsError;
 use crate::path::{sanitize_download_path, sanitize_local_download_path};
 use crate::vfs::pk3_file_checksum;
 
+mod sink;
 mod udp;
 mod url;
 
+pub use sink::Pk3DownloadSink;
 pub use udp::{UdpBlockStatus, UdpDownloadSession};
 use url::{DestinationResolver, ParsedUrl, parse_http_url, percent_encode_path, resolve_redirect};
 pub use url::{is_public_ip, validate_http_url};

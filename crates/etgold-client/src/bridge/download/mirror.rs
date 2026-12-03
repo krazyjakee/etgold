@@ -15,9 +15,11 @@ use etgold_vfs::{
 };
 use tracing::{info, warn};
 
-/// Registers `cl_mirrorFallback` (1 = fall back to community mirrors) and `cl_mirrorURLs`
-/// (space/comma-separated mirror base URLs; empty disables mirrors).
+/// Registers `cl_mirrorFallback` (1 = fall back to community mirrors), `cl_mirrorURLs`
+/// (space/comma-separated mirror base URLs; empty disables mirrors) and `cl_quicDownload` (1 = fetch
+/// paks from ETGold servers over QUIC when they offer it).
 pub fn register_mirror_cvars(reg: &mut CvarRegistry) {
+    let _ = reg.register_i32("cl_quicDownload", 1, CvarFlags::ARCHIVE);
     let _ = reg.register_i32(
         "cl_mirrorFallback",
         1,

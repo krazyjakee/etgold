@@ -11,6 +11,10 @@
 //! before it replaces anything under `fs_homepath`; HTTP redirects are restricted to public
 //! destinations unless the game server itself is on a private network.
 //!
+//! ETGold QuicDL (`cl_quicDownload`): when an `etgold-ded` server advertises `etgold_quicdl` in
+//! `CS_SYSTEMINFO`, each pak is fetched over QUIC on the game port instead (no `download`
+//! command). Any QuicDL failure falls back to the server's UDP download for the rest of the batch.
+//!
 //! Community mirror fallback (`cl_mirrorFallback`, `cl_mirrorURLs`): server FastDL is always
 //! tried first. When the server answers with UDP block 0 (no HTTP service, or after its HTTP
 //! download failed) and a mirror index lists the pak, the client sends `stopdl`, fetches
@@ -33,6 +37,7 @@ use std::time::Duration;
 
 use etgold_cvar::InfoString;
 use etgold_net::{DL_FLAG_DISCON, DL_FLAG_URL, DownloadMessage};
+use etgold_quicdl::QuicDlOffer;
 use etgold_vfs::{
     DEFAULT_MAX_DOWNLOAD_BYTES, DLCACHE_DIR, DownloadProgress, HttpDownloadConfig, HttpDownloader,
     Pk3DownloadTarget, UdpBlockStatus, UdpDownloadSession, VfsError, is_public_ip,
@@ -219,6 +224,24 @@ pub fn www_base_url(url: &str, remote: &str) -> Option<String> {
     Some(base.to_owned())
 }
 
+/// The QuicDL offer of the server at `server` (`etgold_quicdl` in `CS_SYSTEMINFO`) for our game
+/// connection, if it advertises a version this client speaks.
+#[must_use]
+pub fn quicdl_offer(
+    system_info: &InfoString,
+    server: Option<SocketAddr>,
+    client_num: i32,
+    challenge: i32,
+) -> Option<QuicDlOffer> {
+    let fingerprint = etgold_quicdl::parse_offer(system_info.get(etgold_quicdl::SYSTEMINFO_KEY)?)?;
+    Some(QuicDlOffer {
+        server: server?,
+        fingerprint,
+        client_num: u16::try_from(client_num).ok()?,
+        challenge,
+    })
+}
+
 /// Console / drop message for a failed download.
 fn failure_message(remote: &str, err: &VfsError) -> String {
     match err {
@@ -302,6 +325,15 @@ struct HttpJob {
     server: Option<SocketAddr>,
 }
 
+/// Everything the QuicDL worker thread needs for one file.
+struct QuicJob {
+    offer: QuicDlOffer,
+    remote: String,
+    local: String,
+    expected_checksum: i32,
+    home: PathBuf,
+}
+
 struct HttpTransfer {
     cancel: Arc<AtomicBool>,
     rx: Mutex<Receiver<HttpUpdate>>,
@@ -316,6 +348,8 @@ enum Transfer {
     Http(HttpTransfer),
     /// The server keeps resending the redirect until it sees `wwwdl ack`; ignore those.
     HttpFailed,
+    /// ETGold QUIC transfer on a worker thread; no server download state is involved.
+    Quic(HttpTransfer),
     /// Community or official ET:Legacy mirror transfer on a worker thread.
     ///
     /// When `after_http_failure` is `Some(was_checksum)`, the server is still waiting for
@@ -367,6 +401,10 @@ pub struct DownloadDriver {
     http_failed: HashSet<String>,
     /// Remote names whose mirror download failed on this connection (go to UDP next).
     mirror_failed: HashSet<String>,
+    /// The server's QuicDL offer for this connection ([`Self::set_quic_offer`]).
+    quic: Option<QuicDlOffer>,
+    /// A QuicDL transfer failed on this connection: the rest of the batch uses UDP.
+    quic_failed: bool,
     /// Every queued file finished: remount the VFS and send `donedl` (or reconnect).
     pub complete: bool,
     /// `DL_FLAG_DISCON`: the server drops us during the HTTP download; reconnect afterwards.
@@ -427,6 +465,11 @@ impl DownloadDriver {
         self.mirrors = settings;
     }
 
+    /// Uses ETGold QuicDL for the next batch when `offer` is set (call before [`Self::start`]).
+    pub fn set_quic_offer(&mut self, offer: Option<QuicDlOffer>) {
+        self.quic = offer;
+    }
+
     /// Marks the upcoming reset as the automatic `DL_FLAG_DISCON` reconnect to the same server.
     pub fn prepare_reconnect(&mut self) {
         self.reconnect_pending = true;
@@ -467,6 +510,23 @@ impl DownloadDriver {
         self.rate.reset();
         match self.queue.pop_front() {
             Some(file) => {
+                if let Some(offer) = self.quic.filter(|_| !self.quic_failed) {
+                    info!(file = %file.remote, "Client downloading over QUIC");
+                    let transfer = spawn_quic(QuicJob {
+                        offer,
+                        remote: file.remote.clone(),
+                        local: file.local.clone(),
+                        expected_checksum: file.checksum,
+                        home: self.home.clone(),
+                    });
+                    self.current = Some(ActiveDownload {
+                        file,
+                        transfer: Transfer::Quic(transfer),
+                        received: 0,
+                        total: None,
+                    });
+                    return Vec::new();
+                }
                 info!(file = %file.remote, "Client downloading");
                 let cmd = format!("download {}", file.remote);
                 self.current = Some(ActiveDownload {
@@ -644,12 +704,13 @@ impl DownloadDriver {
         let Some(cur) = self.current.as_mut() else {
             return step;
         };
-        let (http, mirror, after_http_failure) = match &cur.transfer {
-            Transfer::Http(http) => (http, false, None),
+        let (http, mirror, after_http_failure, quic) = match &cur.transfer {
+            Transfer::Http(http) => (http, false, None, false),
             Transfer::Mirror {
                 transfer,
                 after_http_failure,
-            } => (transfer, true, *after_http_failure),
+            } => (transfer, true, *after_http_failure, false),
+            Transfer::Quic(transfer) => (transfer, false, None, true),
             _ => return step,
         };
         let mut done = None;
@@ -681,6 +742,19 @@ impl DownloadDriver {
             }
         }
         match done {
+            Some(Ok(())) if quic => {
+                step.commands.extend(self.finish_current());
+            }
+            Some(Err(failure)) if quic => {
+                // The server has no download state for this file yet: request it over UDP (a
+                // mirror is still tried when the UDP transfer starts).
+                warn!(error = %failure.message, "QuicDL failed; using the server's UDP download");
+                self.quic_failed = true;
+                step.commands.push(format!("download {}", cur.file.remote));
+                cur.transfer = Transfer::Requested;
+                cur.received = 0;
+                cur.total = None;
+            }
             Some(Ok(())) if self.reconnect_after => {
                 // `DL_FLAG_DISCON`: the server already dropped us, so `download <next>` could
                 // never be sent. Finish the batch here; the reconnect fetches the remaining paks.
@@ -805,7 +879,9 @@ impl DownloadDriver {
     /// Stops the current transfer (cancel / disconnect); the partial file is removed.
     pub fn cancel(&mut self) {
         if let Some(cur) = self.current.take()
-            && let Transfer::Http(http) | Transfer::Mirror { transfer: http, .. } = &cur.transfer
+            && let Transfer::Http(http)
+            | Transfer::Mirror { transfer: http, .. }
+            | Transfer::Quic(http) = &cur.transfer
         {
             http.cancel.store(true, Ordering::Relaxed);
         }
@@ -827,10 +903,11 @@ impl DownloadDriver {
         ))
     }
 
-    /// `"HTTP"`, `"MIRROR"` or `"UDP"` for the modal.
+    /// `"QUIC"`, `"HTTP"`, `"MIRROR"` or `"UDP"` for the modal.
     #[must_use]
     pub fn transport_label(&self) -> &'static str {
         match self.current.as_ref().map(|c| &c.transfer) {
+            Some(Transfer::Quic(_)) => "QUIC",
             Some(Transfer::Http(_)) => "HTTP",
             Some(Transfer::Mirror { .. }) => "MIRROR",
             _ => "UDP",
@@ -866,6 +943,30 @@ impl HttpTransfer {
             rx: Mutex::new(rx),
         }
     }
+}
+
+fn spawn_quic(job: QuicJob) -> HttpTransfer {
+    HttpTransfer::spawn("etgold-quicdl-download", move |cancel, progress| {
+        let target = Pk3DownloadTarget {
+            remote: &job.remote,
+            local: &job.local,
+            expected_size: None,
+            expected_checksum: Some(job.expected_checksum),
+        };
+        etgold_quicdl::download_pk3(
+            &job.offer,
+            &target,
+            &job.home,
+            DEFAULT_MAX_DOWNLOAD_BYTES,
+            cancel,
+            progress,
+        )
+        .map(|_| ())
+        .map_err(|err| HttpFailure {
+            checksum: err.is_checksum_mismatch(),
+            message: format!("Download of {} failed: {err}", job.remote),
+        })
+    })
 }
 
 fn spawn_http(job: HttpJob) -> HttpTransfer {

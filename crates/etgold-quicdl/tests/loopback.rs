@@ -1,0 +1,220 @@
+//! End to end over loopback: a simulated game loop shares its UDP socket with QuicDL, game
+//! datagrams keep arriving in order before and after the router takes over, and a pak downloads,
+//! verifies and lands in `dlcache`.
+
+use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use etgold_quicdl::{
+    QuicDlError, QuicDlOffer, QuicDlPolicy, QuicDlServer, ResponseStatus, download_pk3,
+    is_quicdl_datagram, parse_offer,
+};
+use etgold_vfs::{Pk3DownloadTarget, pk3_file_checksum};
+
+const CLIENT_NUM: u16 = 3;
+const CHALLENGE: i32 = 0x1234_5678;
+const PAK: &str = "etmain/test_map.pk3";
+
+struct TestPolicy {
+    pak: PathBuf,
+}
+
+impl QuicDlPolicy for TestPolicy {
+    fn authorize(&self, client_num: u16, challenge: i32, peer: IpAddr) -> bool {
+        client_num == CLIENT_NUM && challenge == CHALLENGE && peer.to_canonical().is_loopback()
+    }
+
+    fn resolve(&self, name: &str) -> Option<PathBuf> {
+        name.eq_ignore_ascii_case(PAK).then(|| self.pak.clone())
+    }
+
+    fn rate_kbps(&self) -> u32 {
+        0
+    }
+}
+
+fn temp_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("etgold-quicdl-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A pk3 with one stored entry of pseudo-random bytes.
+fn write_pak(path: &Path, len: usize) {
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let data: Vec<u8> = (0..len)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 56) as u8
+        })
+        .collect();
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("maps/test_map.bsp", options).unwrap();
+    zip.write_all(&data).unwrap();
+    zip.finish().unwrap();
+}
+
+/// The game server's frame loop: reads the socket itself until QuicDL routes it, records every
+/// game datagram.
+fn run_game_loop(
+    socket: UdpSocket,
+    mut quicdl: QuicDlServer,
+    stop: Arc<AtomicBool>,
+    game: Arc<Mutex<Vec<Vec<u8>>>>,
+) -> thread::JoinHandle<bool> {
+    thread::spawn(move || {
+        let mut buf = [0u8; 2048];
+        while !stop.load(Ordering::Relaxed) {
+            if quicdl.is_routing() {
+                while let Some((datagram, _)) = quicdl.recv_game() {
+                    game.lock().unwrap().push(datagram);
+                }
+            } else {
+                while let Ok((len, from)) = socket.recv_from(&mut buf) {
+                    if !quicdl.intercept(&buf[..len], from) {
+                        game.lock().unwrap().push(buf[..len].to_vec());
+                    }
+                    if quicdl.is_routing() {
+                        break;
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        quicdl.is_routing()
+    })
+}
+
+fn wait_for(game: &Mutex<Vec<Vec<u8>>>, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while game.lock().unwrap().len() < count {
+        assert!(
+            Instant::now() < deadline,
+            "game datagrams were not delivered"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn downloads_over_the_shared_game_port_and_keeps_game_traffic_flowing() {
+    let server_dir = temp_dir("server");
+    let home = temp_dir("home");
+    let pak_path = server_dir.join("test_map.pk3");
+    write_pak(&pak_path, 3 * 1024 * 1024 + 777);
+    let checksum = pk3_file_checksum(&pak_path).unwrap();
+
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let server_addr = socket.local_addr().unwrap();
+    let quicdl = QuicDlServer::start(
+        &socket,
+        Arc::new(TestPolicy {
+            pak: pak_path.clone(),
+        }),
+    )
+    .unwrap();
+    let fingerprint = parse_offer(&quicdl.offer()).expect("offer parses");
+    assert_eq!(&fingerprint, quicdl.fingerprint());
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let game = Arc::new(Mutex::new(Vec::new()));
+    let game_loop = run_game_loop(socket, quicdl, Arc::clone(&stop), Arc::clone(&game));
+
+    // Game traffic before QuicDL is read by the game loop itself.
+    let player = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    player
+        .send_to(b"\xff\xff\xff\xffgetinfo", server_addr)
+        .unwrap();
+    wait_for(&game, 1);
+
+    let offer = QuicDlOffer {
+        server: server_addr,
+        fingerprint,
+        client_num: CLIENT_NUM,
+        challenge: CHALLENGE,
+    };
+    let target = Pk3DownloadTarget {
+        remote: PAK,
+        local: "etmain/dlcache/test_map.pk3",
+        expected_size: None,
+        expected_checksum: Some(checksum),
+    };
+    let cancel = AtomicBool::new(false);
+    let mut last_progress = 0;
+    let path = download_pk3(&offer, &target, &home, 64 << 20, &cancel, &mut |p| {
+        assert!(p.bytes_received >= last_progress);
+        last_progress = p.bytes_received;
+    })
+    .expect("QuicDL download");
+    assert_eq!(path, home.join("etmain/dlcache/test_map.pk3"));
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        std::fs::read(&pak_path).unwrap()
+    );
+    assert_eq!(last_progress, std::fs::metadata(&pak_path).unwrap().len());
+
+    // Now routed: game datagrams still arrive, in order, and QUIC never leaks into them.
+    for i in 0..20u8 {
+        player.send_to(&[i, 0, 0, 0, 0xAB], server_addr).unwrap();
+    }
+    wait_for(&game, 21);
+    {
+        let game = game.lock().unwrap();
+        assert!(game.iter().all(|d| !is_quicdl_datagram(d)));
+        let routed: Vec<u8> = game[1..].iter().map(|d| d[0]).collect();
+        assert_eq!(routed, (0..20).collect::<Vec<u8>>());
+    }
+
+    // Wrong challenge and unknown paks are refused, without touching the destination.
+    let wrong = QuicDlOffer {
+        challenge: CHALLENGE ^ 1,
+        ..offer
+    };
+    let other = Pk3DownloadTarget {
+        local: "etmain/dlcache/other.pk3",
+        ..target
+    };
+    match download_pk3(&wrong, &other, &home, 64 << 20, &cancel, &mut |_| {}) {
+        Err(QuicDlError::Refused { status, .. }) => {
+            assert_eq!(status, ResponseStatus::Unauthorized)
+        }
+        other => panic!("expected Unauthorized, got {other:?}"),
+    }
+    let missing = Pk3DownloadTarget {
+        remote: "etmain/missing.pk3",
+        ..other
+    };
+    match download_pk3(&offer, &missing, &home, 64 << 20, &cancel, &mut |_| {}) {
+        Err(QuicDlError::Refused { status, .. }) => assert_eq!(status, ResponseStatus::NotFound),
+        other => panic!("expected NotFound, got {other:?}"),
+    }
+    assert!(!home.join("etmain/dlcache/other.pk3").exists());
+    assert!(!home.join("etmain/dlcache/other.pk3.tmp").exists());
+
+    // A mismatching checksum is caught by the shared pak verification.
+    let wrong_sum = Pk3DownloadTarget {
+        local: "etmain/dlcache/bad.pk3",
+        expected_checksum: Some(checksum ^ 1),
+        ..target
+    };
+    let err = download_pk3(&offer, &wrong_sum, &home, 64 << 20, &cancel, &mut |_| {})
+        .expect_err("checksum mismatch");
+    assert!(err.is_checksum_mismatch(), "{err}");
+    assert!(!home.join("etmain/dlcache/bad.pk3").exists());
+
+    stop.store(true, Ordering::Relaxed);
+    assert!(game_loop.join().unwrap(), "router took over the socket");
+    let _ = std::fs::remove_dir_all(&server_dir);
+    let _ = std::fs::remove_dir_all(&home);
+}
