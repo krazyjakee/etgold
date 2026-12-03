@@ -1,4 +1,5 @@
-//! Optional ETGold AI-upscaled HD texture pack, downloaded from a configured release host.
+//! Optional ETGold AI-upscaled HD texture pack and authored PBR sidecar pack, downloaded from a
+//! configured release host.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Write};
@@ -23,6 +24,7 @@ use crate::ui::theme::{
 const PACK_DIR_NAME: &str = "etgold-hd";
 pub(crate) const PBR_PACK_DIR_NAME: &str = "etgold-pbr";
 const PAK_FILENAME: &str = "z_etgold_hd_v1.pk3";
+pub(crate) const PBR_PAK_FILENAME: &str = "z_etgold_pbr_v1.pk3";
 
 /// Hosted HTTPS URL for `z_etgold_hd_v1.pk3` on ETGold's Cloudflare R2 mirror.
 /// Override with `ETGOLD_HD_PACK_URL` at runtime for local/staging testing.
@@ -32,9 +34,19 @@ const HOSTED_PACK_BYTES: Option<u64> = Some(540_418_257);
 const HOSTED_PACK_SHA256: Option<&str> =
     Some("f61c4d2474169f825d2e5f91749430a128545bf624bd9ad433f51ff0cd450e9f");
 
+/// Optional hosted HTTPS URL for `z_etgold_pbr_v1.pk3` (unconfigured until pilot sign-off).
+/// Override with `ETGOLD_PBR_PACK_URL` / `ETGOLD_PBR_PACK_BYTES` / `ETGOLD_PBR_PACK_SHA256`.
+const HOSTED_PBR_DOWNLOAD_URL: Option<&str> = None;
+const HOSTED_PBR_PACK_BYTES: Option<u64> = None;
+const HOSTED_PBR_PACK_SHA256: Option<&str> = None;
+
 const ENV_DOWNLOAD_URL: &str = "ETGOLD_HD_PACK_URL";
 const ENV_PACK_BYTES: &str = "ETGOLD_HD_PACK_BYTES";
 const ENV_PACK_SHA256: &str = "ETGOLD_HD_PACK_SHA256";
+
+const ENV_PBR_DOWNLOAD_URL: &str = "ETGOLD_PBR_PACK_URL";
+const ENV_PBR_PACK_BYTES: &str = "ETGOLD_PBR_PACK_BYTES";
+const ENV_PBR_PACK_SHA256: &str = "ETGOLD_PBR_PACK_SHA256";
 
 const MIB: f64 = 1024.0 * 1024.0;
 
@@ -45,26 +57,67 @@ pub(super) struct PackRelease {
     pub(super) sha256: String,
 }
 
-pub(super) fn configured_release() -> Option<PackRelease> {
-    let url = std::env::var(ENV_DOWNLOAD_URL)
-        .ok()
-        .map(|value| value.trim().to_owned())
+fn parse_release_inputs(
+    env_url: Option<&str>,
+    env_bytes: Option<&str>,
+    env_sha256: Option<&str>,
+    hosted_url: Option<&str>,
+    hosted_bytes: Option<u64>,
+    hosted_sha256: Option<&str>,
+) -> Option<(PackRelease, bool)> {
+    let env_url_trimmed = env_url
+        .map(str::trim)
         .filter(|value| !value.is_empty())
-        .or_else(|| HOSTED_DOWNLOAD_URL.map(str::to_owned))?;
+        .map(str::to_owned);
+    let allow_local_http = env_url_trimmed
+        .as_deref()
+        .is_some_and(is_local_dev_http_url);
+    let url = env_url_trimmed.or_else(|| hosted_url.map(str::to_owned))?;
 
-    let bytes = std::env::var(ENV_PACK_BYTES)
-        .ok()
+    let bytes = env_bytes
         .and_then(|value| value.trim().parse::<u64>().ok())
-        .or(HOSTED_PACK_BYTES)
+        .or(hosted_bytes)
         .filter(|&size| size > 0)?;
 
-    let sha256 = std::env::var(ENV_PACK_SHA256)
-        .ok()
+    let sha256 = env_sha256
         .map(|value| value.trim().to_ascii_lowercase())
         .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
-        .or_else(|| HOSTED_PACK_SHA256.map(str::to_ascii_lowercase))?;
+        .or_else(|| hosted_sha256.map(str::to_ascii_lowercase))?;
 
-    Some(PackRelease { url, bytes, sha256 })
+    Some((PackRelease { url, bytes, sha256 }, allow_local_http))
+}
+
+fn read_release_from_env(
+    url_var: &str,
+    bytes_var: &str,
+    sha256_var: &str,
+    hosted_url: Option<&str>,
+    hosted_bytes: Option<u64>,
+    hosted_sha256: Option<&str>,
+) -> Option<(PackRelease, bool)> {
+    let env_url = std::env::var(url_var).ok();
+    let env_bytes = std::env::var(bytes_var).ok();
+    let env_sha256 = std::env::var(sha256_var).ok();
+    parse_release_inputs(
+        env_url.as_deref(),
+        env_bytes.as_deref(),
+        env_sha256.as_deref(),
+        hosted_url,
+        hosted_bytes,
+        hosted_sha256,
+    )
+}
+
+pub(super) fn configured_release() -> Option<PackRelease> {
+    read_release_from_env(
+        ENV_DOWNLOAD_URL,
+        ENV_PACK_BYTES,
+        ENV_PACK_SHA256,
+        HOSTED_DOWNLOAD_URL,
+        HOSTED_PACK_BYTES,
+        HOSTED_PACK_SHA256,
+    )
+    .map(|(release, _)| release)
 }
 
 pub(super) fn has_configured_release() -> bool {
@@ -81,7 +134,150 @@ fn is_local_dev_http_url(url: &str) -> bool {
     url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Configuration and lifecycle helpers for the optional cosmetic PBR sidecar pack
+/// (`z_etgold_pbr_v1.pk3`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PbrPackConfig {
+    pub(crate) dir_name: &'static str,
+    pub(crate) pak_filename: &'static str,
+    pub(crate) release: Option<PackRelease>,
+    pub(crate) allow_local_http: bool,
+}
+
+impl Default for PbrPackConfig {
+    fn default() -> Self {
+        Self::with_release(None, false)
+    }
+}
+
+impl PbrPackConfig {
+    /// Builds a [`PbrPackConfig`] with an explicit optional release (useful for offline or
+    /// deterministic testing).
+    #[must_use]
+    pub(crate) fn with_release(release: Option<PackRelease>, allow_local_http: bool) -> Self {
+        Self {
+            dir_name: PBR_PACK_DIR_NAME,
+            pak_filename: PBR_PAK_FILENAME,
+            release,
+            allow_local_http,
+        }
+    }
+
+    /// Reads the PBR pack download configuration from environment overrides or compiled defaults,
+    /// returning an unconfigured `release: None` when no mirror URL is set.
+    #[must_use]
+    pub(crate) fn from_env() -> Self {
+        match read_release_from_env(
+            ENV_PBR_DOWNLOAD_URL,
+            ENV_PBR_PACK_BYTES,
+            ENV_PBR_PACK_SHA256,
+            HOSTED_PBR_DOWNLOAD_URL,
+            HOSTED_PBR_PACK_BYTES,
+            HOSTED_PBR_PACK_SHA256,
+        ) {
+            Some((release, allow_local_http)) => {
+                Self::with_release(Some(release), allow_local_http)
+            }
+            None => Self::default(),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn is_configured(&self) -> bool {
+        self.release.is_some()
+    }
+
+    fn root(&self, home: &Path) -> PathBuf {
+        pack_root_for(home, self.dir_name)
+    }
+
+    fn expected_bytes(&self) -> Option<u64> {
+        self.release
+            .as_ref()
+            .map(|release| release.bytes)
+            .or(HOSTED_PBR_PACK_BYTES)
+    }
+
+    /// Inspects the on-disk state of the cosmetic PBR sidecar pack under `home`.
+    ///
+    /// Unlike `etgold-hd`, manually placed `.pk3` packs under `etgold-pbr/installed/` are active
+    /// by default unless a `disabled` marker file exists.
+    #[must_use]
+    pub(crate) fn status(&self, home: &Path) -> PackStatus {
+        let root = self.root(home);
+        let installed = root.join("installed");
+        if !installed.exists() {
+            return if root.join("staging").exists() {
+                PackStatus::Incomplete
+            } else {
+                PackStatus::Missing
+            };
+        }
+        let expected = self.expected_bytes();
+        let managed_pak = installed.join(self.pak_filename);
+        let pak_valid = if managed_pak.exists() {
+            managed_pak.metadata().is_ok_and(|meta| {
+                meta.is_file() && expected.map_or(meta.len() > 0, |size| meta.len() == size)
+            })
+        } else if expected.is_none() {
+            !list_pk3s_descending(&installed).is_empty()
+        } else {
+            false
+        };
+        if !pak_valid {
+            return PackStatus::Incomplete;
+        }
+        if root.join("disabled").is_file() {
+            PackStatus::Disabled
+        } else {
+            PackStatus::Enabled
+        }
+    }
+
+    /// Returns `true` when an older or size-mismatched `z_etgold_pbr_v1.pk3` is present in
+    /// `installed/` and needs to be re-downloaded to match the configured release.
+    #[must_use]
+    pub(crate) fn has_outdated_installed_pak(&self, home: &Path) -> bool {
+        !home.as_os_str().is_empty()
+            && self.status(home) == PackStatus::Incomplete
+            && self
+                .root(home)
+                .join("installed")
+                .join(self.pak_filename)
+                .is_file()
+    }
+
+    pub(crate) fn apply_edit(&self, home: &Path, edit: PackEdit) -> io::Result<()> {
+        let root = self.root(home);
+        let _lock = lock_pack(&root)?;
+        let disabled = root.join("disabled");
+        let enabled = root.join("enabled");
+        match edit {
+            PackEdit::Enable => match self.status(home) {
+                PackStatus::Enabled | PackStatus::Disabled => missing_ok(fs::remove_file(disabled)),
+                _ => Err(io::Error::other(
+                    "The PBR sidecar pack must be installed first.",
+                )),
+            },
+            PackEdit::Disable => {
+                if root.join("installed").exists() {
+                    missing_ok(fs::remove_file(enabled))?;
+                    File::create(disabled).map(drop)
+                } else {
+                    Ok(())
+                }
+            }
+            PackEdit::Remove => {
+                missing_ok(fs::remove_file(disabled))?;
+                missing_ok(fs::remove_file(enabled))?;
+                missing_ok(fs::remove_dir_all(root.join("installed")))?;
+                missing_ok(fs::remove_dir_all(root.join("staging")))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PackStatus {
     Missing,
     Incomplete,
@@ -89,8 +285,12 @@ pub(super) enum PackStatus {
     Enabled,
 }
 
+fn pack_root_for(home: &Path, dir_name: &str) -> PathBuf {
+    home.join("etgold-packs").join(dir_name)
+}
+
 fn pack_root(home: &Path) -> PathBuf {
-    home.join("etgold-packs").join(PACK_DIR_NAME)
+    pack_root_for(home, PACK_DIR_NAME)
 }
 
 pub(super) fn pack_status(home: &Path) -> PackStatus {
@@ -158,7 +358,8 @@ fn list_pk3s_descending(dir: &Path) -> Vec<PathBuf> {
 /// Discovers optional cosmetic PBR sidecar `.pk3` archives under `<home>/etgold-packs/`
 /// strictly outside `etgold_vfs::Vfs` pure-server checksums:
 ///
-/// 1. `<home>/etgold-packs/etgold-pbr/installed/*.pk3` (highest `.pk3` precedence),
+/// 1. `<home>/etgold-packs/etgold-pbr/installed/*.pk3` (highest `.pk3` precedence, unless
+///    `<home>/etgold-packs/etgold-pbr/disabled` is present),
 /// 2. `<home>/etgold-packs/etgold-hd/installed/*.pk3` when the HD pack is enabled
 ///    (`<home>/etgold-packs/etgold-hd/enabled` is present).
 #[must_use]
@@ -167,7 +368,11 @@ pub(crate) fn cosmetic_pbr_pack_paks(home: &Path) -> Vec<PathBuf> {
         return Vec::new();
     }
     let packs_root = home.join("etgold-packs");
-    let mut paks = list_pk3s_descending(&packs_root.join(PBR_PACK_DIR_NAME).join("installed"));
+    let mut paks = Vec::new();
+    let pbr_root = packs_root.join(PBR_PACK_DIR_NAME);
+    if !pbr_root.join("disabled").is_file() {
+        paks.extend(list_pk3s_descending(&pbr_root.join("installed")));
+    }
     let hd_root = packs_root.join(PACK_DIR_NAME);
     if hd_root.join("enabled").is_file() {
         paks.extend(list_pk3s_descending(&hd_root.join("installed")));
@@ -248,6 +453,42 @@ impl PackEdit {
 }
 
 #[derive(Clone, Copy)]
+enum PackKind {
+    Hd,
+    Pbr,
+}
+
+impl PackKind {
+    const fn worker_name(self) -> &'static str {
+        match self {
+            Self::Hd => "etgold-hd-textures",
+            Self::Pbr => "etgold-pbr-sidecars",
+        }
+    }
+
+    const fn install_fail_msg(self) -> &'static str {
+        match self {
+            Self::Hd => "Could not install HD textures",
+            Self::Pbr => "Could not install PBR sidecar pack",
+        }
+    }
+
+    const fn installing_label(self) -> &'static str {
+        match self {
+            Self::Hd => "Installing HD textures…",
+            Self::Pbr => "Installing PBR sidecar pack…",
+        }
+    }
+
+    const fn pending_label(self) -> &'static str {
+        match self {
+            Self::Hd => "Finishing texture pack changes…",
+            Self::Pbr => "Finishing PBR pack changes…",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 enum InstallProgress {
     Downloading { bytes: u64, total: u64 },
     Verifying,
@@ -272,38 +513,41 @@ impl Drop for InstallJob {
     }
 }
 
-/// Shared installation state for onboarding and Options.
-#[derive(Resource, Default)]
-pub struct HdTextures {
+#[derive(Default)]
+struct PackSlot {
     job: Option<InstallJob>,
     pending_edit: Option<(PathBuf, PackEdit)>,
     error: Option<String>,
 }
 
-impl HdTextures {
-    pub(super) fn is_busy(&self) -> bool {
+impl PackSlot {
+    fn is_busy(&self) -> bool {
         self.job.is_some() || self.pending_edit.is_some()
     }
 
-    pub(super) fn is_cancelling(&self) -> bool {
+    fn is_cancelling(&self) -> bool {
         self.job
             .as_ref()
             .is_some_and(|job| job.cancel.load(Ordering::Relaxed))
     }
 
-    pub(super) fn request_edit(&mut self, home: &Path, edit: PackEdit) {
+    fn request_edit(&mut self, home: &Path, edit: PackEdit) {
         self.error = None;
         self.pending_edit = Some((home.to_path_buf(), edit));
     }
 
-    pub(super) fn start_install(&mut self, home: &Path) {
+    fn start_install(
+        &mut self,
+        kind: PackKind,
+        home: &Path,
+        dir_name: &'static str,
+        pak_filename: &'static str,
+        release: PackRelease,
+        allow_local_http: bool,
+    ) {
         if self.is_busy() {
             return;
         }
-        let Some(release) = configured_release() else {
-            self.error = Some("HD texture pack download URL is not configured yet.".to_owned());
-            return;
-        };
         self.error = None;
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -312,9 +556,18 @@ impl HdTextures {
         let worker_home = home.clone();
         let total = release.bytes;
         let worker = std::thread::Builder::new()
-            .name("etgold-hd-textures".into())
+            .name(kind.worker_name().into())
             .spawn(move || {
-                let result = install_pack(&worker_home, &release, &worker_cancel, &tx);
+                let result = install_pack(
+                    kind,
+                    &worker_home,
+                    dir_name,
+                    pak_filename,
+                    &release,
+                    allow_local_http,
+                    &worker_cancel,
+                    &tx,
+                );
                 let _ = tx.send(InstallUpdate::Finished(result));
             });
         match worker {
@@ -326,11 +579,11 @@ impl HdTextures {
                     progress: InstallProgress::Downloading { bytes: 0, total },
                 });
             }
-            Err(err) => self.report_error("Could not start texture download", &err),
+            Err(err) => self.report_error("Could not start pack download", &err),
         }
     }
 
-    fn poll_install(&mut self) {
+    fn poll_install(&mut self, kind: PackKind) {
         let Some(job) = self.job.as_mut() else {
             return;
         };
@@ -353,7 +606,7 @@ impl HdTextures {
         if !cancelled {
             match result {
                 Ok(()) => self.request_edit(&home, PackEdit::Enable),
-                Err(err) => self.report_error("Could not install HD textures", &err),
+                Err(err) => self.report_error(kind.install_fail_msg(), &err),
             }
         }
     }
@@ -361,6 +614,76 @@ impl HdTextures {
     fn report_error(&mut self, message: &str, err: &io::Error) {
         tracing::warn!(%err, "{message}");
         self.error = Some(format!("{message}. {err}"));
+    }
+}
+
+/// Shared installation state for onboarding and Options (both HD textures and PBR sidecars).
+#[derive(Resource, Default)]
+pub struct HdTextures {
+    hd: PackSlot,
+    pbr: PackSlot,
+}
+
+impl HdTextures {
+    pub(super) fn is_busy(&self) -> bool {
+        self.hd.is_busy()
+    }
+
+    pub(super) fn is_cancelling(&self) -> bool {
+        self.hd.is_cancelling()
+    }
+
+    pub(super) fn request_edit(&mut self, home: &Path, edit: PackEdit) {
+        self.hd.request_edit(home, edit);
+    }
+
+    pub(super) fn start_install(&mut self, home: &Path) {
+        if self.hd.is_busy() {
+            return;
+        }
+        let Some((release, allow_local_http)) = read_release_from_env(
+            ENV_DOWNLOAD_URL,
+            ENV_PACK_BYTES,
+            ENV_PACK_SHA256,
+            HOSTED_DOWNLOAD_URL,
+            HOSTED_PACK_BYTES,
+            HOSTED_PACK_SHA256,
+        ) else {
+            self.hd.error = Some("HD texture pack download URL is not configured yet.".to_owned());
+            return;
+        };
+        self.hd.start_install(
+            PackKind::Hd,
+            home,
+            PACK_DIR_NAME,
+            PAK_FILENAME,
+            release,
+            allow_local_http,
+        );
+    }
+
+    pub(super) fn pbr_request_edit(&mut self, home: &Path, edit: PackEdit) {
+        self.pbr.request_edit(home, edit);
+    }
+
+    pub(super) fn start_pbr_install(&mut self, home: &Path) {
+        if self.pbr.is_busy() {
+            return;
+        }
+        let config = PbrPackConfig::from_env();
+        let Some(release) = config.release else {
+            self.pbr.error =
+                Some("PBR sidecar pack download URL is not configured yet.".to_owned());
+            return;
+        };
+        self.pbr.start_install(
+            PackKind::Pbr,
+            home,
+            config.dir_name,
+            config.pak_filename,
+            release,
+            config.allow_local_http,
+        );
     }
 }
 
@@ -403,29 +726,49 @@ fn copy_exact(
     output.sync_all()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn install_pack(
+    kind: PackKind,
     home: &Path,
+    dir_name: &str,
+    pak_filename: &str,
     release: &PackRelease,
+    allow_local_http: bool,
     cancel: &AtomicBool,
     tx: &mpsc::Sender<InstallUpdate>,
 ) -> io::Result<()> {
-    let root = pack_root(home);
+    let root = pack_root_for(home, dir_name);
     let _lock = lock_pack(&root)?;
-    if matches!(
-        pack_status(home),
-        PackStatus::Enabled | PackStatus::Disabled
-    ) {
+    let already_installed = match kind {
+        PackKind::Hd => matches!(
+            pack_status(home),
+            PackStatus::Enabled | PackStatus::Disabled
+        ),
+        PackKind::Pbr => matches!(
+            PbrPackConfig::from_env().status(home),
+            PackStatus::Enabled | PackStatus::Disabled
+        ),
+    };
+    if already_installed {
         return Ok(());
     }
     let staging = root.join("staging");
     missing_ok(fs::remove_dir_all(&staging))?;
     fs::create_dir(&staging)?;
     let result = (|| {
-        download_and_verify(&staging, release, cancel, tx)?;
+        download_and_verify(
+            &staging,
+            pak_filename,
+            release,
+            allow_local_http,
+            cancel,
+            tx,
+        )?;
         check_cancel(cancel)?;
         let _ = tx.send(InstallUpdate::Progress(InstallProgress::Installing));
         let installed = root.join("installed");
         missing_ok(fs::remove_file(root.join("enabled")))?;
+        missing_ok(fs::remove_file(root.join("disabled")))?;
         missing_ok(fs::remove_dir_all(&installed))?;
         fs::rename(&staging, installed)
     })();
@@ -437,13 +780,13 @@ fn install_pack(
 
 fn download_and_verify(
     staging: &Path,
+    pak_filename: &str,
     release: &PackRelease,
+    allow_local_http: bool,
     cancel: &AtomicBool,
     tx: &mpsc::Sender<InstallUpdate>,
 ) -> io::Result<()> {
     check_cancel(cancel)?;
-    let allow_local_http =
-        std::env::var_os(ENV_DOWNLOAD_URL).is_some() && is_local_dev_http_url(&release.url);
     let agent = ureq::Agent::config_builder()
         .https_only(!allow_local_http)
         .max_redirects(5)
@@ -459,7 +802,7 @@ fn download_and_verify(
             response.status()
         )));
     }
-    let pak_path = staging.join(PAK_FILENAME);
+    let pak_path = staging.join(pak_filename);
     let mut last_update = Instant::now();
     let total = release.bytes;
     copy_exact(
@@ -480,14 +823,14 @@ fn download_and_verify(
     let _ = tx.send(InstallUpdate::Progress(InstallProgress::Verifying));
     if etgold_vfs::file_sha256_hex(&pak_path).map_err(io::Error::other)? != release.sha256 {
         return Err(io::Error::other(
-            "HD texture pack failed SHA-256 verification.",
+            "Texture pack failed SHA-256 verification.",
         ));
     }
     // Validate the downloaded .pk3 is a readable ZIP archive before installing.
     let archive =
         ZipArchive::new(BufReader::new(File::open(&pak_path)?)).map_err(io::Error::other)?;
     if archive.is_empty() {
-        return Err(io::Error::other("Downloaded HD texture pack is empty."));
+        return Err(io::Error::other("Downloaded texture pack is empty."));
     }
     Ok(())
 }
@@ -506,48 +849,80 @@ pub(super) fn update_hd_textures_system(
     mut session: Option<ResMut<ClientGameSession>>,
     mut texture_cache: Option<ResMut<TextureCache>>,
 ) {
-    if pack.job.is_some() {
-        pack.poll_install();
+    if pack.hd.job.is_some() {
+        pack.hd.poll_install(PackKind::Hd);
     }
-    if pack.job.is_some() || !can_manage(*screen.get(), session.as_deref()) {
+    if pack.pbr.job.is_some() {
+        pack.pbr.poll_install(PackKind::Pbr);
+    }
+    if !can_manage(*screen.get(), session.as_deref()) {
         return;
     }
-    let Some((home, edit)) = pack.pending_edit.take() else {
-        return;
-    };
-    let was_enabled = pack_status(&home) == PackStatus::Enabled;
-    // Release the mounted archive handles before removing the files.
-    let remove_after_reload = was_enabled && matches!(edit, PackEdit::Remove);
-    let current_edit = if remove_after_reload {
-        PackEdit::Disable
-    } else {
-        edit
-    };
-    let result = current_edit.apply(&home);
-    if let Err(err) = &result {
-        pack.report_error("Could not update HD textures", err);
-    }
-    if was_enabled != (pack_status(&home) == PackStatus::Enabled)
-        && *screen.get() != UiScreen::FirstLaunchWizard
-        && let Some(session) = session.as_deref_mut()
-        && let Some(vfs) = session.vfs.as_deref()
-        && vfs.config().home_path == home
+
+    if pack.hd.job.is_none()
+        && let Some((home, edit)) = pack.hd.pending_edit.take()
     {
-        let config = vfs.config().clone();
-        if crate::config::mount_vfs(&mut commands, session, &config) {
-            if let Some(cache) = texture_cache.as_deref_mut() {
-                cache.clear();
-            }
+        let was_enabled = pack_status(&home) == PackStatus::Enabled;
+        // Release the mounted archive handles before removing the files.
+        let remove_after_reload = was_enabled && matches!(edit, PackEdit::Remove);
+        let current_edit = if remove_after_reload {
+            PackEdit::Disable
         } else {
-            pack.report_error(
-                "Could not reload game assets",
-                &io::Error::other("Restart ETGold to apply the texture pack setting."),
-            );
-            return;
+            edit
+        };
+        let result = current_edit.apply(&home);
+        if let Err(err) = &result {
+            pack.hd.report_error("Could not update HD textures", err);
+        }
+        if was_enabled != (pack_status(&home) == PackStatus::Enabled)
+            && *screen.get() != UiScreen::FirstLaunchWizard
+            && let Some(session) = session.as_deref_mut()
+            && let Some(vfs) = session.vfs.as_deref()
+            && vfs.config().home_path == home
+        {
+            let config = vfs.config().clone();
+            if crate::config::mount_vfs(&mut commands, session, &config) {
+                if let Some(cache) = texture_cache.as_deref_mut() {
+                    cache.clear();
+                }
+            } else {
+                pack.hd.report_error(
+                    "Could not reload game assets",
+                    &io::Error::other("Restart ETGold to apply the texture pack setting."),
+                );
+                return;
+            }
+        }
+        if remove_after_reload && result.is_ok() {
+            pack.request_edit(&home, PackEdit::Remove);
         }
     }
-    if remove_after_reload && result.is_ok() {
-        pack.request_edit(&home, PackEdit::Remove);
+
+    if pack.pbr.job.is_none()
+        && let Some((home, edit)) = pack.pbr.pending_edit.take()
+    {
+        let config = PbrPackConfig::from_env();
+        let was_enabled = config.status(&home) == PackStatus::Enabled;
+        // Drop cached ZipArchive file handles before deleting installed `.pk3` files.
+        let remove_after_clear = was_enabled && matches!(edit, PackEdit::Remove);
+        let current_edit = if remove_after_clear {
+            PackEdit::Disable
+        } else {
+            edit
+        };
+        let result = config.apply_edit(&home, current_edit);
+        if let Err(err) = &result {
+            pack.pbr
+                .report_error("Could not update PBR sidecar pack", err);
+        } else if was_enabled != (config.status(&home) == PackStatus::Enabled)
+            && let Some(cache) = texture_cache.as_deref_mut()
+        {
+            cache.clear();
+            cache.configure_visual_lab(false, None);
+        }
+        if remove_after_clear && result.is_ok() {
+            pack.pbr_request_edit(&home, PackEdit::Remove);
+        }
     }
 }
 
@@ -567,8 +942,24 @@ pub(super) fn render_pack_info(ui: &mut egui::Ui) {
     }
 }
 
-pub(super) fn render_install_status(ui: &mut egui::Ui, pack: &HdTextures) {
-    if let Some(job) = &pack.job {
+fn render_pbr_pack_info(ui: &mut egui::Ui, config: &PbrPackConfig) {
+    ui.label("ETGold Authored PBR Sidecar Pack");
+    ui.label("Normal, roughness, metallic, height, and AO maps for stock Wolf:ET maps.");
+    if let Some(release) = &config.release {
+        ui.label(format!(
+            "Download size · {:.1} MiB",
+            release.bytes as f64 / MIB
+        ));
+    } else {
+        ui.colored_label(
+            egui_colors::TEXT_MUTED,
+            "Hosted PBR pack URL not configured yet (manual .pk3 install supported).",
+        );
+    }
+}
+
+fn render_slot_install_status(ui: &mut egui::Ui, slot: &PackSlot, kind: PackKind) {
+    if let Some(job) = &slot.job {
         ui.ctx().request_repaint_after(Duration::from_millis(100));
         if job.cancel.load(Ordering::Relaxed) {
             ui.label("Cancelling download…");
@@ -595,19 +986,101 @@ pub(super) fn render_install_status(ui: &mut egui::Ui, pack: &HdTextures) {
                     ui.label("Verifying download…");
                 }
                 InstallProgress::Installing => {
-                    ui.label("Installing HD textures…");
+                    ui.label(kind.installing_label());
                 }
             }
             if et_cancel_button(ui, "CANCEL DOWNLOAD", egui::vec2(160.0, 24.0)).clicked() {
                 job.cancel.store(true, Ordering::Relaxed);
             }
         }
-    } else if pack.pending_edit.is_some() {
-        ui.label("Finishing texture pack changes…");
+    } else if slot.pending_edit.is_some() {
+        ui.label(kind.pending_label());
     }
-    if let Some(error) = &pack.error {
+    if let Some(error) = &slot.error {
         ui.colored_label(egui_colors::ACCENT_CRIMSON, error);
     }
+}
+
+pub(super) fn render_install_status(ui: &mut egui::Ui, pack: &HdTextures) {
+    render_slot_install_status(ui, &pack.hd, PackKind::Hd);
+}
+
+fn render_pbr_options(
+    ui: &mut egui::Ui,
+    pack: &mut HdTextures,
+    home: Option<&Path>,
+    can_manage: bool,
+) {
+    let config = PbrPackConfig::from_env();
+    et_subwindow(ui, "PBR SIDECAR PACK", |ui| {
+        render_pbr_pack_info(ui, &config);
+        ui.label("Strictly cosmetic — safe on sv_pure 1 servers.");
+        let Some(home) = home else {
+            ui.label("Set up the base game to manage PBR sidecars.");
+            return;
+        };
+
+        let status = config.status(home);
+        let outdated = config.has_outdated_installed_pak(home);
+        let has_download = config.is_configured();
+        if pack.pbr.job.is_none() {
+            match status {
+                PackStatus::Missing => {
+                    ui.label("Not installed");
+                }
+                PackStatus::Incomplete => {
+                    let msg = if outdated {
+                        "Update available — re-download required to activate latest PBR pack"
+                    } else {
+                        "Installation incomplete"
+                    };
+                    ui.colored_label(egui_colors::ACCENT_GOLD, msg);
+                }
+                PackStatus::Disabled => {
+                    ui.label("Installed · Disabled");
+                }
+                PackStatus::Enabled => {
+                    ui.colored_label(egui_colors::ACCENT_COMPATIBLE, "Installed · Enabled");
+                }
+            }
+        }
+        render_slot_install_status(ui, &pack.pbr, PackKind::Pbr);
+        if !can_manage {
+            ui.label("Return to the main menu to manage PBR sidecars.");
+        }
+        ui.add_enabled_ui(can_manage && !pack.pbr.is_busy(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let size = egui::vec2(152.0, 24.0);
+                match status {
+                    PackStatus::Missing | PackStatus::Incomplete => {
+                        let label = if outdated {
+                            "UPDATE & ENABLE"
+                        } else {
+                            "INSTALL & ENABLE"
+                        };
+                        ui.add_enabled_ui(has_download, |ui| {
+                            if et_primary_button(ui, label, size).clicked() {
+                                pack.start_pbr_install(home);
+                            }
+                        });
+                    }
+                    PackStatus::Disabled => {
+                        if et_primary_button(ui, "ENABLE", size).clicked() {
+                            pack.pbr_request_edit(home, PackEdit::Enable);
+                        }
+                    }
+                    PackStatus::Enabled => {
+                        if et_button(ui, "DISABLE", size).clicked() {
+                            pack.pbr_request_edit(home, PackEdit::Disable);
+                        }
+                    }
+                }
+                if status != PackStatus::Missing && et_cancel_button(ui, "REMOVE", size).clicked() {
+                    pack.pbr_request_edit(home, PackEdit::Remove);
+                }
+            });
+        });
+    });
 }
 
 pub(super) fn render_options(
@@ -628,7 +1101,7 @@ pub(super) fn render_options(
         let status = pack_status(home);
         let outdated = has_outdated_installed_pak(home);
         let has_download = has_configured_release();
-        if pack.job.is_none() {
+        if pack.hd.job.is_none() {
             match status {
                 PackStatus::Missing => {
                     ui.label("Not installed");
@@ -700,4 +1173,175 @@ pub(super) fn render_options(
             });
         });
     });
+
+    ui.add_space(6.0);
+    render_pbr_options(ui, pack, home, can_manage);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempHome(PathBuf);
+
+    impl TempHome {
+        fn new(label: &str) -> Self {
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "etgold-hd-pbr-ui-{label}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create temp home");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn pbr_pack_config_degrades_gracefully_without_mirror_url() {
+        let home = TempHome::new("unconfigured");
+        let cfg = PbrPackConfig::default();
+        assert!(!cfg.is_configured());
+        assert_eq!(cfg.dir_name, PBR_PACK_DIR_NAME);
+        assert_eq!(cfg.pak_filename, PBR_PAK_FILENAME);
+        assert_eq!(cfg.status(&home.0), PackStatus::Missing);
+        assert!(!cfg.has_outdated_installed_pak(&home.0));
+
+        // Attempting to start an install without a mirror URL records a clear error without
+        // spawning threads or panicking.
+        let mut state = HdTextures::default();
+        if !PbrPackConfig::from_env().is_configured() {
+            state.start_pbr_install(&home.0);
+            assert!(state.pbr.error.is_some());
+            assert!(!state.pbr.is_busy());
+        }
+    }
+
+    #[test]
+    fn pbr_pack_toggle_and_remove_update_status_and_cosmetic_discovery() {
+        let home = TempHome::new("toggle");
+        let cfg = PbrPackConfig::default();
+        let pak_path = home
+            .0
+            .join("etgold-packs")
+            .join(PBR_PACK_DIR_NAME)
+            .join("installed")
+            .join(PBR_PAK_FILENAME);
+        fs::create_dir_all(pak_path.parent().expect("parent")).expect("mkdir");
+        fs::write(&pak_path, b"PK\x03\x04dummy").expect("write pak");
+
+        assert_eq!(cfg.status(&home.0), PackStatus::Enabled);
+        assert_eq!(cosmetic_pbr_pack_paks(&home.0), vec![pak_path.clone()]);
+
+        cfg.apply_edit(&home.0, PackEdit::Disable)
+            .expect("disable pbr");
+        assert_eq!(cfg.status(&home.0), PackStatus::Disabled);
+        assert!(cosmetic_pbr_pack_paks(&home.0).is_empty());
+        assert!(pak_path.is_file());
+
+        cfg.apply_edit(&home.0, PackEdit::Enable)
+            .expect("enable pbr");
+        assert_eq!(cfg.status(&home.0), PackStatus::Enabled);
+        assert_eq!(cosmetic_pbr_pack_paks(&home.0), vec![pak_path.clone()]);
+
+        cfg.apply_edit(&home.0, PackEdit::Remove)
+            .expect("remove pbr");
+        assert_eq!(cfg.status(&home.0), PackStatus::Missing);
+        assert!(cosmetic_pbr_pack_paks(&home.0).is_empty());
+        assert!(!pak_path.exists());
+    }
+
+    #[test]
+    fn pbr_pack_status_detects_outdated_or_size_mismatched_pak() {
+        let home = TempHome::new("outdated");
+        let cfg = PbrPackConfig::with_release(
+            Some(PackRelease {
+                url: "https://mirror.etgold.app/packs/z_etgold_pbr_v1.pk3".to_owned(),
+                bytes: 64,
+                sha256: "a".repeat(64),
+            }),
+            false,
+        );
+        assert!(cfg.is_configured());
+
+        let pak_path = home
+            .0
+            .join("etgold-packs")
+            .join(PBR_PACK_DIR_NAME)
+            .join("installed")
+            .join(PBR_PAK_FILENAME);
+        fs::create_dir_all(pak_path.parent().expect("parent")).expect("mkdir");
+        fs::write(&pak_path, vec![1u8; 16]).expect("write mismatched pak");
+
+        assert_eq!(cfg.status(&home.0), PackStatus::Incomplete);
+        assert!(cfg.has_outdated_installed_pak(&home.0));
+
+        fs::write(&pak_path, vec![1u8; 64]).expect("write matching pak");
+        assert_eq!(cfg.status(&home.0), PackStatus::Enabled);
+        assert!(!cfg.has_outdated_installed_pak(&home.0));
+    }
+
+    #[test]
+    fn pbr_pack_enable_before_install_fails_cleanly() {
+        let home = TempHome::new("missing-enable");
+        let cfg = PbrPackConfig::default();
+        let err = cfg
+            .apply_edit(&home.0, PackEdit::Enable)
+            .expect_err("cannot enable uninstalled PBR pack");
+        assert!(err.to_string().contains("installed first"));
+    }
+
+    #[test]
+    fn release_input_parser_validates_url_size_sha256_and_local_http() {
+        let valid_sha = "ABCDEF0123456789".repeat(4);
+        let parsed = parse_release_inputs(
+            Some("http://127.0.0.1:8080/z_etgold_pbr_v1.pk3"),
+            Some("4096"),
+            Some(&valid_sha),
+            None,
+            None,
+            None,
+        )
+        .expect("valid local release");
+        assert_eq!(parsed.0.bytes, 4096);
+        assert_eq!(parsed.0.sha256, valid_sha.to_ascii_lowercase());
+        assert!(parsed.1);
+
+        assert!(
+            parse_release_inputs(Some("  "), Some("4096"), Some(&valid_sha), None, None, None)
+                .is_none()
+        );
+        assert!(
+            parse_release_inputs(
+                Some("https://mirror.etgold.app/pbr.pk3"),
+                Some("0"),
+                Some(&valid_sha),
+                None,
+                None,
+                None,
+            )
+            .is_none()
+        );
+        assert!(
+            parse_release_inputs(
+                Some("https://mirror.etgold.app/pbr.pk3"),
+                Some("4096"),
+                Some("not-hex"),
+                None,
+                None,
+                None,
+            )
+            .is_none()
+        );
+    }
 }

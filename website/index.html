@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ETGold — Modern Wolfenstein: Enemy Territory Client</title>
+  <meta
+    name="description"
+    content="Download ETGold for Windows, macOS, and Linux. Play on Classic ET 2.60b and ET:Legacy servers as well as 128-player ETGold Native battles with vehicles."
+  />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top">
+        <span class="brand-mark" aria-hidden="true">ET</span>
+        <span>ETGold</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#download">Download</a>
+        <a href="#modes">Classic &amp; 128p Native</a>
+        <a href="#hardware">2012+ Hardware</a>
+        <a href="#opensource">Open Source</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <span class="hero-badge">Free &amp; Open Source &middot; GPLv3 &middot; Protocol 84</span>
+        <h1>Wolfenstein: Enemy Territory, Ready for Today&rsquo;s Battles.</h1>
+        <p class="hero-lead">
+          Sent here by an ETGold large-battle server? Download the free native client for Windows,
+          macOS, or Linux in one click. ETGold plays on <strong>every Classic ET 2.60b and ET:Legacy
+          server</strong> with exact <code>bg_pmove</code> physics—and unlocks <strong>128-player
+          ETGold Native battles</strong> with large worlds and multi-crew vehicles.
+        </p>
+        <div class="hero-actions">
+          <a
+            class="btn btn-primary"
+            href="https://github.com/krazyjakee/etgold/releases/latest"
+          >Download Latest Release</a>
+          <a
+            class="btn btn-secondary"
+            href="https://github.com/krazyjakee/etgold"
+          >View Source on GitHub</a>
+        </div>
+        <ul class="hero-points">
+          <li>100% free &mdash; auto-detects or fetches official free W:ET base assets</li>
+          <li>Import existing <code>etkey</code> &amp; <code>etconfig.cfg</code></li>
+          <li>Runs on 2012+ GPUs (Vulkan, DirectX 12, Metal)</li>
+          <li>Zero telemetry, no accounts, no kernel anti-cheat</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="download" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2>Download ETGold</h2>
+          <p>
+            Official signed installers and portable archives are published on GitHub Releases with
+            <code>SHA256SUMS.txt</code> and GPG signatures (<code>checksums.asc</code>).
+          </p>
+        </div>
+
+        <div class="grid-3">
+          <article class="card">
+            <h3>Windows (64-bit)</h3>
+            <p>Windows 10 or newer with Vulkan or DirectX 12.</p>
+            <ul>
+              <li><code>etgold-windows-x86_64-setup.exe</code> &mdash; signed installer</li>
+              <li><code>etgold-windows-x86_64.zip</code> &mdash; portable archive</li>
+            </ul>
+            <div class="card-actions">
+              <a
+                class="btn btn-primary"
+                href="https://github.com/krazyjakee/etgold/releases/latest"
+              >Windows Builds</a>
+            </div>
+          </article>
+
+          <article class="card">
+            <h3>macOS (Apple Silicon &amp; Intel)</h3>
+            <p>Signed &amp; notarized <code>.dmg</code> for Metal-capable Macs (2012+).</p>
+            <ul>
+              <li><code>etgold-macos-aarch64.dmg</code> &mdash; Apple Silicon (M1&ndash;M4)</li>
+              <li><code>etgold-macos-x86_64.dmg</code> &mdash; Intel 64-bit</li>
+            </ul>
+            <div class="card-actions">
+              <a
+                class="btn btn-primary"
+                href="https://github.com/krazyjakee/etgold/releases/latest"
+              >macOS Builds</a>
+            </div>
+          </article>
+
+          <article class="card">
+            <h3>Linux (x86_64 &amp; aarch64)</h3>
+            <p>Native X11 and Wayland support with Vulkan; extract and run <code>./install.sh</code>.</p>
+            <ul>
+              <li><code>etgold-linux-x86_64.tgz</code> &mdash; 64-bit PC</li>
+              <li><code>etgold-linux-aarch64.tgz</code> &mdash; 64-bit ARM</li>
+            </ul>
+            <div class="card-actions">
+              <a
+                class="btn btn-primary"
+                href="https://github.com/krazyjakee/etgold/releases/latest"
+              >Linux Builds</a>
+            </div>
+          </article>
+        </div>
+
+        <div class="callout">
+          <strong>Guided First-Run Setup:</strong> Launch ETGold and pick your existing W:ET,
+          ET:Legacy, Steam, GOG, or Flatpak folder&mdash;or let the setup wizard download and
+          verify the free official id Software base assets (<code>pak0.pk3</code>,
+          <code>pak1.pk3</code>, <code>pak2.pk3</code>) automatically. You can also import your
+          <code>etkey</code> to preserve server XP.
+        </div>
+      </div>
+    </section>
+
+    <section id="modes" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2>Classic Compatibility &amp; 128-Player Native Mode</h2>
+          <p>
+            One client for both classic competitive servers and next-generation large-scale maps.
+            The dedicated server (<code>etgold-ded</code>) switches modes automatically per map.
+          </p>
+        </div>
+
+        <div class="grid-2">
+          <article class="card">
+            <h3>Classic ET 2.60b &amp; ET:Legacy Servers</h3>
+            <ul>
+              <li>Drop-in UDP <strong>Protocol 84</strong> compatibility for vanilla <code>etmain</code> and <code>legacy</code> servers.</li>
+              <li>Exact <code>f32</code> <code>bg_pmove</code> movement physics, weapons, classes, voice quick-chat, and <code>.dm_84</code> demos.</li>
+              <li>Full <code>sv_pure 1</code> checksum verification, <code>et://</code> join links, and safe FastDL + HTTPS mirror fallback.</li>
+              <li>Optional AI-upscaled HD textures &amp; cosmetic PBR sidecars remain strictly <code>sv_pure 1</code> safe.</li>
+            </ul>
+          </article>
+
+          <article class="card">
+            <h3>ETGold Native 128-Player Battles &amp; Vehicles</h3>
+            <ul>
+              <li>Scales up to <strong>128 players</strong> across large <code>.egw</code> tiled heightfield worlds such as <strong>Iron Valley</strong>.</li>
+              <li>Multi-crew drivable <strong>tanks</strong> and <strong>transport trucks</strong> with client-predicted <code>bg_vmove</code> physics.</li>
+              <li>Linked 5-sector territory control objectives with dynamic spawn-wave frontlines.</li>
+              <li>Server-side anti-ESP line-of-sight interest management and deterministic fixed-rate movement.</li>
+            </ul>
+          </article>
+        </div>
+
+        <div class="callout callout-warn">
+          <strong>Server Note:</strong> ETGold supports vanilla <code>etmain</code>,
+          ET:Legacy (<code>legacy</code>), and ETGold Native servers. Closed-source binary mods
+          (<code>etpro</code>, <code>jaymod</code>, <code>silent</code>, <code>nitmod</code>) and
+          PunkBuster are not supported.
+        </div>
+      </div>
+    </section>
+
+    <section id="hardware" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2>Built for 2012 Hardware &amp; Modern Rigs Alike</h2>
+          <p>
+            No AVX2, no 8 GB VRAM requirement, and instant switching between modern lighting
+            (<strong>ET Gold</strong>) and classic flat visibility (<strong>Classic</strong>).
+          </p>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Hardware Baseline (2012 Low Tier)</th>
+                <th>Supported Backends</th>
+                <th>Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>NVIDIA GeForce GTX 650 / 600 series (Kepler, 2012)+</td>
+                <td>Vulkan (Windows &amp; Linux)</td>
+                <td class="status-ok">Supported &middot; 1 GB VRAM budget</td>
+              </tr>
+              <tr>
+                <td>AMD Radeon HD 7750 / 7000 series (GCN 1.0, 2012)+</td>
+                <td>Vulkan (Windows &amp; Linux RADV)</td>
+                <td class="status-ok">Supported &middot; BC5 / BC7 textures</td>
+              </tr>
+              <tr>
+                <td>Intel Haswell (2013)+ Integrated &amp; Apple Metal Macs (2012+)</td>
+                <td>DirectX 12 / Vulkan / Metal</td>
+                <td class="status-ok">Supported</td>
+              </tr>
+              <tr>
+                <td>CPU &amp; Memory</td>
+                <td>64-bit <code>x86-64</code> / <code>x86-64-v2</code> or <code>aarch64</code></td>
+                <td>2 cores / 4 threads, 4 GB RAM, no AVX2 required</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="opensource" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2>Open Source &amp; Community</h2>
+          <p>
+            ETGold is written in Rust and Bevy, licensed under <strong>GPL-3.0-or-later</strong>
+            (compatible with ET:Legacy and TrenchBroom).
+          </p>
+        </div>
+
+        <div class="grid-3">
+          <article class="card card-subtle">
+            <h3>Source &amp; Releases</h3>
+            <p>Browse the Rust workspace, check CI builds, or verify release checksums.</p>
+            <div class="card-actions">
+              <a
+                class="btn btn-secondary"
+                href="https://github.com/krazyjakee/etgold/releases"
+              >All Releases</a>
+            </div>
+          </article>
+
+          <article class="card card-subtle">
+            <h3>Server Operators</h3>
+            <p>Run <code>etgold-ded</code> as a drop-in Classic server or host 128-player <code>.egw</code> maps.</p>
+            <div class="card-actions">
+              <a
+                class="btn btn-secondary"
+                href="https://github.com/krazyjakee/etgold/blob/main/docs/dedicated-server-operations.md"
+              >Server Guide</a>
+            </div>
+          </article>
+
+          <article class="card card-subtle">
+            <h3>GPLv3 License &amp; Issues</h3>
+            <p>Inspect the GPL-3.0-or-later license, report bugs, or contribute maps and mods.</p>
+            <div class="card-actions">
+              <a
+                class="btn btn-secondary"
+                href="https://github.com/krazyjakee/etgold/blob/main/LICENSE"
+              >GPLv3 License</a>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>ETGold &middot; Free &amp; Open-Source Wolfenstein: Enemy Territory Client (GPL-3.0-or-later)</span>
+      <div class="footer-links">
+        <a href="https://github.com/krazyjakee/etgold">GitHub</a>
+        <a href="https://github.com/krazyjakee/etgold/releases/latest">Downloads</a>
+        <a href="https://github.com/krazyjakee/etgold/issues">Issues</a>
+        <a href="https://github.com/krazyjakee/etgold/blob/main/LICENSE">License</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
