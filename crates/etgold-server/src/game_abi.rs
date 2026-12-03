@@ -3157,7 +3157,7 @@ unsafe fn dispatch_game_import(
                 let (inc_fh, inc_len) = engine.fs_open_read(inc_path)?;
                 let inc_bytes = engine.fs_read(inc_fh, usize::try_from(inc_len).unwrap_or(0));
                 engine.fs_close(inc_fh);
-                Some(etgold_vfs::decode_et_text(&inc_bytes))
+                Some(etgold_vfs::decode_et_text(&inc_bytes).into_owned())
             };
             host.pc_sources
                 .load_with_includes(path.into_owned(), &content, &mut include_loader)
