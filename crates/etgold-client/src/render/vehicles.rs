@@ -1063,7 +1063,8 @@ pub fn sync_vehicle_entities_system(
             .clone();
         if stock_model.is_none() {
             for lod in [VehicleGlbLod::Lod0, VehicleGlbLod::Lod1] {
-                if !assets.glb.contains_key(&(vtype, lod)) {
+                let entry = assets.glb.entry((vtype, lod));
+                entry.or_insert_with(|| {
                     let model = vfs_res.as_deref().and_then(|v| {
                         VehicleGlbModel::load(
                             &v.vfs,
@@ -1073,8 +1074,8 @@ pub fn sync_vehicle_entities_system(
                             &mut model_assets.materials,
                         )
                     });
-                    assets.glb.insert((vtype, lod), model.map(Arc::new));
-                }
+                    model.map(Arc::new)
+                });
             }
         }
 
