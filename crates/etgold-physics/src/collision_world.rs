@@ -3,7 +3,7 @@
 //!
 //! All spatial coordinates remain in native id Tech 3 **right-handed Z-up `f32`** (`glam::Vec3`).
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
 
 use etgold_bsp::{BspMap, BspPlane};
 use glam::Vec3;
@@ -18,6 +18,39 @@ pub const MAX_MAP_AREA_BYTES: usize = 32;
 /// Maximum number of distinct BSP areas supported for area-portal flood fill
 /// (`MAX_MAP_AREA_BYTES * 8 = 256`).
 pub const MAX_AREA_PORTALS: usize = 256;
+
+/// Maximum entity slot index accepted by [`IbspCollisionWorld`] and [`EgwCollisionWorld`].
+///
+/// Covers vanilla W:ET (`MAX_GENTITIES = 1024`), large-scale Native matches (`4096` entities),
+/// and vehicle/prefab slots while bounding dense slot storage against untrusted entity numbers.
+pub const MAX_LINKED_ENTITY_INDEX: usize = 8192;
+
+/// Cell width (Quake units) of the 2D loose spatial grid indexing linked dynamic entities.
+const ENTITY_GRID_CELL_SIZE: f32 = 512.0;
+
+/// Reciprocal of [`ENTITY_GRID_CELL_SIZE`].
+const ENTITY_GRID_INV_CELL_SIZE: f32 = 1.0 / ENTITY_GRID_CELL_SIZE;
+
+/// Side length (cells) of the power-of-2 wrapped 2D entity grid (`64 × 64 = 4096` buckets,
+/// covering `32,768 × 32,768` Quake units before wrapping).
+const ENTITY_GRID_DIM: usize = 64;
+
+/// Bitmask for wrapping signed cell coordinates into `0..ENTITY_GRID_DIM`.
+const ENTITY_GRID_MASK: i64 = (ENTITY_GRID_DIM as i64) - 1;
+
+/// Total bucket count in the wrapped 2D entity grid.
+const ENTITY_GRID_BUCKETS: usize = ENTITY_GRID_DIM * ENTITY_GRID_DIM;
+
+/// Maximum cell coordinate magnitude mapped into the grid (`±512,000,000` Quake units) so
+/// `cx as f32 * ENTITY_GRID_CELL_SIZE` stays exact in IEEE-754 `f32`.
+const MAX_ENTITY_GRID_COORD: f32 = 1_000_000.0;
+
+/// Entities spanning more than this many cells on either axis (or with non-finite/extreme
+/// bounds) are stored in the `large_entities` list instead of replicating across many buckets.
+const MAX_ENTITY_CELL_SPAN: i64 = 16;
+
+/// Maximum cell span per axis for 2D DDA swept-entity queries before falling back to a slot scan.
+const MAX_ENTITY_DDA_SPAN: i64 = 256;
 
 /// Dynamic entity collider registered in a [`CollisionWorld`] (`svEntity_t` / `entityShared_t`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -224,6 +257,19 @@ pub trait CollisionWorld: Send + Sync {
     /// overlap `[mins, maxs]`, capped at `max_count` (`SV_AreaEntities`).
     fn entities_in_box(&self, mins: Vec3, maxs: Vec3, max_count: usize) -> Vec<i32>;
 
+    /// Populate `out` with entity numbers (in deterministic ascending order) whose
+    /// `abs_mins..=abs_maxs` overlap `[mins, maxs]`, capped at `max_count` (`SV_AreaEntities`).
+    ///
+    /// Clears `out` before writing so callers can reuse a scratch buffer across queries without
+    /// per-call heap allocations.
+    fn entities_in_box_into(&self, mins: Vec3, maxs: Vec3, out: &mut Vec<i32>, max_count: usize) {
+        out.clear();
+        if max_count == 0 {
+            return;
+        }
+        out.extend(self.entities_in_box(mins, maxs, max_count));
+    }
+
     /// Sweep a box or capsule against the static world (`*0`) and all matching linked entities,
     /// honoring `pass_entity_num` and `owner_num` exclusions (`SV_Trace`).
     #[allow(clippy::too_many_arguments)]
@@ -241,6 +287,732 @@ pub trait CollisionWorld: Send + Sync {
     /// Return combined `CONTENTS_*` flags at `point` from the static world and all linked
     /// entities except `pass_entity_num` (`SV_PointContents`).
     fn point_contents_world_and_entities(&self, point: Vec3, pass_entity_num: i32) -> u32;
+}
+
+/// 2D Amanatides-Woo DDA traversal with swept-box half-extents `(half_ext_x, half_ext_y)`
+/// and early exit once no remaining cell can be entered before `best_frac`.
+///
+/// Visits every cell `(col, row)` in `0..cols` × `0..rows` touched by the swept 2D box
+/// `[p(t) - half_ext, p(t) + half_ext]` for `t in [0, 1]` in monotonically non-decreasing entry
+/// time order. `visit` returns the updated `best_frac` (or a negative value such as `-1.0` to
+/// abort immediately).
+///
+/// Safely handles zero-length sweeps, vertical/axis-aligned sweeps, negative directions,
+/// out-of-bounds endpoints, and non-finite inputs without panicking or looping infinitely.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dda_traverse_2d(
+    origin_x: f32,
+    origin_y: f32,
+    inv_dx: f32,
+    inv_dy: f32,
+    cols: usize,
+    rows: usize,
+    start_x: f32,
+    start_y: f32,
+    end_x: f32,
+    end_y: f32,
+    half_ext_x: f32,
+    half_ext_y: f32,
+    mut best_frac: f32,
+    mut visit: impl FnMut(usize, usize) -> f32,
+) {
+    if cols == 0
+        || rows == 0
+        || best_frac < 0.0
+        || !best_frac.is_finite()
+        || !origin_x.is_finite()
+        || !origin_y.is_finite()
+        || !inv_dx.is_finite()
+        || !inv_dy.is_finite()
+        || inv_dx <= 0.0
+        || inv_dy <= 0.0
+        || !start_x.is_finite()
+        || !start_y.is_finite()
+        || !end_x.is_finite()
+        || !end_y.is_finite()
+        || !half_ext_x.is_finite()
+        || !half_ext_y.is_finite()
+    {
+        return;
+    }
+
+    let ox = f64::from(origin_x);
+    let oy = f64::from(origin_y);
+    let idx = f64::from(inv_dx);
+    let idy = f64::from(inv_dy);
+
+    let sx = (f64::from(start_x) - ox) * idx;
+    let sy = (f64::from(start_y) - oy) * idy;
+    let ex = (f64::from(end_x) - ox) * idx;
+    let ey = (f64::from(end_y) - oy) * idy;
+    let hx = f64::from(half_ext_x.max(0.0)) * idx;
+    let hy = f64::from(half_ext_y.max(0.0)) * idy;
+
+    if !sx.is_finite()
+        || !sy.is_finite()
+        || !ex.is_finite()
+        || !ey.is_finite()
+        || !hx.is_finite()
+        || !hy.is_finite()
+    {
+        return;
+    }
+
+    let vx = ex - sx;
+    let vy = ey - sy;
+    let cols_f = cols as f64;
+    let rows_f = rows as f64;
+
+    // Clip t in [0, 1] against expanded grid bounds [-hx, cols + hx] x [-hy, rows + hy].
+    let mut t_enter = 0.0_f64;
+    let mut t_exit = 1.0_f64;
+
+    if vx.abs() <= 1e-12 {
+        if sx.max(ex) < -hx || sx.min(ex) > cols_f + hx {
+            return;
+        }
+    } else {
+        let inv_vx = 1.0 / vx;
+        let t0 = (-hx - sx) * inv_vx;
+        let t1 = (cols_f + hx - sx) * inv_vx;
+        let (tmin, tmax) = if t0 <= t1 { (t0, t1) } else { (t1, t0) };
+        t_enter = t_enter.max(tmin);
+        t_exit = t_exit.min(tmax);
+        if t_enter > t_exit {
+            return;
+        }
+    }
+
+    if vy.abs() <= 1e-12 {
+        if sy.max(ey) < -hy || sy.min(ey) > rows_f + hy {
+            return;
+        }
+    } else {
+        let inv_vy = 1.0 / vy;
+        let t0 = (-hy - sy) * inv_vy;
+        let t1 = (rows_f + hy - sy) * inv_vy;
+        let (tmin, tmax) = if t0 <= t1 { (t0, t1) } else { (t1, t0) };
+        t_enter = t_enter.max(tmin);
+        t_exit = t_exit.min(tmax);
+        if t_enter > t_exit {
+            return;
+        }
+    }
+
+    if t_enter > f64::from(best_frac) + 1e-9 {
+        return;
+    }
+
+    let max_c = (cols - 1) as isize;
+    let max_r = (rows - 1) as isize;
+
+    let x0 = sx + t_enter * vx;
+    let y0 = sy + t_enter * vy;
+
+    // Initial cell rectangle overlapped at `t_enter`.
+    let (init_c0, init_c1) = if vx.abs() <= 1e-12 {
+        (
+            ((sx.min(ex) - hx).floor() as isize).clamp(0, max_c) as usize,
+            ((sx.max(ex) + hx).floor() as isize).clamp(0, max_c) as usize,
+        )
+    } else {
+        (
+            ((x0 - hx).floor() as isize).clamp(0, max_c) as usize,
+            ((x0 + hx).floor() as isize).clamp(0, max_c) as usize,
+        )
+    };
+    let (init_r0, init_r1) = if vy.abs() <= 1e-12 {
+        (
+            ((sy.min(ey) - hy).floor() as isize).clamp(0, max_r) as usize,
+            ((sy.max(ey) + hy).floor() as isize).clamp(0, max_r) as usize,
+        )
+    } else {
+        (
+            ((y0 - hy).floor() as isize).clamp(0, max_r) as usize,
+            ((y0 + hy).floor() as isize).clamp(0, max_r) as usize,
+        )
+    };
+
+    for r in init_r0..=init_r1 {
+        for c in init_c0..=init_c1 {
+            best_frac = visit(c, r);
+            if best_frac < 0.0 {
+                return;
+            }
+        }
+    }
+
+    // Set up leading-edge DDA state along X and Y.
+    let (step_x, mut c_lead, inv_vx, x_lead0, mut t_next_x) = if vx > 1e-12 {
+        let lead = init_c1 as isize;
+        let inv = 1.0 / vx;
+        let lead0 = sx + hx;
+        let t_next = if lead < max_c {
+            ((lead + 1) as f64 - lead0) * inv
+        } else {
+            f64::INFINITY
+        };
+        (1_isize, lead, inv, lead0, t_next)
+    } else if vx < -1e-12 {
+        let lead = init_c0 as isize;
+        let inv = 1.0 / vx;
+        let lead0 = sx - hx;
+        let t_next = if lead > 0 {
+            (lead as f64 - lead0) * inv
+        } else {
+            f64::INFINITY
+        };
+        (-1_isize, lead, inv, lead0, t_next)
+    } else {
+        (0_isize, init_c0 as isize, 0.0, sx, f64::INFINITY)
+    };
+
+    let (step_y, mut r_lead, inv_vy, y_lead0, mut t_next_y) = if vy > 1e-12 {
+        let lead = init_r1 as isize;
+        let inv = 1.0 / vy;
+        let lead0 = sy + hy;
+        let t_next = if lead < max_r {
+            ((lead + 1) as f64 - lead0) * inv
+        } else {
+            f64::INFINITY
+        };
+        (1_isize, lead, inv, lead0, t_next)
+    } else if vy < -1e-12 {
+        let lead = init_r0 as isize;
+        let inv = 1.0 / vy;
+        let lead0 = sy - hy;
+        let t_next = if lead > 0 {
+            (lead as f64 - lead0) * inv
+        } else {
+            f64::INFINITY
+        };
+        (-1_isize, lead, inv, lead0, t_next)
+    } else {
+        (0_isize, init_r0 as isize, 0.0, sy, f64::INFINITY)
+    };
+
+    let max_steps = cols.saturating_add(rows).saturating_add(4);
+    for _ in 0..max_steps {
+        let next_t = t_next_x.min(t_next_y);
+        if !next_t.is_finite()
+            || next_t > t_exit + 1e-9
+            || next_t > f64::from(best_frac) + 1e-9
+        {
+            break;
+        }
+
+        if t_next_x <= t_next_y {
+            let next_c = c_lead + step_x;
+            if !(0..=max_c).contains(&next_c) {
+                t_next_x = f64::INFINITY;
+                continue;
+            }
+            let t_step = t_next_x;
+            c_lead = next_c;
+            t_next_x = if step_x > 0 {
+                if c_lead < max_c {
+                    ((c_lead + 1) as f64 - x_lead0) * inv_vx
+                } else {
+                    f64::INFINITY
+                }
+            } else if c_lead > 0 {
+                (c_lead as f64 - x_lead0) * inv_vx
+            } else {
+                f64::INFINITY
+            };
+
+            let y_at = sy + t_step * vy;
+            let (r0, r1) = if step_y > 0 {
+                let trail = ((y_at - hy - 1e-6).floor() as isize).clamp(0, r_lead);
+                (trail as usize, r_lead as usize)
+            } else if step_y < 0 {
+                let trail = ((y_at + hy + 1e-6).floor() as isize).clamp(r_lead, max_r);
+                (r_lead as usize, trail as usize)
+            } else {
+                (init_r0, init_r1)
+            };
+            let c = c_lead as usize;
+            for r in r0..=r1 {
+                best_frac = visit(c, r);
+                if best_frac < 0.0 {
+                    return;
+                }
+            }
+        } else {
+            let next_r = r_lead + step_y;
+            if !(0..=max_r).contains(&next_r) {
+                t_next_y = f64::INFINITY;
+                continue;
+            }
+            let t_step = t_next_y;
+            r_lead = next_r;
+            t_next_y = if step_y > 0 {
+                if r_lead < max_r {
+                    ((r_lead + 1) as f64 - y_lead0) * inv_vy
+                } else {
+                    f64::INFINITY
+                }
+            } else if r_lead > 0 {
+                (r_lead as f64 - y_lead0) * inv_vy
+            } else {
+                f64::INFINITY
+            };
+
+            let x_at = sx + t_step * vx;
+            let (c0, c1) = if step_x > 0 {
+                let trail = ((x_at - hx - 1e-6).floor() as isize).clamp(0, c_lead);
+                (trail as usize, c_lead as usize)
+            } else if step_x < 0 {
+                let trail = ((x_at + hx + 1e-6).floor() as isize).clamp(c_lead, max_c);
+                (c_lead as usize, trail as usize)
+            } else {
+                (init_c0, init_c1)
+            };
+            let r = r_lead as usize;
+            for c in c0..=c1 {
+                best_frac = visit(c, r);
+                if best_frac < 0.0 {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn world_to_entity_cell(coord: f32) -> Option<i64> {
+    if !coord.is_finite() {
+        return None;
+    }
+    let scaled = (coord * ENTITY_GRID_INV_CELL_SIZE).floor();
+    if !scaled.is_finite() || !(-MAX_ENTITY_GRID_COORD..=MAX_ENTITY_GRID_COORD).contains(&scaled) {
+        return None;
+    }
+    Some(scaled as i64)
+}
+
+#[inline]
+fn entity_grid_bucket(cx: i64, cy: i64) -> usize {
+    let bx = (cx & ENTITY_GRID_MASK) as usize;
+    let by = (cy & ENTITY_GRID_MASK) as usize;
+    by * ENTITY_GRID_DIM + bx
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntityCellRect {
+    Grid {
+        cx0: i64,
+        cx1: i64,
+        cy0: i64,
+        cy1: i64,
+    },
+    Large,
+}
+
+#[inline]
+fn compute_entity_cell_rect(abs_mins: Vec3, abs_maxs: Vec3) -> EntityCellRect {
+    let lo = abs_mins.min(abs_maxs);
+    let hi = abs_mins.max(abs_maxs);
+    let (Some(cx0), Some(cx1), Some(cy0), Some(cy1)) = (
+        world_to_entity_cell(lo.x),
+        world_to_entity_cell(hi.x),
+        world_to_entity_cell(lo.y),
+        world_to_entity_cell(hi.y),
+    ) else {
+        return EntityCellRect::Large;
+    };
+    if cx1 - cx0 >= MAX_ENTITY_CELL_SPAN || cy1 - cy0 >= MAX_ENTITY_CELL_SPAN {
+        EntityCellRect::Large
+    } else {
+        EntityCellRect::Grid { cx0, cx1, cy0, cy1 }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LinkedEntityEntry {
+    entity: LinkedEntity,
+    rect: EntityCellRect,
+}
+
+/// Thread-local generation-stamped dedup table for [`LinkedEntityIndex`] spatial queries.
+struct EntityQueryMarks {
+    marks: Vec<u32>,
+    stamp: u32,
+}
+
+impl EntityQueryMarks {
+    const fn new() -> Self {
+        Self {
+            marks: Vec::new(),
+            stamp: 0,
+        }
+    }
+
+    #[inline]
+    fn begin(&mut self, len: usize) -> u32 {
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            self.marks.fill(0);
+            self.stamp = 1;
+        }
+        if self.marks.len() < len {
+            self.marks.resize(len, 0);
+        }
+        self.stamp
+    }
+
+    #[inline]
+    fn mark(&mut self, idx: usize, stamp: u32) -> bool {
+        let slot = &mut self.marks[idx];
+        if *slot == stamp {
+            return false;
+        }
+        *slot = stamp;
+        true
+    }
+}
+
+thread_local! {
+    static ENTITY_QUERY_MARKS: RefCell<EntityQueryMarks> =
+        const { RefCell::new(EntityQueryMarks::new()) };
+}
+
+/// Dense `O(1)` linked-entity table paired with an incrementally maintained 2D loose spatial grid.
+///
+/// Shared by both [`IbspCollisionWorld`] and [`crate::egw_collision::EgwCollisionWorld`].
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LinkedEntityIndex {
+    slots: Vec<Option<LinkedEntityEntry>>,
+    cells: Vec<Vec<u16>>,
+    large_entities: Vec<u16>,
+    linked_count: usize,
+}
+
+impl LinkedEntityIndex {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.linked_count == 0
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, entity_num: i32) -> Option<&LinkedEntity> {
+        let idx = usize::try_from(entity_num).ok()?;
+        self.slots.get(idx)?.as_ref().map(|entry| &entry.entity)
+    }
+
+    pub(crate) fn link(&mut self, mut entity: LinkedEntity) {
+        let Ok(idx) = usize::try_from(entity.entity_num) else {
+            return;
+        };
+        if idx >= MAX_LINKED_ENTITY_INDEX {
+            return;
+        }
+        entity.linked = true;
+        let rect = compute_entity_cell_rect(entity.abs_mins, entity.abs_maxs);
+        if idx >= self.slots.len() {
+            self.slots.resize(idx + 1, None);
+        }
+        if let Some(existing) = &mut self.slots[idx] {
+            if existing.rect == rect {
+                existing.entity = entity;
+                return;
+            }
+            let old_rect = existing.rect;
+            existing.entity = entity;
+            existing.rect = rect;
+            self.remove_from_rect(idx as u16, old_rect);
+            self.insert_into_rect(idx as u16, rect);
+        } else {
+            self.slots[idx] = Some(LinkedEntityEntry { entity, rect });
+            self.linked_count += 1;
+            self.insert_into_rect(idx as u16, rect);
+        }
+    }
+
+    pub(crate) fn unlink(&mut self, entity_num: i32) {
+        let Ok(idx) = usize::try_from(entity_num) else {
+            return;
+        };
+        let Some(slot) = self.slots.get_mut(idx) else {
+            return;
+        };
+        let Some(entry) = slot.take() else {
+            return;
+        };
+        self.linked_count = self.linked_count.saturating_sub(1);
+        self.remove_from_rect(idx as u16, entry.rect);
+    }
+
+    fn insert_into_rect(&mut self, id: u16, rect: EntityCellRect) {
+        match rect {
+            EntityCellRect::Large => self.large_entities.push(id),
+            EntityCellRect::Grid { cx0, cx1, cy0, cy1 } => {
+                if self.cells.is_empty() {
+                    self.cells.resize_with(ENTITY_GRID_BUCKETS, Vec::new);
+                }
+                for cy in cy0..=cy1 {
+                    for cx in cx0..=cx1 {
+                        self.cells[entity_grid_bucket(cx, cy)].push(id);
+                    }
+                }
+            }
+        }
+    }
+
+    fn remove_from_rect(&mut self, id: u16, rect: EntityCellRect) {
+        match rect {
+            EntityCellRect::Large => {
+                if let Some(pos) = self.large_entities.iter().position(|&e| e == id) {
+                    self.large_entities.swap_remove(pos);
+                }
+            }
+            EntityCellRect::Grid { cx0, cx1, cy0, cy1 } => {
+                if self.cells.is_empty() {
+                    return;
+                }
+                for cy in cy0..=cy1 {
+                    for cx in cx0..=cx1 {
+                        let bucket = &mut self.cells[entity_grid_bucket(cx, cy)];
+                        if let Some(pos) = bucket.iter().position(|&e| e == id) {
+                            bucket.swap_remove(pos);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Populate `out` with entity numbers overlapping `[mins, maxs]` in deterministic ascending
+    /// order, capped at `max_count`.
+    pub(crate) fn query_box_into(
+        &self,
+        mins: Vec3,
+        maxs: Vec3,
+        out: &mut Vec<i32>,
+        max_count: usize,
+    ) {
+        out.clear();
+        if max_count == 0 || self.linked_count == 0 {
+            return;
+        }
+        let lo = mins.min(maxs);
+        let hi = mins.max(maxs);
+
+        if let (Some(cx0), Some(cx1), Some(cy0), Some(cy1)) = (
+            world_to_entity_cell(lo.x),
+            world_to_entity_cell(hi.x),
+            world_to_entity_cell(lo.y),
+            world_to_entity_cell(hi.y),
+        ) && (cx1 - cx0) < ENTITY_GRID_DIM as i64
+            && (cy1 - cy0) < ENTITY_GRID_DIM as i64
+        {
+            ENTITY_QUERY_MARKS.with_borrow_mut(|marks| {
+                let stamp = marks.begin(self.slots.len());
+                for &raw_id in &self.large_entities {
+                    let idx = usize::from(raw_id);
+                    if !marks.mark(idx, stamp) {
+                        continue;
+                    }
+                    if let Some(entry) = self.slots.get(idx).and_then(Option::as_ref) {
+                        let ent = &entry.entity;
+                        if ent.linked && aabb_overlaps(ent.abs_mins, ent.abs_maxs, lo, hi) {
+                            out.push(ent.entity_num);
+                        }
+                    }
+                }
+                if !self.cells.is_empty() {
+                    for cy in cy0..=cy1 {
+                        for cx in cx0..=cx1 {
+                            for &raw_id in &self.cells[entity_grid_bucket(cx, cy)] {
+                                let idx = usize::from(raw_id);
+                                if !marks.mark(idx, stamp) {
+                                    continue;
+                                }
+                                if let Some(entry) = self.slots.get(idx).and_then(Option::as_ref) {
+                                    let ent = &entry.entity;
+                                    if ent.linked
+                                        && aabb_overlaps(ent.abs_mins, ent.abs_maxs, lo, hi)
+                                    {
+                                        out.push(ent.entity_num);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            out.sort_unstable();
+            out.truncate(max_count);
+            return;
+        }
+
+        // Fallback for huge or non-finite query boxes: dense slot scan is already sorted ascending.
+        for entry in self.slots.iter().flatten() {
+            let ent = &entry.entity;
+            if !ent.linked || !aabb_overlaps(ent.abs_mins, ent.abs_maxs, lo, hi) {
+                continue;
+            }
+            out.push(ent.entity_num);
+            if out.len() >= max_count {
+                break;
+            }
+        }
+    }
+
+    /// Invoke `visit` for every linked entity whose `abs_mins..=abs_maxs` contains `point`.
+    pub(crate) fn for_each_at_point(&self, point: Vec3, mut visit: impl FnMut(&LinkedEntity)) {
+        if self.linked_count == 0 {
+            return;
+        }
+        for &raw_id in &self.large_entities {
+            if let Some(entry) = self.slots.get(usize::from(raw_id)).and_then(Option::as_ref) {
+                let ent = &entry.entity;
+                if ent.linked && point_in_aabb(point, ent.abs_mins, ent.abs_maxs) {
+                    visit(ent);
+                }
+            }
+        }
+        if !self.cells.is_empty()
+            && let (Some(cx), Some(cy)) = (
+                world_to_entity_cell(point.x),
+                world_to_entity_cell(point.y),
+            )
+        {
+            for &raw_id in &self.cells[entity_grid_bucket(cx, cy)] {
+                if let Some(entry) = self.slots.get(usize::from(raw_id)).and_then(Option::as_ref) {
+                    let ent = &entry.entity;
+                    if ent.linked && point_in_aabb(point, ent.abs_mins, ent.abs_maxs) {
+                        visit(ent);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Visit candidate linked entities along the swept box `[p(t) - half_ext, p(t) + half_ext]`
+    /// using 2D Amanatides-Woo DDA with early exit as `best_frac` shrinks.
+    ///
+    /// `visit` returns the updated `best_frac` (or a negative value to abort immediately).
+    pub(crate) fn for_each_in_sweep(
+        &self,
+        start_c: Vec3,
+        end_c: Vec3,
+        half_ext: Vec3,
+        initial_frac: f32,
+        mut visit: impl FnMut(&LinkedEntity) -> f32,
+    ) {
+        if self.linked_count == 0 || initial_frac < 0.0 {
+            return;
+        }
+        let mut best_frac = initial_frac;
+
+        for &raw_id in &self.large_entities {
+            if let Some(entry) = self.slots.get(usize::from(raw_id)).and_then(Option::as_ref) {
+                let ent = &entry.entity;
+                if ent.linked {
+                    best_frac = visit(ent);
+                    if best_frac < 0.0 {
+                        return;
+                    }
+                }
+            }
+        }
+
+        if self.cells.is_empty() {
+            return;
+        }
+
+        let clamped_frac = best_frac.clamp(0.0, 1.0);
+        let eff_end = start_c + (end_c - start_c) * clamped_frac;
+        let sweep_mins = start_c.min(eff_end) - half_ext;
+        let sweep_maxs = start_c.max(eff_end) + half_ext;
+
+        if let (Some(cx0), Some(cx1), Some(cy0), Some(cy1)) = (
+            world_to_entity_cell(sweep_mins.x),
+            world_to_entity_cell(sweep_maxs.x),
+            world_to_entity_cell(sweep_mins.y),
+            world_to_entity_cell(sweep_maxs.y),
+        ) && (cx1 - cx0) <= MAX_ENTITY_DDA_SPAN
+            && (cy1 - cy0) <= MAX_ENTITY_DDA_SPAN
+        {
+            let cols = (cx1 - cx0 + 1) as usize;
+            let rows = (cy1 - cy0 + 1) as usize;
+            let origin_x = (cx0 as f32) * ENTITY_GRID_CELL_SIZE;
+            let origin_y = (cy0 as f32) * ENTITY_GRID_CELL_SIZE;
+
+            ENTITY_QUERY_MARKS.with_borrow_mut(|marks| {
+                let stamp = marks.begin(self.slots.len());
+                dda_traverse_2d(
+                    origin_x,
+                    origin_y,
+                    ENTITY_GRID_INV_CELL_SIZE,
+                    ENTITY_GRID_INV_CELL_SIZE,
+                    cols,
+                    rows,
+                    start_c.x,
+                    start_c.y,
+                    end_c.x,
+                    end_c.y,
+                    half_ext.x,
+                    half_ext.y,
+                    best_frac,
+                    |lc, lr| {
+                        let bucket = entity_grid_bucket(cx0 + lc as i64, cy0 + lr as i64);
+                        for &raw_id in &self.cells[bucket] {
+                            let idx = usize::from(raw_id);
+                            if !marks.mark(idx, stamp) {
+                                continue;
+                            }
+                            if let Some(entry) = self.slots.get(idx).and_then(Option::as_ref) {
+                                let ent = &entry.entity;
+                                if ent.linked {
+                                    best_frac = visit(ent);
+                                    if best_frac < 0.0 {
+                                        return -1.0;
+                                    }
+                                }
+                            }
+                        }
+                        best_frac
+                    },
+                );
+            });
+            return;
+        }
+
+        // Fallback for astronomical or non-finite sweeps: scan grid-resident slots once.
+        for entry in self.slots.iter().flatten() {
+            if entry.rect == EntityCellRect::Large || !entry.entity.linked {
+                continue;
+            }
+            best_frac = visit(&entry.entity);
+            if best_frac < 0.0 {
+                return;
+            }
+        }
+    }
+}
+
+#[inline]
+fn aabb_overlaps(a_mins: Vec3, a_maxs: Vec3, b_mins: Vec3, b_maxs: Vec3) -> bool {
+    !(a_mins.x > b_maxs.x
+        || a_mins.y > b_maxs.y
+        || a_mins.z > b_maxs.z
+        || a_maxs.x < b_mins.x
+        || a_maxs.y < b_mins.y
+        || a_maxs.z < b_mins.z)
+}
+
+#[inline]
+fn point_in_aabb(point: Vec3, mins: Vec3, maxs: Vec3) -> bool {
+    (mins.x..=maxs.x).contains(&point.x)
+        && (mins.y..=maxs.y).contains(&point.y)
+        && (mins.z..=maxs.z).contains(&point.z)
 }
 
 /// Internal BSP node for leaf and box-leaf traversal.
@@ -272,7 +1044,7 @@ pub struct IbspCollisionWorld {
     area_portals: Vec<i32>,
     area_flood_num: Vec<i32>,
     entity_string: String,
-    entities: BTreeMap<i32, LinkedEntity>,
+    entities: LinkedEntityIndex,
 }
 
 impl IbspCollisionWorld {
@@ -291,7 +1063,7 @@ impl IbspCollisionWorld {
             area_portals: Vec::new(),
             area_flood_num: Vec::new(),
             entity_string: String::new(),
-            entities: BTreeMap::new(),
+            entities: LinkedEntityIndex::new(),
         }
     }
 
@@ -371,7 +1143,7 @@ impl IbspCollisionWorld {
             area_portals: vec![0; num_areas * num_areas],
             area_flood_num: vec![0; num_areas],
             entity_string: entity_string.into(),
-            entities: BTreeMap::new(),
+            entities: LinkedEntityIndex::new(),
         };
         world.flood_area_connections();
         world
@@ -386,7 +1158,7 @@ impl IbspCollisionWorld {
     /// Look up a currently linked dynamic entity by entity number.
     #[must_use]
     pub fn linked_entity(&self, entity_num: i32) -> Option<&LinkedEntity> {
-        self.entities.get(&entity_num)
+        self.entities.get(entity_num)
     }
 
     /// Recompute connected area component IDs via iterative flood fill (`CM_FloodAreaConnections`).
@@ -739,43 +1511,22 @@ impl CollisionWorld for IbspCollisionWorld {
         bytes
     }
 
-    fn link_entity(&mut self, mut entity: LinkedEntity) {
-        entity.linked = true;
-        self.entities.insert(entity.entity_num, entity);
+    fn link_entity(&mut self, entity: LinkedEntity) {
+        self.entities.link(entity);
     }
 
     fn unlink_entity(&mut self, entity_num: i32) {
-        self.entities.remove(&entity_num);
+        self.entities.unlink(entity_num);
     }
 
     fn entities_in_box(&self, mins: Vec3, maxs: Vec3, max_count: usize) -> Vec<i32> {
-        if max_count == 0 || self.entities.is_empty() {
-            return Vec::new();
-        }
-        let lo = mins.min(maxs);
-        let hi = mins.max(maxs);
-        let mut out = Vec::with_capacity(max_count.min(self.entities.len()));
-
-        for ent in self.entities.values() {
-            if !ent.linked {
-                continue;
-            }
-            if ent.abs_mins.x > hi.x
-                || ent.abs_mins.y > hi.y
-                || ent.abs_mins.z > hi.z
-                || ent.abs_maxs.x < lo.x
-                || ent.abs_maxs.y < lo.y
-                || ent.abs_maxs.z < lo.z
-            {
-                continue;
-            }
-            out.push(ent.entity_num);
-            if out.len() >= max_count {
-                break;
-            }
-        }
-
+        let mut out = Vec::new();
+        self.entities_in_box_into(mins, maxs, &mut out, max_count);
         out
+    }
+
+    fn entities_in_box_into(&self, mins: Vec3, maxs: Vec3, out: &mut Vec<i32>, max_count: usize) {
+        self.entities.query_box_into(mins, maxs, out, max_count);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -802,7 +1553,7 @@ impl CollisionWorld for IbspCollisionWorld {
 
         let pass_owner_num = if pass_entity_num != ENTITYNUM_NONE {
             self.entities
-                .get(&pass_entity_num)
+                .get(pass_entity_num)
                 .map_or(ENTITYNUM_NONE, |e| e.owner_num)
         } else {
             ENTITYNUM_NONE
@@ -816,100 +1567,104 @@ impl CollisionWorld for IbspCollisionWorld {
         let half_ext = sym_mins
             .abs()
             .max(sym_maxs.abs())
-            .max(Vec3::new(radius, radius, sym_maxs.z));
+            .max(Vec3::new(radius, radius, sym_maxs.z))
+            + Vec3::splat(2.0);
         let start_c = start + offset;
         let end_c = end + offset;
-        let trace_mins = start_c.min(end_c) - half_ext - Vec3::splat(2.0);
-        let trace_maxs = start_c.max(end_c) + half_ext + Vec3::splat(2.0);
+        let trace_mins = start_c.min(end_c) - half_ext;
+        let trace_maxs = start_c.max(end_c) + half_ext;
 
-        for ent in self.entities.values() {
-            if !ent.linked || (ent.contents & content_mask) == 0 {
-                continue;
-            }
-            if pass_entity_num != ENTITYNUM_NONE {
-                if ent.entity_num == pass_entity_num || ent.owner_num == pass_entity_num {
-                    continue;
+        self.entities
+            .for_each_in_sweep(start_c, end_c, half_ext, best.fraction, |ent| {
+                if (ent.contents & content_mask) == 0 {
+                    return best.fraction;
                 }
-                if pass_owner_num != ENTITYNUM_NONE
-                    && (ent.entity_num == pass_owner_num || ent.owner_num == pass_owner_num)
+                if pass_entity_num != ENTITYNUM_NONE {
+                    if ent.entity_num == pass_entity_num || ent.owner_num == pass_entity_num {
+                        return best.fraction;
+                    }
+                    if pass_owner_num != ENTITYNUM_NONE
+                        && (ent.entity_num == pass_owner_num || ent.owner_num == pass_owner_num)
+                    {
+                        return best.fraction;
+                    }
+                }
+
+                if trace_maxs.x < ent.abs_mins.x
+                    || trace_mins.x > ent.abs_maxs.x
+                    || trace_maxs.y < ent.abs_mins.y
+                    || trace_mins.y > ent.abs_maxs.y
+                    || trace_maxs.z < ent.abs_mins.z
+                    || trace_mins.z > ent.abs_maxs.z
                 {
-                    continue;
+                    return best.fraction;
                 }
-            }
 
-            if trace_maxs.x < ent.abs_mins.x
-                || trace_mins.x > ent.abs_maxs.x
-                || trace_maxs.y < ent.abs_mins.y
-                || trace_mins.y > ent.abs_maxs.y
-                || trace_maxs.z < ent.abs_mins.z
-                || trace_mins.z > ent.abs_maxs.z
-            {
-                continue;
-            }
-
-            let mut candidate = if let Some(model_idx) = ent.inline_model {
-                if capsule {
-                    self.clipmap.transformed_capsule_trace(
+                let mut candidate = if let Some(model_idx) = ent.inline_model {
+                    if capsule {
+                        self.clipmap.transformed_capsule_trace(
+                            start,
+                            end,
+                            mins,
+                            maxs,
+                            model_idx,
+                            content_mask,
+                            ent.origin,
+                            ent.angles_deg,
+                        )
+                    } else {
+                        self.clipmap.transformed_box_trace(
+                            start,
+                            end,
+                            mins,
+                            maxs,
+                            model_idx,
+                            content_mask,
+                            ent.origin,
+                            ent.angles_deg,
+                        )
+                    }
+                } else if capsule {
+                    ClipMap::trace_temp_box_capsule(
                         start,
                         end,
                         mins,
                         maxs,
-                        model_idx,
-                        content_mask,
                         ent.origin,
-                        ent.angles_deg,
+                        ent.mins,
+                        ent.maxs,
+                        ent.contents,
                     )
                 } else {
-                    self.clipmap.transformed_box_trace(
+                    ClipMap::trace_temp_box(
                         start,
                         end,
                         mins,
                         maxs,
-                        model_idx,
-                        content_mask,
                         ent.origin,
-                        ent.angles_deg,
+                        ent.mins,
+                        ent.maxs,
+                        ent.contents,
                     )
-                }
-            } else if capsule {
-                ClipMap::trace_temp_box_capsule(
-                    start,
-                    end,
-                    mins,
-                    maxs,
-                    ent.origin,
-                    ent.mins,
-                    ent.maxs,
-                    ent.contents,
-                )
-            } else {
-                ClipMap::trace_temp_box(
-                    start,
-                    end,
-                    mins,
-                    maxs,
-                    ent.origin,
-                    ent.mins,
-                    ent.maxs,
-                    ent.contents,
-                )
-            };
+                };
 
-            if candidate.all_solid {
-                candidate.start_solid = true;
-                candidate.entity_num = ent.entity_num;
-                return candidate;
-            }
-            if candidate.start_solid {
-                best.start_solid = true;
-            }
-            if candidate.fraction < best.fraction {
-                let old_start_solid = best.start_solid;
-                candidate.entity_num = ent.entity_num;
-                best = candidate;
-                best.start_solid |= old_start_solid;
-            }
-        }
+                if candidate.all_solid {
+                    candidate.start_solid = true;
+                    candidate.entity_num = ent.entity_num;
+                    best = candidate;
+                    return -1.0;
+                }
+                if candidate.start_solid {
+                    best.start_solid = true;
+                }
+                if candidate.fraction < best.fraction {
+                    let old_start_solid = best.start_solid;
+                    candidate.entity_num = ent.entity_num;
+                    best = candidate;
+                    best.start_solid |= old_start_solid;
+                }
+                best.fraction
+            });
 
         best
     }
@@ -920,23 +1675,10 @@ impl CollisionWorld for IbspCollisionWorld {
             return contents;
         }
 
-        for ent in self.entities.values() {
-            if !ent.linked {
-                continue;
-            }
+        self.entities.for_each_at_point(point, |ent| {
             if pass_entity_num != ENTITYNUM_NONE && ent.entity_num == pass_entity_num {
-                continue;
+                return;
             }
-            if point.x < ent.abs_mins.x
-                || point.x > ent.abs_maxs.x
-                || point.y < ent.abs_mins.y
-                || point.y > ent.abs_maxs.y
-                || point.z < ent.abs_mins.z
-                || point.z > ent.abs_maxs.z
-            {
-                continue;
-            }
-
             if let Some(model_idx) = ent.inline_model {
                 contents |= self.clipmap.transformed_point_contents(
                     point,
@@ -957,7 +1699,7 @@ impl CollisionWorld for IbspCollisionWorld {
                     contents |= ent.contents;
                 }
             }
-        }
+        });
 
         contents
     }
@@ -1621,5 +2363,219 @@ mod tests {
         let mut bits = [0_u8; MAX_MAP_AREA_BYTES];
         let written = world.write_area_bits(0, &mut bits);
         assert!(written <= MAX_MAP_AREA_BYTES);
+    }
+
+    #[test]
+    fn spatial_entity_index_relink_dedup_bounds_and_scratch_buffer() {
+        let mut world = IbspCollisionWorld::empty();
+
+        // Out-of-bounds and negative entity numbers must be ignored safely without panic or OOM.
+        for bad_id in [-1, i32::MIN, super::MAX_LINKED_ENTITY_INDEX as i32, i32::MAX] {
+            world.link_entity(LinkedEntity::with_world_bounds(
+                bad_id,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                Vec3::splat(-16.0),
+                Vec3::splat(16.0),
+                CONTENTS_BODY,
+                None,
+                ENTITYNUM_NONE,
+            ));
+            assert_eq!(world.linked_entity(bad_id), None);
+            world.unlink_entity(bad_id);
+        }
+
+        // Entity spanning a 512-unit cell boundary (multi-cell dedup test).
+        let border_ent = LinkedEntity::with_world_bounds(
+            20,
+            Vec3::new(512.0, 512.0, 32.0),
+            Vec3::ZERO,
+            Vec3::splat(-64.0),
+            Vec3::splat(64.0),
+            CONTENTS_BODY,
+            None,
+            ENTITYNUM_NONE,
+        );
+        // Entity in a distant cell (wrapped negative coordinates).
+        let neg_ent = LinkedEntity::with_world_bounds(
+            5,
+            Vec3::new(-16_000.0, -16_000.0, 32.0),
+            Vec3::ZERO,
+            Vec3::splat(-16.0),
+            Vec3::splat(16.0),
+            CONTENTS_BODY,
+            None,
+            ENTITYNUM_NONE,
+        );
+        // Oversized entity routed to the `large_entities` bucket (> 16 cells across).
+        let huge_ent = LinkedEntity::with_world_bounds(
+            3,
+            Vec3::new(0.0, 0.0, 32.0),
+            Vec3::ZERO,
+            Vec3::new(-5000.0, -5000.0, -16.0),
+            Vec3::new(5000.0, 5000.0, 16.0),
+            CONTENTS_BODY,
+            None,
+            ENTITYNUM_NONE,
+        );
+        world.link_entity(border_ent);
+        world.link_entity(neg_ent);
+        world.link_entity(huge_ent);
+
+        // Reuse a scratch Vec with pre-existing garbage; verify clear + ascending order + dedup.
+        let mut scratch = vec![999, 888, 777];
+        world.entities_in_box_into(
+            Vec3::new(400.0, 400.0, 0.0),
+            Vec3::new(620.0, 620.0, 64.0),
+            &mut scratch,
+            16,
+        );
+        assert_eq!(scratch, vec![3, 20]);
+
+        // Cap at max_count = 1 must still return the smallest entity_num.
+        world.entities_in_box_into(
+            Vec3::new(400.0, 400.0, 0.0),
+            Vec3::new(620.0, 620.0, 64.0),
+            &mut scratch,
+            1,
+        );
+        assert_eq!(scratch, vec![3]);
+
+        // Huge/extreme query box safely falls back without overflow or OOM.
+        world.entities_in_box_into(Vec3::splat(-1e12), Vec3::splat(1e12), &mut scratch, 16);
+        assert_eq!(scratch, vec![3, 5, 20]);
+
+        // Re-link border_ent in-place (same cell rect fast path) then move across cells.
+        let mut moved = border_ent;
+        moved.origin.z = 40.0;
+        moved = LinkedEntity::with_world_bounds(
+            20,
+            moved.origin,
+            Vec3::ZERO,
+            Vec3::splat(-64.0),
+            Vec3::splat(64.0),
+            CONTENTS_BODY,
+            None,
+            ENTITYNUM_NONE,
+        );
+        world.link_entity(moved);
+        assert_eq!(world.linked_entity(20), Some(&moved));
+
+        let relocated = LinkedEntity::with_world_bounds(
+            20,
+            Vec3::new(2500.0, 2500.0, 32.0),
+            Vec3::ZERO,
+            Vec3::splat(-32.0),
+            Vec3::splat(32.0),
+            CONTENTS_BODY,
+            None,
+            ENTITYNUM_NONE,
+        );
+        world.link_entity(relocated);
+
+        // Old location no longer returns entity 20; new location does.
+        world.entities_in_box_into(
+            Vec3::new(400.0, 400.0, 0.0),
+            Vec3::new(620.0, 620.0, 64.0),
+            &mut scratch,
+            16,
+        );
+        assert_eq!(scratch, vec![3]);
+
+        // Swept diagonal trace hits relocated entity at (2500, 2500, 32) and skips unrelated ones.
+        world.unlink_entity(3);
+        let hit = world.trace_world_and_entities(
+            Vec3::new(2000.0, 2000.0, 32.0),
+            Vec3::new(3000.0, 3000.0, 32.0),
+            Vec3::splat(-8.0),
+            Vec3::splat(8.0),
+            ENTITYNUM_NONE,
+            MASK_SHOT,
+            false,
+        );
+        assert_eq!(hit.entity_num, 20);
+        assert!(hit.fraction < 1.0);
+    }
+
+    #[test]
+    fn dda_traverse_2d_handles_swept_boxes_early_exit_and_degenerate_inputs() {
+        // 1. Diagonal ray across 8x8 grid with early exit at column 3.
+        let mut visited = Vec::new();
+        super::dda_traverse_2d(
+            0.0,
+            0.0,
+            1.0 / 10.0,
+            1.0 / 10.0,
+            8,
+            8,
+            5.0,
+            5.0,
+            75.0,
+            75.0,
+            0.0,
+            0.0,
+            1.0,
+            |c, r| {
+                visited.push((c, r));
+                if c >= 3 && r >= 3 { 0.4 } else { 1.0 }
+            },
+        );
+        assert!(visited.contains(&(0, 0)));
+        assert!(visited.contains(&(3, 3)));
+        assert!(
+            !visited.contains(&(7, 7)),
+            "early exit should stop before reaching far corner"
+        );
+
+        // 2. Degenerate vertical / zero-length and non-finite inputs must never panic or hang.
+        let mut zero_len = Vec::new();
+        super::dda_traverse_2d(
+            0.0,
+            0.0,
+            0.1,
+            0.1,
+            8,
+            8,
+            25.0,
+            35.0,
+            25.0,
+            35.0,
+            2.0,
+            2.0,
+            1.0,
+            |c, r| {
+                zero_len.push((c, r));
+                1.0
+            },
+        );
+        assert_eq!(zero_len, vec![(2, 3)]);
+
+        let mut bad_visits = 0usize;
+        for (sx, sy, ex, ey) in [
+            (f32::NAN, 0.0, 10.0, 10.0),
+            (0.0, f32::INFINITY, 10.0, 10.0),
+            (0.0, 0.0, f32::NEG_INFINITY, 10.0),
+        ] {
+            super::dda_traverse_2d(
+                0.0,
+                0.0,
+                0.1,
+                0.1,
+                8,
+                8,
+                sx,
+                sy,
+                ex,
+                ey,
+                1.0,
+                1.0,
+                1.0,
+                |_, _| {
+                    bad_visits += 1;
+                    1.0
+                },
+            );
+        }
+        assert_eq!(bad_visits, 0);
     }
 }

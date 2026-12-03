@@ -596,6 +596,8 @@ pub fn vehicle_local_to_world(hull_origin: Vec3, hull_angles_deg: Vec3, local: V
 #[must_use]
 pub fn vehicle_world_bounds(state: &VehicleMoveState) -> (Vec3, Vec3) {
     let spec = state.spec();
+    let (forward, right, up) = angle_vectors(state.hull_angles);
+    let left = -right;
     let corners = [
         Vec3::new(spec.hull_mins.x, spec.hull_mins.y, spec.hull_mins.z),
         Vec3::new(spec.hull_maxs.x, spec.hull_mins.y, spec.hull_mins.z),
@@ -609,7 +611,7 @@ pub fn vehicle_world_bounds(state: &VehicleMoveState) -> (Vec3, Vec3) {
     let mut mins = Vec3::splat(f32::INFINITY);
     let mut maxs = Vec3::splat(f32::NEG_INFINITY);
     for c in corners {
-        let w = vehicle_local_to_world(state.origin, state.hull_angles, c);
+        let w = state.origin + forward * c.x + left * c.y + up * c.z;
         mins = mins.min(w);
         maxs = maxs.max(w);
     }
@@ -1033,18 +1035,17 @@ fn probe_ground_plane(
         Vec3::new(-hx, -hy, 0.0),
     ];
 
+    let (forward, right, up) = angle_vectors(yaw_only);
+    let left = -right;
+
     let mut normal_sum = Vec3::ZERO;
     let mut hits = 0u32;
     let mut min_clearance = f32::INFINITY;
 
     for off in offsets {
-        let start =
-            vehicle_local_to_world(state.origin, yaw_only, off + Vec3::new(0.0, 0.0, probe_top));
-        let end = vehicle_local_to_world(
-            state.origin,
-            yaw_only,
-            off + Vec3::new(0.0, 0.0, probe_bottom),
-        );
+        let base = state.origin + forward * off.x + left * off.y;
+        let start = base + up * probe_top;
+        let end = base + up * probe_bottom;
         let tr = world.trace_world_and_entities(
             start,
             end,
@@ -1395,6 +1396,35 @@ mod tests {
         for seat_idx in 0..(spec.seats.len() as u8) {
             let exit = find_clear_exit_origin(&truck, seat_idx, &world, 501);
             assert!(exit.is_some(), "seat {seat_idx} should have a clear exit");
+        }
+    }
+
+    #[test]
+    fn vehicle_world_bounds_matches_transformed_corners_for_arbitrary_orientation() {
+        for vehicle_type in [VehicleType::Tank, VehicleType::TransportTruck] {
+            let mut state =
+                VehicleMoveState::spawn(vehicle_type, Vec3::new(256.0, -512.0, 48.0), 137.5, 0);
+            state.hull_angles = Vec3::new(-12.5, 137.5, 9.25);
+
+            let (mins, maxs) = vehicle_world_bounds(&state);
+            let spec = state.spec();
+            let mut expected_mins = Vec3::splat(f32::INFINITY);
+            let mut expected_maxs = Vec3::splat(f32::NEG_INFINITY);
+            for x in [spec.hull_mins.x, spec.hull_maxs.x] {
+                for y in [spec.hull_mins.y, spec.hull_maxs.y] {
+                    for z in [spec.hull_mins.z, spec.hull_maxs.z] {
+                        let w = vehicle_local_to_world(
+                            state.origin,
+                            state.hull_angles,
+                            Vec3::new(x, y, z),
+                        );
+                        expected_mins = expected_mins.min(w);
+                        expected_maxs = expected_maxs.max(w);
+                    }
+                }
+            }
+            assert_eq!(mins, expected_mins);
+            assert_eq!(maxs, expected_maxs);
         }
     }
 }
