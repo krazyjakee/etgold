@@ -202,22 +202,29 @@ impl ClientEngineApi for CvarEngine<'_> {
     fn submit_output(&mut self, _output: CGameOutput) {}
 }
 
-/// Bare lowercase map name (`maps/Oasis.bsp` -> `oasis`). Only a leading `maps/` is removed,
-/// so other directories stay part of the name (unlike [`raw_map_name`]).
+/// Bare lowercase map name (`maps/Oasis.bsp` -> `oasis`, `maps/tank_arena.egw` -> `tank_arena`).
+/// Only a leading `maps/` is removed, so other directories stay part of the name (unlike
+/// [`raw_map_name`]).
 #[must_use]
 pub fn normalize_map_name(name: &str) -> String {
     let lower = name.trim().to_ascii_lowercase().replace('\\', "/");
     let base = lower.strip_prefix("maps/").unwrap_or(&lower);
-    base.strip_suffix(".bsp").unwrap_or(base).to_owned()
+    base.strip_suffix(".bsp")
+        .or_else(|| base.strip_suffix(".egw"))
+        .unwrap_or(base)
+        .to_owned()
 }
 
-/// `cgs.rawmapname`: lowercase last path component without `.bsp`
+/// `cgs.rawmapname`: lowercase last path component without `.bsp` / `.egw`
 /// (`maps/Oasis.bsp` -> `oasis`).
 #[must_use]
 pub fn raw_map_name(name: &str) -> String {
     let lower = name.trim().replace('\\', "/").to_ascii_lowercase();
     let base = lower.rsplit('/').next().unwrap_or(&lower);
-    base.strip_suffix(".bsp").unwrap_or(base).to_owned()
+    base.strip_suffix(".bsp")
+        .or_else(|| base.strip_suffix(".egw"))
+        .unwrap_or(base)
+        .to_owned()
 }
 
 /// Audio parameters used by [`net_receive_system`] for server music updates and disconnect

@@ -14,7 +14,9 @@ pub mod tokenize;
 pub use color::{ColorSpan, ET_COLOR_TABLE, EtColor, parse_color_spans, strip_colors};
 pub use error::CvarError;
 pub use flags::CvarFlags;
-pub use info_string::{InfoString, info_value, info_value_for_key};
+pub use info_string::{
+    BIG_INFO_STRING, BigInfoString, InfoString, MAX_INFO_STRING, info_value, info_value_for_key,
+};
 pub use numeric::{atof, atoi};
 pub use parser::{ConfigCommand, MAX_VSTR_DEPTH, parse_cfg, tokenize_commands};
 pub use registry::{Cvar, CvarRegistry};

@@ -123,6 +123,35 @@ pub(super) fn collect_loose_dir_files(
     walk_loose_dir(&start_dir, norm_dir, norm_ext, recursive, 0, out)
 }
 
+pub(super) fn collect_loose_subdirs(
+    root: &Path,
+    norm_dir: &str,
+    out: &mut BTreeSet<String>,
+) -> Result<(), VfsError> {
+    let Some(start_dir) = resolve_loose_dir(root, norm_dir) else {
+        return Ok(());
+    };
+    for entry in fs::read_dir(&start_dir)? {
+        let entry = entry?;
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() || !file_type.is_dir() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let lower_name = name.to_ascii_lowercase();
+        if norm_dir.is_empty() && lower_name == crate::path::DLCACHE_DIR {
+            continue;
+        }
+        out.insert(lower_name);
+    }
+    Ok(())
+}
+
 fn walk_loose_dir(
     disk_dir: &Path,
     vfs_prefix: &str,

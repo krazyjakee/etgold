@@ -1,0 +1,488 @@
+//! Built-in W:ET / ET:Legacy `callvote` and `vote` state machine for pure-Rust game hosts
+//! ([`crate::NativeVehicleGameHost`] and [`crate::BuiltinClassicGameHost`]).
+//!
+//! Uses the standard `CS_VOTE_*` configstrings (`6..=9`) so clients display the native vote HUD
+//! and players can vote with `F1` (`vote yes`) / `F2` (`vote no`) or call map votes from the
+//! in-game Vote -> Map menu while on an ETGold World (`.egw`) map or without an external
+//! `qagame` module.
+
+use std::collections::HashMap;
+
+use crate::game_abi::GameEngineBridge;
+
+/// `CS_VOTE_TIME` (`6`): server timestamp (ms) when the active vote started.
+pub const CS_VOTE_TIME: u16 = 6;
+/// `CS_VOTE_STRING` (`7`): human-readable vote prompt displayed on the HUD.
+pub const CS_VOTE_STRING: u16 = 7;
+/// `CS_VOTE_YES` (`8`): current "yes" ballot count.
+pub const CS_VOTE_YES: u16 = 8;
+/// `CS_VOTE_NO` (`9`): current "no" ballot count.
+pub const CS_VOTE_NO: u16 = 9;
+
+/// Standard W:ET callvote duration (30 seconds).
+pub const VOTE_DURATION_MS: i32 = 30_000;
+
+/// Active callvote state tracked by a built-in [`crate::GameHost`].
+#[derive(Debug, Clone)]
+struct ActiveCallVote {
+    start_time_ms: i32,
+    prompt: String,
+    action_cmd: String,
+    ballots: HashMap<i32, bool>,
+}
+
+/// Manages `callvote` (`map`, `maprestart`, `nextmap`) and `vote` (`yes`/`no`) for built-in
+/// pure-Rust game hosts.
+#[derive(Debug, Default)]
+pub struct CallVoteManager {
+    active: Option<ActiveCallVote>,
+    last_level_time_ms: i32,
+}
+
+impl CallVoteManager {
+    /// Reset any active vote (e.g. on map init or shutdown).
+    pub fn reset(&mut self, engine: &mut dyn GameEngineBridge) {
+        if self.active.take().is_some() {
+            clear_vote_configstrings(engine);
+        }
+        self.last_level_time_ms = 0;
+    }
+
+    /// Clear vote state without touching engine configstrings (used during shutdown).
+    pub fn clear_local(&mut self) {
+        self.active = None;
+        self.last_level_time_ms = 0;
+    }
+
+    /// Remove a disconnecting player's ballot and refresh tallies.
+    pub fn client_disconnected(
+        &mut self,
+        client_num: i32,
+        active_players: usize,
+        engine: &mut dyn GameEngineBridge,
+    ) {
+        if let Some(vote) = self.active.as_mut()
+            && vote.ballots.remove(&client_num).is_some()
+        {
+            sync_vote_counts(vote, engine);
+            self.evaluate(self.last_level_time_ms, active_players, engine);
+        }
+    }
+
+    /// Handle a client command if it is `callvote` (`cv`) or `vote`.
+    ///
+    /// Returns `true` if the command was consumed.
+    pub fn handle_client_command(
+        &mut self,
+        client_num: i32,
+        active_players: usize,
+        level_time_ms: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        self.last_level_time_ms = level_time_ms;
+        let cmd = engine.argv(0);
+        if cmd.eq_ignore_ascii_case("callvote") || cmd.eq_ignore_ascii_case("cv") {
+            self.handle_callvote(client_num, active_players, level_time_ms, engine);
+            return true;
+        }
+        if cmd.eq_ignore_ascii_case("vote") {
+            self.handle_vote(client_num, active_players, level_time_ms, engine);
+            return true;
+        }
+        false
+    }
+
+    /// Advance active vote timer and check majority/timeout resolution.
+    pub fn tick(
+        &mut self,
+        level_time_ms: i32,
+        active_players: usize,
+        engine: &mut dyn GameEngineBridge,
+    ) {
+        self.last_level_time_ms = level_time_ms;
+        self.evaluate(level_time_ms, active_players, engine);
+    }
+
+    fn handle_callvote(
+        &mut self,
+        client_num: i32,
+        active_players: usize,
+        level_time_ms: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) {
+        if self.active.is_some() {
+            engine.send_server_command(client_num, "cpm \"A vote is already in progress.\"");
+            return;
+        }
+        if engine.argc() < 2 {
+            engine.send_server_command(
+                client_num,
+                "print \"Usage: callvote <map <name> | maprestart | nextmap>\n\"",
+            );
+            return;
+        }
+
+        let sub = engine.argv(1);
+        let (prompt, action_cmd) = if sub.eq_ignore_ascii_case("map") {
+            if engine.argc() < 3 {
+                engine.send_server_command(client_num, "cpm \"Usage: callvote map <mapname>\"");
+                return;
+            }
+            let raw_map = engine.argv(2);
+            let Some(map_name) = sanitize_map_stem(&raw_map) else {
+                engine.send_server_command(client_num, "cpm \"Invalid map name.\"");
+                return;
+            };
+            let probe = format!("maps/{map_name}.bsp");
+            if let Some((handle, _len)) = engine.fs_open_read(&probe) {
+                engine.fs_close(handle);
+            } else {
+                engine.send_server_command(
+                    client_num,
+                    &format!("cpm \"Can't find map '{map_name}' on server.\""),
+                );
+                return;
+            }
+            (format!("Change map to {map_name}"), format!("map {map_name}"))
+        } else if sub.eq_ignore_ascii_case("maprestart") {
+            ("Restart map".to_owned(), "map_restart 0".to_owned())
+        } else if sub.eq_ignore_ascii_case("nextmap") {
+            ("Next map".to_owned(), "nextmap".to_owned())
+        } else {
+            engine.send_server_command(
+                client_num,
+                "cpm \"Unsupported vote on this host (available: map, maprestart, nextmap).\"",
+            );
+            return;
+        };
+
+        let mut ballots = HashMap::new();
+        ballots.insert(client_num, true);
+        let vote = ActiveCallVote {
+            start_time_ms: level_time_ms.max(1),
+            prompt,
+            action_cmd,
+            ballots,
+        };
+        engine.set_configstring(CS_VOTE_TIME, &vote.start_time_ms.to_string());
+        engine.set_configstring(CS_VOTE_STRING, &vote.prompt);
+        sync_vote_counts(&vote, engine);
+        engine.send_server_command(-1, &format!("cpm \"Vote called: {}\"", vote.prompt));
+        self.active = Some(vote);
+        self.evaluate(level_time_ms, active_players, engine);
+    }
+
+    fn handle_vote(
+        &mut self,
+        client_num: i32,
+        active_players: usize,
+        level_time_ms: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) {
+        let Some(vote) = self.active.as_mut() else {
+            engine.send_server_command(client_num, "cpm \"No vote in progress.\"");
+            return;
+        };
+        let choice = engine.argv(1);
+        let yes = if choice.eq_ignore_ascii_case("yes")
+            || choice.eq_ignore_ascii_case("y")
+            || choice == "1"
+        {
+            true
+        } else if choice.eq_ignore_ascii_case("no")
+            || choice.eq_ignore_ascii_case("n")
+            || choice == "0"
+        {
+            false
+        } else {
+            return;
+        };
+
+        if vote.ballots.insert(client_num, yes) == Some(yes) {
+            return;
+        }
+        sync_vote_counts(vote, engine);
+        self.evaluate(level_time_ms, active_players, engine);
+    }
+
+    fn evaluate(
+        &mut self,
+        level_time_ms: i32,
+        active_players: usize,
+        engine: &mut dyn GameEngineBridge,
+    ) {
+        let Some(vote) = self.active.as_ref() else {
+            return;
+        };
+        let (yes, no) = tally(vote);
+        let voters = active_players.max(vote.ballots.len()).max(1);
+        let timed_out = level_time_ms.saturating_sub(vote.start_time_ms) >= VOTE_DURATION_MS;
+
+        let passed = yes * 2 > voters || (timed_out && yes > no);
+        let failed = !passed && (no * 2 >= voters || timed_out);
+
+        if !passed && !failed {
+            return;
+        }
+
+        let Some(finished) = self.active.take() else {
+            return;
+        };
+        clear_vote_configstrings(engine);
+        if passed {
+            engine.send_server_command(-1, "cpm \"^5Vote passed.\"");
+            engine.send_console_command(0, &finished.action_cmd);
+        } else {
+            engine.send_server_command(-1, "cpm \"^1Vote failed.\"");
+        }
+    }
+}
+
+fn tally(vote: &ActiveCallVote) -> (usize, usize) {
+    let mut yes = 0usize;
+    let mut no = 0usize;
+    for &ballot in vote.ballots.values() {
+        if ballot {
+            yes += 1;
+        } else {
+            no += 1;
+        }
+    }
+    (yes, no)
+}
+
+fn sync_vote_counts(vote: &ActiveCallVote, engine: &mut dyn GameEngineBridge) {
+    let (yes, no) = tally(vote);
+    engine.set_configstring(CS_VOTE_YES, &yes.to_string());
+    engine.set_configstring(CS_VOTE_NO, &no.to_string());
+}
+
+fn clear_vote_configstrings(engine: &mut dyn GameEngineBridge) {
+    engine.set_configstring(CS_VOTE_TIME, "");
+    engine.set_configstring(CS_VOTE_STRING, "");
+    engine.set_configstring(CS_VOTE_YES, "");
+    engine.set_configstring(CS_VOTE_NO, "");
+}
+
+/// Validate and normalize a user-supplied map name for `callvote map <name>`, rejecting path
+/// traversal, quotes, whitespace, or command separators.
+fn sanitize_map_stem(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let stripped = lower.strip_prefix("maps/").unwrap_or(&lower);
+    let stem = stripped
+        .strip_suffix(".bsp")
+        .or_else(|| stripped.strip_suffix(".egw"))
+        .unwrap_or(stripped);
+    if stem.is_empty()
+        || stem.len() > 64
+        || !stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        || stem.contains("..")
+    {
+        return None;
+    }
+    Some(stem.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashSet};
+
+    use etgold_net::UserCmd;
+    use etgold_physics::{CollisionWorld, IbspCollisionWorld, LinkedEntity, TraceResult};
+    use glam::Vec3;
+
+    use super::*;
+
+    struct MockBridge {
+        argv: Vec<String>,
+        existing_files: HashSet<String>,
+        configstrings: BTreeMap<u16, String>,
+        console_cmds: Vec<String>,
+        server_cmds: Vec<(i32, String)>,
+        world: IbspCollisionWorld,
+    }
+
+    impl MockBridge {
+        fn new(files: &[&str]) -> Self {
+            Self {
+                argv: Vec::new(),
+                existing_files: files.iter().map(|s| (*s).to_owned()).collect(),
+                configstrings: BTreeMap::new(),
+                console_cmds: Vec::new(),
+                server_cmds: Vec::new(),
+                world: IbspCollisionWorld::empty(),
+            }
+        }
+
+        fn set_cmd(&mut self, tokens: &[&str]) {
+            self.argv = tokens.iter().map(|s| (*s).to_owned()).collect();
+        }
+    }
+
+    impl GameEngineBridge for MockBridge {
+        fn print(&mut self, _text: &str) {}
+        fn error(&mut self, _text: &str) {}
+        fn milliseconds(&self) -> i32 {
+            1000
+        }
+        fn cvar_register(
+            &mut self,
+            _name: &str,
+            _default_value: &str,
+            _flags: u32,
+        ) -> (i32, i32, f32, i32, String) {
+            (1, 0, 0.0, 0, String::new())
+        }
+        fn cvar_update(&self, _handle: i32) -> Option<(i32, f32, i32, String)> {
+            None
+        }
+        fn cvar_set(&mut self, _name: &str, _value: &str) {}
+        fn cvar_integer(&self, _name: &str) -> i32 {
+            0
+        }
+        fn cvar_string(&self, _name: &str) -> String {
+            String::new()
+        }
+        fn argc(&self) -> usize {
+            self.argv.len()
+        }
+        fn argv(&self, index: usize) -> String {
+            self.argv.get(index).cloned().unwrap_or_default()
+        }
+        fn send_console_command(&mut self, _exec_when: i32, text: &str) {
+            self.console_cmds.push(text.to_owned());
+        }
+        fn drop_client(&mut self, _client_num: i32, _reason: &str) {}
+        fn send_server_command(&mut self, client_num: i32, text: &str) {
+            self.server_cmds.push((client_num, text.to_owned()));
+        }
+        fn set_configstring(&mut self, index: u16, value: &str) {
+            if value.is_empty() {
+                self.configstrings.remove(&index);
+            } else {
+                self.configstrings.insert(index, value.to_owned());
+            }
+        }
+        fn get_configstring(&self, index: u16) -> String {
+            self.configstrings.get(&index).cloned().unwrap_or_default()
+        }
+        fn get_userinfo(&self, _client_num: i32) -> String {
+            String::new()
+        }
+        fn set_userinfo(&mut self, _client_num: i32, _value: &str) {}
+        fn get_serverinfo(&self) -> String {
+            String::new()
+        }
+        fn trace(
+            &self,
+            _start: Vec3,
+            _end: Vec3,
+            _mins: Vec3,
+            _maxs: Vec3,
+            _pass_entity_num: i32,
+            _content_mask: u32,
+            _capsule: bool,
+        ) -> TraceResult {
+            TraceResult::default()
+        }
+        fn point_contents(&self, _point: Vec3, _pass_entity_num: i32) -> u32 {
+            0
+        }
+        fn in_pvs(&self, _p1: Vec3, _p2: Vec3) -> bool {
+            true
+        }
+        fn in_pvs_ignore_portals(&self, _p1: Vec3, _p2: Vec3) -> bool {
+            true
+        }
+        fn adjust_area_portal_state(&mut self, _area1: i32, _area2: i32, _open: bool) {}
+        fn areas_connected(&self, _area1: i32, _area2: i32) -> bool {
+            true
+        }
+        fn entities_in_box(&self, _mins: Vec3, _maxs: Vec3, _max_count: usize) -> Vec<i32> {
+            Vec::new()
+        }
+        fn get_usercmd(&self, _client_num: i32) -> UserCmd {
+            UserCmd::default()
+        }
+        fn next_entity_token(&mut self) -> Option<String> {
+            None
+        }
+        fn fs_get_file_list(&self, _dir: &str, _ext: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn fs_open_read(&mut self, path: &str) -> Option<(i32, i32)> {
+            self.existing_files.contains(path).then_some((1, 16))
+        }
+        fn fs_open_write(&mut self, _path: &str, _append: bool, _sync: bool) -> Option<i32> {
+            None
+        }
+        fn fs_read(&mut self, _handle: i32, _len: usize) -> Vec<u8> {
+            Vec::new()
+        }
+        fn fs_write(&mut self, _handle: i32, _data: &[u8]) -> usize {
+            0
+        }
+        fn fs_rename(&mut self, _from: &str, _to: &str) -> bool {
+            false
+        }
+        fn fs_seek(&mut self, _handle: i32, _offset: i64, _origin: i32) -> i32 {
+            -1
+        }
+        fn fs_tell(&mut self, _handle: i32) -> i32 {
+            -1
+        }
+        fn fs_close(&mut self, _handle: i32) {}
+        fn set_brush_model(
+            &mut self,
+            _entity_num: i32,
+            _model_name: &str,
+        ) -> Option<(i32, Vec3, Vec3)> {
+            None
+        }
+        fn link_entity(&mut self, _entity: LinkedEntity) {}
+        fn unlink_entity(&mut self, _entity_num: i32) {}
+        fn collision_world(&self) -> &dyn CollisionWorld {
+            &self.world
+        }
+        fn fatal_error(&self) -> Option<&str> {
+            None
+        }
+    }
+
+    #[test]
+    fn callvote_map_passes_on_majority_and_rejects_unknown_or_traversal_maps() {
+        let mut mgr = CallVoteManager::default();
+        let mut bridge = MockBridge::new(&["maps/tank_arena.bsp", "maps/oasis.bsp"]);
+
+        // Traversal attempt is rejected.
+        bridge.set_cmd(&["callvote", "map", "../secret"]);
+        assert!(mgr.handle_client_command(0, 2, 1000, &mut bridge));
+        assert!(bridge.console_cmds.is_empty());
+        assert!(!bridge.configstrings.contains_key(&CS_VOTE_TIME));
+
+        // Missing map is rejected.
+        bridge.set_cmd(&["callvote", "map", "nonexistent"]);
+        assert!(mgr.handle_client_command(0, 2, 1000, &mut bridge));
+        assert!(bridge.console_cmds.is_empty());
+
+        // Valid map starts a vote; with 2 players, 1 yes is not yet a majority.
+        bridge.set_cmd(&["callvote", "map", "tank_arena"]);
+        assert!(mgr.handle_client_command(0, 2, 1000, &mut bridge));
+        assert_eq!(bridge.configstrings.get(&CS_VOTE_TIME).map(String::as_str), Some("1000"));
+        assert_eq!(
+            bridge.configstrings.get(&CS_VOTE_STRING).map(String::as_str),
+            Some("Change map to tank_arena")
+        );
+        assert_eq!(bridge.configstrings.get(&CS_VOTE_YES).map(String::as_str), Some("1"));
+        assert!(bridge.console_cmds.is_empty());
+
+        // Second player votes yes -> majority passes and queues `map tank_arena`.
+        bridge.set_cmd(&["vote", "yes"]);
+        assert!(mgr.handle_client_command(1, 2, 1500, &mut bridge));
+        assert_eq!(bridge.console_cmds, vec!["map tank_arena".to_owned()]);
+        assert!(!bridge.configstrings.contains_key(&CS_VOTE_TIME));
+    }
+}

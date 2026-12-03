@@ -57,6 +57,83 @@ enum OpenGameFile {
     Write { file: File, sync: bool },
 }
 
+/// Maximum number of `.tag` files loaded concurrently by a game module (`MAX_TAG_FILES`).
+const MAX_TAG_FILES: usize = 128;
+/// Maximum number of tags accepted from a single `.tag` file.
+const MAX_TAGS_PER_FILE: usize = 256;
+
+/// One parsed `md3Tag_t` entry from a W:ET `TAG3` `.tag` file.
+#[derive(Debug, Clone)]
+struct LoadedTag {
+    name: String,
+    origin: [f32; 3],
+    axis: [[f32; 3]; 3],
+}
+
+/// Cached `.tag` file registered via `G_REGISTERTAG`.
+#[derive(Debug, Clone)]
+struct LoadedTagFile {
+    filename: String,
+    tags: Vec<LoadedTag>,
+}
+
+fn parse_tag_file(bytes: &[u8]) -> Option<Vec<LoadedTag>> {
+    // `tagHeader_t`: 4-byte ident ("TAG3"), i32 version (1), i32 numTags, i32 ofsEnd.
+    if bytes.len() < 16 || &bytes[0..4] != b"TAG3" {
+        return None;
+    }
+    let version = i32::from_le_bytes(bytes[4..8].try_into().ok()?);
+    let num_tags = i32::from_le_bytes(bytes[8..12].try_into().ok()?);
+    if version != 1 || num_tags < 0 {
+        return None;
+    }
+    let count = usize::try_from(num_tags).ok()?.min(MAX_TAGS_PER_FILE);
+    let required = 16usize.checked_add(count.checked_mul(112)?)?;
+    if bytes.len() < required {
+        return None;
+    }
+
+    let mut tags = Vec::with_capacity(count);
+    for i in 0..count {
+        let base = 16 + i * 112;
+        let name_raw = &bytes[base..base + 64];
+        let name_end = name_raw.iter().position(|&b| b == 0).unwrap_or(64);
+        let name = String::from_utf8_lossy(&name_raw[..name_end]).into_owned();
+        let read_f32 = |off: usize| -> f32 {
+            f32::from_le_bytes([
+                bytes[off],
+                bytes[off + 1],
+                bytes[off + 2],
+                bytes[off + 3],
+            ])
+        };
+        let origin = [
+            read_f32(base + 64),
+            read_f32(base + 68),
+            read_f32(base + 72),
+        ];
+        let axis = [
+            [
+                read_f32(base + 76),
+                read_f32(base + 80),
+                read_f32(base + 84),
+            ],
+            [
+                read_f32(base + 88),
+                read_f32(base + 92),
+                read_f32(base + 96),
+            ],
+            [
+                read_f32(base + 100),
+                read_f32(base + 104),
+                read_f32(base + 108),
+            ],
+        ];
+        tags.push(LoadedTag { name, origin, axis });
+    }
+    Some(tags)
+}
+
 /// Discover a native `qagame.mp.*` shared library for Classic maps from `config`.
 ///
 /// Returns `(library_path, inferred_fs_game)` where `inferred_fs_game` is `Some("legacy")` when
@@ -155,6 +232,7 @@ struct ServerState {
     pending_drops: Vec<(usize, String)>,
     open_files: HashMap<i32, OpenGameFile>,
     next_file_handle: i32,
+    tag_files: Vec<LoadedTagFile>,
     vm_cvar_handles: Vec<String>,
     vm_cvar_index: HashMap<String, i32>,
     fatal_game_error: Option<String>,
@@ -556,53 +634,81 @@ impl GameEngineBridge for ServerState {
     }
 
     fn fs_get_file_list(&self, dir: &str, ext: &str) -> Vec<String> {
+        let norm_dir = normalize_vfs_dir(dir).unwrap_or_default();
         let ext_opt = (!ext.trim().is_empty()).then_some(ext);
-        let mut files: BTreeSet<String> = self
-            .vfs
-            .list_files(dir, ext_opt)
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+        let dirs_only = ext_opt.is_some_and(|e| e.trim() == "/");
+        let mut files = BTreeSet::new();
 
-        // Also include live files written at runtime under `fs_homepath/<fs_game>`.
-        if let Some(home_root) = self.home_game_dir()
-            && let Ok(norm_dir) = normalize_vfs_dir(dir)
-        {
+        if !dirs_only && norm_dir == "maps" && ext_matches_ci(ext_opt, "bsp") {
+            for path in self.vfs.list_discoverable_maps().unwrap_or_default() {
+                let rel = strip_dir_prefix(&path, "maps");
+                if ext_opt.is_none() || rel.ends_with(".bsp") {
+                    files.insert(rel.to_owned());
+                }
+                if let Some(stem) = rel.strip_suffix(".egw") {
+                    // Expose ETGold World (`.egw`) maps as `.bsp` entries so stock `qagame`
+                    // map-vote discovery sees them alongside classic maps.
+                    files.insert(format!("{stem}.bsp"));
+                }
+            }
+        } else if !dirs_only && norm_dir == "scripts" && ext_matches_ci(ext_opt, "arena") {
+            for path in self
+                .vfs
+                .list_discoverable_files("scripts", ext_opt)
+                .unwrap_or_default()
+            {
+                files.insert(strip_dir_prefix(&path, "scripts").to_owned());
+            }
+            for path in self.vfs.list_discoverable_maps().unwrap_or_default() {
+                if let Some(stem) = strip_dir_prefix(&path, "maps").strip_suffix(".egw") {
+                    files.insert(format!("{stem}.arena"));
+                }
+            }
+        } else {
+            files.extend(self.vfs.get_file_list(dir, ext_opt).unwrap_or_default());
+        }
+
+        // Also include live files/dirs written at runtime under `fs_homepath/<fs_game>`.
+        if let Some(home_root) = self.home_game_dir() {
             let target_dir = if norm_dir.is_empty() {
                 home_root
             } else {
                 home_root.join(&norm_dir)
             };
-            let norm_ext = ext_opt.map(|e| {
-                let lower = e.trim().to_ascii_lowercase();
-                if lower.starts_with('.') {
-                    lower
-                } else {
-                    format!(".{lower}")
-                }
-            });
+            let norm_ext = (!dirs_only).then(|| {
+                ext_opt.map(|e| {
+                    let lower = e.trim().to_ascii_lowercase();
+                    if lower.starts_with('.') {
+                        lower
+                    } else {
+                        format!(".{lower}")
+                    }
+                })
+            }).flatten();
             if let Ok(entries) = fs::read_dir(&target_dir) {
                 for entry in entries.flatten() {
                     let Ok(ft) = entry.file_type() else {
                         continue;
                     };
-                    if !ft.is_file() {
+                    if dirs_only {
+                        if !ft.is_dir() {
+                            continue;
+                        }
+                    } else if !ft.is_file() {
                         continue;
                     }
                     let Some(name) = entry.file_name().to_str().map(str::to_ascii_lowercase) else {
                         continue;
                     };
+                    if dirs_only && norm_dir.is_empty() && name == "dlcache" {
+                        continue;
+                    }
                     if let Some(ref wanted_ext) = norm_ext
                         && !name.ends_with(wanted_ext)
                     {
                         continue;
                     }
-                    let vfs_entry = if norm_dir.is_empty() {
-                        name
-                    } else {
-                        format!("{norm_dir}/{name}")
-                    };
-                    files.insert(vfs_entry);
+                    files.insert(name);
                 }
             }
         }
@@ -621,8 +727,32 @@ impl GameEngineBridge for ServerState {
             && home_path.is_file()
         {
             fs::read(&home_path).ok()?
+        } else if let Ok(bytes) = self.vfs.read_bytes(path) {
+            bytes
         } else {
-            self.vfs.read_bytes(path).ok()?
+            let norm = normalize_vfs_path(path).ok()?;
+            if let Some(stem) = direct_stem(&norm, "maps/", ".bsp") {
+                // `qagame` probes `maps/<name>.bsp` for `callvote map` and `GT_WOLF_MAPVOTE`;
+                // look past active-map scoping and accept ETGold World (`maps/<name>.egw`) maps.
+                self.vfs
+                    .read_discoverable_bytes(&norm)
+                    .or_else(|_| self.vfs.read_discoverable_bytes(&format!("maps/{stem}.egw")))
+                    .ok()?
+            } else if let Some(stem) = direct_stem(&norm, "scripts/", ".arena") {
+                // Look past active-map scoping for `.arena` scripts in custom map paks, and
+                // synthesize a fallback `.arena` for `.egw` maps that do not ship one.
+                if let Ok(bytes) = self.vfs.read_discoverable_bytes(&norm) {
+                    bytes
+                } else {
+                    let egw_bytes = self
+                        .vfs
+                        .read_discoverable_bytes(&format!("maps/{stem}.egw"))
+                        .ok()?;
+                    synthesize_egw_arena(stem, &egw_bytes).into_bytes()
+                }
+            } else {
+                return None;
+            }
         };
         let len = i32::try_from(data.len()).ok()?;
         let handle = self.alloc_file_handle()?;
@@ -784,6 +914,51 @@ impl GameEngineBridge for ServerState {
         self.world.collision_mut().unlink_entity(entity_num);
     }
 
+    fn register_tag(&mut self, filename: &str) -> i32 {
+        let trimmed = filename.trim();
+        if trimmed.is_empty() {
+            return 0;
+        }
+        if let Some(pos) = self
+            .tag_files
+            .iter()
+            .position(|tf| tf.filename.eq_ignore_ascii_case(trimmed))
+        {
+            return (pos + 1) as i32;
+        }
+        if self.tag_files.len() >= MAX_TAG_FILES {
+            tracing::warn!(filename = trimmed, "MAX_TAG_FILES reached");
+            return 0;
+        }
+        let Ok(bytes) = self.vfs.read_bytes(trimmed) else {
+            tracing::debug!(filename = trimmed, "G_REGISTERTAG: .tag file not found in VFS");
+            return 0;
+        };
+        let Some(tags) = parse_tag_file(&bytes) else {
+            tracing::warn!(filename = trimmed, "G_REGISTERTAG: invalid TAG3 file");
+            return 0;
+        };
+        self.tag_files.push(LoadedTagFile {
+            filename: trimmed.to_owned(),
+            tags,
+        });
+        self.tag_files.len() as i32
+    }
+
+    fn get_tag(
+        &self,
+        _client_num: i32,
+        tag_file_num: i32,
+        tag_name: &str,
+    ) -> Option<([f32; 3], [[f32; 3]; 3])> {
+        let idx = usize::try_from(tag_file_num.checked_sub(1)?).ok()?;
+        let tf = self.tag_files.get(idx)?;
+        tf.tags
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(tag_name))
+            .map(|t| (t.origin, t.axis))
+    }
+
     fn collision_world(&self) -> &dyn CollisionWorld {
         self.world.collision()
     }
@@ -836,7 +1011,7 @@ impl DedicatedServer {
 
         // Rotation entries that ship as ETGold World maps are Native whatever the operator wrote.
         for map in &mut config.map_rotation {
-            if vfs.exists(&format!("maps/{}.egw", map.name)) {
+            if vfs.exists_discoverable(&format!("maps/{}.egw", map.name)) {
                 map.is_egw_world = true;
             }
         }
@@ -886,6 +1061,7 @@ impl DedicatedServer {
             pending_drops: Vec::new(),
             open_files: HashMap::new(),
             next_file_handle: 1,
+            tag_files: Vec::new(),
             vm_cvar_handles: Vec::new(),
             vm_cvar_index: HashMap::new(),
             fatal_game_error: None,
@@ -1073,7 +1249,7 @@ impl DedicatedServer {
             .map_or(self.state.config.gametype, |c| c.as_i32());
         let mut desc = MapDescriptor {
             name: name.to_owned(),
-            is_egw_world: self.state.vfs.exists(&format!("maps/{name}.egw")),
+            is_egw_world: self.state.vfs.exists_discoverable(&format!("maps/{name}.egw")),
             max_clients,
             max_entities: CLASSIC_MAX_GENTITIES,
             gametype,
@@ -1087,12 +1263,24 @@ impl DedicatedServer {
 
     pub fn load_map_from_vfs(&mut self, descriptor: &MapDescriptor) -> Result<(), ServerError> {
         let egw_path = format!("maps/{}.egw", descriptor.name);
-        if descriptor.is_egw_world || self.state.vfs.exists(&egw_path) {
-            let manifest = EgwManifest::load_from_vfs(&self.state.vfs, &descriptor.name)
+        if descriptor.is_egw_world || self.state.vfs.exists_discoverable(&egw_path) {
+            self.state.vfs.clear_referenced_paks();
+            let manifest_bytes = self
+                .state
+                .vfs
+                .read_bytes(&egw_path)
+                .or_else(|_| self.state.vfs.read_discoverable_bytes(&egw_path))
+                .map_err(|_| ServerError::MapNotFound(descriptor.name.clone()))?;
+            let manifest_text = etgold_vfs::decode_et_text(&manifest_bytes);
+            let manifest = EgwManifest::parse(&manifest_text)
                 .map_err(|err| ServerError::Config(err.to_string()))?;
             let mut tile_data = Vec::with_capacity(manifest.tiles.len());
             for tile in &manifest.tiles {
-                let bytes = self.state.vfs.read_bytes(&tile.height_path)?;
+                let bytes = self
+                    .state
+                    .vfs
+                    .read_bytes(&tile.height_path)
+                    .or_else(|_| self.state.vfs.read_discoverable_bytes(&tile.height_path))?;
                 let decoded = EgwHeightfieldTileData::decode_ehf(&bytes)
                     .map_err(|err| ServerError::Config(err.to_string()))?;
                 tile_data.push(EgwHeightfieldData::new(tile.clone(), decoded));
@@ -1104,11 +1292,13 @@ impl DedicatedServer {
             return self.load_map_with_world(&egw_desc, Box::new(world));
         }
 
+        self.state.vfs.clear_referenced_paks();
         let map_path = format!("maps/{}.bsp", descriptor.name);
         let raw_bytes = self
             .state
             .vfs
             .read_bytes(&map_path)
+            .or_else(|_| self.state.vfs.read_discoverable_bytes(&map_path))
             .map_err(|_| ServerError::MapNotFound(descriptor.name.clone()))?;
         let bsp = BspMap::parse(&raw_bytes)?;
         let raw_entities = extract_raw_entity_lump(&raw_bytes, &bsp);
@@ -1182,6 +1372,7 @@ impl DedicatedServer {
             ^ self.state.server_id;
         self.state.level_time_ms = 100;
         self.state.fatal_game_error = None;
+        self.state.tag_files.clear();
         self.state.world.replace_map(&descriptor.name, collision);
 
         // Resize client table if entering Native mode with higher max_clients.
@@ -1222,6 +1413,7 @@ impl DedicatedServer {
                 )
             {
                 client.reset_for_map_change();
+                client.pure_verified = !self.state.config.sv_pure;
                 surviving_slots.push(slot_idx);
             }
         }
@@ -1233,6 +1425,10 @@ impl DedicatedServer {
             &mut self.state,
         )?;
         self.game_initialized = true;
+        self.state
+            .pure_manifest
+            .refresh_referenced_from_vfs(&self.state.vfs);
+        self.state.sync_info_configstrings();
 
         // Re-register surviving clients with the newly initialized game host (matching
         // `SV_SpawnServer` `GAME_CLIENT_CONNECT(..., firstTime = false)`).
@@ -1468,6 +1664,61 @@ impl DedicatedServer {
                 return String::new();
             }
             return format!("Cvar \"{name}\" not found\n");
+        }
+        if cmd.eq_ignore_ascii_case("exec") && args.argc() >= 2 {
+            let raw_name = args.argv(1);
+            let cfg_name = if raw_name.to_ascii_lowercase().ends_with(".cfg") {
+                raw_name.to_owned()
+            } else {
+                format!("{raw_name}.cfg")
+            };
+            let bytes = self
+                .state
+                .resolve_home_file_path(&cfg_name)
+                .filter(|p| p.is_file())
+                .and_then(|p| fs::read(p).ok())
+                .or_else(|| self.state.vfs.read_discoverable_bytes(&cfg_name).ok());
+            let Some(bytes) = bytes else {
+                return format!("couldn't exec {cfg_name}\n");
+            };
+            let text = etgold_vfs::decode_et_text(&bytes);
+            for line in text.lines() {
+                let without_comment = strip_cfg_line_comment(line);
+                if !without_comment.trim().is_empty() {
+                    self.state.send_console_command(0, without_comment);
+                }
+            }
+            return format!("execing {cfg_name}\n");
+        }
+        if cmd.eq_ignore_ascii_case("nextmap") {
+            if let Some(next_cmd) = self
+                .state
+                .cvars
+                .get_str("nextmap")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+            {
+                self.state.send_console_command(0, &next_cmd);
+                return String::new();
+            }
+            if !self.state.config.map_rotation.is_empty() {
+                let current = &self.state.world.map_name;
+                let next_idx = self
+                    .state
+                    .config
+                    .map_rotation
+                    .iter()
+                    .position(|m| m.name.eq_ignore_ascii_case(current))
+                    .map_or(0, |i| (i + 1) % self.state.config.map_rotation.len());
+                let next_name = self.state.config.map_rotation[next_idx].name.clone();
+                let desc = self.map_descriptor(&next_name);
+                return match self.load_map_from_vfs(&desc) {
+                    Ok(()) => format!("Loaded map {next_name}\n"),
+                    Err(err) => format!("Failed to load map {next_name}: {err}\n"),
+                };
+            }
+            return "No nextmap configured.\n".to_owned();
         }
 
         // Delegate to game host console command handler.
@@ -2042,6 +2293,7 @@ impl DedicatedServer {
 
         self.state.snap_flag_server_bit ^= SNAPFLAG_SERVERCOUNT;
         self.state.fatal_game_error = None;
+        self.state.tag_files.clear();
         self.state.world.reset_entity_tokens();
         // Clear any linked entity colliders left over from before `map_restart` (`SV_ClearWorld`).
         for ent_num in 0..self.state.config.max_entities as i32 {
@@ -2116,6 +2368,11 @@ impl DedicatedServer {
         }
 
         Ok(())
+    }
+
+    /// Execute any console commands queued by `vstr`, `exec`, or the active game host.
+    pub fn drain_pending_console_commands(&mut self, now: Instant) {
+        self.process_pending_console_commands(now);
     }
 
     fn process_pending_console_commands(&mut self, now: Instant) {
@@ -2314,6 +2571,108 @@ impl DedicatedServer {
             }
         }
     }
+}
+
+fn ext_matches_ci(ext_opt: Option<&str>, target: &str) -> bool {
+    ext_opt.is_none()
+        || ext_opt
+            .is_some_and(|e| e.trim().trim_start_matches('.').eq_ignore_ascii_case(target))
+}
+
+/// Strip a leading `"<norm_dir>/"` prefix so `G_FS_GETFILELIST` returns filenames relative to
+/// `dir` (matching id Tech 3 `FS_GetFileList`).
+fn strip_dir_prefix<'a>(path: &'a str, norm_dir: &str) -> &'a str {
+    if norm_dir.is_empty() {
+        return path;
+    }
+    path.strip_prefix(norm_dir)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(path)
+}
+
+/// Extract `<stem>` from a direct single-segment path like `"maps/<stem>.bsp"` or
+/// `"scripts/<stem>.arena"`.
+fn direct_stem<'a>(normalized_path: &'a str, dir_prefix: &str, ext_suffix: &str) -> Option<&'a str> {
+    let rest = normalized_path.strip_prefix(dir_prefix)?;
+    if rest.contains('/') {
+        return None;
+    }
+    rest.strip_suffix(ext_suffix).filter(|s| !s.is_empty())
+}
+
+/// Strip an unquoted `// ...` comment from a `.cfg` line.
+fn strip_cfg_line_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut in_quotes = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            in_quotes = !in_quotes;
+        } else if !in_quotes && bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            return &line[..i];
+        }
+        i += 1;
+    }
+    line
+}
+
+/// Build a fallback W:ET / ET:Legacy `.arena` definition for an ETGold World (`.egw`) map whose
+/// archive did not bundle a `scripts/<stem>.arena` file, so `qagame`'s `GT_WOLF_MAPVOTE` includes
+/// it automatically.
+fn synthesize_egw_arena(stem: &str, egw_bytes: &[u8]) -> String {
+    let title = extract_egw_display_title(egw_bytes).unwrap_or_else(|| title_case_stem(stem));
+    let safe_title: String = title
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\r' | '\n' | '\0'))
+        .collect();
+    format!(
+        "{{\n\
+         \tmap\t\t\"{stem}\"\n\
+         \tlongname\t\"{safe_title}\"\n\
+         \ttype\t\t\"wolfmp wolfsw wolflms\"\n\
+         \ttimelimit\t20\n\
+         \taxisRespawnTime\t15\n\
+         \talliedRespawnTime\t15\n\
+         \tbriefing\t\"ETGold large-scale world map ({safe_title}).\"\n\
+         \tmapposition_x\t500\n\
+         \tmapposition_y\t500\n\
+         }}\n"
+    )
+}
+
+fn extract_egw_display_title(egw_bytes: &[u8]) -> Option<String> {
+    let text = etgold_vfs::decode_et_text(egw_bytes);
+    let manifest = EgwManifest::parse(&text).ok()?;
+    let tokens = crate::world::tokenize_entity_string(&manifest.entity_string);
+    let mut i = 0usize;
+    while i + 1 < tokens.len() {
+        if tokens[i].eq_ignore_ascii_case("message") {
+            let msg = tokens[i + 1].trim();
+            if !msg.is_empty() {
+                return Some(msg.to_owned());
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn title_case_stem(stem: &str) -> String {
+    stem.split(['_', '-'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut word = first.to_uppercase().to_string();
+                    word.push_str(chars.as_str());
+                    word
+                }
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn split_console_commands(text: &str) -> Vec<String> {
@@ -2709,5 +3068,61 @@ mod tests {
             OobPacket::Print(text) => assert!(text.contains("map: empty")),
             other => panic!("expected OobPacket::Print, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn egw_maps_appear_in_qagame_file_list_and_arena_probes_for_map_vote() {
+        let root = std::env::temp_dir().join(format!(
+            "etgold-server-egw-mapvote-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let etmain = root.join("etmain");
+        let maps_dir = etmain.join("maps");
+        fs::create_dir_all(&maps_dir).unwrap();
+        fs::write(maps_dir.join("oasis.bsp"), b"IBSP").unwrap();
+        let egw_manifest = "version = 1\nname = \"tank_arena\"\nentity_string = \"{\\n\\\"classname\\\" \\\"worldspawn\\\"\\n\\\"message\\\" \\\"Tank Arena\\\"\\n}\"\n";
+        fs::write(maps_dir.join("tank_arena.egw"), egw_manifest).unwrap();
+
+        let mut cfg = test_server_config();
+        cfg.fs_basepath = root.clone();
+        cfg.fs_homepath = root.clone();
+        let mut server = DedicatedServer::bind(cfg).expect("bind");
+
+        // `G_FS_GETFILELIST("maps", ".bsp")` returns relative filenames including virtual `.bsp`
+        // alias for `.egw` maps so stock `qagame` map vote sees `tank_arena`.
+        let bsp_list = server.state.fs_get_file_list("maps", ".bsp");
+        assert!(bsp_list.contains(&"oasis.bsp".to_owned()));
+        assert!(bsp_list.contains(&"tank_arena.bsp".to_owned()));
+        assert!(!bsp_list.iter().any(|p| p.contains('/')));
+
+        // `G_FS_GETFILELIST("scripts", ".arena")` returns relative filenames including
+        // `tank_arena.arena`, and `G_FS_FOPEN_FILE` yields a valid `.arena` definition.
+        let arena_list = server.state.fs_get_file_list("scripts", ".arena");
+        assert!(arena_list.contains(&"tank_arena.arena".to_owned()));
+        assert!(!arena_list.iter().any(|p| p.contains('/')));
+
+        let (arena_handle, arena_len) = server
+            .state
+            .fs_open_read("scripts/tank_arena.arena")
+            .expect("tank_arena.arena should open");
+        assert!(arena_len > 0);
+        let arena_bytes = server.state.fs_read(arena_handle, arena_len as usize);
+        server.state.fs_close(arena_handle);
+        let arena_text = String::from_utf8(arena_bytes).unwrap();
+        assert!(arena_text.contains("\"tank_arena\""));
+        assert!(arena_text.contains("\"Tank Arena\""));
+        assert!(arena_text.contains("wolfmp"));
+
+        // `G_FS_FOPEN_FILE("maps/tank_arena.bsp", FS_READ)` resolves to `maps/tank_arena.egw` so
+        // `qagame` accepts `callvote map tank_arena` and `GT_WOLF_MAPVOTE` entries.
+        let (bsp_handle, bsp_len) = server
+            .state
+            .fs_open_read("maps/tank_arena.bsp")
+            .expect("maps/tank_arena.bsp probe should succeed");
+        assert!(bsp_len > 0);
+        server.state.fs_close(bsp_handle);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

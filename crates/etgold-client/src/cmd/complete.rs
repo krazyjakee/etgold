@@ -240,8 +240,9 @@ fn file_names(
                 .filter_map(|e| e.file_name().into_string().ok()),
         );
     }
+    let map_lookup = dir == "maps" && ext.eq_ignore_ascii_case("bsp");
     if let Some(vfs) = ctx.vfs {
-        let files = if dir == "maps" && ext.eq_ignore_ascii_case("bsp") {
+        let files = if map_lookup {
             vfs.list_discoverable_maps()
         } else {
             vfs.list_files(dir, Some(ext))
@@ -256,13 +257,20 @@ fn file_names(
     }
     names
         .into_iter()
-        .filter(|n| n.to_ascii_lowercase().ends_with(&suffix))
-        .map(|n| {
-            if strip_ext {
-                n[..n.len() - suffix.len()].to_owned()
+        .filter_map(|n| {
+            let lower = n.to_ascii_lowercase();
+            let matched_suffix = if lower.ends_with(&suffix) {
+                Some(suffix.as_str())
+            } else if map_lookup && lower.ends_with(".egw") {
+                Some(".egw")
+            } else {
+                None
+            }?;
+            Some(if strip_ext {
+                n[..n.len() - matched_suffix.len()].to_owned()
             } else {
                 n
-            }
+            })
         })
         .filter(|n| starts_with_ci(n, prefix))
         .collect()

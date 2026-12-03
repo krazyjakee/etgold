@@ -16,8 +16,9 @@ pub const CLASSIC_MAX_GENTITIES: usize = 1024;
 pub const NATIVE_MAX_CLIENTS: usize = 128;
 /// Extended Native entity ceiling (large-scale warfare plan §4.3).
 pub const NATIVE_MAX_GENTITIES: usize = 8192;
-/// Highest stock W:ET gametype number (`GT_WOLF_LMS = 5`). Gametypes above this are Native-only.
-pub const CLASSIC_MAX_GAMETYPE: i32 = 5;
+/// Highest stock W:ET / ET:Legacy gametype number (`GT_WOLF_MAPVOTE = 6`).
+/// Gametypes above this (`>= 7`) are Native-only (ETGold territory modes).
+pub const CLASSIC_MAX_GAMETYPE: i32 = 6;
 
 /// Maximum byte/character length for `sv_etgoldRequiredMessage` (connection screen limit, §3.3).
 pub const MAX_ETGOLD_REQUIRED_MESSAGE_LEN: usize = 256;
@@ -45,7 +46,8 @@ pub struct MapDescriptor {
     pub max_clients: usize,
     /// Configured entity ceiling for this map (`1024` for Classic, up to `8192` for Native).
     pub max_entities: usize,
-    /// Active `g_gametype` (`2 = Objective`, `3 = Stopwatch`, `4 = Campaign`, `5 = LMS`, `>= 6` Native).
+    /// Active `g_gametype` (`2 = Objective`, `3 = Stopwatch`, `4 = Campaign`, `5 = LMS`,
+    /// `6 = Map Voting`, `>= 7` Native).
     pub gametype: i32,
     /// `true` if this map enables Native-only drivable vehicles (plan §7b).
     pub uses_vehicles: bool,
@@ -85,7 +87,7 @@ impl MapDescriptor {
     /// - the map uses the ETGold World (`.egw`) format,
     /// - configured player or entity limits exceed stock values (`> 64` clients or `> 1024` entities),
     /// - the map uses drivable vehicles, or
-    /// - the gametype is a new Native gametype (`> 5`).
+    /// - the gametype is a new Native gametype (`> 6`).
     #[must_use]
     pub const fn required_mode(&self) -> EtGoldServerMode {
         if self.is_egw_world
@@ -367,8 +369,14 @@ mod tests {
         high_ents.max_entities = 2048;
         assert_eq!(high_ents.required_mode(), EtGoldServerMode::Native);
 
+        // ET:Legacy Map Voting (`GT_WOLF_MAPVOTE = 6`) stays Classic on IBSP maps so `qagame`
+        // runs the end-of-round map vote; gametypes above 6 enter Native mode.
+        let mut mapvote_gt = MapDescriptor::classic("oasis");
+        mapvote_gt.gametype = 6;
+        assert_eq!(mapvote_gt.required_mode(), EtGoldServerMode::Classic);
+
         let mut new_gt = MapDescriptor::classic("oasis");
-        new_gt.gametype = 6;
+        new_gt.gametype = 7;
         assert_eq!(new_gt.required_mode(), EtGoldServerMode::Native);
 
         let mut vehicles = MapDescriptor::classic("oasis");

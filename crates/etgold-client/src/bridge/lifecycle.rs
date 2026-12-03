@@ -177,16 +177,25 @@ pub fn parse_arena(text: &str, map: &str) -> Option<(String, String)> {
 fn load_arena(vfs: &Vfs, map: &str) -> Option<(String, String)> {
     // Stock arena files use Windows-1252 bytes (e.g. 0xFC `ü` in radar.arena, 0x92 `’` in
     // oasis.arena), so decode UTF-8 with Windows-1252 fallback rather than failing or inserting
-    // U+FFFD replacement characters.
-    if let Ok(text) = vfs.read_text(&format!("scripts/{map}.arena"))
+    // U+FFFD replacement characters. Look past active-map scoping so intermission map-vote entries
+    // from custom `.bsp` or `.egw` archives (such as `tank_arena.pk3`) still resolve their title
+    // and briefing while another map is loaded.
+    let direct = format!("scripts/{map}.arena");
+    if let Ok(text) = vfs
+        .read_text(&direct)
+        .or_else(|_| vfs.read_discoverable_text(&direct))
         && let Some(found) = parse_arena(&text, map)
     {
         return Some(found);
     }
-    vfs.list_files("scripts", Some("arena"))
+    vfs.list_discoverable_files("scripts", Some("arena"))
         .ok()?
         .iter()
-        .filter_map(|path| vfs.read_text(path).ok())
+        .filter_map(|path| {
+            vfs.read_text(path)
+                .or_else(|_| vfs.read_discoverable_text(path))
+                .ok()
+        })
         .find_map(|text| parse_arena(&text, map))
 }
 

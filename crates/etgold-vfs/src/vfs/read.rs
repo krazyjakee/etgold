@@ -316,6 +316,83 @@ impl Vfs {
         Ok(crate::text::decode_et_text_owned(bytes))
     }
 
+    /// Returns `true` if `path` exists in any discoverable layer (looking past active map-pak
+    /// scoping, e.g. for map-vote validation of other maps hosted on the server).
+    #[must_use]
+    pub fn exists_discoverable(&self, path: &str) -> bool {
+        let Ok(normalized) = normalize_vfs_path_cow(path) else {
+            return false;
+        };
+        let key: &str = &normalized;
+        if self.is_pure {
+            return self
+                .pure_all_pk3_indices
+                .iter()
+                .any(|&idx| self.pk3_layers[idx].entries.contains_key(key))
+                || self.pure_exempt_loose_file(key).is_some();
+        }
+        self.dir_layers
+            .iter()
+            .any(|dir| resolve_loose_file(dir, key).is_some())
+            || self.pk3_layers.iter().any(|pk3| pk3.entries.contains_key(key))
+    }
+
+    /// Read a file's raw bytes looking past active map-pak scoping (e.g. `scripts/<map>.arena` or
+    /// `maps/<map>.egw` for map-vote metadata while another map is active).
+    ///
+    /// Never mutates `referenced_paks`, so inspecting another map's `.arena` or manifest does not
+    /// force clients on the current map to download unrelated custom map archives.
+    pub fn read_discoverable_bytes(&self, path: &str) -> Result<Vec<u8>, VfsError> {
+        let normalized = normalize_vfs_path_cow(path)?;
+        let key: &str = &normalized;
+
+        if self.is_pure {
+            for &idx in &self.pure_all_pk3_indices {
+                let pk3 = &self.pk3_layers[idx];
+                if let Some(&zip_index) = pk3.entries.get(key) {
+                    return read_pk3_entry(pk3, zip_index);
+                }
+            }
+            if let Some((_, disk_path)) = self.pure_exempt_loose_file(key) {
+                return Ok(fs::read(disk_path)?);
+            }
+            return Err(VfsError::NotFound(normalized.into_owned()));
+        }
+
+        for &layer in &self.ordered_layers {
+            match layer {
+                LayerIndex::Dir(idx) => {
+                    if let Some(disk_path) = resolve_loose_file(&self.dir_layers[idx], key) {
+                        return Ok(fs::read(disk_path)?);
+                    }
+                }
+                LayerIndex::Pk3(idx) => {
+                    let pk3 = &self.pk3_layers[idx];
+                    if !pk3.quarantined
+                        && let Some(&zip_index) = pk3.entries.get(key)
+                    {
+                        return read_pk3_entry(pk3, zip_index);
+                    }
+                }
+            }
+        }
+        for pk3 in &self.pk3_layers {
+            if pk3.quarantined
+                && let Some(&zip_index) = pk3.entries.get(key)
+            {
+                return read_pk3_entry(pk3, zip_index);
+            }
+        }
+        Err(VfsError::NotFound(normalized.into_owned()))
+    }
+
+    /// Read a W:ET text file looking past active map-pak scoping (e.g. `scripts/<map>.arena`),
+    /// decoding UTF-8 with Windows-1252 fallback. Never mutates `referenced_paks`.
+    pub fn read_discoverable_text(&self, path: &str) -> Result<String, VfsError> {
+        let bytes = self.read_discoverable_bytes(path)?;
+        Ok(crate::text::decode_et_text_owned(bytes))
+    }
+
     /// Read a file's raw bytes from base `etmain` layers only (stock `pak0..pak2` / `mp_bin`,
     /// client-managed packs, and loose `etmain/` directories when unpure), excluding `<fs_game>` /
     /// `<fs_basegame>` mod layers, quarantined `dlcache` archives, and non-stock third-party

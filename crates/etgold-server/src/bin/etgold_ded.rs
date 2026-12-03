@@ -75,6 +75,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "etgold-ded listening"
     );
 
+    for cfg_name in parsed.exec_cfgs {
+        let now = Instant::now();
+        let out = server.execute_console_command(&format!("exec {cfg_name}"), now);
+        if !out.is_empty() {
+            for l in out.lines() {
+                tracing::info!(target: "console", "{l}");
+            }
+        }
+        server.drain_pending_console_commands(now);
+    }
+
     if let Some(map_name) = parsed.initial_map {
         let desc = server.map_descriptor(&map_name);
         if let Err(err) = server.load_map_from_vfs(&desc) {
@@ -125,6 +136,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 struct ParsedCli {
     config: ServerConfig,
     initial_map: Option<String>,
+    exec_cfgs: Vec<String>,
     qagame_path: Option<PathBuf>,
     fs_game_explicit: bool,
 }
@@ -133,6 +145,7 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedCli, String> {
     let mut config = ServerConfig::default();
     let mut port = PORT_SERVER;
     let mut initial_map = None;
+    let mut exec_cfgs = Vec::new();
     let mut qagame_path = None;
     let mut fs_game_explicit = false;
 
@@ -178,6 +191,11 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedCli, String> {
                 let val = args.get(i).ok_or("+map requires a map name")?;
                 initial_map = Some(val.clone());
             }
+            "+exec" => {
+                i += 1;
+                let val = args.get(i).ok_or("+exec requires a config filename")?;
+                exec_cfgs.push(val.clone());
+            }
             "+set" => {
                 let key = args.get(i + 1).ok_or("+set requires <cvar> <value>")?;
                 let val = args.get(i + 2).ok_or("+set requires <cvar> <value>")?;
@@ -207,6 +225,7 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedCli, String> {
     Ok(ParsedCli {
         config,
         initial_map,
+        exec_cfgs,
         qagame_path,
         fs_game_explicit,
     })

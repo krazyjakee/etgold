@@ -43,40 +43,20 @@ pub enum PureVerifyResult {
 
 impl PureManifest {
     /// Build a server `sv_pure` manifest from `vfs`, re-keying all mounted paks with
-    /// `checksum_feed`.
+    /// `checksum_feed` without enabling client-side `is_pure` filtering on the server's own VFS.
     #[must_use]
-    pub fn from_vfs(vfs: &mut Vfs, checksum_feed: i32, active_map: Option<&str>) -> Self {
-        let initial_paks: Vec<PakInfo> = vfs
-            .paks()
-            .into_iter()
-            .filter(|p| !is_quarantined_dlcache(&p.path))
-            .collect();
-        let sv_paks: Vec<i32> = initial_paks.iter().map(|p| p.checksum).collect();
-        let sv_pak_names: Vec<String> = initial_paks.iter().map(|p| p.name.clone()).collect();
-
+    pub fn from_vfs(vfs: &mut Vfs, checksum_feed: i32, _active_map: Option<&str>) -> Self {
         // Rekey every mounted pak in `vfs` with `checksum_feed` so `PakInfo::pure_checksum`
-        // matches `Com_BlockChecksumKey(crc_bytes, checksum_feed)`.
-        if !sv_paks.is_empty() {
-            vfs.set_pure_server_with_referenced(
-                checksum_feed as u32,
-                &sv_paks,
-                &sv_pak_names,
-                &[],
-                active_map,
-            );
-        }
+        // matches `Com_BlockChecksumKey(crc_bytes, checksum_feed)` while keeping loose server
+        // files (maps, mapscripts, Lua scripts, configs) readable.
+        vfs.rekey_server_paks(checksum_feed);
 
         let paks: Vec<PakInfo> = vfs
             .paks()
             .into_iter()
             .filter(|p| !is_quarantined_dlcache(&p.path))
             .collect();
-        let referenced_paks: Vec<PakInfo> = vfs
-            .pak_statuses()
-            .into_iter()
-            .filter(|(info, active)| *active && !is_quarantined_dlcache(&info.path))
-            .map(|(info, _)| info)
-            .collect();
+        let referenced_paks = collect_referenced_paks(vfs);
 
         let valid_pure_checksums = paks.iter().map(|p| p.pure_checksum).collect();
         Self {
@@ -85,6 +65,16 @@ impl PureManifest {
             referenced_paks,
             valid_pure_checksums,
         }
+    }
+
+    /// Refresh [`Self::referenced_paks`] from the `.pk3` archives actually read through `vfs`
+    /// (typically called after map load + `GAME_INIT` to publish `sv_referencedPaks` and
+    /// `sv_referencedPakNames`).
+    ///
+    /// Includes any non-quarantined pak that was actually read (including multi-map asset packs)
+    /// and leaves [`Self::referenced_paks`] empty when no `.pk3` assets were read.
+    pub fn refresh_referenced_from_vfs(&mut self, vfs: &Vfs) {
+        self.referenced_paks = collect_referenced_paks(vfs);
     }
 
     /// Build a manifest directly from precomputed [`PakInfo`] entries (useful for unit tests).
@@ -405,6 +395,13 @@ impl ClientDownload {
     }
 }
 
+fn collect_referenced_paks(vfs: &Vfs) -> Vec<PakInfo> {
+    vfs.referenced_pak_infos()
+        .into_iter()
+        .filter(|p| !is_quarantined_dlcache(&p.path))
+        .collect()
+}
+
 fn join_i32s(iter: impl Iterator<Item = i32>) -> String {
     iter.map(|v| v.to_string()).collect::<Vec<_>>().join(" ")
 }
@@ -557,5 +554,133 @@ mod tests {
                 .map(|p| p.name.as_str()),
             Some("custom_map")
         );
+    }
+
+    fn write_stored_pk3(path: &Path, entries: &[(&str, &[u8])]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for &(name, data) in entries {
+            let offset = out.len() as u32;
+            let crc = etgold_vfs::crc32_bytes(data);
+            let size = data.len() as u32;
+            let name_bytes = name.as_bytes();
+            let name_len = name_bytes.len() as u16;
+
+            out.extend_from_slice(&0x0403_4B50_u32.to_le_bytes());
+            out.extend_from_slice(&20_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(data);
+
+            cd.extend_from_slice(&0x0201_4B50_u32.to_le_bytes());
+            cd.extend_from_slice(&20_u16.to_le_bytes());
+            cd.extend_from_slice(&20_u16.to_le_bytes());
+            cd.extend_from_slice(&0_u16.to_le_bytes());
+            cd.extend_from_slice(&0_u16.to_le_bytes());
+            cd.extend_from_slice(&0_u16.to_le_bytes());
+            cd.extend_from_slice(&0_u16.to_le_bytes());
+            cd.extend_from_slice(&crc.to_le_bytes());
+            cd.extend_from_slice(&size.to_le_bytes());
+            cd.extend_from_slice(&size.to_le_bytes());
+            cd.extend_from_slice(&name_len.to_le_bytes());
+            cd.extend_from_slice(&0_u16.to_le_bytes());
+            cd.extend_from_slice(&0_u16.to_le_bytes());
+            cd.extend_from_slice(&0_u16.to_le_bytes());
+            cd.extend_from_slice(&0_u16.to_le_bytes());
+            cd.extend_from_slice(&0_u32.to_le_bytes());
+            cd.extend_from_slice(&offset.to_le_bytes());
+            cd.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = cd.len() as u32;
+        let count = entries.len() as u16;
+        out.extend_from_slice(&cd);
+        out.extend_from_slice(&0x0605_4B50_u32.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        std::fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn from_vfs_keeps_server_loose_files_readable_and_refreshes_referenced_paks() {
+        let dir = std::env::temp_dir().join(format!(
+            "etgold-server-pure-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        write_stored_pk3(&dir.join("etmain/pak0.pk3"), &[("maps/oasis.bsp", b"oasis-bsp")]);
+        write_stored_pk3(
+            &dir.join("etmain/shared_maps.pk3"),
+            &[
+                ("maps/other_map.bsp", b"other-bsp"),
+                ("models/shared/crate.md3", b"crate-md3"),
+            ],
+        );
+        write_stored_pk3(&dir.join("etmain/unused_map.pk3"), &[("maps/unused.bsp", b"unused-bsp")]);
+        std::fs::create_dir_all(dir.join("etmain/mapscripts")).unwrap();
+        std::fs::write(dir.join("etmain/mapscripts/oasis.script"), b"loose-script").unwrap();
+        std::fs::write(dir.join("etmain/maps_loose.lua"), b"loose-lua").unwrap();
+
+        let mut vfs = Vfs::mount(etgold_vfs::VfsConfig::new(&dir, "", "etmain")).unwrap();
+
+        let feed = 0x55AA_1234_i32;
+        let mut manifest = PureManifest::from_vfs(&mut vfs, feed, Some("oasis"));
+
+        // Server VFS must NOT be put in client-side `is_pure` lockdown.
+        assert!(!vfs.is_pure());
+        assert_eq!(manifest.paks.len(), 3);
+        // No pak assets have been read yet -> graceful empty referenced list.
+        assert!(manifest.referenced_paks.is_empty());
+        assert_eq!(manifest.sv_referenced_paks_string(), "");
+
+        // Loose server files remain readable.
+        assert_eq!(vfs.read_bytes("mapscripts/oasis.script").unwrap(), b"loose-script");
+        assert_eq!(vfs.read_bytes("maps_loose.lua").unwrap(), b"loose-lua");
+
+        // Map load + GAME_INIT read from stock pak0 and a multi-map asset pack.
+        assert_eq!(vfs.read_bytes("maps/oasis.bsp").unwrap(), b"oasis-bsp");
+        assert_eq!(vfs.read_bytes("models/shared/crate.md3").unwrap(), b"crate-md3");
+
+        manifest.refresh_referenced_from_vfs(&vfs);
+        let ref_names: Vec<&str> = manifest
+            .referenced_paks
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(ref_names, vec!["shared_maps", "pak0"]);
+        assert_eq!(
+            manifest.sv_referenced_pak_names_string(),
+            "etmain/shared_maps etmain/pak0"
+        );
+
+        // `verify_cp_command` accepts client `cp` built with the rekeyed `pure_checksum`s.
+        let p0 = manifest.referenced_paks[0].pure_checksum;
+        let p1 = manifest.referenced_paks[1].pure_checksum;
+        let digest = feed ^ p0 ^ p1 ^ 2;
+        let cp = format!("cp 42 @ {p0} {p1} {digest}");
+        assert_eq!(manifest.verify_cp_command(&cp, 42), PureVerifyResult::Valid);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
