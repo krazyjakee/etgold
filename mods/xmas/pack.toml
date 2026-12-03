@@ -7,7 +7,7 @@
 
 [pack]
 name = "zz_etgold_xmas"
-version = 2
+version = 3
 
 [[model]]
 src = "src/models/present.glb"
@@ -107,13 +107,16 @@ shader_prefix = "models/etgold_xmas/sleigh"
 fit_width = 1009.38
 offset = [0.0, 0.0, -34.2]
 
+# Hats are fitted directly to the shared player head (`models/players/hud/head.md3` in `tag_mouth`
+# space) so the brim hugs the brow (~9.3 wide, between the stock allied and axis helmets) without
+# clipping any head animation frame or towering out of the HUD/limbo portraits.
 [[model]]
 src = "src/models/santa_hat.glb"
 out = "models/players/temperate/allied/helmet.md3"
 shader_prefix = "models/etgold_xmas/santa_hat"
-fit_width = 16.78
-fit_height = 12.33
-offset = [0.91, 0.03, 5.66]
+fit_width = 13.8
+fit_height = 7.6
+offset = [0.95, 0.05, 6.2]
 surface_name = "helmet"
 skin_shaders = [
     "models/players/temperate/allied/soldier/helmet",
@@ -126,9 +129,9 @@ skin_shaders = [
 src = "src/models/santa_hat.glb"
 out = "models/players/temperate/allied/helmet_1.md3"
 shader_prefix = "models/etgold_xmas/santa_hat"
-fit_width = 16.78
-fit_height = 12.33
-offset = [0.91, 0.03, 5.66]
+fit_width = 13.8
+fit_height = 7.6
+offset = [0.95, 0.05, 6.2]
 surface_name = "helmet"
 skin_shaders = [
     "models/players/temperate/allied/soldier/helmet",
@@ -141,9 +144,9 @@ skin_shaders = [
 src = "src/models/santa_hat.glb"
 out = "models/players/temperate/allied/helmet_2.md3"
 shader_prefix = "models/etgold_xmas/santa_hat"
-fit_width = 16.78
-fit_height = 12.33
-offset = [0.91, 0.03, 5.66]
+fit_width = 13.8
+fit_height = 7.6
+offset = [0.95, 0.05, 6.2]
 surface_name = "helmet"
 skin_shaders = [
     "models/players/temperate/allied/soldier/helmet",
@@ -156,9 +159,9 @@ skin_shaders = [
 src = "src/models/santa_hat.glb"
 out = "models/players/temperate/axis/helmet.md3"
 shader_prefix = "models/etgold_xmas/santa_hat"
-fit_width = 17.62
-fit_height = 12.94
-offset = [1.16, 0.05, 5.4]
+fit_width = 13.8
+fit_height = 7.6
+offset = [0.95, 0.05, 6.2]
 surface_name = "helmet"
 skin_shaders = [
     "models/players/temperate/axis/soldier/helmet",
@@ -171,9 +174,9 @@ skin_shaders = [
 src = "src/models/santa_hat.glb"
 out = "models/players/temperate/axis/helmet_1.md3"
 shader_prefix = "models/etgold_xmas/santa_hat"
-fit_width = 17.62
-fit_height = 12.94
-offset = [1.16, 0.05, 5.4]
+fit_width = 13.8
+fit_height = 7.6
+offset = [0.95, 0.05, 6.2]
 surface_name = "helmet"
 skin_shaders = [
     "models/players/temperate/axis/soldier/helmet",
@@ -186,9 +189,9 @@ skin_shaders = [
 src = "src/models/santa_hat.glb"
 out = "models/players/temperate/allied/cap.md3"
 shader_prefix = "models/etgold_xmas/santa_hat"
-fit_width = 14.83
-fit_height = 10.9
-offset = [0.54, 0.07, 6.26]
+fit_width = 13.8
+fit_height = 7.6
+offset = [0.95, 0.05, 6.2]
 surface_name = "helmet"
 skin_shaders = ["models/players/temperate/allied/cvops/cap"]
 
@@ -196,9 +199,9 @@ skin_shaders = ["models/players/temperate/allied/cvops/cap"]
 src = "src/models/santa_hat.glb"
 out = "models/players/temperate/axis/cap.md3"
 shader_prefix = "models/etgold_xmas/santa_hat"
-fit_width = 14.83
-fit_height = 10.9
-offset = [0.54, 0.07, 6.26]
+fit_width = 13.8
+fit_height = 7.6
+offset = [0.95, 0.05, 6.2]
 surface_name = "helmet"
 skin_shaders = ["models/players/temperate/axis/cvops/cap"]
 

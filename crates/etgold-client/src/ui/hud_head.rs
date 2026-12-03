@@ -17,7 +17,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use etgold_cgame::Team as CgTeam;
-use etgold_models::{AccessoryKind, LoadedCharacter};
+use etgold_models::{AccessoryKind, CharacterAccessory, LoadedCharacter, Md3Model, TagPose};
 
 use crate::bridge::world::player_character;
 use crate::render::characters::rank_badge_shader;
@@ -252,6 +252,89 @@ fn spawn_model_material_child(
     commands.entity(parent).add_child(id);
 }
 
+/// Vertex bounding box of `model` at `frame` in ET Z-up space.
+///
+/// Prefers the decoded vertices over `Md3Frame::{mins, maxs}` because stock models such as
+/// `axis/helmet.md3` ship placeholder `(-1..1)` frame headers.
+fn md3_frame_vertex_bounds(model: &Md3Model, frame: usize) -> Option<(glam::Vec3, glam::Vec3)> {
+    let mut lo = glam::Vec3::splat(f32::MAX);
+    let mut hi = glam::Vec3::splat(f32::MIN);
+    for surface in &model.surfaces {
+        let Some(verts) = surface.frame_vertices(frame) else {
+            continue;
+        };
+        for v in verts {
+            let p = v.position();
+            if p.is_finite() {
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+        }
+    }
+    if hi.cmpge(lo).all() {
+        return Some((lo, hi));
+    }
+    model
+        .frames
+        .get(frame)
+        .or_else(|| model.frames.first())
+        .filter(|f| f.mins.is_finite() && f.maxs.is_finite() && f.maxs.cmpge(f.mins).all())
+        .map(|f| (f.mins, f.maxs))
+}
+
+/// Combined ET Z-up bounds of the HUD head and its visible head-mounted accessories (`md3_hat`,
+/// `md3_rank`, etc.) so tall or wide hats stay framed inside the portrait instead of clipping.
+fn hud_head_framing_bounds(
+    head_model: &Md3Model,
+    initial_frame: usize,
+    mouth_pose: Option<&TagPose>,
+    accessories: &[CharacterAccessory],
+    rank: u8,
+) -> Option<(glam::Vec3, glam::Vec3)> {
+    let (mut lo, mut hi) = md3_frame_vertex_bounds(head_model, initial_frame)?;
+    let pose = mouth_pose.copied().unwrap_or(TagPose::IDENTITY);
+    for acc in accessories {
+        if !acc.kind.on_head() {
+            continue;
+        }
+        if acc.kind == AccessoryKind::Rank && rank_badge_shader(rank).is_none() {
+            continue;
+        }
+        let Some((acc_lo, acc_hi)) = md3_frame_vertex_bounds(&acc.model, 0) else {
+            continue;
+        };
+        for x in [acc_lo.x, acc_hi.x] {
+            for y in [acc_lo.y, acc_hi.y] {
+                for z in [acc_lo.z, acc_hi.z] {
+                    let p = pose.origin + pose.axis * glam::Vec3::new(x, y, z);
+                    if p.is_finite() {
+                        lo = lo.min(p);
+                        hi = hi.max(p);
+                    }
+                }
+            }
+        }
+    }
+    Some((lo, hi))
+}
+
+/// Computes `(center_z, dist)` in ET Z-up units to frame `lo..=hi` inside the `HUD_HEAD_SIZE`
+/// portrait viewport with comfortable headroom and horizontal margin.
+#[must_use]
+pub fn hud_head_camera_framing(lo: glam::Vec3, hi: glam::Vec3) -> (f32, f32) {
+    let cz = (lo.z + hi.z) * 0.5;
+    let half_h = ((hi.z - lo.z).max(10.0) * 0.5) * 1.07;
+    let half_w = (lo.y.abs().max(hi.y.abs()).max(4.0)) * 1.12;
+    let tan_y = (HUD_HEAD_FOV_Y_DEG * 0.5).to_radians().tan();
+    let aspect = HUD_HEAD_SIZE.x as f32 / HUD_HEAD_SIZE.y as f32;
+    let tan_x = tan_y * aspect;
+    // Account for perspective foreshortening of the front brim (+X faces the camera).
+    let front_offset = hi.x.clamp(0.0, 12.0) * 0.2;
+    let d_v = half_h / tan_y;
+    let d_h = half_w / tan_x + front_offset;
+    (cz, d_v.max(d_h).clamp(18.0, 52.0))
+}
+
 /// Portrait refresh cadence (~20 Hz, matching stock W:ET portrait animation rate).
 const HUD_HEAD_RENDER_HZ: f32 = 20.0;
 /// MD3 backlerp quantization buckets per keyframe (3 substeps at 8-15 fps = 24-45 Hz max).
@@ -367,25 +450,38 @@ pub fn sync_hud_head_system(
             preview.clips = parse_hud_head_anims(&text);
         }
 
-        // Compute framing center from frame 0 bounds.
-        let (center_z, dist) = head_model.frames.first().map_or((4.2, 24.0), |f| {
-            let cz = (f.mins.z + f.maxs.z) * 0.5 + 0.6;
-            let height = (f.maxs.z - f.mins.z).max(10.0) + 3.0;
-            let half_fov = (HUD_HEAD_FOV_Y_DEG * 0.5).to_radians();
-            let d = (height * 0.5) / half_fov.tan();
-            (cz, d.clamp(18.0, 36.0))
-        });
+        let initial_frame = preview
+            .clips
+            .first()
+            .map_or(0, |c| c.first)
+            .min(head_model.frames.len().saturating_sub(1));
+        let mouth_pose =
+            head_model.interpolate_tag_pose("tag_mouth", initial_frame, initial_frame, 0.0);
 
-        // Spawn camera, key light, and render target once.
-        if preview.camera.is_none() {
+        // Compute framing center and distance from the combined head + head-accessory bounds.
+        let (center_z, dist) = hud_head_framing_bounds(
+            head_model,
+            initial_frame,
+            mouth_pose.as_ref(),
+            &character.accessories,
+            wanted.rank,
+        )
+        .map_or((4.2, 26.0), |(lo, hi)| hud_head_camera_framing(lo, hi));
+        let look_at = HUD_HEAD_ORIGIN_ET + glam::Vec3::new(0.0, 0.0, center_z);
+        let eye = look_at + glam::Vec3::new(dist, 0.0, 0.4);
+        let cam_transform = Transform::from_translation(et_to_bevy_pos(eye))
+            .looking_at(et_to_bevy_pos(look_at), Vec3::Y);
+
+        // Spawn camera, key light, and render target once; update framing on rig respawns.
+        if let Some(cam_ent) = preview.camera {
+            commands.entity(cam_ent).insert(cam_transform);
+        } else {
             let image = images.add(Image::new_target_texture(
                 HUD_HEAD_SIZE.x,
                 HUD_HEAD_SIZE.y,
                 TextureFormat::Rgba8UnormSrgb,
                 None,
             ));
-            let look_at = HUD_HEAD_ORIGIN_ET + glam::Vec3::new(0.0, 0.0, center_z);
-            let eye = look_at + glam::Vec3::new(dist, 0.0, 0.4);
             let camera = commands
                 .spawn((
                     Name::new("HudHeadCamera"),
@@ -411,8 +507,7 @@ pub fn sync_hud_head_system(
                         far: 256.0,
                         ..default()
                     }),
-                    Transform::from_translation(et_to_bevy_pos(eye))
-                        .looking_at(et_to_bevy_pos(look_at), Vec3::Y),
+                    cam_transform,
                     AmbientLight {
                         color: Color::WHITE,
                         brightness: 1400.0,
@@ -463,11 +558,6 @@ pub fn sync_hud_head_system(
         };
 
         let layer = hud_head_layers();
-        let initial_frame = preview
-            .clips
-            .first()
-            .map_or(0, |c| c.first)
-            .min(head_model.frames.len().saturating_sub(1));
         let head_parts = md3_parts_q3_custom(
             head_model,
             initial_frame,
@@ -481,9 +571,9 @@ pub fn sync_hud_head_system(
         }
 
         // Attach head accessories (`Hat`, `Mouth2`, `Mouth3`, `Rank`) to `tag_mouth`.
-        let mouth_tf = head_model
-            .interpolate_tag_pose("tag_mouth", initial_frame, initial_frame, 0.0)
-            .map_or(Transform::IDENTITY, |pose| tag_pose_to_bevy(&pose));
+        let mouth_tf = mouth_pose
+            .as_ref()
+            .map_or(Transform::IDENTITY, tag_pose_to_bevy);
         for acc in &character.accessories {
             if !acc.kind.on_head() {
                 continue;
@@ -741,5 +831,28 @@ mod tests {
 
         hud.team = Team::Spectator;
         assert_eq!(hud_head_key(&hud), None);
+    }
+
+    #[test]
+    fn hud_head_framing_expands_for_tall_hats() {
+        let (stock_cz, stock_dist) = hud_head_camera_framing(
+            glam::Vec3::new(-4.8, -4.4, -2.8),
+            glam::Vec3::new(6.0, 4.5, 11.4),
+        );
+        let (hat_cz, hat_dist) = hud_head_camera_framing(
+            glam::Vec3::new(-8.5, -4.5, -2.8),
+            glam::Vec3::new(5.5, 4.6, 15.2),
+        );
+        assert!(hat_cz > stock_cz, "tall hat shifts camera look_at up");
+        assert!(hat_dist > stock_dist, "tall hat pulls camera back");
+        let tan_y = (HUD_HEAD_FOV_Y_DEG * 0.5).to_radians().tan();
+        assert!(
+            hat_cz + hat_dist * tan_y > 15.2,
+            "hat top fits inside vertical frustum"
+        );
+        assert!(
+            hat_cz - hat_dist * tan_y < -2.8,
+            "neck bottom fits inside vertical frustum"
+        );
     }
 }
