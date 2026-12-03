@@ -22,6 +22,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use bevy::prelude::*;
 use bevy_egui::{EguiPrimaryContextPass, egui};
 use etgold_cgame::bg_public::{ET_PLAYER, PM_INTERMISSION};
+pub use etgold_cgame::objectives::{
+    CS_FIRETEAMS_EXT, MAX_FIRETEAMS_EXT, MAX_NATIVE_FIRETEAMS, MAX_NATIVE_FIRETEAMS_PER_TEAM,
+    NATIVE_FIRETEAM_NAMES_ALLIES, NATIVE_FIRETEAM_NAMES_AXIS,
+};
+use etgold_cgame::objectives::{fireteam_configstring_slot, parse_fireteam_configstring_for};
 use etgold_cgame::{
     CGameState, CS_FIRETEAMS, FireteamInfo, PlayerClass as CgClass, PlayerInfo, Team as CgTeam,
 };
@@ -98,59 +103,18 @@ pub const FIRETEAM_NAMES_ALLIES: [&str; 6] = ["Able", "Baker", "Charlie", "Dog",
 /// `bg_fireteamNamesAxis`.
 pub const FIRETEAM_NAMES_AXIS: [&str; 6] = ["Anton", "Bruno", "Casar", "Dora", "Emil", "Fritz"];
 
-/// Parses one `CS_FIRETEAMS` slot. ET:Legacy servers send
-/// `\id\<ident-1>\l\<leader>\p\<private>\c\<16 hex digit member bitmask>` (`id -1` = unused);
-/// the name comes from the leader's team (`bg_fireteamNames*`). Other layouts fall back to
-/// [`FireteamInfo::parse_configstring`].
+/// Parses one `CS_FIRETEAMS` (Classic `0..12`) or `CS_FIRETEAMS_EXT` (Native `12..32`) slot.
+///
+/// Supports both stock ET:Legacy 16-hex-digit 64-bit masks (`0..64`, 6 per team) and expanded
+/// Native 32-hex-digit 128-bit masks (`0..128`, up to 16 per team = 32 total); the team comes
+/// from the leader's `CS_PLAYERS` / `CS_PLAYERS_EXT` entry (falling back to `\t\` or Allies).
 #[must_use]
 pub fn parse_fireteam_cs(
     slot: u8,
     raw: &str,
     players: &BTreeMap<i32, PlayerInfo>,
 ) -> Option<FireteamInfo> {
-    let info = etgold_cvar::InfoString::parse(raw);
-    let Some(mask) = info.get("c") else {
-        return FireteamInfo::parse_configstring(slot, raw);
-    };
-    let atoi = |k: &str| info.get(k).map(etgold_cvar::atoi);
-    let id = atoi("id")?;
-    if id < 0 {
-        return None;
-    }
-    let leader = atoi("l")?;
-    let word = |range: std::ops::Range<usize>| {
-        mask.get(range)
-            .and_then(|h| u32::from_str_radix(h, 16).ok())
-            .unwrap_or(0)
-    };
-    let (high, low) = (word(0..8), word(8..16));
-    let members: Vec<i32> = (0..64)
-        .filter(|&j| {
-            if j < 32 {
-                low & (1 << j) != 0
-            } else {
-                high & (1 << (j - 32)) != 0
-            }
-        })
-        .collect();
-    let team = players.get(&leader).map_or(CgTeam::Allies, |p| p.team);
-    let names = if team == CgTeam::Axis {
-        &FIRETEAM_NAMES_AXIS
-    } else {
-        &FIRETEAM_NAMES_ALLIES
-    };
-    Some(FireteamInfo {
-        id: id as u8,
-        name: names
-            .get(id as usize)
-            .copied()
-            .unwrap_or("Fireteam")
-            .to_owned(),
-        team,
-        leader_client_num: leader,
-        members,
-        private: atoi("p").is_some_and(|p| p != 0),
-    })
+    parse_fireteam_configstring_for(slot, raw, |leader| players.get(&leader).map(|p| p.team))
 }
 
 /// Raw `CS_FIRETEAMS` strings tracked from the gamestate and `cs` commands, so member lists
@@ -166,16 +130,27 @@ pub struct FireteamTable {
 }
 
 impl FireteamTable {
-    /// Stores slot `index - CS_FIRETEAMS` when `index` is a fireteam configstring.
+    /// Stores Classic (`CS_FIRETEAMS..+12`, slots `0..12`) or Native extended
+    /// (`CS_FIRETEAMS_EXT..+20`, slots `12..32`) fireteam configstrings.
     pub fn set_configstring(&mut self, index: u16, value: &str) {
-        if (CS_FIRETEAMS..CS_FIRETEAMS + MAX_FIRETEAMS).contains(&index) {
-            let slot = (index - CS_FIRETEAMS) as u8;
-            if self.raw.get(&slot).is_some_and(|v| v == value) {
-                return;
+        let slot = if let Some(slot) = fireteam_configstring_slot(index, value) {
+            slot
+        } else if (CS_FIRETEAMS_EXT..CS_FIRETEAMS_EXT + MAX_FIRETEAMS_EXT).contains(&index)
+            && value.trim().is_empty()
+        {
+            let ext_slot = (MAX_FIRETEAMS + (index - CS_FIRETEAMS_EXT)) as u8;
+            if self.raw.remove(&ext_slot).is_some() {
+                self.dirty = true;
             }
-            self.raw.insert(slot, value.to_owned());
-            self.dirty = true;
+            return;
+        } else {
+            return;
+        };
+        if self.raw.get(&slot).is_some_and(|v| v == value) {
+            return;
         }
+        self.raw.insert(slot, value.to_owned());
+        self.dirty = true;
     }
 
     /// Forgets every tracked slot (new gamestate).
@@ -259,6 +234,12 @@ pub fn track_fireteam_configstrings_system(
             for (&idx, value) in gs
                 .configstrings
                 .range(CS_FIRETEAMS..CS_FIRETEAMS + MAX_FIRETEAMS)
+            {
+                table.set_configstring(idx, value);
+            }
+            for (&idx, value) in gs
+                .configstrings
+                .range(CS_FIRETEAMS_EXT..CS_FIRETEAMS_EXT + MAX_FIRETEAMS_EXT)
             {
                 table.set_configstring(idx, value);
             }
@@ -481,3 +462,63 @@ impl Plugin for FireteamPlugin {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod native_fireteam_tests {
+    use etgold_cgame::{CS_PLAYERS, CS_PLAYERS_EXT};
+
+    use super::*;
+
+    #[test]
+    fn fireteam_table_tracks_32_native_fireteams_and_128_bit_masks() {
+        let mut state = CGameState::new();
+        // Register 16 Axis leaders in slots 0..16 and 16 Allies leaders in Native slots 64..80.
+        for i in 0..16u16 {
+            state.apply_configstring(CS_PLAYERS + i, &format!("n\\AxisLead{i}\\t\\1\\c\\0"));
+            state.apply_configstring(CS_PLAYERS_EXT + i, &format!("n\\AlliedLead{i}\\t\\2\\c\\2"));
+        }
+        state.apply_configstring(CS_PLAYERS_EXT + 63, "n\\Slot127\\t\\2\\c\\1");
+
+        let mut table = FireteamTable::default();
+        // Populate all 32 fireteam slots (0..12 in CS_FIRETEAMS, 12..32 in CS_FIRETEAMS_EXT).
+        for slot in 0..32u16 {
+            let cs_idx = if slot < MAX_FIRETEAMS {
+                CS_FIRETEAMS + slot
+            } else {
+                CS_FIRETEAMS_EXT + (slot - MAX_FIRETEAMS)
+            };
+            let (leader, bits) = if slot < 16 {
+                (i32::from(slot), 1u128 << slot)
+            } else {
+                let leader = 64 + i32::from(slot - 16);
+                let mut mask = 1u128 << leader;
+                if slot == 31 {
+                    mask |= 1u128 << 127;
+                }
+                (leader, mask)
+            };
+            let raw = format!(r"\id\{slot}\l\{leader}\p\0\c\{bits:032x}");
+            table.set_configstring(cs_idx, &raw);
+        }
+
+        // Plain stock `CS_STRINGS` text in the extended range is ignored.
+        table.set_configstring(CS_FIRETEAMS_EXT + 3, "the Gold");
+
+        table.refresh(&state);
+        let fts = table.fireteams(&state);
+        assert_eq!(fts.len(), usize::from(MAX_NATIVE_FIRETEAMS));
+        assert_eq!(fts[&0].name, NATIVE_FIRETEAM_NAMES_AXIS[0]);
+        assert_eq!(fts[&15].name, NATIVE_FIRETEAM_NAMES_AXIS[15]);
+        assert_eq!(fts[&15].team, CgTeam::Axis);
+        assert_eq!(fts[&16].name, NATIVE_FIRETEAM_NAMES_ALLIES[0]);
+        assert_eq!(fts[&16].team, CgTeam::Allies);
+        assert_eq!(fts[&31].name, NATIVE_FIRETEAM_NAMES_ALLIES[15]);
+        assert_eq!(fts[&31].members, vec![79, 127]);
+
+        // Clearing an extended slot removes it cleanly.
+        table.set_configstring(CS_FIRETEAMS_EXT + 19, "");
+        table.refresh(&state);
+        assert_eq!(table.fireteams(&state).len(), 31);
+        assert!(!table.fireteams(&state).contains_key(&31));
+    }
+}

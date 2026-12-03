@@ -275,6 +275,37 @@ fn paint_compass_objective_caption(
     );
 }
 
+/// Per-frame pass flags deciding which compass-layer overlays draw (#53):
+/// `(draw_compass, draw_expanded, draw_capture_bar)`.
+///
+/// The active territory capture-zone HUD bar draws whenever 2D HUD rendering is enabled and the
+/// local player stands inside a capture zone, even if the compass itself is hidden
+/// (`cg_drawCompass 0`, `ToggleAutoMap`, or hidden in the HUD editor).
+#[must_use]
+pub const fn compass_pass_flags(
+    draw_2d: bool,
+    draw_compass_cvar: bool,
+    automap_visible: bool,
+    automap_expanded: bool,
+    has_compass_placement: bool,
+    has_active_capture_zone: bool,
+) -> (bool, bool, bool) {
+    let draw_compass = draw_compass_cvar && automap_visible && has_compass_placement;
+    let draw_capture_bar = draw_2d && has_active_capture_zone;
+    (draw_compass, automap_expanded, draw_capture_bar)
+}
+
+/// Screen-space rectangle for the top-center active territory capture-zone progress bar (#53).
+#[must_use]
+pub fn active_capture_zone_bar_rect(content: egui::Rect, vs: &VirtualScreen) -> egui::Rect {
+    let bar_w = vs.px(196.0).max(160.0);
+    let bar_h = vs.px(24.0).max(20.0);
+    egui::Rect::from_center_size(
+        egui::pos2(content.center().x, content.top() + vs.px(52.0)),
+        egui::vec2(bar_w, bar_h),
+    )
+}
+
 /// Draws the compass minimap and, while `+mapexpand` is held, the expanded automap.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn render_compass_system(
@@ -306,10 +337,17 @@ pub fn render_compass_system(
     }
     // Placement comes from the HUD layout registry (`edithud`); `None` when hidden or `cg_draw2D 0`.
     let placement = layout.place("compass", layout::COMPASS);
-    let draw_compass = cvars.0.get_i32("cg_drawCompass").unwrap_or(1) != 0
-        && automap.visible
-        && placement.is_some();
-    if !draw_compass && !automap.expanded {
+    let draw_2d = cvars.0.get_i32("cg_draw2D").unwrap_or(1) != 0;
+    let draw_compass_cvar = cvars.0.get_i32("cg_drawCompass").unwrap_or(1) != 0;
+    let (draw_compass, draw_expanded, draw_capture_bar) = compass_pass_flags(
+        draw_2d,
+        draw_compass_cvar,
+        automap.visible,
+        automap.expanded,
+        placement.is_some(),
+        state.active_capture_zone.is_some(),
+    );
+    if !draw_compass && !draw_expanded && !draw_capture_bar {
         return;
     }
     let CompassCache {
@@ -318,7 +356,7 @@ pub fn render_compass_system(
         icons,
         scratch,
     } = &mut *cache;
-    if data.is_changed() || textures.synced.is_none() {
+    if (draw_compass || draw_expanded) && (data.is_changed() || textures.synced.is_none()) {
         textures.sync(&mut contexts, &data);
     }
     let textures = &*textures;
@@ -329,11 +367,20 @@ pub fn render_compass_system(
     let hud_scale = compass_hud_scale(&cvars.0, hud.as_deref());
     let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let now_secs = time.as_deref().map_or(0.0, Time::elapsed_secs_f64);
-    let draw_unit = cvars.0.get_i32("cg_drawUnit").unwrap_or(0);
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Background,
         egui::Id::new("etgold_compass"),
     ));
+    // Paint the independent active territory capture-zone HUD bar before checking whether the
+    // compass/automap is hidden, so players who hide the compass still see capture progress (#53).
+    if draw_capture_bar && let Some(zone) = state.active_capture_zone.as_ref() {
+        let bar_rect = active_capture_zone_bar_rect(content, &vs);
+        paint_active_capture_zone_bar(&painter, bar_rect, zone, now_secs);
+    }
+    if !draw_compass && !draw_expanded {
+        return;
+    }
+    let draw_unit = cvars.0.get_i32("cg_drawUnit").unwrap_or(0);
     live.refresh(&session);
     let live = &*live;
     let coords = data.effective_coords(state);
@@ -635,16 +682,6 @@ pub fn render_compass_system(
             egui::StrokeKind::Outside,
         );
     }
-
-    if let Some(zone) = state.active_capture_zone.as_ref() {
-        let bar_w = vs.px(196.0).max(160.0);
-        let bar_h = vs.px(24.0).max(20.0);
-        let bar_rect = egui::Rect::from_center_size(
-            egui::pos2(content.center().x, content.top() + vs.px(52.0)),
-            egui::vec2(bar_w, bar_h),
-        );
-        paint_active_capture_zone_bar(&painter, bar_rect, zone, now_secs);
-    }
 }
 
 /// Bevy plugin for the compass minimap.
@@ -723,5 +760,31 @@ mod tests {
         assert_eq!(truncate_caption("  Tank  ", 4), "Tank");
         assert_eq!(truncate_caption("Tank", 1), "…");
         assert_eq!(truncate_caption("Tank", 0), "");
+    }
+
+    #[test]
+    fn active_capture_zone_bar_renders_even_when_compass_is_hidden() {
+        // Compass disabled via `cg_drawCompass 0`, `ToggleAutoMap`, or HUD editor placement,
+        // while standing in an active capture zone -> capture bar still draws.
+        assert_eq!(
+            compass_pass_flags(true, false, false, false, false, true),
+            (false, false, true)
+        );
+        // No active capture zone and compass hidden -> nothing draws.
+        assert_eq!(
+            compass_pass_flags(true, false, false, false, false, false),
+            (false, false, false)
+        );
+        // `cg_draw2D 0` suppresses the HUD capture bar cleanly.
+        assert_eq!(
+            compass_pass_flags(false, false, false, false, false, true),
+            (false, false, false)
+        );
+        // Bar rectangle stays centered near the top of the viewport with minimum legible bounds.
+        let content = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 720.0));
+        let vs = VirtualScreen::new(1280.0, 720.0, 1.0);
+        let rect = active_capture_zone_bar_rect(content, &vs);
+        assert!((rect.center().x - 640.0).abs() < 1e-3);
+        assert!(rect.width() >= 160.0 && rect.height() >= 20.0);
     }
 }

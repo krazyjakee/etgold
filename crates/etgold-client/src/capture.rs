@@ -897,6 +897,7 @@ fn benchmark_frames_system(
             p50_fps = format_args!("{:.1}", summary.p50_fps),
             p95_fps = format_args!("{:.1}", summary.p95_fps),
             p99_fps = format_args!("{:.1}", summary.p99_fps),
+            p1_low_fps = format_args!("{:.1}", summary.p1_low_fps),
             mean_fps = format_args!("{:.1}", summary.mean_fps),
             min_fps = format_args!("{:.1}", summary.min_fps),
             p50_ms = format_args!("{:.2}", summary.p50_ms),

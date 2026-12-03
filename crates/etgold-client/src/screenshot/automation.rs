@@ -202,6 +202,8 @@ pub struct BenchmarkSummary {
     pub mean_fps: f64,
     /// Minimum FPS (`1000.0 / max_ms`).
     pub min_fps: f64,
+    /// 1% low FPS across the slowest 1% of measured frames (plan §6.1 `Low` target >= 40).
+    pub p1_low_fps: f64,
     /// Median FPS (`1000.0 / p50_ms`).
     pub p50_fps: f64,
     /// 95th-percentile frame-time FPS (`1000.0 / p95_ms`).
@@ -247,6 +249,9 @@ impl BenchmarkSummary {
         let p50_ms = percentile_sorted(&sorted, 50.0);
         let p95_ms = percentile_sorted(&sorted, 95.0);
         let p99_ms = percentile_sorted(&sorted, 99.0);
+        let p1_count = ((frames as f64 * 0.01).ceil() as usize).clamp(1, frames);
+        let slowest_1pct_sum: f64 = sorted[frames - p1_count..].iter().sum();
+        let slowest_1pct_avg_ms = slowest_1pct_sum / p1_count as f64;
         Self {
             frames,
             mean_ms,
@@ -257,6 +262,7 @@ impl BenchmarkSummary {
             p99_ms,
             mean_fps: ms_to_fps(mean_ms),
             min_fps: ms_to_fps(max_ms),
+            p1_low_fps: ms_to_fps(slowest_1pct_avg_ms),
             p50_fps: ms_to_fps(p50_ms),
             p95_fps: ms_to_fps(p95_ms),
             p99_fps: ms_to_fps(p99_ms),
@@ -289,6 +295,7 @@ impl BenchmarkSummary {
         let _ = writeln!(s, "  \"p99_ms\": {:.4},", self.p99_ms);
         let _ = writeln!(s, "  \"mean_fps\": {:.2},", self.mean_fps);
         let _ = writeln!(s, "  \"min_fps\": {:.2},", self.min_fps);
+        let _ = writeln!(s, "  \"p1_low_fps\": {:.2},", self.p1_low_fps);
         let _ = writeln!(s, "  \"p50_fps\": {:.2},", self.p50_fps);
         let _ = writeln!(s, "  \"p95_fps\": {:.2},", self.p95_fps);
         let _ = writeln!(s, "  \"p99_fps\": {:.2}", self.p99_fps);
@@ -427,9 +434,20 @@ mod tests {
         assert!((s.p95_ms - 95.0).abs() < 1e-6);
         assert!((s.p99_ms - 99.0).abs() < 1e-6);
         assert!((s.min_fps - 10.0).abs() < 1e-6);
+        assert!((s.p1_low_fps - 10.0).abs() < 1e-6);
         assert!((s.p50_fps - 20.0).abs() < 1e-6);
         let json = s.to_json("enhanced", Some("oasis"), Some("match.dm_84"));
         assert!(json.contains("\"preset\": \"enhanced\""));
+        assert!(json.contains("\"p1_low_fps\": 10.00"));
         assert!(json.contains("\"p99_fps\":"));
+
+        // 200-frame spike distribution: slowest 1% averages the slowest 2 frames (20 ms & 40 ms).
+        let mut samples = vec![10.0; 198];
+        samples.push(20.0);
+        samples.push(40.0);
+        let spike = BenchmarkSummary::from_frame_times_ms(&samples);
+        assert!((spike.min_fps - 25.0).abs() < 1e-6);
+        assert!((spike.p1_low_fps - (1000.0 / 30.0)).abs() < 1e-6);
+        assert!(spike.min_fps < spike.p1_low_fps && spike.p1_low_fps < spike.mean_fps);
     }
 }

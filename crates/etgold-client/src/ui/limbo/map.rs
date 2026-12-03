@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 use bevy_egui::egui;
-use etgold_cgame::Team as CgTeam;
+use etgold_cgame::{Team as CgTeam, TerritoryRegionView};
 
 use crate::ui::command_map::{MapPaintScratch, limbo_command_map_with_territory};
 use crate::ui::state::{LimboActionEvent, LimboViewModel, MapMarkerKind};
@@ -11,6 +11,168 @@ use crate::ui::theme::egui_colors;
 use super::panels::spawn_chip_button;
 use super::selection::{grid_col_label, grid_row_label, map_norm_to_screen, team_egui_color};
 use super::{GRID_COL_LABELS, GRID_ROW_LABELS, LiveMap};
+
+/// Spawn ID offset reserved for engineer-constructed forward spawns (`65..=128`, fits in `u8`).
+const TERRITORY_FORWARD_SPAWN_ID_BASE: u32 = 65;
+/// Spawn ID offset reserved for squad rally points (`129..=192`, fits in `u8`).
+const TERRITORY_RALLY_SPAWN_ID_BASE: u32 = 129;
+
+/// Category of a territory-mode spawn chip shown in the Limbo spawn selector (#53).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TerritorySpawnKind {
+    /// Permanent team HQ spawn (always supplied).
+    Hq,
+    /// Friendly captured territory region spawn.
+    Region,
+    /// Engineer-constructed forward spawn inside a friendly region.
+    ForwardSpawn,
+    /// Active fireteam squad rally point inside a friendly region.
+    RallyPoint,
+}
+
+/// One territory-mode spawn entry surfaced in the Limbo spawn selector chip bar (#53).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TerritorySpawnChip {
+    /// `setspawnpt` identifier (`1..=192`, fits in `u8`).
+    pub spawn_id: u32,
+    /// Source territory region index.
+    pub region_index: usize,
+    /// Spawn category (HQ, Region, Forward Spawn, Rally Point).
+    pub kind: TerritorySpawnKind,
+    /// Display label for the chip button.
+    pub label: String,
+    /// `true` when supplied and selectable; `false` when cut off from HQ supply.
+    pub available: bool,
+    /// Short supply/status badge (`"HQ"`, `"SUPPLIED"`, `"CUT OFF"`, `"FWD"`, `"RALLY"`).
+    pub supply_status: &'static str,
+}
+
+/// Build the Limbo spawn selector entries for active territory modes (#53), surfacing friendly
+/// HQ/region spawns, constructed forward spawns, and squad rally points while marking cut-off
+/// regions as unavailable.
+#[must_use]
+pub(super) fn collect_territory_spawn_chips(
+    regions: &[TerritoryRegionView],
+    team: CgTeam,
+) -> Vec<TerritorySpawnChip> {
+    let spectator = matches!(team, CgTeam::Spectator | CgTeam::Free);
+    let mut chips = Vec::new();
+    for region in regions {
+        let owned_active = matches!(region.owner, CgTeam::Axis | CgTeam::Allies);
+        let matches_team = if spectator {
+            owned_active
+        } else {
+            region.owner == team || region.is_hq_team == Some(team)
+        };
+        if !matches_team {
+            continue;
+        }
+        let clean_name = etgold_cvar::strip_colors(&region.name);
+        let name = if clean_name.trim().is_empty() {
+            format!("Sector {}", region.index + 1)
+        } else {
+            clean_name.trim().to_owned()
+        };
+        let base_id = (region.index as u32 + 1).min(64);
+        let is_hq = region.is_hq_team == Some(region.owner)
+            || (!spectator && region.is_hq_team == Some(team));
+        let cut_off = !is_hq && region.cut_off;
+
+        let (kind, supply_status, label) = if is_hq {
+            (
+                TerritorySpawnKind::Hq,
+                "HQ",
+                format!("#{base_id} {name} [HQ]"),
+            )
+        } else if cut_off {
+            (
+                TerritorySpawnKind::Region,
+                "CUT OFF",
+                format!("#{base_id} {name} [CUT OFF]"),
+            )
+        } else if region.contested {
+            (
+                TerritorySpawnKind::Region,
+                "SUPPLIED",
+                format!("#{base_id} {name} [CONTESTED]"),
+            )
+        } else {
+            (
+                TerritorySpawnKind::Region,
+                "SUPPLIED",
+                format!("#{base_id} {name}"),
+            )
+        };
+
+        chips.push(TerritorySpawnChip {
+            spawn_id: base_id,
+            region_index: region.index,
+            kind,
+            label,
+            available: !cut_off,
+            supply_status,
+        });
+
+        if region.has_forward_spawn {
+            let fwd_id = (TERRITORY_FORWARD_SPAWN_ID_BASE + region.index as u32).min(128);
+            chips.push(TerritorySpawnChip {
+                spawn_id: fwd_id,
+                region_index: region.index,
+                kind: TerritorySpawnKind::ForwardSpawn,
+                label: if cut_off {
+                    format!("{name} [FWD · CUT OFF]")
+                } else {
+                    format!("{name} [FWD]")
+                },
+                available: !cut_off,
+                supply_status: if cut_off { "CUT OFF" } else { "FWD" },
+            });
+        }
+
+        if region.has_rally_point {
+            let rally_id = (TERRITORY_RALLY_SPAWN_ID_BASE + region.index as u32).min(192);
+            chips.push(TerritorySpawnChip {
+                spawn_id: rally_id,
+                region_index: region.index,
+                kind: TerritorySpawnKind::RallyPoint,
+                label: if cut_off {
+                    format!("{name} [RALLY · CUT OFF]")
+                } else {
+                    format!("{name} [RALLY]")
+                },
+                available: !cut_off,
+                supply_status: if cut_off { "CUT OFF" } else { "RALLY" },
+            });
+        }
+    }
+    chips
+}
+
+/// Renders a visually disabled cut-off territory spawn chip with supply-loss indicator.
+fn disabled_territory_spawn_chip(ui: &mut egui::Ui, chip: &TerritorySpawnChip) {
+    let cutoff_accent = egui::Color32::from_rgb(0xe8, 0x5c, 0x3f);
+    let resp = egui::Frame::new()
+        .fill(egui::Color32::from_rgba_unmultiplied(28, 22, 20, 185))
+        .stroke(egui::Stroke::new(1.0, cutoff_accent))
+        .corner_radius(egui::CornerRadius::ZERO)
+        .inner_margin(egui::Margin::symmetric(6, 3))
+        .show(ui, |ui| {
+            ui.set_min_height(14.0);
+            ui.label(
+                egui::RichText::new(&chip.label)
+                    .monospace()
+                    .size(10.5)
+                    .strikethrough()
+                    .color(egui_colors::TEXT_MUTED),
+            );
+        })
+        .response;
+    resp.on_hover_text(format!(
+        "Sector #{} ({}) — cut off from HQ supply; spawning and resupply disabled",
+        chip.region_index + 1,
+        chip.supply_status
+    ));
+}
 
 /// Live command map (`CG_DrawMap` interactive) + compact spawnpoint selector buttons.
 pub(super) fn render_live_command_map(
@@ -24,11 +186,8 @@ pub(super) fn render_live_command_map(
     let coords = map.data.effective_coords(map.state);
     let mut picked = None;
 
-    let territory_overlay = map
-        .state
-        .territory
-        .is_active()
-        .then(|| map.state.territory.map_overlay());
+    let territory_active = map.state.territory.is_active();
+    let territory_overlay = territory_active.then(|| map.state.territory.map_overlay());
 
     ui.vertical_centered(|ui| {
         picked = limbo_command_map_with_territory(
@@ -48,15 +207,93 @@ pub(super) fn render_live_command_map(
     ui.add_space(5.0);
     let selected = u32::from(map.state.limbo.selected_spawn_point);
     let spectator = matches!(map.live.team, CgTeam::Spectator | CgTeam::Free);
+    let territory_chips = if territory_active {
+        collect_territory_spawn_chips(map.state.territory.regions(), map.live.team)
+    } else {
+        Vec::new()
+    };
+
+    if territory_active {
+        let supplied = territory_chips
+            .iter()
+            .filter(|c| {
+                matches!(c.kind, TerritorySpawnKind::Hq | TerritorySpawnKind::Region) && c.available
+            })
+            .count();
+        let cut_off = territory_chips
+            .iter()
+            .filter(|c| c.kind == TerritorySpawnKind::Region && !c.available)
+            .count();
+        let fwd_count = territory_chips
+            .iter()
+            .filter(|c| c.kind == TerritorySpawnKind::ForwardSpawn && c.available)
+            .count();
+        let rally_count = territory_chips
+            .iter()
+            .filter(|c| c.kind == TerritorySpawnKind::RallyPoint && c.available)
+            .count();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new(format!("SUPPLY: {supplied} OK"))
+                    .monospace()
+                    .size(10.0)
+                    .strong()
+                    .color(egui_colors::ACCENT_COMPATIBLE),
+            );
+            if cut_off > 0 {
+                ui.label(
+                    egui::RichText::new(format!("· {cut_off} CUT OFF"))
+                        .monospace()
+                        .size(10.0)
+                        .strong()
+                        .color(egui::Color32::from_rgb(0xe8, 0x5c, 0x3f)),
+                );
+            }
+            if fwd_count > 0 {
+                ui.label(
+                    egui::RichText::new(format!("· {fwd_count} FWD"))
+                        .monospace()
+                        .size(10.0)
+                        .color(egui_colors::ACCENT_GOLD),
+                );
+            }
+            if rally_count > 0 {
+                ui.label(
+                    egui::RichText::new(format!("· {rally_count} RALLY"))
+                        .monospace()
+                        .size(10.0)
+                        .color(egui_colors::ACCENT_COMPATIBLE),
+                );
+            }
+        });
+        ui.add_space(2.0);
+    }
+
     ui.horizontal_wrapped(|ui| {
         if spawn_chip_button(ui, "Auto (0)", selected == 0) {
             picked = Some(0);
+        }
+        if territory_active && !territory_chips.is_empty() {
+            for chip in &territory_chips {
+                if !chip.available {
+                    disabled_territory_spawn_chip(ui, chip);
+                    continue;
+                }
+                let is_sel = selected == chip.spawn_id
+                    || (limbo.selected_spawn_id == chip.spawn_id && selected == 0);
+                if spawn_chip_button(ui, &chip.label, is_sel) {
+                    picked = Some(chip.spawn_id);
+                }
+            }
         }
         for s in map.state.spawn_points.values() {
             if !s.active || (!spectator && s.team != map.live.team) {
                 continue;
             }
             let id = u32::from(s.index);
+            if territory_chips.iter().any(|c| c.spawn_id == id) {
+                continue;
+            }
             let label = format!("#{id} {}", etgold_cvar::strip_colors(&s.name));
             let is_sel = selected == id || (limbo.selected_spawn_id == id && selected == 0);
             if spawn_chip_button(ui, &label, is_sel) {
@@ -300,4 +537,85 @@ pub(super) fn render_offline_command_map(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_region(index: usize, name: &str, owner: CgTeam) -> TerritoryRegionView {
+        TerritoryRegionView {
+            index,
+            id: format!("r{index}"),
+            name: name.to_owned(),
+            owner,
+            capturing_team: owner,
+            progress_pct: 100,
+            is_hq_team: None,
+            cut_off: false,
+            contested: false,
+            has_forward_spawn: false,
+            has_rally_point: false,
+            attackable_by_axis: false,
+            attackable_by_allies: false,
+            center: glam::Vec3::ZERO,
+            half_extents_xy: [256.0, 256.0],
+            points_axis: 0,
+            points_allies: 0,
+            points_total: 1,
+        }
+    }
+
+    #[test]
+    fn territory_spawn_chips_surface_hq_region_forward_rally_and_mark_cutoff_disabled() {
+        let mut hq = sample_region(0, "Allied Base", CgTeam::Allies);
+        hq.is_hq_team = Some(CgTeam::Allies);
+
+        let mut front = sample_region(1, "Bridge", CgTeam::Allies);
+        front.has_forward_spawn = true;
+        front.has_rally_point = true;
+
+        let mut pocket = sample_region(2, "East Village", CgTeam::Allies);
+        pocket.cut_off = true;
+        pocket.has_forward_spawn = true;
+
+        let enemy = sample_region(3, "Axis Depot", CgTeam::Axis);
+
+        let chips = collect_territory_spawn_chips(&[hq, front, pocket, enemy], CgTeam::Allies);
+        assert_eq!(chips.len(), 6);
+
+        // HQ spawn is always available.
+        assert_eq!(chips[0].kind, TerritorySpawnKind::Hq);
+        assert!(chips[0].available);
+        assert_eq!(chips[0].supply_status, "HQ");
+        assert!(chips[0].label.contains("Allied Base"));
+
+        // Supplied front region + constructed forward spawn + squad rally point are available.
+        assert_eq!(chips[1].kind, TerritorySpawnKind::Region);
+        assert!(chips[1].available);
+        assert_eq!(chips[1].supply_status, "SUPPLIED");
+
+        assert_eq!(chips[2].kind, TerritorySpawnKind::ForwardSpawn);
+        assert!(chips[2].available);
+        assert_eq!(chips[2].supply_status, "FWD");
+        assert!(chips[2].label.contains("[FWD]"));
+
+        assert_eq!(chips[3].kind, TerritorySpawnKind::RallyPoint);
+        assert!(chips[3].available);
+        assert_eq!(chips[3].supply_status, "RALLY");
+        assert!(chips[3].label.contains("[RALLY]"));
+
+        // Cut-off region and its forward spawn are visibly disabled/unavailable.
+        assert_eq!(chips[4].kind, TerritorySpawnKind::Region);
+        assert!(!chips[4].available);
+        assert_eq!(chips[4].supply_status, "CUT OFF");
+        assert!(chips[4].label.contains("CUT OFF"));
+
+        assert_eq!(chips[5].kind, TerritorySpawnKind::ForwardSpawn);
+        assert!(!chips[5].available);
+        assert_eq!(chips[5].supply_status, "CUT OFF");
+
+        // Enemy-owned regions are excluded for Allies players.
+        assert!(chips.iter().all(|c| !c.label.contains("Axis Depot")));
+    }
 }

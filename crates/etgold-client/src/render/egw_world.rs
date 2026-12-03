@@ -13,12 +13,22 @@ use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use etgold_bsp::{EgwHeightfieldTile, EgwHeightfieldTileData, EgwInstance, EgwManifest};
+use etgold_bsp::{
+    BspMap, DEFAULT_PATCH_SUBDIVISIONS, EgwHeightfieldTile, EgwHeightfieldTileData, EgwInstance,
+    EgwManifest, EgwMaterialRef, EgwSunLight, FaceType, tessellate_patch,
+};
 use etgold_net::ConnectionState;
 use etgold_net::systeminfo::{ServerViewLimits, parse_systeminfo_view_limits};
 
 use crate::hardware_profile::{HardwareProfileState, HardwareTier};
+use crate::render::bsp_loader::{decode_rgba, decode_rgba_from_vfs};
 use crate::render::coords::{bevy_to_et_pos, et_to_bevy_normal, et_to_bevy_pos};
+use crate::render::image_quality::build_texture_image_from_raw;
+use crate::render::lighting::{
+    MapEntity, MapSunLight, sun_render_layers, sun_transform_from_zup_dir,
+};
+use crate::render::models::ensure_valid_mesh_tangents;
+use crate::render::presets::{RenderSettings, VisualPreset};
 
 /// Maximum CDLOD subdivision steps (stride `1 << level`: `1, 2, 4, 8, 16`).
 pub const MAX_CDLOD_LEVEL: u32 = 4;
@@ -435,9 +445,16 @@ pub struct EgwWorldRenderState {
     base_budget: EgwRenderBudget,
     /// Last hardware tier synced into `base_budget` (`None` preserves manual test budgets).
     synced_tier: Option<HardwareTier>,
+    /// Last visual preset synced into `base_budget` via [`RenderSettings::native_tier_settings`].
+    synced_preset: Option<VisualPreset>,
     /// Shared empty placeholder mesh handle assigned to evicted terrain tiles so VRAM frees
     /// cleanly.
     evicted_tile_mesh: Option<Handle<Mesh>>,
+    /// Per-tile UV repeat factor preserved across CDLOD mesh rebuilds (`1.0` for full-tile splat
+    /// textures, tiled repeat for repeating material/detail textures).
+    tile_uv_repeats: HashMap<usize, f32>,
+    /// Tile indices whose bound material carries a normal map and therefore requires tangents.
+    tile_has_normals: HashSet<usize>,
 }
 
 impl EgwWorldRenderState {
@@ -448,10 +465,30 @@ impl EgwWorldRenderState {
         tier: Option<HardwareTier>,
         limits: ServerViewLimits,
     ) {
+        self.sync_budget_for_settings_tier_and_limits(None, tier, limits);
+    }
+
+    /// Synchronize [`Self::budget`] from [`RenderSettings::native_tier_settings`] (when `tier` is
+    /// present) and active server-enforced [`ServerViewLimits`] (`sv_minViewDist`, `sv_fogDist`,
+    /// #54).
+    pub fn sync_budget_for_settings_tier_and_limits(
+        &mut self,
+        render_settings: Option<&RenderSettings>,
+        tier: Option<HardwareTier>,
+        limits: ServerViewLimits,
+    ) {
+        let preset = render_settings.map(|s| s.preset);
         if let Some(tier) = tier {
-            if self.synced_tier != Some(tier) || self.server_view_limits != limits {
+            if self.synced_tier != Some(tier)
+                || self.synced_preset != preset
+                || self.server_view_limits != limits
+            {
                 self.synced_tier = Some(tier);
-                self.base_budget = EgwRenderBudget::for_tier(tier);
+                self.synced_preset = preset;
+                self.base_budget = render_settings.map_or_else(
+                    || EgwRenderBudget::for_tier(tier),
+                    |settings| settings.native_tier_settings(tier).egw,
+                );
                 self.server_view_limits = limits;
                 self.budget = self.base_budget.with_server_view_limits(limits);
             }
@@ -556,11 +593,42 @@ pub fn load_egw_world(
             }
         }
     }
-    let world = etgold_physics::EgwCollisionWorld::from_manifest(&manifest, colliders);
+    let mut world = etgold_physics::EgwCollisionWorld::from_manifest(&manifest, colliders);
+    for prefab in &manifest.bsp_prefabs {
+        match vfs.read_bytes(&prefab.bsp_path) {
+            Ok(bytes) => match BspMap::parse(&bytes) {
+                Ok(bsp) => {
+                    let ibsp = etgold_physics::IbspCollisionWorld::from_bsp(&bsp, "");
+                    world.add_bsp_prefab(
+                        etgold_physics::egw_collision::EgwBspPrefabCollider::from_prefab(
+                            prefab, ibsp,
+                        ),
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        map = %map_name,
+                        path = %prefab.bsp_path,
+                        %err,
+                        "failed to parse egw bsp prefab collision"
+                    );
+                }
+            },
+            Err(err) => {
+                tracing::debug!(
+                    map = %map_name,
+                    path = %prefab.bsp_path,
+                    %err,
+                    "skipping missing egw bsp prefab collision"
+                );
+            }
+        }
+    }
     tracing::info!(
         map = %map_name,
         tiles = tiles.len(),
         brushes = manifest.collision_brushes.len(),
+        prefabs = world.bsp_prefab_count(),
         instances = manifest.instances.len(),
         "loaded ETGold World"
     );
@@ -570,6 +638,15 @@ pub fn load_egw_world(
 /// Marker on entities spawned for the loaded ETGold World (terrain, brushes, props).
 #[derive(Component, Debug, Clone, Copy)]
 pub struct EgwWorldEntity;
+
+/// Marker on a spawned embedded IBSP interior prefab root inside an `.egw` world (#52).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct EgwBspPrefabEntity {
+    /// Index into [`EgwManifest::bsp_prefabs`].
+    pub prefab_index: usize,
+    /// Portal area ID assigned to this interior (`-1` if unassigned).
+    pub portal_area: i32,
+}
 
 /// Identifies a spawned `.egw` terrain tile entity so [`update_egw_world_streaming_system`] can
 /// dynamically rebuild its CDLOD mesh and evict/restore residency as the camera moves (#52).
@@ -619,20 +696,25 @@ fn build_styled_terrain_tile_mesh(
     tile: &EgwHeightfieldTile,
     data: &EgwHeightfieldTileData,
     cdlod_level: u32,
+    uv_repeat: f32,
+    generate_tangents: bool,
 ) -> Mesh {
     let mut mesh = build_terrain_tile_mesh(tile, data, cdlod_level, DEFAULT_TERRAIN_SKIRT_DEPTH);
-    let tile_repeat = (tile.tile_size / 384.0).clamp(4.0, 128.0);
-    if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
-        mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+    if (uv_repeat - 1.0).abs() > 1e-4
+        && let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
     {
         for uv in uvs.iter_mut() {
-            uv[0] *= tile_repeat;
-            uv[1] *= tile_repeat;
+            uv[0] *= uv_repeat;
+            uv[1] *= uv_repeat;
         }
     }
     let colors = terrain_vertex_colors(&mesh);
     if !colors.is_empty() {
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    }
+    if generate_tangents {
+        ensure_valid_mesh_tangents(&mut mesh);
     }
     mesh
 }
@@ -863,20 +945,597 @@ fn build_egw_detail_texture(size: u32, concrete: bool) -> Image {
     img
 }
 
+struct LoadedEgwMaterial {
+    diffuse_rgba: Option<image::RgbaImage>,
+    diffuse_tex: Option<Handle<Image>>,
+    normal_tex: Option<Handle<Image>>,
+}
+
+fn load_egw_rgba_image(vfs: &etgold_vfs::Vfs, path: &str) -> Option<image::RgbaImage> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(bytes) = vfs.read_bytes(trimmed)
+        && let Some(rgba) = decode_rgba(&bytes, trimmed)
+    {
+        return Some(rgba);
+    }
+    decode_rgba_from_vfs(vfs, trimmed)
+}
+
+fn build_egw_image(rgba: image::RgbaImage, format: TextureFormat, repeat: bool) -> Image {
+    let width = rgba.width();
+    let height = rgba.height();
+    let mut img = build_texture_image_from_raw(width, height, rgba.into_raw(), format, true);
+    img.asset_usage = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+    let mode = if repeat {
+        ImageAddressMode::Repeat
+    } else {
+        ImageAddressMode::ClampToEdge
+    };
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: mode,
+        address_mode_v: mode,
+        ..ImageSamplerDescriptor::linear()
+    });
+    img
+}
+
+fn load_egw_materials(
+    vfs: &etgold_vfs::Vfs,
+    refs: &[EgwMaterialRef],
+    images: &mut Assets<Image>,
+) -> HashMap<String, LoadedEgwMaterial> {
+    let mut out = HashMap::with_capacity(refs.len());
+    for mat_ref in refs {
+        let diffuse_rgba = load_egw_rgba_image(vfs, &mat_ref.fallback_path);
+        if diffuse_rgba.is_none()
+            && let Some(ktx2_path) = mat_ref.ktx2_path.as_deref()
+            && vfs.exists(ktx2_path)
+        {
+            tracing::debug!(
+                material = %mat_ref.name,
+                ktx2 = %ktx2_path,
+                fallback = %mat_ref.fallback_path,
+                "KTX2 decoder unavailable and fallback image missing; using procedural detail"
+            );
+        }
+        let diffuse_tex = diffuse_rgba
+            .clone()
+            .map(|rgba| images.add(build_egw_image(rgba, TextureFormat::Rgba8UnormSrgb, true)));
+
+        let normal_tex = mat_ref
+            .normal_fallback_path
+            .as_deref()
+            .and_then(|p| load_egw_rgba_image(vfs, p))
+            .map(|rgba| images.add(build_egw_image(rgba, TextureFormat::Rgba8Unorm, true)));
+
+        if diffuse_rgba.is_none() && normal_tex.is_none() {
+            // Keep entry only if any image decoded; otherwise callers fall back cleanly.
+            continue;
+        }
+        out.insert(
+            mat_ref.name.clone(),
+            LoadedEgwMaterial {
+                diffuse_rgba,
+                diffuse_tex,
+                normal_tex,
+            },
+        );
+    }
+    out
+}
+
+fn sample_rgba_tiled(img: &image::RgbaImage, u: f32, v: f32) -> [f32; 3] {
+    let w = img.width().max(1);
+    let h = img.height().max(1);
+    let tx = (u.rem_euclid(1.0) * w as f32) as u32 % w;
+    let ty = (v.rem_euclid(1.0) * h as f32) as u32 % h;
+    let px = img.get_pixel(tx, ty).0;
+    [
+        f32::from(px[0]) / 255.0,
+        f32::from(px[1]) / 255.0,
+        f32::from(px[2]) / 255.0,
+    ]
+}
+
+fn composite_splat_albedo(
+    splat: &image::RgbaImage,
+    layers: &[&image::RgbaImage],
+    tile_repeat: f32,
+) -> image::RgbaImage {
+    let sw = splat.width().max(1);
+    let sh = splat.height().max(1);
+    let out_w = sw.clamp(64, 512);
+    let out_h = sh.clamp(64, 512);
+    let mut out = image::RgbaImage::new(out_w, out_h);
+
+    for oy in 0..out_h {
+        let v = (oy as f32 + 0.5) / out_h as f32;
+        let sy = ((v * sh as f32) as u32).min(sh - 1);
+        for ox in 0..out_w {
+            let u = (ox as f32 + 0.5) / out_w as f32;
+            let sx = ((u * sw as f32) as u32).min(sw - 1);
+            let mask = splat.get_pixel(sx, sy).0;
+            let raw_weights = [
+                f32::from(mask[0]) / 255.0,
+                f32::from(mask[1]) / 255.0,
+                f32::from(mask[2]) / 255.0,
+                f32::from(mask[3]) / 255.0,
+            ];
+            let layer_count = layers.len().min(4);
+            let mut sum = 0.0_f32;
+            for &w in &raw_weights[..layer_count] {
+                sum += w;
+            }
+            let mut rgb = [0.0_f32; 3];
+            if sum > 1e-4 {
+                let tu = u * tile_repeat;
+                let tv = v * tile_repeat;
+                for (i, layer) in layers.iter().take(layer_count).enumerate() {
+                    let weight = raw_weights[i] / sum;
+                    let sample = sample_rgba_tiled(layer, tu, tv);
+                    rgb[0] += sample[0] * weight;
+                    rgb[1] += sample[1] * weight;
+                    rgb[2] += sample[2] * weight;
+                }
+            } else {
+                rgb = sample_rgba_tiled(layers[0], u * tile_repeat, v * tile_repeat);
+            }
+            out.put_pixel(
+                ox,
+                oy,
+                image::Rgba([
+                    (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    255,
+                ]),
+            );
+        }
+    }
+    out
+}
+
+fn composite_splat_detail(splat: &image::RgbaImage) -> image::RgbaImage {
+    // Biome fallback tints (dirt, grass, rock, sand) when splat exists without layer textures.
+    const BIOME_TINTS: [[f32; 3]; 4] = [
+        [0.52, 0.43, 0.31],
+        [0.36, 0.48, 0.25],
+        [0.46, 0.45, 0.43],
+        [0.62, 0.56, 0.42],
+    ];
+    let sw = splat.width().max(1);
+    let sh = splat.height().max(1);
+    let out_w = sw.clamp(64, 256);
+    let out_h = sh.clamp(64, 256);
+    let mut out = image::RgbaImage::new(out_w, out_h);
+
+    for oy in 0..out_h {
+        let sy = (oy * sh / out_h).min(sh - 1);
+        for ox in 0..out_w {
+            let sx = (ox * sw / out_w).min(sw - 1);
+            let mask = splat.get_pixel(sx, sy).0;
+            let weights = [
+                f32::from(mask[0]) / 255.0,
+                f32::from(mask[1]) / 255.0,
+                f32::from(mask[2]) / 255.0,
+                f32::from(mask[3]) / 255.0,
+            ];
+            let sum: f32 = weights.iter().sum();
+            let mut rgb = [0.0_f32; 3];
+            if sum > 1e-4 {
+                for (w, tint) in weights.iter().zip(BIOME_TINTS.iter()) {
+                    let nw = *w / sum;
+                    rgb[0] += tint[0] * nw;
+                    rgb[1] += tint[1] * nw;
+                    rgb[2] += tint[2] * nw;
+                }
+            } else {
+                rgb = BIOME_TINTS[0];
+            }
+            out.put_pixel(
+                ox,
+                oy,
+                image::Rgba([
+                    (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    255,
+                ]),
+            );
+        }
+    }
+    out
+}
+
+fn resolve_tile_material(
+    tile: &EgwHeightfieldTile,
+    manifest: &EgwManifest,
+    vfs: Option<&etgold_vfs::Vfs>,
+    loaded_materials: &HashMap<String, LoadedEgwMaterial>,
+    default_mat: &Handle<StandardMaterial>,
+    terrain_detail: &Handle<Image>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) -> (Handle<StandardMaterial>, f32, bool) {
+    let default_repeat = (tile.tile_size / 384.0).clamp(4.0, 128.0);
+
+    let mut resolved_layers: Vec<&LoadedEgwMaterial> = tile
+        .material_layers
+        .iter()
+        .filter_map(|name| loaded_materials.get(name))
+        .collect();
+    if resolved_layers.is_empty() {
+        for mat_ref in &manifest.materials {
+            if let Some(m) = loaded_materials.get(&mat_ref.name) {
+                resolved_layers.push(m);
+            }
+        }
+    }
+
+    let splat_rgba = vfs.and_then(|v| {
+        tile.splat_path
+            .as_deref()
+            .and_then(|p| load_egw_rgba_image(v, p))
+    });
+
+    if let Some(splat) = splat_rgba {
+        let layer_diffuses: Vec<&image::RgbaImage> = resolved_layers
+            .iter()
+            .filter_map(|m| m.diffuse_rgba.as_ref())
+            .collect();
+        let albedo_rgba = if layer_diffuses.is_empty() {
+            composite_splat_detail(&splat)
+        } else {
+            composite_splat_albedo(&splat, &layer_diffuses, default_repeat)
+        };
+        let albedo_handle = images.add(build_egw_image(
+            albedo_rgba,
+            TextureFormat::Rgba8UnormSrgb,
+            false,
+        ));
+        let normal_handle = resolved_layers.iter().find_map(|m| m.normal_tex.clone());
+        let has_normal = normal_handle.is_some();
+        let mat = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(albedo_handle),
+            normal_map_texture: normal_handle,
+            perceptual_roughness: 0.93,
+            reflectance: 0.18,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        });
+        return (mat, 1.0, has_normal);
+    }
+
+    if let Some(primary) = resolved_layers.first()
+        && (primary.diffuse_tex.is_some() || primary.normal_tex.is_some())
+    {
+        let has_normal = primary.normal_tex.is_some();
+        let mat = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: primary
+                .diffuse_tex
+                .clone()
+                .or_else(|| Some(terrain_detail.clone())),
+            normal_map_texture: primary.normal_tex.clone(),
+            perceptual_roughness: 0.93,
+            reflectance: 0.18,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        });
+        return (mat, default_repeat, has_normal);
+    }
+
+    (default_mat.clone(), default_repeat, false)
+}
+
+fn sanitize_linear_rgb(raw: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
+    if !raw.iter().all(|v| v.is_finite()) {
+        return fallback;
+    }
+    let clamped = [raw[0].max(0.0), raw[1].max(0.0), raw[2].max(0.0)];
+    let max_c = clamped[0].max(clamped[1]).max(clamped[2]);
+    if max_c > 1.0 {
+        [clamped[0] / max_c, clamped[1] / max_c, clamped[2] / max_c]
+    } else {
+        clamped
+    }
+}
+
+fn apply_egw_sun_light(
+    commands: &mut Commands,
+    sun: &EgwSunLight,
+    render_settings: Option<&RenderSettings>,
+    ambient: Option<&mut GlobalAmbientLight>,
+    existing_suns: &mut Query<(&mut DirectionalLight, &mut Transform, &mut MapSunLight)>,
+) {
+    let profile = render_settings
+        .map(RenderSettings::profile)
+        .unwrap_or_else(|| RenderSettings::default().profile());
+
+    let incoming_raw = glam::Vec3::from_array(sun.direction);
+    let toward_sun_et = if incoming_raw.is_finite() && incoming_raw.length_squared() > 1e-12 {
+        -incoming_raw.normalize()
+    } else {
+        -glam::Vec3::from_array(EgwSunLight::default().direction).normalize()
+    };
+    let sun_transform = sun_transform_from_zup_dir(toward_sun_et);
+
+    let c = sanitize_linear_rgb(sun.color, EgwSunLight::default().color);
+    let sun_color = Color::linear_rgb(c[0], c[1], c[2]);
+    let intensity = if sun.intensity.is_finite() && sun.intensity >= 0.0 {
+        sun.intensity
+    } else {
+        EgwSunLight::default().intensity
+    };
+    let base_illuminance = intensity * 1_600.0;
+    let illuminance = base_illuminance * profile.sun_illuminance_scale;
+
+    if let Some(amb) = ambient {
+        let ac = sanitize_linear_rgb(sun.ambient, EgwSunLight::default().ambient);
+        amb.color = Color::linear_rgb(ac[0], ac[1], ac[2]);
+        amb.brightness = profile.ambient_brightness;
+        amb.affects_lightmapped_meshes = false;
+    }
+
+    if let Some((mut dl, mut tf, mut meta)) = existing_suns.iter_mut().next() {
+        dl.color = sun_color;
+        dl.illuminance = illuminance;
+        dl.shadow_maps_enabled = profile.directional_shadows;
+        *tf = sun_transform;
+        meta.base_illuminance = base_illuminance;
+    } else {
+        let cascade_config = crate::render::presets::sun_cascade_config(&profile);
+        commands.spawn((
+            Name::new("MapSunLight"),
+            MapEntity,
+            EgwWorldEntity,
+            MapSunLight { base_illuminance },
+            DirectionalLight {
+                color: sun_color,
+                illuminance,
+                shadow_maps_enabled: profile.directional_shadows,
+                affects_lightmapped_mesh_diffuse: false,
+                shadow_depth_bias: 0.4,
+                shadow_normal_bias: 2.5,
+                ..default()
+            },
+            cascade_config,
+            sun_transform,
+            sun_render_layers(),
+        ));
+    }
+}
+
+#[derive(Default)]
+struct PrefabMeshAcc {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    indices: Vec<u32>,
+}
+
+fn is_non_drawing_bsp_shader(name: &str, surface_flags: i32) -> bool {
+    let flags = surface_flags as u32;
+    let skip_flags = etgold_physics::SURF_NODRAW
+        | etgold_physics::SURF_SKIP
+        | etgold_physics::SURF_HINT
+        | etgold_physics::SURF_SKY;
+    if (flags & skip_flags) != 0 {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.is_empty()
+        || lower == "noshader"
+        || lower.contains("caulk")
+        || lower.contains("clip")
+        || lower.contains("nodraw")
+        || lower.contains("trigger")
+        || lower.contains("hint")
+        || lower.contains("skip")
+}
+
+fn load_bsp_prefab_parts(
+    vfs: &etgold_vfs::Vfs,
+    path: &str,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    mat_cache: &mut HashMap<String, Handle<StandardMaterial>>,
+) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>)> {
+    let bytes = match vfs.read_bytes(path) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            tracing::debug!(%path, %err, "egw bsp prefab not found");
+            return Vec::new();
+        }
+    };
+    let bsp = match BspMap::parse(&bytes) {
+        Ok(bsp) => bsp,
+        Err(err) => {
+            tracing::warn!(%path, %err, "failed to parse egw bsp prefab");
+            return Vec::new();
+        }
+    };
+
+    let faces = bsp.model_faces(0).unwrap_or(&bsp.faces);
+    let mut batches: BTreeMap<i32, PrefabMeshAcc> = BTreeMap::new();
+
+    for face in faces {
+        if let Ok(sh_idx) = usize::try_from(face.shader_num)
+            && let Some(sh) = bsp.shaders.get(sh_idx)
+            && is_non_drawing_bsp_shader(&sh.name, sh.surface_flags)
+        {
+            continue;
+        }
+
+        match face.face_type {
+            FaceType::Planar | FaceType::Mesh => {
+                let (Some(verts), Some(face_indices)) =
+                    (bsp.face_vertices(face), bsp.face_indices(face))
+                else {
+                    continue;
+                };
+                if verts.is_empty() || face_indices.len() < 3 {
+                    continue;
+                }
+                let acc = batches.entry(face.shader_num).or_default();
+                let Ok(base) = u32::try_from(acc.positions.len()) else {
+                    continue;
+                };
+                for v in verts {
+                    if !v.position.is_finite() {
+                        acc.positions.push([0.0; 3]);
+                    } else {
+                        acc.positions.push(et_to_bevy_pos(v.position).to_array());
+                    }
+                    let n = if v.normal.is_finite() && v.normal.length_squared() > 1e-8 {
+                        et_to_bevy_normal(v.normal).to_array()
+                    } else {
+                        [0.0, 1.0, 0.0]
+                    };
+                    acc.normals.push(n);
+                    acc.uvs.push(if v.uv0.is_finite() {
+                        v.uv0.to_array()
+                    } else {
+                        [0.0, 0.0]
+                    });
+                }
+                for tri in face_indices.as_chunks::<3>().0 {
+                    let (Ok(i0), Ok(i1), Ok(i2)) = (
+                        usize::try_from(tri[0]),
+                        usize::try_from(tri[1]),
+                        usize::try_from(tri[2]),
+                    ) else {
+                        continue;
+                    };
+                    if i0 >= verts.len() || i1 >= verts.len() || i2 >= verts.len() {
+                        continue;
+                    }
+                    let (p0, p1, p2) = (verts[i0].position, verts[i1].position, verts[i2].position);
+                    if !p0.is_finite() || !p1.is_finite() || !p2.is_finite() {
+                        continue;
+                    }
+                    let (Some(v0), Some(v1), Some(v2)) = (
+                        base.checked_add(i0 as u32),
+                        base.checked_add(i1 as u32),
+                        base.checked_add(i2 as u32),
+                    ) else {
+                        continue;
+                    };
+                    let avg_n = verts[i0].normal + verts[i1].normal + verts[i2].normal;
+                    let geom_n = (p1 - p0).cross(p2 - p0);
+                    if avg_n.is_finite() && avg_n.length_squared() > 1e-8 && geom_n.dot(avg_n) < 0.0
+                    {
+                        acc.indices.extend_from_slice(&[v0, v2, v1]);
+                    } else {
+                        acc.indices.extend_from_slice(&[v0, v1, v2]);
+                    }
+                }
+            }
+            FaceType::Patch => {
+                let Some(verts) = bsp.face_vertices(face) else {
+                    continue;
+                };
+                let (Ok(w), Ok(h)) = (
+                    usize::try_from(face.patch_width),
+                    usize::try_from(face.patch_height),
+                ) else {
+                    continue;
+                };
+                if let Ok(patch) = tessellate_patch(verts, w, h, DEFAULT_PATCH_SUBDIVISIONS) {
+                    let acc = batches.entry(face.shader_num).or_default();
+                    let Ok(base) = u32::try_from(acc.positions.len()) else {
+                        continue;
+                    };
+                    for v in &patch.vertices {
+                        acc.positions.push(et_to_bevy_pos(v.position).to_array());
+                        acc.normals.push(et_to_bevy_normal(v.normal).to_array());
+                        acc.uvs.push(v.uv0.to_array());
+                    }
+                    for &idx in &patch.indices {
+                        if let Some(v) = base.checked_add(idx) {
+                            acc.indices.push(v);
+                        }
+                    }
+                }
+            }
+            FaceType::Foliage | FaceType::Flare => {}
+        }
+    }
+
+    let default_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.72, 0.70, 0.66),
+        perceptual_roughness: 0.85,
+        ..default()
+    });
+    let mut parts = Vec::with_capacity(batches.len());
+    for (shader_num, acc) in batches {
+        if acc.positions.is_empty() || acc.indices.is_empty() {
+            continue;
+        }
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, acc.positions);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, acc.normals);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, acc.uvs);
+        mesh.insert_indices(Indices::U32(acc.indices));
+
+        let mat = if let Ok(idx) = usize::try_from(shader_num)
+            && let Some(sh) = bsp.shaders.get(idx)
+            && !sh.name.trim().is_empty()
+        {
+            if let Some(cached) = mat_cache.get(&sh.name) {
+                cached.clone()
+            } else {
+                let handle = if let Some(rgba) = decode_rgba_from_vfs(vfs, &sh.name) {
+                    let tex =
+                        images.add(build_egw_image(rgba, TextureFormat::Rgba8UnormSrgb, true));
+                    materials.add(StandardMaterial {
+                        base_color: Color::WHITE,
+                        base_color_texture: Some(tex),
+                        perceptual_roughness: 0.85,
+                        ..default()
+                    })
+                } else {
+                    default_mat.clone()
+                };
+                mat_cache.insert(sh.name.clone(), handle.clone());
+                handle
+            }
+        } else {
+            default_mat.clone()
+        };
+        parts.push((meshes.add(mesh), mat));
+    }
+    parts
+}
+
 /// Spawn the ETGold World scene (terrain tiles, convex cover brushes, HLOD cluster proxies,
-/// static glTF props + LOD chains + impostor billboards) when a new `.egw` map becomes current.
-/// The entities carry `MapEntity` so the next map load despawns them with the rest of the map.
+/// static glTF props + LOD chains + impostor billboards, directional sun, and IBSP prefabs) when
+/// a new `.egw` map becomes current. The entities carry `MapEntity` so the next map load despawns
+/// them with the rest of the map.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_egw_world_system(
     mut commands: Commands,
     loaded: Res<crate::render::LoadedMapAssets>,
     vfs_res: Option<Res<crate::render::MapVfsResource>>,
     hw_profile: Option<Res<HardwareProfileState>>,
+    render_settings: Option<Res<RenderSettings>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut state: ResMut<EgwWorldRenderState>,
-    mut clear_color: ResMut<ClearColor>,
+    mut clear_color: Option<ResMut<ClearColor>>,
+    mut ambient: Option<ResMut<GlobalAmbientLight>>,
+    mut existing_suns: Query<(&mut DirectionalLight, &mut Transform, &mut MapSunLight)>,
     mut last: Local<Option<usize>>,
     mut saved_clear: Local<Option<Color>>,
 ) {
@@ -886,18 +1545,22 @@ pub fn spawn_egw_world_system(
     let Some(egw) = loaded.egw.as_ref() else {
         state.manifest = None;
         state.resident_tiles.clear();
+        state.tile_uv_repeats.clear();
+        state.tile_has_normals.clear();
         state.last_batches = EgwVisibleBatches::default();
         *last = None;
-        if let Some(previous) = saved_clear.take() {
-            clear_color.0 = previous;
+        if let (Some(previous), Some(cc)) = (saved_clear.take(), clear_color.as_deref_mut()) {
+            cc.0 = previous;
         }
         return;
     };
     // ETGold Worlds have no sky shader surfaces: clear to an open-air haze instead.
-    if saved_clear.is_none() {
-        *saved_clear = Some(clear_color.0);
+    if let Some(cc) = clear_color.as_deref_mut() {
+        if saved_clear.is_none() {
+            *saved_clear = Some(cc.0);
+        }
+        cc.0 = Color::srgb(0.58, 0.68, 0.80);
     }
-    clear_color.0 = Color::srgb(0.58, 0.68, 0.80);
     let key = std::sync::Arc::as_ptr(egw) as usize;
     if *last == Some(key) {
         return;
@@ -905,16 +1568,26 @@ pub fn spawn_egw_world_system(
     *last = Some(key);
     let tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
     let limits = state.server_view_limits;
-    state.sync_budget_for_tier_and_limits(tier, limits);
+    state.sync_budget_for_settings_tier_and_limits(render_settings.as_deref(), tier, limits);
     state.manifest = Some(egw.manifest.clone());
     state.resident_tiles.clear();
+    state.tile_uv_repeats.clear();
+    state.tile_has_normals.clear();
     state.last_batches = EgwVisibleBatches::default();
+
+    apply_egw_sun_light(
+        &mut commands,
+        &egw.manifest.sun,
+        render_settings.as_deref(),
+        ambient.as_deref_mut(),
+        &mut existing_suns,
+    );
 
     let initial_lod = state.budget.min_cdlod_level.min(MAX_CDLOD_LEVEL);
     let terrain_detail = images.add(build_egw_detail_texture(128, false));
-    let terrain_mat = materials.add(StandardMaterial {
+    let default_terrain_mat = materials.add(StandardMaterial {
         base_color: Color::WHITE,
-        base_color_texture: Some(terrain_detail),
+        base_color_texture: Some(terrain_detail.clone()),
         perceptual_roughness: 0.93,
         reflectance: 0.18,
         // Border skirts hang below the tile edges and are seen from either side.
@@ -922,19 +1595,38 @@ pub fn spawn_egw_world_system(
         cull_mode: None,
         ..default()
     });
+    let loaded_materials = vfs_res
+        .as_deref()
+        .map(|vfs| load_egw_materials(&vfs.vfs, &egw.manifest.materials, &mut images))
+        .unwrap_or_default();
+
     for (idx, (tile, data)) in egw.tiles.iter().enumerate() {
-        let mesh = build_styled_terrain_tile_mesh(tile, data, initial_lod);
+        let (tile_mat, uv_repeat, has_normal) = resolve_tile_material(
+            tile,
+            &egw.manifest,
+            vfs_res.as_deref().map(|v| &v.vfs),
+            &loaded_materials,
+            &default_terrain_mat,
+            &terrain_detail,
+            &mut materials,
+            &mut images,
+        );
+        state.tile_uv_repeats.insert(idx, uv_repeat);
+        if has_normal {
+            state.tile_has_normals.insert(idx);
+        }
+        let mesh = build_styled_terrain_tile_mesh(tile, data, initial_lod, uv_repeat, has_normal);
         state.resident_tiles.insert(idx, initial_lod);
         commands.spawn((
             Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(terrain_mat.clone()),
+            MeshMaterial3d(tile_mat),
             Transform::IDENTITY,
             Visibility::Inherited,
             EgwTerrainTileEntity {
                 tile_index: idx,
                 current_lod: initial_lod,
             },
-            crate::render::lighting::MapEntity,
+            MapEntity,
             EgwWorldEntity,
             Name::new(format!("egw_terrain_{idx}")),
         ));
@@ -1135,11 +1827,63 @@ pub fn spawn_egw_world_system(
             });
         }
     }
+    let mut prefabs = 0usize;
+    if let Some(vfs) = vfs_res.as_deref() {
+        let mut prefab_cache: HashMap<String, Vec<(Handle<Mesh>, Handle<StandardMaterial>)>> =
+            HashMap::new();
+        let mut prefab_mat_cache: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
+        for (idx, prefab) in egw.manifest.bsp_prefabs.iter().enumerate() {
+            let origin = Vec3::from_array(prefab.origin);
+            let angles = Vec3::from_array(prefab.angles_deg);
+            if !origin.is_finite() || !angles.is_finite() {
+                continue;
+            }
+            let parts = prefab_cache
+                .entry(prefab.bsp_path.clone())
+                .or_insert_with(|| {
+                    load_bsp_prefab_parts(
+                        &vfs.vfs,
+                        &prefab.bsp_path,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                        &mut prefab_mat_cache,
+                    )
+                })
+                .clone();
+            if parts.is_empty() {
+                continue;
+            }
+            prefabs += 1;
+            commands
+                .spawn((
+                    Transform {
+                        translation: et_to_bevy_pos(origin),
+                        rotation: crate::render::vehicles::et_model_angles_to_bevy_quat(angles),
+                        scale: Vec3::ONE,
+                    },
+                    Visibility::Inherited,
+                    EgwBspPrefabEntity {
+                        prefab_index: idx,
+                        portal_area: prefab.portal_area,
+                    },
+                    MapEntity,
+                    EgwWorldEntity,
+                    Name::new(format!("egw_prefab_{idx}")),
+                ))
+                .with_children(|parent| {
+                    for (mesh, mat) in &parts {
+                        parent.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())));
+                    }
+                });
+        }
+    }
     tracing::info!(
         tiles = egw.tiles.len(),
         brushes,
         hlod_clusters,
         props,
+        prefabs,
         "spawned ETGold World scene"
     );
 }
@@ -1221,6 +1965,7 @@ fn resolve_visible_portal_areas(
 pub fn update_egw_world_streaming_system(
     loaded: Res<crate::render::LoadedMapAssets>,
     hw_profile: Option<Res<HardwareProfileState>>,
+    render_settings: Option<Res<RenderSettings>>,
     session: Option<Res<crate::bridge::ClientGameSession>>,
     fog_state: Option<Res<crate::render::fog::GlobalFogState>>,
     mut state: ResMut<EgwWorldRenderState>,
@@ -1245,7 +1990,7 @@ pub fn update_egw_world_streaming_system(
         session.as_deref(),
         state.server_view_limits,
     );
-    state.sync_budget_for_tier_and_limits(tier, limits);
+    state.sync_budget_for_settings_tier_and_limits(render_settings.as_deref(), tier, limits);
     if state.manifest.is_none() {
         state.manifest = Some(egw.manifest.clone());
     }
@@ -1266,7 +2011,14 @@ pub fn update_egw_world_streaming_system(
             if tile_ent.current_lod != target_lod
                 && let Some((tile, data)) = egw.tiles.get(tile_ent.tile_index)
             {
-                let new_mesh = build_styled_terrain_tile_mesh(tile, data, target_lod);
+                let uv_repeat = state
+                    .tile_uv_repeats
+                    .get(&tile_ent.tile_index)
+                    .copied()
+                    .unwrap_or_else(|| (tile.tile_size / 384.0).clamp(4.0, 128.0));
+                let has_normal = state.tile_has_normals.contains(&tile_ent.tile_index);
+                let new_mesh =
+                    build_styled_terrain_tile_mesh(tile, data, target_lod, uv_repeat, has_normal);
                 let old_handle = std::mem::replace(&mut mesh_3d.0, meshes.add(new_mesh));
                 if old_handle != evicted_placeholder {
                     let _ = meshes.remove(old_handle.id());
@@ -1298,6 +2050,7 @@ enum InstanceBatchSlot<'a> {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_egw_world_instance_lod_system(
     hw_profile: Option<Res<HardwareProfileState>>,
+    render_settings: Option<Res<RenderSettings>>,
     session: Option<Res<crate::bridge::ClientGameSession>>,
     fog_state: Option<Res<crate::render::fog::GlobalFogState>>,
     area_mask: Option<Res<crate::render::AreaMask>>,
@@ -1343,7 +2096,7 @@ pub fn update_egw_world_instance_lod_system(
         session.as_deref(),
         state.server_view_limits,
     );
-    state.sync_budget_for_tier_and_limits(tier, limits);
+    state.sync_budget_for_settings_tier_and_limits(render_settings.as_deref(), tier, limits);
 
     let Some(manifest) = state.manifest.as_ref() else {
         state.last_batches = EgwVisibleBatches::default();
@@ -2146,5 +2899,355 @@ mod tests {
             *app.world().get::<Visibility>(hedge_lod0).unwrap(),
             Visibility::Inherited
         );
+    }
+
+    fn write_png_file(path: &std::path::Path, rgba: &image::RgbaImage) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent dirs");
+        }
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        rgba.write_to(&mut cursor, image::ImageFormat::Png)
+            .expect("encode png");
+        std::fs::write(path, cursor.into_inner()).expect("write png");
+    }
+
+    fn build_synthetic_prefab_bsp_bytes() -> Vec<u8> {
+        use etgold_bsp::{BSP_MAGIC, BSP_VERSION, LUMP_COUNT, LumpKind};
+
+        let mut lumps: [Vec<u8>; LUMP_COUNT] = std::array::from_fn(|_| Vec::new());
+
+        // Shaders (72 bytes): 1 solid shader.
+        let mut sh = vec![0u8; 72];
+        let name = b"textures/prefab/wall";
+        sh[..name.len()].copy_from_slice(name);
+        sh[68..72].copy_from_slice(&(etgold_physics::CONTENTS_SOLID as i32).to_le_bytes());
+        lumps[LumpKind::Shaders as usize] = sh;
+
+        // Models (40 bytes): 1 world model covering [-32,-32,0]..[32,32,64], 1 face, 0 brushes.
+        let mut mdl = Vec::with_capacity(40);
+        for v in [-32.0f32, -32.0, 0.0, 32.0, 32.0, 64.0] {
+            mdl.extend_from_slice(&v.to_le_bytes());
+        }
+        for i in [0i32, 1, 0, 0] {
+            mdl.extend_from_slice(&i.to_le_bytes());
+        }
+        lumps[LumpKind::Models as usize] = mdl;
+
+        // DrawVerts (4 verts * 44 bytes): quad at z = 64 facing +Z.
+        let mut verts = Vec::with_capacity(4 * 44);
+        let pts = [
+            ([-32.0f32, -32.0, 64.0], [0.0f32, 0.0]),
+            ([32.0, -32.0, 64.0], [1.0, 0.0]),
+            ([32.0, 32.0, 64.0], [1.0, 1.0]),
+            ([-32.0, 32.0, 64.0], [0.0, 1.0]),
+        ];
+        for (p, uv) in pts {
+            for f in p {
+                verts.extend_from_slice(&f.to_le_bytes());
+            }
+            for f in uv {
+                verts.extend_from_slice(&f.to_le_bytes());
+            }
+            for f in [0.0f32, 0.0] {
+                verts.extend_from_slice(&f.to_le_bytes());
+            }
+            for f in [0.0f32, 0.0, 1.0] {
+                verts.extend_from_slice(&f.to_le_bytes());
+            }
+            verts.extend_from_slice(&[255u8, 255, 255, 255]);
+        }
+        lumps[LumpKind::DrawVerts as usize] = verts;
+
+        // DrawIndexes (6 * 4 bytes): 2 triangles.
+        let mut idx = Vec::with_capacity(24);
+        for i in [0i32, 1, 2, 0, 2, 3] {
+            idx.extend_from_slice(&i.to_le_bytes());
+        }
+        lumps[LumpKind::DrawIndexes as usize] = idx;
+
+        // Faces (104 bytes): Planar face (face_type = 1) using verts 0..4 and idx 0..6.
+        let mut face = vec![0u8; 104];
+        face[0..4].copy_from_slice(&0i32.to_le_bytes()); // shader_num
+        face[4..8].copy_from_slice(&(-1i32).to_le_bytes()); // fog_num
+        face[8..12].copy_from_slice(&1i32.to_le_bytes()); // FaceType::Planar
+        face[12..16].copy_from_slice(&0i32.to_le_bytes()); // first_vert
+        face[16..20].copy_from_slice(&4i32.to_le_bytes()); // num_verts
+        face[20..24].copy_from_slice(&0i32.to_le_bytes()); // first_index
+        face[24..28].copy_from_slice(&6i32.to_le_bytes()); // num_indexes
+        face[28..32].copy_from_slice(&(-1i32).to_le_bytes()); // lightmap_num
+        lumps[LumpKind::Faces as usize] = face;
+
+        let mut out = Vec::new();
+        out.extend_from_slice(&BSP_MAGIC);
+        out.extend_from_slice(&BSP_VERSION.to_le_bytes());
+        let dir_start = out.len();
+        out.resize(dir_start + LUMP_COUNT * 8, 0);
+        for kind in LumpKind::ALL {
+            let payload = &lumps[kind as usize];
+            let offset = out.len() as i32;
+            let length = payload.len() as i32;
+            let entry = dir_start + (kind as usize) * 8;
+            out[entry..entry + 4].copy_from_slice(&offset.to_le_bytes());
+            out[entry + 4..entry + 8].copy_from_slice(&length.to_le_bytes());
+            out.extend_from_slice(payload);
+        }
+        out
+    }
+
+    fn temp_vfs_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        std::env::temp_dir().join(format!(
+            "etgold_egw_render_{tag}_{}_{}",
+            std::process::id(),
+            nanos
+        ))
+    }
+
+    #[test]
+    fn spawn_egw_world_applies_manifest_sun_light_and_tier_budget() {
+        let mut manifest = test_manifest(Vec::new(), Vec::new());
+        manifest.sun = EgwSunLight {
+            direction: [0.0, 0.0, -1.0],
+            color: [0.8, 0.6, 0.4],
+            intensity: 2.5,
+            ambient: [0.1, 0.2, 0.3],
+        };
+        let egw_assets = std::sync::Arc::new(EgwWorldAssets {
+            manifest,
+            tiles: Vec::new(),
+        });
+
+        let settings = RenderSettings::with_preset(VisualPreset::Classic);
+        let expected_budget = settings.native_tier_settings(HardwareTier::Low).egw;
+        let default_hp = HardwareProfileState::default();
+        let low_hp = HardwareProfileState {
+            recommendation: crate::hardware_profile::HardwareRecommendation {
+                tier: HardwareTier::Low,
+                ..default_hp.recommendation
+            },
+            ..default_hp
+        };
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<EgwWorldRenderState>()
+            .init_resource::<ClearColor>()
+            .init_resource::<GlobalAmbientLight>()
+            .insert_resource(settings)
+            .insert_resource(low_hp)
+            .insert_resource(crate::render::LoadedMapAssets {
+                egw: Some(egw_assets),
+                ..Default::default()
+            })
+            .add_systems(Update, spawn_egw_world_system);
+        app.update();
+
+        let state = app.world().resource::<EgwWorldRenderState>();
+        assert_eq!(state.budget, expected_budget);
+
+        let mut sun_q = app
+            .world_mut()
+            .query::<(&DirectionalLight, &Transform, &MapSunLight)>();
+        let (dl, tf, meta) = sun_q
+            .iter(app.world())
+            .next()
+            .expect("directional sun spawned");
+        assert!((meta.base_illuminance - 4_000.0).abs() < 1e-3);
+        let lin = dl.color.to_linear();
+        assert!((lin.red - 0.8).abs() < 1e-4);
+        assert!((lin.green - 0.6).abs() < 1e-4);
+        assert!((lin.blue - 0.4).abs() < 1e-4);
+        // Incoming [0, 0, -1] (straight down in Z-up) points -Y in Bevy Y-up.
+        assert!(tf.forward().y < -0.99);
+    }
+
+    #[test]
+    fn spawn_egw_world_loads_terrain_splat_and_materials_with_fallback() {
+        let root = temp_vfs_dir("terrain_splat");
+        let etmain = root.join("etmain");
+        write_png_file(
+            &etmain.join("maps/test/tile_0_splat.png"),
+            &image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255])),
+        );
+        write_png_file(
+            &etmain.join("textures/test/dirt.png"),
+            &image::RgbaImage::from_pixel(16, 16, image::Rgba([140, 100, 60, 255])),
+        );
+        write_png_file(
+            &etmain.join("textures/test/dirt_n.png"),
+            &image::RgbaImage::from_pixel(16, 16, image::Rgba([128, 128, 255, 255])),
+        );
+        let vfs = std::sync::Arc::new(
+            etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, &root, "etmain"))
+                .expect("mount vfs"),
+        );
+
+        let tile0 = EgwHeightfieldTile {
+            origin_xy: [0.0, 0.0],
+            tile_size: 1024.0,
+            resolution: 5,
+            min_z: 0.0,
+            max_z: 128.0,
+            height_path: "maps/test/tile_0.ehf".to_owned(),
+            splat_path: Some("maps/test/tile_0_splat.png".to_owned()),
+            surface_flags: 0,
+            material_layers: vec!["terrain/dirt".to_owned()],
+        };
+        let tile1 = EgwHeightfieldTile {
+            origin_xy: [1024.0, 0.0],
+            tile_size: 1024.0,
+            resolution: 5,
+            min_z: 0.0,
+            max_z: 128.0,
+            height_path: "maps/test/tile_1.ehf".to_owned(),
+            splat_path: None,
+            surface_flags: 0,
+            material_layers: vec!["terrain/missing".to_owned()],
+        };
+        let data = EgwHeightfieldTileData {
+            width: 5,
+            height: 5,
+            min_z: 0.0,
+            max_z: 128.0,
+            samples: vec![0; 25],
+        };
+        let mut manifest = test_manifest(vec![tile0.clone(), tile1.clone()], Vec::new());
+        manifest.materials = vec![EgwMaterialRef {
+            name: "terrain/dirt".to_owned(),
+            ktx2_path: None,
+            fallback_path: "textures/test/dirt.png".to_owned(),
+            normal_ktx2_path: None,
+            normal_fallback_path: Some("textures/test/dirt_n.png".to_owned()),
+        }];
+        let egw_assets = std::sync::Arc::new(EgwWorldAssets {
+            manifest,
+            tiles: vec![(tile0, data.clone()), (tile1, data)],
+        });
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<EgwWorldRenderState>()
+            .init_resource::<ClearColor>()
+            .insert_resource(crate::render::MapVfsResource { vfs })
+            .insert_resource(crate::render::LoadedMapAssets {
+                egw: Some(egw_assets),
+                ..Default::default()
+            })
+            .add_systems(Update, spawn_egw_world_system);
+        app.update();
+
+        let mats = app.world().resource::<Assets<StandardMaterial>>();
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let mut tile_q = app.world_mut().query::<(
+            &EgwTerrainTileEntity,
+            &Mesh3d,
+            &MeshMaterial3d<StandardMaterial>,
+        )>();
+        let mut seen = [false; 2];
+        for (te, m3d, mm) in tile_q.iter(app.world()) {
+            let mat = mats.get(&mm.0).expect("tile material");
+            let mesh = meshes.get(&m3d.0).expect("tile mesh");
+            assert!(mat.base_color_texture.is_some());
+            if te.tile_index == 0 {
+                seen[0] = true;
+                assert!(
+                    mat.normal_map_texture.is_some(),
+                    "tile 0 must bind normal map from manifest.materials"
+                );
+                assert!(
+                    mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some(),
+                    "tile 0 with normal map must carry tangents"
+                );
+            } else if te.tile_index == 1 {
+                seen[1] = true;
+                assert!(
+                    mat.normal_map_texture.is_none(),
+                    "tile 1 missing material falls back to procedural detail"
+                );
+            }
+        }
+        assert_eq!(seen, [true, true]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn spawn_egw_world_attaches_bsp_prefabs_and_skips_missing_gracefully() {
+        let root = temp_vfs_dir("bsp_prefabs");
+        let etmain = root.join("etmain");
+        std::fs::create_dir_all(etmain.join("maps/prefabs")).expect("create prefabs dir");
+        std::fs::write(
+            etmain.join("maps/prefabs/bunker.bsp"),
+            build_synthetic_prefab_bsp_bytes(),
+        )
+        .expect("write prefab bsp");
+
+        let mut manifest = test_manifest(Vec::new(), Vec::new());
+        manifest.bsp_prefabs = vec![
+            etgold_bsp::EgwBspPrefab {
+                bsp_path: "maps/prefabs/bunker.bsp".to_owned(),
+                origin: [1024.0, -512.0, 64.0],
+                angles_deg: [0.0, 90.0, 0.0],
+                portal_area: 2,
+            },
+            etgold_bsp::EgwBspPrefab {
+                bsp_path: "maps/prefabs/missing.bsp".to_owned(),
+                origin: [0.0, 0.0, 0.0],
+                angles_deg: [0.0, 0.0, 0.0],
+                portal_area: -1,
+            },
+        ];
+        std::fs::write(
+            etmain.join("maps/prefab_map.egw"),
+            manifest.to_manifest_string().expect("serialize egw"),
+        )
+        .expect("write egw");
+        let vfs = std::sync::Arc::new(
+            etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, &root, "etmain"))
+                .expect("mount vfs"),
+        );
+
+        let (egw_assets, world) = load_egw_world(&vfs, "prefab_map").expect("load_egw_world");
+        assert_eq!(world.bsp_prefab_count(), 1);
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<EgwWorldRenderState>()
+            .init_resource::<ClearColor>()
+            .insert_resource(crate::render::MapVfsResource { vfs })
+            .insert_resource(crate::render::LoadedMapAssets {
+                egw: Some(std::sync::Arc::new(egw_assets)),
+                ..Default::default()
+            })
+            .add_systems(Update, spawn_egw_world_system);
+        app.update();
+
+        let mut prefab_q = app
+            .world_mut()
+            .query::<(&EgwBspPrefabEntity, &Transform, &Children)>();
+        let spawned: Vec<_> = prefab_q.iter(app.world()).collect();
+        assert_eq!(
+            spawned.len(),
+            1,
+            "missing prefab skipped, valid prefab spawned"
+        );
+        let (prefab_comp, tf, children) = spawned[0];
+        assert_eq!(prefab_comp.prefab_index, 0);
+        assert_eq!(prefab_comp.portal_area, 2);
+        assert!(!children.is_empty());
+        assert!((tf.translation - et_to_bevy_pos(Vec3::new(1024.0, -512.0, 64.0))).length() < 1e-3);
+        let expected_rot =
+            crate::render::vehicles::et_model_angles_to_bevy_quat(Vec3::new(0.0, 90.0, 0.0));
+        assert!(tf.rotation.angle_between(expected_rot) < 1e-4);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

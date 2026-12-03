@@ -1,6 +1,8 @@
 //! Per-frame character animation: lerp frames, `CG_PlayerAngles`, lean, ragdoll hand-off,
 //! CPU skinning and tag placement of attachments and weapon sockets.
 
+use std::collections::{HashMap, HashSet};
+
 use bevy::camera::primitives::Frustum;
 use bevy::mesh::Indices;
 use bevy::prelude::*;
@@ -12,13 +14,16 @@ use etgold_models::{
 };
 
 use crate::bridge::net_loop::LiveFrame;
+use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
+use crate::render::egw_world::build_impostor_quad_mesh;
 use crate::render::gamemodels::ModelLodSettings;
 use crate::render::models::{
     et_axis_to_bevy_rotation, flip_q3_triangle_winding, tag_pose_to_bevy,
     update_bevy_mesh_skinned_prefix_in_place,
 };
 use crate::render::multiview::MultiviewCamera;
+use crate::render::presets::{NativeTierSettings, RenderSettings};
 use crate::render::ragdoll::{RAGDOLL_CVAR, RagdollFrame, RagdollPose, hand_back};
 use crate::render::sky::SkyPortalCamera;
 use crate::ui::CvarStore;
@@ -30,7 +35,91 @@ use super::{
     EF_FIRING, EF_HEADSHOT, rig_mesh, travel_lean,
 };
 
-/// Reusable scratch buffers for zero-allocation skeletal pose evaluation and CPU skinning.
+/// Width (Quake units) of a distant `Low`-tier player silhouette billboard quad (#54).
+const PLAYER_IMPOSTOR_WIDTH: f32 = 34.0;
+/// Standing height (Quake units) of a distant `Low`-tier player silhouette billboard quad (#54).
+const PLAYER_IMPOSTOR_HEIGHT: f32 = 72.0;
+/// Vertical offset (Bevy Y-up Quake units) placing the quad base at ET player feet (`z = -24`).
+const PLAYER_IMPOSTOR_FEET_Y: f32 = -24.0;
+
+/// Marker component attached to lightweight upright silhouette billboard quads representing
+/// distant players beyond `freeze_distance` on `HardwareTier::Low` / `Software` (#54).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct PlayerImpostorQuad;
+
+/// Resolve active per-tier Native character animation and impostor budgets from [`RenderSettings`]
+/// and [`HardwareProfileState`] at runtime (plan §6.1–§6.2, #54).
+#[must_use]
+pub(super) fn resolve_native_tier_settings(
+    hw_profile: Option<&HardwareProfileState>,
+    render_settings: Option<&RenderSettings>,
+) -> NativeTierSettings {
+    let tier = hw_profile.map_or(HardwareTier::High, |hp| hp.recommendation.tier);
+    match render_settings {
+        Some(settings) => settings.native_tier_settings(tier),
+        None => NativeTierSettings::for_tier(tier),
+    }
+}
+
+/// Returns `true` when a character should swap its heavy skeletal child hierarchy for a
+/// lightweight team-colored upright billboard impostor quad (#54).
+#[must_use]
+pub(super) const fn should_use_player_impostor(
+    anim_lod: CharacterAnimLod,
+    impostors_enabled: bool,
+    preview: bool,
+    smooth_animations: bool,
+    ragdoll_active: bool,
+) -> bool {
+    matches!(anim_lod, CharacterAnimLod::Frozen)
+        && impostors_enabled
+        && !preview
+        && !smooth_animations
+        && !ragdoll_active
+}
+
+/// Distinct, readable uniform silhouette tint for a distant player impostor quad (`1` = Axis,
+/// `2` = Allies, other = neutral).
+#[must_use]
+pub(super) fn player_impostor_color(team: i32) -> Color {
+    match team {
+        1 => Color::srgb(0.48, 0.33, 0.30),
+        2 => Color::srgb(0.30, 0.42, 0.34),
+        _ => Color::srgb(0.45, 0.45, 0.45),
+    }
+}
+
+/// Local child [`Transform`] orienting a player impostor billboard horizontally toward `cam_pos`
+/// at the exact networked player origin (`dead` flattens the silhouette to ground height).
+#[must_use]
+pub(super) fn player_impostor_transform(
+    root_pos: Vec3,
+    root_rot: Quat,
+    cam_pos: Vec3,
+    dead: bool,
+) -> Transform {
+    let to_cam = cam_pos - root_pos;
+    let horiz = Vec2::new(to_cam.x, to_cam.z);
+    let world_rot = if horiz.is_finite() && horiz.length_squared() > 1e-4 {
+        Quat::from_rotation_y(horiz.x.atan2(horiz.y))
+    } else {
+        Quat::IDENTITY
+    };
+    let rotation = root_rot.inverse() * world_rot;
+    let scale = if dead {
+        Vec3::new(1.15, 0.28, 1.0)
+    } else {
+        Vec3::ONE
+    };
+    Transform {
+        translation: Vec3::new(0.0, PLAYER_IMPOSTOR_FEET_Y, 0.0),
+        rotation,
+        scale,
+    }
+}
+
+/// Reusable scratch buffers for zero-allocation skeletal pose evaluation, CPU skinning, and
+/// `Low`-tier distant player impostor billboard management.
 pub struct CharacterSkinScratch {
     pose: SkeletonPose,
     positions: Vec<glam::Vec3>,
@@ -42,6 +131,18 @@ pub struct CharacterSkinScratch {
     smooth_candidates: Vec<(Entity, f32)>,
     /// Winning closest visible near-field rig entities (at most [`MAX_SMOOTH_ANIM_CHARACTERS`]).
     smooth_selected: Vec<Entity>,
+    /// Shared upright billboard quad mesh for distant `Low`-tier player impostors (#54).
+    impostor_quad_mesh: Option<Handle<Mesh>>,
+    /// Shared Axis silhouette material for distant player impostors.
+    impostor_mat_axis: Option<Handle<StandardMaterial>>,
+    /// Shared Allies silhouette material for distant player impostors.
+    impostor_mat_allies: Option<Handle<StandardMaterial>>,
+    /// Shared neutral silhouette material for distant player impostors.
+    impostor_mat_neutral: Option<Handle<StandardMaterial>>,
+    /// Map from rig root entity -> `(impostor_child_entity, cached_team)`.
+    impostor_entities: HashMap<Entity, (Entity, i32)>,
+    /// Rig root entities currently displaying their impostor quad with `rig.pivot` hidden.
+    impostor_active: HashSet<Entity>,
 }
 
 impl Default for CharacterSkinScratch {
@@ -55,7 +156,56 @@ impl Default for CharacterSkinScratch {
             last_cg_time: None,
             smooth_candidates: Vec::new(),
             smooth_selected: Vec::new(),
+            impostor_quad_mesh: None,
+            impostor_mat_axis: None,
+            impostor_mat_allies: None,
+            impostor_mat_neutral: None,
+            impostor_entities: HashMap::new(),
+            impostor_active: HashSet::new(),
         }
+    }
+}
+
+impl CharacterSkinScratch {
+    fn impostor_mesh_and_material(
+        &mut self,
+        team: i32,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> (Handle<Mesh>, Handle<StandardMaterial>) {
+        let mesh = self
+            .impostor_quad_mesh
+            .get_or_insert_with(|| {
+                meshes.add(build_impostor_quad_mesh(
+                    PLAYER_IMPOSTOR_WIDTH,
+                    PLAYER_IMPOSTOR_HEIGHT,
+                ))
+            })
+            .clone();
+        let make_mat = |t: i32, mats: &mut Assets<StandardMaterial>| {
+            mats.add(StandardMaterial {
+                base_color: player_impostor_color(t),
+                perceptual_roughness: 0.9,
+                cull_mode: None,
+                double_sided: true,
+                ..default()
+            })
+        };
+        let mat = match team {
+            1 => self
+                .impostor_mat_axis
+                .get_or_insert_with(|| make_mat(1, materials))
+                .clone(),
+            2 => self
+                .impostor_mat_allies
+                .get_or_insert_with(|| make_mat(2, materials))
+                .clone(),
+            _ => self
+                .impostor_mat_neutral
+                .get_or_insert_with(|| make_mat(0, materials))
+                .clone(),
+        };
+        (mesh, mat)
     }
 }
 
@@ -74,13 +224,18 @@ pub fn animate_characters_system(
     (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     frame: Option<Res<LiveFrame>>,
     cvars: Option<Res<CvarStore>>,
-    (lod_settings, hw_profile): (
+    (lod_settings, hw_profile, render_settings): (
         Option<Res<ModelLodSettings>>,
-        Option<Res<crate::hardware_profile::HardwareProfileState>>,
+        Option<Res<HardwareProfileState>>,
+        Option<Res<RenderSettings>>,
     ),
     cached_vl: Option<Res<crate::render::visual_lab::CachedEffectiveVisualLab>>,
     session: Option<Res<crate::bridge::ClientGameSession>>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (mut commands, mut meshes, mut materials): (
+        Commands,
+        ResMut<Assets<Mesh>>,
+        Option<ResMut<Assets<StandardMaterial>>>,
+    ),
     mut rigs: Query<(
         Entity,
         &mut CharacterAnimState,
@@ -139,11 +294,14 @@ pub fn animate_characters_system(
         .and_then(|c| c.0.get_f32("cg_swingSpeed"))
         .unwrap_or(DEFAULT_SWING_SPEED);
     let lod_settings = lod_settings.as_deref().copied().unwrap_or_default();
-    let anim_budget = hw_profile
-        .as_deref()
-        .map_or_else(CharacterAnimLodBudget::default, |hp| {
-            CharacterAnimLodBudget::from_tier(hp.recommendation.tier)
-        });
+    let native_tier =
+        resolve_native_tier_settings(hw_profile.as_deref(), render_settings.as_deref());
+    let anim_budget = CharacterAnimLodBudget {
+        throttle_distance: native_tier.char_anim_throttle_distance,
+        freeze_distance: native_tier.char_anim_freeze_distance,
+        max_smooth_characters: native_tier.max_smooth_anim_characters,
+        impostor_silhouette: native_tier.player_impostors_enabled,
+    };
     let smooth_animations = cached_vl.as_deref().is_some_and(|c| c.0.smooth_animations);
     let camera = cameras.iter().next().map(MainCameraView::new);
     let ragdoll_enabled = cvars
@@ -167,7 +325,7 @@ pub fn animate_characters_system(
             if preview || inh_vis.is_some_and(|v| !v.get()) {
                 continue;
             }
-            if rig.unseen(&view_vis) {
+            if scratch.impostor_active.contains(&entity) || rig.unseen(&view_vis) {
                 continue;
             }
             let (Some(root), Some((local_origin, radius))) =
@@ -193,10 +351,95 @@ pub fn animate_characters_system(
         if inh_vis.is_some_and(|v| !v.get()) {
             continue;
         }
+        let is_impostor_active = scratch.impostor_active.contains(&entity);
+        let dead = state.e_flags & EF_DEAD != 0;
+
+        // Distance-based animation LOD cutoff (plan §6.2, #54): beyond `freeze_distance`, freeze
+        // skeletal evaluation — and on `HardwareTier::Low` / `Software`, swap the heavy skeletal
+        // child hierarchy for a lightweight team-colored upright billboard quad at the exact
+        // networked player origin (never culled for fairness).
+        let anim_lod = if preview || smooth_animations {
+            CharacterAnimLod::Full
+        } else if let (Some(cam), Some(root)) = (&camera, root_transform) {
+            anim_budget.classify_distance((root.translation() - cam.position).length())
+        } else {
+            CharacterAnimLod::Full
+        };
+        let use_impostor = should_use_player_impostor(
+            anim_lod,
+            anim_budget.impostor_silhouette,
+            preview,
+            smooth_animations,
+            state.ragdoll.owns_pose(),
+        ) && materials.is_some();
+
         // Skip characters no view (main camera or shadow cascade) sees after their initial pose
-        // has been evaluated at least once.
-        if !preview && rig.unseen(&view_vis) {
+        // has been evaluated at least once (never skip active impostors whose `pivot` is hidden).
+        if !is_impostor_active && !use_impostor && !preview && rig.unseen(&view_vis) {
             continue;
+        }
+
+        if use_impostor {
+            if let Ok(mut pivot_vis) = visibilities.get_mut(rig.pivot) {
+                pivot_vis.set_if_neq(Visibility::Hidden);
+            }
+            let impostor_tf = match (&camera, root_transform) {
+                (Some(cam), Some(root)) => player_impostor_transform(
+                    root.translation(),
+                    root.rotation(),
+                    cam.position,
+                    dead,
+                ),
+                _ => Transform::from_translation(Vec3::new(0.0, PLAYER_IMPOSTOR_FEET_Y, 0.0)),
+            };
+            if let Some(mats) = materials.as_deref_mut() {
+                if let Some(&(imp_ent, cached_team)) = scratch.impostor_entities.get(&entity) {
+                    if let Ok(mut imp_vis) = visibilities.get_mut(imp_ent) {
+                        imp_vis.set_if_neq(Visibility::Inherited);
+                    }
+                    if let Ok(mut imp_tf) = transforms.get_mut(imp_ent) {
+                        imp_tf.set_if_neq(impostor_tf);
+                    }
+                    if cached_team != state.team {
+                        let (_, team_mat) =
+                            scratch.impostor_mesh_and_material(state.team, &mut meshes, mats);
+                        commands.entity(imp_ent).insert(MeshMaterial3d(team_mat));
+                        scratch
+                            .impostor_entities
+                            .insert(entity, (imp_ent, state.team));
+                    }
+                } else {
+                    let (quad_mesh, team_mat) =
+                        scratch.impostor_mesh_and_material(state.team, &mut meshes, mats);
+                    let imp_ent = commands
+                        .spawn((
+                            Name::new("PlayerImpostorQuad"),
+                            PlayerImpostorQuad,
+                            Mesh3d(quad_mesh),
+                            MeshMaterial3d(team_mat),
+                            impostor_tf,
+                            Visibility::Inherited,
+                            ChildOf(entity),
+                        ))
+                        .id();
+                    scratch
+                        .impostor_entities
+                        .insert(entity, (imp_ent, state.team));
+                }
+            }
+            scratch.impostor_active.insert(entity);
+            continue;
+        }
+        if is_impostor_active {
+            if let Ok(mut pivot_vis) = visibilities.get_mut(rig.pivot) {
+                pivot_vis.set_if_neq(Visibility::Inherited);
+            }
+            if let Some(&(imp_ent, _)) = scratch.impostor_entities.get(&entity)
+                && let Ok(mut imp_vis) = visibilities.get_mut(imp_ent)
+            {
+                imp_vis.set_if_neq(Visibility::Hidden);
+            }
+            scratch.impostor_active.remove(&entity);
         }
 
         let state = &mut *state;
@@ -222,18 +465,7 @@ pub fn animate_characters_system(
         let legs_def = anims.get(state.legs_anim);
         let idle_bits = (1 << movetype::IDLE) | (1 << movetype::IDLECR);
         let idle = legs_def.is_none_or(|a| a.movetype & idle_bits != 0);
-        let dead = state.e_flags & EF_DEAD != 0;
 
-        // Distance-based animation LOD cutoff (plan §6.2, #54): beyond `freeze_distance`, freeze
-        // skeletal evaluation once the silhouette has been posed while keeping the player entity
-        // fully visible at its exact networked position (never culled for fairness).
-        let anim_lod = if preview || smooth_animations {
-            CharacterAnimLod::Full
-        } else if let (Some(cam), Some(root)) = (&camera, root_transform) {
-            anim_budget.classify_distance((root.translation() - cam.position).length())
-        } else {
-            CharacterAnimLod::Full
-        };
         if anim_lod == CharacterAnimLod::Frozen && !state.ragdoll.owns_pose() {
             let body_mesh = rig_mesh(ch, rig.undressed);
             let frozen_view = match (&camera, root_transform, ch.frame_bounds(&state.legs)) {
@@ -594,5 +826,122 @@ pub fn animate_characters_system(
                 }
             }
         }
+    }
+
+    if !scratch.impostor_entities.is_empty() {
+        scratch
+            .impostor_entities
+            .retain(|root, _| rigs.contains(*root));
+        scratch.impostor_active.retain(|root| rigs.contains(*root));
+    }
+}
+
+#[cfg(test)]
+mod impostor_tests {
+    use super::*;
+    use crate::render::presets::VisualPreset;
+
+    fn profile_for(tier: HardwareTier) -> HardwareProfileState {
+        let mut state = HardwareProfileState::default();
+        state.recommendation.tier = tier;
+        state
+    }
+
+    #[test]
+    fn runtime_native_tier_settings_honor_preset_and_tier_budgets() {
+        let high_prof = profile_for(HardwareTier::High);
+        let low_prof = profile_for(HardwareTier::Low);
+
+        let etgold = RenderSettings::with_preset(VisualPreset::EtGold);
+        let classic = RenderSettings::with_preset(VisualPreset::Classic);
+
+        let high_etgold = resolve_native_tier_settings(Some(&high_prof), Some(&etgold));
+        let high_classic = resolve_native_tier_settings(Some(&high_prof), Some(&classic));
+        let low_etgold = resolve_native_tier_settings(Some(&low_prof), Some(&etgold));
+
+        assert_eq!(high_etgold.max_smooth_anim_characters, 16);
+        assert!(!high_etgold.player_impostors_enabled);
+        assert!(high_classic.max_smooth_anim_characters <= 8);
+        assert!(low_etgold.player_impostors_enabled);
+        assert_eq!(low_etgold.max_smooth_anim_characters, 6);
+    }
+
+    #[test]
+    fn low_tier_selects_impostor_billboard_only_for_frozen_distant_live_players() {
+        // Low tier with impostors enabled beyond freeze_distance -> billboard impostor active.
+        assert!(should_use_player_impostor(
+            CharacterAnimLod::Frozen,
+            true,
+            false,
+            false,
+            false
+        ));
+        // Mid/High tiers (`impostors_enabled == false`) keep skeletal frozen silhouette.
+        assert!(!should_use_player_impostor(
+            CharacterAnimLod::Frozen,
+            false,
+            false,
+            false,
+            false
+        ));
+        // Near/mid players, previews, smooth override, and ragdolls stay skeletal.
+        assert!(!should_use_player_impostor(
+            CharacterAnimLod::Throttled,
+            true,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_use_player_impostor(
+            CharacterAnimLod::Full,
+            true,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_use_player_impostor(
+            CharacterAnimLod::Frozen,
+            true,
+            true,
+            false,
+            false
+        ));
+        assert!(!should_use_player_impostor(
+            CharacterAnimLod::Frozen,
+            true,
+            false,
+            true,
+            false
+        ));
+        assert!(!should_use_player_impostor(
+            CharacterAnimLod::Frozen,
+            true,
+            false,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn impostor_billboard_faces_camera_horizontally_and_flattens_when_dead() {
+        let standing = player_impostor_transform(
+            Vec3::new(0.0, 0.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::new(500.0, 120.0, 0.0),
+            false,
+        );
+        assert_eq!(
+            standing.translation,
+            Vec3::new(0.0, PLAYER_IMPOSTOR_FEET_Y, 0.0)
+        );
+        assert_eq!(standing.scale, Vec3::ONE);
+        // Quad normal (+Z) rotates to point along +X toward the camera horizontally.
+        let normal = standing.rotation * Vec3::Z;
+        assert!((normal - Vec3::X).length() < 1e-4, "normal={normal:?}");
+
+        let dead =
+            player_impostor_transform(Vec3::ZERO, Quat::IDENTITY, Vec3::new(0.0, 0.0, 500.0), true);
+        assert!(dead.scale.y < 0.5);
+        assert_ne!(player_impostor_color(1), player_impostor_color(2));
     }
 }

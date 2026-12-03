@@ -77,6 +77,8 @@ struct LaunchArgs {
     benchmark_frames: Option<u32>,
     /// Optional JSON output path for benchmark percentiles (`--benchmark-out <path.json>`).
     benchmark_out: Option<PathBuf>,
+    /// Optional demo name/path to run in `timedemo 1` benchmark mode (`--timedemo <demo>`, #54).
+    timedemo: Option<String>,
     /// Optional ET Z-up camera position `[x, y, z]`.
     cam_pos_et: Option<glam::Vec3>,
     /// Optional ET Z-up camera look-at target `[x, y, z]`.
@@ -296,6 +298,25 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
             "--benchmark-out" => {
                 if let Some(p) = it.next() {
                     args.benchmark_out = Some(PathBuf::from(p));
+                }
+            }
+            "--timedemo" => {
+                if let Some(demo) = it.next() {
+                    let trimmed = demo.trim();
+                    if !trimmed.is_empty() {
+                        args.timedemo = Some(trimmed.to_owned());
+                        args.console_lines.push("timedemo 1".to_owned());
+                        args.console_lines
+                            .push(format!("demo {}", config::quote_arg(trimmed)));
+                    } else if args.early_action.is_none() {
+                        args.early_action = Some(CliEarlyAction::InvalidArg(
+                            "--timedemo requires a demo name or path".to_owned(),
+                        ));
+                    }
+                } else if args.early_action.is_none() {
+                    args.early_action = Some(CliEarlyAction::InvalidArg(
+                        "--timedemo requires a demo name or path".to_owned(),
+                    ));
                 }
             }
             "-h" | "--help" if !in_command => {
@@ -522,6 +543,7 @@ fn cli_help_text() -> String {
            --et-dir <DIR>            Override Wolfenstein: Enemy Territory base data directory\n  \
            --map <NAME>              Load a map directly on startup (e.g. oasis, goldrush)\n  \
            --connect <ADDR>          Connect directly to a server (alias for +connect)\n  \
+           --timedemo <DEMO>         Benchmark a recorded demo with frame-time percentiles\n  \
            --preset <PRESET>         Initial visual preset: etgold | classic\n  \
            --width <PX>              Initial window width in pixels (min 320)\n  \
            --height <PX>             Initial window height in pixels (min 240)\n  \
@@ -599,6 +621,7 @@ fn initial_startup_lines(launch: &LaunchArgs) -> Vec<String> {
     let mut lines = Vec::new();
     if launch.screenshot_path.is_some()
         || launch.benchmark_frames.is_some()
+        || launch.timedemo.is_some()
         || launch.scene.is_some()
         || launch.watch
     {
@@ -1373,6 +1396,45 @@ pos = [0, 0, 0]
         #[cfg(not(unix))]
         assert!(matches!(
             with_sock.early_action,
+            Some(CliEarlyAction::InvalidArg(_))
+        ));
+    }
+
+    #[test]
+    fn parses_timedemo_cli_flag_and_queues_startup_commands() {
+        let args = parse(&["--timedemo", "native128.dm_84"]);
+        assert_eq!(args.early_action, None);
+        assert_eq!(args.timedemo.as_deref(), Some("native128.dm_84"));
+        assert_eq!(
+            args.console_lines,
+            vec!["timedemo 1", "demo native128.dm_84"]
+        );
+        assert!(args.launches_map_or_demo());
+        let lines = initial_startup_lines(&args);
+        assert_eq!(
+            lines,
+            vec![
+                "set com_ignorecrash 1",
+                "timedemo 1",
+                "demo native128.dm_84"
+            ]
+        );
+        assert!(cli_help_text().contains("--timedemo"));
+
+        // Demo paths containing spaces are properly quoted.
+        let spaced = parse(&["--timedemo", "my bench.dm_84"]);
+        assert_eq!(
+            spaced.console_lines,
+            vec!["timedemo 1", "demo \"my bench.dm_84\""]
+        );
+
+        // Missing or blank demo argument triggers InvalidArg.
+        assert!(matches!(
+            parse(&["--timedemo"]).early_action,
+            Some(CliEarlyAction::InvalidArg(_))
+        ));
+        assert!(matches!(
+            parse(&["--timedemo", "   "]).early_action,
             Some(CliEarlyAction::InvalidArg(_))
         ));
     }

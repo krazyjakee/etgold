@@ -70,7 +70,7 @@ pub use coords::{
     bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_normal, et_to_bevy_pos,
 };
 pub use egw_world::{
-    EgwHlodClusterEntity, EgwImpostorQuad, EgwInstanceEntity, EgwRenderBudget,
+    EgwBspPrefabEntity, EgwHlodClusterEntity, EgwImpostorQuad, EgwInstanceEntity, EgwRenderBudget,
     EgwTerrainTileEntity, EgwVisibleBatches, EgwWorldRenderState,
 };
 pub use fog::{GlobalFogState, MapCollision};

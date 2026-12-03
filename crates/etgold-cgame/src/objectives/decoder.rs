@@ -140,9 +140,9 @@ pub enum DecodedConfigstring {
         /// Decoded style.
         style: Option<DlightStyle>,
     },
-    /// `CS_FIRETEAMS + offset`.
+    /// `CS_FIRETEAMS + offset` (Classic `0..12`) or `CS_FIRETEAMS_EXT + offset` (Native `12..32`).
     Fireteam {
-        /// Fireteam slot (`0..11`).
+        /// Fireteam slot (`0..31`; Classic uses `0..11`, Native expands up to `31`).
         id: u8,
         /// Decoded fireteam (`None` if disbanded).
         fireteam: Option<FireteamInfo>,
@@ -279,6 +279,210 @@ pub fn parse_entity_names(value: &str) -> BTreeMap<i32, String> {
         .iter()
         .filter_map(|(k, v)| Some((k.trim().parse::<i32>().ok()?, v.to_owned())))
         .collect()
+}
+
+/// Decode a `\c\` fireteam member bitmask into sorted client slot numbers.
+///
+/// Supports both:
+/// - Stock Classic Protocol 84 16-hex-digit 64-bit masks (`32..64 | 0..32`), and
+/// - ETGold Native 32-hex-digit 128-bit masks (`96..128 | 64..96 | 32..64 | 0..32`,
+///   client slots `0..128`).
+///
+/// Malformed, truncated, or non-ASCII payloads degrade safely without panicking.
+#[must_use]
+pub fn decode_fireteam_member_mask(mask: &str) -> Vec<i32> {
+    let trimmed = mask.trim();
+    let trimmed = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    if trimmed.is_empty() || !trimmed.is_ascii() {
+        return Vec::new();
+    }
+    let parse_word = |slice: Option<&str>| -> u32 {
+        slice
+            .and_then(|h| u32::from_str_radix(h, 16).ok())
+            .unwrap_or(0)
+    };
+    let (w3, w2, w1, w0) = if trimmed.len() >= 32 {
+        (
+            parse_word(trimmed.get(0..8)),
+            parse_word(trimmed.get(8..16)),
+            parse_word(trimmed.get(16..24)),
+            parse_word(trimmed.get(24..32)),
+        )
+    } else {
+        (
+            0,
+            0,
+            parse_word(trimmed.get(0..8.min(trimmed.len()))),
+            parse_word(trimmed.get(8..16.min(trimmed.len()))),
+        )
+    };
+    let bits =
+        (u128::from(w3) << 96) | (u128::from(w2) << 64) | (u128::from(w1) << 32) | u128::from(w0);
+    (0..i32::from(MAX_CLIENTS_NATIVE))
+        .filter(|&j| (bits & (1u128 << j)) != 0)
+        .collect()
+}
+
+/// Resolve the phonetic fireteam callsign for `team` and `ident`.
+///
+/// Classic fireteams (`native == false` and `ident < 6`) use the stock ET:Legacy callsigns
+/// (`Able..Fox` / `Anton..Fritz`). Expanded Native fireteams (`native == true` or `ident >= 6`)
+/// use [`NATIVE_FIRETEAM_NAMES_ALLIES`] / [`NATIVE_FIRETEAM_NAMES_AXIS`] (16 per team = 32 total),
+/// mapping both per-team indices `0..16` and global Native IDs `16..32` cleanly into `0..16`.
+#[must_use]
+pub fn fireteam_callsign(team: Team, ident: usize, native: bool) -> &'static str {
+    if !native && ident < FIRETEAM_NAMES_ALLIES.len() {
+        let classic = if team == Team::Axis {
+            &FIRETEAM_NAMES_AXIS
+        } else {
+            &FIRETEAM_NAMES_ALLIES
+        };
+        return classic[ident];
+    }
+    if ident < usize::from(MAX_NATIVE_FIRETEAMS) {
+        let offset = ident % MAX_NATIVE_FIRETEAMS_PER_TEAM;
+        let expanded = if team == Team::Axis {
+            &NATIVE_FIRETEAM_NAMES_AXIS
+        } else {
+            &NATIVE_FIRETEAM_NAMES_ALLIES
+        };
+        return expanded[offset];
+    }
+    "Fireteam"
+}
+
+/// Returns `true` when `raw` looks like a serialized fireteam infostring (`\id\-1`, or `\id\<n>`
+/// paired with `\l\` and `\c\` / `\m\`), used to distinguish Native extended fireteam slots in
+/// [`CS_FIRETEAMS_EXT`] from plain stock `CS_STRINGS` popup texts.
+#[must_use]
+pub fn looks_like_fireteam_configstring(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let info = InfoString::parse(trimmed);
+    let Some(id_raw) = info.get("id") else {
+        return false;
+    };
+    let Ok(ident) = id_raw.trim().parse::<i32>() else {
+        return false;
+    };
+    if ident < 0 {
+        return true;
+    }
+    info.get("l").is_some() && (info.get("c").is_some() || info.get("m").is_some())
+}
+
+/// Parse a `CS_FIRETEAMS` or `CS_FIRETEAMS_EXT` infostring, supporting both stock Classic
+/// 16-hex-digit 64-bit masks (`0..64`, 6 per team) and expanded Native 32-hex-digit 128-bit
+/// masks (`0..128`, up to 16 per team = 32 total).
+#[must_use]
+pub fn parse_fireteam_configstring_for(
+    slot_id: u8,
+    raw: &str,
+    team_of: impl Fn(i32) -> Option<Team>,
+) -> Option<FireteamInfo> {
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let info = InfoString::parse(raw);
+    if let Some(mask) = info.get("c") {
+        let id_str = info.get("id")?;
+        let ident = atoi(id_str);
+        if ident < 0 {
+            return None;
+        }
+        let leader = atoi(info.get("l")?);
+        let mask_trimmed = mask.trim();
+        let mask_hex = mask_trimmed
+            .strip_prefix("0x")
+            .or_else(|| mask_trimmed.strip_prefix("0X"))
+            .unwrap_or(mask_trimmed);
+        let is_native_mask = mask_hex.len() >= 32;
+        let members = decode_fireteam_member_mask(mask);
+        let team = team_of(leader)
+            .or_else(|| {
+                info.get("t")
+                    .and_then(|v| v.parse::<i32>().ok())
+                    .map(Team::from_i32)
+            })
+            .unwrap_or(Team::Allies);
+        let id = u8::try_from(ident).unwrap_or(u8::MAX);
+        let is_native = is_native_mask
+            || usize::from(slot_id) >= usize::from(MAX_FIRETEAMS)
+            || usize::from(id) >= FIRETEAM_NAMES_ALLIES.len()
+            || leader >= i32::from(MAX_CLIENTS);
+        let name = info
+            .get("n")
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| fireteam_callsign(team, usize::from(id), is_native).to_owned());
+        return Some(FireteamInfo {
+            id,
+            name,
+            team,
+            leader_client_num: leader,
+            members,
+            private: atoi(info.get("p").unwrap_or("")) != 0,
+        });
+    }
+    if info.get("id").is_some_and(|v| atoi(v) < 0) {
+        return None;
+    }
+    let leader = info.get("l").and_then(|v| v.parse::<i32>().ok())?;
+    let id = info
+        .get("id")
+        .and_then(|v| v.parse::<u8>().ok())
+        .unwrap_or(slot_id);
+    let team = info
+        .get("t")
+        .and_then(|v| v.parse::<i32>().ok())
+        .map(Team::from_i32)
+        .or_else(|| team_of(leader))
+        .unwrap_or(Team::Allies);
+    let private = info
+        .get("p")
+        .and_then(|v| v.parse::<i32>().ok())
+        .is_some_and(|v| v != 0);
+    let name = info
+        .get("n")
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| fireteam_callsign(team, usize::from(id), true).to_owned());
+
+    let mut members = Vec::new();
+    if let Some(m_list) = info.get("m") {
+        for tok in m_list.split([',', ' ']).filter(|t| !t.is_empty()) {
+            if let Ok(cid) = tok.parse::<i32>()
+                && (0..i32::from(MAX_CLIENTS_NATIVE)).contains(&cid)
+                && !members.contains(&cid)
+            {
+                members.push(cid);
+            }
+        }
+    }
+    if (0..i32::from(MAX_CLIENTS_NATIVE)).contains(&leader) && !members.contains(&leader) {
+        members.insert(0, leader);
+    }
+
+    Some(FireteamInfo {
+        id,
+        name,
+        team,
+        leader_client_num: leader,
+        members,
+        private,
+    })
+}
+
+/// Parse a `CS_FIRETEAMS` or `CS_FIRETEAMS_EXT` infostring without player team lookup
+/// (defaults to Allies when `\t\` is absent).
+#[must_use]
+pub fn parse_fireteam_configstring(slot_id: u8, raw: &str) -> Option<FireteamInfo> {
+    parse_fireteam_configstring_for(slot_id, raw, |_| None)
 }
 
 /// Stateless decoder translating raw Protocol 84 `(index, value)` configstrings into typed
@@ -523,7 +727,16 @@ impl ConfigstringDecoder {
                 let id = (i - CS_FIRETEAMS) as u8;
                 DecodedConfigstring::Fireteam {
                     id,
-                    fireteam: FireteamInfo::parse_configstring(id, value),
+                    fireteam: parse_fireteam_configstring(id, value),
+                }
+            }
+            i if (CS_FIRETEAMS_EXT..(CS_FIRETEAMS_EXT + MAX_FIRETEAMS_EXT)).contains(&i)
+                && looks_like_fireteam_configstring(value) =>
+            {
+                let id = (MAX_FIRETEAMS + (i - CS_FIRETEAMS_EXT)) as u8;
+                DecodedConfigstring::Fireteam {
+                    id,
+                    fireteam: parse_fireteam_configstring(id, value),
                 }
             }
             _ => DecodedConfigstring::Other {
@@ -589,5 +802,72 @@ mod tests {
             ConfigstringDecoder::decode(CS_MULTI_SPAWNTARGETS, r"\s\Depot\t\1"),
             DecodedConfigstring::SpawnTarget { index: 0, .. }
         ));
+    }
+
+    #[test]
+    fn decodes_128_bit_and_16_per_team_native_fireteams_preserving_classic_compat() {
+        // Stock Classic 16-hex-digit 64-bit mask keeps classic callsigns ("Able" / "Dog" / "Dora").
+        let classic_raw = r"\id\3\l\32\p\1\c\0000000100000004";
+        let classic_axis =
+            parse_fireteam_configstring_for(0, classic_raw, |c| (c == 32).then_some(Team::Axis))
+                .expect("classic axis fireteam");
+        assert_eq!(classic_axis.name, "Dora");
+        assert_eq!(classic_axis.members, vec![2, 32]);
+        assert!(classic_axis.private);
+
+        let classic_allies = parse_fireteam_configstring(0, classic_raw).expect("classic allies");
+        assert_eq!(classic_allies.name, "Dog");
+        assert_eq!(classic_allies.members, vec![2, 32]);
+
+        // Native 32-hex-digit 128-bit mask covers client slots `0..128` (bits 2, 32, 64, 127).
+        let native_mask = "80000000000000010000000100000004";
+        assert_eq!(
+            decode_fireteam_member_mask(native_mask),
+            vec![2, 32, 64, 127]
+        );
+
+        // Expanded Native fireteam slot 31 (16th Allies fireteam = "Papa", leader slot 127).
+        let native_raw = format!(r"\id\31\l\127\p\0\c\{native_mask}");
+        match ConfigstringDecoder::decode(CS_FIRETEAMS_EXT + 19, &native_raw) {
+            DecodedConfigstring::Fireteam {
+                id,
+                fireteam: Some(ft),
+            } => {
+                assert_eq!(id, 31);
+                assert_eq!(ft.id, 31);
+                assert_eq!(ft.name, "Papa");
+                assert_eq!(ft.leader_client_num, 127);
+                assert_eq!(ft.members, vec![2, 32, 64, 127]);
+            }
+            other => panic!("unexpected Native fireteam decode: {other:?}"),
+        }
+
+        // Expanded Native Axis fireteam 15 ("Paula") resolves properly via leader team lookup.
+        let axis_raw = format!(r"\id\15\l\100\p\1\c\{native_mask}");
+        let axis_16th =
+            parse_fireteam_configstring_for(15, &axis_raw, |c| (c == 100).then_some(Team::Axis))
+                .expect("16th Axis fireteam");
+        assert_eq!(axis_16th.name, "Paula");
+        assert_eq!(axis_16th.team, Team::Axis);
+        assert!(axis_16th.private);
+
+        // Disbanded extended slot decodes to `Fireteam { fireteam: None }`.
+        assert!(matches!(
+            ConfigstringDecoder::decode(CS_FIRETEAMS_EXT, r"\id\-1"),
+            DecodedConfigstring::Fireteam {
+                id: 12,
+                fireteam: None,
+            }
+        ));
+
+        // Plain `CS_STRINGS` popup text in the shared upper range stays `Other`.
+        assert!(matches!(
+            ConfigstringDecoder::decode(CS_FIRETEAMS_EXT + 2, "the Radar Parts"),
+            DecodedConfigstring::Other { .. }
+        ));
+
+        // Untrusted non-ASCII / truncated masks never panic.
+        assert!(decode_fireteam_member_mask("🔥🔥🔥").is_empty());
+        assert!(decode_fireteam_member_mask("").is_empty());
     }
 }
