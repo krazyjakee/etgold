@@ -1168,7 +1168,7 @@ fn resolve_tile_material(
         .iter()
         .filter_map(|name| loaded_materials.get(name))
         .collect();
-    if resolved_layers.is_empty() {
+    if tile.material_layers.is_empty() {
         for mat_ref in &manifest.materials {
             if let Some(m) = loaded_materials.get(&mat_ref.name) {
                 resolved_layers.push(m);
