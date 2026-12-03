@@ -196,6 +196,10 @@ pub struct CGameState {
     /// `CS_SYSTEMINFO` `fs_game` (empty for the base game), once received.
     #[serde(default)]
     pub server_fs_game: Option<String>,
+    /// `CS_SYSTEMINFO` `etgold_profile native`: an ETGold Native server, whose own game module
+    /// speaks the internal (ET:Legacy) numbering whatever its `gamename` / `fs_game`.
+    #[serde(default)]
+    pub server_etgold_native: bool,
     /// Objective / Stopwatch / name-table configstrings (`CS_MULTI_OBJECTIVE`,
     /// `CS_ROUNDSCORES1/2`, `CS_SCRIPT_MOVER_NAMES`, `CS_CONSTRUCTION_NAMES`, campaign XP,
     /// `CS_INTERMISSION_START_TIME`, `CS_FILTERCAMS`, `CS_CUSTMOTD`, full `CS_OID_DATA`).

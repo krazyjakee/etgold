@@ -303,7 +303,8 @@ impl PredictionState {
             for &c in dynamic_colliders {
                 let num = match c {
                     DynamicEntityCollider::TempBox { entity_num, .. }
-                    | DynamicEntityCollider::InlineModel { entity_num, .. } => entity_num,
+                    | DynamicEntityCollider::InlineModel { entity_num, .. }
+                    | DynamicEntityCollider::OrientedBox { entity_num, .. } => entity_num,
                 };
                 let shadowed = if let Ok(u) = usize::try_from(num)
                     && u < 1024
@@ -312,7 +313,10 @@ impl PredictionState {
                 } else if self.cached_mover_has_extra {
                     self.cached_movers.iter().any(|m| match *m {
                         DynamicEntityCollider::InlineModel { entity_num, .. }
-                        | DynamicEntityCollider::TempBox { entity_num, .. } => entity_num == num,
+                        | DynamicEntityCollider::TempBox { entity_num, .. }
+                        | DynamicEntityCollider::OrientedBox { entity_num, .. } => {
+                            entity_num == num
+                        }
                     })
                 } else {
                     false

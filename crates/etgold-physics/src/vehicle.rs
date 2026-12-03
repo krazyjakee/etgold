@@ -9,15 +9,26 @@
 //!   Gunner (seat 1, exposed on the turret roof).
 //! - [`VehicleType::TransportTruck`]: 7 seats — Driver (seat 0) + 6 passengers seated in the open
 //!   rear cargo bed (seats 1..=6, exposed, able to look around and fire personal weapons).
+//!
+//! Hull collision (#86, #87): every hull is an oriented box ([`VehicleSpec::hull_mins`] /
+//! [`VehicleSpec::hull_maxs`] rotated by the hull angles, see [`trace_oriented_box`]) for players
+//! and other vehicles, while [`vmove`] drives a raycast-suspension chassis (`chassis` module).
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::clipmap::angle_vectors;
 use crate::collision_world::CollisionWorld;
-use crate::contents::{MASK_PLAYERSOLID, MASK_SOLID};
-use crate::slide::pm_clip_velocity;
-use crate::wet_move::{STAND_MAXS, STAND_MINS};
+
+mod chassis;
+mod exit;
+mod oriented_box;
+
+pub use exit::{find_clear_exit_origin, vehicle_roof_exit_origin};
+pub use oriented_box::{
+    OrientedBox, is_oriented_hull_entity, mark_oriented_hull_entity, oriented_box_world_bounds,
+    point_in_oriented_box, trace_oriented_box,
+};
 
 /// Maximum seats supported by any ETGold Native vehicle archetype (packed into 8-slot wire maps).
 pub const MAX_VEHICLE_SEATS: usize = 8;
@@ -27,12 +38,6 @@ pub const DEFAULT_VMOVE_MSEC: i32 = 8;
 
 /// Maximum simulation sub-steps processed in a single [`vmove`] call to bound stall catch-up.
 const MAX_VMOVE_STEPS_PER_CMD: i32 = 32;
-
-/// Minimum terrain normal Z considered driveable without sliding back (~53 degrees).
-const MIN_DRIVEABLE_NORMAL_Z: f32 = 0.60;
-
-/// Overclip factor matching id Tech 3 slide-clip (`OVERCLIP = 1.001`).
-const VEHICLE_OVERCLIP: f32 = 1.001;
 
 /// Supported Native-mode drivable vehicle archetypes (plan §7b.2).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -161,10 +166,38 @@ pub struct VehicleSpec {
     pub model_path: &'static str,
     /// Original LOD1 glTF 2.0 `.glb` VFS path for distant rendering / 2012 `Low` tier.
     pub lod1_model_path: &'static str,
-    /// Local collision hull minimum in Z-up Quake units (`+X` forward, `+Y` left, `+Z` up).
+    /// Local collision hull minimum in Z-up Quake units (`+X` forward, `+Y` left, `+Z` up),
+    /// covering the rendered stock model; `z = 0` is the wheel / track contact plane at rest.
+    /// Players and other vehicles collide with this box rotated by the hull angles.
     pub hull_mins: Vec3,
-    /// Local collision hull maximum in Z-up Quake units.
+    /// Local collision hull maximum in Z-up Quake units (includes the turret on the Tank).
     pub hull_maxs: Vec3,
+    /// Chassis ground clearance: [`vmove`]'s hull collision volume starts this far above the
+    /// wheel contact plane, leaving smaller terrain bumps to the suspension probes.
+    pub ground_clearance: f32,
+    /// Local `z` of the main deck: top of [`vmove`]'s chassis volume outside the superstructure.
+    pub deck_height: f32,
+    /// Half length (local `x`, centred on [`Self::turret_pivot_local`]) of the superstructure /
+    /// turret block whose chassis volume reaches [`Self::hull_maxs`]`.z` (`0.0` = none).
+    pub superstructure_half_length: f32,
+    /// Wheel / road-wheel suspension contact probes in local hull space (`x` forward, `y` left).
+    pub suspension_probes: &'static [Vec2],
+    /// Spring compression at rest under the vehicle's own weight (Quake units).
+    pub suspension_sag: f32,
+    /// Upward wheel travel above the rest contact plane before the bump stop (Quake units).
+    pub suspension_travel: f32,
+    /// Downward wheel droop below the rest contact plane that still counts as ground contact.
+    pub suspension_droop: f32,
+    /// Heave damping ratio (`0` = undamped bounce, `1` = critically damped).
+    pub suspension_damping: f32,
+    /// Rate (1/s) at which hull pitch / roll converge on the wheel-contact plane.
+    pub tilt_rate: f32,
+    /// Body pitch in degrees per `1 g` of longitudinal acceleration (brake dive, launch squat).
+    pub body_pitch_per_g: f32,
+    /// Body roll in degrees per `1 g` of cornering acceleration (leans out of turns).
+    pub body_roll_per_g: f32,
+    /// Steepest slope in degrees the drivetrain can climb and the brakes can hold.
+    pub max_climb_deg: f32,
     /// Maximum hull hit points.
     pub max_health: i32,
     /// Maximum forward speed (Quake units/sec).
@@ -235,7 +268,7 @@ const TANK_SEATS: [SeatSpec; 2] = [
         can_fire_personal_weapon: false,
         pitch_min_deg: -22.0,
         pitch_max_deg: 12.0,
-        exit_local_offset: Vec3::new(0.0, -96.0, 12.0),
+        exit_local_offset: Vec3::new(0.0, -104.0, 0.0),
     },
     SeatSpec {
         index: 1,
@@ -249,7 +282,7 @@ const TANK_SEATS: [SeatSpec; 2] = [
         can_fire_personal_weapon: false,
         pitch_min_deg: -55.0,
         pitch_max_deg: 18.0,
-        exit_local_offset: Vec3::new(0.0, 96.0, 12.0),
+        exit_local_offset: Vec3::new(0.0, 104.0, 0.0),
     },
 ];
 
@@ -267,7 +300,7 @@ const TRUCK_SEATS: [SeatSpec; 7] = [
         can_fire_personal_weapon: false,
         pitch_min_deg: -35.0,
         pitch_max_deg: 35.0,
-        exit_local_offset: Vec3::new(48.0, 82.0, 12.0),
+        exit_local_offset: Vec3::new(56.0, 92.0, 0.0),
     },
     SeatSpec {
         index: 1,
@@ -281,7 +314,7 @@ const TRUCK_SEATS: [SeatSpec; 7] = [
         can_fire_personal_weapon: true,
         pitch_min_deg: -75.0,
         pitch_max_deg: 65.0,
-        exit_local_offset: Vec3::new(-144.0, 20.0, 12.0),
+        exit_local_offset: Vec3::new(-176.0, 24.0, 0.0),
     },
     SeatSpec {
         index: 2,
@@ -295,7 +328,7 @@ const TRUCK_SEATS: [SeatSpec; 7] = [
         can_fire_personal_weapon: true,
         pitch_min_deg: -75.0,
         pitch_max_deg: 65.0,
-        exit_local_offset: Vec3::new(-144.0, -20.0, 12.0),
+        exit_local_offset: Vec3::new(-176.0, -24.0, 0.0),
     },
     SeatSpec {
         index: 3,
@@ -309,7 +342,7 @@ const TRUCK_SEATS: [SeatSpec; 7] = [
         can_fire_personal_weapon: true,
         pitch_min_deg: -75.0,
         pitch_max_deg: 65.0,
-        exit_local_offset: Vec3::new(-144.0, 20.0, 12.0),
+        exit_local_offset: Vec3::new(-176.0, 24.0, 0.0),
     },
     SeatSpec {
         index: 4,
@@ -323,7 +356,7 @@ const TRUCK_SEATS: [SeatSpec; 7] = [
         can_fire_personal_weapon: true,
         pitch_min_deg: -75.0,
         pitch_max_deg: 65.0,
-        exit_local_offset: Vec3::new(-144.0, -20.0, 12.0),
+        exit_local_offset: Vec3::new(-176.0, -24.0, 0.0),
     },
     SeatSpec {
         index: 5,
@@ -337,7 +370,7 @@ const TRUCK_SEATS: [SeatSpec; 7] = [
         can_fire_personal_weapon: true,
         pitch_min_deg: -75.0,
         pitch_max_deg: 65.0,
-        exit_local_offset: Vec3::new(-144.0, 20.0, 12.0),
+        exit_local_offset: Vec3::new(-176.0, 24.0, 0.0),
     },
     SeatSpec {
         index: 6,
@@ -351,18 +384,51 @@ const TRUCK_SEATS: [SeatSpec; 7] = [
         can_fire_personal_weapon: true,
         pitch_min_deg: -75.0,
         pitch_max_deg: 65.0,
-        exit_local_offset: Vec3::new(-144.0, -20.0, 12.0),
+        exit_local_offset: Vec3::new(-176.0, -24.0, 0.0),
     },
 ];
 
+/// Tank road-wheel probes: front, middle and rear of each track (`x` forward, `y` left).
+const TANK_SUSPENSION_PROBES: [Vec2; 6] = [
+    Vec2::new(112.0, 52.0),
+    Vec2::new(112.0, -52.0),
+    Vec2::new(0.0, 52.0),
+    Vec2::new(0.0, -52.0),
+    Vec2::new(-116.0, 52.0),
+    Vec2::new(-116.0, -52.0),
+];
+
+/// Transport Truck wheel probes: front axle and rear dual-wheel axle (Opel Blitz `tag_w*`).
+const TRUCK_SUSPENSION_PROBES: [Vec2; 4] = [
+    Vec2::new(99.0, 42.0),
+    Vec2::new(99.0, -42.0),
+    Vec2::new(-71.0, 44.0),
+    Vec2::new(-71.0, -44.0),
+];
+
 /// Static specification for [`VehicleType::Tank`].
+///
+/// The hull box matches the stock Churchill (`churchhill.md3` lifted `+20`, turret on top):
+/// `x -148..144`, `y ±70`, tracks on `z = 0`, deck at `72`, turret roof at `104`.
 pub const TANK_SPEC: VehicleSpec = VehicleSpec {
     vehicle_type: VehicleType::Tank,
     display_name: "Battle Tank",
     model_path: "models/vehicles/tank_lod0.glb",
     lod1_model_path: "models/vehicles/tank_lod1.glb",
-    hull_mins: Vec3::new(-96.0, -56.0, 0.0),
-    hull_maxs: Vec3::new(96.0, 56.0, 68.0),
+    hull_mins: Vec3::new(-148.0, -70.0, 0.0),
+    hull_maxs: Vec3::new(144.0, 70.0, 104.0),
+    ground_clearance: 24.0,
+    deck_height: 72.0,
+    superstructure_half_length: 64.0,
+    suspension_probes: &TANK_SUSPENSION_PROBES,
+    suspension_sag: 7.0,
+    suspension_travel: 16.0,
+    suspension_droop: 12.0,
+    suspension_damping: 0.5,
+    tilt_rate: 8.0,
+    body_pitch_per_g: 4.0,
+    body_roll_per_g: 2.0,
+    max_climb_deg: 36.0,
     max_health: 600,
     max_forward_speed: 260.0,
     max_reverse_speed: 110.0,
@@ -392,13 +458,28 @@ pub const TANK_SPEC: VehicleSpec = VehicleSpec {
 };
 
 /// Static specification for [`VehicleType::TransportTruck`].
+///
+/// The hull box matches the stock Opel Blitz (`blitzbody.md3` centred `-140`): `x ±140`,
+/// `y ±58`, wheels on `z = 0`, body underside at `~17`, roof at `106`.
 pub const TRANSPORT_TRUCK_SPEC: VehicleSpec = VehicleSpec {
     vehicle_type: VehicleType::TransportTruck,
     display_name: "Transport Truck",
     model_path: "models/vehicles/transport_truck_lod0.glb",
     lod1_model_path: "models/vehicles/transport_truck_lod1.glb",
-    hull_mins: Vec3::new(-108.0, -44.0, 0.0),
-    hull_maxs: Vec3::new(108.0, 44.0, 76.0),
+    hull_mins: Vec3::new(-140.0, -58.0, 0.0),
+    hull_maxs: Vec3::new(140.0, 58.0, 106.0),
+    ground_clearance: 18.0,
+    deck_height: 106.0,
+    superstructure_half_length: 0.0,
+    suspension_probes: &TRUCK_SUSPENSION_PROBES,
+    suspension_sag: 9.0,
+    suspension_travel: 12.0,
+    suspension_droop: 12.0,
+    suspension_damping: 0.3,
+    tilt_rate: 10.0,
+    body_pitch_per_g: 6.0,
+    body_roll_per_g: 5.0,
+    max_climb_deg: 30.0,
     max_health: 300,
     max_forward_speed: 420.0,
     max_reverse_speed: 140.0,
@@ -461,9 +542,10 @@ pub struct VehicleMoveState {
     pub wheel_spin_deg: f32,
     /// Current front-wheel visual steering angle in degrees (wheeled vehicles).
     pub steer_angle_deg: f32,
-    /// `true` when at least one suspension probe contacts driveable ground.
+    /// `true` when at least one suspension probe is in contact (output of [`vmove`]; never read
+    /// back, so snapshots need not carry it).
     pub grounded: bool,
-    /// Blended terrain/surface normal under the hull.
+    /// Mean contact surface normal under the wheels (output of [`vmove`], `+Z` when airborne).
     pub ground_normal: Vec3,
     /// `true` once hull health reaches `0` (coasts to a stop as a wreck).
     pub destroyed: bool,
@@ -697,97 +779,14 @@ pub fn tank_top_mg_muzzle(state: &VehicleMoveState) -> Option<(Vec3, Vec3)> {
     Some((mg_pivot + dir * 28.0, dir))
 }
 
-/// Find a safe, non-solid Z-up standing origin when a player exits `seat_index`.
-///
-/// Tests the seat's preferred exit offset first, followed by opposite side, rear, front, and roof
-/// fallbacks using standing player hull clearance traces (`STAND_MINS..STAND_MAXS`) plus a short
-/// ground-snap trace so exiting players never clip into terrain or walls.
-#[must_use]
-pub fn find_clear_exit_origin(
-    state: &VehicleMoveState,
-    seat_index: u8,
-    world: &dyn CollisionWorld,
-    pass_entity_num: i32,
-) -> Option<Vec3> {
-    let spec = state.spec();
-    let seat = spec.seats.get(usize::from(seat_index))?;
-    let roof_z = spec.hull_maxs.z + (-STAND_MINS.z) + 12.0;
-    let side_y = spec.hull_maxs.y + 42.0;
-    let rear_x = spec.hull_mins.x - 42.0;
-    let front_x = spec.hull_maxs.x + 42.0;
-
-    let candidates = [
-        seat.exit_local_offset,
-        Vec3::new(
-            seat.exit_local_offset.x,
-            -seat.exit_local_offset.y,
-            seat.exit_local_offset.z,
-        ),
-        Vec3::new(rear_x, 0.0, 28.0),
-        Vec3::new(0.0, -side_y, 28.0),
-        Vec3::new(0.0, side_y, 28.0),
-        Vec3::new(front_x, 0.0, 28.0),
-        Vec3::new(0.0, 0.0, roof_z),
-    ];
-
-    for local in candidates {
-        let raised = vehicle_local_to_world(
-            state.origin,
-            Vec3::new(0.0, state.hull_angles.y, 0.0),
-            local + Vec3::new(0.0, 0.0, 36.0),
-        );
-        // Check that the raised candidate itself is clear of solid geometry.
-        let check = world.trace_world_and_entities(
-            raised,
-            raised,
-            STAND_MINS,
-            STAND_MAXS,
-            pass_entity_num,
-            MASK_PLAYERSOLID,
-            true,
-        );
-        if check.start_solid || check.all_solid {
-            continue;
-        }
-        // Drop smoothly toward the ground below the exit pad.
-        let drop_end = raised - Vec3::new(0.0, 0.0, 128.0);
-        let drop = world.trace_world_and_entities(
-            raised,
-            drop_end,
-            STAND_MINS,
-            STAND_MAXS,
-            pass_entity_num,
-            MASK_PLAYERSOLID,
-            true,
-        );
-        let landed = if drop.all_solid || drop.start_solid {
-            raised
-        } else {
-            drop.end_pos
-        };
-        // Final verification at the landed spot.
-        let verify = world.trace_world_and_entities(
-            landed,
-            landed,
-            STAND_MINS,
-            STAND_MAXS,
-            pass_entity_num,
-            MASK_PLAYERSOLID,
-            true,
-        );
-        if !verify.start_solid && !verify.all_solid {
-            return Some(landed);
-        }
-    }
-
-    None
-}
-
 /// Step deterministic vehicle physics (`bg_vmove`) from `state.command_time` to `input.server_time`
 /// using fixed `cfg.pmove_msec` (8 ms) sub-steps against `world`.
 ///
-/// Server authority and client prediction invoke the exact same function with the same
-/// [`CollisionWorld`] so driver movement stays bit-identical.
+/// Each sub-step runs the raycast-suspension chassis (per-wheel spring probes, traction-limited
+/// drivetrain, contact-plane pitch / roll, compound chassis sweep with step-up). The result only
+/// depends on the networked kinematics (`origin`, `velocity`, `hull_angles`, `steer_angle_deg`,
+/// `destroyed`, articulation) — `grounded` / `ground_normal` are outputs — so server authority and
+/// client prediction replaying from a snapshot stay bit-identical.
 pub fn vmove(
     state: &mut VehicleMoveState,
     input: &VehicleMoveInput,
@@ -811,427 +810,10 @@ pub fn vmove(
         let msec = next_time - state.command_time;
         state.command_time = next_time;
         if msec > 0 {
-            vmove_single(state, input, msec, world, pass_entity_num, cfg);
+            chassis::vmove_single(state, input, msec, world, pass_entity_num, cfg);
         }
         steps += 1;
     }
-}
-
-fn vmove_single(
-    state: &mut VehicleMoveState,
-    input: &VehicleMoveInput,
-    msec: i32,
-    world: &dyn CollisionWorld,
-    pass_entity_num: i32,
-    cfg: &VmoveConfig,
-) {
-    let dt = (msec as f32) * 0.001;
-    let spec = state.spec();
-
-    // 1. Probe 4 hull corners to determine ground contact and terrain slope normal.
-    let (grounded, avg_normal) = probe_ground_plane(state, world, pass_entity_num);
-    state.grounded = grounded;
-    state.ground_normal = avg_normal;
-
-    // 2. Throttle & steering inputs (zeroed if unoccupied or destroyed).
-    let throttle = if input.has_driver && !state.destroyed {
-        (f32::from(input.forward_move) / 127.0).clamp(-1.0, 1.0)
-    } else {
-        0.0
-    };
-    let steer = if input.has_driver && !state.destroyed {
-        (f32::from(input.right_move) / 127.0).clamp(-1.0, 1.0)
-    } else {
-        0.0
-    };
-    // Both Space (+moveup > 0) and Crouch (+movedown < 0) engage the handbrake.
-    let handbrake = state.destroyed || !input.has_driver || input.up_move != 0;
-
-    // Horizontal forward and right basis from current hull yaw.
-    let (fwd_h, right_h, _) = angle_vectors(Vec3::new(0.0, state.hull_angles.y, 0.0));
-    let mut fwd_speed = state.velocity.dot(fwd_h);
-    let mut lat_speed = state.velocity.dot(right_h);
-
-    if grounded {
-        // Yaw steering.
-        if spec.tracked {
-            // Tracked vehicles (Tank) can neutral-steer in place; positive right_move turns right (-yaw).
-            state.hull_angles.y =
-                normalize_deg_360(state.hull_angles.y - steer * spec.turn_rate_deg_per_sec * dt);
-            state.steer_angle_deg = 0.0;
-        } else {
-            // Wheeled vehicles (Transport Truck): steering rate scales with motion and flips in reverse.
-            let target_wheel = -steer * spec.max_steer_angle_deg;
-            let wheel_step = 180.0 * dt;
-            let diff = (target_wheel - state.steer_angle_deg).clamp(-wheel_step, wheel_step);
-            state.steer_angle_deg += diff;
-
-            let speed_factor = (fwd_speed.abs() / 120.0).clamp(0.0, 1.0);
-            let dir_sign = if fwd_speed >= -1.0 { 1.0 } else { -1.0 };
-            state.hull_angles.y = normalize_deg_360(
-                state.hull_angles.y
-                    - steer * dir_sign * speed_factor * spec.turn_rate_deg_per_sec * dt,
-            );
-        }
-
-        // Recompute forward/right after yaw turn so traction redirects velocity cleanly.
-        let (new_fwd, new_right, _) = angle_vectors(Vec3::new(0.0, state.hull_angles.y, 0.0));
-
-        // Longitudinal acceleration / braking / rolling resistance.
-        if handbrake {
-            let decel = spec.brake_decel * dt;
-            if fwd_speed.abs() <= decel {
-                fwd_speed = 0.0;
-            } else {
-                fwd_speed -= fwd_speed.signum() * decel;
-            }
-        } else if throttle.abs() > 0.01 {
-            let reversing_momentum =
-                (throttle > 0.0 && fwd_speed < -4.0) || (throttle < 0.0 && fwd_speed > 4.0);
-            let accel = if reversing_momentum {
-                spec.brake_decel
-            } else {
-                spec.acceleration
-            };
-            fwd_speed += throttle * accel * dt;
-            fwd_speed = fwd_speed.clamp(-spec.max_reverse_speed, spec.max_forward_speed);
-        } else {
-            let drag_factor = (1.0 - spec.rolling_drag * dt).max(0.0);
-            fwd_speed *= drag_factor;
-            if fwd_speed.abs() < 1.5 {
-                fwd_speed = 0.0;
-            }
-        }
-
-        // Lateral tire/track grip eliminates sideways skidding.
-        let lat_factor = (1.0 - spec.lateral_grip * dt).max(0.0);
-        lat_speed *= lat_factor;
-        if lat_speed.abs() < 1.0 {
-            lat_speed = 0.0;
-        }
-
-        // Project horizontal velocity onto terrain slope plane.
-        let mut horiz_vel = new_fwd * fwd_speed + new_right * lat_speed;
-        if avg_normal.z >= MIN_DRIVEABLE_NORMAL_Z {
-            horiz_vel = project_velocity_onto_plane(horiz_vel, avg_normal);
-        }
-        state.velocity = horiz_vel;
-
-        // Smoothly align hull pitch & roll to terrain slope normal.
-        let target_pitch = new_fwd
-            .dot(avg_normal)
-            .clamp(-0.75, 0.75)
-            .asin()
-            .to_degrees();
-        let target_roll = new_right
-            .dot(avg_normal)
-            .clamp(-0.65, 0.65)
-            .asin()
-            .to_degrees();
-        let align_rate = (8.0 * dt).clamp(0.0, 1.0);
-        state.hull_angles.x += (target_pitch - state.hull_angles.x) * align_rate;
-        state.hull_angles.z += (target_roll - state.hull_angles.z) * align_rate;
-    } else {
-        // Airborne: apply gravity and gently level pitch/roll.
-        state.velocity.z -= cfg.gravity * dt;
-        let level_rate = (1.5 * dt).clamp(0.0, 1.0);
-        state.hull_angles.x *= 1.0 - level_rate;
-        state.hull_angles.z *= 1.0 - level_rate;
-    }
-
-    // 3. Move hull through CollisionWorld with step-up, slide-clipping, and downhill ground-snap.
-    vehicle_step_slide_move(state, dt, world, pass_entity_num);
-
-    // Keep grounded vehicles planted on terrain contours and gentle downhill slopes instead of
-    // hovering above the surface.
-    if state.grounded {
-        let snap_dist = spec.step_height.clamp(4.0, 18.0);
-        let snap_start = state.origin + Vec3::new(0.0, 0.0, 2.0);
-        let snap_end = state.origin - Vec3::new(0.0, 0.0, snap_dist);
-        let snap_tr = world.trace_world_and_entities(
-            snap_start,
-            snap_end,
-            spec.hull_mins,
-            spec.hull_maxs,
-            pass_entity_num,
-            MASK_PLAYERSOLID,
-            false,
-        );
-        if snap_tr.fraction < 1.0
-            && !snap_tr.all_solid
-            && !snap_tr.start_solid
-            && snap_tr.plane_normal.z >= MIN_DRIVEABLE_NORMAL_Z
-        {
-            state.origin = snap_tr.end_pos;
-        }
-    }
-
-    // 4. Advance wheel / tread animation phase from signed forward motion.
-    if spec.wheel_radius > 0.0 {
-        let signed_dist = state.forward_speed() * dt;
-        let delta_deg = (signed_dist / spec.wheel_radius).to_degrees();
-        state.wheel_spin_deg = normalize_deg_360(state.wheel_spin_deg + delta_deg);
-    }
-
-    // 5. Slew Tank main turret and top-mounted MG.
-    if !state.destroyed && spec.turret_slew_deg_per_sec > 0.0 {
-        if input.has_driver {
-            let max_slew = spec.turret_slew_deg_per_sec * dt;
-            state.turret_yaw =
-                approach_angle_deg(state.turret_yaw, input.driver_aim_angles.y, max_slew);
-            let seat0 = &spec.seats[0];
-            let target_pitch = input
-                .driver_aim_angles
-                .x
-                .clamp(seat0.pitch_min_deg, seat0.pitch_max_deg);
-            let pitch_delta = (target_pitch - state.turret_pitch).clamp(-max_slew, max_slew);
-            state.turret_pitch =
-                (state.turret_pitch + pitch_delta).clamp(seat0.pitch_min_deg, seat0.pitch_max_deg);
-        }
-
-        if let Some(mg_aim) = input.top_gunner_aim_angles {
-            let max_mg_slew = 180.0 * dt;
-            state.top_mg_yaw = approach_angle_deg(state.top_mg_yaw, mg_aim.y, max_mg_slew);
-            if let Some(seat1) = spec.seats.get(1) {
-                let target_pitch = mg_aim.x.clamp(seat1.pitch_min_deg, seat1.pitch_max_deg);
-                let delta = (target_pitch - state.top_mg_pitch).clamp(-max_mg_slew, max_mg_slew);
-                state.top_mg_pitch =
-                    (state.top_mg_pitch + delta).clamp(seat1.pitch_min_deg, seat1.pitch_max_deg);
-            }
-        } else {
-            // Unoccupied top MG slowly parks aligned with the main turret.
-            state.top_mg_yaw = approach_angle_deg(state.top_mg_yaw, state.turret_yaw, 60.0 * dt);
-            state.top_mg_pitch *= (1.0 - 4.0 * dt).max(0.0);
-        }
-    }
-}
-
-/// Probe four hull-footprint corners downward to detect ground contact and blended terrain normal.
-///
-/// Only reports `grounded = true` when the hull is actually resting near the surface (within
-/// `4.0` units when airborne, or within `spec.step_height` when already grounded so downhill
-/// traversal stays planted without floating in mid-air).
-fn probe_ground_plane(
-    state: &VehicleMoveState,
-    world: &dyn CollisionWorld,
-    pass_entity_num: i32,
-) -> (bool, Vec3) {
-    let spec = state.spec();
-    let yaw_only = Vec3::new(0.0, state.hull_angles.y, 0.0);
-    let hx = (spec.hull_maxs.x * 0.72).max(16.0);
-    let hy = (spec.hull_maxs.y * 0.72).max(16.0);
-    let probe_top = 36.0;
-    let max_clearance = if state.grounded {
-        spec.step_height.max(12.0)
-    } else {
-        4.0
-    };
-    let probe_bottom = -(max_clearance + 4.0);
-
-    let offsets = [
-        Vec3::new(hx, hy, 0.0),
-        Vec3::new(hx, -hy, 0.0),
-        Vec3::new(-hx, hy, 0.0),
-        Vec3::new(-hx, -hy, 0.0),
-    ];
-
-    let (forward, right, up) = angle_vectors(yaw_only);
-    let left = -right;
-
-    let mut normal_sum = Vec3::ZERO;
-    let mut hits = 0u32;
-    let mut min_clearance = f32::INFINITY;
-
-    for off in offsets {
-        let base = state.origin + forward * off.x + left * off.y;
-        let start = base + up * probe_top;
-        let end = base + up * probe_bottom;
-        let tr = world.trace_world_and_entities(
-            start,
-            end,
-            Vec3::ZERO,
-            Vec3::ZERO,
-            pass_entity_num,
-            MASK_SOLID,
-            false,
-        );
-        if tr.fraction < 1.0 && !tr.all_solid && tr.plane_normal.z >= MIN_DRIVEABLE_NORMAL_Z {
-            let clearance = state.origin.z - tr.end_pos.z;
-            min_clearance = min_clearance.min(clearance);
-            normal_sum += tr.plane_normal;
-            hits += 1;
-        }
-    }
-
-    if hits > 0 && min_clearance <= max_clearance {
-        (true, normal_sum.normalize_or_zero())
-    } else {
-        // Fallback center hull box probe so small bumps under the belly still register as grounded.
-        let center_tr = world.trace_world_and_entities(
-            state.origin + Vec3::new(0.0, 0.0, 4.0),
-            state.origin - Vec3::new(0.0, 0.0, max_clearance.min(6.0)),
-            spec.hull_mins,
-            spec.hull_maxs,
-            pass_entity_num,
-            MASK_PLAYERSOLID,
-            false,
-        );
-        if center_tr.fraction < 1.0
-            && !center_tr.all_solid
-            && center_tr.plane_normal.z >= MIN_DRIVEABLE_NORMAL_Z
-        {
-            (true, center_tr.plane_normal.normalize_or_zero())
-        } else {
-            (false, Vec3::Z)
-        }
-    }
-}
-
-/// Project horizontal velocity `vel` along the plane with upward normal `normal`, preserving speed.
-fn project_velocity_onto_plane(vel: Vec3, normal: Vec3) -> Vec3 {
-    let speed = vel.length();
-    if speed <= 1e-4 || normal.z <= 0.1 {
-        return vel;
-    }
-    let z = -(vel.x * normal.x + vel.y * normal.y) / normal.z;
-    let projected = Vec3::new(vel.x, vel.y, z);
-    let proj_len = projected.length();
-    if proj_len > 1e-4 {
-        projected * (speed / proj_len)
-    } else {
-        vel
-    }
-}
-
-/// Move the vehicle hull by `velocity * dt` with terrain/ramp step-up and multi-plane slide clip.
-fn vehicle_step_slide_move(
-    state: &mut VehicleMoveState,
-    dt: f32,
-    world: &dyn CollisionWorld,
-    pass_entity_num: i32,
-) {
-    let spec = state.spec();
-    let start_origin = state.origin;
-    let start_velocity = state.velocity;
-
-    let hit_wall = slide_move_hull(
-        &mut state.origin,
-        &mut state.velocity,
-        dt,
-        spec.hull_mins,
-        spec.hull_maxs,
-        world,
-        pass_entity_num,
-    );
-
-    if !hit_wall || !state.grounded || spec.step_height <= 0.0 {
-        return;
-    }
-
-    // Attempt step-up over gentle curbs, ramps, or heightfield ridges.
-    let step_up_end = start_origin + Vec3::new(0.0, 0.0, spec.step_height);
-    let up_tr = world.trace_world_and_entities(
-        start_origin,
-        step_up_end,
-        spec.hull_mins,
-        spec.hull_maxs,
-        pass_entity_num,
-        MASK_PLAYERSOLID,
-        false,
-    );
-    if up_tr.all_solid || up_tr.start_solid {
-        return;
-    }
-
-    let step_size = up_tr.end_pos.z - start_origin.z;
-    if step_size <= 0.5 {
-        return;
-    }
-
-    let mut stepped_origin = up_tr.end_pos;
-    let mut stepped_vel = start_velocity;
-    slide_move_hull(
-        &mut stepped_origin,
-        &mut stepped_vel,
-        dt,
-        spec.hull_mins,
-        spec.hull_maxs,
-        world,
-        pass_entity_num,
-    );
-
-    // Push stepped hull back down onto the surface.
-    let down_end = stepped_origin - Vec3::new(0.0, 0.0, step_size + 4.0);
-    let down_tr = world.trace_world_and_entities(
-        stepped_origin,
-        down_end,
-        spec.hull_mins,
-        spec.hull_maxs,
-        pass_entity_num,
-        MASK_PLAYERSOLID,
-        false,
-    );
-    if !down_tr.all_solid && !down_tr.start_solid {
-        stepped_origin = down_tr.end_pos;
-    }
-
-    // Keep whichever path made more horizontal progress.
-    let flat_dist = (state.origin - start_origin).truncate().length_squared();
-    let step_dist = (stepped_origin - start_origin).truncate().length_squared();
-    if step_dist > flat_dist + 1e-3 {
-        state.origin = stepped_origin;
-        state.velocity = stepped_vel;
-        if down_tr.fraction < 1.0 && down_tr.plane_normal.z >= MIN_DRIVEABLE_NORMAL_Z {
-            state.velocity =
-                pm_clip_velocity(state.velocity, down_tr.plane_normal, VEHICLE_OVERCLIP);
-        }
-    }
-}
-
-fn slide_move_hull(
-    origin: &mut Vec3,
-    velocity: &mut Vec3,
-    dt: f32,
-    mins: Vec3,
-    maxs: Vec3,
-    world: &dyn CollisionWorld,
-    pass_entity_num: i32,
-) -> bool {
-    let mut time_left = dt;
-    let mut bumped = false;
-
-    for _ in 0..4 {
-        if velocity.length_squared() < 1e-6 || time_left <= 1e-6 {
-            break;
-        }
-        let end = *origin + *velocity * time_left;
-        let tr = world.trace_world_and_entities(
-            *origin,
-            end,
-            mins,
-            maxs,
-            pass_entity_num,
-            MASK_PLAYERSOLID,
-            false,
-        );
-
-        if tr.all_solid {
-            velocity.z = 0.0;
-            return true;
-        }
-        if tr.fraction > 0.0 {
-            *origin = tr.end_pos;
-        }
-        if tr.fraction >= 1.0 {
-            break;
-        }
-
-        bumped = true;
-        time_left -= time_left * tr.fraction;
-        *velocity = pm_clip_velocity(*velocity, tr.plane_normal, VEHICLE_OVERCLIP);
-    }
-
-    bumped
 }
 
 #[cfg(test)]
@@ -1241,7 +823,36 @@ mod tests {
     };
 
     use super::*;
+    use crate::collision_world::LinkedEntity;
+    use crate::contents::{CONTENTS_SOLID, ENTITYNUM_NONE, MASK_PLAYERSOLID};
     use crate::egw_collision::{EgwCollisionWorld, EgwHeightfieldData};
+    use crate::wet_move::{STAND_MAXS, STAND_MINS};
+
+    /// Single-tile EGW world over `[-4096, 4096]²` built from `tile` / `data`.
+    fn egw_world(tile: EgwHeightfieldTile, data: EgwHeightfieldTileData) -> EgwCollisionWorld {
+        let manifest = EgwManifest {
+            version: EGW_FORMAT_VERSION,
+            name: "vehicle_test".to_owned(),
+            world_mins: [-4096.0, -4096.0, tile.min_z],
+            world_maxs: [4096.0, 4096.0, tile.max_z + 1024.0],
+            navmesh_path: None,
+            entity_string: String::new(),
+            territory_links: Vec::new(),
+            interior_lightmaps: Vec::new(),
+            sun: EgwSunLight::default(),
+            probe_volume: None,
+            command_map: None,
+            tiles: vec![tile.clone()],
+            instances: Vec::new(),
+            collision_brushes: Vec::new(),
+            inline_models: Vec::new(),
+            portal_areas: Vec::new(),
+            bsp_prefabs: Vec::new(),
+            territories: Vec::new(),
+            materials: Vec::new(),
+        };
+        EgwCollisionWorld::from_manifest(&manifest, vec![EgwHeightfieldData::new(tile, data)])
+    }
 
     fn flat_egw_world() -> EgwCollisionWorld {
         let res = 17u32;
@@ -1264,28 +875,76 @@ mod tests {
             max_z: 64.0,
             samples: vec![mid; (res * res) as usize],
         };
-        let manifest = EgwManifest {
-            version: EGW_FORMAT_VERSION,
-            name: "flat_test".to_owned(),
-            world_mins: [-4096.0, -4096.0, -64.0],
-            world_maxs: [4096.0, 4096.0, 1024.0],
-            navmesh_path: None,
-            entity_string: String::new(),
-            territory_links: Vec::new(),
-            interior_lightmaps: Vec::new(),
-            sun: EgwSunLight::default(),
-            probe_volume: None,
-            command_map: None,
-            tiles: vec![tile.clone()],
-            instances: Vec::new(),
-            collision_brushes: Vec::new(),
-            inline_models: Vec::new(),
-            portal_areas: Vec::new(),
-            bsp_prefabs: Vec::new(),
-            territories: Vec::new(),
-            materials: Vec::new(),
+        egw_world(tile, data)
+    }
+
+    /// 32-unit-grid heightfield world sampled from `height(x, y)`.
+    fn heightfield_world(height: impl Fn(f32, f32) -> f32) -> EgwCollisionWorld {
+        let res = 257u32;
+        let (min_z, max_z) = (-512.0f32, 1024.0f32);
+        let tile = EgwHeightfieldTile {
+            origin_xy: [-4096.0, -4096.0],
+            tile_size: 8192.0,
+            resolution: res,
+            min_z,
+            max_z,
+            height_path: "maps/test/hills.ehf".to_owned(),
+            splat_path: None,
+            surface_flags: 0,
+            material_layers: Vec::new(),
         };
-        EgwCollisionWorld::from_manifest(&manifest, vec![EgwHeightfieldData::new(tile, data)])
+        let cell = 8192.0 / (res - 1) as f32;
+        let mut samples = Vec::with_capacity((res * res) as usize);
+        for gy in 0..res {
+            for gx in 0..res {
+                let x = -4096.0 + gx as f32 * cell;
+                let y = -4096.0 + gy as f32 * cell;
+                let z = height(x, y).clamp(min_z, max_z);
+                let t = (z - min_z) / (max_z - min_z);
+                samples.push((t * f32::from(u16::MAX)).round() as u16);
+            }
+        }
+        let data = EgwHeightfieldTileData {
+            width: res,
+            height: res,
+            min_z,
+            max_z,
+            samples,
+        };
+        egw_world(tile, data)
+    }
+
+    /// Gentle ~20 degree rolling hills along `x` with a slight cross slope.
+    fn rolling_hills(x: f32, y: f32) -> f32 {
+        90.0 * (x / 250.0).sin() + 24.0 * (y / 400.0).cos()
+    }
+
+    /// Step `state` for `ms` milliseconds of 16 ms driver commands.
+    fn drive(
+        state: &mut VehicleMoveState,
+        world: &dyn CollisionWorld,
+        ms: i32,
+        forward_move: i8,
+        right_move: i8,
+        mut each: impl FnMut(&VehicleMoveState),
+    ) {
+        let cfg = VmoveConfig::default();
+        let end = state.command_time + ms;
+        let mut time = state.command_time;
+        while time < end {
+            time = (time + 16).min(end);
+            let input = VehicleMoveInput {
+                server_time: time,
+                forward_move,
+                right_move,
+                up_move: 0,
+                driver_aim_angles: Vec3::ZERO,
+                has_driver: true,
+                top_gunner_aim_angles: None,
+            };
+            vmove(state, &input, world, 500, &cfg);
+            each(state);
+        }
     }
 
     #[test]
@@ -1426,5 +1085,357 @@ mod tests {
             assert_eq!(mins, expected_mins);
             assert_eq!(maxs, expected_maxs);
         }
+    }
+
+    #[test]
+    fn vehicles_land_on_their_suspension_with_a_damped_bounce_then_rest() {
+        let world = flat_egw_world();
+        let cfg = VmoveConfig::default();
+        for vehicle_type in [VehicleType::Tank, VehicleType::TransportTruck] {
+            let mut v = VehicleMoveState::spawn(vehicle_type, Vec3::new(0.0, 0.0, 40.0), 30.0, 0);
+            let mut lowest = f32::INFINITY;
+            let mut rebounded = false;
+            for step in 1..=400 {
+                let input = VehicleMoveInput {
+                    server_time: step * 16,
+                    ..Default::default()
+                };
+                vmove(&mut v, &input, &world, 500, &cfg);
+                if v.origin.z < lowest {
+                    lowest = v.origin.z;
+                } else if lowest < 20.0 && v.velocity.z > 5.0 {
+                    rebounded = true;
+                }
+            }
+            assert!(rebounded, "{vehicle_type:?} should bounce on its springs");
+            assert!(v.grounded);
+            assert_eq!(v.velocity, Vec3::ZERO, "{vehicle_type:?} came to rest");
+            assert!(
+                v.origin.z.abs() < 3.0,
+                "{vehicle_type:?} rests on its wheels, got z = {}",
+                v.origin.z
+            );
+            assert!(lowest < v.origin.z - 1.0, "springs compressed on landing");
+            assert!(v.hull_angles.x.abs() < 0.5 && v.hull_angles.z.abs() < 0.5);
+        }
+    }
+
+    #[test]
+    fn tank_and_truck_drive_over_rolling_hills_without_getting_stuck() {
+        let world = heightfield_world(rolling_hills);
+        for vehicle_type in [VehicleType::Tank, VehicleType::TransportTruck] {
+            let start = Vec3::new(-1_200.0, 0.0, rolling_hills(-1_200.0, 0.0) + 4.0);
+            let mut v = VehicleMoveState::spawn(vehicle_type, start, 0.0, 0);
+            let mut max_pitch = 0.0f32;
+            let mut min_speed = f32::INFINITY;
+            let mut steps = 0;
+            drive(&mut v, &world, 8_000, 127, 0, |s| {
+                steps += 1;
+                max_pitch = max_pitch.max(s.hull_angles.x.abs());
+                if steps > 150 {
+                    min_speed = min_speed.min(s.forward_speed());
+                }
+                let ground = rolling_hills(s.origin.x, s.origin.y);
+                assert!(
+                    s.origin.z > ground - 24.0 && s.origin.z < ground + 120.0,
+                    "{vehicle_type:?} left the terrain: {:?} over ground {ground}",
+                    s.origin
+                );
+            });
+            assert!(
+                v.origin.x > 400.0,
+                "{vehicle_type:?} should cross the hills, got {:?}",
+                v.origin
+            );
+            assert!(
+                min_speed > 60.0,
+                "{vehicle_type:?} bogged down ({min_speed})"
+            );
+            assert!(
+                max_pitch > 8.0,
+                "{vehicle_type:?} hull should follow the hills"
+            );
+            assert!(max_pitch < 30.0);
+            assert!(
+                v.origin.y.abs() < 100.0,
+                "{vehicle_type:?} drifted: {:?}",
+                v.origin
+            );
+        }
+    }
+
+    #[test]
+    fn driveable_ramps_climb_and_too_steep_faces_stop_without_wedging() {
+        // 25 degree ramp: within the Tank's 36 degree climb limit.
+        let ramp_25 =
+            |x: f32, _y: f32| ((x - 300.0).max(0.0) * 25f32.to_radians().tan()).min(400.0);
+        let world = heightfield_world(ramp_25);
+        let mut tank = VehicleMoveState::spawn(VehicleType::Tank, Vec3::new(0.0, 0.0, 4.0), 0.0, 0);
+        drive(&mut tank, &world, 6_000, 127, 0, |_| {});
+        assert!(
+            tank.origin.z > 150.0,
+            "a 25 degree ramp is climbable, got {:?}",
+            tank.origin
+        );
+
+        // 50 degree face: steeper than any vehicle can climb.
+        let ramp_50 =
+            |x: f32, _y: f32| ((x - 300.0).max(0.0) * 50f32.to_radians().tan()).min(600.0);
+        let world = heightfield_world(ramp_50);
+        let mut tank = VehicleMoveState::spawn(VehicleType::Tank, Vec3::new(0.0, 0.0, 4.0), 0.0, 0);
+        let mut peak = f32::NEG_INFINITY;
+        drive(&mut tank, &world, 4_000, 127, 0, |s| {
+            peak = peak.max(s.origin.z)
+        });
+        assert!(
+            peak < 80.0,
+            "a 50 degree face is not climbable (peak z {peak})"
+        );
+        let pressed_x = tank.origin.x;
+        drive(&mut tank, &world, 2_000, -127, 0, |_| {});
+        assert!(
+            tank.origin.x < pressed_x - 40.0,
+            "reversing pulls the tank off the face ({pressed_x} -> {:?})",
+            tank.origin
+        );
+        assert!(tank.grounded);
+    }
+
+    #[test]
+    fn vmove_depends_only_on_networked_kinematics() {
+        let world = heightfield_world(rolling_hills);
+        let start = Vec3::new(-600.0, 40.0, rolling_hills(-600.0, 40.0) + 12.0);
+        let mut server = VehicleMoveState::spawn(VehicleType::TransportTruck, start, 15.0, 0);
+        drive(&mut server, &world, 1_200, 127, 40, |_| {});
+        // A client rebuilds the state from snapshot fields only (no grounded / ground normal).
+        let mut client = VehicleMoveState {
+            grounded: false,
+            ground_normal: Vec3::Z,
+            ..server.clone()
+        };
+        drive(&mut server, &world, 1_500, 127, -60, |_| {});
+        drive(&mut client, &world, 1_500, 127, -60, |_| {});
+        assert_eq!(server, client, "bg_vmove replay must be bit-identical");
+    }
+
+    #[test]
+    fn pivoting_against_a_wall_is_blocked_instead_of_rotating_into_it() {
+        let mut world = flat_egw_world();
+        world.link_entity(LinkedEntity::with_world_bounds(
+            700,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::new(-400.0, 71.0, -64.0),
+            Vec3::new(400.0, 200.0, 300.0),
+            CONTENTS_SOLID,
+            None,
+            ENTITYNUM_NONE,
+        ));
+        let mut tank = VehicleMoveState::spawn(VehicleType::Tank, Vec3::ZERO, 0.0, 0);
+        drive(&mut tank, &world, 1_000, 0, 127, |_| {});
+        assert!(
+            shortest_deg_delta(0.0, tank.hull_angles.y).abs() < 2.0,
+            "hull must not swing its rear into the wall, yaw {}",
+            tank.hull_angles.y
+        );
+        // Driving along the wall still works.
+        drive(&mut tank, &world, 1_000, 127, 0, |_| {});
+        assert!(tank.origin.x > 50.0);
+    }
+
+    #[test]
+    fn chassis_boxes_cover_the_hull_footprint_above_the_clearance() {
+        for vehicle_type in [VehicleType::Tank, VehicleType::TransportTruck] {
+            let spec = vehicle_spec(vehicle_type);
+            let state = VehicleMoveState::spawn(vehicle_type, Vec3::new(10.0, 20.0, 30.0), 0.0, 0);
+            let boxes = chassis::chassis_boxes(&state);
+            assert!(boxes.len() >= 4);
+            let mut lo = Vec3::splat(f32::INFINITY);
+            let mut hi = Vec3::splat(f32::NEG_INFINITY);
+            for (center, half) in &boxes {
+                lo = lo.min(*center - *half);
+                hi = hi.max(*center + *half);
+                assert!(center.z - half.z >= state.origin.z + spec.ground_clearance - 0.01);
+            }
+            let expect_lo = state.origin + spec.hull_mins;
+            let expect_hi = state.origin + spec.hull_maxs;
+            assert!((lo.x - expect_lo.x).abs() < 0.01 && (lo.y - expect_lo.y).abs() < 0.01);
+            assert!((hi.x - expect_hi.x).abs() < 0.01 && (hi.y - expect_hi.y).abs() < 0.01);
+            assert!(
+                (hi.z - expect_hi.z).abs() < 0.01,
+                "{vehicle_type:?} top {}",
+                hi.z
+            );
+        }
+    }
+
+    #[test]
+    fn exit_spots_never_overlap_the_oriented_hull_at_any_heading() {
+        for vehicle_type in [VehicleType::Tank, VehicleType::TransportTruck] {
+            let spec = vehicle_spec(vehicle_type);
+            for yaw in [0.0, 37.0, 90.0, 135.0, 222.5] {
+                let mut world = flat_egw_world();
+                let mut state =
+                    VehicleMoveState::spawn(vehicle_type, Vec3::new(100.0, -50.0, 0.0), yaw, 0);
+                state.hull_angles.x = 4.0;
+                state.hull_angles.z = -3.0;
+                let mut hull = LinkedEntity::with_world_bounds(
+                    600,
+                    state.origin,
+                    state.hull_angles,
+                    spec.hull_mins,
+                    spec.hull_maxs,
+                    CONTENTS_SOLID,
+                    None,
+                    ENTITYNUM_NONE,
+                );
+                mark_oriented_hull_entity(&mut hull);
+                world.link_entity(hull);
+                for seat in 0..spec.seats.len() as u8 {
+                    let exit = find_clear_exit_origin(&state, seat, &world, 600)
+                        .unwrap_or_else(|| panic!("{vehicle_type:?} yaw {yaw} seat {seat}"));
+                    let own = trace_oriented_box(
+                        exit,
+                        exit,
+                        STAND_MINS,
+                        STAND_MAXS,
+                        state.origin,
+                        state.hull_angles,
+                        spec.hull_mins,
+                        spec.hull_maxs,
+                        CONTENTS_SOLID,
+                        false,
+                    );
+                    assert!(
+                        !own.start_solid,
+                        "{vehicle_type:?} yaw {yaw} seat {seat}: {exit:?}"
+                    );
+                    // The exiting player (not the vehicle) is the pass entity in pmove.
+                    let tr = world.trace_world_and_entities(
+                        exit,
+                        exit,
+                        STAND_MINS,
+                        STAND_MAXS,
+                        ENTITYNUM_NONE,
+                        MASK_PLAYERSOLID,
+                        true,
+                    );
+                    assert!(
+                        !tr.start_solid,
+                        "{vehicle_type:?} yaw {yaw} seat {seat}: {exit:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn boxed_in_crew_exit_onto_the_roof_never_inside_the_hull() {
+        let mut world = flat_egw_world();
+        let walls = [
+            (
+                Vec3::new(-400.0, -400.0, -64.0),
+                Vec3::new(400.0, -72.0, 400.0),
+            ),
+            (
+                Vec3::new(-400.0, 72.0, -64.0),
+                Vec3::new(400.0, 400.0, 400.0),
+            ),
+            (
+                Vec3::new(-400.0, -400.0, -64.0),
+                Vec3::new(-150.0, 400.0, 400.0),
+            ),
+            (
+                Vec3::new(146.0, -400.0, -64.0),
+                Vec3::new(400.0, 400.0, 400.0),
+            ),
+        ];
+        for (i, (mins, maxs)) in walls.into_iter().enumerate() {
+            world.link_entity(LinkedEntity::with_world_bounds(
+                700 + i as i32,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                mins,
+                maxs,
+                CONTENTS_SOLID,
+                None,
+                ENTITYNUM_NONE,
+            ));
+        }
+        let tank = VehicleMoveState::spawn(VehicleType::Tank, Vec3::ZERO, 0.0, 0);
+        let spec = tank.spec();
+        let exit = find_clear_exit_origin(&tank, 0, &world, 600).expect("roof exit");
+        assert!(
+            exit.z + STAND_MINS.z >= spec.hull_maxs.z - 0.5,
+            "boxed-in crew stand on the roof, got {exit:?}"
+        );
+        let roof = vehicle_roof_exit_origin(&tank, 0);
+        let inside = trace_oriented_box(
+            roof,
+            roof,
+            STAND_MINS,
+            STAND_MAXS,
+            tank.origin,
+            tank.hull_angles,
+            spec.hull_mins,
+            spec.hull_maxs,
+            CONTENTS_SOLID,
+            false,
+        );
+        assert!(
+            !inside.start_solid,
+            "fallback roof spot {roof:?} is outside the hull"
+        );
+    }
+
+    #[test]
+    fn egw_world_traces_marked_vehicle_hulls_as_rotated_boxes() {
+        let mut world = flat_egw_world();
+        let tank = VehicleMoveState::spawn(VehicleType::Tank, Vec3::ZERO, 90.0, 0);
+        let spec = tank.spec();
+        let mut linked = LinkedEntity::with_world_bounds(
+            600,
+            tank.origin,
+            tank.hull_angles,
+            spec.hull_mins,
+            spec.hull_maxs,
+            CONTENTS_SOLID,
+            None,
+            ENTITYNUM_NONE,
+        );
+        mark_oriented_hull_entity(&mut linked);
+        world.link_entity(linked);
+
+        // Walking toward the yawed tank's nose stops at the nose, not at the axial box edge.
+        let tr = world.trace_world_and_entities(
+            Vec3::new(0.0, 400.0, 30.0),
+            Vec3::new(0.0, 0.0, 30.0),
+            STAND_MINS,
+            STAND_MAXS,
+            ENTITYNUM_NONE,
+            MASK_PLAYERSOLID,
+            true,
+        );
+        assert_eq!(tr.entity_num, 600);
+        assert!(
+            (tr.end_pos.y - (spec.hull_maxs.x + 18.0)).abs() < 1.0,
+            "{:?}",
+            tr.end_pos
+        );
+        // Walking past the rotated flank is clear (an axial box would block at x = 144 + 18).
+        let flank = world.trace_world_and_entities(
+            Vec3::new(100.0, 400.0, 30.0),
+            Vec3::new(100.0, -400.0, 30.0),
+            STAND_MINS,
+            STAND_MAXS,
+            ENTITYNUM_NONE,
+            MASK_PLAYERSOLID,
+            true,
+        );
+        assert_eq!(flank.fraction, 1.0);
+        let probe_inside = world.point_contents_world_and_entities(Vec3::new(0.0, 130.0, 50.0), 0);
+        assert_ne!(probe_inside & CONTENTS_SOLID, 0);
+        let probe_flank = world.point_contents_world_and_entities(Vec3::new(130.0, 0.0, 50.0), 0);
+        assert_eq!(probe_flank & CONTENTS_SOLID, 0);
     }
 }

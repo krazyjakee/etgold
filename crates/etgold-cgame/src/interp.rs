@@ -11,13 +11,16 @@ use etgold_net::{
     EntityState, PlayerState, SNAPFLAG_NOT_ACTIVE, SNAPFLAG_SERVERCOUNT, Snapshot, Trajectory,
     TrajectoryType,
 };
-use etgold_physics::{CONTENTS_BODY, DynamicEntityCollider, angle_vectors};
+use etgold_physics::{
+    CONTENTS_BODY, CONTENTS_SOLID, DynamicEntityCollider, VehicleType, angle_vectors,
+};
 use glam::{Mat3, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::bg_public::{
     EF_FAKEBMODEL, EF_NONSOLID_BMODEL, EF_PATH_LINK, EF_TELEPORT_BIT, ET_BEAM_2, ET_EBS_FIRETEAM,
     ET_EBS_SHOUTCAST, ET_ITEM, ET_MOVER, ET_OID_TRIGGER, ET_PLAYER, ET_TELEPORT_TRIGGER,
+    ET_VEHICLE,
 };
 use crate::splines::SplinePaths;
 
@@ -61,6 +64,30 @@ pub fn is_prediction_solid(ent: &EntityState) -> bool {
         ent.e_type,
         ET_ITEM | ET_TELEPORT_TRIGGER | ET_OID_TRIGGER | ET_EBS_FIRETEAM | ET_EBS_SHOUTCAST
     )
+}
+
+/// Oriented hull collider for a Native drivable vehicle (`ET_VEHICLE`, #86 / #87).
+///
+/// The packed `solid` box can only describe an axial square, so prediction rebuilds the exact
+/// box the server links — the archetype's hull bounds rotated by the interpolated hull angles —
+/// from `modelindex` (the vehicle archetype), without any extra wire data.
+#[must_use]
+pub fn vehicle_hull_collider(ent: &InterpolatedEntity) -> Option<DynamicEntityCollider> {
+    if ent.e_type != ET_VEHICLE || !(ent.origin.is_finite() && ent.angles.is_finite()) {
+        return None;
+    }
+    let vehicle_type = u8::try_from(ent.state.modelindex)
+        .ok()
+        .and_then(VehicleType::from_wire_u8)?;
+    let spec = vehicle_type.spec();
+    Some(DynamicEntityCollider::OrientedBox {
+        entity_num: ent.number,
+        origin: ent.origin,
+        angles_deg: ent.angles,
+        mins: spec.hull_mins,
+        maxs: spec.hull_maxs,
+        contents: CONTENTS_SOLID,
+    })
 }
 
 /// Highest regular entity number (`ENTITYNUM_MAX_NORMAL = MAX_GENTITIES - 2`).
@@ -644,7 +671,8 @@ impl SnapshotInterpolator {
     /// their bounds from `origin2`/`angles2` as `CG_ClipMoveToEntities(capsule = qtrue)` does.
     /// Like the reference, boxes (players included) are temp *boxes* (`trap_CM_TempBoxModel`,
     /// capsule vs. box) at their interpolated origin (`cent->lerpOrigin`); brush models are
-    /// re-evaluated at the snapshot time by prediction.
+    /// re-evaluated at the snapshot time by prediction. Native vehicles use their oriented hull
+    /// ([`vehicle_hull_collider`]), matching the server's linked hull.
     ///
     /// Skips the local player's own entity (`local_client_num`) and everything
     /// `CG_BuildSolidList` keeps out of `cg_solidEntities` ([`is_prediction_solid`]).
@@ -673,7 +701,9 @@ impl SnapshotInterpolator {
             if ent.number == local_client_num || !is_prediction_solid(&ent.state) {
                 continue;
             }
-            if let Some(model_idx) = ent.inline_model_index {
+            if let Some(hull) = vehicle_hull_collider(ent) {
+                out.push(hull);
+            } else if let Some(model_idx) = ent.inline_model_index {
                 out.push(DynamicEntityCollider::InlineModel {
                     entity_num: ent.number,
                     model_idx,

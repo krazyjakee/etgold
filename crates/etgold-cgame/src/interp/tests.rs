@@ -322,7 +322,8 @@ fn dynamic_colliders_skip_triggers_items_and_nonsolid_bmodels() {
             .iter()
             .map(|c| match *c {
                 DynamicEntityCollider::TempBox { entity_num, .. }
-                | DynamicEntityCollider::InlineModel { entity_num, .. } => entity_num,
+                | DynamicEntityCollider::InlineModel { entity_num, .. }
+                | DynamicEntityCollider::OrientedBox { entity_num, .. } => entity_num,
             })
             .collect();
         nums.sort_unstable();
@@ -1015,4 +1016,59 @@ fn extreme_trajectory_timestamps_do_not_overflow() {
             }
         }
     }
+}
+
+#[test]
+fn vehicles_predict_as_oriented_hulls_not_packed_squares() {
+    let spec = etgold_physics::vehicle_spec(VehicleType::TransportTruck);
+    let state = EntityState {
+        number: 520,
+        e_type: ET_VEHICLE,
+        modelindex: i32::from(VehicleType::TransportTruck.to_wire_u8()),
+        // The packed square only flags the hull as solid.
+        solid: encode_packed_solid_bounds(spec.hull_mins, spec.hull_maxs),
+        ..Default::default()
+    };
+    let vehicle = InterpolatedEntity {
+        number: 520,
+        e_type: ET_VEHICLE,
+        e_flags: 0,
+        origin: Vec3::new(64.0, 32.0, 8.0),
+        angles: Vec3::new(2.0, 90.0, -1.0),
+        velocity: Vec3::ZERO,
+        inline_model_index: None,
+        model_index: state.modelindex,
+        weapon: 0,
+        client_num: 0,
+        team_num: 0,
+        teleported: false,
+        state,
+    };
+    let colliders = SnapshotInterpolator::new().build_dynamic_colliders(&[vehicle.clone()], 0);
+    assert_eq!(
+        colliders,
+        vec![DynamicEntityCollider::OrientedBox {
+            entity_num: 520,
+            origin: vehicle.origin,
+            angles_deg: vehicle.angles,
+            mins: spec.hull_mins,
+            maxs: spec.hull_maxs,
+            contents: CONTENTS_SOLID,
+        }]
+    );
+
+    // Unknown archetypes and corrupt poses fall back to the packed box instead of panicking.
+    let mut bogus = vehicle.clone();
+    bogus.state.modelindex = 99;
+    assert!(vehicle_hull_collider(&bogus).is_none());
+    let mut nan = vehicle;
+    nan.angles = Vec3::splat(f32::NAN);
+    assert!(vehicle_hull_collider(&nan).is_none());
+    assert!(matches!(
+        SnapshotInterpolator::new().build_dynamic_colliders(&[nan], 0)[..],
+        [DynamicEntityCollider::TempBox {
+            entity_num: 520,
+            ..
+        }]
+    ));
 }

@@ -1126,7 +1126,8 @@ fn fill_colliders_with_movers_at(
     for &c in base {
         let num = match c {
             DynamicEntityCollider::TempBox { entity_num, .. }
-            | DynamicEntityCollider::InlineModel { entity_num, .. } => entity_num,
+            | DynamicEntityCollider::InlineModel { entity_num, .. }
+            | DynamicEntityCollider::OrientedBox { entity_num, .. } => entity_num,
         };
         if mover_indices
             .binary_search_by_key(&num, |&idx| entities[idx].number)

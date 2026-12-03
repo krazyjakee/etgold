@@ -711,11 +711,24 @@ fn handle_browser_and_match_actions_system(
 /// `CS_SERVERINFO` (set by the game module), else the `fs_game` the server's systeminfo set.
 #[must_use]
 pub fn server_game(session: &ClientGameSession, cvars: Option<&CvarRegistry>) -> ServerGame {
-    let serverinfo = session
+    let configstrings = session
         .net
         .as_ref()
         .and_then(NetClient::gamestate)
-        .and_then(|gs| gs.configstrings.get(&CS_SERVERINFO));
+        .map(|gs| &gs.configstrings);
+    // An ETGold Native server (`etgold_profile native`) runs ETGold's own game module, which
+    // uses the internal (ET:Legacy) class tables and weapon numbering.
+    let native = configstrings
+        .and_then(|cs| cs.get(&etgold_cgame::CS_SYSTEMINFO))
+        .is_some_and(|info| {
+            etgold_cvar::info_value_for_key(info, etgold_net::ETGOLD_PROFILE_KEY)
+                .trim()
+                .eq_ignore_ascii_case("native")
+        });
+    if native {
+        return ServerGame::Legacy;
+    }
+    let serverinfo = configstrings.and_then(|cs| cs.get(&CS_SERVERINFO));
     let gamename = serverinfo.map(|info| etgold_cvar::info_value_for_key(info, "gamename"));
     ServerGame::detect(gamename, cvars.and_then(|c| c.get_str("fs_game")))
 }
