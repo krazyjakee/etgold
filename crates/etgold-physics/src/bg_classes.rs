@@ -8,11 +8,13 @@
 //! weapon and skill values are clamped or ignored; nothing here can panic.
 
 use crate::pmove::{INV_BINOCS, PmovePlayerState, STAT_KEYS, STAT_PLAYER_CLASS};
-pub use crate::weapon::{WP_AMMO, WP_BINOCULARS, WP_DYNAMITE, WP_MEDKIT, WP_SATCHEL, WP_SATCHEL_DET};
 use crate::weapon::{
     ATTRIBUT_AKIMBO, WEAPON_TYPE_GRENADE, WEAPON_TYPE_PISTOL, WEAPON_TYPE_RIFLE,
     WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SMG, WEAPON_TYPE_SYRINGUE, WeaponState, is_valid_weapon,
     owns_weapon, weapon_entry,
+};
+pub use crate::weapon::{
+    WP_AMMO, WP_BINOCULARS, WP_DYNAMITE, WP_MEDKIT, WP_SATCHEL, WP_SATCHEL_DET,
 };
 
 /// `PC_SOLDIER`.
@@ -349,7 +351,10 @@ pub static PLAYER_CLASSES: [[PlayerClassDef; NUM_PLAYER_CLASSES]; 2] = [
         PlayerClassDef {
             class: PC_ENGINEER,
             knife: cw(WP_KNIFE_KABAR, LW, 0, 1, 0),
-            primary: &[cw(WP_THOMPSON, LW, 0, 30, 30), cw(WP_CARBINE, LW, 0, 20, 10)],
+            primary: &[
+                cw(WP_THOMPSON, LW, 0, 30, 30),
+                cw(WP_CARBINE, LW, 0, 20, 10),
+            ],
             secondary: &[
                 cw(WP_COLT, LW, 0, 24, 8),
                 cw(WP_AKIMBO_COLT, LW, SK_LIGHT_WEAPONS_AKIMBO, 48, 8),
@@ -718,7 +723,10 @@ mod tests {
                 };
                 assert!(owns_weapon(ps.weapons, knife));
                 let wd = weapon_entry(loadout.primary);
-                assert!(ps.ammoclip[wd.clip_index as usize] > 0, "primary must spawn loaded");
+                assert!(
+                    ps.ammoclip[wd.clip_index as usize] > 0,
+                    "primary must spawn loaded"
+                );
                 assert_eq!(ps.stats[STAT_PLAYER_CLASS], class);
                 assert_eq!(ps.weaponstate, WeaponState::Ready as i32);
             }

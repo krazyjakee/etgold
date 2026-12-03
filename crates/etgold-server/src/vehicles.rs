@@ -29,8 +29,7 @@ use std::collections::{HashMap, VecDeque};
 use etgold_net::{
     EF_VEHICLE_SEATED, EntityState, MAX_PS_EVENTS, MAX_WEAPONS, NATIVE_MAX_CLIENTS, PlayerState,
     PlayerVehicleSeat, VehicleNetState, WIRE_MAX_VEHICLE_SEATS, angle2short, buttons,
-    encode_entity_vehicle_seat, encode_player_vehicle_seat, player_configstring_index,
-    short2angle,
+    encode_entity_vehicle_seat, encode_player_vehicle_seat, player_configstring_index, short2angle,
 };
 use etgold_physics::bg_classes::{
     self, PC_COVERTOPS, PC_FIELDOPS, PC_MEDIC, SK_NUM_SKILLS, TEAM_ALLIES, TEAM_AXIS,
@@ -850,7 +849,10 @@ fn sync_pmove_weapon_state(pm: &PmovePlayerState, wire: &mut PlayerState, health
 
 /// `true` for the predictable events `PM_Weapon` raises when a shot leaves the weapon.
 const fn is_fire_event(event: i32) -> bool {
-    matches!(event, EV_FIRE_WEAPON | EV_FIRE_WEAPONB | EV_FIRE_WEAPON_LASTSHOT)
+    matches!(
+        event,
+        EV_FIRE_WEAPON | EV_FIRE_WEAPONB | EV_FIRE_WEAPON_LASTSHOT
+    )
 }
 
 /// Returns `(trace_range, splash_radius, damage)` for explosive infantry weapons.
@@ -2635,7 +2637,9 @@ impl NativeVehicleGameHost {
             p.wire_ps.pm_type = PmType::Dead as i32;
             p.pm_ps.velocity = Vec3::ZERO;
             p.wire_ps.velocity = Vec3::ZERO;
-            p.pm_ps.eflags.remove(EntityFlags::FIRING | EntityFlags::ZOOMING);
+            p.pm_ps
+                .eflags
+                .remove(EntityFlags::FIRING | EntityFlags::ZOOMING);
             p.pm_ps.eflags.insert(EntityFlags::DEAD);
             p.wire_ps.e_flags = (p.wire_ps.e_flags
                 & !((EntityFlags::FIRING | EntityFlags::ZOOMING).bits() as i32))
@@ -4332,7 +4336,10 @@ mod tests {
             .find(|e| e.attacker == 0 && e.victim == 3 && e.hit && !e.indirect)
             .expect("unseated infantry weapon must hit exposed truck bed passenger past hull");
         // MP40: 18 per body hit, head shots at least 50.
-        assert!(hit.damage == 18 || (hit.headshot && hit.damage == 50), "{hit:?}");
+        assert!(
+            hit.damage == 18 || (hit.headshot && hit.damage == 50),
+            "{hit:?}"
+        );
         assert_eq!(host.player_health(3), Some(100 - hit.damage));
         assert_eq!(host.client_player_state(0).ammoclip[WP_MP40 as usize], 29);
     }
@@ -4530,7 +4537,10 @@ mod tests {
             CONTENTS_SOLID,
             false,
         );
-        assert!(!in_hull.start_solid, "exit fallback {fallback_pos:?} inside the hull");
+        assert!(
+            !in_hull.start_solid,
+            "exit fallback {fallback_pos:?} inside the hull"
+        );
 
         // Wreck lethality: low-HP occupant (40 HP) dies cleanly instead of clamping to 1 HP.
         let truck_seat = host
@@ -4927,9 +4937,8 @@ mod tests {
         let mut host = NativeVehicleGameHost::new();
         host.init(0, 1, false, &mut bridge).expect("init");
         host.client_begin(0, &mut bridge).expect("begin");
-        let spawn_count = |host: &NativeVehicleGameHost| {
-            host.client_player_state(0).persistant[PERS_SPAWN_COUNT]
-        };
+        let spawn_count =
+            |host: &NativeVehicleGameHost| host.client_player_state(0).persistant[PERS_SPAWN_COUNT];
         let first_spawn = spawn_count(&host);
 
         // Limbo "OK" (`team r <class> <w1> <w2>`): the first pick re-equips immediately.
@@ -4939,7 +4948,10 @@ mod tests {
         let ps = host.client_player_state(0);
         assert!(owns_weapon(ps.weapons, WP_MEDIC_SYRINGE));
         assert_eq!(i32::from(ps.stats[STAT_PLAYER_CLASS]), PC_MEDIC);
-        assert!(spawn_count(&host) != first_spawn, "re-equip is a cgame respawn");
+        assert!(
+            spawn_count(&host) != first_spawn,
+            "re-equip is a cgame respawn"
+        );
         assert!(bridge.get_configstring(689).contains("\\c\\1"));
 
         // Later picks wait for the next spawn.
@@ -4947,7 +4959,10 @@ mod tests {
         bridge.set_argv(&["team", "r", "4", &WP_K43.to_string(), "0"]);
         host.client_command(0, &mut bridge).expect("covert ops");
         assert_eq!(host.player_class(0), Some(PC_MEDIC));
-        assert!(owns_weapon(host.client_player_state(0).weapons, WP_MEDIC_SYRINGE));
+        assert!(owns_weapon(
+            host.client_player_state(0).weapons,
+            WP_MEDIC_SYRINGE
+        ));
         host.kill_player(0, 10_000, bridge.collision_world());
         host.run_frame(10_000 + PLAYER_RESPAWN_DELAY_MS, &mut bridge)
             .expect("respawn");
@@ -4982,7 +4997,10 @@ mod tests {
         host.last_frame_time = now + TEAM_SWITCH_COOLDOWN_MS;
         bridge.set_argv(&["team", "b", "2", &WP_CARBINE.to_string(), "0"]);
         host.client_command(0, &mut bridge).expect("join allies");
-        assert_eq!(host.players.get(&0).map(|p| p.team), Some(EntityTeam::Allies));
+        assert_eq!(
+            host.players.get(&0).map(|p| p.team),
+            Some(EntityTeam::Allies)
+        );
         assert_eq!(host.player_class(0), Some(PC_ENGINEER));
         let ps = host.client_player_state(0);
         assert_eq!(ps.weapon, WP_CARBINE);
@@ -4995,8 +5013,14 @@ mod tests {
 
     #[test]
     fn weapon_params_parsing_and_damage_rules() {
-        assert_eq!(parse_team_command("r"), Some(TeamChoice::Team(EntityTeam::Axis)));
-        assert_eq!(parse_team_command("Allies"), Some(TeamChoice::Team(EntityTeam::Allies)));
+        assert_eq!(
+            parse_team_command("r"),
+            Some(TeamChoice::Team(EntityTeam::Axis))
+        );
+        assert_eq!(
+            parse_team_command("Allies"),
+            Some(TeamChoice::Team(EntityTeam::Allies))
+        );
         assert_eq!(parse_team_command("s"), Some(TeamChoice::Spectator));
         assert_eq!(parse_team_command("auto"), Some(TeamChoice::Auto));
         assert_eq!(parse_team_command("purple"), None);

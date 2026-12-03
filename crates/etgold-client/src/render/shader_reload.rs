@@ -33,11 +33,12 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 #[cfg(feature = "dev-hot-reload")]
 use bevy::shader::ShaderCacheError;
 
-/// All 14 WGSL/WESL shader files under `crates/etgold-client/assets/shaders/`.
-pub const ALL_CLIENT_SHADER_FILES: [&str; 14] = [
+/// All 15 WGSL/WESL shader files under `crates/etgold-client/assets/shaders/`.
+pub const ALL_CLIENT_SHADER_FILES: [&str; 15] = [
     "contact_shadows.wgsl",
     "crosshair.wgsl",
     "crt_monitor.wgsl",
+    "egw_terrain.wgsl",
     "et_clouds.wgsl",
     "light_beam.wgsl",
     "night_lighting.wgsl",
@@ -847,7 +848,7 @@ mod tests {
         expected.sort();
 
         assert_eq!(disk_files, expected);
-        assert_eq!(disk_files.len(), 14);
+        assert_eq!(disk_files.len(), 15);
     }
 
     #[test]
@@ -856,6 +857,7 @@ mod tests {
         app.init_resource::<Assets<Shader>>();
 
         crate::render::register_core_render_shaders(&mut app);
+        crate::render::egw_world::terrain_material::register_egw_terrain_shader(&mut app);
         crate::render::sun_effects::register_sun_effects_shader(&mut app);
         crate::render::night::register_night_lighting_shader(&mut app);
         crate::render::visual_lab::crt::register_crt_monitor_shader(&mut app);
@@ -873,6 +875,7 @@ mod tests {
             &crate::render::visual_lab::Q3_FOLIAGE_SWAY_SHADER_HANDLE,
             &crate::render::sky::Q3_SKY_SHADER_HANDLE,
             &crate::render::light_beams::LIGHT_BEAM_SHADER_HANDLE,
+            &crate::render::egw_world::terrain_material::EGW_TERRAIN_SHADER_HANDLE,
             &crate::render::sun_effects::SUN_EFFECTS_SHADER_HANDLE,
             &crate::render::night::NIGHT_LIGHTING_SHADER_HANDLE,
             &crate::render::visual_lab::crt::CRT_MONITOR_SHADER_HANDLE,
