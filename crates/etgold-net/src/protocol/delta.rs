@@ -732,10 +732,16 @@ mod tests {
 
             // `force && from == to` must emit `number` (entity_num_bits) + `0` + `0` and decode
             // back identically.
+            let mut w_expected = MsgWriter::new(128);
+            w_expected.write_bits(num, profile.entity_num_bits()).unwrap();
+            w_expected.write_bit(false).unwrap();
+            w_expected.write_bit(false).unwrap();
+
             let mut w_forced = MsgWriter::new(128);
             write_delta_entity(&mut w_forced, &ent, Some(&ent), true, profile).unwrap();
-            assert_eq!(w_forced.bit_pos(), (profile.entity_num_bits() as usize) + 2);
+            assert_eq!(w_forced.bit_pos(), w_expected.bit_pos());
             let forced_bytes = w_forced.into_bytes();
+            assert_eq!(forced_bytes, w_expected.into_bytes());
             let mut r = MsgReader::new(&forced_bytes);
             let read_num = r.read_bits(profile.entity_num_bits()).unwrap();
             assert_eq!(read_num, num);
