@@ -2558,7 +2558,7 @@ mod tests {
 
         let tiles_with_data = vec![
             make_tile(0.0, 0),
-            make_tile(4096.0, 1),
+            make_tile(5120.0, 1),
             make_tile(12_288.0, 2),
         ];
         let manifest = test_manifest(

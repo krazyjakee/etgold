@@ -60,8 +60,9 @@ use crate::interest::{
 use crate::master::{MasterManager, OobQueryLimiter, RconGuard, RconVerdict};
 use crate::pure::{ClientDownload, PureManifest, PureVerifyResult, WwwdlAction};
 use crate::territory::{
-    GT_WOLF_TERRITORY, MAX_NATIVE_FIRETEAMS_PER_TEAM, MatchOutcome, PlayerPresence,
-    SpawnOptionKind, TerritoryConfig, TerritoryEngine, TerritoryEvent, TerritoryMode, WinReason,
+    GT_WOLF_TERRITORY, MAX_NATIVE_FIRETEAMS_PER_TEAM, MatchOutcome, NATIVE_FIRETEAM_NAMES_ALLIES,
+    NATIVE_FIRETEAM_NAMES_AXIS, PlayerPresence, SpawnOptionKind, TerritoryConfig, TerritoryEngine,
+    TerritoryEvent, TerritoryMode, WinReason,
 };
 use crate::timing::{CommandTimingVerdict, NATIVE_PMOVE_MSEC, NATIVE_SV_FPS};
 use crate::vehicles::{NativeVehicleGameHost, PC_ENGINEER, parse_vehicle_spawns};
@@ -5734,7 +5735,7 @@ impl DedicatedServer {
                     let ps = self.hosts.active().client_player_state(cid);
                     let team = team_from_player_state(&ps);
                     let alive = is_player_alive_for_territory(&ps);
-                    let is_engineer = ps.stats[STAT_PLAYER_CLASS] == PC_ENGINEER;
+                    let is_engineer = i32::from(ps.stats[STAT_PLAYER_CLASS]) == PC_ENGINEER;
                     if alive
                         && is_engineer
                         && team != EntityTeam::Neutral
@@ -6091,7 +6092,7 @@ impl DedicatedServer {
             );
             return;
         }
-        let is_engineer = ps.stats[STAT_PLAYER_CLASS] == PC_ENGINEER;
+        let is_engineer = i32::from(ps.stats[STAT_PLAYER_CLASS]) == PC_ENGINEER;
         let Some(engine) = self.territory_engine.as_mut() else {
             return;
         };
