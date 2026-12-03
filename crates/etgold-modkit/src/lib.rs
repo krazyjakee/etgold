@@ -10,8 +10,11 @@
 //! See `mods/README.md` for the manifest reference.
 
 pub mod convert;
+pub(crate) mod glb;
 pub mod manifest;
+pub mod noise;
 pub mod pbr;
+pub mod prop_collision;
 pub mod showcase;
 pub mod texture;
 pub mod trenchbroom;

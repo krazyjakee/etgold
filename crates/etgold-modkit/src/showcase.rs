@@ -1,26 +1,41 @@
-//! Procedural 128-player showcase ETGold World (`.egw`) generator: **Iron Valley** (#56).
+//! Procedural 128-player showcase ETGold World (`.egw`) generator: **Iron Valley** (#56, #85).
 //!
-//! Produces a 100% original, deterministic `16,384 × 16,384` Quake-unit battlefield
-//! (`2 × 2` tiled `8,192 × 8,192` `EHF1` heightfields) featuring:
-//! - Flanking valley ridges, a central meandering river with three graded crossings, and leveled
-//!   Axis (west) and Allies (east) headquarters / motor-pool plateaus.
-//! - 5 linked strategic territory regions (`axis_hq`, `north_ridge`, `central_bridge`,
-//!   `south_depot`, `allies_hq`) connected by an 8-edge tactical graph.
-//! - 64+ player spawn points per team (`team_CTF_redspawn` / `team_CTF_bluespawn`) for full
-//!   128-player matches, plus deathmatch and intermission spawns.
-//! - Axis and Allies `vehicle_spawn` tank & transport-truck pads with bundled vehicle `.glb`s.
-//! - Convex concrete cover brushes and original procedural glTF 2.0 `.glb` prop placements.
+//! Produces a 100% original, deterministic `49,152 × 49,152` Quake-unit battlefield (`±24,576`,
+//! `4 × 4` tiled `12,288 × 12,288` `EHF1` heightfields at `193 × 193`, 64-unit spacing):
+//! - Organic terrain: domain-warped fBm rolling hills, ridged-multifractal crests, designed hills
+//!   and ridges, perimeter mountains, and a meandering river channel down the middle.
+//! - Flattened Axis (west) and Allies (east) HQ plateaus, villages, a farm on each flank, a river
+//!   town, a radar hilltop and a rail depot, linked by graded vehicle roads (`<= 15%` grade)
+//!   with three concrete bridges.
+//! - 9 strategic territories (2 HQs + 7 contested sectors) in a 16-edge tactical graph, capture
+//!   points, 64 spawns per team at each HQ plus neutral forward spawn clusters in every sector.
+//! - 6 tank and 6 transport-truck `vehicle_spawn` pads.
+//! - Original procedural `.glb` props: 3 tree species (5 variants), 2 bushes, 3 rocks (each with
+//!   an LOD1), enterable houses / cottages / farmhouses / barns / warehouses / churches with
+//!   doorways, windows, floors, stairs and pitched roofs, bunkers, watchtowers, sandbag walls.
+//!   Solid parts carry `col_*` collision nodes compiled to brushes (#84).
+//! - Seamless procedural terrain layer textures, per-tile RGBA splat maps and a hill-shaded
+//!   command map.
 //!
 //! Zero copyrighted W:ET assets are referenced or bundled.
 
+mod props;
+mod scatter;
+mod terrain;
+mod textures;
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use etgold_bsp::{
-    EgwCommandMap, EgwInstance, EgwManifest, EgwMaterialRef, EgwSunLight, EgwTerritoryRegion,
-};
+use etgold_bsp::{EgwCommandMap, EgwInstance, EgwLodEntry, EgwMaterialRef, EgwSunLight};
 use etgold_physics::{SURF_GRASS, SURF_GRAVEL};
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
+use self::props::PropKind;
+use self::scatter::Scattered;
+use self::terrain::{GRID_N, HQ_X, Obb, Terrain, site};
 use crate::ModkitError;
 use crate::vehicles::build_all_vehicle_glbs;
 use crate::world::{
@@ -29,94 +44,148 @@ use crate::world::{
 
 /// Map stem for the 128-player showcase world.
 pub const IRON_VALLEY_MAP_NAME: &str = "iron_valley";
-/// Half-extent of the `16,384 × 16,384` Quake-unit battlefield (`[-8192, +8192]`).
-pub const IRON_VALLEY_HALF_EXTENT: f32 = 8_192.0;
-/// Side length of each tile in the `2 × 2` heightfield grid (`8,192 × 8,192`).
-pub const IRON_VALLEY_TILE_SIZE: f32 = 8_192.0;
-/// Sample resolution per tile axis (`65 × 65` = `128`-unit grid spacing).
-pub const IRON_VALLEY_TILE_RES: u32 = 65;
+/// Half-extent of the `49,152 × 49,152` Quake-unit battlefield (`[-24576, +24576]`).
+pub const IRON_VALLEY_HALF_EXTENT: f32 = 24_576.0;
+/// Heightfield tiles per axis (`4 × 4` grid).
+pub const IRON_VALLEY_TILES_PER_AXIS: usize = 4;
+/// Side length of each tile in the `4 × 4` heightfield grid (`12,288 × 12,288`).
+pub const IRON_VALLEY_TILE_SIZE: f32 = 12_288.0;
+/// Sample resolution per tile axis (`193 × 193` = `64`-unit grid spacing).
+pub const IRON_VALLEY_TILE_RES: u32 = 193;
 /// Minimum heightfield Z elevation mapped to `0`.
-pub const IRON_VALLEY_MIN_Z: f32 = -192.0;
+pub const IRON_VALLEY_MIN_Z: f32 = -512.0;
 /// Maximum heightfield Z elevation mapped to `u16::MAX`.
-pub const IRON_VALLEY_MAX_Z: f32 = 1_024.0;
+pub const IRON_VALLEY_MAX_Z: f32 = 3_584.0;
 
-const PROP_BUNKER_PATH: &str = "models/props/iron_valley/bunker_bastion.glb";
-const PROP_BARRIER_PATH: &str = "models/props/iron_valley/sandbag_wall.glb";
-const PROP_TOWER_PATH: &str = "models/props/iron_valley/watchtower.glb";
+const COMMAND_MAP_PATH: &str = "levelshots/iron_valley_cc.tga";
+const COVER_SHADER: &str = "textures/common/col_concrete";
 
 const IRON_VALLEY_ARENA_SCRIPT: &str = "{\n\
     map             \"iron_valley\"\n\
-    longname        \"Iron Valley (128p Showcase)\"\n\
+    longname        \"Iron Valley\"\n\
     type            \"wolfmp wolfsw wolflms\"\n\
-    timelimit       30\n\
-    axisRespawnTime     15\n\
-    alliedRespawnTime   15\n\
-    briefing        \"128-player ETGold Native showcase across a 2x2 tiled river valley with five linked territory sectors, armored crossings, and original props.\"\n\
+    timelimit       45\n\
+    axisRespawnTime     20\n\
+    alliedRespawnTime   20\n\
+    briefing        \"128-player ETGold Native showcase: a 49,152-unit river valley of rolling hills, forests and ridges. Fight from the HQ plateaus through Westbrook, Kesselfeld, Hollow Farm and Eastvale, across the three Millford bridges, for Radar Hill and the Rail Depot. Tanks and trucks on every road.\"\n\
     axiswintext     \"Axis forces secured Iron Valley.\"\n\
     alliedwintext   \"Allied forces liberated Iron Valley.\"\n\
     mapposition_x   500\n\
     mapposition_y   500\n\
 }\n";
 
+static TERRAIN: OnceLock<Terrain> = OnceLock::new();
+
+fn iron_valley_terrain() -> &'static Terrain {
+    TERRAIN.get_or_init(terrain::build_terrain)
+}
+
+/// Deterministic Z-up ground height of **Iron Valley** at world `(x, y)` (bilinear over the
+/// quantised heightfield samples shared by all `16` tiles).
+#[must_use]
+pub fn iron_valley_height(x: f32, y: f32) -> f32 {
+    iron_valley_terrain().height.sample(x, y)
+}
+
 /// Compile the original 128-player **Iron Valley** showcase world (`.egw`) and all bundled
-/// heightfields, original `.glb` props, vehicle models, and `.arena` metadata.
+/// heightfields, splat maps, textures, command map, original `.glb` props, vehicle models, and
+/// `.arena` metadata.
 pub fn compile_iron_valley() -> Result<CompiledWorld, String> {
-    let tiles = build_iron_valley_tiles();
-    let map_source = build_iron_valley_trenchbroom_map();
-    let instances = build_iron_valley_instances();
+    let t = iron_valley_terrain();
+    let mut layout = Layout::default();
+    build_map_source(t, &mut layout);
+    let scattered = scatter::scatter(t, &layout.keep_out);
+    let instances = build_instances(t, &scattered);
+    tracing::info!(
+        plots = t.plots.len(),
+        scattered = scattered.len(),
+        instances = instances.len(),
+        bridges = t.bridges.len(),
+        min_road_normal_z = t.min_road_normal_z(),
+        "iron_valley layout"
+    );
+
+    let prop_glbs = props::build_prop_glbs()?;
+    let model_sources: BTreeMap<String, Vec<u8>> = prop_glbs.iter().cloned().collect();
+
+    let layer_names: Vec<String> = textures::LAYERS
+        .iter()
+        .map(|l| textures::material_name(l))
+        .collect();
+    let mut tiles = Vec::with_capacity(16);
+    let mut splats = Vec::with_capacity(16);
+    let per = IRON_VALLEY_TILE_RES as usize - 1;
+    let span = IRON_VALLEY_MAX_Z - IRON_VALLEY_MIN_Z;
+    for ty in 0..IRON_VALLEY_TILES_PER_AXIS {
+        for tx in 0..IRON_VALLEY_TILES_PER_AXIS {
+            let idx = ty * IRON_VALLEY_TILES_PER_AXIS + tx;
+            let origin = Vec2::new(
+                -IRON_VALLEY_HALF_EXTENT + tx as f32 * IRON_VALLEY_TILE_SIZE,
+                -IRON_VALLEY_HALF_EXTENT + ty as f32 * IRON_VALLEY_TILE_SIZE,
+            );
+            let res = IRON_VALLEY_TILE_RES as usize;
+            let mut samples = Vec::with_capacity(res * res);
+            for j in 0..res {
+                for i in 0..res {
+                    let z = t.height.at(tx * per + i, ty * per + j);
+                    let norm = ((z - IRON_VALLEY_MIN_Z) / span).clamp(0.0, 1.0);
+                    samples.push((norm * f32::from(u16::MAX)).round() as u16);
+                }
+            }
+            let splat_path = format!("maps/{IRON_VALLEY_MAP_NAME}/splat_{idx}.tga");
+            splats.push((
+                splat_path.clone(),
+                textures::build_splat(t, origin, IRON_VALLEY_TILE_SIZE),
+            ));
+            tiles.push(HeightfieldTileInput {
+                origin_xy: origin.to_array(),
+                tile_size: IRON_VALLEY_TILE_SIZE,
+                min_z: IRON_VALLEY_MIN_Z,
+                max_z: IRON_VALLEY_MAX_Z,
+                resolution: IRON_VALLEY_TILE_RES,
+                samples,
+                surface_flags: SURF_GRAVEL | SURF_GRASS,
+                splat_path: Some(splat_path),
+                material_layers: layer_names.clone(),
+            });
+        }
+    }
+    debug_assert_eq!(GRID_N, IRON_VALLEY_TILES_PER_AXIS * per + 1);
+
+    let materials = textures::LAYERS
+        .iter()
+        .map(|l| EgwMaterialRef {
+            name: textures::material_name(l),
+            ktx2_path: None,
+            fallback_path: textures::layer_texture_path(l),
+            normal_ktx2_path: None,
+            normal_fallback_path: None,
+        })
+        .collect();
 
     let input = WorldCompileInput {
         name: IRON_VALLEY_MAP_NAME.to_owned(),
-        trenchbroom_map: Some(map_source),
+        trenchbroom_map: Some(layout.map_source),
         heightfields: tiles,
         instances,
         sun: EgwSunLight {
-            direction: [-0.42, -0.36, -0.833],
+            direction: [-0.46, -0.37, -0.81],
             color: [1.0, 0.95, 0.86],
             intensity: 3.1,
             ambient: [0.22, 0.25, 0.31],
         },
         command_map: Some(EgwCommandMap {
-            image_path: "levelshots/iron_valley_cc.tga".to_owned(),
+            image_path: COMMAND_MAP_PATH.to_owned(),
             world_mins_xy: [-IRON_VALLEY_HALF_EXTENT, -IRON_VALLEY_HALF_EXTENT],
             world_maxs_xy: [IRON_VALLEY_HALF_EXTENT, IRON_VALLEY_HALF_EXTENT],
         }),
-        materials: vec![
-            EgwMaterialRef {
-                name: "terrain/iron_valley_dirt".to_owned(),
-                ktx2_path: Some("textures/iron_valley/dirt.ktx2".to_owned()),
-                fallback_path: "textures/iron_valley/dirt.tga".to_owned(),
-                normal_ktx2_path: Some("textures/iron_valley/dirt_n.ktx2".to_owned()),
-                normal_fallback_path: Some("textures/iron_valley/dirt_n.tga".to_owned()),
-            },
-            EgwMaterialRef {
-                name: "terrain/iron_valley_grass".to_owned(),
-                ktx2_path: Some("textures/iron_valley/grass.ktx2".to_owned()),
-                fallback_path: "textures/iron_valley/grass.tga".to_owned(),
-                normal_ktx2_path: None,
-                normal_fallback_path: None,
-            },
-            EgwMaterialRef {
-                name: "terrain/iron_valley_rock".to_owned(),
-                ktx2_path: Some("textures/iron_valley/rock.ktx2".to_owned()),
-                fallback_path: "textures/iron_valley/rock.tga".to_owned(),
-                normal_ktx2_path: None,
-                normal_fallback_path: None,
-            },
-        ],
+        materials,
         generate_preview_glb: false,
+        model_sources,
+        model_search_dirs: Vec::new(),
     };
 
     let mut compiled = compile_world(&input)?;
-    compiled.manifest.territories = build_iron_valley_territories();
-    compiled.manifest.territory_links = build_iron_valley_territory_links();
-    compiled.manifest_toml = compiled
-        .manifest
-        .to_manifest_string()
-        .map_err(|e| format!("failed to serialize iron_valley .egw manifest: {e}"))?;
-    compiled.manifest = EgwManifest::parse(&compiled.manifest_toml)
-        .map_err(|e| format!("iron_valley .egw manifest failed validation: {e}"))?;
-
     compiled.extra_files.push((
         "scripts/iron_valley.arena".to_owned(),
         IRON_VALLEY_ARENA_SCRIPT.as_bytes().to_vec(),
@@ -129,16 +198,15 @@ pub fn compile_iron_valley() -> Result<CompiledWorld, String> {
             .extra_files
             .push((bundle.lod1_path, bundle.lod1_bytes));
     }
+    compiled.extra_files.extend(prop_glbs);
     compiled
         .extra_files
-        .push((PROP_BUNKER_PATH.to_owned(), build_bunker_bastion_glb()?));
-    compiled
-        .extra_files
-        .push((PROP_BARRIER_PATH.to_owned(), build_sandbag_wall_glb()?));
-    compiled
-        .extra_files
-        .push((PROP_TOWER_PATH.to_owned(), build_watchtower_glb()?));
-
+        .extend(textures::build_layer_textures());
+    compiled.extra_files.extend(splats);
+    compiled.extra_files.push((
+        COMMAND_MAP_PATH.to_owned(),
+        textures::build_command_map(t, &scattered),
+    ));
     Ok(compiled)
 }
 
@@ -153,532 +221,452 @@ pub fn build_iron_valley_showcase_pk3(out_dir: &Path) -> Result<PathBuf, ModkitE
     Ok(report.pk3)
 }
 
-/// Deterministic Z-up elevation function for **Iron Valley** (`16,384 × 16,384` Quake units).
-///
-/// Continuous across tile boundaries (`x = 0`, `y = 0`) so all four tiles share identical border
-/// height samples.
-#[must_use]
-pub fn iron_valley_height(x: f32, y: f32) -> f32 {
-    let y_rim_t = ((y.abs() - 4_200.0) / 3_992.0).clamp(0.0, 1.0);
-    let valley_walls = y_rim_t * y_rim_t * 780.0;
+#[derive(Default)]
+struct Layout {
+    map_source: String,
+    /// Scatter keep-out circles (spawns, vehicle pads, capture points, cover walls).
+    keep_out: Vec<(Vec2, f32)>,
+}
 
-    let x_rim_t = ((x.abs() - 7_200.0) / 992.0).clamp(0.0, 1.0);
-    let end_walls = x_rim_t * x_rim_t * 320.0;
+/// Territory region: `(id, display name, mins_xy, maxs_xy, hq team)`.
+type TerritoryDef = (
+    &'static str,
+    &'static str,
+    [f32; 2],
+    [f32; 2],
+    Option<&'static str>,
+);
 
-    // Gentle meandering river valley down the center (`x ≈ 0`).
-    let river_center = 640.0 * (y / 3_200.0).sin();
-    let river_dx = (x - river_center).abs();
-    let river_t = (1.0 - river_dx / 960.0).clamp(0.0, 1.0);
-    let river_dip = -(river_t * river_t * (3.0 - 2.0 * river_t)) * 112.0;
+const TERRITORIES: [TerritoryDef; 9] = [
+    (
+        "axis_hq",
+        "Axis Headquarters",
+        [-24_576.0, -6_000.0],
+        [-16_000.0, 6_000.0],
+        Some("axis"),
+    ),
+    (
+        "westbrook",
+        "Westbrook Village",
+        [-16_000.0, 4_000.0],
+        [-6_000.0, 14_000.0],
+        None,
+    ),
+    (
+        "kesselfeld",
+        "Kesselfeld Farm",
+        [-16_000.0, -14_000.0],
+        [-6_000.0, -4_000.0],
+        None,
+    ),
+    (
+        "radar_hill",
+        "Radar Hill",
+        [-4_000.0, 10_500.0],
+        [6_000.0, 22_000.0],
+        None,
+    ),
+    (
+        "millford",
+        "Millford Crossing",
+        [-6_000.0, -5_000.0],
+        [6_000.0, 5_000.0],
+        None,
+    ),
+    (
+        "rail_depot",
+        "Rail Depot",
+        [-6_000.0, -22_000.0],
+        [4_000.0, -10_500.0],
+        None,
+    ),
+    (
+        "hollow_farm",
+        "Hollow Farm",
+        [6_000.0, 4_000.0],
+        [16_000.0, 14_000.0],
+        None,
+    ),
+    (
+        "eastvale",
+        "Eastvale Village",
+        [6_000.0, -14_000.0],
+        [16_000.0, -4_000.0],
+        None,
+    ),
+    (
+        "allies_hq",
+        "Allied Headquarters",
+        [16_000.0, -6_000.0],
+        [24_576.0, 6_000.0],
+        Some("allies"),
+    ),
+];
 
-    // Contested mid-field flanking hills around `|x| ≈ 2800`.
-    let ridge_env = (1.0 - ((x.abs() - 2_800.0).abs() / 2_200.0)).clamp(0.0, 1.0);
-    let ridge_wave = 140.0 * ((y / 2_200.0) * std::f32::consts::PI).cos().abs() * ridge_env;
+const TERRITORY_LINKS: [(&str, &str); 16] = [
+    ("axis_hq", "westbrook"),
+    ("axis_hq", "kesselfeld"),
+    ("axis_hq", "millford"),
+    ("westbrook", "radar_hill"),
+    ("westbrook", "millford"),
+    ("kesselfeld", "rail_depot"),
+    ("kesselfeld", "millford"),
+    ("radar_hill", "millford"),
+    ("rail_depot", "millford"),
+    ("radar_hill", "hollow_farm"),
+    ("rail_depot", "eastvale"),
+    ("millford", "hollow_farm"),
+    ("millford", "eastvale"),
+    ("hollow_farm", "allies_hq"),
+    ("eastvale", "allies_hq"),
+    ("millford", "allies_hq"),
+];
 
-    // Grade the three east-west crossing corridors (`y = -2600, 0, +2600`) for vehicle access.
-    let mut lane_mask = 1.0f32;
-    for lane_y in [-2_600.0f32, 0.0, 2_600.0] {
-        let t = ((y - lane_y).abs() - 260.0) / 420.0;
-        let s = smoothstep01(t);
-        lane_mask = lane_mask.min(s);
+/// Contested capture site: `(territory, site, road, point name)`.
+type CaptureSite = (&'static str, &'static str, &'static str, &'static str);
+
+const CAPTURE_SITES: [CaptureSite; 8] = [
+    ("westbrook", "westbrook", "north_road", "A"),
+    ("kesselfeld", "kesselfeld", "south_road", "A"),
+    ("radar_hill", "radar_hill", "radar_track", "A"),
+    ("millford", "millford_w", "highway", "A"),
+    ("millford", "millford_e", "highway", "B"),
+    ("rail_depot", "rail_depot", "depot_track", "A"),
+    ("hollow_farm", "hollow_farm", "north_road", "A"),
+    ("eastvale", "eastvale", "south_road", "A"),
+];
+
+fn fmt_f(v: f32) -> String {
+    let r = (v * 100.0).round() / 100.0;
+    if r == 0.0 {
+        "0".to_owned()
+    } else {
+        format!("{r}")
     }
-
-    let blended_river = river_dip * lane_mask;
-    let blended_ridges = ridge_wave * (0.25 + 0.75 * lane_mask);
-    let raw_height = (16.0 + valley_walls + end_walls + blended_river + blended_ridges)
-        .clamp(IRON_VALLEY_MIN_Z, IRON_VALLEY_MAX_Z);
-
-    // Flatten opposing Axis (west) and Allies (east) HQ staging plateaus to `z = 16.0`.
-    let hq_blend = |center_x: f32| -> f32 {
-        let dx = ((x - center_x).abs() - 1_100.0).max(0.0);
-        let dy = (y.abs() - 2_200.0).max(0.0);
-        let dist = dx.hypot(dy);
-        smoothstep01(dist / 768.0)
-    };
-    let hq_mask = hq_blend(-6_000.0).min(hq_blend(6_000.0));
-    (16.0 + (raw_height - 16.0) * hq_mask).clamp(IRON_VALLEY_MIN_Z, IRON_VALLEY_MAX_Z)
 }
 
-fn smoothstep01(x: f32) -> f32 {
-    let t = x.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn build_iron_valley_tiles() -> Vec<HeightfieldTileInput> {
-    let origins = [
-        [-IRON_VALLEY_HALF_EXTENT, -IRON_VALLEY_HALF_EXTENT],
-        [0.0, -IRON_VALLEY_HALF_EXTENT],
-        [-IRON_VALLEY_HALF_EXTENT, 0.0],
-        [0.0, 0.0],
+/// Oriented box brush (yaw about +Z) in TrenchBroom Quake 3 format: three points per face,
+/// clockwise seen from outside, so `(p2 - p0) x (p1 - p0)` is the outward normal.
+fn push_obb_brush(out: &mut String, center: Vec3, half: Vec3, yaw: f32, shader: &str) {
+    let u = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+    let v = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
+    let z = Vec3::Z;
+    // (outward normal axis, offset, t1, t2) with t1 x t2 = normal.
+    let faces = [
+        (u * half.x, v, z),
+        (-u * half.x, z, v),
+        (v * half.y, z, u),
+        (-v * half.y, u, z),
+        (z * half.z, u, v),
+        (-z * half.z, v, u),
     ];
-    let layers = vec![
-        "terrain/iron_valley_dirt".to_owned(),
-        "terrain/iron_valley_grass".to_owned(),
-        "terrain/iron_valley_rock".to_owned(),
-    ];
-    let res = IRON_VALLEY_TILE_RES;
-    let span = IRON_VALLEY_MAX_Z - IRON_VALLEY_MIN_Z;
-
-    origins
-        .into_iter()
-        .map(|origin_xy| {
-            let mut samples = Vec::with_capacity((res * res) as usize);
-            for iy in 0..res {
-                let v = iy as f32 / (res - 1) as f32;
-                let wy = origin_xy[1] + v * IRON_VALLEY_TILE_SIZE;
-                for ix in 0..res {
-                    let u = ix as f32 / (res - 1) as f32;
-                    let wx = origin_xy[0] + u * IRON_VALLEY_TILE_SIZE;
-                    let z = iron_valley_height(wx, wy).clamp(IRON_VALLEY_MIN_Z, IRON_VALLEY_MAX_Z);
-                    let norm = ((z - IRON_VALLEY_MIN_Z) / span).clamp(0.0, 1.0);
-                    samples.push((norm * f32::from(u16::MAX)).round() as u16);
-                }
-            }
-            HeightfieldTileInput {
-                origin_xy,
-                tile_size: IRON_VALLEY_TILE_SIZE,
-                min_z: IRON_VALLEY_MIN_Z,
-                max_z: IRON_VALLEY_MAX_Z,
-                resolution: res,
-                samples,
-                surface_flags: SURF_GRAVEL | SURF_GRASS,
-                splat_path: None,
-                material_layers: layers.clone(),
-            }
-        })
-        .collect()
-}
-
-fn build_iron_valley_territories() -> Vec<EgwTerritoryRegion> {
-    vec![
-        EgwTerritoryRegion {
-            id: "axis_hq".to_owned(),
-            name: "Axis West Depot".to_owned(),
-            mins: [-8_192.0, -4_096.0, -256.0],
-            maxs: [-4_400.0, 4_096.0, 1_280.0],
-            is_hq_team: Some("axis".to_owned()),
-        },
-        EgwTerritoryRegion {
-            id: "north_ridge".to_owned(),
-            name: "North Radar Ridge".to_owned(),
-            mins: [-3_600.0, 1_600.0, -256.0],
-            maxs: [3_600.0, 5_600.0, 1_280.0],
-            is_hq_team: None,
-        },
-        EgwTerritoryRegion {
-            id: "central_bridge".to_owned(),
-            name: "Iron Valley Bridge".to_owned(),
-            mins: [-3_200.0, -1_600.0, -256.0],
-            maxs: [3_200.0, 1_600.0, 1_280.0],
-            is_hq_team: None,
-        },
-        EgwTerritoryRegion {
-            id: "south_depot".to_owned(),
-            name: "South Rail Yard".to_owned(),
-            mins: [-3_600.0, -5_600.0, -256.0],
-            maxs: [3_600.0, -1_600.0, 1_280.0],
-            is_hq_team: None,
-        },
-        EgwTerritoryRegion {
-            id: "allies_hq".to_owned(),
-            name: "Allies East Airfield".to_owned(),
-            mins: [4_400.0, -4_096.0, -256.0],
-            maxs: [8_192.0, 4_096.0, 1_280.0],
-            is_hq_team: Some("allies".to_owned()),
-        },
-    ]
-}
-
-fn build_iron_valley_territory_links() -> Vec<(String, String)> {
-    [
-        ("axis_hq", "north_ridge"),
-        ("axis_hq", "central_bridge"),
-        ("axis_hq", "south_depot"),
-        ("north_ridge", "central_bridge"),
-        ("central_bridge", "south_depot"),
-        ("north_ridge", "allies_hq"),
-        ("central_bridge", "allies_hq"),
-        ("south_depot", "allies_hq"),
-    ]
-    .into_iter()
-    .map(|(a, b)| (a.to_owned(), b.to_owned()))
-    .collect()
-}
-
-fn build_iron_valley_trenchbroom_map() -> String {
-    let mut out = String::new();
-    out.push_str("// Original ETGold Iron Valley 128p showcase geometry (#56)\n{\n");
-    out.push_str("\"classname\" \"worldspawn\"\n");
-    out.push_str("\"message\" \"Iron Valley\"\n");
-
-    // Concrete cover walls & bridge parapets rooted cleanly into the terrain.
-    for (cx, cy, hx, hy, height) in [
-        // Central Iron Bridge parapets (y = +-280, open lane between)
-        (-360.0f32, 280.0f32, 320.0f32, 32.0f32, 96.0f32),
-        (360.0, 280.0, 320.0, 32.0, 96.0),
-        (-360.0, -280.0, 320.0, 32.0, 96.0),
-        (360.0, -280.0, 320.0, 32.0, 96.0),
-        // Sector cover bastions (north_ridge, central_bridge approaches, south_depot)
-        (-1_400.0, 2_600.0, 48.0, 220.0, 112.0),
-        (1_400.0, 2_600.0, 48.0, 220.0, 112.0),
-        (-1_500.0, 0.0, 48.0, 240.0, 128.0),
-        (1_500.0, 0.0, 48.0, 240.0, 128.0),
-        (-1_400.0, -2_600.0, 48.0, 220.0, 112.0),
-        (1_400.0, -2_600.0, 48.0, 220.0, 112.0),
-        // HQ motor-pool blast walls
-        (-5_050.0, 1_650.0, 384.0, 48.0, 144.0),
-        (-5_050.0, -1_650.0, 384.0, 48.0, 144.0),
-        (5_050.0, 1_650.0, 384.0, 48.0, 144.0),
-        (5_050.0, -1_650.0, 384.0, 48.0, 144.0),
-    ] {
-        let base_z = iron_valley_height(cx, cy);
-        push_axis_box_brush(
-            &mut out,
-            [cx - hx, cy - hy, base_z - 32.0],
-            [cx + hx, cy + hy, base_z + height],
-            "textures/common/col_concrete",
+    out.push_str("{\n");
+    for (offset, t1, t2) in faces {
+        let p0 = center + offset;
+        let p1 = p0 + t2 * 64.0;
+        let p2 = p0 + t1 * 64.0;
+        let _ = writeln!(
+            out,
+            "( {} {} {} ) ( {} {} {} ) ( {} {} {} ) {shader} 0 0 0 1 1",
+            fmt_f(p0.x),
+            fmt_f(p0.y),
+            fmt_f(p0.z),
+            fmt_f(p1.x),
+            fmt_f(p1.y),
+            fmt_f(p1.z),
+            fmt_f(p2.x),
+            fmt_f(p2.y),
+            fmt_f(p2.z),
         );
     }
     out.push_str("}\n");
-
-    // 64 Axis spawns (8x8 grid on west HQ plateau) + 64 Allies spawns (8x8 grid on east HQ).
-    for row in 0..8 {
-        let y = -1_400 + row * 400;
-        for col in 0..8 {
-            let axis_x = -6_850 + col * 150;
-            let axis_z = (iron_valley_height(axis_x as f32, y as f32) + 32.0).round() as i32;
-            push_point_entity(&mut out, "team_CTF_redspawn", axis_x, y, axis_z, 0);
-
-            let allies_x = 5_800 + col * 150;
-            let allies_z = (iron_valley_height(allies_x as f32, y as f32) + 32.0).round() as i32;
-            push_point_entity(&mut out, "team_CTF_bluespawn", allies_x, y, allies_z, 180);
-        }
-    }
-
-    // Deathmatch & intermission spawns.
-    for (x, y, angle) in [
-        (-5_100, 0, 0),
-        (5_100, 0, 180),
-        (0, -2_600, 90),
-        (0, 2_600, 270),
-    ] {
-        let z = (iron_valley_height(x as f32, y as f32) + 32.0).round() as i32;
-        push_point_entity(&mut out, "info_player_deathmatch", x, y, z, angle);
-    }
-    push_point_entity(&mut out, "info_player_intermission", 0, -3_400, 520, 90);
-
-    // Axis & Allies drivable tank and transport truck spawn pads.
-    for (vtype, team, x, y, angle) in [
-        ("tank", "axis", -5_300, -700, 0),
-        ("tank", "axis", -5_300, 700, 0),
-        ("transport_truck", "axis", -5_450, -1_300, 0),
-        ("transport_truck", "axis", -5_450, 1_300, 0),
-        ("tank", "allies", 5_300, -700, 180),
-        ("tank", "allies", 5_300, 700, 180),
-        ("transport_truck", "allies", 5_450, -1_300, 180),
-        ("transport_truck", "allies", 5_450, 1_300, 180),
-    ] {
-        let z = (iron_valley_height(x as f32, y as f32) + 8.0).round() as i32;
-        out.push_str(&format!(
-            "{{\n\"classname\" \"vehicle_spawn\"\n\"vehicle_type\" \"{vtype}\"\n\
-             \"team\" \"{team}\"\n\"respawn_time\" \"30\"\n\"origin\" \"{x} {y} {z}\"\n\
-             \"angle\" \"{angle}\"\n}}\n"
-        ));
-    }
-
-    out
 }
 
-fn push_point_entity(out: &mut String, classname: &str, x: i32, y: i32, z: i32, angle: i32) {
-    out.push_str(&format!(
-        "{{\n\"classname\" \"{classname}\"\n\"origin\" \"{x} {y} {z}\"\n\
-         \"angle\" \"{angle}\"\n}}\n"
-    ));
-}
-
-fn build_iron_valley_instances() -> Vec<EgwInstance> {
-    let placements: &[(&str, f32, f32, f32, u32, bool)] = &[
-        // Axis HQ bunkers & watchtowers (cluster 0)
-        (PROP_BUNKER_PATH, -4_850.0, -900.0, 0.0, 0, true),
-        (PROP_BUNKER_PATH, -4_850.0, 900.0, 0.0, 0, true),
-        (PROP_TOWER_PATH, -5_600.0, -2_050.0, 45.0, 0, false),
-        (PROP_TOWER_PATH, -5_600.0, 2_050.0, -45.0, 0, false),
-        // North Radar Ridge sector (cluster 1)
-        (PROP_BUNKER_PATH, 0.0, 2_950.0, 90.0, 1, true),
-        (PROP_BARRIER_PATH, -900.0, 2_400.0, 15.0, 1, true),
-        (PROP_BARRIER_PATH, 900.0, 2_400.0, -15.0, 1, true),
-        (PROP_TOWER_PATH, 0.0, 3_400.0, 270.0, 1, false),
-        // Central Iron Valley Bridge sector (cluster 2)
-        (PROP_BUNKER_PATH, -1_150.0, 420.0, 0.0, 2, true),
-        (PROP_BUNKER_PATH, 1_150.0, -420.0, 180.0, 2, true),
-        (PROP_BARRIER_PATH, -1_950.0, -320.0, 0.0, 2, true),
-        (PROP_BARRIER_PATH, -1_950.0, 320.0, 0.0, 2, true),
-        (PROP_BARRIER_PATH, 1_950.0, -320.0, 180.0, 2, true),
-        (PROP_BARRIER_PATH, 1_950.0, 320.0, 180.0, 2, true),
-        // South Rail Yard sector (cluster 3)
-        (PROP_BUNKER_PATH, 0.0, -2_950.0, 270.0, 3, true),
-        (PROP_BARRIER_PATH, -900.0, -2_400.0, -15.0, 3, true),
-        (PROP_BARRIER_PATH, 900.0, -2_400.0, 15.0, 3, true),
-        (PROP_TOWER_PATH, 0.0, -3_400.0, 90.0, 3, false),
-        // Allies HQ bunkers & watchtowers (cluster 4)
-        (PROP_BUNKER_PATH, 4_850.0, -900.0, 180.0, 4, true),
-        (PROP_BUNKER_PATH, 4_850.0, 900.0, 180.0, 4, true),
-        (PROP_TOWER_PATH, 5_600.0, -2_050.0, 135.0, 4, false),
-        (PROP_TOWER_PATH, 5_600.0, 2_050.0, -135.0, 4, false),
-    ];
-
-    placements
+/// Wall brush standing on the terrain: bottom sunk below the lowest sample, top `height` above
+/// the mean ground.
+fn push_ground_wall(t: &Terrain, out: &mut String, obb: &Obb, height: f32) {
+    let samples = obb.samples();
+    let lo = samples
         .iter()
-        .map(
-            |&(model_path, x, y, yaw_deg, cluster, occluder)| EgwInstance {
-                model_path: model_path.to_owned(),
-                origin: [x, y, iron_valley_height(x, y)],
-                angles_deg: [0.0, yaw_deg, 0.0],
-                scale: 1.0,
-                hlod_cluster: Some(cluster),
-                gameplay_occluder: occluder,
-                portal_area: -1,
-                lod_models: Vec::new(),
-            },
-        )
-        .collect()
+        .map(|p| t.height.sample(p.x, p.y))
+        .fold(f32::INFINITY, f32::min);
+    let mean = samples
+        .iter()
+        .map(|p| t.height.sample(p.x, p.y))
+        .sum::<f32>()
+        / samples.len() as f32;
+    let z0 = lo - 32.0;
+    let z1 = mean + height;
+    let yaw = obb.u.y.atan2(obb.u.x);
+    push_obb_brush(
+        out,
+        obb.c.extend((z0 + z1) * 0.5),
+        Vec3::new(obb.half.x, obb.half.y, (z1 - z0) * 0.5),
+        yaw,
+        COVER_SHADER,
+    );
 }
 
-fn push_axis_box_brush(out: &mut String, mins: [f32; 3], maxs: [f32; 3], shader: &str) {
-    let [x0, y0, z0] = mins;
-    let [x1, y1, z1] = maxs;
+fn push_entity(out: &mut String, props: &[(&str, String)]) {
     out.push_str("{\n");
-    // +X (x = x1)
-    out.push_str(&format!(
-        "( {x1} {y0} {z0} ) ( {x1} {y0} {z1} ) ( {x1} {y1} {z0} ) {shader} 0 0 0 1 1\n"
-    ));
-    // -X (x = x0)
-    out.push_str(&format!(
-        "( {x0} {y0} {z0} ) ( {x0} {y1} {z0} ) ( {x0} {y0} {z1} ) {shader} 0 0 0 1 1\n"
-    ));
-    // +Y (y = y1)
-    out.push_str(&format!(
-        "( {x0} {y1} {z0} ) ( {x1} {y1} {z0} ) ( {x0} {y1} {z1} ) {shader} 0 0 0 1 1\n"
-    ));
-    // -Y (y = y0)
-    out.push_str(&format!(
-        "( {x0} {y0} {z0} ) ( {x0} {y0} {z1} ) ( {x1} {y0} {z0} ) {shader} 0 0 0 1 1\n"
-    ));
-    // +Z (z = z1)
-    out.push_str(&format!(
-        "( {x0} {y0} {z1} ) ( {x0} {y1} {z1} ) ( {x1} {y0} {z1} ) {shader} 0 0 0 1 1\n"
-    ));
-    // -Z (z = z0)
-    out.push_str(&format!(
-        "( {x0} {y0} {z0} ) ( {x1} {y0} {z0} ) ( {x0} {y1} {z0} ) {shader} 0 0 0 1 1\n"
-    ));
+    for (k, v) in props {
+        let _ = writeln!(out, "\"{k}\" \"{v}\"");
+    }
     out.push_str("}\n");
 }
 
-// -----------------------------------------------------------------------------
-// Original procedural glTF 2.0 (.glb) static prop builders (id Tech 3 Z-up -> glTF +Y up)
-// -----------------------------------------------------------------------------
-
-fn build_bunker_bastion_glb() -> Result<Vec<u8>, String> {
-    build_box_composite_glb(
-        "bunker_bastion",
-        "concrete_dark",
-        [0.36, 0.36, 0.34, 1.0],
-        &[
-            // Main bunker plinth + roof slab with open firing slit
-            (Vec3::new(-96.0, -96.0, -16.0), Vec3::new(96.0, 96.0, 52.0)),
-            (
-                Vec3::new(-104.0, -104.0, 88.0),
-                Vec3::new(104.0, 104.0, 116.0),
-            ),
-            (Vec3::new(-96.0, -96.0, 52.0), Vec3::new(-56.0, -56.0, 88.0)),
-            (Vec3::new(56.0, -96.0, 52.0), Vec3::new(96.0, -56.0, 88.0)),
-            (Vec3::new(-96.0, 56.0, 52.0), Vec3::new(-56.0, 96.0, 88.0)),
-            (Vec3::new(56.0, 56.0, 52.0), Vec3::new(96.0, 96.0, 88.0)),
-        ],
-    )
+fn origin_str(p: Vec3) -> String {
+    format!("{} {} {}", p.x.round(), p.y.round(), p.z.round())
 }
 
-fn build_sandbag_wall_glb() -> Result<Vec<u8>, String> {
-    build_box_composite_glb(
-        "sandbag_wall",
-        "earth_canvas",
-        [0.44, 0.40, 0.31, 1.0],
+fn push_spawn(out: &mut String, classname: &str, p: Vec2, z_off: f32, angle: f32) {
+    let z = iron_valley_terrain().height.sample(p.x, p.y) + z_off;
+    push_entity(
+        out,
         &[
-            (
-                Vec3::new(-24.0, -128.0, -16.0),
-                Vec3::new(24.0, 128.0, 40.0),
-            ),
-            (Vec3::new(-18.0, -116.0, 40.0), Vec3::new(18.0, 116.0, 56.0)),
+            ("classname", classname.to_owned()),
+            ("origin", origin_str(p.extend(z))),
+            ("angle", format!("{}", angle.round())),
         ],
-    )
+    );
 }
 
-fn build_watchtower_glb() -> Result<Vec<u8>, String> {
-    build_box_composite_glb(
-        "watchtower",
-        "steel_olive",
-        [0.25, 0.28, 0.24, 1.0],
-        &[
-            // Four corner legs + elevated observation platform + roof canopy
-            (
-                Vec3::new(-64.0, -64.0, -16.0),
-                Vec3::new(-48.0, -48.0, 224.0),
-            ),
-            (Vec3::new(48.0, -64.0, -16.0), Vec3::new(64.0, -48.0, 224.0)),
-            (Vec3::new(-64.0, 48.0, -16.0), Vec3::new(-48.0, 64.0, 224.0)),
-            (Vec3::new(48.0, 48.0, -16.0), Vec3::new(64.0, 64.0, 224.0)),
-            (Vec3::new(-72.0, -72.0, 144.0), Vec3::new(72.0, 72.0, 160.0)),
-            (Vec3::new(-76.0, -76.0, 224.0), Vec3::new(76.0, 76.0, 238.0)),
-        ],
-    )
-}
+fn build_map_source(t: &Terrain, layout: &mut Layout) {
+    let out = &mut layout.map_source;
+    out.push_str("// Original ETGold Iron Valley 128p showcase geometry (#56, #85)\n{\n");
+    out.push_str("\"classname\" \"worldspawn\"\n\"message\" \"Iron Valley\"\n");
 
-fn build_box_composite_glb(
-    name: &str,
-    mat_name: &str,
-    base_color: [f32; 4],
-    boxes_et: &[(Vec3, Vec3)],
-) -> Result<Vec<u8>, String> {
-    let mut positions: Vec<[f32; 3]> = Vec::new();
-    let mut normals: Vec<[f32; 3]> = Vec::new();
-    let mut uvs: Vec<[f32; 2]> = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
+    // Bridges: deck, parapets and a centre pier over the river bed.
+    for b in &t.bridges {
+        let dir = (b.b - b.a).normalize_or_zero();
+        let yaw = dir.y.atan2(dir.x);
+        let len = (b.b - b.a).length();
+        let mid = (b.a + b.b) * 0.5;
+        let across = dir.perp();
+        push_obb_brush(
+            out,
+            mid.extend(b.deck_top - 20.0),
+            Vec3::new(len * 0.5, b.half_width, 20.0),
+            yaw,
+            COVER_SHADER,
+        );
+        for side in [-1.0f32, 1.0] {
+            push_obb_brush(
+                out,
+                (mid + across * side * (b.half_width + 12.0)).extend(b.deck_top + 4.0),
+                Vec3::new(len * 0.5, 12.0, 44.0),
+                yaw,
+                COVER_SHADER,
+            );
+        }
+        let pier_top = b.deck_top - 40.0;
+        let pier_bottom = b.bed_z - 48.0;
+        if pier_top > pier_bottom + 16.0 {
+            let along = (b.pier - b.a).dot(dir);
+            let c = b.a + dir * along;
+            push_obb_brush(
+                out,
+                c.extend((pier_top + pier_bottom) * 0.5),
+                Vec3::new(40.0, b.half_width - 32.0, (pier_top - pier_bottom) * 0.5),
+                yaw,
+                COVER_SHADER,
+            );
+        }
+    }
+    // HQ vehicle revetments and the depot loading platform (registered as obstacles).
+    for obb in terrain::hq_revetments() {
+        push_ground_wall(t, out, &obb, 96.0);
+    }
+    push_ground_wall(t, out, &terrain::depot_platform(), 40.0);
 
-    for &(lo, hi) in boxes_et {
-        // Convert id Tech 3 Z-up `(x, y, z)` to glTF `+Y` up `(x, z, -y)`.
-        let x0 = lo.x;
-        let x1 = hi.x;
-        let y0 = lo.z;
-        let y1 = hi.z;
-        let z0 = -hi.y;
-        let z1 = -lo.y;
+    // Waist-high cover walls flanking each contested square.
+    for (_, site_id, road_name, _) in CAPTURE_SITES {
+        let s = site(site_id);
+        let road = t.road(road_name);
+        let k0 = road.closest(s.center);
+        let tangent = road.tangent(k0);
+        let yaw = tangent.y.atan2(tangent.x);
+        for (along, side) in [
+            (-420.0f32, 1.0f32),
+            (380.0, -1.0),
+            (520.0, 1.0),
+            (-560.0, -1.0),
+        ] {
+            let p = road.points[k0]
+                + tangent * along
+                + tangent.perp() * side * (road.half_width + 150.0);
+            let obb = Obb::new(p, Vec2::new(128.0, 14.0), yaw);
+            let blocked = t.plots.iter().any(|pl| pl.obb().overlaps(&obb, 48.0))
+                || t.obstacles.iter().any(|o| o.overlaps(&obb, 48.0))
+                || t.road_clear.sample(p.x, p.y) < 60.0;
+            if !blocked {
+                push_ground_wall(t, out, &obb, 56.0);
+                layout.keep_out.push((p, 160.0));
+            }
+        }
+    }
+    out.push_str("}\n");
 
-        let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
-            (
-                [1.0, 0.0, 0.0],
-                [[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]],
-            ),
-            (
-                [-1.0, 0.0, 0.0],
-                [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]],
-            ),
-            (
-                [0.0, 1.0, 0.0],
-                [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]],
-            ),
-            (
-                [0.0, -1.0, 0.0],
-                [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
-            ),
-            (
-                [0.0, 0.0, 1.0],
-                [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
-            ),
-            (
-                [0.0, 0.0, -1.0],
-                [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]],
-            ),
+    // Territories, links and capture points.
+    for (id, name, lo, hi, hq) in TERRITORIES {
+        let mut props = vec![
+            ("classname", "territory_region".to_owned()),
+            ("region_id", id.to_owned()),
+            ("region_name", name.to_owned()),
+            ("mins", format!("{} {} -1024", lo[0], lo[1])),
+            ("maxs", format!("{} {} 4096", hi[0], hi[1])),
         ];
-
-        for (normal, quad) in faces {
-            let base = positions.len() as u32;
-            positions.extend_from_slice(&quad);
-            normals.extend_from_slice(&[normal; 4]);
-            uvs.extend_from_slice(&[[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
-            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        if let Some(team) = hq {
+            props.push(("is_hq_team", team.to_owned()));
+        }
+        push_entity(out, &props);
+    }
+    for (a, b) in TERRITORY_LINKS {
+        push_entity(
+            out,
+            &[
+                ("classname", "territory_link".to_owned()),
+                ("from_region", a.to_owned()),
+                ("to_region", b.to_owned()),
+            ],
+        );
+    }
+    for (region, site_id, road_name, point) in CAPTURE_SITES {
+        let c = site(site_id).center;
+        let z = t.height.sample(c.x, c.y) + 32.0;
+        push_entity(
+            out,
+            &[
+                ("classname", "territory_capture_point".to_owned()),
+                ("region_id", region.to_owned()),
+                ("point_name", point.to_owned()),
+                ("origin", origin_str(c.extend(z))),
+                ("radius", "420".to_owned()),
+            ],
+        );
+        layout.keep_out.push((c, 520.0));
+        // Neutral forward spawn cluster on the road through the square (usable by the owner).
+        let road = t.road(road_name);
+        let k0 = road.closest(c);
+        let tangent = road.tangent(k0);
+        let angle = tangent.y.atan2(tangent.x).to_degrees();
+        for j in 0..8 {
+            let along = ((j % 4) as f32 - 1.5) * 112.0;
+            let across = if j < 4 { -60.0 } else { 60.0 };
+            let p = road.points[k0] + tangent * along + tangent.perp() * across;
+            if t.plots.iter().any(|pl| pl.obb().contains(p, 48.0)) {
+                continue;
+            }
+            push_spawn(out, "info_player_deathmatch", p, 32.0, angle);
         }
     }
 
-    if positions.is_empty() || indices.is_empty() {
-        return Err(format!("prop '{name}' has no geometry"));
+    // HQ spawns (8 x 8 per team) and vehicle pads (3 tanks + 3 trucks per team).
+    for (team, class, sign) in [
+        ("axis", "team_CTF_redspawn", -1.0f32),
+        ("allies", "team_CTF_bluespawn", 1.0),
+    ] {
+        let cx = sign * HQ_X;
+        let face = -sign;
+        let angle = if face > 0.0 { 0.0 } else { 180.0 };
+        for row in 0..8 {
+            for col in 0..8 {
+                let p = Vec2::new(
+                    cx + face * (-1_240.0 + col as f32 * 120.0),
+                    -420.0 + row as f32 * 120.0,
+                );
+                push_spawn(out, class, p, 32.0, angle);
+                layout.keep_out.push((p, 80.0));
+            }
+        }
+        for (vtype, ys) in [
+            ("tank", [-1_350.0f32, -1_750.0, -2_150.0]),
+            ("transport_truck", [1_350.0, 1_750.0, 2_150.0]),
+        ] {
+            for y in ys {
+                let p = Vec2::new(cx + face * 300.0, y);
+                let z = t.height.sample(p.x, p.y) + 8.0;
+                push_entity(
+                    out,
+                    &[
+                        ("classname", "vehicle_spawn".to_owned()),
+                        ("vehicle_type", vtype.to_owned()),
+                        ("team", team.to_owned()),
+                        ("respawn_time", "30".to_owned()),
+                        ("origin", origin_str(p.extend(z))),
+                        ("angle", format!("{angle}")),
+                    ],
+                );
+                layout.keep_out.push((p, 300.0));
+            }
+        }
     }
 
-    let mut pmin = Vec3::splat(f32::INFINITY);
-    let mut pmax = Vec3::splat(f32::NEG_INFINITY);
-    let mut bin = Vec::with_capacity(
-        positions.len() * 12 + normals.len() * 12 + uvs.len() * 8 + indices.len() * 4,
+    // Intermission camera overlooking Millford and the central bridge.
+    let cam = Vec2::new(-3_200.0, -3_000.0);
+    let cam_z = t.height.sample(cam.x, cam.y) + 900.0;
+    push_entity(
+        out,
+        &[
+            ("classname", "info_player_intermission".to_owned()),
+            ("origin", origin_str(cam.extend(cam_z))),
+            ("angle", "40".to_owned()),
+        ],
     );
-
-    let pos_offset = bin.len();
-    for &p in &positions {
-        let v = Vec3::from_array(p);
-        pmin = pmin.min(v);
-        pmax = pmax.max(v);
-        for c in p {
-            bin.extend_from_slice(&c.to_le_bytes());
-        }
-    }
-    let pos_len = bin.len() - pos_offset;
-
-    let norm_offset = bin.len();
-    for &n in &normals {
-        for c in n {
-            bin.extend_from_slice(&c.to_le_bytes());
-        }
-    }
-    let norm_len = bin.len() - norm_offset;
-
-    let uv_offset = bin.len();
-    for &uv in &uvs {
-        for c in uv {
-            bin.extend_from_slice(&c.to_le_bytes());
-        }
-    }
-    let uv_len = bin.len() - uv_offset;
-
-    let idx_offset = bin.len();
-    for &idx in &indices {
-        bin.extend_from_slice(&idx.to_le_bytes());
-    }
-    let idx_len = bin.len() - idx_offset;
-
-    while !bin.len().is_multiple_of(4) {
-        bin.push(0);
-    }
-
-    let [r, g, b, a] = base_color;
-    let json = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"etgold-modkit"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"name":"{name}","mesh":0}}],"materials":[{{"name":"{mat_name}","pbrMetallicRoughness":{{"baseColorFactor":[{r},{g},{b},{a}],"metallicFactor":0.15,"roughnessFactor":0.85}}}}],"meshes":[{{"name":"{name}","primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2}},"indices":3,"material":0}}]}}],"buffers":[{{"byteLength":{}}}],"bufferViews":[{{"buffer":0,"byteOffset":{pos_offset},"byteLength":{pos_len},"target":34962}},{{"buffer":0,"byteOffset":{norm_offset},"byteLength":{norm_len},"target":34962}},{{"buffer":0,"byteOffset":{uv_offset},"byteLength":{uv_len},"target":34962}},{{"buffer":0,"byteOffset":{idx_offset},"byteLength":{idx_len},"target":34963}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":{},"type":"VEC3","min":[{},{},{}],"max":[{},{},{}]}},{{"bufferView":1,"componentType":5126,"count":{},"type":"VEC3"}},{{"bufferView":2,"componentType":5126,"count":{},"type":"VEC2"}},{{"bufferView":3,"componentType":5125,"count":{},"type":"SCALAR"}}]}}"#,
-        bin.len(),
-        positions.len(),
-        clean_zero(pmin.x),
-        clean_zero(pmin.y),
-        clean_zero(pmin.z),
-        clean_zero(pmax.x),
-        clean_zero(pmax.y),
-        clean_zero(pmax.z),
-        normals.len(),
-        uvs.len(),
-        indices.len(),
-    );
-
-    let mut json_bytes = json.into_bytes();
-    while !json_bytes.len().is_multiple_of(4) {
-        json_bytes.push(b' ');
-    }
-
-    let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
-    let total_u32 = u32::try_from(total_len).map_err(|_| "GLB exceeds 4 GiB".to_owned())?;
-    let json_u32 =
-        u32::try_from(json_bytes.len()).map_err(|_| "GLB JSON chunk overflow".to_owned())?;
-    let bin_u32 = u32::try_from(bin.len()).map_err(|_| "GLB BIN chunk overflow".to_owned())?;
-
-    let mut out = Vec::with_capacity(total_len);
-    out.extend_from_slice(&0x4654_6C67_u32.to_le_bytes()); // "glTF"
-    out.extend_from_slice(&2u32.to_le_bytes());
-    out.extend_from_slice(&total_u32.to_le_bytes());
-    out.extend_from_slice(&json_u32.to_le_bytes());
-    out.extend_from_slice(&0x4E4F_534A_u32.to_le_bytes()); // "JSON"
-    out.extend_from_slice(&json_bytes);
-    out.extend_from_slice(&bin_u32.to_le_bytes());
-    out.extend_from_slice(&0x004E_4942_u32.to_le_bytes()); // "BIN\0"
-    out.extend_from_slice(&bin);
-    Ok(out)
 }
 
-fn clean_zero(v: f32) -> f32 {
-    if v == 0.0 { 0.0 } else { v }
+fn lods(kind: PropKind, near: f32) -> Vec<EgwLodEntry> {
+    match kind.lod1_path() {
+        Some(lod1) => vec![
+            EgwLodEntry {
+                max_distance: near,
+                model_path: kind.path(),
+            },
+            EgwLodEntry {
+                max_distance: 40_000.0,
+                model_path: lod1,
+            },
+        ],
+        None => Vec::new(),
+    }
+}
+
+fn round1(v: f32) -> f32 {
+    (v * 10.0).round() / 10.0
+}
+
+fn build_instances(t: &Terrain, scattered: &[Scattered]) -> Vec<EgwInstance> {
+    let mut out = Vec::with_capacity(t.plots.len() + scattered.len());
+    for plot in &t.plots {
+        let occluder = plot.kind.is_building();
+        out.push(EgwInstance {
+            model_path: plot.kind.path(),
+            origin: [round1(plot.center.x), round1(plot.center.y), round1(plot.z)],
+            angles_deg: [0.0, round1(plot.yaw_deg), 0.0],
+            scale: 1.0,
+            hlod_cluster: Some(plot.cluster),
+            gameplay_occluder: occluder,
+            portal_area: -1,
+            lod_models: lods(plot.kind, 4_000.0),
+        });
+    }
+    for s in scattered {
+        let rock = matches!(
+            s.kind,
+            PropKind::RockBoulder | PropKind::RockSlab | PropKind::RockMossy
+        );
+        out.push(EgwInstance {
+            model_path: s.kind.path(),
+            origin: [round1(s.pos.x), round1(s.pos.y), round1(s.pos.z)],
+            angles_deg: s.angles,
+            scale: s.scale,
+            hlod_cluster: None,
+            gameplay_occluder: rock && s.scale >= 1.35,
+            portal_area: -1,
+            lod_models: lods(s.kind, 2_500.0),
+        });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -687,33 +675,43 @@ mod tests {
     use std::fs;
     use std::io::Read;
 
-    use etgold_bsp::EgwHeightfieldTileData;
+    use etgold_bsp::{EgwHeightfieldTileData, EgwManifest};
     use etgold_models::{GlbLimits, GlbScene};
     use etgold_physics::{
-        EgwCollisionWorld, EgwHeightfieldData, PmoveConfig, PmoveInput, PmovePlayerState,
-        VehicleMoveInput, VehicleMoveState, VehicleType, VmoveConfig, pmove, vmove,
+        CONTENTS_SOLID, CollisionWorld, EgwCollisionWorld, EgwHeightfieldData, PmoveConfig,
+        PmoveInput, PmovePlayerState, VehicleMoveInput, VehicleMoveState, VehicleType, VmoveConfig,
+        angle_vectors, pmove, vmove,
     };
     use zip::CompressionMethod;
 
     use super::*;
 
+    fn collision_world(compiled: &CompiledWorld) -> EgwCollisionWorld {
+        let hf_data: Vec<EgwHeightfieldData> = compiled
+            .manifest
+            .tiles
+            .iter()
+            .zip(compiled.heightfield_files.iter())
+            .map(|(meta, (_, bytes))| {
+                let decoded = EgwHeightfieldTileData::decode_ehf(bytes).expect("decode EHF1");
+                EgwHeightfieldData::new(meta.clone(), decoded)
+            })
+            .collect();
+        EgwCollisionWorld::from_manifest(&compiled.manifest, hf_data)
+    }
+
     #[test]
     fn iron_valley_compiles_validates_and_has_required_showcase_elements() {
         let compiled = compile_iron_valley().expect("compile Iron Valley");
         compiled.manifest.validate().expect("manifest validates");
+        EgwManifest::parse(&compiled.manifest_toml).expect("manifest TOML re-parses");
         assert_eq!(compiled.manifest.name, IRON_VALLEY_MAP_NAME);
         assert!(!compiled.manifest.exceeds_recommended_bounds());
 
-        // 2x2 tiled heightfields spanning 16384x16384 Quake units ([-8192, +8192]).
-        assert_eq!(compiled.manifest.tiles.len(), 4);
-        assert_eq!(compiled.heightfield_files.len(), 4);
-        let expected_origins = [
-            [-8_192.0, -8_192.0],
-            [0.0, -8_192.0],
-            [-8_192.0, 0.0],
-            [0.0, 0.0],
-        ];
-        let mut decoded_tiles = Vec::with_capacity(4);
+        // 4x4 tiled heightfields spanning 49152x49152 Quake units ([-24576, +24576]).
+        assert_eq!(compiled.manifest.tiles.len(), 16);
+        assert_eq!(compiled.heightfield_files.len(), 16);
+        let mut decoded_tiles = Vec::with_capacity(16);
         for (idx, (tile, (_, bytes))) in compiled
             .manifest
             .tiles
@@ -721,25 +719,41 @@ mod tests {
             .zip(compiled.heightfield_files.iter())
             .enumerate()
         {
-            assert_eq!(tile.origin_xy, expected_origins[idx]);
-            assert_eq!(tile.tile_size, 8_192.0);
+            let (tx, ty) = (idx % 4, idx / 4);
+            assert_eq!(
+                tile.origin_xy,
+                [
+                    -24_576.0 + tx as f32 * 12_288.0,
+                    -24_576.0 + ty as f32 * 12_288.0
+                ]
+            );
+            assert_eq!(tile.tile_size, 12_288.0);
+            assert_eq!(tile.material_layers.len(), 4);
+            assert!(tile.splat_path.is_some());
             let data = EgwHeightfieldTileData::decode_ehf(bytes).expect("decode EHF1");
             assert_eq!(data.width, IRON_VALLEY_TILE_RES);
             assert_eq!(data.height, IRON_VALLEY_TILE_RES);
             decoded_tiles.push(data);
         }
 
-        // Verify adjacent tile seam samples at x = 0 (tile 0 right edge vs tile 1 left edge).
+        // Seams: tile 0 right edge == tile 1 left edge; tile 0 top row == tile 4 bottom row.
         let res = IRON_VALLEY_TILE_RES as usize;
-        for row in 0..res {
-            let sw_right = decoded_tiles[0].samples[row * res + (res - 1)];
-            let se_left = decoded_tiles[1].samples[row * res];
-            assert_eq!(sw_right, se_left, "seam mismatch at row {row}");
+        for k in 0..res {
+            assert_eq!(
+                decoded_tiles[0].samples[k * res + (res - 1)],
+                decoded_tiles[1].samples[k * res],
+                "x seam mismatch at row {k}"
+            );
+            assert_eq!(
+                decoded_tiles[0].samples[(res - 1) * res + k],
+                decoded_tiles[4].samples[k],
+                "y seam mismatch at column {k}"
+            );
         }
 
-        // 5 linked territories (Axis HQ, Allies HQ, 3 contested sectors).
-        assert_eq!(compiled.manifest.territories.len(), 5);
-        assert_eq!(compiled.manifest.territory_links.len(), 8);
+        // 9 linked territories (2 HQs + 7 contested sectors).
+        assert_eq!(compiled.manifest.territories.len(), 9);
+        assert_eq!(compiled.manifest.territory_links.len(), 16);
         let territory_ids: HashSet<&str> = compiled
             .manifest
             .territories
@@ -753,53 +767,73 @@ mod tests {
             assert!(territory_ids.contains(b.as_str()), "unknown link dst {b}");
         }
 
-        // 64+ spawns per team + Axis/Allies tank and truck vehicle spawns.
-        let red_spawns = compiled
-            .manifest
-            .entity_string
-            .matches("\"team_CTF_redspawn\"")
+        let count = |needle: &str| compiled.manifest.entity_string.matches(needle).count();
+        assert!(count("\"team_CTF_redspawn\"") >= 64);
+        assert!(count("\"team_CTF_bluespawn\"") >= 64);
+        assert!(count("\"info_player_deathmatch\"") >= 32);
+        assert_eq!(count("\"territory_capture_point\""), 8);
+        assert_eq!(count("\"vehicle_spawn\""), 12);
+        assert_eq!(count("\"tank\""), 6);
+        assert_eq!(count("\"transport_truck\""), 6);
+
+        // Bridge / cover brushes plus compiled col_* prop collision.
+        assert!(compiled.manifest.collision_brushes.len() > 3_000);
+        let instances = &compiled.manifest.instances;
+        assert!(instances.len() > 3_000, "{} instances", instances.len());
+        let trees = instances
+            .iter()
+            .filter(|i| i.model_path.contains("pine") || i.model_path.contains("oak"))
             .count();
-        let blue_spawns = compiled
-            .manifest
-            .entity_string
-            .matches("\"team_CTF_bluespawn\"")
-            .count();
+        assert!(trees > 1_500, "{trees} trees");
         assert!(
-            red_spawns >= 64,
-            "expected >= 64 Axis spawns, got {red_spawns}"
-        );
-        assert!(
-            blue_spawns >= 64,
-            "expected >= 64 Allies spawns, got {blue_spawns}"
-        );
-        let vehicle_spawns = compiled
-            .manifest
-            .entity_string
-            .matches("\"vehicle_spawn\"")
-            .count();
-        assert_eq!(vehicle_spawns, 8);
-        assert!(compiled.manifest.entity_string.contains("\"tank\""));
-        assert!(
-            compiled
-                .manifest
-                .entity_string
-                .contains("\"transport_truck\"")
+            instances
+                .iter()
+                .any(|i| i.model_path.ends_with("church.glb"))
         );
 
-        // Cover brushes, prop instances, and valid bundled GLB models.
-        assert!(!compiled.manifest.collision_brushes.is_empty());
-        assert!(!compiled.manifest.instances.is_empty());
+        // Bundled GLBs: 4 vehicle + 19 props (LOD0) + 17 LOD1.
         let glbs: Vec<_> = compiled
             .extra_files
             .iter()
             .filter(|(p, _)| p.ends_with(".glb"))
             .collect();
-        assert_eq!(glbs.len(), 7);
+        assert_eq!(glbs.len(), 4 + 19 + 17);
         for (path, bytes) in glbs {
             let scene = GlbScene::from_bytes(bytes, &GlbLimits::runtime_prop())
                 .unwrap_or_else(|e| panic!("invalid bundled GLB {path}: {e}"));
             assert!(!scene.primitives.is_empty());
         }
+        // Every referenced model, layer texture, splat and the command map is bundled.
+        let files: HashSet<&str> = compiled
+            .extra_files
+            .iter()
+            .map(|(p, _)| p.as_str())
+            .collect();
+        for inst in instances {
+            assert!(
+                files.contains(inst.model_path.as_str()),
+                "{}",
+                inst.model_path
+            );
+            for lod in &inst.lod_models {
+                assert!(
+                    files.contains(lod.model_path.as_str()),
+                    "{}",
+                    lod.model_path
+                );
+            }
+        }
+        for mat in &compiled.manifest.materials {
+            assert!(
+                files.contains(mat.fallback_path.as_str()),
+                "{}",
+                mat.fallback_path
+            );
+        }
+        for tile in &compiled.manifest.tiles {
+            assert!(files.contains(tile.splat_path.as_deref().unwrap_or("")));
+        }
+        assert!(files.contains(COMMAND_MAP_PATH));
     }
 
     #[test]
@@ -826,42 +860,36 @@ mod tests {
 
         assert!(entries.contains_key("maps/iron_valley.egw"));
         assert!(entries.contains_key("scripts/iron_valley.arena"));
-        for tile_idx in 0..4 {
+        assert!(entries.contains_key(COMMAND_MAP_PATH));
+        for tile_idx in 0..16 {
             assert!(entries.contains_key(&format!("maps/iron_valley/tile_{tile_idx}.ehf")));
+            assert!(entries.contains_key(&format!("maps/iron_valley/splat_{tile_idx}.tga")));
         }
-        assert!(entries.contains_key(PROP_BUNKER_PATH));
-        assert!(entries.contains_key(PROP_BARRIER_PATH));
-        assert!(entries.contains_key(PROP_TOWER_PATH));
+        assert!(entries.contains_key("models/iron_valley/house.glb"));
+        assert!(entries.contains_key("models/iron_valley/pine_tall_lod1.glb"));
+        assert!(entries.contains_key("textures/iron_valley/grass.tga"));
         assert!(entries.contains_key("models/vehicles/tank_lod0.glb"));
         assert!(entries.contains_key("models/vehicles/transport_truck_lod0.glb"));
 
         let egw_text = std::str::from_utf8(&entries["maps/iron_valley.egw"]).expect("utf8 egw");
         let parsed = EgwManifest::parse(egw_text).expect("valid egw inside pk3");
-        assert_eq!(parsed.territories.len(), 5);
-        assert_eq!(parsed.territory_links.len(), 8);
-        assert_eq!(parsed.tiles.len(), 4);
+        assert_eq!(parsed.territories.len(), 9);
+        assert_eq!(parsed.territory_links.len(), 16);
+        assert_eq!(parsed.tiles.len(), 16);
 
         let _ = fs::remove_dir_all(&out_dir);
     }
 
     #[test]
-    fn iron_valley_supports_pmove_and_vmove_across_tiled_terrain() {
+    fn iron_valley_supports_pmove_vmove_and_solid_buildings() {
         let compiled = compile_iron_valley().expect("compile Iron Valley");
-        let hf_data: Vec<EgwHeightfieldData> = compiled
-            .manifest
-            .tiles
-            .iter()
-            .zip(compiled.heightfield_files.iter())
-            .map(|(meta, (_, bytes))| {
-                let decoded = EgwHeightfieldTileData::decode_ehf(bytes).expect("decode EHF1");
-                EgwHeightfieldData::new(meta.clone(), decoded)
-            })
-            .collect();
-        let world = EgwCollisionWorld::from_manifest(&compiled.manifest, hf_data);
+        let world = collision_world(&compiled);
+        let ground = |x: f32, y: f32| iron_valley_height(x, y);
 
-        // Infantry movement across Axis HQ staging plateau.
+        // Infantry walking east across the Axis HQ spawn area.
+        let start = Vec2::new(-HQ_X - 800.0, 0.0);
         let mut ps = PmovePlayerState {
-            origin: Vec3::new(-6_000.0, 0.0, 48.0),
+            origin: start.extend(ground(start.x, start.y) + 40.0),
             ..Default::default()
         };
         let pcfg = PmoveConfig {
@@ -877,12 +905,22 @@ mod tests {
             };
             pmove(&mut ps, &input, &world, &pcfg);
         }
-        assert!(ps.origin.x > -5_900.0);
-        assert!(ps.origin.z > 20.0 && ps.origin.z < 72.0);
+        let g = ground(ps.origin.x, ps.origin.y);
+        assert!(ps.origin.x > start.x + 100.0, "{:?}", ps.origin);
+        assert!(
+            ps.origin.z > g && ps.origin.z < g + 64.0,
+            "{:?} ground {g}",
+            ps.origin
+        );
 
-        // Tank movement crossing the central x = 0 tile seam on the Iron Valley Bridge lane (y = 0).
-        let mut tank =
-            VehicleMoveState::spawn(VehicleType::Tank, Vec3::new(-180.0, 0.0, 40.0), 0.0, 0);
+        // Tank driving north across the y = 0 tile seam on the Axis HQ plateau.
+        let tank_start = Vec2::new(-HQ_X + 300.0, -200.0);
+        let mut tank = VehicleMoveState::spawn(
+            VehicleType::Tank,
+            tank_start.extend(ground(tank_start.x, tank_start.y) + 24.0),
+            90.0,
+            0,
+        );
         let vcfg = VmoveConfig::default();
         for step in 1..=160 {
             let input = VehicleMoveInput {
@@ -890,16 +928,32 @@ mod tests {
                 forward_move: 127,
                 right_move: 0,
                 up_move: 0,
-                driver_aim_angles: Vec3::ZERO,
+                driver_aim_angles: Vec3::new(0.0, 90.0, 0.0),
                 has_driver: true,
                 top_gunner_aim_angles: None,
             };
             vmove(&mut tank, &input, &world, 512, &vcfg);
         }
         assert!(
-            tank.origin.x > 0.0,
-            "tank should cross the x = 0 tile boundary cleanly, got {:?}",
+            tank.origin.y > 0.0,
+            "tank should cross the y = 0 tile boundary, got {:?}",
             tank.origin
         );
+
+        // col_* collision: house walls are solid, the ground-floor interior is open.
+        let t = iron_valley_terrain();
+        let house = t
+            .plots
+            .iter()
+            .find(|p| p.kind == PropKind::House)
+            .expect("a house");
+        let (fwd, right, up) = angle_vectors(Vec3::new(0.0, house.yaw_deg, 0.0));
+        let to_world = |l: Vec3| house.center.extend(house.z) + fwd * l.x - right * l.y + up * l.z;
+        let half = Vec2::new(224.0, 176.0);
+        // Left (-X) wall, clear of its single window bay at y = -32..32.
+        let in_wall = to_world(Vec3::new(-half.x + 8.0, 100.0, 60.0));
+        let inside = to_world(Vec3::new(60.0, -60.0, 60.0));
+        assert_ne!(world.point_contents(in_wall, 0) & CONTENTS_SOLID, 0);
+        assert_eq!(world.point_contents(inside, 0) & CONTENTS_SOLID, 0);
     }
 }

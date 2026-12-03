@@ -1,0 +1,1341 @@
+//! Iron Valley terrain synthesis: a deterministic organic height grid (domain-warped fBm,
+//! ridged multifractal ridges, designed hills, perimeter mountains, a meandering river channel)
+//! with flattened HQ / village / objective pads, graded vehicle roads with bridges, and building
+//! plots placed along the roads.
+//!
+//! Everything is computed once on the global `769 × 769` sample grid (`64`-unit spacing) that
+//! the `4 × 4` heightfield tiles are cut from, so tile borders are seamless by construction and
+//! every placement query samples exactly the terrain the client and server collide with.
+
+use glam::{Vec2, Vec3};
+
+use super::props::PropKind;
+use super::{
+    IRON_VALLEY_HALF_EXTENT as HALF, IRON_VALLEY_MAX_Z, IRON_VALLEY_MIN_Z, IRON_VALLEY_TILE_RES,
+    IRON_VALLEY_TILES_PER_AXIS,
+};
+use crate::noise::{SplitMix64, fbm, ridged, smoothstep};
+
+/// Global sample grid side (`4 * 192 + 1`).
+pub(super) const GRID_N: usize =
+    IRON_VALLEY_TILES_PER_AXIS * (IRON_VALLEY_TILE_RES as usize - 1) + 1;
+/// Grid spacing in id units.
+pub(super) const CELL: f32 = 2.0 * HALF / (GRID_N - 1) as f32;
+/// Arc-length spacing of sampled road centre lines.
+const ROAD_STEP: f32 = 64.0;
+/// Maximum road grade (rise / run): normal.z >= 0.989 along every road.
+const MAX_GRADE: f32 = 0.15;
+/// Width of the blend from road surface back to natural terrain.
+const ROAD_SHOULDER: f32 = 420.0;
+
+/// Row-major scalar field over the global grid.
+#[derive(Debug, Clone)]
+pub(super) struct Grid {
+    pub(super) data: Vec<f32>,
+}
+
+impl Grid {
+    fn filled(v: f32) -> Self {
+        Self {
+            data: vec![v; GRID_N * GRID_N],
+        }
+    }
+
+    #[inline]
+    pub(super) fn at(&self, ix: usize, iy: usize) -> f32 {
+        self.data[iy.min(GRID_N - 1) * GRID_N + ix.min(GRID_N - 1)]
+    }
+
+    /// Bilinear sample at world `(x, y)` (clamped to the grid).
+    pub(super) fn sample(&self, x: f32, y: f32) -> f32 {
+        let fx = ((x + HALF) / CELL).clamp(0.0, (GRID_N - 1) as f32);
+        let fy = ((y + HALF) / CELL).clamp(0.0, (GRID_N - 1) as f32);
+        let ix = (fx.floor() as usize).min(GRID_N - 2);
+        let iy = (fy.floor() as usize).min(GRID_N - 2);
+        let tx = fx - ix as f32;
+        let ty = fy - iy as f32;
+        let a = self.at(ix, iy) + (self.at(ix + 1, iy) - self.at(ix, iy)) * tx;
+        let b = self.at(ix, iy + 1) + (self.at(ix + 1, iy + 1) - self.at(ix, iy + 1)) * tx;
+        a + (b - a) * ty
+    }
+
+    /// Upward unit surface normal at world `(x, y)` from central differences.
+    pub(super) fn normal(&self, x: f32, y: f32) -> Vec3 {
+        let d = CELL;
+        let dx = self.sample(x + d, y) - self.sample(x - d, y);
+        let dy = self.sample(x, y + d) - self.sample(x, y - d);
+        Vec3::new(-dx, -dy, 2.0 * d).normalize()
+    }
+}
+
+/// World coordinate of grid column / row `i`.
+#[inline]
+pub(super) fn grid_coord(i: usize) -> f32 {
+    -HALF + i as f32 * CELL
+}
+
+/// Meandering river centre line `x(y)` (flows south through the whole valley).
+pub(super) fn river_x(y: f32) -> f32 {
+    1_650.0 * (y / 5_400.0 + 0.25).sin()
+        + 480.0 * (y / 2_050.0 + 1.1).sin()
+        + 180.0 * (y / 900.0 + 2.0).sin()
+        - 1_000.0
+}
+
+/// Depth of the river channel below the surrounding valley floor at `(x, y)`.
+pub(super) fn channel_depth(x: f32, y: f32) -> f32 {
+    let d = (x - river_x(y)).abs();
+    let bed = 230.0 + 50.0 * (y / 1_700.0).sin();
+    150.0 * (1.0 - smoothstep(bed, bed + 330.0, d))
+}
+
+/// Outer half-width of the river channel (bed + banks) used for exclusion tests.
+pub(super) const RIVER_CLEARANCE: f32 = 720.0;
+
+struct Hill {
+    c: Vec2,
+    r: f32,
+    h: f32,
+}
+
+struct Ridge {
+    a: Vec2,
+    b: Vec2,
+    w: f32,
+    h: f32,
+}
+
+const HILLS: [Hill; 9] = [
+    // Radar Hill (north objective).
+    Hill {
+        c: Vec2::new(3_300.0, 15_600.0),
+        r: 3_300.0,
+        h: 470.0,
+    },
+    // Hill 214 behind the rail depot.
+    Hill {
+        c: Vec2::new(-5_800.0, -18_600.0),
+        r: 3_000.0,
+        h: 380.0,
+    },
+    Hill {
+        c: Vec2::new(-14_200.0, 12_800.0),
+        r: 3_200.0,
+        h: 420.0,
+    },
+    Hill {
+        c: Vec2::new(14_200.0, -12_800.0),
+        r: 3_200.0,
+        h: 420.0,
+    },
+    Hill {
+        c: Vec2::new(-6_200.0, -6_000.0),
+        r: 2_400.0,
+        h: 240.0,
+    },
+    Hill {
+        c: Vec2::new(6_200.0, 6_000.0),
+        r: 2_400.0,
+        h: 240.0,
+    },
+    Hill {
+        c: Vec2::new(-15_200.0, -13_600.0),
+        r: 2_600.0,
+        h: 300.0,
+    },
+    Hill {
+        c: Vec2::new(15_200.0, 13_600.0),
+        r: 2_600.0,
+        h: 300.0,
+    },
+    Hill {
+        c: Vec2::new(9_000.0, 19_200.0),
+        r: 2_800.0,
+        h: 380.0,
+    },
+];
+
+const RIDGES: [Ridge; 6] = [
+    // "Iron Valley" highway corridor ridges flanking both approaches.
+    Ridge {
+        a: Vec2::new(-15_800.0, 3_800.0),
+        b: Vec2::new(-9_400.0, 2_900.0),
+        w: 1_300.0,
+        h: 360.0,
+    },
+    Ridge {
+        a: Vec2::new(-15_800.0, -3_800.0),
+        b: Vec2::new(-9_400.0, -2_900.0),
+        w: 1_300.0,
+        h: 360.0,
+    },
+    Ridge {
+        a: Vec2::new(15_800.0, -3_800.0),
+        b: Vec2::new(9_400.0, -2_900.0),
+        w: 1_300.0,
+        h: 360.0,
+    },
+    Ridge {
+        a: Vec2::new(15_800.0, 3_800.0),
+        b: Vec2::new(9_400.0, 2_900.0),
+        w: 1_300.0,
+        h: 360.0,
+    },
+    // Long north-west and south-east crests.
+    Ridge {
+        a: Vec2::new(-9_000.0, 16_800.0),
+        b: Vec2::new(-3_800.0, 21_500.0),
+        w: 1_500.0,
+        h: 560.0,
+    },
+    Ridge {
+        a: Vec2::new(9_000.0, -16_800.0),
+        b: Vec2::new(3_800.0, -21_500.0),
+        w: 1_500.0,
+        h: 560.0,
+    },
+];
+
+#[inline]
+fn bump(t: f32) -> f32 {
+    if t >= 1.0 {
+        0.0
+    } else {
+        let s = 1.0 - t * t;
+        s * s
+    }
+}
+
+/// Distance from `p` to segment `a..b` and the segment parameter.
+fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> (f32, f32) {
+    let ab = b - a;
+    let len2 = ab.length_squared().max(1e-6);
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    ((p - (a + ab * t)).length(), t)
+}
+
+/// Natural (pre-earthworks) terrain height without the river channel.
+pub(super) fn natural_height(x: f32, y: f32) -> f32 {
+    let wx = x + 1_300.0 * fbm(x / 9_000.0, y / 9_000.0, 3, 0.5, 11);
+    let wy = y + 1_300.0 * fbm(x / 9_000.0 + 17.3, y / 9_000.0 - 8.1, 3, 0.5, 12);
+    let macro_n = fbm(wx / 12_000.0, wy / 12_000.0, 4, 0.5, 13);
+    let rolling = fbm(wx / 2_800.0, wy / 2_800.0, 4, 0.5, 14);
+    let detail = fbm(x / 560.0, y / 560.0, 2, 0.5, 15);
+    let d_r = (x - river_x(y)).abs();
+    let valley = smoothstep(900.0, 7_500.0, d_r);
+    let mut h = 96.0
+        + valley * 190.0
+        + (macro_n * 420.0 + rolling * 110.0) * (0.3 + 0.7 * valley)
+        + detail * 10.0;
+    let p = Vec2::new(x, y);
+    for hill in &HILLS {
+        let d = (p - hill.c).length();
+        if d < hill.r {
+            h += hill.h * bump(d / hill.r);
+        }
+    }
+    for ridge in &RIDGES {
+        let (d, _) = seg_dist(p, ridge.a, ridge.b);
+        if d < ridge.w {
+            let crest = 0.7 + 0.3 * ridged(x / 2_400.0, y / 2_400.0, 4, 21);
+            h += ridge.h * bump(d / ridge.w) * crest;
+        }
+    }
+    // Perimeter mountains hide the world edge (rounded-square L8 distance, noise-warped rim).
+    let (ax, ay) = (x.abs() / HALF, y.abs() / HALF);
+    let r = (ax.powi(8) + ay.powi(8)).powf(0.125) * HALF;
+    let e_w = (HALF - r) + 1_600.0 * fbm(x / 5_000.0, y / 5_000.0, 4, 0.5, 16);
+    let m = smoothstep(5_600.0, 400.0, e_w);
+    if m > 0.0 {
+        h += m.powf(1.4)
+            * (1_250.0
+                + 900.0 * ridged(x / 5_000.0, y / 5_000.0, 5, 17)
+                + 350.0 * ridged(x / 1_700.0, y / 1_700.0, 3, 18));
+    }
+    h
+}
+
+/// Rounded, rotated rectangular flattening pad.
+#[derive(Debug, Clone)]
+pub(super) struct Pad {
+    pub(super) center: Vec2,
+    pub(super) half: Vec2,
+    /// Rotation in radians (local X axis direction).
+    pub(super) yaw: f32,
+    pub(super) corner: f32,
+    pub(super) falloff: f32,
+    pub(super) target: f32,
+}
+
+impl Pad {
+    /// Signed distance outside the pad core (negative inside).
+    pub(super) fn sdf(&self, x: f32, y: f32) -> f32 {
+        let (s, c) = self.yaw.sin_cos();
+        let d = Vec2::new(x, y) - self.center;
+        let local = Vec2::new(d.x * c + d.y * s, -d.x * s + d.y * c).abs();
+        let q = local - (self.half - Vec2::splat(self.corner));
+        q.max(Vec2::ZERO).length() + q.x.max(q.y).min(0.0) - self.corner
+    }
+
+    /// Flattening weight (`1` in the core, smooth falloff to `0`).
+    pub(super) fn weight(&self, x: f32, y: f32) -> f32 {
+        1.0 - smoothstep(0.0, self.falloff, self.sdf(x, y))
+    }
+
+    fn reach(&self) -> f32 {
+        self.half.length() + self.falloff
+    }
+}
+
+/// Kind of named site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SiteKind {
+    AxisHq,
+    AlliesHq,
+    Village,
+    Farm,
+    Town,
+    Hill,
+    Depot,
+}
+
+/// Named map location with a flattened pad.
+#[derive(Debug, Clone)]
+pub(super) struct Site {
+    pub(super) id: &'static str,
+    pub(super) kind: SiteKind,
+    pub(super) center: Vec2,
+    pub(super) half: Vec2,
+    pub(super) falloff: f32,
+}
+
+/// HQ plateau centre X (Axis west, Allies east).
+pub(super) const HQ_X: f32 = 19_456.0;
+
+pub(super) fn sites() -> Vec<Site> {
+    let site = |id, kind, center: Vec2, half: Vec2, falloff| Site {
+        id,
+        kind,
+        center,
+        half,
+        falloff,
+    };
+    vec![
+        site(
+            "axis_hq",
+            SiteKind::AxisHq,
+            Vec2::new(-HQ_X, 0.0),
+            Vec2::new(1_700.0, 2_900.0),
+            1_200.0,
+        ),
+        site(
+            "allies_hq",
+            SiteKind::AlliesHq,
+            Vec2::new(HQ_X, 0.0),
+            Vec2::new(1_700.0, 2_900.0),
+            1_200.0,
+        ),
+        site(
+            "westbrook",
+            SiteKind::Village,
+            Vec2::new(-11_264.0, 8_704.0),
+            Vec2::new(560.0, 440.0),
+            700.0,
+        ),
+        site(
+            "kesselfeld",
+            SiteKind::Farm,
+            Vec2::new(-11_776.0, -8_192.0),
+            Vec2::new(520.0, 420.0),
+            700.0,
+        ),
+        site(
+            "millford_w",
+            SiteKind::Town,
+            Vec2::new(river_x(500.0) - 1_850.0, 500.0),
+            Vec2::new(560.0, 440.0),
+            700.0,
+        ),
+        site(
+            "millford_e",
+            SiteKind::Town,
+            Vec2::new(river_x(-500.0) + 1_850.0, -500.0),
+            Vec2::new(520.0, 420.0),
+            700.0,
+        ),
+        site(
+            "hollow_farm",
+            SiteKind::Farm,
+            Vec2::new(11_776.0, 8_192.0),
+            Vec2::new(520.0, 420.0),
+            700.0,
+        ),
+        site(
+            "eastvale",
+            SiteKind::Village,
+            Vec2::new(11_264.0, -8_704.0),
+            Vec2::new(560.0, 440.0),
+            700.0,
+        ),
+        site(
+            "radar_hill",
+            SiteKind::Hill,
+            Vec2::new(3_300.0, 15_600.0),
+            Vec2::new(760.0, 760.0),
+            900.0,
+        ),
+        site(
+            "rail_depot",
+            SiteKind::Depot,
+            Vec2::new(-4_600.0, -15_600.0),
+            Vec2::new(1_500.0, 900.0),
+            900.0,
+        ),
+    ]
+}
+
+pub(super) fn site(id: &str) -> Site {
+    sites()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap_or_else(|| sites().remove(0))
+}
+
+/// Road control polylines: `(name, half_width, control points)`.
+fn road_specs() -> Vec<(&'static str, f32, Vec<Vec2>)> {
+    let c = |id: &str| site(id).center;
+    let v = Vec2::new;
+    let north_x = river_x(12_500.0);
+    let south_x = river_x(-12_500.0);
+    vec![
+        (
+            "highway",
+            224.0,
+            vec![
+                v(-HQ_X - 900.0, 0.0),
+                v(-17_000.0, 200.0),
+                v(-13_200.0, -500.0),
+                v(-9_000.0, -350.0),
+                v(-5_200.0, 300.0),
+                c("millford_w"),
+                v(river_x(150.0) - 760.0, 150.0),
+                v(river_x(-150.0) + 760.0, -150.0),
+                c("millford_e"),
+                v(5_200.0, -300.0),
+                v(9_000.0, 350.0),
+                v(13_200.0, 500.0),
+                v(17_000.0, -200.0),
+                v(HQ_X + 900.0, 0.0),
+            ],
+        ),
+        (
+            "north_road",
+            176.0,
+            vec![
+                v(-18_700.0, 2_200.0),
+                v(-16_800.0, 4_600.0),
+                v(-14_200.0, 6_900.0),
+                c("westbrook"),
+                v(-8_000.0, 10_600.0),
+                v(-4_600.0, 12_000.0),
+                v(north_x - 900.0, 12_450.0),
+                v(north_x + 900.0, 12_550.0),
+                v(5_600.0, 12_300.0),
+                v(8_600.0, 10_400.0),
+                c("hollow_farm"),
+                v(14_400.0, 6_500.0),
+                v(16_900.0, 4_500.0),
+                v(18_700.0, 2_200.0),
+            ],
+        ),
+        (
+            "south_road",
+            176.0,
+            vec![
+                v(-18_700.0, -2_200.0),
+                v(-16_900.0, -4_500.0),
+                v(-14_400.0, -6_500.0),
+                c("kesselfeld"),
+                v(-8_600.0, -10_400.0),
+                v(-5_600.0, -12_300.0),
+                v(south_x - 900.0, -12_550.0),
+                v(south_x + 900.0, -12_450.0),
+                v(4_600.0, -12_000.0),
+                v(8_000.0, -10_600.0),
+                c("eastvale"),
+                v(14_200.0, -6_900.0),
+                v(16_800.0, -4_600.0),
+                v(18_700.0, -2_200.0),
+            ],
+        ),
+        (
+            "westbrook_lane",
+            160.0,
+            vec![
+                c("westbrook"),
+                v(-9_000.0, 6_400.0),
+                v(-6_900.0, 3_700.0),
+                v(-5_800.0, 1_700.0),
+                v(-5_200.0, 300.0),
+            ],
+        ),
+        (
+            "kesselfeld_lane",
+            160.0,
+            vec![
+                c("kesselfeld"),
+                v(-9_200.0, -6_000.0),
+                v(-7_100.0, -3_300.0),
+                v(-5_900.0, -1_200.0),
+                v(-5_200.0, 300.0),
+            ],
+        ),
+        (
+            "hollow_lane",
+            160.0,
+            vec![
+                c("hollow_farm"),
+                v(9_200.0, 6_000.0),
+                v(7_100.0, 3_300.0),
+                v(5_900.0, 1_200.0),
+                v(5_200.0, -300.0),
+            ],
+        ),
+        (
+            "eastvale_lane",
+            160.0,
+            vec![
+                c("eastvale"),
+                v(9_000.0, -6_400.0),
+                v(6_900.0, -3_700.0),
+                v(5_800.0, -1_700.0),
+                v(5_200.0, -300.0),
+            ],
+        ),
+        (
+            "radar_track",
+            144.0,
+            vec![v(3_700.0, 12_430.0), v(3_900.0, 13_700.0), c("radar_hill")],
+        ),
+        (
+            "depot_track",
+            160.0,
+            vec![
+                v(-4_000.0, -12_420.0),
+                v(-4_300.0, -13_700.0),
+                c("rail_depot"),
+            ],
+        ),
+    ]
+}
+
+/// Sampled, graded road.
+#[derive(Debug, Clone)]
+pub(super) struct Road {
+    pub(super) name: &'static str,
+    pub(super) half_width: f32,
+    pub(super) points: Vec<Vec2>,
+    pub(super) heights: Vec<f32>,
+}
+
+impl Road {
+    /// Unit tangent at sample `i`.
+    pub(super) fn tangent(&self, i: usize) -> Vec2 {
+        let n = self.points.len();
+        let a = self.points[i.saturating_sub(1)];
+        let b = self.points[(i + 1).min(n - 1)];
+        (b - a).try_normalize().unwrap_or(Vec2::X)
+    }
+
+    /// Index of the sample closest to `p`.
+    pub(super) fn closest(&self, p: Vec2) -> usize {
+        self.points
+            .iter()
+            .enumerate()
+            .min_by(|a, b| {
+                (*a.1 - p)
+                    .length_squared()
+                    .total_cmp(&(*b.1 - p).length_squared())
+            })
+            .map_or(0, |(i, _)| i)
+    }
+}
+
+/// Concrete bridge over the river channel (deck, parapets, pier as world brushes).
+#[derive(Debug, Clone)]
+pub(super) struct Bridge {
+    pub(super) a: Vec2,
+    pub(super) b: Vec2,
+    pub(super) deck_top: f32,
+    pub(super) half_width: f32,
+    pub(super) pier: Vec2,
+    pub(super) bed_z: f32,
+}
+
+/// Placed building / structure.
+#[derive(Debug, Clone)]
+pub(super) struct Plot {
+    pub(super) kind: PropKind,
+    pub(super) center: Vec2,
+    /// Yaw in degrees (local `-Y` front faces `(sin, -cos)`).
+    pub(super) yaw_deg: f32,
+    pub(super) z: f32,
+    pub(super) cluster: u32,
+}
+
+impl Plot {
+    pub(super) fn obb(&self) -> Obb {
+        Obb::new(
+            self.center,
+            self.kind.half_footprint(),
+            self.yaw_deg.to_radians(),
+        )
+    }
+}
+
+/// Oriented 2D box.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Obb {
+    pub(super) c: Vec2,
+    pub(super) u: Vec2,
+    pub(super) half: Vec2,
+}
+
+impl Obb {
+    pub(super) fn new(c: Vec2, half: Vec2, yaw: f32) -> Self {
+        Self {
+            c,
+            u: Vec2::new(yaw.cos(), yaw.sin()),
+            half,
+        }
+    }
+
+    fn v(&self) -> Vec2 {
+        self.u.perp()
+    }
+
+    pub(super) fn overlaps(&self, o: &Obb, margin: f32) -> bool {
+        let d = o.c - self.c;
+        for axis in [self.u, self.v(), o.u, o.v()] {
+            let r1 = self.half.x * self.u.dot(axis).abs() + self.half.y * self.v().dot(axis).abs();
+            let r2 = o.half.x * o.u.dot(axis).abs() + o.half.y * o.v().dot(axis).abs();
+            if d.dot(axis).abs() > r1 + r2 + margin {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(super) fn contains(&self, p: Vec2, margin: f32) -> bool {
+        let d = p - self.c;
+        d.dot(self.u).abs() <= self.half.x + margin && d.dot(self.v()).abs() <= self.half.y + margin
+    }
+
+    /// Corners, edge midpoints and centre.
+    pub(super) fn samples(&self) -> [Vec2; 9] {
+        let (u, v) = (self.u * self.half.x, self.v() * self.half.y);
+        let c = self.c;
+        [
+            c,
+            c + u,
+            c - u,
+            c + v,
+            c - v,
+            c + u + v,
+            c + u - v,
+            c - u + v,
+            c - u - v,
+        ]
+    }
+}
+
+/// Decorative farm field (splat only).
+#[derive(Debug, Clone)]
+pub(super) struct Field {
+    pub(super) obb: Obb,
+    pub(super) plowed: bool,
+}
+
+/// Fully synthesised Iron Valley terrain and layout.
+pub(super) struct Terrain {
+    pub(super) height: Grid,
+    /// Road surface influence (`1` on the carriageway, fading over the shoulder).
+    pub(super) road: Grid,
+    /// Gravel carriageway weight.
+    pub(super) road_core: Grid,
+    /// Clearance from the nearest road edge (distance to centre line minus half width).
+    pub(super) road_clear: Grid,
+    /// Flattened pad weight (HQ, squares, plots).
+    pub(super) pad: Grid,
+    pub(super) roads: Vec<Road>,
+    pub(super) bridges: Vec<Bridge>,
+    pub(super) plots: Vec<Plot>,
+    pub(super) obstacles: Vec<Obb>,
+    pub(super) fields: Vec<Field>,
+}
+
+fn for_each_cell_in(center: Vec2, reach: f32, mut f: impl FnMut(usize, usize, f32, f32)) {
+    let lo = |v: f32| (((v - reach + HALF) / CELL).floor().max(0.0) as usize).min(GRID_N - 1);
+    let hi = |v: f32| (((v + reach + HALF) / CELL).ceil().max(0.0) as usize).min(GRID_N - 1);
+    for iy in lo(center.y)..=hi(center.y) {
+        let y = grid_coord(iy);
+        for ix in lo(center.x)..=hi(center.x) {
+            f(ix, iy, grid_coord(ix), y);
+        }
+    }
+}
+
+fn apply_pad(height: &mut Grid, pad_w: &mut Grid, pad: &Pad, protect: Option<&Grid>) {
+    for_each_cell_in(pad.center, pad.reach(), |ix, iy, x, y| {
+        let mut w = pad.weight(x, y);
+        if let Some(core) = protect {
+            w *= 1.0 - core.at(ix, iy);
+        }
+        if w > 0.0 {
+            let i = iy * GRID_N + ix;
+            height.data[i] += (pad.target - height.data[i]) * w;
+            pad_w.data[i] = pad_w.data[i].max(w);
+        }
+    });
+}
+
+fn mean_height_in(height: &Grid, center: Vec2, half: Vec2, yaw: f32) -> f32 {
+    let obb = Obb::new(center, half, yaw);
+    let s = obb.samples();
+    s.iter().map(|p| height.sample(p.x, p.y)).sum::<f32>() / s.len() as f32
+}
+
+fn catmull_rom(pts: &[Vec2], step: f32) -> Vec<Vec2> {
+    let n = pts.len();
+    if n < 2 {
+        return pts.to_vec();
+    }
+    let mut dense = Vec::new();
+    for i in 0..n - 1 {
+        let p0 = pts[i.saturating_sub(1)];
+        let p1 = pts[i];
+        let p2 = pts[i + 1];
+        let p3 = pts[(i + 2).min(n - 1)];
+        let sub = (((p2 - p1).length() / 16.0).ceil() as usize).clamp(4, 512);
+        for k in 0..sub {
+            let t = k as f32 / sub as f32;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            dense.push(
+                0.5 * ((2.0 * p1)
+                    + (-p0 + p2) * t
+                    + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                    + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3),
+            );
+        }
+    }
+    dense.push(pts[n - 1]);
+    let mut out = vec![dense[0]];
+    let mut carry = 0.0;
+    for w in dense.windows(2) {
+        let seg = w[1] - w[0];
+        let len = seg.length();
+        if len <= 1e-4 {
+            continue;
+        }
+        let mut s = step - carry;
+        while s <= len {
+            out.push(w[0] + seg * (s / len));
+            s += step;
+        }
+        carry = len - (s - step);
+    }
+    if out
+        .last()
+        .is_some_and(|l| (*l - pts[n - 1]).length() > step * 0.25)
+    {
+        out.push(pts[n - 1]);
+    }
+    out
+}
+
+fn box_blur(h: &mut [f32], radius: usize) {
+    let n = h.len();
+    let src = h.to_vec();
+    for (i, out) in h.iter_mut().enumerate() {
+        let lo = i.saturating_sub(radius);
+        let hi = (i + radius).min(n - 1);
+        *out = src[lo..=hi].iter().sum::<f32>() / (hi - lo + 1) as f32;
+    }
+}
+
+/// Build the complete terrain, roads, bridges and building plots.
+pub(super) fn build_terrain() -> Terrain {
+    let n2 = GRID_N * GRID_N;
+    // 1. Natural terrain.
+    let mut height = Grid {
+        data: (0..n2)
+            .map(|i| natural_height(grid_coord(i % GRID_N), grid_coord(i / GRID_N)))
+            .collect(),
+    };
+    let mut pad_w = Grid::filled(0.0);
+
+    // 2. Big site pads (target = mean natural height over the pad).
+    let big_pads: Vec<Pad> = sites()
+        .iter()
+        .map(|s| Pad {
+            center: s.center,
+            half: s.half,
+            yaw: 0.0,
+            corner: s.half.min_element() * 0.35,
+            falloff: s.falloff,
+            target: mean_height_in(&height, s.center, s.half, 0.0),
+        })
+        .collect();
+    for pad in &big_pads {
+        apply_pad(&mut height, &mut pad_w, pad, None);
+    }
+
+    // 3. Roads: sample, profile from the pre-road terrain, flatten bridge spans, grade-limit.
+    let mut roads = Vec::new();
+    let mut bridges = Vec::new();
+    for (name, hw, ctrl) in road_specs() {
+        let points = catmull_rom(&ctrl, ROAD_STEP);
+        let mut heights: Vec<f32> = points.iter().map(|p| height.sample(p.x, p.y)).collect();
+        for _ in 0..3 {
+            box_blur(&mut heights, 8);
+        }
+        let mut fixed = vec![false; points.len()];
+        let wet: Vec<bool> = points
+            .iter()
+            .map(|p| channel_depth(p.x, p.y) > 0.5)
+            .collect();
+        let mut i = 0;
+        while i < points.len() {
+            if !wet[i] {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < points.len() && wet[i] {
+                i += 1;
+            }
+            let lo = start.saturating_sub(3);
+            let hi = (i + 2).min(points.len() - 1);
+            let flat_lo = lo.saturating_sub(6);
+            let flat_hi = (hi + 6).min(points.len() - 1);
+            let mean =
+                heights[flat_lo..=flat_hi].iter().sum::<f32>() / (flat_hi - flat_lo + 1) as f32;
+            heights[flat_lo..=flat_hi].fill(mean);
+            fixed[flat_lo..=flat_hi].fill(true);
+            let pier_idx = (start..i)
+                .max_by(|&a, &b| {
+                    channel_depth(points[a].x, points[a].y)
+                        .total_cmp(&channel_depth(points[b].x, points[b].y))
+                })
+                .unwrap_or(start);
+            let pier = points[pier_idx];
+            bridges.push(Bridge {
+                a: points[lo],
+                b: points[hi],
+                deck_top: mean + 3.0,
+                half_width: hw + 16.0,
+                pier,
+                bed_z: mean - channel_depth(pier.x, pier.y),
+            });
+        }
+        let max_dh = MAX_GRADE * ROAD_STEP;
+        for _ in 0..3 {
+            let mut prev = heights[0];
+            for (h, &pinned) in heights.iter_mut().zip(&fixed).skip(1) {
+                if !pinned {
+                    *h = h.clamp(prev - max_dh, prev + max_dh);
+                }
+                prev = *h;
+            }
+            let mut next = heights[heights.len() - 1];
+            for (h, &pinned) in heights.iter_mut().zip(&fixed).rev().skip(1) {
+                if !pinned {
+                    *h = h.clamp(next - max_dh, next + max_dh);
+                }
+                next = *h;
+            }
+        }
+        roads.push(Road {
+            name,
+            half_width: hw,
+            points,
+            heights,
+        });
+    }
+
+    // 4. Rasterise roads (per-road nearest sample, blended across roads).
+    let mut road_w = Grid::filled(0.0);
+    let mut road_core = Grid::filled(0.0);
+    let mut road_clear = Grid::filled(8_000.0);
+    let mut sum_w = vec![0.0f32; n2];
+    let mut sum_wh = vec![0.0f32; n2];
+    let mut best_d = vec![f32::INFINITY; n2];
+    let mut best_h = vec![0.0f32; n2];
+    let mut touched = Vec::new();
+    for road in &roads {
+        let hw = road.half_width;
+        let reach = hw + 48.0 + ROAD_SHOULDER + CELL;
+        for (pts, hts) in road.points.windows(2).zip(road.heights.windows(2)) {
+            let (a, b) = (pts[0], pts[1]);
+            let (ha, hb) = (hts[0], hts[1]);
+            for_each_cell_in(
+                (a + b) * 0.5,
+                reach + (b - a).length() * 0.5,
+                |ix, iy, x, y| {
+                    let (d, t) = seg_dist(Vec2::new(x, y), a, b);
+                    let i = iy * GRID_N + ix;
+                    if d < best_d[i] {
+                        if best_d[i].is_infinite() {
+                            touched.push(i);
+                        }
+                        best_d[i] = d;
+                        best_h[i] = ha + (hb - ha) * t;
+                    }
+                },
+            );
+        }
+        for &i in &touched {
+            let d = best_d[i];
+            let w = 1.0 - smoothstep(hw + 48.0, hw + 48.0 + ROAD_SHOULDER, d);
+            sum_w[i] += w;
+            sum_wh[i] += w * best_h[i];
+            road_w.data[i] = road_w.data[i].max(w);
+            let core = 1.0 - smoothstep(hw - 24.0, hw + 16.0, d);
+            road_core.data[i] = road_core.data[i].max(core);
+            road_clear.data[i] = road_clear.data[i].min(d - hw);
+            best_d[i] = f32::INFINITY;
+        }
+        touched.clear();
+    }
+    for (((h, &w), &sw), &swh) in height
+        .data
+        .iter_mut()
+        .zip(&road_w.data)
+        .zip(&sum_w)
+        .zip(&sum_wh)
+    {
+        if w > 0.0 && sw > 1e-6 {
+            *h += (swh / sw - *h) * w;
+        }
+    }
+    // Re-assert HQ / objective pads over road ends (roads were graded from them).
+    for pad in &big_pads {
+        apply_pad(&mut height, &mut pad_w, pad, Some(&road_core));
+    }
+
+    // 5. River channel (left open under bridges).
+    for (i, h) in height.data.iter_mut().enumerate() {
+        *h -= channel_depth(grid_coord(i % GRID_N), grid_coord(i / GRID_N));
+    }
+
+    let mut terrain = Terrain {
+        height,
+        road: road_w,
+        road_core,
+        road_clear,
+        pad: pad_w,
+        roads,
+        bridges,
+        plots: Vec::new(),
+        obstacles: Vec::new(),
+        fields: Vec::new(),
+    };
+
+    // 6. Building plots along roads, then flatten them.
+    place_all_plots(&mut terrain);
+    let plots = terrain.plots.clone();
+    for plot in &plots {
+        let half = plot.kind.half_footprint() + Vec2::splat(48.0);
+        let yaw = plot.yaw_deg.to_radians();
+        let target = mean_height_in(&terrain.height, plot.center, half, yaw);
+        let pad = Pad {
+            center: plot.center,
+            half,
+            yaw,
+            corner: 24.0,
+            falloff: 320.0,
+            target,
+        };
+        apply_pad(
+            &mut terrain.height,
+            &mut terrain.pad,
+            &pad,
+            Some(&terrain.road_core),
+        );
+    }
+    for plot in &mut terrain.plots {
+        let half = plot.kind.half_footprint();
+        plot.z = mean_height_in(
+            &terrain.height,
+            plot.center,
+            half,
+            plot.yaw_deg.to_radians(),
+        );
+    }
+    terrain.fields = place_fields(&terrain);
+
+    // 7. Clamp and quantise to the stored 16-bit samples so every later query matches the
+    //    collision heightfield exactly.
+    let span = IRON_VALLEY_MAX_Z - IRON_VALLEY_MIN_Z;
+    for h in &mut terrain.height.data {
+        let z = h.clamp(IRON_VALLEY_MIN_Z + 8.0, IRON_VALLEY_MAX_Z - 8.0);
+        let q = ((z - IRON_VALLEY_MIN_Z) / span * f32::from(u16::MAX)).round();
+        *h = IRON_VALLEY_MIN_Z + q / f32::from(u16::MAX) * span;
+    }
+    terrain
+}
+
+impl Terrain {
+    /// Smallest terrain normal `z` sampled along every road centre line (vehicle drivability;
+    /// bridge spans excluded, their decks are flat brushes).
+    pub(super) fn min_road_normal_z(&self) -> f32 {
+        let mut worst = 1.0f32;
+        for road in &self.roads {
+            for p in &road.points {
+                let on_bridge = self.bridges.iter().any(|b| {
+                    let mid = (b.a + b.b) * 0.5;
+                    (*p - mid).length() <= (b.b - b.a).length() * 0.5 + 64.0
+                });
+                if !on_bridge {
+                    worst = worst.min(self.height.normal(p.x, p.y).z);
+                }
+            }
+        }
+        worst
+    }
+
+    pub(super) fn road(&self, name: &str) -> &Road {
+        self.roads
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or(&self.roads[0])
+    }
+
+    /// Whether an oriented footprint is clear of roads, the river, other plots and obstacles.
+    fn footprint_ok(&self, obb: &Obb, road_margin: f32, check_slope: bool) -> bool {
+        let lim = HALF - 3_500.0;
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        for p in obb.samples() {
+            if p.x.abs() > lim || p.y.abs() > lim {
+                return false;
+            }
+            if self.road_clear.sample(p.x, p.y) < road_margin {
+                return false;
+            }
+            if (p.x - river_x(p.y)).abs() < RIVER_CLEARANCE {
+                return false;
+            }
+            let h = self.height.sample(p.x, p.y);
+            lo = lo.min(h);
+            hi = hi.max(h);
+        }
+        if check_slope && hi - lo > 220.0 {
+            return false;
+        }
+        if self.bridges.iter().any(|b| {
+            let mid = (b.a + b.b) * 0.5;
+            (obb.c - mid).length() < (b.b - b.a).length() * 0.5 + obb.half.length() + 160.0
+        }) {
+            return false;
+        }
+        !self.plots.iter().any(|p| p.obb().overlaps(obb, 96.0))
+            && !self.obstacles.iter().any(|o| o.overlaps(obb, 64.0))
+    }
+
+    /// Place `kind` beside `road` at sample `idx` on `side` (+1 left, -1 right); the front
+    /// (local `-Y`) faces the road.
+    fn try_roadside(
+        &mut self,
+        road: &Road,
+        idx: usize,
+        side: f32,
+        kind: PropKind,
+        setback: f32,
+        cluster: u32,
+    ) -> bool {
+        let p = road.points[idx];
+        let t = road.tangent(idx);
+        let left = t.perp();
+        let half = kind.half_footprint();
+        let center = p + left * side * (road.half_width + setback + half.y);
+        let to_road = -left * side;
+        let yaw = to_road.x.atan2(-to_road.y);
+        let obb = Obb::new(center, half, yaw);
+        if !self.footprint_ok(&obb, 40.0, true) {
+            return false;
+        }
+        self.plots.push(Plot {
+            kind,
+            center,
+            yaw_deg: yaw.to_degrees(),
+            z: 0.0,
+            cluster,
+        });
+        true
+    }
+}
+
+/// Village building programme: `(site, road, landmark, others, hlod cluster)`.
+type VillageProgramme = (&'static str, &'static str, PropKind, Vec<PropKind>, u32);
+
+fn village_programmes() -> Vec<VillageProgramme> {
+    use PropKind::{Barn, Church, Cottage, Farmhouse, House, Warehouse};
+    vec![
+        (
+            "westbrook",
+            "north_road",
+            Church,
+            vec![
+                House, Cottage, House, Farmhouse, Barn, Cottage, House, Cottage,
+            ],
+            2,
+        ),
+        (
+            "eastvale",
+            "south_road",
+            Church,
+            vec![
+                House, Cottage, House, Farmhouse, Barn, Cottage, House, Cottage,
+            ],
+            7,
+        ),
+        (
+            "kesselfeld",
+            "south_road",
+            Farmhouse,
+            vec![Barn, Barn, Cottage, Warehouse, Cottage],
+            3,
+        ),
+        (
+            "hollow_farm",
+            "north_road",
+            Farmhouse,
+            vec![Barn, Barn, Cottage, Warehouse, Cottage],
+            6,
+        ),
+        (
+            "millford_w",
+            "highway",
+            Church,
+            vec![House, House, Cottage, House, Farmhouse, House, Cottage],
+            4,
+        ),
+        (
+            "millford_e",
+            "highway",
+            Warehouse,
+            vec![House, Cottage, House, House, Barn, Cottage],
+            5,
+        ),
+    ]
+}
+
+fn place_all_plots(t: &mut Terrain) {
+    let mut rng = SplitMix64::new(0x1ab5_0f1e);
+    // HQ, objective and depot structures (fixed layouts on flat pads).
+    for (team_sign, cluster) in [(-1.0f32, 0u32), (1.0, 8)] {
+        let cx = team_sign * HQ_X;
+        let face = -team_sign; // towards the map centre
+        // Front faces the enemy: local -Y -> world (+-1, 0).
+        let yaw_front = if face > 0.0 { 90.0 } else { -90.0 };
+        let place = |kind, x: f32, y: f32, yaw: f32| Plot {
+            kind,
+            center: Vec2::new(cx + face * x, y),
+            yaw_deg: yaw,
+            z: 0.0,
+            cluster,
+        };
+        // Layout mirrors `HQ_LAYOUT` docs in showcase.rs: spawns at x -1240..-400, vehicle
+        // lanes at |y| 1350..2150 driving out towards the front edge.
+        t.plots
+            .push(place(PropKind::Bunker, 1_300.0, 650.0, yaw_front));
+        t.plots
+            .push(place(PropKind::Bunker, 1_300.0, -650.0, yaw_front));
+        // Motor sheds: doors face the plateau centre.
+        t.plots
+            .push(place(PropKind::Warehouse, -700.0, 2_300.0, 0.0));
+        t.plots
+            .push(place(PropKind::Warehouse, -700.0, -2_300.0, 180.0));
+        for (x, y) in [
+            (1_480.0, 2_520.0),
+            (1_480.0, -2_520.0),
+            (-1_420.0, 2_580.0),
+            (-1_420.0, -2_580.0),
+        ] {
+            t.plots.push(place(PropKind::Watchtower, x, y, yaw_front));
+        }
+        for y in [-380.0f32, 380.0] {
+            t.plots
+                .push(place(PropKind::Sandbags, 1_650.0, y, yaw_front));
+        }
+    }
+    t.obstacles.extend(hq_revetments());
+    let radar = site("radar_hill").center;
+    for (dx, dy, kind, yaw) in [
+        (-420.0, 180.0, PropKind::Bunker, 180.0),
+        (440.0, 260.0, PropKind::Bunker, 160.0),
+        (-560.0, -520.0, PropKind::Watchtower, 0.0),
+        (560.0, -480.0, PropKind::Watchtower, 0.0),
+        (0.0, 620.0, PropKind::Sandbags, 0.0),
+        (-640.0, 60.0, PropKind::Sandbags, 90.0),
+        (660.0, -40.0, PropKind::Sandbags, 90.0),
+    ] {
+        t.plots.push(Plot {
+            kind,
+            center: radar + Vec2::new(dx, dy),
+            yaw_deg: yaw,
+            z: 0.0,
+            cluster: 1,
+        });
+    }
+    let depot = site("rail_depot").center;
+    for (dx, dy, kind, yaw) in [
+        // Warehouse doors face the yard (north for the southern pair, west for the third).
+        (-760.0, -560.0, PropKind::Warehouse, 180.0),
+        (480.0, -560.0, PropKind::Warehouse, 180.0),
+        (1_150.0, 420.0, PropKind::Warehouse, -90.0),
+        (-1_250.0, 100.0, PropKind::Bunker, 270.0),
+        (-1_380.0, -880.0, PropKind::Watchtower, 0.0),
+        (1_380.0, -880.0, PropKind::Watchtower, 0.0),
+        (300.0, 640.0, PropKind::Sandbags, 0.0),
+    ] {
+        t.plots.push(Plot {
+            kind,
+            center: depot + Vec2::new(dx, dy),
+            yaw_deg: yaw,
+            z: 0.0,
+            cluster: 9,
+        });
+    }
+    // Loading platform on the depot yard (rendered as a world brush).
+    t.obstacles.push(depot_platform());
+
+    // Villages: a landmark at the square, then houses outward along the road on both sides.
+    for (site_id, road_name, landmark, others, cluster) in village_programmes() {
+        let before = t.plots.len();
+        let wanted = others.len() + 1;
+        let road = t.road(road_name).clone();
+        let s = site(site_id);
+        let k0 = road.closest(s.center);
+        let n = road.points.len();
+        let step = |k: usize, dir: i64, by: f32| -> usize {
+            let delta = (by / ROAD_STEP).round() as i64 * dir;
+            (k as i64 + delta).clamp(0, n as i64 - 1) as usize
+        };
+        // Landmark beside the square.
+        let land_side = if rng.next_f32() < 0.5 { 1.0 } else { -1.0 };
+        let mut placed = false;
+        for tries in 0..8 {
+            let k = step(k0, if tries % 2 == 0 { 1 } else { -1 }, tries as f32 * 96.0);
+            if t.try_roadside(&road, k, land_side, landmark, 140.0, cluster) {
+                placed = true;
+                break;
+            }
+        }
+        if !placed {
+            let _ = t.try_roadside(&road, k0, -land_side, landmark, 160.0, cluster);
+        }
+        // Cursors per (side, direction), starting beyond the square; a building that does not
+        // fit in its preferred slot (river, bridge, junction, slope) tries the other three.
+        let start = s.half.x + 120.0;
+        let max_along = 3_000.0;
+        let mut cursors = [[start; 2]; 2];
+        'kinds: for (bi, &kind) in others.iter().enumerate() {
+            let width = kind.half_footprint().x;
+            for attempt in 0..4 {
+                let slot = (bi + attempt) % 4;
+                let (side_idx, dir_idx) = (slot % 2, slot / 2);
+                let side = if side_idx == 0 { 1.0 } else { -1.0 };
+                let dir = if dir_idx == 0 { 1 } else { -1 };
+                while cursors[side_idx][dir_idx] + 2.0 * width < max_along {
+                    let along = cursors[side_idx][dir_idx] + width;
+                    let k = step(k0, dir, along);
+                    let setback = rng.range(90.0, 220.0);
+                    if t.try_roadside(&road, k, side, kind, setback, cluster) {
+                        cursors[side_idx][dir_idx] = along + width + rng.range(140.0, 320.0);
+                        continue 'kinds;
+                    }
+                    cursors[side_idx][dir_idx] += 160.0;
+                }
+            }
+        }
+        tracing::debug!(
+            site = site_id,
+            placed = t.plots.len() - before,
+            wanted,
+            "iron_valley village plots"
+        );
+    }
+}
+
+/// Concrete revetment walls behind each HQ's tank and truck pads (world brushes).
+pub(super) fn hq_revetments() -> Vec<Obb> {
+    let mut out = Vec::new();
+    for team_sign in [-1.0f32, 1.0] {
+        let cx = team_sign * HQ_X;
+        let face = -team_sign;
+        for sy in [-1.0f32, 1.0] {
+            out.push(Obb::new(
+                Vec2::new(cx + face * 20.0, sy * 1_750.0),
+                Vec2::new(16.0, 600.0),
+                0.0,
+            ));
+        }
+    }
+    out
+}
+
+/// Concrete loading platform on the rail depot yard.
+pub(super) fn depot_platform() -> Obb {
+    Obb::new(
+        site("rail_depot").center + Vec2::new(-850.0, 460.0),
+        Vec2::new(500.0, 60.0),
+        0.0,
+    )
+}
+
+fn place_fields(t: &Terrain) -> Vec<Field> {
+    let mut rng = SplitMix64::new(0x00f1_e1d5);
+    let mut out = Vec::new();
+    for s in sites()
+        .iter()
+        .filter(|s| matches!(s.kind, SiteKind::Farm | SiteKind::Village))
+    {
+        for i in 0..7 {
+            let ang = i as f32 * 0.9 + rng.range(-0.3, 0.3);
+            let dist = rng.range(1_500.0, 3_200.0);
+            let c = s.center + Vec2::new(ang.cos(), ang.sin()) * dist;
+            let obb = Obb::new(
+                c,
+                Vec2::new(rng.range(420.0, 820.0), rng.range(300.0, 560.0)),
+                rng.range(0.0, std::f32::consts::PI),
+            );
+            if obb
+                .samples()
+                .iter()
+                .any(|p| t.road_clear.sample(p.x, p.y) < 60.0 || channel_depth(p.x, p.y) > 0.0)
+            {
+                continue;
+            }
+            if t.plots.iter().any(|p| p.obb().overlaps(&obb, 120.0)) {
+                continue;
+            }
+            if out.iter().any(|f: &Field| f.obb.overlaps(&obb, 80.0)) {
+                continue;
+            }
+            let slope_ok = obb
+                .samples()
+                .iter()
+                .all(|p| t.height.normal(p.x, p.y).z > 0.93);
+            if slope_ok {
+                out.push(Field {
+                    obb,
+                    plowed: i % 3 != 1,
+                });
+            }
+        }
+    }
+    out
+}
