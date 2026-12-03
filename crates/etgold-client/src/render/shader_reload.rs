@@ -33,8 +33,8 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 #[cfg(feature = "dev-hot-reload")]
 use bevy::shader::ShaderCacheError;
 
-/// All 13 WGSL/WESL shader files under `crates/etgold-client/assets/shaders/`.
-pub const ALL_CLIENT_SHADER_FILES: [&str; 13] = [
+/// All 14 WGSL/WESL shader files under `crates/etgold-client/assets/shaders/`.
+pub const ALL_CLIENT_SHADER_FILES: [&str; 14] = [
     "contact_shadows.wgsl",
     "crosshair.wgsl",
     "crt_monitor.wgsl",
@@ -46,6 +46,7 @@ pub const ALL_CLIENT_SHADER_FILES: [&str; 13] = [
     "q3_sky.wgsl",
     "scope_reticle.wgsl",
     "soft_particle_depth.wgsl",
+    "sorted_smoke.wgsl",
     "sun_effects.wgsl",
     "underwater_ripple.wgsl",
 ];
@@ -846,11 +847,11 @@ mod tests {
         expected.sort();
 
         assert_eq!(disk_files, expected);
-        assert_eq!(disk_files.len(), 13);
+        assert_eq!(disk_files.len(), 14);
     }
 
     #[test]
-    fn all_thirteen_client_shaders_register_cleanly_with_embedded_sources() {
+    fn all_client_shaders_register_cleanly_with_embedded_sources() {
         let mut app = App::new();
         app.init_resource::<Assets<Shader>>();
 
@@ -861,6 +862,7 @@ mod tests {
         crate::render::visual_lab::underwater::register_underwater_ripple_shader(&mut app);
         crate::render::visual_lab::contact_shadows::register_contact_shadows_shader(&mut app);
         crate::vfx::soft_particles::register_soft_particle_depth_shader(&mut app);
+        crate::vfx::sorted_smoke::register_sorted_smoke_shader(&mut app);
         crate::ui::overlays::register_scope_reticle_shader(&mut app);
         crate::ui::menu_backdrop::register_et_clouds_shader(&mut app);
         crate::ui::crosshair::register_crosshair_shader(&mut app);
@@ -877,6 +879,7 @@ mod tests {
             &crate::render::visual_lab::underwater::UNDERWATER_RIPPLE_SHADER_HANDLE,
             &crate::render::visual_lab::contact_shadows::CONTACT_SHADOWS_SHADER_HANDLE,
             &crate::vfx::soft_particles::SOFT_PARTICLE_DEPTH_SHADER_HANDLE,
+            &crate::vfx::sorted_smoke::SORTED_SMOKE_SHADER_HANDLE,
         ];
         for handle in wesl_handles {
             let shader = shaders.get(handle).expect("WESL shader registered");
