@@ -2638,12 +2638,11 @@ impl GameHost for NativeVehicleGameHost {
                         aim_angles,
                         (dt_ms as f32) * 0.001,
                     );
-                    self.sync_vehicle_occupants(v_idx);
-
                     if attack_down {
                         let world = engine.collision_world();
                         self.fire_tank_top_mg(v_idx, client_num, server_time, world);
                     }
+                    self.sync_vehicle_occupants(v_idx);
                 }
                 Some(SeatRole::Passenger) if attack_down => {
                     let can_fire = self
@@ -3384,7 +3383,8 @@ mod tests {
             host.client_think(0, &mut bridge).expect("client_think");
         }
         let moved_ps = host.client_player_state(0);
-        assert_eq!(moved_ps.command_time, 450);
+        // Native forced `pmove_fixed 1` / `pmove_msec 8` quantizes `200 + 250 = 450` up to `456`.
+        assert_eq!(moved_ps.command_time, 456);
         assert!(
             moved_ps.origin.x > start_x + 1.0,
             "player must move immediately when level_time < engine.milliseconds()"
@@ -3450,15 +3450,6 @@ mod tests {
             && !e.indirect
             && e.damage == 20));
 
-        // Tank 0 cannon aimed slightly down (pitch +4 deg) hits Allies Tank at rewound (0, 0, 0).
-        host.vehicles[0].move_state.turret_pitch = 4.0;
-        let hp_before = host.vehicles[1].health;
-        host.fire_tank_cannon(0, 0, 200, bridge.collision_world());
-        assert_eq!(
-            host.vehicles[1].health,
-            hp_before - vehicle_spec(VehicleType::Tank).main_cannon_damage
-        );
-
         // Rewind clamp: at now = 500 with 500 ms ping, rewind caps at MAX_ANTILAG_REWIND_MS (250),
         // sampling t = 250 (off-axis at y = 400) rather than t = 100 -> hitscan at y = 16 misses.
         host.vehicles[1].record_antilag_sample(500);
@@ -3473,6 +3464,17 @@ mod tests {
             bridge.collision_world(),
         );
         assert_eq!(host.player_health(3), Some(80));
+
+        // Tank 0 cannon aimed slightly down (pitch +4 deg) with 100 ms ping hits Allies Tank at
+        // rewound (0, 0, 0) (and its splash kills the exposed top gunner).
+        GameHost::set_client_ping(&mut host, 0, 100);
+        host.vehicles[0].move_state.turret_pitch = 4.0;
+        let hp_before = host.vehicles[1].health;
+        host.fire_tank_cannon(0, 0, 200, bridge.collision_world());
+        assert_eq!(
+            host.vehicles[1].health,
+            hp_before - vehicle_spec(VehicleType::Tank).main_cannon_damage
+        );
     }
 
     #[test]
@@ -3587,9 +3589,9 @@ mod tests {
     #[test]
     fn hitscan_hits_exposed_truck_bed_passenger_past_solid_hull_and_unseated_infantry_fires() {
         let ents = r#"
-{ "classname" "team_CTF_redspawn" "origin" "-200 -22 24" "angle" "0" }
+{ "classname" "team_CTF_redspawn" "origin" "-200 22 24" "angle" "0" }
 { "classname" "team_CTF_bluespawn" "origin" "150 0 32" "angle" "180" }
-{ "classname" "vehicle_spawn" "vehicle_type" "transport_truck" "team" "allies" "origin" "0 0 16" "angle" "180" }
+{ "classname" "vehicle_spawn" "vehicle_type" "transport_truck" "team" "allies" "origin" "0 0 16" "angle" "0" }
 "#;
         let mut bridge = TestBridge::new(custom_test_world(ents, Vec::new()));
         let mut host = NativeVehicleGameHost::new();

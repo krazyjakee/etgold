@@ -3739,7 +3739,11 @@ fn compute_entity_areas(world: &dyn CollisionWorld, absmin: Vec3, absmax: Vec3) 
             break;
         }
     }
-    (area1, area2)
+    if area1 >= 0 && area2 >= 0 {
+        (area1.min(area2), area1.max(area2))
+    } else {
+        (area1, area2)
+    }
 }
 
 fn link_shared_entity(
