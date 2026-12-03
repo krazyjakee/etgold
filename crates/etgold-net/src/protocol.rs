@@ -63,6 +63,33 @@ pub const NATIVE_PLAYER_STATE_FIELDS: [NetFieldSpec; 77] =
 pub const ANIM_BITS: i32 = 10;
 /// Maximum configstrings (`MAX_CONFIGSTRINGS`).
 pub const MAX_CONFIGSTRINGS: usize = 1024;
+/// First classic player-info configstring slot (`CS_PLAYERS`, covering clients `0..64`).
+pub const CS_PLAYERS: u16 = 689;
+/// First extended Native player-info configstring slot (`960..1024`, covering clients `64..128`
+/// strictly above `CS_MAX = 943` and within `MAX_CONFIGSTRINGS = 1024`).
+pub const CS_PLAYERS_EXT: u16 = 960;
+
+const _: () = assert!(
+    (CS_PLAYERS_EXT as usize) + (NATIVE_MAX_CLIENTS - CLASSIC_MAX_CLIENTS) <= MAX_CONFIGSTRINGS,
+    "CS_PLAYERS_EXT range overflows MAX_CONFIGSTRINGS"
+);
+
+/// Map a client slot index (`0..NATIVE_MAX_CLIENTS`) to its player-info configstring index.
+///
+/// - Classic slots `0..64` map to `CS_PLAYERS + slot` (`689..753`), matching stock W:ET / ET:Legacy.
+/// - Extended Native slots `64..128` map to `CS_PLAYERS_EXT + (slot - 64)` (`960..1024`),
+///   preventing overwrites of `CS_MULTI_SPAWNTARGETS`, `CS_OID_*`, and `CS_DLIGHTS`.
+/// - Out-of-range slots return `None`.
+#[must_use]
+pub const fn player_configstring_index(client_num: usize) -> Option<u16> {
+    if client_num < CLASSIC_MAX_CLIENTS {
+        Some(CS_PLAYERS + client_num as u16)
+    } else if client_num < NATIVE_MAX_CLIENTS {
+        Some(CS_PLAYERS_EXT + (client_num - CLASSIC_MAX_CLIENTS) as u16)
+    } else {
+        None
+    }
+}
 /// Maximum `stats` slots in `playerState_t` (`MAX_STATS`).
 pub const MAX_STATS: usize = 16;
 /// Maximum `persistant` slots in `playerState_t` (`MAX_PERSISTANT`).
@@ -1368,5 +1395,21 @@ mod tests {
         let q = quantize_position(edge, PositionPrecision::Medium);
         assert_eq!(q, Vec3::ZERO);
         assert!(!q.x.is_sign_negative());
+    }
+
+    #[test]
+    fn player_configstring_index_maps_classic_and_extended_native_slots() {
+        assert_eq!(player_configstring_index(0), Some(CS_PLAYERS));
+        assert_eq!(player_configstring_index(63), Some(CS_PLAYERS + 63));
+        assert_eq!(player_configstring_index(64), Some(CS_PLAYERS_EXT));
+        assert_eq!(player_configstring_index(127), Some(CS_PLAYERS_EXT + 63));
+        assert_eq!(player_configstring_index(128), None);
+        assert_eq!(player_configstring_index(usize::MAX), None);
+
+        // Slots 64..128 must stay strictly above `CS_MAX = 943` and below `MAX_CONFIGSTRINGS`.
+        for slot in CLASSIC_MAX_CLIENTS..NATIVE_MAX_CLIENTS {
+            let idx = player_configstring_index(slot).expect("valid native slot");
+            assert!(idx >= 943 && usize::from(idx) < MAX_CONFIGSTRINGS);
+        }
     }
 }

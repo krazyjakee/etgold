@@ -199,9 +199,12 @@ pub fn tokenize_entity_string(raw: &str) -> Vec<String> {
             }
             continue;
         }
-        // Unquoted token.
+        // Unquoted token (splits cleanly before `"` or `//` comments).
         let start = i;
-        while i < len && !bytes[i].is_ascii_whitespace() && bytes[i] != 0 {
+        while i < len && !bytes[i].is_ascii_whitespace() && bytes[i] != 0 && bytes[i] != b'"' {
+            if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+                break;
+            }
             i += 1;
         }
         tokens.push(raw[start..i].to_owned());
@@ -221,6 +224,27 @@ mod tests {
         assert_eq!(
             tokens,
             vec!["{", "classname", "worldspawn", "message", "Test Map", "}"]
+        );
+    }
+
+    #[test]
+    fn tokenize_entity_string_splits_unquoted_tokens_before_quotes_and_comments() {
+        let src = r#"{"classname""worldspawn"}//trailing
+foo//inline comment
+bar"baz" models/map/prop.md3//end"#;
+        let tokens = tokenize_entity_string(src);
+        assert_eq!(
+            tokens,
+            vec![
+                "{",
+                "classname",
+                "worldspawn",
+                "}",
+                "foo",
+                "bar",
+                "baz",
+                "models/map/prop.md3"
+            ]
         );
     }
 

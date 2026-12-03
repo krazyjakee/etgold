@@ -64,9 +64,9 @@ pub enum DecodedConfigstring {
         /// VFS sound path.
         path: String,
     },
-    /// `CS_PLAYERS + client_num`.
+    /// `CS_PLAYERS + client_num` (`0..63`) or `CS_PLAYERS_EXT + (client_num - 64)` (`64..127`).
     Player {
-        /// Client slot (`0..63`).
+        /// Client slot (`0..127`).
         client_num: i32,
         /// Decoded player metadata (`None` if disconnected / cleared).
         info: Option<PlayerInfo>,
@@ -459,6 +459,13 @@ impl ConfigstringDecoder {
                     info: PlayerInfo::parse_configstring(client_num, value),
                 }
             }
+            i if (CS_PLAYERS_EXT..(CS_PLAYERS_EXT + 64)).contains(&i) => {
+                let client_num = 64 + i32::from(i - CS_PLAYERS_EXT);
+                DecodedConfigstring::Player {
+                    client_num,
+                    info: PlayerInfo::parse_configstring(client_num, value),
+                }
+            }
             i if (CS_MULTI_SPAWNTARGETS..(CS_MULTI_SPAWNTARGETS + MAX_MULTI_SPAWNTARGETS))
                 .contains(&i) =>
             {
@@ -535,4 +542,52 @@ fn parse_origin_fields(info: &InfoString) -> Option<Vec3> {
         .and_then(|v| v.parse::<f32>().ok())
         .unwrap_or(0.0);
     Some(Vec3::new(x, y, z))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_extended_native_player_slots_without_colliding_with_spawns() {
+        let cs = r"\n\^2NativeSlot\t\2\c\2\r\3";
+        match ConfigstringDecoder::decode(CS_PLAYERS_EXT, cs) {
+            DecodedConfigstring::Player {
+                client_num,
+                info: Some(p),
+            } => {
+                assert_eq!(client_num, 64);
+                assert_eq!(p.clean_name, "NativeSlot");
+                assert_eq!(p.team, Team::Allies);
+                assert_eq!(p.class, PlayerClass::Engineer);
+            }
+            other => panic!("unexpected decode for CS_PLAYERS_EXT: {other:?}"),
+        }
+
+        match ConfigstringDecoder::decode(CS_PLAYERS_EXT + 63, r"\n\Slot127\t\1\c\0") {
+            DecodedConfigstring::Player {
+                client_num,
+                info: Some(p),
+            } => {
+                assert_eq!(client_num, 127);
+                assert_eq!(p.clean_name, "Slot127");
+                assert_eq!(p.team, Team::Axis);
+            }
+            other => panic!("unexpected decode for CS_PLAYERS_EXT + 63: {other:?}"),
+        }
+
+        match ConfigstringDecoder::decode(CS_PLAYERS_EXT + 5, "") {
+            DecodedConfigstring::Player { client_num, info } => {
+                assert_eq!(client_num, 69);
+                assert!(info.is_none());
+            }
+            other => panic!("unexpected clear decode for CS_PLAYERS_EXT + 5: {other:?}"),
+        }
+
+        // Index 753 (`CS_PLAYERS + 64`) remains `CS_MULTI_SPAWNTARGETS`, never a player slot.
+        assert!(matches!(
+            ConfigstringDecoder::decode(CS_MULTI_SPAWNTARGETS, r"\s\Depot\t\1"),
+            DecodedConfigstring::SpawnTarget { index: 0, .. }
+        ));
+    }
 }

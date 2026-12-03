@@ -198,10 +198,18 @@ pub const CS_CUSTMOTD: u16 = CS_FIRETEAMS + MAX_FIRETEAMS;
 pub const CS_STRINGS: u16 = CS_CUSTMOTD + MAX_MOTDLINES;
 /// `CS_MAX` (`943`): one past the last game-assigned configstring.
 pub const CS_MAX: u16 = CS_STRINGS + MAX_CSSTRINGS;
+/// `CS_PLAYERS_EXT` (`960`), `960..1024`: ETGold Native extended player-info configstrings for
+/// client slots `64..128` (strictly above `CS_MAX` and within `MAX_CONFIGSTRINGS`).
+pub const CS_PLAYERS_EXT: u16 = 960;
 
 const _: () = assert!(
     CS_MAX <= MAX_CONFIGSTRINGS,
     "overflow: CS_MAX > MAX_CONFIGSTRINGS"
+);
+
+const _: () = assert!(
+    CS_PLAYERS_EXT >= CS_MAX && CS_PLAYERS_EXT + 64 <= MAX_CONFIGSTRINGS,
+    "CS_PLAYERS_EXT must lie at or above CS_MAX and fit 64 slots within MAX_CONFIGSTRINGS"
 );
 
 #[cfg(test)]
