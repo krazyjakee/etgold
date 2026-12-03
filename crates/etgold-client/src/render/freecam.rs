@@ -24,6 +24,43 @@ pub const DEFAULT_CAMERA_NEAR: f32 = 4.0;
 /// Default camera far clip plane in Quake units.
 pub const DEFAULT_CAMERA_FAR: f32 = 32_768.0;
 
+/// Largest far clip plane a world camera is given (Quake units). Bevy's perspective projection is
+/// infinite reverse-Z, so `far` only bounds frustum culling and never costs depth precision.
+pub const MAX_WORLD_CAMERA_FAR: f32 = 131_072.0;
+
+/// Far clip plane covering a whole world spanning `mins..=maxs` (id Tech 3 Z-up): the bounds'
+/// diagonal plus a small margin, never nearer than [`DEFAULT_CAMERA_FAR`] and capped at
+/// [`MAX_WORLD_CAMERA_FAR`]. Non-finite bounds fall back to [`DEFAULT_CAMERA_FAR`].
+#[must_use]
+pub fn world_camera_far(mins: glam::Vec3, maxs: glam::Vec3) -> f32 {
+    let span = (maxs - mins).abs();
+    if !span.is_finite() {
+        return DEFAULT_CAMERA_FAR;
+    }
+    (span.length() * 1.05).clamp(DEFAULT_CAMERA_FAR, MAX_WORLD_CAMERA_FAR)
+}
+
+/// Sets the far clip plane of a perspective `projection`, returning whether it changed (callers
+/// should only write through change detection when it did, so the frustum isn't rebuilt).
+pub fn set_perspective_far(projection: &mut Projection, far: f32) -> bool {
+    match projection {
+        Projection::Perspective(p) if far.is_finite() && far > p.near && p.far != far => {
+            p.far = far;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Current far clip plane of a perspective `projection` (`None` for other projections).
+#[must_use]
+pub fn perspective_far(projection: &Projection) -> Option<f32> {
+    match projection {
+        Projection::Perspective(p) => Some(p.far),
+        _ => None,
+    }
+}
+
 /// Free-flying camera controller component for offline Map Viewer exploration.
 #[derive(Component, Debug, Clone, Reflect)]
 #[reflect(Component)]
@@ -651,6 +688,45 @@ mod tests {
                 }) if (*first_slice_depth - 160.0).abs() < 1e-3
             ),
             "freecam must use Quake-scaled ClusterConfig::FixedZ, got {cluster:?}"
+        );
+    }
+
+    #[test]
+    fn world_camera_far_spans_large_worlds_within_bounds() {
+        // Small worlds keep the classic far plane.
+        let small = world_camera_far(
+            glam::Vec3::new(-4096.0, -4096.0, -512.0),
+            glam::Vec3::new(4096.0, 4096.0, 2048.0),
+        );
+        assert_eq!(small, DEFAULT_CAMERA_FAR);
+        // A 49,152-unit square world sees across its whole diagonal.
+        let big = world_camera_far(
+            glam::Vec3::new(-24_576.0, -24_576.0, -1024.0),
+            glam::Vec3::new(24_576.0, 24_576.0, 6144.0),
+        );
+        assert!(big > 49_152.0 * std::f32::consts::SQRT_2);
+        assert!(big <= MAX_WORLD_CAMERA_FAR);
+        // Huge and non-finite bounds stay sane.
+        let huge = world_camera_far(glam::Vec3::splat(-1.0e7), glam::Vec3::splat(1.0e7));
+        assert_eq!(huge, MAX_WORLD_CAMERA_FAR);
+        let bad = world_camera_far(glam::Vec3::splat(f32::NAN), glam::Vec3::ZERO);
+        assert_eq!(bad, DEFAULT_CAMERA_FAR);
+
+        let mut projection = Projection::Perspective(PerspectiveProjection {
+            near: DEFAULT_CAMERA_NEAR,
+            far: DEFAULT_CAMERA_FAR,
+            ..default()
+        });
+        assert!(set_perspective_far(&mut projection, big));
+        assert_eq!(perspective_far(&projection), Some(big));
+        assert!(
+            !set_perspective_far(&mut projection, big),
+            "unchanged far is not rewritten"
+        );
+        assert!(!set_perspective_far(&mut projection, f32::NAN));
+        assert!(
+            !set_perspective_far(&mut projection, 1.0),
+            "far never crosses near"
         );
     }
 }
