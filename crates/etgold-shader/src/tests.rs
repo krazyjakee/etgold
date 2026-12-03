@@ -1406,6 +1406,63 @@ fn painted_vehicles_and_opaque_envmap_windows_are_not_chrome_or_translucent_glas
 }
 
 #[test]
+fn stock_weapon_envmap_shaders_are_painted_armor_not_bare_metal() {
+    let shaders = parse_shader_script(
+        r"
+        models/weapons2/mp40/gun11
+        {
+            {
+                map textures/effects/envmap_slate.tga
+                rgbGen lightingdiffuse
+                tcGen environment
+            }
+            {
+                map models/weapons2/mp40/gun11_yd.tga
+                blendFunc GL_ONE GL_ONE_MINUS_SRC_ALPHA
+                rgbGen lightingdiffuse
+            }
+        }
+        models/weapons2/thompson/thompson_la
+        {
+            {
+                map textures/effects/envmap_slate.tga
+                rgbGen lightingdiffuse
+                tcGen environment
+            }
+            {
+                map models/weapons2/thompson/thompson_la_yd.tga
+                blendFunc GL_ONE GL_ONE_MINUS_SRC_ALPHA
+                rgbGen lightingdiffuse
+            }
+        }
+        models/weapons2/mp40/v_mp40_barrel
+        {
+            {
+                map models/weapons2/mp40/gun11_yd.tga
+                rgbGen lightingdiffuse
+            }
+        }
+        ",
+    );
+    for shader in &shaders {
+        let hint = shader.pbr_hint;
+        assert_eq!(
+            hint.material_class,
+            MaterialClass::PaintedArmor,
+            "{} should classify as PaintedArmor, not BareMetal",
+            shader.name
+        );
+        assert_eq!(hint.metallic, 0.0, "{} must stay dielectric", shader.name);
+        assert!(
+            hint.roughness >= 0.55,
+            "{} roughness {} too glossy for dark weapon texture",
+            shader.name,
+            hint.roughness
+        );
+    }
+}
+
+#[test]
 fn shader_scripts_resolve_name_collisions_like_find_shader_in_shader_text() {
     // Search order (highest priority first): a custom map pk3 sorting *below* pak0.pk3 lists
     // its scripts after pak0's, so ET concatenates them first and its definition wins.
