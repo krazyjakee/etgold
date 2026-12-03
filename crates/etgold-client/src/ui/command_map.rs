@@ -563,7 +563,10 @@ mod egw_tests {
             .init_resource::<UiVfsImages>()
             .init_resource::<CommandMapData>()
             .init_resource::<ClientGameSession>()
-            .insert_resource(MapVfsResource { vfs: vfs.clone() })
+            .insert_resource(MapVfsResource {
+                vfs: vfs.clone(),
+                shaders: Arc::new(etgold_shader::ShaderLibrary::default()),
+            })
             .insert_resource(LoadedMapAssets {
                 map_name: Some("test_egw_cm".to_owned()),
                 egw: Some(Arc::new(EgwWorldAssets {

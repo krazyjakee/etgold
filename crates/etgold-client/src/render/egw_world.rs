@@ -1604,7 +1604,7 @@ pub fn spawn_egw_world_system(
         let (tile_mat, uv_repeat, has_normal) = resolve_tile_material(
             tile,
             &egw.manifest,
-            vfs_res.as_deref().map(|v| &v.vfs),
+            vfs_res.as_deref().map(|v| v.vfs.as_ref()),
             &loaded_materials,
             &default_terrain_mat,
             &terrain_detail,
@@ -3134,7 +3134,10 @@ mod tests {
             .init_resource::<Assets<Image>>()
             .init_resource::<EgwWorldRenderState>()
             .init_resource::<ClearColor>()
-            .insert_resource(crate::render::MapVfsResource { vfs })
+            .insert_resource(crate::render::MapVfsResource {
+                vfs,
+                shaders: std::sync::Arc::new(etgold_shader::ShaderLibrary::default()),
+            })
             .insert_resource(crate::render::LoadedMapAssets {
                 egw: Some(egw_assets),
                 ..Default::default()
@@ -3222,7 +3225,10 @@ mod tests {
             .init_resource::<Assets<Image>>()
             .init_resource::<EgwWorldRenderState>()
             .init_resource::<ClearColor>()
-            .insert_resource(crate::render::MapVfsResource { vfs })
+            .insert_resource(crate::render::MapVfsResource {
+                vfs,
+                shaders: std::sync::Arc::new(etgold_shader::ShaderLibrary::default()),
+            })
             .insert_resource(crate::render::LoadedMapAssets {
                 egw: Some(std::sync::Arc::new(egw_assets)),
                 ..Default::default()
