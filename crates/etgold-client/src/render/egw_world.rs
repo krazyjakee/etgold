@@ -23,12 +23,25 @@ use etgold_net::systeminfo::{ServerViewLimits, parse_systeminfo_view_limits};
 use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::render::bsp_loader::{decode_rgba, decode_rgba_from_vfs};
 use crate::render::coords::{bevy_to_et_pos, et_to_bevy_normal, et_to_bevy_pos};
+use crate::render::freecam::{
+    DEFAULT_CAMERA_FAR, FreeCamController, perspective_far, set_perspective_far,
+};
 use crate::render::image_quality::build_texture_image_from_raw;
 use crate::render::lighting::{
     MapEntity, MapSunLight, sun_render_layers, sun_transform_from_zup_dir,
 };
 use crate::render::models::ensure_valid_mesh_tangents;
 use crate::render::presets::{RenderSettings, VisualPreset};
+
+pub mod atmosphere;
+pub mod lod;
+pub mod props;
+pub mod terrain_material;
+
+pub use lod::{
+    EgwInstanceLodFrame, EgwInstanceLodStats, EgwInstanceLodTable, InstanceLodChoice,
+    select_instance_lod_choice,
+};
 
 /// Maximum CDLOD subdivision steps (stride `1 << level`: `1, 2, 4, 8, 16`).
 pub const MAX_CDLOD_LEVEL: u32 = 4;
@@ -285,39 +298,35 @@ pub enum InstanceRepresentation {
     Culled,
 }
 
+/// Model path drawn for mesh `level` of `instance` (`0` = primary, `k` = `lod_models[k - 1]`).
+#[must_use]
+pub fn instance_level_model_path(instance: &EgwInstance, level: u16) -> &str {
+    usize::from(level)
+        .checked_sub(1)
+        .and_then(|k| instance.lod_models.get(k))
+        .map_or(instance.model_path.as_str(), |lod| lod.model_path.as_str())
+}
+
 /// Select the representation for `instance` at `distance` Quake units from the camera, honoring the
 /// §6.2 fairness rule (occluder-tagged instances never cull closer than
-/// `budget.min_occluder_distance`).
+/// `budget.min_occluder_distance`). String-keyed convenience over
+/// [`select_instance_lod_choice`] (the per-frame pass never allocates paths).
 #[must_use]
 pub fn select_instance_representation(
     instance: &EgwInstance,
     distance: f32,
     budget: &EgwRenderBudget,
 ) -> InstanceRepresentation {
-    let max_dist = if instance.gameplay_occluder {
-        budget
-            .cosmetic_cull_distance
-            .max(budget.min_occluder_distance)
-    } else {
-        budget.cosmetic_cull_distance
-    };
-    if !distance.is_finite() || distance > max_dist {
-        return InstanceRepresentation::Culled;
-    }
-    if let Some(cluster) = instance.hlod_cluster
-        && distance >= budget.hlod_switch_distance
-    {
-        return InstanceRepresentation::HlodCluster(cluster);
-    }
-    if !instance.gameplay_occluder && distance >= budget.impostor_switch_distance {
-        return InstanceRepresentation::Impostor(instance.model_path.clone());
-    }
-    for lod in &instance.lod_models {
-        if distance <= lod.max_distance {
-            return InstanceRepresentation::Mesh(lod.model_path.clone());
+    match select_instance_lod_choice(instance, distance, budget) {
+        InstanceLodChoice::Culled => InstanceRepresentation::Culled,
+        InstanceLodChoice::HlodCluster(cluster) => InstanceRepresentation::HlodCluster(cluster),
+        InstanceLodChoice::Impostor => {
+            InstanceRepresentation::Impostor(instance.model_path.clone())
+        }
+        InstanceLodChoice::Mesh(level) => {
+            InstanceRepresentation::Mesh(instance_level_model_path(instance, level).to_owned())
         }
     }
-    InstanceRepresentation::Mesh(instance.model_path.clone())
 }
 
 /// Six frustum half-space planes `(normal, dist)` (`normal.dot(p) + dist >= 0` is inside) in Z-up
@@ -377,6 +386,10 @@ pub struct EgwVisibleBatches {
 /// Cull `.egw` instances using optional frustum planes + visible portal area set (CPU fallback for
 /// adapters without GPU occlusion culling) and group visible instances into GPU-instancing batches
 /// and HLOD clusters.
+///
+/// Diagnostics / tooling helper built on [`EgwInstanceLodTable::evaluate`] (which the per-frame
+/// system uses directly without allocating); unknown model bounds use
+/// [`lod::DEFAULT_PROP_BOUND_RADIUS`].
 #[must_use]
 pub fn cull_and_batch_instances(
     instances: &[EgwInstance],
@@ -385,42 +398,37 @@ pub fn cull_and_batch_instances(
     visible_portal_areas: Option<&HashSet<i32>>,
     budget: &EgwRenderBudget,
 ) -> EgwVisibleBatches {
+    let table = EgwInstanceLodTable::build(instances, |_| None);
+    let mut frame = EgwInstanceLodFrame::default();
+    table.evaluate(
+        instances,
+        camera_et,
+        frustum,
+        visible_portal_areas,
+        budget,
+        &mut frame,
+    );
     let mut out = EgwVisibleBatches::default();
-
-    for (idx, inst) in instances.iter().enumerate() {
-        if let Some(areas) = visible_portal_areas
-            && inst.portal_area >= 0
-            && !areas.contains(&inst.portal_area)
-        {
-            out.culled_count += 1;
-            continue;
-        }
-        let origin = Vec3::from_array(inst.origin);
-        let bound_radius = 128.0 * inst.scale.max(0.1);
-        if let Some(f) = frustum
-            && !f.intersects_sphere(origin, bound_radius)
-        {
-            out.culled_count += 1;
-            continue;
-        }
-
-        let distance = camera_et.distance(origin);
-        match select_instance_representation(inst, distance, budget) {
-            InstanceRepresentation::Mesh(path) => {
-                out.mesh_batches.entry(path).or_default().push(idx);
+    for (idx, (inst, choice)) in instances.iter().zip(&frame.choices).enumerate() {
+        match *choice {
+            InstanceLodChoice::Mesh(level) => {
+                out.mesh_batches
+                    .entry(instance_level_model_path(inst, level).to_owned())
+                    .or_default()
+                    .push(idx);
             }
-            InstanceRepresentation::HlodCluster(cluster_id) => {
+            InstanceLodChoice::HlodCluster(cluster_id) => {
                 out.hlod_clusters.insert(cluster_id);
             }
-            InstanceRepresentation::Impostor(path) => {
-                out.impostor_batches.entry(path).or_default().push(idx);
+            InstanceLodChoice::Impostor => {
+                out.impostor_batches
+                    .entry(inst.model_path.clone())
+                    .or_default()
+                    .push(idx);
             }
-            InstanceRepresentation::Culled => {
-                out.culled_count += 1;
-            }
+            InstanceLodChoice::Culled => out.culled_count += 1,
         }
     }
-
     out
 }
 
@@ -437,8 +445,11 @@ pub struct EgwWorldRenderState {
     pub gpu_occlusion_enabled: bool,
     /// Resident terrain tile index -> currently built CDLOD level.
     pub resident_tiles: HashMap<usize, u32>,
-    /// Last computed per-frame visibility, LOD, HLOD cluster, and impostor batches (#52).
-    pub last_batches: EgwVisibleBatches,
+    /// Static per-instance culling inputs of the loaded world (built on spawn with real model
+    /// bounds, or lazily from the manifest alone).
+    pub instance_table: Option<EgwInstanceLodTable>,
+    /// Last per-frame instance LOD / HLOD / impostor / visibility choices (#52).
+    pub instance_frame: EgwInstanceLodFrame,
     /// Server-enforced visibility and fog distance bounds from `CS_SYSTEMINFO` (#54).
     pub server_view_limits: ServerViewLimits,
     /// Base per-tier budget before applying `server_view_limits`.
@@ -450,14 +461,67 @@ pub struct EgwWorldRenderState {
     /// Shared empty placeholder mesh handle assigned to evicted terrain tiles so VRAM frees
     /// cleanly.
     evicted_tile_mesh: Option<Handle<Mesh>>,
-    /// Per-tile UV repeat factor preserved across CDLOD mesh rebuilds (`1.0` for full-tile splat
-    /// textures, tiled repeat for repeating material/detail textures).
-    tile_uv_repeats: HashMap<usize, f32>,
-    /// Tile indices whose bound material carries a normal map and therefore requires tangents.
-    tile_has_normals: HashSet<usize>,
+    /// Per-tile mesh styling (UV repeat, tangents, biome tint) preserved across CDLOD rebuilds.
+    tile_styles: HashMap<usize, TerrainTileStyle>,
+    /// Reused visible portal-area set (CPU portal-culling fallback) so the per-frame pass never
+    /// allocates.
+    portal_scratch: HashSet<i32>,
+    /// Camera position impostor billboards were last turned toward (Bevy Y-up).
+    impostor_camera: Option<Vec3>,
+    /// Whether the world camera's far plane currently holds an `.egw`-derived value.
+    camera_far_applied: bool,
+    /// `.egw` haze last written into [`crate::render::fog::GlobalFogState::map`].
+    applied_haze: Option<crate::render::fog::FogSpec>,
+}
+
+/// How a terrain tile mesh is built for its bound material, kept across CDLOD rebuilds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TerrainTileStyle {
+    /// UV scale (`1.0` = tile-space UVs for full-tile splat textures, larger = tiled texture).
+    uv_repeat: f32,
+    /// Whether the material samples a normal map (the mesh needs tangents).
+    tangents: bool,
+    /// Whether slope/biome vertex tints colour the procedural default material (textured
+    /// materials carry their own colour and would only be darkened by the tint).
+    biome_tint: bool,
+}
+
+impl TerrainTileStyle {
+    fn procedural(tile: &EgwHeightfieldTile) -> Self {
+        Self {
+            uv_repeat: default_tile_uv_repeat(tile),
+            tangents: false,
+            biome_tint: true,
+        }
+    }
+}
+
+/// Repeat count of a world-tiled terrain texture across `tile` (one repeat per ~384 units).
+fn default_tile_uv_repeat(tile: &EgwHeightfieldTile) -> f32 {
+    let repeat = tile.tile_size / 384.0;
+    if repeat.is_finite() {
+        repeat.clamp(4.0, 128.0)
+    } else {
+        4.0
+    }
 }
 
 impl EgwWorldRenderState {
+    /// Instance LOD counters of the last evaluated frame.
+    #[must_use]
+    pub const fn lod_stats(&self) -> EgwInstanceLodStats {
+        self.instance_frame.stats
+    }
+
+    /// Forget all per-world derived state (new world loaded or world unloaded).
+    fn reset_world_state(&mut self) {
+        self.resident_tiles.clear();
+        self.tile_styles.clear();
+        self.instance_table = None;
+        self.instance_frame = EgwInstanceLodFrame::default();
+        self.impostor_camera = None;
+    }
+
     /// Synchronize [`Self::budget`] from the detected [`HardwareTier`] (when present) and active
     /// server-enforced [`ServerViewLimits`] (`sv_minViewDist`, `sv_fogDist`, #54).
     pub fn sync_budget_for_tier_and_limits(
@@ -513,11 +577,15 @@ impl EgwWorldRenderState {
             .iter()
             .enumerate()
             .map(|(idx, tile)| {
-                let cx = tile.origin_xy[0] + tile.tile_size * 0.5;
-                let cy = tile.origin_xy[1] + tile.tile_size * 0.5;
-                let cz = (tile.min_z + tile.max_z) * 0.5;
-                let dist =
-                    (camera_et.distance(Vec3::new(cx, cy, cz)) - tile.tile_size * 0.5).max(0.0);
+                // Distance to the tile's bounding box, so residency (nearest first) and the
+                // guaranteed hole-free radius the `.egw` haze relies on are exact on a grid.
+                let lo = Vec3::new(tile.origin_xy[0], tile.origin_xy[1], tile.min_z);
+                let hi = Vec3::new(
+                    tile.origin_xy[0] + tile.tile_size,
+                    tile.origin_xy[1] + tile.tile_size,
+                    tile.max_z,
+                );
+                let dist = distance_to_aabb(camera_et, lo, hi);
                 let lod = select_cdlod_level(dist, &self.budget);
                 (idx, dist, lod)
             })
@@ -538,6 +606,20 @@ impl EgwWorldRenderState {
         }
         changed
     }
+}
+
+/// Distance from `p` to the axial box spanned by `a` / `b` (`0` inside; `f32::MAX` when
+/// non-finite, so corrupt bounds sort last instead of panicking).
+fn distance_to_aabb(p: Vec3, a: Vec3, b: Vec3) -> f32 {
+    let lo = a.min(b);
+    let hi = a.max(b);
+    let nearest = Vec3::new(
+        p.x.max(lo.x).min(hi.x),
+        p.y.max(lo.y).min(hi.y),
+        p.z.max(lo.z).min(hi.z),
+    );
+    let d = p.distance(nearest);
+    if d.is_finite() { d } else { f32::MAX }
 }
 
 /// Decoded ETGold World render inputs kept with the loaded map (#58): the manifest and every
@@ -665,12 +747,42 @@ pub struct EgwTerrainTileEntity {
 pub struct EgwInstanceEntity {
     /// Index into [`EgwManifest::instances`].
     pub instance_index: usize,
-    /// Currently active representation (`None` before first evaluation).
-    pub active_repr: Option<InstanceRepresentation>,
-    /// Child group entities keyed by model path for zero-allocation LOD switching.
-    pub lod_roots: HashMap<String, Entity>,
-    /// Child billboard quad entity shown when switched to [`InstanceRepresentation::Impostor`].
+    /// Currently applied representation (`None` before first evaluation).
+    pub active: Option<InstanceLodChoice>,
+    /// Child group entity per mesh level (`0` = primary model, `k` = `lod_models[k - 1]`);
+    /// levels whose model failed to load reuse the next finer level's group.
+    pub lod_levels: Vec<Entity>,
+    /// Child billboard quad entity shown when switched to [`InstanceLodChoice::Impostor`].
     pub impostor_entity: Option<Entity>,
+    /// World yaw (radians, Bevy Y-up) the impostor last faced (`NaN` before the first turn).
+    pub impostor_yaw: f32,
+}
+
+impl EgwInstanceEntity {
+    /// Instance root for manifest instance `instance_index` with its per-level mesh groups.
+    #[must_use]
+    pub const fn new(
+        instance_index: usize,
+        lod_levels: Vec<Entity>,
+        impostor_entity: Option<Entity>,
+    ) -> Self {
+        Self {
+            instance_index,
+            active: None,
+            lod_levels,
+            impostor_entity,
+            impostor_yaw: f32::NAN,
+        }
+    }
+
+    /// Mesh group shown for `level` (falls back to the primary group).
+    #[must_use]
+    pub fn level_entity(&self, level: u16) -> Option<Entity> {
+        self.lod_levels
+            .get(usize::from(level))
+            .or_else(|| self.lod_levels.first())
+            .copied()
+    }
 }
 
 /// Marker on an `.egw` prop LOD child group entity controlled by
@@ -690,17 +802,19 @@ pub struct EgwHlodClusterEntity {
 #[derive(Component, Debug, Clone, Copy)]
 pub struct EgwImpostorQuad;
 
-/// Build a UV-tiled, slope-tinted Bevy Y-up terrain tile [`Mesh`] at `cdlod_level` (`0..=4`).
+/// Build a UV-tiled (and, for the procedural material, slope-tinted) Bevy Y-up terrain tile
+/// [`Mesh`] at `cdlod_level` (`0..=4`).
 #[must_use]
 fn build_styled_terrain_tile_mesh(
     tile: &EgwHeightfieldTile,
     data: &EgwHeightfieldTileData,
     cdlod_level: u32,
-    uv_repeat: f32,
-    generate_tangents: bool,
+    style: TerrainTileStyle,
 ) -> Mesh {
     let mut mesh = build_terrain_tile_mesh(tile, data, cdlod_level, DEFAULT_TERRAIN_SKIRT_DEPTH);
-    if (uv_repeat - 1.0).abs() > 1e-4
+    let uv_repeat = style.uv_repeat;
+    if uv_repeat.is_finite()
+        && (uv_repeat - 1.0).abs() > 1e-4
         && let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
             mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
     {
@@ -709,11 +823,13 @@ fn build_styled_terrain_tile_mesh(
             uv[1] *= uv_repeat;
         }
     }
-    let colors = terrain_vertex_colors(&mesh);
-    if !colors.is_empty() {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    if style.biome_tint {
+        let colors = terrain_vertex_colors(&mesh);
+        if !colors.is_empty() {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+        }
     }
-    if generate_tangents {
+    if style.tangents {
         ensure_valid_mesh_tangents(&mut mesh);
     }
     mesh
@@ -792,61 +908,123 @@ fn terrain_vertex_colors(mesh: &Mesh) -> Vec<[f32; 4]> {
         .collect()
 }
 
+/// Surface flags of brush faces that are never drawn: `SURF_NODRAW` (e.g. every face of the
+/// collision brushes compiled from prop `col_*` nodes), plus compile-only `SURF_SKIP` /
+/// `SURF_HINT`.
+const NON_DRAWING_BRUSH_FACE: u32 =
+    etgold_physics::SURF_NODRAW | etgold_physics::SURF_SKIP | etgold_physics::SURF_HINT;
+
+/// Distance (Quake units) within which a clipped face lies "on" another brush plane.
+const BRUSH_FACE_PLANE_EPSILON: f32 = 0.05;
+
 /// Triangulated convex hull of an `.egw` collision brush (its planes clipped against each
 /// other), in Bevy Y-up space; an axial box when the brush carries no planes.
+///
+/// Faces whose plane carries [`NON_DRAWING_BRUSH_FACE`] flags still clip the others but are not
+/// drawn (`None` when nothing drawable remains, e.g. invisible prop collision). Planes that only
+/// touch the hull along an edge or corner (the axial bevel planes the world compiler adds) clip
+/// to slivers lying on a neighbouring face and are dropped, as are duplicate coplanar planes, so
+/// no stray or z-fighting faces appear.
 fn brush_mesh(brush: &etgold_bsp::EgwCollisionBrush) -> Option<Mesh> {
     let lo = Vec3::from_array(brush.mins);
     let hi = Vec3::from_array(brush.maxs);
-    let planes: Vec<(Vec3, f32)> = if brush.planes.is_empty() {
+    let planes: Vec<(Vec3, f32, u32)> = if brush.planes.is_empty() {
         vec![
-            (Vec3::X, hi.x),
-            (Vec3::NEG_X, -lo.x),
-            (Vec3::Y, hi.y),
-            (Vec3::NEG_Y, -lo.y),
-            (Vec3::Z, hi.z),
-            (Vec3::NEG_Z, -lo.z),
+            (Vec3::X, hi.x, 0),
+            (Vec3::NEG_X, -lo.x, 0),
+            (Vec3::Y, hi.y, 0),
+            (Vec3::NEG_Y, -lo.y, 0),
+            (Vec3::Z, hi.z, 0),
+            (Vec3::NEG_Z, -lo.z, 0),
         ]
     } else {
         brush
             .planes
             .iter()
-            .map(|p| (Vec3::from_array(p.normal), p.dist))
-            .filter(|(n, d)| n.is_finite() && d.is_finite() && n.length_squared() > 0.5)
+            .filter_map(|p| {
+                let n = Vec3::from_array(p.normal);
+                let len = n.length();
+                (n.is_finite() && p.dist.is_finite() && len > 0.7)
+                    .then(|| (n / len, p.dist / len, p.surface_flags))
+            })
             .collect()
     };
-    if planes.len() < 4 || planes.len() > 64 {
+    if planes.len() < 4 || planes.len() > 64 || !lo.is_finite() || !hi.is_finite() {
         return None;
     }
-    let extent = (hi - lo).abs().max_element().clamp(1.0, 65_536.0) * 4.0;
+    if planes
+        .iter()
+        .all(|&(_, _, flags)| flags & NON_DRAWING_BRUSH_FACE != 0)
+    {
+        return None;
+    }
+    // Seed every face winding around the brush's own bounds, not the world origin: a quad
+    // centred on `n * dist` (the plane point nearest the origin) never reaches the faces of a
+    // brush thousands of units away, which then clip to nothing and leave invisible walls (#83).
+    let box_center = (lo + hi) * 0.5;
+    // Full AABB diagonal = twice the farthest any face point can sit from the projected centre.
+    let extent = (hi - lo).length().clamp(1.0, 262_144.0);
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
-    for (i, &(normal, dist)) in planes.iter().enumerate() {
+    for (i, &(n, dist, flags)) in planes.iter().enumerate() {
+        if flags & NON_DRAWING_BRUSH_FACE != 0 {
+            continue;
+        }
         // Base winding: a large quad on the plane, wound counter-clockwise seen from outside.
-        let n = normal.normalize();
         let up = if n.z.abs() > 0.9 { Vec3::X } else { Vec3::Z };
         let right = up.cross(n).normalize();
         let up = n.cross(right);
-        let center = n * dist;
+        let center = box_center - n * (n.dot(box_center) - dist);
         let mut winding = vec![
             center + (right + up) * extent,
             center + (-right + up) * extent,
             center + (-right - up) * extent,
             center + (right - up) * extent,
         ];
-        for (j, &(other_n, other_d)) in planes.iter().enumerate() {
+        for (j, &(other_n, other_d, _)) in planes.iter().enumerate() {
             if i == j || winding.is_empty() {
                 continue;
             }
             winding = clip_winding(&winding, other_n, other_d);
         }
-        if winding.len() < 3 {
+        if winding.len() < 3 || winding_area(&winding) < 0.01 {
             continue;
         }
-        let base = positions.len() as u32;
+        // A face lying entirely on another plane is a bevel sliver along an edge, or a repeat of
+        // an earlier (drawn) coplanar plane.
+        let lies_on_other_plane = planes.iter().enumerate().any(|(j, &(m, d, f))| {
+            if i == j {
+                return false;
+            }
+            if m.dot(n) > 0.999 && (j > i || f & NON_DRAWING_BRUSH_FACE != 0) {
+                return false;
+            }
+            winding
+                .iter()
+                .all(|p| (m.dot(*p) - d).abs() <= BRUSH_FACE_PLANE_EPSILON)
+        });
+        if lies_on_other_plane {
+            continue;
+        }
+        let Ok(base) = u32::try_from(positions.len()) else {
+            break;
+        };
+        // Planar UVs projected along the face's dominant axis (no stretching on tops / sides).
+        let bevy_n = et_to_bevy_normal(n);
+        let abs_n = bevy_n.abs();
         for p in &winding {
-            positions.push(et_to_bevy_pos(*p).to_array());
-            normals.push(et_to_bevy_normal(n).to_array());
+            let bp = et_to_bevy_pos(*p);
+            positions.push(bp.to_array());
+            normals.push(bevy_n.to_array());
+            uvs.push(if abs_n.y >= abs_n.x && abs_n.y >= abs_n.z {
+                [bp.x / 128.0, bp.z / 128.0]
+            } else if abs_n.x >= abs_n.z {
+                [bp.z / 128.0, -bp.y / 128.0]
+            } else {
+                [bp.x / 128.0, -bp.y / 128.0]
+            });
         }
         // Keep triangles facing along the plane normal.
         let a = winding[0];
@@ -866,15 +1044,25 @@ fn brush_mesh(brush: &etgold_bsp::EgwCollisionBrush) -> Option<Mesh> {
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
-    let uvs: Vec<[f32; 2]> = positions
-        .iter()
-        .map(|p| [p[0] / 128.0, p[1] / 128.0])
-        .collect();
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_indices(Indices::U32(indices));
     Some(mesh)
+}
+
+/// Area of a planar convex `winding`.
+fn winding_area(winding: &[Vec3]) -> f32 {
+    let Some(&a) = winding.first() else {
+        return 0.0;
+    };
+    let twice: Vec3 = winding
+        .windows(2)
+        .skip(1)
+        .map(|w| (w[0] - a).cross(w[1] - a))
+        .sum();
+    let area = twice.length() * 0.5;
+    if area.is_finite() { area } else { 0.0 }
 }
 
 /// Keep the part of `winding` behind the plane `normal · p = dist` (inside the brush).
@@ -1040,48 +1228,74 @@ fn sample_rgba_tiled(img: &image::RgbaImage, u: f32, v: f32) -> [f32; 3] {
     ]
 }
 
-fn composite_splat_albedo(
-    splat: &image::RgbaImage,
-    layers: &[&image::RgbaImage],
-    tile_repeat: f32,
-) -> image::RgbaImage {
+/// Biome tints (sRGB: dirt, grass, rock, sand) standing in for splat channels without a layer
+/// texture.
+const EGW_BIOME_TINTS: [[f32; 3]; 4] = [
+    [0.52, 0.43, 0.31],
+    [0.36, 0.48, 0.25],
+    [0.46, 0.45, 0.43],
+    [0.62, 0.56, 0.42],
+];
+
+/// Bilinearly filtered splat weights at tile UV `(u, v)` (`0..=1`, row 0 = tile minimum Y).
+fn sample_splat_bilinear(splat: &image::RgbaImage, u: f32, v: f32) -> [f32; 4] {
     let sw = splat.width().max(1);
     let sh = splat.height().max(1);
-    let out_w = sw.clamp(64, 512);
-    let out_h = sh.clamp(64, 512);
+    let fx = (u * sw as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
+    let fy = (v * sh as f32 - 0.5).clamp(0.0, (sh - 1) as f32);
+    let (x0, y0) = (fx.floor() as u32, fy.floor() as u32);
+    let (x1, y1) = ((x0 + 1).min(sw - 1), (y0 + 1).min(sh - 1));
+    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+    let px = |x: u32, y: u32| splat.get_pixel(x, y).0;
+    let (p00, p10, p01, p11) = (px(x0, y0), px(x1, y0), px(x0, y1), px(x1, y1));
+    std::array::from_fn(|c| {
+        let top = f32::from(p00[c]) * (1.0 - tx) + f32::from(p10[c]) * tx;
+        let bottom = f32::from(p01[c]) * (1.0 - tx) + f32::from(p11[c]) * tx;
+        (top * (1.0 - ty) + bottom * ty) / 255.0
+    })
+}
+
+/// CPU fallback: bake one albedo per tile (up to `max_dim`²) blending the splat channels' layer
+/// textures (`None` channels use [`EGW_BIOME_TINTS`]), tiled `tile_repeat` times across the tile.
+fn composite_splat_albedo(
+    splat: &image::RgbaImage,
+    layers: &[Option<&image::RgbaImage>],
+    tile_repeat: f32,
+    max_dim: u32,
+) -> image::RgbaImage {
+    let max_dim = max_dim.max(64);
+    let out_w = splat.width().clamp(64, max_dim);
+    let out_h = splat.height().clamp(64, max_dim);
     let mut out = image::RgbaImage::new(out_w, out_h);
+    let layer_count = layers.len().clamp(1, 4);
+    let channel_rgb = |i: usize, tu: f32, tv: f32| -> [f32; 3] {
+        match layers.get(i).copied().flatten() {
+            Some(layer) => sample_rgba_tiled(layer, tu, tv),
+            None => EGW_BIOME_TINTS[i.min(3)],
+        }
+    };
 
     for oy in 0..out_h {
         let v = (oy as f32 + 0.5) / out_h as f32;
-        let sy = ((v * sh as f32) as u32).min(sh - 1);
         for ox in 0..out_w {
             let u = (ox as f32 + 0.5) / out_w as f32;
-            let sx = ((u * sw as f32) as u32).min(sw - 1);
-            let mask = splat.get_pixel(sx, sy).0;
-            let raw_weights = [
-                f32::from(mask[0]) / 255.0,
-                f32::from(mask[1]) / 255.0,
-                f32::from(mask[2]) / 255.0,
-                f32::from(mask[3]) / 255.0,
-            ];
-            let layer_count = layers.len().min(4);
-            let mut sum = 0.0_f32;
-            for &w in &raw_weights[..layer_count] {
-                sum += w;
-            }
+            let raw_weights = sample_splat_bilinear(splat, u, v);
+            let sum: f32 = raw_weights[..layer_count].iter().sum();
+            let (tu, tv) = (u * tile_repeat, v * tile_repeat);
             let mut rgb = [0.0_f32; 3];
             if sum > 1e-4 {
-                let tu = u * tile_repeat;
-                let tv = v * tile_repeat;
-                for (i, layer) in layers.iter().take(layer_count).enumerate() {
-                    let weight = raw_weights[i] / sum;
-                    let sample = sample_rgba_tiled(layer, tu, tv);
+                for (i, &w) in raw_weights[..layer_count].iter().enumerate() {
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    let weight = w / sum;
+                    let sample = channel_rgb(i, tu, tv);
                     rgb[0] += sample[0] * weight;
                     rgb[1] += sample[1] * weight;
                     rgb[2] += sample[2] * weight;
                 }
             } else {
-                rgb = sample_rgba_tiled(layers[0], u * tile_repeat, v * tile_repeat);
+                rgb = channel_rgb(0, tu, tv);
             }
             out.put_pixel(
                 ox,
@@ -1100,12 +1314,7 @@ fn composite_splat_albedo(
 
 fn composite_splat_detail(splat: &image::RgbaImage) -> image::RgbaImage {
     // Biome fallback tints (dirt, grass, rock, sand) when splat exists without layer textures.
-    const BIOME_TINTS: [[f32; 3]; 4] = [
-        [0.52, 0.43, 0.31],
-        [0.36, 0.48, 0.25],
-        [0.46, 0.45, 0.43],
-        [0.62, 0.56, 0.42],
-    ];
+    const BIOME_TINTS: [[f32; 3]; 4] = EGW_BIOME_TINTS;
     let sw = splat.width().max(1);
     let sh = splat.height().max(1);
     let out_w = sw.clamp(64, 256);
@@ -1150,6 +1359,27 @@ fn composite_splat_detail(splat: &image::RgbaImage) -> image::RgbaImage {
     out
 }
 
+/// Material bound to an `.egw` terrain tile.
+enum TileMaterial {
+    /// Plain PBR: procedural detail, a tiled layer texture, or the CPU-baked splat albedo.
+    Standard(Handle<StandardMaterial>),
+    /// GPU splat-blended layer textures ([`terrain_material::EgwTerrainMaterial`]).
+    Splat(Handle<terrain_material::EgwTerrainMaterial>),
+}
+
+/// GPU splat material inputs, present when [`terrain_material::EgwTerrainMaterialPlugin`] is
+/// installed and [`terrain_material::gpu_terrain_enabled`] allows it.
+struct TerrainGpuContext<'a> {
+    materials: &'a mut Assets<terrain_material::EgwTerrainMaterial>,
+    /// 1×1 white repeating texture bound for splat channels without a layer texture.
+    white: Handle<Image>,
+}
+
+/// Resolve the material of `tile`: the GPU splat material when available (splat map + at least
+/// one layer texture), else a CPU-baked splat albedo (up to `bake_max_dim`²), else the first
+/// layer texture tiled, else the procedural default. Splat channel `i` maps to
+/// `tile.material_layers[i]` (or `manifest.materials[i]` when the tile lists none), keeping its
+/// channel even when another layer failed to load.
 #[allow(clippy::too_many_arguments)]
 fn resolve_tile_material(
     tile: &EgwHeightfieldTile,
@@ -1160,21 +1390,23 @@ fn resolve_tile_material(
     terrain_detail: &Handle<Image>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
-) -> (Handle<StandardMaterial>, f32, bool) {
-    let default_repeat = (tile.tile_size / 384.0).clamp(4.0, 128.0);
+    gpu: Option<&mut TerrainGpuContext<'_>>,
+    bake_max_dim: u32,
+) -> (TileMaterial, TerrainTileStyle) {
+    let default_repeat = default_tile_uv_repeat(tile);
 
-    let mut resolved_layers: Vec<&LoadedEgwMaterial> = tile
-        .material_layers
-        .iter()
-        .filter_map(|name| loaded_materials.get(name))
-        .collect();
-    if tile.material_layers.is_empty() {
-        for mat_ref in &manifest.materials {
-            if let Some(m) = loaded_materials.get(&mat_ref.name) {
-                resolved_layers.push(m);
-            }
-        }
-    }
+    let channel_layers: Vec<Option<&LoadedEgwMaterial>> = if tile.material_layers.is_empty() {
+        manifest
+            .materials
+            .iter()
+            .map(|m| loaded_materials.get(&m.name))
+            .collect()
+    } else {
+        tile.material_layers
+            .iter()
+            .map(|name| loaded_materials.get(name))
+            .collect()
+    };
 
     let splat_rgba = vfs.and_then(|v| {
         tile.splat_path
@@ -1183,22 +1415,91 @@ fn resolve_tile_material(
     });
 
     if let Some(splat) = splat_rgba {
-        let layer_diffuses: Vec<&image::RgbaImage> = resolved_layers
+        let channels = &channel_layers[..channel_layers.len().min(4)];
+        let normal_handle = channels.iter().flatten().find_map(|m| m.normal_tex.clone());
+        let has_normal = normal_handle.is_some();
+        let style = TerrainTileStyle {
+            uv_repeat: 1.0,
+            tangents: has_normal,
+            biome_tint: false,
+        };
+        let has_layer_texture = channels.iter().flatten().any(|m| m.diffuse_tex.is_some());
+        if has_layer_texture && let Some(gpu) = gpu {
+            let splat_tex = images.add(build_egw_image(splat, TextureFormat::Rgba8Unorm, false));
+            let mut tints = [Vec4::ONE; 4];
+            let layers: [Option<Handle<Image>>; 4] = std::array::from_fn(|i| {
+                Some(
+                    match channels
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .and_then(|m| m.diffuse_tex.clone())
+                    {
+                        Some(tex) => tex,
+                        None => {
+                            let t = EGW_BIOME_TINTS[i];
+                            let lin = Color::srgb(t[0], t[1], t[2]).to_linear();
+                            tints[i] = Vec4::new(lin.red, lin.green, lin.blue, 1.0);
+                            gpu.white.clone()
+                        }
+                    },
+                )
+            });
+            let layer_units = tile.tile_size / default_repeat;
+            let layer_units = if layer_units.is_finite() && layer_units > 1.0 {
+                layer_units
+            } else {
+                384.0
+            };
+            let [layer0, layer1, layer2, layer3] = layers;
+            let mat = gpu.materials.add(terrain_material::EgwTerrainMaterial {
+                base: StandardMaterial {
+                    base_color: Color::WHITE,
+                    normal_map_texture: normal_handle,
+                    // Mesh UVs stay in tile space for the splat map; the layer normal map tiles
+                    // at the same world scale as the albedo layers.
+                    uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(default_repeat)),
+                    perceptual_roughness: 0.93,
+                    reflectance: 0.18,
+                    double_sided: true,
+                    cull_mode: None,
+                    ..default()
+                },
+                extension: terrain_material::EgwTerrainExtension {
+                    params: terrain_material::EgwTerrainUniform {
+                        layer_scale: Vec4::splat(layer_units),
+                        layer_tint: tints,
+                        info: Vec4::new(
+                            channels.len().max(1) as f32,
+                            terrain_material::EGW_TERRAIN_COARSE_MIX,
+                            0.0,
+                            0.0,
+                        ),
+                    },
+                    splat: Some(splat_tex),
+                    layer0,
+                    layer1,
+                    layer2,
+                    layer3,
+                },
+            });
+            return (TileMaterial::Splat(mat), style);
+        }
+
+        let layer_diffuses: Vec<Option<&image::RgbaImage>> = channels
             .iter()
-            .filter_map(|m| m.diffuse_rgba.as_ref())
+            .map(|m| m.and_then(|m| m.diffuse_rgba.as_ref()))
             .collect();
-        let albedo_rgba = if layer_diffuses.is_empty() {
+        let albedo_rgba = if layer_diffuses.iter().all(Option::is_none) {
             composite_splat_detail(&splat)
         } else {
-            composite_splat_albedo(&splat, &layer_diffuses, default_repeat)
+            composite_splat_albedo(&splat, &layer_diffuses, default_repeat, bake_max_dim)
         };
         let albedo_handle = images.add(build_egw_image(
             albedo_rgba,
             TextureFormat::Rgba8UnormSrgb,
             false,
         ));
-        let normal_handle = resolved_layers.iter().find_map(|m| m.normal_tex.clone());
-        let has_normal = normal_handle.is_some();
         let mat = materials.add(StandardMaterial {
             base_color: Color::WHITE,
             base_color_texture: Some(albedo_handle),
@@ -1209,10 +1510,10 @@ fn resolve_tile_material(
             cull_mode: None,
             ..default()
         });
-        return (mat, 1.0, has_normal);
+        return (TileMaterial::Standard(mat), style);
     }
 
-    if let Some(primary) = resolved_layers.first()
+    if let Some(primary) = channel_layers.iter().flatten().next()
         && (primary.diffuse_tex.is_some() || primary.normal_tex.is_some())
     {
         let has_normal = primary.normal_tex.is_some();
@@ -1229,10 +1530,18 @@ fn resolve_tile_material(
             cull_mode: None,
             ..default()
         });
-        return (mat, default_repeat, has_normal);
+        let style = TerrainTileStyle {
+            uv_repeat: default_repeat,
+            tangents: has_normal,
+            biome_tint: primary.diffuse_tex.is_none(),
+        };
+        return (TileMaterial::Standard(mat), style);
     }
 
-    (default_mat.clone(), default_repeat, false)
+    (
+        TileMaterial::Standard(default_mat.clone()),
+        TerrainTileStyle::procedural(tile),
+    )
 }
 
 fn sanitize_linear_rgb(raw: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
@@ -1533,6 +1842,7 @@ pub fn spawn_egw_world_system(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut terrain_materials: Option<ResMut<Assets<terrain_material::EgwTerrainMaterial>>>,
     mut state: ResMut<EgwWorldRenderState>,
     mut clear_color: Option<ResMut<ClearColor>>,
     mut ambient: Option<ResMut<GlobalAmbientLight>>,
@@ -1545,22 +1855,21 @@ pub fn spawn_egw_world_system(
     }
     let Some(egw) = loaded.egw.as_ref() else {
         state.manifest = None;
-        state.resident_tiles.clear();
-        state.tile_uv_repeats.clear();
-        state.tile_has_normals.clear();
-        state.last_batches = EgwVisibleBatches::default();
+        state.reset_world_state();
         *last = None;
         if let (Some(previous), Some(cc)) = (saved_clear.take(), clear_color.as_deref_mut()) {
             cc.0 = previous;
         }
         return;
     };
-    // ETGold Worlds have no sky shader surfaces: clear to an open-air haze instead.
+    // ETGold Worlds have no sky shader surfaces: clear to the open-air haze the distance fog
+    // fades into (`atmosphere::egw_atmosphere_fog`), so the horizon has no seam.
     if let Some(cc) = clear_color.as_deref_mut() {
         if saved_clear.is_none() {
             *saved_clear = Some(cc.0);
         }
-        cc.0 = Color::srgb(0.58, 0.68, 0.80);
+        let haze = atmosphere::egw_haze_color(&egw.manifest.sun);
+        cc.0 = Color::srgb(haze.x, haze.y, haze.z);
     }
     let key = std::sync::Arc::as_ptr(egw) as usize;
     if *last == Some(key) {
@@ -1571,10 +1880,7 @@ pub fn spawn_egw_world_system(
     let limits = state.server_view_limits;
     state.sync_budget_for_settings_tier_and_limits(render_settings.as_deref(), tier, limits);
     state.manifest = Some(egw.manifest.clone());
-    state.resident_tiles.clear();
-    state.tile_uv_repeats.clear();
-    state.tile_has_normals.clear();
-    state.last_batches = EgwVisibleBatches::default();
+    state.reset_world_state();
 
     apply_egw_sun_light(
         &mut commands,
@@ -1601,8 +1907,33 @@ pub fn spawn_egw_world_system(
         .map(|vfs| load_egw_materials(&vfs.vfs, &egw.manifest.materials, &mut images))
         .unwrap_or_default();
 
+    // GPU splat-blended terrain when its material plugin is installed (CPU bake otherwise).
+    let gpu_terrain = terrain_material::gpu_terrain_enabled(
+        tier,
+        std::env::var(terrain_material::EGW_TERRAIN_SHADER_ENV)
+            .ok()
+            .as_deref(),
+    );
+    let mut gpu_ctx = terrain_materials
+        .as_deref_mut()
+        .filter(|_| gpu_terrain)
+        .map(|materials| TerrainGpuContext {
+            materials,
+            white: images.add(build_egw_image(
+                image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])),
+                TextureFormat::Rgba8UnormSrgb,
+                true,
+            )),
+        });
+    let bake_max_dim = if tier == Some(HardwareTier::Software) {
+        512
+    } else {
+        1024
+    };
+    let mut splat_tiles = 0usize;
+
     for (idx, (tile, data)) in egw.tiles.iter().enumerate() {
-        let (tile_mat, uv_repeat, has_normal) = resolve_tile_material(
+        let (tile_mat, style) = resolve_tile_material(
             tile,
             &egw.manifest,
             vfs_res.as_deref().map(|v| v.vfs.as_ref()),
@@ -1611,16 +1942,14 @@ pub fn spawn_egw_world_system(
             &terrain_detail,
             &mut materials,
             &mut images,
+            gpu_ctx.as_mut(),
+            bake_max_dim,
         );
-        state.tile_uv_repeats.insert(idx, uv_repeat);
-        if has_normal {
-            state.tile_has_normals.insert(idx);
-        }
-        let mesh = build_styled_terrain_tile_mesh(tile, data, initial_lod, uv_repeat, has_normal);
+        state.tile_styles.insert(idx, style);
+        let mesh = build_styled_terrain_tile_mesh(tile, data, initial_lod, style);
         state.resident_tiles.insert(idx, initial_lod);
-        commands.spawn((
+        let tile_entity = (
             Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(tile_mat),
             Transform::IDENTITY,
             Visibility::Inherited,
             EgwTerrainTileEntity {
@@ -1630,7 +1959,16 @@ pub fn spawn_egw_world_system(
             MapEntity,
             EgwWorldEntity,
             Name::new(format!("egw_terrain_{idx}")),
-        ));
+        );
+        match tile_mat {
+            TileMaterial::Standard(mat) => {
+                commands.spawn((tile_entity, MeshMaterial3d(mat)));
+            }
+            TileMaterial::Splat(mat) => {
+                splat_tiles += 1;
+                commands.spawn((tile_entity, MeshMaterial3d(mat)));
+            }
+        }
     }
 
     let concrete_detail = images.add(build_egw_detail_texture(128, true));
@@ -1658,48 +1996,68 @@ pub fn spawn_egw_world_system(
         ));
     }
 
-    // Spawn one lightweight HLOD proxy hull per unique `hlod_cluster` ID (initially hidden;
-    // toggled visible by `update_egw_world_instance_lod_system` when distant).
-    let mut cluster_bounds: BTreeMap<u32, (Vec3, Vec3)> = BTreeMap::new();
-    for inst in &egw.manifest.instances {
-        let Some(cluster_id) = inst.hlod_cluster else {
-            continue;
-        };
-        let origin = Vec3::from_array(inst.origin);
-        if !origin.is_finite() {
-            continue;
+    // Load every referenced prop model once (collision-only `col_*` nodes stripped), keeping its
+    // bounds / averaged colour for culling radii, impostors and merged HLOD proxies.
+    let mut models: HashMap<String, props::EgwPropModel> = HashMap::new();
+    if let Some(vfs) = vfs_res.as_deref() {
+        for inst in &egw.manifest.instances {
+            let paths = std::iter::once(&inst.model_path)
+                .chain(inst.lod_models.iter().map(|lod| &lod.model_path));
+            for path in paths {
+                if !models.contains_key(path) {
+                    let model = props::load_prop_model(&vfs.vfs, path, &mut meshes, &mut materials);
+                    models.insert(path.clone(), model);
+                }
+            }
         }
-        let scale = if inst.scale.is_finite() && inst.scale > 0.0 {
-            inst.scale
-        } else {
-            1.0
-        };
-        let half = Vec3::splat(64.0 * scale);
-        let lo = origin - half;
-        let hi = origin + half;
-        cluster_bounds
-            .entry(cluster_id)
-            .and_modify(|(c_lo, c_hi)| {
-                *c_lo = c_lo.min(lo);
-                *c_hi = c_hi.max(hi);
-            })
-            .or_insert((lo, hi));
+    }
+    state.instance_table = Some(EgwInstanceLodTable::build(
+        &egw.manifest.instances,
+        |path| models.get(path).and_then(|m| m.info).map(|i| i.radius()),
+    ));
+
+    // One merged, vertex-coloured HLOD proxy per `hlod_cluster` ID built from every member's
+    // coarsest LOD (initially hidden; shown by `update_egw_world_instance_lod_system` once the
+    // whole cluster is distant).
+    let mut cluster_members: BTreeMap<u32, Vec<&EgwInstance>> = BTreeMap::new();
+    for inst in &egw.manifest.instances {
+        if let Some(cluster_id) = inst.hlod_cluster {
+            cluster_members.entry(cluster_id).or_default().push(inst);
+        }
     }
     let mut hlod_clusters = 0usize;
-    if !cluster_bounds.is_empty() {
+    if !cluster_members.is_empty() {
         let hlod_mat = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.50, 0.49, 0.46),
+            base_color: Color::WHITE,
             perceptual_roughness: 0.94,
             ..default()
         });
-        for (cluster_id, (mins, maxs)) in cluster_bounds {
-            let proxy = etgold_bsp::EgwCollisionBrush {
-                mins: mins.to_array(),
-                maxs: maxs.to_array(),
-                contents: 1,
-                planes: Vec::new(),
-            };
-            let Some(mesh) = brush_mesh(&proxy) else {
+        for (cluster_id, members) in cluster_members {
+            let mut builder = props::HlodProxyBuilder::default();
+            for inst in members {
+                let Some(tf) = props::instance_transform(inst) else {
+                    continue;
+                };
+                let coarsest = instance_level_model_path(inst, lod::coarsest_lod_level(inst));
+                let scene = [coarsest, inst.model_path.as_str()]
+                    .into_iter()
+                    .filter_map(|path| models.get(path))
+                    .find(|m| !m.parts.is_empty())
+                    .and_then(|m| m.scene.clone());
+                let merged = scene.is_some_and(|scene| builder.add_scene(&scene, &tf));
+                if !merged {
+                    match models.get(&inst.model_path).and_then(|m| m.info) {
+                        Some(info) => builder.add_box(
+                            info.bounds_min,
+                            info.bounds_max,
+                            &tf,
+                            info.average_srgb,
+                        ),
+                        None => builder.add_fallback_box(&tf),
+                    }
+                }
+            }
+            let Some(mesh) = builder.build() else {
                 continue;
             };
             hlod_clusters += 1;
@@ -1717,117 +2075,84 @@ pub fn spawn_egw_world_system(
     }
 
     let mut props = 0usize;
-    if let Some(vfs) = vfs_res.as_deref() {
-        let mut cache: HashMap<String, Vec<(Handle<Mesh>, Handle<StandardMaterial>)>> =
-            HashMap::new();
-        let impostor_mesh = meshes.add(build_impostor_quad_mesh(96.0, 128.0));
-        let impostor_mat = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.46, 0.50, 0.42),
-            perceptual_roughness: 0.95,
-            double_sided: true,
-            cull_mode: None,
-            ..default()
-        });
-        for (idx, inst) in egw.manifest.instances.iter().enumerate() {
-            let primary_parts = cache
+    let mut impostors: HashMap<String, (Handle<Mesh>, Handle<StandardMaterial>, Vec3)> =
+        HashMap::new();
+    for (idx, inst) in egw.manifest.instances.iter().enumerate() {
+        let Some(primary) = models.get(&inst.model_path).filter(|m| !m.parts.is_empty()) else {
+            continue;
+        };
+        let Some(root_tf) = props::instance_transform(inst) else {
+            continue;
+        };
+        // Impostor quad sized from the model's bounds and tinted with its averaged colour, only
+        // for props that can collapse to one (occluders never do; LOD props keep their coarsest
+        // mesh instead, see `lod::select_instance_lod_choice`).
+        let impostor = (!inst.gameplay_occluder && inst.lod_models.is_empty()).then(|| {
+            impostors
                 .entry(inst.model_path.clone())
                 .or_insert_with(|| {
-                    load_glb_parts(&vfs.vfs, &inst.model_path, &mut meshes, &mut materials)
+                    let info = primary.info.as_ref();
+                    let (mesh, offset) = props::build_prop_impostor(info);
+                    (
+                        meshes.add(mesh),
+                        materials.add(props::prop_impostor_material(info)),
+                        offset,
+                    )
                 })
-                .clone();
-            if primary_parts.is_empty() {
-                continue;
-            }
-            let origin = Vec3::from_array(inst.origin);
-            let angles = Vec3::from_array(inst.angles_deg);
-            if !origin.is_finite() || !angles.is_finite() {
-                continue;
-            }
-            let scale = if inst.scale.is_finite() && inst.scale > 0.0 {
-                inst.scale
-            } else {
-                1.0
-            };
+                .clone()
+        });
 
-            let mut loaded_lods: Vec<(String, Vec<(Handle<Mesh>, Handle<StandardMaterial>)>)> =
-                Vec::new();
-            for lod in &inst.lod_models {
-                if lod.model_path == inst.model_path
-                    || loaded_lods.iter().any(|(p, _)| *p == lod.model_path)
-                {
-                    continue;
+        props += 1;
+        let mut lod_levels: Vec<Entity> = Vec::with_capacity(1 + inst.lod_models.len());
+        let mut impostor_entity = None;
+        let root_entity = commands
+            .spawn((
+                root_tf,
+                Visibility::default(),
+                crate::render::lighting::MapEntity,
+                EgwWorldEntity,
+            ))
+            .with_children(|parent| {
+                let primary_root = spawn_lod_group(parent, &primary.parts, Visibility::Inherited);
+                lod_levels.push(primary_root);
+                let mut spawned: Vec<(&str, Entity)> =
+                    vec![(inst.model_path.as_str(), primary_root)];
+                for lod in &inst.lod_models {
+                    let path = lod.model_path.as_str();
+                    let entity = if let Some(&(_, e)) = spawned.iter().find(|(p, _)| *p == path) {
+                        e
+                    } else if let Some(model) = models.get(path).filter(|m| !m.parts.is_empty()) {
+                        let e = spawn_lod_group(parent, &model.parts, Visibility::Hidden);
+                        spawned.push((path, e));
+                        e
+                    } else {
+                        // Missing LOD model: keep drawing the next finer level.
+                        lod_levels.last().copied().unwrap_or(primary_root)
+                    };
+                    lod_levels.push(entity);
                 }
-                let lod_parts = cache
-                    .entry(lod.model_path.clone())
-                    .or_insert_with(|| {
-                        load_glb_parts(&vfs.vfs, &lod.model_path, &mut meshes, &mut materials)
-                    })
-                    .clone();
-                if !lod_parts.is_empty() {
-                    loaded_lods.push((lod.model_path.clone(), lod_parts));
-                }
-            }
-
-            props += 1;
-            let mut lod_roots = HashMap::with_capacity(1 + loaded_lods.len());
-            let mut impostor_entity = None;
-            let root_entity = commands
-                .spawn((
-                    Transform {
-                        translation: et_to_bevy_pos(origin),
-                        rotation: crate::render::vehicles::et_model_angles_to_bevy_quat(angles),
-                        scale: Vec3::splat(scale),
-                    },
-                    Visibility::default(),
-                    crate::render::lighting::MapEntity,
-                    EgwWorldEntity,
-                ))
-                .with_children(|parent| {
-                    let primary_root = parent
-                        .spawn((Transform::IDENTITY, Visibility::Inherited, EgwLodMeshPart))
-                        .with_children(|lod_parent| {
-                            for (mesh, mat) in &primary_parts {
-                                lod_parent
-                                    .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())));
-                            }
-                        })
-                        .id();
-                    lod_roots.insert(inst.model_path.clone(), primary_root);
-
-                    for (lod_path, lod_parts) in &loaded_lods {
-                        let lod_root = parent
-                            .spawn((Transform::IDENTITY, Visibility::Hidden, EgwLodMeshPart))
-                            .with_children(|lod_parent| {
-                                for (mesh, mat) in lod_parts {
-                                    lod_parent
-                                        .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())));
-                                }
-                            })
-                            .id();
-                        lod_roots.insert(lod_path.clone(), lod_root);
-                    }
-
-                    impostor_entity = Some(
-                        parent
-                            .spawn((
-                                Mesh3d(impostor_mesh.clone()),
-                                MeshMaterial3d(impostor_mat.clone()),
-                                Transform::IDENTITY,
-                                Visibility::Hidden,
-                                EgwImpostorQuad,
-                            ))
-                            .id(),
-                    );
-                })
-                .id();
-            commands.entity(root_entity).insert(EgwInstanceEntity {
-                instance_index: idx,
-                active_repr: None,
-                lod_roots,
-                impostor_entity,
-            });
-        }
+                impostor_entity = impostor.map(|(imp_mesh, imp_mat, imp_offset)| {
+                    parent
+                        .spawn((
+                            Mesh3d(imp_mesh),
+                            MeshMaterial3d(imp_mat),
+                            Transform::from_translation(imp_offset),
+                            Visibility::Hidden,
+                            // Camera-facing quads would cast view-dependent shadows.
+                            bevy::light::NotShadowCaster,
+                            EgwImpostorQuad,
+                        ))
+                        .id()
+                });
+            })
+            .id();
+        commands.entity(root_entity).insert(EgwInstanceEntity::new(
+            idx,
+            lod_levels,
+            impostor_entity,
+        ));
     }
+    drop(models);
     let mut prefabs = 0usize;
     if let Some(vfs) = vfs_res.as_deref() {
         let mut prefab_cache: HashMap<String, Vec<(Handle<Mesh>, Handle<StandardMaterial>)>> =
@@ -1881,6 +2206,7 @@ pub fn spawn_egw_world_system(
     }
     tracing::info!(
         tiles = egw.tiles.len(),
+        splat_tiles,
         brushes,
         hlod_clusters,
         props,
@@ -1889,12 +2215,21 @@ pub fn spawn_egw_world_system(
     );
 }
 
-/// Resolve server-enforced [`ServerViewLimits`] from a live server gamestate or [`GlobalFogState`].
+/// Resolve server-enforced [`ServerViewLimits`] (`sv_minViewDist`, `sv_fogDist`).
+///
+/// [`GlobalFogState`] mirrors the live `CS_SYSTEMINFO` every frame (`sync_global_fog_system`, which
+/// runs earlier in `PostUpdate`), so it is preferred over re-parsing the gamestate's info string
+/// each frame; without it the primed gamestate is parsed directly.
+///
+/// [`GlobalFogState`]: crate::render::fog::GlobalFogState
 fn resolve_server_view_limits(
     fog_state: Option<&crate::render::fog::GlobalFogState>,
     session: Option<&crate::bridge::ClientGameSession>,
     fallback: ServerViewLimits,
 ) -> ServerViewLimits {
+    if let Some(fog) = fog_state {
+        return fog.server_view_limits;
+    }
     if let Some(gs) = session
         .and_then(|s| s.net.as_ref())
         .filter(|n| n.state() >= ConnectionState::Primed)
@@ -1902,33 +2237,32 @@ fn resolve_server_view_limits(
     {
         return parse_systeminfo_view_limits(&gs.system_info());
     }
-    if let Some(fog) = fog_state
-        && !fog.server_view_limits.is_empty()
-    {
-        return fog.server_view_limits;
-    }
     fallback
 }
 
-/// Conservative visible portal-area set for CPU portal-culling fallback (#52).
+/// Conservative visible portal-area set for CPU portal-culling fallback (#52), written into the
+/// reused `visible` set; returns `false` when no portal culling applies.
 ///
 /// - When `camera_et` sits inside one or more [`EgwPortalArea`] volumes, only those areas and
 ///   their open `connected_areas` (filtered by [`crate::render::AreaMask`]) are visible.
 /// - When `camera_et` is outdoors and `area_mask` has closed bits, all non-closed areas remain
-///   visible; otherwise returns `None` (no portal culling).
+///   visible; otherwise no portal culling applies.
+///
+/// [`EgwPortalArea`]: etgold_bsp::EgwPortalArea
 fn resolve_visible_portal_areas(
     manifest: &EgwManifest,
     camera_et: Vec3,
     area_mask: Option<&crate::render::AreaMask>,
-) -> Option<HashSet<i32>> {
+    visible: &mut HashSet<i32>,
+) -> bool {
+    visible.clear();
     if manifest.portal_areas.is_empty() {
-        return None;
+        return false;
     }
     let has_mask = area_mask.is_some_and(|m| !m.0.is_empty());
     let is_open = |id: i32| area_mask.is_none_or(|m| !m.is_closed(id));
 
     let mut inside_any = false;
-    let mut visible = HashSet::new();
     for area in &manifest.portal_areas {
         let lo = Vec3::from_array(area.mins);
         let hi = Vec3::from_array(area.maxs);
@@ -1945,7 +2279,7 @@ fn resolve_visible_portal_areas(
         }
     }
     if inside_any {
-        return Some(visible);
+        return true;
     }
     if has_mask {
         for area in &manifest.portal_areas {
@@ -1953,22 +2287,23 @@ fn resolve_visible_portal_areas(
                 visible.insert(area.area_id);
             }
         }
-        return Some(visible);
+        return true;
     }
-    None
+    false
 }
 
 /// Per-frame CDLOD terrain tile streaming system (#52, #54): syncs per-tier and server-enforced
-/// budgets, runs [`EgwWorldRenderState::update_tile_streaming`] against the main camera, rebuilds
-/// terrain tile meshes when their CDLOD level changes, and hides + releases GPU buffers for tiles
-/// evicted beyond `budget.max_resident_tiles`.
+/// budgets, sizes the world camera's far plane and atmospheric haze for the `.egw` world
+/// ([`atmosphere`]), runs [`EgwWorldRenderState::update_tile_streaming`] against the main camera,
+/// rebuilds terrain tile meshes when their CDLOD level changes, and hides + releases GPU buffers
+/// for tiles evicted beyond `budget.max_resident_tiles`.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_egw_world_streaming_system(
     loaded: Res<crate::render::LoadedMapAssets>,
     hw_profile: Option<Res<HardwareProfileState>>,
     render_settings: Option<Res<RenderSettings>>,
     session: Option<Res<crate::bridge::ClientGameSession>>,
-    fog_state: Option<Res<crate::render::fog::GlobalFogState>>,
+    mut fog_state: Option<ResMut<crate::render::fog::GlobalFogState>>,
     mut state: ResMut<EgwWorldRenderState>,
     mut meshes: ResMut<Assets<Mesh>>,
     cameras: Query<
@@ -1979,9 +2314,36 @@ pub fn update_egw_world_streaming_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
+    mut projections: Query<
+        &mut Projection,
+        (
+            With<Camera3d>,
+            With<FreeCamController>,
+            Without<crate::render::sky::SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
     mut tiles: Query<(&mut EgwTerrainTileEntity, &mut Mesh3d, &mut Visibility)>,
 ) {
     let Some(egw) = loaded.egw.as_ref() else {
+        // Leaving an `.egw` world: hand the classic far plane back to BSP maps, and drop the
+        // haze unless a newly loaded BSP already replaced it with its own map fog.
+        if state.camera_far_applied {
+            for mut projection in &mut projections {
+                if perspective_far(&projection).is_some_and(|f| f != DEFAULT_CAMERA_FAR) {
+                    set_perspective_far(&mut projection, DEFAULT_CAMERA_FAR);
+                }
+            }
+            state.camera_far_applied = false;
+        }
+        if let Some(haze) = state.applied_haze {
+            if let Some(fog) = fog_state.as_mut()
+                && fog.map == Some(haze)
+            {
+                fog.map = None;
+            }
+            state.applied_haze = None;
+        }
         return;
     };
     let state = &mut *state;
@@ -1995,6 +2357,23 @@ pub fn update_egw_world_streaming_system(
     if state.manifest.is_none() {
         state.manifest = Some(egw.manifest.clone());
     }
+
+    // View distance (#52 §6.2): see across the whole world, and fade what culls into haze.
+    let far = atmosphere::egw_camera_far(&egw.manifest, &state.budget);
+    for mut projection in &mut projections {
+        if perspective_far(&projection).is_some_and(|f| f != far) {
+            set_perspective_far(&mut projection, far);
+        }
+    }
+    state.camera_far_applied = true;
+    if let Some(fog) = fog_state.as_mut() {
+        let haze = atmosphere::egw_atmosphere_fog(&egw.manifest, &state.budget);
+        if fog.map != Some(haze) {
+            fog.map = Some(haze);
+        }
+        state.applied_haze = Some(haze);
+    }
+
     let Some(cam_gt) = cameras.iter().next() else {
         return;
     };
@@ -2012,14 +2391,12 @@ pub fn update_egw_world_streaming_system(
             if tile_ent.current_lod != target_lod
                 && let Some((tile, data)) = egw.tiles.get(tile_ent.tile_index)
             {
-                let uv_repeat = state
-                    .tile_uv_repeats
+                let style = state
+                    .tile_styles
                     .get(&tile_ent.tile_index)
                     .copied()
-                    .unwrap_or_else(|| (tile.tile_size / 384.0).clamp(4.0, 128.0));
-                let has_normal = state.tile_has_normals.contains(&tile_ent.tile_index);
-                let new_mesh =
-                    build_styled_terrain_tile_mesh(tile, data, target_lod, uv_repeat, has_normal);
+                    .unwrap_or_else(|| TerrainTileStyle::procedural(tile));
+                let new_mesh = build_styled_terrain_tile_mesh(tile, data, target_lod, style);
                 let old_handle = std::mem::replace(&mut mesh_3d.0, meshes.add(new_mesh));
                 if old_handle != evicted_placeholder {
                     let _ = meshes.remove(old_handle.id());
@@ -2039,21 +2416,47 @@ pub fn update_egw_world_streaming_system(
     }
 }
 
-enum InstanceBatchSlot<'a> {
-    Culled,
-    Mesh(&'a str),
-    HlodCluster(u32),
-    Impostor(&'a str),
+/// Camera travel (Quake units, squared) before visible impostors are re-aimed at the camera.
+const IMPOSTOR_REORIENT_DIST_SQ: f32 = 8.0 * 8.0;
+/// Yaw change (radians) below which an impostor keeps its current facing.
+const IMPOSTOR_YAW_EPSILON: f32 = 0.015;
+
+/// Turn `impostor` (a child of an instance root at `root`) to face `camera_bevy` about the
+/// vertical axis; returns the new world yaw when it was rewritten.
+fn orient_impostor(
+    impostor: Option<Entity>,
+    previous_yaw: f32,
+    root: &GlobalTransform,
+    camera_bevy: Vec3,
+    force: bool,
+    transforms: &mut Query<&mut Transform, (With<EgwImpostorQuad>, Without<Camera3d>)>,
+) -> Option<f32> {
+    let impostor = impostor?;
+    let to_cam = camera_bevy - root.translation();
+    let horiz = Vec2::new(to_cam.x, to_cam.z);
+    if !horiz.is_finite() || horiz.length_squared() <= 1e-4 {
+        return None;
+    }
+    let yaw = horiz.x.atan2(horiz.y);
+    let delta = (yaw - previous_yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+        - std::f32::consts::PI;
+    if !force && delta.abs() < IMPOSTOR_YAW_EPSILON {
+        return None;
+    }
+    let mut tf = transforms.get_mut(impostor).ok()?;
+    tf.rotation = root.rotation().inverse() * Quat::from_rotation_y(yaw);
+    Some(yaw)
 }
 
 /// Per-frame `.egw` static prop LOD, HLOD cluster, impostor billboard, and conservative
 /// frustum/portal/occluder visibility culling system (#52, #54).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+///
+/// Choices come from [`EgwInstanceLodTable::evaluate`] (one flat float pass over reused buffers,
+/// no strings or allocations); ECS writes only happen for instances whose choice changed, plus
+/// re-aiming visible impostors once the camera has moved. The tier / server budget is synced by
+/// [`update_egw_world_streaming_system`], which runs first.
+#[allow(clippy::type_complexity)]
 pub fn update_egw_world_instance_lod_system(
-    hw_profile: Option<Res<HardwareProfileState>>,
-    render_settings: Option<Res<RenderSettings>>,
-    session: Option<Res<crate::bridge::ClientGameSession>>,
-    fog_state: Option<Res<crate::render::fog::GlobalFogState>>,
     area_mask: Option<Res<crate::render::AreaMask>>,
     mut state: ResMut<EgwWorldRenderState>,
     cameras: Query<
@@ -2090,158 +2493,155 @@ pub fn update_egw_world_instance_lod_system(
     >,
     mut impostor_transforms: Query<&mut Transform, (With<EgwImpostorQuad>, Without<Camera3d>)>,
 ) {
-    let state = &mut *state;
-    let tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
-    let limits = resolve_server_view_limits(
-        fog_state.as_deref(),
-        session.as_deref(),
-        state.server_view_limits,
-    );
-    state.sync_budget_for_settings_tier_and_limits(render_settings.as_deref(), tier, limits);
-
-    let Some(manifest) = state.manifest.as_ref() else {
-        state.last_batches = EgwVisibleBatches::default();
+    if state.manifest.is_none() {
+        if !state.instance_frame.choices.is_empty() {
+            state.instance_frame = EgwInstanceLodFrame::default();
+        }
         return;
-    };
+    }
     let Some((cam_gt, cam_frustum)) = cameras.iter().next() else {
         return;
     };
     let camera_bevy = cam_gt.translation();
     let camera_et = bevy_to_et_pos(camera_bevy);
     let frustum_et = cam_frustum.and_then(EgwFrustumPlanes::from_bevy_frustum);
-    let visible_areas = resolve_visible_portal_areas(manifest, camera_et, area_mask.as_deref());
 
-    let batches = cull_and_batch_instances(
+    let state = &mut *state;
+    let Some(manifest) = state.manifest.as_ref() else {
+        return;
+    };
+    let use_portals = resolve_visible_portal_areas(
+        manifest,
+        camera_et,
+        area_mask.as_deref(),
+        &mut state.portal_scratch,
+    );
+    if state
+        .instance_table
+        .as_ref()
+        .is_none_or(|t| t.len() != manifest.instances.len())
+    {
+        state.instance_table = Some(EgwInstanceLodTable::build(&manifest.instances, |_| None));
+    }
+    let Some(table) = state.instance_table.as_ref() else {
+        return;
+    };
+    table.evaluate(
         &manifest.instances,
         camera_et,
         frustum_et.as_ref(),
-        visible_areas.as_ref(),
+        use_portals.then_some(&state.portal_scratch),
         &state.budget,
+        &mut state.instance_frame,
     );
+    let frame = &state.instance_frame;
 
-    {
-        let mut slots: Vec<InstanceBatchSlot<'_>> = (0..manifest.instances.len())
-            .map(|_| InstanceBatchSlot::Culled)
-            .collect();
-        for (path, idxs) in &batches.mesh_batches {
-            for &idx in idxs {
-                if let Some(slot) = slots.get_mut(idx) {
-                    *slot = InstanceBatchSlot::Mesh(path.as_str());
-                }
-            }
-        }
-        for (path, idxs) in &batches.impostor_batches {
-            for &idx in idxs {
-                if let Some(slot) = slots.get_mut(idx) {
-                    *slot = InstanceBatchSlot::Impostor(path.as_str());
-                }
-            }
-        }
-        for (idx, inst) in manifest.instances.iter().enumerate() {
-            if matches!(slots.get(idx), Some(InstanceBatchSlot::Culled))
-                && let Some(cluster_id) = inst.hlod_cluster
-                && batches.hlod_clusters.contains(&cluster_id)
-            {
-                slots[idx] = InstanceBatchSlot::HlodCluster(cluster_id);
-            }
-        }
-
-        for (mut inst_comp, mut root_vis, inst_gt) in &mut instances {
-            let slot = slots
-                .get(inst_comp.instance_index)
-                .unwrap_or(&InstanceBatchSlot::Culled);
-            match *slot {
-                InstanceBatchSlot::Mesh(path) => {
-                    root_vis.set_if_neq(Visibility::Inherited);
-                    let chosen_key = if inst_comp.lod_roots.contains_key(path) {
-                        path
-                    } else {
-                        manifest
-                            .instances
-                            .get(inst_comp.instance_index)
-                            .map_or(path, |i| i.model_path.as_str())
-                    };
-                    for (lod_path, &child_ent) in &inst_comp.lod_roots {
-                        if let Ok(mut vis) = child_vis.get_mut(child_ent) {
-                            vis.set_if_neq(if lod_path.as_str() == chosen_key {
-                                Visibility::Inherited
-                            } else {
-                                Visibility::Hidden
-                            });
-                        }
-                    }
-                    if let Some(imp_ent) = inst_comp.impostor_entity
-                        && let Ok(mut vis) = child_vis.get_mut(imp_ent)
-                    {
-                        vis.set_if_neq(Visibility::Hidden);
-                    }
-                    let changed = !matches!(
-                        inst_comp.active_repr.as_ref(),
-                        Some(InstanceRepresentation::Mesh(prev)) if prev == path
-                    );
-                    if changed {
-                        inst_comp.active_repr = Some(InstanceRepresentation::Mesh(path.to_owned()));
-                    }
-                }
-                InstanceBatchSlot::Impostor(path) => {
-                    root_vis.set_if_neq(Visibility::Inherited);
-                    for &child_ent in inst_comp.lod_roots.values() {
-                        if let Ok(mut vis) = child_vis.get_mut(child_ent) {
-                            vis.set_if_neq(Visibility::Hidden);
-                        }
-                    }
-                    if let Some(imp_ent) = inst_comp.impostor_entity {
-                        if let Ok(mut vis) = child_vis.get_mut(imp_ent) {
-                            vis.set_if_neq(Visibility::Inherited);
-                        }
-                        if let Ok(mut imp_tf) = impostor_transforms.get_mut(imp_ent) {
-                            let to_cam = camera_bevy - inst_gt.translation();
-                            let horiz = Vec2::new(to_cam.x, to_cam.z);
-                            if horiz.length_squared() > 1e-4 {
-                                let world_rot = Quat::from_rotation_y(horiz.x.atan2(horiz.y));
-                                imp_tf.rotation = inst_gt.rotation().inverse() * world_rot;
-                            }
-                        }
-                    }
-                    let changed = !matches!(
-                        inst_comp.active_repr.as_ref(),
-                        Some(InstanceRepresentation::Impostor(prev)) if prev == path
-                    );
-                    if changed {
-                        inst_comp.active_repr =
-                            Some(InstanceRepresentation::Impostor(path.to_owned()));
-                    }
-                }
-                InstanceBatchSlot::HlodCluster(cluster_id) => {
-                    root_vis.set_if_neq(Visibility::Hidden);
-                    let want = Some(InstanceRepresentation::HlodCluster(cluster_id));
-                    if inst_comp.active_repr != want {
-                        inst_comp.active_repr = want;
-                    }
-                }
-                InstanceBatchSlot::Culled => {
-                    root_vis.set_if_neq(Visibility::Hidden);
-                    if inst_comp.active_repr != Some(InstanceRepresentation::Culled) {
-                        inst_comp.active_repr = Some(InstanceRepresentation::Culled);
-                    }
-                }
-            }
-        }
-
-        for (hlod, mut vis) in &mut hlod_clusters {
-            let want = if batches.hlod_clusters.contains(&hlod.cluster_id) {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            };
-            vis.set_if_neq(want);
-        }
+    let reorient = state
+        .impostor_camera
+        .is_none_or(|p| p.distance_squared(camera_bevy) > IMPOSTOR_REORIENT_DIST_SQ);
+    if reorient {
+        state.impostor_camera = Some(camera_bevy);
     }
 
-    state.last_batches = batches;
+    for (mut inst, mut root_vis, inst_gt) in &mut instances {
+        let choice = frame
+            .choices
+            .get(inst.instance_index)
+            .copied()
+            .unwrap_or_default();
+        if inst.active == Some(choice) {
+            if choice == InstanceLodChoice::Impostor
+                && reorient
+                && let Some(yaw) = orient_impostor(
+                    inst.impostor_entity,
+                    inst.impostor_yaw,
+                    inst_gt,
+                    camera_bevy,
+                    false,
+                    &mut impostor_transforms,
+                )
+            {
+                inst.impostor_yaw = yaw;
+            }
+            continue;
+        }
+        match choice {
+            InstanceLodChoice::Mesh(level) => {
+                root_vis.set_if_neq(Visibility::Inherited);
+                let target = inst.level_entity(level);
+                for &child in &inst.lod_levels {
+                    if let Ok(mut vis) = child_vis.get_mut(child) {
+                        vis.set_if_neq(if Some(child) == target {
+                            Visibility::Inherited
+                        } else {
+                            Visibility::Hidden
+                        });
+                    }
+                }
+                if let Some(imp) = inst.impostor_entity
+                    && let Ok(mut vis) = child_vis.get_mut(imp)
+                {
+                    vis.set_if_neq(Visibility::Hidden);
+                }
+            }
+            InstanceLodChoice::Impostor => {
+                root_vis.set_if_neq(Visibility::Inherited);
+                for &child in &inst.lod_levels {
+                    if let Ok(mut vis) = child_vis.get_mut(child) {
+                        vis.set_if_neq(Visibility::Hidden);
+                    }
+                }
+                if let Some(imp) = inst.impostor_entity
+                    && let Ok(mut vis) = child_vis.get_mut(imp)
+                {
+                    vis.set_if_neq(Visibility::Inherited);
+                }
+                if let Some(yaw) = orient_impostor(
+                    inst.impostor_entity,
+                    inst.impostor_yaw,
+                    inst_gt,
+                    camera_bevy,
+                    true,
+                    &mut impostor_transforms,
+                ) {
+                    inst.impostor_yaw = yaw;
+                }
+            }
+            InstanceLodChoice::HlodCluster(_) | InstanceLodChoice::Culled => {
+                root_vis.set_if_neq(Visibility::Hidden);
+            }
+        }
+        inst.active = Some(choice);
+    }
+
+    for (hlod, mut vis) in &mut hlod_clusters {
+        vis.set_if_neq(if table.is_cluster_active(frame, hlod.cluster_id) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
 }
 
-/// Read a static `.glb` from the VFS into Bevy meshes + PBR materials (empty on any error).
+/// Spawn one hidden-or-shown LOD group (a [`EgwLodMeshPart`] with one child per mesh part) under
+/// an `.egw` instance root.
+fn spawn_lod_group(
+    parent: &mut ChildSpawnerCommands,
+    parts: &[(Handle<Mesh>, Handle<StandardMaterial>)],
+    visibility: Visibility,
+) -> Entity {
+    parent
+        .spawn((Transform::IDENTITY, visibility, EgwLodMeshPart))
+        .with_children(|group| {
+            for (mesh, mat) in parts {
+                group.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())));
+            }
+        })
+        .id()
+}
+
+/// Read a static `.glb` from the VFS into Bevy meshes + PBR materials (empty on any error);
+/// collision-only `col_*` nodes are never drawn.
 pub fn load_glb_parts(
     vfs: &etgold_vfs::Vfs,
     path: &str,
@@ -2251,6 +2651,18 @@ pub fn load_glb_parts(
     let Some(scene) = read_glb_scene(vfs, path) else {
         return Vec::new();
     };
+    glb_scene_parts(&scene, meshes, materials)
+}
+
+/// Bevy meshes + PBR materials for every primitive of an id Tech 3-axis `scene`.
+pub fn glb_scene_parts(
+    scene: &etgold_models::GlbScene,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>)> {
+    if scene.primitives.is_empty() {
+        return Vec::new();
+    }
     let mats: Vec<Handle<StandardMaterial>> = scene
         .materials
         .iter()
@@ -2272,6 +2684,9 @@ pub fn load_glb_parts(
 }
 
 /// Parse a `.glb` from the VFS and convert it to id Tech 3 axes (`None`, logged, on error).
+///
+/// Primitives of collision-only `col_*` nodes (compiled into collision brushes at build time)
+/// are stripped, so nothing rendered from the scene ever draws them.
 #[must_use]
 pub fn read_glb_scene(vfs: &etgold_vfs::Vfs, path: &str) -> Option<etgold_models::GlbScene> {
     let bytes = match vfs.read_bytes(path) {
@@ -2284,6 +2699,10 @@ pub fn read_glb_scene(vfs: &etgold_vfs::Vfs, path: &str) -> Option<etgold_models
     match etgold_models::GlbScene::from_bytes(&bytes, &etgold_models::GlbLimits::default()) {
         Ok(mut scene) => {
             scene.convert_to_id_tech_axes();
+            let stripped = props::strip_collision_only_primitives(&mut scene);
+            if stripped > 0 {
+                tracing::trace!(%path, stripped, "skipped collision-only glb nodes");
+            }
             Some(scene)
         }
         Err(err) => {
@@ -2376,6 +2795,187 @@ mod tests {
             let normal = (b - a).cross(c - a);
             let face_center = (a + b + c) / 3.0;
             assert!(normal.dot(face_center - center) > 0.0, "face points inward");
+        }
+
+        // Brushes far from the world origin (Iron Valley bastions / blast walls, Tank Arena
+        // walls) must keep every face (#83): closed, outward, and spanning their whole bounds.
+        let assert_closed_hull = |brush: &etgold_bsp::EgwCollisionBrush, faces: usize| {
+            let mesh = brush_mesh(brush).expect("off-origin hull");
+            let tris = triangles(&mesh);
+            let lo = Vec3::from_array(brush.mins);
+            let hi = Vec3::from_array(brush.maxs);
+            let center = et_to_bevy_pos((lo + hi) * 0.5);
+            let mut area_sum = Vec3::ZERO;
+            let mut total_area = 0.0;
+            let mut face_normals: Vec<Vec3> = Vec::new();
+            for [a, b, c] in &tris {
+                let normal = (*b - *a).cross(*c - *a);
+                let face_center = (*a + *b + *c) / 3.0;
+                assert!(normal.dot(face_center - center) > 0.0, "face points inward");
+                area_sum += normal;
+                total_area += normal.length();
+                let unit = normal.normalize();
+                if !face_normals.iter().any(|n| n.dot(unit) > 0.999) {
+                    face_normals.push(unit);
+                }
+            }
+            assert_eq!(
+                face_normals.len(),
+                faces,
+                "every brush plane keeps its face"
+            );
+            assert!(area_sum.length() < total_area * 1e-4, "hull is not closed");
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("positions");
+            };
+            let (mut mesh_lo, mut mesh_hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for p in pos {
+                let et = bevy_to_et_pos(Vec3::from_array(*p));
+                mesh_lo = mesh_lo.min(et);
+                mesh_hi = mesh_hi.max(et);
+            }
+            assert!(
+                (mesh_lo - lo).abs().max_element() < 0.5,
+                "{mesh_lo} vs {lo}"
+            );
+            assert!(
+                (mesh_hi - hi).abs().max_element() < 0.5,
+                "{mesh_hi} vs {hi}"
+            );
+        };
+        for (x, y) in [(1400.0, 2600.0), (-5050.0, -1650.0), (9600.0, 2800.0)] {
+            assert_closed_hull(
+                &etgold_bsp::EgwCollisionBrush {
+                    mins: [x - 96.0, y - 24.0, 0.0],
+                    maxs: [x + 96.0, y + 24.0, 160.0],
+                    contents: 1,
+                    planes: Vec::new(),
+                },
+                6,
+            );
+        }
+        // Explicit planes (with a 45-degree chamfer along the top +X edge) far off-origin.
+        let (x0, y0) = (-9600.0_f32, 2800.0_f32);
+        let lo = Vec3::new(x0 - 128.0, y0 - 64.0, 0.0);
+        let hi = Vec3::new(x0 + 128.0, y0 + 64.0, 96.0);
+        let chamfer_n = Vec3::new(1.0, 0.0, 1.0).normalize();
+        let chamfer_p = Vec3::new(hi.x, y0, hi.z - 32.0);
+        let plane = |n: Vec3, d: f32| etgold_bsp::EgwBrushPlane {
+            normal: n.to_array(),
+            dist: d,
+            surface_flags: 0,
+        };
+        let chamfered = etgold_bsp::EgwCollisionBrush {
+            mins: lo.to_array(),
+            maxs: hi.to_array(),
+            contents: 1,
+            planes: vec![
+                plane(Vec3::X, hi.x),
+                plane(Vec3::NEG_X, -lo.x),
+                plane(Vec3::Y, hi.y),
+                plane(Vec3::NEG_Y, -lo.y),
+                plane(Vec3::Z, hi.z),
+                plane(Vec3::NEG_Z, -lo.z),
+                plane(chamfer_n, chamfer_n.dot(chamfer_p)),
+            ],
+        };
+        assert_closed_hull(&chamfered, 7);
+
+        // A yaw-rotated cover wall with the world compiler's axial bevel planes (they only touch
+        // the hull along its vertical corner edges): bevels add no stray faces.
+        let yaw = 11.8_f32.to_radians();
+        let (fwd, side) = (
+            Vec3::new(yaw.cos(), -yaw.sin(), 0.0),
+            Vec3::new(yaw.sin(), yaw.cos(), 0.0),
+        );
+        let (half_len, half_thick, z0, z1) = (700.0, 200.0, 65.0, 105.0);
+        let c = Vec3::new(4800.0, -9000.0, 0.0);
+        let corners: Vec<Vec3> = [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
+            .iter()
+            .map(|&(a, b)| c + fwd * (half_len * a) + side * (half_thick * b))
+            .collect();
+        let (mut blo, mut bhi) = (
+            Vec3::new(f32::MAX, f32::MAX, z0),
+            Vec3::new(f32::MIN, f32::MIN, z1),
+        );
+        for p in &corners {
+            blo = blo.min(p.with_z(z0));
+            bhi = bhi.max(p.with_z(z1));
+        }
+        let mut wall_planes = vec![
+            plane(fwd, fwd.dot(c) + half_len),
+            plane(-fwd, -fwd.dot(c) + half_len),
+            plane(side, side.dot(c) + half_thick),
+            plane(-side, -side.dot(c) + half_thick),
+            plane(Vec3::Z, z1),
+            plane(Vec3::NEG_Z, -z0),
+        ];
+        wall_planes.extend([
+            plane(Vec3::X, bhi.x),
+            plane(Vec3::NEG_X, -blo.x),
+            plane(Vec3::Y, bhi.y),
+            plane(Vec3::NEG_Y, -blo.y),
+        ]);
+        let wall = etgold_bsp::EgwCollisionBrush {
+            mins: blo.to_array(),
+            maxs: bhi.to_array(),
+            contents: 1,
+            planes: wall_planes,
+        };
+        assert_closed_hull(&wall, 6);
+        // Duplicate coplanar planes draw once.
+        let mut doubled = chamfered.clone();
+        doubled.planes.push(plane(Vec3::Z, hi.z));
+        assert_closed_hull(&doubled, 7);
+        assert_eq!(
+            triangles(&brush_mesh(&doubled).expect("hull")).len(),
+            triangles(&brush_mesh(&chamfered).expect("hull")).len()
+        );
+    }
+
+    #[test]
+    fn nodraw_brush_faces_are_not_drawn() {
+        let nodraw = etgold_physics::SURF_NODRAW;
+        let lo = Vec3::new(9000.0, 9000.0, 0.0);
+        let hi = Vec3::new(9064.0, 9064.0, 64.0);
+        let axial = |flags: [u32; 6]| etgold_bsp::EgwCollisionBrush {
+            mins: lo.to_array(),
+            maxs: hi.to_array(),
+            contents: etgold_physics::CONTENTS_SOLID,
+            planes: [
+                (Vec3::X, hi.x),
+                (Vec3::NEG_X, -lo.x),
+                (Vec3::Y, hi.y),
+                (Vec3::NEG_Y, -lo.y),
+                (Vec3::Z, hi.z),
+                (Vec3::NEG_Z, -lo.z),
+            ]
+            .iter()
+            .zip(flags)
+            .map(|(&(n, dist), surface_flags)| etgold_bsp::EgwBrushPlane {
+                normal: n.to_array(),
+                dist,
+                surface_flags,
+            })
+            .collect(),
+        };
+        // Prop `col_*` collision: every face SURF_NODRAW -> nothing to draw.
+        assert!(brush_mesh(&axial([nodraw; 6])).is_none());
+        // Mixed: the NODRAW top still clips the sides but is not drawn.
+        let mesh = brush_mesh(&axial([0, 0, 0, 0, nodraw, 0])).expect("sides");
+        let tris = triangles(&mesh);
+        assert_eq!(tris.len(), 10);
+        for [a, b, c] in tris {
+            let normal = (b - a).cross(c - a).normalize();
+            assert!(normal.y < 0.99, "no top face");
+            for p in [a, b, c] {
+                assert!(
+                    bevy_to_et_pos(p).z <= hi.z + 0.01,
+                    "sides end at the NODRAW top"
+                );
+            }
         }
     }
 
@@ -2770,15 +3370,7 @@ mod tests {
                 GlobalTransform::from(Transform::from_translation(et_to_bevy_pos(Vec3::new(
                     1000.0, 0.0, 0.0,
                 )))),
-                EgwInstanceEntity {
-                    instance_index: 0,
-                    active_repr: None,
-                    lod_roots: HashMap::from([
-                        ("models/crate.glb".to_owned(), crate_lod0),
-                        ("models/crate_lod1.glb".to_owned(), crate_lod1),
-                    ]),
-                    impostor_entity: Some(crate_imp),
-                },
+                EgwInstanceEntity::new(0, vec![crate_lod0, crate_lod1], Some(crate_imp)),
             ))
             .id();
 
@@ -2789,12 +3381,7 @@ mod tests {
                 GlobalTransform::from(Transform::from_translation(et_to_bevy_pos(Vec3::new(
                     5000.0, 0.0, 0.0,
                 )))),
-                EgwInstanceEntity {
-                    instance_index: 1,
-                    active_repr: None,
-                    lod_roots: HashMap::new(),
-                    impostor_entity: None,
-                },
+                EgwInstanceEntity::new(1, Vec::new(), None),
             ))
             .id();
 
@@ -2813,12 +3400,7 @@ mod tests {
                 GlobalTransform::from(Transform::from_translation(et_to_bevy_pos(Vec3::new(
                     7000.0, 0.0, 0.0,
                 )))),
-                EgwInstanceEntity {
-                    instance_index: 2,
-                    active_repr: None,
-                    lod_roots: HashMap::from([("models/pine.glb".to_owned(), pine_lod0)]),
-                    impostor_entity: Some(pine_imp),
-                },
+                EgwInstanceEntity::new(2, vec![pine_lod0], Some(pine_imp)),
             ))
             .id();
 
@@ -2833,12 +3415,7 @@ mod tests {
                 GlobalTransform::from(Transform::from_translation(et_to_bevy_pos(Vec3::new(
                     11_000.0, 0.0, 0.0,
                 )))),
-                EgwInstanceEntity {
-                    instance_index: 3,
-                    active_repr: None,
-                    lod_roots: HashMap::from([("models/hedge.glb".to_owned(), hedge_lod0)]),
-                    impostor_entity: None,
-                },
+                EgwInstanceEntity::new(3, vec![hedge_lod0], None),
             ))
             .id();
 

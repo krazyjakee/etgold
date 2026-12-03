@@ -188,6 +188,7 @@ impl Plugin for EtRenderPlugin {
             night::NightLightingPlugin,
             sun_effects::SunEffectsPlugin,
             vehicles::VehicleRenderPlugin,
+            egw_world::terrain_material::EgwTerrainMaterialPlugin,
         ));
         if !app.is_plugin_added::<WireframePlugin>() {
             app.add_plugins(WireframePlugin::default());
