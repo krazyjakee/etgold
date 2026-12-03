@@ -24,7 +24,7 @@ pub struct ServerWorld {
 
 impl Default for ServerWorld {
     fn default() -> Self {
-        Self::new("empty", Box::new(IbspCollisionWorld::empty()))
+        Self::new("", Box::new(IbspCollisionWorld::empty()))
     }
 }
 
