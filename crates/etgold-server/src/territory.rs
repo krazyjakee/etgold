@@ -2582,7 +2582,8 @@ fn step_capture_point(
         };
     }
 
-    let advantage = diff.unsigned_abs().min(config.max_capture_advantage.max(1));
+    let max_adv = u32::from(config.max_capture_advantage.max(1));
+    let advantage = diff.unsigned_abs().min(max_adv) as u16;
     let rate = (config.base_capture_rate_pct_per_sec
         + f32::from(advantage.saturating_sub(1)) * config.extra_player_rate_pct_per_sec)
         .min(config.max_capture_rate_pct_per_sec)
