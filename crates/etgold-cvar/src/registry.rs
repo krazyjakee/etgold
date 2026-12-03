@@ -338,9 +338,8 @@ impl CvarRegistry {
             let archive_generation = &mut self.archive_generation;
             let cvar = self.cvars.get_mut(key_ref).expect("key checked above");
             let prev_flags = cvar.flags;
-            if cvar.flags.contains(CvarFlags::USER_CREATED)
-                && !flags.contains(CvarFlags::USER_CREATED)
-            {
+            let was_user_created = cvar.flags.contains(CvarFlags::USER_CREATED);
+            if was_user_created && !flags.contains(CvarFlags::USER_CREATED) {
                 cvar.flags.remove(CvarFlags::USER_CREATED);
                 name.clone_into(&mut cvar.name);
             }
@@ -355,12 +354,23 @@ impl CvarRegistry {
                 flags.remove(CvarFlags::SERVER_CREATED);
             }
             cvar.flags |= flags;
-            let reset_changed = cvar.reset_value != default_value;
-            default_value.clone_into(&mut cvar.reset_value);
+            // Match id Tech 3 / ET:Legacy `Cvar_Get`: only force-reset a `ROM` cvar to the
+            // registered default when reclaiming a `USER_CREATED` variable. When the engine
+            // already registered a `ROM` cvar and populated its runtime value via `force_set`
+            // (e.g. `mapname = "oasis"`, `sv_cheats = "1"`), a game module re-registering it
+            // with `trap_Cvar_Register(..., "", CVAR_ROM)` must preserve the live value.
+            let rom_reclaim = was_user_created && cvar.flags.contains(CvarFlags::ROM);
+            let reset_changed = if !prev_flags.contains(CvarFlags::ROM) || was_user_created {
+                let changed = cvar.reset_value != default_value;
+                default_value.clone_into(&mut cvar.reset_value);
+                changed
+            } else {
+                false
+            };
 
             let mut changed = cvar.apply_pending_latch();
 
-            let must_reset = cvar.flags.contains(CvarFlags::ROM)
+            let must_reset = rom_reclaim
                 || (cvar.flags.contains(CvarFlags::CHEAT) && !cheats_enabled)
                 || (cvar.flags.intersects(CvarFlags::INFO_MASK)
                     && !InfoString::is_valid_value(&cvar.value));

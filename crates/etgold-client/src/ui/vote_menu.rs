@@ -328,6 +328,23 @@ pub fn map_names_from_paths<S: AsRef<str>>(paths: &[S]) -> Vec<String> {
     maps
 }
 
+/// Validates and normalizes a user-typed map name for `callvote map <name>`, rejecting empty
+/// strings, whitespace, path separators, and non-identifier characters.
+#[must_use]
+pub fn sanitize_vote_map_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
 /// `shortname` values of a `.campaign` script.
 #[must_use]
 pub fn parse_campaign_shortnames(text: &str) -> Vec<String> {
@@ -491,5 +508,12 @@ mod tests {
             parse_campaign_shortnames(script),
             vec!["cmpgn_northafrica".to_owned()]
         );
+        assert_eq!(
+            sanitize_vote_map_name(" Iron_Valley "),
+            Some("iron_valley".to_owned())
+        );
+        assert_eq!(sanitize_vote_map_name("../secret"), None);
+        assert_eq!(sanitize_vote_map_name("foo bar"), None);
+        assert_eq!(sanitize_vote_map_name(""), None);
     }
 }

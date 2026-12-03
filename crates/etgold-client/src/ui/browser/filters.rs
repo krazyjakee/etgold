@@ -87,6 +87,9 @@ pub const GAMETYPES: &[(&str, &str)] = &[
     ("Campaign", "CMP"),
     ("Last Man Standing", "LMS"),
     ("Map Voting", "MV"),
+    ("Territory", "TER"),
+    ("Frontline", "FL"),
+    ("Conquest", "CONQ"),
 ];
 
 /// Short gametype column label for a `gametype` info value.

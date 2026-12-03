@@ -77,20 +77,28 @@ pub(super) fn live_server(session: &ClientGameSession) -> LiveServer {
 
 pub(super) fn load_map_lists(menu: &mut IngameMenuState, session: &ClientGameSession) {
     menu.lists_loaded = true;
-    let Some(vfs) = session.vfs.as_deref() else {
-        return;
-    };
-    menu.maps = vfs
-        .list_discoverable_maps()
+    let mut maps = session
+        .vfs
+        .as_deref()
+        .and_then(|vfs| vfs.list_discoverable_maps().ok())
         .map(|paths| vote_menu::map_names_from_paths(&paths))
         .unwrap_or_default();
+    if let Some(gamestate) = session.net.as_ref().and_then(|n| n.gamestate()) {
+        maps.extend(etgold_net::parse_systeminfo_maps(&gamestate.system_info()));
+    }
+    maps.sort();
+    maps.dedup();
+    menu.maps = maps;
+
     let mut campaigns = Vec::new();
-    for path in vfs
-        .list_files("scripts", Some("campaign"))
-        .unwrap_or_default()
-    {
-        if let Ok(text) = vfs.read_text(&path) {
-            campaigns.extend(vote_menu::parse_campaign_shortnames(&text));
+    if let Some(vfs) = session.vfs.as_deref() {
+        for path in vfs
+            .list_files("scripts", Some("campaign"))
+            .unwrap_or_default()
+        {
+            if let Ok(text) = vfs.read_text(&path) {
+                campaigns.extend(vote_menu::parse_campaign_shortnames(&text));
+            }
         }
     }
     campaigns.sort();
@@ -412,10 +420,11 @@ pub(super) fn render_subpage_window(
                         let max_w = (ctx.content_rect().width() - 48.0).clamp(360.0, 520.0);
                         ui.set_min_width(max_w);
                         ui.horizontal(|ui| {
-                            ui.label("Filter:");
+                            ui.label("Filter / Map:");
                             ui.add(
                                 egui::TextEdit::singleline(&mut menu.map_filter)
-                                    .desired_width(180.0),
+                                    .desired_width(180.0)
+                                    .hint_text("filter or type map name"),
                             );
                         });
                         ui.add_space(4.0);
@@ -469,7 +478,10 @@ pub(super) fn render_subpage_window(
                     ui.add_space(6.0);
                     et_subwindow(ui, "MAP VOTES & GAMETYPE", |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            let map = menu.selected_map.clone();
+                            let map = menu
+                                .selected_map
+                                .clone()
+                                .or_else(|| vote_menu::sanitize_vote_map_name(&menu.map_filter));
                             if vote_button(ui, "Vote Map", map_ok && map.is_some())
                                 && let Some(map) = map
                             {

@@ -1596,14 +1596,23 @@ impl CollisionWorld for IbspCollisionWorld {
                 }
 
                 let mut candidate = if let Some(model_idx) = ent.inline_model {
-                    if capsule {
+                    // When an inline bmodel's `contents` was overridden by game logic (e.g.
+                    // `CONTENTS_TRIGGER` on a `textures/common/trigger` brush whose BSP shader
+                    // only has `CONTENTS_SOLID | CONTENTS_TRANSLUCENT`), trace with `u32::MAX`
+                    // after the entity-level `(ent.contents & content_mask)` gate.
+                    let bmodel_mask = if ent.contents == u32::MAX {
+                        content_mask
+                    } else {
+                        u32::MAX
+                    };
+                    let mut tr = if capsule {
                         self.clipmap.transformed_capsule_trace(
                             start,
                             end,
                             mins,
                             maxs,
                             model_idx,
-                            content_mask,
+                            bmodel_mask,
                             ent.origin,
                             ent.angles_deg,
                         )
@@ -1614,11 +1623,15 @@ impl CollisionWorld for IbspCollisionWorld {
                             mins,
                             maxs,
                             model_idx,
-                            content_mask,
+                            bmodel_mask,
                             ent.origin,
                             ent.angles_deg,
                         )
+                    };
+                    if ent.contents != u32::MAX && (tr.fraction < 1.0 || tr.all_solid) {
+                        tr.contents = ent.contents;
                     }
+                    tr
                 } else if capsule {
                     ClipMap::trace_temp_box_capsule(
                         start,

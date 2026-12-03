@@ -142,11 +142,12 @@ pub use swarm::{
 pub use systeminfo::{
     CS_SVCVAR, CS_SYSTEMINFO, ET_VERSION, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY,
     ETGOLD_USERINFO_KEY, EtGoldCapabilities, EtGoldUserInfo, MAX_ETGOLD_USERINFO_LEN,
-    MAX_SEMVER_LEN, MAX_SERVER_FOG_DIST, MAX_SERVER_VIEW_DIST, MIN_SERVER_FOG_DIST,
-    MIN_SERVER_VIEW_DIST, SV_FOG_DIST_KEY, SV_MIN_VIEW_DIST_KEY, SemVer, ServerViewLimits,
-    SystemInfoChange, apply_system_info, client_etgold_userinfo, client_uinfo,
-    current_client_semver, format_etgold_userinfo, invalid_game_dir, is_client_compatible,
-    parse_etgold_userinfo, parse_semver, parse_systeminfo_profile, parse_systeminfo_view_limits,
+    MAX_SEMVER_LEN, MAX_SERVER_FOG_DIST, MAX_SERVER_VIEW_DIST, MAX_SV_ETGOLD_MAPS_LEN,
+    MIN_SERVER_FOG_DIST, MIN_SERVER_VIEW_DIST, SV_ETGOLD_MAPS_KEY, SV_FOG_DIST_KEY,
+    SV_MIN_VIEW_DIST_KEY, SemVer, ServerViewLimits, SystemInfoChange, apply_system_info,
+    client_etgold_userinfo, client_uinfo, current_client_semver, format_etgold_userinfo,
+    format_systeminfo_maps, invalid_game_dir, is_client_compatible, parse_etgold_userinfo,
+    parse_semver, parse_systeminfo_maps, parse_systeminfo_profile, parse_systeminfo_view_limits,
     parse_userinfo_etgold, satisfies_etgold_min, sync_userinfo_cvars,
 };
 pub use transport::{

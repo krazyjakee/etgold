@@ -3951,14 +3951,25 @@ fn sv_trace_live(
         let mut candidate = if ent.r.bmodel != 0 && ent.s.modelindex > 0 {
             let model_idx = ent.s.modelindex as usize;
             let ent_angles = Vec3::from_array(ent.r.current_angles);
-            if capsule {
+            // `SV_SetBrushModel` sets `r.contents = -1` so mixed-brush models filter each brush by
+            // `content_mask`. When `qagame` explicitly overrides `r.contents` (e.g.
+            // `CONTENTS_TRIGGER` on `trigger_objective_info` whose `textures/common/trigger` BSP
+            // brush only carries `CONTENTS_SOLID | CONTENTS_TRANSLUCENT`), the entity gate above
+            // already matched `content_mask`, so trace its brushes with `u32::MAX` and report
+            // `ent_contents` on hit.
+            let bmodel_mask = if ent.r.contents == -1 {
+                content_mask
+            } else {
+                u32::MAX
+            };
+            let mut tr = if capsule {
                 world.transformed_capsule_trace(
                     start,
                     end,
                     mins,
                     maxs,
                     model_idx,
-                    content_mask,
+                    bmodel_mask,
                     ent_origin,
                     ent_angles,
                 )
@@ -3969,11 +3980,15 @@ fn sv_trace_live(
                     mins,
                     maxs,
                     model_idx,
-                    content_mask,
+                    bmodel_mask,
                     ent_origin,
                     ent_angles,
                 )
+            };
+            if ent.r.contents != -1 && (tr.fraction < 1.0 || tr.all_solid) {
+                tr.contents = ent_contents;
             }
+            tr
         } else {
             let ent_mins = Vec3::from_array(ent.r.mins);
             let ent_maxs = Vec3::from_array(ent.r.maxs);
@@ -4064,13 +4079,23 @@ fn sv_point_contents_live(
         }
         let ent_origin = Vec3::from_array(ent.r.current_origin);
         if ent.r.bmodel != 0 && ent.s.modelindex > 0 {
+            if ent.r.contents == 0 {
+                continue;
+            }
             let ent_angles = Vec3::from_array(ent.r.current_angles);
-            contents |= world.transformed_point_contents(
+            let bmodel_contents = world.transformed_point_contents(
                 point,
                 ent.s.modelindex as usize,
                 ent_origin,
                 ent_angles,
             );
+            if bmodel_contents != 0 {
+                contents |= if ent.r.contents == -1 {
+                    bmodel_contents
+                } else {
+                    ent.r.contents as u32
+                };
+            }
         } else {
             let bmin = ent_origin + Vec3::from_array(ent.r.mins);
             let bmax = ent_origin + Vec3::from_array(ent.r.maxs);
@@ -4528,6 +4553,8 @@ impl GameHost for BuiltinClassicGameHost {
         };
         wire_ps.stats[STAT_HEALTH] = 100;
         wire_ps.persistant[PERS_TEAM] = classic_team_to_wire(team) as i16;
+        // `PERS_RESPAWNS_LEFT` (`7`): `-1` = unlimited lives (default `0` means no lives left).
+        wire_ps.persistant[7] = -1;
 
         self.players.insert(
             client_num,
@@ -5397,6 +5424,81 @@ mod tests {
         assert_eq!(engine.unlinked, vec![40]);
         assert_eq!(engine.portal_adjustments, vec![(0, 1, true)]);
         assert!(engine.areas_connected(0, 1));
+    }
+
+    #[test]
+    fn trigger_bmodel_override_contents_hits_trigger_trace_and_skips_solid_trace() {
+        let mut engine = MockEngine::new(make_two_area_bmodel_world());
+        let mut host = NativeHostContext::default();
+        let mut ents = [zeroed_shared_entity(); 44];
+        ents[43].s.number = 43;
+        ents[43].r.owner_num = etgold_net::ENTITYNUM_NONE;
+
+        {
+            let _guard = ActiveCallGuard::install(&mut engine, &mut host);
+            // SAFETY: `ents` lives across the `G_LOCATE_GAME_DATA`, `G_SET_BRUSH_MODEL`,
+            // `G_LINKENTITY`, and `G_TRACE` calls below.
+            unsafe {
+                etgold_qagame_syscall(
+                    game_import::G_LOCATE_GAME_DATA,
+                    ents.as_mut_ptr(),
+                    ents.len() as c_int,
+                    std::mem::size_of::<CSharedEntity>() as c_int,
+                    std::ptr::null_mut::<u8>(),
+                    0 as c_int,
+                );
+                etgold_qagame_syscall(
+                    game_import::G_SET_BRUSH_MODEL,
+                    std::ptr::from_mut(&mut ents[43]),
+                    b"*1\0".as_ptr(),
+                );
+                // Match `SP_trigger_objective_info`: override `r.contents = CONTENTS_TRIGGER` on
+                // an inline bmodel whose BSP brush shader only has `CONTENTS_SOLID`.
+                ents[43].r.contents = CONTENTS_TRIGGER as i32;
+                etgold_qagame_syscall(
+                    game_import::G_LINKENTITY,
+                    std::ptr::from_mut(&mut ents[43]),
+                );
+
+                let start = [-40.0f32, 0.0, 0.0];
+                let end = [0.0f32, 0.0, 0.0];
+                let mut tr_trigger = CTrace::default();
+                etgold_qagame_syscall(
+                    game_import::G_TRACE,
+                    std::ptr::from_mut(&mut tr_trigger),
+                    start.as_ptr(),
+                    std::ptr::null::<f32>(),
+                    std::ptr::null::<f32>(),
+                    end.as_ptr(),
+                    0 as c_int,
+                    CONTENTS_TRIGGER as c_int,
+                );
+                assert_eq!(tr_trigger.entity_num, 43);
+                assert!(tr_trigger.fraction < 1.0);
+                assert_eq!(tr_trigger.contents as u32, CONTENTS_TRIGGER);
+
+                let mut tr_solid = CTrace::default();
+                etgold_qagame_syscall(
+                    game_import::G_TRACE,
+                    std::ptr::from_mut(&mut tr_solid),
+                    start.as_ptr(),
+                    std::ptr::null::<f32>(),
+                    std::ptr::null::<f32>(),
+                    end.as_ptr(),
+                    0 as c_int,
+                    MASK_SOLID as c_int,
+                );
+                assert_ne!(tr_solid.entity_num, 43);
+
+                let inside = [0.0f32, 0.0, 0.0];
+                let pc = etgold_qagame_syscall(
+                    game_import::G_POINT_CONTENTS,
+                    inside.as_ptr(),
+                    0 as c_int,
+                ) as u32;
+                assert_ne!(pc & CONTENTS_TRIGGER, 0);
+            }
+        }
     }
 
     #[test]
