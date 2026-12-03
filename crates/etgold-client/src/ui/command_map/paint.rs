@@ -14,7 +14,7 @@ use glam::Vec2;
 use crate::ui::theme::egui_colors;
 
 use super::icons::{MapIcon, MapIconKind, MapIconPriority};
-use super::projection::{MapProjection, clip_to_unit_uv_into, hit_spawn, rotate};
+use super::projection::{ConvexClip, MapProjection, clip_to_unit_uv_into, hit_spawn, rotate};
 use super::{CommandMapData, FLAGSIZE_NORMAL, MapCoords};
 
 /// egui textures for one frame.
@@ -172,6 +172,46 @@ impl MapShape {
             Self::Rect(r) => r.shrink(inset).clamp(p),
         }
     }
+
+    /// Screen-space bounding rectangle of the shape (a scissor rect for painters).
+    #[must_use]
+    pub fn bounds(self) -> egui::Rect {
+        match self {
+            Self::Circle { center, radius } => {
+                egui::Rect::from_center_size(center, egui::Vec2::splat(radius.max(0.0) * 2.0))
+            }
+            Self::Rect(r) => r,
+        }
+    }
+
+    /// Whether a disc of radius `r` around `p` lies entirely inside the shape.
+    #[must_use]
+    pub fn contains_disc(self, p: egui::Pos2, r: f32) -> bool {
+        match self {
+            Self::Circle { center, radius } => p.distance(center) + r.max(0.0) <= radius,
+            Self::Rect(rect) => rect.shrink(r.max(0.0)).contains(p),
+        }
+    }
+
+    /// Whether `rect` lies entirely inside the shape.
+    #[must_use]
+    pub fn contains_rect(self, rect: egui::Rect) -> bool {
+        match self {
+            Self::Circle { .. } => {
+                let corners = [rect.min, rect.max, rect.left_bottom(), rect.right_top()];
+                corners.into_iter().all(|p| self.contains(p))
+            }
+            Self::Rect(r) => r.contains_rect(rect),
+        }
+    }
+
+    /// Convex clip region matching [`Self::polygon`] (the outline the background mask fills), or
+    /// `None` for a degenerate (zero-area / non-finite) shape.
+    #[must_use]
+    pub(super) fn convex_clip(self) -> Option<ConvexClip> {
+        let outline: Vec<Vec2> = self.polygon().into_iter().map(vec).collect();
+        ConvexClip::from_convex_polygon(&outline, vec(self.center()))
+    }
 }
 
 pub(super) fn pos(v: Vec2) -> egui::Pos2 {
@@ -180,6 +220,17 @@ pub(super) fn pos(v: Vec2) -> egui::Pos2 {
 
 pub(super) fn vec(p: egui::Pos2) -> Vec2 {
     Vec2::new(p.x, p.y)
+}
+
+/// Whether a decoration with screen box `rect` may be painted on a `shape` view (#90): rect views
+/// are scissored to the shape, round ones cannot be, so the box must sit inside the rim.
+fn fits_unscissored(shape: MapShape, rect: egui::Rect) -> bool {
+    matches!(shape, MapShape::Rect(_)) || shape.contains_rect(rect)
+}
+
+/// Disc variant of [`fits_unscissored`]: a decoration reaching `r` pixels around `p`.
+fn disc_fits_unscissored(shape: MapShape, p: egui::Pos2, r: f32) -> bool {
+    matches!(shape, MapShape::Rect(_)) || shape.contains_disc(p, r)
 }
 
 /// Team accent colour.
@@ -271,6 +322,9 @@ pub struct MapPaintOptions {
     /// Draw dark-backed labels for all labelled icons (spawns, objectives).
     pub labels: bool,
 }
+
+/// Largest `radius_factor` returned by [`objective_pulse_ring`].
+pub(super) const PULSE_RING_MAX: f32 = 0.58 + 1.05;
 
 /// Subtle expanding radar-ring sample `(radius_factor, alpha)` for a highlighted objective.
 #[must_use]
@@ -382,7 +436,11 @@ pub fn paint_map_icons(
             paint_player_fov_cone(painter, shape, proj, p, yaw);
         }
         if highlighted {
-            paint_objective_highlight(painter, p, size, icon.priority, options.now_secs, clamped);
+            // On the compass, an in-range objective near the rim gets the compact ripple so its
+            // radar ring never sweeps far past the bezel (#90).
+            let rim_tight = edge_scale.is_some() && !shape.contains_disc(p, size * PULSE_RING_MAX);
+            let compact = clamped || rim_tight;
+            paint_objective_highlight(painter, p, size, icon.priority, options.now_secs, compact);
         }
         paint_icon(painter, proj, textures, p, icon, size);
         if clamped && highlighted {
@@ -576,6 +634,9 @@ fn paint_map_label_pill(
         MapShape::Circle { .. } => desired,
     };
     let pill = egui::Rect::from_center_size(center, sz);
+    if !fits_unscissored(shape, pill) {
+        return;
+    }
     painter.rect_filled(
         pill,
         egui::CornerRadius::ZERO,
@@ -801,6 +862,14 @@ pub fn paint_territory_overlay(
     if overlay.regions.is_empty() {
         return stats;
     }
+    // Nothing leaves the view shape (#90): region footprints on large `.egw` worlds project far
+    // larger than the compass, whose layer painter has no clip of its own. Geometry is clipped to
+    // the shape outline, the painter is scissored to its bounds, and on round views node
+    // decorations that would cross the rim are culled.
+    let Some(clip) = shape.convex_clip() else {
+        return stats;
+    };
+    let painter = &painter.with_clip_rect(shape.bounds());
 
     let region_by_idx: HashMap<usize, &TerritoryRegionView> = overlay
         .regions
@@ -808,7 +877,8 @@ pub fn paint_territory_overlay(
         .map(|region| (region.index, region))
         .collect();
 
-    // Pass 1: subtle translucent territory zone footprints.
+    // Pass 1: subtle translucent territory zone footprints, clipped to the view.
+    let (mut clipped, mut clip_tmp) = (Vec::new(), Vec::new());
     for region in &overlay.regions {
         let center_w = region.center.truncate();
         let [hx, hy] = region.half_extents_xy;
@@ -821,15 +891,10 @@ pub fn paint_territory_overlay(
             Vec2::new(center_w.x + hx, center_w.y + hy),
             Vec2::new(center_w.x - hx, center_w.y + hy),
         ];
-        let poly: Vec<egui::Pos2> = corners_world
-            .into_iter()
-            .map(|w| pos(proj.world_to_screen(w)))
-            .collect();
-        if !poly.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
-            continue;
-        }
-        let center_p = pos(proj.world_to_screen(center_w));
-        if !shape.contains(center_p) && !poly.iter().any(|&p| shape.contains(p)) {
+        let corners = corners_world.map(|w| proj.world_to_screen(w));
+        // Clipping (not a centre / corner test) also keeps a region that covers the whole view.
+        clip.clip_polygon_into(&corners, &mut clipped, &mut clip_tmp);
+        if clipped.len() < 3 {
             continue;
         }
         let is_active_front = overlay.active_front_index == Some(region.index);
@@ -848,41 +913,50 @@ pub fn paint_territory_overlay(
         } else {
             owner_col
         };
-        painter.add(egui::Shape::convex_polygon(
-            poly,
-            color_with_alpha(owner_col, fill_alpha),
-            egui::Stroke::new(
-                if is_active_front { 1.4 } else { 0.9 },
-                color_with_alpha(border_col, 0.45),
-            ),
-        ));
+        let fill = color_with_alpha(owner_col, fill_alpha);
+        let stroke = egui::Stroke::new(
+            if is_active_front { 1.4 } else { 0.9 },
+            color_with_alpha(border_col, 0.45),
+        );
+        if corners.iter().all(|&c| clip.contains(c)) {
+            // Fully visible: unchanged footprint with its own outline.
+            let poly = corners.map(pos).to_vec();
+            painter.add(egui::Shape::convex_polygon(poly, fill, stroke));
+        } else {
+            // Cut by the view: fill the visible part and stroke only the real region edges, never
+            // the clip seam along the rim.
+            let poly = clipped.iter().copied().map(pos).collect();
+            painter.add(egui::Shape::convex_polygon(poly, fill, egui::Stroke::NONE));
+            paint_clipped_outline(painter, &clip, &corners, stroke);
+        }
     }
 
-    // Pass 2: adjacency link lines between connected regions.
+    // Pass 2: adjacency link lines between connected regions, clipped to the view.
     for link in &overlay.links {
         let (Some(&a), Some(&b)) = (region_by_idx.get(&link.from), region_by_idx.get(&link.to))
         else {
             continue;
         };
-        let pa = pos(proj.world_to_screen(a.center.truncate()));
-        let pb = pos(proj.world_to_screen(b.center.truncate()));
-        if !pa.x.is_finite() || !pa.y.is_finite() || !pb.x.is_finite() || !pb.y.is_finite() {
+        let pa = proj.world_to_screen(a.center.truncate());
+        let pb = proj.world_to_screen(b.center.truncate());
+        // Non-finite ends are rejected; links crossing the view between two off-view regions
+        // still draw their visible part.
+        let Some((t0, t1)) = clip.clip_segment(pa, pb) else {
             continue;
-        }
-        if !shape.contains(pa) && !shape.contains(pb) {
-            continue;
-        }
+        };
         let style = classify_territory_link(a, b);
         let stroke = territory_link_stroke(style);
         if style == TerritoryLinkStyle::CutOff {
-            paint_dashed_segment(painter, pa, pb, stroke);
+            paint_dashed_segment(painter, pa, pb, (t0, t1), stroke);
         } else {
-            painter.line_segment([pa, pb], stroke);
+            painter.line_segment([pos(pa.lerp(pb, t0)), pos(pa.lerp(pb, t1))], stroke);
         }
         stats.links_painted += 1;
     }
 
     // Pass 3: per-region ownership markers, contested pulses, cut-off badges, and progress bars.
+    // Each decoration is culled by its centre plus its reach (stroke included) on round views.
+    let fits = |c: egui::Pos2, r: f32| disc_fits_unscissored(shape, c, r);
     for region in &overlay.regions {
         let p = pos(proj.world_to_screen(region.center.truncate()));
         if !p.x.is_finite() || !p.y.is_finite() || !shape.contains(p) {
@@ -891,27 +965,34 @@ pub fn paint_territory_overlay(
         let owner_col = territory_owner_color(region.owner);
         let is_hq = region.is_hq_team.is_some();
         let node_r = if is_hq { 9.0 } else { 7.0 };
+        // The marker itself: backing disc (`node_r + 1.6`) plus anti-aliasing.
+        if !fits(p, node_r + 2.2) {
+            continue;
+        }
 
         if region.contested {
             let urgent_col = priority_accent_color(MapIconPriority::Urgent);
             let (ring_r, ring_a) = objective_pulse_ring(now_secs, true);
-            if ring_a > 0.01 {
+            let pulse_r = node_r * (1.0 + ring_r);
+            if ring_a > 0.01 && fits(p, pulse_r + 0.8) {
                 painter.circle_stroke(
                     p,
-                    node_r * (1.0 + ring_r),
+                    pulse_r,
                     egui::Stroke::new(1.6, color_with_alpha(urgent_col, ring_a)),
                 );
             }
             let breathe = objective_breathe_alpha(now_secs, true);
-            painter.circle_stroke(
-                p,
-                node_r + 2.5,
-                egui::Stroke::new(1.5, color_with_alpha(egui_colors::ACCENT_GOLD, breathe)),
-            );
+            if fits(p, node_r + 3.25) {
+                painter.circle_stroke(
+                    p,
+                    node_r + 2.5,
+                    egui::Stroke::new(1.5, color_with_alpha(egui_colors::ACCENT_GOLD, breathe)),
+                );
+            }
             stats.contested_pulses += 1;
         }
 
-        if overlay.active_front_index == Some(region.index) {
+        if overlay.active_front_index == Some(region.index) && fits(p, node_r + 4.7) {
             painter.circle_stroke(
                 p,
                 node_r + 4.0,
@@ -936,70 +1017,62 @@ pub fn paint_territory_overlay(
         painter.circle_stroke(p, node_r, rim_stroke);
 
         if is_hq {
-            painter.text(
-                p,
-                egui::Align2::CENTER_CENTER,
-                "HQ",
-                egui::FontId::monospace(7.5),
-                egui::Color32::WHITE,
-            );
+            let font = egui::FontId::monospace(7.5);
+            paint_fitted_node_text(painter, shape, p, "HQ".to_owned(), font);
         } else if region.points_total > 1 {
             let owned_pts = match region.owner {
                 CgTeam::Axis => region.points_axis,
                 CgTeam::Allies => region.points_allies,
                 CgTeam::Free | CgTeam::Spectator => region.points_axis.max(region.points_allies),
             };
-            painter.text(
-                p,
-                egui::Align2::CENTER_CENTER,
-                format!("{owned_pts}/{}", region.points_total),
-                egui::FontId::monospace(7.0),
-                egui::Color32::WHITE,
-            );
+            let text = format!("{owned_pts}/{}", region.points_total);
+            paint_fitted_node_text(painter, shape, p, text, egui::FontId::monospace(7.0));
         }
 
         if region.has_forward_spawn {
             let pip = p + egui::vec2(-(node_r + 2.0), -node_r * 0.55);
-            painter.circle_filled(pip, 2.6, egui_colors::ACCENT_GOLD);
-            painter.circle_stroke(pip, 2.6, egui::Stroke::new(0.8, egui::Color32::BLACK));
+            if fits(pip, 3.0) {
+                painter.circle_filled(pip, 2.6, egui_colors::ACCENT_GOLD);
+                painter.circle_stroke(pip, 2.6, egui::Stroke::new(0.8, egui::Color32::BLACK));
+            }
         }
         if region.has_rally_point {
             let pip = p + egui::vec2(-(node_r + 2.0), node_r * 0.55);
-            painter.circle_filled(pip, 2.6, egui_colors::ACCENT_COMPATIBLE);
-            painter.circle_stroke(pip, 2.6, egui::Stroke::new(0.8, egui::Color32::BLACK));
+            if fits(pip, 3.0) {
+                painter.circle_filled(pip, 2.6, egui_colors::ACCENT_COMPATIBLE);
+                painter.circle_stroke(pip, 2.6, egui::Stroke::new(0.8, egui::Color32::BLACK));
+            }
         }
 
-        if region.cut_off {
+        let badge_p = p + egui::vec2(node_r * 0.85, -node_r * 0.85);
+        if region.cut_off && fits(badge_p, 5.6) {
             let warn_col = egui::Color32::from_rgb(0xe8, 0x5c, 0x3f);
-            let badge_p = p + egui::vec2(node_r * 0.85, -node_r * 0.85);
             painter.circle_filled(
                 badge_p,
                 5.4,
                 egui::Color32::from_rgba_unmultiplied(10, 14, 10, 230),
             );
             painter.circle_filled(badge_p, 4.4, warn_col);
-            painter.text(
-                badge_p,
-                egui::Align2::CENTER_CENTER,
-                "!",
-                egui::FontId::monospace(7.5),
-                egui::Color32::WHITE,
-            );
+            let font = egui::FontId::monospace(7.5);
+            paint_fitted_node_text(painter, shape, badge_p, "!".to_owned(), font);
             stats.cut_off_badges += 1;
         }
 
         let show_bar = region.contested || (region.progress_pct > 0 && region.progress_pct < 100);
         let mut next_y = p.y + node_r + 3.0;
         if show_bar {
-            paint_territory_progress_bar(
-                painter,
-                egui::pos2(p.x, next_y),
-                region.progress_pct,
-                region.capturing_team,
-                region.contested,
-            );
+            let bar = territory_progress_bar_rect(egui::pos2(p.x, next_y));
+            if fits_unscissored(shape, bar) {
+                paint_territory_progress_bar(
+                    painter,
+                    bar,
+                    region.progress_pct,
+                    region.capturing_team,
+                    region.contested,
+                );
+                stats.progress_bars += 1;
+            }
             next_y += 7.0;
-            stats.progress_bars += 1;
         }
 
         if show_labels && !region.name.is_empty() {
@@ -1012,44 +1085,118 @@ pub fn paint_territory_overlay(
     stats
 }
 
-fn paint_dashed_segment(
+/// Strokes the closed outline `corners` (screen space) clipped to `clip`. Runs of consecutive
+/// visible edges become one path so corners keep clean joins; the clip seam is never stroked.
+fn paint_clipped_outline(
     painter: &egui::Painter,
-    a: egui::Pos2,
-    b: egui::Pos2,
+    clip: &ConvexClip,
+    corners: &[Vec2],
     stroke: egui::Stroke,
 ) {
+    let n = corners.len();
+    // Start on a corner outside the view so no visible run wraps around the end of the loop.
+    let Some(start) = corners.iter().position(|&c| !clip.contains(c)) else {
+        let points = corners.iter().copied().map(pos).collect();
+        painter.add(egui::Shape::closed_line(points, stroke));
+        return;
+    };
+    let mut run: Vec<egui::Pos2> = Vec::with_capacity(n + 1);
+    for k in 0..n {
+        let a = corners[(start + k) % n];
+        let b = corners[(start + k + 1) % n];
+        let Some((t0, t1)) = clip.clip_segment(a, b) else {
+            flush_outline_run(painter, &mut run, stroke);
+            continue;
+        };
+        // A run only continues through an unclipped (inside) corner.
+        if run.is_empty() || t0 > 0.0 {
+            flush_outline_run(painter, &mut run, stroke);
+            run.push(pos(a.lerp(b, t0)));
+        }
+        run.push(pos(a.lerp(b, t1)));
+        if t1 < 1.0 {
+            flush_outline_run(painter, &mut run, stroke);
+        }
+    }
+    flush_outline_run(painter, &mut run, stroke);
+}
+
+/// Paints and clears one open outline run of [`paint_clipped_outline`].
+fn flush_outline_run(painter: &egui::Painter, run: &mut Vec<egui::Pos2>, stroke: egui::Stroke) {
+    if run.len() >= 2 {
+        painter.add(egui::Shape::line(std::mem::take(run), stroke));
+    }
+    run.clear();
+}
+
+/// White text centred on `at` inside a territory node / badge, skipped on round views when its
+/// box would cross the rim.
+fn paint_fitted_node_text(
+    painter: &egui::Painter,
+    shape: MapShape,
+    at: egui::Pos2,
+    text: String,
+    font: egui::FontId,
+) {
+    let galley = painter.layout_no_wrap(text, font, egui::Color32::WHITE);
+    let rect = egui::Align2::CENTER_CENTER.anchor_size(at, galley.size());
+    if fits_unscissored(shape, rect) {
+        painter.galley(rect.min, galley, egui::Color32::WHITE);
+    }
+}
+
+/// Dashed `a → b` drawn only over the visible parameter `range` (from
+/// [`ConvexClip::clip_segment`]). The dash phase stays anchored at `a`, so dashes do not crawl as
+/// the clip window moves with the player.
+fn paint_dashed_segment(
+    painter: &egui::Painter,
+    a: Vec2,
+    b: Vec2,
+    range: (f32, f32),
+    stroke: egui::Stroke,
+) {
+    const DASH_PX: f32 = 5.0;
+    const STEP_PX: f32 = 9.0;
+    // Bound per link (a 4K full-screen map diagonal needs ~250).
+    const MAX_DASHES: usize = 512;
     let delta = b - a;
     let len = delta.length();
     if !len.is_finite() || len < 1.0 {
         return;
     }
     let dir = delta / len;
-    const DASH_PX: f32 = 5.0;
-    const STEP_PX: f32 = 9.0;
-    let mut dist = 0.0;
-    for _ in 0..128 {
-        if dist >= len {
+    let start = range.0.clamp(0.0, 1.0) * len;
+    let end = range.1.clamp(0.0, 1.0) * len;
+    let mut dist = (start / STEP_PX).floor() * STEP_PX;
+    for _ in 0..MAX_DASHES {
+        if dist >= end {
             break;
         }
-        let seg_end = (dist + DASH_PX).min(len);
-        painter.line_segment([a + dir * dist, a + dir * seg_end], stroke);
+        let (s, e) = (dist.max(start), (dist + DASH_PX).min(end));
+        if e > s {
+            painter.line_segment([pos(a + dir * s), pos(a + dir * e)], stroke);
+        }
         dist += STEP_PX;
     }
 }
 
+/// Screen rect of a region capture progress bar hanging below `top_center`.
+fn territory_progress_bar_rect(top_center: egui::Pos2) -> egui::Rect {
+    const BAR_W: f32 = 28.0;
+    const BAR_H: f32 = 4.5;
+    egui::Rect::from_min_size(
+        egui::pos2(top_center.x - BAR_W * 0.5, top_center.y),
+        egui::vec2(BAR_W, BAR_H),
+    )
+}
+
 fn paint_territory_progress_bar(
     painter: &egui::Painter,
-    top_center: egui::Pos2,
+    rect: egui::Rect,
     progress_pct: u8,
     capturing_team: CgTeam,
     contested: bool,
 ) {
-    const BAR_W: f32 = 28.0;
-    const BAR_H: f32 = 4.5;
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(top_center.x - BAR_W * 0.5, top_center.y),
-        egui::vec2(BAR_W, BAR_H),
-    );
     painter.rect_filled(
         rect,
         egui::CornerRadius::ZERO,
@@ -1114,6 +1261,9 @@ fn paint_territory_region_label(
         MapShape::Circle { .. } => desired,
     };
     let pill = egui::Rect::from_center_size(center, sz);
+    if !fits_unscissored(shape, pill) {
+        return;
+    }
     painter.rect_filled(
         pill,
         egui::CornerRadius::ZERO,
@@ -1374,4 +1524,233 @@ pub fn limbo_command_map_with_territory(
         let _ = response.on_hover_text(tip);
     }
     hit_spawn(&scratch.flags, vec(click?), half)
+}
+
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+    use etgold_cgame::{TerritoryLinkView, TerritoryPreset};
+
+    /// Compass map radius in pixels (~99 px minimap).
+    const COMPASS_R: f32 = 49.5;
+    /// Anti-aliasing slack for the containment checks.
+    const TOL: f32 = 1.0;
+
+    #[test]
+    fn map_shape_fit_helpers() {
+        let center = egui::pos2(100.0, 100.0);
+        let radius = 50.0;
+        let circle = MapShape::Circle { center, radius };
+        assert!(circle.contains_disc(center, 50.0));
+        assert!(!circle.contains_disc(center + egui::vec2(45.0, 0.0), 6.0));
+        assert!(circle.contains_disc(center + egui::vec2(40.0, 0.0), 9.0));
+        let small = egui::vec2(20.0, 20.0);
+        let inner_box = egui::Rect::from_center_size(center, small);
+        let rim_box = egui::Rect::from_center_size(center + egui::vec2(30.0, 30.0), small);
+        assert!(circle.contains_rect(inner_box));
+        assert!(!circle.contains_rect(rim_box));
+        let expected = egui::Rect::from_center_size(center, egui::Vec2::splat(100.0));
+        assert_eq!(circle.bounds(), expected);
+
+        let square = MapShape::Rect(expected);
+        assert!(square.contains_disc(center + egui::vec2(40.0, 40.0), 10.0));
+        assert!(!square.contains_disc(center + egui::vec2(45.0, 0.0), 6.0));
+        assert!(square.contains_rect(rim_box));
+        assert_eq!(square.bounds(), expected);
+
+        // Round views cannot be scissored, so the whole box must fit; rect views are scissored.
+        assert!(!fits_unscissored(circle, rim_box));
+        assert!(fits_unscissored(square, rim_box.translate(egui::vec2(500.0, 0.0))));
+        assert!(!disc_fits_unscissored(circle, center + egui::vec2(48.0, 0.0), 3.0));
+
+        // Degenerate shapes produce no clip region, so nothing is painted.
+        let dot = MapShape::Circle {
+            center,
+            radius: 0.0,
+        };
+        assert!(dot.convex_clip().is_none());
+        assert!(circle.convex_clip().is_some());
+        assert!(square.convex_clip().is_some());
+    }
+
+    #[test]
+    fn pulse_ring_never_exceeds_its_max() {
+        for i in 0..2000 {
+            let t = f64::from(i) * 0.005;
+            for urgent in [false, true] {
+                let (r, _) = objective_pulse_ring(t, urgent);
+                assert!(r <= PULSE_RING_MAX + 1e-5, "t {t} r {r}");
+            }
+        }
+    }
+
+    fn region(index: usize, center: Vec2, half: f32) -> TerritoryRegionView {
+        TerritoryRegionView {
+            index,
+            id: format!("r{index}"),
+            name: format!("Region {index}"),
+            owner: [CgTeam::Axis, CgTeam::Allies, CgTeam::Free][index % 3],
+            capturing_team: CgTeam::Axis,
+            progress_pct: 40,
+            is_hq_team: (index % 7 == 0).then_some(CgTeam::Axis),
+            cut_off: index % 4 == 1,
+            contested: index % 3 == 2,
+            has_forward_spawn: index % 2 == 0,
+            has_rally_point: index % 2 == 1,
+            attackable_by_axis: true,
+            attackable_by_allies: true,
+            center: center.extend(0.0),
+            half_extents_xy: [half, half],
+            points_axis: 1,
+            points_allies: 1,
+            points_total: 3,
+        }
+    }
+
+    fn link(from: usize, to: usize) -> TerritoryLinkView {
+        TerritoryLinkView { from, to }
+    }
+
+    /// Iron-Valley-scale lattice: 5x5 regions 4000 units apart and 3000-11800 units across, on
+    /// a map three times the size of a stock one.
+    fn iron_valley_overlay() -> TerritoryMapOverlay {
+        let mut regions = Vec::new();
+        let mut links = Vec::new();
+        for i in 0..25 {
+            let grid = Vec2::new((i % 5) as f32 - 2.0, (i / 5) as f32 - 2.0);
+            let half = 1500.0 + 1100.0 * (i % 5) as f32;
+            regions.push(region(i, grid * 4000.0, half));
+            if i % 5 != 4 {
+                links.push(link(i, i + 1));
+            }
+            if i < 20 {
+                links.push(link(i, i + 5));
+            }
+        }
+        TerritoryMapOverlay {
+            mode: TerritoryPreset::Frontline,
+            regions,
+            links,
+            active_front_index: Some(12),
+            ..Default::default()
+        }
+    }
+
+    fn compass_shapes() -> [MapShape; 2] {
+        let center = egui::pos2(120.0, 120.0);
+        let radius = COMPASS_R;
+        let rect = egui::Rect::from_center_size(center, egui::Vec2::splat(radius * 2.0));
+        [MapShape::Circle { center, radius }, MapShape::Rect(rect)]
+    }
+
+    /// `CG_DrawAutoMap` projection at the default `cg_automapZoom` (regions ~90-350 px wide).
+    fn compass_projection(shape: MapShape, player: Vec2, yaw: f32) -> MapProjection {
+        let (mins, maxs) = (Some("-12288 12288"), Some("12288 -12288"));
+        let coords = MapCoords::from_worldspawn(mins, maxs).unwrap();
+        let center = vec(shape.center());
+        let size = Vec2::splat(COMPASS_R * 2.0);
+        MapProjection::automap(&coords, center, size, player, 5.159, yaw, false)
+    }
+
+    /// Paints the overlay on an unclipped layer painter, exactly like the compass does.
+    fn paint_on_layer(
+        ctx: &egui::Context,
+        shape: MapShape,
+        proj: &MapProjection,
+        overlay: &TerritoryMapOverlay,
+        now_secs: f64,
+    ) -> (Vec<egui::epaint::ClippedShape>, TerritoryOverlayPaintStats) {
+        let mut stats = TerritoryOverlayPaintStats::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.ctx().layer_painter(egui::LayerId::background());
+            stats = paint_territory_overlay(&painter, shape, proj, overlay, now_secs, true);
+        });
+        output.textures_delta.clear();
+        (output.shapes, stats)
+    }
+
+    fn point_inside(shape: MapShape, p: egui::Pos2) -> bool {
+        match shape {
+            MapShape::Circle { center, radius } => p.distance(center) <= radius + TOL,
+            MapShape::Rect(r) => r.expand(TOL).contains(p),
+        }
+    }
+
+    /// Geometry (fills, outlines, links) must be inside the shape itself; decorations (discs,
+    /// boxes, text) only on round views, since rect views are scissored.
+    fn assert_shape_inside(shape: MapShape, s: &egui::Shape) {
+        let round = matches!(shape, MapShape::Circle { .. });
+        let corners = |r: egui::Rect| [r.min, r.max, r.left_bottom(), r.right_top()];
+        match s {
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    assert_shape_inside(shape, s);
+                }
+            }
+            egui::Shape::Path(path) => {
+                for &p in &path.points {
+                    assert!(point_inside(shape, p), "path {p:?} escapes");
+                }
+            }
+            egui::Shape::LineSegment { points, .. } => {
+                for &p in points {
+                    assert!(point_inside(shape, p), "line {p:?} escapes");
+                }
+            }
+            egui::Shape::Circle(c) if round => {
+                let reach = c.radius + c.stroke.width * 0.5 - TOL;
+                assert!(shape.contains_disc(c.center, reach), "disc {c:?}");
+            }
+            egui::Shape::Rect(r) if round => {
+                for p in corners(r.rect) {
+                    assert!(point_inside(shape, p), "box {r:?}");
+                }
+            }
+            egui::Shape::Text(t) if round => {
+                let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                for p in corners(rect) {
+                    assert!(point_inside(shape, p), "text {rect:?}");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn territory_overlay_never_leaves_the_compass() {
+        let overlay = iron_valley_overlay();
+        let ctx = egui::Context::default();
+        let players = [
+            Vec2::ZERO,
+            Vec2::new(1700.0, -900.0),
+            Vec2::new(-2300.0, 2100.0),
+        ];
+        let mut fills = 0usize;
+        for shape in compass_shapes() {
+            let bounds = shape.bounds().expand(0.01);
+            let mut painted = 0usize;
+            for yaw in [0.0_f32, 33.0, 90.0, 200.0, 315.0] {
+                for player in players {
+                    let proj = compass_projection(shape, player, yaw);
+                    for t in [0.3, 1.1] {
+                        let (shapes, stats) = paint_on_layer(&ctx, shape, &proj, &overlay, t);
+                        painted += stats.regions_painted;
+                        for clipped in &shapes {
+                            let scissor = clipped.clip_rect;
+                            assert!(bounds.contains_rect(scissor), "scissor {scissor:?}");
+                            assert_shape_inside(shape, &clipped.shape);
+                            if let egui::Shape::Path(path) = &clipped.shape
+                                && path.fill != egui::Color32::TRANSPARENT
+                            {
+                                fills += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(painted > 0, "no region markers painted on {shape:?}");
+        }
+        assert!(fills > 0, "no region footprints painted");
+    }
 }

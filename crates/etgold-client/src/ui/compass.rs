@@ -453,6 +453,10 @@ pub fn render_compass_system(
             }
         }
 
+        // Map content never paints outside the compass (#90): the layer painter is unclipped, so
+        // scissor the map layers to the bezel. Territory geometry is further clipped to the map
+        // shape itself; only rim-clamped objective markers may overlap the bezel ring.
+        let map = painter.with_clip_rect(outer);
         let centre = Vec2::new(inner.center().x, inner.center().y);
         let size = Vec2::new(inner.width(), inner.height());
         let proj = coords.as_ref().map(|c| {
@@ -473,13 +477,13 @@ pub fn render_compass_system(
             labels: false,
         };
         if let (Some(c), Some(proj)) = (coords.as_ref(), proj.as_ref()) {
-            paint_map_background(&painter, shape, proj, Some(c), textures, 1.0, scratch);
+            paint_map_background(&map, shape, proj, Some(c), textures, 1.0, scratch);
             if state.territory.is_active() {
                 let overlay = state.territory.map_overlay();
-                paint_territory_overlay(&painter, shape, proj, &overlay, now_secs, false);
+                paint_territory_overlay(&map, shape, proj, &overlay, now_secs, false);
             }
             paint_map_icons(
-                &painter,
+                &map,
                 shape,
                 proj,
                 textures,
@@ -501,14 +505,14 @@ pub fn render_compass_system(
                     crate::ui::command_map::compass_rotation_deg(live.yaw).to_radians()
                 },
             };
-            paint_map_background(&painter, shape, &fallback, None, textures, 1.0, scratch);
+            paint_map_background(&map, shape, &fallback, None, textures, 1.0, scratch);
             // `collect_map_icons_into` emits exactly one local-player icon.
             let me = icons
                 .iter()
                 .find(|i| i.kind == MapIconKind::LocalPlayer)
                 .map_or(&[][..], std::slice::from_ref);
             paint_map_icons(
-                &painter, shape, &fallback, textures, me, icon_px, None, paint_opts, scratch,
+                &map, shape, &fallback, textures, me, icon_px, None, paint_opts, scratch,
             );
         }
 
