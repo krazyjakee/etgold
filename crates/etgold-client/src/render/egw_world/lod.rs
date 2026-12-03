@@ -128,7 +128,11 @@ pub fn select_mesh_level(instance: &EgwInstance, distance: f32, coarsest: u16) -
 /// Pure representation decision shared by the per-frame pass and the string-keyed helpers.
 ///
 /// - Cull when the instance's nearest bound point is beyond its cull distance (§6.2 fairness:
-///   `gameplay_occluder` instances use at least `budget.min_occluder_distance`).
+///   `gameplay_occluder` instances use at least `budget.min_occluder_distance`). Instances with
+///   a cheap far representation (`lod_models` or an HLOD cluster) use at least
+///   `budget.lod_prop_cull_distance`, so big worlds keep their props out to the haze (#85).
+/// - Cull cosmetic props whose bounding radius subtends less than `budget.min_prop_view_angle`
+///   (radius / distance): they would be a pixel or two wide.
 /// - HLOD when its cluster's nearest member is at least `budget.hlod_switch_distance` away.
 /// - Beyond `budget.impostor_switch_distance`, cosmetic props with LOD meshes keep their coarsest
 ///   LOD; props without LODs collapse to an impostor billboard.
@@ -142,14 +146,23 @@ fn choose(
     cluster: Option<(u32, f32)>,
     budget: &EgwRenderBudget,
 ) -> InstanceLodChoice {
-    let max_dist = if occluder {
-        budget
-            .cosmetic_cull_distance
-            .max(budget.min_occluder_distance)
-    } else {
-        budget.cosmetic_cull_distance
-    };
-    if !distance.is_finite() || (distance - radius).max(0.0) > max_dist {
+    let mut max_dist = budget.cosmetic_cull_distance;
+    if !instance.lod_models.is_empty() || cluster.is_some() {
+        max_dist = max_dist.max(budget.lod_prop_cull_distance);
+    }
+    if occluder {
+        max_dist = max_dist.max(budget.min_occluder_distance);
+    }
+    let nearest = (distance - radius).max(0.0);
+    if !distance.is_finite() || nearest > max_dist {
+        return InstanceLodChoice::Culled;
+    }
+    if !occluder
+        && budget.min_prop_view_angle > 0.0
+        && radius > 0.0
+        && nearest > 0.0
+        && radius < budget.min_prop_view_angle * distance
+    {
         return InstanceLodChoice::Culled;
     }
     if let Some((cluster_id, nearest_member)) = cluster

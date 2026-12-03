@@ -1,10 +1,19 @@
 //! ETGold World view distance and atmospheric haze (#52, plan §6.2).
 //!
-//! Large `.egw` worlds outgrow the classic 32k far plane, and props / streamed terrain tiles
-//! would pop at their cull distances. The world camera's far plane is derived from the world
-//! bounds ([`egw_camera_far`]) and a linear haze ([`egw_atmosphere_fog`]) turns opaque where
-//! cosmetic props cull and before terrain residency can leave holes, so distant content fades
-//! instead of popping. The haze is fed in as the map fog of
+//! Large `.egw` worlds outgrow the classic 32k far plane. The world camera's far plane is derived
+//! from the world bounds ([`egw_camera_far`]), and [`egw_atmosphere_fog_at`] picks the haze:
+//!
+//! - **Aerial perspective** (`Mid` / `High`, [`EgwRenderBudget::aerial_haze`], every terrain tile
+//!   resident): a partial exponential haze sized to the world, thinning with camera altitude, that
+//!   never turns opaque inside the world bounds, so the far side of the map stays visible (#85).
+//!   Props with LOD meshes / HLOD clusters stay drawn out to
+//!   [`EgwRenderBudget::lod_prop_cull_distance`] and sub-pixel clutter culls by projected size,
+//!   so nothing pops inside the visible haze.
+//! - **Opaque linear haze** (`Low` / `Software`, a server `sv_fogDist`, or a world with more
+//!   tiles than the residency budget): turns opaque where cosmetic props cull and before terrain
+//!   residency can leave holes, so distant content fades instead of popping.
+//!
+//! The haze is fed in as the map fog of
 //! [`crate::render::fog::GlobalFogState`], so server `CS_FOGVARS` / `CS_GLOBALFOGVARS` precedence
 //! and the `sv_fogDist` clamp apply unchanged, and it reaches both Bevy `DistanceFog` (terrain,
 //! props) and `q3_enhanced.wgsl`'s global fog (players, weapons).
@@ -22,6 +31,15 @@ pub const MIN_EGW_FOG_END: f32 = 4096.0;
 pub const EGW_FOG_START_FRACTION: f32 = 0.3;
 /// Open-air sky haze (display sRGB) shared by the clear colour and the distance fog.
 pub const EGW_BASE_HAZE: Vec3 = Vec3::new(0.58, 0.68, 0.80);
+/// Aerial haze opacity at the world's horizontal diagonal for a ground-level camera.
+pub const EGW_AERIAL_HAZE_AT_DIAGONAL: f32 = 0.78;
+/// Aerial haze density bounds (per Quake unit): small worlds still get a hint of depth, huge
+/// ones never go milky.
+pub const EGW_AERIAL_DENSITY_RANGE: (f32, f32) = (1.0e-5, 6.0e-5);
+/// Altitude (Quake units) over which the aerial haze density falls by `1 / e`.
+pub const EGW_AERIAL_SCALE_HEIGHT: f32 = 9000.0;
+/// Thinnest the aerial haze gets for high cameras (fraction of the ground-level density).
+pub const EGW_AERIAL_MIN_ALTITUDE_FACTOR: f32 = 0.4;
 
 /// Z-up bounds of everything an `.egw` world draws: the manifest bounds united with every finite
 /// terrain tile footprint (so a stale `world_mins` / `world_maxs` never clips terrain).
@@ -117,12 +135,76 @@ pub fn egw_haze_color(sun: &EgwSunLight) -> Vec3 {
     haze.clamp(Vec3::ZERO, Vec3::ONE)
 }
 
-/// Linear atmospheric haze for an `.egw` world under `budget` (see the module docs).
+/// Atmospheric haze for an `.egw` world under `budget` for a ground-level camera (see
+/// [`egw_atmosphere_fog_at`]).
 #[must_use]
 pub fn egw_atmosphere_fog(manifest: &EgwManifest, budget: &EgwRenderBudget) -> FogSpec {
+    egw_atmosphere_fog_at(manifest, budget, None)
+}
+
+/// Whether `budget` gets the partial aerial-perspective haze on this world (every terrain tile
+/// stays resident, so no streaming hole can show through a non-opaque haze).
+#[must_use]
+pub fn egw_uses_aerial_haze(manifest: &EgwManifest, budget: &EgwRenderBudget) -> bool {
+    budget.aerial_haze && terrain_residency_radius(manifest, budget).is_none()
+}
+
+/// Ground-level aerial haze density (per Quake unit): [`EGW_AERIAL_HAZE_AT_DIAGONAL`] opacity
+/// across the world's horizontal diagonal, clamped to [`EGW_AERIAL_DENSITY_RANGE`].
+#[must_use]
+pub fn egw_aerial_density(manifest: &EgwManifest) -> f32 {
+    let (lo, hi) = egw_world_bounds(manifest);
+    let diagonal = (hi - lo).truncate().length();
+    let (min_d, max_d) = EGW_AERIAL_DENSITY_RANGE;
+    if !diagonal.is_finite() || diagonal <= 1.0 {
+        return max_d;
+    }
+    let density = -(1.0 - EGW_AERIAL_HAZE_AT_DIAGONAL).ln() / diagonal;
+    density.clamp(min_d, max_d)
+}
+
+/// Aerial haze density multiplier for a camera at Z-up `camera_et`: `1` at or below the world's
+/// low ground (a quarter of the way up its height range), thinning exponentially above it over
+/// [`EGW_AERIAL_SCALE_HEIGHT`] down to [`EGW_AERIAL_MIN_ALTITUDE_FACTOR`]. Quantised to 1/32
+/// steps so a moving camera rewrites the fog only occasionally.
+#[must_use]
+pub fn egw_aerial_altitude_factor(manifest: &EgwManifest, camera_et: Option<Vec3>) -> f32 {
+    let Some(cam) = camera_et.filter(|c| c.is_finite()) else {
+        return 1.0;
+    };
+    let (lo, hi) = egw_world_bounds(manifest);
+    let ground = lo.z + (hi.z - lo.z) * 0.25;
+    let above = (cam.z - ground).max(0.0);
+    let factor = (-above / EGW_AERIAL_SCALE_HEIGHT).exp();
+    let factor = (factor * 32.0).round() / 32.0;
+    if factor.is_finite() {
+        factor.clamp(EGW_AERIAL_MIN_ALTITUDE_FACTOR, 1.0)
+    } else {
+        1.0
+    }
+}
+
+/// Atmospheric haze for an `.egw` world under `budget`, seen from `camera_et` (Z-up; `None` =
+/// ground level): the partial exponential aerial haze when [`egw_uses_aerial_haze`], else the
+/// linear haze turning opaque at [`egw_fog_end`] (see the module docs).
+#[must_use]
+pub fn egw_atmosphere_fog_at(
+    manifest: &EgwManifest,
+    budget: &EgwRenderBudget,
+    camera_et: Option<Vec3>,
+) -> FogSpec {
+    let color = egw_haze_color(&manifest.sun);
+    if egw_uses_aerial_haze(manifest, budget) {
+        let density =
+            egw_aerial_density(manifest) * egw_aerial_altitude_factor(manifest, camera_et);
+        return FogSpec {
+            color,
+            mode: FogMode::Exponential { density },
+        };
+    }
     let end = egw_fog_end(manifest, budget);
     FogSpec {
-        color: egw_haze_color(&manifest.sun),
+        color,
         mode: FogMode::Linear {
             start: end * EGW_FOG_START_FRACTION,
             end,
@@ -193,19 +275,47 @@ mod tests {
             let far = egw_camera_far(&manifest, &budget);
             assert!(far > 49_152.0 * std::f32::consts::SQRT_2, "{tier:?}: {far}");
             let fog = egw_atmosphere_fog(&manifest, &budget);
-            let FogMode::Linear { start, end } = fog.mode else {
-                panic!("linear haze");
-            };
-            assert!(start > 0.0 && start < end);
-            // Opaque no farther than cosmetic props cull, and inside the far plane.
-            assert!(end <= budget.cosmetic_cull_distance.max(MIN_EGW_FOG_END));
-            assert!(end < far);
-            // Never opaque beyond the guaranteed terrain residency radius.
-            if let Some(radius) = terrain_residency_radius(&manifest, &budget) {
-                assert!(end <= radius.max(MIN_EGW_FOG_END), "{tier:?}");
-            }
             assert!(fog.color.cmpge(Vec3::ZERO).all() && fog.color.cmple(Vec3::ONE).all());
+            match fog.mode {
+                // Mid / High: the far side of the world stays visible through the haze.
+                FogMode::Exponential { density } => {
+                    assert!(matches!(tier, HardwareTier::High | HardwareTier::Mid));
+                    let diagonal = 49_152.0 * std::f32::consts::SQRT_2;
+                    let alpha = 1.0 - (-density * diagonal).exp();
+                    assert!(alpha > 0.5 && alpha < 0.9, "{tier:?}: {alpha}");
+                    // Thinner from the air, never clear.
+                    let high = egw_atmosphere_fog_at(
+                        &manifest,
+                        &budget,
+                        Some(Vec3::new(0.0, 0.0, 6000.0)),
+                    );
+                    let FogMode::Exponential { density: aloft } = high.mode else {
+                        panic!("aerial haze aloft");
+                    };
+                    assert!(aloft < density && aloft >= density * EGW_AERIAL_MIN_ALTITUDE_FACTOR);
+                }
+                FogMode::Linear { start, end } => {
+                    assert!(matches!(tier, HardwareTier::Low | HardwareTier::Software));
+                    assert!(start > 0.0 && start < end);
+                    // Opaque no farther than cosmetic props cull, and inside the far plane.
+                    assert!(end <= budget.cosmetic_cull_distance.max(MIN_EGW_FOG_END));
+                    assert!(end < far);
+                    // Never opaque beyond the guaranteed terrain residency radius.
+                    if let Some(radius) = terrain_residency_radius(&manifest, &budget) {
+                        assert!(end <= radius.max(MIN_EGW_FOG_END), "{tier:?}");
+                    }
+                }
+            }
         }
+
+        // Too many tiles for the residency budget: holes could show, so the haze goes opaque.
+        let huge = grid_manifest(8, 12_288.0);
+        let mid = EgwRenderBudget::for_tier(HardwareTier::Mid);
+        assert!(!egw_uses_aerial_haze(&huge, &mid));
+        assert!(matches!(
+            egw_atmosphere_fog(&huge, &mid).mode,
+            FogMode::Linear { .. }
+        ));
 
         // A server `sv_fogDist` tightens the haze through the budget's cosmetic cull distance.
         let limits = etgold_net::systeminfo::ServerViewLimits {
