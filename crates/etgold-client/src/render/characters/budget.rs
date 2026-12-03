@@ -68,6 +68,9 @@ pub(super) const LOW_RATE_BACKLERP_STEPS: u16 = 8;
 /// `backlerp` buckets per animation frame for characters only seen by shadow cascades (outside
 /// the main camera frustum; 80 Hz shadow cadence).
 pub(super) const SHADOW_ONLY_BACKLERP_STEPS: u16 = 4;
+/// `backlerp` buckets per animation frame for distance-throttled characters beyond the tier's
+/// `throttle_distance` (40 Hz pose cadence at 20 fps animations; plan §6.2, #54).
+pub(super) const THROTTLED_ANIM_BACKLERP_STEPS: u16 = 2;
 /// Projected bounding radius (fraction of the half view height) at or above which a character
 /// animates at full rate (~360 Quake units at 90° FOV).
 pub(super) const FULL_RATE_MIN_PROJECTED_RADIUS: f32 = 0.10;
@@ -272,5 +275,243 @@ pub(super) fn character_pose_key_with_smooth(
         torso_pitch_q: angle_q(torso_offset.x),
         torso_yaw_q: angle_q(torso_offset.y),
         torso_roll_q: angle_q(torso_offset.z),
+    }
+}
+
+/// Distance-based character animation LOD tier decision (plan §6.2, #54).
+///
+/// Players are **never** culled or hidden by animation LOD: beyond `freeze_distance` they remain
+/// visible as frozen silhouettes at their exact networked world position, preserving visibility
+/// and hitbox fairness across every hardware tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CharacterAnimLod {
+    /// Normal projected-radius skinning cadence (eligible for smooth near-field interpolation).
+    Full,
+    /// Distance-throttled skeletal updates ([`THROTTLED_ANIM_BACKLERP_STEPS`], whole-degree aim).
+    Throttled,
+    /// Frozen silhouette beyond `freeze_distance`: skips per-frame skeletal re-evaluation once
+    /// posed (re-skins only on alive/dead state transitions or when moving back within range).
+    Frozen,
+}
+
+/// Per-tier distance cutoffs governing character animation throttling and freezing (#54).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct CharacterAnimLodBudget {
+    /// Distance (Quake units) beyond which skeletal updates step down to
+    /// [`CharacterAnimLod::Throttled`].
+    pub(super) throttle_distance: f32,
+    /// Distance (Quake units) beyond which skeletal evaluation freezes to
+    /// [`CharacterAnimLod::Frozen`] (players remain rendered, never culled).
+    pub(super) freeze_distance: f32,
+    /// Maximum number of closest visible near-field rigs receiving smooth sub-frame skinning.
+    pub(super) max_smooth_characters: usize,
+    /// Whether frozen far players collapse to minimum silhouette LOD (`lod_q = 0`) matching
+    /// `Low`-tier impostor presentation.
+    pub(super) impostor_silhouette: bool,
+}
+
+impl Default for CharacterAnimLodBudget {
+    fn default() -> Self {
+        Self::from_tier(crate::hardware_profile::HardwareTier::High)
+    }
+}
+
+impl CharacterAnimLodBudget {
+    /// Build the character animation LOD budget calibrated for `tier` (#54).
+    #[must_use]
+    pub(super) const fn from_tier(tier: crate::hardware_profile::HardwareTier) -> Self {
+        let native = crate::render::presets::NativeTierSettings::for_tier(tier);
+        Self {
+            throttle_distance: native.char_anim_throttle_distance,
+            freeze_distance: native.char_anim_freeze_distance,
+            max_smooth_characters: native.max_smooth_anim_characters,
+            impostor_silhouette: native.player_impostors_enabled,
+        }
+    }
+
+    /// Classify the animation LOD mode for a character at `distance` Quake units from the camera.
+    /// Non-finite or negative distances degrade safely to [`CharacterAnimLod::Full`].
+    #[must_use]
+    pub(super) fn classify_distance(&self, distance: f32) -> CharacterAnimLod {
+        if !distance.is_finite() || distance < 0.0 {
+            return CharacterAnimLod::Full;
+        }
+        if distance >= self.freeze_distance {
+            CharacterAnimLod::Frozen
+        } else if distance >= self.throttle_distance {
+            CharacterAnimLod::Throttled
+        } else {
+            CharacterAnimLod::Full
+        }
+    }
+}
+
+/// Stable frozen silhouette [`CharacterPoseKey`] for a distant character beyond `freeze_distance`.
+///
+/// Only changes if the character transitions between alive and dead (`dead`), keeping the player
+/// visible at exact networked world position while eliminating per-frame CPU skinning (#54).
+#[must_use]
+pub(super) fn frozen_silhouette_pose_key(
+    view: RigView,
+    dead: bool,
+    impostor_silhouette: bool,
+) -> CharacterPoseKey {
+    let stance = i32::from(dead);
+    CharacterPoseKey {
+        legs_old_model: 0,
+        legs_old: stance,
+        legs_model: 0,
+        legs_frame: stance,
+        legs_backlerp_q: 0,
+        torso_old_model: 0,
+        torso_old: stance,
+        torso_model: 0,
+        torso_frame: stance,
+        torso_backlerp_q: 0,
+        backlerp_steps: 0,
+        lod_q: if impostor_silhouette { 0 } else { view.lod_q() },
+        torso_pitch_q: 0,
+        torso_yaw_q: 0,
+        torso_roll_q: 0,
+    }
+}
+
+/// Pose key honoring distance-based [`CharacterAnimLod`] throttling and freezing (#54).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn character_pose_key_for_lod(
+    legs: &LerpFrame,
+    torso: &LerpFrame,
+    torso_offset: glam::Vec3,
+    view: RigView,
+    smooth: bool,
+    anim_lod: CharacterAnimLod,
+    dead: bool,
+    impostor_silhouette: bool,
+) -> CharacterPoseKey {
+    match anim_lod {
+        CharacterAnimLod::Full => {
+            character_pose_key_with_smooth(legs, torso, torso_offset, view, smooth)
+        }
+        CharacterAnimLod::Throttled => {
+            let mut key = character_pose_key_with_smooth(legs, torso, torso_offset, view, false);
+            let steps = key.backlerp_steps.min(THROTTLED_ANIM_BACKLERP_STEPS);
+            let legs_same =
+                legs.old_frame == legs.frame && legs.old_frame_model == legs.frame_model;
+            let torso_same =
+                torso.old_frame == torso.frame && torso.old_frame_model == torso.frame_model;
+            key.backlerp_steps = steps;
+            key.legs_backlerp_q = if legs_same {
+                0
+            } else {
+                quantize_backlerp(legs.backlerp, steps)
+            };
+            key.torso_backlerp_q = if torso_same {
+                0
+            } else {
+                quantize_backlerp(torso.backlerp, steps)
+            };
+            key.torso_pitch_q = quantize_angle(torso_offset.x) / 16;
+            key.torso_yaw_q = quantize_angle(torso_offset.y) / 16;
+            key.torso_roll_q = quantize_angle(torso_offset.z) / 16;
+            key
+        }
+        CharacterAnimLod::Frozen => frozen_silhouette_pose_key(view, dead, impostor_silhouette),
+    }
+}
+
+#[cfg(test)]
+mod anim_lod_tests {
+    use super::*;
+    use crate::hardware_profile::HardwareTier;
+
+    #[test]
+    fn distance_based_anim_lod_throttles_and_freezes_per_tier() {
+        let low = CharacterAnimLodBudget::from_tier(HardwareTier::Low);
+        let high = CharacterAnimLodBudget::from_tier(HardwareTier::High);
+
+        assert!(low.throttle_distance < low.freeze_distance);
+        assert!(low.freeze_distance < high.freeze_distance);
+        assert!(low.max_smooth_characters < high.max_smooth_characters);
+        assert!(low.impostor_silhouette);
+        assert!(!high.impostor_silhouette);
+
+        assert_eq!(low.classify_distance(500.0), CharacterAnimLod::Full);
+        assert_eq!(
+            low.classify_distance(low.throttle_distance),
+            CharacterAnimLod::Throttled
+        );
+        assert_eq!(
+            low.classify_distance(low.freeze_distance),
+            CharacterAnimLod::Frozen
+        );
+        assert_eq!(low.classify_distance(f32::NAN), CharacterAnimLod::Full);
+        assert_eq!(low.classify_distance(-10.0), CharacterAnimLod::Full);
+
+        // Frozen silhouette pose key stays constant as animation frames advance, eliminating
+        // redundant CPU skinning while still updating on alive -> dead transition.
+        let view = RigView {
+            in_main_view: true,
+            projected_radius: 0.01,
+            lod_fraction: 0.25,
+        };
+        let frame_a = LerpFrame {
+            frame: 10,
+            old_frame: 9,
+            backlerp: 0.2,
+            ..LerpFrame::default()
+        };
+        let frame_b = LerpFrame {
+            frame: 25,
+            old_frame: 24,
+            backlerp: 0.8,
+            ..LerpFrame::default()
+        };
+        let frozen_a = character_pose_key_for_lod(
+            &frame_a,
+            &frame_a,
+            glam::Vec3::new(0.0, 15.0, 0.0),
+            view,
+            false,
+            CharacterAnimLod::Frozen,
+            false,
+            true,
+        );
+        let frozen_b = character_pose_key_for_lod(
+            &frame_b,
+            &frame_b,
+            glam::Vec3::new(5.0, -30.0, 0.0),
+            view,
+            false,
+            CharacterAnimLod::Frozen,
+            false,
+            true,
+        );
+        assert_eq!(frozen_a, frozen_b);
+        assert_eq!(frozen_a.lod_q, 0);
+
+        let frozen_dead = character_pose_key_for_lod(
+            &frame_b,
+            &frame_b,
+            glam::Vec3::ZERO,
+            view,
+            false,
+            CharacterAnimLod::Frozen,
+            true,
+            true,
+        );
+        assert_ne!(frozen_a, frozen_dead);
+
+        // Throttled pose key caps backlerp steps to THROTTLED_ANIM_BACKLERP_STEPS.
+        let throttled = character_pose_key_for_lod(
+            &frame_a,
+            &frame_a,
+            glam::Vec3::ZERO,
+            RigView::FULL,
+            true,
+            CharacterAnimLod::Throttled,
+            false,
+            false,
+        );
+        assert_eq!(throttled.backlerp_steps, THROTTLED_ANIM_BACKLERP_STEPS);
     }
 }

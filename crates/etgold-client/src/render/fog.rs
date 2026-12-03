@@ -13,6 +13,11 @@ use std::sync::Arc;
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 use etgold_bsp::BspMap;
+use etgold_cvar::InfoString;
+use etgold_net::ConnectionState;
+use etgold_net::systeminfo::{
+    MAX_SERVER_FOG_DIST, MIN_SERVER_FOG_DIST, ServerViewLimits, parse_systeminfo_view_limits,
+};
 use etgold_physics::ClipMap;
 use etgold_shader::{FogParms, FogVars, ShaderLibrary};
 
@@ -362,6 +367,59 @@ pub fn inert_distance_fog() -> DistanceFog {
     }
 }
 
+/// Neutral atmospheric haze colour used when a server enforces `sv_fogDist` on a map without its
+/// own fog shader (#54).
+pub const SERVER_ENFORCED_FOG_DEFAULT_COLOR: Vec3 = Vec3::new(0.58, 0.68, 0.80);
+
+/// Enforces server-mandated fog visibility ceiling (`sv_fogDist`, plan §6.2 / #54) on `spec` so
+/// client graphics settings can never see farther than the server-enforced opaque fog horizon.
+///
+/// - When `limits.fog_dist` is `None` (or non-finite / `<= 0`), returns `spec` unchanged.
+/// - Linear fog with `end > max_dist` is clamped so `end <= max_dist` and `start < end`.
+/// - Exponential fog thinner than `ln(20) / max_dist` (95% opaque at `max_dist`) is tightened.
+/// - Fogless maps (`None`) synthesize a linear horizon fog opaque at `max_dist`.
+#[must_use]
+pub fn enforce_server_fog_limit(
+    spec: Option<FogSpec>,
+    limits: ServerViewLimits,
+) -> Option<FogSpec> {
+    let Some(raw_max) = limits.fog_dist.filter(|d| d.is_finite() && *d > 0.0) else {
+        return spec;
+    };
+    let max_dist = raw_max.clamp(MIN_SERVER_FOG_DIST, MAX_SERVER_FOG_DIST);
+    match spec {
+        Some(mut fog) => {
+            match &mut fog.mode {
+                FogMode::Linear { start, end } => {
+                    if !end.is_finite() || *end > max_dist {
+                        *end = max_dist;
+                    }
+                    if !start.is_finite() || *start < 0.0 {
+                        *start = 0.0;
+                    }
+                    if *start >= *end {
+                        *start = (*end - 1.0).max(0.0);
+                    }
+                }
+                FogMode::Exponential { density } => {
+                    let min_density = 20.0_f32.ln() / max_dist;
+                    if !density.is_finite() || *density < min_density {
+                        *density = min_density;
+                    }
+                }
+            }
+            Some(fog)
+        }
+        None => Some(FogSpec {
+            color: SERVER_ENFORCED_FOG_DEFAULT_COLOR,
+            mode: FogMode::Linear {
+                start: (max_dist * 0.25).min((max_dist - 1.0).max(0.0)),
+                end: max_dist,
+            },
+        }),
+    }
+}
+
 /// Fog sources and the effective fog applied to the main camera.
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct GlobalFogState {
@@ -373,6 +431,9 @@ pub struct GlobalFogState {
     pub server: Option<FogSpec>,
     /// Global fog override from `CS_GLOBALFOGVARS` (`None` = map global fog).
     pub global_override: Option<FogSpec>,
+    /// Server-enforced visibility and fog distance bounds from `CS_SYSTEMINFO`
+    /// (`sv_minViewDist`, `sv_fogDist`; plan §6.2, #54).
+    pub server_view_limits: ServerViewLimits,
     /// Whether the loaded map has any liquid brush ([`map_has_liquid`]); its main camera then
     /// keeps [`inert_distance_fog`] while no real fog applies so underwater fog never recompiles
     /// the world's pipelines.
@@ -433,21 +494,38 @@ impl GlobalFogState {
     }
 
     /// Fog that applies to the main view (underwater > containing fog volume > server >
-    /// global override > map).
+    /// global override > map), clamped by server-enforced `sv_fogDist` when active (#54).
     #[must_use]
     pub fn effective(&self) -> Option<FogSpec> {
         if self.underwater && self.water.is_some() {
             return self.water;
         }
-        self.inside_volume
+        let base = self
+            .inside_volume
             .or(self.server)
             .or(self.global_override)
-            .or(self.map)
+            .or(self.map);
+        enforce_server_fog_limit(base, self.server_view_limits)
     }
 
-    /// The server / map fog without viewer-dependent overrides (the transition target).
+    /// The server / map fog without viewer-dependent overrides (the transition target),
+    /// honoring server-enforced `sv_fogDist` (#54).
     fn scene_fog(&self) -> Option<FogSpec> {
-        self.server.or(self.global_override).or(self.map)
+        enforce_server_fog_limit(
+            self.server.or(self.global_override).or(self.map),
+            self.server_view_limits,
+        )
+    }
+
+    /// Applies server-enforced visibility and fog bounds (`sv_minViewDist`, `sv_fogDist`, #54).
+    pub fn apply_server_view_limits(&mut self, limits: ServerViewLimits) {
+        self.server_view_limits = limits;
+    }
+
+    /// Parses and applies `sv_minViewDist` / `sv_fogDist` from a `CS_SYSTEMINFO` string (#54).
+    pub fn apply_cs_systeminfo(&mut self, systeminfo: &str) {
+        let info = InfoString::parse(systeminfo);
+        self.server_view_limits = parse_systeminfo_view_limits(&info);
     }
 
     /// Resets the map-derived sources from a freshly loaded BSP.
@@ -511,6 +589,7 @@ impl GlobalFogState {
     pub fn clear_server(&mut self) {
         self.server = None;
         self.global_override = None;
+        self.server_view_limits = ServerViewLimits::default();
         self.pending_transition_ms = None;
     }
 }
@@ -720,10 +799,34 @@ pub fn sync_global_fog_system(
     cached_vl: Option<Res<super::visual_lab::CachedEffectiveVisualLab>>,
     settings: Option<Res<super::presets::RenderSettings>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
-    (mut state, mut last_clock_epoch): (Local<FogSyncState>, Local<u64>),
+    session: Option<Res<crate::bridge::ClientGameSession>>,
+    (mut state, mut last_clock_epoch, mut synced_server_limits): (
+        Local<FogSyncState>,
+        Local<u64>,
+        Local<bool>,
+    ),
 ) {
     if super::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch) {
         *state = FogSyncState::default();
+    }
+    if let Some(session) = session.as_deref() {
+        let gamestate = session
+            .net
+            .as_ref()
+            .filter(|n| n.state() >= ConnectionState::Primed)
+            .and_then(|n| n.gamestate());
+        if let Some(gs) = gamestate {
+            let limits = parse_systeminfo_view_limits(&gs.system_info());
+            if fog.server_view_limits != limits {
+                fog.server_view_limits = limits;
+            }
+            *synced_server_limits = true;
+        } else if *synced_server_limits {
+            if !fog.server_view_limits.is_empty() {
+                fog.server_view_limits = ServerViewLimits::default();
+            }
+            *synced_server_limits = false;
+        }
     }
     let request = fog.pending_transition_ms;
     if request.is_some() {
@@ -771,12 +874,14 @@ pub fn sync_global_fog_system(
     let effective = if let Some(wf) = underwater_fog {
         Some(wf)
     } else {
-        fog.inside_volume.or(scene).map(|mut spec| {
-            if mood != super::visual_lab::VisualLabMoodPreset::Map {
-                spec.color = super::visual_lab::mood::apply_mood_to_fog_color(spec.color, mood);
-            }
-            spec
-        })
+        enforce_server_fog_limit(fog.inside_volume.or(scene), fog.server_view_limits).map(
+            |mut spec| {
+                if mood != super::visual_lab::VisualLabMoodPreset::Map {
+                    spec.color = super::visual_lab::mood::apply_mood_to_fog_color(spec.color, mood);
+                }
+                spec
+            },
+        )
     };
     if state.last == Some(effective) && !map_fog.is_added() {
         return;
@@ -787,3 +892,100 @@ pub fn sync_global_fog_system(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod server_fog_floor_tests {
+    use super::*;
+
+    #[test]
+    fn server_fog_dist_clamps_linear_and_exponential_fog_and_synthesizes_when_absent() {
+        let limits = ServerViewLimits {
+            min_view_dist: Some(8000.0),
+            fog_dist: Some(10_000.0),
+        };
+
+        // Farther linear map fog is clamped down to sv_fogDist.
+        let wide_linear = FogSpec::from_gl(1000.0, 24_000.0, Vec3::splat(0.5), 1.1).unwrap();
+        let clamped = enforce_server_fog_limit(Some(wide_linear), limits).unwrap();
+        assert_eq!(
+            clamped.mode,
+            FogMode::Linear {
+                start: 1000.0,
+                end: 10_000.0,
+            }
+        );
+
+        // Tighter map fog is preserved untouched.
+        let dense_linear = FogSpec::from_gl(0.0, 4000.0, Vec3::splat(0.3), 1.1).unwrap();
+        assert_eq!(
+            enforce_server_fog_limit(Some(dense_linear), limits),
+            Some(dense_linear)
+        );
+
+        // Thinner exponential fog is tightened so 95% opacity hits at sv_fogDist.
+        let thin_exp = FogSpec::from_gl(0.0, 5.0, Vec3::splat(0.6), 0.0001).unwrap();
+        let tightened = enforce_server_fog_limit(Some(thin_exp), limits).unwrap();
+        let expected_density = 20.0_f32.ln() / 10_000.0;
+        assert!(matches!(
+            tightened.mode,
+            FogMode::Exponential { density } if (density - expected_density).abs() < 1e-6
+        ));
+
+        // Fogless map still gets a server-enforced horizon fog opaque at sv_fogDist.
+        let synth = enforce_server_fog_limit(None, limits).unwrap();
+        assert_eq!(synth.color, SERVER_ENFORCED_FOG_DEFAULT_COLOR);
+        assert_eq!(
+            synth.mode,
+            FogMode::Linear {
+                start: 2500.0,
+                end: 10_000.0,
+            }
+        );
+    }
+
+    #[test]
+    fn global_fog_state_applies_and_syncs_systeminfo_fog_floor() {
+        let mut state = GlobalFogState {
+            map: FogSpec::from_gl(0.0, 25_000.0, Vec3::splat(0.7), 1.1),
+            ..Default::default()
+        };
+        state.apply_cs_systeminfo(r"\sv_minViewDist\6000\sv_fogDist\9000");
+        assert_eq!(state.server_view_limits.min_view_dist, Some(6000.0));
+        assert_eq!(state.server_view_limits.fog_dist, Some(9000.0));
+        assert_eq!(
+            state.effective().map(|f| f.mode),
+            Some(FogMode::Linear {
+                start: 0.0,
+                end: 9000.0,
+            })
+        );
+
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .insert_resource(state)
+            .insert_resource(MapFogSettings { fog: None })
+            .add_systems(Update, sync_global_fog_system);
+        app.update();
+
+        let pushed = app
+            .world()
+            .resource::<MapFogSettings>()
+            .fog
+            .as_ref()
+            .expect("clamped fog pushed");
+        assert!(matches!(
+            pushed.falloff,
+            FogFalloff::Linear { end, .. } if (end - 9000.0).abs() < 1e-3
+        ));
+
+        app.world_mut()
+            .resource_mut::<GlobalFogState>()
+            .clear_server();
+        assert!(
+            app.world()
+                .resource::<GlobalFogState>()
+                .server_view_limits
+                .is_empty()
+        );
+    }
+}

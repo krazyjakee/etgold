@@ -8,13 +8,17 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::primitives::Frustum;
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_bsp::{EgwHeightfieldTile, EgwHeightfieldTileData, EgwInstance, EgwManifest};
+use etgold_net::ConnectionState;
+use etgold_net::systeminfo::{ServerViewLimits, parse_systeminfo_view_limits};
 
-use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
+use crate::hardware_profile::{HardwareProfileState, HardwareTier};
+use crate::render::coords::{bevy_to_et_pos, et_to_bevy_normal, et_to_bevy_pos};
 
 /// Maximum CDLOD subdivision steps (stride `1 << level`: `1, 2, 4, 8, 16`).
 pub const MAX_CDLOD_LEVEL: u32 = 4;
@@ -53,6 +57,90 @@ impl Default for EgwRenderBudget {
             cosmetic_cull_distance: 24_000.0,
             min_occluder_distance: 16_000.0,
         }
+    }
+}
+
+impl EgwRenderBudget {
+    /// Per-tier ETGold World render budget calibrated for 2012 `Low` through modern `High`
+    /// hardware (plan §6.1–§6.2, #54).
+    ///
+    /// Fairness rule §6.2: `min_occluder_distance` is identical across every tier so low settings
+    /// never reveal more than high settings.
+    #[must_use]
+    pub const fn for_tier(tier: HardwareTier) -> Self {
+        match tier {
+            HardwareTier::High => Self {
+                max_resident_tiles: 64,
+                min_cdlod_level: 0,
+                cdlod_base_distance: 2560.0,
+                hlod_switch_distance: 10_240.0,
+                impostor_switch_distance: 18_000.0,
+                cosmetic_cull_distance: 28_000.0,
+                min_occluder_distance: 16_000.0,
+            },
+            HardwareTier::Mid => Self {
+                max_resident_tiles: 32,
+                min_cdlod_level: 0,
+                cdlod_base_distance: 2048.0,
+                hlod_switch_distance: 8192.0,
+                impostor_switch_distance: 14_000.0,
+                cosmetic_cull_distance: 20_000.0,
+                min_occluder_distance: 16_000.0,
+            },
+            HardwareTier::Low => Self {
+                // 2012 reference class (GTX 650 / HD 7750 1 GB VRAM, Core i3-3220, 4 GB RAM).
+                max_resident_tiles: 16,
+                min_cdlod_level: 1,
+                cdlod_base_distance: 1024.0,
+                hlod_switch_distance: 4096.0,
+                impostor_switch_distance: 6144.0,
+                cosmetic_cull_distance: 10_000.0,
+                min_occluder_distance: 16_000.0,
+            },
+            HardwareTier::Software => Self {
+                max_resident_tiles: 9,
+                min_cdlod_level: 2,
+                cdlod_base_distance: 768.0,
+                hlod_switch_distance: 2560.0,
+                impostor_switch_distance: 4096.0,
+                cosmetic_cull_distance: 8000.0,
+                min_occluder_distance: 16_000.0,
+            },
+        }
+    }
+
+    /// Enforce server-mandated view distance and fog bounds from `CS_SYSTEMINFO`
+    /// (`sv_minViewDist`, `sv_fogDist`; fairness rule §6.2, #54).
+    ///
+    /// - `sv_minViewDist` raises `min_occluder_distance` so no tier can hide gameplay occluders
+    ///   closer than the server's fair view floor.
+    /// - `sv_fogDist` caps cosmetic draw distance to the server's opaque fog horizon.
+    #[must_use]
+    pub fn with_server_view_limits(mut self, limits: ServerViewLimits) -> Self {
+        if let Some(min_view) = limits.min_view_dist.filter(|d| d.is_finite() && *d > 0.0) {
+            self.min_occluder_distance = self.min_occluder_distance.max(min_view);
+        }
+        if let Some(fog_dist) = limits.fog_dist.filter(|d| d.is_finite() && *d > 0.0) {
+            self.cosmetic_cull_distance = self.cosmetic_cull_distance.min(fog_dist);
+        }
+        self
+    }
+
+    /// Conservative worst-case GPU VRAM estimate (MiB) for `max_resident_tiles` terrain tiles at
+    /// `min_cdlod_level` (vertex/index buffers + splat/detail overhead), sized to fit inside each
+    /// tier's terrain streaming budget and the `<= 1 GB` `Low` VRAM cap (#54).
+    #[must_use]
+    pub const fn estimated_terrain_vram_mb(&self) -> u32 {
+        let shift = if self.min_cdlod_level > MAX_CDLOD_LEVEL {
+            MAX_CDLOD_LEVEL
+        } else {
+            self.min_cdlod_level
+        };
+        let capped = if shift > 2 { 2 } else { shift };
+        let geom_mb = 4u32 >> capped;
+        let geom_mb = if geom_mb < 1 { 1 } else { geom_mb };
+        let per_tile_mb = geom_mb + 1;
+        (self.max_resident_tiles as u32).saturating_mul(per_tile_mb)
     }
 }
 
@@ -230,6 +318,27 @@ pub struct EgwFrustumPlanes {
 }
 
 impl EgwFrustumPlanes {
+    /// Convert a Bevy Y-up camera [`Frustum`] into normalized id Tech 3 Z-up half-space planes.
+    ///
+    /// Returns `None` if any half-space is degenerate or non-finite (e.g. an uninitialized
+    /// frustum before camera update systems have populated it).
+    #[must_use]
+    pub fn from_bevy_frustum(frustum: &Frustum) -> Option<Self> {
+        let mut planes = [(Vec3::ZERO, 0.0); 6];
+        for (slot, half_space) in planes.iter_mut().zip(frustum.half_spaces.iter()) {
+            let nd = half_space.normal_d();
+            let n_bevy = Vec3::new(nd.x, nd.y, nd.z);
+            let len = n_bevy.length();
+            if !len.is_finite() || len <= 1e-6 || !nd.w.is_finite() {
+                return None;
+            }
+            // Orthogonal basis change `bevy_to_et_pos` preserves unit length and inner products.
+            let n_et = bevy_to_et_pos(n_bevy / len);
+            *slot = (n_et, nd.w / len);
+        }
+        Some(Self { planes })
+    }
+
     /// Test whether a Z-up sphere `(center, radius)` intersects or lies inside the frustum.
     #[must_use]
     pub fn intersects_sphere(&self, center: Vec3, radius: f32) -> bool {
@@ -311,16 +420,49 @@ pub fn cull_and_batch_instances(
 pub struct EgwWorldRenderState {
     /// Loaded `.egw` manifest, if an ETGold World map is active.
     pub manifest: Option<EgwManifest>,
-    /// Active per-tier render budget.
+    /// Active per-tier render budget (including any server-enforced view/fog bounds).
     pub budget: EgwRenderBudget,
     /// Whether GPU occlusion culling is supported and active on the current adapter (falls back to
     /// CPU portal + frustum culling when `false`).
     pub gpu_occlusion_enabled: bool,
     /// Resident terrain tile index -> currently built CDLOD level.
     pub resident_tiles: HashMap<usize, u32>,
+    /// Last computed per-frame visibility, LOD, HLOD cluster, and impostor batches (#52).
+    pub last_batches: EgwVisibleBatches,
+    /// Server-enforced visibility and fog distance bounds from `CS_SYSTEMINFO` (#54).
+    pub server_view_limits: ServerViewLimits,
+    /// Base per-tier budget before applying `server_view_limits`.
+    base_budget: EgwRenderBudget,
+    /// Last hardware tier synced into `base_budget` (`None` preserves manual test budgets).
+    synced_tier: Option<HardwareTier>,
+    /// Shared empty placeholder mesh handle assigned to evicted terrain tiles so VRAM frees
+    /// cleanly.
+    evicted_tile_mesh: Option<Handle<Mesh>>,
 }
 
 impl EgwWorldRenderState {
+    /// Synchronize [`Self::budget`] from the detected [`HardwareTier`] (when present) and active
+    /// server-enforced [`ServerViewLimits`] (`sv_minViewDist`, `sv_fogDist`, #54).
+    pub fn sync_budget_for_tier_and_limits(
+        &mut self,
+        tier: Option<HardwareTier>,
+        limits: ServerViewLimits,
+    ) {
+        if let Some(tier) = tier {
+            if self.synced_tier != Some(tier) || self.server_view_limits != limits {
+                self.synced_tier = Some(tier);
+                self.base_budget = EgwRenderBudget::for_tier(tier);
+                self.server_view_limits = limits;
+                self.budget = self.base_budget.with_server_view_limits(limits);
+            }
+        } else if self.server_view_limits != limits {
+            self.server_view_limits = limits;
+            if !limits.is_empty() {
+                self.budget = self.budget.with_server_view_limits(limits);
+            }
+        }
+    }
+
     /// Select which terrain tiles should be resident and at what CDLOD level for `camera_et`,
     /// evicting farthest tiles to stay within `budget.max_resident_tiles`.
     pub fn update_tile_streaming(&mut self, camera_et: Vec3) -> Vec<(usize, u32)> {
@@ -428,6 +570,110 @@ pub fn load_egw_world(
 /// Marker on entities spawned for the loaded ETGold World (terrain, brushes, props).
 #[derive(Component, Debug, Clone, Copy)]
 pub struct EgwWorldEntity;
+
+/// Identifies a spawned `.egw` terrain tile entity so [`update_egw_world_streaming_system`] can
+/// dynamically rebuild its CDLOD mesh and evict/restore residency as the camera moves (#52).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct EgwTerrainTileEntity {
+    /// Index into [`EgwManifest::tiles`] / [`EgwWorldAssets::tiles`].
+    pub tile_index: usize,
+    /// CDLOD level currently uploaded (`u32::MAX` when evicted from GPU memory).
+    pub current_lod: u32,
+}
+
+/// Identifies a spawned `.egw` static prop root so [`update_egw_world_instance_lod_system`] can
+/// swap LOD mesh parts, promote to HLOD clusters, toggle impostor billboards, and cull per frame
+/// (#52).
+#[derive(Component, Debug, Clone)]
+pub struct EgwInstanceEntity {
+    /// Index into [`EgwManifest::instances`].
+    pub instance_index: usize,
+    /// Currently active representation (`None` before first evaluation).
+    pub active_repr: Option<InstanceRepresentation>,
+    /// Child group entities keyed by model path for zero-allocation LOD switching.
+    pub lod_roots: HashMap<String, Entity>,
+    /// Child billboard quad entity shown when switched to [`InstanceRepresentation::Impostor`].
+    pub impostor_entity: Option<Entity>,
+}
+
+/// Marker on an `.egw` prop LOD child group entity controlled by
+/// [`update_egw_world_instance_lod_system`] (#52).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct EgwLodMeshPart;
+
+/// Identifies a spawned `.egw` HLOD cluster proxy entity covering all instances tagged with
+/// `cluster_id`, toggled visible by [`update_egw_world_instance_lod_system`] (#52).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct EgwHlodClusterEntity {
+    /// HLOD cluster identifier matching [`EgwInstance::hlod_cluster`].
+    pub cluster_id: u32,
+}
+
+/// Marker on an `.egw` impostor billboard quad child entity (#52).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct EgwImpostorQuad;
+
+/// Build a UV-tiled, slope-tinted Bevy Y-up terrain tile [`Mesh`] at `cdlod_level` (`0..=4`).
+#[must_use]
+fn build_styled_terrain_tile_mesh(
+    tile: &EgwHeightfieldTile,
+    data: &EgwHeightfieldTileData,
+    cdlod_level: u32,
+) -> Mesh {
+    let mut mesh = build_terrain_tile_mesh(tile, data, cdlod_level, DEFAULT_TERRAIN_SKIRT_DEPTH);
+    let tile_repeat = (tile.tile_size / 384.0).clamp(4.0, 128.0);
+    if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+    {
+        for uv in uvs.iter_mut() {
+            uv[0] *= tile_repeat;
+            uv[1] *= tile_repeat;
+        }
+    }
+    let colors = terrain_vertex_colors(&mesh);
+    if !colors.is_empty() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    }
+    mesh
+}
+
+/// Build a minimal empty triangle mesh assigned to evicted terrain tiles so GPU vertex/index
+/// buffers are freed immediately (#52, #54).
+#[must_use]
+fn empty_placeholder_mesh() -> Mesh {
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, Vec::<[f32; 3]>::new());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, Vec::<[f32; 3]>::new());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, Vec::<[f32; 2]>::new());
+    mesh.insert_indices(Indices::U32(Vec::new()));
+    mesh
+}
+
+/// Build an upright billboard impostor quad (`width × height` Quake units, bottom-anchored at
+/// `y = 0`, facing `+Z` in Bevy Y-up space) for distant props (#52, #54).
+#[must_use]
+pub fn build_impostor_quad_mesh(width: f32, height: f32) -> Mesh {
+    let hw = width.max(1.0) * 0.5;
+    let h = height.max(1.0);
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![[-hw, 0.0, 0.0], [hw, 0.0, 0.0], [hw, h, 0.0], [-hw, h, 0.0]],
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_UV_0,
+        vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+    );
+    mesh.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+    mesh
+}
 
 /// Height / slope tinted terrain colours (grass on flats, earth on slopes, rock on steep faces)
 /// with a small per-vertex hash so the ground reads as moving under a vehicle.
@@ -617,14 +863,15 @@ fn build_egw_detail_texture(size: u32, concrete: bool) -> Image {
     img
 }
 
-/// Spawn the ETGold World scene (terrain tiles, convex cover brushes, static glTF props) when a
-/// new `.egw` map becomes current. The entities carry `MapEntity` so the next map load
-/// despawns them with the rest of the map.
+/// Spawn the ETGold World scene (terrain tiles, convex cover brushes, HLOD cluster proxies,
+/// static glTF props + LOD chains + impostor billboards) when a new `.egw` map becomes current.
+/// The entities carry `MapEntity` so the next map load despawns them with the rest of the map.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_egw_world_system(
     mut commands: Commands,
     loaded: Res<crate::render::LoadedMapAssets>,
     vfs_res: Option<Res<crate::render::MapVfsResource>>,
+    hw_profile: Option<Res<HardwareProfileState>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -639,6 +886,7 @@ pub fn spawn_egw_world_system(
     let Some(egw) = loaded.egw.as_ref() else {
         state.manifest = None;
         state.resident_tiles.clear();
+        state.last_batches = EgwVisibleBatches::default();
         *last = None;
         if let Some(previous) = saved_clear.take() {
             clear_color.0 = previous;
@@ -655,9 +903,14 @@ pub fn spawn_egw_world_system(
         return;
     }
     *last = Some(key);
+    let tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
+    let limits = state.server_view_limits;
+    state.sync_budget_for_tier_and_limits(tier, limits);
     state.manifest = Some(egw.manifest.clone());
     state.resident_tiles.clear();
+    state.last_batches = EgwVisibleBatches::default();
 
+    let initial_lod = state.budget.min_cdlod_level.min(MAX_CDLOD_LEVEL);
     let terrain_detail = images.add(build_egw_detail_texture(128, false));
     let terrain_mat = materials.add(StandardMaterial {
         base_color: Color::WHITE,
@@ -670,25 +923,17 @@ pub fn spawn_egw_world_system(
         ..default()
     });
     for (idx, (tile, data)) in egw.tiles.iter().enumerate() {
-        let mut mesh = build_terrain_tile_mesh(tile, data, 0, DEFAULT_TERRAIN_SKIRT_DEPTH);
-        let tile_repeat = (tile.tile_size / 384.0).clamp(4.0, 128.0);
-        if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
-        {
-            for uv in uvs.iter_mut() {
-                uv[0] *= tile_repeat;
-                uv[1] *= tile_repeat;
-            }
-        }
-        let colors = terrain_vertex_colors(&mesh);
-        if !colors.is_empty() {
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-        }
-        state.resident_tiles.insert(idx, 0);
+        let mesh = build_styled_terrain_tile_mesh(tile, data, initial_lod);
+        state.resident_tiles.insert(idx, initial_lod);
         commands.spawn((
             Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(terrain_mat.clone()),
             Transform::IDENTITY,
+            Visibility::Inherited,
+            EgwTerrainTileEntity {
+                tile_index: idx,
+                current_lod: initial_lod,
+            },
             crate::render::lighting::MapEntity,
             EgwWorldEntity,
             Name::new(format!("egw_terrain_{idx}")),
@@ -720,15 +965,84 @@ pub fn spawn_egw_world_system(
         ));
     }
 
+    // Spawn one lightweight HLOD proxy hull per unique `hlod_cluster` ID (initially hidden;
+    // toggled visible by `update_egw_world_instance_lod_system` when distant).
+    let mut cluster_bounds: BTreeMap<u32, (Vec3, Vec3)> = BTreeMap::new();
+    for inst in &egw.manifest.instances {
+        let Some(cluster_id) = inst.hlod_cluster else {
+            continue;
+        };
+        let origin = Vec3::from_array(inst.origin);
+        if !origin.is_finite() {
+            continue;
+        }
+        let scale = if inst.scale.is_finite() && inst.scale > 0.0 {
+            inst.scale
+        } else {
+            1.0
+        };
+        let half = Vec3::splat(64.0 * scale);
+        let lo = origin - half;
+        let hi = origin + half;
+        cluster_bounds
+            .entry(cluster_id)
+            .and_modify(|(c_lo, c_hi)| {
+                *c_lo = c_lo.min(lo);
+                *c_hi = c_hi.max(hi);
+            })
+            .or_insert((lo, hi));
+    }
+    let mut hlod_clusters = 0usize;
+    if !cluster_bounds.is_empty() {
+        let hlod_mat = materials.add(StandardMaterial {
+            base_color: Color::srgb(0.50, 0.49, 0.46),
+            perceptual_roughness: 0.94,
+            ..default()
+        });
+        for (cluster_id, (mins, maxs)) in cluster_bounds {
+            let proxy = etgold_bsp::EgwCollisionBrush {
+                mins: mins.to_array(),
+                maxs: maxs.to_array(),
+                contents: 1,
+                planes: Vec::new(),
+            };
+            let Some(mesh) = brush_mesh(&proxy) else {
+                continue;
+            };
+            hlod_clusters += 1;
+            commands.spawn((
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(hlod_mat.clone()),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                EgwHlodClusterEntity { cluster_id },
+                crate::render::lighting::MapEntity,
+                EgwWorldEntity,
+                Name::new(format!("egw_hlod_{cluster_id}")),
+            ));
+        }
+    }
+
     let mut props = 0usize;
     if let Some(vfs) = vfs_res.as_deref() {
         let mut cache: HashMap<String, Vec<(Handle<Mesh>, Handle<StandardMaterial>)>> =
             HashMap::new();
-        for inst in &egw.manifest.instances {
-            let parts = cache.entry(inst.model_path.clone()).or_insert_with(|| {
-                load_glb_parts(&vfs.vfs, &inst.model_path, &mut meshes, &mut materials)
-            });
-            if parts.is_empty() {
+        let impostor_mesh = meshes.add(build_impostor_quad_mesh(96.0, 128.0));
+        let impostor_mat = materials.add(StandardMaterial {
+            base_color: Color::srgb(0.46, 0.50, 0.42),
+            perceptual_roughness: 0.95,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        });
+        for (idx, inst) in egw.manifest.instances.iter().enumerate() {
+            let primary_parts = cache
+                .entry(inst.model_path.clone())
+                .or_insert_with(|| {
+                    load_glb_parts(&vfs.vfs, &inst.model_path, &mut meshes, &mut materials)
+                })
+                .clone();
+            if primary_parts.is_empty() {
                 continue;
             }
             let origin = Vec3::from_array(inst.origin);
@@ -741,8 +1055,30 @@ pub fn spawn_egw_world_system(
             } else {
                 1.0
             };
+
+            let mut loaded_lods: Vec<(String, Vec<(Handle<Mesh>, Handle<StandardMaterial>)>)> =
+                Vec::new();
+            for lod in &inst.lod_models {
+                if lod.model_path == inst.model_path
+                    || loaded_lods.iter().any(|(p, _)| *p == lod.model_path)
+                {
+                    continue;
+                }
+                let lod_parts = cache
+                    .entry(lod.model_path.clone())
+                    .or_insert_with(|| {
+                        load_glb_parts(&vfs.vfs, &lod.model_path, &mut meshes, &mut materials)
+                    })
+                    .clone();
+                if !lod_parts.is_empty() {
+                    loaded_lods.push((lod.model_path.clone(), lod_parts));
+                }
+            }
+
             props += 1;
-            commands
+            let mut lod_roots = HashMap::with_capacity(1 + loaded_lods.len());
+            let mut impostor_entity = None;
+            let root_entity = commands
                 .spawn((
                     Transform {
                         translation: et_to_bevy_pos(origin),
@@ -754,18 +1090,401 @@ pub fn spawn_egw_world_system(
                     EgwWorldEntity,
                 ))
                 .with_children(|parent| {
-                    for (mesh, mat) in parts.iter() {
-                        parent.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())));
+                    let primary_root = parent
+                        .spawn((Transform::IDENTITY, Visibility::Inherited, EgwLodMeshPart))
+                        .with_children(|lod_parent| {
+                            for (mesh, mat) in &primary_parts {
+                                lod_parent
+                                    .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())));
+                            }
+                        })
+                        .id();
+                    lod_roots.insert(inst.model_path.clone(), primary_root);
+
+                    for (lod_path, lod_parts) in &loaded_lods {
+                        let lod_root = parent
+                            .spawn((Transform::IDENTITY, Visibility::Hidden, EgwLodMeshPart))
+                            .with_children(|lod_parent| {
+                                for (mesh, mat) in lod_parts {
+                                    lod_parent
+                                        .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())));
+                                }
+                            })
+                            .id();
+                        lod_roots.insert(lod_path.clone(), lod_root);
                     }
-                });
+
+                    impostor_entity = Some(
+                        parent
+                            .spawn((
+                                Mesh3d(impostor_mesh.clone()),
+                                MeshMaterial3d(impostor_mat.clone()),
+                                Transform::IDENTITY,
+                                Visibility::Hidden,
+                                EgwImpostorQuad,
+                            ))
+                            .id(),
+                    );
+                })
+                .id();
+            commands.entity(root_entity).insert(EgwInstanceEntity {
+                instance_index: idx,
+                active_repr: None,
+                lod_roots,
+                impostor_entity,
+            });
         }
     }
     tracing::info!(
         tiles = egw.tiles.len(),
         brushes,
+        hlod_clusters,
         props,
         "spawned ETGold World scene"
     );
+}
+
+/// Resolve server-enforced [`ServerViewLimits`] from a live server gamestate or [`GlobalFogState`].
+fn resolve_server_view_limits(
+    fog_state: Option<&crate::render::fog::GlobalFogState>,
+    session: Option<&crate::bridge::ClientGameSession>,
+    fallback: ServerViewLimits,
+) -> ServerViewLimits {
+    if let Some(gs) = session
+        .and_then(|s| s.net.as_ref())
+        .filter(|n| n.state() >= ConnectionState::Primed)
+        .and_then(|n| n.gamestate())
+    {
+        return parse_systeminfo_view_limits(&gs.system_info());
+    }
+    if let Some(fog) = fog_state
+        && !fog.server_view_limits.is_empty()
+    {
+        return fog.server_view_limits;
+    }
+    fallback
+}
+
+/// Conservative visible portal-area set for CPU portal-culling fallback (#52).
+///
+/// - When `camera_et` sits inside one or more [`EgwPortalArea`] volumes, only those areas and
+///   their open `connected_areas` (filtered by [`crate::render::AreaMask`]) are visible.
+/// - When `camera_et` is outdoors and `area_mask` has closed bits, all non-closed areas remain
+///   visible; otherwise returns `None` (no portal culling).
+fn resolve_visible_portal_areas(
+    manifest: &EgwManifest,
+    camera_et: Vec3,
+    area_mask: Option<&crate::render::AreaMask>,
+) -> Option<HashSet<i32>> {
+    if manifest.portal_areas.is_empty() {
+        return None;
+    }
+    let has_mask = area_mask.is_some_and(|m| !m.0.is_empty());
+    let is_open = |id: i32| area_mask.is_none_or(|m| !m.is_closed(id));
+
+    let mut inside_any = false;
+    let mut visible = HashSet::new();
+    for area in &manifest.portal_areas {
+        let lo = Vec3::from_array(area.mins);
+        let hi = Vec3::from_array(area.maxs);
+        if camera_et.cmpge(lo).all() && camera_et.cmple(hi).all() {
+            inside_any = true;
+            if is_open(area.area_id) {
+                visible.insert(area.area_id);
+            }
+            for &neighbor in &area.connected_areas {
+                if is_open(neighbor) {
+                    visible.insert(neighbor);
+                }
+            }
+        }
+    }
+    if inside_any {
+        return Some(visible);
+    }
+    if has_mask {
+        for area in &manifest.portal_areas {
+            if is_open(area.area_id) {
+                visible.insert(area.area_id);
+            }
+        }
+        return Some(visible);
+    }
+    None
+}
+
+/// Per-frame CDLOD terrain tile streaming system (#52, #54): syncs per-tier and server-enforced
+/// budgets, runs [`EgwWorldRenderState::update_tile_streaming`] against the main camera, rebuilds
+/// terrain tile meshes when their CDLOD level changes, and hides + releases GPU buffers for tiles
+/// evicted beyond `budget.max_resident_tiles`.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update_egw_world_streaming_system(
+    loaded: Res<crate::render::LoadedMapAssets>,
+    hw_profile: Option<Res<HardwareProfileState>>,
+    session: Option<Res<crate::bridge::ClientGameSession>>,
+    fog_state: Option<Res<crate::render::fog::GlobalFogState>>,
+    mut state: ResMut<EgwWorldRenderState>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    cameras: Query<
+        &GlobalTransform,
+        (
+            With<Camera3d>,
+            Without<crate::render::sky::SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
+    mut tiles: Query<(&mut EgwTerrainTileEntity, &mut Mesh3d, &mut Visibility)>,
+) {
+    let Some(egw) = loaded.egw.as_ref() else {
+        return;
+    };
+    let state = &mut *state;
+    let tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
+    let limits = resolve_server_view_limits(
+        fog_state.as_deref(),
+        session.as_deref(),
+        state.server_view_limits,
+    );
+    state.sync_budget_for_tier_and_limits(tier, limits);
+    if state.manifest.is_none() {
+        state.manifest = Some(egw.manifest.clone());
+    }
+    let Some(cam_gt) = cameras.iter().next() else {
+        return;
+    };
+    let camera_et = bevy_to_et_pos(cam_gt.translation());
+    let _changed = state.update_tile_streaming(camera_et);
+
+    let evicted_placeholder = state
+        .evicted_tile_mesh
+        .get_or_insert_with(|| meshes.add(empty_placeholder_mesh()))
+        .clone();
+
+    for (mut tile_ent, mut mesh_3d, mut vis) in &mut tiles {
+        if let Some(&target_lod) = state.resident_tiles.get(&tile_ent.tile_index) {
+            vis.set_if_neq(Visibility::Inherited);
+            if tile_ent.current_lod != target_lod
+                && let Some((tile, data)) = egw.tiles.get(tile_ent.tile_index)
+            {
+                let new_mesh = build_styled_terrain_tile_mesh(tile, data, target_lod);
+                let old_handle = std::mem::replace(&mut mesh_3d.0, meshes.add(new_mesh));
+                if old_handle != evicted_placeholder {
+                    let _ = meshes.remove(old_handle.id());
+                }
+                tile_ent.current_lod = target_lod;
+            }
+        } else {
+            vis.set_if_neq(Visibility::Hidden);
+            if tile_ent.current_lod != u32::MAX {
+                let old_handle = std::mem::replace(&mut mesh_3d.0, evicted_placeholder.clone());
+                if old_handle != evicted_placeholder {
+                    let _ = meshes.remove(old_handle.id());
+                }
+                tile_ent.current_lod = u32::MAX;
+            }
+        }
+    }
+}
+
+enum InstanceBatchSlot<'a> {
+    Culled,
+    Mesh(&'a str),
+    HlodCluster(u32),
+    Impostor(&'a str),
+}
+
+/// Per-frame `.egw` static prop LOD, HLOD cluster, impostor billboard, and conservative
+/// frustum/portal/occluder visibility culling system (#52, #54).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update_egw_world_instance_lod_system(
+    hw_profile: Option<Res<HardwareProfileState>>,
+    session: Option<Res<crate::bridge::ClientGameSession>>,
+    fog_state: Option<Res<crate::render::fog::GlobalFogState>>,
+    area_mask: Option<Res<crate::render::AreaMask>>,
+    mut state: ResMut<EgwWorldRenderState>,
+    cameras: Query<
+        (&GlobalTransform, Option<&Frustum>),
+        (
+            With<Camera3d>,
+            Without<crate::render::sky::SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
+    mut instances: Query<
+        (&mut EgwInstanceEntity, &mut Visibility, &GlobalTransform),
+        (
+            Without<EgwHlodClusterEntity>,
+            Without<EgwImpostorQuad>,
+            Without<EgwLodMeshPart>,
+        ),
+    >,
+    mut hlod_clusters: Query<
+        (&EgwHlodClusterEntity, &mut Visibility),
+        (
+            Without<EgwInstanceEntity>,
+            Without<EgwImpostorQuad>,
+            Without<EgwLodMeshPart>,
+        ),
+    >,
+    mut child_vis: Query<
+        &mut Visibility,
+        (
+            Or<(With<EgwLodMeshPart>, With<EgwImpostorQuad>)>,
+            Without<EgwInstanceEntity>,
+            Without<EgwHlodClusterEntity>,
+        ),
+    >,
+    mut impostor_transforms: Query<&mut Transform, (With<EgwImpostorQuad>, Without<Camera3d>)>,
+) {
+    let state = &mut *state;
+    let tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
+    let limits = resolve_server_view_limits(
+        fog_state.as_deref(),
+        session.as_deref(),
+        state.server_view_limits,
+    );
+    state.sync_budget_for_tier_and_limits(tier, limits);
+
+    let Some(manifest) = state.manifest.as_ref() else {
+        state.last_batches = EgwVisibleBatches::default();
+        return;
+    };
+    let Some((cam_gt, cam_frustum)) = cameras.iter().next() else {
+        return;
+    };
+    let camera_bevy = cam_gt.translation();
+    let camera_et = bevy_to_et_pos(camera_bevy);
+    let frustum_et = cam_frustum.and_then(EgwFrustumPlanes::from_bevy_frustum);
+    let visible_areas = resolve_visible_portal_areas(manifest, camera_et, area_mask.as_deref());
+
+    let batches = cull_and_batch_instances(
+        &manifest.instances,
+        camera_et,
+        frustum_et.as_ref(),
+        visible_areas.as_ref(),
+        &state.budget,
+    );
+
+    {
+        let mut slots: Vec<InstanceBatchSlot<'_>> = (0..manifest.instances.len())
+            .map(|_| InstanceBatchSlot::Culled)
+            .collect();
+        for (path, idxs) in &batches.mesh_batches {
+            for &idx in idxs {
+                if let Some(slot) = slots.get_mut(idx) {
+                    *slot = InstanceBatchSlot::Mesh(path.as_str());
+                }
+            }
+        }
+        for (path, idxs) in &batches.impostor_batches {
+            for &idx in idxs {
+                if let Some(slot) = slots.get_mut(idx) {
+                    *slot = InstanceBatchSlot::Impostor(path.as_str());
+                }
+            }
+        }
+        for (idx, inst) in manifest.instances.iter().enumerate() {
+            if matches!(slots.get(idx), Some(InstanceBatchSlot::Culled))
+                && let Some(cluster_id) = inst.hlod_cluster
+                && batches.hlod_clusters.contains(&cluster_id)
+            {
+                slots[idx] = InstanceBatchSlot::HlodCluster(cluster_id);
+            }
+        }
+
+        for (mut inst_comp, mut root_vis, inst_gt) in &mut instances {
+            let slot = slots
+                .get(inst_comp.instance_index)
+                .unwrap_or(&InstanceBatchSlot::Culled);
+            match *slot {
+                InstanceBatchSlot::Mesh(path) => {
+                    root_vis.set_if_neq(Visibility::Inherited);
+                    let chosen_key = if inst_comp.lod_roots.contains_key(path) {
+                        path
+                    } else {
+                        manifest
+                            .instances
+                            .get(inst_comp.instance_index)
+                            .map_or(path, |i| i.model_path.as_str())
+                    };
+                    for (lod_path, &child_ent) in &inst_comp.lod_roots {
+                        if let Ok(mut vis) = child_vis.get_mut(child_ent) {
+                            vis.set_if_neq(if lod_path.as_str() == chosen_key {
+                                Visibility::Inherited
+                            } else {
+                                Visibility::Hidden
+                            });
+                        }
+                    }
+                    if let Some(imp_ent) = inst_comp.impostor_entity
+                        && let Ok(mut vis) = child_vis.get_mut(imp_ent)
+                    {
+                        vis.set_if_neq(Visibility::Hidden);
+                    }
+                    let changed = !matches!(
+                        inst_comp.active_repr.as_ref(),
+                        Some(InstanceRepresentation::Mesh(prev)) if prev == path
+                    );
+                    if changed {
+                        inst_comp.active_repr = Some(InstanceRepresentation::Mesh(path.to_owned()));
+                    }
+                }
+                InstanceBatchSlot::Impostor(path) => {
+                    root_vis.set_if_neq(Visibility::Inherited);
+                    for &child_ent in inst_comp.lod_roots.values() {
+                        if let Ok(mut vis) = child_vis.get_mut(child_ent) {
+                            vis.set_if_neq(Visibility::Hidden);
+                        }
+                    }
+                    if let Some(imp_ent) = inst_comp.impostor_entity {
+                        if let Ok(mut vis) = child_vis.get_mut(imp_ent) {
+                            vis.set_if_neq(Visibility::Inherited);
+                        }
+                        if let Ok(mut imp_tf) = impostor_transforms.get_mut(imp_ent) {
+                            let to_cam = camera_bevy - inst_gt.translation();
+                            let horiz = Vec2::new(to_cam.x, to_cam.z);
+                            if horiz.length_squared() > 1e-4 {
+                                let world_rot = Quat::from_rotation_y(horiz.x.atan2(horiz.y));
+                                imp_tf.rotation = inst_gt.rotation().inverse() * world_rot;
+                            }
+                        }
+                    }
+                    let changed = !matches!(
+                        inst_comp.active_repr.as_ref(),
+                        Some(InstanceRepresentation::Impostor(prev)) if prev == path
+                    );
+                    if changed {
+                        inst_comp.active_repr =
+                            Some(InstanceRepresentation::Impostor(path.to_owned()));
+                    }
+                }
+                InstanceBatchSlot::HlodCluster(cluster_id) => {
+                    root_vis.set_if_neq(Visibility::Hidden);
+                    let want = Some(InstanceRepresentation::HlodCluster(cluster_id));
+                    if inst_comp.active_repr != want {
+                        inst_comp.active_repr = want;
+                    }
+                }
+                InstanceBatchSlot::Culled => {
+                    root_vis.set_if_neq(Visibility::Hidden);
+                    if inst_comp.active_repr != Some(InstanceRepresentation::Culled) {
+                        inst_comp.active_repr = Some(InstanceRepresentation::Culled);
+                    }
+                }
+            }
+        }
+
+        for (hlod, mut vis) in &mut hlod_clusters {
+            let want = if batches.hlod_clusters.contains(&hlod.cluster_id) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            vis.set_if_neq(want);
+        }
+    }
+
+    state.last_batches = batches;
 }
 
 /// Read a static `.glb` from the VFS into Bevy meshes + PBR materials (empty on any error).
@@ -1011,5 +1730,421 @@ mod tests {
         assert_eq!(batches.culled_count, 2);
         assert!(batches.mesh_batches.contains_key("models/hedge_wall.glb"));
         assert!(batches.hlod_clusters.contains(&7));
+    }
+
+    fn test_manifest(tiles: Vec<EgwHeightfieldTile>, instances: Vec<EgwInstance>) -> EgwManifest {
+        EgwManifest {
+            version: etgold_bsp::EGW_FORMAT_VERSION,
+            name: "test_world".to_owned(),
+            world_mins: [-32_768.0, -32_768.0, -512.0],
+            world_maxs: [32_768.0, 32_768.0, 4_096.0],
+            navmesh_path: None,
+            entity_string: String::new(),
+            territory_links: Vec::new(),
+            interior_lightmaps: Vec::new(),
+            sun: etgold_bsp::EgwSunLight::default(),
+            probe_volume: None,
+            command_map: None,
+            tiles,
+            instances,
+            collision_brushes: Vec::new(),
+            inline_models: Vec::new(),
+            portal_areas: Vec::new(),
+            bsp_prefabs: Vec::new(),
+            territories: Vec::new(),
+            materials: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn egw_render_budget_tiers_and_server_view_limits_fairness() {
+        let low = EgwRenderBudget::for_tier(HardwareTier::Low);
+        let high = EgwRenderBudget::for_tier(HardwareTier::High);
+        assert_eq!(low.min_occluder_distance, high.min_occluder_distance);
+        assert!(low.max_resident_tiles < high.max_resident_tiles);
+        assert!(low.min_cdlod_level > high.min_cdlod_level);
+        assert!(low.impostor_switch_distance < high.impostor_switch_distance);
+
+        // Server view floor raises occluder visibility on every tier; sv_fogDist caps cosmetic
+        // draw distance.
+        let limits = ServerViewLimits {
+            min_view_dist: Some(20_000.0),
+            fog_dist: Some(12_000.0),
+        };
+        let low_enforced = low.with_server_view_limits(limits);
+        let high_enforced = high.with_server_view_limits(limits);
+        assert_eq!(low_enforced.min_occluder_distance, 20_000.0);
+        assert_eq!(high_enforced.min_occluder_distance, 20_000.0);
+        assert!(low_enforced.cosmetic_cull_distance <= 12_000.0);
+        assert!(high_enforced.cosmetic_cull_distance <= 12_000.0);
+    }
+
+    #[test]
+    fn runtime_tile_streaming_rebuilds_cdlod_and_evicts_beyond_budget() {
+        let make_tile = |ox: f32, idx: usize| {
+            let tile = EgwHeightfieldTile {
+                origin_xy: [ox, 0.0],
+                tile_size: 1024.0,
+                resolution: 9,
+                min_z: 0.0,
+                max_z: 256.0,
+                height_path: format!("maps/test/tile_{idx}.ehf"),
+                splat_path: None,
+                surface_flags: 0,
+                material_layers: Vec::new(),
+            };
+            let data = EgwHeightfieldTileData {
+                width: 9,
+                height: 9,
+                min_z: 0.0,
+                max_z: 256.0,
+                samples: vec![u16::MAX / 2; 81],
+            };
+            (tile, data)
+        };
+
+        let tiles_with_data = vec![
+            make_tile(0.0, 0),
+            make_tile(4096.0, 1),
+            make_tile(12_288.0, 2),
+        ];
+        let manifest = test_manifest(
+            tiles_with_data.iter().map(|(t, _)| t.clone()).collect(),
+            Vec::new(),
+        );
+        let egw_assets = std::sync::Arc::new(EgwWorldAssets {
+            manifest: manifest.clone(),
+            tiles: tiles_with_data,
+        });
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .insert_resource(crate::render::LoadedMapAssets {
+                egw: Some(egw_assets),
+                ..Default::default()
+            })
+            .insert_resource(EgwWorldRenderState {
+                manifest: Some(manifest),
+                budget: EgwRenderBudget {
+                    max_resident_tiles: 2,
+                    min_cdlod_level: 0,
+                    cdlod_base_distance: 2048.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .add_systems(Update, update_egw_world_streaming_system);
+
+        let cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                GlobalTransform::from(Transform::from_translation(et_to_bevy_pos(Vec3::new(
+                    512.0, 512.0, 128.0,
+                )))),
+            ))
+            .id();
+
+        let mut tile_entities = Vec::new();
+        for idx in 0..3 {
+            let placeholder = app
+                .world_mut()
+                .resource_mut::<Assets<Mesh>>()
+                .add(empty_placeholder_mesh());
+            let ent = app
+                .world_mut()
+                .spawn((
+                    Mesh3d(placeholder),
+                    Visibility::Inherited,
+                    EgwTerrainTileEntity {
+                        tile_index: idx,
+                        current_lod: u32::MAX,
+                    },
+                ))
+                .id();
+            tile_entities.push(ent);
+        }
+
+        // Camera near tile 0: tile 0 at LOD 0, tile 1 at coarser LOD 1, tile 2 evicted & hidden.
+        app.update();
+        let t0 = app
+            .world()
+            .get::<EgwTerrainTileEntity>(tile_entities[0])
+            .unwrap();
+        let t1 = app
+            .world()
+            .get::<EgwTerrainTileEntity>(tile_entities[1])
+            .unwrap();
+        let t2 = app
+            .world()
+            .get::<EgwTerrainTileEntity>(tile_entities[2])
+            .unwrap();
+        assert_eq!(t0.current_lod, 0);
+        assert!(t1.current_lod >= 1 && t1.current_lod <= MAX_CDLOD_LEVEL);
+        assert_eq!(t2.current_lod, u32::MAX);
+        assert_eq!(
+            *app.world().get::<Visibility>(tile_entities[0]).unwrap(),
+            Visibility::Inherited
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(tile_entities[2]).unwrap(),
+            Visibility::Hidden
+        );
+
+        // Move camera over tile 2: tile 2 streams back at LOD 0, tile 0 evicts & hides.
+        *app.world_mut().get_mut::<GlobalTransform>(cam).unwrap() = GlobalTransform::from(
+            Transform::from_translation(et_to_bevy_pos(Vec3::new(12_800.0, 512.0, 128.0))),
+        );
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<EgwTerrainTileEntity>(tile_entities[2])
+                .unwrap()
+                .current_lod,
+            0
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(tile_entities[2]).unwrap(),
+            Visibility::Inherited
+        );
+        assert_eq!(
+            app.world()
+                .get::<EgwTerrainTileEntity>(tile_entities[0])
+                .unwrap()
+                .current_lod,
+            u32::MAX
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(tile_entities[0]).unwrap(),
+            Visibility::Hidden
+        );
+    }
+
+    #[test]
+    fn runtime_instance_lod_hlod_impostor_and_frustum_culling_system() {
+        let instances = vec![
+            // 0: Near prop with LOD1 at <= 1500 -> switches to LOD1 mesh child.
+            EgwInstance {
+                model_path: "models/crate.glb".to_owned(),
+                origin: [1000.0, 0.0, 0.0],
+                angles_deg: [0.0; 3],
+                scale: 1.0,
+                hlod_cluster: None,
+                gameplay_occluder: false,
+                portal_area: -1,
+                lod_models: vec![EgwLodEntry {
+                    max_distance: 1500.0,
+                    model_path: "models/crate_lod1.glb".to_owned(),
+                }],
+            },
+            // 1: Distant building in HLOD cluster 4 -> hides instance, shows HLOD cluster 4 proxy.
+            EgwInstance {
+                model_path: "models/barn.glb".to_owned(),
+                origin: [5000.0, 0.0, 0.0],
+                angles_deg: [0.0; 3],
+                scale: 1.0,
+                hlod_cluster: Some(4),
+                gameplay_occluder: true,
+                portal_area: -1,
+                lod_models: Vec::new(),
+            },
+            // 2: Far cosmetic tree beyond impostor_switch_distance -> swaps to impostor billboard.
+            EgwInstance {
+                model_path: "models/pine.glb".to_owned(),
+                origin: [7000.0, 0.0, 0.0],
+                angles_deg: [0.0; 3],
+                scale: 1.0,
+                hlod_cluster: None,
+                gameplay_occluder: false,
+                portal_area: -1,
+                lod_models: Vec::new(),
+            },
+            // 3: Far gameplay occluder beyond cosmetic_cull_distance -> MUST remain visible!
+            EgwInstance {
+                model_path: "models/hedge.glb".to_owned(),
+                origin: [11_000.0, 0.0, 0.0],
+                angles_deg: [0.0; 3],
+                scale: 1.0,
+                hlod_cluster: None,
+                gameplay_occluder: true,
+                portal_area: -1,
+                lod_models: Vec::new(),
+            },
+        ];
+
+        let manifest = test_manifest(Vec::new(), instances);
+        let mut app = App::new();
+        app.insert_resource(EgwWorldRenderState {
+            manifest: Some(manifest),
+            budget: EgwRenderBudget {
+                hlod_switch_distance: 4000.0,
+                impostor_switch_distance: 6000.0,
+                cosmetic_cull_distance: 9000.0,
+                min_occluder_distance: 16_000.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .add_systems(Update, update_egw_world_instance_lod_system);
+
+        app.world_mut().spawn((
+            Camera3d::default(),
+            GlobalTransform::from(Transform::from_translation(et_to_bevy_pos(Vec3::ZERO))),
+        ));
+
+        let hlod_proxy = app
+            .world_mut()
+            .spawn((Visibility::Hidden, EgwHlodClusterEntity { cluster_id: 4 }))
+            .id();
+
+        let crate_lod0 = app
+            .world_mut()
+            .spawn((Visibility::Inherited, EgwLodMeshPart))
+            .id();
+        let crate_lod1 = app
+            .world_mut()
+            .spawn((Visibility::Hidden, EgwLodMeshPart))
+            .id();
+        let crate_imp = app
+            .world_mut()
+            .spawn((Visibility::Hidden, Transform::IDENTITY, EgwImpostorQuad))
+            .id();
+        let crate_root = app
+            .world_mut()
+            .spawn((
+                Visibility::Inherited,
+                GlobalTransform::from(Transform::from_translation(et_to_bevy_pos(Vec3::new(
+                    1000.0, 0.0, 0.0,
+                )))),
+                EgwInstanceEntity {
+                    instance_index: 0,
+                    active_repr: None,
+                    lod_roots: HashMap::from([
+                        ("models/crate.glb".to_owned(), crate_lod0),
+                        ("models/crate_lod1.glb".to_owned(), crate_lod1),
+                    ]),
+                    impostor_entity: Some(crate_imp),
+                },
+            ))
+            .id();
+
+        let barn_root = app
+            .world_mut()
+            .spawn((
+                Visibility::Inherited,
+                GlobalTransform::from(Transform::from_translation(et_to_bevy_pos(Vec3::new(
+                    5000.0, 0.0, 0.0,
+                )))),
+                EgwInstanceEntity {
+                    instance_index: 1,
+                    active_repr: None,
+                    lod_roots: HashMap::new(),
+                    impostor_entity: None,
+                },
+            ))
+            .id();
+
+        let pine_lod0 = app
+            .world_mut()
+            .spawn((Visibility::Inherited, EgwLodMeshPart))
+            .id();
+        let pine_imp = app
+            .world_mut()
+            .spawn((Visibility::Hidden, Transform::IDENTITY, EgwImpostorQuad))
+            .id();
+        let pine_root = app
+            .world_mut()
+            .spawn((
+                Visibility::Inherited,
+                GlobalTransform::from(Transform::from_translation(et_to_bevy_pos(Vec3::new(
+                    7000.0, 0.0, 0.0,
+                )))),
+                EgwInstanceEntity {
+                    instance_index: 2,
+                    active_repr: None,
+                    lod_roots: HashMap::from([("models/pine.glb".to_owned(), pine_lod0)]),
+                    impostor_entity: Some(pine_imp),
+                },
+            ))
+            .id();
+
+        let hedge_lod0 = app
+            .world_mut()
+            .spawn((Visibility::Hidden, EgwLodMeshPart))
+            .id();
+        let hedge_root = app
+            .world_mut()
+            .spawn((
+                Visibility::Hidden,
+                GlobalTransform::from(Transform::from_translation(et_to_bevy_pos(Vec3::new(
+                    11_000.0, 0.0, 0.0,
+                )))),
+                EgwInstanceEntity {
+                    instance_index: 3,
+                    active_repr: None,
+                    lod_roots: HashMap::from([("models/hedge.glb".to_owned(), hedge_lod0)]),
+                    impostor_entity: None,
+                },
+            ))
+            .id();
+
+        app.update();
+
+        // 0: LOD1 child active, LOD0 + impostor hidden.
+        assert_eq!(
+            *app.world().get::<Visibility>(crate_root).unwrap(),
+            Visibility::Inherited
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(crate_lod0).unwrap(),
+            Visibility::Hidden
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(crate_lod1).unwrap(),
+            Visibility::Inherited
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(crate_imp).unwrap(),
+            Visibility::Hidden
+        );
+
+        // 1: Barn promoted to HLOD cluster 4 -> barn hidden, HLOD proxy visible.
+        assert_eq!(
+            *app.world().get::<Visibility>(barn_root).unwrap(),
+            Visibility::Hidden
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(hlod_proxy).unwrap(),
+            Visibility::Inherited
+        );
+
+        // 2: Pine swapped to impostor quad -> LOD0 hidden, impostor visible & camera-oriented.
+        assert_eq!(
+            *app.world().get::<Visibility>(pine_root).unwrap(),
+            Visibility::Inherited
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(pine_lod0).unwrap(),
+            Visibility::Hidden
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(pine_imp).unwrap(),
+            Visibility::Inherited
+        );
+        assert_ne!(
+            app.world().get::<Transform>(pine_imp).unwrap().rotation,
+            Quat::IDENTITY
+        );
+
+        // 3: Gameplay occluder at 11,000 units remains visible despite cosmetic_cull_distance
+        // of 9,000.
+        assert_eq!(
+            *app.world().get::<Visibility>(hedge_root).unwrap(),
+            Visibility::Inherited
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(hedge_lod0).unwrap(),
+            Visibility::Inherited
+        );
     }
 }
