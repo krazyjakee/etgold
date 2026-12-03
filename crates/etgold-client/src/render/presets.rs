@@ -428,9 +428,104 @@ impl RenderSettings {
         let profile = self.profile();
         self.brightness_graded && !(profile.hdr_enabled && profile.tonemapping.is_enabled())
     }
+
+    /// Resolve per-tier Native large-map performance budgets on top of the active visual preset
+    /// (plan §6.1–§6.2, #54).
+    #[must_use]
+    pub fn native_tier_settings(
+        &self,
+        tier: crate::hardware_profile::HardwareTier,
+    ) -> NativeTierSettings {
+        let mut settings = NativeTierSettings::for_tier(tier);
+        if self.preset == VisualPreset::Classic {
+            settings.max_smooth_anim_characters = settings.max_smooth_anim_characters.min(8);
+        }
+        settings
+    }
+}
+
+/// Per-tier Native large-map performance budgets layered on top of [`VisualPreset`]
+/// (plan §6.1–§6.2, #54).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NativeTierSettings {
+    /// Hardware tier these budgets were calibrated for.
+    pub tier: crate::hardware_profile::HardwareTier,
+    /// ETGold World (`.egw`) CDLOD, HLOD cluster, and impostor budget.
+    pub egw: super::egw_world::EgwRenderBudget,
+    /// Distance (Quake units) beyond which skeletal character animation steps down to a throttled
+    /// cadence.
+    pub char_anim_throttle_distance: f32,
+    /// Distance (Quake units) beyond which skeletal character evaluation freezes to a static pose
+    /// silhouette (players remain rendered up to the server-enforced view distance).
+    pub char_anim_freeze_distance: f32,
+    /// Maximum number of near-field characters receiving continuous sub-frame smooth skinning.
+    pub max_smooth_anim_characters: usize,
+    /// Whether distant players swap to billboard impostors on this tier (`true` on `Low` /
+    /// `Software`).
+    pub player_impostors_enabled: bool,
+    /// Total GPU VRAM budget cap (MiB) across textures, streamed terrain, and fixed render targets
+    /// (`<= 1024 MiB` on `Low`).
+    pub total_vram_budget_mb: u32,
+}
+
+impl NativeTierSettings {
+    /// Calibrated Native large-map budgets for `tier` (plan §6.1–§6.2, #54).
+    #[must_use]
+    pub const fn for_tier(tier: crate::hardware_profile::HardwareTier) -> Self {
+        use crate::hardware_profile::HardwareTier;
+
+        let (throttle, freeze, max_smooth, impostors) = match tier {
+            HardwareTier::High => (4096.0, 8192.0, 16, false),
+            HardwareTier::Mid => (3072.0, 6144.0, 12, false),
+            HardwareTier::Low => (1536.0, 3072.0, 6, true),
+            HardwareTier::Software => (1024.0, 2048.0, 4, true),
+        };
+        Self {
+            tier,
+            egw: super::egw_world::EgwRenderBudget::for_tier(tier),
+            char_anim_throttle_distance: throttle,
+            char_anim_freeze_distance: freeze,
+            max_smooth_anim_characters: max_smooth,
+            player_impostors_enabled: impostors,
+            total_vram_budget_mb: tier.total_vram_budget_mb(),
+        }
+    }
 }
 
 /// Far bound of the last CSM cascade for the Classic / Enhanced presets (Quake units).
 const DEFAULT_SHADOW_MAX_DISTANCE: f32 = 4096.0;
 /// Far bound of the last CSM cascade for Ultra / `r_shadowQuality 3`.
 pub const ULTRA_SHADOW_MAX_DISTANCE: f32 = 3072.0;
+
+#[cfg(test)]
+mod native_tier_tests {
+    use super::*;
+    use crate::hardware_profile::HardwareTier;
+
+    #[test]
+    fn low_tier_native_settings_enforce_2012_budgets_and_fairness() {
+        let low = NativeTierSettings::for_tier(HardwareTier::Low);
+        let mid = NativeTierSettings::for_tier(HardwareTier::Mid);
+        let high = NativeTierSettings::for_tier(HardwareTier::High);
+
+        assert!(low.total_vram_budget_mb <= HardwareTier::LOW_MAX_TOTAL_VRAM_MB);
+        assert!(low.player_impostors_enabled);
+        assert!(!high.player_impostors_enabled);
+        assert!(low.char_anim_throttle_distance < low.char_anim_freeze_distance);
+        assert!(low.char_anim_freeze_distance < mid.char_anim_freeze_distance);
+        assert!(mid.char_anim_freeze_distance < high.char_anim_freeze_distance);
+        assert!(low.max_smooth_anim_characters < high.max_smooth_anim_characters);
+        assert_eq!(
+            low.egw.min_occluder_distance,
+            high.egw.min_occluder_distance
+        );
+
+        let classic = RenderSettings::with_preset(VisualPreset::Classic);
+        let classic_high = classic.native_tier_settings(HardwareTier::High);
+        assert!(classic_high.max_smooth_anim_characters <= 8);
+        assert_eq!(
+            classic_high.egw.min_occluder_distance,
+            high.egw.min_occluder_distance
+        );
+    }
+}

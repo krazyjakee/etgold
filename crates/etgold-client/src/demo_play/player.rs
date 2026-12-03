@@ -112,26 +112,141 @@ pub enum DemoPhase {
     Playing,
 }
 
-/// `timedemo 1` statistics (`clc.demo.timedemo`).
-#[derive(Debug, Clone, Copy)]
+/// Maximum per-frame timing samples retained by [`TimedemoStats`] (bounds memory on long demos).
+pub const MAX_TIMEDEMO_FRAME_SAMPLES: usize = 250_000;
+
+/// Frame-time and FPS percentile summary computed from [`TimedemoStats`] (#54).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimedemoPercentiles {
+    /// Minimum instantaneous FPS (`1000.0 / max_frame_ms`, worst single frame).
+    pub min_fps: f64,
+    /// Average FPS (`1000.0 / avg_frame_ms`).
+    pub avg_fps: f64,
+    /// 1% low FPS (average FPS across the slowest 1% of frames; plan §6.1 `Low` target >= 40).
+    pub p1_low_fps: f64,
+    /// 99th-percentile frame time in milliseconds (nearest-rank `ceil(0.99 * n) - 1`).
+    pub p99_frame_ms: f64,
+    /// Mean frame time in milliseconds.
+    pub avg_frame_ms: f64,
+    /// Worst single-frame time in milliseconds.
+    pub max_frame_ms: f64,
+}
+
+/// `timedemo 1` statistics (`clc.demo.timedemo`), including per-frame timing samples for
+/// `min_fps`, `avg_fps`, 1% low FPS (`p1_low_fps`), and `p99_frame_ms` reporting (#54).
+#[derive(Debug, Clone)]
 pub struct TimedemoStats {
     /// Frames rendered.
     pub frames: u32,
     /// Wall clock start.
     pub started: Instant,
+    /// Positive finite wall-clock frame times in milliseconds (capped at
+    /// [`MAX_TIMEDEMO_FRAME_SAMPLES`]).
+    pub frame_times_ms: Vec<f64>,
 }
 
 impl TimedemoStats {
-    /// `CL_TimedemoResults` summary line.
+    /// Starts a fresh timedemo benchmark run at `started`.
+    #[must_use]
+    pub fn new(started: Instant) -> Self {
+        Self {
+            frames: 0,
+            started,
+            frame_times_ms: Vec::new(),
+        }
+    }
+
+    /// Records one rendered frame and its wall-clock duration in milliseconds.
+    pub fn record_frame(&mut self, frame_ms: f64) {
+        self.frames = self.frames.saturating_add(1);
+        if frame_ms.is_finite()
+            && frame_ms > 0.0
+            && self.frame_times_ms.len() < MAX_TIMEDEMO_FRAME_SAMPLES
+        {
+            self.frame_times_ms.push(frame_ms);
+        }
+    }
+
+    /// Computes frame-time and FPS percentile statistics across recorded positive finite samples.
+    #[must_use]
+    pub fn percentiles(&self) -> Option<TimedemoPercentiles> {
+        let mut sorted: Vec<f64> = self
+            .frame_times_ms
+            .iter()
+            .copied()
+            .filter(|ms| ms.is_finite() && *ms > 0.0)
+            .collect();
+        if sorted.is_empty() {
+            return None;
+        }
+        sorted.sort_by(f64::total_cmp);
+        let n = sorted.len();
+        let sum: f64 = sorted.iter().sum();
+        let avg_frame_ms = sum / n as f64;
+        let max_frame_ms = sorted[n - 1];
+        let p99_idx = ((0.99 * n as f64).ceil() as usize)
+            .saturating_sub(1)
+            .min(n - 1);
+        let p99_frame_ms = sorted[p99_idx];
+        let p1_count = ((n as f64 * 0.01).ceil() as usize).clamp(1, n);
+        let slowest_1pct_sum: f64 = sorted[n - p1_count..].iter().sum();
+        let slowest_1pct_avg_ms = slowest_1pct_sum / p1_count as f64;
+        Some(TimedemoPercentiles {
+            min_fps: 1000.0 / max_frame_ms,
+            avg_fps: 1000.0 / avg_frame_ms,
+            p1_low_fps: 1000.0 / slowest_1pct_avg_ms,
+            p99_frame_ms,
+            avg_frame_ms,
+            max_frame_ms,
+        })
+    }
+
+    /// Minimum single-frame FPS (`1000.0 / max_frame_ms`).
+    #[must_use]
+    pub fn min_fps(&self) -> Option<f64> {
+        self.percentiles().map(|p| p.min_fps)
+    }
+
+    /// Average FPS from recorded per-frame timings (`1000.0 / avg_frame_ms`).
+    #[must_use]
+    pub fn avg_fps(&self) -> Option<f64> {
+        self.percentiles().map(|p| p.avg_fps)
+    }
+
+    /// 1% low FPS across the slowest 1% of recorded frames.
+    #[must_use]
+    pub fn p1_low_fps(&self) -> Option<f64> {
+        self.percentiles().map(|p| p.p1_low_fps)
+    }
+
+    /// 99th-percentile frame time in milliseconds.
+    #[must_use]
+    pub fn p99_frame_ms(&self) -> Option<f64> {
+        self.percentiles().map(|p| p.p99_frame_ms)
+    }
+
+    /// `CL_TimedemoResults` summary line (including `avg`, `1% low`, `min`, and `p99` frame time
+    /// when per-frame samples are available).
     #[must_use]
     pub fn summary(&self) -> String {
         let secs = self.started.elapsed().as_secs_f64().max(1e-3);
-        format!(
-            "{} frames, {:.1} seconds: {:.1} fps",
-            self.frames,
-            secs,
-            f64::from(self.frames) / secs
-        )
+        let wall_fps = f64::from(self.frames) / secs;
+        if let Some(p) = self.percentiles() {
+            let avg = p.avg_fps;
+            let p1 = p.p1_low_fps;
+            let min = p.min_fps;
+            let p99 = p.p99_frame_ms;
+            format!(
+                "{} frames, {:.1} seconds: {:.1} fps \
+                 (avg {avg:.1}, 1% low {p1:.1}, min {min:.1}, p99 {p99:.2} ms)",
+                self.frames, secs, wall_fps,
+            )
+        } else {
+            format!(
+                "{} frames, {:.1} seconds: {:.1} fps",
+                self.frames, secs, wall_fps
+            )
+        }
     }
 }
 
@@ -267,10 +382,7 @@ impl DemoPlayback {
         // `cg.demoPlayback`: interpolated recorded playerstate / demo camera paths.
         session.cgame.set_demo_playback(true);
         if cvars.get_i32("timedemo").unwrap_or(0) != 0 {
-            self.timedemo = Some(TimedemoStats {
-                frames: 0,
-                started: Instant::now(),
-            });
+            self.timedemo = Some(TimedemoStats::new(Instant::now()));
         }
         let mut effects = ApplyEffects::default();
         while let Some(reader) = self.reader.as_mut() {
@@ -407,7 +519,7 @@ impl DemoPlayback {
             0
         } else if let Some(stats) = self.timedemo.as_mut() {
             // One snapshot per frame, as fast as possible.
-            stats.frames += 1;
+            stats.record_frame(real_ms);
             let next = self
                 .reader
                 .as_ref()
@@ -475,7 +587,7 @@ pub fn finish_demo(
     next_screen: &mut NextState<UiScreen>,
     reason: &str,
 ) {
-    if let Some(stats) = demo.timedemo {
+    if let Some(stats) = demo.timedemo.as_ref() {
         console.push_line(stats.summary());
     }
     if !reason.is_empty() {
@@ -853,5 +965,73 @@ mod tests {
         demo.paused = false;
         assert_eq!(demo.advance_clock(10.0, 2.0), 20);
         assert_eq!(demo.clock.server_time(), 5037);
+    }
+
+    #[test]
+    fn timedemo_stats_computes_avg_min_p1_low_and_p99_percentiles() {
+        let mut stats = TimedemoStats::new(Instant::now());
+        assert_eq!(stats.percentiles(), None);
+
+        // Non-finite and non-positive timings increment frame count but never corrupt percentiles.
+        stats.record_frame(0.0);
+        stats.record_frame(-5.0);
+        stats.record_frame(f64::NAN);
+        stats.record_frame(f64::INFINITY);
+        assert_eq!(stats.frames, 4);
+        assert_eq!(stats.percentiles(), None);
+
+        // 100-frame benchmark: 98 frames at 10.0 ms (100 FPS), 1 at 20.0 ms, 1 spike at 25.0 ms.
+        let mut bench = TimedemoStats::new(Instant::now());
+        for _ in 0..98 {
+            bench.record_frame(10.0);
+        }
+        bench.record_frame(20.0);
+        bench.record_frame(25.0);
+
+        let p = bench.percentiles().expect("percentiles");
+        // Mean frame time: (980 + 20 + 25) / 100 = 10.25 ms -> avg_fps = 1000 / 10.25.
+        assert!((p.avg_frame_ms - 10.25).abs() < 1e-9);
+        assert!((p.avg_fps - (1000.0 / 10.25)).abs() < 1e-6);
+        // Worst frame = 25.0 ms -> min_fps = 40.0 FPS.
+        assert!((p.max_frame_ms - 25.0).abs() < 1e-9);
+        assert!((p.min_fps - 40.0).abs() < 1e-6);
+        // Slowest 1% of 100 frames is the single 25.0 ms frame -> p1_low_fps = 40.0 FPS.
+        assert!((p.p1_low_fps - 40.0).abs() < 1e-6);
+        // Nearest-rank p99 of 100 frames is index 98 (0-based) = 20.0 ms.
+        assert!((p.p99_frame_ms - 20.0).abs() < 1e-9);
+        assert!(p.min_fps <= p.p1_low_fps && p.p1_low_fps <= p.avg_fps);
+
+        // Direct accessors and summary line include percentile metrics.
+        assert_eq!(bench.min_fps(), Some(p.min_fps));
+        assert_eq!(bench.avg_fps(), Some(p.avg_fps));
+        assert_eq!(bench.p1_low_fps(), Some(p.p1_low_fps));
+        assert_eq!(bench.p99_frame_ms(), Some(p.p99_frame_ms));
+        let summary = bench.summary();
+        assert!(summary.contains("1% low 40.0"), "{summary}");
+        assert!(summary.contains("min 40.0"), "{summary}");
+        assert!(summary.contains("p99 20.00 ms"), "{summary}");
+
+        // 200 frames: slowest 1% averages the slowest 2 frames (20.0 ms and 40.0 ms -> 30.0 ms).
+        let mut bench200 = TimedemoStats::new(Instant::now());
+        for _ in 0..198 {
+            bench200.record_frame(10.0);
+        }
+        bench200.record_frame(20.0);
+        bench200.record_frame(40.0);
+        let p2 = bench200.percentiles().expect("percentiles");
+        assert!((p2.min_fps - 25.0).abs() < 1e-6);
+        assert!((p2.p1_low_fps - (1000.0 / 30.0)).abs() < 1e-6);
+        assert!(p2.min_fps < p2.p1_low_fps && p2.p1_low_fps < p2.avg_fps);
+
+        // `DemoPlayback::advance_clock` records real_ms when timedemo is active.
+        let mut demo = DemoPlayback {
+            timedemo: Some(TimedemoStats::new(Instant::now())),
+            ..DemoPlayback::default()
+        };
+        demo.advance_clock(16.0, 1.0);
+        demo.advance_clock(20.0, 1.0);
+        let td = demo.timedemo.as_ref().expect("timedemo");
+        assert_eq!(td.frames, 2);
+        assert_eq!(td.frame_times_ms, vec![16.0, 20.0]);
     }
 }

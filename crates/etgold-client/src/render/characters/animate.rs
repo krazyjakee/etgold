@@ -74,7 +74,10 @@ pub fn animate_characters_system(
     (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
     frame: Option<Res<LiveFrame>>,
     cvars: Option<Res<CvarStore>>,
-    lod_settings: Option<Res<ModelLodSettings>>,
+    (lod_settings, hw_profile): (
+        Option<Res<ModelLodSettings>>,
+        Option<Res<crate::hardware_profile::HardwareProfileState>>,
+    ),
     cached_vl: Option<Res<crate::render::visual_lab::CachedEffectiveVisualLab>>,
     session: Option<Res<crate::bridge::ClientGameSession>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -136,6 +139,11 @@ pub fn animate_characters_system(
         .and_then(|c| c.0.get_f32("cg_swingSpeed"))
         .unwrap_or(DEFAULT_SWING_SPEED);
     let lod_settings = lod_settings.as_deref().copied().unwrap_or_default();
+    let anim_budget = hw_profile
+        .as_deref()
+        .map_or_else(CharacterAnimLodBudget::default, |hp| {
+            CharacterAnimLodBudget::from_tier(hp.recommendation.tier)
+        });
     let smooth_animations = cached_vl.as_deref().is_some_and(|c| c.0.smooth_animations);
     let camera = cameras.iter().next().map(MainCameraView::new);
     let ragdoll_enabled = cvars
@@ -144,10 +152,14 @@ pub fn animate_characters_system(
         .unwrap_or(true);
     let clip = session.as_deref().and_then(|s| s.link.clipmap.as_deref());
 
-    // Select up to `MAX_SMOOTH_ANIM_CHARACTERS` closest visible near-field rigs within
-    // `SMOOTH_ANIM_MAX_DIST` for continuous sub-frame skinning by default. When Visual Lab
-    // `r_expSmoothAnimations` is enabled, every visible main-view character upgrades to
+    // Select up to `smooth_max_count` closest visible near-field rigs within `smooth_max_dist`
+    // for continuous sub-frame skinning by default (scaled per hardware tier, #54). When Visual
+    // Lab `r_expSmoothAnimations` is enabled, every visible main-view character upgrades to
     // continuous sub-frame skinning without a distance or count cap.
+    let smooth_max_dist = SMOOTH_ANIM_MAX_DIST.min(anim_budget.throttle_distance);
+    let smooth_max_count = anim_budget
+        .max_smooth_characters
+        .min(MAX_SMOOTH_ANIM_CHARACTERS);
     scratch.smooth_selected.clear();
     if !smooth_animations && let Some(cam) = &camera {
         scratch.smooth_candidates.clear();
@@ -165,16 +177,14 @@ pub fn animate_characters_system(
             };
             let center = root.translation() + et_to_bevy_pos(local_origin);
             let dist_sq = (center - cam.position).length_squared();
-            if dist_sq <= SMOOTH_ANIM_MAX_DIST * SMOOTH_ANIM_MAX_DIST
-                && cam.in_frustum(center, radius)
-            {
+            if dist_sq <= smooth_max_dist * smooth_max_dist && cam.in_frustum(center, radius) {
                 scratch.smooth_candidates.push((entity, dist_sq));
             }
         }
         select_smooth_near_field(
             &mut scratch.smooth_candidates,
-            SMOOTH_ANIM_MAX_DIST,
-            MAX_SMOOTH_ANIM_CHARACTERS,
+            smooth_max_dist,
+            smooth_max_count,
             &mut scratch.smooth_selected,
         );
     }
@@ -213,6 +223,34 @@ pub fn animate_characters_system(
         let idle_bits = (1 << movetype::IDLE) | (1 << movetype::IDLECR);
         let idle = legs_def.is_none_or(|a| a.movetype & idle_bits != 0);
         let dead = state.e_flags & EF_DEAD != 0;
+
+        // Distance-based animation LOD cutoff (plan §6.2, #54): beyond `freeze_distance`, freeze
+        // skeletal evaluation once the silhouette has been posed while keeping the player entity
+        // fully visible at its exact networked position (never culled for fairness).
+        let anim_lod = if preview || smooth_animations {
+            CharacterAnimLod::Full
+        } else if let (Some(cam), Some(root)) = (&camera, root_transform) {
+            anim_budget.classify_distance((root.translation() - cam.position).length())
+        } else {
+            CharacterAnimLod::Full
+        };
+        if anim_lod == CharacterAnimLod::Frozen && !state.ragdoll.owns_pose() {
+            let body_mesh = rig_mesh(ch, rig.undressed);
+            let frozen_view = match (&camera, root_transform, ch.frame_bounds(&state.legs)) {
+                (Some(cam), Some(root), Some((local_origin, radius))) => cam.rig_view(
+                    root.translation() + et_to_bevy_pos(local_origin),
+                    radius,
+                    body_mesh,
+                    &lod_settings,
+                ),
+                _ => RigView::FULL,
+            };
+            let frozen_key =
+                frozen_silhouette_pose_key(frozen_view, dead, anim_budget.impostor_silhouette);
+            if rig.last_pose == Some(frozen_key) {
+                continue;
+            }
+        }
         // The live-entity root carries exactly the entity origin (ET Z-up once converted back).
         let body_origin = root_local.map(|t| bevy_to_et_pos(t.translation));
         let ragdoll_plan = state.ragdoll.begin_frame(&RagdollFrame {
@@ -387,12 +425,15 @@ pub fn animate_characters_system(
         let smooth_rig = preview
             || (view.in_main_view
                 && (smooth_animations || scratch.smooth_selected.contains(&entity)));
-        let pose_key = character_pose_key_with_smooth(
+        let pose_key = character_pose_key_for_lod(
             &state.legs,
             &state.torso,
             torso_offset,
             view,
             smooth_rig,
+            anim_lod,
+            dead,
+            anim_budget.impostor_silhouette,
         );
 
         // `AnglesToAxis(legsAngles, legs)`: the whole body hangs under the legs axis.

@@ -69,7 +69,10 @@ pub use clock::{PresentationClock, PresentationClockMode, sync_presentation_cloc
 pub use coords::{
     bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_normal, et_to_bevy_pos,
 };
-pub use egw_world::{EgwRenderBudget, EgwWorldRenderState};
+pub use egw_world::{
+    EgwHlodClusterEntity, EgwImpostorQuad, EgwInstanceEntity, EgwRenderBudget,
+    EgwTerrainTileEntity, EgwVisibleBatches, EgwWorldRenderState,
+};
 pub use fog::{GlobalFogState, MapCollision};
 pub use freecam::{
     DEFAULT_CAMERA_FAR, DEFAULT_CAMERA_NEAR, FreeCamController, freecam_movement_system,
@@ -84,7 +87,7 @@ pub use material::{
 };
 pub use models::{ModelMaterial, Q3ModelAssetCtx, tag_pose_to_bevy, tag_transform_to_bevy};
 pub use presets::{
-    GraphicsOverrides, RenderAntiAliasing, RenderSettings, VisualPreset,
+    GraphicsOverrides, NativeTierSettings, RenderAntiAliasing, RenderSettings, VisualPreset,
     apply_render_settings_system, preset_hotkey_system, sync_graphics_cvars_system,
     write_preset_graphics_cvars,
 };
@@ -387,6 +390,10 @@ impl Plugin for EtRenderPlugin {
                     gamemodels::update_model_lods_system.after(pvs_visibility_system),
                     // Distance/PVS-aware HD texture mip streaming & smooth LOD transitions (#18).
                     image_quality::update_texture_streaming_system.after(pvs_visibility_system),
+                    // Dynamic ETGold World CDLOD tile streaming, HLOD & impostor LOD (#52, #54).
+                    egw_world::update_egw_world_streaming_system,
+                    egw_world::update_egw_world_instance_lod_system
+                        .after(egw_world::update_egw_world_streaming_system),
                 )
                     .after(TransformSystems::Propagate)
                     .before(VisibilitySystems::VisibilityPropagate),

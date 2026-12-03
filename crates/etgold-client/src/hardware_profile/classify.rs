@@ -1,7 +1,7 @@
 //! Pure, deterministic hardware-tier classification and the per-tier graphics recommendation.
 
 use crate::render::visual_lab::GraduatedEnhancements;
-use crate::render::{GraphicsOverrides, RenderAntiAliasing, VisualPreset};
+use crate::render::{EgwRenderBudget, GraphicsOverrides, RenderAntiAliasing, VisualPreset};
 use crate::ui::GraphicsPreset;
 
 use super::{GpuDeviceType, HardwareSnapshot};
@@ -22,6 +22,10 @@ pub enum HardwareTier {
 }
 
 impl HardwareTier {
+    /// Hard total VRAM ceiling (MiB) for the 2012 reference `Low` tier (GTX 650 1 GB /
+    /// HD 7750 1 GB; plan §6.1, #54).
+    pub const LOW_MAX_TOTAL_VRAM_MB: u32 = 1024;
+
     /// Human-readable display label.
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -34,6 +38,11 @@ impl HardwareTier {
     }
 
     /// Automatic HD texture streaming VRAM budget in MiB for this hardware tier (`#18`).
+    ///
+    /// On [`Self::Low`], this `256 MiB` slice combines with
+    /// [`Self::terrain_streaming_vram_budget_mb`] (`192 MiB`) and
+    /// [`Self::fixed_gpu_overhead_reserve_mb`] (`384 MiB`) to stay strictly within the 1 GB
+    /// ([`Self::LOW_MAX_TOTAL_VRAM_MB`]) VRAM cap (#54).
     #[must_use]
     pub const fn auto_texture_vram_budget_mb(self) -> u32 {
         match self {
@@ -41,6 +50,48 @@ impl HardwareTier {
             Self::Mid => 512,
             Self::Low | Self::Software => 256,
         }
+    }
+
+    /// Dedicated GPU memory slice (MiB) for streamed ETGold World (`.egw`) CDLOD terrain tiles,
+    /// splat masks, and HLOD/impostor buffers (#54).
+    #[must_use]
+    pub const fn terrain_streaming_vram_budget_mb(self) -> u32 {
+        match self {
+            Self::High => 512,
+            Self::Mid => 256,
+            Self::Low => 192,
+            Self::Software => 128,
+        }
+    }
+
+    /// Reserved GPU memory headroom (MiB) for swapchain targets, depth/shadow maps, shaders, and
+    /// static world/character meshes (#54).
+    #[must_use]
+    pub const fn fixed_gpu_overhead_reserve_mb(self) -> u32 {
+        match self {
+            Self::High => 512,
+            Self::Mid => 384,
+            Self::Low => 384,
+            Self::Software => 128,
+        }
+    }
+
+    /// Total GPU VRAM budget cap (MiB) across textures, streamed terrain, and fixed render
+    /// targets/meshes (`<= 1024 MiB` on [`Self::Low`], plan §6.1 / #54).
+    #[must_use]
+    pub const fn total_vram_budget_mb(self) -> u32 {
+        match self {
+            Self::High => 2048,
+            Self::Mid => 1536,
+            Self::Low => Self::LOW_MAX_TOTAL_VRAM_MB,
+            Self::Software => 512,
+        }
+    }
+
+    /// Per-tier ETGold World (`.egw`) CDLOD, HLOD cluster, and impostor render budget (#54).
+    #[must_use]
+    pub const fn egw_render_budget(self) -> EgwRenderBudget {
+        EgwRenderBudget::for_tier(self)
     }
 }
 
@@ -597,5 +648,59 @@ pub fn classify_hardware(snapshot: &HardwareSnapshot) -> HardwareRecommendation 
             }
         }
         GpuDeviceType::Cpu | GpuDeviceType::VirtualGpu => unreachable!("handled in step 1"),
+    }
+}
+
+#[cfg(test)]
+mod vram_budget_tests {
+    use super::*;
+
+    #[test]
+    fn low_tier_total_vram_and_terrain_budgets_stay_within_1gb_cap() {
+        let low = HardwareTier::Low;
+        assert!(low.total_vram_budget_mb() <= HardwareTier::LOW_MAX_TOTAL_VRAM_MB);
+        let low_sum = low.auto_texture_vram_budget_mb()
+            + low.terrain_streaming_vram_budget_mb()
+            + low.fixed_gpu_overhead_reserve_mb();
+        assert!(
+            low_sum <= HardwareTier::LOW_MAX_TOTAL_VRAM_MB,
+            "Low tier VRAM sum {low_sum} MiB exceeds 1 GB cap"
+        );
+
+        for tier in [
+            HardwareTier::High,
+            HardwareTier::Mid,
+            HardwareTier::Low,
+            HardwareTier::Software,
+        ] {
+            let sum = tier.auto_texture_vram_budget_mb()
+                + tier.terrain_streaming_vram_budget_mb()
+                + tier.fixed_gpu_overhead_reserve_mb();
+            assert!(
+                sum <= tier.total_vram_budget_mb(),
+                "{tier:?}: {sum} MiB > {} MiB",
+                tier.total_vram_budget_mb()
+            );
+            let egw = tier.egw_render_budget();
+            assert!(
+                egw.estimated_terrain_vram_mb() <= tier.terrain_streaming_vram_budget_mb(),
+                "{tier:?}: terrain estimate {} MiB > {} MiB",
+                egw.estimated_terrain_vram_mb(),
+                tier.terrain_streaming_vram_budget_mb()
+            );
+        }
+
+        // Low tier uses aggressive CDLOD/HLOD/impostor budgets while preserving occluder fairness.
+        let low_egw = HardwareTier::Low.egw_render_budget();
+        let high_egw = HardwareTier::High.egw_render_budget();
+        assert!(low_egw.max_resident_tiles < high_egw.max_resident_tiles);
+        assert!(low_egw.min_cdlod_level > high_egw.min_cdlod_level);
+        assert!(low_egw.hlod_switch_distance < high_egw.hlod_switch_distance);
+        assert!(low_egw.impostor_switch_distance < high_egw.impostor_switch_distance);
+        assert!(low_egw.cosmetic_cull_distance < high_egw.cosmetic_cull_distance);
+        assert_eq!(
+            low_egw.min_occluder_distance,
+            high_egw.min_occluder_distance
+        );
     }
 }
