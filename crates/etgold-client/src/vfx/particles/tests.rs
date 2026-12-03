@@ -657,7 +657,10 @@ fn pooled_bursts_drop_the_depth_material_when_soft_particles_turn_off() {
             );
         }
     }
-    assert_eq!(count_with::<SoftDepthParticle>(&mut app), 0);
+    let mut soft_pooled = app
+        .world_mut()
+        .query_filtered::<(), (With<PooledBurstEffect>, With<SoftDepthParticle>)>();
+    assert_eq!(soft_pooled.iter(app.world()).count(), 0);
 }
 
 /// `#200` regression: turning `r_expSoftParticles` on mid-match recycled hard pooled
