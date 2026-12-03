@@ -18,14 +18,15 @@ use etgold_net::{
     CS_SYSTEMINFO, DownloadMessage, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY, EntityState,
     EtGoldCapabilities, EtGoldServerMode, MAX_BATCH_SIZE, MAX_MSGLEN, MAX_PACKETLEN, MsgWriter,
     OOB_HEADER, PROTOCOL_VERSION, PlayerState, ProtocolProfile, SNAPFLAG_NOT_ACTIVE,
-    SNAPFLAG_SERVERCOUNT, ServerOobRequest, Snapshot, UdpTransport, UdpTransportConfig, UserCmd,
-    build_challenge_response, build_connect_response, build_oob_error_dialog,
-    build_oob_print_reply, is_oob_packet, parse_client_message, parse_server_oob_packet,
-    parse_userinfo_etgold, satisfies_etgold_min, set_etgold_server_info, short2angle,
+    SNAPFLAG_SERVERCOUNT, SV_FOG_DIST_KEY, SV_MIN_VIEW_DIST_KEY, ServerOobRequest, Snapshot,
+    UdpTransport, UdpTransportConfig, UserCmd, build_challenge_response, build_connect_response,
+    build_oob_error_dialog, build_oob_print_reply, is_oob_packet, parse_client_message,
+    parse_server_oob_packet, parse_userinfo_etgold, satisfies_etgold_min, set_etgold_server_info,
+    short2angle,
 };
 use etgold_physics::{
     CollisionWorld, EgwCollisionWorld, EgwHeightfieldData, IbspCollisionWorld, LinkedEntity,
-    MAX_MAP_AREA_BYTES, PERS_TEAM, PmFlags, PmType, STAT_HEALTH, TraceResult,
+    MAX_MAP_AREA_BYTES, PERS_TEAM, PmFlags, PmType, STAT_HEALTH, STAT_PLAYER_CLASS, TraceResult,
 };
 use etgold_vfs::{Vfs, VfsConfig, normalize_vfs_dir, normalize_vfs_path};
 use glam::Vec3;
@@ -37,7 +38,8 @@ use crate::challenge::ChallengeTable;
 use crate::client::{ClientSlotState, ServerClient};
 use crate::config::{
     CLASSIC_MAX_CLIENTS, CLASSIC_MAX_GENTITIES, MapDescriptor, NATIVE_MAX_CLIENTS,
-    NATIVE_MAX_GENTITIES, ServerConfig, check_mixed_map_rotation, validate_etgold_required_message,
+    NATIVE_MAX_GENTITIES, ServerConfig, check_mixed_map_rotation, normalize_server_fog_dist,
+    normalize_server_view_dist, validate_etgold_required_message,
 };
 use crate::error::ServerError;
 use crate::fingerprint::{
@@ -58,10 +60,11 @@ use crate::interest::{
 use crate::master::{MasterManager, OobQueryLimiter, RconGuard, RconVerdict};
 use crate::pure::{ClientDownload, PureManifest, PureVerifyResult, WwwdlAction};
 use crate::territory::{
-    GT_WOLF_TERRITORY, PlayerPresence, TerritoryConfig, TerritoryEngine, TerritoryMode,
+    GT_WOLF_TERRITORY, MAX_NATIVE_FIRETEAMS_PER_TEAM, MatchOutcome, PlayerPresence,
+    SpawnOptionKind, TerritoryConfig, TerritoryEngine, TerritoryEvent, TerritoryMode, WinReason,
 };
 use crate::timing::{CommandTimingVerdict, NATIVE_PMOVE_MSEC, NATIVE_SV_FPS};
-use crate::vehicles::{NativeVehicleGameHost, parse_vehicle_spawns};
+use crate::vehicles::{NativeVehicleGameHost, PC_ENGINEER, parse_vehicle_spawns};
 use crate::vote::CallVoteManager;
 use crate::world::ServerWorld;
 
@@ -100,6 +103,60 @@ const FINGERPRINT_EVAL_INTERVAL: Duration = Duration::from_secs(30);
 const FINGERPRINT_PURGE_INTERVAL: Duration = Duration::from_secs(300);
 /// Default fingerprint ban duration in days when omitted from `fp_ban` (#82).
 const DEFAULT_FP_BAN_DAYS: u64 = 30;
+/// `CS_INTERMISSION` (`12`): non-zero during end-of-round intermission.
+const CS_INTERMISSION: u16 = 12;
+/// `CS_MULTI_MAPWINNER` (`14`): winning team info string (`\w\0` = Axis, `\w\1` = Allies).
+const CS_MULTI_MAPWINNER: u16 = 14;
+/// `CS_INTERMISSION_START_TIME` (`36`): server timestamp when intermission started.
+const CS_INTERMISSION_START_TIME: u16 = 36;
+/// `CS_FIRETEAMS` (`893`), classic slots `0..12`.
+const CS_FIRETEAMS: u16 = 893;
+/// Classic `MAX_FIRETEAMS` (`12`).
+const MAX_CLASSIC_FIRETEAMS: u16 = 12;
+/// `CS_FIRETEAMS_EXT` (`923`), Native extended fireteam slots `12..32`.
+const CS_FIRETEAMS_EXT: u16 = 923;
+/// Extended Native fireteam slot count (`20`).
+const MAX_FIRETEAMS_EXT: u16 = 20;
+/// Proximity radius (Quake units) for engineer forward-spawn construction and sabotage.
+const FORWARD_SPAWN_WORK_RADIUS: f32 = 256.0;
+/// Engineer pliers build rate (% per second) on forward spawns.
+const FORWARD_SPAWN_BUILD_PCT_PER_SEC: f32 = 25.0;
+/// Construction progress (%) applied per `construct_spawn` command step.
+const FORWARD_SPAWN_COMMAND_STEP_PCT: f32 = 25.0;
+/// Internal bridge channel key for receiving territory events from `NativeVehicleGameHost`.
+const TERRITORY_HOST_EVENT_KEY: &str = "__etgold_territory_event";
+/// Internal bridge query prefix for syncing per-client territory spawn/supply state.
+const TERRITORY_CLIENT_SYNC_PREFIX: &str = "etgold_territory_client:";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TerritoryClientSync {
+    supplied: bool,
+    preferred_spawn: Option<(Vec3, f32, bool)>,
+}
+
+impl TerritoryClientSync {
+    fn encode(self) -> String {
+        match self.preferred_spawn {
+            Some((pos, yaw, is_rally)) => format!(
+                "{}|1|{}|{:.3}|{:.3}|{:.3}|{:.3}",
+                u8::from(self.supplied),
+                u8::from(is_rally),
+                pos.x,
+                pos.y,
+                pos.z,
+                yaw
+            ),
+            None => format!("{}|0|0|0|0|0|0", u8::from(self.supplied)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TerritorySpawnChoice {
+    Region(usize),
+    ForwardSpawn(u32),
+    SquadRally,
+}
 
 /// Command dispatched to the background `FS_APPEND_SYNC` file-append worker thread (#80).
 enum AsyncAppendCmd {
@@ -617,6 +674,8 @@ struct ServerState {
     rcon_redirect: Option<String>,
     master_dirty: bool,
     fatal_game_error: Option<String>,
+    territory_client_sync: HashMap<i32, TerritoryClientSync>,
+    pending_territory_host_events: Vec<String>,
 }
 
 impl ServerState {
@@ -867,8 +926,19 @@ impl ServerState {
                 &self.pure_manifest.sv_referenced_pak_names_string(),
             );
         }
+        if let Some(min_view) = self.config.effective_sv_min_view_dist() {
+            let _ = info.set(SV_MIN_VIEW_DIST_KEY, &min_view.to_string());
+        }
+        if let Some(fog_dist) = self.config.effective_sv_fog_dist() {
+            let _ = info.set(SV_FOG_DIST_KEY, &fog_dist.to_string());
+        }
         for cvar in self.cvars.iter() {
             if !cvar.flags().contains(CvarFlags::SYSTEMINFO) {
+                continue;
+            }
+            if cvar.name().eq_ignore_ascii_case(SV_MIN_VIEW_DIST_KEY)
+                || cvar.name().eq_ignore_ascii_case(SV_FOG_DIST_KEY)
+            {
                 continue;
             }
             if info.contains_key(cvar.name()) {
@@ -1734,6 +1804,41 @@ impl GameEngineBridge for ServerState {
         self.sounds.get(idx).map_or(0, |s| s.length_ms)
     }
 
+    fn cvar_set_description(&mut self, name: &str, description: &str) {
+        if name == TERRITORY_HOST_EVENT_KEY {
+            self.pending_territory_host_events
+                .push(description.to_owned());
+        }
+    }
+
+    fn vm_ext_get_value(&self, key: &str) -> Option<String> {
+        if let Some(cid_str) = key.strip_prefix(TERRITORY_CLIENT_SYNC_PREFIX) {
+            return cid_str
+                .parse::<i32>()
+                .ok()
+                .and_then(|cid| self.territory_client_sync.get(&cid))
+                .map(|sync| sync.encode());
+        }
+        match key {
+            "trap_GetValue" => Some(game_import::TRAP_GETVALUE.to_string()),
+            "trap_DemoSupport_Game" => Some(game_import::G_DEMOSUPPORT.to_string()),
+            "trap_SnapshotCallbackExt_Game" => {
+                Some(game_import::G_SNAPSHOT_CALLBACK_EXT.to_string())
+            }
+            "trap_SnapshotSetClientMask_Game" => {
+                Some(game_import::G_SNAPSHOT_SETCLIENTMASK.to_string())
+            }
+            "trap_Cvar_SetDescription_Game" => Some(game_import::G_CVAR_SETDESCRIPTION.to_string()),
+            "engine_version" => Some(format!(
+                "ET Legacy v2.83.2 ETGold/{}",
+                env!("CARGO_PKG_VERSION")
+            )),
+            "trap_FS_Seek" => Some(game_import::TRAP_FS_SEEK.to_string()),
+            "trap_FS_Tell" => Some(game_import::TRAP_FS_TELL.to_string()),
+            _ => None,
+        }
+    }
+
     fn collision_world(&self) -> &dyn CollisionWorld {
         self.world.collision()
     }
@@ -1756,6 +1861,8 @@ pub struct DedicatedServer {
     territory_engine: Option<TerritoryEngine>,
     territory_manifest: Option<EgwManifest>,
     territory_last_input: HashMap<usize, (i32, [i32; 3])>,
+    territory_selected_spawns: HashMap<usize, TerritorySpawnChoice>,
+    territory_intermission: bool,
     territory_players_scratch: Vec<PlayerPresence>,
     suspicion: SuspicionTracker,
     demo_buffer: RollingDemoBuffer,
@@ -1935,6 +2042,8 @@ impl DedicatedServer {
             rcon_redirect: None,
             master_dirty: false,
             fatal_game_error: None,
+            territory_client_sync: HashMap::new(),
+            pending_territory_host_events: Vec::new(),
         };
         state.sync_info_configstrings();
 
@@ -1950,6 +2059,8 @@ impl DedicatedServer {
             territory_engine: None,
             territory_manifest: None,
             territory_last_input: HashMap::new(),
+            territory_selected_spawns: HashMap::new(),
+            territory_intermission: false,
             territory_players_scratch: Vec::with_capacity(max_slots),
             suspicion: SuspicionTracker::default(),
             demo_buffer,
@@ -2311,6 +2422,10 @@ impl DedicatedServer {
         self.territory_engine = None;
         self.territory_manifest = None;
         self.territory_last_input.clear();
+        self.territory_selected_spawns.clear();
+        self.territory_intermission = false;
+        self.state.territory_client_sync.clear();
+        self.state.pending_territory_host_events.clear();
 
         // Classic -> Native transition (#50, #70, plan §3.4): disconnect every connected legacy or
         // Native-incompatible client with a reliable `disconnect "<message>"` command BEFORE
@@ -2643,6 +2758,12 @@ impl DedicatedServer {
         self.state
             .mark_client_zombie_in_index(slot_idx, addr, qport, true);
         self.territory_last_input.remove(&slot_idx);
+        self.territory_selected_spawns.remove(&slot_idx);
+        self.state.territory_client_sync.remove(&(slot_idx as i32));
+        if let Some(engine) = self.territory_engine.as_mut() {
+            let _ = engine.fireteams.leave_fireteam(slot_idx as i32);
+            self.publish_fireteam_configstrings();
+        }
         self.suspicion.remove_client(slot_idx as i32);
         self.admin_review.remove_client(slot_idx as i32);
         let remaining_active = self.state.active_client_count();
@@ -4011,6 +4132,7 @@ impl DedicatedServer {
                     enter_game = true;
                 }
                 if enter_game {
+                    self.seed_initial_territory_sync_for_client(slot_idx);
                     let _ = self
                         .hosts
                         .active_mut()
@@ -4456,12 +4578,53 @@ impl DedicatedServer {
             }
         }
 
+        if self.territory_engine.is_some() {
+            if cmd.eq_ignore_ascii_case("setspawnpt") || cmd.eq_ignore_ascii_case("spawnpt") {
+                self.handle_territory_setspawnpt(slot_idx, &args);
+                return;
+            }
+            if cmd.eq_ignore_ascii_case("rally") {
+                self.handle_territory_rally(slot_idx);
+                return;
+            }
+            if cmd.eq_ignore_ascii_case("construct_spawn") {
+                self.handle_territory_construct_spawn(slot_idx);
+                return;
+            }
+            if cmd.eq_ignore_ascii_case("sabotage") {
+                self.handle_territory_sabotage(slot_idx);
+                return;
+            }
+            if cmd.eq_ignore_ascii_case("fireteam") {
+                self.handle_territory_fireteam(slot_idx, &args);
+                return;
+            }
+            if cmd.eq_ignore_ascii_case("resupply") {
+                self.sync_territory_clients_state();
+                if let Some(sync) = self.state.territory_client_sync.get(&(slot_idx as i32))
+                    && !sync.supplied
+                {
+                    self.state.send_server_command(
+                        slot_idx as i32,
+                        "cpm \"Resupply disabled: region is cut off from HQ!\"",
+                    );
+                    return;
+                }
+            }
+        }
+
+        let is_team_cmd = cmd.eq_ignore_ascii_case("team");
+
         // Forward game-level client command to `GAME_CLIENT_COMMAND`.
         self.state.cmd_args = args;
         let _ = self
             .hosts
             .active_mut()
             .client_command(slot_idx as i32, &mut self.state);
+
+        if is_team_cmd && self.territory_engine.is_some() {
+            self.on_territory_client_team_changed(slot_idx);
+        }
     }
 
     fn process_pending_drops(&mut self, now: Instant) {
@@ -4524,6 +4687,10 @@ impl DedicatedServer {
         self.state.world.populate_baselines(&baseline_entities);
         self.state.rebuild_flat_baselines();
         self.territory_last_input.clear();
+        self.territory_selected_spawns.clear();
+        self.territory_intermission = false;
+        self.state.territory_client_sync.clear();
+        self.state.pending_territory_host_events.clear();
         if let Some(manifest) = self.territory_manifest.clone() {
             let map_name = self.state.world.map_name.clone();
             self.territory_engine = None;
@@ -4558,6 +4725,7 @@ impl DedicatedServer {
             ) {
                 Ok(None) => {
                     if was_active {
+                        self.seed_initial_territory_sync_for_client(slot_idx);
                         let _ = self
                             .hosts
                             .active_mut()
@@ -4800,12 +4968,16 @@ impl DedicatedServer {
                         continue;
                     };
                     let eye_origin = ps.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32);
+                    let view_distance = self
+                        .state
+                        .config
+                        .effective_view_distance(DEFAULT_NATIVE_VIEW_DISTANCE);
                     observer_views.push(ObserverView {
                         client_num: ps.client_num,
                         eye_origin,
                         velocity: ps.velocity,
                         team: team_from_player_state(ps),
-                        view_distance: DEFAULT_NATIVE_VIEW_DISTANCE,
+                        view_distance,
                         byte_budget: DEFAULT_MTU_PAYLOAD_LIMIT
                             .saturating_sub(DEFAULT_MTU_TRAILER_RESERVE),
                     });
@@ -5176,6 +5348,13 @@ impl DedicatedServer {
         match TerritoryEngine::from_egw_manifest(manifest, mode, TerritoryConfig::default()) {
             Ok(engine) => {
                 let level_time_ms = self.state.level_time_ms;
+                self.territory_intermission = false;
+                self.territory_selected_spawns.clear();
+                self.state.territory_client_sync.clear();
+                self.state.pending_territory_host_events.clear();
+                self.state.set_configstring(CS_INTERMISSION, "0");
+                self.state.set_configstring(CS_MULTI_MAPWINNER, r"\w\-1");
+                self.state.set_configstring(CS_INTERMISSION_START_TIME, "0");
                 for (idx, val) in engine.encode_configstrings(level_time_ms) {
                     self.state.set_configstring(idx, &val);
                 }
@@ -5188,6 +5367,8 @@ impl DedicatedServer {
                 );
                 self.territory_manifest = Some(manifest.clone());
                 self.territory_engine = Some(engine);
+                self.publish_fireteam_configstrings();
+                self.sync_territory_clients_state();
             }
             Err(err) => {
                 tracing::warn!(
@@ -5200,10 +5381,7 @@ impl DedicatedServer {
         }
     }
 
-    fn tick_territory(&mut self, dt_ms: i32) {
-        if self.territory_engine.is_none() || dt_ms <= 0 {
-            return;
-        }
+    fn populate_territory_players_scratch(&mut self) {
         let level_time_ms = self.state.level_time_ms;
         self.territory_players_scratch.clear();
         for (slot_idx, slot) in self.state.clients.iter().enumerate() {
@@ -5228,13 +5406,1165 @@ impl DedicatedServer {
                 last_input_ms,
             });
         }
-        let encoded = if let Some(engine) = self.territory_engine.as_mut() {
+    }
+
+    fn tick_territory(&mut self, dt_ms: i32) {
+        if self.territory_engine.is_none() || self.territory_intermission || dt_ms <= 0 {
+            return;
+        }
+        self.apply_territory_host_events();
+        let level_time_ms = self.state.level_time_ms;
+        self.populate_territory_players_scratch();
+        if let Some(engine) = self.territory_engine.as_mut() {
             engine.tick(level_time_ms, dt_ms, &self.territory_players_scratch);
-            engine.encode_configstrings(level_time_ms)
+        }
+        self.flush_territory_events_and_configstrings();
+    }
+
+    fn seed_initial_territory_sync_for_client(&mut self, slot_idx: usize) {
+        let Some(engine) = self.territory_engine.as_ref() else {
+            return;
+        };
+        let team = if slot_idx.is_multiple_of(2) {
+            EntityTeam::Axis
+        } else {
+            EntityTeam::Allies
+        };
+        let first_spawn = engine
+            .available_spawns_for_player(slot_idx as i32, team, self.state.level_time_ms)
+            .into_iter()
+            .next()
+            .map(|opt| {
+                let is_rally = matches!(opt.kind, SpawnOptionKind::SquadRally { .. });
+                (opt.origin, opt.yaw_deg, is_rally)
+            });
+        self.state.territory_client_sync.insert(
+            slot_idx as i32,
+            TerritoryClientSync {
+                supplied: true,
+                preferred_spawn: first_spawn,
+            },
+        );
+    }
+
+    fn sync_territory_clients_state(&mut self) {
+        let Some(engine) = self.territory_engine.as_ref() else {
+            return;
+        };
+        let level_time_ms = self.state.level_time_ms;
+        for (slot_idx, slot) in self.state.clients.iter().enumerate() {
+            let Some(client) = slot.as_ref() else {
+                continue;
+            };
+            if client.state != ClientSlotState::Active {
+                continue;
+            }
+            let cid = slot_idx as i32;
+            let ps = self.hosts.active().client_player_state(cid);
+            let team = team_from_player_state(&ps);
+            let supplied = if team == EntityTeam::Neutral {
+                false
+            } else if let Some(r_idx) = engine.region_at_position(ps.origin) {
+                let region = &engine.regions()[r_idx];
+                region.owner == team && region.supplied
+            } else {
+                true
+            };
+            let available = engine.available_spawns_for_player(cid, team, level_time_ms);
+            let preferred_opt = match self.territory_selected_spawns.get(&slot_idx).copied() {
+                Some(TerritorySpawnChoice::Region(r_idx)) => available
+                    .iter()
+                    .find(|opt| {
+                        matches!(
+                            opt.kind,
+                            SpawnOptionKind::RegionSpawn { region_idx } if region_idx == r_idx
+                        )
+                    })
+                    .or_else(|| available.first()),
+                Some(TerritorySpawnChoice::ForwardSpawn(fs_id)) => available
+                    .iter()
+                    .find(|opt| {
+                        matches!(
+                            opt.kind,
+                            SpawnOptionKind::ForwardSpawn {
+                                forward_spawn_id, ..
+                            } if forward_spawn_id == fs_id
+                        )
+                    })
+                    .or_else(|| available.first()),
+                Some(TerritorySpawnChoice::SquadRally) => available
+                    .iter()
+                    .find(|opt| matches!(opt.kind, SpawnOptionKind::SquadRally { .. }))
+                    .or_else(|| available.first()),
+                None => available.first(),
+            };
+            let preferred_spawn = preferred_opt.map(|opt| {
+                let is_rally = matches!(opt.kind, SpawnOptionKind::SquadRally { .. });
+                (opt.origin, opt.yaw_deg, is_rally)
+            });
+            self.state.territory_client_sync.insert(
+                cid,
+                TerritoryClientSync {
+                    supplied,
+                    preferred_spawn,
+                },
+            );
+        }
+    }
+
+    fn flush_territory_events_and_configstrings(&mut self) {
+        let level_time_ms = self.state.level_time_ms;
+        let (events, encoded) = if let Some(engine) = self.territory_engine.as_mut() {
+            (
+                engine.drain_events(),
+                engine.encode_configstrings(level_time_ms),
+            )
         } else {
             return;
         };
+        for event in &events {
+            self.broadcast_territory_event(event);
+        }
         for (idx, val) in encoded {
+            self.state.set_configstring(idx, &val);
+        }
+        self.sync_territory_clients_state();
+    }
+
+    fn broadcast_territory_event(&mut self, event: &TerritoryEvent) {
+        let region_name = |idx: usize| -> String {
+            self.territory_engine
+                .as_ref()
+                .and_then(|e| e.region(idx))
+                .map_or_else(
+                    || format!("Region {}", idx + 1),
+                    |r| sanitize_territory_text(&r.name),
+                )
+        };
+        match *event {
+            TerritoryEvent::CapturePointFlipped {
+                region_idx,
+                point_idx,
+                new_owner,
+                ..
+            } => {
+                let r_name = region_name(region_idx);
+                let pt_name = self
+                    .territory_engine
+                    .as_ref()
+                    .and_then(|e| e.region(region_idx))
+                    .and_then(|r| r.capture_points.get(point_idx))
+                    .map_or_else(|| "Point".to_owned(), |p| sanitize_territory_text(&p.name));
+                let msg = if new_owner == EntityTeam::Neutral {
+                    format!("{r_name} ({pt_name}) was neutralized!")
+                } else {
+                    format!(
+                        "{} captured {pt_name} in {r_name}!",
+                        territory_team_label(new_owner)
+                    )
+                };
+                self.state
+                    .send_server_command(-1, &format!("cpm \"{msg}\""));
+            }
+            TerritoryEvent::RegionOwnerChanged {
+                region_idx,
+                old_owner,
+                new_owner,
+            } => {
+                let r_name = region_name(region_idx);
+                if new_owner == EntityTeam::Neutral {
+                    self.state
+                        .send_server_command(-1, &format!("cpm \"{r_name} is now neutral!\""));
+                    self.state
+                        .send_server_command(-1, &format!("cp \"{r_name} neutralized!\""));
+                } else {
+                    let new_lbl = territory_team_label(new_owner);
+                    let cpm_msg = if old_owner != EntityTeam::Neutral {
+                        format!(
+                            "{new_lbl} captured {r_name} from {}!",
+                            territory_team_label(old_owner)
+                        )
+                    } else {
+                        format!("{new_lbl} captured {r_name}!")
+                    };
+                    self.state
+                        .send_server_command(-1, &format!("cpm \"{cpm_msg}\""));
+                    self.state
+                        .send_server_command(-1, &format!("cp \"{new_lbl} captured {r_name}!\""));
+                    self.state
+                        .send_server_command(-1, &format!("print \"{cpm_msg}\\n\""));
+                }
+            }
+            TerritoryEvent::RegionCutOff { region_idx, team } => {
+                let r_name = region_name(region_idx);
+                let team_lbl = territory_team_label(team);
+                self.state.send_server_command(
+                    -1,
+                    &format!(
+                        "cpm \"{team_lbl}'s {r_name} is cut off from HQ! \
+                         Spawns and resupply disabled.\""
+                    ),
+                );
+                self.state
+                    .send_server_command(-1, &format!("cp \"{r_name} cut off from HQ!\""));
+            }
+            TerritoryEvent::RegionReconnected { region_idx, team } => {
+                let r_name = region_name(region_idx);
+                let team_lbl = territory_team_label(team);
+                self.state.send_server_command(
+                    -1,
+                    &format!(
+                        "cpm \"{team_lbl}'s {r_name} reconnected to HQ! \
+                         Spawns and resupply restored.\""
+                    ),
+                );
+            }
+            TerritoryEvent::ForwardSpawnConstructed {
+                region_idx, team, ..
+            } => {
+                let r_name = region_name(region_idx);
+                let team_lbl = territory_team_label(team);
+                self.state.send_server_command(
+                    -1,
+                    &format!("cpm \"{team_lbl} constructed a forward spawn in {r_name}!\""),
+                );
+                self.state.send_server_command(
+                    -1,
+                    &format!("cp \"{team_lbl} forward spawn built in {r_name}!\""),
+                );
+            }
+            TerritoryEvent::ForwardSpawnDestroyed {
+                region_idx, team, ..
+            } => {
+                let r_name = region_name(region_idx);
+                let team_lbl = territory_team_label(team);
+                self.state.send_server_command(
+                    -1,
+                    &format!("cpm \"{team_lbl}'s forward spawn in {r_name} was destroyed!\""),
+                );
+                self.state.send_server_command(
+                    -1,
+                    &format!("cp \"{team_lbl} forward spawn destroyed!\""),
+                );
+            }
+            TerritoryEvent::RallyPointPlaced { fireteam_id, team } => {
+                let team_lbl = territory_team_label(team);
+                let ft_name = self
+                    .territory_engine
+                    .as_ref()
+                    .and_then(|e| e.fireteams.get(fireteam_id))
+                    .map_or_else(
+                        || format!("#{fireteam_id}"),
+                        |ft| sanitize_territory_text(&ft.name),
+                    );
+                self.state.send_server_command(
+                    -1,
+                    &format!("cpm \"{team_lbl} squad {ft_name} deployed a rally point!\""),
+                );
+            }
+            TerritoryEvent::RallyPointRemoved { fireteam_id, team } => {
+                let team_lbl = territory_team_label(team);
+                self.state.send_server_command(
+                    -1,
+                    &format!("cpm \"{team_lbl} squad #{fireteam_id} rally point removed.\""),
+                );
+            }
+            TerritoryEvent::MatchEnded(outcome) => {
+                self.apply_territory_match_ended(outcome);
+            }
+        }
+    }
+
+    fn apply_territory_match_ended(&mut self, outcome: MatchOutcome) {
+        self.territory_intermission = true;
+        let winner_cs = match outcome.winner {
+            Some(EntityTeam::Axis) => r"\w\0",
+            Some(EntityTeam::Allies) => r"\w\1",
+            _ => r"\w\-1",
+        };
+        self.state.set_configstring(CS_MULTI_MAPWINNER, winner_cs);
+        self.state.set_configstring(CS_INTERMISSION, "1");
+        self.state.set_configstring(
+            CS_INTERMISSION_START_TIME,
+            &self.state.level_time_ms.to_string(),
+        );
+        let reason_str = match outcome.reason {
+            WinReason::EnemyHqCaptured => "Enemy HQ captured",
+            WinReason::DominanceHold => "Dominance hold",
+            WinReason::TicketsExhausted => "Tickets exhausted",
+            WinReason::TimeLimit => "Time limit reached",
+        };
+        let msg = match outcome.winner {
+            Some(winner) => format!("{} win! ({reason_str})", territory_team_label(winner)),
+            None => format!("Match ended in a draw! ({reason_str})"),
+        };
+        self.state.send_server_command(-1, &format!("cp \"{msg}\""));
+        self.state
+            .send_server_command(-1, &format!("cpm \"{msg}\""));
+        self.state
+            .send_server_command(-1, &format!("print \"{msg}\\n\""));
+    }
+
+    fn apply_territory_host_events(&mut self) {
+        let host_events = std::mem::take(&mut self.state.pending_territory_host_events);
+        if host_events.is_empty() || self.territory_engine.is_none() {
+            return;
+        }
+        let level_time_ms = self.state.level_time_ms;
+        for raw in host_events {
+            if let Some(cid_str) = raw.strip_prefix("rally_consumed:")
+                && let Ok(cid) = cid_str.parse::<i32>()
+                && let Some(engine) = self.territory_engine.as_mut()
+            {
+                let _ = engine.consume_rally_spawn(cid, level_time_ms);
+            } else if let Some(cid_str) = raw.strip_prefix("player_died:")
+                && let Ok(cid) = cid_str.parse::<i32>()
+            {
+                let ps = self.hosts.active().client_player_state(cid);
+                let victim_team = team_from_player_state(&ps);
+                if let Some(engine) = self.territory_engine.as_mut() {
+                    engine.record_player_death(victim_team);
+                }
+            } else if let Some(rest) = raw.strip_prefix("pliers:") {
+                let mut parts = rest.split(':');
+                if let (Some(cid), Some(dt_secs)) = (
+                    parts.next().and_then(|s| s.parse::<i32>().ok()),
+                    parts.next().and_then(|s| s.parse::<f32>().ok()),
+                ) {
+                    let ps = self.hosts.active().client_player_state(cid);
+                    let team = team_from_player_state(&ps);
+                    let alive = is_player_alive_for_territory(&ps);
+                    let is_engineer = ps.stats[STAT_PLAYER_CLASS] == PC_ENGINEER;
+                    if alive
+                        && is_engineer
+                        && team != EntityTeam::Neutral
+                        && dt_secs > 0.0
+                        && let Some(engine) = self.territory_engine.as_mut()
+                        && let Some(fs_id) = engine
+                            .forward_spawns()
+                            .values()
+                            .filter(|fs| {
+                                fs.team == team
+                                    && (!fs.constructed || fs.health < fs.max_health)
+                                    && fs.origin.distance(ps.origin) <= FORWARD_SPAWN_WORK_RADIUS
+                            })
+                            .min_by(|a, b| {
+                                a.origin
+                                    .distance_squared(ps.origin)
+                                    .total_cmp(&b.origin.distance_squared(ps.origin))
+                            })
+                            .map(|fs| fs.id)
+                    {
+                        let _ = engine.contribute_forward_spawn_build(
+                            fs_id,
+                            team,
+                            true,
+                            dt_secs * FORWARD_SPAWN_BUILD_PCT_PER_SEC,
+                        );
+                    }
+                }
+            } else if let Some(rest) = raw.strip_prefix("explosion:") {
+                let mut parts = rest.split(':');
+                if let (Some(cid), Some(x), Some(y), Some(z), Some(radius), Some(damage)) = (
+                    parts.next().and_then(|s| s.parse::<i32>().ok()),
+                    parts.next().and_then(|s| s.parse::<f32>().ok()),
+                    parts.next().and_then(|s| s.parse::<f32>().ok()),
+                    parts.next().and_then(|s| s.parse::<f32>().ok()),
+                    parts.next().and_then(|s| s.parse::<f32>().ok()),
+                    parts.next().and_then(|s| s.parse::<i32>().ok()),
+                ) {
+                    let ps = self.hosts.active().client_player_state(cid);
+                    let attacker_team = team_from_player_state(&ps);
+                    self.apply_territory_explosion(
+                        attacker_team,
+                        Vec3::new(x, y, z),
+                        radius,
+                        damage,
+                    );
+                }
+            }
+        }
+    }
+
+    fn apply_territory_explosion(
+        &mut self,
+        attacker_team: EntityTeam,
+        impact: Vec3,
+        radius: f32,
+        damage: i32,
+    ) {
+        if attacker_team == EntityTeam::Neutral
+            || !impact.is_finite()
+            || !radius.is_finite()
+            || radius <= 0.0
+            || damage <= 0
+        {
+            return;
+        }
+        let Some(engine) = self.territory_engine.as_mut() else {
+            return;
+        };
+        let r_sq = radius * radius;
+        let fs_targets: Vec<u32> = engine
+            .forward_spawns()
+            .values()
+            .filter(|fs| {
+                attacker_team.is_enemy_of(fs.team) && fs.origin.distance_squared(impact) <= r_sq
+            })
+            .map(|fs| fs.id)
+            .collect();
+        for fs_id in fs_targets {
+            engine.damage_forward_spawn(fs_id, attacker_team, damage, true);
+        }
+        let rally_targets: Vec<u16> = engine
+            .rally_points()
+            .values()
+            .filter(|r| {
+                attacker_team.is_enemy_of(r.team) && r.origin.distance_squared(impact) <= r_sq
+            })
+            .map(|r| r.fireteam_id)
+            .collect();
+        for ft_id in rally_targets {
+            engine.damage_rally_point(ft_id, attacker_team, damage);
+        }
+    }
+
+    fn handle_territory_setspawnpt(&mut self, slot_idx: usize, args: &CmdArgs) {
+        let cid = slot_idx as i32;
+        if args.argc() < 2 {
+            self.state.send_server_command(
+                cid,
+                "cpm \"Usage: setspawnpt <0|region_id|index|forward|rally>\"",
+            );
+            return;
+        }
+        let ps = self.hosts.active().client_player_state(cid);
+        let team = team_from_player_state(&ps);
+        if team == EntityTeam::Neutral {
+            self.state
+                .send_server_command(cid, "cpm \"Join a team before selecting a spawn point.\"");
+            return;
+        }
+        let target = args.argv(1).trim();
+        let level_time_ms = self.state.level_time_ms;
+        let Some(engine) = self.territory_engine.as_ref() else {
+            return;
+        };
+        let available = engine.available_spawns_for_player(cid, team, level_time_ms);
+
+        enum SpawnDecision {
+            Selected(TerritorySpawnChoice, String),
+            ClearAuto,
+            Rejected(String),
+        }
+
+        let decision = if target == "0"
+            || target.eq_ignore_ascii_case("auto")
+            || target.eq_ignore_ascii_case("default")
+        {
+            SpawnDecision::ClearAuto
+        } else if target.eq_ignore_ascii_case("rally")
+            || target.eq_ignore_ascii_case("r")
+            || target.eq_ignore_ascii_case("squad")
+        {
+            if available
+                .iter()
+                .any(|opt| matches!(opt.kind, SpawnOptionKind::SquadRally { .. }))
+            {
+                SpawnDecision::Selected(
+                    TerritorySpawnChoice::SquadRally,
+                    "Spawn point set to Squad Rally.".to_owned(),
+                )
+            } else {
+                let blocked = engine
+                    .fireteams
+                    .fireteam_of(cid)
+                    .and_then(|ft| engine.rally_points().get(&ft.id))
+                    .is_some_and(|r| r.enemy_blocked);
+                let reason = if blocked {
+                    "Squad rally point is blocked by nearby enemies."
+                } else {
+                    "No active squad rally point available."
+                };
+                SpawnDecision::Rejected(reason.to_owned())
+            }
+        } else if target.eq_ignore_ascii_case("forward")
+            || target.eq_ignore_ascii_case("fspawn")
+            || target.eq_ignore_ascii_case("fs")
+        {
+            if let Some(SpawnOptionKind::ForwardSpawn {
+                forward_spawn_id, ..
+            }) = available.iter().find_map(|opt| {
+                matches!(opt.kind, SpawnOptionKind::ForwardSpawn { .. }).then_some(opt.kind)
+            }) {
+                SpawnDecision::Selected(
+                    TerritorySpawnChoice::ForwardSpawn(forward_spawn_id),
+                    "Spawn point set to Forward Spawn.".to_owned(),
+                )
+            } else {
+                let has_cutoff_fs = engine.forward_spawns().values().any(|fs| {
+                    fs.constructed
+                        && fs.team == team
+                        && !engine.can_spawn_in_region(team, fs.region_idx)
+                });
+                let msg = if has_cutoff_fs {
+                    "Cannot spawn at forward spawn: region is cut off from HQ!"
+                } else {
+                    "No constructed forward spawn available."
+                };
+                SpawnDecision::Rejected(msg.to_owned())
+            }
+        } else if let Some(r_idx) = engine.region_index(target) {
+            let region = &engine.regions()[r_idx];
+            let r_name = sanitize_territory_text(&region.name);
+            if region.owner != team {
+                SpawnDecision::Rejected(format!(
+                    "Cannot spawn in {r_name}: not controlled by your team."
+                ))
+            } else if !region.supplied {
+                SpawnDecision::Rejected(format!(
+                    "Cannot spawn in {r_name}: region is cut off from HQ!"
+                ))
+            } else if let Some(fs_id) = available.iter().find_map(|opt| match opt.kind {
+                SpawnOptionKind::ForwardSpawn {
+                    forward_spawn_id,
+                    region_idx,
+                } if region_idx == r_idx => Some(forward_spawn_id),
+                _ => None,
+            }) {
+                SpawnDecision::Selected(
+                    TerritorySpawnChoice::ForwardSpawn(fs_id),
+                    format!("Spawn point set to {r_name} forward spawn."),
+                )
+            } else if available.iter().any(|opt| {
+                matches!(
+                    opt.kind,
+                    SpawnOptionKind::RegionSpawn { region_idx } if region_idx == r_idx
+                )
+            }) {
+                SpawnDecision::Selected(
+                    TerritorySpawnChoice::Region(r_idx),
+                    format!("Spawn point set to {r_name}."),
+                )
+            } else {
+                SpawnDecision::Rejected(format!("No spawn points available in {r_name}."))
+            }
+        } else if let Ok(one_based) = target.parse::<usize>()
+            && one_based >= 1
+        {
+            if let Some(opt) = available.get(one_based - 1) {
+                match opt.kind {
+                    SpawnOptionKind::RegionSpawn { region_idx } => {
+                        let r_name = sanitize_territory_text(&engine.regions()[region_idx].name);
+                        SpawnDecision::Selected(
+                            TerritorySpawnChoice::Region(region_idx),
+                            format!("Spawn point set to {r_name}."),
+                        )
+                    }
+                    SpawnOptionKind::ForwardSpawn {
+                        forward_spawn_id,
+                        region_idx,
+                    } => {
+                        let r_name = sanitize_territory_text(&engine.regions()[region_idx].name);
+                        SpawnDecision::Selected(
+                            TerritorySpawnChoice::ForwardSpawn(forward_spawn_id),
+                            format!("Spawn point set to {r_name} forward spawn."),
+                        )
+                    }
+                    SpawnOptionKind::SquadRally { .. } => SpawnDecision::Selected(
+                        TerritorySpawnChoice::SquadRally,
+                        "Spawn point set to Squad Rally.".to_owned(),
+                    ),
+                }
+            } else if let Some(region) = engine.region(one_based - 1) {
+                let r_name = sanitize_territory_text(&region.name);
+                if region.owner == team && !region.supplied {
+                    SpawnDecision::Rejected(format!(
+                        "Cannot spawn in {r_name}: region is cut off from HQ!"
+                    ))
+                } else if region.owner != team {
+                    SpawnDecision::Rejected(format!(
+                        "Cannot spawn in {r_name}: not controlled by your team."
+                    ))
+                } else {
+                    SpawnDecision::Rejected(format!("No spawn points available in {r_name}."))
+                }
+            } else {
+                SpawnDecision::Rejected(format!("Unknown spawn point '{one_based}'."))
+            }
+        } else {
+            SpawnDecision::Rejected(format!(
+                "Unknown spawn point '{}'.",
+                sanitize_territory_text(target)
+            ))
+        };
+
+        match decision {
+            SpawnDecision::Selected(choice, msg) => {
+                self.territory_selected_spawns.insert(slot_idx, choice);
+                self.sync_territory_clients_state();
+                self.state
+                    .send_server_command(cid, &format!("cpm \"{msg}\""));
+            }
+            SpawnDecision::ClearAuto => {
+                self.territory_selected_spawns.remove(&slot_idx);
+                self.sync_territory_clients_state();
+                self.state
+                    .send_server_command(cid, "cpm \"Spawn point set to auto.\"");
+            }
+            SpawnDecision::Rejected(msg) => {
+                self.state
+                    .send_server_command(cid, &format!("cpm \"{msg}\""));
+            }
+        }
+    }
+
+    fn handle_territory_rally(&mut self, slot_idx: usize) {
+        let cid = slot_idx as i32;
+        let ps = self.hosts.active().client_player_state(cid);
+        let team = team_from_player_state(&ps);
+        if !is_player_alive_for_territory(&ps) || team == EntityTeam::Neutral {
+            self.state.send_server_command(
+                cid,
+                "cpm \"You must be alive on a team to deploy a rally point.\"",
+            );
+            return;
+        }
+        self.populate_territory_players_scratch();
+        let level_time_ms = self.state.level_time_ms;
+        let result = {
+            let Some(engine) = self.territory_engine.as_mut() else {
+                return;
+            };
+            let Some(r_idx) = engine.region_at_position(ps.origin) else {
+                self.state.send_server_command(
+                    cid,
+                    "cpm \"Cannot deploy rally point: move inside a friendly supplied region.\"",
+                );
+                return;
+            };
+            let region = &engine.regions()[r_idx];
+            if region.owner != team {
+                self.state.send_server_command(
+                    cid,
+                    "cpm \"Cannot deploy rally point: region is not controlled by your team.\"",
+                );
+                return;
+            }
+            if !region.supplied {
+                self.state.send_server_command(
+                    cid,
+                    "cpm \"Cannot deploy rally point: region is cut off from HQ!\"",
+                );
+                return;
+            }
+            engine.place_squad_rally_point(
+                cid,
+                ps.origin,
+                ps.viewangles.y,
+                level_time_ms,
+                &self.territory_players_scratch,
+            )
+        };
+        match result {
+            Ok(_) => {
+                self.flush_territory_events_and_configstrings();
+                self.state
+                    .send_server_command(cid, "cpm \"Squad rally point deployed!\"");
+            }
+            Err(err) => {
+                let msg = sanitize_territory_text(&err.to_string());
+                self.state
+                    .send_server_command(cid, &format!("cpm \"{msg}\""));
+            }
+        }
+    }
+
+    fn handle_territory_construct_spawn(&mut self, slot_idx: usize) {
+        let cid = slot_idx as i32;
+        let ps = self.hosts.active().client_player_state(cid);
+        let team = team_from_player_state(&ps);
+        if !is_player_alive_for_territory(&ps) || team == EntityTeam::Neutral {
+            self.state.send_server_command(
+                cid,
+                "cpm \"You must be alive on a team to construct a forward spawn.\"",
+            );
+            return;
+        }
+        let is_engineer = ps.stats[STAT_PLAYER_CLASS] == PC_ENGINEER;
+        let Some(engine) = self.territory_engine.as_mut() else {
+            return;
+        };
+        let Some(r_idx) = engine.region_at_position(ps.origin) else {
+            self.state.send_server_command(
+                cid,
+                "cpm \"Move inside a friendly supplied region to build a forward spawn.\"",
+            );
+            return;
+        };
+        let existing = engine
+            .forward_spawns()
+            .values()
+            .find(|fs| fs.region_idx == r_idx && fs.team == team)
+            .map(|fs| (fs.id, fs.origin, fs.constructed, fs.health, fs.max_health));
+
+        if let Some((fs_id, origin, constructed, health, max_health)) = existing {
+            if constructed && health >= max_health {
+                self.state.send_server_command(
+                    cid,
+                    "cpm \"This region already has an active forward spawn.\"",
+                );
+                return;
+            }
+            if origin.distance(ps.origin) > FORWARD_SPAWN_WORK_RADIUS {
+                self.state.send_server_command(
+                    cid,
+                    "cpm \"Move closer to the forward spawn to build or repair it.\"",
+                );
+                return;
+            }
+            match engine.contribute_forward_spawn_build(
+                fs_id,
+                team,
+                is_engineer,
+                FORWARD_SPAWN_COMMAND_STEP_PCT,
+            ) {
+                Ok(now_built) => {
+                    let pct = engine
+                        .forward_spawns()
+                        .get(&fs_id)
+                        .map_or(100, |fs| fs.build_progress.round() as i32);
+                    self.flush_territory_events_and_configstrings();
+                    if now_built {
+                        self.state
+                            .send_server_command(cid, "cpm \"Forward spawn completed!\"");
+                    } else {
+                        self.state.send_server_command(
+                            cid,
+                            &format!("cpm \"Forward spawn progress: {pct}%.\""),
+                        );
+                    }
+                }
+                Err(err) => {
+                    let msg = sanitize_territory_text(&err.to_string());
+                    self.state
+                        .send_server_command(cid, &format!("cpm \"{msg}\""));
+                }
+            }
+            return;
+        }
+
+        match engine.start_forward_spawn(team, r_idx, ps.origin, ps.viewangles.y, is_engineer) {
+            Ok(fs_id) => {
+                let built = engine
+                    .contribute_forward_spawn_build(
+                        fs_id,
+                        team,
+                        is_engineer,
+                        FORWARD_SPAWN_COMMAND_STEP_PCT,
+                    )
+                    .unwrap_or(false);
+                self.flush_territory_events_and_configstrings();
+                if built {
+                    self.state
+                        .send_server_command(cid, "cpm \"Forward spawn completed!\"");
+                } else {
+                    self.state.send_server_command(
+                        cid,
+                        "cpm \"Forward spawn started (25%). Use pliers or construct_spawn.\"",
+                    );
+                }
+            }
+            Err(err) => {
+                let msg = sanitize_territory_text(&err.to_string());
+                self.state
+                    .send_server_command(cid, &format!("cpm \"{msg}\""));
+            }
+        }
+    }
+
+    fn handle_territory_sabotage(&mut self, slot_idx: usize) {
+        let cid = slot_idx as i32;
+        let ps = self.hosts.active().client_player_state(cid);
+        let team = team_from_player_state(&ps);
+        if !is_player_alive_for_territory(&ps) || team == EntityTeam::Neutral {
+            return;
+        }
+        self.apply_territory_explosion(team, ps.origin, FORWARD_SPAWN_WORK_RADIUS, 300);
+        self.flush_territory_events_and_configstrings();
+    }
+
+    fn handle_territory_fireteam(&mut self, slot_idx: usize, args: &CmdArgs) {
+        let cid = slot_idx as i32;
+        let ps = self.hosts.active().client_player_state(cid);
+        let team = team_from_player_state(&ps);
+        if team == EntityTeam::Neutral {
+            self.state.send_server_command(
+                cid,
+                "cpm \"Join Axis or Allies before using fireteam commands.\"",
+            );
+            return;
+        }
+        let sub = args.argv(1);
+        if sub.eq_ignore_ascii_case("create") {
+            let private = args.argc() >= 3
+                && (args.argv(2).eq_ignore_ascii_case("private") || args.argv(2) == "1");
+            let res = self
+                .territory_engine
+                .as_mut()
+                .map(|e| e.fireteams.create_fireteam(team, cid, private));
+            match res {
+                Some(Ok(ft_id)) => {
+                    let ft_name = self
+                        .territory_engine
+                        .as_ref()
+                        .and_then(|e| e.fireteams.get(ft_id))
+                        .map_or("Fireteam", |f| f.name.as_str())
+                        .to_owned();
+                    self.publish_fireteam_configstrings();
+                    self.sync_territory_clients_state();
+                    self.state
+                        .send_server_command(cid, &format!("cpm \"Created fireteam {ft_name}.\""));
+                }
+                Some(Err(err)) => {
+                    let msg = sanitize_territory_text(&err.to_string());
+                    self.state
+                        .send_server_command(cid, &format!("cpm \"{msg}\""));
+                }
+                None => {}
+            }
+        } else if sub.eq_ignore_ascii_case("invite") {
+            if args.argc() < 3 {
+                self.state
+                    .send_server_command(cid, "cpm \"Usage: fireteam invite <slot|name>\"");
+                return;
+            }
+            let Some((target_slot, target_name)) = self.resolve_live_client_target(args.argv(2))
+            else {
+                self.state
+                    .send_server_command(cid, "cpm \"Player not found.\"");
+                return;
+            };
+            let target_cid = target_slot as i32;
+            let target_ps = self.hosts.active().client_player_state(target_cid);
+            if team_from_player_state(&target_ps) != team {
+                self.state
+                    .send_server_command(cid, "cpm \"Cannot invite an opposing team player.\"");
+                return;
+            }
+            let Some(engine) = self.territory_engine.as_mut() else {
+                return;
+            };
+            let Some(ft) = engine.fireteams.fireteam_of(cid) else {
+                self.state
+                    .send_server_command(cid, "cpm \"You are not in a fireteam.\"");
+                return;
+            };
+            if ft.leader_client_num != cid {
+                self.state
+                    .send_server_command(cid, "cpm \"Only the fireteam leader can invite.\"");
+                return;
+            }
+            let ft_id = ft.id;
+            let ft_name = ft.name.clone();
+            match engine.fireteams.join_fireteam(ft_id, target_cid, team) {
+                Ok(()) => {
+                    self.publish_fireteam_configstrings();
+                    self.sync_territory_clients_state();
+                    let safe_name = sanitize_territory_text(&target_name);
+                    self.state.send_server_command(
+                        cid,
+                        &format!("cpm \"Added {safe_name} to fireteam {ft_name}.\""),
+                    );
+                    self.state.send_server_command(
+                        target_cid,
+                        &format!("cpm \"Joined fireteam {ft_name}.\""),
+                    );
+                }
+                Err(err) => {
+                    let msg = sanitize_territory_text(&err.to_string());
+                    self.state
+                        .send_server_command(cid, &format!("cpm \"{msg}\""));
+                }
+            }
+        } else if sub.eq_ignore_ascii_case("apply") {
+            if args.argc() < 3 {
+                self.state
+                    .send_server_command(cid, "cpm \"Usage: fireteam apply <id|name>\"");
+                return;
+            }
+            let token = args.argv(2).trim().to_owned();
+            let target_from_client = self
+                .resolve_live_client_target(&token)
+                .map(|(s, _)| s as i32);
+            let Some(engine) = self.territory_engine.as_mut() else {
+                return;
+            };
+            let resolved_ft =
+                resolve_fireteam_for_team(&engine.fireteams, team, &token, target_from_client);
+            let Some((ft_id, ft_name, is_private)) = resolved_ft else {
+                self.state
+                    .send_server_command(cid, "cpm \"Fireteam not found on your team.\"");
+                return;
+            };
+            if is_private {
+                self.state.send_server_command(
+                    cid,
+                    &format!("cpm \"Fireteam {ft_name} is private; request an invite.\""),
+                );
+                return;
+            }
+            match engine.fireteams.join_fireteam(ft_id, cid, team) {
+                Ok(()) => {
+                    self.publish_fireteam_configstrings();
+                    self.sync_territory_clients_state();
+                    self.state
+                        .send_server_command(cid, &format!("cpm \"Joined fireteam {ft_name}.\""));
+                }
+                Err(err) => {
+                    let msg = sanitize_territory_text(&err.to_string());
+                    self.state
+                        .send_server_command(cid, &format!("cpm \"{msg}\""));
+                }
+            }
+        } else if sub.eq_ignore_ascii_case("leave") {
+            let Some(engine) = self.territory_engine.as_mut() else {
+                return;
+            };
+            if engine.fireteams.fireteam_of(cid).is_none() {
+                self.state
+                    .send_server_command(cid, "cpm \"You are not in a fireteam.\"");
+                return;
+            }
+            let _ = engine.fireteams.leave_fireteam(cid);
+            self.publish_fireteam_configstrings();
+            self.sync_territory_clients_state();
+            self.state
+                .send_server_command(cid, "cpm \"Left fireteam.\"");
+        } else if sub.eq_ignore_ascii_case("disband") {
+            let Some(engine) = self.territory_engine.as_mut() else {
+                return;
+            };
+            let Some(ft) = engine.fireteams.fireteam_of(cid) else {
+                self.state
+                    .send_server_command(cid, "cpm \"You are not in a fireteam.\"");
+                return;
+            };
+            if ft.leader_client_num != cid {
+                self.state
+                    .send_server_command(cid, "cpm \"Only the fireteam leader can disband.\"");
+                return;
+            }
+            let members = ft.members.clone();
+            let ft_name = ft.name.clone();
+            for member in &members {
+                let _ = engine.fireteams.leave_fireteam(*member);
+            }
+            self.publish_fireteam_configstrings();
+            self.sync_territory_clients_state();
+            for member in members {
+                self.state.send_server_command(
+                    member,
+                    &format!("cpm \"Fireteam {ft_name} was disbanded.\""),
+                );
+            }
+        } else if sub.eq_ignore_ascii_case("kick") {
+            if args.argc() < 3 {
+                self.state
+                    .send_server_command(cid, "cpm \"Usage: fireteam kick <slot|name>\"");
+                return;
+            }
+            let target_client = self
+                .resolve_live_client_target(args.argv(2))
+                .map(|(s, _)| s as i32)
+                .or_else(|| args.argv(2).trim().parse::<i32>().ok());
+            let Some(target_cid) = target_client else {
+                self.state
+                    .send_server_command(cid, "cpm \"Player not found.\"");
+                return;
+            };
+            let Some(engine) = self.territory_engine.as_mut() else {
+                return;
+            };
+            let Some(ft) = engine.fireteams.fireteam_of(cid) else {
+                self.state
+                    .send_server_command(cid, "cpm \"You are not in a fireteam.\"");
+                return;
+            };
+            if ft.leader_client_num != cid {
+                self.state
+                    .send_server_command(cid, "cpm \"Only the fireteam leader can kick.\"");
+                return;
+            }
+            if target_cid == cid || !ft.members.contains(&target_cid) {
+                self.state
+                    .send_server_command(cid, "cpm \"Target is not a member of your fireteam.\"");
+                return;
+            }
+            let ft_name = ft.name.clone();
+            let _ = engine.fireteams.leave_fireteam(target_cid);
+            self.publish_fireteam_configstrings();
+            self.sync_territory_clients_state();
+            self.state.send_server_command(
+                target_cid,
+                &format!("cpm \"You were kicked from fireteam {ft_name}.\""),
+            );
+            self.state.send_server_command(
+                cid,
+                &format!("cpm \"Removed slot {target_cid} from fireteam {ft_name}.\""),
+            );
+        } else if sub.eq_ignore_ascii_case("promote") || sub.eq_ignore_ascii_case("admin") {
+            if args.argc() < 3 {
+                self.state
+                    .send_server_command(cid, "cpm \"Usage: fireteam promote <slot|name>\"");
+                return;
+            }
+            let target_client = self
+                .resolve_live_client_target(args.argv(2))
+                .map(|(s, _)| s as i32)
+                .or_else(|| args.argv(2).trim().parse::<i32>().ok());
+            let Some(target_cid) = target_client else {
+                self.state
+                    .send_server_command(cid, "cpm \"Player not found.\"");
+                return;
+            };
+            let Some(engine) = self.territory_engine.as_mut() else {
+                return;
+            };
+            let Some(ft) = engine.fireteams.fireteam_of(cid) else {
+                self.state
+                    .send_server_command(cid, "cpm \"You are not in a fireteam.\"");
+                return;
+            };
+            if ft.leader_client_num != cid {
+                self.state
+                    .send_server_command(cid, "cpm \"Only the fireteam leader can promote.\"");
+                return;
+            }
+            if target_cid == cid || !ft.members.contains(&target_cid) {
+                self.state
+                    .send_server_command(cid, "cpm \"Target is not a member of your fireteam.\"");
+                return;
+            }
+            let ft_id = ft.id;
+            let ft_team = ft.team;
+            let ft_name = ft.name.clone();
+            let other_members: Vec<i32> = ft
+                .members
+                .iter()
+                .copied()
+                .filter(|&m| m != target_cid)
+                .collect();
+            for member in &other_members {
+                let _ = engine.fireteams.leave_fireteam(*member);
+            }
+            for member in &other_members {
+                let _ = engine.fireteams.join_fireteam(ft_id, *member, ft_team);
+            }
+            self.publish_fireteam_configstrings();
+            self.sync_territory_clients_state();
+            self.state.send_server_command(
+                target_cid,
+                &format!("cpm \"You were promoted to leader of fireteam {ft_name}.\""),
+            );
+            self.state.send_server_command(
+                cid,
+                &format!("cpm \"Promoted slot {target_cid} to leader of {ft_name}.\""),
+            );
+        } else {
+            self.state.send_server_command(
+                cid,
+                "cpm \"Usage: fireteam <create|invite|apply|leave|disband|kick|promote> [target]\"",
+            );
+        }
+    }
+
+    fn on_territory_client_team_changed(&mut self, slot_idx: usize) {
+        let cid = slot_idx as i32;
+        let ps = self.hosts.active().client_player_state(cid);
+        let new_team = team_from_player_state(&ps);
+        let left_fireteam = if let Some(engine) = self.territory_engine.as_mut() {
+            if engine
+                .fireteams
+                .fireteam_of(cid)
+                .is_some_and(|ft| ft.team != new_team)
+            {
+                let _ = engine.fireteams.leave_fireteam(cid);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if left_fireteam {
+            self.territory_selected_spawns.remove(&slot_idx);
+            self.publish_fireteam_configstrings();
+        }
+        self.sync_territory_clients_state();
+    }
+
+    fn publish_fireteam_configstrings(&mut self) {
+        let is_native = self.state.mode == EtGoldServerMode::Native;
+        let max_slots = if is_native {
+            usize::from(MAX_CLASSIC_FIRETEAMS + MAX_FIRETEAMS_EXT)
+        } else {
+            usize::from(MAX_CLASSIC_FIRETEAMS)
+        };
+        let mut updates: Vec<(u16, String)> = Vec::new();
+        let Some(engine) = self.territory_engine.as_ref() else {
+            return;
+        };
+        for slot in 0..max_slots {
+            let cs_idx = if slot < usize::from(MAX_CLASSIC_FIRETEAMS) {
+                CS_FIRETEAMS + slot as u16
+            } else {
+                CS_FIRETEAMS_EXT + (slot as u16 - MAX_CLASSIC_FIRETEAMS)
+            };
+            let existing = self.state.world.get_configstring(cs_idx);
+            if let Some(ft) = engine.fireteams.get(slot as u16) {
+                let mut bits = 0u128;
+                for &m in &ft.members {
+                    if (0..128).contains(&m) {
+                        bits |= 1u128 << (m as u32);
+                    }
+                }
+                let mask = if is_native {
+                    format!("{bits:032x}")
+                } else {
+                    format!("{:016x}", bits as u64)
+                };
+                let offset = usize::from(ft.id) % MAX_NATIVE_FIRETEAMS_PER_TEAM;
+                let callsign = match ft.team {
+                    EntityTeam::Axis if is_native => NATIVE_FIRETEAM_NAMES_AXIS[offset],
+                    EntityTeam::Allies if is_native => NATIVE_FIRETEAM_NAMES_ALLIES[offset],
+                    _ => ft.name.as_str(),
+                };
+                let team_wire = match ft.team {
+                    EntityTeam::Axis => 1,
+                    EntityTeam::Allies => 2,
+                    EntityTeam::Neutral => 0,
+                };
+                let payload = format!(
+                    r"\id\{}\l\{}\p\{}\n\{}\t\{}\c\{}",
+                    ft.id,
+                    ft.leader_client_num,
+                    u8::from(ft.private),
+                    sanitize_territory_text(callsign),
+                    team_wire,
+                    mask
+                );
+                if existing != payload {
+                    updates.push((cs_idx, payload));
+                }
+            } else if !existing.is_empty()
+                && (slot < usize::from(MAX_CLASSIC_FIRETEAMS) || existing.starts_with(r"\id\"))
+                && existing != r"\id\-1"
+            {
+                updates.push((cs_idx, r"\id\-1".to_owned()));
+            }
+        }
+        for (idx, val) in updates {
             self.state.set_configstring(idx, &val);
         }
     }
@@ -5679,6 +7009,18 @@ fn sync_server_config_cvar(config: &mut ServerConfig, name: &str, value: &str) -
             config.dedicated = d;
             master_changed = true;
         }
+    } else if name.eq_ignore_ascii_case(SV_MIN_VIEW_DIST_KEY) {
+        if value.trim().is_empty() {
+            config.sv_min_view_dist = 0.0;
+        } else if let Ok(dist) = value.trim().parse::<f32>() {
+            config.sv_min_view_dist = normalize_server_view_dist(dist);
+        }
+    } else if name.eq_ignore_ascii_case(SV_FOG_DIST_KEY) {
+        if value.trim().is_empty() {
+            config.sv_fog_dist = 0.0;
+        } else if let Ok(dist) = value.trim().parse::<f32>() {
+            config.sv_fog_dist = normalize_server_fog_dist(dist);
+        }
     } else if name.eq_ignore_ascii_case("sv_mapRotation") {
         config.map_rotation = value
             .split([' ', ','])
@@ -5992,6 +7334,14 @@ fn register_server_cvars(
         let val = slot.as_deref().unwrap_or("");
         let _ = cvars.register(&name, val, CvarFlags::ARCHIVE);
     }
+    let min_view_str = config
+        .effective_sv_min_view_dist()
+        .map_or_else(|| "0".to_owned(), |d| d.to_string());
+    let _ = cvars.register(SV_MIN_VIEW_DIST_KEY, &min_view_str, CvarFlags::SYSTEMINFO);
+    let fog_dist_str = config
+        .effective_sv_fog_dist()
+        .map_or_else(|| "0".to_owned(), |d| d.to_string());
+    let _ = cvars.register(SV_FOG_DIST_KEY, &fog_dist_str, CvarFlags::SYSTEMINFO);
     // ET:Legacy `vm_ext.h` extension discovery sentinel (#68).
     let _ = cvars.register(
         "//trap_GetValue",
@@ -6013,6 +7363,59 @@ fn is_player_alive_for_territory(ps: &PlayerState) -> bool {
     ps.stats[STAT_HEALTH] > 0
         && ps.pm_type == PmType::Normal as i32
         && !pm_flags.contains(PmFlags::LIMBO)
+}
+
+const fn territory_team_label(team: EntityTeam) -> &'static str {
+    match team {
+        EntityTeam::Axis => "Axis",
+        EntityTeam::Allies => "Allies",
+        EntityTeam::Neutral => "Neutral",
+    }
+}
+
+fn sanitize_territory_text(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if c == '"' { '\'' } else { c })
+        .take(128)
+        .collect()
+}
+
+fn resolve_fireteam_for_team(
+    fireteams: &crate::territory::ExpandedFireteamManager,
+    team: EntityTeam,
+    token: &str,
+    client_hint: Option<i32>,
+) -> Option<(u16, String, bool)> {
+    let total_slots = MAX_NATIVE_FIRETEAMS_PER_TEAM * 2;
+    for id in 0..total_slots {
+        if let Some(ft) = fireteams.get(id as u16)
+            && ft.team == team
+            && ft.name.eq_ignore_ascii_case(token)
+        {
+            return Some((ft.id, ft.name.clone(), ft.private));
+        }
+    }
+    if let Ok(num) = token.parse::<u16>() {
+        if let Some(ft) = fireteams.get(num)
+            && ft.team == team
+        {
+            return Some((ft.id, ft.name.clone(), ft.private));
+        }
+        if let Some(zero_based) = num.checked_sub(1)
+            && let Some(ft) = fireteams.get(zero_based)
+            && ft.team == team
+        {
+            return Some((ft.id, ft.name.clone(), ft.private));
+        }
+    }
+    if let Some(target_cid) = client_hint
+        && let Some(ft) = fireteams.fireteam_of(target_cid)
+        && ft.team == team
+    {
+        return Some((ft.id, ft.name.clone(), ft.private));
+    }
+    None
 }
 
 fn current_unix_epoch_secs() -> u64 {
@@ -8091,6 +9494,561 @@ mod tests {
             .load_map_with_world(&classic, Box::new(IbspCollisionWorld::empty()))
             .expect("load classic");
         assert!(server.territory_engine().is_none());
+
+        server.shutdown(now);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn client_queued_commands(client: &ServerClient) -> Vec<String> {
+        (1..=client.reliable_sequence)
+            .filter_map(|seq| {
+                std::str::from_utf8(client.server_command_bytes(seq))
+                    .ok()
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+
+    fn make_active_native_client(slot: usize, name: &str, port: u16, now: Instant) -> ServerClient {
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+        let mut uinfo = InfoString::new();
+        uinfo.set("name", name).unwrap();
+        uinfo
+            .set(ETGOLD_USERINFO_KEY, &native_etgold_userinfo())
+            .unwrap();
+        let mut client =
+            ServerClient::new_connected(slot, addr, port, 1000 + slot as i32, uinfo, now);
+        client.update_profile_for_mode(EtGoldServerMode::Native);
+        client.state = ClientSlotState::Active;
+        client.pure_verified = true;
+        client
+    }
+
+    #[test]
+    fn sv_min_view_and_fog_dist_sync_to_systeminfo_and_observer_view() {
+        use etgold_net::{
+            MIN_SERVER_VIEW_DIST, SV_FOG_DIST_KEY, SV_MIN_VIEW_DIST_KEY,
+            parse_systeminfo_view_limits,
+        };
+
+        let mut cfg = test_server_config();
+        cfg.sv_min_view_dist = 100.0; // clamps to MIN_SERVER_VIEW_DIST (256)
+        cfg.sv_fog_dist = 0.0; // unset -> omitted from CS_SYSTEMINFO
+
+        let mut far_enemy = EntityState {
+            number: 1,
+            ..EntityState::default()
+        };
+        far_enemy.pos.tr_base = Vec3::new(1500.0, 0.0, 24.0);
+        let mut obs_ps = PlayerState {
+            client_num: 0,
+            origin: Vec3::new(0.0, 0.0, 24.0),
+            viewheight: 48,
+            ..PlayerState::default()
+        };
+        obs_ps.persistant[PERS_TEAM] = 1;
+
+        let host = MockNativeInterestHost {
+            tracked: vec![TrackedEntity::new(
+                far_enemy,
+                EntityTeam::Allies,
+                true,
+                Vec3::new(-18.0, -18.0, -24.0),
+                Vec3::new(18.0, 18.0, 48.0),
+            )],
+            sounds: Vec::new(),
+            combat: Vec::new(),
+            observer_ps: obs_ps,
+        };
+        let mut server = DedicatedServer::bind_with_hosts(
+            cfg,
+            Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+            Box::new(host),
+        )
+        .expect("bind");
+        let desc = MapDescriptor::native_world("fog_view_test");
+        server
+            .load_map_with_world(&desc, Box::new(EgwCollisionWorld::empty()))
+            .expect("load native map");
+
+        // Cvars are registered SYSTEMINFO; unset sv_fogDist is omitted from CS_SYSTEMINFO.
+        let min_cvar = server.state.cvars.get(SV_MIN_VIEW_DIST_KEY).unwrap();
+        assert!(min_cvar.flags().contains(CvarFlags::SYSTEMINFO));
+        let fog_cvar = server.state.cvars.get(SV_FOG_DIST_KEY).unwrap();
+        assert!(fog_cvar.flags().contains(CvarFlags::SYSTEMINFO));
+
+        let sys_initial = server.state.build_systeminfo();
+        assert_eq!(
+            sys_initial.get(SV_MIN_VIEW_DIST_KEY),
+            Some(MIN_SERVER_VIEW_DIST.to_string().as_str())
+        );
+        assert!(sys_initial.get(SV_FOG_DIST_KEY).is_none());
+
+        // Live cvar change updates config, CS_SYSTEMINFO, and ObserverView::view_distance.
+        let now = Instant::now();
+        let client = make_active_native_client(0, "Observer", 46200, now);
+        server.state.set_client_slot(0, client);
+
+        server.send_client_messages(now);
+        assert!(
+            server.state.clients[0]
+                .as_ref()
+                .unwrap()
+                .interest_state
+                .is_enemy_emitted(1),
+            "enemy at 1500u is visible when fog is unset"
+        );
+
+        let _ = server.execute_console_command("set sv_fogDist 512", now);
+        let _ = server.execute_console_command("set sv_minViewDist 300", now);
+        let raw_sys = server.state.get_configstring(CS_SYSTEMINFO);
+        let parsed = parse_systeminfo_view_limits(&InfoString::parse(&raw_sys));
+        assert_eq!(parsed.min_view_dist, Some(300.0));
+        assert_eq!(parsed.fog_dist, Some(512.0));
+
+        // Reset interest state and verify ObserverView::view_distance (512) culls enemy at 1500u.
+        server.state.clients[0]
+            .as_mut()
+            .unwrap()
+            .interest_state
+            .clear();
+        server.send_client_messages(now + Duration::from_millis(50));
+        assert!(
+            !server.state.clients[0]
+                .as_ref()
+                .unwrap()
+                .interest_state
+                .is_enemy_emitted(1),
+            "sv_fogDist 512 must cap ObserverView::view_distance and cull 1500u enemy"
+        );
+
+        // Clearing sv_fogDist back to 0 removes it from CS_SYSTEMINFO and restores visibility.
+        let _ = server.execute_console_command("set sv_fogDist 0", now);
+        assert!(
+            server
+                .state
+                .build_systeminfo()
+                .get(SV_FOG_DIST_KEY)
+                .is_none()
+        );
+        server.send_client_messages(now + Duration::from_millis(100));
+        assert!(
+            server.state.clients[0]
+                .as_ref()
+                .unwrap()
+                .interest_state
+                .is_enemy_emitted(1)
+        );
+        server.shutdown(now);
+    }
+
+    #[test]
+    fn territory_events_match_won_commands_fireteams_and_native_vehicle_spawn_supply() {
+        use etgold_bsp::{EGW_FORMAT_VERSION, EgwTerritoryRegion};
+
+        let root = std::env::temp_dir().join(format!(
+            "etgold-server-territory-full-{}",
+            std::process::id()
+        ));
+        let maps_dir = root.join("etmain").join("maps");
+        fs::create_dir_all(&maps_dir).unwrap();
+
+        let entity_lump = concat!(
+            "{\n\"classname\" \"team_CTF_redspawn\"\n",
+            "\"origin\" \"-2200 0 48\"\n\"angle\" \"0\"\n}\n",
+            "{\n\"classname\" \"team_CTF_redspawn\"\n",
+            "\"origin\" \"0 120 48\"\n\"angle\" \"90\"\n}\n",
+            "{\n\"classname\" \"team_CTF_redspawn\"\n",
+            "\"origin\" \"900 0 48\"\n\"angle\" \"0\"\n}\n",
+            "{\n\"classname\" \"team_CTF_bluespawn\"\n",
+            "\"origin\" \"2200 0 48\"\n\"angle\" \"180\"\n}\n",
+            "{\n\"classname\" \"territory_capture_point\"\n\"region_id\" \"mid\"\n",
+            "\"point_name\" \"Bridge\"\n\"origin\" \"0 0 48\"\n\"radius\" \"256\"\n}\n",
+            "{\n\"classname\" \"territory_capture_point\"\n\"region_id\" \"allies_hq\"\n",
+            "\"point_name\" \"AlliesHQ\"\n\"origin\" \"2200 0 48\"\n\"radius\" \"256\"\n}\n",
+        );
+        let manifest = EgwManifest {
+            format_version: EGW_FORMAT_VERSION,
+            map_name: "frontline_bridge".to_owned(),
+            entity_string: entity_lump.to_owned(),
+            territory_links: vec![
+                ("axis_hq".to_owned(), "mid".to_owned()),
+                ("mid".to_owned(), "east".to_owned()),
+                ("east".to_owned(), "allies_hq".to_owned()),
+            ],
+            interior_lightmaps: Vec::new(),
+            sun: Default::default(),
+            probe_volume: None,
+            command_map: None,
+            tiles: Vec::new(),
+            instances: Vec::new(),
+            collision_brushes: Vec::new(),
+            inline_models: Vec::new(),
+            portal_areas: Vec::new(),
+            bsp_prefabs: Vec::new(),
+            territories: vec![
+                EgwTerritoryRegion {
+                    id: "axis_hq".to_owned(),
+                    name: "Axis Base".to_owned(),
+                    mins: [-2600.0, -512.0, -64.0],
+                    maxs: [-1800.0, 512.0, 512.0],
+                    is_hq_team: Some("axis".to_owned()),
+                },
+                EgwTerritoryRegion {
+                    id: "mid".to_owned(),
+                    name: "Central Bridge".to_owned(),
+                    mins: [-512.0, -512.0, -64.0],
+                    maxs: [512.0, 512.0, 512.0],
+                    is_hq_team: None,
+                },
+                EgwTerritoryRegion {
+                    id: "east".to_owned(),
+                    name: "East Ridge".to_owned(),
+                    mins: [700.0, -512.0, -64.0],
+                    maxs: [1400.0, 512.0, 512.0],
+                    is_hq_team: None,
+                },
+                EgwTerritoryRegion {
+                    id: "allies_hq".to_owned(),
+                    name: "Allies Base".to_owned(),
+                    mins: [1800.0, -512.0, -64.0],
+                    maxs: [2600.0, 512.0, 512.0],
+                    is_hq_team: Some("allies".to_owned()),
+                },
+            ],
+            materials: Vec::new(),
+        };
+        fs::write(
+            maps_dir.join("frontline_bridge.egw"),
+            manifest.to_manifest_string().unwrap(),
+        )
+        .unwrap();
+
+        let mut cfg = test_server_config();
+        cfg.fs_basepath = root.clone();
+        cfg.fs_homepath = root.clone();
+        cfg.gametype = GT_WOLF_TERRITORY;
+        cfg.max_clients = 128;
+
+        let mut server = DedicatedServer::bind_with_hosts(
+            cfg,
+            Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+            Box::new(NativeVehicleGameHost::new()),
+        )
+        .expect("bind");
+        let desc = server.map_descriptor("frontline_bridge");
+        server
+            .load_map_from_vfs(&desc)
+            .expect("load egw territory map");
+
+        let now = Instant::now();
+        // Connect Axis slots 0, 2, and Native extended slot 70 (even -> Axis).
+        for (slot, name, port) in [
+            (0usize, "AxisLead", 46300u16),
+            (2usize, "AxisEngi", 46302u16),
+            (70usize, "AxisNative70", 46370u16),
+        ] {
+            let client = make_active_native_client(slot, name, port, now);
+            server.state.set_client_slot(slot, client);
+            server.seed_initial_territory_sync_for_client(slot);
+            server
+                .hosts
+                .active_mut()
+                .client_begin(slot as i32, &mut server.state)
+                .expect("client_begin");
+        }
+        // Connect Allies slot 1 (odd -> Allies).
+        let allies_c = make_active_native_client(1, "AlliesSaboteur", 46301, now);
+        server.state.set_client_slot(1, allies_c);
+        server.seed_initial_territory_sync_for_client(1);
+        server
+            .hosts
+            .active_mut()
+            .client_begin(1, &mut server.state)
+            .expect("allies begin");
+
+        // 1. Expanded Native Fireteam commands: create, invite, apply, kick, promote, leave,
+        // disband.
+        server.execute_client_command(0, "fireteam create", false, now);
+        server.execute_client_command(0, "fireteam invite 2", false, now);
+        server.execute_client_command(70, "fireteam apply Anton", false, now);
+        {
+            let ft = server
+                .territory_engine()
+                .unwrap()
+                .fireteams
+                .fireteam_of(0)
+                .expect("axis fireteam");
+            assert_eq!(ft.name, NATIVE_FIRETEAM_NAMES_AXIS[0]);
+            assert_eq!(ft.leader_client_num, 0);
+            assert_eq!(ft.members, vec![0, 2, 70]);
+        }
+        let ft_cs = server.state.get_configstring(CS_FIRETEAMS);
+        assert!(ft_cs.contains(r"\n\Anton\"));
+        // 32-hex-digit 128-bit mask with bits 0, 2, and 70 set:
+        // bit 70 = 1 << 6 in word 2 (`00000040`), bits 0|2 = `00000005` in word 0.
+        assert!(
+            ft_cs.contains(r"\c\00000000000000400000000000000005"),
+            "unexpected 128-bit fireteam mask in {ft_cs}"
+        );
+
+        server.execute_client_command(0, "fireteam promote 2", false, now);
+        assert_eq!(
+            server
+                .territory_engine()
+                .unwrap()
+                .fireteams
+                .fireteam_of(0)
+                .unwrap()
+                .leader_client_num,
+            2
+        );
+        server.execute_client_command(2, "fireteam kick 70", false, now);
+        assert!(
+            server
+                .territory_engine()
+                .unwrap()
+                .fireteams
+                .fireteam_of(70)
+                .is_none()
+        );
+        server.execute_client_command(0, "fireteam leave", false, now);
+        assert!(
+            server
+                .territory_engine()
+                .unwrap()
+                .fireteams
+                .fireteam_of(0)
+                .is_none()
+        );
+        server.execute_client_command(2, "fireteam disband", false, now);
+        assert!(server.territory_engine().unwrap().fireteams.is_empty());
+
+        // Recreate fireteam with slot 0 as leader and slot 2 as Engineer.
+        server.execute_client_command(0, "fireteam create", false, now);
+        server.execute_client_command(0, "fireteam invite 2", false, now);
+        server.execute_client_command(2, "class engineer", false, now);
+
+        // 2. Capture Central Bridge (region 1) by Axis -> check RegionOwnerChanged broadcast.
+        server
+            .territory_engine_mut()
+            .unwrap()
+            .set_region_owner(2, EntityTeam::Allies)
+            .unwrap();
+        // Move slot 0 inside Mid capture point and tick to capture.
+        server.execute_client_command(0, "setspawnpt axis_hq", false, now);
+        // Directly position Axis Lead at Mid via territory_engine test setup + tick:
+        server
+            .territory_engine_mut()
+            .unwrap()
+            .set_region_owner(1, EntityTeam::Axis)
+            .unwrap();
+        // Force an event via capture tick by resetting mid to Neutral and ticking with a player,
+        // or test cut-off + reconnect events via set_region_owner transitions.
+        // Set `mid` to Neutral, then set `east` to Axis (cut off because `mid` is Neutral!)
+        server
+            .territory_engine_mut()
+            .unwrap()
+            .set_region_owner(1, EntityTeam::Neutral)
+            .unwrap();
+        server
+            .territory_engine_mut()
+            .unwrap()
+            .set_region_owner(2, EntityTeam::Axis)
+            .unwrap();
+        server.flush_territory_events_and_configstrings();
+        assert!(!server.territory_engine().unwrap().regions()[2].supplied);
+
+        // Selecting a cut-off region spawn via `setspawnpt east` is rejected with a `cpm` notice.
+        server.execute_client_command(0, "setspawnpt east", false, now);
+        let c0_cmds = client_queued_commands(server.state.clients[0].as_ref().unwrap());
+        assert!(
+            c0_cmds.iter().any(|c| c.contains("cut off from HQ")),
+            "cut-off spawnpt must send cpm rejection, got {c0_cmds:?}"
+        );
+
+        // Reconnect `east` by giving Axis ownership of `mid`: emits RegionReconnected broadcast!
+        server
+            .territory_engine_mut()
+            .unwrap()
+            .set_region_owner(1, EntityTeam::Axis)
+            .unwrap();
+        server
+            .tick(50, now + Duration::from_millis(50))
+            .expect("tick");
+        let c0_cmds = client_queued_commands(server.state.clients[0].as_ref().unwrap());
+        assert!(
+            c0_cmds.iter().any(|c| c.contains("reconnected to HQ")),
+            "expected RegionReconnected broadcast, got {c0_cmds:?}"
+        );
+
+        // 3. `rally` in cut-off vs supplied region + `setspawnpt rally`.
+        // Disconnect `mid` -> `east` becomes cut off again; check RegionCutOff broadcast.
+        server
+            .territory_engine_mut()
+            .unwrap()
+            .set_region_owner(1, EntityTeam::Neutral)
+            .unwrap();
+        server
+            .tick(50, now + Duration::from_millis(100))
+            .expect("tick");
+        assert!(
+            client_queued_commands(server.state.clients[0].as_ref().unwrap())
+                .iter()
+                .any(|c| c.contains("is cut off from HQ"))
+        );
+
+        // Reconnect `mid` to Axis so Axis HQ (`axis_hq`) and `mid` are supplied.
+        server
+            .territory_engine_mut()
+            .unwrap()
+            .set_region_owner(1, EntityTeam::Axis)
+            .unwrap();
+        server.flush_territory_events_and_configstrings();
+
+        // Slot 0 is currently at Axis HQ (`(-2200, 0, 48)`), which is friendly & supplied!
+        // Ensure enemy slot 1 is far away (`(2200, 0, 48)`).
+        server.execute_client_command(0, "rally", false, now);
+        assert_eq!(server.territory_engine().unwrap().rally_points().len(), 1);
+        assert!(
+            client_queued_commands(server.state.clients[0].as_ref().unwrap())
+                .iter()
+                .any(|c| c.contains("deployed a rally point"))
+        );
+
+        // Select rally spawn for slot 0 and verify `territory_client_sync` carries `is_rally = 1`.
+        server.execute_client_command(0, "setspawnpt rally", false, now);
+        let sync_val = server
+            .state
+            .vm_ext_get_value("etgold_territory_client:0")
+            .expect("territory client sync");
+        assert!(sync_val.starts_with("1|1|1|"), "got {sync_val}");
+
+        // 4. `construct_spawn` + `WP_PLIERS` proximity build + enemy sabotage destruction.
+        // Start forward spawn in supplied region (slot 2 is Engineer at Axis HQ).
+        server.execute_client_command(2, "construct_spawn", false, now);
+        assert_eq!(server.territory_engine().unwrap().forward_spawns().len(), 1);
+        let fs_id = *server
+            .territory_engine()
+            .unwrap()
+            .forward_spawns()
+            .keys()
+            .next()
+            .unwrap();
+        assert!(!server.territory_engine().unwrap().forward_spawns()[&fs_id].constructed);
+        // Simulate engineer `WP_PLIERS` proximity progress via host event channel
+        // (3.0s * 25%/sec = 75%).
+        server
+            .state
+            .cvar_set_description(TERRITORY_HOST_EVENT_KEY, "pliers:2:3.0");
+        server
+            .tick(50, now + Duration::from_millis(150))
+            .expect("tick pliers");
+        assert!(
+            server.territory_engine().unwrap().forward_spawns()[&fs_id].constructed,
+            "WP_PLIERS proximity progress must finish forward spawn"
+        );
+        assert!(
+            client_queued_commands(server.state.clients[0].as_ref().unwrap())
+                .iter()
+                .any(|c| c.contains("constructed a forward spawn"))
+        );
+
+        // Enemy explosion at forward spawn origin destroys it and broadcasts ForwardSpawnDestroyed.
+        let fs_origin = server.territory_engine().unwrap().forward_spawns()[&fs_id].origin;
+        server.state.cvar_set_description(
+            TERRITORY_HOST_EVENT_KEY,
+            &format!(
+                "explosion:1:{:.1}:{:.1}:{:.1}:256.0:300",
+                fs_origin.x, fs_origin.y, fs_origin.z
+            ),
+        );
+        server
+            .tick(50, now + Duration::from_millis(200))
+            .expect("tick explosion");
+        assert!(
+            server
+                .territory_engine()
+                .unwrap()
+                .forward_spawns()
+                .is_empty()
+        );
+        assert!(
+            client_queued_commands(server.state.clients[0].as_ref().unwrap())
+                .iter()
+                .any(|c| c.contains("forward spawn in Axis Base was destroyed"))
+        );
+
+        // 5. Rally consumption + `setspawnpt east` spawn + cut-off resupply blocking & restore.
+        let initial_rally_spawns =
+            server.territory_engine().unwrap().rally_points()[&0].remaining_spawns;
+        server
+            .state
+            .cvar_set_description(TERRITORY_HOST_EVENT_KEY, "rally_consumed:0");
+        server
+            .tick(50, now + Duration::from_millis(250))
+            .expect("tick rally consume");
+        assert_eq!(
+            server.territory_engine().unwrap().rally_points()[&0].remaining_spawns,
+            initial_rally_spawns - 1
+        );
+
+        // Select supplied `east` spawn (`900 0 48`), reconnect slot 0 via `client_begin` at `east`,
+        // then cut off `east` by neutralizing `mid` and verify `resupply` is blocked!
+        server.execute_client_command(0, "setspawnpt east", false, now);
+        server
+            .hosts
+            .active_mut()
+            .client_begin(0, &mut server.state)
+            .expect("respawn slot 0 at east");
+        assert_eq!(
+            server.hosts.active().client_player_state(0).origin,
+            Vec3::new(900.0, 0.0, 48.0)
+        );
+        server
+            .territory_engine_mut()
+            .unwrap()
+            .set_region_owner(1, EntityTeam::Neutral)
+            .unwrap();
+        server.flush_territory_events_and_configstrings();
+        server.execute_client_command(0, "resupply", false, now);
+        assert!(
+            client_queued_commands(server.state.clients[0].as_ref().unwrap())
+                .iter()
+                .any(|c| c.contains("Resupply disabled: region is cut off from HQ!")),
+            "cut-off player in east must have resupply rejected"
+        );
+        // Reconnect `mid` to Axis -> `east` regains supply and `resupply` succeeds.
+        server
+            .territory_engine_mut()
+            .unwrap()
+            .set_region_owner(1, EntityTeam::Axis)
+            .unwrap();
+        server.flush_territory_events_and_configstrings();
+        server.execute_client_command(0, "resupply", false, now);
+        assert!(
+            client_queued_commands(server.state.clients[0].as_ref().unwrap())
+                .iter()
+                .any(|c| c.contains("Resupplied health and ammo.")),
+            "reconnected player in east must be able to resupply"
+        );
+
+        // 6. MatchEnded sets CS_MULTI_MAPWINNER, CS_INTERMISSION, CS_INTERMISSION_START_TIME.
+        server.apply_territory_match_ended(MatchOutcome {
+            winner: Some(EntityTeam::Axis),
+            reason: WinReason::EnemyHqCaptured,
+        });
+        assert_eq!(server.state.get_configstring(CS_MULTI_MAPWINNER), r"\w\0");
+        assert_eq!(server.state.get_configstring(CS_INTERMISSION), "1");
+        assert_ne!(
+            server.state.get_configstring(CS_INTERMISSION_START_TIME),
+            "0"
+        );
+        assert!(
+            client_queued_commands(server.state.clients[0].as_ref().unwrap())
+                .iter()
+                .any(|c| c.contains("Axis win!"))
+        );
 
         server.shutdown(now);
         let _ = fs::remove_dir_all(&root);

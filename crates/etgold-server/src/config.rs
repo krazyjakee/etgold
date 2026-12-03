@@ -5,7 +5,10 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use etgold_net::{EtGoldServerMode, PORT_SERVER, SemVer};
+use etgold_net::{
+    EtGoldServerMode, MAX_SERVER_FOG_DIST, MAX_SERVER_VIEW_DIST, MIN_SERVER_FOG_DIST,
+    MIN_SERVER_VIEW_DIST, PORT_SERVER, SemVer,
+};
 use serde::{Deserialize, Serialize};
 
 /// Stock Classic client ceiling (Protocol 84 `MAX_CLIENTS`).
@@ -268,6 +271,36 @@ pub struct ServerConfig {
     pub zombie_timeout: Duration,
     /// Whether to advertise `etgold_mode` in `infoResponse` / `statusResponse` (`true` by default).
     pub advertise_etgold_info: bool,
+    /// Server-enforced minimum view / occluder distance in Quake units (`sv_minViewDist`, #54).
+    /// `0.0` disables enforcement; positive values clamp to
+    /// `MIN_SERVER_VIEW_DIST..=MAX_SERVER_VIEW_DIST`.
+    pub sv_min_view_dist: f32,
+    /// Server-enforced maximum fog visibility distance in Quake units (`sv_fogDist`, #54).
+    /// `0.0` disables enforcement; positive values clamp to
+    /// `MIN_SERVER_FOG_DIST..=MAX_SERVER_FOG_DIST`.
+    pub sv_fog_dist: f32,
+}
+
+/// Normalize a `sv_minViewDist` value (`<= 0.0` or non-finite -> `0.0` unset, positive -> clamped
+/// to `MIN_SERVER_VIEW_DIST..=MAX_SERVER_VIEW_DIST`).
+#[must_use]
+pub fn normalize_server_view_dist(raw: f32) -> f32 {
+    if !raw.is_finite() || raw <= 0.0 {
+        0.0
+    } else {
+        raw.clamp(MIN_SERVER_VIEW_DIST, MAX_SERVER_VIEW_DIST)
+    }
+}
+
+/// Normalize a `sv_fogDist` value (`<= 0.0` or non-finite -> `0.0` unset, positive -> clamped to
+/// `MIN_SERVER_FOG_DIST..=MAX_SERVER_FOG_DIST`).
+#[must_use]
+pub fn normalize_server_fog_dist(raw: f32) -> f32 {
+    if !raw.is_finite() || raw <= 0.0 {
+        0.0
+    } else {
+        raw.clamp(MIN_SERVER_FOG_DIST, MAX_SERVER_FOG_DIST)
+    }
 }
 
 impl Default for ServerConfig {
@@ -309,6 +342,8 @@ impl Default for ServerConfig {
             client_timeout: Duration::from_secs(DEFAULT_SV_TIMEOUT_SECS),
             zombie_timeout: Duration::from_secs(DEFAULT_SV_ZOMBIETIME_SECS),
             advertise_etgold_info: true,
+            sv_min_view_dist: 0.0,
+            sv_fog_dist: 0.0,
         }
     }
 }
@@ -403,6 +438,34 @@ impl ServerConfig {
     pub fn frame_duration(&self) -> Duration {
         let fps = self.sv_fps.clamp(1, 125);
         Duration::from_millis((1000 / u64::from(fps)).max(1))
+    }
+
+    /// Return the clamped server-enforced minimum view distance (`sv_minViewDist`), if active.
+    #[must_use]
+    pub fn effective_sv_min_view_dist(&self) -> Option<f32> {
+        let normalized = normalize_server_view_dist(self.sv_min_view_dist);
+        (normalized > 0.0).then_some(normalized)
+    }
+
+    /// Return the clamped server-enforced maximum fog distance (`sv_fogDist`), if active.
+    #[must_use]
+    pub fn effective_sv_fog_dist(&self) -> Option<f32> {
+        let normalized = normalize_server_fog_dist(self.sv_fog_dist);
+        (normalized > 0.0).then_some(normalized)
+    }
+
+    /// Compute the effective server view distance for interest filtering (`ObserverView`) starting
+    /// from `default_dist`: `sv_minViewDist` raises the floor and `sv_fogDist` caps the ceiling.
+    #[must_use]
+    pub fn effective_view_distance(&self, default_dist: f32) -> f32 {
+        let mut dist = default_dist;
+        if let Some(min_view) = self.effective_sv_min_view_dist() {
+            dist = dist.max(min_view);
+        }
+        if let Some(fog_dist) = self.effective_sv_fog_dist() {
+            dist = dist.min(fog_dist);
+        }
+        dist
     }
 
     /// Build a [`MapDescriptor`] for `map_name` using this server's configured limits and gametype.
@@ -584,5 +647,33 @@ mod tests {
         assert_eq!(cfg.initial_cvars.len(), 1);
         assert_eq!(cfg.initial_cvars[0].1, "20");
         assert_eq!(cfg.initial_cvars[0].2, 0x0005);
+    }
+
+    #[test]
+    fn server_view_and_fog_dist_clamp_and_combine() {
+        let mut cfg = ServerConfig::default();
+        assert_eq!(cfg.sv_min_view_dist, 0.0);
+        assert_eq!(cfg.sv_fog_dist, 0.0);
+        assert_eq!(cfg.effective_sv_min_view_dist(), None);
+        assert_eq!(cfg.effective_sv_fog_dist(), None);
+        assert_eq!(cfg.effective_view_distance(16_384.0), 16_384.0);
+
+        cfg.sv_min_view_dist = 10.0;
+        cfg.sv_fog_dist = 100_000.0;
+        assert_eq!(cfg.effective_sv_min_view_dist(), Some(MIN_SERVER_VIEW_DIST));
+        assert_eq!(cfg.effective_sv_fog_dist(), Some(MAX_SERVER_FOG_DIST));
+
+        cfg.sv_min_view_dist = 24_000.0;
+        cfg.sv_fog_dist = 0.0;
+        assert_eq!(cfg.effective_view_distance(16_384.0), 24_000.0);
+
+        cfg.sv_min_view_dist = 2_048.0;
+        cfg.sv_fog_dist = 6_000.0;
+        assert_eq!(cfg.effective_view_distance(16_384.0), 6_000.0);
+
+        cfg.sv_min_view_dist = f32::NAN;
+        cfg.sv_fog_dist = -100.0;
+        assert_eq!(cfg.effective_sv_min_view_dist(), None);
+        assert_eq!(cfg.effective_sv_fog_dist(), None);
     }
 }

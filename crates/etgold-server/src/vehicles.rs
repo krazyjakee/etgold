@@ -23,7 +23,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use etgold_net::{
-    EntityState, NATIVE_MAX_CLIENTS, PlayerState, PlayerVehicleSeat, VehicleNetState,
+    EntityState, MAX_WEAPONS, NATIVE_MAX_CLIENTS, PlayerState, PlayerVehicleSeat, VehicleNetState,
     WIRE_MAX_VEHICLE_SEATS, angle2short, buttons, encode_entity_vehicle_seat,
     encode_player_vehicle_seat, player_configstring_index, short2angle,
 };
@@ -60,6 +60,36 @@ pub const VEHICLE_REPAIR_HP_PER_SEC: f32 = 40.0;
 
 /// W:ET `WP_PLIERS` weapon ID used for engineer wrench repair.
 pub const WP_PLIERS: i32 = 29;
+
+/// ET:Legacy `WP_PLIERS` weapon ID in `bg_public.h`.
+const WP_PLIERS_ETLEGACY: i32 = 21;
+
+/// W:ET `WP_GRENADE_LAUNCHER` weapon ID.
+const WP_GRENADE_LAUNCHER: i32 = 4;
+
+/// W:ET `WP_PANZERFAUST` weapon ID.
+const WP_PANZERFAUST: i32 = 5;
+
+/// W:ET `WP_GRENADE_PINEAPPLE` weapon ID.
+const WP_GRENADE_PINEAPPLE: i32 = 9;
+
+/// W:ET `WP_DYNAMITE` weapon ID.
+const WP_DYNAMITE: i32 = 15;
+
+/// W:ET `WP_SATCHEL` weapon ID.
+const WP_SATCHEL: i32 = 27;
+
+/// Default reserve infantry ammo seeded on spawn/respawn.
+const DEFAULT_INFANTRY_RESERVE_AMMO: i16 = 90;
+
+/// Maximum reserve infantry ammo allowed when resupplying.
+const MAX_INFANTRY_RESERVE_AMMO: i16 = 180;
+
+/// Internal bridge channel key for sending territory host events to `DedicatedServer`.
+const TERRITORY_HOST_EVENT_KEY: &str = "__etgold_territory_event";
+
+/// Internal bridge query prefix for syncing per-client territory spawn/supply state.
+const TERRITORY_CLIENT_SYNC_PREFIX: &str = "etgold_territory_client:";
 
 /// W:ET `PC_SOLDIER` player class ID (`0`).
 const PC_SOLDIER: i32 = 0;
@@ -684,6 +714,29 @@ fn encode_box_solid(mins: Vec3, maxs: Vec3) -> i32 {
     (zu << 16) | (zd << 8) | x
 }
 
+fn active_ammo_slot(wire_ps: &PlayerState) -> usize {
+    usize::try_from(wire_ps.weapon)
+        .ok()
+        .filter(|&w| w > 0 && w < MAX_WEAPONS)
+        .unwrap_or(1)
+}
+
+fn seed_spawn_ammo(pm_ps: &mut PmovePlayerState, wire_ps: &mut PlayerState) {
+    let slot = active_ammo_slot(wire_ps);
+    pm_ps.ammo[slot] = i32::from(DEFAULT_INFANTRY_RESERVE_AMMO);
+    wire_ps.ammo[slot] = DEFAULT_INFANTRY_RESERVE_AMMO;
+}
+
+/// Returns `(trace_range, splash_radius, damage)` for explosive infantry weapons.
+const fn explosive_weapon_params(weapon_id: i32) -> Option<(f32, f32, i32)> {
+    match weapon_id {
+        WP_DYNAMITE | WP_SATCHEL => Some((192.0, 256.0, 300)),
+        WP_PANZERFAUST => Some((VEHICLE_WEAPON_MAX_RANGE, 200.0, 200)),
+        WP_GRENADE_LAUNCHER | WP_GRENADE_PINEAPPLE => Some((768.0, 180.0, 150)),
+        _ => None,
+    }
+}
+
 /// Delay (ms) before a killed player respawns at their motor pool in Tank Arena.
 const PLAYER_RESPAWN_DELAY_MS: i32 = 3_000;
 
@@ -889,6 +942,9 @@ pub struct NativeVehicleGameHost {
     players: HashMap<i32, NativePlayer>,
     vehicles: Vec<ServerVehicle>,
     player_spawns: Vec<PlayerSpawnDef>,
+    preferred_spawns: HashMap<i32, (Vec3, f32, bool)>,
+    supplied_clients: HashMap<i32, bool>,
+    pending_territory_events: Vec<String>,
     pmove_config: PmoveConfig,
     vmove_config: VmoveConfig,
     last_frame_time: i32,
@@ -912,6 +968,9 @@ impl NativeVehicleGameHost {
             players: HashMap::new(),
             vehicles: Vec::new(),
             player_spawns: Vec::new(),
+            preferred_spawns: HashMap::new(),
+            supplied_clients: HashMap::new(),
+            pending_territory_events: Vec::new(),
             pmove_config: native_pmove_config(),
             vmove_config: VmoveConfig::default(),
             last_frame_time: 0,
@@ -968,6 +1027,133 @@ impl NativeVehicleGameHost {
             p.player_class = player_class;
             p.pm_ps.stats[STAT_PLAYER_CLASS] = player_class;
             p.wire_ps.stats[STAT_PLAYER_CLASS] = player_class as i16;
+        }
+    }
+
+    /// Override `client_num`'s preferred respawn origin (from territory, forward, or rally spawn
+    /// selection, #53). Passing `None` restores default map spawn selection.
+    pub fn set_preferred_spawn_origin(&mut self, client_num: i32, origin: Option<Vec3>) {
+        match origin {
+            Some(pos) => {
+                let yaw = self
+                    .preferred_spawns
+                    .get(&client_num)
+                    .map_or(0.0, |&(_, y, _)| y);
+                self.preferred_spawns.insert(client_num, (pos, yaw, false));
+            }
+            None => {
+                self.preferred_spawns.remove(&client_num);
+            }
+        }
+    }
+
+    /// Override `client_num`'s preferred respawn `(origin, yaw_deg)` and mark whether it targets
+    /// a squad rally point (whose charge is consumed on respawn, #53).
+    pub fn set_preferred_spawn(
+        &mut self,
+        client_num: i32,
+        spawn: Option<(Vec3, f32)>,
+        is_rally: bool,
+    ) {
+        match spawn {
+            Some((pos, yaw)) => {
+                self.preferred_spawns
+                    .insert(client_num, (pos, yaw, is_rally));
+            }
+            None => {
+                self.preferred_spawns.remove(&client_num);
+            }
+        }
+    }
+
+    /// Set whether `client_num` is currently inside an HQ-supplied region (#53).
+    ///
+    /// Players in cut-off regions (`supplied == false`) cannot resupply ammo or health until
+    /// reconnected to HQ.
+    pub fn set_client_supplied(&mut self, client_num: i32, supplied: bool) {
+        self.supplied_clients.insert(client_num, supplied);
+    }
+
+    /// Return whether `client_num` is currently marked as HQ-supplied (defaults to `true`).
+    #[must_use]
+    pub fn client_supplied(&self, client_num: i32) -> bool {
+        self.supplied_clients
+            .get(&client_num)
+            .copied()
+            .unwrap_or(true)
+    }
+
+    /// Attempt to resupply `client_num`'s health and reserve ammo.
+    ///
+    /// Returns `false` when the player is absent, dead, or inside a cut-off territory region
+    /// (`!supplied`).
+    pub fn resupply_player(&mut self, client_num: i32, health_gain: i32, ammo_gain: i32) -> bool {
+        if !self.client_supplied(client_num) {
+            return false;
+        }
+        let Some(p) = self.players.get_mut(&client_num) else {
+            return false;
+        };
+        if p.health <= 0 {
+            return false;
+        }
+        if health_gain > 0 {
+            p.health = (p.health + health_gain).min(100);
+            p.wire_ps.stats[STAT_HEALTH] = p.health as i16;
+        }
+        if ammo_gain > 0 {
+            let slot = active_ammo_slot(&p.wire_ps);
+            let cur = i32::from(p.wire_ps.ammo[slot]);
+            let next = (cur + ammo_gain).min(i32::from(MAX_INFANTRY_RESERVE_AMMO));
+            p.wire_ps.ammo[slot] = next as i16;
+            p.pm_ps.ammo[slot] = next;
+        }
+        true
+    }
+
+    fn sync_territory_client_from_bridge(
+        &mut self,
+        client_num: i32,
+        engine: &dyn GameEngineBridge,
+    ) {
+        let Some(encoded) =
+            engine.vm_ext_get_value(&format!("{TERRITORY_CLIENT_SYNC_PREFIX}{client_num}"))
+        else {
+            return;
+        };
+        let mut parts = encoded.split('|');
+        let supplied = parts.next().is_some_and(|v| v != "0");
+        let has_spawn = parts.next().is_some_and(|v| v == "1");
+        let is_rally = parts.next().is_some_and(|v| v == "1");
+        self.set_client_supplied(client_num, supplied);
+        if has_spawn
+            && let (Some(x), Some(y), Some(z), Some(yaw)) = (
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+            )
+            && x.is_finite()
+            && y.is_finite()
+            && z.is_finite()
+            && yaw.is_finite()
+        {
+            self.set_preferred_spawn(client_num, Some((Vec3::new(x, y, z), yaw)), is_rally);
+        } else {
+            self.set_preferred_spawn(client_num, None, false);
+        }
+    }
+
+    fn sync_all_territory_clients_from_bridge(&mut self, engine: &dyn GameEngineBridge) {
+        let cids: Vec<i32> = self.players.keys().copied().collect();
+        for cid in cids {
+            self.sync_territory_client_from_bridge(cid, engine);
+        }
+    }
+
+    fn flush_territory_events(&mut self, engine: &mut dyn GameEngineBridge) {
+        for event in self.pending_territory_events.drain(..) {
+            engine.cvar_set_description(TERRITORY_HOST_EVENT_KEY, &event);
         }
     }
 
@@ -1423,6 +1609,9 @@ impl NativeVehicleGameHost {
     }
 
     fn pick_spawn_for(&self, client_num: i32, team: EntityTeam) -> (Vec3, f32) {
+        if let Some(&(origin, yaw_deg, _)) = self.preferred_spawns.get(&client_num) {
+            return (origin, yaw_deg);
+        }
         let team_spawns: Vec<&PlayerSpawnDef> = self
             .player_spawns
             .iter()
@@ -1532,13 +1721,18 @@ impl NativeVehicleGameHost {
         // embedded in the impacted surface.
         let impact_vis = impact - dir * 2.0;
 
+        let splash_r = spec.main_cannon_splash_radius.max(1.0);
+        self.pending_territory_events.push(format!(
+            "explosion:{shooter_client}:{:.2}:{:.2}:{:.2}:{splash_r:.1}:{}",
+            impact.x, impact.y, impact.z, spec.main_cannon_damage
+        ));
+
         let shooter_team = self
             .players
             .get(&shooter_client)
             .map_or(EntityTeam::Neutral, |p| p.team);
 
         // Direct + explosive splash damage to enemy vehicles in radius (excluding self/friendlies).
-        let splash_r = spec.main_cannon_splash_radius.max(1.0);
         let pad = Vec3::splat(splash_r + 128.0);
         let mut candidate_indices: Vec<usize> = world
             .entities_in_box(impact - pad, impact + pad, 64)
@@ -1920,6 +2114,8 @@ impl NativeVehicleGameHost {
             p.pm_ps.velocity = Vec3::ZERO;
             p.wire_ps.velocity = Vec3::ZERO;
             p.respawn_at_ms = level_time.saturating_add(PLAYER_RESPAWN_DELAY_MS);
+            self.pending_territory_events
+                .push(format!("player_died:{client_num}"));
         }
     }
 
@@ -1931,6 +2127,10 @@ impl NativeVehicleGameHost {
         else {
             return;
         };
+        let used_rally = self
+            .preferred_spawns
+            .get(&client_num)
+            .is_some_and(|&(_, _, is_rally)| is_rally);
         let (origin, yaw_deg) = self.pick_spawn_for(client_num, team);
         let target_angles = Vec3::new(0.0, yaw_deg, 0.0);
         let (delta_wire, delta_deg) = compute_delta_angles(target_angles, raw_angles);
@@ -1951,8 +2151,13 @@ impl NativeVehicleGameHost {
             p.wire_ps.delta_angles = delta_wire;
             p.wire_ps.cur_weap_heat = 0;
             p.wire_ps.stats[STAT_HEALTH] = 100;
+            seed_spawn_ammo(&mut p.pm_ps, &mut p.wire_ps);
             p.last_aim_angles = target_angles;
             encode_player_vehicle_seat(&mut p.wire_ps, None);
+        }
+        if used_rally {
+            self.pending_territory_events
+                .push(format!("rally_consumed:{client_num}"));
         }
     }
 
@@ -1999,6 +2204,9 @@ impl GameHost for NativeVehicleGameHost {
             engine.unlink_entity(v.entity_num);
         }
         self.players.clear();
+        self.preferred_spawns.clear();
+        self.supplied_clients.clear();
+        self.pending_territory_events.clear();
         self.sound_events.clear();
         self.combat_events.clear();
         self.votes.reset(engine);
@@ -2025,6 +2233,9 @@ impl GameHost for NativeVehicleGameHost {
             engine.unlink_entity(v.entity_num);
         }
         self.players.clear();
+        self.preferred_spawns.clear();
+        self.supplied_clients.clear();
+        self.pending_territory_events.clear();
         self.sound_events.clear();
         self.combat_events.clear();
         self.last_frame_time = 0;
@@ -2046,6 +2257,7 @@ impl GameHost for NativeVehicleGameHost {
         client_num: i32,
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
+        self.sync_territory_client_from_bridge(client_num, engine);
         let team = if client_num % 2 == 0 {
             EntityTeam::Axis
         } else {
@@ -2076,6 +2288,7 @@ impl GameHost for NativeVehicleGameHost {
         };
         wire_ps.stats[STAT_HEALTH] = 100;
         wire_ps.stats[STAT_PLAYER_CLASS] = PC_SOLDIER as i16;
+        seed_spawn_ammo(&mut pm_ps, &mut wire_ps);
         // `ps.persistant[PERS_TEAM]`: clients treat a player without a team as a spectator.
         wire_ps.persistant[PERS_TEAM] = team_to_wire(team) as i16;
 
@@ -2125,6 +2338,8 @@ impl GameHost for NativeVehicleGameHost {
         let world = engine.collision_world();
         self.exit_vehicle(client_num, world);
         self.players.remove(&client_num);
+        self.preferred_spawns.remove(&client_num);
+        self.supplied_clients.remove(&client_num);
         if let Some(cs_idx) = usize::try_from(client_num)
             .ok()
             .and_then(player_configstring_index)
@@ -2273,6 +2488,18 @@ impl GameHost for NativeVehicleGameHost {
                 }
             } else {
                 engine.send_server_command(-1, &format!("chat \"{name}: {safe}\""));
+            }
+        } else if cmd.eq_ignore_ascii_case("resupply") {
+            self.sync_territory_client_from_bridge(client_num, engine);
+            if !self.client_supplied(client_num) {
+                engine.send_server_command(
+                    client_num,
+                    "cpm \"Resupply disabled: region is cut off from HQ!\"",
+                );
+            } else if self.resupply_player(client_num, 25, 30) {
+                engine.send_server_command(client_num, "cpm \"Resupplied health and ammo.\"");
+            } else {
+                engine.send_server_command(client_num, "cpm \"Cannot resupply right now.\"");
             }
         }
         Ok(())
@@ -2449,6 +2676,7 @@ impl GameHost for NativeVehicleGameHost {
                 }
                 _ => {}
             }
+            self.flush_territory_events(engine);
             return Ok(());
         }
 
@@ -2484,18 +2712,23 @@ impl GameHost for NativeVehicleGameHost {
             player.wire_ps.weapon = i32::from(cmd.weapon);
         }
 
-        // Unseated `+attack`: Engineer pliers/wrench repair for `WP_PLIERS`, or basic hitscan
-        // infantry weapon firing for all other weapons (#73).
+        // Unseated `+attack`: Engineer pliers/wrench repair for `WP_PLIERS`, explosive sabotage
+        // cues, or basic hitscan infantry weapon firing for all other weapons (#73, #53).
         if attack_down {
-            if i32::from(cmd.weapon) == WP_PLIERS {
+            let weapon_id = i32::from(cmd.weapon);
+            if weapon_id == WP_PLIERS || weapon_id == WP_PLIERS_ETLEGACY {
                 if dt_ms > 0 {
+                    let dt_secs = (dt_ms as f32) * 0.001;
                     let world = engine.collision_world();
-                    let _ = self.repair_nearest_vehicle(
-                        client_num,
-                        (dt_ms as f32) * 0.001,
-                        server_time,
-                        world,
-                    );
+                    let _ = self.repair_nearest_vehicle(client_num, dt_secs, server_time, world);
+                    if self
+                        .players
+                        .get(&client_num)
+                        .is_some_and(|p| p.player_class == PC_ENGINEER)
+                    {
+                        self.pending_territory_events
+                            .push(format!("pliers:{client_num}:{dt_secs:.4}"));
+                    }
                 }
             } else if let Some((eye_origin, viewangles)) = self
                 .players
@@ -2513,18 +2746,37 @@ impl GameHost for NativeVehicleGameHost {
                         server_time.saturating_add(PASSENGER_WEAPON_INTERVAL_MS);
                 }
                 let (dir, _, _) = angle_vectors(viewangles);
+                let dir = dir.normalize_or_zero();
                 let world = engine.collision_world();
-                self.apply_hitscan_ray(
-                    client_num,
-                    client_num,
-                    eye_origin,
-                    dir.normalize_or_zero(),
-                    PASSENGER_WEAPON_DAMAGE,
-                    server_time,
-                    world,
-                );
+                if let Some((range, radius, damage)) = explosive_weapon_params(weapon_id) {
+                    let tr = world.trace_world_and_entities(
+                        eye_origin,
+                        eye_origin + dir * range,
+                        Vec3::ZERO,
+                        Vec3::ZERO,
+                        client_num,
+                        MASK_SHOT,
+                        false,
+                    );
+                    let impact = tr.end_pos;
+                    self.pending_territory_events.push(format!(
+                        "explosion:{client_num}:{:.2}:{:.2}:{:.2}:{radius:.1}:{damage}",
+                        impact.x, impact.y, impact.z
+                    ));
+                } else {
+                    self.apply_hitscan_ray(
+                        client_num,
+                        client_num,
+                        eye_origin,
+                        dir,
+                        PASSENGER_WEAPON_DAMAGE,
+                        server_time,
+                        world,
+                    );
+                }
             }
         }
+        self.flush_territory_events(engine);
 
         Ok(())
     }
@@ -2538,6 +2790,7 @@ impl GameHost for NativeVehicleGameHost {
         let dt_secs = (dt_ms as f32) * 0.001;
         self.last_frame_time = level_time;
         self.sound_events.clear();
+        self.sync_all_territory_clients_from_bridge(engine);
 
         // Respawn dead players once their respawn timer expires.
         let to_respawn: Vec<i32> = self
@@ -2635,6 +2888,7 @@ impl GameHost for NativeVehicleGameHost {
         }
 
         self.votes.tick(level_time, self.players.len(), engine);
+        self.flush_territory_events(engine);
         Ok(())
     }
 
@@ -2708,6 +2962,8 @@ mod tests {
         argv: Vec<String>,
         configstrings: HashMap<u16, String>,
         server_commands: Vec<(i32, String)>,
+        territory_sync: HashMap<i32, String>,
+        territory_events: Vec<String>,
         link_entity_calls: usize,
     }
 
@@ -2720,6 +2976,8 @@ mod tests {
                 argv: Vec::new(),
                 configstrings: HashMap::new(),
                 server_commands: Vec::new(),
+                territory_sync: HashMap::new(),
+                territory_events: Vec::new(),
                 link_entity_calls: 0,
             }
         }
@@ -2831,6 +3089,16 @@ mod tests {
         }
         fn fatal_error(&self) -> Option<&str> {
             None
+        }
+        fn cvar_set_description(&mut self, name: &str, description: &str) {
+            if name == TERRITORY_HOST_EVENT_KEY {
+                self.territory_events.push(description.to_owned());
+            }
+        }
+        fn vm_ext_get_value(&self, key: &str) -> Option<String> {
+            key.strip_prefix(TERRITORY_CLIENT_SYNC_PREFIX)
+                .and_then(|s| s.parse::<i32>().ok())
+                .and_then(|cid| self.territory_sync.get(&cid).cloned())
         }
     }
 
@@ -3695,5 +3963,86 @@ mod tests {
         let drained = dyn_host.drain_combat_events();
         assert!(!drained.is_empty());
         assert!(dyn_host.drain_combat_events().is_empty());
+    }
+
+    #[test]
+    fn territory_preferred_spawn_rally_consumption_and_cutoff_resupply_blocking() {
+        let mut bridge = TestBridge::new(tank_arena_test_world());
+        let mut host = NativeVehicleGameHost::new();
+        host.init(0, 1, false, &mut bridge).expect("init");
+        host.client_begin(0, &mut bridge).expect("client 0");
+
+        // Preferred rally spawn overrides default map spawn on respawn and emits `rally_consumed`.
+        let rally_origin = Vec3::new(128.0, -256.0, 40.0);
+        host.set_preferred_spawn(0, Some((rally_origin, 90.0)), true);
+        host.kill_player(0, 100, bridge.collision_world());
+        host.run_frame(100 + PLAYER_RESPAWN_DELAY_MS, &mut bridge)
+            .expect("respawn at rally");
+        let ps = host.client_player_state(0);
+        assert_eq!(ps.origin, rally_origin);
+        assert_eq!(ps.viewangles.y, 90.0);
+        assert!(
+            bridge
+                .territory_events
+                .iter()
+                .any(|ev| ev == "player_died:0")
+        );
+        assert!(
+            bridge
+                .territory_events
+                .iter()
+                .any(|ev| ev == "rally_consumed:0")
+        );
+
+        // Cut-off (`supplied == false`) blocks both direct `resupply_player` and `resupply` cmd.
+        if let Some(p0) = host.players.get_mut(&0) {
+            p0.health = 50;
+            p0.wire_ps.stats[STAT_HEALTH] = 50;
+            p0.wire_ps.ammo[1] = 20;
+            p0.pm_ps.ammo[1] = 20;
+        }
+        host.set_client_supplied(0, false);
+        assert!(!host.resupply_player(0, 25, 30));
+        bridge.server_commands.clear();
+        bridge.set_argv(&["resupply"]);
+        host.client_command(0, &mut bridge)
+            .expect("resupply blocked");
+        assert_eq!(host.player_health(0), Some(50));
+        assert_eq!(host.client_player_state(0).ammo[1], 20);
+        assert!(
+            bridge
+                .server_commands
+                .iter()
+                .any(|(dst, cmd)| *dst == 0 && cmd.contains("cut off from HQ"))
+        );
+
+        // Reconnecting (`supplied == true`) restores health & ammo resupply.
+        host.set_client_supplied(0, true);
+        assert!(host.resupply_player(0, 25, 30));
+        assert_eq!(host.player_health(0), Some(75));
+        assert_eq!(host.client_player_state(0).ammo[1], 50);
+
+        // Bridge sync overrides preferred spawn & supplied state cleanly during `run_frame`.
+        let forward_origin = Vec3::new(-300.0, 200.0, 32.0);
+        bridge.territory_sync.insert(
+            0,
+            format!(
+                "0|1|0|{:.1}|{:.1}|{:.1}|180.0",
+                forward_origin.x, forward_origin.y, forward_origin.z
+            ),
+        );
+        bridge.territory_events.clear();
+        host.kill_player(0, 5000, bridge.collision_world());
+        host.run_frame(5000 + PLAYER_RESPAWN_DELAY_MS, &mut bridge)
+            .expect("respawn at forward");
+        assert_eq!(host.client_player_state(0).origin, forward_origin);
+        assert!(!host.client_supplied(0));
+        assert!(
+            !bridge
+                .territory_events
+                .iter()
+                .any(|ev| ev == "rally_consumed:0"),
+            "forward spawn must not emit rally_consumed"
+        );
     }
 }
