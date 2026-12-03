@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
+use etgold_cgame::bg_public::ET_PLAYER;
 use etgold_cgame::{
     CGameRenderEvent, CGameState, CGameVoiceChat, LOC_VCHAT, PlayerClass, Team, VoiceChatMode,
 };
@@ -22,8 +23,10 @@ pub const ALLIES_VOICE_SCRIPT: &str = "scripts/wm_allies_chat.voice";
 pub const MAX_VOICE_SOUNDS: usize = 64;
 /// Default `cg_voiceSpriteTime` in ms.
 pub const DEFAULT_VOICE_SPRITE_TIME_MS: i32 = 6000;
-/// `MAX_CLIENTS`: entity numbers below this are player bodies.
+/// `MAX_CLIENTS`: entity numbers below this are classic player bodies.
 const MAX_CLIENTS: i32 = etgold_cgame::MAX_CLIENTS as i32;
+/// `NATIVE_MAX_CLIENTS`: entity numbers below this can be player bodies in `EtGoldNative`.
+const NATIVE_MAX_CLIENTS: i32 = etgold_net::NATIVE_MAX_CLIENTS as i32;
 /// Distance (ET units, ~25 m) within which a visible sender's voice chat comes from their body
 /// instead of the radio (`cg_voiceChatsPositional`).
 pub const VOICE_NEARBY_RADIUS: f32 = 1000.0;
@@ -220,7 +223,7 @@ pub fn sender_body_in_view(
     sender: i32,
     viewed_client: i32,
 ) -> Option<SenderBody> {
-    if !(0..MAX_CLIENTS).contains(&sender) || sender == viewed_client {
+    if !(0..NATIVE_MAX_CLIENTS).contains(&sender) || sender == viewed_client {
         return None;
     }
     let mut view = None;
@@ -229,8 +232,13 @@ pub fn sender_body_in_view(
         match ev {
             CGameRenderEvent::CameraUpdate { origin, .. } => view = Some(*origin),
             CGameRenderEvent::EntitySync {
-                entity_num, origin, ..
-            } if *entity_num == sender => body = Some(*origin),
+                entity_num,
+                origin,
+                e_type,
+                ..
+            } if *entity_num == sender && (sender < MAX_CLIENTS || *e_type == ET_PLAYER) => {
+                body = Some(*origin);
+            }
             _ => {}
         }
     }
@@ -520,6 +528,25 @@ Medic
         assert!(sender_body_in_view(&render, 7, 0).is_none());
         assert!(sender_body_in_view(&render, 100, 0).is_none());
         assert!(sender_body_in_view(&render[1..], 3, 0).is_none());
+
+        // Native slots 64..128 resolve when their EntitySync is an `ET_PLAYER`, not a mover.
+        let native_render = [
+            camera(glam::Vec3::ZERO),
+            body(75, glam::Vec3::new(300.0, 400.0, 0.0)),
+            CGameRenderEvent::EntitySync {
+                entity_num: 76,
+                origin: glam::Vec3::new(100.0, 0.0, 0.0),
+                angles_deg: glam::Vec3::ZERO,
+                inline_model: None,
+                model_path: None,
+                weapon: None,
+                e_type: 0,
+            },
+            body(128, glam::Vec3::new(100.0, 0.0, 0.0)),
+        ];
+        assert!(sender_body_in_view(&native_render, 75, 0).is_some());
+        assert!(sender_body_in_view(&native_render, 76, 0).is_none());
+        assert!(sender_body_in_view(&native_render, 128, 0).is_none());
 
         let mut ev =
             event(VoiceChatMode::All, "Medic", 0.0, Team::Allies).with_sender_body(Some(near));

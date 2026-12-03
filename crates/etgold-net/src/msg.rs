@@ -9,7 +9,7 @@
 //!   - Remaining byte-aligned bits (`8`, `16`, `24`, `32`): Huffman-coded per byte via [`msg_huffman_codec`].
 
 use crate::error::NetError;
-use crate::huffman::{StaticHuffCodec, get_bit, msg_huffman_codec, put_bit};
+use crate::huffman::{StaticHuffCodec, get_bit, msg_huffman_codec};
 
 /// Maximum `MSG_ReadString` / `MSG_WriteString` length (`MAX_STRING_CHARS`).
 pub const MAX_STRING_CHARS: usize = 1024;
@@ -124,6 +124,41 @@ impl MsgWriter {
         self.data
     }
 
+    /// Write a single bit (`0` or `1`) in bitstream mode (`MSG_WriteBits(msg, bit, 1)`).
+    ///
+    /// Bit-identical to `write_bits(i32::from(bit), 1)` without width validation or loop overhead
+    /// on hot delta-compression paths.
+    #[inline]
+    pub fn write_bit(&mut self, bit: bool) -> Result<(), NetError> {
+        if self.overflowed {
+            return Err(NetError::BufferOverflow { max: self.maxsize });
+        }
+        if self.oob {
+            return Err(NetError::InvalidBitCount(1));
+        }
+        let pos = self.bit;
+        let max_bits = self.maxsize << 3;
+        if pos + 1 >= max_bits {
+            self.overflowed = true;
+            return Err(NetError::BufferOverflow { max: self.maxsize });
+        }
+        let byte_idx = pos >> 3;
+        let bit_idx = pos & 7;
+        let b = u8::from(bit);
+        if bit_idx == 0 {
+            self.data[byte_idx] = b;
+        } else {
+            self.data[byte_idx] |= b << bit_idx;
+        }
+        let end = pos + 1;
+        self.bit = end;
+        if (end & 7) == 0 {
+            self.data[end >> 3] = 0;
+        }
+        self.cursize = (end >> 3) + 1;
+        Ok(())
+    }
+
     /// Write `bits` bits of `value` (`MSG_WriteBits`).
     ///
     /// - `bits == 0` writes all 32 IEEE-754 float bits.
@@ -185,14 +220,28 @@ impl MsgWriter {
 
         if (width & 7) != 0 {
             let nbits = width & 7;
-            if self.bit + nbits > max_bits {
+            let pos = self.bit;
+            let end = pos + nbits;
+            if end >= max_bits {
                 self.overflowed = true;
                 return Err(NetError::BufferOverflow { max: self.maxsize });
             }
-            for _ in 0..nbits {
-                put_bit((uval & 1) as u8, &mut self.data, &mut self.bit);
-                uval >>= 1;
+            // Pack all `nbits` (1..=7) LSB-first in a single shifted write across at most 2 bytes,
+            // overwriting fresh byte boundaries to clear any stale bytes left after `reset()`.
+            let low_bits = (uval & ((1u32 << nbits) - 1)) as u16;
+            let byte_idx = pos >> 3;
+            let bit_idx = pos & 7;
+            let shifted = low_bits << bit_idx;
+            if bit_idx == 0 {
+                self.data[byte_idx] = shifted as u8;
+            } else {
+                self.data[byte_idx] |= shifted as u8;
             }
+            if bit_idx + nbits > 8 {
+                self.data[byte_idx + 1] = (shifted >> 8) as u8;
+            }
+            self.bit = end;
+            uval >>= nbits;
             width -= nbits;
         }
 
@@ -284,9 +333,9 @@ impl MsgWriter {
         bits: i32,
     ) -> Result<(), NetError> {
         if old_val == new_val {
-            self.write_bits(0, 1)
+            self.write_bit(false)
         } else {
-            self.write_bits(1, 1)?;
+            self.write_bit(true)?;
             self.write_bits(new_val ^ key, bits)
         }
     }
@@ -923,5 +972,65 @@ mod tests {
         let mut r = MsgReader::new(&bytes);
         r.set_strip_high_ascii(true);
         assert_eq!(r.read_string_bytes().unwrap(), b"n\\J.rg\\x.");
+    }
+
+    #[test]
+    fn write_bit_and_shifted_small_bit_pack_match_put_bit_across_alignments_and_reset() {
+        use crate::huffman::put_bit;
+
+        let mut reused = MsgWriter::new(128);
+        // Dirty every byte in the backing buffer first.
+        reused.data.fill(0xFF);
+
+        for lead_bits in 0..8usize {
+            for nbits in 1..=7i32 {
+                let pattern = (0x5Au32 & ((1u32 << nbits) - 1)) as i32;
+
+                // Compare `write_bit` + `write_bits` on a dirty reset writer against a
+                // clean `put_bit`-constructed reference buffer.
+                reused.reset();
+                let mut ref_buf = vec![0u8; 128];
+                let mut ref_bit = 0usize;
+
+                for b in 0..lead_bits {
+                    let bit = (b & 1) != 0;
+                    reused.write_bit(bit).unwrap();
+                    put_bit(u8::from(bit), &mut ref_buf, &mut ref_bit);
+                }
+
+                reused.write_bits(pattern, nbits).unwrap();
+                let mut v = pattern as u32;
+                for _ in 0..nbits {
+                    put_bit((v & 1) as u8, &mut ref_buf, &mut ref_bit);
+                    v >>= 1;
+                }
+
+                // Append one more bit to exercise post-pack cursor alignment too.
+                reused.write_bit(true).unwrap();
+                put_bit(1, &mut ref_buf, &mut ref_bit);
+
+                let ref_len = (ref_bit >> 3) + 1;
+                assert_eq!(reused.bit_pos(), ref_bit);
+                assert_eq!(
+                    reused.as_bytes(),
+                    &ref_buf[..ref_len],
+                    "mismatch at lead_bits={lead_bits}, nbits={nbits}"
+                );
+
+                let mut r = MsgReader::new(reused.as_bytes());
+                for b in 0..lead_bits {
+                    assert_eq!(r.read_bits(1).unwrap(), i32::from((b & 1) != 0));
+                }
+                assert_eq!(r.read_bits(nbits).unwrap(), pattern);
+                assert_eq!(r.read_bits(1).unwrap(), 1);
+            }
+        }
+
+        // OOB writer rejects `write_bit`.
+        let mut oob = MsgWriter::new_oob(16);
+        assert!(matches!(
+            oob.write_bit(true),
+            Err(NetError::InvalidBitCount(1))
+        ));
     }
 }

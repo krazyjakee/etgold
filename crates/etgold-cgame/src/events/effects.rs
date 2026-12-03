@@ -14,6 +14,7 @@ use crate::engine_api::{
     SND_OKTOCUT, SND_PAUSABLE, ScriptSpeakerAction, VfxKind,
 };
 use crate::items::{ItemDef, ItemType, item_by_index_for};
+use crate::objectives::MAX_CLIENTS_NATIVE;
 use crate::weapons::{SoundSurface, WeaponId, player_mounted};
 
 use super::muzzle::{bullet_impact_surface, is_mounted_tank_browning, muzzle_point};
@@ -227,7 +228,7 @@ impl EventDispatcher {
                 // on a `WEAPON_ATTRIBUT_FAST_RELOAD` weapon, else `reloadSound`; `SND_PAUSABLE`
                 // so death / `EV_STOPSTREAMINGSOUND` kills it.
                 let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
-                let client = if (0..64).contains(&ent.client_num) {
+                let client = if (0..i32::from(MAX_CLIENTS_NATIVE)).contains(&ent.client_num) {
                     ent.client_num
                 } else {
                     0
@@ -440,7 +441,7 @@ impl EventDispatcher {
                         .get(&client)
                         .map_or_else(|| format!("Player {client}"), |p| p.clean_name.clone())
                 };
-                let is_world = !(0..64).contains(&attacker);
+                let is_world = !(0..i32::from(MAX_CLIENTS_NATIVE)).contains(&attacker);
                 let is_suicide = !is_world && attacker == victim;
                 let attacker_client_num = if is_world { None } else { Some(attacker) };
 

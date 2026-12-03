@@ -14,10 +14,10 @@ pub fn write_delta_usercmd_key(
 ) -> Result<(), NetError> {
     let time_delta = to.server_time.wrapping_sub(from.server_time);
     if (0..256).contains(&time_delta) {
-        writer.write_bits(1, 1)?;
+        writer.write_bit(true)?;
         writer.write_bits(time_delta, 8)?;
     } else {
-        writer.write_bits(0, 1)?;
+        writer.write_bit(false)?;
         writer.write_bits(to.server_time, 32)?;
     }
 
@@ -32,12 +32,12 @@ pub fn write_delta_usercmd_key(
         && from.double_tap == to.double_tap
         && from.ident_client == to.ident_client
     {
-        writer.write_bits(0, 1)?;
+        writer.write_bit(false)?;
         return Ok(());
     }
 
     key ^= to.server_time;
-    writer.write_bits(1, 1)?;
+    writer.write_bit(true)?;
     writer.write_delta_key(key, from.angles[0], to.angles[0], 16)?;
     writer.write_delta_key(key, from.angles[1], to.angles[1], 16)?;
     writer.write_delta_key(key, from.angles[2], to.angles[2], 16)?;
@@ -126,7 +126,7 @@ pub fn write_delta_entity(
     let max_gentities = profile.max_gentities() as i32;
     let Some(to) = to else {
         writer.write_bits(from.number, entity_num_bits)?;
-        writer.write_bits(1, 1)?; // remove
+        writer.write_bit(true)?; // remove
         return Ok(());
     };
 
@@ -135,6 +135,17 @@ pub fn write_delta_entity(
             "write_delta_entity: bad entity number {}",
             to.number
         )));
+    }
+
+    // Fast path for unchanged entities: avoid 71×2 `get_field_raw` match dispatches.
+    if from == to {
+        if !force {
+            return Ok(());
+        }
+        writer.write_bits(to.number, entity_num_bits)?;
+        writer.write_bit(false)?; // not removed
+        writer.write_bit(false)?; // no delta
+        return Ok(());
     }
 
     let mut lc = 0usize;
@@ -150,42 +161,42 @@ pub fn write_delta_entity(
             return Ok(());
         }
         writer.write_bits(to.number, entity_num_bits)?;
-        writer.write_bits(0, 1)?; // not removed
-        writer.write_bits(0, 1)?; // no delta
+        writer.write_bit(false)?; // not removed
+        writer.write_bit(false)?; // no delta
         return Ok(());
     }
 
     writer.write_bits(to.number, entity_num_bits)?;
-    writer.write_bits(0, 1)?; // not removed
-    writer.write_bits(1, 1)?; // has delta
+    writer.write_bit(false)?; // not removed
+    writer.write_bit(true)?; // has delta
     writer.write_byte(lc as u8)?;
 
     for (i, field) in fields[..lc].iter().enumerate() {
         let from_raw = from.get_field_raw(i);
         let to_raw = to.get_field_raw(i);
         if from_raw == to_raw {
-            writer.write_bits(0, 1)?;
+            writer.write_bit(false)?;
             continue;
         }
-        writer.write_bits(1, 1)?;
+        writer.write_bit(true)?;
         if field.bits == 0 {
             let full = f32::from_bits(to_raw);
             if full == 0.0 {
-                writer.write_bits(0, 1)?;
+                writer.write_bit(false)?;
             } else {
-                writer.write_bits(1, 1)?;
+                writer.write_bit(true)?;
                 if let Some(biased) = quantize_small_float(full) {
-                    writer.write_bits(0, 1)?;
+                    writer.write_bit(false)?;
                     writer.write_bits(biased, FLOAT_INT_BITS)?;
                 } else {
-                    writer.write_bits(1, 1)?;
+                    writer.write_bit(true)?;
                     writer.write_bits(to_raw as i32, 32)?;
                 }
             }
         } else if to_raw == 0 {
-            writer.write_bits(0, 1)?;
+            writer.write_bit(false)?;
         } else {
-            writer.write_bits(1, 1)?;
+            writer.write_bit(true)?;
             writer.write_bits(to_raw as i32, field.bits)?;
         }
     }
@@ -302,17 +313,17 @@ pub fn write_delta_playerstate(
         let from_raw = from.get_field_raw(i);
         let to_raw = to.get_field_raw(i);
         if from_raw == to_raw {
-            writer.write_bits(0, 1)?;
+            writer.write_bit(false)?;
             continue;
         }
-        writer.write_bits(1, 1)?;
+        writer.write_bit(true)?;
         if field.bits == 0 {
             let full = f32::from_bits(to_raw);
             if let Some(biased) = quantize_small_float(full) {
-                writer.write_bits(0, 1)?;
+                writer.write_bit(false)?;
                 writer.write_bits(biased, FLOAT_INT_BITS)?;
             } else {
-                writer.write_bits(1, 1)?;
+                writer.write_bit(true)?;
                 writer.write_bits(to_raw as i32, 32)?;
             }
         } else {
@@ -327,12 +338,12 @@ pub fn write_delta_playerstate(
     let power_bits = diff_mask_i32(&from.powerups, &to.powerups);
 
     if stats_bits != 0 || pers_bits != 0 || hold_bits != 0 || power_bits != 0 {
-        writer.write_bits(1, 1)?;
+        writer.write_bit(true)?;
         write_delta_array_i16(writer, stats_bits, &to.stats)?;
         write_delta_array_i16(writer, pers_bits, &to.persistant)?;
         write_delta_array_i16(writer, hold_bits, &to.holdable)?;
         if power_bits != 0 {
-            writer.write_bits(1, 1)?;
+            writer.write_bit(true)?;
             writer.write_short(power_bits as i16)?;
             let mut bits = power_bits;
             while bits != 0 {
@@ -341,10 +352,10 @@ pub fn write_delta_playerstate(
                 bits &= bits - 1;
             }
         } else {
-            writer.write_bits(0, 1)?;
+            writer.write_bit(false)?;
         }
     } else {
-        writer.write_bits(0, 1)?;
+        writer.write_bit(false)?;
     }
 
     // Reserve ammo: 4 groups of 16 shorts with one outer changed bit.
@@ -354,13 +365,13 @@ pub fn write_delta_playerstate(
         *mask = diff_mask_i16(&from.ammo[base..base + 16], &to.ammo[base..base + 16]);
     }
     if ammo_bits.iter().any(|&m| m != 0) {
-        writer.write_bits(1, 1)?;
+        writer.write_bit(true)?;
         for (g, &mask) in ammo_bits.iter().enumerate() {
             let base = g * 16;
             write_delta_array_i16(writer, mask, &to.ammo[base..base + 16])?;
         }
     } else {
-        writer.write_bits(0, 1)?;
+        writer.write_bit(false)?;
     }
 
     // Clip ammo: 4 groups of 16 shorts (no outer bit in Protocol 84).
@@ -488,7 +499,7 @@ fn write_delta_array_i16(
     values: &[i16],
 ) -> Result<(), NetError> {
     if mask != 0 {
-        writer.write_bits(1, 1)?;
+        writer.write_bit(true)?;
         writer.write_short(mask as i16)?;
         let mut bits = mask;
         while bits != 0 {
@@ -497,7 +508,7 @@ fn write_delta_array_i16(
             bits &= bits - 1;
         }
     } else {
-        writer.write_bits(0, 1)?;
+        writer.write_bit(false)?;
     }
     Ok(())
 }
@@ -693,5 +704,52 @@ mod tests {
         let decoded_ps =
             read_delta_playerstate(&mut MsgReader::new(&ps_bytes), None, native).unwrap();
         assert_eq!(decoded_ps, ps);
+    }
+
+    #[test]
+    fn delta_entity_equal_fast_path_emits_zero_bits_when_unforced_and_nodelta_when_forced() {
+        for profile in [ProtocolProfile::EtLegacy, ProtocolProfile::EtGoldNative] {
+            let num = if profile.is_native() { 4096 } else { 77 };
+            let ent = EntityState {
+                number: num,
+                e_type: 1,
+                pos: Trajectory {
+                    tr_type: TrajectoryType::Linear,
+                    tr_type_raw: TrajectoryType::Linear.as_i32(),
+                    tr_time: 1234,
+                    tr_base: Vec3::new(12.0, -34.5, 56.25),
+                    ..Trajectory::default()
+                },
+                weapon: 8,
+                ..EntityState::default()
+            };
+
+            // `!force && from == to` must emit 0 bits and leave cursor untouched.
+            let mut w_unforced = MsgWriter::new(128);
+            write_delta_entity(&mut w_unforced, &ent, Some(&ent), false, profile).unwrap();
+            assert_eq!(w_unforced.bit_pos(), 0);
+            assert!(w_unforced.is_empty());
+
+            // `force && from == to` must emit `number` (entity_num_bits) + `0` + `0` and decode
+            // back identically.
+            let mut w_forced = MsgWriter::new(128);
+            write_delta_entity(&mut w_forced, &ent, Some(&ent), true, profile).unwrap();
+            assert_eq!(w_forced.bit_pos(), (profile.entity_num_bits() as usize) + 2);
+            let forced_bytes = w_forced.into_bytes();
+            let mut r = MsgReader::new(&forced_bytes);
+            let read_num = r.read_bits(profile.entity_num_bits()).unwrap();
+            assert_eq!(read_num, num);
+            assert_eq!(
+                read_delta_entity(&mut r, &ent, read_num, profile).unwrap(),
+                ent
+            );
+
+            // Equal fields with different `from.number` still respects `!force` / `force`.
+            let mut diff_num = ent;
+            diff_num.number = num + 1;
+            let mut w_diff_num = MsgWriter::new(128);
+            write_delta_entity(&mut w_diff_num, &ent, Some(&diff_num), false, profile).unwrap();
+            assert_eq!(w_diff_num.bit_pos(), 0);
+        }
     }
 }

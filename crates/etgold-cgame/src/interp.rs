@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bg_public::{
     EF_FAKEBMODEL, EF_NONSOLID_BMODEL, EF_PATH_LINK, EF_TELEPORT_BIT, ET_BEAM_2, ET_EBS_FIRETEAM,
-    ET_EBS_SHOUTCAST, ET_ITEM, ET_MOVER, ET_OID_TRIGGER, ET_TELEPORT_TRIGGER,
+    ET_EBS_SHOUTCAST, ET_ITEM, ET_MOVER, ET_OID_TRIGGER, ET_PLAYER, ET_TELEPORT_TRIGGER,
 };
 use crate::splines::SplinePaths;
 
@@ -66,8 +66,11 @@ pub fn is_prediction_solid(ent: &EntityState) -> bool {
 /// Highest regular entity number (`ENTITYNUM_MAX_NORMAL = MAX_GENTITIES - 2`).
 pub const ENTITYNUM_MAX_NORMAL: i32 = 1022;
 
-/// Client entity slots (`MAX_CLIENTS`): only these get the `TR_LINEAR_STOP` snapshot lerp.
+/// Classic client entity slots (`MAX_CLIENTS`): get `TR_LINEAR_STOP` snapshot lerp.
 const MAX_CLIENT_ENTITIES: i32 = 64;
+/// ETGold Native client entity slots (`MAX_CLIENTS_NATIVE`): `ET_PLAYER` slots `64..128` also get
+/// `TR_LINEAR_STOP` snapshot lerp without affecting Classic non-player entities at `64..128`.
+const MAX_NATIVE_CLIENT_ENTITIES: i32 = 128;
 
 /// `CG_InterpolatePlayerState`: blend two snapshot playerstates at `frac` (`0.0..=1.0` from
 /// `prev` to `next`). Origin, velocity, `leanf` and the `bobCycle` (with 8-bit wrap-around) are
@@ -523,7 +526,10 @@ impl SnapshotInterpolator {
             let lerp_pos = can_lerp
                 && (ent.pos.tr_type == TrajectoryType::Interpolate
                     || (ent.pos.tr_type == TrajectoryType::LinearStop
-                        && (0..MAX_CLIENT_ENTITIES).contains(&ent.number)));
+                        && ((0..MAX_CLIENT_ENTITIES).contains(&ent.number)
+                            || ((MAX_CLIENT_ENTITIES..MAX_NATIVE_CLIENT_ENTITIES)
+                                .contains(&ent.number)
+                                && ent.e_type == ET_PLAYER))));
             let lerp_apos =
                 can_lerp && (lerp_pos || ent.apos.tr_type == TrajectoryType::Interpolate);
 

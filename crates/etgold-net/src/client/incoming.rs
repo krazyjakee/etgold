@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use etgold_cvar::CmdArgs;
+use etgold_cvar::{CmdArgs, InfoString};
 use tracing::{debug, trace, warn};
 
 use super::{
@@ -20,7 +20,11 @@ use crate::netchan::netchan_decode_from_header;
 use crate::oob::is_oob_packet;
 use crate::protocol::{MAX_RELIABLE_COMMANDS, PACKET_BACKUP, PACKET_MASK, UserCmd};
 use crate::server_cmd::ServerCommandAction;
-use crate::snapshot::{DownloadMessage, SharedServerEvent, Snapshot, parse_server_message_shared};
+use crate::snapshot::{
+    DownloadMessage, SharedServerEvent, Snapshot, parse_server_message_shared,
+    resolve_systeminfo_profile,
+};
+use crate::systeminfo::CS_SYSTEMINFO;
 
 impl NetClient {
     pub(super) fn handle_datagram(
@@ -113,6 +117,18 @@ impl NetClient {
         for ev in parsed.events {
             match ev {
                 SharedServerEvent::Gamestate(gs) => {
+                    if gs.configstrings.contains_key(&CS_SYSTEMINFO) {
+                        let next =
+                            resolve_systeminfo_profile(self.config.profile, &gs.system_info());
+                        if next != self.config.profile {
+                            debug!(
+                                from = ?self.config.profile,
+                                to = ?next,
+                                "switched protocol profile from gamestate CS_SYSTEMINFO"
+                            );
+                            self.config.profile = next;
+                        }
+                    }
                     self.server_id = gs.server_id();
                     self.client_num = gs.client_num;
                     self.checksum_feed = gs.checksum_feed;
@@ -272,9 +288,21 @@ impl NetClient {
                 value,
                 command,
             } => {
+                if index == CS_SYSTEMINFO {
+                    let sys = InfoString::parse(&value);
+                    let next = resolve_systeminfo_profile(self.config.profile, &sys);
+                    if next != self.config.profile {
+                        debug!(
+                            from = ?self.config.profile,
+                            to = ?next,
+                            "switched protocol profile from CS_SYSTEMINFO update"
+                        );
+                        self.config.profile = next;
+                    }
+                }
                 if let Some(gs) = &mut self.latest_gamestate {
                     gs.configstrings.insert(index, value);
-                    if index == 1 {
+                    if index == CS_SYSTEMINFO {
                         self.server_id = gs.server_id();
                     }
                 }
@@ -352,5 +380,135 @@ impl NetClient {
             has_uncompressed_snapshot,
             has_gamestate,
         );
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::client::NetClientConfig;
+    use crate::netchan::{NetSource, Netchan};
+    use crate::protocol::{EntityState, NATIVE_ENTITYNUM_NONE, PlayerState, ProtocolProfile};
+    use crate::server_msg::build_server_message;
+    use crate::snapshot::Gamestate;
+
+    #[test]
+    fn netclient_switches_profile_on_gamestate_and_systeminfo_updates() {
+        let mut cfg = NetClientConfig {
+            auto_send_cp: false,
+            profile: ProtocolProfile::EtLegacy,
+            ..NetClientConfig::default()
+        };
+        cfg.detect_profile = false;
+        let mut client = NetClient::bind_ephemeral(cfg).expect("bind ephemeral socket");
+        let server_addr = SocketAddr::from(([127, 0, 0, 1], 27960));
+        client.state = ConnectionState::Connected;
+        client.server_addr = Some(server_addr);
+        client.netchan = Some(Netchan::new_client(client.config.qport));
+        client.challenge = 0x1234_5678;
+
+        let mut server_nc = Netchan::new(NetSource::Server, 0);
+
+        // 1. Server sends a Native gamestate carrying `etgold_profile=native` and 13-bit baseline.
+        let mut configstrings = BTreeMap::new();
+        configstrings.insert(0, r"\mapname\xl_map".to_owned());
+        configstrings.insert(1, r"\sv_serverid\10\etgold_profile\native".to_owned());
+        let mut baselines = BTreeMap::new();
+        baselines.insert(
+            5000,
+            EntityState {
+                number: 5000,
+                e_type: 1,
+                ..EntityState::default()
+            },
+        );
+        let gs = Gamestate {
+            server_command_sequence: 1,
+            configstrings,
+            baselines: baselines.clone(),
+            client_num: 100,
+            checksum_feed: 42,
+        };
+
+        let gs_payload = build_server_message(
+            0,
+            &[],
+            Some(&gs),
+            None,
+            None,
+            client.challenge,
+            server_nc.outgoing_sequence,
+            ProtocolProfile::EtGoldNative,
+            |_| "",
+        )
+        .unwrap();
+        let mut events = Vec::new();
+        for dgram in server_nc.transmit_all(&gs_payload).unwrap() {
+            client
+                .handle_datagram(server_addr, &dgram, &mut events)
+                .unwrap();
+        }
+        assert_eq!(client.config.profile, ProtocolProfile::EtGoldNative);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ClientEvent::Gamestate(_)))
+        );
+
+        // 2. Subsequent Native snapshot with entity #5000 decodes using the switched profile.
+        let snap = Snapshot {
+            server_time: 1000,
+            message_num: server_nc.outgoing_sequence,
+            delta_num: -1,
+            snap_flags: 0,
+            area_mask: vec![0xFF],
+            player_state: PlayerState {
+                client_num: 100,
+                ground_entity_num: NATIVE_ENTITYNUM_NONE,
+                ..PlayerState::default()
+            },
+            entities: vec![EntityState {
+                number: 5000,
+                e_type: 1,
+                ..EntityState::default()
+            }],
+            server_command_num: 1,
+            valid: true,
+        };
+        let snap_payload = build_server_message(
+            0,
+            &[],
+            None,
+            None,
+            Some((&snap, None, &baselines)),
+            client.challenge,
+            server_nc.outgoing_sequence,
+            ProtocolProfile::EtGoldNative,
+            |_| "",
+        )
+        .unwrap();
+        events.clear();
+        for dgram in server_nc.transmit_all(&snap_payload).unwrap() {
+            client
+                .handle_datagram(server_addr, &dgram, &mut events)
+                .unwrap();
+        }
+        assert!(events.iter().any(|e| {
+            matches!(
+                e,
+                ClientEvent::Snapshot(s) if s.entities.iter().any(|ent| ent.number == 5000)
+            )
+        }));
+
+        // 3. `cs 1` update switching back to Classic updates `client.config.profile`.
+        events.clear();
+        assert!(client.execute_server_command(
+            2,
+            r#"cs 1 "\sv_serverid\11\etgold_profile\classic""#,
+            &mut events
+        ));
+        assert_eq!(client.config.profile, ProtocolProfile::EtLegacy);
     }
 }

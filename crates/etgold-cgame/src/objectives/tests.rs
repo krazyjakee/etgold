@@ -295,6 +295,16 @@ fn team_info_uses_dialect_stride() {
     assert_eq!((rows[2].client_num, rows[2].health), (9, 55));
 
     assert!(parse_team_info(&CmdArgs::tokenize("tinfo 99"), true).is_empty());
+
+    // Native client slots `64..128` parse cleanly; `>= 128` stops parsing.
+    let native = CmdArgs::tokenize("tinfo 1 95 100 200 300 85 0 42");
+    let rows = parse_team_info(&native, true);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].client_num, 95);
+    assert_eq!((rows[0].health, rows[0].ping), (85, 42));
+
+    let bad_slot = CmdArgs::tokenize("tinfo 1 128 0 0 0 100 0 20");
+    assert!(parse_team_info(&bad_slot, true).is_empty());
 }
 
 #[test]

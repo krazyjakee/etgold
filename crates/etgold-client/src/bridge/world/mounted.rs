@@ -6,12 +6,15 @@ use bevy::prelude::*;
 use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK};
 use etgold_cgame::{EF_TAGCONNECT, InterpolatedEntity, angles_to_axis};
 use etgold_models::TagPose;
+use etgold_net::NATIVE_MAX_CLIENTS;
 
 use super::assets::{LiveAssets, model_parts_q3};
 use super::spawn::spawn_model_children;
 use super::sync::FrameView;
 use super::sync::SyncedEntity;
-use super::tags::{TagAttachCtx, lookup_entity_tag_pose, resolve_tag_attachment};
+use super::tags::{
+    TagAttachCtx, is_client_tag_parent, lookup_entity_tag_pose, resolve_tag_attachment,
+};
 use super::{ET_AAGUN, ET_MG42_BARREL, ET_MOVER, ET_PLAYER, LiveEntity, LiveWorld, MAX_CLIENTS};
 use crate::render::bsp_loader::PvsCluster;
 use crate::render::et_to_bevy_pos;
@@ -145,6 +148,13 @@ pub fn aa_gun_barrel_offset(barrel: i32) -> glam::Vec3 {
     }
 }
 
+/// Resolves a mounted gun's `other_entity_num` to a player slot (`0..128`), ignoring
+/// self-referential unmanned guns (`other_entity_num == entity_num`) and sentinels.
+fn mounted_gunner_slot(entity_num: i32, other_entity_num: i32) -> Option<i32> {
+    ((0..NATIVE_MAX_CLIENTS as i32).contains(&other_entity_num) && other_entity_num != entity_num)
+        .then_some(other_entity_num)
+}
+
 /// Resolves whether a live entity carries a mounted 3D `mg42muzzleflash` + [`MuzzleAnchor`]
 /// (`CG_AddPlayerWeapon`, `cg_weapons.c:1380-1460`, #399).
 #[must_use]
@@ -158,9 +168,7 @@ pub fn mounted_flash_spec(
     third_person: bool,
 ) -> Option<MountedFlashSpec> {
     if e_type == ET_MG42_BARREL {
-        let gunner = (0..MAX_CLIENTS)
-            .contains(&other_entity_num)
-            .then_some(other_entity_num);
+        let gunner = mounted_gunner_slot(entity_num, other_entity_num);
         let anchor_entity = gunner.unwrap_or(entity_num);
         let scale = if gunner == Some(ps_client_num) && !third_person {
             0.45
@@ -175,9 +183,7 @@ pub fn mounted_flash_spec(
         });
     }
     if e_type == ET_AAGUN {
-        let gunner = (0..MAX_CLIENTS)
-            .contains(&other_entity_num)
-            .then_some(other_entity_num);
+        let gunner = mounted_gunner_slot(entity_num, other_entity_num);
         let anchor_entity = gunner.unwrap_or(entity_num);
         return Some(MountedFlashSpec {
             anchor_entity,
@@ -390,7 +396,7 @@ pub(super) fn resolve_mounted_tank_tag_origin(
 ) -> Option<glam::Vec3> {
     let cg_state = &ctx.session.cgame.state;
     let parent = cg_state.tag_parents.get(&client_num).copied()?;
-    if parent < MAX_CLIENTS || parent == client_num {
+    if is_client_tag_parent(ctx, parent) || parent == client_num {
         return None;
     }
     let tag_name = cg_state
@@ -456,6 +462,7 @@ pub(super) fn collect_tank_bits(
     frames.clear();
     let (local_client, local_e_flags, local_angles) = local;
     let tag_parents = &ctx.session.cgame.state.tag_parents;
+    let max_clients = ctx.session.cgame.events.profile().max_clients() as i32;
     for mover in ctx.interp {
         if mover.e_type != ET_MOVER || mover.state.density & 4 == 0 {
             continue;
@@ -473,7 +480,9 @@ pub(super) fn collect_tank_bits(
             ctx.interp
                 .iter()
                 .find(|p| {
-                    (0..MAX_CLIENTS).contains(&p.number)
+                    ((0..max_clients.max(MAX_CLIENTS)).contains(&p.number)
+                        || ((0..NATIVE_MAX_CLIENTS as i32).contains(&p.number)
+                            && p.e_type == ET_PLAYER))
                         && p.number != local_client
                         && p.e_flags & EF_MOUNTEDTANK != 0
                         && tag_parents.get(&p.number).copied() == Some(tank)
@@ -772,4 +781,127 @@ pub(super) fn sync_mounted_flash(
             fired_ms: fired_now.then_some(now),
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::ClientGameSession;
+    use etgold_cgame::CGameRenderEvent;
+    use etgold_net::EntityState;
+
+    #[test]
+    fn native_gunners_in_slots_64_to_127_resolve_mounted_flashes_and_tank_bits() {
+        let mg_1p =
+            mounted_flash_spec(180, ET_MG42_BARREL, 0, 75, 0, 75, false).expect("1P Native MG42");
+        assert_eq!((mg_1p.anchor_entity, mg_1p.shooter_entity), (75, 75));
+        assert!((mg_1p.scale - 0.45).abs() < 1e-4);
+
+        let aa_3p = mounted_flash_spec(190, ET_AAGUN, 0, 127, 1, 2, false).expect("3P Native AA");
+        assert_eq!((aa_3p.anchor_entity, aa_3p.shooter_entity), (127, 127));
+
+        let unmanned = mounted_flash_spec(80, ET_MG42_BARREL, 0, 80, 0, 2, false)
+            .expect("self-referenced unmanned MG42");
+        assert_eq!(unmanned.anchor_entity, 80);
+
+        let tank_ent = InterpolatedEntity {
+            number: 200,
+            e_type: ET_MOVER,
+            e_flags: 0,
+            origin: glam::Vec3::new(100.0, 0.0, 0.0),
+            angles: glam::Vec3::ZERO,
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 0,
+            weapon: 0,
+            client_num: 0,
+            team_num: 0,
+            teleported: false,
+            state: EntityState {
+                number: 200,
+                e_type: ET_MOVER,
+                ..EntityState::default()
+            },
+        };
+        let mover_ent = InterpolatedEntity {
+            number: 201,
+            e_type: ET_MOVER,
+            e_flags: 0,
+            origin: glam::Vec3::ZERO,
+            angles: glam::Vec3::ZERO,
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 0,
+            weapon: 0,
+            client_num: 0,
+            team_num: 0,
+            teleported: false,
+            state: EntityState {
+                number: 201,
+                e_type: ET_MOVER,
+                density: 4,
+                effect3_time: 200,
+                ..EntityState::default()
+            },
+        };
+        let gunner_ent = InterpolatedEntity {
+            number: 75,
+            e_type: ET_PLAYER,
+            e_flags: EF_MOUNTEDTANK,
+            origin: glam::Vec3::new(100.0, 0.0, 64.0),
+            angles: glam::Vec3::new(0.0, 90.0, 0.0),
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 0,
+            weapon: 0,
+            client_num: 75,
+            team_num: 0,
+            teleported: false,
+            state: EntityState {
+                number: 75,
+                e_type: ET_PLAYER,
+                e_flags: EF_MOUNTEDTANK,
+                ..EntityState::default()
+            },
+        };
+        let render = vec![CGameRenderEvent::EntitySync {
+            entity_num: 200,
+            origin: glam::Vec3::new(100.0, 0.0, 0.0),
+            angles_deg: glam::Vec3::ZERO,
+            inline_model: None,
+            model_path: None,
+            weapon: None,
+            e_type: ET_MOVER,
+        }];
+        let entities = vec![tank_ent, mover_ent, gunner_ent];
+        let mut session = ClientGameSession::default();
+        session.cgame.state.tag_parents.insert(75, 200);
+        let interp_index: HashMap<i32, usize> = entities
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.number, i))
+            .collect();
+        let syncs: HashMap<i32, usize> = HashMap::from([(200, 0)]);
+        let ctx = TagAttachCtx {
+            render: &render,
+            session: &session,
+            interp: &entities,
+            interp_index: &interp_index,
+            syncs: &syncs,
+            vfs: None,
+            frames: &HashMap::new(),
+        };
+        let mut assets = LiveAssets::default();
+        let mut out = HashMap::new();
+        let mut frames = Vec::new();
+        collect_tank_bits(
+            &ctx,
+            &mut assets,
+            &mut out,
+            (2, 0, glam::Vec3::ZERO),
+            &mut frames,
+        );
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].gunner, Some(75));
+    }
 }

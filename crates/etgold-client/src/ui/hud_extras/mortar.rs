@@ -3,15 +3,12 @@
 use bevy::prelude::*;
 use etgold_cgame::WeaponId;
 use etgold_cgame::events::{EntityEvent, et_events_base};
-use etgold_net::{PlayerState, ProtocolProfile, Snapshot};
+use etgold_net::{NATIVE_MAX_CLIENTS, PlayerState, ProtocolProfile, Snapshot};
 use glam::Vec3;
 
 use etgold_cgame::bg_public::ET_MISSILE;
 
 pub use crate::render::viewmodel::is_set_mortar;
-
-/// `MAX_CLIENTS`.
-const MAX_CLIENTS: usize = etgold_cgame::MAX_CLIENTS as usize;
 
 /// Mortar impact / fire / artillery request memory (`cg.mortarImpactPos`, `mortarImpactTime`,
 /// `mortarImpactOutOfMap`, `mortarFireAngles`, `lastFiredWeapon`, `predictedPlayerEntity.
@@ -61,7 +58,7 @@ impl Default for MortarTracker {
             weapon: 0,
             mounted_angles: None,
             origin: Vec3::ZERO,
-            requests: vec![(Vec3::ZERO, -99_999); MAX_CLIENTS],
+            requests: vec![(Vec3::ZERO, -99_999); NATIVE_MAX_CLIENTS],
             last_snap: None,
             last_event_sequence: None,
             prev_impacts: Vec::new(),
@@ -214,6 +211,7 @@ impl MortarTracker {
                 && e.team_num == team
                 && let Some(slot) = usize::try_from(e.client_num)
                     .ok()
+                    .filter(|&c| c < profile.max_clients())
                     .and_then(|c| self.requests.get_mut(c))
             {
                 let next = (e.pos.tr_base, self.now_ms);
@@ -308,5 +306,55 @@ impl MortarTracker {
             fire_yaw: self.fire_angles.1,
             out_of_map: self.impact_out_of_map,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use etgold_net::EntityState;
+
+    #[test]
+    fn artillery_requests_support_slots_64_to_127_only_in_native_profile() {
+        let mut req = EntityState {
+            number: 300,
+            e_type: ET_MISSILE,
+            weapon: WeaponId::Artillery.as_i32(),
+            other_entity_num2: 1,
+            team_num: 2,
+            client_num: 75,
+            ..EntityState::default()
+        };
+        req.pos.tr_base = Vec3::new(0.0, 500.0, 0.0);
+
+        let mut classic = MortarTracker {
+            now_ms: 10_000,
+            ..MortarTracker::default()
+        };
+        let snap1 = Snapshot {
+            server_time: 10_000,
+            message_num: 1,
+            entities: vec![req.clone()],
+            ..Snapshot::default()
+        };
+        assert!(!classic.scan_snapshot(&snap1, ProtocolProfile::EtLegacy, 2, 2));
+        assert!(classic.reticle_markers().requests.is_empty());
+
+        let mut native = MortarTracker {
+            now_ms: 10_000,
+            ..MortarTracker::default()
+        };
+        assert!(native.scan_snapshot(&snap1, ProtocolProfile::EtGoldNative, 2, 2));
+        assert_eq!(native.reticle_markers().requests.len(), 1);
+
+        req.client_num = 127;
+        let snap2 = Snapshot {
+            server_time: 10_050,
+            message_num: 2,
+            entities: vec![req],
+            ..Snapshot::default()
+        };
+        assert!(native.scan_snapshot(&snap2, ProtocolProfile::EtGoldNative, 2, 2));
+        assert_eq!(native.reticle_markers().requests.len(), 2);
     }
 }
