@@ -1871,6 +1871,34 @@ enum TriHitKind {
     Edge,
 }
 
+/// Build the 3 vertical XY triangle edge planes plus 4 axial XY bevel planes
+/// (`CM_AddFacetBevels`) so swept boxes cannot intersect acute triangle corners outside the
+/// quad's XY footprint.
+#[inline]
+fn heightfield_xy_domain_planes(a: Vec3, b: Vec3, c: Vec3) -> Option<[ClipPlane; 7]> {
+    let tri_min_x = a.x.min(b.x).min(c.x);
+    let tri_max_x = a.x.max(b.x).max(c.x);
+    let tri_min_y = a.y.min(b.y).min(c.y);
+    let tri_max_y = a.y.max(b.y).max(c.y);
+    let mut planes = [
+        ClipPlane::new(Vec3::NEG_X, -tri_min_x),
+        ClipPlane::new(Vec3::X, tri_max_x),
+        ClipPlane::new(Vec3::NEG_Y, -tri_min_y),
+        ClipPlane::new(Vec3::Y, tri_max_y),
+        ClipPlane::new(Vec3::ZERO, 0.0),
+        ClipPlane::new(Vec3::ZERO, 0.0),
+        ClipPlane::new(Vec3::ZERO, 0.0),
+    ];
+    for (slot, (p0, p1)) in planes[4..].iter_mut().zip([(a, b), (b, c), (c, a)]) {
+        let edge_n = Vec3::new(p1.y - p0.y, -(p1.x - p0.x), 0.0).normalize_or_zero();
+        if edge_n == Vec3::ZERO {
+            return None;
+        }
+        *slot = ClipPlane::new(edge_n, edge_n.dot(p0));
+    }
+    Some(planes)
+}
+
 /// Position test (`start == end`) for an axial box or capsule inside a heightfield triangle prism.
 fn position_test_heightfield_triangle(
     a: Vec3,
@@ -1906,14 +1934,12 @@ fn position_test_heightfield_triangle(
         return;
     }
 
-    for (p0, p1) in [(a, b), (b, c), (c, a)] {
-        let edge_n = Vec3::new(p1.y - p0.y, -(p1.x - p0.x), 0.0).normalize_or_zero();
-        if edge_n == Vec3::ZERO {
-            return;
-        }
-        let edge_plane = ClipPlane::new(edge_n, edge_n.dot(p0));
+    let Some(xy_planes) = heightfield_xy_domain_planes(a, b, c) else {
+        return;
+    };
+    for edge_plane in xy_planes {
         let (e_dist, e_start, _) = tw.clip_plane(&edge_plane);
-        if e_start.dot(edge_n) - e_dist > 0.0 {
+        if e_start.dot(edge_plane.normal) - e_dist > 0.0 {
             return;
         }
     }
@@ -2036,16 +2062,14 @@ fn trace_through_heightfield_triangle(
         leave_frac = leave_frac.min(f);
     }
 
-    // Three vertical XY domain-clipping planes for the triangle's footprint.
-    for (p0, p1) in [(a, b), (b, c), (c, a)] {
-        let edge_n = Vec3::new(p1.y - p0.y, -(p1.x - p0.x), 0.0).normalize_or_zero();
-        if edge_n == Vec3::ZERO {
-            return;
-        }
-        let edge_plane = ClipPlane::new(edge_n, edge_n.dot(p0));
+    // Three vertical XY domain-clipping planes plus axial XY bevel planes (`CM_AddFacetBevels`).
+    let Some(xy_planes) = heightfield_xy_domain_planes(a, b, c) else {
+        return;
+    };
+    for edge_plane in xy_planes {
         let (e_dist, e_start, e_end) = tw.clip_plane(&edge_plane);
-        let d1 = e_start.dot(edge_n) - e_dist;
-        let d2 = e_end.dot(edge_n) - e_dist;
+        let d1 = e_start.dot(edge_plane.normal) - e_dist;
+        let d2 = e_end.dot(edge_plane.normal) - e_dist;
 
         if d2 > 0.0 {
             getout = true;
@@ -2062,15 +2086,17 @@ fn trace_through_heightfield_triangle(
 
         if d1 > d2 {
             let f_exact = (d1 / (d1 - d2)).max(0.0);
+            let f_clip_edge = ((d1 - SURFACE_CLIP_EPSILON) / (d1 - d2)).max(0.0);
             if f_exact > enter_exact + 1e-5 {
                 enter_exact = f_exact;
-                let f_clip_edge = ((d1 - SURFACE_CLIP_EPSILON) / (d1 - d2)).max(0.0);
                 if top_entered {
                     enter_clip = enter_clip.max(f_clip_edge);
                 } else {
                     enter_clip = f_exact;
                     hit_kind = TriHitKind::Edge;
                 }
+            } else if top_entered {
+                enter_clip = enter_clip.max(f_clip_edge);
             }
         } else {
             let f = (d1 / (d1 - d2)).min(1.0);
@@ -2729,7 +2755,7 @@ mod tests {
             ..Default::default()
         };
         let mut on_world = on_clip.clone();
-        for i in 1..=120 {
+        for i in 1..=200 {
             let input = PmoveInput {
                 server_time: i * 8,
                 forward_move: 127,
