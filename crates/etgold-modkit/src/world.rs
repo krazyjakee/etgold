@@ -691,8 +691,23 @@ mod tests {
     #[test]
     fn tank_arena_bundles_vehicle_glbs_and_matches_vmove_parity() {
         let compiled = compile_tank_arena().expect("compile Tank Arena");
-        assert_eq!(compiled.extra_files.len(), 4);
-        for (path, bytes) in &compiled.extra_files {
+        let arena_files: Vec<_> = compiled
+            .extra_files
+            .iter()
+            .filter(|(path, _)| path == "scripts/tank_arena.arena")
+            .collect();
+        assert_eq!(arena_files.len(), 1);
+        let arena_text = std::str::from_utf8(&arena_files[0].1).expect("utf8 arena script");
+        assert!(arena_text.contains("\"tank_arena\""));
+
+        let glb_files: Vec<_> = compiled
+            .extra_files
+            .iter()
+            .filter(|(path, _)| path.ends_with(".glb"))
+            .collect();
+        assert_eq!(glb_files.len(), 4);
+        assert_eq!(compiled.extra_files.len(), 5);
+        for (path, bytes) in glb_files {
             let scene = GlbScene::from_bytes(bytes, &GlbLimits::runtime_prop())
                 .unwrap_or_else(|e| panic!("invalid vehicle GLB {path}: {e}"));
             assert!(!scene.primitives.is_empty());

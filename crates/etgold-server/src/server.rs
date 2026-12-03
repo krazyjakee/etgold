@@ -7676,7 +7676,7 @@ mod tests {
         uinfo.set("protocol", "84").unwrap();
         uinfo.set("qport", "7100").unwrap();
         uinfo.set("challenge", &ch.to_string()).unwrap();
-        uinfo.set("name", "FpPlayer").unwrap();
+        uinfo.set("name", "FpPlayerxxxxxxxxxxxx").unwrap();
         uinfo.set("cl_guid", "ABCDEF0123456789").unwrap();
         let pkt1 = build_connect_packet(&uinfo).unwrap();
         let pkt1_bucket = pkt1.len() / 16;
@@ -7736,7 +7736,7 @@ mod tests {
         // decimal width so the JA3 handshake bucket is deterministic across test runs.
         let mut pkt2 = build_connect_packet(&uinfo).unwrap();
         if pkt2.len() / 16 != pkt1_bucket {
-            for pad_len in 0..24 {
+            for pad_len in 0..32 {
                 let name = format!("FpPlayer{}", "x".repeat(pad_len));
                 uinfo.set("name", &name).unwrap();
                 let candidate = build_connect_packet(&uinfo).unwrap();
@@ -7746,6 +7746,7 @@ mod tests {
                 }
             }
         }
+        assert_eq!(pkt2.len() / 16, pkt1_bucket);
         sock.send_to(&pkt2, server2.local_addr()).unwrap();
         server2.tick(50, t2).unwrap();
         // Default policy is flag-only (`sv_fingerprintAutoKick 0`): client connects AND is flagged.
