@@ -733,7 +733,9 @@ mod tests {
             // `force && from == to` must emit `number` (entity_num_bits) + `0` + `0` and decode
             // back identically.
             let mut w_expected = MsgWriter::new(128);
-            w_expected.write_bits(num, profile.entity_num_bits()).unwrap();
+            w_expected
+                .write_bits(num, profile.entity_num_bits())
+                .unwrap();
             w_expected.write_bit(false).unwrap();
             w_expected.write_bit(false).unwrap();
 
