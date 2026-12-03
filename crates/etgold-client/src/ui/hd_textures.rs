@@ -51,7 +51,7 @@ const ENV_PBR_PACK_SHA256: &str = "ETGOLD_PBR_PACK_SHA256";
 const MIB: f64 = 1024.0 * 1024.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PackRelease {
+pub(crate) struct PackRelease {
     pub(super) url: String,
     pub(super) bytes: u64,
     pub(super) sha256: String,
@@ -278,7 +278,7 @@ impl PbrPackConfig {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PackStatus {
+pub(crate) enum PackStatus {
     Missing,
     Incomplete,
     Disabled,
@@ -424,7 +424,7 @@ fn missing_ok(result: io::Result<()>) -> io::Result<()> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum PackEdit {
+pub(crate) enum PackEdit {
     Enable,
     Disable,
     Remove,

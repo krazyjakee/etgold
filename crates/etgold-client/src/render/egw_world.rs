@@ -1150,6 +1150,7 @@ fn composite_splat_detail(splat: &image::RgbaImage) -> image::RgbaImage {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_tile_material(
     tile: &EgwHeightfieldTile,
     manifest: &EgwManifest,
@@ -3145,13 +3146,13 @@ mod tests {
             .add_systems(Update, spawn_egw_world_system);
         app.update();
 
-        let mats = app.world().resource::<Assets<StandardMaterial>>();
-        let meshes = app.world().resource::<Assets<Mesh>>();
         let mut tile_q = app.world_mut().query::<(
             &EgwTerrainTileEntity,
             &Mesh3d,
             &MeshMaterial3d<StandardMaterial>,
         )>();
+        let mats = app.world().resource::<Assets<StandardMaterial>>();
+        let meshes = app.world().resource::<Assets<Mesh>>();
         let mut seen = [false; 2];
         for (te, m3d, mm) in tile_q.iter(app.world()) {
             let mat = mats.get(&mm.0).expect("tile material");
