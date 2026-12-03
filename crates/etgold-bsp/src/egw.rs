@@ -1195,11 +1195,11 @@ mod tests {
     fn bsp_stand_in_carries_entities_and_world_and_inline_model_bounds() {
         let mut manifest = sample_manifest();
         manifest.entity_string = "{\n\"classname\" \"worldspawn\"\n}\n{\n\"classname\" \"vehicle_spawn\"\n\"origin\" \"1 2 3\"\n}\n".to_owned();
-        manifest.inline_models.push(EgwInlineModel {
+        manifest.inline_models = vec![EgwInlineModel {
             mins: [64.0, 0.0, 0.0],
             maxs: [0.0, 32.0, 16.0],
             brushes: Vec::new(),
-        });
+        }];
         let bsp = crate::BspMap::from_egw_manifest(&manifest);
         assert_eq!(bsp.entities.len(), 2);
         assert_eq!(bsp.models.len(), 2);
