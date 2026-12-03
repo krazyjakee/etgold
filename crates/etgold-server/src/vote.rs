@@ -1,13 +1,16 @@
 //! Built-in W:ET / ET:Legacy `callvote` and `vote` state machine for pure-Rust game hosts
-//! ([`crate::NativeVehicleGameHost`] and [`crate::BuiltinClassicGameHost`]).
+//! ([`crate::NativeVehicleGameHost`] and [`crate::BuiltinClassicGameHost`]) and
+//! [`crate::DedicatedServer`] scaled vote-kick integration (#81).
 //!
 //! Uses the standard `CS_VOTE_*` configstrings (`6..=9`) so clients display the native vote HUD
-//! and players can vote with `F1` (`vote yes`) / `F2` (`vote no`) or call map votes from the
-//! in-game Vote -> Map menu while on an ETGold World (`.egw`) map or without an external
-//! `qagame` module.
+//! and players can vote with `F1` (`vote yes`) / `F2` (`vote no`) or call map/kick votes while on
+//! an ETGold World (`.egw`) map or without an external `qagame` module.
 
 use std::collections::HashMap;
 
+use etgold_cvar::InfoString;
+
+use crate::anticheat::suspicion_scaled_votekick_threshold;
 use crate::game_abi::GameEngineBridge;
 
 /// `CS_VOTE_TIME` (`6`): server timestamp (ms) when the active vote started.
@@ -22,17 +25,28 @@ pub const CS_VOTE_NO: u16 = 9;
 /// Standard W:ET callvote duration (30 seconds).
 pub const VOTE_DURATION_MS: i32 = 30_000;
 
-/// Active callvote state tracked by a built-in [`crate::GameHost`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum VoteKind {
+    Standard,
+    Kick {
+        target_client: i32,
+        threshold_override: Option<usize>,
+        target_suspicion: f32,
+    },
+}
+
+/// Active callvote state tracked by a built-in [`crate::GameHost`] or [`crate::DedicatedServer`].
 #[derive(Debug, Clone)]
 struct ActiveCallVote {
     start_time_ms: i32,
     prompt: String,
     action_cmd: String,
+    kind: VoteKind,
     ballots: HashMap<i32, bool>,
 }
 
-/// Manages `callvote` (`map`, `maprestart`, `nextmap`) and `vote` (`yes`/`no`) for built-in
-/// pure-Rust game hosts.
+/// Manages `callvote` (`map`, `maprestart`, `nextmap`, `kick`) and `vote` (`yes`/`no`) for
+/// built-in pure-Rust game hosts and scaled vote-kicks (#81).
 #[derive(Debug, Default)]
 pub struct CallVoteManager {
     active: Option<ActiveCallVote>,
@@ -40,6 +54,41 @@ pub struct CallVoteManager {
 }
 
 impl CallVoteManager {
+    /// Returns `true` if a vote is currently in progress.
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// Return the target client slot if the active vote is a kick vote.
+    #[must_use]
+    pub const fn active_kick_target(&self) -> Option<i32> {
+        match self.active {
+            Some(ActiveCallVote {
+                kind: VoteKind::Kick { target_client, .. },
+                ..
+            }) => Some(target_client),
+            _ => None,
+        }
+    }
+
+    /// Compute the required "yes" vote count for the currently active vote given `active_players`.
+    #[must_use]
+    pub fn required_yes_votes(&self, active_players: usize) -> Option<usize> {
+        let vote = self.active.as_ref()?;
+        let voters = active_players.max(vote.ballots.len()).max(1);
+        Some(match vote.kind {
+            VoteKind::Standard => voters / 2 + 1,
+            VoteKind::Kick {
+                threshold_override,
+                target_suspicion,
+                ..
+            } => threshold_override
+                .unwrap_or_else(|| suspicion_scaled_votekick_threshold(voters, target_suspicion))
+                .clamp(1, voters),
+        })
+    }
+
     /// Reset any active vote (e.g. on map init or shutdown).
     pub fn reset(&mut self, engine: &mut dyn GameEngineBridge) {
         if self.active.take().is_some() {
@@ -54,19 +103,92 @@ impl CallVoteManager {
         self.last_level_time_ms = 0;
     }
 
-    /// Remove a disconnecting player's ballot and refresh tallies.
+    /// Remove a disconnecting player's ballot and refresh tallies. If the disconnecting player was
+    /// the target of an active kick vote, cancel the vote so a new player reusing that slot can
+    /// never be kicked (#81).
     pub fn client_disconnected(
         &mut self,
         client_num: i32,
         active_players: usize,
         engine: &mut dyn GameEngineBridge,
     ) {
+        if self.active_kick_target() == Some(client_num) {
+            self.active = None;
+            clear_vote_configstrings(engine);
+            engine.send_server_command(-1, "cpm \"Vote cancelled: target disconnected.\"");
+            return;
+        }
         if let Some(vote) = self.active.as_mut()
             && vote.ballots.remove(&client_num).is_some()
         {
             sync_vote_counts(vote, engine);
             self.evaluate(self.last_level_time_ms, active_players, engine);
         }
+    }
+
+    /// Start a scaled vote-kick against `target_client` using [`crate::scaled_votekick_threshold`]
+    /// / [`suspicion_scaled_votekick_threshold`] (or an explicit `threshold_override`).
+    ///
+    /// Returns `true` if the vote was started (or resolved immediately). On passage, queues
+    /// `clientkick <target_client> "Voted off the server"` for [`crate::DedicatedServer`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_kick_vote(
+        &mut self,
+        caller_client: i32,
+        target_client: i32,
+        target_name: &str,
+        target_suspicion: f32,
+        threshold_override: Option<usize>,
+        active_players: usize,
+        level_time_ms: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        self.last_level_time_ms = level_time_ms;
+        if self.active.is_some() {
+            engine.send_server_command(caller_client, "cpm \"A vote is already in progress.\"");
+            return false;
+        }
+        if !(0..256).contains(&target_client) {
+            engine.send_server_command(caller_client, "cpm \"Invalid kick target.\"");
+            return false;
+        }
+        if target_client == caller_client {
+            engine
+                .send_server_command(caller_client, "cpm \"You cannot call a kick on yourself.\"");
+            return false;
+        }
+
+        let safe_name = sanitize_display_name(target_name);
+        let voters = active_players.max(1);
+        let required = threshold_override
+            .unwrap_or_else(|| suspicion_scaled_votekick_threshold(voters, target_suspicion))
+            .clamp(1, voters);
+        let prompt = format!("Kick {safe_name} (slot {target_client})");
+        let action_cmd = format!("clientkick {target_client} \"Voted off the server\"");
+
+        let mut ballots = HashMap::new();
+        ballots.insert(caller_client, true);
+        let vote = ActiveCallVote {
+            start_time_ms: level_time_ms.max(1),
+            prompt,
+            action_cmd,
+            kind: VoteKind::Kick {
+                target_client,
+                threshold_override,
+                target_suspicion,
+            },
+            ballots,
+        };
+        engine.set_configstring(CS_VOTE_TIME, &vote.start_time_ms.to_string());
+        engine.set_configstring(CS_VOTE_STRING, &vote.prompt);
+        sync_vote_counts(&vote, engine);
+        engine.send_server_command(
+            -1,
+            &format!("cpm \"Vote called: {} (need {required} yes)\"", vote.prompt),
+        );
+        self.active = Some(vote);
+        self.evaluate(level_time_ms, active_players, engine);
+        true
     }
 
     /// Handle a client command if it is `callvote` (`cv`) or `vote`.
@@ -92,7 +214,7 @@ impl CallVoteManager {
         false
     }
 
-    /// Advance active vote timer and check majority/timeout resolution.
+    /// Advance active vote timer and check majority/quorum/timeout resolution.
     pub fn tick(
         &mut self,
         level_time_ms: i32,
@@ -117,12 +239,46 @@ impl CallVoteManager {
         if engine.argc() < 2 {
             engine.send_server_command(
                 client_num,
-                "print \"Usage: callvote <map <name> | maprestart | nextmap>\n\"",
+                "print \"Usage: callvote <map <name> | maprestart | nextmap | kick <slot>>\n\"",
             );
             return;
         }
 
         let sub = engine.argv(1);
+        if sub.eq_ignore_ascii_case("kick") || sub.eq_ignore_ascii_case("clientkick") {
+            if engine.argc() < 3 {
+                engine.send_server_command(client_num, "cpm \"Usage: callvote kick <slot>\"");
+                return;
+            }
+            let raw_target = engine.argv(2);
+            let Ok(target_slot) = raw_target.trim().parse::<i32>() else {
+                engine.send_server_command(client_num, "cpm \"Usage: callvote kick <slot>\"");
+                return;
+            };
+            if !(0..256).contains(&target_slot) {
+                engine.send_server_command(client_num, "cpm \"Invalid kick target.\"");
+                return;
+            }
+            let userinfo = engine.get_userinfo(target_slot);
+            if userinfo.is_empty() {
+                engine.send_server_command(client_num, "cpm \"Player not found.\"");
+                return;
+            }
+            let parsed = InfoString::parse(&userinfo);
+            let name = parsed.get("name").unwrap_or("player");
+            let _ = self.start_kick_vote(
+                client_num,
+                target_slot,
+                name,
+                0.0,
+                None,
+                active_players,
+                level_time_ms,
+                engine,
+            );
+            return;
+        }
+
         let (prompt, action_cmd) = if sub.eq_ignore_ascii_case("map") {
             if engine.argc() < 3 {
                 engine.send_server_command(client_num, "cpm \"Usage: callvote map <mapname>\"");
@@ -154,7 +310,7 @@ impl CallVoteManager {
         } else {
             engine.send_server_command(
                 client_num,
-                "cpm \"Unsupported vote on this host (available: map, maprestart, nextmap).\"",
+                "cpm \"Unsupported vote (available: map, maprestart, nextmap, kick).\"",
             );
             return;
         };
@@ -165,6 +321,7 @@ impl CallVoteManager {
             start_time_ms: level_time_ms.max(1),
             prompt,
             action_cmd,
+            kind: VoteKind::Standard,
             ballots,
         };
         engine.set_configstring(CS_VOTE_TIME, &vote.start_time_ms.to_string());
@@ -221,8 +378,29 @@ impl CallVoteManager {
         let voters = active_players.max(vote.ballots.len()).max(1);
         let timed_out = level_time_ms.saturating_sub(vote.start_time_ms) >= VOTE_DURATION_MS;
 
-        let passed = yes * 2 > voters || (timed_out && yes > no);
-        let failed = !passed && (no * 2 >= voters || timed_out);
+        let (passed, failed) = match vote.kind {
+            VoteKind::Standard => {
+                let passed = yes * 2 > voters || (timed_out && yes > no);
+                let failed = !passed && (no * 2 >= voters || timed_out);
+                (passed, failed)
+            }
+            VoteKind::Kick {
+                threshold_override,
+                target_suspicion,
+                ..
+            } => {
+                let required = threshold_override
+                    .unwrap_or_else(|| {
+                        suspicion_scaled_votekick_threshold(voters, target_suspicion)
+                    })
+                    .clamp(1, voters);
+                let remaining = voters.saturating_sub(yes + no);
+                let passed = yes >= required && yes > no;
+                let impossible = yes + remaining < required || no >= yes + remaining;
+                let failed = !passed && (impossible || timed_out);
+                (passed, failed)
+            }
+        };
 
         if !passed && !failed {
             return;
@@ -267,6 +445,20 @@ fn clear_vote_configstrings(engine: &mut dyn GameEngineBridge) {
     engine.set_configstring(CS_VOTE_NO, "");
 }
 
+fn sanitize_display_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| !c.is_control() && !matches!(c, '"' | ';' | '\\'))
+        .take(36)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "player".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 /// Validate and normalize a user-supplied map name for `callvote map <name>`, rejecting path
 /// traversal, quotes, whitespace, or command separators.
 fn sanitize_map_stem(raw: &str) -> Option<String> {
@@ -302,6 +494,7 @@ mod tests {
     struct MockBridge {
         argv: Vec<String>,
         existing_files: HashSet<String>,
+        userinfos: HashMap<i32, String>,
         configstrings: BTreeMap<u16, String>,
         console_cmds: Vec<String>,
         server_cmds: Vec<(i32, String)>,
@@ -313,6 +506,7 @@ mod tests {
             Self {
                 argv: Vec::new(),
                 existing_files: files.iter().map(|s| (*s).to_owned()).collect(),
+                userinfos: HashMap::new(),
                 configstrings: BTreeMap::new(),
                 console_cmds: Vec::new(),
                 server_cmds: Vec::new(),
@@ -372,10 +566,12 @@ mod tests {
         fn get_configstring(&self, index: u16) -> String {
             self.configstrings.get(&index).cloned().unwrap_or_default()
         }
-        fn get_userinfo(&self, _client_num: i32) -> String {
-            String::new()
+        fn get_userinfo(&self, client_num: i32) -> String {
+            self.userinfos.get(&client_num).cloned().unwrap_or_default()
         }
-        fn set_userinfo(&mut self, _client_num: i32, _value: &str) {}
+        fn set_userinfo(&mut self, client_num: i32, value: &str) {
+            self.userinfos.insert(client_num, value.to_owned());
+        }
         fn get_serverinfo(&self) -> String {
             String::new()
         }
@@ -495,6 +691,56 @@ mod tests {
         bridge.set_cmd(&["vote", "yes"]);
         assert!(mgr.handle_client_command(1, 2, 1500, &mut bridge));
         assert_eq!(bridge.console_cmds, vec!["map tank_arena".to_owned()]);
+        assert!(!bridge.configstrings.contains_key(&CS_VOTE_TIME));
+    }
+
+    #[test]
+    fn scaled_votekick_enforces_player_and_suspicion_scaled_quorum_and_cancels_on_disconnect() {
+        let mut mgr = CallVoteManager::default();
+        let mut bridge = MockBridge::new(&[]);
+        bridge.set_userinfo(5, "\\name\\Suspect\\rate\\25000");
+
+        // 64-player match with standard (0.0 suspicion) kick requires 23 yes votes.
+        bridge.set_cmd(&["callvote", "kick", "5"]);
+        assert!(mgr.handle_client_command(0, 64, 1000, &mut bridge));
+        assert_eq!(mgr.active_kick_target(), Some(5));
+        assert_eq!(mgr.required_yes_votes(64), Some(23));
+
+        // 21 more yes votes (22 total) must NOT pass yet.
+        bridge.set_cmd(&["vote", "yes"]);
+        for voter in 1..22 {
+            assert!(mgr.handle_client_command(voter, 64, 1500, &mut bridge));
+        }
+        assert!(bridge.console_cmds.is_empty());
+
+        // 23rd yes vote passes and queues `clientkick 5`.
+        assert!(mgr.handle_client_command(22, 64, 1600, &mut bridge));
+        assert_eq!(
+            bridge.console_cmds,
+            vec!["clientkick 5 \"Voted off the server\"".to_owned()]
+        );
+        assert!(!mgr.is_active());
+        bridge.console_cmds.clear();
+
+        // High-suspicion target (score = 100.0) in 32-player match lowers quorum from 18 to 14.
+        assert!(mgr.start_kick_vote(0, 5, "AimBot", 100.0, None, 32, 5000, &mut bridge));
+        assert_eq!(mgr.required_yes_votes(32), Some(14));
+        bridge.set_cmd(&["vote", "yes"]);
+        for voter in 1..14 {
+            assert!(mgr.handle_client_command(voter, 32, 5500, &mut bridge));
+        }
+        assert_eq!(
+            bridge.console_cmds,
+            vec!["clientkick 5 \"Voted off the server\"".to_owned()]
+        );
+        bridge.console_cmds.clear();
+
+        // Target disconnecting cancels an active kick vote cleanly.
+        assert!(mgr.start_kick_vote(0, 5, "Suspect", 0.0, None, 16, 10_000, &mut bridge));
+        assert_eq!(mgr.active_kick_target(), Some(5));
+        mgr.client_disconnected(5, 15, &mut bridge);
+        assert!(!mgr.is_active());
+        assert!(bridge.console_cmds.is_empty());
         assert!(!bridge.configstrings.contains_key(&CS_VOTE_TIME));
     }
 }

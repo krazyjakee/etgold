@@ -25,22 +25,23 @@ use std::collections::{HashMap, VecDeque};
 use etgold_net::{
     EntityState, NATIVE_MAX_CLIENTS, PlayerState, PlayerVehicleSeat, VehicleNetState,
     WIRE_MAX_VEHICLE_SEATS, angle2short, buttons, encode_entity_vehicle_seat,
-    encode_player_vehicle_seat, short2angle,
+    encode_player_vehicle_seat, player_configstring_index, short2angle,
 };
 use etgold_physics::{
     Buttons, CONTENTS_SOLID, CollisionWorld, ENTITYNUM_NONE, LinkedEntity, MASK_PLAYERSOLID,
-    MASK_SHOT, PERS_TEAM, PmType, PmoveConfig, PmoveInput, PmovePlayerState, PmoveWorld,
-    STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_HEALTH, SeatRole, TraceResult, VehicleMoveInput,
-    VehicleMoveState, VehicleType, VmoveConfig, WButtons, angle_vectors, find_clear_exit_origin,
-    pmove, tank_cannon_muzzle, tank_top_mg_muzzle, vehicle_seat_world_transform, vehicle_spec,
+    MASK_SHOT, MASK_SOLID, PERS_TEAM, PmType, PmoveConfig, PmoveInput, PmovePlayerState,
+    PmoveWorld, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_HEALTH, STAT_PLAYER_CLASS, SeatRole,
+    TraceResult, VehicleMoveInput, VehicleMoveState, VehicleType, VmoveConfig, WButtons,
+    angle_vectors, approach_angle_deg, find_clear_exit_origin, pmove, shortest_deg_delta,
+    tank_cannon_muzzle, tank_top_mg_muzzle, vehicle_seat_world_transform, vehicle_spec,
     vehicle_world_bounds, vmove,
 };
 use glam::Vec3;
 
 use crate::error::ServerError;
-use crate::game_abi::{GameEngineBridge, GameHost};
+use crate::game_abi::{GameEngineBridge, GameHost, HostCombatEvent, sanitized_player_name};
 use crate::interest::{EntityTeam, TrackedEntity, quantize_out_of_sight_sound_origin};
-use crate::timing::{MAX_ANTILAG_REWIND_MS, native_pmove_config};
+use crate::timing::{MAX_ANTILAG_REWIND_MS, clamp_antilag_rewind_ms, native_pmove_config};
 use crate::vote::CallVoteManager;
 use crate::world::tokenize_entity_string;
 
@@ -60,14 +61,26 @@ pub const VEHICLE_REPAIR_HP_PER_SEC: f32 = 40.0;
 /// W:ET `WP_PLIERS` weapon ID used for engineer wrench repair.
 pub const WP_PLIERS: i32 = 29;
 
+/// W:ET `PC_SOLDIER` player class ID (`0`).
+const PC_SOLDIER: i32 = 0;
+
+/// W:ET `PC_ENGINEER` player class ID (`2`), required for pliers/wrench vehicle repair.
+pub const PC_ENGINEER: i32 = 2;
+
 /// Maximum trace range (Quake units) for Tank main cannon, top MG, and passenger personal weapons.
 pub const VEHICLE_WEAPON_MAX_RANGE: f32 = 24_000.0;
 
-/// Passenger personal-weapon fire interval in milliseconds.
+/// Passenger & unseated infantry personal-weapon fire interval in milliseconds.
 const PASSENGER_WEAPON_INTERVAL_MS: i32 = 140;
 
-/// Passenger personal-weapon hitscan damage per shot.
+/// Passenger & unseated infantry personal-weapon hitscan damage per shot.
 const PASSENGER_WEAPON_DAMAGE: i32 = 18;
+
+/// Minimum cooldown (ms) between voluntary `team` switches to prevent instant-heal spamming.
+const TEAM_SWITCH_COOLDOWN_MS: i32 = 5_000;
+
+/// Upper bound on queued [`HostCombatEvent`] records awaiting [`GameHost::drain_combat_events`].
+const MAX_PENDING_COMBAT_EVENTS: usize = 1024;
 
 /// Maximum entries retained in each vehicle's antilag rewind ring (~500 ms at 20 Hz + margin).
 const MAX_ANTILAG_SAMPLES: usize = 32;
@@ -140,7 +153,7 @@ impl VehicleSoundEvent {
 }
 
 /// Historical vehicle & exposed-occupant pose sample for lag-compensated hit rewinding.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct VehicleAntilagSample {
     /// Server timestamp in milliseconds.
     pub server_time_ms: i32,
@@ -148,8 +161,19 @@ pub struct VehicleAntilagSample {
     pub hull_origin: Vec3,
     /// World AABB bounds `(mins, maxs)` at `server_time_ms`.
     pub hull_bounds: (Vec3, Vec3),
-    /// Exposed occupant positions `(client_num, seat_index, world_origin)`.
-    pub exposed_occupants: Vec<(i32, u8, Vec3)>,
+    /// Inline exposed occupant positions `(client_num, seat_index, world_origin)`.
+    pub exposed_occupants: [(i32, u8, Vec3); WIRE_MAX_VEHICLE_SEATS],
+    /// Number of valid populated entries in [`Self::exposed_occupants`].
+    pub exposed_occupant_count: u8,
+}
+
+impl VehicleAntilagSample {
+    /// Borrow the active exposed occupant entries `(client_num, seat_index, world_origin)`.
+    #[must_use]
+    pub fn exposed_occupants_slice(&self) -> &[(i32, u8, Vec3)] {
+        let count = usize::from(self.exposed_occupant_count).min(WIRE_MAX_VEHICLE_SEATS);
+        &self.exposed_occupants[..count]
+    }
 }
 
 /// Live server-side state for one drivable vehicle instance.
@@ -185,6 +209,8 @@ pub struct ServerVehicle {
     pub repair_remainder: f32,
     /// Rolling antilag history ring for hull & seat-parented occupant hitboxes.
     pub antilag_history: VecDeque<VehicleAntilagSample>,
+    /// Client slot whose command clock last drove `move_state.command_time` (`None` if empty).
+    last_driver: Option<i32>,
 }
 
 impl ServerVehicle {
@@ -212,6 +238,7 @@ impl ServerVehicle {
             respawn_at_ms: 0,
             repair_remainder: 0.0,
             antilag_history: VecDeque::with_capacity(MAX_ANTILAG_SAMPLES),
+            last_driver: None,
             spawn,
         }
     }
@@ -220,6 +247,39 @@ impl ServerVehicle {
     #[must_use]
     pub const fn seat_count(&self) -> usize {
         vehicle_spec(self.move_state.vehicle_type).seats.len()
+    }
+
+    /// Returns `true` when at least one seat is currently occupied.
+    #[must_use]
+    pub fn has_any_occupant(&self) -> bool {
+        let count = self.seat_count().min(WIRE_MAX_VEHICLE_SEATS);
+        self.occupants[..count].iter().any(Option::is_some)
+    }
+
+    /// Returns `true` when this vehicle is stationary, grounded, unoccupied by a driver, and has
+    /// no active settling left so `run_frame` can skip `vmove` and `link_entity`.
+    #[must_use]
+    fn can_sleep(&self) -> bool {
+        if self.occupants[0].is_some() || !self.move_state.grounded {
+            return false;
+        }
+        if self.move_state.velocity.length_squared() >= 1.0 {
+            return false;
+        }
+        let spec = vehicle_spec(self.move_state.vehicle_type);
+        if !spec.tracked && self.move_state.steer_angle_deg.abs() >= 0.1 {
+            return false;
+        }
+        let has_top_gunner = self.occupants.get(1).copied().flatten().is_some();
+        if !has_top_gunner
+            && spec.turret_slew_deg_per_sec > 0.0
+            && (shortest_deg_delta(self.move_state.top_mg_yaw, self.move_state.turret_yaw).abs()
+                >= 0.1
+                || self.move_state.top_mg_pitch.abs() >= 0.1)
+        {
+            return false;
+        }
+        true
     }
 
     /// Returns `true` when destroyed (wreck awaiting respawn).
@@ -283,13 +343,16 @@ impl ServerVehicle {
     /// Record the current hull and exposed-occupant positions into the antilag rewind ring.
     pub fn record_antilag_sample(&mut self, server_time_ms: i32) {
         let spec = vehicle_spec(self.move_state.vehicle_type);
-        let mut exposed = Vec::new();
+        let mut exposed = [(ENTITYNUM_NONE, 0u8, Vec3::ZERO); WIRE_MAX_VEHICLE_SEATS];
+        let mut count = 0usize;
         for (idx, seat) in spec.seats.iter().enumerate() {
             if seat.exposed
+                && count < WIRE_MAX_VEHICLE_SEATS
                 && let Some(client_num) = self.occupants.get(idx).copied().flatten()
                 && let Some(pose) = vehicle_seat_world_transform(&self.move_state, idx as u8)
             {
-                exposed.push((client_num, idx as u8, pose.origin));
+                exposed[count] = (client_num, idx as u8, pose.origin);
+                count += 1;
             }
         }
         if self.antilag_history.len() >= MAX_ANTILAG_SAMPLES {
@@ -300,6 +363,7 @@ impl ServerVehicle {
             hull_origin: self.move_state.origin,
             hull_bounds: vehicle_world_bounds(&self.move_state),
             exposed_occupants: exposed,
+            exposed_occupant_count: count as u8,
         });
     }
 
@@ -420,6 +484,7 @@ impl ServerVehicle {
         self.respawn_at_ms = 0;
         self.repair_remainder = 0.0;
         self.antilag_history.clear();
+        self.last_driver = None;
     }
 }
 
@@ -547,29 +612,53 @@ fn parse_team(raw: &str) -> EntityTeam {
     }
 }
 
-/// `CS_PLAYERS`: first per-client player-info configstring (W:ET / ET:Legacy layout).
-const CS_PLAYERS: u16 = 689;
+fn parse_player_class(raw: &str) -> Option<i32> {
+    let c = raw.trim();
+    if c.eq_ignore_ascii_case("soldier") || c.eq_ignore_ascii_case("s") || c == "0" {
+        Some(PC_SOLDIER)
+    } else if c.eq_ignore_ascii_case("medic") || c.eq_ignore_ascii_case("m") || c == "1" {
+        Some(1)
+    } else if c.eq_ignore_ascii_case("engineer")
+        || c.eq_ignore_ascii_case("eng")
+        || c.eq_ignore_ascii_case("e")
+        || c == "2"
+    {
+        Some(PC_ENGINEER)
+    } else if c.eq_ignore_ascii_case("fieldops")
+        || c.eq_ignore_ascii_case("fops")
+        || c.eq_ignore_ascii_case("f")
+        || c == "3"
+    {
+        Some(3)
+    } else if c.eq_ignore_ascii_case("covertops")
+        || c.eq_ignore_ascii_case("cov")
+        || c.eq_ignore_ascii_case("c")
+        || c == "4"
+    {
+        Some(4)
+    } else {
+        None
+    }
+}
 
-/// Publish `client_num`'s `CS_PLAYERS` infostring (`n` name, `t` team, `c` class) so clients
-/// see the player on a team instead of spectating.
-fn publish_player_info(engine: &mut dyn GameEngineBridge, client_num: i32, team: EntityTeam) {
-    let Ok(offset) = u16::try_from(client_num) else {
+/// Publish `client_num`'s player-info configstring (`n` name, `t` team, `c` class) using
+/// [`player_configstring_index`] so slots `0..64` write to `CS_PLAYERS` (`689..753`) and Native
+/// slots `64..128` write to `CS_PLAYERS_EXT` (`960..1024`) (#70).
+fn publish_player_info(
+    engine: &mut dyn GameEngineBridge,
+    client_num: i32,
+    team: EntityTeam,
+    player_class: i32,
+) {
+    let Some(cs_idx) = usize::try_from(client_num)
+        .ok()
+        .and_then(player_configstring_index)
+    else {
         return;
     };
-    let userinfo = engine.get_userinfo(client_num);
-    let name: String = etgold_cvar::info_value(&userinfo, "name")
-        .unwrap_or("")
-        .chars()
-        .filter(|c| !matches!(c, '\\' | '"' | ';') && !c.is_control())
-        .take(36)
-        .collect();
-    let name = if name.trim().is_empty() {
-        format!("Player{client_num}")
-    } else {
-        name
-    };
-    let value = format!("n\\{name}\\t\\{}\\c\\0", team_to_wire(team));
-    engine.set_configstring(CS_PLAYERS + offset, &value);
+    let name = sanitized_player_name(engine, client_num);
+    let value = format!("n\\{name}\\t\\{}\\c\\{player_class}", team_to_wire(team));
+    engine.set_configstring(cs_idx, &value);
 }
 
 const fn team_to_wire(team: EntityTeam) -> i32 {
@@ -608,14 +697,124 @@ struct NativePlayer {
     pm_ps: PmovePlayerState,
     wire_ps: PlayerState,
     team: EntityTeam,
+    player_class: i32,
     health: i32,
+    ping_ms: i32,
     seat: Option<PlayerVehicleSeat>,
     prev_activate_down: bool,
     next_personal_fire_ms: i32,
     last_aim_angles: Vec3,
     last_raw_cmd_angles: [i32; 3],
     last_cmd_time: i32,
+    last_team_switch_ms: Option<i32>,
     respawn_at_ms: i32,
+}
+
+#[inline]
+fn aabb_overlaps(a_mins: Vec3, a_maxs: Vec3, b_mins: Vec3, b_maxs: Vec3) -> bool {
+    a_mins.x <= b_maxs.x
+        && a_maxs.x >= b_mins.x
+        && a_mins.y <= b_maxs.y
+        && a_maxs.y >= b_mins.y
+        && a_mins.z <= b_maxs.z
+        && a_maxs.z >= b_mins.z
+}
+
+/// Ray-AABB slab intersection returning entry distance along `origin + dir * t` in `[0, max_dist]`.
+fn ray_aabb_distance(
+    origin: Vec3,
+    dir: Vec3,
+    mins: Vec3,
+    maxs: Vec3,
+    max_dist: f32,
+) -> Option<f32> {
+    let mut tmin = 0.0_f32;
+    let mut tmax = max_dist;
+    for axis in 0..3 {
+        let o = origin[axis];
+        let d = dir[axis];
+        let bmin = mins[axis];
+        let bmax = maxs[axis];
+        if d.abs() < 1e-6 {
+            if o < bmin || o > bmax {
+                return None;
+            }
+        } else {
+            let inv_d = 1.0 / d;
+            let mut t1 = (bmin - o) * inv_d;
+            let mut t2 = (bmax - o) * inv_d;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            tmin = tmin.max(t1);
+            tmax = tmax.min(t2);
+            if tmin > tmax {
+                return None;
+            }
+        }
+    }
+    Some(tmin)
+}
+
+/// Independently slew a Tank's top-mounted MG turret toward `target_aim` so seat 1 never freezes
+/// when seat 0 (Driver) is occupied, idle, or lagging (#73).
+fn step_top_mg_aim(vehicle: &mut ServerVehicle, target_aim: Vec3, dt_secs: f32) {
+    if vehicle.is_destroyed() || dt_secs <= 0.0 {
+        return;
+    }
+    let spec = vehicle_spec(vehicle.move_state.vehicle_type);
+    if spec.turret_slew_deg_per_sec <= 0.0 {
+        return;
+    }
+    let max_mg_slew = 180.0 * dt_secs;
+    vehicle.move_state.top_mg_yaw =
+        approach_angle_deg(vehicle.move_state.top_mg_yaw, target_aim.y, max_mg_slew);
+    if let Some(seat1) = spec.seats.get(1) {
+        let target_pitch = target_aim.x.clamp(seat1.pitch_min_deg, seat1.pitch_max_deg);
+        let delta =
+            (target_pitch - vehicle.move_state.top_mg_pitch).clamp(-max_mg_slew, max_mg_slew);
+        vehicle.move_state.top_mg_pitch = (vehicle.move_state.top_mg_pitch + delta)
+            .clamp(seat1.pitch_min_deg, seat1.pitch_max_deg);
+    }
+}
+
+/// Ceiling-checked `+96 Z` fallback exit position when `find_clear_exit_origin` finds no clear
+/// lateral/roof spot, preventing exiting players from clipping into low ceilings (#73).
+fn ceiling_checked_exit_fallback(
+    vehicle: &ServerVehicle,
+    seat_index: u8,
+    world: &dyn CollisionWorld,
+) -> Vec3 {
+    let start = vehicle.move_state.origin + Vec3::new(0.0, 0.0, 24.0);
+    let target = vehicle.move_state.origin + Vec3::new(0.0, 0.0, 96.0);
+    let tr = world.trace_world_and_entities(
+        start,
+        target,
+        STAND_MINS,
+        STAND_MAXS,
+        vehicle.entity_num,
+        MASK_PLAYERSOLID,
+        true,
+    );
+    if !tr.start_solid && !tr.all_solid {
+        return tr.end_pos;
+    }
+    let seat_origin = vehicle_seat_world_transform(&vehicle.move_state, seat_index)
+        .map_or(vehicle.move_state.origin, |pose| pose.origin);
+    let seat_tr = world.trace_world_and_entities(
+        seat_origin,
+        target,
+        STAND_MINS,
+        STAND_MAXS,
+        vehicle.entity_num,
+        MASK_PLAYERSOLID,
+        true,
+    );
+    if !seat_tr.start_solid && !seat_tr.all_solid {
+        seat_tr.end_pos
+    } else {
+        seat_origin
+    }
 }
 
 /// Settle a freshly spawned or respawned vehicle down onto solid ground so it does not hover
@@ -698,6 +897,7 @@ pub struct NativeVehicleGameHost {
     vmove_config: VmoveConfig,
     last_frame_time: i32,
     sound_events: Vec<VehicleSoundEvent>,
+    combat_events: Vec<HostCombatEvent>,
     votes: CallVoteManager,
 }
 
@@ -720,6 +920,7 @@ impl NativeVehicleGameHost {
             vmove_config: VmoveConfig::default(),
             last_frame_time: 0,
             sound_events: Vec::new(),
+            combat_events: Vec::new(),
             votes: CallVoteManager::default(),
         }
     }
@@ -730,10 +931,27 @@ impl NativeVehicleGameHost {
         &self.vehicles
     }
 
-    /// Look up a vehicle by entity number.
+    /// Resolve a vehicle slot index in `O(1)` time from `entity_num - VEHICLE_ENTITY_BASE` (#79).
+    #[inline]
+    fn vehicle_index(&self, entity_num: i32) -> Option<usize> {
+        let idx = usize::try_from(entity_num.checked_sub(VEHICLE_ENTITY_BASE)?).ok()?;
+        self.vehicles
+            .get(idx)
+            .filter(|v| v.entity_num == entity_num)
+            .map(|_| idx)
+    }
+
+    /// Look up a vehicle by entity number in `O(1)` time.
     #[must_use]
     pub fn vehicle_by_entity(&self, entity_num: i32) -> Option<&ServerVehicle> {
-        self.vehicles.iter().find(|v| v.entity_num == entity_num)
+        let idx = self.vehicle_index(entity_num)?;
+        self.vehicles.get(idx)
+    }
+
+    #[inline]
+    fn vehicle_by_entity_mut(&mut self, entity_num: i32) -> Option<&mut ServerVehicle> {
+        let idx = self.vehicle_index(entity_num)?;
+        self.vehicles.get_mut(idx)
     }
 
     /// Return a player's active vehicle seat binding, if seated.
@@ -746,6 +964,98 @@ impl NativeVehicleGameHost {
     #[must_use]
     pub fn player_health(&self, client_num: i32) -> Option<i32> {
         self.players.get(&client_num).map(|p| p.health)
+    }
+
+    /// Update a player's W:ET class (`PC_SOLDIER = 0`, `PC_ENGINEER = 2`, etc.).
+    pub fn set_player_class(&mut self, client_num: i32, player_class: i32) {
+        if let Some(p) = self.players.get_mut(&client_num) {
+            p.player_class = player_class;
+            p.pm_ps.stats[STAT_PLAYER_CLASS] = player_class;
+            p.wire_ps.stats[STAT_PLAYER_CLASS] = player_class as i16;
+        }
+    }
+
+    fn push_combat_event(&mut self, event: HostCombatEvent) {
+        if self.combat_events.len() < MAX_PENDING_COMBAT_EVENTS {
+            self.combat_events.push(event);
+        }
+    }
+
+    /// Compute the shooter's lag-compensated antilag target timestamp, clamped to
+    /// `0..=MAX_ANTILAG_REWIND_MS`, returning `(rewind_ms, target_time_ms)` (#73).
+    fn shooter_antilag_target(&self, shooter_client: i32, now_ms: i32) -> (i32, i32) {
+        let Some(player) = self.players.get(&shooter_client) else {
+            return (0, now_ms);
+        };
+        let raw_rewind = if player.ping_ms > 0 {
+            player.ping_ms
+        } else {
+            now_ms.saturating_sub(player.last_cmd_time).max(0)
+        };
+        let rewind_ms = clamp_antilag_rewind_ms(raw_rewind);
+        (rewind_ms, now_ms.saturating_sub(rewind_ms))
+    }
+
+    /// Returns `true` when `vehicle_idx` belongs to `shooter_team` (either via team lock or
+    /// active crew on a neutral vehicle) so friendly fire is prevented (#73).
+    fn is_friendly_vehicle(&self, vehicle_idx: usize, shooter_team: EntityTeam) -> bool {
+        if shooter_team == EntityTeam::Neutral {
+            return false;
+        }
+        let Some(v) = self.vehicles.get(vehicle_idx) else {
+            return false;
+        };
+        if v.team != EntityTeam::Neutral {
+            return v.team == shooter_team;
+        }
+        v.occupants
+            .iter()
+            .take(v.seat_count())
+            .flatten()
+            .any(|cid| {
+                self.players
+                    .get(cid)
+                    .is_some_and(|p| p.team == shooter_team)
+            })
+    }
+
+    /// Returns `true` if no living player or other vehicle overlaps `vehicle_idx`'s respawn pad
+    /// volume (#73).
+    fn is_vehicle_spawn_pad_clear(&self, vehicle_idx: usize, level_time: i32) -> bool {
+        let Some(v) = self.vehicles.get(vehicle_idx) else {
+            return false;
+        };
+        let prospective = VehicleMoveState::spawn(
+            v.spawn.vehicle_type,
+            v.spawn.origin,
+            v.spawn.yaw_deg,
+            level_time,
+        );
+        let (raw_mins, raw_maxs) = vehicle_world_bounds(&prospective);
+        let pad_mins = raw_mins - Vec3::new(4.0, 4.0, 24.0);
+        let pad_maxs = raw_maxs + Vec3::new(4.0, 4.0, 4.0);
+
+        for player in self.players.values() {
+            if player.health <= 0 {
+                continue;
+            }
+            let p_mins = player.wire_ps.origin + STAND_MINS;
+            let p_maxs = player.wire_ps.origin + STAND_MAXS;
+            if aabb_overlaps(pad_mins, pad_maxs, p_mins, p_maxs) {
+                return false;
+            }
+        }
+
+        for (other_idx, other) in self.vehicles.iter().enumerate() {
+            if other_idx == vehicle_idx {
+                continue;
+            }
+            let (o_mins, o_maxs) = vehicle_world_bounds(&other.move_state);
+            if aabb_overlaps(pad_mins, pad_maxs, o_mins, o_maxs) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Return sound cues emitted during the most recent frame (for spatial/LOS audio routing).
@@ -786,15 +1096,27 @@ impl NativeVehicleGameHost {
         out
     }
 
-    /// Attempt to board the nearest enterable vehicle within [`VEHICLE_ENTER_RADIUS`].
-    pub fn try_enter_nearest_vehicle(&mut self, client_num: i32) -> Option<PlayerVehicleSeat> {
-        let (origin, team, already_seated, alive) = {
+    /// Attempt to board the nearest enterable vehicle within [`VEHICLE_ENTER_RADIUS`] that has
+    /// unobstructed line of sight from the player's eyes (#73).
+    pub fn try_enter_nearest_vehicle(
+        &mut self,
+        client_num: i32,
+        world: &dyn CollisionWorld,
+    ) -> Option<PlayerVehicleSeat> {
+        let (origin, viewheight, team, already_seated, alive) = {
             let p = self.players.get(&client_num)?;
-            (p.pm_ps.origin, p.team, p.seat.is_some(), p.health > 0)
+            (
+                p.pm_ps.origin,
+                p.wire_ps.viewheight,
+                p.team,
+                p.seat.is_some(),
+                p.health > 0,
+            )
         };
         if already_seated || !alive {
             return None;
         }
+        let player_eye = origin + Vec3::new(0.0, 0.0, viewheight as f32);
 
         let mut best: Option<(usize, f32, u8)> = None;
         for (idx, vehicle) in self.vehicles.iter().enumerate() {
@@ -808,6 +1130,20 @@ impl NativeVehicleGameHost {
             let Some(seat_idx) = vehicle.first_free_seat() else {
                 continue;
             };
+            let spec = vehicle_spec(vehicle.move_state.vehicle_type);
+            let target = vehicle.move_state.origin + Vec3::new(0.0, 0.0, spec.hull_maxs.z * 0.5);
+            let los = world.trace_world_and_entities(
+                player_eye,
+                target,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                vehicle.entity_num,
+                MASK_SOLID,
+                false,
+            );
+            if los.fraction < 1.0 || los.start_solid || los.all_solid {
+                continue;
+            }
             if best.is_none_or(|(_, best_d, _)| dist < best_d) {
                 best = Some((idx, dist, seat_idx));
             }
@@ -816,20 +1152,35 @@ impl NativeVehicleGameHost {
         let (v_idx, _, seat_idx) = best?;
         let vehicle = &mut self.vehicles[v_idx];
         vehicle.occupants[usize::from(seat_idx)] = Some(client_num);
+        if seat_idx == 0 {
+            vehicle.last_driver = None;
+        }
         let binding = PlayerVehicleSeat {
             vehicle_entity_num: vehicle.entity_num,
             seat_index: seat_idx,
         };
         let pose = vehicle_seat_world_transform(&vehicle.move_state, seat_idx);
+        let spec = vehicle_spec(vehicle.move_state.vehicle_type);
+        let is_gunner = spec
+            .seats
+            .get(usize::from(seat_idx))
+            .is_some_and(|s| s.role == SeatRole::Gunner);
+        let top_mg_heat = if is_gunner {
+            vehicle.top_mg_heat.round() as i32
+        } else {
+            0
+        };
+        let velocity = vehicle.move_state.velocity;
 
         if let Some(player) = self.players.get_mut(&client_num) {
             player.seat = Some(binding);
             if let Some(pose) = pose {
                 player.pm_ps.origin = pose.origin;
-                player.pm_ps.velocity = vehicle.move_state.velocity;
+                player.pm_ps.velocity = velocity;
                 player.wire_ps.origin = pose.origin;
-                player.wire_ps.velocity = vehicle.move_state.velocity;
+                player.wire_ps.velocity = velocity;
             }
+            player.wire_ps.cur_weap_heat = top_mg_heat;
             encode_player_vehicle_seat(&mut player.wire_ps, Some(binding));
         }
 
@@ -841,30 +1192,33 @@ impl NativeVehicleGameHost {
         let Some(binding) = self.players.get(&client_num).and_then(|p| p.seat) else {
             return false;
         };
-        let Some(vehicle) = self
-            .vehicles
-            .iter_mut()
-            .find(|v| v.entity_num == binding.vehicle_entity_num)
-        else {
+        let Some(v_idx) = self.vehicle_index(binding.vehicle_entity_num) else {
             if let Some(player) = self.players.get_mut(&client_num) {
                 player.seat = None;
+                player.wire_ps.cur_weap_heat = 0;
                 encode_player_vehicle_seat(&mut player.wire_ps, None);
             }
             return false;
         };
 
+        let last_frame_time = self.last_frame_time;
+        let vehicle = &mut self.vehicles[v_idx];
         let exit_pos = find_clear_exit_origin(
             &vehicle.move_state,
             binding.seat_index,
             world,
             vehicle.entity_num,
         )
-        .unwrap_or(vehicle.move_state.origin + Vec3::new(0.0, 0.0, 96.0));
+        .unwrap_or_else(|| ceiling_checked_exit_fallback(vehicle, binding.seat_index, world));
 
         if let Some(slot) = vehicle.occupants.get_mut(usize::from(binding.seat_index))
             && *slot == Some(client_num)
         {
             *slot = None;
+        }
+        if binding.seat_index == 0 {
+            vehicle.last_driver = None;
+            vehicle.move_state.command_time = last_frame_time;
         }
 
         if let Some(player) = self.players.get_mut(&client_num) {
@@ -873,6 +1227,7 @@ impl NativeVehicleGameHost {
             player.pm_ps.velocity = Vec3::ZERO;
             player.wire_ps.origin = exit_pos;
             player.wire_ps.velocity = Vec3::ZERO;
+            player.wire_ps.cur_weap_heat = 0;
             encode_player_vehicle_seat(&mut player.wire_ps, None);
         }
         true
@@ -882,10 +1237,8 @@ impl NativeVehicleGameHost {
     /// vehicle.
     pub fn switch_seat(&mut self, client_num: i32, requested_seat: Option<u8>) -> Option<u8> {
         let binding = self.players.get(&client_num)?.seat?;
-        let vehicle = self
-            .vehicles
-            .iter_mut()
-            .find(|v| v.entity_num == binding.vehicle_entity_num)?;
+        let last_frame_time = self.last_frame_time;
+        let vehicle = self.vehicle_by_entity_mut(binding.vehicle_entity_num)?;
         if vehicle.is_destroyed() {
             return None;
         }
@@ -908,11 +1261,27 @@ impl NativeVehicleGameHost {
 
         vehicle.occupants[usize::from(binding.seat_index)] = None;
         vehicle.occupants[usize::from(target_seat)] = Some(client_num);
+        if binding.seat_index == 0 {
+            vehicle.last_driver = None;
+            vehicle.move_state.command_time = last_frame_time;
+        } else if target_seat == 0 {
+            vehicle.last_driver = None;
+        }
         let new_binding = PlayerVehicleSeat {
             vehicle_entity_num: vehicle.entity_num,
             seat_index: target_seat,
         };
         let pose = vehicle_seat_world_transform(&vehicle.move_state, target_seat);
+        let spec = vehicle_spec(vehicle.move_state.vehicle_type);
+        let is_gunner = spec
+            .seats
+            .get(usize::from(target_seat))
+            .is_some_and(|s| s.role == SeatRole::Gunner);
+        let top_mg_heat = if is_gunner {
+            vehicle.top_mg_heat.round() as i32
+        } else {
+            0
+        };
 
         if let Some(player) = self.players.get_mut(&client_num) {
             player.seat = Some(new_binding);
@@ -920,6 +1289,7 @@ impl NativeVehicleGameHost {
                 player.pm_ps.origin = pose.origin;
                 player.wire_ps.origin = pose.origin;
             }
+            player.wire_ps.cur_weap_heat = top_mg_heat;
             encode_player_vehicle_seat(&mut player.wire_ps, Some(new_binding));
         }
         Some(target_seat)
@@ -937,11 +1307,7 @@ impl NativeVehicleGameHost {
         if damage <= 0 {
             return false;
         }
-        let Some(v_idx) = self
-            .vehicles
-            .iter()
-            .position(|v| v.entity_num == vehicle_entity_num)
-        else {
+        let Some(v_idx) = self.vehicle_index(vehicle_entity_num) else {
             return false;
         };
         if self.vehicles[v_idx].is_destroyed() {
@@ -954,6 +1320,7 @@ impl NativeVehicleGameHost {
 
         // Vehicle destroyed -> enter wreck state, eject all occupants, schedule respawn.
         self.vehicles[v_idx].move_state.destroyed = true;
+        self.vehicles[v_idx].last_driver = None;
         self.vehicles[v_idx].respawn_at_ms =
             level_time.saturating_add(self.vehicles[v_idx].spawn.respawn_ms);
         let origin = self.vehicles[v_idx].move_state.origin;
@@ -972,28 +1339,43 @@ impl NativeVehicleGameHost {
             .collect();
         for occ in ejected {
             self.exit_vehicle(occ, world);
+            let mut died = false;
             if let Some(p) = self.players.get_mut(&occ) {
-                p.health = (p.health - 50).max(1);
+                p.health = (p.health - 50).max(0);
                 p.wire_ps.stats[STAT_HEALTH] = p.health as i16;
+                died = p.health <= 0;
+            }
+            if died {
+                self.kill_player(occ, level_time, world);
             }
         }
         true
     }
 
-    /// Repair the nearest damaged friendly or neutral vehicle within [`VEHICLE_REPAIR_RADIUS`].
+    /// Repair the nearest damaged friendly or neutral vehicle within [`VEHICLE_REPAIR_RADIUS`]
+    /// when `client_num` is an alive unseated Engineer (`PC_ENGINEER`) with line of sight (#73).
     pub fn repair_nearest_vehicle(
         &mut self,
         client_num: i32,
         dt_secs: f32,
         level_time: i32,
+        world: &dyn CollisionWorld,
     ) -> Option<i32> {
-        let (origin, team, seated) = {
+        let (origin, viewheight, team, player_class, seated, alive) = {
             let p = self.players.get(&client_num)?;
-            (p.pm_ps.origin, p.team, p.seat.is_some())
+            (
+                p.pm_ps.origin,
+                p.wire_ps.viewheight,
+                p.team,
+                p.player_class,
+                p.seat.is_some(),
+                p.health > 0,
+            )
         };
-        if seated || dt_secs <= 0.0 {
+        if seated || !alive || dt_secs <= 0.0 || player_class != PC_ENGINEER {
             return None;
         }
+        let player_eye = origin + Vec3::new(0.0, 0.0, viewheight as f32);
 
         let mut best_idx = None;
         let mut best_dist = VEHICLE_REPAIR_RADIUS;
@@ -1001,15 +1383,29 @@ impl NativeVehicleGameHost {
             if v.is_destroyed() || !v.can_team_enter(team) {
                 continue;
             }
-            let max_hp = vehicle_spec(v.move_state.vehicle_type).max_health;
-            if v.health >= max_hp {
+            let spec = vehicle_spec(v.move_state.vehicle_type);
+            if v.health >= spec.max_health {
                 continue;
             }
             let d = v.move_state.origin.distance(origin);
-            if d <= best_dist {
-                best_dist = d;
-                best_idx = Some(idx);
+            if d > best_dist {
+                continue;
             }
+            let target = v.move_state.origin + Vec3::new(0.0, 0.0, spec.hull_maxs.z * 0.5);
+            let los = world.trace_world_and_entities(
+                player_eye,
+                target,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                v.entity_num,
+                MASK_SOLID,
+                false,
+            );
+            if los.fraction < 1.0 || los.start_solid || los.all_solid {
+                continue;
+            }
+            best_dist = d;
+            best_idx = Some(idx);
         }
 
         let idx = best_idx?;
@@ -1092,8 +1488,9 @@ impl NativeVehicleGameHost {
             server_time_ms: level_time,
         });
 
+        let (rewind_ms, antilag_time) = self.shooter_antilag_target(shooter_client, level_time);
         let end = muzzle + dir * VEHICLE_WEAPON_MAX_RANGE;
-        let tr = world.trace_world_and_entities(
+        let full_tr = world.trace_world_and_entities(
             muzzle,
             end,
             Vec3::ZERO,
@@ -1102,57 +1499,206 @@ impl NativeVehicleGameHost {
             MASK_SHOT,
             false,
         );
-        let impact = tr.end_pos;
+        let world_tr = if self.vehicle_index(full_tr.entity_num).is_some() {
+            world.box_trace(muzzle, end, Vec3::ZERO, Vec3::ZERO, 0, MASK_SHOT)
+        } else {
+            full_tr
+        };
+        let world_max_t = muzzle.distance(world_tr.end_pos);
 
-        // Direct + explosive splash damage to vehicles in radius (excluding self).
+        // Resolve direct vehicle hit (rewound via `sample_antilag_at` when shooter has ping).
+        let mut direct_hit: Option<(usize, f32)> = None;
+        if rewind_ms > 0 {
+            for (idx, v) in self.vehicles.iter().enumerate() {
+                if idx == vehicle_idx {
+                    continue;
+                }
+                let (bmin, bmax) = v
+                    .sample_antilag_at(level_time, antilag_time)
+                    .map_or_else(|| vehicle_world_bounds(&v.move_state), |s| s.hull_bounds);
+                if let Some(t) = ray_aabb_distance(muzzle, dir, bmin, bmax, world_max_t)
+                    && direct_hit.is_none_or(|(_, best)| t < best)
+                {
+                    direct_hit = Some((idx, t));
+                }
+            }
+        } else if let Some(hit_idx) = self.vehicle_index(full_tr.entity_num)
+            && hit_idx != vehicle_idx
+        {
+            direct_hit = Some((hit_idx, muzzle.distance(full_tr.end_pos)));
+        }
+
+        let (impact, direct_hit_idx) = match direct_hit {
+            Some((hit_idx, hit_t)) => (muzzle + dir * hit_t, Some(hit_idx)),
+            None => (world_tr.end_pos, None),
+        };
+        // Pull splash LOS origin slightly back along the incoming ray so traces do not start
+        // embedded in the impacted surface.
+        let impact_vis = impact - dir * 2.0;
+
+        let shooter_team = self
+            .players
+            .get(&shooter_client)
+            .map_or(EntityTeam::Neutral, |p| p.team);
+
+        // Direct + explosive splash damage to enemy vehicles in radius (excluding self/friendlies).
         let splash_r = spec.main_cannon_splash_radius.max(1.0);
-        let targets: Vec<(i32, i32)> = self
-            .vehicles
-            .iter()
-            .filter(|v| v.entity_num != vehicle_ent && !v.is_destroyed())
-            .filter_map(|v| {
-                let d = v.move_state.origin.distance(impact);
-                if tr.entity_num == v.entity_num {
-                    Some((v.entity_num, spec.main_cannon_damage))
-                } else if d <= splash_r {
+        let pad = Vec3::splat(splash_r + 128.0);
+        let mut candidate_indices: Vec<usize> = world
+            .entities_in_box(impact - pad, impact + pad, 64)
+            .into_iter()
+            .filter_map(|ent| self.vehicle_index(ent))
+            .collect();
+        if let Some(hit_idx) = direct_hit_idx
+            && !candidate_indices.contains(&hit_idx)
+        {
+            candidate_indices.push(hit_idx);
+        }
+        candidate_indices.sort_unstable();
+        candidate_indices.dedup();
+
+        let mut targets: Vec<(i32, i32)> = Vec::new();
+        for v_idx in candidate_indices {
+            if v_idx == vehicle_idx
+                || self.vehicles[v_idx].is_destroyed()
+                || self.is_friendly_vehicle(v_idx, shooter_team)
+            {
+                continue;
+            }
+            let v = &self.vehicles[v_idx];
+            if direct_hit_idx == Some(v_idx) {
+                targets.push((v.entity_num, spec.main_cannon_damage));
+                continue;
+            }
+            let hull_origin = if rewind_ms > 0 {
+                v.sample_antilag_at(level_time, antilag_time)
+                    .map_or(v.move_state.origin, |s| s.hull_origin)
+            } else {
+                v.move_state.origin
+            };
+            let d = hull_origin.distance(impact);
+            if d <= splash_r {
+                let vis = world.box_trace(
+                    impact_vis,
+                    hull_origin + Vec3::new(0.0, 0.0, 32.0),
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                    0,
+                    MASK_SOLID,
+                );
+                if vis.fraction >= 1.0 && !vis.start_solid && !vis.all_solid {
                     let falloff = (1.0 - d / splash_r).clamp(0.15, 1.0);
-                    Some((
+                    targets.push((
                         v.entity_num,
                         (spec.main_cannon_damage as f32 * falloff) as i32,
-                    ))
-                } else {
-                    None
+                    ));
                 }
-            })
-            .collect();
+            }
+        }
 
         for (target_ent, dmg) in targets {
             self.damage_vehicle(target_ent, dmg, level_time, world);
         }
 
-        // Splash damage to nearby infantry and exposed occupants.
-        let shooter_team = self
-            .players
-            .get(&shooter_client)
-            .map_or(EntityTeam::Neutral, |p| p.team);
-        let mut killed = Vec::new();
-        for (&cid, player) in &mut self.players {
+        // Splash damage to nearby infantry and exposed occupants (with LOS trace and enclosed-seat
+        // protection).
+        let mut splash_hits: Vec<(i32, i32)> = Vec::new();
+        for (&cid, player) in &self.players {
             if cid == shooter_client || player.health <= 0 {
                 continue;
             }
             if shooter_team != EntityTeam::Neutral && player.team == shooter_team {
                 continue;
             }
-            let d = player.wire_ps.origin.distance(impact);
-            if d <= splash_r {
-                let falloff = (1.0 - d / splash_r).clamp(0.1, 1.0);
-                let dmg = (spec.main_cannon_damage as f32 * falloff) as i32;
+            let mut target_origin = player.wire_ps.origin;
+            if let Some(seat) = player.seat
+                && let Some(v) = self.vehicle_by_entity(seat.vehicle_entity_num)
+            {
+                let exposed = vehicle_spec(v.move_state.vehicle_type)
+                    .seats
+                    .get(usize::from(seat.seat_index))
+                    .is_some_and(|s| s.exposed);
+                if !exposed && !v.is_destroyed() {
+                    // Enclosed seat (e.g. Tank driver) in an intact hull is protected from splash.
+                    continue;
+                }
+                if rewind_ms > 0
+                    && let Some(sample) = v.sample_antilag_at(level_time, antilag_time)
+                    && let Some(&(_, _, rewound)) = sample
+                        .exposed_occupants_slice()
+                        .iter()
+                        .find(|&&(occ, sidx, _)| occ == cid && sidx == seat.seat_index)
+                {
+                    target_origin = rewound;
+                }
+            }
+            let d = target_origin.distance(impact);
+            if d > splash_r {
+                continue;
+            }
+            let torso_vis = world.box_trace(
+                impact_vis,
+                target_origin + Vec3::new(0.0, 0.0, 24.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                0,
+                MASK_SOLID,
+            );
+            let head_vis = if torso_vis.fraction < 1.0 || torso_vis.start_solid {
+                world.box_trace(
+                    impact_vis,
+                    target_origin + Vec3::new(0.0, 0.0, 48.0),
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                    0,
+                    MASK_SOLID,
+                )
+            } else {
+                torso_vis
+            };
+            if (torso_vis.fraction < 1.0 || torso_vis.start_solid)
+                && (head_vis.fraction < 1.0 || head_vis.start_solid)
+            {
+                continue;
+            }
+            let falloff = (1.0 - d / splash_r).clamp(0.1, 1.0);
+            let dmg = (spec.main_cannon_damage as f32 * falloff) as i32;
+            if dmg > 0 {
+                splash_hits.push((cid, dmg));
+            }
+        }
+
+        if splash_hits.is_empty() {
+            self.push_combat_event(HostCombatEvent {
+                attacker: shooter_client,
+                victim: -1,
+                hit: false,
+                headshot: false,
+                indirect: true,
+                damage: 0,
+                time_ms: level_time,
+            });
+            return;
+        }
+
+        let mut killed = Vec::new();
+        for (cid, dmg) in splash_hits {
+            if let Some(player) = self.players.get_mut(&cid) {
                 player.health = (player.health - dmg).max(0);
                 player.wire_ps.stats[STAT_HEALTH] = player.health as i16;
                 if player.health <= 0 {
                     killed.push(cid);
                 }
             }
+            self.push_combat_event(HostCombatEvent {
+                attacker: shooter_client,
+                victim: cid,
+                hit: true,
+                headshot: false,
+                indirect: true,
+                damage: dmg,
+                time_ms: level_time,
+            });
         }
         for cid in killed {
             self.kill_player(cid, level_time, world);
@@ -1215,8 +1761,9 @@ impl NativeVehicleGameHost {
         level_time: i32,
         world: &dyn CollisionWorld,
     ) {
+        let (rewind_ms, antilag_time) = self.shooter_antilag_target(shooter_client, level_time);
         let end = origin + dir * VEHICLE_WEAPON_MAX_RANGE;
-        let tr = world.trace_world_and_entities(
+        let full_tr = world.trace_world_and_entities(
             origin,
             end,
             Vec3::ZERO,
@@ -1225,14 +1772,48 @@ impl NativeVehicleGameHost {
             MASK_SHOT,
             false,
         );
-        let max_t = origin.distance(tr.end_pos);
+        let world_tr = if self.vehicle_index(full_tr.entity_num).is_some() {
+            world.box_trace(origin, end, Vec3::ZERO, Vec3::ZERO, 0, MASK_SHOT)
+        } else {
+            full_tr
+        };
+        let world_max_t = origin.distance(world_tr.end_pos);
+
+        // Locate closest solid vehicle hull along `[0, world_max_t]`, rewound via
+        // `sample_antilag_at` when shooter ping/rewind is non-zero (#73).
+        let mut closest_veh_hit: Option<(usize, i32, f32)> = None;
+        if rewind_ms > 0 {
+            for (idx, v) in self.vehicles.iter().enumerate() {
+                if v.entity_num == pass_ent {
+                    continue;
+                }
+                let (bmin, bmax) = v
+                    .sample_antilag_at(level_time, antilag_time)
+                    .map_or_else(|| vehicle_world_bounds(&v.move_state), |s| s.hull_bounds);
+                if let Some(t) = ray_aabb_distance(origin, dir, bmin, bmax, world_max_t)
+                    && closest_veh_hit.is_none_or(|(_, _, best)| t < best)
+                {
+                    closest_veh_hit = Some((idx, v.entity_num, t));
+                }
+            }
+        } else if let Some(hit_idx) = self.vehicle_index(full_tr.entity_num)
+            && full_tr.entity_num != pass_ent
+        {
+            closest_veh_hit = Some((
+                hit_idx,
+                full_tr.entity_num,
+                origin.distance(full_tr.end_pos),
+            ));
+        }
+
+        let solid_max_t = closest_veh_hit.map_or(world_max_t, |(_, _, vt)| world_max_t.min(vt));
         let shooter_team = self
             .players
             .get(&shooter_client)
             .map_or(EntityTeam::Neutral, |p| p.team);
 
         // Check exposed enemies (infantry + exposed vehicle occupants) along the ray.
-        let mut hit_player: Option<(i32, f32)> = None;
+        let mut hit_player: Option<(i32, f32, bool)> = None;
         for (&cid, player) in &self.players {
             if cid == shooter_client || player.health <= 0 {
                 continue;
@@ -1240,46 +1821,96 @@ impl NativeVehicleGameHost {
             if shooter_team != EntityTeam::Neutral && player.team == shooter_team {
                 continue;
             }
+            let mut target_origin = player.wire_ps.origin;
+            let mut allow_past_own_truck_hull: Option<i32> = None;
             if let Some(seat) = player.seat
                 && let Some(v) = self.vehicle_by_entity(seat.vehicle_entity_num)
-                && !vehicle_spec(v.move_state.vehicle_type)
+            {
+                let exposed = vehicle_spec(v.move_state.vehicle_type)
                     .seats
                     .get(usize::from(seat.seat_index))
-                    .is_some_and(|s| s.exposed)
+                    .is_some_and(|s| s.exposed);
+                if !exposed {
+                    // Enclosed seat (Tank driver) is protected from small-arms fire.
+                    continue;
+                }
+                if v.move_state.vehicle_type == VehicleType::TransportTruck {
+                    // Exposed bed passengers sit inside the truck AABB and remain hittable past
+                    // the truck's own solid hull (#73).
+                    allow_past_own_truck_hull = Some(seat.vehicle_entity_num);
+                }
+                if rewind_ms > 0
+                    && let Some(sample) = v.sample_antilag_at(level_time, antilag_time)
+                    && let Some(&(_, _, rewound)) = sample
+                        .exposed_occupants_slice()
+                        .iter()
+                        .find(|&&(occ, sidx, _)| occ == cid && sidx == seat.seat_index)
+                {
+                    target_origin = rewound;
+                }
+            }
+
+            let effective_max_t = match (allow_past_own_truck_hull, closest_veh_hit) {
+                (Some(truck_ent), Some((_, hit_ent, _))) if hit_ent == truck_ent => world_max_t,
+                _ => solid_max_t,
+            };
+
+            let to_body = (target_origin + Vec3::new(0.0, 0.0, 24.0)) - origin;
+            let along = to_body.dot(dir);
+            if along <= 0.0 || along > effective_max_t {
+                continue;
+            }
+            let body_perp_sq = (to_body - dir * along).length_squared();
+            let to_head = (target_origin + Vec3::new(0.0, 0.0, 48.0)) - origin;
+            let head_along = to_head.dot(dir);
+            let head_hit = head_along > 0.0
+                && head_along <= effective_max_t
+                && (to_head - dir * head_along).length_squared() <= 14.0 * 14.0;
+            if (body_perp_sq <= 28.0 * 28.0 || head_hit)
+                && hit_player.is_none_or(|(_, best, _)| along < best)
             {
-                // Enclosed seat (Tank driver) is protected from small-arms fire.
-                continue;
-            }
-            let to_p = (player.wire_ps.origin + Vec3::new(0.0, 0.0, 24.0)) - origin;
-            let along = to_p.dot(dir);
-            if along <= 0.0 || along > max_t {
-                continue;
-            }
-            let perp_sq = (to_p - dir * along).length_squared();
-            if perp_sq <= 28.0 * 28.0 && hit_player.is_none_or(|(_, best)| along < best) {
-                hit_player = Some((cid, along));
+                hit_player = Some((cid, along, head_hit));
             }
         }
 
-        if let Some((victim, _)) = hit_player {
+        if let Some((victim, _, headshot)) = hit_player {
             let mut died = false;
             if let Some(p) = self.players.get_mut(&victim) {
                 p.health = (p.health - damage).max(0);
                 p.wire_ps.stats[STAT_HEALTH] = p.health as i16;
                 died = p.health <= 0;
             }
+            self.push_combat_event(HostCombatEvent {
+                attacker: shooter_client,
+                victim,
+                hit: true,
+                headshot,
+                indirect: false,
+                damage,
+                time_ms: level_time,
+            });
             if died {
                 self.kill_player(victim, level_time, world);
             }
             return;
         }
 
-        // Light weapons can still damage soft-skinned vehicles (e.g. Transport Truck).
-        if tr.entity_num >= VEHICLE_ENTITY_BASE
-            && let Some(v) = self.vehicle_by_entity(tr.entity_num)
-            && v.move_state.vehicle_type == VehicleType::TransportTruck
+        self.push_combat_event(HostCombatEvent {
+            attacker: shooter_client,
+            victim: -1,
+            hit: false,
+            headshot: false,
+            indirect: false,
+            damage: 0,
+            time_ms: level_time,
+        });
+
+        // Light weapons can still damage enemy soft-skinned vehicles (e.g. Transport Truck).
+        if let Some((hit_idx, hit_ent, _)) = closest_veh_hit
+            && self.vehicles[hit_idx].move_state.vehicle_type == VehicleType::TransportTruck
+            && !self.is_friendly_vehicle(hit_idx, shooter_team)
         {
-            self.damage_vehicle(tr.entity_num, damage / 2, level_time, world);
+            self.damage_vehicle(hit_ent, damage / 2, level_time, world);
         }
     }
 
@@ -1322,33 +1953,39 @@ impl NativeVehicleGameHost {
             p.wire_ps.velocity = Vec3::ZERO;
             p.wire_ps.viewangles = target_angles;
             p.wire_ps.delta_angles = delta_wire;
+            p.wire_ps.cur_weap_heat = 0;
             p.wire_ps.stats[STAT_HEALTH] = 100;
             p.last_aim_angles = target_angles;
             encode_player_vehicle_seat(&mut p.wire_ps, None);
         }
     }
 
-    fn sync_seated_player_transforms(&mut self) {
-        for vehicle in &self.vehicles {
-            for (seat_idx, occ) in vehicle
-                .occupants
-                .iter()
-                .enumerate()
-                .take(vehicle.seat_count())
+    /// Synchronize seated player transforms and gunner-only `cur_weap_heat` for a single vehicle
+    /// (`vehicle_idx`), avoiding an `O(V * S)` sweep on every seated `usercmd` (#73, #79).
+    fn sync_vehicle_occupants(&mut self, vehicle_idx: usize) {
+        let Some(vehicle) = self.vehicles.get(vehicle_idx) else {
+            return;
+        };
+        let spec = vehicle_spec(vehicle.move_state.vehicle_type);
+        let seat_count = spec.seats.len().min(WIRE_MAX_VEHICLE_SEATS);
+        let velocity = vehicle.move_state.velocity;
+        let top_mg_heat = vehicle.top_mg_heat.round() as i32;
+        for (seat_idx, seat_spec) in spec.seats.iter().enumerate().take(seat_count) {
+            let Some(cid) = vehicle.occupants[seat_idx] else {
+                continue;
+            };
+            if let Some(pose) = vehicle_seat_world_transform(&vehicle.move_state, seat_idx as u8)
+                && let Some(player) = self.players.get_mut(&cid)
             {
-                let Some(cid) = occ else {
-                    continue;
+                player.pm_ps.origin = pose.origin;
+                player.pm_ps.velocity = velocity;
+                player.wire_ps.origin = pose.origin;
+                player.wire_ps.velocity = velocity;
+                player.wire_ps.cur_weap_heat = if seat_spec.role == SeatRole::Gunner {
+                    top_mg_heat
+                } else {
+                    0
                 };
-                if let Some(pose) =
-                    vehicle_seat_world_transform(&vehicle.move_state, seat_idx as u8)
-                    && let Some(player) = self.players.get_mut(cid)
-                {
-                    player.pm_ps.origin = pose.origin;
-                    player.pm_ps.velocity = vehicle.move_state.velocity;
-                    player.wire_ps.origin = pose.origin;
-                    player.wire_ps.velocity = vehicle.move_state.velocity;
-                    player.wire_ps.cur_weap_heat = vehicle.top_mg_heat.round() as i32;
-                }
             }
         }
     }
@@ -1367,6 +2004,7 @@ impl GameHost for NativeVehicleGameHost {
         }
         self.players.clear();
         self.sound_events.clear();
+        self.combat_events.clear();
         self.votes.reset(engine);
         self.last_frame_time = level_time;
 
@@ -1392,6 +2030,7 @@ impl GameHost for NativeVehicleGameHost {
         }
         self.players.clear();
         self.sound_events.clear();
+        self.combat_events.clear();
         self.last_frame_time = 0;
         self.votes.clear_local();
     }
@@ -1420,7 +2059,7 @@ impl GameHost for NativeVehicleGameHost {
         let now = self.last_frame_time;
         let target_angles = Vec3::new(0.0, yaw_deg, 0.0);
         let (delta_wire, delta_deg) = compute_delta_angles(target_angles, [0; 3]);
-        let pm_ps = PmovePlayerState {
+        let mut pm_ps = PmovePlayerState {
             origin: spawn_origin,
             view_angles: target_angles,
             delta_angles: delta_deg,
@@ -1428,6 +2067,7 @@ impl GameHost for NativeVehicleGameHost {
             view_height: STAND_VIEWHEIGHT,
             ..Default::default()
         };
+        pm_ps.stats[STAT_PLAYER_CLASS] = PC_SOLDIER;
         let mut wire_ps = PlayerState {
             client_num,
             origin: spawn_origin,
@@ -1439,6 +2079,7 @@ impl GameHost for NativeVehicleGameHost {
             ..Default::default()
         };
         wire_ps.stats[STAT_HEALTH] = 100;
+        wire_ps.stats[STAT_PLAYER_CLASS] = PC_SOLDIER as i16;
         // `ps.persistant[PERS_TEAM]`: clients treat a player without a team as a spectator.
         wire_ps.persistant[PERS_TEAM] = team_to_wire(team) as i16;
 
@@ -1448,17 +2089,20 @@ impl GameHost for NativeVehicleGameHost {
                 pm_ps,
                 wire_ps,
                 team,
+                player_class: PC_SOLDIER,
                 health: 100,
+                ping_ms: 0,
                 seat: None,
                 prev_activate_down: false,
                 next_personal_fire_ms: now,
                 last_aim_angles: target_angles,
                 last_raw_cmd_angles: [0; 3],
                 last_cmd_time: now,
+                last_team_switch_ms: None,
                 respawn_at_ms: 0,
             },
         );
-        publish_player_info(engine, client_num, team);
+        publish_player_info(engine, client_num, team, PC_SOLDIER);
         Ok(())
     }
 
@@ -1467,8 +2111,12 @@ impl GameHost for NativeVehicleGameHost {
         client_num: i32,
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
-        if let Some(team) = self.players.get(&client_num).map(|p| p.team) {
-            publish_player_info(engine, client_num, team);
+        if let Some((team, player_class)) = self
+            .players
+            .get(&client_num)
+            .map(|p| (p.team, p.player_class))
+        {
+            publish_player_info(engine, client_num, team, player_class);
         }
         Ok(())
     }
@@ -1481,8 +2129,11 @@ impl GameHost for NativeVehicleGameHost {
         let world = engine.collision_world();
         self.exit_vehicle(client_num, world);
         self.players.remove(&client_num);
-        if let Ok(offset) = u16::try_from(client_num) {
-            engine.set_configstring(CS_PLAYERS + offset, "");
+        if let Some(cs_idx) = usize::try_from(client_num)
+            .ok()
+            .and_then(player_configstring_index)
+        {
+            engine.set_configstring(cs_idx, "");
         }
         self.votes
             .client_disconnected(client_num, self.players.len(), engine);
@@ -1516,38 +2167,116 @@ impl GameHost for NativeVehicleGameHost {
                 None
             };
             let _ = self.switch_seat(client_num, requested);
+        } else if cmd.eq_ignore_ascii_case("class") && engine.argc() >= 2 {
+            if let Some(new_class) = parse_player_class(&engine.argv(1))
+                && let Some(team) = self.players.get(&client_num).map(|p| p.team)
+            {
+                self.set_player_class(client_num, new_class);
+                publish_player_info(engine, client_num, team, new_class);
+            }
         } else if cmd.eq_ignore_ascii_case("team") && engine.argc() >= 2 {
             let new_team = parse_team(&engine.argv(1));
             if new_team != EntityTeam::Neutral {
+                let requested_class = if engine.argc() >= 3 {
+                    parse_player_class(&engine.argv(2))
+                } else {
+                    None
+                };
+                let Some((cur_team, cur_class, last_switch, raw_angles)) =
+                    self.players.get(&client_num).map(|p| {
+                        (
+                            p.team,
+                            p.player_class,
+                            p.last_team_switch_ms,
+                            p.last_raw_cmd_angles,
+                        )
+                    })
+                else {
+                    return Ok(());
+                };
+                if cur_team == new_team {
+                    if let Some(cls) = requested_class {
+                        self.set_player_class(client_num, cls);
+                        publish_player_info(engine, client_num, cur_team, cls);
+                    }
+                    return Ok(());
+                }
+                if let Some(last) = last_switch
+                    && self.last_frame_time.saturating_sub(last) < TEAM_SWITCH_COOLDOWN_MS
+                {
+                    engine.send_server_command(
+                        client_num,
+                        "cp \"Wait before switching teams again.\"",
+                    );
+                    return Ok(());
+                }
                 let world = engine.collision_world();
                 self.exit_vehicle(client_num, world);
                 let (origin, yaw) = self.pick_spawn_for(client_num, new_team);
                 let target_angles = Vec3::new(0.0, yaw, 0.0);
-                let raw_angles = self
-                    .players
-                    .get(&client_num)
-                    .map_or([0; 3], |p| p.last_raw_cmd_angles);
                 let (delta_wire, delta_deg) = compute_delta_angles(target_angles, raw_angles);
+                let new_class = requested_class.unwrap_or(cur_class);
+                let now = self.last_frame_time;
                 if let Some(p) = self.players.get_mut(&client_num) {
                     p.team = new_team;
+                    p.player_class = new_class;
                     p.health = 100;
                     p.respawn_at_ms = 0;
+                    p.last_team_switch_ms = Some(now);
                     p.pm_ps.pm_type = PmType::Normal;
                     p.pm_ps.origin = origin;
                     p.pm_ps.velocity = Vec3::ZERO;
                     p.pm_ps.view_angles = target_angles;
                     p.pm_ps.delta_angles = delta_deg;
+                    p.pm_ps.stats[STAT_PLAYER_CLASS] = new_class;
                     p.wire_ps.pm_type = PmType::Normal as i32;
                     p.wire_ps.origin = origin;
                     p.wire_ps.velocity = Vec3::ZERO;
                     p.wire_ps.viewangles = target_angles;
                     p.wire_ps.delta_angles = delta_wire;
+                    p.wire_ps.cur_weap_heat = 0;
                     p.wire_ps.stats[STAT_HEALTH] = 100;
+                    p.wire_ps.stats[STAT_PLAYER_CLASS] = new_class as i16;
                     p.wire_ps.team_num = team_to_wire(new_team);
                     p.wire_ps.persistant[PERS_TEAM] = team_to_wire(new_team) as i16;
                     p.last_aim_angles = target_angles;
                 }
-                publish_player_info(engine, client_num, new_team);
+                publish_player_info(engine, client_num, new_team, new_class);
+            }
+        } else if (cmd.eq_ignore_ascii_case("say") || cmd.eq_ignore_ascii_case("say_team"))
+            && engine.argc() > 1
+        {
+            let mut msg = String::new();
+            for i in 1..engine.argc() {
+                if i > 1 {
+                    msg.push(' ');
+                }
+                msg.push_str(&engine.argv(i));
+            }
+            let safe: String = msg
+                .chars()
+                .filter(|c| !c.is_control())
+                .map(|c| if c == '"' { '\'' } else { c })
+                .take(256)
+                .collect();
+            let name = sanitized_player_name(engine, client_num);
+            if cmd.eq_ignore_ascii_case("say_team") {
+                let sender_team = self
+                    .players
+                    .get(&client_num)
+                    .map_or(EntityTeam::Neutral, |p| p.team);
+                let line = format!("tchat \"{name}: {safe}\"");
+                let recipients: Vec<i32> = self
+                    .players
+                    .iter()
+                    .filter(|(_, p)| sender_team == EntityTeam::Neutral || p.team == sender_team)
+                    .map(|(&cid, _)| cid)
+                    .collect();
+                for cid in recipients {
+                    engine.send_server_command(cid, &line);
+                }
+            } else {
+                engine.send_server_command(-1, &format!("chat \"{name}: {safe}\""));
             }
         }
         Ok(())
@@ -1559,10 +2288,15 @@ impl GameHost for NativeVehicleGameHost {
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
         let cmd = engine.get_usercmd(client_num);
-        let Some((prev_activate, alive, delta_wire)) = self
-            .players
-            .get(&client_num)
-            .map(|p| (p.prev_activate_down, p.health > 0, p.wire_ps.delta_angles))
+        let Some((prev_activate, alive, delta_wire, prev_cmd_time)) =
+            self.players.get(&client_num).map(|p| {
+                (
+                    p.prev_activate_down,
+                    p.health > 0,
+                    p.wire_ps.delta_angles,
+                    p.last_cmd_time,
+                )
+            })
         else {
             return Ok(());
         };
@@ -1584,11 +2318,11 @@ impl GameHost for NativeVehicleGameHost {
         }
 
         if activate_pressed {
+            let world = engine.collision_world();
             if self.player_seat(client_num).is_some() {
-                let world = engine.collision_world();
                 self.exit_vehicle(client_num, world);
             } else {
-                let _ = self.try_enter_nearest_vehicle(client_num);
+                let _ = self.try_enter_nearest_vehicle(client_num, world);
             }
         }
 
@@ -1603,7 +2337,10 @@ impl GameHost for NativeVehicleGameHost {
             short2angle((cmd.angles[2].wrapping_add(delta_wire[2])) as i16),
         );
         let attack_down = (cmd.buttons & buttons::BUTTON_ATTACK) != 0;
-        let level_time = cmd.server_time.max(self.last_frame_time);
+        // Weapon cooldowns and reload bars are anchored strictly to authoritative server frame
+        // time (`self.last_frame_time`), never a leading client `cmd.server_time` (#73).
+        let server_time = self.last_frame_time;
+        let dt_ms = (cmd.server_time - prev_cmd_time).clamp(0, 200);
 
         let seat = self.player_seat(client_num);
         if let Some(binding) = seat {
@@ -1614,11 +2351,7 @@ impl GameHost for NativeVehicleGameHost {
                 p.wire_ps.command_time = cmd.server_time;
                 p.wire_ps.viewangles = aim_angles;
             }
-            let Some(v_idx) = self
-                .vehicles
-                .iter()
-                .position(|v| v.entity_num == binding.vehicle_entity_num)
-            else {
+            let Some(v_idx) = self.vehicle_index(binding.vehicle_entity_num) else {
                 return Ok(());
             };
             let spec = vehicle_spec(self.vehicles[v_idx].move_state.vehicle_type);
@@ -1629,13 +2362,26 @@ impl GameHost for NativeVehicleGameHost {
 
             match role {
                 Some(SeatRole::Driver | SeatRole::DriverGunner) => {
-                    let top_gunner_aim = self.vehicles[v_idx]
+                    // Reconcile `move_state.command_time` cleanly on driver/unoccupied handoffs
+                    // so lagging drivers or seat swaps never drop inputs (#73).
+                    if self.vehicles[v_idx].last_driver != Some(client_num) {
+                        self.vehicles[v_idx].move_state.command_time =
+                            cmd.server_time.saturating_sub(dt_ms);
+                        self.vehicles[v_idx].last_driver = Some(client_num);
+                    }
+                    // When seat 1 (Top MG Gunner) is occupied, preserve its independently stepped
+                    // aim angles instead of letting `vmove` park or double-slew the roof MG (#73).
+                    let has_top_gunner = self.vehicles[v_idx]
                         .occupants
                         .get(1)
                         .copied()
                         .flatten()
-                        .and_then(|cid| self.players.get(&cid))
-                        .map(|p| p.last_aim_angles);
+                        .is_some();
+                    let preserved_mg_aim = has_top_gunner.then_some(Vec3::new(
+                        self.vehicles[v_idx].move_state.top_mg_pitch,
+                        self.vehicles[v_idx].move_state.top_mg_yaw,
+                        0.0,
+                    ));
                     let v_input = VehicleMoveInput {
                         server_time: cmd.server_time,
                         forward_move: cmd.forward_move,
@@ -1643,7 +2389,7 @@ impl GameHost for NativeVehicleGameHost {
                         up_move: cmd.up_move,
                         driver_aim_angles: aim_angles,
                         has_driver: true,
-                        top_gunner_aim_angles: top_gunner_aim,
+                        top_gunner_aim_angles: preserved_mg_aim,
                     };
                     let ent_num = self.vehicles[v_idx].entity_num;
                     vmove(
@@ -1654,50 +2400,34 @@ impl GameHost for NativeVehicleGameHost {
                         &self.vmove_config,
                     );
                     engine.link_entity(self.vehicles[v_idx].to_linked_entity());
-                    self.sync_seated_player_transforms();
+                    self.sync_vehicle_occupants(v_idx);
 
                     if attack_down && role == Some(SeatRole::DriverGunner) {
                         let world = engine.collision_world();
-                        self.fire_tank_cannon(v_idx, client_num, level_time, world);
+                        self.fire_tank_cannon(v_idx, client_num, server_time, world);
                     }
                 }
                 Some(SeatRole::Gunner) => {
-                    // Independent Top MG aiming & firing even when seat 0 (driver) is empty.
-                    let has_driver = self.vehicles[v_idx].occupants[0].is_some();
-                    if !has_driver {
-                        let v_input = VehicleMoveInput {
-                            server_time: cmd.server_time,
-                            forward_move: 0,
-                            right_move: 0,
-                            up_move: 0,
-                            driver_aim_angles: Vec3::ZERO,
-                            has_driver: false,
-                            top_gunner_aim_angles: Some(aim_angles),
-                        };
-                        let ent_num = self.vehicles[v_idx].entity_num;
-                        vmove(
-                            &mut self.vehicles[v_idx].move_state,
-                            &v_input,
-                            engine.collision_world(),
-                            ent_num,
-                            &self.vmove_config,
-                        );
-                        engine.link_entity(self.vehicles[v_idx].to_linked_entity());
-                    }
-                    self.sync_seated_player_transforms();
+                    // Independent Top MG aiming & firing decoupled from driver presence or
+                    // driver packet arrival (#73).
+                    step_top_mg_aim(
+                        &mut self.vehicles[v_idx],
+                        aim_angles,
+                        (dt_ms as f32) * 0.001,
+                    );
+                    self.sync_vehicle_occupants(v_idx);
 
                     if attack_down {
                         let world = engine.collision_world();
-                        self.fire_tank_top_mg(v_idx, client_num, level_time, world);
+                        self.fire_tank_top_mg(v_idx, client_num, server_time, world);
                     }
                 }
                 Some(SeatRole::Passenger) => {
-                    self.sync_seated_player_transforms();
                     if attack_down {
                         let can_fire = self
                             .players
                             .get(&client_num)
-                            .is_some_and(|p| level_time >= p.next_personal_fire_ms);
+                            .is_some_and(|p| server_time >= p.next_personal_fire_ms);
                         if can_fire
                             && let Some(pose) = vehicle_seat_world_transform(
                                 &self.vehicles[v_idx].move_state,
@@ -1706,7 +2436,7 @@ impl GameHost for NativeVehicleGameHost {
                         {
                             if let Some(p) = self.players.get_mut(&client_num) {
                                 p.next_personal_fire_ms =
-                                    level_time.saturating_add(PASSENGER_WEAPON_INTERVAL_MS);
+                                    server_time.saturating_add(PASSENGER_WEAPON_INTERVAL_MS);
                             }
                             let (dir, _, _) = angle_vectors(aim_angles);
                             let vehicle_ent = self.vehicles[v_idx].entity_num;
@@ -1717,7 +2447,7 @@ impl GameHost for NativeVehicleGameHost {
                                 pose.eye_origin,
                                 dir.normalize_or_zero(),
                                 PASSENGER_WEAPON_DAMAGE,
-                                level_time,
+                                server_time,
                                 world,
                             );
                         }
@@ -1729,10 +2459,6 @@ impl GameHost for NativeVehicleGameHost {
         }
 
         // Infantry movement (`bg_pmove`, bit-identical with stock ET).
-        let dt_ms = self
-            .players
-            .get(&client_num)
-            .map_or(0, |p| (cmd.server_time - p.last_cmd_time).clamp(0, 200));
         if let Some(player) = self.players.get_mut(&client_num) {
             player.last_aim_angles = aim_angles;
             player.last_cmd_time = cmd.server_time;
@@ -1764,9 +2490,46 @@ impl GameHost for NativeVehicleGameHost {
             player.wire_ps.weapon = i32::from(cmd.weapon);
         }
 
-        // Engineer pliers/wrench repair when attacking near a damaged friendly vehicle.
-        if attack_down && i32::from(cmd.weapon) == WP_PLIERS && dt_ms > 0 {
-            let _ = self.repair_nearest_vehicle(client_num, (dt_ms as f32) * 0.001, level_time);
+        // Unseated `+attack`: Engineer pliers/wrench repair for `WP_PLIERS`, or basic hitscan
+        // infantry weapon firing for all other weapons (#73).
+        if attack_down {
+            if i32::from(cmd.weapon) == WP_PLIERS {
+                if dt_ms > 0 {
+                    let world = engine.collision_world();
+                    let _ = self.repair_nearest_vehicle(
+                        client_num,
+                        (dt_ms as f32) * 0.001,
+                        server_time,
+                        world,
+                    );
+                }
+            } else if let Some((eye_origin, viewangles)) = self
+                .players
+                .get(&client_num)
+                .filter(|p| server_time >= p.next_personal_fire_ms)
+                .map(|p| {
+                    (
+                        p.wire_ps.origin + Vec3::new(0.0, 0.0, p.wire_ps.viewheight as f32),
+                        p.wire_ps.viewangles,
+                    )
+                })
+            {
+                if let Some(p) = self.players.get_mut(&client_num) {
+                    p.next_personal_fire_ms =
+                        server_time.saturating_add(PASSENGER_WEAPON_INTERVAL_MS);
+                }
+                let (dir, _, _) = angle_vectors(viewangles);
+                let world = engine.collision_world();
+                self.apply_hitscan_ray(
+                    client_num,
+                    client_num,
+                    eye_origin,
+                    dir.normalize_or_zero(),
+                    PASSENGER_WEAPON_DAMAGE,
+                    server_time,
+                    world,
+                );
+            }
         }
 
         Ok(())
@@ -1798,10 +2561,11 @@ impl GameHost for NativeVehicleGameHost {
             self.vehicles[idx].cannon_fired_this_tick = false;
             self.vehicles[idx].mg_fired_this_tick = false;
 
-            // Respawn destroyed wrecks once their timer expires.
+            // Respawn destroyed wrecks once their timer expires and the spawn pad is clear (#73).
             if self.vehicles[idx].is_destroyed() {
                 if self.vehicles[idx].respawn_at_ms > 0
                     && level_time >= self.vehicles[idx].respawn_at_ms
+                    && self.is_vehicle_spawn_pad_clear(idx, level_time)
                 {
                     self.vehicles[idx].respawn(level_time);
                     settle_vehicle_on_ground(&mut self.vehicles[idx], engine.collision_world());
@@ -1820,35 +2584,44 @@ impl GameHost for NativeVehicleGameHost {
                 }
             }
 
-            // Advance unoccupied vehicles so they brake/coast cleanly onto terrain.
+            // Advance unoccupied vehicles so they brake/coast cleanly onto terrain, skipping
+            // `vmove` + `link_entity` when already stationary and grounded (#79).
             if self.vehicles[idx].occupants[0].is_none()
                 && level_time > self.vehicles[idx].move_state.command_time
             {
-                let top_aim = self.vehicles[idx]
-                    .occupants
-                    .get(1)
-                    .copied()
-                    .flatten()
-                    .and_then(|cid| self.players.get(&cid))
-                    .map(|p| p.last_aim_angles);
-                let idle_input = VehicleMoveInput {
-                    server_time: level_time,
-                    forward_move: 0,
-                    right_move: 0,
-                    up_move: 0,
-                    driver_aim_angles: Vec3::ZERO,
-                    has_driver: false,
-                    top_gunner_aim_angles: top_aim,
-                };
-                let ent_num = self.vehicles[idx].entity_num;
-                vmove(
-                    &mut self.vehicles[idx].move_state,
-                    &idle_input,
-                    engine.collision_world(),
-                    ent_num,
-                    &self.vmove_config,
-                );
-                engine.link_entity(self.vehicles[idx].to_linked_entity());
+                if self.vehicles[idx].can_sleep() {
+                    self.vehicles[idx].move_state.command_time = level_time;
+                } else {
+                    let has_top_gunner = self.vehicles[idx]
+                        .occupants
+                        .get(1)
+                        .copied()
+                        .flatten()
+                        .is_some();
+                    let preserved_mg_aim = has_top_gunner.then_some(Vec3::new(
+                        self.vehicles[idx].move_state.top_mg_pitch,
+                        self.vehicles[idx].move_state.top_mg_yaw,
+                        0.0,
+                    ));
+                    let idle_input = VehicleMoveInput {
+                        server_time: level_time,
+                        forward_move: 0,
+                        right_move: 0,
+                        up_move: 0,
+                        driver_aim_angles: Vec3::ZERO,
+                        has_driver: false,
+                        top_gunner_aim_angles: preserved_mg_aim,
+                    };
+                    let ent_num = self.vehicles[idx].entity_num;
+                    vmove(
+                        &mut self.vehicles[idx].move_state,
+                        &idle_input,
+                        engine.collision_world(),
+                        ent_num,
+                        &self.vmove_config,
+                    );
+                    engine.link_entity(self.vehicles[idx].to_linked_entity());
+                }
             }
 
             if self.vehicles[idx].move_state.velocity.length_squared() > 16.0 {
@@ -1861,9 +2634,12 @@ impl GameHost for NativeVehicleGameHost {
             }
 
             self.vehicles[idx].record_antilag_sample(level_time);
+
+            if self.vehicles[idx].has_any_occupant() {
+                self.sync_vehicle_occupants(idx);
+            }
         }
 
-        self.sync_seated_player_transforms();
         self.votes.tick(level_time, self.players.len(), engine);
         Ok(())
     }
@@ -1893,17 +2669,37 @@ impl GameHost for NativeVehicleGameHost {
         ents.sort_by_key(|e| e.number);
         ents
     }
+
+    fn set_client_ping(&mut self, client_num: i32, ping_ms: i32) {
+        if let Some(player) = self.players.get_mut(&client_num) {
+            player.ping_ms = ping_ms.max(0);
+        }
+    }
+
+    fn tracked_entities(&self) -> Vec<TrackedEntity> {
+        Self::tracked_entities(self, self.last_frame_time)
+    }
+
+    fn last_sound_events(&self) -> Vec<VehicleSoundEvent> {
+        self.sound_events.clone()
+    }
+
+    fn drain_combat_events(&mut self) -> Vec<HostCombatEvent> {
+        std::mem::take(&mut self.combat_events)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use etgold_bsp::{
-        EGW_FORMAT_VERSION, EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest, EgwSunLight,
+        EGW_FORMAT_VERSION, EgwBrushPlane, EgwCollisionBrush, EgwHeightfieldTile,
+        EgwHeightfieldTileData, EgwManifest, EgwSunLight,
     };
     use etgold_net::{
-        UserCmd, angle2short, decode_entity_vehicle_seat, decode_player_vehicle_seat,
+        CS_PLAYERS_EXT, UserCmd, angle2short, decode_entity_vehicle_seat,
+        decode_player_vehicle_seat,
     };
-    use etgold_physics::{EgwCollisionWorld, EgwHeightfieldData};
+    use etgold_physics::{ENTITYNUM_WORLD, EgwCollisionWorld, EgwHeightfieldData};
 
     use super::*;
     use crate::interest::{
@@ -1916,6 +2712,9 @@ mod tests {
         now_ms: i32,
         cmds: HashMap<i32, UserCmd>,
         argv: Vec<String>,
+        configstrings: HashMap<u16, String>,
+        server_commands: Vec<(i32, String)>,
+        link_entity_calls: usize,
     }
 
     impl TestBridge {
@@ -1925,7 +2724,14 @@ mod tests {
                 now_ms: 0,
                 cmds: HashMap::new(),
                 argv: Vec::new(),
+                configstrings: HashMap::new(),
+                server_commands: Vec::new(),
+                link_entity_calls: 0,
             }
+        }
+
+        fn set_argv(&mut self, args: &[&str]) {
+            self.argv = args.iter().map(|s| (*s).to_owned()).collect();
         }
     }
 
@@ -1950,10 +2756,14 @@ mod tests {
         }
         fn send_console_command(&mut self, _exec_when: i32, _text: &str) {}
         fn drop_client(&mut self, _client_num: i32, _reason: &str) {}
-        fn send_server_command(&mut self, _client_num: i32, _text: &str) {}
-        fn set_configstring(&mut self, _index: u16, _value: &str) {}
-        fn get_configstring(&self, _index: u16) -> String {
-            String::new()
+        fn send_server_command(&mut self, client_num: i32, text: &str) {
+            self.server_commands.push((client_num, text.to_owned()));
+        }
+        fn set_configstring(&mut self, index: u16, value: &str) {
+            self.configstrings.insert(index, value.to_owned());
+        }
+        fn get_configstring(&self, index: u16) -> String {
+            self.configstrings.get(&index).cloned().unwrap_or_default()
         }
         fn get_userinfo(&self, _client_num: i32) -> String {
             String::new()
@@ -2015,6 +2825,13 @@ mod tests {
             Vec::new()
         }
         fn fs_close(&mut self, _handle: i32) {}
+        fn link_entity(&mut self, entity: LinkedEntity) {
+            self.link_entity_calls += 1;
+            self.world.link_entity(entity);
+        }
+        fn unlink_entity(&mut self, entity_num: i32) {
+            self.world.unlink_entity(entity_num);
+        }
         fn collision_world(&self) -> &dyn CollisionWorld {
             self.world.as_ref()
         }
@@ -2023,7 +2840,50 @@ mod tests {
         }
     }
 
-    fn tank_arena_test_world() -> EgwCollisionWorld {
+    fn make_solid_brush(mins: [f32; 3], maxs: [f32; 3]) -> EgwCollisionBrush {
+        EgwCollisionBrush {
+            mins,
+            maxs,
+            contents: CONTENTS_SOLID,
+            planes: vec![
+                EgwBrushPlane {
+                    normal: [1.0, 0.0, 0.0],
+                    dist: maxs[0],
+                    surface_flags: 0,
+                },
+                EgwBrushPlane {
+                    normal: [-1.0, 0.0, 0.0],
+                    dist: -mins[0],
+                    surface_flags: 0,
+                },
+                EgwBrushPlane {
+                    normal: [0.0, 1.0, 0.0],
+                    dist: maxs[1],
+                    surface_flags: 0,
+                },
+                EgwBrushPlane {
+                    normal: [0.0, -1.0, 0.0],
+                    dist: -mins[1],
+                    surface_flags: 0,
+                },
+                EgwBrushPlane {
+                    normal: [0.0, 0.0, 1.0],
+                    dist: maxs[2],
+                    surface_flags: 0,
+                },
+                EgwBrushPlane {
+                    normal: [0.0, 0.0, -1.0],
+                    dist: -mins[2],
+                    surface_flags: 0,
+                },
+            ],
+        }
+    }
+
+    fn custom_test_world(
+        entity_string: &str,
+        brushes: Vec<EgwCollisionBrush>,
+    ) -> EgwCollisionWorld {
         let res = 17u32;
         let tile = EgwHeightfieldTile {
             origin_xy: [-4096.0, -4096.0],
@@ -2043,15 +2903,40 @@ mod tests {
             max_z: 64.0,
             samples: vec![u16::MAX / 2; (res * res) as usize],
         };
+        let manifest = EgwManifest {
+            version: EGW_FORMAT_VERSION,
+            name: "tank_arena".to_owned(),
+            world_mins: [-4096.0, -4096.0, -64.0],
+            world_maxs: [4096.0, 4096.0, 1024.0],
+            navmesh_path: None,
+            entity_string: entity_string.to_owned(),
+            territory_links: Vec::new(),
+            interior_lightmaps: Vec::new(),
+            sun: EgwSunLight::default(),
+            probe_volume: None,
+            command_map: None,
+            tiles: vec![tile.clone()],
+            instances: Vec::new(),
+            collision_brushes: brushes,
+            inline_models: Vec::new(),
+            portal_areas: Vec::new(),
+            bsp_prefabs: Vec::new(),
+            territories: Vec::new(),
+            materials: Vec::new(),
+        };
+        EgwCollisionWorld::from_manifest(&manifest, vec![EgwHeightfieldData::new(tile, data)])
+    }
+
+    fn tank_arena_test_world() -> EgwCollisionWorld {
         let entity_string = r#"
 {
 "classname" "team_CTF_redspawn"
-"origin" "-600 0 32"
+"origin" "-660 0 32"
 "angle" "0"
 }
 {
 "classname" "team_CTF_bluespawn"
-"origin" "600 0 32"
+"origin" "660 0 32"
 "angle" "180"
 }
 {
@@ -2070,30 +2955,8 @@ mod tests {
 "angle" "180"
 "respawn_time" "2"
 }
-"#
-        .to_owned();
-        let manifest = EgwManifest {
-            version: EGW_FORMAT_VERSION,
-            name: "tank_arena".to_owned(),
-            world_mins: [-4096.0, -4096.0, -64.0],
-            world_maxs: [4096.0, 4096.0, 1024.0],
-            navmesh_path: None,
-            entity_string,
-            territory_links: Vec::new(),
-            interior_lightmaps: Vec::new(),
-            sun: EgwSunLight::default(),
-            probe_volume: None,
-            command_map: None,
-            tiles: vec![tile.clone()],
-            instances: Vec::new(),
-            collision_brushes: Vec::new(),
-            inline_models: Vec::new(),
-            portal_areas: Vec::new(),
-            bsp_prefabs: Vec::new(),
-            territories: Vec::new(),
-            materials: Vec::new(),
-        };
-        EgwCollisionWorld::from_manifest(&manifest, vec![EgwHeightfieldData::new(tile, data)])
+"#;
+        custom_test_world(entity_string, Vec::new())
     }
 
     #[test]
@@ -2110,19 +2973,25 @@ mod tests {
 
         // Board tank: client 0 -> seat 0 (driver/cannon), client 2 -> seat 1 (top MG).
         let s0 = host
-            .try_enter_nearest_vehicle(0)
+            .try_enter_nearest_vehicle(0, bridge.collision_world())
             .expect("driver enters tank");
         let s2 = host
-            .try_enter_nearest_vehicle(2)
+            .try_enter_nearest_vehicle(2, bridge.collision_world())
             .expect("gunner enters tank");
         assert_eq!(s0.seat_index, 0);
         assert_eq!(s2.seat_index, 1);
         assert_eq!(s0.vehicle_entity_num, s2.vehicle_entity_num);
 
         // Board truck: client 1 -> driver, clients 3 & 5 -> rear bed passengers.
-        let t1 = host.try_enter_nearest_vehicle(1).expect("truck driver");
-        let t3 = host.try_enter_nearest_vehicle(3).expect("truck pass 1");
-        let t5 = host.try_enter_nearest_vehicle(5).expect("truck pass 2");
+        let t1 = host
+            .try_enter_nearest_vehicle(1, bridge.collision_world())
+            .expect("truck driver");
+        let t3 = host
+            .try_enter_nearest_vehicle(3, bridge.collision_world())
+            .expect("truck pass 1");
+        let t5 = host
+            .try_enter_nearest_vehicle(5, bridge.collision_world())
+            .expect("truck pass 2");
         assert_eq!(t1.seat_index, 0);
         assert_eq!(t3.seat_index, 1);
         assert_eq!(t5.seat_index, 2);
@@ -2258,5 +3127,579 @@ mod tests {
             moved_ps.origin.x > start_x + 1.0,
             "player must move immediately when level_time < engine.milliseconds()"
         );
+    }
+
+    #[test]
+    fn antilag_hitscan_and_cannon_rewind_respects_clamp() {
+        let ents = r#"
+{ "classname" "team_CTF_redspawn" "origin" "-660 0 32" "angle" "0" }
+{ "classname" "team_CTF_bluespawn" "origin" "140 0 32" "angle" "180" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "axis" "origin" "-520 0 16" "angle" "0" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "allies" "origin" "0 0 16" "angle" "0" }
+"#;
+        let mut bridge = TestBridge::new(custom_test_world(ents, Vec::new()));
+        let mut host = NativeVehicleGameHost::new();
+        host.init(0, 1, false, &mut bridge).expect("init");
+        for cid in [0, 1, 3] {
+            host.client_begin(cid, &mut bridge).expect("begin");
+        }
+        let s0 = host
+            .try_enter_nearest_vehicle(0, bridge.collision_world())
+            .expect("axis driver");
+        let _s1 = host
+            .try_enter_nearest_vehicle(1, bridge.collision_world())
+            .expect("allies driver");
+        let _s3 = host
+            .try_enter_nearest_vehicle(3, bridge.collision_world())
+            .expect("allies top gunner");
+
+        // Record antilag sample at t = 100 while Allies Tank is at (0, 0, 0).
+        host.vehicles[1].record_antilag_sample(100);
+        let sample_100 = host.vehicles[1]
+            .sample_antilag_at(200, 100)
+            .expect("sample at 100");
+        assert_eq!(sample_100.exposed_occupants_slice().len(), 1);
+        assert_eq!(sample_100.exposed_occupants_slice()[0].0, 3);
+
+        // Move Allies Tank far off-axis to (0, 400, 0) at t = 200 and t = 250.
+        host.vehicles[1].move_state.origin = Vec3::new(0.0, 400.0, 0.0);
+        bridge.link_entity(host.vehicles[1].to_linked_entity());
+        host.sync_vehicle_occupants(1);
+        host.vehicles[1].record_antilag_sample(200);
+        host.vehicles[1].record_antilag_sample(250);
+        host.last_frame_time = 200;
+
+        // Shooter has 100 ms ping -> rewinds from 200 to 100 and hits rewound exposed gunner.
+        GameHost::set_client_ping(&mut host, 0, 100);
+        host.apply_hitscan_ray(
+            0,
+            s0.vehicle_entity_num,
+            Vec3::new(-200.0, 16.0, 120.0),
+            Vec3::X,
+            20,
+            200,
+            bridge.collision_world(),
+        );
+        assert_eq!(host.player_health(3), Some(80));
+        let events = host.drain_combat_events();
+        assert!(events.iter().any(|e| e.attacker == 0
+            && e.victim == 3
+            && e.hit
+            && !e.indirect
+            && e.damage == 20));
+
+        // Tank 0 cannon aimed slightly down (pitch +4 deg) hits Allies Tank at rewound (0, 0, 0).
+        host.vehicles[0].move_state.turret_pitch = 4.0;
+        let hp_before = host.vehicles[1].health;
+        host.fire_tank_cannon(0, 0, 200, bridge.collision_world());
+        assert_eq!(
+            host.vehicles[1].health,
+            hp_before - vehicle_spec(VehicleType::Tank).main_cannon_damage
+        );
+
+        // Rewind clamp: at now = 500 with 500 ms ping, rewind caps at MAX_ANTILAG_REWIND_MS (250),
+        // sampling t = 250 (off-axis at y = 400) rather than t = 100 -> hitscan at y = 16 misses.
+        host.vehicles[1].record_antilag_sample(500);
+        GameHost::set_client_ping(&mut host, 0, 500);
+        host.apply_hitscan_ray(
+            0,
+            s0.vehicle_entity_num,
+            Vec3::new(-200.0, 16.0, 120.0),
+            Vec3::X,
+            20,
+            500,
+            bridge.collision_world(),
+        );
+        assert_eq!(host.player_health(3), Some(80));
+    }
+
+    #[test]
+    fn cannon_splash_respects_los_wall_and_enclosed_tank_driver() {
+        let ents = r#"
+{ "classname" "team_CTF_redspawn" "origin" "-440 0 32" "angle" "0" }
+{ "classname" "team_CTF_bluespawn" "origin" "110 0 32" "angle" "180" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "axis" "origin" "-300 0 16" "angle" "0" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "allies" "origin" "0 -140 16" "angle" "0" }
+"#;
+        let wall = make_solid_brush([50.0, -200.0, 0.0], [70.0, 200.0, 128.0]);
+        let mut bridge = TestBridge::new(custom_test_world(ents, vec![wall]));
+        let mut host = NativeVehicleGameHost::new();
+        host.init(0, 1, false, &mut bridge).expect("init");
+        for cid in [0, 1, 3, 5, 7] {
+            host.client_begin(cid, &mut bridge).expect("begin");
+        }
+        let _ = host
+            .try_enter_nearest_vehicle(0, bridge.collision_world())
+            .expect("axis driver");
+
+        // Place Allies infantry 1 behind wall and Allies infantry 3 in open air.
+        if let Some(p1) = host.players.get_mut(&1) {
+            p1.pm_ps.origin = Vec3::new(110.0, 0.0, 24.0);
+            p1.wire_ps.origin = Vec3::new(110.0, 0.0, 24.0);
+        }
+        if let Some(p3) = host.players.get_mut(&3) {
+            p3.pm_ps.origin = Vec3::new(40.0, 100.0, 24.0);
+            p3.wire_ps.origin = Vec3::new(40.0, 100.0, 24.0);
+        }
+        // Place Allies 5 (driver, enclosed) & 7 (top MG, exposed) into Allies Tank at (0, -140, 0).
+        for cid in [5, 7] {
+            if let Some(p) = host.players.get_mut(&cid) {
+                p.pm_ps.origin = Vec3::new(-40.0, -140.0, 0.0);
+                p.wire_ps.origin = Vec3::new(-40.0, -140.0, 0.0);
+            }
+            let _ = host
+                .try_enter_nearest_vehicle(cid, bridge.collision_world())
+                .expect("allies tank crew");
+        }
+
+        host.vehicles[0].move_state.turret_pitch = 12.0;
+        host.fire_tank_cannon(0, 0, 100, bridge.collision_world());
+
+        assert_eq!(
+            host.player_health(1),
+            Some(100),
+            "solid wall must block cannon splash"
+        );
+        assert!(
+            host.player_health(3).unwrap_or(100) < 100,
+            "unoccluded enemy infantry must take cannon splash"
+        );
+        assert_eq!(
+            host.player_health(5),
+            Some(100),
+            "enclosed Tank driver inside intact tank must be protected from splash"
+        );
+        assert!(
+            host.player_health(7).unwrap_or(100) < 100,
+            "exposed Tank top MG gunner must take cannon splash"
+        );
+        let events = host.drain_combat_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.attacker == 0 && e.victim == 3 && e.hit && e.indirect)
+        );
+    }
+
+    #[test]
+    fn friendly_fire_blocked_for_vehicles_and_infantry() {
+        let ents = r#"
+{ "classname" "team_CTF_redspawn" "origin" "-660 0 32" "angle" "0" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "axis" "origin" "-520 0 16" "angle" "0" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "axis" "origin" "-150 0 16" "angle" "0" }
+{ "classname" "vehicle_spawn" "vehicle_type" "transport_truck" "team" "axis" "origin" "-150 180 16" "angle" "0" }
+"#;
+        let mut bridge = TestBridge::new(custom_test_world(ents, Vec::new()));
+        let mut host = NativeVehicleGameHost::new();
+        host.init(0, 1, false, &mut bridge).expect("init");
+        host.client_begin(0, &mut bridge).expect("axis 0");
+        host.client_begin(2, &mut bridge).expect("axis 2");
+        let _ = host
+            .try_enter_nearest_vehicle(0, bridge.collision_world())
+            .expect("axis 0 tank");
+
+        host.vehicles[0].move_state.turret_pitch = 4.0;
+        let friendly_tank_hp = host.vehicles[1].health;
+        host.fire_tank_cannon(0, 0, 100, bridge.collision_world());
+        assert_eq!(
+            host.vehicles[1].health, friendly_tank_hp,
+            "friendly tank must not take friendly cannon damage"
+        );
+
+        let friendly_truck_hp = host.vehicles[2].health;
+        host.apply_hitscan_ray(
+            2,
+            2,
+            Vec3::new(-320.0, 180.0, 48.0),
+            Vec3::X,
+            40,
+            100,
+            bridge.collision_world(),
+        );
+        assert_eq!(
+            host.vehicles[2].health, friendly_truck_hp,
+            "friendly truck must not take friendly small-arms damage"
+        );
+    }
+
+    #[test]
+    fn hitscan_hits_exposed_truck_bed_passenger_past_solid_hull_and_unseated_infantry_fires() {
+        let ents = r#"
+{ "classname" "team_CTF_redspawn" "origin" "-200 -22 24" "angle" "0" }
+{ "classname" "team_CTF_bluespawn" "origin" "150 0 32" "angle" "180" }
+{ "classname" "vehicle_spawn" "vehicle_type" "transport_truck" "team" "allies" "origin" "0 0 16" "angle" "180" }
+"#;
+        let mut bridge = TestBridge::new(custom_test_world(ents, Vec::new()));
+        let mut host = NativeVehicleGameHost::new();
+        host.init(0, 1, false, &mut bridge).expect("init");
+        for cid in [0, 1, 3] {
+            host.client_begin(cid, &mut bridge).expect("begin");
+        }
+        let _ = host
+            .try_enter_nearest_vehicle(1, bridge.collision_world())
+            .expect("truck driver");
+        let s3 = host
+            .try_enter_nearest_vehicle(3, bridge.collision_world())
+            .expect("truck bed passenger");
+        assert_eq!(s3.seat_index, 1);
+
+        // Unseated Axis infantry (client 0) shoots straight through the open rear truck bed AABB.
+        bridge.cmds.insert(
+            0,
+            UserCmd {
+                server_time: 50,
+                buttons: buttons::BUTTON_ATTACK,
+                weapon: 3,
+                angles: [0, 0, 0],
+                ..Default::default()
+            },
+        );
+        host.client_think(0, &mut bridge).expect("infantry shoot");
+        assert_eq!(
+            host.player_health(3),
+            Some(100 - PASSENGER_WEAPON_DAMAGE),
+            "unseated infantry weapon must hit exposed truck bed passenger past solid truck hull"
+        );
+        let events = host.drain_combat_events();
+        assert!(events.iter().any(|e| {
+            e.attacker == 0
+                && e.victim == 3
+                && e.hit
+                && !e.indirect
+                && e.damage == PASSENGER_WEAPON_DAMAGE
+        }));
+    }
+
+    #[test]
+    fn top_mg_steps_without_driver_packets_clock_reconciles_and_cooldowns_use_server_time() {
+        let mut bridge = TestBridge::new(tank_arena_test_world());
+        let mut host = NativeVehicleGameHost::new();
+        host.init(0, 1, false, &mut bridge).expect("init");
+        for cid in [0, 2, 4] {
+            host.client_begin(cid, &mut bridge).expect("begin");
+        }
+        let s0 = host
+            .try_enter_nearest_vehicle(0, bridge.collision_world())
+            .expect("driver");
+        let _s2 = host
+            .try_enter_nearest_vehicle(2, bridge.collision_world())
+            .expect("gunner");
+
+        // Driver (client 0) is seated and sends ZERO packets while gunner aims 90 deg left.
+        for step in 1..=5 {
+            let t = step * 50;
+            bridge.cmds.insert(
+                2,
+                UserCmd {
+                    server_time: t,
+                    angles: [0, angle2short(90.0) as i32, 0],
+                    ..Default::default()
+                },
+            );
+            host.client_think(2, &mut bridge).expect("gunner think");
+        }
+        let tank = host.vehicle_by_entity(s0.vehicle_entity_num).expect("tank");
+        assert!(
+            tank.move_state.top_mg_yaw > 30.0,
+            "top MG must slew independently even while driver sends no packets"
+        );
+
+        // Fire top MG at server_time = 0 -> heat copies ONLY to gunner, never driver.
+        bridge.cmds.insert(
+            2,
+            UserCmd {
+                server_time: 300,
+                buttons: buttons::BUTTON_ATTACK,
+                angles: [0, angle2short(90.0) as i32, 0],
+                ..Default::default()
+            },
+        );
+        host.client_think(2, &mut bridge).expect("gunner fire 1");
+        let heat_after_1 = host.client_player_state(2).cur_weap_heat;
+        assert!(heat_after_1 > 0);
+        assert_eq!(host.client_player_state(0).cur_weap_heat, 0);
+
+        // Leading client clock (`server_time = 50_000`) while `last_frame_time = 50` must NOT
+        // bypass top MG fire interval (`95 ms`).
+        host.last_frame_time = 50;
+        bridge.cmds.insert(
+            2,
+            UserCmd {
+                server_time: 50_000,
+                buttons: buttons::BUTTON_ATTACK,
+                angles: [0, angle2short(90.0) as i32, 0],
+                ..Default::default()
+            },
+        );
+        host.client_think(2, &mut bridge)
+            .expect("gunner fire spoofed");
+        assert_eq!(
+            host.client_player_state(2).cur_weap_heat,
+            heat_after_1,
+            "spoofed leading cmd.server_time must not fire early"
+        );
+
+        // Exiting clears `cur_weap_heat`.
+        assert!(host.exit_vehicle(2, bridge.collision_world()));
+        assert_eq!(host.client_player_state(2).cur_weap_heat, 0);
+
+        // Driver swap + lagging client clock reconciliation: unoccupied frame advances vehicle
+        // `command_time` to 2000, then lagging driver (cmd_time = 1900) boards and drives.
+        assert!(host.exit_vehicle(0, bridge.collision_world()));
+        host.run_frame(2000, &mut bridge).expect("unoccupied frame");
+        if let Some(p4) = host.players.get_mut(&4) {
+            p4.last_cmd_time = 1850;
+        }
+        let _ = host
+            .try_enter_nearest_vehicle(4, bridge.collision_world())
+            .expect("new driver enters");
+        let start_x = host
+            .vehicle_by_entity(s0.vehicle_entity_num)
+            .expect("tank")
+            .move_state
+            .origin
+            .x;
+        bridge.cmds.insert(
+            4,
+            UserCmd {
+                server_time: 1900,
+                forward_move: 127,
+                angles: [0, 0, 0],
+                ..Default::default()
+            },
+        );
+        host.client_think(4, &mut bridge)
+            .expect("lagging driver think");
+        let tank = host.vehicle_by_entity(s0.vehicle_entity_num).expect("tank");
+        assert!(
+            tank.move_state.origin.x > start_x && tank.move_state.velocity.x > 5.0,
+            "lagging driver must advance vehicle immediately after unoccupied/driver swap"
+        );
+    }
+
+    #[test]
+    fn enter_repair_los_engineer_ceiling_exit_wreck_lethality_pad_chat_and_team_cooldown() {
+        let ents = r#"
+{ "classname" "team_CTF_redspawn" "origin" "-660 0 32" "angle" "0" }
+{ "classname" "team_CTF_bluespawn" "origin" "660 0 32" "angle" "180" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "axis" "origin" "-520 0 16" "angle" "0" "respawn_time" "1" }
+{ "classname" "vehicle_spawn" "vehicle_type" "transport_truck" "team" "allies" "origin" "520 0 16" "angle" "180" "respawn_time" "1" }
+"#;
+        let wall = make_solid_brush([-610.0, -100.0, 0.0], [-595.0, 100.0, 128.0]);
+        let ceiling = make_solid_brush([-640.0, -120.0, 110.0], [-400.0, 120.0, 140.0]);
+        let mut bridge = TestBridge::new(custom_test_world(ents, vec![wall, ceiling]));
+        let mut host = NativeVehicleGameHost::new();
+        host.init(0, 1, false, &mut bridge).expect("init");
+        for cid in [0, 1, 2] {
+            host.client_begin(cid, &mut bridge).expect("begin");
+        }
+
+        // Solid wall blocks boarding from (-660, 0, 32).
+        assert!(
+            host.try_enter_nearest_vehicle(0, bridge.collision_world())
+                .is_none(),
+            "solid wall must block vehicle entry"
+        );
+
+        // Damage Axis tank; non-engineer at open spot (-400, 0, 24) cannot repair.
+        host.vehicles[0].health = 500;
+        if let Some(p0) = host.players.get_mut(&0) {
+            p0.pm_ps.origin = Vec3::new(-400.0, 0.0, 24.0);
+            p0.wire_ps.origin = Vec3::new(-400.0, 0.0, 24.0);
+        }
+        assert!(
+            host.repair_nearest_vehicle(0, 1.0, 100, bridge.collision_world())
+                .is_none(),
+            "non-engineer must not repair vehicles"
+        );
+
+        // Switch client 0 to Engineer: still blocked behind wall, succeeds with clear LOS.
+        bridge.set_argv(&["class", "engineer"]);
+        host.client_command(0, &mut bridge).expect("class cmd");
+        if let Some(p0) = host.players.get_mut(&0) {
+            p0.pm_ps.origin = Vec3::new(-660.0, 0.0, 24.0);
+            p0.wire_ps.origin = Vec3::new(-660.0, 0.0, 24.0);
+        }
+        assert!(
+            host.repair_nearest_vehicle(0, 1.0, 100, bridge.collision_world())
+                .is_none(),
+            "solid wall must block vehicle repair"
+        );
+        if let Some(p0) = host.players.get_mut(&0) {
+            p0.pm_ps.origin = Vec3::new(-400.0, 0.0, 24.0);
+            p0.wire_ps.origin = Vec3::new(-400.0, 0.0, 24.0);
+        }
+        let repaired = host
+            .repair_nearest_vehicle(0, 1.0, 100, bridge.collision_world())
+            .expect("engineer with clear LOS repairs");
+        assert!(repaired > 500);
+
+        // Ceiling-checked fallback keeps exiting player below z = 110 ceiling.
+        let fallback_pos =
+            ceiling_checked_exit_fallback(&host.vehicles[0], 0, bridge.collision_world());
+        assert!(
+            fallback_pos.z + STAND_MAXS.z <= 110.5,
+            "exit fallback must not clip into ceiling: z={}, maxs.z={}",
+            fallback_pos.z,
+            STAND_MAXS.z
+        );
+
+        // Wreck lethality: low-HP occupant (40 HP) dies cleanly instead of clamping to 1 HP.
+        let truck_seat = host
+            .try_enter_nearest_vehicle(1, bridge.collision_world())
+            .expect("allies enters truck");
+        if let Some(p1) = host.players.get_mut(&1) {
+            p1.health = 40;
+            p1.wire_ps.stats[STAT_HEALTH] = 40;
+        }
+        assert!(host.damage_vehicle(
+            truck_seat.vehicle_entity_num,
+            500,
+            100,
+            bridge.collision_world()
+        ));
+        assert_eq!(host.player_health(1), Some(0));
+        assert_eq!(host.client_player_state(1).pm_type, PmType::Dead as i32);
+
+        // Spawn-pad occupancy blocks truck respawn while a living player stands on the pad.
+        if let Some(p2) = host.players.get_mut(&2) {
+            p2.pm_ps.origin = Vec3::new(520.0, 0.0, 24.0);
+            p2.wire_ps.origin = Vec3::new(520.0, 0.0, 24.0);
+        }
+        host.run_frame(2000, &mut bridge).expect("blocked respawn");
+        assert!(
+            host.vehicle_by_entity(truck_seat.vehicle_entity_num)
+                .expect("truck")
+                .is_destroyed(),
+            "occupied spawn pad must defer vehicle respawn"
+        );
+        if let Some(p2) = host.players.get_mut(&2) {
+            p2.pm_ps.origin = Vec3::new(800.0, 0.0, 0.0);
+            p2.wire_ps.origin = Vec3::new(800.0, 0.0, 0.0);
+        }
+        host.run_frame(2050, &mut bridge).expect("clear respawn");
+        assert!(
+            !host
+                .vehicle_by_entity(truck_seat.vehicle_entity_num)
+                .expect("truck")
+                .is_destroyed(),
+            "vehicle must respawn once spawn pad clears"
+        );
+
+        // `say` broadcasts to -1; `say_team` sends only to Axis teammates (clients 0 & 2, not 1).
+        bridge.server_commands.clear();
+        bridge.set_argv(&["say", "hello", "arena"]);
+        host.client_command(0, &mut bridge).expect("say");
+        assert!(
+            bridge
+                .server_commands
+                .iter()
+                .any(|(dst, line)| *dst == -1 && line.contains("chat \"Player0: hello arena\""))
+        );
+
+        bridge.server_commands.clear();
+        bridge.set_argv(&["say_team", "push", "east"]);
+        host.client_command(0, &mut bridge).expect("say_team");
+        assert!(
+            bridge
+                .server_commands
+                .iter()
+                .any(|(dst, line)| *dst == 2 && line.contains("tchat \"Player0: push east\""))
+        );
+        assert!(
+            !bridge.server_commands.iter().any(|(dst, _)| *dst == 1),
+            "say_team must not leak to opposing team"
+        );
+
+        // Team-switch cooldown + no same-team self-heal.
+        if let Some(p0) = host.players.get_mut(&0) {
+            p0.health = 50;
+            p0.wire_ps.stats[STAT_HEALTH] = 50;
+        }
+        bridge.set_argv(&["team", "axis"]);
+        host.client_command(0, &mut bridge).expect("same team");
+        assert_eq!(host.player_health(0), Some(50));
+
+        host.last_frame_time = 2050;
+        bridge.set_argv(&["team", "allies"]);
+        host.client_command(0, &mut bridge).expect("switch allies");
+        assert_eq!(host.players.get(&0).expect("p0").team, EntityTeam::Allies);
+
+        host.last_frame_time = 3000;
+        bridge.set_argv(&["team", "axis"]);
+        host.client_command(0, &mut bridge)
+            .expect("cooldown blocked");
+        assert_eq!(
+            host.players.get(&0).expect("p0").team,
+            EntityTeam::Allies,
+            "team switch must be rate-limited by cooldown"
+        );
+
+        host.last_frame_time = 2050 + TEAM_SWITCH_COOLDOWN_MS;
+        bridge.set_argv(&["team", "axis"]);
+        host.client_command(0, &mut bridge)
+            .expect("cooldown elapsed");
+        assert_eq!(host.players.get(&0).expect("p0").team, EntityTeam::Axis);
+    }
+
+    #[test]
+    fn o1_lookup_sleep_gate_cs_players_ext_and_gamehost_trait_hooks() {
+        let mut bridge = TestBridge::new(tank_arena_test_world());
+        let mut host = NativeVehicleGameHost::new();
+        host.init(0, 1, false, &mut bridge).expect("init");
+
+        // O(1) lookup handles valid slots, out-of-range, negative, and ENTITYNUM_WORLD/NONE.
+        assert!(host.vehicle_by_entity(VEHICLE_ENTITY_BASE).is_some());
+        assert!(host.vehicle_by_entity(VEHICLE_ENTITY_BASE + 1).is_some());
+        assert!(host.vehicle_by_entity(VEHICLE_ENTITY_BASE - 1).is_none());
+        assert!(host.vehicle_by_entity(VEHICLE_ENTITY_BASE + 2).is_none());
+        assert!(host.vehicle_by_entity(-1).is_none());
+        assert!(host.vehicle_by_entity(ENTITYNUM_WORLD).is_none());
+        assert!(host.vehicle_by_entity(ENTITYNUM_NONE).is_none());
+
+        // Sleep gate: stationary unoccupied grounded vehicles skip `vmove` + `link_entity`.
+        let links_after_init = bridge.link_entity_calls;
+        assert_eq!(links_after_init, 2);
+        for step in 1..=10 {
+            host.run_frame(step * 50, &mut bridge).expect("idle frame");
+        }
+        assert_eq!(
+            bridge.link_entity_calls, links_after_init,
+            "stationary unoccupied vehicles must sleep and skip link_entity"
+        );
+
+        // `#70`: slots 64..127 write to `CS_PLAYERS_EXT` (960..1024), never `CS_PLAYERS + 64`.
+        host.client_begin(64, &mut bridge).expect("slot 64");
+        host.client_begin(127, &mut bridge).expect("slot 127");
+        assert!(!bridge.get_configstring(CS_PLAYERS_EXT).is_empty());
+        assert!(!bridge.get_configstring(CS_PLAYERS_EXT + 63).is_empty());
+        assert!(bridge.get_configstring(689 + 64).is_empty());
+        host.client_disconnect(64, &mut bridge)
+            .expect("disconnect 64");
+        assert!(bridge.get_configstring(CS_PLAYERS_EXT).is_empty());
+
+        // `#71` & `#81`: `GameHost` trait overrides return tracked entities, sound events, and
+        // drained combat events through `&mut dyn GameHost`.
+        host.client_begin(0, &mut bridge).expect("client 0");
+        let _ = host
+            .try_enter_nearest_vehicle(0, bridge.collision_world())
+            .expect("enter tank");
+        host.fire_tank_cannon(0, 0, 500, bridge.collision_world());
+        let dyn_host: &mut dyn GameHost = &mut host;
+        assert!(
+            dyn_host
+                .tracked_entities()
+                .iter()
+                .any(|e| e.state.number == VEHICLE_ENTITY_BASE)
+        );
+        assert!(
+            dyn_host
+                .last_sound_events()
+                .iter()
+                .any(|s| s.kind == VehicleSoundKind::MainCannonFire)
+        );
+        let drained = dyn_host.drain_combat_events();
+        assert!(!drained.is_empty());
+        assert!(dyn_host.drain_combat_events().is_empty());
     }
 }

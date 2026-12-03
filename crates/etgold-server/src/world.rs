@@ -108,7 +108,7 @@ impl ServerWorld {
         self.baselines.clear();
         for entity in entities {
             if let Ok(num) = u16::try_from(entity.number) {
-                self.baselines.insert(num, entity.clone());
+                self.baselines.insert(num, *entity);
             }
         }
         self.baselines.len()

@@ -1,36 +1,216 @@
 //! `etgold-ded`: Bevy-free Wolfenstein: Enemy Territory & ETGold dedicated server binary.
 
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use etgold_cvar::CvarFlags;
-use etgold_net::PORT_SERVER;
+use etgold_net::{EtGoldServerMode, PORT_SERVER};
 use etgold_server::{
-    BuiltinClassicGameHost, DedicatedServer, GameHost, MapDescriptor, NativeGameHost,
-    NativeVehicleGameHost, ServerConfig, discover_qagame_library,
+    BuiltinClassicGameHost, DEFAULT_SV_FPS, DedicatedServer, GameHost, MapDescriptor,
+    NATIVE_SV_FPS, NativeGameHost, NativeVehicleGameHost, ServerConfig, discover_qagame_library,
 };
 use glam::Vec3;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::MakeWriter;
 
-fn main() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+const LOG_CHANNEL_CAPACITY: usize = 4096;
+const MAX_CATCHUP_TICKS: u32 = 5;
 
-    if let Err(err) = run() {
-        tracing::error!(%err, "etgold-ded exited with error");
-        std::process::exit(1);
+enum LogMessage {
+    Write(Vec<u8>),
+    #[cfg(test)]
+    Flush(mpsc::SyncSender<()>),
+    Shutdown,
+}
+
+#[derive(Clone)]
+struct NonBlockingMakeWriter {
+    tx: mpsc::SyncSender<LogMessage>,
+    dropped_total: Arc<AtomicU64>,
+}
+
+impl NonBlockingMakeWriter {
+    #[cfg(test)]
+    fn dropped_count(&self) -> u64 {
+        self.dropped_total.load(Ordering::Relaxed)
     }
+}
+
+impl<'a> MakeWriter<'a> for NonBlockingMakeWriter {
+    type Writer = NonBlockingLogWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        NonBlockingLogWriter {
+            tx: self.tx.clone(),
+            dropped_total: Arc::clone(&self.dropped_total),
+            buf: Vec::with_capacity(256),
+        }
+    }
+}
+
+struct NonBlockingLogWriter {
+    tx: mpsc::SyncSender<LogMessage>,
+    dropped_total: Arc<AtomicU64>,
+    buf: Vec<u8>,
+}
+
+impl NonBlockingLogWriter {
+    fn dispatch_buf(&mut self) {
+        if self.buf.is_empty() {
+            return;
+        }
+        let bytes = std::mem::take(&mut self.buf);
+        if let Err(mpsc::TrySendError::Full(_)) = self.tx.try_send(LogMessage::Write(bytes)) {
+            self.dropped_total.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl io::Write for NonBlockingLogWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.buf.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.dispatch_buf();
+        Ok(())
+    }
+}
+
+impl Drop for NonBlockingLogWriter {
+    fn drop(&mut self) {
+        self.dispatch_buf();
+    }
+}
+
+struct NonBlockingLogGuard {
+    tx: mpsc::SyncSender<LogMessage>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl NonBlockingLogGuard {
+    fn spawn<W: io::Write + Send + 'static>(
+        sink: W,
+        capacity: usize,
+    ) -> (NonBlockingMakeWriter, Self) {
+        let (tx, rx) = mpsc::sync_channel::<LogMessage>(capacity.max(1));
+        let dropped_total = Arc::new(AtomicU64::new(0));
+        let thread_dropped = Arc::clone(&dropped_total);
+
+        let handle = thread::Builder::new()
+            .name("etgold-ded-log".to_owned())
+            .spawn(move || run_log_writer_thread(sink, rx, &thread_dropped))
+            .ok();
+
+        let make_writer = NonBlockingMakeWriter {
+            tx: tx.clone(),
+            dropped_total,
+        };
+        let guard = Self { tx, handle };
+        (make_writer, guard)
+    }
+
+    #[cfg(test)]
+    fn flush(&self) {
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        if self.tx.send(LogMessage::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv();
+        }
+    }
+
+    fn shutdown(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            let _ = self.tx.send(LogMessage::Shutdown);
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for NonBlockingLogGuard {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn emit_dropped_notice<W: io::Write>(
+    sink: &mut W,
+    dropped_total: &AtomicU64,
+    reported_dropped: &mut u64,
+) {
+    let total = dropped_total.load(Ordering::Relaxed);
+    if total > *reported_dropped {
+        let delta = total - *reported_dropped;
+        *reported_dropped = total;
+        let _ = writeln!(
+            sink,
+            "[etgold-ded] dropped {delta} log line(s) due to slow log output"
+        );
+    }
+}
+
+fn run_log_writer_thread<W: io::Write>(
+    mut sink: W,
+    rx: mpsc::Receiver<LogMessage>,
+    dropped_total: &AtomicU64,
+) {
+    let mut reported_dropped = 0u64;
+    while let Ok(msg) = rx.recv() {
+        match msg {
+            LogMessage::Write(bytes) => {
+                emit_dropped_notice(&mut sink, dropped_total, &mut reported_dropped);
+                let _ = sink.write_all(&bytes);
+            }
+            #[cfg(test)]
+            LogMessage::Flush(ack) => {
+                emit_dropped_notice(&mut sink, dropped_total, &mut reported_dropped);
+                let _ = sink.flush();
+                let _ = ack.send(());
+            }
+            LogMessage::Shutdown => {
+                emit_dropped_notice(&mut sink, dropped_total, &mut reported_dropped);
+                let _ = sink.flush();
+                break;
+            }
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let (log_writer, mut log_guard) =
+        NonBlockingLogGuard::spawn(io::stdout(), LOG_CHANNEL_CAPACITY);
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(io::stdout().is_terminal())
+        .with_writer(log_writer)
+        .init();
+
+    let exit_code = match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            tracing::error!(%err, "etgold-ded exited with error");
+            ExitCode::FAILURE
+        }
+    };
+    log_guard.shutdown();
+    exit_code
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut parsed = parse_cli_args(&args)?;
+    if parsed.show_help {
+        writeln!(io::stdout(), "{}", cli_help_text())?;
+        return Ok(());
+    }
 
     // Install a SIGINT/SIGTERM handler so Ctrl+C and `systemctl stop` exit the tick loop cleanly
     // and invoke `server.shutdown()` (#67).
@@ -78,7 +258,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Box::new(BuiltinClassicGameHost::new(Vec3::ZERO))
     };
 
-    let frame_dur = parsed.config.frame_duration();
     let mut server = DedicatedServer::bind_with_hosts(
         parsed.config,
         classic_game,
@@ -105,7 +284,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 server.drain_pending_console_commands(now);
             }
             StartupCommand::Map(map_name) => {
-                load_map_with_empty_fallback(&mut server, &map_name)?;
+                load_startup_map(&mut server, &map_name, parsed.allow_empty_world)?;
             }
         }
     }
@@ -113,7 +292,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if server.map_name().is_empty()
         && let Some(map_name) = parsed.fallback_rotation_map
     {
-        load_map_with_empty_fallback(&mut server, &map_name)?;
+        load_startup_map(&mut server, &map_name, parsed.allow_empty_world)?;
     }
 
     // Background stdin reader so server operators can issue console commands interactively.
@@ -129,44 +308,119 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
 
-    let dt_ms = frame_dur.as_millis().min(i32::MAX as u128) as i32;
+    let mut next_deadline = Instant::now();
     while !server.is_shutting_down() {
         if shutdown_requested.load(Ordering::SeqCst) {
             tracing::info!("received termination signal; shutting down server cleanly");
             server.shutdown(Instant::now());
             break;
         }
-        let frame_start = Instant::now();
+        let now = Instant::now();
         while let Ok(line) = cmd_rx.try_recv() {
-            let output = server.execute_console_command(&line, frame_start);
+            let output = server.execute_console_command(&line, now);
             if !output.is_empty() {
                 for l in output.lines() {
                     tracing::info!(target: "console", "{l}");
                 }
             }
         }
-        server.tick(dt_ms, frame_start)?;
-        let elapsed = frame_start.elapsed();
-        if elapsed < frame_dur {
-            thread::sleep(frame_dur - elapsed);
-        } else {
-            thread::sleep(Duration::from_millis(1));
+        let (frame_dur, dt_ms) = tick_step_for_fps(effective_sv_fps(&server));
+        server.tick(dt_ms, now)?;
+        let (updated_deadline, sleep_dur) =
+            step_tick_deadline(next_deadline, frame_dur, Instant::now());
+        next_deadline = updated_deadline;
+        if let Some(dur) = sleep_dur {
+            thread::sleep(dur);
         }
     }
 
     Ok(())
 }
 
-fn load_map_with_empty_fallback(
+fn effective_sv_fps(server: &DedicatedServer) -> u32 {
+    if server.mode() == EtGoldServerMode::Native {
+        NATIVE_SV_FPS
+    } else {
+        let raw = server
+            .cvars()
+            .get_i32("sv_fps")
+            .unwrap_or(DEFAULT_SV_FPS as i32);
+        raw.clamp(10, 125) as u32
+    }
+}
+
+fn tick_step_for_fps(sv_fps: u32) -> (Duration, i32) {
+    let fps = sv_fps.clamp(10, 125);
+    let dt_ms = (1000 / fps).max(1);
+    (Duration::from_millis(u64::from(dt_ms)), dt_ms as i32)
+}
+
+fn step_tick_deadline(
+    next_deadline: Instant,
+    frame_dur: Duration,
+    now: Instant,
+) -> (Instant, Option<Duration>) {
+    let mut next = next_deadline + frame_dur;
+    let max_lag = frame_dur.saturating_mul(MAX_CATCHUP_TICKS);
+    if let Some(lag) = now.checked_duration_since(next)
+        && lag > max_lag
+    {
+        next = now;
+    }
+    let sleep_dur = next.checked_duration_since(now).filter(|d| !d.is_zero());
+    (next, sleep_dur)
+}
+
+fn load_startup_map(
     server: &mut DedicatedServer,
     map_name: &str,
+    allow_empty_world: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let desc = server.map_descriptor(map_name);
-    if let Err(err) = server.load_map_from_vfs(&desc) {
-        tracing::warn!(%err, map = map_name, "could not load map from VFS; running with empty world");
-        server.load_map_with_world(&desc, Box::new(etgold_physics::IbspCollisionWorld::empty()))?;
+    match server.load_map_from_vfs(&desc) {
+        Ok(()) => Ok(()),
+        Err(err) if allow_empty_world => {
+            tracing::warn!(
+                %err,
+                map = map_name,
+                "could not load map from VFS; running with empty world (--allow-empty-world)"
+            );
+            server.load_map_with_world(
+                &desc,
+                Box::new(etgold_physics::IbspCollisionWorld::empty()),
+            )?;
+            Ok(())
+        }
+        Err(err) => Err(format!(
+            "failed to load map '{map_name}' from VFS: {err} \
+             (pass --allow-empty-world to boot an empty world when testing without map assets)"
+        )
+        .into()),
     }
-    Ok(())
+}
+
+fn cli_help_text() -> &'static str {
+    concat!(
+        "etgold-ded ",
+        env!("CARGO_PKG_VERSION"),
+        "\nWolfenstein: Enemy Territory & ETGold dedicated server\n\n",
+        "USAGE:\n  ",
+        "etgold-ded [OPTIONS] [+command args...]\n\n",
+        "OPTIONS:\n  ",
+        "-h, --help                Print this help information and exit\n  ",
+        "--port <PORT>             UDP listen port (default: 27960)\n  ",
+        "--basepath <DIR>          Base game directory containing etmain/ (fs_basepath)\n  ",
+        "--homepath <DIR>          Writable server home directory (fs_homepath)\n  ",
+        "--fs-game <MOD>           Mod directory name (fs_game, default: etmain)\n  ",
+        "--qagame <PATH>           Explicit path to qagame.mp.* shared library\n  ",
+        "--allow-empty-world       Boot an empty world if +map fails to load from VFS\n\n",
+        "STARTUP COMMANDS:\n  ",
+        "+set[a|s|u|l] <k> <v>     Set an initial cvar before GAME_INIT\n  ",
+        "+map <name>               Load a map from VFS (fails fast if missing)\n  ",
+        "+devmap <name>            Enable sv_cheats 1 and load a map from VFS\n  ",
+        "+exec <file.cfg>          Execute a config script\n  ",
+        "+vstr <cvar>              Execute a vstr command chain",
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,12 +435,21 @@ struct ParsedCli {
     fallback_rotation_map: Option<String>,
     qagame_path: Option<PathBuf>,
     fs_game_explicit: bool,
+    allow_empty_world: bool,
+    show_help: bool,
 }
 
 fn is_cli_flag_token(tok: &str) -> bool {
     matches!(
         tok,
-        "--port" | "--basepath" | "--homepath" | "--fs-game" | "--qagame" | "--native"
+        "-h" | "--help"
+            | "--port"
+            | "--basepath"
+            | "--homepath"
+            | "--fs-game"
+            | "--qagame"
+            | "--allow-empty-world"
+            | "--native"
     )
 }
 
@@ -254,12 +517,17 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedCli, String> {
     let mut startup_commands = Vec::new();
     let mut qagame_path = None;
     let mut fs_game_explicit = false;
+    let mut allow_empty_world = false;
+    let mut show_help = false;
     let mut seen_runtime_cmd = false;
 
     let mut i = 0usize;
     while i < args.len() {
         let tok = args[i].as_str();
         match tok {
+            "-h" | "--help" => {
+                show_help = true;
+            }
             "--port" => {
                 i += 1;
                 let val = args.get(i).ok_or("--port requires a value")?;
@@ -287,6 +555,9 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedCli, String> {
                 i += 1;
                 let val = args.get(i).ok_or("--qagame requires a value")?;
                 qagame_path = Some(PathBuf::from(val));
+            }
+            "--allow-empty-world" => {
+                allow_empty_world = true;
             }
             "--native" => {
                 tracing::warn!(
@@ -368,6 +639,8 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedCli, String> {
         fallback_rotation_map,
         qagame_path,
         fs_game_explicit,
+        allow_empty_world,
+        show_help,
     })
 }
 
@@ -611,5 +884,239 @@ mod tests {
         // Defaulted paths are never empty.
         assert!(!parsed.config.fs_basepath.as_os_str().is_empty());
         assert!(!parsed.config.fs_homepath.as_os_str().is_empty());
+        assert!(!parsed.allow_empty_world);
+        assert!(!parsed.show_help);
+    }
+
+    #[test]
+    fn parses_allow_empty_world_and_help_flags_without_swallowing_into_commands() {
+        let default_parsed = parse_cli_args(&s(&["+map", "oasis"])).expect("parse default args");
+        assert!(!default_parsed.allow_empty_world);
+        assert!(!default_parsed.show_help);
+
+        let opt_in = parse_cli_args(&s(&[
+            "+exec",
+            "server.cfg",
+            "--allow-empty-world",
+            "+map",
+            "oasis",
+            "--help",
+        ]))
+        .expect("parse opt-in args");
+        assert!(opt_in.allow_empty_world);
+        assert!(opt_in.show_help);
+        assert_eq!(
+            opt_in.startup_commands,
+            vec![
+                StartupCommand::Command("exec server.cfg".to_owned()),
+                StartupCommand::Map("oasis".to_owned()),
+            ]
+        );
+        assert!(cli_help_text().contains("--allow-empty-world"));
+    }
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("etgold-ded-{label}-{}-{id}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn bind_test_server(temp_dir: &Path) -> DedicatedServer {
+        let config = ServerConfig {
+            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            fs_basepath: temp_dir.to_path_buf(),
+            fs_homepath: temp_dir.to_path_buf(),
+            sv_pure: false,
+            ..ServerConfig::default()
+        };
+        DedicatedServer::bind_with_hosts(
+            config,
+            Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+            Box::new(NativeVehicleGameHost::new()),
+        )
+        .expect("bind test server")
+    }
+
+    #[test]
+    fn load_startup_map_fails_fast_by_default_and_allows_empty_world_on_opt_in() {
+        let dir = unique_temp_dir("missing-map");
+        let mut server = bind_test_server(&dir);
+
+        let err = load_startup_map(&mut server, "nonexistent_map", false)
+            .expect_err("missing map should fail fast when --allow-empty-world is not set");
+        let msg = err.to_string();
+        assert!(msg.contains("nonexistent_map"));
+        assert!(msg.contains("--allow-empty-world"));
+        assert!(server.map_name().is_empty());
+
+        load_startup_map(&mut server, "nonexistent_map", true)
+            .expect("missing map should fall back to empty world with --allow-empty-world");
+        assert_eq!(server.map_name(), "nonexistent_map");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tick_pacing_deadline_avoids_cumulative_drift_and_overrun_sleep() {
+        assert_eq!(tick_step_for_fps(20), (Duration::from_millis(50), 50));
+        assert_eq!(tick_step_for_fps(125), (Duration::from_millis(8), 8));
+        assert_eq!(tick_step_for_fps(0), (Duration::from_millis(100), 100));
+        assert_eq!(tick_step_for_fps(500), (Duration::from_millis(8), 8));
+
+        let t0 = Instant::now();
+        let frame_dur = Duration::from_millis(50);
+
+        // Normal frame: 5 ms of work leaves 45 ms until deadline.
+        let (d1, sleep1) = step_tick_deadline(t0, frame_dur, t0 + Duration::from_millis(5));
+        assert_eq!(d1, t0 + Duration::from_millis(50));
+        assert_eq!(sleep1, Some(Duration::from_millis(45)));
+
+        // OS oversleeps by 2 ms (wakes at 52 ms, does 5 ms work -> 57 ms); deadline still lands on
+        // the exact t0 + 100 ms grid rather than drifting to t0 + 107 ms.
+        let (d2, sleep2) = step_tick_deadline(d1, frame_dur, t0 + Duration::from_millis(57));
+        assert_eq!(d2, t0 + Duration::from_millis(100));
+        assert_eq!(sleep2, Some(Duration::from_millis(43)));
+
+        // Overrun frame (70 ms > 50 ms): never sleeps (not even 1 ms), catches up next frame.
+        let (d3, sleep3) = step_tick_deadline(t0, frame_dur, t0 + Duration::from_millis(70));
+        assert_eq!(d3, t0 + Duration::from_millis(50));
+        assert_eq!(sleep3, None);
+        let (d4, sleep4) = step_tick_deadline(d3, frame_dur, t0 + Duration::from_millis(75));
+        assert_eq!(d4, t0 + Duration::from_millis(100));
+        assert_eq!(sleep4, Some(Duration::from_millis(25)));
+
+        // Host stall > MAX_CATCHUP_TICKS (5 * 50 ms = 250 ms) resyncs deadline to `now`.
+        let stall_now = t0 + Duration::from_millis(500);
+        let (d5, sleep5) = step_tick_deadline(t0, frame_dur, stall_now);
+        assert_eq!(d5, stall_now);
+        assert_eq!(sleep5, None);
+    }
+
+    #[test]
+    fn effective_sv_fps_tracks_classic_cvars_and_native_mode() {
+        let dir = unique_temp_dir("sv-fps");
+        let mut server = bind_test_server(&dir);
+
+        assert_eq!(effective_sv_fps(&server), DEFAULT_SV_FPS);
+        let _ = server.execute_console_command("set sv_fps 40", Instant::now());
+        assert_eq!(effective_sv_fps(&server), 40);
+
+        let _ = server.execute_console_command("set sv_fps 500", Instant::now());
+        assert_eq!(effective_sv_fps(&server), 125);
+        let _ = server.execute_console_command("set sv_fps 2", Instant::now());
+        assert_eq!(effective_sv_fps(&server), 10);
+
+        // Native maps always force NATIVE_SV_FPS (20 Hz).
+        server
+            .load_map_with_world(
+                &MapDescriptor::native_world("native_test"),
+                Box::new(etgold_physics::IbspCollisionWorld::empty()),
+            )
+            .expect("load native world");
+        assert_eq!(effective_sv_fps(&server), NATIVE_SV_FPS);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_blocking_log_writer_flushes_on_clean_exit_and_drops_when_full() {
+        use std::sync::Mutex;
+
+        struct SharedSink(Arc<Mutex<Vec<u8>>>);
+
+        impl io::Write for SharedSink {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().expect("lock sink").extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let (writer, mut guard) = NonBlockingLogGuard::spawn(SharedSink(Arc::clone(&buf)), 8);
+        for i in 0..3 {
+            let mut w = writer.make_writer();
+            writeln!(w, "line {i}").expect("write line");
+        }
+        guard.flush();
+        let after_flush = String::from_utf8(buf.lock().expect("lock").clone()).expect("utf8");
+        assert!(after_flush.contains("line 0\n"));
+        assert!(after_flush.contains("line 1\n"));
+        assert!(after_flush.contains("line 2\n"));
+        assert_eq!(writer.dropped_count(), 0);
+
+        {
+            let mut w = writer.make_writer();
+            writeln!(w, "line 3").expect("write final line");
+        }
+        guard.shutdown();
+        let after_shutdown = String::from_utf8(buf.lock().expect("lock").clone()).expect("utf8");
+        assert!(after_shutdown.contains("line 3\n"));
+
+        // Backpressure test: block the background thread on the first write, fill capacity=2,
+        // then verify excess writes drop immediately with the drop counter instead of blocking.
+        struct BlockedSink {
+            started_tx: Option<mpsc::Sender<()>>,
+            gate_rx: Option<mpsc::Receiver<()>>,
+            out: Arc<Mutex<Vec<u8>>>,
+        }
+
+        impl io::Write for BlockedSink {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if let Some(tx) = self.started_tx.take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.gate_rx.take() {
+                    let _ = rx.recv();
+                }
+                self.out.lock().expect("lock out").extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (gate_tx, gate_rx) = mpsc::channel();
+        let blocked_out = Arc::new(Mutex::new(Vec::new()));
+        let (bw, mut bguard) = NonBlockingLogGuard::spawn(
+            BlockedSink {
+                started_tx: Some(started_tx),
+                gate_rx: Some(gate_rx),
+                out: Arc::clone(&blocked_out),
+            },
+            2,
+        );
+
+        {
+            let mut w = bw.make_writer();
+            writeln!(w, "first").expect("write first");
+        }
+        started_rx.recv().expect("background thread entered sink");
+
+        // Channel capacity is 2: next 2 lines enqueue, remaining 5 drop without stalling.
+        for i in 0..7 {
+            let mut w = bw.make_writer();
+            writeln!(w, "queued-or-dropped {i}").expect("write");
+        }
+        assert_eq!(bw.dropped_count(), 5);
+
+        gate_tx.send(()).expect("release sink gate");
+        bguard.shutdown();
+
+        let text = String::from_utf8(blocked_out.lock().expect("lock").clone()).expect("utf8");
+        assert!(text.contains("first\n"));
+        assert!(text.contains("queued-or-dropped 0\n"));
+        assert!(text.contains("queued-or-dropped 1\n"));
+        assert!(!text.contains("queued-or-dropped 2\n"));
+        assert!(text.contains("dropped 5 log line(s)"));
     }
 }

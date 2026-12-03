@@ -313,6 +313,10 @@ pub struct ClientDownload {
     pub total_size: i32,
     /// Explicit transfer state (`Udp`, `WwwPending`, or `Error`).
     pub state: ClientDownloadState,
+    /// Persistent open file handle for UDP streaming (avoids `File::open` on every 1 KiB block).
+    file: Option<File>,
+    /// Tracked byte position of [`Self::file`] so sequential block reads skip redundant seeks.
+    file_offset: u64,
 }
 
 impl ClientDownload {
@@ -373,6 +377,8 @@ impl ClientDownload {
                         fallback_url: fallback.to_owned(),
                         disconnected: www_disconnected,
                     },
+                    file: None,
+                    file_offset: 0,
                 };
             }
             if !client_www_capable && !fallback.is_empty() {
@@ -391,6 +397,8 @@ impl ClientDownload {
                         fallback_url: fallback.to_owned(),
                         disconnected: www_disconnected,
                     },
+                    file: None,
+                    file_offset: 0,
                 };
             }
         }
@@ -401,6 +409,10 @@ impl ClientDownload {
                 "Requested file exceeds maximum UDP download size; HTTP download (sv_wwwDownload) is required.",
             );
         }
+
+        let Ok(file) = File::open(&pak.path) else {
+            return Self::error(requested_path, "Could not open requested file on server.");
+        };
 
         let eof_block = len.div_ceil(MAX_DOWNLOAD_BLOCK_SIZE as u64) as u32;
         Self {
@@ -414,6 +426,8 @@ impl ClientDownload {
                 eof_sent: false,
                 last_send_at: None,
             },
+            file: Some(file),
+            file_offset: 0,
         }
     }
 
@@ -425,7 +439,15 @@ impl ClientDownload {
             state: ClientDownloadState::Error {
                 pending_error: Some(DownloadMessage::Error(reason.to_owned())),
             },
+            file: None,
+            file_offset: 0,
         }
+    }
+
+    /// Returns `true` when this download currently holds an open on-disk file handle.
+    #[must_use]
+    pub const fn has_open_file(&self) -> bool {
+        self.file.is_some()
     }
 
     /// Returns `true` once a UDP download's trailing 0-byte EOF block has been acknowledged.
@@ -478,6 +500,11 @@ impl ClientDownload {
             if *next_block < min_next {
                 *next_block = min_next;
             }
+            if ack >= *eof_block {
+                // Transfer complete: release the file descriptor immediately.
+                self.file = None;
+                self.file_offset = 0;
+            }
         }
     }
 
@@ -519,9 +546,12 @@ impl ClientDownload {
             if allow_udp_fallback
                 && self.total_size > 0
                 && (self.total_size as u64) <= MAX_UDP_DOWNLOAD_FILE_BYTES
+                && let Ok(opened) = File::open(&self.file_path)
             {
                 let eof_block =
                     (self.total_size as u64).div_ceil(MAX_DOWNLOAD_BLOCK_SIZE as u64) as u32;
+                self.file = Some(opened);
+                self.file_offset = 0;
                 self.state = ClientDownloadState::Udp {
                     next_block: 0,
                     client_acked_block: None,
@@ -531,6 +561,8 @@ impl ClientDownload {
                 };
                 return WwwdlAction::Continue;
             }
+            self.file = None;
+            self.file_offset = 0;
             self.state = ClientDownloadState::Error {
                 pending_error: Some(DownloadMessage::Error("HTTP download failed.".to_owned())),
             };
@@ -585,7 +617,13 @@ impl ClientDownload {
                     Ok(Vec::new())
                 } else {
                     let to_read = (total - offset).min(MAX_DOWNLOAD_BLOCK_SIZE as u64) as usize;
-                    read_download_block(&self.file_path, offset, to_read)
+                    read_download_block_from_handle(
+                        &mut self.file,
+                        &mut self.file_offset,
+                        &self.file_path,
+                        offset,
+                        to_read,
+                    )
                 };
 
                 match data_res {
@@ -606,6 +644,8 @@ impl ClientDownload {
         match outcome {
             Ok(msg) => Some(msg),
             Err(err_msg) => {
+                self.file = None;
+                self.file_offset = 0;
                 self.state = ClientDownloadState::Error {
                     pending_error: None,
                 };
@@ -620,13 +660,28 @@ impl ClientDownload {
     }
 }
 
-fn read_download_block(path: &Path, offset: u64, to_read: usize) -> Result<Vec<u8>, &'static str> {
-    let mut file = File::open(path).map_err(|_| "Server failed to read download file.")?;
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|_| "Server failed to seek download file.")?;
+fn read_download_block_from_handle(
+    file_slot: &mut Option<File>,
+    file_offset: &mut u64,
+    path: &Path,
+    offset: u64,
+    to_read: usize,
+) -> Result<Vec<u8>, &'static str> {
+    if file_slot.is_none() {
+        let opened = File::open(path).map_err(|_| "Server failed to read download file.")?;
+        *file_slot = Some(opened);
+        *file_offset = 0;
+    }
+    let file = file_slot.as_mut().expect("file handle initialized above");
+    if *file_offset != offset {
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|_| "Server failed to seek download file.")?;
+        *file_offset = offset;
+    }
     let mut buf = vec![0u8; to_read];
     file.read_exact(&mut buf)
         .map_err(|_| "Server failed to read download block.")?;
+    *file_offset = offset.saturating_add(to_read as u64);
     Ok(buf)
 }
 
@@ -1137,6 +1192,91 @@ mod tests {
             non_www.handle_wwwdl("bbl8r", true),
             WwwdlAction::Disconnect(_)
         ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn udp_download_keeps_persistent_file_handle_across_sequential_reads_and_rewind() {
+        let total = MAX_DOWNLOAD_BLOCK_SIZE * 4 + 123;
+        let payload: Vec<u8> = (0..total).map(|i| ((i * 29 + 7) & 0xff) as u8).collect();
+        let (dir, manifest) = temp_pk3_manifest("persistent_fd", &payload);
+
+        // HTTP redirect does not open a file descriptor until UDP fallback is entered.
+        let mut www_dl = ClientDownload::begin(
+            "etmain/custom_map.pk3",
+            &manifest,
+            true,
+            true,
+            "https://dl.example.com/et",
+            false,
+            "",
+            true,
+        );
+        assert!(!www_dl.has_open_file());
+        assert_eq!(www_dl.handle_wwwdl("fail", true), WwwdlAction::Continue);
+        assert!(www_dl.has_open_file());
+        drop(www_dl);
+
+        // Direct UDP download opens the file once at start.
+        let mut dl = ClientDownload::begin(
+            "etmain/custom_map.pk3",
+            &manifest,
+            true,
+            false,
+            "",
+            false,
+            "",
+            false,
+        );
+        assert!(dl.has_open_file());
+
+        // On Unix, unlinking the path proves subsequent blocks and rewinds never call `File::open`.
+        #[cfg(unix)]
+        std::fs::remove_file(&dl.file_path).expect("unlink while handle open");
+
+        let t0 = Instant::now();
+
+        // Stream blocks 0..=2 sequentially (zero seeks).
+        for blk_idx in 0..3u16 {
+            let Some(DownloadMessage::Block(b)) = dl.next_message_at(t0) else {
+                panic!("expected block {blk_idx}");
+            };
+            let start = usize::from(blk_idx) * MAX_DOWNLOAD_BLOCK_SIZE;
+            assert_eq!(b.block, blk_idx);
+            assert_eq!(b.data, &payload[start..start + MAX_DOWNLOAD_BLOCK_SIZE]);
+        }
+
+        // Duplicate `nextdl 0` rewinds to block 1 (seeks backward on the same open handle).
+        dl.ack_block(0);
+        dl.ack_block(0);
+        let Some(DownloadMessage::Block(rewound)) = dl.next_message_at(t0) else {
+            panic!("expected rewound block 1");
+        };
+        assert_eq!(rewound.block, 1);
+        assert_eq!(
+            rewound.data,
+            &payload[MAX_DOWNLOAD_BLOCK_SIZE..MAX_DOWNLOAD_BLOCK_SIZE * 2]
+        );
+
+        // Stream remaining blocks 2..=4 plus 0-byte EOF block 5.
+        for blk_idx in 2..=5u16 {
+            let Some(DownloadMessage::Block(b)) = dl.next_message_at(t0) else {
+                panic!("expected block {blk_idx}");
+            };
+            assert_eq!(b.block, blk_idx);
+            let start = usize::from(blk_idx) * MAX_DOWNLOAD_BLOCK_SIZE;
+            if start >= payload.len() {
+                assert!(b.data.is_empty());
+            } else {
+                let end = (start + MAX_DOWNLOAD_BLOCK_SIZE).min(payload.len());
+                assert_eq!(b.data, &payload[start..end]);
+            }
+            dl.ack_block(blk_idx);
+        }
+
+        assert!(dl.is_udp_complete());
+        assert!(!dl.has_open_file(), "FD must be released upon EOF ack");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
