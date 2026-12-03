@@ -38,9 +38,11 @@ mod projection;
 pub use icons::{LiveMapView, MapIcon, MapIconKind, MapIconPriority, collect_map_icons_into};
 pub use objectives::{PrimaryObjectiveSummary, format_map_distance, primary_objective_summary};
 pub use paint::{
-    MapPaintOptions, MapPaintScratch, MapShape, MapTextures, limbo_command_map,
-    objective_breathe_alpha, paint_map_background, paint_map_icons, priority_accent_color,
-    team_color,
+    MapPaintOptions, MapPaintScratch, MapShape, MapTextures, TerritoryLinkStyle,
+    TerritoryOverlayPaintStats, classify_territory_link, limbo_command_map,
+    limbo_command_map_with_territory, objective_breathe_alpha, paint_active_capture_zone_bar,
+    paint_map_background, paint_map_icons, paint_territory_overlay, priority_accent_color,
+    team_color, territory_link_stroke, territory_owner_color,
 };
 pub use projection::{MapProjection, compass_rotation_deg, rotate};
 

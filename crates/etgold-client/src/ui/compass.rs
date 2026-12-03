@@ -20,7 +20,8 @@ use crate::ui::command_map::{
     AUTOMAP_ZOOM_DEFAULT, AutomapState, CommandMapData, LiveMapView, MapIcon, MapIconKind,
     MapIconPriority, MapPaintOptions, MapPaintScratch, MapProjection, MapShape, MapTextures,
     PrimaryObjectiveSummary, collect_map_icons_into, format_map_distance, objective_breathe_alpha,
-    paint_map_background, paint_map_icons, primary_objective_summary, priority_accent_color,
+    paint_active_capture_zone_bar, paint_map_background, paint_map_icons, paint_territory_overlay,
+    primary_objective_summary, priority_accent_color,
 };
 use crate::ui::fireteam::{FireteamTable, fireteam_of};
 use crate::ui::hud::layout;
@@ -426,6 +427,10 @@ pub fn render_compass_system(
         };
         if let (Some(c), Some(proj)) = (coords.as_ref(), proj.as_ref()) {
             paint_map_background(&painter, shape, proj, Some(c), textures, 1.0, scratch);
+            if state.territory.is_active() {
+                let overlay = state.territory.map_overlay();
+                paint_territory_overlay(&painter, shape, proj, &overlay, now_secs, false);
+            }
             paint_map_icons(
                 &painter,
                 shape,
@@ -599,6 +604,10 @@ pub fn render_compass_system(
         let map_painter = painter.with_clip_rect(map_rect);
         let shape = MapShape::Rect(map_rect);
         paint_map_background(&map_painter, shape, &proj, Some(c), textures, 0.86, scratch);
+        if state.territory.is_active() {
+            let overlay = state.territory.map_overlay();
+            paint_territory_overlay(&map_painter, shape, &proj, &overlay, now_secs, true);
+        }
         paint_map_icons(
             &map_painter,
             shape,
@@ -625,6 +634,16 @@ pub fn render_compass_system(
             egui::Stroke::new(1.5, egui_colors::BORDER_GUNMETAL),
             egui::StrokeKind::Outside,
         );
+    }
+
+    if let Some(zone) = state.active_capture_zone.as_ref() {
+        let bar_w = vs.px(196.0).max(160.0);
+        let bar_h = vs.px(24.0).max(20.0);
+        let bar_rect = egui::Rect::from_center_size(
+            egui::pos2(content.center().x, content.top() + vs.px(52.0)),
+            egui::vec2(bar_w, bar_h),
+        );
+        paint_active_capture_zone_bar(&painter, bar_rect, zone, now_secs);
     }
 }
 

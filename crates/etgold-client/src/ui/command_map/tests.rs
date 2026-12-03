@@ -1,11 +1,18 @@
 use super::icons::classify_map_entity;
 use super::objectives::primary_objective_oids;
-use super::paint::{CIRCLE_SEGMENTS, map_textures_signature, objective_pulse_ring};
+use super::paint::{
+    CIRCLE_SEGMENTS, TerritoryLinkStyle, TerritoryOverlayPaintStats, classify_territory_link,
+    map_textures_signature, objective_pulse_ring, paint_active_capture_zone_bar,
+    paint_territory_overlay, territory_link_stroke, territory_owner_color,
+};
 use super::projection::{clip_to_unit_uv_into, hit_spawn};
 use super::*;
 use bevy_egui::egui;
 use etgold_cgame::Team as CgTeam;
-use etgold_cgame::{MapEntityInfo, map_entity_type};
+use etgold_cgame::{
+    ActiveCaptureZoneHud, MapEntityInfo, TerritoryLinkView, TerritoryMapOverlay, TerritoryPreset,
+    TerritoryRegionView, map_entity_type,
+};
 
 fn collect_map_icons(
     state: &CGameState,
@@ -421,4 +428,269 @@ fn objective_pulse_and_distance_helpers_are_bounded() {
     assert_eq!(format_map_distance(1000.0, 0), "25m");
     assert_eq!(format_map_distance(1000.0, 1), "25m");
     assert_eq!(format_map_distance(120.0, 2), "10ft");
+}
+
+fn sample_region(
+    index: usize,
+    name: &str,
+    owner: CgTeam,
+    center: Vec3,
+    is_hq_team: Option<CgTeam>,
+) -> TerritoryRegionView {
+    TerritoryRegionView {
+        index,
+        id: format!("r{index}"),
+        name: name.to_owned(),
+        owner,
+        capturing_team: owner,
+        progress_pct: if matches!(owner, CgTeam::Axis | CgTeam::Allies) {
+            100
+        } else {
+            0
+        },
+        is_hq_team,
+        cut_off: false,
+        contested: false,
+        has_forward_spawn: false,
+        has_rally_point: false,
+        attackable_by_axis: false,
+        attackable_by_allies: false,
+        center,
+        half_extents_xy: [400.0, 400.0],
+        points_axis: u8::from(owner == CgTeam::Axis),
+        points_allies: u8::from(owner == CgTeam::Allies),
+        points_total: 1,
+    }
+}
+
+#[test]
+fn territory_link_classification_and_owner_colors_distinguish_states() {
+    let axis_col = territory_owner_color(CgTeam::Axis);
+    let allies_col = territory_owner_color(CgTeam::Allies);
+    let neutral_col = territory_owner_color(CgTeam::Free);
+    assert_ne!(axis_col, allies_col);
+    assert_ne!(axis_col, neutral_col);
+    assert_ne!(allies_col, neutral_col);
+
+    let axis_a = sample_region(
+        0,
+        "Axis HQ",
+        CgTeam::Axis,
+        Vec3::new(-2000.0, 0.0, 0.0),
+        Some(CgTeam::Axis),
+    );
+    let axis_b = sample_region(1, "Depot", CgTeam::Axis, Vec3::new(-800.0, 0.0, 0.0), None);
+    let mut axis_cutoff = axis_b.clone();
+    axis_cutoff.cut_off = true;
+    let mut mid_contested = sample_region(2, "Bridge", CgTeam::Free, Vec3::ZERO, None);
+    mid_contested.contested = true;
+    let neutral_a = sample_region(
+        3,
+        "Outpost A",
+        CgTeam::Free,
+        Vec3::new(400.0, 0.0, 0.0),
+        None,
+    );
+    let neutral_b = sample_region(
+        4,
+        "Outpost B",
+        CgTeam::Free,
+        Vec3::new(900.0, 0.0, 0.0),
+        None,
+    );
+    let allies_a = sample_region(
+        5,
+        "Allies HQ",
+        CgTeam::Allies,
+        Vec3::new(2000.0, 0.0, 0.0),
+        Some(CgTeam::Allies),
+    );
+
+    assert_eq!(
+        classify_territory_link(&axis_a, &axis_b),
+        TerritoryLinkStyle::Supplied(CgTeam::Axis)
+    );
+    assert_eq!(
+        classify_territory_link(&axis_a, &axis_cutoff),
+        TerritoryLinkStyle::CutOff
+    );
+    assert_eq!(
+        classify_territory_link(&axis_b, &mid_contested),
+        TerritoryLinkStyle::Frontline
+    );
+    assert_eq!(
+        classify_territory_link(&axis_b, &allies_a),
+        TerritoryLinkStyle::Frontline
+    );
+    assert_eq!(
+        classify_territory_link(&neutral_a, &neutral_b),
+        TerritoryLinkStyle::Neutral
+    );
+
+    let s_axis = territory_link_stroke(TerritoryLinkStyle::Supplied(CgTeam::Axis));
+    let s_front = territory_link_stroke(TerritoryLinkStyle::Frontline);
+    let s_cutoff = territory_link_stroke(TerritoryLinkStyle::CutOff);
+    let s_neutral = territory_link_stroke(TerritoryLinkStyle::Neutral);
+    assert!(s_axis.width > 0.0 && s_front.width > 0.0 && s_cutoff.width > 0.0);
+    assert_ne!(s_axis.color, s_front.color);
+    assert_ne!(s_front.color, s_neutral.color);
+}
+
+#[test]
+fn territory_overlay_paints_links_team_nodes_cutoff_contested_and_capture_bar() {
+    let mut r0 = sample_region(
+        0,
+        "Axis Base",
+        CgTeam::Axis,
+        Vec3::new(-2200.0, 1200.0, 0.0),
+        Some(CgTeam::Axis),
+    );
+    r0.has_forward_spawn = true;
+
+    let mut r1 = sample_region(
+        1,
+        "Flank Outpost",
+        CgTeam::Axis,
+        Vec3::new(-900.0, 400.0, 0.0),
+        None,
+    );
+    r1.cut_off = true;
+
+    let mut r2 = sample_region(2, "River Bridge", CgTeam::Free, Vec3::ZERO, None);
+    r2.capturing_team = CgTeam::Axis;
+    r2.progress_pct = 55;
+    r2.contested = true;
+    r2.points_total = 2;
+
+    let mut r3 = sample_region(
+        3,
+        "East Ridge",
+        CgTeam::Allies,
+        Vec3::new(1100.0, -500.0, 0.0),
+        None,
+    );
+    r3.has_rally_point = true;
+
+    let r4 = sample_region(
+        4,
+        "Allies Base",
+        CgTeam::Allies,
+        Vec3::new(2200.0, -1200.0, 0.0),
+        Some(CgTeam::Allies),
+    );
+
+    // Include a NaN region and a dangling link to confirm untrusted inputs never panic.
+    let bad_region = sample_region(5, "Bad", CgTeam::Free, Vec3::splat(f32::NAN), None);
+
+    let overlay = TerritoryMapOverlay {
+        mode: TerritoryPreset::Frontline,
+        regions: vec![r0, r1, r2, r3, r4, bad_region],
+        links: vec![
+            TerritoryLinkView { from: 0, to: 1 },
+            TerritoryLinkView { from: 1, to: 2 },
+            TerritoryLinkView { from: 2, to: 3 },
+            TerritoryLinkView { from: 3, to: 4 },
+            TerritoryLinkView { from: 0, to: 99 },
+        ],
+        capture_points: Vec::new(),
+        active_front_index: Some(2),
+        axis_tickets: 0,
+        allies_tickets: 0,
+        axis_score: 20,
+        allies_score: 10,
+        winner: None,
+        hold_team: None,
+        hold_progress_pct: 0,
+    };
+
+    let active_zone = ActiveCaptureZoneHud {
+        region_index: 2,
+        region_name: "River Bridge".to_owned(),
+        point_index: 0,
+        point_name: "A".to_owned(),
+        owner: CgTeam::Free,
+        capturing_team: CgTeam::Axis,
+        progress: 0.55,
+        progress_pct: 55,
+        contested: true,
+        cut_off: false,
+        rate_pct_per_sec: 12.0,
+    };
+
+    let ctx = egui::Context::default();
+    let coords = oasis();
+    let mut stats = TerritoryOverlayPaintStats::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(352.0, 352.0), egui::Sense::hover());
+        let painter = ui.painter_at(rect);
+        let proj = MapProjection::full_map(
+            &coords,
+            Vec2::new(rect.left(), rect.top()),
+            Vec2::new(rect.width(), rect.height()),
+        );
+        stats =
+            paint_territory_overlay(&painter, MapShape::Rect(rect), &proj, &overlay, 1.25, true);
+        let bar_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 8.0, rect.bottom() - 32.0),
+            egui::pos2(rect.right() - 8.0, rect.bottom() - 6.0),
+        );
+        paint_active_capture_zone_bar(&painter, bar_rect, &active_zone, 1.25);
+        // Tiny degenerate rect must no-op without panicking.
+        paint_active_capture_zone_bar(
+            &painter,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2.0, 2.0)),
+            &active_zone,
+            f64::NAN,
+        );
+    });
+    output.textures_delta.clear();
+
+    assert_eq!(stats.regions_painted, 5);
+    assert_eq!(stats.links_painted, 4);
+    assert_eq!(stats.cut_off_badges, 1);
+    assert_eq!(stats.contested_pulses, 1);
+    assert_eq!(stats.progress_bars, 1);
+
+    let mut circle_fills = Vec::new();
+    let mut line_count = 0usize;
+    let mut rect_count = 0usize;
+    fn walk(
+        shape: &egui::Shape,
+        circles: &mut Vec<egui::Color32>,
+        lines: &mut usize,
+        rects: &mut usize,
+    ) {
+        match shape {
+            egui::Shape::Circle(c) => {
+                if c.fill != egui::Color32::TRANSPARENT {
+                    circles.push(c.fill);
+                }
+            }
+            egui::Shape::LineSegment { .. } => *lines += 1,
+            egui::Shape::Rect(_) => *rects += 1,
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    walk(s, circles, lines, rects);
+                }
+            }
+            _ => {}
+        }
+    }
+    for clipped in &output.shapes {
+        walk(
+            &clipped.shape,
+            &mut circle_fills,
+            &mut line_count,
+            &mut rect_count,
+        );
+    }
+
+    assert!(circle_fills.contains(&territory_owner_color(CgTeam::Axis)));
+    assert!(circle_fills.contains(&territory_owner_color(CgTeam::Allies)));
+    assert!(circle_fills.contains(&territory_owner_color(CgTeam::Free)));
+    assert!(line_count >= 4, "expected painted adjacency link segments");
+    assert!(
+        rect_count >= 3,
+        "expected progress bar and capture zone rects"
+    );
 }

@@ -25,7 +25,7 @@ use etgold_net::{
 };
 use etgold_physics::{
     CollisionWorld, EgwCollisionWorld, EgwHeightfieldData, IbspCollisionWorld, LinkedEntity,
-    MAX_MAP_AREA_BYTES, PERS_TEAM, TraceResult,
+    MAX_MAP_AREA_BYTES, PERS_TEAM, PmFlags, PmType, STAT_HEALTH, TraceResult,
 };
 use etgold_vfs::{Vfs, VfsConfig, normalize_vfs_dir, normalize_vfs_path};
 use glam::Vec3;
@@ -57,6 +57,9 @@ use crate::interest::{
 };
 use crate::master::{MasterManager, OobQueryLimiter, RconGuard, RconVerdict};
 use crate::pure::{ClientDownload, PureManifest, PureVerifyResult, WwwdlAction};
+use crate::territory::{
+    GT_WOLF_TERRITORY, PlayerPresence, TerritoryConfig, TerritoryEngine, TerritoryMode,
+};
 use crate::timing::{CommandTimingVerdict, NATIVE_PMOVE_MSEC, NATIVE_SV_FPS};
 use crate::vehicles::{NativeVehicleGameHost, parse_vehicle_spawns};
 use crate::vote::CallVoteManager;
@@ -1750,6 +1753,10 @@ pub struct DedicatedServer {
     oob_limiter: OobQueryLimiter,
     interest_engine: InterestEngine,
     callvote: CallVoteManager,
+    territory_engine: Option<TerritoryEngine>,
+    territory_manifest: Option<EgwManifest>,
+    territory_last_input: HashMap<usize, (i32, [i32; 3])>,
+    territory_players_scratch: Vec<PlayerPresence>,
     suspicion: SuspicionTracker,
     demo_buffer: RollingDemoBuffer,
     admin_review: AdminReviewState,
@@ -1940,6 +1947,10 @@ impl DedicatedServer {
             oob_limiter: OobQueryLimiter::default(),
             interest_engine: InterestEngine::new(DEFAULT_CELL_SIZE, interest_threads),
             callvote: CallVoteManager::default(),
+            territory_engine: None,
+            territory_manifest: None,
+            territory_last_input: HashMap::new(),
+            territory_players_scratch: Vec::with_capacity(max_slots),
             suspicion: SuspicionTracker::default(),
             demo_buffer,
             admin_review: AdminReviewState::new(),
@@ -2111,6 +2122,17 @@ impl DedicatedServer {
         &self.callvote
     }
 
+    /// Active Territory / Frontline / Conquest state machine for `.egw` territory maps (#53).
+    #[must_use]
+    pub fn territory_engine(&self) -> Option<&TerritoryEngine> {
+        self.territory_engine.as_ref()
+    }
+
+    /// Mutable access to the active [`TerritoryEngine`] (#53).
+    pub fn territory_engine_mut(&mut self) -> Option<&mut TerritoryEngine> {
+        self.territory_engine.as_mut()
+    }
+
     /// Privacy disclosure notice surfaced to players when fingerprinting is enabled (#82).
     #[must_use]
     pub const fn privacy_notice(&self) -> Option<&'static str> {
@@ -2226,7 +2248,7 @@ impl DedicatedServer {
             egw_desc.is_egw_world = true;
             egw_desc.uses_vehicles = egw_desc.uses_vehicles || has_vehicles;
             egw_desc.max_entities = egw_desc.max_entities.max(NATIVE_MAX_GENTITIES);
-            return self.load_map_with_world(&egw_desc, Box::new(world));
+            return self.load_map_with_world_inner(&egw_desc, Box::new(world), Some(&manifest));
         }
 
         self.state.vfs.clear_referenced_paks();
@@ -2258,6 +2280,15 @@ impl DedicatedServer {
         descriptor: &MapDescriptor,
         collision: Box<dyn CollisionWorld>,
     ) -> Result<(), ServerError> {
+        self.load_map_with_world_inner(descriptor, collision, None)
+    }
+
+    fn load_map_with_world_inner(
+        &mut self,
+        descriptor: &MapDescriptor,
+        collision: Box<dyn CollisionWorld>,
+        egw_manifest: Option<&EgwManifest>,
+    ) -> Result<(), ServerError> {
         let now = Instant::now();
         let prev_mode = self.state.mode;
         let next_mode = descriptor.required_mode();
@@ -2273,9 +2304,13 @@ impl DedicatedServer {
             self.state.fs_close(handle);
         }
 
-        // Prevent cross-map evidence clip contamination (#77) and clear any active vote (#81).
+        // Prevent cross-map evidence clip contamination (#77), clear any active vote (#81), and
+        // reset any active territory mode engine (#53).
         self.demo_buffer.clear();
         self.callvote.reset(&mut self.state);
+        self.territory_engine = None;
+        self.territory_manifest = None;
+        self.territory_last_input.clear();
 
         // Classic -> Native transition (#50, #70, plan §3.4): disconnect every connected legacy or
         // Native-incompatible client with a reliable `disconnect "<message>"` command BEFORE
@@ -2404,6 +2439,7 @@ impl DedicatedServer {
             .pure_manifest
             .refresh_referenced_from_vfs(&self.state.vfs);
         self.state.sync_info_configstrings();
+        self.init_territory_engine_if_applicable(egw_manifest, &descriptor.name);
 
         // Re-register surviving clients with the newly initialized game host (matching
         // `SV_SpawnServer` `GAME_CLIENT_CONNECT(..., firstTime = false)`), calibrate their timing
@@ -2473,6 +2509,7 @@ impl DedicatedServer {
             .active_mut()
             .run_frame(self.state.level_time_ms, &mut self.state)?;
         self.drain_and_evaluate_combat_events();
+        self.tick_territory(dt_ms);
         if self.callvote.is_active() {
             let active = self.state.active_client_count();
             self.callvote
@@ -2605,6 +2642,7 @@ impl DedicatedServer {
         }
         self.state
             .mark_client_zombie_in_index(slot_idx, addr, qport, true);
+        self.territory_last_input.remove(&slot_idx);
         self.suspicion.remove_client(slot_idx as i32);
         self.admin_review.remove_client(slot_idx as i32);
         let remaining_active = self.state.active_client_count();
@@ -3743,6 +3781,7 @@ impl DedicatedServer {
                         .active_mut()
                         .client_disconnect(idx as i32, &mut self.state);
                 }
+                self.territory_last_input.remove(&idx);
                 self.suspicion.remove_client(idx as i32);
                 self.admin_review.remove_client(idx as i32);
                 idx
@@ -4048,6 +4087,19 @@ impl DedicatedServer {
                                 cmd.angles[1],
                             );
                         }
+                    }
+                    let has_action_input = cmd.forward_move != 0
+                        || cmd.right_move != 0
+                        || cmd.up_move != 0
+                        || cmd.buttons != 0
+                        || cmd.wbuttons != 0;
+                    let angles_changed = self
+                        .territory_last_input
+                        .get(&slot_idx)
+                        .is_none_or(|&(_, prev_angles)| prev_angles != cmd.angles);
+                    if has_action_input || angles_changed {
+                        self.territory_last_input
+                            .insert(slot_idx, (level_time_ms, cmd.angles));
                     }
 
                     let view_angles = Vec3::new(
@@ -4471,6 +4523,12 @@ impl DedicatedServer {
         let baseline_entities = self.hosts.active().snapshot_entities();
         self.state.world.populate_baselines(&baseline_entities);
         self.state.rebuild_flat_baselines();
+        self.territory_last_input.clear();
+        if let Some(manifest) = self.territory_manifest.clone() {
+            let map_name = self.state.world.map_name.clone();
+            self.territory_engine = None;
+            self.init_territory_engine_if_applicable(Some(&manifest), &map_name);
+        }
 
         self.state.send_server_command(-1, "map_restart");
 
@@ -5096,6 +5154,89 @@ impl DedicatedServer {
         }
 
         self.flush_tx_batch();
+    }
+
+    fn init_territory_engine_if_applicable(
+        &mut self,
+        egw_manifest: Option<&EgwManifest>,
+        map_name: &str,
+    ) {
+        let Some(manifest) = egw_manifest else {
+            return;
+        };
+        if manifest.territories.is_empty() {
+            return;
+        }
+        let mode = TerritoryMode::from_gametype(self.state.config.gametype).or_else(|| {
+            (self.state.config.gametype >= GT_WOLF_TERRITORY).then_some(TerritoryMode::Territory)
+        });
+        let Some(mode) = mode else {
+            return;
+        };
+        match TerritoryEngine::from_egw_manifest(manifest, mode, TerritoryConfig::default()) {
+            Ok(engine) => {
+                let level_time_ms = self.state.level_time_ms;
+                for (idx, val) in engine.encode_configstrings(level_time_ms) {
+                    self.state.set_configstring(idx, &val);
+                }
+                tracing::info!(
+                    map = map_name,
+                    mode = mode.display_name(),
+                    regions = engine.regions().len(),
+                    links = engine.links().len(),
+                    "initialized territory engine from .egw manifest"
+                );
+                self.territory_manifest = Some(manifest.clone());
+                self.territory_engine = Some(engine);
+            }
+            Err(err) => {
+                tracing::warn!(
+                    map = map_name,
+                    mode = mode.display_name(),
+                    %err,
+                    "failed to initialize territory engine from .egw manifest"
+                );
+            }
+        }
+    }
+
+    fn tick_territory(&mut self, dt_ms: i32) {
+        if self.territory_engine.is_none() || dt_ms <= 0 {
+            return;
+        }
+        let level_time_ms = self.state.level_time_ms;
+        self.territory_players_scratch.clear();
+        for (slot_idx, slot) in self.state.clients.iter().enumerate() {
+            let Some(client) = slot.as_ref() else {
+                continue;
+            };
+            if client.state != ClientSlotState::Active {
+                continue;
+            }
+            let ps = self.hosts.active().client_player_state(slot_idx as i32);
+            let team = team_from_player_state(&ps);
+            let alive = is_player_alive_for_territory(&ps);
+            let &(last_input_ms, _) = self
+                .territory_last_input
+                .entry(slot_idx)
+                .or_insert((level_time_ms, client.last_usercmd.angles));
+            self.territory_players_scratch.push(PlayerPresence {
+                client_num: slot_idx as i32,
+                team,
+                origin: ps.origin,
+                alive,
+                last_input_ms,
+            });
+        }
+        let encoded = if let Some(engine) = self.territory_engine.as_mut() {
+            engine.tick(level_time_ms, dt_ms, &self.territory_players_scratch);
+            engine.encode_configstrings(level_time_ms)
+        } else {
+            return;
+        };
+        for (idx, val) in encoded {
+            self.state.set_configstring(idx, &val);
+        }
     }
 
     fn drain_and_evaluate_combat_events(&mut self) {
@@ -5865,6 +6006,13 @@ fn team_from_player_state(ps: &PlayerState) -> EntityTeam {
         2 => EntityTeam::Allies,
         _ => EntityTeam::Neutral,
     }
+}
+
+fn is_player_alive_for_territory(ps: &PlayerState) -> bool {
+    let pm_flags = PmFlags::from_bits_truncate(ps.pm_flags as u32);
+    ps.stats[STAT_HEALTH] > 0
+        && ps.pm_type == PmType::Normal as i32
+        && !pm_flags.contains(PmFlags::LIMBO)
 }
 
 fn current_unix_epoch_secs() -> u64 {
@@ -7766,6 +7914,183 @@ mod tests {
         assert!(purge_out.contains("Purged"));
 
         server2.shutdown(t2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn egw_territory_map_initializes_engine_publishes_configstrings_and_ticks_capture() {
+        use etgold_bsp::{EGW_FORMAT_VERSION, EgwTerritoryRegion};
+
+        use crate::territory::{
+            CS_TERRITORY_CAPPOINTS_BASE, CS_TERRITORY_LINKS_BASE, CS_TERRITORY_META,
+            CS_TERRITORY_REGIONS_BASE, TERRITORY_WIRE_VERSION, parse_territory_meta_wire,
+        };
+
+        let root = std::env::temp_dir().join(format!(
+            "etgold-server-territory-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let maps_dir = root.join("etmain/maps");
+        fs::create_dir_all(&maps_dir).unwrap();
+
+        let manifest = EgwManifest {
+            version: EGW_FORMAT_VERSION,
+            name: "valley_front".to_owned(),
+            world_mins: [-4096.0, -4096.0, -256.0],
+            world_maxs: [4096.0, 4096.0, 1024.0],
+            navmesh_path: None,
+            entity_string: concat!(
+                "{\n\"classname\" \"worldspawn\"\n}\n",
+                "{\n\"classname\" \"territory_capture_point\"\n\"region_id\" \"mid\"\n",
+                "\"point_name\" \"A\"\n\"origin\" \"0 0 64\"\n\"radius\" \"256\"\n}\n",
+            )
+            .to_owned(),
+            territory_links: vec![
+                ("axis_hq".to_owned(), "mid".to_owned()),
+                ("mid".to_owned(), "allies_hq".to_owned()),
+            ],
+            interior_lightmaps: Vec::new(),
+            sun: Default::default(),
+            probe_volume: None,
+            command_map: None,
+            tiles: Vec::new(),
+            instances: Vec::new(),
+            collision_brushes: Vec::new(),
+            inline_models: Vec::new(),
+            portal_areas: Vec::new(),
+            bsp_prefabs: Vec::new(),
+            territories: vec![
+                EgwTerritoryRegion {
+                    id: "axis_hq".to_owned(),
+                    name: "Axis Base".to_owned(),
+                    mins: [-3000.0, -512.0, -64.0],
+                    maxs: [-1500.0, 512.0, 512.0],
+                    is_hq_team: Some("axis".to_owned()),
+                },
+                EgwTerritoryRegion {
+                    id: "mid".to_owned(),
+                    name: "Central Bridge".to_owned(),
+                    mins: [-512.0, -512.0, -64.0],
+                    maxs: [512.0, 512.0, 512.0],
+                    is_hq_team: None,
+                },
+                EgwTerritoryRegion {
+                    id: "allies_hq".to_owned(),
+                    name: "Allies Base".to_owned(),
+                    mins: [1500.0, -512.0, -64.0],
+                    maxs: [3000.0, 512.0, 512.0],
+                    is_hq_team: Some("allies".to_owned()),
+                },
+            ],
+            materials: Vec::new(),
+        };
+        let manifest_text = manifest.to_manifest_string().expect("serialize egw");
+        fs::write(maps_dir.join("valley_front.egw"), manifest_text).unwrap();
+
+        let mut obs_ps = PlayerState::default();
+        obs_ps.origin = Vec3::new(0.0, 0.0, 64.0);
+        obs_ps.stats[STAT_HEALTH] = 100;
+        obs_ps.pm_type = PmType::Normal as i32;
+        obs_ps.persistant[PERS_TEAM] = 1;
+
+        let host = MockNativeInterestHost {
+            tracked: Vec::new(),
+            sounds: Vec::new(),
+            combat: Vec::new(),
+            observer_ps: obs_ps,
+        };
+        let mut cfg = test_server_config();
+        cfg.fs_basepath = root.clone();
+        cfg.fs_homepath = root.clone();
+        cfg.gametype = GT_WOLF_TERRITORY;
+        cfg.max_clients = 128;
+
+        let mut server = DedicatedServer::bind_with_hosts(
+            cfg,
+            Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+            Box::new(host),
+        )
+        .expect("bind");
+        assert!(server.territory_engine().is_none());
+
+        let desc = server.map_descriptor("valley_front");
+        assert!(desc.is_egw_world);
+        assert_eq!(desc.gametype, GT_WOLF_TERRITORY);
+        assert_eq!(desc.required_mode(), EtGoldServerMode::Native);
+
+        server
+            .load_map_from_vfs(&desc)
+            .expect("load egw territory map");
+        let engine = server
+            .territory_engine()
+            .expect("territory engine initialized");
+        assert_eq!(engine.mode(), TerritoryMode::Territory);
+        assert_eq!(engine.regions().len(), 3);
+        assert_eq!(engine.links().len(), 2);
+
+        let meta_raw = server.state.get_configstring(CS_TERRITORY_META);
+        let meta = parse_territory_meta_wire(&meta_raw).expect("valid CS_TERRITORY_META");
+        assert_eq!(meta.version, TERRITORY_WIRE_VERSION);
+        assert_eq!(meta.mode, TerritoryMode::Territory);
+        assert_eq!(meta.region_count, 3);
+        assert_eq!(meta.link_count, 2);
+        assert!(
+            server
+                .state
+                .get_configstring(CS_TERRITORY_REGIONS_BASE)
+                .contains("Central Bridge")
+        );
+        assert_eq!(
+            server.state.get_configstring(CS_TERRITORY_LINKS_BASE),
+            "0-1,1-2"
+        );
+        assert!(
+            !server
+                .state
+                .get_configstring(CS_TERRITORY_CAPPOINTS_BASE)
+                .is_empty()
+        );
+
+        // Place an active living Axis player inside the Mid capture point and tick to capture.
+        let now = Instant::now();
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 46100);
+        let mut uinfo = InfoString::new();
+        uinfo.set("name", "AxisCapper").unwrap();
+        uinfo
+            .set(ETGOLD_USERINFO_KEY, &native_etgold_userinfo())
+            .unwrap();
+        let mut client = ServerClient::new_connected(0, addr, 6600, 999, uinfo, now);
+        client.update_profile_for_mode(EtGoldServerMode::Native);
+        client.state = ClientSlotState::Active;
+        client.pure_verified = true;
+        server.state.set_client_slot(0, client);
+
+        for step in 0..12 {
+            server
+                .tick(1000, now + Duration::from_millis(u64::from(step) * 50))
+                .expect("tick territory");
+        }
+        assert_eq!(
+            server.territory_engine().unwrap().regions()[1].owner,
+            EntityTeam::Axis
+        );
+        assert!(
+            server
+                .state
+                .get_configstring(CS_TERRITORY_REGIONS_BASE)
+                .contains("mid,Central Bridge,1,1,100,"),
+            "updated region ownership must be published via configstring"
+        );
+
+        // Switching to a classic map clears the territory engine.
+        let classic = MapDescriptor::classic("oasis");
+        server
+            .load_map_with_world(&classic, Box::new(IbspCollisionWorld::empty()))
+            .expect("load classic");
+        assert!(server.territory_engine().is_none());
+
+        server.shutdown(now);
         let _ = fs::remove_dir_all(&root);
     }
 }
