@@ -817,9 +817,16 @@ impl CGameRuntime {
             if !chase && seated.role == etgold_physics::SeatRole::DriverGunner {
                 vehicle_optic_zoom = true;
             }
-            if let Some(cam) =
-                crate::vehicles::local_vehicle_view(seated, view.angles, mode, clipmap)
-            {
+            // Same render time as the hull renderer (`LiveFrame`), so the camera and the drawn
+            // hull share one sub-tick blended, sprung presentation pose (#86).
+            if let Some(cam) = crate::vehicles::local_vehicle_view(
+                seated,
+                view.angles,
+                mode,
+                clipmap,
+                time,
+                input.sub_ms,
+            ) {
                 view.origin = cam.origin;
                 view.angles = cam.angles_deg;
                 view.third_person = chase;

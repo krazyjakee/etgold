@@ -2,17 +2,30 @@
 //! camera calculation, and pure-Rust vehicle HUD view-model (issue #58 / plan §7b.3).
 //!
 //! Strictly pure Rust (Bevy-free) in native id Tech 3 **Z-up `f32`** Quake units.
+//!
+//! Presentation (#86): the camera and the hull renderer share [`VehiclePresentation`]: the
+//! driver's predicted hull blended between its last two command ticks, or the pose-smoothed
+//! interpolated hull for other seats, plus a client-only cosmetic sprung body
+//! ([`VehicleSuspensionFx`]) and a smoothed chase-camera pivot / collision arm.
+
+mod motion;
 
 use etgold_net::{
     EntityState, PlayerState, UserCmd, VehicleNetState, decode_entity_vehicle_seat,
     decode_player_vehicle_seat, short2angle,
 };
 use etgold_physics::{
-    ClipMap, CollisionWorld, MASK_SOLID, SeatRole, SeatWorldPose, VehicleMoveInput,
-    VehicleMoveState, VehicleType, VmoveConfig, angle_vectors, shortest_deg_delta,
-    vehicle_seat_world_transform, vehicle_spec, vmove,
+    ClipMap, CollisionWorld, MASK_PLAYERSOLID, MASK_SOLID, SeatRole, SeatWorldPose,
+    VehicleMoveInput, VehicleMoveState, VehicleType, VmoveConfig, angle_vectors,
+    shortest_deg_delta, vehicle_seat_world_transform, vehicle_spec, vmove,
 };
 use glam::Vec3;
+pub use motion::{
+    POSE_SMOOTH_ANGLE_SEC, POSE_SMOOTH_POSITION_SEC, POSE_SMOOTH_RATE_SEC, POSE_SMOOTH_SNAP_DEG,
+    POSE_SMOOTH_SNAP_DIST, SUSPENSION_STEP_SEC, SuspensionOffset, SuspensionTuning,
+    TANK_SUSPENSION, TRUCK_SUSPENSION, VehiclePoseSmoother, VehicleSuspensionFx, exp_blend,
+    lerp_vehicle_state, smooth_damp, suspension_tuning,
+};
 
 use crate::interp::InterpolatedEntity;
 
@@ -26,11 +39,34 @@ const CHASE_CAM_BACK_DIST: f32 = 310.0;
 /// clearing the original Churchill turret roof and top-mounted MG nest.
 const CHASE_CAM_UP_OFFSET: f32 = 142.0;
 
+/// Smoothing time (s) of the chase-camera pivot height: after riding the hull's vertical
+/// velocity, terrain pops / ground snaps are eased in critically damped (#86).
+pub const CHASE_PIVOT_SMOOTH_SEC: f32 = 0.16;
+
+/// Pivot height errors beyond this (Quake units) snap the chase camera (respawn / teleport).
+const CHASE_PIVOT_SNAP_DIST: f32 = 160.0;
+
+/// Time constant (s) of the chase arm pulling in toward a nearer obstruction. The live trace
+/// still clamps the arm instantly, so the camera never ends up inside geometry.
+pub const CHASE_ARM_IN_SEC: f32 = 0.05;
+
+/// Time constant (s) of the chase arm easing back out once an obstruction clears, so terrain
+/// grazing behind the hull does not pump the camera in and out.
+pub const CHASE_ARM_OUT_SEC: f32 = 0.45;
+
+/// Fraction of the cosmetic sprung-body heave the chase camera follows.
+pub const CHASE_CAM_SUSPENSION_FOLLOW: f32 = 0.35;
+
+/// Ground contact reach (Quake units) used to seed `grounded` before replaying driver commands,
+/// so a hull resting on the ground starts grounded (as the server carries it).
+const SEED_GROUND_REACH: f32 = 4.0;
+
 /// Minimum reconciliation mismatch (Quake units) before snapping/smoothing driver prediction error.
 const VEHICLE_PREDICT_SNAP_DIST: f32 = 192.0;
 
-/// Window (ms) over which a driver reconciliation error is blended out (`cg_errorDecay`).
-pub const VEHICLE_ERROR_DECAY_MS: i32 = 100;
+/// Window (ms) over which a driver reconciliation error is eased out (`cg_errorDecay`). The
+/// decay follows a smoothstep so the correction starts and ends without a velocity kink.
+pub const VEHICLE_ERROR_DECAY_MS: i32 = 150;
 
 /// Camera perspective while seated in a Native drivable vehicle.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -127,6 +163,10 @@ pub struct VehicleHudState {
 
 /// Convert a decoded [`VehicleNetState`] into a [`VehicleMoveState`] suitable for `bg_vmove`
 /// prediction or seat-transform evaluation.
+///
+/// Ground contact is not on the wire: `grounded` starts `false` here and driver prediction
+/// re-seeds it from the collision world before replaying commands (see
+/// [`ClientVehiclePredictor::predict_local_vehicle`]).
 #[must_use]
 pub fn net_state_to_vehicle_move(
     net: &VehicleNetState,
@@ -166,6 +206,9 @@ pub struct LocalSeatedVehicle {
     pub state: VehicleMoveState,
     /// `true` when [`Self::state`] came from local `bg_vmove` prediction.
     pub predicted: bool,
+    /// Presentation pose shared by the camera and the hull renderer (never fed back into
+    /// prediction).
+    pub presentation: VehiclePresentation,
 }
 
 impl LocalSeatedVehicle {
@@ -173,6 +216,85 @@ impl LocalSeatedVehicle {
     #[must_use]
     pub fn seat_pose(&self) -> Option<SeatWorldPose> {
         vehicle_seat_world_transform(&self.state, self.seat_index)
+    }
+
+    /// Unsprung chassis pose and sprung-body offset to draw at render time `time_ms + sub_ms`.
+    #[must_use]
+    pub fn presentation_at(
+        &self,
+        time_ms: i32,
+        sub_ms: f32,
+    ) -> (VehicleMoveState, SuspensionOffset) {
+        self.presentation.sample(time_ms, sub_ms)
+    }
+
+    /// Rendered (sprung-body) hull state at render time `time_ms + sub_ms`.
+    #[must_use]
+    pub fn visual_state(&self, time_ms: i32, sub_ms: f32) -> VehicleMoveState {
+        let (chassis, suspension) = self.presentation_at(time_ms, sub_ms);
+        suspension.apply(&chassis)
+    }
+}
+
+/// Presentation-only pose of the seated vehicle shared by the camera and the hull renderer
+/// (#86). Prediction and the server never see it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehiclePresentation {
+    /// Chassis pose one command tick before [`Self::to`] (driver), or equal to it (other seats).
+    pub from: VehicleMoveState,
+    /// Latest chassis pose: the predicted state (driver) or the pose-smoothed interpolated hull.
+    pub to: VehicleMoveState,
+    /// Sprung-body offset at [`Self::from`].
+    pub suspension_from: SuspensionOffset,
+    /// Sprung-body offset at [`Self::to`].
+    pub suspension_to: SuspensionOffset,
+    /// Smoothed world Z of the chase-camera pivot base (hull origin height).
+    pub chase_pivot_z: f32,
+    /// Eased chase-arm length fraction (`0..=1`): pulls in fast, eases out slowly.
+    pub chase_arm: f32,
+}
+
+impl VehiclePresentation {
+    /// A presentation holding `state` still (no blending, settled body, unobstructed arm).
+    #[must_use]
+    pub fn still(state: &VehicleMoveState) -> Self {
+        Self {
+            from: state.clone(),
+            to: state.clone(),
+            suspension_from: SuspensionOffset::default(),
+            suspension_to: SuspensionOffset::default(),
+            chase_pivot_z: state.origin.z,
+            chase_arm: 1.0,
+        }
+    }
+
+    /// Blend factor from [`Self::from`] to [`Self::to`] at render time `time_ms + sub_ms`: the
+    /// view trails the newest command tick by one tick (`LocalTickInterp`), so consecutive
+    /// 8 ms vmove steps are drawn continuously at any render rate.
+    #[must_use]
+    pub fn blend_alpha(&self, time_ms: i32, sub_ms: f32) -> f32 {
+        let span = self.to.command_time.saturating_sub(self.from.command_time);
+        if span <= 0 || span > 200 {
+            return 1.0;
+        }
+        let sub = if sub_ms.is_finite() {
+            sub_ms.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        // Integer milliseconds first: `f32` cannot resolve a tick at ~1e9 ms server times.
+        let since = time_ms.saturating_sub(self.to.command_time) as f32 + sub;
+        (since / span as f32).clamp(0.0, 1.0)
+    }
+
+    /// Unsprung chassis pose and sprung-body offset at render time `time_ms + sub_ms`.
+    #[must_use]
+    pub fn sample(&self, time_ms: i32, sub_ms: f32) -> (VehicleMoveState, SuspensionOffset) {
+        let alpha = self.blend_alpha(time_ms, sub_ms);
+        (
+            lerp_vehicle_state(&self.from, &self.to, alpha),
+            self.suspension_from.lerp(self.suspension_to, alpha),
+        )
     }
 }
 
@@ -204,6 +326,25 @@ pub struct ClientVehiclePredictor {
     /// Distance between the server-acknowledged hull origin and what was predicted for the
     /// same command (`0` until measured). Logged at `etgold_cgame::vehpred=debug`.
     pub last_reconcile_error: f32,
+    /// Predicted state before the last replayed command (driver sub-tick blend source).
+    tick_from: Option<VehicleMoveState>,
+    /// Last presented driver state (no error offset): blend source when every command was
+    /// acknowledged and nothing was replayed.
+    last_tick_to: Option<VehicleMoveState>,
+    /// `command_time` of the newest predicted tick fed to [`Self::suspension`].
+    suspension_tick_time: i32,
+    /// Cosmetic sprung body of the seated vehicle.
+    suspension: VehicleSuspensionFx,
+    suspension_from: SuspensionOffset,
+    suspension_to: SuspensionOffset,
+    /// Velocity feed-forward smoothing for seats riding the interpolated hull.
+    ride_smoother: VehiclePoseSmoother,
+    /// Whether the presentation follows prediction (`true`) or the interpolated hull.
+    presentation_predicted: Option<bool>,
+    chase_pivot_z: Option<f32>,
+    chase_pivot_z_vel: f32,
+    chase_arm: Option<f32>,
+    last_frame_time: Option<i32>,
 }
 
 impl ClientVehiclePredictor {
@@ -221,6 +362,40 @@ impl ClientVehiclePredictor {
         self.last_error_time = 0;
         self.history.clear();
         self.last_reconcile_error = 0.0;
+        self.reset_presentation();
+        self.presentation_predicted = None;
+        self.last_frame_time = None;
+    }
+
+    /// Settle the sprung body, snap the chase camera and drop sub-tick blend sources.
+    fn reset_presentation(&mut self) {
+        self.tick_from = None;
+        self.last_tick_to = None;
+        self.suspension_tick_time = i32::MIN;
+        self.suspension.reset();
+        self.suspension_from = SuspensionOffset::default();
+        self.suspension_to = SuspensionOffset::default();
+        self.ride_smoother.reset();
+        self.chase_pivot_z = None;
+        self.chase_pivot_z_vel = 0.0;
+        self.chase_arm = None;
+    }
+
+    /// Switch between presenting the predicted and the interpolated hull (resets on change).
+    fn enter_presentation_mode(&mut self, predicted: bool) {
+        if self.presentation_predicted != Some(predicted) {
+            self.reset_presentation();
+            self.presentation_predicted = Some(predicted);
+        }
+    }
+
+    /// Seconds since the previous resolved frame (`0` on the first one, capped at 250 ms).
+    fn frame_dt(&mut self, cg_time: i32) -> f32 {
+        let dt = self
+            .last_frame_time
+            .map_or(0, |t| cg_time.saturating_sub(t).clamp(0, 250));
+        self.last_frame_time = Some(cg_time);
+        dt as f32 * 0.001
     }
 
     /// Predict the local player's occupied vehicle state from the latest snapshot `ps` +
@@ -254,6 +429,8 @@ impl ClientVehiclePredictor {
         let seat = spec.seats.get(usize::from(binding.seat_index))?;
 
         if seat.role.is_driver() && !state.destroyed {
+            // The wire has no ground contact: start from what the server most likely carries.
+            seed_ground_contact(&mut state, world, binding.vehicle_entity_num);
             if let Some(&(_, predicted)) = self
                 .history
                 .iter()
@@ -264,11 +441,20 @@ impl ClientVehiclePredictor {
                 // smoothing, snapping only on gross mispredictions.
                 let delta = predicted - state.origin;
                 self.last_reconcile_error = delta.length();
-                if self.last_reconcile_error >= VEHICLE_PREDICT_SNAP_DIST {
+                if !self.last_reconcile_error.is_finite()
+                    || self.last_reconcile_error >= VEHICLE_PREDICT_SNAP_DIST
+                {
                     self.error_offset = Vec3::ZERO;
+                    self.reset_presentation();
                 } else if self.last_reconcile_error > 0.01 {
                     self.error_offset = self.smoothed_error_offset(cg_time) + delta;
                     self.last_error_time = cg_time;
+                    // The prediction chain moved by `-delta`: keep the sprung body's chassis
+                    // memory on the new chain so the correction does not jolt it.
+                    self.suspension.shift(-delta);
+                    if let Some(last) = &mut self.last_tick_to {
+                        last.origin -= delta;
+                    }
                 }
                 tracing::debug!(
                     target: "etgold_cgame::vehpred",
@@ -278,6 +464,15 @@ impl ClientVehiclePredictor {
                 );
             }
             self.history.retain(|(time, _)| *time > ps.command_time);
+            // Server time went backwards (map restart): feed the sprung body afresh.
+            if unacked_cmds
+                .last()
+                .is_some_and(|c| c.server_time < self.suspension_tick_time.saturating_sub(1000))
+            {
+                self.suspension_tick_time = i32::MIN;
+            }
+            let tuning = suspension_tuning(state.vehicle_type);
+            let mut tick_from = None;
             for cmd in unacked_cmds {
                 if cmd.server_time <= state.command_time {
                     continue;
@@ -296,7 +491,21 @@ impl ClientVehiclePredictor {
                     has_driver: true,
                     top_gunner_aim_angles: None,
                 };
+                let before = state.clone();
                 vmove(&mut state, &input, world, binding.vehicle_entity_num, cfg);
+                // Each command tick is fed to the cosmetic sprung body exactly once, at its
+                // fixed vmove step, so the bounce is identical at any render frame rate.
+                if state.command_time > before.command_time
+                    && state.command_time > self.suspension_tick_time
+                {
+                    let dt = (state.command_time - before.command_time) as f32 * 0.001;
+                    self.suspension_from = self.suspension.offset();
+                    self.suspension
+                        .advance(tuning, state.origin, state.hull_angles, dt);
+                    self.suspension_to = self.suspension.offset();
+                    self.suspension_tick_time = state.command_time;
+                }
+                tick_from = Some(before);
                 if self
                     .history
                     .back()
@@ -308,6 +517,16 @@ impl ClientVehiclePredictor {
                     self.history.push_back((state.command_time, state.origin));
                 }
             }
+            // Nothing replayed (every command acknowledged): blend from the last presented
+            // tick instead of holding the hull still for a frame.
+            self.tick_from = tick_from.or_else(|| {
+                self.last_tick_to.take().filter(|last| {
+                    last.vehicle_type == state.vehicle_type
+                        && last.command_time < state.command_time
+                        && state.command_time - last.command_time <= 200
+                })
+            });
+            self.last_tick_to = Some(state.clone());
 
             if self.last_vehicle_ent != Some(binding.vehicle_entity_num) {
                 self.error_offset = Vec3::ZERO;
@@ -318,6 +537,7 @@ impl ClientVehiclePredictor {
         } else {
             self.last_vehicle_ent = Some(binding.vehicle_entity_num);
             self.error_offset = Vec3::ZERO;
+            self.tick_from = None;
             // Responsive local aim preview for Tank Top MG gunner.
             if seat.role == SeatRole::Gunner
                 && let Some(last_cmd) = unacked_cmds.last()
@@ -369,6 +589,8 @@ impl ClientVehiclePredictor {
             .get(usize::from(binding.seat_index))?
             .role;
 
+        let dt = self.frame_dt(cg_time);
+        let view_angles = cmd_view_angles(ps, unacked_cmds);
         if self.last_vehicle_ent != Some(binding.vehicle_entity_num) {
             tracing::info!(
                 target: "etgold_cgame::vehpred",
@@ -378,27 +600,48 @@ impl ClientVehiclePredictor {
                 vmove_prediction = role.is_driver() && clipmap.egw_world().is_some(),
                 "local player seated in vehicle"
             );
+            self.reset_presentation();
         }
         if role.is_driver()
             && let Some(world) = clipmap.egw_world()
-            && let Some(mut state) = self.predict_local_vehicle(
+        {
+            self.enter_presentation_mode(true);
+            if let Some(mut state) = self.predict_local_vehicle(
                 ps,
                 snapshot_entities,
                 unacked_cmds,
                 world,
                 &VmoveConfig::default(),
                 cg_time,
-            )
-        {
-            state.origin += self.smoothed_error_offset(cg_time);
-            return Some(LocalSeatedVehicle {
-                vehicle_entity_num: binding.vehicle_entity_num,
-                seat_index: binding.seat_index,
-                role,
-                state,
-                predicted: true,
-            });
+            ) {
+                let error = self.smoothed_error_offset(cg_time);
+                state.origin += error;
+                let from = self.tick_from.clone().map_or_else(
+                    || state.clone(),
+                    |mut from| {
+                        from.origin += error;
+                        from
+                    },
+                );
+                let presentation = self.finish_presentation(
+                    from,
+                    state.clone(),
+                    view_angles,
+                    clipmap,
+                    cg_time,
+                    dt,
+                );
+                return Some(LocalSeatedVehicle {
+                    vehicle_entity_num: binding.vehicle_entity_num,
+                    seat_index: binding.seat_index,
+                    role,
+                    state,
+                    predicted: true,
+                    presentation,
+                });
+            }
         }
+        self.enter_presentation_mode(false);
         self.last_vehicle_ent = Some(binding.vehicle_entity_num);
         let mut state = interpolated.or(snapshot)?;
         // Responsive local aim preview for the Tank top-MG gunner.
@@ -414,26 +657,206 @@ impl ClientVehiclePredictor {
             state.top_mg_yaw =
                 short2angle((last_cmd.angles[1].wrapping_add(ps.delta_angles[1])) as i16);
         }
+        // Riding the interpolated hull: carry it with its networked velocity and bleed out the
+        // uneven snapshot-to-snapshot steps, then hang the sprung body on the smoothed chassis.
+        let (origin, hull_angles) =
+            self.ride_smoother
+                .update(state.origin, state.hull_angles, state.velocity, dt);
+        let mut ride = state.clone();
+        ride.origin = origin;
+        ride.hull_angles = hull_angles;
+        self.suspension.advance(
+            suspension_tuning(ride.vehicle_type),
+            origin,
+            hull_angles,
+            dt,
+        );
+        self.suspension_from = self.suspension.offset();
+        self.suspension_to = self.suspension_from;
+        let presentation =
+            self.finish_presentation(ride.clone(), ride, view_angles, clipmap, cg_time, dt);
         Some(LocalSeatedVehicle {
             vehicle_entity_num: binding.vehicle_entity_num,
             seat_index: binding.seat_index,
             role,
             state,
             predicted: false,
+            presentation,
         })
     }
 
-    /// Remaining reconciliation offset (Z-up Quake units) at `cg_time`, decaying linearly to
-    /// zero over [`VEHICLE_ERROR_DECAY_MS`]; applied only to the camera and visuals.
+    /// Build this frame's [`VehiclePresentation`] and advance the chase-camera smoothing: the
+    /// pivot height rides the chassis' vertical velocity and eases terrain pops in critically
+    /// damped; the arm length chases the obstruction trace fast inwards and slowly outwards.
+    fn finish_presentation(
+        &mut self,
+        from: VehicleMoveState,
+        to: VehicleMoveState,
+        view_angles: Vec3,
+        clipmap: &ClipMap,
+        cg_time: i32,
+        dt: f32,
+    ) -> VehiclePresentation {
+        let mut presentation = VehiclePresentation {
+            from,
+            to,
+            suspension_from: self.suspension_from,
+            suspension_to: self.suspension_to,
+            chase_pivot_z: 0.0,
+            chase_arm: 1.0,
+        };
+        let (chassis, _) = presentation.sample(cg_time, 0.0);
+        let target_z = chassis.origin.z;
+        let pivot_z = match self.chase_pivot_z {
+            Some(z) if (target_z - z).abs() < CHASE_PIVOT_SNAP_DIST => {
+                if dt > 0.0 {
+                    let vz = if chassis.velocity.z.is_finite() {
+                        chassis.velocity.z.clamp(-2000.0, 2000.0)
+                    } else {
+                        0.0
+                    };
+                    smooth_damp(
+                        z + vz * dt,
+                        target_z,
+                        &mut self.chase_pivot_z_vel,
+                        CHASE_PIVOT_SMOOTH_SEC,
+                        dt,
+                    )
+                } else {
+                    z
+                }
+            }
+            _ => {
+                self.chase_pivot_z_vel = 0.0;
+                target_z
+            }
+        };
+        let pivot_z = if pivot_z.is_finite() {
+            pivot_z
+        } else {
+            self.chase_pivot_z_vel = 0.0;
+            target_z
+        };
+        self.chase_pivot_z = Some(pivot_z);
+        presentation.chase_pivot_z = pivot_z;
+
+        let pivot = Vec3::new(
+            chassis.origin.x,
+            chassis.origin.y,
+            pivot_z + CHASE_CAM_UP_OFFSET,
+        );
+        let target_arm = chase_arm_fraction(clipmap, pivot, chase_arm_direction(view_angles));
+        let arm = match self.chase_arm {
+            Some(arm) if arm.is_finite() => {
+                let tau = if target_arm < arm {
+                    CHASE_ARM_IN_SEC
+                } else {
+                    CHASE_ARM_OUT_SEC
+                };
+                arm + (target_arm - arm) * exp_blend(dt, tau)
+            }
+            _ => target_arm,
+        };
+        self.chase_arm = Some(arm);
+        presentation.chase_arm = arm;
+        presentation
+    }
+
+    /// Remaining reconciliation offset (Z-up Quake units) at `cg_time`, eased to zero over
+    /// [`VEHICLE_ERROR_DECAY_MS`] with a smoothstep (no velocity kink at either end); applied
+    /// only to the camera and visuals.
     #[must_use]
     pub fn smoothed_error_offset(&self, cg_time: i32) -> Vec3 {
-        let elapsed = (cg_time - self.last_error_time).max(0) as f32;
-        let f = 1.0 - elapsed / VEHICLE_ERROR_DECAY_MS as f32;
-        if f > 0.0 {
-            self.error_offset * f
+        let elapsed = cg_time.saturating_sub(self.last_error_time).max(0) as f32;
+        let s = (elapsed / VEHICLE_ERROR_DECAY_MS as f32).clamp(0.0, 1.0);
+        let remaining = 1.0 - s * s * (3.0 - 2.0 * s);
+        if remaining > 0.0 {
+            self.error_offset * remaining
         } else {
             Vec3::ZERO
         }
+    }
+}
+
+/// The local player's latest view angles: the newest usercmd plus `delta_angles`.
+fn cmd_view_angles(ps: &PlayerState, cmds: &[UserCmd]) -> Vec3 {
+    cmds.last().map_or(ps.viewangles, |cmd| {
+        Vec3::new(
+            short2angle((cmd.angles[0].wrapping_add(ps.delta_angles[0])) as i16),
+            short2angle((cmd.angles[1].wrapping_add(ps.delta_angles[1])) as i16),
+            short2angle((cmd.angles[2].wrapping_add(ps.delta_angles[2])) as i16),
+        )
+    })
+}
+
+/// Seed `grounded` / `ground_normal` of a snapshot vehicle before replaying driver commands.
+///
+/// Neither is on the wire. The raycast-suspension `bg_vmove` recomputes both every step (they
+/// are outputs, so replay stays bit-identical either way), but the replay base state is also
+/// what the client presents when every command is acknowledged, and an earlier `vmove` used the
+/// previous step's contact to pick its ground-probe reach. A hull resting on driveable ground
+/// starts grounded like the server's; one hanging higher starts airborne, which is what the
+/// server carries while a vehicle falls.
+fn seed_ground_contact(
+    state: &mut VehicleMoveState,
+    world: &dyn CollisionWorld,
+    pass_entity_num: i32,
+) {
+    let spec = state.spec();
+    let tr = world.trace_world_and_entities(
+        state.origin + Vec3::new(0.0, 0.0, 2.0),
+        state.origin - Vec3::new(0.0, 0.0, SEED_GROUND_REACH),
+        spec.hull_mins,
+        spec.hull_maxs,
+        pass_entity_num,
+        MASK_PLAYERSOLID,
+        false,
+    );
+    if tr.start_solid || tr.all_solid {
+        state.grounded = true;
+        return;
+    }
+    state.grounded = tr.fraction < 1.0 && tr.plane_normal.z >= 0.6;
+    if state.grounded && tr.plane_normal.is_finite() {
+        state.ground_normal = tr.plane_normal.normalize_or(Vec3::Z);
+    }
+}
+
+/// Unit vector from the chase pivot toward the camera's look direction (orbit pitch clamped
+/// so the arm never dives into the ground behind the hull when aiming upward).
+fn chase_arm_direction(view_angles: Vec3) -> Vec3 {
+    let pitch = if view_angles.x.is_finite() {
+        view_angles.x.clamp(-14.0, 24.0)
+    } else {
+        0.0
+    };
+    let yaw = if view_angles.y.is_finite() {
+        view_angles.y
+    } else {
+        0.0
+    };
+    let (fwd, _, _) = angle_vectors(Vec3::new(pitch, yaw, 0.0));
+    fwd
+}
+
+/// Unobstructed fraction (`0..=1`) of the chase arm from `pivot` back along `-fwd`.
+fn chase_arm_fraction(clipmap: &ClipMap, pivot: Vec3, fwd: Vec3) -> f32 {
+    if !pivot.is_finite() {
+        return 0.0;
+    }
+    let desired = pivot - fwd * CHASE_CAM_BACK_DIST;
+    let tr = clipmap.box_trace(
+        pivot,
+        desired,
+        Vec3::splat(-6.0),
+        Vec3::splat(6.0),
+        0,
+        MASK_SOLID,
+    );
+    if tr.start_solid || tr.all_solid || !tr.fraction.is_finite() {
+        0.0
+    } else {
+        tr.fraction.clamp(0.0, 1.0)
     }
 }
 
@@ -500,20 +923,29 @@ pub fn compute_vehicle_camera(
     }
 }
 
-/// Camera for the local seated player: the seat's eye (first person) or a chase camera behind
-/// the hull (third person), looking along the player's own view angles. The chase camera is
-/// pulled in front of world geometry with a box trace against `clipmap`.
+/// Camera for the local seated player at render time `time_ms + sub_ms`: the seat's eye on the
+/// rendered (sprung, sub-tick blended) hull in first person, or a chase camera behind the hull
+/// in third person, looking along the player's own view angles.
+///
+/// The chase pivot uses the smoothed pivot height of [`VehiclePresentation::chase_pivot_z`]
+/// plus a damped share of the body bounce; the arm is pulled in front of world geometry by a
+/// live box trace against `clipmap` (instantly) and eases back out via
+/// [`VehiclePresentation::chase_arm`].
 #[must_use]
 pub fn local_vehicle_view(
     seated: &LocalSeatedVehicle,
     view_angles_deg: Vec3,
     mode: VehicleCameraMode,
     clipmap: &ClipMap,
+    time_ms: i32,
+    sub_ms: f32,
 ) -> Option<VehicleCameraPose> {
     let seat = vehicle_spec(seated.state.vehicle_type)
         .seats
         .get(usize::from(seated.seat_index))?;
-    let pose = seated.seat_pose()?;
+    let (chassis, suspension) = seated.presentation_at(time_ms, sub_ms);
+    let body = suspension.apply(&chassis);
+    let pose = vehicle_seat_world_transform(&body, seated.seat_index)?;
     let mut angles = view_angles_deg;
     let (pitch_min, pitch_max) = match mode {
         VehicleCameraMode::FirstPerson => (seat.pitch_min_deg, seat.pitch_max_deg),
@@ -527,24 +959,31 @@ pub fn local_vehicle_view(
     let origin = match mode {
         VehicleCameraMode::FirstPerson => pose.eye_origin,
         VehicleCameraMode::ThirdPerson => {
-            // Keep the chase arm from diving into the ground behind the hull when aiming upward.
-            let orbit_pitch = angles.x.clamp(-14.0, 24.0);
-            let (fwd, _, _) = angle_vectors(Vec3::new(orbit_pitch, angles.y, 0.0));
-            let pivot = seated.state.origin + Vec3::new(0.0, 0.0, CHASE_CAM_UP_OFFSET);
-            let desired = pivot - fwd * CHASE_CAM_BACK_DIST;
-            let tr = clipmap.box_trace(
-                pivot,
-                desired,
-                Vec3::splat(-6.0),
-                Vec3::splat(6.0),
-                0,
-                MASK_SOLID,
-            );
-            if tr.start_solid || tr.all_solid {
-                pivot
+            let presentation = &seated.presentation;
+            let base_z = if presentation.chase_pivot_z.is_finite() {
+                presentation.chase_pivot_z
             } else {
-                pivot.lerp(desired, tr.fraction.clamp(0.0, 1.0))
-            }
+                chassis.origin.z
+            };
+            let bounce = if suspension.heave.is_finite() {
+                suspension.heave * CHASE_CAM_SUSPENSION_FOLLOW
+            } else {
+                0.0
+            };
+            let pivot = Vec3::new(
+                chassis.origin.x,
+                chassis.origin.y,
+                base_z + CHASE_CAM_UP_OFFSET + bounce,
+            );
+            let fwd = chase_arm_direction(angles);
+            let desired = pivot - fwd * CHASE_CAM_BACK_DIST;
+            let hard_limit = chase_arm_fraction(clipmap, pivot, fwd);
+            let eased = if presentation.chase_arm.is_finite() {
+                presentation.chase_arm.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            pivot.lerp(desired, hard_limit.min(eased))
         }
     };
     origin.is_finite().then_some(VehicleCameraPose {
@@ -852,14 +1291,42 @@ mod tests {
         assert_eq!(seated.state.origin, server.origin);
         assert_eq!(predictor.last_reconcile_error, 0.0);
 
-        // Seat cameras: first person at the seat eye, chase camera ~260 units behind the hull.
-        let fp = local_vehicle_view(&seated, Vec3::ZERO, VehicleCameraMode::FirstPerson, &clip)
-            .expect("fp");
-        assert_eq!(fp.origin, seated.seat_pose().expect("pose").eye_origin);
-        let tp = local_vehicle_view(&seated, Vec3::ZERO, VehicleCameraMode::ThirdPerson, &clip)
-            .expect("tp");
-        let back = seated.state.origin + Vec3::new(0.0, 0.0, CHASE_CAM_UP_OFFSET) - tp.origin;
-        assert!((back.length() - CHASE_CAM_BACK_DIST).abs() < 1.0);
+        // Seat cameras: first person at the seat eye of the rendered (sprung) hull, chase camera
+        // a full arm behind the smoothed pivot on open ground.
+        let fp = local_vehicle_view(
+            &seated,
+            Vec3::ZERO,
+            VehicleCameraMode::FirstPerson,
+            &clip,
+            1330,
+            0.0,
+        )
+        .expect("fp");
+        let visual = seated.visual_state(1330, 0.0);
+        assert_eq!(
+            fp.origin,
+            vehicle_seat_world_transform(&visual, 0)
+                .expect("pose")
+                .eye_origin
+        );
+        let tp = local_vehicle_view(
+            &seated,
+            Vec3::ZERO,
+            VehicleCameraMode::ThirdPerson,
+            &clip,
+            1330,
+            0.0,
+        )
+        .expect("tp");
+        let (chassis, suspension) = seated.presentation_at(1330, 0.0);
+        let pivot = Vec3::new(
+            chassis.origin.x,
+            chassis.origin.y,
+            seated.presentation.chase_pivot_z
+                + CHASE_CAM_UP_OFFSET
+                + suspension.heave * CHASE_CAM_SUSPENSION_FOLLOW,
+        );
+        assert!(((pivot - tp.origin).length() - CHASE_CAM_BACK_DIST).abs() < 1.0);
 
         // Leaving the vehicle drops the seat.
         assert!(
@@ -867,6 +1334,187 @@ mod tests {
                 .resolve_local_seat(&PlayerState::default(), &[], &[], &cmds, &clip, 1340)
                 .is_none()
         );
+    }
+
+    /// `count` 8 ms driver commands after `t = 1000` at throttle `forward_move`.
+    fn driver_cmds(count: i32, forward_move: i8) -> Vec<UserCmd> {
+        (1..=count)
+            .map(|i| UserCmd {
+                server_time: 1000 + i * 8,
+                forward_move,
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    /// A tank that idled for a second at the origin (chassis settled on its suspension),
+    /// stepped by the server-side `vmove` up to `t = 1000`.
+    fn settled_tank(clip: &ClipMap) -> VehicleMoveState {
+        let world = clip.egw_world().expect("egw world");
+        let mut state = VehicleMoveState::spawn(VehicleType::Tank, Vec3::ZERO, 0.0, 0);
+        for i in 1..=125 {
+            let input = VehicleMoveInput {
+                server_time: i * 8,
+                has_driver: true,
+                ..Default::default()
+            };
+            vmove(&mut state, &input, world, 512, &VmoveConfig::default());
+        }
+        assert_eq!(state.command_time, 1000);
+        state
+    }
+
+    #[test]
+    fn driver_presentation_blends_command_ticks_and_feeds_the_sprung_body() {
+        let clip = flat_egw_clip();
+        let mut occupants = [None; WIRE_MAX_VEHICLE_SEATS];
+        occupants[0] = Some(0);
+        let start = settled_tank(&clip);
+        let cmds = driver_cmds(40, 127);
+        let es = tank_net(&start, occupants).to_entity_state(1000, 0);
+        let mut predictor = ClientVehiclePredictor::new();
+        let last = cmds.last().expect("cmds").server_time;
+        let seated = predictor
+            .resolve_local_seat(&seated_ps(1000, 0), &[es], &[], &cmds, &clip, last + 4)
+            .expect("seated");
+        let p = &seated.presentation;
+        // The newest tick is the predicted state; the blend source is exactly one tick older.
+        assert_eq!(p.to, seated.state);
+        assert_eq!(p.to.command_time, last);
+        assert_eq!(p.from.command_time, last - 8);
+        assert!(p.to.origin.x > p.from.origin.x, "the tank drives forward");
+        // Halfway through the tick the hull is drawn halfway between the two ticks.
+        let (mid, _) = seated.presentation_at(last + 4, 0.0);
+        assert!((mid.origin - (p.from.origin + p.to.origin) * 0.5).length() < 1e-3);
+        assert_eq!(seated.presentation_at(last, 0.0).0.origin, p.from.origin);
+        assert_eq!(seated.presentation_at(last + 8, 0.0).0.origin, p.to.origin);
+        // Full throttle squats the cosmetic body nose-up, never touching the predicted state.
+        assert!(p.suspension_to.pitch_deg < -0.2, "{:?}", p.suspension_to);
+        assert!(seated.visual_state(last + 8, 0.0).hull_angles.x < seated.state.hull_angles.x);
+    }
+
+    #[test]
+    fn chase_camera_eases_pivot_pops_and_releases_the_arm_slowly() {
+        let clip = flat_egw_clip();
+        let mut occupants = [None; WIRE_MAX_VEHICLE_SEATS];
+        occupants[0] = Some(0);
+        // Parked (idle commands) so the pivot target holds still between the two frames.
+        let start = settled_tank(&clip);
+        let cmds = driver_cmds(10, 0);
+        let es = tank_net(&start, occupants).to_entity_state(1000, 0);
+        let mut predictor = ClientVehiclePredictor::new();
+        let last = cmds.last().expect("cmds").server_time;
+        let ps = seated_ps(1000, 0);
+        let first = predictor
+            .resolve_local_seat(&ps, &[es], &[], &cmds, &clip, last)
+            .expect("seated");
+        let settled_z = first.presentation.chase_pivot_z;
+        assert!(
+            (first.presentation.chase_arm - 1.0).abs() < 1e-6,
+            "open ground"
+        );
+
+        // A 16-unit height pop and an obstruction that just cleared: both ease, neither snaps.
+        predictor.chase_pivot_z = Some(settled_z - 16.0);
+        predictor.chase_arm = Some(0.2);
+        let seated = predictor
+            .resolve_local_seat(&ps, &[es], &[], &cmds, &clip, last + 8)
+            .expect("seated");
+        let p = &seated.presentation;
+        let (chassis, suspension) = seated.presentation_at(last + 8, 0.0);
+        let popped = settled_z - 16.0;
+        let moved = p.chase_pivot_z - popped;
+        assert!(
+            moved > 0.01 && moved < 0.5 * (chassis.origin.z - popped),
+            "{moved}"
+        );
+        assert!(p.chase_arm > 0.2 && p.chase_arm < 0.3, "{}", p.chase_arm);
+        let tp = local_vehicle_view(
+            &seated,
+            Vec3::ZERO,
+            VehicleCameraMode::ThirdPerson,
+            &clip,
+            last + 8,
+            0.0,
+        )
+        .expect("tp");
+        let pivot = Vec3::new(
+            chassis.origin.x,
+            chassis.origin.y,
+            p.chase_pivot_z + CHASE_CAM_UP_OFFSET + suspension.heave * CHASE_CAM_SUSPENSION_FOLLOW,
+        );
+        let arm = (pivot - tp.origin).length();
+        assert!(
+            (arm - p.chase_arm * CHASE_CAM_BACK_DIST).abs() < 1.0,
+            "{arm}"
+        );
+    }
+
+    #[test]
+    fn ground_contact_seed_and_smoothstep_error_decay() {
+        let clip = flat_egw_clip();
+        let world = clip.egw_world().expect("egw world");
+        let mut resting = VehicleMoveState::spawn(VehicleType::Tank, Vec3::ZERO, 0.0, 0);
+        seed_ground_contact(&mut resting, world, 512);
+        assert!(resting.grounded);
+        assert!(resting.ground_normal.z > 0.99);
+        let mut hanging =
+            VehicleMoveState::spawn(VehicleType::Tank, Vec3::new(0.0, 0.0, 24.0), 0.0, 0);
+        hanging.grounded = true;
+        seed_ground_contact(&mut hanging, world, 512);
+        assert!(
+            !hanging.grounded,
+            "a hull 24 units up is falling, as on the server"
+        );
+
+        let mut predictor = ClientVehiclePredictor::new();
+        predictor.error_offset = Vec3::new(10.0, 0.0, 0.0);
+        predictor.last_error_time = 1000;
+        assert_eq!(
+            predictor.smoothed_error_offset(1000),
+            Vec3::new(10.0, 0.0, 0.0)
+        );
+        // Smoothstep: no velocity kink at the start, half way at half the window, then zero.
+        assert!(predictor.smoothed_error_offset(1010).x > 9.5);
+        let half = predictor.smoothed_error_offset(1000 + VEHICLE_ERROR_DECAY_MS / 2);
+        assert!((half.x - 5.0).abs() < 1e-3);
+        assert_eq!(
+            predictor.smoothed_error_offset(1000 + VEHICLE_ERROR_DECAY_MS),
+            Vec3::ZERO
+        );
+    }
+
+    #[test]
+    fn gunner_rides_the_velocity_smoothed_interpolated_hull() {
+        let clip = flat_egw_clip();
+        let mut occupants = [None; WIRE_MAX_VEHICLE_SEATS];
+        occupants[0] = Some(3);
+        occupants[1] = Some(0);
+        let mut predictor = ClientVehiclePredictor::new();
+        let ps = seated_ps(1000, 1);
+        let mut resolve = |x: f32, time: i32| {
+            let mut state = VehicleMoveState::spawn(VehicleType::Tank, Vec3::ZERO, 0.0, 0);
+            state.origin.x = x;
+            state.velocity = Vec3::new(260.0, 0.0, 0.0);
+            let es = tank_net(&state, occupants).to_entity_state(time, 0);
+            predictor
+                .resolve_local_seat(&ps, &[es], &[interp(es)], &[], &clip, time)
+                .expect("seated")
+        };
+        resolve(0.0, 1000);
+        let steady = resolve(2.08, 1008);
+        assert!((steady.presentation.to.origin.x - 2.08).abs() < 1e-3);
+        // An uneven snapshot step (6.0 instead of 4.16) is bled in, not copied.
+        let uneven = resolve(6.0, 1016);
+        assert!(!uneven.predicted);
+        assert_eq!(uneven.role, SeatRole::Gunner);
+        assert_eq!(
+            uneven.state.origin.x, 6.0,
+            "gameplay state stays authoritative"
+        );
+        let shown = uneven.presentation.to.origin.x;
+        assert!(shown > 4.17 && shown < 5.0, "{shown}");
+        assert_eq!(uneven.presentation.from, uneven.presentation.to);
     }
 
     #[test]

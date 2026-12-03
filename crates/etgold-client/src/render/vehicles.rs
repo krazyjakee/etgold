@@ -23,21 +23,36 @@
 //!
 //! All coordinates arrive in native id Tech 3 Z-up (`glam::Vec3`) and are converted to Bevy Y-up
 //! strictly at this boundary via [`crate::render::coords`].
+//!
+//! Motion (#86): hulls are posed in `PostUpdate` after the cgame frame, from the same
+//! presentation pose as the camera (sub-tick blended prediction for the local driver,
+//! velocity-smoothed interpolation otherwise) plus a client-only cosmetic sprung body
+//! ([`etgold_cgame::vehicles::VehicleSuspensionFx`]); seated crew are re-anchored onto the drawn
+//! hull and truck wheels stay planted on the unsprung chassis.
+
+mod impact;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::prelude::*;
 use etgold_cgame::CGameModule;
+use etgold_cgame::bg_public::ET_PLAYER;
+use etgold_cgame::vehicles::{
+    SuspensionOffset, VehiclePoseSmoother, VehicleSuspensionFx, suspension_tuning,
+};
 use etgold_models::{EvaluatedMesh, Md3Model};
-use etgold_net::{ET_VEHICLE, VehicleNetState};
+use etgold_net::{ET_VEHICLE, VehicleNetState, decode_entity_vehicle_seat};
 use etgold_physics::{
     TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleMoveState, VehicleType, angle_vectors,
     shortest_deg_delta,
 };
 
+use self::impact::ShotHitKind;
 use crate::audio::{AudioBus, PlaySoundEvent, SOUND_RANGE_DEFAULT};
 use crate::bridge::ClientGameSession;
+use crate::bridge::net_loop::LiveFrame;
+use crate::bridge::world::LiveEntity;
 use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::render::coords::et_to_bevy_pos;
 use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial};
@@ -298,11 +313,63 @@ struct SpawnedVehicleRig {
     /// Optional separate pitch node for the stock MG42 / Browning gun mounted on `mg42nest`.
     top_mg_gun: Option<Entity>,
     wheels: [Option<Entity>; 4],
+    /// Hub positions of [`Self::wheels`] in Bevy Y-up hull space (kept planted on the unsprung
+    /// chassis while the body bounces).
+    wheel_pivots: [Vec3; 4],
     hull_mesh_entities: Vec<Entity>,
     track_surfaces: Vec<AnimatedTrackSurface>,
     last_hull_yaw: f32,
     destroyed: bool,
     team_num: i32,
+}
+
+/// Presentation-only motion of one rendered vehicle (#86): velocity feed-forward smoothing of
+/// its interpolated pose and the cosmetic sprung body hung on it.
+#[derive(Debug, Clone, Default)]
+struct RenderedVehicleMotion {
+    smoother: VehiclePoseSmoother,
+    suspension: VehicleSuspensionFx,
+}
+
+/// Hull poses used to move seated crew onto the drawn hull.
+#[derive(Debug, Clone, Copy)]
+struct CrewAnchor {
+    /// Hull the cgame placed remote crew on (the interpolated vehicle).
+    interpolated: Transform,
+    /// Hull the local player's seat was computed on (the predicted / ridden state).
+    local: Option<Transform>,
+    /// Hull actually drawn this frame.
+    drawn: Transform,
+}
+
+/// Bevy Y-up hull root transform for a Z-up `origin` / `hull_angles`.
+fn hull_transform(origin: glam::Vec3, hull_angles: glam::Vec3) -> Transform {
+    Transform {
+        translation: et_to_bevy_pos(origin),
+        rotation: et_model_angles_to_bevy_quat(hull_angles),
+        scale: Vec3::ONE,
+    }
+}
+
+/// Rotation and offset of the unsprung `chassis` frame expressed in the sprung `body` frame:
+/// a chassis-local point `p` sits at `offset + rotation * p` in body space.
+fn chassis_in_body_space(body: &Transform, chassis: &Transform) -> (Quat, Vec3) {
+    let body_inv = body.rotation.inverse();
+    (
+        (body_inv * chassis.rotation).normalize(),
+        body_inv * (chassis.translation - body.translation),
+    )
+}
+
+/// Carry `tf` rigidly from hull pose `from` to hull pose `to` (scale untouched).
+fn reanchor(tf: &mut Transform, from: &Transform, to: &Transform) {
+    let rot = (to.rotation * from.rotation.inverse()).normalize();
+    let translation = to.translation + rot * (tf.translation - from.translation);
+    let rotation = (rot * tf.rotation).normalize();
+    if translation.is_finite() && rotation.is_finite() {
+        tf.translation = translation;
+        tf.rotation = rotation;
+    }
 }
 
 /// Cached original W:ET `.md3` parts for one `(VehicleType, team_num, destroyed)` variant.
@@ -369,6 +436,10 @@ pub struct VehicleVisualAssets {
     /// from the VFS of [`Self::vfs_key`] when `pak0.pk3` is absent.
     glb: HashMap<(VehicleType, VehicleGlbLod), Option<Arc<VehicleGlbModel>>>,
     vfs_key: usize,
+    /// Presentation motion per networked vehicle (survives rig respawns / LOD swaps).
+    motion: HashMap<i32, RenderedVehicleMotion>,
+    /// cgame render time (ms, with sub-ms fraction) of the previous synced frame.
+    last_render_time_ms: Option<f64>,
 }
 
 /// Articulation group a glTF vehicle primitive belongs to (by its node name).
@@ -982,15 +1053,21 @@ fn apply_model_material(
 /// wheels), falling back cleanly to bundled `.glb` assets or primitive cuboids if `pak0.pk3` is
 /// absent.
 ///
-/// Hulls follow the cgame's interpolated trajectories (smooth between snapshots); the vehicle
-/// the local player drives uses the locally `bg_vmove`-predicted state so it stays glued to
-/// the camera.
+/// Runs in `PostUpdate` after the cgame frame and the live-entity sync, before transform
+/// propagation, so the hull is posed from the same predicted state as this frame's camera.
+/// The vehicle the local player sits in is drawn at its [`etgold_cgame::LocalSeatedVehicle`]
+/// presentation pose (sub-tick blended prediction for the driver, exactly what the camera
+/// uses); other vehicles follow their interpolated trajectories through a velocity
+/// feed-forward smoother. Every hull carries a client-only cosmetic sprung body, seated crew
+/// are carried onto the drawn hull, and truck wheels stay planted on the unsprung chassis.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn sync_vehicle_entities_system(
     mut commands: Commands,
     session: Option<Res<ClientGameSession>>,
     vfs_res: Option<Res<crate::render::MapVfsResource>>,
     hw_profile: Option<Res<HardwareProfileState>>,
+    time: Res<Time>,
+    live_frame: Option<Res<LiveFrame>>,
     mut assets: ResMut<VehicleVisualAssets>,
     mut model_assets: Q3ModelAssetParams,
     mut mat_cache: Option<ResMut<ModelMaterialCache>>,
@@ -1002,6 +1079,7 @@ pub fn sync_vehicle_entities_system(
             Without<MultiviewCamera>,
         ),
     >,
+    live_entities: Query<(Entity, &LiveEntity)>,
     mut transforms: Query<&mut Transform>,
     mut std_mats: Query<&mut MeshMaterial3d<StandardMaterial>>,
     mut q3_mats: Query<&mut MeshMaterial3d<Q3EnhancedMaterial>>,
@@ -1015,6 +1093,21 @@ pub fn sync_vehicle_entities_system(
     let lod1_switch_dist = vehicle_lod1_distance_for_tier(tier);
     let cam_pos = cameras.iter().next().map(GlobalTransform::translation);
     let seated = session.cgame.prediction.seated_vehicle();
+    // The cgame's render time this frame (what the camera was computed for).
+    let render_time = live_frame
+        .as_deref()
+        .filter(|f| f.active)
+        .map(|f| (f.cg_time_ms, f.cg_time_sub_ms));
+    // Advance smoothing on the cgame clock (what interpolation and the camera use), falling
+    // back to frame time while no cgame frame runs.
+    let now_ms = render_time.map(|(t, sub)| f64::from(t) + f64::from(sub));
+    let dt = match (now_ms, assets.last_render_time_ms) {
+        (Some(now), Some(last)) => ((now - last) * 0.001).clamp(0.0, 0.25) as f32,
+        (Some(_), None) => 0.0,
+        (None, _) => time.delta_secs(),
+    };
+    assets.last_render_time_ms = now_ms;
+    let mut anchors: HashMap<i32, CrewAnchor> = HashMap::new();
     let vfs_key = vfs_res
         .as_deref()
         .map_or(0, |v| Arc::as_ptr(&v.vfs) as usize);
@@ -1042,9 +1135,48 @@ pub fn sync_vehicle_entities_system(
             net.origin = ent.origin;
             net.hull_angles = ent.angles;
         }
-        if let Some(local) = seated.filter(|s| s.vehicle_entity_num == net.entity_num) {
-            apply_move_state(&mut net, &local.state);
+        let interpolated_hull = hull_transform(net.origin, net.hull_angles);
+        let Some(mut chassis) = etgold_cgame::net_state_to_vehicle_move(&net, 0) else {
+            continue;
+        };
+        // Keep the smoother and sprung body of every vehicle warm (also the one the local
+        // player sits in, so leaving it hands over without a jolt).
+        let motion = assets.motion.entry(net.entity_num).or_default();
+        if ent.teleported {
+            motion.smoother.reset();
+            motion.suspension.reset();
         }
+        let (origin, hull_angles) =
+            motion
+                .smoother
+                .update(chassis.origin, chassis.hull_angles, chassis.velocity, dt);
+        motion
+            .suspension
+            .advance(suspension_tuning(vtype), origin, hull_angles, dt);
+        let remote_suspension = motion.suspension.offset();
+        let local = seated.filter(|s| s.vehicle_entity_num == net.entity_num);
+        let suspension = if let Some(local) = local {
+            let (local_chassis, local_suspension) = match render_time {
+                Some((time_ms, sub_ms)) => local.presentation_at(time_ms, sub_ms),
+                None => (
+                    local.presentation.to.clone(),
+                    local.presentation.suspension_to,
+                ),
+            };
+            chassis = local_chassis;
+            local_suspension
+        } else {
+            chassis.origin = origin;
+            chassis.hull_angles = hull_angles;
+            remote_suspension
+        };
+        let suspension = if suspension.is_finite() {
+            suspension
+        } else {
+            SuspensionOffset::default()
+        };
+        apply_move_state(&mut net, &suspension.apply(&chassis));
+        let chassis_hull = hull_transform(chassis.origin, chassis.hull_angles);
         seen.insert(net.entity_num);
         assets.ensure_initialized(&mut model_assets.meshes, &mut model_assets.materials);
 
@@ -1080,6 +1212,16 @@ pub fn sync_vehicle_entities_system(
         }
 
         let xforms = vehicle_part_transforms(&net);
+        anchors.insert(
+            net.entity_num,
+            CrewAnchor {
+                interpolated: interpolated_hull,
+                local: local.map(|l| hull_transform(l.state.origin, l.state.hull_angles)),
+                drawn: xforms.hull,
+            },
+        );
+        // Wheels hang from the unsprung chassis: their pose in the (sprung) hull's space.
+        let (wheel_rot, wheel_shift) = chassis_in_body_space(&xforms.hull, &chassis_hull);
         let has_lod1 = assets
             .glb
             .get(&(vtype, VehicleGlbLod::Lod1))
@@ -1145,7 +1287,14 @@ pub fn sync_vehicle_entities_system(
                 if let Some(wheel) = wheel_opt
                     && let Ok(mut tf) = transforms.get_mut(*wheel)
                 {
-                    tf.rotation = xforms.wheel_rotations[i];
+                    let translation = wheel_shift + wheel_rot * rig.wheel_pivots[i];
+                    if translation.is_finite() {
+                        tf.translation = translation;
+                        tf.rotation = wheel_rot * xforms.wheel_rotations[i];
+                    } else {
+                        tf.translation = rig.wheel_pivots[i];
+                        tf.rotation = xforms.wheel_rotations[i];
+                    }
                 }
             }
             // Animate Churchill tracks & cogwheels based on speed / neutral steer.
@@ -1214,6 +1363,45 @@ pub fn sync_vehicle_entities_system(
             commands.entity(rig.root).despawn();
         }
     }
+    assets.motion.retain(|id, _| seen.contains(id));
+
+    // Seated crew: the cgame seats remote riders on the interpolated hull and the local
+    // player on the predicted one; carry both rigidly onto the hull drawn this frame
+    // (smoothed, sub-tick blended, sprung) so nobody floats off a bouncing or predicted hull.
+    if anchors.is_empty() {
+        return;
+    }
+    let mut riders: HashMap<i32, (i32, bool)> = HashMap::new();
+    for ent in session.cgame.interpolated_entities() {
+        if ent.e_type == ET_PLAYER
+            && let Some(seat) = decode_entity_vehicle_seat(&ent.state)
+        {
+            riders.insert(ent.number, (seat.vehicle_entity_num, false));
+        }
+    }
+    if let Some(local) = seated {
+        let local_client = session.cgame.prediction.predicted_player_state().client_num;
+        riders.insert(local_client, (local.vehicle_entity_num, true));
+    }
+    if riders.is_empty() {
+        return;
+    }
+    for (entity, live) in &live_entities {
+        let Some(&(vehicle, is_local)) = riders.get(&live.entity_num) else {
+            continue;
+        };
+        let Some(anchor) = anchors.get(&vehicle) else {
+            continue;
+        };
+        let from = if is_local {
+            anchor.local.unwrap_or(anchor.interpolated)
+        } else {
+            anchor.interpolated
+        };
+        if let Ok(mut tf) = transforms.get_mut(entity) {
+            reanchor(&mut tf, &from, &anchor.drawn);
+        }
+    }
 }
 
 /// `WP_PANZERFAUST`: muzzle-flash profile reused for the tank main cannon.
@@ -1267,20 +1455,19 @@ pub fn vehicle_weapon_fx_system(
         return;
     };
     let clip = session.link.clipmap.as_deref();
-    let trace_impact = |start: glam::Vec3, dir: glam::Vec3| -> glam::Vec3 {
-        let end = start + dir * VEHICLE_WEAPON_TRACE_RANGE;
-        clip.map_or(end, |c| {
-            let tr = c.box_trace(
-                start,
-                end,
-                glam::Vec3::ZERO,
-                glam::Vec3::ZERO,
-                0,
-                etgold_physics::MASK_SHOT,
+    let seated = session.cgame.prediction.seated_vehicle();
+    // #88: the server stops shells / bullets on vehicle hulls and players, so the effect ray
+    // tests those at their drawn poses as well as the static world, nearest hit wins.
+    let shot_impact =
+        |shooter: i32, start: glam::Vec3, dir: glam::Vec3| -> (glam::Vec3, ShotHitKind) {
+            let targets = impact::collect_shot_targets(
+                shooter,
+                session.cgame.interpolated_entities(),
+                seated.map(|s| (s.vehicle_entity_num, &s.presentation.to)),
+                Some(session.cgame.prediction.predicted_player_state()),
             );
-            tr.end_pos
-        })
-    };
+            impact::vehicle_shot_impact(clip, start, dir, VEHICLE_WEAPON_TRACE_RANGE, &targets)
+        };
     let mut alive = HashSet::new();
     for es in &snap.entities {
         if es.e_type != ET_VEHICLE {
@@ -1374,10 +1561,14 @@ pub fn vehicle_weapon_fx_system(
                 });
             }
         }
+        // The local crew's own vehicle is drawn at its presentation pose: fire from there.
+        let muzzle_state = seated
+            .filter(|s| s.vehicle_entity_num == net.entity_num)
+            .map_or(&state, |s| &s.presentation.to);
         if net.cannon_ready_time > prev.cannon_ready_time
-            && let Some((muzzle, dir)) = etgold_physics::tank_cannon_muzzle(&state)
+            && let Some((muzzle, dir)) = etgold_physics::tank_cannon_muzzle(muzzle_state)
         {
-            let impact = trace_impact(muzzle, dir);
+            let (impact, _) = shot_impact(net.entity_num, muzzle, dir);
             tracing::debug!(
                 vehicle = net.entity_num,
                 ?muzzle,
@@ -1420,9 +1611,9 @@ pub fn vehicle_weapon_fx_system(
             }
         }
         if net.mg_firing
-            && let Some((muzzle, dir)) = etgold_physics::tank_top_mg_muzzle(&state)
+            && let Some((muzzle, dir)) = etgold_physics::tank_top_mg_muzzle(muzzle_state)
         {
-            let impact = trace_impact(muzzle, dir);
+            let (impact, hit) = shot_impact(net.entity_num, muzzle, dir);
             let muzzle_bevy = et_to_bevy_pos(muzzle);
             vfx.write(SpawnVfxEvent::MuzzleFlash {
                 pos: muzzle_bevy,
@@ -1437,8 +1628,12 @@ pub fn vehicle_weapon_fx_system(
             });
             vfx.write(SpawnVfxEvent::ImpactSparks {
                 pos: et_to_bevy_pos(impact),
-                normal: Vec3::Y,
-                surface: crate::vfx::ImpactSurface::Dirt,
+                normal: et_to_bevy_pos(-dir).normalize_or(Vec3::Y),
+                surface: match hit {
+                    ShotHitKind::Vehicle => crate::vfx::ImpactSurface::Metal,
+                    ShotHitKind::Player => crate::vfx::ImpactSurface::Flesh,
+                    ShotHitKind::World => crate::vfx::ImpactSurface::Dirt,
+                },
             });
             if let Some(sounds) = sound_writer.as_deref_mut() {
                 let fire_path = if net.team_num == 1 {
@@ -1619,10 +1814,12 @@ fn spawn_stock_md3_vehicle_rig(
     }
 
     let mut wheels = [None; 4];
+    let mut wheel_pivots = [Vec3::ZERO; 4];
     for (i, wheel_def) in model.wheels.iter().enumerate() {
         let Some(wheel) = wheel_def else {
             continue;
         };
+        wheel_pivots[i] = wheel.pivot_bevy;
         let wheel_ent = commands
             .spawn((
                 Transform {
@@ -1658,6 +1855,7 @@ fn spawn_stock_md3_vehicle_rig(
         top_mg,
         top_mg_gun,
         wheels,
+        wheel_pivots,
         hull_mesh_entities: Vec::new(),
         track_surfaces,
         last_hull_yaw: net.hull_angles.y,
@@ -1707,6 +1905,7 @@ fn spawn_glb_vehicle_rig(
             .id()
     });
     let mut wheels = [None; 4];
+    let wheel_pivots = model.wheel_pivots.map(Option::unwrap_or_default);
     for (i, slot) in wheels.iter_mut().enumerate() {
         if let Some(pivot) = model.wheel_pivots[i] {
             *slot = Some(
@@ -1768,6 +1967,7 @@ fn spawn_glb_vehicle_rig(
         top_mg,
         top_mg_gun: None,
         wheels,
+        wheel_pivots,
         hull_mesh_entities,
         track_surfaces: Vec::new(),
         last_hull_yaw: net.hull_angles.y,
@@ -1872,6 +2072,7 @@ fn spawn_vehicle_rig(
                 top_mg: Some(top_mg),
                 top_mg_gun: None,
                 wheels: [None; 4],
+                wheel_pivots: [Vec3::ZERO; 4],
                 hull_mesh_entities,
                 track_surfaces: Vec::new(),
                 last_hull_yaw: net.hull_angles.y,
@@ -1936,6 +2137,7 @@ fn spawn_vehicle_rig(
                 top_mg: None,
                 top_mg_gun: None,
                 wheels,
+                wheel_pivots: wheel_offsets,
                 hull_mesh_entities,
                 track_surfaces: Vec::new(),
                 last_hull_yaw: net.hull_angles.y,
@@ -1952,10 +2154,18 @@ pub struct VehicleRenderPlugin;
 
 impl Plugin for VehicleRenderPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<VehicleVisualAssets>().add_systems(
-            Update,
-            (sync_vehicle_entities_system, vehicle_weapon_fx_system),
-        );
+        app.init_resource::<VehicleVisualAssets>()
+            .add_systems(Update, vehicle_weapon_fx_system)
+            // #86: pose hulls from this frame's prediction (the cgame frame and the camera run
+            // in `PostUpdate`), after live entities so seated crew can be re-anchored, and
+            // before transforms propagate, so hull and camera never sit a frame apart.
+            .add_systems(
+                PostUpdate,
+                sync_vehicle_entities_system
+                    .after(crate::bridge::net_loop::net_frame_system)
+                    .after(crate::bridge::world::sync_live_entities_system)
+                    .before(TransformSystems::Propagate),
+            );
     }
 }
 
@@ -2009,6 +2219,37 @@ mod tests {
             compute_track_motion(0.0, 0.0),
             (TrackMotion::Idle, TrackMotion::Idle)
         );
+    }
+
+    #[test]
+    fn crew_reanchor_and_planted_wheels_follow_the_right_frames() {
+        let raw_origin = glam::Vec3::new(100.0, 0.0, 0.0);
+        let drawn_origin = glam::Vec3::new(110.0, 0.0, 4.0);
+        let drawn_angles = glam::Vec3::new(3.0, 90.0, -2.0);
+        let from = hull_transform(raw_origin, glam::Vec3::ZERO);
+        let to = hull_transform(drawn_origin, drawn_angles);
+        // A rider 50 units forward / 80 up keeps that seat offset on the drawn hull.
+        let mut rider =
+            Transform::from_translation(et_to_bevy_pos(glam::Vec3::new(150.0, 0.0, 80.0)));
+        reanchor(&mut rider, &from, &to);
+        let expected = et_to_bevy_pos(etgold_physics::vehicle_local_to_world(
+            drawn_origin,
+            drawn_angles,
+            glam::Vec3::new(50.0, 0.0, 80.0),
+        ));
+        assert!((rider.translation - expected).length() < 1e-3, "{rider:?}");
+        let mut still = Transform::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        reanchor(&mut still, &from, &from);
+        assert!((still.translation - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-5);
+
+        // A wheel hub posed in the bouncing body's space lands where the chassis puts it.
+        let chassis = hull_transform(drawn_origin, glam::Vec3::new(0.0, 90.0, 0.0));
+        let (rot, offset) = chassis_in_body_space(&to, &chassis);
+        let hub = Vec3::new(72.0, 20.0, 38.0);
+        let via_body = to.transform_point(offset + rot * hub);
+        assert!((via_body - chassis.transform_point(hub)).length() < 1e-3);
+        let (rot, offset) = chassis_in_body_space(&chassis, &chassis);
+        assert!(offset.length() < 1e-5 && rot.angle_between(Quat::IDENTITY) < 1e-4);
     }
 
     #[test]
