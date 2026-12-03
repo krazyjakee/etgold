@@ -3,7 +3,7 @@
 //!
 //! Provides:
 //! - Map entity lump parsing for `vehicle_spawn` pads and Axis/Allies/DM player spawns.
-//! - Shared seat management (`+activate` enter/exit with `find_clear_exit_origin`, `seat [N]`
+//! - Shared seat management (`+activate` enter/exit with `find_clear_exit_origin`, `seat [N]` (1-based)
 //!   switching, team ownership enforcement).
 //! - Authoritative `bg_vmove` stepping at fixed `pmove_msec = 8` against [`CollisionWorld`],
 //!   keeping `bg_pmove` bit-identical for infantry.
@@ -24,15 +24,16 @@ use std::collections::{HashMap, VecDeque};
 
 use etgold_net::{
     EntityState, NATIVE_MAX_CLIENTS, PlayerState, PlayerVehicleSeat, VehicleNetState,
-    WIRE_MAX_VEHICLE_SEATS, buttons, encode_entity_vehicle_seat, encode_player_vehicle_seat,
-    short2angle,
+    WIRE_MAX_VEHICLE_SEATS, angle2short, buttons, encode_entity_vehicle_seat,
+    encode_player_vehicle_seat, short2angle,
 };
 use etgold_physics::{
-    Buttons, CONTENTS_SOLID, CollisionWorld, ENTITYNUM_NONE, LinkedEntity, MASK_SHOT, PmoveConfig,
-    PmoveInput, PmovePlayerState, PmoveWorld, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT,
-    STAT_HEALTH, SeatRole, TraceResult, VehicleMoveInput, VehicleMoveState, VehicleType,
-    VmoveConfig, WButtons, angle_vectors, find_clear_exit_origin, pmove, tank_cannon_muzzle,
-    tank_top_mg_muzzle, vehicle_seat_world_transform, vehicle_spec, vehicle_world_bounds, vmove,
+    Buttons, CONTENTS_SOLID, CollisionWorld, ENTITYNUM_NONE, LinkedEntity, MASK_PLAYERSOLID,
+    MASK_SHOT, PERS_TEAM, PmType, PmoveConfig, PmoveInput, PmovePlayerState, PmoveWorld,
+    STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_HEALTH, SeatRole, TraceResult, VehicleMoveInput,
+    VehicleMoveState, VehicleType, VmoveConfig, WButtons, angle_vectors, find_clear_exit_origin,
+    pmove, tank_cannon_muzzle, tank_top_mg_muzzle, vehicle_seat_world_transform, vehicle_spec,
+    vehicle_world_bounds, vmove,
 };
 use glam::Vec3;
 
@@ -545,6 +546,31 @@ fn parse_team(raw: &str) -> EntityTeam {
     }
 }
 
+/// `CS_PLAYERS`: first per-client player-info configstring (W:ET / ET:Legacy layout).
+const CS_PLAYERS: u16 = 689;
+
+/// Publish `client_num`'s `CS_PLAYERS` infostring (`n` name, `t` team, `c` class) so clients
+/// see the player on a team instead of spectating.
+fn publish_player_info(engine: &mut dyn GameEngineBridge, client_num: i32, team: EntityTeam) {
+    let Ok(offset) = u16::try_from(client_num) else {
+        return;
+    };
+    let userinfo = engine.get_userinfo(client_num);
+    let name: String = etgold_cvar::info_value(&userinfo, "name")
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !matches!(c, '\\' | '"' | ';') && !c.is_control())
+        .take(36)
+        .collect();
+    let name = if name.trim().is_empty() {
+        format!("Player{client_num}")
+    } else {
+        name
+    };
+    let value = format!("n\\{name}\\t\\{}\\c\\0", team_to_wire(team));
+    engine.set_configstring(CS_PLAYERS + offset, &value);
+}
+
 const fn team_to_wire(team: EntityTeam) -> i32 {
     match team {
         EntityTeam::Neutral => 0,
@@ -572,6 +598,9 @@ fn encode_box_solid(mins: Vec3, maxs: Vec3) -> i32 {
     (zu << 16) | (zd << 8) | x
 }
 
+/// Delay (ms) before a killed player respawns at their motor pool in Tank Arena.
+const PLAYER_RESPAWN_DELAY_MS: i32 = 3_000;
+
 /// Per-player server state tracked by [`NativeVehicleGameHost`].
 #[derive(Debug, Clone)]
 struct NativePlayer {
@@ -583,7 +612,54 @@ struct NativePlayer {
     prev_activate_down: bool,
     next_personal_fire_ms: i32,
     last_aim_angles: Vec3,
+    last_raw_cmd_angles: [i32; 3],
     last_cmd_time: i32,
+    respawn_at_ms: i32,
+}
+
+/// Settle a freshly spawned or respawned vehicle down onto solid ground so it does not hover
+/// above its spawn pad.
+fn settle_vehicle_on_ground(vehicle: &mut ServerVehicle, world: &dyn CollisionWorld) {
+    let spec = vehicle_spec(vehicle.move_state.vehicle_type);
+    let start = vehicle.move_state.origin + Vec3::new(0.0, 0.0, 16.0);
+    let end = vehicle.move_state.origin - Vec3::new(0.0, 0.0, 256.0);
+    let tr = world.trace_world_and_entities(
+        start,
+        end,
+        spec.hull_mins,
+        spec.hull_maxs,
+        vehicle.entity_num,
+        MASK_PLAYERSOLID,
+        false,
+    );
+    if tr.fraction < 1.0 && !tr.all_solid && !tr.start_solid {
+        vehicle.move_state.origin = tr.end_pos;
+        vehicle.move_state.grounded = true;
+        if tr.plane_normal.z > 0.5 {
+            vehicle.move_state.ground_normal = tr.plane_normal.normalize_or_zero();
+        }
+    }
+}
+
+/// Compute `delta_angles` shorts so `cmd_angles + delta_angles == target_angles`
+/// (`SetClientViewAngle`).
+fn compute_delta_angles(target_deg: Vec3, raw_cmd_angles: [i32; 3]) -> ([i32; 3], Vec3) {
+    let target_shorts = [
+        i32::from(angle2short(target_deg.x)),
+        i32::from(angle2short(target_deg.y)),
+        i32::from(angle2short(target_deg.z)),
+    ];
+    let delta_wire = [
+        i32::from((target_shorts[0].wrapping_sub(raw_cmd_angles[0])) as i16),
+        i32::from((target_shorts[1].wrapping_sub(raw_cmd_angles[1])) as i16),
+        i32::from((target_shorts[2].wrapping_sub(raw_cmd_angles[2])) as i16),
+    ];
+    let delta_deg = Vec3::new(
+        short2angle(delta_wire[0] as i16),
+        short2angle(delta_wire[1] as i16),
+        short2angle(delta_wire[2] as i16),
+    );
+    (delta_wire, delta_deg)
 }
 
 struct CollisionWorldPmoveAdapter<'a>(&'a dyn CollisionWorld);
@@ -709,11 +785,11 @@ impl NativeVehicleGameHost {
 
     /// Attempt to board the nearest enterable vehicle within [`VEHICLE_ENTER_RADIUS`].
     pub fn try_enter_nearest_vehicle(&mut self, client_num: i32) -> Option<PlayerVehicleSeat> {
-        let (origin, team, already_seated) = {
+        let (origin, team, already_seated, alive) = {
             let p = self.players.get(&client_num)?;
-            (p.pm_ps.origin, p.team, p.seat.is_some())
+            (p.pm_ps.origin, p.team, p.seat.is_some(), p.health > 0)
         };
-        if already_seated {
+        if already_seated || !alive {
             return None;
         }
 
@@ -1056,8 +1132,9 @@ impl NativeVehicleGameHost {
             .players
             .get(&shooter_client)
             .map_or(EntityTeam::Neutral, |p| p.team);
+        let mut killed = Vec::new();
         for (&cid, player) in &mut self.players {
-            if cid == shooter_client {
+            if cid == shooter_client || player.health <= 0 {
                 continue;
             }
             if shooter_team != EntityTeam::Neutral && player.team == shooter_team {
@@ -1069,7 +1146,13 @@ impl NativeVehicleGameHost {
                 let dmg = (spec.main_cannon_damage as f32 * falloff) as i32;
                 player.health = (player.health - dmg).max(0);
                 player.wire_ps.stats[STAT_HEALTH] = player.health as i16;
+                if player.health <= 0 {
+                    killed.push(cid);
+                }
             }
+        }
+        for cid in killed {
+            self.kill_player(cid, level_time, world);
         }
     }
 
@@ -1176,9 +1259,14 @@ impl NativeVehicleGameHost {
         }
 
         if let Some((victim, _)) = hit_player {
+            let mut died = false;
             if let Some(p) = self.players.get_mut(&victim) {
                 p.health = (p.health - damage).max(0);
                 p.wire_ps.stats[STAT_HEALTH] = p.health as i16;
+                died = p.health <= 0;
+            }
+            if died {
+                self.kill_player(victim, level_time, world);
             }
             return;
         }
@@ -1189,6 +1277,51 @@ impl NativeVehicleGameHost {
             && v.move_state.vehicle_type == VehicleType::TransportTruck
         {
             self.damage_vehicle(tr.entity_num, damage / 2, level_time, world);
+        }
+    }
+
+    fn kill_player(&mut self, client_num: i32, level_time: i32, world: &dyn CollisionWorld) {
+        self.exit_vehicle(client_num, world);
+        if let Some(p) = self.players.get_mut(&client_num) {
+            p.health = 0;
+            p.wire_ps.stats[STAT_HEALTH] = 0;
+            p.pm_ps.pm_type = PmType::Dead;
+            p.wire_ps.pm_type = PmType::Dead as i32;
+            p.pm_ps.velocity = Vec3::ZERO;
+            p.wire_ps.velocity = Vec3::ZERO;
+            p.respawn_at_ms = level_time.saturating_add(PLAYER_RESPAWN_DELAY_MS);
+        }
+    }
+
+    fn respawn_player(&mut self, client_num: i32, level_time: i32) {
+        let Some((team, raw_angles)) = self
+            .players
+            .get(&client_num)
+            .map(|p| (p.team, p.last_raw_cmd_angles))
+        else {
+            return;
+        };
+        let (origin, yaw_deg) = self.pick_spawn_for(client_num, team);
+        let target_angles = Vec3::new(0.0, yaw_deg, 0.0);
+        let (delta_wire, delta_deg) = compute_delta_angles(target_angles, raw_angles);
+        if let Some(p) = self.players.get_mut(&client_num) {
+            p.health = 100;
+            p.respawn_at_ms = 0;
+            p.seat = None;
+            p.pm_ps.pm_type = PmType::Normal;
+            p.pm_ps.origin = origin;
+            p.pm_ps.velocity = Vec3::ZERO;
+            p.pm_ps.view_angles = target_angles;
+            p.pm_ps.delta_angles = delta_deg;
+            p.pm_ps.command_time = level_time;
+            p.wire_ps.pm_type = PmType::Normal as i32;
+            p.wire_ps.origin = origin;
+            p.wire_ps.velocity = Vec3::ZERO;
+            p.wire_ps.viewangles = target_angles;
+            p.wire_ps.delta_angles = delta_wire;
+            p.wire_ps.stats[STAT_HEALTH] = 100;
+            p.last_aim_angles = target_angles;
+            encode_player_vehicle_seat(&mut p.wire_ps, None);
         }
     }
 
@@ -1226,8 +1359,10 @@ impl GameHost for NativeVehicleGameHost {
         _restart: bool,
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
+        for v in self.vehicles.drain(..) {
+            engine.unlink_entity(v.entity_num);
+        }
         self.players.clear();
-        self.vehicles.clear();
         self.sound_events.clear();
         self.last_frame_time = level_time;
 
@@ -1237,16 +1372,21 @@ impl GameHost for NativeVehicleGameHost {
 
         for (idx, spawn) in vehicle_spawns.into_iter().enumerate() {
             let ent_num = VEHICLE_ENTITY_BASE + idx as i32;
-            let vehicle = ServerVehicle::from_spawn(ent_num, spawn, level_time);
+            let mut vehicle = ServerVehicle::from_spawn(ent_num, spawn, level_time);
+            settle_vehicle_on_ground(&mut vehicle, engine.collision_world());
+            let linked = vehicle.to_linked_entity();
             self.vehicles.push(vehicle);
+            engine.link_entity(linked);
         }
 
         Ok(())
     }
 
-    fn shutdown(&mut self, _restart: bool, _engine: &mut dyn GameEngineBridge) {
+    fn shutdown(&mut self, _restart: bool, engine: &mut dyn GameEngineBridge) {
+        for v in self.vehicles.drain(..) {
+            engine.unlink_entity(v.entity_num);
+        }
         self.players.clear();
-        self.vehicles.clear();
         self.sound_events.clear();
     }
 
@@ -1272,9 +1412,12 @@ impl GameHost for NativeVehicleGameHost {
         };
         let (spawn_origin, yaw_deg) = self.pick_spawn_for(client_num, team);
         let now = engine.milliseconds();
+        let target_angles = Vec3::new(0.0, yaw_deg, 0.0);
+        let (delta_wire, delta_deg) = compute_delta_angles(target_angles, [0; 3]);
         let pm_ps = PmovePlayerState {
             origin: spawn_origin,
-            view_angles: Vec3::new(0.0, yaw_deg, 0.0),
+            view_angles: target_angles,
+            delta_angles: delta_deg,
             command_time: now,
             view_height: STAND_VIEWHEIGHT,
             ..Default::default()
@@ -1282,13 +1425,16 @@ impl GameHost for NativeVehicleGameHost {
         let mut wire_ps = PlayerState {
             client_num,
             origin: spawn_origin,
-            viewangles: Vec3::new(0.0, yaw_deg, 0.0),
+            viewangles: target_angles,
+            delta_angles: delta_wire,
             command_time: now,
             viewheight: STAND_VIEWHEIGHT,
             team_num: team_to_wire(team),
             ..Default::default()
         };
         wire_ps.stats[STAT_HEALTH] = 100;
+        // `ps.persistant[PERS_TEAM]`: clients treat a player without a team as a spectator.
+        wire_ps.persistant[PERS_TEAM] = team_to_wire(team) as i16;
 
         self.players.insert(
             client_num,
@@ -1300,18 +1446,24 @@ impl GameHost for NativeVehicleGameHost {
                 seat: None,
                 prev_activate_down: false,
                 next_personal_fire_ms: now,
-                last_aim_angles: Vec3::new(0.0, yaw_deg, 0.0),
+                last_aim_angles: target_angles,
+                last_raw_cmd_angles: [0; 3],
                 last_cmd_time: now,
+                respawn_at_ms: 0,
             },
         );
+        publish_player_info(engine, client_num, team);
         Ok(())
     }
 
     fn client_userinfo_changed(
         &mut self,
-        _client_num: i32,
-        _engine: &mut dyn GameEngineBridge,
+        client_num: i32,
+        engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
+        if let Some(team) = self.players.get(&client_num).map(|p| p.team) {
+            publish_player_info(engine, client_num, team);
+        }
         Ok(())
     }
 
@@ -1323,6 +1475,9 @@ impl GameHost for NativeVehicleGameHost {
         let world = engine.collision_world();
         self.exit_vehicle(client_num, world);
         self.players.remove(&client_num);
+        if let Ok(offset) = u16::try_from(client_num) {
+            engine.set_configstring(CS_PLAYERS + offset, "");
+        }
         Ok(())
     }
 
@@ -1333,8 +1488,14 @@ impl GameHost for NativeVehicleGameHost {
     ) -> Result<(), ServerError> {
         let cmd = engine.argv(0);
         if cmd.eq_ignore_ascii_case("seat") {
+            // `seat <N>` is 1-based like the seat list on the vehicle HUD; bare `seat` cycles
+            // to the next free seat.
             let requested = if engine.argc() >= 2 {
-                engine.argv(1).parse::<u8>().ok()
+                engine
+                    .argv(1)
+                    .parse::<u8>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
             } else {
                 None
             };
@@ -1345,15 +1506,32 @@ impl GameHost for NativeVehicleGameHost {
                 let world = engine.collision_world();
                 self.exit_vehicle(client_num, world);
                 let (origin, yaw) = self.pick_spawn_for(client_num, new_team);
+                let target_angles = Vec3::new(0.0, yaw, 0.0);
+                let raw_angles = self
+                    .players
+                    .get(&client_num)
+                    .map_or([0; 3], |p| p.last_raw_cmd_angles);
+                let (delta_wire, delta_deg) = compute_delta_angles(target_angles, raw_angles);
                 if let Some(p) = self.players.get_mut(&client_num) {
                     p.team = new_team;
+                    p.health = 100;
+                    p.respawn_at_ms = 0;
+                    p.pm_ps.pm_type = PmType::Normal;
                     p.pm_ps.origin = origin;
                     p.pm_ps.velocity = Vec3::ZERO;
+                    p.pm_ps.view_angles = target_angles;
+                    p.pm_ps.delta_angles = delta_deg;
+                    p.wire_ps.pm_type = PmType::Normal as i32;
                     p.wire_ps.origin = origin;
                     p.wire_ps.velocity = Vec3::ZERO;
-                    p.wire_ps.viewangles = Vec3::new(0.0, yaw, 0.0);
+                    p.wire_ps.viewangles = target_angles;
+                    p.wire_ps.delta_angles = delta_wire;
+                    p.wire_ps.stats[STAT_HEALTH] = 100;
                     p.wire_ps.team_num = team_to_wire(new_team);
+                    p.wire_ps.persistant[PERS_TEAM] = team_to_wire(new_team) as i16;
+                    p.last_aim_angles = target_angles;
                 }
+                publish_player_info(engine, client_num, new_team);
             }
         }
         Ok(())
@@ -1365,7 +1543,10 @@ impl GameHost for NativeVehicleGameHost {
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
         let cmd = engine.get_usercmd(client_num);
-        let Some(prev_activate) = self.players.get(&client_num).map(|p| p.prev_activate_down)
+        let Some((prev_activate, alive, delta_wire)) = self
+            .players
+            .get(&client_num)
+            .map(|p| (p.prev_activate_down, p.health > 0, p.wire_ps.delta_angles))
         else {
             return Ok(());
         };
@@ -1374,6 +1555,16 @@ impl GameHost for NativeVehicleGameHost {
         let activate_pressed = activate_down && !prev_activate;
         if let Some(p) = self.players.get_mut(&client_num) {
             p.prev_activate_down = activate_down;
+            p.last_raw_cmd_angles = cmd.angles;
+        }
+
+        if !alive {
+            if let Some(p) = self.players.get_mut(&client_num) {
+                p.pm_ps.command_time = cmd.server_time;
+                p.wire_ps.command_time = cmd.server_time;
+                p.last_cmd_time = cmd.server_time;
+            }
+            return Ok(());
         }
 
         if activate_pressed {
@@ -1385,10 +1576,15 @@ impl GameHost for NativeVehicleGameHost {
             }
         }
 
-        let aim_angles = Vec3::new(
+        let raw_angles = Vec3::new(
             short2angle(cmd.angles[0] as i16),
             short2angle(cmd.angles[1] as i16),
             short2angle(cmd.angles[2] as i16),
+        );
+        let aim_angles = Vec3::new(
+            short2angle((cmd.angles[0].wrapping_add(delta_wire[0])) as i16),
+            short2angle((cmd.angles[1].wrapping_add(delta_wire[1])) as i16),
+            short2angle((cmd.angles[2].wrapping_add(delta_wire[2])) as i16),
         );
         let attack_down = (cmd.buttons & buttons::BUTTON_ATTACK) != 0;
         let level_time = cmd.server_time.max(self.last_frame_time);
@@ -1397,6 +1593,7 @@ impl GameHost for NativeVehicleGameHost {
         if let Some(binding) = seat {
             if let Some(p) = self.players.get_mut(&client_num) {
                 p.last_aim_angles = aim_angles;
+                p.last_cmd_time = cmd.server_time;
                 p.pm_ps.command_time = cmd.server_time;
                 p.wire_ps.command_time = cmd.server_time;
                 p.wire_ps.viewangles = aim_angles;
@@ -1440,6 +1637,7 @@ impl GameHost for NativeVehicleGameHost {
                         ent_num,
                         &self.vmove_config,
                     );
+                    engine.link_entity(self.vehicles[v_idx].to_linked_entity());
                     self.sync_seated_player_transforms();
 
                     if attack_down && role == Some(SeatRole::DriverGunner) {
@@ -1468,6 +1666,7 @@ impl GameHost for NativeVehicleGameHost {
                             ent_num,
                             &self.vmove_config,
                         );
+                        engine.link_entity(self.vehicles[v_idx].to_linked_entity());
                     }
                     self.sync_seated_player_transforms();
 
@@ -1523,7 +1722,7 @@ impl GameHost for NativeVehicleGameHost {
             player.last_cmd_time = cmd.server_time;
             let input = PmoveInput {
                 server_time: cmd.server_time,
-                angles: aim_angles,
+                angles: raw_angles,
                 buttons: Buttons::from_bits_truncate(u32::from(cmd.buttons)),
                 wbuttons: WButtons::from_bits_truncate(u32::from(cmd.wbuttons)),
                 forward_move: cmd.forward_move,
@@ -1567,6 +1766,17 @@ impl GameHost for NativeVehicleGameHost {
         self.last_frame_time = level_time;
         self.sound_events.clear();
 
+        // Respawn dead players once their respawn timer expires.
+        let to_respawn: Vec<i32> = self
+            .players
+            .iter()
+            .filter(|(_, p)| p.health <= 0 && p.respawn_at_ms > 0 && level_time >= p.respawn_at_ms)
+            .map(|(&cid, _)| cid)
+            .collect();
+        for cid in to_respawn {
+            self.respawn_player(cid, level_time);
+        }
+
         for idx in 0..self.vehicles.len() {
             // Reset one-tick muzzle flash cues after previous snapshot emission.
             self.vehicles[idx].cannon_fired_this_tick = false;
@@ -1578,6 +1788,8 @@ impl GameHost for NativeVehicleGameHost {
                     && level_time >= self.vehicles[idx].respawn_at_ms
                 {
                     self.vehicles[idx].respawn(level_time);
+                    settle_vehicle_on_ground(&mut self.vehicles[idx], engine.collision_world());
+                    engine.link_entity(self.vehicles[idx].to_linked_entity());
                 }
                 continue;
             }
@@ -1620,6 +1832,7 @@ impl GameHost for NativeVehicleGameHost {
                     ent_num,
                     &self.vmove_config,
                 );
+                engine.link_entity(self.vehicles[idx].to_linked_entity());
             }
 
             if self.vehicles[idx].move_state.velocity.length_squared() > 16.0 {

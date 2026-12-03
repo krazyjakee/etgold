@@ -255,6 +255,7 @@ impl ClipMap {
             brush_sides,
             patches,
             models,
+            egw: None,
         }
     }
 }

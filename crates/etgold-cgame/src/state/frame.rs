@@ -797,7 +797,47 @@ impl CGameRuntime {
             demo_playback: self.demo_playback,
             viewlock_target,
         };
-        let view = self.view.calc_view(&view_input, Some(&view_world));
+        let mut view = self.view.calc_view(&view_input, Some(&view_world));
+        // Native drivable vehicles (#58): drivers get a chase camera behind the hull by default
+        // (toggleable to first-person gunner optic via `weapalt` / RMB); gunners & passengers look
+        // from their seat eye unless `cg_thirdPerson` is on.
+        let seated = self.prediction.seated_vehicle().cloned();
+        let mut vehicle_optic_zoom = false;
+        if let Some(seated) = &seated {
+            let chase = if seated.role.is_driver() {
+                self.view.settings.third_person != 0 || !self.vehicle_driver_first_person
+            } else {
+                self.view.settings.third_person != 0
+            };
+            let mode = if chase {
+                crate::vehicles::VehicleCameraMode::ThirdPerson
+            } else {
+                crate::vehicles::VehicleCameraMode::FirstPerson
+            };
+            if !chase && seated.role == etgold_physics::SeatRole::DriverGunner {
+                vehicle_optic_zoom = true;
+            }
+            if let Some(cam) =
+                crate::vehicles::local_vehicle_view(seated, view.angles, mode, clipmap)
+            {
+                view.origin = cam.origin;
+                view.angles = cam.angles_deg;
+                view.third_person = chase;
+            }
+        } else {
+            self.vehicle_driver_first_person = false;
+        }
+        // Only passengers in an open truck bed use their personal weapon from the seat.
+        let seat_hides_weapon = seated
+            .as_ref()
+            .is_some_and(|s| s.role != etgold_physics::SeatRole::Passenger);
+        // Crew inside an armoured hull (Tank driver) are not visible from outside.
+        let seat_hides_body = seated.as_ref().is_some_and(|s| {
+            etgold_physics::vehicle_spec(s.state.vehicle_type)
+                .seats
+                .get(usize::from(s.seat_index))
+                .is_some_and(|seat| !seat.exposed)
+        });
         // `CG_UnderwaterSounds`: `underwater.wav` loops at the listener while the view is
         // submerged.
         if view.underwater {
@@ -815,13 +855,21 @@ impl CGameRuntime {
         }
         self.underwater_loop = view.underwater;
 
-        // Medic adrenaline FOV boost on top of the un-zoomed view.
+        // Medic adrenaline FOV boost on top of the un-zoomed view, or tank gunner optic zoom.
         let (mut fov_x, mut fov_y) = (view.fov_x, view.fov_y);
+        if vehicle_optic_zoom {
+            fov_x = fov_x.min(62.0);
+            let aspect = self.view.settings.viewport_width / self.view.settings.viewport_height;
+            fov_y = 2.0
+                * ((fov_x * 0.5).to_radians().tan() / aspect)
+                    .atan()
+                    .to_degrees();
+        }
         let adrenaline_boost = adrenaline_fov_boost_deg(
             predicted_ps.powerups[PW_ADRENALINE],
             self.state.server_time_ms,
         );
-        if !view.scoped && !view.binoculars && adrenaline_boost != 0.0 {
+        if !view.scoped && !view.binoculars && !vehicle_optic_zoom && adrenaline_boost != 0.0 {
             fov_x += adrenaline_boost;
             let aspect = self.view.settings.viewport_width / self.view.settings.viewport_height;
             fov_y = 2.0
@@ -844,7 +892,11 @@ impl CGameRuntime {
         });
 
         if !view.third_person {
-            let emitted_weapon = WeaponId::from_i32(predicted_ps.weapon).unwrap_or(WeaponId::None);
+            let emitted_weapon = if seat_hides_weapon {
+                WeaponId::None
+            } else {
+                WeaponId::from_i32(predicted_ps.weapon).unwrap_or(WeaponId::None)
+            };
             let model_path = if emitted_weapon == WeaponId::None {
                 String::new()
             } else {
@@ -857,7 +909,9 @@ impl CGameRuntime {
                 angles_deg: self.viewmodel.total_angles_deg(),
                 crosshair_spread: self.viewmodel.crosshair_spread_radius,
             });
-        } else if predicted_entity_visible(predicted_ps, self.state.game_profile) {
+        } else if predicted_entity_visible(predicted_ps, self.state.game_profile)
+            && !seat_hides_body
+        {
             // The playerstate client has no snapshot entity (`BG_PlayerStateToEntityState`):
             // derive it so third-person, death and follow cameras show the body.
             out.render.push(CGameRenderEvent::EntitySync {
@@ -878,9 +932,20 @@ impl CGameRuntime {
             } else {
                 None
             };
+            // Seated vehicle crew (#58) ride the interpolated hull's seat; crew inside an
+            // armoured hull are hidden.
+            let mut origin = ent.origin;
+            if ent.e_type == ET_PLAYER
+                && let Some(seat) = crate::vehicles::seated_crew_pose(ent, &interpolated)
+            {
+                match seat {
+                    Some(pose) => origin = pose.origin,
+                    None => continue,
+                }
+            }
             out.render.push(CGameRenderEvent::EntitySync {
                 entity_num: ent.number,
-                origin: ent.origin,
+                origin,
                 angles_deg: ent.angles,
                 inline_model: ent.inline_model_index,
                 model_path,

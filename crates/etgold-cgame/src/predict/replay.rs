@@ -207,6 +207,46 @@ impl PredictionState {
             return &self.predicted_ps;
         }
 
+        // Native drivable vehicles (#58): a seated player does not run `bg_pmove`; the server
+        // pins them to the seat of a vehicle stepped by `bg_vmove`. Drivers replay their
+        // unacknowledged commands through `vmove`, other seats ride the interpolated hull.
+        let unacked = if etgold_net::decode_player_vehicle_seat(authoritative_ps).is_some() {
+            self.unacked_cmds(authoritative_ps.command_time)
+        } else {
+            Vec::new()
+        };
+        self.seated_vehicle = self.vehicle_predictor.resolve_local_seat(
+            authoritative_ps,
+            frame.entities,
+            rendered_entities,
+            &unacked,
+            clipmap,
+            cg_time,
+        );
+        if let Some(seated) = &self.seated_vehicle {
+            let mut ps = authoritative_ps.clone();
+            if let Some(pose) = seated.seat_pose() {
+                ps.origin = pose.origin;
+                ps.velocity = seated.state.velocity;
+            }
+            if let Some(cmd) = unacked.last() {
+                ps.command_time = cmd.server_time;
+                for axis in 0..3 {
+                    let short = i32::from(cmd.angles[axis] as i16) + ps.delta_angles[axis];
+                    ps.viewangles[axis] = short2angle(short as i16);
+                }
+            }
+            self.predicted_error = Vec3::ZERO;
+            self.predicted_error_time = cg_time;
+            self.last_prediction_error = 0.0;
+            self.last_mover_pose = None;
+            self.predicted_pmove = player_state_to_pmove(&ps);
+            self.predicted_ps = ps;
+            self.last_replayed_count = unacked.len();
+            self.valid = true;
+            return &self.predicted_ps;
+        }
+
         // Save only the fields needed to detect prediction errors before running pmove.
         let old_command_time = self.predicted_ps.command_time;
         let old_origin = self.predicted_ps.origin;

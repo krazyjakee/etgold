@@ -8,8 +8,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_bsp::{EgwHeightfieldTile, EgwHeightfieldTileData, EgwInstance, EgwManifest};
 
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
@@ -111,7 +113,8 @@ pub fn build_terrain_tile_mesh(
             let i10 = i00 + 1;
             let i01 = ((r + 1) * nx + c) as u32;
             let i11 = i01 + 1;
-            indices.extend_from_slice(&[i00, i01, i10, i10, i01, i11]);
+            // Counter-clockwise seen from above (+Y in Bevy), so the ground faces up.
+            indices.extend_from_slice(&[i00, i10, i01, i10, i11, i01]);
         }
     }
 
@@ -358,11 +361,548 @@ impl EgwWorldRenderState {
     }
 }
 
+/// Decoded ETGold World render inputs kept with the loaded map (#58): the manifest and every
+/// heightfield tile the collision world was built from.
+#[derive(Debug)]
+pub struct EgwWorldAssets {
+    /// Parsed `.egw` manifest.
+    pub manifest: EgwManifest,
+    /// Heightfield tiles with their decoded `EHF1` samples (tiles that failed to decode are
+    /// skipped and logged).
+    pub tiles: Vec<(EgwHeightfieldTile, EgwHeightfieldTileData)>,
+}
+
+/// Load `maps/<map_name>.egw` and its heightfield tiles from `vfs`, returning the render inputs
+/// and the [`etgold_physics::EgwCollisionWorld`] the Native server steps on the same data.
+///
+/// `None` when the map is not an ETGold World or the manifest is invalid; missing / corrupt
+/// tiles degrade to flat-less terrain rather than failing the load.
+#[must_use]
+pub fn load_egw_world(
+    vfs: &etgold_vfs::Vfs,
+    map_name: &str,
+) -> Option<(EgwWorldAssets, etgold_physics::EgwCollisionWorld)> {
+    if !vfs.exists(&format!("maps/{map_name}.egw")) {
+        return None;
+    }
+    let manifest = match EgwManifest::load_from_vfs(vfs, map_name) {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            tracing::warn!(map = %map_name, %err, "invalid ETGold World manifest");
+            return None;
+        }
+    };
+    let mut tiles = Vec::with_capacity(manifest.tiles.len());
+    let mut colliders = Vec::with_capacity(manifest.tiles.len());
+    for tile in &manifest.tiles {
+        let decoded = vfs
+            .read_bytes(&tile.height_path)
+            .map_err(|err| err.to_string())
+            .and_then(|bytes| {
+                EgwHeightfieldTileData::decode_ehf(&bytes).map_err(|e| e.to_string())
+            });
+        match decoded {
+            Ok(data) => {
+                colliders.push(etgold_physics::EgwHeightfieldData::new(
+                    tile.clone(),
+                    data.clone(),
+                ));
+                tiles.push((tile.clone(), data));
+            }
+            Err(err) => {
+                tracing::warn!(map = %map_name, tile = %tile.height_path, %err, "skipping heightfield tile");
+            }
+        }
+    }
+    let world = etgold_physics::EgwCollisionWorld::from_manifest(&manifest, colliders);
+    tracing::info!(
+        map = %map_name,
+        tiles = tiles.len(),
+        brushes = manifest.collision_brushes.len(),
+        instances = manifest.instances.len(),
+        "loaded ETGold World"
+    );
+    Some((EgwWorldAssets { manifest, tiles }, world))
+}
+
+/// Marker on entities spawned for the loaded ETGold World (terrain, brushes, props).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct EgwWorldEntity;
+
+/// Height / slope tinted terrain colours (grass on flats, earth on slopes, rock on steep faces)
+/// with a small per-vertex hash so the ground reads as moving under a vehicle.
+fn terrain_vertex_colors(mesh: &Mesh) -> Vec<[f32; 4]> {
+    let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) => p.clone(),
+        _ => return Vec::new(),
+    };
+    let normals = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+        Some(bevy::mesh::VertexAttributeValues::Float32x3(n)) => n.clone(),
+        _ => vec![[0.0, 1.0, 0.0]; positions.len()],
+    };
+    let grass = Vec3::new(0.30, 0.38, 0.17);
+    let earth = Vec3::new(0.42, 0.34, 0.22);
+    let rock = Vec3::new(0.40, 0.39, 0.36);
+    positions
+        .iter()
+        .zip(normals.iter())
+        .map(|(p, n)| {
+            let up = n[1].clamp(0.0, 1.0);
+            let slope = 1.0 - up;
+            let base = if slope < 0.08 {
+                grass.lerp(earth, slope / 0.08 * 0.5)
+            } else if slope < 0.3 {
+                grass.lerp(earth, 0.5 + (slope - 0.08) / 0.22 * 0.5)
+            } else {
+                earth.lerp(rock, ((slope - 0.3) / 0.3).clamp(0.0, 1.0))
+            };
+            let h = ((p[0] * 0.013).sin() * 43_758.547 + (p[2] * 0.017).cos() * 12_543.13).fract();
+            let shade = 0.88 + 0.24 * h.abs();
+            let c = base * shade;
+            [c.x, c.y, c.z, 1.0]
+        })
+        .collect()
+}
+
+/// Triangulated convex hull of an `.egw` collision brush (its planes clipped against each
+/// other), in Bevy Y-up space; an axial box when the brush carries no planes.
+fn brush_mesh(brush: &etgold_bsp::EgwCollisionBrush) -> Option<Mesh> {
+    let lo = Vec3::from_array(brush.mins);
+    let hi = Vec3::from_array(brush.maxs);
+    let planes: Vec<(Vec3, f32)> = if brush.planes.is_empty() {
+        vec![
+            (Vec3::X, hi.x),
+            (Vec3::NEG_X, -lo.x),
+            (Vec3::Y, hi.y),
+            (Vec3::NEG_Y, -lo.y),
+            (Vec3::Z, hi.z),
+            (Vec3::NEG_Z, -lo.z),
+        ]
+    } else {
+        brush
+            .planes
+            .iter()
+            .map(|p| (Vec3::from_array(p.normal), p.dist))
+            .filter(|(n, d)| n.is_finite() && d.is_finite() && n.length_squared() > 0.5)
+            .collect()
+    };
+    if planes.len() < 4 || planes.len() > 64 {
+        return None;
+    }
+    let extent = (hi - lo).abs().max_element().clamp(1.0, 65_536.0) * 4.0;
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    for (i, &(normal, dist)) in planes.iter().enumerate() {
+        // Base winding: a large quad on the plane, wound counter-clockwise seen from outside.
+        let n = normal.normalize();
+        let up = if n.z.abs() > 0.9 { Vec3::X } else { Vec3::Z };
+        let right = up.cross(n).normalize();
+        let up = n.cross(right);
+        let center = n * dist;
+        let mut winding = vec![
+            center + (right + up) * extent,
+            center + (-right + up) * extent,
+            center + (-right - up) * extent,
+            center + (right - up) * extent,
+        ];
+        for (j, &(other_n, other_d)) in planes.iter().enumerate() {
+            if i == j || winding.is_empty() {
+                continue;
+            }
+            winding = clip_winding(&winding, other_n, other_d);
+        }
+        if winding.len() < 3 {
+            continue;
+        }
+        let base = positions.len() as u32;
+        for p in &winding {
+            positions.push(et_to_bevy_pos(*p).to_array());
+            normals.push(et_to_bevy_normal(n).to_array());
+        }
+        // Keep triangles facing along the plane normal.
+        let a = winding[0];
+        let flip = (winding[1] - a).cross(winding[2] - a).dot(n) < 0.0;
+        for k in 1..(winding.len() as u32 - 1) {
+            if flip {
+                indices.extend_from_slice(&[base, base + k + 1, base + k]);
+            } else {
+                indices.extend_from_slice(&[base, base + k, base + k + 1]);
+            }
+        }
+    }
+    if indices.is_empty() {
+        return None;
+    }
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    let uvs: Vec<[f32; 2]> = positions
+        .iter()
+        .map(|p| [p[0] / 128.0, p[1] / 128.0])
+        .collect();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    Some(mesh)
+}
+
+/// Keep the part of `winding` behind the plane `normal · p = dist` (inside the brush).
+fn clip_winding(winding: &[Vec3], normal: Vec3, dist: f32) -> Vec<Vec3> {
+    const EPS: f32 = 0.01;
+    let mut out = Vec::with_capacity(winding.len() + 1);
+    for (idx, &p) in winding.iter().enumerate() {
+        let q = winding[(idx + 1) % winding.len()];
+        let dp = normal.dot(p) - dist;
+        let dq = normal.dot(q) - dist;
+        if dp <= EPS {
+            out.push(p);
+        }
+        if (dp < -EPS && dq > EPS) || (dp > EPS && dq < -EPS) {
+            let t = dp / (dp - dq);
+            out.push(p + (q - p) * t);
+        }
+    }
+    out
+}
+
+/// Build a repeatable procedural surface-grain [`Image`] so large `.egw` terrain tiles and
+/// concrete cover brushes read with crisp ground-speed feedback while driving.
+fn build_egw_detail_texture(size: u32, concrete: bool) -> Image {
+    let mut data = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let fx = x as f32 / size as f32;
+            let fy = y as f32 / size as f32;
+            let hash = ((x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263))
+                .wrapping_mul(1_274_126_177)
+                >> 24) as f32
+                / 255.0;
+            let wave = ((fx * std::f32::consts::TAU * 2.0).sin()
+                * (fy * std::f32::consts::TAU * 2.0).cos())
+                * 0.5
+                + 0.5;
+            let shade = if concrete {
+                let seam = if x < 2 || y < 2 || (x == size / 2 && y % 4 < 3) {
+                    0.82
+                } else {
+                    1.0
+                };
+                (0.84 + 0.12 * hash + 0.04 * wave) * seam
+            } else {
+                0.82 + 0.14 * hash + 0.06 * wave
+            };
+            let v = (shade.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let mut img = Image::new(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    });
+    img
+}
+
+/// Spawn the ETGold World scene (terrain tiles, convex cover brushes, static glTF props) when a
+/// new `.egw` map becomes current. The entities carry `MapEntity` so the next map load
+/// despawns them with the rest of the map.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_egw_world_system(
+    mut commands: Commands,
+    loaded: Res<crate::render::LoadedMapAssets>,
+    vfs_res: Option<Res<crate::render::MapVfsResource>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut state: ResMut<EgwWorldRenderState>,
+    mut clear_color: ResMut<ClearColor>,
+    mut last: Local<Option<usize>>,
+    mut saved_clear: Local<Option<Color>>,
+) {
+    if !loaded.is_changed() {
+        return;
+    }
+    let Some(egw) = loaded.egw.as_ref() else {
+        state.manifest = None;
+        state.resident_tiles.clear();
+        *last = None;
+        if let Some(previous) = saved_clear.take() {
+            clear_color.0 = previous;
+        }
+        return;
+    };
+    // ETGold Worlds have no sky shader surfaces: clear to an open-air haze instead.
+    if saved_clear.is_none() {
+        *saved_clear = Some(clear_color.0);
+    }
+    clear_color.0 = Color::srgb(0.58, 0.68, 0.80);
+    let key = std::sync::Arc::as_ptr(egw) as usize;
+    if *last == Some(key) {
+        return;
+    }
+    *last = Some(key);
+    state.manifest = Some(egw.manifest.clone());
+    state.resident_tiles.clear();
+
+    let terrain_detail = images.add(build_egw_detail_texture(128, false));
+    let terrain_mat = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        base_color_texture: Some(terrain_detail),
+        perceptual_roughness: 0.93,
+        reflectance: 0.18,
+        // Border skirts hang below the tile edges and are seen from either side.
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    });
+    for (idx, (tile, data)) in egw.tiles.iter().enumerate() {
+        let mut mesh = build_terrain_tile_mesh(tile, data, 0, DEFAULT_TERRAIN_SKIRT_DEPTH);
+        let tile_repeat = (tile.tile_size / 384.0).clamp(4.0, 128.0);
+        if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+        {
+            for uv in uvs.iter_mut() {
+                uv[0] *= tile_repeat;
+                uv[1] *= tile_repeat;
+            }
+        }
+        let colors = terrain_vertex_colors(&mesh);
+        if !colors.is_empty() {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+        }
+        state.resident_tiles.insert(idx, 0);
+        commands.spawn((
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(terrain_mat.clone()),
+            Transform::IDENTITY,
+            crate::render::lighting::MapEntity,
+            EgwWorldEntity,
+            Name::new(format!("egw_terrain_{idx}")),
+        ));
+    }
+
+    let concrete_detail = images.add(build_egw_detail_texture(128, true));
+    let brush_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.56, 0.54, 0.50),
+        base_color_texture: Some(concrete_detail),
+        perceptual_roughness: 0.88,
+        ..default()
+    });
+    let mut brushes = 0usize;
+    for brush in &egw.manifest.collision_brushes {
+        if brush.contents & etgold_physics::CONTENTS_SOLID == 0 {
+            continue;
+        }
+        let Some(mesh) = brush_mesh(brush) else {
+            continue;
+        };
+        brushes += 1;
+        commands.spawn((
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(brush_mat.clone()),
+            Transform::IDENTITY,
+            crate::render::lighting::MapEntity,
+            EgwWorldEntity,
+        ));
+    }
+
+    let mut props = 0usize;
+    if let Some(vfs) = vfs_res.as_deref() {
+        let mut cache: HashMap<String, Vec<(Handle<Mesh>, Handle<StandardMaterial>)>> =
+            HashMap::new();
+        for inst in &egw.manifest.instances {
+            let parts = cache.entry(inst.model_path.clone()).or_insert_with(|| {
+                load_glb_parts(&vfs.vfs, &inst.model_path, &mut meshes, &mut materials)
+            });
+            if parts.is_empty() {
+                continue;
+            }
+            let origin = Vec3::from_array(inst.origin);
+            let angles = Vec3::from_array(inst.angles_deg);
+            if !origin.is_finite() || !angles.is_finite() {
+                continue;
+            }
+            let scale = if inst.scale.is_finite() && inst.scale > 0.0 {
+                inst.scale
+            } else {
+                1.0
+            };
+            props += 1;
+            commands
+                .spawn((
+                    Transform {
+                        translation: et_to_bevy_pos(origin),
+                        rotation: crate::render::vehicles::et_model_angles_to_bevy_quat(angles),
+                        scale: Vec3::splat(scale),
+                    },
+                    Visibility::default(),
+                    crate::render::lighting::MapEntity,
+                    EgwWorldEntity,
+                ))
+                .with_children(|parent| {
+                    for (mesh, mat) in parts.iter() {
+                        parent.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())));
+                    }
+                });
+        }
+    }
+    tracing::info!(
+        tiles = egw.tiles.len(),
+        brushes,
+        props,
+        "spawned ETGold World scene"
+    );
+}
+
+/// Read a static `.glb` from the VFS into Bevy meshes + PBR materials (empty on any error).
+pub fn load_glb_parts(
+    vfs: &etgold_vfs::Vfs,
+    path: &str,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>)> {
+    let Some(scene) = read_glb_scene(vfs, path) else {
+        return Vec::new();
+    };
+    let mats: Vec<Handle<StandardMaterial>> = scene
+        .materials
+        .iter()
+        .map(|m| materials.add(glb_standard_material(m)))
+        .collect();
+    let default_mat = materials.add(StandardMaterial::default());
+    scene
+        .primitives
+        .iter()
+        .map(|prim| {
+            let mesh = crate::render::models::glb_primitive_to_bevy_mesh(prim);
+            let mat = prim
+                .material
+                .and_then(|i| mats.get(i).cloned())
+                .unwrap_or_else(|| default_mat.clone());
+            (meshes.add(mesh), mat)
+        })
+        .collect()
+}
+
+/// Parse a `.glb` from the VFS and convert it to id Tech 3 axes (`None`, logged, on error).
+#[must_use]
+pub fn read_glb_scene(vfs: &etgold_vfs::Vfs, path: &str) -> Option<etgold_models::GlbScene> {
+    let bytes = match vfs.read_bytes(path) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            tracing::debug!(%path, %err, "glb not found");
+            return None;
+        }
+    };
+    match etgold_models::GlbScene::from_bytes(&bytes, &etgold_models::GlbLimits::default()) {
+        Ok(mut scene) => {
+            scene.convert_to_id_tech_axes();
+            Some(scene)
+        }
+        Err(err) => {
+            tracing::warn!(%path, %err, "failed to parse glb");
+            None
+        }
+    }
+}
+
+/// Untextured PBR material from a glTF material's factors.
+#[must_use]
+pub fn glb_standard_material(m: &etgold_models::GlbMaterial) -> StandardMaterial {
+    let c = m.base_color_factor;
+    StandardMaterial {
+        base_color: Color::srgba(c[0], c[1], c[2], c[3]),
+        metallic: m.metallic_factor,
+        perceptual_roughness: m.roughness_factor,
+        double_sided: m.double_sided,
+        cull_mode: (!m.double_sided).then_some(bevy::render::render_resource::Face::Back),
+        ..default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use etgold_bsp::EgwLodEntry;
 
     use super::*;
+
+    fn triangles(mesh: &Mesh) -> Vec<[Vec3; 3]> {
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("positions");
+        };
+        let Some(Indices::U32(idx)) = mesh.indices() else {
+            panic!("u32 indices");
+        };
+        idx.chunks_exact(3)
+            .map(|t| [t[0], t[1], t[2]].map(|i| Vec3::from_array(pos[i as usize])))
+            .collect()
+    }
+
+    #[test]
+    fn terrain_tiles_face_up_so_the_ground_is_not_back_face_culled() {
+        let tile = EgwHeightfieldTile {
+            origin_xy: [0.0, 0.0],
+            tile_size: 1024.0,
+            resolution: 9,
+            min_z: 0.0,
+            max_z: 256.0,
+            height_path: "maps/test/tile_0.ehf".to_owned(),
+            splat_path: None,
+            surface_flags: 0,
+            material_layers: Vec::new(),
+        };
+        let data = EgwHeightfieldTileData {
+            width: 9,
+            height: 9,
+            min_z: 0.0,
+            max_z: 256.0,
+            samples: vec![u16::MAX / 2; 81],
+        };
+        let mesh = build_terrain_tile_mesh(&tile, &data, 0, 0.0);
+        let tris = triangles(&mesh);
+        assert_eq!(tris.len(), 8 * 8 * 2);
+        for [a, b, c] in tris {
+            // Counter-clockwise front faces point up (+Y in Bevy).
+            assert!((b - a).cross(c - a).y > 0.0);
+        }
+    }
+
+    #[test]
+    fn cover_brush_hulls_are_closed_with_outward_faces() {
+        let mins = [-64.0, -32.0, 0.0];
+        let maxs = [64.0, 32.0, 48.0];
+        let brush = etgold_bsp::EgwCollisionBrush {
+            mins,
+            maxs,
+            contents: 1,
+            planes: Vec::new(),
+        };
+        let mesh = brush_mesh(&brush).expect("box hull");
+        let tris = triangles(&mesh);
+        assert_eq!(tris.len(), 12);
+        let center = et_to_bevy_pos(Vec3::new(0.0, 0.0, 24.0));
+        for [a, b, c] in tris {
+            let normal = (b - a).cross(c - a);
+            let face_center = (a + b + c) / 3.0;
+            assert!(normal.dot(face_center - center) > 0.0, "face points inward");
+        }
+    }
 
     #[test]
     fn cdlod_level_scales_monotonically_and_builds_skirted_yup_mesh() {

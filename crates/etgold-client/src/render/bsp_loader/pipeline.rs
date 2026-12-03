@@ -392,6 +392,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         prefetched_gamemodels,
         script_initial_state,
         stream_bounds,
+        egw,
     } = prepared;
     let tinted_glass_surfaces = tinted_glass.surface_count;
     // Despawn all entities belonging to the previously loaded map.
@@ -701,6 +702,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
     loaded.sky_clusters = sky_clusters;
     loaded.prefetched_gamemodels = prefetched_gamemodels;
     loaded.script_initial_state = Some(script_initial_state);
+    loaded.egw = egw;
 }
 
 /// Spawns one prepared worldspawn batch; `caster` is its merged [`SunShadowCasterBatch`].

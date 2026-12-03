@@ -591,11 +591,20 @@ pub fn finish_loading_system(
             .and_then(|gs| gs.configstrings.get(&1))
             .map_or("", String::as_str),
     );
-    let reused_clip = map_collision
-        .as_deref()
-        .and_then(|mc| mc.clip.as_ref())
-        .filter(|clip| clip_matches_bsp(clip) && (!vanilla_patches || clip.patch_count() == 0))
+    // An ETGold World's collision only exists as the EGW-backed clip built by the map load
+    // (#58); the BSP stand-in has no brushes to rebuild it from.
+    let egw_clip = loaded
+        .clip
+        .as_ref()
+        .filter(|clip| clip.egw_world().is_some())
         .cloned();
+    let reused_clip = egw_clip.or_else(|| {
+        map_collision
+            .as_deref()
+            .and_then(|mc| mc.clip.as_ref())
+            .filter(|clip| clip_matches_bsp(clip) && (!vanilla_patches || clip.patch_count() == 0))
+            .cloned()
+    });
     // If `LoadedMapAssets` just changed this frame and `MapCollision` exists in this app but has
     // not been refreshed by `refresh_map_fog_system` yet, wait one tick so we reuse its `ClipMap`
     // instead of building a duplicate from scratch.

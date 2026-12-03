@@ -281,6 +281,31 @@ pub fn write_compiled_world_pk3(
     })
 }
 
+/// Built-in procedurally generated ETGold Worlds that `etgold-modkit build` compiles from a
+/// map directory without a `pack.toml` (e.g. `maps/tank_arena`).
+pub const BUILTIN_WORLDS: &[&str] = &["tank_arena"];
+
+/// Compile the built-in world named by `pack_dir`'s last path component into
+/// `<out_dir>/<name>.pk3`; `None` when `pack_dir` does not name a built-in world.
+pub fn build_builtin_world(
+    pack_dir: &Path,
+    out_dir: &Path,
+) -> Option<Result<BuildReport, ModkitError>> {
+    let name = pack_dir.file_name()?.to_str()?;
+    if !BUILTIN_WORLDS.contains(&name) {
+        return None;
+    }
+    let compiled = match name {
+        "tank_arena" => compile_tank_arena(),
+        _ => return None,
+    };
+    Some(
+        compiled.map_err(ModkitError::Content).and_then(|world| {
+            write_compiled_world_pk3(&world, &out_dir.join(format!("{name}.pk3")))
+        }),
+    )
+}
+
 /// Procedurally generate the original **Tank Arena** ETGold World (`.egw`) test map geometry
 /// (issue #52 / plan §7b.1):
 ///
@@ -390,13 +415,6 @@ pub fn tank_arena_height(x: f32, y: f32) -> f32 {
         0.0
     };
 
-    // Keep opposing west/east motor pools flat at z = 0 for clean spawns & vehicle staging.
-    let in_axis_pool = (-12_000.0..=-8_000.0).contains(&x) && (-2_400.0..=2_400.0).contains(&y);
-    let in_allies_pool = (8_000.0..=12_000.0).contains(&x) && (-2_400.0..=2_400.0).contains(&y);
-    if in_axis_pool || in_allies_pool {
-        return 0.0;
-    }
-
     // Two hull-down north/south combat ridges with gentle drivable slopes (~8-12 degrees) and an
     // open central east-west vehicle highway around `y = 0`.
     let highway_flatten = (y.abs() / 1600.0).clamp(0.0, 1.0);
@@ -414,7 +432,19 @@ pub fn tank_arena_height(x: f32, y: f32) -> f32 {
         0.0
     };
 
-    (rim + ridges + center_ramp).clamp(-64.0, 960.0)
+    let raw_height = (rim + ridges + center_ramp).clamp(-64.0, 960.0);
+
+    // Smoothly flatten opposing Axis (west) and Allies (east) motor pools to z = 0 with a
+    // 1024-unit graded apron so vehicles never encounter cliff steps leaving the staging pads.
+    let pool_blend = |px: f32| -> f32 {
+        let dx = (px.abs() - 1_400.0).max(0.0);
+        let dy = (y.abs() - 1_800.0).max(0.0);
+        let dist = (dx * dx + dy * dy).sqrt();
+        let t = (dist / 1_024.0).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let motor_pool_mask = pool_blend(x + 9_900.0).min(pool_blend(x - 9_900.0));
+    raw_height * motor_pool_mask
 }
 
 fn build_tank_arena_trenchbroom_map() -> String {
@@ -455,10 +485,10 @@ fn build_tank_arena_trenchbroom_map() -> String {
     }
 
     for (vtype, team, x, y, z, angle) in [
-        ("tank", "axis", -9_200, -800, 32, 0),
-        ("transport_truck", "axis", -9_200, 800, 32, 0),
-        ("tank", "allies", 9_200, -800, 32, 180),
-        ("transport_truck", "allies", 9_200, 800, 32, 180),
+        ("tank", "axis", -9_200, -800, 4, 0),
+        ("transport_truck", "axis", -9_200, 800, 4, 0),
+        ("tank", "allies", 9_200, -800, 4, 180),
+        ("transport_truck", "allies", 9_200, 800, 4, 180),
     ] {
         out.push_str(&format!(
             "{{\n\"classname\" \"vehicle_spawn\"\n\"vehicle_type\" \"{vtype}\"\n\
@@ -540,6 +570,28 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn builtin_world_dirs_compile_to_a_named_pk3_and_others_are_left_to_packs() {
+        let out = std::env::temp_dir().join(format!(
+            "etgold-modkit-builtin-world-{}",
+            std::process::id()
+        ));
+        let report = build_builtin_world(Path::new("maps/tank_arena"), &out)
+            .expect("tank_arena is built in")
+            .expect("compiles");
+        assert_eq!(report.pk3, out.join("tank_arena.pk3"));
+        assert!(report.pk3.is_file());
+        assert!(report.entries.iter().any(|e| e == "maps/tank_arena.egw"));
+        assert!(
+            report
+                .entries
+                .iter()
+                .any(|e| e == "models/vehicles/tank_lod0.glb")
+        );
+        assert!(build_builtin_world(Path::new("mods/xmas"), &out).is_none());
+        let _ = std::fs::remove_dir_all(&out);
+    }
 
     #[test]
     fn tank_arena_compiles_validates_and_matches_server_client_pmove_parity() {

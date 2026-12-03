@@ -240,6 +240,10 @@ pub struct PredictionState {
     /// Whether `CS_MODINFO` explicitly supplied `fp` (`g_fixedphysics`), taking precedence over
     /// `CS_SERVERINFO` mod keys (`b_fixedphysics` / `g_fixedphysics`).
     modinfo_sets_fixed_physics: bool,
+    /// Native drivable-vehicle driver prediction (`bg_vmove` replay, #58).
+    vehicle_predictor: crate::vehicles::ClientVehiclePredictor,
+    /// The vehicle seat the local player occupied on the latest prediction pass.
+    seated_vehicle: Option<crate::vehicles::LocalSeatedVehicle>,
 }
 
 /// `AngleNormalize360`.
@@ -302,6 +306,8 @@ impl PredictionState {
             last_snapshot_dead: false,
             last_snapshot_respawned: false,
             modinfo_sets_fixed_physics: false,
+            vehicle_predictor: crate::vehicles::ClientVehiclePredictor::new(),
+            seated_vehicle: None,
         }
     }
 
@@ -391,6 +397,23 @@ impl PredictionState {
         let idx = (self.cmd_number as usize) & CMD_MASK;
         self.cmd_buffer[idx] = cmd;
         self.cmd_number
+    }
+
+    /// The vehicle seat the local player occupied on the latest prediction pass (`None` on
+    /// foot), with the vehicle state the camera and vehicle renderer share.
+    #[must_use]
+    pub const fn seated_vehicle(&self) -> Option<&crate::vehicles::LocalSeatedVehicle> {
+        self.seated_vehicle.as_ref()
+    }
+
+    /// Buffered commands newer than `command_time`, oldest first.
+    fn unacked_cmds(&self, command_time: i32) -> Vec<UserCmd> {
+        let current = self.cmd_number;
+        let oldest = (current - CMD_BACKUP as i32 + 1).max(1);
+        (oldest..=current)
+            .map(|n| self.cmd_buffer[(n as usize) & CMD_MASK])
+            .filter(|cmd| cmd.server_time > command_time)
+            .collect()
     }
 
     /// Current monotonic `UserCmd` sequence number (`0` if none recorded).

@@ -216,6 +216,8 @@ pub(super) struct PreparedMap {
     /// Per-normalized-texture localized world surface bounding spheres + PVS clusters for HD
     /// texture mip streaming (`#18`).
     pub(super) stream_bounds: HashMap<String, Vec<StreamSurfaceBound>>,
+    /// ETGold World render inputs (`.egw` maps only).
+    pub(super) egw: Option<Arc<crate::render::egw_world::EgwWorldAssets>>,
 }
 
 /// Splits `items` round-robin across `ComputeTaskPool` worker threads when available, running
@@ -345,11 +347,19 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         fog_hint,
     } = job;
 
-    let mut bsp = match BspMap::load_from_vfs(&vfs, &map_name) {
-        Ok(map) => Arc::new(map),
-        Err(err) => {
-            tracing::error!(map = %map_name, error = %err, "failed to load BSP map");
-            return None;
+    // An ETGold World (`maps/<name>.egw`) takes precedence like on the Native server: it loads
+    // as a geometry-free BSP stand-in (entities + model bounds) whose collision and scene come
+    // from the EGW world (#58).
+    let egw = crate::render::egw_world::load_egw_world(&vfs, &map_name);
+    let mut bsp = if let Some((assets, _)) = &egw {
+        Arc::new(BspMap::from_egw_manifest(&assets.manifest))
+    } else {
+        match BspMap::load_from_vfs(&vfs, &map_name) {
+            Ok(map) => Arc::new(map),
+            Err(err) => {
+                tracing::error!(map = %map_name, error = %err, "failed to load BSP map");
+                return None;
+            }
         }
     };
 
@@ -377,6 +387,13 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         settings.lightmap_overbright,
         &mut images,
     );
+    let (egw, clip) = match egw {
+        Some((assets, world)) => (
+            Some(Arc::new(assets)),
+            Arc::new(ClipMap::from_egw(Arc::new(world))),
+        ),
+        None => (None, clip),
+    };
     // The decoded pages own the lightmap texels now; drop the raw RGB8 lump (#214).
     if let Some(map) = Arc::get_mut(&mut bsp) {
         map.lightmaps = Vec::new();
@@ -501,6 +518,7 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         prefetched_gamemodels,
         script_initial_state,
         stream_bounds,
+        egw,
     })
 }
 

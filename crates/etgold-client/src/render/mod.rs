@@ -272,6 +272,7 @@ impl Plugin for EtRenderPlugin {
                         .after(update_q3_materials_system)
                         .after(handle_load_map_requests_system),
                     update_q3_deforms_system.after(handle_load_map_requests_system),
+                    egw_world::spawn_egw_world_system.after(handle_load_map_requests_system),
                     freecam_movement_system,
                     update_crosshair_shader_system
                         .after(freecam_movement_system)

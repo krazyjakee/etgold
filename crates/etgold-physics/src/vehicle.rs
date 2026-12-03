@@ -226,13 +226,15 @@ const TANK_SEATS: [SeatSpec; 2] = [
         label: "Driver / Cannon",
         role: SeatRole::DriverGunner,
         tag_name: "tag_seat_driver",
-        local_offset: Vec3::new(14.0, 0.0, 44.0),
-        eye_offset: Vec3::new(18.0, 0.0, 32.0),
+        local_offset: Vec3::new(0.0, 0.0, 68.0),
+        // Turret-mounted gunner periscope/optic eye placed just above and ahead of the Churchill
+        // mantlet so 1P view never clips inside the turret mesh.
+        eye_offset: Vec3::new(42.0, 0.0, 38.0),
         exposed: false,
-        attached_to_turret: false,
+        attached_to_turret: true,
         can_fire_personal_weapon: false,
         pitch_min_deg: -22.0,
-        pitch_max_deg: 10.0,
+        pitch_max_deg: 12.0,
         exit_local_offset: Vec3::new(0.0, -96.0, 12.0),
     },
     SeatSpec {
@@ -240,8 +242,8 @@ const TANK_SEATS: [SeatSpec; 2] = [
         label: "Top MG",
         role: SeatRole::Gunner,
         tag_name: "tag_seat_top_mg",
-        local_offset: Vec3::new(-18.0, 0.0, 88.0),
-        eye_offset: Vec3::new(0.0, 0.0, 26.0),
+        local_offset: Vec3::new(-10.0, 16.0, 96.0),
+        eye_offset: Vec3::new(8.0, 0.0, 32.0),
         exposed: true,
         attached_to_turret: true,
         can_fire_personal_weapon: false,
@@ -364,8 +366,8 @@ pub const TANK_SPEC: VehicleSpec = VehicleSpec {
     max_health: 600,
     max_forward_speed: 260.0,
     max_reverse_speed: 110.0,
-    acceleration: 190.0,
-    brake_decel: 320.0,
+    acceleration: 215.0,
+    brake_decel: 340.0,
     rolling_drag: 1.8,
     lateral_grip: 9.0,
     tracked: true,
@@ -840,7 +842,8 @@ fn vmove_single(
     } else {
         0.0
     };
-    let handbrake = state.destroyed || !input.has_driver || input.up_move < 0;
+    // Both Space (+moveup > 0) and Crouch (+movedown < 0) engage the handbrake.
+    let handbrake = state.destroyed || !input.has_driver || input.up_move != 0;
 
     // Horizontal forward and right basis from current hull yaw.
     let (fwd_h, right_h, _) = angle_vectors(Vec3::new(0.0, state.hull_angles.y, 0.0));
@@ -934,8 +937,32 @@ fn vmove_single(
         state.hull_angles.z *= 1.0 - level_rate;
     }
 
-    // 3. Move hull through CollisionWorld with step-up and slide-clipping.
+    // 3. Move hull through CollisionWorld with step-up, slide-clipping, and downhill ground-snap.
     vehicle_step_slide_move(state, dt, world, pass_entity_num);
+
+    // Keep grounded vehicles planted on terrain contours and gentle downhill slopes instead of
+    // hovering above the surface.
+    if state.grounded {
+        let snap_dist = spec.step_height.clamp(4.0, 18.0);
+        let snap_start = state.origin + Vec3::new(0.0, 0.0, 2.0);
+        let snap_end = state.origin - Vec3::new(0.0, 0.0, snap_dist);
+        let snap_tr = world.trace_world_and_entities(
+            snap_start,
+            snap_end,
+            spec.hull_mins,
+            spec.hull_maxs,
+            pass_entity_num,
+            MASK_PLAYERSOLID,
+            false,
+        );
+        if snap_tr.fraction < 1.0
+            && !snap_tr.all_solid
+            && !snap_tr.start_solid
+            && snap_tr.plane_normal.z >= MIN_DRIVEABLE_NORMAL_Z
+        {
+            state.origin = snap_tr.end_pos;
+        }
+    }
 
     // 4. Advance wheel / tread animation phase from signed forward motion.
     if spec.wheel_radius > 0.0 {
@@ -978,6 +1005,10 @@ fn vmove_single(
 }
 
 /// Probe four hull-footprint corners downward to detect ground contact and blended terrain normal.
+///
+/// Only reports `grounded = true` when the hull is actually resting near the surface (within
+/// `4.0` units when airborne, or within `spec.step_height` when already grounded so downhill
+/// traversal stays planted without floating in mid-air).
 fn probe_ground_plane(
     state: &VehicleMoveState,
     world: &dyn CollisionWorld,
@@ -988,7 +1019,12 @@ fn probe_ground_plane(
     let hx = (spec.hull_maxs.x * 0.72).max(16.0);
     let hy = (spec.hull_maxs.y * 0.72).max(16.0);
     let probe_top = 36.0;
-    let probe_bottom = -20.0;
+    let max_clearance = if state.grounded {
+        spec.step_height.max(12.0)
+    } else {
+        4.0
+    };
+    let probe_bottom = -(max_clearance + 4.0);
 
     let offsets = [
         Vec3::new(hx, hy, 0.0),
@@ -999,6 +1035,7 @@ fn probe_ground_plane(
 
     let mut normal_sum = Vec3::ZERO;
     let mut hits = 0u32;
+    let mut min_clearance = f32::INFINITY;
 
     for off in offsets {
         let start =
@@ -1018,18 +1055,20 @@ fn probe_ground_plane(
             false,
         );
         if tr.fraction < 1.0 && !tr.all_solid && tr.plane_normal.z >= MIN_DRIVEABLE_NORMAL_Z {
+            let clearance = state.origin.z - tr.end_pos.z;
+            min_clearance = min_clearance.min(clearance);
             normal_sum += tr.plane_normal;
             hits += 1;
         }
     }
 
-    if hits > 0 {
+    if hits > 0 && min_clearance <= max_clearance {
         (true, normal_sum.normalize_or_zero())
     } else {
         // Fallback center hull box probe so small bumps under the belly still register as grounded.
         let center_tr = world.trace_world_and_entities(
             state.origin + Vec3::new(0.0, 0.0, 4.0),
-            state.origin - Vec3::new(0.0, 0.0, 6.0),
+            state.origin - Vec3::new(0.0, 0.0, max_clearance.min(6.0)),
             spec.hull_mins,
             spec.hull_maxs,
             pass_entity_num,

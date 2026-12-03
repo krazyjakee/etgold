@@ -292,4 +292,7 @@ pub struct LoadedMapAssets {
     /// Resolved offline initial entity states (positions, rotations, tag/train attachments,
     /// visibility) from BSP spawnflags and `maps/<map>.script` `spawn` blocks.
     pub script_initial_state: Option<Arc<super::map_script::MapScriptInitialState>>,
+    /// ETGold World render inputs when the current map is an `.egw` world (#58); [`Self::bsp`]
+    /// is then a geometry-free stand-in and [`Self::clip`] answers from the EGW collision.
+    pub egw: Option<Arc<super::egw_world::EgwWorldAssets>>,
 }
