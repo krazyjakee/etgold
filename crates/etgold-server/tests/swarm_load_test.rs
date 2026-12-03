@@ -504,16 +504,39 @@ fn connect_clients_in_waves(
             );
         }
 
-        clients.extend(wave);
-        // Acknowledge reliable `cs` commands emitted during this wave before starting the next.
-        for c in &mut clients {
-            c.send_packet(None);
+        // Activate this wave (Primed -> Active) by sending an initial UserCmd so `client_begin`
+        // publishes `CS_PLAYERS` / `CS_PLAYERS_EXT` per wave without overflowing the 64-slot
+        // reliable command buffer when all 128 clients connect.
+        let begin_cmd_time = *level_time_ms + 50;
+        for c in &mut wave {
+            c.send_packet(Some(UserCmd {
+                server_time: begin_cmd_time,
+                ..UserCmd::default()
+            }));
         }
         *now += Duration::from_millis(50);
         *level_time_ms += 50;
-        server.tick(50, *now).expect("ack tick");
+        server.tick(50, *now).expect("wave activate tick");
         for c in &mut clients {
             c.poll();
+        }
+        for c in &mut wave {
+            c.poll();
+        }
+
+        clients.extend(wave);
+        // Drain any fragmented `cs` broadcasts and acknowledge reliable commands emitted during
+        // this wave before starting the next.
+        for _ in 0..3 {
+            for c in &mut clients {
+                c.send_packet(None);
+            }
+            *now += Duration::from_millis(50);
+            *level_time_ms += 50;
+            server.tick(50, *now).expect("ack tick");
+            for c in &mut clients {
+                c.poll();
+            }
         }
     }
 

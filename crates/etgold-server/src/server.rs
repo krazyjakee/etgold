@@ -6871,6 +6871,9 @@ fn entry_visible_in_pvs(
     view_area: i32,
     entry: &SnapshotEntityEntry,
 ) -> bool {
+    if world.num_clusters() == 0 && view_area < 0 {
+        return true;
+    }
     let valid_aabb = entry.absmin.x < entry.absmax.x
         && entry.absmin.y < entry.absmax.y
         && entry.absmin.z < entry.absmax.z;
@@ -8752,8 +8755,13 @@ mod tests {
         use etgold_bsp::{EgwBrushPlane, EgwCollisionBrush};
         use etgold_physics::CONTENTS_SOLID;
 
-        let mut manifest =
-            EgwManifest::parse("version = 1\nname = \"wall_test\"\n").expect("parse manifest");
+        let mut manifest = EgwManifest::parse(concat!(
+            "version = 1\n",
+            "name = \"wall_test\"\n",
+            "world_mins = [-2048.0, -2048.0, -512.0]\n",
+            "world_maxs = [2048.0, 2048.0, 1024.0]\n",
+        ))
+        .expect("parse manifest");
         // Solid wall across X = [180..220], Y = [-512..512], Z = [-128..512].
         let mins = [180.0, -512.0, -128.0];
         let maxs = [220.0, 512.0, 512.0];
@@ -9260,6 +9268,8 @@ mod tests {
         let store_path = FingerprintStore::default_store_path(&root);
         assert!(store_path.is_file(), "fp_ban must persist store to disk");
         server.shutdown(now);
+        // Drain any Netchan disconnect datagram sent by `server.shutdown` before reusing `sock`.
+        while sock.try_recv_from(&mut buf).unwrap().is_some() {}
 
         // Restarting a fresh server reloads the persisted ban and flags a matching reconnect (#82).
         let mut server2 = DedicatedServer::bind(cfg).expect("bind 2");
@@ -9278,10 +9288,15 @@ mod tests {
         sock.send_to(&build_getchallenge(), server2.local_addr())
             .unwrap();
         server2.tick(50, t2).unwrap();
-        let (len, _) = sock
-            .recv_with_timeout(&mut buf, Duration::from_secs(1))
-            .unwrap()
-            .expect("challenge 2");
+        let (len, _) = loop {
+            let (len, from) = sock
+                .recv_with_timeout(&mut buf, Duration::from_secs(1))
+                .unwrap()
+                .expect("challenge 2");
+            if from == server2.local_addr() {
+                break (len, from);
+            }
+        };
         let ch2 = parse_challenge_response(&buf[..len]).unwrap().challenge;
         uinfo.set("challenge", &ch2.to_string()).unwrap();
         // Keep the connect packet in the same 16-byte length bucket regardless of random challenge
@@ -9590,7 +9605,10 @@ mod tests {
         let client = make_active_native_client(0, "Observer", 46200, now);
         server.state.set_client_slot(0, client);
 
+        // At 1500u (> NEAR_ENTITY_DISTANCE = 1024u), priority accumulates ~0.94/tick so 2 ticks
+        // cross the 1.0 emission threshold.
         server.send_client_messages(now);
+        server.send_client_messages(now + Duration::from_millis(25));
         assert!(
             server.state.clients[0]
                 .as_ref()
@@ -9614,6 +9632,7 @@ mod tests {
             .interest_state
             .clear();
         server.send_client_messages(now + Duration::from_millis(50));
+        server.send_client_messages(now + Duration::from_millis(75));
         assert!(
             !server.state.clients[0]
                 .as_ref()
@@ -9633,6 +9652,7 @@ mod tests {
                 .is_none()
         );
         server.send_client_messages(now + Duration::from_millis(100));
+        server.send_client_messages(now + Duration::from_millis(125));
         assert!(
             server.state.clients[0]
                 .as_ref()
@@ -9928,6 +9948,20 @@ mod tests {
             .expect("territory client sync");
         assert!(sync_val.starts_with("1|1|1|"), "got {sync_val}");
 
+        // Verify rally consumption before step 4's explosion at Axis HQ destroys colocated spawns.
+        let initial_rally_spawns =
+            server.territory_engine().unwrap().rally_points()[&0].remaining_spawns;
+        server
+            .state
+            .cvar_set_description(TERRITORY_HOST_EVENT_KEY, "rally_consumed:0");
+        server
+            .tick(50, now + Duration::from_millis(125))
+            .expect("tick rally consume");
+        assert_eq!(
+            server.territory_engine().unwrap().rally_points()[&0].remaining_spawns,
+            initial_rally_spawns - 1
+        );
+
         // 4. `construct_spawn` + `WP_PLIERS` proximity build + enemy sabotage destruction.
         // Start forward spawn in supplied region (slot 2 is Engineer at Axis HQ).
         server.execute_client_command(2, "construct_spawn", false, now);
@@ -9983,19 +10017,7 @@ mod tests {
                 .any(|c| c.contains("forward spawn in Axis Base was destroyed"))
         );
 
-        // 5. Rally consumption + `setspawnpt east` spawn + cut-off resupply blocking & restore.
-        let initial_rally_spawns =
-            server.territory_engine().unwrap().rally_points()[&0].remaining_spawns;
-        server
-            .state
-            .cvar_set_description(TERRITORY_HOST_EVENT_KEY, "rally_consumed:0");
-        server
-            .tick(50, now + Duration::from_millis(250))
-            .expect("tick rally consume");
-        assert_eq!(
-            server.territory_engine().unwrap().rally_points()[&0].remaining_spawns,
-            initial_rally_spawns - 1
-        );
+        // 5. `setspawnpt east` spawn + cut-off resupply blocking & restore.
 
         // Select supplied `east` spawn (`900 0 48`), reconnect slot 0 via `client_begin` at `east`,
         // then cut off `east` by neutralizing `mid` and verify `resupply` is blocked!

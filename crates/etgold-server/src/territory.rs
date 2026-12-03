@@ -3145,6 +3145,7 @@ mod tests {
 
         let cfg = TerritoryConfig {
             base_capture_rate_pct_per_sec: 50.0,
+            max_capture_rate_pct_per_sec: 50.0,
             dominance_hold_fraction: 0.0,
             ..Default::default()
         };
