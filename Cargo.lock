@@ -3102,6 +3102,7 @@ dependencies = [
 name = "etgold-server"
 version = "0.1.5"
 dependencies = [
+ "cc",
  "etgold-bsp",
  "etgold-cvar",
  "etgold-net",

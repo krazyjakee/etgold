@@ -307,7 +307,7 @@ pub fn ref_command(command: &str, args: &[&str]) -> String {
     out
 }
 
-/// Map names (`maps/<name>.bsp`) from VFS paths, sorted and deduplicated.
+/// Map names (`maps/<name>.bsp` and `maps/<name>.egw`) from VFS paths, sorted and deduplicated.
 #[must_use]
 pub fn map_names_from_paths<S: AsRef<str>>(paths: &[S]) -> Vec<String> {
     let mut maps: Vec<String> = paths
@@ -318,6 +318,7 @@ pub fn map_names_from_paths<S: AsRef<str>>(paths: &[S]) -> Vec<String> {
             let lower = file.to_ascii_lowercase();
             lower
                 .strip_suffix(".bsp")
+                .or_else(|| lower.strip_suffix(".egw"))
                 .filter(|n| !n.is_empty())
                 .map(str::to_owned)
         })
@@ -473,8 +474,17 @@ mod tests {
     #[test]
     fn map_and_campaign_lists() {
         assert_eq!(
-            map_names_from_paths(&["maps/oasis.bsp", "maps/Goldrush.bsp", "maps/oasis.bsp"]),
-            vec!["goldrush".to_owned(), "oasis".to_owned()]
+            map_names_from_paths(&[
+                "maps/oasis.bsp",
+                "maps/Goldrush.bsp",
+                "maps/tank_arena.egw",
+                "maps/oasis.bsp"
+            ]),
+            vec![
+                "goldrush".to_owned(),
+                "oasis".to_owned(),
+                "tank_arena".to_owned()
+            ]
         );
         let script = "{\n name \"North Africa\"\n shortname \"cmpgn_northafrica\"\n maps \"oasis;battery\"\n}\n";
         assert_eq!(

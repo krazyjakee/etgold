@@ -64,8 +64,9 @@ pub struct ServerClient {
     pub server_commands: Vec<String>,
     /// Highest client reliable command sequence executed (`lastClientCommand`).
     pub last_client_command: i32,
-    /// Client-to-server reliable command ring buffer (indexed by `seq & (MAX_RELIABLE_COMMANDS - 1)`).
-    pub client_commands: Vec<String>,
+    /// Client-to-server reliable command ring buffer (`seq & (MAX_RELIABLE_COMMANDS - 1)`),
+    /// storing exact raw sanitized wire bytes for `SV_Netchan_Encode` XOR scrambling.
+    pub client_commands: Vec<Vec<u8>>,
     /// Highest server message sequence acknowledged by the client (`deltaMessage`).
     pub delta_message: i32,
     /// `true` when the client requested an uncompressed snapshot (`clc_moveNoDelta` or reconnect).
@@ -122,7 +123,7 @@ impl ServerClient {
             reliable_sent: 0,
             server_commands: vec![String::new(); MAX_RELIABLE_COMMANDS],
             last_client_command: 0,
-            client_commands: vec![String::new(); MAX_RELIABLE_COMMANDS],
+            client_commands: vec![Vec::new(); MAX_RELIABLE_COMMANDS],
             delta_message: -1,
             force_no_delta: true,
             last_usercmd: UserCmd::default(),
@@ -187,23 +188,24 @@ impl ServerClient {
         self.server_commands[(seq as usize) & (MAX_RELIABLE_COMMANDS - 1)].as_bytes()
     }
 
-    /// Record a received client reliable command at `seq`.
+    /// Record a received client reliable command's raw wire bytes at `seq`.
     ///
     /// Returns `true` if `seq` is newer than [`Self::last_client_command`] and should be executed.
-    pub fn record_client_command(&mut self, seq: i32, command: String) -> bool {
+    pub fn record_client_command(&mut self, seq: i32, command: impl Into<Vec<u8>>) -> bool {
         if seq <= self.last_client_command {
             return false;
         }
         self.last_client_command = seq;
         let idx = (seq as usize) & (MAX_RELIABLE_COMMANDS - 1);
-        self.client_commands[idx] = command;
+        self.client_commands[idx] = command.into();
         true
     }
 
-    /// Lookup the most recent client reliable command string (for server-to-client XOR encoding).
+    /// Lookup the raw wire bytes of a recorded client reliable command (for server-to-client XOR
+    /// encoding via `SV_Netchan_Encode`).
     #[must_use]
     pub fn client_command_bytes(&self, seq: i32) -> &[u8] {
-        self.client_commands[(seq as usize) & (MAX_RELIABLE_COMMANDS - 1)].as_bytes()
+        &self.client_commands[(seq as usize) & (MAX_RELIABLE_COMMANDS - 1)]
     }
 
     /// Collect all unacknowledged server reliable commands as `(seq, &str)`.
@@ -330,6 +332,8 @@ impl ServerClient {
         self.pure_verified = false;
         self.delta_message = -1;
         self.force_no_delta = true;
+        self.last_usercmd = UserCmd::default();
+        self.last_raw_usercmd_time = 0;
         self.download = None;
         self.timing_guard = ClientTimingGuard::new(0);
         self.snapshot_ring.fill(None);
@@ -349,4 +353,112 @@ pub fn detect_client_profile(userinfo: &InfoString) -> ProtocolProfile {
         return ProtocolProfile::EtLegacy;
     }
     ProtocolProfile::Et260b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use etgold_net::{
+        MsgReader, ServerEvent, SnapshotHistory, netchan_decode_from_header, parse_server_message,
+    };
+
+    fn make_etlegacy_client(now: Instant) -> ServerClient {
+        let mut userinfo = InfoString::new();
+        userinfo.set("name", "TestPlayer").unwrap();
+        userinfo.set("etVersion", "ET Legacy v2.83").unwrap();
+        ServerClient::new_connected(
+            0,
+            SocketAddr::from(([127, 0, 0, 1], 27961)),
+            27961,
+            0x1357_9BDF,
+            userinfo,
+            now,
+        )
+    }
+
+    #[test]
+    fn reset_for_map_change_clears_usercmd_clock_and_state() {
+        let now = Instant::now();
+        let mut client = make_etlegacy_client(now);
+        client.state = ClientSlotState::Active;
+        client.gamestate_sent = true;
+        client.pure_verified = true;
+        client.delta_message = 42;
+        client.force_no_delta = false;
+        client.last_raw_usercmd_time = 123_456;
+        client.last_usercmd = UserCmd {
+            server_time: 123_456,
+            forward_move: 127,
+            ..UserCmd::default()
+        };
+
+        client.reset_for_map_change();
+
+        assert_eq!(client.state, ClientSlotState::Connected);
+        assert!(!client.gamestate_sent);
+        assert!(!client.pure_verified);
+        assert_eq!(client.delta_message, -1);
+        assert!(client.force_no_delta);
+        assert_eq!(client.last_raw_usercmd_time, 0);
+        assert_eq!(client.last_usercmd, UserCmd::default());
+    }
+
+    #[test]
+    fn raw_non_ascii_client_command_bytes_roundtrip_netchan_xor() {
+        let now = Instant::now();
+        let mut client = make_etlegacy_client(now);
+        assert_eq!(client.profile, ProtocolProfile::EtLegacy);
+
+        // Raw Latin-1/Windows-1252 wire bytes sent by an ET:Legacy client (`Jörg`).
+        let raw_client_cmd: &[u8] = b"userinfo \"\\name\\J\xf6rg\"";
+        assert!(client.record_client_command(1, raw_client_cmd.to_vec()));
+        assert!(!client.record_client_command(1, b"duplicate".to_vec()));
+        assert_eq!(client.client_command_bytes(1), raw_client_cmd);
+
+        client.queue_server_command("print \"hi\"\n").unwrap();
+        let datagrams = client
+            .build_outbound_datagrams(None, None, None, &BTreeMap::new())
+            .unwrap();
+
+        let mut client_chan = Netchan::new_client(27961);
+        let mut reassembled = None;
+        for dgram in &datagrams {
+            if let Some(pkt) = client_chan.process(dgram).unwrap() {
+                reassembled = Some(pkt);
+            }
+        }
+        let mut pkt = reassembled.expect("client netchan must reassemble server reply");
+        netchan_decode_from_header(
+            &mut pkt.payload,
+            client.challenge,
+            pkt.sequence,
+            client.profile.strip_high_ascii(),
+            |ack| {
+                assert_eq!(ack, 1);
+                raw_client_cmd
+            },
+        )
+        .unwrap();
+
+        let mut reader = MsgReader::new(&pkt.payload);
+        let mut server_cmd_seq = 0;
+        let mut history = SnapshotHistory::new();
+        let parsed = parse_server_message(
+            &mut reader,
+            pkt.sequence,
+            &mut server_cmd_seq,
+            &mut history,
+            client.profile,
+        )
+        .unwrap();
+        assert_eq!(parsed.reliable_acknowledge, 1);
+        assert_eq!(
+            parsed.events,
+            vec![ServerEvent::ServerCommand {
+                sequence: 1,
+                command: "print \"hi\"\n".to_owned(),
+                raw: b"print \"hi\"\n".to_vec(),
+            }]
+        );
+    }
 }

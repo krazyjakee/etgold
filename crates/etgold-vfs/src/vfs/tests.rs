@@ -287,3 +287,128 @@ fn priority_override_allows_glb_only_when_no_md3_exists() {
         .unwrap();
     assert_eq!(got.as_deref(), Some(b"solo-glb".as_slice()));
 }
+
+#[test]
+fn rekey_server_paks_computes_pure_checksums_without_locking_out_loose_files() {
+    let dir = TempVfsDir::new("rekey-server");
+    let pak_crc = dir.write_pk3("etmain/pak0.pk3", &[("maps/oasis.bsp", b"oasis-bsp-bytes")]);
+    fs::create_dir_all(dir.0.join("etmain/mapscripts")).unwrap();
+    fs::write(dir.0.join("etmain/mapscripts/oasis.script"), b"loose-script").unwrap();
+    fs::write(dir.0.join("etmain/shrubbot.cfg"), b"loose-cfg").unwrap();
+
+    let mut vfs = Vfs::mount(VfsConfig::new(&dir.0, "", "etmain")).unwrap();
+    let before_pure = vfs.paks()[0].pure_checksum;
+
+    // Simulate reading the map BSP before `rekey_server_paks` runs.
+    assert_eq!(vfs.read_bytes("maps/oasis.bsp").unwrap(), b"oasis-bsp-bytes");
+    assert_eq!(vfs.referenced_paks(), vec![pak_crc]);
+
+    let feed = 0x1357_2468_i32;
+    vfs.rekey_server_paks(feed);
+
+    assert!(!vfs.is_pure(), "server VFS must never enter client is_pure lockdown");
+    let after_pure = vfs.paks()[0].pure_checksum;
+    assert_ne!(after_pure, before_pure);
+
+    // Loose server files remain completely readable after rekeying.
+    assert_eq!(vfs.read_bytes("mapscripts/oasis.script").unwrap(), b"loose-script");
+    assert_eq!(vfs.read_bytes("shrubbot.cfg").unwrap(), b"loose-cfg");
+
+    // Existing pak read references survive rekeying with updated `pure_checksum`.
+    assert_eq!(vfs.referenced_paks(), vec![pak_crc]);
+    let ref_infos = vfs.referenced_pak_infos();
+    assert_eq!(ref_infos.len(), 1);
+    assert_eq!(ref_infos[0].checksum, pak_crc);
+    assert_eq!(ref_infos[0].pure_checksum, after_pure);
+
+    // Clearing references resets tracking without changing pure_checksums or pure mode.
+    vfs.clear_referenced_paks();
+    assert!(!vfs.is_pure());
+    assert!(vfs.referenced_paks().is_empty());
+    assert!(vfs.referenced_pak_infos().is_empty());
+    assert_eq!(vfs.paks()[0].pure_checksum, after_pure);
+}
+
+#[test]
+fn referenced_pak_infos_tracks_actual_reads_and_ignores_blacklisted_files() {
+    let dir = TempVfsDir::new("ref-tracking");
+    let stock_crc = dir.write_pk3(
+        "etmain/pak0.pk3",
+        &[
+            ("maps/oasis.bsp", b"oasis"),
+            ("scripts/oasis.arena", b"arena"),
+        ],
+    );
+    let multi_map_crc = dir.write_pk3(
+        "etmain/multi_assets.pk3",
+        &[
+            ("maps/bonus.bsp", b"bonus"),
+            ("models/custom/crate.md3", b"crate"),
+        ],
+    );
+    let _unread_crc = dir.write_pk3(
+        "etmain/unread_map.pk3",
+        &[
+            ("maps/unused.bsp", b"unused"),
+            ("scripts/unused.arena", b"arena"),
+        ],
+    );
+
+    let vfs = Vfs::mount(VfsConfig::new(&dir.0, "", "etmain")).unwrap();
+
+    // Reading blacklisted metadata files does not mark paks as referenced.
+    assert_eq!(vfs.read_bytes("scripts/unused.arena").unwrap(), b"arena");
+    assert!(vfs.referenced_pak_infos().is_empty());
+
+    // Reading a BSP and a model from a multi-map pack marks both paks as referenced.
+    assert_eq!(vfs.read_bytes("maps/oasis.bsp").unwrap(), b"oasis");
+    assert_eq!(vfs.read_bytes("models/custom/crate.md3").unwrap(), b"crate");
+
+    let ref_checksums: Vec<i32> = vfs
+        .referenced_pak_infos()
+        .into_iter()
+        .map(|p| p.checksum)
+        .collect();
+    // Search order in etmain is reverse-lexicographical (`pak0` before `multi_assets`).
+    assert_eq!(ref_checksums, vec![stock_crc, multi_map_crc]);
+}
+
+#[test]
+fn list_dirs_and_get_file_list_strip_prefix_and_support_slash_ext() {
+    let dir = TempVfsDir::new("list-dirs");
+    dir.write_pk3(
+        "etmain/pak0.pk3",
+        &[
+            ("scripts/cmpgn_centraleurope.campaign", b"cmpgn"),
+            ("scripts/oasis.arena", b"arena"),
+            ("models/players/temperate/allied/soldier.mdm", b"mdm"),
+            ("models/players/hud/head.md3", b"md3"),
+            ("models/players/direct_file.md3", b"file"),
+            ("autoexec.cfg", b"cfg"),
+        ],
+    );
+    fs::create_dir_all(dir.0.join("etmain/scripts")).unwrap();
+    fs::write(dir.0.join("etmain/scripts/custom.campaign"), b"loose").unwrap();
+    fs::create_dir_all(dir.0.join("etmain/models/players/arctic")).unwrap();
+    fs::create_dir_all(dir.0.join("etmain/dlcache")).unwrap();
+
+    let vfs = Vfs::mount(VfsConfig::new(&dir.0, &dir.0, "etmain")).unwrap();
+
+    // `get_file_list` strips leading `dir/` prefix.
+    assert_eq!(
+        vfs.get_file_list("scripts", Some(".campaign")).unwrap(),
+        vec!["cmpgn_centraleurope.campaign", "custom.campaign"]
+    );
+    assert_eq!(vfs.get_file_list("scripts/", Some("arena")).unwrap(), vec!["oasis.arena"]);
+    // Root directory leaves filenames intact.
+    assert_eq!(vfs.get_file_list("", Some("cfg")).unwrap(), vec!["autoexec.cfg"]);
+
+    // `ext == "/"` and `list_dirs` return immediate subdirectories across loose + pk3 layers.
+    assert_eq!(
+        vfs.get_file_list("models/players", Some("/")).unwrap(),
+        vec!["arctic", "hud", "temperate"]
+    );
+    assert_eq!(vfs.list_dirs("models/players/").unwrap(), vec!["arctic", "hud", "temperate"]);
+    // Root listing skips quarantined `dlcache`.
+    assert_eq!(vfs.list_dirs("").unwrap(), vec!["models", "scripts"]);
+}

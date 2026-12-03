@@ -28,6 +28,7 @@ pub mod pure;
 pub mod server;
 pub mod timing;
 pub mod vehicles;
+pub mod vote;
 pub mod world;
 
 pub use anticheat::{
@@ -82,5 +83,8 @@ pub use vehicles::{
     VEHICLE_ENTITY_BASE, VEHICLE_REPAIR_HP_PER_SEC, VEHICLE_REPAIR_RADIUS,
     VEHICLE_WEAPON_MAX_RANGE, VehicleAntilagSample, VehicleSoundEvent, VehicleSoundKind,
     VehicleSpawnDef, WP_PLIERS, parse_player_spawns, parse_vehicle_spawns,
+};
+pub use vote::{
+    CS_VOTE_NO, CS_VOTE_STRING, CS_VOTE_TIME, CS_VOTE_YES, CallVoteManager, VOTE_DURATION_MS,
 };
 pub use world::{ServerWorld, tokenize_entity_string};

@@ -1,8 +1,9 @@
 //! `sv_pure 1`, server/demo and local map scoping: which mounted `.pk3`s are active, plus the
 //! pure-checksum (`cp`) handshake built from the paks referenced so far.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 use super::loose::resolve_loose_file;
 use super::pk3::Pk3Layer;
@@ -97,6 +98,53 @@ impl Vfs {
         self.rebuild_active_pk3_indices();
     }
 
+    /// Recomputes `pure_checksum` on every mounted `.pk3` using `checksum_feed` for a dedicated
+    /// server without enabling client-side `sv_pure 1` filtering (`self.is_pure` stays `false`).
+    ///
+    /// Unlike [`Self::set_pure_server_with_referenced`], loose files (maps, mapscripts, Lua
+    /// scripts, configs, admin/bot data) remain readable on the server and existing pak read
+    /// references are preserved with updated `pure_checksum` values.
+    pub fn rekey_server_paks(&mut self, checksum_feed: i32) {
+        let feed = checksum_feed as u32;
+        let prev_referenced = self.referenced_paks();
+        for pak in &mut self.pk3_layers {
+            pak.info.pure_checksum = com_block_checksum_key(&pak.crc_bytes, feed) as i32;
+        }
+        if let Ok(mut pure) = self.pure.write() {
+            pure.set_pure_server_with_referenced(feed, &[], &[], &[]);
+            for &checksum in &prev_referenced {
+                if let Some(pak) = self.pk3_layers.iter().find(|p| p.info.checksum == checksum) {
+                    pure.record_referenced_pak(pak.info.checksum, pak.info.pure_checksum);
+                }
+            }
+        }
+        self.is_pure = false;
+        self.server_scoped = false;
+        self.server_referenced_paks.clear();
+        self.active_map_bsp = None;
+        self.rebuild_active_pk3_indices();
+        self.rebuild_pure_pk3_indices();
+    }
+
+    /// Clears all tracked pak read references without modifying `sv_pure` mode or `checksum_feed`
+    /// (`FS_ClearPakReferences`).
+    pub fn clear_referenced_paks(&self) {
+        if let Ok(mut pure) = self.pure.write() {
+            let feed = pure.checksum_feed();
+            let sv_paks = pure.sv_paks().to_vec();
+            let sv_pak_names = pure.sv_pak_names().to_vec();
+            let sv_referenced = pure.sv_referenced_paks().to_vec();
+            pure.set_pure_server_with_referenced(feed, &sv_paks, &sv_pak_names, &sv_referenced);
+            for pak in &self.pk3_layers {
+                pak.referenced.store(false, Ordering::Release);
+            }
+        } else {
+            for pak in &self.pk3_layers {
+                pak.referenced.store(false, Ordering::Release);
+            }
+        }
+    }
+
     /// Returns `true` if `sv_pure 1` enforcement is currently active.
     #[must_use]
     pub fn is_pure(&self) -> bool {
@@ -186,6 +234,24 @@ impl Vfs {
             .unwrap_or_default()
     }
 
+    /// Snapshot of non-quarantined, non-client-managed `.pk3` archives actually read since mount
+    /// or the last [`Self::clear_referenced_paks`], deduplicated by checksum in W:ET search-path
+    /// precedence order (`FS_ReferencedPakChecksums` / `FS_ReferencedPakNames`).
+    #[must_use]
+    pub fn referenced_pak_infos(&self) -> Vec<PakInfo> {
+        let mut seen = HashSet::new();
+        self.pk3_layers
+            .iter()
+            .filter(|p| {
+                !p.quarantined
+                    && !p.is_client_managed
+                    && p.referenced.load(Ordering::Acquire)
+                    && seen.insert(p.info.checksum)
+            })
+            .map(|p| p.info.clone())
+            .collect()
+    }
+
     /// Space-separated `pure_checksum` values of referenced paks.
     #[must_use]
     pub fn referenced_pak_pure_checksums(&self) -> String {
@@ -266,13 +332,16 @@ impl Vfs {
     ) -> Vec<bool> {
         let map_scoping = active_map_bsp.is_some() || !referenced_paks.is_empty();
         let regular_has_map = active_map_bsp.is_some_and(|bsp| {
-            self.dir_layers
+            let egw = bsp.strip_suffix(".bsp").map(|stem| format!("{stem}.egw"));
+            self.dir_layers.iter().any(|dir| {
+                resolve_loose_file(dir, bsp).is_some()
+                    || egw
+                        .as_deref()
+                        .is_some_and(|e| resolve_loose_file(dir, e).is_some())
+            }) || self
+                .pk3_layers
                 .iter()
-                .any(|dir| resolve_loose_file(dir, bsp).is_some())
-                || self
-                    .pk3_layers
-                    .iter()
-                    .any(|pk3| !pk3.quarantined && pk3.has_map(bsp))
+                .any(|pk3| !pk3.quarantined && pk3.has_map(bsp))
         });
         let mut activated_quarantined_map = false;
         let mut mask = Vec::with_capacity(self.pk3_layers.len());
@@ -381,13 +450,17 @@ impl Vfs {
     }
 }
 
-/// Normalizes a map identifier (`"radar"`, `"maps/radar.bsp"`, `"MAPS\\Radar"`) into a canonical
-/// lowercase `"maps/<stem>.bsp"` VFS path, rejecting empty or traversal names.
+/// Normalizes a map identifier (`"radar"`, `"maps/radar.bsp"`, `"maps/tank_arena.egw"`,
+/// `"MAPS\\Radar"`) into a canonical lowercase `"maps/<stem>.bsp"` VFS key used for map scoping
+/// (matching both `.bsp` and `.egw` archives), rejecting empty or traversal names.
 fn normalize_map_bsp_path(map_name: &str) -> Option<String> {
     let trimmed = map_name.trim().replace('\\', "/");
     let lower = trimmed.to_ascii_lowercase();
     let stripped = lower.strip_prefix("maps/").unwrap_or(&lower);
-    let stem = stripped.strip_suffix(".bsp").unwrap_or(stripped);
+    let stem = stripped
+        .strip_suffix(".bsp")
+        .or_else(|| stripped.strip_suffix(".egw"))
+        .unwrap_or(stripped);
     if stem.is_empty() || stem.contains('/') || stem.contains("..") || stem.contains('\0') {
         return None;
     }

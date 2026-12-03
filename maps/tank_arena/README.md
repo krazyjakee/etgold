@@ -43,18 +43,25 @@ cargo run -p etgold-modkit -- build --out dist/ maps/tank_arena
 ```
 
 `maps/tank_arena/` has no `pack.toml`: `build` recognises it as a built-in procedurally generated
-world and writes `dist/tank_arena.pk3` (the `.egw` manifest, its `EHF1` heightfield and the
-original tank / transport truck `.glb` models).
+world and writes `dist/tank_arena.pk3` (the `.egw` manifest, its `EHF1` heightfield,
+`scripts/tank_arena.arena` for map voting, and the original tank / transport truck `.glb` models).
 
 ## Playing Tank Arena
 
 1. Put `tank_arena.pk3` in the `etmain/` of the dedicated server's homepath and of every client
    (or let clients download it).
-2. Start the dedicated server (Classic vs Native mode and the built-in vehicle game host are selected automatically from the loaded map):
+2. Start the dedicated server directly on `tank_arena` **or** on any Classic map with map voting
+   enabled (`+set g_gametype 6` or `callvote map tank_arena` — Classic vs Native mode and the
+   built-in vehicle game host are selected automatically from the loaded map):
 
    ```bash
    cargo run --release -p etgold-server --bin etgold-ded -- +map tank_arena
    ```
+
+   With `tank_arena.pk3` in `etmain/`, `tank_arena` automatically appears in `etgold-ded`'s
+   end-of-round Map Vote (`g_gametype 6`) and in-game **Esc -> Vote -> Map** (`callvote map
+   tank_arena`), and players on `tank_arena` can `callvote map <name>` to vote back to any other
+   installed map.
 
 3. Connect with `etgold-client` (`connect 127.0.0.1`). Players alternate Axis / Allies (`team
    axis` / `team allies` switches) and spawn beside their motor pool.

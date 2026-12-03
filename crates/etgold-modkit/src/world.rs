@@ -388,6 +388,10 @@ pub fn compile_tank_arena() -> Result<CompiledWorld, String> {
     };
 
     let mut compiled = compile_world(&input)?;
+    compiled.extra_files.push((
+        "scripts/tank_arena.arena".to_owned(),
+        TANK_ARENA_ARENA_SCRIPT.as_bytes().to_vec(),
+    ));
     for bundle in build_all_vehicle_glbs()? {
         compiled
             .extra_files
@@ -398,6 +402,23 @@ pub fn compile_tank_arena() -> Result<CompiledWorld, String> {
     }
     Ok(compiled)
 }
+
+/// W:ET / ET:Legacy `.arena` metadata bundled in `tank_arena.pk3` so `etgold-ded` map voting
+/// (`GT_WOLF_MAPVOTE` and `callvote map tank_arena`) and the client debriefing UI show the map's
+/// display name and briefing.
+const TANK_ARENA_ARENA_SCRIPT: &str = "{\n\
+    map             \"tank_arena\"\n\
+    longname        \"Tank Arena\"\n\
+    type            \"wolfmp wolfsw wolflms\"\n\
+    timelimit       20\n\
+    axisRespawnTime     15\n\
+    alliedRespawnTime   15\n\
+    briefing        \"ETGold large-scale armored proving ground with opposing Axis and Allies motor pools, hull-down ridges, and drivable tanks and transport trucks.\"\n\
+    axiswintext     \"Axis armor controls the arena.\"\n\
+    alliedwintext   \"Allied armor controls the arena.\"\n\
+    mapposition_x   500\n\
+    mapposition_y   500\n\
+}\n";
 
 /// Deterministic Z-up elevation function for the original **Tank Arena** bowl.
 #[must_use]
@@ -583,6 +604,12 @@ mod tests {
         assert_eq!(report.pk3, out.join("tank_arena.pk3"));
         assert!(report.pk3.is_file());
         assert!(report.entries.iter().any(|e| e == "maps/tank_arena.egw"));
+        assert!(
+            report
+                .entries
+                .iter()
+                .any(|e| e == "scripts/tank_arena.arena")
+        );
         assert!(
             report
                 .entries

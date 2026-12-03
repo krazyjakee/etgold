@@ -38,6 +38,7 @@ use etgold_physics::{
 use glam::Vec3;
 
 use crate::error::ServerError;
+use crate::vote::CallVoteManager;
 use crate::game_abi::{GameEngineBridge, GameHost};
 use crate::interest::{EntityTeam, TrackedEntity, quantize_out_of_sight_sound_origin};
 use crate::timing::{MAX_ANTILAG_REWIND_MS, native_pmove_config};
@@ -697,6 +698,7 @@ pub struct NativeVehicleGameHost {
     vmove_config: VmoveConfig,
     last_frame_time: i32,
     sound_events: Vec<VehicleSoundEvent>,
+    votes: CallVoteManager,
 }
 
 impl Default for NativeVehicleGameHost {
@@ -718,6 +720,7 @@ impl NativeVehicleGameHost {
             vmove_config: VmoveConfig::default(),
             last_frame_time: 0,
             sound_events: Vec::new(),
+            votes: CallVoteManager::default(),
         }
     }
 
@@ -1364,6 +1367,7 @@ impl GameHost for NativeVehicleGameHost {
         }
         self.players.clear();
         self.sound_events.clear();
+        self.votes.reset(engine);
         self.last_frame_time = level_time;
 
         let ent_str = engine.collision_world().entity_string().to_owned();
@@ -1388,6 +1392,8 @@ impl GameHost for NativeVehicleGameHost {
         }
         self.players.clear();
         self.sound_events.clear();
+        self.last_frame_time = 0;
+        self.votes.clear_local();
     }
 
     fn client_connect(
@@ -1411,7 +1417,7 @@ impl GameHost for NativeVehicleGameHost {
             EntityTeam::Allies
         };
         let (spawn_origin, yaw_deg) = self.pick_spawn_for(client_num, team);
-        let now = engine.milliseconds();
+        let now = self.last_frame_time;
         let target_angles = Vec3::new(0.0, yaw_deg, 0.0);
         let (delta_wire, delta_deg) = compute_delta_angles(target_angles, [0; 3]);
         let pm_ps = PmovePlayerState {
@@ -1478,6 +1484,8 @@ impl GameHost for NativeVehicleGameHost {
         if let Ok(offset) = u16::try_from(client_num) {
             engine.set_configstring(CS_PLAYERS + offset, "");
         }
+        self.votes
+            .client_disconnected(client_num, self.players.len(), engine);
         Ok(())
     }
 
@@ -1486,6 +1494,14 @@ impl GameHost for NativeVehicleGameHost {
         client_num: i32,
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
+        if self.votes.handle_client_command(
+            client_num,
+            self.players.len(),
+            self.last_frame_time,
+            engine,
+        ) {
+            return Ok(());
+        }
         let cmd = engine.argv(0);
         if cmd.eq_ignore_ascii_case("seat") {
             // `seat <N>` is 1-based like the seat list on the vehicle HUD; bare `seat` cycles
@@ -1848,6 +1864,7 @@ impl GameHost for NativeVehicleGameHost {
         }
 
         self.sync_seated_player_transforms();
+        self.votes.tick(level_time, self.players.len(), engine);
         Ok(())
     }
 
@@ -2200,6 +2217,46 @@ mod tests {
         assert_eq!(
             truck.health,
             vehicle_spec(VehicleType::TransportTruck).max_health
+        );
+    }
+
+    #[test]
+    fn client_begin_seeds_clocks_from_level_time_not_process_uptime() {
+        let mut bridge = TestBridge::new(tank_arena_test_world());
+        // Simulate a long-running server after a map change: process uptime is far ahead of
+        // the freshly reset map level_time.
+        bridge.now_ms = 600_000;
+
+        let mut host = NativeVehicleGameHost::new();
+        host.init(100, 7, false, &mut bridge).expect("init");
+        host.run_frame(200, &mut bridge).expect("settle frame");
+        host.client_begin(0, &mut bridge).expect("client_begin");
+
+        let player = host.players.get(&0).expect("player 0");
+        assert_eq!(player.pm_ps.command_time, 200);
+        assert_eq!(player.wire_ps.command_time, 200);
+        assert_eq!(player.next_personal_fire_ms, 200);
+        assert_eq!(player.last_cmd_time, 200);
+
+        let start_x = player.wire_ps.origin.x;
+        for step in 1..=5 {
+            let t = 200 + step * 50;
+            bridge.cmds.insert(
+                0,
+                UserCmd {
+                    server_time: t,
+                    forward_move: 127,
+                    angles: [0, angle2short(0.0) as i32, 0],
+                    ..Default::default()
+                },
+            );
+            host.client_think(0, &mut bridge).expect("client_think");
+        }
+        let moved_ps = host.client_player_state(0);
+        assert_eq!(moved_ps.command_time, 450);
+        assert!(
+            moved_ps.origin.x > start_x + 1.0,
+            "player must move immediately when level_time < engine.milliseconds()"
         );
     }
 }

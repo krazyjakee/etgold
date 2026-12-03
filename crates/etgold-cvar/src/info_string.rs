@@ -8,6 +8,9 @@ use crate::error::CvarError;
 
 /// Maximum serialized byte length of an idTech3 `InfoString` (`MAX_INFO_STRING`).
 pub const MAX_INFO_STRING: usize = 1024;
+/// Maximum buffer size of a big idTech3 `InfoString` (`BIG_INFO_STRING`, used for
+/// `CS_SYSTEMINFO` and `MSG_WriteBigString` / `MSG_ReadBigString`).
+pub const BIG_INFO_STRING: usize = 8192;
 
 /// A key-value map serialized in Quake / idTech3 `\key\val\key2\val2` wire format.
 ///
@@ -64,7 +67,20 @@ impl InfoString {
     /// empty keys, or unpaired trailing keys.
     #[must_use]
     pub fn validate(s: &str) -> bool {
-        if s.len() > MAX_INFO_STRING {
+        Self::validate_bounded(s, MAX_INFO_STRING)
+    }
+
+    /// Validates a serialized wire `InfoString` against [`BIG_INFO_STRING`] (`BIG_INFO_STRING - 1`
+    /// non-NUL wire bytes, matching `MSG_WriteBigString` and C `Info_SetValueForKey_Big`).
+    #[must_use]
+    pub fn validate_big(s: &str) -> bool {
+        Self::validate_bounded(s, BIG_INFO_STRING - 1)
+    }
+
+    /// Validates a serialized wire `InfoString` with a caller-supplied maximum byte length.
+    #[must_use]
+    pub fn validate_bounded(s: &str, max_len: usize) -> bool {
+        if s.len() > max_len {
             return false;
         }
         if s.contains(['"', ';']) {
@@ -134,6 +150,18 @@ impl InfoString {
     /// Sets or updates a key-value pair, rejecting invalid characters (`\`, `"`, `;`)
     /// and enforcing [`MAX_INFO_STRING`].
     pub fn set(&mut self, key: &str, val: &str) -> Result<(), CvarError> {
+        self.set_bounded(key, val, MAX_INFO_STRING)
+    }
+
+    /// Sets or updates a key-value pair under the [`BIG_INFO_STRING`] limit (`BIG_INFO_STRING - 1`
+    /// non-NUL wire bytes, matching `Info_SetValueForKey_Big` and `MSG_WriteBigString`).
+    pub fn set_big(&mut self, key: &str, val: &str) -> Result<(), CvarError> {
+        self.set_bounded(key, val, BIG_INFO_STRING - 1)
+    }
+
+    /// Sets or updates a key-value pair, rejecting invalid characters (`\`, `"`, `;`)
+    /// and enforcing `max_len` serialized wire bytes.
+    pub fn set_bounded(&mut self, key: &str, val: &str, max_len: usize) -> Result<(), CvarError> {
         if !Self::is_valid_key(key) {
             return Err(CvarError::InvalidInfoKey(key.to_string()));
         }
@@ -150,20 +178,20 @@ impl InfoString {
             .position(|(k, _)| k.eq_ignore_ascii_case(key))
         {
             let new_wire_len = self.wire_len - self.entries[idx].1.len() + val.len();
-            if new_wire_len > MAX_INFO_STRING {
+            if new_wire_len > max_len {
                 return Err(CvarError::InfoStringTooLong {
                     actual: new_wire_len,
-                    max: MAX_INFO_STRING,
+                    max: max_len,
                 });
             }
             val.clone_into(&mut self.entries[idx].1);
             self.wire_len = new_wire_len;
         } else {
             let new_wire_len = self.wire_len + 2 + key.len() + val.len();
-            if new_wire_len > MAX_INFO_STRING {
+            if new_wire_len > max_len {
                 return Err(CvarError::InfoStringTooLong {
                     actual: new_wire_len,
-                    max: MAX_INFO_STRING,
+                    max: max_len,
                 });
             }
             self.entries.push((key.to_string(), val.to_string()));
@@ -242,6 +270,120 @@ impl fmt::Display for InfoString {
             f.write_str(v)?;
         }
         Ok(())
+    }
+}
+
+/// An idTech3 `InfoString` builder bounded by [`BIG_INFO_STRING`] (`8192` bytes including NUL,
+/// i.e. up to `8191` serialized wire bytes) for `CS_SYSTEMINFO` (`Info_SetValueForKey_Big`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct BigInfoString(InfoString);
+
+impl BigInfoString {
+    /// Creates an empty `BigInfoString`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(InfoString::new())
+    }
+
+    /// Validates a serialized wire `BigInfoString` (`<= BIG_INFO_STRING - 1` wire bytes).
+    #[must_use]
+    pub fn validate(s: &str) -> bool {
+        InfoString::validate_big(s)
+    }
+
+    /// Parses an idTech3 `\key\val\key2\val2` wire string into a `BigInfoString`.
+    #[must_use]
+    pub fn parse(s: &str) -> Self {
+        Self(InfoString::parse(s))
+    }
+
+    /// Looks up a value by key (ASCII case-insensitive).
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key)
+    }
+
+    /// Sets or updates a key-value pair, rejecting invalid characters (`\`, `"`, `;`) and
+    /// enforcing `BIG_INFO_STRING - 1` (8191) wire bytes so the NUL-terminated string always fits
+    /// in `MSG_WriteBigString`'s 8192-byte buffer.
+    pub fn set(&mut self, key: &str, val: &str) -> Result<(), CvarError> {
+        self.0.set_big(key, val)
+    }
+
+    /// Removes a key (ASCII case-insensitive), returning its previous value if present.
+    pub fn remove(&mut self, key: &str) -> Option<String> {
+        self.0.remove(key)
+    }
+
+    /// Serializes this `BigInfoString` to `\key\val\key2\val2` wire format.
+    #[must_use]
+    pub fn to_wire_string(&self) -> String {
+        self.0.to_wire_string()
+    }
+
+    /// Returns the serialized byte length of this `BigInfoString`.
+    #[must_use]
+    pub fn wire_len(&self) -> usize {
+        self.0.wire_len()
+    }
+
+    /// Returns the number of key-value entries.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Returns `true` if there are no key-value entries.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Returns `true` if `key` is present (ASCII case-insensitive).
+    #[must_use]
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
+    /// Iterates over all `(key, value)` pairs in insertion order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter()
+    }
+
+    /// Removes all entries.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Borrows the underlying [`InfoString`].
+    #[must_use]
+    pub const fn as_info_string(&self) -> &InfoString {
+        &self.0
+    }
+
+    /// Consumes this wrapper and returns the underlying [`InfoString`].
+    #[must_use]
+    pub fn into_info_string(self) -> InfoString {
+        self.0
+    }
+}
+
+impl fmt::Display for BigInfoString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl From<InfoString> for BigInfoString {
+    fn from(info: InfoString) -> Self {
+        Self(info)
+    }
+}
+
+impl From<BigInfoString> for InfoString {
+    fn from(big: BigInfoString) -> Self {
+        big.0
     }
 }
 
@@ -410,5 +552,56 @@ mod tests {
 
         let overlong = format!(r"\a\{}", "z".repeat(MAX_INFO_STRING));
         assert!(!InfoString::validate(&overlong));
+    }
+
+    #[test]
+    fn big_info_string_supports_systeminfo_over_1024_and_enforces_8192_cap() {
+        let mut big = BigInfoString::new();
+        let pak_list = (0..120)
+            .map(|i| format!("-123456{i:03}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let pak_names = (0..120)
+            .map(|i| format!("custom_map_pack_{i:03}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        big.set("sv_serverid", "42").unwrap();
+        big.set("sv_pure", "1").unwrap();
+        big.set("sv_paks", &pak_list).unwrap();
+        big.set("sv_pakNames", &pak_names).unwrap();
+
+        let wire = big.to_wire_string();
+        assert!(wire.len() > MAX_INFO_STRING);
+        assert!(wire.len() < BIG_INFO_STRING);
+        assert!(BigInfoString::validate(&wire));
+        assert!(!InfoString::validate(&wire));
+        assert_eq!(BigInfoString::parse(&wire).get("sv_pakNames"), Some(pak_names.as_str()));
+
+        // Exact `BIG_INFO_STRING - 1` (8191) byte fit succeeds, 8192 fails cleanly.
+        let mut exact = BigInfoString::new();
+        let max_val = "x".repeat(BIG_INFO_STRING - 1 - 3);
+        exact.set("k", &max_val).unwrap();
+        assert_eq!(exact.wire_len(), BIG_INFO_STRING - 1);
+        assert!(BigInfoString::validate(&exact.to_wire_string()));
+
+        let err = exact.set("b", "1").unwrap_err();
+        assert_eq!(
+            err,
+            CvarError::InfoStringTooLong {
+                actual: BIG_INFO_STRING - 1 + 4,
+                max: BIG_INFO_STRING - 1,
+            }
+        );
+
+        let too_big = "x".repeat(BIG_INFO_STRING - 3);
+        let err = exact.set("k", &too_big).unwrap_err();
+        assert_eq!(
+            err,
+            CvarError::InfoStringTooLong {
+                actual: BIG_INFO_STRING,
+                max: BIG_INFO_STRING - 1,
+            }
+        );
     }
 }

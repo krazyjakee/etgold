@@ -35,9 +35,9 @@ pub(super) struct Pk3Layer {
     /// them), but remain inactive in unpure / menu sessions unless explicitly activated by a
     /// server's pak manifest or a matching local map scope.
     pub(super) quarantined: bool,
-    /// `true` when this archive ships at least one `maps/<name>.bsp`, is not one of the stock
-    /// W:ET base paks (`etmain/pak0..pak2`, `etmain/mp_bin`), and does not ship a root-level
-    /// game/UI module (`cgame`, `ui`, `qagame`).
+    /// `true` when this archive ships at least one `maps/<name>.bsp` or `maps/<name>.egw`, is not
+    /// one of the stock W:ET base paks (`etmain/pak0..pak2`, `etmain/mp_bin`), and does not ship a
+    /// root-level game/UI module (`cgame`, `ui`, `qagame`).
     pub(super) is_custom_map_pak: bool,
     /// `true` for the four non-quarantined stock base W:ET archives in `etmain/`
     /// (`pak0..pak2`, `mp_bin`).
@@ -58,10 +58,18 @@ pub(super) struct Pk3Layer {
 }
 
 impl Pk3Layer {
-    /// Returns `true` if this archive contains the normalized map BSP path (e.g. `"maps/radar.bsp"`).
+    /// Returns `true` if this archive contains the normalized map path (`"maps/<stem>.bsp"` or
+    /// its ETGold World counterpart `"maps/<stem>.egw"`).
     #[inline]
     pub(super) fn has_map(&self, norm_map_bsp: &str) -> bool {
-        self.entries.contains_key(norm_map_bsp)
+        if self.entries.contains_key(norm_map_bsp) {
+            return true;
+        }
+        if let Some(prefix) = norm_map_bsp.strip_suffix(".bsp") {
+            let egw = format!("{prefix}.egw");
+            return self.entries.contains_key(&egw);
+        }
+        false
     }
 
     /// Returns `true` if this archive belongs to base `etmain` stock or client-managed assets
@@ -96,12 +104,15 @@ fn is_stock_id_pak(game_dir: &str, pak_name: &str) -> bool {
         )
 }
 
-/// Returns `true` if `normalized_entry` is a direct `maps/<stem>.bsp` map file.
+/// Returns `true` if `normalized_entry` is a direct `maps/<stem>.bsp` or `maps/<stem>.egw` map
+/// file.
 #[inline]
-fn is_direct_map_bsp(normalized_entry: &str) -> bool {
-    normalized_entry
-        .strip_prefix("maps/")
-        .is_some_and(|rest| !rest.is_empty() && !rest.contains('/') && rest.ends_with(".bsp"))
+fn is_direct_map_file(normalized_entry: &str) -> bool {
+    normalized_entry.strip_prefix("maps/").is_some_and(|rest| {
+        !rest.is_empty()
+            && !rest.contains('/')
+            && (rest.ends_with(".bsp") || rest.ends_with(".egw"))
+    })
 }
 
 /// Returns `true` if `normalized_entry` is an archive-root `cgame`, `ui`, or `qagame` module.
@@ -191,7 +202,7 @@ pub(super) fn index_pk3(
                 );
             }
             Ok(normalized) => {
-                if is_direct_map_bsp(&normalized) {
+                if is_direct_map_file(&normalized) {
                     has_map_bsp = true;
                 }
                 if is_root_module_entry(&normalized) {

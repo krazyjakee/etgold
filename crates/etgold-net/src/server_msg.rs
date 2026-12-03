@@ -202,8 +202,15 @@ pub struct ClientMessage {
     pub message_acknowledge: i32,
     /// Last reliable server command sequence acknowledged by the client.
     pub reliable_acknowledge: i32,
-    /// Reliable client commands `(sequence, command)` carried in this packet.
+    /// Reliable client commands `(sequence, command)` decoded for command dispatch.
     pub reliable_commands: Vec<(i32, String)>,
+    /// Exact raw sanitized wire bytes `(sequence, raw_bytes)` for each `clc_clientCommand`
+    /// (1:1 parallel with [`Self::reliable_commands`]).
+    ///
+    /// Pass these raw bytes (not UTF-8 decoded `String`s) into [`encode_server_message`] /
+    /// [`build_server_message`] so non-ASCII Latin-1/Windows-1252 bytes match the client's
+    /// 1-byte command buffer during Netchan XOR scrambling (`SV_Netchan_Encode`).
+    pub reliable_command_bytes: Vec<(i32, Vec<u8>)>,
     /// Delta-decoded `usercmd_t` input frames carried in `clc_move` / `clc_moveNoDelta`.
     pub usercmds: Vec<UserCmd>,
     /// `true` for `ClcOp::Move` (delta snapshot allowed), `false` for `ClcOp::MoveNoDelta` or no
@@ -238,6 +245,7 @@ where
     let reliable_acknowledge = reader.read_long()?;
 
     let mut reliable_commands = Vec::new();
+    let mut reliable_command_bytes = Vec::new();
     let mut usercmds = Vec::new();
     let mut delta_move = false;
 
@@ -261,8 +269,10 @@ where
                     )));
                 }
                 let seq = reader.read_long()?;
-                let cmd = reader.read_string()?;
+                let raw = reader.read_string_bytes()?;
+                let cmd = etgold_vfs::decode_et_wire_text(&raw).into_owned();
                 reliable_commands.push((seq, cmd));
+                reliable_command_bytes.push((seq, raw));
             }
             ClcOp::Move | ClcOp::MoveNoDelta => {
                 delta_move = matches!(op, ClcOp::Move);
@@ -298,6 +308,7 @@ where
         message_acknowledge,
         reliable_acknowledge,
         reliable_commands,
+        reliable_command_bytes,
         usercmds,
         delta_move,
     })
@@ -1090,6 +1101,93 @@ mod tests {
                 assert_eq!(msg.reliable_acknowledge, 3);
                 assert_eq!(msg.events, vec![ServerEvent::Download(dl)]);
             }
+        }
+    }
+
+    #[test]
+    fn parse_client_message_preserves_raw_non_ascii_command_bytes_for_netchan_xor() {
+        let challenge = 0x2468_ACE0;
+        let checksum_feed = 12345;
+        let server_cmd = b"cs 0 \"\"";
+        // Raw Windows-1252/Latin-1 bytes as sent by legacy ET / ET:Legacy clients (`Jörg 100%`).
+        let wire_cmd: &[u8] = b"userinfo \"\\name\\J\xf6rg 100%\"";
+        let expected_etlegacy_raw: &[u8] = b"userinfo \"\\name\\J\xf6rg 100.\"";
+        let expected_et260b_raw: &[u8] = b"userinfo \"\\name\\J.rg 100.\"";
+
+        for (profile, expected_raw, expected_text) in [
+            (
+                ProtocolProfile::EtLegacy,
+                expected_etlegacy_raw,
+                "userinfo \"\\name\\Jörg 100.\"",
+            ),
+            (
+                ProtocolProfile::Et260b,
+                expected_et260b_raw,
+                "userinfo \"\\name\\J.rg 100.\"",
+            ),
+        ] {
+            let strip = profile.strip_high_ascii();
+            let mut w = MsgWriter::new(MAX_MSGLEN);
+            w.set_bitstream();
+            w.set_strip_high_ascii(strip);
+            w.write_long(7).unwrap();
+            w.write_long(1).unwrap();
+            w.write_long(0).unwrap();
+            w.write_byte(ClcOp::ClientCommand as u8).unwrap();
+            w.write_long(1).unwrap();
+            for &b in wire_cmd {
+                let sanitized = if (strip && (b & 0x80) != 0) || b == b'%' {
+                    b'.'
+                } else {
+                    b
+                };
+                w.write_byte(sanitized).unwrap();
+            }
+            w.write_byte(0).unwrap();
+            w.write_byte(ClcOp::Eof as u8).unwrap();
+            netchan_encode_from_header(w.as_bytes_mut(), challenge, strip, |_| server_cmd)
+                .unwrap();
+
+            let mut payload = w.into_bytes();
+            let parsed = parse_client_message(
+                &mut payload,
+                challenge,
+                checksum_feed,
+                profile,
+                |_| server_cmd.as_slice(),
+            )
+            .unwrap();
+
+            assert_eq!(parsed.reliable_commands, vec![(1, expected_text.to_owned())]);
+            assert_eq!(parsed.reliable_command_bytes, vec![(1, expected_raw.to_vec())]);
+
+            // Round-trip a server reply scrambled with `reliable_command_bytes` against a client
+            // that decodes using its original 1-byte raw buffer.
+            let mut peer = LoopbackPeer::new(challenge, profile, expected_raw);
+            let seq = peer.server_chan.outgoing_sequence;
+            let raw_bytes = &parsed.reliable_command_bytes[0].1;
+            let reply = build_server_message(
+                1,
+                &[(1, "print \"ok\"\n")],
+                None,
+                None,
+                None,
+                challenge,
+                seq,
+                profile,
+                |_| raw_bytes.as_slice(),
+            )
+            .unwrap();
+            let msg = peer.deliver(&reply);
+            assert_eq!(msg.reliable_acknowledge, 1);
+            assert_eq!(
+                msg.events,
+                vec![ServerEvent::ServerCommand {
+                    sequence: 1,
+                    command: "print \"ok\"\n".to_owned(),
+                    raw: b"print \"ok\"\n".to_vec(),
+                }]
+            );
         }
     }
 }

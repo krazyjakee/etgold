@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use super::loose::collect_loose_dir_files;
+use super::loose::{collect_loose_dir_files, collect_loose_subdirs};
 use super::pk3::Pk3Layer;
 use super::{LayerIndex, Vfs};
 use crate::error::VfsError;
@@ -64,8 +64,62 @@ impl Vfs {
         self.list_files_inner(dir, ext, true)
     }
 
-    /// List deduplicated, sorted `"maps/<name>.bsp"` paths available for map pickers, `/map`
-    /// completion, and Call Vote -> Map menus.
+    /// List deduplicated, sorted immediate subdirectory names directly inside `dir` across active
+    /// VFS layers (id Tech 3 `FS_GetFileList(..., "/")` semantics).
+    ///
+    /// Returned names are relative to `dir` (no leading `dir/` prefix and no trailing `/`).
+    /// Respects `sv_pure 1`, `dlcache` quarantine, and active map-pak scoping.
+    pub fn list_dirs(&self, dir: &str) -> Result<Vec<String>, VfsError> {
+        let norm_dir = normalize_vfs_dir(dir)?;
+        let mut results = BTreeSet::new();
+
+        if self.is_pure {
+            for &idx in &self.pure_pk3_indices {
+                let pk3 = &self.pk3_layers[idx];
+                results.extend(pk3.matching_subdirs(&norm_dir).map(str::to_owned));
+            }
+            return Ok(results.into_iter().collect());
+        }
+
+        for dir_layer in &self.dir_layers {
+            collect_loose_subdirs(&dir_layer.root, &norm_dir, &mut results)?;
+        }
+
+        for &idx in &self.active_pk3_indices {
+            let pk3 = &self.pk3_layers[idx];
+            results.extend(pk3.matching_subdirs(&norm_dir).map(str::to_owned));
+        }
+
+        Ok(results.into_iter().collect())
+    }
+
+    /// List deduplicated, sorted entries directly inside `dir` using canonical id Tech 3
+    /// `FS_GetFileList` semantics:
+    ///
+    /// - When `ext` is `Some("/")`, returns immediate subdirectory names directly beneath `dir`
+    ///   (equivalent to [`Self::list_dirs`]).
+    /// - Otherwise returns filenames directly inside `dir` with the leading normalized `dir/`
+    ///   prefix stripped (e.g. `"cmpgn_centraleurope.campaign"` instead of
+    ///   `"scripts/cmpgn_centraleurope.campaign"`).
+    /// - Respects `sv_pure 1`, `dlcache` quarantine, and active map-pak scoping.
+    pub fn get_file_list(&self, dir: &str, ext: Option<&str>) -> Result<Vec<String>, VfsError> {
+        if ext.is_some_and(|e| e.trim() == "/") {
+            return self.list_dirs(dir);
+        }
+        let norm_dir = normalize_vfs_dir(dir)?;
+        let files = self.list_files_inner(dir, ext, false)?;
+        if norm_dir.is_empty() {
+            return Ok(files);
+        }
+        let prefix = format!("{norm_dir}/");
+        Ok(files
+            .into_iter()
+            .map(|entry| entry.strip_prefix(&prefix).unwrap_or(&entry).to_owned())
+            .collect())
+    }
+
+    /// List deduplicated, sorted `"maps/<name>.bsp"` and `"maps/<name>.egw"` paths available for
+    /// map pickers, `/map` completion, and Call Vote -> Map menus.
     ///
     /// Unlike [`Self::list_files`], this intentionally looks past per-map asset scoping and
     /// `dlcache` quarantine:
@@ -80,15 +134,50 @@ impl Vfs {
             for &idx in &self.pure_all_pk3_indices {
                 let pk3 = &self.pk3_layers[idx];
                 results.extend(pk3.matching_entries("maps", Some(".bsp"), false).cloned());
+                results.extend(pk3.matching_entries("maps", Some(".egw"), false).cloned());
             }
             return Ok(results.into_iter().collect());
         }
 
         for dir_layer in &self.dir_layers {
             collect_loose_dir_files(&dir_layer.root, "maps", Some(".bsp"), false, &mut results)?;
+            collect_loose_dir_files(&dir_layer.root, "maps", Some(".egw"), false, &mut results)?;
         }
         for pk3 in &self.pk3_layers {
             results.extend(pk3.matching_entries("maps", Some(".bsp"), false).cloned());
+            results.extend(pk3.matching_entries("maps", Some(".egw"), false).cloned());
+        }
+        Ok(results.into_iter().collect())
+    }
+
+    /// List deduplicated, sorted normalized VFS file paths directly inside `dir`, looking past
+    /// active map-pak scoping (e.g. for `scripts/*.arena` map-vote metadata across all server
+    /// paks).
+    ///
+    /// - When `sv_pure 1` is active, scans every `sv_paks`-authorized pak on disk.
+    /// - When unpure, scans all loose directories and all indexed `.pk3` archives.
+    pub fn list_discoverable_files(
+        &self,
+        dir: &str,
+        ext: Option<&str>,
+    ) -> Result<Vec<String>, VfsError> {
+        let norm_dir = normalize_vfs_dir(dir)?;
+        let norm_ext = normalize_extension(ext);
+        let ext = norm_ext.as_deref();
+        let mut results = BTreeSet::new();
+        if self.is_pure {
+            for &idx in &self.pure_all_pk3_indices {
+                let pk3 = &self.pk3_layers[idx];
+                results.extend(pk3.matching_entries(&norm_dir, ext, false).cloned());
+            }
+            return Ok(results.into_iter().collect());
+        }
+
+        for dir_layer in &self.dir_layers {
+            collect_loose_dir_files(&dir_layer.root, &norm_dir, ext, false, &mut results)?;
+        }
+        for pk3 in &self.pk3_layers {
+            results.extend(pk3.matching_entries(&norm_dir, ext, false).cloned());
         }
         Ok(results.into_iter().collect())
     }
@@ -195,6 +284,12 @@ impl Pk3Layer {
             .filter(move |path| matches_dir_and_ext(path, dir, ext, recursive))
     }
 
+    fn matching_subdirs<'a>(&'a self, dir: &'a str) -> impl Iterator<Item = &'a str> {
+        self.entries
+            .keys()
+            .filter_map(move |path| immediate_subdir(path, dir))
+    }
+
     /// Entries directly inside `dir` (with extension `ext`) in central-directory order.
     fn entries_in_archive_order(&self, dir: &str, ext: Option<&str>) -> Vec<&String> {
         let mut entries: Vec<(&String, usize)> = self
@@ -251,4 +346,14 @@ fn matches_dir_and_ext(
         return false;
     }
     true
+}
+
+fn immediate_subdir<'a>(normalized_path: &'a str, norm_dir: &str) -> Option<&'a str> {
+    let remainder = if norm_dir.is_empty() {
+        normalized_path
+    } else {
+        normalized_path.strip_prefix(norm_dir)?.strip_prefix('/')?
+    };
+    let (subdir, _) = remainder.split_once('/')?;
+    (!subdir.is_empty()).then_some(subdir)
 }
