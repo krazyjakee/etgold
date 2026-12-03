@@ -65,11 +65,8 @@ use rows::*;
 use table::*;
 use view::*;
 
-/// Stock ET:Legacy browser filter, checkbox, and mod icons pre-registered for egui rendering.
+/// Stock ET:Legacy browser filter and mod icons pre-registered for egui rendering.
 const BROWSER_ICON_PATHS: &[&str] = &[
-    "ui/assets/check",
-    "ui/assets/check_no",
-    "ui/assets/check_not",
     "ui/assets/filter_map",
     "ui/assets/filter_emptyfull",
     "ui/assets/filter_pass",
@@ -230,14 +227,24 @@ pub fn render_main_menu_and_browser_system(
     let current_screen = *screen.get();
     row_cache.sync_validity(current_screen, browser.is_changed(), extras.is_changed());
 
+    // Invalidate cached egui TextureIds whenever `UiVfsImages` reloads (even off-screen, e.g. on
+    // a VFS remount while in-game) so returning to the browser never binds freed handles.
+    let ui_images_changed = assets.ui_images.as_ref().is_some_and(|u| u.is_changed());
+    if ui_images_changed {
+        textures.icons.clear();
+        textures.preview_map = None;
+        textures.preview_levelshot = None;
+        textures.explorer_map = None;
+        textures.explorer_levelshot = None;
+    }
+
     // Register egui textures (and lazily load selected map levelshot) before borrowing `ctx_mut()`.
     let mut explorer_levelshot: Option<(egui::TextureId, egui::Vec2)> = None;
     if current_screen == UiScreen::MainMenu && assets.map_explorer.open {
         let vfs = assets.session.as_deref().and_then(|s| s.vfs.as_ref());
         assets.map_explorer.scan_if_needed(vfs);
         let selected_map = assets.map_explorer.selected_map.as_deref();
-        let ui_images_changed = assets.ui_images.as_ref().is_some_and(|u| u.is_changed());
-        if textures.explorer_map.as_deref() != selected_map || ui_images_changed {
+        if textures.explorer_map.as_deref() != selected_map {
             textures.explorer_map = selected_map.map(str::to_owned);
             textures.explorer_levelshot = selected_map.and_then(|map_name| {
                 let vfs = vfs?;
@@ -251,9 +258,7 @@ pub fn render_main_menu_and_browser_system(
     } else if current_screen == UiScreen::ServerBrowser
         && let Some(ui_images_res) = assets.ui_images.as_mut()
     {
-        let ui_images_changed = ui_images_res.is_changed();
-        if (textures.icons.is_empty() || ui_images_changed) && !ui_images_res.is_empty() {
-            textures.icons.clear();
+        if textures.icons.is_empty() && !ui_images_res.is_empty() {
             let ui_images_ref = ui_images_res.as_ref();
             for &path in BROWSER_ICON_PATHS {
                 if let Some((tex, _)) = egui_texture(&mut contexts, ui_images_ref, path) {
@@ -267,7 +272,7 @@ pub fn render_main_menu_and_browser_system(
             .and_then(|sel| browser.servers.iter().find(|s| s.address == sel))
             .map(|srv| srv.map_name.as_str())
             .filter(|name| !name.is_empty() && *name != "?");
-        if textures.preview_map.as_deref() != selected_map || ui_images_changed {
+        if textures.preview_map.as_deref() != selected_map {
             textures.preview_map = selected_map.map(str::to_owned);
             textures.preview_levelshot = selected_map.and_then(|map_name| {
                 let vfs = assets.session.as_deref()?.vfs.as_deref()?;

@@ -786,18 +786,26 @@ pub fn update_menu_backdrop_system(
             vis.set_if_neq(Visibility::Hidden);
         }
 
-        // Logo is full-strength on the unobstructed Main Menu and a subtle watermark behind the
-        // Server Browser or any front-end center modal.
+        // Logo is full-strength on the unobstructed Main Menu, watermarked behind front-end center
+        // modals, and hidden on the Server Browser so filters and server rows stay legible.
         if *layer == BackdropLayer::Logo {
-            let center_modal_open = modals.any_center_modal_open();
-            let alpha = if on_main && !center_modal_open {
-                1.0
+            let show = on_main && ui_images.contains(&slot.path);
+            vis.set_if_neq(if show {
+                Visibility::Inherited
             } else {
-                WATERMARK_ALPHA
-            };
-            let desired_color = Color::srgba(1.0, 1.0, 1.0, alpha);
-            if img_node.color != desired_color {
-                img_node.color = desired_color;
+                Visibility::Hidden
+            });
+            if show {
+                let center_modal_open = modals.any_center_modal_open();
+                let alpha = if center_modal_open {
+                    WATERMARK_ALPHA
+                } else {
+                    1.0
+                };
+                let desired_color = Color::srgba(1.0, 1.0, 1.0, alpha);
+                if img_node.color != desired_color {
+                    img_node.color = desired_color;
+                }
             }
         }
 
