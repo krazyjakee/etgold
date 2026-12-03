@@ -271,15 +271,11 @@ impl ServerVehicle {
             return false;
         }
         let has_top_gunner = self.occupants.get(1).copied().flatten().is_some();
-        if !has_top_gunner
+        !(!has_top_gunner
             && spec.turret_slew_deg_per_sec > 0.0
             && (shortest_deg_delta(self.move_state.top_mg_yaw, self.move_state.turret_yaw).abs()
                 >= 0.1
-                || self.move_state.top_mg_pitch.abs() >= 0.1)
-        {
-            return false;
-        }
-        true
+                || self.move_state.top_mg_pitch.abs() >= 0.1))
     }
 
     /// Returns `true` when destroyed (wreck awaiting respawn).
@@ -2422,38 +2418,36 @@ impl GameHost for NativeVehicleGameHost {
                         self.fire_tank_top_mg(v_idx, client_num, server_time, world);
                     }
                 }
-                Some(SeatRole::Passenger) => {
-                    if attack_down {
-                        let can_fire = self
-                            .players
-                            .get(&client_num)
-                            .is_some_and(|p| server_time >= p.next_personal_fire_ms);
-                        if can_fire
-                            && let Some(pose) = vehicle_seat_world_transform(
-                                &self.vehicles[v_idx].move_state,
-                                binding.seat_index,
-                            )
-                        {
-                            if let Some(p) = self.players.get_mut(&client_num) {
-                                p.next_personal_fire_ms =
-                                    server_time.saturating_add(PASSENGER_WEAPON_INTERVAL_MS);
-                            }
-                            let (dir, _, _) = angle_vectors(aim_angles);
-                            let vehicle_ent = self.vehicles[v_idx].entity_num;
-                            let world = engine.collision_world();
-                            self.apply_hitscan_ray(
-                                client_num,
-                                vehicle_ent,
-                                pose.eye_origin,
-                                dir.normalize_or_zero(),
-                                PASSENGER_WEAPON_DAMAGE,
-                                server_time,
-                                world,
-                            );
+                Some(SeatRole::Passenger) if attack_down => {
+                    let can_fire = self
+                        .players
+                        .get(&client_num)
+                        .is_some_and(|p| server_time >= p.next_personal_fire_ms);
+                    if can_fire
+                        && let Some(pose) = vehicle_seat_world_transform(
+                            &self.vehicles[v_idx].move_state,
+                            binding.seat_index,
+                        )
+                    {
+                        if let Some(p) = self.players.get_mut(&client_num) {
+                            p.next_personal_fire_ms =
+                                server_time.saturating_add(PASSENGER_WEAPON_INTERVAL_MS);
                         }
+                        let (dir, _, _) = angle_vectors(aim_angles);
+                        let vehicle_ent = self.vehicles[v_idx].entity_num;
+                        let world = engine.collision_world();
+                        self.apply_hitscan_ray(
+                            client_num,
+                            vehicle_ent,
+                            pose.eye_origin,
+                            dir.normalize_or_zero(),
+                            PASSENGER_WEAPON_DAMAGE,
+                            server_time,
+                            world,
+                        );
                     }
                 }
-                None => {}
+                _ => {}
             }
             return Ok(());
         }

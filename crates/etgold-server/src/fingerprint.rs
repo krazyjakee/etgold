@@ -1281,7 +1281,7 @@ fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     let hex = sha256_hex(data);
     let bytes = hex.as_bytes();
     let mut out = [0u8; 32];
-    for (dst, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+    for (dst, pair) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
         *dst = (hex_nibble(pair[0]) << 4) | hex_nibble(pair[1]);
     }
     out
