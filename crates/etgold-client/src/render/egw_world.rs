@@ -37,6 +37,7 @@ pub mod atmosphere;
 pub mod lod;
 pub mod props;
 pub mod terrain_material;
+pub mod terrain_normals;
 
 pub use lod::{
     EgwInstanceLodFrame, EgwInstanceLodStats, EgwInstanceLodTable, InstanceLodChoice,
@@ -67,6 +68,17 @@ pub struct EgwRenderBudget {
     /// Server-enforced minimum view distance for `gameplay_occluder` geometry (fairness rule §6.2:
     /// low settings never reveal more than high settings).
     pub min_occluder_distance: f32,
+    /// Draw distance for props with a cheap far representation (`lod_models` or an HLOD
+    /// cluster): their coarsest LOD stays drawn out to here (`0` = `cosmetic_cull_distance`), so
+    /// big worlds don't pop props inside the visible aerial haze (#85).
+    pub lod_prop_cull_distance: f32,
+    /// Cosmetic props whose bounding radius subtends less than this (radius / distance) cull as
+    /// sub-pixel clutter (`0` disables).
+    pub min_prop_view_angle: f32,
+    /// Partial, never-opaque aerial-perspective haze showing the whole world (`false`: a dense
+    /// linear haze turning opaque where cosmetic props cull, for `Low` / `Software` and whenever
+    /// the server enforces `sv_fogDist`).
+    pub aerial_haze: bool,
 }
 
 impl Default for EgwRenderBudget {
@@ -79,6 +91,9 @@ impl Default for EgwRenderBudget {
             impostor_switch_distance: 14_000.0,
             cosmetic_cull_distance: 24_000.0,
             min_occluder_distance: 16_000.0,
+            lod_prop_cull_distance: 0.0,
+            min_prop_view_angle: 0.0,
+            aerial_haze: false,
         }
     }
 }
@@ -100,6 +115,9 @@ impl EgwRenderBudget {
                 impostor_switch_distance: 18_000.0,
                 cosmetic_cull_distance: 28_000.0,
                 min_occluder_distance: 16_000.0,
+                lod_prop_cull_distance: 96_000.0,
+                min_prop_view_angle: 0.0012,
+                aerial_haze: true,
             },
             HardwareTier::Mid => Self {
                 max_resident_tiles: 32,
@@ -109,6 +127,9 @@ impl EgwRenderBudget {
                 impostor_switch_distance: 14_000.0,
                 cosmetic_cull_distance: 20_000.0,
                 min_occluder_distance: 16_000.0,
+                lod_prop_cull_distance: 72_000.0,
+                min_prop_view_angle: 0.002,
+                aerial_haze: true,
             },
             HardwareTier::Low => Self {
                 // 2012 reference class (GTX 650 / HD 7750 1 GB VRAM, Core i3-3220, 4 GB RAM).
@@ -119,6 +140,9 @@ impl EgwRenderBudget {
                 impostor_switch_distance: 6144.0,
                 cosmetic_cull_distance: 10_000.0,
                 min_occluder_distance: 16_000.0,
+                lod_prop_cull_distance: 0.0,
+                min_prop_view_angle: 0.003,
+                aerial_haze: false,
             },
             HardwareTier::Software => Self {
                 max_resident_tiles: 9,
@@ -128,6 +152,9 @@ impl EgwRenderBudget {
                 impostor_switch_distance: 4096.0,
                 cosmetic_cull_distance: 8000.0,
                 min_occluder_distance: 16_000.0,
+                lod_prop_cull_distance: 0.0,
+                min_prop_view_angle: 0.004,
+                aerial_haze: false,
             },
         }
     }
@@ -137,7 +164,8 @@ impl EgwRenderBudget {
     ///
     /// - `sv_minViewDist` raises `min_occluder_distance` so no tier can hide gameplay occluders
     ///   closer than the server's fair view floor.
-    /// - `sv_fogDist` caps cosmetic draw distance to the server's opaque fog horizon.
+    /// - `sv_fogDist` caps every cosmetic draw distance to the server's opaque fog horizon and
+    ///   swaps the aerial haze for the opaque linear one ending there.
     #[must_use]
     pub fn with_server_view_limits(mut self, limits: ServerViewLimits) -> Self {
         if let Some(min_view) = limits.min_view_dist.filter(|d| d.is_finite() && *d > 0.0) {
@@ -145,6 +173,8 @@ impl EgwRenderBudget {
         }
         if let Some(fog_dist) = limits.fog_dist.filter(|d| d.is_finite() && *d > 0.0) {
             self.cosmetic_cull_distance = self.cosmetic_cull_distance.min(fog_dist);
+            self.lod_prop_cull_distance = self.lod_prop_cull_distance.min(fog_dist);
+            self.aerial_haze = false;
         }
         self
     }
@@ -189,6 +219,20 @@ pub fn build_terrain_tile_mesh(
     cdlod_level: u32,
     skirt_depth: f32,
 ) -> Mesh {
+    build_terrain_tile_mesh_in_world(tile, data, cdlod_level, skirt_depth, &[])
+}
+
+/// [`build_terrain_tile_mesh`] with border normals taken through the neighbouring tiles of
+/// `world_tiles` ([`terrain_normals::world_terrain_normal`]), so adjacent tiles share identical
+/// normals along their common edge and no lighting seam shows at tile boundaries (#85).
+#[must_use]
+pub fn build_terrain_tile_mesh_in_world(
+    tile: &EgwHeightfieldTile,
+    data: &EgwHeightfieldTileData,
+    cdlod_level: u32,
+    skirt_depth: f32,
+    world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+) -> Mesh {
     let stride = (1u32 << cdlod_level.min(MAX_CDLOD_LEVEL)).max(1);
     let w = data.width.max(2);
     let h = data.height.max(2);
@@ -211,7 +255,7 @@ pub fn build_terrain_tile_mesh(
             let wx = tile.origin_xy[0] + u * tile.tile_size;
             let wz = data.sample_height_at_uv(u, v);
             let et_pos = Vec3::new(wx, wy, wz);
-            let et_norm = data.sample_normal_at_uv(u, v, tile.tile_size);
+            let et_norm = terrain_normals::world_terrain_normal(tile, data, u, v, world_tiles);
             positions.push(et_to_bevy_pos(et_pos).to_array());
             normals.push(et_to_bevy_normal(et_norm).to_array());
             uvs.push([u, v]);
@@ -810,8 +854,15 @@ fn build_styled_terrain_tile_mesh(
     data: &EgwHeightfieldTileData,
     cdlod_level: u32,
     style: TerrainTileStyle,
+    world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
 ) -> Mesh {
-    let mut mesh = build_terrain_tile_mesh(tile, data, cdlod_level, DEFAULT_TERRAIN_SKIRT_DEPTH);
+    let mut mesh = build_terrain_tile_mesh_in_world(
+        tile,
+        data,
+        cdlod_level,
+        DEFAULT_TERRAIN_SKIRT_DEPTH,
+        world_tiles,
+    );
     let uv_repeat = style.uv_repeat;
     if uv_repeat.is_finite()
         && (uv_repeat - 1.0).abs() > 1e-4
@@ -835,18 +886,19 @@ fn build_styled_terrain_tile_mesh(
     mesh
 }
 
-/// Build a minimal empty triangle mesh assigned to evicted terrain tiles so GPU vertex/index
-/// buffers are freed immediately (#52, #54).
+/// Build a minimal placeholder mesh assigned to evicted terrain tiles so their GPU vertex/index
+/// buffers are freed immediately (#52, #54): one degenerate (zero-area, never rasterised)
+/// triangle, because the render mesh allocator warns about meshes without vertices (#85).
 #[must_use]
 fn empty_placeholder_mesh() -> Mesh {
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, Vec::<[f32; 3]>::new());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, Vec::<[f32; 3]>::new());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, Vec::<[f32; 2]>::new());
-    mesh.insert_indices(Indices::U32(Vec::new()));
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32; 3]; 3]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0_f32, 1.0, 0.0]; 3]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0_f32; 2]; 3]);
+    mesh.insert_indices(Indices::U32(vec![0, 1, 2]));
     mesh
 }
 
@@ -1946,7 +1998,7 @@ pub fn spawn_egw_world_system(
             bake_max_dim,
         );
         state.tile_styles.insert(idx, style);
-        let mesh = build_styled_terrain_tile_mesh(tile, data, initial_lod, style);
+        let mesh = build_styled_terrain_tile_mesh(tile, data, initial_lod, style, &egw.tiles);
         state.resident_tiles.insert(idx, initial_lod);
         let tile_entity = (
             Mesh3d(meshes.add(mesh)),
@@ -2366,18 +2418,21 @@ pub fn update_egw_world_streaming_system(
         }
     }
     state.camera_far_applied = true;
+    let camera_et = cameras
+        .iter()
+        .next()
+        .map(|cam_gt| bevy_to_et_pos(cam_gt.translation()));
     if let Some(fog) = fog_state.as_mut() {
-        let haze = atmosphere::egw_atmosphere_fog(&egw.manifest, &state.budget);
+        let haze = atmosphere::egw_atmosphere_fog_at(&egw.manifest, &state.budget, camera_et);
         if fog.map != Some(haze) {
             fog.map = Some(haze);
         }
         state.applied_haze = Some(haze);
     }
 
-    let Some(cam_gt) = cameras.iter().next() else {
+    let Some(camera_et) = camera_et else {
         return;
     };
-    let camera_et = bevy_to_et_pos(cam_gt.translation());
     let _changed = state.update_tile_streaming(camera_et);
 
     let evicted_placeholder = state
@@ -2396,7 +2451,8 @@ pub fn update_egw_world_streaming_system(
                     .get(&tile_ent.tile_index)
                     .copied()
                     .unwrap_or_else(|| TerrainTileStyle::procedural(tile));
-                let new_mesh = build_styled_terrain_tile_mesh(tile, data, target_lod, style);
+                let new_mesh =
+                    build_styled_terrain_tile_mesh(tile, data, target_lod, style, &egw.tiles);
                 let old_handle = std::mem::replace(&mut mesh_3d.0, meshes.add(new_mesh));
                 if old_handle != evicted_placeholder {
                     let _ = meshes.remove(old_handle.id());
