@@ -8,6 +8,7 @@
 //! `pmove_msec`); unknown keys become `SERVER_CREATED | ROM` cvars and `PROTECTED` cvars are
 //! never touched. `sv_cheats 0` locks every `CHEAT` cvar back to its default.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign};
 
@@ -41,6 +42,11 @@ pub const SV_MIN_VIEW_DIST_KEY: &str = "sv_minViewDist";
 /// `CS_SYSTEMINFO` key for the server-enforced maximum fog visibility distance in Quake units
 /// (plan §6.2 fairness rule, #54).
 pub const SV_FOG_DIST_KEY: &str = "sv_fogDist";
+/// `CS_SYSTEMINFO` key carrying the space-separated list of discoverable maps (`.egw` and `.bsp`)
+/// hosted by an ETGold server so clients can list and vote for maps they have not downloaded yet.
+pub const SV_ETGOLD_MAPS_KEY: &str = "sv_etgoldMaps";
+/// Maximum byte length of [`SV_ETGOLD_MAPS_KEY`] in `CS_SYSTEMINFO`.
+pub const MAX_SV_ETGOLD_MAPS_LEN: usize = 1024;
 /// Lower bound (Quake units) accepted for [`SV_MIN_VIEW_DIST_KEY`].
 pub const MIN_SERVER_VIEW_DIST: f32 = 256.0;
 /// Upper bound (Quake units) accepted for [`SV_MIN_VIEW_DIST_KEY`] (matches `.egw` hard bound).
@@ -356,6 +362,70 @@ pub fn parse_systeminfo_profile(sys: &InfoString) -> Option<ProtocolProfile> {
     }
 }
 
+fn sanitize_systeminfo_map_stem(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+/// Encodes a server's discoverable `.egw` and `.bsp` map stems into the bounded space-separated
+/// [`SV_ETGOLD_MAPS_KEY`] string. `.egw` maps are emitted first if the list must be truncated at
+/// [`MAX_SV_ETGOLD_MAPS_LEN`] so large ETGold worlds remain votable on servers with many `.bsp`
+/// maps.
+#[must_use]
+pub fn format_systeminfo_maps<S: AsRef<str>>(egw_maps: &[S], bsp_maps: &[S]) -> String {
+    let egw_set: BTreeSet<String> = egw_maps
+        .iter()
+        .filter_map(|m| sanitize_systeminfo_map_stem(m.as_ref()))
+        .collect();
+    let bsp_set: BTreeSet<String> = bsp_maps
+        .iter()
+        .filter_map(|m| sanitize_systeminfo_map_stem(m.as_ref()))
+        .filter(|m| !egw_set.contains(m))
+        .collect();
+
+    let mut chosen = Vec::with_capacity(egw_set.len() + bsp_set.len());
+    let mut used_bytes = 0usize;
+    for map in egw_set.into_iter().chain(bsp_set) {
+        let extra = if chosen.is_empty() {
+            map.len()
+        } else {
+            map.len() + 1
+        };
+        if used_bytes + extra > MAX_SV_ETGOLD_MAPS_LEN {
+            break;
+        }
+        used_bytes += extra;
+        chosen.push(map);
+    }
+    chosen.sort();
+    chosen.join(" ")
+}
+
+/// Parses and sanitizes the server-advertised votable map list from [`SV_ETGOLD_MAPS_KEY`] in
+/// `CS_SYSTEMINFO`.
+#[must_use]
+pub fn parse_systeminfo_maps(sys: &InfoString) -> Vec<String> {
+    let Some(raw) = sys.get(SV_ETGOLD_MAPS_KEY) else {
+        return Vec::new();
+    };
+    let mut maps: BTreeSet<String> = BTreeSet::new();
+    for token in raw.split_whitespace().take(256) {
+        if let Some(stem) = sanitize_systeminfo_map_stem(token) {
+            maps.insert(stem);
+        }
+    }
+    maps.into_iter().collect()
+}
+
 /// Server-enforced visibility and fog fairness bounds parsed from `CS_SYSTEMINFO`
 /// ([`SV_MIN_VIEW_DIST_KEY`] / [`SV_FOG_DIST_KEY`]; plan §6.2, #54).
 ///
@@ -522,6 +592,7 @@ pub fn apply_system_info(cvars: &mut CvarRegistry, system_info: &str) -> SystemI
                         .any(|k| k.eq_ignore_ascii_case(key))
                     || key.eq_ignore_ascii_case(SV_MIN_VIEW_DIST_KEY)
                     || key.eq_ignore_ascii_case(SV_FOG_DIST_KEY)
+                    || key.eq_ignore_ascii_case(SV_ETGOLD_MAPS_KEY)
                 {
                     cvars.set_safe(key, value).map(|_| ())
                 } else {
@@ -921,5 +992,26 @@ mod tests {
         assert_eq!(change.view_limits.fog_dist, Some(16_000.0));
         assert_eq!(cvars.get_str(SV_MIN_VIEW_DIST_KEY), Some("14000"));
         assert_eq!(cvars.get_str(SV_FOG_DIST_KEY), Some("16000"));
+    }
+
+    #[test]
+    fn systeminfo_maps_format_and_parse_prioritize_egw_and_sanitize() {
+        let formatted = format_systeminfo_maps(
+            &["Iron_Valley", "tank_arena", "../evil"],
+            &["oasis", "goldrush", "iron_valley"],
+        );
+        assert_eq!(formatted, "goldrush iron_valley oasis tank_arena");
+
+        let info =
+            InfoString::parse(&format!(r"\{SV_ETGOLD_MAPS_KEY}\{formatted} ../bad;cmd"));
+        assert_eq!(
+            parse_systeminfo_maps(&info),
+            vec!["goldrush", "iron_valley", "oasis", "tank_arena"]
+        );
+
+        let many_bsp: Vec<String> = (0..160).map(|i| format!("custom_bsp_{i:03}")).collect();
+        let bounded = format_systeminfo_maps(&["iron_valley"], &many_bsp);
+        assert!(bounded.len() <= MAX_SV_ETGOLD_MAPS_LEN);
+        assert!(bounded.split_whitespace().any(|m| m == "iron_valley"));
     }
 }

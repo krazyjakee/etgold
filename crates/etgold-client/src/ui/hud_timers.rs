@@ -699,6 +699,7 @@ fn update_timer_readouts_system(
             Readout::LivesLeft => {
                 flags.draw_lives_left
                     && in_game
+                    && fb.playing
                     && fb
                         .lives_left
                         .is_some_and(|l| write!(text, "^3LIVES ^7{l}").is_ok())

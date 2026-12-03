@@ -2291,6 +2291,8 @@ impl GameHost for NativeVehicleGameHost {
         seed_spawn_ammo(&mut pm_ps, &mut wire_ps);
         // `ps.persistant[PERS_TEAM]`: clients treat a player without a team as a spectator.
         wire_ps.persistant[PERS_TEAM] = team_to_wire(team) as i16;
+        // `PERS_RESPAWNS_LEFT` (`7`): `-1` = unlimited lives (default `0` means no lives left).
+        wire_ps.persistant[7] = -1;
 
         self.players.insert(
             client_num,

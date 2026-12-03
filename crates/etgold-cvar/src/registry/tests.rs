@@ -67,6 +67,22 @@ fn rom_init_cheat_and_reset_protection() {
     reg.force_set("fs_game", "legacy").unwrap();
     assert_eq!(reg.get_str("fs_game"), Some("legacy"));
 
+    // Re-registering an engine-owned ROM cvar (e.g. qagame calling
+    // `trap_Cvar_Register(&mapname, "mapname", "", CVAR_SERVERINFO | CVAR_ROM)` during
+    // `G_Script_ScriptLoad`) must preserve its `force_set` runtime value, while reclaiming a
+    // `USER_CREATED` cvar as ROM still resets it to the engine default (`Cvar_Get`).
+    reg.register("mapname", "", CvarFlags::SERVERINFO | CvarFlags::ROM)
+        .unwrap();
+    reg.force_set("mapname", "oasis").unwrap();
+    reg.register("mapname", "", CvarFlags::SERVERINFO | CvarFlags::ROM)
+        .unwrap();
+    assert_eq!(reg.get_str("mapname"), Some("oasis"));
+
+    reg.set("user_spoofed_rom", "hacked").unwrap();
+    reg.register("user_spoofed_rom", "official", CvarFlags::ROM)
+        .unwrap();
+    assert_eq!(reg.get_str("user_spoofed_rom"), Some("official"));
+
     // Cheat cvar blocked when cheats disabled.
     assert!(!reg.cheats_enabled());
     assert_eq!(

@@ -14,6 +14,7 @@ use super::{
     ui_class, ui_team,
 };
 use crate::render::viewmodel::mounted_tank_uses_browning;
+use crate::ui::spectator::PERS_RESPAWNS_LEFT;
 use crate::ui::{ActiveVote, HudViewModel, Team};
 
 /// Whether `e_flags` indicates the player is firing a mounted weapon (MG42, tank MG, or AA gun).
@@ -130,7 +131,7 @@ pub fn apply_match_state(hud: &mut HudViewModel, state: &CGameState, server_time
     }
 }
 
-/// Writes speed, spread, warmup, timers and lives (`cg.snap->ps`, `CS_WARMUP`, `sc0`).
+/// Writes speed, spread, warmup, timers and lives (`cg.snap->ps`, `CS_WARMUP`).
 pub fn apply_feedback_state(
     hud: &mut HudViewModel,
     ps: &PlayerState,
@@ -177,10 +178,15 @@ pub fn apply_feedback_state(
     fb.enemy_reinforce_secs = ceil_secs(enemy_ms);
     fb.own_limbo_secs = floor_secs(own_period);
     fb.enemy_limbo_secs = floor_secs(enemy_period);
-    fb.lives_left = state
-        .scores
-        .iter()
-        .find(|s| s.client_num == state.local_client_num)
-        .map(|s| s.respawns_left)
-        .filter(|l| *l >= 0);
+    // `CG_DrawLivesLeft`: read `cg.snap->ps.persistant[PERS_RESPAWNS_LEFT]` (`-1` = unlimited)
+    // and only show during active non-LMS gameplay (warmup / pre-spawn leaves it at `0`).
+    fb.lives_left = if fb.playing && info.gametype != etgold_cgame::objectives::GT_WOLF_LMS {
+        ps.persistant
+            .get(PERS_RESPAWNS_LEFT)
+            .copied()
+            .map(i32::from)
+            .filter(|l| *l >= 0)
+    } else {
+        None
+    };
 }

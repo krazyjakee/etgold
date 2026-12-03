@@ -18,9 +18,10 @@ use etgold_net::{
     CS_SYSTEMINFO, DownloadMessage, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY, EntityState,
     EtGoldCapabilities, EtGoldServerMode, MAX_BATCH_SIZE, MAX_MSGLEN, MAX_PACKETLEN, MsgWriter,
     OOB_HEADER, PROTOCOL_VERSION, PlayerState, ProtocolProfile, SNAPFLAG_NOT_ACTIVE,
-    SNAPFLAG_SERVERCOUNT, SV_FOG_DIST_KEY, SV_MIN_VIEW_DIST_KEY, ServerOobRequest, Snapshot,
-    UdpTransport, UdpTransportConfig, UserCmd, build_challenge_response, build_connect_response,
-    build_oob_error_dialog, build_oob_print_reply, is_oob_packet, parse_client_message,
+    SNAPFLAG_SERVERCOUNT, SV_ETGOLD_MAPS_KEY, SV_FOG_DIST_KEY, SV_MIN_VIEW_DIST_KEY,
+    ServerOobRequest, Snapshot, UdpTransport, UdpTransportConfig, UserCmd,
+    build_challenge_response, build_connect_response, build_oob_error_dialog,
+    build_oob_print_reply, format_systeminfo_maps, is_oob_packet, parse_client_message,
     parse_server_oob_packet, parse_userinfo_etgold, satisfies_etgold_min, set_etgold_server_info,
     short2angle,
 };
@@ -65,7 +66,7 @@ use crate::pure::{
 };
 use crate::quicdl::{QuicDlPlayer, ServerQuicDlPolicy};
 use crate::territory::{
-    GT_WOLF_TERRITORY, MAX_NATIVE_FIRETEAMS_PER_TEAM, MatchOutcome, NATIVE_FIRETEAM_NAMES_ALLIES,
+    MAX_NATIVE_FIRETEAMS_PER_TEAM, MatchOutcome, NATIVE_FIRETEAM_NAMES_ALLIES,
     NATIVE_FIRETEAM_NAMES_AXIS, PlayerPresence, SpawnOptionKind, TerritoryConfig, TerritoryEngine,
     TerritoryEvent, TerritoryMode, WinReason,
 };
@@ -945,6 +946,22 @@ impl ServerState {
             && self.config.sv_allow_download
         {
             let _ = info.set(QUICDL_SYSTEMINFO_KEY, offer);
+        }
+        if self.config.advertise_etgold_info {
+            let mut egw_maps = Vec::new();
+            let mut bsp_maps = Vec::new();
+            for path in self.vfs.list_discoverable_maps().unwrap_or_default() {
+                let rel = strip_dir_prefix(&path, "maps");
+                if let Some(stem) = rel.strip_suffix(".egw") {
+                    egw_maps.push(stem.to_owned());
+                } else if let Some(stem) = rel.strip_suffix(".bsp") {
+                    bsp_maps.push(stem.to_owned());
+                }
+            }
+            let advertised = format_systeminfo_maps(&egw_maps, &bsp_maps);
+            if !advertised.is_empty() {
+                let _ = info.set(SV_ETGOLD_MAPS_KEY, &advertised);
+            }
         }
         for cvar in self.cvars.iter() {
             if !cvar.flags().contains(CvarFlags::SYSTEMINFO) {
@@ -5541,12 +5558,11 @@ impl DedicatedServer {
         if manifest.territories.is_empty() {
             return;
         }
-        let mode = TerritoryMode::from_gametype(self.state.config.gametype).or_else(|| {
-            (self.state.config.gametype >= GT_WOLF_TERRITORY).then_some(TerritoryMode::Territory)
-        });
-        let Some(mode) = mode else {
-            return;
-        };
+        // `.egw` maps that author `[[territory]]` regions (such as `iron_valley`) default to
+        // Territory mode when voted in from Classic gametypes (e.g. Objective `2`), while still
+        // honoring explicit Territory / Frontline / Conquest `g_gametype` settings (`7..=9`).
+        let mode = TerritoryMode::from_gametype(self.state.config.gametype)
+            .unwrap_or(TerritoryMode::Territory);
         match TerritoryEngine::from_egw_manifest(manifest, mode, TerritoryConfig::default()) {
             Ok(engine) => {
                 let level_time_ms = self.state.level_time_ms;
@@ -7723,6 +7739,7 @@ mod tests {
     use crate::config::DEFAULT_ETGOLD_REQUIRED_MESSAGE;
     use crate::game_abi::HostCombatEvent;
     use crate::interest::TrackedEntity;
+    use crate::territory::GT_WOLF_TERRITORY;
     use crate::vehicles::{VehicleSoundEvent, VehicleSoundKind};
 
     fn native_etgold_userinfo() -> String {
