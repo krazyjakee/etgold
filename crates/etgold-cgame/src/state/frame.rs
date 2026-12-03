@@ -994,6 +994,7 @@ impl CGameRuntime {
             self.state.record_kill_feed(&out.kill_feed);
         }
 
+        self.update_territory_after_frame(&mut out);
         self.latest_entities = interpolated;
         Ok(out)
     }

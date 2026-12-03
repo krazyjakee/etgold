@@ -26,6 +26,7 @@ pub mod interest;
 pub mod master;
 pub mod pure;
 pub mod server;
+pub mod territory;
 pub mod timing;
 pub mod vehicles;
 pub mod vote;
@@ -91,6 +92,21 @@ pub use pure::{
 };
 pub use server::{
     DedicatedServer, MAX_DATAGRAMS_PER_FRAME, MAX_SNAPSHOT_ENTITIES, discover_qagame_library,
+};
+pub use territory::{
+    CS_TERRITORY_CAPPOINTS_BASE, CS_TERRITORY_LINKS_BASE, CS_TERRITORY_META,
+    CS_TERRITORY_REGIONS_BASE, CapturePointDef, CapturePointState, DEFAULT_CAPTURE_POINT_HEIGHT,
+    DEFAULT_CAPTURE_POINT_RADIUS, ExpandedFireteamManager, ForwardSpawnState, GT_WOLF_CONQUEST,
+    GT_WOLF_FRONTLINE, GT_WOLF_TERRITORY, MAX_NATIVE_FIRETEAM_SIZE, MAX_NATIVE_FIRETEAMS_PER_TEAM,
+    MAX_TERRITORY_CAPPOINT_SLOTS, MAX_TERRITORY_CONFIGSTRING_BYTES, MAX_TERRITORY_LINK_SLOTS,
+    MAX_TERRITORY_REGION_SLOTS, MatchOutcome, NATIVE_FIRETEAM_NAMES_ALLIES,
+    NATIVE_FIRETEAM_NAMES_AXIS, NativeFireteam, PlayerPresence, REGION_FLAG_ATTACKABLE_ALLIES,
+    REGION_FLAG_ATTACKABLE_AXIS, REGION_FLAG_CONTESTED, REGION_FLAG_CUT_OFF,
+    REGION_FLAG_FORWARD_SPAWN, REGION_FLAG_HQ_ALLIES, REGION_FLAG_HQ_AXIS, REGION_FLAG_RALLY_POINT,
+    RegionCaptureRule, RegionSpawnPoint, SpawnOption, SpawnOptionKind, SquadRallyPoint,
+    TERRITORY_WIRE_VERSION, TerritoryConfig, TerritoryEngine, TerritoryError, TerritoryEvent,
+    TerritoryMode, TerritoryRegionDef, TerritoryRegionState, TerritoryWireMeta, WinReason,
+    parse_territory_meta_wire, region_def_from_egw, team_from_wire, team_to_wire,
 };
 pub use timing::{
     ClientTimingGuard, CommandTimingVerdict, MAX_ANTILAG_REWIND_MS, MAX_COMMANDS_PER_SECOND,

@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 use etgold_cgame::Team as CgTeam;
 
-use crate::ui::command_map::{MapPaintScratch, limbo_command_map};
+use crate::ui::command_map::{MapPaintScratch, limbo_command_map_with_territory};
 use crate::ui::state::{LimboActionEvent, LimboViewModel, MapMarkerKind};
 use crate::ui::theme::egui_colors;
 
@@ -24,13 +24,21 @@ pub(super) fn render_live_command_map(
     let coords = map.data.effective_coords(map.state);
     let mut picked = None;
 
+    let territory_overlay = map
+        .state
+        .territory
+        .is_active()
+        .then(|| map.state.territory.map_overlay());
+
     ui.vertical_centered(|ui| {
-        picked = limbo_command_map(
+        picked = limbo_command_map_with_territory(
             ui,
             egui::vec2(side, side),
             coords.as_ref(),
             map.textures,
             map.icons,
+            territory_overlay.as_ref(),
+            map.state.active_capture_zone.as_ref(),
             now_secs,
             scratch,
         )

@@ -6,7 +6,9 @@ use std::sync::LazyLock;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
-use etgold_cgame::Team as CgTeam;
+use etgold_cgame::{
+    ActiveCaptureZoneHud, Team as CgTeam, TerritoryMapOverlay, TerritoryRegionView,
+};
 use glam::Vec2;
 
 use crate::ui::theme::egui_colors;
@@ -697,6 +699,544 @@ fn paint_icon(
     }
 }
 
+/// Visual classification for a territory adjacency link on the command map (#53).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerritoryLinkStyle {
+    /// Both linked regions are owned by the same team and supplied from HQ.
+    Supplied(CgTeam),
+    /// Link sits on an active contested or opposing-team frontier.
+    Frontline,
+    /// Link touches a cut-off region (broken HQ supply line).
+    CutOff,
+    /// Neutral link between unowned regions.
+    Neutral,
+}
+
+/// Summary of shapes emitted by [`paint_territory_overlay`] (used by tests and diagnostics).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TerritoryOverlayPaintStats {
+    /// Number of adjacency links painted.
+    pub links_painted: usize,
+    /// Number of region markers painted.
+    pub regions_painted: usize,
+    /// Number of cut-off warning badges painted.
+    pub cut_off_badges: usize,
+    /// Number of contested pulse rings painted.
+    pub contested_pulses: usize,
+    /// Number of per-region capture progress bars painted.
+    pub progress_bars: usize,
+}
+
+/// Colour for a territory region node based on owning team (Axis crimson, Allies blue, Neutral
+/// muted gray).
+#[must_use]
+pub fn territory_owner_color(owner: CgTeam) -> egui::Color32 {
+    match owner {
+        CgTeam::Axis => egui_colors::ACCENT_CRIMSON,
+        CgTeam::Allies => egui_colors::ACCENT_ALLIES,
+        CgTeam::Free | CgTeam::Spectator => egui_colors::TEXT_MUTED,
+    }
+}
+
+/// Classify an undirected adjacency link between regions `a` and `b` for command-map styling.
+#[must_use]
+pub const fn classify_territory_link(
+    a: &TerritoryRegionView,
+    b: &TerritoryRegionView,
+) -> TerritoryLinkStyle {
+    if a.cut_off || b.cut_off {
+        return TerritoryLinkStyle::CutOff;
+    }
+    if a.contested || b.contested {
+        return TerritoryLinkStyle::Frontline;
+    }
+    let a_active = matches!(a.owner, CgTeam::Axis | CgTeam::Allies);
+    let b_active = matches!(b.owner, CgTeam::Axis | CgTeam::Allies);
+    if a_active && b_active && a.owner == b.owner {
+        TerritoryLinkStyle::Supplied(a.owner)
+    } else if a_active || b_active {
+        TerritoryLinkStyle::Frontline
+    } else {
+        TerritoryLinkStyle::Neutral
+    }
+}
+
+/// Stroke style for a territory adjacency link on the command map.
+#[must_use]
+pub fn territory_link_stroke(style: TerritoryLinkStyle) -> egui::Stroke {
+    match style {
+        TerritoryLinkStyle::Supplied(team) => {
+            egui::Stroke::new(2.2, color_with_alpha(territory_owner_color(team), 0.72))
+        }
+        TerritoryLinkStyle::Frontline => {
+            egui::Stroke::new(2.0, color_with_alpha(egui_colors::ACCENT_GOLD, 0.85))
+        }
+        TerritoryLinkStyle::CutOff => egui::Stroke::new(
+            1.6,
+            color_with_alpha(egui::Color32::from_rgb(0xe8, 0x5c, 0x3f), 0.75),
+        ),
+        TerritoryLinkStyle::Neutral => {
+            egui::Stroke::new(1.4, color_with_alpha(egui_colors::TEXT_MUTED, 0.50))
+        }
+    }
+}
+
+/// Paints the Territory / Frontline / Conquest overlay onto a command map or automap view (#53):
+/// - translucent region territory footprints,
+/// - undirected adjacency link lines (colored/styled for supplied vs frontline vs cut-off vs
+///   neutral links),
+/// - per-region ownership markers (Axis crimson, Allies blue, Neutral gray) with HQ badges,
+/// - cut-off warning badges (`!`) when disconnected from HQ supply,
+/// - animated contested pulse rings when under capture pressure, and
+/// - compact capture progress bars for active/partial capture states.
+pub fn paint_territory_overlay(
+    painter: &egui::Painter,
+    shape: MapShape,
+    proj: &MapProjection,
+    overlay: &TerritoryMapOverlay,
+    now_secs: f64,
+    show_labels: bool,
+) -> TerritoryOverlayPaintStats {
+    let mut stats = TerritoryOverlayPaintStats::default();
+    if overlay.regions.is_empty() {
+        return stats;
+    }
+
+    let region_by_idx: HashMap<usize, &TerritoryRegionView> = overlay
+        .regions
+        .iter()
+        .map(|region| (region.index, region))
+        .collect();
+
+    // Pass 1: subtle translucent territory zone footprints.
+    for region in &overlay.regions {
+        let center_w = region.center.truncate();
+        let [hx, hy] = region.half_extents_xy;
+        if !center_w.is_finite() || !hx.is_finite() || !hy.is_finite() || hx <= 0.0 || hy <= 0.0 {
+            continue;
+        }
+        let corners_world = [
+            Vec2::new(center_w.x - hx, center_w.y - hy),
+            Vec2::new(center_w.x + hx, center_w.y - hy),
+            Vec2::new(center_w.x + hx, center_w.y + hy),
+            Vec2::new(center_w.x - hx, center_w.y + hy),
+        ];
+        let poly: Vec<egui::Pos2> = corners_world
+            .into_iter()
+            .map(|w| pos(proj.world_to_screen(w)))
+            .collect();
+        if !poly.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+            continue;
+        }
+        let center_p = pos(proj.world_to_screen(center_w));
+        if !shape.contains(center_p) && !poly.iter().any(|&p| shape.contains(p)) {
+            continue;
+        }
+        let is_active_front = overlay.active_front_index == Some(region.index);
+        let owner_col = territory_owner_color(region.owner);
+        let fill_alpha = if is_active_front {
+            0.20
+        } else if matches!(region.owner, CgTeam::Axis | CgTeam::Allies) {
+            0.14
+        } else {
+            0.08
+        };
+        let border_col = if region.cut_off {
+            egui::Color32::from_rgb(0xe8, 0x5c, 0x3f)
+        } else if is_active_front || region.contested {
+            egui_colors::ACCENT_GOLD
+        } else {
+            owner_col
+        };
+        painter.add(egui::Shape::convex_polygon(
+            poly,
+            color_with_alpha(owner_col, fill_alpha),
+            egui::Stroke::new(
+                if is_active_front { 1.4 } else { 0.9 },
+                color_with_alpha(border_col, 0.45),
+            ),
+        ));
+    }
+
+    // Pass 2: adjacency link lines between connected regions.
+    for link in &overlay.links {
+        let (Some(&a), Some(&b)) = (region_by_idx.get(&link.from), region_by_idx.get(&link.to))
+        else {
+            continue;
+        };
+        let pa = pos(proj.world_to_screen(a.center.truncate()));
+        let pb = pos(proj.world_to_screen(b.center.truncate()));
+        if !pa.x.is_finite() || !pa.y.is_finite() || !pb.x.is_finite() || !pb.y.is_finite() {
+            continue;
+        }
+        if !shape.contains(pa) && !shape.contains(pb) {
+            continue;
+        }
+        let style = classify_territory_link(a, b);
+        let stroke = territory_link_stroke(style);
+        if style == TerritoryLinkStyle::CutOff {
+            paint_dashed_segment(painter, pa, pb, stroke);
+        } else {
+            painter.line_segment([pa, pb], stroke);
+        }
+        stats.links_painted += 1;
+    }
+
+    // Pass 3: per-region ownership markers, contested pulses, cut-off badges, and progress bars.
+    for region in &overlay.regions {
+        let p = pos(proj.world_to_screen(region.center.truncate()));
+        if !p.x.is_finite() || !p.y.is_finite() || !shape.contains(p) {
+            continue;
+        }
+        let owner_col = territory_owner_color(region.owner);
+        let is_hq = region.is_hq_team.is_some();
+        let node_r = if is_hq { 9.0 } else { 7.0 };
+
+        if region.contested {
+            let urgent_col = priority_accent_color(MapIconPriority::Urgent);
+            let (ring_r, ring_a) = objective_pulse_ring(now_secs, true);
+            if ring_a > 0.01 {
+                painter.circle_stroke(
+                    p,
+                    node_r * (1.0 + ring_r),
+                    egui::Stroke::new(1.6, color_with_alpha(urgent_col, ring_a)),
+                );
+            }
+            let breathe = objective_breathe_alpha(now_secs, true);
+            painter.circle_stroke(
+                p,
+                node_r + 2.5,
+                egui::Stroke::new(1.5, color_with_alpha(egui_colors::ACCENT_GOLD, breathe)),
+            );
+            stats.contested_pulses += 1;
+        }
+
+        if overlay.active_front_index == Some(region.index) {
+            painter.circle_stroke(
+                p,
+                node_r + 4.0,
+                egui::Stroke::new(1.4, egui_colors::ACCENT_GOLD),
+            );
+        }
+
+        // Dark backing ring + team-colored region marker.
+        painter.circle_filled(
+            p,
+            node_r + 1.6,
+            egui::Color32::from_rgba_unmultiplied(10, 14, 10, 215),
+        );
+        painter.circle_filled(p, node_r, owner_col);
+        let rim_stroke = if is_hq {
+            egui::Stroke::new(1.6, egui::Color32::WHITE)
+        } else if region.contested {
+            egui::Stroke::new(1.4, egui_colors::ACCENT_GOLD)
+        } else {
+            egui::Stroke::new(1.0, egui::Color32::from_black_alpha(210))
+        };
+        painter.circle_stroke(p, node_r, rim_stroke);
+
+        if is_hq {
+            painter.text(
+                p,
+                egui::Align2::CENTER_CENTER,
+                "HQ",
+                egui::FontId::monospace(7.5),
+                egui::Color32::WHITE,
+            );
+        } else if region.points_total > 1 {
+            let owned_pts = match region.owner {
+                CgTeam::Axis => region.points_axis,
+                CgTeam::Allies => region.points_allies,
+                CgTeam::Free | CgTeam::Spectator => region.points_axis.max(region.points_allies),
+            };
+            painter.text(
+                p,
+                egui::Align2::CENTER_CENTER,
+                format!("{owned_pts}/{}", region.points_total),
+                egui::FontId::monospace(7.0),
+                egui::Color32::WHITE,
+            );
+        }
+
+        if region.has_forward_spawn {
+            let pip = p + egui::vec2(-(node_r + 2.0), -node_r * 0.55);
+            painter.circle_filled(pip, 2.6, egui_colors::ACCENT_GOLD);
+            painter.circle_stroke(pip, 2.6, egui::Stroke::new(0.8, egui::Color32::BLACK));
+        }
+        if region.has_rally_point {
+            let pip = p + egui::vec2(-(node_r + 2.0), node_r * 0.55);
+            painter.circle_filled(pip, 2.6, egui_colors::ACCENT_COMPATIBLE);
+            painter.circle_stroke(pip, 2.6, egui::Stroke::new(0.8, egui::Color32::BLACK));
+        }
+
+        if region.cut_off {
+            let warn_col = egui::Color32::from_rgb(0xe8, 0x5c, 0x3f);
+            let badge_p = p + egui::vec2(node_r * 0.85, -node_r * 0.85);
+            painter.circle_filled(
+                badge_p,
+                5.4,
+                egui::Color32::from_rgba_unmultiplied(10, 14, 10, 230),
+            );
+            painter.circle_filled(badge_p, 4.4, warn_col);
+            painter.text(
+                badge_p,
+                egui::Align2::CENTER_CENTER,
+                "!",
+                egui::FontId::monospace(7.5),
+                egui::Color32::WHITE,
+            );
+            stats.cut_off_badges += 1;
+        }
+
+        let show_bar = region.contested || (region.progress_pct > 0 && region.progress_pct < 100);
+        let mut next_y = p.y + node_r + 3.0;
+        if show_bar {
+            paint_territory_progress_bar(
+                painter,
+                egui::pos2(p.x, next_y),
+                region.progress_pct,
+                region.capturing_team,
+                region.contested,
+            );
+            next_y += 7.0;
+            stats.progress_bars += 1;
+        }
+
+        if show_labels && !region.name.is_empty() {
+            paint_territory_region_label(painter, shape, egui::pos2(p.x, next_y), region);
+        }
+
+        stats.regions_painted += 1;
+    }
+
+    stats
+}
+
+fn paint_dashed_segment(
+    painter: &egui::Painter,
+    a: egui::Pos2,
+    b: egui::Pos2,
+    stroke: egui::Stroke,
+) {
+    let delta = b - a;
+    let len = delta.length();
+    if !len.is_finite() || len < 1.0 {
+        return;
+    }
+    let dir = delta / len;
+    const DASH_PX: f32 = 5.0;
+    const STEP_PX: f32 = 9.0;
+    let mut dist = 0.0;
+    for _ in 0..128 {
+        if dist >= len {
+            break;
+        }
+        let seg_end = (dist + DASH_PX).min(len);
+        painter.line_segment([a + dir * dist, a + dir * seg_end], stroke);
+        dist += STEP_PX;
+    }
+}
+
+fn paint_territory_progress_bar(
+    painter: &egui::Painter,
+    top_center: egui::Pos2,
+    progress_pct: u8,
+    capturing_team: CgTeam,
+    contested: bool,
+) {
+    const BAR_W: f32 = 28.0;
+    const BAR_H: f32 = 4.5;
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(top_center.x - BAR_W * 0.5, top_center.y),
+        egui::vec2(BAR_W, BAR_H),
+    );
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::ZERO,
+        egui::Color32::from_rgba_unmultiplied(10, 14, 10, 225),
+    );
+    let frac = (f32::from(progress_pct.min(100)) / 100.0).clamp(0.0, 1.0);
+    if frac > 0.0 {
+        let fill_col = match capturing_team {
+            CgTeam::Axis | CgTeam::Allies => territory_owner_color(capturing_team),
+            CgTeam::Free | CgTeam::Spectator => egui_colors::ACCENT_GOLD,
+        };
+        let fill_rect =
+            egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * frac, rect.height()));
+        painter.rect_filled(fill_rect, egui::CornerRadius::ZERO, fill_col);
+    }
+    let border_col = if contested {
+        egui_colors::ACCENT_GOLD
+    } else {
+        egui_colors::BORDER_GUNMETAL
+    };
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::ZERO,
+        egui::Stroke::new(0.9, border_col),
+        egui::StrokeKind::Inside,
+    );
+}
+
+fn paint_territory_region_label(
+    painter: &egui::Painter,
+    shape: MapShape,
+    top_center: egui::Pos2,
+    region: &TerritoryRegionView,
+) {
+    let stripped = etgold_cvar::strip_colors(&region.name);
+    let text = stripped.trim();
+    if text.is_empty() {
+        return;
+    }
+    let fg = if region.cut_off {
+        egui::Color32::from_rgb(0xe8, 0x5c, 0x3f)
+    } else if region.contested {
+        egui_colors::ACCENT_GOLD
+    } else {
+        egui_colors::TEXT_PARCHMENT
+    };
+    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(9.5), fg);
+    let pad = egui::vec2(3.5, 1.0);
+    let sz = galley.size() + pad * 2.0;
+    let desired = egui::pos2(top_center.x, top_center.y + sz.y * 0.5);
+    let center = match shape {
+        MapShape::Rect(r) => egui::pos2(
+            desired.x.clamp(
+                r.left() + sz.x * 0.5 + 2.0,
+                (r.right() - sz.x * 0.5 - 2.0).max(r.left() + sz.x * 0.5 + 2.0),
+            ),
+            desired.y.clamp(
+                r.top() + sz.y * 0.5 + 2.0,
+                (r.bottom() - sz.y * 0.5 - 2.0).max(r.top() + sz.y * 0.5 + 2.0),
+            ),
+        ),
+        MapShape::Circle { .. } => desired,
+    };
+    let pill = egui::Rect::from_center_size(center, sz);
+    painter.rect_filled(
+        pill,
+        egui::CornerRadius::ZERO,
+        egui::Color32::from_rgba_unmultiplied(10, 14, 10, 200),
+    );
+    painter.galley(pill.min + pad, galley, fg);
+}
+
+/// Paints the local player's active capture zone progress bar inside `bar_rect` (used by the
+/// in-game HUD and expanded command map footer when standing inside a capture zone, #53).
+pub fn paint_active_capture_zone_bar(
+    painter: &egui::Painter,
+    bar_rect: egui::Rect,
+    zone: &ActiveCaptureZoneHud,
+    now_secs: f64,
+) {
+    if !bar_rect.width().is_finite()
+        || !bar_rect.height().is_finite()
+        || bar_rect.width() < 8.0
+        || bar_rect.height() < 8.0
+    {
+        return;
+    }
+
+    let accent = if zone.cut_off {
+        egui::Color32::from_rgb(0xe8, 0x5c, 0x3f)
+    } else if zone.contested {
+        color_with_alpha(
+            egui_colors::ACCENT_GOLD,
+            0.55 + 0.45 * objective_breathe_alpha(now_secs, true),
+        )
+    } else {
+        match zone.capturing_team {
+            CgTeam::Axis | CgTeam::Allies => territory_owner_color(zone.capturing_team),
+            CgTeam::Free | CgTeam::Spectator => territory_owner_color(zone.owner),
+        }
+    };
+
+    painter.rect_filled(
+        bar_rect,
+        egui::CornerRadius::ZERO,
+        egui::Color32::from_rgba_unmultiplied(12, 16, 12, 220),
+    );
+    painter.rect_stroke(
+        bar_rect,
+        egui::CornerRadius::ZERO,
+        egui::Stroke::new(1.2, accent),
+        egui::StrokeKind::Inside,
+    );
+
+    let pad_x = 6.0_f32.min(bar_rect.width() * 0.15);
+    let pad_y = 3.0_f32.min(bar_rect.height() * 0.15);
+    let title = format!("{} [{}]", zone.region_name.trim(), zone.point_name.trim());
+    let status = if zone.cut_off {
+        "CUT OFF".to_owned()
+    } else if zone.contested {
+        format!("CONTESTED {}%", zone.progress_pct.min(100))
+    } else if zone.rate_pct_per_sec > 0.1 {
+        format!("{}% >>", zone.progress_pct.min(100))
+    } else if zone.rate_pct_per_sec < -0.1 {
+        format!("<< {}%", zone.progress_pct.min(100))
+    } else {
+        format!("{}%", zone.progress_pct.min(100))
+    };
+
+    let header_y = bar_rect.top() + pad_y + 6.0;
+    painter.text(
+        egui::pos2(bar_rect.left() + pad_x, header_y),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::FontId::proportional(10.5),
+        egui_colors::TEXT_PARCHMENT,
+    );
+    painter.text(
+        egui::pos2(bar_rect.right() - pad_x, header_y),
+        egui::Align2::RIGHT_CENTER,
+        status,
+        egui::FontId::monospace(9.5),
+        accent,
+    );
+
+    let track_h = 6.0_f32
+        .min((bar_rect.height() - pad_y * 2.0) * 0.35)
+        .max(2.0);
+    let track = egui::Rect::from_min_max(
+        egui::pos2(bar_rect.left() + pad_x, bar_rect.bottom() - pad_y - track_h),
+        egui::pos2(bar_rect.right() - pad_x, bar_rect.bottom() - pad_y),
+    );
+    if track.width() > 1.0 && track.height() > 1.0 {
+        painter.rect_filled(
+            track,
+            egui::CornerRadius::ZERO,
+            egui::Color32::from_rgba_unmultiplied(6, 8, 6, 235),
+        );
+        let fill_frac = if zone.progress.is_finite() {
+            zone.progress.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if fill_frac > 0.0 {
+            let fill_col = match zone.capturing_team {
+                CgTeam::Axis | CgTeam::Allies => territory_owner_color(zone.capturing_team),
+                CgTeam::Free | CgTeam::Spectator => match zone.owner {
+                    CgTeam::Axis | CgTeam::Allies => territory_owner_color(zone.owner),
+                    CgTeam::Free | CgTeam::Spectator => egui_colors::ACCENT_GOLD,
+                },
+            };
+            let fill_rect = egui::Rect::from_min_size(
+                track.min,
+                egui::vec2(track.width() * fill_frac, track.height()),
+            );
+            painter.rect_filled(fill_rect, egui::CornerRadius::ZERO, fill_col);
+        }
+        painter.rect_stroke(
+            track,
+            egui::CornerRadius::ZERO,
+            egui::Stroke::new(0.8, egui_colors::BORDER_GUNMETAL),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
 /// Limbo command map (`CG_DrawMap` interactive): whole map north-up, objectives, spawn flags and
 /// teammates, with primary-objective animations and hover feedback. Returns the clicked spawn id
 /// (`setspawnpt N`).
@@ -706,6 +1246,24 @@ pub fn limbo_command_map(
     coords: Option<&MapCoords>,
     textures: &MapTextures,
     icons: &[MapIcon],
+    now_secs: f64,
+    scratch: &mut MapPaintScratch,
+) -> Option<u8> {
+    limbo_command_map_with_territory(
+        ui, size, coords, textures, icons, None, None, now_secs, scratch,
+    )
+}
+
+/// Limbo command map with optional [`TerritoryMapOverlay`] and [`ActiveCaptureZoneHud`] bar (#53).
+#[allow(clippy::too_many_arguments)]
+pub fn limbo_command_map_with_territory(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    coords: Option<&MapCoords>,
+    textures: &MapTextures,
+    icons: &[MapIcon],
+    territory: Option<&TerritoryMapOverlay>,
+    active_zone: Option<&ActiveCaptureZoneHud>,
     now_secs: f64,
     scratch: &mut MapPaintScratch,
 ) -> Option<u8> {
@@ -727,6 +1285,11 @@ pub fn limbo_command_map(
     };
     let proj = MapProjection::full_map(coords, vec(rect.min), size_px);
     paint_map_background(&painter, shape, &proj, Some(coords), textures, 1.0, scratch);
+    if let Some(overlay) = territory
+        && !overlay.regions.is_empty()
+    {
+        let _ = paint_territory_overlay(&painter, shape, &proj, overlay, now_secs, true);
+    }
     let icon_px = (rect.width() / 352.0 * 6.0 * 2.0).max(8.0);
     paint_map_icons(
         &painter,
@@ -744,6 +1307,17 @@ pub fn limbo_command_map(
         },
         scratch,
     );
+    if let Some(zone) = active_zone {
+        let bar_h = 26.0;
+        let bar_rect = egui::Rect::from_min_max(
+            egui::pos2(
+                rect.left() + 6.0,
+                (rect.bottom() - bar_h - 6.0).max(rect.top() + 4.0),
+            ),
+            egui::pos2(rect.right() - 6.0, rect.bottom() - 6.0),
+        );
+        paint_active_capture_zone_bar(&painter, bar_rect, zone, now_secs);
+    }
     let half = FLAGSIZE_NORMAL * 0.5 * (rect.width() / 352.0).max(0.5);
     let mut hover_tip: Option<String> = None;
     if let Some(hp) = response.hover_pos() {

@@ -51,6 +51,9 @@ use crate::predict::{
 };
 use crate::profile::{GameProfile, normalize_snapshot};
 use crate::splines::SplinePaths;
+use crate::territory::{
+    ActiveCaptureZoneHud, TerritoryAnnouncementKind, TerritoryHudState, is_territory_configstring,
+};
 use crate::view::{ViewHeightEvent, ViewInput, ViewState};
 use crate::weapons::{
     DEFAULT_NO_AMMO_SOUND, ViewModelState, WeaponAssetTable, WeaponId, WeaponSelectContext,
@@ -216,6 +219,12 @@ pub struct CGameState {
     /// `EV_PLAYER_REVIVE` with `ent.client_num == ctx.local_client_num`).
     #[serde(default)]
     pub last_revive_time_ms: Option<i32>,
+    /// Decoded Territory / Frontline / Conquest HUD state (`943..960`, #53).
+    #[serde(skip)]
+    pub territory: TerritoryHudState,
+    /// Local player's active capture zone HUD bar, updated from player origin/time (#53).
+    #[serde(default)]
+    pub active_capture_zone: Option<ActiveCaptureZoneHud>,
 }
 
 impl CGameState {
@@ -280,6 +289,40 @@ impl CGameState {
             }
             self.kill_feed.push_back(entry.clone());
         }
+    }
+
+    /// Apply a reserved territory configstring (`943..960`) to [`Self::territory`] using
+    /// [`Self::server_time_ms`]. Returns `true` if `index` was handled as a territory slot (#53).
+    pub fn apply_territory_configstring(&mut self, index: u16, value: &str) -> bool {
+        if !is_territory_configstring(index) {
+            return false;
+        }
+        self.sync_territory_local_team();
+        self.territory
+            .apply_configstring(index, value, self.server_time_ms)
+    }
+
+    /// Synchronize [`TerritoryHudState`]'s local team from [`Self::local_player`] so capture vs
+    /// loss announcements reflect the local player's side (#53).
+    pub fn sync_territory_local_team(&mut self) {
+        if let Some(local) = self.players.get(&self.local_client_num) {
+            self.territory.set_local_team(local.team);
+        }
+    }
+
+    /// Refresh [`Self::active_capture_zone`] and local team affiliation from the local player's
+    /// current world-space Z-up `player_origin`, `team`, and `client_time_ms` (#53).
+    pub fn update_territory_hud(
+        &mut self,
+        player_origin: Vec3,
+        team: Team,
+        client_time_ms: i32,
+    ) -> Option<&ActiveCaptureZoneHud> {
+        self.territory.set_local_team(team);
+        self.active_capture_zone = self
+            .territory
+            .active_capture_zone(player_origin, client_time_ms);
+        self.active_capture_zone.as_ref()
     }
 }
 
@@ -694,9 +737,44 @@ impl CGameRuntime {
         self.prev_weapons = [0; 2];
         self.state.kill_feed.clear();
         self.state.last_center_print = None;
+        self.state.active_capture_zone = None;
         self.last_server_count = None;
         // `cg.lightstylesInited = qfalse`: restart the light styles.
         self.light_styles_revision = None;
+    }
+
+    /// Refresh [`CGameState::active_capture_zone`] from the predicted player origin/team and
+    /// emit pending territory announcements into `out.alerts` (#53).
+    pub fn update_territory_after_frame(&mut self, out: &mut CGameOutput) {
+        if !self.state.territory.is_active() {
+            self.state.active_capture_zone = None;
+            return;
+        }
+        let ps = self.prediction.predicted_player_state();
+        let team = self
+            .state
+            .players
+            .get(&ps.client_num)
+            .or_else(|| self.state.local_player())
+            .map_or(Team::Spectator, |p| p.team);
+        let time_ms = self.state.server_time_ms;
+        self.state.update_territory_hud(ps.origin, team, time_ms);
+        for ann in self.state.territory.drain_announcements() {
+            let ann_team = match &ann.kind {
+                TerritoryAnnouncementKind::RegionCaptured { by_team, .. } => Some(*by_team),
+                TerritoryAnnouncementKind::RegionLost { to_team, .. } => Some(*to_team),
+                TerritoryAnnouncementKind::RegionCutOff { team, .. }
+                | TerritoryAnnouncementKind::RegionReconnected { team, .. } => Some(*team),
+                TerritoryAnnouncementKind::MatchWon { winner } => Some(*winner),
+            };
+            out.alerts.push(CGameHudAlert {
+                channel: HudAlertChannel::CenterPrint,
+                message: ann.text,
+                team: ann_team,
+                duration_ms: 4000,
+                icon: None,
+            });
+        }
     }
 }
 
@@ -743,6 +821,12 @@ impl CGameModule for CGameRuntime {
 
     fn on_gamestate(&mut self, gamestate: &Gamestate) -> Result<(), CGameError> {
         self.state.apply_gamestate(gamestate);
+        self.state.sync_territory_local_team();
+        for (&idx, val) in &gamestate.configstrings {
+            if is_territory_configstring(idx) {
+                self.state.apply_territory_configstring(idx, val);
+            }
+        }
         self.interpolator.reset();
         self.prediction.reset();
         self.events.reset();
@@ -786,6 +870,11 @@ impl CGameModule for CGameRuntime {
 
     fn on_configstring(&mut self, index: u16, value: &str) -> Result<(), CGameError> {
         self.state.apply_configstring(index, value);
+        if is_territory_configstring(index) {
+            self.state.apply_territory_configstring(index, value);
+        } else if index >= crate::objectives::CS_PLAYERS {
+            self.state.sync_territory_local_team();
+        }
         self.sync_game_profile();
         if index == crate::objectives::CS_MODINFO {
             self.prediction.apply_modinfo(value);
@@ -818,6 +907,13 @@ impl CGameModule for CGameRuntime {
                             self.state.server_gamename.as_deref(),
                             self.state.server_fs_game.as_deref(),
                         );
+                    }
+                    Some(idx) if is_territory_configstring(idx) => {
+                        self.state
+                            .apply_territory_configstring(idx, &args.args_from(2));
+                    }
+                    Some(idx) if idx >= crate::objectives::CS_PLAYERS => {
+                        self.state.sync_territory_local_team();
                     }
                     _ => {}
                 }
@@ -852,7 +948,8 @@ impl CGameModule for CGameRuntime {
             return Err(CGameError::NotInitialized);
         }
         self.sync_cvars(engine);
-        let out = self.tick_frame(engine.clipmap(), input)?;
+        let mut out = self.tick_frame(engine.clipmap(), input)?;
+        self.update_territory_after_frame(&mut out);
         for cmd in &out.client_commands {
             engine.send_client_command(cmd);
         }
@@ -886,3 +983,99 @@ fn set_dense_slot<T>(table: &mut Vec<Option<T>>, index: usize, value: Option<T>)
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod territory_tests {
+    use super::*;
+    use crate::objectives::CS_PLAYERS;
+    use crate::territory::{
+        CS_TERRITORY_CAPPOINTS_BASE, CS_TERRITORY_LINKS_BASE, CS_TERRITORY_META,
+        CS_TERRITORY_REGIONS_BASE, REGION_FLAG_CONTESTED, REGION_FLAG_CUT_OFF,
+        REGION_FLAG_HQ_ALLIES, REGION_FLAG_HQ_AXIS, TerritoryPreset,
+    };
+
+    #[test]
+    fn gamestate_and_configstrings_populate_territory_overlay_capture_zone_and_announcements() {
+        let mut runtime = CGameRuntime::default();
+        let mut gs = Gamestate {
+            client_num: 1,
+            ..Gamestate::default()
+        };
+        gs.configstrings
+            .insert(CS_PLAYERS + 1, r"\n\AlliedLead\t\2\c\0".to_owned());
+        gs.configstrings.insert(
+            CS_TERRITORY_META,
+            "v=1;m=0;rc=3;lc=2;at=0;lt=0;as=10;ls=20;af=-1;w=0;wh=0:0".to_owned(),
+        );
+        let initial_regions = format!(
+            "0,axis_hq,Axis Base,1,1,100,{REGION_FLAG_HQ_AXIS},-2000,0,64,512,512,1,0,1|\
+             1,mid,Central Bridge,2,2,100,{REGION_FLAG_CONTESTED},0,0,64,512,512,0,1,1|\
+             2,allies_hq,Allies Base,2,2,100,{REGION_FLAG_HQ_ALLIES},2000,0,64,512,512,0,1,1"
+        );
+        gs.configstrings
+            .insert(CS_TERRITORY_REGIONS_BASE, initial_regions);
+        gs.configstrings
+            .insert(CS_TERRITORY_LINKS_BASE, "0-1,1-2".to_owned());
+        gs.configstrings.insert(
+            CS_TERRITORY_CAPPOINTS_BASE,
+            "1,0,A,2,1,30,100,1000,0,0,64,256".to_owned(),
+        );
+
+        runtime.on_gamestate(&gs).expect("apply gamestate");
+        assert!(runtime.state.territory.is_active());
+        let overlay = runtime.state.territory.map_overlay();
+        assert_eq!(overlay.mode, TerritoryPreset::Territory);
+        assert_eq!(overlay.regions.len(), 3);
+        assert_eq!(overlay.links.len(), 2);
+        assert_eq!(overlay.capture_points.len(), 1);
+        assert_eq!(overlay.axis_score, 10);
+        assert_eq!(overlay.allies_score, 20);
+
+        // Local player inside capture point A at t=3000ms (2s after stamp 1000ms @ +10%/s).
+        let zone = runtime
+            .state
+            .update_territory_hud(Vec3::new(32.0, 0.0, 64.0), Team::Allies, 3000)
+            .expect("local player inside capture zone")
+            .clone();
+        assert_eq!(zone.region_name, "Central Bridge");
+        assert_eq!(zone.point_name, "A");
+        assert_eq!(zone.progress_pct, 50);
+        assert!(zone.contested);
+        assert_eq!(runtime.state.active_capture_zone.as_ref(), Some(&zone));
+
+        // Incremental `cs` server command flips Central Bridge to Axis and marks Allies HQ cut-off.
+        runtime.state.server_time_ms = 5000;
+        let flipped_regions = format!(
+            "0,axis_hq,Axis Base,1,1,100,{REGION_FLAG_HQ_AXIS},-2000,0,64,512,512,1,0,1|\
+             1,mid,Central Bridge,1,1,100,0,0,0,64,512,512,1,0,1|\
+             2,allies_hq,Allies Base,2,2,100,{},2000,0,64,512,512,0,1,1",
+            REGION_FLAG_HQ_ALLIES | REGION_FLAG_CUT_OFF
+        );
+        let cmd = format!("cs {CS_TERRITORY_REGIONS_BASE} \"{flipped_regions}\"");
+        let _ = runtime
+            .on_server_command(&cmd)
+            .expect("apply cs territory update");
+
+        let mut out = CGameOutput::new();
+        runtime.update_territory_after_frame(&mut out);
+        assert!(
+            out.alerts
+                .iter()
+                .any(|a| a.message.contains("Central Bridge") && a.message.contains("lost")),
+            "expected RegionLost alert for local Allied player, got {:?}",
+            out.alerts
+        );
+        assert!(
+            out.alerts
+                .iter()
+                .any(|a| a.message.contains("Allies Base") && a.message.contains("cut off")),
+            "expected RegionCutOff alert, got {:?}",
+            out.alerts
+        );
+
+        // Reset clears territory state and active capture zone cleanly.
+        runtime.state.reset();
+        assert!(!runtime.state.territory.is_active());
+        assert!(runtime.state.active_capture_zone.is_none());
+    }
+}

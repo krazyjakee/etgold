@@ -59,6 +59,7 @@ impl CGameState {
     fn apply_configstring_inner(&mut self, index: u16, value: &str, update_fireteams: bool) {
         self.cast.apply_configstring(index, value);
         self.objective_cs.apply_configstring(index, value);
+        self.apply_territory_configstring(index, value);
         if index == crate::objectives::CS_MODINFO {
             self.skill_rating.apply_modinfo(value);
         }
