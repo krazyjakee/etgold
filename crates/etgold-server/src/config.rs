@@ -40,6 +40,12 @@ pub const DEFAULT_SV_ZOMBIETIME_SECS: u64 = 2;
 pub const DEFAULT_SV_MAX_CLIENTS_PER_IP: usize = 8;
 /// Default maximum per-client downstream rate (`sv_maxRate`, bytes/sec; `0` = unlimited).
 pub const DEFAULT_SV_MAX_RATE: u32 = 25_000;
+/// Default server-wide UDP `.pk3` download bandwidth (`sv_dlRate`, KB/s; `0` = unlimited).
+///
+/// ET:Legacy defaults to `100`. ETGold allows 10 MiB/s so a single downloader is only bounded by
+/// its block window (about 1 MiB/s at low ping), while a map-change rush of many downloaders
+/// still cannot flood the uplink.
+pub const DEFAULT_SV_DL_RATE: u32 = 10_240;
 /// Default `dedicated` mode (`2` = internet dedicated server announcing to master servers).
 pub const DEFAULT_DEDICATED: u8 = 2;
 
@@ -242,6 +248,12 @@ pub struct ServerConfig {
     pub sv_pure: bool,
     /// Allow client `.pk3` downloads (`sv_allowDownload`).
     pub sv_allow_download: bool,
+    /// Serve ETGold clients over QUIC on the game port (`sv_quicDownload`); other clients keep
+    /// the UDP block download.
+    pub sv_quic_download: bool,
+    /// `.pk3` download bandwidth in KB/s (`sv_dlRate`; `0` = unlimited), shared by all UDP
+    /// downloads and, separately, by all QUIC downloads.
+    pub sv_dl_rate: u32,
     /// Enable HTTP `DLTYPE_WWW` download redirects (`sv_wwwDownload`).
     pub sv_www_download: bool,
     /// HTTP base URL for `DLTYPE_WWW` redirects (`sv_wwwBaseURL`).
@@ -328,6 +340,8 @@ impl Default for ServerConfig {
             sv_fps: DEFAULT_SV_FPS,
             sv_pure: true,
             sv_allow_download: true,
+            sv_quic_download: true,
+            sv_dl_rate: DEFAULT_SV_DL_RATE,
             sv_www_download: false,
             sv_www_base_url: String::new(),
             sv_www_dl_disconnected: false,

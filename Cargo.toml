@@ -14,6 +14,7 @@ members = [
     "crates/etgold-mirror-pack",
     "crates/etgold-modkit",
     "crates/etgold-server",
+    "crates/etgold-quicdl",
 ]
 
 [workspace.package]
@@ -58,6 +59,7 @@ etgold-net = { path = "crates/etgold-net" }
 etgold-physics = { path = "crates/etgold-physics" }
 etgold-cgame = { path = "crates/etgold-cgame" }
 etgold-update = { path = "crates/etgold-update" }
+etgold-quicdl = { path = "crates/etgold-quicdl" }
 
 # Core / Pure-Rust dependencies
 glam = { version = "0.33.2", features = ["serde"] }

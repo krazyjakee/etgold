@@ -25,6 +25,7 @@ pub mod game_abi;
 pub mod interest;
 pub mod master;
 pub mod pure;
+mod quicdl;
 pub mod server;
 pub mod territory;
 pub mod timing;
@@ -49,10 +50,10 @@ pub use client::{
 };
 pub use config::{
     CLASSIC_MAX_CLIENTS, CLASSIC_MAX_GAMETYPE, CLASSIC_MAX_GENTITIES, DEFAULT_DEDICATED,
-    DEFAULT_ETGOLD_REQUIRED_MESSAGE, DEFAULT_SV_FPS, DEFAULT_SV_MAX_CLIENTS_PER_IP,
-    DEFAULT_SV_MAX_RATE, DEFAULT_SV_TIMEOUT_SECS, DEFAULT_SV_ZOMBIETIME_SECS,
-    MAX_ETGOLD_REQUIRED_MESSAGE_LEN, MapDescriptor, NATIVE_MAX_CLIENTS, NATIVE_MAX_GENTITIES,
-    ServerConfig, check_mixed_map_rotation, validate_etgold_required_message,
+    DEFAULT_ETGOLD_REQUIRED_MESSAGE, DEFAULT_SV_DL_RATE, DEFAULT_SV_FPS,
+    DEFAULT_SV_MAX_CLIENTS_PER_IP, DEFAULT_SV_MAX_RATE, DEFAULT_SV_TIMEOUT_SECS,
+    DEFAULT_SV_ZOMBIETIME_SECS, MAX_ETGOLD_REQUIRED_MESSAGE_LEN, MapDescriptor, NATIVE_MAX_CLIENTS,
+    NATIVE_MAX_GENTITIES, ServerConfig, check_mixed_map_rotation, validate_etgold_required_message,
 };
 pub use error::ServerError;
 pub use fingerprint::{
@@ -86,9 +87,9 @@ pub use master::{
     RCON_MIN_INTERVAL, RconGuard, RconVerdict, parse_master_target_spec,
 };
 pub use pure::{
-    ClientDownload, ClientDownloadState, MAX_DOWNLOAD_BLOCK_SIZE, MAX_DOWNLOAD_FILE_BYTES,
-    MAX_DOWNLOAD_WINDOW, MAX_UDP_DOWNLOAD_FILE_BYTES, PureManifest, PureVerifyResult,
-    UDP_DOWNLOAD_RETRANSMIT_TIMEOUT, WwwdlAction,
+    ClientDownload, ClientDownloadState, DownloadRateLimiter, MAX_DOWNLOAD_BLOCK_SIZE,
+    MAX_DOWNLOAD_FILE_BYTES, MAX_DOWNLOAD_WINDOW, MAX_UDP_DOWNLOAD_FILE_BYTES, PureManifest,
+    PureVerifyResult, UDP_DOWNLOAD_RETRANSMIT_TIMEOUT, WwwdlAction,
 };
 pub use server::{
     DedicatedServer, MAX_DATAGRAMS_PER_FRAME, MAX_SNAPSHOT_ENTITIES, discover_qagame_library,

@@ -28,6 +28,7 @@ bevy_seedling.workspace = true
 etgold-bsp.workspace = true
 etgold-cgame.workspace = true
 etgold-cvar.workspace = true
+etgold-quicdl.workspace = true
 etgold-models.workspace = true
 etgold-net.workspace = true
 etgold-physics.workspace = true

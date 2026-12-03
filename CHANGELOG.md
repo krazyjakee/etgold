@@ -10,10 +10,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - Server mod content (#26): `.etgfx` shader-style scripts in a server pk3 add particle effects, event bindings (pickups, explosions, gibs, blood) with stock-effect suppression, and map weather overrides. ET:Legacy ignores them, and `cg_modEffects 0` turns them off.
 - `etgold-modkit` and `mods/`: build mod packs (GLB to MD3, textures, shaders, versioned pk3) in CI. The first pack, `mods/xmas` (`zz_etgold_xmas`), is the Christmas theme as a server pk3 that ET:Legacy clients see too.
 - A camera-facing "ERROR" marker on models that fail to load (`r_showMissingModels`).
+- QUIC map downloads between ETGold clients and `etgold-ded` servers, on the game's UDP port (`etgold-quicdl`; `sv_quicDownload`, `cl_quicDownload`, default on). Downloads are congestion-controlled, encrypted, resumable and checked against the server's pak checksums, and run at link speed instead of a few hundred KB/s. If QUIC fails, the client falls back to the server's other download methods.
 
 ### Changed
 
 - Models always try `.md3` before `.mdc`, matching ET:Legacy, so a pk3's `.md3` overrides a stock `.mdc`.
+- `etgold-ded` UDP map downloads are much faster. The server used to send one 1 KiB block per frame (about 20 KiB/s at `sv_fps 20`). It now keeps up to 48 blocks in flight, as ET:Legacy does, which allows about 1 MiB/s per client at low ping. The new `sv_dlRate` cvar caps the total (KB/s shared by all downloaders, default `10240`, `0` = unlimited). Clients get no snapshots while a UDP download runs.
 
 ### Removed
 

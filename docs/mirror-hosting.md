@@ -12,6 +12,8 @@ and testing it from the client.
 
 When a server references a pak the client does not have, ETGold tries, in this order:
 
+0. **QUIC from an `etgold-ded` server** (`cl_quicDownload`, default `1`), whenever the server
+   advertises it (`etgold_quicdl` in its system info). Any failure moves on to the steps below.
 1. **The server's own HTTP FastDL** (`sv_wwwDownload`), whenever the server offers it.
 2. **Mirrors from `cl_mirrorURLs`**, only if the server has no HTTP service (it answers with UDP
    block 0, which the client stops with `stopdl`) or its HTTP download failed (connection
@@ -23,6 +25,7 @@ Client cvars:
 
 | Cvar | Default | Meaning |
 | :--- | :--- | :--- |
+| `cl_quicDownload` | `1` | `0` stops fetching paks from `etgold-ded` servers over QUIC |
 | `cl_mirrorFallback` | `1` | `0` turns mirror fallback off |
 | `cl_mirrorURLs` | `https://mirror.etgold.app/pk3` | Space- or comma-separated mirror base URLs, tried in order. An empty value turns mirrors off |
 

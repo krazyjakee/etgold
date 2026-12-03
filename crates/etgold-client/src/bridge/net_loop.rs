@@ -340,7 +340,8 @@ pub fn net_receive_system(
                     );
                     // `Com_InitDownloads`: fetch referenced paks we do not have.
                     if let Some(vfs) = session.vfs.as_deref() {
-                        let referenced = referenced_paks(&gs.system_info());
+                        let system_info = gs.system_info();
+                        let referenced = referenced_paks(&system_info);
                         let have: std::collections::HashSet<i32> =
                             vfs.paks().iter().map(|p| p.checksum).collect();
                         session.link.missing_paks = missing_pak_names(&referenced, &have);
@@ -362,6 +363,20 @@ pub fn net_receive_system(
                                     let server = net.server_addr();
                                     session.download.set_mirror_settings(
                                         super::download::MirrorSettings::from_cvars(&cvars.0),
+                                    );
+                                    let quic_on =
+                                        cvars.0.get_i32("cl_quicDownload").unwrap_or(1) != 0;
+                                    session.download.set_quic_offer(
+                                        quic_on
+                                            .then(|| {
+                                                super::download::quicdl_offer(
+                                                    &system_info,
+                                                    server,
+                                                    net.client_num(),
+                                                    net.challenge(),
+                                                )
+                                            })
+                                            .flatten(),
                                     );
                                     for cmd in session.download.start(files, home, server) {
                                         let _ = net.queue_reliable_command(cmd);
