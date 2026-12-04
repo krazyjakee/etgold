@@ -44,8 +44,8 @@ use crate::ui::stats::{
     PlayerStats, SKILL_NAMES, StatsState, UiServerCommand, WEAPON_STATS_INFO, request_statsdump,
 };
 use crate::ui::theme::{
-    egui_colors, et_box_frame, et_button, et_close_x_button, et_parchment_frame,
-    et_primary_button, et_progress_bar, et_tab_button, label_quake_colored, paint_et_titlebar_bg,
+    egui_colors, et_box_frame, et_button, et_close_x_button, et_parchment_frame, et_primary_button,
+    et_progress_bar, et_tab_button, label_quake_colored, paint_et_titlebar_bg,
     quake_colored_layout_job,
 };
 use crate::ui::vfs_assets::{

@@ -784,7 +784,9 @@ pub fn update_q3_deforms_system(
         {
             continue;
         }
-        let dist_sq = cam_pos.map_or(0.0, |eye| entity_distance_sq_to_camera(eye, entity_tf, aabb));
+        let dist_sq = cam_pos.map_or(0.0, |eye| {
+            entity_distance_sq_to_camera(eye, entity_tf, aabb)
+        });
         let Some(cadence_hz) = deform_cadence_for_dist_sq(dist_sq) else {
             continue;
         };
@@ -934,9 +936,11 @@ mod tests {
 
         // Sub-epsilon yaw jitter (0.0002 rad < AUTOSPRITE_VIEW_AXIS_EPSILON = 1e-3) must NOT
         // mutate `Assets<Mesh>` or trigger a GPU vertex re-upload.
-        app.world_mut().entity_mut(cam).insert(GlobalTransform::from(
-            Transform::from_rotation(Quat::from_rotation_y(0.0002)),
-        ));
+        app.world_mut()
+            .entity_mut(cam)
+            .insert(GlobalTransform::from(Transform::from_rotation(
+                Quat::from_rotation_y(0.0002),
+            )));
         app.update();
         let ticks_after_jitter = app
             .world()
@@ -949,9 +953,11 @@ mod tests {
         );
 
         // Genuine camera turn (0.25 rad >> epsilon) must rebuild and mutate `Assets<Mesh>`.
-        app.world_mut().entity_mut(cam).insert(GlobalTransform::from(
-            Transform::from_rotation(Quat::from_rotation_y(0.25)),
-        ));
+        app.world_mut()
+            .entity_mut(cam)
+            .insert(GlobalTransform::from(Transform::from_rotation(
+                Quat::from_rotation_y(0.25),
+            )));
         app.update();
         let ticks_after_turn = app
             .world()
@@ -976,7 +982,10 @@ mod tests {
                 freq: 1.0,
             },
         }];
-        let rest = [glam::Vec3::new(0.0, 0.0, 0.0), glam::Vec3::new(32.0, 0.0, 0.0)];
+        let rest = [
+            glam::Vec3::new(0.0, 0.0, 0.0),
+            glam::Vec3::new(32.0, 0.0, 0.0),
+        ];
         let surface = Q3DeformedSurface::for_model(
             &deforms,
             &rest,
@@ -1050,7 +1059,10 @@ mod tests {
     #[test]
     fn world_deform_gates_by_distance_cadence_and_visibility_without_mutating_mesh() {
         assert_eq!(deform_cadence_for_dist_sq(0.0), Some(DEFORM_NEAR_HZ));
-        assert_eq!(deform_cadence_for_dist_sq(2000.0 * 2000.0), Some(DEFORM_FAR_HZ));
+        assert_eq!(
+            deform_cadence_for_dist_sq(2000.0 * 2000.0),
+            Some(DEFORM_FAR_HZ)
+        );
         assert_eq!(deform_cadence_for_dist_sq(5000.0 * 5000.0), None);
 
         let mut app = App::new();

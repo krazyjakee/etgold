@@ -336,9 +336,7 @@ pub fn water_waves_shader_source(q3_enhanced: &str) -> Option<String> {
 /// Vertex buffer entry of [`ATTRIBUTE_WATER_WAVE_DAMPING`] for a pipeline drawing a mesh with
 /// `layout`, or `None` when the mesh does not carry GPU water-wave damping weights (#95).
 #[must_use]
-pub fn water_waves_vertex_attribute(
-    layout: &MeshVertexBufferLayoutRef,
-) -> Option<VertexAttribute> {
+pub fn water_waves_vertex_attribute(layout: &MeshVertexBufferLayoutRef) -> Option<VertexAttribute> {
     let index = layout
         .0
         .attribute_ids()

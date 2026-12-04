@@ -1655,12 +1655,8 @@ pub fn build_sorted_smoke_meshes_system(
             let center = p.pos.to_array();
             pool.gpu_particles
                 .push([center[0], center[1], center[2], half]);
-            pool.gpu_particles.push([
-                p.current_roll(),
-                p.current_frame(),
-                p.soft_fade_dist,
-                0.0,
-            ]);
+            pool.gpu_particles
+                .push([p.current_roll(), p.current_frame(), p.soft_fade_dist, 0.0]);
             pool.gpu_particles.push(color);
             active_count += 1;
         }
@@ -2076,7 +2072,10 @@ mod tests {
             .resource::<Assets<ShaderBuffer>>()
             .get(&buf_handle)
             .expect("grown storage buffer");
-        assert_eq!(buf_grown.buffer_size(), smoke_buffer_capacity_bytes(grown_cap));
+        assert_eq!(
+            buf_grown.buffer_size(),
+            smoke_buffer_capacity_bytes(grown_cap)
+        );
     }
 
     #[test]
