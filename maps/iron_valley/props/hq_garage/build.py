@@ -354,102 +354,118 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
     acc_floor = MaterialMeshAccumulator("garage_floor_apron", mats["floor"])
 
     # -----------------------------------------------------------------------
-    # 1. Grounded Concrete Apron Slab & Sunk Sub-Grade Plinth (Z = -16..4u)
+    # 1. Grounded Concrete Apron Slab & Sunk Sub-Grade Plinth (Z = -16..4.5u)
     # -----------------------------------------------------------------------
-    # Sunk concrete foundation plinth (Z = -16 .. 0) so sloped HQ terrain never gaps
+    # Sunk concrete foundation plinth (Z = -16 .. -1.5) so sloped HQ terrain never gaps
+    # and no upward horizontal face sits near Z = 0.0!
+    plinth_top_z = -1.5
+    curb_top_z = FLOOR_Z + 0.5
     acc_wall.add_box(
         -APRON_HALF_X, APRON_HALF_X,
         -APRON_HALF_Y, APRON_HALF_Y,
-        PLINTH_Z0, 0.0,
+        PLINTH_Z0, plinth_top_z,
         units_per_tile=128.0,
     )
-    # Main paved concrete floor & exterior apron slab (Z = 0 .. 4)
-    # Front drive-in ramp apron beveled smoothly from Z = 0 at Y = -144 up to Z = 4 at Y = -136
+    # Front drive-in ramp apron beveled smoothly from Z = 0.6 at Y = -144 up to Z = 4 at Y = -136
     acc_floor.add_wedge_y(
         -APRON_HALF_X, APRON_HALF_X,
         -APRON_HALF_Y, -APRON_HALF_Y + 8.0,
-        0.0, 0.6, FLOOR_Z,
+        plinth_top_z, 0.6, FLOOR_Z,
         units_per_tile=128.0,
     )
+    # Main paved concrete floor slab sized strictly INSIDE the perimeter curbs (zero coplanar overlap!)
     acc_floor.add_box(
-        -APRON_HALF_X, APRON_HALF_X,
-        -APRON_HALF_Y + 8.0, APRON_HALF_Y,
-        0.0, FLOOR_Z,
+        -WALL_OUTER_X, WALL_OUTER_X,
+        -APRON_HALF_Y + 8.0, REAR_OUTER_Y,
+        plinth_top_z, FLOOR_Z,
         units_per_tile=128.0,
     )
     # Crisp lighter concrete perimeter curb edging around sides & rear of apron
     acc_trim.add_box(
         -APRON_HALF_X, -WALL_OUTER_X,
         -APRON_HALF_Y + 8.0, APRON_HALF_Y,
-        0.0, FLOOR_Z + 0.5,
+        plinth_top_z, curb_top_z,
         units_per_tile=128.0,
     )
     acc_trim.add_box(
         WALL_OUTER_X, APRON_HALF_X,
         -APRON_HALF_Y + 8.0, APRON_HALF_Y,
-        0.0, FLOOR_Z + 0.5,
+        plinth_top_z, curb_top_z,
         units_per_tile=128.0,
     )
     acc_trim.add_box(
         -WALL_OUTER_X, WALL_OUTER_X,
         REAR_OUTER_Y, APRON_HALF_Y,
-        0.0, FLOOR_Z + 0.5,
+        plinth_top_z, curb_top_z,
         units_per_tile=128.0,
     )
 
     # -----------------------------------------------------------------------
     # 2. Thick Reinforced Concrete Side Walls (±X) & Exterior Buttress Ribs
     # -----------------------------------------------------------------------
+    boot_top_z = FLOOR_Z + 12.0
+    wt_top_z = FLOOR_Z + 10.0
     for sx in (-1.0, 1.0):
         wx0 = -WALL_OUTER_X if sx < 0 else WALL_INNER_X
         wx1 = -WALL_INNER_X if sx < 0 else WALL_OUTER_X
+        # Start side wall cleanly behind PIER_BACK_Y so it never overlaps the front outer column!
         acc_wall.add_box(
             wx0, wx1,
-            FRONT_Y, REAR_OUTER_Y,
+            PIER_BACK_Y, REAR_OUTER_Y,
             FLOOR_Z, LINTEL_TOP_Z,
             units_per_tile=128.0,
         )
         # Exterior vertical concrete pilasters / buttress ribs (4 per side -> 3 bays!)
         pilaster_y_spans = [
-            (FRONT_Y, PIER_BACK_Y),        # Front corner pier wrap
-            (-36.0, -24.0),                # Intermediate buttress 1
-            (42.0, 54.0),                  # Intermediate buttress 2
+            (FRONT_Y, PIER_BACK_Y),              # Front corner pier wrap (capped by front lintel)
+            (-36.0, -24.0),                      # Intermediate buttress 1
+            (42.0, 54.0),                        # Intermediate buttress 2
             (REAR_INNER_Y - 2.0, REAR_OUTER_Y),  # Rear corner pilaster
         ]
-        for py0, py1 in pilaster_y_spans:
-            px0 = -(WALL_OUTER_X + 4.0) if sx < 0 else WALL_OUTER_X
-            px1 = -WALL_OUTER_X if sx < 0 else (WALL_OUTER_X + 4.0)
+        px0 = -(WALL_OUTER_X + 4.0) if sx < 0 else WALL_OUTER_X
+        px1 = -WALL_OUTER_X if sx < 0 else (WALL_OUTER_X + 4.0)
+        bx0 = -(WALL_OUTER_X + 5.5) if sx < 0 else WALL_OUTER_X
+        bx1 = -WALL_OUTER_X if sx < 0 else (WALL_OUTER_X + 5.5)
+        boot_y_spans: list[tuple[float, float]] = []
+        for idx, (py0, py1) in enumerate(pilaster_y_spans):
+            # Stepped base boot seated cleanly ON TOP of perimeter curb (Z = 4.5..16.0)
+            by0 = max(FRONT_Y, py0 - 1.0)
+            by1 = min(REAR_OUTER_Y, py1 + 1.0)
+            boot_y_spans.append((by0, by1))
+            acc_trim.add_box(
+                bx0, bx1,
+                by0, by1,
+                curb_top_z, boot_top_z,
+                units_per_tile=128.0,
+            )
+            # Pilaster shaft rising cleanly ON TOP of base boot (front corner stops under lintel at BAY_CLEAR_Z)
+            pil_top_z = BAY_CLEAR_Z if idx == 0 else LINTEL_TOP_Z
             acc_trim.add_box(
                 px0, px1,
                 py0, py1,
-                FLOOR_Z, LINTEL_TOP_Z,
+                boot_top_z, pil_top_z,
                 bevel_width=0.8,
                 units_per_tile=128.0,
             )
-            # Stepped base boot on each exterior pilaster
-            bx0 = -(WALL_OUTER_X + 5.5) if sx < 0 else WALL_OUTER_X
-            bx1 = -WALL_OUTER_X if sx < 0 else (WALL_OUTER_X + 5.5)
-            acc_trim.add_box(
-                bx0, bx1,
-                py0 - 1.0, py1 + 1.0,
-                FLOOR_Z, FLOOR_Z + 12.0,
-                units_per_tile=128.0,
-            )
-        # Exterior base water-table plinth strip between pilasters
+        # Exterior base water-table plinth strip split cleanly BETWEEN pilaster boots
         base_x0 = -(WALL_OUTER_X + 2.0) if sx < 0 else WALL_OUTER_X
         base_x1 = -WALL_OUTER_X if sx < 0 else (WALL_OUTER_X + 2.0)
-        acc_trim.add_box(
-            base_x0, base_x1,
-            FRONT_Y, REAR_OUTER_Y,
-            FLOOR_Z, FLOOR_Z + 10.0,
-            units_per_tile=128.0,
-        )
-        # Interior concrete bumper / dado ledge along inner side walls
+        for i in range(len(boot_y_spans) - 1):
+            wt_y0 = boot_y_spans[i][1]
+            wt_y1 = boot_y_spans[i + 1][0]
+            if wt_y1 > wt_y0 + 0.5:
+                acc_trim.add_box(
+                    base_x0, base_x1,
+                    wt_y0, wt_y1,
+                    curb_top_z, wt_top_z,
+                    units_per_tile=128.0,
+                )
+        # Interior concrete bumper / dado ledge along inner side walls (stops cleanly at rear dado face!)
         ix0 = -WALL_INNER_X if sx < 0 else (WALL_INNER_X - 2.5)
         ix1 = (-WALL_INNER_X + 2.5) if sx < 0 else WALL_INNER_X
         acc_trim.add_box(
             ix0, ix1,
-            PIER_BACK_Y, REAR_INNER_Y,
+            PIER_BACK_Y, REAR_INNER_Y - 2.5,
             FLOOR_Z + 32.0, FLOOR_Z + 38.0,
             units_per_tile=128.0,
         )
@@ -511,18 +527,23 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
             vent_z1 - 0.8, vent_z1 + 2.0,
             units_per_tile=96.0,
         )
-        # Side jambs
-        for jx in (vx0 - 2.0, vx1):
-            acc_trim.add_box(
-                jx, jx + 2.0,
-                REAR_INNER_Y - 1.0, REAR_OUTER_Y + 1.5,
-                vent_z0, vent_z1,
-                units_per_tile=96.0,
-            )
+        # Side jambs (inset 0.8u into opening like sill/lintel so inner face never Z-fights wall piers!)
+        acc_trim.add_box(
+            vx0 - 2.0, vx0 + 0.8,
+            REAR_INNER_Y - 1.0, REAR_OUTER_Y + 1.5,
+            vent_z0 + 0.8, vent_z1 - 0.8,
+            units_per_tile=96.0,
+        )
+        acc_trim.add_box(
+            vx1 - 0.8, vx1 + 2.0,
+            REAR_INNER_Y - 1.0, REAR_OUTER_Y + 1.5,
+            vent_z0 + 0.8, vent_z1 - 0.8,
+            units_per_tile=96.0,
+        )
         # Crisp open-slat dark metal louver bars (lets sky light shine cleanly through slits!)
         for slat_z in (vent_z0 + 4.8, vent_z0 + 10.2):
             acc_roof.add_box(
-                vx0 + 0.5, vx1 - 0.5,
+                vx0 + 0.8, vx1 - 0.8,
                 REAR_INNER_Y + 4.8, REAR_OUTER_Y - 4.8,
                 slat_z - 0.55, slat_z + 0.55,
                 rotation_deg=(-22.0, 0.0, 0.0),
@@ -543,29 +564,38 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
         (PIER_INNER_X, PIER_OUTER_X),
         (WALL_INNER_X - 4.0, WALL_OUTER_X),
     ]
+    rear_boot_x_spans: list[tuple[float, float]] = []
     for rx0, rx1 in rear_pilaster_spans:
+        # Stepped base boot seated cleanly ON TOP of rear perimeter curb
+        rbx0 = max(-WALL_OUTER_X, rx0 - 1.0)
+        rbx1 = min(WALL_OUTER_X, rx1 + 1.0)
+        rear_boot_x_spans.append((rbx0, rbx1))
+        acc_trim.add_box(
+            rbx0, rbx1,
+            REAR_OUTER_Y, REAR_OUTER_Y + 5.5,
+            curb_top_z, boot_top_z,
+            units_per_tile=128.0,
+        )
+        # Pilaster shaft rising cleanly ON TOP of base boot
         acc_trim.add_box(
             rx0, rx1,
             REAR_OUTER_Y, REAR_OUTER_Y + 4.0,
-            FLOOR_Z, LINTEL_TOP_Z,
+            boot_top_z, LINTEL_TOP_Z,
             bevel_width=0.8,
             units_per_tile=128.0,
         )
-        # Stepped base boot
-        acc_trim.add_box(
-            rx0 - 1.0, rx1 + 1.0,
-            REAR_OUTER_Y, REAR_OUTER_Y + 5.5,
-            FLOOR_Z, FLOOR_Z + 12.0,
-            units_per_tile=128.0,
-        )
-    # Rear exterior water-table base band
-    acc_trim.add_box(
-        -WALL_OUTER_X, WALL_OUTER_X,
-        REAR_OUTER_Y, REAR_OUTER_Y + 2.0,
-        FLOOR_Z, FLOOR_Z + 10.0,
-        units_per_tile=128.0,
-    )
-    # Interior rear concrete pilasters aligned with dividing columns + dado bumper rail
+    # Rear exterior water-table base band split cleanly BETWEEN rear pilaster boots
+    for i in range(len(rear_boot_x_spans) - 1):
+        wt_x0 = rear_boot_x_spans[i][1]
+        wt_x1 = rear_boot_x_spans[i + 1][0]
+        if wt_x1 > wt_x0 + 0.5:
+            acc_trim.add_box(
+                wt_x0, wt_x1,
+                REAR_OUTER_Y, REAR_OUTER_Y + 2.0,
+                curb_top_z, wt_top_z,
+                units_per_tile=128.0,
+            )
+    # Interior rear concrete pilasters aligned with dividing columns + dado bumper rail split cleanly between them
     for rx0, rx1 in ((-PIER_OUTER_X, -PIER_INNER_X), (PIER_INNER_X, PIER_OUTER_X)):
         acc_trim.add_box(
             rx0, rx1,
@@ -573,12 +603,13 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
             FLOOR_Z, BAY_CLEAR_Z,
             units_per_tile=128.0,
         )
-    acc_trim.add_box(
-        -WALL_INNER_X, WALL_INNER_X,
-        REAR_INNER_Y - 2.5, REAR_INNER_Y,
-        FLOOR_Z + 32.0, FLOOR_Z + 38.0,
-        units_per_tile=128.0,
-    )
+    for dx0, dx1 in ((-WALL_INNER_X, -PIER_OUTER_X), (-PIER_INNER_X, PIER_INNER_X), (PIER_OUTER_X, WALL_INNER_X)):
+        acc_trim.add_box(
+            dx0, dx1,
+            REAR_INNER_Y - 2.5, REAR_INNER_Y,
+            FLOOR_Z + 32.0, FLOOR_Z + 38.0,
+            units_per_tile=128.0,
+        )
 
     # -----------------------------------------------------------------------
     # 4. Front 3-Bay Columns, Plinth Boots, Knee-Haunches & Heavy Lintel Beam
@@ -590,31 +621,48 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
         (PIER_INNER_X, PIER_OUTER_X, True, True),      # Right-center dividing pier
         (WALL_INNER_X, WALL_OUTER_X, False, True),     # Right outer pier (haunch on -X side)
     ]
+    col_boot_z = FLOOR_Z + 14.0
+    col_ring_z0 = BAY_CLEAR_Z - 15.0
+    col_ring_z1 = BAY_CLEAR_Z - 12.0
     for cx0, cx1, haunch_pos_x, haunch_neg_x in front_columns:
-        # Main column shaft (proud 2u on -Y for crisp facade relief)
+        is_outer_left = not haunch_neg_x
+        is_outer_right = not haunch_pos_x
+        is_outer = is_outer_left or is_outer_right
+
+        # Flared concrete plinth boot at column base (Z = 4..18u) — shaft rises cleanly above it
         acc_trim.add_box(
-            cx0, cx1,
-            FRONT_Y - 2.0, PIER_BACK_Y,
-            FLOOR_Z, BAY_CLEAR_Z,
-            bevel_width=1.0,
-            units_per_tile=128.0,
-        )
-        # Flared concrete plinth boot at column base (Z = 4..18u)
-        # Flare mainly along Y (+-2.5u) and minimal 0.8u along X to preserve >=148u bay clearance
-        acc_trim.add_box(
-            cx0 - (0.8 if haunch_neg_x else 1.5),
-            cx1 + (0.8 if haunch_pos_x else 1.5),
-            FRONT_Y - 4.2, PIER_BACK_Y + 2.0,
-            FLOOR_Z, FLOOR_Z + 14.0,
+            cx0 if is_outer_left else (cx0 - 0.8),
+            cx1 if is_outer_right else (cx1 + 0.8),
+            FRONT_Y - 4.2,
+            PIER_BACK_Y if is_outer else (PIER_BACK_Y + 2.0),
+            FLOOR_Z, col_boot_z,
             bevel_width=0.8,
             units_per_tile=128.0,
         )
-        # Subtle mid-top collar ring below the knee-haunches
+        # Main lower column shaft (proud 2u on -Y for crisp facade relief, Z = 18..133u)
         acc_trim.add_box(
-            cx0 - 0.5, cx1 + 0.5,
-            FRONT_Y - 3.0, PIER_BACK_Y + 0.5,
-            BAY_CLEAR_Z - 14.0, BAY_CLEAR_Z - 11.0,
+            cx0, cx1,
+            FRONT_Y - 2.0, PIER_BACK_Y,
+            col_boot_z, col_ring_z0,
+            bevel_width=1.0,
+            units_per_tile=128.0,
+        )
+        # Subtle mid-top collar ring below the knee-haunches (Z = 133..136u)
+        acc_trim.add_box(
+            cx0 if is_outer_left else (cx0 - 0.5),
+            cx1 if is_outer_right else (cx1 + 0.5),
+            FRONT_Y - 3.0,
+            PIER_BACK_Y if is_outer else (PIER_BACK_Y + 0.5),
+            col_ring_z0, col_ring_z1,
             bevel_width=0.4,
+            units_per_tile=128.0,
+        )
+        # Upper column shaft (Z = 136..148u)
+        acc_trim.add_box(
+            cx0, cx1,
+            FRONT_Y - 2.0, PIER_BACK_Y,
+            col_ring_z1, BAY_CLEAR_Z,
+            bevel_width=1.0,
             units_per_tile=128.0,
         )
         # Chamfered knee-haunches flaring into the heavy front header beam (Z = 136..148u)
@@ -622,34 +670,34 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
             acc_trim.add_haunch_x(
                 cx1, cx1 + 5.5,
                 FRONT_Y - 1.5, PIER_BACK_Y - 1.0,
-                BAY_CLEAR_Z - 12.0, BAY_CLEAR_Z,
+                col_ring_z1, BAY_CLEAR_Z,
                 units_per_tile=128.0,
             )
-            # Dark metal corner wheel-guard armor angle on bay-facing lower edge
+            # Dark metal corner wheel-guard armor angle strictly outside bay-facing lower edge
             acc_roof.add_box(
-                cx1 - 0.2, cx1 + 0.7,
+                cx1, cx1 + 0.8,
                 FRONT_Y - 2.6, FRONT_Y + 4.5,
-                FLOOR_Z + 14.0, FLOOR_Z + 44.0,
+                col_boot_z + 0.5, FLOOR_Z + 44.0,
                 units_per_tile=64.0,
             )
         if haunch_neg_x:
             acc_trim.add_haunch_x(
                 cx0, cx0 - 5.5,
                 FRONT_Y - 1.5, PIER_BACK_Y - 1.0,
-                BAY_CLEAR_Z - 12.0, BAY_CLEAR_Z,
+                col_ring_z1, BAY_CLEAR_Z,
                 units_per_tile=128.0,
             )
             acc_roof.add_box(
-                cx0 - 0.7, cx0 + 0.2,
+                cx0 - 0.8, cx0,
                 FRONT_Y - 2.6, FRONT_Y + 4.5,
-                FLOOR_Z + 14.0, FLOOR_Z + 44.0,
+                col_boot_z + 0.5, FLOOR_Z + 44.0,
                 units_per_tile=64.0,
             )
 
-    # Heavy reinforced concrete front lintel header beam (Z = 148..160u)
+    # Heavy reinforced concrete front lintel header beam (Z = 148..159u, caps front corner pilasters cleanly!)
     acc_trim.add_box(
-        -WALL_OUTER_X - 2.0, WALL_OUTER_X + 2.0,
-        FRONT_Y - 3.5, PIER_BACK_Y + 2.0,
+        -WALL_OUTER_X - 4.0, WALL_OUTER_X + 4.0,
+        FRONT_Y - 3.5, PIER_BACK_Y,
         BAY_CLEAR_Z, LINTEL_TOP_Z,
         bevel_width=1.0,
         units_per_tile=128.0,
@@ -657,7 +705,7 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
     # Recessed horizontal fascia panel strip on front header for authentic architectural layering
     acc_wall.add_box(
         -WALL_INNER_X, WALL_INNER_X,
-        FRONT_Y - 4.3, FRONT_Y - 3.2,
+        FRONT_Y - 4.3, FRONT_Y - 3.5,
         BAY_CLEAR_Z + 3.0, LINTEL_TOP_Z - 2.5,
         units_per_tile=128.0,
     )
@@ -674,35 +722,41 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
             inset=2.2,
             units_per_tile=96.0,
         )
-    # Low concrete floor guide curbs running back from each dividing pier to the rear wall
+    # Low concrete floor guide curbs running back from each dividing pier boot to the rear wall
     for px0, px1 in ((-PIER_OUTER_X, -PIER_INNER_X), (PIER_INNER_X, PIER_OUTER_X)):
         acc_trim.add_box(
             px0 + 1.5, px1 - 1.5,
-            PIER_BACK_Y, REAR_INNER_Y - 4.0,
+            PIER_BACK_Y + 2.0, REAR_INNER_Y - 4.0,
             FLOOR_Z, FLOOR_Z + 4.5,
             units_per_tile=96.0,
         )
 
-    # Interior concrete ceiling roof girders (front-to-back behind dividing columns)
+    # Interior concrete ceiling roof girders (front-to-back behind dividing columns, flush under CEILING_Z)
     for px0, px1 in ((-PIER_OUTER_X, -PIER_INNER_X), (PIER_INNER_X, PIER_OUTER_X)):
         acc_trim.add_box(
             px0 + 1.0, px1 - 1.0,
             PIER_BACK_Y, REAR_INNER_Y,
-            BAY_CLEAR_Z, CEILING_Z + 1.0,
+            BAY_CLEAR_Z, CEILING_Z,
             units_per_tile=128.0,
         )
-    # Transverse concrete ceiling purlin joists spanning X across all 3 bays
+    # Transverse concrete ceiling purlin joists split cleanly BETWEEN longitudinal girders
+    joist_x_spans = (
+        (-WALL_INNER_X, -PIER_OUTER_X + 1.0),
+        (-PIER_INNER_X - 1.0, PIER_INNER_X + 1.0),
+        (PIER_OUTER_X - 1.0, WALL_INNER_X),
+    )
     for jy in (-32.0, 46.0):
-        acc_trim.add_box(
-            -WALL_INNER_X, WALL_INNER_X,
-            jy - 5.0, jy + 5.0,
-            BAY_CLEAR_Z + 2.0, CEILING_Z + 1.0,
-            units_per_tile=128.0,
-        )
-    # Solid watertight concrete ceiling slab directly under the roof deck
+        for jx0, jx1 in joist_x_spans:
+            acc_trim.add_box(
+                jx0, jx1,
+                jy - 5.0, jy + 5.0,
+                BAY_CLEAR_Z + 2.0, CEILING_Z,
+                units_per_tile=128.0,
+            )
+    # Solid watertight concrete ceiling slab sized strictly INSIDE inner walls (zero overlap at ±250 / +136!)
     acc_wall.add_box(
-        -WALL_OUTER_X, WALL_OUTER_X,
-        PIER_BACK_Y, REAR_OUTER_Y,
+        -WALL_INNER_X, WALL_INNER_X,
+        PIER_BACK_Y, REAR_INNER_Y,
         CEILING_Z, CEILING_Z + 3.0,
         units_per_tile=128.0,
     )
@@ -834,17 +888,17 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
             units_per_tile=64.0,
         )
 
-    # Perimeter interior dark metal flashing strips along parapet base
+    # Perimeter interior dark metal flashing strips cleanly inset from parapet/roof deck edges
     acc_roof.add_box(
-        -para_ix, para_ix,
-        para_iy0, para_iy0 + 3.0,
-        ROOF_DECK_FRONT_Z - 0.5, ROOF_DECK_FRONT_Z + 2.5,
+        -para_ix + 0.5, para_ix - 0.5,
+        para_iy0 + 0.5, para_iy0 + 3.0,
+        ROOF_DECK_FRONT_Z - 0.1, ROOF_DECK_FRONT_Z + 2.5,
         units_per_tile=64.0,
     )
     acc_roof.add_box(
-        -para_ix, para_ix,
-        para_iy1 - 3.0, para_iy1,
-        ROOF_DECK_REAR_Z - 0.5, ROOF_DECK_REAR_Z + 2.5,
+        -para_ix + 0.5, para_ix - 0.5,
+        para_iy1 - 3.0, para_iy1 - 0.5,
+        ROOF_DECK_REAR_Z - 0.1, ROOF_DECK_REAR_Z + 2.5,
         units_per_tile=64.0,
     )
 
@@ -984,24 +1038,35 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
     )
 
     # Front side returns & 2 dividing columns (forming the 3 readable recessed bays)
+    col_boot_z = FLOOR_Z + 14.0
     for cx0, cx1, h_pos, h_neg in (
         (-WALL_OUTER_X, -WALL_INNER_X, True, False),
         (-PIER_OUTER_X, -PIER_INNER_X, True, True),
         (PIER_INNER_X, PIER_OUTER_X, True, True),
         (WALL_INNER_X, WALL_OUTER_X, False, True),
     ):
+        is_outer_left = not h_neg
+        is_outer_right = not h_pos
+        # Base plinth boot (Z = 4..18u) — shaft rises cleanly above it without coplanar overlap
+        acc_trim.add_box(
+            cx0 if is_outer_left else (cx0 - 0.8),
+            cx1 if is_outer_right else (cx1 + 0.8),
+            FRONT_Y - 4.0, PIER_BACK_Y,
+            FLOOR_Z, col_boot_z,
+            units_per_tile=128.0,
+        )
+        # Rear lower filler behind boot (PIER_BACK_Y .. bay_recess_y) for Z = 4..18u
+        acc_trim.add_box(
+            cx0, cx1,
+            PIER_BACK_Y, bay_recess_y,
+            FLOOR_Z, col_boot_z,
+            units_per_tile=128.0,
+        )
+        # Main column shaft above boot (Z = 18..148u)
         acc_trim.add_box(
             cx0, cx1,
             FRONT_Y - 2.0, bay_recess_y,
-            FLOOR_Z, BAY_CLEAR_Z,
-            units_per_tile=128.0,
-        )
-        # Base plinth boot (preserves column silhouette at LOD1 distance)
-        acc_trim.add_box(
-            cx0 - (0.8 if h_neg else 1.5),
-            cx1 + (0.8 if h_pos else 1.5),
-            FRONT_Y - 4.0, PIER_BACK_Y,
-            FLOOR_Z, FLOOR_Z + 14.0,
+            col_boot_z, BAY_CLEAR_Z,
             units_per_tile=128.0,
         )
         if h_pos:
@@ -1009,9 +1074,9 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
         if h_neg:
             acc_trim.add_haunch_x(cx0, cx0 - 5.5, FRONT_Y - 1.5, PIER_BACK_Y - 1.0, BAY_CLEAR_Z - 12.0, BAY_CLEAR_Z)
 
-    # Front lintel header beam
+    # Front lintel header beam (caps front corner pilasters cleanly at BAY_CLEAR_Z!)
     acc_trim.add_box(
-        -WALL_OUTER_X - 2.0, WALL_OUTER_X + 2.0,
+        -WALL_OUTER_X - 4.0, WALL_OUTER_X + 4.0,
         FRONT_Y - 3.0, bay_recess_y,
         BAY_CLEAR_Z, LINTEL_TOP_Z,
         units_per_tile=128.0,
@@ -1025,28 +1090,33 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
     para_oy1 = REAR_OUTER_Y + 2.0
     para_iy1 = REAR_OUTER_Y - 8.0
 
-    # Exterior side & rear buttress pilasters (preserves crisp distant silhouette!)
+    # Exterior side & rear buttress pilasters + water-table split cleanly BETWEEN pilasters
+    side_pil_y = (
+        (FRONT_Y, PIER_BACK_Y),
+        (-36.0, -24.0),
+        (42.0, 54.0),
+        (REAR_INNER_Y - 2.0, REAR_OUTER_Y),
+    )
     for sx in (-1.0, 1.0):
         px0 = -(WALL_OUTER_X + 4.0) if sx < 0 else WALL_OUTER_X
         px1 = -WALL_OUTER_X if sx < 0 else (WALL_OUTER_X + 4.0)
-        for py0, py1 in (
-            (FRONT_Y, PIER_BACK_Y),
-            (-36.0, -24.0),
-            (42.0, 54.0),
-            (REAR_INNER_Y - 2.0, REAR_OUTER_Y),
-        ):
-            acc_trim.add_box(px0, px1, py0, py1, FLOOR_Z, LINTEL_TOP_Z, units_per_tile=128.0)
+        for idx, (py0, py1) in enumerate(side_pil_y):
+            pil_top = BAY_CLEAR_Z if idx == 0 else LINTEL_TOP_Z
+            acc_trim.add_box(px0, px1, py0, py1, FLOOR_Z, pil_top, units_per_tile=128.0)
         bx0 = -(WALL_OUTER_X + 2.0) if sx < 0 else WALL_OUTER_X
         bx1 = -WALL_OUTER_X if sx < 0 else (WALL_OUTER_X + 2.0)
-        acc_trim.add_box(bx0, bx1, FRONT_Y, REAR_OUTER_Y, FLOOR_Z, FLOOR_Z + 10.0, units_per_tile=128.0)
-    for rx0, rx1 in (
+        for i in range(len(side_pil_y) - 1):
+            acc_trim.add_box(bx0, bx1, side_pil_y[i][1], side_pil_y[i + 1][0], FLOOR_Z, FLOOR_Z + 10.0, units_per_tile=128.0)
+    rear_pil_x = (
         (-WALL_OUTER_X, -WALL_INNER_X + 4.0),
         (-PIER_OUTER_X, -PIER_INNER_X),
         (PIER_INNER_X, PIER_OUTER_X),
         (WALL_INNER_X - 4.0, WALL_OUTER_X),
-    ):
+    )
+    for rx0, rx1 in rear_pil_x:
         acc_trim.add_box(rx0, rx1, REAR_OUTER_Y, REAR_OUTER_Y + 4.0, FLOOR_Z, LINTEL_TOP_Z, units_per_tile=128.0)
-    acc_trim.add_box(-WALL_OUTER_X, WALL_OUTER_X, REAR_OUTER_Y, REAR_OUTER_Y + 2.0, FLOOR_Z, FLOOR_Z + 10.0, units_per_tile=128.0)
+    for i in range(len(rear_pil_x) - 1):
+        acc_trim.add_box(rear_pil_x[i][1], rear_pil_x[i + 1][0], REAR_OUTER_Y, REAR_OUTER_Y + 2.0, FLOOR_Z, FLOOR_Z + 10.0, units_per_tile=128.0)
 
     # Hollow 4-sided cornice ring
     acc_trim.add_box(-APRON_HALF_X, APRON_HALF_X, FRONT_Y - 6.0, para_iy0, CORNICE_Z0, CORNICE_Z1, units_per_tile=128.0)

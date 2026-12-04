@@ -472,24 +472,34 @@ def add_wall_with_openings(
                 prop_lib.add_col_box(f"{tag}_pier_{pier_idx}", c, s, surface="")
                 pier_idx += 1
 
+        lintel_h = 16.0 if kind == "bay" else 12.0
+
         # Segment below opening (threshold foundation or wall below window)
         if oz0 > z0 + 0.5:
-            lo, hi = wall_minmax(along_x, ou0, ou1, t0, t1, z0, oz0)
             if kind in ("door", "bay"):
                 # Stone threshold slab up to FLOOR_Z so floor continues cleanly out of every doorway
+                lo, hi = wall_minmax(along_x, ou0, ou1, t0, t1, z0, oz0)
                 acc["floor"].add_box_minmax(lo, hi, units_per_tile=128.0)
             else:
-                acc["brick"].add_box_minmax(lo, hi, units_per_tile=112.0)
+                # Stop brick cleanly below the 8u concrete window sill so brick & sill never Z-fight!
+                sill_bot = max(z0, oz0 - 8.0)
+                if sill_bot > z0 + 0.5:
+                    lo, hi = wall_minmax(along_x, ou0, ou1, t0, t1, z0, sill_bot)
+                    acc["brick"].add_box_minmax(lo, hi, units_per_tile=112.0)
             if add_collision:
+                lo, hi = wall_minmax(along_x, ou0, ou1, t0, t1, z0, oz0)
                 c = tuple(0.5 * (lo[i] + hi[i]) for i in range(3))
                 s = tuple(hi[i] - lo[i] for i in range(3))
                 prop_lib.add_col_box(f"{tag}_sub_{idx}", c, s, surface="")
 
-        # Segment above opening (header wall)
+        # Segment above opening (header wall starts cleanly ABOVE the concrete lintel!)
         if z1 > oz1 + 0.5:
-            lo, hi = wall_minmax(along_x, ou0, ou1, t0, t1, oz1, z1)
-            acc["brick"].add_box_minmax(lo, hi, units_per_tile=112.0)
+            hdr_z0 = min(z1, oz1 + lintel_h)
+            if z1 > hdr_z0 + 0.5:
+                lo, hi = wall_minmax(along_x, ou0, ou1, t0, t1, hdr_z0, z1)
+                acc["brick"].add_box_minmax(lo, hi, units_per_tile=112.0)
             if add_collision:
+                lo, hi = wall_minmax(along_x, ou0, ou1, t0, t1, oz1, z1)
                 c = tuple(0.5 * (lo[i] + hi[i]) for i in range(3))
                 s = tuple(hi[i] - lo[i] for i in range(3))
                 prop_lib.add_col_box(f"{tag}_hdr_{idx}", c, s, surface="")
@@ -533,24 +543,28 @@ def add_wall_with_openings(
             t_mid = 0.5 * (t0 + t1)
             f_t0, f_t1 = t_mid - 3.0, t_mid + 3.0
             frame_w = 3.5
-            # Outer perimeter steel frame
+            # Outer perimeter steel frame (horizontal bars inset between vertical stiles -> zero corner overlap)
             for (fu0, fu1, fz0, fz1) in [
                 (ou0, ou0 + frame_w, oz0, oz1),
                 (ou1 - frame_w, ou1, oz0, oz1),
-                (ou0, ou1, oz0, oz0 + frame_w),
-                (ou0, ou1, oz1 - frame_w, oz1),
+                (ou0 + frame_w, ou1 - frame_w, oz0, oz0 + frame_w),
+                (ou0 + frame_w, ou1 - frame_w, oz1 - frame_w, oz1),
             ]:
                 lo, hi = wall_minmax(along_x, fu0, fu1, f_t0, f_t1, fz0, fz1)
                 acc["metal"].add_box_minmax(lo, hi, units_per_tile=64.0)
-            # 3 vertical + 1 horizontal thin steel muntin bars (4x2 panes)
+            # 3 vertical + 1 horizontal thin steel muntin bars (horizontal split cleanly between verticals!)
             m_t0, m_t1 = t_mid - 1.5, t_mid + 1.5
+            v_edges = [ou0 + frame_w]
             for k in (1, 2, 3):
                 mu = ou0 + w * (k / 4.0)
                 lo, hi = wall_minmax(along_x, mu - 1.2, mu + 1.2, m_t0, m_t1, oz0 + frame_w, oz1 - frame_w)
                 acc["metal"].add_box_minmax(lo, hi, units_per_tile=64.0)
+                v_edges.extend([mu - 1.2, mu + 1.2])
+            v_edges.append(ou1 - frame_w)
             mz = oz0 + h * 0.5
-            lo, hi = wall_minmax(along_x, ou0 + frame_w, ou1 - frame_w, m_t0, m_t1, mz - 1.2, mz + 1.2)
-            acc["metal"].add_box_minmax(lo, hi, units_per_tile=64.0)
+            for seg in range(0, len(v_edges), 2):
+                lo, hi = wall_minmax(along_x, v_edges[seg], v_edges[seg + 1], m_t0, m_t1, mz - 1.2, mz + 1.2)
+                acc["metal"].add_box_minmax(lo, hi, units_per_tile=64.0)
 
         elif kind == "door":
             # Heavy exterior timber surround casing (stays OUTSIDE the clear 80x112 opening!)
@@ -564,7 +578,7 @@ def add_wall_with_openings(
             for (ju0, ju1) in [(ou0, ou0 + 1.5), (ou1 - 1.5, ou1)]:
                 lo, hi = wall_minmax(along_x, ju0, ju1, t0 + 1.0, t1 - 1.0, FLOOR_Z, oz1)
                 acc["wood"].add_box_minmax(lo, hi, units_per_tile=96.0, rot90=True)
-            lo, hi = wall_minmax(along_x, ou0, ou1, t0 + 1.0, t1 - 1.0, oz1 - 2.0, oz1)
+            lo, hi = wall_minmax(along_x, ou0 + 1.5, ou1 - 1.5, t0 + 1.0, t1 - 1.0, oz1 - 2.0, oz1)
             acc["wood"].add_box_minmax(lo, hi, units_per_tile=96.0)
 
             # Exterior concrete entry threshold landing (tucked inside 24u eave overhang!)
@@ -595,28 +609,28 @@ def add_wall_with_openings(
                 acc["wood"].add_box_minmax(lo, hi, units_per_tile=96.0)
 
         elif kind == "bay":
-            # Heavy iron corner guard plates at lower freight bay jambs (protects brick from trucks!)
+            # Heavy iron corner guard plates at lower freight bay jambs (start 0.5u above FLOOR_Z -> zero overlap)
             gt0 = min(t0 - 1.5, t1 + 1.5)
             gt1 = max(t0 - 1.5, t1 + 1.5)
             for (gu0, gu1) in [(ou0 - 2.0, ou0 + 2.0), (ou1 - 2.0, ou1 + 2.0)]:
-                lo, hi = wall_minmax(along_x, gu0, gu1, gt0, gt1, FLOOR_Z, FLOOR_Z + 64.0)
+                lo, hi = wall_minmax(along_x, gu0, gu1, gt0, gt1, FLOOR_Z + 0.5, FLOOR_Z + 64.0)
                 acc["metal"].add_box_minmax(lo, hi, units_per_tile=64.0)
 
-            # Heavy recessed timber jamb & header frame lining the freight bay
+            # Heavy recessed timber jamb & header frame lining the freight bay (header inset between jambs)
             for (ju0, ju1) in [(ou0, ou0 + 3.0), (ou1 - 3.0, ou1)]:
                 lo, hi = wall_minmax(along_x, ju0, ju1, t0 + 2.0, t1 - 2.0, FLOOR_Z, oz1)
                 acc["wood"].add_box_minmax(lo, hi, units_per_tile=96.0, rot90=True)
-            lo, hi = wall_minmax(along_x, ou0, ou1, t0 + 2.0, t1 - 2.0, oz1 - 4.0, oz1)
+            lo, hi = wall_minmax(along_x, ou0 + 3.0, ou1 - 3.0, t0 + 2.0, t1 - 2.0, oz1 - 4.0, oz1)
             acc["wood"].add_box_minmax(lo, hi, units_per_tile=96.0)
 
-            # Sloped concrete truck loading apron ramp (flush with FLOOR_Z at wall, tucked within 24u eaves!)
+            # Sloped concrete truck loading apron ramp (flush with FLOOR_Z at wall, toe sunk cleanly to -2.0u!)
             if along_x:
                 y_wall = t_out
                 y_far = t_out + outward_sign * 22.0
                 prof = [
                     (y_wall, PLINTH_Z0),
                     (y_far, PLINTH_Z0),
-                    (y_far, 0.0),
+                    (y_far, -2.0),
                     (y_wall, FLOOR_Z),
                 ]
                 acc["concrete"].add_prism_yz_along_x(ou0 - 4.0, ou1 + 4.0, prof, units_per_tile=96.0)
@@ -626,10 +640,32 @@ def add_wall_with_openings(
                 prof = [
                     (x_wall, PLINTH_Z0),
                     (x_far, PLINTH_Z0),
-                    (x_far, 0.0),
+                    (x_far, -2.0),
                     (x_wall, FLOOR_Z),
                 ]
                 acc["concrete"].add_prism_xz_along_y(ou0 - 4.0, ou1 + 4.0, prof, units_per_tile=96.0)
+
+
+def subtract_intervals(
+    u_range: tuple[float, float],
+    exclusions: Sequence[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    """Return sorted disjoint spans of u_range after subtracting all exclusion intervals."""
+    u0, u1 = u_range
+    ops = sorted(exclusions, key=lambda pair: pair[0])
+    spans: list[tuple[float, float]] = []
+    cur = u0
+    for ou0, ou1 in ops:
+        if ou1 <= cur:
+            continue
+        if ou0 > cur + 0.5:
+            spans.append((cur, min(ou0, u1)))
+        cur = max(cur, ou1)
+        if cur >= u1:
+            break
+    if u1 > cur + 0.5:
+        spans.append((cur, u1))
+    return spans
 
 
 def add_plinth_segments(
@@ -639,31 +675,77 @@ def add_plinth_segments(
     outward_sign: float,
     u_range: tuple[float, float],
     wall_outer_t: float,
-    ground_openings: list[tuple[float, float]],
+    exclusions: Sequence[tuple[float, float]],
 ) -> None:
-    """Build dark stone plinth (Z=-24..28) + concrete coping cap (Z=28..34) interrupted at ground openings."""
-    u0, u1 = u_range
-    ops = sorted(ground_openings, key=lambda pair: pair[0])
-
-    spans: list[tuple[float, float]] = []
-    cur = u0
-    for ou0, ou1 in ops:
-        if ou0 > cur + 0.5:
-            spans.append((cur, ou0))
-        cur = max(cur, ou1)
-    if u1 > cur + 0.5:
-        spans.append((cur, u1))
-
-    s_t0 = min(wall_outer_t - outward_sign * 2.0, wall_outer_t + outward_sign * 4.5)
-    s_t1 = max(wall_outer_t - outward_sign * 2.0, wall_outer_t + outward_sign * 4.5)
-    c_t0 = min(wall_outer_t - outward_sign * 2.0, wall_outer_t + outward_sign * 6.5)
-    c_t1 = max(wall_outer_t - outward_sign * 2.0, wall_outer_t + outward_sign * 6.5)
+    """Build dark stone plinth (Z=-24..28) + concrete coping cap (Z=28..34) strictly outside wall & clear of openings/pilasters."""
+    spans = subtract_intervals(u_range, exclusions)
+    s_t0 = min(wall_outer_t, wall_outer_t + outward_sign * 4.5)
+    s_t1 = max(wall_outer_t, wall_outer_t + outward_sign * 4.5)
+    c_t0 = min(wall_outer_t, wall_outer_t + outward_sign * 6.5)
+    c_t1 = max(wall_outer_t, wall_outer_t + outward_sign * 6.5)
 
     for su0, su1 in spans:
         lo, hi = wall_minmax(along_x, su0, su1, s_t0, s_t1, PLINTH_Z0, PLINTH_STONE_TOP)
         acc["plinth"].add_box_minmax(lo, hi, units_per_tile=112.0)
         lo, hi = wall_minmax(along_x, su0, su1, c_t0, c_t1, PLINTH_STONE_TOP, PLINTH_CAP_TOP)
         acc["concrete"].add_box_minmax(lo, hi, units_per_tile=96.0)
+
+
+def add_cornice_segments(
+    acc: dict[str, MaterialMeshAccumulator],
+    *,
+    along_x: bool,
+    outward_sign: float,
+    u_range: tuple[float, float],
+    wall_outer_t: float,
+    exclusions: Sequence[tuple[float, float]],
+) -> None:
+    """Build stepped concrete eave cornice / gable tie-beam strictly outside wall & split cleanly around capitals."""
+    spans = subtract_intervals(u_range, exclusions)
+    t0 = min(wall_outer_t, wall_outer_t + outward_sign * 6.0)
+    t1 = max(wall_outer_t, wall_outer_t + outward_sign * 6.0)
+    for su0, su1 in spans:
+        lo, hi = wall_minmax(along_x, su0, su1, t0, t1, WALL_TOP_Z - 10.0, WALL_TOP_Z)
+        acc["concrete"].add_box_minmax(lo, hi, bevel_width=0.8, units_per_tile=96.0)
+
+
+def add_corner_quoin(
+    acc: dict[str, MaterialMeshAccumulator],
+    sx: float,
+    sy: float,
+    *,
+    lod1: bool = False,
+) -> None:
+    """Exterior L-wrap masonry corner quoin strictly OUTSIDE the perimeter walls (zero interior poke-through or wall overlap)."""
+
+    def add_l_wrap(mat_key: str, extent: float, protrusion: float, z0: float, z1: float, u_tile: float) -> None:
+        # X-leg wraps outer ±Y face all the way past the corner
+        x_in = sx * (WALL_HALF_X - extent)
+        x_out = sx * (WALL_HALF_X + protrusion)
+        y_wall = sy * WALL_HALF_Y
+        y_out = sy * (WALL_HALF_Y + protrusion)
+        acc[mat_key].add_box_minmax(
+            (min(x_in, x_out), min(y_wall, y_out), z0),
+            (max(x_in, x_out), max(y_wall, y_out), z1),
+            units_per_tile=u_tile,
+        )
+        # Y-leg wraps outer ±X face cleanly up to y_wall (opposite normals -> zero overlap!)
+        x_wall = sx * WALL_HALF_X
+        y_in = sy * (WALL_HALF_Y - extent)
+        acc[mat_key].add_box_minmax(
+            (min(x_wall, x_out), min(y_in, y_wall), z0),
+            (max(x_wall, x_out), max(y_in, y_wall), z1),
+            units_per_tile=u_tile,
+        )
+
+    if lod1:
+        add_l_wrap("brick", 30.0, 8.0, PLINTH_CAP_TOP, WALL_TOP_Z - 10.0, 112.0)
+        return
+
+    add_l_wrap("plinth", 32.0, 10.0, PLINTH_Z0, PLINTH_STONE_TOP, 112.0)
+    add_l_wrap("concrete", 33.0, 11.5, PLINTH_STONE_TOP, PLINTH_CAP_TOP + 1.0, 96.0)
+    add_l_wrap("brick", 30.0, 8.0, PLINTH_CAP_TOP + 1.0, WALL_TOP_Z - 10.0, 112.0)
+    add_l_wrap("concrete", 32.0, 10.0, WALL_TOP_Z - 10.0, WALL_TOP_Z, 96.0)
 
 
 def add_pilaster(
@@ -677,7 +759,7 @@ def add_pilaster(
     top_z: float,
     protrusion: float = 8.0,
 ) -> None:
-    """Exterior vertical brick pilaster with stone/concrete plinth base and concrete capital corbel."""
+    """Exterior vertical brick pilaster strictly outside wall with non-overlapping plinth base, cap & capital."""
     u0 = u_center - 0.5 * width
     u1 = u_center + 0.5 * width
     # Plinth base
@@ -690,10 +772,10 @@ def add_pilaster(
     ct1 = max(wall_outer_t, wall_outer_t + outward_sign * (protrusion + 4.5))
     lo, hi = wall_minmax(along_x_wall, u0 - 3.0, u1 + 3.0, ct0, ct1, PLINTH_STONE_TOP, PLINTH_CAP_TOP + 1.0)
     acc["concrete"].add_box_minmax(lo, hi, units_per_tile=96.0)
-    # Brick pilaster shaft
-    pt0 = min(wall_outer_t - outward_sign * 1.0, wall_outer_t + outward_sign * protrusion)
-    pt1 = max(wall_outer_t - outward_sign * 1.0, wall_outer_t + outward_sign * protrusion)
-    lo, hi = wall_minmax(along_x_wall, u0, u1, pt0, pt1, PLINTH_CAP_TOP, top_z - 10.0)
+    # Brick pilaster shaft (starts cleanly ON TOP of concrete base cap at PLINTH_CAP_TOP + 1.0!)
+    pt0 = min(wall_outer_t, wall_outer_t + outward_sign * protrusion)
+    pt1 = max(wall_outer_t, wall_outer_t + outward_sign * protrusion)
+    lo, hi = wall_minmax(along_x_wall, u0, u1, pt0, pt1, PLINTH_CAP_TOP + 1.0, top_z - 10.0)
     acc["brick"].add_box_minmax(lo, hi, units_per_tile=112.0)
     # Concrete pilaster capital
     lo, hi = wall_minmax(along_x_wall, u0 - 2.5, u1 + 2.5, ct0, ct1, top_z - 10.0, top_z)
@@ -704,48 +786,52 @@ def add_sliding_freight_doors(acc: dict[str, MaterialMeshAccumulator]) -> None:
     """Front (-Y) overhead black iron track rail + twin heavy timber sliding barn doors slid open."""
     bay_top_z = FLOOR_Z + 224.0  # 232.0
     wall_y = -WALL_HALF_Y        # -256.0
+    lintel_front_y = wall_y - 6.0  # -262.0 (front bay concrete lintel spans X=-78..+206, Z=232..248)
 
     # Overhead heavy steel sliding rail spanning across the bay and both open door pockets
     rail_x0 = -138.0
     rail_x1 = 266.0
     rail_z0 = bay_top_z + 5.0    # 237.0
     rail_z1 = bay_top_z + 12.0   # 244.0
-    rail_y0 = wall_y - 12.0      # -268.0
-    rail_y1 = wall_y - 9.0       # -265.0
+    rail_y0 = wall_y - 12.5      # -268.5
+    rail_y1 = wall_y - 9.5       # -265.5
 
-    # Main iron flat-bar track rail + top rain hood flashing
+    # Main iron flat-bar track rail + top rain hood flashing seated cleanly ON TOP of Z=248 bay lintel!
     acc["metal"].add_box_minmax((rail_x0, rail_y0, rail_z0), (rail_x1, rail_y1, rail_z1), units_per_tile=64.0)
     acc["metal"].add_box_minmax(
-        (rail_x0 - 2.0, rail_y0 - 3.0, rail_z1 + 1.0),
-        (rail_x1 + 2.0, wall_y + 1.0, rail_z1 + 4.0),
+        (rail_x0 - 2.0, rail_y0 - 2.5, bay_top_z + 16.0),
+        (rail_x1 + 2.0, wall_y, bay_top_z + 19.0),
         units_per_tile=64.0,
     )
-    # Wall-mount iron standoff brackets along the rail
+    # Wall-mount iron standoff brackets along the rail (flush against concrete lintel or brick wall!)
     for bx in (-130.0, -80.0, -32.0, 16.0, 64.0, 112.0, 160.0, 208.0, 258.0):
+        back_y = lintel_front_y if (-78.0 <= bx <= 206.0) else wall_y
         acc["metal"].add_box_minmax(
-            (bx - 2.5, wall_y - 12.5, rail_z0 - 1.0),
-            (bx + 2.5, wall_y + 1.0, rail_z1 + 1.5),
+            (bx - 2.5, rail_y0 - 0.5, rail_z0 - 1.0),
+            (bx + 2.5, back_y, rail_z1 + 1.5),
             units_per_tile=64.0,
         )
-    # Iron end-stops on rail
-    for ex in (rail_x0, rail_x1 - 3.0):
-        acc["metal"].add_box_minmax(
-            (ex, rail_y0 - 2.0, rail_z0 - 3.0),
-            (ex + 3.0, wall_y, rail_z1 + 2.0),
-            units_per_tile=64.0,
-        )
+    # Iron end-stops strictly outside rail ends
+    acc["metal"].add_box_minmax(
+        (rail_x0 - 3.0, rail_y0 - 1.5, rail_z0 - 3.0),
+        (rail_x0, wall_y, rail_z1 + 2.0),
+        units_per_tile=64.0,
+    )
+    acc["metal"].add_box_minmax(
+        (rail_x1, rail_y0 - 1.5, rail_z0 - 3.0),
+        (rail_x1 + 3.0, wall_y, rail_z1 + 2.0),
+        units_per_tile=64.0,
+    )
 
-    # Bottom steel floor-guide channels beside the bay
-    for gx0, gx1 in [(-132.0, -64.0), (192.0, 260.0)]:
+    # Bottom steel floor-guide channels beside the bay (strictly clear of bay ramp & plinth!)
+    for gx0, gx1 in [(-132.0, -68.0), (196.0, 260.0)]:
         acc["metal"].add_box_minmax(
-            (gx0, wall_y - 10.0, FLOOR_Z - 2.0),
-            (gx1, wall_y - 2.0, FLOOR_Z + 2.5),
+            (gx0, wall_y - 10.5, FLOOR_Z - 2.0),
+            (gx1, wall_y - 6.5, FLOOR_Z + 2.5),
             units_per_tile=64.0,
         )
 
     # Twin heavy weathered timber sliding barn/freight door leaves slid open flanking the bay.
-    # Left leaf: X in [-126, -58] (68u wide); Right leaf: X in [+186, +254] (68u wide)
-    # Leaves 244u clear bay width while keeping >85% of both adjacent clerestory windows unobstructed!
     door_z0 = FLOOR_Z + 2.0      # 10.0
     door_z1 = bay_top_z + 1.0    # 233.0
     door_y1 = wall_y - 3.5       # -259.5 (3.5u clear of brick wall)
@@ -761,53 +847,53 @@ def add_sliding_freight_doors(acc: dict[str, MaterialMeshAccumulator]) -> None:
             rot90=True,
         )
 
-        # Proud exterior perimeter timber frame stiles & rails
-        fy0, fy1 = door_y0 - 2.8, door_y0 + 0.5
+        # Proud exterior perimeter timber frame stiles & rails (flush against door_y0 with zero penetration!)
+        fy0 = door_y0 - 2.8
         stile_w = 8.5
-        acc["wood"].add_box_minmax((dx0, fy0, door_z0), (dx0 + stile_w, fy1, door_z1), units_per_tile=96.0, rot90=True)
-        acc["wood"].add_box_minmax((dx1 - stile_w, fy0, door_z0), (dx1, fy1, door_z1), units_per_tile=96.0, rot90=True)
+        acc["wood"].add_box_minmax((dx0, fy0, door_z0), (dx0 + stile_w, door_y0, door_z1), units_per_tile=96.0, rot90=True)
+        acc["wood"].add_box_minmax((dx1 - stile_w, fy0, door_z0), (dx1, door_y0, door_z1), units_per_tile=96.0, rot90=True)
         mid_z = 0.5 * (door_z0 + door_z1)
         for rz0, rz1 in [
             (door_z0, door_z0 + 10.5),
             (mid_z - 5.2, mid_z + 5.2),
             (door_z1 - 10.5, door_z1),
         ]:
-            acc["wood"].add_box_minmax((dx0 + stile_w, fy0, rz0), (dx1 - stile_w, fy1, rz1), units_per_tile=96.0)
+            acc["wood"].add_box_minmax((dx0 + stile_w, fy0, rz0), (dx1 - stile_w, door_y0, rz1), units_per_tile=96.0)
 
-        # Diagonal Z-bracing beams in upper and lower panels
-        by = 0.5 * (fy0 + fy1)
+        # Diagonal Z-bracing beams cleanly recessed inside frame panel (zero coplanar overlap with door_y0 or fy0!)
+        by = door_y0 - 1.4
         if side == 0:
-            acc["wood"].add_beam((dx0 + stile_w, by, door_z0 + 9.5), (dx1 - stile_w, by, mid_z - 4.0), 2.8, 7.0, units_per_tile=96.0)
-            acc["wood"].add_beam((dx0 + stile_w, by, mid_z + 4.0), (dx1 - stile_w, by, door_z1 - 9.5), 2.8, 7.0, units_per_tile=96.0)
+            acc["wood"].add_beam((dx0 + stile_w + 2.0, by, door_z0 + 13.0), (dx1 - stile_w - 2.0, by, mid_z - 7.5), 1.6, 6.5, units_per_tile=96.0)
+            acc["wood"].add_beam((dx0 + stile_w + 2.0, by, mid_z + 7.5), (dx1 - stile_w - 2.0, by, door_z1 - 13.0), 1.6, 6.5, units_per_tile=96.0)
         else:
-            acc["wood"].add_beam((dx1 - stile_w, by, door_z0 + 9.5), (dx0 + stile_w, by, mid_z - 4.0), 2.8, 7.0, units_per_tile=96.0)
-            acc["wood"].add_beam((dx1 - stile_w, by, mid_z + 4.0), (dx0 + stile_w, by, door_z1 - 9.5), 2.8, 7.0, units_per_tile=96.0)
+            acc["wood"].add_beam((dx1 - stile_w - 2.0, by, door_z0 + 13.0), (dx0 + stile_w + 2.0, by, mid_z - 7.5), 1.6, 6.5, units_per_tile=96.0)
+            acc["wood"].add_beam((dx1 - stile_w - 2.0, by, mid_z + 7.5), (dx0 + stile_w + 2.0, by, door_z1 - 13.0), 1.6, 6.5, units_per_tile=96.0)
 
         # Heavy black iron hanger straps + trolley roller wheels riding ON the overhead steel track
         for hx in (dx0 + 13.0, dx1 - 13.0):
             acc["metal"].add_box_minmax(
-                (hx - 3.0, fy0 - 1.5, door_z1 - 28.0),
-                (hx + 3.0, fy0 + 0.5, rail_z1 + 3.5),
+                (hx - 3.0, rail_y0 - 1.7, door_z1 - 28.0),
+                (hx + 3.0, rail_y0, rail_z1),
                 units_per_tile=64.0,
             )
             acc["metal"].add_box_minmax(
-                (hx - 3.5, rail_y0 - 2.0, rail_z1 + 0.5),
-                (hx + 3.5, rail_y1 + 2.0, rail_z1 + 4.5),
+                (hx - 3.5, rail_y0 - 2.0, rail_z1),
+                (hx + 3.5, rail_y1 + 2.0, rail_z1 + 4.0),
                 units_per_tile=64.0,
             )
             acc["metal"].add_cylinder(
                 (hx, 0.5 * (rail_y0 + rail_y1), rail_z1 + 1.0),
                 radius=4.5,
-                height=3.2,
+                height=2.0,
                 segments=8,
                 rotation_deg=(90.0, 0.0, 0.0),
                 units_per_tile=64.0,
             )
 
-        # Iron corner reinforcement plates & industrial pull handle near bay edge
+        # Iron corner reinforcement plates & industrial pull handle near bay edge (strictly in front of fy0!)
         for pz in (door_z0 + 4.0, mid_z - 2.5, door_z1 - 9.0):
             for px0, px1 in [(dx0 + 1.0, dx0 + 14.0), (dx1 - 14.0, dx1 - 1.0)]:
-                acc["metal"].add_box_minmax((px0, fy0 - 1.0, pz), (px1, fy0 + 0.2, pz + 4.5), units_per_tile=64.0)
+                acc["metal"].add_box_minmax((px0, fy0 - 1.0, pz), (px1, fy0, pz + 4.5), units_per_tile=64.0)
         handle_x = dx1 - 6.5 if side == 0 else dx0 + 6.5
         acc["metal"].add_box_minmax(
             (handle_x - 1.5, fy0 - 5.5, mid_z - 16.0),
@@ -816,8 +902,8 @@ def add_sliding_freight_doors(acc: dict[str, MaterialMeshAccumulator]) -> None:
         )
         for hz in (mid_z - 16.0, mid_z - 6.0):
             acc["metal"].add_box_minmax(
-                (handle_x - 1.5, fy0 - 5.5, hz),
-                (handle_x + 1.5, fy0 + 0.2, hz + 2.0),
+                (handle_x - 1.5, fy0 - 3.0, hz),
+                (handle_x + 1.5, fy0, hz + 2.0),
                 units_per_tile=64.0,
             )
 
@@ -829,9 +915,9 @@ def add_roof_and_trusses(
     add_collision: bool,
 ) -> None:
     """Build 16-deg pitched corrugated metal roof, gable brick ends, eaves fascia, and interior trusses."""
-    # 1. Brick gable end triangles at -X and +X (tucked slightly under roof deck)
+    # 1. Brick gable end triangles at -X and +X (seated cleanly ON TOP of WALL_TOP_Z = 288.0!)
     for gx0, gx1 in [(-WALL_HALF_X, -INNER_X), (INNER_X, WALL_HALF_X)]:
-        z_base = WALL_TOP_Z - 2.0
+        z_base = WALL_TOP_Z
         z_apex = RIDGE_SURFACE_Z - 4.0
         profile = [
             (-WALL_HALF_Y, z_base),
@@ -841,16 +927,16 @@ def add_roof_and_trusses(
         acc["brick"].add_prism_yz_along_x(gx0, gx1, profile, units_per_tile=112.0)
 
         if not lod1:
-            # Recessed industrial louver / gable vent near apex on both gable ends (like concept art 07)
+            # Recessed industrial louver / gable vent near apex on both gable ends (strictly outside gable face)
             out_sign = -1.0 if gx0 < 0 else 1.0
             gx_out = -WALL_HALF_X if gx0 < 0 else WALL_HALF_X
-            vt0 = min(gx_out - out_sign * 1.0, gx_out + out_sign * 4.5)
-            vt1 = max(gx_out - out_sign * 1.0, gx_out + out_sign * 4.5)
+            vt0 = min(gx_out, gx_out + out_sign * 4.5)
+            vt1 = max(gx_out, gx_out + out_sign * 4.5)
             # Concrete surround frame around gable vent
             acc["concrete"].add_box_minmax((vt0, -24.0, 304.0), (vt1, 24.0, 336.0), bevel_width=0.8, units_per_tile=96.0)
-            # Dark iron louver slats proud inside surround
-            lt0 = min(gx_out + out_sign * 3.5, gx_out + out_sign * 6.0)
-            lt1 = max(gx_out + out_sign * 3.5, gx_out + out_sign * 6.0)
+            # Dark iron louver slats strictly proud of concrete surround (zero overlap!)
+            lt0 = min(gx_out + out_sign * 4.5, gx_out + out_sign * 6.5)
+            lt1 = max(gx_out + out_sign * 4.5, gx_out + out_sign * 6.5)
             for lz in (310.0, 316.0, 322.0, 328.0):
                 acc["metal"].add_box_minmax((lt0, -18.0, lz), (lt1, 18.0, lz + 2.5), units_per_tile=64.0)
 
@@ -865,17 +951,23 @@ def add_roof_and_trusses(
             prop_lib.add_col_hull(label, pts, surface="")
 
     # 2. Two 16-deg pitched corrugated metal roof slabs (with proper down-slope corrugation UVs!)
-    slope_len = ROOF_HALF_Y / ROOF_COS  # ~291.28u from ridge Y=0 to eave Y=±280
+    # Pull X to ±470.8 so metal gable bargeboards at ±472.0 and ridge cap at ±471.4 never Z-fight!
+    # Start visual slab at Y = ±3.0 (hidden inside ±16u ridge cap) so the two slopes never cross at Y=0!
+    roof_slab_half_x = ROOF_HALF_X - 1.2
+    ridge_inset_y = 3.0
+    vis_slope_len = (ROOF_HALF_Y - ridge_inset_y) / ROOF_COS
+    col_slope_len = ROOF_HALF_Y / ROOF_COS
     for side in (-1.0, 1.0):
-        # Outer roof surface goes from (0, RIDGE_SURFACE_Z) to (side*ROOF_HALF_Y, EAVE_SURFACE_Z)
         eave_pt = Vector((0.0, side * ROOF_HALF_Y, EAVE_SURFACE_Z))
-        ridge_pt = Vector((0.0, 0.0, RIDGE_SURFACE_Z))
+        ridge_vis_pt = Vector((0.0, side * ridge_inset_y, RIDGE_SURFACE_Z - ridge_inset_y * ROOF_TAN))
+        ridge_col_pt = Vector((0.0, 0.0, RIDGE_SURFACE_Z))
         normal = Vector((0.0, side * ROOF_SIN, ROOF_COS))
-        center = 0.5 * (eave_pt + ridge_pt) - normal * (0.5 * ROOF_SLAB_T)
+        vis_center = 0.5 * (eave_pt + ridge_vis_pt) - normal * (0.5 * ROOF_SLAB_T)
+        col_center = 0.5 * (eave_pt + ridge_col_pt) - normal * (0.5 * ROOF_SLAB_T)
         rot_x = -side * ROOF_PITCH_DEG
         acc["roof"].add_box(
-            center,
-            (2.0 * ROOF_HALF_X, slope_len, ROOF_SLAB_T),
+            vis_center,
+            (2.0 * roof_slab_half_x, vis_slope_len, ROOF_SLAB_T),
             rotation_deg=(rot_x, 0.0, 0.0),
             units_per_tile=128.0,
             roof_uv=True,
@@ -884,13 +976,14 @@ def add_roof_and_trusses(
             col_label = "front_slope" if side < 0 else "rear_slope"
             prop_lib.add_col_box(
                 col_label,
-                center,
-                (2.0 * ROOF_HALF_X, slope_len, ROOF_SLAB_T),
+                col_center,
+                (2.0 * ROOF_HALF_X, col_slope_len, ROOF_SLAB_T),
                 surface="roof",
                 rotation_deg=(rot_x, 0.0, 0.0),
             )
 
     # 3. Corrugated metal peaked ridge cap (exact top Z = 375.0u!)
+    ridge_half_x = (ROOF_HALF_X - 0.6) if not lod1 else ROOF_HALF_X
     ridge_prof = [
         (-16.0, RIDGE_SURFACE_Z - 4.5),
         (16.0, RIDGE_SURFACE_Z - 4.5),
@@ -898,35 +991,40 @@ def add_roof_and_trusses(
         (0.0, RIDGE_CAP_TOP_Z),
         (-14.0, RIDGE_SURFACE_Z + 6.0),
     ]
-    acc["roof"].add_prism_yz_along_x(-ROOF_HALF_X, ROOF_HALF_X, ridge_prof, units_per_tile=128.0, roof_uv=True)
+    acc["roof"].add_prism_yz_along_x(-ridge_half_x, ridge_half_x, ridge_prof, units_per_tile=128.0, roof_uv=True)
 
     if lod1:
         return
 
     # 4. Metal eaves fascia, gable rake bargeboards, gutters & corner downspouts
-    # Eaves fascia + half-round rain gutters along -Y and +Y
+    # Eaves fascia + half-round rain gutters along -Y and +Y (non-overlapping in Z & clear of bargeboards!)
+    barge_w = 3.5
+    fascia_half_x = ROOF_HALF_X - barge_w
+    fascia_z0 = EAVE_SURFACE_Z - ROOF_SLAB_T - 1.5
     for side in (-1.0, 1.0):
         ey = side * ROOF_HALF_Y
         acc["metal"].add_box_minmax(
-            (-ROOF_HALF_X, ey - (3.0 if side > 0 else 0.0), EAVE_SURFACE_Z - ROOF_SLAB_T - 3.0),
-            (ROOF_HALF_X, ey + (0.0 if side > 0 else 3.0), EAVE_SURFACE_Z + 1.0),
+            (-fascia_half_x, ey - (3.0 if side > 0 else 0.0), fascia_z0),
+            (fascia_half_x, ey + (0.0 if side > 0 else 3.0), EAVE_SURFACE_Z + 1.0),
             units_per_tile=64.0,
         )
-        # Gutter trough tucked right at the eave lip (staying within ROOF_HALF_Y = 280!)
+        # Gutter trough seated cleanly BELOW fascia_z0 (opposite normals -> zero overlap at Y=±280!)
         gy_inner = side * (ROOF_HALF_Y - 5.0)
         gy_outer = side * ROOF_HALF_Y
         acc["metal"].add_box_minmax(
-            (-ROOF_HALF_X + 2.0, min(gy_inner, gy_outer), EAVE_SURFACE_Z - ROOF_SLAB_T - 6.0),
-            (ROOF_HALF_X - 2.0, max(gy_inner, gy_outer), EAVE_SURFACE_Z - ROOF_SLAB_T - 1.5),
+            (-fascia_half_x, min(gy_inner, gy_outer), EAVE_SURFACE_Z - ROOF_SLAB_T - 6.0),
+            (fascia_half_x, max(gy_inner, gy_outer), fascia_z0),
             units_per_tile=64.0,
         )
 
-    # Gable rake trim bargeboards along -X and +X roof overhangs
-    for x_end in (-ROOF_HALF_X, ROOF_HALF_X - 4.0):
+    # Gable rake trim bargeboards along -X and +X roof overhangs (outer face exact ±472.0, clear at Y=0 peak!)
+    for sx in (-1.0, 1.0):
+        bx = sx * (ROOF_HALF_X - 0.5 * barge_w)
         for side in (-1.0, 1.0):
-            p_ridge = (x_end + 2.0, 0.0, RIDGE_SURFACE_Z - 4.0)
-            p_eave = (x_end + 2.0, side * ROOF_HALF_Y, EAVE_SURFACE_Z - 4.0)
-            acc["metal"].add_beam(p_ridge, p_eave, 4.5, 11.0, units_per_tile=64.0)
+            y_start = side * 6.0
+            p_ridge = (bx, y_start, RIDGE_SURFACE_Z - abs(y_start) * ROOF_TAN - 4.0)
+            p_eave = (bx, side * ROOF_HALF_Y, EAVE_SURFACE_Z - 4.0)
+            acc["metal"].add_beam(p_ridge, p_eave, barge_w, 11.0, units_per_tile=64.0)
 
     # 4 Vertical steel corner rainwater downspouts (matching reference.png!)
     for sx in (-1.0, 1.0):
@@ -988,28 +1086,28 @@ def add_roof_and_trusses(
     # 7 Fink/King-post trusses spanning Y = -INNER_Y .. +INNER_Y at X = -384 .. +384
     truss_chord_z = WALL_TOP_Z - 6.0  # 282.0u
     for tx in (-384.0, -256.0, -128.0, 0.0, 128.0, 256.0, 384.0):
-        # Bottom horizontal tie-beam
+        # Bottom horizontal tie-beam (butts cleanly against timber wall-plate beams at ±(INNER_Y - 10))
         acc["wood"].add_box_minmax(
-            (tx - 5.0, -INNER_Y, truss_chord_z - 5.0),
-            (tx + 5.0, INNER_Y, truss_chord_z + 5.0),
+            (tx - 5.0, -(INNER_Y - 10.0), truss_chord_z - 5.0),
+            (tx + 5.0, INNER_Y - 10.0, truss_chord_z + 5.0),
             units_per_tile=96.0,
         )
-        # Sloped top rafters under roof deck
+        # Sloped top rafters under roof deck (meet ±5u timber ridge beam cleanly without crossing at Y=0!)
         apex_z = RIDGE_SURFACE_Z - ROOF_SLAB_T - 9.0
         for side in (-1.0, 1.0):
             eave_in_z = RIDGE_SURFACE_Z - INNER_Y * ROOF_TAN - ROOF_SLAB_T - 6.0
             acc["wood"].add_beam(
                 (tx, side * INNER_Y, eave_in_z),
-                (tx, 0.0, apex_z),
+                (tx, side * 5.0, apex_z - 5.0 * ROOF_TAN),
                 9.0,
                 10.0,
                 units_per_tile=96.0,
             )
-            # Diagonal web strut from center bottom chord up to mid-rafter
+            # Diagonal web strut from center bottom chord up to mid-rafter (starts clear of Y=0 center!)
             mid_y = side * INNER_Y * 0.48
             mid_z = RIDGE_SURFACE_Z - abs(mid_y) * ROOF_TAN - ROOF_SLAB_T - 8.0
             acc["wood"].add_beam(
-                (tx, 0.0, truss_chord_z),
+                (tx, side * 6.0, truss_chord_z + 5.0),
                 (tx, mid_y, mid_z),
                 7.0,
                 7.0,
@@ -1108,132 +1206,80 @@ def build_lod0(manifest: dict[str, dict]) -> None:
         add_collision=True,
     )
 
-    # 3. Dark Stone Plinth + Concrete Coping Ledge around all 4 facades (interrupted at doors/bays)
-    add_plinth_segments(
-        acc,
-        along_x=True,
-        outward_sign=-1.0,
-        u_range=(-WALL_HALF_X - 4.5, WALL_HALF_X + 4.5),
-        wall_outer_t=-WALL_HALF_Y,
-        ground_openings=[(o[0], o[1]) for o in FRONT_OPENINGS if o[4] in ("door", "bay")],
-    )
-    add_plinth_segments(
-        acc,
-        along_x=True,
-        outward_sign=1.0,
-        u_range=(-WALL_HALF_X - 4.5, WALL_HALF_X + 4.5),
-        wall_outer_t=WALL_HALF_Y,
-        ground_openings=[(o[0], o[1]) for o in REAR_OPENINGS if o[4] in ("door", "bay")],
-    )
-    add_plinth_segments(
-        acc,
-        along_x=False,
-        outward_sign=-1.0,
-        u_range=(-WALL_HALF_Y, WALL_HALF_Y),
-        wall_outer_t=-WALL_HALF_X,
-        ground_openings=[(o[0], o[1]) for o in LEFT_OPENINGS if o[4] in ("door", "bay")],
-    )
-    add_plinth_segments(
-        acc,
-        along_x=False,
-        outward_sign=1.0,
-        u_range=(-WALL_HALF_Y, WALL_HALF_Y),
-        wall_outer_t=WALL_HALF_X,
-        ground_openings=[(o[0], o[1]) for o in RIGHT_OPENINGS if o[4] in ("door", "bay")],
-    )
-
-    # 4. Exterior Vertical Brick Pilasters + Horizontal Cornice / Gable Tie-Beams
-    # Corner masonry quoins/pilasters at all 4 corners
+    # 3. Exterior Corner Quoins & Intermediate Vertical Brick Pilasters
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
-            cx = sx * (WALL_HALF_X - 11.0)
-            cy = sy * (WALL_HALF_Y - 11.0)
-            # Corner stone plinth block
-            acc["plinth"].add_box_minmax(
-                (cx - 21.0, cy - 21.0, PLINTH_Z0),
-                (cx + 21.0, cy + 21.0, PLINTH_STONE_TOP),
-                units_per_tile=112.0,
-            )
-            acc["concrete"].add_box_minmax(
-                (cx - 22.5, cy - 22.5, PLINTH_STONE_TOP),
-                (cx + 22.5, cy + 22.5, PLINTH_CAP_TOP + 1.0),
-                units_per_tile=96.0,
-            )
-            acc["brick"].add_box_minmax(
-                (cx - 19.0, cy - 19.0, PLINTH_CAP_TOP),
-                (cx + 19.0, cy + 19.0, WALL_TOP_Z - 10.0),
-                units_per_tile=112.0,
-            )
-            acc["concrete"].add_box_minmax(
-                (cx - 21.0, cy - 21.0, WALL_TOP_Z - 10.0),
-                (cx + 21.0, cy + 21.0, WALL_TOP_Z),
-                units_per_tile=96.0,
-            )
+            add_corner_quoin(acc, sx, sy, lod1=False)
 
-    # Intermediate pilasters along Front (-Y): clear of all doors/windows/sliding doors
-    for px in (-244.0, 376.0):
-        add_pilaster(
-            acc,
-            along_x_wall=True,
-            outward_sign=-1.0,
-            u_center=px,
-            width=24.0,
-            wall_outer_t=-WALL_HALF_Y,
-            top_z=WALL_TOP_Z,
-        )
-    # Intermediate pilasters along Rear (+Y)
-    for px in (-144.0, 148.0):
-        add_pilaster(
-            acc,
-            along_x_wall=True,
-            outward_sign=1.0,
-            u_center=px,
-            width=24.0,
-            wall_outer_t=WALL_HALF_Y,
-            top_z=WALL_TOP_Z,
-        )
-    # Gable pilasters on Left (-X) flanking freight bay (matches reference.png side view!)
-    for py in (-112.0, 112.0):
-        add_pilaster(
-            acc,
-            along_x_wall=False,
-            outward_sign=-1.0,
-            u_center=py,
-            width=24.0,
-            wall_outer_t=-WALL_HALF_X,
-            top_z=WALL_TOP_Z,
-        )
-    # Gable pilasters on Right (+X) framing window & personnel door
-    for py in (-168.0, 24.0, 196.0):
-        add_pilaster(
-            acc,
-            along_x_wall=False,
-            outward_sign=1.0,
-            u_center=py,
-            width=22.0,
-            wall_outer_t=WALL_HALF_X,
-            top_z=WALL_TOP_Z,
-        )
+    front_pilasters = [(-244.0, 24.0), (376.0, 24.0)]
+    rear_pilasters = [(-144.0, 24.0), (148.0, 24.0)]
+    left_pilasters = [(-112.0, 24.0), (112.0, 24.0)]
+    right_pilasters = [(-168.0, 22.0), (24.0, 22.0), (196.0, 22.0)]
 
-    # Continuous stepped concrete eave cornice band along -Y and +Y walls + gable tie-beams along -X and +X
-    for sy in (-1.0, 1.0):
-        y0 = sy * WALL_HALF_Y if sy > 0 else -WALL_HALF_Y - 6.0
-        y1 = WALL_HALF_Y + 6.0 if sy > 0 else sy * WALL_HALF_Y
-        acc["concrete"].add_box_minmax(
-            (-WALL_HALF_X - 6.0, y0, WALL_TOP_Z - 10.0),
-            (WALL_HALF_X + 6.0, y1, WALL_TOP_Z),
-            bevel_width=0.8,
-            units_per_tile=96.0,
-        )
-    for sx in (-1.0, 1.0):
-        x0 = sx * WALL_HALF_X if sx > 0 else -WALL_HALF_X - 6.0
-        x1 = WALL_HALF_X + 6.0 if sx > 0 else sx * WALL_HALF_X
-        acc["concrete"].add_box_minmax(
-            (x0, -WALL_HALF_Y - 6.0, WALL_TOP_Z - 10.0),
-            (x1, WALL_HALF_Y + 6.0, WALL_TOP_Z),
-            bevel_width=0.8,
-            units_per_tile=96.0,
-        )
+    for px, pw in front_pilasters:
+        add_pilaster(acc, along_x_wall=True, outward_sign=-1.0, u_center=px, width=pw, wall_outer_t=-WALL_HALF_Y, top_z=WALL_TOP_Z)
+    for px, pw in rear_pilasters:
+        add_pilaster(acc, along_x_wall=True, outward_sign=1.0, u_center=px, width=pw, wall_outer_t=WALL_HALF_Y, top_z=WALL_TOP_Z)
+    for py, pw in left_pilasters:
+        add_pilaster(acc, along_x_wall=False, outward_sign=-1.0, u_center=py, width=pw, wall_outer_t=-WALL_HALF_X, top_z=WALL_TOP_Z)
+    for py, pw in right_pilasters:
+        add_pilaster(acc, along_x_wall=False, outward_sign=1.0, u_center=py, width=pw, wall_outer_t=WALL_HALF_X, top_z=WALL_TOP_Z)
+
+    # 4. Dark Stone Plinth + Concrete Coping Ledge split cleanly around corners, pilasters, ramps & door landings!
+    def opening_exclusions(ops: Sequence[tuple[float, float, float, float, str]]) -> list[tuple[float, float]]:
+        out: list[tuple[float, float]] = []
+        for ou0, ou1, _oz0, _oz1, kind in ops:
+            if kind == "door":
+                out.append((ou0 - 8.0, ou1 + 8.0))
+            elif kind == "bay":
+                out.append((ou0 - 4.0, ou1 + 4.0))
+        return out
+
+    def pilaster_base_exclusions(pils: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+        return [(uc - 0.5 * w - 3.0, uc + 0.5 * w + 3.0) for uc, w in pils]
+
+    def pilaster_cap_exclusions(pils: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+        return [(uc - 0.5 * w - 2.5, uc + 0.5 * w + 2.5) for uc, w in pils]
+
+    # Corner cap extents along wall: 33.0u for plinth cap, 32.0u for capital
+    x_plinth_span = (-WALL_HALF_X + 33.0, WALL_HALF_X - 33.0)
+    y_plinth_span = (-WALL_HALF_Y + 33.0, WALL_HALF_Y - 33.0)
+    add_plinth_segments(
+        acc, along_x=True, outward_sign=-1.0, u_range=x_plinth_span, wall_outer_t=-WALL_HALF_Y,
+        exclusions=opening_exclusions(FRONT_OPENINGS) + pilaster_base_exclusions(front_pilasters),
+    )
+    add_plinth_segments(
+        acc, along_x=True, outward_sign=1.0, u_range=x_plinth_span, wall_outer_t=WALL_HALF_Y,
+        exclusions=opening_exclusions(REAR_OPENINGS) + pilaster_base_exclusions(rear_pilasters),
+    )
+    add_plinth_segments(
+        acc, along_x=False, outward_sign=-1.0, u_range=y_plinth_span, wall_outer_t=-WALL_HALF_X,
+        exclusions=opening_exclusions(LEFT_OPENINGS) + pilaster_base_exclusions(left_pilasters),
+    )
+    add_plinth_segments(
+        acc, along_x=False, outward_sign=1.0, u_range=y_plinth_span, wall_outer_t=WALL_HALF_X,
+        exclusions=opening_exclusions(RIGHT_OPENINGS) + pilaster_base_exclusions(right_pilasters),
+    )
+
+    # Stepped concrete eave cornice band & gable tie-beams split cleanly BETWEEN corner & pilaster capitals!
+    x_cornice_span = (-WALL_HALF_X + 32.0, WALL_HALF_X - 32.0)
+    y_cornice_span = (-WALL_HALF_Y + 32.0, WALL_HALF_Y - 32.0)
+    add_cornice_segments(
+        acc, along_x=True, outward_sign=-1.0, u_range=x_cornice_span, wall_outer_t=-WALL_HALF_Y,
+        exclusions=pilaster_cap_exclusions(front_pilasters),
+    )
+    add_cornice_segments(
+        acc, along_x=True, outward_sign=1.0, u_range=x_cornice_span, wall_outer_t=WALL_HALF_Y,
+        exclusions=pilaster_cap_exclusions(rear_pilasters),
+    )
+    add_cornice_segments(
+        acc, along_x=False, outward_sign=-1.0, u_range=y_cornice_span, wall_outer_t=-WALL_HALF_X,
+        exclusions=pilaster_cap_exclusions(left_pilasters),
+    )
+    add_cornice_segments(
+        acc, along_x=False, outward_sign=1.0, u_range=y_cornice_span, wall_outer_t=WALL_HALF_X,
+        exclusions=pilaster_cap_exclusions(right_pilasters),
+    )
 
     # 5. Front (-Y) Heavy Timber Sliding Barn/Freight Doors + Overhead Steel Track Rail
     add_sliding_freight_doors(acc)
@@ -1263,58 +1309,60 @@ def build_lod1(manifest: dict[str, dict]) -> None:
         (WALL_HALF_X + 6.0, WALL_HALF_Y + 6.0, PLINTH_CAP_TOP),
         units_per_tile=96.0,
     )
-    # Closed outer brick shell
+    # Closed outer brick shell (stops cleanly UNDER the Z=278..288 concrete cornice slab!)
     acc["brick"].add_box_minmax(
         (-WALL_HALF_X, -WALL_HALF_Y, PLINTH_CAP_TOP),
-        (WALL_HALF_X, WALL_HALF_Y, WALL_TOP_Z),
+        (WALL_HALF_X, WALL_HALF_Y, WALL_TOP_Z - 10.0),
         units_per_tile=112.0,
     )
-    # Continuous concrete cornice band under eaves
+    # Continuous concrete cornice band under eaves (Z = 278..288, zero overlap with brick shell!)
     acc["concrete"].add_box_minmax(
         (-WALL_HALF_X - 6.0, -WALL_HALF_Y - 6.0, WALL_TOP_Z - 10.0),
         (WALL_HALF_X + 6.0, WALL_HALF_Y + 6.0, WALL_TOP_Z),
         units_per_tile=96.0,
     )
-    # Exterior vertical pilasters (preserves full silhouette from distance)
+    # Exterior vertical pilasters strictly OUTSIDE brick shell (zero overlap at Z=34 or wall faces!)
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
-            cx = sx * (WALL_HALF_X - 11.0)
-            cy = sy * (WALL_HALF_Y - 11.0)
-            acc["brick"].add_box_minmax((cx - 19.0, cy - 19.0, PLINTH_CAP_TOP), (cx + 19.0, cy + 19.0, WALL_TOP_Z - 10.0), units_per_tile=112.0)
+            add_corner_quoin(acc, sx, sy, lod1=True)
     for px in (-244.0, 376.0):
-        acc["brick"].add_box_minmax((px - 12.0, -WALL_HALF_Y - 8.0, PLINTH_CAP_TOP), (px + 12.0, -WALL_HALF_Y + 1.0, WALL_TOP_Z - 10.0), units_per_tile=112.0)
+        acc["brick"].add_box_minmax((px - 12.0, -WALL_HALF_Y - 8.0, PLINTH_CAP_TOP), (px + 12.0, -WALL_HALF_Y, WALL_TOP_Z - 10.0), units_per_tile=112.0)
     for px in (-144.0, 148.0):
-        acc["brick"].add_box_minmax((px - 12.0, WALL_HALF_Y - 1.0, PLINTH_CAP_TOP), (px + 12.0, WALL_HALF_Y + 8.0, WALL_TOP_Z - 10.0), units_per_tile=112.0)
+        acc["brick"].add_box_minmax((px - 12.0, WALL_HALF_Y, PLINTH_CAP_TOP), (px + 12.0, WALL_HALF_Y + 8.0, WALL_TOP_Z - 10.0), units_per_tile=112.0)
     for py in (-112.0, 112.0):
-        acc["brick"].add_box_minmax((-WALL_HALF_X - 8.0, py - 12.0, PLINTH_CAP_TOP), (-WALL_HALF_X + 1.0, py + 12.0, WALL_TOP_Z - 10.0), units_per_tile=112.0)
+        acc["brick"].add_box_minmax((-WALL_HALF_X - 8.0, py - 12.0, PLINTH_CAP_TOP), (-WALL_HALF_X, py + 12.0, WALL_TOP_Z - 10.0), units_per_tile=112.0)
     for py in (-168.0, 24.0, 196.0):
-        acc["brick"].add_box_minmax((WALL_HALF_X - 1.0, py - 11.0, PLINTH_CAP_TOP), (WALL_HALF_X + 8.0, py + 11.0, WALL_TOP_Z - 10.0), units_per_tile=112.0)
+        acc["brick"].add_box_minmax((WALL_HALF_X, py - 11.0, PLINTH_CAP_TOP), (WALL_HALF_X + 8.0, py + 11.0, WALL_TOP_Z - 10.0), units_per_tile=112.0)
 
-    # Dark recessed opening cards + concrete lintels/sills so bays & windows read crisply at LOD1 distance
+    # Dark recessed opening cards + concrete lintels/sills strictly OUTSIDE brick wall
     for (ou0, ou1, oz0, oz1, kind) in FRONT_OPENINGS:
-        acc["metal"].add_box_minmax((ou0, -WALL_HALF_Y - 2.0, oz0), (ou1, -WALL_HALF_Y + 0.5, oz1), units_per_tile=64.0)
-        acc["concrete"].add_box_minmax((ou0 - 10.0, -WALL_HALF_Y - 5.5, oz1), (ou1 + 10.0, -WALL_HALF_Y + 0.5, oz1 + 13.0), units_per_tile=96.0)
+        card_z0 = max(oz0, PLINTH_CAP_TOP)
+        acc["metal"].add_box_minmax((ou0, -WALL_HALF_Y - 2.0, card_z0), (ou1, -WALL_HALF_Y, oz1), units_per_tile=64.0)
+        acc["concrete"].add_box_minmax((ou0 - 10.0, -WALL_HALF_Y - 5.5, oz1), (ou1 + 10.0, -WALL_HALF_Y, oz1 + 13.0), units_per_tile=96.0)
         if kind == "window":
-            acc["concrete"].add_box_minmax((ou0 - 8.0, -WALL_HALF_Y - 6.0, oz0 - 8.0), (ou1 + 8.0, -WALL_HALF_Y + 0.5, oz0), units_per_tile=96.0)
+            acc["concrete"].add_box_minmax((ou0 - 8.0, -WALL_HALF_Y - 6.0, oz0 - 8.0), (ou1 + 8.0, -WALL_HALF_Y, oz0), units_per_tile=96.0)
     for (ou0, ou1, oz0, oz1, kind) in REAR_OPENINGS:
-        acc["metal"].add_box_minmax((ou0, WALL_HALF_Y - 0.5, oz0), (ou1, WALL_HALF_Y + 2.0, oz1), units_per_tile=64.0)
-        acc["concrete"].add_box_minmax((ou0 - 10.0, WALL_HALF_Y - 0.5, oz1), (ou1 + 10.0, WALL_HALF_Y + 5.5, oz1 + 13.0), units_per_tile=96.0)
+        card_z0 = max(oz0, PLINTH_CAP_TOP)
+        acc["metal"].add_box_minmax((ou0, WALL_HALF_Y, card_z0), (ou1, WALL_HALF_Y + 2.0, oz1), units_per_tile=64.0)
+        acc["concrete"].add_box_minmax((ou0 - 10.0, WALL_HALF_Y, oz1), (ou1 + 10.0, WALL_HALF_Y + 5.5, oz1 + 13.0), units_per_tile=96.0)
         if kind == "window":
-            acc["concrete"].add_box_minmax((ou0 - 8.0, WALL_HALF_Y - 0.5, oz0 - 8.0), (ou1 + 8.0, WALL_HALF_Y + 6.0, oz0), units_per_tile=96.0)
+            acc["concrete"].add_box_minmax((ou0 - 8.0, WALL_HALF_Y, oz0 - 8.0), (ou1 + 8.0, WALL_HALF_Y + 6.0, oz0), units_per_tile=96.0)
     for (ou0, ou1, oz0, oz1, kind) in LEFT_OPENINGS:
-        acc["metal"].add_box_minmax((-WALL_HALF_X - 2.0, ou0, oz0), (-WALL_HALF_X + 0.5, ou1, oz1), units_per_tile=64.0)
-        acc["concrete"].add_box_minmax((-WALL_HALF_X - 5.5, ou0 - 12.0, oz1), (-WALL_HALF_X + 0.5, ou1 + 12.0, oz1 + 15.0), units_per_tile=96.0)
+        card_z0 = max(oz0, PLINTH_CAP_TOP)
+        acc["metal"].add_box_minmax((-WALL_HALF_X - 2.0, ou0, card_z0), (-WALL_HALF_X, ou1, oz1), units_per_tile=64.0)
+        acc["concrete"].add_box_minmax((-WALL_HALF_X - 5.5, ou0 - 12.0, oz1), (-WALL_HALF_X, ou1 + 12.0, oz1 + 15.0), units_per_tile=96.0)
     for (ou0, ou1, oz0, oz1, kind) in RIGHT_OPENINGS:
-        acc["metal"].add_box_minmax((WALL_HALF_X - 0.5, ou0, oz0), (WALL_HALF_X + 2.0, ou1, oz1), units_per_tile=64.0)
-        acc["concrete"].add_box_minmax((WALL_HALF_X - 0.5, ou0 - 10.0, oz1), (WALL_HALF_X + 5.5, ou1 + 10.0, oz1 + 13.0), units_per_tile=96.0)
+        card_z0 = max(oz0, PLINTH_CAP_TOP)
+        acc["metal"].add_box_minmax((WALL_HALF_X, ou0, card_z0), (WALL_HALF_X + 2.0, ou1, oz1), units_per_tile=64.0)
+        acc["concrete"].add_box_minmax((WALL_HALF_X, ou0 - 10.0, oz1), (WALL_HALF_X + 5.5, ou1 + 10.0, oz1 + 13.0), units_per_tile=96.0)
         if kind == "window":
-            acc["concrete"].add_box_minmax((WALL_HALF_X - 0.5, ou0 - 8.0, oz0 - 8.0), (WALL_HALF_X + 6.0, ou1 + 8.0, oz0), units_per_tile=96.0)
+            acc["concrete"].add_box_minmax((WALL_HALF_X, ou0 - 8.0, oz0 - 8.0), (WALL_HALF_X + 6.0, ou1 + 8.0, oz0), units_per_tile=96.0)
 
-    # Simplified sliding timber door slabs + overhead rail + low aprons on front (-Y)
+    # Simplified sliding timber door slabs + overhead rail + sloped bay aprons (outside plinth!)
     for (dx0, dx1) in [(-126.0, -58.0), (186.0, 254.0)]:
         acc["wood"].add_box_minmax(
             (dx0, -WALL_HALF_Y - 9.0, FLOOR_Z + 2.0),
-            (dx1, -WALL_HALF_Y - 3.0, FLOOR_Z + 225.0),
+            (dx1, -WALL_HALF_Y - 6.5, FLOOR_Z + 225.0),
             units_per_tile=112.0,
             rot90=True,
         )
@@ -1323,9 +1371,17 @@ def build_lod1(manifest: dict[str, dict]) -> None:
         (266.0, -WALL_HALF_Y - 8.0, FLOOR_Z + 236.0),
         units_per_tile=64.0,
     )
-    # Simplified bay apron slabs (within 24u overhang)
-    acc["concrete"].add_box_minmax((-68.0, -WALL_HALF_Y - 22.0, PLINTH_Z0), (196.0, -WALL_HALF_Y, FLOOR_Z), units_per_tile=96.0)
-    acc["concrete"].add_box_minmax((-WALL_HALF_X - 22.0, -84.0, PLINTH_Z0), (-WALL_HALF_X, 84.0, FLOOR_Z), units_per_tile=96.0)
+    # Simplified bay apron ramps strictly outside plinth (within 24u overhang, toe at -2.0u)
+    acc["concrete"].add_prism_yz_along_x(
+        -68.0, 196.0,
+        [(-WALL_HALF_Y - 4.5, PLINTH_Z0), (-WALL_HALF_Y - 22.0, PLINTH_Z0), (-WALL_HALF_Y - 22.0, -2.0), (-WALL_HALF_Y - 4.5, FLOOR_Z)],
+        units_per_tile=96.0,
+    )
+    acc["concrete"].add_prism_xz_along_y(
+        -84.0, 84.0,
+        [(-WALL_HALF_X - 4.5, PLINTH_Z0), (-WALL_HALF_X - 22.0, PLINTH_Z0), (-WALL_HALF_X - 22.0, -2.0), (-WALL_HALF_X - 4.5, FLOOR_Z)],
+        units_per_tile=96.0,
+    )
 
     # Simplified pitched roof + gable triangles (zero collision, zero trusses/gutters)
     add_roof_and_trusses(acc, lod1=True, add_collision=False)

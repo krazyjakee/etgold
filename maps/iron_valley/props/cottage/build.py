@@ -55,7 +55,8 @@ EAVE_HALF_X = WALL_HALF_X + OVERHANG_X  # 216u
 EAVE_HALF_Y = WALL_HALF_Y + OVERHANG_Y  # 184u
 
 PLINTH_Z0 = -24.0         # Sunk foundation skirt for sloped valley terrain
-FLOOR_Z = 0.0             # Enterable interior plank floor surface
+SUBGRADE_TOP_Z = -2.0     # Top of solid sub-grade foundation block (below Z=0 to prevent z-fighting)
+FLOOR_Z = 4.0             # Enterable interior plank floor surface (4u above Z=0 avoids terrain z-fighting)
 PLINTH_TOP_Z = 18.0       # Above-ground dark stone plinth skirt top
 PLINTH_CAP_Z = 21.0       # Chamfered plinth water-table cap top
 WALL_TOP_Z = 152.0        # Top of perimeter stone walls
@@ -80,16 +81,16 @@ CHIM_Y = 40.0
 CHIM_HALF = 18.0                                  # 36 x 36u masonry shaft
 CHIM_TOP_Z = 315.0                                # Exact 315u above-ground target height
 
-# Exact openings matching props.rs cottage_spec()
-# Front (-Y): door x=-96 (80w x 112h), window x=+80 (72w, Z=44..112)
-FRONT_DOOR = (-136.0, -56.0, 0.0, 112.0)
-FRONT_WIN = (44.0, 116.0, 44.0, 112.0)
-# Rear (+Y): window x=+60 (64w, Z=44..112)
-REAR_WIN = (28.0, 92.0, 44.0, 112.0)
-# Left (-X): window y=0 (64w, Z=44..112)
-LEFT_WIN = (-32.0, 32.0, 44.0, 112.0)
+# Exact openings matching props.rs cottage_spec() (shifted cleanly by FLOOR_Z = 4.0)
+# Front (-Y): door x=-96 (80w x 112h), window x=+80 (72w, Z=48..116)
+FRONT_DOOR = (-136.0, -56.0, FLOOR_Z, FLOOR_Z + 112.0)
+FRONT_WIN = (44.0, 116.0, FLOOR_Z + 44.0, FLOOR_Z + 112.0)
+# Rear (+Y): window x=+60 (64w, Z=48..116)
+REAR_WIN = (28.0, 92.0, FLOOR_Z + 44.0, FLOOR_Z + 112.0)
+# Left (-X): window y=0 (64w, Z=48..116)
+LEFT_WIN = (-32.0, 32.0, FLOOR_Z + 44.0, FLOOR_Z + 112.0)
 # Right (+X): side door y=+30 (80w x 112h)
-RIGHT_DOOR = (-10.0, 70.0, 0.0, 112.0)
+RIGHT_DOOR = (-10.0, 70.0, FLOOR_Z, FLOOR_Z + 112.0)
 
 
 def parse_args() -> argparse.Namespace:
@@ -536,33 +537,46 @@ def _add_door_trim(
         units_u=112.0, units_v=96.0,
         uv_offset=(0.05, 0.15),
     )
-    # Stone threshold & stepped doorstep apron outside doorway (flush Z=0 inside so players walk right in)
-    step_ext = 8.0
-    if out_sign < 0:
-        # Door faces -Y or -X
-        step_out_near = t_out
-        step_out_mid = t_out - 10.0
-        step_out_far = t_out - 17.0
-    else:
-        step_out_near = t_out
-        step_out_mid = t_out + 10.0
-        step_out_far = t_out + 17.0
+    # Stone threshold & stepped doorstep apron outside doorway (top at FLOOR_Z=4.0, lower step at Z=2.6)
+    step_ext = 5.5
+    plinth_proud = 3.5
+    step_out_plinth = t_out + out_sign * plinth_proud
+    step_out_mid = t_out + out_sign * 10.0
+    step_out_far = t_out + out_sign * 17.0
 
-    # Upper doorstep landing flush at Z = 0 (sunk to PLINTH_Z0)
+    # Doorway threshold slab inside wall opening (cleanly between jambs, resting on SUBGRADE_TOP_Z)
     _add_wall_piece(
         acc_stone, along_x,
-        u_a - step_ext, u_b + step_ext,
-        min(t_in, step_out_mid), max(t_in, step_out_mid),
-        PLINTH_Z0, z_bot,
+        u_a - jamb_w, u_b + jamb_w,
+        t_lo, t_hi,
+        SUBGRADE_TOP_Z, z_bot,
         bevel_width=0.0,
         units_u=96.0, units_v=96.0,
     )
-    # Lower outer stone step tread (Z = PLINTH_Z0 .. -6) cleanly abutting (no coplanar overlap!)
+    # Upper doorstep landing outside wall (Z = SUBGRADE_TOP_Z .. FLOOR_Z, cleanly abutting plinth skirt)
+    _add_wall_piece(
+        acc_stone, along_x,
+        u_a - step_ext, u_b + step_ext,
+        min(t_out, step_out_mid), max(t_out, step_out_mid),
+        SUBGRADE_TOP_Z, z_bot,
+        bevel_width=0.0,
+        units_u=96.0, units_v=96.0,
+    )
+    # Sub-grade foundation skirt under exterior doorstep portion extending past plinth_proud
+    _add_wall_piece(
+        acc_stone, along_x,
+        u_a - step_ext, u_b + step_ext,
+        min(step_out_plinth, step_out_mid), max(step_out_plinth, step_out_mid),
+        PLINTH_Z0, SUBGRADE_TOP_Z,
+        bevel_width=0.0,
+        units_u=96.0, units_v=96.0,
+    )
+    # Lower outer stone step tread (Z = PLINTH_Z0 .. 2.6 -> > 2.5u avoids terrain Z=0 z-fighting!)
     _add_wall_piece(
         acc_stone, along_x,
         u_a - step_ext - 3.0, u_b + step_ext + 3.0,
         min(step_out_mid, step_out_far), max(step_out_mid, step_out_far),
-        PLINTH_Z0, z_bot - 5.5,
+        PLINTH_Z0, 2.6,
         bevel_width=0.0,
         units_u=96.0, units_v=96.0,
     )
@@ -600,12 +614,12 @@ def _add_window_trim_and_shutters(
             uv_offset=(0.1, 0.0),
             rot90=True,
         )
-    # Top head frame piece
+    # Top head frame piece (stops cleanly at z_top + 2.0 matching wall cutout top)
     _add_wall_piece(
         acc_timber, along_x,
         u_a - frame_w, u_b + frame_w,
         t_lo - 1.0, t_hi + 1.0,
-        z_top, z_top + 2.5,
+        z_top, z_top + 2.0,
         bevel_width=0.0,
         units_u=96.0, units_v=96.0,
     )
@@ -634,7 +648,7 @@ def _add_window_trim_and_shutters(
         bevel_width=0.8,
         units_u=96.0, units_v=96.0,
     )
-    # Slim recessed timber cross-mullion & transom (render-only, zero collision!)
+    # Slim recessed timber cross-mullion & transom (render-only, transom split cleanly around mullion!)
     u_mid = 0.5 * (u_a + u_b)
     z_mid = z_bot + 0.56 * (z_top - z_bot)
     _add_wall_piece(
@@ -645,21 +659,22 @@ def _add_window_trim_and_shutters(
         units_u=64.0, units_v=64.0,
         rot90=True,
     )
-    _add_wall_piece(
-        acc_timber, along_x,
-        u_a, u_b,
-        t_mid - 1.4, t_mid + 1.4,
-        z_mid - 1.3, z_mid + 1.3,
-        units_u=64.0, units_v=64.0,
-    )
+    for ta, tb in ((u_a, u_mid - 1.3), (u_mid + 1.3, u_b)):
+        _add_wall_piece(
+            acc_timber, along_x,
+            ta, tb,
+            t_mid - 1.4, t_mid + 1.4,
+            z_mid - 1.3, z_mid + 1.3,
+            units_u=64.0, units_v=64.0,
+        )
 
     # Rustic open plank shutters mounted flat against the exterior wall on both sides of the window
     win_w = u_b - u_a
     shutter_w = min(30.0, win_w * 0.44)
-    shutter_t0 = t_out + out_sign * 0.4
-    shutter_t1 = t_out + out_sign * 3.4
-    brace_t0 = t_out + out_sign * 3.4
-    brace_t1 = t_out + out_sign * 4.9
+    shutter_t0 = t_out + out_sign * 0.5
+    shutter_t1 = t_out + out_sign * 3.5
+    brace_t0 = t_out + out_sign * 3.5
+    brace_t1 = t_out + out_sign * 5.0
 
     for side in (-1.0, 1.0):
         if side < 0:
@@ -689,19 +704,19 @@ def _add_window_trim_and_shutters(
                 bevel_width=0.0,
                 units_u=64.0, units_v=64.0,
             )
-        # Diagonal Z-brace bar across shutter face
+        # Diagonal Z-brace bar across shutter face (ends tucked cleanly between horizontal ledges)
         t_brace_c = 0.5 * (brace_t0 + brace_t1)
         if side < 0:
-            u_lo_pt, u_hi_pt = su1 - 3.0, su0 + 3.0
+            u_lo_pt, u_hi_pt = su1 - 3.5, su0 + 3.5
         else:
-            u_lo_pt, u_hi_pt = su0 + 3.0, su1 - 3.0
+            u_lo_pt, u_hi_pt = su0 + 3.5, su1 - 3.5
         if along_x:
-            p0 = Vector((u_lo_pt, t_brace_c, z_bot + 13.0))
-            p1 = Vector((u_hi_pt, t_brace_c, z_top - 13.0))
+            p0 = Vector((u_lo_pt, t_brace_c, z_bot + 15.0))
+            p1 = Vector((u_hi_pt, t_brace_c, z_top - 15.0))
             up_h = Vector((0.0, out_sign, 0.0))
         else:
-            p0 = Vector((t_brace_c, u_lo_pt, z_bot + 13.0))
-            p1 = Vector((t_brace_c, u_hi_pt, z_top - 13.0))
+            p0 = Vector((t_brace_c, u_lo_pt, z_bot + 15.0))
+            p1 = Vector((t_brace_c, u_hi_pt, z_top - 15.0))
             up_h = Vector((out_sign, 0.0, 0.0))
         acc_timber.add_beam_between(
             p0, p1,
@@ -715,8 +730,8 @@ def _add_window_trim_and_shutters(
 def _add_corner_quoins(acc_stone: MaterialMeshAccumulator) -> None:
     """Build single-block alternating long-and-short dressed stone corner quoins (zero coplanar overlap!)."""
     n_courses = 7
-    z_start = PLINTH_CAP_Z + 0.2
-    z_end = WALL_TOP_Z - 6.0
+    z_start = PLINTH_CAP_Z + 0.5
+    z_end = WALL_TOP_Z - 14.0  # Stops cleanly below eave purlin (138.5) and gable tie-beam (144.0)
     course_h = (z_end - z_start) / n_courses
     proud = 3.0
 
@@ -747,35 +762,54 @@ def _add_corner_quoins(acc_stone: MaterialMeshAccumulator) -> None:
 def _add_plinth_band(acc_stone: MaterialMeshAccumulator, *, lod1: bool = False) -> None:
     """Build sunk dark stone foundation plinth wrapping all 4 walls, interrupted cleanly at doorways."""
     proud = 3.5
-    # Sub-grade solid foundation block beneath walls (Z = -24 .. -0.3) so sloped terrain never shows gaps
+    cap_proud = proud - 1.0
+    # Sub-grade solid foundation block beneath walls (Z = -24 .. -2.0) so sloped terrain never shows gaps
+    # Top at -2.0 avoids Z=0 terrain z-fighting and cleanly supports walls/floor/plinth skirts above it.
     acc_stone.add_box(
         -(WALL_HALF_X + proud), WALL_HALF_X + proud,
         -(WALL_HALF_Y + proud), WALL_HALF_Y + proud,
-        PLINTH_Z0, FLOOR_Z - 0.3,
+        PLINTH_Z0, SUBGRADE_TOP_Z,
         units_u=112.0, units_v=112.0,
     )
 
     if lod1:
+        # 4 exterior plinth skirt bands strictly outside wall shell, cleanly abutted and split at doors
+        for xa, xb in ((-(WALL_HALF_X + proud), FRONT_DOOR[0] - 5.5), (FRONT_DOOR[1] + 5.5, WALL_HALF_X + proud)):
+            acc_stone.add_box(
+                xa, xb, -(WALL_HALF_Y + proud), -WALL_HALF_Y,
+                SUBGRADE_TOP_Z, PLINTH_CAP_Z, units_u=112.0, units_v=112.0,
+            )
         acc_stone.add_box(
             -(WALL_HALF_X + proud), WALL_HALF_X + proud,
-            -(WALL_HALF_Y + proud), WALL_HALF_Y + proud,
-            FLOOR_Z, PLINTH_CAP_Z,
-            units_u=112.0, units_v=112.0,
+            WALL_HALF_Y, WALL_HALF_Y + proud,
+            SUBGRADE_TOP_Z, PLINTH_CAP_Z, units_u=112.0, units_v=112.0,
         )
+        acc_stone.add_box(
+            -(WALL_HALF_X + proud), -WALL_HALF_X,
+            -WALL_HALF_Y, WALL_HALF_Y,
+            SUBGRADE_TOP_Z, PLINTH_CAP_Z, units_u=112.0, units_v=112.0,
+        )
+        for ya, yb in ((-WALL_HALF_Y, RIGHT_DOOR[0] - 5.5), (RIGHT_DOOR[1] + 5.5, WALL_HALF_Y)):
+            acc_stone.add_box(
+                WALL_HALF_X, WALL_HALF_X + proud, ya, yb,
+                SUBGRADE_TOP_Z, PLINTH_CAP_Z, units_u=112.0, units_v=112.0,
+            )
         return
 
-    # Front (-Y) plinth skirt split around front door [-142 .. -50] (zero overlap with side skirts!)
+    # Front (-Y) plinth skirt split around front door [-141.5 .. -50.5] (strictly outside wall face!)
     for xa, xb in ((-(WALL_HALF_X + proud), FRONT_DOOR[0] - 5.5), (FRONT_DOOR[1] + 5.5, WALL_HALF_X + proud)):
         acc_stone.add_box(
             xa, xb,
-            -(WALL_HALF_Y + proud), -(WALL_HALF_Y - 1.0),
-            FLOOR_Z, PLINTH_TOP_Z,
+            -(WALL_HALF_Y + proud), -WALL_HALF_Y,
+            SUBGRADE_TOP_Z, PLINTH_TOP_Z,
             bevel_width=0.0,
             units_u=112.0, units_v=112.0,
         )
+        cxa = -(WALL_HALF_X + cap_proud) if xa < -WALL_HALF_X else xa
+        cxb = (WALL_HALF_X + cap_proud) if xb > WALL_HALF_X else xb
         acc_stone.add_box(
-            xa, xb,
-            -(WALL_HALF_Y + proud - 1.0), -(WALL_HALF_Y - 0.5),
+            cxa, cxb,
+            -(WALL_HALF_Y + cap_proud), -WALL_HALF_Y,
             PLINTH_TOP_Z, PLINTH_CAP_Z,
             bevel_width=0.0,
             units_u=112.0, units_v=112.0,
@@ -784,14 +818,14 @@ def _add_plinth_band(acc_stone: MaterialMeshAccumulator, *, lod1: bool = False) 
     # Rear (+Y) continuous plinth skirt
     acc_stone.add_box(
         -(WALL_HALF_X + proud), WALL_HALF_X + proud,
-        WALL_HALF_Y - 1.0, WALL_HALF_Y + proud,
-        FLOOR_Z, PLINTH_TOP_Z,
+        WALL_HALF_Y, WALL_HALF_Y + proud,
+        SUBGRADE_TOP_Z, PLINTH_TOP_Z,
         bevel_width=0.0,
         units_u=112.0, units_v=112.0,
     )
     acc_stone.add_box(
-        -(WALL_HALF_X + proud), WALL_HALF_X + proud,
-        WALL_HALF_Y - 0.5, WALL_HALF_Y + proud - 1.0,
+        -(WALL_HALF_X + cap_proud), WALL_HALF_X + cap_proud,
+        WALL_HALF_Y, WALL_HALF_Y + cap_proud,
         PLINTH_TOP_Z, PLINTH_CAP_Z,
         bevel_width=0.0,
         units_u=112.0, units_v=112.0,
@@ -799,31 +833,31 @@ def _add_plinth_band(acc_stone: MaterialMeshAccumulator, *, lod1: bool = False) 
 
     # Left (-X) continuous plinth skirt cleanly fitted between front and rear skirts
     acc_stone.add_box(
-        -(WALL_HALF_X + proud), -(WALL_HALF_X - 1.0),
-        -(WALL_HALF_Y - 1.0), WALL_HALF_Y - 1.0,
-        FLOOR_Z, PLINTH_TOP_Z,
+        -(WALL_HALF_X + proud), -WALL_HALF_X,
+        -WALL_HALF_Y, WALL_HALF_Y,
+        SUBGRADE_TOP_Z, PLINTH_TOP_Z,
         bevel_width=0.0,
         units_u=112.0, units_v=112.0,
     )
     acc_stone.add_box(
-        -(WALL_HALF_X + proud - 1.0), -(WALL_HALF_X - 0.5),
-        -(WALL_HALF_Y - 0.5), WALL_HALF_Y - 0.5,
+        -(WALL_HALF_X + cap_proud), -WALL_HALF_X,
+        -WALL_HALF_Y, WALL_HALF_Y,
         PLINTH_TOP_Z, PLINTH_CAP_Z,
         bevel_width=0.0,
         units_u=112.0, units_v=112.0,
     )
 
-    # Right (+X) plinth skirt split around side door [-16 .. +76]
-    for ya, yb in ((-(WALL_HALF_Y - 1.0), RIGHT_DOOR[0] - 5.5), (RIGHT_DOOR[1] + 5.5, WALL_HALF_Y - 1.0)):
+    # Right (+X) plinth skirt split around side door [-15.5 .. +75.5]
+    for ya, yb in ((-WALL_HALF_Y, RIGHT_DOOR[0] - 5.5), (RIGHT_DOOR[1] + 5.5, WALL_HALF_Y)):
         acc_stone.add_box(
-            WALL_HALF_X - 1.0, WALL_HALF_X + proud,
+            WALL_HALF_X, WALL_HALF_X + proud,
             ya, yb,
-            FLOOR_Z, PLINTH_TOP_Z,
+            SUBGRADE_TOP_Z, PLINTH_TOP_Z,
             bevel_width=0.0,
             units_u=112.0, units_v=112.0,
         )
         acc_stone.add_box(
-            WALL_HALF_X - 0.5, WALL_HALF_X + proud - 1.0,
+            WALL_HALF_X, WALL_HALF_X + cap_proud,
             ya, yb,
             PLINTH_TOP_Z, PLINTH_CAP_Z,
             bevel_width=0.0,
@@ -838,8 +872,8 @@ def _add_gable_triangles_and_framing(
     lod1: bool = False,
 ) -> None:
     """Build stone rubble gable triangles and iconic timber gable truss framing on -X and +X."""
-    z_base = WALL_TOP_Z - 4.0
-    z_peak = RIDGE_Z - 5.0
+    z_base = WALL_TOP_Z  # Starts cleanly on top of perimeter walls (zero coplanar overlap!)
+    z_peak = RIDGE_Z - 6.0
     y_span = WALL_HALF_Y - 1.0
 
     for sx in (-1.0, 1.0):
@@ -863,72 +897,40 @@ def _add_gable_triangles_and_framing(
         ]
         acc_wall.add_prism(verts, faces, units_u=128.0, units_v=128.0)
 
-        if lod1:
-            # Simplified timber gable truss (tie-beam, king-post, diagonal braces) for seamless LOD0->LOD1 match
-            beam_t0 = x_out + (sx * -1.5)
-            beam_t1 = x_out + (sx * 3.5)
-            acc_timber.add_box(
-                min(beam_t0, beam_t1), max(beam_t0, beam_t1),
-                -(WALL_HALF_Y + 2.0), WALL_HALF_Y + 2.0,
-                WALL_TOP_Z - 7.0, WALL_TOP_Z + 4.0,
-                units_u=112.0, units_v=96.0,
-            )
-            acc_timber.add_box(
-                min(beam_t0, beam_t1), max(beam_t0, beam_t1),
-                -6.0, 6.0,
-                WALL_TOP_Z + 4.0, RIDGE_Z - 8.0,
-                units_u=96.0, units_v=96.0,
-                rot90=True,
-            )
-            brace_x = x_out + sx * 1.2
-            for sy in (-1.0, 1.0):
-                p0 = Vector((brace_x, sy * 5.5, WALL_TOP_Z + 5.0))
-                y_hit = sy * 84.0
-                z_hit = ROOF_WALL_Z + (WALL_HALF_Y - abs(y_hit)) * TAN_P - 7.0
-                p1 = Vector((brace_x, y_hit, z_hit))
-                acc_timber.add_beam_between(
-                    p0, p1,
-                    width=9.0, depth=4.0,
-                    up_hint=Vector((sx, 0.0, 0.0)),
-                    bevel_width=0.0,
-                    units_u=96.0, units_v=96.0,
-                )
-            continue
-
-        # Detailed exterior half-timbered gable truss matching reference.png:
-        # 1. Heavy horizontal tie-beam across gable base
-        beam_t0 = x_out + (sx * -2.0)
-        beam_t1 = x_out + (sx * 4.0)
+        # Timber gable truss (tie-beam, king-post, diagonal braces) with staggered depths (zero overlap!)
+        tie_t0 = x_out
+        tie_t1 = x_out + sx * (4.0 if not lod1 else 3.8)
         acc_timber.add_box(
-            min(beam_t0, beam_t1), max(beam_t0, beam_t1),
-            -(WALL_HALF_Y + 3.0), WALL_HALF_Y + 3.0,
-            WALL_TOP_Z - 8.0, WALL_TOP_Z + 4.0,
+            min(tie_t0, tie_t1), max(tie_t0, tie_t1),
+            -(WALL_HALF_Y + 2.5), WALL_HALF_Y + 2.5,
+            WALL_TOP_Z - 7.5, WALL_TOP_Z + 4.0,
             bevel_width=0.0,
             units_u=112.0, units_v=96.0,
             uv_offset=(0.06, 0.14),
         )
-        # 2. Central vertical king-post rising from tie-beam to ridge peak
-        kp_t0 = x_out + (sx * -1.5)
-        kp_t1 = x_out + (sx * 3.5)
+        kp_t0 = x_out - sx * 0.6
+        kp_t1 = x_out + sx * 3.2
+        kp_hw = 6.5 if not lod1 else 6.0
         acc_timber.add_box(
             min(kp_t0, kp_t1), max(kp_t0, kp_t1),
-            -6.5, 6.5,
-            WALL_TOP_Z + 4.0, RIDGE_Z - 8.0,
+            -kp_hw, kp_hw,
+            WALL_TOP_Z + 4.0, RIDGE_Z - 12.0,
             bevel_width=0.0,
             units_u=96.0, units_v=96.0,
             rot90=True,
             uv_offset=(0.12, 0.0),
         )
-        # 3. Two angled diagonal knee struts bracing king-post base out to roof rakes
-        brace_x = x_out + sx * 1.4
+        # Diagonal knee struts staggered cleanly behind king-post face and outside king-post width
+        brace_depth = 2.4
+        brace_x = x_out + sx * (0.5 * brace_depth)
         for sy in (-1.0, 1.0):
-            p0 = Vector((brace_x, sy * 5.5, WALL_TOP_Z + 6.0))
+            p0 = Vector((brace_x, sy * (kp_hw + 0.5), WALL_TOP_Z + 10.0))
             y_hit = sy * 84.0
-            z_hit = ROOF_WALL_Z + (WALL_HALF_Y - abs(y_hit)) * TAN_P - 7.0
+            z_hit = ROOF_WALL_Z + (WALL_HALF_Y - abs(y_hit)) * TAN_P - 10.0
             p1 = Vector((brace_x, y_hit, z_hit))
             acc_timber.add_beam_between(
                 p0, p1,
-                width=9.5, depth=4.6,
+                width=9.0, depth=brace_depth,
                 up_hint=Vector((sx, 0.0, 0.0)),
                 bevel_width=0.0,
                 units_u=96.0, units_v=96.0,
@@ -942,53 +944,88 @@ def _add_roof_and_eaves(
     *,
     lod1: bool = False,
 ) -> None:
-    """Build steep 42-deg pitched shingle roof, bargeboards, ridge beam, exposed rafter tails & soffits."""
-    deck_half_x = EAVE_HALF_X - 2.0
+    """Build steep 42-deg pitched shingle roof, tucked bargeboards, ridge beam, exposed rafter tails & soffits."""
+    dz_slab = ROOF_THICK / COS_P  # Vertical thickness matching 7u perpendicular roof thickness
+
+    # Roof slope UVs: U along X ridge, V along slope from eave to ridge
+    inv_u = 1.0 / 96.0
+    inv_v = 1.0 / 96.0
+
+    def _add_roof_prism(acc: MaterialMeshAccumulator, x0: float, x1: float, side: float, y_out: float, z_ridge_top: float, z_eave_top: float, dz: float) -> None:
+        ye = side * y_out
+        verts = [
+            (x0, 0.0, z_ridge_top),
+            (x0, ye, z_eave_top),
+            (x0, ye, z_eave_top - dz),
+            (x0, 0.0, z_ridge_top - dz),
+            (x1, 0.0, z_ridge_top),
+            (x1, ye, z_eave_top),
+            (x1, ye, z_eave_top - dz),
+            (x1, 0.0, z_ridge_top - dz),
+        ]
+        faces = [
+            (0, 1, 2, 3),
+            (4, 7, 6, 5),
+            (0, 4, 5, 1),
+            (1, 5, 6, 2),
+            (2, 6, 7, 3),
+            (3, 7, 4, 0),
+        ]
+        tmp = bmesh.new()
+        bverts = [tmp.verts.new((float(v[0]), float(v[1]), float(v[2]))) for v in verts]
+        tmp.verts.ensure_lookup_table()
+        for fidx in faces:
+            tmp.faces.new([bverts[i] for i in fidx])
+        bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
+        vmap: dict[bmesh.types.BMVert, bmesh.types.BMVert] = {}
+        for v in tmp.verts:
+            vmap[v] = acc.bm.verts.new(v.co)
+        new_faces: list[bmesh.types.BMFace] = []
+        for f in tmp.faces:
+            try:
+                new_faces.append(acc.bm.faces.new([vmap[v] for v in f.verts]))
+            except ValueError:
+                pass
+        tmp.free()
+        for face in new_faces:
+            for loop in face.loops:
+                co = loop.vert.co
+                dy = abs(co.y)
+                dz_r = max(0.0, z_ridge_top - co.z)
+                slope_s = dy * COS_P + dz_r * SIN_P
+                loop[acc.uv_layer].uv = (co.x * inv_u, -slope_s * inv_v)
+
+    barge_inset = 1.5
+    barge_w = 6.0
+    barge_dz = 10.5 / COS_P
 
     for side in (-1.0, 1.0):
-        # Outer eave top corner sits at exact |y| = EAVE_HALF_Y (184.0u -> exact 368u Y span!)
         eave_pt = Vector((0.0, side * EAVE_HALF_Y, EAVE_Z))
         ridge_pt = Vector((0.0, 0.0, RIDGE_Z))
         up_slope = (ridge_pt - eave_pt).normalized()
-        slope_len = (ridge_pt - eave_pt).length
         normal = Vector((0.0, side * SIN_P, COS_P)).normalized()
         axis_x = up_slope.cross(normal).normalized()
-        center = 0.5 * (eave_pt + ridge_pt) - normal * (0.5 * ROOF_THICK)
 
-        acc_roof.add_oriented_box(
-            center,
-            axis_x,
-            up_slope,
-            normal,
-            (2.0 * deck_half_x, slope_len, ROOF_THICK),
-            bevel_width=0.0,
-            units_u=96.0,
-            units_v=96.0,
-            use_local_uv=True,
-            uv_origin=eave_pt,
+        # Vertical-mitered shingle roof deck spanning exact ±EAVE_HALF_X, ±EAVE_HALF_Y (zero ridge overlap!)
+        _add_roof_prism(
+            acc_roof,
+            -EAVE_HALF_X, EAVE_HALF_X,
+            side, EAVE_HALF_Y,
+            RIDGE_Z, EAVE_Z, dz_slab,
         )
 
-        # Exposed gable bargeboards capping -X and +X roof rake edges (reaching exact ±216u, tucked cleanly into ridge beam!)
-        barge_w = 7.0
-        barge_h = 10.5
-        barge_top_pt = ridge_pt - up_slope * 5.0
-        barge_bot_pt = eave_pt + up_slope * 1.0
-        barge_len = (barge_top_pt - barge_bot_pt).length
-        barge_center_yz = 0.5 * (barge_top_pt + barge_bot_pt) - normal * (0.5 * barge_h)
+        # Gable bargeboards tucked 1.5u inside shingle rake edge and cleanly below roof soffit!
+        barge_y = EAVE_HALF_Y - barge_inset
+        barge_eave_z = ROOF_WALL_Z - (OVERHANG_Y - barge_inset) * TAN_P - dz_slab - 0.5
+        barge_ridge_z = RIDGE_Z - dz_slab - 0.5
         for sx in (-1.0, 1.0):
-            bx = sx * (EAVE_HALF_X - 0.5 * barge_w)
-            bc = Vector((bx, barge_center_yz.y, barge_center_yz.z))
-            acc_timber.add_oriented_box(
-                bc,
-                up_slope,
-                normal,
-                up_slope.cross(normal).normalized(),
-                (barge_len, barge_h, barge_w),
-                bevel_width=0.0,
-                units_u=96.0,
-                units_v=64.0,
-                use_local_uv=True,
-                uv_origin=Vector((bx, barge_bot_pt.y, barge_bot_pt.z)),
+            bx0 = sx * (EAVE_HALF_X - barge_inset - barge_w) if sx > 0 else -(EAVE_HALF_X - barge_inset)
+            bx1 = (EAVE_HALF_X - barge_inset) if sx > 0 else sx * (EAVE_HALF_X - barge_inset - barge_w)
+            _add_roof_prism(
+                acc_timber,
+                bx0, bx1,
+                side, barge_y,
+                barge_ridge_z, barge_eave_z, barge_dz,
             )
 
         if lod1:
@@ -997,7 +1034,7 @@ def _add_roof_and_eaves(
         # Horizontal timber eave wall-plate purlin tucked cleanly under roof deck along front/rear overhang
         eave_purlin_y = side * (WALL_HALF_Y + 4.0)
         acc_timber.add_box(
-            -EAVE_HALF_X + 7.0, EAVE_HALF_X - 7.0,
+            -(EAVE_HALF_X - barge_inset - barge_w), EAVE_HALF_X - barge_inset - barge_w,
             eave_purlin_y - 4.0, eave_purlin_y + 4.0,
             ROOF_WALL_Z - 14.5, ROOF_WALL_Z - 7.5,
             bevel_width=0.0,
@@ -1006,8 +1043,8 @@ def _add_roof_and_eaves(
 
         # Exposed dark timber rafter tails jutting under the overhanging eaves (9 per side!)
         for rx in (-176.0, -132.0, -88.0, -44.0, 0.0, 44.0, 88.0, 132.0, 176.0):
-            r_in = Vector((rx, side * (WALL_HALF_Y - 2.0), ROOF_WALL_Z - 10.5))
-            r_out = Vector((rx, side * (EAVE_HALF_Y - 4.5), EAVE_Z - 10.5))
+            r_in = Vector((rx, side * (WALL_HALF_Y - 2.0), ROOF_WALL_Z - 11.5))
+            r_out = Vector((rx, side * (EAVE_HALF_Y - 4.5), EAVE_Z - 11.5))
             acc_timber.add_beam_between(
                 r_in, r_out,
                 width=6.5, depth=7.0,
@@ -1016,9 +1053,9 @@ def _add_roof_and_eaves(
                 units_u=64.0, units_v=64.0,
             )
 
-        # Timber eave soffit plank lining the underside of the overhang between rafters
-        soff_in = Vector((0.0, side * WALL_HALF_Y, ROOF_WALL_Z - ROOF_THICK / COS_P - 0.5))
-        soff_out = Vector((0.0, side * (EAVE_HALF_Y - 3.5), EAVE_Z - ROOF_THICK / COS_P - 0.5))
+        # Timber eave soffit plank lining the underside of the overhang (cleanly 0.5u below roof underside)
+        soff_in = Vector((0.0, side * WALL_HALF_Y, ROOF_WALL_Z - dz_slab - 2.0))
+        soff_out = Vector((0.0, side * (EAVE_HALF_Y - 3.5), EAVE_Z - dz_slab - 2.0))
         soff_len = (soff_in - soff_out).length
         soff_c = 0.5 * (soff_in + soff_out)
         acc_planks.add_oriented_box(
@@ -1026,25 +1063,26 @@ def _add_roof_and_eaves(
             axis_x,
             up_slope,
             normal,
-            (2.0 * (EAVE_HALF_X - 7.0), soff_len, 2.0),
+            (2.0 * (EAVE_HALF_X - barge_inset - barge_w - 0.6), soff_len, 2.0),
             units_u=256.0,
             units_v=128.0,
             use_local_uv=True,
             uv_origin=soff_out,
         )
 
-    # Bold ridge beam & saddle cap running the full length X: -216 .. +216 (matches reference.png!)
+    # Bold ridge beam & saddle cap (inset 0.6u from ±EAVE_HALF_X to avoid coplanar end overlap with roof!)
+    ridge_x = EAVE_HALF_X - 0.6
     if lod1:
         acc_roof.add_box(
-            -EAVE_HALF_X, EAVE_HALF_X,
+            -ridge_x, ridge_x,
             -7.5, 7.5,
             RIDGE_Z - 4.0, RIDGE_Z + 4.5,
             units_u=96.0, units_v=96.0,
         )
     else:
-        # Timber ridge beam spine extending cleanly to ±216u
+        # Timber ridge beam spine extending cleanly near ±216u
         acc_timber.add_box(
-            -EAVE_HALF_X, EAVE_HALF_X,
+            -ridge_x, ridge_x,
             -6.0, 6.0,
             RIDGE_Z - 4.0, RIDGE_Z + 5.0,
             bevel_width=0.8,
@@ -1053,7 +1091,7 @@ def _add_roof_and_eaves(
         )
         # Shingle saddle ridge cap plates hugging the ridge between the gable bargeboards
         acc_roof.add_box(
-            -(EAVE_HALF_X - 7.0), EAVE_HALF_X - 7.0,
+            -(EAVE_HALF_X - barge_inset - barge_w - 0.5), EAVE_HALF_X - barge_inset - barge_w - 0.5,
             -8.5, 8.5,
             RIDGE_Z - 5.0, RIDGE_Z + 3.5,
             bevel_width=0.8,
@@ -1147,25 +1185,25 @@ def _add_interior_structure(
     acc_timber: MaterialMeshAccumulator,
 ) -> None:
     """Build enterable interior plank floor, plank ceiling, exposed dark timber joists, and wall-plate beams."""
-    # Plank floor slab (Z = PLINTH_Z0 .. FLOOR_Z = 0.0) using 2:1 aspect UV scaling for wood_m02
+    # Plank floor slab (Z = 0.0 .. FLOOR_Z = 4.0, cleanly separated from SUBGRADE_TOP_Z = -2.0!)
     acc_planks.add_box(
-        -INNER_X - 1.0, INNER_X + 1.0,
-        -INNER_Y - 1.0, INNER_Y + 1.0,
-        PLINTH_Z0, FLOOR_Z,
+        -INNER_X, INNER_X,
+        -INNER_Y, INNER_Y,
+        0.0, FLOOR_Z,
         units_u=256.0, units_v=128.0,
     )
-    # Plank ceiling deck under attic (Z = 148 .. 152)
+    # Plank ceiling deck under attic (Z = 148 .. 152, strictly inside walls -> zero coplanar wall overlap!)
     acc_planks.add_box(
-        -INNER_X - 1.0, INNER_X + 1.0,
-        -INNER_Y - 1.0, INNER_Y + 1.0,
+        -INNER_X, INNER_X,
+        -INNER_Y, INNER_Y,
         CEILING_Z0, WALL_TOP_Z,
         units_u=256.0, units_v=128.0,
     )
-    # Five heavy exposed dark timber ceiling cross-beams spanning front-to-back (Y)
+    # Five heavy exposed dark timber ceiling cross-beams cleanly abutted between wall-plate beams
     for bx in (-120.0, -60.0, 0.0, 60.0, 120.0):
         acc_timber.add_box(
             bx - 5.0, bx + 5.0,
-            -INNER_Y, INNER_Y,
+            -(INNER_Y - 6.0), INNER_Y - 6.0,
             CEILING_Z0 - 10.0, CEILING_Z0,
             bevel_width=0.0,
             units_u=112.0, units_v=64.0,
@@ -1285,9 +1323,9 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
     _add_plinth_band(acc_stone, lod1=False)
 
     # 2. Rubble stone perimeter walls decomposed around widened masonry cutouts
-    # (Widened by jamb thickness so timber jambs sit flush at the exact clear openings!)
+    # Doors cut down to SUBGRADE_TOP_Z (filled by stone threshold) and up by +2u (recessed behind lintel)
     front_cutouts = [
-        (FRONT_DOOR[0] - 5.0, FRONT_DOOR[1] + 5.0, FRONT_DOOR[2], FRONT_DOOR[3]),
+        (FRONT_DOOR[0] - 5.0, FRONT_DOOR[1] + 5.0, SUBGRADE_TOP_Z, FRONT_DOOR[3] + 2.0),
         (FRONT_WIN[0] - 4.0, FRONT_WIN[1] + 4.0, FRONT_WIN[2] - 4.0, FRONT_WIN[3] + 2.0),
     ]
     rear_cutouts = [
@@ -1297,7 +1335,7 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
         (LEFT_WIN[0] - 4.0, LEFT_WIN[1] + 4.0, LEFT_WIN[2] - 4.0, LEFT_WIN[3] + 2.0),
     ]
     right_cutouts = [
-        (RIGHT_DOOR[0] - 5.0, RIGHT_DOOR[1] + 5.0, RIGHT_DOOR[2], RIGHT_DOOR[3]),
+        (RIGHT_DOOR[0] - 5.0, RIGHT_DOOR[1] + 5.0, SUBGRADE_TOP_Z, RIGHT_DOOR[3] + 2.0),
     ]
 
     wall_specs = [
@@ -1307,7 +1345,7 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
         (False, -INNER_Y, INNER_Y, INNER_X, WALL_HALF_X, right_cutouts),
     ]
     for along_x, u0, u1, t0, t1, cutouts in wall_specs:
-        for a, b, za, zb in _wall_boxes_around_openings(u0, u1, PLINTH_Z0, WALL_TOP_Z, cutouts):
+        for a, b, za, zb in _wall_boxes_around_openings(u0, u1, SUBGRADE_TOP_Z, WALL_TOP_Z, cutouts):
             _add_wall_piece(acc_wall, along_x, a, b, t0, t1, za, zb, units_u=128.0, units_v=128.0)
 
     # 3. Alternating dressed stone corner quoins on all 4 corners
@@ -1388,17 +1426,17 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
     acc_timber = MaterialMeshAccumulator("cottage_lod1_timber", mats["timber"])
     acc_planks = MaterialMeshAccumulator("cottage_lod1_planks", mats["planks"])
 
-    # Closed exterior stone shell (no interior geometry needed at LOD1 distance)
+    # Closed exterior stone shell resting cleanly on SUBGRADE_TOP_Z (-2.0)
     acc_wall.add_box(
         -WALL_HALF_X, WALL_HALF_X,
         -WALL_HALF_Y, WALL_HALF_Y,
-        PLINTH_Z0, WALL_TOP_Z,
+        SUBGRADE_TOP_Z, WALL_TOP_Z,
         units_u=128.0, units_v=128.0,
     )
     # Simplified dark stone base plinth
     _add_plinth_band(acc_stone, lod1=True)
 
-    # Simplified corner stone pilasters (4 tall corner strips reading identically to quoins from afar)
+    # Simplified corner stone pilasters (4 tall corner strips stopping cleanly below gable tie-beam!)
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
             ox = sx * (WALL_HALF_X + 2.5)
@@ -1408,86 +1446,98 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
             acc_stone.add_box(
                 min(ox, ix), max(ox, ix),
                 min(oy, iy), max(oy, iy),
-                PLINTH_CAP_Z, WALL_TOP_Z - 2.0,
+                PLINTH_CAP_Z, WALL_TOP_Z - 8.5,
                 units_u=96.0, units_v=96.0,
             )
 
-    # Simple dark facade door/window lintel & shutter silhouettes on all 4 facades for clean LOD1 match
+    # Simple dark facade door/window lintel & shutter silhouettes strictly proud of outer wall faces
     # Front (-Y) door + window
     acc_timber.add_box(
         FRONT_DOOR[0], FRONT_DOOR[1],
-        -WALL_HALF_Y - 1.5, -WALL_HALF_Y + 0.5,
+        -WALL_HALF_Y - 1.5, -WALL_HALF_Y,
         FLOOR_Z, FRONT_DOOR[3],
         units_u=96.0, units_v=96.0,
     )
     acc_timber.add_box(
         FRONT_DOOR[0] - 12.0, FRONT_DOOR[1] + 12.0,
-        -WALL_HALF_Y - 4.0, -WALL_HALF_Y + 0.5,
+        -WALL_HALF_Y - 4.0, -WALL_HALF_Y,
         FRONT_DOOR[3], FRONT_DOOR[3] + 12.0,
         units_u=96.0, units_v=96.0,
     )
     acc_timber.add_box(
         FRONT_WIN[0] - 10.0, FRONT_WIN[1] + 10.0,
-        -WALL_HALF_Y - 3.5, -WALL_HALF_Y + 0.5,
+        -WALL_HALF_Y - 3.5, -WALL_HALF_Y,
         FRONT_WIN[3], FRONT_WIN[3] + 11.0,
         units_u=96.0, units_v=96.0,
     )
     acc_planks.add_box(
         FRONT_WIN[0] - 32.0, FRONT_WIN[1] + 32.0,
-        -WALL_HALF_Y - 2.0, -WALL_HALF_Y + 0.5,
+        -WALL_HALF_Y - 2.0, -WALL_HALF_Y,
         FRONT_WIN[2], FRONT_WIN[3],
         units_u=256.0, units_v=128.0,
     )
     # Rear (+Y) window lintel + shutters
     acc_timber.add_box(
         REAR_WIN[0] - 10.0, REAR_WIN[1] + 10.0,
-        WALL_HALF_Y - 0.5, WALL_HALF_Y + 3.5,
+        WALL_HALF_Y, WALL_HALF_Y + 3.5,
         REAR_WIN[3], REAR_WIN[3] + 11.0,
         units_u=96.0, units_v=96.0,
     )
     acc_planks.add_box(
         REAR_WIN[0] - 30.0, REAR_WIN[1] + 30.0,
-        WALL_HALF_Y - 0.5, WALL_HALF_Y + 2.0,
+        WALL_HALF_Y, WALL_HALF_Y + 2.0,
         REAR_WIN[2], REAR_WIN[3],
         units_u=256.0, units_v=128.0,
     )
     # Left (-X) window lintel + shutters
     acc_timber.add_box(
-        -WALL_HALF_X - 3.5, -WALL_HALF_X + 0.5,
+        -WALL_HALF_X - 3.5, -WALL_HALF_X,
         LEFT_WIN[0] - 10.0, LEFT_WIN[1] + 10.0,
         LEFT_WIN[3], LEFT_WIN[3] + 11.0,
         units_u=96.0, units_v=96.0,
     )
     acc_planks.add_box(
-        -WALL_HALF_X - 2.0, -WALL_HALF_X + 0.5,
+        -WALL_HALF_X - 2.0, -WALL_HALF_X,
         LEFT_WIN[0] - 30.0, LEFT_WIN[1] + 30.0,
         LEFT_WIN[2], LEFT_WIN[3],
         units_u=256.0, units_v=128.0,
     )
     # Side (+X) door dark recess + lintel + doorstep
     acc_timber.add_box(
-        WALL_HALF_X - 0.5, WALL_HALF_X + 1.5,
+        WALL_HALF_X, WALL_HALF_X + 1.5,
         RIGHT_DOOR[0], RIGHT_DOOR[1],
         FLOOR_Z, RIGHT_DOOR[3],
         units_u=96.0, units_v=96.0,
     )
     acc_timber.add_box(
-        WALL_HALF_X - 0.5, WALL_HALF_X + 4.0,
+        WALL_HALF_X, WALL_HALF_X + 4.0,
         RIGHT_DOOR[0] - 12.0, RIGHT_DOOR[1] + 12.0,
         RIGHT_DOOR[3], RIGHT_DOOR[3] + 12.0,
         units_u=96.0, units_v=96.0,
     )
-    # Simplified front & side stone doorsteps
+    # Simplified front & side stone doorsteps (cleanly split around SUBGRADE_TOP_Z and plinth_proud)
     acc_stone.add_box(
-        FRONT_DOOR[0] - 8.0, FRONT_DOOR[1] + 8.0,
+        FRONT_DOOR[0] - 5.5, FRONT_DOOR[1] + 5.5,
         -WALL_HALF_Y - 14.0, -WALL_HALF_Y,
-        PLINTH_Z0, FLOOR_Z,
+        SUBGRADE_TOP_Z, FLOOR_Z,
+        units_u=96.0, units_v=96.0,
+    )
+    acc_stone.add_box(
+        FRONT_DOOR[0] - 5.5, FRONT_DOOR[1] + 5.5,
+        -WALL_HALF_Y - 14.0, -(WALL_HALF_Y + 3.5),
+        PLINTH_Z0, SUBGRADE_TOP_Z,
         units_u=96.0, units_v=96.0,
     )
     acc_stone.add_box(
         WALL_HALF_X, WALL_HALF_X + 14.0,
-        RIGHT_DOOR[0] - 8.0, RIGHT_DOOR[1] + 8.0,
-        PLINTH_Z0, FLOOR_Z,
+        RIGHT_DOOR[0] - 5.5, RIGHT_DOOR[1] + 5.5,
+        SUBGRADE_TOP_Z, FLOOR_Z,
+        units_u=96.0, units_v=96.0,
+    )
+    acc_stone.add_box(
+        WALL_HALF_X + 3.5, WALL_HALF_X + 14.0,
+        RIGHT_DOOR[0] - 5.5, RIGHT_DOOR[1] + 5.5,
+        PLINTH_Z0, SUBGRADE_TOP_Z,
         units_u=96.0, units_v=96.0,
     )
 

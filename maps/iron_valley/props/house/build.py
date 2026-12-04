@@ -58,7 +58,7 @@ IX0, IX1 = -HALF_X + WALL_T, HALF_X - WALL_T   # -208 .. +208 (416u interior X)
 IY0, IY1 = -HALF_Y + WALL_T, HALF_Y - WALL_T   # -160 .. +160 (320u interior Y)
 
 SINK_Z = -24.0          # Foundation plinth underside
-FLOOR0_Z = 0.0          # Ground floor walking surface
+FLOOR0_Z = 4.0          # Ground floor walking surface (raised 4u above ground to prevent terrain Z-fighting)
 SLAB_T = 16.0           # Upper floor structural thickness
 FLOOR1_Z = 160.0        # Second storey walking surface (slab Z = 144..160)
 WALL_TOP_Z = 304.0      # Second storey wall top (clear height = 144u)
@@ -357,6 +357,68 @@ class MaterialMeshAccumulator:
         bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
         self._merge_tmp(tmp, lambda f: self._box_uv(f, units_per_tile=units_per_tile))
 
+    def add_mitered_roof_slope_x(
+        self,
+        x0: float,
+        x1: float,
+        side: float,
+        y_eave: float,
+        z_eave: float,
+        z_ridge: float,
+        thickness: float,
+        *,
+        units_per_tile: float = 112.0,
+    ) -> None:
+        """Create one roof slope prism extruded along X, cleanly mitered at Y = 0 so slopes never overlap."""
+        z_ridge_bot = z_ridge - thickness / COS_PITCH
+        y_eave_out = side * y_eave
+        y_eave_bot = side * (y_eave - thickness * SIN_PITCH)
+        z_eave_bot = z_eave - thickness * COS_PITCH
+
+        # Cross-section in (y, z)
+        prof = [
+            (0.0, z_ridge),
+            (y_eave_out, z_eave),
+            (y_eave_bot, z_eave_bot),
+            (0.0, z_ridge_bot),
+        ]
+        xa, xb = min(x0, x1), max(x0, x1)
+        tmp = bmesh.new()
+        va = [tmp.verts.new((xa, py, pz)) for py, pz in prof]
+        vb = [tmp.verts.new((xb, py, pz)) for py, pz in prof]
+        tmp.faces.new(list(reversed(va)))
+        tmp.faces.new(vb)
+        for i in range(4):
+            j = (i + 1) % 4
+            tmp.faces.new((va[i], va[j], vb[j], vb[i]))
+        bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
+
+        top_pt = Vector((0.0, 0.0, z_ridge))
+        eave_pt = Vector((0.0, y_eave_out, z_eave))
+        u_dir = Vector((1.0, 0.0, 0.0))
+        v_dir = (eave_pt - top_pt).normalized()
+        w_dir = Vector((0.0, side * SIN_PITCH, COS_PITCH)).normalized()
+        inv = 1.0 / max(1e-4, float(units_per_tile))
+
+        def uv_fn(face: bmesh.types.BMFace) -> None:
+            n = face.normal
+            du = abs(n.dot(u_dir))
+            dv = abs(n.dot(v_dir))
+            dw = abs(n.dot(w_dir))
+            for loop in face.loops:
+                rel = loop.vert.co - top_pt
+                lu = rel.dot(u_dir) * inv
+                lv = rel.dot(v_dir) * inv
+                lw = rel.dot(w_dir) * inv
+                if dw >= dv and dw >= du:
+                    loop[self.uv_layer].uv = (lu, lv)
+                elif dv >= du:
+                    loop[self.uv_layer].uv = (lu, lw)
+                else:
+                    loop[self.uv_layer].uv = (lv, lw)
+
+        self._merge_tmp(tmp, uv_fn)
+
     def finalize(self) -> bpy.types.Object | None:
         if len(self.bm.faces) == 0:
             self.bm.free()
@@ -521,33 +583,33 @@ def add_wall_opening_trim(
     u_hi = cu + 0.5 * width
     ta, tb = min(t_outer, t_inner), max(t_outer, t_inner)
 
-    # Reveal liners tucked flush inside the cutout (cutout is widened by +4u on sides and +2u top
-    # so lining with 2u wood leaves the full nominal doorway/window clear width!)
+    # Reveal liners tucked flush inside the cutout (cutout is widened by +2.5u on sides/top/bottom
+    # so lining with 2.5u wood leaves the full nominal doorway/window clear width with zero overlap!)
     liner = 2.5
     if kind == "door":
-        # Left & right recessed jamb liners + head liner
+        # Left & right recessed jamb liners + head liner (head spans strictly between side jambs!)
         for ju0, ju1 in ((u_lo - liner, u_lo), (u_hi, u_hi + liner)):
             acc_trim.add_box(
-                *wall_box_coords(along_x, ju0, ju1, ta - 0.5, tb + 0.5, z0, z1 + liner),
+                *wall_box_coords(along_x, ju0, ju1, ta, tb, z0, z1 + liner),
                 units_per_tile=96.0,
             )
         acc_trim.add_box(
-            *wall_box_coords(along_x, u_lo - liner, u_hi + liner, ta - 0.5, tb + 0.5, z1, z1 + liner),
+            *wall_box_coords(along_x, u_lo, u_hi, ta, tb, z1, z1 + liner),
             units_per_tile=96.0,
         )
-        # Exterior timber side posts / architrave casing proud of outer wall
+        # Exterior timber side posts / architrave casing proud of outer wall (z0 .. z1 + 1.0, strictly under lintel)
         ext_a = t_outer
         ext_b = t_outer + out_sign * 3.5
         for cu0, cu1 in ((u_lo - 7.5, u_lo), (u_hi, u_hi + 7.5)):
             acc_timber.add_box(
-                *wall_box_coords(along_x, cu0, cu1, ext_a, ext_b, z0, z1 + 2.0),
+                *wall_box_coords(along_x, cu0, cu1, ext_a, ext_b, z0, z1 + 1.0),
                 units_per_tile=96.0,
             )
-        # Heavy overhanging timber doorway lintel header
-        lin_a = t_outer - out_sign * 1.0
+        # Heavy overhanging timber doorway lintel header (sits cleanly above casings at z1 + 1.0)
+        lin_a = t_outer
         lin_b = t_outer + out_sign * 5.0
         acc_timber.add_box(
-            *wall_box_coords(along_x, u_lo - 12.0, u_hi + 12.0, lin_a, lin_b, z1 + 1.0, z1 + 12.0),
+            *wall_box_coords(along_x, u_lo - 10.0, u_hi + 10.0, lin_a, lin_b, z1 + 1.0, z1 + 12.0),
             bevel_width=0.9,
             units_per_tile=96.0,
             rot90=True,
@@ -559,8 +621,8 @@ def add_wall_opening_trim(
             *wall_box_coords(along_x, u_lo - 8.0, u_hi + 8.0, in_a, in_b, z1 + 1.0, z1 + 10.0),
             units_per_tile=96.0,
         )
-        # Weathered stone threshold doorstep (sunk to SINK_Z, top at Z=0 so zero trip height)
-        step_a = t_outer - out_sign * 2.0
+        # Weathered stone threshold doorstep (sunk to SINK_Z, top at FLOOR0_Z = 4.0, strictly outside t_outer)
+        step_a = t_outer
         step_b = t_outer + out_sign * 15.0
         acc_stone.add_box(
             *wall_box_coords(along_x, u_lo - 10.0, u_hi + 10.0, step_a, step_b, SINK_Z, FLOOR0_Z),
@@ -568,44 +630,44 @@ def add_wall_opening_trim(
             units_per_tile=96.0,
         )
     else:
-        # Window recessed reveal jambs + head + sill liner
+        # Window recessed reveal jambs + head + sill liner (head & sill span strictly between side jambs!)
         for ju0, ju1 in ((u_lo - liner, u_lo), (u_hi, u_hi + liner)):
             acc_trim.add_box(
-                *wall_box_coords(along_x, ju0, ju1, ta - 0.5, tb + 0.5, z0 - liner, z1 + liner),
+                *wall_box_coords(along_x, ju0, ju1, ta, tb, z0 - liner, z1 + liner),
                 units_per_tile=96.0,
             )
         acc_trim.add_box(
-            *wall_box_coords(along_x, u_lo - liner, u_hi + liner, ta - 0.5, tb + 0.5, z1, z1 + liner),
+            *wall_box_coords(along_x, u_lo, u_hi, ta, tb, z1, z1 + liner),
             units_per_tile=96.0,
         )
         acc_trim.add_box(
-            *wall_box_coords(along_x, u_lo - liner, u_hi + liner, ta - 0.5, tb + 0.5, z0 - liner, z0),
+            *wall_box_coords(along_x, u_lo, u_hi, ta, tb, z0 - liner, z0),
             units_per_tile=96.0,
         )
 
-        # Exterior timber window casing (sides)
+        # Exterior timber window casing (sides, strictly between sill top z0 and lintel bottom z1)
         ext_a = t_outer
         ext_b = t_outer + out_sign * 3.2
         for cu0, cu1 in ((u_lo - 6.0, u_lo), (u_hi, u_hi + 6.0)):
             acc_timber.add_box(
-                *wall_box_coords(along_x, cu0, cu1, ext_a, ext_b, z0 - 2.0, z1 + 2.0),
+                *wall_box_coords(along_x, cu0, cu1, ext_a, ext_b, z0, z1),
                 units_per_tile=96.0,
             )
 
-        # Protruding timber window lintel header
-        lin_a = t_outer - out_sign * 1.0
+        # Protruding timber window lintel header (strictly above z1, width u_lo - 7.5 .. u_hi + 7.5)
+        lin_a = t_outer
         lin_b = t_outer + out_sign * 4.5
         acc_timber.add_box(
-            *wall_box_coords(along_x, u_lo - 9.0, u_hi + 9.0, lin_a, lin_b, z1 + 1.0, z1 + 9.5),
+            *wall_box_coords(along_x, u_lo - 7.5, u_hi + 7.5, lin_a, lin_b, z1, z1 + 8.5),
             units_per_tile=96.0,
             rot90=True,
         )
 
-        # Protruding chamfered window sill (with drip lip)
-        sill_a = t_outer - out_sign * 1.0
+        # Protruding chamfered window sill (strictly below z0, width u_lo - 7.5 .. u_hi + 7.5)
+        sill_a = t_outer
         sill_b = t_outer + out_sign * 5.5
         acc_timber.add_box(
-            *wall_box_coords(along_x, u_lo - 7.5, u_hi + 7.5, sill_a, sill_b, z0 - 7.0, z0 - 0.5),
+            *wall_box_coords(along_x, u_lo - 7.5, u_hi + 7.5, sill_a, sill_b, z0 - 6.5, z0),
             units_per_tile=96.0,
             rot90=True,
         )
@@ -618,7 +680,7 @@ def add_wall_opening_trim(
             units_per_tile=96.0,
         )
 
-        # Recessed cross-mullion casement bars (authentic European 4-pane frame, render-only)
+        # Recessed cross-mullion casement bars (split transom around vertical mullion so zero overlap!)
         m_mid = 0.5 * (t_outer + t_inner) + out_sign * 1.5
         m_a, m_b = m_mid - 1.5, m_mid + 1.5
         # Vertical center mullion
@@ -626,10 +688,14 @@ def add_wall_opening_trim(
             *wall_box_coords(along_x, cu - 1.6, cu + 1.6, m_a, m_b, z0, z1),
             units_per_tile=96.0,
         )
-        # Horizontal transom bar (slightly above mid-height like reference.png)
+        # Horizontal transom bars cleanly abutting vertical center mullion
         z_transom = z0 + (z1 - z0) * 0.62
         acc_trim.add_box(
-            *wall_box_coords(along_x, u_lo, u_hi, m_a, m_b, z_transom - 1.6, z_transom + 1.6),
+            *wall_box_coords(along_x, u_lo, cu - 1.6, m_a, m_b, z_transom - 1.6, z_transom + 1.6),
+            units_per_tile=96.0,
+        )
+        acc_trim.add_box(
+            *wall_box_coords(along_x, cu + 1.6, u_hi, m_a, m_b, z_transom - 1.6, z_transom + 1.6),
             units_per_tile=96.0,
         )
 
@@ -644,100 +710,126 @@ def build_fachwerk_upper_wall(
     u_max: float,
     upper_windows: list[tuple[float, float, float, float]],
 ) -> None:
-    """Build proud half-timbered (Fachwerk) framing on one upper-storey facade (Z = 160..304)."""
-    ta = t_outer - out_sign * 0.5
-    tb = t_outer + out_sign * 3.8
-    t_mid = 0.5 * (ta + tb)
-    depth = abs(tb - ta)
+    """Build proud half-timbered (Fachwerk) framing on one upper-storey facade (Z = 161..303.4).
+
+    All members either cleanly abut with zero overlap or stagger both inner and outer depth
+    planes by >= 0.6u so zero coplanar faces exist in LOD0 or LOD1.
+    """
     n_hint = (0.0, out_sign, 0.0) if along_x else (out_sign, 0.0, 0.0)
 
     z_bot = FLOOR1_Z + 1.0          # 161.0 (sits right on belt course)
     z_top = WALL_TOP_Z - 11.0       # 293.0 (underside of eaves plate beam)
+    z_eave_top = WALL_TOP_Z - 0.6   # 303.4 (0.6u below wall top 304.0 to avoid coplanar overlap)
     z_sill = FLOOR1_Z + 38.0        # 198.0 (horizontal breastsummer / sill rail)
     z_head = FLOOR1_Z + 114.0       # 274.0 (horizontal head rail)
 
-    # Top eaves plate beam (Z = 293..304)
+    # Top eaves plate beam (Z = 293..303.4); front/rear wrap corners, left/right abut cleanly at ±HALF_Y
+    eave_p = 4.6
+    eave_u0 = (u_min - eave_p) if along_x else u_min
+    eave_u1 = (u_max + eave_p) if along_x else u_max
     acc_timber.add_box(
-        *wall_box_coords(along_x, u_min - 3.5, u_max + 3.5, ta, tb + out_sign * 0.8, z_top, WALL_TOP_Z),
+        *wall_box_coords(along_x, eave_u0, eave_u1, t_outer, t_outer + out_sign * eave_p, z_top, z_eave_top),
         units_per_tile=96.0,
         rot90=True,
     )
 
-    # Collect vertical post centers: corners + flanking each window + optional mid dividers
+    # Build ordered list of non-overlapping vertical post intervals (p0, p1)
+    # Corner posts wrap on along_x faces and abut cleanly at u_min/u_max on side faces
+    post_p = 4.2
+    corner_w = 12.0
     post_w = 10.0
     win_spans: list[tuple[float, float]] = []
-    post_xs: list[float] = [u_min + 6.5, u_max - 6.5]
+    post_intervals: list[tuple[float, float]] = [
+        (u_min - post_p if along_x else u_min, u_min + corner_w),
+        (u_max - corner_w, u_max + post_p if along_x else u_max),
+    ]
     for cu, w, _, _ in upper_windows:
-        wl, wr = cu - 0.5 * w - 6.5, cu + 0.5 * w + 6.5
+        # Leave exact ±7.5u clearance for window sill & lintel
+        wl, wr = cu - 0.5 * w - 7.5, cu + 0.5 * w + 7.5
         win_spans.append((wl, wr))
-        post_xs.extend([wl - 3.5, wr + 3.5])
+        post_intervals.append((wl - post_w, wl))
+        post_intervals.append((wr, wr + post_w))
 
-    # Deduplicate nearby posts
-    post_xs.sort()
-    clean_posts: list[float] = []
-    for px in post_xs:
-        if not clean_posts or abs(px - clean_posts[-1]) > 14.0:
-            clean_posts.append(px)
+    # Sort & merge any overlapping/touching post intervals
+    post_intervals.sort()
+    merged_posts: list[tuple[float, float]] = []
+    for pa, pb in post_intervals:
+        if not merged_posts or pa > merged_posts[-1][1] + 2.0:
+            merged_posts.append((pa, pb))
         else:
-            clean_posts[-1] = 0.5 * (clean_posts[-1] + px)
+            merged_posts[-1] = (merged_posts[-1][0], max(merged_posts[-1][1], pb))
 
-    # Add intermediate posts in any very wide solid bay (> 120u)
-    extra_posts: list[float] = []
-    for i in range(len(clean_posts) - 1):
-        a, b = clean_posts[i], clean_posts[i + 1]
+    # Add intermediate post in any very wide solid bay (> 120u)
+    extra_posts: list[tuple[float, float]] = []
+    for i in range(len(merged_posts) - 1):
+        a = merged_posts[i][1]
+        b = merged_posts[i + 1][0]
         mid = 0.5 * (a + b)
-        in_win = any(wl <= mid <= wr for wl, wr in win_spans)
-        if not in_win and (b - a) > 130.0:
-            extra_posts.append(mid)
-    clean_posts = sorted(clean_posts + extra_posts)
+        in_win = any(wl - 1.0 <= mid <= wr + 1.0 for wl, wr in win_spans)
+        if not in_win and (b - a) > 120.0:
+            extra_posts.append((mid - 0.5 * post_w, mid + 0.5 * post_w))
+    all_posts = sorted(merged_posts + extra_posts)
 
-    # Vertical posts
-    for px in clean_posts:
-        pw = 13.0 if (abs(px - u_min) < 12.0 or abs(px - u_max) < 12.0) else post_w
+    # Vertical posts (proud +4.2u)
+    for pa, pb in all_posts:
         acc_timber.add_box(
-            *wall_box_coords(along_x, px - 0.5 * pw, px + 0.5 * pw, ta, tb, z_bot, z_top),
+            *wall_box_coords(along_x, pa, pb, t_outer, t_outer + out_sign * post_p, z_bot, z_top),
             units_per_tile=96.0,
         )
 
-    # Horizontal sill rail (continuous across bays, interrupted only if needed — windows sit above it)
-    acc_timber.add_box(
-        *wall_box_coords(along_x, u_min + 4.0, u_max - 4.0, ta, tb - out_sign * 0.4, z_sill - 4.0, z_sill + 4.0),
-        units_per_tile=96.0,
-        rot90=True,
-    )
-    # Horizontal head rail above windows
-    acc_timber.add_box(
-        *wall_box_coords(along_x, u_min + 4.0, u_max - 4.0, ta, tb - out_sign * 0.4, z_head - 3.5, z_head + 4.5),
-        units_per_tile=96.0,
-        rot90=True,
-    )
+    # Horizontal sill & head rails split cleanly between posts (proud +3.4u, skipping window bays)
+    rail_p = 3.4
+    for i in range(len(all_posts) - 1):
+        a = all_posts[i][1]
+        b = all_posts[i + 1][0]
+        if b - a < 4.0:
+            continue
+        mid = 0.5 * (a + b)
+        in_win = any(wl - 1.0 <= mid <= wr + 1.0 for wl, wr in win_spans)
+        if not in_win:
+            acc_timber.add_box(
+                *wall_box_coords(along_x, a, b, t_outer, t_outer + out_sign * rail_p, z_sill - 4.0, z_sill + 4.0),
+                units_per_tile=96.0,
+                rot90=True,
+            )
+            acc_timber.add_box(
+                *wall_box_coords(along_x, a, b, t_outer, t_outer + out_sign * rail_p, z_head - 3.5, z_head + 4.5),
+                units_per_tile=96.0,
+                rot90=True,
+            )
 
     # Iconic diagonal corner braces (Streben) in the leftmost and rightmost solid bays!
-    def pt(u: float, z: float) -> tuple[float, float, float]:
-        return (u, t_mid, z) if along_x else (t_mid, u, z)
+    # Staggered BOTH inner (t_outer - 0.6) and outer (t_outer + 2.6) relative to rails (t_outer..t_outer+3.4)
+    brace_depth = 3.2
+    brace_t_mid = t_outer + out_sign * 1.0  # spans t_outer - 0.6 .. t_outer + 2.6
 
-    if len(clean_posts) >= 2:
-        # Left corner bay: from bottom of inner post up to top of left corner post (like reference.png!)
-        u_l0 = clean_posts[0] + 4.0
-        u_l1 = clean_posts[1] - 4.0
-        if u_l1 - u_l0 > 24.0:
+    def pt(u: float, z: float) -> tuple[float, float, float]:
+        return (u, brace_t_mid, z) if along_x else (brace_t_mid, u, z)
+
+    if len(all_posts) >= 2:
+        # Left corner bay
+        u_l0 = all_posts[0][1] + 1.5
+        u_l1 = all_posts[1][0] - 1.5
+        mid_l = 0.5 * (u_l0 + u_l1)
+        if (u_l1 - u_l0 > 20.0) and not any(wl <= mid_l <= wr for wl, wr in win_spans):
             acc_timber.add_beam(
-                pt(u_l1, z_bot + 2.0),
-                pt(u_l0, z_top - 2.0),
-                width=8.5,
-                depth=depth,
+                pt(u_l1, z_bot + 2.5),
+                pt(u_l0, z_top - 2.5),
+                width=8.0,
+                depth=brace_depth,
                 normal_hint=n_hint,
                 bevel_width=0.0,
             )
-        # Right corner bay: from bottom of inner post up to top of right corner post
-        u_r0 = clean_posts[-2] + 4.0
-        u_r1 = clean_posts[-1] - 4.0
-        if u_r1 - u_r0 > 24.0:
+        # Right corner bay
+        u_r0 = all_posts[-2][1] + 1.5
+        u_r1 = all_posts[-1][0] - 1.5
+        mid_r = 0.5 * (u_r0 + u_r1)
+        if (u_r1 - u_r0 > 20.0) and not any(wl <= mid_r <= wr for wl, wr in win_spans):
             acc_timber.add_beam(
-                pt(u_r0, z_bot + 2.0),
-                pt(u_r1, z_top - 2.0),
-                width=8.5,
-                depth=depth,
+                pt(u_r0, z_bot + 2.5),
+                pt(u_r1, z_top - 2.5),
+                width=8.0,
+                depth=brace_depth,
                 normal_hint=n_hint,
                 bevel_width=0.0,
             )
@@ -749,56 +841,64 @@ def build_gable_fachwerk(
     x_outer: float,
     out_sign: float,
 ) -> None:
-    """Build half-timbered framing on a triangular gable end (X = +-224, Z = 304..440)."""
-    xa = x_outer - out_sign * 0.5
-    xb = x_outer + out_sign * 3.8
-    x_mid = 0.5 * (xa + xb)
-    depth = abs(xb - xa)
+    """Build half-timbered framing on a triangular gable end (X = +-224, Z = 304..440).
+
+    All members either cleanly abut or stagger both X planes by >= 0.6u so zero coplanar faces exist.
+    """
     n_hint = (out_sign, 0.0, 0.0)
+    x_a = x_outer
+    x_b = x_outer + out_sign * 3.8
 
     z_base = WALL_TOP_Z
-    z_collar = WALL_TOP_Z + 66.0  # 370u
-    y_collar = (RIDGE_Z - 6.0 - z_collar) / TAN_PITCH  # half-width at collar height
+    z_tie_top = z_base + 8.5      # 312.5
+    z_collar = WALL_TOP_Z + 66.0  # 370.0
+    z_col_bot = z_collar - 4.5    # 365.5
+    z_col_top = z_collar + 4.5    # 374.5
+    y_collar = (RIDGE_Z - 8.0 - z_collar) / TAN_PITCH
 
-    # Horizontal gable tie beam at Z = 304..313 (tucked cleanly beneath the 38-deg roof slopes!)
+    # Horizontal gable tie beam at Z = 304..312.5 (cleanly above eaves plate top 303.4!)
     y_tie = HALF_Y - 14.0
     acc_timber.add_box(
-        xa, xb, -y_tie, y_tie, z_base - 1.0, z_base + 8.5,
+        x_a, x_b, -y_tie, y_tie, z_base, z_tie_top,
         units_per_tile=96.0, rot90=True,
     )
-    # Horizontal collar beam at Z = 370
+    # Horizontal collar beam at Z = 365.5..374.5
     acc_timber.add_box(
-        xa, xb, -y_collar + 2.0, y_collar - 2.0, z_collar - 4.5, z_collar + 4.5,
+        x_a, x_b, -y_collar + 4.0, y_collar - 4.0, z_col_bot, z_col_top,
         units_per_tile=96.0, rot90=True,
     )
-    # Central king post from tie beam up to ridge apex
+    # Central king post split cleanly below & above collar beam
     acc_timber.add_box(
-        xa, xb, -5.0, 5.0, z_base + 8.0, RIDGE_Z - 7.0,
+        x_a, x_b, -5.0, 5.0, z_tie_top, z_col_bot,
         units_per_tile=96.0,
     )
-    # Two vertical queen posts flanking the center
+    acc_timber.add_box(
+        x_a, x_b, -5.0, 5.0, z_col_top, RIDGE_Z - 12.0,
+        units_per_tile=96.0,
+    )
+    # Two vertical queen posts cleanly between tie beam and collar/slope
     for sy in (-1.0, 1.0):
         qy = sy * 68.0
-        qz_top = min(z_collar - 3.0, WALL_TOP_Z + (HALF_Y - abs(qy)) * TAN_PITCH - 6.0)
+        qz_top = min(z_col_bot, WALL_TOP_Z + (HALF_Y - abs(qy)) * TAN_PITCH - 8.0)
         acc_timber.add_box(
-            xa, xb, qy - 4.5, qy + 4.5, z_base + 8.0, qz_top,
+            x_a, x_b, qy - 4.5, qy + 4.5, z_tie_top, qz_top,
             units_per_tile=96.0,
         )
-        # Diagonal gable brace from queen post base outward/upward to collar corner
+        # Diagonal gable brace staggered in depth (x_outer - 0.6 .. x_outer + 3.0)
         acc_timber.add_beam(
-            (x_mid, sy * 124.0, z_base + 8.0),
-            (x_mid, sy * (y_collar - 6.0), z_collar - 2.0),
-            width=7.5,
-            depth=depth,
+            (x_outer + out_sign * 1.2, sy * 124.0, z_tie_top + 1.0),
+            (x_outer + out_sign * 1.2, sy * (y_collar - 8.0), z_col_bot - 1.0),
+            width=7.0,
+            depth=3.6,
             normal_hint=n_hint,
             bevel_width=0.0,
         )
-        # Sloped verge timber tucked just under the roof slab
+        # Sloped verge timber staggered proud (+0.6u) and stopping clear of apex ridge center (y = ±5.0)
         acc_timber.add_beam(
-            (x_mid, sy * (HALF_Y - 2.0), z_base + 2.0),
-            (x_mid, 0.0, RIDGE_Z - 7.0),
-            width=8.0,
-            depth=depth,
+            (x_outer + out_sign * 2.0, sy * (HALF_Y - 5.0), z_base + 4.5),
+            (x_outer + out_sign * 2.0, sy * 5.0, RIDGE_Z - 11.5),
+            width=7.5,
+            depth=5.0,
             normal_hint=n_hint,
             bevel_width=0.0,
         )
@@ -819,49 +919,44 @@ def build_roof_and_chimney(
     o = OVERHANG
     roof_th = 11.0
 
-    # Two pitched roof slopes (U along X ridge, V along slope so roof_c02 slate courses stay horizontal!)
+    # Two pitched roof slopes mitered cleanly at Y = 0 and pulled 0.6u inside ridge cap ends
     for side in (-1.0, 1.0):
-        eave = Vector((0.0, side * (b + o), EAVE_Z))
-        top = Vector((0.0, 0.0, RIDGE_Z))
-        down = (eave - top).normalized()
-        normal = Vector((0.0, side * SIN_PITCH, COS_PITCH)).normalized()
-        slope_len = (eave - top).length
-        center = 0.5 * (eave + top) - normal * (0.5 * roof_th)
-        acc_roof.add_oriented_box(
-            center,
-            (1.0, 0.0, 0.0),
-            down,
-            normal,
-            (2.0 * (a + o), slope_len, roof_th),
-            bevel_width=0.0,
+        acc_roof.add_mitered_roof_slope_x(
+            -a - o + 0.6,
+            a + o - 0.6,
+            side,
+            b + o,
+            EAVE_Z,
+            RIDGE_Z,
+            roof_th,
             units_per_tile=112.0,
-            uv_mode="local_uv",
         )
 
-    # Ridge cap tiles along apex (Z up to ~446.5)
+    # Ridge cap tiles along apex (spans exact -248..+248, overhanging roof slope ends by 0.6u)
     acc_roof.add_box(
         -a - o, a + o, -8.5, 8.5, RIDGE_Z - 5.0, RIDGE_Z + 5.5,
         bevel_width=1.8 if not lod1 else 0.0,
         units_per_tile=96.0,
     )
 
-    # Gable triangles (plaster, tucked slightly beneath roof slopes)
+    # Gable triangles (plaster, starting cleanly at Z = WALL_TOP_Z with zero overlap with lower walls)
     for gx0, gx1 in ((-a, -a + WALL_T), (a - WALL_T, a)):
-        acc_plaster.add_gable_prism_x(gx0, gx1, b, WALL_TOP_Z - 4.0, RIDGE_Z - 6.0, units_per_tile=128.0)
+        acc_plaster.add_gable_prism_x(gx0, gx1, b, WALL_TOP_Z, RIDGE_Z - 6.0, units_per_tile=128.0)
 
     if not lod1:
-        # Timber bargeboards tucked cleanly under the slate roof verge (staying strictly inside Y = +-200)
-        for gx in (-a - o + 4.0, a + o - 4.0):
+        # Timber bargeboards tucked cleanly under the slate roof verge (staying strictly inside Y = +-200, X inside +-247.4)
+        for gx in (-a - o + 4.2, a + o - 4.2):
             for side in (-1.0, 1.0):
                 normal = Vector((0.0, side * SIN_PITCH, COS_PITCH)).normalized()
-                # Shift bargeboard centerline 8u below outer slate surface so slate overhangs cleanly
+                # Shift bargeboard centerline 8u below outer slate surface; stop well clear of Y = 0 under ridge cap
+                y_top_raw = 13.5
                 p_eave = Vector((gx, side * (b + o - 5.5), WALL_TOP_Z - (o - 5.5) * TAN_PITCH)) - normal * 8.0
-                p_top = Vector((gx, 0.0, RIDGE_Z)) - normal * 8.0
+                p_top = Vector((gx, side * y_top_raw, RIDGE_Z - y_top_raw * TAN_PITCH)) - normal * 8.0
                 acc_timber.add_beam(
                     p_eave,
                     p_top,
                     width=11.0,
-                    depth=6.5,
+                    depth=6.0,
                     normal_hint=(1.0 if gx > 0 else -1.0, 0.0, 0.0),
                     bevel_width=0.0,
                 )
@@ -922,10 +1017,10 @@ def build_roof_and_chimney(
         acc_stone.add_box(cx - ch, cx + ch, cy + ch - rim, cy + ch, CHIMNEY_TOP_Z - 3.5, CHIMNEY_TOP_Z, units_per_tile=96.0)
         acc_stone.add_box(cx - ch, cx - ch + rim, cy - ch + rim, cy + ch - rim, CHIMNEY_TOP_Z - 3.5, CHIMNEY_TOP_Z, units_per_tile=96.0)
         acc_stone.add_box(cx + ch - rim, cx + ch, cy - ch + rim, cy + ch - rim, CHIMNEY_TOP_Z - 3.5, CHIMNEY_TOP_Z, units_per_tile=96.0)
-        # Dark recessed flue floor inside rim
+        # Dark recessed flue floor sitting cleanly inside the hollow rim walls above the crown cap
         acc_trim.add_box(
             cx - ch + rim, cx + ch - rim, cy - ch + rim, cy + ch - rim,
-            CHIMNEY_TOP_Z - 10.0, CHIMNEY_TOP_Z - 4.0,
+            CHIMNEY_TOP_Z - 3.5, CHIMNEY_TOP_Z - 2.0,
             units_per_tile=64.0,
         )
 
@@ -945,10 +1040,10 @@ def build_interior_floors_and_stairs(
     acc_floor.add_box(IX0, HOLE_X0, HOLE_Y0, IY1, z0, z1, units_per_tile=128.0)
     acc_floor.add_box(HOLE_X1, IX1, HOLE_Y0, IY1, z0, z1, units_per_tile=128.0)
 
-    # Stairwell trim fascia framing the open floor cutout
-    acc_timber.add_box(HOLE_X0, HOLE_X1, HOLE_Y0 - 2.0, HOLE_Y0 + 2.0, z0 - 1.0, z1 + 0.5, units_per_tile=96.0, rot90=True)
-    acc_timber.add_box(HOLE_X0 - 2.0, HOLE_X0 + 2.0, HOLE_Y0, IY1, z0 - 1.0, z1 + 0.5, units_per_tile=96.0, rot90=True)
-    acc_timber.add_box(HOLE_X1 - 2.0, HOLE_X1 + 2.0, HOLE_Y0, IY1, z0 - 1.0, z1 + 0.5, units_per_tile=96.0, rot90=True)
+    # Stairwell trim fascia framing the open floor cutout (embed 0.6u into rear wall so zero overlap at IY1)
+    acc_timber.add_box(HOLE_X0 - 2.0, HOLE_X1 + 2.0, HOLE_Y0 - 2.0, HOLE_Y0 + 2.0, z0 - 1.0, z1 + 0.5, units_per_tile=96.0, rot90=True)
+    acc_timber.add_box(HOLE_X0 - 2.0, HOLE_X0 + 2.0, HOLE_Y0 + 2.0, IY1 + 0.6, z0 - 1.0, z1 + 0.5, units_per_tile=96.0, rot90=True)
+    acc_timber.add_box(HOLE_X1 - 2.0, HOLE_X1 + 2.0, HOLE_Y0 + 2.0, IY1 + 0.6, z0 - 1.0, z1 + 0.5, units_per_tile=96.0, rot90=True)
 
     # Exposed timber ceiling joists beneath upper floor slab (ground floor ceiling detail)
     for jx in range(-176, 177, 64):
@@ -975,24 +1070,24 @@ def build_interior_floors_and_stairs(
             units_per_tile=96.0,
         )
 
-    # Sloped stair stringer beam along open side (y = STAIR_SY0)
+    # Sloped stair stringer beam along open side (y = 86.5..90.5, strictly clear of risers at y >= 91 and newel post)
     acc_timber.add_beam(
-        (STAIR_SX0, STAIR_SY0 + 1.5, FLOOR0_Z + 4.0),
-        (STAIR_SX1, STAIR_SY0 + 1.5, FLOOR1_Z - 4.0),
+        (STAIR_SX0, STAIR_SY0 + 0.5, FLOOR0_Z + 4.0),
+        (STAIR_SX1, STAIR_SY0 + 0.5, FLOOR1_Z - 4.0),
         width=16.0,
-        depth=5.0,
+        depth=4.0,
         normal_hint=(0.0, -1.0, 0.0),
         bevel_width=0.0,
     )
 
-    # Stair handrail + newel posts along open side of flight
-    acc_timber.add_box(STAIR_SX0 - 2.0, STAIR_SX0 + 4.0, STAIR_SY0 - 2.0, STAIR_SY0 + 4.0, FLOOR0_Z, FLOOR0_Z + 42.0, units_per_tile=96.0)
+    # Stair handrail + newel posts along open side of flight (lower newel sits cleanly ahead of first riser)
+    acc_timber.add_box(STAIR_SX0 - 5.5, STAIR_SX0 + 0.5, STAIR_SY0 - 2.5, STAIR_SY0 + 3.5, FLOOR0_Z, FLOOR0_Z + 42.0, units_per_tile=96.0)
     acc_timber.add_box(STAIR_SX1 - 3.0, STAIR_SX1 + 3.0, HOLE_Y0 - 3.0, HOLE_Y0 + 3.0, FLOOR1_Z, FLOOR1_Z + 38.0, units_per_tile=96.0)
     acc_timber.add_beam(
-        (STAIR_SX0 + 1.0, STAIR_SY0 + 1.0, FLOOR0_Z + 38.0),
+        (STAIR_SX0 - 2.0, STAIR_SY0 + 0.5, FLOOR0_Z + 38.0),
         (STAIR_SX1, HOLE_Y0, FLOOR1_Z + 34.0),
         width=4.5,
-        depth=5.0,
+        depth=4.0,
         normal_hint=(0.0, -1.0, 0.0),
         bevel_width=0.0,
     )
@@ -1002,9 +1097,9 @@ def build_interior_floors_and_stairs(
     # Corner newel post at (HOLE_X0, HOLE_Y0) + wall post at (HOLE_X0, IY1)
     acc_timber.add_box(HOLE_X0 - 3.0, HOLE_X0 + 3.0, HOLE_Y0 - 3.0, HOLE_Y0 + 3.0, FLOOR1_Z, FLOOR1_Z + 38.0, units_per_tile=96.0)
     acc_timber.add_box(HOLE_X0 - 3.0, HOLE_X0 + 3.0, IY1 - 6.0, IY1, FLOOR1_Z, FLOOR1_Z + 38.0, units_per_tile=96.0)
-    # Top rails
-    acc_timber.add_box(HOLE_X0, HOLE_X1, HOLE_Y0 - 2.2, HOLE_Y0 + 2.2, rail_z - 2.0, rail_z + 2.0, units_per_tile=96.0, rot90=True)
-    acc_timber.add_box(HOLE_X0 - 2.2, HOLE_X0 + 2.2, HOLE_Y0, IY1, rail_z - 2.0, rail_z + 2.0, units_per_tile=96.0, rot90=True)
+    # Top rails cleanly abutting newel posts without overlapping at corners
+    acc_timber.add_box(HOLE_X0 + 3.0, HOLE_X1 - 3.0, HOLE_Y0 - 2.2, HOLE_Y0 + 2.2, rail_z - 2.0, rail_z + 2.0, units_per_tile=96.0, rot90=True)
+    acc_timber.add_box(HOLE_X0 - 2.2, HOLE_X0 + 2.2, HOLE_Y0 + 3.0, IY1 - 6.0, rail_z - 2.0, rail_z + 2.0, units_per_tile=96.0, rot90=True)
     # Vertical balusters along stairwell edge
     bx = HOLE_X0 + 20.0
     while bx < HOLE_X1 - 12.0:
@@ -1083,20 +1178,23 @@ def build_house_lod0(manifest: dict[str, dict]) -> None:
                 z1=oz1,
             )
 
-        # Proud exterior stone plinth band (Z = -24..28) cleanly interrupted at doorways
-        door_holes = [(cu - 0.5 * w - 6.0, cu + 0.5 * w + 6.0, SINK_Z, 36.0) for k, cu, w, _, _ in openings if k == "door"]
-        plinth_u0 = (-HALF_X - 4.0) if along_x else (-HALF_Y)
-        plinth_u1 = (HALF_X + 4.0) if along_x else (HALF_Y)
-        p_t0 = t_outer - out_sign * 1.0
-        p_t1 = t_outer + out_sign * 4.5
-        for pa, pb, pza, pzb in decompose_wall_segments(plinth_u0, plinth_u1, SINK_Z, 28.0, door_holes):
+        # Proud exterior stone plinth band (Z = -24..24.5) + cap molding (Z = 24.5..29.0)
+        # Cleanly interrupted at doorways (exact +-10u doorstep clearance) and abutted at corners
+        door_holes = [(cu - 0.5 * w - 10.0, cu + 0.5 * w + 10.0, SINK_Z, 36.0) for k, cu, w, _, _ in openings if k == "door"]
+        plinth_p = 4.5
+        cap_p = 5.7
+        plinth_u0 = (-HALF_X - plinth_p) if along_x else (-HALF_Y)
+        plinth_u1 = (HALF_X + plinth_p) if along_x else (HALF_Y)
+        cap_u0 = (-HALF_X - cap_p) if along_x else (-HALF_Y)
+        cap_u1 = (HALF_X + cap_p) if along_x else (HALF_Y)
+        for pa, pb, pza, pzb in decompose_wall_segments(plinth_u0, plinth_u1, SINK_Z, 24.5, door_holes):
             acc_stone.add_box(
-                *wall_box_coords(along_x, pa, pb, p_t0, p_t1, pza, pzb),
+                *wall_box_coords(along_x, pa, pb, t_outer, t_outer + out_sign * plinth_p, pza, pzb),
                 units_per_tile=96.0,
             )
-            # Chamfered plinth cap molding (Z = 25..29)
+        for ca, cb, cza, czb in decompose_wall_segments(cap_u0, cap_u1, 24.5, 29.0, door_holes):
             acc_stone.add_box(
-                *wall_box_coords(along_x, pa, pb, p_t0, p_t1 + out_sign * 1.2, 24.5, 29.0),
+                *wall_box_coords(along_x, ca, cb, t_outer, t_outer + out_sign * cap_p, cza, czb),
                 units_per_tile=96.0,
             )
 
@@ -1113,46 +1211,50 @@ def build_house_lod0(manifest: dict[str, dict]) -> None:
             upper_windows=upper_wins,
         )
 
-    # 2. Alternating staggered stone corner quoins on the ground storey (Z = 29..145, matching reference.png!)
-    quoin_h = 16.5
+    # 2. Alternating staggered stone corner quoins on the ground storey (Z = 29..135.5, cleanly below corbels!)
+    quoin_h = 15.2
+    quoin_p = 3.5
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
             cx = sx * HALF_X
             cy = sy * HALF_Y
             for qi in range(7):
                 qz0 = 29.0 + qi * quoin_h
-                qz1 = min(145.0, qz0 + quoin_h - 0.8)
+                qz1 = min(135.5, qz0 + quoin_h - 0.8)
                 long_x = (qi % 2 == 0)
                 lx = 26.0 if long_x else 15.0
                 ly = 15.0 if long_x else 26.0
-                qx0 = (cx - 3.5) if sx < 0 else (cx - lx)
-                qx1 = (cx + lx) if sx < 0 else (cx + 3.5)
-                qy0 = (cy - 3.5) if sy < 0 else (cy - ly)
-                qy1 = (cy + ly) if sy < 0 else (cy + 3.5)
-                acc_stone.add_box(qx0, qx1, qy0, qy1, qz0, qz1, units_per_tile=80.0)
+                # X-running wing along front/rear face (wraps past corner by quoin_p)
+                qx0 = (cx - quoin_p) if sx < 0 else (cx - lx)
+                qx1 = (cx + lx) if sx < 0 else (cx + quoin_p)
+                acc_stone.add_box(qx0, qx1, cy, cy + sy * quoin_p, qz0, qz1, units_per_tile=80.0)
+                # Y-running wing along side face (cleanly abuts X-wing at y = cy)
+                qy0 = cy if sy < 0 else (cy - ly)
+                qy1 = (cy + ly) if sy < 0 else cy
+                acc_stone.add_box(cx, cx + sx * quoin_p, qy0, qy1, qz0, qz1, units_per_tile=80.0)
 
     # 3. Chunky projecting timber belt course at floor-to-floor seam (Z = 146..161) + corbel brackets
     belt_z0, belt_z1 = 146.0, 161.0
     belt_p = 7.0
-    acc_timber.add_box(-HALF_X - belt_p, HALF_X + belt_p, -HALF_Y - belt_p, -HALF_Y + 2.0, belt_z0, belt_z1, bevel_width=1.4, units_per_tile=96.0, rot90=True)
-    acc_timber.add_box(-HALF_X - belt_p, HALF_X + belt_p, HALF_Y - 2.0, HALF_Y + belt_p, belt_z0, belt_z1, bevel_width=1.4, units_per_tile=96.0, rot90=True)
-    acc_timber.add_box(-HALF_X - belt_p, -HALF_X + 2.0, -HALF_Y, HALF_Y, belt_z0, belt_z1, bevel_width=1.4, units_per_tile=96.0, rot90=True)
-    acc_timber.add_box(HALF_X - 2.0, HALF_X + belt_p, -HALF_Y, HALF_Y, belt_z0, belt_z1, bevel_width=1.4, units_per_tile=96.0, rot90=True)
+    acc_timber.add_box(-HALF_X - belt_p, HALF_X + belt_p, -HALF_Y - belt_p, -HALF_Y, belt_z0, belt_z1, bevel_width=1.4, units_per_tile=96.0, rot90=True)
+    acc_timber.add_box(-HALF_X - belt_p, HALF_X + belt_p, HALF_Y, HALF_Y + belt_p, belt_z0, belt_z1, bevel_width=1.4, units_per_tile=96.0, rot90=True)
+    acc_timber.add_box(-HALF_X - belt_p, -HALF_X, -HALF_Y, HALF_Y, belt_z0, belt_z1, bevel_width=1.4, units_per_tile=96.0, rot90=True)
+    acc_timber.add_box(HALF_X, HALF_X + belt_p, -HALF_Y, HALF_Y, belt_z0, belt_z1, bevel_width=1.4, units_per_tile=96.0, rot90=True)
 
-    # Carved-profile corbel brackets supporting the timber belt course on front/rear/sides
+    # Carved-profile corbel brackets supporting the timber belt course cleanly below belt_z0 = 146.0
     for side in (-1.0, 1.0):
         for bx in (-208.0, -130.0, -64.0, 0.0, 64.0, 130.0, 208.0):
             acc_timber.add_box(
                 bx - 5.0, bx + 5.0,
-                side * (HALF_Y - 1.0), side * (HALF_Y + 6.5),
-                136.0, 146.5,
+                side * HALF_Y, side * (HALF_Y + 6.5),
+                136.0, belt_z0,
                 units_per_tile=96.0,
             )
         for by in (-158.0, -76.0, 0.0, 76.0, 158.0):
             acc_timber.add_box(
-                side * (HALF_X - 1.0), side * (HALF_X + 6.5),
+                side * HALF_X, side * (HALF_X + 6.5),
                 by - 5.0, by + 5.0,
-                136.0, 146.5,
+                136.0, belt_z0,
                 units_per_tile=96.0,
             )
 
@@ -1237,11 +1339,9 @@ def build_house_lod1(manifest: dict[str, dict]) -> None:
     acc_timber = MaterialMeshAccumulator("house_lod1_timber", mats["timber"])
     acc_trim = MaterialMeshAccumulator("house_lod1_trim", mats["trim"])
 
-    # Closed main wall body (X: -224..+224, Y: -176..+176, Z: -24..304)
-    acc_plaster.add_box(-HALF_X, HALF_X, -HALF_Y, HALF_Y, SINK_Z, WALL_TOP_Z, units_per_tile=128.0)
-
-    # Proud stone plinth skirt around base
+    # Proud stone plinth base block (Z = -24..28) + main plaster body cleanly seated on top (Z = 28..304)
     acc_stone.add_box(-HALF_X - 4.0, HALF_X + 4.0, -HALF_Y - 4.0, HALF_Y + 4.0, SINK_Z, 28.0, units_per_tile=96.0)
+    acc_plaster.add_box(-HALF_X, HALF_X, -HALF_Y, HALF_Y, 28.0, WALL_TOP_Z, units_per_tile=128.0)
 
     # Belt course + full upper-storey & gable Fachwerk framing so LOD1 reads identically at distance
     acc_timber.add_box(-HALF_X - 6.0, HALF_X + 6.0, -HALF_Y - 6.0, HALF_Y + 6.0, 146.0, 161.0, units_per_tile=96.0, rot90=True)
@@ -1272,9 +1372,9 @@ def build_house_lod1(manifest: dict[str, dict]) -> None:
         (False, 1.0, HALF_X, RIGHT_OPENINGS),
     ]
     for along_x, out_sign, t_outer, openings in lod1_panels:
-        t0 = t_outer
-        t1 = t_outer + out_sign * 2.5
-        for _, cu, w, oz0, oz1 in openings:
+        for kind, cu, w, oz0, oz1 in openings:
+            t0 = t_outer
+            t1 = t_outer + out_sign * (4.8 if kind == "door" else 2.5)
             acc_trim.add_box(
                 *wall_box_coords(along_x, cu - 0.5 * w, cu + 0.5 * w, t0, t1, oz0, oz1),
                 units_per_tile=96.0,

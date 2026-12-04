@@ -1109,7 +1109,9 @@ pub(super) fn build_terrain() -> Terrain {
         craters: Vec::new(),
     };
 
-    // 6. Building plots along roads, then flatten them.
+    // 6. Building plots along roads, then flatten them in two passes:
+    //    Pass 1 blends broadly into the surrounding hills (320u falloff), and Pass 2 locks each
+    //    plot's exact footprint flat (64u falloff) so neighbouring plots never tilt each other.
     place_all_plots(&mut terrain);
     let plots = terrain.plots.clone();
     for plot in &plots {
@@ -1131,14 +1133,24 @@ pub(super) fn build_terrain() -> Terrain {
             Some(&terrain.road_core),
         );
     }
-    for plot in &mut terrain.plots {
-        let obb = plot.obb();
-        let lo = obb
-            .samples()
-            .iter()
-            .map(|p| terrain.height.sample(p.x, p.y))
-            .fold(f32::INFINITY, f32::min);
-        plot.z = lo - 2.0;
+    for plot in &plots {
+        let half = plot.kind.half_footprint() + Vec2::splat(24.0);
+        let yaw = plot.yaw_deg.to_radians();
+        let target = mean_height_in(&terrain.height, plot.center, plot.kind.half_footprint(), yaw);
+        let pad = Pad {
+            center: plot.center,
+            half,
+            yaw,
+            corner: 16.0,
+            falloff: 64.0,
+            target,
+        };
+        apply_pad(
+            &mut terrain.height,
+            &mut terrain.pad,
+            &pad,
+            Some(&terrain.road_core),
+        );
     }
     terrain.fields = place_fields(&terrain);
     apply_micro_terrain(&mut terrain);
@@ -1150,6 +1162,32 @@ pub(super) fn build_terrain() -> Terrain {
         let z = h.clamp(IRON_VALLEY_MIN_Z + 8.0, IRON_VALLEY_MAX_Z - 8.0);
         let q = ((z - IRON_VALLEY_MIN_Z) / span * f32::from(u16::MAX)).round();
         *h = IRON_VALLEY_MIN_Z + q / f32::from(u16::MAX) * span;
+    }
+
+    // 8. Ground every building plot against the final quantised heightfield using a dense 5x5
+    //    grid over its footprint. Enterable buildings sit at `hi` (capped at `lo + 12` so their
+    //    -16..-24u plinths never float) while their raised +4..+8u floors stay cleanly above
+    //    every terrain triangle with zero ground Z-fighting.
+    for plot in &mut terrain.plots {
+        let obb = plot.obb();
+        let v = obb.u.perp();
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        for iy in -2..=2 {
+            let fy = iy as f32 * 0.5;
+            for ix in -2..=2 {
+                let fx = ix as f32 * 0.5;
+                let p = obb.c + obb.u * (obb.half.x * fx) + v * (obb.half.y * fy);
+                let h = terrain.height.sample(p.x, p.y);
+                lo = lo.min(h);
+                hi = hi.max(h);
+            }
+        }
+        plot.z = if plot.kind.is_building() {
+            hi.min(lo + 12.0)
+        } else {
+            lo - 1.0
+        };
     }
     terrain
 }

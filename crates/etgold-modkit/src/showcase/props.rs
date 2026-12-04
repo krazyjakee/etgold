@@ -214,9 +214,9 @@ impl PropKind {
             Self::Barn => Vec2::new(344.0, 248.0),
             Self::Warehouse => Vec2::new(472.0, 280.0),
             // The bell tower extends the nave to x = -508.
-            Self::Church => Vec2::new(500.0, 232.0),
-            // The rear blast wall extends to y = +269.
-            Self::Bunker => Vec2::new(208.0, 272.0),
+            Self::Church => Vec2::new(512.0, 232.0),
+            // The rear blast wall extends to y = +269 and chamfered walls reach x = ±210.2.
+            Self::Bunker => Vec2::new(212.0, 272.0),
             Self::Watchtower => Vec2::new(100.0, 100.0),
             Self::HqGarage => Vec2::new(256.0, 144.0),
             Self::RadarDishLarge => Vec2::new(120.0, 120.0),
