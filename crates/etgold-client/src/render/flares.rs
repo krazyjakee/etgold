@@ -329,8 +329,98 @@ pub fn corona_billboard_bundle(
     )
 }
 
+/// Number of quantized intensity steps for shared fading flare materials (`1..FLARE_FADE_STEPS`;
+/// full intensity uses [`FlareBillboard::shared`]).
+const FLARE_FADE_STEPS: u8 = 16;
+
+/// Maximum cached shared fading flare materials before eviction.
+const MAX_SHARED_FADE_MATERIALS: usize = 512;
+
+/// Maximum number of flares that execute world occlusion `ClipMap::box_trace` clusters per frame
+/// (round-robin across all flares; bypassed when `PresentationClock` is frozen for deterministic
+/// captures, #97).
+const MAX_FLARE_TRACES_PER_FRAME: usize = 8;
+
+/// Key of a shared quantized fading flare material: `(texture_id, quantized_rgb, intensity_step)`.
+type FlareFadeKey = (Option<AssetId<Image>>, [u8; 3], u8);
+
+#[inline]
+#[must_use]
+fn quantize_flare_intensity_step(intensity: f32) -> u8 {
+    let max_step = FLARE_FADE_STEPS - 1;
+    ((intensity.clamp(0.0, 1.0) * f32::from(FLARE_FADE_STEPS)).round() as u8).clamp(1, max_step)
+}
+
+/// Shared cache of quantized fading [`StandardMaterial`] handles reused across all fading flares
+/// so fade transitions never allocate per-flare private materials or mutate
+/// `Assets<StandardMaterial>` every step (#97).
+#[derive(Default)]
+struct FlareFadePalette {
+    entries: HashMap<FlareFadeKey, Handle<StandardMaterial>>,
+    last_gain_bits: u32,
+}
+
+impl FlareFadePalette {
+    /// Re-tints cached fading materials once whenever the global night corona gain changes.
+    fn sync_night_gain(&mut self, gain_bits: u32, materials: &mut Assets<StandardMaterial>) {
+        if self.last_gain_bits == gain_bits {
+            return;
+        }
+        self.last_gain_bits = gain_bits;
+        self.entries.retain(|&(_, color_key, step), handle| {
+            let Some(mut mat) = materials.get_mut(handle) else {
+                return false;
+            };
+            let color = Vec3::new(
+                f32::from(color_key[0]) / 31.0,
+                f32::from(color_key[1]) / 31.0,
+                f32::from(color_key[2]) / 31.0,
+            );
+            let intensity = f32::from(step) / f32::from(FLARE_FADE_STEPS);
+            mat.base_color = flare_base_color(color, intensity);
+            true
+        });
+    }
+
+    /// Returns (or lazily creates) the shared quantized fading material for `(texture, color,
+    /// intensity)` along with the quantized intensity value it represents.
+    fn get_or_insert(
+        &mut self,
+        texture: Option<&Handle<Image>>,
+        color: Vec3,
+        intensity: f32,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> (Handle<StandardMaterial>, f32) {
+        let color_key = quantize_flare_color_key(color);
+        let step = quantize_flare_intensity_step(intensity);
+        let quantized_intensity = f32::from(step) / f32::from(FLARE_FADE_STEPS);
+        let key = (texture.map(Handle::id), color_key, step);
+        if let Some(existing) = self.entries.get(&key)
+            && materials.contains(existing)
+        {
+            return (existing.clone(), quantized_intensity);
+        }
+        let q_color = Vec3::new(
+            f32::from(color_key[0]) / 31.0,
+            f32::from(color_key[1]) / 31.0,
+            f32::from(color_key[2]) / 31.0,
+        );
+        let tex = texture.cloned().unwrap_or_default();
+        let mut mat = flare_material(q_color, quantized_intensity, &tex);
+        if texture.is_none() {
+            mat.base_color_texture = None;
+        }
+        let handle = materials.add(mat);
+        if self.entries.len() >= MAX_SHARED_FADE_MATERIALS {
+            self.entries.clear();
+        }
+        self.entries.insert(key, handle.clone());
+        (handle, quantized_intensity)
+    }
+}
+
 /// Intensity at which a flare switches to its colour's shared full-intensity material (the
-/// private material is only rewritten past a `1e-3` change, so this is visually identical).
+/// quantized fade palette covers `0 < intensity < FLARE_FULL_INTENSITY`).
 const FLARE_FULL_INTENSITY: f32 = 1.0 - 1e-3;
 
 /// Linear radiance multiplier for the corona's warm incandescent core; kept compact so
@@ -588,6 +678,273 @@ fn release_private_fade_material(
     flare.applied = applied;
 }
 
+/// Shared read-only camera / world state for one frame of [`update_flares_system`].
+struct FlareFrameCtx<'a> {
+    cvars: &'a RenderCvarState,
+    clip: Option<&'a ClipMap>,
+    bsp: Option<&'a etgold_bsp::BspMap>,
+    plumes: &'a [ActiveSmokePlume],
+    eye_bevy: Vec3,
+    eye: Vec3,
+    forward_norm: Vec3,
+    cone_cos_inner: f32,
+    cone_cos_outer: f32,
+    cam_rotation: Quat,
+    fov_x: f32,
+    dt: f32,
+    cam_cluster: i32,
+    epoch_reset: bool,
+    frozen_clock: bool,
+    gain_bits: u32,
+    trace_budget: usize,
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn step_flare(
+    idx: usize,
+    ctx: &FlareFrameCtx<'_>,
+    entity: Entity,
+    mut flare: Mut<'_, FlareBillboard>,
+    mut transform: Mut<'_, Transform>,
+    global: Option<Mut<'_, GlobalTransform>>,
+    mut visibility: Mut<'_, Visibility>,
+    pvs: Option<&PvsCluster>,
+    mut mesh_material: Option<Mut<'_, MeshMaterial3d<StandardMaterial>>>,
+    follows: Option<&FlareFollowsParent>,
+    anchor: Option<&FlareFixtureAnchor>,
+    commands: &mut Commands,
+    parents: &Query<&GlobalTransform, (Without<FlareBillboard>, Without<Camera3d>)>,
+    materials: &mut Assets<StandardMaterial>,
+    material_gain: &mut HashMap<AssetId<StandardMaterial>, u32>,
+    fade_palette: &mut FlareFadePalette,
+    traces_used: &mut usize,
+    next_cursor: &mut usize,
+) {
+    // Dynamic coronas are root entities tracking their `LiveEntity` via `FlareFollowsParent`;
+    // despawn as soon as the tracked parent disappears, even when `cg_coronas 0`.
+    if let Some(follows) = follows {
+        let Ok(parent_tf) = parents.get(follows.0) else {
+            commands.entity(entity).despawn();
+            return;
+        };
+        let translation = parent_tf.translation();
+        let scale_x = parent_tf.affine().matrix3.x_axis.length();
+        let origin = bevy_to_et_pos(translation);
+        if !origin.is_finite() || !scale_x.is_finite() {
+            visibility.set_if_neq(Visibility::Hidden);
+            release_private_fade_material(&mut flare, mesh_material.as_mut(), 0.0);
+            return;
+        }
+        if flare.source.origin != origin || flare.source.scale != scale_x {
+            flare.source.origin = origin;
+            flare.source.scale = scale_x;
+            flare.last_trace = None;
+        }
+    }
+
+    let kind = flare.source.kind;
+    let enabled = match kind {
+        FlareKind::Corona => ctx.cvars.coronas > 0,
+        FlareKind::Surface { .. } => ctx.cvars.flares,
+    };
+    let trace_all = ctx.cvars.coronas == 2 && kind == FlareKind::Corona;
+    let pvs_visible = trace_all
+        || match (ctx.bsp, pvs) {
+            (Some(b), Some(c)) => c.is_visible_from(b, ctx.cam_cluster),
+            _ => true,
+        };
+    if !enabled || !pvs_visible {
+        if flare.fade != FlareFade::default() {
+            flare.fade.reset();
+        }
+        visibility.set_if_neq(Visibility::Hidden);
+        release_private_fade_material(&mut flare, mesh_material.as_mut(), 0.0);
+        return;
+    }
+
+    let source = flare.source;
+    let to_flare = source.origin - ctx.eye;
+    let dist = to_flare.length();
+    let dist_weight = if matches!(source.kind, FlareKind::Corona) && !trace_all {
+        corona_distance_weight(dist, ctx.cvars.corona_far_dist)
+    } else {
+        1.0
+    };
+    if !trace_all && dist_weight <= 0.0 && flare.fade == FlareFade::default() {
+        visibility.set_if_neq(Visibility::Hidden);
+        release_private_fade_material(&mut flare, mesh_material.as_mut(), 0.0);
+        return;
+    }
+    let to_flare_dir = to_flare.normalize_or_zero();
+    let cone_weight = if trace_all {
+        1.0
+    } else {
+        cone_weight_from_cos(
+            to_flare_dir,
+            ctx.forward_norm,
+            ctx.cone_cos_inner,
+            ctx.cone_cos_outer,
+        )
+    };
+    // Surfaces fade out as they turn away from the viewer (ET `RB_AddFlare`).
+    let facing = match source.kind {
+        FlareKind::Surface { normal } => (-to_flare_dir).dot(normal).max(0.0),
+        FlareKind::Corona => 1.0,
+    };
+
+    let mut fade = if ctx.epoch_reset {
+        FlareFade::default()
+    } else {
+        flare.fade
+    };
+    let mut last_trace = if ctx.epoch_reset { None } else { flare.last_trace };
+    if !trace_all && (cone_weight <= 0.0 || dist_weight <= 0.0) {
+        // Smoothly fade out across view-cone and far-distance edges instead of popping.
+        if fade.intensity > 0.0 || fade.visible {
+            if ctx.frozen_clock {
+                fade.snap_to(0.0);
+            } else {
+                fade.step_toward(0.0, ctx.dt, ctx.cvars.flare_fade);
+            }
+        }
+    } else if facing > 0.0 {
+        let world_vis = match (ctx.clip, last_trace) {
+            (None, _) => Some(1.0),
+            // Reuse the cached static-world occlusion trace while the eye stays within 8u
+            // (or 16u when already occluded) to avoid firing up to 6 `ClipMap::box_trace`s
+            // per flare on every frame while running.
+            (Some(_), Some((at, vis)))
+                if at.distance_squared(ctx.eye) < if vis <= 0.0 { 256.0 } else { 64.0 } =>
+            {
+                Some(vis)
+            }
+            (Some(clip), _) if *traces_used < ctx.trace_budget => {
+                let vis = flare_visibility_fraction(clip, ctx.eye, source);
+                last_trace = Some((ctx.eye, vis));
+                *traces_used += 1;
+                *next_cursor = idx + 1;
+                Some(vis)
+            }
+            // Per-frame trace budget exhausted: reuse the last cached visibility or hold until
+            // this flare's round-robin turn arrives on a subsequent frame (#97).
+            (Some(_), Some((_, vis))) => Some(vis),
+            (Some(_), None) => None,
+        };
+        if let Some(world_vis) = world_vis {
+            let smoke_occluded = world_vis > 0.0
+                && !ctx.plumes.is_empty()
+                && smoke_occludes_sightline(
+                    ctx.plumes,
+                    ctx.eye_bevy,
+                    et_to_bevy_pos(source.origin),
+                );
+            let target = if smoke_occluded { 0.0 } else { world_vis };
+            if ctx.frozen_clock {
+                fade.snap_to(target);
+            } else {
+                fade.step_toward(target, ctx.dt, ctx.cvars.flare_fade);
+            }
+        }
+    }
+    // A back-facing flare surface draws nothing: skip its trace and hold the fade.
+    if fade != flare.fade || last_trace != flare.last_trace {
+        flare.fade = fade;
+        flare.last_trace = last_trace;
+    }
+
+    let intensity = fade.intensity * facing * cone_weight * dist_weight;
+    let target_vis = if intensity > 1e-3 {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    visibility.set_if_neq(target_vis);
+    if target_vis == Visibility::Hidden {
+        release_private_fade_material(&mut flare, mesh_material.as_mut(), 0.0);
+        return;
+    }
+
+    let full_shared = (intensity >= FLARE_FULL_INTENSITY)
+        .then(|| flare.shared.clone())
+        .flatten();
+    let target_material = if let Some(shared) = full_shared {
+        if flare.material != Handle::default() {
+            flare.material = Handle::default();
+            flare.applied = 1.0;
+        }
+        shared
+    } else if intensity >= FLARE_FULL_INTENSITY && flare.material != Handle::default() {
+        flare.material.clone()
+    } else {
+        // Reuse a shared quantized fading `StandardMaterial` from `fade_palette` while
+        // `0 < intensity < 1` so fading flares never allocate private per-entity materials or
+        // mutate `Assets<StandardMaterial>` on every fade step (#97).
+        let base_texture = flare
+            .shared
+            .as_ref()
+            .or((flare.material != Handle::default()).then_some(&flare.material))
+            .and_then(|h| materials.get(h))
+            .and_then(|m| m.base_color_texture.clone());
+        let (handle, applied) =
+            fade_palette.get_or_insert(base_texture.as_ref(), source.color, intensity, materials);
+        if flare.material != handle || (flare.applied - applied).abs() > 1e-6 {
+            flare.material = handle.clone();
+            flare.applied = applied;
+        }
+        material_gain.insert(handle.id(), ctx.gain_bits);
+        handle
+    };
+    if material_gain.get(&target_material.id()) != Some(&ctx.gain_bits) {
+        let is_shared = flare.shared.as_ref() == Some(&target_material);
+        let color = if is_shared {
+            flare_base_color(quantized_flare_color(source.color), 1.0)
+        } else {
+            flare_base_color(source.color, flare.applied)
+        };
+        let stale = materials
+            .get(&target_material)
+            .is_some_and(|m| m.base_color != color);
+        if stale && let Some(mut mat) = materials.get_mut(&target_material) {
+            mat.base_color = color;
+        }
+        material_gain.insert(target_material.id(), ctx.gain_bits);
+    }
+    if let Some(mut mesh_material) = mesh_material
+        && mesh_material.0 != target_material
+    {
+        mesh_material.0 = target_material;
+    }
+
+    // Camera-facing halo. A corona that belongs to a lamp fixture model is centred on the
+    // fixture and left to the depth test, so the housing stays crisp in front of a glow that
+    // spills around it. Anything else keeps a small clearance pull toward the eye so it
+    // clears its brush-built bulb without floating detached in mid-air at close range.
+    let depth = to_flare.dot(ctx.forward_norm).max(1.0);
+    let half = flare_billboard_half_size(depth, ctx.cvars.flare_size, source.scale, ctx.fov_x);
+    let pos = match (anchor, source.kind) {
+        (Some(anchor), _) => anchor.0,
+        (None, kind) => {
+            let surface_offset = match kind {
+                FlareKind::Surface { normal } => normal.normalize_or_zero() * 2.0,
+                FlareKind::Corona => Vec3::ZERO,
+            };
+            let pull = (dist * 0.12).min(MAX_BULB_PULL);
+            source.origin + surface_offset - to_flare_dir * pull
+        }
+    };
+    let billboard = Transform {
+        translation: et_to_bevy_pos(pos),
+        rotation: ctx.cam_rotation,
+        scale: Vec3::splat(half),
+    };
+    transform.set_if_neq(billboard);
+    // Runs after transform propagation: flares are root entities, so mirror the
+    // billboard into its `GlobalTransform` for this frame's culling and draw.
+    if let Some(mut global) = global {
+        global.set_if_neq(GlobalTransform::from(billboard));
+    }
+}
+
 /// Per-frame occlusion test, fade and billboard placement of flares.
 ///
 /// `PostUpdate`, after `TransformSystems::Propagate` and before visibility propagation:
@@ -595,8 +952,9 @@ fn release_private_fade_material(
 ///
 /// Steady state writes nothing: fade / trace cache, visibility, transforms and material
 /// handles are only written when they change, back-facing flare surfaces (which draw nothing)
-/// skip the occlusion trace, a stationary eye reuses the last trace, and fully faded-in flares
-/// share one material per colour instead of mutating their own.
+/// skip the occlusion trace, world occlusion traces are round-robin budgeted to
+/// [`MAX_FLARE_TRACES_PER_FRAME`] flares per frame (#97), fading flares share a quantized
+/// material palette, and fully faded-in flares share one material per colour.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_flares_system(
     mut commands: Commands,
@@ -629,10 +987,12 @@ pub fn update_flares_system(
     >,
     parents: Query<&GlobalTransform, (Without<FlareBillboard>, Without<Camera3d>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    (mut plumes, mut material_gain, mut last_clock_epoch): (
+    (mut plumes, mut material_gain, mut last_clock_epoch, mut fade_palette, mut trace_cursor): (
         Local<Vec<ActiveSmokePlume>>,
         Local<HashMap<AssetId<StandardMaterial>, u32>>,
         Local<u64>,
+        Local<FlareFadePalette>,
+        Local<usize>,
     ),
 ) {
     if flares.is_empty() {
@@ -649,6 +1009,7 @@ pub fn update_flares_system(
     if material_gain.len() > 4096 {
         material_gain.clear();
     }
+    fade_palette.sync_night_gain(gain_bits, &mut materials);
     let Some((cam, projection)) = cameras.iter().next() else {
         // Still reap orphaned dynamic coronas even while no main camera is active.
         for (entity, _, _, _, _, _, _, follows, _) in &flares {
@@ -677,230 +1038,312 @@ pub fn update_flares_system(
     plumes.clear();
     plumes.extend(smoke_plumes.iter().copied());
 
-    for (
-        entity,
-        mut flare,
-        mut transform,
-        global,
-        mut visibility,
-        pvs,
-        mut mesh_material,
-        follows,
-        anchor,
-    ) in &mut flares
-    {
-        // Dynamic coronas are root entities tracking their `LiveEntity` via `FlareFollowsParent`;
-        // despawn as soon as the tracked parent disappears, even when `cg_coronas 0`.
-        if let Some(follows) = follows {
-            let Ok(parent_tf) = parents.get(follows.0) else {
-                commands.entity(entity).despawn();
-                continue;
-            };
-            let translation = parent_tf.translation();
-            let scale_x = parent_tf.affine().matrix3.x_axis.length();
-            let origin = bevy_to_et_pos(translation);
-            if !origin.is_finite() || !scale_x.is_finite() {
-                visibility.set_if_neq(Visibility::Hidden);
-                release_private_fade_material(&mut flare, mesh_material.as_mut(), 0.0);
-                continue;
-            }
-            if flare.source.origin != origin || flare.source.scale != scale_x {
-                flare.source.origin = origin;
-                flare.source.scale = scale_x;
-                flare.last_trace = None;
-            }
-        }
-
-        let kind = flare.source.kind;
-        let enabled = match kind {
-            FlareKind::Corona => cvars.coronas > 0,
-            FlareKind::Surface { .. } => cvars.flares,
-        };
-        let trace_all = cvars.coronas == 2 && kind == FlareKind::Corona;
-        let pvs_visible = trace_all
-            || match (bsp, pvs) {
-                (Some(b), Some(c)) => c.is_visible_from(b, cam_cluster),
-                _ => true,
-            };
-        if !enabled || !pvs_visible {
-            if flare.fade != FlareFade::default() {
-                flare.fade.reset();
-            }
-            visibility.set_if_neq(Visibility::Hidden);
-            release_private_fade_material(&mut flare, mesh_material.as_mut(), 0.0);
-            continue;
-        }
-
-        let source = flare.source;
-        let to_flare = source.origin - eye;
-        let dist = to_flare.length();
-        let dist_weight = if matches!(source.kind, FlareKind::Corona) && !trace_all {
-            corona_distance_weight(dist, cvars.corona_far_dist)
+    let ctx = FlareFrameCtx {
+        cvars: &cvars,
+        clip: collision.clip.as_ref(),
+        bsp,
+        plumes: &plumes,
+        eye_bevy,
+        eye,
+        forward_norm,
+        cone_cos_inner,
+        cone_cos_outer,
+        cam_rotation,
+        fov_x,
+        dt,
+        cam_cluster,
+        epoch_reset,
+        frozen_clock,
+        gain_bits,
+        trace_budget: if frozen_clock {
+            usize::MAX
         } else {
-            1.0
+            MAX_FLARE_TRACES_PER_FRAME
+        },
+    };
+
+    let start = *trace_cursor;
+    let mut total_seen = 0usize;
+    let mut traces_used = 0usize;
+    let mut next_cursor = start;
+
+    for (idx, item) in flares.iter_mut().enumerate().skip(start) {
+        let (entity, flare, transform, global, visibility, pvs, mesh_material, follows, anchor) =
+            item;
+        total_seen = total_seen.max(idx + 1);
+        step_flare(
+            idx,
+            &ctx,
+            entity,
+            flare,
+            transform,
+            global,
+            visibility,
+            pvs,
+            mesh_material,
+            follows,
+            anchor,
+            &mut commands,
+            &parents,
+            &mut materials,
+            &mut material_gain,
+            &mut fade_palette,
+            &mut traces_used,
+            &mut next_cursor,
+        );
+    }
+    for (idx, item) in flares.iter_mut().enumerate().take(start) {
+        let (entity, flare, transform, global, visibility, pvs, mesh_material, follows, anchor) =
+            item;
+        total_seen = total_seen.max(idx + 1);
+        step_flare(
+            idx,
+            &ctx,
+            entity,
+            flare,
+            transform,
+            global,
+            visibility,
+            pvs,
+            mesh_material,
+            follows,
+            anchor,
+            &mut commands,
+            &parents,
+            &mut materials,
+            &mut material_gain,
+            &mut fade_palette,
+            &mut traces_used,
+            &mut next_cursor,
+        );
+    }
+    *trace_cursor = if total_seen == 0 {
+        0
+    } else {
+        next_cursor % total_seen
+    };
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn empty_clip_map() -> ClipMap {
+        use etgold_bsp::{
+            BSP_MAGIC, BSP_VERSION, BspHeader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
         };
-        if !trace_all && dist_weight <= 0.0 && flare.fade == FlareFade::default() {
-            visibility.set_if_neq(Visibility::Hidden);
-            release_private_fade_material(&mut flare, mesh_material.as_mut(), 0.0);
-            continue;
-        }
-        let to_flare_dir = to_flare.normalize_or_zero();
-        let cone_weight = if trace_all {
-            1.0
-        } else {
-            cone_weight_from_cos(to_flare_dir, forward_norm, cone_cos_inner, cone_cos_outer)
+        let bsp = etgold_bsp::BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: Vec::new(),
+            planes: Vec::new(),
+            nodes: Vec::new(),
+            leaves: Vec::new(),
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: Vec::new(),
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid::empty(),
+            vis_data: BspVisData::default(),
         };
-        // Surfaces fade out as they turn away from the viewer (ET `RB_AddFlare`).
-        let facing = match source.kind {
-            FlareKind::Surface { normal } => (-to_flare_dir).dot(normal).max(0.0),
-            FlareKind::Corona => 1.0,
+        ClipMap::from_bsp(&bsp)
+    }
+
+    #[test]
+    fn flare_occlusion_traces_are_round_robin_budgeted_across_frames() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<RenderCvarState>()
+            .insert_resource(MapCollision {
+                clip: Some(empty_clip_map()),
+            })
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_systems(Update, update_flares_system);
+
+        app.world_mut().spawn((
+            Camera3d::default(),
+            GlobalTransform::from(Transform::from_translation(Vec3::ZERO)),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+
+        let shared = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let count = MAX_FLARE_TRACES_PER_FRAME * 3;
+        let entities: Vec<Entity> = (0..count)
+            .map(|i| {
+                app.world_mut()
+                    .spawn((
+                        FlareBillboard {
+                            source: FlareSource {
+                                origin: Vec3::new((i as f32 - 12.0) * 8.0, 400.0, 0.0),
+                                color: Vec3::ONE,
+                                scale: 1.0,
+                                kind: FlareKind::Corona,
+                            },
+                            fade: FlareFade::default(),
+                            material: Handle::default(),
+                            applied: 0.0,
+                            shared: Some(shared.clone()),
+                            last_trace: None,
+                        },
+                        MeshMaterial3d(shared.clone()),
+                        Transform::default(),
+                        Visibility::Hidden,
+                    ))
+                    .id()
+            })
+            .collect();
+
+        let traced_count = |world: &World| {
+            entities
+                .iter()
+                .filter(|&&e| world.get::<FlareBillboard>(e).unwrap().last_trace.is_some())
+                .count()
         };
 
-        let mut fade = if epoch_reset {
-            FlareFade::default()
-        } else {
-            flare.fade
-        };
-        let mut last_trace = if epoch_reset { None } else { flare.last_trace };
-        if !trace_all && (cone_weight <= 0.0 || dist_weight <= 0.0) {
-            // Smoothly fade out across view-cone and far-distance edges instead of popping.
-            if fade.intensity > 0.0 || fade.visible {
-                if frozen_clock {
-                    fade.snap_to(0.0);
-                } else {
-                    fade.step_toward(0.0, dt, cvars.flare_fade);
-                }
-            }
-        } else if facing > 0.0 {
-            let world_vis = match (collision.clip.as_ref(), last_trace) {
-                (None, _) => 1.0,
-                // Reuse the cached static-world occlusion trace while the eye stays within 8u
-                // (or 16u when already occluded) to avoid firing up to 6 `ClipMap::box_trace`s
-                // per flare on every frame while running.
-                (Some(_), Some((at, vis)))
-                    if at.distance_squared(eye) < if vis <= 0.0 { 256.0 } else { 64.0 } =>
-                {
-                    vis
-                }
-                (Some(clip), _) => {
-                    let vis = flare_visibility_fraction(clip, eye, source);
-                    last_trace = Some((eye, vis));
-                    vis
-                }
-            };
-            let smoke_occluded = world_vis > 0.0
-                && !plumes.is_empty()
-                && smoke_occludes_sightline(&plumes, eye_bevy, et_to_bevy_pos(source.origin));
-            let target = if smoke_occluded { 0.0 } else { world_vis };
-            if frozen_clock {
-                fade.snap_to(target);
-            } else {
-                fade.step_toward(target, dt, cvars.flare_fade);
-            }
-        }
-        // A back-facing flare surface draws nothing: skip its trace and hold the fade.
-        if fade != flare.fade || last_trace != flare.last_trace {
-            flare.fade = fade;
-            flare.last_trace = last_trace;
-        }
+        // Frame 1 traces at most MAX_FLARE_TRACES_PER_FRAME flares.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(1.0 / 60.0));
+        app.update();
+        assert_eq!(traced_count(app.world()), MAX_FLARE_TRACES_PER_FRAME);
 
-        let intensity = fade.intensity * facing * cone_weight * dist_weight;
-        let target_vis = if intensity > 1e-3 {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        visibility.set_if_neq(target_vis);
-        if target_vis == Visibility::Hidden {
-            release_private_fade_material(&mut flare, mesh_material.as_mut(), 0.0);
-            continue;
-        }
+        // Frame 2 advances the round-robin cursor to trace the next slice.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(1.0 / 60.0));
+        app.update();
+        assert_eq!(traced_count(app.world()), MAX_FLARE_TRACES_PER_FRAME * 2);
 
-        let full_shared = (intensity >= FLARE_FULL_INTENSITY)
-            .then(|| flare.shared.clone())
-            .flatten();
-        let target_material = if let Some(shared) = full_shared {
-            if flare.material != Handle::default() {
-                flare.material = Handle::default();
-                flare.applied = 1.0;
-            }
-            shared
-        } else {
-            // Lazily allocate a private fading `StandardMaterial` while `0 < intensity < 1`,
-            // and quantize updates to ~32 steps (3.1% delta) so smooth fades don't
-            // mutate and re-upload `Assets<StandardMaterial>` every single frame.
-            if flare.material != Handle::default() && materials.contains(&flare.material) {
-                if (intensity - flare.applied).abs() > 0.03 {
-                    flare.applied = intensity;
-                    if let Some(mut mat) = materials.get_mut(&flare.material) {
-                        mat.base_color = flare_base_color(source.color, intensity);
-                    }
-                    material_gain.insert(flare.material.id(), gain_bits);
-                }
-                flare.material.clone()
-            } else {
-                let mut fading = flare
-                    .shared
-                    .as_ref()
-                    .and_then(|s| materials.get(s))
-                    .cloned()
-                    .unwrap_or_else(|| flare_material(source.color, intensity, &Handle::default()));
-                fading.base_color = flare_base_color(source.color, intensity);
-                let handle = materials.add(fading);
-                material_gain.insert(handle.id(), gain_bits);
-                flare.material = handle.clone();
-                flare.applied = intensity;
-                handle
-            }
-        };
-        if material_gain.get(&target_material.id()) != Some(&gain_bits) {
-            let is_shared = flare.shared.as_ref() == Some(&target_material);
-            let color = if is_shared {
-                flare_base_color(quantized_flare_color(source.color), 1.0)
-            } else {
-                flare_base_color(source.color, flare.applied)
-            };
-            let stale = materials
-                .get(&target_material)
-                .is_some_and(|m| m.base_color != color);
-            if stale && let Some(mut mat) = materials.get_mut(&target_material) {
-                mat.base_color = color;
-            }
-            material_gain.insert(target_material.id(), gain_bits);
-        }
-        if let Some(mut mesh_material) = mesh_material
-            && mesh_material.0 != target_material
-        {
-            mesh_material.0 = target_material;
-        }
+        // Frame 3 finishes tracing all 3*N flares without starving any entity.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(1.0 / 60.0));
+        app.update();
+        assert_eq!(traced_count(app.world()), count);
+    }
 
-        // Camera-facing halo. A corona that belongs to a lamp fixture model is centred on the
-        // fixture and left to the depth test, so the housing stays crisp in front of a glow that
-        // spills around it. Anything else keeps a small clearance pull toward the eye so it
-        // clears its brush-built bulb without floating detached in mid-air at close range.
-        let depth = to_flare.dot(forward_norm).max(1.0);
-        let half = flare_billboard_half_size(depth, cvars.flare_size, source.scale, fov_x);
-        let pos = match (anchor, source.kind) {
-            (Some(anchor), _) => anchor.0,
-            (None, kind) => {
-                let surface_offset = match kind {
-                    FlareKind::Surface { normal } => normal.normalize_or_zero() * 2.0,
-                    FlareKind::Corona => Vec3::ZERO,
-                };
-                let pull = (dist * 0.12).min(MAX_BULB_PULL);
-                source.origin + surface_offset - to_flare_dir * pull
-            }
-        };
-        let billboard = Transform {
-            translation: et_to_bevy_pos(pos),
-            rotation: cam_rotation,
-            scale: Vec3::splat(half),
-        };
-        transform.set_if_neq(billboard);
-        // Runs after transform propagation: flares are root entities, so mirror the
-        // billboard into its `GlobalTransform` for this frame's culling and draw.
-        if let Some(mut global) = global {
-            global.set_if_neq(GlobalTransform::from(billboard));
+    #[test]
+    fn fading_flares_share_quantized_palette_without_per_flare_material_churn() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<RenderCvarState>()
+            .init_resource::<MapCollision>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_systems(Update, update_flares_system);
+
+        app.world_mut().spawn((
+            Camera3d::default(),
+            GlobalTransform::from(Transform::from_translation(Vec3::ZERO)),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+
+        let shared = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let entities: Vec<Entity> = (0..12)
+            .map(|i| {
+                app.world_mut()
+                    .spawn((
+                        FlareBillboard {
+                            source: FlareSource {
+                                origin: Vec3::new((i as f32 - 6.0) * 16.0, 400.0, 0.0),
+                                color: Vec3::new(1.0, 0.85, 0.7),
+                                scale: 1.0,
+                                kind: FlareKind::Corona,
+                            },
+                            fade: FlareFade::default(),
+                            material: Handle::default(),
+                            applied: 0.0,
+                            shared: Some(shared.clone()),
+                            last_trace: None,
+                        },
+                        MeshMaterial3d(shared.clone()),
+                        Transform::default(),
+                        Visibility::Hidden,
+                    ))
+                    .id()
+            })
+            .collect();
+
+        // Partial fade step: all 12 flares share ONE quantized palette material handle.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(0.05));
+        app.update();
+        let first_handle = app
+            .world()
+            .get::<MeshMaterial3d<StandardMaterial>>(entities[0])
+            .unwrap()
+            .0
+            .clone();
+        assert_ne!(first_handle, shared);
+        for &e in &entities[1..] {
+            assert_eq!(
+                app.world()
+                    .get::<MeshMaterial3d<StandardMaterial>>(e)
+                    .unwrap()
+                    .0,
+                first_handle,
+                "same-colour fading flares must share one quantized palette material"
+            );
         }
+        assert_eq!(
+            app.world().resource::<Assets<StandardMaterial>>().len(),
+            2,
+            "1 shared full material + 1 shared fading palette step for all 12 flares"
+        );
+
+        // Complete a full fade-in cycle to warm the palette, then reset and fade in again:
+        // zero additional materials should be allocated on subsequent fade cycles.
+        for _ in 0..8 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_secs_f32(0.02));
+            app.update();
+        }
+        let warmed_count = app.world().resource::<Assets<StandardMaterial>>().len();
+        assert!(warmed_count <= usize::from(FLARE_FADE_STEPS));
+
+        for &e in &entities {
+            app.world_mut()
+                .get_mut::<FlareBillboard>(e)
+                .unwrap()
+                .fade
+                .reset();
+        }
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(0.05));
+        app.update();
+        for _ in 0..8 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_secs_f32(0.02));
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<Assets<StandardMaterial>>().len(),
+            warmed_count,
+            "repeated fades reuse the warmed quantized palette with zero new allocations"
+        );
     }
 }

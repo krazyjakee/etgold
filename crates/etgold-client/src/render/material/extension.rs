@@ -420,7 +420,9 @@ pub struct Q3EnhancedUniform {
     pub exp_lg_ambient: Vec4,
     /// Visual Lab (M7): `rgb` = directional lightgrid directed linear, `a` = original metallic hint.
     pub exp_lg_directed: Vec4,
-    /// Visual Lab (M7): `xyz` = directional lightgrid incoming direction (Bevy space), `w` = pad.
+    /// Visual Lab (M7): `xyz` = directional lightgrid incoming direction (Bevy space), `w` = `1.0`
+    /// when per-instance lightgrid samples are loaded from the shared `64×64` `Rgba16Float` table
+    /// bound at `deluxemap_texture` (`@binding(108)`) indexed by `MeshTag` (#97).
     pub exp_lg_dir: Vec4,
     /// Visual Lab (M7): `SkyCeilingMap` bounds `(origin_x, origin_z, inv_width, inv_depth)`.
     pub exp_ceiling_bounds: Vec4,
@@ -649,11 +651,11 @@ pub struct Q3EnhancedExtension {
     /// saves a sampler slot under Metal/WebGPU's 16-sampler limit, `#343`).
     #[texture(107)]
     pub ceiling_texture: Option<Handle<Image>>,
-    /// Baked directional deluxemap atlas page (`Rgba8Unorm`, linear, Issue #9): `RGB` encodes the
-    /// dominant incoming light direction `L` in Bevy Y-up world space (`L * 0.5 + 0.5`), and `A`
-    /// encodes the directionality weight `d` in `[0, 1]`. Shares `pbr_bindings::base_color_sampler`
-    /// with half-texel UV clamping in `q3_enhanced.wgsl` to stay within Metal/WebGPU's 16-sampler
-    /// limit (`#343`).
+    /// Baked directional deluxemap atlas page (`Rgba8Unorm`, linear, Issue #9) on lightmapped
+    /// surfaces (`Q3_DELUXE_ACTIVE`), or the shared `64×64` `Rgba16Float` per-instance lightgrid
+    /// table (`ModelMaterialCache::LIGHTGRID_TABLE_TEXTURE_HANDLE`) on instanced dynamic models
+    /// (`exp_lg_dir.w > 0.5`, #97). Shares `pbr_bindings::base_color_sampler` (or `textureLoad`
+    /// for lightgrid slots) to stay within Metal/WebGPU's 16-sampler limit (`#343`).
     #[texture(108)]
     pub deluxemap_texture: Option<Handle<Image>>,
     /// Visual Lab (`#193` / `#202`): height map for optional Parallax Occlusion Mapping.

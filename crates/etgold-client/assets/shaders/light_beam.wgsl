@@ -12,20 +12,21 @@
 
 import bevy_pbr::render::{
     forward_io::VertexOutput,
+    mesh_functions,
     mesh_view_bindings::view,
 };
 @if(TONEMAP_IN_SHADER) import bevy_core_pipeline::tonemapping::tone_mapping;
 
 struct LightBeamUniform {
-    // xyz = world-space centre of the lamp end, w = length
+    // xyz = mesh-local centre of the lamp end, w = length
     origin: vec4<f32>,
-    // xyz = unit world-space direction of the light
+    // xyz = unit mesh-local direction of the light
     axis: vec4<f32>,
     // x = lamp-end radius, y = radius slope, z = strength, w = peak radiance
     shape: vec4<f32>,
     // rgb = linear lamp tint
     color: vec4<f32>,
-    // x = global fog opacity at the lamp end, y = at the tip
+    // fallback global fog opacity (x = lamp end, y = tip) when MeshTag is unavailable
     fog: vec4<f32>,
     // rgb = display-space global fog colour
     fog_color: vec4<f32>,
@@ -69,13 +70,34 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     let dir = to_frag / frag_dist;
 
-    let axis = beam.axis.xyz;
-    let len = max(beam.origin.w, 1e-3);
-    let r0 = max(beam.shape.x, 1e-3);
+    var origin_world = beam.origin.xyz;
+    var axis = beam.axis.xyz;
+    var len = max(beam.origin.w, 1e-3);
+    var r0 = max(beam.shape.x, 1e-3);
     let slope = max(beam.shape.y, 0.0);
+    var fog_endpoints = beam.fog.xy;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+    let world_from_local = mesh_functions::get_world_from_local(in.instance_index);
+    origin_world = mesh_functions::mesh_position_local_to_world(
+        world_from_local,
+        vec4<f32>(beam.origin.xyz, 1.0),
+    ).xyz;
+    let axis_world = (world_from_local * vec4<f32>(beam.axis.xyz, 0.0)).xyz;
+    let axis_len = length(axis_world);
+    if axis_len > 1e-6 {
+        axis = axis_world / axis_len;
+        len = max(beam.origin.w * axis_len, 1e-3);
+        r0 = max(beam.shape.x * axis_len, 1e-3);
+    }
+    let fog_tag = mesh_functions::get_tag(in.instance_index);
+    fog_endpoints = vec2<f32>(
+        f32(fog_tag & 0xFFFFu) / 65535.0,
+        f32((fog_tag >> 16u) & 0xFFFFu) / 65535.0,
+    );
+}
 
     // Ray p(s) = w + dir * s relative to the lamp end; t = distance along the axis.
-    let w = eye - beam.origin.xyz;
+    let w = eye - origin_world;
     let tw = dot(w, axis);
     let du = dot(dir, axis);
 
@@ -165,7 +187,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Global fog between the eye and the shaft (opacity interpolated along the beam).
     let s_mid = 0.5 * (s_lo + s_hi);
     let t_mid = clamp(dot(w + dir * s_mid, axis) / len, 0.0, 1.0);
-    let fog_alpha = clamp(mix(beam.fog.x, beam.fog.y, t_mid), 0.0, 1.0);
+    let fog_alpha = clamp(mix(fog_endpoints.x, fog_endpoints.y, t_mid), 0.0, 1.0);
     if fog_alpha > 0.0 {
         let lit_g = beam_srgb_encode(radiance) * (1.0 - fog_alpha);
         let behind_g = beam.fog_color.rgb * fog_alpha;

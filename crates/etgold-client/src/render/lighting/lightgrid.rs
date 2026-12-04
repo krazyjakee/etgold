@@ -1,6 +1,7 @@
 //! BSP volumetric lightgrid sampling for dynamic models and the shared-variant
 //! [`LightgridLit`] material system (#206).
 
+use bevy::mesh::MeshTag;
 use etgold_bsp::BspMap;
 
 use crate::render::bsp_loader::LoadedMapAssets;
@@ -394,11 +395,12 @@ impl LightgridLit {
 #[derive(Component, Debug, Clone)]
 pub struct LightgridTemplate(pub ModelMaterial);
 
-/// Mesh material handles of a lightgrid-lit entity.
+/// Mesh material handles and optional per-instance [`MeshTag`] of a lightgrid-lit entity.
 type LightgridTargetData = (
     Option<&'static LightgridTemplate>,
     Option<&'static mut MeshMaterial3d<StandardMaterial>>,
     Option<&'static mut MeshMaterial3d<Q3EnhancedMaterial>>,
+    Option<&'static mut MeshTag>,
 );
 
 /// Asset access of [`update_dynamic_lightgrid_system`].
@@ -408,50 +410,83 @@ pub struct LightgridMaterialAssets<'w> {
     animations: ResMut<'w, Q3MaterialAnimations>,
     std_materials: ResMut<'w, Assets<StandardMaterial>>,
     q3_materials: ResMut<'w, Assets<Q3EnhancedMaterial>>,
+    images: Option<ResMut<'w, Assets<Image>>>,
 }
 
 impl LightgridMaterialAssets<'_> {
-    /// Points `std_mat` / `q3_mat` at `template`'s variant for `keys` (handle swap in place).
+    /// Points `std_mat` / `q3_mat` at `template`'s lightgrid material: when `instanced_slot` is
+    /// `Some(slot)` and `template` is a compatible [`Q3EnhancedMaterial`], uses the single shared
+    /// per-template instanced material and sets `MeshTag(slot)` so moving entities never clone
+    /// per-bucket material variants (#97). Otherwise swaps to the cached keyed variant.
+    #[allow(clippy::too_many_arguments)]
     fn apply(
         &mut self,
+        commands: &mut Commands,
+        entity: Entity,
         template: &ModelMaterial,
         (flat_key, q3_key): (LightgridVariantKey, LightgridVariantKey),
+        instanced_slot: Option<u16>,
         std_mat: Option<Mut<MeshMaterial3d<StandardMaterial>>>,
         q3_mat: Option<Mut<MeshMaterial3d<Q3EnhancedMaterial>>>,
+        mesh_tag: Option<Mut<MeshTag>>,
     ) {
-        let variant = template.lightgrid_variant(
-            flat_key,
-            q3_key,
-            &mut self.cache,
-            &mut self.std_materials,
-            &mut self.q3_materials,
-            &mut self.animations,
-        );
-        match (variant, std_mat, q3_mat) {
-            (ModelMaterial::Standard(handle), Some(mut mat), _) => {
+        match (template, std_mat, q3_mat) {
+            (ModelMaterial::Standard(h), Some(mut mat), _) => {
+                let handle = self.cache.standard_variant(h, flat_key, &mut self.std_materials);
                 if mat.0 != handle {
                     mat.0 = handle;
                 }
             }
-            (ModelMaterial::Enhanced(handle), _, Some(mut mat)) if mat.0 != handle => {
-                mat.0 = handle;
+            (ModelMaterial::Enhanced(h), _, Some(mut mat)) => {
+                if let Some(slot) = instanced_slot
+                    && let Some(instanced) = self.cache.q3_instanced_variant(
+                        h,
+                        &mut self.q3_materials,
+                        &mut self.animations,
+                    )
+                {
+                    if mat.0 != instanced {
+                        mat.0 = instanced;
+                    }
+                    let desired = MeshTag::new(u32::from(slot));
+                    if let Some(mut tag) = mesh_tag {
+                        tag.set_if_neq(desired);
+                    } else {
+                        commands.entity(entity).insert(desired);
+                    }
+                    return;
+                }
+                let handle = self.cache.q3_variant(
+                    h,
+                    q3_key,
+                    &mut self.q3_materials,
+                    &mut self.animations,
+                );
+                if mat.0 != handle {
+                    mat.0 = handle;
+                }
             }
             _ => {}
         }
     }
 }
 
-/// Lightgrid variant keys at `et_pos`, or `None` while the quantized keys and mode are unchanged.
+/// Lightgrid variant keys (and continuous directional sample when active) at `et_pos`, or `None`
+/// while the quantized keys and mode are unchanged.
 ///
 /// Inspects `&**lit` read-only before mutably dereferencing `lit`, so entities moving within the
 /// same quantized lightgrid bucket never falsely mark [`LightgridLit`] as `Changed`.
+#[allow(clippy::type_complexity)]
 fn lightgrid_keys(
     bsp: &BspMap,
     et_pos: glam::Vec3,
     lit: &mut Mut<'_, LightgridLit>,
     use_directional: bool,
     force_refresh: bool,
-) -> Option<(LightgridVariantKey, LightgridVariantKey)> {
+) -> Option<(
+    (LightgridVariantKey, LightgridVariantKey),
+    Option<(Vec3, Vec3, Vec3)>,
+)> {
     // Use single-center directional lightgrid sampling for moving entities to avoid 6 extra
     // per-frame hull probes and 13D `ModelMaterialCache` variant-key churn.
     let (tint, dir_opt) = if bsp.light_grid.is_empty() {
@@ -486,11 +521,12 @@ fn lightgrid_keys(
     lit.last_quantized = quantized;
     lit.last_directional = use_directional;
     lit.keys = Some(keys);
-    Some(keys)
+    Some((keys, dir_opt))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn apply_lightgrid_to_root(
+    commands: &mut Commands,
     root: Entity,
     global_tf: &GlobalTransform,
     lit: &mut Mut<'_, LightgridLit>,
@@ -502,11 +538,19 @@ fn apply_lightgrid_to_root(
     targets: &mut Query<LightgridTargetData>,
 ) {
     let et_pos = bevy_to_et_pos(global_tf.translation());
-    let Some(keys) = lightgrid_keys(bsp, et_pos, lit, use_directional, force_refresh) else {
+    let Some((keys, dir_opt)) = lightgrid_keys(bsp, et_pos, lit, use_directional, force_refresh)
+    else {
         return;
     };
+    let instanced_slot = if use_directional
+        && let Some((ambient, directed, dir_bevy)) = dir_opt
+    {
+        assets.cache.upsert_lightgrid_slot(root, ambient, directed, dir_bevy, Vec3::ZERO, 0.0)
+    } else {
+        None
+    };
     // The root itself: its explicit template, or its own material captured once.
-    if let Ok((template, std_mat, q3_mat)) = targets.get_mut(root) {
+    if let Ok((template, std_mat, q3_mat, mesh_tag)) = targets.get_mut(root) {
         let template = match template {
             Some(t) => Some(t.0.clone()),
             None => {
@@ -521,19 +565,39 @@ fn apply_lightgrid_to_root(
             }
         };
         if let Some(template) = template {
-            assets.apply(&template, keys, std_mat, q3_mat);
+            assets.apply(
+                commands,
+                root,
+                &template,
+                keys,
+                instanced_slot,
+                std_mat,
+                q3_mat,
+                mesh_tag,
+            );
         }
     }
     for child in children.iter_descendants(root) {
-        if let Ok((Some(template), std_mat, q3_mat)) = targets.get_mut(child) {
+        if let Ok((Some(template), std_mat, q3_mat, mesh_tag)) = targets.get_mut(child) {
             let template = template.0.clone();
-            assets.apply(&template, keys, std_mat, q3_mat);
+            assets.apply(
+                commands,
+                child,
+                &template,
+                keys,
+                instanced_slot,
+                std_mat,
+                q3_mat,
+                mesh_tag,
+            );
         }
     }
 }
 
 /// Frames between [`ModelMaterialCache::prune_unused_variants`] checks.
 const LIGHTGRID_VARIANT_PRUNE_FRAMES: u32 = 1024;
+/// Frames between dead-entity slot reclamation sweeps in the shared lightgrid table (#97).
+const LIGHTGRID_SLOT_RECLAIM_FRAMES: u32 = 256;
 
 /// All [`LightgridLit`] roots (used on full map/mode refresh and ancestor lookup).
 type LightgridAllRootsQuery<'w, 's> =
@@ -549,15 +613,15 @@ type LightgridChangedRootsQuery<'w, 's> = Query<
 >;
 
 /// `PostUpdate` (after `TransformSystems::Propagate`): samples the loaded BSP volumetric
-/// lightgrid once per moved or newly spawned [`LightgridLit`] root and swaps the
-/// [`MeshMaterial3d`] handle of every lit mesh under it for the shared [`ModelMaterialCache`]
-/// variant of its [`LightgridTemplate`]. Whenever the BSP carries a lightgrid lump, dynamic
-/// [`Q3EnhancedMaterial`]s use directional lightgrid irradiance (matching the baked BSP lightmap
-/// radiosity pass so characters, vehicles and props integrate seamlessly with world walls);
-/// maps without a lightgrid fall back to flat tinting. Templates spawned later under an
-/// already-lit root pick up its current variant. Unused variants are pruned periodically.
+/// lightgrid once per moved or newly spawned [`LightgridLit`] root. Whenever the BSP carries a
+/// lightgrid lump, dynamic [`Q3EnhancedMaterial`]s share a single per-template instanced material
+/// and read their per-instance `(ambient, directed, dir, grad)` from the shared `64×64`
+/// `Rgba16Float` lightgrid table via `MeshTag` (#97), eliminating per-bucket material cloning and
+/// pruning churn while matching baked BSP lightmap radiosity. Maps without a lightgrid and
+/// `StandardMaterial`s keep shared flat-tint variants.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn update_dynamic_lightgrid_system(
+    mut commands: Commands,
     loaded_map: Res<LoadedMapAssets>,
     _visual_lab: Option<Res<VisualLabConfig>>,
     _settings: Option<Res<RenderSettings>>,
@@ -576,6 +640,14 @@ pub fn update_dynamic_lightgrid_system(
     {
         assets.cache.prune_unused_variants();
     }
+    if (frames.is_multiple_of(LIGHTGRID_SLOT_RECLAIM_FRAMES)
+        && assets.cache.active_lightgrid_slot_count() > 0)
+        || assets.cache.active_lightgrid_slot_count()
+            >= ModelMaterialCache::LIGHTGRID_TABLE_MAX_SLOTS - 32
+    {
+        let all_roots = root_sets.p0();
+        assets.cache.reclaim_dead_lightgrid_slots(|e| all_roots.get(e).is_ok());
+    }
     let Some(bsp) = loaded_map.bsp.as_deref() else {
         return;
     };
@@ -589,6 +661,7 @@ pub fn update_dynamic_lightgrid_system(
     if refresh_all {
         for (root, global_tf, mut lit) in &mut root_sets.p0() {
             apply_lightgrid_to_root(
+                &mut commands,
                 root,
                 global_tf,
                 &mut lit,
@@ -603,6 +676,7 @@ pub fn update_dynamic_lightgrid_system(
     } else {
         for (root, global_tf, mut lit) in &mut root_sets.p1() {
             apply_lightgrid_to_root(
+                &mut commands,
                 root,
                 global_tf,
                 &mut lit,
@@ -620,18 +694,37 @@ pub fn update_dynamic_lightgrid_system(
     if !added_templates.is_empty() {
         let all_roots = root_sets.p0();
         for entity in &added_templates {
-            let keys = std::iter::once(entity)
+            let found = std::iter::once(entity)
                 .chain(parents.iter_ancestors(entity))
-                .find_map(|e| all_roots.get(e).ok().and_then(|(_, _, lit)| lit.keys));
-            let Some(keys) = keys else {
+                .find_map(|e| {
+                    let (_, _, lit) = all_roots.get(e).ok()?;
+                    lit.keys.map(|k| (e, k))
+                });
+            let Some((root, keys)) = found else {
                 continue;
             };
-            if let Ok((Some(template), std_mat, q3_mat)) = targets.get_mut(entity) {
+            let instanced_slot = if use_directional {
+                assets.cache.lightgrid_slot_for(root)
+            } else {
+                None
+            };
+            if let Ok((Some(template), std_mat, q3_mat, mesh_tag)) = targets.get_mut(entity) {
                 let template = template.0.clone();
-                assets.apply(&template, keys, std_mat, q3_mat);
+                assets.apply(
+                    &mut commands,
+                    entity,
+                    &template,
+                    keys,
+                    instanced_slot,
+                    std_mat,
+                    q3_mat,
+                    mesh_tag,
+                );
             }
         }
     }
+
+    assets.cache.flush_lightgrid_table_image(assets.images.as_deref_mut());
 }
 
 /// `Update` (after the map loader, before map-scoped model spawners): drops every
@@ -652,5 +745,190 @@ pub fn clear_model_material_cache_on_map_change_system(
     if *last_bsp != ptr {
         *last_bsp = ptr;
         cache.clear();
+    }
+}
+
+#[cfg(test)]
+mod instanced_tests {
+    use super::*;
+
+    fn multi_cell_bsp() -> BspMap {
+        use etgold_bsp::{
+            BSP_MAGIC, BSP_VERSION, BspHeader, BspVisData, LUMP_COUNT, LightGrid, LightGridCell,
+            LumpDirEntry,
+        };
+        let cells = (0..4)
+            .map(|i| LightGridCell {
+                ambient: [30 + i * 50, 25 + i * 45, 20 + i * 40],
+                directed: [20 + i * 55, 18 + i * 50, 15 + i * 45],
+                lat_long: [i * 32, i * 24],
+            })
+            .collect();
+        BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: Vec::new(),
+            planes: Vec::new(),
+            nodes: Vec::new(),
+            leaves: Vec::new(),
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: Vec::new(),
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid {
+                origin: glam::Vec3::ZERO,
+                cell_size: glam::Vec3::new(64.0, 64.0, 128.0),
+                bounds: [4, 1, 1],
+                cells,
+            },
+            vis_data: BspVisData::default(),
+        }
+    }
+
+    #[test]
+    fn moving_q3_models_share_one_instanced_material_and_update_mesh_tag_table() {
+        let mut app = App::new();
+        app.init_resource::<LoadedMapAssets>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Q3EnhancedMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<ModelMaterialCache>()
+            .init_resource::<Q3MaterialAnimations>()
+            .add_systems(Update, update_dynamic_lightgrid_system);
+        app.world_mut().resource_mut::<LoadedMapAssets>().bsp =
+            Some(std::sync::Arc::new(multi_cell_bsp()));
+
+        let template = app
+            .world_mut()
+            .resource_mut::<Assets<Q3EnhancedMaterial>>()
+            .add(Q3EnhancedMaterial::default());
+        let model = ModelMaterial::Enhanced(template.clone());
+
+        let spawn_player = |app: &mut App, et_x: f32| {
+            let root = app
+                .world_mut()
+                .spawn((
+                    GlobalTransform::from_translation(et_to_bevy_pos(glam::Vec3::new(
+                        et_x, 0.0, 0.0,
+                    ))),
+                    LightgridLit::default(),
+                ))
+                .id();
+            let child = app
+                .world_mut()
+                .spawn((
+                    MeshMaterial3d(template.clone()),
+                    LightgridTemplate(model.clone()),
+                    ChildOf(root),
+                ))
+                .id();
+            (root, child)
+        };
+
+        let (root_a, child_a) = spawn_player(&mut app, 0.0);
+        let (_, child_b) = spawn_player(&mut app, 192.0);
+        app.update();
+
+        let mat_a = app
+            .world()
+            .get::<MeshMaterial3d<Q3EnhancedMaterial>>(child_a)
+            .unwrap()
+            .0
+            .clone();
+        let mat_b = app
+            .world()
+            .get::<MeshMaterial3d<Q3EnhancedMaterial>>(child_b)
+            .unwrap()
+            .0
+            .clone();
+        assert_eq!(
+            mat_a, mat_b,
+            "players in different lightgrid cells must share one instanced Q3 material"
+        );
+        assert_ne!(mat_a, template);
+        assert_eq!(
+            app.world().resource::<ModelMaterialCache>().variant_count(),
+            0,
+            "zero keyed Q3 material variants should be cloned"
+        );
+        assert_eq!(app.world().resource::<ModelMaterialCache>().instanced_variant_count(), 1);
+        assert_eq!(
+            app.world().resource::<Assets<Q3EnhancedMaterial>>().len(),
+            2,
+            "only template + 1 shared instanced material"
+        );
+
+        let tag_a = *app.world().get::<MeshTag>(child_a).expect("tag_a");
+        let tag_b = *app.world().get::<MeshTag>(child_b).expect("tag_b");
+        assert!(tag_a.0 > 0 && tag_b.0 > 0 && tag_a != tag_b);
+
+        let slot_slice = |app: &App, slot: u32| -> Vec<u8> {
+            let img = app
+                .world()
+                .resource::<Assets<Image>>()
+                .get(&ModelMaterialCache::LIGHTGRID_TABLE_TEXTURE_HANDLE)
+                .expect("lightgrid table image");
+            let off = (slot as usize) * 32;
+            img.data.as_ref().unwrap()[off..off + 32].to_vec()
+        };
+        let bytes_cell0 = slot_slice(&app, tag_a.0);
+        assert_ne!(bytes_cell0, slot_slice(&app, tag_b.0));
+
+        // Moving root_a across all cells never clones new materials or swaps MeshMaterial3d/MeshTag.
+        for x in [64.0_f32, 128.0, 192.0] {
+            app.world_mut()
+                .entity_mut(root_a)
+                .insert(GlobalTransform::from_translation(et_to_bevy_pos(
+                    glam::Vec3::new(x, 0.0, 0.0),
+                )));
+            app.update();
+            assert_eq!(
+                app.world()
+                    .get::<MeshMaterial3d<Q3EnhancedMaterial>>(child_a)
+                    .unwrap()
+                    .0,
+                mat_a
+            );
+            assert_eq!(*app.world().get::<MeshTag>(child_a).unwrap(), tag_a);
+        }
+        assert_eq!(app.world().resource::<Assets<Q3EnhancedMaterial>>().len(), 2);
+        assert_eq!(app.world().resource::<ModelMaterialCache>().variant_count(), 0);
+        assert_ne!(
+            slot_slice(&app, tag_a.0),
+            bytes_cell0,
+            "table bytes for root_a must reflect the new lightgrid cell"
+        );
+
+        // Late attachment under root_a inherits the shared instanced material and root_a's MeshTag.
+        let late = app
+            .world_mut()
+            .spawn((
+                MeshMaterial3d(template),
+                LightgridTemplate(model),
+                ChildOf(root_a),
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<MeshMaterial3d<Q3EnhancedMaterial>>(late)
+                .unwrap()
+                .0,
+            mat_a
+        );
+        assert_eq!(*app.world().get::<MeshTag>(late).unwrap(), tag_a);
     }
 }
