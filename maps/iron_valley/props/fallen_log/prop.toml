@@ -1,0 +1,28 @@
+# ETGold prop manifest for Iron Valley: fallen_log
+
+[prop]
+map = "iron_valley"
+name = "fallen_log"
+category = "cover"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [220.0, 64.0, 48.0]
+forward_axis = "+X"
+description = "Felled mossy European oak tree trunk lying horizontally on the ground with flared root buttress at -X, sawed heartwood cut at +X, and two short broken branch stubs."
+
+[[material]]
+slot = "bark"
+source = "vfs"
+vfs_path = "models/mapobjects/tree_temperate_sd/trunk_temperate"
+fallback_srgb = [0.1179, 0.0993, 0.0761]
+roughness = 0.93
+metallic = 0.0
+
+[[material]]
+slot = "cut_wood"
+source = "vfs"
+vfs_path = "textures/castle_wood/cwood_c10"
+fallback_srgb = [0.126, 0.0797, 0.0532]
+roughness = 0.88
+metallic = 0.0

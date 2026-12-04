@@ -659,6 +659,7 @@ mod tests {
             world_mins: [-2048.0, -2048.0, -512.0],
             world_maxs: [2048.0, 2048.0, 1024.0],
             navmesh_path: None,
+            grass_mask_path: None,
             entity_string,
             territory_links: Vec::new(),
             interior_lightmaps: Vec::new(),
@@ -673,6 +674,7 @@ mod tests {
             bsp_prefabs: Vec::new(),
             territories: Vec::new(),
             materials: Vec::new(),
+            grass_layers: Vec::new(),
         };
 
         let volumes = collect_egw_water_volumes(&manifest, None);

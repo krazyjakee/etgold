@@ -31,20 +31,23 @@ pub struct EgwGpuOcclusionApplied {
     pub added_depth_prepass: bool,
 }
 
-/// Transient marker attached for one frame whenever [`sync_egw_gpu_occlusion_system`] toggles
+/// Transient countdown marker attached whenever [`sync_egw_gpu_occlusion_system`] toggles
 /// [`NoIndirectDrawing`] on an active [`Camera3d`] (#139).
 ///
 /// Bevy 0.20's `get_or_create_work_item_buffer` initializes `PreprocessWorkItemBuffers::Direct`
 /// vs `PreprocessWorkItemBuffers::Indirect` per `RetainedViewEntity` only on `Entry::Vacant` and
-/// never swaps an occupied entry when `NoIndirectDrawing` changes at runtime. Leaving the camera
-/// active across the flip causes `early_gpu_preprocess` to bind a stale 5-entry `Direct` bind
-/// group to the 12-entry `early_gpu_occlusion_culling_preprocess` compute pipeline (or vice versa
-/// on exit), triggering a wgpu bind-group layout validation crash. Deactivating the camera for
-/// one frame lets `extract_cameras` drop its `ExtractedView` and `delete_old_work_item_buffers`
-/// evict the stale work-item buffers (including directional shadow cascades) before the next
-/// frame recreates them with the matching layout.
-#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct EgwIndirectTransitionPending;
+/// never swaps an occupied entry when `NoIndirectDrawing` changes at runtime. Moreover,
+/// `collect_buffers_for_phase` double-buffers `PhaseBatchedInstanceBuffers` and
+/// `BatchedInstanceBuffers::phase_instance_buffers` while `delete_old_work_item_buffers` only
+/// prunes the swapped-in buffer each frame. Deactivating the camera for 2 consecutive frames
+/// (`remaining_frames = 2`) lets both ping-pong buffers cycle through `delete_old_work_item_buffers`
+/// and evict all stale work-item entries (including directional shadow cascades) before the
+/// camera reactivates with matching layout.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EgwIndirectTransitionPending {
+    /// Remaining inactive frames before reactivating the camera (`2 -> 1 -> reactivate`).
+    pub remaining_frames: u8,
+}
 
 /// Whether `.egw` GPU indirect drawing and Hi-Z occlusion culling should be enabled on `tier`
 /// given [`EGW_GPU_OCCLUSION_ENV`] (`"0"` / `"false"` / `"off"` disable it).
@@ -74,7 +77,7 @@ pub fn sync_egw_gpu_occlusion_system(
             Has<DeferredPrepass>,
             Has<OcclusionCulling>,
             Option<&EgwGpuOcclusionApplied>,
-            Has<EgwIndirectTransitionPending>,
+            Option<&EgwIndirectTransitionPending>,
         ),
         (
             With<Camera3d>,
@@ -140,16 +143,29 @@ pub fn sync_egw_gpu_occlusion_system(
         if flipped_indirect {
             if camera.is_active {
                 camera.is_active = false;
-                if !pending_reactivate {
-                    commands.entity(entity).insert(EgwIndirectTransitionPending);
-                }
+                commands
+                    .entity(entity)
+                    .insert(EgwIndirectTransitionPending {
+                        remaining_frames: 2,
+                    });
             }
-        } else if pending_reactivate {
-            commands
-                .entity(entity)
-                .remove::<EgwIndirectTransitionPending>();
-            if !camera.is_active {
-                camera.is_active = true;
+        } else if let Some(pending) = pending_reactivate {
+            if pending.remaining_frames > 1 {
+                if camera.is_active {
+                    camera.is_active = false;
+                }
+                commands
+                    .entity(entity)
+                    .insert(EgwIndirectTransitionPending {
+                        remaining_frames: pending.remaining_frames - 1,
+                    });
+            } else {
+                commands
+                    .entity(entity)
+                    .remove::<EgwIndirectTransitionPending>();
+                if !camera.is_active {
+                    camera.is_active = true;
+                }
             }
         }
     }
@@ -185,6 +201,7 @@ mod tests {
                 world_mins: [-1024.0, -1024.0, -128.0],
                 world_maxs: [1024.0, 1024.0, 512.0],
                 navmesh_path: None,
+                grass_mask_path: None,
                 entity_string: String::new(),
                 territory_links: Vec::new(),
                 interior_lightmaps: Vec::new(),
@@ -199,6 +216,7 @@ mod tests {
                 bsp_prefabs: Vec::new(),
                 territories: Vec::new(),
                 materials: Vec::new(),
+                grass_layers: Vec::new(),
             },
             tiles: Vec::new(),
         })
@@ -261,8 +279,8 @@ mod tests {
         assert!(app.world().get::<Camera>(cam).unwrap().is_active);
 
         // Enter an .egw world: non-deferred active cameras drop `NoIndirectDrawing` and pause for
-        // one frame (`EgwIndirectTransitionPending`) so Bevy evicts stale `Direct` work-item
-        // buffers before recreating `IndirectOcclusionCulling` bind groups (#139).
+        // two frames (`EgwIndirectTransitionPending`) so Bevy evicts stale `Direct` work-item
+        // buffers from both ping-pong buffers before recreating `IndirectOcclusionCulling` (#139).
         let before_enter = app.world().read_change_tick();
         app.world_mut().resource_mut::<LoadedMapAssets>().egw = Some(dummy_egw());
         app.update();
@@ -275,10 +293,11 @@ mod tests {
         assert!(app.world().get::<NoIndirectDrawing>(cam).is_none());
         assert!(app.world().get::<OcclusionCulling>(cam).is_some());
         assert!(app.world().get::<DepthPrepass>(cam).is_some());
-        assert!(
+        assert_eq!(
             app.world()
                 .get::<EgwIndirectTransitionPending>(cam)
-                .is_some()
+                .map(|p| p.remaining_frames),
+            Some(2)
         );
         assert!(!app.world().get::<Camera>(cam).unwrap().is_active);
         assert!(app.world().get::<OcclusionCulling>(prepass_cam).is_some());
@@ -306,6 +325,17 @@ mod tests {
                 .is_newer_than(before_enter, app.world().read_change_tick())
         );
 
+        // Second inactive frame: countdown decrements while cameras stay inactive.
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<EgwIndirectTransitionPending>(cam)
+                .map(|p| p.remaining_frames),
+            Some(1)
+        );
+        assert!(!app.world().get::<Camera>(cam).unwrap().is_active);
+        assert!(!app.world().get::<Camera>(prepass_cam).unwrap().is_active);
+
         // Next frame: active cameras resume with fresh indirect work-item buffers; inactive stays
         // inactive.
         app.update();
@@ -318,8 +348,8 @@ mod tests {
         assert!(app.world().get::<Camera>(prepass_cam).unwrap().is_active);
         assert!(!app.world().get::<Camera>(inactive_cam).unwrap().is_active);
 
-        // Leave the .egw world: original components restored, active cameras pause one frame to
-        // evict stale `Indirect` work-item buffers, then reactivate on the following frame.
+        // Leave the .egw world: original components restored, active cameras pause two frames to
+        // evict stale `Indirect` work-item buffers, then reactivate.
         app.world_mut().resource_mut::<LoadedMapAssets>().egw = None;
         app.update();
 
@@ -334,10 +364,20 @@ mod tests {
         assert!(app.world().get::<NoIndirectDrawing>(prepass_cam).is_some());
         assert!(app.world().get::<DepthPrepass>(prepass_cam).is_some());
         assert!(!app.world().get::<Camera>(cam).unwrap().is_active);
-        assert!(
+        assert_eq!(
             app.world()
                 .get::<EgwIndirectTransitionPending>(cam)
-                .is_some()
+                .map(|p| p.remaining_frames),
+            Some(2)
+        );
+
+        app.update();
+        assert!(!app.world().get::<Camera>(cam).unwrap().is_active);
+        assert_eq!(
+            app.world()
+                .get::<EgwIndirectTransitionPending>(cam)
+                .map(|p| p.remaining_frames),
+            Some(1)
         );
 
         app.update();

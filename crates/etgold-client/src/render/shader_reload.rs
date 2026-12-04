@@ -33,11 +33,12 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 #[cfg(feature = "dev-hot-reload")]
 use bevy::shader::ShaderCacheError;
 
-/// All 18 WGSL/WESL shader files under `crates/etgold-client/assets/shaders/`.
-pub const ALL_CLIENT_SHADER_FILES: [&str; 18] = [
+/// All 19 WGSL/WESL shader files under `crates/etgold-client/assets/shaders/`.
+pub const ALL_CLIENT_SHADER_FILES: [&str; 19] = [
     "contact_shadows.wgsl",
     "crosshair.wgsl",
     "crt_monitor.wgsl",
+    "egw_grass.wgsl",
     "egw_impostor.wgsl",
     "egw_terrain.wgsl",
     "et_clouds.wgsl",
@@ -863,6 +864,7 @@ mod tests {
         crate::render::characters::register_mdm_skinned_shader(&mut app);
         crate::render::egw_world::terrain_material::register_egw_terrain_shader(&mut app);
         crate::render::egw_world::impostor::register_egw_impostor_shader(&mut app);
+        crate::render::egw_world::grass::register_egw_grass_shader(&mut app);
         crate::render::sun_effects::register_sun_effects_shader(&mut app);
         crate::render::night::register_night_lighting_shader(&mut app);
         crate::render::visual_lab::crt::register_crt_monitor_shader(&mut app);

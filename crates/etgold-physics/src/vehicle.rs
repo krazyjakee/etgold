@@ -836,6 +836,7 @@ mod tests {
             world_mins: [-4096.0, -4096.0, tile.min_z],
             world_maxs: [4096.0, 4096.0, tile.max_z + 1024.0],
             navmesh_path: None,
+            grass_mask_path: None,
             entity_string: String::new(),
             territory_links: Vec::new(),
             interior_lightmaps: Vec::new(),
@@ -850,6 +851,7 @@ mod tests {
             bsp_prefabs: Vec::new(),
             territories: Vec::new(),
             materials: Vec::new(),
+            grass_layers: Vec::new(),
         };
         EgwCollisionWorld::from_manifest(&manifest, vec![EgwHeightfieldData::new(tile, data)])
     }
@@ -866,6 +868,7 @@ mod tests {
             splat_path: None,
             surface_flags: 0,
             material_layers: Vec::new(),
+            layer_surface_flags: Vec::new(),
         };
         let mid = u16::MAX / 2;
         let data = EgwHeightfieldTileData {
@@ -892,6 +895,7 @@ mod tests {
             splat_path: None,
             surface_flags: 0,
             material_layers: Vec::new(),
+            layer_surface_flags: Vec::new(),
         };
         let cell = 8192.0 / (res - 1) as f32;
         let mut samples = Vec::with_capacity((res * res) as usize);

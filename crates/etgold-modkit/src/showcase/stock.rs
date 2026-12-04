@@ -12,183 +12,44 @@
 //! - `.md3` / `.mdc` frame-0 bounds size the convex collision hulls compiled for every placed
 //!   stock model (see [`collision_sources`]).
 
-use glam::{Vec2, Vec3};
+use glam::Vec3;
 
 use crate::glb::{GlbBuilder, oriented_box_mesh};
 
-/// A stock texture / shader: VFS name, original pixel size and average sRGB colour.
+/// A stock terrain texture / shader: VFS name and average sRGB colour (for the command map).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct StockTex {
     /// Q3 shader or extension-less texture name.
     pub(super) shader: &'static str,
-    /// Original image size in texels.
-    pub(super) size: (u32, u32),
     /// Average sRGB colour (`0..1`).
     pub(super) avg: [f32; 3],
 }
 
-impl StockTex {
-    /// Quake units per texture repeat at ET's `0.5` scale times `scale`.
-    pub(super) fn repeat_units(self, scale: f32) -> Vec2 {
-        Vec2::new(self.size.0 as f32, self.size.1 as f32) * 0.5 * scale
-    }
-}
-
-const fn tex(shader: &'static str, size: (u32, u32), avg: [f32; 3]) -> StockTex {
-    StockTex { shader, size, avg }
+const fn tex(shader: &'static str, avg: [f32; 3]) -> StockTex {
+    StockTex { shader, avg }
 }
 
 // --- Terrain layers (temperate set aligned with Iron Valley concept art) ---------------------
 
 /// Ploughed fields, earthy riverbanks and worn road shoulders.
-pub(super) const TERRAIN_DIRT: StockTex = tex(
-    "textures/temperate_sd/dirt3",
-    (512, 512),
-    [0.159, 0.121, 0.083],
-);
+pub(super) const TERRAIN_DIRT: StockTex =
+    tex("textures/temperate_sd/dirt3", [0.159, 0.121, 0.083]);
 /// Meadows, pastures and forest floor.
-pub(super) const TERRAIN_GRASS: StockTex = tex(
-    "textures/temperate_sd/grass_dense1",
-    (512, 512),
-    [0.123, 0.133, 0.045],
-);
+pub(super) const TERRAIN_GRASS: StockTex =
+    tex("textures/temperate_sd/grass_dense1", [0.123, 0.133, 0.045]);
 /// Craggy grey-tan cliffs (Radar Hill, HQ bluffs, Westbrook ridge, mountain rim).
-pub(super) const TERRAIN_ROCK: StockTex = tex(
-    "textures/temperate_sd/rock_grayvar",
-    (512, 512),
-    [0.322, 0.259, 0.203],
-);
+pub(super) const TERRAIN_ROCK: StockTex =
+    tex("textures/temperate_sd/rock_grayvar", [0.322, 0.259, 0.203]);
 /// Pale grey-tan gravel for roads, town squares, HQ / depot yards and river shingle.
-pub(super) const TERRAIN_GRAVEL: StockTex = tex(
-    "textures/temperate_sd/rock_graynoise",
-    (512, 512),
-    [0.333, 0.274, 0.209],
-);
+pub(super) const TERRAIN_GRAVEL: StockTex =
+    tex("textures/temperate_sd/rock_graynoise", [0.333, 0.274, 0.209]);
 
-// --- Architecture (European village set: town / chateau / village / miltary) -----------------
-
-pub(super) const WALL_PLASTER: StockTex = tex(
-    "textures/town_wall/town_c61a",
-    (256, 256),
-    [0.27, 0.25, 0.23],
-);
-pub(super) const WALL_RUBBLE: StockTex = tex(
-    "textures/town_wall/town_c38a",
-    (256, 256),
-    [0.22, 0.22, 0.19],
-);
-pub(super) const WALL_CHURCH: StockTex = tex(
-    "textures/town_wall/church_c01dm",
-    (256, 256),
-    [0.17, 0.17, 0.15],
-);
-pub(super) const WALL_DARK_STONE: StockTex = tex(
-    "textures/town_wall/town_c91",
-    (256, 256),
-    [0.17, 0.17, 0.16],
-);
-pub(super) const WALL_PLANKS: StockTex =
-    tex("textures/wood/wood_c01", (256, 512), [0.22, 0.21, 0.19]);
-pub(super) const WALL_CONCRETE: StockTex = tex(
-    "textures/miltary_wall/concrete_c05",
-    (256, 256),
-    [0.25, 0.26, 0.25],
-);
-pub(super) const WALL_BUNKER: StockTex = tex(
-    "textures/miltary_wall/concrete_m01",
-    (256, 256),
-    [0.19, 0.19, 0.21],
-);
-pub(super) const STONE_BLOCKS: StockTex = tex(
-    "textures/castle_wall/castle_c17",
-    (128, 128),
-    [0.31, 0.32, 0.30],
-);
-pub(super) const ROOF_SLATE: StockTex = tex(
-    "textures/town_roof/roof_c02",
-    (256, 256),
-    [0.22, 0.23, 0.23],
-);
-pub(super) const ROOF_SHINGLE: StockTex = tex(
-    "textures/town_roof/roof_c03a",
-    (256, 256),
-    [0.10, 0.08, 0.08],
-);
-pub(super) const ROOF_TILES: StockTex = tex(
-    "textures/tobruk_roof_sd/tobruk_roof2",
-    (128, 128),
-    [0.26, 0.24, 0.22],
-);
-pub(super) const ROOF_METAL: StockTex = tex(
-    "textures/miltary_wall/mroof_m01a",
-    (256, 256),
-    [0.12, 0.11, 0.11],
-);
-pub(super) const TIMBER: StockTex = tex(
-    "textures/town_wood/wood_c01",
-    (128, 256),
-    [0.19, 0.18, 0.18],
-);
-pub(super) const TIMBER_DARK: StockTex =
-    tex("textures/wood/wood_m06a", (256, 256), [0.15, 0.11, 0.07]);
-pub(super) const FLOOR_PLANKS: StockTex =
-    tex("textures/wood/wood_m02", (512, 256), [0.20, 0.16, 0.13]);
-pub(super) const FLOOR_STONE: StockTex = tex(
-    "textures/town_floor/floor_d01",
-    (256, 256),
-    [0.20, 0.20, 0.19],
-);
-
-// --- Vegetation and rocks ---------------------------------------------------------------------
-
-/// Whole-tree leaf card (broad deciduous, trunk included in the image).
-pub(super) const LEAVES_BROAD: StockTex = tex(
-    "models/mapobjects/tree_temperate_sd/leaves_temperate1",
-    (512, 512),
-    [0.13, 0.13, 0.09],
-);
-/// Whole-tree leaf card (dense, rounded).
-pub(super) const LEAVES_DENSE: StockTex = tex(
-    "models/mapobjects/tree_temperate_sd/leaves_temperate2",
-    (512, 512),
-    [0.10, 0.11, 0.08],
-);
-/// Whole-tree leaf card (slim, poplar-like).
-pub(super) const LEAVES_SLIM: StockTex = tex(
-    "models/mapobjects/tree_temperate_sd/leaves_temperate3",
-    (256, 512),
-    [0.13, 0.13, 0.09],
-);
-/// Bark of the temperate tree set.
-pub(super) const BARK: StockTex = tex(
-    "models/mapobjects/tree_temperate_sd/trunk_temperate",
-    (256, 256),
-    [0.12, 0.10, 0.08],
-);
-/// Green grass tuft card.
-pub(super) const GRASS_TUFT: StockTex = tex(
-    "models/mapobjects/plants_sd/grass_green1",
-    (256, 256),
-    [0.20, 0.25, 0.10],
-);
-/// Boulder surface.
-pub(super) const ROCK: StockTex = tex(
-    "models/mapobjects/rocks_sd/rock_temperate2_big",
-    (512, 512),
-    [0.25, 0.23, 0.19],
-);
-/// Moss caps on rocks.
-pub(super) const MOSS: StockTex = TERRAIN_GRASS;
-
-// --- Sky, Water & Rail ------------------------------------------------------------------------
+// --- Sky & Water ------------------------------------------------------------------------------
 
 /// Daytime temperate sky (Battery's cloud dome over the Würzburg farbox).
 pub(super) const SKY_SHADER: &str = "textures/skies/sd_batterysky";
 /// Animated river water surface shader (`surfaceparm water`, `nonsolid`, `trans`).
 pub(super) const WATER_SHADER: &str = "textures/liquids_sd/siwa_water";
-/// Stock railway track surfaces for the Rail Depot sidings.
-pub(super) const RAIL_TOP: &str = "textures/props/rail_top_wils";
-pub(super) const RAIL_SIDE: &str = "textures/props/rail_side_wils";
 
 // --- Stock models -----------------------------------------------------------------------------
 
@@ -294,7 +155,7 @@ pub(super) const PAK75: StockModel = model(
     "models/mapobjects/pak75_sd/pak75.md3",
     [-121.5, -322.9, -142.9],
     [121.2, 196.0, 57.6],
-    142.0,
+    138.0,
     Some("metal"),
 );
 pub(super) const RADAR_DISH: StockModel = model(
@@ -316,7 +177,7 @@ pub(super) const TRUCK_WRECK: StockModel = model(
     "models/mapobjects/blitz_sd/blitzbody_damaged.MD3",
     [-1.0, -58.5, 6.4],
     [277.4, 60.8, 109.5],
-    -4.0,
+    -8.0,
     Some("metal"),
 );
 
@@ -406,20 +267,10 @@ mod tests {
 
     #[test]
     fn stock_names_are_short_relative_vfs_names() {
-        let names = [
-            TERRAIN_DIRT,
-            TERRAIN_GRASS,
-            TERRAIN_ROCK,
-            TERRAIN_GRAVEL,
-            WALL_PLASTER,
-            ROOF_SLATE,
-            LEAVES_BROAD,
-            ROCK,
-        ]
-        .map(|t| t.shader);
+        let names = [TERRAIN_DIRT, TERRAIN_GRASS, TERRAIN_ROCK, TERRAIN_GRAVEL].map(|t| t.shader);
         for name in names
             .into_iter()
-            .chain([SKY_SHADER])
+            .chain([SKY_SHADER, WATER_SHADER])
             .chain(MODELS.map(|m| m.path))
         {
             assert!(name.len() < 64 && !name.starts_with('/') && !name.contains(".."));

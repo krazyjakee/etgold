@@ -471,6 +471,7 @@ mod tests {
             world_mins: [-4096.0, -4096.0, -128.0],
             world_maxs: [4096.0, 4096.0, 1024.0],
             navmesh_path: None,
+            grass_mask_path: None,
             entity_string: "{\n\"classname\" \"worldspawn\"\n\"message\" \"Bounds Test\"\n}\n\
                             {\n\"classname\" \"info_player_deathmatch\"\n\"origin\" \"0 0 64\"\n}\n"
                 .to_owned(),
@@ -497,6 +498,7 @@ mod tests {
             bsp_prefabs: Vec::new(),
             territories: Vec::new(),
             materials: Vec::new(),
+            grass_layers: Vec::new(),
         }
     }
 

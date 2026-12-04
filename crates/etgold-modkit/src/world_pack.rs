@@ -20,7 +20,9 @@ use image::{ImageReader, RgbaImage};
 use crate::command_map::{
     DEFAULT_COMMAND_MAP_SIZE, generate_command_map_tga, heightfield_bounds_xy,
 };
-use crate::manifest::{DEFAULT_WORLD_LOD1_DISTANCE, Manifest, WorldInstanceSpec, WorldSpec};
+use crate::manifest::{
+    DEFAULT_WORLD_LOD1_DISTANCE, Manifest, WorldGrassSpec, WorldInstanceSpec, WorldSpec,
+};
 use crate::scatter::compile_world_scatter;
 use crate::terrain_import::{load_world_terrain, read_bounded_file};
 use crate::trenchbroom::{
@@ -32,8 +34,8 @@ use crate::world::{
     compile_world_with_territories, inspect_trenchbroom_map,
 };
 use crate::{
-    Contents, MANIFEST_FILE, ModkitError, SOURCE_DIR, collect_files, compile_manifest_models,
-    io_err,
+    Contents, EntrySource, MANIFEST_FILE, ModkitError, SOURCE_DIR, collect_files,
+    compile_manifest_models, io_err,
 };
 
 /// Standard W:ET `pak0.pk3` stock model prefixes allowed when `[world] allow_stock_models = true`.
@@ -156,6 +158,49 @@ fn check_packaged_or_stock(
          add it under src/ or permit stock VFS paths in [world]",
         expected.display()
     )))
+}
+
+/// Image extensions the client tries for an extension-less texture / shader-image path.
+const TEXTURE_EXTS: &[&str] = &["tga", "png", "jpg", "jpeg", "dds", "ktx2"];
+
+/// Whether `contents` packages `path` itself or `path` plus any [`TEXTURE_EXTS`] extension.
+fn contents_has_texture(contents: &Contents, path: &str) -> bool {
+    contents.contains_ci(path)
+        || TEXTURE_EXTS
+            .iter()
+            .any(|ext| contents.contains_ci(&format!("{path}.{ext}")))
+}
+
+/// Upper bound on a packaged `.shader` script read while resolving shader references.
+const MAX_SHADER_SCRIPT_BYTES: u64 = 4 << 20;
+
+/// Whether a packaged `scripts/*.shader` file declares a shader named `name` (a line holding
+/// only the name, as in id Tech 3 shader scripts).
+fn pack_defines_shader(contents: &Contents, name: &str) -> bool {
+    let wanted = name.trim();
+    contents.files.iter().any(|(path, source)| {
+        let lower = path.to_ascii_lowercase();
+        if !lower.starts_with("scripts/") || !lower.ends_with(".shader") {
+            return false;
+        }
+        let text = match source {
+            EntrySource::Bytes(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+            EntrySource::File(src) => {
+                let small = fs::metadata(src).is_ok_and(|m| m.len() <= MAX_SHADER_SCRIPT_BYTES);
+                if !small {
+                    return false;
+                }
+                match fs::read(src) {
+                    Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                    Err(_) => return false,
+                }
+            }
+        };
+        text.lines().any(|line| {
+            let line = line.split("//").next().unwrap_or("").trim();
+            line.eq_ignore_ascii_case(wanted)
+        })
+    })
 }
 
 fn decode_bounded_image(bytes: &[u8], path: &Path) -> Result<RgbaImage, ModkitError> {
@@ -321,6 +366,18 @@ fn validate_world_asset_refs(
             let lod_ok = is_allowed_stock_model(lod_path, world);
             check_packaged_or_stock(pack_dir, &lod_label, lod_path, contents, lod_ok)?;
         }
+    }
+
+    if let Some(mask) = &world.grass_mask {
+        let stock_ok = is_allowed_stock_path(mask, &world.allow_stock_paths);
+        check_packaged_or_stock(pack_dir, "[world] grass_mask", mask, contents, stock_ok)?;
+    }
+    for (idx, grass) in world.grass.iter().enumerate() {
+        let label = format!("[[world.grass]] #{} ({}) texture", idx + 1, grass.name);
+        let found = is_allowed_stock_path(&grass.texture, &world.allow_stock_paths)
+            || contents_has_texture(contents, &grass.texture)
+            || pack_defines_shader(contents, &grass.texture);
+        check_packaged_or_stock(pack_dir, &label, &grass.texture, contents, found)?;
     }
 
     for (rule_idx, rule) in world.scatter.iter().enumerate() {
@@ -699,6 +756,9 @@ pub(crate) fn assemble_world_pack(
             fallback_path: m.fallback_path.clone(),
             normal_ktx2_path: m.normal_ktx2_path.clone(),
             normal_fallback_path: m.normal_fallback_path.clone(),
+            orm_ktx2_path: None,
+            orm_fallback_path: None,
+            surface_flags: 0,
         })
         .collect();
     let extra_territories: Vec<EgwTerritoryRegion> = world
@@ -727,6 +787,9 @@ pub(crate) fn assemble_world_pack(
         Vec::new()
     };
 
+    let grass_layers: Vec<etgold_bsp::EgwGrassLayer> =
+        world.grass.iter().map(WorldGrassSpec::to_egw_layer).collect();
+
     let input = WorldCompileInput {
         name: world.map.clone(),
         trenchbroom_map,
@@ -735,6 +798,8 @@ pub(crate) fn assemble_world_pack(
         sun: resolved_sun,
         command_map,
         materials,
+        grass_mask_path: world.grass_mask.clone(),
+        grass_layers,
         generate_preview_glb: world.generate_preview_glb,
         model_sources,
         model_search_dirs,
@@ -837,9 +902,8 @@ pub fn build_terrain_preview_for_pack(
     {
         let compiled = match name {
             "tank_arena" => crate::world::compile_tank_arena().map_err(ModkitError::Content)?,
-            "iron_valley" => {
-                crate::showcase::compile_iron_valley().map_err(ModkitError::Content)?
-            }
+            "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_dir))
+                .map_err(ModkitError::Content)?,
             _ => unreachable!(),
         };
         let mut tiles = Vec::with_capacity(compiled.manifest.tiles.len());

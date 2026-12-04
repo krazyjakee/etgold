@@ -375,6 +375,7 @@ fn write_egw_map(
         splat_path: None,
         surface_flags: 0,
         material_layers: Vec::new(),
+        layer_surface_flags: Vec::new(),
     };
     let data = EgwHeightfieldTileData {
         width: res,
@@ -391,6 +392,7 @@ fn write_egw_map(
         world_mins: [-4096.0, -4096.0, -128.0],
         world_maxs: [4096.0, 4096.0, 2048.0],
         navmesh_path: None,
+        grass_mask_path: None,
         entity_string: entity_string.to_owned(),
         territory_links: Vec::new(),
         interior_lightmaps: Vec::new(),
@@ -405,6 +407,7 @@ fn write_egw_map(
         bsp_prefabs: Vec::new(),
         territories: Vec::new(),
         materials: Vec::new(),
+        grass_layers: Vec::new(),
     };
     let text = manifest.to_manifest_string().expect("serialize egw");
     fs::write(etmain.join(format!("maps/{map_name}.egw")), text).expect("write egw");

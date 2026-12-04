@@ -556,9 +556,8 @@ fn load_world_inputs(
     {
         let compiled = match name {
             "tank_arena" => crate::world::compile_tank_arena().map_err(ModkitError::Content)?,
-            "iron_valley" => {
-                crate::showcase::compile_iron_valley().map_err(ModkitError::Content)?
-            }
+            "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_or_egw))
+                .map_err(ModkitError::Content)?,
             _ => unreachable!(),
         };
         let mut heightfields = Vec::with_capacity(compiled.manifest.tiles.len());
@@ -2161,6 +2160,7 @@ mod tests {
                     splat_path: None,
                     surface_flags: 0,
                     material_layers: Vec::new(),
+                    layer_surface_flags: Vec::new(),
                 });
                 heightfields.push(EgwHeightfieldTileData {
                     width: 5,
@@ -2207,6 +2207,7 @@ mod tests {
             world_mins: [0.0, 0.0, -64.0],
             world_maxs: [1024.0, 1024.0, 256.0],
             navmesh_path: None,
+            grass_mask_path: None,
             entity_string: String::new(),
             territory_links: Vec::new(),
             interior_lightmaps: Vec::new(),
@@ -2221,6 +2222,7 @@ mod tests {
             bsp_prefabs: Vec::new(),
             territories: Vec::new(),
             materials: Vec::new(),
+            grass_layers: Vec::new(),
         };
 
         (manifest, heightfields)
@@ -2336,6 +2338,7 @@ mod tests {
             splat_path: None,
             surface_flags: 0,
             material_layers: Vec::new(),
+            layer_surface_flags: Vec::new(),
         }];
         let heightfields = vec![EgwHeightfieldTileData {
             width: 3,
@@ -2366,6 +2369,7 @@ mod tests {
             world_mins: [0.0, 0.0, -32.0],
             world_maxs: [512.0, 512.0, 128.0],
             navmesh_path: None,
+            grass_mask_path: None,
             entity_string: String::new(),
             territory_links: Vec::new(),
             interior_lightmaps: Vec::new(),
@@ -2380,6 +2384,7 @@ mod tests {
             bsp_prefabs: Vec::new(),
             territories: Vec::new(),
             materials: Vec::new(),
+            grass_layers: Vec::new(),
         };
 
         let mesh = bake_navmesh(&manifest, &heightfields, &NavBakeConfig::default())

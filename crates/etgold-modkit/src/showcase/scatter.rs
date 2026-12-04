@@ -11,13 +11,18 @@ use glam::{Vec2, Vec3};
 
 use super::IRON_VALLEY_HALF_EXTENT as HALF;
 use super::props::PropKind;
-use super::terrain::{RIVER_WATER_Z, Terrain, channel_depth, river_carve_weight, river_x};
+use super::terrain::{
+    RIVER_WATER_Z, Terrain, channel_depth, gully_weight, river_carve_weight, river_x,
+};
 use crate::noise::{SplitMix64, fbm, hash_u32, hash2_unit, smoothstep};
 
 /// Target maximum counts.
 pub(super) const MAX_TREES: usize = 2_600;
-pub(super) const MAX_ROCKS: usize = 600;
-pub(super) const MAX_BUSHES: usize = 800;
+pub(super) const MAX_ROCKS: usize = 850;
+pub(super) const MAX_BUSHES: usize = 1_400;
+pub(super) const MAX_FERNS: usize = 1_500;
+pub(super) const MAX_REEDS: usize = 850;
+pub(super) const MAX_LOGS: usize = 220;
 
 /// One scattered prop.
 #[derive(Debug, Clone)]
@@ -66,12 +71,50 @@ impl Ctx<'_> {
         if self.t.plots.iter().any(|pl| pl.obb().contains(p, r + 64.0))
             || self.t.obstacles.iter().any(|o| o.contains(p, r + 48.0))
             || self.t.fields.iter().any(|f| f.obb.contains(p, r + 24.0))
+            || self
+                .t
+                .craters
+                .iter()
+                .any(|cr| (cr.center - p).length() < cr.radius * 0.96 + r)
         {
             return false;
         }
         if self.t.bridges.iter().any(|b| {
             let mid = (b.a + b.b) * 0.5;
             (p - mid).length() < (b.b - b.a).length() * 0.5 + 500.0
+        }) {
+            return false;
+        }
+        !self
+            .keep_out
+            .iter()
+            .any(|&(c, rad)| (p - c).length() < rad + r)
+    }
+
+    /// Whether a riverbank plant of radius `r` fits along the earthen water's edge.
+    fn clear_bank(&self, p: Vec2, r: f32) -> bool {
+        let lim = HALF - 600.0;
+        if p.x.abs() > lim || p.y.abs() > lim {
+            return false;
+        }
+        if self.t.road_clear.sample(p.x, p.y) < 40.0 + r || self.t.pad.sample(p.x, p.y) > 0.25 {
+            return false;
+        }
+        let z = self.t.height.sample(p.x, p.y);
+        if z < RIVER_WATER_Z - 6.0 || z > RIVER_WATER_Z + 125.0 {
+            return false;
+        }
+        if self.t.height.normal(p.x, p.y).z < 0.40 {
+            return false;
+        }
+        if self.t.plots.iter().any(|pl| pl.obb().contains(p, r + 48.0))
+            || self.t.obstacles.iter().any(|o| o.contains(p, r + 32.0))
+        {
+            return false;
+        }
+        if self.t.bridges.iter().any(|b| {
+            let mid = (b.a + b.b) * 0.5;
+            (p - mid).length() < (b.b - b.a).length() * 0.5 + 220.0
         }) {
             return false;
         }
@@ -243,46 +286,97 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
     }
     thin(&mut trees, MAX_TREES);
 
-    // Rocks on slopes, ridges, rims and in occasional clusters.
+    // Rocks on slopes, ridges, rims and clustered boulder cover pockets across open hills.
     let mut rocks = Vec::new();
-    for (p, h) in jittered(520.0, 201) {
+    let mut pocket_centers: Vec<(Vec2, f32)> = Vec::new();
+    let push_rock = |out: &mut Vec<Scattered>, p: Vec2, h: u32, scale: f32, prio_salt: u32| -> Option<f32> {
+        let kind = rock_kind(p, h);
+        let half = kind.half_footprint() * scale;
+        let r = half.length();
+        // Keep rocks off sheer cliffs (nz < 0.72) so boulders never overhang vertical slopes.
+        if !ctx.clear(p, r * 0.85, 80.0, 0.72) {
+            return None;
+        }
+        let yaw_deg = (unit(hash_u32(h ^ 0x5151)) * 360.0).round();
+        let yaw = yaw_deg.to_radians();
+        let fwd = Vec2::new(yaw.cos(), yaw.sin());
+        let left = fwd.perp();
+        let h_f = t.height.sample((p + fwd * half.x).x, (p + fwd * half.x).y);
+        let h_b = t.height.sample((p - fwd * half.x).x, (p - fwd * half.x).y);
+        let h_l = t.height.sample((p + left * half.y).x, (p + left * half.y).y);
+        let h_r = t.height.sample((p - left * half.y).x, (p - left * half.y).y);
+        let u = unit(hash_u32(h ^ 0x9999));
+        let v = unit(hash_u32(h ^ 0x3131));
+        let pitch_deg = (-(h_f - h_b).atan2(2.0 * half.x).to_degrees() * 0.75
+            + (u - 0.5) * 8.0)
+            .clamp(-24.0, 24.0)
+            .round();
+        let roll_deg = ((h_l - h_r).atan2(2.0 * half.y).to_degrees() * 0.75 + (v - 0.5) * 8.0)
+            .clamp(-24.0, 24.0)
+            .round();
+        let (sp, cp) = pitch_deg.to_radians().sin_cos();
+        let (sr, cr) = roll_deg.to_radians().sin_cos();
+        let mut req_z = t.height.sample(p.x, p.y);
+        for &sx in &[-1.0f32, 0.0, 1.0] {
+            for &sy in &[-1.0f32, 0.0, 1.0] {
+                let lx = sx * half.x;
+                let ly = sy * half.y;
+                let q = p + fwd * lx + left * ly;
+                let gh = t.height.sample(q.x, q.y);
+                let base_dz = -lx * sp + ly * sr * cp - 8.0 * scale * cr * cp;
+                req_z = req_z.min(gh - base_dz);
+            }
+        }
+        let z = req_z - 4.0 * scale;
+        out.push(Scattered {
+            kind,
+            pos: p.extend(z),
+            angles: [pitch_deg, yaw_deg, roll_deg],
+            scale: (scale * 100.0).round() / 100.0,
+            priority: hash_u32(h ^ prio_salt),
+        });
+        Some(r)
+    };
+
+    for (p, h) in jittered(500.0, 201) {
         let z = t.height.sample(p.x, p.y);
         let nz = t.height.normal(p.x, p.y).z;
-        let cluster = smoothstep(0.22, 0.45, fbm(p.x / 3_000.0, p.y / 3_000.0, 3, 0.5, 35));
-        let prob = 0.03
-            + 0.55 * smoothstep(0.97, 0.80, nz)
+        let cluster = smoothstep(0.18, 0.45, fbm(p.x / 3_000.0, p.y / 3_000.0, 3, 0.5, 35));
+        let open_hill =
+            smoothstep(280.0, 620.0, z) * (1.0 - smoothstep(0.1, 0.4, forest_mask(p.x, p.y)));
+        let prob = 0.04
+            + 0.52 * smoothstep(0.97, 0.80, nz)
             + 0.35 * smoothstep(800.0, 1_700.0, z)
-            + 0.3 * cluster;
+            + 0.30 * cluster
+            + 0.16 * open_hill;
         if unit(h) >= prob {
             continue;
         }
-        let kind = rock_kind(p, h);
-        let scale = 0.6 + unit(hash_u32(h ^ 0x4444)).powf(1.6);
-        let r = 110.0 * scale;
-        if !ctx.clear(p, r, 80.0, 0.55) {
+        let scale = (0.65 + unit(hash_u32(h ^ 0x4444)).powf(1.6)).min(1.45);
+        let Some(r) = push_rock(&mut rocks, p, h, scale, 0x2468) else {
             continue;
+        };
+
+        // Satellite boulders around prominent rocks to form squad-sized cover pockets.
+        if scale >= 0.85 {
+            pocket_centers.push((p, r));
+            let sats = 1 + (hash_u32(h ^ 0x1122) % 3) as usize;
+            for k in 0..sats {
+                let hk = hash_u32(h ^ (k as u32 + 1).wrapping_mul(0x9e37_79b9));
+                let ang = unit(hk) * std::f32::consts::TAU;
+                let dist = r + 75.0 + unit(hk ^ 0xaa) * 140.0;
+                let q = p + Vec2::new(ang.cos(), ang.sin()) * dist;
+                let s_scale = (0.45 + unit(hk ^ 0xbb) * 0.45) * scale;
+                push_rock(&mut rocks, q, hk, s_scale, 0x3579);
+            }
         }
-        let z = ctx.ground(p, r * 0.6) - 14.0 * scale;
-        let u = unit(hash_u32(h ^ 0x9999));
-        let v = unit(hash_u32(h ^ 0x3131));
-        rocks.push(Scattered {
-            kind,
-            pos: p.extend(z),
-            angles: [
-                ((u - 0.5) * 12.0).round(),
-                (unit(hash_u32(h ^ 0x5151)) * 360.0).round(),
-                ((v - 0.5) * 12.0).round(),
-            ],
-            scale: (scale * 100.0).round() / 100.0,
-            priority: hash_u32(h ^ 0x2468),
-        });
     }
     thin(&mut rocks, MAX_ROCKS);
 
     // Bushes: forest edges, road verges, around buildings.
     let mut bushes = Vec::new();
     let push_bush = |out: &mut Vec<Scattered>, p: Vec2, h: u32| {
-        if !ctx.clear(p, 40.0, 40.0, 0.75) {
+        if !ctx.clear(p, 48.0, 40.0, 0.84) {
             return;
         }
         let kind = if h.is_multiple_of(3) {
@@ -291,7 +385,8 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
             PropKind::BushRound
         };
         let scale = 0.7 + 0.7 * unit(hash_u32(h ^ 0x6060));
-        let z = ctx.ground(p, 30.0 * scale) - 8.0;
+        let foot_r = kind.half_footprint().length() * scale;
+        let z = ctx.ground(p, foot_r) - 6.0 * scale;
         out.push(Scattered {
             kind,
             pos: p.extend(z),
@@ -302,8 +397,37 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
     };
     for (p, h) in jittered(400.0, 301) {
         let f = forest_mask(p.x, p.y);
-        if (0.28..0.5).contains(&f) && unit(h) < 0.3 {
+        let gw = gully_weight(p.x, p.y);
+        if ((0.22..0.52).contains(&f) && unit(h) < 0.32) || (gw > 0.25 && unit(h) < 0.45) {
             push_bush(&mut bushes, p, h);
+        }
+    }
+    // Shrubs and bramble skirting boulder cover pockets & field borders.
+    for (pi, &(pc, pr)) in pocket_centers.iter().enumerate() {
+        for k in 0..2u32 {
+            let h = hash_u32(pi as u32 * 53 + k + 0x5100);
+            if unit(h) < 0.72 {
+                let ang = unit(h ^ 0x13) * std::f32::consts::TAU;
+                let q = pc + Vec2::new(ang.cos(), ang.sin()) * (pr + 55.0 + unit(h ^ 0x29) * 85.0);
+                push_bush(&mut bushes, q, h);
+            }
+        }
+    }
+    for (fi, field) in t.fields.iter().enumerate() {
+        let u = field.obb.u;
+        let v = u.perp();
+        for side in [-1.0_f32, 1.0] {
+            for k in -2..=2 {
+                let h = hash_u32(
+                    (fi as u32) * 97 ^ ((k + 10) as u32) ^ if side > 0.0 { 1 } else { 2 },
+                );
+                if unit(h) < 0.55 {
+                    let q = field.obb.c
+                        + u * (k as f32 * (field.obb.half.x * 0.38))
+                        + v * side * (field.obb.half.y + 38.0 + unit(h ^ 7) * 32.0);
+                    push_bush(&mut bushes, q, h);
+                }
+            }
         }
     }
     for road in &t.roads {
@@ -340,9 +464,121 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
     }
     thin(&mut bushes, MAX_BUSHES);
 
+    // Ferns & bracken clumps: woodland floor, boulder pocket skirts, and drainage gullies.
+    let mut ferns = Vec::new();
+    let push_fern = |out: &mut Vec<Scattered>, p: Vec2, h: u32| {
+        if !ctx.clear(p, 28.0, 28.0, 0.72) {
+            return;
+        }
+        let scale = 0.75 + 0.65 * unit(hash_u32(h ^ 0xfe12));
+        let z = ctx.ground(p, 20.0 * scale) - 4.0;
+        out.push(Scattered {
+            kind: PropKind::FernClump,
+            pos: p.extend(z),
+            angles: [0.0, (unit(hash_u32(h ^ 0xfe34)) * 360.0).round(), 0.0],
+            scale: (scale * 100.0).round() / 100.0,
+            priority: hash_u32(h ^ 0xfe56),
+        });
+    };
+    for (p, h) in jittered(260.0, 401) {
+        let f = forest_mask(p.x, p.y);
+        let gw = gully_weight(p.x, p.y);
+        let prob = if f > 0.20 {
+            0.38
+        } else if gw > 0.20 {
+            0.42
+        } else {
+            0.04
+        };
+        if unit(h) < prob {
+            push_fern(&mut ferns, p, h);
+        }
+    }
+    for (pi, &(pc, pr)) in pocket_centers.iter().enumerate() {
+        for k in 0..3u32 {
+            let h = hash_u32(pi as u32 * 71 + k + 0xf00d);
+            let ang = unit(h ^ 0x41) * std::f32::consts::TAU;
+            let q = pc + Vec2::new(ang.cos(), ang.sin()) * (pr + 35.0 + unit(h ^ 0x82) * 90.0);
+            push_fern(&mut ferns, q, h);
+        }
+    }
+    thin(&mut ferns, MAX_FERNS);
+
+    // Riverbank cattails & sedge reeds along the meandering shoreline shelves and banks.
+    let mut reeds = Vec::new();
+    let mut y_r = -HALF + 800.0;
+    let mut r_idx = 0u32;
+    while y_r <= HALF - 800.0 {
+        let rx = river_x(y_r);
+        for side in [-1.0_f32, 1.0] {
+            let h = hash_u32(
+                r_idx.wrapping_mul(0x9e37_79b9) ^ if side > 0.0 { 0x11 } else { 0x22 },
+            );
+            if unit(h) < 0.78 {
+                let mut found_bank = None;
+                for step in 0..9 {
+                    let probe_off = 185.0 + step as f32 * 26.0;
+                    let pz = t.height.sample(rx + side * probe_off, y_r);
+                    if (RIVER_WATER_Z - 2.0..=RIVER_WATER_Z + 48.0).contains(&pz) {
+                        found_bank = Some(probe_off + 10.0 * unit(h ^ 0x33));
+                        break;
+                    }
+                }
+                let bank_off = found_bank.unwrap_or_else(|| 250.0 + unit(h ^ 0x33) * 140.0);
+                let base_p =
+                    Vec2::new(rx + side * bank_off, y_r + (unit(h ^ 0x44) - 0.5) * 80.0);
+                let clump_n = 3 + (h % 3) as usize;
+                for k in 0..clump_n {
+                    let hk = hash_u32(h ^ (k as u32).wrapping_mul(0x45d9_f3b));
+                    let q = base_p
+                        + Vec2::new((unit(hk) - 0.5) * 75.0, (unit(hk ^ 9) - 0.5) * 100.0);
+                    if ctx.clear_bank(q, 20.0) {
+                        let scale = 0.85 + 0.55 * unit(hk ^ 0x55);
+                        let z = ctx.ground(q, 14.0 * scale) - 8.0;
+                        reeds.push(Scattered {
+                            kind: PropKind::RiverReeds,
+                            pos: q.extend(z),
+                            angles: [0.0, (unit(hk ^ 0x66) * 360.0).round(), 0.0],
+                            scale: (scale * 100.0).round() / 100.0,
+                            priority: hash_u32(hk ^ 0x77),
+                        });
+                    }
+                }
+            }
+        }
+        y_r += 130.0;
+        r_idx += 1;
+    }
+    thin(&mut reeds, MAX_REEDS);
+
+    // Fallen oak trunks in forest interiors, woodland edges, and gullies for crouch/prone cover.
+    let mut logs = Vec::new();
+    for (p, h) in jittered(680.0, 501) {
+        let f = forest_mask(p.x, p.y);
+        let gw = gully_weight(p.x, p.y);
+        if (f > 0.14 && unit(h) < 0.28) || (gw > 0.35 && unit(h) < 0.24) {
+            let scale = 0.85 + 0.40 * unit(hash_u32(h ^ 0x1095));
+            let r = 96.0 * scale;
+            if ctx.clear(p, r, 70.0, 0.80) {
+                let z = ctx.ground(p, 56.0 * scale) - 3.0;
+                logs.push(Scattered {
+                    kind: PropKind::FallenLog,
+                    pos: p.extend(z),
+                    angles: [0.0, (unit(hash_u32(h ^ 0x2095)) * 360.0).round(), 0.0],
+                    scale: (scale * 100.0).round() / 100.0,
+                    priority: hash_u32(h ^ 0x3095),
+                });
+            }
+        }
+    }
+    thin(&mut logs, MAX_LOGS);
+
     let mut all = trees;
     all.extend(rocks);
     all.extend(bushes);
+    all.extend(ferns);
+    all.extend(reeds);
+    all.extend(logs);
     all
 }
 

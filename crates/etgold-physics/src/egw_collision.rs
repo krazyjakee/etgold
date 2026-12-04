@@ -41,6 +41,215 @@ const HF_MIP_FACTOR: usize = 4;
 /// Maximum number of coarse `max_z` mip levels built per heightfield tile (`4^4 = 256` quads/block).
 const HF_MAX_MIP_LEVELS: usize = 4;
 
+/// Magic header bytes for compact binary ETGold Splat Layer (`ESL1`) per-cell dominant-layer
+/// grids (`4` magic + `u32` width + `u32` height + `width * height` `u8` layer indices, #153).
+pub const ESL_MAGIC: [u8; 4] = *b"ESL1";
+
+/// Fixed byte length of the `ESL1` binary header (`4 + 4 + 4 = 12` bytes).
+const ESL_HEADER_BYTES: usize = 12;
+
+/// Maximum width or height (in cells) stored by [`EgwTileSplatLayers`].
+pub const MAX_SPLAT_LAYER_DIM: u32 = 1024;
+
+/// Maximum input RGBA splat dimension accepted before rejecting untrusted buffers.
+const MAX_INPUT_SPLAT_RGBA_DIM: u32 = 16_384;
+
+/// Compact row-major grid of dominant terrain splat layer indices (`0..=3`) for O(1)
+/// per-cell `SURF_*` surface-flag lookups on an [`EgwHeightfieldTile`] (#153).
+///
+/// Row `0` corresponds to tile UV `v = 0.0` (`origin_xy[1]`), matching `EHF1` heightfield
+/// tiles and `.egw` splat textures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EgwTileSplatLayers {
+    /// Grid width in cells (`1..=MAX_SPLAT_LAYER_DIM`).
+    pub width: u32,
+    /// Grid height in cells (`1..=MAX_SPLAT_LAYER_DIM`).
+    pub height: u32,
+    /// Row-major (`y * width + x`) dominant splat layer index (`0..=3`).
+    pub dominant_layer: Vec<u8>,
+}
+
+impl EgwTileSplatLayers {
+    /// Validate and construct from an existing row-major dominant-layer grid.
+    #[must_use]
+    pub fn from_dominant_layers(width: u32, height: u32, dominant_layer: Vec<u8>) -> Option<Self> {
+        if !(1..=MAX_SPLAT_LAYER_DIM).contains(&width)
+            || !(1..=MAX_SPLAT_LAYER_DIM).contains(&height)
+        {
+            return None;
+        }
+        let expected = (width as usize).checked_mul(height as usize)?;
+        if dominant_layer.len() != expected {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            dominant_layer,
+        })
+    }
+
+    /// Extract dominant splat layers from a linear `Rgba8` splat image buffer (`R, G, B, A` =
+    /// layers `0..=3`), downsampling cleanly if either dimension exceeds [`MAX_SPLAT_LAYER_DIM`].
+    #[must_use]
+    pub fn from_rgba(width: u32, height: u32, rgba: &[u8], active_layers: usize) -> Option<Self> {
+        Self::from_rgba_downsampled(width, height, rgba, active_layers, MAX_SPLAT_LAYER_DIM)
+    }
+
+    /// Extract dominant splat layers from a linear `Rgba8` splat image buffer, box-downsampling to
+    /// at most `max_dim × max_dim` cells (`1..=MAX_SPLAT_LAYER_DIM`).
+    #[must_use]
+    pub fn from_rgba_downsampled(
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        active_layers: usize,
+        max_dim: u32,
+    ) -> Option<Self> {
+        if width == 0
+            || height == 0
+            || width > MAX_INPUT_SPLAT_RGBA_DIM
+            || height > MAX_INPUT_SPLAT_RGBA_DIM
+        {
+            return None;
+        }
+        let src_w = width as usize;
+        let src_h = height as usize;
+        let expected_bytes = src_w.checked_mul(src_h)?.checked_mul(4)?;
+        if rgba.len() != expected_bytes {
+            return None;
+        }
+
+        let cap = max_dim.clamp(1, MAX_SPLAT_LAYER_DIM);
+        let out_w = width.min(cap);
+        let out_h = height.min(cap);
+        let channels = active_layers.clamp(1, 4);
+
+        if out_w == width && out_h == height {
+            let mut dominant_layer = Vec::with_capacity(src_w * src_h);
+            for px in rgba.as_chunks::<4>().0 {
+                let mut best_c = 0_u8;
+                let mut best_val = px[0];
+                for (c, &val) in px.iter().enumerate().take(channels).skip(1) {
+                    if val > best_val {
+                        best_val = val;
+                        best_c = c as u8;
+                    }
+                }
+                dominant_layer.push(best_c);
+            }
+            return Some(Self {
+                width: out_w,
+                height: out_h,
+                dominant_layer,
+            });
+        }
+
+        let out_w_usize = out_w as usize;
+        let out_h_usize = out_h as usize;
+        let mut dominant_layer = Vec::with_capacity(out_w_usize * out_h_usize);
+        for oy in 0..out_h_usize {
+            let y0 = (oy as u64 * u64::from(height) / u64::from(out_h)) as usize;
+            let y1 = (((oy as u64 + 1) * u64::from(height) / u64::from(out_h)) as usize)
+                .max(y0 + 1)
+                .min(src_h);
+            for ox in 0..out_w_usize {
+                let x0 = (ox as u64 * u64::from(width) / u64::from(out_w)) as usize;
+                let x1 = (((ox as u64 + 1) * u64::from(width) / u64::from(out_w)) as usize)
+                    .max(x0 + 1)
+                    .min(src_w);
+                let mut sums = [0_u64; 4];
+                for sy in y0..y1 {
+                    let row_base = sy * src_w;
+                    for sx in x0..x1 {
+                        let base = (row_base + sx) * 4;
+                        let px = &rgba[base..base + channels];
+                        for (sum, &val) in sums.iter_mut().zip(px) {
+                            *sum += u64::from(val);
+                        }
+                    }
+                }
+                let mut best_c = 0_u8;
+                let mut best_val = sums[0];
+                for (c, &val) in sums.iter().enumerate().take(channels).skip(1) {
+                    if val > best_val {
+                        best_val = val;
+                        best_c = c as u8;
+                    }
+                }
+                dominant_layer.push(best_c);
+            }
+        }
+
+        Some(Self {
+            width: out_w,
+            height: out_h,
+            dominant_layer,
+        })
+    }
+
+    /// Encode this dominant-layer grid into the compact binary `ESL1` sidecar format.
+    #[must_use]
+    pub fn encode_esl(&self) -> Vec<u8> {
+        let cap = ESL_HEADER_BYTES.saturating_add(self.dominant_layer.len());
+        let mut out = Vec::with_capacity(cap);
+        out.extend_from_slice(&ESL_MAGIC);
+        out.extend_from_slice(&self.width.to_le_bytes());
+        out.extend_from_slice(&self.height.to_le_bytes());
+        out.extend_from_slice(&self.dominant_layer);
+        out
+    }
+
+    /// Decode and validate a compact binary `ESL1` sidecar payload without panicking or OOM.
+    #[must_use]
+    pub fn decode_esl(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < ESL_HEADER_BYTES || bytes[0..4] != ESL_MAGIC {
+            return None;
+        }
+        let width = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        let height = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+        if !(1..=MAX_SPLAT_LAYER_DIM).contains(&width)
+            || !(1..=MAX_SPLAT_LAYER_DIM).contains(&height)
+        {
+            return None;
+        }
+        let payload_len = (width as usize).checked_mul(height as usize)?;
+        let expected_len = ESL_HEADER_BYTES.checked_add(payload_len)?;
+        if bytes.len() != expected_len {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            dominant_layer: bytes[ESL_HEADER_BYTES..expected_len].to_vec(),
+        })
+    }
+
+    /// O(1) lookup of the dominant splat layer index at normalized tile UV `(u, v)` in `[0, 1]`.
+    #[inline]
+    #[must_use]
+    pub fn layer_at_uv(&self, u: f32, v: f32) -> u8 {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if w == 0 || h == 0 || self.dominant_layer.len() < w.saturating_mul(h) {
+            return 0;
+        }
+        let u = if u.is_finite() {
+            u.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let v = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let x = ((u * w as f32).floor() as usize).min(w - 1);
+        let y = ((v * h as f32).floor() as usize).min(h - 1);
+        self.dominant_layer[y * w + x]
+    }
+}
+
 /// Paired heightfield tile metadata and decoded `EHF1` height samples for [`EgwCollisionWorld`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct EgwHeightfieldData {
@@ -48,13 +257,42 @@ pub struct EgwHeightfieldData {
     pub tile: EgwHeightfieldTile,
     /// Decoded 16-bit height sample grid (`EHF1`).
     pub data: EgwHeightfieldTileData,
+    /// Optional compact per-cell dominant splat-layer grid for per-layer `SURF_*` queries (#153).
+    pub splat_layers: Option<EgwTileSplatLayers>,
 }
 
 impl EgwHeightfieldData {
     /// Construct a paired heightfield collision entry from tile metadata and decoded samples.
     #[must_use]
     pub fn new(tile: EgwHeightfieldTile, data: EgwHeightfieldTileData) -> Self {
-        Self { tile, data }
+        Self {
+            tile,
+            data,
+            splat_layers: None,
+        }
+    }
+
+    /// Attach a compact per-cell dominant splat-layer grid for per-layer `SURF_*` traces (#153).
+    #[must_use]
+    pub fn with_splat_layers(mut self, splat_layers: EgwTileSplatLayers) -> Self {
+        self.splat_layers = Some(splat_layers);
+        self
+    }
+
+    /// Extract and attach dominant splat layers from a linear `Rgba8` splat image buffer.
+    ///
+    /// Invalid or empty buffers are ignored cleanly so collision falls back to
+    /// [`EgwHeightfieldTile::surface_flags`].
+    #[must_use]
+    pub fn with_rgba_splat(
+        mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        active_layers: usize,
+    ) -> Self {
+        self.splat_layers = EgwTileSplatLayers::from_rgba(width, height, rgba, active_layers);
+        self
     }
 }
 
@@ -325,6 +563,7 @@ struct EgwHeightfieldCollider {
     cell_dy: f32,
     inv_cell_dx: f32,
     inv_cell_dy: f32,
+    inv_tile_size: f32,
     /// Unit outward XY diagonal normal for Triangle A `(v00, v10, v11)` (`(-cell_dy, cell_dx, 0)`).
     /// Triangle B `(v00, v11, v01)` uses `-diag_a_normal`.
     diag_a_normal: Vec3,
@@ -335,12 +574,23 @@ struct EgwHeightfieldCollider {
     width: usize,
     height: usize,
     surface_flags: u32,
+    layer_surface_flags: Vec<u32>,
+    splat_layers: Option<EgwTileSplatLayers>,
     mip_levels: Vec<MaxZMipLevel>,
     data: EgwHeightfieldTileData,
 }
 
 impl EgwHeightfieldCollider {
+    #[cfg(test)]
     fn from_entry(entry: EgwHeightfieldData) -> Option<Self> {
+        let layer_flags = entry.tile.layer_surface_flags.clone();
+        Self::from_entry_with_layer_flags(entry, layer_flags)
+    }
+
+    fn from_entry_with_layer_flags(
+        entry: EgwHeightfieldData,
+        layer_surface_flags: Vec<u32>,
+    ) -> Option<Self> {
         let width = entry.data.width as usize;
         let height = entry.data.height as usize;
         let sample_count = width.checked_mul(height)?;
@@ -393,15 +643,39 @@ impl EgwHeightfieldCollider {
             cell_dy,
             inv_cell_dx: 1.0 / cell_dx,
             inv_cell_dy: 1.0 / cell_dy,
+            inv_tile_size: 1.0 / entry.tile.tile_size,
             diag_a_normal,
             diag_a_signbits,
             diag_b_signbits,
             width,
             height,
             surface_flags: entry.tile.surface_flags,
+            layer_surface_flags,
+            splat_layers: entry.splat_layers,
             mip_levels,
             data: entry.data,
         })
+    }
+
+    #[inline]
+    fn has_per_layer_surface_flags(&self) -> bool {
+        self.splat_layers.is_some() && !self.layer_surface_flags.is_empty()
+    }
+
+    /// O(1) lookup of the terrain `SURF_*` flags at world XY `(px, py)` (#153).
+    #[inline]
+    fn surface_flags_at_xy(&self, px: f32, py: f32) -> u32 {
+        if let Some(splat) = &self.splat_layers
+            && !self.layer_surface_flags.is_empty()
+        {
+            let u = (px - self.min_x) * self.inv_tile_size;
+            let v = (py - self.min_y) * self.inv_tile_size;
+            let layer = usize::from(splat.layer_at_uv(u, v));
+            if let Some(&flags) = self.layer_surface_flags.get(layer) {
+                return flags;
+            }
+        }
+        self.surface_flags
     }
 
     /// Build the 5 unique XY domain/bevel planes for Triangle A `(v00, v10, v11)`:
@@ -550,11 +824,17 @@ impl EgwHeightfieldCollider {
             return;
         }
 
+        let prev_frac = trace.fraction;
         if let Some(top_idx) = self.mip_levels.len().checked_sub(1) {
             let top = &self.mip_levels[top_idx];
             self.trace_mip_region(top_idx, 0, top.cols, 0, top.rows, tw, trace);
         } else {
             self.trace_fine_region(0, self.width - 1, 0, self.height - 1, tw, trace);
+        }
+        if trace.fraction < prev_frac && self.has_per_layer_surface_flags() {
+            let hit_x = tw.start.x + (tw.end.x - tw.start.x) * trace.fraction;
+            let hit_y = tw.start.y + (tw.end.y - tw.start.y) * trace.fraction;
+            trace.surface_flags = self.surface_flags_at_xy(hit_x, hit_y);
         }
     }
 
@@ -733,6 +1013,7 @@ impl EgwHeightfieldCollider {
             return;
         };
 
+        let prev_frac = trace.fraction;
         for cy in cy0..=cy1 {
             for cx in cx0..=cx1 {
                 let v00 = self.vertex(cx, cy);
@@ -757,7 +1038,7 @@ impl EgwHeightfieldCollider {
                     trace,
                 );
                 if trace.fraction == 0.0 {
-                    return;
+                    break;
                 }
                 xy_planes[4] = self.diag_b_plane(xy_planes[4].dist);
                 trace_through_heightfield_triangle(
@@ -771,9 +1052,17 @@ impl EgwHeightfieldCollider {
                     trace,
                 );
                 if trace.fraction == 0.0 {
-                    return;
+                    break;
                 }
             }
+            if trace.fraction == 0.0 {
+                break;
+            }
+        }
+        if trace.fraction < prev_frac && self.has_per_layer_surface_flags() {
+            let hit_x = tw.start.x + (tw.end.x - tw.start.x) * trace.fraction;
+            let hit_y = tw.start.y + (tw.end.y - tw.start.y) * trace.fraction;
+            trace.surface_flags = self.surface_flags_at_xy(hit_x, hit_y);
         }
     }
 
@@ -1659,7 +1948,10 @@ impl EgwCollisionWorld {
 
         let heightfields: Vec<EgwHeightfieldCollider> = tile_data
             .into_iter()
-            .filter_map(EgwHeightfieldCollider::from_entry)
+            .filter_map(|entry| {
+                let layer_flags = manifest.resolve_tile_layer_surface_flags(&entry.tile);
+                EgwHeightfieldCollider::from_entry_with_layer_flags(entry, layer_flags)
+            })
             .collect();
 
         let grid = SpatialGrid2D::build(world_mins, world_maxs, &brushes, &heightfields, &[]);
@@ -1732,6 +2024,37 @@ impl EgwCollisionWorld {
         };
         world.flood_area_connections();
         world
+    }
+
+    /// Attach or replace the per-cell dominant splat-layer grid on heightfield tile `tile_index`
+    /// (#153). Returns `false` if `tile_index` is out of range.
+    pub fn set_tile_splat_layers(
+        &mut self,
+        tile_index: usize,
+        splat_layers: EgwTileSplatLayers,
+    ) -> bool {
+        let Some(tile) = self.heightfields.get_mut(tile_index) else {
+            return false;
+        };
+        tile.splat_layers = Some(splat_layers);
+        true
+    }
+
+    /// O(1) lookup of terrain `SURF_*` flags at Z-up world coordinates `(px, py)` (#153).
+    ///
+    /// Returns `None` if `(px, py)` does not lie within any heightfield tile.
+    #[must_use]
+    pub fn terrain_surface_flags_at(&self, px: f32, py: f32) -> Option<u32> {
+        let cell_idx = self.grid.point_cell(px, py)?;
+        for &raw_t in &self.grid.tile_cells[cell_idx] {
+            if let Some(tile) = self.heightfields.get(raw_t as usize)
+                && (tile.min_x..=tile.max_x).contains(&px)
+                && (tile.min_y..=tile.max_y).contains(&py)
+            {
+                return Some(tile.surface_flags_at_xy(px, py));
+            }
+        }
+        None
     }
 
     /// Attach a placed IBSP interior prefab collider to this world (#52).
@@ -3183,15 +3506,21 @@ impl PmoveWorld for EgwCollisionWorld {
 mod tests {
     use etgold_bsp::{
         EGW_FORMAT_VERSION, EgwBrushPlane, EgwCollisionBrush, EgwHeightfieldTile,
-        EgwHeightfieldTileData, EgwInlineModel, EgwManifest, EgwPortalArea, EgwSunLight,
+        EgwHeightfieldTileData, EgwInlineModel, EgwManifest, EgwMaterialRef, EgwPortalArea,
+        EgwSunLight,
     };
     use glam::Vec3;
 
-    use super::{EgwBspPrefabCollider, EgwCollisionWorld, EgwHeightfieldData};
+    use super::{
+        EgwBspPrefabCollider, EgwCollisionWorld, EgwHeightfieldData, EgwTileSplatLayers,
+    };
     use crate::collision_world::{CollisionWorld, IbspCollisionWorld, LinkedEntity};
     use crate::contents::{
         CONTENTS_SOLID, ENTITYNUM_NONE, ENTITYNUM_WORLD, MASK_PLAYERSOLID, MASK_SOLID, SURF_GRASS,
-        SURF_METAL, SURFACE_CLIP_EPSILON,
+        SURF_GRAVEL, SURF_METAL, SURF_RUBBLE, SURF_SNOW, SURFACE_CLIP_EPSILON,
+    };
+    use crate::pm_events::{
+        FOOTSTEP_GRASS, FOOTSTEP_GRAVEL, FOOTSTEP_NORMAL, FOOTSTEP_SNOW, footstep_for_surface,
     };
     use crate::pmove::{PmoveConfig, PmoveInput, PmovePlayerState, pmove};
     use crate::wet_move::{STAND_MAXS, STAND_MINS};
@@ -3248,6 +3577,7 @@ mod tests {
             world_mins: [-2048.0, -2048.0, -512.0],
             world_maxs: [2048.0, 2048.0, 2048.0],
             navmesh_path: None,
+            grass_mask_path: None,
             entity_string: "{\n\"classname\" \"worldspawn\"\n}\n".to_owned(),
             territory_links: Vec::new(),
             interior_lightmaps: Vec::new(),
@@ -3262,6 +3592,7 @@ mod tests {
             bsp_prefabs: Vec::new(),
             territories: Vec::new(),
             materials: Vec::new(),
+            grass_layers: Vec::new(),
         }
     }
 
@@ -3290,6 +3621,7 @@ mod tests {
             splat_path: None,
             surface_flags: SURF_GRASS,
             material_layers: vec!["grass".to_owned()],
+            layer_surface_flags: Vec::new(),
         };
         let data = EgwHeightfieldTileData {
             width: res,
@@ -3674,6 +4006,7 @@ mod tests {
             splat_path: None,
             surface_flags: SURF_GRASS,
             material_layers: vec!["grass".to_owned()],
+            layer_surface_flags: Vec::new(),
         };
         let data = EgwHeightfieldTileData {
             width: res,
@@ -4119,5 +4452,196 @@ mod tests {
             CONTENTS_SOLID,
         );
         assert_eq!(miss.fraction, 1.0);
+    }
+
+    #[test]
+    fn per_splat_layer_terrain_traces_return_distinct_surface_flags_and_footsteps() {
+        // 17x17 flat tile over [-512, 512]^2 with a 4x4 RGBA splat map split into 4 biomes:
+        //   SW (u<0.5, v<0.5): layer 0 = grass  (SURF_GRASS)
+        //   SE (u>=0.5, v<0.5): layer 1 = road   (SURF_GRAVEL)
+        //   NW (u<0.5, v>=0.5): layer 2 = rock   (SURF_RUBBLE -> FOOTSTEP_NORMAL)
+        //   NE (u>=0.5, v>=0.5): layer 3 = snow  (SURF_SNOW)
+        let res = 17_u32;
+        let tile = EgwHeightfieldTile {
+            origin_xy: [-512.0, -512.0],
+            tile_size: 1024.0,
+            resolution: res,
+            min_z: 0.0,
+            max_z: 256.0,
+            height_path: "maps/test/biomes.ehf".to_owned(),
+            splat_path: Some("maps/test/biomes_splat.png".to_owned()),
+            surface_flags: SURF_METAL,
+            material_layers: vec![
+                "grass".to_owned(),
+                "road".to_owned(),
+                "rock".to_owned(),
+                "snow".to_owned(),
+            ],
+            layer_surface_flags: vec![SURF_GRASS, SURF_GRAVEL, SURF_RUBBLE, SURF_SNOW],
+        };
+        let data = EgwHeightfieldTileData {
+            width: res,
+            height: res,
+            min_z: 0.0,
+            max_z: 256.0,
+            samples: vec![0; (res * res) as usize],
+        };
+
+        let mut rgba = Vec::with_capacity(4 * 4 * 4);
+        for y in 0..4 {
+            for x in 0..4 {
+                let px = match (x >= 2, y >= 2) {
+                    (false, false) => [240_u8, 10, 5, 0],
+                    (true, false) => [15, 230, 10, 0],
+                    (false, true) => [10, 20, 225, 0],
+                    (true, true) => [0, 10, 20, 225],
+                };
+                rgba.extend_from_slice(&px);
+            }
+        }
+
+        let mut manifest = base_manifest();
+        manifest.tiles.push(tile.clone());
+        let hf = EgwHeightfieldData::new(tile, data).with_rgba_splat(4, 4, &rgba, 4);
+        let world = EgwCollisionWorld::from_manifest(&manifest, vec![hf]);
+
+        let cases = [
+            (-256.0_f32, -256.0_f32, SURF_GRASS, FOOTSTEP_GRASS),
+            (256.0, -256.0, SURF_GRAVEL, FOOTSTEP_GRAVEL),
+            (-256.0, 256.0, SURF_RUBBLE, FOOTSTEP_NORMAL),
+            (256.0, 256.0, SURF_SNOW, FOOTSTEP_SNOW),
+        ];
+
+        for (x, y, expected_flags, expected_step) in cases {
+            assert_eq!(world.terrain_surface_flags_at(x, y), Some(expected_flags));
+
+            let start = Vec3::new(x, y, 64.0);
+            let end = Vec3::new(x, y, -32.0);
+            let ray = world.box_trace(start, end, Vec3::ZERO, Vec3::ZERO, 0, MASK_SOLID);
+            assert!(ray.fraction < 1.0);
+            assert_eq!(ray.surface_flags, expected_flags);
+            assert_eq!(footstep_for_surface(ray.surface_flags), expected_step);
+
+            let cap = world.capsule_trace(start, end, STAND_MINS, STAND_MAXS, 0, MASK_PLAYERSOLID);
+            assert!(cap.fraction < 1.0);
+            assert_eq!(cap.surface_flags, expected_flags);
+            assert_eq!(footstep_for_surface(cap.surface_flags), expected_step);
+        }
+    }
+
+    #[test]
+    fn per_splat_layer_inherits_material_surface_flags_and_falls_back_when_absent() {
+        let res = 9_u32;
+        let data = EgwHeightfieldTileData {
+            width: res,
+            height: res,
+            min_z: 0.0,
+            max_z: 128.0,
+            samples: vec![0; (res * res) as usize],
+        };
+        let tile = EgwHeightfieldTile {
+            origin_xy: [0.0, 0.0],
+            tile_size: 512.0,
+            resolution: res,
+            min_z: 0.0,
+            max_z: 128.0,
+            height_path: "maps/test/fallback.ehf".to_owned(),
+            splat_path: None,
+            surface_flags: SURF_GRAVEL,
+            material_layers: vec!["grass".to_owned(), "snow".to_owned()],
+            layer_surface_flags: Vec::new(),
+        };
+
+        let mut manifest = base_manifest();
+        manifest.tiles.push(tile.clone());
+        manifest.materials = vec![
+            EgwMaterialRef {
+                name: "grass".to_owned(),
+                ktx2_path: None,
+                fallback_path: "textures/terrain/grass.tga".to_owned(),
+                normal_ktx2_path: None,
+                normal_fallback_path: None,
+                orm_ktx2_path: None,
+                orm_fallback_path: None,
+                surface_flags: SURF_GRASS,
+            },
+            EgwMaterialRef {
+                name: "snow".to_owned(),
+                ktx2_path: None,
+                fallback_path: "textures/terrain/snow.tga".to_owned(),
+                normal_ktx2_path: None,
+                normal_fallback_path: None,
+                orm_ktx2_path: None,
+                orm_fallback_path: None,
+                surface_flags: SURF_SNOW,
+            },
+        ];
+
+        // 1. Without splat data attached, trace falls back cleanly to `tile.surface_flags`.
+        let mut world =
+            EgwCollisionWorld::from_manifest(&manifest, vec![EgwHeightfieldData::new(tile, data)]);
+        let hit = world.box_trace(
+            Vec3::new(128.0, 128.0, 64.0),
+            Vec3::new(128.0, 128.0, -32.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0,
+            MASK_SOLID,
+        );
+        assert_eq!(hit.surface_flags, SURF_GRAVEL);
+
+        // 2. Attaching splat layers activates material-inherited SURF_* flags, and an out-of-range
+        //    layer index (3) still falls back safely to `tile.surface_flags`.
+        let splat = EgwTileSplatLayers::from_dominant_layers(2, 2, vec![0, 1, 3, 1])
+            .expect("valid 2x2 splat");
+        assert!(world.set_tile_splat_layers(0, splat));
+        assert_eq!(
+            world.terrain_surface_flags_at(128.0, 128.0),
+            Some(SURF_GRASS)
+        );
+        assert_eq!(
+            world.terrain_surface_flags_at(384.0, 128.0),
+            Some(SURF_SNOW)
+        );
+        assert_eq!(
+            world.terrain_surface_flags_at(128.0, 384.0),
+            Some(SURF_GRAVEL)
+        );
+    }
+
+    #[test]
+    fn tile_splat_layers_rgba_downsampling_and_esl_codec_round_trip() {
+        // 4x4 RGBA splat downsampled to 2x2: each 2x2 quadrant has a distinct dominant channel.
+        let mut rgba = Vec::with_capacity(4 * 4 * 4);
+        for y in 0..4 {
+            for x in 0..4 {
+                let px = match (x >= 2, y >= 2) {
+                    (false, false) => [200_u8, 20, 0, 0],
+                    (true, false) => [10, 210, 0, 0],
+                    (false, true) => [0, 10, 220, 0],
+                    (true, true) => [0, 0, 10, 230],
+                };
+                rgba.extend_from_slice(&px);
+            }
+        }
+        let down = EgwTileSplatLayers::from_rgba_downsampled(4, 4, &rgba, 4, 2)
+            .expect("valid downsample");
+        assert_eq!((down.width, down.height), (2, 2));
+        assert_eq!(down.dominant_layer, vec![0, 1, 2, 3]);
+
+        // Round-trip compact ESL1 binary encoding.
+        let encoded = down.encode_esl();
+        let decoded = EgwTileSplatLayers::decode_esl(&encoded).expect("valid esl");
+        assert_eq!(decoded, down);
+
+        // Corrupt / truncated / oversized inputs return None without panicking.
+        assert!(EgwTileSplatLayers::decode_esl(&encoded[..8]).is_none());
+        let mut bad_magic = encoded;
+        bad_magic[0] = b'X';
+        assert!(EgwTileSplatLayers::decode_esl(&bad_magic).is_none());
+        let bad_rgba = EgwTileSplatLayers::from_rgba(4, 4, &rgba[..12], 4);
+        assert!(bad_rgba.is_none());
+        let bad_dims = EgwTileSplatLayers::from_dominant_layers(0, 4, Vec::new());
+        assert!(bad_dims.is_none());
     }
 }
