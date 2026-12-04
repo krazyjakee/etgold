@@ -404,7 +404,11 @@ impl CGameState {
                 continue;
             }
 
-            let Some(toml_str) = read(&entry.vfs_path) else {
+            // Stock team vehicles (#172) are embedded rather than shipped in a pack.
+            let Some(toml_str) = read(&entry.vfs_path).or_else(|| {
+                etgold_physics::vehicle::definition::stock_team_vehicle_def_toml(&entry.vfs_path)
+                    .map(str::to_owned)
+            }) else {
                 warn!(
                     id = entry.id,
                     name = %entry.name,

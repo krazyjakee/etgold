@@ -154,6 +154,9 @@
         "tank" : "Tank (2-seat: Driver/Main Gunner + Top MG)"
         "transport_truck" : "Transport Truck (Driver + Rear-Bed Passengers)"
     ]
+    vehicle_role(string) : "Vehicle Role" : : "Per-team vehicle for a role (tank / transport_truck): Allied Churchill / flatbed Blitz vs Axis Jagdpanther / Opel Blitz. Overridden by vehicle_type / vehicle_type_<team>"
+    vehicle_type_axis(string) : "Axis Vehicle Type" : : "Vehicle definition when Axis own the pad (highest precedence)"
+    vehicle_type_allies(string) : "Allied Vehicle Type" : : "Vehicle definition when Allies own the pad (highest precedence)"
     team(choices) : "Team Ownership" : "neutral" : "Team allowed to enter initially (or neutral)" =
     [
         "neutral" : "Neutral"

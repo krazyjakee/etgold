@@ -7,7 +7,7 @@ use etgold_physics::bg_classes::{
 };
 use etgold_physics::{
     CollisionWorld, ENTITYNUM_NONE, EV_FIRE_WEAPON, EntityFlags, MASK_SHOT, PmFlags, PmType,
-    SURF_NOIMPACT, VehicleDefId, angle_vectors, snap_vector, vehicle_cannon_muzzle_with_spec,
+    SURF_NOIMPACT, VehicleType, angle_vectors, snap_vector, vehicle_cannon_muzzle_with_spec,
     vehicle_top_mg_muzzle_with_spec, vehicle_world_bounds_with_spec, weapon_entry,
 };
 use glam::Vec3;
@@ -156,13 +156,14 @@ impl NativeVehicleGameHost {
             );
             return;
         };
-        let shell_speed = if self.vehicles[vehicle_idx].def_id == VehicleDefId::TANK {
-            TANK_SHELL_SPEED
-        } else if spec.main_cannon_speed > 0.0 {
-            spec.main_cannon_speed
-        } else {
-            TANK_SHELL_SPEED
-        };
+        let shell_speed =
+            if self.vehicles[vehicle_idx].spec.legacy_vehicle_type == Some(VehicleType::Tank) {
+                TANK_SHELL_SPEED
+            } else if spec.main_cannon_speed > 0.0 {
+                spec.main_cannon_speed
+            } else {
+                TANK_SHELL_SPEED
+            };
         let mut delta = dir * shell_speed;
         snap_vector(&mut delta);
         // Ballistic `TR_GRAVITY` flight (cgame evaluates the same arc from the wire trajectory):
@@ -509,7 +510,7 @@ impl NativeVehicleGameHost {
             && !self.is_friendly_vehicle(hit_idx, shooter_team)
         {
             let v = &self.vehicles[hit_idx];
-            let hull_dmg = if v.def_id == VehicleDefId::TRANSPORT_TRUCK {
+            let hull_dmg = if v.spec.legacy_vehicle_type == Some(VehicleType::TransportTruck) {
                 damage / 2
             } else {
                 let mult = v.spec.damage_multipliers.bullet;

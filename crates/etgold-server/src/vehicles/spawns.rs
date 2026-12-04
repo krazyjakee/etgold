@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use etgold_bsp::parse_vec3;
+use etgold_physics::vehicle::definition::VehicleFaction;
 use etgold_physics::{
     VehicleDefId, VehicleDefRegistry, VehicleType, normalize_vehicle_name, vehicle_spec,
 };
@@ -10,13 +11,56 @@ use super::defs::legacy_vehicle_type_for_spec;
 use crate::interest::EntityTeam;
 use crate::world::tokenize_entity_string;
 
+/// Vehicle definition a `vehicle_spawn` pad spawns for each owning team (#172).
+///
+/// Resolved per team from the pad keys, highest precedence first:
+/// 1. `vehicle_type_axis` / `vehicle_type_allies`: explicit definition for that team;
+/// 2. `vehicle_type`: explicit definition for every team (classic pads, e.g. `"tank"`);
+/// 3. `vehicle_role` (e.g. `"tank"`, `"transport_truck"`): the owning team's definition for that
+///    role ([`VehicleDefRegistry::resolve_role`]: Allied Churchill vs Axis Jagdpanther, ...);
+/// 4. otherwise the built-in `tank`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VehicleTeamDefs {
+    /// Definition for a neutral pad (or a `team "owner"` pad before ownership is known).
+    pub neutral: VehicleDefId,
+    /// Definition spawned for the Axis.
+    pub axis: VehicleDefId,
+    /// Definition spawned for the Allies.
+    pub allies: VehicleDefId,
+}
+
+impl VehicleTeamDefs {
+    /// The same definition for every team.
+    #[must_use]
+    pub const fn uniform(def_id: VehicleDefId) -> Self {
+        Self {
+            neutral: def_id,
+            axis: def_id,
+            allies: def_id,
+        }
+    }
+
+    /// Definition the pad spawns for `team`.
+    #[must_use]
+    pub const fn for_team(&self, team: EntityTeam) -> VehicleDefId {
+        match team {
+            EntityTeam::Axis => self.axis,
+            EntityTeam::Allies => self.allies,
+            EntityTeam::Neutral => self.neutral,
+        }
+    }
+}
+
 /// Parsed `vehicle_spawn` map entity definition.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VehicleSpawnDef {
     /// Legacy built-in archetype (`Tank` or `TransportTruck`; class fallback for custom vehicles).
     pub vehicle_type: VehicleType,
-    /// Stable registry vehicle definition ID (`0 = tank`, `1 = transport_truck`, `2+ = custom`).
+    /// Stable registry vehicle definition ID (`0 = tank`, `1 = transport_truck`, `2+ = custom`)
+    /// spawned for [`Self::team`].
     pub def_id: VehicleDefId,
+    /// Per-team definitions; `team "owner"` pads switch between them as ownership changes.
+    pub team_defs: VehicleTeamDefs,
     /// Normalized lowercase vehicle definition name (e.g. `"tank"`, `"transport_truck"`, `"jeep"`).
     pub vehicle_type_name: String,
     pub team: EntityTeam,
@@ -93,6 +137,7 @@ pub fn parse_vehicle_spawns(entity_string: &str) -> Vec<VehicleSpawnDef> {
         }
         let raw_name = props
             .get("vehicle_type")
+            .or_else(|| props.get("vehicle_role"))
             .map(String::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
@@ -128,6 +173,7 @@ pub fn parse_vehicle_spawns(entity_string: &str) -> Vec<VehicleSpawnDef> {
         spawns.push(VehicleSpawnDef {
             vehicle_type: vtype,
             def_id,
+            team_defs: VehicleTeamDefs::uniform(def_id),
             vehicle_type_name,
             team,
             origin,
@@ -160,25 +206,18 @@ pub fn parse_vehicle_spawns_with_registry(
             .get("origin")
             .and_then(|s| parse_vec3(s))
             .unwrap_or(Vec3::ZERO);
-        let raw_name = props
-            .get("vehicle_type")
-            .map(String::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("tank");
-        let Some((def_id, spec)) = registry.get_spec_by_name(raw_name) else {
-            tracing::warn!(
-                vehicle_type = %raw_name,
-                ?origin,
-                "skipping vehicle_spawn with unknown vehicle_type"
-            );
+        let Some(team_defs) = resolve_pad_team_defs(&props, registry, Some(origin)) else {
             continue;
         };
-        let vtype = legacy_vehicle_type_for_spec(spec);
         let team = props
             .get("team")
             .map(|s| parse_team(s))
             .unwrap_or(EntityTeam::Neutral);
+        let def_id = team_defs.for_team(team);
+        let Some(spec) = registry.get_spec(def_id) else {
+            continue;
+        };
+        let vtype = legacy_vehicle_type_for_spec(spec);
         let yaw_deg = props
             .get("angle")
             .and_then(|s| s.trim().parse::<f32>().ok())
@@ -196,6 +235,7 @@ pub fn parse_vehicle_spawns_with_registry(
         spawns.push(VehicleSpawnDef {
             vehicle_type: vtype,
             def_id,
+            team_defs,
             vehicle_type_name: spec.name.clone(),
             team,
             origin,
@@ -207,6 +247,86 @@ pub fn parse_vehicle_spawns_with_registry(
         });
     }
     spawns
+}
+
+/// Resolve a `vehicle_spawn` pad's per-team definitions (see [`VehicleTeamDefs`]), or `None`
+/// (with a warning when `warn_at` is set) when its `vehicle_type` / `vehicle_role` names no
+/// registered definition. An unknown per-team `vehicle_type_<team>` falls back to the pad's
+/// common definition.
+fn resolve_pad_team_defs(
+    props: &HashMap<String, String>,
+    registry: &VehicleDefRegistry,
+    warn_at: Option<Vec3>,
+) -> Option<VehicleTeamDefs> {
+    let key = |k: &str| props.get(k).map(|s| s.trim()).filter(|s| !s.is_empty());
+    let explicit = key("vehicle_type");
+    let role = key("vehicle_role");
+    let common = |faction: Option<VehicleFaction>| match (explicit, role) {
+        (Some(name), _) => registry.id_by_name(name),
+        (None, Some(role)) => registry.resolve_role(role, faction),
+        (None, None) => Some(VehicleDefId::TANK),
+    };
+    let Some(neutral) = common(None) else {
+        if let Some(origin) = warn_at {
+            tracing::warn!(
+                vehicle_type = explicit.unwrap_or_default(),
+                vehicle_role = role.unwrap_or_default(),
+                ?origin,
+                "skipping vehicle_spawn with unknown vehicle_type / vehicle_role"
+            );
+        }
+        return None;
+    };
+    let for_team = |faction: VehicleFaction, team_key: &str| {
+        if let Some(name) = key(team_key) {
+            if let Some(id) = registry.id_by_name(name) {
+                return id;
+            }
+            if let Some(origin) = warn_at {
+                tracing::warn!(
+                    key = team_key,
+                    vehicle_type = name,
+                    ?origin,
+                    "vehicle_spawn names an unknown team vehicle; using the pad's vehicle"
+                );
+            }
+        }
+        common(Some(faction)).unwrap_or(neutral)
+    };
+    Some(VehicleTeamDefs {
+        neutral,
+        axis: for_team(VehicleFaction::Axis, "vehicle_type_axis"),
+        allies: for_team(VehicleFaction::Allies, "vehicle_type_allies"),
+    })
+}
+
+/// Every registered definition a `vehicle_spawn` in `entity_string` can spawn (its fixed team's,
+/// or every team's for a `team "owner"` pad), resolved quietly for configstring publication.
+pub(in crate::vehicles) fn referenced_pad_def_ids(
+    entity_string: &str,
+    registry: &VehicleDefRegistry,
+) -> Vec<VehicleDefId> {
+    let mut out = Vec::new();
+    for props in parse_entity_blocks(entity_string) {
+        let Some(classname) = props.get("classname") else {
+            continue;
+        };
+        if !classname.eq_ignore_ascii_case("vehicle_spawn") {
+            continue;
+        }
+        let Some(defs) = resolve_pad_team_defs(&props, registry, None) else {
+            continue;
+        };
+        match props.get("team") {
+            Some(team) if team.trim().eq_ignore_ascii_case("owner") => {
+                out.extend([defs.neutral, defs.axis, defs.allies]);
+            }
+            team => out.push(defs.for_team(team.map_or(EntityTeam::Neutral, |t| parse_team(t)))),
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Parse player spawn entities (`team_CTF_redspawn`, `team_CTF_bluespawn`,
@@ -285,5 +405,94 @@ pub(in crate::vehicles) fn parse_team(raw: &str) -> EntityTeam {
         EntityTeam::Allies
     } else {
         EntityTeam::Neutral
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use etgold_physics::vehicle::definition::STOCK_TEAM_VEHICLE_DEFS;
+
+    use super::*;
+
+    fn registry_with_stock_team_defs() -> VehicleDefRegistry {
+        let mut registry = VehicleDefRegistry::with_builtins();
+        for (_, toml) in STOCK_TEAM_VEHICLE_DEFS {
+            registry
+                .register_from_toml(toml)
+                .expect("stock team def registers");
+        }
+        registry
+    }
+
+    #[test]
+    fn role_pads_spawn_each_teams_own_vehicle_and_explicit_types_win() {
+        let registry = registry_with_stock_team_defs();
+        let id = |name: &str| registry.id_by_name(name).expect("registered");
+        let ents = r#"
+{ "classname" "vehicle_spawn" "vehicle_role" "tank" "team" "axis" "origin" "0 0 16" }
+{ "classname" "vehicle_spawn" "vehicle_role" "tank" "team" "allies" "origin" "300 0 16" }
+{ "classname" "vehicle_spawn" "vehicle_role" "transport_truck" "team" "allies" "origin" "600 0 16" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "axis" "origin" "900 0 16" }
+{ "classname" "vehicle_spawn" "vehicle_role" "tank" "vehicle_type_axis" "transport_truck" "team" "owner" "region_id" "depot" "origin" "1200 0 16" }
+{ "classname" "vehicle_spawn" "vehicle_role" "hovercraft" "team" "axis" "origin" "1500 0 16" }
+"#;
+        let spawns = parse_vehicle_spawns_with_registry(ents, &registry);
+        assert_eq!(spawns.len(), 5, "unknown role pad is skipped");
+
+        assert_eq!(spawns[0].def_id, id("axis_tank"));
+        assert_eq!(spawns[0].vehicle_type_name, "axis_tank");
+        assert_eq!(spawns[0].vehicle_type, VehicleType::Tank);
+        assert_eq!(spawns[1].def_id, id("allied_tank"));
+        assert_eq!(spawns[2].def_id, id("allied_truck"));
+        assert_eq!(spawns[2].vehicle_type, VehicleType::TransportTruck);
+
+        // Classic pads naming `tank` keep the built-in tank for every team.
+        assert_eq!(spawns[3].def_id, VehicleDefId::TANK);
+        assert_eq!(
+            spawns[3].team_defs,
+            VehicleTeamDefs::uniform(VehicleDefId::TANK)
+        );
+
+        // `team "owner"` pads resolve every team up front; a per-team key overrides the role.
+        let owner = &spawns[4];
+        assert!(owner.team_owner);
+        assert_eq!(owner.def_id, VehicleDefId::TANK);
+        assert_eq!(
+            owner.team_defs.for_team(EntityTeam::Neutral),
+            VehicleDefId::TANK
+        );
+        assert_eq!(
+            owner.team_defs.for_team(EntityTeam::Axis),
+            VehicleDefId::TRANSPORT_TRUCK
+        );
+        assert_eq!(
+            owner.team_defs.for_team(EntityTeam::Allies),
+            id("allied_tank")
+        );
+
+        let referenced = referenced_pad_def_ids(ents, &registry);
+        for name in [
+            "tank",
+            "transport_truck",
+            "axis_tank",
+            "allied_tank",
+            "allied_truck",
+        ] {
+            assert!(referenced.contains(&id(name)), "{name} referenced");
+        }
+        assert!(!referenced.contains(&id("axis_truck")));
+    }
+
+    #[test]
+    fn registry_free_parse_treats_roles_as_their_archetype() {
+        let spawns = parse_vehicle_spawns(
+            r#"{ "classname" "vehicle_spawn" "vehicle_role" "transport_truck" "team" "axis" }"#,
+        );
+        assert_eq!(spawns.len(), 1);
+        assert_eq!(spawns[0].vehicle_type, VehicleType::TransportTruck);
+        assert_eq!(
+            spawns[0].team_defs,
+            VehicleTeamDefs::uniform(VehicleDefId::TRANSPORT_TRUCK)
+        );
     }
 }

@@ -666,6 +666,73 @@ destruction = "effects/sdkfz_boom.etgfx"
 }
 
 #[test]
+fn stock_team_vehicles_resolve_distinct_allied_and_axis_models() {
+    use etgold_physics::vehicle::definition::STOCK_TEAM_VEHICLE_DEFS;
+
+    let mut reg = VehicleDefRegistry::with_builtins();
+    for (_, toml) in STOCK_TEAM_VEHICLE_DEFS {
+        reg.register_from_toml(toml).expect("stock team def");
+    }
+    let def = |name: &str| {
+        let id = reg.id_by_name(name).expect("registered");
+        reg.get(id).expect("def")
+    };
+
+    // Built-in tank: the stock rig keeps its team camo paths (Axis Churchill "oasis").
+    let tank = reg.get(VehicleDefId::TANK).expect("tank def");
+    let axis_tank_paths = resolve_vehicle_render_paths(tank, 1, false);
+    assert_eq!(
+        axis_tank_paths.stock_rig_hull.as_deref(),
+        Some("models/mapobjects/tanks_sd/churchhill_oasis.md3")
+    );
+    let wreck = resolve_vehicle_render_paths(tank, 1, true);
+    assert_eq!(
+        wreck.stock_rig_hull.as_deref(),
+        Some("models/mapobjects/tanks_sd/churchhill_broken_oasis.md3")
+    );
+
+    // Allied Churchill: articulated stock rig.
+    let allied_tank = resolve_vehicle_render_paths(def("allied_tank"), 2, false);
+    assert_eq!(allied_tank.legacy_stock_type, Some(VehicleType::Tank));
+    assert_eq!(
+        allied_tank.stock_rig_hull.as_deref(),
+        Some("models/mapobjects/tanks_sd/churchhill.md3")
+    );
+
+    // Axis Jagdpanther: stock `.md3` hull + gun mount through the custom `.md3` path.
+    let axis_tank = resolve_vehicle_render_paths(def("axis_tank"), 1, false);
+    assert_eq!(axis_tank.legacy_stock_type, None);
+    assert_eq!(
+        axis_tank.custom_md3_hull.as_deref(),
+        Some("models/mapobjects/tanks_sd/jagdpanther_africa_body.md3")
+    );
+    assert_eq!(
+        axis_tank.custom_md3_turret.as_deref(),
+        Some("models/mapobjects/tanks_sd/jagdpanther_africa_turret.md3")
+    );
+    let jagd_wreck = resolve_vehicle_render_paths(def("axis_tank"), 1, true);
+    assert_eq!(
+        jagd_wreck.custom_md3_hull.as_deref(),
+        Some("models/mapobjects/tanks_sd/jagdpanther_damaged_body.md3")
+    );
+
+    // Trucks: flatbed vs high-sided Opel Blitz on the articulated Blitz rig.
+    let allied_truck = resolve_vehicle_render_paths(def("allied_truck"), 2, false);
+    let axis_truck = resolve_vehicle_render_paths(def("axis_truck"), 1, false);
+    for paths in [&allied_truck, &axis_truck] {
+        assert_eq!(paths.legacy_stock_type, Some(VehicleType::TransportTruck));
+    }
+    assert_eq!(
+        allied_truck.stock_rig_hull.as_deref(),
+        Some("models/mapobjects/blitz_sd/blitzbody2.md3")
+    );
+    assert_eq!(
+        axis_truck.stock_rig_hull.as_deref(),
+        Some("models/mapobjects/blitz_sd/blitzbody.md3")
+    );
+}
+
+#[test]
 fn seated_crew_sit_on_the_drawn_hull_seat_whatever_their_own_origin() {
     let registry = VehicleDefRegistry::with_builtins();
     let spec = registry

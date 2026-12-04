@@ -109,7 +109,13 @@ impl ClientVehicleDefs {
         if !cgame.state.vehicle_def_wire_entries.is_empty()
             && let Some(vfs) = vfs
         {
-            let report = cgame.load_vehicle_defs(true, |path| vfs.read_text(path).ok());
+            // Stock team vehicles (#172) ship embedded rather than in a `.pk3`.
+            let report = cgame.load_vehicle_defs(true, |path| {
+                vfs.read_text(path).ok().or_else(|| {
+                    etgold_physics::vehicle::definition::stock_team_vehicle_def_toml(path)
+                        .map(str::to_owned)
+                })
+            });
             tracing::info!(
                 loaded = report.loaded,
                 skipped = report.skipped,
@@ -614,9 +620,17 @@ impl StockMd3VehicleModel {
     ) -> Option<Self> {
         let vfs = ctx.vfs?;
         if let Some(legacy) = paths.legacy_stock_type {
+            let hull = paths.stock_rig_hull.as_deref();
             return match legacy {
-                VehicleType::Tank => Self::load_churchill(vfs, is_axis, destroyed, ctx),
-                VehicleType::TransportTruck => Self::load_blitz(vfs, destroyed, ctx),
+                VehicleType::Tank => Self::load_churchill(
+                    vfs,
+                    is_axis,
+                    destroyed,
+                    hull,
+                    paths.stock_rig_turret.as_deref(),
+                    ctx,
+                ),
+                VehicleType::TransportTruck => Self::load_blitz(vfs, destroyed, hull, ctx),
             };
         }
         let hull_path = paths.custom_md3_hull.as_deref()?;
@@ -625,6 +639,7 @@ impl StockMd3VehicleModel {
             hull_path,
             paths.custom_md3_turret.as_deref(),
             spec,
+            is_axis,
             destroyed,
             ctx,
         )
@@ -635,6 +650,7 @@ impl StockMd3VehicleModel {
         hull_path: &str,
         turret_path: Option<&str>,
         spec: &DynamicVehicleSpec,
+        is_axis: bool,
         destroyed: bool,
         ctx: &mut Q3ModelAssetCtx<'_>,
     ) -> Option<Self> {
@@ -668,10 +684,17 @@ impl StockMd3VehicleModel {
         } else {
             Vec::new()
         };
+        // A turret-mounted top MG gets the stock W:ET MG42 / Browning nest, its yaw pivot on the
+        // definition's `[weapons.top_mg] pivot_offset` (turret space), e.g. the Jagdpanther (#172).
+        let mg = (!turret_parts.is_empty() && spec.top_mg_damage > 0)
+            .then(|| StockMgNest::load(vfs, is_axis, ctx))
+            .unwrap_or_default();
+        let mg_pivot_et = spec.top_mg_pivot_offset;
         tracing::info!(
             %hull_path,
             hull_surfs = hull_parts.len(),
             turret_surfs = turret_parts.len(),
+            mg_surfs = mg.gun_parts.len(),
             "loaded custom .md3 vehicle model"
         );
         Some(Self {
@@ -679,28 +702,32 @@ impl StockMd3VehicleModel {
             hull_offset_bevy: Vec3::ZERO,
             turret_parts,
             turret_pivot_bevy,
-            mg_base_parts: Vec::new(),
-            mg_base_offset_bevy: Vec3::ZERO,
-            mg_nest_parts: Vec::new(),
-            mg_nest_pivot_bevy: Vec3::ZERO,
-            mg_gun_parts: Vec::new(),
-            mg_gun_pivot_bevy: Vec3::ZERO,
+            mg_base_parts: mg.base_parts,
+            mg_base_offset_bevy: et_to_bevy_pos(mg_pivot_et - mg.nest_tag),
+            mg_nest_parts: mg.nest_parts,
+            mg_nest_pivot_bevy: et_to_bevy_pos(mg_pivot_et),
+            mg_gun_parts: mg.gun_parts,
+            mg_gun_pivot_bevy: et_to_bevy_pos(mg.gun_tag),
             wheels: [None, None, None, None],
         })
     }
 
+    /// Articulated stock Churchill; `hull_override` / `turret_override` are the definition's team
+    /// (or wreck) `.md3` paths (identical to the stock ones for the built-in `tank`).
     fn load_churchill(
         vfs: &etgold_vfs::Vfs,
         is_axis: bool,
         destroyed: bool,
+        hull_override: Option<&str>,
+        turret_override: Option<&str>,
         ctx: &mut Q3ModelAssetCtx<'_>,
     ) -> Option<Self> {
-        let hull_path = match (is_axis, destroyed) {
+        let hull_path = hull_override.unwrap_or(match (is_axis, destroyed) {
             (true, false) => CHURCHILL_HULL_AXIS,
             (true, true) => CHURCHILL_BROKEN_AXIS,
             (false, false) => CHURCHILL_HULL_ALLIES,
             (false, true) => CHURCHILL_BROKEN_ALLIES,
-        };
+        });
         let hull_md3 = Md3Model::load_from_vfs(vfs, hull_path)
             .or_else(|_| {
                 Md3Model::load_from_vfs(
@@ -776,11 +803,11 @@ impl StockMd3VehicleModel {
             });
         }
 
-        let turret_path = if is_axis {
+        let turret_path = turret_override.unwrap_or(if is_axis {
             CHURCHILL_TURRET_AXIS
         } else {
             CHURCHILL_TURRET_ALLIES
-        };
+        });
         let turret_md3 = Md3Model::load_from_vfs(vfs, turret_path)
             .or_else(|_| Md3Model::load_from_vfs(vfs, CHURCHILL_TURRET_ALLIES))
             .ok();
@@ -799,58 +826,12 @@ impl StockMd3VehicleModel {
             .unwrap_or_default();
 
         // Top-mounted MG nest (`mg42nestbase` + `mg42nest` + `mg42` / `browning`).
-        let base_md3 = Md3Model::load_from_vfs(vfs, TANK_MG_BASE_MODEL).ok();
-        let nest_tag = base_md3
-            .as_ref()
-            .and_then(|m| m.tag("tag_mg42nest", 0))
-            .map_or(MG42_NEST_TAG_FALLBACK, |t| t.origin);
-        let mg_base_parts: Vec<(Handle<Mesh>, ModelMaterial)> = base_md3
-            .as_ref()
-            .map(|m| {
-                md3_parts_q3_custom(m, 0, None, None, ctx)
-                    .into_iter()
-                    .map(|(_, mesh, mat)| (mesh, mat))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let nest_md3 = Md3Model::load_from_vfs(vfs, TANK_MG_NEST_MODEL).ok();
-        let gun_tag = nest_md3
-            .as_ref()
-            .and_then(|m| m.tag("tag_mg42", 0))
-            .map_or(MG42_GUN_TAG_FALLBACK, |t| t.origin);
-        let mg_nest_parts: Vec<(Handle<Mesh>, ModelMaterial)> = nest_md3
-            .as_ref()
-            .map(|m| {
-                md3_parts_q3_custom(m, 0, None, None, ctx)
-                    .into_iter()
-                    .map(|(_, mesh, mat)| (mesh, mat))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let gun_path = if is_axis {
-            TANK_MG_AXIS_GUN_MODEL
-        } else {
-            TANK_MG_ALLIES_GUN_MODEL
-        };
-        let gun_md3 = Md3Model::load_from_vfs(vfs, gun_path)
-            .or_else(|_| Md3Model::load_from_vfs(vfs, TANK_MG_AXIS_GUN_MODEL))
-            .ok();
-        let mg_gun_parts: Vec<(Handle<Mesh>, ModelMaterial)> = gun_md3
-            .as_ref()
-            .map(|m| {
-                md3_parts_q3_custom(m, 0, None, None, ctx)
-                    .into_iter()
-                    .map(|(_, mesh, mat)| (mesh, mat))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mg = StockMgNest::load(vfs, is_axis, ctx);
 
         tracing::info!(
             %hull_path,
             %turret_path,
-            %gun_path,
+            gun_path = mg.gun_path,
             hull_surfs = hull_parts.len(),
             turret_surfs = turret_parts.len(),
             "loaded original W:ET Churchill tank model"
@@ -860,26 +841,29 @@ impl StockMd3VehicleModel {
             hull_offset_bevy: et_to_bevy_pos(CHURCHILL_GROUND_OFFSET_ET),
             turret_parts,
             turret_pivot_bevy,
-            mg_base_parts,
+            mg_base_parts: mg.base_parts,
             mg_base_offset_bevy: et_to_bevy_pos(tag_player),
-            mg_nest_parts,
-            mg_nest_pivot_bevy: et_to_bevy_pos(tag_player + nest_tag),
-            mg_gun_parts,
-            mg_gun_pivot_bevy: et_to_bevy_pos(gun_tag),
+            mg_nest_parts: mg.nest_parts,
+            mg_nest_pivot_bevy: et_to_bevy_pos(tag_player + mg.nest_tag),
+            mg_gun_parts: mg.gun_parts,
+            mg_gun_pivot_bevy: et_to_bevy_pos(mg.gun_tag),
             wheels: [None, None, None, None],
         })
     }
 
+    /// Articulated stock Opel Blitz; `body_override` is the definition's team (or wreck) body
+    /// `.md3` (e.g. the flatbed `blitzbody2.md3` of the Allied truck, #172).
     fn load_blitz(
         vfs: &etgold_vfs::Vfs,
         destroyed: bool,
+        body_override: Option<&str>,
         ctx: &mut Q3ModelAssetCtx<'_>,
     ) -> Option<Self> {
-        let body_path = if destroyed {
+        let body_path = body_override.unwrap_or(if destroyed {
             BLITZ_DAMAGED_MODEL
         } else {
             BLITZ_BODY_MODEL
-        };
+        });
         let body_md3 = Md3Model::load_from_vfs(vfs, body_path)
             .or_else(|_| Md3Model::load_from_vfs(vfs, BLITZ_BODY_MODEL))
             .ok()?;
@@ -989,6 +973,70 @@ impl StockMd3VehicleModel {
             wheels: [fl, fr, rl, rr],
         })
     }
+}
+
+/// Stock W:ET top-MG nest parts (`mg42nestbase` + `mg42nest` + `mg42` / `browning`).
+#[derive(Default)]
+struct StockMgNest {
+    base_parts: Vec<(Handle<Mesh>, ModelMaterial)>,
+    /// `tag_mg42nest` on the base: nest yaw pivot relative to the base origin (ET Z-up).
+    nest_tag: glam::Vec3,
+    nest_parts: Vec<(Handle<Mesh>, ModelMaterial)>,
+    /// `tag_mg42` on the nest: gun pitch pivot relative to the nest pivot (ET Z-up).
+    gun_tag: glam::Vec3,
+    gun_parts: Vec<(Handle<Mesh>, ModelMaterial)>,
+    gun_path: &'static str,
+}
+
+impl StockMgNest {
+    fn load(vfs: &etgold_vfs::Vfs, is_axis: bool, ctx: &mut Q3ModelAssetCtx<'_>) -> Self {
+        let base_md3 = Md3Model::load_from_vfs(vfs, TANK_MG_BASE_MODEL).ok();
+        let nest_tag = base_md3
+            .as_ref()
+            .and_then(|m| m.tag("tag_mg42nest", 0))
+            .map_or(MG42_NEST_TAG_FALLBACK, |t| t.origin);
+        let base_parts = md3_mesh_parts(base_md3.as_ref(), ctx);
+
+        let nest_md3 = Md3Model::load_from_vfs(vfs, TANK_MG_NEST_MODEL).ok();
+        let gun_tag = nest_md3
+            .as_ref()
+            .and_then(|m| m.tag("tag_mg42", 0))
+            .map_or(MG42_GUN_TAG_FALLBACK, |t| t.origin);
+        let nest_parts = md3_mesh_parts(nest_md3.as_ref(), ctx);
+
+        let gun_path = if is_axis {
+            TANK_MG_AXIS_GUN_MODEL
+        } else {
+            TANK_MG_ALLIES_GUN_MODEL
+        };
+        let gun_md3 = Md3Model::load_from_vfs(vfs, gun_path)
+            .or_else(|_| Md3Model::load_from_vfs(vfs, TANK_MG_AXIS_GUN_MODEL))
+            .ok();
+        let gun_parts = md3_mesh_parts(gun_md3.as_ref(), ctx);
+
+        Self {
+            base_parts,
+            nest_tag,
+            nest_parts,
+            gun_tag,
+            gun_parts,
+            gun_path,
+        }
+    }
+}
+
+/// Frame-0 meshes and Q3 materials of an optional `.md3`.
+fn md3_mesh_parts(
+    md3: Option<&Md3Model>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> Vec<(Handle<Mesh>, ModelMaterial)> {
+    md3.map(|m| {
+        md3_parts_q3_custom(m, 0, None, None, ctx)
+            .into_iter()
+            .map(|(_, mesh, mat)| (mesh, mat))
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// Split a dual-wheel Opel Blitz axle `.md3` (`blitzwheelsf.md3` / `blitzwheelsb.md3`) across
