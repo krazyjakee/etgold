@@ -2348,15 +2348,7 @@ mod clip_tests {
         let paint = |scratch: &mut MapPaintScratch, proj: &MapProjection, s: MapShape| {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let painter = ui.ctx().layer_painter(egui::LayerId::background());
-                paint_map_background(
-                    &painter,
-                    s,
-                    proj,
-                    Some(&coords),
-                    &textures,
-                    1.0,
-                    scratch,
-                );
+                paint_map_background(&painter, s, proj, Some(&coords), &textures, 1.0, scratch);
             });
             output.textures_delta.clear();
             output.shapes.len()
