@@ -15,9 +15,9 @@ use super::super::combat::{
 use super::super::hitbox::{EV_PLAYER_HIT, HIT_BODYSHOT};
 use super::super::ordnance::{
     self, ET_AIRSTRIKE_PLANE, ET_EVENTS, ET_ITEM, ET_MISSILE, EV_AIRSTRIKEMESSAGE, EV_ARTYMESSAGE,
-    EV_GENERAL_SOUND, EV_MISSILE_FALLING, EV_MISSILE_MISS, EV_OBITUARY, EV_PLAYER_REVIVE,
-    ITEM_HEALTH, MISSILE_PRESTEP_TIME_MS, PW_INVULNERABLE, TEMP_EVENT_LIFETIME_MS,
-    means_of_death as mods, ordnance_spec,
+    EV_GENERAL_SOUND, EV_MISSILE_FALLING, EV_MISSILE_MISS, EV_MISSILE_MISS_LARGE, EV_OBITUARY,
+    EV_PLAYER_REVIVE, ITEM_HEALTH, MISSILE_PRESTEP_TIME_MS, PW_INVULNERABLE,
+    TEMP_EVENT_LIFETIME_MS, means_of_death as mods, ordnance_spec,
 };
 use super::{
     NativeVehicleGameHost, TestBridge, UserCmd, custom_test_world, duel_test_world,
@@ -792,7 +792,7 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
                 && e.weapon == ordnance::WP_ARTY
                 && e.events.contains(&EV_MISSILE_FALLING)
         });
-        shell_seen |= has_event(&host, EV_MISSILE_MISS, ordnance::WP_ARTY);
+        shell_seen |= has_event(&host, EV_MISSILE_MISS_LARGE, ordnance::WP_ARTY);
     }
     assert!(spotter_seen, "spotter round should plant stationary smoke");
     assert!(
@@ -800,6 +800,32 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
         "barrage shells should fall with EV_MISSILE_FALLING"
     );
     assert!(shell_seen && host.ordnance.strikes.is_empty());
+
+    // Signals Lv3+ Field Ops: 66% charge bar cost and doubled (8-shell + 1 spotter) barrage,
+    // and leaning blocks calling artillery (`FireWeapon`).
+    if let Some(p) = host.players.get_mut(&2) {
+        p.stats.skill_levels[super::super::host::xp_stats::SK_SIGNALS] = 3;
+        p.pm_ps.class_weapon_time = t - 22_000; // > 66% of 30 s bar, < 100%
+        p.wire_ps.class_weapon_time = p.pm_ps.class_weapon_time;
+        p.pm_ps.leanf = 1.0;
+    }
+    host.ordnance.fire_support.axis_artillery = 0;
+    host.ordnance.fire_support.allied_artillery = 0;
+    host.call_artillery(2, t, bridge.collision_world());
+    assert!(
+        host.ordnance.strikes.is_empty(),
+        "leaning blocks calling artillery"
+    );
+    if let Some(p) = host.players.get_mut(&2) {
+        p.pm_ps.leanf = 0.0;
+    }
+    host.call_artillery(2, t, bridge.collision_world());
+    assert_eq!(
+        host.ordnance.strikes.len(),
+        9,
+        "Signals Lv3+ calls spotter round + 8 shells at 66% charge"
+    );
+    host.ordnance.strikes.clear();
 
     // A thrown smoke marker confirms at 1.5 s, plays HQ + jet sound, spawns an ET_AIRSTRIKE_PLANE
     // overhead, queues ten bombs perpendicular to the thrower -> marker line, and charges the

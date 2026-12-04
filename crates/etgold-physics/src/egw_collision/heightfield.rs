@@ -481,6 +481,58 @@ impl EgwHeightfieldCollider {
         )
     }
 
+    /// Visit every non-cutout terrain triangle overlapping `[mins, maxs]` (Z-up world space),
+    /// yielding `(vertices, surface_flags)` for decal projection and surface queries.
+    pub(super) fn for_each_triangle_in_box(
+        &self,
+        mins: Vec3,
+        maxs: Vec3,
+        mut visit: impl FnMut([Vec3; 3], u32),
+    ) {
+        if maxs.x < self.min_x
+            || mins.x > self.max_x
+            || maxs.y < self.min_y
+            || mins.y > self.max_y
+            || maxs.z < self.bottom_z
+            || mins.z > self.max_z
+        {
+            return;
+        }
+        let max_cx = self.width - 2;
+        let max_cy = self.height - 2;
+        let cx0 = (((mins.x - self.min_x) * self.inv_cell_dx).floor() as isize)
+            .clamp(0, max_cx as isize) as usize;
+        let cx1 = (((maxs.x - self.min_x) * self.inv_cell_dx).floor() as isize)
+            .clamp(0, max_cx as isize) as usize;
+        let cy0 = (((mins.y - self.min_y) * self.inv_cell_dy).floor() as isize)
+            .clamp(0, max_cy as isize) as usize;
+        let cy1 = (((maxs.y - self.min_y) * self.inv_cell_dy).floor() as isize)
+            .clamp(0, max_cy as isize) as usize;
+        for cy in cy0..=cy1 {
+            for cx in cx0..=cx1 {
+                if self.is_cell_cutout(cx, cy) {
+                    continue;
+                }
+                let v00 = self.vertex(cx, cy);
+                let v10 = self.vertex(cx + 1, cy);
+                let v01 = self.vertex(cx, cy + 1);
+                let v11 = self.vertex(cx + 1, cy + 1);
+                let tri_min_z = v00.z.min(v10.z).min(v01.z).min(v11.z);
+                let tri_max_z = v00.z.max(v10.z).max(v01.z).max(v11.z);
+                if tri_max_z < mins.z || tri_min_z > maxs.z {
+                    continue;
+                }
+                let flags = self.surface_flags_at_xy(
+                    v00.x + 0.5 * self.cell_dx,
+                    v00.y + 0.5 * self.cell_dy,
+                );
+                // Matches `triangle_height_at` and terrain quadtree `v00 -> v11` split.
+                visit([v00, v10, v11], flags);
+                visit([v00, v11, v01], flags);
+            }
+        }
+    }
+
     /// Exact triangulated surface height at world `(px, py)` matching the `v00 -> v11` quad split.
     fn triangle_height_at(&self, px: f32, py: f32) -> Option<f32> {
         if !(self.min_x..=self.max_x).contains(&px) || !(self.min_y..=self.max_y).contains(&py) {

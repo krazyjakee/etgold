@@ -256,6 +256,22 @@ impl EgwCollisionWorld {
     pub fn linked_entity(&self, entity_num: i32) -> Option<&LinkedEntity> {
         self.entities.get(entity_num)
     }
+
+    /// Visit every non-cutout terrain heightfield triangle overlapping `[mins, maxs]` in Z-up
+    /// world space, yielding `(vertices, surface_flags)` for decal projection.
+    pub fn for_each_terrain_triangle_in_box(
+        &self,
+        mins: Vec3,
+        maxs: Vec3,
+        mut visit: impl FnMut([Vec3; 3], u32),
+    ) {
+        if !mins.is_finite() || !maxs.is_finite() {
+            return;
+        }
+        for hf in &self.heightfields {
+            hf.for_each_triangle_in_box(mins, maxs, &mut visit);
+        }
+    }
 }
 
 impl CollisionWorld for EgwCollisionWorld {

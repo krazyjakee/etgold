@@ -10,9 +10,10 @@ use super::super::hitbox::{EV_PLAYER_HIT, HIT_BODYSHOT};
 use super::super::host::xp_stats::{SK_EXPLOSIVES_AND_CONSTRUCTION, SK_MILITARY_INTELLIGENCE};
 use super::super::objective_feedback::{DYNAMITE_DEFUSED, DYNAMITE_PLANTED};
 use super::super::ordnance::{
-    self, ARMORED_HULL_EXPLOSIVE_SCALE, EV_GRENADE_BOUNCE, EV_MISSILE_MISS, LiveOrdnance,
-    MAX_LANDMINES_PER_TEAM, MAX_ORDNANCE_PER_CLIENT, Motion, OrdnanceKind, OrdnanceSpec, Path,
-    PlayerBody, StrikeKind, dir_to_byte, means_of_death as mod_, temp_event_state,
+    self, ARMORED_HULL_EXPLOSIVE_SCALE, EV_GRENADE_BOUNCE, EV_MISSILE_MISS, EV_MISSILE_MISS_LARGE,
+    LiveOrdnance, MAX_LANDMINES_PER_TEAM, MAX_ORDNANCE_PER_CLIENT, Motion, OrdnanceKind,
+    OrdnanceSpec, Path, PlayerBody, StrikeKind, dir_to_byte, means_of_death as mod_,
+    temp_event_state,
 };
 use super::super::player::{PC_ENGINEER, WP_PLIERS};
 use super::super::{
@@ -364,7 +365,11 @@ impl NativeVehicleGameHost {
             Vec3::Z
         };
         let origin = pos + normal * 2.0;
-        let mut es = temp_event_state(0, origin, EV_MISSILE_MISS, dir_to_byte(normal));
+        let miss_event = match spec.kind {
+            OrdnanceKind::ArtilleryShell | OrdnanceKind::Spotter => EV_MISSILE_MISS_LARGE,
+            _ => EV_MISSILE_MISS,
+        };
+        let mut es = temp_event_state(0, origin, miss_event, dir_to_byte(normal));
         es.weapon = spec.weapon;
         es.client_num = owner;
         if self.ordnance.spawn_temp_event(es, level_time).is_none() {

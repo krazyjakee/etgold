@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use etgold_bsp::{BspMap, FaceType, TessellatedPatch};
+use etgold_physics::EgwCollisionWorld;
 use etgold_physics::contents::{CONTENTS_FOG, SURF_NODRAW, SURF_NOIMPACT, SURF_NOMARKS, SURF_SKY};
 use glam::{Vec2, Vec3};
 
@@ -356,6 +357,26 @@ pub fn project_mark(bsp: &BspMap, patches: &mut PatchCache, proj: &MarkProjector
     clipper.out
 }
 
+/// Projects `proj` onto the heightfield terrain triangles of an `.egw` world, draping
+/// explosion scorch marks and impacts smoothly over hills and slopes.
+#[must_use]
+pub fn project_egw_mark(egw: &EgwCollisionWorld, proj: &MarkProjector) -> MarkFragments {
+    let mut terrain_proj = *proj;
+    // Hills and ridges curve relative to the tangent plane across large blast radii; use a
+    // slightly deeper box than flat BSP walls so the downhill side of a scorch mark is not
+    // clipped away prematurely.
+    terrain_proj.depth = (proj.radius * 1.25).clamp(16.0, 96.0);
+    let mut clipper = MarkClipper::new(&terrain_proj);
+    let (mins, maxs) = (clipper.bounds_min, clipper.bounds_max);
+    egw.for_each_terrain_triangle_in_box(mins, maxs, |tri, surface_flags| {
+        if surface_flags & NO_MARK_SURFACES != 0 {
+            return;
+        }
+        clipper.add_triangle(tri);
+    });
+    clipper.out
+}
+
 /// Unclipped single quad for `proj` (no BSP loaded, or nothing received the mark).
 #[must_use]
 pub fn flat_mark(proj: &MarkProjector) -> MarkFragments {
@@ -446,5 +467,90 @@ mod tests {
         assert!(MarkProjector::new(Vec3::ZERO, Vec3::Z, 8.0, f32::NEG_INFINITY).is_none());
         assert!(MarkProjector::new(Vec3::ZERO, Vec3::Z, 0.0, 0.0).is_none());
         assert!(MarkProjector::new(Vec3::ZERO, Vec3::Z, -4.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn egw_mark_drapes_along_sloped_heightfield_hill() {
+        use etgold_bsp::{
+            EGW_FORMAT_VERSION, EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest,
+            EgwSunLight,
+        };
+        use etgold_physics::EgwHeightfieldData;
+
+        // 17x17 heightfield over [0, 512]^2 with a steady 0.5 slope along +X (z = 0.5 * x).
+        let res = 17_u32;
+        let min_z = 0.0_f32;
+        let max_z = 256.0_f32;
+        let mut samples = Vec::with_capacity((res * res) as usize);
+        for _gy in 0..res {
+            for gx in 0..res {
+                let norm = (gx as f32) / ((res - 1) as f32);
+                samples.push((norm * f32::from(u16::MAX)).round() as u16);
+            }
+        }
+        let tile = EgwHeightfieldTile {
+            origin_xy: [0.0, 0.0],
+            tile_size: 512.0,
+            resolution: res,
+            min_z,
+            max_z,
+            height_path: "maps/test/hill.ehf".to_owned(),
+            splat_path: None,
+            surface_flags: 0,
+            material_layers: Vec::new(),
+            layer_surface_flags: Vec::new(),
+        };
+        let data = EgwHeightfieldTileData {
+            width: res,
+            height: res,
+            min_z,
+            max_z,
+            samples,
+        };
+        let manifest = EgwManifest {
+            version: EGW_FORMAT_VERSION,
+            name: "hill_test".to_owned(),
+            world_mins: [0.0, 0.0, -64.0],
+            world_maxs: [512.0, 512.0, 512.0],
+            navmesh_path: None,
+            grass_mask_path: None,
+            entity_string: "{\n\"classname\" \"worldspawn\"\n}\n".to_owned(),
+            territory_links: Vec::new(),
+            interior_lightmaps: Vec::new(),
+            sun: EgwSunLight::default(),
+            probe_volume: None,
+            command_map: None,
+            tiles: vec![tile.clone()],
+            instances: Vec::new(),
+            collision_brushes: Vec::new(),
+            inline_models: Vec::new(),
+            portal_areas: Vec::new(),
+            bsp_prefabs: Vec::new(),
+            territories: Vec::new(),
+            materials: Vec::new(),
+            grass_layers: Vec::new(),
+        };
+        let egw =
+            EgwCollisionWorld::from_manifest(&manifest, vec![EgwHeightfieldData::new(tile, data)]);
+        let slope_normal = Vec3::new(-0.5, 0.0, 1.0).normalize();
+        let proj = MarkProjector::new(Vec3::new(256.0, 256.0, 128.0), slope_normal, 64.0, 0.0)
+            .expect("valid projector");
+        let mark = project_egw_mark(&egw, &proj);
+        assert!(
+            mark.triangle_count() >= 4,
+            "blast mark should span multiple terrain triangles, got {}",
+            mark.triangle_count()
+        );
+        for (&p, &n) in mark.positions.iter().zip(&mark.normals) {
+            let expected_z = 0.5 * p.x;
+            assert!(
+                (p.z - expected_z).abs() < 0.25,
+                "vertex {p:?} should lie on sloped terrain z={expected_z}"
+            );
+            assert!(
+                n.dot(slope_normal) > 0.999,
+                "normal {n:?} should align with slope {slope_normal:?}"
+            );
+        }
     }
 }

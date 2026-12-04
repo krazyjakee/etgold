@@ -221,7 +221,9 @@ pub fn compass_icon_draw_order(icon: &MapIcon) -> i32 {
         MapIconKind::Teammate
         | MapIconKind::FireteamMate
         | MapIconKind::Disguised
-        | MapIconKind::Revive => 3,
+        | MapIconKind::Revive
+        | MapIconKind::SpottedEnemy
+        | MapIconKind::EnemyVehicle => 3,
         _ if icon.priority >= MapIconPriority::Primary => 2,
         MapIconKind::SpawnFlag => 1,
         _ => 0,

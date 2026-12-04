@@ -17,7 +17,7 @@ use super::objectives::{
 };
 use super::{
     ET_CONSTRUCTIBLE_INDICATOR, ET_EXPLOSIVE_INDICATOR, ET_MISSILE, ET_PLAYER, ET_TANK_INDICATOR,
-    ET_TANK_INDICATOR_DEAD, MORTAR_HIT_ICON, PERS_TEAM,
+    ET_TANK_INDICATOR_DEAD, ET_VEHICLE, MORTAR_HIT_ICON, PERS_TEAM,
 };
 
 /// Kind of command map / compass icon.
@@ -29,6 +29,12 @@ pub enum MapIconKind {
     FireteamMate,
     /// Local player (arrow).
     LocalPlayer,
+    /// Enemy player seen by a teammate or actively spotted (`NATIVE_RADAR_CONTACT` /
+    /// `NATIVE_SPOTTED_ENEMY`).
+    SpottedEnemy,
+    /// Enemy vehicle seen by a teammate or actively spotted (`NATIVE_ENEMY_VEHICLE` /
+    /// `NATIVE_SPOTTED_VEHICLE`).
+    EnemyVehicle,
     /// Wounded teammate waiting for a medic (`ME_PLAYER_REVIVE`).
     Revive,
     /// Disguised covert ops (`ME_PLAYER_DISGUISED`).
@@ -66,7 +72,7 @@ impl MapIconKind {
             Self::Construct if axis => "gfx/limbo/cm_constaxis",
             Self::Construct => "gfx/limbo/cm_constallied",
             Self::Destruct => "gfx/limbo/cm_dynamite",
-            Self::Tank => "gfx/limbo/cm_churchill",
+            Self::Tank | Self::EnemyVehicle => "gfx/limbo/cm_churchill",
             Self::Landmine if axis => "sprites/landmine_axis",
             Self::Landmine => "sprites/landmine_allied",
             Self::Revive => "sprites/cm_medic_revive",
@@ -79,7 +85,12 @@ impl MapIconKind {
     #[must_use]
     pub const fn glyph(self) -> &'static str {
         match self {
-            Self::Teammate | Self::FireteamMate | Self::Disguised | Self::LocalPlayer => "",
+            Self::Teammate
+            | Self::FireteamMate
+            | Self::Disguised
+            | Self::LocalPlayer
+            | Self::SpottedEnemy => "",
+            Self::EnemyVehicle => "V",
             Self::Revive => "+",
             Self::ObjectiveCarrier | Self::Objective => "O",
             Self::Construct => "C",
@@ -97,9 +108,11 @@ impl MapIconKind {
     pub const fn size_factor(self) -> f32 {
         match self {
             Self::Teammate | Self::FireteamMate | Self::Disguised | Self::Revive => 1.0,
+            Self::SpottedEnemy => 1.15,
             Self::LocalPlayer => 1.4,
             Self::Landmine => 1.2,
             Self::ObjectiveCarrier => 1.5,
+            Self::EnemyVehicle => 1.8,
             // `MARKSIZE` 16 against the 5-unit automap icon.
             Self::MortarImpact | Self::MortarImpactOutOfMap => 3.2,
             _ => 2.4,
@@ -188,8 +201,8 @@ impl MapIcon {
 
 /// `entnfo` entry → icon kind for a viewer on `viewer_team` (spectators see both teams).
 /// Enemy entries and the local player (drawn separately) are skipped (`CG_DrawMap`). Native
-/// radar contacts ([`map_entity_type::NATIVE_RADAR_CONTACT`]) are enemy players drawn in their
-/// team's color.
+/// teammate-LOS / actively spotted enemy contacts (`NATIVE_RADAR_CONTACT`, `NATIVE_SPOTTED_ENEMY`,
+/// `NATIVE_ENEMY_VEHICLE`, `NATIVE_SPOTTED_VEHICLE`) are drawn in the enemy's team color.
 #[must_use]
 pub fn classify_map_entity(
     e: &MapEntityInfo,
@@ -197,8 +210,14 @@ pub fn classify_map_entity(
     local_client: i32,
 ) -> Option<MapIconKind> {
     let spectator = matches!(viewer_team, CgTeam::Spectator | CgTeam::Free);
-    if e.kind == map_entity_type::NATIVE_RADAR_CONTACT {
-        return Some(MapIconKind::Teammate);
+    match e.kind {
+        map_entity_type::NATIVE_RADAR_CONTACT | map_entity_type::NATIVE_SPOTTED_ENEMY => {
+            return Some(MapIconKind::SpottedEnemy);
+        }
+        map_entity_type::NATIVE_ENEMY_VEHICLE | map_entity_type::NATIVE_SPOTTED_VEHICLE => {
+            return Some(MapIconKind::EnemyVehicle);
+        }
+        _ => {}
     }
     if !spectator && e.team != viewer_team {
         return None;
@@ -240,6 +259,8 @@ pub struct LiveMapView {
     pub yaw: f32,
     /// Exact player origins / yaws: interpolated entities, else `tinfo`.
     pub players: HashMap<i32, (Vec3, Option<f32>)>,
+    /// Exact native drivable vehicle origins / hull yaws (`ET_VEHICLE`), keyed by entity number.
+    pub vehicles: HashMap<i32, (Vec3, f32)>,
     /// Live objective indicator entity positions (`ET_*_INDICATOR`), `(e_type, origin)`.
     pub indicators: Vec<(i32, Vec3)>,
     /// Live armed dynamite positions (`ET_MISSILE`, `WeaponId::Dynamite`, `effect1_time != 0`).
@@ -253,6 +274,7 @@ impl LiveMapView {
         let cg = &session.cgame;
         let ps = cg.prediction.predicted_player_state();
         self.players.clear();
+        self.vehicles.clear();
         self.indicators.clear();
         self.armed_dynamite.clear();
         self.players.extend(
@@ -266,6 +288,10 @@ impl LiveMapView {
                 ET_PLAYER => {
                     self.players
                         .insert(e.client_num, (e.origin, Some(e.angles.y)));
+                }
+                ET_VEHICLE => {
+                    self.vehicles
+                        .insert(e.number, (e.origin, e.state.apos.tr_base.y));
                 }
                 ET_EXPLOSIVE_INDICATOR
                 | ET_CONSTRUCTIBLE_INDICATOR
@@ -376,6 +402,24 @@ pub fn collect_map_icons_into(
                     }
                 }
             }
+            MapIconKind::SpottedEnemy => {
+                if let Some((origin, yaw)) = live.players.get(&e.data) {
+                    icon.world = origin.truncate();
+                    icon.yaw = yaw.or(icon.yaw);
+                }
+                if e.kind == map_entity_type::NATIVE_SPOTTED_ENEMY {
+                    icon.priority = MapIconPriority::Urgent;
+                }
+            }
+            MapIconKind::EnemyVehicle => {
+                if let Some(&(origin, yaw)) = live.vehicles.get(&e.data) {
+                    icon.world = origin.truncate();
+                    icon.yaw = Some(yaw);
+                }
+                if e.kind == map_entity_type::NATIVE_SPOTTED_VEHICLE {
+                    icon.priority = MapIconPriority::Urgent;
+                }
+            }
             MapIconKind::Construct
             | MapIconKind::Destruct
             | MapIconKind::Tank
@@ -439,7 +483,25 @@ pub fn collect_map_icons_into(
             && out[..n].iter().any(|existing| {
                 matches!(
                     existing.kind,
-                    MapIconKind::Construct
+                    MapIconKind::SpottedEnemy => {
+                if let Some((origin, yaw)) = live.players.get(&e.data) {
+                    icon.world = origin.truncate();
+                    icon.yaw = yaw.or(icon.yaw);
+                }
+                if e.kind == map_entity_type::NATIVE_SPOTTED_ENEMY {
+                    icon.priority = MapIconPriority::Urgent;
+                }
+            }
+            MapIconKind::EnemyVehicle => {
+                if let Some(&(origin, yaw)) = live.vehicles.get(&e.data) {
+                    icon.world = origin.truncate();
+                    icon.yaw = Some(yaw);
+                }
+                if e.kind == map_entity_type::NATIVE_SPOTTED_VEHICLE {
+                    icon.priority = MapIconPriority::Urgent;
+                }
+            }
+            MapIconKind::Construct
                         | MapIconKind::Destruct
                         | MapIconKind::Tank
                         | MapIconKind::Marker

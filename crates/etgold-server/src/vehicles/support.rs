@@ -77,9 +77,13 @@ const AIRSTRIKE_PLANE_PREROLL_MS: i32 = 1_200;
 const AIRSTRIKE_PLANE_TAIL_MS: i32 = 1_200;
 
 /// g_weapon.c:Weapon_Artillery / artillerySpotterThink fire mission. The spotter thinks 5 s after
-/// the call and drops the spotter round (`count = 5`: the spotter round, then four shells).
+/// the call and drops the spotter round (`count = 5`: the spotter round, then four shells, or
+/// eight shells at Signals level 3+).
 const ARTILLERY_SPOTTER_DELAY_MS: i32 = 5_000;
 const ARTILLERY_SHELLS: usize = 4;
+const ARTILLERY_SHELLS_SKILLED: usize = 8;
+/// Signals level 2+ reduces airstrike / artillery charge bar cost to 66% (`ReadyToCallArtillery`).
+const ARTILLERY_SKILLED_CHARGE_FRACTION: f32 = 0.66;
 /// Spotter round scatter (`crandom() * 50`, "to prevent spotter round assassinations") and shell
 /// scatter (`crandom() * 250`).
 const ARTILLERY_SPOTTER_SPREAD: f32 = 50.0;
@@ -635,6 +639,8 @@ impl NativeVehicleGameHost {
         let mut es = temp_event_state(0, origin, event, 0);
         es.density = density;
         es.client_num = owner;
+        // `G_GlobalClientEvent`: `effect1Time = 1` ("don't buffer" HQ voice-over).
+        es.effect1_time = 1;
         let _ = self.ordnance.spawn_single_client_event(es, owner, now);
     }
 
@@ -896,7 +902,7 @@ impl NativeVehicleGameHost {
     /// scatter): the first 5.95 s after the spotter round, each next one 2 s after the previous,
     /// every gap ±0.8 s. Each bomb falls from the sky for 750 ms.
     pub(super) fn call_artillery(&mut self, owner: i32, now: i32, world: &dyn CollisionWorld) {
-        let Some((eye, forward, team, class, charge_time)) = self
+        let Some((eye, forward, team, class, charge_time, leanf, signals_level)) = self
             .players
             .get(&owner)
             .filter(|p| !p.spectator && p.health > 0 && p.seat.is_none())
@@ -908,17 +914,24 @@ impl NativeVehicleGameHost {
                     p.team,
                     p.player_class,
                     p.pm_ps.class_weapon_time,
+                    p.pm_ps.leanf,
+                    p.stats.skill_levels[SK_SIGNALS],
                 )
             })
         else {
             return;
         };
-        if class != PC_FIELDOPS || forward == Vec3::ZERO || !eye.is_finite() {
+        if class != PC_FIELDOPS || leanf != 0.0 || forward == Vec3::ZERO || !eye.is_finite() {
             return;
         }
-        // ReadyToCallArtillery: `level.time - classWeaponTime > fieldopsChargeTime`.
+        // ReadyToCallArtillery: full fieldops bar, or 66% at Signals Lv 2+.
         let full_bar = self.team_charge_times(team).fieldops;
-        if now.saturating_sub(charge_time) <= full_bar {
+        let charge_cost = if signals_level >= 2 {
+            (full_bar as f32 * ARTILLERY_SKILLED_CHARGE_FRACTION) as i32
+        } else {
+            full_bar
+        };
+        if now.saturating_sub(charge_time) <= charge_cost {
             return;
         }
         if matches!(team, EntityTeam::Axis | EntityTeam::Allies)
@@ -933,7 +946,7 @@ impl NativeVehicleGameHost {
             eye + forward * ARTILLERY_RANGE,
             Vec3::ZERO,
             Vec3::ZERO,
-            ENTITYNUM_NONE,
+            owner,
             MASK_SHOT,
             false,
         );
@@ -946,7 +959,12 @@ impl NativeVehicleGameHost {
             self.send_hq_support_voice(owner, EV_ARTYMESSAGE, 1, now);
             return;
         }
-        if self.ordnance.strikes.len() + ARTILLERY_SHELLS + 1 > MAX_PENDING_STRIKES {
+        let shell_count = if signals_level >= 3 {
+            ARTILLERY_SHELLS_SKILLED
+        } else {
+            ARTILLERY_SHELLS
+        };
+        if self.ordnance.strikes.len() + shell_count + 1 > MAX_PENDING_STRIKES {
             // Server-wide cap on queued strikes (Native safety limit).
             self.hq_say(owner, "Fire Mission: ", "Insufficient fire support.");
             self.send_hq_support_voice(owner, EV_ARTYMESSAGE, 0, now);
@@ -957,18 +975,28 @@ impl NativeVehicleGameHost {
         self.hq_say(owner, "Fire Mission: ", "Firing for effect!");
         self.send_hq_support_voice(owner, EV_ARTYMESSAGE, 2, now);
         if let Some(p) = self.players.get_mut(&owner) {
-            p.pm_ps.class_weapon_time = now;
-            p.wire_ps.class_weapon_time = now;
+            let next_charge = if signals_level >= 2 {
+                let floor = now.saturating_sub(full_bar);
+                p.pm_ps
+                    .class_weapon_time
+                    .max(floor)
+                    .saturating_add(charge_cost)
+                    .min(now)
+            } else {
+                now
+            };
+            p.pm_ps.class_weapon_time = next_charge;
+            p.wire_ps.class_weapon_time = next_charge;
         }
 
         // The spotter round, then the shells: each launches from the sky when the spotter
         // thinks and lands `ARTILLERY_FALL_MS` later.
         let spotter_at = now.saturating_add(ARTILLERY_SPOTTER_DELAY_MS);
         let spotter_hit = self.artillery_drop_point(world, target, ARTILLERY_SPOTTER_SPREAD);
-        let mut shells = Vec::with_capacity(ARTILLERY_SHELLS);
+        let mut shells = Vec::with_capacity(shell_count);
         let mut at = spotter_at;
         let mut think_ms = ARTILLERY_SHELL_THINK_MS + ARTILLERY_SPOTTER_EXTRA_MS;
-        for _ in 0..ARTILLERY_SHELLS {
+        for _ in 0..shell_count {
             let jitter = (self.crandom() * ARTILLERY_JITTER_MS) as i32;
             at = at.saturating_add(think_ms + jitter);
             think_ms = ARTILLERY_SHELL_THINK_MS;

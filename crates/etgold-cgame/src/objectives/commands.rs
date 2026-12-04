@@ -50,9 +50,18 @@ pub mod map_entity_type {
     pub const TANK: i32 = 8;
     pub const TANK_DEAD: i32 = 9;
     pub const COMMANDMAP_MARKER: i32 = 10;
-    /// ETGold Native only: an enemy player revealed by a `radar_intel` map objective
+    /// ETGold Native only: an enemy player currently seen by a teammate
     /// (`kind x y yaw client`, listed in the enemy team's block). Stock servers never send it.
     pub const NATIVE_RADAR_CONTACT: i32 = 64;
+    /// ETGold Native only: an enemy player actively spotted by a teammate (`+activate` / `spot`)
+    /// (`kind x y yaw client`, listed in the enemy team's block).
+    pub const NATIVE_SPOTTED_ENEMY: i32 = 65;
+    /// ETGold Native only: an enemy vehicle currently seen by a teammate
+    /// (`kind x y yaw entity_num`, listed in the enemy team's block).
+    pub const NATIVE_ENEMY_VEHICLE: i32 = 66;
+    /// ETGold Native only: an enemy vehicle actively spotted by a teammate (`+activate` / `spot`)
+    /// (`kind x y yaw entity_num`, listed in the enemy team's block).
+    pub const NATIVE_SPOTTED_VEHICLE: i32 = 67;
 }
 
 /// Command map entity from `entnfo` (`CG_ParseMapEntity`).
