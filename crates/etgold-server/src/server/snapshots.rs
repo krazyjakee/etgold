@@ -336,7 +336,7 @@ impl super::DedicatedServer {
 
                 for (((rc_idx, obs_view), assembled), state) in valid_indices
                     .into_iter()
-                    .zip(observer_views.into_iter())
+                    .zip(observer_views)
                     .zip(assembled_list)
                     .zip(observer_states)
                 {
