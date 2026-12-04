@@ -245,7 +245,7 @@ fn doppler_turret_and_suspension_thump_behave_within_bounds() {
         [300.0, 0.0, 0.0],
     );
     assert!(approach > 1.01 && approach <= 1.045);
-    assert!(recede < 0.99 && recede >= 0.955);
+    assert!((0.955..0.99).contains(&recede));
     assert_eq!(
         doppler_pitch_factor([0.0; 3], [0.0; 3], [f32::NAN, 0.0, 0.0], [0.0; 3]),
         1.0
