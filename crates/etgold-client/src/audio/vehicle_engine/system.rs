@@ -3,14 +3,14 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
-use bevy_seedling::prelude::{
-    PlaybackSettings, SampleEffects, SamplePlayer, SpatialBasicNode, SpatialListener3D,
-};
+use bevy_seedling::prelude::{SpatialBasicNode, SpatialListener3D};
 use etgold_cgame::{CGameModule, decode_vehicle_def_id};
 use etgold_net::{ET_VEHICLE, VehicleNetState};
 use etgold_physics::shortest_deg_delta;
 
-use super::emitters::{spawn_vehicle_oneshot, sync_engine_emitters, sync_turret_emitters};
+use super::emitters::{
+    EmitterQuery, spawn_vehicle_oneshot, sync_engine_emitters, sync_turret_emitters,
+};
 use super::model::{
     EngineTickInput, EngineTuning, NATIVE_VEHICLE_ENGINE_RANGE, SOUND_VEHICLE_SUSPENSION_THUMP,
     SUSPENSION_THUMP_RANGE, VehicleLoopSpec, doppler_pitch_factor,
@@ -20,7 +20,7 @@ use super::state::{
     VehicleEngineFeed,
 };
 use crate::audio::channels::{NO_MUFFLE_CUTOFF_HZ, effective_range};
-use crate::audio::playback::{EmitterMuffleCutoff, SoundLoader};
+use crate::audio::playback::SoundLoader;
 use crate::audio::scripts::AudioRng;
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
@@ -80,15 +80,7 @@ pub fn update_vehicle_engine_audio(
             Without<MultiviewCamera>,
         ),
     >,
-    mut emitters: Query<
-        (
-            &mut Transform,
-            &mut PlaybackSettings,
-            &mut EmitterMuffleCutoff,
-            Option<&SampleEffects>,
-        ),
-        With<SamplePlayer>,
-    >,
+    mut emitters: EmitterQuery<'_, '_>,
     mut spatial_nodes: Query<&mut SpatialBasicNode>,
 ) {
     let dt = time
@@ -354,6 +346,8 @@ pub fn update_vehicle_engine_audio(
         } else {
             entry.spec.revup_path = sample.spec.revup_path;
             entry.spec.revdown_path = sample.spec.revdown_path;
+            entry.spec.start_path = sample.spec.start_path;
+            entry.spec.stop_path = sample.spec.stop_path;
             entry.spec.turret_stop_path = sample.spec.turret_stop_path;
             entry.spec.suspension_thump_path = sample.spec.suspension_thump_path;
         }
@@ -444,43 +438,56 @@ pub fn update_vehicle_engine_audio(
             &mut spatial_nodes,
         );
 
-        // Native transition one-shots (`revup` / `revdown`).
+        // Native engine one-shots: start-up / shutdown (falling back to the rev cues for custom
+        // engines without dedicated start/stop sounds) and throttle `revup` / `revdown`.
         let rev_pan = if sample.is_local_vehicle {
             mix.panning_threshold.min(0.25)
         } else {
             mix.panning_threshold
         };
-        if mix.trigger_revup
-            && let Some(path) = entry.spec.revup_path.as_deref()
-        {
+        let local = sample.is_local_vehicle;
+        let cue = if mix.trigger_start {
+            entry
+                .spec
+                .start_path
+                .as_deref()
+                .or(entry.spec.revup_path.as_deref())
+                .map(|p| (p, if local { 1.0 } else { 0.9 }, 8_000.0))
+        } else if mix.trigger_stop {
+            entry
+                .spec
+                .stop_path
+                .as_deref()
+                .or(entry.spec.revdown_path.as_deref())
+                .map(|p| (p, if local { 0.95 } else { 0.85 }, 6_500.0))
+        } else if mix.trigger_revup {
+            entry
+                .spec
+                .revup_path
+                .as_deref()
+                .map(|p| (p, if local { 0.8 } else { 0.7 }, 8_000.0))
+        } else if mix.trigger_revdown {
+            entry
+                .spec
+                .revdown_path
+                .as_deref()
+                .map(|p| (p, if local { 0.75 } else { 0.65 }, 6_500.0))
+        } else {
+            None
+        };
+        if let Some((path, volume, min_cutoff_hz)) = cue {
             spawn_vehicle_oneshot(
                 &mut commands,
                 &mut loader,
                 path,
                 pos_bevy,
-                if sample.is_local_vehicle { 0.95 } else { 0.85 },
+                volume,
                 sample.range,
                 rev_pan,
-                mix.muffle_cutoff_hz.max(8_000.0),
+                mix.muffle_cutoff_hz.max(min_cutoff_hz),
                 1.0,
                 listener_et,
-                sample.is_local_vehicle,
-            );
-        } else if mix.trigger_revdown
-            && let Some(path) = entry.spec.revdown_path.as_deref()
-        {
-            spawn_vehicle_oneshot(
-                &mut commands,
-                &mut loader,
-                path,
-                pos_bevy,
-                if sample.is_local_vehicle { 0.90 } else { 0.80 },
-                sample.range,
-                rev_pan,
-                mix.muffle_cutoff_hz.max(6_500.0),
-                1.0,
-                listener_et,
-                sample.is_local_vehicle,
+                local,
             );
         }
 

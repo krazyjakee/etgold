@@ -98,9 +98,14 @@ fn engine_fades_smoothly_on_start_idle_grace_and_shutdown() {
         doppler_factor: 1.0,
     };
 
-    // First frame ramps in smoothly from near zero and emits cold-start revup.
+    // First frame ramps in smoothly from near zero and emits the cold-start start-up cue (not a
+    // throttle rev cue).
     let first = model.tick(base);
-    assert!(first.trigger_revup, "cold start should fire revup");
+    assert!(
+        first.trigger_start,
+        "cold start should fire the start-up cue"
+    );
+    assert!(!first.trigger_revup && !first.trigger_stop);
     assert!(first.idle_gain > 0.0 && first.idle_gain < 0.2);
     assert!(!first.is_silent);
 
@@ -118,19 +123,90 @@ fn engine_fades_smoothly_on_start_idle_grace_and_shutdown() {
     assert!((model.envelope() - 1.0).abs() < 1e-4);
     assert!(!during_grace.is_silent);
 
-    // Past the 2.8 s grace window, revdown fires once and envelope fades smoothly to silence.
-    let mut saw_revdown = false;
+    // Past the 2.8 s grace window, the shutdown cue fires once and the envelope fades smoothly to
+    // silence.
+    let mut stop_cues = 0;
     let mut final_out = during_grace;
     for _ in 0..160 {
         final_out = model.tick(off);
-        if final_out.trigger_revdown {
-            saw_revdown = true;
+        if final_out.trigger_stop {
+            stop_cues += 1;
         }
+        assert!(
+            !final_out.trigger_start,
+            "shutdown must never fire a start-up cue"
+        );
     }
-    assert!(saw_revdown, "shutdown past grace window must fire revdown");
+    assert_eq!(
+        stop_cues, 1,
+        "shutdown past grace window must fire exactly one stop cue"
+    );
     assert!(final_out.is_silent);
     assert_eq!(final_out.idle_gain, 0.0);
     assert_eq!(final_out.move_gain, 0.0);
+}
+
+#[test]
+fn running_engine_fires_rev_cues_on_throttle_edges_but_not_start_stop() {
+    let mut truck = EngineAudioModel::new(VehicleAudioArchetype::Truck, false, 520);
+    let idle_in = EngineTickInput {
+        dt: 0.02,
+        active_demand: true,
+        destroyed: false,
+        speed_qu: 0.0,
+        yaw_rate_deg_per_sec: 0.0,
+        server_move_hint: None,
+        volume_scale: 1.0,
+        enclosed_first_person: false,
+        doppler_factor: 1.0,
+    };
+    // Cold start, then idle well past the post-start rev cooldown.
+    let mut starts = 0;
+    for _ in 0..120 {
+        let out = truck.tick(idle_in);
+        starts += usize::from(out.trigger_start);
+        assert!(
+            !out.trigger_revup && !out.trigger_revdown,
+            "idling must not rev"
+        );
+    }
+    assert_eq!(starts, 1);
+    let idle = truck.tick(idle_in);
+    assert!(idle.idle_gain > 0.35, "running engine idles audibly");
+
+    // Pull away hard (300 u/s^2): one revup, no start/stop, and the move layer takes over.
+    let mut revups = 0;
+    let mut speed = 0.0;
+    let mut driving = idle;
+    for _ in 0..160 {
+        speed += 6.0;
+        driving = truck.tick(EngineTickInput {
+            speed_qu: speed,
+            ..idle_in
+        });
+        revups += usize::from(driving.trigger_revup);
+        assert!(!driving.trigger_start && !driving.trigger_stop);
+    }
+    assert_eq!(
+        revups, 1,
+        "pulling away from idle must fire exactly one revup"
+    );
+    assert!(
+        driving.move_gain > driving.idle_gain,
+        "driving crossfades to the move loop"
+    );
+
+    // Lift off / stop abruptly under load: one revdown while the engine keeps running.
+    let mut revdowns = 0;
+    for _ in 0..30 {
+        let out = truck.tick(idle_in);
+        revdowns += usize::from(out.trigger_revdown);
+        assert!(!out.trigger_stop && !out.is_silent);
+    }
+    assert_eq!(
+        revdowns, 1,
+        "lifting off under load must fire exactly one revdown"
+    );
 }
 
 #[test]
@@ -514,6 +590,12 @@ track_or_tyre_loop = "sound/vehicles/halftrack/tracks_clatter.wav"
     let reg = VehicleDefRegistry::with_builtins();
     let tank_def = reg.get(VehicleDefId::TANK).expect("tank def");
     let tank_spec = reg.get_spec(VehicleDefId::TANK).expect("tank spec");
+    // Built-in tank / truck play the stock idle + move loops and stock start/stop cues.
+    let tank_loop = VehicleLoopSpec::for_definition(tank_def, tank_spec);
+    assert_eq!(tank_loop.idle_path, SOUND_TANK_IDLE);
+    assert_eq!(tank_loop.move_path.as_deref(), Some(SOUND_TANK_MOVE));
+    assert_eq!(tank_loop.start_path.as_deref(), Some(SOUND_TANK_START));
+    assert_eq!(tank_loop.stop_path.as_deref(), Some(SOUND_TANK_STOP));
     assert_eq!(
         EngineTuning::for_definition(tank_def, tank_spec),
         VehicleAudioArchetype::Tank.tuning()
@@ -526,6 +608,11 @@ track_or_tyre_loop = "sound/vehicles/halftrack/tracks_clatter.wav"
         EngineTuning::for_definition(truck_def, truck_spec),
         VehicleAudioArchetype::Truck.tuning()
     );
+    let truck_loop = VehicleLoopSpec::for_definition(truck_def, truck_spec);
+    assert_eq!(truck_loop.idle_path, SOUND_TRUCK_IDLE);
+    assert_eq!(truck_loop.move_path.as_deref(), Some(SOUND_TRUCK_MOVE));
+    assert_eq!(truck_loop.start_path.as_deref(), Some(SOUND_TRUCK_START));
+    assert_eq!(truck_loop.stop_path.as_deref(), Some(SOUND_TRUCK_STOP));
 
     // Custom wheeled jeep uses custom idle/move/revup/tyre paths + 540 u/s reference + gears.
     let jeep_def = VehicleDefinition::parse_toml(CUSTOM_JEEP_AUDIO_TOML).expect("jeep def");
@@ -550,6 +637,11 @@ track_or_tyre_loop = "sound/vehicles/halftrack/tracks_clatter.wav"
         jeep_loop.suspension_thump_path.as_deref(),
         Some("sound/vehicles/jeep/bump.wav")
     );
+    assert_eq!(
+        jeep_loop.start_path, None,
+        "custom engine falls back to its rev cues"
+    );
+    assert_eq!(jeep_loop.stop_path, None);
     assert_eq!(jeep_tuning.native_ref_speed, 540.0);
     assert_eq!(jeep_tuning.pivot_yaw_ref_deg_per_sec, 0.0);
     assert!(jeep_tuning.has_gears);
@@ -562,6 +654,8 @@ track_or_tyre_loop = "sound/vehicles/halftrack/tracks_clatter.wav"
     let ht_tuning = EngineTuning::for_definition(&ht_def, &ht_spec);
     assert_eq!(ht_loop.archetype, VehicleAudioArchetype::Tank);
     assert_eq!(ht_loop.idle_path, SOUND_TANK_IDLE);
+    assert_eq!(ht_loop.start_path.as_deref(), Some(SOUND_TANK_START));
+    assert_eq!(ht_loop.stop_path.as_deref(), Some(SOUND_TANK_STOP));
     assert_eq!(ht_loop.move_path.as_deref(), Some(SOUND_TANK_MOVE));
     assert_eq!(
         ht_loop.track_or_tyre_path.as_deref(),

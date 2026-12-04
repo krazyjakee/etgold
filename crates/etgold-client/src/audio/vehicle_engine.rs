@@ -11,8 +11,9 @@
 //!   Doppler shift via live `PlaybackSettings::speed`
 //! - Dynamic load-driven lowpass tone filtering, enclosed 1P cabin perspective warmth/narrowing,
 //!   and mild distance air-absorption via `SpatialBasicNode` + `EmitterMuffleCutoff`
-//! - Native transition one-shots (`revup`/`revdown`), turret hydraulic traverse audio, optional
-//!   track/tyre surface roll loops, and suspension landing thumps.
+//! - Native start-up / shutdown (`*_start` / `*_stop`) and throttle (`revup`/`revdown`)
+//!   one-shots, turret hydraulic traverse audio, optional track/tyre surface roll loops, and
+//!   suspension landing thumps, all on the dedicated `VehicleSpatialPool` voice pool.
 
 mod emitters;
 mod model;
@@ -23,12 +24,13 @@ mod tests;
 
 pub use model::{
     EngineAudioModel, EngineMixOutput, EngineTickInput, EngineTuning, NATIVE_VEHICLE_ENGINE_RANGE,
-    SOUND_TANK_IDLE, SOUND_TANK_MOVE, SOUND_TANK_REVDOWN, SOUND_TANK_REVUP, SOUND_TANK_TURRET_SPIN,
-    SOUND_TANK_TURRET_START, SOUND_TANK_TURRET_STOP, SOUND_TRUCK_IDLE, SOUND_TRUCK_MOVE,
-    SOUND_TRUCK_REVDOWN, SOUND_TRUCK_REVUP, SOUND_VEHICLE_SUSPENSION_THUMP, SUSPENSION_THUMP_RANGE,
-    SuspensionThumpModel, TURRET_AUDIO_RANGE, TurretAudioModel, TurretAudioOutput,
-    VehicleAudioArchetype, VehicleLoopSpec, VehicleRevCue, classify_vehicle_engine_loop,
-    classify_vehicle_rev_cue, doppler_pitch_factor, is_vehicle_engine_loop_path,
+    SOUND_TANK_IDLE, SOUND_TANK_MOVE, SOUND_TANK_REVDOWN, SOUND_TANK_REVUP, SOUND_TANK_START,
+    SOUND_TANK_STOP, SOUND_TANK_TURRET_SPIN, SOUND_TANK_TURRET_START, SOUND_TANK_TURRET_STOP,
+    SOUND_TRUCK_IDLE, SOUND_TRUCK_MOVE, SOUND_TRUCK_REVDOWN, SOUND_TRUCK_REVUP, SOUND_TRUCK_START,
+    SOUND_TRUCK_STOP, SOUND_VEHICLE_SUSPENSION_THUMP, SUSPENSION_THUMP_RANGE, SuspensionThumpModel,
+    TURRET_AUDIO_RANGE, TurretAudioModel, TurretAudioOutput, VehicleAudioArchetype,
+    VehicleLoopSpec, VehicleRevCue, classify_vehicle_engine_loop, classify_vehicle_rev_cue,
+    doppler_pitch_factor, is_vehicle_engine_loop_path,
 };
 pub use state::{
     ActiveVehicleEngine, ClassicEngineObservation, VehicleAudioKey, VehicleEngineAudio,

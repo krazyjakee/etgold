@@ -13,7 +13,7 @@ use super::model::{
     TurretAudioOutput,
 };
 use super::state::ActiveVehicleEngine;
-use crate::audio::buses::{EffectsSpatialPool, linear_to_seedling_volume, spatial_sample_priority};
+use crate::audio::buses::{VehicleSpatialPool, linear_to_seedling_volume, spatial_sample_priority};
 use crate::audio::channels::{
     audible_cutoff_distance, et_local_vehicle_distance_attenuation,
     et_vehicle_distance_attenuation, et_vehicle_spatial_node,
@@ -27,12 +27,59 @@ use crate::render::coords::bevy_to_et_pos;
 const VEHICLE_STOP_HYSTERESIS: f32 = 1.12;
 /// Gain floor below which a spatial emitter's volume is updated only when it crosses silence.
 const GAIN_UPDATE_EPS: f32 = 1e-3;
+/// Voice priority of every emitter belonging to the vehicle the local player is seated in.
+const LOCAL_VEHICLE_PRIORITY: SamplePriority = SamplePriority(100);
+/// Nominal gain used to rank turret traverse loops against engine loops in the vehicle pool.
+const TURRET_NOMINAL_GAIN: f32 = 0.6;
+/// Priority drift that triggers re-inserting an emitter's [`SamplePriority`].
+const PRIORITY_UPDATE_STEP: i32 = 5;
+
+/// Live vehicle sample-player emitters whose transform, playback speed, muffling and spatial
+/// effect node are driven every frame (voice priority is re-inserted when it drifts, since
+/// [`SamplePriority`] is an immutable component).
+pub(crate) type EmitterQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Transform,
+        &'static mut PlaybackSettings,
+        &'static mut EmitterMuffleCutoff,
+        &'static SamplePriority,
+        Option<&'static SampleEffects>,
+    ),
+    With<SamplePlayer>,
+>;
+
+/// Voice priority for a continuous vehicle emitter: maximal for the local player's own vehicle,
+/// otherwise from listener distance at the layer's *nominal* gain. The live gain is deliberately
+/// not used: it is ~0 on the frame an engine cold-starts (fade-in envelope), which would rank a
+/// running engine below every other voice for its whole lifetime.
+#[must_use]
+pub(super) fn loop_priority(
+    is_local_vehicle: bool,
+    dist_et: Option<f32>,
+    range: f32,
+    nominal_gain: f32,
+) -> SamplePriority {
+    if is_local_vehicle {
+        return LOCAL_VEHICLE_PRIORITY;
+    }
+    let nominal = if nominal_gain.is_finite() {
+        nominal_gain.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    dist_et
+        .map(|d| spatial_sample_priority(d, range, nominal))
+        .unwrap_or(SamplePriority(50))
+}
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_vehicle_loop_emitter(
     commands: &mut Commands,
     handle: Handle<AudioSample>,
     pos: Vec3,
+    gain: f32,
     range: f32,
     panning_threshold: f32,
     cutoff_hz: f32,
@@ -49,14 +96,16 @@ fn spawn_vehicle_loop_emitter(
         settings = settings.with_play_from(PlayFrom::Seconds(start_offset_secs));
     }
     let transform = Transform::from_translation(pos);
-    // Spawn at volume 0.0 so Firewheel smoothly ramps up from silence with zero start click.
+    // Spawn at the layer's current gain so the loop is audible from its first block even before
+    // any per-frame parameter update reaches the pooled voice. Starting at a random playhead
+    // makes Firewheel's sampler declicker fade the voice in, so this never clicks.
     let effects = sample_effects![(
-        et_vehicle_spatial_node(range, 0.0, panning_threshold, cutoff_hz, is_local_vehicle),
+        et_vehicle_spatial_node(range, gain, panning_threshold, cutoff_hz, is_local_vehicle),
         SpatialScale(Vec3::ONE),
     )];
     commands
         .spawn((
-            EffectsSpatialPool,
+            VehicleSpatialPool,
             transform,
             player,
             settings,
@@ -91,7 +140,7 @@ pub(super) fn spawn_vehicle_oneshot(
         return;
     };
     let priority = if is_local_vehicle {
-        SamplePriority(100)
+        LOCAL_VEHICLE_PRIORITY
     } else {
         listener_et
             .filter(|_| pos.is_finite())
@@ -112,7 +161,7 @@ pub(super) fn spawn_vehicle_oneshot(
         SpatialScale(Vec3::ONE),
     )];
     commands.spawn((
-        EffectsSpatialPool,
+        VehicleSpatialPool,
         transform,
         player,
         settings,
@@ -135,6 +184,7 @@ fn random_loop_phase_secs(loader: &mut SoundLoader<'_>, rng: &mut AudioRng, path
 
 #[allow(clippy::too_many_arguments)]
 fn update_emitter_params(
+    commands: &mut Commands,
     entity: Entity,
     pos: Vec3,
     gain: f32,
@@ -143,20 +193,20 @@ fn update_emitter_params(
     panning_threshold: f32,
     cutoff_hz: f32,
     is_local_vehicle: bool,
-    emitters: &mut Query<
-        (
-            &mut Transform,
-            &mut PlaybackSettings,
-            &mut EmitterMuffleCutoff,
-            Option<&SampleEffects>,
-        ),
-        With<SamplePlayer>,
-    >,
+    priority: SamplePriority,
+    emitters: &mut EmitterQuery<'_, '_>,
     spatial_nodes: &mut Query<&mut SpatialBasicNode>,
 ) -> bool {
-    let Ok((mut tf, mut settings, mut muffle, effects)) = emitters.get_mut(entity) else {
+    let Ok((mut tf, mut settings, mut muffle, current_priority, effects)) =
+        emitters.get_mut(entity)
+    else {
         return false;
     };
+    if (current_priority.0 - priority.0).abs() >= PRIORITY_UPDATE_STEP
+        || (current_priority.0 != priority.0 && priority == LOCAL_VEHICLE_PRIORITY)
+    {
+        commands.entity(entity).insert(priority);
+    }
     if pos.is_finite() && tf.translation != pos {
         tf.translation = pos;
     }
@@ -206,15 +256,7 @@ pub(super) fn sync_engine_emitters(
     is_local_vehicle: bool,
     loader: &mut SoundLoader<'_>,
     rng: &mut AudioRng,
-    emitters: &mut Query<
-        (
-            &mut Transform,
-            &mut PlaybackSettings,
-            &mut EmitterMuffleCutoff,
-            Option<&SampleEffects>,
-        ),
-        With<SamplePlayer>,
-    >,
+    emitters: &mut EmitterQuery<'_, '_>,
     spatial_nodes: &mut Query<&mut SpatialBasicNode>,
 ) {
     if mix.is_silent {
@@ -236,13 +278,7 @@ pub(super) fn sync_engine_emitters(
         return;
     }
 
-    let priority = if is_local_vehicle {
-        SamplePriority(100)
-    } else {
-        dist_et
-            .map(|d| spatial_sample_priority(d, range, mix.idle_gain.max(mix.move_gain)))
-            .unwrap_or_default()
-    };
+    let priority = loop_priority(is_local_vehicle, dist_et, range, entry.last_volume_scale);
     let effective_pan = if is_local_vehicle {
         mix.panning_threshold.min(0.25)
     } else {
@@ -263,6 +299,7 @@ pub(super) fn sync_engine_emitters(
             mix.idle_speed
         };
         if !update_emitter_params(
+            commands,
             idle_ent,
             pos_bevy,
             gain,
@@ -271,6 +308,7 @@ pub(super) fn sync_engine_emitters(
             effective_pan,
             mix.muffle_cutoff_hz,
             is_local_vehicle,
+            priority,
             emitters,
             spatial_nodes,
         ) {
@@ -280,10 +318,16 @@ pub(super) fn sync_engine_emitters(
     if entry.handles.idle.is_none() && !entry.handles.idle_missing {
         if let Some(handle) = loader.load(&entry.spec.idle_path) {
             let phase = random_loop_phase_secs(loader, rng, &entry.spec.idle_path);
+            let gain = if idle_single_layer {
+                mix.single_gain
+            } else {
+                mix.idle_gain
+            };
             let ent = spawn_vehicle_loop_emitter(
                 commands,
                 handle,
                 pos_bevy,
+                gain,
                 range,
                 effective_pan,
                 mix.muffle_cutoff_hz,
@@ -313,6 +357,7 @@ pub(super) fn sync_engine_emitters(
         };
         if let Some(move_ent) = entry.handles.move_layer
             && !update_emitter_params(
+                commands,
                 move_ent,
                 pos_bevy,
                 move_gain,
@@ -321,6 +366,7 @@ pub(super) fn sync_engine_emitters(
                 effective_pan,
                 mix.muffle_cutoff_hz,
                 is_local_vehicle,
+                priority,
                 emitters,
                 spatial_nodes,
             )
@@ -334,6 +380,7 @@ pub(super) fn sync_engine_emitters(
                     commands,
                     handle,
                     pos_bevy,
+                    move_gain,
                     range,
                     effective_pan,
                     mix.muffle_cutoff_hz,
@@ -357,6 +404,7 @@ pub(super) fn sync_engine_emitters(
     {
         if let Some(roll_ent) = entry.handles.track_or_tyre
             && !update_emitter_params(
+                commands,
                 roll_ent,
                 pos_bevy,
                 mix.surface_roll_gain,
@@ -365,6 +413,7 @@ pub(super) fn sync_engine_emitters(
                 effective_pan,
                 mix.muffle_cutoff_hz,
                 is_local_vehicle,
+                priority,
                 emitters,
                 spatial_nodes,
             )
@@ -378,6 +427,7 @@ pub(super) fn sync_engine_emitters(
                     commands,
                     handle,
                     pos_bevy,
+                    mix.surface_roll_gain,
                     range,
                     effective_pan,
                     mix.muffle_cutoff_hz,
@@ -406,15 +456,7 @@ pub(super) fn sync_turret_emitters(
     is_local_vehicle: bool,
     loader: &mut SoundLoader<'_>,
     rng: &mut AudioRng,
-    emitters: &mut Query<
-        (
-            &mut Transform,
-            &mut PlaybackSettings,
-            &mut EmitterMuffleCutoff,
-            Option<&SampleEffects>,
-        ),
-        With<SamplePlayer>,
-    >,
+    emitters: &mut EmitterQuery<'_, '_>,
     spatial_nodes: &mut Query<&mut SpatialBasicNode>,
 ) {
     if turret_out.trigger_stop {
@@ -456,8 +498,15 @@ pub(super) fn sync_turret_emitters(
         return;
     }
 
+    let priority = loop_priority(
+        is_local_vehicle,
+        dist_et,
+        TURRET_AUDIO_RANGE,
+        TURRET_NOMINAL_GAIN,
+    );
     if let Some(spin_ent) = entry.handles.turret_spin
         && !update_emitter_params(
+            commands,
             spin_ent,
             pos_bevy,
             turret_out.spin_gain,
@@ -466,6 +515,7 @@ pub(super) fn sync_turret_emitters(
             panning_threshold,
             cutoff_hz,
             is_local_vehicle,
+            priority,
             emitters,
             spatial_nodes,
         )
@@ -480,17 +530,11 @@ pub(super) fn sync_turret_emitters(
             .unwrap_or(SOUND_TANK_TURRET_SPIN);
         if let Some(handle) = loader.load(spin_path) {
             let phase = random_loop_phase_secs(loader, rng, spin_path);
-            let priority = if is_local_vehicle {
-                SamplePriority(95)
-            } else {
-                dist_et
-                    .map(|d| spatial_sample_priority(d, TURRET_AUDIO_RANGE, turret_out.spin_gain))
-                    .unwrap_or_default()
-            };
             let ent = spawn_vehicle_loop_emitter(
                 commands,
                 handle,
                 pos_bevy,
+                turret_out.spin_gain,
                 TURRET_AUDIO_RANGE,
                 panning_threshold,
                 cutoff_hz,

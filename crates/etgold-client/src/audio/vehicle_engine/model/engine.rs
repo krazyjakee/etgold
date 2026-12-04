@@ -30,6 +30,17 @@ const CLASSIC_HANDOFF_GRACE_SECS: f32 = 0.22;
 
 /// Minimum cooldown (seconds) between synthesized `revup` / `revdown` transition cues.
 const REV_CUE_COOLDOWN_SECS: f32 = 2.8;
+/// Minimum spacing (seconds) between engine start-up and shutdown one-shots, so a quick
+/// exit/re-board never stacks a start cue on top of a still-ringing stop cue.
+const START_STOP_COOLDOWN_SECS: f32 = 1.0;
+/// Throttle load target that counts as "pulling away" for a synthesized `revup`.
+const REVUP_LOAD_TARGET: f32 = 0.4;
+/// Smoothed load below which the engine is considered at idle for a `revup` edge.
+const REVUP_FROM_LOAD: f32 = 0.2;
+/// Smoothed load above which lifting off the throttle fires a synthesized `revdown`.
+const REVDOWN_FROM_LOAD: f32 = 0.45;
+/// Throttle load target that counts as "lifted off" for a synthesized `revdown`.
+const REVDOWN_LOAD_TARGET: f32 = 0.1;
 
 /// 4-speed simulated truck gearbox upper speed fractions (`0..=1`).
 const TRUCK_GEAR_MAX: [f32; 4] = [0.26, 0.50, 0.76, 1.00];
@@ -82,9 +93,13 @@ pub struct EngineMixOutput {
     pub muffle_cutoff_hz: f32,
     /// Spatial stereo panning threshold (`0.25` enclosed 1P cabin, `1.0` exterior).
     pub panning_threshold: f32,
-    /// Whether to fire a `revup` one-shot this frame (Native vehicles only).
+    /// Whether to fire the engine start-up one-shot this frame (cold start; Native only).
+    pub trigger_start: bool,
+    /// Whether to fire the engine shutdown one-shot this frame (power cut; Native only).
+    pub trigger_stop: bool,
+    /// Whether to fire a `revup` one-shot this frame (throttle stab from idle; Native only).
     pub trigger_revup: bool,
-    /// Whether to fire a `revdown` one-shot this frame (Native vehicles only).
+    /// Whether to fire a `revdown` one-shot this frame (lifting off under load; Native only).
     pub trigger_revdown: bool,
     /// `true` once the engine has faded completely silent and can despawn its emitters.
     pub is_silent: bool,
@@ -122,6 +137,8 @@ pub struct EngineAudioModel {
     lope_seed: f32,
     /// Cooldown (seconds) before emitting another synthesized `revup` / `revdown` cue.
     rev_cooldown_secs: f32,
+    /// Cooldown (seconds) before emitting another start-up / shutdown cue.
+    start_stop_cooldown_secs: f32,
     /// Transient impulse added when a classic map script fires `revup` / `revdown`.
     script_rev_nudge: f32,
     /// Previous frame's effective running state for transition cue edge detection.
@@ -169,6 +186,7 @@ impl EngineAudioModel {
             lope_clock: 0.0,
             lope_seed,
             rev_cooldown_secs: 0.0,
+            start_stop_cooldown_secs: 0.0,
             script_rev_nudge: 0.0,
             was_running: false,
         }
@@ -257,6 +275,7 @@ impl EngineAudioModel {
         };
 
         self.rev_cooldown_secs = (self.rev_cooldown_secs - dt).max(0.0);
+        self.start_stop_cooldown_secs = (self.start_stop_cooldown_secs - dt).max(0.0);
         self.shift_dip_secs = (self.shift_dip_secs - dt).max(0.0);
         self.lope_clock = (self.lope_clock + dt) % 10_000.0;
         self.script_rev_nudge *= (-2.2 * dt).exp();
@@ -349,6 +368,7 @@ impl EngineAudioModel {
         } else {
             0.0
         };
+        let prev_load = self.load;
         self.load = smooth_asym(
             self.load,
             raw_load_target,
@@ -470,20 +490,38 @@ impl EngineAudioModel {
             1.0
         };
 
-        // Synthesized transition cues for Native vehicles only (classic scripts play their own).
-        // `tank_revup.wav` / `truck_revup.wav` are engine startup cues — only fire on genuine
-        // cold start from off, never repeatedly on stop-and-go driving while already running.
+        // Synthesized cues for Native vehicles only (classic map scripts play their own):
+        // - cold start from off -> start-up one-shot (`*_start.wav`), shutdown after the idle
+        //   grace -> shutdown one-shot (`*_stop.wav`);
+        // - while running, a throttle stab from idle -> `revup`, lifting off under load ->
+        //   `revdown` (rate-limited so stop-and-go driving never spams them).
+        let mut trigger_start = false;
+        let mut trigger_stop = false;
         let mut trigger_revup = false;
         let mut trigger_revdown = false;
-        if !self.is_classic && !input.destroyed && self.rev_cooldown_secs <= 0.0 {
+        if !self.is_classic && !input.destroyed {
             let cold_start = engine_powered && !self.was_running && prev_envelope < 0.08;
             let shutting_down = !engine_powered && self.was_running && prev_envelope > 0.45;
-            if cold_start {
-                trigger_revup = true;
-                self.rev_cooldown_secs = REV_CUE_COOLDOWN_SECS;
-            } else if shutting_down {
-                trigger_revdown = true;
-                self.rev_cooldown_secs = REV_CUE_COOLDOWN_SECS;
+            if cold_start || shutting_down {
+                if self.start_stop_cooldown_secs <= 0.0 {
+                    trigger_start = cold_start;
+                    trigger_stop = shutting_down;
+                    self.start_stop_cooldown_secs = START_STOP_COOLDOWN_SECS;
+                }
+                // Never follow a start/stop cue with a rev cue straight away.
+                self.rev_cooldown_secs = self.rev_cooldown_secs.max(REV_CUE_COOLDOWN_SECS * 0.5);
+            } else if engine_powered
+                && self.was_running
+                && prev_envelope > 0.9
+                && self.rev_cooldown_secs <= 0.0
+            {
+                if raw_load_target >= REVUP_LOAD_TARGET && prev_load < REVUP_FROM_LOAD {
+                    trigger_revup = true;
+                    self.rev_cooldown_secs = REV_CUE_COOLDOWN_SECS;
+                } else if raw_load_target <= REVDOWN_LOAD_TARGET && prev_load > REVDOWN_FROM_LOAD {
+                    trigger_revdown = true;
+                    self.rev_cooldown_secs = REV_CUE_COOLDOWN_SECS;
+                }
             }
         }
         self.was_running = engine_powered;
@@ -500,6 +538,8 @@ impl EngineAudioModel {
             surface_roll_speed,
             muffle_cutoff_hz,
             panning_threshold,
+            trigger_start,
+            trigger_stop,
             trigger_revup,
             trigger_revdown,
             is_silent,
