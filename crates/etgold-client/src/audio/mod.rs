@@ -11,6 +11,7 @@ pub mod announcer;
 pub mod buses;
 pub mod cache;
 pub mod channels;
+pub mod distant;
 pub mod music;
 pub mod playback;
 pub mod reverb;
@@ -89,6 +90,7 @@ impl Plugin for EtAudioPlugin {
         .init_resource::<LoopingEntitySounds>()
         .init_resource::<VehicleEngineFeed>()
         .init_resource::<VehicleEngineAudio>()
+        .init_resource::<distant::DistantAudio>()
         .init_resource::<ChannelSounds>()
         .init_resource::<BufferedSoundScripts>()
         .init_resource::<SoundEntityOrigins>()
@@ -171,6 +173,10 @@ impl Plugin for EtAudioPlugin {
                 buses::sync_underwater_audio_filter
                     .after(crate::render::fog::update_underwater_system),
                 vehicle_engine::update_vehicle_engine_audio
+                    .after(crate::bridge::net_loop::route_cgame_output_system)
+                    .after(crate::bridge::world::sync_live_camera_system)
+                    .before(TransformSystems::Propagate),
+                distant::update_distant_audio
                     .after(crate::bridge::net_loop::route_cgame_output_system)
                     .after(crate::bridge::world::sync_live_camera_system)
                     .before(TransformSystems::Propagate),
