@@ -1234,7 +1234,20 @@ fn spawn_loadouts_follow_team_and_class_tables() {
         Some(WP_THOMPSON)
     );
 
-    let mut t = 0;
+    // `PMF_RESPAWNED` (bg_pmove): a fresh spawn ignores weapon changes until one command
+    // carries the current weapon with attack released, as a real client sends after spawning.
+    let mut t = 50;
+    let current = host.client_player_state(0).weapon as u8;
+    think(
+        &mut host,
+        &mut bridge,
+        0,
+        UserCmd {
+            server_time: t,
+            weapon: current,
+            ..Default::default()
+        },
+    );
     for _ in 0..40 {
         t += 50;
         think(
