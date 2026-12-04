@@ -12,6 +12,8 @@
 pub mod command_map;
 pub mod convert;
 pub(crate) mod glb;
+pub mod init_world;
+pub mod loose;
 pub mod manifest;
 pub mod noise;
 pub mod pbr;
@@ -34,6 +36,11 @@ use etgold_models::{GlbLimits, GlbScene, Md3Limits};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipWriter};
 
+pub use init_world::{InitWorldReport, init_world};
+pub use loose::{
+    LooseBuildReport, ValidationReport, WorldBudgetReport, build_pack_loose, validate_pack_report,
+    watch_packs_loose,
+};
 pub use manifest::{Manifest, PackManifest, WorldSpec};
 pub use world_pack::build_terrain_preview_for_pack;
 
@@ -327,14 +334,8 @@ fn collect_classic_src(
     Ok(())
 }
 
-/// Builds the pack in `pack_dir` into `<out_dir>/<name>_v<version>.pk3`.
-///
-/// When `pack.toml` defines a `[world]` table, compiles the ETGold World (`.egw`) pipeline and
-/// keeps runtime `.glb` props under `src/`. Otherwise builds a classic `[[model]]` mod pack.
-///
-/// # Errors
-/// [`ModkitError`] describing the first problem; nothing is written on error.
-pub fn build_pack(pack_dir: &Path, out_dir: &Path) -> Result<BuildReport, ModkitError> {
+/// Parses `pack.toml` and assembles all `.pk3` / loose entries for `pack_dir`.
+pub(crate) fn assemble_pack_contents(pack_dir: &Path) -> Result<(Manifest, Contents), ModkitError> {
     let manifest_path = pack_dir.join(MANIFEST_FILE);
     let text = fs::read_to_string(&manifest_path).map_err(io_err(&manifest_path))?;
     let manifest = Manifest::parse(&text, &manifest_path)?;
@@ -364,6 +365,24 @@ pub fn build_pack(pack_dir: &Path, out_dir: &Path) -> Result<BuildReport, Modkit
         }
         contents
     };
+    Ok((manifest, contents))
+}
+
+/// Builds the pack in `pack_dir` into `<out_dir>/<name>_v<version>.pk3`.
+///
+/// When `pack.toml` defines a `[world]` table, compiles the ETGold World (`.egw`) pipeline and
+/// keeps runtime `.glb` props under `src/`. Otherwise builds a classic `[[model]]` mod pack.
+///
+/// # Errors
+/// [`ModkitError`] describing the first problem; nothing is written on error.
+pub fn build_pack(pack_dir: &Path, out_dir: &Path) -> Result<BuildReport, ModkitError> {
+    let (manifest, contents) = assemble_pack_contents(pack_dir)?;
+    let pack = &manifest.pack;
+    if let Some(world) = &manifest.world
+        && let Ok(budget) = loose::analyze_world_budget(&world.map, &contents)
+    {
+        tracing::info!("\n{budget}");
+    }
 
     fs::create_dir_all(out_dir).map_err(io_err(out_dir))?;
     let pk3 = out_dir.join(format!("{}_v{}.pk3", pack.name, pack.version));

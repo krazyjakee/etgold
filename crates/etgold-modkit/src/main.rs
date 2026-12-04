@@ -5,12 +5,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-etgold-modkit - build and validate ETGold mod packs and world packs
+etgold-modkit - build, validate, and scaffold ETGold mod packs and world packs
 
 USAGE:
     etgold-modkit build [OPTIONS] --out <DIR> <PACK_DIR>...
+    etgold-modkit build --loose <OUT_DIR> [--watch] <PACK_DIR>...
     etgold-modkit validate <PACK_DIR>...
     etgold-modkit terrain-preview [OPTIONS] --out <PATH.GLB> <PACK_DIR>
+    etgold-modkit init-world [--force] <DIR>
 
 ARGS:
     <PACK_DIR>...       Pack directories, each holding a pack.toml and a src/ tree (classic
@@ -19,13 +21,16 @@ ARGS:
 
 OPTIONS:
     -o, --out <PATH>    Output directory (for 'build') or output .glb file (for 'terrain-preview')
+    --loose <OUT_DIR>   Write compiled files directly into <OUT_DIR> without ZIP compression
+    -w, --watch         Poll for edits and incrementally rebuild (requires --loose)
     -r, --resolution <N>
                         Max vertices per tile axis for 'terrain-preview' (default 129, 2..=1025)
+    -f, --force         Allow 'init-world' to write into a non-empty directory
     -h, --help          Print this help
     -V, --version       Print the version
 
-Diagnostics go to stderr (RUST_LOG controls verbosity); written pk3 / preview / validated paths go
-to stdout. See mods/README.md for the pack.toml reference.";
+Diagnostics and budget reports go to stderr (RUST_LOG controls verbosity); written paths go to
+stdout. See mods/README.md and docs/modding/world-authoring.md for the pack.toml reference.";
 
 /// Parsed CLI command.
 #[derive(Debug, PartialEq, Eq)]
@@ -34,6 +39,11 @@ enum Command {
         packs: Vec<PathBuf>,
         out: PathBuf,
     },
+    BuildLoose {
+        packs: Vec<PathBuf>,
+        out: PathBuf,
+        watch: bool,
+    },
     Validate {
         packs: Vec<PathBuf>,
     },
@@ -41,6 +51,10 @@ enum Command {
         pack: PathBuf,
         out: PathBuf,
         resolution: Option<u32>,
+    },
+    InitWorld {
+        dir: PathBuf,
+        force: bool,
     },
 }
 
@@ -79,16 +93,49 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Command::BuildLoose { packs, out, watch } => {
+            if watch {
+                let interval = etgold_modkit::loose::DEFAULT_WATCH_POLL_INTERVAL;
+                if let Err(err) = etgold_modkit::watch_packs_loose(&packs, &out, interval) {
+                    tracing::error!("{err}");
+                    return ExitCode::FAILURE;
+                }
+            } else {
+                for pack in &packs {
+                    match etgold_modkit::build_pack_loose(pack, &out) {
+                        Ok(report) => {
+                            tracing::info!(
+                                pack = %pack.display(),
+                                written = report.written,
+                                skipped = report.skipped,
+                                "wrote loose directory"
+                            );
+                            if let Some(budget) = &report.world_budget {
+                                eprintln!("{budget}");
+                            }
+                            println!("{}", report.out_dir.display());
+                        }
+                        Err(err) => {
+                            tracing::error!(pack = %pack.display(), "{err}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+            }
+        }
         Command::Validate { packs } => {
             for pack in &packs {
-                match etgold_modkit::validate_pack(pack) {
-                    Ok(manifest) => {
+                match etgold_modkit::validate_pack_report(pack) {
+                    Ok(report) => {
                         tracing::info!(
-                            pack = manifest.pack.name,
-                            version = manifest.pack.version,
-                            world = manifest.world.is_some(),
+                            pack = report.manifest.pack.name,
+                            version = report.manifest.pack.version,
+                            world = report.manifest.world.is_some(),
                             "manifest and assets valid"
                         );
+                        if let Some(budget) = &report.world_budget {
+                            eprintln!("{budget}");
+                        }
                         println!("{}", pack.display());
                     }
                     Err(err) => {
@@ -109,6 +156,20 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         },
+        Command::InitWorld { dir, force } => match etgold_modkit::init_world(&dir, force) {
+            Ok(report) => {
+                tracing::info!(
+                    map = report.map_name,
+                    files = report.created.len(),
+                    "scaffolded starter world pack"
+                );
+                println!("{}", report.dir.display());
+            }
+            Err(err) => {
+                tracing::error!(dir = %dir.display(), "{err}");
+                return ExitCode::FAILURE;
+            }
+        },
     }
     ExitCode::SUCCESS
 }
@@ -118,6 +179,7 @@ enum Subcommand {
     Build,
     Validate,
     TerrainPreview,
+    InitWorld,
 }
 
 fn parse_resolution(raw: &str) -> Result<u32, String> {
@@ -133,14 +195,15 @@ fn parse_resolution(raw: &str) -> Result<u32, String> {
 
 /// Parses the command line; `Ok(None)` means help or version was printed.
 fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
-    let mut args = args.into_iter();
-    let command = args
-        .next()
-        .ok_or("missing command (expected 'build', 'validate', or 'terrain-preview')")?;
+    let mut args = args.into_iter().peekable();
+    let command = args.next().ok_or(
+        "missing command (expected 'build', 'validate', 'terrain-preview', or 'init-world')",
+    )?;
     let subcommand = match command.to_string_lossy().as_ref() {
         "build" => Subcommand::Build,
         "validate" => Subcommand::Validate,
         "terrain-preview" => Subcommand::TerrainPreview,
+        "init-world" => Subcommand::InitWorld,
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             return Ok(None);
@@ -151,14 +214,21 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
         }
         other => {
             return Err(format!(
-                "unknown command '{other}' (expected 'build', 'validate', or 'terrain-preview')"
+                "unknown command '{other}' (expected 'build', 'validate', 'terrain-preview', or \
+                 'init-world')"
             ));
         }
     };
-    let allows_out = subcommand != Subcommand::Validate;
+    let allows_out = matches!(subcommand, Subcommand::Build | Subcommand::TerrainPreview);
     let allows_res = subcommand == Subcommand::TerrainPreview;
+    let allows_loose = subcommand == Subcommand::Build;
+    let allows_force = subcommand == Subcommand::InitWorld;
     let mut packs = Vec::new();
     let mut out = None;
+    let mut loose = false;
+    let mut loose_arg: Option<PathBuf> = None;
+    let mut watch = false;
+    let mut force = false;
     let mut resolution = None;
     let mut only_packs = false;
     while let Some(arg) = args.next() {
@@ -169,6 +239,10 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
         }
         match text.split_once('=') {
             Some(("--out", value)) if allows_out => out = Some(PathBuf::from(value)),
+            Some(("--loose", value)) if allows_loose => {
+                loose = true;
+                out = Some(PathBuf::from(value));
+            }
             Some(("--resolution", value)) if allows_res => {
                 resolution = Some(parse_resolution(value)?);
             }
@@ -177,6 +251,20 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
                 "-o" | "--out" if allows_out => {
                     out = Some(PathBuf::from(args.next().ok_or("--out needs a value")?));
                 }
+                "--loose" if allows_loose => {
+                    loose = true;
+                    if out.is_none()
+                        && loose_arg.is_none()
+                        && args
+                            .peek()
+                            .is_some_and(|next| !next.to_string_lossy().starts_with('-'))
+                        && let Some(val) = args.next()
+                    {
+                        loose_arg = Some(PathBuf::from(val));
+                    }
+                }
+                "-w" | "--watch" if allows_loose => watch = true,
+                "-f" | "--force" if allows_force => force = true,
                 "-r" | "--resolution" if allows_res => {
                     let raw = args
                         .next()
@@ -193,16 +281,50 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
             },
         }
     }
-    if packs.is_empty() {
-        return Err("no pack directory given".to_owned());
-    }
     match subcommand {
-        Subcommand::Validate => Ok(Some(Command::Validate { packs })),
+        Subcommand::Validate => {
+            if packs.is_empty() {
+                return Err("no pack directory given".to_owned());
+            }
+            Ok(Some(Command::Validate { packs }))
+        }
         Subcommand::Build => {
-            let out = out.ok_or("missing --out <DIR>")?;
-            Ok(Some(Command::Build { packs, out }))
+            if watch && !loose {
+                return Err("--watch requires --loose".to_owned());
+            }
+            if loose {
+                let resolved_out = if let Some(explicit_out) = out {
+                    if let Some(arg) = loose_arg {
+                        packs.insert(0, arg);
+                    }
+                    explicit_out
+                } else if let Some(arg) = loose_arg {
+                    arg
+                } else if packs.len() >= 2 {
+                    packs.remove(0)
+                } else {
+                    return Err("missing --loose <OUT_DIR> and <PACK_DIR>".to_owned());
+                };
+                if packs.is_empty() {
+                    return Err("no pack directory given".to_owned());
+                }
+                Ok(Some(Command::BuildLoose {
+                    packs,
+                    out: resolved_out,
+                    watch,
+                }))
+            } else {
+                if packs.is_empty() {
+                    return Err("no pack directory given".to_owned());
+                }
+                let out = out.ok_or("missing --out <DIR>")?;
+                Ok(Some(Command::Build { packs, out }))
+            }
         }
         Subcommand::TerrainPreview => {
+            if packs.is_empty() {
+                return Err("no pack directory given".to_owned());
+            }
             if packs.len() != 1 {
                 return Err("terrain-preview takes exactly one pack directory".to_owned());
             }
@@ -213,6 +335,19 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
                 out,
                 resolution,
             }))
+        }
+        Subcommand::InitWorld => {
+            if packs.is_empty() {
+                return Err("init-world requires a target directory".to_owned());
+            }
+            if packs.len() != 1 {
+                return Err("init-world takes exactly one target directory".to_owned());
+            }
+            let dir = packs
+                .into_iter()
+                .next()
+                .ok_or("init-world requires a target directory")?;
+            Ok(Some(Command::InitWorld { dir, force }))
         }
     }
 }
@@ -300,5 +435,66 @@ mod tests {
         assert!(parse_args(bad_res).is_err());
         let build_res = os_args(&["build", "--out", "dist", "--resolution", "65", "maps/a"]);
         assert!(parse_args(build_res).is_err());
+    }
+
+    #[test]
+    fn parses_init_world_and_loose_watch_commands() {
+        assert_eq!(
+            parse_args(os_args(&["init-world", "maps/my_map"])).expect("init-world"),
+            Some(Command::InitWorld {
+                dir: PathBuf::from("maps/my_map"),
+                force: false,
+            })
+        );
+        let init_force = os_args(&["init-world", "--force", "maps/my_map"]);
+        assert_eq!(
+            parse_args(init_force).expect("init-world force"),
+            Some(Command::InitWorld {
+                dir: PathBuf::from("maps/my_map"),
+                force: true,
+            })
+        );
+        assert!(parse_args(os_args(&["init-world"])).is_err());
+        assert!(parse_args(os_args(&["init-world", "a", "b"])).is_err());
+
+        let loose_basic = os_args(&["build", "--loose", "out/etmain", "maps/my_map"]);
+        assert_eq!(
+            parse_args(loose_basic).expect("build --loose"),
+            Some(Command::BuildLoose {
+                packs: vec![PathBuf::from("maps/my_map")],
+                out: PathBuf::from("out/etmain"),
+                watch: false,
+            })
+        );
+        let loose_watch = os_args(&["build", "--loose", "out/etmain", "--watch", "maps/my_map"]);
+        assert_eq!(
+            parse_args(loose_watch).expect("build --loose --watch"),
+            Some(Command::BuildLoose {
+                packs: vec![PathBuf::from("maps/my_map")],
+                out: PathBuf::from("out/etmain"),
+                watch: true,
+            })
+        );
+        let loose_eq = os_args(&["build", "--loose=out/etmain", "-w", "maps/a", "maps/b"]);
+        assert_eq!(
+            parse_args(loose_eq).expect("build --loose= -w"),
+            Some(Command::BuildLoose {
+                packs: vec![PathBuf::from("maps/a"), PathBuf::from("maps/b")],
+                out: PathBuf::from("out/etmain"),
+                watch: true,
+            })
+        );
+        let loose_with_out = os_args(&["build", "--loose", "--out", "out/etmain", "maps/my_map"]);
+        assert_eq!(
+            parse_args(loose_with_out).expect("build --loose --out"),
+            Some(Command::BuildLoose {
+                packs: vec![PathBuf::from("maps/my_map")],
+                out: PathBuf::from("out/etmain"),
+                watch: false,
+            })
+        );
+        let watch_no_loose = os_args(&["build", "--watch", "--out", "dist", "maps/my_map"]);
+        assert!(parse_args(watch_no_loose).is_err());
+        assert!(parse_args(os_args(&["build", "--loose", "out/etmain"])).is_err());
     }
 }
