@@ -4,8 +4,8 @@ use etgold_net::{EF_VEHICLE_SEATED, MAX_PS_EVENTS, angle2short, buttons, short2a
 use etgold_physics::bg_classes;
 use etgold_physics::{
     Buttons, CollisionWorld, CollisionWorldPmoveAdapter, ENTITYNUM_NONE, EntityFlags, PmFlags,
-    PmType, PmoveInput, STAT_HEALTH, SeatRole, TEAM_SPECTATOR, VehicleMoveInput, WButtons,
-    WeaponState, pmove, vehicle_seat_world_transform_with_spec, vmove_with_spec,
+    PmType, PmoveInput, STAT_HEALTH, SeatRole, VehicleMoveInput, WButtons, WeaponState, pmove,
+    vehicle_seat_world_transform_with_spec, vmove_with_spec,
 };
 use glam::Vec3;
 
@@ -98,7 +98,7 @@ impl NativeVehicleGameHost {
         let (delta_wire, delta_deg) = compute_delta_angles(target_angles, raw_angles);
         if let Some(p) = self.players.get_mut(&client_num) {
             p.pm_ps.command_time = level_time;
-            p.spawn_at(origin, target_angles, delta_wire, delta_deg, level_time);
+            p.spawn_at(origin, target_angles, delta_wire, delta_deg);
         }
         self.finish_spawn(client_num, level_time);
         self.remove_owned_satchels(client_num, level_time);
@@ -139,7 +139,6 @@ impl NativeVehicleGameHost {
         weapon2: i32,
         engine: &mut dyn GameEngineBridge,
     ) {
-        let now = self.last_frame_time;
         let Some(p) = self.players.get_mut(&client_num) else {
             return;
         };
@@ -151,13 +150,14 @@ impl NativeVehicleGameHost {
         p.latched_class = class;
         p.primary_weapon = primary;
         p.secondary_weapon = secondary;
-        let reequip = p.can_reequip_in_place(now);
+        let reequip = p.can_reequip_in_place();
         p.has_chosen_team = true;
         if reequip {
-            p.apply_spawn_loadout(now);
-            let (team_wire, applied_class) = (p.wire_team(), p.player_class);
-            publish_player_info(engine, client_num, team_wire, applied_class);
+            p.apply_spawn_loadout();
+        } else {
+            tracing::debug!(client_num, class, "class change latched until next spawn");
         }
+        publish_player_info(engine, client_num, p);
     }
 
     fn handle_team_command(&mut self, client_num: i32, engine: &mut dyn GameEngineBridge) {
@@ -192,8 +192,7 @@ impl NativeVehicleGameHost {
                         p.become_spectator();
                         p.has_chosen_team = true;
                         p.last_team_switch_ms = Some(now);
-                        let class = p.latched_class;
-                        publish_player_info(engine, client_num, TEAM_SPECTATOR, class);
+                        publish_player_info(engine, client_num, p);
                     }
                 }
                 return;
@@ -229,9 +228,8 @@ impl NativeVehicleGameHost {
             p.secondary_weapon = secondary;
             p.has_chosen_team = true;
             p.last_team_switch_ms = Some(now);
-            p.spawn_at(origin, target_angles, delta_wire, delta_deg, now);
-            let (team_wire, applied_class) = (p.wire_team(), p.player_class);
-            publish_player_info(engine, client_num, team_wire, applied_class);
+            p.spawn_at(origin, target_angles, delta_wire, delta_deg);
+            publish_player_info(engine, client_num, p);
         }
         self.finish_spawn(client_num, now);
     }

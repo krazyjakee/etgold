@@ -1336,6 +1336,13 @@ fn limbo_team_and_class_commands_latch_join_and_spectate() {
     );
     assert!(bridge.get_configstring(689).contains("\\c\\1"));
 
+    // A live class change right after spawning only latches (`Cmd_Team_f`, no grace window).
+    bridge.set_argv(&["team", "r", "2", "0", "0"]);
+    host.client_command(0, &mut bridge).expect("engineer");
+    assert_eq!(host.player_class(0), Some(PC_MEDIC));
+    assert!(!owns_weapon(host.client_player_state(0).weapons, WP_PLIERS));
+    assert!(bridge.get_configstring(689).contains("\\c\\1\\lc\\2"));
+
     host.last_frame_time = 10_000;
     bridge.set_argv(&["team", "r", "4", &WP_K43.to_string(), "0"]);
     host.client_command(0, &mut bridge).expect("covert ops");
