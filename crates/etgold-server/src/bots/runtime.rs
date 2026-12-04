@@ -385,6 +385,26 @@ impl BotRuntime {
         (class, loadout.primary_weapon, loadout.secondary_weapon)
     }
 
+    /// Short `bot_status` label for a bot's current tactical job (MG42 gunner job, territory
+    /// directive + region, or classic goal), e.g. `CapturePoint@r4`.
+    #[must_use]
+    pub fn debug_job_label(&self, slot: usize) -> String {
+        if let Some(gun) = self.mg42.job_gun(slot) {
+            return format!("Mg42Job@{gun}");
+        }
+        let Some(brain) = self.brains.get(&slot) else {
+            return "-".to_owned();
+        };
+        if let Some(assign) = brain.territory_assignment.as_ref() {
+            let kind = format!("{:?}", assign.directive);
+            let kind = kind.split([' ', '{', '(']).next().unwrap_or("?").to_owned();
+            return format!("{kind}@r{}", assign.region_index);
+        }
+        brain
+            .classic_decision
+            .map_or_else(|| "-".to_owned(), |d| format!("{:?}", d.action))
+    }
+
     /// Run one full scheduled Bot AI tick across all active bots.
     pub fn step_tick(
         &mut self,
