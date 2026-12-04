@@ -486,6 +486,8 @@ impl NativeVehicleGameHost {
                 // Mounted or dismounted a `misc_mg42` (S3).
             } else if self.player_seat(client_num).is_some() {
                 self.exit_vehicle(client_num, world);
+            } else if self.activate_weapon_drop(client_num, self.last_frame_time, world) {
+                // Picked up / swapped a dropped weapon (`Do_Activate_f` on an `ET_ITEM`).
             } else {
                 let _ = self.try_enter_nearest_vehicle(client_num, world);
             }

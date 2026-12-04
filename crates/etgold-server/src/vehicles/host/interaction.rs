@@ -1,3 +1,6 @@
+/// Dropped weapons: `G_DropWeapon`, `TossWeapons`, Activate pickup / swap (`Pickup_Weapon`).
+mod weapon_drops;
+
 use etgold_net::{PlayerVehicleSeat, encode_player_vehicle_seat};
 use etgold_physics::{
     CollisionWorld, ENTITYNUM_WORLD, MASK_PLAYERSOLID, SeatRole, angle_vectors,

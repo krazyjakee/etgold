@@ -5,7 +5,7 @@ use etgold_physics::ENTITYNUM_WORLD;
 use glam::Vec3;
 
 use super::airstrike::{AirstrikePlane, PendingStrike};
-use super::packs::DroppedPack;
+use super::packs::{DroppedPack, DroppedWeapon};
 use super::projectiles::{LiveOrdnance, OrdnanceKind, Path};
 
 pub(in crate::vehicles) const ET_EVENTS: i32 = 62;
@@ -121,6 +121,8 @@ pub(in crate::vehicles) struct OrdnanceState {
     pub pool: EntityPool,
     pub live: Vec<LiveOrdnance>,
     pub packs: Vec<DroppedPack>,
+    /// Weapons dropped by players going to limbo or swapping weapons (`G_DropWeapon`).
+    pub weapon_drops: Vec<DroppedWeapon>,
     pub planes: Vec<AirstrikePlane>,
     pub temp_events: Vec<TempEvent>,
     pub strikes: Vec<PendingStrike>,
