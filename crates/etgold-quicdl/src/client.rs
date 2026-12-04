@@ -160,15 +160,8 @@ impl QuicDlSession {
                         }
                     },
                 };
-                result = transfer(
-                    &conn,
-                    &offer,
-                    target.remote,
-                    &mut sink,
-                    cancel,
-                    on_progress,
-                )
-                .await;
+                result =
+                    transfer(&conn, &offer, target.remote, &mut sink, cancel, on_progress).await;
                 match &result {
                     Ok(()) => break,
                     Err(QuicDlError::Cancelled) => {

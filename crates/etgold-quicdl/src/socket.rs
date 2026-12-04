@@ -399,7 +399,10 @@ mod tests {
             let client = ClientSocket::new(receiver_io);
 
             // Queue one non-QuicDL datagram plus four valid QuicDL datagrams (stack path).
-            sender.send_to(b"\xff\xff\xff\xffgetinfo", dst).await.unwrap();
+            sender
+                .send_to(b"\xff\xff\xff\xffgetinfo", dst)
+                .await
+                .unwrap();
             for i in 0..4u8 {
                 let payload = [i, 0x10 + i, 0x20 + i];
                 let transmit = Transmit {
