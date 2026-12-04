@@ -19,7 +19,9 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use bevy::camera::CameraUpdateSystems;
 use bevy::prelude::*;
+use bevy::ui::UiSystems;
 use bevy_egui::{EguiPrimaryContextPass, egui};
 use etgold_cgame::bg_public::{ET_PLAYER, PM_INTERMISSION};
 pub use etgold_cgame::objectives::{
@@ -41,11 +43,19 @@ use crate::ui::theme::egui_colors;
 use crate::ui::virtual_screen::VRect;
 
 mod commands;
+mod hud_nodes;
 mod menus;
 mod overlay;
 
 pub use commands::FireteamUiState;
 use commands::{handle_fireteam_system, register_fireteam_system};
+pub use hud_nodes::{
+    FireteamOverlayRoot, FireteamProceduralArt, FireteamSpritesRoot, fireteam_overlay_geometry,
+    format_rally_status_bevy, procedural_fireteam_diamond_image, status_bevy_color,
+};
+use hud_nodes::{
+    spawn_fireteam_hud_system, update_fireteam_hud_system, update_fireteam_sprites_system,
+};
 use overlay::render_fireteam_system;
 pub use overlay::{format_rally_status_row, viewport_to_egui_pos};
 
@@ -448,16 +458,27 @@ impl Plugin for FireteamPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FireteamUiState>()
             .init_resource::<FireteamTable>()
-            .add_systems(Startup, register_fireteam_system)
+            .add_systems(Startup, (register_fireteam_system, spawn_fireteam_hud_system))
             .add_systems(
                 Update,
                 (
                     track_fireteam_configstrings_system,
                     handle_fireteam_system.after(crate::cmd::CmdSystems::Execute),
+                    update_fireteam_hud_system.after(crate::ui::hud::layout_hud_system),
                 )
                     .chain(),
             )
-            .add_systems(EguiPrimaryContextPass, render_fireteam_system);
+            .add_systems(
+                PostUpdate,
+                update_fireteam_sprites_system
+                    .after(TransformSystems::Propagate)
+                    .after(CameraUpdateSystems)
+                    .before(UiSystems::Layout),
+            )
+            .add_systems(
+                EguiPrimaryContextPass,
+                render_fireteam_system.run_if(crate::ui::any_egui_overlay_visible),
+            );
     }
 }
 

@@ -490,3 +490,39 @@ fn fireteam_rally_status_formatting_and_leader_deploy_action() {
     assert_eq!(rally_item.text, "R. Deploy rally point");
     assert_eq!(rally_item.actions[0], QmAction::Exec("rally".into()));
 }
+
+#[test]
+fn native_fireteam_hud_helpers_match_style_and_geometry() {
+    use etgold_cgame::territory::FireteamRallyStatus;
+
+    assert_eq!(status_bevy_color(0), crate::ui::theme::ACCENT_CRIMSON);
+    assert_eq!(status_bevy_color(25), Color::srgb_u8(0xe8, 0x9a, 0x2a));
+    assert_eq!(status_bevy_color(60), crate::ui::theme::ACCENT_GOLD);
+    assert_eq!(status_bevy_color(100), Color::WHITE);
+
+    let active = FireteamRallyStatus {
+        active: true,
+        remaining_spawns: 4,
+        max_spawns: 8,
+        time_left_secs: 65,
+        cooldown_secs: 0,
+        enemy_blocked: false,
+    };
+    let (label, color) = format_rally_status_bevy(Some(active), false).unwrap();
+    assert_eq!(label, "RALLY: 4/8 · 1:05");
+    assert_eq!(color, Color::srgb_u8(0x4e, 0xa6, 0x4e));
+
+    let vs = crate::ui::virtual_screen::VirtualScreen::new(1920.0, 1080.0, 1.0);
+    let anchor = crate::ui::hud::HudAnchor::auto(FIRETEAM_RECT);
+    let (x, y, max_w, ts) = fireteam_overlay_geometry(anchor, &vs);
+    assert!(x >= 0.0 && y >= 0.0 && max_w >= 120.0);
+    assert!((0.6..=2.0).contains(&ts));
+
+    let diamond = procedural_fireteam_diamond_image();
+    assert_eq!(diamond.width(), 32);
+    assert_eq!(diamond.height(), 32);
+    let bytes = diamond.data.as_ref().expect("diamond image bytes");
+    let center_idx = (16 * 32 + 16) * 4;
+    assert!(bytes[center_idx + 3] > 200);
+    assert_eq!(bytes[3], 0);
+}
