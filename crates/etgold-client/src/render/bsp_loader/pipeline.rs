@@ -71,6 +71,7 @@ pub struct MapLoaderParams<'w, 's> {
     pub texture_streaming: Option<ResMut<'w, TextureStreamingState>>,
     pub hardware_profile: Option<Res<'w, HardwareProfileState>>,
     pub compressed_formats: Option<Res<'w, CompressedImageFormatSupport>>,
+    pub clock: Option<Res<'w, crate::render::PresentationClock>>,
 }
 
 /// Applies latched texture and lightmap cvars (`r_picmip`, `r_mapOverBrightBits`,
@@ -156,21 +157,76 @@ pub fn handle_vid_restart_system(
     }
 }
 
+/// Target per-frame staged image upload budget while committing a background-loaded map (16 MiB,
+/// #114). Keeps animated loading screens responsive instead of uploading hundreds of MiB of
+/// textures in a single frame; maps below this threshold (and headless / deterministic capture
+/// runs) still commit in one frame.
+pub(super) const MAP_COMMIT_IMAGE_BYTES_PER_FRAME: usize = 16 * 1024 * 1024;
+
+/// Estimated raw pixel payload size in bytes of a staged [`Image`].
+pub(super) fn staged_image_byte_len(image: &Image) -> usize {
+    image.data.as_ref().map_or(0, Vec::len)
+}
+
+/// Total raw pixel bytes across all remaining images in `staged`.
+pub(super) fn staged_images_total_bytes(staged: &StagedImages) -> usize {
+    staged
+        .pending
+        .iter()
+        .map(|(_, img)| staged_image_byte_len(img))
+        .sum()
+}
+
+/// Commits up to `max_bytes` of staged images into `images` (always committing at least one image
+/// when `staged` is non-empty so oversized textures still make forward progress, #114).
+///
+/// Returns `(images_committed, bytes_committed)`.
+pub(super) fn commit_staged_images_budget(
+    staged: &mut StagedImages,
+    images: &mut Assets<Image>,
+    max_bytes: usize,
+) -> (usize, usize) {
+    let mut committed = 0usize;
+    let mut bytes = 0usize;
+    while let Some((handle, image)) = staged.pending.pop() {
+        let img_bytes = staged_image_byte_len(&image);
+        if images.insert(handle.id(), image).is_err() {
+            tracing::warn!("staged map image handle expired before upload");
+        }
+        committed += 1;
+        bytes = bytes.saturating_add(img_bytes);
+        if bytes >= max_bytes {
+            break;
+        }
+    }
+    (committed, bytes)
+}
+
+/// Prepared map whose staged images are being committed incrementally across loading-screen frames
+/// within [`MAP_COMMIT_IMAGE_BYTES_PER_FRAME`] (#114).
+struct PendingMapCommit {
+    prepared: PreparedMap,
+    total_image_bytes: usize,
+    uploaded_image_bytes: usize,
+}
+
 /// Background map load in flight (#211): BSP parsing, lightmap / texture decoding, procedural
 /// PBR maps, patch tessellation, tangents, `ClipMap` and the weather ceiling run on the
-/// [`AsyncComputeTaskPool`]; [`handle_load_map_requests_system`] applies the result on the main
-/// thread when ready (the previous map stays loaded until then).
+/// [`AsyncComputeTaskPool`]; [`handle_load_map_requests_system`] uploads staged textures across
+/// bounded-budget frames (#114) and applies the finished map on the main thread when ready (the
+/// previous map stays loaded until then).
 #[derive(Resource, Default)]
 pub struct MapLoadState {
     task: Option<Task<Option<PreparedMap>>>,
+    pending_commit: Option<PendingMapCommit>,
     map_name: Option<String>,
 }
 
 impl MapLoadState {
-    /// `true` while a background map load is running.
+    /// `true` while a background map load or incremental staged texture upload is running.
     #[must_use]
     pub fn is_loading(&self) -> bool {
-        self.task.is_some()
+        self.task.is_some() || self.pending_commit.is_some()
     }
 
     /// Map name of the running background load.
@@ -182,7 +238,8 @@ impl MapLoadState {
     /// Cancels the running background load (disconnect / unload); its staged assets are
     /// dropped without ever being uploaded.
     pub fn cancel(&mut self) {
-        if self.task.take().is_some() {
+        let cancelled = self.task.take().is_some() || self.pending_commit.take().is_some();
+        if cancelled {
             tracing::debug!(map = ?self.map_name, "cancelled background map load");
         }
         self.map_name = None;
@@ -284,16 +341,58 @@ pub fn handle_load_map_requests_system(
         start_map_load(&last_req.map_name, &mut params);
     }
 
-    let Some(task) = params.map_load.task.as_mut() else {
-        return;
-    };
-    let Some(result) = bevy::tasks::futures::check_ready(task) else {
-        return;
-    };
-    params.map_load.task = None;
-    params.map_load.map_name = None;
-    if let Some(prepared) = result {
-        commit_prepared_map(prepared, &mut params);
+    if let Some(task) = params.map_load.task.as_mut() {
+        let Some(result) = bevy::tasks::futures::check_ready(task) else {
+            return;
+        };
+        params.map_load.task = None;
+        let Some(prepared) = result else {
+            params.map_load.map_name = None;
+            return;
+        };
+        let deterministic = params
+            .clock
+            .as_deref()
+            .is_some_and(crate::render::PresentationClock::is_deterministic);
+        let total_image_bytes = staged_images_total_bytes(&prepared.images);
+        if deterministic || total_image_bytes <= MAP_COMMIT_IMAGE_BYTES_PER_FRAME {
+            params.map_load.map_name = None;
+            commit_prepared_map(prepared, &mut params);
+            return;
+        }
+        tracing::debug!(
+            map = %prepared.map_name,
+            staged_images = prepared.images.len(),
+            total_mib = total_image_bytes / (1024 * 1024),
+            budget_mib = MAP_COMMIT_IMAGE_BYTES_PER_FRAME / (1024 * 1024),
+            "spreading staged map texture uploads across loading-screen frames"
+        );
+        params.map_load.pending_commit = Some(PendingMapCommit {
+            prepared,
+            total_image_bytes,
+            uploaded_image_bytes: 0,
+        });
+    }
+
+    if let Some(mut pending) = params.map_load.pending_commit.take() {
+        let (_, chunk_bytes) = commit_staged_images_budget(
+            &mut pending.prepared.images,
+            &mut params.images,
+            MAP_COMMIT_IMAGE_BYTES_PER_FRAME,
+        );
+        pending.uploaded_image_bytes = pending.uploaded_image_bytes.saturating_add(chunk_bytes);
+        if pending.prepared.images.is_empty() {
+            tracing::debug!(
+                map = %pending.prepared.map_name,
+                uploaded_mib = pending.uploaded_image_bytes / (1024 * 1024),
+                total_mib = pending.total_image_bytes / (1024 * 1024),
+                "finished incremental staged map texture upload"
+            );
+            params.map_load.map_name = None;
+            commit_prepared_map(pending.prepared, &mut params);
+        } else {
+            params.map_load.pending_commit = Some(pending);
+        }
     }
 }
 

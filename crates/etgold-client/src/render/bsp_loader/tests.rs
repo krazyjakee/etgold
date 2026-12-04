@@ -2573,3 +2573,489 @@ fn bsp_planar_mesh_and_patch_faces_share_consistent_bevy_tangent_handedness() {
         assert!((t[3].abs() - 1.0).abs() < 1e-4);
     }
 }
+
+#[test]
+fn commit_staged_images_budget_spreads_uploads_across_frames() {
+    use bevy::render::render_resource::{Extent3d, TextureDimension};
+
+    let mut images = Assets::<Image>::default();
+    let mut staged = StagedImages::new(&images);
+    let make_4k_image = || {
+        Image::new_fill(
+            Extent3d {
+                width: 32,
+                height: 32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[128, 64, 32, 255],
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+    };
+    let handles: Vec<Handle<Image>> = (0..5).map(|_| staged.add_image(make_4k_image())).collect();
+    assert_eq!(staged_images_total_bytes(&staged), 5 * 4096);
+
+    // 7 KiB/frame budget commits 2 + 2 + 1 images across 3 frames instead of all 5 at once.
+    let mut frames = 0usize;
+    let mut per_frame_counts = Vec::new();
+    while !staged.is_empty() {
+        let (count, _) = commit_staged_images_budget(&mut staged, &mut images, 7 * 1024);
+        per_frame_counts.push(count);
+        frames += 1;
+    }
+    assert_eq!(frames, 3);
+    assert_eq!(per_frame_counts, vec![2, 2, 1]);
+    for handle in &handles {
+        assert!(images.get(handle).is_some());
+    }
+
+    // Even when a single image exceeds the frame budget, at least one image commits per frame.
+    let oversized = staged.add_image(make_4k_image());
+    let (count, bytes) = commit_staged_images_budget(&mut staged, &mut images, 1024);
+    assert_eq!(count, 1);
+    assert_eq!(bytes, 4096);
+    assert!(staged.is_empty());
+    assert!(images.get(&oversized).is_some());
+}
+
+#[test]
+fn tinted_glass_projections_reuses_staged_rgba_without_vfs_reread() {
+    use std::borrow::Cow;
+    use std::collections::HashMap;
+
+    use bevy::asset::AssetId;
+    use bevy::render::render_resource::{Extent3d, TextureDimension};
+    use etgold_bsp::{
+        BspBrush, BspBrushSide, BspDrawVert, BspHeader, BspLeaf, BspModel, BspNode, BspPlane,
+        BspShader, BspVisData, LightGrid, LumpDirEntry,
+    };
+    use etgold_physics::CONTENTS_SOLID;
+
+    let planes = vec![
+        BspPlane {
+            normal: glam::Vec3::X,
+            dist: 0.0,
+        },
+        BspPlane {
+            normal: glam::Vec3::X,
+            dist: 2048.0,
+        },
+        BspPlane {
+            normal: -glam::Vec3::X,
+            dist: 2048.0,
+        },
+        BspPlane {
+            normal: glam::Vec3::Y,
+            dist: 2048.0,
+        },
+        BspPlane {
+            normal: -glam::Vec3::Y,
+            dist: 2048.0,
+        },
+        BspPlane {
+            normal: glam::Vec3::Z,
+            dist: 0.0,
+        },
+        BspPlane {
+            normal: -glam::Vec3::Z,
+            dist: 32.0,
+        },
+    ];
+    let brush_sides: Vec<BspBrushSide> = (1..=6)
+        .map(|plane_num| BspBrushSide {
+            plane_num,
+            shader_num: 0,
+        })
+        .collect();
+    let draw_verts: Vec<BspDrawVert> = [
+        glam::Vec3::new(160.0, -32.0, 64.0),
+        glam::Vec3::new(160.0, 32.0, 64.0),
+        glam::Vec3::new(160.0, 32.0, 192.0),
+        glam::Vec3::new(160.0, -32.0, 192.0),
+    ]
+    .into_iter()
+    .map(|position| BspDrawVert {
+        position,
+        uv0: glam::Vec2::ZERO,
+        uv1: glam::Vec2::ZERO,
+        normal: glam::Vec3::X,
+        color: [255; 4],
+    })
+    .collect();
+    let bsp = BspMap {
+        header: BspHeader {
+            magic: BSP_MAGIC,
+            version: BSP_VERSION,
+            lumps: [LumpDirEntry {
+                offset: 0,
+                length: 0,
+            }; LUMP_COUNT],
+        },
+        entities: Vec::new(),
+        shaders: vec![
+            BspShader {
+                name: "textures/stone/floor".to_owned(),
+                surface_flags: 0,
+                content_flags: CONTENTS_SOLID as i32,
+            },
+            BspShader {
+                name: "textures/glass/stained_blue".to_owned(),
+                surface_flags: 0,
+                content_flags: 0,
+            },
+            BspShader {
+                name: "textures/skies/test_sun".to_owned(),
+                surface_flags: 0,
+                content_flags: 0,
+            },
+        ],
+        planes,
+        nodes: vec![BspNode {
+            plane: 0,
+            children: [-1, -2],
+            mins: [-2560, -2560, -2560],
+            maxs: [2560, 2560, 2560],
+        }],
+        leaves: vec![
+            BspLeaf {
+                cluster: 0,
+                area: 0,
+                mins: [0, -2560, -2560],
+                maxs: [2560, 2560, 2560],
+                first_leaf_face: 0,
+                num_leaf_faces: 1,
+                first_leaf_brush: 0,
+                num_leaf_brushes: 1,
+            },
+            BspLeaf {
+                cluster: 1,
+                area: 0,
+                mins: [-2560, -2560, -2560],
+                maxs: [0, 2560, 2560],
+                first_leaf_face: 0,
+                num_leaf_faces: 0,
+                first_leaf_brush: 0,
+                num_leaf_brushes: 1,
+            },
+        ],
+        leaf_faces: vec![0],
+        leaf_brushes: vec![0],
+        models: vec![BspModel {
+            mins: glam::Vec3::splat(-2048.0),
+            maxs: glam::Vec3::splat(2048.0),
+            first_face: 0,
+            num_faces: 1,
+            first_brush: 0,
+            num_brushes: 1,
+        }],
+        brushes: vec![BspBrush {
+            first_side: 0,
+            num_sides: 6,
+            shader_num: 0,
+        }],
+        brush_sides,
+        draw_verts,
+        draw_indexes: vec![0, 1, 2, 0, 2, 3],
+        fogs: Vec::new(),
+        faces: vec![BspFace {
+            shader_num: 1,
+            fog_num: -1,
+            face_type: FaceType::Planar,
+            first_vert: 0,
+            num_verts: 4,
+            first_index: 0,
+            num_indexes: 6,
+            lightmap_num: -1,
+            lightmap_x: 0,
+            lightmap_y: 0,
+            lightmap_width: 0,
+            lightmap_height: 0,
+            lightmap_origin: glam::Vec3::ZERO,
+            lightmap_vecs: [glam::Vec3::Y, glam::Vec3::Z, glam::Vec3::X],
+            patch_width: 0,
+            patch_height: 0,
+        }],
+        lightmaps: Vec::new(),
+        light_grid: LightGrid::empty(),
+        vis_data: BspVisData::default(),
+    };
+    let clip = ClipMap::from_bsp(&bsp);
+    let mut shaders = ShaderLibrary::new();
+    shaders.add_script(
+        r#"
+        textures/glass/stained_blue
+        {
+            surfaceparm glass
+            surfaceparm trans
+            {
+                map textures/glass/stained_blue.tga
+                blendFunc blend
+            }
+        }
+        textures/skies/test_sun
+        {
+            surfaceparm sky
+            q3map_sun 1 1 1 200 0 45
+        }
+        "#,
+    );
+    let shader_defs: Vec<Cow<'_, ShaderDef>> = bsp
+        .shaders
+        .iter()
+        .map(|s| shaders.get_or_default_cow(&s.name))
+        .collect();
+
+    // Empty VFS (no `stained_blue.tga` on disk): proves projection uses staged RGBA directly.
+    let empty_vfs = temp_vfs("tinted_glass_staged_only", &[]);
+    let images = Assets::<Image>::default();
+    let mut staged = StagedImages::new(&images);
+    let blue_handle = staged.add_image(Image::new_fill(
+        Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        &[20, 80, 240, 128],
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    ));
+    let mut glass_ids: HashMap<usize, AssetId<Image>> = HashMap::new();
+    glass_ids.insert(1, blue_handle.id());
+
+    let proj = tinted_glass_projections(
+        &bsp,
+        &clip,
+        &shaders,
+        &shader_defs,
+        &empty_vfs,
+        &glass_ids,
+        &staged,
+    );
+    assert_eq!(proj.surface_count, 1);
+    assert_eq!(proj.specs.len(), 1);
+    assert!(proj.specs[0].tint_linear.z > proj.specs[0].tint_linear.x);
+
+    // Without staged RGBA on the empty VFS, no tint can be resolved.
+    let missing = tinted_glass_projections(
+        &bsp,
+        &clip,
+        &shaders,
+        &shader_defs,
+        &empty_vfs,
+        &HashMap::new(),
+        &staged,
+    );
+    assert_eq!(missing.surface_count, 0);
+}
+
+#[test]
+fn collect_shared_stage_textures_deduplicates_shared_secondary_layers() {
+    let mut shaders = ShaderLibrary::new();
+    shaders.add_script(
+        r#"
+        textures/test/a
+        {
+            {
+                map textures/test/a_base.tga
+            }
+            {
+                map textures/shared/envmap.tga
+                blendFunc add
+            }
+        }
+        textures/test/b
+        {
+            {
+                map textures/test/b_base.tga
+            }
+            {
+                map textures/shared/envmap.tga
+                blendFunc add
+            }
+            {
+                map textures/test/b_only.tga
+                blendFunc blend
+            }
+        }
+        textures/test/c
+        {
+            {
+                map textures/test/c_base.tga
+            }
+            {
+                map textures/shared/envmap.tga
+                blendFunc add
+            }
+        }
+        "#,
+    );
+    let def_a = shaders.get("textures/test/a").expect("shader a");
+    let def_b = shaders.get("textures/test/b").expect("shader b");
+    let def_c = shaders.get("textures/test/c").expect("shader c");
+    assert_ne!(
+        shader_texture_group_key(Some(def_a)),
+        shader_texture_group_key(Some(def_b))
+    );
+    let entries = [(0, def_a, true), (1, def_b, true), (2, def_c, true)];
+    let shared = collect_shared_stage_textures(entries);
+    assert_eq!(shared.len(), 1);
+    assert_eq!(shared[0].path, "textures/shared/envmap");
+    assert!(!shared[0].clamped);
+    assert!(shared[0].allow_streaming);
+}
+
+#[test]
+fn static_bsp_and_inline_meshes_use_render_world_while_deforming_retain_main_world() {
+    use std::borrow::Cow;
+    use std::collections::BTreeSet;
+
+    use etgold_bsp::{BspDrawVert, BspModel, BspShader};
+
+    let mut bsp = two_cluster_map();
+    bsp.shaders = vec![
+        BspShader {
+            name: "textures/test/static_wall".to_owned(),
+            surface_flags: 0,
+            content_flags: 0,
+        },
+        BspShader {
+            name: "textures/test/wave_banner".to_owned(),
+            surface_flags: 0,
+            content_flags: 0,
+        },
+    ];
+    let tri = |x_off: f32| {
+        [
+            glam::Vec3::new(x_off, 0.0, 0.0),
+            glam::Vec3::new(x_off + 64.0, 0.0, 0.0),
+            glam::Vec3::new(x_off + 64.0, 64.0, 0.0),
+        ]
+        .into_iter()
+        .map(|position| BspDrawVert {
+            position,
+            uv0: glam::Vec2::ZERO,
+            uv1: glam::Vec2::ZERO,
+            normal: glam::Vec3::Z,
+            color: [255; 4],
+        })
+    };
+    for idx in 0..4 {
+        bsp.draw_verts.extend(tri(idx as f32 * 100.0));
+        bsp.draw_indexes.extend_from_slice(&[0, 1, 2]);
+    }
+    let make_face = |shader_num: i32, idx: i32| BspFace {
+        shader_num,
+        fog_num: -1,
+        face_type: FaceType::Planar,
+        first_vert: idx * 3,
+        num_verts: 3,
+        first_index: idx * 3,
+        num_indexes: 3,
+        lightmap_num: -1,
+        lightmap_x: 0,
+        lightmap_y: 0,
+        lightmap_width: 0,
+        lightmap_height: 0,
+        lightmap_origin: glam::Vec3::ZERO,
+        lightmap_vecs: [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z],
+        patch_width: 0,
+        patch_height: 0,
+    };
+    bsp.faces = vec![
+        make_face(0, 0),
+        make_face(1, 1),
+        make_face(0, 2),
+        make_face(1, 3),
+    ];
+    bsp.models = vec![
+        BspModel {
+            mins: glam::Vec3::ZERO,
+            maxs: glam::Vec3::splat(256.0),
+            first_face: 0,
+            num_faces: 2,
+            first_brush: 0,
+            num_brushes: 0,
+        },
+        BspModel {
+            mins: glam::Vec3::ZERO,
+            maxs: glam::Vec3::splat(64.0),
+            first_face: 2,
+            num_faces: 2,
+            first_brush: 0,
+            num_brushes: 0,
+        },
+    ];
+
+    let mut shaders = ShaderLibrary::new();
+    shaders.add_script(
+        r#"
+        textures/test/wave_banner
+        {
+            deformVertexes wave 64 sin 0 4 0 1
+            {
+                map textures/test/wave_banner.tga
+            }
+        }
+        "#,
+    );
+    let shader_defs: Vec<Cow<'_, ShaderDef>> = bsp
+        .shaders
+        .iter()
+        .map(|s| shaders.get_or_default_cow(&s.name))
+        .collect();
+    let lightmaps = crate::render::lighting::MapLightmaps::default();
+    let ctx = BatchContext {
+        bsp: &bsp,
+        shader_defs: &shader_defs,
+        lightmaps: &lightmaps,
+        overbright: 1.0,
+        patch_subdivisions: DEFAULT_PATCH_SUBDIVISIONS,
+        want_tangents: false,
+        parallel_workers: 1,
+    };
+    let face_clusters = vec![BTreeSet::from([0]); 4];
+
+    let world = prepare_world(&ctx, &face_clusters, 1.0, 0);
+    let static_world = world
+        .batches
+        .iter()
+        .find(|b| b.shader_idx == 0)
+        .expect("static world batch");
+    let deform_world = world
+        .batches
+        .iter()
+        .find(|b| b.shader_idx == 1)
+        .expect("deforming world batch");
+    assert!(static_world.deform.is_none());
+    assert_eq!(static_world.mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
+    assert!(deform_world.deform.is_some());
+    assert_eq!(
+        deform_world.mesh.asset_usage,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD
+    );
+
+    let mut material_keys = world.material_keys;
+    let inline = prepare_inline_models(&ctx, &mut material_keys);
+    let parts = inline
+        .iter()
+        .find(|(idx, _)| *idx == 1)
+        .map(|(_, parts)| parts)
+        .expect("inline model *1");
+    let static_inline = parts
+        .iter()
+        .find(|p| !p.shadow_only && p.shader_idx == 0)
+        .expect("static inline part");
+    let deform_inline = parts
+        .iter()
+        .find(|p| !p.shadow_only && p.shader_idx == 1)
+        .expect("deforming inline part");
+    assert!(static_inline.deform.is_none());
+    assert_eq!(static_inline.mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
+    assert!(deform_inline.deform.is_some());
+    assert_eq!(
+        deform_inline.mesh.asset_usage,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD
+    );
+}
