@@ -2132,6 +2132,11 @@ mod tests {
                     surface_flags: 0,
                 },
                 EgwBrushPlane {
+                    normal: [0.0, 0.0, 1.0],
+                    dist: z0.max(z1),
+                    surface_flags: 0,
+                },
+                EgwBrushPlane {
                     normal: top_n.to_array(),
                     dist: top_d,
                     surface_flags: 0,
