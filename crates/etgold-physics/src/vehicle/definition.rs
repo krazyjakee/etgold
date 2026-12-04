@@ -71,6 +71,58 @@ pub const BUILTIN_TANK_VEHICLE_TOML: &str = include_str!("builtins/tank.vehicle.
 pub const BUILTIN_TRANSPORT_TRUCK_VEHICLE_TOML: &str =
     include_str!("builtins/transport_truck.vehicle.toml");
 
+/// Stock Allied tank (`allied_tank`: stock W:ET Churchill) team definition (#172).
+pub const STOCK_ALLIED_TANK_VEHICLE_TOML: &str = include_str!("builtins/allied_tank.vehicle.toml");
+
+/// Stock Axis tank (`axis_tank`: stock W:ET Jagdpanther) team definition (#172).
+pub const STOCK_AXIS_TANK_VEHICLE_TOML: &str = include_str!("builtins/axis_tank.vehicle.toml");
+
+/// Stock Allied transport truck (`allied_truck`) team definition (#172).
+pub const STOCK_ALLIED_TRUCK_VEHICLE_TOML: &str =
+    include_str!("builtins/allied_truck.vehicle.toml");
+
+/// Stock Axis transport truck (`axis_truck`: stock W:ET Opel Blitz) team definition (#172).
+pub const STOCK_AXIS_TRUCK_VEHICLE_TOML: &str = include_str!("builtins/axis_truck.vehicle.toml");
+
+/// Stock per-team vehicle definitions `(name, toml)` (#172).
+///
+/// Unlike the pinned built-ins (`tank`, `transport_truck`) these are not part of
+/// [`VehicleDefRegistry::with_builtins`]: servers register them after a map's own
+/// `vehicles/*.vehicle.toml` (so a map shipping the same name overrides them), assign them normal
+/// custom IDs and publish the ones a map uses; clients read them back through
+/// [`stock_team_vehicle_def_toml`] when no `.pk3` carries the file. `vehicle_spawn` pads pick
+/// them per owning team through `vehicle_role` ([`VehicleDefRegistry::resolve_role`]).
+pub const STOCK_TEAM_VEHICLE_DEFS: [(&str, &str); 4] = [
+    ("allied_tank", STOCK_ALLIED_TANK_VEHICLE_TOML),
+    ("axis_tank", STOCK_AXIS_TANK_VEHICLE_TOML),
+    ("allied_truck", STOCK_ALLIED_TRUCK_VEHICLE_TOML),
+    ("axis_truck", STOCK_AXIS_TRUCK_VEHICLE_TOML),
+];
+
+/// Embedded stock team definition text for `vehicles/<name>.vehicle.toml`, or `None` when
+/// `vfs_path` does not name one of [`STOCK_TEAM_VEHICLE_DEFS`].
+#[must_use]
+pub fn stock_team_vehicle_def_toml(vfs_path: &str) -> Option<&'static str> {
+    let name = vfs_path
+        .trim()
+        .strip_prefix("vehicles/")?
+        .strip_suffix(".vehicle.toml")?;
+    STOCK_TEAM_VEHICLE_DEFS
+        .iter()
+        .find(|(stock, _)| stock.eq_ignore_ascii_case(name))
+        .map(|(_, toml)| *toml)
+}
+
+/// Faction a team-specific [`VehicleDefinition`] belongs to (`team = "allies" | "axis"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VehicleFaction {
+    /// Allied team (`TEAM_ALLIES`).
+    Allies,
+    /// Axis team (`TEAM_AXIS`).
+    Axis,
+}
+
 /// Stable numeric identifier for a [`VehicleDefinition`] inside a [`VehicleDefRegistry`].
 ///
 /// Built-in definitions always occupy IDs `0` (`tank`) and `1` (`transport_truck`); custom map
@@ -530,6 +582,10 @@ pub struct VehicleRenderDef {
     /// Optional stock Axis damaged wreck `.md3` override.
     #[serde(default)]
     pub stock_damaged_axis: Option<String>,
+    /// Optional articulated stock W:ET rig (`"churchill"` or `"opel_blitz"`) rendered instead of
+    /// the model paths, as the built-in `tank` / `transport_truck` do ([`Self::stock_rig_type`]).
+    #[serde(default)]
+    pub stock_rig: Option<String>,
     /// Root hull glTF node name (defaults to `"hull"`).
     #[serde(default)]
     pub hull_node: Option<String>,
@@ -552,6 +608,19 @@ pub struct VehicleRenderDef {
     /// (e.g. `["wheel_fl", "wheel_fr"]`).
     #[serde(default)]
     pub steerable_wheel_nodes: Vec<String>,
+}
+
+impl VehicleRenderDef {
+    /// Built-in articulated stock rig selected by [`Self::stock_rig`]: `"churchill"` ->
+    /// [`VehicleType::Tank`], `"opel_blitz"` -> [`VehicleType::TransportTruck`].
+    #[must_use]
+    pub fn stock_rig_type(&self) -> Option<VehicleType> {
+        match self.stock_rig.as_deref()?.trim() {
+            rig if rig.eq_ignore_ascii_case("churchill") => Some(VehicleType::Tank),
+            rig if rig.eq_ignore_ascii_case("opel_blitz") => Some(VehicleType::TransportTruck),
+            _ => None,
+        }
+    }
 }
 
 /// `[audio]` engine synthesis profile and sound-layer VFS paths.
@@ -647,6 +716,18 @@ pub struct VehicleDefinition {
     pub display_name: String,
     /// Drivetrain mobility class (`tracked` or `wheeled`).
     pub class: VehicleClass,
+    /// Optional built-in archetype (`"tank"` / `"transport_truck"`) whose legacy behaviours
+    /// (sprung-body tuning, damage and shell rules, fallback rig) this definition inherits; see
+    /// [`DynamicVehicleSpec::legacy_vehicle_type`].
+    #[serde(default)]
+    pub archetype: Option<String>,
+    /// Optional battlefield role (e.g. `"tank"`, `"transport_truck"`) that `vehicle_spawn` pads
+    /// with a `vehicle_role` key resolve per owning team ([`VehicleDefRegistry::resolve_role`]).
+    #[serde(default)]
+    pub role: Option<String>,
+    /// Faction this definition is the [`Self::role`] vehicle for (omitted = any team).
+    #[serde(default)]
+    pub team: Option<VehicleFaction>,
     /// Hull collision bounds, clearance, and mass.
     pub hull: VehicleHullDef,
     /// Speed, acceleration, braking, steering, and climb limits.
@@ -718,7 +799,8 @@ pub struct DynamicVehicleSpec {
     pub display_name: String,
     /// Drivetrain mobility class (`Tracked` or `Wheeled`).
     pub class: VehicleClass,
-    /// Legacy built-in archetype if this definition represents a built-in vehicle.
+    /// Legacy built-in archetype if this definition represents a built-in vehicle or declares
+    /// `archetype` (e.g. the stock team tanks/trucks inherit `tank` / `transport_truck` rules).
     pub legacy_vehicle_type: Option<VehicleType>,
     /// Primary LOD0 model VFS path.
     pub model_path: String,
@@ -1005,6 +1087,18 @@ impl VehicleDefinition {
             )));
         }
 
+        if let Some(archetype) = self.archetype.as_deref()
+            && VehicleType::parse(archetype).is_none()
+        {
+            return Err(VehicleDefError::Validation(format!(
+                "archetype '{archetype}' must be \"tank\" or \"transport_truck\""
+            )));
+        }
+        if let Some(role) = self.role.as_deref() {
+            validate_vehicle_name(role)
+                .map_err(|e| VehicleDefError::Validation(format!("role: {e}")))?;
+        }
+
         validate_hull(&self.hull).map_err(VehicleDefError::Validation)?;
         validate_handling(&self.handling).map_err(VehicleDefError::Validation)?;
         validate_suspension(&self.suspension).map_err(VehicleDefError::Validation)?;
@@ -1117,7 +1211,7 @@ pub fn to_vehicle_spec(def: &VehicleDefinition) -> DynamicVehicleSpec {
     let legacy_vehicle_type = match def.name.as_str() {
         "tank" => Some(VehicleType::Tank),
         "transport_truck" => Some(VehicleType::TransportTruck),
-        _ => None,
+        _ => def.archetype.as_deref().and_then(VehicleType::parse),
     };
 
     DynamicVehicleSpec {
@@ -1425,6 +1519,42 @@ impl VehicleDefRegistry {
     pub fn get_spec_by_name(&self, raw_name: &str) -> Option<(VehicleDefId, &DynamicVehicleSpec)> {
         let id = self.id_by_name(raw_name)?;
         self.entries.get(&id).map(|e| (e.id, &e.spec))
+    }
+
+    /// Resolve a `vehicle_spawn` `vehicle_role` (e.g. `"tank"`) for `team` (#172).
+    ///
+    /// Picks, in order: the lowest-ID definition declaring that `role` for `team`; the lowest-ID
+    /// definition declaring the `role` with no `team`; then the definition named like the role
+    /// (`"tank"`, `"transport_truck"`). `"truck"` aliases the `"transport_truck"` role. Map
+    /// definitions are registered before the stock team definitions, so a map's own
+    /// `role`/`team` vehicle wins.
+    #[must_use]
+    pub fn resolve_role(
+        &self,
+        raw_role: &str,
+        team: Option<VehicleFaction>,
+    ) -> Option<VehicleDefId> {
+        let role = normalize_vehicle_name(raw_role);
+        if role.is_empty() {
+            return None;
+        }
+        let find = |role: &str, want_team: Option<VehicleFaction>| {
+            self.entries
+                .values()
+                .find(|e| e.def.role.as_deref() == Some(role) && e.def.team == want_team)
+                .map(|e| e.id)
+        };
+        let lookup = |role: &str| {
+            team.and_then(|t| find(role, Some(t)))
+                .or_else(|| find(role, None))
+        };
+        lookup(role.as_str())
+            .or_else(|| {
+                (role == "truck")
+                    .then(|| lookup("transport_truck"))
+                    .flatten()
+            })
+            .or_else(|| self.id_by_name(&role))
     }
 
     /// Convert any [`VehicleDefinition`] into a [`DynamicVehicleSpec`].
@@ -1903,6 +2033,13 @@ fn validate_model_path(field: &str, path: &str) -> Result<(), String> {
 
 fn validate_render(r: &VehicleRenderDef) -> Result<(), String> {
     validate_model_path("render.model_lod0", &r.model_lod0)?;
+    if let Some(rig) = r.stock_rig.as_deref()
+        && r.stock_rig_type().is_none()
+    {
+        return Err(format!(
+            "render.stock_rig '{rig}' must be \"churchill\" or \"opel_blitz\""
+        ));
+    }
     for (field, opt) in [
         ("render.model_lod1", &r.model_lod1),
         ("render.damaged_model", &r.damaged_model),
@@ -2322,6 +2459,140 @@ destruction = "effects/vehicles/jeep_boom.etgfx"
             "{BUILTIN_TRANSPORT_TRUCK_VEHICLE_TOML}\n[effects]\nexhaust = \"effects/smoke.txt\"\n"
         );
         assert!(VehicleDefinition::parse_toml(&bad_fx).is_err());
+    }
+
+    #[test]
+    fn stock_team_definitions_parse_and_resolve_per_team_roles() {
+        let mut reg = VehicleDefRegistry::with_builtins();
+        for (name, toml) in STOCK_TEAM_VEHICLE_DEFS {
+            let def = VehicleDefinition::parse_toml(toml).expect("stock team def parses");
+            assert_eq!(def.name, name);
+            assert!(def.team.is_some(), "{name} declares a team");
+            assert_eq!(
+                stock_team_vehicle_def_toml(&format!("vehicles/{name}.vehicle.toml")),
+                Some(toml)
+            );
+            reg.register_from_toml(toml)
+                .expect("register stock team def");
+        }
+        assert_eq!(
+            stock_team_vehicle_def_toml("vehicles/tank.vehicle.toml"),
+            None
+        );
+        assert_eq!(stock_team_vehicle_def_toml("allied_tank"), None);
+
+        let id = |name: &str| reg.id_by_name(name).expect("registered");
+        let (allied_tank, axis_tank) = (id("allied_tank"), id("axis_tank"));
+        let (allied_truck, axis_truck) = (id("allied_truck"), id("axis_truck"));
+        assert!(allied_tank.0 >= VehicleDefId::FIRST_CUSTOM_ID);
+
+        let allies = Some(VehicleFaction::Allies);
+        let axis = Some(VehicleFaction::Axis);
+        assert_eq!(reg.resolve_role("tank", allies), Some(allied_tank));
+        assert_eq!(reg.resolve_role(" TANK ", axis), Some(axis_tank));
+        assert_eq!(reg.resolve_role("tank", None), Some(VehicleDefId::TANK));
+        assert_eq!(
+            reg.resolve_role("transport_truck", allies),
+            Some(allied_truck)
+        );
+        assert_eq!(reg.resolve_role("truck", axis), Some(axis_truck));
+        assert_eq!(
+            reg.resolve_role("truck", None),
+            Some(VehicleDefId::TRANSPORT_TRUCK)
+        );
+        assert_eq!(reg.resolve_role("hovercraft", axis), None);
+
+        // Same-archetype variants keep the built-in physics and gameplay bit-for-bit.
+        let base_tank = reg.get_spec(VehicleDefId::TANK).expect("tank").clone();
+        let mut expected = base_tank.clone();
+        expected.name = "allied_tank".to_owned();
+        expected.display_name = "Churchill Tank".to_owned();
+        let allied_spec = reg.get_spec(allied_tank).expect("allied tank spec");
+        // Muzzle placement is tuned per model, so it stays out of the same-archetype comparison.
+        expected.cannon_muzzle_offset = allied_spec.cannon_muzzle_offset;
+        assert_eq!(allied_spec, &expected);
+        for truck in [allied_truck, axis_truck] {
+            let spec = reg.get_spec(truck).expect("truck spec");
+            let mut expected = reg
+                .get_spec(VehicleDefId::TRANSPORT_TRUCK)
+                .expect("transport_truck")
+                .clone();
+            expected.name.clone_from(&spec.name);
+            expected.display_name.clone_from(&spec.display_name);
+            assert_eq!(spec, &expected);
+        }
+
+        // The Jagdpanther keeps the tank's armour and weapons on its own hull and gun mount.
+        let jagd = reg.get_spec(axis_tank).expect("axis tank spec");
+        assert_eq!(jagd.legacy_vehicle_type, Some(VehicleType::Tank));
+        assert!(jagd.tracked);
+        assert_eq!(jagd.max_health, base_tank.max_health);
+        assert_eq!(jagd.main_cannon_damage, base_tank.main_cannon_damage);
+        assert_eq!(jagd.seats.len(), base_tank.seats.len());
+        assert_eq!(jagd.turret_pivot_local, Vec3::new(83.25, 0.0, 96.75));
+        assert!(
+            jagd.hull_maxs.x - jagd.hull_mins.x > base_tank.hull_maxs.x - base_tank.hull_mins.x
+        );
+
+        let render = |id| &reg.get(id).expect("def").render;
+        assert_eq!(
+            render(allied_tank).stock_rig_type(),
+            Some(VehicleType::Tank)
+        );
+        assert_eq!(render(axis_tank).stock_rig_type(), None);
+        assert_eq!(
+            render(allied_truck).stock_rig_type(),
+            Some(VehicleType::TransportTruck)
+        );
+        assert_ne!(
+            render(allied_truck).stock_hull_allies,
+            render(axis_truck).stock_hull_allies
+        );
+    }
+
+    #[test]
+    fn map_role_definitions_override_stock_team_vehicles() {
+        let tiger = STOCK_AXIS_TANK_VEHICLE_TOML
+            .replacen("name = \"axis_tank\"", "name = \"tiger\"", 1)
+            .replacen(
+                "display_name = \"Jagdpanther\"",
+                "display_name = \"Tiger\"",
+                1,
+            );
+        let mut reg = VehicleDefRegistry::with_builtins();
+        let tiger_id = reg.register_from_toml(&tiger).expect("map tiger");
+        for (_, toml) in STOCK_TEAM_VEHICLE_DEFS {
+            reg.register_from_toml(toml).expect("stock team def");
+        }
+        assert_eq!(
+            reg.resolve_role("tank", Some(VehicleFaction::Axis)),
+            Some(tiger_id)
+        );
+        assert_eq!(
+            reg.resolve_role("tank", Some(VehicleFaction::Allies)),
+            reg.id_by_name("allied_tank")
+        );
+    }
+
+    #[test]
+    fn team_role_fields_are_validated() {
+        let with = |extra: &str| {
+            BUILTIN_TANK_VEHICLE_TOML.replacen(
+                "class = \"tracked\"\n",
+                &format!("class = \"tracked\"\n{extra}\n"),
+                1,
+            )
+        };
+        assert!(VehicleDefinition::parse_toml(&with("archetype = \"transport_truck\"")).is_ok());
+        assert!(VehicleDefinition::parse_toml(&with("archetype = \"hovercraft\"")).is_err());
+        assert!(VehicleDefinition::parse_toml(&with("role = \"Bad Role\"")).is_err());
+        assert!(VehicleDefinition::parse_toml(&with("team = \"spectator\"")).is_err());
+        let bad_rig = BUILTIN_TANK_VEHICLE_TOML.replacen(
+            "[render]\n",
+            "[render]\nstock_rig = \"sherman\"\n",
+            1,
+        );
+        assert!(VehicleDefinition::parse_toml(&bad_rig).is_err());
     }
 
     #[test]

@@ -19,6 +19,7 @@ use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
 use crate::territory::{TerritoryWireRegion, decode_wire_regions};
 
+use super::defs::legacy_vehicle_type_for_spec;
 use super::{NativeVehicleGameHost, VehicleSpawnDef};
 
 /// How often (ms) the pad sync re-decodes the territory region configstrings.
@@ -99,6 +100,39 @@ impl NativeVehicleGameHost {
         self.vehicle_pads.pad_team(spawn, level_time)
     }
 
+    /// Switch vehicle `idx` to its pad's definition for `team` (#172: `vehicle_role` /
+    /// `vehicle_type_<team>` pads spawn the owning team's own vehicle) before it (re)spawns.
+    /// No-op when the definition is unchanged or has no runtime spec.
+    fn apply_pad_team_definition(&mut self, idx: usize, team: EntityTeam) {
+        let Some(v) = self.vehicles.get(idx) else {
+            return;
+        };
+        let def_id = v.spawn.team_defs.for_team(team);
+        if def_id == v.def_id {
+            return;
+        }
+        let Some(spec) = self.vehicle_defs.spec_arc(def_id) else {
+            tracing::debug!(
+                entity = v.entity_num,
+                def_id = def_id.0,
+                "missing runtime spec for pad team vehicle; keeping current definition"
+            );
+            return;
+        };
+        let v = &mut self.vehicles[idx];
+        tracing::debug!(
+            entity = v.entity_num,
+            from = %v.spec.name,
+            to = %spec.name,
+            ?team,
+            "vehicle pad switched to the owning team's vehicle"
+        );
+        v.spawn.vehicle_type = legacy_vehicle_type_for_spec(&spec);
+        v.spawn.vehicle_type_name.clone_from(&spec.name);
+        v.def_id = def_id;
+        v.spec = spec;
+    }
+
     /// Per-frame pad upkeep: refresh territory ownership, despawn vehicles whose `team "owner"`
     /// pad changed hands, and reschedule their respawn (see module docs).
     pub(super) fn sync_vehicle_pads(&mut self, level_time: i32, engine: &mut dyn GameEngineBridge) {
@@ -118,6 +152,14 @@ impl NativeVehicleGameHost {
             }
             if self.vehicles[idx].has_any_occupant() {
                 self.vehicles[idx].last_occupied_ms = level_time;
+            }
+            // A dormant pad (absent from snapshots) or a wreck due to respawn this frame takes
+            // the current owner's definition before `run_frame` respawns it (#172).
+            let v = &self.vehicles[idx];
+            let respawn_due = v.dormant
+                || (v.is_destroyed() && v.respawn_at_ms > 0 && level_time >= v.respawn_at_ms);
+            if respawn_due && let Some(team) = self.pad_respawn_team(idx, level_time) {
+                self.apply_pad_team_definition(idx, team);
             }
             if !self.vehicles[idx].spawn.team_owner {
                 continue;

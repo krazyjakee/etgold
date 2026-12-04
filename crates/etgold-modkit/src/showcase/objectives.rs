@@ -1095,9 +1095,16 @@ pub(super) fn emit_entities(t: &Terrain, plan: &GameplayPlan, out: &mut String) 
     }
     for p in &plan.pads {
         let z = t.height.sample(p.pos.x, p.pos.y) + 8.0;
+        // Tanks and trucks are roles: each team spawns its own stock vehicle (Allied Churchill /
+        // flatbed Blitz vs Axis Jagdpanther / Opel Blitz, #172); other pads name a definition.
+        let vehicle_key = if matches!(p.vtype, "tank" | "transport_truck") {
+            "vehicle_role"
+        } else {
+            "vehicle_type"
+        };
         let mut props = vec![
             ("classname", "vehicle_spawn".to_owned()),
-            ("vehicle_type", p.vtype.to_owned()),
+            (vehicle_key, p.vtype.to_owned()),
             ("team", p.team.to_owned()),
             ("respawn_time", "30".to_owned()),
             ("origin", origin_str(p.pos.extend(z))),

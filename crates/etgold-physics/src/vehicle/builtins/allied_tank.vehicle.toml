@@ -1,0 +1,142 @@
+# Stock Allied tank (#172): the stock W:ET Churchill, with the built-in `tank` handling, armour
+# and weapons. `vehicle_spawn` pads with `vehicle_role "tank"` spawn it for the Allies.
+schema_version = 1
+name = "allied_tank"
+display_name = "Churchill Tank"
+class = "tracked"
+archetype = "tank"
+role = "tank"
+team = "allies"
+
+[hull]
+mins = [-148.0, -70.0, 0.0]
+maxs = [144.0, 70.0, 104.0]
+mass_kg = 39000.0
+ground_clearance = 24.0
+deck_height = 72.0
+superstructure_half_length = 64.0
+
+[handling]
+max_forward_speed = 260.0
+max_reverse_speed = 110.0
+acceleration = 215.0
+brake_decel = 340.0
+rolling_drag = 1.8
+lateral_grip = 9.0
+turn_rate_deg_per_sec = 54.0
+max_steer_angle_deg = 0.0
+wheel_radius = 18.0
+step_height = 28.0
+max_climb_deg = 36.0
+
+[suspension]
+probes = [
+    [112.0, 52.0],
+    [112.0, -52.0],
+    [0.0, 52.0],
+    [0.0, -52.0],
+    [-116.0, 52.0],
+    [-116.0, -52.0],
+]
+sag = 7.0
+travel = 16.0
+droop = 12.0
+damping = 0.5
+tilt_rate = 8.0
+body_pitch_per_g = 4.0
+body_roll_per_g = 2.0
+
+[health]
+max_health = 600
+default_respawn_ms = 30000
+
+[health.damage_multipliers]
+bullet = 0.0
+explosive = 1.0
+anti_tank = 1.0
+satchel = 1.5
+landmine = 1.25
+airstrike = 1.0
+artillery = 1.0
+flamethrower = 0.25
+
+[[seats]]
+label = "Driver / Cannon"
+role = "driver_gunner"
+attach_tag = "tag_seat_driver"
+local_offset = [0.0, 0.0, 68.0]
+eye_offset = [42.0, 0.0, 38.0]
+exposed = false
+attached_to_turret = true
+can_fire_personal_weapon = false
+weapon_slot = "main_cannon"
+pitch_min_deg = -22.0
+pitch_max_deg = 12.0
+exit_local_offset = [0.0, -104.0, 0.0]
+
+[[seats]]
+label = "Top MG"
+role = "gunner"
+attach_tag = "tag_seat_top_mg"
+local_offset = [-12.0, 14.25, 102.75]
+eye_offset = [10.0, 1.75, 25.25]
+exposed = true
+attached_to_turret = true
+can_fire_personal_weapon = false
+weapon_slot = "top_mg"
+pitch_min_deg = -55.0
+pitch_max_deg = 18.0
+exit_local_offset = [0.0, 104.0, 0.0]
+
+[weapons.main_cannon]
+weapon_ref = "tank_cannon"
+turret_slew_deg_per_sec = 75.0
+turret_pivot_local = [-6.0, 0.0, 66.0]
+muzzle_offset = [112.0, 0.0, 20.0]
+muzzle_tag = "tag_muzzle_cannon"
+reload_ms = 3500
+damage = 220
+splash_radius = 256.0
+projectile_speed = 2400.0
+
+[weapons.top_mg]
+weapon_ref = "browning"
+pivot_offset = [-12.0, 0.0, 30.0]
+muzzle_tag = "tag_muzzle_top_mg"
+fire_interval_ms = 95
+damage = 20
+heat_per_shot = 12
+cool_per_sec = 65.0
+slew_deg_per_sec = 180.0
+
+[render]
+model_lod0 = "models/vehicles/tank_lod0.glb"
+model_lod1 = "models/vehicles/tank_lod1.glb"
+damaged_model = "models/mapobjects/tanks_sd/churchhill_broken.md3"
+stock_rig = "churchill"
+stock_hull_allies = "models/mapobjects/tanks_sd/churchhill.md3"
+stock_hull_axis = "models/mapobjects/tanks_sd/churchhill.md3"
+stock_turret_allies = "models/mapobjects/tanks_sd/churchhill_turret.md3"
+stock_turret_axis = "models/mapobjects/tanks_sd/churchhill_turret.md3"
+stock_damaged_axis = "models/mapobjects/tanks_sd/churchhill_broken.md3"
+hull_node = "hull"
+turret_node = "turret"
+barrel_node = "barrel"
+top_mg_node = "top_mg_mount"
+track_nodes = ["tread_left", "tread_right"]
+
+[audio]
+engine_profile = "tank"
+idle_loop = "sound/vehicles/tank/tank_idle.wav"
+move_loop = "sound/vehicles/tank/tank_move.wav"
+rev_up = "sound/vehicles/tank/tank_revup.wav"
+rev_down = "sound/vehicles/tank/tank_revdown.wav"
+turret_start = "sound/vehicles/tank/turret_end.wav"
+turret_spin = "sound/vehicles/tank/turret_spin.wav"
+turret_stop = "sound/vehicles/tank/turret_end.wav"
+main_weapon_fire = "sound/vehicles/tank/tank_fire.wav"
+mg_fire = "sound/weapons/browning/browning_fire.wav"
+mg_overheat = "sound/weapons/browning/browning_heat.wav"
+destruction = "sound/weapons/artillery/artillery_expl_1.wav"
+suspension_thump = "sound/player/land1.wav"
+has_gears = false

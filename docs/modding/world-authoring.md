@@ -336,7 +336,7 @@ All entities below are defined in `tools/trenchbroom/ETGold/ETGold.fgd` and pres
 ### Core Gameplay Entities
 
 - **Player spawns:** `team_CTF_redspawn` (Axis), `team_CTF_bluespawn` (Allies), `info_player_deathmatch`, `info_player_intermission`.
-- **Vehicles:** `vehicle_spawn` (`vehicle_type` = `"tank"`, `"transport_truck"`, or any custom `<name>` defined under `vehicles/<name>.vehicle.toml`; `team` = `"axis"` / `"allies"` / `"neutral"`). Set `include_vehicles = true` under `[world]` in `pack.toml` to bundle ETGold's built-in vehicle `.glb` models and canonical `.vehicle.toml` definitions.
+- **Vehicles:** `vehicle_spawn` (`vehicle_type` = `"tank"`, `"transport_truck"`, or any custom `<name>` defined under `vehicles/<name>.vehicle.toml`; or `vehicle_role` = `"tank"` / `"transport_truck"` to spawn each team's own vehicle, see [Team Vehicles](#team-vehicles-vehicle_role); `team` = `"axis"` / `"allies"` / `"neutral"`). Set `include_vehicles = true` under `[world]` in `pack.toml` to bundle ETGold's built-in vehicle `.glb` models and canonical `.vehicle.toml` definitions.
 - **Territory / Frontline / Conquest:**
   - `territory_region` (brush volume with `region_id`, `region_name`, optional `is_hq_team`)
   - `territory_link` (`from_region`, `to_region` undirected lattice edge)
@@ -526,6 +526,48 @@ destruction = "effects/vehicles/jeep_boom.etgfx"
 In `EtGoldNative` matches, the server advertises each registered vehicle definition across reserved configstrings `CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END` (`48..64`) as `id -> (name, vfs_path, content_hash)` alongside the `sv_pure` PK3 checksum set. Clients verify the local `.vehicle.toml` content hash matches before running `bg_vmove` prediction so handling, suspension, and hull collision remain bit-identical with server authority. Snapshots carry the stable definition ID in `EntityState::modelindex` (`1 = tank`, `2 = transport_truck`, `3+ = custom`).
 
 ---
+
+### Team Vehicles (`vehicle_role`)
+
+Allied and Axis crews can drive their own vehicles. ETGold ships four stock team definitions built
+from stock W:ET models (`pak0.pk3`, referenced by path). They use the built-in tank and truck armour,
+weapons and seats:
+
+| Definition | Team | Role | Model |
+|---|---|---|---|
+| `allied_tank` | allies | `tank` | Churchill (`stock_rig = "churchill"`) |
+| `axis_tank` | axis | `tank` | Jagdpanther (`jagdpanther_africa_body.md3` + `_turret.md3`), larger hull |
+| `allied_truck` | allies | `transport_truck` | Flatbed Opel Blitz (`blitzbody2.md3`) |
+| `axis_truck` | axis | `transport_truck` | Opel Blitz with bed sides (`blitzbody.md3`) |
+
+The server registers them after the map's own definitions and publishes only the ones a pad uses.
+Clients read them from the engine, so no `.pk3` needs to carry them. A map file with the same name
+(e.g. `vehicles/axis_tank.vehicle.toml`) replaces the stock definition.
+
+A pad chooses its definition per owning team. Keys are listed from highest to lowest precedence:
+
+| Key | Effect |
+|---|---|
+| `vehicle_type_axis` / `vehicle_type_allies` | Explicit definition for that team only. |
+| `vehicle_type` | Explicit definition for every team. Classic pads such as `vehicle_type "tank"` keep the built-in tank for both sides. |
+| `vehicle_role` | The owning team's definition for that role (`"truck"` aliases `"transport_truck"`). A neutral pad, or a role without a team definition, falls back to the definition named like the role. |
+
+`team "owner"` pads switch to the new owner's definition when they respawn after a change of hands.
+
+Definitions declare the role and team with three optional top-level keys:
+
+```toml
+archetype = "tank"   # inherit the built-in tank/truck rules (sprung body, damage, shell, fallback rig)
+role = "tank"        # vehicle_role this definition answers
+team = "axis"        # "axis" | "allies"; omit for a team-neutral role vehicle
+```
+
+A map can declare its own role vehicles (e.g. a `tiger` with `role = "tank"`, `team = "axis"`). Map
+definitions are matched before the stock ones. `[render] stock_rig = "churchill" | "opel_blitz"`
+renders the articulated stock Churchill or Opel Blitz rig. The rig takes its team hull and wreck
+`.md3` from `stock_hull_*` / `damaged_model` / `stock_damaged_axis`. A custom `.md3` hull with a
+turret and a `[weapons.top_mg]` gets the stock MG42 (Axis) or Browning (Allies) nest at the
+`top_mg` `pivot_offset`.
 
 ## 9b. Territory-Owned Vehicle Pads & Small-Population Layout
 
@@ -740,10 +782,13 @@ state change (centerprint and console). Bridges also get a banner print.
 }
 ```
 
-Cabinets are logic only, so place the model separately (stock
-`models/mapobjects/supplystands/stand_health.md3` / `stand_ammo.md3`). Living players of the
-allowed team within `radius` gain 10 health per second (up to their maximum), or one ammo pack
-(`BG_AddMagicAmmo`) every 2 s. Like the territory supply rule, cabinets in a region cut off from
+The server networks each cabinet as the stock `ET_CABINET_H` / `ET_CABINET_A` stand (one entity
+slot after the objectives), with supply packs that follow its pool. Living players of the allowed
+team within `radius` gain `healrate` health per second (default 20, up to their maximum) or
+`ammorate` magic-ammo clips per second (default 1). Optional `healtotal` / `ammototal` pools are
+unlimited by default and regain one point every 10 s / 60 s. `angle` sets the stand yaw. If you
+bake the stand model into the static world, set `"static_stand" "1"` at its exact origin and yaw so
+only the packs are networked and the stand is not drawn twice. Like the territory supply rule, cabinets in a region cut off from
 HQ do not work.
 
 Budgets: up to 64 objectives and 128 cabinets per map. Each objective uses `2 + boxes` entity

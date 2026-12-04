@@ -2,7 +2,7 @@ use etgold_net::EntityState;
 use etgold_physics::bg_classes::{PC_COVERTOPS, WP_LANDMINE, WP_SATCHEL, WP_SATCHEL_DET};
 use etgold_physics::{
     CollisionWorld, ENTITYNUM_NONE, ENTITYNUM_WORLD, EntityFlags, MASK_SHOT, MASK_SOLID, PmFlags,
-    STAND_MAXS, STAND_MINS, VehicleDefId, angle_vectors, footstep_for_surface, weapon_entry,
+    STAND_MAXS, STAND_MINS, VehicleType, angle_vectors, footstep_for_surface, weapon_entry,
 };
 use glam::Vec3;
 
@@ -123,14 +123,14 @@ pub(super) fn segment_distance(a: Vec3, b: Vec3, point: Vec3) -> (f32, f32) {
 /// `transport_truck` bit-identical while applying `[health.damage_multipliers]` to custom
 /// data-driven vehicles (#168).
 fn vehicle_explosive_damage_scale(v: &ServerVehicle, blast: &Blast, is_direct: bool) -> f32 {
-    if v.def_id == VehicleDefId::TANK {
+    if v.spec.legacy_vehicle_type == Some(VehicleType::Tank) {
         return if is_direct {
             1.0
         } else {
             blast.tank_splash_scale
         };
     }
-    if v.def_id == VehicleDefId::TRANSPORT_TRUCK {
+    if v.spec.legacy_vehicle_type == Some(VehicleType::TransportTruck) {
         return 1.0;
     }
     let m = &v.spec.damage_multipliers;

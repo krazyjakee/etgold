@@ -5,13 +5,14 @@ use etgold_net::{
     CS_VEHICLE_DEFS_BASE, CS_VEHICLE_DEFS_END, VehicleDefWireEntry,
     decode_vehicle_def_configstrings, encode_vehicle_def_configstrings,
 };
+use etgold_physics::vehicle::definition::{STOCK_TEAM_VEHICLE_DEFS, stock_team_vehicle_def_toml};
 use etgold_physics::{
     DynamicVehicleSpec, MAX_VEHICLE_DEF_BYTES, VehicleDefId, VehicleDefRegistry, VehicleDefinition,
     VehicleType, canonical_vehicle_def_hash,
 };
 use etgold_vfs::Vfs;
 
-use super::spawns::parse_entity_blocks;
+use super::spawns::referenced_pad_def_ids;
 use crate::game_abi::GameEngineBridge;
 
 /// Loaded map vehicle definitions (`vehicles/*.vehicle.toml`) pairing a [`VehicleDefRegistry`]
@@ -22,6 +23,9 @@ pub struct LoadedVehicleDefs {
     pub registry: VehicleDefRegistry,
     specs: HashMap<VehicleDefId, Arc<DynamicVehicleSpec>>,
     vfs_paths: HashMap<VehicleDefId, String>,
+    /// Embedded stock team definitions ([`STOCK_TEAM_VEHICLE_DEFS`], #172) registered without a
+    /// map file: published only while a `vehicle_spawn` pad uses them.
+    stock_ids: BTreeSet<VehicleDefId>,
 }
 
 impl Default for LoadedVehicleDefs {
@@ -46,6 +50,22 @@ impl LoadedVehicleDefs {
             registry,
             specs,
             vfs_paths,
+            stock_ids: BTreeSet::new(),
+        }
+    }
+
+    /// Register the embedded stock per-team definitions ([`STOCK_TEAM_VEHICLE_DEFS`]: Allied /
+    /// Axis tank and truck, #172) after the map's own definitions, skipping any name the map
+    /// already provides (a map file of the same name overrides the stock one).
+    pub fn register_stock_team_defs(&mut self) {
+        for (name, toml) in STOCK_TEAM_VEHICLE_DEFS {
+            if self.registry.id_by_name(name).is_some() {
+                continue;
+            }
+            let path = format!("vehicles/{name}.vehicle.toml");
+            if let Some(id) = self.try_register_toml(&path, toml) {
+                self.stock_ids.insert(id);
+            }
         }
     }
 
@@ -94,6 +114,7 @@ impl LoadedVehicleDefs {
             };
             let _ = loaded.try_register_toml(&path, text);
         }
+        loaded.register_stock_team_defs();
         loaded
     }
 
@@ -119,7 +140,10 @@ impl LoadedVehicleDefs {
                         if entry.id < VehicleDefId::FIRST_CUSTOM_ID {
                             continue;
                         }
-                        let Some(text) = read_bridge_vfs_text(engine, &entry.vfs_path) else {
+                        let stock_text = stock_team_vehicle_def_toml(&entry.vfs_path);
+                        let Some(text) = read_bridge_vfs_text(engine, &entry.vfs_path)
+                            .or_else(|| stock_text.map(str::to_owned))
+                        else {
                             tracing::warn!(
                                 id = entry.id,
                                 name = %entry.name,
@@ -164,6 +188,9 @@ impl LoadedVehicleDefs {
                         if let Some(spec) = loaded.registry.get_spec(def_id) {
                             loaded.specs.insert(def_id, Arc::new(spec.clone()));
                         }
+                        if stock_text == Some(text.as_str()) {
+                            loaded.stock_ids.insert(def_id);
+                        }
                         loaded.vfs_paths.insert(def_id, entry.vfs_path);
                     }
                 }
@@ -174,6 +201,7 @@ impl LoadedVehicleDefs {
                     );
                 }
             }
+            loaded.register_stock_team_defs();
             return (loaded, true);
         }
 
@@ -192,6 +220,7 @@ impl LoadedVehicleDefs {
             };
             let _ = loaded.try_register_toml(&path, &text);
         }
+        loaded.register_stock_team_defs();
         (loaded, false)
     }
 
@@ -262,17 +291,17 @@ impl LoadedVehicleDefs {
     }
 
     /// Build sorted wire directory entries for all active map vehicle definitions (all loaded
-    /// custom definitions plus any built-ins referenced by `vehicle_spawn` entities in
-    /// `entity_string`).
+    /// map-provided custom definitions plus any built-in or stock team definitions a
+    /// `vehicle_spawn` entity in `entity_string` can spawn).
     #[must_use]
     pub fn build_wire_entries(&self, entity_string: &str) -> Vec<VehicleDefWireEntry> {
         let mut active_ids = BTreeSet::new();
         for (id, _, _) in self.registry.iter() {
-            if id.0 >= VehicleDefId::FIRST_CUSTOM_ID {
+            if id.0 >= VehicleDefId::FIRST_CUSTOM_ID && !self.stock_ids.contains(&id) {
                 active_ids.insert(id);
             }
         }
-        for id in referenced_vehicle_def_ids(entity_string, &self.registry) {
+        for id in referenced_pad_def_ids(entity_string, &self.registry) {
             active_ids.insert(id);
         }
         let mut entries = Vec::with_capacity(active_ids.len());
@@ -361,29 +390,66 @@ pub(in crate::vehicles) fn legacy_vehicle_type_for_spec(spec: &DynamicVehicleSpe
         })
 }
 
-/// Quietly collect all registered [`VehicleDefId`]s referenced by `vehicle_spawn` entities in
-/// `entity_string` (used for configstring publication without duplicating unknown-type warnings).
-fn referenced_vehicle_def_ids(
-    entity_string: &str,
-    registry: &VehicleDefRegistry,
-) -> Vec<VehicleDefId> {
-    let mut out = Vec::new();
-    for props in parse_entity_blocks(entity_string) {
-        let Some(classname) = props.get("classname") else {
-            continue;
-        };
-        if !classname.eq_ignore_ascii_case("vehicle_spawn") {
-            continue;
+#[cfg(test)]
+mod tests {
+    use etgold_physics::format_vehicle_def_hash;
+
+    use super::*;
+
+    #[test]
+    fn stock_team_defs_are_published_only_when_a_pad_uses_them() {
+        let mut loaded = LoadedVehicleDefs::with_builtins();
+        loaded.register_stock_team_defs();
+        // Idempotent: names already registered are skipped.
+        loaded.register_stock_team_defs();
+        for (name, _) in STOCK_TEAM_VEHICLE_DEFS {
+            let id = loaded.registry.id_by_name(name).expect("stock team def");
+            assert!(loaded.spec_arc(id).is_some());
         }
-        let raw_name = props
-            .get("vehicle_type")
-            .map(String::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("tank");
-        if let Some(id) = registry.id_by_name(raw_name) {
-            out.push(id);
-        }
+        assert_eq!(loaded.registry.len(), 2 + STOCK_TEAM_VEHICLE_DEFS.len());
+
+        let classic = r#"{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "axis" }"#;
+        let entries = loaded.build_wire_entries(classic);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, VehicleDefId::TANK.0);
+
+        let roles = r#"
+{ "classname" "vehicle_spawn" "vehicle_role" "tank" "team" "axis" }
+{ "classname" "vehicle_spawn" "vehicle_role" "tank" "team" "allies" }
+"#;
+        let entries = loaded.build_wire_entries(roles);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["allied_tank", "axis_tank"]);
+        let axis = &entries[1];
+        assert_eq!(axis.vfs_path, "vehicles/axis_tank.vehicle.toml");
+        assert_eq!(
+            Some(axis.content_hash.as_str()),
+            stock_team_vehicle_def_toml(&axis.vfs_path)
+                .map(format_vehicle_def_hash)
+                .as_deref()
+        );
     }
-    out
+
+    #[test]
+    fn map_file_overrides_a_stock_team_def_of_the_same_name() {
+        let map_toml = etgold_physics::vehicle::definition::STOCK_AXIS_TANK_VEHICLE_TOML.replacen(
+            "display_name = \"Jagdpanther\"",
+            "display_name = \"Map Tank\"",
+            1,
+        );
+        let mut loaded = LoadedVehicleDefs::with_builtins();
+        let map_id = loaded
+            .try_register_toml("vehicles/axis_tank.vehicle.toml", &map_toml)
+            .expect("map axis_tank");
+        loaded.register_stock_team_defs();
+        assert_eq!(loaded.registry.id_by_name("axis_tank"), Some(map_id));
+        assert_eq!(
+            loaded.registry.get(map_id).map(|d| d.display_name.as_str()),
+            Some("Map Tank")
+        );
+        // Map-provided definitions are always published, like any custom vehicle.
+        let entries = loaded.build_wire_entries("");
+        assert!(entries.iter().any(|e| e.id == map_id.0));
+        assert!(!entries.iter().any(|e| e.name == "allied_tank"));
+    }
 }
