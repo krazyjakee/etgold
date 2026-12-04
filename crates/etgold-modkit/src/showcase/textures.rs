@@ -16,7 +16,7 @@ use super::IRON_VALLEY_HALF_EXTENT as HALF;
 use super::props::PropKind;
 use super::scatter::Scattered;
 use super::stock::{self, StockTex};
-use super::terrain::{Field, Terrain, channel_depth};
+use super::terrain::{Field, RIVER_WATER_Z, Terrain, depot_rail_tracks, river_carve_weight};
 use crate::noise::{fbm, smoothstep};
 use crate::texture::encode_tga;
 
@@ -69,35 +69,53 @@ pub(super) fn splat_weights(t: &Terrain, fields: &[&Field], x: f32, y: f32) -> [
     let nz = t.height.normal(x, y).z;
     let n1 = fbm(x / 900.0, y / 900.0, 3, 0.5, 41);
     let n2 = fbm(x / 260.0, y / 260.0, 2, 0.5, 42);
-    let mut rock = smoothstep(0.88, 0.72, nz) * 1.6 + smoothstep(1_500.0, 2_300.0, h) * 0.9;
-    rock += smoothstep(0.25, 0.55, n1) * smoothstep(0.97, 0.86, nz) * 0.6;
-    let mut dirt = 0.12 + 0.45 * smoothstep(0.0, 0.45, n1 + 0.35 * n2);
-    let mut grass = 1.0 - 0.75 * smoothstep(1_300.0, 2_100.0, h);
+
+    // Craggy grey Alpine rock on steep cliffs (Radar Hill, HQ bluffs, Westbrook ridge, mountain
+    // rim) and high peaks.
+    let mut rock = smoothstep(0.925, 0.76, nz) * 2.4 + smoothstep(1_350.0, 2_150.0, h) * 1.4;
+    rock += smoothstep(0.22, 0.52, n1) * smoothstep(0.96, 0.85, nz) * 0.75;
+    let mut dirt = 0.08 + 0.32 * smoothstep(0.08, 0.50, n1 + 0.35 * n2);
+    let mut grass = 1.15 - 0.80 * smoothstep(1_250.0, 2_050.0, h);
     let mut gravel = 0.0;
 
+    // Roads: crisp pale gravel carriageway with worn dirt shoulders.
     let road = t.road.sample(x, y);
-    let core = smoothstep(0.35 + 0.2 * n2, 0.75 + 0.2 * n2, t.road_core.sample(x, y));
-    gravel += core * 4.0;
-    dirt += (road - core).max(0.0) * 0.8;
+    let core = smoothstep(0.32 + 0.18 * n2, 0.72 + 0.18 * n2, t.road_core.sample(x, y));
+    gravel += core * 5.2;
+    dirt += (road - core).max(0.0) * 1.25;
     grass *= 1.0 - core;
+    rock *= 1.0 - 0.85 * core;
 
-    let ch = (channel_depth(x, y) / 150.0).clamp(0.0, 1.0);
-    gravel += smoothstep(0.25, 0.85, ch) * 2.5;
-    rock += ch * 0.5;
-    dirt += smoothstep(0.0, 0.3, ch) * 0.6;
-    grass *= 1.0 - ch;
+    // Riverbanks: pale pebbly shingle along the waterline & bed, earthy bank above it.
+    let cw = river_carve_weight(x, y);
+    if cw > 0.01 {
+        let shingle = smoothstep(0.28, 0.70, cw);
+        let bank_earth = smoothstep(0.02, 0.24, cw) * (1.0 - smoothstep(0.42, 0.72, cw));
+        gravel += shingle * 3.6;
+        rock += cw * 0.45;
+        dirt += bank_earth * 1.85;
+        grass *= 1.0 - smoothstep(0.08, 0.45, cw);
+    }
 
+    // Flattened site pads (HQ motor pools, Rail Depot yard, Radar summit, village squares):
+    // packed military/town gravel with worn dirt patches.
     let pad = t.pad.sample(x, y) * (1.0 - core);
-    dirt += pad * (0.9 + 0.4 * n2);
-    gravel += pad * 0.35;
-    grass *= 1.0 - 0.7 * pad;
+    if pad > 0.01 {
+        gravel += pad * (1.95 + 0.35 * n2);
+        dirt += pad * (0.65 + 0.35 * n1);
+        grass *= 1.0 - 0.88 * pad;
+    }
 
+    // Rectangular plowed dark-brown soil fields & mown pasture plots (concept art 01, 03, 04).
     if let Some((plowed, stripe)) = field_weight(fields, Vec2::new(x, y)) {
         if plowed {
-            dirt += 2.0 * (0.6 + 0.4 * stripe);
-            grass *= 0.2 + 0.3 * stripe;
+            dirt += 4.8 * (0.72 + 0.28 * stripe);
+            gravel += 0.22 * stripe;
+            grass *= 0.06;
+            rock *= 0.1;
         } else {
-            grass += 0.8 * stripe;
+            grass += 2.6 * (0.75 + 0.25 * stripe);
+            dirt += 0.20 * (1.0 - stripe);
         }
     }
 
@@ -178,12 +196,12 @@ pub(super) fn build_command_map(t: &Terrain, props: &[Scattered]) -> Vec<u8> {
         if (k - k.round()).abs() * 160.0 < 6.0 * (1.0 + (1.0 - n.z) * 6.0).min(3.0) {
             c = scale3(c, 0.9);
         }
-        // Roads and water on top.
+        // Roads and river water surface on top (matching RIVER_WATER_Z).
         let core = t.road_core.sample(p.x, p.y);
-        c = mix(c, [0.82, 0.76, 0.60], core * 0.9);
-        let ch = channel_depth(p.x, p.y);
-        if ch > 30.0 {
-            c = mix(c, [0.22, 0.38, 0.55], smoothstep(30.0, 90.0, ch));
+        c = mix(c, [0.80, 0.76, 0.64], core * 0.88);
+        if h < RIVER_WATER_Z + 10.0 && river_carve_weight(p.x, p.y) > 0.15 {
+            let depth_t = smoothstep(RIVER_WATER_Z + 10.0, RIVER_WATER_Z - 40.0, h);
+            c = mix(c, [0.24, 0.40, 0.54], depth_t);
         }
         to_rgba(c)
     });
@@ -263,6 +281,9 @@ pub(super) fn build_command_map(t: &Terrain, props: &[Scattered]) -> Vec<u8> {
             ),
             [0.78, 0.77, 0.74],
         ));
+    }
+    for track in depot_rail_tracks() {
+        boxes.push((track, [0.34, 0.31, 0.29]));
     }
     for (obb, col) in boxes {
         let r = (obb.half.length() / px_world).ceil() as i32 + 1;

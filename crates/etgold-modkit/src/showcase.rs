@@ -40,7 +40,10 @@ use glam::{Vec2, Vec3};
 
 use self::props::PropKind;
 use self::scatter::Scattered;
-use self::terrain::{GRID_N, HQ_X, Obb, Terrain, site};
+use self::terrain::{
+    GRID_N, HQ_X, Obb, RIVER_BED_Z, RIVER_CLEARANCE, RIVER_WATER_Z, Terrain, river_carve_weight,
+    river_x, site,
+};
 use crate::ModkitError;
 use crate::vehicles::build_all_vehicle_glbs;
 use crate::world::{
@@ -84,6 +87,7 @@ const PLATFORM: (&str, &str) = (
     "textures/miltary_wall/concrete_c05",
     "textures/miltary_wall/concrete_c05",
 );
+const RAIL_TRACK: (&str, &str) = (stock::RAIL_TOP, stock::RAIL_SIDE);
 
 const IRON_VALLEY_ARENA_SCRIPT: &str = "{\n\
     map             \"iron_valley\"\n\
@@ -199,12 +203,13 @@ pub fn compile_iron_valley() -> Result<CompiledWorld, String> {
         trenchbroom_map: Some(layout.map_source),
         heightfields: tiles,
         instances,
-        // Afternoon sun from the north-west under `sd_batterysky`, in its `q3map_sun` colour.
+        // Crisp European afternoon sun under `sd_batterysky`, lifted to match Iron Valley's
+        // concept art daylight.
         sun: EgwSunLight {
-            direction: [0.587, -0.492, -0.643],
-            color: [1.0, 0.96, 0.87],
-            intensity: 3.4,
-            ambient: [0.36, 0.38, 0.42],
+            direction: [0.55, -0.48, -0.68],
+            color: [1.0, 0.96, 0.88],
+            intensity: 4.3,
+            ambient: [0.46, 0.49, 0.54],
         },
         command_map: Some(EgwCommandMap {
             image_path: COMMAND_MAP_PATH.to_owned(),
@@ -271,62 +276,62 @@ const TERRITORIES: [TerritoryDef; 9] = [
         "axis_hq",
         "Axis Headquarters",
         [-24_576.0, -6_000.0],
-        [-16_000.0, 6_000.0],
+        [-15_500.0, 6_000.0],
         Some("axis"),
     ),
     (
         "westbrook",
         "Westbrook Village",
-        [-16_000.0, 4_000.0],
-        [-6_000.0, 14_000.0],
+        [-15_500.0, 4_200.0],
+        [-5_200.0, 15_000.0],
         None,
     ),
     (
         "kesselfeld",
         "Kesselfeld Farm",
-        [-16_000.0, -14_000.0],
-        [-6_000.0, -4_000.0],
+        [-15_500.0, -15_000.0],
+        [-5_800.0, -4_200.0],
         None,
     ),
     (
         "radar_hill",
         "Radar Hill",
-        [-4_000.0, 10_500.0],
-        [6_000.0, 22_000.0],
+        [-3_500.0, 10_500.0],
+        [7_500.0, 22_000.0],
         None,
     ),
     (
         "millford",
         "Millford Crossing",
-        [-6_000.0, -5_000.0],
-        [6_000.0, 5_000.0],
+        [-5_200.0, -4_200.0],
+        [5_200.0, 4_200.0],
         None,
     ),
     (
         "rail_depot",
         "Rail Depot",
-        [-6_000.0, -22_000.0],
-        [4_000.0, -10_500.0],
+        [-7_500.0, -22_000.0],
+        [3_500.0, -10_500.0],
         None,
     ),
     (
         "hollow_farm",
         "Hollow Farm",
-        [6_000.0, 4_000.0],
-        [16_000.0, 14_000.0],
+        [5_200.0, 4_200.0],
+        [15_500.0, 15_000.0],
         None,
     ),
     (
         "eastvale",
         "Eastvale Village",
-        [6_000.0, -14_000.0],
-        [16_000.0, -4_000.0],
+        [5_200.0, -15_000.0],
+        [15_500.0, -4_200.0],
         None,
     ),
     (
         "allies_hq",
         "Allied Headquarters",
-        [16_000.0, -6_000.0],
+        [15_500.0, -6_000.0],
         [24_576.0, 6_000.0],
         Some("allies"),
     ),
@@ -351,18 +356,18 @@ const TERRITORY_LINKS: [(&str, &str); 16] = [
     ("millford", "allies_hq"),
 ];
 
-/// Contested capture site: `(territory, site, road, point name)`.
-type CaptureSite = (&'static str, &'static str, &'static str, &'static str);
+/// Contested capture site: `(territory, site, road, point name, capture radius)`.
+type CaptureSite = (&'static str, &'static str, &'static str, &'static str, f32);
 
 const CAPTURE_SITES: [CaptureSite; 8] = [
-    ("westbrook", "westbrook", "north_road", "A"),
-    ("kesselfeld", "kesselfeld", "south_road", "A"),
-    ("radar_hill", "radar_hill", "radar_track", "A"),
-    ("millford", "millford_w", "highway", "A"),
-    ("millford", "millford_e", "highway", "B"),
-    ("rail_depot", "rail_depot", "depot_track", "A"),
-    ("hollow_farm", "hollow_farm", "north_road", "A"),
-    ("eastvale", "eastvale", "south_road", "A"),
+    ("westbrook", "westbrook", "north_road", "A", 440.0),
+    ("kesselfeld", "kesselfeld", "south_road", "A", 420.0),
+    ("radar_hill", "radar_hill", "radar_track", "A", 460.0),
+    ("millford", "millford_w", "highway", "A", 420.0),
+    ("millford", "millford_e", "highway", "B", 420.0),
+    ("rail_depot", "rail_depot", "depot_track", "A", 480.0),
+    ("hollow_farm", "hollow_farm", "north_road", "A", 420.0),
+    ("eastvale", "eastvale", "south_road", "A", 440.0),
 ];
 
 fn fmt_f(v: f32) -> String {
@@ -484,6 +489,288 @@ fn push_spawn(out: &mut String, classname: &str, p: Vec2, z_off: f32, angle: f32
     );
 }
 
+/// Emit a single convex trapezoidal `CONTENTS_WATER` river segment spanning `y0..y1`, with
+/// `stock::WATER_SHADER` on the top horizontal water surface and `common/nodraw` on all other
+/// faces so consecutive segments meet seamlessly along `y = y_i` with zero Z-fighting.
+fn push_river_water_brushes(out: &mut String) {
+    const SEGMENTS: usize = 48;
+    const HALF_W: f32 = 540.0;
+    let z_top = RIVER_WATER_Z;
+    let z_bot = RIVER_BED_Z - 64.0;
+    let y_min = -IRON_VALLEY_HALF_EXTENT;
+    let dy = (2.0 * IRON_VALLEY_HALF_EXTENT) / SEGMENTS as f32;
+    let nodraw = "common/nodraw";
+    let water = stock::WATER_SHADER;
+    let plane_line = |out: &mut String,
+                      p0: Vec3,
+                      p1: Vec3,
+                      p2: Vec3,
+                      shader: &str,
+                      u: Vec3,
+                      v: Vec3,
+                      scale: f32| {
+        let _ = writeln!(
+            out,
+            "( {} {} {} ) ( {} {} {} ) ( {} {} {} ) {shader} [ {} {} {} 0 ] [ {} {} {} 0 ] 0 {scale} {scale}",
+            fmt_f(p0.x),
+            fmt_f(p0.y),
+            fmt_f(p0.z),
+            fmt_f(p1.x),
+            fmt_f(p1.y),
+            fmt_f(p1.z),
+            fmt_f(p2.x),
+            fmt_f(p2.y),
+            fmt_f(p2.z),
+            fmt_axis(u.x),
+            fmt_axis(u.y),
+            fmt_axis(u.z),
+            fmt_axis(v.x),
+            fmt_axis(v.y),
+            fmt_axis(v.z),
+        );
+    };
+    for i in 0..SEGMENTS {
+        let y0 = y_min + i as f32 * dy;
+        let y1 = y0 + dy;
+        let x0 = river_x(y0);
+        let x1 = river_x(y1);
+        out.push_str("{\n");
+        // Top (+Z): water surface with world-aligned UVs.
+        plane_line(
+            out,
+            Vec3::new(x0, y0, z_top),
+            Vec3::new(x0, y1, z_top),
+            Vec3::new(x0 + 64.0, y0, z_top),
+            water,
+            Vec3::X,
+            Vec3::NEG_Y,
+            1.0,
+        );
+        // Bottom (-Z)
+        plane_line(
+            out,
+            Vec3::new(x0, y0, z_bot),
+            Vec3::new(x0 + 64.0, y0, z_bot),
+            Vec3::new(x0, y1, z_bot),
+            nodraw,
+            Vec3::X,
+            Vec3::NEG_Y,
+            1.0,
+        );
+        // North (+Y)
+        plane_line(
+            out,
+            Vec3::new(x1, y1, z_bot),
+            Vec3::new(x1 + 64.0, y1, z_bot),
+            Vec3::new(x1, y1, z_top),
+            nodraw,
+            Vec3::X,
+            Vec3::NEG_Z,
+            1.0,
+        );
+        // South (-Y)
+        plane_line(
+            out,
+            Vec3::new(x0, y0, z_bot),
+            Vec3::new(x0, y0, z_top),
+            Vec3::new(x0 + 64.0, y0, z_bot),
+            nodraw,
+            Vec3::X,
+            Vec3::NEG_Z,
+            1.0,
+        );
+        // East (+X outward)
+        let ea = Vec3::new(x0 + HALF_W, y0, z_bot);
+        let eb = Vec3::new(x1 + HALF_W, y1, z_bot);
+        plane_line(
+            out,
+            ea,
+            ea + Vec3::Z * 64.0,
+            eb,
+            nodraw,
+            Vec3::Y,
+            Vec3::NEG_Z,
+            1.0,
+        );
+        // West (-X outward)
+        let wa = Vec3::new(x0 - HALF_W, y0, z_bot);
+        let wb = Vec3::new(x1 - HALF_W, y1, z_bot);
+        plane_line(
+            out,
+            wa,
+            wb,
+            wa + Vec3::Z * 64.0,
+            nodraw,
+            Vec3::Y,
+            Vec3::NEG_Z,
+            1.0,
+        );
+        out.push_str("}\n");
+    }
+}
+
+/// Territory XY bounds `[lo, hi]` for `region_id`.
+fn territory_bounds(region_id: &str) -> ([f32; 2], [f32; 2]) {
+    TERRITORIES
+        .iter()
+        .find(|(id, ..)| *id == region_id)
+        .map(|(_, _, lo, hi, _)| (*lo, *hi))
+        .unwrap_or(([-IRON_VALLEY_HALF_EXTENT; 2], [IRON_VALLEY_HALF_EXTENT; 2]))
+}
+
+/// Place tactical off-road forward spawn clusters (`info_player_deathmatch`) around a contested
+/// capture site, strictly inside the owning territory AABB, clear of roads, buildings, obstacles,
+/// and the river, and facing toward the objective.
+fn place_sector_spawns(
+    t: &Terrain,
+    out: &mut String,
+    keep_out: &mut Vec<(Vec2, f32)>,
+    region_id: &str,
+    site_id: &str,
+    road_name: &str,
+) {
+    let c = site(site_id).center;
+    let (lo, hi) = territory_bounds(region_id);
+    let in_region = |p: Vec2| {
+        p.x > lo[0] + 120.0 && p.x < hi[0] - 120.0 && p.y > lo[1] + 120.0 && p.y < hi[1] - 120.0
+    };
+    let valid_spot = |p: Vec2, placed: &[Vec2], min_road_clear: f32| -> bool {
+        if !in_region(p) {
+            return false;
+        }
+        if t.road_clear.sample(p.x, p.y) < min_road_clear {
+            return false;
+        }
+        if river_carve_weight(p.x, p.y) > 0.01 || (p.x - river_x(p.y)).abs() < RIVER_CLEARANCE {
+            return false;
+        }
+        if t.height.sample(p.x, p.y) < RIVER_WATER_Z + 40.0 || t.height.normal(p.x, p.y).z < 0.88 {
+            return false;
+        }
+        if t.plots.iter().any(|pl| pl.obb().contains(p, 56.0))
+            || t.obstacles.iter().any(|o| o.contains(p, 56.0))
+        {
+            return false;
+        }
+        !placed.iter().any(|q| (*q - p).length() < 96.0)
+    };
+
+    let mut candidates: Vec<(Vec2, f32)> = Vec::new();
+    match site_id {
+        // Radar Hill: covered rear compound positions behind the two bunkers and rim sandbags.
+        "radar_hill" => {
+            for &(dx, dy) in &[
+                (-380.0f32, 340.0),
+                (-240.0, 380.0),
+                (-100.0, 480.0),
+                (120.0, 480.0),
+                (260.0, 380.0),
+                (400.0, 340.0),
+                (-540.0, 60.0),
+                (-540.0, -80.0),
+                (540.0, 60.0),
+                (540.0, -80.0),
+                (-300.0, -520.0),
+                (300.0, -520.0),
+                (-480.0, 440.0),
+                (480.0, 440.0),
+                (-340.0, 560.0),
+                (340.0, 560.0),
+                (-160.0, -500.0),
+                (160.0, -500.0),
+                (-560.0, 360.0),
+                (560.0, 360.0),
+            ] {
+                let p = c + Vec2::new(dx, dy);
+                let face = (c - p).try_normalize().unwrap_or(Vec2::NEG_Y);
+                candidates.push((p, face.y.atan2(face.x).to_degrees()));
+            }
+        }
+        // Rail Depot: covered yard aprons in front of warehouses and behind the western perimeter.
+        "rail_depot" => {
+            for &(dx, dy) in &[
+                (-480.0f32, -520.0),
+                (-480.0, -380.0),
+                (-480.0, -240.0),
+                (-480.0, 260.0),
+                (-480.0, 400.0),
+                (-480.0, 540.0),
+                (-140.0, 460.0),
+                (40.0, 460.0),
+                (200.0, 460.0),
+                (-160.0, -680.0),
+                (20.0, -680.0),
+                (-340.0, -680.0),
+                (-920.0, 240.0),
+                (-920.0, -220.0),
+                (-300.0, -820.0),
+                (-120.0, -820.0),
+                (60.0, -820.0),
+                (-1_180.0, 360.0),
+                (-1_180.0, -360.0),
+                (-660.0, 880.0),
+            ] {
+                let p = c + Vec2::new(dx, dy);
+                let face = (c - p).try_normalize().unwrap_or(Vec2::X);
+                candidates.push((p, face.y.atan2(face.x).to_degrees()));
+            }
+        }
+        // Villages, farms & Millford crossing: flanking off-road courtyards, alleys and backyards
+        // on both sides of the road so players spawn in cover instead of in front of oncoming tanks.
+        _ => {
+            let road = t.road(road_name);
+            let k0 = road.closest(c);
+            let tangent = road.tangent(k0);
+            let across = tangent.perp();
+            let base = road.points[k0];
+            for dist in [
+                road.half_width + 140.0,
+                road.half_width + 260.0,
+                road.half_width + 420.0,
+                road.half_width + 580.0,
+                road.half_width + 740.0,
+            ] {
+                for side in [-1.0f32, 1.0] {
+                    for along in [
+                        -420.0f32, 420.0, -580.0, 580.0, -740.0, 740.0, -240.0, 240.0, -920.0,
+                        920.0, -1_100.0, 1_100.0,
+                    ] {
+                        let p = base + tangent * along + across * (side * dist);
+                        let to_obj = (c - p).try_normalize().unwrap_or(tangent);
+                        candidates.push((p, to_obj.y.atan2(to_obj.x).to_degrees()));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut placed: Vec<Vec2> = Vec::new();
+    const TARGET_PER_SITE: usize = 12;
+    for &(p, angle) in &candidates {
+        if placed.len() >= TARGET_PER_SITE {
+            break;
+        }
+        if valid_spot(p, &placed, 72.0) {
+            push_spawn(out, "info_player_deathmatch", p, 32.0, angle);
+            keep_out.push((p, 84.0));
+            placed.push(p);
+        }
+    }
+    // Relax road-verge margin slightly if tight village geometry left fewer than 8 spawns.
+    if placed.len() < 8 {
+        for &(p, angle) in &candidates {
+            if placed.len() >= 8 {
+                break;
+            }
+            if valid_spot(p, &placed, 16.0) {
+                push_spawn(out, "info_player_deathmatch", p, 32.0, angle);
+                keep_out.push((p, 84.0));
+                placed.push(p);
+            }
+        }
+    }
+}
+
 fn build_map_source(t: &Terrain, layout: &mut Layout) {
     let out = &mut layout.map_source;
     out.push_str("// Original ETGold Iron Valley 128p showcase geometry (#56, #85)\n{\n");
@@ -530,14 +817,29 @@ fn build_map_source(t: &Terrain, layout: &mut Layout) {
             );
         }
     }
-    // HQ vehicle revetments and the depot loading platform (registered as obstacles).
+    // HQ vehicle revetments, Rail Depot loading platform + access ramps, and twin rail tracks.
     for obb in terrain::hq_revetments() {
         push_ground_wall(t, out, &obb, 96.0, REVETMENT);
     }
-    push_ground_wall(t, out, &terrain::depot_platform(), 40.0, PLATFORM);
+    let plat = terrain::depot_platform();
+    push_ground_wall(t, out, &plat, 44.0, PLATFORM);
+    for sign in [-1.0f32, 1.0] {
+        let ramp = Obb::new(
+            plat.c + Vec2::new(0.0, sign * (plat.half.y + 56.0)),
+            Vec2::new(plat.half.x - 8.0, 56.0),
+            0.0,
+        );
+        push_ground_wall(t, out, &ramp, 20.0, PLATFORM);
+    }
+    for track in terrain::depot_rail_tracks() {
+        push_ground_wall(t, out, &track, 18.0, RAIL_TRACK);
+    }
+
+    // River water surface volume (CONTENTS_WATER, animated `textures/liquids_sd/siwa_water`).
+    push_river_water_brushes(out);
 
     // Waist-high cover walls flanking each contested square.
-    for (_, site_id, road_name, _) in CAPTURE_SITES {
+    for (_, site_id, road_name, _, _) in CAPTURE_SITES {
         let s = site(site_id);
         let road = t.road(road_name);
         let k0 = road.closest(s.center);
@@ -555,7 +857,8 @@ fn build_map_source(t: &Terrain, layout: &mut Layout) {
             let obb = Obb::new(p, Vec2::new(128.0, 14.0), yaw);
             let blocked = t.plots.iter().any(|pl| pl.obb().overlaps(&obb, 48.0))
                 || t.obstacles.iter().any(|o| o.overlaps(&obb, 48.0))
-                || t.road_clear.sample(p.x, p.y) < 60.0;
+                || t.road_clear.sample(p.x, p.y) < 60.0
+                || river_carve_weight(p.x, p.y) > 0.01;
             if !blocked {
                 push_ground_wall(t, out, &obb, 56.0, FIELD_WALL);
                 layout.keep_out.push((p, 160.0));
@@ -588,7 +891,7 @@ fn build_map_source(t: &Terrain, layout: &mut Layout) {
             ],
         );
     }
-    for (region, site_id, road_name, point) in CAPTURE_SITES {
+    for (region, site_id, road_name, point, radius) in CAPTURE_SITES {
         let c = site(site_id).center;
         let z = t.height.sample(c.x, c.y) + 32.0;
         push_entity(
@@ -598,24 +901,12 @@ fn build_map_source(t: &Terrain, layout: &mut Layout) {
                 ("region_id", region.to_owned()),
                 ("point_name", point.to_owned()),
                 ("origin", origin_str(c.extend(z))),
-                ("radius", "420".to_owned()),
+                ("radius", format!("{}", radius.round())),
             ],
         );
-        layout.keep_out.push((c, 520.0));
-        // Neutral forward spawn cluster on the road through the square (usable by the owner).
-        let road = t.road(road_name);
-        let k0 = road.closest(c);
-        let tangent = road.tangent(k0);
-        let angle = tangent.y.atan2(tangent.x).to_degrees();
-        for j in 0..8 {
-            let along = ((j % 4) as f32 - 1.5) * 112.0;
-            let across = if j < 4 { -60.0 } else { 60.0 };
-            let p = road.points[k0] + tangent * along + tangent.perp() * across;
-            if t.plots.iter().any(|pl| pl.obb().contains(p, 48.0)) {
-                continue;
-            }
-            push_spawn(out, "info_player_deathmatch", p, 32.0, angle);
-        }
+        layout.keep_out.push((c, radius + 80.0));
+        // Tactical covered forward spawn clusters flanking the capture zone (off the main road).
+        place_sector_spawns(t, out, &mut layout.keep_out, region, site_id, road_name);
     }
 
     // HQ spawns (8 x 8 per team) and vehicle pads (3 tanks + 3 trucks per team).
@@ -659,15 +950,15 @@ fn build_map_source(t: &Terrain, layout: &mut Layout) {
         }
     }
 
-    // Intermission camera overlooking Millford and the central bridge.
-    let cam = Vec2::new(-3_200.0, -3_000.0);
-    let cam_z = t.height.sample(cam.x, cam.y) + 900.0;
+    // Intermission camera overlooking Millford Crossing, the river water, church and bridge.
+    let cam = Vec2::new(river_x(-2_200.0) - 2_000.0, -2_200.0);
+    let cam_z = t.height.sample(cam.x, cam.y) + 860.0;
     push_entity(
         out,
         &[
             ("classname", "info_player_intermission".to_owned()),
             ("origin", origin_str(cam.extend(cam_z))),
-            ("angle", "40".to_owned()),
+            ("angle", "45".to_owned()),
         ],
     );
 }

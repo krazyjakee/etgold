@@ -26,7 +26,7 @@ use etgold_bsp::{
     EgwManifest, EgwMaterialRef, EgwProbeVolume, EgwSunLight, EgwSurfaceTable, EgwTerritoryRegion,
     MAX_EGW_BRUSHES, MAX_EGW_PLANES_PER_BRUSH, MAX_EGW_TERRITORIES,
 };
-use etgold_physics::{CONTENTS_SOLID, SURF_GRASS, SURF_GRAVEL};
+use etgold_physics::{CONTENTS_SOLID, CONTENTS_WATER, SURF_GRASS, SURF_GRAVEL};
 use glam::Vec3;
 
 use crate::trenchbroom::{MapBrush, MapEntity, build_terrain_preview_glb, parse_trenchbroom_map};
@@ -710,6 +710,17 @@ fn push_axis_box_brush(out: &mut String, mins: [f32; 3], maxs: [f32; 3], shader:
     out.push_str("}\n");
 }
 
+/// Whether a brush face shader names a liquid / water volume (`CONTENTS_WATER`).
+fn is_water_shader(shader: &str) -> bool {
+    let lower = shader.trim().to_ascii_lowercase();
+    lower.starts_with("textures/liquids/")
+        || lower.starts_with("textures/liquids_sd/")
+        || lower.starts_with("liquids/")
+        || lower.starts_with("liquids_sd/")
+        || lower == "common/water"
+        || lower == "textures/common/water"
+}
+
 fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {
     let mut planes: Vec<EgwBrushPlane> = brush
         .planes
@@ -720,6 +731,11 @@ fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {
             surface_flags: 0,
         })
         .collect();
+    let contents = if brush.planes.iter().any(|p| is_water_shader(&p.shader)) {
+        CONTENTS_WATER
+    } else {
+        CONTENTS_SOLID
+    };
     // Axial bevels (q3map `AddBrushBevels`): tangent planes at the exact vertex bounds so box
     // traces do not snag beyond the corners of rotated / sloped brushes.
     if brush.mins.is_finite() && brush.maxs.is_finite() {
@@ -744,7 +760,7 @@ fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {
     EgwCollisionBrush {
         mins: brush.mins.to_array(),
         maxs: brush.maxs.to_array(),
-        contents: CONTENTS_SOLID,
+        contents,
         planes,
     }
 }

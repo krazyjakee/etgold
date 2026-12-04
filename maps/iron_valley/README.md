@@ -18,37 +18,40 @@ reads `pak0.pk3` (stock texture sizes, colours and model bounds are hard-coded i
 
 - **World footprint:** `49,152 × 49,152` id units (`±24,576` on X and Y, ~1.5 × 1.5 km at
   32 id units/m), inside the `±40,000` recommended ETGold World precision band.
-- **4×4 tiled terrain:** sixteen `12,288 × 12,288` 16-bit `EHF1` tiles
+- **4×4 tiled terrain & river water:** sixteen `12,288 × 12,288` 16-bit `EHF1` tiles
   (`maps/iron_valley/tile_0.ehf` … `tile_15.ehf`, row-major from the south-west corner) at
   `193 × 193` samples (64-unit spacing, elevation `-512..+3,584`), cut from one global grid so
-  borders are seamless. Domain-warped fBm rolling hills, ridged-multifractal crests, designed
-  hills and corridor ridges, a perimeter mountain rim and a meandering river channel running
-  north–south through the middle.
+  borders are seamless. Domain-warped fBm rolling hills, ridged-multifractal crests, elevated HQ
+  plateaus (`Z = +580`), a steep craggy Radar Hill bastion (`Z ≈ +1,060`), Hill 214 behind the
+  Rail Depot, rocky village bluffs, a perimeter Alpine mountain rim with north/south river gorges,
+  and a meandering water-filled river (`Z = +64`, 48 seamless `CONTENTS_WATER` brushes textured
+  with `textures/liquids_sd/siwa_water`) flowing north–south through the middle.
 - **Roads:** a central highway linking both HQs through Millford, north and south roads through
-  the villages and farms, four village lanes, and tracks up Radar Hill and into the Rail Depot.
-  Road profiles are smoothed and grade-limited (`<= 15%`; terrain normal `z >= 0.94` along every
-  centre line) with flat carriageways blended into the terrain. Three concrete bridges (deck,
-  parapets, centre pier as world brushes) cross the open river bed.
+  the villages and farms, four village lanes, a curving switchback track up Radar Hill, and a
+  spur into the Rail Depot. Road profiles are smoothed and grade-limited (`<= 15%`; terrain
+  normal `z >= 0.98` along every centre line) with flat carriageways blended into the terrain.
+  Three concrete bridges (deck, parapets, centre pier plunging into the river) span the water.
 - **9 territories / 16 links:**
 
   | Territory | Centre (x, y) | Contents |
   |-----------|---------------|----------|
-  | `axis_hq` (Axis HQ) | `(-19,456, 0)` | plateau, 64 `team_CTF_redspawn`, 3 tank + 3 truck pads |
-  | `westbrook` | `(-11,264, 8,704)` | church + 8 village buildings, capture point A |
-  | `kesselfeld` | `(-11,776, -8,192)` | farmhouse, barns, granary, orchard, fields |
-  | `radar_hill` | `(3,300, 15,600)` | hilltop bunkers, watchtowers, sandbags |
-  | `millford` | `(-1,729, 500)` / `(1,650, -500)` | river town on both banks, points A and B |
-  | `rail_depot` | `(-4,600, -15,600)` | warehouses, loading platform, bunker, towers |
-  | `hollow_farm` | `(11,776, 8,192)` | farmhouse, barns, granary, orchard, fields |
-  | `eastvale` | `(11,264, -8,704)` | church + 8 village buildings |
-  | `allies_hq` (Allies HQ) | `(19,456, 0)` | plateau, 64 `team_CTF_bluespawn`, 3 tank + 3 truck pads |
+  | `axis_hq` (Axis HQ) | `(-19,456, 0)` | elevated plateau, 64 `team_CTF_redspawn`, 3 tank + 3 truck pads |
+  | `westbrook` | `(-11,200, 8,600)` | church + 8 village buildings around square, capture point A (`r=440`), 12 forward spawns |
+  | `kesselfeld` | `(-11,400, -8,400)` | farmhouse, barns, orchard, plowed fields, capture point A (`r=420`), 12 forward spawns |
+  | `radar_hill` | `(2,800, 15,400)` | craggy summit bunkers, watchtowers, centered radar dish, capture point A (`r=460`), 12 forward spawns |
+  | `millford` | `(-960, 200)` / `(1,489, -200)` | two-bank bridgehead town, points A & B (`r=420`), 24 forward spawns |
+  | `rail_depot` | `(-4,000, -15,400)` | gravel yard beside south bend, warehouses, ramped loading platform, twin rail tracks, bunker, towers, capture point A (`r=480`), 11 forward spawns |
+  | `hollow_farm` | `(11,400, 8,400)` | farmhouse, barns, orchard, plowed fields, capture point A (`r=420`), 12 forward spawns |
+  | `eastvale` | `(11,200, -8,600)` | church + 8 village buildings around square, capture point A (`r=440`), 12 forward spawns |
+  | `allies_hq` (Allies HQ) | `(19,456, 0)` | elevated plateau, 64 `team_CTF_bluespawn`, 3 tank + 3 truck pads |
 
   Links: each HQ ↔ its village, farm and `millford`; every village / farm ↔ `millford`;
   `radar_hill` ↔ `westbrook`, `hollow_farm`, `millford`; `rail_depot` ↔ `kesselfeld`,
   `eastvale`, `millford`.
-- **Spawns:** 64 per team on each HQ plateau, 8 neutral `info_player_deathmatch` forward spawns
-  on the road through every contested square (usable by the owning team), an intermission camera
-  over Millford.
+- **Spawns:** 64 per team on each HQ plateau, 11–12 tactical off-road covered
+  `info_player_deathmatch` forward spawns flanking every capture site (95 total across the 7
+  contested sectors, all clear of roads, buildings and water and strictly inside their owning
+  territory AABBs), plus an intermission camera overlooking Millford Crossing.
 - **Props:** ~2,600 trees in noise-masked groves, woodland, tree lines and orchards; ~600
   boulders on slopes, ridges and the rim; ~640 bushes; ~80 structures. Trees are ET-style
   crossed leaf cards (`models/mapobjects/tree_temperate_sd/leaves_temperate1..3`, alpha-tested
@@ -63,12 +66,14 @@ reads `pak0.pk3` (stock texture sizes, colours and model bounds are hard-coded i
   `portable_radar_sd` dish on Radar Hill, `debris/rubble*` / `brick6` against village walls,
   `furniture/barrel/barrel_a.mdc`, `spool_sd/spool.md3` and burnt-out
   `blitz_sd/blitzbody_damaged` lorries in farm and depot yards.
-- **Terrain textures:** the Radar / temperate set, by name: `temperate_sd/master_grass_dirt3`
-  (dirt), `grass_dense1` (grass), `rock_ugly_brown` (rock) and `dirt_m03icmp_brown` (roads and
-  river bed), blended by original per-tile RGBA splat maps (`maps/iron_valley/splat_N.tga`,
-  channels in `material_layers` order: dirt, grass, rock, gravel). A `1024²` hill-shaded command
-  map (`levelshots/iron_valley_cc.tga`, north up, aligned to the world bounds) is generated in
-  the same palette.
+- **Terrain textures:** stock temperate set aligned with the Iron Valley concept art, by name:
+  `temperate_sd/dirt3` (plowed soil, road shoulders, earthy riverbanks), `grass_dense1` (meadows
+  and pastures), `rock_grayvar` (craggy cliffs on Radar Hill, HQ bluffs, Westbrook ridge and the
+  mountain rim) and `rock_graynoise` (pale gravel roads, village squares, HQ / Rail Depot yards
+  and pebbly river shingle), blended by original per-tile RGBA splat maps
+  (`maps/iron_valley/splat_N.tga`, channels in `material_layers` order: dirt, grass, rock,
+  gravel). A `1024²` hill-shaded command map (`levelshots/iron_valley_cc.tga`, north up, aligned
+  to the world bounds) is generated in the same palette.
 - **Sky and sun:** worldspawn `"sky" "textures/skies/sd_batterysky"` (Battery's cloud dome over
   the Würzburg farbox), drawn by the client's Q3 sky renderer; an afternoon sun from the
   north-west in the sky's `q3map_sun` colour.
