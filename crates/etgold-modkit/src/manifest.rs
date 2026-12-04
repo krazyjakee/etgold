@@ -26,6 +26,8 @@ const MAX_WORLD_MATERIALS: usize = 8192;
 const MAX_WORLD_MATERIAL_LAYERS_PER_TILE: usize = 16;
 /// Matches `etgold-bsp`'s internal territory link cap.
 const MAX_WORLD_TERRITORY_LINKS: usize = MAX_EGW_TERRITORIES * 8;
+/// Maximum custom data-driven vehicle definitions per `[world]` pack (`[[world.vehicles]]`).
+pub const MAX_WORLD_VEHICLES: usize = 64;
 
 /// Alias for [`Manifest`].
 pub type PackManifest = Manifest;
@@ -251,6 +253,12 @@ pub struct WorldSpec {
     /// Bundle ETGold's built-in drivable vehicle `.glb` models (`models/vehicles/*.glb`).
     #[serde(default)]
     pub include_vehicles: bool,
+    /// Custom data-driven vehicle definitions (`[[world.vehicles]]`, #168).
+    ///
+    /// `.vehicle.toml` files placed under `vehicles/` or `src/vehicles/` are also discovered
+    /// automatically.
+    #[serde(default)]
+    pub vehicles: Vec<WorldVehicleSpec>,
     /// Emit a TrenchBroom terrain preview `.glb` covering all heightfield tiles.
     #[serde(default)]
     pub generate_preview_glb: bool,
@@ -306,6 +314,16 @@ pub struct WorldSpec {
     /// Optional undirected strategic territory links (`[["axis_hq", "bridge"], ...]`).
     #[serde(default)]
     pub territory_links: Vec<[String; 2]>,
+}
+
+/// `[[world.vehicles]]` custom data-driven vehicle definition reference (#168).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldVehicleSpec {
+    /// Relative path inside the pack to a `.vehicle.toml` definition file
+    /// (e.g. `vehicles/willys_jeep.vehicle.toml`).
+    #[serde(alias = "file", alias = "path", alias = "src")]
+    pub definition: PathBuf,
 }
 
 /// Enforcement strategy for `[world.bounds]` playable-area boundaries (#150).
@@ -1087,6 +1105,7 @@ fn validate_world(world: &WorldSpec) -> Result<(), String> {
     validate_world_scatter(&world.scatter)?;
     validate_world_grass(world)?;
     validate_world_territories(world)?;
+    validate_world_vehicles(&world.vehicles)?;
     Ok(())
 }
 
@@ -1978,6 +1997,55 @@ fn validate_world_territories(world: &WorldSpec) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_world_vehicles(vehicles: &[WorldVehicleSpec]) -> Result<(), String> {
+    if vehicles.len() > MAX_WORLD_VEHICLES {
+        return Err(format!(
+            "[[world.vehicles]] count {} exceeds limit ({MAX_WORLD_VEHICLES})",
+            vehicles.len()
+        ));
+    }
+    let mut seen_paths = BTreeSet::new();
+    for (i, entry) in vehicles.iter().enumerate() {
+        let label = format!("[[world.vehicles]] #{}", i + 1);
+        if !is_relative_inside(&entry.definition) {
+            return Err(format!(
+                "{label}: definition '{}' must be a relative path inside the pack",
+                entry.definition.display()
+            ));
+        }
+        let file_name = entry
+            .definition
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if !file_name.to_ascii_lowercase().ends_with(".vehicle.toml")
+            || file_name.len() <= ".vehicle.toml".len()
+        {
+            return Err(format!(
+                "{label}: definition '{}' must end in <name>.vehicle.toml",
+                entry.definition.display()
+            ));
+        }
+        let norm = entry
+            .definition
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(p) => p.to_str(),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+            .to_ascii_lowercase();
+        if !seen_paths.insert(norm) {
+            return Err(format!(
+                "{label}: duplicate vehicle definition '{}'",
+                entry.definition.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Whether `path` is relative and never leaves its base directory.
 pub(crate) fn is_relative_inside(path: &Path) -> bool {
     path.components()
@@ -2529,5 +2597,63 @@ maxs_xy = [8192.0, 8192.0]
              wall_height_max = 500.0",
             "strictly less than wall_height_max",
         );
+    }
+
+    #[test]
+    fn parses_and_validates_world_vehicles() {
+        let ok = r#"
+[pack]
+name = "jeep_valley"
+version = 1
+
+[world]
+map = "jeep_valley"
+
+[[world.vehicles]]
+definition = "vehicles/willys_jeep.vehicle.toml"
+
+[[world.vehicles]]
+file = "src/vehicles/halftrack.vehicle.toml"
+"#;
+        let m = Manifest::parse(ok, Path::new("pack.toml")).expect("parse world vehicles");
+        let vehicles = &m.world.as_ref().expect("world").vehicles;
+        assert_eq!(vehicles.len(), 2);
+        assert_eq!(
+            vehicles[0].definition,
+            PathBuf::from("vehicles/willys_jeep.vehicle.toml")
+        );
+        assert_eq!(
+            vehicles[1].definition,
+            PathBuf::from("src/vehicles/halftrack.vehicle.toml")
+        );
+
+        for bad in [
+            "definition = \"../escape.vehicle.toml\"",
+            "definition = \"vehicles/jeep.toml\"",
+            "definition = \"vehicles/.vehicle.toml\"",
+        ] {
+            let text = format!(
+                "[pack]\nname = \"p\"\nversion = 1\n[world]\nmap = \"m\"\n\
+                 [[world.vehicles]]\n{bad}\n"
+            );
+            assert!(
+                Manifest::parse(&text, Path::new("pack.toml")).is_err(),
+                "should reject: {bad}"
+            );
+        }
+
+        // Duplicate entries rejected.
+        let dup = r#"
+[pack]
+name = "p"
+version = 1
+[world]
+map = "m"
+[[world.vehicles]]
+definition = "vehicles/jeep.vehicle.toml"
+[[world.vehicles]]
+definition = "./vehicles/JEEP.vehicle.toml"
+"#;
+        assert!(Manifest::parse(dup, Path::new("pack.toml")).is_err());
     }
 }

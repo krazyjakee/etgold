@@ -21,10 +21,26 @@ use crate::clipmap::angle_vectors;
 use crate::collision_world::CollisionWorld;
 
 mod chassis;
+pub mod definition;
 mod exit;
 mod oriented_box;
 
-pub use exit::{find_clear_exit_origin, vehicle_roof_exit_origin};
+pub use definition::{
+    BUILTIN_TANK_VEHICLE_TOML, BUILTIN_TRANSPORT_TRUCK_VEHICLE_TOML, DynamicSeatSpec,
+    DynamicVehicleSpec, MAX_HULL_COLLISION_BOXES, MAX_SUSPENSION_PROBES, MAX_VEHICLE_DEF_BYTES,
+    MAX_VEHICLE_DEFS, MAX_VEHICLE_DISPLAY_NAME_LEN, MAX_VEHICLE_HEALTH, MAX_VEHICLE_NAME_LEN,
+    MAX_VEHICLE_NODE_NAMES, MAX_VEHICLE_TAG_LEN, MAX_VEHICLE_VFS_PATH_LEN, MIN_SUSPENSION_PROBES,
+    VEHICLE_DEF_SCHEMA_VERSION, VehicleAudioDef, VehicleAudioProfile, VehicleClass,
+    VehicleDamageMultipliers, VehicleDefError, VehicleDefId, VehicleDefRegistry, VehicleDefinition,
+    VehicleEffectsDef, VehicleHandlingDef, VehicleHealthDef, VehicleHullBox, VehicleHullDef,
+    VehicleMainCannonDef, VehicleRenderDef, VehicleSeatDef, VehicleSuspensionDef, VehicleTopMgDef,
+    VehicleWeaponsDef, canonical_vehicle_def_hash, format_vehicle_def_hash, normalize_vehicle_name,
+    to_vehicle_spec, validate_vehicle_name, validate_vfs_path,
+};
+pub use exit::{
+    find_clear_exit_origin, find_clear_exit_origin_with_spec, vehicle_roof_exit_origin,
+    vehicle_roof_exit_origin_with_spec,
+};
 pub use oriented_box::{
     OrientedBox, is_oriented_hull_entity, mark_oriented_hull_entity, oriented_box_world_bounds,
     point_in_oriented_box, trace_oriented_box,
@@ -508,6 +524,58 @@ pub const TRANSPORT_TRUCK_SPEC: VehicleSpec = VehicleSpec {
     seats: &TRUCK_SEATS,
 };
 
+impl VehicleSpec {
+    /// Borrow a lightweight zero-allocation view for [`chassis`].
+    #[must_use]
+    pub(super) fn as_chassis_ref(&self) -> chassis::ChassisSpecRef<'_> {
+        let driver_pitch = self.seats.first().map(|s| chassis::SeatPitchRange {
+            pitch_min_deg: s.pitch_min_deg,
+            pitch_max_deg: s.pitch_max_deg,
+            yaw_min_deg: None,
+            yaw_max_deg: None,
+        });
+        let gunner_pitch = self.seats.get(1).map(|s| chassis::SeatPitchRange {
+            pitch_min_deg: s.pitch_min_deg,
+            pitch_max_deg: s.pitch_max_deg,
+            yaw_min_deg: None,
+            yaw_max_deg: None,
+        });
+        chassis::ChassisSpecRef {
+            hull_mins: self.hull_mins,
+            hull_maxs: self.hull_maxs,
+            ground_clearance: self.ground_clearance,
+            deck_height: self.deck_height,
+            superstructure_half_length: self.superstructure_half_length,
+            suspension_probes: self.suspension_probes,
+            suspension_sag: self.suspension_sag,
+            suspension_travel: self.suspension_travel,
+            suspension_droop: self.suspension_droop,
+            suspension_damping: self.suspension_damping,
+            tilt_rate: self.tilt_rate,
+            body_pitch_per_g: self.body_pitch_per_g,
+            body_roll_per_g: self.body_roll_per_g,
+            max_climb_deg: self.max_climb_deg,
+            max_forward_speed: self.max_forward_speed,
+            max_reverse_speed: self.max_reverse_speed,
+            acceleration: self.acceleration,
+            brake_decel: self.brake_decel,
+            rolling_drag: self.rolling_drag,
+            lateral_grip: self.lateral_grip,
+            tracked: self.tracked,
+            turn_rate_deg_per_sec: self.turn_rate_deg_per_sec,
+            max_steer_angle_deg: self.max_steer_angle_deg,
+            wheel_radius: self.wheel_radius,
+            step_height: self.step_height,
+            turret_slew_deg_per_sec: self.turret_slew_deg_per_sec,
+            turret_pivot_local: self.turret_pivot_local,
+            has_top_mg: self.top_mg_damage > 0,
+            top_mg_slew_deg_per_sec: 180.0,
+            driver_pitch,
+            gunner_pitch,
+        }
+    }
+}
+
 /// Return the static [`VehicleSpec`] for `vehicle_type`.
 #[must_use]
 pub const fn vehicle_spec(vehicle_type: VehicleType) -> &'static VehicleSpec {
@@ -678,17 +746,35 @@ pub fn vehicle_local_to_world(hull_origin: Vec3, hull_angles_deg: Vec3, local: V
 #[must_use]
 pub fn vehicle_world_bounds(state: &VehicleMoveState) -> (Vec3, Vec3) {
     let spec = state.spec();
+    vehicle_world_bounds_for_hull(state, spec.hull_mins, spec.hull_maxs)
+}
+
+/// Compute a conservative world-space AABB `(mins, maxs)` enclosing a rotated vehicle hull using
+/// any data-driven [`DynamicVehicleSpec`].
+#[must_use]
+pub fn vehicle_world_bounds_with_spec(
+    state: &VehicleMoveState,
+    spec: &DynamicVehicleSpec,
+) -> (Vec3, Vec3) {
+    vehicle_world_bounds_for_hull(state, spec.hull_mins, spec.hull_maxs)
+}
+
+fn vehicle_world_bounds_for_hull(
+    state: &VehicleMoveState,
+    hull_mins: Vec3,
+    hull_maxs: Vec3,
+) -> (Vec3, Vec3) {
     let (forward, right, up) = angle_vectors(state.hull_angles);
     let left = -right;
     let corners = [
-        Vec3::new(spec.hull_mins.x, spec.hull_mins.y, spec.hull_mins.z),
-        Vec3::new(spec.hull_maxs.x, spec.hull_mins.y, spec.hull_mins.z),
-        Vec3::new(spec.hull_mins.x, spec.hull_maxs.y, spec.hull_mins.z),
-        Vec3::new(spec.hull_maxs.x, spec.hull_maxs.y, spec.hull_mins.z),
-        Vec3::new(spec.hull_mins.x, spec.hull_mins.y, spec.hull_maxs.z),
-        Vec3::new(spec.hull_maxs.x, spec.hull_mins.y, spec.hull_maxs.z),
-        Vec3::new(spec.hull_mins.x, spec.hull_maxs.y, spec.hull_maxs.z),
-        Vec3::new(spec.hull_maxs.x, spec.hull_maxs.y, spec.hull_maxs.z),
+        Vec3::new(hull_mins.x, hull_mins.y, hull_mins.z),
+        Vec3::new(hull_maxs.x, hull_mins.y, hull_mins.z),
+        Vec3::new(hull_mins.x, hull_maxs.y, hull_mins.z),
+        Vec3::new(hull_maxs.x, hull_maxs.y, hull_mins.z),
+        Vec3::new(hull_mins.x, hull_mins.y, hull_maxs.z),
+        Vec3::new(hull_maxs.x, hull_mins.y, hull_maxs.z),
+        Vec3::new(hull_mins.x, hull_maxs.y, hull_maxs.z),
+        Vec3::new(hull_maxs.x, hull_maxs.y, hull_maxs.z),
     ];
     let mut mins = Vec3::splat(f32::INFINITY);
     let mut maxs = Vec3::splat(f32::NEG_INFINITY);
@@ -708,40 +794,74 @@ pub fn vehicle_seat_world_transform(
 ) -> Option<SeatWorldPose> {
     let spec = state.spec();
     let seat = spec.seats.get(usize::from(seat_index))?;
+    Some(seat_world_transform_inner(
+        state,
+        spec.turret_pivot_local,
+        seat.local_offset,
+        seat.eye_offset,
+        seat.attached_to_turret,
+        seat.role,
+    ))
+}
 
-    if seat.attached_to_turret {
+/// Compute the world Z-up seat anchor, eye position, and base angles for `seat_index` using any
+/// data-driven [`DynamicVehicleSpec`].
+#[must_use]
+pub fn vehicle_seat_world_transform_with_spec(
+    state: &VehicleMoveState,
+    spec: &DynamicVehicleSpec,
+    seat_index: u8,
+) -> Option<SeatWorldPose> {
+    let seat = spec.seats.get(usize::from(seat_index))?;
+    Some(seat_world_transform_inner(
+        state,
+        spec.turret_pivot_local,
+        seat.local_offset,
+        seat.eye_offset,
+        seat.attached_to_turret,
+        seat.role,
+    ))
+}
+
+fn seat_world_transform_inner(
+    state: &VehicleMoveState,
+    turret_pivot_local: Vec3,
+    local_offset: Vec3,
+    eye_offset: Vec3,
+    attached_to_turret: bool,
+    role: SeatRole,
+) -> SeatWorldPose {
+    if attached_to_turret {
         // Rotate seat offset relative to turret pivot by turret yaw while keeping hull pitch/roll.
         let pivot_world =
-            vehicle_local_to_world(state.origin, state.hull_angles, spec.turret_pivot_local);
-        let rel = seat.local_offset - spec.turret_pivot_local;
+            vehicle_local_to_world(state.origin, state.hull_angles, turret_pivot_local);
+        let rel = local_offset - turret_pivot_local;
         let turret_angles = Vec3::new(state.hull_angles.x, state.turret_yaw, state.hull_angles.z);
         let origin = vehicle_local_to_world(pivot_world, turret_angles, rel);
-        let eye_origin = vehicle_local_to_world(origin, turret_angles, seat.eye_offset);
-        let aim_angles = match seat.role {
+        let eye_origin = vehicle_local_to_world(origin, turret_angles, eye_offset);
+        let aim_angles = match role {
             SeatRole::Gunner => Vec3::new(state.top_mg_pitch, state.top_mg_yaw, 0.0),
             _ => Vec3::new(state.turret_pitch, state.turret_yaw, 0.0),
         };
-        Some(SeatWorldPose {
+        SeatWorldPose {
             origin,
             eye_origin,
             angles_deg: aim_angles,
-        })
+        }
     } else {
-        let origin = vehicle_local_to_world(state.origin, state.hull_angles, seat.local_offset);
-        let eye_origin = vehicle_local_to_world(
-            state.origin,
-            state.hull_angles,
-            seat.local_offset + seat.eye_offset,
-        );
-        let base_angles = match seat.role {
+        let origin = vehicle_local_to_world(state.origin, state.hull_angles, local_offset);
+        let eye_origin =
+            vehicle_local_to_world(state.origin, state.hull_angles, local_offset + eye_offset);
+        let base_angles = match role {
             SeatRole::DriverGunner => Vec3::new(state.turret_pitch, state.turret_yaw, 0.0),
+            SeatRole::Gunner => Vec3::new(state.top_mg_pitch, state.top_mg_yaw, 0.0),
             _ => state.hull_angles,
         };
-        Some(SeatWorldPose {
+        SeatWorldPose {
             origin,
             eye_origin,
             angles_deg: base_angles,
-        })
+        }
     }
 }
 
@@ -749,17 +869,46 @@ pub fn vehicle_seat_world_transform(
 #[must_use]
 pub fn tank_cannon_muzzle(state: &VehicleMoveState) -> Option<(Vec3, Vec3)> {
     let spec = state.spec();
-    if spec.main_cannon_damage <= 0 {
+    cannon_muzzle_inner(
+        state,
+        spec.main_cannon_damage,
+        spec.turret_pivot_local,
+        spec.cannon_muzzle_offset,
+    )
+}
+
+/// Compute the world Z-up muzzle origin and forward unit direction for any data-driven vehicle's
+/// main cannon.
+#[must_use]
+pub fn vehicle_cannon_muzzle_with_spec(
+    state: &VehicleMoveState,
+    spec: &DynamicVehicleSpec,
+) -> Option<(Vec3, Vec3)> {
+    cannon_muzzle_inner(
+        state,
+        spec.main_cannon_damage,
+        spec.turret_pivot_local,
+        spec.cannon_muzzle_offset,
+    )
+}
+
+fn cannon_muzzle_inner(
+    state: &VehicleMoveState,
+    main_cannon_damage: i32,
+    turret_pivot_local: Vec3,
+    cannon_muzzle_offset: Vec3,
+) -> Option<(Vec3, Vec3)> {
+    if main_cannon_damage <= 0 {
         return None;
     }
-    let pivot = vehicle_local_to_world(state.origin, state.hull_angles, spec.turret_pivot_local);
+    let pivot = vehicle_local_to_world(state.origin, state.hull_angles, turret_pivot_local);
     let aim_angles = Vec3::new(state.turret_pitch, state.turret_yaw, 0.0);
     let (fwd, right, up) = angle_vectors(aim_angles);
     let left = -right;
     let muzzle = pivot
-        + fwd * spec.cannon_muzzle_offset.x
-        + left * spec.cannon_muzzle_offset.y
-        + up * spec.cannon_muzzle_offset.z;
+        + fwd * cannon_muzzle_offset.x
+        + left * cannon_muzzle_offset.y
+        + up * cannon_muzzle_offset.z;
     Some((muzzle, fwd.normalize_or_zero()))
 }
 
@@ -767,13 +916,49 @@ pub fn tank_cannon_muzzle(state: &VehicleMoveState) -> Option<(Vec3, Vec3)> {
 #[must_use]
 pub fn tank_top_mg_muzzle(state: &VehicleMoveState) -> Option<(Vec3, Vec3)> {
     let spec = state.spec();
-    if spec.top_mg_damage <= 0 {
+    top_mg_muzzle_inner(
+        state,
+        spec.top_mg_damage,
+        spec.turret_slew_deg_per_sec > 0.0,
+        spec.turret_pivot_local,
+        spec.top_mg_pivot_offset,
+    )
+}
+
+/// Compute the world Z-up muzzle origin and forward unit direction for any data-driven vehicle's
+/// mounted MG.
+#[must_use]
+pub fn vehicle_top_mg_muzzle_with_spec(
+    state: &VehicleMoveState,
+    spec: &DynamicVehicleSpec,
+) -> Option<(Vec3, Vec3)> {
+    top_mg_muzzle_inner(
+        state,
+        spec.top_mg_damage,
+        spec.turret_slew_deg_per_sec > 0.0,
+        spec.turret_pivot_local,
+        spec.top_mg_pivot_offset,
+    )
+}
+
+fn top_mg_muzzle_inner(
+    state: &VehicleMoveState,
+    top_mg_damage: i32,
+    has_turret: bool,
+    turret_pivot_local: Vec3,
+    top_mg_pivot_offset: Vec3,
+) -> Option<(Vec3, Vec3)> {
+    if top_mg_damage <= 0 {
         return None;
     }
-    let pivot_world =
-        vehicle_local_to_world(state.origin, state.hull_angles, spec.turret_pivot_local);
-    let turret_angles = Vec3::new(state.hull_angles.x, state.turret_yaw, state.hull_angles.z);
-    let mg_pivot = vehicle_local_to_world(pivot_world, turret_angles, spec.top_mg_pivot_offset);
+    let mg_pivot = if has_turret {
+        let pivot_world =
+            vehicle_local_to_world(state.origin, state.hull_angles, turret_pivot_local);
+        let turret_angles = Vec3::new(state.hull_angles.x, state.turret_yaw, state.hull_angles.z);
+        vehicle_local_to_world(pivot_world, turret_angles, top_mg_pivot_offset)
+    } else {
+        vehicle_local_to_world(state.origin, state.hull_angles, top_mg_pivot_offset)
+    };
     let (fwd, _, _) = angle_vectors(Vec3::new(state.top_mg_pitch, state.top_mg_yaw, 0.0));
     let dir = fwd.normalize_or_zero();
     Some((mg_pivot + dir * 28.0, dir))
@@ -794,6 +979,35 @@ pub fn vmove(
     pass_entity_num: i32,
     cfg: &VmoveConfig,
 ) {
+    let spec = state.spec().as_chassis_ref();
+    vmove_inner(state, input, &spec, world, pass_entity_num, cfg);
+}
+
+/// Step deterministic vehicle physics (`bg_vmove`) using any data-driven [`DynamicVehicleSpec`].
+///
+/// Runs the exact same fixed-step raycast-suspension solver as [`vmove`], guaranteeing
+/// bit-identical simulation between built-in [`VehicleSpec`] tables and parsed `.vehicle.toml`
+/// definitions.
+pub fn vmove_with_spec(
+    state: &mut VehicleMoveState,
+    input: &VehicleMoveInput,
+    spec: &DynamicVehicleSpec,
+    world: &dyn CollisionWorld,
+    pass_entity_num: i32,
+    cfg: &VmoveConfig,
+) {
+    let chassis_spec = spec.as_chassis_ref();
+    vmove_inner(state, input, &chassis_spec, world, pass_entity_num, cfg);
+}
+
+fn vmove_inner(
+    state: &mut VehicleMoveState,
+    input: &VehicleMoveInput,
+    spec: &chassis::ChassisSpecRef<'_>,
+    world: &dyn CollisionWorld,
+    pass_entity_num: i32,
+    cfg: &VmoveConfig,
+) {
     let step_msec = cfg.pmove_msec.clamp(1, 33);
     if input.server_time <= state.command_time {
         return;
@@ -810,7 +1024,7 @@ pub fn vmove(
         let msec = next_time - state.command_time;
         state.command_time = next_time;
         if msec > 0 {
-            chassis::vmove_single(state, input, msec, world, pass_entity_num, cfg);
+            chassis::vmove_single(state, input, spec, msec, world, pass_entity_num, cfg);
         }
         steps += 1;
     }
@@ -1441,5 +1655,185 @@ mod tests {
         assert_ne!(probe_inside & CONTENTS_SOLID, 0);
         let probe_flank = world.point_contents_world_and_entities(Vec3::new(130.0, 0.0, 50.0), 0);
         assert_eq!(probe_flank & CONTENTS_SOLID, 0);
+    }
+
+    #[test]
+    fn vmove_with_builtin_toml_defs_is_bit_identical_to_static_vmove() {
+        let world = heightfield_world(rolling_hills);
+        let reg = VehicleDefRegistry::with_builtins();
+        let cfg = VmoveConfig::default();
+
+        for (vtype, def_id) in [
+            (VehicleType::Tank, VehicleDefId::TANK),
+            (VehicleType::TransportTruck, VehicleDefId::TRANSPORT_TRUCK),
+        ] {
+            let dyn_spec = reg.get_spec(def_id).expect("builtin dynamic spec");
+            let start = Vec3::new(-900.0, 40.0, rolling_hills(-900.0, 40.0) + 12.0);
+            let mut static_state = VehicleMoveState::spawn(vtype, start, 12.0, 0);
+            let mut dynamic_state = static_state.clone();
+
+            for step in 1..=150 {
+                let input = VehicleMoveInput {
+                    server_time: step * 16,
+                    forward_move: 127,
+                    right_move: if step % 40 < 20 { 64 } else { -48 },
+                    up_move: 0,
+                    driver_aim_angles: Vec3::new(-8.0, 90.0, 0.0),
+                    has_driver: true,
+                    top_gunner_aim_angles: Some(Vec3::new(-18.0, 210.0, 0.0)),
+                };
+                vmove(&mut static_state, &input, &world, 500, &cfg);
+                vmove_with_spec(&mut dynamic_state, &input, dyn_spec, &world, 500, &cfg);
+                assert_eq!(
+                    static_state, dynamic_state,
+                    "{vtype:?} diverged at step {step}"
+                );
+            }
+            assert_eq!(
+                vehicle_world_bounds(&static_state),
+                vehicle_world_bounds_with_spec(&dynamic_state, dyn_spec)
+            );
+            assert_eq!(
+                vehicle_seat_world_transform(&static_state, 0),
+                vehicle_seat_world_transform_with_spec(&dynamic_state, dyn_spec, 0)
+            );
+            assert_eq!(
+                tank_cannon_muzzle(&static_state),
+                vehicle_cannon_muzzle_with_spec(&dynamic_state, dyn_spec)
+            );
+            assert_eq!(
+                tank_top_mg_muzzle(&static_state),
+                vehicle_top_mg_muzzle_with_spec(&dynamic_state, dyn_spec)
+            );
+        }
+    }
+
+    #[test]
+    fn custom_jeep_toml_drives_steers_slews_rear_mg_and_exits_via_vmove_with_spec() {
+        let jeep_toml = r#"
+schema_version = 1
+name = "jeep"
+display_name = "Recon Jeep"
+class = "wheeled"
+
+[hull]
+mins = [-68.0, -34.0, 0.0]
+maxs = [68.0, 34.0, 56.0]
+mass_kg = 1100.0
+ground_clearance = 14.0
+deck_height = 56.0
+
+[handling]
+max_forward_speed = 540.0
+max_reverse_speed = 180.0
+acceleration = 380.0
+brake_decel = 520.0
+rolling_drag = 1.1
+lateral_grip = 9.5
+turn_rate_deg_per_sec = 92.0
+max_steer_angle_deg = 38.0
+wheel_radius = 14.0
+step_height = 20.0
+max_climb_deg = 34.0
+
+[suspension]
+probes = [[48.0, 28.0], [48.0, -28.0], [-48.0, 28.0], [-48.0, -28.0]]
+sag = 6.0
+travel = 10.0
+droop = 10.0
+damping = 0.4
+tilt_rate = 12.0
+
+[health]
+max_health = 180
+default_respawn_ms = 20000
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [6.0, 14.0, 24.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+pitch_min_deg = -45.0
+pitch_max_deg = 35.0
+exit_local_offset = [10.0, 58.0, 0.0]
+
+[[seats]]
+label = "Rear MG"
+role = "gunner"
+attach_tag = "tag_seat_mg"
+local_offset = [-36.0, 0.0, 36.0]
+eye_offset = [0.0, 0.0, 28.0]
+exposed = true
+weapon_slot = "top_mg"
+pitch_min_deg = -45.0
+pitch_max_deg = 15.0
+yaw_min_deg = -90.0
+yaw_max_deg = 90.0
+exit_local_offset = [-96.0, 0.0, 0.0]
+
+[weapons.top_mg]
+weapon_ref = "browning"
+pivot_offset = [-24.0, 0.0, 52.0]
+fire_interval_ms = 90
+damage = 18
+heat_per_shot = 10
+cool_per_sec = 70.0
+slew_deg_per_sec = 210.0
+
+[render]
+model_lod0 = "models/vehicles/jeep_lod0.glb"
+"#;
+        let mut reg = VehicleDefRegistry::with_builtins();
+        let jeep_id = reg.register_from_toml(jeep_toml).expect("register jeep");
+        let jeep_spec = reg.get_spec(jeep_id).expect("jeep spec");
+
+        let world = flat_egw_world();
+        let cfg = VmoveConfig::default();
+        let mut jeep = VehicleMoveState::spawn(
+            VehicleType::TransportTruck,
+            Vec3::new(0.0, 0.0, 8.0),
+            0.0,
+            0,
+        );
+
+        // Drive forward faster than the truck's 420 u/s top speed and aim the yaw-clamped rear MG
+        // to +160 deg (should clamp at +90 deg relative to hull yaw).
+        for step in 1..=120 {
+            let input = VehicleMoveInput {
+                server_time: step * 16,
+                forward_move: 127,
+                right_move: 0,
+                up_move: 0,
+                driver_aim_angles: Vec3::ZERO,
+                has_driver: true,
+                top_gunner_aim_angles: Some(Vec3::new(-25.0, 160.0, 0.0)),
+            };
+            vmove_with_spec(&mut jeep, &input, jeep_spec, &world, 502, &cfg);
+        }
+
+        assert!(jeep.grounded);
+        assert!(
+            jeep.forward_speed() > 450.0,
+            "jeep should exceed truck speed using its own 540 u/s spec, got {}",
+            jeep.forward_speed()
+        );
+        let rel_mg_yaw = shortest_deg_delta(jeep.hull_angles.y, jeep.top_mg_yaw);
+        assert!(
+            (rel_mg_yaw - 90.0).abs() < 1.0,
+            "rear MG yaw must respect [-90, +90] arc limit, got {rel_mg_yaw}"
+        );
+        assert!(jeep.top_mg_pitch < -20.0);
+        assert!(vehicle_cannon_muzzle_with_spec(&jeep, jeep_spec).is_none());
+        assert!(vehicle_top_mg_muzzle_with_spec(&jeep, jeep_spec).is_some());
+
+        for seat_idx in 0..jeep_spec.seats.len() as u8 {
+            let exit = find_clear_exit_origin_with_spec(&jeep, jeep_spec, seat_idx, &world, 502);
+            assert!(
+                exit.is_some(),
+                "jeep seat {seat_idx} should find clear exit"
+            );
+        }
     }
 }

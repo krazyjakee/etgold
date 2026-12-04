@@ -539,8 +539,23 @@ pub(crate) fn assemble_world_pack(
         }
     }
 
+    let custom_vehicles =
+        crate::vehicles::load_and_validate_vehicle_defs(pack_dir, &world.vehicles)?;
+    for veh in &custom_vehicles {
+        referenced_models.insert(veh.definition.render.model_lod0.to_ascii_lowercase());
+        if let Some(lod1) = &veh.definition.render.model_lod1 {
+            referenced_models.insert(lod1.to_ascii_lowercase());
+        }
+        if let Some(dmg) = &veh.definition.render.damaged_model {
+            referenced_models.insert(dmg.to_ascii_lowercase());
+        }
+    }
+
     // Compile-time-only inputs are never copied verbatim even if stored under `src/`.
     let mut compile_only_paths = BTreeSet::new();
+    for veh in &custom_vehicles {
+        compile_only_paths.insert(veh.source_path.clone());
+    }
     if let Some(map_rel) = &world.trenchbroom_map {
         compile_only_paths.insert(clean_pack_path(pack_dir, map_rel));
     }
@@ -635,6 +650,24 @@ pub(crate) fn assemble_world_pack(
             contents.add(bundle.lod0_path, bundle.lod0_bytes, "bundled vehicle")?;
             contents.add(bundle.lod1_path, bundle.lod1_bytes, "bundled vehicle")?;
         }
+        for (vfs_path, bytes) in crate::vehicles::builtin_vehicle_def_files() {
+            if !custom_vehicles
+                .iter()
+                .any(|v| v.vfs_path.eq_ignore_ascii_case(vfs_path))
+                && !contents.contains_ci(vfs_path)
+            {
+                contents.add(
+                    vfs_path.to_owned(),
+                    bytes.to_vec(),
+                    "bundled vehicle definition",
+                )?;
+            }
+        }
+    }
+
+    for veh in &custom_vehicles {
+        let origin = format!("vehicle definition {}", veh.source_path.display());
+        contents.add(veh.vfs_path.clone(), veh.raw_bytes.clone(), &origin)?;
     }
 
     if let Some(levelshot_rel) = &world.levelshot {
@@ -655,6 +688,7 @@ pub(crate) fn assemble_world_pack(
     }
 
     validate_world_asset_refs(pack_dir, world, &ws_meta, &map_instances, &contents)?;
+    validate_custom_vehicle_assets(pack_dir, world, &custom_vehicles, &contents)?;
 
     let mut model_sources = BTreeMap::new();
     for (target, proxy_rel) in &world.collision_proxies {
@@ -830,6 +864,7 @@ pub(crate) fn assemble_world_pack(
 
     let parsed_entities =
         etgold_bsp::parse_entities(&compiled.manifest.entity_string).unwrap_or_default();
+    warn_unknown_vehicle_spawns(&parsed_entities, &custom_vehicles);
 
     if bake_pack_probes(world, &parsed_entities, &mut compiled, &mut contents)? {
         manifest_dirty = true;
@@ -910,6 +945,72 @@ pub(crate) fn assemble_world_pack(
     }
 
     Ok(contents)
+}
+
+/// Validates every asset path and packaged `.glb` referenced by custom `.vehicle.toml` definitions.
+fn validate_custom_vehicle_assets(
+    pack_dir: &Path,
+    world: &WorldSpec,
+    custom_vehicles: &[crate::vehicles::PackagedVehicleDef],
+    contents: &Contents,
+) -> Result<(), ModkitError> {
+    for veh in custom_vehicles {
+        crate::vehicles::validate_vehicle_def_assets(
+            pack_dir,
+            &veh.definition,
+            world.allow_stock_models,
+            &world.allow_stock_paths,
+            |p| contents.contains_ci(p),
+        )?;
+
+        let glb_paths = std::iter::once(veh.definition.render.model_lod0.as_str())
+            .chain(veh.definition.render.model_lod1.as_deref())
+            .chain(veh.definition.render.damaged_model.as_deref());
+        for path in glb_paths {
+            if !path.to_ascii_lowercase().ends_with(".glb") {
+                continue;
+            }
+            let Some((_, source)) = contents
+                .files
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(path))
+            else {
+                continue;
+            };
+            let bytes = match source {
+                EntrySource::Bytes(b) => b.clone(),
+                EntrySource::File(disk) => read_bounded_file(disk, MAX_WORLD_SOURCE_BYTES)?,
+            };
+            crate::vehicles::validate_packaged_vehicle_glb(path, &bytes, &veh.definition)?;
+        }
+    }
+    Ok(())
+}
+
+/// Logs an authoring warning if any `vehicle_spawn` entity references a `vehicle_type` that is
+/// neither built-in (`tank`, `transport_truck`, `truck`) nor packaged in `vehicles/`.
+fn warn_unknown_vehicle_spawns(
+    entities: &[BspEntity],
+    custom_vehicles: &[crate::vehicles::PackagedVehicleDef],
+) {
+    for ent in entities {
+        if ent.classname() != Some("vehicle_spawn") {
+            continue;
+        }
+        let Some(raw) = ent.get("vehicle_type") else {
+            continue;
+        };
+        let norm = raw.trim().to_ascii_lowercase();
+        let is_builtin = matches!(norm.as_str(), "tank" | "transport_truck" | "truck");
+        let is_custom = custom_vehicles.iter().any(|v| v.definition.name == norm);
+        if !is_builtin && !is_custom {
+            tracing::warn!(
+                vehicle_type = raw,
+                "vehicle_spawn references unknown vehicle_type (not built-in or packaged in \
+                 vehicles/); spawn will be skipped unless provided by another PK3"
+            );
+        }
+    }
 }
 
 /// Compiles `[[world.water]]` planes/volumes into `CONTENTS_WATER` collision brushes, `.egwsurf`
@@ -2315,5 +2416,174 @@ cutout_mask = "terrain/tile_0_cutout.png"
         let first_pk3 = std::fs::read(&report.pk3).expect("read pk3");
         build_pack(&pack_dir, &out_dir).expect("rebuild pk3");
         assert_eq!(std::fs::read(&report.pk3).expect("reread pk3"), first_pk3);
+    }
+
+    #[test]
+    fn custom_vehicle_definitions_are_discovered_validated_and_packaged_deterministically() {
+        let scratch = Scratch::new("custom_vehicles");
+        let pack_dir = scratch.0.join("pack");
+        let out_dir = scratch.0.join("dist");
+
+        let jeep_toml = r#"
+schema_version = 1
+name = "willys_jeep"
+display_name = "Willys MB Jeep"
+class = "wheeled"
+
+[hull]
+mins = [-68.0, -34.0, 0.0]
+maxs = [68.0, 34.0, 56.0]
+mass_kg = 1100.0
+ground_clearance = 14.0
+deck_height = 56.0
+collision_boxes = [
+    { mins = [-64.0, -32.0, 14.0], maxs = [64.0, 32.0, 52.0] },
+]
+
+[handling]
+max_forward_speed = 540.0
+max_reverse_speed = 180.0
+acceleration = 380.0
+brake_decel = 520.0
+rolling_drag = 1.1
+lateral_grip = 9.5
+turn_rate_deg_per_sec = 92.0
+max_steer_angle_deg = 38.0
+wheel_radius = 14.0
+step_height = 20.0
+max_climb_deg = 34.0
+
+[suspension]
+probes = [[48.0, 28.0], [48.0, -28.0], [-48.0, 28.0], [-48.0, -28.0]]
+sag = 6.0
+travel = 10.0
+droop = 10.0
+damping = 0.4
+tilt_rate = 12.0
+
+[health]
+max_health = 180
+default_respawn_ms = 20000
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [6.0, 14.0, 24.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+pitch_min_deg = -45.0
+pitch_max_deg = 35.0
+exit_local_offset = [10.0, 58.0, 0.0]
+
+[render]
+model_lod0 = "models/vehicles/willys_jeep_lod0.glb"
+model_lod1 = "models/vehicles/willys_jeep_lod1.glb"
+hull_node = "hull"
+wheel_nodes = ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]
+steerable_wheel_nodes = ["wheel_fl", "wheel_fr"]
+"#;
+
+        let map_text = r#"{
+"classname" "worldspawn"
+"message" "Jeep Valley"
+}
+{
+"classname" "vehicle_spawn"
+"origin" "128 0 16"
+"vehicle_type" "willys_jeep"
+"team" "allies"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "0 0 32"
+}
+"#;
+
+        let manifest = r#"
+[pack]
+name = "jeep_valley"
+version = 1
+
+[world]
+map = "jeep_valley"
+trenchbroom_map = "maps/jeep_valley.map"
+include_vehicles = true
+
+[[world.vehicles]]
+definition = "vehicles/willys_jeep.vehicle.toml"
+
+[[world.tiles]]
+origin_xy = [-1024.0, -1024.0]
+tile_size = 2048.0
+flat_height = 0.0
+resolution = 3
+"#;
+
+        let jeep_glb = crate::vehicles::build_truck_glb(false).expect("build jeep proxy glb");
+        let jeep_lod1_glb = crate::vehicles::build_truck_glb(true).expect("build jeep lod1 glb");
+
+        write_file(&pack_dir.join("pack.toml"), manifest.as_bytes());
+        write_file(&pack_dir.join("maps/jeep_valley.map"), map_text.as_bytes());
+        write_file(
+            &pack_dir.join("vehicles/willys_jeep.vehicle.toml"),
+            jeep_toml.as_bytes(),
+        );
+        write_file(
+            &pack_dir.join("src/models/vehicles/willys_jeep_lod0.glb"),
+            &jeep_glb,
+        );
+        write_file(
+            &pack_dir.join("src/models/vehicles/willys_jeep_lod1.glb"),
+            &jeep_lod1_glb,
+        );
+
+        validate_pack(&pack_dir).expect("validate pack with custom vehicle");
+        let report = build_pack(&pack_dir, &out_dir).expect("build pack with custom vehicle");
+        let files = read_pk3(&report.pk3);
+
+        for required in [
+            "vehicles/willys_jeep.vehicle.toml",
+            "vehicles/tank.vehicle.toml",
+            "vehicles/transport_truck.vehicle.toml",
+            "models/vehicles/willys_jeep_lod0.glb",
+            "models/vehicles/willys_jeep_lod1.glb",
+        ] {
+            assert!(files.contains_key(required), "missing entry {required}");
+        }
+
+        let packaged_toml =
+            std::str::from_utf8(&files["vehicles/willys_jeep.vehicle.toml"]).expect("utf8 toml");
+        let parsed = etgold_physics::vehicle::VehicleDefinition::parse_toml(packaged_toml)
+            .expect("packaged custom vehicle parses cleanly");
+        assert_eq!(parsed.name, "willys_jeep");
+
+        // Missing LOD0 model must fail validation.
+        std::fs::remove_file(pack_dir.join("src/models/vehicles/willys_jeep_lod0.glb"))
+            .expect("remove lod0");
+        let err = validate_pack(&pack_dir).expect_err("missing vehicle model must fail");
+        assert!(
+            err.to_string().contains("willys_jeep_lod0.glb"),
+            "unexpected error: {err}"
+        );
+
+        // Restore LOD0, then break collision_boxes out of hull envelope -> must fail validation.
+        write_file(
+            &pack_dir.join("src/models/vehicles/willys_jeep_lod0.glb"),
+            &jeep_glb,
+        );
+        let bad_box_toml = jeep_toml.replace(
+            "mins = [-64.0, -32.0, 14.0], maxs = [64.0, 32.0, 52.0]",
+            "mins = [-400.0, -32.0, 14.0], maxs = [64.0, 32.0, 52.0]",
+        );
+        write_file(
+            &pack_dir.join("vehicles/willys_jeep.vehicle.toml"),
+            bad_box_toml.as_bytes(),
+        );
+        let box_err = validate_pack(&pack_dir).expect_err("oob collision box must fail");
+        assert!(
+            box_err.to_string().contains("collision_boxes"),
+            "unexpected error: {box_err}"
+        );
     }
 }

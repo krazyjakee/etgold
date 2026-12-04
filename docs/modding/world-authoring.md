@@ -291,7 +291,7 @@ All entities below are defined in `tools/trenchbroom/ETGold/ETGold.fgd` and pres
 ### Core Gameplay Entities
 
 - **Player spawns:** `team_CTF_redspawn` (Axis), `team_CTF_bluespawn` (Allies), `info_player_deathmatch`, `info_player_intermission`.
-- **Vehicles:** `vehicle_spawn` (`vehicle_type` = `"tank"` or `"transport_truck"`, `team` = `"axis"` / `"allies"` / `"neutral"`). Set `include_vehicles = true` under `[world]` in `pack.toml` to bundle ETGold's built-in vehicle `.glb` models.
+- **Vehicles:** `vehicle_spawn` (`vehicle_type` = `"tank"`, `"transport_truck"`, or any custom `<name>` defined under `vehicles/<name>.vehicle.toml`; `team` = `"axis"` / `"allies"` / `"neutral"`). Set `include_vehicles = true` under `[world]` in `pack.toml` to bundle ETGold's built-in vehicle `.glb` models and canonical `.vehicle.toml` definitions.
 - **Territory / Frontline / Conquest:**
   - `territory_region` (brush volume with `region_id`, `region_name`, optional `is_hq_team`)
   - `territory_link` (`from_region`, `to_region` undirected lattice edge)
@@ -333,7 +333,156 @@ When pairing an open valley heightfield with a surrounding 3D mountain skybox (`
 
 ---
 
-## 9. Command Map, Levelshot, Validation & Shipping
+## 9. Custom Data-Driven Vehicles (`vehicles/<name>.vehicle.toml`)
+
+Maps can add entirely new drivable vehicle types (jeeps, halftracks, armoured cars, motorbikes, self-propelled guns, etc.) purely through PK3 data — no engine or client changes required. Built-in `tank` (ID `0`) and `transport_truck` (ID `1`) use the exact same schema.
+
+### Discovery & `pack.toml` Registration
+
+Place vehicle definitions at `vehicles/<name>.vehicle.toml` (or `src/vehicles/<name>.vehicle.toml`) in your pack directory. `etgold-modkit` discovers them automatically and packages every validated definition at `vehicles/<name>.vehicle.toml` inside the `.pk3`. You may also list them explicitly in `pack.toml`:
+
+```toml
+[world]
+map = "my_valley"
+include_vehicles = true          # optional: also bundle built-in tank & transport_truck assets
+
+[[world.vehicles]]
+definition = "vehicles/willys_jeep.vehicle.toml"
+```
+
+The filename stem **must** match the `name` field inside the TOML file (e.g., `vehicles/willys_jeep.vehicle.toml` declares `name = "willys_jeep"`). Place the vehicle in TrenchBroom using a standard `vehicle_spawn` entity with `vehicle_type "willys_jeep"`. If a map references an unknown `vehicle_type`, the engine logs a warning and skips that spawn cleanly.
+
+### Example `vehicles/willys_jeep.vehicle.toml`
+
+All coordinates use native id Tech 3 **right-handed `+Z`-up** Quake units (`+X` forward, `+Y` left, `+Z` up, `z = 0` at the wheel/track ground contact plane):
+
+```toml
+schema_version = 1
+name = "willys_jeep"
+display_name = "Willys MB Jeep"
+class = "wheeled"                # "tracked" (neutral-steer) | "wheeled" (Ackermann steer)
+
+[hull]
+mins = [-68.0, -34.0, 0.0]
+maxs = [68.0, 34.0, 56.0]
+mass_kg = 1100.0
+ground_clearance = 14.0
+deck_height = 56.0
+# Optional local sub-boxes validated against the hull envelope:
+collision_boxes = [
+    { mins = [-64.0, -32.0, 14.0], maxs = [64.0, 32.0, 52.0] },
+]
+
+[handling]
+max_forward_speed = 540.0
+max_reverse_speed = 180.0
+acceleration = 380.0
+brake_decel = 520.0
+rolling_drag = 1.1
+lateral_grip = 9.5
+turn_rate_deg_per_sec = 92.0
+max_steer_angle_deg = 38.0
+wheel_radius = 14.0
+step_height = 20.0
+max_climb_deg = 34.0
+
+[suspension]
+probes = [[48.0, 28.0], [48.0, -28.0], [-48.0, 28.0], [-48.0, -28.0]]
+sag = 6.0
+travel = 10.0
+droop = 10.0
+damping = 0.4
+tilt_rate = 12.0
+body_pitch_per_g = 5.0
+body_roll_per_g = 6.0
+
+[health]
+max_health = 180                 # 1..=1023 (10-bit wire health budget)
+default_respawn_ms = 20000
+
+[health.damage_multipliers]
+bullet = 0.5
+explosive = 1.25
+anti_tank = 2.0
+
+[[seats]]
+label = "Driver"
+role = "driver"                  # "driver" | "driver_gunner" | "gunner" | "passenger"
+attach_tag = "tag_seat_driver"
+local_offset = [6.0, 14.0, 24.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+can_fire_personal_weapon = false
+pitch_min_deg = -45.0
+pitch_max_deg = 35.0
+exit_local_offset = [10.0, 58.0, 0.0]
+
+[[seats]]
+label = "Rear MG"
+role = "gunner"
+attach_tag = "tag_seat_mg"
+local_offset = [-36.0, 0.0, 36.0]
+eye_offset = [0.0, 0.0, 28.0]
+exposed = true
+weapon_slot = "top_mg"           # references [weapons.top_mg] (or "main_cannon")
+pitch_min_deg = -50.0
+pitch_max_deg = 20.0
+yaw_min_deg = -120.0             # optional relative yaw traverse limits (omit for 360°)
+yaw_max_deg = 120.0
+exit_local_offset = [-96.0, 0.0, 0.0]
+
+[weapons.top_mg]
+weapon_ref = "browning"          # optional reference to existing W:ET weapon/ordnance profile
+pivot_offset = [-24.0, 0.0, 52.0]
+muzzle_tag = "tag_muzzle_mg"
+fire_interval_ms = 90
+damage = 18
+heat_per_shot = 10
+cool_per_sec = 70.0
+slew_deg_per_sec = 210.0
+
+[render]
+model_lod0 = "models/vehicles/willys_jeep_lod0.glb"   # .glb or .md3
+model_lod1 = "models/vehicles/willys_jeep_lod1.glb"   # optional distant/Low-tier LOD1
+damaged_model = "models/vehicles/willys_jeep_wreck.glb"
+hull_node = "hull"
+top_mg_node = "rear_mg"
+wheel_nodes = ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]
+steerable_wheel_nodes = ["wheel_fl", "wheel_fr"]
+
+[audio]
+engine_profile = "truck"         # "tank" | "truck" | "generic"
+idle_loop = "sound/vehicles/truck/truck_idle.wav"
+move_loop = "sound/vehicles/truck/truck_move.wav"
+has_gears = true
+
+[effects]
+exhaust = "effects/vehicles/jeep_exhaust.etgfx"
+damaged_smoke = "effects/vehicles/jeep_smoke.etgfx"
+destruction = "effects/vehicles/jeep_boom.etgfx"
+```
+
+### Vehicle Budgets & Validation
+
+`etgold-modkit validate` and runtime `VehicleDefinition::parse_toml` enforce strict untrusted-input bounds:
+
+| Property | Limit | Notes |
+| --- | ---: | --- |
+| Definition file size | `64 KiB` | `MAX_VEHICLE_DEF_BYTES` |
+| Custom vehicles per world pack | `64` | `MAX_WORLD_VEHICLES` (total registry cap `255` including built-ins) |
+| Seats per vehicle | `1..=8` | `MAX_VEHICLE_SEATS`; seat `0` must be `"driver"` or `"driver_gunner"` |
+| Suspension probes | `3..=8` | Must sit within `±64` units of hull XY bounds |
+| Hull extents (X, Y, Z) | `16..=1024` | Quake units per axis; optional `collision_boxes` capped at `16` |
+| Hull hit points | `1..=1023` | Matches 10-bit wire `EntityState::density` |
+| Models / audio / effects | Packaged or stock | `.glb` assets are parsed at build time; stock `.md3`/`sound/` require `allow_stock_models = true` or `allow_stock_paths` |
+
+### `sv_pure` & Client/Server Physics Parity
+
+In `EtGoldNative` matches, the server advertises each registered vehicle definition across reserved configstrings `CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END` (`48..64`) as `id -> (name, vfs_path, content_hash)` alongside the `sv_pure` PK3 checksum set. Clients verify the local `.vehicle.toml` content hash matches before running `bg_vmove` prediction so handling, suspension, and hull collision remain bit-identical with server authority. Snapshots carry the stable definition ID in `EntityState::modelindex` (`1 = tank`, `2 = transport_truck`, `3+ = custom`).
+
+---
+
+## 10. Command Map, Levelshot, Validation & Shipping
 
 - **Command map:** Set `command_map = "auto"` (or omit it when heightfield tiles exist) to synthesize a north-up hill-shaded `levelshots/<map>_cc.tga` automatically from terrain elevation, splat maps, sunlight, and solid brushwork.
 - **Levelshot & `.arena`:** Point `levelshot = "assets/loading.png"` (`.png`/`.jpg`/`.tga`) to convert and package `levelshots/<map>.tga`. `scripts/<map>.arena` is generated automatically from `title`, `description`, `gametypes`, `timelimit`, `axis_respawntime`, and `allied_respawntime` unless you supply your own under `src/scripts/<map>.arena`.

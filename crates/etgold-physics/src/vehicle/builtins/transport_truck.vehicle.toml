@@ -1,0 +1,166 @@
+# Canonical built-in Transport Truck definition (matches TRANSPORT_TRUCK_SPEC bit-for-bit).
+schema_version = 1
+name = "transport_truck"
+display_name = "Transport Truck"
+class = "wheeled"
+
+[hull]
+mins = [-140.0, -58.0, 0.0]
+maxs = [140.0, 58.0, 106.0]
+mass_kg = 5800.0
+ground_clearance = 18.0
+deck_height = 106.0
+superstructure_half_length = 0.0
+
+[handling]
+max_forward_speed = 420.0
+max_reverse_speed = 140.0
+acceleration = 270.0
+brake_decel = 420.0
+rolling_drag = 1.35
+lateral_grip = 7.5
+turn_rate_deg_per_sec = 68.0
+max_steer_angle_deg = 32.0
+wheel_radius = 20.0
+step_height = 24.0
+max_climb_deg = 30.0
+
+[suspension]
+probes = [
+    [99.0, 42.0],
+    [99.0, -42.0],
+    [-71.0, 44.0],
+    [-71.0, -44.0],
+]
+sag = 9.0
+travel = 12.0
+droop = 12.0
+damping = 0.3
+tilt_rate = 10.0
+body_pitch_per_g = 6.0
+body_roll_per_g = 5.0
+
+[health]
+max_health = 300
+default_respawn_ms = 25000
+
+[health.damage_multipliers]
+bullet = 0.25
+explosive = 1.0
+anti_tank = 1.5
+satchel = 1.5
+landmine = 1.5
+airstrike = 1.0
+artillery = 1.0
+flamethrower = 0.75
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [48.0, 16.0, 38.0]
+eye_offset = [0.0, 0.0, 26.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = false
+pitch_min_deg = -35.0
+pitch_max_deg = 35.0
+exit_local_offset = [56.0, 92.0, 0.0]
+
+[[seats]]
+label = "Bed L1"
+role = "passenger"
+attach_tag = "tag_seat_pass_1"
+local_offset = [-10.0, 22.0, 38.0]
+eye_offset = [0.0, 0.0, 28.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -75.0
+pitch_max_deg = 65.0
+exit_local_offset = [-176.0, 24.0, 0.0]
+
+[[seats]]
+label = "Bed R1"
+role = "passenger"
+attach_tag = "tag_seat_pass_2"
+local_offset = [-10.0, -22.0, 38.0]
+eye_offset = [0.0, 0.0, 28.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -75.0
+pitch_max_deg = 65.0
+exit_local_offset = [-176.0, -24.0, 0.0]
+
+[[seats]]
+label = "Bed L2"
+role = "passenger"
+attach_tag = "tag_seat_pass_3"
+local_offset = [-48.0, 22.0, 38.0]
+eye_offset = [0.0, 0.0, 28.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -75.0
+pitch_max_deg = 65.0
+exit_local_offset = [-176.0, 24.0, 0.0]
+
+[[seats]]
+label = "Bed R2"
+role = "passenger"
+attach_tag = "tag_seat_pass_4"
+local_offset = [-48.0, -22.0, 38.0]
+eye_offset = [0.0, 0.0, 28.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -75.0
+pitch_max_deg = 65.0
+exit_local_offset = [-176.0, -24.0, 0.0]
+
+[[seats]]
+label = "Bed L3"
+role = "passenger"
+attach_tag = "tag_seat_pass_5"
+local_offset = [-86.0, 22.0, 38.0]
+eye_offset = [0.0, 0.0, 28.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -75.0
+pitch_max_deg = 65.0
+exit_local_offset = [-176.0, 24.0, 0.0]
+
+[[seats]]
+label = "Bed R3"
+role = "passenger"
+attach_tag = "tag_seat_pass_6"
+local_offset = [-86.0, -22.0, 38.0]
+eye_offset = [0.0, 0.0, 28.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -75.0
+pitch_max_deg = 65.0
+exit_local_offset = [-176.0, -24.0, 0.0]
+
+[render]
+model_lod0 = "models/vehicles/transport_truck_lod0.glb"
+model_lod1 = "models/vehicles/transport_truck_lod1.glb"
+damaged_model = "models/mapobjects/blitz_sd/blitzbody_damaged.MD3"
+stock_hull_allies = "models/mapobjects/blitz_sd/blitzbody.md3"
+stock_hull_axis = "models/mapobjects/blitz_sd/blitzbody.md3"
+hull_node = "hull"
+wheel_nodes = ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]
+steerable_wheel_nodes = ["wheel_fl", "wheel_fr"]
+
+[audio]
+engine_profile = "truck"
+idle_loop = "sound/vehicles/truck/truck_idle.wav"
+move_loop = "sound/vehicles/truck/truck_move.wav"
+rev_up = "sound/vehicles/truck/truck_revup.wav"
+rev_down = "sound/vehicles/truck/truck_revdown.wav"
+destruction = "sound/weapons/artillery/artillery_expl_1.wav"
+suspension_thump = "sound/player/land1.wav"
+has_gears = true
