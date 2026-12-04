@@ -190,5 +190,8 @@ fn sun_sky_min_distance_scales_past_egw_world_geometry() {
     // Must exceed Iron Valley's ~70k diagonal so distant mountains occlude the sun, while
     // staying strictly below the sky cube's nearest face (`cube_half`).
     assert!(min_dist > 80_000.0, "expected > 80_000, got {min_dist}");
-    assert!(min_dist < cube_half, "expected < {cube_half}, got {min_dist}");
+    assert!(
+        min_dist < cube_half,
+        "expected < {cube_half}, got {min_dist}"
+    );
 }

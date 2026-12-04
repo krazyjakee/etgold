@@ -803,8 +803,9 @@ fn egw_world_resolves_worldspawn_sky_and_manifest_sun() {
         world_maxs: [24_576.0, 24_576.0, 3_584.0],
         navmesh_path: None,
         grass_mask_path: None,
-        entity_string: "{\n\"classname\" \"worldspawn\"\n\"sky\" \"textures/skies/test_clouds\"\n}\n"
-            .to_owned(),
+        entity_string:
+            "{\n\"classname\" \"worldspawn\"\n\"sky\" \"textures/skies/test_clouds\"\n}\n"
+                .to_owned(),
         territory_links: Vec::new(),
         interior_lightmaps: Vec::new(),
         sun: etgold_bsp::EgwSunLight {
@@ -840,7 +841,10 @@ fn egw_world_resolves_worldspawn_sky_and_manifest_sun() {
 
     let rt = runtime(&app);
     assert!(rt.has_sun, "Iron Valley EGW sun must populate has_sun");
-    assert!(!rt.sun_is_moon, "afternoon sun must not be classified as moon");
+    assert!(
+        !rt.sun_is_moon,
+        "afternoon sun must not be classified as moon"
+    );
     let expected_et = Vec3::new(-0.765, -0.441, 0.469).normalize();
     assert!(
         (rt.sun_dir_et - expected_et).length() < 1e-4,

@@ -23,8 +23,7 @@ pub(super) fn build_blitz_cab_liner(cab_eval: &EvaluatedMesh) -> Option<Evaluate
     let mut indices = Vec::new();
     let mut remap: HashMap<u32, u32> = HashMap::new();
 
-    for tri in cab_eval.indices.chunks_exact(3) {
-        let (i0, i1, i2) = (tri[0], tri[1], tri[2]);
+    for &[i0, i1, i2] in cab_eval.indices.as_chunks::<3>().0 {
         let (Some(&p0), Some(&p1), Some(&p2)) = (
             cab_eval.positions.get(i0 as usize),
             cab_eval.positions.get(i1 as usize),
