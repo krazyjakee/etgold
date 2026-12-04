@@ -1,5 +1,5 @@
 //! Server-side per-client slot state machine (`client_t`), reliable command rings, snapshot
-//! history, and legacy-vs-ETGold client tracking (#49, #50).
+//! history, and legacy-vs-ETGold client tracking.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -14,9 +14,7 @@ use etgold_net::{
 };
 
 use crate::fingerprint::{ClockSkewEstimator, HandshakeSignal, InputSignatureEstimator};
-use crate::interest::{
-    AssembledSnapshotEntities, ClientInterestState, InterestResult, QuantizedSoundOrigin,
-};
+use crate::interest::{ClientInterestState, QuantizedSoundOrigin};
 use crate::pure::ClientDownload;
 use crate::timing::ClientTimingGuard;
 
@@ -27,10 +25,10 @@ pub const MIN_CLIENT_RATE_BPS: u32 = 1_000;
 pub const DEFAULT_CLIENT_RATE_BPS: u32 = 25_000;
 /// Upper per-client downstream rate clamp when `sv_maxRate == 0` (unlimited).
 pub const MAX_UNBOUNDED_CLIENT_RATE_BPS: u32 = 90_000;
-/// Minimum interval between retransmitting full `svc_gamestate` payloads to the same client (#66).
+/// Minimum interval between retransmitting full `svc_gamestate` payloads to the same client.
 pub const GAMESTATE_RESEND_MIN_INTERVAL: Duration = Duration::from_secs(2);
 /// Per-slot initial stagger step for periodic fingerprint evaluations (`slot % 120 * 250ms` spans
-/// the 30 s evaluation window cleanly to prevent synchronized map-change spikes, #133).
+/// the 30 s evaluation window cleanly to prevent synchronized map-change spikes).
 pub const FINGERPRINT_EVAL_STAGGER_STEP: Duration = Duration::from_millis(250);
 const FINGERPRINT_EVAL_STAGGER_BUCKETS: u32 = 120;
 
@@ -67,7 +65,7 @@ pub struct ServerClient {
     /// Parsed client userinfo (`\name\...\rate\...`).
     pub userinfo: InfoString,
     /// Parsed `etgold` capability key if the client is an ETGold client; `None` for legacy
-    /// ET 2.60b / ET:Legacy clients (#50).
+    /// ET 2.60b / ET:Legacy clients.
     pub etgold_info: Option<EtGoldUserInfo>,
     /// Last time any packet arrived from this client.
     pub last_packet_at: Instant,
@@ -101,53 +99,51 @@ pub struct ServerClient {
     pub pure_verified: bool,
     /// `true` once `svc_gamestate` has been transmitted for the current map.
     pub gamestate_sent: bool,
-    /// Outgoing Netchan message sequence number of the last transmitted `svc_gamestate` (#66).
+    /// Outgoing Netchan message sequence number of the last transmitted `svc_gamestate`.
     pub gamestate_message_num: Option<i32>,
-    /// Timestamp when the last `svc_gamestate` was transmitted (for resend rate limiting, #66).
+    /// Timestamp when the last `svc_gamestate` was transmitted (for resend rate limiting).
     pub last_gamestate_sent_at: Option<Instant>,
     /// `true` while a `donedl` gamestate waits for staged Netchan fragments to drain or for the
     /// resend interval to pass (`SV_Netchan_Transmit` queues it rather than dropping it). The
     /// client sends `donedl` once, so the request must survive until it is answered.
     pub gamestate_requested: bool,
-    /// Timestamp of the last accepted `userinfo` update broadcast (for spam throttling, #66).
+    /// Timestamp of the last accepted `userinfo` update broadcast (for spam throttling).
     pub last_userinfo_broadcast_at: Option<Instant>,
-    /// Timestamp of the last accepted `say` / `say_team` chat command (for spam throttling, #66).
+    /// Timestamp of the last accepted `say` / `say_team` chat command (for spam throttling).
     pub last_say_at: Option<Instant>,
-    /// Earliest timestamp at which the next Netchan fragment may be transmitted (`rate` pacing, #66).
+    /// Earliest timestamp at which the next Netchan fragment may be transmitted (`rate` pacing).
     pub next_fragment_send_at: Instant,
-    /// Effective downstream bandwidth limit in bytes/sec (clamped by `sv_maxRate`, #66).
+    /// Effective downstream bandwidth limit in bytes/sec (clamped by `sv_maxRate`).
     pub rate_bps: u32,
     /// Outgoing snapshot ring indexed by `message_num & PACKET_MASK` for delta compression.
     pub snapshot_ring: Vec<Option<Snapshot>>,
-    /// Per-snapshot send timestamps indexed by `message_num & PACKET_MASK` for RTT measurement (#69).
+    /// Per-snapshot send timestamps indexed by `message_num & PACKET_MASK` for RTT measurement.
     pub snapshot_sent_at: [(i32, Instant); PACKET_BACKUP],
     /// Active `.pk3` download transfer, if any.
     pub download: Option<ClientDownload>,
-    /// Per-client command timing / speedhack / antiwarp validator (#51, #72).
+    /// Per-client command timing / speedhack / antiwarp validator.
     pub timing_guard: ClientTimingGuard,
-    /// Per-client spatial/LOS interest state, priority accumulators, and visible enemy IDs (#71).
+    /// Per-client spatial/LOS interest state, priority accumulators, and visible enemy IDs.
     pub interest_state: ClientInterestState,
-    /// Latest spatial sound cues routed (exact if visible, quantized if occluded) for this client
-    /// (#71).
+    /// Latest spatial sound cues routed (exact if visible, quantized if occluded) for this client.
     pub routed_sounds: Vec<QuantizedSoundOrigin>,
-    /// Passive hardware crystal clock-skew estimator (#82).
+    /// Passive hardware crystal clock-skew estimator.
     pub clock_skew: ClockSkewEstimator,
-    /// Passive mouse angle-step / command-cadence input-signature estimator (#82).
+    /// Passive mouse angle-step / command-cadence input-signature estimator.
     pub input_signature: InputSignatureEstimator,
-    /// Server-local fingerprint store record ID for this client session (#82).
+    /// Server-local fingerprint store record ID for this client session.
     pub fingerprint_id: Option<String>,
-    /// Connect-time JA3-style handshake signal (#82).
+    /// Connect-time JA3-style handshake signal.
     pub handshake_signal: Option<HandshakeSignal>,
-    /// Last timestamp when periodic fingerprint estimation ran for this client (#82).
+    /// Last timestamp when periodic fingerprint estimation ran for this client.
     pub last_fingerprint_eval_at: Instant,
-    /// Timestamp of the last `/report` command issued by this client (spam throttle, #81).
+    /// Timestamp of the last `/report` command issued by this client (spam throttle).
     pub last_report_at: Option<Instant>,
     /// Display score for `statusResponse`.
     pub score: i32,
-    /// Estimated smoothed round-trip ping in milliseconds for `statusResponse` / scoreboard (#69).
+    /// Estimated smoothed round-trip ping in milliseconds for `statusResponse` / scoreboard.
     pub ping_ms: i32,
-    /// `true` for server-hosted synthetic bot slots (no UDP peer, skipped by Netchan/timeouts,
-    /// #156).
+    /// `true` for server-hosted synthetic bot slots (no UDP peer, skipped by Netchan/timeouts).
     pub is_bot: bool,
     /// Whether at least one RTT sample has been measured into [`Self::ping_ms`].
     has_ping_sample: bool,
@@ -219,7 +215,7 @@ impl ServerClient {
         }
     }
 
-    /// Allocate a synthetic server-hosted bot client slot (no UDP socket, ping = `0`, #156).
+    /// Allocate a synthetic server-hosted bot client slot (no UDP socket, ping = `0`).
     #[must_use]
     pub fn new_bot(client_num: usize, userinfo: InfoString, now: Instant) -> Self {
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -232,14 +228,8 @@ impl ServerClient {
         client
     }
 
-    /// Returns `true` if this client is a legacy ET 2.60b / ET:Legacy client (no `etgold` key).
-    #[must_use]
-    pub const fn is_legacy_client(&self) -> bool {
-        self.etgold_info.is_none()
-    }
-
     /// Returns `true` if this client advertises `EtGoldCapabilities::NATIVE_PROTOCOL` and meets
-    /// the optional minimum ETGold version requirement (#70).
+    /// the optional minimum ETGold version requirement.
     #[must_use]
     pub const fn is_native_compatible(&self, min_version: Option<SemVer>) -> bool {
         match self.etgold_info {
@@ -252,7 +242,7 @@ impl ServerClient {
         }
     }
 
-    /// Synchronize [`Self::profile`] with the active server `mode` (#70):
+    /// Synchronize [`Self::profile`] with the active server `mode`:
     /// - In [`EtGoldServerMode::Native`], Native-capable ETGold clients use
     ///   [`ProtocolProfile::EtGoldNative`].
     /// - In [`EtGoldServerMode::Classic`], ETGold clients revert to [`ProtocolProfile::EtLegacy`]
@@ -285,8 +275,7 @@ impl ServerClient {
         self.rate_bps = parse_client_rate(&self.userinfo, sv_max_rate);
     }
 
-    /// Validate and apply a client-reported `reliableAcknowledge` using signed wrapping bounds
-    /// (#66).
+    /// Validate and apply a client-reported `reliableAcknowledge` using signed wrapping bounds.
     ///
     /// Returns `false` (leaving [`Self::reliable_acknowledge`] unchanged) if `ack` is ahead of
     /// [`Self::reliable_sequence`], rolls backwards behind [`Self::reliable_acknowledge`], or
@@ -304,7 +293,7 @@ impl ServerClient {
     }
 
     /// Returns `true` if enough time has elapsed since the previous `svc_gamestate` send to
-    /// allow resending (`#66`).
+    /// allow resending.
     #[must_use]
     pub fn can_resend_gamestate(&self, now: Instant, min_interval: Duration) -> bool {
         self.last_gamestate_sent_at
@@ -318,7 +307,7 @@ impl ServerClient {
         self.last_gamestate_sent_at = Some(now);
     }
 
-    /// Record the transmission timestamp of an outgoing snapshot sequence for RTT calculation (#69).
+    /// Record the transmission timestamp of an outgoing snapshot sequence for RTT calculation.
     pub fn record_snapshot_sent(&mut self, seq: i32, now: Instant) {
         if seq <= 0 {
             return;
@@ -327,8 +316,7 @@ impl ServerClient {
         self.snapshot_sent_at[idx] = (seq, now);
     }
 
-    /// Update smoothed RTT [`Self::ping_ms`] from a client `message_acknowledge` sequence at `now`
-    /// (#69).
+    /// Update smoothed RTT [`Self::ping_ms`] from a client `message_acknowledge` sequence at `now`.
     ///
     /// Consumes the recorded send timestamp on first acknowledgement so duplicate client packets
     /// carrying the same `message_acknowledge` do not inflate the measured ping.
@@ -370,7 +358,7 @@ impl ServerClient {
     }
 
     /// Emit the next staged Netchan fragment into `out` if [`Self::next_fragment_send_at`] has
-    /// been reached, returning `true` when a datagram was written (#66, #78).
+    /// been reached, returning `true` when a datagram was written.
     pub fn poll_next_fragment_into(&mut self, now: Instant, out: &mut Vec<u8>) -> bool {
         if !self.netchan.unsent_fragments || now < self.next_fragment_send_at {
             return false;
@@ -380,12 +368,6 @@ impl ServerClient {
         }
         self.advance_rate_budget(out.len(), now);
         true
-    }
-
-    /// Emit the next staged Netchan fragment if [`Self::next_fragment_send_at`] has been reached.
-    pub fn poll_next_fragment(&mut self, now: Instant) -> Option<Vec<u8>> {
-        let mut out = Vec::new();
-        self.poll_next_fragment_into(now, &mut out).then_some(out)
     }
 
     /// Queue a reliable server command (`SV_AddServerCommand`).
@@ -414,7 +396,7 @@ impl ServerClient {
     }
 
     /// Returns `true` if `seq` jumps forward past [`Self::last_client_command`] by more than
-    /// [`MAX_RELIABLE_COMMANDS`] (#66).
+    /// [`MAX_RELIABLE_COMMANDS`].
     #[must_use]
     pub const fn is_client_command_jump_too_large(&self, seq: i32) -> bool {
         let delta = seq.wrapping_sub(self.last_client_command);
@@ -425,7 +407,7 @@ impl ServerClient {
     ///
     /// Returns `true` if `seq` is newer than [`Self::last_client_command`] (within
     /// [`MAX_RELIABLE_COMMANDS`]) and should be executed. Forward jumps larger than
-    /// [`MAX_RELIABLE_COMMANDS`] are rejected (#66).
+    /// [`MAX_RELIABLE_COMMANDS`] are rejected.
     pub fn record_client_command(&mut self, seq: i32, command: impl Into<Vec<u8>>) -> bool {
         let delta = seq.wrapping_sub(self.last_client_command);
         if delta <= 0 || delta as usize > MAX_RELIABLE_COMMANDS {
@@ -463,7 +445,7 @@ impl ServerClient {
     }
 
     /// Borrow an iterator over all unacknowledged server reliable commands as `(seq, &str)`
-    /// without heap allocation (#78).
+    /// without heap allocation.
     pub fn pending_server_commands_iter(&self) -> impl Iterator<Item = (i32, &str)> {
         Self::pending_commands_iter(
             &self.server_commands,
@@ -511,8 +493,7 @@ impl ServerClient {
 
     /// Recycle the `entities` buffer from the `snapshot_ring` slot about to be overwritten by
     /// `self.netchan.outgoing_sequence` (which is at least `PACKET_BACKUP` ticks old and can never
-    /// be referenced by [`Self::delta_reference_snapshot`]), preserving heap capacity across ticks
-    /// (#78, #129).
+    /// be referenced by [`Self::delta_reference_snapshot`]), preserving heap capacity across ticks.
     pub fn take_reusable_snapshot_buffers(&mut self) -> (Vec<EntityState>, InlineAreaMask) {
         let idx = (self.netchan.outgoing_sequence as usize) & PACKET_MASK;
         match self.snapshot_ring[idx].take() {
@@ -523,23 +504,6 @@ impl ServerClient {
             }
             None => (Vec::new(), InlineAreaMask::new()),
         }
-    }
-
-    /// Assemble carry-forward snapshot entities from `result` against this client's acknowledged
-    /// delta reference snapshot while synchronizing [`Self::interest_state`] via split field
-    /// borrows (zero snapshot clones, #71, #78).
-    pub fn assemble_interest_snapshot(
-        &mut self,
-        result: &InterestResult,
-        max_entities: usize,
-    ) -> AssembledSnapshotEntities {
-        let old_snap = Self::delta_reference_from_ring(
-            &self.snapshot_ring,
-            self.netchan.outgoing_sequence,
-            self.delta_message,
-            self.force_no_delta,
-        );
-        result.assemble_snapshot_entities(old_snap, max_entities, Some(&mut self.interest_state))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -613,7 +577,7 @@ impl ServerClient {
 
     /// Build, XOR-scramble, and start paced Netchan transmission into reusable `writer` and
     /// `tx_buf` buffers using flat `&[EntityState]` baselines (`O(1)` lookup, zero per-tick
-    /// `MsgWriter` / snapshot / reliable-command / baseline clones, #78).
+    /// `MsgWriter` / snapshot / reliable-command / baseline clones).
     #[allow(clippy::too_many_arguments)]
     pub fn build_paced_outbound_datagram_into(
         &mut self,
@@ -661,34 +625,8 @@ impl ServerClient {
         self.netchan.transmit_all(payload)
     }
 
-    /// Build, XOR-scramble, and start paced Netchan transmission of a server message at `now`,
-    /// returning the first UDP datagram and staging any remaining fragments for
-    /// [`Self::poll_next_fragment`] (#66).
-    pub fn build_paced_outbound_datagram(
-        &mut self,
-        gamestate: Option<&Gamestate>,
-        download: Option<&DownloadMessage>,
-        snapshot: Option<Snapshot>,
-        baselines: &BTreeMap<u16, EntityState>,
-        now: Instant,
-    ) -> Result<Vec<u8>, NetError> {
-        let flat_baselines = baselines_map_to_flat(baselines);
-        let mut writer = MsgWriter::new(MAX_MSGLEN);
-        let mut out = Vec::new();
-        self.build_paced_outbound_datagram_into(
-            &mut writer,
-            gamestate,
-            download,
-            snapshot,
-            &flat_baselines,
-            now,
-            &mut out,
-        )?;
-        Ok(out)
-    }
-
     /// Transition this client into [`ClientSlotState::Zombie`] and emit a reliable
-    /// `disconnect "<reason>"` packet so the client sees the reason cleanly (plan §3.4, #50).
+    /// `disconnect "<reason>"` packet so the client sees the reason cleanly.
     pub fn drop_with_reason(&mut self, reason: &str, now: Instant) -> Vec<Vec<u8>> {
         let sanitized: String = reason
             .chars()
@@ -696,7 +634,7 @@ impl ServerClient {
             .collect();
         let cmd = format!("disconnect \"{sanitized}\"");
         if self.queue_server_command(cmd.clone()).is_err() {
-            // Even when dropping specifically for reliable-queue overflow (#66), ensure the final
+            // Even when dropping specifically for reliable-queue overflow, ensure the final
             // `disconnect "<reason>"` command is still queued and transmitted to the client.
             self.reliable_acknowledge = self.reliable_sequence;
             let _ = self.queue_server_command(cmd);
@@ -788,7 +726,7 @@ pub fn detect_client_profile(userinfo: &InfoString) -> ProtocolProfile {
     ProtocolProfile::Et260b
 }
 
-/// Infer [`ProtocolProfile`] from client `userinfo` for a specific server operating `mode` (#70):
+/// Infer [`ProtocolProfile`] from client `userinfo` for a specific server operating `mode`:
 /// - In [`EtGoldServerMode::Native`], ETGold clients advertising
 ///   [`EtGoldCapabilities::NATIVE_PROTOCOL`] use [`ProtocolProfile::EtGoldNative`].
 /// - In [`EtGoldServerMode::Classic`], ETGold clients use [`ProtocolProfile::EtLegacy`] (restoring
@@ -810,296 +748,4 @@ pub fn detect_client_profile_for_mode(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use etgold_net::{
-        MsgReader, ServerEvent, SnapshotHistory, netchan_decode_from_header, parse_server_message,
-    };
-
-    fn make_etlegacy_client(now: Instant) -> ServerClient {
-        let mut userinfo = InfoString::new();
-        userinfo.set("name", "TestPlayer").unwrap();
-        userinfo.set("etVersion", "ET Legacy v2.83").unwrap();
-        ServerClient::new_connected(
-            0,
-            SocketAddr::from(([127, 0, 0, 1], 27961)),
-            27961,
-            0x1357_9BDF,
-            userinfo,
-            now,
-        )
-    }
-
-    #[test]
-    fn reset_for_map_change_clears_usercmd_clock_and_state() {
-        let now = Instant::now();
-        let mut client = make_etlegacy_client(now);
-        client.state = ClientSlotState::Active;
-        client.gamestate_sent = true;
-        client.pure_verified = true;
-        client.delta_message = 42;
-        client.force_no_delta = false;
-        client.last_raw_usercmd_time = 123_456;
-        client.last_usercmd = UserCmd {
-            server_time: 123_456,
-            forward_move: 127,
-            ..UserCmd::default()
-        };
-
-        client.reset_for_map_change();
-
-        assert_eq!(client.state, ClientSlotState::Connected);
-        assert!(!client.gamestate_sent);
-        assert!(!client.pure_verified);
-        assert_eq!(client.delta_message, -1);
-        assert!(client.force_no_delta);
-        assert_eq!(client.last_raw_usercmd_time, 0);
-        assert_eq!(client.last_usercmd, UserCmd::default());
-    }
-
-    #[test]
-    fn raw_non_ascii_client_command_bytes_roundtrip_netchan_xor() {
-        let now = Instant::now();
-        let mut client = make_etlegacy_client(now);
-        assert_eq!(client.profile, ProtocolProfile::EtLegacy);
-
-        // Raw Latin-1/Windows-1252 wire bytes sent by an ET:Legacy client (`Jörg`).
-        let raw_client_cmd: &[u8] = b"userinfo \"\\name\\J\xf6rg\"";
-        assert!(client.record_client_command(1, raw_client_cmd.to_vec()));
-        assert!(!client.record_client_command(1, b"duplicate".to_vec()));
-        assert_eq!(client.client_command_bytes(1), raw_client_cmd);
-
-        client.queue_server_command("print \"hi\"\n").unwrap();
-        let datagrams = client
-            .build_outbound_datagrams(None, None, None, &BTreeMap::new())
-            .unwrap();
-
-        let mut client_chan = Netchan::new_client(27961);
-        let mut reassembled = None;
-        for dgram in &datagrams {
-            if let Some(pkt) = client_chan.process(dgram).unwrap() {
-                reassembled = Some(pkt);
-            }
-        }
-        let mut pkt = reassembled.expect("client netchan must reassemble server reply");
-        netchan_decode_from_header(
-            &mut pkt.payload,
-            client.challenge,
-            pkt.sequence,
-            client.profile.strip_high_ascii(),
-            |ack| {
-                assert_eq!(ack, 1);
-                raw_client_cmd
-            },
-        )
-        .unwrap();
-
-        let mut reader = MsgReader::new(&pkt.payload);
-        let mut server_cmd_seq = 0;
-        let mut history = SnapshotHistory::new();
-        let parsed = parse_server_message(
-            &mut reader,
-            pkt.sequence,
-            &mut server_cmd_seq,
-            &mut history,
-            client.profile,
-        )
-        .unwrap();
-        assert_eq!(parsed.reliable_acknowledge, 1);
-        assert_eq!(
-            parsed.events,
-            vec![ServerEvent::ServerCommand {
-                sequence: 1,
-                command: "print \"hi\"\n".to_owned(),
-                raw: b"print \"hi\"\n".to_vec(),
-            }]
-        );
-    }
-
-    #[test]
-    fn reliable_acknowledge_and_client_command_jump_bounds_are_enforced() {
-        let now = Instant::now();
-        let mut client = make_etlegacy_client(now);
-
-        for i in 1..=5 {
-            assert_eq!(client.queue_server_command(format!("print \"{i}\"")), Ok(i));
-        }
-        // Spoofed future ack, underflow, and i32::MIN must all fail without mutating state.
-        assert!(!client.update_reliable_acknowledge(6));
-        assert!(!client.update_reliable_acknowledge(i32::MIN));
-        assert!(!client.update_reliable_acknowledge(-1));
-        assert_eq!(client.reliable_acknowledge, 0);
-
-        // Monotonic valid acks succeed; rolling backwards fails.
-        assert!(client.update_reliable_acknowledge(3));
-        assert_eq!(client.reliable_acknowledge, 3);
-        assert!(!client.update_reliable_acknowledge(2));
-        assert_eq!(client.reliable_acknowledge, 3);
-        assert!(client.update_reliable_acknowledge(5));
-        assert_eq!(client.reliable_acknowledge, 5);
-
-        // Client command forward jumps > MAX_RELIABLE_COMMANDS are rejected.
-        let too_far = (MAX_RELIABLE_COMMANDS as i32) + 1;
-        assert!(client.is_client_command_jump_too_large(too_far));
-        assert!(!client.record_client_command(too_far, b"say hi".to_vec()));
-        assert_eq!(client.last_client_command, 0);
-        assert!(client.record_client_command(1, b"say ok".to_vec()));
-        assert_eq!(client.last_client_command, 1);
-    }
-
-    #[test]
-    fn snapshot_rtt_ping_smoothing_and_duplicate_ack_dedup() {
-        let t0 = Instant::now();
-        let mut client = make_etlegacy_client(t0);
-
-        client.record_snapshot_sent(10, t0);
-        let p1 = client.update_ping_from_ack(10, t0 + Duration::from_millis(40));
-        assert_eq!(p1, Some(40));
-        assert_eq!(client.ping_ms, 40);
-
-        // Re-acking the same sequence must not inflate ping.
-        assert_eq!(
-            client.update_ping_from_ack(10, t0 + Duration::from_millis(200)),
-            None
-        );
-        assert_eq!(client.ping_ms, 40);
-
-        // Second sample smooths via EWMA: (40*3 + 80 + 2) / 4 = 50.
-        client.record_snapshot_sent(11, t0 + Duration::from_millis(50));
-        let p2 = client.update_ping_from_ack(11, t0 + Duration::from_millis(130));
-        assert_eq!(p2, Some(50));
-        assert_eq!(client.ping_ms, 50);
-    }
-
-    #[test]
-    fn drop_with_reason_still_delivers_disconnect_when_reliable_queue_overflowed() {
-        let now = Instant::now();
-        let mut client = make_etlegacy_client(now);
-        for i in 0..(MAX_RELIABLE_COMMANDS - 1) {
-            client
-                .queue_server_command(format!("print \"{i}\""))
-                .unwrap();
-        }
-        assert!(client.queue_server_command("overflow").is_err());
-
-        let dgrams = client.drop_with_reason("Server command overflow", now);
-        assert_eq!(client.state, ClientSlotState::Zombie);
-        assert!(!dgrams.is_empty());
-        assert_eq!(client.pending_server_commands().len(), 1);
-        assert_eq!(
-            client.pending_server_commands()[0].1,
-            "disconnect \"Server command overflow\""
-        );
-    }
-
-    #[test]
-    fn native_profile_activation_compatibility_and_reversion_to_classic() {
-        let now = Instant::now();
-        let mut userinfo = InfoString::new();
-        userinfo.set("name", "NativeSoldier").unwrap();
-        let caps = EtGoldCapabilities::ETGFX | EtGoldCapabilities::NATIVE_PROTOCOL;
-        userinfo
-            .set(
-                etgold_net::ETGOLD_USERINFO_KEY,
-                &etgold_net::format_etgold_userinfo("0.2.0", caps),
-            )
-            .unwrap();
-
-        assert_eq!(
-            detect_client_profile_for_mode(&userinfo, EtGoldServerMode::Classic),
-            ProtocolProfile::EtLegacy
-        );
-        assert_eq!(
-            detect_client_profile_for_mode(&userinfo, EtGoldServerMode::Native),
-            ProtocolProfile::EtGoldNative
-        );
-
-        let mut client = ServerClient::new_connected(
-            0,
-            SocketAddr::from(([127, 0, 0, 1], 27962)),
-            27962,
-            0x2468_ACE0,
-            userinfo,
-            now,
-        );
-        assert!(client.is_native_compatible(None));
-        assert!(client.is_native_compatible(Some(SemVer::new(0, 2, 0))));
-        assert!(!client.is_native_compatible(Some(SemVer::new(0, 3, 0))));
-
-        client.update_profile_for_mode(EtGoldServerMode::Native);
-        assert_eq!(client.profile, ProtocolProfile::EtGoldNative);
-
-        client.update_profile_for_mode(EtGoldServerMode::Classic);
-        assert_eq!(client.profile, ProtocolProfile::EtLegacy);
-
-        // ETGold client lacking `NATIVE_PROTOCOL` is NOT native-compatible.
-        let mut old_caps_ui = InfoString::new();
-        old_caps_ui
-            .set(
-                etgold_net::ETGOLD_USERINFO_KEY,
-                &etgold_net::format_etgold_userinfo("0.2.0", EtGoldCapabilities::ETGFX),
-            )
-            .unwrap();
-        let old_client = ServerClient::new_connected(
-            1,
-            SocketAddr::from(([127, 0, 0, 1], 27963)),
-            27963,
-            123,
-            old_caps_ui,
-            now,
-        );
-        assert!(!old_client.is_native_compatible(None));
-    }
-
-    #[test]
-    fn reused_msg_writer_and_snapshot_ring_buffers_roundtrip_without_clones() {
-        let now = Instant::now();
-        let mut client = make_etlegacy_client(now);
-        client.state = ClientSlotState::Active;
-        let mut writer = MsgWriter::new(MAX_MSGLEN);
-        let mut tx_buf = Vec::with_capacity(1400);
-        let flat_baselines = vec![EntityState::default(); 16];
-
-        // Emit PACKET_BACKUP + 2 snapshots so the ring wraps and recycles entity Vec capacity.
-        for tick in 1..=(PACKET_BACKUP as i32 + 2) {
-            let (mut ents, _) = client.take_reusable_snapshot_buffers();
-            ents.push(EntityState {
-                number: 5,
-                modelindex: tick,
-                ..EntityState::default()
-            });
-            let snap = Snapshot {
-                server_time: tick * 50,
-                message_num: client.netchan.outgoing_sequence,
-                delta_num: -1,
-                snap_flags: 0,
-                area_mask: InlineAreaMask::from_slice(&[0xFF]),
-                player_state: etgold_net::PlayerState::default(),
-                entities: ents,
-                server_command_num: client.reliable_sequence,
-                valid: true,
-            };
-            client
-                .build_paced_outbound_datagram_into(
-                    &mut writer,
-                    None,
-                    None,
-                    Some(snap),
-                    &flat_baselines,
-                    now + Duration::from_millis((tick as u64) * 50),
-                    &mut tx_buf,
-                )
-                .expect("build paced outbound datagram into");
-            assert!(!tx_buf.is_empty());
-            client.delta_message = client.netchan.outgoing_sequence - 1;
-        }
-        assert!(client.delta_reference_snapshot().is_some());
-
-        // Interest/fingerprint state clears cleanly on drop_with_reason.
-        client.interest_state.set_visible_enemies(&[5, 7]);
-        client.fingerprint_id = Some("fp:test".to_owned());
-        let _ = client.drop_with_reason("bye", now);
-        assert!(client.interest_state.visible_enemies().is_empty());
-        assert!(client.fingerprint_id.is_none());
-    }
-}
+mod tests;

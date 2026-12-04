@@ -1,0 +1,798 @@
+//! Terrain and water texture decoding, off-thread material preparation, CPU splat compositing,
+//! and GPU splat material resolution for ETGold World (`.egw`) maps.
+
+use std::collections::HashMap;
+
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::tasks::ComputeTaskPool;
+use etgold_bsp::{EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest, EgwMaterialRef};
+
+use super::terrain_mesh::{TerrainTileStyle, default_tile_uv_repeat};
+use super::{stock, terrain_material, terrain_quadtree};
+use crate::render::bsp_loader::{decode_rgba, decode_rgba_from_vfs};
+use crate::render::image_quality::build_texture_image_from_raw;
+
+/// Off-thread decoded material textures for one [`EgwMaterialRef`].
+pub(super) struct DecodedEgwMaterialRgba {
+    pub(super) diffuse_rgba: Option<image::RgbaImage>,
+    pub(super) normal_rgba: Option<image::RgbaImage>,
+    pub(super) orm_rgba: Option<image::RgbaImage>,
+}
+
+/// Decoded and uploaded textures for one terrain material reference.
+pub(super) struct LoadedEgwMaterial {
+    pub(super) diffuse_rgba: Option<image::RgbaImage>,
+    pub(super) diffuse_tex: Option<Handle<Image>>,
+    pub(super) normal_tex: Option<Handle<Image>>,
+    pub(super) orm_tex: Option<Handle<Image>>,
+    /// World units per texture repeat on terrain ([`EgwMaterialRef::uv_world_size`]); `None`
+    /// uses [`default_tile_uv_repeat`].
+    pub(super) uv_world_size: Option<f32>,
+}
+
+/// Sanitised [`EgwMaterialRef::uv_world_size`]: out-of-range values (only possible when a
+/// manifest skipped validation) are clamped with a warning, non-finite ones are dropped.
+fn material_uv_world_size(mat_ref: &EgwMaterialRef) -> Option<f32> {
+    use etgold_bsp::egw::{MAX_EGW_MATERIAL_UV_WORLD_SIZE, MIN_EGW_MATERIAL_UV_WORLD_SIZE};
+    let size = mat_ref.uv_world_size?;
+    if !size.is_finite() {
+        tracing::warn!(
+            material = %mat_ref.name,
+            "ignoring non-finite .egw material uv_world_size"
+        );
+        return None;
+    }
+    let clamped = size.clamp(
+        MIN_EGW_MATERIAL_UV_WORLD_SIZE,
+        MAX_EGW_MATERIAL_UV_WORLD_SIZE,
+    );
+    if clamped != size {
+        tracing::warn!(
+            material = %mat_ref.name,
+            size,
+            clamped,
+            "clamping out-of-range .egw material uv_world_size"
+        );
+    }
+    Some(clamped)
+}
+
+/// Material bound to an `.egw` terrain tile.
+pub(super) enum TileMaterial {
+    /// Plain PBR: procedural detail, a tiled layer texture, or the CPU-baked splat albedo.
+    Standard(Handle<StandardMaterial>),
+    /// GPU splat-blended layer textures ([`terrain_material::EgwTerrainMaterial`]).
+    Splat(Handle<terrain_material::EgwTerrainMaterial>),
+}
+
+/// GPU splat material inputs, present when [`terrain_material::EgwTerrainMaterialPlugin`] is
+/// installed and [`terrain_material::gpu_terrain_enabled`] allows it.
+pub(super) struct TerrainGpuContext<'a> {
+    pub(super) materials: &'a mut Assets<terrain_material::EgwTerrainMaterial>,
+    /// 1×1 white repeating texture bound for splat channels without a layer texture.
+    pub(super) white: Handle<Image>,
+    /// 1×1 repeating flat normal fallback for layers without a `_n` normal map.
+    pub(super) flat_normal: Handle<Image>,
+    /// 1×1 repeating default ORM fallback for layers without `_r` / `_orm` sidecars.
+    pub(super) default_orm: Handle<Image>,
+    /// Whether per-layer normal and ORM maps are active on the current hardware tier.
+    pub(super) pbr_maps: bool,
+}
+
+pub(super) fn load_egw_rgba_image(vfs: &etgold_vfs::Vfs, path: &str) -> Option<image::RgbaImage> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(bytes) = vfs.read_bytes(trimmed)
+        && let Some(rgba) = decode_rgba(&bytes, trimmed)
+    {
+        return Some(rgba);
+    }
+    decode_rgba_from_vfs(vfs, trimmed)
+}
+
+pub(super) fn build_egw_image(
+    rgba: image::RgbaImage,
+    format: TextureFormat,
+    repeat: bool,
+) -> Image {
+    let width = rgba.width();
+    let height = rgba.height();
+    let mut img = build_texture_image_from_raw(width, height, rgba.into_raw(), format, true);
+    img.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    let mode = if repeat {
+        ImageAddressMode::Repeat
+    } else {
+        ImageAddressMode::ClampToEdge
+    };
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: mode,
+        address_mode_v: mode,
+        ..ImageSamplerDescriptor::linear()
+    });
+    img
+}
+
+fn load_egw_sidecar_rgba(
+    vfs: &etgold_vfs::Vfs,
+    base_paths: &[&str],
+    suffix: &str,
+) -> Option<image::RgbaImage> {
+    for &base in base_paths {
+        for candidate in terrain_material::derive_sidecar_candidates(base, suffix) {
+            if let Some(rgba) = load_egw_rgba_image(vfs, &candidate) {
+                return Some(rgba);
+            }
+        }
+    }
+    None
+}
+
+fn is_standalone_roughness_path(path: &str) -> bool {
+    let normalized = path.trim().replace('\\', "/");
+    let file = normalized.rsplit('/').next().unwrap_or(&normalized);
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    let bytes = stem.as_bytes();
+    bytes.len() >= 2 && bytes[bytes.len() - 2..].eq_ignore_ascii_case(b"_r")
+}
+
+fn decode_egw_material_rgba_off_thread(
+    vfs: &etgold_vfs::Vfs,
+    mat_ref: &EgwMaterialRef,
+) -> Option<(String, DecodedEgwMaterialRgba)> {
+    let diffuse_rgba = load_egw_rgba_image(vfs, &mat_ref.fallback_path);
+    let sidecar_bases = [mat_ref.fallback_path.as_str()];
+    let normal_rgba = mat_ref
+        .normal_fallback_path
+        .as_deref()
+        .and_then(|p| load_egw_rgba_image(vfs, p))
+        .or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_n"));
+    let (explicit_orm, explicit_rough) = match mat_ref.orm_fallback_path.as_deref() {
+        Some(path) => match load_egw_rgba_image(vfs, path) {
+            Some(img) if is_standalone_roughness_path(path) => (None, Some(img)),
+            Some(img) => (Some(img), None),
+            None => (None, None),
+        },
+        None => (None, None),
+    };
+    let orm_src = explicit_orm.or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_orm"));
+    let rough_src = explicit_rough.or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_r"));
+    let orm_rgba = terrain_material::compose_terrain_orm_rgba(
+        orm_src.as_ref(),
+        rough_src.as_ref(),
+        terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
+    );
+    if diffuse_rgba.is_none() && normal_rgba.is_none() && orm_rgba.is_none() {
+        return None;
+    }
+    Some((
+        mat_ref.name.clone(),
+        DecodedEgwMaterialRgba {
+            diffuse_rgba,
+            normal_rgba,
+            orm_rgba,
+        },
+    ))
+}
+
+pub(super) fn prepare_egw_materials_off_thread(
+    vfs: &etgold_vfs::Vfs,
+    refs: &[EgwMaterialRef],
+) -> HashMap<String, DecodedEgwMaterialRgba> {
+    if refs.is_empty() {
+        return HashMap::new();
+    }
+    if refs.len() > 1
+        && let Some(pool) = ComputeTaskPool::try_get().filter(|p| p.thread_num() > 1)
+    {
+        let decoded: Vec<Option<(String, DecodedEgwMaterialRgba)>> = pool.scope(|scope| {
+            for mat_ref in refs {
+                scope.spawn(async move { decode_egw_material_rgba_off_thread(vfs, mat_ref) });
+            }
+        });
+        return decoded.into_iter().flatten().collect();
+    }
+    refs.iter()
+        .filter_map(|mat_ref| decode_egw_material_rgba_off_thread(vfs, mat_ref))
+        .collect()
+}
+
+/// Build a repeatable procedural surface-grain [`Image`] so large `.egw` terrain tiles and
+/// concrete cover brushes read with crisp ground-speed feedback while driving.
+pub(super) fn build_egw_detail_texture(size: u32, concrete: bool) -> Image {
+    let mut data = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let fx = x as f32 / size as f32;
+            let fy = y as f32 / size as f32;
+            let hash = ((x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263))
+                .wrapping_mul(1_274_126_177)
+                >> 24) as f32
+                / 255.0;
+            let wave = ((fx * std::f32::consts::TAU * 2.0).sin()
+                * (fy * std::f32::consts::TAU * 2.0).cos())
+                * 0.5
+                + 0.5;
+            let shade = if concrete {
+                let seam = if x < 2 || y < 2 || (x == size / 2 && y % 4 < 3) {
+                    0.82
+                } else {
+                    1.0
+                };
+                (0.84 + 0.12 * hash + 0.04 * wave) * seam
+            } else {
+                0.82 + 0.14 * hash + 0.06 * wave
+            };
+            let v = (shade.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let mut img = Image::new(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    });
+    img
+}
+
+pub(super) fn load_egw_materials(
+    vfs_res: &crate::render::MapVfsResource,
+    refs: &[EgwMaterialRef],
+    mut prepared_materials: Option<&mut HashMap<String, DecodedEgwMaterialRgba>>,
+    images: &mut Assets<Image>,
+) -> HashMap<String, LoadedEgwMaterial> {
+    let vfs = vfs_res.vfs.as_ref();
+    let mut out = HashMap::with_capacity(refs.len());
+    for mat_ref in refs {
+        let mut pre = prepared_materials
+            .as_deref_mut()
+            .and_then(|map| map.remove(&mat_ref.name));
+        let shader_img = stock::shader_image_path(&vfs_res.shaders, &mat_ref.fallback_path);
+        let diffuse_rgba = pre
+            .as_mut()
+            .and_then(|p| p.diffuse_rgba.take())
+            .or_else(|| load_egw_rgba_image(vfs, &mat_ref.fallback_path))
+            .or_else(|| {
+                let path = shader_img.as_deref()?;
+                load_egw_rgba_image(vfs, path)
+            });
+        if diffuse_rgba.is_none()
+            && let Some(ktx2_path) = mat_ref.ktx2_path.as_deref()
+            && vfs.exists(ktx2_path)
+        {
+            tracing::debug!(
+                material = %mat_ref.name,
+                ktx2 = %ktx2_path,
+                fallback = %mat_ref.fallback_path,
+                "KTX2 decoder unavailable and fallback image missing; using procedural detail"
+            );
+        }
+        let diffuse_tex = diffuse_rgba
+            .clone()
+            .map(|rgba| images.add(build_egw_image(rgba, TextureFormat::Rgba8UnormSrgb, true)));
+
+        let mut sidecar_bases = Vec::with_capacity(2);
+        sidecar_bases.push(mat_ref.fallback_path.as_str());
+        if let Some(shader_path) = shader_img.as_deref() {
+            sidecar_bases.push(shader_path);
+        }
+
+        let normal_tex = pre
+            .as_mut()
+            .and_then(|p| p.normal_rgba.take())
+            .or_else(|| {
+                mat_ref
+                    .normal_fallback_path
+                    .as_deref()
+                    .and_then(|p| load_egw_rgba_image(vfs, p))
+                    .or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_n"))
+            })
+            .map(|rgba| images.add(build_egw_image(rgba, TextureFormat::Rgba8Unorm, true)));
+
+        let orm_tex = pre
+            .as_mut()
+            .and_then(|p| p.orm_rgba.take())
+            .or_else(|| {
+                let (explicit_orm, explicit_rough) = match mat_ref.orm_fallback_path.as_deref() {
+                    Some(path) => match load_egw_rgba_image(vfs, path) {
+                        Some(img) if is_standalone_roughness_path(path) => (None, Some(img)),
+                        Some(img) => (Some(img), None),
+                        None => (None, None),
+                    },
+                    None => (None, None),
+                };
+                let orm_rgba =
+                    explicit_orm.or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_orm"));
+                let rough_rgba =
+                    explicit_rough.or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_r"));
+                terrain_material::compose_terrain_orm_rgba(
+                    orm_rgba.as_ref(),
+                    rough_rgba.as_ref(),
+                    terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
+                )
+            })
+            .map(|rgba| images.add(build_egw_image(rgba, TextureFormat::Rgba8Unorm, true)));
+
+        if diffuse_rgba.is_none() && normal_tex.is_none() && orm_tex.is_none() {
+            continue;
+        }
+        out.insert(
+            mat_ref.name.clone(),
+            LoadedEgwMaterial {
+                diffuse_rgba,
+                diffuse_tex,
+                normal_tex,
+                orm_tex,
+                uv_world_size: material_uv_world_size(mat_ref),
+            },
+        );
+    }
+    out
+}
+
+fn sample_rgba_tiled(img: &image::RgbaImage, u: f32, v: f32) -> [f32; 3] {
+    let w = img.width().max(1);
+    let h = img.height().max(1);
+    let tx = (u.rem_euclid(1.0) * w as f32) as u32 % w;
+    let ty = (v.rem_euclid(1.0) * h as f32) as u32 % h;
+    let px = img.get_pixel(tx, ty).0;
+    [
+        f32::from(px[0]) / 255.0,
+        f32::from(px[1]) / 255.0,
+        f32::from(px[2]) / 255.0,
+    ]
+}
+
+/// Biome tints (sRGB: dirt, grass, rock, sand) standing in for splat channels without a layer
+/// texture.
+const EGW_BIOME_TINTS: [[f32; 3]; 4] = [
+    [0.52, 0.43, 0.31],
+    [0.36, 0.48, 0.25],
+    [0.46, 0.45, 0.43],
+    [0.62, 0.56, 0.42],
+];
+
+/// Bilinearly filtered splat weights at tile UV `(u, v)` (`0..=1`, row 0 = tile minimum Y).
+fn sample_splat_bilinear(splat: &image::RgbaImage, u: f32, v: f32) -> [f32; 4] {
+    let sw = splat.width().max(1);
+    let sh = splat.height().max(1);
+    let fx = (u * sw as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
+    let fy = (v * sh as f32 - 0.5).clamp(0.0, (sh - 1) as f32);
+    let (x0, y0) = (fx.floor() as u32, fy.floor() as u32);
+    let (x1, y1) = ((x0 + 1).min(sw - 1), (y0 + 1).min(sh - 1));
+    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+    let px = |x: u32, y: u32| splat.get_pixel(x, y).0;
+    let (p00, p10, p01, p11) = (px(x0, y0), px(x1, y0), px(x0, y1), px(x1, y1));
+    std::array::from_fn(|c| {
+        let top = f32::from(p00[c]) * (1.0 - tx) + f32::from(p10[c]) * tx;
+        let bottom = f32::from(p01[c]) * (1.0 - tx) + f32::from(p11[c]) * tx;
+        (top * (1.0 - ty) + bottom * ty) / 255.0
+    })
+}
+
+/// CPU fallback: bake one albedo per tile (up to `max_dim`²) blending the splat channels' layer
+/// textures (`None` channels use [`EGW_BIOME_TINTS`]), channel `i` tiled `layer_repeats[i]` times
+/// across the tile.
+fn composite_splat_albedo(
+    splat: &image::RgbaImage,
+    layers: &[Option<&image::RgbaImage>],
+    layer_repeats: [f32; 4],
+    max_dim: u32,
+) -> image::RgbaImage {
+    let max_dim = max_dim.max(64);
+    let out_w = splat.width().clamp(64, max_dim);
+    let out_h = splat.height().clamp(64, max_dim);
+    let mut out = image::RgbaImage::new(out_w, out_h);
+    let layer_count = layers.len().clamp(1, 4);
+    let channel_rgb = |i: usize, u: f32, v: f32| -> [f32; 3] {
+        match layers.get(i).copied().flatten() {
+            Some(layer) => {
+                let repeat = layer_repeats[i.min(3)];
+                sample_rgba_tiled(layer, u * repeat, v * repeat)
+            }
+            None => EGW_BIOME_TINTS[i.min(3)],
+        }
+    };
+
+    for oy in 0..out_h {
+        let v = (oy as f32 + 0.5) / out_h as f32;
+        for ox in 0..out_w {
+            let u = (ox as f32 + 0.5) / out_w as f32;
+            let raw_weights = sample_splat_bilinear(splat, u, v);
+            let sum: f32 = raw_weights[..layer_count].iter().sum();
+            let mut rgb = [0.0_f32; 3];
+            if sum > 1e-4 {
+                for (i, &w) in raw_weights[..layer_count].iter().enumerate() {
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    let weight = w / sum;
+                    let sample = channel_rgb(i, u, v);
+                    rgb[0] += sample[0] * weight;
+                    rgb[1] += sample[1] * weight;
+                    rgb[2] += sample[2] * weight;
+                }
+            } else {
+                rgb = channel_rgb(0, u, v);
+            }
+            out.put_pixel(
+                ox,
+                oy,
+                image::Rgba([
+                    (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    255,
+                ]),
+            );
+        }
+    }
+    out
+}
+
+fn composite_splat_detail(splat: &image::RgbaImage) -> image::RgbaImage {
+    let sw = splat.width().max(1);
+    let sh = splat.height().max(1);
+    let out_w = sw.clamp(64, 256);
+    let out_h = sh.clamp(64, 256);
+    let mut out = image::RgbaImage::new(out_w, out_h);
+
+    for oy in 0..out_h {
+        let sy = (oy * sh / out_h).min(sh - 1);
+        for ox in 0..out_w {
+            let sx = (ox * sw / out_w).min(sw - 1);
+            let mask = splat.get_pixel(sx, sy).0;
+            let weights = [
+                f32::from(mask[0]) / 255.0,
+                f32::from(mask[1]) / 255.0,
+                f32::from(mask[2]) / 255.0,
+                f32::from(mask[3]) / 255.0,
+            ];
+            let sum: f32 = weights.iter().sum();
+            let mut rgb = [0.0_f32; 3];
+            if sum > 1e-4 {
+                for (w, tint) in weights.iter().zip(EGW_BIOME_TINTS.iter()) {
+                    let nw = *w / sum;
+                    rgb[0] += tint[0] * nw;
+                    rgb[1] += tint[1] * nw;
+                    rgb[2] += tint[2] * nw;
+                }
+            } else {
+                rgb = EGW_BIOME_TINTS[0];
+            }
+            out.put_pixel(
+                ox,
+                oy,
+                image::Rgba([
+                    (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    255,
+                ]),
+            );
+        }
+    }
+    out
+}
+
+/// Resolve the material of `tile`: the GPU splat material when available (splat map + at least
+/// one layer texture), else a CPU-baked splat albedo (up to `bake_max_dim`²), else the first
+/// layer texture tiled, else the procedural default. Splat channel `i` maps to
+/// `tile.material_layers[i]` (or `manifest.materials[i]` when the tile lists none), keeping its
+/// channel even when another layer failed to load.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_tile_material(
+    tile: &EgwHeightfieldTile,
+    tile_data: &EgwHeightfieldTileData,
+    world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    manifest: &EgwManifest,
+    vfs: Option<&etgold_vfs::Vfs>,
+    preloaded_splat: Option<image::RgbaImage>,
+    loaded_materials: &HashMap<String, LoadedEgwMaterial>,
+    default_mat: &Handle<StandardMaterial>,
+    terrain_detail: &Handle<Image>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    gpu: Option<&mut TerrainGpuContext<'_>>,
+    bake_max_dim: u32,
+    quadtree_split_scale: f32,
+    has_cutout: bool,
+) -> (TileMaterial, TerrainTileStyle) {
+    let default_repeat = default_tile_uv_repeat(tile);
+
+    let channel_layers: Vec<Option<&LoadedEgwMaterial>> = if tile.material_layers.is_empty() {
+        manifest
+            .materials
+            .iter()
+            .map(|m| loaded_materials.get(&m.name))
+            .collect()
+    } else {
+        tile.material_layers
+            .iter()
+            .map(|name| loaded_materials.get(name))
+            .collect()
+    };
+    // World units per texture repeat of each splat channel: the material's own
+    // `uv_world_size`, else the tile default.
+    let default_units = tile.tile_size / default_repeat;
+    let default_units = if default_units.is_finite() && default_units > 1.0 {
+        default_units
+    } else {
+        384.0
+    };
+    let layer_units: [f32; 4] = std::array::from_fn(|i| {
+        channel_layers
+            .get(i)
+            .copied()
+            .flatten()
+            .and_then(|m| m.uv_world_size)
+            .unwrap_or(default_units)
+    });
+    let layer_repeats: [f32; 4] = std::array::from_fn(|i| {
+        let repeat = tile.tile_size / layer_units[i];
+        if repeat.is_finite() && repeat > 0.0 {
+            repeat
+        } else {
+            default_repeat
+        }
+    });
+
+    let splat_rgba = preloaded_splat.or_else(|| {
+        vfs.and_then(|v| {
+            tile.splat_path
+                .as_deref()
+                .and_then(|p| load_egw_rgba_image(v, p))
+        })
+    });
+
+    if let Some(splat) = splat_rgba {
+        let channels = &channel_layers[..channel_layers.len().min(4)];
+        let normal_handle = channels.iter().flatten().find_map(|m| m.normal_tex.clone());
+        let has_normal = normal_handle.is_some();
+        let style = TerrainTileStyle {
+            uv_repeat: 1.0,
+            tangents: has_normal,
+            biome_tint: false,
+        };
+        let has_layer_texture = channels.iter().flatten().any(|m| m.diffuse_tex.is_some());
+        if has_layer_texture && let Some(gpu) = gpu {
+            let splat_tex = images.add(build_egw_image(splat, TextureFormat::Rgba8Unorm, false));
+            let mut tints = [Vec4::ONE; 4];
+            let layers: [Option<Handle<Image>>; 4] = std::array::from_fn(|i| {
+                Some(
+                    match channels
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .and_then(|m| m.diffuse_tex.clone())
+                    {
+                        Some(tex) => tex,
+                        None => {
+                            let t = EGW_BIOME_TINTS[i];
+                            let lin = Color::srgb(t[0], t[1], t[2]).to_linear();
+                            tints[i] = Vec4::new(lin.red, lin.green, lin.blue, 1.0);
+                            gpu.white.clone()
+                        }
+                    },
+                )
+            });
+            let mut has_layer_normal = [false; 4];
+            let normals: [Option<Handle<Image>>; 4] = std::array::from_fn(|i| {
+                let tex = if gpu.pbr_maps {
+                    channels
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .and_then(|m| m.normal_tex.clone())
+                } else {
+                    None
+                };
+                has_layer_normal[i] = tex.is_some();
+                Some(tex.unwrap_or_else(|| gpu.flat_normal.clone()))
+            });
+            let mut has_layer_orm = [false; 4];
+            let orms: [Option<Handle<Image>>; 4] = std::array::from_fn(|i| {
+                let tex = if gpu.pbr_maps {
+                    channels
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .and_then(|m| m.orm_tex.clone())
+                } else {
+                    None
+                };
+                has_layer_orm[i] = tex.is_some();
+                Some(tex.unwrap_or_else(|| gpu.default_orm.clone()))
+            });
+            let pbr_flags = terrain_material::pack_terrain_pbr_flags(
+                has_layer_normal,
+                has_layer_orm,
+                gpu.pbr_maps,
+            );
+            let [layer0, layer1, layer2, layer3] = layers;
+            let [normal0, normal1, normal2, normal3] = normals;
+            let [orm0, orm1, orm2, orm3] = orms;
+            let height_data = images.add(terrain_quadtree::build_tile_terrain_data_image(
+                tile,
+                tile_data,
+                &manifest.sun,
+                world_tiles,
+            ));
+            // Outward-wound skirts and CCW upward GPU patches both support hardware backface
+            // culling; cutout tiles disable unit-patch displacement (`tile_bounds.z = 0`) while
+            // keeping full GPU 4-layer splat + PBR normal/ORM shading.
+            let double_sided = false;
+            let cull_mode = Some(bevy::render::render_resource::Face::Back);
+            let tile_bounds = if has_cutout {
+                Vec4::new(tile.origin_xy[0], tile.origin_xy[1], 0.0, 0.0)
+            } else {
+                Vec4::new(
+                    tile.origin_xy[0],
+                    tile.origin_xy[1],
+                    tile.tile_size,
+                    terrain_quadtree::PATCH_GRID_QUADS as f32,
+                )
+            };
+            let mat = gpu.materials.add(terrain_material::EgwTerrainMaterial {
+                base: StandardMaterial {
+                    base_color: Color::WHITE,
+                    // Per-layer normal maps are blended inside `egw_terrain.wgsl`.
+                    normal_map_texture: None,
+                    perceptual_roughness: terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
+                    reflectance: 0.18,
+                    double_sided,
+                    cull_mode,
+                    ..default()
+                },
+                extension: terrain_material::EgwTerrainExtension {
+                    params: terrain_material::EgwTerrainUniform {
+                        layer_scale: Vec4::from_array(layer_units),
+                        layer_tint: tints,
+                        info: Vec4::new(
+                            channels.len().max(1) as f32,
+                            terrain_material::EGW_TERRAIN_COARSE_MIX,
+                            quadtree_split_scale,
+                            pbr_flags,
+                        ),
+                        tile_bounds,
+                        detail_params: Vec4::new(
+                            terrain_material::EGW_TERRAIN_DETAIL_FADE_START,
+                            terrain_material::EGW_TERRAIN_DETAIL_FADE_END,
+                            terrain_material::EGW_TERRAIN_HORIZON_SHADOW_START,
+                            terrain_material::EGW_TERRAIN_HORIZON_SHADOW_STRENGTH,
+                        ),
+                    },
+                    splat: Some(splat_tex),
+                    layer0,
+                    layer1,
+                    layer2,
+                    layer3,
+                    height_data: Some(height_data),
+                    normal0,
+                    normal1,
+                    normal2,
+                    normal3,
+                    orm0,
+                    orm1,
+                    orm2,
+                    orm3,
+                },
+            });
+            return (TileMaterial::Splat(mat), style);
+        }
+
+        let layer_diffuses: Vec<Option<&image::RgbaImage>> = channels
+            .iter()
+            .map(|m| m.and_then(|m| m.diffuse_rgba.as_ref()))
+            .collect();
+        let albedo_rgba = if layer_diffuses.iter().all(Option::is_none) {
+            composite_splat_detail(&splat)
+        } else {
+            composite_splat_albedo(&splat, &layer_diffuses, layer_repeats, bake_max_dim)
+        };
+        let albedo_handle = images.add(build_egw_image(
+            albedo_rgba,
+            TextureFormat::Rgba8UnormSrgb,
+            false,
+        ));
+        let mat = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(albedo_handle),
+            normal_map_texture: normal_handle,
+            perceptual_roughness: 0.93,
+            reflectance: 0.18,
+            double_sided: false,
+            cull_mode: Some(bevy::render::render_resource::Face::Back),
+            ..default()
+        });
+        return (TileMaterial::Standard(mat), style);
+    }
+
+    if let Some(primary) = channel_layers.iter().flatten().next()
+        && (primary.diffuse_tex.is_some() || primary.normal_tex.is_some())
+    {
+        let has_normal = primary.normal_tex.is_some();
+        let mat = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: primary
+                .diffuse_tex
+                .clone()
+                .or_else(|| Some(terrain_detail.clone())),
+            normal_map_texture: primary.normal_tex.clone(),
+            perceptual_roughness: 0.93,
+            reflectance: 0.18,
+            double_sided: false,
+            cull_mode: Some(bevy::render::render_resource::Face::Back),
+            ..default()
+        });
+        let primary_index = channel_layers.iter().position(Option::is_some).unwrap_or(0);
+        let style = TerrainTileStyle {
+            uv_repeat: layer_repeats
+                .get(primary_index)
+                .copied()
+                .unwrap_or(default_repeat),
+            tangents: has_normal,
+            biome_tint: primary.diffuse_tex.is_none(),
+        };
+        return (TileMaterial::Standard(mat), style);
+    }
+
+    (
+        TileMaterial::Standard(default_mat.clone()),
+        TerrainTileStyle::procedural(tile),
+    )
+}
+
+/// Resolve diffuse + optional `_n` normal textures for an `.egw` water shader, degrading cleanly
+/// to a 1×1 translucent-tinted fallback image when the referenced texture is absent.
+pub(super) fn resolve_water_textures(
+    vfs_res: Option<&crate::render::MapVfsResource>,
+    shader_name: &str,
+    fog_color: Vec3,
+    images: &mut Assets<Image>,
+) -> (Handle<Image>, Option<Handle<Image>>) {
+    let mut normal_tex = None;
+    if let Some(vfs_res) = vfs_res {
+        let vfs = vfs_res.vfs.as_ref();
+        let shader_img = stock::shader_image_path(&vfs_res.shaders, shader_name);
+        let diffuse_rgba = shader_img
+            .as_deref()
+            .and_then(|p| load_egw_rgba_image(vfs, p))
+            .or_else(|| load_egw_rgba_image(vfs, shader_name));
+        let mut sidecar_bases = Vec::with_capacity(2);
+        sidecar_bases.push(shader_name);
+        if let Some(p) = shader_img.as_deref() {
+            sidecar_bases.push(p);
+        }
+        normal_tex = load_egw_sidecar_rgba(vfs, &sidecar_bases, "_n")
+            .map(|rgba| images.add(build_egw_image(rgba, TextureFormat::Rgba8Unorm, true)));
+        if let Some(rgba) = diffuse_rgba {
+            let diffuse = images.add(build_egw_image(rgba, TextureFormat::Rgba8UnormSrgb, true));
+            return (diffuse, normal_tex);
+        }
+    }
+    let r = (fog_color.x.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (fog_color.y.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (fog_color.z.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let fallback = images.add(build_egw_image(
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([r, g, b, 210])),
+        TextureFormat::Rgba8UnormSrgb,
+        true,
+    ));
+    (fallback, normal_tex)
+}

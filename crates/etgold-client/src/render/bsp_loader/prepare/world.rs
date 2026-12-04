@@ -1,5 +1,5 @@
 //! Worldspawn (`*0`) face batching by `(cell, shader, lightmap)`, merged sun shadow casters
-//! (#213) and parallel world batch mesh building.
+//! and parallel world batch mesh building.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -39,12 +39,12 @@ pub(in crate::render::bsp_loader) fn prepare_world(
 }
 
 /// Coarse spatial cell of static opaque and alpha-masked world batches (and their merged
-/// `SunShadowCasterBatch`es, #101). Keeps draw-call count compact while ensuring PVS culling,
+/// `SunShadowCasterBatch`es). Keeps draw-call count compact while ensuring PVS culling,
 /// view frustum culling, and CSM directional shadow cascades reject distant or occluded rooms.
 const OPAQUE_WORLD_CELL_SIZE: f32 = 2048.0;
 /// Spatial cell of foliage, transparent/blended, water and CPU-deformed world batches.
 const WORLD_BATCH_CELL_SIZE: f32 = 4096.0;
-/// Localized spatial cells per shader for distance/PVS HD texture streaming (#18).
+/// Localized spatial cells per shader for distance/PVS HD texture streaming.
 const STREAM_BOUND_CELL_SIZE: f32 = 1024.0;
 
 /// Quantized `cell_size`-unit cell of `face`'s bounds centre (foliage: of its instance origins).
@@ -154,13 +154,13 @@ struct WorldFaces {
 /// Static opaque and alpha-masked non-deformed non-foliage geometry splits into coarse
 /// [`OPAQUE_WORLD_CELL_SIZE`] (2048u) cells so view frustum culling, BSP PVS culling, and CSM
 /// directional shadow cascades reject distant or occluded rooms while keeping draw-call count
-/// compact (#101). Foliage, transparent/blended, water, and CPU-deformed faces keep
+/// compact. Foliage, transparent/blended, water, and CPU-deformed faces keep
 /// [`WORLD_BATCH_CELL_SIZE`] spatial cells for back-to-front sorting, frustum culling, and
 /// localized vertex updates.
 ///
 /// Faces referenced by no clustered leaf get their own always-visible batch instead of poisoning
-/// a clustered batch with `-1` (which `BspVisData` treats as visible from everywhere, #214).
-/// Foliage faces batch apart so `r_drawfoliage` can toggle them live (#285).
+/// a clustered batch with `-1` (which `BspVisData` treats as visible from everywhere).
+/// Foliage faces batch apart so `r_drawfoliage` can toggle them live.
 fn batch_worldspawn(
     ctx: &BatchContext,
     face_clusters: &[BTreeSet<i32>],
@@ -261,7 +261,7 @@ struct WorldBatchWork {
 }
 
 /// Classifies every worldspawn batch (sway, water, shadow casting), merges static opaque casters
-/// into per-cell [`SunShadowCasterBatch`]es (#213) and builds all meshes in parallel.
+/// into per-cell [`SunShadowCasterBatch`]es and builds all meshes in parallel.
 fn build_world_batches(
     ctx: &BatchContext,
     faces: WorldFaces,
@@ -298,7 +298,7 @@ fn build_world_batches(
         water_surface_batches += usize::from(shades_as_water);
         let is_water = !has_deform && shades_as_water;
         if is_water && water_tessellation_tier > 0 && remaining_water_verts >= 3 {
-            // Visual-only horizontal water subdivision (#308); ClipMap is never touched.
+            // Visual-only horizontal water subdivision; ClipMap is never touched.
             let added = subdivide_horizontal_water_mesh(
                 &mut WaterSubdivGeometry {
                     positions: &mut builder.positions,
@@ -320,12 +320,12 @@ fn build_world_batches(
         } else {
             None
         };
-        // Foliage-only batches (grass / bushes) skip the alpha-tested CSM passes (#213).
+        // Foliage-only batches (grass / bushes) skip the alpha-tested CSM passes.
         let foliage_only = builder.solid_faces == 0;
         let mut casts_shadows =
             !foliage_only && !def.is_some_and(|def| should_skip_shadow_caster(def, has_lightmap));
         let mut shadow_caster_group = None;
-        // Static opaque casters merge into their cell's depth-only sun caster (#213); alpha-tested
+        // Static opaque casters merge into their cell's depth-only sun caster; alpha-tested
         // (cut-out), deformed and swaying batches keep casting with their own material.
         if casts_shadows
             && !has_deform
@@ -405,7 +405,7 @@ fn build_world_batches(
 /// Builds the mesh and per-batch Visual Lab state of one world batch.
 fn build_world_batch(mut work: WorldBatchWork) -> PreparedBatch {
     let (deform, deform_aabb) = take_deform(&mut work.builder, work.deform_vertexes);
-    // Per-vertex wind sway weights (#195); fully anchored batches stay static.
+    // Per-vertex wind sway weights; fully anchored batches stay static.
     let sway = work
         .allow_sway
         .then(|| VisualLabFoliageSway::from_geometry(&work.builder.positions, &work.builder.uv0s))
@@ -438,12 +438,12 @@ fn build_world_batch(mut work: WorldBatchWork) -> PreparedBatch {
         })
     });
     // Visual Lab water waves run in the vertex stage (`Q3_WATER_WAVES_SHADER_HANDLE`), selected by
-    // the damping attribute: the mesh itself stays static GPU-only (#95).
+    // the damping attribute: the mesh itself stays static GPU-only.
     if let Some(waves) = &water_waves {
         waves.insert_gpu_damping_attribute(&mut mesh);
     }
     if deform.is_none() {
-        // Static geometry is never touched on the CPU again: GPU-only after upload (#204, #95).
+        // Static geometry is never touched on the CPU again: GPU-only after upload.
         mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
     }
     PreparedBatch {

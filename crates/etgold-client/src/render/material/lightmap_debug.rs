@@ -1,4 +1,4 @@
-//! `r_lightmap` lightmap-only debug rendering (#124).
+//! `r_lightmap` lightmap-only debug rendering.
 
 use std::collections::HashMap;
 
@@ -16,7 +16,7 @@ struct SavedLightmapAlbedo {
     layer_modes_z: [u32; Q3_MAX_STAGE_LAYERS],
 }
 
-/// Runtime state for `r_lightmap` (lightmap-only debug rendering, Issue #124).
+/// Runtime state for `r_lightmap` (lightmap-only debug rendering).
 #[derive(Resource, Debug, Default)]
 pub struct LightmapDebugState {
     /// Whether lightmap-only mode is currently applied to world materials.
@@ -99,7 +99,7 @@ pub fn apply_lightmap_debug_mode(
 /// While active, only newly created materials (map loads, remap targets, model cache
 /// variants) need stripping: they are detected by the asset count changing or an
 /// [`AssetEvent::Added`], never by `Assets` change detection, which every animated material
-/// write in [`update_q3_materials_system`] trips (#218).
+/// write in [`update_q3_materials_system`] trips.
 pub fn sync_lightmap_debug_system(
     cvars: Option<Res<CvarStore>>,
     devtools: Option<Res<DevToolsState>>,

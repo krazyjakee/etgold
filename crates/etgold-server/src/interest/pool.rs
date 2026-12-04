@@ -1,0 +1,771 @@
+//! Persistent work-stealing thread pool and parallel batch interest evaluation engine.
+
+use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::thread::{self, JoinHandle};
+
+use etgold_net::EntityState;
+use etgold_physics::CollisionWorld;
+
+use super::grid::{DEFAULT_CELL_SIZE, ObserverView, SpatialGrid, TrackedEntity};
+use super::los::{
+    PrecomputedObserverPeeks, PrecomputedTargetSamples, SymmetricRayCache, TickContext,
+};
+use super::mtu::{AssembledSnapshotEntities, DynamicMtuBudget};
+use super::priority::{
+    ClientInterestState, InterestResult, WorkerScratch, evaluate_observer_with_context,
+    evaluate_observer_with_dynamic_mtu_inner,
+};
+
+/// Observer count threshold below which batch evaluation stays single-threaded.
+const PARALLEL_OBSERVER_THRESHOLD: usize = 8;
+
+/// Number of observers claimed per atomic work-stealing batch on the persistent worker pool.
+const WORK_STEAL_BATCH_SIZE: usize = 4;
+
+/// Maximum worker threads provisioned for the process-global fallback pool.
+const MAX_GLOBAL_POOL_THREADS: usize = 32;
+
+/// Type-erased job invocation executed by persistent workers while the caller is blocked inside
+/// [`InterestWorkerPool::dispatch`].
+#[derive(Clone, Copy)]
+struct ActiveJob {
+    ctx_ptr: *const (),
+    run_fn: unsafe fn(*const (), &mut WorkerScratch),
+}
+
+// SAFETY: `ActiveJob` is only dispatched while the caller thread is blocked on `done_cv` waiting
+// for `pending_workers == 0`, and every concrete job context contains only `Sync` references plus
+// disjoint per-index mutable slots partitioned atomically by `AtomicUsize::fetch_add`.
+unsafe impl Send for ActiveJob {}
+// SAFETY: Same invariants as `Send` above; `run_fn` is a pure function pointer and `ctx_ptr` is
+// shared read-only across workers for the duration of the dispatch barrier.
+unsafe impl Sync for ActiveJob {}
+
+struct PoolControl {
+    epoch: u64,
+    current_job: Option<ActiveJob>,
+    pending_workers: usize,
+    live_workers: usize,
+    shutdown: bool,
+}
+
+struct PoolShared {
+    state: Mutex<PoolControl>,
+    job_cv: Condvar,
+    done_cv: Condvar,
+}
+
+/// RAII fence ensuring [`InterestWorkerPool::dispatch`] NEVER returns (even on panic unwind)
+/// while any background worker still holds a pointer into the caller's stack frame.
+struct JobFenceGuard<'a> {
+    shared: &'a PoolShared,
+}
+
+impl Drop for JobFenceGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while guard.pending_workers > 0 {
+            guard = self
+                .shared
+                .done_cv
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        guard.current_job = None;
+    }
+}
+
+/// Reusable persistent worker thread pool with dynamic small-batch work stealing and clean
+/// [`Drop`] shutdown.
+///
+/// Keeping OS threads alive across server ticks avoids per-tick thread spawn overhead and keeps
+/// physics thread-local check-count arrays and per-worker [`WorkerScratch`] buffers hot.
+pub struct InterestWorkerPool {
+    workers: Vec<Option<JoinHandle<()>>>,
+    shared: Arc<PoolShared>,
+    caller_scratch: WorkerScratch,
+}
+
+impl fmt::Debug for InterestWorkerPool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InterestWorkerPool")
+            .field("background_workers", &self.workers.len())
+            .finish()
+    }
+}
+
+impl InterestWorkerPool {
+    /// Spawn a persistent worker pool targeting `max_threads` total participating threads
+    /// (including the calling thread).
+    ///
+    /// Passing `0` or `1` creates zero background threads (pure single-threaded execution on the
+    /// calling thread).
+    #[must_use]
+    pub fn new(max_threads: usize) -> Self {
+        let bg_count = max_threads.saturating_sub(1);
+        let shared = Arc::new(PoolShared {
+            state: Mutex::new(PoolControl {
+                epoch: 0,
+                current_job: None,
+                pending_workers: 0,
+                live_workers: 0,
+                shutdown: false,
+            }),
+            job_cv: Condvar::new(),
+            done_cv: Condvar::new(),
+        });
+
+        let mut workers = Vec::with_capacity(bg_count);
+        for worker_id in 0..bg_count {
+            let shared_clone = Arc::clone(&shared);
+            let spawn_res = thread::Builder::new()
+                .name(format!("etgold-interest-{worker_id}"))
+                .spawn(move || worker_thread_main(shared_clone));
+            match spawn_res {
+                Ok(handle) => {
+                    let mut guard = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.live_workers += 1;
+                    drop(guard);
+                    workers.push(Some(handle));
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        worker_id,
+                        %err,
+                        "failed to spawn persistent interest worker; continuing with fewer workers"
+                    );
+                }
+            }
+        }
+
+        Self {
+            workers,
+            shared,
+            caller_scratch: WorkerScratch::new(),
+        }
+    }
+
+    /// Total concurrency capacity (background worker threads + calling thread).
+    #[must_use]
+    pub fn max_threads(&self) -> usize {
+        self.workers.len() + 1
+    }
+
+    /// Number of persistent background OS worker threads currently owned by this pool.
+    #[must_use]
+    pub fn background_worker_count(&self) -> usize {
+        self.workers.len()
+    }
+
+    /// Dispatch a job across all persistent background workers AND the calling thread, blocking
+    /// until every worker has completed the epoch.
+    ///
+    /// # Safety
+    ///
+    /// `ctx_ptr` must remain valid for shared read access (and disjoint per-index mutable access
+    /// as coordinated by `run_fn`) until `dispatch` returns.
+    unsafe fn dispatch(
+        &mut self,
+        ctx_ptr: *const (),
+        run_fn: unsafe fn(*const (), &mut WorkerScratch),
+    ) {
+        let active_job = ActiveJob { ctx_ptr, run_fn };
+        {
+            let mut guard = self
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let live = guard.live_workers;
+            if live > 0 {
+                guard.current_job = Some(active_job);
+                guard.pending_workers = live;
+                guard.epoch = guard.epoch.wrapping_add(1);
+                self.shared.job_cv.notify_all();
+            }
+        }
+
+        // Fence guarantees all background workers finish and `current_job` is cleared before we
+        // return, even if the caller's work-stealing loop panics.
+        let _fence = JobFenceGuard {
+            shared: &self.shared,
+        };
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: Caller guarantees `ctx_ptr` is valid for the duration of `dispatch`, and
+            // `_fence` synchronizes completion of all background workers before returning.
+            unsafe {
+                run_fn(ctx_ptr, &mut self.caller_scratch);
+            }
+        }));
+    }
+}
+
+impl Drop for InterestWorkerPool {
+    fn drop(&mut self) {
+        {
+            let mut guard = self
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.shutdown = true;
+            guard.current_job = None;
+            self.shared.job_cv.notify_all();
+        }
+        for slot in &mut self.workers {
+            if let Some(handle) = slot.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+fn worker_thread_main(shared: Arc<PoolShared>) {
+    let mut scratch = WorkerScratch::new();
+    let mut seen_epoch = 0u64;
+
+    loop {
+        let (job, job_epoch) = {
+            let mut guard = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+            while !guard.shutdown && guard.epoch == seen_epoch {
+                guard = shared
+                    .job_cv
+                    .wait(guard)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            if guard.shutdown {
+                guard.live_workers = guard.live_workers.saturating_sub(1);
+                shared.done_cv.notify_all();
+                return;
+            }
+            (guard.current_job, guard.epoch)
+        };
+
+        seen_epoch = job_epoch;
+        if let Some(active) = job {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // SAFETY: `active` remains valid until we decrement `pending_workers` below.
+                unsafe {
+                    (active.run_fn)(active.ctx_ptr, &mut scratch);
+                }
+            }));
+        }
+
+        {
+            let mut guard = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.pending_workers = guard.pending_workers.saturating_sub(1);
+            if guard.pending_workers == 0 {
+                shared.done_cv.notify_all();
+            }
+        }
+    }
+}
+
+struct BatchEvalJob<'a> {
+    next_observer: AtomicUsize,
+    count: usize,
+    world: &'a dyn CollisionWorld,
+    grid: &'a SpatialGrid,
+    entities: &'a [TrackedEntity],
+    observers: &'a [ObserverView],
+    tick_ctx: &'a TickContext<'a>,
+    states_ptr: *mut ClientInterestState,
+    results_ptr: *mut InterestResult,
+}
+
+unsafe fn run_batch_eval_job(ctx_ptr: *const (), scratch: &mut WorkerScratch) {
+    // SAFETY: `ctx_ptr` points to a live `BatchEvalJob` on the dispatching thread's stack for
+    // the entire duration of `InterestWorkerPool::dispatch`.
+    let job = unsafe { &*ctx_ptr.cast::<BatchEvalJob<'_>>() };
+
+    loop {
+        let start = job
+            .next_observer
+            .fetch_add(WORK_STEAL_BATCH_SIZE, Ordering::Relaxed);
+        if start >= job.count {
+            break;
+        }
+        let end = (start + WORK_STEAL_BATCH_SIZE).min(job.count);
+        for idx in start..end {
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // SAFETY: `fetch_add` partitions `0..job.count` into strictly disjoint ranges so
+                // index `idx` is uniquely accessed by this thread while `dispatch` owns the
+                // exclusive `&mut [ClientInterestState]` and `&mut [InterestResult]` slices.
+                let (state, result_slot) = unsafe {
+                    (
+                        &mut *job.states_ptr.add(idx),
+                        &mut *job.results_ptr.add(idx),
+                    )
+                };
+                *result_slot = evaluate_observer_with_context(
+                    job.world,
+                    job.grid,
+                    job.entities,
+                    &job.observers[idx],
+                    Some(idx),
+                    state,
+                    Some(job.tick_ctx),
+                    scratch,
+                );
+            }))
+            .is_err();
+
+            if panicked {
+                tracing::error!(
+                    observer_idx = idx,
+                    client_num = job.observers[idx].client_num,
+                    "interest worker panicked during parallel eval; preserving index alignment"
+                );
+                // SAFETY: `idx` is uniquely owned by this thread; reset slot to empty default.
+                unsafe {
+                    *job.results_ptr.add(idx) = InterestResult::default();
+                    (*job.states_ptr.add(idx)).visible_enemies.clear();
+                }
+            }
+        }
+    }
+}
+
+struct BatchMtuEvalJob<'a> {
+    next_observer: AtomicUsize,
+    count: usize,
+    world: &'a dyn CollisionWorld,
+    grid: &'a SpatialGrid,
+    entities: &'a [TrackedEntity],
+    observers: &'a [ObserverView],
+    budgets: &'a [DynamicMtuBudget<'a>],
+    tick_ctx: &'a TickContext<'a>,
+    states_ptr: *mut ClientInterestState,
+    results_ptr: *mut AssembledSnapshotEntities,
+}
+
+unsafe fn run_batch_mtu_eval_job(ctx_ptr: *const (), scratch: &mut WorkerScratch) {
+    // SAFETY: `ctx_ptr` points to a live `BatchMtuEvalJob` on the dispatching thread's stack for
+    // the entire duration of `InterestWorkerPool::dispatch`.
+    let job = unsafe { &*ctx_ptr.cast::<BatchMtuEvalJob<'_>>() };
+
+    loop {
+        let start = job
+            .next_observer
+            .fetch_add(WORK_STEAL_BATCH_SIZE, Ordering::Relaxed);
+        if start >= job.count {
+            break;
+        }
+        let end = (start + WORK_STEAL_BATCH_SIZE).min(job.count);
+        for idx in start..end {
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // SAFETY: `fetch_add` partitions `0..job.count` into strictly disjoint ranges so
+                // index `idx` is uniquely accessed by this thread.
+                let (state, result_slot) = unsafe {
+                    (
+                        &mut *job.states_ptr.add(idx),
+                        &mut *job.results_ptr.add(idx),
+                    )
+                };
+                let recycled = std::mem::take(&mut result_slot.entities);
+                *result_slot = evaluate_observer_with_dynamic_mtu_inner(
+                    job.world,
+                    job.grid,
+                    job.entities,
+                    &job.observers[idx],
+                    Some(idx),
+                    state,
+                    &job.budgets[idx],
+                    Some(job.tick_ctx),
+                    scratch,
+                    recycled,
+                );
+            }))
+            .is_err();
+
+            if panicked {
+                tracing::error!(
+                    observer_idx = idx,
+                    client_num = job.observers[idx].client_num,
+                    "interest worker panicked during dynamic MTU eval; preserving index alignment"
+                );
+                // SAFETY: `idx` is uniquely owned by this thread; reset slot to empty default.
+                unsafe {
+                    *job.results_ptr.add(idx) = AssembledSnapshotEntities::default();
+                    (*job.states_ptr.add(idx)).visible_enemies.clear();
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct TickPrecomputeBuffers {
+    target_samples: Vec<PrecomputedTargetSamples>,
+    observer_peeks: Vec<PrecomputedObserverPeeks>,
+    entity_to_observer: Vec<u32>,
+    sym_cache: SymmetricRayCache,
+}
+
+impl TickPrecomputeBuffers {
+    fn prepare(
+        &mut self,
+        world: &dyn CollisionWorld,
+        grid: &SpatialGrid,
+        entities: &[TrackedEntity],
+        observers: &[ObserverView],
+    ) {
+        self.target_samples.clear();
+        self.target_samples.reserve(entities.len());
+        for entity in entities {
+            if entity.is_player || entity.is_vehicle {
+                self.target_samples
+                    .push(PrecomputedTargetSamples::compute(world, entity));
+            } else {
+                self.target_samples
+                    .push(PrecomputedTargetSamples::default());
+            }
+        }
+
+        self.observer_peeks.clear();
+        self.observer_peeks.reserve(observers.len());
+        for obs in observers {
+            self.observer_peeks
+                .push(PrecomputedObserverPeeks::compute(world, obs));
+        }
+
+        self.entity_to_observer.clear();
+        self.entity_to_observer.resize(entities.len(), u32::MAX);
+        for (obs_idx, obs) in observers.iter().enumerate() {
+            if let Some(ent_idx) = grid.entity_index(obs.client_num)
+                && let Some(entity) = entities.get(ent_idx)
+                && entity.state.number == obs.client_num
+                && entity.is_player
+                && obs.eye_origin.is_finite()
+                && entity.world_origin().distance_squared(obs.eye_origin) <= 96.0 * 96.0
+            {
+                self.entity_to_observer[ent_idx] = obs_idx as u32;
+            }
+        }
+
+        self.sym_cache.reset(observers.len());
+    }
+
+    fn as_context(&self) -> TickContext<'_> {
+        TickContext {
+            target_samples: &self.target_samples,
+            observer_peeks: &self.observer_peeks,
+            entity_to_observer: &self.entity_to_observer,
+            sym_cache: &self.sym_cache,
+        }
+    }
+}
+
+/// Stateful, zero-allocation-per-tick server interest management engine combining a reusable CSR
+/// [`SpatialGrid`], persistent [`InterestWorkerPool`], `O(N)` precomputed LOS target/peek buffers,
+/// and lock-free symmetric eye-to-eye ray caching.
+#[derive(Debug)]
+pub struct InterestEngine {
+    grid: SpatialGrid,
+    pool: InterestWorkerPool,
+    precompute: TickPrecomputeBuffers,
+}
+
+impl InterestEngine {
+    /// Construct an [`InterestEngine`] with spatial cell size `cell_size` and persistent worker
+    /// concurrency `max_threads`.
+    #[must_use]
+    pub fn new(cell_size: f32, max_threads: usize) -> Self {
+        Self {
+            grid: SpatialGrid::new(cell_size),
+            pool: InterestWorkerPool::new(max_threads),
+            precompute: TickPrecomputeBuffers::default(),
+        }
+    }
+
+    /// Borrow the engine's internal [`SpatialGrid`].
+    #[must_use]
+    pub const fn grid(&self) -> &SpatialGrid {
+        &self.grid
+    }
+
+    /// Rebuild the internal CSR spatial grid and `O(1)` entity lookup table for this tick.
+    pub fn rebuild_grid(&mut self, entities: &[TrackedEntity]) {
+        self.grid.rebuild(entities);
+    }
+
+    /// Evaluate interest management for `observers` and their corresponding `states` using the
+    /// engine's internal [`SpatialGrid`].
+    ///
+    /// Returns [`InterestResult`] in exact `observers` index order, even if a worker encounters a
+    /// panic on a single observer.
+    pub fn evaluate_batch(
+        &mut self,
+        world: &dyn CollisionWorld,
+        entities: &[TrackedEntity],
+        observers: &[ObserverView],
+        states: &mut [ClientInterestState],
+    ) -> Vec<InterestResult> {
+        evaluate_batch_inner(
+            &mut self.pool,
+            &mut self.precompute,
+            world,
+            &self.grid,
+            entities,
+            observers,
+            states,
+        )
+    }
+
+    /// Evaluate interest management for `observers` against an externally provided `grid` using
+    /// the engine's persistent worker pool and reusable precompute buffers.
+    pub fn evaluate_batch_with_grid(
+        &mut self,
+        world: &dyn CollisionWorld,
+        grid: &SpatialGrid,
+        entities: &[TrackedEntity],
+        observers: &[ObserverView],
+        states: &mut [ClientInterestState],
+    ) -> Vec<InterestResult> {
+        evaluate_batch_inner(
+            &mut self.pool,
+            &mut self.precompute,
+            world,
+            grid,
+            entities,
+            observers,
+            states,
+        )
+    }
+
+    /// Evaluate interest management AND exact dynamic Protocol 84 MTU carry-forward packing into
+    /// caller-provided `out` slots, reusing any pre-allocated `out[i].entities` capacity recycled
+    /// from the client snapshot ring.
+    pub fn evaluate_batch_with_mtu_into(
+        &mut self,
+        world: &dyn CollisionWorld,
+        entities: &[TrackedEntity],
+        observers: &[ObserverView],
+        budgets: &[DynamicMtuBudget<'_>],
+        states: &mut [ClientInterestState],
+        out: &mut [AssembledSnapshotEntities],
+    ) {
+        evaluate_batch_with_mtu_into_inner(
+            &mut self.pool,
+            &mut self.precompute,
+            world,
+            &self.grid,
+            entities,
+            observers,
+            budgets,
+            states,
+            out,
+        );
+    }
+}
+
+fn evaluate_batch_inner(
+    pool: &mut InterestWorkerPool,
+    precompute: &mut TickPrecomputeBuffers,
+    world: &dyn CollisionWorld,
+    grid: &SpatialGrid,
+    entities: &[TrackedEntity],
+    observers: &[ObserverView],
+    states: &mut [ClientInterestState],
+) -> Vec<InterestResult> {
+    let count = observers.len().min(states.len());
+    if count == 0 {
+        return Vec::new();
+    }
+
+    precompute.prepare(world, grid, entities, &observers[..count]);
+    let tick_ctx = precompute.as_context();
+    let mut results = vec![InterestResult::default(); count];
+
+    if count <= PARALLEL_OBSERVER_THRESHOLD || pool.background_worker_count() == 0 {
+        for idx in 0..count {
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                results[idx] = evaluate_observer_with_context(
+                    world,
+                    grid,
+                    entities,
+                    &observers[idx],
+                    Some(idx),
+                    &mut states[idx],
+                    Some(&tick_ctx),
+                    &mut pool.caller_scratch,
+                );
+            }))
+            .is_err();
+            if panicked {
+                tracing::error!(
+                    observer_idx = idx,
+                    client_num = observers[idx].client_num,
+                    "interest evaluation panicked on observer; preserving index alignment"
+                );
+                results[idx] = InterestResult::default();
+                states[idx].visible_enemies.clear();
+            }
+        }
+        return results;
+    }
+
+    let job = BatchEvalJob {
+        next_observer: AtomicUsize::new(0),
+        count,
+        world,
+        grid,
+        entities,
+        observers: &observers[..count],
+        tick_ctx: &tick_ctx,
+        states_ptr: states.as_mut_ptr(),
+        results_ptr: results.as_mut_ptr(),
+    };
+
+    // SAFETY: `job` lives on our stack until `dispatch` completes and joins all workers at the
+    // epoch barrier; `states` and `results` have length >= `count` and are accessed disjointly.
+    unsafe {
+        pool.dispatch((&raw const job).cast::<()>(), run_batch_eval_job);
+    }
+
+    results
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_batch_with_mtu_into_inner(
+    pool: &mut InterestWorkerPool,
+    precompute: &mut TickPrecomputeBuffers,
+    world: &dyn CollisionWorld,
+    grid: &SpatialGrid,
+    entities: &[TrackedEntity],
+    observers: &[ObserverView],
+    budgets: &[DynamicMtuBudget<'_>],
+    states: &mut [ClientInterestState],
+    results: &mut [AssembledSnapshotEntities],
+) {
+    let count = observers
+        .len()
+        .min(states.len())
+        .min(budgets.len())
+        .min(results.len());
+    if count == 0 {
+        return;
+    }
+
+    precompute.prepare(world, grid, entities, &observers[..count]);
+    let tick_ctx = precompute.as_context();
+
+    if count <= PARALLEL_OBSERVER_THRESHOLD || pool.background_worker_count() == 0 {
+        for idx in 0..count {
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let recycled = std::mem::take(&mut results[idx].entities);
+                results[idx] = evaluate_observer_with_dynamic_mtu_inner(
+                    world,
+                    grid,
+                    entities,
+                    &observers[idx],
+                    Some(idx),
+                    &mut states[idx],
+                    &budgets[idx],
+                    Some(&tick_ctx),
+                    &mut pool.caller_scratch,
+                    recycled,
+                );
+            }))
+            .is_err();
+            if panicked {
+                tracing::error!(
+                    observer_idx = idx,
+                    client_num = observers[idx].client_num,
+                    "dynamic MTU interest eval panicked on observer; preserving index alignment"
+                );
+                results[idx] = AssembledSnapshotEntities::default();
+                states[idx].visible_enemies.clear();
+            }
+        }
+        return;
+    }
+
+    let job = BatchMtuEvalJob {
+        next_observer: AtomicUsize::new(0),
+        count,
+        world,
+        grid,
+        entities,
+        observers: &observers[..count],
+        budgets: &budgets[..count],
+        tick_ctx: &tick_ctx,
+        states_ptr: states.as_mut_ptr(),
+        results_ptr: results.as_mut_ptr(),
+    };
+
+    // SAFETY: `job` lives on our stack until `dispatch` completes and joins all workers at the
+    // epoch barrier; `states` and `results` have length >= `count` and are accessed disjointly.
+    unsafe {
+        pool.dispatch((&raw const job).cast::<()>(), run_batch_mtu_eval_job);
+    }
+}
+
+fn global_interest_engine(requested_threads: usize) -> &'static Mutex<InterestEngine> {
+    static ENGINE: OnceLock<Mutex<InterestEngine>> = OnceLock::new();
+    ENGINE.get_or_init(|| {
+        let default_threads = thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(4)
+            .max(requested_threads)
+            .clamp(2, MAX_GLOBAL_POOL_THREADS);
+        Mutex::new(InterestEngine::new(DEFAULT_CELL_SIZE, default_threads))
+    })
+}
+
+/// Evaluate interest management for a batch of `observers` and their corresponding `states` in
+/// parallel using a persistent worker thread pool with dynamic small-batch work stealing.
+///
+/// Falls back to single-threaded execution for small observer counts (`<= 8`) or
+/// `max_threads <= 1`. Results are returned in exact `observers` index order, preserve index
+/// alignment even if an individual observer evaluation panics, and match sequential evaluation
+/// deterministically.
+pub fn evaluate_interest_parallel(
+    world: &dyn CollisionWorld,
+    grid: &SpatialGrid,
+    entities: &[TrackedEntity],
+    observers: &[ObserverView],
+    states: &mut [ClientInterestState],
+    max_threads: usize,
+) -> Vec<(Vec<EntityState>, Vec<i32>)> {
+    let count = observers.len().min(states.len());
+    if count == 0 {
+        return Vec::new();
+    }
+
+    if count <= PARALLEL_OBSERVER_THRESHOLD || max_threads <= 1 {
+        let mut engine = InterestEngine::new(grid.cell_size(), 1);
+        return engine
+            .evaluate_batch_with_grid(
+                world,
+                grid,
+                entities,
+                &observers[..count],
+                &mut states[..count],
+            )
+            .into_iter()
+            .map(|res| (res.updated_entities, res.visible_enemies))
+            .collect();
+    }
+
+    let engine_lock = global_interest_engine(max_threads);
+    let mut engine = engine_lock.lock().unwrap_or_else(PoisonError::into_inner);
+    engine
+        .evaluate_batch_with_grid(
+            world,
+            grid,
+            entities,
+            &observers[..count],
+            &mut states[..count],
+        )
+        .into_iter()
+        .map(|res| (res.updated_entities, res.visible_enemies))
+        .collect()
+}

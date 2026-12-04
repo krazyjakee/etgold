@@ -1,4 +1,4 @@
-//! Client-side impact points for vehicle cannon shells and top-MG tracers (#88).
+//! Client-side impact points for vehicle cannon shells and top-MG tracers.
 //!
 //! The server resolves vehicle weapon hits against vehicle hulls and players, but the client only
 //! learns that a weapon fired. Tracing the static world alone sent shells through the vehicle
@@ -7,16 +7,14 @@
 //!
 //! Pure Z-up id Tech 3 math (no Bevy types).
 
-use etgold_cgame::{
-    InterpolatedEntity, SOLID_BMODEL, bg_public::ET_PLAYER, builtin_vehicle_registry,
-};
+use etgold_cgame::{InterpolatedEntity, SOLID_BMODEL, bg_public::ET_PLAYER};
 use etgold_net::{
     ET_VEHICLE, EntityState, PlayerState, decode_entity_vehicle_def_id, decode_entity_vehicle_seat,
     decode_player_vehicle_seat,
 };
 use etgold_physics::{
     ClipMap, DynamicVehicleSpec, EntityFlags, MASK_SHOT, STAND_MAXS, STAND_MINS, STAT_HEALTH,
-    VehicleDefId, VehicleDefRegistry, VehicleMoveState, VehicleType, angle_vectors, vehicle_spec,
+    VehicleDefId, VehicleDefRegistry, VehicleMoveState, angle_vectors,
 };
 use glam::Vec3;
 
@@ -90,35 +88,6 @@ pub fn ray_target_distance(start: Vec3, dir: Vec3, target: &ShotTarget, max_t: f
     Some(t0)
 }
 
-/// Nearest target hit along the ray within `max_t`.
-#[must_use]
-#[allow(dead_code)]
-pub fn nearest_target_hit(
-    start: Vec3,
-    dir: Vec3,
-    targets: &[ShotTarget],
-    max_t: f32,
-) -> Option<(f32, ShotHitKind)> {
-    targets
-        .iter()
-        .filter_map(|t| ray_target_distance(start, dir, t, max_t).map(|d| (d, t.kind)))
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-}
-
-/// Oriented hull box of `vehicle_type` at `origin` / `hull_angles`, inflated to the visible model.
-#[must_use]
-#[allow(dead_code)]
-pub fn vehicle_target(vehicle_type: VehicleType, origin: Vec3, hull_angles: Vec3) -> ShotTarget {
-    let spec = vehicle_spec(vehicle_type);
-    ShotTarget {
-        origin,
-        angles: hull_angles,
-        mins: spec.hull_mins - Vec3::splat(VEHICLE_IMPACT_HULL_INFLATE),
-        maxs: spec.hull_maxs + Vec3::splat(VEHICLE_IMPACT_HULL_INFLATE),
-        kind: ShotHitKind::Vehicle,
-    }
-}
-
 /// Oriented hull box of any data-driven [`DynamicVehicleSpec`] at `origin` / `hull_angles`,
 /// inflated to the visible model.
 #[must_use]
@@ -151,7 +120,7 @@ fn player_box(es: &EntityState) -> (Vec3, Vec3) {
 }
 
 /// Cached shot target for a frame, tagged with the vehicle that must ignore it (the vehicle's own
-/// hull or a crew member seated inside it) so multiple shots reuse a single entity scan (#123).
+/// hull or a crew member seated inside it) so multiple shots reuse a single entity scan.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameShotTarget {
     /// Oriented world-space bounding box.
@@ -234,32 +203,6 @@ pub fn collect_frame_shot_targets_into(
     }
 }
 
-/// Collect the vehicles and live players a weapon fired by vehicle `shooter` may hit, at the
-/// poses drawn this frame. `local_vehicle` overrides the interpolated pose of the vehicle the
-/// local player drives (drawn at its predicted pose); `local_ps` adds the local player's own
-/// body when on foot.
-#[must_use]
-#[allow(dead_code)]
-pub fn collect_shot_targets(
-    shooter: i32,
-    rendered: &[InterpolatedEntity],
-    local_vehicle: Option<(i32, &VehicleMoveState)>,
-    local_ps: Option<&PlayerState>,
-) -> Vec<ShotTarget> {
-    let registry = builtin_vehicle_registry();
-    let local = local_vehicle.and_then(|(num, state)| {
-        let def_id = VehicleDefId::from_vehicle_type(state.vehicle_type);
-        registry.get_spec(def_id).map(|spec| (num, spec, state))
-    });
-    let mut frame_targets = Vec::new();
-    collect_frame_shot_targets_into(rendered, registry, local, local_ps, &mut frame_targets);
-    frame_targets
-        .into_iter()
-        .filter(|entry| entry.owner_vehicle != Some(shooter))
-        .map(|entry| entry.target)
-        .collect()
-}
-
 /// Impact point of a vehicle weapon ray fired by `shooter`: the nearest of the static world
 /// (`MASK_SHOT`) and `targets` (ignoring targets owned by `shooter`), out to `range`.
 #[must_use]
@@ -294,36 +237,57 @@ pub fn vehicle_shot_impact_from_frame(
     }
 }
 
-/// Impact point of a vehicle weapon ray: the nearest of the static world (`MASK_SHOT`) and the
-/// collected `targets`, out to `range`.
-#[must_use]
-#[allow(dead_code)]
-pub fn vehicle_shot_impact(
-    clip: Option<&ClipMap>,
-    start: Vec3,
-    dir: Vec3,
-    range: f32,
-    targets: &[ShotTarget],
-) -> (Vec3, ShotHitKind) {
-    let dir = dir.normalize_or_zero();
-    let end = start + dir * range;
-    let world_t = clip.map_or(range, |c| {
-        let tr = c.box_trace(start, end, Vec3::ZERO, Vec3::ZERO, 0, MASK_SHOT);
-        if tr.end_pos.is_finite() {
-            start.distance(tr.end_pos).min(range)
-        } else {
-            range
-        }
-    });
-    match nearest_target_hit(start, dir, targets, world_t) {
-        Some((t, kind)) => (start + dir * t, kind),
-        None => (start + dir * world_t, ShotHitKind::World),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use etgold_physics::{VehicleType, vehicle_spec};
+
     use super::*;
+
+    fn vehicle_target(vehicle_type: VehicleType, origin: Vec3, hull_angles: Vec3) -> ShotTarget {
+        let spec = vehicle_spec(vehicle_type);
+        ShotTarget {
+            origin,
+            angles: hull_angles,
+            mins: spec.hull_mins - Vec3::splat(VEHICLE_IMPACT_HULL_INFLATE),
+            maxs: spec.hull_maxs + Vec3::splat(VEHICLE_IMPACT_HULL_INFLATE),
+            kind: ShotHitKind::Vehicle,
+        }
+    }
+
+    fn nearest_target_hit(
+        start: Vec3,
+        dir: Vec3,
+        targets: &[ShotTarget],
+        max_t: f32,
+    ) -> Option<(f32, ShotHitKind)> {
+        targets
+            .iter()
+            .filter_map(|t| ray_target_distance(start, dir, t, max_t).map(|d| (d, t.kind)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    fn vehicle_shot_impact(
+        clip: Option<&ClipMap>,
+        start: Vec3,
+        dir: Vec3,
+        range: f32,
+        targets: &[ShotTarget],
+    ) -> (Vec3, ShotHitKind) {
+        let dir = dir.normalize_or_zero();
+        let end = start + dir * range;
+        let world_t = clip.map_or(range, |c| {
+            let tr = c.box_trace(start, end, Vec3::ZERO, Vec3::ZERO, 0, MASK_SHOT);
+            if tr.end_pos.is_finite() {
+                start.distance(tr.end_pos).min(range)
+            } else {
+                range
+            }
+        });
+        match nearest_target_hit(start, dir, targets, world_t) {
+            Some((t, kind)) => (start + dir * t, kind),
+            None => (start + dir * world_t, ShotHitKind::World),
+        }
+    }
 
     #[test]
     fn shell_stops_on_the_vehicle_it_hits_not_the_terrain_behind() {

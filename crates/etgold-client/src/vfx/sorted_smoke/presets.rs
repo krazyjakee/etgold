@@ -1,0 +1,597 @@
+//! Emitter presets, atlas buckets, and per-particle evaluation curves for sorted smoke.
+
+use bevy::prelude::*;
+
+use crate::vfx::smoke::{BURNING_TANK_CORE_OPACITY, SMOKE_GREY, SmokeFairnessSpec};
+use crate::vfx::soft_particles::{COVERT_SMOKE_SOFT_FADE_DISTANCE, SOFT_PARTICLE_FADE_DISTANCE};
+use crate::vfx::sprites::VfxSpriteKind;
+
+/// Flipbook atlas bucket drawn in a single sorted batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SmokeAtlas {
+    /// Embedded CC0 `Cloud01` 8x8 volumetric cloud flipbook.
+    Cloud,
+    /// Embedded CC0 `WispySmoke01` 8x8 wispy swirling smoke flipbook.
+    Wispy,
+}
+
+impl SmokeAtlas {
+    /// All active smoke atlas buckets.
+    pub const ALL: [Self; 2] = [Self::Cloud, Self::Wispy];
+
+    #[must_use]
+    pub const fn sprite_kind(self) -> VfxSpriteKind {
+        match self {
+            Self::Cloud => VfxSpriteKind::SmokePuff,
+            Self::Wispy => VfxSpriteKind::SmokeWispy,
+        }
+    }
+
+    #[must_use]
+    pub const fn grid(self) -> UVec2 {
+        match self {
+            Self::Cloud | Self::Wispy => UVec2::new(8, 8),
+        }
+    }
+
+    #[must_use]
+    pub const fn frame_count(self) -> f32 {
+        let g = self.grid();
+        (g.x * g.y) as f32
+    }
+
+    #[must_use]
+    pub(super) const fn index(self) -> usize {
+        match self {
+            Self::Cloud => 0,
+            Self::Wispy => 1,
+        }
+    }
+}
+
+/// Simulation profile for a [`SortedSmokeEmitter`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SortedSmokeEmitterKind {
+    /// `CG_PyroSmokeTrail` airstrike/arty marker canisters, spotter trails, landmine warning.
+    PyroSmoke,
+    /// Covert Ops tactical smoke cloud (preserves exact cross-quality fairness invariants).
+    CovertSmoke {
+        soft_edge_fade: bool,
+        particle_size: f32,
+        core_opacity: f32,
+    },
+    /// Dark billowing smoke column for damaged/destroyed tanks and objectives.
+    BurningTank,
+    /// Map `target_smoke` (`ET_SMOKER` / `ET_FIRE_COLUMN_SMOKE`).
+    Smoker,
+    /// Continuous tinted smoke column (`EF_SMOKING`, `BodySmoke`, `CG_GrenadeTrail`).
+    SmokeColumn,
+    /// Rocket / mortar contrail smoke (`CG_RocketTrail`).
+    RocketTrail,
+    /// Lingering explosion blast smoke.
+    BlastSmoke,
+    /// Short-lived tinted smoke puff (`CG_SmokePuff`, debris dust).
+    SmokePuff,
+}
+
+impl SortedSmokeEmitterKind {
+    /// Atlas used by this smoke emitter kind.
+    #[must_use]
+    pub const fn atlas(self) -> SmokeAtlas {
+        match self {
+            Self::BurningTank | Self::RocketTrail => SmokeAtlas::Wispy,
+            Self::PyroSmoke
+            | Self::CovertSmoke { .. }
+            | Self::Smoker
+            | Self::SmokeColumn
+            | Self::BlastSmoke
+            | Self::SmokePuff => SmokeAtlas::Cloud,
+        }
+    }
+
+    /// Whether this kind is gameplay-critical tactical occlusion smoke (never starved at pool cap).
+    #[must_use]
+    pub const fn is_tactical(self) -> bool {
+        matches!(self, Self::CovertSmoke { .. })
+    }
+}
+
+/// Component attached to smoke emitter entities (continuous plumes, entity trails, or one-shot
+/// bursts) simulated and depth-sorted by [`super::SortedSmokePool`].
+#[derive(Component, Debug, Clone)]
+pub struct SortedSmokeEmitter {
+    pub kind: SortedSmokeEmitterKind,
+    /// Continuous emission toggle (`false` halts new spawns while existing puffs finish fading).
+    pub active: bool,
+    /// Continuous emission rate in puffs/second (`0.0` for burst-only emitters).
+    pub rate: f32,
+    /// Fractional spawn accumulator preserved across frame rates.
+    pub accum: f32,
+    /// Pending one-shot burst particle count (consumed on the next simulation tick).
+    pub burst_remaining: u32,
+    /// Linear RGBA tint (`Vec4::ONE` when untinted).
+    pub tint: Vec4,
+    /// Per-emitter RGB lighting gain driven by `r_expParticleLighting` (`Vec3::ONE` when off).
+    pub light_rgb: Vec3,
+    /// Size scale (`PyroSmoke`) or base/start diameter (`Smoker`, `SmokeColumn`, `SmokePuff`).
+    pub size: f32,
+    /// End-of-life diameter (`Smoker`).
+    pub size_end: f32,
+    /// Base drift/rise velocity in Bevy Y-up space.
+    pub drift: Vec3,
+    /// Per-particle velocity half-range (`Smoker`).
+    pub spread: Vec3,
+    /// Vector back along the emitter's motion this frame (`PyroSmoke` ribbon continuity).
+    pub streak: Vec3,
+    /// Lifetime multiplier (`PyroSmoke`, `SmokeColumn`, `SmokePuff`) or exact seconds (`Smoker`).
+    pub life_scale: f32,
+    /// Lifetime fraction at which `Smoker` puffs begin fading and rolling.
+    pub fade_start: f32,
+    /// Scene-depth soft fade distance in Quake units.
+    pub soft_fade_dist: f32,
+    /// Keep emitting even when the emitter is PVS-culled (required for `CovertSmoke` fairness).
+    pub simulate_when_culled: bool,
+}
+
+impl SortedSmokeEmitter {
+    /// Creates a `CG_PyroSmokeTrail` marker/spotter smoke emitter.
+    #[must_use]
+    pub fn pyro_smoke(rate: f32, tint: Vec4, size: f32, drift: Vec3, life: f32) -> Self {
+        Self {
+            kind: SortedSmokeEmitterKind::PyroSmoke,
+            active: true,
+            rate: rate.max(0.0),
+            accum: 0.0,
+            burst_remaining: 0,
+            tint,
+            light_rgb: Vec3::ONE,
+            size,
+            size_end: size,
+            drift,
+            spread: Vec3::ZERO,
+            streak: Vec3::ZERO,
+            life_scale: life.max(0.05),
+            fade_start: 0.0,
+            soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
+            simulate_when_culled: false,
+        }
+    }
+
+    /// Creates a Covert Ops tactical smoke emitter honouring `spec`.
+    #[must_use]
+    pub fn covert_smoke(spec: SmokeFairnessSpec) -> Self {
+        Self {
+            kind: SortedSmokeEmitterKind::CovertSmoke {
+                soft_edge_fade: spec.soft_edge_fade,
+                particle_size: spec.particle_size,
+                core_opacity: spec.core_opacity,
+            },
+            active: true,
+            rate: spec.spawn_rate,
+            accum: 0.0,
+            burst_remaining: 0,
+            tint: Vec4::ONE,
+            light_rgb: Vec3::ONE,
+            size: spec.particle_size,
+            size_end: spec.particle_size,
+            drift: Vec3::ZERO,
+            spread: Vec3::ZERO,
+            streak: Vec3::ZERO,
+            life_scale: 1.0,
+            fade_start: 0.0,
+            soft_fade_dist: COVERT_SMOKE_SOFT_FADE_DISTANCE,
+            simulate_when_culled: true,
+        }
+    }
+
+    /// Creates a burning-tank / objective smoke column emitter.
+    #[must_use]
+    pub fn burning_tank(spec: SmokeFairnessSpec) -> Self {
+        Self {
+            kind: SortedSmokeEmitterKind::BurningTank,
+            active: true,
+            rate: spec.spawn_rate,
+            accum: 0.0,
+            burst_remaining: 0,
+            tint: Vec4::ONE,
+            light_rgb: Vec3::ONE,
+            size: spec.particle_size,
+            size_end: spec.particle_size,
+            drift: Vec3::ZERO,
+            spread: Vec3::ZERO,
+            streak: Vec3::ZERO,
+            life_scale: 1.0,
+            fade_start: 0.0,
+            soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
+            simulate_when_culled: false,
+        }
+    }
+
+    /// Creates a map `target_smoke` (`ET_SMOKER`) emitter.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn smoker(
+        rate: f32,
+        tint: Vec4,
+        size_start: f32,
+        size_end: f32,
+        drift: Vec3,
+        spread: Vec3,
+        life: f32,
+        fade: f32,
+    ) -> Self {
+        Self {
+            kind: SortedSmokeEmitterKind::Smoker,
+            active: true,
+            rate: rate.max(0.0),
+            accum: 0.0,
+            burst_remaining: 0,
+            tint,
+            light_rgb: Vec3::ONE,
+            size: size_start,
+            size_end,
+            drift,
+            spread,
+            streak: Vec3::ZERO,
+            life_scale: life.max(0.05),
+            fade_start: fade.clamp(0.0, 1.0),
+            soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
+            simulate_when_culled: false,
+        }
+    }
+
+    /// Creates a continuous tinted smoke column (`EF_SMOKING`, `BodySmoke`, `CG_GrenadeTrail`).
+    #[must_use]
+    pub fn smoke_column(rate: f32, tint: Vec4, size: f32, drift: Vec3, life: f32) -> Self {
+        Self {
+            kind: SortedSmokeEmitterKind::SmokeColumn,
+            active: true,
+            rate: rate.max(0.0),
+            accum: 0.0,
+            burst_remaining: 0,
+            tint,
+            light_rgb: Vec3::ONE,
+            size,
+            size_end: size,
+            drift,
+            spread: Vec3::ZERO,
+            streak: Vec3::ZERO,
+            life_scale: life.max(0.05),
+            fade_start: 0.0,
+            soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
+            simulate_when_culled: false,
+        }
+    }
+
+    /// Creates a rocket / mortar flight contrail smoke emitter (`CG_RocketTrail`).
+    #[must_use]
+    pub fn rocket_trail(rate: f32) -> Self {
+        Self {
+            kind: SortedSmokeEmitterKind::RocketTrail,
+            active: true,
+            rate: rate.max(0.0),
+            accum: 0.0,
+            burst_remaining: 0,
+            tint: Vec4::ONE,
+            light_rgb: Vec3::ONE,
+            size: 1.0,
+            size_end: 1.0,
+            drift: Vec3::ZERO,
+            spread: Vec3::ZERO,
+            streak: Vec3::ZERO,
+            life_scale: 1.0,
+            fade_start: 0.0,
+            soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
+            simulate_when_culled: false,
+        }
+    }
+
+    /// Creates a one-shot lingering blast smoke burst.
+    #[must_use]
+    pub fn blast_smoke_burst(count: u32) -> Self {
+        Self {
+            kind: SortedSmokeEmitterKind::BlastSmoke,
+            active: true,
+            rate: 0.0,
+            accum: 0.0,
+            burst_remaining: count,
+            tint: Vec4::ONE,
+            light_rgb: Vec3::ONE,
+            size: 1.0,
+            size_end: 1.0,
+            drift: Vec3::ZERO,
+            spread: Vec3::ZERO,
+            streak: Vec3::ZERO,
+            life_scale: 1.0,
+            fade_start: 0.0,
+            soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
+            simulate_when_culled: false,
+        }
+    }
+
+    /// Creates a one-shot tinted smoke puff burst (`CG_SmokePuff`, debris dust).
+    #[must_use]
+    pub fn smoke_puff_burst(count: u32, tint: Vec4, size: f32, drift: Vec3, life: f32) -> Self {
+        Self {
+            kind: SortedSmokeEmitterKind::SmokePuff,
+            active: true,
+            rate: 0.0,
+            accum: 0.0,
+            burst_remaining: count,
+            tint,
+            light_rgb: Vec3::ONE,
+            size,
+            size_end: size,
+            drift,
+            spread: Vec3::ZERO,
+            streak: Vec3::ZERO,
+            life_scale: life.max(0.05),
+            fade_start: 0.0,
+            soft_fade_dist: SOFT_PARTICLE_FADE_DISTANCE,
+            simulate_when_culled: false,
+        }
+    }
+}
+
+/// One simulated smoke puff inside [`super::SortedSmokePool`].
+#[derive(Debug, Clone, Copy)]
+pub struct SmokeParticle {
+    /// Strictly increasing spawn identifier used as a deterministic sort tie-breaker.
+    pub spawn_id: u64,
+    pub atlas: SmokeAtlas,
+    pub kind: SortedSmokeEmitterKind,
+    /// Emitter entity that spawned this puff (for live lighting updates while still alive).
+    pub emitter: Option<Entity>,
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub accel: Vec3,
+    pub drag: f32,
+    pub drag_first: bool,
+    pub age: f32,
+    pub lifetime: f32,
+    pub start_size: f32,
+    pub end_size: f32,
+    pub scale: f32,
+    pub roll_phase: f32,
+    pub spin_rate: f32,
+    pub spin_start_age: f32,
+    pub frame_offset: f32,
+    pub base_color: Vec4,
+    pub light_rgb: Vec3,
+    pub fade_start: f32,
+    pub soft_fade_dist: f32,
+}
+
+impl SmokeParticle {
+    #[inline]
+    fn normalized_age(&self) -> f32 {
+        (self.age / self.lifetime.max(1e-4)).clamp(0.0, 1.0)
+    }
+
+    /// Evaluates current billboard world-space diameter.
+    #[must_use]
+    pub fn current_size(&self) -> f32 {
+        let t = self.normalized_age();
+        match self.kind {
+            SortedSmokeEmitterKind::PyroSmoke => {
+                let ease = t * (2.0 - t);
+                self.start_size + (self.end_size - self.start_size) * ease
+            }
+            SortedSmokeEmitterKind::CovertSmoke { particle_size, .. } => {
+                let keys = [
+                    (0.0, particle_size * 0.45),
+                    (0.3, particle_size),
+                    (1.0, particle_size * 1.15),
+                ];
+                sample_f32_gradient(&keys, t) * self.scale
+            }
+            SortedSmokeEmitterKind::BurningTank => {
+                let keys = [(0.0, 22.0), (0.5, 56.0), (1.0, 94.0)];
+                sample_f32_gradient(&keys, t) * self.scale
+            }
+            SortedSmokeEmitterKind::Smoker
+            | SortedSmokeEmitterKind::SmokeColumn
+            | SortedSmokeEmitterKind::RocketTrail
+            | SortedSmokeEmitterKind::BlastSmoke
+            | SortedSmokeEmitterKind::SmokePuff => {
+                self.start_size + (self.end_size - self.start_size) * t
+            }
+        }
+    }
+
+    /// Evaluates current billboard roll angle in radians.
+    #[must_use]
+    pub fn current_roll(&self) -> f32 {
+        let spin_age = (self.age - self.spin_start_age).max(0.0);
+        self.roll_phase + self.spin_rate * spin_age
+    }
+
+    /// Evaluates current linear RGBA vertex colour (base tint * lighting * lifetime gradient).
+    #[must_use]
+    pub fn current_color(&self) -> [f32; 4] {
+        let t = self.normalized_age();
+        let lit = Vec4::new(self.light_rgb.x, self.light_rgb.y, self.light_rgb.z, 1.0);
+        let c = match self.kind {
+            SortedSmokeEmitterKind::PyroSmoke => {
+                let keys = [
+                    (0.0, [1.0, 1.0, 1.0, 0.0]),
+                    (0.06, [1.0, 1.0, 1.0, 1.0]),
+                    (0.45, [1.0, 1.0, 1.0, 0.7]),
+                    (1.0, [1.0, 1.0, 1.0, 0.0]),
+                ];
+                self.base_color * lit * sample_vec4_gradient(&keys, t)
+            }
+            SortedSmokeEmitterKind::CovertSmoke {
+                soft_edge_fade,
+                core_opacity,
+                ..
+            } => {
+                let grad = if soft_edge_fade {
+                    let keys = [
+                        (
+                            0.0,
+                            [SMOKE_GREY + 0.04, SMOKE_GREY + 0.04, SMOKE_GREY + 0.05, 0.0],
+                        ),
+                        (
+                            0.18,
+                            [
+                                SMOKE_GREY + 0.02,
+                                SMOKE_GREY + 0.02,
+                                SMOKE_GREY + 0.03,
+                                core_opacity,
+                            ],
+                        ),
+                        (
+                            0.78,
+                            [SMOKE_GREY, SMOKE_GREY, SMOKE_GREY + 0.01, core_opacity],
+                        ),
+                        (
+                            1.0,
+                            [SMOKE_GREY - 0.03, SMOKE_GREY - 0.03, SMOKE_GREY - 0.02, 0.0],
+                        ),
+                    ];
+                    sample_vec4_gradient(&keys, t)
+                } else {
+                    let keys = [
+                        (
+                            0.0,
+                            [
+                                SMOKE_GREY + 0.02,
+                                SMOKE_GREY + 0.02,
+                                SMOKE_GREY + 0.03,
+                                core_opacity * 0.5,
+                            ],
+                        ),
+                        (
+                            0.12,
+                            [
+                                SMOKE_GREY + 0.01,
+                                SMOKE_GREY + 0.01,
+                                SMOKE_GREY + 0.02,
+                                core_opacity,
+                            ],
+                        ),
+                        (
+                            0.85,
+                            [
+                                SMOKE_GREY - 0.01,
+                                SMOKE_GREY - 0.01,
+                                SMOKE_GREY,
+                                core_opacity,
+                            ],
+                        ),
+                        (
+                            1.0,
+                            [SMOKE_GREY - 0.03, SMOKE_GREY - 0.03, SMOKE_GREY - 0.02, 0.0],
+                        ),
+                    ];
+                    sample_vec4_gradient(&keys, t)
+                };
+                grad * lit
+            }
+            SortedSmokeEmitterKind::BurningTank => {
+                let keys = [
+                    (0.0, [0.24, 0.16, 0.10, 0.0]),
+                    (0.15, [0.12, 0.11, 0.11, BURNING_TANK_CORE_OPACITY]),
+                    (0.75, [0.08, 0.08, 0.09, BURNING_TANK_CORE_OPACITY * 0.65]),
+                    (1.0, [0.06, 0.06, 0.07, 0.0]),
+                ];
+                sample_vec4_gradient(&keys, t) * lit
+            }
+            SortedSmokeEmitterKind::Smoker => {
+                let alpha = ((1.0 - t) / (1.0 - self.fade_start).max(1e-3)).clamp(0.0, 1.0);
+                let mut out = self.base_color * lit;
+                out.w *= alpha;
+                out
+            }
+            SortedSmokeEmitterKind::SmokeColumn => {
+                let keys = [
+                    (0.0, [1.0, 1.0, 1.0, 0.0]),
+                    (0.1, [1.0, 1.0, 1.0, 1.0]),
+                    (0.75, [1.0, 1.0, 1.0, 0.6]),
+                    (1.0, [1.0, 1.0, 1.0, 0.0]),
+                ];
+                self.base_color * lit * sample_vec4_gradient(&keys, t)
+            }
+            SortedSmokeEmitterKind::RocketTrail => {
+                let keys = [
+                    (0.0, [0.85, 0.45, 0.18, 0.0]),
+                    (0.06, [0.42, 0.28, 0.20, 0.70]),
+                    (0.20, [0.22, 0.21, 0.20, 0.64]),
+                    (1.0, [0.30, 0.29, 0.28, 0.0]),
+                ];
+                sample_vec4_gradient(&keys, t) * lit
+            }
+            SortedSmokeEmitterKind::BlastSmoke => {
+                let keys = [
+                    (0.0, [0.55, 0.28, 0.14, 0.0]),
+                    (0.10, [0.24, 0.18, 0.15, 0.78]),
+                    (0.38, [0.16, 0.15, 0.15, 0.64]),
+                    (0.75, [0.22, 0.21, 0.20, 0.42]),
+                    (1.0, [0.26, 0.25, 0.24, 0.0]),
+                ];
+                sample_vec4_gradient(&keys, t) * lit
+            }
+            SortedSmokeEmitterKind::SmokePuff => {
+                let keys = [
+                    (0.0, [1.0, 1.0, 1.0, 0.0]),
+                    (0.15, [1.0, 1.0, 1.0, 1.0]),
+                    (1.0, [1.0, 1.0, 1.0, 0.0]),
+                ];
+                self.base_color * lit * sample_vec4_gradient(&keys, t)
+            }
+        };
+        [
+            c.x.max(0.0),
+            c.y.max(0.0),
+            c.z.max(0.0),
+            c.w.clamp(0.0, 1.0),
+        ]
+    }
+
+    /// Continuous flipbook frame position for smooth GPU inter-frame blending.
+    #[must_use]
+    pub fn current_frame(&self) -> f32 {
+        let count = self.atlas.frame_count();
+        let t = self.normalized_age();
+        (self.frame_offset + t * count) % count
+    }
+}
+
+fn sample_f32_gradient(keys: &[(f32, f32)], t: f32) -> f32 {
+    if keys.is_empty() {
+        return 0.0;
+    }
+    if t <= keys[0].0 {
+        return keys[0].1;
+    }
+    for pair in keys.windows(2) {
+        let (t0, v0) = pair[0];
+        let (t1, v1) = pair[1];
+        if t <= t1 {
+            let span = (t1 - t0).max(1e-6);
+            let u = ((t - t0) / span).clamp(0.0, 1.0);
+            return v0 + (v1 - v0) * u;
+        }
+    }
+    keys[keys.len() - 1].1
+}
+
+fn sample_vec4_gradient(keys: &[(f32, [f32; 4])], t: f32) -> Vec4 {
+    if keys.is_empty() {
+        return Vec4::ONE;
+    }
+    if t <= keys[0].0 {
+        return Vec4::from_array(keys[0].1);
+    }
+    for pair in keys.windows(2) {
+        let (t0, v0) = pair[0];
+        let (t1, v1) = pair[1];
+        if t <= t1 {
+            let span = (t1 - t0).max(1e-6);
+            let u = ((t - t0) / span).clamp(0.0, 1.0);
+            return Vec4::from_array(v0).lerp(Vec4::from_array(v1), u);
+        }
+    }
+    Vec4::from_array(keys[keys.len() - 1].1)
+}

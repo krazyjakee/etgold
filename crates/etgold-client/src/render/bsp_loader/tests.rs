@@ -643,12 +643,14 @@ fn raycast_bsp_shader_returns_hit_face_shader_name_and_distance() {
 
 #[test]
 fn compact_indices_switches_to_u32_only_past_u16_range() {
+    use crate::render::models::build_compact_indices;
+
     assert!(matches!(
-        compact_indices(vec![0, 1, 65_535], 65_536),
+        build_compact_indices(vec![0, 1, 65_535], 65_536),
         Indices::U16(v) if v == vec![0, 1, 65_535]
     ));
     assert!(matches!(
-        compact_indices(vec![0, 1, 65_536], 65_537),
+        build_compact_indices(vec![0, 1, 65_536], 65_537),
         Indices::U32(_)
     ));
 }

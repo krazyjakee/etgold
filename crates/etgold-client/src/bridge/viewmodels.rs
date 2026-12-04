@@ -1,4 +1,4 @@
-//! Maps the live snapshot `playerState` and [`CGameState`] onto the UI view-models (#56):
+//! Maps the live snapshot `playerState` and [`CGameState`] onto the UI view-models:
 //! HUD vitals (`cg_draw_hud.c`, which reads `cg.snap->ps`), scoreboard, fireteam, limbo, the
 //! active vote, and the cgame alert / chat / kill-feed feeds (`cg_servercmds.c`).
 
@@ -35,10 +35,10 @@ use crate::ui::{
 pub use self::ammo::{player_ammo_value, player_ammo_value_for};
 use self::crosshair::{CROSSHAIR_SCAN_INTERVAL_MS, crosshair_target};
 pub use self::crosshair::{CrosshairView, crosshair_view_from_render};
+pub use self::feeds::apply_cgame_feeds;
 use self::feeds::{
     FeedContext, HudFeedOutput, apply_cgame_hud_feeds, apply_hit_and_damage, detect_level_ups,
 };
-pub use self::feeds::{apply_cgame_feeds, apply_cgame_feeds_checked};
 use self::hud::{apply_feedback_state, apply_match_state, apply_player_state_with_context};
 use self::panels::{apply_limbo, build_fireteam, build_scoreboard};
 
@@ -102,7 +102,7 @@ fn set_str(dst: &mut String, value: &str) {
 ///
 /// Server-owned `CGameState` tables (`players`, `spawn_points`, `objectives`, `fireteams`,
 /// `match_info`, `team_scores`) only mutate when a server packet arrives, so high-FPS render
-/// frames between packets skip re-hashing every player, spawn, and objective string (#104).
+/// frames between packets skip re-hashing every player, spawn, and objective string.
 pub(super) fn server_packet_revision(session: &ClientGameSession) -> Option<(i32, i32, usize)> {
     let net = session.net.as_ref()?;
     let seq = net.netchan()?.incoming_sequence;
@@ -128,11 +128,11 @@ pub struct FeedbackTracker {
     last_limbo_net_rev: Option<(i32, i32, usize)>,
     last_fireteam_hash: Option<u64>,
     last_fireteam_net_rev: Option<(i32, i32, usize, (i32, i32))>,
-    /// Cached `hud.chat_log` signature so steady frames skip hashing up to 32 chat strings (#104).
+    /// Cached `hud.chat_log` signature so steady frames skip hashing up to 32 chat strings.
     last_chat_sig: u64,
     last_chat_len: usize,
     last_chat_head_ptr: Option<usize>,
-    /// Cached `hud.kill_feed` signature so steady frames skip hashing kill-feed strings (#104).
+    /// Cached `hud.kill_feed` signature so steady frames skip hashing kill-feed strings.
     last_kill_sig: u64,
     last_kill_len: usize,
     last_kill_head_ptr: Option<usize>,

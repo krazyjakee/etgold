@@ -6,6 +6,12 @@ use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerD
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_bsp::{BspMap, FaceType};
+use etgold_physics::{
+    CONTENTS_AREAPORTAL, CONTENTS_CLUSTERPORTAL, CONTENTS_DETAIL, CONTENTS_FOG, CONTENTS_JUMPPAD,
+    CONTENTS_LAVA, CONTENTS_MONSTERCLIP, CONTENTS_ORIGIN, CONTENTS_PLAYERCLIP, CONTENTS_SLIME,
+    CONTENTS_SOLID, CONTENTS_TELEPORTER, CONTENTS_TRANSLUCENT, CONTENTS_TRIGGER, CONTENTS_WATER,
+    SURF_NODRAW, SURF_NONSOLID, SURF_SKY,
+};
 use etgold_shader::ShaderLibrary;
 
 use super::{WeatherConfig, effective_spawn_radius};
@@ -15,29 +21,21 @@ use crate::render::lighting::f32_to_f16_bits;
 /// Default horizontal cell size (world units) for [`SkyCeilingMap`].
 pub const DEFAULT_SKY_CELL_SIZE: f32 = 16.0;
 
-/// Quake 3 / W:ET surface flag for sky brushes (`SURF_SKY`).
-pub(super) const SURF_SKY: i32 = 0x4;
-/// Quake 3 / W:ET surface flag for non-rendered helper brushes (`SURF_NODRAW`).
-const SURF_NODRAW: i32 = 0x80;
-/// Quake 3 / W:ET surface flag for non-solid surfaces (`SURF_NONSOLID`).
-const SURF_NONSOLID: i32 = 0x4000;
-/// Quake 3 / W:ET content flag for solid structural geometry (`CONTENTS_SOLID`).
-pub(super) const CONTENTS_SOLID: i32 = 0x1;
 /// Non-roof volume content flags (liquids, fog, clips, portals, triggers, origins).
-const CONTENTS_NON_ROOF_VOLUME: i32 = 0x8 // CONTENTS_LAVA
-    | 0x10 // CONTENTS_SLIME
-    | 0x20 // CONTENTS_WATER
-    | 0x40 // CONTENTS_FOG
-    | 0x8000 // CONTENTS_AREAPORTAL
-    | 0x1_0000 // CONTENTS_PLAYERCLIP
-    | 0x2_0000 // CONTENTS_MONSTERCLIP
-    | 0x4_0000 // CONTENTS_TELEPORTER
-    | 0x8_0000 // CONTENTS_JUMPPAD
-    | 0x10_0000 // CONTENTS_CLUSTERPORTAL
-    | 0x100_0000 // CONTENTS_ORIGIN
-    | 0x4000_0000; // CONTENTS_TRIGGER
+const CONTENTS_NON_ROOF_VOLUME: i32 = (CONTENTS_LAVA
+    | CONTENTS_SLIME
+    | CONTENTS_WATER
+    | CONTENTS_FOG
+    | CONTENTS_AREAPORTAL
+    | CONTENTS_PLAYERCLIP
+    | CONTENTS_MONSTERCLIP
+    | CONTENTS_TELEPORTER
+    | CONTENTS_JUMPPAD
+    | CONTENTS_CLUSTERPORTAL
+    | CONTENTS_ORIGIN
+    | CONTENTS_TRIGGER) as i32;
 /// Detail / translucent content flags commonly set on opaque W:ET roof / shed brushwork.
-pub(super) const CONTENTS_DETAIL_OR_TRANS: i32 = 0x0800_0000 | 0x2000_0000;
+pub(super) const CONTENTS_DETAIL_OR_TRANS: i32 = (CONTENTS_DETAIL | CONTENTS_TRANSLUCENT) as i32;
 /// Minimum horizontal footprint (Quake units) for a face to shelter columns below it; tiny
 /// caps such as lamppost tops or thin fence posts smaller than this on both XZ axes are skipped.
 const MIN_CEILING_FACE_SPAN: f32 = 24.0;
@@ -341,7 +339,7 @@ impl SkyCeilingMap {
     }
 
     /// Exposes the raw ceiling grid `(width, depth, origin_x, origin_z, cell_size, heights)` for
-    /// GPU upload in Visual Lab surface wetness (`#194`).
+    /// GPU upload in Visual Lab surface wetness.
     #[must_use]
     pub fn raw_grid(&self) -> Option<(usize, usize, f32, f32, f32, &[f32])> {
         if self.width == 0 || self.depth == 0 || self.heights.len() != self.width * self.depth {
@@ -518,8 +516,8 @@ pub(super) fn faces_down(n0: glam::Vec3, n1: glam::Vec3, n2: glam::Vec3) -> bool
 /// while retaining opaque roofs authored with `surfaceparm trans` or `SURF_NONSOLID`.
 fn should_skip_ceiling_shader(sh: &etgold_bsp::BspShader, shaders: Option<&ShaderLibrary>) -> bool {
     let lower = sh.name.to_ascii_lowercase();
-    let is_sky = (sh.surface_flags & SURF_SKY) != 0 || lower.contains("sky");
-    let is_nodraw = (sh.surface_flags & SURF_NODRAW) != 0
+    let is_sky = (sh.surface_flags as u32 & SURF_SKY) != 0 || lower.contains("sky");
+    let is_nodraw = (sh.surface_flags as u32 & SURF_NODRAW) != 0
         || lower.starts_with("textures/common/")
         || lower.starts_with("common/");
     let is_volume = (sh.content_flags & CONTENTS_NON_ROOF_VOLUME) != 0;
@@ -539,13 +537,13 @@ fn should_skip_ceiling_shader(sh: &etgold_bsp::BspShader, shaders: Option<&Shade
     // Fallback when no ShaderLibrary is provided (or shader is unscripted): allow solid brushwork
     // and opaque detail/`surfaceparm trans` roofs while filtering obvious foliage/sfx/glass names.
     let non_solid_non_roof = sh.content_flags != 0
-        && (sh.content_flags & (CONTENTS_SOLID | CONTENTS_DETAIL_OR_TRANS)) == 0;
+        && (sh.content_flags & (CONTENTS_SOLID as i32 | CONTENTS_DETAIL_OR_TRANS)) == 0;
     if non_solid_non_roof {
         return true;
     }
     let detail_or_trans_only = (sh.content_flags & CONTENTS_DETAIL_OR_TRANS) != 0
-        && (sh.content_flags & CONTENTS_SOLID) == 0;
-    if (sh.surface_flags & SURF_NONSOLID) != 0 || detail_or_trans_only {
+        && (sh.content_flags & CONTENTS_SOLID as i32) == 0;
+    if (sh.surface_flags as u32 & SURF_NONSOLID) != 0 || detail_or_trans_only {
         const SKIP_TOKENS: [&str; 22] = [
             "foliage", "leaf", "leaves", "branch", "pine", "tree", "bush", "grass", "plant",
             "fern", "vine", "decal", "sfx", "effect", "flare", "beam", "corona", "glass", "window",
@@ -589,13 +587,13 @@ impl WeatherClipVolume {
 /// 1 MiB VRAM) so map-change updates via `Assets<Image>::get_mut` preserve the exact
 /// `TextureDescriptor` and Bevy's `GpuImage::prepare_asset` writes pixels in-place without
 /// recreating the `Texture` / `TextureView` cached in `bevy_hanabi`'s `@group(2)` bind groups
-/// (`#352`, `#370`).
+/// Sky ceiling heightfield GPU texture.
 pub(super) const WEATHER_CEILING_TEX_SIZE: u32 = 512;
 
 /// Encodes `ceiling` into a fixed-size `256x256` 2D `Rg16Float` image (`R = ceiling_y`,
 /// `G = 1` valid / `0` open, `ImageFilterMode::Nearest`, `RenderAssetUsages::RENDER_WORLD`) plus
 /// `(origin_x, origin_z, inv_world_width, inv_world_depth)` bounds for GPU clipping and surface
-/// weather shading (`#352`, `#370`). Fills an open-sky (`G = 0`) texture when `ceiling` is empty.
+/// weather shading. Fills an open-sky (`G = 0`) texture when `ceiling` is empty.
 #[must_use]
 pub fn build_weather_ceiling_texture(ceiling: &SkyCeilingMap) -> (Image, Vec4) {
     let make_image = |bytes: Vec<u8>| {
@@ -682,7 +680,7 @@ pub fn build_weather_ceiling_texture(ceiling: &SkyCeilingMap) -> (Image, Vec4) {
 ///
 /// Placement is snapped to the [`SkyCeilingMap`] grid (cell centers in XZ, cell multiples rounded
 /// up in Y) so walking inside a cell does not rewrite the emitter [`Transform`] /
-/// `EffectProperties` (a GPU upload) every frame (#215).
+/// `EffectProperties` (a GPU upload) every frame.
 #[must_use]
 pub fn compute_weather_clip_volume(
     viewer: Vec3,

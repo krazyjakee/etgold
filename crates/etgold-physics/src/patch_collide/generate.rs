@@ -46,7 +46,7 @@ impl PatchCollide {
             return None;
         }
 
-        // build a grid: points[i][j] = column i (width), row j (height)
+        // points[i][j] = column i (width), row j (height)
         let mut grid = Grid {
             wrap_width: false,
             wrap_height: false,
@@ -63,7 +63,6 @@ impl PatchCollide {
                 .collect::<Vec<Vec<V3>>>(),
         };
 
-        // subdivide the grid
         grid.set_wrap_width();
         grid.subdivide_columns().ok()?;
         grid.remove_degenerate_columns();
@@ -74,7 +73,6 @@ impl PatchCollide {
         grid.subdivide_columns().ok()?;
         grid.remove_degenerate_columns();
 
-        // ClearBounds / AddPointToBounds
         let mut mins: V3 = [99999.0; 3];
         let mut maxs: V3 = [-99999.0; 3];
         for column in &grid.points {
@@ -90,7 +88,6 @@ impl PatchCollide {
             }
         }
 
-        // generate a bsp tree for the surface
         let mut builder = Builder {
             planes: Vec::new(),
             facets: Vec::new(),
@@ -98,7 +95,7 @@ impl PatchCollide {
         };
         builder.patch_collide_from_grid(&grid, add_bevels).ok()?;
 
-        // expand by one unit for epsilon purposes
+        // Expand by one unit for epsilon margin.
         Some(Self {
             mins: Vec3::new(mins[0] - 1.0, mins[1] - 1.0, mins[2] - 1.0),
             maxs: Vec3::new(maxs[0] + 1.0, maxs[1] + 1.0, maxs[2] + 1.0),
@@ -162,9 +159,7 @@ impl Grid {
                 )
             });
             if !needs {
-                // remove the column
                 self.points.remove(i + 1);
-                // go to the next curve segment
                 i += 1;
                 continue;
             }
@@ -174,7 +169,6 @@ impl Grid {
                 return Err(Overflow);
             }
 
-            // we need to subdivide the curve
             let mut c1 = Vec::with_capacity(h);
             let mut c2 = Vec::with_capacity(h);
             let mut c3 = Vec::with_capacity(h);
@@ -238,14 +232,11 @@ fn needs_subdivision(a: &V3, b: &V3, c: &V3) -> bool {
     let mut cmid = [0.0_f32; 3];
     let mut lmid = [0.0_f32; 3];
     for i in 0..3 {
-        // calculate the linear midpoint
         lmid[i] = 0.5 * (a[i] + c[i]);
     }
     for i in 0..3 {
-        // calculate the exact curve midpoint
         cmid[i] = 0.5 * (0.5 * (a[i] + b[i]) + 0.5 * (b[i] + c[i]));
     }
-    // see if the curve is far enough away from the linear mid
     let delta = [cmid[0] - lmid[0], cmid[1] - lmid[1], cmid[2] - lmid[2]];
     let dist = vec3_length(&delta);
     dist >= SUBDIVIDE_DISTANCE
@@ -290,14 +281,12 @@ type GridPlanes = Vec<Vec<[i32; 2]>>;
 impl Builder {
     /// `CM_FindPlane2`: returns `(plane index, flipped)`.
     fn find_plane2(&mut self, plane: &[f32; 4]) -> Result<(i32, bool), Overflow> {
-        // see if the points are close enough to an existing plane
         for (i, existing) in self.planes.iter().enumerate() {
             if let Some(flipped) = plane_equal(existing, plane) {
                 return Ok((i as i32, flipped));
             }
         }
 
-        // add a new plane
         if self.planes.len() == MAX_PATCH_PLANES {
             return Err(Overflow);
         }
@@ -311,7 +300,6 @@ impl Builder {
             return Ok(-1);
         };
 
-        // see if the points are close enough to an existing plane
         for (i, existing) in self.planes.iter().enumerate() {
             let ep = &existing.plane;
             if dot(&plane, ep) < 0.0 {
@@ -333,11 +321,9 @@ impl Builder {
                 continue;
             }
 
-            // found it
             return Ok(i as i32);
         }
 
-        // add a new plane
         if self.planes.len() == MAX_PATCH_PLANES {
             return Err(Overflow);
         }
@@ -463,13 +449,12 @@ impl Builder {
             j += 1;
         }
 
-        let w = w?; // winding was completely chopped away
+        let w = w?;
 
-        // see if the facet is unreasonably large
         let (bmins, bmaxs) = winding_bounds(&w);
         for j in 0..3 {
             if bmaxs[j] - bmins[j] > MAX_MAP_BOUNDS {
-                return None; // we must be missing a plane
+                return None; // missing plane
             }
             if bmins[j] >= MAX_MAP_BOUNDS {
                 return None;
@@ -478,7 +463,7 @@ impl Builder {
                 return None;
             }
         }
-        Some(w) // winding is fine
+        Some(w)
     }
 
     /// `CM_AddFacetBevels`.
@@ -494,12 +479,10 @@ impl Builder {
                 plane[axis] = dir as f32;
                 plane[3] = if dir == 1 { maxs[axis] } else { -mins[axis] };
 
-                // if it's the surface plane
                 if plane_equal(&self.planes[surface], &plane).is_some() {
                     continue;
                 }
 
-                // see if the plane is already present
                 let mut present = false;
                 for i in 0..facet.num_borders {
                     let bp = &self.planes[facet.border_planes[i] as usize];
@@ -557,7 +540,6 @@ impl Builder {
             // try the six possible slanted axials from this edge
             for axis in 0..3 {
                 for dir in [-1_i32, 1] {
-                    // construct a plane
                     let mut vec2 = [0.0_f32; 3];
                     vec2[axis] = dir as f32;
                     let cross = cross_dp(&vec, &vec2);
@@ -575,13 +557,12 @@ impl Builder {
                         let d = dot_dp(p, &plane) - f64::from(plane[3]);
                         if d > f64::from(0.1_f32) {
                             point_in_front = true;
-                            break; // point in front
+                            break;
                         }
                         if d < f64::from(min_back) {
                             min_back = d as f32;
                         }
                     }
-                    // if some point was at the front
                     if point_in_front {
                         continue;
                     }
@@ -591,11 +572,9 @@ impl Builder {
                         break;
                     }
 
-                    // if it's the surface plane
                     if plane_equal(&self.planes[surface], &plane).is_some() {
                         continue;
                     }
-                    // see if the plane is already present
                     let present = (0..facet.num_borders).any(|i| {
                         plane_equal(&self.planes[facet.border_planes[i] as usize], &plane).is_some()
                     });

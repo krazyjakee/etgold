@@ -21,11 +21,11 @@ use etgold_cgame::{CGameAudioEvent, CGameRenderEvent};
 pub use buffered::{BufferedSoundScripts, play_buffered_sound_scripts};
 use classify::{bus_for, infer_channel, pitch_variation};
 pub use looping::{ActiveLoopingSound, LoopingEntitySounds};
+pub use spawn::SoundLoader;
 pub(crate) use spawn::{
     ChannelRequest, despawn_sound, spawn_ambient_spatial_player, spawn_global_player,
     spawn_spatial_player, start_channel_sound,
 };
-pub use spawn::{SampleStreamer, SoundLoader};
 use spawn::{apply_pitch_variation, load_resolved};
 
 use crate::audio::buses::{

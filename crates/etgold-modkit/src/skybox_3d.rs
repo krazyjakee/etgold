@@ -1,5 +1,5 @@
 //! Scaled 3D skybox vista authoring schema, TrenchBroom `sky_camera` entity extraction, and
-//! visual-only `.glb` packaging validation for `.egw` world packs (#147).
+//! visual-only `.glb` packaging validation for `.egw` world packs.
 //!
 //! Pure Rust (Bevy-free), native id Tech 3 right-handed **Z-up** coordinates. Miniature 3D vistas
 //! are strictly visual-only and are never compiled into `CollisionWorld` brushes or heightfields.
@@ -38,7 +38,7 @@ pub struct EgwSkybox3dFog {
     pub far: f32,
 }
 
-/// Serialized `.egw` manifest configuration for a scaled 3D skybox vista (#147).
+/// Serialized `.egw` manifest configuration for a scaled 3D skybox vista.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EgwSkybox3d {
     /// VFS path to a visual-only `.glb` miniature vista mesh (e.g.
@@ -70,7 +70,7 @@ pub struct EgwSkybox3d {
 }
 
 impl EgwSkybox3d {
-    /// Convert into the shared `etgold_bsp` `.egwsky` companion descriptor (#147).
+    /// Convert into the shared `etgold_bsp` `.egwsky` companion descriptor.
     #[must_use]
     pub fn to_bsp_companion(&self) -> etgold_bsp::egw::EgwSkybox3d {
         etgold_bsp::egw::EgwSkybox3d {
@@ -95,7 +95,7 @@ const fn default_skybox_3d_scale() -> f32 {
     DEFAULT_SKYBOX_3D_SCALE
 }
 
-/// `[world.skybox_3d]` table in `pack.toml` (#147).
+/// `[world.skybox_3d]` table in `pack.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorldSkybox3dConfig {
@@ -125,7 +125,7 @@ pub struct WorldSkybox3dConfig {
     pub clip_far: Option<f32>,
 }
 
-/// Parsed TrenchBroom `sky_camera` PointClass entity in native ET Z-up space (#147).
+/// Parsed TrenchBroom `sky_camera` PointClass entity in native ET Z-up space.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SkyCameraEntity {
     /// Optional visual-only `.glb` VFS path authored on the entity's `model` key.
@@ -206,7 +206,7 @@ pub fn validate_skybox_3d(
     })
 }
 
-/// Extract a TrenchBroom `sky_camera` entity from parsed BSP/map entities (#147).
+/// Extract a TrenchBroom `sky_camera` entity from parsed BSP/map entities.
 ///
 /// Accepts `scale` either as a direct parallax fraction (`0.0..=1.0`, e.g. `0.0625`) or as a
 /// Source-style integer divisor (`> 1.0`, e.g. `16` -> `1/16`, `64` -> `1/64`).
@@ -262,7 +262,7 @@ pub fn extract_sky_camera_entity(entities: &[BspEntity]) -> Option<SkyCameraEnti
     })
 }
 
-/// Merge an optional `[world.skybox_3d]` config with an optional map `sky_camera` entity (#147).
+/// Merge an optional `[world.skybox_3d]` config with an optional map `sky_camera` entity.
 ///
 /// Explicit `pack.toml` settings take precedence; unset `portal_origin` / `fog` / clip overrides
 /// inherit cleanly from a placed TrenchBroom `sky_camera` entity.

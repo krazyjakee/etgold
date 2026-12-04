@@ -193,7 +193,7 @@ fn depth_target_follows_toggle_and_camera() {
 }
 
 #[test]
-fn newly_spawned_hard_smoke_and_fire_upgrade_to_soft_depth_before_compile() {
+fn newly_spawned_hard_fireball_and_fire_upgrade_to_soft_depth_before_compile() {
     use crate::vfx::particles::{VfxEffectPresets, init_vfx_presets};
     use bevy_hanabi::EffectAsset;
 
@@ -216,16 +216,19 @@ fn newly_spawned_hard_smoke_and_fire_upgrade_to_soft_depth_before_compile() {
         .spawn(camera_with_target_size(UVec2::new(640, 480)));
     app.update();
 
-    let (covert_hard, covert_soft, fire_hard, fire_soft) = {
+    let (fireball_hard, fireball_soft, fire_hard, fire_soft) = {
         let p = app.world().resource::<VfxEffectPresets>();
         (
-            p.smoke_covert_enhanced.clone(),
-            p.smoke_covert_enhanced_soft_depth.clone(),
+            p.explosion_fireball.clone(),
+            p.explosion_fireball_soft_depth.clone(),
             p.fx.fire.clone(),
             p.fx.fire_soft_depth.clone(),
         )
     };
-    let smoke_ent = app.world_mut().spawn(ParticleEffect::new(covert_hard)).id();
+    let fireball_ent = app
+        .world_mut()
+        .spawn(ParticleEffect::new(fireball_hard))
+        .id();
     let fire_ent = app.world_mut().spawn(ParticleEffect::new(fire_hard)).id();
     app.update();
 
@@ -235,7 +238,7 @@ fn newly_spawned_hard_smoke_and_fire_upgrade_to_soft_depth_before_compile() {
         .image
         .clone()
         .expect("active depth image");
-    for (ent, expected) in [(smoke_ent, covert_soft), (fire_ent, fire_soft)] {
+    for (ent, expected) in [(fireball_ent, fireball_soft), (fire_ent, fire_soft)] {
         assert_eq!(
             app.world().get::<ParticleEffect>(ent).unwrap().handle,
             expected

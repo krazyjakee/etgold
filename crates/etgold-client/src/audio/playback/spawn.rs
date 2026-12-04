@@ -91,7 +91,7 @@ impl SoundLoader<'_> {
 
     /// `trap_S_GetSoundLength` in milliseconds for a PCM WAV: returns the cached duration when
     /// known, else loads once through [`SoundCache`] so both its duration and shared `Arc<[u8]>`
-    /// bytes stay warm for playback (#111).
+    /// bytes stay warm for playback.
     pub fn duration_ms(&mut self, path: &str) -> Option<f64> {
         let rate = self.rate();
         self.cache.probe_or_load_duration_ms(
@@ -118,44 +118,6 @@ pub(crate) fn streamed_wav_sample(
 ) -> Option<AudioSample> {
     let res = crate::audio::stream::StreamedWav::new(bytes, out_rate)?;
     Some(AudioSample::new(res, out_rate))
-}
-
-/// Standalone streamer for systems that only load cached [`StreamedWav`] samples without
-/// [`SoundLoader`].
-#[derive(SystemParam)]
-pub struct SampleStreamer<'w> {
-    cache: ResMut<'w, SoundCache>,
-    assets: Option<ResMut<'w, Assets<AudioSample>>>,
-    rate: Option<Res<'w, SampleRate>>,
-}
-
-impl SampleStreamer<'_> {
-    /// The output sample rate, once `bevy_seedling` has started the stream.
-    #[must_use]
-    pub fn rate(&self) -> Option<NonZeroU32> {
-        self.rate.as_deref().map(SampleRate::get)
-    }
-
-    /// A cached streamed sample of `file`, or `None` (not PCM WAV / no output rate yet).
-    pub fn load(&mut self, vfs: Option<&AudioVfs>, file: &str) -> Option<Handle<AudioSample>> {
-        self.load_with_duration(vfs, file).map(|(h, _)| h)
-    }
-
-    /// Loads or returns a cached streamed PCM WAV sample together with its duration in
-    /// milliseconds.
-    pub fn load_with_duration(
-        &mut self,
-        vfs: Option<&AudioVfs>,
-        file: &str,
-    ) -> Option<(Handle<AudioSample>, Option<f64>)> {
-        let rate = self.rate();
-        self.cache.load_streamed_with_duration(
-            file,
-            vfs.map(|v| v.0.as_ref()),
-            self.assets.as_deref_mut(),
-            rate,
-        )
-    }
 }
 
 /// Loads a resolved sound: cached streamed WAV for `streaming` scripts when possible, else cached.

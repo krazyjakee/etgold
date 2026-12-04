@@ -55,8 +55,7 @@ pub use loose::{
     watch_packs_loose,
 };
 pub use manifest::{
-    MAX_WORLD_VEHICLES, Manifest, PackManifest, WorldBoundsConfig, WorldBoundsMode, WorldSpec,
-    WorldVehicleSpec,
+    MAX_WORLD_VEHICLES, Manifest, WorldBoundsConfig, WorldBoundsMode, WorldSpec, WorldVehicleSpec,
 };
 pub use navmesh::{NavBakeConfig, NavBakeReport, bake_nav_for_pack, bake_navmesh};
 pub use probes::{

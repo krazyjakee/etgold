@@ -2,6 +2,14 @@
 
 use super::*;
 
+const fn anti_aliasing_label(mode: RenderAntiAliasing) -> &'static str {
+    match mode {
+        RenderAntiAliasing::Off => "Off",
+        RenderAntiAliasing::Fxaa => "FXAA",
+        RenderAntiAliasing::Msaa4x => "MSAA 4x",
+    }
+}
+
 pub(super) fn render_graphics_tab(
     ui: &mut egui::Ui,
     draft: &mut SettingsDraft,
@@ -210,14 +218,17 @@ pub(super) fn render_graphics_tab(
                     ui.label("Anti-Aliasing (r_antialiasing)");
                     let mut aa = draft.anti_aliasing;
                     egui::ComboBox::from_id_salt("settings_aa_combo")
-                        .selected_text(aa.label())
+                        .selected_text(anti_aliasing_label(aa))
                         .show_ui(ui, |ui| {
                             for mode in [
-                                AntiAliasingMode::Off,
-                                AntiAliasingMode::Fxaa,
-                                AntiAliasingMode::Msaa4x,
+                                RenderAntiAliasing::Off,
+                                RenderAntiAliasing::Fxaa,
+                                RenderAntiAliasing::Msaa4x,
                             ] {
-                                if ui.selectable_value(&mut aa, mode, mode.label()).changed() {
+                                if ui
+                                    .selectable_value(&mut aa, mode, anti_aliasing_label(mode))
+                                    .changed()
+                                {
                                     draft.set_anti_aliasing(aa, cvars);
                                 }
                             }

@@ -1,4 +1,4 @@
-//! Dormant `bevy_hanabi` warmup proxies for combat and weather effects (#348).
+//! Dormant `bevy_hanabi` warmup proxies for combat and weather effects.
 
 use std::collections::HashSet;
 
@@ -17,7 +17,7 @@ use crate::vfx::weather::{
     WEATHER_CEILING_SLOT, WeatherAssets, WeatherConfig, WeatherEmitter, WeatherKind,
 };
 
-/// Optional `bevy_hanabi` VFX resources warmed during Phase-2 map pipeline warmup (#348).
+/// Optional `bevy_hanabi` VFX resources warmed during Phase-2 map pipeline warmup.
 #[derive(SystemParam)]
 pub struct HanabiWarmupAssets<'w, 's> {
     vfx_presets: Option<Res<'w, VfxEffectPresets>>,
@@ -60,7 +60,7 @@ pub(super) fn hanabi_combat_key(hanabi: &HanabiWarmupAssets<'_, '_>) -> (VfxQual
 
 /// Spawns dormant `bevy_hanabi` warmup proxies (`spawn_count = 0`, `active = false`) for active
 /// combat and/or weather [`EffectAsset`]s so their compute + render pipelines compile during
-/// startup / loading instead of stalling mid-combat (#348).
+/// startup / loading instead of stalling mid-combat.
 ///
 /// Only effects whose texture slots all resolve to real persistent [`Handle<Image>`]s are warmed,
 /// ensuring we never populate `bevy_hanabi`'s `PropertyBindGroups` cache with throwaway textures.

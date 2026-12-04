@@ -1,0 +1,665 @@
+use bevy::ecs::system::SystemParam;
+use bevy::image::TRANSPARENT_IMAGE_HANDLE;
+use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+use etgold_cgame::GameStateKind;
+use glam::Vec2;
+
+use super::build::spawn_icon_slot;
+use super::{CompassHudEntities, CompassNativeCache};
+use crate::bridge::ClientGameSession;
+use crate::bridge::net_loop::LiveFrame;
+use crate::ui::command_map::{
+    AutomapState, CommandMapData, MapIcon, MapIconKind, MapIconPriority, MapProjection,
+    collect_map_icons_into, format_map_distance, objective_breathe_alpha,
+    primary_objective_summary,
+};
+use crate::ui::compass::math::{
+    AUTOMAP_ICON_SIZE, COMPASS_CARDINAL_POINTS, COMPASS_DECOR, COMPASS_POINT_TOWARD_NORTH,
+    COMPASS_SQUARE, CompassRect, PRIMARY_CARDINALS, PULSE_RING_MAX, bevy_priority_accent_color,
+    bevy_team_color, compass_arrow_rotation_rad, compass_caption_rect, compass_icon_draw_order,
+    compass_outer_inner_rects, compass_pass_flags, compass_pulse_ring_sample, compass_screen_angle,
+    compass_shape_clamp, compass_shape_contains, compass_shape_contains_disc, resolve_hud_scale,
+    screen_dir, truncate_caption,
+};
+use crate::ui::compass_material::{CompassMapMaterial, CompassMapUniform, CompassProceduralArt};
+use crate::ui::fireteam::{FireteamTable, fireteam_of};
+use crate::ui::hud::{HudAnchor, layout, visible_if};
+use crate::ui::state::{CvarStore, HudViewModel, UiOverlays, UiScreen};
+use crate::ui::theme;
+use crate::ui::virtual_screen::{HAnchor, VAnchor, VirtualScreen};
+
+/// Read-only gameplay inputs grouped for [`update_compass_hud_system`].
+#[derive(SystemParam)]
+pub(in crate::ui::compass) struct CompassReadParams<'w, 's> {
+    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    ui_scale: Option<Res<'w, UiScale>>,
+    screen: Res<'w, State<UiScreen>>,
+    overlays: Res<'w, UiOverlays>,
+    frame: Res<'w, LiveFrame>,
+    session: Res<'w, ClientGameSession>,
+    cvars: Res<'w, CvarStore>,
+    hud: Option<Res<'w, HudViewModel>>,
+    automap: Res<'w, AutomapState>,
+    data: Res<'w, CommandMapData>,
+    fireteams: Res<'w, FireteamTable>,
+    layout: Res<'w, crate::ui::hud_layout::HudLayout>,
+    mortar: Option<Res<'w, crate::ui::hud_extras::MortarTracker>>,
+    time: Option<Res<'w, Time<Real>>>,
+    art: Option<Res<'w, CompassProceduralArt>>,
+}
+
+/// Disjoint per-component UI queries for [`update_compass_hud_system`].
+#[derive(SystemParam)]
+pub(in crate::ui::compass) struct CompassUiQueries<'w, 's> {
+    nodes: Query<'w, 's, &'static mut Node>,
+    vis: Query<'w, 's, &'static mut Visibility>,
+    bgs: Query<'w, 's, &'static mut BackgroundColor>,
+    borders: Query<'w, 's, &'static mut BorderColor>,
+    images: Query<'w, 's, &'static mut ImageNode>,
+    transforms: Query<'w, 's, &'static mut UiTransform>,
+    z_indices: Query<'w, 's, &'static mut ZIndex>,
+    texts: Query<
+        'w,
+        's,
+        (
+            &'static mut Text,
+            &'static mut TextFont,
+            &'static mut TextColor,
+        ),
+    >,
+}
+
+fn set_box_px(node: &mut Node, rect: CompassRect, inv: f32) {
+    let (l, t, w, h) = (
+        Val::Px(rect.x * inv),
+        Val::Px(rect.y * inv),
+        Val::Px(rect.w * inv),
+        Val::Px(rect.h * inv),
+    );
+    if node.left != l || node.top != t || node.width != w || node.height != h {
+        node.left = l;
+        node.top = t;
+        node.width = w;
+        node.height = h;
+    }
+}
+
+fn set_centered_box(node: &mut Node, cx: f32, cy: f32, w: f32, h: f32) {
+    let left = Val::Px(cx - w * 0.5);
+    let top = Val::Px(cy - h * 0.5);
+    let width = Val::Px(w);
+    let height = Val::Px(h);
+    if node.left != left || node.top != top || node.width != width || node.height != height {
+        node.left = left;
+        node.top = top;
+        node.width = width;
+        node.height = height;
+    }
+}
+
+/// Updates the native `bevy_ui` compass minimap and objective caption every frame during gameplay
+/// without touching `bevy_egui`.
+#[allow(clippy::too_many_lines)]
+pub(in crate::ui::compass) fn update_compass_hud_system(
+    mut commands: Commands,
+    params: CompassReadParams<'_, '_>,
+    mut entities: Option<ResMut<CompassHudEntities>>,
+    mut materials: Option<ResMut<Assets<CompassMapMaterial>>>,
+    mut ui: CompassUiQueries<'_, '_>,
+    mut cache: Local<CompassNativeCache>,
+) {
+    let Some(entities) = entities.as_deref_mut() else {
+        return;
+    };
+    let state = &params.session.cgame.state;
+    let in_game = *params.screen.get() == UiScreen::InGame
+        && params.frame.active
+        && !params.overlays.show_limbo
+        && state.match_info.game_state != GameStateKind::Intermission;
+    let placement = params.layout.place("compass", layout::COMPASS);
+    cache.cvars.refresh(&params.cvars.0);
+    let (draw_compass, _, _) = compass_pass_flags(
+        cache.cvars.draw_2d,
+        cache.cvars.draw_compass,
+        params.automap.visible,
+        params.automap.expanded,
+        placement.is_some(),
+        state.active_capture_zone.is_some(),
+    );
+
+    if !in_game || !draw_compass {
+        if let Ok(mut vis) = ui.vis.get_mut(entities.root) {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+        return;
+    }
+    if let Ok(mut vis) = ui.vis.get_mut(entities.root) {
+        vis.set_if_neq(Visibility::Visible);
+    }
+
+    let (win_w, win_h) = params
+        .windows
+        .single()
+        .map_or((1920.0, 1080.0), |w| (w.width(), w.height()));
+    let inv = 1.0 / params.ui_scale.as_deref().map_or(1.0, |s| s.0).max(0.01);
+    let hud_scale = resolve_hud_scale(cache.cvars.hud_scale, params.hud.as_deref());
+    let vs = VirtualScreen::new(win_w, win_h, hud_scale);
+    let now_secs = params.time.as_deref().map_or(0.0, Time::elapsed_secs_f64);
+
+    let anchor = placement.unwrap_or(HudAnchor {
+        rect: layout::COMPASS,
+        h: HAnchor::Right,
+        v: VAnchor::Top,
+    });
+    let (outer, inner) = compass_outer_inner_rects(anchor, &vs);
+    let style = cache.cvars.style;
+    let square = style & COMPASS_SQUARE != 0;
+    let north_up = style & COMPASS_POINT_TOWARD_NORTH != 0;
+
+    // Position the outer bezel box and inner map viewport.
+    if let Ok(mut node) = ui.nodes.get_mut(entities.outer) {
+        set_box_px(&mut node, outer, inv);
+    }
+    let inner_local =
+        CompassRect::from_center_size(Vec2::new(outer.w * 0.5, outer.h * 0.5), inner.size());
+    if let Ok(mut node) = ui.nodes.get_mut(entities.inner_map) {
+        set_box_px(&mut node, inner_local, inv);
+        if entities.material.is_none() {
+            let br = if square {
+                BorderRadius::ZERO
+            } else {
+                BorderRadius::MAX
+            };
+            if node.border_radius != br {
+                node.border_radius = br;
+            }
+        }
+    }
+
+    // Bezel decor ring (`gfx/2d/compass`) or translucent fallback disc/square.
+    let show_decor = style & COMPASS_DECOR != 0;
+    if let Ok(mut vis) = ui.vis.get_mut(entities.decor) {
+        vis.set_if_neq(visible_if(show_decor));
+    }
+    if show_decor {
+        let compass_art = params.data.icons.get("gfx/2d/compass");
+        if let Ok(mut img) = ui.images.get_mut(entities.decor) {
+            let target = compass_art.map_or(TRANSPARENT_IMAGE_HANDLE, |i| i.handle.clone());
+            if img.image != target {
+                img.image = target;
+            }
+        }
+        if let Ok(mut bg) = ui.bgs.get_mut(entities.decor) {
+            let target = if compass_art.is_some() {
+                Color::NONE
+            } else {
+                Color::srgba_u8(0x29, 0x33, 0x2b, 128)
+            };
+            if bg.0 != target {
+                bg.0 = target;
+            }
+        }
+        if let Ok(mut node) = ui.nodes.get_mut(entities.decor) {
+            let br = if square || compass_art.is_some() {
+                BorderRadius::ZERO
+            } else {
+                BorderRadius::MAX
+            };
+            if node.border_radius != br {
+                node.border_radius = br;
+            }
+        }
+    }
+
+    // Gather live entities, fireteam, mortar marker, and map projection.
+    let CompassNativeCache {
+        live,
+        icons,
+        order,
+        cvars: cvar_cache,
+    } = &mut *cache;
+    live.refresh(&params.session);
+    let coords = params.data.effective_coords(state);
+    let fireteams = params.fireteams.fireteams(state);
+    let fireteam =
+        fireteam_of(&fireteams, live.local_client).map_or(&[][..], |f| f.members.as_slice());
+    let mortar_marker = params.mortar.as_deref().and_then(|m| m.impact_marker());
+    collect_map_icons_into(icons, state, live, fireteam, cvar_cache.spawns, false);
+    if let Some(marker) = mortar_marker.as_ref() {
+        icons.push(MapIcon::mortar_impact(marker, live.team));
+    }
+    let primary = primary_objective_summary(icons, live.origin.truncate());
+
+    let centre_local = inner_local.center();
+    let inner_size = inner_local.size();
+    let proj = if let Some(c) = coords.as_ref() {
+        MapProjection::automap(
+            c,
+            centre_local,
+            inner_size,
+            live.origin.truncate(),
+            cvar_cache.zoom,
+            live.yaw,
+            north_up,
+        )
+    } else {
+        MapProjection {
+            center_px: centre_local,
+            center_world: live.origin.truncate(),
+            scale: Vec2::new(1.0, -1.0),
+            rotation: if north_up {
+                0.0
+            } else {
+                crate::ui::command_map::compass_rotation_deg(live.yaw).to_radians()
+            },
+        }
+    };
+
+    // Update GPU compass map material (levelshot, rotation, zoom, FOV cone, circle/square mask).
+    if let (Some(mat_handle), Some(materials)) =
+        (entities.material.as_ref(), materials.as_deref_mut())
+        && let Some(mut mat) = materials.get_mut(mat_handle)
+    {
+        let levelshot_handle = params
+            .data
+            .coords
+            .and(params.data.levelshot.as_ref())
+            .map(|i| i.handle.clone());
+        let has_levelshot = levelshot_handle.is_some();
+        let new_params = CompassMapUniform::from_projection(
+            &proj,
+            coords.as_ref(),
+            inner_size,
+            has_levelshot,
+            square,
+            Some(live.yaw),
+            1.0,
+        );
+        if mat.params != new_params {
+            mat.params = new_params;
+        }
+        if mat.levelshot != levelshot_handle {
+            mat.levelshot = levelshot_handle;
+        }
+    }
+
+    // Sort and position pooled native icon nodes.
+    let icon_px = vs.px(AUTOMAP_ICON_SIZE).max(4.0);
+    let edge_scale = cvar_cache.edge_scale;
+    order.clear();
+    if coords.is_some() {
+        order.extend(0..icons.len() as u32);
+        order.sort_by_key(|&i| compass_icon_draw_order(&icons[i as usize]));
+    } else if let Some(me_idx) = icons
+        .iter()
+        .position(|i| i.kind == MapIconKind::LocalPlayer)
+    {
+        order.push(me_idx as u32);
+    }
+
+    let mut used = 0_usize;
+    for &idx in order.iter() {
+        let icon = &icons[idx as usize];
+        let raw_p = proj.world_to_screen(icon.world);
+        let mut p = raw_p;
+        let highlighted = icon.priority >= MapIconPriority::Primary;
+        let mut size = icon_px * icon.kind.size_factor();
+        if highlighted {
+            size *= 1.15;
+        }
+        let mut clamped = false;
+        if !compass_shape_contains(inner_local, square, p) {
+            if coords.is_some() && icon.kind.clamps_to_edge() && edge_scale > 0.0 {
+                let eff_scale = if highlighted {
+                    edge_scale.max(0.88)
+                } else {
+                    edge_scale
+                };
+                size *= eff_scale;
+                p = compass_shape_clamp(inner_local, square, p, size * 0.5);
+                clamped = true;
+            } else {
+                continue;
+            }
+        }
+
+        if used >= entities.icon_pool.len() {
+            let slot = spawn_icon_slot(&mut commands, entities.icons_layer);
+            entities.icon_pool.push(slot);
+            // Deferred entity becomes queryable next frame.
+            used += 1;
+            continue;
+        }
+        let slot = entities.icon_pool[used];
+        used += 1;
+
+        if let Ok(mut node) = ui.nodes.get_mut(slot.root) {
+            let l = Val::Px(p.x * inv);
+            let t = Val::Px(p.y * inv);
+            if node.display != Display::Flex || node.left != l || node.top != t {
+                node.display = Display::Flex;
+                node.left = l;
+                node.top = t;
+            }
+        }
+        if let Ok(mut vis) = ui.vis.get_mut(slot.root) {
+            vis.set_if_neq(Visibility::Inherited);
+        }
+        if let Ok(mut z) = ui.z_indices.get_mut(slot.root) {
+            let target_z = compass_icon_draw_order(icon);
+            if z.0 != target_z {
+                z.0 = target_z;
+            }
+        }
+
+        // Objective highlight backing disc, breathing ring, and expanding radar ripple.
+        if highlighted {
+            let urgent = icon.priority == MapIconPriority::Urgent;
+            let accent = bevy_priority_accent_color(icon.priority);
+            let breathe = objective_breathe_alpha(now_secs, urgent);
+            let rim_tight = coords.is_some()
+                && !compass_shape_contains_disc(inner_local, square, p, size * PULSE_RING_MAX);
+            let compact = clamped || rim_tight;
+            let (ring_r, ring_a) = compass_pulse_ring_sample(now_secs, urgent);
+
+            let disc_d = size * 1.12 * inv;
+            if let Ok(mut node) = ui.nodes.get_mut(slot.highlight_disc) {
+                set_centered_box(&mut node, 0.0, 0.0, disc_d, disc_d);
+            }
+            if let Ok(mut vis) = ui.vis.get_mut(slot.highlight_disc) {
+                vis.set_if_neq(Visibility::Inherited);
+            }
+
+            let inner_d = size * 1.16 * inv;
+            if let Ok(mut node) = ui.nodes.get_mut(slot.highlight_ring) {
+                set_centered_box(&mut node, 0.0, 0.0, inner_d, inner_d);
+            }
+            if let Ok(mut border) = ui.borders.get_mut(slot.highlight_ring) {
+                *border = BorderColor::all(accent.with_alpha(breathe.clamp(0.0, 1.0)));
+            }
+            if let Ok(mut vis) = ui.vis.get_mut(slot.highlight_ring) {
+                vis.set_if_neq(Visibility::Inherited);
+            }
+
+            let (pulse_r, pulse_a) = if compact {
+                (0.55 + (ring_r - 0.58) * 0.45, ring_a * 0.85)
+            } else {
+                (ring_r, ring_a)
+            };
+            let show_pulse = pulse_a > 0.01;
+            if let Ok(mut vis) = ui.vis.get_mut(slot.pulse_ring) {
+                vis.set_if_neq(visible_if(show_pulse));
+            }
+            if show_pulse {
+                let pulse_d = size * pulse_r * 2.0 * inv;
+                if let Ok(mut node) = ui.nodes.get_mut(slot.pulse_ring) {
+                    set_centered_box(&mut node, 0.0, 0.0, pulse_d, pulse_d);
+                }
+                if let Ok(mut border) = ui.borders.get_mut(slot.pulse_ring) {
+                    *border = BorderColor::all(accent.with_alpha(pulse_a.clamp(0.0, 1.0)));
+                }
+            }
+        } else {
+            for e in [slot.highlight_disc, slot.highlight_ring, slot.pulse_ring] {
+                if let Ok(mut vis) = ui.vis.get_mut(e) {
+                    vis.set_if_neq(Visibility::Hidden);
+                }
+            }
+        }
+
+        // Selected spawn gold ring.
+        if let Ok(mut vis) = ui.vis.get_mut(slot.select_ring) {
+            vis.set_if_neq(visible_if(icon.selected));
+        }
+        if icon.selected {
+            let sel_d = size * 1.3 * inv;
+            if let Ok(mut node) = ui.nodes.get_mut(slot.select_ring) {
+                set_centered_box(&mut node, 0.0, 0.0, sel_d, sel_d);
+            }
+        }
+
+        // Icon visual body: VFS texture, procedural player arrow, or procedural glyph disc.
+        let base_color = match icon.kind {
+            MapIconKind::FireteamMate => Color::srgb_u8(0x4e, 0xa6, 0x4e),
+            MapIconKind::ObjectiveCarrier | MapIconKind::Objective => theme::ACCENT_GOLD,
+            MapIconKind::LocalPlayer => Color::WHITE,
+            _ => bevy_team_color(icon.team),
+        };
+        let vfs_art = icon
+            .kind
+            .art_path(icon.team)
+            .and_then(|path| params.data.icons.get(path));
+        let is_player_arrow = matches!(
+            icon.kind,
+            MapIconKind::LocalPlayer
+                | MapIconKind::Teammate
+                | MapIconKind::FireteamMate
+                | MapIconKind::Disguised
+        ) && icon.yaw.is_some();
+
+        if let Some(img_asset) = vfs_art {
+            let is_mortar = matches!(
+                icon.kind,
+                MapIconKind::MortarImpact | MapIconKind::MortarImpactOutOfMap
+            );
+            let tint = if icon.kind == MapIconKind::MortarImpactOutOfMap {
+                Color::srgba(1.0, 1.0, 1.0, 0.5)
+            } else {
+                Color::WHITE
+            };
+            let angle = if is_mortar {
+                let yaw = icon.yaw.unwrap_or(0.0).to_radians();
+                let dir = proj.world_dir_to_screen(Vec2::new(yaw.cos(), yaw.sin()));
+                dir.y.atan2(dir.x) + 135_f32.to_radians()
+            } else {
+                0.0
+            };
+            let sz = size * inv;
+            if let Ok(mut node) = ui.nodes.get_mut(slot.art) {
+                set_centered_box(&mut node, 0.0, 0.0, sz, sz);
+            }
+            if let Ok(mut img) = ui.images.get_mut(slot.art) {
+                if img.image != img_asset.handle {
+                    img.image = img_asset.handle.clone();
+                }
+                if img.color != tint {
+                    img.color = tint;
+                }
+            }
+            if let Ok(mut tf) = ui.transforms.get_mut(slot.art) {
+                *tf = UiTransform::from_rotation(Rot2::radians(angle));
+            }
+            if let Ok(mut vis) = ui.vis.get_mut(slot.art) {
+                vis.set_if_neq(Visibility::Inherited);
+            }
+            if let Ok(mut vis) = ui.vis.get_mut(slot.glyph_bg) {
+                vis.set_if_neq(Visibility::Hidden);
+            }
+        } else if is_player_arrow && let Some(art_res) = params.art.as_deref() {
+            let yaw_rad = icon.yaw.unwrap_or(0.0).to_radians();
+            let raw_dir = proj.world_dir_to_screen(Vec2::new(yaw_rad.cos(), yaw_rad.sin()));
+            let dir = if raw_dir.length_squared() > 1e-6 {
+                raw_dir.normalize()
+            } else {
+                Vec2::NEG_Y
+            };
+            let angle = compass_arrow_rotation_rad(dir);
+            let sz = size * 1.45 * inv;
+            if let Ok(mut node) = ui.nodes.get_mut(slot.art) {
+                set_centered_box(&mut node, 0.0, 0.0, sz, sz);
+            }
+            if let Ok(mut img) = ui.images.get_mut(slot.art) {
+                if img.image != art_res.player_arrow {
+                    img.image = art_res.player_arrow.clone();
+                }
+                if img.color != base_color {
+                    img.color = base_color;
+                }
+            }
+            if let Ok(mut tf) = ui.transforms.get_mut(slot.art) {
+                *tf = UiTransform::from_rotation(Rot2::radians(angle));
+            }
+            if let Ok(mut vis) = ui.vis.get_mut(slot.art) {
+                vis.set_if_neq(Visibility::Inherited);
+            }
+            if let Ok(mut vis) = ui.vis.get_mut(slot.glyph_bg) {
+                vis.set_if_neq(Visibility::Hidden);
+            }
+        } else {
+            let is_player_dot = matches!(
+                icon.kind,
+                MapIconKind::LocalPlayer
+                    | MapIconKind::Teammate
+                    | MapIconKind::FireteamMate
+                    | MapIconKind::Disguised
+            );
+            let diameter = if is_player_dot { size } else { size * 0.9 } * inv;
+            let fill = if is_player_dot {
+                base_color
+            } else {
+                let s = base_color.to_srgba();
+                Color::srgba(s.red * 0.85, s.green * 0.85, s.blue * 0.85, s.alpha)
+            };
+            if let Ok(mut node) = ui.nodes.get_mut(slot.glyph_bg) {
+                set_centered_box(&mut node, 0.0, 0.0, diameter, diameter);
+            }
+            if let Ok(mut bg) = ui.bgs.get_mut(slot.glyph_bg)
+                && bg.0 != fill
+            {
+                bg.0 = fill;
+            }
+            if let Ok((mut txt, mut font, _)) = ui.texts.get_mut(slot.glyph_text) {
+                let glyph = icon.kind.glyph();
+                if txt.0 != glyph {
+                    txt.0.clear();
+                    txt.0.push_str(glyph);
+                }
+                font.font_size = FontSize::Px((size * 0.55).max(7.0) * inv);
+            }
+            if let Ok(mut vis) = ui.vis.get_mut(slot.glyph_bg) {
+                vis.set_if_neq(Visibility::Inherited);
+            }
+            if let Ok(mut vis) = ui.vis.get_mut(slot.art) {
+                vis.set_if_neq(Visibility::Hidden);
+            }
+        }
+
+        // Outward directional rim-beacon chevron for off-compass primary / urgent objectives.
+        let delta = raw_p - centre_local;
+        let show_beacon = clamped && highlighted && delta.length() >= 1e-2 && params.art.is_some();
+        if let Ok(mut vis) = ui.vis.get_mut(slot.rim_beacon) {
+            vis.set_if_neq(visible_if(show_beacon));
+        }
+        if show_beacon && let Some(art_res) = params.art.as_deref() {
+            let dir = delta.normalize();
+            let urgent = icon.priority == MapIconPriority::Urgent;
+            let accent = bevy_priority_accent_color(icon.priority);
+            let alpha = 0.72 + 0.28 * objective_breathe_alpha(now_secs, urgent);
+            let offset = dir * (size * 0.62 + 2.5) * inv;
+            let beacon_sz = 9.0 * inv;
+            if let Ok(mut node) = ui.nodes.get_mut(slot.rim_beacon) {
+                set_centered_box(&mut node, offset.x, offset.y, beacon_sz, beacon_sz);
+            }
+            if let Ok(mut img) = ui.images.get_mut(slot.rim_beacon) {
+                if img.image != art_res.rim_chevron {
+                    img.image = art_res.rim_chevron.clone();
+                }
+                img.color = accent.with_alpha(alpha.clamp(0.0, 1.0));
+            }
+            if let Ok(mut tf) = ui.transforms.get_mut(slot.rim_beacon) {
+                *tf = UiTransform::from_rotation(Rot2::radians(compass_arrow_rotation_rad(dir)));
+            }
+        }
+    }
+
+    // Park unused pooled icon slots cleanly.
+    for slot in entities.icon_pool.iter().skip(used) {
+        if let Ok(mut node) = ui.nodes.get_mut(slot.root)
+            && node.display != Display::None
+        {
+            node.display = Display::None;
+        }
+        if let Ok(mut vis) = ui.vis.get_mut(slot.root) {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+    }
+
+    // Cardinal markers (`N`, `E`, `S`, `W`) around the bezel ring.
+    let show_cardinals = style & COMPASS_CARDINAL_POINTS != 0;
+    if let Ok(mut vis) = ui.vis.get_mut(entities.cardinals_layer) {
+        vis.set_if_neq(visible_if(show_cardinals));
+    }
+    if show_cardinals {
+        let radius = inner.w * 0.5 + (outer.w - inner.w) * 0.25;
+        let font_px = vs.px(7.0).max(8.0) * inv;
+        let box_w = (font_px * 2.2).max(16.0);
+        let box_h = (font_px * 1.5).max(12.0);
+        for (idx, &(_, bearing)) in PRIMARY_CARDINALS.iter().enumerate() {
+            let dir = screen_dir(compass_screen_angle(bearing, live.yaw, north_up));
+            let pos = (centre_local + dir * radius) * inv;
+            if let Ok(mut node) = ui.nodes.get_mut(entities.cardinals[idx]) {
+                set_centered_box(&mut node, pos.x, pos.y, box_w, box_h);
+            }
+            if let Ok((_, mut font, _)) = ui.texts.get_mut(entities.cardinal_texts[idx]) {
+                font.font_size = FontSize::Px(font_px);
+            }
+        }
+    }
+
+    // Primary-objective caption below the compass bezel.
+    if let Some(obj) = primary.as_ref() {
+        let cap = compass_caption_rect(outer, &vs);
+        if let Ok(mut vis) = ui.vis.get_mut(entities.caption_root) {
+            vis.set_if_neq(Visibility::Inherited);
+        }
+        if let Ok(mut node) = ui.nodes.get_mut(entities.caption_root) {
+            set_box_px(&mut node, cap, inv);
+        }
+        let urgent = obj.priority == MapIconPriority::Urgent;
+        let accent = bevy_priority_accent_color(obj.priority);
+        let breathe = objective_breathe_alpha(now_secs, urgent).clamp(0.0, 1.0);
+        let accent_live = accent.with_alpha(breathe);
+        if let Ok(mut bg) = ui.bgs.get_mut(entities.caption_bar) {
+            bg.0 = accent_live;
+        }
+        if let Ok(mut bg) = ui.bgs.get_mut(entities.caption_dot) {
+            bg.0 = accent_live;
+        }
+        if let Ok((_, mut font, _)) = ui.texts.get_mut(entities.caption_tab_text) {
+            font.font_size = FontSize::Px(vs.px(4.4).clamp(7.5, 10.0) * inv);
+        }
+        let font_px = vs.px(6.6).clamp(9.0, 13.0);
+        let dist_text = format_map_distance(obj.distance_units, cvar_cache.draw_unit);
+        let approx_dist_w = dist_text.chars().count() as f32 * font_px * 0.62;
+        let avail_name_w = (cap.w - 5.0 - approx_dist_w - 6.0 - 14.5).max(20.0);
+        let approx_chars = ((avail_name_w / (font_px * 0.56)).floor() as usize).clamp(6, 26);
+        let display_name = if matches!(obj.tag, "DEFEND" | "CUT OFF" | "CAPTURE") {
+            format!("{}: {}", obj.tag, obj.name)
+        } else {
+            obj.name.clone()
+        };
+        let label = truncate_caption(&display_name, approx_chars);
+        let name_color = if urgent {
+            accent
+        } else {
+            theme::TEXT_PARCHMENT
+        };
+
+        if let Ok((mut txt, mut font, mut col)) = ui.texts.get_mut(entities.caption_name) {
+            if txt.0 != label {
+                txt.0 = label;
+            }
+            font.font_size = FontSize::Px(font_px * inv);
+            col.0 = name_color;
+        }
+        if let Ok((mut txt, mut font, _)) = ui.texts.get_mut(entities.caption_dist) {
+            if txt.0 != dist_text {
+                txt.0 = dist_text;
+            }
+            font.font_size = FontSize::Px(font_px * inv);
+        }
+    } else if let Ok(mut vis) = ui.vis.get_mut(entities.caption_root) {
+        vis.set_if_neq(Visibility::Hidden);
+    }
+}

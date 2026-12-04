@@ -989,7 +989,7 @@ fn frame_entity_lookups_handle_sorted_and_unsorted_slices_and_multi_crew_vehicle
     };
     use etgold_physics::{VehicleMoveState, VehicleType};
 
-    use crate::state::frame::{find_entity_by_num, find_interpolated_by_num};
+    use crate::interp::{find_entity_by_num, find_interpolated_by_num};
 
     let make_es = |number: i32| EntityState {
         number,

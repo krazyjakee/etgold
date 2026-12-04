@@ -76,8 +76,8 @@ fn sanitize_f16(value: f32) -> u16 {
 }
 
 /// Map- / view-global state shared by every [`Q3EnhancedMaterial`] via the single `64×1`
-/// `Rgba16Float` texture at [`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`] (#96): localized BSP fog volumes
-/// (#279), `r_overBrightBits` display gain (#285), camera submersion medium and water surface
+/// `Rgba16Float` texture at [`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`]: localized BSP fog volumes,
+/// `r_overBrightBits` display gain, camera submersion medium and water surface
 /// elevation, night lighting amount, and global rain wetness scaling.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Q3SharedUniforms {
@@ -214,7 +214,7 @@ pub fn build_q3_global_scene_image(shared: &Q3SharedUniforms) -> Image {
 }
 
 /// Registers the initial shared scene-global texture under [`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`] so
-/// every [`Q3EnhancedMaterial`] binds a valid `64×1` `Rgba16Float` image from frame 0 (#96).
+/// every [`Q3EnhancedMaterial`] binds a valid `64×1` `Rgba16Float` image from frame 0.
 pub fn register_q3_global_scene_texture(app: &mut App) {
     if let Some(mut images) = app.world_mut().get_resource_mut::<Assets<Image>>() {
         let _ = images.insert(
@@ -237,7 +237,7 @@ pub struct Q3SharedUniformSync {
 }
 
 /// Refreshes the single shared scene-global texture ([`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`]) from
-/// fog / render cvar / night state (#96).
+/// fog / render cvar / night state.
 ///
 /// Water transitions, swimming depth updates, night fades, overbright adjustments, and wetness
 /// updates write only the 512-byte shared `Rgba16Float` texture in-place (zero material `get_mut`
@@ -349,7 +349,7 @@ pub(super) fn sync_shared_uniforms(
 /// switches and `noise` waves) and synchronizing preset exposure/water-quality/grading changes
 /// live. GPU-animated materials (`tcMod`, water, `sin`/`triangle`/`square`/`sawtooth` waves)
 /// read `globals.time` directly in `q3_enhanced.wgsl` and require zero CPU mutations per frame.
-/// Also keeps the shared scene-global texture ([`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`]) in sync (#96).
+/// Also keeps the shared scene-global texture ([`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`]) in sync.
 #[allow(clippy::too_many_arguments)]
 pub fn update_q3_materials_system(
     (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
@@ -410,7 +410,7 @@ pub fn update_q3_materials_system(
     let elapsed_f64 =
         crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     let elapsed_wave = wrap_shader_clock_f32(elapsed_f64);
-    // `remapShader` targets run their stage clock from `globals.time - timeOffset` (#286).
+    // `remapShader` targets run their stage clock from `globals.time - timeOffset`.
     let elapsed_wrapped =
         crate::render::PresentationClock::resolve_elapsed_secs_wrapped(clock.as_deref(), &time);
     if settings.is_changed() {

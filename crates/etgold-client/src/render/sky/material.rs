@@ -144,10 +144,9 @@ impl Material for SkyMaterial {
 
 /// Whether a BSP shader entry (`def` = its script) is a drawn sky shader.
 pub(super) fn is_drawn_sky_shader(def: &ShaderDef, bsp_shader: &etgold_bsp::BspShader) -> bool {
-    const SURF_SKY: i32 = 0x4;
     let is_sky = def.sky_parms.is_some()
         || (def.is_sky() && !def.stages.is_empty())
-        || (bsp_shader.surface_flags & SURF_SKY) != 0;
+        || (bsp_shader.surface_flags.cast_unsigned() & etgold_physics::SURF_SKY) != 0;
     is_sky && !(def.is_nodraw() && def.sky_parms.is_none())
 }
 

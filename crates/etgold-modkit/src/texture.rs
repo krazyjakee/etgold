@@ -4,7 +4,7 @@
 
 use std::io::Cursor;
 
-use image::{ImageFormat, ImageReader, RgbaImage, imageops::FilterType};
+use image::{ImageFormat, ImageReader, Rgba, RgbaImage, imageops::FilterType};
 
 use crate::manifest::TextureFormat;
 
@@ -55,6 +55,26 @@ fn linear_to_srgb(c: f32) -> f32 {
 
 fn to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+#[inline]
+pub(crate) fn mix_rgb(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+#[inline]
+pub(crate) fn scale_rgb(a: [f32; 3], s: f32) -> [f32; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+#[inline]
+pub(crate) fn rgb_to_rgba(c: [f32; 3]) -> Rgba<u8> {
+    Rgba([to_u8(c[0]), to_u8(c[1]), to_u8(c[2]), 255])
 }
 
 /// Multiplies `image` by a linear RGBA factor (glTF `baseColorFactor` semantics: the texture

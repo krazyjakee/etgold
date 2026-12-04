@@ -1,5 +1,5 @@
 //! GPU `.mdm` character skinning (`MdmSkinnedMaterial`, shared `Rgba32Float` bone-palette atlas,
-//! and immutable `RENDER_WORLD` discrete-LOD mesh builders, #91, #121).
+//! and immutable `RENDER_WORLD` discrete-LOD mesh builders).
 //!
 //! Each `(char_path, undressed, surface, lod_tier)` builds **one** immutable `RENDER_WORLD` static
 //! [`Mesh`] with compact `Indices::U16` (no constant-white `ATTRIBUTE_COLOR`, exact `R_MDM`
@@ -237,7 +237,7 @@ fn lookup_vertex_attribute(
 
 /// GPU-skinned character material: Bevy [`StandardMaterial`] PBR extended with exact `R_MDM`
 /// 4-bone vertex skinning and per-rig BSP lightgrid lookup from
-/// [`MDM_BONE_PALETTE_TEXTURE_HANDLE`] (#91, #121).
+/// [`MDM_BONE_PALETTE_TEXTURE_HANDLE`].
 pub type MdmSkinnedMaterial = ExtendedMaterial<StandardMaterial, MdmSkinningExtension>;
 
 /// Material extension binding the shared `400 × 256` `Rgba32Float` bone-palette & lightgrid atlas
@@ -297,7 +297,7 @@ impl MaterialExtension for MdmSkinningExtension {
 }
 
 /// Prebuilt immutable `RENDER_WORLD` discrete-LOD meshes for one GPU-skinned `.mdm` surface,
-/// shared by every player rig wearing that character model (#91, #121).
+/// shared by every player rig wearing that character model.
 #[derive(Debug, Clone)]
 pub(super) struct GpuBodySurface {
     pub(super) index: usize,
@@ -589,8 +589,7 @@ pub fn build_mdm_bone_palette_image(bytes: Vec<u8>) -> Image {
     image
 }
 
-/// Shared GPU bone-palette + per-rig lightgrid atlas and shared [`MdmSkinnedMaterial`] cache
-/// (#91, #121).
+/// Shared GPU bone-palette + per-rig lightgrid atlas and shared [`MdmSkinnedMaterial`] cache.
 ///
 /// Each live GPU-skinned character rig claims one row (`1..=255`) stored in [`MeshTag`]. Pose
 /// updates write only ~2.4–6 KB of `3×4` bone matrices into `cpu_bytes` and flush the single
@@ -803,7 +802,7 @@ impl MdmBonePaletteAtlas {
 
 /// `PostUpdate` (after [`update_dynamic_lightgrid_system`]): mirrors each GPU-skinned character
 /// root's [`LightgridLit::keys`] into texels `384..387` of [`MdmBonePaletteAtlas`] without
-/// duplicating any BSP lightgrid lookups or mutating per-rig materials (#91, #121).
+/// duplicating any BSP lightgrid lookups or mutating per-rig materials.
 pub fn sync_mdm_skinned_lightgrid_system(
     settings: Option<Res<RenderSettings>>,
     mut bone_atlas: Option<ResMut<MdmBonePaletteAtlas>>,
@@ -845,7 +844,7 @@ pub fn register_mdm_skinned_shader(app: &mut App) {
 }
 
 /// Registers the embedded `mdm_skinned.wgsl` shader, [`MdmSkinnedMaterial`] render pipeline,
-/// shared [`MdmBonePaletteAtlas`] texture, and per-rig lightgrid sync system (#91, #121).
+/// shared [`MdmBonePaletteAtlas`] texture, and per-rig lightgrid sync system.
 #[derive(Debug, Default)]
 pub struct MdmGpuSkinningPlugin;
 

@@ -1,3 +1,6 @@
+use crate::error::VfsError;
+
+use super::pk3::MAX_OPEN_PK3_HANDLES;
 use super::read::read_references_pak;
 use super::*;
 

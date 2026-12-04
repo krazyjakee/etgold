@@ -427,7 +427,7 @@ mod tests {
 
     use super::*;
     use crate::render::presets::VisualPreset;
-    use crate::vfx::{AllocationOutcome, CombatLightRequest};
+    use crate::vfx::{AllocationOutcome, SpawnCombatLightEvent};
 
     /// Two-cluster map split at ET `x = 0`: `+X` = cluster 0 (sees only itself), `-X` =
     /// cluster 1 (sees both).
@@ -535,7 +535,7 @@ mod tests {
     fn spawn_combat_light(app: &mut App, kind: CombatLightKind, pos: Vec3) -> Entity {
         let ent = app.world_mut().spawn(PointLight::default()).id();
         let mut pool = app.world_mut().resource_mut::<CombatLightPool>();
-        let req = CombatLightRequest {
+        let req = SpawnCombatLightEvent {
             pos,
             color: Color::WHITE,
             intensity: 2_000_000.0,

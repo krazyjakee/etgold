@@ -1,4 +1,15 @@
+use std::collections::BTreeMap;
+
+use glam::Vec3;
+
 use super::*;
+use crate::error::NetError;
+use crate::msg::{MAX_MSGLEN, MsgReader, MsgWriter};
+use crate::protocol::{
+    ENTITYNUM_NONE, EntityState, GENTITYNUM_BITS, MAX_CONFIGSTRINGS, MAX_GENTITIES,
+    MAX_MAP_AREA_BYTES, NATIVE_ENTITYNUM_NONE, NATIVE_MAX_GENTITIES, PACKET_BACKUP, PlayerState,
+    ProtocolProfile, SvcOp, Trajectory, TrajectoryType, write_delta_entity,
+};
 
 fn entity_stream(numbers: &[i32]) -> Vec<u8> {
     let mut w = MsgWriter::new(MAX_MSGLEN);
@@ -595,4 +606,357 @@ fn server_message_rejects_duplicate_snapshots_and_caps_events() {
         legacy,
     );
     assert!(matches!(res, Err(NetError::Protocol(_))));
+}
+
+fn make_entity(number: i32, e_type: i32, origin: Vec3) -> EntityState {
+    EntityState {
+        number,
+        e_type,
+        pos: Trajectory {
+            tr_type: TrajectoryType::Stationary,
+            tr_type_raw: TrajectoryType::Stationary.as_i32(),
+            tr_base: origin,
+            ..Trajectory::default()
+        },
+        ..EntityState::default()
+    }
+}
+
+#[test]
+fn etgold_native_gamestate_and_snapshot_roundtrip_13bit_entities() {
+    let native = ProtocolProfile::EtGoldNative;
+
+    let mut configstrings = BTreeMap::new();
+    configstrings.insert(0, r"\mapname\goldrush_xl\sv_maxclients\128".to_owned());
+    configstrings.insert(1, r"\sv_serverid\99\etgold_profile\native".to_owned());
+
+    let mut baselines = BTreeMap::new();
+    let base_5000 = make_entity(5000, 1, Vec3::new(1024.0, -512.0, 64.0));
+    let base_8190 = make_entity(8190, 2, Vec3::new(-2048.0, 4096.0, 128.0));
+    baselines.insert(5000, base_5000);
+    baselines.insert(8190, base_8190);
+
+    let gs = Gamestate {
+        server_command_sequence: 12,
+        configstrings,
+        baselines: baselines.clone(),
+        client_num: 127,
+        checksum_feed: 0x1234_5678,
+    };
+
+    let mut w_gs = MsgWriter::new(MAX_MSGLEN);
+    w_gs.write_long(0).unwrap();
+    write_gamestate(&mut w_gs, &gs, native).unwrap();
+    w_gs.write_byte(SvcOp::Eof as u8).unwrap();
+    let gs_bytes = w_gs.into_bytes();
+
+    let mut history = SnapshotHistory::new();
+    let mut cmd_seq = 0;
+    let parsed_gs_msg = parse_server_message(
+        &mut MsgReader::new(&gs_bytes),
+        1,
+        &mut cmd_seq,
+        &mut history,
+        native,
+    )
+    .unwrap();
+    assert_eq!(parsed_gs_msg.events, vec![ServerEvent::Gamestate(gs)]);
+    assert_eq!(history.baselines().len(), 8191);
+    assert_eq!(history.baselines()[5000], base_5000);
+    assert_eq!(history.baselines()[8190], base_8190);
+
+    // Snapshot 1 (uncompressed) carrying entities #127, #5000, and #8190.
+    let ent_127 = make_entity(127, 1, Vec3::new(16.0, 32.0, 0.0));
+    let ent_5000_moved = make_entity(5000, 1, Vec3::new(1040.0, -512.0, 64.0));
+    let snap1 = Snapshot {
+        server_time: 1000,
+        message_num: 2,
+        delta_num: -1,
+        snap_flags: 0,
+        area_mask: InlineAreaMask::from_slice(&[0xFF]),
+        player_state: PlayerState {
+            client_num: 127,
+            ground_entity_num: NATIVE_ENTITYNUM_NONE,
+            ..PlayerState::default()
+        },
+        entities: vec![ent_127, ent_5000_moved, base_8190],
+        server_command_num: 12,
+        valid: true,
+    };
+
+    let mut w_s1 = MsgWriter::new(MAX_MSGLEN);
+    w_s1.write_long(0).unwrap();
+    write_snapshot(&mut w_s1, &snap1, None, &baselines, native).unwrap();
+    w_s1.write_byte(SvcOp::Eof as u8).unwrap();
+    let s1_bytes = w_s1.into_bytes();
+
+    let parsed_s1 = parse_server_message(
+        &mut MsgReader::new(&s1_bytes),
+        2,
+        &mut cmd_seq,
+        &mut history,
+        native,
+    )
+    .unwrap();
+    assert_eq!(parsed_s1.events, vec![ServerEvent::Snapshot(snap1.clone())]);
+
+    // Snapshot 2 (delta from snap1) updates #5000 and removes #8190.
+    let ent_5000_s2 = make_entity(5000, 1, Vec3::new(1056.0, -500.0, 64.0));
+    let snap2 = Snapshot {
+        server_time: 1050,
+        message_num: 3,
+        delta_num: 2,
+        snap_flags: 0,
+        area_mask: InlineAreaMask::from_slice(&[0xFF]),
+        player_state: snap1.player_state.clone(),
+        entities: vec![ent_127, ent_5000_s2],
+        server_command_num: 12,
+        valid: true,
+    };
+
+    let mut w_s2 = MsgWriter::new(MAX_MSGLEN);
+    w_s2.write_long(0).unwrap();
+    write_snapshot(&mut w_s2, &snap2, Some(&snap1), &baselines, native).unwrap();
+    w_s2.write_byte(SvcOp::Eof as u8).unwrap();
+    let s2_bytes = w_s2.into_bytes();
+
+    let parsed_s2 = parse_server_message(
+        &mut MsgReader::new(&s2_bytes),
+        3,
+        &mut cmd_seq,
+        &mut history,
+        native,
+    )
+    .unwrap();
+    assert_eq!(parsed_s2.events, vec![ServerEvent::Snapshot(snap2)]);
+}
+
+#[test]
+fn classic_profiles_remain_10bit_exact_and_reject_native_indices() {
+    let mut baselines = BTreeMap::new();
+    baselines.insert(42, make_entity(42, 1, Vec3::new(10.0, 20.0, 30.0)));
+    let gs = Gamestate {
+        server_command_sequence: 1,
+        baselines: baselines.clone(),
+        client_num: 3,
+        checksum_feed: 7,
+        ..Gamestate::default()
+    };
+
+    for classic in [ProtocolProfile::Et260b, ProtocolProfile::EtLegacy] {
+        let mut w = MsgWriter::new(MAX_MSGLEN);
+        write_gamestate(&mut w, &gs, classic).unwrap();
+        let bytes = w.into_bytes();
+        let mut r = MsgReader::new(&bytes);
+        assert_eq!(r.read_byte().unwrap(), SvcOp::Gamestate as u8);
+        let parsed = parse_gamestate(&mut r, classic).unwrap();
+        assert_eq!(parsed, gs);
+
+        // Snapshot baseline slice stays compact (MAX_GENTITIES = 1024) for classic.
+        let mut history = SnapshotHistory::new();
+        history.reset_with_baselines(&parsed.baselines);
+        assert_eq!(history.baselines().len(), MAX_GENTITIES);
+
+        // Out-of-range classic entity #5000 fails to serialize.
+        let bad_snap = Snapshot {
+            server_time: 100,
+            message_num: 1,
+            entities: vec![make_entity(5000, 1, Vec3::ZERO)],
+            valid: true,
+            ..Snapshot::default()
+        };
+        let mut w_bad = MsgWriter::new(MAX_MSGLEN);
+        assert!(matches!(
+            write_snapshot(&mut w_bad, &bad_snap, None, &baselines, classic),
+            Err(NetError::Protocol(_))
+        ));
+    }
+}
+
+#[test]
+fn parse_gamestate_switches_classic_to_native_and_back_from_systeminfo() {
+    // Classic client receives a Native gamestate (`etgold_profile=native`) + Native snapshot
+    // in the same server message: `parse_gamestate` switches BEFORE decoding 13-bit
+    // baselines, and `parse_server_message` uses Native for the trailing snapshot too.
+    let mut native_cs = BTreeMap::new();
+    native_cs.insert(0, r"\mapname\xl_arena".to_owned());
+    native_cs.insert(1, r"\sv_serverid\42\etgold_profile\native".to_owned());
+
+    let mut native_baselines = BTreeMap::new();
+    let base_5000 = make_entity(5000, 1, Vec3::new(100.0, 200.0, 300.0));
+    let base_8190 = make_entity(8190, 2, Vec3::new(-50.0, 25.0, 10.0));
+    native_baselines.insert(5000, base_5000);
+    native_baselines.insert(8190, base_8190);
+
+    let native_gs = Gamestate {
+        server_command_sequence: 5,
+        configstrings: native_cs,
+        baselines: native_baselines.clone(),
+        client_num: 96,
+        checksum_feed: 0x55AA_1234,
+    };
+    let native_snap = Snapshot {
+        server_time: 2000,
+        message_num: 1,
+        delta_num: -1,
+        snap_flags: 0,
+        area_mask: InlineAreaMask::from_slice(&[0xFF]),
+        player_state: PlayerState {
+            client_num: 96,
+            ground_entity_num: NATIVE_ENTITYNUM_NONE,
+            ..PlayerState::default()
+        },
+        entities: vec![base_5000, base_8190],
+        server_command_num: 5,
+        valid: true,
+    };
+
+    let mut w = MsgWriter::new(MAX_MSGLEN);
+    w.write_long(0).unwrap();
+    write_gamestate(&mut w, &native_gs, ProtocolProfile::EtGoldNative).unwrap();
+    write_snapshot(
+        &mut w,
+        &native_snap,
+        None,
+        &native_baselines,
+        ProtocolProfile::EtGoldNative,
+    )
+    .unwrap();
+    w.write_byte(SvcOp::Eof as u8).unwrap();
+    let bytes = w.into_bytes();
+
+    let mut history = SnapshotHistory::new();
+    let mut cmd_seq = 0;
+    let parsed = parse_server_message(
+        &mut MsgReader::new(&bytes),
+        1,
+        &mut cmd_seq,
+        &mut history,
+        ProtocolProfile::EtLegacy,
+    )
+    .unwrap();
+    assert_eq!(
+        parsed.events,
+        vec![
+            ServerEvent::Gamestate(native_gs),
+            ServerEvent::Snapshot(native_snap),
+        ]
+    );
+
+    // Native client transitions back to Classic when `CS_SYSTEMINFO` omits `etgold_profile`
+    // or sets `etgold_profile=classic`: 10-bit baselines decode cleanly.
+    for sysinfo in [
+        r"\sv_serverid\43\sv_fps\20",
+        r"\sv_serverid\44\etgold_profile\classic",
+    ] {
+        let mut cs = BTreeMap::new();
+        cs.insert(1, sysinfo.to_owned());
+        let mut classic_baselines = BTreeMap::new();
+        classic_baselines.insert(42, make_entity(42, 1, Vec3::new(1.0, 2.0, 3.0)));
+        let classic_gs = Gamestate {
+            server_command_sequence: 7,
+            configstrings: cs,
+            baselines: classic_baselines,
+            client_num: 3,
+            checksum_feed: 99,
+        };
+
+        let mut wc = MsgWriter::new(MAX_MSGLEN);
+        write_gamestate(&mut wc, &classic_gs, ProtocolProfile::EtLegacy).unwrap();
+        let cbytes = wc.into_bytes();
+        let mut r = MsgReader::new(&cbytes);
+        assert_eq!(r.read_byte().unwrap(), SvcOp::Gamestate as u8);
+        let decoded = parse_gamestate(&mut r, ProtocolProfile::EtGoldNative).unwrap();
+        assert_eq!(decoded, classic_gs);
+    }
+}
+
+#[test]
+fn write_snapshot_with_slice_matches_btreemap_and_inline_area_mask() {
+    let mut baselines_map = BTreeMap::new();
+    let b42 = make_entity(42, 1, Vec3::new(16.0, 32.0, 48.0));
+    let b5000 = make_entity(5000, 2, Vec3::new(-16.0, 64.0, 0.0));
+    baselines_map.insert(42, b42);
+    baselines_map.insert(5000, b5000);
+
+    let mut flat = vec![EntityState::default(); NATIVE_MAX_GENTITIES];
+    flat[42] = b42;
+    flat[5000] = b5000;
+
+    let mask = InlineAreaMask::from_slice(&[0xFF, 0x0F]);
+    assert_eq!(mask.len(), 2);
+    assert!(!mask.is_empty());
+    assert_eq!(mask.as_slice(), &[0xFF, 0x0F]);
+
+    let snap = Snapshot {
+        server_time: 1050,
+        message_num: 4,
+        delta_num: -1,
+        snap_flags: 0,
+        area_mask: mask,
+        player_state: PlayerState {
+            client_num: 7,
+            ..PlayerState::default()
+        },
+        entities: vec![
+            make_entity(42, 1, Vec3::new(20.0, 32.0, 48.0)),
+            make_entity(5000, 2, Vec3::new(-16.0, 64.0, 0.0)),
+        ],
+        server_command_num: 1,
+        valid: true,
+    };
+
+    let mut w_map = MsgWriter::new(MAX_MSGLEN);
+    write_snapshot(
+        &mut w_map,
+        &snap,
+        None,
+        &baselines_map,
+        ProtocolProfile::EtGoldNative,
+    )
+    .unwrap();
+
+    let mut w_slice = MsgWriter::new(MAX_MSGLEN);
+    write_snapshot_with_slice(
+        &mut w_slice,
+        &snap,
+        None,
+        &flat,
+        ProtocolProfile::EtGoldNative,
+    )
+    .unwrap();
+
+    assert_eq!(w_map.as_bytes(), w_slice.as_bytes());
+}
+
+#[test]
+fn inline_area_mask_reads_from_msg_reader_and_clears_without_alloc() {
+    let mut w = MsgWriter::new(64);
+    w.write_data(&[0xFF, 0x0F, 0xA5]).unwrap();
+    let bytes = w.into_bytes();
+
+    let mut r = MsgReader::new(&bytes);
+    let mut mask = InlineAreaMask::new();
+    mask.read_from(&mut r, 3).unwrap();
+    assert_eq!(mask.len(), 3);
+    assert_eq!(&*mask, &[0xFF, 0x0F, 0xA5]);
+
+    mask.clear();
+    assert!(mask.is_empty());
+    assert_eq!(mask.as_slice(), &[]);
+
+    let mut r_over = MsgReader::new(&bytes);
+    assert!(matches!(
+        mask.read_from(&mut r_over, MAX_MAP_AREA_BYTES + 1),
+        Err(NetError::Protocol(_))
+    ));
+
+    let written = InlineAreaMask::from_writer(|buf| {
+        buf[0] = 0xAA;
+        buf[1] = 0x55;
+        buf[2] = 0xFF; // beyond returned len; must be cleared
+        2
+    });
+    assert_eq!(written, InlineAreaMask::from_slice(&[0xAA, 0x55]));
+    assert_eq!(written, [0xAA, 0x55]);
 }

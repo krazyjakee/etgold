@@ -9,7 +9,7 @@ use etgold_models::{LerpFrame, MdmModel, project_radius};
 use crate::render::gamemodels::ModelLodSettings;
 
 /// Time-based skinning cadence tier governing the minimum re-skin interval, `backlerp` bucket
-/// count, and torso/leg angle quantization for a character rig (#92).
+/// count, and torso/leg angle quantization for a character rig.
 ///
 /// Ordered from fastest (`Smooth`) to slowest (`Throttled`) so `tier < prev_tier` detects
 /// promotions (e.g. shadow-only -> visible) that should re-skin immediately.
@@ -31,7 +31,7 @@ pub(super) enum SkinCadenceTier {
 }
 
 impl SkinCadenceTier {
-    /// Minimum wall/cgame-time interval (ms) between CPU re-skins for this tier (#92).
+    /// Minimum wall/cgame-time interval (ms) between CPU re-skins for this tier.
     #[inline]
     #[must_use]
     pub(super) const fn min_interval_ms(self) -> f64 {
@@ -45,7 +45,7 @@ impl SkinCadenceTier {
         }
     }
 
-    /// `backlerp` quantization steps per animation keyframe for this tier (#92, #121).
+    /// `backlerp` quantization steps per animation keyframe for this tier.
     #[inline]
     #[must_use]
     pub(super) const fn backlerp_steps(self) -> u16 {
@@ -59,7 +59,7 @@ impl SkinCadenceTier {
         }
     }
 
-    /// Torso aim quantization step (degrees) inside [`CharacterPoseKey`] (#92): fine for smooth
+    /// Torso aim quantization step (degrees) inside [`CharacterPoseKey`]: fine for smooth
     /// close-up rigs and progressively coarser for distant / shadow-only rigs so minor aim jitter
     /// does not force CPU re-skins.
     #[inline]
@@ -74,7 +74,7 @@ impl SkinCadenceTier {
         }
     }
 
-    /// Legs pivot and relative head rotation quantization step (degrees) (#92).
+    /// Legs pivot and relative head rotation quantization step (degrees).
     #[inline]
     #[must_use]
     pub(super) const fn transform_angle_step_deg(self) -> f32 {
@@ -102,7 +102,7 @@ impl SkinCadenceTier {
     }
 }
 
-/// Per-rig record of the last completed CPU skinning pass for time-based cadence gating (#92).
+/// Per-rig record of the last completed CPU skinning pass for time-based cadence gating.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct SkinCadenceRecord {
     /// Animation clock timestamp (ms) of the last completed skin pass.
@@ -165,19 +165,19 @@ pub(super) fn quantize_transform_angle(deg: f32, tier: SkinCadenceTier) -> i32 {
 }
 
 /// Number of round-robin phase slots across which throttled character rigs stagger their
-/// re-skin windows (#92).
+/// re-skin windows.
 pub(super) const SKIN_CADENCE_STAGGER_SLOTS: u32 = 16;
 
 /// Minimum re-skin interval (ms) for [`SkinCadenceTier::Full`] (~60 Hz; 16 ms avoids 60 Hz
-/// display beat-skipping while skipping half the frames on 120–144+ Hz displays, #92).
+/// display beat-skipping while skipping half the frames on 120–144+ Hz displays).
 pub(super) const FULL_RATE_INTERVAL_MS: f64 = 16.0;
-/// Minimum re-skin interval (ms) for [`SkinCadenceTier::Mid`] (~30 Hz, #92).
+/// Minimum re-skin interval (ms) for [`SkinCadenceTier::Mid`] (~30 Hz).
 pub(super) const MID_RATE_INTERVAL_MS: f64 = 1000.0 / 30.0;
-/// Minimum re-skin interval (ms) for [`SkinCadenceTier::Low`] (~15 Hz, #92).
+/// Minimum re-skin interval (ms) for [`SkinCadenceTier::Low`] (~15 Hz).
 pub(super) const LOW_RATE_INTERVAL_MS: f64 = 1000.0 / 15.0;
-/// Minimum re-skin interval (ms) for [`SkinCadenceTier::ShadowOnly`] (10 Hz, #92).
+/// Minimum re-skin interval (ms) for [`SkinCadenceTier::ShadowOnly`] (10 Hz).
 pub(super) const SHADOW_ONLY_INTERVAL_MS: f64 = 100.0;
-/// Minimum re-skin interval (ms) for [`SkinCadenceTier::Throttled`] (10 Hz, #92).
+/// Minimum re-skin interval (ms) for [`SkinCadenceTier::Throttled`] (10 Hz).
 pub(super) const THROTTLED_INTERVAL_MS: f64 = 100.0;
 
 /// Fine `backlerp` buckets per animation frame for visible near-field characters (256 substeps ->
@@ -186,7 +186,7 @@ pub(super) const THROTTLED_INTERVAL_MS: f64 = 100.0;
 pub(super) const SMOOTH_BACKLERP_STEPS: u16 = 256;
 /// `backlerp` buckets per animation frame for visible close-up characters outside the continuous
 /// near-field smooth budget (4 steps = 12.5 ms at 20 fps, further gated to ~60 Hz by
-/// [`FULL_RATE_INTERVAL_MS`], #92, #121).
+/// [`FULL_RATE_INTERVAL_MS`]).
 pub(super) const FULL_RATE_BACKLERP_STEPS: u16 = 4;
 /// Default maximum camera distance (Quake units) for continuous sub-frame character skinning.
 pub(super) const SMOOTH_ANIM_MAX_DIST: f32 = 1536.0;
@@ -194,17 +194,16 @@ pub(super) const SMOOTH_ANIM_MAX_DIST: f32 = 1536.0;
 /// bounding CPU/GPU upload cost in 24–32 player combat.
 pub(super) const MAX_SMOOTH_ANIM_CHARACTERS: usize = 16;
 /// `backlerp` buckets per animation frame for visible mid-distance characters (2 steps = 25 ms at
-/// 20 fps, further gated to ~30 Hz by [`MID_RATE_INTERVAL_MS`], #92, #121).
+/// 20 fps, further gated to ~30 Hz by [`MID_RATE_INTERVAL_MS`]).
 pub(super) const MID_RATE_BACKLERP_STEPS: u16 = 2;
 /// `backlerp` buckets per animation frame for distant visible characters (1 step per keyframe,
-/// further gated to ~15 Hz by [`LOW_RATE_INTERVAL_MS`], #92, #121).
+/// further gated to ~15 Hz by [`LOW_RATE_INTERVAL_MS`]).
 pub(super) const LOW_RATE_BACKLERP_STEPS: u16 = 1;
 /// `backlerp` buckets per animation frame for characters only seen by shadow cascades (1 step per
-/// keyframe, further gated to 10 Hz by [`SHADOW_ONLY_INTERVAL_MS`], #92, #121).
+/// keyframe, further gated to 10 Hz by [`SHADOW_ONLY_INTERVAL_MS`]).
 pub(super) const SHADOW_ONLY_BACKLERP_STEPS: u16 = 1;
 /// `backlerp` buckets per animation frame for distance-throttled characters beyond the tier's
-/// `throttle_distance` (1 step per keyframe, further gated to 10 Hz by [`THROTTLED_INTERVAL_MS`],
-/// #54, #92, #121).
+/// `throttle_distance` (1 step per keyframe, further gated to 10 Hz by [`THROTTLED_INTERVAL_MS`]).
 pub(super) const THROTTLED_ANIM_BACKLERP_STEPS: u16 = 1;
 /// Projected bounding radius (fraction of the half view height) at or above which a character
 /// animates at full rate (~360 Quake units at 90° FOV).
@@ -218,7 +217,7 @@ pub(super) const VIEW_CULL_MARGIN: f32 = 16.0;
 
 /// Phase-shifted time-slot index for `now_ms` at `tier`'s cadence, staggered by `stagger_slot`
 /// using a 4-bit Van der Corput reversal so any group of 2, 4, 8, or 16 rigs sharing a throttled
-/// tier spreads its re-skin frames evenly across the interval (#92).
+/// tier spreads its re-skin frames evenly across the interval.
 #[must_use]
 pub(super) fn staggered_cadence_bucket(
     now_ms: f64,
@@ -239,7 +238,7 @@ pub(super) fn staggered_cadence_bucket(
 /// Always allows the initial skin pass (`prev.is_none()`), continuous smooth rigs
 /// ([`SkinCadenceTier::Smooth`]), promotions to a faster tier (e.g. shadow-only -> visible),
 /// alive/dead state flips, and backwards clock jumps (demo seek / map restart). Otherwise gates
-/// re-skins to one pass per phase-staggered [`SkinCadenceTier::min_interval_ms`] window (#92).
+/// re-skins to one pass per phase-staggered [`SkinCadenceTier::min_interval_ms`] window.
 #[must_use]
 pub(super) fn cadence_allows_reskin(
     prev: Option<SkinCadenceRecord>,
@@ -304,7 +303,7 @@ impl RigView {
     }
 
     /// Time-based skinning cadence tier from visibility, projected size, smooth near-field
-    /// eligibility, and distance-based [`CharacterAnimLod`] (#92).
+    /// eligibility, and distance-based [`CharacterAnimLod`].
     #[must_use]
     pub(super) fn cadence_tier(self, smooth: bool, anim_lod: CharacterAnimLod) -> SkinCadenceTier {
         if matches!(
@@ -390,10 +389,10 @@ impl<'a> MainCameraView<'a> {
     }
 }
 
-/// Selects up to `max_count` closest visible near-field rigs within `max_dist` (Quake units)
-/// from `(id, distance_sq)` candidates, writing the winning IDs into `out_selected` without
+/// Selects up to `max_count` closest entities within `max_dist` (Quake units) from
+/// `(id, distance_sq)` candidates, writing the winning IDs into `out_selected` without
 /// allocating on steady frames.
-pub(super) fn select_smooth_near_field<T: Copy + Ord>(
+pub(crate) fn select_nearest_entities<T: Copy + Ord>(
     candidates: &mut Vec<(T, f32)>,
     max_dist: f32,
     max_count: usize,
@@ -428,7 +427,7 @@ pub(super) fn character_pose_key(
     character_pose_key_with_smooth(legs, torso, torso_offset, view, false)
 }
 
-/// Pose key for the current lerp frames under an explicit [`SkinCadenceTier`] (#92).
+/// Pose key for the current lerp frames under an explicit [`SkinCadenceTier`].
 pub(super) fn character_pose_key_for_tier(
     legs: &LerpFrame,
     torso: &LerpFrame,
@@ -484,7 +483,7 @@ pub(super) fn character_pose_key_with_smooth(
     character_pose_key_for_tier(legs, torso, torso_offset, view, tier)
 }
 
-/// Distance-based character animation LOD tier decision (plan §6.2, #54).
+/// Distance-based character animation LOD tier decision (plan §6.2).
 ///
 /// Players are **never** culled or hidden by animation LOD: beyond `freeze_distance` they remain
 /// visible as frozen silhouettes at their exact networked world position, preserving visibility
@@ -501,7 +500,7 @@ pub(super) enum CharacterAnimLod {
     Frozen,
 }
 
-/// Per-tier distance cutoffs governing character animation throttling and freezing (#54).
+/// Per-tier distance cutoffs governing character animation throttling and freezing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct CharacterAnimLodBudget {
     /// Distance (Quake units) beyond which skeletal updates step down to
@@ -524,7 +523,7 @@ impl Default for CharacterAnimLodBudget {
 }
 
 impl CharacterAnimLodBudget {
-    /// Build the character animation LOD budget calibrated for `tier` (#54).
+    /// Build the character animation LOD budget calibrated for `tier`.
     #[must_use]
     pub(super) const fn from_tier(tier: crate::hardware_profile::HardwareTier) -> Self {
         let native = crate::render::presets::NativeTierSettings::for_tier(tier);
@@ -556,7 +555,7 @@ impl CharacterAnimLodBudget {
 /// Stable frozen silhouette [`CharacterPoseKey`] for a distant character beyond `freeze_distance`.
 ///
 /// Only changes if the character transitions between alive and dead (`dead`), keeping the player
-/// visible at exact networked world position while eliminating per-frame CPU skinning (#54).
+/// visible at exact networked world position while eliminating per-frame CPU skinning.
 #[must_use]
 pub(super) fn frozen_silhouette_pose_key(
     view: RigView,
@@ -584,7 +583,7 @@ pub(super) fn frozen_silhouette_pose_key(
     }
 }
 
-/// Pose key honoring distance-based [`CharacterAnimLod`] throttling and freezing (#54, #92).
+/// Pose key honoring distance-based [`CharacterAnimLod`] throttling and freezing.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn character_pose_key_for_lod(
     legs: &LerpFrame,

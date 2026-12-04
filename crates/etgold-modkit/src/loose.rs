@@ -41,7 +41,7 @@ const MAX_INSPECT_GLB_BYTES: u64 = 64 << 20;
 /// Snapshot of regular file sizes and modification timestamps under a pack directory.
 pub type PackFingerprint = BTreeMap<PathBuf, (u64, Option<SystemTime>)>;
 
-/// Compiled `.egw` engine budget metrics and quality warnings for a `[world]` pack (#151).
+/// Compiled `.egw` engine budget metrics and quality warnings for a `[world]` pack.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorldBudgetReport {
     /// Map stem (e.g. `"my_valley"`).
@@ -166,7 +166,7 @@ pub struct LooseBuildReport {
     pub world_budget: Option<WorldBudgetReport>,
 }
 
-/// Validates a pack directory and computes a [`WorldBudgetReport`] for `[world]` packs (#151).
+/// Validates a pack directory and computes a [`WorldBudgetReport`] for `[world]` packs.
 ///
 /// # Errors
 /// Returns [`ModkitError`] on invalid manifest, missing assets, or failed `.egw` compilation.
@@ -190,7 +190,7 @@ pub fn validate_pack_report(pack_dir: &Path) -> Result<ValidationReport, ModkitE
 }
 
 /// Builds a pack directory (or built-in world directory) into a loose directory layout without
-/// ZIP compression, skipping unchanged files (#151).
+/// ZIP compression, skipping unchanged files.
 ///
 /// # Errors
 /// Returns [`ModkitError`] on compilation or filesystem errors.
@@ -302,7 +302,7 @@ fn collect_fingerprint_rec(
 }
 
 /// Performs an initial loose build for all `packs`, then polls for source file changes and
-/// incrementally rebuilds modified packs into `out_dir` (#151).
+/// incrementally rebuilds modified packs into `out_dir`.
 ///
 /// # Errors
 /// Returns [`ModkitError`] if the initial build or initial directory scan fails. Subsequent watch

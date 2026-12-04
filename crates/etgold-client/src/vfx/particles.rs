@@ -510,16 +510,9 @@ pub struct VfxEffectPresets {
     pub gib_burst_classic: Handle<EffectAsset>,
     pub flamethrower_jet: Handle<EffectAsset>,
     pub flamethrower_jet_classic: Handle<EffectAsset>,
-    pub smoke_covert_enhanced: Handle<EffectAsset>,
-    pub smoke_covert_classic: Handle<EffectAsset>,
-    pub smoke_burning_tank: Handle<EffectAsset>,
-    /// `#200` depth-soft variants (scene-depth fade, used on every quality with
-    /// `r_expSoftParticles 1`).
+    /// Depth-soft variants (scene-depth fade, used on every quality with `r_expSoftParticles 1`).
     pub explosion_fireball_soft_depth: Handle<EffectAsset>,
     pub flamethrower_jet_soft_depth: Handle<EffectAsset>,
-    pub smoke_covert_enhanced_soft_depth: Handle<EffectAsset>,
-    pub smoke_covert_classic_soft_depth: Handle<EffectAsset>,
-    pub smoke_burning_tank_soft_depth: Handle<EffectAsset>,
     pub shell_casing_mesh: Handle<Mesh>,
     pub shell_casing_cylinder_mesh: Handle<Mesh>,
     pub shell_casing_material: Handle<StandardMaterial>,

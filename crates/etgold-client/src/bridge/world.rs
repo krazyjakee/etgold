@@ -52,25 +52,18 @@ use etgold_cgame::bg_public::{
     ET_FLAMEBARREL, ET_ITEM, ET_MG42_BARREL, ET_MISSILE, ET_MOVER, ET_PLAYER, ET_SMOKER,
 };
 
-/// `entityType_t::ET_GENERAL`.
+// `entityType_t` constants (`bg_public.h`).
 pub const ET_GENERAL: i32 = 0;
 /// `ET_EXPLOSIVE` (breakable brush / model).
 pub const ET_EXPLOSIVE: i32 = 14;
-/// `ET_EF_SPOTLIGHT`.
 pub const ET_EF_SPOTLIGHT: i32 = 15;
-/// `ET_ALARMBOX`.
 pub const ET_ALARMBOX: i32 = 16;
 /// `ET_CORONA` (dynamic/scripted corona entity).
 pub const ET_CORONA: i32 = 17;
-/// `ET_TRAP`.
 pub const ET_TRAP: i32 = 18;
-/// `ET_GAMEMODEL`.
 pub const ET_GAMEMODEL: i32 = 19;
-/// `ET_FIRE_COLUMN_SMOKE`.
 pub const ET_FIRE_COLUMN_SMOKE: i32 = 24;
-/// `ET_FLAMETHROWER_CHUNK`.
 pub const ET_FLAMETHROWER_CHUNK: i32 = 26;
-/// `ET_PROP`.
 pub const ET_PROP: i32 = 28;
 /// `ET_CABINET_H` (health supply stand).
 pub const ET_CABINET_H: i32 = 51;
@@ -166,7 +159,7 @@ pub struct LiveWorld {
     dlights: HashMap<i32, Entity>,
     /// ET origin each live entity's [`PvsCluster`] was last computed at.
     pvs_anchors: HashMap<i32, glam::Vec3>,
-    /// Live-only inline brush instances (#281) by `(entity number, model index)`: extra
+    /// Live-only inline brush instances by `(entity number, model index)`: extra
     /// entities sharing a `*N` submodel, or `*N` models without a BSP-lump placement.
     brush_instances: HashMap<(i32, usize), Vec<Entity>>,
     /// Map (`Arc<BspMap>` address) [`Self::brush_instances`] were spawned for.
@@ -187,12 +180,12 @@ pub struct LiveWorld {
     construction_brushes: HashMap<(i32, usize), Entity>,
     /// `cg.time` each dynamite entity was first drawn (`cent->trailTime`).
     dynamite_seen: HashMap<i32, i32>,
-    /// Per-entity smoothed travel direction for rifle grenades (`CG_LerpRifleGrenadeDir`, #393).
+    /// Per-entity smoothed travel direction for rifle grenades (`CG_LerpRifleGrenadeDir`).
     rifle_grenade_dirs: HashMap<i32, RifleGrenadeDirState>,
-    /// Last airborne spin angles (`cent->lastLerpAngles`) of `EF_SPINNING` weapon items (#404).
+    /// Last airborne spin angles (`cent->lastLerpAngles`) of `EF_SPINNING` weapon items.
     item_spin_angles: HashMap<i32, Option<glam::Vec3>>,
     /// Mounted 3D `mg42muzzleflash` + [`MuzzleAnchor`] child nodes for `ET_MG42_BARREL`,
-    /// `ET_AAGUN`, and third-person `EF_MOUNTEDTANK` gunners (#399).
+    /// `ET_AAGUN`, and third-person `EF_MOUNTEDTANK` gunners.
     mounted_flashes: HashMap<i32, MountedFlashState>,
     /// Tank-top MG nest models (`CG_Mover_PostProcess`) by mounted-gun `script_mover` number.
     tank_bits: HashMap<i32, TankBitsNodes>,
@@ -217,7 +210,7 @@ const DENSE_ENTITY_SLOTS: usize = etgold_net::NATIVE_MAX_GENTITIES;
 
 /// Generation-stamped `O(1)` dense lookup table mapping server entity numbers (`0..8192`) to
 /// frame-local slice indices without SipHash probing or per-frame zeroing, falling back to a small
-/// `HashMap` only for out-of-range/synthetic entity numbers (#104).
+/// `HashMap` only for out-of-range/synthetic entity numbers.
 #[derive(Default)]
 pub(super) struct EntityIndexMap {
     slots_gen: Vec<u32>,
@@ -292,7 +285,7 @@ impl FromIterator<(i32, usize)> for EntityIndexMap {
 }
 
 /// Generation-stamped `O(1)` dense membership set for server entity numbers (`0..8192`), with a
-/// fallback `HashSet` for out-of-range/synthetic entity numbers (#104).
+/// fallback `HashSet` for out-of-range/synthetic entity numbers.
 #[derive(Default)]
 pub(super) struct EntitySeenSet {
     slots_gen: Vec<u32>,

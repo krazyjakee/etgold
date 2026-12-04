@@ -39,7 +39,7 @@ pub fn extract_q3_uniform(
 
     if let Some(stage) = primary_diffuse_stage(shader) {
         // Same folding as the composited layers: full static affine (`scale` / `transform` /
-        // `swap`) plus scroll / rotate / turb (#278).
+        // `swap`) plus scroll / rotate / turb.
         let (tc_matrix, tc_offset, tc_anim) = stage_tc_params(stage);
         u.base_tc_matrix = tc_matrix;
         u.base_tc_offset = Vec4::new(tc_offset.x, tc_offset.y, 0.0, 0.0);
@@ -122,7 +122,7 @@ pub fn extract_q3_uniform(
             "shader has more visible stages than the material composites; extra stages are not drawn"
         );
     }
-    // `rgbGen wave` / `alphaGen wave` run on the GPU from `globals.time` (#203); the static
+    // `rgbGen wave` / `alphaGen wave` run on the GPU from `globals.time`; the static
     // `base_color_mod` / layer `color` keep the t = 0 value for `noise` (CPU-updated) waves.
     // Slot 0 is the base stage; plans without a base stage have no layers either.
     let mut wave_funcs = [0_u32; Q3_MAX_STAGE_LAYERS + 1];
@@ -352,7 +352,7 @@ pub const fn with_et_gamma_light(flags: u32, preset: VisualPreset) -> u32 {
 /// (no stages, waves, `tcMod` or lightmap: it shades exactly like `base`) plus the
 /// settings-dependent flags, so unscripted model textures and flat-coloured fallbacks receive the
 /// Classic preset's in-shader SDR `r_gamma` / `r_intensity` grading like every scripted surface
-/// (#208; Bevy grades plain `StandardMaterial`s only in its HDR tonemapping pass).
+/// (Bevy grades plain `StandardMaterial`s only in its HDR tonemapping pass).
 /// [`update_q3_materials_system`] keeps the flags in sync with live preset / gamma changes.
 #[must_use]
 pub fn plain_q3_material(base: StandardMaterial, settings: &RenderSettings) -> Q3EnhancedMaterial {
@@ -624,7 +624,7 @@ pub struct Q3PbrSidecarInputs {
 
 /// `true` when Bevy draws a surface of `shader` unlit (`StandardMaterial::unlit`): fullbright
 /// and vertex-lit stages and framebuffer multipliers. Unlit materials never sample their
-/// normal / metallic-roughness maps, so none are generated for them (#204).
+/// normal / metallic-roughness maps, so none are generated for them.
 #[must_use]
 pub fn material_is_unlit(shader: &ShaderDef, has_lightmap: bool) -> bool {
     is_fog_only_shader(shader)
@@ -758,7 +758,7 @@ pub fn build_q3_enhanced_material_with_pbr(
 
     // `q3map_surfacelight` only feeds the light compiler in ET; Classic shows no extra glow
     // (stage-level glow is still composited from the shader's own additive stages).
-    // Calibrated (#4) so only genuinely hot bulbs/flames softly cross the bloom threshold.
+    // Calibrated so only genuinely hot bulbs/flames softly cross the bloom threshold.
     let (emissive, emissive_texture) =
         if hint.is_emissive && inputs.settings.preset != VisualPreset::Classic {
             let strength = inputs

@@ -46,7 +46,6 @@ pub use pipeline::{
     handle_load_map_requests_system, handle_vid_restart_system,
     prewarm_stock_models_on_startup_system,
 };
-use prepare::PreparedMap;
 pub(crate) use prepare::should_skip_shadow_caster;
 use prepare::{MapLoadJob, prepare_map};
 use pvs::build_face_cluster_map;
@@ -69,14 +68,14 @@ use super::material::Q3EnhancedMaterial;
 
 /// Maximum number of parsed [`ShaderLibrary`] instances cached across VFS rescopes and mod
 /// switches so map changes sharing the same ordered shader-bearing paks skip re-parsing all
-/// `scripts/*.shader` files (#108).
+/// `scripts/*.shader` files.
 const SHADER_LIBRARY_CACHE_CAPACITY: usize = 8;
 
 static SHADER_LIBRARY_CACHE: LazyLock<Mutex<Vec<(u64, Arc<ShaderLibrary>)>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 
 /// Returns a cached [`ShaderLibrary`] for `vfs` keyed on [`Vfs::shader_pak_signature`], parsing
-/// `scripts/*.shader` only on a cache miss (#108).
+/// `scripts/*.shader` only on a cache miss.
 #[must_use]
 pub fn load_or_cached_shader_library(vfs: &Vfs) -> Arc<ShaderLibrary> {
     let sig = vfs.shader_pak_signature();
@@ -113,7 +112,7 @@ pub struct MapVfsResource {
 
 impl MapVfsResource {
     /// Wrap an already-mounted [`Vfs`], reusing a cached [`ShaderLibrary`] whenever the ordered
-    /// active shader-pak signature matches (#108).
+    /// active shader-pak signature matches.
     #[must_use]
     pub fn new(vfs: Vfs) -> Self {
         let shaders = load_or_cached_shader_library(&vfs);
@@ -143,7 +142,7 @@ impl LoadMapRequest {
 
 /// Server-registered gamestate asset lists (`CS_MODELS`, `CS_SKINS`, `CS_SHADERS`, `CS_SOUNDS`)
 /// snapshotted when starting a map load so the background worker pre-parses models, decodes
-/// model/skin/shader textures, and preloads sound bytes before gameplay starts (#111).
+/// model/skin/shader textures, and preloads sound bytes before gameplay starts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MapPrecacheLists {
     /// External model paths from `CS_MODELS` (`.md3`, `.mdc`, `.mds`; inline `*N` skipped).
@@ -219,7 +218,7 @@ impl MapPrecacheLists {
     }
 }
 
-/// Merged depth-only sun shadow caster of one world cell (#213): every static opaque
+/// Merged depth-only sun shadow caster of one world cell: every static opaque
 /// shadow-casting worldspawn surface of the cell in one position-only mesh with a shared plain
 /// two-sided material (`cull_mode: None`), drawn only by the sun's CSM cascades and shadowed point
 /// lights ([`SUN_SHADOW_CASTER_LAYER`]). The per-material world batches it replaces in the shadow
@@ -232,7 +231,7 @@ impl MapPrecacheLists {
 pub struct SunShadowCasterBatch;
 
 /// Shader set and mesh metadata of a merged [`SunShadowCasterBatch`], allowing runtime shader
-/// remaps (#359) to suspend only the affected cell caster when a baked shader turns `nodraw` or
+/// remaps to suspend only the affected cell caster when a baked shader turns `nodraw` or
 /// translucent while sibling world batches seamlessly take over shadow casting.
 #[derive(Component, Debug, Clone)]
 pub struct SunShadowCasterMeta {
@@ -243,7 +242,7 @@ pub struct SunShadowCasterMeta {
 }
 
 /// Marks a static opaque world batch whose sun-shadow geometry was merged into a
-/// [`SunShadowCasterBatch`] (#359).
+/// [`SunShadowCasterBatch`].
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MergedSunShadowSource {
     /// Merged [`SunShadowCasterBatch`] entity covering this world batch.
@@ -262,7 +261,7 @@ pub fn sun_shadow_caster_layers(active: bool) -> RenderLayers {
 }
 
 /// World batch of BSP foliage surfaces (`MST_FOLIAGE`): `r_drawfoliage 0` removes its
-/// [`Mesh3d`] live (ET `R_CullSurface` skips `SF_FOLIAGE` every frame, #285).
+/// [`Mesh3d`] live (ET `R_CullSurface` skips `SF_FOLIAGE` every frame).
 #[derive(Component, Debug, Clone)]
 pub struct FoliageBatch {
     /// Mesh restored when foliage is re-enabled.
@@ -346,7 +345,7 @@ pub struct SubmodelMeshPart {
     pub deform: Option<Q3DeformedSurface>,
     /// Conservative mesh-space bounds of [`Self::deform`] (max deform amplitude / sprite radius).
     pub deform_aabb: Option<Aabb>,
-    /// `false` for glass / water / blended / decal / fullbright / foliage parts (#213).
+    /// `false` for glass / water / blended / decal / fullbright / foliage parts.
     pub casts_shadows: bool,
     /// When `Some`, this part is a merged depth-only shadow caster for the inline submodel's
     /// opaque parts: spawned on [`SUN_SHADOW_CASTER_LAYER`] with [`SunShadowCasterBatch`] so
@@ -360,7 +359,7 @@ pub struct SubmodelMeshPart {
     pub light_beams: Vec<super::light_beams::BeamCone>,
 }
 
-/// Center-ray BSP surface readout populated while Dev Tools' Shader Overlay is enabled (#124).
+/// Center-ray BSP surface readout populated while Dev Tools' Shader Overlay is enabled.
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct CrosshairShaderInfo {
     /// Shader name of the BSP face under the camera crosshair (`None` if no hit).
@@ -387,9 +386,9 @@ pub struct LoadedMapAssets {
     pub map_name: Option<String>,
     /// Shared parsed [`BspMap`] used for PVS culling, lightgrid sampling, and collision sync.
     pub bsp: Option<Arc<BspMap>>,
-    /// Lightmap atlas pages and per-`lightmap_num` placements (`Rgba8UnormSrgb`, #213).
+    /// Lightmap atlas pages and per-`lightmap_num` placements (`Rgba8UnormSrgb`).
     pub lightmaps: MapLightmaps,
-    /// Directional baked deluxemap atlas pages aligned 1:1 with [`Self::lightmaps`] (#9).
+    /// Directional baked deluxemap atlas pages aligned 1:1 with [`Self::lightmaps`].
     pub deluxemaps: MapDeluxemaps,
     /// Inline brush submodel parts keyed by model index (`1` = `*1`, `2` = `*2`, ...).
     pub inline_models: HashMap<usize, Vec<SubmodelMeshPart>>,
@@ -398,25 +397,25 @@ pub struct LoadedMapAssets {
     /// Number of foliage instances expanded from BSP foliage surfaces (sum of `patchWidth`).
     pub foliage_instances: usize,
     /// Sorted PVS clusters containing sky surfaces; the sky portal camera idles while none of
-    /// them is potentially visible from the main view (#207).
+    /// them is potentially visible from the main view.
     pub sky_clusters: Vec<i32>,
-    /// Collision model of [`Self::bsp`], built by the background map load (#211).
+    /// Collision model of [`Self::bsp`], built by the background map load.
     pub clip: Option<Arc<ClipMap>>,
     /// Client-side `misc_gamemodel` and server-registered `CS_MODELS` `.md3`/`.mdc` LOD sets
     /// prefetched by the background map load, keyed by lowercase VFS path and retained across map
-    /// switches on the same VFS (#111).
+    /// switches on the same VFS.
     pub prefetched_gamemodels: HashMap<String, Arc<etgold_models::Md3LodSet>>,
-    /// Priority-eligible `.glb` static-prop overrides (#36) prefetched by the background map load
+    /// Priority-eligible `.glb` static-prop overrides prefetched by the background map load
     /// for `misc_gamemodel` and `CS_MODELS` entries, keyed by lowercase `.md3`/`.mdc` VFS path.
     pub prefetched_glb_overrides: HashMap<String, Arc<etgold_models::GlbScene>>,
     /// VFS content signature under which [`Self::prefetched_gamemodels`] and
     /// [`Self::prefetched_glb_overrides`] were parsed, allowing CPU model caches to persist across
-    /// map switches on the same VFS (#111).
+    /// map switches on the same VFS.
     pub prefetched_models_vfs_sig: u64,
     /// Resolved offline initial entity states (positions, rotations, tag/train attachments,
     /// visibility) from BSP spawnflags and `maps/<map>.script` `spawn` blocks.
     pub script_initial_state: Option<Arc<super::map_script::MapScriptInitialState>>,
-    /// ETGold World render inputs when the current map is an `.egw` world (#58); [`Self::bsp`]
+    /// ETGold World render inputs when the current map is an `.egw` world; [`Self::bsp`]
     /// is then a geometry-free stand-in and [`Self::clip`] answers from the EGW collision.
     pub egw: Option<Arc<super::egw_world::EgwWorldAssets>>,
 }

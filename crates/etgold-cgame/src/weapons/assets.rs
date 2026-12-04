@@ -67,7 +67,6 @@ pub fn weap_file_path(id: WeaponId) -> Option<String> {
 /// Per-weapon sound overrides parsed from a `weapons/<name>.weap` `client { ... }` block.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WeaponAssetOverride {
-    /// `pickupSound`.
     pub pickup_sound: Option<String>,
     /// `flashSound` entries (primary fire; ET supports up to 4 variants).
     pub fire_sounds: Vec<String>,
@@ -75,35 +74,22 @@ pub struct WeaponAssetOverride {
     pub flash_echo_sounds: Vec<String>,
     /// `lastShotSound` entries (last round in clip; ET supports up to 4 variants).
     pub last_shot_sounds: Vec<String>,
-    /// `readySound`.
     pub ready_sound: Option<String>,
-    /// `firingSound`.
     pub firing_sound: Option<String>,
-    /// `overheatSound`.
     pub overheat_sound: Option<String>,
-    /// `reloadSound`.
     pub reload_sound: Option<String>,
-    /// `reloadFastSound`.
     pub reload_fast_sound: Option<String>,
-    /// `spinupSound`.
     pub spinup_sound: Option<String>,
-    /// `spindownSound`.
     pub spindown_sound: Option<String>,
-    /// `switchSound`.
     pub switch_sound: Option<String>,
-    /// `noAmmoSound`.
     pub no_ammo_sound: Option<String>,
-    /// `missileSound`.
     pub missile_sound: Option<String>,
-    /// `missileFallSound`.
     pub missile_fall_sound: Option<String>,
     /// `missileBouncingSound { <surface> ... }` per-[`SoundSurface`] bounce clips.
     pub missile_bouncing_sounds: [Vec<String>; W_MAX_SND_SURF],
     /// `impactSound { <surface> ... }` per-[`SoundSurface`] impact / explosion clips.
     pub impact_sounds: [Vec<String>; W_MAX_SND_SURF],
-    /// `impactSoundRange`.
     pub impact_sound_range: Option<i32>,
-    /// `impactSoundVolume`.
     pub impact_sound_volume: Option<i32>,
 }
 
