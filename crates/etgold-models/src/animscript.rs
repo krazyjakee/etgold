@@ -63,12 +63,10 @@ pub const MOVETYPE_NAMES: [&str; NUM_ANIM_MOVETYPES] = [
     "JUMPFORWARD",
     "MIDAIR",
 ];
-/// `NUM_ANIM_MOVETYPES`.
 pub const NUM_ANIM_MOVETYPES: usize = 29;
 
 /// `scriptAnimMoveTypes_t` values.
 pub mod movetype {
-    #![allow(missing_docs)]
     pub const UNUSED: usize = 0;
     pub const IDLE: usize = 1;
     pub const IDLECR: usize = 2;
@@ -126,12 +124,10 @@ pub const EVENT_NAMES: [&str; NUM_ANIM_EVENTTYPES] = [
     "NOPOWER",
     "ACTIVATE",
 ];
-/// `NUM_ANIM_EVENTTYPES`.
 pub const NUM_ANIM_EVENTTYPES: usize = 23;
 
 /// `scriptAnimEventTypes_t` values.
 pub mod event {
-    #![allow(missing_docs)]
     pub const PAIN: usize = 0;
     pub const DEATH: usize = 1;
     pub const FIREWEAPON: usize = 2;
@@ -152,17 +148,13 @@ pub mod event {
 /// Body parts (`animBodyPartsStr`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BodyPart {
-    /// `ANIM_BP_LEGS`.
     Legs = 1,
-    /// `ANIM_BP_TORSO`.
     Torso = 2,
-    /// `ANIM_BP_BOTH`.
     Both = 3,
 }
 
 /// Condition indices (`scriptAnimConditions_t`).
 pub mod cond {
-    #![allow(missing_docs)]
     pub const WEAPON: usize = 0;
     pub const ENEMY_POSITION: usize = 1;
     pub const ENEMY_WEAPON: usize = 2;
@@ -188,7 +180,6 @@ pub mod cond {
     pub const FAST_RELOAD: usize = 22;
     pub const LADDER_PEEK: usize = 23;
 }
-/// `NUM_ANIM_CONDITIONS`.
 pub const NUM_ANIM_CONDITIONS: usize = 24;
 
 /// Condition names (`animConditionsStr`).
@@ -221,7 +212,6 @@ pub const CONDITION_NAMES: [&str; NUM_ANIM_CONDITIONS] = [
 
 /// `MOUNTED_MG42` condition value.
 pub const MOUNTED_MG42: i32 = 1;
-/// `ANIM_BITFLAG_ZOOMING`.
 pub const ANIM_BITFLAG_ZOOMING: u32 = 0;
 
 /// ET:Legacy weapon pickup names (`BG_InitWeaponStrings`), indexed by `weapon_t`.
@@ -284,7 +274,6 @@ pub const WEAPON_PICKUP_NAMES: [&str; 56] = [
     "Airstrike",
 ];
 
-/// `WP_BINOCULARS`.
 pub const WP_BINOCULARS: i32 = 20;
 
 const POSITION_NAMES: &[&str] = &["** UNUSED **", "BEHIND", "INFRONT", "RIGHT", "LEFT"];

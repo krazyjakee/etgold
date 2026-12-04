@@ -31,6 +31,7 @@ pub mod snapshot;
 #[cfg(any(test, feature = "load-test-swarm"))]
 pub mod swarm;
 pub mod systeminfo;
+pub mod territory;
 pub mod transport;
 pub mod vehicle;
 
@@ -149,6 +150,16 @@ pub use systeminfo::{
     format_systeminfo_maps, invalid_game_dir, is_client_compatible, parse_etgold_userinfo,
     parse_semver, parse_systeminfo_maps, parse_systeminfo_profile, parse_systeminfo_view_limits,
     parse_userinfo_etgold, satisfies_etgold_min, sync_userinfo_cvars,
+};
+pub use territory::{
+    CS_TERRITORY_CAPPOINTS_BASE, CS_TERRITORY_END, CS_TERRITORY_LINKS_BASE, CS_TERRITORY_META,
+    CS_TERRITORY_REGIONS_BASE, GT_WOLF_CONQUEST, GT_WOLF_FRONTLINE, GT_WOLF_TERRITORY,
+    MAX_NATIVE_FIRETEAM_SIZE, MAX_NATIVE_FIRETEAMS_PER_TEAM, MAX_TERRITORY_CAPPOINT_SLOTS,
+    MAX_TERRITORY_CONFIGSTRING_BYTES, MAX_TERRITORY_LINK_SLOTS, MAX_TERRITORY_REGION_SLOTS,
+    NATIVE_FIRETEAM_NAMES_ALLIES, NATIVE_FIRETEAM_NAMES_AXIS, REGION_FLAG_ATTACKABLE_ALLIES,
+    REGION_FLAG_ATTACKABLE_AXIS, REGION_FLAG_CONTESTED, REGION_FLAG_CUT_OFF,
+    REGION_FLAG_FORWARD_SPAWN, REGION_FLAG_HQ_ALLIES, REGION_FLAG_HQ_AXIS, REGION_FLAG_RALLY_POINT,
+    TERRITORY_WIRE_VERSION, TerritoryMode, is_territory_configstring,
 };
 pub use transport::{
     DEFAULT_RECV_BUFFER_SIZE, DEFAULT_SEND_BUFFER_SIZE, MAX_BATCH_SIZE, SERVER_RECV_BUFFER_SIZE,

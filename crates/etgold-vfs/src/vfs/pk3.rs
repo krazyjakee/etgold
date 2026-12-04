@@ -59,7 +59,7 @@ fn file_read_at(file: &File, offset: u64, dst: &mut [u8]) -> std::io::Result<usi
 ///
 /// Cloning shares the single underlying OS file descriptor (zero extra FDs) and resets the
 /// read-ahead buffer to empty so pooled templates retain zero idle buffer memory while every
-/// concurrent `.pk3` entry read gets its own cursor and 8 KiB buffer without locking (#110).
+/// concurrent `.pk3` entry read gets its own cursor and 8 KiB buffer without locking.
 #[derive(Debug)]
 pub(super) struct PositionalFileReader {
     file: Arc<File>,
@@ -335,7 +335,7 @@ impl ArchivePool {
             id,
             OpenArchive {
                 // Cloning clears the transient read-ahead buffer so idle pooled handles retain
-                // zero buffer memory while sharing the parsed central directory and OS FD (#110).
+                // zero buffer memory while sharing the parsed central directory and OS FD.
                 archive: archive.clone(),
                 last_used,
             },
@@ -356,7 +356,7 @@ impl ArchivePool {
 
     /// Returns a lock-free cloned [`Pk3ZipArchive`] cursor sharing the archive's parsed central
     /// directory (`Arc`) and single OS file descriptor (`Arc<File>`), reopening lazily on a miss
-    /// and evicting the least-recently-used handle if the pool is at capacity (#110).
+    /// and evicting the least-recently-used handle if the pool is at capacity.
     pub(super) fn get_or_open(&self, pk3: &Pk3Layer) -> Result<Pk3ZipArchive, VfsError> {
         {
             let mut inner = self

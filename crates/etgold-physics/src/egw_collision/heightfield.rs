@@ -1,0 +1,809 @@
+//! Z-up heightfield tile collider, `max_z` mip-pyramid acceleration, and triangle-prism traces.
+
+#[cfg(test)]
+mod tests;
+mod triangle;
+
+use etgold_bsp::egw::EgwHeightfieldCutoutMask;
+use etgold_bsp::{EgwHeightfieldTile, EgwHeightfieldTileData};
+use glam::Vec3;
+
+use triangle::{position_test_heightfield_triangle, trace_through_heightfield_triangle};
+
+use super::brush::EgwTraceWork;
+use super::splat::EgwTileSplatLayers;
+use crate::clipmap::{ClipPlane, TraceResult};
+use crate::collision_world::dda_traverse_2d;
+use crate::contents::CONTENTS_SOLID;
+
+/// Solid depth below a heightfield tile's `min_z` treated as solid ground for `point_contents`
+/// and start-in-solid checks.
+const TERRAIN_THICKNESS: f32 = 128.0;
+
+/// Reduction factor per axis for each level of the heightfield coarse `max_z` mip-pyramid (`4×4`).
+const HF_MIP_FACTOR: usize = 4;
+
+/// Maximum number of coarse `max_z` mip levels built per heightfield tile (`4^4 = 256` quads/block).
+const HF_MAX_MIP_LEVELS: usize = 4;
+
+/// Paired heightfield tile metadata and decoded `EHF1` height samples for
+/// [`super::EgwCollisionWorld`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct EgwHeightfieldData {
+    /// Tile placement, world size, elevation bounds, and surface flags from [`etgold_bsp::EgwManifest`].
+    pub tile: EgwHeightfieldTile,
+    /// Decoded 16-bit height sample grid (`EHF1`).
+    pub data: EgwHeightfieldTileData,
+    /// Optional compact per-cell dominant splat-layer grid for per-layer `SURF_*` queries.
+    pub splat_layers: Option<EgwTileSplatLayers>,
+    /// Optional bit-packed per-cell cutout mask (`ECM1`) punching bunker/tunnel holes.
+    pub cutout_mask: Option<EgwHeightfieldCutoutMask>,
+}
+
+impl EgwHeightfieldData {
+    /// Construct a paired heightfield collision entry from tile metadata and decoded samples.
+    #[must_use]
+    pub fn new(tile: EgwHeightfieldTile, data: EgwHeightfieldTileData) -> Self {
+        Self {
+            tile,
+            data,
+            splat_layers: None,
+            cutout_mask: None,
+        }
+    }
+
+    /// Extract and attach dominant splat layers from a linear `Rgba8` splat image buffer.
+    ///
+    /// Invalid or empty buffers are ignored cleanly so collision falls back to
+    /// [`EgwHeightfieldTile::surface_flags`].
+    #[must_use]
+    pub fn with_rgba_splat(
+        mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        active_layers: usize,
+    ) -> Self {
+        self.splat_layers = EgwTileSplatLayers::from_rgba(width, height, rgba, active_layers);
+        self
+    }
+
+    /// Attach a bit-packed per-cell heightfield cutout mask (`ECM1`) so traces and
+    /// `point_contents` cleanly skip punched bunker/tunnel entrance cells.
+    #[must_use]
+    pub fn with_cutout_mask(mut self, cutout_mask: EgwHeightfieldCutoutMask) -> Self {
+        self.cutout_mask = (!cutout_mask.is_empty()).then_some(cutout_mask);
+        self
+    }
+
+    /// Decode and attach a binary `ECM1` cutout mask payload.
+    ///
+    /// Invalid, truncated, or all-solid payloads degrade cleanly to `None` without panicking.
+    #[must_use]
+    pub fn with_ecm1_cutout(mut self, bytes: &[u8]) -> Self {
+        self.cutout_mask = EgwHeightfieldCutoutMask::decode_ecm1(bytes)
+            .ok()
+            .filter(|m| !m.is_empty());
+        self
+    }
+}
+
+/// Single level of a coarse `max_z` mip-pyramid over a heightfield's quad grid.
+#[derive(Debug, Clone)]
+pub(super) struct MaxZMipLevel {
+    /// Fine quads covered per block along each axis (`4`, `16`, `64`, ...).
+    block_quads: usize,
+    /// Number of coarse blocks along X.
+    cols: usize,
+    /// Number of coarse blocks along Y.
+    rows: usize,
+    /// Row-major maximum elevation (`max_z`) across every vertex in each coarse block.
+    max_z: Vec<f32>,
+}
+
+/// Check whether quad `(cx, cy)` of a `(quad_w × quad_h)` tile is punched out in `mask`.
+#[inline]
+fn cell_is_cutout_in_mask(
+    mask: &EgwHeightfieldCutoutMask,
+    quad_w: usize,
+    quad_h: usize,
+    cx: usize,
+    cy: usize,
+) -> bool {
+    let mx_dim = mask.cells_x() as usize;
+    let my_dim = mask.cells_y() as usize;
+    if mx_dim == quad_w && my_dim == quad_h {
+        mask.is_cell_cutout(cx as u32, cy as u32)
+    } else if quad_w == 0 || quad_h == 0 {
+        false
+    } else {
+        let mx = ((cx as u64 * mx_dim as u64) / quad_w as u64) as u32;
+        let my = ((cy as u64 * my_dim as u64) / quad_h as u64) as u32;
+        mask.is_cell_cutout(mx, my)
+    }
+}
+
+/// Build a hierarchical `4×4` `max_z` mip-pyramid over `(width - 1) × (height - 1)` quads.
+fn build_max_z_pyramid(
+    width: usize,
+    height: usize,
+    data: &EgwHeightfieldTileData,
+    cutout_mask: Option<&EgwHeightfieldCutoutMask>,
+) -> Vec<MaxZMipLevel> {
+    let quad_w = width - 1;
+    let quad_h = height - 1;
+    if quad_w <= HF_MIP_FACTOR && quad_h <= HF_MIP_FACTOR {
+        return Vec::new();
+    }
+
+    let mut levels = Vec::new();
+
+    // Level 0: 4×4 quad blocks directly from decoded height samples (skipping cutout holes).
+    let cols0 = quad_w.div_ceil(HF_MIP_FACTOR);
+    let rows0 = quad_h.div_ceil(HF_MIP_FACTOR);
+    let mut max_z0 = Vec::with_capacity(cols0 * rows0);
+    for br in 0..rows0 {
+        let gy0 = br * HF_MIP_FACTOR;
+        let gy1 = (gy0 + HF_MIP_FACTOR).min(quad_h);
+        for bc in 0..cols0 {
+            let gx0 = bc * HF_MIP_FACTOR;
+            let gx1 = (gx0 + HF_MIP_FACTOR).min(quad_w);
+            let mut m = f32::NEG_INFINITY;
+            if let Some(mask) = cutout_mask {
+                for gy in gy0..gy1 {
+                    for gx in gx0..gx1 {
+                        if cell_is_cutout_in_mask(mask, quad_w, quad_h, gx, gy) {
+                            continue;
+                        }
+                        m = m
+                            .max(data.grid_height(gx, gy))
+                            .max(data.grid_height(gx + 1, gy))
+                            .max(data.grid_height(gx, gy + 1))
+                            .max(data.grid_height(gx + 1, gy + 1));
+                    }
+                }
+            } else {
+                for gy in gy0..=gy1 {
+                    for gx in gx0..=gx1 {
+                        m = m.max(data.grid_height(gx, gy));
+                    }
+                }
+            }
+            max_z0.push(m);
+        }
+    }
+    levels.push(MaxZMipLevel {
+        block_quads: HF_MIP_FACTOR,
+        cols: cols0,
+        rows: rows0,
+        max_z: max_z0,
+    });
+
+    // Higher mip levels reduce the previous level by 4×4 blocks.
+    while levels.len() < HF_MAX_MIP_LEVELS {
+        let Some(prev) = levels.last() else {
+            break;
+        };
+        if prev.cols <= HF_MIP_FACTOR && prev.rows <= HF_MIP_FACTOR {
+            break;
+        }
+        let cols = prev.cols.div_ceil(HF_MIP_FACTOR);
+        let rows = prev.rows.div_ceil(HF_MIP_FACTOR);
+        let block_quads = prev.block_quads.saturating_mul(HF_MIP_FACTOR);
+        let mut max_z = Vec::with_capacity(cols * rows);
+        for br in 0..rows {
+            let pr0 = br * HF_MIP_FACTOR;
+            let pr1 = (pr0 + HF_MIP_FACTOR).min(prev.rows);
+            for bc in 0..cols {
+                let pc0 = bc * HF_MIP_FACTOR;
+                let pc1 = (pc0 + HF_MIP_FACTOR).min(prev.cols);
+                let mut m = f32::NEG_INFINITY;
+                for pr in pr0..pr1 {
+                    let row_base = pr * prev.cols;
+                    for pc in pc0..pc1 {
+                        m = m.max(prev.max_z[row_base + pc]);
+                    }
+                }
+                max_z.push(m);
+            }
+        }
+        levels.push(MaxZMipLevel {
+            block_quads,
+            cols,
+            rows,
+            max_z,
+        });
+    }
+
+    levels
+}
+
+/// Minimum Z reached by the swept box bottom while its XY footprint overlaps
+/// `[min_x, max_x] × [min_y, max_y]` within `t in [0.0, max_frac]`, or `None` if disjoint.
+#[inline]
+fn ray_min_z_in_xy_box(
+    tw: &EgwTraceWork,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    max_frac: f32,
+) -> Option<f32> {
+    let mut t0 = 0.0_f32;
+    let mut t1 = max_frac.clamp(0.0, 1.0);
+
+    let dx = tw.end.x - tw.start.x;
+    let ex_min_x = min_x - tw.half_ext.x;
+    let ex_max_x = max_x + tw.half_ext.x;
+    if dx.abs() <= 1e-12 {
+        if !(ex_min_x..=ex_max_x).contains(&tw.start.x) {
+            return None;
+        }
+    } else {
+        let inv = 1.0 / dx;
+        let a = (ex_min_x - tw.start.x) * inv;
+        let b = (ex_max_x - tw.start.x) * inv;
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        t0 = t0.max(lo);
+        t1 = t1.min(hi);
+        if t0 > t1 + 1e-6 {
+            return None;
+        }
+    }
+
+    let dy = tw.end.y - tw.start.y;
+    let ex_min_y = min_y - tw.half_ext.y;
+    let ex_max_y = max_y + tw.half_ext.y;
+    if dy.abs() <= 1e-12 {
+        if !(ex_min_y..=ex_max_y).contains(&tw.start.y) {
+            return None;
+        }
+    } else {
+        let inv = 1.0 / dy;
+        let a = (ex_min_y - tw.start.y) * inv;
+        let b = (ex_max_y - tw.start.y) * inv;
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        t0 = t0.max(lo);
+        t1 = t1.min(hi);
+        if t0 > t1 + 1e-6 {
+            return None;
+        }
+    }
+
+    let dz = tw.end.z - tw.start.z;
+    let z_a = tw.start.z + t0.min(t1) * dz;
+    let z_b = tw.start.z + t1.max(t0) * dz;
+    Some(z_a.min(z_b) - tw.half_ext.z)
+}
+
+/// Precomputed Z-up heightfield tile collider.
+#[derive(Debug, Clone)]
+pub(super) struct EgwHeightfieldCollider {
+    pub(super) min_x: f32,
+    pub(super) min_y: f32,
+    pub(super) max_x: f32,
+    pub(super) max_y: f32,
+    max_z: f32,
+    bottom_z: f32,
+    cell_dx: f32,
+    cell_dy: f32,
+    inv_cell_dx: f32,
+    inv_cell_dy: f32,
+    inv_tile_size: f32,
+    /// Unit outward XY diagonal normal for Triangle A `(v00, v10, v11)` (`(-cell_dy, cell_dx, 0)`).
+    /// Triangle B `(v00, v11, v01)` uses `-diag_a_normal`.
+    diag_a_normal: Vec3,
+    /// Precomputed [`ClipPlane::signbits`] for `diag_a_normal`.
+    diag_a_signbits: u8,
+    /// Precomputed [`ClipPlane::signbits`] for `-diag_a_normal`.
+    diag_b_signbits: u8,
+    width: usize,
+    height: usize,
+    surface_flags: u32,
+    layer_surface_flags: Vec<u32>,
+    pub(super) splat_layers: Option<EgwTileSplatLayers>,
+    cutout_mask: Option<EgwHeightfieldCutoutMask>,
+    pub(super) mip_levels: Vec<MaxZMipLevel>,
+    data: EgwHeightfieldTileData,
+}
+
+impl EgwHeightfieldCollider {
+    pub(super) fn from_entry_with_layer_flags(
+        entry: EgwHeightfieldData,
+        layer_surface_flags: Vec<u32>,
+    ) -> Option<Self> {
+        let width = entry.data.width as usize;
+        let height = entry.data.height as usize;
+        let sample_count = width.checked_mul(height)?;
+        if width < 2
+            || height < 2
+            || entry.data.samples.len() < sample_count
+            || !entry.tile.tile_size.is_finite()
+            || entry.tile.tile_size <= 0.0
+            || !entry.tile.origin_xy[0].is_finite()
+            || !entry.tile.origin_xy[1].is_finite()
+            || !entry.data.min_z.is_finite()
+            || !entry.data.max_z.is_finite()
+            || entry.data.min_z > entry.data.max_z
+        {
+            return None;
+        }
+
+        let min_x = entry.tile.origin_xy[0];
+        let min_y = entry.tile.origin_xy[1];
+        let max_x = min_x + entry.tile.tile_size;
+        let max_y = min_y + entry.tile.tile_size;
+        let min_z = entry.data.min_z.min(entry.tile.min_z);
+        let max_z = entry.data.max_z.max(entry.tile.max_z);
+        let cell_dx = entry.tile.tile_size / (width - 1) as f32;
+        let cell_dy = entry.tile.tile_size / (height - 1) as f32;
+        let diag_len = f64::from(cell_dx).hypot(f64::from(cell_dy));
+        if !diag_len.is_finite() || diag_len <= 0.0 {
+            return None;
+        }
+        let diag_a_normal = Vec3::new(
+            (-f64::from(cell_dy) / diag_len) as f32,
+            (f64::from(cell_dx) / diag_len) as f32,
+            0.0,
+        );
+        if !diag_a_normal.is_finite() || diag_a_normal == Vec3::ZERO {
+            return None;
+        }
+        let diag_a_signbits = ClipPlane::new(diag_a_normal, 0.0).signbits;
+        let diag_b_signbits = ClipPlane::new(-diag_a_normal, 0.0).signbits;
+        let cutout_mask = entry.cutout_mask.filter(|m| !m.is_empty());
+        let mip_levels = build_max_z_pyramid(width, height, &entry.data, cutout_mask.as_ref());
+
+        Some(Self {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+            max_z,
+            bottom_z: min_z - TERRAIN_THICKNESS,
+            cell_dx,
+            cell_dy,
+            inv_cell_dx: 1.0 / cell_dx,
+            inv_cell_dy: 1.0 / cell_dy,
+            inv_tile_size: 1.0 / entry.tile.tile_size,
+            diag_a_normal,
+            diag_a_signbits,
+            diag_b_signbits,
+            width,
+            height,
+            surface_flags: entry.tile.surface_flags,
+            layer_surface_flags,
+            splat_layers: entry.splat_layers,
+            cutout_mask,
+            mip_levels,
+            data: entry.data,
+        })
+    }
+
+    #[inline]
+    fn is_cell_cutout(&self, cx: usize, cy: usize) -> bool {
+        self.cutout_mask.as_ref().is_some_and(|mask| {
+            cell_is_cutout_in_mask(mask, self.width - 1, self.height - 1, cx, cy)
+        })
+    }
+
+    #[inline]
+    pub(super) fn is_xy_cutout(&self, px: f32, py: f32) -> bool {
+        if self.cutout_mask.is_none() {
+            return false;
+        }
+        let max_cx = self.width - 2;
+        let max_cy = self.height - 2;
+        let gx_f = ((px - self.min_x) * self.inv_cell_dx).clamp(0.0, (self.width - 1) as f32);
+        let gy_f = ((py - self.min_y) * self.inv_cell_dy).clamp(0.0, (self.height - 1) as f32);
+        let cx = (gx_f.floor() as usize).min(max_cx);
+        let cy = (gy_f.floor() as usize).min(max_cy);
+        self.is_cell_cutout(cx, cy)
+    }
+
+    #[inline]
+    fn has_per_layer_surface_flags(&self) -> bool {
+        self.splat_layers.is_some() && !self.layer_surface_flags.is_empty()
+    }
+
+    /// O(1) lookup of the terrain `SURF_*` flags at world XY `(px, py)`.
+    #[inline]
+    pub(super) fn surface_flags_at_xy(&self, px: f32, py: f32) -> u32 {
+        if let Some(splat) = &self.splat_layers
+            && !self.layer_surface_flags.is_empty()
+        {
+            let u = (px - self.min_x) * self.inv_tile_size;
+            let v = (py - self.min_y) * self.inv_tile_size;
+            let layer = usize::from(splat.layer_at_uv(u, v));
+            if let Some(&flags) = self.layer_surface_flags.get(layer) {
+                return flags;
+            }
+        }
+        self.surface_flags
+    }
+
+    /// Build the 5 unique XY domain/bevel planes for Triangle A `(v00, v10, v11)`:
+    /// the 4 axial quad bounds (`-X`, `+X`, `-Y`, `+Y`) plus the precomputed diagonal plane.
+    #[inline]
+    fn quad_xy_planes_a(&self, v00: Vec3, v11: Vec3) -> [ClipPlane; 5] {
+        let diag_dist = self.diag_a_normal.x * v00.x + self.diag_a_normal.y * v00.y;
+        [
+            ClipPlane {
+                normal: Vec3::NEG_X,
+                dist: -v00.x,
+                plane_type: 3,
+                signbits: 1,
+            },
+            ClipPlane {
+                normal: Vec3::X,
+                dist: v11.x,
+                plane_type: 0,
+                signbits: 0,
+            },
+            ClipPlane {
+                normal: Vec3::NEG_Y,
+                dist: -v00.y,
+                plane_type: 3,
+                signbits: 2,
+            },
+            ClipPlane {
+                normal: Vec3::Y,
+                dist: v11.y,
+                plane_type: 1,
+                signbits: 0,
+            },
+            ClipPlane {
+                normal: self.diag_a_normal,
+                dist: diag_dist,
+                plane_type: 3,
+                signbits: self.diag_a_signbits,
+            },
+        ]
+    }
+
+    /// Outward XY diagonal plane for Triangle B `(v00, v11, v01)` (negation of Triangle A's).
+    #[inline]
+    fn diag_b_plane(&self, diag_a_dist: f32) -> ClipPlane {
+        ClipPlane {
+            normal: -self.diag_a_normal,
+            dist: -diag_a_dist,
+            plane_type: 3,
+            signbits: self.diag_b_signbits,
+        }
+    }
+
+    #[inline]
+    fn vertex(&self, gx: usize, gy: usize) -> Vec3 {
+        Vec3::new(
+            self.min_x + (gx as f32) * self.cell_dx,
+            self.min_y + (gy as f32) * self.cell_dy,
+            self.data.grid_height(gx, gy),
+        )
+    }
+
+    /// Exact triangulated surface height at world `(px, py)` matching the `v00 -> v11` quad split.
+    fn triangle_height_at(&self, px: f32, py: f32) -> Option<f32> {
+        if !(self.min_x..=self.max_x).contains(&px) || !(self.min_y..=self.max_y).contains(&py) {
+            return None;
+        }
+        let max_cx = self.width - 2;
+        let max_cy = self.height - 2;
+        let gx_f = ((px - self.min_x) * self.inv_cell_dx).clamp(0.0, (self.width - 1) as f32);
+        let gy_f = ((py - self.min_y) * self.inv_cell_dy).clamp(0.0, (self.height - 1) as f32);
+
+        let cx = (gx_f.floor() as usize).min(max_cx);
+        let cy = (gy_f.floor() as usize).min(max_cy);
+        if self.is_cell_cutout(cx, cy) {
+            return None;
+        }
+        let fx = (gx_f - cx as f32).clamp(0.0, 1.0);
+        let fy = (gy_f - cy as f32).clamp(0.0, 1.0);
+
+        let z00 = self.data.grid_height(cx, cy);
+        let z10 = self.data.grid_height(cx + 1, cy);
+        let z01 = self.data.grid_height(cx, cy + 1);
+        let z11 = self.data.grid_height(cx + 1, cy + 1);
+
+        let z = if fx >= fy {
+            // Triangle A: (v00, v10, v11)
+            z00 + fx * (z10 - z00) + fy * (z11 - z10)
+        } else {
+            // Triangle B: (v00, v11, v01)
+            z00 + fy * (z01 - z00) + fx * (z11 - z01)
+        };
+        Some(z)
+    }
+
+    pub(super) fn point_contents(&self, point: Vec3) -> u32 {
+        if point.z > self.max_z || point.z < self.bottom_z {
+            return 0;
+        }
+        if let Some(surface_z) = self.triangle_height_at(point.x, point.y)
+            && point.z <= surface_z
+        {
+            return CONTENTS_SOLID;
+        }
+        0
+    }
+
+    fn overlapping_cell_range(
+        &self,
+        bounds_mins: Vec3,
+        bounds_maxs: Vec3,
+    ) -> Option<(usize, usize, usize, usize)> {
+        if bounds_maxs.x < self.min_x
+            || bounds_mins.x > self.max_x
+            || bounds_maxs.y < self.min_y
+            || bounds_mins.y > self.max_y
+            || bounds_maxs.z < self.bottom_z
+            || bounds_mins.z > self.max_z
+        {
+            return None;
+        }
+        let max_cx = (self.width - 2) as f32;
+        let max_cy = (self.height - 2) as f32;
+        let cx0 = ((bounds_mins.x - self.min_x) * self.inv_cell_dx)
+            .floor()
+            .clamp(0.0, max_cx) as usize;
+        let cx1 = ((bounds_maxs.x - self.min_x) * self.inv_cell_dx)
+            .floor()
+            .clamp(0.0, max_cx) as usize;
+        let cy0 = ((bounds_mins.y - self.min_y) * self.inv_cell_dy)
+            .floor()
+            .clamp(0.0, max_cy) as usize;
+        let cy1 = ((bounds_maxs.y - self.min_y) * self.inv_cell_dy)
+            .floor()
+            .clamp(0.0, max_cy) as usize;
+        Some((cx0, cx1, cy0, cy1))
+    }
+
+    pub(super) fn trace(&self, tw: &EgwTraceWork, trace: &mut TraceResult) {
+        if (CONTENTS_SOLID & tw.brush_mask) == 0 || !tw.start.is_finite() || !tw.end.is_finite() {
+            return;
+        }
+        if tw.bounds_maxs.x < self.min_x
+            || tw.bounds_mins.x > self.max_x
+            || tw.bounds_maxs.y < self.min_y
+            || tw.bounds_mins.y > self.max_y
+            || tw.bounds_maxs.z < self.bottom_z
+            || tw.bounds_mins.z > self.max_z
+        {
+            return;
+        }
+
+        let prev_frac = trace.fraction;
+        if let Some(top_idx) = self.mip_levels.len().checked_sub(1) {
+            let top = &self.mip_levels[top_idx];
+            self.trace_mip_region(top_idx, 0, top.cols, 0, top.rows, tw, trace);
+        } else {
+            self.trace_fine_region(0, self.width - 1, 0, self.height - 1, tw, trace);
+        }
+        if trace.fraction < prev_frac && self.has_per_layer_surface_flags() {
+            let hit_x = tw.start.x + (tw.end.x - tw.start.x) * trace.fraction;
+            let hit_y = tw.start.y + (tw.end.y - tw.start.y) * trace.fraction;
+            trace.surface_flags = self.surface_flags_at_xy(hit_x, hit_y);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trace_mip_region(
+        &self,
+        level_idx: usize,
+        c0: usize,
+        c1: usize,
+        r0: usize,
+        r1: usize,
+        tw: &EgwTraceWork,
+        trace: &mut TraceResult,
+    ) {
+        let level = &self.mip_levels[level_idx];
+        let sub_cols = c1.saturating_sub(c0);
+        let sub_rows = r1.saturating_sub(r0);
+        if sub_cols == 0 || sub_rows == 0 {
+            return;
+        }
+
+        let block_quads = level.block_quads;
+        let block_quads_f = block_quads as f32;
+        let blk_dx = self.cell_dx * block_quads_f;
+        let blk_dy = self.cell_dy * block_quads_f;
+        let inv_blk_dx = self.inv_cell_dx / block_quads_f;
+        let inv_blk_dy = self.inv_cell_dy / block_quads_f;
+        let origin_x = self.min_x + (c0 * block_quads) as f32 * self.cell_dx;
+        let origin_y = self.min_y + (r0 * block_quads) as f32 * self.cell_dy;
+
+        dda_traverse_2d(
+            origin_x,
+            origin_y,
+            inv_blk_dx,
+            inv_blk_dy,
+            sub_cols,
+            sub_rows,
+            tw.start.x,
+            tw.start.y,
+            tw.end.x,
+            tw.end.y,
+            tw.half_ext.x,
+            tw.half_ext.y,
+            trace.fraction,
+            |lc, lr| {
+                let bc = c0 + lc;
+                let br = r0 + lr;
+                let block_max_z = level.max_z[br * level.cols + bc];
+                if tw.bounds_mins.z > block_max_z {
+                    return trace.fraction;
+                }
+                let bmin_x = self.min_x + (bc * block_quads) as f32 * self.cell_dx;
+                let bmax_x = (bmin_x + blk_dx).min(self.max_x);
+                let bmin_y = self.min_y + (br * block_quads) as f32 * self.cell_dy;
+                let bmax_y = (bmin_y + blk_dy).min(self.max_y);
+                let Some(min_z) =
+                    ray_min_z_in_xy_box(tw, bmin_x, bmin_y, bmax_x, bmax_y, trace.fraction)
+                else {
+                    return trace.fraction;
+                };
+                if min_z > block_max_z {
+                    return trace.fraction;
+                }
+
+                if level_idx == 0 {
+                    let qc0 = bc * block_quads;
+                    let qc1 = (qc0 + block_quads).min(self.width - 1);
+                    let qr0 = br * block_quads;
+                    let qr1 = (qr0 + block_quads).min(self.height - 1);
+                    self.trace_fine_region(qc0, qc1, qr0, qr1, tw, trace);
+                } else {
+                    let child = &self.mip_levels[level_idx - 1];
+                    let cc0 = bc * HF_MIP_FACTOR;
+                    let cc1 = (cc0 + HF_MIP_FACTOR).min(child.cols);
+                    let cr0 = br * HF_MIP_FACTOR;
+                    let cr1 = (cr0 + HF_MIP_FACTOR).min(child.rows);
+                    self.trace_mip_region(level_idx - 1, cc0, cc1, cr0, cr1, tw, trace);
+                }
+
+                if trace.fraction == 0.0 {
+                    -1.0
+                } else {
+                    trace.fraction
+                }
+            },
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trace_fine_region(
+        &self,
+        qc0: usize,
+        qc1: usize,
+        qr0: usize,
+        qr1: usize,
+        tw: &EgwTraceWork,
+        trace: &mut TraceResult,
+    ) {
+        let sub_cols = qc1.saturating_sub(qc0);
+        let sub_rows = qr1.saturating_sub(qr0);
+        if sub_cols == 0 || sub_rows == 0 {
+            return;
+        }
+        let origin_x = self.min_x + (qc0 as f32) * self.cell_dx;
+        let origin_y = self.min_y + (qr0 as f32) * self.cell_dy;
+
+        dda_traverse_2d(
+            origin_x,
+            origin_y,
+            self.inv_cell_dx,
+            self.inv_cell_dy,
+            sub_cols,
+            sub_rows,
+            tw.start.x,
+            tw.start.y,
+            tw.end.x,
+            tw.end.y,
+            tw.half_ext.x,
+            tw.half_ext.y,
+            trace.fraction,
+            |lc, lr| {
+                let cx = qc0 + lc;
+                let cy = qr0 + lr;
+                if self.is_cell_cutout(cx, cy) {
+                    return trace.fraction;
+                }
+                let v00 = self.vertex(cx, cy);
+                let v10 = self.vertex(cx + 1, cy);
+                let v01 = self.vertex(cx, cy + 1);
+                let v11 = self.vertex(cx + 1, cy + 1);
+
+                let quad_max_z = v00.z.max(v10.z).max(v01.z).max(v11.z);
+                if tw.bounds_mins.z > quad_max_z {
+                    return trace.fraction;
+                }
+
+                let mut xy_planes = self.quad_xy_planes_a(v00, v11);
+                trace_through_heightfield_triangle(
+                    v00,
+                    v10,
+                    v11,
+                    self.bottom_z,
+                    self.surface_flags,
+                    &xy_planes,
+                    tw,
+                    trace,
+                );
+                if trace.fraction == 0.0 {
+                    return -1.0;
+                }
+                xy_planes[4] = self.diag_b_plane(xy_planes[4].dist);
+                trace_through_heightfield_triangle(
+                    v00,
+                    v11,
+                    v01,
+                    self.bottom_z,
+                    self.surface_flags,
+                    &xy_planes,
+                    tw,
+                    trace,
+                );
+                if trace.fraction == 0.0 {
+                    -1.0
+                } else {
+                    trace.fraction
+                }
+            },
+        );
+    }
+
+    pub(super) fn position_test(&self, tw: &EgwTraceWork, trace: &mut TraceResult) {
+        if (CONTENTS_SOLID & tw.brush_mask) == 0 {
+            return;
+        }
+        let Some((cx0, cx1, cy0, cy1)) =
+            self.overlapping_cell_range(tw.bounds_mins, tw.bounds_maxs)
+        else {
+            return;
+        };
+
+        for cy in cy0..=cy1 {
+            for cx in cx0..=cx1 {
+                if self.is_cell_cutout(cx, cy) {
+                    continue;
+                }
+                let v00 = self.vertex(cx, cy);
+                let v10 = self.vertex(cx + 1, cy);
+                let v01 = self.vertex(cx, cy + 1);
+                let v11 = self.vertex(cx + 1, cy + 1);
+
+                let quad_max_z = v00.z.max(v10.z).max(v01.z).max(v11.z);
+                if tw.bounds_mins.z > quad_max_z {
+                    continue;
+                }
+
+                let mut xy_planes = self.quad_xy_planes_a(v00, v11);
+                position_test_heightfield_triangle(
+                    v00,
+                    v10,
+                    v11,
+                    self.bottom_z,
+                    &xy_planes,
+                    tw,
+                    trace,
+                );
+                if trace.all_solid {
+                    return;
+                }
+                xy_planes[4] = self.diag_b_plane(xy_planes[4].dist);
+                position_test_heightfield_triangle(
+                    v00,
+                    v11,
+                    v01,
+                    self.bottom_z,
+                    &xy_planes,
+                    tw,
+                    trace,
+                );
+                if trace.all_solid {
+                    return;
+                }
+            }
+        }
+    }
+}

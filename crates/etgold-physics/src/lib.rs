@@ -53,7 +53,8 @@ pub use clipmap::{
     vanilla_patch_planes_for_server,
 };
 pub use collision_world::{
-    CollisionWorld, IbspCollisionWorld, LinkedEntity, MAX_AREA_PORTALS, MAX_MAP_AREA_BYTES,
+    CollisionWorld, CollisionWorldPmoveAdapter, IbspCollisionWorld, LinkedEntity, MAX_AREA_PORTALS,
+    MAX_MAP_AREA_BYTES,
 };
 pub use contents::{
     CONTENTS_AREAPORTAL, CONTENTS_BODY, CONTENTS_CLUSTERPORTAL, CONTENTS_CORPSE, CONTENTS_DETAIL,

@@ -2,108 +2,27 @@
 
 use super::{MAX_WEAPON_SOUNDS, WeaponParseDiagnostic, opt_model};
 use crate::error::ModelError;
-
-pub(super) struct Token {
-    pub(super) text: String,
-    pub(super) line: usize,
-    pub(super) quoted: bool,
-}
-
-impl Token {
-    pub(super) fn is_open(&self) -> bool {
-        !self.quoted && self.text == "{"
-    }
-
-    pub(super) fn is_close(&self) -> bool {
-        !self.quoted && self.text == "}"
-    }
-
-    pub(super) fn is_brace(&self) -> bool {
-        !self.quoted && (self.text == "{" || self.text == "}")
-    }
-}
+pub(super) use crate::types::ComToken as Token;
+use crate::types::tokenize_com;
 
 /// `COM_Parse`-style tokens (whitespace separated, standalone `{`/`}`, `//` and `/* */` comments,
 /// quoted strings).
-pub(super) fn tokenize(text: &str) -> Vec<Token> {
-    let b = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    let mut line = 1;
-    while i < b.len() {
-        let c = b[i];
-        if c == b'\n' {
-            line += 1;
-            i += 1;
-        } else if c <= b' ' {
-            i += 1;
-        } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
-            while i < b.len() && b[i] != b'\n' {
-                i += 1;
-            }
-        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
-            i += 2;
-            while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
-                if b[i] == b'\n' {
-                    line += 1;
-                }
-                i += 1;
-            }
-            i = (i + 2).min(b.len());
-        } else if c == b'{' || c == b'}' {
-            out.push(Token {
-                text: String::from(c as char),
-                line,
-                quoted: false,
-            });
-            i += 1;
-        } else if c == b'"' {
-            let start = i + 1;
-            i += 1;
-            while i < b.len() && b[i] != b'"' && b[i] != b'\n' {
-                i += 1;
-            }
-            out.push(Token {
-                text: String::from_utf8_lossy(&b[start..i]).into_owned(),
-                line,
-                quoted: true,
-            });
-            if i < b.len() && b[i] == b'"' {
-                i += 1;
-            }
-        } else {
-            let start = i;
-            while i < b.len()
-                && b[i] > b' '
-                && b[i] != b'{'
-                && b[i] != b'}'
-                && b[i] != b'"'
-                && !(b[i] == b'/' && matches!(b.get(i + 1), Some(b'/' | b'*')))
-            {
-                i += 1;
-            }
-            out.push(Token {
-                text: String::from_utf8_lossy(&b[start..i]).into_owned(),
-                line,
-                quoted: false,
-            });
-        }
-    }
-    out
+pub(super) fn tokenize(text: &str) -> Vec<Token<'_>> {
+    tokenize_com(text, true)
 }
 
-pub(super) struct Tokens {
-    pub(super) toks: Vec<Token>,
+pub(super) struct Tokens<'a> {
+    pub(super) toks: Vec<Token<'a>>,
     pub(super) pos: usize,
     pub(super) diagnostics: Vec<WeaponParseDiagnostic>,
 }
 
-impl Tokens {
-    pub(super) fn peek(&self) -> Option<&Token> {
+impl<'a> Tokens<'a> {
+    pub(super) fn peek(&self) -> Option<&Token<'a>> {
         self.toks.get(self.pos)
     }
 
-    pub(super) fn next(&mut self) -> Option<&Token> {
+    pub(super) fn next(&mut self) -> Option<&Token<'a>> {
         let tok = self.toks.get(self.pos)?;
         self.pos += 1;
         Some(tok)
@@ -155,7 +74,7 @@ impl Tokens {
             self.warn(key_line, format!("expected value after '{key}'"));
             return None;
         }
-        let s = tok.text.clone();
+        let s = tok.text.to_owned();
         self.pos += 1;
         Some(s)
     }
@@ -184,7 +103,7 @@ impl Tokens {
             return Some(v);
         }
         let tok_line = tok.line;
-        let tok_text = tok.text.clone();
+        let tok_text = tok.text;
         let next_numeric_on_line = self
             .toks
             .get(self.pos + 1)
@@ -229,7 +148,7 @@ impl Tokens {
             return Some(v);
         }
         let tok_line = tok.line;
-        let tok_text = tok.text.clone();
+        let tok_text = tok.text;
         self.pos += 1;
         self.warn(
             tok_line,
@@ -278,7 +197,7 @@ impl Tokens {
             self.warn(key_line, format!("expected value after '{key}'"));
             return Vec::new();
         }
-        let first_text = first.text.clone();
+        let first_text = first.text;
         let first_line = first.line;
         let first_quoted = first.quoted;
         self.pos += 1;
@@ -311,7 +230,7 @@ impl Tokens {
                 .map(|i| format!("{prefix}{i}.wav"))
                 .collect();
         }
-        opt_model(first_text).into_iter().collect()
+        opt_model(first_text.to_owned()).into_iter().collect()
     }
 
     pub(super) fn skip_braced_block(&mut self) -> Result<(), ModelError> {

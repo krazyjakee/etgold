@@ -178,7 +178,7 @@ fn normalize_asset_path(path: &str) -> String {
 
 /// Cached parsed `.anim` group + `.script` bundle shared across characters that reference the
 /// same animation group and script (`human_base.anim` + `human_base.script`), avoiding redundant
-/// parsing across all stock classes (#122).
+/// parsing across all stock classes.
 #[derive(Debug, Clone)]
 struct CachedAnimBundle {
     animations: CharacterAnimations,
@@ -218,7 +218,7 @@ fn move_speed_cache_key(
 
 /// Shared CPU asset cache for [`LoadedCharacter::load_from_vfs_with_skeletons`]: deduplicates
 /// `.mdx` skeletons, `.mdm` bodies, `.md3`/`.mdc` heads & accessories, `.skin` files, parsed
-/// `.anim`/`.script` bundles, and `calc_move_speeds()` results by normalized VFS path (#122).
+/// `.anim`/`.script` bundles, and `calc_move_speeds()` results by normalized VFS path.
 #[derive(Debug, Clone, Default)]
 pub struct SkeletonCache {
     skeletons: HashMap<String, Option<Arc<MdxSkeleton>>>,
@@ -417,7 +417,7 @@ impl LoadedCharacter {
 
     /// [`Self::load_from_vfs`] resolving `.mdx` skeletons, `.mdm`/`.md3` models, `.skin` files,
     /// `.anim`/`.script` bundles, and `calc_move_speeds()` through a shared [`SkeletonCache`] so
-    /// characters sharing assets parse them once per normalized VFS path (#122).
+    /// characters sharing assets parse them once per normalized VFS path.
     pub fn load_from_vfs_with_skeletons(
         vfs: &Vfs,
         char_path: &str,

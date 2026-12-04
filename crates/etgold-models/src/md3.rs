@@ -282,7 +282,7 @@ impl Md3Model {
     /// Mirrors ET:Legacy `RE_RegisterModel` (`tr_model.c`, "try MD3 first (changed order for
     /// 2.76)"): for `.md3`/`.mdc` paths the `.md3` sibling is always tried first and the `.mdc`
     /// second, whichever extension was requested, so a pk3 shipping `foo.md3` overrides a stock
-    /// `foo.mdc` (#29). Whichever is found is decoded by its magic number; when neither exists
+    /// `foo.mdc`. Whichever is found is decoded by its magic number; when neither exists
     /// the error names the requested path.
     pub fn load_from_vfs(vfs: &Vfs, path: &str) -> Result<Self, ModelError> {
         let bytes = match mesh_path_candidates(path) {
