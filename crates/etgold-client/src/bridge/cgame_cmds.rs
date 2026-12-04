@@ -492,6 +492,7 @@ pub fn closest_spawn_point(
 }
 
 /// `Update` (after the command buffer): resolves cgame-local commands into server commands.
+#[allow(clippy::too_many_arguments)]
 pub fn handle_cgame_commands_system(
     mut reader: MessageReader<LocalCommandEvent>,
     session: Res<ClientGameSession>,
@@ -500,18 +501,23 @@ pub fn handle_cgame_commands_system(
     mut overlays: ResMut<UiOverlays>,
     cvars: Option<Res<CvarStore>>,
     mut cached_spawns: Local<Vec<(u8, String)>>,
+    mut last_spawn_rev: Local<Option<(i32, i32, usize)>>,
 ) {
     if session.is_changed() {
-        let spawns = &session.cgame.state.spawn_points;
-        let changed = spawns.len() != cached_spawns.len()
-            || spawns
-                .values()
-                .zip(cached_spawns.iter())
-                .any(|(s, (id, name))| s.index != *id || s.name != *name);
-        if changed {
-            cached_spawns.clear();
-            cached_spawns.extend(spawns.values().map(|s| (s.index, s.name.clone())));
-            publish_spawn_points(&cached_spawns);
+        let net_rev = super::viewmodels::server_packet_revision(&session);
+        if net_rev.is_none() || *last_spawn_rev != net_rev {
+            *last_spawn_rev = net_rev;
+            let spawns = &session.cgame.state.spawn_points;
+            let changed = spawns.len() != cached_spawns.len()
+                || spawns
+                    .values()
+                    .zip(cached_spawns.iter())
+                    .any(|(s, (id, name))| s.index != *id || s.name != *name);
+            if changed {
+                cached_spawns.clear();
+                cached_spawns.extend(spawns.values().map(|s| (s.index, s.name.clone())));
+                publish_spawn_points(&cached_spawns);
+            }
         }
     }
     let state = &session.cgame.state;

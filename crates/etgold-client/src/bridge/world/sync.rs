@@ -44,8 +44,9 @@ use super::spawn::spawn_visual;
 use super::tags::{TagAttachCtx, resolve_tag_attachment};
 use super::{
     CONSTRUCTION_SHADER, ET_AAGUN, ET_ALARMBOX, ET_CONSTRUCTIBLE_MARKER, ET_EXPLOSIVE,
-    ET_GAMEMODEL, ET_GENERAL, ET_MG42_BARREL, ET_MOVER, ET_PLAYER, EntityVisualKind, LiveEntity,
-    LiveWorld, STATE_UNDERCONSTRUCTION, entity_visual_kind, model_rotation,
+    ET_GAMEMODEL, ET_GENERAL, ET_MG42_BARREL, ET_MOVER, ET_PLAYER, EntityIndexMap, EntitySeenSet,
+    EntityVisualKind, LiveEntity, LiveWorld, STATE_UNDERCONSTRUCTION, entity_visual_kind,
+    model_rotation,
 };
 use crate::audio::ClearLoopingSoundsEvent;
 use crate::bridge::ClientGameSession;
@@ -240,14 +241,14 @@ impl CharacterRigPool {
 /// Reusable per-frame scratch buffers for [`sync_live_entities_system`].
 #[derive(Default)]
 pub struct LiveSyncScratch {
-    interpolated: HashMap<i32, usize>,
-    seen: HashSet<i32>,
+    interpolated: EntityIndexMap,
+    seen: EntitySeenSet,
     /// `(inline model index, entity number, pose)` of every brush drawn this frame.
     brush_poses: Vec<(usize, i32, Transform)>,
     /// Pose of the BSP-placed (pre-spawned) [`InlineBrushModel`] parts by model index.
     placed_brush_poses: HashMap<usize, Transform>,
     /// `EntitySync` index by entity number.
-    syncs: HashMap<i32, usize>,
+    syncs: EntityIndexMap,
     /// Resolved `CS_TAGCONNECTS` poses (`None`: hidden, like `CG_AddEntityToTag` failing).
     attached: HashMap<i32, Option<(glam::Vec3, glam::Vec3)>>,
     /// Entities with a scripted dlight this frame.
@@ -457,6 +458,7 @@ pub fn sync_live_entities_system(
         .render_cvars
         .as_deref()
         .is_none_or(|c| c.model_overrides);
+    let mut overrides_despawned = false;
     if world.assets.sync_model_overrides(model_overrides) {
         // Despawn live static props so they immediately respawn with or without `.glb` overrides
         // (#36).
@@ -472,6 +474,7 @@ pub fn sync_live_entities_system(
             );
             if static_prop {
                 commands.entity(*entity).despawn();
+                overrides_despawned = true;
                 false
             } else {
                 true
@@ -647,8 +650,8 @@ pub fn sync_live_entities_system(
         };
         let ent = scratch
             .interpolated
-            .get(entity_num)
-            .map(|&i| &interp_slice[i]);
+            .get(*entity_num)
+            .map(|i| &interp_slice[i]);
         let mut e = SyncedEntity {
             num: *entity_num,
             e_type: *e_type,
@@ -825,7 +828,7 @@ pub fn sync_live_entities_system(
                     .flatten()
                     .map(|(o, _)| o)
                     .or_else(|| {
-                        scratch.syncs.get(&parent).and_then(|&idx| {
+                        scratch.syncs.get(parent).and_then(|idx| {
                             match &frame.output.render[idx] {
                                 CGameRenderEvent::EntitySync { origin, .. } => Some(*origin),
                                 _ => None,
@@ -834,8 +837,8 @@ pub fn sync_live_entities_system(
                     })?;
                 let p_bounds = scratch
                     .interpolated
-                    .get(&parent)
-                    .map(|&i| unpack_entity_bbox(&interp_slice[i].state, bsp))
+                    .get(parent)
+                    .map(|i| unpack_entity_bbox(&interp_slice[i].state, bsp))
                     .unwrap_or((glam::Vec3::splat(-8.0), glam::Vec3::splat(8.0)));
                 Some((p_origin, p_bounds))
             });
@@ -1022,15 +1025,18 @@ pub fn sync_live_entities_system(
             body_flags,
         );
     }
-    std::mem::swap(&mut world.model_frames, &mut scratch.model_frames);
-    scratch.model_frames.clear();
+    if !world.model_frames.is_empty() || !scratch.model_frames.is_empty() {
+        std::mem::swap(&mut world.model_frames, &mut scratch.model_frames);
+        scratch.model_frames.clear();
+    }
 
     scratch.missing_entities.clear();
     for &num in world.spawned.keys() {
-        if !scratch.seen.contains(&num) {
+        if !scratch.seen.contains(num) {
             scratch.missing_entities.push(num);
         }
     }
+    let despawned_any = !scratch.missing_entities.is_empty() || overrides_despawned;
     for num in scratch.missing_entities.drain(..) {
         let Some((entity, visual)) = world.spawned.remove(&num) else {
             continue;
@@ -1077,24 +1083,36 @@ pub fn sync_live_entities_system(
             visual,
         );
     }
-    let spawned = &world.spawned;
-    world
-        .airstrike_planes
-        .retain(|num, _| spawned.contains_key(num));
-    world.pvs_anchors.retain(|num, _| spawned.contains_key(num));
-    world
-        .item_spin_angles
-        .retain(|num, _| spawned.contains_key(num));
-    world.mounted_flashes.retain(|num, state| {
-        let keep = spawned.contains_key(num);
-        if !keep {
-            commands.entity(state.node).try_despawn();
+    if despawned_any {
+        let spawned = &world.spawned;
+        if !world.airstrike_planes.is_empty() {
+            world
+                .airstrike_planes
+                .retain(|num, _| spawned.contains_key(num));
         }
-        keep
-    });
-    world
-        .rifle_grenade_dirs
-        .retain(|num, _| scratch.seen_riflenades.contains(num));
+        if !world.pvs_anchors.is_empty() {
+            world.pvs_anchors.retain(|num, _| spawned.contains_key(num));
+        }
+        if !world.item_spin_angles.is_empty() {
+            world
+                .item_spin_angles
+                .retain(|num, _| spawned.contains_key(num));
+        }
+        if !world.mounted_flashes.is_empty() {
+            world.mounted_flashes.retain(|num, state| {
+                let keep = spawned.contains_key(num);
+                if !keep {
+                    commands.entity(state.node).try_despawn();
+                }
+                keep
+            });
+        }
+    }
+    if !world.rifle_grenade_dirs.is_empty() {
+        world
+            .rifle_grenade_dirs
+            .retain(|num, _| scratch.seen_riflenades.contains(num));
+    }
     fly_out_airstrike_planes(
         &mut commands,
         &mut world.airstrike_flyouts,
@@ -1500,5 +1518,49 @@ mod pvs_pool_tests {
         pool.hide_for_grace(4, e_after, char_visual(path, 1, true), 9.0);
         assert_eq!(pool.drain_all(), vec![e_after]);
         assert!(pool.drain_all().is_empty());
+    }
+
+    #[test]
+    fn dense_entity_slot_tables_handle_native_range_overflow_and_generation_wrap() {
+        let mut map = EntityIndexMap::default();
+        let mut seen = EntitySeenSet::default();
+
+        // Native 0..8192 entity numbers and out-of-range fallback numbers both round-trip.
+        let cases = [(0, 10), (63, 20), (8191, 40), (-1, 50), (9000, 60)];
+        for &(num, idx) in &cases {
+            map.insert(num, idx);
+            seen.insert(num);
+        }
+        for &(num, idx) in &cases {
+            assert_eq!(map.get(num), Some(idx));
+            assert!(map.contains_key(&num));
+            assert!(seen.contains(num));
+        }
+        assert_eq!(map.get(500), None);
+        assert!(!seen.contains(500));
+
+        // O(1) generation clear invalidates all previous entries without re-allocating.
+        map.clear();
+        seen.clear();
+        for &(num, _) in &cases {
+            assert_eq!(map.get(num), None);
+            assert!(!seen.contains(num));
+        }
+
+        // Generation wraparound (`u32::MAX` -> `0` -> `1`) zeroes dense stamps cleanly.
+        map.insert(42, 7);
+        seen.insert(42);
+        map.generation = u32::MAX;
+        seen.generation = u32::MAX;
+        map.clear();
+        seen.clear();
+        assert_eq!(map.generation, 1);
+        assert_eq!(seen.generation, 1);
+        assert_eq!(map.get(42), None);
+        assert!(!seen.contains(42));
+        map.insert(42, 9);
+        seen.insert(42);
+        assert_eq!(map.get(42), Some(9));
+        assert!(seen.contains(42));
     }
 }

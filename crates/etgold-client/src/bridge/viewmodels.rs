@@ -35,7 +35,7 @@ use crate::ui::{
 pub use self::ammo::{player_ammo_value, player_ammo_value_for};
 use self::crosshair::{CROSSHAIR_SCAN_INTERVAL_MS, crosshair_target};
 pub use self::crosshair::{CrosshairView, crosshair_view_from_render};
-pub use self::feeds::apply_cgame_feeds;
+pub use self::feeds::{apply_cgame_feeds, apply_cgame_feeds_checked};
 use self::feeds::{
     FeedContext, HudFeedOutput, apply_cgame_hud_feeds, apply_hit_and_damage, detect_level_ups,
 };
@@ -97,6 +97,21 @@ fn set_str(dst: &mut String, value: &str) {
     }
 }
 
+/// Monotonic server-packet token `(server_id, incoming_sequence, gamestate_ptr)` while connected
+/// to a live server (`None` in offline / demo / test sessions without a `NetClient`).
+///
+/// Server-owned `CGameState` tables (`players`, `spawn_points`, `objectives`, `fireteams`,
+/// `match_info`, `team_scores`) only mutate when a server packet arrives, so high-FPS render
+/// frames between packets skip re-hashing every player, spawn, and objective string (#104).
+pub(super) fn server_packet_revision(session: &ClientGameSession) -> Option<(i32, i32, usize)> {
+    let net = session.net.as_ref()?;
+    let seq = net.netchan()?.incoming_sequence;
+    let gs_ptr = net
+        .gamestate()
+        .map_or(0, |gs| std::ptr::from_ref(gs) as usize);
+    Some((net.server_id(), seq, gs_ptr))
+}
+
 /// Per-session edge detection for the bridge feedback.
 #[derive(Default)]
 pub struct FeedbackTracker {
@@ -108,8 +123,19 @@ pub struct FeedbackTracker {
     last_levels: Option<(i32, u8, [u8; 7])>,
     last_hud_hash: Option<u64>,
     last_scoreboard_hash: Option<u64>,
+    last_scoreboard_net_rev: Option<(i32, i32, usize)>,
     last_limbo_hash: Option<u64>,
+    last_limbo_net_rev: Option<(i32, i32, usize)>,
     last_fireteam_hash: Option<u64>,
+    last_fireteam_net_rev: Option<(i32, i32, usize, (i32, i32))>,
+    /// Cached `hud.chat_log` signature so steady frames skip hashing up to 32 chat strings (#104).
+    last_chat_sig: u64,
+    last_chat_len: usize,
+    last_chat_head_ptr: Option<usize>,
+    /// Cached `hud.kill_feed` signature so steady frames skip hashing kill-feed strings (#104).
+    last_kill_sig: u64,
+    last_kill_len: usize,
+    last_kill_head_ptr: Option<usize>,
 }
 
 fn scoreboard_signature(state: &CGameState) -> u64 {
@@ -233,7 +259,7 @@ pub fn sync_view_models_system(
         &session,
         &cvars,
     );
-    let hud_hash = hud_signature(&hud);
+    let hud_hash = hud_signature(&hud, &mut tracker, &frame.output);
     if tracker.last_hud_hash != Some(hud_hash) {
         tracker.last_hud_hash = Some(hud_hash);
         hud.set_changed();
@@ -250,7 +276,11 @@ pub fn sync_view_models_system(
     }
 
     let cgame = &session.cgame;
-    if overlays.as_deref().is_none_or(|o| o.show_scoreboard) {
+    let net_rev = server_packet_revision(&session);
+    if overlays.as_deref().is_none_or(|o| o.show_scoreboard)
+        && (net_rev.is_none() || tracker.last_scoreboard_net_rev != net_rev)
+    {
+        tracker.last_scoreboard_net_rev = net_rev;
         let sig = scoreboard_signature(&cgame.state);
         if tracker.last_scoreboard_hash != Some(sig) {
             build_scoreboard(&mut scoreboard, &cgame.state);
@@ -258,37 +288,44 @@ pub fn sync_view_models_system(
         }
     }
 
-    let local = cgame.state.local_client_num;
-    match cgame
-        .state
-        .fireteams
-        .values()
-        .find(|f| f.members.contains(&local))
-    {
-        None => {
-            if tracker.last_fireteam_hash != Some(0) {
-                if fireteam.in_fireteam
-                    || !fireteam.fireteam_name.is_empty()
-                    || !fireteam.members.is_empty()
-                {
-                    fireteam.in_fireteam = false;
-                    fireteam.fireteam_name.clear();
-                    fireteam.members.clear();
+    let local_health = (hud.health, hud.max_health);
+    let fireteam_rev = net_rev.map(|(id, seq, gs)| (id, seq, gs, local_health));
+    if fireteam_rev.is_none() || tracker.last_fireteam_net_rev != fireteam_rev {
+        tracker.last_fireteam_net_rev = fireteam_rev;
+        let local = cgame.state.local_client_num;
+        match cgame
+            .state
+            .fireteams
+            .values()
+            .find(|f| f.members.contains(&local))
+        {
+            None => {
+                if tracker.last_fireteam_hash != Some(0) {
+                    if fireteam.in_fireteam
+                        || !fireteam.fireteam_name.is_empty()
+                        || !fireteam.members.is_empty()
+                    {
+                        fireteam.in_fireteam = false;
+                        fireteam.fireteam_name.clear();
+                        fireteam.members.clear();
+                    }
+                    tracker.last_fireteam_hash = Some(0);
                 }
-                tracker.last_fireteam_hash = Some(0);
             }
-        }
-        Some(team) => {
-            let local_health = (hud.health, hud.max_health);
-            let sig = fireteam_signature(team, &cgame.state, local_health);
-            if tracker.last_fireteam_hash != Some(sig) {
-                build_fireteam(&mut fireteam, &cgame.state, local_health);
-                tracker.last_fireteam_hash = Some(sig);
+            Some(team) => {
+                let sig = fireteam_signature(team, &cgame.state, local_health);
+                if tracker.last_fireteam_hash != Some(sig) {
+                    build_fireteam(&mut fireteam, &cgame.state, local_health);
+                    tracker.last_fireteam_hash = Some(sig);
+                }
             }
         }
     }
 
-    if overlays.as_deref().is_none_or(|o| o.show_limbo) {
+    if overlays.as_deref().is_none_or(|o| o.show_limbo)
+        && (net_rev.is_none() || tracker.last_limbo_net_rev != net_rev)
+    {
+        tracker.last_limbo_net_rev = net_rev;
         let sig = limbo_signature(&cgame.state);
         if tracker.last_limbo_hash != Some(sig) {
             apply_limbo(&mut limbo, &cgame.state);
@@ -436,7 +473,11 @@ fn sync_hud(
 /// (and everything else that only changes on game events). Per-frame readouts polled every
 /// frame by their consumers — compass yaw, speed, ping, lagometer / level timers and the
 /// centre-print TTL — are left out so they don't defeat those guards.
-fn hud_signature(hud: &HudViewModel) -> u64 {
+fn hud_signature(
+    hud: &HudViewModel,
+    tracker: &mut FeedbackTracker,
+    out: &etgold_cgame::CGameOutput,
+) -> u64 {
     use std::mem::discriminant;
     let mut h = DefaultHasher::new();
     (
@@ -471,15 +512,41 @@ fn hud_signature(hud: &HudViewModel) -> u64 {
         .hash(&mut h);
     hud.center_print.hash(&mut h);
     hud.chat_draft.hash(&mut h);
-    hud.kill_feed.len().hash(&mut h);
-    for k in &hud.kill_feed {
-        (&k.attacker, &k.victim, &k.weapon).hash(&mut h);
+
+    let kill_head_ptr = hud.kill_feed.first().map(|k| k.victim.as_ptr() as usize);
+    if tracker.last_hud_hash.is_none()
+        || !out.kill_feed.is_empty()
+        || hud.kill_feed.len() != tracker.last_kill_len
+        || kill_head_ptr != tracker.last_kill_head_ptr
+    {
+        let mut kh = DefaultHasher::new();
+        hud.kill_feed.len().hash(&mut kh);
+        for k in &hud.kill_feed {
+            (&k.attacker, &k.victim, &k.weapon).hash(&mut kh);
+        }
+        tracker.last_kill_sig = kh.finish();
+        tracker.last_kill_len = hud.kill_feed.len();
+        tracker.last_kill_head_ptr = kill_head_ptr;
     }
-    hud.chat_log.len().hash(&mut h);
-    for c in &hud.chat_log {
-        discriminant(&c.channel).hash(&mut h);
-        (&c.sender, &c.message).hash(&mut h);
+    tracker.last_kill_sig.hash(&mut h);
+
+    let chat_head_ptr = hud.chat_log.first().map(|c| c.message.as_ptr() as usize);
+    if tracker.last_hud_hash.is_none()
+        || !out.chat.is_empty()
+        || hud.chat_log.len() != tracker.last_chat_len
+        || chat_head_ptr != tracker.last_chat_head_ptr
+    {
+        let mut ch = DefaultHasher::new();
+        hud.chat_log.len().hash(&mut ch);
+        for c in &hud.chat_log {
+            discriminant(&c.channel).hash(&mut ch);
+            (&c.sender, &c.message).hash(&mut ch);
+        }
+        tracker.last_chat_sig = ch.finish();
+        tracker.last_chat_len = hud.chat_log.len();
+        tracker.last_chat_head_ptr = chat_head_ptr;
     }
+    tracker.last_chat_sig.hash(&mut h);
     if let Some(v) = &hud.active_vote {
         v.description.hash(&mut h);
         (v.yes_votes, v.no_votes, v.local_voted).hash(&mut h);

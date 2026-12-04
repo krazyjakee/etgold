@@ -765,24 +765,40 @@ impl CGameOutput {
     }
 
     /// Append all events from `other` into `self`.
+    ///
+    /// When a destination buffer in `self` is empty and `other`'s buffer is non-empty, swaps the
+    /// `Vec` headers in `O(1)` instead of copying elements; when `other`'s buffer is empty, leaves
+    /// `self`'s retained heap capacity intact (#104).
     pub fn extend(&mut self, mut other: Self) {
-        self.render.append(&mut other.render);
-        self.audio.append(&mut other.audio);
-        self.vfx.append(&mut other.vfx);
-        self.decals.append(&mut other.decals);
-        self.lights.append(&mut other.lights);
-        self.shots.append(&mut other.shots);
-        self.hits.append(&mut other.hits);
-        self.gibs.append(&mut other.gibs);
-        self.kill_feed.append(&mut other.kill_feed);
-        self.alerts.append(&mut other.alerts);
-        self.chat.append(&mut other.chat);
-        self.client_commands.append(&mut other.client_commands);
-        self.voice_chat.append(&mut other.voice_chat);
-        self.shader_remaps.append(&mut other.shader_remaps);
-        self.xp_gains.append(&mut other.xp_gains);
-        self.prompts.append(&mut other.prompts);
-        self.console_commands.append(&mut other.console_commands);
+        extend_vec(&mut self.render, &mut other.render);
+        extend_vec(&mut self.audio, &mut other.audio);
+        extend_vec(&mut self.vfx, &mut other.vfx);
+        extend_vec(&mut self.decals, &mut other.decals);
+        extend_vec(&mut self.lights, &mut other.lights);
+        extend_vec(&mut self.shots, &mut other.shots);
+        extend_vec(&mut self.hits, &mut other.hits);
+        extend_vec(&mut self.gibs, &mut other.gibs);
+        extend_vec(&mut self.kill_feed, &mut other.kill_feed);
+        extend_vec(&mut self.alerts, &mut other.alerts);
+        extend_vec(&mut self.chat, &mut other.chat);
+        extend_vec(&mut self.client_commands, &mut other.client_commands);
+        extend_vec(&mut self.voice_chat, &mut other.voice_chat);
+        extend_vec(&mut self.shader_remaps, &mut other.shader_remaps);
+        extend_vec(&mut self.xp_gains, &mut other.xp_gains);
+        extend_vec(&mut self.prompts, &mut other.prompts);
+        extend_vec(&mut self.console_commands, &mut other.console_commands);
+    }
+}
+
+#[inline]
+fn extend_vec<T>(dst: &mut Vec<T>, src: &mut Vec<T>) {
+    if src.is_empty() {
+        return;
+    }
+    if dst.is_empty() {
+        std::mem::swap(dst, src);
+    } else {
+        dst.append(src);
     }
 }
 
@@ -819,5 +835,31 @@ mod tests {
             toml::from_str("path = \"sound/world/hum.wav\"\n").expect("deserialize without opt");
         assert_eq!(without_opt.path.as_ref(), "sound/world/hum.wav");
         assert_eq!(without_opt.opt_path, None);
+    }
+
+    #[test]
+    fn extend_swaps_buffers_when_empty_and_preserves_order_when_non_empty() {
+        let mut dst = CGameOutput::new();
+        dst.client_commands.reserve(16);
+        let retained_cap = dst.client_commands.capacity();
+
+        let mut src = CGameOutput::new();
+        src.render.push(CGameRenderEvent::ScreenFade { alpha: 0.25 });
+        src.render.push(CGameRenderEvent::ScreenFade { alpha: 0.5 });
+        let src_ptr = src.render.as_ptr();
+
+        // Empty dst + non-empty src swaps header pointer directly (zero memcpy).
+        // Empty src preserves dst's retained capacity.
+        dst.extend(src);
+        assert_eq!(dst.render.as_ptr(), src_ptr);
+        assert_eq!(dst.render.len(), 2);
+        assert_eq!(dst.client_commands.capacity(), retained_cap);
+
+        // Non-empty dst + non-empty src appends in order.
+        let mut more = CGameOutput::new();
+        more.render.push(CGameRenderEvent::ScreenFade { alpha: 0.75 });
+        dst.extend(more);
+        assert_eq!(dst.render.len(), 3);
+        assert_eq!(dst.render[2], CGameRenderEvent::ScreenFade { alpha: 0.75 });
     }
 }

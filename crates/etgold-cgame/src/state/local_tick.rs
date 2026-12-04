@@ -12,11 +12,43 @@ pub(super) struct LocalTickInterp {
     curr_time_ms: i32,
     last_eflags: i32,
     last_client_num: i32,
+    /// Last emitted `"You are near <objective>"` trigger `(objective_index, name_hash, time_ms)`
+    /// so steady render frames inside a trigger skip redundant `format!` + alert churn (#104).
+    near_objective: Option<(u8, u64, i32)>,
 }
 
 impl LocalTickInterp {
     pub(super) fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Returns `true` when an objective proximity print should be emitted this frame: immediately
+    /// on entering a trigger or switching to a different objective/name, or once every `refresh_ms`
+    /// while remaining inside the same trigger so the 250 ms HUD fade timer stays alive (#104).
+    pub(super) fn should_emit_near_objective(
+        &mut self,
+        index: u8,
+        name_hash: u64,
+        time_ms: i32,
+        refresh_ms: i32,
+    ) -> bool {
+        let should_emit = match self.near_objective {
+            Some((prev_idx, prev_hash, prev_time))
+                if prev_idx == index && prev_hash == name_hash =>
+            {
+                time_ms < prev_time || time_ms - prev_time >= refresh_ms
+            }
+            _ => true,
+        };
+        if should_emit {
+            self.near_objective = Some((index, name_hash, time_ms));
+        }
+        should_emit
+    }
+
+    /// Forgets the last emitted proximity objective when the player leaves all triggers (#104).
+    pub(super) fn clear_near_objective(&mut self) {
+        self.near_objective = None;
     }
 
     /// Cached latest-tick origin shifted into the current prediction chain and mover pose, paired

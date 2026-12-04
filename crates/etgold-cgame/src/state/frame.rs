@@ -159,6 +159,22 @@ fn predicted_entity_visible(ps: &PlayerState, game: GameProfile) -> bool {
 /// `CG_DrawOIDPrint` fade after the last `CG_ObjectivePrint`.
 const OBJECTIVE_PRINT_FADE_MS: i32 = 250;
 
+/// Minimum refresh interval (ms) while standing inside the same objective trigger so the 250 ms
+/// HUD fade timer stays refreshed without formatting and pushing an alert every render frame
+/// (#104).
+const OBJECTIVE_PRINT_REFRESH_MS: i32 = 125;
+
+/// Deterministic FNV-1a 64-bit hash used to detect objective-name changes without allocating.
+#[inline]
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
 /// The trigger volume of an `ET_OID_TRIGGER` / `ET_CONSTRUCTIBLE` entity
 /// (`CG_TouchTriggerPrediction`): its inline model's bounds, or for etpro fake brush models the
 /// box packed into `solid`, around the lerped origin.
@@ -192,14 +208,15 @@ fn objective_trigger_volume(ent: &InterpolatedEntity, clipmap: &ClipMap) -> Opti
     })
 }
 
-/// "You are near <objective>" for the last objective trigger / constructible the predicted
-/// player touches (`CS_OID_TRIGGERS + teamNum`, constructibles `+ otherEntityNum2`).
-fn objective_near_print(
-    state: &CGameState,
+/// `(objective_index, name)` for the last objective trigger / constructible the predicted player
+/// touches (`CS_OID_TRIGGERS + teamNum`, constructibles `+ otherEntityNum2`), borrowing from
+/// [`CGameState`] with zero allocation (#104).
+fn objective_near_print<'a>(
+    state: &'a CGameState,
     ps: &PlayerState,
     entities: &[InterpolatedEntity],
     clipmap: &ClipMap,
-) -> Option<String> {
+) -> Option<(u8, &'a str)> {
     if !can_touch_triggers(ps) {
         return None;
     }
@@ -210,13 +227,14 @@ fn objective_near_print(
         if !trigger_volume_touched(pmins, pmaxs, &trigger) {
             return None;
         }
-        let index = if ent.e_type == ET_OID_TRIGGER {
+        let raw_index = if ent.e_type == ET_OID_TRIGGER {
             ent.state.team_num
         } else {
             ent.state.other_entity_num2
         };
-        let name = &state.objectives.get(&u8::try_from(index).ok()?)?.name;
-        (!name.is_empty()).then(|| format!("You are near {name}"))
+        let index = u8::try_from(raw_index).ok()?;
+        let name = state.objectives.get(&index)?.name.as_str();
+        (!name.is_empty()).then_some((index, name))
     })
 }
 
@@ -349,17 +367,28 @@ impl CGameRuntime {
         // constructible the predicted player reads "You are near <objective>"
         // (`CG_ObjectivePrint`). Item pickups are not predicted: vanilla `CG_TouchItem` returns
         // at once and ET:Legacy skips `ET_ITEM` there; neither predicts teleporters.
+        // Emit only on trigger entry/change or slow TTL refresh to avoid per-frame allocs (#104).
         if !self.demo_playback
-            && let Some(message) =
+            && let Some((index, name)) =
                 objective_near_print(&self.state, predicted_ps, &interpolated, clipmap)
         {
-            out.alerts.push(CGameHudAlert {
-                channel: HudAlertChannel::ObjectivePrint,
-                message,
-                team: None,
-                duration_ms: OBJECTIVE_PRINT_FADE_MS,
-                icon: None,
-            });
+            let name_hash = fnv1a_64(name.as_bytes());
+            if self.local_tick_interp.should_emit_near_objective(
+                index,
+                name_hash,
+                time,
+                OBJECTIVE_PRINT_REFRESH_MS,
+            ) {
+                out.alerts.push(CGameHudAlert {
+                    channel: HudAlertChannel::ObjectivePrint,
+                    message: format!("You are near {name}"),
+                    team: None,
+                    duration_ms: OBJECTIVE_PRINT_FADE_MS,
+                    icon: None,
+                });
+            }
+        } else {
+            self.local_tick_interp.clear_near_objective();
         }
 
         let snap_ps = self
@@ -1108,4 +1137,153 @@ pub(super) fn allow_free_look(interpolating: bool, predicted_ps: &PlayerState) -
         )
         && !weapon_has_type(predicted_ps.weapon, WEAPON_TYPE_SET)
         && matches!(pm_type, PmType::Normal | PmType::Noclip | PmType::Spectator)
+}
+
+#[cfg(test)]
+mod near_objective_tests {
+    use etgold_net::{EntityState, Trajectory};
+
+    use super::*;
+    use crate::objectives::CS_OID_TRIGGERS;
+
+    fn trigger_snapshot(message_num: i32, server_time: i32, team_num: i32, x: f32) -> Snapshot {
+        let mut ps = PlayerState {
+            command_time: server_time,
+            ..PlayerState::default()
+        };
+        ps.stats[0] = 100;
+        ps.mins = Vec3::new(-15.0, -15.0, -24.0);
+        ps.maxs = Vec3::new(15.0, 15.0, 32.0);
+        Snapshot {
+            server_time,
+            message_num,
+            valid: true,
+            player_state: ps,
+            entities: vec![EntityState {
+                number: 80,
+                e_type: ET_OID_TRIGGER,
+                e_flags: EF_FAKEBMODEL,
+                solid: 16 | 16 << 8 | 48 << 16,
+                team_num,
+                pos: Trajectory {
+                    tr_type: TrajectoryType::Stationary,
+                    tr_base: Vec3::new(x, 0.0, 0.0),
+                    ..Trajectory::default()
+                },
+                ..EntityState::default()
+            }],
+            ..Snapshot::default()
+        }
+    }
+
+    fn objective_prints(out: &CGameOutput) -> Vec<&str> {
+        out.alerts
+            .iter()
+            .filter(|a| a.channel == HudAlertChannel::ObjectivePrint)
+            .map(|a| a.message.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn near_objective_alert_emits_once_on_entry_suppresses_steady_frames_and_tracks_changes() {
+        let mut rt = CGameRuntime::default();
+        let mut gs = Gamestate {
+            client_num: 0,
+            ..Gamestate::default()
+        };
+        gs.configstrings
+            .insert(CS_OID_TRIGGERS + 1, "the Old City Wall".to_owned());
+        gs.configstrings
+            .insert(CS_OID_TRIGGERS + 2, "the North Radar".to_owned());
+        rt.on_gamestate(&gs).expect("gamestate");
+
+        let clipmap = ClipMap::empty();
+        rt.on_snapshot(Arc::new(trigger_snapshot(1, 1000, 1, 20.0)))
+            .expect("snap 1");
+
+        // Frame 1 at t=1000: enters trigger 1 -> emits once.
+        let out = rt
+            .tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1000,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("frame 1");
+        assert_eq!(objective_prints(&out), ["You are near the Old City Wall"]);
+
+        // Consecutive high-FPS frames within OBJECTIVE_PRINT_REFRESH_MS suppress duplicates.
+        for t in [1008, 1016, 1032, 1064, 1100] {
+            let steady = rt
+                .tick_frame(
+                    &clipmap,
+                    CGameFrameInput {
+                        cg_time_ms: t,
+                        ..CGameFrameInput::default()
+                    },
+                )
+                .expect("steady frame");
+            assert!(
+                objective_prints(&steady).is_empty(),
+                "steady frame at {t} ms must not re-emit ObjectivePrint"
+            );
+        }
+
+        // After OBJECTIVE_PRINT_REFRESH_MS (125 ms), emits one refresh to keep TTL alive.
+        let refresh = rt
+            .tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1125,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("refresh frame");
+        let refreshed = objective_prints(&refresh);
+        assert_eq!(refreshed, ["You are near the Old City Wall"]);
+
+        // Switching to a different trigger immediately emits the new hint without waiting.
+        rt.on_snapshot(Arc::new(trigger_snapshot(2, 1140, 2, 20.0)))
+            .expect("snap 2");
+        let switched = rt
+            .tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1140,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("switched frame");
+        let switched_prints = objective_prints(&switched);
+        assert_eq!(switched_prints, ["You are near the North Radar"]);
+
+        // Leaving and re-entering immediately re-emits.
+        rt.on_snapshot(Arc::new(trigger_snapshot(3, 1150, 2, 400.0)))
+            .expect("snap 3");
+        let left = rt
+            .tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1150,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("left frame");
+        assert!(objective_prints(&left).is_empty());
+
+        rt.on_snapshot(Arc::new(trigger_snapshot(4, 1160, 2, 20.0)))
+            .expect("snap 4");
+        let reentered = rt
+            .tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1160,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("reentered frame");
+        let reentered_prints = objective_prints(&reentered);
+        assert_eq!(reentered_prints, ["You are near the North Radar"]);
+    }
 }

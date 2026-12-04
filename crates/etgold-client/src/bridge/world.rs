@@ -211,3 +211,136 @@ pub fn model_rotation(angles_deg: glam::Vec3) -> Quat {
 
 /// `MAX_CLIENTS`: entity numbers below this are clients, never tag parents.
 const MAX_CLIENTS: i32 = etgold_cgame::MAX_CLIENTS as i32;
+
+/// Dense slot table size matching [`etgold_net::NATIVE_MAX_GENTITIES`] (`8192`).
+const DENSE_ENTITY_SLOTS: usize = etgold_net::NATIVE_MAX_GENTITIES;
+
+/// Generation-stamped `O(1)` dense lookup table mapping server entity numbers (`0..8192`) to
+/// frame-local slice indices without SipHash probing or per-frame zeroing, falling back to a small
+/// `HashMap` only for out-of-range/synthetic entity numbers (#104).
+#[derive(Default)]
+pub(super) struct EntityIndexMap {
+    slots_gen: Vec<u32>,
+    slots_val: Vec<usize>,
+    generation: u32,
+    overflow: HashMap<i32, usize>,
+}
+
+impl EntityIndexMap {
+    /// Clears all entries in `O(1)` by bumping the generation stamp (zeroing only on `u32` wrap).
+    #[inline]
+    pub(super) fn clear(&mut self) {
+        self.overflow.clear();
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.slots_gen.fill(0);
+            self.generation = 1;
+        }
+    }
+
+    /// Associates `entity_num` with `index` for the current frame.
+    #[inline]
+    pub(super) fn insert(&mut self, entity_num: i32, index: usize) {
+        if let Ok(slot) = usize::try_from(entity_num)
+            && slot < DENSE_ENTITY_SLOTS
+        {
+            if self.generation == 0 {
+                self.generation = 1;
+            }
+            if slot >= self.slots_gen.len() {
+                let new_len = (slot + 1).next_power_of_two().min(DENSE_ENTITY_SLOTS);
+                self.slots_gen.resize(new_len, 0);
+                self.slots_val.resize(new_len, 0);
+            }
+            self.slots_gen[slot] = self.generation;
+            self.slots_val[slot] = index;
+        } else {
+            self.overflow.insert(entity_num, index);
+        }
+    }
+
+    /// Returns the stored slice index for `entity_num`, if present in the current generation.
+    #[inline]
+    #[must_use]
+    pub(super) fn get(&self, entity_num: i32) -> Option<usize> {
+        if let Ok(slot) = usize::try_from(entity_num)
+            && slot < self.slots_gen.len()
+        {
+            (self.generation != 0 && self.slots_gen[slot] == self.generation)
+                .then(|| self.slots_val[slot])
+        } else {
+            self.overflow.get(&entity_num).copied()
+        }
+    }
+
+    /// Returns `true` if `entity_num` is present in the current generation.
+    #[inline]
+    #[must_use]
+    pub(super) fn contains_key(&self, entity_num: &i32) -> bool {
+        self.get(*entity_num).is_some()
+    }
+}
+
+impl FromIterator<(i32, usize)> for EntityIndexMap {
+    fn from_iter<T: IntoIterator<Item = (i32, usize)>>(iter: T) -> Self {
+        let mut map = Self::default();
+        for (entity_num, index) in iter {
+            map.insert(entity_num, index);
+        }
+        map
+    }
+}
+
+/// Generation-stamped `O(1)` dense membership set for server entity numbers (`0..8192`), with a
+/// fallback `HashSet` for out-of-range/synthetic entity numbers (#104).
+#[derive(Default)]
+pub(super) struct EntitySeenSet {
+    slots_gen: Vec<u32>,
+    generation: u32,
+    overflow: HashSet<i32>,
+}
+
+impl EntitySeenSet {
+    /// Clears all entries in `O(1)` by bumping the generation stamp (zeroing only on `u32` wrap).
+    #[inline]
+    pub(super) fn clear(&mut self) {
+        self.overflow.clear();
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.slots_gen.fill(0);
+            self.generation = 1;
+        }
+    }
+
+    /// Marks `entity_num` seen in the current frame.
+    #[inline]
+    pub(super) fn insert(&mut self, entity_num: i32) {
+        if let Ok(slot) = usize::try_from(entity_num)
+            && slot < DENSE_ENTITY_SLOTS
+        {
+            if self.generation == 0 {
+                self.generation = 1;
+            }
+            if slot >= self.slots_gen.len() {
+                let new_len = (slot + 1).next_power_of_two().min(DENSE_ENTITY_SLOTS);
+                self.slots_gen.resize(new_len, 0);
+            }
+            self.slots_gen[slot] = self.generation;
+        } else {
+            self.overflow.insert(entity_num);
+        }
+    }
+
+    /// Returns `true` if `entity_num` was marked seen in the current generation.
+    #[inline]
+    #[must_use]
+    pub(super) fn contains(&self, entity_num: i32) -> bool {
+        if let Ok(slot) = usize::try_from(entity_num)
+            && slot < self.slots_gen.len()
+        {
+            self.generation != 0 && self.slots_gen[slot] == self.generation
+        } else {
+            self.overflow.contains(&entity_num)
+        }
+    }
+}

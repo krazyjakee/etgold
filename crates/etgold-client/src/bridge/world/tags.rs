@@ -12,8 +12,8 @@ use super::assets::{LiveAssets, is_renderable_model_path, is_tag_file_path};
 use super::configstrings::cs_tag_model_ref;
 use super::mounted::mounted_tank_player_origin;
 use super::{
-    ET_ALARMBOX, ET_CONSTRUCTIBLE_MARKER, ET_EXPLOSIVE, ET_MOVER, ET_PLAYER, MAX_CLIENTS,
-    SOLID_BMODEL,
+    ET_ALARMBOX, ET_CONSTRUCTIBLE_MARKER, ET_EXPLOSIVE, ET_MOVER, ET_PLAYER, EntityIndexMap,
+    MAX_CLIENTS, SOLID_BMODEL,
 };
 use crate::bridge::ClientGameSession;
 
@@ -22,8 +22,8 @@ pub(super) struct TagAttachCtx<'a> {
     pub(super) render: &'a [CGameRenderEvent],
     pub(super) session: &'a ClientGameSession,
     pub(super) interp: &'a [InterpolatedEntity],
-    pub(super) interp_index: &'a HashMap<i32, usize>,
-    pub(super) syncs: &'a HashMap<i32, usize>,
+    pub(super) interp_index: &'a EntityIndexMap,
+    pub(super) syncs: &'a EntityIndexMap,
     pub(super) vfs: Option<&'a etgold_vfs::Vfs>,
     /// `(old_frame, frame, backlerp)` animated parents were last drawn with.
     pub(super) frames: &'a HashMap<i32, (i32, i32, f32)>,
@@ -62,11 +62,11 @@ pub(super) fn lookup_entity_tag_pose(
     tag_name: &str,
 ) -> Option<(glam::Vec3, glam::Mat3)> {
     let vfs = ctx.vfs?;
-    let &sync_idx = ctx.syncs.get(&target)?;
+    let sync_idx = ctx.syncs.get(target)?;
     let CGameRenderEvent::EntitySync { model_path, .. } = &ctx.render[sync_idx] else {
         return None;
     };
-    let target_state = ctx.interp_index.get(&target).map(|&i| &ctx.interp[i].state);
+    let target_state = ctx.interp_index.get(target).map(|i| &ctx.interp[i].state);
     let frame = ctx.frames.get(&target).copied().unwrap_or_else(|| {
         let f = target_state.map_or(0, |s| s.frame);
         (f, f, 0.0)
@@ -104,8 +104,8 @@ pub(super) fn is_client_tag_parent(ctx: &TagAttachCtx<'_>, entity_num: i32) -> b
             && (ctx.session.cgame.state.players.contains_key(&entity_num)
                 || ctx
                     .interp_index
-                    .get(&entity_num)
-                    .is_some_and(|&i| ctx.interp[i].e_type == ET_PLAYER)))
+                    .get(entity_num)
+                    .is_some_and(|i| ctx.interp[i].e_type == ET_PLAYER)))
 }
 
 pub(super) fn resolve_tag_attachment(
@@ -115,7 +115,7 @@ pub(super) fn resolve_tag_attachment(
     entity_num: i32,
     depth: usize,
 ) -> Option<(glam::Vec3, glam::Vec3)> {
-    let &sync_idx = ctx.syncs.get(&entity_num)?;
+    let sync_idx = ctx.syncs.get(entity_num)?;
     let CGameRenderEvent::EntitySync {
         origin,
         angles_deg,
@@ -128,7 +128,7 @@ pub(super) fn resolve_tag_attachment(
     let own_pose = (*origin, *angles_deg);
     let is_player = *e_type == ET_PLAYER;
     let cg_state = &ctx.session.cgame.state;
-    let ent = ctx.interp_index.get(&entity_num).map(|&i| &ctx.interp[i]);
+    let ent = ctx.interp_index.get(entity_num).map(|i| &ctx.interp[i]);
     let tag_parent = cg_state.tag_parents.get(&entity_num).copied();
     let (Some(ent), Some(parent)) = (ent, tag_parent) else {
         return Some(own_pose);
@@ -270,12 +270,12 @@ mod tests {
         session.cgame.state.tag_parents.insert(71, 70);
         session.cgame.state.tag_parents.insert(200, 70);
         session.cgame.state.tag_parents.insert(201, 100);
-        let interp_index: HashMap<i32, usize> = entities
+        let interp_index: EntityIndexMap = entities
             .iter()
             .enumerate()
             .map(|(i, e)| (e.number, i))
             .collect();
-        let syncs: HashMap<i32, usize> = render
+        let syncs: EntityIndexMap = render
             .iter()
             .enumerate()
             .filter_map(|(i, ev)| match ev {

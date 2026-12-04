@@ -17,26 +17,24 @@ use crate::ui::state::{
 };
 use crate::ui::{ChatEntry, HudViewModel};
 
-/// Drops the oldest chat lines beyond [`MAX_CHAT_LINES`] in place.
-pub(super) fn trim_chat_log(chat_log: &mut Vec<ChatEntry>) {
+/// Drops the oldest chat lines beyond [`MAX_CHAT_LINES`] in place; returns `true` if any were
+/// removed.
+pub(super) fn trim_chat_log(chat_log: &mut Vec<ChatEntry>) -> bool {
     let excess = chat_log.len().saturating_sub(MAX_CHAT_LINES);
     if excess > 0 {
         chat_log.drain(..excess);
+        true
+    } else {
+        false
     }
 }
 
-/// Applies a cgame frame's centre prints and popup / objective alerts to the HUD; returns
-/// console lines.
-///
-/// Text the HUD already shows (centerprints, popups) is printed with `[skipnotify]` so it stays
-/// out of the console notify overlay; plain `print` text keeps notifying. `chat` / `tchat`
-/// lines, obituaries and XP gains need the cgame state and are handled by
-/// [`apply_cgame_hud_feeds`].
-pub fn apply_cgame_feeds(hud: &mut HudViewModel, out: &CGameOutput) -> Vec<String> {
+fn apply_cgame_feeds_inner(hud: &mut HudViewModel, out: &CGameOutput) -> (Vec<String>, bool) {
     const SKIP_NOTIFY: &str = "[skipnotify]";
     let mut console = Vec::new();
+    let mut hud_changed = false;
     for alert in &out.alerts {
-        let message = alert.message.trim_end().to_owned();
+        let message = alert.message.trim_end();
         if message.is_empty() {
             continue;
         }
@@ -44,25 +42,32 @@ pub fn apply_cgame_feeds(hud: &mut HudViewModel, out: &CGameOutput) -> Vec<Strin
         match alert.channel {
             HudAlertChannel::CenterPrint => {
                 console.push(format!("{SKIP_NOTIFY}{message}"));
-                hud.center_print = Some(message);
+                if hud.center_print.as_deref() != Some(message) {
+                    hud.center_print = Some(message.to_owned());
+                    hud_changed = true;
+                }
                 hud.center_print_ttl = ttl;
             }
             HudAlertChannel::ObjectivePrint => {
-                // `CG_ObjectivePrint` ("You are near ..."): refreshed every frame while near,
-                // gone 250 ms later; never over a server centerprint, never in the console.
+                // `CG_ObjectivePrint` ("You are near ..."): never covers a server centerprint,
+                // never printed to console. Refreshing TTL for an already-shown identical hint
+                // leaves `hud_changed = false` so Bevy HUD change detection does not churn (#104).
                 if hud
                     .center_print
                     .as_deref()
                     .is_none_or(|current| current == message)
                 {
-                    hud.center_print = Some(message);
+                    if hud.center_print.as_deref() != Some(message) {
+                        hud.center_print = Some(message.to_owned());
+                        hud_changed = true;
+                    }
                     hud.center_print_ttl = alert.duration_ms.max(0) as f32 / 1000.0;
                 }
             }
             HudAlertChannel::Chat => {
                 // Chat lines are printed formatted by `apply_cgame_hud_feeds`.
                 if !out.chat.iter().any(|c| c.text.trim_end() == message) {
-                    console.push(message);
+                    console.push(message.to_owned());
                 }
             }
             HudAlertChannel::Popup | HudAlertChannel::Objective => {
@@ -73,8 +78,9 @@ pub fn apply_cgame_feeds(hud: &mut HudViewModel, out: &CGameOutput) -> Vec<Strin
                     } else {
                         alert.icon.map_or(PopupKind::Message, popup_kind)
                     },
-                    text: message,
+                    text: message.to_owned(),
                 });
+                hud_changed = true;
             }
             // `bp` renders in the HUD `banner` component (`CG_DrawBannerPrint`), not the chat.
             HudAlertChannel::Banner => {
@@ -82,7 +88,32 @@ pub fn apply_cgame_feeds(hud: &mut HudViewModel, out: &CGameOutput) -> Vec<Strin
             }
         }
     }
-    trim_chat_log(&mut hud.chat_log);
+    hud_changed |= trim_chat_log(&mut hud.chat_log);
+    (console, hud_changed)
+}
+
+/// Applies a cgame frame's centre prints and popup / objective alerts to the HUD; returns
+/// console lines.
+///
+/// Text the HUD already shows (centerprints, popups) is printed with `[skipnotify]` so it stays
+/// out of the console notify overlay; plain `print` text keeps notifying. `chat` / `tchat`
+/// lines, obituaries and XP gains need the cgame state and are handled by
+/// [`apply_cgame_hud_feeds`].
+pub fn apply_cgame_feeds(hud: &mut HudViewModel, out: &CGameOutput) -> Vec<String> {
+    apply_cgame_feeds_inner(hud, out).0
+}
+
+/// Like [`apply_cgame_feeds`], but mutates `hud` through `bypass_change_detection()` and marks it
+/// changed via `set_changed()` only when center-print text, popups, or chat log actually changed
+/// (skipping change-detection churn on TTL refreshes and console-only alerts, #104).
+pub fn apply_cgame_feeds_checked(
+    hud: &mut ResMut<'_, HudViewModel>,
+    out: &CGameOutput,
+) -> Vec<String> {
+    let (console, changed) = apply_cgame_feeds_inner(hud.bypass_change_detection(), out);
+    if changed {
+        hud.set_changed();
+    }
     console
 }
 
@@ -353,5 +384,85 @@ pub(super) fn apply_hit_and_damage(
             ),
             kick: damage_kick(ps.damage_count, hud.health),
         });
+    }
+}
+
+#[cfg(test)]
+mod checked_feeds_tests {
+    use etgold_cgame::CGameHudAlert;
+
+    use super::*;
+
+    #[derive(Resource, Default)]
+    struct PendingAlerts(CGameOutput);
+
+    #[derive(Resource, Default)]
+    struct HudChangedCount(usize);
+
+    fn drive_feeds(mut hud: ResMut<HudViewModel>, alerts: Res<PendingAlerts>) {
+        if !alerts.0.alerts.is_empty() {
+            let _ = apply_cgame_feeds_checked(&mut hud, &alerts.0);
+        }
+    }
+
+    fn count_hud_changes(hud: Res<HudViewModel>, mut count: ResMut<HudChangedCount>) {
+        if hud.is_changed() {
+            count.0 += 1;
+        }
+    }
+
+    #[test]
+    fn checked_feeds_skips_hud_change_detection_on_identical_objective_print_refresh() {
+        let mut app = App::new();
+        app.init_resource::<HudViewModel>()
+            .init_resource::<PendingAlerts>()
+            .init_resource::<HudChangedCount>()
+            .add_systems(Update, (drive_feeds, count_hud_changes).chain());
+
+        // Initial frame consumes resource-added change tick.
+        app.update();
+        let baseline = app.world().resource::<HudChangedCount>().0;
+
+        // First ObjectivePrint sets text -> marks HudViewModel changed.
+        app.world_mut().resource_mut::<PendingAlerts>().0 = CGameOutput {
+            alerts: vec![CGameHudAlert {
+                channel: HudAlertChannel::ObjectivePrint,
+                message: "You are near the Old City Wall".to_owned(),
+                team: None,
+                duration_ms: 250,
+                icon: None,
+            }],
+            ..CGameOutput::default()
+        };
+        app.update();
+        assert_eq!(app.world().resource::<HudChangedCount>().0, baseline + 1);
+        assert_eq!(
+            app.world().resource::<HudViewModel>().center_print.as_deref(),
+            Some("You are near the Old City Wall")
+        );
+
+        // Refreshing the identical ObjectivePrint updates TTL without tripping is_changed().
+        app.world_mut()
+            .resource_mut::<HudViewModel>()
+            .bypass_change_detection()
+            .center_print_ttl = 0.05;
+        app.update();
+        assert_eq!(app.world().resource::<HudChangedCount>().0, baseline + 1);
+        let ttl = app.world().resource::<HudViewModel>().center_print_ttl;
+        assert!((ttl - 0.25).abs() < 1e-6);
+
+        // Changing to a Popup alert marks HudViewModel changed again.
+        app.world_mut().resource_mut::<PendingAlerts>().0 = CGameOutput {
+            alerts: vec![CGameHudAlert {
+                channel: HudAlertChannel::Popup,
+                message: "Objective captured!".to_owned(),
+                team: None,
+                duration_ms: 3000,
+                icon: Some(PopupIcon::Objective),
+            }],
+            ..CGameOutput::default()
+        };
+        app.update();
+        assert_eq!(app.world().resource::<HudChangedCount>().0, baseline + 2);
     }
 }
