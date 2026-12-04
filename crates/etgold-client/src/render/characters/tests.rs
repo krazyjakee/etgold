@@ -826,10 +826,10 @@ fn single_part_attachment_collapses_wrapper_and_head_omits_shadow_caster() {
     use bevy::ecs::world::CommandQueue;
     use bevy::light::NotShadowCaster;
 
+    use super::animate::should_disable_rig_shadows;
     use crate::render::bsp_loader::TextureCache;
     use crate::render::material::Q3MaterialAnimations;
     use crate::render::presets::RenderSettings;
-    use super::animate::should_disable_rig_shadows;
 
     let mut meshes = Assets::<Mesh>::default();
     let mut std_mats = Assets::<StandardMaterial>::default();

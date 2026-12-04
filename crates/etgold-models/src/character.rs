@@ -476,7 +476,10 @@ impl LoadedCharacter {
                         strip_extension(path),
                         def.undressed_corpse_skin.as_deref().unwrap_or_default()
                     );
-                    (model, skeleton_cache.get_or_load_skin(vfs, &skin_path, None))
+                    (
+                        model,
+                        skeleton_cache.get_or_load_skin(vfs, &skin_path, None),
+                    )
                 })
         });
 

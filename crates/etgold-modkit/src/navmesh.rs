@@ -556,8 +556,9 @@ fn load_world_inputs(
     {
         let compiled = match name {
             "tank_arena" => crate::world::compile_tank_arena().map_err(ModkitError::Content)?,
-            "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_or_egw))
-                .map_err(ModkitError::Content)?,
+            "iron_valley" => {
+                crate::showcase::compile_iron_valley().map_err(ModkitError::Content)?
+            }
             _ => unreachable!(),
         };
         let mut heightfields = Vec::with_capacity(compiled.manifest.tiles.len());
@@ -667,7 +668,10 @@ fn compute_tile_grid(manifest: &EgwManifest, config: &NavBakeConfig) -> Option<T
     let origin_xy = if let Some(anchor) = tile_origin_anchor {
         let shift_x = ((anchor[0] - min_x) / tile_size).ceil().max(0.0);
         let shift_y = ((anchor[1] - min_y) / tile_size).ceil().max(0.0);
-        [anchor[0] - shift_x * tile_size, anchor[1] - shift_y * tile_size]
+        [
+            anchor[0] - shift_x * tile_size,
+            anchor[1] - shift_y * tile_size,
+        ]
     } else {
         [min_x, min_y]
     };
@@ -699,11 +703,7 @@ fn compute_tile_grid(manifest: &EgwManifest, config: &NavBakeConfig) -> Option<T
     })
 }
 
-fn index_brushes_by_tile(
-    manifest: &EgwManifest,
-    grid: &TileGridSpec,
-    pad: f32,
-) -> Vec<Vec<usize>> {
+fn index_brushes_by_tile(manifest: &EgwManifest, grid: &TileGridSpec, pad: f32) -> Vec<Vec<usize>> {
     let mut out = vec![Vec::new(); grid.cols * grid.rows];
     for (idx, brush) in manifest.collision_brushes.iter().enumerate() {
         if (brush.contents & MASK_WALKABLE_SOLID) == 0 {
@@ -825,9 +825,7 @@ fn sample_column(
         }
     }
 
-    if has_column_brush
-        && let Some(tz) = sample_terrain_height_at(manifest, heightfields, wx, wy)
-    {
+    if has_column_brush && let Some(tz) = sample_terrain_height_at(manifest, heightfields, wx, wy) {
         resume_zs.push(tz + config.agent_crouch_height + 2.0);
     }
     resume_zs.sort_by(|a, b| b.total_cmp(a));
@@ -1376,7 +1374,7 @@ fn build_tiles_from_spans(
                             let next_gy = prev_gy + 1;
                             let prev_row = rows_spans.last().expect("non-empty rows");
                             let dy_w = rows_spans.len() as f32 * grid.cell_size;
-                            let mut cand_row = Vec::with_capacity(w);
+                            let mut cand_row: Vec<usize> = Vec::with_capacity(w);
                             let mut row_ok = true;
 
                             for (dx_i, &prev_s) in prev_row.iter().enumerate() {
@@ -2265,7 +2263,11 @@ mod tests {
         }
         assert!(cross_tile_edges > 0, "must emit cross-tile portal links");
         let reached_tiles: BTreeSet<u16> = visited.iter().map(|r| r.tile_idx).collect();
-        assert_eq!(reached_tiles.len(), 4, "all 4 tiles must be graph-connected");
+        assert_eq!(
+            reached_tiles.len(),
+            4,
+            "all 4 tiles must be graph-connected"
+        );
 
         // Obstacle avoidance: inside the obstacle footprint [128..256, 128..256] at ground z = 0,
         // there must be NO walkable ground polygon (only roof at z = 128 far above).

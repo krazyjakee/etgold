@@ -362,14 +362,8 @@ pub fn spawn_player_character(
             } else {
                 AttachKind::Head
             };
-            let parts = cached_md3_parts(
-                &acc.model_path,
-                &acc.model,
-                None,
-                Some(&shader),
-                cache,
-                ctx,
-            );
+            let parts =
+                cached_md3_parts(&acc.model_path, &acc.model, None, Some(&shader), cache, ctx);
             spawn_attachment(
                 commands,
                 pivot,

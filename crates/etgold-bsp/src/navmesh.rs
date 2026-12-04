@@ -413,10 +413,7 @@ impl EgwNavMesh {
         required_area_mask: u32,
         min_clearance: f32,
     ) -> Option<(NavPolyRef, Vec3, f32)> {
-        if !pos.is_finite()
-            || !max_dist.is_finite()
-            || max_dist < 0.0
-            || !min_clearance.is_finite()
+        if !pos.is_finite() || !max_dist.is_finite() || max_dist < 0.0 || !min_clearance.is_finite()
         {
             return None;
         }
@@ -657,9 +654,7 @@ impl EgwNavMesh {
                     "offmesh_links[{i}] endpoints are invalid"
                 )));
             }
-            if !link.radius.is_finite()
-                || link.radius <= 0.0
-                || link.radius > EGW_HARD_COORD_BOUND
+            if !link.radius.is_finite() || link.radius <= 0.0 || link.radius > EGW_HARD_COORD_BOUND
             {
                 return Err(NavMeshError::OutOfBounds(format!(
                     "offmesh_links[{i}].radius {} must be finite and positive",
@@ -850,9 +845,11 @@ impl EgwNavMesh {
         let min_offmesh_bytes = offmesh_count.checked_mul(OFFMESH_BYTES).ok_or_else(|| {
             NavMeshError::LimitExceeded("offmesh byte length overflow".to_owned())
         })?;
-        let min_needed = min_tiles_bytes.checked_add(min_offmesh_bytes).ok_or_else(|| {
-            NavMeshError::LimitExceeded("section byte length overflow".to_owned())
-        })?;
+        let min_needed = min_tiles_bytes
+            .checked_add(min_offmesh_bytes)
+            .ok_or_else(|| {
+                NavMeshError::LimitExceeded("section byte length overflow".to_owned())
+            })?;
         if reader.remaining() < min_needed {
             return Err(NavMeshError::Truncated {
                 context: "tiles/offmesh sections",
@@ -1185,11 +1182,14 @@ impl<'a> ByteReader<'a> {
             expected: N,
             actual: self.remaining(),
         })?;
-        let slice = self.data.get(self.offset..end).ok_or(NavMeshError::Truncated {
-            context,
-            expected: N,
-            actual: self.remaining(),
-        })?;
+        let slice = self
+            .data
+            .get(self.offset..end)
+            .ok_or(NavMeshError::Truncated {
+                context,
+                expected: N,
+                actual: self.remaining(),
+            })?;
         self.offset = end;
         let mut out = [0_u8; N];
         out.copy_from_slice(slice);
@@ -1383,7 +1383,11 @@ mod tests {
         assert_eq!(veh_ref, NavPolyRef::new(0, 0));
 
         // Out-of-range and NaN queries return None without panicking.
-        assert!(decoded.find_nearest_poly(Vec3::new(5000.0, 5000.0, 0.0), 64.0).is_none());
+        assert!(
+            decoded
+                .find_nearest_poly(Vec3::new(5000.0, 5000.0, 0.0), 64.0)
+                .is_none()
+        );
         assert!(decoded.find_nearest_poly(Vec3::NAN, 64.0).is_none());
 
         // VFS path canonicalization.
@@ -1453,25 +1457,33 @@ mod tests {
         // Out-of-bounds cross-tile link target rejected by validate().
         let mut bad_link_mesh = sample_two_tile_navmesh();
         bad_link_mesh.tiles[0].links[0].target = NavPolyRef::new(9, 0);
-        let err = bad_link_mesh.validate().expect_err("oob link target must fail");
+        let err = bad_link_mesh
+            .validate()
+            .expect_err("oob link target must fail");
         assert!(matches!(err, NavMeshError::InvalidIndex(_)));
 
         // Out-of-bounds vertex index rejected by validate().
         let mut bad_vert_mesh = sample_two_tile_navmesh();
         bad_vert_mesh.tiles[0].polys[0].verts[0] = 999;
-        let err = bad_vert_mesh.validate().expect_err("oob vert index must fail");
+        let err = bad_vert_mesh
+            .validate()
+            .expect_err("oob vert index must fail");
         assert!(matches!(err, NavMeshError::InvalidIndex(_)));
 
         // Downward-facing normal rejected by validate().
         let mut bad_norm_mesh = sample_two_tile_navmesh();
         bad_norm_mesh.tiles[0].polys[0].normal = Vec3::NEG_Z;
-        let err = bad_norm_mesh.validate().expect_err("downward normal must fail");
+        let err = bad_norm_mesh
+            .validate()
+            .expect_err("downward normal must fail");
         assert!(matches!(err, NavMeshError::InvalidGeometry(_)));
 
         // Duplicate tile grid coordinate rejected.
         let mut dup_tile_mesh = sample_two_tile_navmesh();
         dup_tile_mesh.tiles[1].tx = 0;
-        let err = dup_tile_mesh.validate().expect_err("duplicate tile must fail");
+        let err = dup_tile_mesh
+            .validate()
+            .expect_err("duplicate tile must fail");
         assert!(matches!(err, NavMeshError::InvalidGeometry(_)));
 
         // Deterministic byte-flip fuzz smoke across every byte offset (must never panic).

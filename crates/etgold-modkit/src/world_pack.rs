@@ -750,7 +750,7 @@ pub(crate) fn assemble_world_pack(
             &compiled.heightfield_files,
             &crate::navmesh::NavBakeConfig::default(),
         )?;
-        compiled.manifest_toml = compiled.manifest.to_toml_string().map_err(|e| {
+        compiled.manifest_toml = compiled.manifest.to_manifest_string().map_err(|e| {
             ModkitError::Content(format!("re-serialize manifest with navmesh_path: {e}"))
         })?;
         contents.add(nav_path, nav_bytes, "baked navmesh")?;
@@ -837,8 +837,9 @@ pub fn build_terrain_preview_for_pack(
     {
         let compiled = match name {
             "tank_arena" => crate::world::compile_tank_arena().map_err(ModkitError::Content)?,
-            "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_dir))
-                .map_err(ModkitError::Content)?,
+            "iron_valley" => {
+                crate::showcase::compile_iron_valley().map_err(ModkitError::Content)?
+            }
             _ => unreachable!(),
         };
         let mut tiles = Vec::with_capacity(compiled.manifest.tiles.len());
