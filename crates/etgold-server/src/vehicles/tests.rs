@@ -1675,3 +1675,84 @@ fn custom_vehicle_toml_spawns_drives_guns_exits_and_skips_unknown_types() {
     assert_eq!(snaps[0].spec.name, "jeep");
     assert_eq!(snaps[0].seats.len(), 3);
 }
+
+#[test]
+fn moving_tank_crushes_enemy_infantry_and_pushes_teammates_aside() {
+    use super::ordnance::{ET_EVENTS, EV_OBITUARY, means_of_death};
+
+    let mut bridge = TestBridge::new(vehicle_test_world());
+    let mut host = test_host();
+    host.init(0, 42, false, &mut bridge).expect("init");
+    for cid in [0, 1, 2] {
+        host.client_begin(cid, &mut bridge).expect("begin");
+    }
+    let seat = host
+        .try_enter_nearest_vehicle(0, bridge.collision_world())
+        .expect("axis driver enters tank");
+    assert_eq!(seat.seat_index, 0);
+
+    // Allied infantry (1) and an Axis teammate (2) stand ~60 units ahead of the tank's nose.
+    let ahead_x = host.vehicles[0].move_state.origin.x + 144.0 + 18.0 + 60.0;
+    for (cid, y) in [(1, 30.0), (2, -40.0)] {
+        if let Some(p) = host.players.get_mut(&cid) {
+            p.pm_ps.origin = Vec3::new(ahead_x, y, 25.0);
+            p.wire_ps.origin = p.pm_ps.origin;
+        }
+    }
+
+    let mut crushed_obituary = None;
+    for step in 1..=40 {
+        let t = step * 50;
+        bridge.now_ms = t;
+        bridge.cmds.insert(
+            0,
+            UserCmd {
+                server_time: t,
+                forward_move: 127,
+                angles: [0, angle2short(0.0) as i32, 0],
+                ..Default::default()
+            },
+        );
+        host.client_think(0, &mut bridge).expect("driver think");
+        host.run_frame(t, &mut bridge).expect("run_frame");
+        if crushed_obituary.is_none() && host.player_health(1) == Some(0) {
+            crushed_obituary = host
+                .snapshot_entities()
+                .into_iter()
+                .find(|e| e.e_type == ET_EVENTS + EV_OBITUARY && e.other_entity_num == 1);
+        }
+    }
+
+    assert_eq!(
+        host.player_health(1),
+        Some(0),
+        "enemy run over by the tank dies"
+    );
+    assert!(
+        host.players[&1]
+            .pm_ps
+            .pm_flags
+            .contains(etgold_physics::PmFlags::LIMBO),
+        "a crushed body cannot be revived"
+    );
+    let obituary = crushed_obituary.expect("crush obituary");
+    assert_eq!(
+        (obituary.other_entity_num2, obituary.event_parm),
+        (0, means_of_death::MOD_CRUSH),
+        "crush kill credited to the driver"
+    );
+
+    // No friendly fire: the teammate is shoved along in front of the nose instead.
+    assert_eq!(host.player_health(2), Some(100));
+    let tank = &host.vehicles[0];
+    let nose_x = tank.move_state.origin.x + 144.0;
+    let mate = host.players[&2].pm_ps.origin;
+    assert!(
+        mate.x > ahead_x + 40.0,
+        "teammate pushed forward, got {mate:?}"
+    );
+    assert!(
+        mate.x - 18.0 >= nose_x - 2.0,
+        "teammate kept out of the hull: player {mate:?}, nose x {nose_x}"
+    );
+}

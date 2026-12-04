@@ -13,7 +13,7 @@ use super::NativeVehicleGameHost;
 use crate::error::ServerError;
 use crate::game_abi::{GameEngineBridge, sanitized_player_name};
 use crate::interest::EntityTeam;
-use crate::vehicles::combat::FiredShot;
+use crate::vehicles::combat::{FiredShot, HullPose};
 use crate::vehicles::ordnance::PW_INVULNERABLE;
 use crate::vehicles::player::{
     HINT_NONE, PC_ENGINEER, PLAYER_RESPAWN_DELAY_MS, TEAM_SWITCH_COOLDOWN_MS, TeamChoice,
@@ -500,6 +500,10 @@ impl NativeVehicleGameHost {
                         top_gunner_aim_angles: preserved_mg_aim,
                     };
                     let ent_num = self.vehicles[v_idx].entity_num;
+                    let before = HullPose {
+                        origin: self.vehicles[v_idx].move_state.origin,
+                        angles: self.vehicles[v_idx].move_state.hull_angles,
+                    };
                     vmove_with_spec(
                         &mut self.vehicles[v_idx].move_state,
                         &v_input,
@@ -510,6 +514,12 @@ impl NativeVehicleGameHost {
                     );
                     engine.link_entity(self.vehicles[v_idx].to_linked_entity());
                     self.sync_vehicle_occupants(v_idx);
+                    self.crush_players_under_vehicle(
+                        v_idx,
+                        before,
+                        server_time,
+                        engine.collision_world(),
+                    );
 
                     if attack_down && role == Some(SeatRole::DriverGunner) {
                         let world = engine.collision_world();

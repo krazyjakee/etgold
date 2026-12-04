@@ -285,8 +285,13 @@ const TANK_SEATS: [SeatSpec; 2] = [
         label: "Top MG",
         role: SeatRole::Gunner,
         tag_name: "tag_seat_top_mg",
-        local_offset: Vec3::new(-10.0, 16.0, 96.0),
-        eye_offset: Vec3::new(8.0, 0.0, 32.0),
+        // W:ET `mountedMG42Player` (`CG_AttachBitsToTank`): the Churchill turret's `tag_player`
+        // + `mg42nestbase` `tag_mg42nest` + `mg42nest` `tag_playerpo`, ~31 units above
+        // `tag_player`, so the gunner stands waist-deep in the cupola behind the MG. Expressed
+        // relative to `turret_pivot_local` as the stock turret draws it around `tag_turret`.
+        local_offset: Vec3::new(-12.0, 14.25, 102.75),
+        // Sight just above the MG (unchanged world eye point from the old crouched seat).
+        eye_offset: Vec3::new(10.0, 1.75, 25.25),
         exposed: true,
         attached_to_turret: true,
         can_fire_personal_weapon: false,

@@ -11,6 +11,7 @@ use super::{CS_CHARGETIMES, NativeVehicleGameHost, charge_times_configstring};
 use crate::error::ServerError;
 use crate::game_abi::{GameEngineBridge, GameHost, HostCombatEvent};
 use crate::interest::{EntityTeam, TrackedEntity};
+use crate::vehicles::combat::HullPose;
 use crate::vehicles::defs::LoadedVehicleDefs;
 use crate::vehicles::ordnance::{OrdnanceKind, OrdnanceState, PackKind};
 use crate::vehicles::player::{NativePlayer, compute_delta_angles, publish_player_info};
@@ -301,6 +302,10 @@ impl GameHost for NativeVehicleGameHost {
                         top_gunner_aim_angles: preserved_mg_aim,
                     };
                     let ent_num = self.vehicles[idx].entity_num;
+                    let before = HullPose {
+                        origin: self.vehicles[idx].move_state.origin,
+                        angles: self.vehicles[idx].move_state.hull_angles,
+                    };
                     vmove_with_spec(
                         &mut self.vehicles[idx].move_state,
                         &idle_input,
@@ -310,6 +315,13 @@ impl GameHost for NativeVehicleGameHost {
                         &self.vmove_config,
                     );
                     engine.link_entity(self.vehicles[idx].to_linked_entity());
+                    // A driverless hull still coasting / rolling downhill crushes like a driven one.
+                    self.crush_players_under_vehicle(
+                        idx,
+                        before,
+                        level_time,
+                        engine.collision_world(),
+                    );
                 }
             }
 

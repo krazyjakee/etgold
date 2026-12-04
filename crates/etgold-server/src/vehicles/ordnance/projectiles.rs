@@ -46,6 +46,7 @@ pub(in crate::vehicles) mod means_of_death {
     pub(in crate::vehicles) const MOD_DYNAMITE: i32 = 22;
     pub(in crate::vehicles) const MOD_AIRSTRIKE: i32 = 23;
     pub(in crate::vehicles) const MOD_ARTY: i32 = 26;
+    pub(in crate::vehicles) const MOD_CRUSH: i32 = 30;
     pub(in crate::vehicles) const MOD_EXPLOSIVE: i32 = 36;
     pub(in crate::vehicles) const MOD_CARBINE: i32 = 37;
     pub(in crate::vehicles) const MOD_KAR98: i32 = 38;
