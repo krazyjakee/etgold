@@ -372,6 +372,10 @@ pub(in crate::vehicles) struct NativePlayer {
     /// `ent->voiceChatSquelch` / `voiceChatPreviousTime` (`G_Voice` spam protection).
     pub voice_squelch_ms: i32,
     pub voice_prev_ms: i32,
+    /// `client->dropWeaponTime`: level time of the last weapon swap (1 s pickup cooldown).
+    pub drop_weapon_ms: i32,
+    /// This life's limbo already tossed the primary weapon (`limbo` -> `TossWeapons`).
+    pub limbo_weapon_tossed: bool,
     pub es_event_sequence: i32,
     pub es_events: [i32; MAX_PS_EVENTS],
     pub es_event_parms: [i32; MAX_PS_EVENTS],
@@ -425,6 +429,8 @@ impl NativePlayer {
             moved_since_spawn: false,
             voice_squelch_ms: 0,
             voice_prev_ms: now,
+            drop_weapon_ms: i32::MIN / 2,
+            limbo_weapon_tossed: false,
             es_event_sequence: 0,
             es_events: [0; MAX_PS_EVENTS],
             es_event_parms: [0; MAX_PS_EVENTS],
@@ -534,6 +540,7 @@ impl NativePlayer {
         self.seat = None;
         self.spawn_origin = origin;
         self.moved_since_spawn = false;
+        self.limbo_weapon_tossed = false;
         self.pm_ps.pm_type = PmType::Normal;
         self.pm_ps.pm_flags = PmFlags::empty();
         self.pm_ps.pm_time = 0;

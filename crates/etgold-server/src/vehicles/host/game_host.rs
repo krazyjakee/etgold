@@ -206,6 +206,8 @@ impl GameHost for NativeVehicleGameHost {
     ) -> Result<(), ServerError> {
         let world = engine.collision_world();
         self.exit_vehicle(client_num, world);
+        // `ClientDisconnect` -> `TossWeapons` outside limbo.
+        self.toss_weapon_on_disconnect(client_num, self.last_frame_time, world);
         self.players.remove(&client_num);
         self.spectator_joins.remove(&client_num);
         // `ClientDisconnect`: only landmines and satchels fade; planted dynamite, grenades,
@@ -252,6 +254,8 @@ impl GameHost for NativeVehicleGameHost {
         self.sync_all_territory_clients_from_bridge(engine);
         self.sync_vehicle_pads(level_time, engine);
 
+        // `limbo` -> `TossWeapons` for players that went to limbo since the last frame.
+        self.toss_limbo_weapons(level_time, engine.collision_world());
         // Limbo players respawn with their team's reinforcement wave (`SpectatorClientEndFrame`).
         self.reinforce_frame(level_time, engine);
 
@@ -363,6 +367,7 @@ impl GameHost for NativeVehicleGameHost {
         }
 
         self.run_ordnance(level_time, engine.collision_world());
+        self.run_weapon_drops(level_time, engine.collision_world());
         self.mg42_run_frame(level_time, dt_ms, engine.collision_world());
         self.tick_player_upkeep(level_time);
         // `ClientEndFrame` -> `P_WorldEffects` (drowning, slime, lava).

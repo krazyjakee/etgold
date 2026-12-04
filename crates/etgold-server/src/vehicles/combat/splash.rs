@@ -1286,6 +1286,10 @@ impl NativeVehicleGameHost {
                 .map_or(EntityTeam::Neutral, |p| p.team);
             out.push((pack.entity_state(), team, None, false));
         }
+        // Weapons dropped by players entering limbo (`TossWeapons`, #187).
+        for drop in &self.ordnance.weapon_drops {
+            out.push((drop.entity_state(), EntityTeam::Neutral, None, false));
+        }
         for plane in &self.ordnance.planes {
             if now >= plane.spawn_ms {
                 out.push((

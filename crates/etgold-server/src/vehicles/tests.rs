@@ -42,6 +42,7 @@ mod engineer_flow;
 mod join_chat_flow;
 mod ordnance_flow;
 mod reinforce_flow;
+mod weapon_drop_flow;
 mod world_effects;
 
 struct TestBridge {

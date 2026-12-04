@@ -15,8 +15,8 @@ pub(in crate::vehicles) use airstrike::{
     sky_altitude_above,
 };
 pub(in crate::vehicles) use packs::{
-    DroppedPack, EV_ITEM_PICKUP, EV_PLAYER_REVIVE, ITEM_MAXS, ITEM_MINS, MAX_PACKS_PER_CLIENT,
-    PackKind,
+    DroppedPack, DroppedWeapon, EV_ITEM_PICKUP, EV_PLAYER_REVIVE, ITEM_MAXS, ITEM_MINS,
+    MAX_PACKS_PER_CLIENT, PackKind, WEAPON_DROP_LIFETIME_MS, weapon_item_index,
 };
 #[cfg(test)]
 pub(in crate::vehicles) use packs::{ET_ITEM, ITEM_HEALTH};
