@@ -830,10 +830,27 @@ pub fn animate_characters_system(
             frametime_ms,
         };
         let (mut legs_angles, mut torso_angles, mut head_angles) = state.angles.update(&input);
+        // Seated vehicle drivers face forward in the cab while their head glances toward their
+        // view direction within natural neck limits (never twisting backwards in the seat when
+        // orbiting a chase camera).
+        if !dead && !state.corpse && let Some(seat_yaw) = state.vehicle_body_yaw {
+            legs_angles = glam::Vec3::new(0.0, seat_yaw, 0.0);
+            let rel_yaw = angle_subtract(view_angles.y, seat_yaw).clamp(-55.0, 55.0);
+            torso_angles = glam::Vec3::new(0.0, seat_yaw + rel_yaw * 0.15, 0.0);
+            head_angles = glam::Vec3::new(
+                view_angles.x.clamp(-25.0, 25.0),
+                seat_yaw + rel_yaw,
+                0.0,
+            );
+        }
         let smoothed_vel = state.update_smoothed_velocity(frametime_ms);
         // Lean towards the direction of travel (standing/crouching locomotion only), then
         // `CG_PredictLean` rolls torso and head.
-        if !dead && !state.corpse && state.e_flags & (EF_PRONE | EF_MOUNTEDTANK) == 0 {
+        if !dead
+            && !state.corpse
+            && !state.vehicle_seated
+            && state.e_flags & (EF_PRONE | EF_MOUNTEDTANK) == 0
+        {
             let (travel_pitch, travel_roll) = travel_lean(smoothed_vel, legs_angles.y);
             legs_angles.x += travel_pitch;
             legs_angles.z += travel_roll;
@@ -857,7 +874,15 @@ pub fn animate_characters_system(
             && let Some(script) = &ch.script
         {
             let mut conds = AnimConditions::default();
-            conds.set(cond::WEAPON, state.weapon);
+            // Non-firing seated crew (e.g. truck driver) use a two-handed crouched idle (`WP_MP40`)
+            // with their personal weapon hidden so both hands reach naturally forward toward the
+            // steering wheel rather than holding a pistol at the hip or poking a rifle through glass.
+            let anim_weapon = if state.vehicle_seated && state.vehicle_hide_weapon {
+                3 // WP_MP40 -> two-handed crouched idle (`alert_crchidle_2h`)
+            } else {
+                state.weapon
+            };
+            conds.set(cond::WEAPON, anim_weapon);
             let crouch = state.vehicle_seated || state.e_flags & EF_CROUCHING != 0;
             let mt = if crouch {
                 conds.set(cond::CROUCHING, 1);
@@ -876,6 +901,17 @@ pub fn animate_characters_system(
                 }
                 torso_override = command.parts[1].map(|torso| torso.anim_index as i32);
             }
+            // Stock W:ET `body.mdx` has no dedicated chair-sitting clip, and `alert_crchidle_2h`
+            // twists the shoulders ~51° sideways into a rifle stance. For non-firing seated crew
+            // (e.g. truck driver), pair crouched legs with `satchel_remote_stand` on the torso:
+            // square forward shoulders (+0.5°), centered head, and both hands symmetrically
+            // forward on the steering wheel.
+            if state.vehicle_seated
+                && state.vehicle_hide_weapon
+                && let Some(idx) = anims.index_of("satchel_remote_stand")
+            {
+                torso_override = Some(idx as i32);
+            }
         }
 
         // Local turn shuffle (`CG_PlayerAnimation`: legs yawing -> TURNLEFT / TURNRIGHT).
@@ -886,7 +922,15 @@ pub fn animate_characters_system(
             && let Some(script) = &ch.script
         {
             let mut conds = AnimConditions::default();
-            conds.set(cond::WEAPON, state.weapon);
+            // Non-firing seated crew (e.g. truck driver) use a two-handed crouched idle (`WP_MP40`)
+            // with their personal weapon hidden so both hands reach naturally forward toward the
+            // steering wheel rather than holding a pistol at the hip or poking a rifle through glass.
+            let anim_weapon = if state.vehicle_seated && state.vehicle_hide_weapon {
+                3 // WP_MP40 -> two-handed crouched idle (`alert_crchidle_2h`)
+            } else {
+                state.weapon
+            };
+            conds.set(cond::WEAPON, anim_weapon);
             if state.e_flags & EF_CROUCHING != 0 {
                 conds.set(cond::CROUCHING, 1);
             }

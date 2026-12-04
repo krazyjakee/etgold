@@ -691,14 +691,20 @@ pub fn update_held_weapons_system(
             None => &mut fresh,
         };
         let rig_visible = inh_vis.is_none_or(|v| v.get());
-        let weapon_or_team_changed = held.weapon != state.weapon || held.team != state.team;
-        let dynamic_shader = weapon_has_dynamic_custom_shader(state.weapon);
+        let effective_weapon = if state.vehicle_hide_weapon {
+            0
+        } else {
+            state.weapon
+        };
+        let weapon_or_team_changed = held.weapon != effective_weapon || held.team != state.team;
+        let dynamic_shader = weapon_has_dynamic_custom_shader(effective_weapon);
 
         // Fast path (#123): skip weapon-cache lookups, player skill queries, and holder respawns
         // whenever `!is_new` and `weapon` / `team` are unchanged (except `WP_AMMO` and
         // `WP_MEDIC_SYRINGE`, whose custom shader can change dynamically while held).
         if is_new || weapon_or_team_changed || (rig_visible && dynamic_shader) {
-            let assets_opt = (state.weapon > 0).then(|| cache.weapon(&vfs.vfs, state.weapon));
+            let assets_opt =
+                (effective_weapon > 0).then(|| cache.weapon(&vfs.vfs, effective_weapon));
             let want_shader = if dynamic_shader {
                 assets_opt.as_deref().and_then(|assets| {
                     session.as_deref().and_then(|s| {
@@ -711,7 +717,7 @@ pub fn update_held_weapons_system(
                             .then_some(gs.last_revive_time_ms)
                             .flatten();
                         third_person_weapon_custom_shader(
-                            state.weapon,
+                            effective_weapon,
                             &assets.file,
                             last_revive_ms,
                             now_ms,
@@ -733,7 +739,7 @@ pub fn update_held_weapons_system(
                 if weapon_or_team_changed {
                     held.fired_ms = None;
                 }
-                held.weapon = state.weapon;
+                held.weapon = effective_weapon;
                 held.team = state.team;
                 held.custom_shader = want_shader.map(str::to_owned);
                 held.akimbo = false;
@@ -746,12 +752,12 @@ pub fn update_held_weapons_system(
                     held.brass = EjectBrassFunc::parse(assets.file.eject_brass_func.as_deref())
                         .map(|func| ThirdPersonBrass {
                             func,
-                            weapon: state.weapon,
+                            weapon: effective_weapon,
                             offset: tp
                                 .eject_brass_offset
                                 .map_or(glam::Vec3::ZERO, glam::Vec3::from),
                         });
-                    let flash_path = weapon_draws_muzzle_flash_model(state.weapon)
+                    let flash_path = weapon_draws_muzzle_flash_model(effective_weapon)
                         .then(|| tp.flash_model.clone())
                         .flatten();
                     // `CG_AddPlayerWeapon`: team gun skins of the (disguise-flipped) uniform team.
@@ -761,9 +767,9 @@ pub fn update_held_weapons_system(
                         tp.flash_scale,
                         cg_muzzle_flash_old,
                     );
-                    let local_tf = third_person_weapon_local_transform(state.weapon);
+                    let local_tf = third_person_weapon_local_transform(effective_weapon);
                     if let Some(model) = assets.third_person_model().map(str::to_owned) {
-                        let (right, left) = held_weapon_sockets(state.weapon);
+                        let (right, left) = held_weapon_sockets(effective_weapon);
                         held.akimbo = right && left;
                         let sockets = [
                             (right, rig.weapon_slot, false),
@@ -775,7 +781,7 @@ pub fn update_held_weapons_system(
                                 &mut cache,
                                 &mut ctx,
                                 slot,
-                                state.weapon,
+                                effective_weapon,
                                 &model,
                                 skin.as_deref(),
                                 want_shader,
@@ -793,7 +799,7 @@ pub fn update_held_weapons_system(
                                     &vfs.vfs,
                                     holder,
                                     &model,
-                                    state.weapon,
+                                    effective_weapon,
                                     &assets.file,
                                 ) {
                                     held.socketed_grenades.push(grenade);
@@ -828,8 +834,8 @@ pub fn update_held_weapons_system(
         let fire_left = anchors
             .as_deref()
             .is_some_and(|a| a.akimbo_fire(state.client_num));
-        let hidden = held_weapon_hidden(state.weapon, state.e_flags)
-            || post_throw_hidden(state.weapon, held.fired_ms, now_ms);
+        let hidden = held_weapon_hidden(effective_weapon, state.e_flags)
+            || post_throw_hidden(effective_weapon, held.fired_ms, now_ms);
         if held.last_hidden != Some(hidden) {
             let want = if hidden {
                 Visibility::Hidden
@@ -869,7 +875,7 @@ pub fn update_held_weapons_system(
         }
         let flash_on = allow_3p_flash
             && !hidden
-            && weapon_draws_muzzle_flash_model(state.weapon)
+            && weapon_draws_muzzle_flash_model(effective_weapon)
             && muzzle_flash_active(held.fired_ms, now_ms);
         let flash_vis = if !flash_on {
             FlashVisState::Off

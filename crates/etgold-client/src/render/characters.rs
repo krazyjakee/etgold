@@ -437,6 +437,12 @@ pub struct CharacterAnimState {
     pub on_ground: Option<bool>,
     /// Rides a Native vehicle seat (#58): drawn in the crouched idle of its weapon.
     pub vehicle_seated: bool,
+    /// Seated in a vehicle seat that cannot fire personal infantry weapons (e.g. truck driver):
+    /// hides the third-person held weapon and uses a two-handed seated steering/control posture.
+    pub vehicle_hide_weapon: bool,
+    /// Locked hull-forward body yaw (ET degrees) for seated drivers / non-turret cockpit crew so
+    /// orbiting a chase camera turns only the head rather than twisting the body backwards.
+    pub vehicle_body_yaw: Option<f32>,
     /// Ragdoll of a wounded body thrown through the air (`cg_ragdoll`).
     ragdoll: RagdollSlot,
     /// Output / state: smoothed lean offset (`pe.leanDirection`, units, `+` = right).
@@ -477,6 +483,8 @@ impl CharacterAnimState {
             team: 0,
             on_ground: None,
             vehicle_seated: false,
+            vehicle_hide_weapon: false,
+            vehicle_body_yaw: None,
             ragdoll: RagdollSlot::default(),
             lean: 0.0,
             smoothed_velocity: glam::Vec3::ZERO,
