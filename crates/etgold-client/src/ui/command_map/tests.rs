@@ -241,13 +241,13 @@ fn location_describe_uses_names_then_grid() {
     table.locations.clear();
     let grid = table.describe(Vec3::new(-4000.0, 4000.0, 0.0), 3, 0);
     assert_eq!(grid, "(A,0)");
+    assert_eq!(table.describe(Vec3::new(-4000.0, 4000.0, 0.0), 0, 0), "A,0");
     assert_eq!(
         table.describe(Vec3::ZERO, LOC_FTEAM | LOC_KEEPUNKNOWN, 0),
         ""
     );
     table.grid = None;
     assert_eq!(table.describe(Vec3::ZERO, 3, 0), "");
-    assert_eq!(table.describe(Vec3::new(-4000.0, 4000.0, 0.0), 0, 0), "A,0");
 }
 
 #[test]
