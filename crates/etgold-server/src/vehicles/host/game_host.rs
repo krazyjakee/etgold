@@ -242,8 +242,12 @@ impl GameHost for NativeVehicleGameHost {
         }
 
         for idx in 0..self.vehicles.len() {
-            self.vehicles[idx].cannon_fired_this_tick = false;
-            self.vehicles[idx].mg_fired_this_tick = false;
+            // Client think (`fire_tank_cannon` / `fire_tank_top_mg`) runs before `run_frame`
+            // in a server tick: publish what fired since the last frame into this frame's
+            // snapshot flags instead of resetting them, or no client would ever see a shot.
+            let v = &mut self.vehicles[idx];
+            v.cannon_fired_this_tick = std::mem::take(&mut v.cannon_fire_pending);
+            v.mg_fired_this_tick = std::mem::take(&mut v.mg_fire_pending);
 
             if self.vehicles[idx].is_destroyed() {
                 if self.vehicles[idx].respawn_at_ms > 0

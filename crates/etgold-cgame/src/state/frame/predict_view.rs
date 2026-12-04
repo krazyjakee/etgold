@@ -303,6 +303,9 @@ impl CGameRuntime {
         // from their seat eye unless `cg_thirdPerson` is on.
         let seated = self.prediction.seated_vehicle().cloned();
         let mut vehicle_optic_zoom = false;
+        // First-person Native mounted MG seat (`SeatRole::Gunner`, e.g. the tank cupola MG):
+        // W:ET's `EF_MOUNTEDTANK` gunner view (`CG_CalcFov`: `fov_x = 75`).
+        let mut vehicle_mg_seat = false;
         if let Some(seated) = &seated {
             let chase = if seated.role.is_driver() {
                 self.view.settings.third_person != 0 || !self.vehicle_driver_first_person
@@ -316,6 +319,9 @@ impl CGameRuntime {
             };
             if !chase && seated.role == etgold_physics::SeatRole::DriverGunner {
                 vehicle_optic_zoom = true;
+            }
+            if !chase && seated.role == etgold_physics::SeatRole::Gunner {
+                vehicle_mg_seat = true;
             }
             // Same render time as the hull renderer (`LiveFrame`), so the camera and the drawn
             // hull share one sub-tick blended, sprung presentation pose.
@@ -372,6 +378,13 @@ impl CGameRuntime {
 
         // Medic adrenaline FOV boost on top of the un-zoomed view, or tank gunner optic zoom.
         let (mut fov_x, mut fov_y) = (view.fov_x, view.fov_y);
+        if vehicle_mg_seat {
+            (fov_x, fov_y) = crate::view::hor_plus_fov(
+                crate::view::MOUNTED_TANK_FOV,
+                self.view.settings.viewport_width,
+                self.view.settings.viewport_height,
+            );
+        }
         if vehicle_optic_zoom {
             fov_x = fov_x.min(62.0);
             let aspect = self.view.settings.viewport_width / self.view.settings.viewport_height;
@@ -384,7 +397,12 @@ impl CGameRuntime {
             predicted_ps.powerups[PW_ADRENALINE],
             self.state.server_time_ms,
         );
-        if !view.scoped && !view.binoculars && !vehicle_optic_zoom && adrenaline_boost != 0.0 {
+        if !view.scoped
+            && !view.binoculars
+            && !vehicle_optic_zoom
+            && !vehicle_mg_seat
+            && adrenaline_boost != 0.0
+        {
             fov_x += adrenaline_boost;
             let aspect = self.view.settings.viewport_width / self.view.settings.viewport_height;
             fov_y = 2.0

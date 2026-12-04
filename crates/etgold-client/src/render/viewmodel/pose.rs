@@ -748,6 +748,9 @@ pub(super) struct ViewModelHideInput {
     pub draw_gun: i32,
     /// `ps->weapon`.
     pub weapon: i32,
+    /// Manning a Native vehicle's mounted MG (`SeatRole::Gunner`, e.g. the tank cupola MG):
+    /// drawn like W:ET's `EF_MOUNTEDTANK` first-person tank MG.
+    pub native_gunner: bool,
 }
 
 impl ViewModelHideInput {
@@ -777,7 +780,7 @@ pub(super) fn mounted_tank_viewmodel_visible(i: &ViewModelHideInput) -> bool {
         && i.pm_type != PM_INTERMISSION
         && i.pm_type != PM_DEAD
         && i.e_flags & (EF_DEAD | EF_ZOOMING) == 0
-        && i.e_flags & EF_MOUNTEDTANK != 0
+        && (i.e_flags & EF_MOUNTEDTANK != 0 || i.native_gunner)
         && i.draw_gun != 0
 }
 
