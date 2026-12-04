@@ -1,0 +1,675 @@
+use etgold_net::{EF_VEHICLE_SEATED, MAX_PS_EVENTS, angle2short, buttons, short2angle};
+use etgold_physics::bg_classes;
+use etgold_physics::{
+    Buttons, CollisionWorld, CollisionWorldPmoveAdapter, ENTITYNUM_NONE, EntityFlags, PmFlags,
+    PmType, PmoveInput, STAT_HEALTH, SeatRole, TEAM_SPECTATOR, VehicleMoveInput, WButtons,
+    WeaponState, pmove, vehicle_seat_world_transform, vehicle_spec, vmove,
+};
+use glam::Vec3;
+
+use super::NativeVehicleGameHost;
+use crate::error::ServerError;
+use crate::game_abi::{GameEngineBridge, sanitized_player_name};
+use crate::interest::EntityTeam;
+use crate::vehicles::combat::FiredShot;
+use crate::vehicles::ordnance::PW_INVULNERABLE;
+use crate::vehicles::player::{
+    HINT_NONE, PC_ENGINEER, PLAYER_RESPAWN_DELAY_MS, TEAM_SWITCH_COOLDOWN_MS, TeamChoice,
+    WP_BINOCULARS, WP_PLIERS, compute_delta_angles, is_fire_event, latched_weapons,
+    parse_player_class, parse_team_command, parse_weapon_arg, publish_player_info, sanitize_weapon,
+    sync_pmove_weapon_state,
+};
+use crate::vehicles::spawns::PlayerSpawnDef;
+use crate::vehicles::vehicle_state::step_top_mg_aim;
+
+impl NativeVehicleGameHost {
+    pub(super) fn pick_spawn_for(&self, client_num: i32, team: EntityTeam) -> (Vec3, f32) {
+        if let Some(&(origin, yaw_deg, _)) = self.preferred_spawns.get(&client_num) {
+            return (origin, yaw_deg);
+        }
+        let team_spawns: Vec<&PlayerSpawnDef> = self
+            .player_spawns
+            .iter()
+            .filter(|s| s.team == team)
+            .collect();
+        if !team_spawns.is_empty() {
+            let idx = (client_num.max(0) as usize) % team_spawns.len();
+            return (team_spawns[idx].origin, team_spawns[idx].yaw_deg);
+        }
+        if !self.player_spawns.is_empty() {
+            let idx = (client_num.max(0) as usize) % self.player_spawns.len();
+            return (
+                self.player_spawns[idx].origin,
+                self.player_spawns[idx].yaw_deg,
+            );
+        }
+        (Vec3::new(0.0, 0.0, 48.0), 0.0)
+    }
+
+    pub(in crate::vehicles) fn kill_player(
+        &mut self,
+        client_num: i32,
+        level_time: i32,
+        world: &dyn CollisionWorld,
+    ) {
+        self.exit_vehicle(client_num, world);
+        if let Some(p) = self.players.get_mut(&client_num) {
+            p.health = 0;
+            p.wire_ps.stats[STAT_HEALTH] = 0;
+            p.pm_ps.pm_type = PmType::Dead;
+            p.wire_ps.pm_type = PmType::Dead as i32;
+            p.pm_ps.velocity = Vec3::ZERO;
+            p.wire_ps.velocity = Vec3::ZERO;
+            p.pm_ps
+                .eflags
+                .remove(EntityFlags::FIRING | EntityFlags::ZOOMING);
+            p.pm_ps.eflags.insert(EntityFlags::DEAD);
+            p.wire_ps.e_flags = (p.wire_ps.e_flags
+                & !((EntityFlags::FIRING | EntityFlags::ZOOMING).bits() as i32))
+                | EntityFlags::DEAD.bits() as i32;
+            // Wounded (revivable) until tapping out (`PMF_LIMBO`) or respawn timer expires.
+            p.pm_ps.pm_flags.remove(PmFlags::LIMBO);
+            p.wire_ps.pm_flags &= !(PmFlags::LIMBO.bits() as i32);
+            p.wire_ps.powerups[PW_INVULNERABLE] = 0;
+            p.died_at_ms = level_time;
+            p.respawn_at_ms = level_time.saturating_add(PLAYER_RESPAWN_DELAY_MS);
+            self.pending_territory_events
+                .push(format!("player_died:{client_num}"));
+        }
+    }
+
+    pub(in crate::vehicles) fn respawn_player(&mut self, client_num: i32, level_time: i32) {
+        let Some((team, raw_angles)) = self
+            .players
+            .get(&client_num)
+            .filter(|p| !p.spectator)
+            .map(|p| (p.team, p.last_raw_cmd_angles))
+        else {
+            return;
+        };
+        let used_rally = self
+            .preferred_spawns
+            .get(&client_num)
+            .is_some_and(|&(_, _, is_rally)| is_rally);
+        let (origin, yaw_deg) = self.pick_spawn_for(client_num, team);
+        let target_angles = Vec3::new(0.0, yaw_deg, 0.0);
+        let (delta_wire, delta_deg) = compute_delta_angles(target_angles, raw_angles);
+        if let Some(p) = self.players.get_mut(&client_num) {
+            p.pm_ps.command_time = level_time;
+            p.spawn_at(origin, target_angles, delta_wire, delta_deg, level_time);
+        }
+        self.finish_spawn(client_num, level_time);
+        self.remove_owned_satchels(client_num, level_time);
+        if used_rally {
+            self.pending_territory_events
+                .push(format!("rally_consumed:{client_num}"));
+        }
+    }
+
+    fn auto_team(&self, client_num: i32) -> EntityTeam {
+        let (mut axis, mut allies) = (0usize, 0usize);
+        for (&cid, p) in &self.players {
+            if cid == client_num || p.spectator {
+                continue;
+            }
+            match p.team {
+                EntityTeam::Axis => axis += 1,
+                EntityTeam::Allies => allies += 1,
+                EntityTeam::Neutral => {}
+            }
+        }
+        match axis.cmp(&allies) {
+            std::cmp::Ordering::Less => EntityTeam::Axis,
+            std::cmp::Ordering::Greater => EntityTeam::Allies,
+            std::cmp::Ordering::Equal => match self.players.get(&client_num) {
+                Some(p) if !p.spectator && p.team != EntityTeam::Neutral => p.team,
+                _ if client_num % 2 == 0 => EntityTeam::Axis,
+                _ => EntityTeam::Allies,
+            },
+        }
+    }
+
+    fn select_class(
+        &mut self,
+        client_num: i32,
+        class: Option<i32>,
+        weapon1: i32,
+        weapon2: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) {
+        let now = self.last_frame_time;
+        let Some(p) = self.players.get_mut(&client_num) else {
+            return;
+        };
+        if p.spectator {
+            return;
+        }
+        let class = class.map_or(p.latched_class, bg_classes::sanitize_class);
+        let (primary, secondary) = latched_weapons(p, p.team, class, weapon1, weapon2);
+        p.latched_class = class;
+        p.primary_weapon = primary;
+        p.secondary_weapon = secondary;
+        let reequip = p.can_reequip_in_place(now);
+        p.has_chosen_team = true;
+        if reequip {
+            p.apply_spawn_loadout(now);
+            let (team_wire, applied_class) = (p.wire_team(), p.player_class);
+            publish_player_info(engine, client_num, team_wire, applied_class);
+        }
+    }
+
+    fn handle_team_command(&mut self, client_num: i32, engine: &mut dyn GameEngineBridge) {
+        let Some(choice) = parse_team_command(&engine.argv(1)) else {
+            return;
+        };
+        let requested_class = parse_player_class(&engine.argv(2));
+        let weapon1 = parse_weapon_arg(&engine.argv(3));
+        let weapon2 = parse_weapon_arg(&engine.argv(4));
+        let Some((cur_team, spectator, has_chosen, last_switch, raw_angles)) =
+            self.players.get(&client_num).map(|p| {
+                (
+                    p.team,
+                    p.spectator,
+                    p.has_chosen_team,
+                    p.last_team_switch_ms,
+                    p.last_raw_cmd_angles,
+                )
+            })
+        else {
+            return;
+        };
+        let now = self.last_frame_time;
+
+        let new_team = match choice {
+            TeamChoice::Spectator => {
+                if !spectator {
+                    let world = engine.collision_world();
+                    self.exit_vehicle(client_num, world);
+                    self.ordnance.remove_owned(client_num, now);
+                    if let Some(p) = self.players.get_mut(&client_num) {
+                        p.become_spectator();
+                        p.has_chosen_team = true;
+                        p.last_team_switch_ms = Some(now);
+                        let class = p.latched_class;
+                        publish_player_info(engine, client_num, TEAM_SPECTATOR, class);
+                    }
+                }
+                return;
+            }
+            TeamChoice::Auto => self.auto_team(client_num),
+            TeamChoice::Team(team) => team,
+        };
+
+        if !spectator && new_team == cur_team {
+            self.select_class(client_num, requested_class, weapon1, weapon2, engine);
+            return;
+        }
+
+        if has_chosen
+            && let Some(last) = last_switch
+            && now.saturating_sub(last) < TEAM_SWITCH_COOLDOWN_MS
+        {
+            engine.send_server_command(client_num, "cp \"Wait before switching teams again.\"");
+            return;
+        }
+        let world = engine.collision_world();
+        self.exit_vehicle(client_num, world);
+        self.ordnance.remove_owned(client_num, now);
+        let (origin, yaw) = self.pick_spawn_for(client_num, new_team);
+        let target_angles = Vec3::new(0.0, yaw, 0.0);
+        let (delta_wire, delta_deg) = compute_delta_angles(target_angles, raw_angles);
+        if let Some(p) = self.players.get_mut(&client_num) {
+            let class = requested_class.map_or(p.latched_class, bg_classes::sanitize_class);
+            let (primary, secondary) = latched_weapons(p, new_team, class, weapon1, weapon2);
+            p.team = new_team;
+            p.latched_class = class;
+            p.primary_weapon = primary;
+            p.secondary_weapon = secondary;
+            p.has_chosen_team = true;
+            p.last_team_switch_ms = Some(now);
+            p.spawn_at(origin, target_angles, delta_wire, delta_deg, now);
+            let (team_wire, applied_class) = (p.wire_team(), p.player_class);
+            publish_player_info(engine, client_num, team_wire, applied_class);
+        }
+        self.finish_spawn(client_num, now);
+    }
+
+    pub(super) fn handle_client_command(
+        &mut self,
+        client_num: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        if self.votes.handle_client_command(
+            client_num,
+            self.players.len(),
+            self.last_frame_time,
+            engine,
+        ) {
+            return Ok(());
+        }
+        let cmd = engine.argv(0);
+        if cmd.eq_ignore_ascii_case("seat") {
+            let requested = if engine.argc() >= 2 {
+                engine
+                    .argv(1)
+                    .parse::<u8>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+            } else {
+                None
+            };
+            let _ = self.switch_seat(client_num, requested);
+        } else if (cmd.eq_ignore_ascii_case("class") || cmd.eq_ignore_ascii_case("setclass"))
+            && engine.argc() >= 2
+        {
+            if let Some(new_class) = parse_player_class(&engine.argv(1)) {
+                let weapon1 = parse_weapon_arg(&engine.argv(2));
+                let weapon2 = parse_weapon_arg(&engine.argv(3));
+                self.select_class(client_num, Some(new_class), weapon1, weapon2, engine);
+            }
+        } else if cmd.eq_ignore_ascii_case("team") && engine.argc() >= 2 {
+            self.handle_team_command(client_num, engine);
+        } else if cmd.eq_ignore_ascii_case("forcetapout")
+            || cmd.eq_ignore_ascii_case("tapout")
+            || cmd.eq_ignore_ascii_case("limbo")
+        {
+            self.tap_out(client_num, self.last_frame_time);
+        } else if cmd.eq_ignore_ascii_case("kill") {
+            let world = engine.collision_world();
+            self.kill_player(client_num, self.last_frame_time, world);
+        } else if cmd.eq_ignore_ascii_case("vsay_team") && engine.argc() >= 2 {
+            let macro_id: String = engine
+                .argv(1)
+                .chars()
+                .filter(|c| !c.is_control() && *c != '"')
+                .take(48)
+                .collect();
+            let (sender_team, sender_spec) = self
+                .players
+                .get(&client_num)
+                .map_or((EntityTeam::Neutral, false), |p| (p.team, p.spectator));
+            let line = format!("vtchat 0 {client_num} 0 {macro_id}");
+            let recipients: Vec<i32> = self
+                .players
+                .iter()
+                .filter(|(_, p)| {
+                    if sender_spec {
+                        p.spectator
+                    } else {
+                        sender_team == EntityTeam::Neutral || p.team == sender_team
+                    }
+                })
+                .map(|(&cid, _)| cid)
+                .collect();
+            for cid in recipients {
+                engine.send_server_command(cid, &line);
+            }
+        } else if (cmd.eq_ignore_ascii_case("say") || cmd.eq_ignore_ascii_case("say_team"))
+            && engine.argc() > 1
+        {
+            let mut msg = String::new();
+            for i in 1..engine.argc() {
+                if i > 1 {
+                    msg.push(' ');
+                }
+                msg.push_str(&engine.argv(i));
+            }
+            let safe: String = msg
+                .chars()
+                .filter(|c| !c.is_control())
+                .map(|c| if c == '"' { '\'' } else { c })
+                .take(256)
+                .collect();
+            let name = sanitized_player_name(engine, client_num);
+            if cmd.eq_ignore_ascii_case("say_team") {
+                let (sender_team, sender_spec) = self
+                    .players
+                    .get(&client_num)
+                    .map_or((EntityTeam::Neutral, false), |p| (p.team, p.spectator));
+                let line = format!("tchat \"{name}: {safe}\"");
+                let recipients: Vec<i32> = self
+                    .players
+                    .iter()
+                    .filter(|(_, p)| {
+                        if sender_spec {
+                            p.spectator
+                        } else {
+                            sender_team == EntityTeam::Neutral || p.team == sender_team
+                        }
+                    })
+                    .map(|(&cid, _)| cid)
+                    .collect();
+                for cid in recipients {
+                    engine.send_server_command(cid, &line);
+                }
+            } else {
+                engine.send_server_command(-1, &format!("chat \"{name}: {safe}\""));
+            }
+        } else if cmd.eq_ignore_ascii_case("resupply") {
+            self.sync_territory_client_from_bridge(client_num, engine);
+            if !self.client_supplied(client_num) {
+                engine.send_server_command(
+                    client_num,
+                    "cpm \"Resupply disabled: region is cut off from HQ!\"",
+                );
+            } else if self.resupply_player(client_num, 25, 30) {
+                engine.send_server_command(client_num, "cpm \"Resupplied health and ammo.\"");
+            } else {
+                engine.send_server_command(client_num, "cpm \"Cannot resupply right now.\"");
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn step_client_think(
+        &mut self,
+        client_num: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) -> Result<(), ServerError> {
+        let cmd = engine.get_usercmd(client_num);
+        let Some((prev_activate, alive, delta_wire, prev_cmd_time)) =
+            self.players.get(&client_num).map(|p| {
+                (
+                    p.prev_activate_down,
+                    p.health > 0,
+                    p.wire_ps.delta_angles,
+                    p.last_cmd_time,
+                )
+            })
+        else {
+            return Ok(());
+        };
+
+        let activate_down = (cmd.buttons & buttons::BUTTON_ACTIVATE) != 0;
+        let activate_pressed = activate_down && !prev_activate;
+        if let Some(p) = self.players.get_mut(&client_num) {
+            p.prev_activate_down = activate_down;
+            p.last_raw_cmd_angles = cmd.angles;
+        }
+
+        if let Some(p) = self.players.get_mut(&client_num)
+            && p.spectator
+        {
+            let input = PmoveInput {
+                server_time: cmd.server_time,
+                angles: Vec3::new(
+                    short2angle(cmd.angles[0] as i16),
+                    short2angle(cmd.angles[1] as i16),
+                    short2angle(cmd.angles[2] as i16),
+                ),
+                buttons: Buttons::from_bits_truncate(u32::from(cmd.buttons)),
+                wbuttons: WButtons::empty(),
+                forward_move: cmd.forward_move,
+                right_move: cmd.right_move,
+                up_move: cmd.up_move,
+                double_tap: 0,
+                weapon: 0,
+            };
+            p.pm_ps.pm_type = PmType::Spectator;
+            let world_adapter =
+                CollisionWorldPmoveAdapter::new(engine.collision_world(), ENTITYNUM_NONE);
+            pmove(&mut p.pm_ps, &input, &world_adapter, &self.pmove_config);
+            p.last_cmd_time = cmd.server_time;
+            p.wire_ps.command_time = p.pm_ps.command_time;
+            p.wire_ps.origin = p.pm_ps.origin;
+            p.wire_ps.velocity = p.pm_ps.velocity;
+            p.wire_ps.viewangles = p.pm_ps.view_angles;
+            p.wire_ps.viewheight = p.pm_ps.view_height;
+            p.wire_ps.pm_flags = p.pm_ps.pm_flags.bits() as i32;
+            return Ok(());
+        }
+
+        if !alive {
+            if let Some(p) = self.players.get_mut(&client_num) {
+                p.pm_ps.command_time = cmd.server_time;
+                p.wire_ps.command_time = cmd.server_time;
+                p.last_cmd_time = cmd.server_time;
+            }
+            if cmd.up_move > 0 || activate_pressed {
+                self.tap_out(client_num, self.last_frame_time);
+            }
+            return Ok(());
+        }
+
+        if activate_pressed {
+            let world = engine.collision_world();
+            if self.player_seat(client_num).is_some() {
+                self.exit_vehicle(client_num, world);
+            } else {
+                let _ = self.try_enter_nearest_vehicle(client_num, world);
+            }
+        }
+
+        let raw_angles = Vec3::new(
+            short2angle(cmd.angles[0] as i16),
+            short2angle(cmd.angles[1] as i16),
+            short2angle(cmd.angles[2] as i16),
+        );
+        let aim_angles = Vec3::new(
+            short2angle((cmd.angles[0].wrapping_add(delta_wire[0])) as i16),
+            short2angle((cmd.angles[1].wrapping_add(delta_wire[1])) as i16),
+            short2angle((cmd.angles[2].wrapping_add(delta_wire[2])) as i16),
+        );
+        let attack_down = (cmd.buttons & buttons::BUTTON_ATTACK) != 0;
+        // Anchor weapon cooldowns to authoritative server frame time, not `cmd.server_time`.
+        let server_time = self.last_frame_time;
+        let dt_ms = (cmd.server_time - prev_cmd_time).clamp(0, 200);
+
+        if let Some(binding) = self.player_seat(client_num) {
+            if let Some(p) = self.players.get_mut(&client_num) {
+                p.last_aim_angles = aim_angles;
+                p.last_cmd_time = cmd.server_time;
+                p.pm_ps.command_time = cmd.server_time;
+                p.wire_ps.command_time = cmd.server_time;
+                p.wire_ps.viewangles = aim_angles;
+            }
+            let Some(v_idx) = self.vehicle_index(binding.vehicle_entity_num) else {
+                return Ok(());
+            };
+            let spec = vehicle_spec(self.vehicles[v_idx].move_state.vehicle_type);
+            let role = spec
+                .seats
+                .get(usize::from(binding.seat_index))
+                .map(|s| s.role);
+
+            match role {
+                Some(SeatRole::Driver | SeatRole::DriverGunner) => {
+                    if self.vehicles[v_idx].last_driver != Some(client_num) {
+                        self.vehicles[v_idx].move_state.command_time =
+                            cmd.server_time.saturating_sub(dt_ms);
+                        self.vehicles[v_idx].last_driver = Some(client_num);
+                    }
+                    // Preserve seat 1's independent aim instead of letting `vmove` overwrite it.
+                    let has_top_gunner = self.vehicles[v_idx]
+                        .occupants
+                        .get(1)
+                        .copied()
+                        .flatten()
+                        .is_some();
+                    let preserved_mg_aim = has_top_gunner.then_some(Vec3::new(
+                        self.vehicles[v_idx].move_state.top_mg_pitch,
+                        self.vehicles[v_idx].move_state.top_mg_yaw,
+                        0.0,
+                    ));
+                    let v_input = VehicleMoveInput {
+                        server_time: cmd.server_time,
+                        forward_move: cmd.forward_move,
+                        right_move: cmd.right_move,
+                        up_move: cmd.up_move,
+                        driver_aim_angles: aim_angles,
+                        has_driver: true,
+                        top_gunner_aim_angles: preserved_mg_aim,
+                    };
+                    let ent_num = self.vehicles[v_idx].entity_num;
+                    vmove(
+                        &mut self.vehicles[v_idx].move_state,
+                        &v_input,
+                        engine.collision_world(),
+                        ent_num,
+                        &self.vmove_config,
+                    );
+                    engine.link_entity(self.vehicles[v_idx].to_linked_entity());
+                    self.sync_vehicle_occupants(v_idx);
+
+                    if attack_down && role == Some(SeatRole::DriverGunner) {
+                        let world = engine.collision_world();
+                        self.fire_tank_cannon(v_idx, client_num, server_time, world);
+                    }
+                }
+                Some(SeatRole::Gunner) => {
+                    step_top_mg_aim(
+                        &mut self.vehicles[v_idx],
+                        aim_angles,
+                        (dt_ms as f32) * 0.001,
+                    );
+                    if attack_down {
+                        let world = engine.collision_world();
+                        self.fire_tank_top_mg(v_idx, client_num, server_time, world);
+                    }
+                    self.sync_vehicle_occupants(v_idx);
+                }
+                Some(SeatRole::Passenger) if attack_down => {
+                    if let Some(pose) = vehicle_seat_world_transform(
+                        &self.vehicles[v_idx].move_state,
+                        binding.seat_index,
+                    ) {
+                        let vehicle_ent = self.vehicles[v_idx].entity_num;
+                        let world = engine.collision_world();
+                        self.fire_passenger_weapon(
+                            client_num,
+                            vehicle_ent,
+                            pose.eye_origin,
+                            aim_angles,
+                            server_time,
+                            world,
+                        );
+                    }
+                }
+                _ => {}
+            }
+            if let Some(p) = self.players.get_mut(&client_num) {
+                p.wire_ps.server_cursor_hint = HINT_NONE;
+                p.wire_ps.server_cursor_hint_val = 0;
+            }
+            self.flush_territory_events(engine);
+            return Ok(());
+        }
+
+        let mut shots: Vec<FiredShot> = Vec::new();
+        let mut pliers_active = false;
+        if let Some(player) = self.players.get_mut(&client_num) {
+            player.last_aim_angles = aim_angles;
+            player.last_cmd_time = cmd.server_time;
+            player.pm_ps.stats[STAT_HEALTH] = player.health;
+            let input = PmoveInput {
+                server_time: cmd.server_time,
+                angles: raw_angles,
+                buttons: Buttons::from_bits_truncate(u32::from(cmd.buttons)),
+                wbuttons: WButtons::from_bits_truncate(u32::from(cmd.wbuttons)),
+                forward_move: cmd.forward_move,
+                right_move: cmd.right_move,
+                up_move: cmd.up_move,
+                double_tap: i32::from(cmd.double_tap),
+                weapon: sanitize_weapon(i32::from(cmd.weapon)),
+            };
+            let old_event_sequence = player.pm_ps.event_sequence;
+            let old_delta_angles = player.pm_ps.delta_angles;
+            let world_adapter =
+                CollisionWorldPmoveAdapter::new(engine.collision_world(), ENTITYNUM_NONE);
+            pmove(
+                &mut player.pm_ps,
+                &input,
+                &world_adapter,
+                &self.pmove_config,
+            );
+            player.wire_ps.command_time = player.pm_ps.command_time;
+            player.wire_ps.origin = player.pm_ps.origin;
+            player.wire_ps.velocity = player.pm_ps.velocity;
+            player.wire_ps.viewangles = player.pm_ps.view_angles;
+            player.wire_ps.viewheight = player.pm_ps.view_height;
+            player.wire_ps.ground_entity_num = player.pm_ps.ground_entity_num;
+            player.wire_ps.pm_flags = player.pm_ps.pm_flags.bits() as i32;
+            player.wire_ps.pm_time = player.pm_ps.pm_time;
+            player.wire_ps.e_flags = player.pm_ps.eflags.bits() as i32 & !EF_VEHICLE_SEATED;
+            player.wire_ps.bob_cycle = player.pm_ps.bob_cycle;
+            player.wire_ps.movement_dir = player.pm_ps.movement_dir;
+            player.wire_ps.leanf = player.pm_ps.leanf;
+            player.wire_ps.viewlocked = player.pm_ps.viewlocked;
+            if player.pm_ps.delta_angles != old_delta_angles {
+                for (dst, angle) in player
+                    .wire_ps
+                    .delta_angles
+                    .iter_mut()
+                    .zip(player.pm_ps.delta_angles.to_array())
+                {
+                    *dst = i32::from(angle2short(angle));
+                }
+            }
+            sync_pmove_weapon_state(&player.pm_ps, &mut player.wire_ps, player.health);
+
+            let new_events = player
+                .pm_ps
+                .event_sequence
+                .wrapping_sub(old_event_sequence)
+                .clamp(0, MAX_PS_EVENTS as i32);
+            for back in (1..=new_events).rev() {
+                let seq = player.pm_ps.event_sequence.wrapping_sub(back);
+                let slot = (seq as u32 as usize) & (MAX_PS_EVENTS - 1);
+                let (event, parm) = (player.pm_ps.events[slot], player.pm_ps.event_parms[slot]);
+                player.push_entity_event(event, parm);
+                if is_fire_event(event) {
+                    shots.push(FiredShot {
+                        weapon: player.pm_ps.weapon,
+                        event,
+                        parm,
+                        fuse_ms: player.pm_ps.grenade_time_left,
+                    });
+                }
+            }
+            // Binocular spotting does not close the re-equip window or break spawn protection.
+            let attacked = shots.iter().any(|s| {
+                (s.event != etgold_physics::EV_FIRE_WEAPON || s.parm != 1)
+                    && s.weapon != WP_BINOCULARS
+            });
+            if attacked {
+                player.fired_since_spawn = true;
+                player.wire_ps.powerups[PW_INVULNERABLE] = 0;
+            }
+            if shots.iter().any(|s| s.fuse_ms > 0) {
+                player.pm_ps.grenade_time_left = 0;
+                player.wire_ps.grenade_time_left = 0;
+            }
+            let weaponstate = player.pm_ps.weaponstate;
+            pliers_active = attack_down
+                && player.pm_ps.weapon == WP_PLIERS
+                && (weaponstate == WeaponState::Ready as i32
+                    || weaponstate == WeaponState::Firing as i32);
+        }
+
+        if pliers_active && dt_ms > 0 {
+            let dt_secs = (dt_ms as f32) * 0.001;
+            let world = engine.collision_world();
+            let _ = self.repair_nearest_vehicle(client_num, dt_secs, server_time, world);
+            if self
+                .players
+                .get(&client_num)
+                .is_some_and(|p| p.player_class == PC_ENGINEER)
+            {
+                self.pending_territory_events
+                    .push(format!("pliers:{client_num}:{dt_secs:.4}"));
+            }
+        }
+
+        for shot in shots {
+            let world = engine.collision_world();
+            self.fire_infantry_weapon(client_num, shot, server_time, world);
+        }
+        {
+            let world = engine.collision_world();
+            self.update_player_cursor_hint(client_num, world);
+        }
+        self.flush_territory_events(engine);
+
+        Ok(())
+    }
+}

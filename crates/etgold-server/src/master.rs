@@ -1,5 +1,5 @@
 //! Master server heartbeats (`SV_MasterHeartbeat` / `SV_MasterShutdown`), RCON authentication
-//! (`SVC_RemoteCommand`), and bounded OOB browser-query rate limiting (#66, #67, #69).
+//! (`SVC_RemoteCommand`), and bounded OOB browser-query rate limiting.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
@@ -25,7 +25,7 @@ pub const RCON_MIN_INTERVAL: Duration = Duration::from_millis(500);
 pub const RCON_MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// Maximum cached per-IP RCON rate-limit entries (bounds memory against IP-spoofed floods).
 const MAX_RCON_TRACKED_IPS: usize = 512;
-/// Default sliding window for per-IP `getinfo` / `getstatus` OOB query throttling (#66).
+/// Default sliding window for per-IP `getinfo` / `getstatus` OOB query throttling.
 pub const OOB_QUERY_WINDOW: Duration = Duration::from_secs(1);
 /// Default maximum `getinfo` / `getstatus` queries answered per IP per [`OOB_QUERY_WINDOW`].
 pub const OOB_QUERY_MAX_PER_WINDOW: u32 = 4;
@@ -151,7 +151,7 @@ impl MasterManager {
 
     /// Create a [`MasterManager`] from the 5 canonical `sv_master1..5` slots and `dedicated`
     /// setting. IP literals resolve immediately; hostnames are resolved asynchronously without
-    /// blocking startup (#69).
+    /// blocking startup.
     #[must_use]
     pub fn from_slots(slot_specs: &[Option<String>; MAX_MASTER_SERVERS], dedicated: u8) -> Self {
         let mut mgr = Self::new(Vec::new());
@@ -162,20 +162,6 @@ impl MasterManager {
             }
         }
         mgr
-    }
-
-    /// Resolve configured `sv_master1..5` hostname strings asynchronously (defaulting port to
-    /// [`PORT_MASTER`] and `dedicated = 2`).
-    #[must_use]
-    pub fn from_hostnames(hosts: &[String]) -> Self {
-        let mut slot_specs: [Option<String>; MAX_MASTER_SERVERS] = [None, None, None, None, None];
-        for (slot, host) in slot_specs.iter_mut().zip(hosts.iter()) {
-            let trimmed = host.trim();
-            if !trimmed.is_empty() {
-                *slot = Some(trimmed.to_owned());
-            }
-        }
-        Self::from_slots(&slot_specs, 2)
     }
 
     /// Current `dedicated` cvar mode (`2` = internet master heartbeats enabled).
@@ -238,15 +224,6 @@ impl MasterManager {
         true
     }
 
-    /// Inspect the parsed [`MasterTargetSpec`] configured in `sv_master<slot_1_based>`.
-    #[must_use]
-    pub fn slot_spec(&self, slot_1_based: usize) -> Option<&MasterTargetSpec> {
-        if !(1..=MAX_MASTER_SERVERS).contains(&slot_1_based) {
-            return None;
-        }
-        self.slots[slot_1_based - 1].as_ref().map(|s| &s.spec)
-    }
-
     /// Resolved master server socket addresses currently cached across all 5 slots.
     #[must_use]
     pub fn targets(&self) -> &[SocketAddr] {
@@ -261,7 +238,7 @@ impl MasterManager {
     /// Drain completed background DNS lookups, schedule retries/refreshes, and return due
     /// `(target, packet)` pairs to transmit at `now`.
     ///
-    /// Returns an empty list whenever `self.dedicated != 2` (e.g. LAN `dedicated 1`) (#69).
+    /// Returns an empty list whenever `self.dedicated != 2` (e.g. LAN `dedicated 1`).
     pub fn poll_due(&mut self, now: Instant) -> Vec<(SocketAddr, Vec<u8>)> {
         let newly_resolved = self.drain_dns_results(now);
         if self.dedicated != 2 {
@@ -426,7 +403,7 @@ struct RconIpState {
 }
 
 /// Constant-time password validator, per-IP rate limiter, and exponential failure backoff for OOB
-/// `rcon` packets (#66).
+/// `rcon` packets.
 #[derive(Debug, Default)]
 pub struct RconGuard {
     entries: HashMap<IpAddr, RconIpState>,
@@ -522,7 +499,7 @@ struct OobQueryBucket {
 }
 
 /// Bounded per-IP rate limiter for connectionless `getinfo` / `getstatus` browser queries
-/// to mitigate UDP reflection/amplification DoS (#66).
+/// to mitigate UDP reflection/amplification DoS.
 #[derive(Debug)]
 pub struct OobQueryLimiter {
     buckets: HashMap<IpAddr, OobQueryBucket>,

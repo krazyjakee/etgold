@@ -1,0 +1,1392 @@
+use std::collections::HashMap;
+
+use etgold_bsp::{
+    EGW_FORMAT_VERSION, EgwBrushPlane, EgwCollisionBrush, EgwHeightfieldTile,
+    EgwHeightfieldTileData, EgwManifest, EgwSunLight,
+};
+use etgold_net::{
+    CS_PLAYERS_EXT, UserCmd, angle2short, buttons, decode_entity_vehicle_seat,
+    decode_player_vehicle_seat,
+};
+use etgold_physics::bg_classes::{
+    PC_COVERTOPS, PC_ENGINEER, PC_MEDIC, PC_SOLDIER, WP_CARBINE, WP_COLT, WP_DYNAMITE, WP_FG42,
+    WP_GRENADE_LAUNCHER, WP_GRENADE_PINEAPPLE, WP_K43, WP_K43_SCOPE as BG_WP_K43_SCOPE, WP_KAR98,
+    WP_KNIFE, WP_KNIFE_KABAR, WP_LUGER, WP_M7, WP_MEDIC_SYRINGE, WP_MP40, WP_PANZERFAUST,
+    WP_PLIERS, WP_SATCHEL, WP_SILENCER, WP_THOMPSON,
+};
+use etgold_physics::{
+    CONTENTS_SOLID, CollisionWorld, ENTITYNUM_NONE, ENTITYNUM_WORLD, EV_FIRE_WEAPON,
+    EgwCollisionWorld, EgwHeightfieldData, LinkedEntity, PERS_TEAM, PmType, STAND_MAXS, STAND_MINS,
+    STAT_HEALTH, STAT_PLAYER_CLASS, TEAM_SPECTATOR, TraceResult, VehicleType, owns_weapon,
+    vehicle_spec,
+};
+use glam::Vec3;
+
+use super::combat::DamageCause;
+use super::host::{NativeVehicleGameHost, TERRITORY_CLIENT_SYNC_PREFIX, TERRITORY_HOST_EVENT_KEY};
+use super::ordnance::ordnance_spec;
+use super::player::{
+    BULLET_RANGE, HitscanShot, PERS_SPAWN_COUNT, PLAYER_RESPAWN_DELAY_MS, TEAM_SWITCH_COOLDOWN_MS,
+    TeamChoice, bullet_weapon_params, hitscan_player_damage, parse_team_command, parse_weapon_arg,
+};
+use super::vehicle_state::{VEHICLE_ENTITY_BASE, VehicleSoundKind, ceiling_checked_exit_fallback};
+use crate::game_abi::{GameEngineBridge, GameHost};
+use crate::interest::{
+    ClientInterestState, DEFAULT_CELL_SIZE, DEFAULT_SNAPSHOT_MTU_BUDGET, EntityTeam, ObserverView,
+    SpatialGrid, select_entities_for_observer,
+};
+
+mod ordnance_flow;
+
+struct TestBridge {
+    world: Box<dyn CollisionWorld>,
+    now_ms: i32,
+    cmds: HashMap<i32, UserCmd>,
+    argv: Vec<String>,
+    configstrings: HashMap<u16, String>,
+    server_commands: Vec<(i32, String)>,
+    territory_sync: HashMap<i32, String>,
+    territory_events: Vec<String>,
+    link_entity_calls: usize,
+}
+
+impl TestBridge {
+    fn new(world: EgwCollisionWorld) -> Self {
+        Self {
+            world: Box::new(world),
+            now_ms: 0,
+            cmds: HashMap::new(),
+            argv: Vec::new(),
+            configstrings: HashMap::new(),
+            server_commands: Vec::new(),
+            territory_sync: HashMap::new(),
+            territory_events: Vec::new(),
+            link_entity_calls: 0,
+        }
+    }
+
+    fn set_argv(&mut self, args: &[&str]) {
+        self.argv = args.iter().map(|s| (*s).to_owned()).collect();
+    }
+}
+
+impl GameEngineBridge for TestBridge {
+    fn print(&mut self, _text: &str) {}
+    fn error(&mut self, _text: &str) {}
+    fn milliseconds(&self) -> i32 {
+        self.now_ms
+    }
+    fn cvar_set(&mut self, _name: &str, _value: &str) {}
+    fn cvar_integer(&self, _name: &str) -> i32 {
+        0
+    }
+    fn cvar_string(&self, _name: &str) -> String {
+        String::new()
+    }
+    fn argc(&self) -> usize {
+        self.argv.len()
+    }
+    fn argv(&self, index: usize) -> String {
+        self.argv.get(index).cloned().unwrap_or_default()
+    }
+    fn send_console_command(&mut self, _exec_when: i32, _text: &str) {}
+    fn drop_client(&mut self, _client_num: i32, _reason: &str) {}
+    fn send_server_command(&mut self, client_num: i32, text: &str) {
+        self.server_commands.push((client_num, text.to_owned()));
+    }
+    fn set_configstring(&mut self, index: u16, value: &str) {
+        self.configstrings.insert(index, value.to_owned());
+    }
+    fn get_configstring(&self, index: u16) -> String {
+        self.configstrings.get(&index).cloned().unwrap_or_default()
+    }
+    fn get_userinfo(&self, _client_num: i32) -> String {
+        String::new()
+    }
+    fn set_userinfo(&mut self, _client_num: i32, _value: &str) {}
+    fn get_serverinfo(&self) -> String {
+        String::new()
+    }
+    fn trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        pass_entity_num: i32,
+        content_mask: u32,
+        capsule: bool,
+    ) -> TraceResult {
+        self.world.trace_world_and_entities(
+            start,
+            end,
+            mins,
+            maxs,
+            pass_entity_num,
+            content_mask,
+            capsule,
+        )
+    }
+    fn point_contents(&self, point: Vec3, pass_entity_num: i32) -> u32 {
+        self.world
+            .point_contents_world_and_entities(point, pass_entity_num)
+    }
+    fn in_pvs(&self, p1: Vec3, p2: Vec3) -> bool {
+        self.world.in_pvs(p1, p2)
+    }
+    fn in_pvs_ignore_portals(&self, p1: Vec3, p2: Vec3) -> bool {
+        self.world.in_pvs_ignore_portals(p1, p2)
+    }
+    fn adjust_area_portal_state(&mut self, _area1: i32, _area2: i32, _open: bool) {}
+    fn areas_connected(&self, area1: i32, area2: i32) -> bool {
+        self.world.areas_connected(area1, area2)
+    }
+    fn entities_in_box(&self, mins: Vec3, maxs: Vec3, max_count: usize) -> Vec<i32> {
+        self.world.entities_in_box(mins, maxs, max_count)
+    }
+    fn get_usercmd(&self, client_num: i32) -> UserCmd {
+        self.cmds.get(&client_num).copied().unwrap_or_default()
+    }
+    fn next_entity_token(&mut self) -> Option<String> {
+        None
+    }
+    fn fs_get_file_list(&self, _dir: &str, _ext: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn fs_open_read(&mut self, _path: &str) -> Option<(i32, i32)> {
+        None
+    }
+    fn fs_read(&mut self, _handle: i32, _len: usize) -> Vec<u8> {
+        Vec::new()
+    }
+    fn fs_close(&mut self, _handle: i32) {}
+    fn link_entity(&mut self, entity: LinkedEntity) {
+        self.link_entity_calls += 1;
+        self.world.link_entity(entity);
+    }
+    fn unlink_entity(&mut self, entity_num: i32) {
+        self.world.unlink_entity(entity_num);
+    }
+    fn collision_world(&self) -> &dyn CollisionWorld {
+        self.world.as_ref()
+    }
+    fn fatal_error(&self) -> Option<&str> {
+        None
+    }
+    fn cvar_set_description(&mut self, name: &str, description: &str) {
+        if name == TERRITORY_HOST_EVENT_KEY {
+            self.territory_events.push(description.to_owned());
+        }
+    }
+    fn vm_ext_get_value(&self, key: &str) -> Option<String> {
+        key.strip_prefix(TERRITORY_CLIENT_SYNC_PREFIX)
+            .and_then(|s| s.parse::<i32>().ok())
+            .and_then(|cid| self.territory_sync.get(&cid).cloned())
+    }
+}
+
+fn test_host() -> NativeVehicleGameHost {
+    let mut host = NativeVehicleGameHost::new();
+    host.spawn_shield_ms = 0;
+    host
+}
+
+fn make_solid_brush(mins: [f32; 3], maxs: [f32; 3]) -> EgwCollisionBrush {
+    EgwCollisionBrush {
+        mins,
+        maxs,
+        contents: CONTENTS_SOLID,
+        planes: vec![
+            EgwBrushPlane {
+                normal: [1.0, 0.0, 0.0],
+                dist: maxs[0],
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [-1.0, 0.0, 0.0],
+                dist: -mins[0],
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [0.0, 1.0, 0.0],
+                dist: maxs[1],
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [0.0, -1.0, 0.0],
+                dist: -mins[1],
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [0.0, 0.0, 1.0],
+                dist: maxs[2],
+                surface_flags: 0,
+            },
+            EgwBrushPlane {
+                normal: [0.0, 0.0, -1.0],
+                dist: -mins[2],
+                surface_flags: 0,
+            },
+        ],
+    }
+}
+
+fn custom_test_world(entity_string: &str, brushes: Vec<EgwCollisionBrush>) -> EgwCollisionWorld {
+    let res = 17u32;
+    let tile = EgwHeightfieldTile {
+        origin_xy: [-4096.0, -4096.0],
+        tile_size: 8192.0,
+        resolution: res,
+        min_z: -64.0,
+        max_z: 64.0,
+        height_path: "maps/tank_arena/tile_0.ehf".to_owned(),
+        splat_path: None,
+        surface_flags: 0,
+        material_layers: Vec::new(),
+        layer_surface_flags: Vec::new(),
+    };
+    let data = EgwHeightfieldTileData {
+        width: res,
+        height: res,
+        min_z: -64.0,
+        max_z: 64.0,
+        samples: vec![u16::MAX / 2; (res * res) as usize],
+    };
+    let manifest = EgwManifest {
+        version: EGW_FORMAT_VERSION,
+        name: "tank_arena".to_owned(),
+        world_mins: [-4096.0, -4096.0, -64.0],
+        world_maxs: [4096.0, 4096.0, 1024.0],
+        navmesh_path: None,
+        grass_mask_path: None,
+        entity_string: entity_string.to_owned(),
+        territory_links: Vec::new(),
+        interior_lightmaps: Vec::new(),
+        sun: EgwSunLight::default(),
+        probe_volume: None,
+        command_map: None,
+        tiles: vec![tile.clone()],
+        instances: Vec::new(),
+        collision_brushes: brushes,
+        inline_models: Vec::new(),
+        portal_areas: Vec::new(),
+        bsp_prefabs: Vec::new(),
+        territories: Vec::new(),
+        materials: Vec::new(),
+        grass_layers: Vec::new(),
+    };
+    EgwCollisionWorld::from_manifest(&manifest, vec![EgwHeightfieldData::new(tile, data)])
+}
+
+fn tank_arena_test_world() -> EgwCollisionWorld {
+    let entity_string = r#"
+{
+"classname" "team_CTF_redspawn"
+"origin" "-710 0 32"
+"angle" "0"
+}
+{
+"classname" "team_CTF_bluespawn"
+"origin" "710 0 32"
+"angle" "180"
+}
+{
+"classname" "vehicle_spawn"
+"vehicle_type" "tank"
+"team" "axis"
+"origin" "-520 0 16"
+"angle" "0"
+"respawn_time" "2"
+}
+{
+"classname" "vehicle_spawn"
+"vehicle_type" "transport_truck"
+"team" "allies"
+"origin" "520 0 16"
+"angle" "180"
+"respawn_time" "2"
+}
+"#;
+    custom_test_world(entity_string, Vec::new())
+}
+
+#[test]
+fn multi_crew_tank_truck_combat_repair_wreck_and_los_exposed_occupants() {
+    let mut bridge = TestBridge::new(tank_arena_test_world());
+    let mut host = test_host();
+    host.init(0, 42, false, &mut bridge).expect("init");
+    assert_eq!(host.vehicles().len(), 2);
+
+    for cid in [0, 2, 1, 3, 5] {
+        host.client_begin(cid, &mut bridge).expect("begin");
+    }
+
+    let s0 = host
+        .try_enter_nearest_vehicle(0, bridge.collision_world())
+        .expect("driver enters tank");
+    let s2 = host
+        .try_enter_nearest_vehicle(2, bridge.collision_world())
+        .expect("gunner enters tank");
+    assert_eq!(s0.seat_index, 0);
+    assert_eq!(s2.seat_index, 1);
+    assert_eq!(s0.vehicle_entity_num, s2.vehicle_entity_num);
+
+    let t1 = host
+        .try_enter_nearest_vehicle(1, bridge.collision_world())
+        .expect("truck driver");
+    let t3 = host
+        .try_enter_nearest_vehicle(3, bridge.collision_world())
+        .expect("truck pass 1");
+    let t5 = host
+        .try_enter_nearest_vehicle(5, bridge.collision_world())
+        .expect("truck pass 2");
+    assert_eq!(t1.seat_index, 0);
+    assert_eq!(t3.seat_index, 1);
+    assert_eq!(t5.seat_index, 2);
+
+    assert_eq!(
+        decode_player_vehicle_seat(&host.client_player_state(0)),
+        Some(s0)
+    );
+    let snap_ents = host.snapshot_entities();
+    let es2 = snap_ents
+        .iter()
+        .find(|e| e.number == 2)
+        .expect("client 2 entity");
+    assert_eq!(decode_entity_vehicle_seat(es2), Some(s2));
+
+    for step in 1..=20 {
+        let t = step * 50;
+        bridge.now_ms = t;
+        bridge.cmds.insert(
+            0,
+            UserCmd {
+                server_time: t,
+                forward_move: 127,
+                buttons: if step == 10 {
+                    buttons::BUTTON_ATTACK
+                } else {
+                    0
+                },
+                angles: [0, angle2short(0.0) as i32, 0],
+                ..Default::default()
+            },
+        );
+        bridge.cmds.insert(
+            2,
+            UserCmd {
+                server_time: t,
+                buttons: buttons::BUTTON_ATTACK,
+                angles: [0, angle2short(45.0) as i32, 0],
+                ..Default::default()
+            },
+        );
+        host.client_think(0, &mut bridge).expect("driver think");
+        host.client_think(2, &mut bridge).expect("gunner think");
+        host.run_frame(t, &mut bridge).expect("run_frame");
+    }
+
+    let tank = host.vehicle_by_entity(s0.vehicle_entity_num).expect("tank");
+    assert!(tank.move_state.origin.x > -480.0, "tank should drive east");
+    assert!(tank.top_mg_heat > 0.0, "top MG firing should build heat");
+    assert!(!tank.antilag_history.is_empty());
+
+    let tracked = host.tracked_entities(1000);
+    let mut grid = SpatialGrid::new(DEFAULT_CELL_SIZE);
+    grid.rebuild(&tracked);
+    let observer = ObserverView {
+        client_num: 1,
+        eye_origin: Vec3::new(520.0, 0.0, 64.0),
+        velocity: Vec3::ZERO,
+        team: EntityTeam::Allies,
+        view_distance: 4096.0,
+        byte_budget: DEFAULT_SNAPSHOT_MTU_BUDGET,
+    };
+    let mut istate = ClientInterestState::new();
+    let (selected, visible_enemies) = select_entities_for_observer(
+        bridge.collision_world(),
+        &grid,
+        &tracked,
+        &observer,
+        &mut istate,
+    );
+    assert!(selected.iter().any(|e| e.number == s0.vehicle_entity_num));
+    assert!(
+        visible_enemies.contains(&2),
+        "exposed tank top gunner must be visible"
+    );
+
+    let destroyed = host.damage_vehicle(t1.vehicle_entity_num, 500, 1000, bridge.collision_world());
+    assert!(destroyed);
+    assert!(host.player_seat(1).is_none());
+    assert!(host.player_seat(3).is_none());
+    assert!(host.player_seat(5).is_none());
+    host.run_frame(3500, &mut bridge).expect("respawn frame");
+    let truck = host
+        .vehicle_by_entity(t1.vehicle_entity_num)
+        .expect("truck");
+    assert!(!truck.is_destroyed());
+    assert_eq!(
+        truck.health,
+        vehicle_spec(VehicleType::TransportTruck).max_health
+    );
+}
+
+#[test]
+fn client_begin_seeds_clocks_from_level_time_not_process_uptime() {
+    let mut bridge = TestBridge::new(tank_arena_test_world());
+    bridge.now_ms = 600_000;
+
+    let mut host = test_host();
+    host.init(100, 7, false, &mut bridge).expect("init");
+    host.run_frame(200, &mut bridge).expect("settle frame");
+    host.client_begin(0, &mut bridge).expect("client_begin");
+
+    let player = host.players.get(&0).expect("player 0");
+    assert_eq!(player.pm_ps.command_time, 200);
+    assert_eq!(player.wire_ps.command_time, 200);
+    assert_eq!(player.next_personal_fire_ms, 200);
+    assert_eq!(player.last_cmd_time, 200);
+
+    let start_x = player.wire_ps.origin.x;
+    for step in 1..=5 {
+        let t = 200 + step * 50;
+        bridge.cmds.insert(
+            0,
+            UserCmd {
+                server_time: t,
+                forward_move: 127,
+                angles: [0, angle2short(0.0) as i32, 0],
+                ..Default::default()
+            },
+        );
+        host.client_think(0, &mut bridge).expect("client_think");
+    }
+    let moved_ps = host.client_player_state(0);
+    assert_eq!(moved_ps.command_time, 456);
+    assert!(
+        moved_ps.origin.x > start_x + 1.0,
+        "player must move immediately when level_time < engine.milliseconds()"
+    );
+}
+
+#[test]
+fn antilag_hitscan_and_cannon_rewind_respects_clamp() {
+    let ents = r#"
+{ "classname" "team_CTF_redspawn" "origin" "-660 0 32" "angle" "0" }
+{ "classname" "team_CTF_bluespawn" "origin" "140 0 32" "angle" "180" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "axis" "origin" "-520 0 16" "angle" "0" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "allies" "origin" "0 0 16" "angle" "0" }
+"#;
+    let mut bridge = TestBridge::new(custom_test_world(ents, Vec::new()));
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    for cid in [0, 1, 3] {
+        host.client_begin(cid, &mut bridge).expect("begin");
+    }
+    let s0 = host
+        .try_enter_nearest_vehicle(0, bridge.collision_world())
+        .expect("axis driver");
+    let _s1 = host
+        .try_enter_nearest_vehicle(1, bridge.collision_world())
+        .expect("allies driver");
+    let _s3 = host
+        .try_enter_nearest_vehicle(3, bridge.collision_world())
+        .expect("allies top gunner");
+
+    host.vehicles[1].record_antilag_sample(100);
+    let sample_100 = host.vehicles[1]
+        .sample_antilag_at(200, 100)
+        .expect("sample at 100");
+    assert_eq!(sample_100.exposed_occupants_slice().len(), 1);
+    assert_eq!(sample_100.exposed_occupants_slice()[0].0, 3);
+
+    host.vehicles[1].move_state.origin = Vec3::new(0.0, 400.0, 0.0);
+    bridge.link_entity(host.vehicles[1].to_linked_entity());
+    host.sync_vehicle_occupants(1);
+    host.vehicles[1].record_antilag_sample(200);
+    host.vehicles[1].record_antilag_sample(250);
+    host.last_frame_time = 200;
+
+    GameHost::set_client_ping(&mut host, 0, 100);
+    host.apply_hitscan_ray(
+        0,
+        s0.vehicle_entity_num,
+        Vec3::new(-200.0, 16.0, 120.0),
+        Vec3::X,
+        20,
+        200,
+        bridge.collision_world(),
+    );
+    assert_eq!(host.player_health(3), Some(80));
+    let events = host.drain_combat_events();
+    assert!(events.iter().any(|e| e.attacker == 0
+        && e.victim == 3
+        && e.hit
+        && !e.indirect
+        && e.damage == 20));
+
+    host.vehicles[1].record_antilag_sample(500);
+    GameHost::set_client_ping(&mut host, 0, 500);
+    host.apply_hitscan_ray(
+        0,
+        s0.vehicle_entity_num,
+        Vec3::new(-200.0, 16.0, 120.0),
+        Vec3::X,
+        20,
+        500,
+        bridge.collision_world(),
+    );
+    assert_eq!(host.player_health(3), Some(80));
+
+    host.vehicles[1].move_state.origin = Vec3::new(0.0, 0.0, 0.0);
+    bridge.link_entity(host.vehicles[1].to_linked_entity());
+    host.vehicles[0].move_state.turret_pitch = 4.0;
+    let hp_before = host.vehicles[1].health;
+    host.fire_tank_cannon(0, 0, 200, bridge.collision_world());
+    assert_eq!(
+        host.vehicles[1].health, hp_before,
+        "tank cannon must launch a projectile rather than dealing instant hitscan damage"
+    );
+    for step in 1..=10 {
+        host.run_ordnance(200 + step * 25, bridge.collision_world());
+    }
+    assert_eq!(
+        host.vehicles[1].health,
+        hp_before - vehicle_spec(VehicleType::Tank).main_cannon_damage
+    );
+}
+
+#[test]
+fn cannon_splash_respects_los_wall_and_enclosed_tank_driver() {
+    let ents = r#"
+{ "classname" "team_CTF_redspawn" "origin" "-440 0 32" "angle" "0" }
+{ "classname" "team_CTF_bluespawn" "origin" "110 0 32" "angle" "180" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "axis" "origin" "-300 0 16" "angle" "0" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "allies" "origin" "0 -140 16" "angle" "0" }
+"#;
+    let wall = make_solid_brush([50.0, -200.0, 0.0], [70.0, 200.0, 128.0]);
+    let mut bridge = TestBridge::new(custom_test_world(ents, vec![wall]));
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    for cid in [0, 1, 3, 5, 7] {
+        host.client_begin(cid, &mut bridge).expect("begin");
+    }
+    let _ = host
+        .try_enter_nearest_vehicle(0, bridge.collision_world())
+        .expect("axis driver");
+
+    if let Some(p1) = host.players.get_mut(&1) {
+        p1.pm_ps.origin = Vec3::new(110.0, 0.0, 24.0);
+        p1.wire_ps.origin = Vec3::new(110.0, 0.0, 24.0);
+    }
+    if let Some(p3) = host.players.get_mut(&3) {
+        p3.pm_ps.origin = Vec3::new(40.0, 100.0, 24.0);
+        p3.wire_ps.origin = Vec3::new(40.0, 100.0, 24.0);
+    }
+    for cid in [5, 7] {
+        if let Some(p) = host.players.get_mut(&cid) {
+            p.pm_ps.origin = Vec3::new(-40.0, -140.0, 0.0);
+            p.wire_ps.origin = Vec3::new(-40.0, -140.0, 0.0);
+        }
+        let _ = host
+            .try_enter_nearest_vehicle(cid, bridge.collision_world())
+            .expect("allies tank crew");
+    }
+
+    host.vehicles[0].move_state.turret_pitch = 12.0;
+    host.fire_tank_cannon(0, 0, 100, bridge.collision_world());
+    for step in 1..=10 {
+        host.run_ordnance(100 + step * 25, bridge.collision_world());
+    }
+
+    assert_eq!(
+        host.player_health(1),
+        Some(100),
+        "solid wall must block cannon splash"
+    );
+    assert!(
+        host.player_health(3).unwrap_or(100) < 100,
+        "unoccluded enemy infantry must take cannon splash"
+    );
+    assert_eq!(
+        host.player_health(5),
+        Some(100),
+        "enclosed Tank driver inside intact tank must be protected from splash"
+    );
+    assert!(
+        host.player_health(7).unwrap_or(100) < 100,
+        "exposed Tank top MG gunner must take cannon splash"
+    );
+    let events = host.drain_combat_events();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.attacker == 0 && e.victim == 3 && e.hit && e.indirect)
+    );
+}
+
+#[test]
+fn friendly_fire_blocked_for_vehicles_and_infantry() {
+    let ents = r#"
+{ "classname" "team_CTF_redspawn" "origin" "-660 0 32" "angle" "0" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "axis" "origin" "-520 0 16" "angle" "0" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "axis" "origin" "-150 0 16" "angle" "0" }
+{ "classname" "vehicle_spawn" "vehicle_type" "transport_truck" "team" "axis" "origin" "-150 180 16" "angle" "0" }
+"#;
+    let mut bridge = TestBridge::new(custom_test_world(ents, Vec::new()));
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    host.client_begin(0, &mut bridge).expect("axis 0");
+    host.client_begin(2, &mut bridge).expect("axis 2");
+    let _ = host
+        .try_enter_nearest_vehicle(0, bridge.collision_world())
+        .expect("axis 0 tank");
+
+    host.vehicles[0].move_state.turret_pitch = 4.0;
+    let friendly_tank_hp = host.vehicles[1].health;
+    host.fire_tank_cannon(0, 0, 100, bridge.collision_world());
+    for step in 1..=10 {
+        host.run_ordnance(100 + step * 25, bridge.collision_world());
+    }
+    assert_eq!(
+        host.vehicles[1].health, friendly_tank_hp,
+        "friendly tank must not take friendly cannon damage"
+    );
+
+    let friendly_truck_hp = host.vehicles[2].health;
+    host.apply_hitscan_ray(
+        2,
+        2,
+        Vec3::new(-320.0, 180.0, 48.0),
+        Vec3::X,
+        40,
+        100,
+        bridge.collision_world(),
+    );
+    assert_eq!(
+        host.vehicles[2].health, friendly_truck_hp,
+        "friendly truck must not take friendly small-arms damage"
+    );
+}
+
+#[test]
+fn hitscan_hits_exposed_truck_bed_passenger_past_solid_hull_and_unseated_infantry_fires() {
+    let ents = r#"
+{ "classname" "team_CTF_redspawn" "origin" "-200 22 24" "angle" "0" }
+{ "classname" "team_CTF_bluespawn" "origin" "150 0 32" "angle" "180" }
+{ "classname" "vehicle_spawn" "vehicle_type" "transport_truck" "team" "allies" "origin" "0 0 16" "angle" "0" }
+"#;
+    let mut bridge = TestBridge::new(custom_test_world(ents, Vec::new()));
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    for cid in [0, 1, 3] {
+        host.client_begin(cid, &mut bridge).expect("begin");
+    }
+    let _ = host
+        .try_enter_nearest_vehicle(1, bridge.collision_world())
+        .expect("truck driver");
+    let s3 = host
+        .try_enter_nearest_vehicle(3, bridge.collision_world())
+        .expect("truck bed passenger");
+    assert_eq!(s3.seat_index, 1);
+
+    host.bullet_spread = false;
+    assert_eq!(host.client_player_state(0).weapon, WP_MP40);
+    bridge.cmds.insert(
+        0,
+        UserCmd {
+            server_time: 50,
+            buttons: buttons::BUTTON_ATTACK,
+            weapon: WP_MP40 as u8,
+            angles: [0, 0, 0],
+            ..Default::default()
+        },
+    );
+    host.client_think(0, &mut bridge).expect("infantry shoot");
+    let events = host.drain_combat_events();
+    let hit = events
+        .iter()
+        .find(|e| e.attacker == 0 && e.victim == 3 && e.hit && !e.indirect)
+        .expect("unseated infantry weapon must hit exposed truck bed passenger past hull");
+    assert!(
+        hit.damage == 18 || (hit.headshot && hit.damage == 50),
+        "{hit:?}"
+    );
+    assert_eq!(host.player_health(3), Some(100 - hit.damage));
+    assert_eq!(host.client_player_state(0).ammoclip[WP_MP40 as usize], 29);
+}
+
+#[test]
+fn top_mg_steps_without_driver_packets_clock_reconciles_and_cooldowns_use_server_time() {
+    let mut bridge = TestBridge::new(tank_arena_test_world());
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    for cid in [0, 2, 4] {
+        host.client_begin(cid, &mut bridge).expect("begin");
+    }
+    let s0 = host
+        .try_enter_nearest_vehicle(0, bridge.collision_world())
+        .expect("driver");
+    let _s2 = host
+        .try_enter_nearest_vehicle(2, bridge.collision_world())
+        .expect("gunner");
+
+    for step in 1..=5 {
+        let t = step * 50;
+        bridge.cmds.insert(
+            2,
+            UserCmd {
+                server_time: t,
+                angles: [0, angle2short(90.0) as i32, 0],
+                ..Default::default()
+            },
+        );
+        host.client_think(2, &mut bridge).expect("gunner think");
+    }
+    let tank = host.vehicle_by_entity(s0.vehicle_entity_num).expect("tank");
+    assert!(
+        tank.move_state.top_mg_yaw > 30.0,
+        "top MG must slew independently even while driver sends no packets"
+    );
+
+    bridge.cmds.insert(
+        2,
+        UserCmd {
+            server_time: 300,
+            buttons: buttons::BUTTON_ATTACK,
+            angles: [0, angle2short(90.0) as i32, 0],
+            ..Default::default()
+        },
+    );
+    host.client_think(2, &mut bridge).expect("gunner fire 1");
+    let heat_after_1 = host.client_player_state(2).cur_weap_heat;
+    assert!(heat_after_1 > 0);
+    assert_eq!(host.client_player_state(0).cur_weap_heat, 0);
+
+    host.last_frame_time = 50;
+    bridge.cmds.insert(
+        2,
+        UserCmd {
+            server_time: 50_000,
+            buttons: buttons::BUTTON_ATTACK,
+            angles: [0, angle2short(90.0) as i32, 0],
+            ..Default::default()
+        },
+    );
+    host.client_think(2, &mut bridge)
+        .expect("gunner fire spoofed");
+    assert_eq!(
+        host.client_player_state(2).cur_weap_heat,
+        heat_after_1,
+        "spoofed leading cmd.server_time must not fire early"
+    );
+
+    assert!(host.exit_vehicle(2, bridge.collision_world()));
+    assert_eq!(host.client_player_state(2).cur_weap_heat, 0);
+
+    assert!(host.exit_vehicle(0, bridge.collision_world()));
+    host.run_frame(2000, &mut bridge).expect("unoccupied frame");
+    if let Some(p4) = host.players.get_mut(&4) {
+        p4.last_cmd_time = 1850;
+    }
+    let _ = host
+        .try_enter_nearest_vehicle(4, bridge.collision_world())
+        .expect("new driver enters");
+    let start_x = host
+        .vehicle_by_entity(s0.vehicle_entity_num)
+        .expect("tank")
+        .move_state
+        .origin
+        .x;
+    bridge.cmds.insert(
+        4,
+        UserCmd {
+            server_time: 1900,
+            forward_move: 127,
+            angles: [0, 0, 0],
+            ..Default::default()
+        },
+    );
+    host.client_think(4, &mut bridge)
+        .expect("lagging driver think");
+    let tank = host.vehicle_by_entity(s0.vehicle_entity_num).expect("tank");
+    assert!(
+        tank.move_state.origin.x > start_x && tank.move_state.velocity.x > 5.0,
+        "lagging driver must advance vehicle immediately after unoccupied/driver swap"
+    );
+}
+
+#[test]
+fn enter_repair_los_engineer_ceiling_exit_wreck_lethality_pad_chat_and_team_cooldown() {
+    let ents = r#"
+{ "classname" "team_CTF_redspawn" "origin" "-520 160 32" "angle" "0" }
+{ "classname" "team_CTF_bluespawn" "origin" "660 0 32" "angle" "180" }
+{ "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "axis" "origin" "-520 0 16" "angle" "0" "respawn_time" "1" }
+{ "classname" "vehicle_spawn" "vehicle_type" "transport_truck" "team" "allies" "origin" "520 0 16" "angle" "180" "respawn_time" "1" }
+"#;
+    let wall = make_solid_brush([-640.0, 90.0, 0.0], [-400.0, 110.0, 128.0]);
+    let ceiling = make_solid_brush([-700.0, -120.0, 200.0], [-340.0, 120.0, 230.0]);
+    let mut bridge = TestBridge::new(custom_test_world(ents, vec![wall, ceiling]));
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    for cid in [0, 1, 2] {
+        host.client_begin(cid, &mut bridge).expect("begin");
+    }
+
+    assert!(
+        host.try_enter_nearest_vehicle(0, bridge.collision_world())
+            .is_none(),
+        "solid wall must block vehicle entry"
+    );
+
+    host.vehicles[0].health = 500;
+    if let Some(p0) = host.players.get_mut(&0) {
+        p0.pm_ps.origin = Vec3::new(-520.0, -140.0, 24.0);
+        p0.wire_ps.origin = Vec3::new(-520.0, -140.0, 24.0);
+    }
+    assert!(
+        host.repair_nearest_vehicle(0, 1.0, 100, bridge.collision_world())
+            .is_none(),
+        "non-engineer must not repair vehicles"
+    );
+
+    bridge.set_argv(&["class", "engineer"]);
+    host.client_command(0, &mut bridge).expect("class cmd");
+    assert_eq!(host.player_class(0), Some(PC_ENGINEER));
+    assert!(owns_weapon(host.client_player_state(0).weapons, WP_PLIERS));
+    if let Some(p0) = host.players.get_mut(&0) {
+        p0.pm_ps.origin = Vec3::new(-520.0, 160.0, 24.0);
+        p0.wire_ps.origin = Vec3::new(-520.0, 160.0, 24.0);
+    }
+    assert!(
+        host.repair_nearest_vehicle(0, 1.0, 100, bridge.collision_world())
+            .is_none(),
+        "solid wall must block vehicle repair"
+    );
+    if let Some(p0) = host.players.get_mut(&0) {
+        p0.pm_ps.origin = Vec3::new(-520.0, -140.0, 24.0);
+        p0.wire_ps.origin = Vec3::new(-520.0, -140.0, 24.0);
+    }
+    let repaired = host
+        .repair_nearest_vehicle(0, 1.0, 100, bridge.collision_world())
+        .expect("engineer with clear LOS repairs");
+    assert!(repaired > 500);
+
+    let fallback_pos =
+        ceiling_checked_exit_fallback(&host.vehicles[0], 0, bridge.collision_world());
+    assert!(
+        fallback_pos.z + STAND_MAXS.z <= 200.5,
+        "exit fallback must not clip into ceiling: z={}, maxs.z={}",
+        fallback_pos.z,
+        STAND_MAXS.z
+    );
+    let tank_state = &host.vehicles[0].move_state;
+    let tank_spec = vehicle_spec(tank_state.vehicle_type);
+    let in_hull = etgold_physics::trace_oriented_box(
+        fallback_pos,
+        fallback_pos,
+        STAND_MINS,
+        STAND_MAXS,
+        tank_state.origin,
+        tank_state.hull_angles,
+        tank_spec.hull_mins,
+        tank_spec.hull_maxs,
+        CONTENTS_SOLID,
+        false,
+    );
+    assert!(
+        !in_hull.start_solid,
+        "exit fallback {fallback_pos:?} inside the hull"
+    );
+
+    let truck_seat = host
+        .try_enter_nearest_vehicle(1, bridge.collision_world())
+        .expect("allies enters truck");
+    if let Some(p1) = host.players.get_mut(&1) {
+        p1.health = 40;
+        p1.wire_ps.stats[STAT_HEALTH] = 40;
+    }
+    assert!(host.damage_vehicle(
+        truck_seat.vehicle_entity_num,
+        500,
+        100,
+        bridge.collision_world()
+    ));
+    assert_eq!(host.player_health(1), Some(0));
+    assert_eq!(host.client_player_state(1).pm_type, PmType::Dead as i32);
+
+    if let Some(p2) = host.players.get_mut(&2) {
+        p2.pm_ps.origin = Vec3::new(520.0, 0.0, 24.0);
+        p2.wire_ps.origin = Vec3::new(520.0, 0.0, 24.0);
+    }
+    host.run_frame(2000, &mut bridge).expect("blocked respawn");
+    assert!(
+        host.vehicle_by_entity(truck_seat.vehicle_entity_num)
+            .expect("truck")
+            .is_destroyed(),
+        "occupied spawn pad must defer vehicle respawn"
+    );
+    if let Some(p2) = host.players.get_mut(&2) {
+        p2.pm_ps.origin = Vec3::new(800.0, 0.0, 0.0);
+        p2.wire_ps.origin = Vec3::new(800.0, 0.0, 0.0);
+    }
+    host.run_frame(2050, &mut bridge).expect("clear respawn");
+    assert!(
+        !host
+            .vehicle_by_entity(truck_seat.vehicle_entity_num)
+            .expect("truck")
+            .is_destroyed(),
+        "vehicle must respawn once spawn pad clears"
+    );
+
+    bridge.server_commands.clear();
+    bridge.set_argv(&["say", "hello", "arena"]);
+    host.client_command(0, &mut bridge).expect("say");
+    assert!(
+        bridge
+            .server_commands
+            .iter()
+            .any(|(dst, line)| *dst == -1 && line.contains("chat \"Player0: hello arena\""))
+    );
+
+    bridge.server_commands.clear();
+    bridge.set_argv(&["say_team", "push", "east"]);
+    host.client_command(0, &mut bridge).expect("say_team");
+    assert!(
+        bridge
+            .server_commands
+            .iter()
+            .any(|(dst, line)| *dst == 2 && line.contains("tchat \"Player0: push east\""))
+    );
+    assert!(
+        !bridge.server_commands.iter().any(|(dst, _)| *dst == 1),
+        "say_team must not leak to opposing team"
+    );
+
+    if let Some(p0) = host.players.get_mut(&0) {
+        p0.health = 50;
+        p0.wire_ps.stats[STAT_HEALTH] = 50;
+    }
+    bridge.set_argv(&["team", "axis"]);
+    host.client_command(0, &mut bridge).expect("same team");
+    assert_eq!(host.player_health(0), Some(50));
+
+    host.last_frame_time = 2050;
+    bridge.set_argv(&["team", "allies"]);
+    host.client_command(0, &mut bridge).expect("switch allies");
+    assert_eq!(host.players.get(&0).expect("p0").team, EntityTeam::Allies);
+
+    host.last_frame_time = 3000;
+    bridge.set_argv(&["team", "axis"]);
+    host.client_command(0, &mut bridge)
+        .expect("cooldown blocked");
+    assert_eq!(
+        host.players.get(&0).expect("p0").team,
+        EntityTeam::Allies,
+        "team switch must be rate-limited by cooldown"
+    );
+
+    host.last_frame_time = 2050 + TEAM_SWITCH_COOLDOWN_MS;
+    bridge.set_argv(&["team", "axis"]);
+    host.client_command(0, &mut bridge)
+        .expect("cooldown elapsed");
+    assert_eq!(host.players.get(&0).expect("p0").team, EntityTeam::Axis);
+}
+
+#[test]
+fn o1_lookup_sleep_gate_cs_players_ext_and_gamehost_trait_hooks() {
+    let mut bridge = TestBridge::new(tank_arena_test_world());
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+
+    assert!(host.vehicle_by_entity(VEHICLE_ENTITY_BASE).is_some());
+    assert!(host.vehicle_by_entity(VEHICLE_ENTITY_BASE + 1).is_some());
+    assert!(host.vehicle_by_entity(VEHICLE_ENTITY_BASE - 1).is_none());
+    assert!(host.vehicle_by_entity(VEHICLE_ENTITY_BASE + 2).is_none());
+    assert!(host.vehicle_by_entity(-1).is_none());
+    assert!(host.vehicle_by_entity(ENTITYNUM_WORLD).is_none());
+    assert!(host.vehicle_by_entity(ENTITYNUM_NONE).is_none());
+
+    let links_after_init = bridge.link_entity_calls;
+    assert_eq!(links_after_init, 2);
+    for step in 1..=10 {
+        host.run_frame(step * 50, &mut bridge).expect("idle frame");
+    }
+    assert_eq!(
+        bridge.link_entity_calls, links_after_init,
+        "stationary unoccupied vehicles must sleep and skip link_entity"
+    );
+
+    host.client_begin(64, &mut bridge).expect("slot 64");
+    host.client_begin(127, &mut bridge).expect("slot 127");
+    assert!(!bridge.get_configstring(CS_PLAYERS_EXT).is_empty());
+    assert!(!bridge.get_configstring(CS_PLAYERS_EXT + 63).is_empty());
+    assert!(bridge.get_configstring(689 + 64).is_empty());
+    host.client_disconnect(64, &mut bridge)
+        .expect("disconnect 64");
+    assert!(bridge.get_configstring(CS_PLAYERS_EXT).is_empty());
+
+    host.client_begin(0, &mut bridge).expect("client 0");
+    let _ = host
+        .try_enter_nearest_vehicle(0, bridge.collision_world())
+        .expect("enter tank");
+    host.vehicles[0].move_state.turret_pitch = 12.0;
+    host.fire_tank_cannon(0, 0, 500, bridge.collision_world());
+    for step in 1..=12 {
+        host.run_ordnance(500 + step * 25, bridge.collision_world());
+    }
+    let dyn_host: &mut dyn GameHost = &mut host;
+    assert!(
+        dyn_host
+            .tracked_entities()
+            .iter()
+            .any(|e| e.state.number == VEHICLE_ENTITY_BASE)
+    );
+    assert!(
+        dyn_host
+            .last_sound_events()
+            .iter()
+            .any(|s| s.kind == VehicleSoundKind::MainCannonFire)
+    );
+    let drained = dyn_host.drain_combat_events();
+    assert!(!drained.is_empty());
+    assert!(dyn_host.drain_combat_events().is_empty());
+}
+
+#[test]
+fn territory_preferred_spawn_rally_consumption_and_cutoff_resupply_blocking() {
+    let mut bridge = TestBridge::new(tank_arena_test_world());
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    host.client_begin(0, &mut bridge).expect("client 0");
+
+    let rally_origin = Vec3::new(128.0, -256.0, 40.0);
+    host.set_preferred_spawn(0, Some((rally_origin, 90.0)), true);
+    host.kill_player(0, 100, bridge.collision_world());
+    host.run_frame(100 + PLAYER_RESPAWN_DELAY_MS, &mut bridge)
+        .expect("respawn at rally");
+    let ps = host.client_player_state(0);
+    assert_eq!(ps.origin, rally_origin);
+    assert_eq!(ps.viewangles.y, 90.0);
+    assert!(
+        bridge
+            .territory_events
+            .iter()
+            .any(|ev| ev == "player_died:0")
+    );
+    assert!(
+        bridge
+            .territory_events
+            .iter()
+            .any(|ev| ev == "rally_consumed:0")
+    );
+
+    let mp40 = WP_MP40 as usize;
+    assert_eq!(host.client_player_state(0).weapon, WP_MP40);
+    if let Some(p0) = host.players.get_mut(&0) {
+        p0.health = 50;
+        p0.wire_ps.stats[STAT_HEALTH] = 50;
+        p0.wire_ps.ammo[mp40] = 20;
+        p0.pm_ps.ammo[mp40] = 20;
+    }
+    host.set_client_supplied(0, false);
+    assert!(!host.resupply_player(0, 25, 30));
+    bridge.server_commands.clear();
+    bridge.set_argv(&["resupply"]);
+    host.client_command(0, &mut bridge)
+        .expect("resupply blocked");
+    assert_eq!(host.player_health(0), Some(50));
+    assert_eq!(host.client_player_state(0).ammo[mp40], 20);
+    assert!(
+        bridge
+            .server_commands
+            .iter()
+            .any(|(dst, cmd)| *dst == 0 && cmd.contains("cut off from HQ"))
+    );
+
+    host.set_client_supplied(0, true);
+    assert!(host.resupply_player(0, 25, 30));
+    assert_eq!(host.player_health(0), Some(75));
+    assert_eq!(host.client_player_state(0).ammo[mp40], 50);
+    assert!(host.resupply_player(0, 0, 500));
+    assert_eq!(host.client_player_state(0).ammo[mp40], 90);
+
+    let forward_origin = Vec3::new(-300.0, 200.0, 32.0);
+    bridge.territory_sync.insert(
+        0,
+        format!(
+            "0|1|0|{:.1}|{:.1}|{:.1}|180.0",
+            forward_origin.x, forward_origin.y, forward_origin.z
+        ),
+    );
+    bridge.territory_events.clear();
+    host.kill_player(0, 5000, bridge.collision_world());
+    host.run_frame(5000 + PLAYER_RESPAWN_DELAY_MS, &mut bridge)
+        .expect("respawn at forward");
+    assert_eq!(host.client_player_state(0).origin, forward_origin);
+    assert!(!host.client_supplied(0));
+    assert!(
+        !bridge
+            .territory_events
+            .iter()
+            .any(|ev| ev == "rally_consumed:0"),
+        "forward spawn must not emit rally_consumed"
+    );
+}
+
+fn duel_test_world() -> EgwCollisionWorld {
+    let ents = r#"
+{ "classname" "team_CTF_redspawn" "origin" "-200 0 24" "angle" "0" }
+{ "classname" "team_CTF_bluespawn" "origin" "200 0 24" "angle" "180" }
+"#;
+    custom_test_world(ents, Vec::new())
+}
+
+fn think(host: &mut NativeVehicleGameHost, bridge: &mut TestBridge, cid: i32, cmd: UserCmd) {
+    bridge.cmds.insert(cid, cmd);
+    host.client_think(cid, bridge).expect("client_think");
+}
+
+#[test]
+fn spawn_loadouts_follow_team_and_class_tables() {
+    let mut bridge = TestBridge::new(duel_test_world());
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    host.client_begin(0, &mut bridge).expect("axis");
+    host.client_begin(1, &mut bridge).expect("allies");
+
+    let axis = host.client_player_state(0);
+    assert_eq!(axis.weapon, WP_MP40);
+    assert_eq!(i32::from(axis.stats[STAT_PLAYER_CLASS]), PC_SOLDIER);
+    assert_eq!((axis.ammoclip[3], axis.ammo[3]), (30, 60));
+    for w in [WP_KNIFE, WP_LUGER, WP_MP40, WP_GRENADE_LAUNCHER] {
+        assert!(owns_weapon(axis.weapons, w), "axis soldier missing {w}");
+    }
+    let allies = host.client_player_state(1);
+    assert_eq!(allies.weapon, WP_THOMPSON);
+    for w in [WP_KNIFE_KABAR, WP_COLT, WP_THOMPSON, WP_GRENADE_PINEAPPLE] {
+        assert!(owns_weapon(allies.weapons, w), "allied soldier missing {w}");
+    }
+    assert!(bridge.get_configstring(689).contains("\\t\\1\\c\\0"));
+
+    let ents = host.snapshot_entities();
+    assert_eq!(
+        ents.iter().find(|e| e.number == 1).map(|e| e.weapon),
+        Some(WP_THOMPSON)
+    );
+
+    let mut t = 0;
+    for _ in 0..40 {
+        t += 50;
+        think(
+            &mut host,
+            &mut bridge,
+            0,
+            UserCmd {
+                server_time: t,
+                weapon: WP_LUGER as u8,
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(host.client_player_state(0).weapon, WP_LUGER);
+    for weapon in [WP_K43 as u8, WP_PANZERFAUST as u8, 200, 255] {
+        for _ in 0..20 {
+            t += 50;
+            think(
+                &mut host,
+                &mut bridge,
+                0,
+                UserCmd {
+                    server_time: t,
+                    weapon,
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(host.client_player_state(0).weapon, WP_LUGER, "{weapon}");
+    }
+}
+
+#[test]
+fn pmove_fire_events_drive_hitscan_damage_ammo_and_entity_events() {
+    let mut bridge = TestBridge::new(duel_test_world());
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    host.bullet_spread = false;
+    host.client_begin(0, &mut bridge).expect("axis shooter");
+    host.client_begin(1, &mut bridge).expect("allied target");
+
+    if let Some(p1) = host.players.get_mut(&1) {
+        p1.pm_ps.origin = Vec3::new(200.0, 0.0, 40.0);
+        p1.wire_ps.origin = Vec3::new(200.0, 0.0, 40.0);
+    }
+    let attack = |server_time| UserCmd {
+        server_time,
+        buttons: buttons::BUTTON_ATTACK,
+        weapon: WP_MP40 as u8,
+        ..Default::default()
+    };
+    think(&mut host, &mut bridge, 0, attack(50));
+    assert_eq!(host.player_health(1), Some(100 - 18), "MP40 body shot");
+    let ps = host.client_player_state(0);
+    assert_eq!(ps.ammoclip[3], 29, "the shot comes out of the clip");
+    assert!(ps.events.contains(&EV_FIRE_WEAPON));
+    let shooter = host
+        .snapshot_entities()
+        .into_iter()
+        .find(|e| e.number == 0)
+        .expect("shooter entity");
+    assert_eq!(shooter.weapon, WP_MP40);
+    assert!(shooter.event_sequence > 0);
+    assert!(shooter.events.contains(&EV_FIRE_WEAPON));
+
+    let mut t = 50;
+    while t < 1050 {
+        t += 50;
+        think(&mut host, &mut bridge, 0, attack(t));
+    }
+    let fired = 30 - i32::from(host.client_player_state(0).ammoclip[3]);
+    assert!((6..=9).contains(&fired), "fired {fired} rounds in ~1 s");
+    assert_eq!(host.player_health(1), Some(0), "six body shots kill");
+
+    host.respawn_player(1, t);
+    if let Some(p1) = host.players.get_mut(&1) {
+        p1.pm_ps.origin = Vec3::new(200.0, 0.0, 24.0);
+        p1.wire_ps.origin = Vec3::new(200.0, 0.0, 24.0);
+    }
+    let _ = host.drain_combat_events();
+    for _ in 0..10 {
+        t += 50;
+        think(&mut host, &mut bridge, 0, attack(t));
+    }
+    let events = host.drain_combat_events();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.victim == 1 && e.headshot && e.damage == 50),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn limbo_team_and_class_commands_latch_join_and_spectate() {
+    let mut bridge = TestBridge::new(duel_test_world());
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    host.client_begin(0, &mut bridge).expect("begin");
+    let spawn_count =
+        |host: &NativeVehicleGameHost| host.client_player_state(0).persistant[PERS_SPAWN_COUNT];
+    let first_spawn = spawn_count(&host);
+
+    bridge.set_argv(&["team", "r", "1", "0", "0"]);
+    host.client_command(0, &mut bridge).expect("medic");
+    assert_eq!(host.player_class(0), Some(PC_MEDIC));
+    let ps = host.client_player_state(0);
+    assert!(owns_weapon(ps.weapons, WP_MEDIC_SYRINGE));
+    assert_eq!(i32::from(ps.stats[STAT_PLAYER_CLASS]), PC_MEDIC);
+    assert!(
+        spawn_count(&host) != first_spawn,
+        "re-equip is a cgame respawn"
+    );
+    assert!(bridge.get_configstring(689).contains("\\c\\1"));
+
+    host.last_frame_time = 10_000;
+    bridge.set_argv(&["team", "r", "4", &WP_K43.to_string(), "0"]);
+    host.client_command(0, &mut bridge).expect("covert ops");
+    assert_eq!(host.player_class(0), Some(PC_MEDIC));
+    assert!(owns_weapon(
+        host.client_player_state(0).weapons,
+        WP_MEDIC_SYRINGE
+    ));
+    host.kill_player(0, 10_000, bridge.collision_world());
+    host.run_frame(10_000 + PLAYER_RESPAWN_DELAY_MS, &mut bridge)
+        .expect("respawn");
+    assert_eq!(host.player_class(0), Some(PC_COVERTOPS));
+    let ps = host.client_player_state(0);
+    assert_eq!(ps.weapon, WP_K43);
+    for w in [WP_K43, BG_WP_K43_SCOPE, WP_SILENCER, WP_SATCHEL] {
+        assert!(owns_weapon(ps.weapons, w), "covert ops missing {w}");
+    }
+
+    let now = 10_000 + PLAYER_RESPAWN_DELAY_MS + 10_000;
+    host.last_frame_time = now;
+    bridge.set_argv(&["team", "r", "99", "-7", "4096"]);
+    host.client_command(0, &mut bridge).expect("garbage");
+    bridge.set_argv(&["class", "c", "999999999999", "x"]);
+    host.client_command(0, &mut bridge).expect("garbage class");
+    assert_eq!(host.player_class(0), Some(PC_COVERTOPS));
+
+    bridge.set_argv(&["team", "s", "0", "0", "0"]);
+    host.client_command(0, &mut bridge).expect("spectate");
+    let ps = host.client_player_state(0);
+    assert_eq!(i32::from(ps.persistant[PERS_TEAM]), TEAM_SPECTATOR);
+    assert_eq!(ps.pm_type, PmType::Spectator as i32);
+    assert_eq!(ps.weapons, [0, 0]);
+    assert!(!host.snapshot_entities().iter().any(|e| e.number == 0));
+    assert!(bridge.get_configstring(689).contains("\\t\\3"));
+
+    host.last_frame_time = now + TEAM_SWITCH_COOLDOWN_MS;
+    bridge.set_argv(&["team", "b", "2", &WP_CARBINE.to_string(), "0"]);
+    host.client_command(0, &mut bridge).expect("join allies");
+    assert_eq!(
+        host.players.get(&0).map(|p| p.team),
+        Some(EntityTeam::Allies)
+    );
+    assert_eq!(host.player_class(0), Some(PC_ENGINEER));
+    let ps = host.client_player_state(0);
+    assert_eq!(ps.weapon, WP_CARBINE);
+    assert_eq!(ps.pm_type, PmType::Normal as i32);
+    for w in [WP_CARBINE, WP_M7, WP_PLIERS, WP_DYNAMITE, WP_COLT] {
+        assert!(owns_weapon(ps.weapons, w), "allied engineer missing {w}");
+    }
+    assert!(host.snapshot_entities().iter().any(|e| e.number == 0));
+}
+
+#[test]
+fn weapon_params_parsing_and_damage_rules() {
+    assert_eq!(
+        parse_team_command("r"),
+        Some(TeamChoice::Team(EntityTeam::Axis))
+    );
+    assert_eq!(
+        parse_team_command("Allies"),
+        Some(TeamChoice::Team(EntityTeam::Allies))
+    );
+    assert_eq!(parse_team_command("s"), Some(TeamChoice::Spectator));
+    assert_eq!(parse_team_command("auto"), Some(TeamChoice::Auto));
+    assert_eq!(parse_team_command("purple"), None);
+    assert_eq!(parse_weapon_arg(" 23 "), WP_KAR98);
+    for junk in ["", "-1", "0", "56", "65536", "abc"] {
+        assert_eq!(parse_weapon_arg(junk), 0, "{junk}");
+    }
+
+    let mp40 = bullet_weapon_params(WP_MP40).expect("mp40");
+    assert_eq!((mp40.damage, mp40.falloff, mp40.scoped), (18, true, false));
+    let k43 = bullet_weapon_params(BG_WP_K43_SCOPE).expect("scoped k43");
+    assert_eq!((k43.damage, k43.scoped), (50, true));
+    assert_eq!(bullet_weapon_params(WP_KAR98).map(|b| b.damage), Some(34));
+    assert_eq!(bullet_weapon_params(WP_FG42).map(|b| b.damage), Some(16));
+    assert!(bullet_weapon_params(WP_PLIERS).is_none());
+    assert!(bullet_weapon_params(WP_MEDIC_SYRINGE).is_none());
+    assert!(ordnance_spec(WP_PANZERFAUST).is_some());
+    assert!(ordnance_spec(WP_MP40).is_none());
+
+    let shot = HitscanShot {
+        damage: 18,
+        range: BULLET_RANGE,
+        falloff: true,
+        headshot_bonus: true,
+        cause: DamageCause::default(),
+    };
+    assert_eq!(hitscan_player_damage(shot, 1000.0, false), 18);
+    assert_eq!(hitscan_player_damage(shot, 4000.0, false), 9);
+    assert_eq!(hitscan_player_damage(shot, 100.0, true), 50);
+    let rifle = HitscanShot {
+        damage: 50,
+        falloff: false,
+        ..shot
+    };
+    assert_eq!(hitscan_player_damage(rifle, 4000.0, true), 100);
+}

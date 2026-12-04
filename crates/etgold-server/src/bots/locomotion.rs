@@ -1,5 +1,5 @@
 //! Physics-true [`UserCmd`] synthesis, posture/medium traversal, local obstacle avoidance, and
-//! tiered stuck recovery for native `etgold-server` bots (#156).
+//! tiered stuck recovery for native `etgold-server` bots.
 //!
 //! All coordinates are native id Tech 3 **right-handed Z-up** (`glam::Vec3`), and all produced
 //! [`UserCmd`] inputs feed directly into standard `etgold_physics::pmove` — never teleporting or
@@ -373,13 +373,6 @@ impl BotLocomotionState {
     pub fn current_waypoint(&self) -> Option<NavWaypoint> {
         let path = self.path.as_ref()?;
         path.waypoints.get(self.waypoint_index).copied()
-    }
-
-    /// Current stuck detector (for diagnostics/tests).
-    #[inline]
-    #[must_use]
-    pub const fn stuck_detector(&self) -> &BotStuckDetector {
-        &self.stuck
     }
 
     /// Synthesize one physics-true [`UserCmd`] steering the bot along its active [`NavPath`],

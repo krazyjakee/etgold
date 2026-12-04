@@ -1,5 +1,5 @@
 //! Squad coordination, supply pickups, rate-throttled ET voice macros, and Fireteam integration
-//! for server-hosted bots (#158).
+//! for server-hosted bots.
 //!
 //! Pure Rust (Bevy-free), native id Tech 3 right-handed Z-up (`glam::Vec3`), directly compatible
 //! with [`crate::territory::ExpandedFireteamManager`].
