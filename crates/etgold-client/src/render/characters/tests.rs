@@ -125,18 +125,33 @@ fn pose_key_bounds_per_frame_reskins_across_32_characters() {
         })
         .collect();
     let mut last_keys = [None; CHARACTERS];
+    let mut last_cadence: [Option<SkinCadenceRecord>; CHARACTERS] = [None; CHARACTERS];
     let mut last_exact = [None; CHARACTERS];
     let mut reskins = [0u32; CHARACTERS];
     let mut exact_reskins = 0u32;
+    let mut peak_steady_frame_reskins = 0u32;
     for frame in 0..FRAMES {
+        let now_ms = f64::from(frame) * (1000.0 / 144.0);
+        let mut frame_reskins = 0u32;
         for (i, view) in views.iter().enumerate() {
             // Staggered animation phase per character.
-            let t_ms = (frame * 1000 / 144) as i32 + i as i32 * 7;
+            let t_ms = now_ms.round() as i32 + i as i32 * 7;
             let lerp = lerp_at(t_ms);
+            let tier = view.cadence_tier(false, CharacterAnimLod::Full);
             let key = character_pose_key(&lerp, &lerp, glam::Vec3::ZERO, *view);
-            if last_keys[i] != Some(key) {
+            let slot = i as u32;
+            let allowed = last_keys[i].is_none()
+                || cadence_allows_reskin(last_cadence[i], now_ms, tier, slot, false);
+            if last_keys[i] != Some(key) && allowed {
                 last_keys[i] = Some(key);
+                last_cadence[i] = Some(SkinCadenceRecord {
+                    last_time_ms: now_ms,
+                    last_bucket: staggered_cadence_bucket(now_ms, tier, slot),
+                    tier,
+                    dead: false,
+                });
                 reskins[i] += 1;
+                frame_reskins += 1;
             }
             let exact = (lerp.frame, lerp.backlerp.to_bits());
             if last_exact[i] != Some(exact) {
@@ -144,22 +159,31 @@ fn pose_key_bounds_per_frame_reskins_across_32_characters() {
                 exact_reskins += 1;
             }
         }
+        if frame > 0 {
+            peak_steady_frame_reskins = peak_steady_frame_reskins.max(frame_reskins);
+        }
     }
     // An unquantized `backlerp` key re-skins and re-uploads every character every frame.
     assert!(exact_reskins >= 31 * FRAMES, "{exact_reskins}");
-    // Visible main-view characters animate smoothly across 144 Hz displays (near 320 Hz,
-    // mid 240 Hz, far 160 Hz at 20 fps anim)...
-    for &n in &reskins[..24] {
-        assert!(n >= FRAMES * 5 / 6, "visible main-view: {n}");
+    // Time-based cadences skip frames on a 144 Hz display: ~60 / 30 / 15 / 10 Hz across tiers
+    // over 2 seconds (~125 / 60 / 30 / 20 reskins instead of 288).
+    for &n in &reskins[..8] {
+        assert!((100..=140).contains(&n), "full-rate (~60 Hz): {n}");
     }
-    // ...while off-screen shadow-cascade-only rigs stay bounded at ~80 Hz (4 substeps x 20 fps
-    // = ~160 updates in 288 frames).
+    for &n in &reskins[8..16] {
+        assert!((50..=70).contains(&n), "mid-rate (~30 Hz): {n}");
+    }
+    for &n in &reskins[16..24] {
+        assert!((24..=36).contains(&n), "low-rate (~15 Hz): {n}");
+    }
     for &n in &reskins[24..] {
-        assert!(
-            (FRAMES / 2..=FRAMES * 2 / 3).contains(&n),
-            "shadow-only: {n}"
-        );
+        assert!((16..=24).contains(&n), "shadow-only (~10 Hz): {n}");
     }
+    // Round-robin staggering prevents all 32 rigs from landing on the same frame.
+    assert!(
+        peak_steady_frame_reskins <= 14,
+        "peak steady-state reskins per frame should stay staggered: {peak_steady_frame_reskins}"
+    );
 }
 
 #[test]
@@ -169,19 +193,28 @@ fn continuous_lod_and_update_rate_follow_projected_radius() {
     let lod = ModelLodSettings::default();
     let mut prev_verts = usize::MAX;
     let mut prev_steps = u16::MAX;
+    let mut prev_interval_ms = 0.0_f64;
     for dist in [64.0, 256.0, 512.0, 1024.0, 2048.0, 4096.0, 8192.0] {
         let pr = project_radius(36.0, dist, 1.7);
         let view = RigView::from_projection(true, pr, &mesh, &lod);
         let verts = surface.lod_vertex_count(f32::from(view.lod_q()) / LOD_FRACTION_STEPS);
         let steps = view.backlerp_steps();
+        let interval_ms = view
+            .cadence_tier(false, CharacterAnimLod::Full)
+            .min_interval_ms();
         assert!((200..=1000).contains(&verts), "{dist}: {verts}");
         assert!(verts <= prev_verts, "LOD must not increase with distance");
         assert!(
             steps <= prev_steps,
             "update rate must not increase with distance"
         );
+        assert!(
+            interval_ms >= prev_interval_ms,
+            "minimum re-skin interval must not decrease with distance"
+        );
         prev_verts = verts;
         prev_steps = steps;
+        prev_interval_ms = interval_ms;
     }
     let pr = project_radius(36.0, 64.0, 1.7);
     let near = RigView::from_projection(true, pr, &mesh, &lod);
@@ -190,6 +223,7 @@ fn continuous_lod_and_update_rate_follow_projected_radius() {
     // Distant characters bottom out at the surface's `min_lod` and the lowest visible rate.
     assert_eq!(prev_verts, 200);
     assert_eq!(prev_steps, LOW_RATE_BACKLERP_STEPS);
+    assert_eq!(prev_interval_ms, LOW_RATE_INTERVAL_MS);
     // Near-plane intersection (projected radius 0) and no camera are full detail.
     assert_eq!(RigView::from_projection(true, 0.0, &mesh, &lod).lod_q(), 32);
     assert_eq!(RigView::FULL.lod_q(), 32);
@@ -197,6 +231,12 @@ fn continuous_lod_and_update_rate_follow_projected_radius() {
     // Shadow-cascade-only rigs keep updating, at the shadow-only rate.
     let shadow = RigView::from_projection(false, 0.5, &mesh, &lod);
     assert_eq!(shadow.backlerp_steps(), SHADOW_ONLY_BACKLERP_STEPS);
+    assert_eq!(
+        shadow
+            .cadence_tier(false, CharacterAnimLod::Full)
+            .min_interval_ms(),
+        SHADOW_ONLY_INTERVAL_MS
+    );
     // `r_lodbias` lowers detail.
     let mut biased = lod;
     biased.lod_bias = 2;
@@ -218,7 +258,7 @@ fn pose_key_skips_unchanged_and_sub_step_poses() {
     let zero = glam::Vec3::ZERO;
     let a = lerp_at(1008);
     let sub = lerp_at(1009);
-    let b = lerp_at(1011);
+    let b = lerp_at(1015);
     // Paused / unchanged inputs never re-skin.
     let first = character_pose_key(&a, &a, zero, near);
     let again = character_pose_key(&a, &a, zero, near);
@@ -240,8 +280,8 @@ fn pose_key_skips_unchanged_and_sub_step_poses() {
         character_pose_key_with_smooth(&held_a, &held_a, zero, near, true),
         character_pose_key_with_smooth(&held_b, &held_b, zero, near, true)
     );
-    // 1 ms sub-step stays inside the 320 Hz full-rate bucket; crossing a 3.125 ms bucket
-    // boundary re-skins a close-up rig but not a distant one.
+    // 1 ms sub-step stays inside the full-rate bucket; crossing a 12.5 ms bucket boundary
+    // updates a close-up rig but not a distant one.
     assert_eq!(
         character_pose_key(&a, &a, zero, near),
         character_pose_key(&sub, &sub, zero, near)
@@ -254,8 +294,8 @@ fn pose_key_skips_unchanged_and_sub_step_poses() {
         character_pose_key(&a, &a, zero, far),
         character_pose_key(&b, &b, zero, far)
     );
-    // Sub-quantum aim jitter is ignored; half a degree matters for visible rigs but not
-    // shadow-only rigs (1 degree shadow quantization).
+    // Sub-quantum aim jitter is ignored; half a degree matters for close non-smooth rigs (0.25°
+    // quantization) but not shadow-only rigs (4° quantization).
     let jitter = glam::Vec3::new(0.01, 0.01, 0.0);
     assert_eq!(
         character_pose_key(&a, &a, zero, near),
@@ -270,10 +310,14 @@ fn pose_key_skips_unchanged_and_sub_step_poses() {
         character_pose_key(&a, &a, zero, shadow),
         character_pose_key(&a, &a, half_degree, shadow)
     );
-    // Entering the main view from a shadow-only state re-skins immediately.
+    // Entering the main view from a shadow-only state re-skins immediately (even at far LOD).
     assert_ne!(
         character_pose_key(&a, &a, zero, shadow),
         character_pose_key(&a, &a, zero, near)
+    );
+    assert_ne!(
+        character_pose_key(&a, &a, zero, shadow),
+        character_pose_key(&a, &a, zero, far)
     );
     // `backlerp` buckets stay in `0..steps`, including the exact frame start (1.0).
     assert_eq!(quantize_backlerp(1.0, 2), 1);
@@ -508,4 +552,271 @@ fn velocity_smoothing_dampens_snapshot_steps_and_resets_on_teleport() {
     // Teleport reset snaps cleanly on the next update.
     s.reset_velocity_smoothing();
     assert_eq!(s.update_smoothed_velocity(7.0), glam::Vec3::ZERO);
+}
+
+#[test]
+fn time_based_cadence_skips_within_tier_intervals_and_staggers_rigs() {
+    // Within a tier's minimum interval, re-skins are skipped; crossing the staggered interval
+    // boundary allows a re-skin, and promotions / alive->dead flips / clock rewinds bypass it.
+    let tier = SkinCadenceTier::Low; // ~15 Hz (66.67 ms)
+    assert!(cadence_allows_reskin(None, 0.0, tier, 0, false));
+    let rec = SkinCadenceRecord {
+        last_time_ms: 0.0,
+        last_bucket: staggered_cadence_bucket(0.0, tier, 0),
+        tier,
+        dead: false,
+    };
+    assert!(!cadence_allows_reskin(Some(rec), 16.0, tier, 0, false));
+    assert!(!cadence_allows_reskin(Some(rec), 50.0, tier, 0, false));
+    let after_interval =
+        cadence_allows_reskin(Some(rec), LOW_RATE_INTERVAL_MS + 1.0, tier, 0, false);
+    assert!(after_interval);
+    // Promotion to a faster tier (e.g. Low -> Full or ShadowOnly -> Mid) re-skins immediately.
+    let promoted = cadence_allows_reskin(Some(rec), 10.0, SkinCadenceTier::Full, 0, false);
+    assert!(promoted);
+    // Alive -> dead transition bypasses cadence delay.
+    assert!(cadence_allows_reskin(Some(rec), 10.0, tier, 0, true));
+    // Backwards clock jump (demo seek / restart) re-skins immediately.
+    let later = SkinCadenceRecord {
+        last_time_ms: 500.0,
+        last_bucket: staggered_cadence_bucket(500.0, tier, 0),
+        tier,
+        dead: false,
+    };
+    assert!(cadence_allows_reskin(Some(later), 100.0, tier, 0, false));
+
+    // Round-robin staggering spreads 8 throttled (10 Hz) rigs evenly across 60 Hz frames instead
+    // of spiking all 8 rigs on the same frame.
+    let mut records: [Option<SkinCadenceRecord>; 8] = [None; 8];
+    let mut max_per_frame = 0u32;
+    let mut distinct_active_frames = 0u32;
+    for frame in 0..60 {
+        let now_ms = f64::from(frame) * (1000.0 / 60.0);
+        let mut count = 0u32;
+        for (slot, rec) in records.iter_mut().enumerate() {
+            let slot_u32 = slot as u32;
+            if cadence_allows_reskin(*rec, now_ms, SkinCadenceTier::Throttled, slot_u32, false) {
+                *rec = Some(SkinCadenceRecord {
+                    last_time_ms: now_ms,
+                    last_bucket: staggered_cadence_bucket(
+                        now_ms,
+                        SkinCadenceTier::Throttled,
+                        slot_u32,
+                    ),
+                    tier: SkinCadenceTier::Throttled,
+                    dead: false,
+                });
+                count += 1;
+            }
+        }
+        if frame > 0 {
+            max_per_frame = max_per_frame.max(count);
+            if count > 0 {
+                distinct_active_frames += 1;
+            }
+        }
+    }
+    assert!(
+        max_per_frame <= 2,
+        "8 staggered 10 Hz rigs at 60 Hz should update at most 2/frame, got {max_per_frame}"
+    );
+    assert!(
+        distinct_active_frames >= 30,
+        "staggered updates should spread across many frames, got {distinct_active_frames}"
+    );
+}
+
+#[test]
+fn coarser_torso_and_leg_angle_quantization_for_distant_tiers() {
+    let tiers = [
+        SkinCadenceTier::Smooth,
+        SkinCadenceTier::Full,
+        SkinCadenceTier::Mid,
+        SkinCadenceTier::Low,
+        SkinCadenceTier::ShadowOnly,
+        SkinCadenceTier::Throttled,
+    ];
+    for pair in tiers.windows(2) {
+        assert!(
+            pair[0].torso_angle_step_deg() <= pair[1].torso_angle_step_deg(),
+            "torso quantization must not get finer at slower tier: {pair:?}"
+        );
+        assert!(
+            pair[0].transform_angle_step_deg() <= pair[1].transform_angle_step_deg(),
+            "legs/head quantization must not get finer at slower tier: {pair:?}"
+        );
+    }
+    assert!(
+        SkinCadenceTier::Smooth.torso_angle_step_deg()
+            < SkinCadenceTier::Low.torso_angle_step_deg()
+    );
+    assert!(
+        SkinCadenceTier::Smooth.transform_angle_step_deg()
+            < SkinCadenceTier::Low.transform_angle_step_deg()
+    );
+
+    let frame = lerp_at(1000);
+    let view = RigView::FULL;
+    let zero = glam::Vec3::ZERO;
+    let small_aim = glam::Vec3::new(0.1, 0.0, 0.0);
+    // 0.1° torso aim change updates Smooth (0.0625°) but is ignored by Full (0.25°).
+    assert_ne!(
+        character_pose_key_for_tier(&frame, &frame, zero, view, SkinCadenceTier::Smooth),
+        character_pose_key_for_tier(&frame, &frame, small_aim, view, SkinCadenceTier::Smooth)
+    );
+    assert_eq!(
+        character_pose_key_for_tier(&frame, &frame, zero, view, SkinCadenceTier::Full),
+        character_pose_key_for_tier(&frame, &frame, small_aim, view, SkinCadenceTier::Full)
+    );
+    // 0.8° torso aim change updates Mid (1° -> 1) but is ignored by Low (2° -> 0).
+    let medium_aim = glam::Vec3::new(0.8, 0.0, 0.0);
+    assert_ne!(
+        character_pose_key_for_tier(&frame, &frame, zero, view, SkinCadenceTier::Mid),
+        character_pose_key_for_tier(&frame, &frame, medium_aim, view, SkinCadenceTier::Mid)
+    );
+    assert_eq!(
+        character_pose_key_for_tier(&frame, &frame, zero, view, SkinCadenceTier::Low),
+        character_pose_key_for_tier(&frame, &frame, medium_aim, view, SkinCadenceTier::Low)
+    );
+    // Legs/head transform quantization: 0.3° rotates Smooth (1/64°) and Full (0.125°), but not
+    // Low (1°) or Throttled (2°); exact multiples like 90° match across every tier.
+    assert_ne!(
+        quantize_transform_angle(0.0, SkinCadenceTier::Smooth),
+        quantize_transform_angle(0.3, SkinCadenceTier::Smooth)
+    );
+    assert_eq!(
+        quantize_transform_angle(0.0, SkinCadenceTier::Low),
+        quantize_transform_angle(0.3, SkinCadenceTier::Low)
+    );
+    assert_eq!(
+        quantize_transform_angle(90.0, SkinCadenceTier::Smooth),
+        quantize_transform_angle(90.0, SkinCadenceTier::Throttled)
+    );
+}
+
+fn synthetic_one_bone_mdx() -> etgold_models::MdxSkeleton {
+    let mut bytes = Vec::with_capacity(240);
+    bytes.extend_from_slice(etgold_models::MDX_MAGIC);
+    bytes.extend_from_slice(&etgold_models::MDX_VERSION.to_le_bytes());
+    bytes.resize(72, 0);
+    bytes.extend_from_slice(&1_i32.to_le_bytes()); // num_frames
+    bytes.extend_from_slice(&1_i32.to_le_bytes()); // num_bones
+    bytes.extend_from_slice(&96_i32.to_le_bytes()); // ofs_frames
+    bytes.extend_from_slice(&160_i32.to_le_bytes()); // ofs_bones
+    bytes.extend_from_slice(&(-1_i32).to_le_bytes()); // torso_parent
+    bytes.extend_from_slice(&240_i32.to_le_bytes()); // ofs_end
+    bytes.resize(160, 0); // frame 0 header (52B) + 1 compressed bone (12B)
+    bytes.extend_from_slice(b"root");
+    bytes.resize(224, 0);
+    bytes.extend_from_slice(&(-1_i32).to_le_bytes()); // parent
+    bytes.extend_from_slice(&0.0_f32.to_le_bytes()); // torso_weight
+    bytes.extend_from_slice(&0.0_f32.to_le_bytes()); // parent_dist
+    bytes.extend_from_slice(&0_i32.to_le_bytes()); // flags
+    etgold_models::MdxSkeleton::from_bytes(&bytes).expect("valid synthetic mdx")
+}
+
+fn synthetic_skinned_mdm(name: &str) -> MdmModel {
+    let vertices = vec![
+        etgold_models::MdmVertex {
+            normal: glam::Vec3::Z,
+            uv: [0.0, 0.0],
+            first_weight: 0,
+            num_weights: 1,
+        },
+        etgold_models::MdmVertex {
+            normal: glam::Vec3::Z,
+            uv: [1.0, 0.0],
+            first_weight: 1,
+            num_weights: 1,
+        },
+        etgold_models::MdmVertex {
+            normal: glam::Vec3::Z,
+            uv: [0.0, 1.0],
+            first_weight: 2,
+            num_weights: 1,
+        },
+    ];
+    let weights = vec![
+        etgold_models::MdmWeight {
+            bone_index: 0,
+            weight: 1.0,
+            offset: glam::Vec3::new(0.0, 0.0, 0.0),
+        },
+        etgold_models::MdmWeight {
+            bone_index: 0,
+            weight: 1.0,
+            offset: glam::Vec3::new(10.0, 0.0, 0.0),
+        },
+        etgold_models::MdmWeight {
+            bone_index: 0,
+            weight: 1.0,
+            offset: glam::Vec3::new(0.0, 10.0, 0.0),
+        },
+    ];
+    MdmModel {
+        name: name.to_owned(),
+        lod_scale: 1.0,
+        lod_bias: 0.0,
+        surfaces: vec![etgold_models::MdmSurface {
+            name: "body".to_owned(),
+            shader: "body_shader".to_owned(),
+            shader_index: 0,
+            min_lod: 3,
+            vertices,
+            weights,
+            triangles: vec![[0, 1, 2]],
+            collapse_map: vec![0, 0, 0],
+            bone_references: vec![0],
+            max_bone_index: Some(0),
+        }],
+        tags: Vec::new(),
+    }
+}
+
+#[test]
+fn body_template_cache_reuses_skinned_meshes_and_clears_on_reset() {
+    let skeleton = Arc::new(synthetic_one_bone_mdx());
+    let character = LoadedCharacter {
+        char_path: "characters/temperate/axis/soldier.char".to_owned(),
+        def: etgold_models::CharacterDef::default(),
+        mesh: synthetic_skinned_mdm("body.mdm"),
+        skin: None,
+        accessories: Vec::new(),
+        head: None,
+        undressed_corpse: Some((synthetic_skinned_mdm("undressed.mdm"), None)),
+        animations: etgold_models::CharacterAnimations::default(),
+        skeletons: vec![Some(skeleton)],
+        script: None,
+        gib_models: Vec::new(),
+        warnings: Vec::new(),
+    };
+
+    let mut cache = CharacterCache::default();
+    let path = "characters/temperate/axis/soldier.char";
+    let first = cache
+        .get_or_build_body_template(path, &character, false)
+        .expect("dressed template");
+    let second = cache
+        .get_or_build_body_template("CHARACTERS/TEMPERATE/AXIS/SOLDIER.CHAR", &character, false)
+        .expect("case-insensitive cache hit");
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(first.surfaces.len(), 1);
+    // Template mesh already has tangents computed once (MikkTSpace skipped on clone).
+    assert!(
+        first.surfaces[0]
+            .1
+            .attribute(Mesh::ATTRIBUTE_TANGENT)
+            .is_some()
+    );
+
+    // Undressed corpse body is cached under a distinct key.
+    let undressed = cache
+        .get_or_build_body_template(path, &character, true)
+        .expect("undressed template");
+    assert!(!Arc::ptr_eq(&first, &undressed));
+    assert_eq!(cache.body_templates.len(), 2);
+
+    // Clearing the cache drops all body mesh templates cleanly.
+    cache.clear();
+    assert!(cache.body_templates.is_empty());
 }
