@@ -21,8 +21,8 @@ use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::input::ConsoleCommandEvent;
 use crate::ui::command_map::{
-    CommandMapData, LiveMapView, MapIcon, MapPaintScratch, MapTextures, collect_map_icons_into,
-    primary_objective_summary,
+    CommandMapData, LiveMapView, MapIcon, MapPaintScratch, MapTextures, SPAWN_BANNER_SECS,
+    collect_map_icons_into, primary_objective_summary,
 };
 use crate::ui::fireteam::{FireteamTable, fireteam_of};
 use crate::ui::limbo_preview::{LimboPreview, preview_key};
@@ -81,10 +81,27 @@ struct LimboIconsKey {
     selected_weapon: String,
 }
 
+/// Transient visual confirmation feedback for the most recent spawn selection in Limbo.
+#[derive(Debug, Clone)]
+pub(super) struct SpawnFeedback {
+    /// `Time<Real>` seconds when the click occurred.
+    pub triggered_at: f64,
+    /// Status banner message displayed on the command map.
+    pub message: String,
+    /// `true` when the clicked spawn area was unavailable/rejected.
+    pub rejected: bool,
+    /// Optional world-space XY position (live map) for the expanding confirmation ripple.
+    pub world_pos: Option<glam::Vec2>,
+    /// Optional normalized `[0..1, 0..1]` position (offline map) for the expanding ripple.
+    pub offline_norm_pos: Option<[f32; 2]>,
+}
+
 /// Reusable per-frame state and cached egui textures for [`render_limbo_menu_system`].
 #[derive(Default)]
 pub struct LimboCache {
     was_open: bool,
+    last_server_spawn_id: u8,
+    spawn_feedback: Option<SpawnFeedback>,
     textures: MapTextures,
     live: LiveMapView,
     icons: Vec<MapIcon>,
@@ -207,6 +224,7 @@ pub fn render_limbo_menu_system(
         || debriefing.as_deref().is_some_and(|d| d.intermission)
     {
         cache.was_open = false;
+        cache.spawn_feedback = None;
         if let Some(preview) = preview.as_deref_mut()
             && preview.wanted.is_some()
         {
@@ -217,6 +235,13 @@ pub fn render_limbo_menu_system(
     if !cache.was_open && frame.active {
         // `CG_LimboPanel_Setup`: start from the server's loadout, dropping cancelled edits.
         sync_limbo_from_server(&mut limbo, &session.cgame.state);
+        cache.last_server_spawn_id = session.cgame.state.limbo.selected_spawn_point;
+    } else if frame.active {
+        let server_spawn = session.cgame.state.limbo.selected_spawn_point;
+        if server_spawn != cache.last_server_spawn_id {
+            cache.last_server_spawn_id = server_spawn;
+            limbo.selected_spawn_id = u32::from(server_spawn);
+        }
     }
     cache.was_open = true;
 
@@ -263,6 +288,7 @@ pub fn render_limbo_menu_system(
         icons: map_icons,
         scratch,
         limbo_icons,
+        spawn_feedback,
         ..
     } = cache;
     let textures = &*textures;
@@ -306,6 +332,12 @@ pub fn render_limbo_menu_system(
     });
 
     let now_secs = time.as_deref().map_or(0.0, Time::elapsed_secs_f64);
+    if spawn_feedback
+        .as_ref()
+        .is_some_and(|fb| (now_secs - fb.triggered_at) > f64::from(SPAWN_BANNER_SECS))
+    {
+        *spawn_feedback = None;
+    }
     let primary_obj = live_map
         .as_ref()
         .and_then(|lm| primary_objective_summary(lm.icons, lm.live.origin.truncate()));
@@ -338,7 +370,6 @@ pub fn render_limbo_menu_system(
         "UNKNOWN"
     };
     let map_title = effective_map_name.to_ascii_uppercase();
-    let spawn_label = active_spawn_label(live_map.as_ref(), &limbo);
 
     let (mission_time_digits, reinforce_digits, xp_digits) = if let Some(hud) = hud.as_deref() {
         let remaining = hud.round_limit_secs.saturating_sub(hud.round_time_secs);
@@ -352,9 +383,6 @@ pub fn render_limbo_menu_system(
     } else {
         ("30 00".to_owned(), "20".to_owned(), "0000".to_owned())
     };
-    let auto_spawn = live_map.as_ref().map_or(limbo.selected_spawn_id == 0, |l| {
-        l.state.limbo.selected_spawn_point == 0
-    });
 
     let viewport = ctx.content_rect().size();
     let win_w = (viewport.x * 0.92).clamp(540.0, 1000.0);
@@ -423,6 +451,7 @@ pub fn render_limbo_menu_system(
             // Classic W:ET Limbo split-pane chassis:
             // LEFT PANE (~49%): COMMAND MAP + parchment OBJECTIVES
             // RIGHT PANE (~51%): TEAM + CLASS + WEAPONS + parchment DEPLOYMENT + OK/CANCEL
+            let mut spawn_label = String::new();
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_min_width(left_width);
@@ -431,19 +460,35 @@ pub fn render_limbo_menu_system(
                         ui.set_width((left_width - 14.0).max(200.0));
                         match &live_map {
                             Some(live) => {
-                                spawn_cmd =
-                                    render_live_command_map(ui, live, &limbo, now_secs, scratch);
+                                spawn_cmd = render_live_command_map(
+                                    ui,
+                                    live,
+                                    &limbo,
+                                    now_secs,
+                                    spawn_feedback,
+                                    scratch,
+                                );
+                                if let Some(id) = spawn_cmd {
+                                    limbo.selected_spawn_id = id;
+                                }
                             }
                             None => {
                                 render_offline_command_map(
                                     ui,
                                     offline_levelshot,
                                     &mut limbo,
+                                    now_secs,
+                                    spawn_feedback,
                                     &mut actions,
                                 );
                             }
                         }
                     });
+                    spawn_label = active_spawn_label(live_map.as_ref(), &limbo);
+                    let auto_spawn = limbo.selected_spawn_id == 0;
+                    let spawn_just_confirmed = spawn_feedback
+                        .as_ref()
+                        .is_some_and(|fb| !fb.rejected && (now_secs - fb.triggered_at) <= 1.2);
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(
@@ -462,7 +507,11 @@ pub fn render_limbo_menu_system(
                                 .monospace()
                                 .size(10.5)
                                 .strong()
-                                .color(egui_colors::ET_TEXT_HOVER),
+                                .color(if spawn_just_confirmed {
+                                    egui_colors::ACCENT_GOLD
+                                } else {
+                                    egui_colors::ET_TEXT_HOVER
+                                }),
                             );
                             et_led_lamp(
                                 ui,

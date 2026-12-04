@@ -66,7 +66,7 @@ const COMMAND_POST_UNBUILT_BOXES: [([f32; 3], [f32; 3]); 3] = [
 const GROUP_SEPARATION: f32 = 1.2;
 
 /// Minimum player count for the optional outer flank sectors (small-population layout).
-pub(super) const FLANK_MIN_PLAYERS: &str = "40";
+pub(super) const FLANK_MIN_PLAYERS: &str = "20";
 /// Regions only active on big servers.
 pub(super) const FLANK_REGIONS: [&str; 2] = ["radar_hill", "rail_depot"];
 

@@ -4,18 +4,23 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 use etgold_cgame::{Team as CgTeam, TerritoryRegionView};
 
-use crate::ui::command_map::{MapPaintScratch, limbo_command_map_with_territory};
+use crate::audio::{UiAudioCue, queue_egui_ui_audio};
+use crate::ui::command_map::{
+    LimboMapClick, LimboMapFeedback, LimboRecentClick, MapPaintScratch, SPAWN_BANNER_SECS,
+    SPAWN_RIPPLE_SECS, limbo_command_map_interactive, objective_breathe_alpha,
+    paint_click_ripple_at, paint_spawn_reticle, paint_spawn_status_banner,
+};
 use crate::ui::state::{LimboActionEvent, LimboViewModel, MapMarkerKind};
 use crate::ui::theme::egui_colors;
 
 use super::panels::spawn_chip_button;
 use super::selection::{grid_col_label, grid_row_label, map_norm_to_screen, team_egui_color};
-use super::{GRID_COL_LABELS, GRID_ROW_LABELS, LiveMap};
+use super::{GRID_COL_LABELS, GRID_ROW_LABELS, LiveMap, SpawnFeedback};
 
 /// Spawn ID offset reserved for engineer-constructed forward spawns (`65..=128`, fits in `u8`).
-const TERRITORY_FORWARD_SPAWN_ID_BASE: u32 = 65;
+pub(super) const TERRITORY_FORWARD_SPAWN_ID_BASE: u32 = 65;
 /// Spawn ID offset reserved for squad rally points (`129..=192`, fits in `u8`).
-const TERRITORY_RALLY_SPAWN_ID_BASE: u32 = 129;
+pub(super) const TERRITORY_RALLY_SPAWN_ID_BASE: u32 = 129;
 
 /// Formats the server `setspawnpt` command for a territory spawn ID (`0` = auto, `1..=64` =
 /// region id/index, `65..=128` = `forward`, `129..=192` = `rally`) (#167).
@@ -178,7 +183,8 @@ pub(super) fn collect_territory_spawn_chips(
 }
 
 /// Renders a visually disabled cut-off territory spawn chip with supply-loss indicator.
-fn disabled_territory_spawn_chip(ui: &mut egui::Ui, chip: &TerritorySpawnChip) {
+/// Returns `true` if the player clicked it (so callers can play a denied cue and show a notice).
+fn disabled_territory_spawn_chip(ui: &mut egui::Ui, chip: &TerritorySpawnChip) -> bool {
     let cutoff_accent = egui::Color32::from_rgb(0xe8, 0x5c, 0x3f);
     let resp = egui::Frame::new()
         .fill(egui::Color32::from_rgba_unmultiplied(28, 22, 20, 185))
@@ -195,12 +201,21 @@ fn disabled_territory_spawn_chip(ui: &mut egui::Ui, chip: &TerritorySpawnChip) {
                     .color(egui_colors::TEXT_MUTED),
             );
         })
-        .response;
+        .response
+        .interact(egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
+    }
+    let clicked = resp.clicked();
+    if clicked {
+        queue_egui_ui_audio(ui.ctx(), UiAudioCue::Cancel);
+    }
     resp.on_hover_text(format!(
         "Sector #{} ({}) — cut off from HQ supply; spawning and resupply disabled",
         chip.region_index + 1,
         chip.supply_status
     ));
+    clicked
 }
 
 /// Live command map (`CG_DrawMap` interactive) + compact spawnpoint selector buttons.
@@ -209,6 +224,7 @@ pub(super) fn render_live_command_map(
     map: &LiveMap<'_>,
     limbo: &LimboViewModel,
     now_secs: f64,
+    spawn_feedback: &mut Option<SpawnFeedback>,
     scratch: &mut MapPaintScratch,
 ) -> Option<u32> {
     let side = ui.available_width().clamp(220.0, 352.0);
@@ -217,9 +233,21 @@ pub(super) fn render_live_command_map(
 
     let territory_active = map.state.territory.is_active();
     let territory_overlay = territory_active.then(|| map.state.territory.map_overlay_ref());
+    let selected = limbo.selected_spawn_id;
 
+    let map_feedback = LimboMapFeedback {
+        selected_spawn_id: selected.min(u32::from(u8::MAX)) as u8,
+        recent_click: spawn_feedback.as_ref().map(|fb| LimboRecentClick {
+            age_secs: (now_secs - fb.triggered_at).max(0.0) as f32,
+            message: fb.message.as_str(),
+            rejected: fb.rejected,
+            world_pos: fb.world_pos,
+        }),
+    };
+
+    let mut map_click = None;
     ui.vertical_centered(|ui| {
-        picked = limbo_command_map_with_territory(
+        map_click = limbo_command_map_interactive(
             ui,
             egui::vec2(side, side),
             coords.as_ref(),
@@ -228,13 +256,39 @@ pub(super) fn render_live_command_map(
             territory_overlay,
             map.state.active_capture_zone.as_ref(),
             now_secs,
+            map_feedback,
             scratch,
-        )
-        .map(u32::from);
+        );
     });
 
+    match map_click {
+        Some(LimboMapClick::Selected {
+            spawn_id,
+            label,
+            world_pos,
+        }) => {
+            picked = Some(u32::from(spawn_id));
+            *spawn_feedback = Some(SpawnFeedback {
+                triggered_at: now_secs,
+                message: format!("SPAWN SET: {}", label.to_ascii_uppercase()),
+                rejected: false,
+                world_pos: Some(world_pos),
+                offline_norm_pos: None,
+            });
+        }
+        Some(LimboMapClick::Rejected { reason, world_pos }) => {
+            *spawn_feedback = Some(SpawnFeedback {
+                triggered_at: now_secs,
+                message: format!("UNAVAILABLE: {}", reason.to_ascii_uppercase()),
+                rejected: true,
+                world_pos: Some(world_pos),
+                offline_norm_pos: None,
+            });
+        }
+        None => {}
+    }
+
     ui.add_space(5.0);
-    let selected = u32::from(map.state.limbo.selected_spawn_point);
     let spectator = matches!(map.live.team, CgTeam::Spectator | CgTeam::Free);
     let territory_chips = if territory_active {
         collect_territory_spawn_chips(map.state.territory.regions(), map.live.team)
@@ -301,17 +355,46 @@ pub(super) fn render_live_command_map(
     ui.horizontal_wrapped(|ui| {
         if spawn_chip_button(ui, "Auto (0)", selected == 0) {
             picked = Some(0);
+            *spawn_feedback = Some(SpawnFeedback {
+                triggered_at: now_secs,
+                message: "SPAWN SET: AUTO (DEFAULT)".to_owned(),
+                rejected: false,
+                world_pos: None,
+                offline_norm_pos: None,
+            });
         }
         if territory_active && !territory_chips.is_empty() {
+            let regions = map.state.territory.regions();
             for chip in &territory_chips {
+                let region_pos = regions
+                    .iter()
+                    .find(|r| r.index == chip.region_index)
+                    .map(|r| r.center.truncate());
                 if !chip.available {
-                    disabled_territory_spawn_chip(ui, chip);
+                    if disabled_territory_spawn_chip(ui, chip) {
+                        *spawn_feedback = Some(SpawnFeedback {
+                            triggered_at: now_secs,
+                            message: format!(
+                                "UNAVAILABLE: {} — CUT OFF FROM HQ",
+                                chip.label.to_ascii_uppercase()
+                            ),
+                            rejected: true,
+                            world_pos: region_pos,
+                            offline_norm_pos: None,
+                        });
+                    }
                     continue;
                 }
-                let is_sel = selected == chip.spawn_id
-                    || (limbo.selected_spawn_id == chip.spawn_id && selected == 0);
+                let is_sel = selected == chip.spawn_id;
                 if spawn_chip_button(ui, &chip.label, is_sel) {
                     picked = Some(chip.spawn_id);
+                    *spawn_feedback = Some(SpawnFeedback {
+                        triggered_at: now_secs,
+                        message: format!("SPAWN SET: {}", chip.label.to_ascii_uppercase()),
+                        rejected: false,
+                        world_pos: region_pos,
+                        offline_norm_pos: None,
+                    });
                 }
             }
         }
@@ -324,9 +407,22 @@ pub(super) fn render_live_command_map(
                 continue;
             }
             let label = format!("#{id} {}", etgold_cvar::strip_colors(&s.name));
-            let is_sel = selected == id || (limbo.selected_spawn_id == id && selected == 0);
+            let is_sel = selected == id;
             if spawn_chip_button(ui, &label, is_sel) {
                 picked = Some(id);
+                let world_pos = s.origin.map(|v| v.truncate()).or_else(|| {
+                    map.icons
+                        .iter()
+                        .find(|ic| ic.spawn_id == Some(s.index))
+                        .map(|ic| ic.world)
+                });
+                *spawn_feedback = Some(SpawnFeedback {
+                    triggered_at: now_secs,
+                    message: format!("SPAWN SET: {}", label.to_ascii_uppercase()),
+                    rejected: false,
+                    world_pos,
+                    offline_norm_pos: None,
+                });
             }
         }
     });
@@ -338,10 +434,12 @@ pub(super) fn render_offline_command_map(
     ui: &mut egui::Ui,
     levelshot: Option<egui::TextureId>,
     limbo: &mut LimboViewModel,
+    now_secs: f64,
+    spawn_feedback: &mut Option<SpawnFeedback>,
     actions: &mut MessageWriter<LimboActionEvent>,
 ) {
     let side = ui.available_width().clamp(220.0, 340.0);
-    let mut clicked_spawn: Option<u32> = None;
+    let mut clicked_spawn: Option<(u32, String, [f32; 2])> = None;
 
     ui.vertical_centered(|ui| {
         let (outer, response) =
@@ -495,10 +593,17 @@ pub(super) fn render_offline_command_map(
             .clicked()
             .then(|| response.interact_pointer_pos())
             .flatten();
+        let hover_pos = response.hover_pos();
+        let mut hovered_pin = false;
+        let breathe = 0.65 + 0.35 * objective_breathe_alpha(now_secs, false);
 
         for pin in &limbo.spawn_points {
             let pos = map_norm_to_screen(map_rect, pin.norm_pos);
             let is_selected = limbo.selected_spawn_id == pin.id;
+            let is_hovered = hover_pos.is_some_and(|hp| hp.distance(pos) <= 18.0);
+            if is_hovered {
+                hovered_pin = true;
+            }
             let pin_color = team_egui_color(pin.team);
             let radius = if is_selected { 10.5 } else { 8.0 };
 
@@ -508,7 +613,7 @@ pub(super) fn render_offline_command_map(
                 radius + 2.0,
                 egui::Stroke::new(
                     if is_selected { 2.0 } else { 1.0 },
-                    if is_selected {
+                    if is_selected || is_hovered {
                         egui_colors::ACCENT_GOLD
                     } else {
                         egui_colors::TEXT_PARCHMENT
@@ -522,6 +627,17 @@ pub(super) fn render_offline_command_map(
                 egui::FontId::monospace(10.0),
                 egui_colors::TEXT_PARCHMENT,
             );
+            if is_selected {
+                paint_spawn_reticle(
+                    &painter,
+                    map_rect,
+                    pos,
+                    radius,
+                    egui_colors::ACCENT_GOLD,
+                    breathe,
+                    "SPAWN",
+                );
+            }
             paint_map_tag(
                 pos + egui::vec2(0.0, radius + 11.0),
                 pin.name.clone(),
@@ -536,14 +652,45 @@ pub(super) fn render_offline_command_map(
             if let Some(cp) = click_pos
                 && cp.distance(pos) <= 18.0
             {
-                clicked_spawn = Some(pin.id);
+                clicked_spawn = Some((pin.id, pin.name.clone(), pin.norm_pos));
+            }
+        }
+        if hover_pos.is_some() {
+            ui.ctx().set_cursor_icon(if hovered_pin {
+                egui::CursorIcon::PointingHand
+            } else {
+                egui::CursorIcon::Default
+            });
+        }
+        if let Some(fb) = spawn_feedback.as_ref() {
+            let age = (now_secs - fb.triggered_at).max(0.0) as f32;
+            if age < SPAWN_RIPPLE_SECS
+                && let Some(norm) = fb.offline_norm_pos
+            {
+                paint_click_ripple_at(
+                    &painter,
+                    map_norm_to_screen(map_rect, norm),
+                    age,
+                    fb.rejected,
+                );
+            }
+            if age < SPAWN_BANNER_SECS {
+                paint_spawn_status_banner(&painter, map_rect, &fb.message, age, fb.rejected);
             }
         }
     });
 
-    if let Some(spawn_id) = clicked_spawn {
+    if let Some((spawn_id, name, norm_pos)) = clicked_spawn {
+        queue_egui_ui_audio(ui.ctx(), UiAudioCue::Select);
         limbo.selected_spawn_id = spawn_id;
         actions.write(LimboActionEvent::SelectSpawn(spawn_id));
+        *spawn_feedback = Some(SpawnFeedback {
+            triggered_at: now_secs,
+            message: format!("SPAWN SET: {}", name.to_ascii_uppercase()),
+            rejected: false,
+            world_pos: None,
+            offline_norm_pos: Some(norm_pos),
+        });
     }
 
     ui.add_space(5.0);
@@ -552,17 +699,31 @@ pub(super) fn render_offline_command_map(
         if spawn_chip_button(ui, "Auto (0)", limbo.selected_spawn_id == 0) {
             limbo.selected_spawn_id = 0;
             actions.write(LimboActionEvent::SelectSpawn(0));
+            *spawn_feedback = Some(SpawnFeedback {
+                triggered_at: now_secs,
+                message: "SPAWN SET: AUTO (DEFAULT)".to_owned(),
+                rejected: false,
+                world_pos: None,
+                offline_norm_pos: None,
+            });
         }
-        let pins: Vec<(u32, String)> = limbo
+        let pins: Vec<(u32, String, [f32; 2])> = limbo
             .spawn_points
             .iter()
-            .map(|p| (p.id, p.name.clone()))
+            .map(|p| (p.id, p.name.clone(), p.norm_pos))
             .collect();
-        for (id, name) in pins {
+        for (id, name, norm_pos) in pins {
             let label = format!("#{id} {name}");
             if spawn_chip_button(ui, &label, limbo.selected_spawn_id == id) {
                 limbo.selected_spawn_id = id;
                 actions.write(LimboActionEvent::SelectSpawn(id));
+                *spawn_feedback = Some(SpawnFeedback {
+                    triggered_at: now_secs,
+                    message: format!("SPAWN SET: {}", name.to_ascii_uppercase()),
+                    rejected: false,
+                    world_pos: None,
+                    offline_norm_pos: Some(norm_pos),
+                });
             }
         }
     });

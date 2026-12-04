@@ -41,12 +41,14 @@ pub use objectives::{
     primary_objective_summary, resolve_territory_objective,
 };
 pub use paint::{
-    MapPaintOptions, MapPaintScratch, MapShape, MapTextures, TerritoryLinkStyle,
+    LimboMapClick, LimboMapFeedback, LimboRecentClick, MapPaintOptions, MapPaintScratch, MapShape,
+    MapTextures, SPAWN_BANNER_SECS, SPAWN_RIPPLE_SECS, TerritoryLinkStyle,
     TerritoryOverlayPaintStats, classify_territory_link, limbo_command_map,
-    limbo_command_map_with_territory, objective_breathe_alpha, paint_active_capture_zone_bar,
-    paint_map_background, paint_map_icons, paint_territory_overlay, priority_accent_color,
-    team_color, territory_link_stroke, territory_owner_color,
+    limbo_command_map_interactive, limbo_command_map_with_territory, objective_breathe_alpha,
+    paint_active_capture_zone_bar, paint_map_background, paint_map_icons, paint_territory_overlay,
+    priority_accent_color, team_color, territory_link_stroke, territory_owner_color,
 };
+pub(crate) use paint::{paint_click_ripple_at, paint_spawn_reticle, paint_spawn_status_banner};
 pub use projection::{MapProjection, compass_rotation_deg, rotate};
 
 /// `AUTOMAP_ZOOM`: default `cg_automapZoom`.
