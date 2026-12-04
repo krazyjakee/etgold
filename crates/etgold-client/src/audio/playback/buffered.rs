@@ -3,10 +3,10 @@
 use std::collections::VecDeque;
 
 use bevy::prelude::*;
+use bevy_seedling::prelude::SamplePriority;
 
 use super::{
-    ChannelRequest, ChannelSounds, SampleStreamer, SoundLoader, bus_for, resolve_sound,
-    start_channel_sound,
+    ChannelRequest, ChannelSounds, SoundLoader, bus_for, resolve_sound, start_channel_sound,
 };
 use crate::audio::buses::AudioBus;
 use crate::audio::channels::{LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT, SoundFlags};
@@ -86,7 +86,6 @@ pub fn play_buffered_sound_scripts(
     mut buffered: ResMut<BufferedSoundScripts>,
     mut channels: ResMut<ChannelSounds>,
     mut loader: SoundLoader<'_>,
-    mut streamer: SampleStreamer<'_>,
     scripts: Res<SoundScripts>,
     mut rng: ResMut<AudioRng>,
     mut frame: Local<u64>,
@@ -103,7 +102,7 @@ pub fn play_buffered_sound_scripts(
     let channel = r.channel.unwrap_or_default();
     let (handle, streamed_duration_ms) = r
         .streaming
-        .then(|| streamer.load_with_duration(loader.vfs(), &r.file))
+        .then(|| loader.load_streamed_with_duration(&r.file))
         .flatten()
         .map_or((None, None), |(h, dur)| (Some(h), dur));
     let played = start_channel_sound(
@@ -123,6 +122,7 @@ pub fn play_buffered_sound_scripts(
             frame: *frame,
             handle,
             listener_reverb: false,
+            priority: SamplePriority::default(),
         },
     );
     let length = match (played, streamed_duration_ms) {

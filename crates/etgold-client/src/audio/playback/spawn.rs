@@ -9,7 +9,8 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_seedling::context::SampleRate;
 use bevy_seedling::prelude::{
-    AudioSample, RandomPitch, SamplePlayer, SpatialScale, Volume as SeedlingVolume,
+    AudioSample, RandomPitch, SamplePlayer, SamplePriority, SpatialScale, Volume as SeedlingVolume,
+    VolumeNode,
 };
 use bevy_seedling::sample_effects;
 
@@ -34,11 +35,13 @@ pub(crate) fn despawn_sound(commands: &mut Commands, entity: Entity) {
     }
 }
 
-/// Lazy VFS sample loading.
+/// Lazy VFS sample loading (both cached sounds and cached [`StreamedWav`] streams).
 #[derive(SystemParam)]
 pub struct SoundLoader<'w> {
     cache: ResMut<'w, SoundCache>,
     vfs: Option<Res<'w, AudioVfs>>,
+    assets: Option<ResMut<'w, Assets<AudioSample>>>,
+    rate: Option<Res<'w, SampleRate>>,
     embedded: Option<Res<'w, EmbeddedAssetRegistry>>,
     asset_server: Option<Res<'w, AssetServer>>,
 }
@@ -50,13 +53,43 @@ impl SoundLoader<'_> {
         self.vfs.as_deref()
     }
 
+    /// The output sample rate, once `bevy_seedling` has started the stream.
+    #[must_use]
+    pub fn rate(&self) -> Option<NonZeroU32> {
+        self.rate.as_deref().map(SampleRate::get)
+    }
+
     /// Loads `path` (graceful `None` + one warning when missing).
     pub fn load(&mut self, path: &str) -> Option<Handle<AudioSample>> {
+        let rate = self.rate();
         self.cache.load_or_get(
             path,
             self.vfs.as_deref().map(|v| v.0.as_ref()),
+            self.assets.as_deref_mut(),
+            rate,
             self.embedded.as_deref(),
             self.asset_server.as_deref(),
+        )
+    }
+
+    /// Returns a cached [`StreamedWav`] handle for `file` at the active output sample rate, or
+    /// `None` (not PCM WAV / no output rate yet) so callers can fall back to [`Self::load`].
+    pub fn load_streamed(&mut self, file: &str) -> Option<Handle<AudioSample>> {
+        self.load_streamed_with_duration(file).map(|(h, _)| h)
+    }
+
+    /// Returns a cached [`StreamedWav`] handle and its PCM duration in milliseconds from at most
+    /// one VFS read per `(normalized_path, out_rate)` (cleared on VFS remount).
+    pub fn load_streamed_with_duration(
+        &mut self,
+        file: &str,
+    ) -> Option<(Handle<AudioSample>, Option<f64>)> {
+        let rate = self.rate();
+        self.cache.load_streamed_with_duration(
+            file,
+            self.vfs.as_deref().map(|v| v.0.as_ref()),
+            self.assets.as_deref_mut(),
+            rate,
         )
     }
 
@@ -87,11 +120,11 @@ pub(crate) fn streamed_wav_sample(bytes: Arc<[u8]>, out_rate: NonZeroU32) -> Opt
     Some(AudioSample::new(res, out_rate))
 }
 
-/// Builds streamed samples for music and `streaming` sound scripts
-/// (`trap_S_StartStreamingSound`): the PCM WAV is decoded block by block ([`StreamedWav`])
-/// instead of being expanded into memory up front.
+/// Standalone streamer for systems that only load cached [`StreamedWav`] samples without
+/// [`SoundLoader`].
 #[derive(SystemParam)]
 pub struct SampleStreamer<'w> {
+    cache: ResMut<'w, SoundCache>,
     assets: Option<ResMut<'w, Assets<AudioSample>>>,
     rate: Option<Res<'w, SampleRate>>,
 }
@@ -103,36 +136,35 @@ impl SampleStreamer<'_> {
         self.rate.as_deref().map(SampleRate::get)
     }
 
-    /// A streamed sample of `file`, or `None` (not PCM WAV / no output rate yet) so callers fall
-    /// back to the cached loader.
+    /// A cached streamed sample of `file`, or `None` (not PCM WAV / no output rate yet).
     pub fn load(&mut self, vfs: Option<&AudioVfs>, file: &str) -> Option<Handle<AudioSample>> {
         self.load_with_duration(vfs, file).map(|(h, _)| h)
     }
 
-    /// Loads a streamed PCM WAV sample together with its duration in milliseconds from a single
-    /// VFS read.
+    /// Loads or returns a cached streamed PCM WAV sample together with its duration in
+    /// milliseconds.
     pub fn load_with_duration(
         &mut self,
         vfs: Option<&AudioVfs>,
         file: &str,
     ) -> Option<(Handle<AudioSample>, Option<f64>)> {
-        let rate = self.rate()?;
-        let assets = self.assets.as_deref_mut()?;
-        let bytes = read_sound_bytes(&vfs?.0, &wav_vfs_path(file)?).ok()?;
-        let duration_ms = parse_wav_header(&bytes).map(|info| info.duration_ms());
-        let sample = streamed_wav_sample(Arc::from(bytes), rate)?;
-        Some((assets.add(sample), duration_ms))
+        let rate = self.rate();
+        self.cache.load_streamed_with_duration(
+            file,
+            vfs.map(|v| v.0.as_ref()),
+            self.assets.as_deref_mut(),
+            rate,
+        )
     }
 }
 
-/// Loads a resolved sound: streamed for `streaming` scripts when possible, else cached.
+/// Loads a resolved sound: cached streamed WAV for `streaming` scripts when possible, else cached.
 pub(super) fn load_resolved(
     loader: &mut SoundLoader<'_>,
-    streamer: &mut SampleStreamer<'_>,
     r: &ResolvedSound,
 ) -> Option<Handle<AudioSample>> {
     if r.streaming
-        && let Some(handle) = streamer.load(loader.vfs(), &r.file)
+        && let Some(handle) = loader.load_streamed(&r.file)
     {
         return Some(handle);
     }
@@ -172,6 +204,8 @@ pub(crate) struct ChannelRequest<'a> {
     /// Head-locked sound of the listener's own entity (footsteps, own gunfire): stays
     /// non-spatial but still rings in the listener's surroundings ([`ListenerReverb`]).
     pub listener_reverb: bool,
+    /// Voice priority for spatial pool allocation when saturated.
+    pub priority: SamplePriority,
 }
 
 /// `S_StartSoundEx`: applies channel cut rules, then spawns and records the sound. An empty
@@ -207,6 +241,7 @@ pub(crate) fn start_channel_sound(
             req.range,
             req.bus,
             req.looping,
+            req.priority,
         ),
         None => {
             let e = spawn_global_player(commands, handle, req.volume, req.bus, req.looping);
@@ -230,6 +265,10 @@ pub(crate) fn start_channel_sound(
 }
 
 /// Spawns a non-spatial sample on `bus`.
+///
+/// Looping sounds on [`AudioBus::Effects`] / [`AudioBus::Voice`] drive gain via a mutable
+/// [`VolumeNode`] effect so [`crate::audio::PlaySoundEvent::LoopingEntity`] can update volume in
+/// place without despawning or restarting playback.
 pub(crate) fn spawn_global_player(
     commands: &mut Commands,
     handle: Handle<AudioSample>,
@@ -237,7 +276,21 @@ pub(crate) fn spawn_global_player(
     bus: AudioBus,
     looping: bool,
 ) -> Entity {
-    let mut player = SamplePlayer::new(handle).with_volume(linear_to_seedling_volume(volume));
+    let seedling_vol = linear_to_seedling_volume(volume);
+    if looping && matches!(bus, AudioBus::Master | AudioBus::Effects | AudioBus::Voice) {
+        let player = SamplePlayer::new(handle)
+            .with_volume(SeedlingVolume::UNITY_GAIN)
+            .looping();
+        let effects = sample_effects![VolumeNode {
+            volume: seedling_vol,
+            ..Default::default()
+        }];
+        return match bus {
+            AudioBus::Voice => commands.spawn((VoiceBusPool, player, effects)).id(),
+            _ => commands.spawn((EffectsBusPool, player, effects)).id(),
+        };
+    }
+    let mut player = SamplePlayer::new(handle).with_volume(seedling_vol);
     if looping {
         player = player.looping();
     }
@@ -250,6 +303,7 @@ pub(crate) fn spawn_global_player(
 }
 
 /// Spawns a positional sample with ET linear attenuation over `range` world units.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_spatial_player(
     commands: &mut Commands,
     handle: Handle<AudioSample>,
@@ -258,6 +312,7 @@ pub(crate) fn spawn_spatial_player(
     range: f32,
     bus: AudioBus,
     looping: bool,
+    priority: SamplePriority,
 ) -> Entity {
     let mut player = SamplePlayer::new(handle).with_volume(SeedlingVolume::UNITY_GAIN);
     if looping {
@@ -268,14 +323,21 @@ pub(crate) fn spawn_spatial_player(
 
     match bus {
         AudioBus::Voice => commands
-            .spawn((VoiceSpatialPool, transform, player, effects))
+            .spawn((VoiceSpatialPool, transform, player, priority, effects))
             .id(),
         AudioBus::Master | AudioBus::Effects => commands
-            .spawn((EffectsSpatialPool, transform, player, effects))
+            .spawn((EffectsSpatialPool, transform, player, priority, effects))
             .id(),
         // Positional music / UI cues share the effects voices but never get room reverb.
         AudioBus::Music | AudioBus::Ui => commands
-            .spawn((EffectsSpatialPool, NoReverb, transform, player, effects))
+            .spawn((
+                EffectsSpatialPool,
+                NoReverb,
+                transform,
+                player,
+                priority,
+                effects,
+            ))
             .id(),
     }
 }

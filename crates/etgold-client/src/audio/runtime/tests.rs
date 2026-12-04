@@ -37,7 +37,7 @@ fn sound_cache_clears_automatically_when_audio_vfs_changes() {
     assert!(
         app.world_mut()
             .resource_mut::<SoundCache>()
-            .load_or_get("sound/menu/select.wav", None, None, None)
+            .load_or_get("sound/menu/select.wav", None, None, None, None, None)
             .is_none()
     );
     assert!(
@@ -63,7 +63,7 @@ fn sound_cache_clears_automatically_when_audio_vfs_changes() {
     assert!(
         app.world_mut()
             .resource_mut::<SoundCache>()
-            .load_or_get("sound/custom/downloaded.wav", None, None, None)
+            .load_or_get("sound/custom/downloaded.wav", None, None, None, None, None)
             .is_none()
     );
     app.update();

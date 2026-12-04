@@ -11,7 +11,7 @@ use crate::audio::buses::{AudioBus, AudioBusEnergyTracker, AudioBusVolumes, Audi
 use crate::audio::cache::AudioVfs;
 use crate::audio::music::{MusicAction, MusicCommand, MusicState};
 use crate::audio::playback::{
-    ClearLoopingSoundsEvent, SampleStreamer, SoundLoader, despawn_sound, spawn_global_player,
+    ClearLoopingSoundsEvent, SoundLoader, despawn_sound, spawn_global_player,
 };
 use crate::cmd::LocalCommandEvent;
 use crate::ui::UiScreen;
@@ -51,7 +51,6 @@ pub fn drive_music(
     mut gains: ResMut<AudioMixGains>,
     volumes: Option<Res<AudioBusVolumes>>,
     mut tracker: Option<ResMut<AudioBusEnergyTracker>>,
-    mut streamer: SampleStreamer<'_>,
     vfs: Option<Res<AudioVfs>>,
     mut loader: SoundLoader<'_>,
     players: Query<(), With<SamplePlayer>>,
@@ -82,7 +81,7 @@ pub fn drive_music(
     }
 
     let vfs_changed = vfs.as_ref().is_some_and(|v| v.is_changed());
-    let rate = streamer.rate();
+    let rate = loader.rate();
     let menu_transition = screen.as_deref().is_some_and(|s| {
         if is_menu_music_screen(*s.get()) {
             !player.menu_music_active && vfs.is_some() && rate.is_some()
@@ -179,9 +178,7 @@ pub fn drive_music(
                         Some(h.clone())
                     }
                     // PCM WAV is streamed; other formats go through the cache.
-                    _ => streamer
-                        .load(vfs.as_deref(), &path)
-                        .or_else(|| loader.load(&path)),
+                    _ => loader.load_streamed(&path).or_else(|| loader.load(&path)),
                 };
                 let Some(handle) = handle else {
                     p.state.current = None;
