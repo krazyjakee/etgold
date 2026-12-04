@@ -19,6 +19,7 @@ pub mod scripts;
 pub mod settings;
 pub mod speakers;
 pub mod stream;
+pub mod vehicle_engine;
 pub mod voice;
 
 use bevy::prelude::*;
@@ -52,6 +53,11 @@ pub use runtime::{
 };
 pub use scripts::{AudioRng, SoundScripts};
 pub use speakers::{ScriptSpeakerCommand, ScriptSpeakers, SpeakerAction, SpeakerScriptLoad};
+pub use vehicle_engine::{
+    ClassicEngineObservation, VehicleAudioKey, VehicleEngineAudio, VehicleEngineFeed,
+    classify_vehicle_engine_loop, classify_vehicle_rev_cue, is_vehicle_engine_loop_path,
+    update_vehicle_engine_audio,
+};
 pub use voice::{VoiceChatEvent, VoiceChatLists, VoiceSpriteTimers};
 
 /// Top-level ET audio plugin.
@@ -80,6 +86,8 @@ impl Plugin for EtAudioPlugin {
         .init_resource::<AudioMixGains>()
         .init_resource::<SoundCache>()
         .init_resource::<LoopingEntitySounds>()
+        .init_resource::<VehicleEngineFeed>()
+        .init_resource::<VehicleEngineAudio>()
         .init_resource::<ChannelSounds>()
         .init_resource::<BufferedSoundScripts>()
         .init_resource::<SoundEntityOrigins>()
@@ -154,7 +162,14 @@ impl Plugin for EtAudioPlugin {
         )
         .add_systems(
             PostUpdate,
-            buses::sync_underwater_audio_filter.after(crate::render::fog::update_underwater_system),
+            (
+                buses::sync_underwater_audio_filter
+                    .after(crate::render::fog::update_underwater_system),
+                vehicle_engine::update_vehicle_engine_audio
+                    .after(crate::bridge::net_loop::route_cgame_output_system)
+                    .after(crate::bridge::world::sync_live_camera_system)
+                    .before(TransformSystems::Propagate),
+            ),
         );
     }
 }

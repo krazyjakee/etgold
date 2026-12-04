@@ -897,8 +897,11 @@ pub fn route_cgame_output_system(
     mut voice: MessageWriter<crate::audio::VoiceChatEvent>,
     mut hud: ResMut<HudViewModel>,
     mut console: MessageWriter<ConsolePrintEvent>,
-    mut sounds: MessageWriter<PlaySoundEvent>,
-    mut speakers: MessageWriter<ScriptSpeakerCommand>,
+    (mut sounds, mut speakers, mut vehicle_engines): (
+        MessageWriter<PlaySoundEvent>,
+        MessageWriter<ScriptSpeakerCommand>,
+        Option<ResMut<crate::audio::VehicleEngineFeed>>,
+    ),
     mut vfx: MessageWriter<SpawnVfxEvent>,
     mut decals: MessageWriter<SpawnDecalEvent>,
     gore: Option<Res<GoreSettings>>,
@@ -940,7 +943,49 @@ pub fn route_cgame_output_system(
     for ev in &out.audio {
         if let Some(cmd) = script_speaker_command_from_cgame(ev) {
             speakers.write(cmd);
-        } else if let Some(play) = play_sound_from_cgame_for_listener(ev, ps.client_num) {
+            continue;
+        }
+        if let Some(feed) = vehicle_engines.as_deref_mut() {
+            match ev {
+                CGameAudioEvent::Looping {
+                    entity_num,
+                    sound_path,
+                    origin,
+                    volume,
+                    range,
+                } => {
+                    if let Some(spec) = crate::audio::classify_vehicle_engine_loop(sound_path) {
+                        feed.push_loop(crate::audio::ClassicEngineObservation {
+                            entity_num: *entity_num,
+                            spec,
+                            origin_et: *origin,
+                            volume: *volume,
+                            range: *range,
+                        });
+                        continue;
+                    }
+                }
+                CGameAudioEvent::StopEntity { entity_num } => {
+                    feed.push_stop(*entity_num);
+                }
+                CGameAudioEvent::ChannelSound {
+                    entity_num,
+                    sound_path,
+                    ..
+                }
+                | CGameAudioEvent::Spatial {
+                    entity_num: Some(entity_num),
+                    sound_path,
+                    ..
+                } => {
+                    if let Some(cue) = crate::audio::classify_vehicle_rev_cue(sound_path) {
+                        feed.push_rev_cue(*entity_num, cue);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(play) = play_sound_from_cgame_for_listener(ev, ps.client_num) {
             sounds.write(play);
         }
     }

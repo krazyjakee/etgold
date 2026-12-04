@@ -49,7 +49,7 @@ use etgold_physics::{
 };
 
 use self::impact::ShotHitKind;
-use crate::audio::{AudioBus, PlaySoundEvent, SOUND_RANGE_DEFAULT};
+use crate::audio::{AudioBus, PlaySoundEvent};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::bridge::world::LiveEntity;
@@ -102,12 +102,10 @@ const BLITZ_CENTER_OFFSET_ET: glam::Vec3 = glam::Vec3::new(-140.0, 0.0, 0.0);
 const BLITZ_TAG_WFRONT_FALLBACK: glam::Vec3 = glam::Vec3::new(239.5, 0.8, 20.62);
 const BLITZ_TAG_WBACK_FALLBACK: glam::Vec3 = glam::Vec3::new(68.66, 0.81, 20.62);
 
-// Original W:ET vehicle audio paths (`pak0.pk3`).
-const SOUND_TANK_IDLE: &str = "sound/vehicles/tank/tank_idle.wav";
-const SOUND_TANK_MOVE: &str = "sound/vehicles/tank/tank_move.wav";
+// Original W:ET vehicle weapon & destruction audio paths (`pak0.pk3`).
+// Continuous engine, turret traverse, and suspension audio are driven per frame by
+// `crate::audio::vehicle_engine`.
 const SOUND_TANK_FIRE: &str = "sound/vehicles/tank/tank_fire.wav";
-const SOUND_TRUCK_IDLE: &str = "sound/vehicles/truck/truck_idle.wav";
-const SOUND_TRUCK_MOVE: &str = "sound/vehicles/truck/truck_move.wav";
 const SOUND_MG42_FIRE: &str = "sound/weapons/mg42/mg42_fire.wav";
 const SOUND_MG42_HEAT: &str = "sound/weapons/mg42/mg42_heat.wav";
 const SOUND_BROWNING_FIRE: &str = "sound/weapons/browning/browning_fire.wav";
@@ -1553,14 +1551,6 @@ const TOP_MG_FLASH_WEAPON: u16 = 46;
 /// Effect trace range (Quake units), the server's `VEHICLE_WEAPON_MAX_RANGE`.
 const VEHICLE_WEAPON_TRACE_RANGE: f32 = 24_000.0;
 
-/// Cached looping engine sound parameters for an active vehicle engine.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct ActiveEngineLoop {
-    path: &'static str,
-    pos: Vec3,
-    volume: f32,
-}
-
 /// Per-vehicle state of the last snapshot handled by [`vehicle_weapon_fx_system`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VehicleFxState {
@@ -1568,7 +1558,6 @@ pub struct VehicleFxState {
     destroyed: bool,
     mg_overheated: bool,
     snapshot_time: i32,
-    engine_loop: Option<ActiveEngineLoop>,
 }
 
 /// Reusable scratch storage for [`vehicle_weapon_fx_system`] (#123).
@@ -1580,8 +1569,10 @@ pub struct VehicleFxScratch {
     last_snapshot_time: Option<i32>,
 }
 
-/// Cannon / top-MG / wreck VFX and original W:ET vehicle audio (engine loops, cannon blast,
+/// Cannon / top-MG / wreck VFX and original W:ET vehicle weapon audio (cannon blast,
 /// MG42/Browning gunfire, overheat steam, destruction explosion) driven by server snapshots.
+/// Continuous engine, turret traverse, and suspension audio run per frame in
+/// [`crate::audio::vehicle_engine::update_vehicle_engine_audio`].
 #[allow(clippy::too_many_lines)]
 pub fn vehicle_weapon_fx_system(
     session: Option<Res<ClientGameSession>>,
@@ -1595,47 +1586,13 @@ pub fn vehicle_weapon_fx_system(
     };
     let scratch = &mut *scratch;
     let Some(snap) = session.cgame.interpolator.snap() else {
-        if let Some(sounds) = sound_writer.as_deref_mut() {
-            for (&ent_num, st) in &scratch.seen {
-                if st.engine_loop.is_some()
-                    && let Ok(id) = u16::try_from(ent_num)
-                {
-                    sounds.write(PlaySoundEvent::LoopingEntity {
-                        entity_num: id,
-                        path: String::new(),
-                        pos: Vec3::ZERO,
-                        volume: 0.0,
-                        range: SOUND_RANGE_DEFAULT,
-                        active: false,
-                    });
-                }
-            }
-        }
         scratch.seen.clear();
         scratch.last_snapshot_time = None;
         return;
     };
 
-    // Unchanged snapshot: skip scanning `snap.entities` and decoding vehicles. Only refresh active
-    // engine loops so `LoopingEntitySounds::prune_stale` keeps playing emitters alive between 20 Hz
-    // server snapshots (zero work on maps without running vehicles).
+    // Unchanged snapshot: nothing new to fire (zero work between 20 Hz server snapshots).
     if scratch.last_snapshot_time == Some(snap.server_time) {
-        if let Some(sounds) = sound_writer.as_deref_mut() {
-            for (&ent_num, st) in &scratch.seen {
-                if let Some(eng) = st.engine_loop
-                    && let Ok(id) = u16::try_from(ent_num)
-                {
-                    sounds.write(PlaySoundEvent::LoopingEntity {
-                        entity_num: id,
-                        path: eng.path.to_owned(),
-                        pos: eng.pos,
-                        volume: eng.volume,
-                        range: 1800.0,
-                        active: true,
-                    });
-                }
-            }
-        }
         return;
     }
     scratch.last_snapshot_time = Some(snap.server_time);
@@ -1685,60 +1642,6 @@ pub fn vehicle_weapon_fx_system(
         };
         scratch.alive.insert(net.entity_num);
 
-        // Continuous spatial engine audio for occupied or rolling intact vehicles.
-        let moving = net.forward_speed.abs() > 10.0 || net.velocity.length_squared() > 64.0;
-        let occupied = net.occupied_count() > 0;
-        let engine_loop = (!net.destroyed && (occupied || moving)).then(|| {
-            let path = match state.vehicle_type {
-                VehicleType::Tank => {
-                    if moving {
-                        SOUND_TANK_MOVE
-                    } else {
-                        SOUND_TANK_IDLE
-                    }
-                }
-                VehicleType::TransportTruck => {
-                    if moving {
-                        SOUND_TRUCK_MOVE
-                    } else {
-                        SOUND_TRUCK_IDLE
-                    }
-                }
-            };
-            ActiveEngineLoop {
-                path,
-                pos: et_to_bevy_pos(net.origin),
-                volume: if moving { 0.85 } else { 0.55 },
-            }
-        });
-        if let Some(sounds) = sound_writer.as_deref_mut()
-            && let Ok(id) = u16::try_from(net.entity_num)
-        {
-            if let Some(eng) = engine_loop {
-                sounds.write(PlaySoundEvent::LoopingEntity {
-                    entity_num: id,
-                    path: eng.path.to_owned(),
-                    pos: eng.pos,
-                    volume: eng.volume,
-                    range: 1800.0,
-                    active: true,
-                });
-            } else if scratch
-                .seen
-                .get(&net.entity_num)
-                .is_some_and(|p| p.engine_loop.is_some())
-            {
-                sounds.write(PlaySoundEvent::LoopingEntity {
-                    entity_num: id,
-                    path: String::new(),
-                    pos: et_to_bevy_pos(net.origin),
-                    volume: 0.0,
-                    range: SOUND_RANGE_DEFAULT,
-                    active: false,
-                });
-            }
-        }
-
         let prev = scratch.seen.insert(
             net.entity_num,
             VehicleFxState {
@@ -1746,7 +1649,6 @@ pub fn vehicle_weapon_fx_system(
                 destroyed: net.destroyed,
                 mg_overheated: net.mg_overheated,
                 snapshot_time: snap.server_time,
-                engine_loop,
             },
         );
         let Some(prev) = prev else {
@@ -1877,23 +1779,6 @@ pub fn vehicle_weapon_fx_system(
                 max_distance: 900.0,
                 bus: AudioBus::Effects,
             });
-        }
-    }
-    if let Some(sounds) = sound_writer.as_deref_mut() {
-        for (&ent_num, st) in &scratch.seen {
-            if !scratch.alive.contains(&ent_num)
-                && st.engine_loop.is_some()
-                && let Ok(id) = u16::try_from(ent_num)
-            {
-                sounds.write(PlaySoundEvent::LoopingEntity {
-                    entity_num: id,
-                    path: String::new(),
-                    pos: Vec3::ZERO,
-                    volume: 0.0,
-                    range: SOUND_RANGE_DEFAULT,
-                    active: false,
-                });
-            }
         }
     }
     scratch.seen.retain(|num, _| scratch.alive.contains(num));
