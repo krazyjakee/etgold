@@ -9,6 +9,7 @@ use bevy_seedling::prelude::{
     SpatialListener3D, SpatialScale, Volume as SeedlingVolume,
 };
 use bevy_seedling::sample_effects;
+use etgold_cgame::CGameModule;
 use etgold_net::far_noise::{FarNoise, FarNoiseKind, is_far_noise_entity};
 use etgold_net::vehicle_defs::vehicle_def_id_from_wire_u8;
 use etgold_net::{ET_VEHICLE, EntityState};
