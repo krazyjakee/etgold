@@ -68,33 +68,49 @@ pub(super) fn render_scoreboard_panel(
     let right_w = width - COL_GAP - half_w;
 
     let show_rating = debrief_rating_enabled(state, db);
+    let territory_summary = state.territory.is_active().then(|| {
+        territory_debrief_summary(state.territory.map_overlay_ref(), state.match_info.winner)
+    });
+    let (axis_score, allies_score) = if let Some(ref t) = territory_summary {
+        (t.axis_score as i32, t.allies_score as i32)
+    } else {
+        (state.team_scores[0], state.team_scores[1])
+    };
     let mut inspected_client: Option<i32> = None;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = COL_GAP;
         for (team, list, col_w, score) in [
-            (CgTeam::Axis, &axis, half_w, state.team_scores[0]),
-            (CgTeam::Allies, &allies, right_w, state.team_scores[1]),
+            (CgTeam::Axis, &axis, half_w, axis_score),
+            (CgTeam::Allies, &allies, right_w, allies_score),
         ] {
             let (tname, _) = team_label(team);
-            let hdr_title = if show_rating {
+            let mut hdr_title = format!(
+                "{}  —  {} PLAYER{}  •  SCORE {}",
+                tname.to_ascii_uppercase(),
+                list.len(),
+                if list.len() == 1 { "" } else { "S" },
+                score,
+            );
+            if let Some(ref t) = territory_summary {
+                let owned = if team == CgTeam::Axis {
+                    t.axis_sectors
+                } else {
+                    t.allies_sectors
+                };
+                hdr_title.push_str(&format!("  •  SECTORS {owned}/{}", t.total_sectors));
+                if t.mode == TerritoryPreset::Conquest {
+                    let tickets = if team == CgTeam::Axis {
+                        t.axis_tickets
+                    } else {
+                        t.allies_tickets
+                    };
+                    hdr_title.push_str(&format!("  •  TICKETS {tickets}"));
+                }
+            }
+            if show_rating {
                 let prob = state.skill_rating.team_win_prob(team).unwrap_or(0.0);
-                format!(
-                    "{}  —  {} PLAYER{}  •  SCORE {}  •  WIN {:.1}%",
-                    tname.to_ascii_uppercase(),
-                    list.len(),
-                    if list.len() == 1 { "" } else { "S" },
-                    score,
-                    prob
-                )
-            } else {
-                format!(
-                    "{}  —  {} PLAYER{}  •  SCORE {}",
-                    tname.to_ascii_uppercase(),
-                    list.len(),
-                    if list.len() == 1 { "" } else { "S" },
-                    score
-                )
-            };
+                hdr_title.push_str(&format!("  •  WIN {prob:.1}%"));
+            }
             db_panel_window(ui, &hdr_title, egui::vec2(col_w, teams_h), |ui, body_h| {
                 if let Some(cid) =
                     render_scoreboard_team_table(ui, team, list, state, db, icons, body_h)
@@ -363,7 +379,12 @@ pub(super) fn render_mission_panel(
     body_h: f32,
 ) {
     let avail_w = ui.available_width().max(180.0);
-    let winner = state.match_info.winner;
+    let territory_summary = state.territory.is_active().then(|| {
+        territory_debrief_summary(state.territory.map_overlay_ref(), state.match_info.winner)
+    });
+    let winner = territory_summary
+        .as_ref()
+        .map_or(state.match_info.winner, |t| t.winner);
     let accent = winner
         .filter(|t| matches!(t, CgTeam::Axis | CgTeam::Allies))
         .map_or(egui_colors::ACCENT_GOLD, |t| team_label(t).1);
@@ -406,6 +427,50 @@ pub(super) fn render_mission_panel(
                     );
                 }
             });
+            if let Some(ref t) = territory_summary {
+                ui.add_space(6.0);
+                et_parchment_frame().show(ui, |ui| {
+                    ui.set_width((avail_w - 22.0).max(140.0));
+                    ui.label(
+                        egui::RichText::new(&t.headline)
+                            .monospace()
+                            .size(10.5)
+                            .strong()
+                            .color(egui::Color32::from_rgb(0x6b, 0x20, 0x16)),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "MODE: {}  •  SCORE: {} – {}",
+                            t.mode_label, t.axis_score, t.allies_score
+                        ))
+                        .monospace()
+                        .size(10.0)
+                        .color(egui_colors::ET_PARCHMENT_MUTED),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "SECTORS: AXIS {}/{}  |  ALLIES {}/{}",
+                            t.axis_sectors, t.total_sectors, t.allies_sectors, t.total_sectors
+                        ))
+                        .monospace()
+                        .size(10.5)
+                        .strong()
+                        .color(egui_colors::ET_PARCHMENT_TEXT),
+                    );
+                    if t.mode == TerritoryPreset::Conquest {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "TICKETS: AXIS {}  |  ALLIES {}",
+                                t.axis_tickets, t.allies_tickets
+                            ))
+                            .monospace()
+                            .size(10.5)
+                            .strong()
+                            .color(egui_colors::ET_PARCHMENT_TEXT),
+                        );
+                    }
+                });
+            }
             ui.add_space(6.0);
             if db.campaign.is_some() {
                 ui.separator();

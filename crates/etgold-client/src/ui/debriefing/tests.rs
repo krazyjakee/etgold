@@ -522,3 +522,128 @@ fn debrief_client_rating_fallback_and_delta_formatting() {
     assert_eq!(none_txt, "-");
     assert_eq!(none_col, egui_colors::TEXT_MUTED);
 }
+
+#[test]
+fn debriefing_territory_summary_covers_all_presets_and_win_reasons() {
+    use etgold_cgame::{TerritoryMapOverlay, TerritoryRegionView};
+    use glam::Vec3;
+
+    assert_eq!(gametype_label(GT_WOLF_TERRITORY), "TERRITORY");
+    assert_eq!(gametype_label(GT_WOLF_FRONTLINE), "FRONTLINE");
+    assert_eq!(gametype_label(GT_WOLF_CONQUEST), "CONQUEST");
+
+    let mk = |index: usize, owner: CgTeam, hq: Option<CgTeam>| TerritoryRegionView {
+        index,
+        id: format!("r{index}"),
+        name: format!("Sector {index}"),
+        owner,
+        capturing_team: owner,
+        progress_pct: 100,
+        is_hq_team: hq,
+        cut_off: false,
+        contested: false,
+        has_forward_spawn: false,
+        has_rally_point: false,
+        attackable_by_axis: false,
+        attackable_by_allies: false,
+        center: Vec3::ZERO,
+        half_extents_xy: [400.0, 400.0],
+        points_axis: u8::from(owner == CgTeam::Axis),
+        points_allies: u8::from(owner == CgTeam::Allies),
+        points_total: 1,
+    };
+
+    // 1. Territory — Enemy HQ Captured (Axis takes Allies HQ).
+    let hq_cap = TerritoryMapOverlay {
+        mode: TerritoryPreset::Territory,
+        regions: vec![
+            mk(0, CgTeam::Axis, Some(CgTeam::Axis)),
+            mk(1, CgTeam::Axis, None),
+            mk(2, CgTeam::Axis, None),
+            mk(3, CgTeam::Axis, Some(CgTeam::Allies)),
+        ],
+        axis_score: 120,
+        allies_score: 40,
+        winner: Some(CgTeam::Axis),
+        ..Default::default()
+    };
+    let s1 = territory_debrief_summary(hq_cap.as_overlay_ref(), None);
+    assert_eq!(s1.mode_label, "TERRITORY");
+    assert_eq!(s1.reason, TerritoryWinReason::EnemyHqCaptured);
+    assert_eq!(s1.headline, "AXIS VICTORY — ENEMY HQ CAPTURED");
+    assert_eq!(s1.axis_sectors, 2);
+    assert_eq!(s1.allies_sectors, 0);
+    assert_eq!(s1.total_sectors, 2);
+
+    // 2. Frontline — Dominance Hold (Allies hold_progress_pct == 100).
+    let dom = TerritoryMapOverlay {
+        mode: TerritoryPreset::Frontline,
+        regions: vec![
+            mk(0, CgTeam::Axis, Some(CgTeam::Axis)),
+            mk(1, CgTeam::Allies, None),
+            mk(2, CgTeam::Allies, None),
+            mk(3, CgTeam::Allies, Some(CgTeam::Allies)),
+        ],
+        axis_score: 35,
+        allies_score: 90,
+        winner: Some(CgTeam::Allies),
+        hold_team: Some(CgTeam::Allies),
+        hold_progress_pct: 100,
+        ..Default::default()
+    };
+    let s2 = territory_debrief_summary(dom.as_overlay_ref(), Some(CgTeam::Allies));
+    assert_eq!(s2.mode_label, "FRONTLINE");
+    assert_eq!(s2.reason, TerritoryWinReason::DominanceHold);
+    assert_eq!(s2.headline, "ALLIES VICTORY — DOMINANCE HOLD");
+    assert_eq!(s2.axis_sectors, 0);
+    assert_eq!(s2.allies_sectors, 2);
+    assert_eq!(s2.total_sectors, 2);
+
+    // 3. Conquest — Tickets Exhausted (Allies dropped to 0 tickets).
+    let conq = TerritoryMapOverlay {
+        mode: TerritoryPreset::Conquest,
+        regions: vec![
+            mk(0, CgTeam::Axis, Some(CgTeam::Axis)),
+            mk(1, CgTeam::Axis, None),
+            mk(2, CgTeam::Allies, None),
+            mk(3, CgTeam::Allies, Some(CgTeam::Allies)),
+        ],
+        axis_tickets: 142,
+        allies_tickets: 0,
+        axis_score: 80,
+        allies_score: 65,
+        winner: Some(CgTeam::Axis),
+        ..Default::default()
+    };
+    let s3 = territory_debrief_summary(conq.as_overlay_ref(), None);
+    assert_eq!(s3.mode_label, "CONQUEST");
+    assert_eq!(s3.reason, TerritoryWinReason::TicketsExhausted);
+    assert_eq!(s3.headline, "AXIS VICTORY — TICKETS EXHAUSTED");
+    assert_eq!((s3.axis_tickets, s3.allies_tickets), (142, 0));
+
+    // 4. Time Limit victory and Time Limit draw.
+    let time_win = TerritoryMapOverlay {
+        mode: TerritoryPreset::Territory,
+        regions: vec![
+            mk(0, CgTeam::Axis, Some(CgTeam::Axis)),
+            mk(1, CgTeam::Axis, None),
+            mk(2, CgTeam::Allies, None),
+            mk(3, CgTeam::Allies, Some(CgTeam::Allies)),
+        ],
+        axis_score: 55,
+        allies_score: 40,
+        winner: Some(CgTeam::Axis),
+        ..Default::default()
+    };
+    let s4 = territory_debrief_summary(time_win.as_overlay_ref(), None);
+    assert_eq!(s4.reason, TerritoryWinReason::TimeLimit);
+    assert_eq!(s4.headline, "AXIS VICTORY — TIME LIMIT");
+
+    let draw = TerritoryMapOverlay {
+        winner: None,
+        ..time_win
+    };
+    let s5 = territory_debrief_summary(draw.as_overlay_ref(), None);
+    assert_eq!(s5.reason, TerritoryWinReason::TimeLimit);
+    assert_eq!(s5.headline, "DRAW — TIME LIMIT");
+}

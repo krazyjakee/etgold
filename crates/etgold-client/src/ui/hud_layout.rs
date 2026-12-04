@@ -329,6 +329,12 @@ pub const STOCK_COMPONENTS: &[(&str, VRect, bool)] = &[
     ("vsay", VRect::new(4.0, 104.0, 220.0, 94.0), true),
     // Field Ops binocular "fire for effect" prompt.
     ("artilleryhint", VRect::new(170.0, 352.0, 300.0, 30.0), true),
+    // Territory / Frontline / Conquest top-of-HUD status strip (#163).
+    (
+        "territory_status",
+        VRect::new(224.0, 4.0, 192.0, 24.0),
+        true,
+    ),
     // Shoutcaster overlay.
     (
         "scTeamNamesAxis",
@@ -389,6 +395,14 @@ pub fn stock_components() -> BTreeMap<String, HudComponent> {
                 comp.show_border = true;
                 comp.anchor = AnchorPoint::TopRight;
                 comp.parent_anchor = AnchorPoint::TopRight;
+                comp.rebase(rect, None);
+            }
+            // Top-center Territory / Frontline / Conquest status strip.
+            "territory_status" => {
+                comp.show_background = true;
+                comp.show_border = true;
+                comp.anchor = AnchorPoint::TopMiddle;
+                comp.parent_anchor = AnchorPoint::TopMiddle;
                 comp.rebase(rect, None);
             }
             // Objective summary hangs under the round timer.

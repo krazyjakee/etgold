@@ -20,9 +20,11 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use etgold_cgame::bg_public::PM_INTERMISSION;
 use etgold_cgame::objectives::{CS_ENDGAME_STATS, CS_MODINFO};
+use etgold_cgame::territory::TerritoryMapOverlayRef;
 use etgold_cgame::{
-    CGameState, CS_SERVERINFO, CS_WOLFINFO, GT_WOLF_LMS, GameStateKind, SK_NUM_SKILLS,
-    SKILL_XP_THRESHOLDS, SkillLevelTable, Team as CgTeam, rank_title,
+    CGameState, CS_SERVERINFO, CS_WOLFINFO, GT_WOLF_CONQUEST, GT_WOLF_FRONTLINE, GT_WOLF_LMS,
+    GT_WOLF_TERRITORY, GameStateKind, SK_NUM_SKILLS, SKILL_XP_THRESHOLDS, SkillLevelTable,
+    Team as CgTeam, TerritoryPreset, rank_title,
 };
 use etgold_cvar::{CmdArgs, InfoString, atoi};
 use etgold_net::systeminfo::AA_STATSDUMP;
@@ -42,8 +44,9 @@ use crate::ui::stats::{
     PlayerStats, SKILL_NAMES, StatsState, UiServerCommand, WEAPON_STATS_INFO, request_statsdump,
 };
 use crate::ui::theme::{
-    egui_colors, et_box_frame, et_button, et_close_x_button, et_primary_button, et_progress_bar,
-    et_tab_button, label_quake_colored, paint_et_titlebar_bg, quake_colored_layout_job,
+    egui_colors, et_box_frame, et_button, et_close_x_button, et_parchment_frame,
+    et_primary_button, et_progress_bar, et_tab_button, label_quake_colored, paint_et_titlebar_bg,
+    quake_colored_layout_job,
 };
 use crate::ui::vfs_assets::{
     UiVfsImages, class_icon_path, egui_texture, ensure_levelshot_loaded, rank_icon_path,
@@ -60,6 +63,10 @@ mod window;
 pub use parse::{
     KillStats, MapVoteEntry, format_skill_rating_delta, parse_endgame_awards, parse_imsr,
     select_awards,
+};
+pub use window::{
+    TerritoryDebriefSummary, TerritoryWinReason, gametype_label, infer_territory_win_reason,
+    territory_debrief_summary,
 };
 
 use map_vote::*;

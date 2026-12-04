@@ -39,6 +39,7 @@ pub mod shoutcaster;
 pub mod spectator;
 pub mod state;
 pub mod stats;
+pub mod territory_hud;
 pub mod theme;
 pub mod update;
 pub mod vehicle_hud;
@@ -209,10 +210,11 @@ impl Plugin for EtUiPlugin {
             hud_timers::HudTimersPlugin,
             popups::PopupsPlugin,
         ));
-        // Compass / command map, fireteams, stats & debriefing.
+        // Compass / command map, territory status HUD, fireteams, stats & debriefing.
         app.add_plugins((
             command_map::CommandMapPlugin,
             compass::CompassPlugin,
+            territory_hud::TerritoryHudPlugin,
             fireteam::FireteamPlugin,
             stats::StatsPlugin,
             debriefing::DebriefingPlugin,

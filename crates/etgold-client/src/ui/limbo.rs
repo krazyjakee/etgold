@@ -303,6 +303,20 @@ pub fn render_limbo_menu_system(
     let primary_obj = live_map
         .as_ref()
         .and_then(|lm| primary_objective_summary(lm.icons, lm.live.origin.truncate()));
+    let territory_sitrep = live_map
+        .as_ref()
+        .filter(|lm| lm.state.territory.is_active())
+        .map(|lm| {
+            let viewer_team = match lm.live.team {
+                etgold_cgame::Team::Axis | etgold_cgame::Team::Allies => lm.live.team,
+                _ => selection::cg_team(limbo.selected_team),
+            };
+            panels::build_territory_dossier_sitrep(
+                lm.state.territory.map_overlay_ref(),
+                viewer_team,
+                lm.live.origin.truncate(),
+            )
+        });
 
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
@@ -458,7 +472,12 @@ pub fn render_limbo_menu_system(
                     ui.add_space(2.0);
                     et_parchment_frame().show(ui, |ui| {
                         ui.set_width((left_width - 16.0).max(200.0));
-                        render_objectives_briefing(ui, &limbo, primary_obj.as_ref());
+                        render_objectives_briefing(
+                            ui,
+                            &limbo,
+                            primary_obj.as_ref(),
+                            territory_sitrep.as_ref(),
+                        );
                     });
                 });
 
