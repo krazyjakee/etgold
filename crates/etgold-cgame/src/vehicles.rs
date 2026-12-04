@@ -1991,7 +1991,7 @@ mod tests {
     fn ground_contact_seed_and_smoothstep_error_decay() {
         let clip = flat_egw_clip();
         let world = clip.egw_world().expect("egw world");
-        let tank_spec = DynamicVehicleSpec::from_static(vehicle_spec(VehicleType::Tank));
+        let tank_spec = DynamicVehicleSpec::from_static(VehicleType::Tank.spec());
         let mut resting = VehicleMoveState::spawn(VehicleType::Tank, Vec3::ZERO, 0.0, 0);
         seed_ground_contact_with_spec(&mut resting, &tank_spec, world, 512);
         assert!(resting.grounded);
