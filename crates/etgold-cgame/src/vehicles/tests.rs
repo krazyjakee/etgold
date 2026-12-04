@@ -979,7 +979,7 @@ fn wheeled_vehicles_stay_first_person_while_tank_drivers_allow_chase_camera() {
     assert!(!truck_spec.allows_driver_chase_camera());
 
     let make_seated = |def_id: VehicleDefId, spec: &DynamicVehicleSpec, seat_index: u8| {
-        let state = VehicleMoveState::default();
+        let state = VehicleMoveState::spawn(VehicleType::Tank, Vec3::ZERO, 0.0, 0);
         LocalSeatedVehicle {
             vehicle_entity_num: 512,
             def_id,
@@ -1028,7 +1028,6 @@ fn wheeled_vehicles_stay_first_person_while_tank_drivers_allow_chase_camera() {
     // HUD reports chase toggle availability accurately per vehicle/seat.
     let tank_net = VehicleNetState {
         entity_num: 512,
-        vehicle_type: VehicleType::Tank,
         vehicle_type_id: vehicle_def_id_to_wire_u8(tank_id.0).expect("tank wire u8"),
         health: tank_spec.max_health,
         max_health: tank_spec.max_health,
@@ -1041,7 +1040,6 @@ fn wheeled_vehicles_stay_first_person_while_tank_drivers_allow_chase_camera() {
 
     let truck_net = VehicleNetState {
         entity_num: 512,
-        vehicle_type: VehicleType::TransportTruck,
         vehicle_type_id: vehicle_def_id_to_wire_u8(truck_id.0).expect("truck wire u8"),
         health: truck_spec.max_health,
         max_health: truck_spec.max_health,
