@@ -24,10 +24,12 @@ pub mod probes;
 pub mod prop_collision;
 pub mod scatter;
 pub mod showcase;
+pub mod skybox_3d;
 pub mod terrain_import;
 pub mod texture;
 pub mod trenchbroom;
 pub mod vehicles;
+pub mod water;
 pub mod world;
 pub mod world_pack;
 
@@ -58,6 +60,13 @@ pub use probes::{
     ProbeBakeConfig, ProbeGrid, bake_probe_grid, extract_portal_areas_and_prefabs,
     sample_probe_grid,
 };
+pub use skybox_3d::{
+    DEFAULT_SKYBOX_3D_CLIP_FAR, DEFAULT_SKYBOX_3D_CLIP_NEAR, DEFAULT_SKYBOX_3D_SCALE, EgwSkybox3d,
+    EgwSkybox3dFog, MAX_SKYBOX_3D_SCALE, MIN_SKYBOX_3D_SCALE, PackagedSkybox3dAsset,
+    SkyCameraEntity, WorldSkybox3dConfig, extract_sky_camera_entity, merge_skybox_3d_with_entity,
+    validate_skybox_3d, validate_vista_glb_package,
+};
+pub use water::{CompiledWaterOutput, CompiledWaterVolume, WorldWaterConfig, compile_water_volumes};
 pub use world_pack::build_terrain_preview_for_pack;
 
 /// Manifest file name inside a pack directory.

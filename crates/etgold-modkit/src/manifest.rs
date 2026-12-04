@@ -284,6 +284,12 @@ pub struct WorldSpec {
     /// Optional playable-area boundary enforcement (`[world.bounds]`, #150).
     #[serde(default)]
     pub bounds: Option<WorldBoundsConfig>,
+    /// Optional scaled 3D skybox vista (`[world.skybox_3d]`, #147).
+    #[serde(default)]
+    pub skybox_3d: Option<crate::skybox_3d::WorldSkybox3dConfig>,
+    /// Optional turnkey water planes/volumes (`[[world.water]]`, #152).
+    #[serde(default)]
+    pub water: Vec<crate::water::WorldWaterConfig>,
     /// Optional strategic territory regions (`[[world.territories]]`).
     #[serde(default)]
     pub territories: Vec<WorldTerritorySpec>,

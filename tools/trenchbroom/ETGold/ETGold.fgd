@@ -63,6 +63,17 @@
 
 @PointClass base(Targetname, Target, Angles) color(220 220 0) size(-16 -16 -16, 16 16 16) = info_player_intermission : "Intermission / Lobby Camera" []
 
+@PointClass base(Targetname, Angles) color(120 200 255) size(-16 -16 -16, 16 16 16) = sky_camera : "Scaled 3D Skybox Vista Camera (Miniature Surrounding Landscape)"
+[
+    model(string) : "Vista GLB Model" : "" : "Optional VFS path to a visual-only .glb miniature landscape mesh"
+    scale(float) : "Parallax Scale" : "0.0625" : "Camera parallax ratio (0.0 = rotation-only, 0.0625 = 1:16, 0.015625 = 1:64; values > 1 treated as 1/N)"
+    fog_color(color255) : "Vista Fog Color" : "" : "Optional linear vista haze RGB color (0..255 or 0..1)"
+    fog_near(float) : "Vista Fog Near" : "0" : "Linear vista fog start distance in miniature id units"
+    fog_far(float) : "Vista Fog Far" : "0" : "Linear vista fog end distance in miniature id units (must be > fog_near)"
+    clip_near(float) : "Near Clip Override" : "0" : "Optional miniature near clip plane in id units (0 = inherit main camera)"
+    clip_far(float) : "Far Clip Override" : "0" : "Optional miniature far clip plane in id units (0 = inherit main camera)"
+]
+
 // -----------------------------------------------------------------------------
 // Static Props & Vehicles
 // -----------------------------------------------------------------------------
