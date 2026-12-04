@@ -1,0 +1,44 @@
+# ETGold prop manifest — copy to maps/<map_name>/props/<prop_name>/prop.toml
+
+[prop]
+map = "iron_valley"
+name = "example_crate"
+category = "military_prop"     # military_prop | building | fortification | tree | rock | foliage | clutter
+solid = true                   # false only for non-solid bushes/canopy cards
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [48.0, 32.0, 32.0]
+forward_axis = "+X"            # "+X" for props, "-Y" for Iron Valley enterable buildings
+description = "WWII timber supply crate with recessed plank faces and corner metal straps."
+
+[reference]
+backend = "agy"                # agy | codex | image-generator
+file = "reference.png"
+
+# Material slots: prefer source = "vfs" (reuses stock pak0.pk3 and HD pack when enabled).
+# Only use source = "original" for 100% original textures stored under textures/.
+[[material]]
+slot = "wood_body"
+source = "vfs"
+vfs_path = "textures/props/box_m01"
+fallback_srgb = [0.46, 0.36, 0.25]
+roughness = 0.86
+metallic = 0.0
+
+[[material]]
+slot = "metal_straps"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+fallback_srgb = [0.30, 0.31, 0.30]
+roughness = 0.48
+metallic = 0.85
+
+# Example original generated texture slot (uncomment only when no stock texture fits):
+# [[material]]
+# slot = "stencil_lid"
+# name = "iron_valley_example_crate_stencil"
+# source = "original"
+# albedo = "textures/stencil_lid_albedo.png"
+# normal = "textures/stencil_lid_n.png"
+# orm = "textures/stencil_lid_orm.png"
+# license = "Original / ETGold"
