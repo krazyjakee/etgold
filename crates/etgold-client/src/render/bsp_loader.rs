@@ -104,6 +104,84 @@ impl LoadMapRequest {
     }
 }
 
+/// Server-registered gamestate asset lists (`CS_MODELS`, `CS_SKINS`, `CS_SHADERS`, `CS_SOUNDS`)
+/// snapshotted when starting a map load so the background worker pre-parses models, decodes
+/// model/skin/shader textures, and preloads sound bytes before gameplay starts (#111).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MapPrecacheLists {
+    /// External model paths from `CS_MODELS` (`.md3`, `.mdc`, `.mds`; inline `*N` skipped).
+    pub cs_models: Vec<String>,
+    /// Custom `.skin` paths from `CS_SKINS`.
+    pub cs_skins: Vec<String>,
+    /// Custom shader names from `CS_SHADERS` (leading `*` stripped).
+    pub cs_shaders: Vec<String>,
+    /// Sound paths or `.sounds` script names from `CS_SOUNDS`.
+    pub cs_sounds: Vec<String>,
+}
+
+impl MapPrecacheLists {
+    /// Snapshots the server-registered model, skin, shader, and sound configstring tables from
+    /// `state`.
+    #[must_use]
+    pub fn from_cgame_state(state: &etgold_cgame::CGameState) -> Self {
+        let mut cs_models: Vec<String> = state
+            .models
+            .iter()
+            .skip(1)
+            .flatten()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && !s.starts_with('*'))
+            .map(str::to_owned)
+            .collect();
+        cs_models.sort_unstable();
+        cs_models.dedup();
+
+        let mut cs_skins: Vec<String> = state
+            .model_skins
+            .iter()
+            .filter(|&(&idx, _)| idx > 0)
+            .map(|(_, s)| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        cs_skins.sort_unstable();
+        cs_skins.dedup();
+
+        let mut cs_shaders: Vec<String> = state
+            .shaders
+            .iter()
+            .filter(|&(&idx, _)| idx > 0)
+            .map(|(_, s)| {
+                let trimmed = s.trim();
+                trimmed.strip_prefix('*').unwrap_or(trimmed).trim()
+            })
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        cs_shaders.sort_unstable();
+        cs_shaders.dedup();
+
+        let mut cs_sounds: Vec<String> = state
+            .sounds
+            .iter()
+            .skip(1)
+            .flatten()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        cs_sounds.sort_unstable();
+        cs_sounds.dedup();
+
+        Self {
+            cs_models,
+            cs_skins,
+            cs_shaders,
+            cs_sounds,
+        }
+    }
+}
+
 /// Merged depth-only sun shadow caster of one world cell (#213): every static opaque
 /// shadow-casting worldspawn surface of the cell in one position-only mesh with a shared plain
 /// two-sided material (`cull_mode: None`), drawn only by the sun's CSM cascades and shadowed point
@@ -287,10 +365,17 @@ pub struct LoadedMapAssets {
     pub sky_clusters: Vec<i32>,
     /// Collision model of [`Self::bsp`], built by the background map load (#211).
     pub clip: Option<Arc<ClipMap>>,
-    /// Client-side `misc_gamemodel` `.md3`/`.mdc` LOD sets prefetched by the background map load,
-    /// keyed by lowercase VFS path so [`super::gamemodels::spawn_misc_gamemodels_system`] avoids
-    /// re-reading and re-parsing them on the main thread.
+    /// Client-side `misc_gamemodel` and server-registered `CS_MODELS` `.md3`/`.mdc` LOD sets
+    /// prefetched by the background map load, keyed by lowercase VFS path and retained across map
+    /// switches on the same VFS (#111).
     pub prefetched_gamemodels: HashMap<String, Arc<etgold_models::Md3LodSet>>,
+    /// Priority-eligible `.glb` static-prop overrides (#36) prefetched by the background map load
+    /// for `misc_gamemodel` and `CS_MODELS` entries, keyed by lowercase `.md3`/`.mdc` VFS path.
+    pub prefetched_glb_overrides: HashMap<String, Arc<etgold_models::GlbScene>>,
+    /// VFS content signature under which [`Self::prefetched_gamemodels`] and
+    /// [`Self::prefetched_glb_overrides`] were parsed, allowing CPU model caches to persist across
+    /// map switches on the same VFS (#111).
+    pub prefetched_models_vfs_sig: u64,
     /// Resolved offline initial entity states (positions, rotations, tag/train attachments,
     /// visibility) from BSP spawnflags and `maps/<map>.script` `spawn` blocks.
     pub script_initial_state: Option<Arc<super::map_script::MapScriptInitialState>>,

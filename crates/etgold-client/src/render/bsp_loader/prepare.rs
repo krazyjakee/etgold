@@ -12,6 +12,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::tasks::AsyncComputeTaskPool;
 use etgold_bsp::{BspFace, BspMap};
+use etgold_models::{
+    GlbLimits, GlbScene, Md3LodSet, MdsModel, SkinMapping, glb_override_path, mesh_path_candidates,
+};
 use etgold_physics::ClipMap;
 use etgold_shader::{DeformVertexes, MapSource, ShaderDef, ShaderLibrary, normalize_shader_name};
 use etgold_vfs::Vfs;
@@ -19,9 +22,12 @@ use image::RgbaImage;
 
 use super::inline_models::{inline_placements, prepare_inline_models};
 use super::{
-    MeshBatchBuilder, OfflineSpin, PvsCluster, Q3DeformedSurface, StagedImages, TextureCache,
-    build_face_cluster_map, decode_rgba_from_vfs, load_shader_textures, only_cache_holds,
-    placed_bounds_et,
+    MapPrecacheLists, MeshBatchBuilder, OfflineSpin, PvsCluster, Q3DeformedSurface, StagedImages,
+    TextureCache, build_face_cluster_map, decode_rgba_from_vfs, load_shader_textures,
+    only_cache_holds, placed_bounds_et, vfs_content_signature,
+};
+use crate::audio::cache::{
+    PrefetchedSounds, collect_map_precache_sound_paths, prefetch_sounds_from_vfs,
 };
 use crate::render::characters::CharacterCache;
 use crate::render::coords::{et_angles_to_bevy_quat, et_to_bevy_pos};
@@ -135,6 +141,14 @@ pub(super) struct MapLoadJob {
     pub(super) images: StagedImages,
     pub(super) characters: Option<CharacterCache>,
     pub(super) weapons: Option<WeaponAssetCache>,
+    /// Server-registered `CS_MODELS`, `CS_SKINS`, `CS_SHADERS`, and `CS_SOUNDS` lists (#111).
+    pub(super) precache: MapPrecacheLists,
+    /// Previously parsed CPU `Md3LodSet`s carried over on the same VFS (#111).
+    pub(super) cached_gamemodels: HashMap<String, Arc<Md3LodSet>>,
+    /// Previously parsed CPU `.glb` overrides carried over on the same VFS (#111).
+    pub(super) cached_glb_overrides: HashMap<String, Arc<GlbScene>>,
+    /// Whether optional `.glb` prop overrides (`cl_modelOverrides`) are enabled.
+    pub(super) model_overrides: bool,
 }
 
 /// One worldspawn batch built off the main thread.
@@ -219,7 +233,10 @@ pub(super) struct PreparedMap {
     pub(super) spawn_transform: Transform,
     pub(super) characters: Option<CharacterCache>,
     pub(super) weapons: Option<WeaponAssetCache>,
-    pub(super) prefetched_gamemodels: HashMap<String, Arc<etgold_models::Md3LodSet>>,
+    pub(super) prefetched_gamemodels: HashMap<String, Arc<Md3LodSet>>,
+    pub(super) prefetched_glb_overrides: HashMap<String, Arc<GlbScene>>,
+    pub(super) prefetched_models_vfs_sig: u64,
+    pub(super) prefetched_sounds: PrefetchedSounds,
     pub(super) script_initial_state: Arc<crate::render::map_script::MapScriptInitialState>,
     /// Per-normalized-texture localized world surface bounding spheres + PVS clusters for HD
     /// texture mip streaming (`#18`).
@@ -227,6 +244,10 @@ pub(super) struct PreparedMap {
     /// ETGold World render inputs (`.egw` maps only).
     pub(super) egw: Option<Arc<crate::render::egw_world::EgwWorldAssets>>,
 }
+
+/// Maximum number of parsed CPU `Md3LodSet` / `GlbScene` entries retained across map switches on
+/// the same VFS before trimming back to the current map's active set (#111).
+const MAX_RETAINED_CPU_MODELS: usize = 512;
 
 /// Maximum worker threads used by a background map-load phase (#109).
 const MAX_LOAD_WORKER_THREADS: usize = 16;
@@ -441,7 +462,12 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         mut images,
         mut characters,
         mut weapons,
+        precache,
+        cached_gamemodels,
+        cached_glb_overrides,
+        model_overrides,
     } = job;
+    let prefetched_models_vfs_sig = vfs_content_signature(&vfs);
 
     // An ETGold World (`maps/<name>.egw`) takes precedence like on the Native server: it loads
     // as a geometry-free BSP stand-in (entities + model bounds) whose collision and scene come
@@ -532,14 +558,15 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         1.0
     };
     // Overlap BSP mesh/inline-model batching, map-script initial state evaluation (plus
-    // `remapshader` target discovery, #98), and character/weapon/gamemodel prefetching across
-    // bounded off-ECS load worker threads so `ComputeTaskPool` stays free for ECS frames (#109).
+    // `remapshader` target discovery, #98), gamestate sound precaching (#111), and
+    // character/weapon/gamemodel/`CS_MODELS` prefetching across bounded off-ECS load worker
+    // threads so `ComputeTaskPool` stays free for ECS frames (#109).
     let (
         world,
         material_keys,
         inline_parts,
-        (script_initial_state, script_remaps),
-        (model_shader_names, prefetched_gamemodels),
+        (script_initial_state, script_remaps, prefetched_sounds),
+        prefetched_models,
     ) = if total_load_workers > 1 {
         std::thread::scope(|scope| {
             let script_h = if total_load_workers >= 3 {
@@ -550,7 +577,14 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                         Some(&vfs),
                     ));
                     let remaps = scan_map_script_remaps(&vfs, &map_name);
-                    (initial, remaps)
+                    let sound_paths = collect_map_precache_sound_paths(
+                        &vfs,
+                        &map_name,
+                        &precache.cs_sounds,
+                        None,
+                    );
+                    let sounds = prefetch_sounds_from_vfs(&vfs, &sound_paths);
+                    (initial, remaps, sounds)
                 }))
             } else {
                 None
@@ -563,16 +597,29 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                         Some(&vfs),
                     ));
                     let remaps = scan_map_script_remaps(&vfs, &map_name);
-                    Some((initial, remaps))
+                    let sound_paths = collect_map_precache_sound_paths(
+                        &vfs,
+                        &map_name,
+                        &precache.cs_sounds,
+                        None,
+                    );
+                    let sounds = prefetch_sounds_from_vfs(&vfs, &sound_paths);
+                    Some((initial, remaps, sounds))
                 } else {
                     None
                 };
                 let models = prefetch_models(
-                    &bsp,
-                    &vfs,
+                    ModelPrefetchInput {
+                        bsp: &bsp,
+                        vfs: &vfs,
+                        precache: &precache,
+                        cached_gamemodels,
+                        cached_glb_overrides,
+                        model_overrides,
+                        max_workers: model_workers,
+                    },
                     characters.as_mut(),
                     weapons.as_mut(),
-                    model_workers,
                 );
                 (script_inline, models)
             });
@@ -598,15 +645,35 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             Some(&vfs),
         ));
         let script_remaps = scan_map_script_remaps(&vfs, &map_name);
-        let models = prefetch_models(&bsp, &vfs, characters.as_mut(), weapons.as_mut(), 1);
+        let sound_paths =
+            collect_map_precache_sound_paths(&vfs, &map_name, &precache.cs_sounds, None);
+        let prefetched_sounds = prefetch_sounds_from_vfs(&vfs, &sound_paths);
+        let models = prefetch_models(
+            ModelPrefetchInput {
+                bsp: &bsp,
+                vfs: &vfs,
+                precache: &precache,
+                cached_gamemodels,
+                cached_glb_overrides,
+                model_overrides,
+                max_workers: 1,
+            },
+            characters.as_mut(),
+            weapons.as_mut(),
+        );
         (
             world,
             material_keys,
             inline_parts,
-            (script_initial_state, script_remaps),
+            (script_initial_state, script_remaps, prefetched_sounds),
             models,
         )
     };
+    let PrefetchedModels {
+        shader_names: model_shader_names,
+        gamemodels: prefetched_gamemodels,
+        glb_overrides: prefetched_glb_overrides,
+    } = prefetched_models;
     let placements = inline_placements(&bsp, &script_initial_state, &inline_parts);
     let prewarm_remaps = resolve_script_remap_targets(
         &script_remaps,
@@ -691,6 +758,9 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         characters,
         weapons,
         prefetched_gamemodels,
+        prefetched_glb_overrides,
+        prefetched_models_vfs_sig,
+        prefetched_sounds,
         script_initial_state,
         stream_bounds,
         egw,
@@ -755,57 +825,225 @@ fn run_bsp_passes(
     (ceiling_out, clip_out, clusters_out, lightmaps_out)
 }
 
-/// Loads a `misc_gamemodel` LOD set keyed by its lowercase VFS path.
-fn load_gamemodel(vfs: &Vfs, path: String) -> Option<(String, Arc<etgold_models::Md3LodSet>)> {
-    let set = etgold_models::Md3LodSet::load_from_vfs(vfs, &path).ok()?;
+#[inline]
+fn ends_with_ignore_ascii_case(s: &str, suffix: &str) -> bool {
+    s.len() >= suffix.len()
+        && s.as_bytes()[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+}
+
+#[inline]
+fn is_vertex_model_path(path: &str) -> bool {
+    ends_with_ignore_ascii_case(path, ".md3") || ends_with_ignore_ascii_case(path, ".mdc")
+}
+
+#[inline]
+fn is_mds_model_path(path: &str) -> bool {
+    ends_with_ignore_ascii_case(path, ".mds")
+}
+
+/// O(1) VFS priority check for whether `path` (`.md3`/`.mdc`) has an active sibling `.glb`
+/// override, avoiding disk/archive reads when none exists (#36, #111).
+fn glb_override_eligible_in_vfs(vfs: &Vfs, path: &str) -> bool {
+    let Some(glb_path) = glb_override_path(path) else {
+        return false;
+    };
+    let Some([md3_path, mdc_path]) = mesh_path_candidates(path) else {
+        return false;
+    };
+    let Some(override_prio) = vfs.priority(&glb_path) else {
+        return false;
+    };
+    let highest_base = [md3_path.as_str(), mdc_path.as_str()]
+        .into_iter()
+        .filter_map(|p| vfs.priority(p))
+        .min_by_key(|p| p.rank());
+    !highest_base.is_some_and(|base| !override_prio.is_at_least(base))
+}
+
+/// Loads a `misc_gamemodel` / `CS_MODELS` LOD set keyed by its lowercase VFS path.
+fn load_gamemodel(vfs: &Vfs, path: String) -> Option<(String, Arc<Md3LodSet>)> {
+    let set = Md3LodSet::load_from_vfs(vfs, &path).ok()?;
     Some((path.to_ascii_lowercase(), Arc::new(set)))
 }
 
-/// Pre-warms stock characters, held weapons, and `misc_gamemodel` LOD sets concurrently so the
-/// full set of map + model shader textures can be decoded in parallel, and keeps the parsed
-/// `Md3LodSet`s so `spawn_misc_gamemodels_system` does zero VFS/MD3 parsing on the main thread.
-///
-/// Returns every model shader name and the prefetched LOD sets.
-fn prefetch_models(
-    bsp: &BspMap,
+/// Loads a sibling `.glb` static-prop override keyed by its lowercase `.md3`/`.mdc` VFS path.
+fn load_glb_override(vfs: &Vfs, path: String) -> Option<(String, Arc<GlbScene>)> {
+    let scene = GlbScene::load_override_from_vfs(vfs, &path, &GlbLimits::runtime_prop())
+        .ok()
+        .flatten()?;
+    Some((path.to_ascii_lowercase(), Arc::new(scene)))
+}
+
+/// Inputs of [`prefetch_models`].
+struct ModelPrefetchInput<'a> {
+    bsp: &'a BspMap,
+    vfs: &'a Vfs,
+    precache: &'a MapPrecacheLists,
+    cached_gamemodels: HashMap<String, Arc<Md3LodSet>>,
+    cached_glb_overrides: HashMap<String, Arc<GlbScene>>,
+    model_overrides: bool,
+    max_workers: usize,
+}
+
+/// Outputs of [`prefetch_models`].
+struct PrefetchedModels {
+    shader_names: BTreeSet<String>,
+    gamemodels: HashMap<String, Arc<Md3LodSet>>,
+    glb_overrides: HashMap<String, Arc<GlbScene>>,
+}
+
+/// Collects replacement shader names from a list of `.skin` VFS paths (populating
+/// [`WeaponAssetCache`] when available so runtime `weapons.skin(vfs, path)` hits cache).
+fn prewarm_skin_shaders(
     vfs: &Vfs,
+    skin_paths: &[String],
+    mut weapons: Option<&mut WeaponAssetCache>,
+) -> Vec<String> {
+    let mut shaders = Vec::new();
+    for path in skin_paths {
+        let skin = match weapons.as_deref_mut() {
+            Some(weaps) => weaps.skin(vfs, path),
+            None => SkinMapping::load_from_vfs(vfs, path).ok().map(Arc::new),
+        };
+        if let Some(skin) = skin {
+            for entry in skin.entries() {
+                if !entry.shader.trim().is_empty() {
+                    shaders.push(entry.shader.clone());
+                }
+            }
+        }
+    }
+    shaders
+}
+
+/// Pre-warms stock characters, held weapons, `misc_gamemodel`s, and server-registered
+/// `CS_MODELS` / `CS_SKINS` / `CS_SHADERS` concurrently so the full set of map + model shader
+/// textures can be decoded in parallel, while reusing parsed CPU `Md3LodSet` / `GlbScene` models
+/// across map switches on the same VFS (#111).
+fn prefetch_models(
+    input: ModelPrefetchInput<'_>,
     characters: Option<&mut CharacterCache>,
     weapons: Option<&mut WeaponAssetCache>,
-    max_workers: usize,
-) -> (
-    BTreeSet<String>,
-    HashMap<String, Arc<etgold_models::Md3LodSet>>,
-) {
-    let mut gamemodel_paths: Vec<String> = crate::render::gamemodels::extract_misc_gamemodels(bsp)
-        .into_iter()
-        .map(|spawn| spawn.model)
+) -> PrefetchedModels {
+    let ModelPrefetchInput {
+        bsp,
+        vfs,
+        precache,
+        mut cached_gamemodels,
+        mut cached_glb_overrides,
+        model_overrides,
+        max_workers,
+    } = input;
+
+    let mut vertex_models_by_lower: HashMap<String, String> = HashMap::new();
+    let mut skin_paths: Vec<String> = Vec::new();
+    let mut mds_paths: Vec<String> = Vec::new();
+
+    for spawn in crate::render::gamemodels::extract_misc_gamemodels(bsp) {
+        let trimmed = spawn.model.trim();
+        if !trimmed.is_empty() {
+            vertex_models_by_lower
+                .entry(trimmed.to_ascii_lowercase())
+                .or_insert_with(|| trimmed.to_owned());
+        }
+        if let Some(skin) = spawn.skin {
+            let skin_trimmed = skin.trim();
+            if !skin_trimmed.is_empty() {
+                skin_paths.push(skin_trimmed.to_owned());
+            }
+        }
+    }
+    for model in &precache.cs_models {
+        let trimmed = model.trim();
+        if trimmed.is_empty() || trimmed.starts_with('*') {
+            continue;
+        }
+        if is_vertex_model_path(trimmed) {
+            vertex_models_by_lower
+                .entry(trimmed.to_ascii_lowercase())
+                .or_insert_with(|| trimmed.to_owned());
+        } else if is_mds_model_path(trimmed) {
+            mds_paths.push(trimmed.to_owned());
+        }
+    }
+    for skin in &precache.cs_skins {
+        let trimmed = skin.trim();
+        if !trimmed.is_empty() {
+            skin_paths.push(trimmed.to_owned());
+        }
+    }
+    skin_paths.sort_unstable();
+    skin_paths.dedup();
+    mds_paths.sort_unstable();
+    mds_paths.dedup();
+
+    let mut missing_vertex_paths: Vec<String> = vertex_models_by_lower
+        .iter()
+        .filter(|(lower, _)| !cached_gamemodels.contains_key(*lower))
+        .map(|(_, path)| path.clone())
         .collect();
-    gamemodel_paths.sort_unstable();
-    gamemodel_paths.dedup();
+    missing_vertex_paths.sort_unstable();
 
     let mut model_shader_names: BTreeSet<String> = BTreeSet::new();
-    let loaded_gamemodels: Vec<(String, Arc<etgold_models::Md3LodSet>)> = if max_workers > 1 {
+    for shader in &precache.cs_shaders {
+        let trimmed = shader.trim();
+        let stripped = trimmed.strip_prefix('*').unwrap_or(trimmed).trim();
+        if !stripped.is_empty() {
+            model_shader_names.insert(stripped.to_owned());
+        }
+    }
+
+    let loaded_gamemodels: Vec<(String, Arc<Md3LodSet>)> = if max_workers > 1 {
         let gm_workers = max_workers.saturating_sub(1).max(1);
-        let (char_shaders, weap_shaders, gm_loaded) = std::thread::scope(|scope| {
-            let char_h = characters.map(|chars| {
-                scope.spawn(move || {
-                    chars.prewarm_stock(vfs);
-                    chars.stock_surface_shaders()
-                })
+        let skin_paths_ref = &skin_paths;
+        let mds_paths_ref = &mds_paths;
+        let (char_shaders, weap_and_skin_shaders, mds_shaders, gm_loaded) =
+            std::thread::scope(|scope| {
+                let char_h = characters.map(|chars| {
+                    scope.spawn(move || {
+                        chars.prewarm_stock(vfs);
+                        chars.stock_surface_shaders()
+                    })
+                });
+                let weap_h = scope.spawn(move || {
+                    let mut shaders = Vec::new();
+                    if let Some(weaps) = weapons {
+                        shaders.extend(weaps.prewarm_stock(vfs));
+                        shaders.extend(prewarm_skin_shaders(vfs, skin_paths_ref, Some(weaps)));
+                    } else {
+                        shaders.extend(prewarm_skin_shaders(vfs, skin_paths_ref, None));
+                    }
+                    shaders
+                });
+                let mds_h = (!mds_paths_ref.is_empty()).then(|| {
+                    scope.spawn(move || {
+                        let mut shaders = Vec::new();
+                        for path in mds_paths_ref {
+                            if let Ok(model) = MdsModel::load_from_vfs(vfs, path) {
+                                for surf in &model.surfaces {
+                                    if !surf.shader.trim().is_empty() {
+                                        shaders.push(surf.shader.clone());
+                                    }
+                                }
+                            }
+                        }
+                        shaders
+                    })
+                });
+                let gm_loaded = parallel_map_chunks(missing_vertex_paths, gm_workers, |chunk| {
+                    chunk
+                        .into_iter()
+                        .filter_map(|path| load_gamemodel(vfs, path))
+                        .collect()
+                });
+                let char_shaders = char_h.map(join_scoped).unwrap_or_default();
+                let weap_shaders = join_scoped(weap_h);
+                let mds_shaders = mds_h.map(join_scoped).unwrap_or_default();
+                (char_shaders, weap_shaders, mds_shaders, gm_loaded)
             });
-            let weap_h = weapons.map(|weaps| scope.spawn(move || weaps.prewarm_stock(vfs)));
-            let gm_loaded = parallel_map_chunks(gamemodel_paths, gm_workers, |chunk| {
-                chunk
-                    .into_iter()
-                    .filter_map(|path| load_gamemodel(vfs, path))
-                    .collect()
-            });
-            let char_shaders = char_h.map(join_scoped).unwrap_or_default();
-            let weap_shaders = weap_h.map(join_scoped).unwrap_or_default();
-            (char_shaders, weap_shaders, gm_loaded)
-        });
         model_shader_names.extend(char_shaders);
-        model_shader_names.extend(weap_shaders);
+        model_shader_names.extend(weap_and_skin_shaders);
+        model_shader_names.extend(mds_shaders);
         gm_loaded
     } else {
         if let Some(characters) = characters {
@@ -814,24 +1052,84 @@ fn prefetch_models(
         }
         if let Some(weapons) = weapons {
             model_shader_names.extend(weapons.prewarm_stock(vfs));
+            model_shader_names.extend(prewarm_skin_shaders(vfs, &skin_paths, Some(weapons)));
+        } else {
+            model_shader_names.extend(prewarm_skin_shaders(vfs, &skin_paths, None));
         }
-        gamemodel_paths
+        for path in &mds_paths {
+            if let Ok(model) = MdsModel::load_from_vfs(vfs, path) {
+                for surf in &model.surfaces {
+                    if !surf.shader.trim().is_empty() {
+                        model_shader_names.insert(surf.shader.clone());
+                    }
+                }
+            }
+        }
+        missing_vertex_paths
             .into_iter()
             .filter_map(|path| load_gamemodel(vfs, path))
             .collect()
     };
-    let mut prefetched_gamemodels = HashMap::with_capacity(loaded_gamemodels.len());
+
     for (lower, set) in loaded_gamemodels {
-        for lod in &set.lods {
-            for idx in 0..lod.surfaces.len() {
-                if let Some(shader) = lod.resolve_shader(idx, None) {
-                    model_shader_names.insert(shader.to_owned());
+        cached_gamemodels.insert(lower, set);
+    }
+    if cached_gamemodels.len() > MAX_RETAINED_CPU_MODELS {
+        cached_gamemodels.retain(|lower, _| vertex_models_by_lower.contains_key(lower));
+    }
+
+    // Harvest surface shaders only for models active on this map so GPU TextureCache decodes
+    // textures needed now while retained CPU models stay warm across map switches.
+    for lower in vertex_models_by_lower.keys() {
+        if let Some(set) = cached_gamemodels.get(lower) {
+            for lod in &set.lods {
+                for idx in 0..lod.surfaces.len() {
+                    if let Some(shader) = lod.resolve_shader(idx, None) {
+                        model_shader_names.insert(shader.to_owned());
+                    }
                 }
             }
         }
-        prefetched_gamemodels.insert(lower, set);
     }
-    (model_shader_names, prefetched_gamemodels)
+
+    if model_overrides {
+        let mut glb_candidates: Vec<String> = vertex_models_by_lower
+            .iter()
+            .filter(|(lower, path)| {
+                if cached_glb_overrides.contains_key(*lower) {
+                    return false;
+                }
+                let md3_is_animated = cached_gamemodels
+                    .get(*lower)
+                    .is_some_and(|set| set.lods.first().is_some_and(|m| m.frames.len() > 1));
+                !md3_is_animated && glb_override_eligible_in_vfs(vfs, path)
+            })
+            .map(|(_, path)| path.clone())
+            .collect();
+        glb_candidates.sort_unstable();
+        if !glb_candidates.is_empty() {
+            let loaded_glbs = parallel_map_chunks(glb_candidates, max_workers, |chunk| {
+                chunk
+                    .into_iter()
+                    .filter_map(|path| load_glb_override(vfs, path))
+                    .collect()
+            });
+            for (lower, scene) in loaded_glbs {
+                cached_glb_overrides.insert(lower, scene);
+            }
+        }
+        if cached_glb_overrides.len() > MAX_RETAINED_CPU_MODELS {
+            cached_glb_overrides.retain(|lower, _| vertex_models_by_lower.contains_key(lower));
+        }
+    } else {
+        cached_glb_overrides.clear();
+    }
+
+    PrefetchedModels {
+        shader_names: model_shader_names,
+        gamemodels: cached_gamemodels,
+        glb_overrides: cached_glb_overrides,
+    }
 }
 
 /// Read-only inputs of [`decode_map_textures`].
@@ -1568,5 +1866,147 @@ mod tests {
                 .collect()
         });
         assert_eq!(auto_actual, expected);
+    }
+
+    #[test]
+    fn prefetch_models_prewarms_cs_models_skins_shaders_and_reuses_cpu_cache_across_maps() {
+        use etgold_models::{Md3Limits, Md3StaticModel, Md3StaticSurface};
+        use etgold_vfs::VfsConfig;
+
+        let dir = std::env::temp_dir().join(format!("etgold-cs-precache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let base = dir.join("base");
+        let home = dir.join("home");
+        std::fs::create_dir_all(base.join("etmain/models/mapobjects")).unwrap();
+        std::fs::create_dir_all(base.join("etmain/textures/test")).unwrap();
+        std::fs::create_dir_all(base.join("etmain/textures/sfx")).unwrap();
+        std::fs::create_dir_all(home.join("etmain")).unwrap();
+
+        let md3 = Md3StaticModel {
+            name: "models/mapobjects/test_flag.md3".to_owned(),
+            surfaces: vec![Md3StaticSurface {
+                name: "flag_surf".to_owned(),
+                shader: "textures/test/flag_default".to_owned(),
+                positions: vec![
+                    glam::Vec3::new(0.0, 0.0, 0.0),
+                    glam::Vec3::new(16.0, 0.0, 0.0),
+                    glam::Vec3::new(0.0, 16.0, 0.0),
+                ],
+                normals: vec![glam::Vec3::Z; 3],
+                uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                triangles: vec![[0, 1, 2]],
+            }],
+            tags: Vec::new(),
+        };
+        let md3_bytes = md3.to_bytes(&Md3Limits::ET_260B).unwrap();
+        let md3_disk = base.join("etmain/models/mapobjects/test_flag.md3");
+        std::fs::write(&md3_disk, &md3_bytes).unwrap();
+        std::fs::write(
+            base.join("etmain/models/mapobjects/test_flag_allies.skin"),
+            "flag_surf,textures/test/flag_allies\n",
+        )
+        .unwrap();
+
+        let mut png = Vec::new();
+        RgbaImage::from_pixel(4, 4, image::Rgba([200, 120, 40, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(base.join("etmain/textures/test/flag_default.png"), &png).unwrap();
+        std::fs::write(base.join("etmain/textures/test/flag_allies.png"), &png).unwrap();
+        std::fs::write(base.join("etmain/textures/sfx/construction.png"), &png).unwrap();
+
+        let vfs = Arc::new(Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap());
+        let shaders = ShaderLibrary::default();
+        let settings = RenderSettings::default();
+        let mut empty_bsp = vec![0u8; 8 + 17 * 8];
+        empty_bsp[0..4].copy_from_slice(b"IBSP");
+        empty_bsp[4..8].copy_from_slice(&47i32.to_le_bytes());
+        let bsp = BspMap::parse(&empty_bsp).unwrap();
+        let precache = MapPrecacheLists {
+            cs_models: vec!["models/mapobjects/test_flag.md3".to_owned()],
+            cs_skins: vec!["models/mapobjects/test_flag_allies.skin".to_owned()],
+            cs_shaders: vec!["*textures/sfx/construction".to_owned()],
+            cs_sounds: Vec::new(),
+        };
+
+        let mut weapons = WeaponAssetCache::default();
+        let first = prefetch_models(
+            ModelPrefetchInput {
+                bsp: &bsp,
+                vfs: &vfs,
+                precache: &precache,
+                cached_gamemodels: HashMap::new(),
+                cached_glb_overrides: HashMap::new(),
+                model_overrides: true,
+                max_workers: 2,
+            },
+            None,
+            Some(&mut weapons),
+        );
+        let first_arc = first
+            .gamemodels
+            .get("models/mapobjects/test_flag.md3")
+            .expect("CS_MODELS .md3 must be prefetched")
+            .clone();
+        assert_eq!(first_arc.lods.len(), 1);
+        assert!(first.shader_names.contains("textures/test/flag_default"));
+        assert!(first.shader_names.contains("textures/test/flag_allies"));
+        assert!(first.shader_names.contains("textures/sfx/construction"));
+
+        // Stage every discovered model/skin/CS_SHADERS texture off-thread into TextureCache.
+        let image_assets = Assets::<Image>::default();
+        let mut staged = StagedImages::new(&image_assets);
+        let mut tex_cache = TextureCache::default();
+        for name in &first.shader_names {
+            crate::render::models::prewarm_model_shader_textures(
+                name,
+                &vfs,
+                &shaders,
+                &settings,
+                &mut tex_cache,
+                &mut staged,
+            );
+        }
+        let flags = TextureLoadFlags::default();
+        assert!(
+            tex_cache
+                .cached_diffuse_dims("textures/test/flag_default", false, flags)
+                .is_some()
+        );
+        assert!(
+            tex_cache
+                .cached_diffuse_dims("textures/test/flag_allies", false, flags)
+                .is_some()
+        );
+        assert!(
+            tex_cache
+                .cached_diffuse_dims("textures/sfx/construction", false, flags)
+                .is_some()
+        );
+
+        // Removing the .md3 from disk proves a second map load on the same VFS reuses the
+        // retained CPU Md3LodSet Arc without touching VFS again.
+        std::fs::remove_file(&md3_disk).unwrap();
+        let second = prefetch_models(
+            ModelPrefetchInput {
+                bsp: &bsp,
+                vfs: &vfs,
+                precache: &precache,
+                cached_gamemodels: first.gamemodels,
+                cached_glb_overrides: first.glb_overrides,
+                model_overrides: true,
+                max_workers: 1,
+            },
+            None,
+            None,
+        );
+        let second_arc = second
+            .gamemodels
+            .get("models/mapobjects/test_flag.md3")
+            .expect("retained CPU model must survive map switch");
+        assert!(Arc::ptr_eq(&first_arc, second_arc));
+        assert!(second.shader_names.contains("textures/test/flag_default"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
