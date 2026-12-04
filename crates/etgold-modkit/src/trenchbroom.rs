@@ -86,10 +86,10 @@ pub fn quake_texture_projection(
     }
     let mut vecs = [BASE_AXES[best][1], BASE_AXES[best][2]];
     let (sinv, cosv) = match rotate {
-        r if r == 0.0 => (0.0, 1.0),
-        r if r == 90.0 => (1.0, 0.0),
-        r if r == 180.0 => (0.0, -1.0),
-        r if r == 270.0 => (-1.0, 0.0),
+        0.0 => (0.0, 1.0),
+        90.0 => (1.0, 0.0),
+        180.0 => (0.0, -1.0),
+        270.0 => (-1.0, 0.0),
         r => r.to_radians().sin_cos(),
     };
     let axis_of = |v: [f64; 3]| {
