@@ -112,6 +112,20 @@ pub fn evaluate_tinted_glass_color(
     rgba: Option<&RgbaImage>,
     shader: &ShaderDef,
 ) -> Option<(Vec3, f32)> {
+    evaluate_tinted_glass_color_rgba(
+        rgba.map(|img| (img.width(), img.height(), img.as_raw().as_slice())),
+        shader,
+    )
+}
+
+/// Evaluates whether a translucent glass shader + optional raw RGBA8 diffuse buffer (`w * h * 4`
+/// bytes, mip 0) represents genuinely colored/stained glass, allowing map loading to reuse
+/// already-staged diffuse images without re-reading VFS (#114).
+#[must_use]
+pub fn evaluate_tinted_glass_color_rgba(
+    rgba: Option<(u32, u32, &[u8])>,
+    shader: &ShaderDef,
+) -> Option<(Vec3, f32)> {
     if !is_translucent_glass_shader(shader) {
         return None;
     }
@@ -124,9 +138,12 @@ pub fn evaluate_tinted_glass_color(
         _ => None,
     });
 
-    let (srgb, avg_alpha) = if let Some(img) = rgba {
-        let (w, h) = img.dimensions();
+    let (srgb, avg_alpha) = if let Some((w, h, data)) = rgba {
         if w == 0 || h == 0 {
+            return None;
+        }
+        let expected_bytes = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+        if data.len() < expected_bytes {
             return None;
         }
         let step_x = (w / 64).max(1);
@@ -136,12 +153,13 @@ pub fn evaluate_tinted_glass_color(
         let mut alpha_sum = 0.0_f32;
         let mut count = 0.0_f32;
         for y in (0..h).step_by(step_y as usize) {
+            let row_offset = (y as usize) * (w as usize) * 4;
             for x in (0..w).step_by(step_x as usize) {
-                let p = img.get_pixel(x, y);
-                let r = f32::from(p[0]) / 255.0;
-                let g = f32::from(p[1]) / 255.0;
-                let b = f32::from(p[2]) / 255.0;
-                let a = f32::from(p[3]) / 255.0;
+                let idx = row_offset + (x as usize) * 4;
+                let r = f32::from(data[idx]) / 255.0;
+                let g = f32::from(data[idx + 1]) / 255.0;
+                let b = f32::from(data[idx + 2]) / 255.0;
+                let a = f32::from(data[idx + 3]) / 255.0;
                 // Weight slightly by alpha so transparent cutouts don't dilute the pane hue.
                 let weight = a.max(0.05);
                 rgb_sum += Vec3::new(r, g, b) * weight;
@@ -427,7 +445,7 @@ fn build_tinted_glass_cookie_image() -> Image {
         TextureDimension::D2,
         data,
         TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         label: Some("etgold_tinted_glass_cookie".to_owned()),
@@ -526,7 +544,7 @@ fn build_merged_cookie_mesh(
 
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
