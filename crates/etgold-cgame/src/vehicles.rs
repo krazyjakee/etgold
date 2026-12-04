@@ -2550,17 +2550,13 @@ steerable_wheel_nodes = ["jeep_wheel_fl", "jeep_wheel_fr"]
         let world = clip.egw_world().expect("egw world");
         let cfg = VmoveConfig::default();
 
-        let mut start = VehicleMoveState::spawn(
-            fallback_vehicle_type_for_spec(&spec),
-            Vec3::new(0.0, 0.0, 14.0),
-            0.0,
-            1000,
-        );
-        let cmds: Vec<UserCmd> = (1..=80)
+        let mut start =
+            VehicleMoveState::spawn(fallback_vehicle_type_for_spec(&spec), Vec3::ZERO, 0.0, 1000);
+        let cmds: Vec<UserCmd> = (1..=120)
             .map(|i| UserCmd {
                 server_time: 1000 + i * 8,
                 forward_move: 127,
-                right_move: if i > 40 { 48 } else { 0 },
+                right_move: if i > 60 { 48 } else { 0 },
                 ..Default::default()
             })
             .collect();
@@ -2605,7 +2601,7 @@ steerable_wheel_nodes = ["jeep_wheel_fl", "jeep_wheel_fr"]
         let mut predictor = ClientVehiclePredictor::new();
         predictor.set_registry(Arc::clone(&reg_arc));
         let seated = predictor
-            .resolve_local_seat(&seated_ps(1000, 0), &[jeep_es], &[], &cmds, &clip, 1640)
+            .resolve_local_seat(&seated_ps(1000, 0), &[jeep_es], &[], &cmds, &clip, 1960)
             .expect("custom jeep driver seated");
         assert!(seated.predicted);
         assert_eq!(seated.def_id, jeep_id);
@@ -2619,7 +2615,7 @@ steerable_wheel_nodes = ["jeep_wheel_fl", "jeep_wheel_fr"]
             Vec3::ZERO,
             VehicleCameraMode::FirstPerson,
             &clip,
-            1640,
+            1960,
             0.0,
         )
         .expect("jeep fp view");

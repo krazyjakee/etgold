@@ -6374,7 +6374,7 @@ steerable_wheel_nodes = ["wheel_fl", "wheel_fr"]
         assert_eq!(s2.seat_index, 1);
 
         let start_x = host.vehicles()[0].move_state.origin.x;
-        for step in 1..=12 {
+        for step in 1..=25 {
             let t = step * 40;
             host.last_frame_time = t;
             let cmd = UserCmd {
@@ -6391,11 +6391,11 @@ steerable_wheel_nodes = ["wheel_fl", "wheel_fr"]
 
         // Rear MG gunner fires and builds heat according to custom `[weapons.top_mg]`.
         let gunner_cmd = UserCmd {
-            server_time: 520,
+            server_time: 1040,
             buttons: buttons::BUTTON_ATTACK,
             ..UserCmd::default()
         };
-        host.last_frame_time = 520;
+        host.last_frame_time = 1040;
         think(&mut host, &mut bridge, 2, gunner_cmd);
         assert!(host.vehicles()[0].top_mg_heat >= 10.0);
 
@@ -6409,7 +6409,7 @@ steerable_wheel_nodes = ["wheel_fl", "wheel_fr"]
             Vec3::new(jeep_pos.x + 56.0, jeep_pos.y + 180.0, jeep_pos.z + 24.0),
             -Vec3::Y,
             40,
-            560,
+            1080,
             bridge.collision_world(),
         );
         assert_eq!(host.vehicles()[0].health, hp_before - 20);
