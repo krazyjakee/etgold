@@ -9,7 +9,10 @@ use etgold_cgame::vehicles::{
 };
 use etgold_cgame::{CGameModule, CGameRenderEvent};
 use etgold_net::{ET_VEHICLE, VehicleNetState, decode_entity_vehicle_seat};
-use etgold_physics::{SeatRole, VehicleDefId, VehicleType, shortest_deg_delta};
+use etgold_physics::{
+    DynamicVehicleSpec, SeatRole, VehicleDefId, VehicleMoveState, VehicleType, shortest_deg_delta,
+    vehicle_seat_world_transform_with_spec,
+};
 
 use super::super::articulation::{
     TrackMotion, VehicleGlbLod, apply_model_material, apply_move_state, chassis_in_body_space,
@@ -69,7 +72,7 @@ pub struct VehicleSyncScratch {
 }
 
 /// Hull poses used to move seated crew onto the drawn hull.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct CrewAnchor {
     /// Hull the cgame placed remote crew on (the interpolated vehicle).
     interpolated: Transform,
@@ -77,6 +80,11 @@ struct CrewAnchor {
     local: Option<Transform>,
     /// Hull actually drawn this frame.
     drawn: Transform,
+    /// Vehicle state of the hull drawn this frame (sprung body): seated crew are placed on its
+    /// seats directly.
+    drawn_state: VehicleMoveState,
+    /// Vehicle definition (seat layout).
+    def_id: VehicleDefId,
     /// World yaw (ET degrees) of the drawn hull, used to extract pitch/roll tilt for seated crew.
     drawn_yaw_deg: f32,
     /// Hull-space (Bevy) shift carrying turret-attached crew onto a drawn turret whose pivot
@@ -93,6 +101,18 @@ fn turret_seat_shift(drawn_pivot_bevy: Vec3, spec_pivot_et: glam::Vec3) -> Vec3 
     let delta = drawn_pivot_bevy - et_to_bevy_pos(spec_pivot_et);
     let shift = Vec3::new(delta.x, 0.0, delta.z);
     if shift.is_finite() { shift } else { Vec3::ZERO }
+}
+
+/// Bevy translation of seat `seat_index`'s anchor (a seated player's origin) on the hull in
+/// `state`, or `None` for an unknown seat or a non-finite pose.
+pub(in crate::render::vehicles) fn seat_translation_on_hull(
+    state: &VehicleMoveState,
+    spec: &DynamicVehicleSpec,
+    seat_index: u8,
+) -> Option<Vec3> {
+    let pose = vehicle_seat_world_transform_with_spec(state, spec, seat_index)?;
+    let translation = et_to_bevy_pos(pose.origin);
+    translation.is_finite().then_some(translation)
 }
 
 /// Pitch/roll tilt component of a vehicle hull rotation (`R_hull * R_yaw^-1`) so a seated
@@ -332,7 +352,8 @@ pub fn sync_vehicle_entities_system(
         } else {
             SuspensionOffset::default()
         };
-        apply_move_state(&mut net, &suspension.apply_for_spec(&chassis, spec));
+        let drawn_state = suspension.apply_for_spec(&chassis, spec);
+        apply_move_state(&mut net, &drawn_state);
         let chassis_hull = hull_transform(chassis.origin, chassis.hull_angles);
         scratch.seen.insert(net.entity_num);
         assets.ensure_initialized(&mut model_assets.meshes, &mut model_assets.materials);
@@ -415,6 +436,8 @@ pub fn sync_vehicle_entities_system(
                 interpolated: interpolated_hull,
                 local: local.map(|l| hull_transform(l.state.origin, l.state.hull_angles)),
                 drawn: xforms.hull,
+                drawn_state,
+                def_id,
                 drawn_yaw_deg: net.hull_angles.y,
                 turret_seat_shift: turret_shift,
                 turret_seat_mask,
@@ -767,20 +790,29 @@ pub fn sync_vehicle_entities_system(
         let Some(anchor) = scratch.anchors.get(&vehicle) else {
             continue;
         };
-        let from = if is_local {
-            anchor.local.unwrap_or(anchor.interpolated)
-        } else {
-            anchor.interpolated
-        };
+        let seat = scratch.rider_seats.get(&rider_num).copied();
+        // The seat on the hull drawn this frame, independent of the rider's own networked or
+        // predicted origin (sampled at a different time than the hull, it rocked the rider back
+        // and forth against the hull, #181).
+        let seat_translation = seat.and_then(|seat| {
+            seat_translation_on_hull(&anchor.drawn_state, registry.get_spec(anchor.def_id)?, seat)
+        });
         if let Ok(tf) = transforms.get_mut(entity) {
             let mut next = *tf;
-            if from != anchor.drawn {
-                reanchor(&mut next, &from, &anchor.drawn);
+            if let Some(translation) = seat_translation {
+                next.translation = translation;
+            } else {
+                let from = if is_local {
+                    anchor.local.unwrap_or(anchor.interpolated)
+                } else {
+                    anchor.interpolated
+                };
+                if from != anchor.drawn {
+                    reanchor(&mut next, &from, &anchor.drawn);
+                }
             }
-            let on_turret = scratch
-                .rider_seats
-                .get(&rider_num)
-                .is_some_and(|&seat| seat < 64 && anchor.turret_seat_mask & (1u64 << seat) != 0);
+            let on_turret =
+                seat.is_some_and(|seat| seat < 64 && anchor.turret_seat_mask & (1u64 << seat) != 0);
             if on_turret && anchor.turret_seat_shift != Vec3::ZERO {
                 next.translation += anchor.drawn.rotation * anchor.turret_seat_shift;
             }
