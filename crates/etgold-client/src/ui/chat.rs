@@ -115,7 +115,10 @@ pub fn format_chat_line(
                         });
                         match loc {
                             Some(loc) => {
-                                format!("({}^7)^3({loc}^3)^{color}: {}", chat.sender_name, chat.text)
+                                format!(
+                                    "({}^7)^3({loc}^3)^{color}: {}",
+                                    chat.sender_name, chat.text
+                                )
                             }
                             None => format!("({}^7)^{color}: {}", chat.sender_name, chat.text),
                         }
@@ -313,7 +316,13 @@ mod tests {
         assert_eq!(vanilla.text, "^5(^1Bob^7): ^5hi");
 
         // Unknown or blank locations are omitted cleanly instead of printing "(Unknown)".
-        for unknown in [None, Some(""), Some("  "), Some("Unknown"), Some("^3Unknown")] {
+        for unknown in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("Unknown"),
+            Some("^3Unknown"),
+        ] {
             let line = format_chat_line(&chat("^5push", true, unknown), 1, "Me", true);
             assert_eq!(line.text, "(^1Bob^7)^5: ^5push");
         }

@@ -1712,7 +1712,13 @@ fn chase_camera_sees_enemy_over_wall_without_leaking_back_via_symmetric_cache() 
         CONTENTS_SOLID,
     )]);
 
-    let tank_driver = make_entity(0, Vec3::new(-200.0, 0.0, 32.0), EntityTeam::Allies, true, 32);
+    let tank_driver = make_entity(
+        0,
+        Vec3::new(-200.0, 0.0, 32.0),
+        EntityTeam::Allies,
+        true,
+        32,
+    );
     let foot_enemy = make_entity(1, Vec3::new(200.0, 0.0, 32.0), EntityTeam::Axis, true, 32);
     let entities = vec![tank_driver, foot_enemy.clone()];
 
