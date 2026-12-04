@@ -400,7 +400,7 @@ mod tests {
         assert_eq!(cache.recomputations(), 1);
 
         // Switching pure mode changes `active_layer_signature()`, invalidating the cache.
-        vfs.set_pure_server(12_345, &[], &[]);
+        vfs.set_pure_server(12_345, &[1], &["etmain/pak0".to_owned()]);
         let pure_val = cache.get_or_refresh(&vfs);
         assert_eq!(pure_val, "");
         assert_eq!(cache.recomputations(), 2);

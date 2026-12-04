@@ -4168,12 +4168,12 @@ mod tests {
         let entity_string = r#"
 {
 "classname" "team_CTF_redspawn"
-"origin" "-660 0 32"
+"origin" "-710 0 32"
 "angle" "0"
 }
 {
 "classname" "team_CTF_bluespawn"
-"origin" "660 0 32"
+"origin" "710 0 32"
 "angle" "180"
 }
 {
@@ -4268,7 +4268,7 @@ mod tests {
                 UserCmd {
                     server_time: t,
                     buttons: buttons::BUTTON_ATTACK,
-                    angles: [0, angle2short(0.0) as i32, 0],
+                    angles: [0, angle2short(45.0) as i32, 0],
                     ..Default::default()
                 },
             );
