@@ -360,17 +360,26 @@ pub fn allocate_bot_name(
     format!("Bot_{}", in_use.len() + 1)
 }
 
+/// Scoreboard/chat tag prepended to every native bot's in-game name.
+pub const BOT_NAME_TAG: &str = "[BOT]";
+
+/// Wire-visible bot name: the sanitized display name prefixed with [`BOT_NAME_TAG`], kept within
+/// ET's 35-character `MAX_NETNAME` budget so the tag is never truncated away.
+#[must_use]
+pub fn tagged_bot_display_name(name: &str) -> String {
+    let clean = sanitize_bot_name(name);
+    let base = clean.strip_prefix(BOT_NAME_TAG).unwrap_or(&clean).trim();
+    let base = if base.is_empty() { "ETGoldBot" } else { base };
+    let budget = 35 - BOT_NAME_TAG.len();
+    let base: String = base.chars().take(budget).collect();
+    format!("{BOT_NAME_TAG}{base}")
+}
+
 /// Build an authentic Protocol 84 userinfo [`InfoString`] for a native server bot slot.
 #[must_use]
 pub fn build_bot_userinfo(name: &str, team: BotTeam, class: BotClass) -> InfoString {
     let mut info = InfoString::new();
-    let clean_name = sanitize_bot_name(name);
-    let final_name = if clean_name.is_empty() {
-        "ETGoldBot"
-    } else {
-        clean_name.as_str()
-    };
-    let _ = info.set("name", final_name);
+    let _ = info.set("name", &tagged_bot_display_name(name));
     let _ = info.set("rate", &DEFAULT_CLIENT_RATE_BPS.to_string());
     let _ = info.set("snaps", "20");
     let _ = info.set("cg_autoReload", "1");
@@ -631,5 +640,21 @@ impl BotVitalState {
                 suppress_stuck_detection: false,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod name_tag_tests {
+    use super::*;
+
+    #[test]
+    fn bot_names_carry_the_bot_tag_once() {
+        assert_eq!(tagged_bot_display_name("Weber"), "[BOT]Weber");
+        assert_eq!(tagged_bot_display_name("[BOT]Weber"), "[BOT]Weber");
+        assert_eq!(tagged_bot_display_name("  "), "[BOT]ETGoldBot");
+        let long = tagged_bot_display_name(&"x".repeat(64));
+        assert!(long.starts_with(BOT_NAME_TAG) && long.len() == 35);
+        let info = build_bot_userinfo("Hayes", BotTeam::Allies, BotClass::Medic);
+        assert_eq!(info.get("name"), Some("[BOT]Hayes"));
     }
 }

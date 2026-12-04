@@ -419,6 +419,23 @@ impl BotLocomotionState {
         path.waypoints.get(self.waypoint_index).copied()
     }
 
+    /// Advance past upcoming waypoints matching `blocked` (never the final waypoint or an
+    /// off-mesh transition), e.g. path corners that fall under a parked vehicle hull the static
+    /// navmesh knows nothing about.
+    pub fn skip_waypoints_while(&mut self, mut blocked: impl FnMut(&NavWaypoint) -> bool) {
+        let Some(path) = self.path.as_ref() else {
+            return;
+        };
+        while self.waypoint_index + 1 < path.waypoints.len()
+            && path
+                .waypoints
+                .get(self.waypoint_index)
+                .is_some_and(|wp| wp.offmesh_link.is_none() && !wp.is_offmesh_exit && blocked(wp))
+        {
+            self.waypoint_index += 1;
+        }
+    }
+
     /// Splice `points` into the active path ahead of the current waypoint (e.g. a local detour
     /// around a wall the navmesh path runs through) and restart stuck detection.
     pub fn insert_detour(&mut self, points: &[Vec3]) {

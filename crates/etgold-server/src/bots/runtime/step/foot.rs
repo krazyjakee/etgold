@@ -6,7 +6,7 @@ use etgold_physics::bg_classes::WP_MEDIC_ADRENALINE;
 use etgold_physics::weapon::WP_SATCHEL_DET;
 use glam::Vec3;
 
-use super::detour::find_wall_detour;
+use super::detour::{HullFootprint, find_vehicle_detour, find_wall_detour};
 use crate::bots::BotTickInput;
 use crate::bots::classes::ClassAction;
 use crate::bots::classic_modes::{ClassicActionKind, EmplacementStepInput};
@@ -322,6 +322,10 @@ impl BotRuntime {
                 }
             }
         }
+
+        // Vehicles are invisible to the static navmesh: steer round a hull ahead before walking
+        // into it rather than waiting for stuck detection.
+        self.try_vehicle_detour(slot, obs, ctx, true);
 
         let obstacles = self.collect_local_obstacles(slot, obs, player_by_slot, ctx.players);
 
@@ -726,6 +730,9 @@ impl BotRuntime {
         obs: &BotPlayerObservation,
         ctx: &BotWorldContext<'_>,
     ) -> bool {
+        if self.try_vehicle_detour(slot, obs, ctx, false) {
+            return true;
+        }
         let Some(brain) = self.brains.get_mut(&slot) else {
             return false;
         };
@@ -744,6 +751,86 @@ impl BotRuntime {
             return false;
         };
         tracing::debug!(bot = slot, origin = ?obs.origin, ?points, "bot wall detour");
+        agent.locomotion.insert_detour(&points);
+        true
+    }
+
+    /// Route a foot bot around a vehicle hull blocking the way to its current waypoint (drivable
+    /// vehicles are entities, so neither the navmesh nor world traces see them). Path waypoints
+    /// that fall under a hull are skipped first. `proactive` probes only hulls close ahead, before
+    /// the bot has walked into one. Rate-limited per bot by [`WALL_DETOUR_INTERVAL_MS`].
+    fn try_vehicle_detour(
+        &mut self,
+        slot: usize,
+        obs: &BotPlayerObservation,
+        ctx: &BotWorldContext<'_>,
+        proactive: bool,
+    ) -> bool {
+        /// Hulls whose centre is farther than this from the bot are ignored.
+        const SEARCH_RADIUS: f32 = 640.0;
+        /// Proactive probing only reacts to hulls whose centre is this close.
+        const PROACTIVE_RADIUS: f32 = 384.0;
+
+        if ctx.vehicles.is_empty() {
+            return false;
+        }
+        let radius = if proactive {
+            PROACTIVE_RADIUS
+        } else {
+            SEARCH_RADIUS
+        };
+        let hulls: Vec<HullFootprint> = ctx
+            .vehicles
+            .iter()
+            .filter(|v| {
+                v.move_state
+                    .origin
+                    .truncate()
+                    .distance(obs.origin.truncate())
+                    <= radius
+            })
+            .filter_map(|v| {
+                HullFootprint::new(
+                    v.move_state.origin,
+                    v.move_state.hull_angles.y,
+                    v.spec.hull_mins,
+                    v.spec.hull_maxs,
+                )
+            })
+            .collect();
+        if hulls.is_empty() {
+            return false;
+        }
+        let Some(agent) = self.manager.agent_mut(slot) else {
+            return false;
+        };
+        let Some(wp) = agent.locomotion.current_waypoint() else {
+            return false;
+        };
+        if !hulls.iter().any(|h| h.blocks_segment(obs.origin, wp.pos)) {
+            return false;
+        }
+        let Some(brain) = self.brains.get_mut(&slot) else {
+            return false;
+        };
+        if ctx.level_time_ms.saturating_sub(brain.last_detour_ms) < WALL_DETOUR_INTERVAL_MS {
+            return false;
+        }
+        brain.last_detour_ms = ctx.level_time_ms;
+        let Some(agent) = self.manager.agent_mut(slot) else {
+            return false;
+        };
+        agent
+            .locomotion
+            .skip_waypoints_while(|wp| hulls.iter().any(|h| h.blocks_point(wp.pos)));
+        let Some(points) = agent
+            .locomotion
+            .current_waypoint()
+            .and_then(|wp| find_vehicle_detour(ctx.world, &hulls, obs.origin, wp.pos))
+        else {
+            return false;
+        };
+        tracing::debug!(bot = slot, origin = ?obs.origin, ?points, proactive, "bot vehicle detour");
         agent.locomotion.insert_detour(&points);
         true
     }
