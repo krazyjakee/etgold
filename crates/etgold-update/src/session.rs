@@ -304,11 +304,11 @@ fn apply(
     match install {
         Install::InPlace(target) => {
             let platform = releases.platform().ok_or(crate::NO_PLATFORM)?;
-            let entries = releases.download_archive(version, progress, cancel)?;
+            let extracted = releases.download_and_extract(version, progress, cancel)?;
             if cancel.load(Ordering::Relaxed) {
                 return Err(crate::CANCELLED.to_owned());
             }
-            install::install(target, &entries, platform)?;
+            install::install_extracted(target, extracted.root(), extracted.entries(), platform)?;
             let exe = match target {
                 Target::Portable(exe) | Target::UserLocal { exe, .. } => exe.clone(),
                 Target::Bundle(_) => exe.to_path_buf(),

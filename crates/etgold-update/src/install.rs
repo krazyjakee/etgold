@@ -8,9 +8,10 @@
 //! on the next launch. On macOS the whole `ETGold.app` is swapped after its Developer ID
 //! signature verifies, keeping the signature and sealed resources intact. An Inno Setup install
 //! is upgraded by its own new, verified installer instead.
+use crate::archive::StagedEntry;
 use crate::{Entry, INSTALLER_PREFIX, Os, Platform};
 use std::fs;
-use std::io::Write;
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -249,6 +250,22 @@ fn write_file(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
     file.write_all(data)
         .and_then(|()| file.sync_all())
         .map_err(|error| io("write", path, error))?;
+    set_mode(path, mode)
+}
+
+fn copy_file_with_mode(src: &Path, dst: &Path, mode: u32) -> Result<(), String> {
+    let mut reader = fs::File::open(src).map_err(|error| io("read", src, error))?;
+    let mut file = fs::File::create(dst).map_err(|error| io("write", dst, error))?;
+    {
+        let mut writer = BufWriter::with_capacity(64 * 1024, &mut file);
+        io::copy(&mut reader, &mut writer).map_err(|error| io("write", dst, error))?;
+        writer.flush().map_err(|error| io("write", dst, error))?;
+    }
+    file.sync_all().map_err(|error| io("write", dst, error))?;
+    set_mode(dst, mode)
+}
+
+fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -256,7 +273,7 @@ fn write_file(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
             .map_err(|error| io("set permissions on", path, error))?;
     }
     #[cfg(not(unix))]
-    let _ = mode;
+    let _ = (path, mode);
     Ok(())
 }
 
@@ -285,6 +302,17 @@ fn replace_file(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
     })
 }
 
+/// Stream-copy `src` to `dst` through a sibling temporary file and an atomic rename.
+fn replace_file_from(src: &Path, dst: &Path, mode: u32) -> Result<(), String> {
+    let folder = dst.parent().ok_or_else(mismatch)?;
+    fs::create_dir_all(folder).map_err(|error| io("create", folder, error))?;
+    let temporary = folder.join(format!(".{}{STAGED_FILE_SUFFIX}", file_name(dst)));
+    copy_file_with_mode(src, &temporary, mode)?;
+    rename(&temporary, dst).inspect_err(|_| {
+        let _ = fs::remove_file(&temporary);
+    })
+}
+
 /// Paths an archive must never write: player data that could share a portable folder.
 fn protected(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
@@ -297,6 +325,28 @@ fn protected(path: &str) -> bool {
 /// Entries relative to the archive's single top folder, when it has one
 /// (`etgold-linux-x86_64/etgold` becomes `etgold`).
 fn strip_top_folder(entries: &[Entry]) -> Vec<(&str, &Entry)> {
+    let top = entries
+        .first()
+        .and_then(|entry| entry.path.split_once('/'))
+        .map(|(top, _)| top);
+    let shared = top.filter(|top| {
+        entries.iter().all(|entry| {
+            entry
+                .path
+                .strip_prefix(top)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+    });
+    entries
+        .iter()
+        .map(|entry| match shared {
+            Some(top) => (&entry.path[top.len() + 1..], entry),
+            None => (entry.path.as_str(), entry),
+        })
+        .collect()
+}
+
+fn strip_top_folder_staged(entries: &[StagedEntry]) -> Vec<(&str, &StagedEntry)> {
     let top = entries
         .first()
         .and_then(|entry| entry.path.split_once('/'))
@@ -336,6 +386,36 @@ pub(crate) fn install_with(
             install_binary(exe, entries, platform, Some(data_home.as_path()))
         }
         Target::Bundle(app) => install_bundle(app, entries, platform, verify),
+    }
+}
+
+/// Stream-install a verified archive already extracted to `staging_root` on disk.
+pub(crate) fn install_extracted(
+    target: &Target,
+    staging_root: &Path,
+    entries: &[StagedEntry],
+    platform: Platform,
+) -> Result<(), String> {
+    install_extracted_with(target, staging_root, entries, platform, &verify_signature)
+}
+
+pub(crate) fn install_extracted_with(
+    target: &Target,
+    staging_root: &Path,
+    entries: &[StagedEntry],
+    platform: Platform,
+    verify: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    match target {
+        Target::Portable(exe) => {
+            install_binary_extracted(exe, staging_root, entries, platform, None)
+        }
+        Target::UserLocal { exe, data_home } => {
+            install_binary_extracted(exe, staging_root, entries, platform, Some(data_home))
+        }
+        Target::Bundle(app) => {
+            install_bundle_extracted(app, staging_root, entries, platform, verify)
+        }
     }
 }
 
@@ -489,6 +569,142 @@ fn stage_bundle(
             fs::create_dir_all(folder).map_err(|error| io("create", folder, error))?;
         }
         write_file(&path, &entry.data, entry.mode)?;
+    }
+    let binary = staged
+        .join("Contents")
+        .join("MacOS")
+        .join(platform.binary_name());
+    if !binary.is_file() || !staged.join("Contents").join("Info.plist").is_file() {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
+fn install_binary_extracted(
+    exe: &Path,
+    staging_root: &Path,
+    entries: &[StagedEntry],
+    platform: Platform,
+    desktop: Option<&Path>,
+) -> Result<(), String> {
+    let entries = strip_top_folder_staged(entries);
+    let binary = platform.binary_name();
+    let mut clients = entries.iter().filter(|(path, _)| *path == binary);
+    let (Some((_, client)), None) = (clients.next(), clients.next()) else {
+        return Err(mismatch());
+    };
+    if client.size == 0 {
+        return Err(mismatch());
+    }
+    let others: Vec<_> = entries.iter().filter(|(path, _)| *path != binary).collect();
+    if others.iter().any(|(path, _)| protected(path)) {
+        return Err(mismatch());
+    }
+    let folder = exe.parent().ok_or_else(mismatch)?;
+    let staged = folder.join(format!(".{}.new", file_name(exe)));
+    copy_file_with_mode(&staging_root.join(&client.path), &staged, 0o755)?;
+    let result = match desktop {
+        None => refresh_portable_extracted(folder, staging_root, &others),
+        Some(data_home) => refresh_desktop_extracted(data_home, exe, staging_root, &others),
+    }
+    .and_then(|()| swap(exe, &staged, platform.os));
+    if result.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    result
+}
+
+fn refresh_portable_extracted(
+    folder: &Path,
+    staging_root: &Path,
+    entries: &[&(&str, &StagedEntry)],
+) -> Result<(), String> {
+    for (path, entry) in entries {
+        replace_file_from(&staging_root.join(&entry.path), &folder.join(path), entry.mode)?;
+    }
+    Ok(())
+}
+
+fn refresh_desktop_extracted(
+    data_home: &Path,
+    exe: &Path,
+    staging_root: &Path,
+    entries: &[&(&str, &StagedEntry)],
+) -> Result<(), String> {
+    for (path, entry) in entries {
+        let Some(relative) = path.strip_prefix("share/") else {
+            continue;
+        };
+        let destination = data_home.join(relative);
+        if !destination.is_file() {
+            continue;
+        }
+        let src = staging_root.join(&entry.path);
+        if relative == "applications/etgold.desktop" {
+            let desktop = fs::read(&src).map_err(|error| io("read", &src, error))?;
+            let data = launcher_for(&desktop, exe);
+            replace_file(&destination, &data, 0o644)?;
+        } else {
+            replace_file_from(&src, &destination, 0o644)?;
+        }
+    }
+    Ok(())
+}
+
+fn install_bundle_extracted(
+    app: &Path,
+    staging_root: &Path,
+    entries: &[StagedEntry],
+    platform: Platform,
+    verify: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let bundle = entries
+        .first()
+        .and_then(|entry| entry.path.split_once('/'))
+        .map(|(bundle, _)| bundle)
+        .filter(|bundle| bundle.ends_with(".app"))
+        .ok_or_else(mismatch)?;
+    let parent = app.parent().ok_or_else(mismatch)?;
+    let id = std::process::id();
+    let staged = parent.join(format!("{STAGED_APP}{id}.app"));
+    let old = parent.join(format!("{OLD_APP}{id}.app"));
+    let _ = fs::remove_dir_all(&staged);
+    let _ = fs::remove_dir_all(&old);
+    let result = stage_bundle_extracted(&staged, staging_root, bundle, entries, platform)
+        .and_then(|()| verify(&staged))
+        .and_then(|()| {
+            rename(app, &old)?;
+            if let Err(error) = rename(&staged, app) {
+                let _ = fs::rename(&old, app);
+                return Err(error);
+            }
+            Ok(())
+        });
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staged);
+    }
+    let _ = fs::remove_dir_all(&old);
+    result
+}
+
+fn stage_bundle_extracted(
+    staged: &Path,
+    staging_root: &Path,
+    bundle: &str,
+    entries: &[StagedEntry],
+    platform: Platform,
+) -> Result<(), String> {
+    for entry in entries {
+        let relative = entry
+            .path
+            .strip_prefix(bundle)
+            .and_then(|path| path.strip_prefix('/'))
+            .ok_or_else(mismatch)?;
+        let path = staged.join(relative);
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder).map_err(|error| io("create", folder, error))?;
+        }
+        copy_file_with_mode(&staging_root.join(&entry.path), &path, entry.mode)?;
     }
     let binary = staged
         .join("Contents")

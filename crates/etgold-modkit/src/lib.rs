@@ -23,7 +23,7 @@ pub mod world;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use etgold_models::{GlbLimits, GlbScene, Md3Limits};
@@ -40,6 +40,8 @@ pub const SOURCE_DIR: &str = "src";
 const SOURCE_ONLY_EXTENSIONS: &[&str] = &["glb", "gltf", "blend", "blend1"];
 /// Upper bound on a single copied file (a mod pack is not a map pack).
 const MAX_COPIED_FILE_BYTES: u64 = 256 << 20;
+/// Output buffer size for streaming `.pk3` writes (256 KiB).
+const PK3_WRITE_BUF_BYTES: usize = 256 * 1024;
 
 /// Errors from [`build_pack`].
 #[derive(Debug, thiserror::Error)]
@@ -99,16 +101,27 @@ pub struct BuildReport {
     pub entries: Vec<String>,
 }
 
+/// Source of one `.pk3` entry: generated in memory or streamed directly from disk.
+enum EntrySource {
+    Bytes(Vec<u8>),
+    File(PathBuf),
+}
+
 /// pk3 contents keyed by entry path, with case-insensitive collision detection (the W:ET
 /// filesystem looks pk3 entries up case-insensitively).
 #[derive(Default)]
 struct Contents {
-    files: BTreeMap<String, Vec<u8>>,
+    files: BTreeMap<String, EntrySource>,
     lower: BTreeMap<String, String>,
 }
 
 impl Contents {
-    fn add(&mut self, path: String, bytes: Vec<u8>, origin: &str) -> Result<(), ModkitError> {
+    fn add_entry(
+        &mut self,
+        path: String,
+        source: EntrySource,
+        origin: &str,
+    ) -> Result<(), ModkitError> {
         manifest::check_pk3_path(&path).map_err(ModkitError::Content)?;
         if let Some(existing) = self.lower.insert(path.to_ascii_lowercase(), path.clone()) {
             return Err(ModkitError::Content(format!(
@@ -119,8 +132,16 @@ impl Contents {
         if path.len() >= etgold_models::MAX_QPATH {
             tracing::warn!(path, "pk3 path is 64+ bytes; the game cannot reference it");
         }
-        self.files.insert(path, bytes);
+        self.files.insert(path, source);
         Ok(())
+    }
+
+    fn add(&mut self, path: String, bytes: Vec<u8>, origin: &str) -> Result<(), ModkitError> {
+        self.add_entry(path, EntrySource::Bytes(bytes), origin)
+    }
+
+    fn add_file(&mut self, path: String, src: PathBuf, origin: &str) -> Result<(), ModkitError> {
+        self.add_entry(path, EntrySource::File(src), origin)
     }
 
     /// [`Self::add`] for generated textures: several `[[model]]` entries reusing one source and
@@ -132,10 +153,8 @@ impl Contents {
         bytes: Vec<u8>,
         origin: &str,
     ) -> Result<(), ModkitError> {
-        if self
-            .files
-            .get(&path)
-            .is_some_and(|existing| *existing == bytes)
+        if let Some(EntrySource::Bytes(existing)) = self.files.get(&path)
+            && *existing == bytes
         {
             return Ok(());
         }
@@ -234,14 +253,13 @@ pub fn build_pack(pack_dir: &Path, out_dir: &Path) -> Result<BuildReport, Modkit
                     "W:ET 2.60b cannot load PNG textures; use TGA or JPG"
                 );
             }
-            let bytes = fs::read(&path).map_err(io_err(&path))?;
-            contents.add(rel_str, bytes, &path.display().to_string())?;
+            let origin = path.display().to_string();
+            contents.add_file(rel_str, path, &origin)?;
         }
     }
     let credits = pack_dir.join("CREDITS.md");
     if credits.is_file() {
-        let bytes = fs::read(&credits).map_err(io_err(&credits))?;
-        contents.add("CREDITS.md".to_owned(), bytes, "pack CREDITS.md")?;
+        contents.add_file("CREDITS.md".to_owned(), credits, "pack CREDITS.md")?;
     }
     if contents.files.is_empty() {
         return Err(ModkitError::Content(format!(
@@ -287,8 +305,9 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), ModkitError> 
     Ok(())
 }
 
-/// Writes a deterministic deflate ZIP (via a temporary file, renamed into place).
-fn write_pk3(path: &Path, files: &BTreeMap<String, Vec<u8>>) -> Result<(), ModkitError> {
+/// Writes a deterministic deflate ZIP (via a temporary file, renamed into place), streaming
+/// disk-backed entries directly through a 256 KiB buffered writer.
+fn write_pk3(path: &Path, files: &BTreeMap<String, EntrySource>) -> Result<(), ModkitError> {
     let zip_err = |e: zip::result::ZipError| ModkitError::Zip {
         path: path.to_owned(),
         message: e.to_string(),
@@ -299,7 +318,8 @@ fn write_pk3(path: &Path, files: &BTreeMap<String, Vec<u8>>) -> Result<(), Modki
         .compression_method(CompressionMethod::Deflated)
         .last_modified_time(DateTime::default())
         .unix_permissions(0o644);
-    if let Err(e) = write_entries(ZipWriter::new(file), files, options, &tmp, zip_err) {
+    let writer = BufWriter::with_capacity(PK3_WRITE_BUF_BYTES, file);
+    if let Err(e) = write_entries(ZipWriter::new(writer), files, options, &tmp, zip_err) {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
@@ -307,17 +327,35 @@ fn write_pk3(path: &Path, files: &BTreeMap<String, Vec<u8>>) -> Result<(), Modki
 }
 
 fn write_entries(
-    mut zip: ZipWriter<fs::File>,
-    files: &BTreeMap<String, Vec<u8>>,
+    mut zip: ZipWriter<BufWriter<fs::File>>,
+    files: &BTreeMap<String, EntrySource>,
     options: SimpleFileOptions,
     tmp: &Path,
     zip_err: impl Fn(zip::result::ZipError) -> ModkitError,
 ) -> Result<(), ModkitError> {
-    for (name, bytes) in files {
+    use std::io::Read;
+
+    let mut copy_buf = vec![0u8; 64 * 1024];
+    for (name, source) in files {
         zip.start_file(name.as_str(), options).map_err(&zip_err)?;
-        zip.write_all(bytes).map_err(io_err(tmp))?;
+        match source {
+            EntrySource::Bytes(bytes) => zip.write_all(bytes).map_err(io_err(tmp))?,
+            EntrySource::File(src_path) => {
+                let mut src = fs::File::open(src_path).map_err(io_err(src_path))?;
+                loop {
+                    let n = match src.read(&mut copy_buf) {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(err) => return Err(io_err(src_path)(err)),
+                    };
+                    zip.write_all(&copy_buf[..n]).map_err(io_err(tmp))?;
+                }
+            }
+        }
     }
-    zip.finish().map_err(&zip_err)?;
+    let mut writer = zip.finish().map_err(&zip_err)?;
+    writer.flush().map_err(io_err(tmp))?;
     Ok(())
 }
 

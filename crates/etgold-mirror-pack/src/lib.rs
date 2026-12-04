@@ -17,16 +17,23 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
 
+use etgold_vfs::codec::probe_pk3_compressibility;
 use etgold_vfs::{
     DEFAULT_MAX_DOWNLOAD_BYTES, MIRROR_INDEX_GZ, MIRROR_INDEX_TSV, MirrorEncoding, MirrorEntry,
-    MirrorIndex, VfsError, encode_object, inspect_pk3, is_sha256_hex, is_stock_pak,
+    MirrorIndex, Pk3Fingerprint, VfsError, encode_object, inspect_pk3, is_sha256_hex, is_stock_pak,
     parse_object_name, sanitize_download_path, unwrap_pk3_archive,
 };
 
 /// `--compress auto` keeps a compressed object only when it is at least this many percent
 /// smaller than the raw `.pk3`.
 pub const AUTO_MIN_SAVING_PERCENT: u64 = 5;
+
+/// Safety margin between an input `.pk3`'s `mtime` and `index.tsv`'s `mtime` required before an
+/// incremental run skips re-inspecting an unchanged `(size, mtime)` file.
+const RACY_CLEAN_WINDOW: Duration = Duration::from_secs(2);
 
 /// Hidden scratch directory below the output used while unwrapping `--import-wrapped` inputs.
 const IMPORT_STAGING_DIR: &str = ".mirror-pack-import";
@@ -385,7 +392,80 @@ pub fn pack(options: &PackOptions) -> Result<PackReport, PackError> {
     Ok(report)
 }
 
-/// Fingerprints every candidate, places missing objects and fills `report.index`.
+/// Shared read-only context passed to parallel inspection workers.
+struct InspectContext<'a> {
+    options: &'a PackOptions,
+    output: &'a Path,
+    staging: &'a Path,
+    previous: &'a PreviousIndex,
+    canonical_counts: &'a HashMap<String, usize>,
+}
+
+/// Result of inspecting a single [`Candidate`].
+enum CandidateOutcome {
+    Skipped(PathBuf, SkipReason),
+    Accepted { entry: MirrorEntry, source: PathBuf },
+}
+
+/// Metadata loaded from a previous run's `index.tsv` to enable object reuse and incremental
+/// `(size, mtime)` skipping.
+struct PreviousIndex {
+    encodings: HashMap<String, MirrorEncoding>,
+    by_canonical: HashMap<String, Option<MirrorEntry>>,
+    index_mtime: Option<SystemTime>,
+}
+
+impl PreviousIndex {
+    fn load(output: &Path) -> Self {
+        let index_path = output.join(MIRROR_INDEX_TSV);
+        let index_mtime = fs::metadata(&index_path)
+            .ok()
+            .and_then(|meta| meta.modified().ok());
+        let Ok(bytes) = fs::read(&index_path) else {
+            return Self {
+                encodings: HashMap::new(),
+                by_canonical: HashMap::new(),
+                index_mtime: None,
+            };
+        };
+        let Ok(index) = MirrorIndex::parse(&bytes) else {
+            return Self {
+                encodings: HashMap::new(),
+                by_canonical: HashMap::new(),
+                index_mtime: None,
+            };
+        };
+        let mut encodings = HashMap::with_capacity(index.len());
+        let mut by_canonical: HashMap<String, Option<MirrorEntry>> =
+            HashMap::with_capacity(index.len());
+        for entry in index.entries() {
+            encodings.insert(entry.sha256.clone(), entry.encoding.clone());
+            let key = entry.canonical_name.to_ascii_lowercase();
+            by_canonical
+                .entry(key)
+                .and_modify(|slot| *slot = None)
+                .or_insert_with(|| Some(entry.clone()));
+        }
+        Self {
+            encodings,
+            by_canonical,
+            index_mtime,
+        }
+    }
+}
+
+fn worker_count(jobs: usize) -> usize {
+    if jobs <= 1 {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(jobs)
+        .max(1)
+}
+
+/// Fingerprints every candidate in parallel, places missing objects in parallel and fills
+/// `report.index`, preserving exact deterministic output ordering.
 fn collect_and_place(
     options: &PackOptions,
     output: &Path,
@@ -393,106 +473,69 @@ fn collect_and_place(
     candidates: Vec<Candidate>,
     report: &mut PackReport,
 ) -> Result<(), PackError> {
-    let mut entries = Vec::new();
-    let mut sources: BTreeMap<String, PathBuf> = BTreeMap::new();
-    for (n, candidate) in candidates.into_iter().enumerate() {
-        let Candidate {
-            path,
-            mut canonical,
-            wrapped,
-        } = candidate;
-        if is_stock_pak(&canonical) {
-            report.skipped.push((path, SkipReason::Stock));
-            continue;
-        }
-        let mut source = path.clone();
-        if wrapped {
-            fs::create_dir_all(staging).map_err(io_err(staging))?;
-            let staged = staging.join(format!("{n}.pk3"));
-            match unwrap_pk3_archive(&path, &staged, options.max_bytes) {
-                Ok(unwrapped) => {
-                    if let Some(file) = unwrapped.inner_name.as_deref().and_then(pk3_name) {
-                        canonical = replace_file_name(&canonical, &file);
-                    }
-                    source = staged;
-                }
-                Err(err) => {
-                    report
-                        .skipped
-                        .push((path, SkipReason::Unwrap(err.to_string())));
-                    continue;
-                }
-            }
-            if is_stock_pak(&canonical) {
-                report.skipped.push((path, SkipReason::Stock));
-                continue;
-            }
-        }
-        if sanitize_download_path(&canonical).is_err() {
-            report
-                .skipped
-                .push((path, SkipReason::InvalidName(canonical)));
-            continue;
-        }
-        if options.deny.denies_name(&canonical) {
-            report.skipped.push((path, SkipReason::Denied));
-            continue;
-        }
-        let size = fs::metadata(&source).map_err(io_err(&source))?.len();
-        if size > options.max_bytes {
-            report.skipped.push((path, SkipReason::TooLarge(size)));
-            continue;
-        }
-        let print = match inspect_pk3(&source) {
-            Ok(print) => print,
-            Err(err) => {
-                report
-                    .skipped
-                    .push((path, SkipReason::Corrupt(err.to_string())));
-                continue;
-            }
-        };
-        if options.deny.denies_sha256(&print.sha256) {
-            report.skipped.push((path, SkipReason::Denied));
-            continue;
-        }
-        sources.entry(print.sha256.clone()).or_insert(source);
-        entries.push(MirrorEntry {
-            checksum: print.checksum,
-            sha256: print.sha256,
-            size: print.size,
-            canonical_name: canonical,
-            encoding: MirrorEncoding::Identity,
-            transfer_size: None,
-        });
+    let previous = PreviousIndex::load(output);
+    let mut canonical_counts: HashMap<String, usize> = HashMap::with_capacity(candidates.len());
+    let mut has_wrapped = false;
+    for candidate in &candidates {
+        *canonical_counts
+            .entry(candidate.canonical.to_ascii_lowercase())
+            .or_insert(0) += 1;
+        has_wrapped |= candidate.wrapped;
+    }
+    if has_wrapped {
+        fs::create_dir_all(staging).map_err(io_err(staging))?;
     }
 
-    let previous = previous_encodings(output);
+    let ctx = InspectContext {
+        options,
+        output,
+        staging,
+        previous: &previous,
+        canonical_counts: &canonical_counts,
+    };
+    let outcomes = inspect_candidates_parallel(&candidates, &ctx)?;
+
+    let mut entries = Vec::new();
+    let mut sources: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for outcome in outcomes {
+        match outcome {
+            CandidateOutcome::Skipped(path, reason) => report.skipped.push((path, reason)),
+            CandidateOutcome::Accepted { entry, source } => {
+                sources.entry(entry.sha256.clone()).or_insert(source);
+                entries.push(entry);
+            }
+        }
+    }
+
     let mut stored: HashMap<String, (MirrorEncoding, Option<u64>)> = HashMap::new();
+    let mut scheduled: HashSet<String> = HashSet::new();
+    let mut to_place: Vec<(MirrorEntry, PathBuf)> = Vec::new();
     for entry in MirrorIndex::from_entries(entries.clone()).entries() {
-        if stored.contains_key(&entry.sha256) {
+        if !scheduled.insert(entry.sha256.clone()) {
             continue;
         }
-        let source = &sources[&entry.sha256];
-        let reused = existing_object(output, entry, options.compress, previous.get(&entry.sha256));
-        let placed = match reused {
+        let reused = existing_object(
+            output,
+            entry,
+            options.compress,
+            previous.encodings.get(&entry.sha256),
+        );
+        match reused {
             Some(placed) => {
                 report.reused += 1;
-                placed
+                stored.insert(entry.sha256.clone(), placed);
             }
             None => {
-                // Staged (unwrapped) sources are deleted afterwards, so never link to them.
-                let mode = if source.starts_with(staging) {
-                    LinkMode::Copy
-                } else {
-                    options.mode
-                };
-                let placed = store_object(source, output, entry, options.compress, mode)?;
-                report.added.push(entry.sha256.clone());
-                placed
+                let source = sources[&entry.sha256].clone();
+                to_place.push((entry.clone(), source));
             }
-        };
-        stored.insert(entry.sha256.clone(), placed);
+        }
+    }
+
+    let placed_objects = place_objects_parallel(&to_place, options, output, staging)?;
+    for (sha256, placed) in placed_objects {
+        report.added.push(sha256.clone());
+        stored.insert(sha256, placed);
     }
 
     report.index = MirrorIndex::from_entries(entries.into_iter().map(|entry| {
@@ -512,19 +555,253 @@ fn collect_and_place(
     Ok(())
 }
 
-/// Encodings recorded by the index of a previous run (`sha256 -> encoding`).
-fn previous_encodings(output: &Path) -> HashMap<String, MirrorEncoding> {
-    let Ok(bytes) = fs::read(output.join(MIRROR_INDEX_TSV)) else {
-        return HashMap::new();
+fn inspect_candidates_parallel(
+    candidates: &[Candidate],
+    ctx: &InspectContext<'_>,
+) -> Result<Vec<CandidateOutcome>, PackError> {
+    let workers = worker_count(candidates.len());
+    if workers <= 1 {
+        return candidates
+            .iter()
+            .enumerate()
+            .map(|(idx, candidate)| inspect_candidate(idx, candidate, ctx))
+            .collect();
+    }
+
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let mut indexed: Vec<(usize, CandidateOutcome)> = Vec::with_capacity(candidates.len());
+    let mut first_err: Option<(usize, PackError)> = None;
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    if failed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    if idx >= candidates.len() {
+                        break;
+                    }
+                    match inspect_candidate(idx, &candidates[idx], ctx) {
+                        Ok(outcome) => local.push((idx, outcome)),
+                        Err(err) => {
+                            failed.store(true, Ordering::Relaxed);
+                            return Err((idx, err));
+                        }
+                    }
+                }
+                Ok(local)
+            }));
+        }
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(local)) => indexed.extend(local),
+                Ok(Err((idx, err))) => {
+                    if first_err.as_ref().is_none_or(|(best, _)| idx < *best) {
+                        first_err = Some((idx, err));
+                    }
+                }
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        }
+    });
+
+    if let Some((_, err)) = first_err {
+        return Err(err);
+    }
+    indexed.sort_by_key(|(idx, _)| *idx);
+    Ok(indexed.into_iter().map(|(_, outcome)| outcome).collect())
+}
+
+fn inspect_candidate(
+    idx: usize,
+    candidate: &Candidate,
+    ctx: &InspectContext<'_>,
+) -> Result<CandidateOutcome, PackError> {
+    let path = candidate.path.clone();
+    let mut canonical = candidate.canonical.clone();
+    if is_stock_pak(&canonical) {
+        return Ok(CandidateOutcome::Skipped(path, SkipReason::Stock));
+    }
+    let mut source = path.clone();
+    if candidate.wrapped {
+        let staged = ctx.staging.join(format!("{idx}.pk3"));
+        match unwrap_pk3_archive(&path, &staged, ctx.options.max_bytes) {
+            Ok(unwrapped) => {
+                if let Some(file) = unwrapped.inner_name.as_deref().and_then(pk3_name) {
+                    canonical = replace_file_name(&canonical, &file);
+                }
+                source = staged;
+            }
+            Err(err) => {
+                return Ok(CandidateOutcome::Skipped(
+                    path,
+                    SkipReason::Unwrap(err.to_string()),
+                ));
+            }
+        }
+        if is_stock_pak(&canonical) {
+            return Ok(CandidateOutcome::Skipped(path, SkipReason::Stock));
+        }
+    }
+    if sanitize_download_path(&canonical).is_err() {
+        return Ok(CandidateOutcome::Skipped(
+            path,
+            SkipReason::InvalidName(canonical),
+        ));
+    }
+    if ctx.options.deny.denies_name(&canonical) {
+        return Ok(CandidateOutcome::Skipped(path, SkipReason::Denied));
+    }
+    let meta = fs::metadata(&source).map_err(io_err(&source))?;
+    let size = meta.len();
+    if size > ctx.options.max_bytes {
+        return Ok(CandidateOutcome::Skipped(path, SkipReason::TooLarge(size)));
+    }
+    let print = match try_reuse_fingerprint(&canonical, candidate.wrapped, &meta, ctx) {
+        Some(reused) => reused,
+        None => match inspect_pk3(&source) {
+            Ok(print) => print,
+            Err(err) => {
+                return Ok(CandidateOutcome::Skipped(
+                    path,
+                    SkipReason::Corrupt(err.to_string()),
+                ));
+            }
+        },
     };
-    let Ok(index) = MirrorIndex::parse(&bytes) else {
-        return HashMap::new();
+    if ctx.options.deny.denies_sha256(&print.sha256) {
+        return Ok(CandidateOutcome::Skipped(path, SkipReason::Denied));
+    }
+    Ok(CandidateOutcome::Accepted {
+        entry: MirrorEntry {
+            checksum: print.checksum,
+            sha256: print.sha256,
+            size: print.size,
+            canonical_name: canonical,
+            encoding: MirrorEncoding::Identity,
+            transfer_size: None,
+        },
+        source,
+    })
+}
+
+/// Reuses the previous index's fingerprint when `source` is an unwrapped `.pk3` with matching
+/// size, an `mtime` strictly older than `index.tsv` (outside [`RACY_CLEAN_WINDOW`]), a unique
+/// canonical name, and an intact object still present in `output`.
+fn try_reuse_fingerprint(
+    canonical: &str,
+    wrapped: bool,
+    meta: &fs::Metadata,
+    ctx: &InspectContext<'_>,
+) -> Option<Pk3Fingerprint> {
+    if wrapped {
+        return None;
+    }
+    let index_mtime = ctx.previous.index_mtime?;
+    let src_mtime = meta.modified().ok()?;
+    let age = index_mtime.duration_since(src_mtime).ok()?;
+    if age < RACY_CLEAN_WINDOW {
+        return None;
+    }
+    let lower = canonical.to_ascii_lowercase();
+    if ctx.canonical_counts.get(&lower).copied().unwrap_or(0) != 1 {
+        return None;
+    }
+    let prev = ctx.previous.by_canonical.get(&lower)?.as_ref()?;
+    if prev.size != meta.len() {
+        return None;
+    }
+    if ctx.options.deny.denies_sha256(&prev.sha256) {
+        return None;
+    }
+    existing_object(ctx.output, prev, ctx.options.compress, Some(&prev.encoding))?;
+    Some(Pk3Fingerprint {
+        checksum: prev.checksum,
+        sha256: prev.sha256.clone(),
+        size: prev.size,
+    })
+}
+
+type PlacedObject = (String, (MirrorEncoding, Option<u64>));
+
+fn place_objects_parallel(
+    to_place: &[(MirrorEntry, PathBuf)],
+    options: &PackOptions,
+    output: &Path,
+    staging: &Path,
+) -> Result<Vec<PlacedObject>, PackError> {
+    let place_one = |entry: &MirrorEntry, source: &Path| -> Result<PlacedObject, PackError> {
+        // Staged (unwrapped) sources are deleted afterwards, so never link to them.
+        let mode = if source.starts_with(staging) {
+            LinkMode::Copy
+        } else {
+            options.mode
+        };
+        let placed = store_object(source, output, entry, options.compress, mode)?;
+        Ok((entry.sha256.clone(), placed))
     };
-    index
-        .entries()
-        .iter()
-        .map(|e| (e.sha256.clone(), e.encoding.clone()))
-        .collect()
+
+    let workers = worker_count(to_place.len());
+    if workers <= 1 {
+        return to_place
+            .iter()
+            .map(|(entry, source)| place_one(entry, source))
+            .collect();
+    }
+
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let mut indexed: Vec<(usize, PlacedObject)> = Vec::with_capacity(to_place.len());
+    let mut first_err: Option<(usize, PackError)> = None;
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    if failed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    if idx >= to_place.len() {
+                        break;
+                    }
+                    let (entry, source) = &to_place[idx];
+                    match place_one(entry, source) {
+                        Ok(placed) => local.push((idx, placed)),
+                        Err(err) => {
+                            failed.store(true, Ordering::Relaxed);
+                            return Err((idx, err));
+                        }
+                    }
+                }
+                Ok(local)
+            }));
+        }
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(local)) => indexed.extend(local),
+                Ok(Err((idx, err))) => {
+                    if first_err.as_ref().is_none_or(|(best, _)| idx < *best) {
+                        first_err = Some((idx, err));
+                    }
+                }
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        }
+    });
+
+    if let Some((_, err)) = first_err {
+        return Err(err);
+    }
+    indexed.sort_by_key(|(idx, _)| *idx);
+    Ok(indexed.into_iter().map(|(_, placed)| placed).collect())
 }
 
 /// Encoding and transfer size for an object as stored in the index.
@@ -571,7 +848,15 @@ fn store_object(
         CompressMode::None => Vec::new(),
         CompressMode::Gzip => vec![MirrorEncoding::Gzip],
         CompressMode::Zstd => vec![MirrorEncoding::Zstd],
-        CompressMode::Auto => vec![MirrorEncoding::Gzip, MirrorEncoding::Zstd],
+        CompressMode::Auto => {
+            if probe_pk3_compressibility(source, AUTO_MIN_SAVING_PERCENT)
+                .map_err(|err| vfs_err(source, err))?
+            {
+                vec![MirrorEncoding::Gzip, MirrorEncoding::Zstd]
+            } else {
+                Vec::new()
+            }
+        }
     };
     let inner_name = entry.canonical_name.rsplit('/').next().unwrap_or("pak.pk3");
     let mut best: Option<(u64, MirrorEncoding, PathBuf)> = None;

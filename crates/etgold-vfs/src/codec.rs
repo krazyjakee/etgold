@@ -30,7 +30,7 @@ use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use ruzstd::decoding::errors::FrameDecoderError;
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
-use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+use ruzstd::encoding::{CompressionLevel, compress};
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, System, ZipArchive, ZipWriter};
@@ -59,6 +59,23 @@ pub const MIRROR_ACCEPT_ENCODING: &str = "gzip, zstd";
 
 /// Largest zstd window accepted from a mirror (regular `zstd` levels stay far below this).
 const MAX_ZSTD_WINDOW_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Fixed chunk size for streaming multi-frame zstd encoding (512 KiB).
+///
+/// Each chunk is compressed independently as a zstd frame and written immediately so large `.pk3`
+/// archives never buffer the full uncompressed payload in memory. Standard zstd decoders and
+/// [`ZstdReader`] decode sequential frames transparently, and fixed boundaries keep output
+/// byte-for-byte deterministic.
+const ZSTD_ENCODE_CHUNK_BYTES: usize = 512 * 1024;
+
+/// Minimum `.pk3` size before [`probe_pk3_compressibility`] attempts to skip full compression.
+const PROBE_MIN_BYTES: u64 = 16 * 1024;
+
+/// Total stored-entry bytes sampled by the fast compressibility probe (256 KiB).
+const PROBE_SAMPLE_BYTES: u64 = 256 * 1024;
+
+/// Per-entry sampling cap when probing multiple stored entries (64 KiB).
+const PROBE_PER_ENTRY_BYTES: u64 = 64 * 1024;
 
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
@@ -213,8 +230,9 @@ pub fn parse_object_name(name: &str) -> Option<(String, MirrorEncoding)> {
 /// Writes the `.pk3` at `source` as a mirror object of `encoding` to `out` and returns the
 /// object size.
 ///
-/// Output is deterministic: gzip without file name or timestamp, a single zstd frame, and a
-/// ZIP wrapper holding `inner_name` with a fixed timestamp, host system and permissions.
+/// Output is deterministic: gzip without file name or timestamp, deterministic fixed-chunk zstd
+/// frames, and a ZIP wrapper holding `inner_name` with a fixed timestamp, host system and
+/// permissions.
 pub fn encode_object(
     source: &Path,
     encoding: &MirrorEncoding,
@@ -234,9 +252,27 @@ pub fn encode_object(
             encoder.finish()?;
         }
         MirrorEncoding::Zstd => {
-            // `ruzstd`'s streaming encoder panics on I/O errors, so it works on memory.
-            let data = fs::read(source)?;
-            writer.write_all(&compress_to_vec(&data[..], CompressionLevel::Fastest))?;
+            // `ruzstd`'s streaming encoder panics on I/O errors, so compress in fixed-size
+            // chunks into deterministic sequential zstd frames instead of reading the whole
+            // `.pk3` into RAM. `ZstdReader` and standard zstd decoders read multi-frame streams.
+            let mut reader = BufReader::new(File::open(source)?);
+            let mut chunk = vec![0u8; ZSTD_ENCODE_CHUNK_BYTES];
+            let mut frame = Vec::new();
+            let mut wrote_frame = false;
+            loop {
+                let n = read_chunk(&mut reader, &mut chunk)?;
+                if n == 0 {
+                    if !wrote_frame {
+                        compress(&b""[..], &mut frame, CompressionLevel::Fastest);
+                        writer.write_all(&frame)?;
+                    }
+                    break;
+                }
+                frame.clear();
+                compress(&chunk[..n], &mut frame, CompressionLevel::Fastest);
+                writer.write_all(&frame)?;
+                wrote_frame = true;
+            }
         }
         MirrorEncoding::Zip => {
             let options = SimpleFileOptions::default()
@@ -262,6 +298,133 @@ pub fn encode_object(
 
 fn zip_write_error(err: zip::result::ZipError) -> VfsError {
     VfsError::CompressedObject(format!("cannot write ZIP wrapper: {err}"))
+}
+
+/// Fills `buf` up to `buf.len()` bytes (or EOF) so fixed-chunk frame boundaries are independent
+/// of short OS reads.
+fn read_chunk(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(filled)
+}
+
+/// Fast, deterministic compressibility probe for `--compress auto`.
+///
+/// Inspects the `.pk3` central directory first: if already-compressed (non-`Stored`) entries
+/// occupy so much of the archive that even eliminating all remaining bytes could not save
+/// `min_saving_percent`, returns `Ok(false)` without running full compression. Otherwise,
+/// samples up to 256 KiB of `Stored` entry payloads through fast level-1 gzip and returns
+/// `Ok(false)` when even an optimistic projection falls well below `min_saving_percent`.
+pub fn probe_pk3_compressibility(
+    source: &Path,
+    min_saving_percent: u64,
+) -> Result<bool, VfsError> {
+    if min_saving_percent == 0 {
+        return Ok(true);
+    }
+    let file = File::open(source)?;
+    let file_len = file.metadata()?.len();
+    if file_len < PROBE_MIN_BYTES {
+        return Ok(true);
+    }
+    let zip_err = |err| VfsError::Zip {
+        path: source.to_path_buf(),
+        source: err,
+    };
+    let mut archive = ZipArchive::new(BufReader::new(file)).map_err(zip_err)?;
+    let mut deflated_bytes = 0u64;
+    let mut stored_bytes = 0u64;
+    let mut stored_entries: Vec<(u64, usize)> = Vec::new();
+    for i in 0..archive.len() {
+        let entry = archive.by_index_data(i).map_err(zip_err)?;
+        if entry.is_dir() {
+            continue;
+        }
+        if entry.compression() == CompressionMethod::Stored {
+            let size = entry.size();
+            if size > 0 {
+                stored_bytes = stored_bytes.saturating_add(size);
+                stored_entries.push((size, i));
+            }
+        } else {
+            deflated_bytes = deflated_bytes.saturating_add(entry.compressed_size());
+        }
+    }
+    let non_deflated = file_len.saturating_sub(deflated_bytes);
+    if non_deflated.saturating_mul(100) < file_len.saturating_mul(min_saving_percent) {
+        return Ok(false);
+    }
+    if stored_bytes == 0 {
+        return Ok(true);
+    }
+
+    // Deterministic order: sample the largest stored entries first.
+    stored_entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let per_entry_cap = if stored_entries.len() == 1 {
+        PROBE_SAMPLE_BYTES
+    } else {
+        PROBE_PER_ENTRY_BYTES.max(PROBE_SAMPLE_BYTES / stored_entries.len() as u64)
+    };
+
+    let mut encoder = GzEncoder::new(ByteCounter(0), Compression::fast());
+    let mut remaining = PROBE_SAMPLE_BYTES;
+    let mut sampled_in = 0u64;
+    let mut buf = vec![0u8; 32 * 1024];
+    for &(size, idx) in &stored_entries {
+        if remaining == 0 {
+            break;
+        }
+        let take = size.min(per_entry_cap).min(remaining);
+        let mut entry = archive.by_index(idx).map_err(zip_err)?;
+        let mut left = take;
+        while left > 0 {
+            let want = left.min(buf.len() as u64) as usize;
+            let n = match entry.read(&mut buf[..want]) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(VfsError::Io(err)),
+            };
+            encoder.write_all(&buf[..n])?;
+            sampled_in = sampled_in.saturating_add(n as u64);
+            left -= n as u64;
+            remaining -= n as u64;
+        }
+    }
+    let counter = encoder.finish()?;
+    if sampled_in == 0 {
+        return Ok(true);
+    }
+    let sampled_saved = sampled_in.saturating_sub(counter.0);
+    let est_stored_saved =
+        (u128::from(stored_bytes) * u128::from(sampled_saved)) / u128::from(sampled_in);
+    let overhead = non_deflated.saturating_sub(stored_bytes);
+    let optimistic_saved = est_stored_saved + u128::from(overhead);
+    // Conservative margin (half of `min_saving_percent`, at least 1%) so borderline archives
+    // still undergo exact full-file gzip + zstd comparison.
+    let probe_threshold = (min_saving_percent / 2).max(1);
+    Ok(optimistic_saved * 100 >= u128::from(file_len) * u128::from(probe_threshold))
+}
+
+/// Sink that counts written bytes without buffering them.
+struct ByteCounter(u64);
+
+impl Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len() as u64);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Result of [`unwrap_pk3_archive`].
@@ -856,6 +1019,8 @@ impl<R: BufRead> Read for ZstdReader<R> {
 
 #[cfg(test)]
 mod tests {
+    use ruzstd::encoding::compress_to_vec;
+
     use super::*;
 
     #[test]
@@ -951,5 +1116,73 @@ mod tests {
         assert!(check_ratio(RATIO_GRACE_BYTES * 4, RATIO_GRACE_BYTES).is_ok());
         let err = check_ratio(RATIO_GRACE_BYTES * 200, RATIO_GRACE_BYTES).unwrap_err();
         assert!(matches!(err, VfsError::CompressedObject(_)));
+    }
+
+    #[test]
+    fn streaming_zstd_encode_round_trips_across_multiple_frames() {
+        let dir = std::env::temp_dir().join(format!("etgold-zstd-stream-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("payload.pk3");
+        let out_a = dir.join("a.pk3.zst");
+        let out_b = dir.join("b.pk3.zst");
+
+        // Larger than `ZSTD_ENCODE_CHUNK_BYTES` so multiple sequential frames are emitted.
+        let mut payload = vec![b'a'; ZSTD_ENCODE_CHUNK_BYTES + 12_345];
+        for (i, b) in payload.iter_mut().enumerate().step_by(97) {
+            *b = (i % 251) as u8;
+        }
+        fs::write(&src, &payload).unwrap();
+
+        let len_a = encode_object(&src, &MirrorEncoding::Zstd, "p.pk3", &out_a).unwrap();
+        let len_b = encode_object(&src, &MirrorEncoding::Zstd, "p.pk3", &out_b).unwrap();
+        assert_eq!(len_a, len_b);
+        let zst_a = fs::read(&out_a).unwrap();
+        assert_eq!(zst_a, fs::read(&out_b).unwrap(), "deterministic output");
+
+        let mut decoded = Vec::new();
+        let mut reader = ZstdReader::new(Cursor::new(zst_a)).unwrap();
+        reader.read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, payload);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compressibility_probe_distinguishes_deflated_random_and_stored_paks() {
+        let dir = std::env::temp_dir().join(format!("etgold-probe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut state = 0x9e37_79b9_u32;
+        let random: Vec<u8> = (0..64 * 1024)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state >> 24) as u8
+            })
+            .collect();
+        let filler = vec![b'x'; 64 * 1024];
+
+        let write_pk3 = |name: &str, method: CompressionMethod, data: &[u8]| -> PathBuf {
+            let path = dir.join(name);
+            let mut zw = ZipWriter::new(File::create(&path).unwrap());
+            let opts = SimpleFileOptions::default().compression_method(method);
+            zw.start_file("maps/test.bsp", opts).unwrap();
+            zw.write_all(data).unwrap();
+            zw.finish().unwrap();
+            path
+        };
+
+        let deflated_pk3 = write_pk3("deflated.pk3", CompressionMethod::Deflated, &random);
+        let stored_random = write_pk3("stored_random.pk3", CompressionMethod::Stored, &random);
+        let stored_filler = write_pk3("stored_filler.pk3", CompressionMethod::Stored, &filler);
+
+        assert!(!probe_pk3_compressibility(&deflated_pk3, 5).unwrap());
+        assert!(!probe_pk3_compressibility(&stored_random, 5).unwrap());
+        assert!(probe_pk3_compressibility(&stored_filler, 5).unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

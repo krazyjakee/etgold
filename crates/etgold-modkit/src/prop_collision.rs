@@ -236,26 +236,38 @@ fn hull_by_support_planes(points: &[Vec3], eps: f32) -> Option<(Vec<Vec3>, Vec<H
     let mut planes: Vec<(Vec3, f32)> = Vec::new();
     for (i, &pi) in points.iter().enumerate() {
         for (j, &pj) in points.iter().enumerate().skip(i + 1) {
+            let ej = pj - pi;
             for &pk in &points[j + 1..] {
-                let raw = (pj - pi).cross(pk - pi);
+                let raw = ej.cross(pk - pi);
                 let len = raw.length();
                 if !len.is_finite() || len <= min_area {
                     continue;
                 }
                 let nrm = raw / len;
                 let d = nrm.dot(pi);
-                let mut max_s = f32::NEG_INFINITY;
-                let mut min_s = f32::INFINITY;
+                let mut max_s = 0.0f32;
+                let mut min_s = 0.0f32;
+                let mut interior = false;
                 for p in points {
                     let s = nrm.dot(*p) - d;
-                    max_s = max_s.max(s);
-                    min_s = min_s.min(s);
+                    if s > max_s {
+                        max_s = s;
+                    } else if s < min_s {
+                        min_s = s;
+                    }
+                    if max_s > eps && min_s < -eps {
+                        interior = true;
+                        break;
+                    }
+                }
+                if interior {
+                    continue;
                 }
                 if max_s <= eps {
-                    push_unique_plane(&mut planes, nrm, d + max_s.max(0.0), eps);
+                    push_unique_plane(&mut planes, nrm, d + max_s, eps);
                 }
                 if min_s >= -eps {
-                    push_unique_plane(&mut planes, -nrm, -(d + min_s.min(0.0)), eps);
+                    push_unique_plane(&mut planes, -nrm, -(d + min_s), eps);
                 }
             }
         }

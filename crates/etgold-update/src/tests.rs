@@ -669,3 +669,98 @@ fn restart_hands_this_pid_to_the_replacement() {
         std::ffi::OsStr::new("/opt/etgold/etgold")
     );
 }
+
+#[test]
+fn streaming_extract_to_dir_and_install_enforce_limits_and_preserve_files() {
+    let limits = Limits::default();
+
+    // Stream-extract a .tgz to disk and install into a portable directory.
+    let tar_bytes = tar_gz(&[
+        ("etgold-linux-x86_64/etgold", 0o755, b"streamed-bin"),
+        ("etgold-linux-x86_64/docs/readme.txt", 0o644, b"streamed-doc"),
+    ]);
+    let stage_tar = temp("stream-tar-stage");
+    let staged = archive::extract_tar_gz_to_dir(
+        std::io::Cursor::new(&tar_bytes),
+        &stage_tar,
+        &limits,
+    )
+    .unwrap();
+    assert_eq!(staged.len(), 2);
+
+    let portable = temp("stream-portable");
+    let exe = portable.join("etgold");
+    std::fs::write(&exe, "old").unwrap();
+    install::install_extracted(&Target::Portable(exe.clone()), &stage_tar, &staged, LINUX).unwrap();
+    assert_eq!(std::fs::read_to_string(&exe).unwrap(), "streamed-bin");
+    assert_eq!(
+        std::fs::read_to_string(portable.join("docs/readme.txt")).unwrap(),
+        "streamed-doc"
+    );
+
+    // Stream-extract a .zip bundle and test signature verification rollback + success.
+    let zip_bytes = zip_of(&[
+        ("ETGold.app/Contents/Info.plist", 0o644, b"plist"),
+        ("ETGold.app/Contents/MacOS/etgold", 0o755, b"mac-new"),
+    ]);
+    let stage_zip = temp("stream-zip-stage");
+    let zip_staged = archive::extract_zip_to_dir(
+        std::io::Cursor::new(&zip_bytes),
+        &stage_zip,
+        &limits,
+    )
+    .unwrap();
+    assert_eq!(zip_staged.len(), 2);
+
+    let bundle_dir = temp("stream-bundle");
+    let app = bundle_dir.join("ETGold.app");
+    let mac_exe = app.join("Contents/MacOS/etgold");
+    std::fs::create_dir_all(mac_exe.parent().unwrap()).unwrap();
+    std::fs::write(&mac_exe, "mac-old").unwrap();
+    assert!(
+        install::install_extracted_with(
+            &Target::Bundle(app.clone()),
+            &stage_zip,
+            &zip_staged,
+            MACOS,
+            &|_| Err("bad sig".to_owned()),
+        )
+        .is_err()
+    );
+    assert_eq!(std::fs::read_to_string(&mac_exe).unwrap(), "mac-old");
+    install::install_extracted_with(
+        &Target::Bundle(app.clone()),
+        &stage_zip,
+        &zip_staged,
+        MACOS,
+        &|_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&mac_exe).unwrap(), "mac-new");
+
+    // Unsafe paths and oversized archives are refused before writing outside staging.
+    let bad_dir = temp("stream-bad");
+    let evil = tar_gz(&[("../escape", 0o644, b"x")]);
+    assert!(
+        archive::extract_tar_gz_to_dir(std::io::Cursor::new(&evil), &bad_dir, &limits).is_err()
+    );
+    let tiny = Limits {
+        max_unpacked_bytes: 1024,
+        ..Limits::default()
+    };
+    let big = vec![0u8; 4096];
+    let big_tar = tar_gz(&[("etgold", 0o755, &big)]);
+    assert!(
+        archive::extract_tar_gz_to_dir(std::io::Cursor::new(&big_tar), &bad_dir, &tiny).is_err()
+    );
+    let big_zip = zip_of(&[("etgold.exe", 0o644, &big)]);
+    assert!(
+        archive::extract_zip_to_dir(std::io::Cursor::new(&big_zip), &bad_dir, &tiny).is_err()
+    );
+
+    let _ = std::fs::remove_dir_all(stage_tar);
+    let _ = std::fs::remove_dir_all(portable);
+    let _ = std::fs::remove_dir_all(stage_zip);
+    let _ = std::fs::remove_dir_all(bundle_dir);
+    let _ = std::fs::remove_dir_all(bad_dir);
+}

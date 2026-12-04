@@ -9,8 +9,8 @@
 //!   release". Pre-release tags (`v1.0.0-rc1`) never parse, so they are never offered.
 //! - **Verification**: every file is checked against the release's `SHA256SUMS.txt` before it is
 //!   unpacked or saved, and downloads are refused past hard byte limits.
-//! - **Bounded extraction**: archives are read in memory with byte and entry limits; absolute
-//!   paths, `..`, links and layouts the release workflow never produces are refused.
+//! - **Bounded extraction**: archives are streamed to disk with hard byte and entry limits;
+//!   absolute paths, `..`, links and layouts the release workflow never produces are refused.
 //! - **Planning**: [`plan`] decides how this copy can be updated *before* anything is downloaded:
 //!   in place (portable folder, `~/.local/bin`, macOS `ETGold.app`), through the Windows Inno
 //!   Setup installer, or by hand ([`Install::Manual`]) for developer builds and managed installs.
@@ -25,8 +25,10 @@ mod net;
 mod session;
 
 use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use archive::{Entry, Limits, MAX_ARCHIVE_BYTES, MAX_ENTRIES, MAX_UNPACKED_BYTES};
 pub use install::{
@@ -199,6 +201,82 @@ fn valid_segment(segment: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
+/// Monotonic suffix so concurrent staging files/directories in one process never collide.
+static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Temporary file on disk removed automatically on drop unless persisted via [`Self::persist`].
+struct StagedFile {
+    path: Option<PathBuf>,
+}
+
+impl StagedFile {
+    fn create_private(path: PathBuf) -> std::io::Result<(Self, File)> {
+        let _ = fs::remove_file(&path);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&path)?;
+        Ok((Self { path: Some(path) }, file))
+    }
+
+    fn path(&self) -> &Path {
+        self.path.as_deref().unwrap_or(Path::new(""))
+    }
+
+    fn persist(mut self, dest: &Path) -> std::io::Result<()> {
+        let Some(src) = self.path.take() else {
+            return Ok(());
+        };
+        if let Err(err) = fs::rename(&src, dest) {
+            let _ = fs::remove_file(&src);
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Verified release archive stream-extracted into a temporary directory, cleaned up on drop.
+pub(crate) struct ExtractedArchive {
+    root: PathBuf,
+    entries: Vec<archive::StagedEntry>,
+}
+
+impl ExtractedArchive {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn entries(&self) -> &[archive::StagedEntry] {
+        &self.entries
+    }
+}
+
+impl Drop for ExtractedArchive {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn next_staging_path(folder: &Path, label: &str) -> PathBuf {
+    let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    folder.join(format!(
+        ".{INSTALLER_PREFIX}{label}-{}-{seq}",
+        std::process::id()
+    ))
+}
+
 impl Releases {
     /// The canonical GitHub repository. `client_version` names the caller in the user agent.
     #[must_use]
@@ -325,33 +403,53 @@ impl Releases {
         parse_checksums(&sums, asset)
     }
 
-    /// One release file, checked against its published SHA-256 before it is returned.
-    fn fetch(
+    /// Streams one release file into a private temporary file in `folder`, verifying its
+    /// incremental SHA-256 against `SHA256SUMS.txt` before returning.
+    fn fetch_to_file(
         &self,
+        folder: &Path,
         version: Version,
         asset: &str,
+        sync: bool,
         progress: &mut dyn FnMut(u64, Option<u64>),
         cancel: &AtomicBool,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<StagedFile, String> {
         let expected = self.expected_sha256(version, asset, cancel)?;
-        let bytes = net::get(
+        let tmp_path = next_staging_path(folder, &format!("{version}-download"));
+        let (staged, file) = StagedFile::create_private(tmp_path)
+            .map_err(|error| format!("Could not stage the download: {error}"))?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        let (_, actual) = net::get_to_writer(
             &self.asset_url(version, asset),
             &self.agent,
             self.limits.max_archive_bytes,
+            &mut writer,
             progress,
             cancel,
         )?;
-        if sha256_hex(&bytes) != expected {
+        writer
+            .flush()
+            .map_err(|error| format!("Could not flush downloaded update: {error}"))?;
+        let file = writer
+            .into_inner()
+            .map_err(|error| format!("Could not flush downloaded update: {}", error.error()))?;
+        if sync {
+            file.sync_all()
+                .map_err(|error| format!("Could not save downloaded update: {error}"))?;
+        }
+        drop(file);
+        if actual != expected {
             return Err(format!(
                 "{asset} does not match the SHA-256 published in {CHECKSUMS_ASSET}; nothing was \
                  installed."
             ));
         }
-        Ok(bytes)
+        Ok(staged)
     }
 
-    /// Download `version`'s portable archive for this platform, verify it and unpack it in
-    /// memory. `progress` hears the bytes so far and the expected total.
+    /// Download `version`'s portable archive for this platform, verify its SHA-256 while
+    /// streaming to a temporary file, and unpack it into [`Entry`] values. `progress` hears the
+    /// bytes so far and the expected total.
     pub fn download_archive(
         &self,
         version: Version,
@@ -359,11 +457,58 @@ impl Releases {
         cancel: &AtomicBool,
     ) -> Result<Vec<Entry>, String> {
         let platform = self.platform.ok_or(NO_PLATFORM)?;
-        let bytes = self.fetch(version, &platform.archive_asset(), progress, cancel)?;
+        let staged = self.fetch_to_file(
+            &std::env::temp_dir(),
+            version,
+            &platform.archive_asset(),
+            false,
+            progress,
+            cancel,
+        )?;
+        let file = File::open(staged.path())
+            .map_err(|error| format!("Could not read downloaded update: {error}"))?;
+        let reader = BufReader::with_capacity(64 * 1024, file);
         match platform.format() {
-            Format::TarGz => archive::tar_gz(&bytes, &self.limits),
-            Format::Zip => archive::zip(&bytes, &self.limits),
+            Format::TarGz => archive::tar_gz_reader(reader, &self.limits),
+            Format::Zip => archive::zip_reader(reader, &self.limits),
         }
+    }
+
+    /// Stream-downloads `version`'s portable archive to a temporary file, verifies its SHA-256,
+    /// and stream-extracts its entries directly into a temporary directory on disk.
+    pub(crate) fn download_and_extract(
+        &self,
+        version: Version,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+        cancel: &AtomicBool,
+    ) -> Result<ExtractedArchive, String> {
+        let platform = self.platform.ok_or(NO_PLATFORM)?;
+        let temp_root = std::env::temp_dir();
+        let staged = self.fetch_to_file(
+            &temp_root,
+            version,
+            &platform.archive_asset(),
+            false,
+            progress,
+            cancel,
+        )?;
+        let extract_dir = next_staging_path(&temp_root, &format!("{version}-extract"));
+        let _ = fs::remove_dir_all(&extract_dir);
+        fs::create_dir(&extract_dir)
+            .map_err(|error| format!("Could not create staging folder: {error}"))?;
+        let mut extracted = ExtractedArchive {
+            root: extract_dir,
+            entries: Vec::new(),
+        };
+        let file = File::open(staged.path())
+            .map_err(|error| format!("Could not read downloaded update: {error}"))?;
+        let reader = BufReader::with_capacity(64 * 1024, file);
+        extracted.entries = match platform.format() {
+            Format::TarGz => archive::extract_tar_gz_to_dir(reader, &extracted.root, &self.limits)?,
+            Format::Zip => archive::extract_zip_to_dir(reader, &extracted.root, &self.limits)?,
+        };
+        drop(staged);
+        Ok(extracted)
     }
 
     /// Download and verify `version`'s Windows installer, saving it as a fresh private file in
@@ -389,12 +534,14 @@ impl Releases {
             .platform
             .and_then(Platform::installer_asset)
             .ok_or("Only the Windows release updates through an installer.")?;
-        let bytes = self.fetch(version, &asset, progress, cancel)?;
+        let staged = self.fetch_to_file(folder, version, &asset, true, progress, cancel)?;
         let path = folder.join(format!(
             "{INSTALLER_PREFIX}{version}-{}-setup.exe",
             std::process::id()
         ));
-        save_private(&path, &bytes)
+        let _ = fs::remove_file(&path);
+        staged
+            .persist(&path)
             .map_err(|error| format!("Could not save the installer: {error}"))?;
         Ok(path)
     }
@@ -407,23 +554,6 @@ pub(crate) fn tag_version(location: &str) -> Option<Version> {
     let (_, tag) = location.rsplit_once("/releases/tag/")?;
     let tag = tag.split(['?', '#']).next().unwrap_or(tag);
     Version::parse(tag.trim_end_matches('/'))
-}
-
-/// Write a file the installer will run from a shared temporary folder: always a fresh file
-/// (`create_new`, so no existing file or planted link is followed).
-fn save_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let _ = std::fs::remove_file(path);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
 }
 
 /// The hash `SHA256SUMS.txt` (`sha256sum` output: `<hex>  <name>` or `<hex> *<name>`) lists for

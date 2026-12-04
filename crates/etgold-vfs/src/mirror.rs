@@ -26,10 +26,12 @@
 //! colliding entries (see [`MirrorIndex::lookup`]). Readers ignore additional trailing columns
 //! so later index revisions can append fields without breaking v1 clients.
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
 use flate2::Compression;
@@ -39,6 +41,7 @@ use sha2::{Digest, Sha256};
 use tracing::warn;
 use zip::ZipArchive;
 
+use crate::checksum::com_block_checksum;
 use crate::codec::{
     MIRROR_ACCEPT_ENCODING, MirrorEncoding, decode_mirror_object, http_content_coding,
 };
@@ -48,7 +51,7 @@ use crate::download::{
 };
 use crate::error::VfsError;
 use crate::path::{sanitize_download_path, sanitize_local_download_path};
-use crate::vfs::{MAX_PK3_ENTRY_BYTES, cmp_ascii_ci, pk3_file_checksum};
+use crate::vfs::{MAX_PK3_ENTRY_BYTES, cmp_ascii_ci};
 
 /// First line of every mirror index.
 pub const MIRROR_INDEX_HEADER: &str = "# etgold-mirror-index v1";
@@ -431,23 +434,13 @@ pub struct Pk3Fingerprint {
     pub size: u64,
 }
 
-/// Fully validates a `.pk3` and returns its checksum, SHA-256 and size.
+/// Fully validates a `.pk3` and returns its checksum, SHA-256 and size in a single pass.
 ///
 /// Every entry is decompressed (bounded by [`MAX_PK3_ENTRY_BYTES`]) so truncated data, CRC
-/// errors, encrypted entries and sizes that disagree with the central directory are rejected.
+/// errors, encrypted entries and sizes that disagree with the central directory are rejected,
+/// while the raw file bytes are hashed with SHA-256 on the fly and the id Tech 3 pak checksum is
+/// derived from the same open [`ZipArchive`].
 pub fn inspect_pk3(path: &Path) -> Result<Pk3Fingerprint, VfsError> {
-    let size = fs::metadata(path)?.len();
-    validate_pk3_entries(path, size)?;
-    let checksum = pk3_file_checksum(path)?;
-    let sha256 = file_sha256_hex(path)?;
-    Ok(Pk3Fingerprint {
-        checksum,
-        sha256,
-        size,
-    })
-}
-
-fn validate_pk3_entries(path: &Path, file_len: u64) -> Result<(), VfsError> {
     let zip_err = |source| VfsError::Zip {
         path: path.to_path_buf(),
         source,
@@ -456,13 +449,36 @@ fn validate_pk3_entries(path: &Path, file_len: u64) -> Result<(), VfsError> {
         path: path.to_path_buf(),
         reason,
     };
-    let mut archive = ZipArchive::new(BufReader::new(File::open(path)?)).map_err(zip_err)?;
+    let file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    let catchup = Rc::new(Cell::new(false));
+    let reader = HashingSeekReader::new(
+        BufReader::with_capacity(64 * 1024, file),
+        file_len,
+        Rc::clone(&catchup),
+    );
+    let mut archive = ZipArchive::new(reader).map_err(zip_err)?;
+    let has_duplicate_names = archive.has_duplicate_names();
+    let cd_start = archive.central_directory_start();
+
+    // Walk the in-memory central directory once to collect ET checksum CRCs (in central-directory
+    // order), reject out-of-bounds sizes early, and sort entries by `header_start` so the
+    // decompression + SHA-256 pass streams the file sequentially from byte 0.
+    let mut crc_bytes = if has_duplicate_names {
+        Vec::new()
+    } else {
+        Vec::with_capacity(archive.len() * 4)
+    };
+    let mut entries: Vec<(u64, usize, u64)> = Vec::with_capacity(archive.len());
     for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(zip_err)?;
+        let entry = archive.by_index_data(i).map_err(zip_err)?;
         if entry.is_dir() {
             continue;
         }
         let declared = entry.size();
+        if !has_duplicate_names && declared > 0 {
+            crc_bytes.extend_from_slice(&entry.crc32().to_le_bytes());
+        }
         if declared > MAX_PK3_ENTRY_BYTES {
             return Err(VfsError::EntryTooLarge {
                 path: format!("{}#{i}", path.display()),
@@ -476,6 +492,13 @@ fn validate_pk3_entries(path: &Path, file_len: u64) -> Result<(), VfsError> {
                 entry.compressed_size()
             )));
         }
+        entries.push((entry.header_start(), i, declared));
+    }
+    entries.sort_by_key(|&(header_start, idx, _)| (header_start, idx));
+
+    catchup.set(true);
+    for (_, i, declared) in entries {
+        let mut entry = archive.by_index(i).map_err(zip_err)?;
         let read = io::copy(
             &mut (&mut entry).take(MAX_PK3_ENTRY_BYTES + 1),
             &mut io::sink(),
@@ -487,7 +510,202 @@ fn validate_pk3_entries(path: &Path, file_len: u64) -> Result<(), VfsError> {
             )));
         }
     }
-    Ok(())
+
+    let (mut inner, sha256) = archive.into_inner().finish_hash()?;
+    if has_duplicate_names {
+        crc_bytes = collect_central_dir_crc_bytes(&mut inner, cd_start)?;
+    }
+    let checksum = com_block_checksum(&crc_bytes) as i32;
+    Ok(Pk3Fingerprint {
+        checksum,
+        sha256,
+        size: file_len,
+    })
+}
+
+/// `Read + Seek` wrapper that hashes file bytes `[0..hashed_up_to)` in exact sequential order as
+/// [`ZipArchive`] streams the archive, eliminating a separate full-file SHA-256 read pass.
+struct HashingSeekReader<R> {
+    inner: R,
+    file_len: u64,
+    pos: u64,
+    hashed_up_to: u64,
+    hasher: Sha256,
+    catchup: Rc<Cell<bool>>,
+    scratch: Vec<u8>,
+}
+
+impl<R: Read + Seek> HashingSeekReader<R> {
+    fn new(inner: R, file_len: u64, catchup: Rc<Cell<bool>>) -> Self {
+        Self {
+            inner,
+            file_len,
+            pos: 0,
+            hashed_up_to: 0,
+            hasher: Sha256::new(),
+            catchup,
+            scratch: vec![0u8; 64 * 1024],
+        }
+    }
+
+    fn finish_hash(mut self) -> io::Result<(R, String)> {
+        if self.pos != self.hashed_up_to {
+            self.inner.seek(SeekFrom::Start(self.hashed_up_to))?;
+            self.pos = self.hashed_up_to;
+        }
+        loop {
+            let n = match self.inner.read(&mut self.scratch) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            };
+            self.hasher.update(&self.scratch[..n]);
+            self.hashed_up_to = self.hashed_up_to.saturating_add(n as u64);
+            self.pos = self.hashed_up_to;
+        }
+        Ok((self.inner, hex_lower(&self.hasher.finalize())))
+    }
+}
+
+impl<R: Read + Seek> Read for HashingSeekReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let start = self.pos;
+        let n = self.inner.read(buf)?;
+        self.pos = start.saturating_add(n as u64);
+        if start <= self.hashed_up_to && self.pos > self.hashed_up_to {
+            let skip = (self.hashed_up_to - start) as usize;
+            self.hasher.update(&buf[skip..n]);
+            self.hashed_up_to = self.pos;
+        }
+        Ok(n)
+    }
+}
+
+impl<R: Read + Seek> Seek for HashingSeekReader<R> {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        if self.catchup.get() {
+            let target = match style {
+                SeekFrom::Start(offset) => Some(offset),
+                SeekFrom::Current(delta) => self.pos.checked_add_signed(delta),
+                SeekFrom::End(delta) => self.file_len.checked_add_signed(delta),
+            };
+            if let Some(target) = target {
+                let hash_target = target.min(self.file_len);
+                if hash_target > self.hashed_up_to {
+                    if self.pos != self.hashed_up_to {
+                        self.inner.seek(SeekFrom::Start(self.hashed_up_to))?;
+                        self.pos = self.hashed_up_to;
+                    }
+                    while self.hashed_up_to < hash_target {
+                        let want =
+                            (hash_target - self.hashed_up_to).min(self.scratch.len() as u64)
+                                as usize;
+                        let n = match self.inner.read(&mut self.scratch[..want]) {
+                            Ok(0) => break,
+                            Ok(n) => n,
+                            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                            Err(err) => return Err(err),
+                        };
+                        self.hasher.update(&self.scratch[..n]);
+                        self.hashed_up_to = self.hashed_up_to.saturating_add(n as u64);
+                        self.pos = self.hashed_up_to;
+                    }
+                    if self.pos == target {
+                        return Ok(self.pos);
+                    }
+                }
+            }
+        }
+        let new_pos = self.inner.seek(style)?;
+        self.pos = new_pos;
+        Ok(new_pos)
+    }
+}
+
+/// Central Directory File Header signature (`PK\x01\x02`, APPNOTE §4.3.12).
+const ZIP_CDFH_SIGNATURE: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
+
+/// Walks raw central-directory records starting at `cd_start` so archives with duplicate entry
+/// names preserve every raw entry CRC32 in id Tech 3 `FS_LoadZipFile` order.
+fn collect_central_dir_crc_bytes<R: Read + Seek>(
+    reader: &mut R,
+    cd_start: u64,
+) -> Result<Vec<u8>, VfsError> {
+    reader.seek(SeekFrom::Start(cd_start))?;
+    let mut crc_bytes = Vec::new();
+    let mut sig = [0u8; 4];
+    let mut fixed = [0u8; 42];
+    let mut scratch = Vec::new();
+
+    loop {
+        match reader.read_exact(&mut sig) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => break,
+            Err(err) => return Err(err.into()),
+        }
+        if sig != ZIP_CDFH_SIGNATURE {
+            break;
+        }
+        reader.read_exact(&mut fixed)?;
+
+        let crc32 = u32::from_le_bytes([fixed[12], fixed[13], fixed[14], fixed[15]]);
+        let uncompressed_32 = u32::from_le_bytes([fixed[20], fixed[21], fixed[22], fixed[23]]);
+        let name_len = usize::from(u16::from_le_bytes([fixed[24], fixed[25]]));
+        let extra_len = usize::from(u16::from_le_bytes([fixed[26], fixed[27]]));
+        let comment_len = u64::from(u16::from_le_bytes([fixed[28], fixed[29]]));
+
+        scratch.resize(name_len, 0);
+        reader.read_exact(&mut scratch)?;
+        let is_dir = matches!(scratch.last(), Some(b'/') | Some(b'\\'));
+
+        let uncompressed_size = if uncompressed_32 == u32::MAX && extra_len > 0 {
+            scratch.resize(extra_len, 0);
+            reader.read_exact(&mut scratch)?;
+            zip64_uncompressed_size(&scratch).unwrap_or(u64::from(uncompressed_32))
+        } else {
+            if extra_len > 0 {
+                reader.seek(SeekFrom::Current(extra_len as i64))?;
+            }
+            u64::from(uncompressed_32)
+        };
+
+        if comment_len > 0 {
+            reader.seek(SeekFrom::Current(comment_len as i64))?;
+        }
+
+        if !is_dir && uncompressed_size > 0 {
+            crc_bytes.extend_from_slice(&crc32.to_le_bytes());
+        }
+    }
+
+    Ok(crc_bytes)
+}
+
+fn zip64_uncompressed_size(extra: &[u8]) -> Option<u64> {
+    let mut pos = 0;
+    while pos + 4 <= extra.len() {
+        let header_id = u16::from_le_bytes([extra[pos], extra[pos + 1]]);
+        let data_len = usize::from(u16::from_le_bytes([extra[pos + 2], extra[pos + 3]]));
+        pos += 4;
+        if pos + data_len > extra.len() {
+            break;
+        }
+        if header_id == 0x0001 && data_len >= 8 {
+            return Some(u64::from_le_bytes([
+                extra[pos],
+                extra[pos + 1],
+                extra[pos + 2],
+                extra[pos + 3],
+                extra[pos + 4],
+                extra[pos + 5],
+                extra[pos + 6],
+                extra[pos + 7],
+            ]));
+        }
+        pos += data_len;
+    }
+    None
 }
 
 /// Where a fetched index came from.
@@ -896,5 +1114,35 @@ mod tests {
         assert_eq!(index.lookup(7, "etmain/other").len(), 1);
         assert!(index.lookup(-5, "etmain/three").is_empty());
         assert_eq!(index.collisions().len(), 1);
+    }
+
+    #[test]
+    fn single_pass_inspect_pk3_matches_sha256_and_checksum_with_dirs_and_empty_files() {
+        use crate::vfs::pk3_file_checksum;
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let path = std::env::temp_dir().join(format!(
+            "etgold-single-pass-inspect-{}.pk3",
+            std::process::id()
+        ));
+        {
+            let mut zw = ZipWriter::new(File::create(&path).unwrap());
+            let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            let deflated =
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            zw.add_directory("maps/", stored).unwrap();
+            zw.start_file("maps/empty.txt", stored).unwrap();
+            zw.start_file("maps/alpha.bsp", deflated).unwrap();
+            zw.write_all(&vec![b'A'; 4096]).unwrap();
+            zw.start_file("scripts/beta.shader", stored).unwrap();
+            zw.write_all(b"textures/test { { map *white } }\n").unwrap();
+            zw.finish().unwrap();
+        }
+        let print = inspect_pk3(&path).unwrap();
+        assert_eq!(print.size, fs::metadata(&path).unwrap().len());
+        assert_eq!(print.sha256, file_sha256_hex(&path).unwrap());
+        assert_eq!(print.checksum, pk3_file_checksum(&path).unwrap());
+        let _ = fs::remove_file(&path);
     }
 }

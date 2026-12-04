@@ -1,5 +1,6 @@
 //! HTTP(S) through `ureq` (rustls + webpki roots), adapted from `w2-update`'s `net.rs`.
-use std::io::Read;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -84,6 +85,25 @@ pub(crate) fn get(
     progress: &mut dyn FnMut(u64, Option<u64>),
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    get_to_writer(url, user_agent, limit, &mut bytes, progress, cancel)?;
+    Ok(bytes)
+}
+
+/// Streams the body of `url` into `writer` while computing its lowercase hex SHA-256,
+/// following redirects and refusing more than `limit` bytes. `progress` hears the bytes so far
+/// and the announced total; `cancel` stops the transfer.
+pub(crate) fn get_to_writer<W: Write>(
+    url: &str,
+    user_agent: &str,
+    limit: u64,
+    writer: &mut W,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+    cancel: &AtomicBool,
+) -> Result<(u64, String), String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(crate::CANCELLED.to_owned());
+    }
     let too_large = || {
         let name = url.rsplit('/').next().unwrap_or(url);
         format!("{name} is larger than the {limit}-byte limit; nothing was installed.")
@@ -106,11 +126,9 @@ pub(crate) fn get(
         .with_config()
         .limit(limit.saturating_add(1))
         .reader();
-    let capacity = usize::try_from(total.unwrap_or(0))
-        .unwrap_or(0)
-        .min(4 * 1024 * 1024);
-    let mut bytes = Vec::with_capacity(capacity);
-    let mut chunk = vec![0; 64 * 1024];
+    let mut hasher = Sha256::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut received = 0u64;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(crate::CANCELLED.to_owned());
@@ -121,14 +139,27 @@ pub(crate) fn get(
         if read == 0 {
             break;
         }
-        bytes.extend_from_slice(&chunk[..read]);
-        if bytes.len() as u64 > limit {
+        received = received.saturating_add(read as u64);
+        if received > limit {
             return Err(too_large());
         }
-        progress(bytes.len() as u64, total);
+        let slice = &chunk[..read];
+        writer
+            .write_all(slice)
+            .map_err(|error| format!("Could not write downloaded update: {error}"))?;
+        hasher.update(slice);
+        progress(received, total);
     }
-    if total.is_some_and(|total| total != bytes.len() as u64) {
+    writer
+        .flush()
+        .map_err(|error| format!("Could not flush downloaded update: {error}"))?;
+    if total.is_some_and(|total| total != received) {
         return Err(failed(url, "the download ended early"));
     }
-    Ok(bytes)
+    let digest = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok((received, digest))
 }
