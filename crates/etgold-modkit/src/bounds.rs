@@ -490,6 +490,7 @@ mod tests {
                 splat_path: None,
                 surface_flags: 0,
                 material_layers: Vec::new(),
+                layer_surface_flags: Vec::new(),
             }],
             instances: Vec::new(),
             collision_brushes: Vec::new(),

@@ -77,6 +77,11 @@ deterministically by `etgold_modkit::showcase`.
   (`maps/iron_valley/splat_N.tga`, channels in `material_layers` order: dirt, grass, rock,
   gravel). A `1024²` hill-shaded command map (`levelshots/iron_valley_cc.tga`, north up, aligned
   to the world bounds) is generated in the same palette.
+- **Ground grass:** five GPU grass layers (meadow, verge, dry tussock, woodland undergrowth,
+  riverbank sedge) on stock `models/foliage/grassfoliage*` / `plants_sd/grass_green1` cards,
+  authored as data in [`grass.toml`](grass.toml) using the public `[[world.grass]]` schema
+  (terrain materials picked by name) plus a generated world grass mask
+  (`maps/iron_valley/grass_map.tga`: growth, verge, moisture).
 - **Sky and sun:** worldspawn `"sky" "textures/skies/sd_batterysky"` (Battery's cloud dome over
   the Würzburg farbox), drawn by the client's Q3 sky renderer; an afternoon sun from the
   north-west in the sky's `q3map_sun` colour.

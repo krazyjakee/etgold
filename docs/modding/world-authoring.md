@@ -222,6 +222,47 @@ weight = 1.0
 
 Scattered props are 100% deterministic for a given `seed`, respect `MAX_EGW_INSTANCES`, automatically clear worldspawn brushes, manually placed props, `info_player_*` / `team_CTF_*` spawns, and `vehicle_spawn` pads, and compile `col_*` collision hulls identically to hand-placed props.
 
+### GPU Ground Grass (`[[world.grass]]`)
+
+Scatter is for props you can see individually (trees, rocks, ferns as `.glb`). Dense ground cover (hundreds of thousands of grass tufts) uses `[[world.grass]]` instead: the client grows alpha-card clumps on the GPU in streamed chunks around the camera, with wind sway and distance fade, and never creates per-tuft entities. Everything about where and how grass grows is map data; the client has no built-in grass of its own and draws nothing unless the map declares layers.
+
+```toml
+[world]
+grass_mask = "maps/my_map/grass_mask.tga"   # optional, world-aligned RGBA (see below)
+allow_stock_paths = ["models/foliage/"]     # needed to reference stock pak0 grass textures
+
+[[world.grass]]
+name = "meadow"
+texture = "models/foliage/grassfoliage1"    # image file or Q3 shader name (stock or packaged)
+material_weights = { "terrain/grass" = 1.0, "terrain/dirt" = 0.25 }
+density = 6.0                               # clumps per 128x128-unit cell at full weight (0..64)
+min_z = 32.0                                # elevation band (Z-up Quake units)
+max_z = 1200.0
+min_normal_z = 0.8                          # cos(max slope): 0.8 ~ 37 deg
+height_range = [16.0, 28.0]                 # clump height / width ranges (units)
+width_range = [24.0, 42.0]
+patch_scale = 1200.0                        # noise patch size; patch_threshold -1 = everywhere
+patch_threshold = -0.25
+edge_bias = 0.6                             # extra growth along verges
+moisture_bias = 0.4                         # > 0 favours wet (mask B) areas, < 0 dry ones
+max_distance = 3600.0                       # draw distance (scaled down on lower hardware tiers)
+tint_base = [0.38, 0.43, 0.28]              # colour multiplier at the root / tip
+tint_tip = [0.58, 0.64, 0.38]
+wind_strength = 1.0
+seed = 1
+# Look (all optional):
+cards = 3                                   # crossed cards per clump: 1 single, 2 X, 3 star, 4 dense
+alpha_cutoff = 0.32                         # alpha-test threshold for the texture (0.15..0.95)
+roughness = 0.9
+base_shade = 0.62                           # root darkening, 1.0 = none
+fade_start = 0.62                           # fraction of max_distance where clumps start sinking
+```
+
+- **`material_weights`** chooses terrain materials **by name** (the names in `material_layers` / `[[world.materials]]`), so it does not matter which splat channel holds which material. Unlisted materials get weight `0`; leave it out entirely to grow on every terrain material. `etgold-modkit validate` rejects names that are not terrain materials of the world. The terrain blends at most the first 4 `material_layers` of a tile (one RGBA splat), and grass sees exactly what the terrain shows.
+- **`grass_mask`** (optional) is one image covering the whole world's XY bounds: `R` = growth (black stops grass, e.g. roads and pads), `G` = verge strength used by `edge_bias`, `B` = moisture used by `moisture_bias`. Without a mask, grass grows wherever the terrain materials allow, and each layer treats the blend between materials it grows on and materials it does not as its verge.
+- **Textures** must exist in your pack or be permitted via `allow_stock_paths`; a layer whose texture cannot be found is reported by `validate` and skipped in-game (there is no stand-in texture).
+- Up to 32 layers per world. Layers are deterministic for a given `seed`.
+
 ---
 
 ## 7. Gameplay Entities, Lighting, Audio & Weather
