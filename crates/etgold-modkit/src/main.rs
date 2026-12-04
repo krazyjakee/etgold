@@ -12,6 +12,7 @@ USAGE:
     etgold-modkit build --loose <OUT_DIR> [--watch] <PACK_DIR>...
     etgold-modkit validate <PACK_DIR>...
     etgold-modkit terrain-preview [OPTIONS] --out <PATH.GLB> <PACK_DIR>
+    etgold-modkit bake-nav --out <PATH.EGWNAV> <PACK_DIR_OR_EGW>
     etgold-modkit init-world [--force] <DIR>
 
 ARGS:
@@ -20,7 +21,8 @@ ARGS:
                         (maps/tank_arena, maps/iron_valley)
 
 OPTIONS:
-    -o, --out <PATH>    Output directory (for 'build') or output .glb file (for 'terrain-preview')
+    -o, --out <PATH>    Output directory (for 'build'), .glb (for 'terrain-preview'), or .egwnav
+                        file (for 'bake-nav')
     --loose <OUT_DIR>   Write compiled files directly into <OUT_DIR> without ZIP compression
     -w, --watch         Poll for edits and incrementally rebuild (requires --loose)
     -r, --resolution <N>
@@ -51,6 +53,10 @@ enum Command {
         pack: PathBuf,
         out: PathBuf,
         resolution: Option<u32>,
+    },
+    BakeNav {
+        pack: PathBuf,
+        out: PathBuf,
     },
     InitWorld {
         dir: PathBuf,
@@ -156,6 +162,25 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         },
+        Command::BakeNav { pack, out } => match etgold_modkit::bake_nav_for_pack(&pack, &out) {
+            Ok(report) => {
+                tracing::info!(
+                    map = report.map_name,
+                    tiles = report.tile_count,
+                    polys = report.poly_count,
+                    links = report.link_count,
+                    cross_tile = report.cross_tile_link_count,
+                    offmesh = report.offmesh_link_count,
+                    bytes = report.byte_size,
+                    "baked navmesh"
+                );
+                println!("{}", report.out_path.display());
+            }
+            Err(err) => {
+                tracing::error!(pack = %pack.display(), "{err}");
+                return ExitCode::FAILURE;
+            }
+        },
         Command::InitWorld { dir, force } => match etgold_modkit::init_world(&dir, force) {
             Ok(report) => {
                 tracing::info!(
@@ -179,6 +204,7 @@ enum Subcommand {
     Build,
     Validate,
     TerrainPreview,
+    BakeNav,
     InitWorld,
 }
 
@@ -197,12 +223,14 @@ fn parse_resolution(raw: &str) -> Result<u32, String> {
 fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
     let mut args = args.into_iter().peekable();
     let command = args.next().ok_or(
-        "missing command (expected 'build', 'validate', 'terrain-preview', or 'init-world')",
+        "missing command (expected 'build', 'validate', 'terrain-preview', 'bake-nav', or \
+         'init-world')",
     )?;
     let subcommand = match command.to_string_lossy().as_ref() {
         "build" => Subcommand::Build,
         "validate" => Subcommand::Validate,
         "terrain-preview" => Subcommand::TerrainPreview,
+        "bake-nav" => Subcommand::BakeNav,
         "init-world" => Subcommand::InitWorld,
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
@@ -214,12 +242,15 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
         }
         other => {
             return Err(format!(
-                "unknown command '{other}' (expected 'build', 'validate', 'terrain-preview', or \
-                 'init-world')"
+                "unknown command '{other}' (expected 'build', 'validate', 'terrain-preview', \
+                 'bake-nav', or 'init-world')"
             ));
         }
     };
-    let allows_out = matches!(subcommand, Subcommand::Build | Subcommand::TerrainPreview);
+    let allows_out = matches!(
+        subcommand,
+        Subcommand::Build | Subcommand::TerrainPreview | Subcommand::BakeNav
+    );
     let allows_res = subcommand == Subcommand::TerrainPreview;
     let allows_loose = subcommand == Subcommand::Build;
     let allows_force = subcommand == Subcommand::InitWorld;
@@ -335,6 +366,20 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
                 out,
                 resolution,
             }))
+        }
+        Subcommand::BakeNav => {
+            if packs.is_empty() {
+                return Err("no pack directory or .egw file given".to_owned());
+            }
+            if packs.len() != 1 {
+                return Err("bake-nav takes exactly one pack directory or .egw file".to_owned());
+            }
+            let out = out.ok_or("missing --out <PATH.EGWNAV>")?;
+            let pack = packs
+                .into_iter()
+                .next()
+                .ok_or("no pack directory or .egw file given")?;
+            Ok(Some(Command::BakeNav { pack, out }))
         }
         Subcommand::InitWorld => {
             if packs.is_empty() {
@@ -496,5 +541,46 @@ mod tests {
         let watch_no_loose = os_args(&["build", "--watch", "--out", "dist", "maps/my_map"]);
         assert!(parse_args(watch_no_loose).is_err());
         assert!(parse_args(os_args(&["build", "--loose", "out/etmain"])).is_err());
+    }
+
+    #[test]
+    fn parses_bake_nav_command() {
+        let basic = os_args(&["bake-nav", "maps/iron_valley", "--out", "iron_valley.egwnav"]);
+        assert_eq!(
+            parse_args(basic).expect("bake-nav"),
+            Some(Command::BakeNav {
+                pack: PathBuf::from("maps/iron_valley"),
+                out: PathBuf::from("iron_valley.egwnav"),
+            })
+        );
+        let short = os_args(&["bake-nav", "-o", "out.egwnav", "maps/tank_arena"]);
+        assert_eq!(
+            parse_args(short).expect("bake-nav short"),
+            Some(Command::BakeNav {
+                pack: PathBuf::from("maps/tank_arena"),
+                out: PathBuf::from("out.egwnav"),
+            })
+        );
+        let eq = os_args(&["bake-nav", "--out=out/map.egwnav", "maps/my_world.egw"]);
+        assert_eq!(
+            parse_args(eq).expect("bake-nav eq"),
+            Some(Command::BakeNav {
+                pack: PathBuf::from("maps/my_world.egw"),
+                out: PathBuf::from("out/map.egwnav"),
+            })
+        );
+        assert!(parse_args(os_args(&["bake-nav", "maps/iron_valley"])).is_err());
+        assert!(parse_args(os_args(&["bake-nav", "--out", "a.egwnav"])).is_err());
+        let two = os_args(&["bake-nav", "--out", "a.egwnav", "maps/a", "maps/b"]);
+        assert!(parse_args(two).is_err());
+        let bad_flag = os_args(&[
+            "bake-nav",
+            "--out",
+            "a.egwnav",
+            "--resolution",
+            "65",
+            "maps/a",
+        ]);
+        assert!(parse_args(bad_flag).is_err());
     }
 }

@@ -6,6 +6,7 @@
 pub mod egw;
 pub mod entity;
 pub mod error;
+pub mod navmesh;
 pub mod parser;
 pub mod patch;
 pub mod types;
@@ -23,6 +24,14 @@ pub use egw::{
 };
 pub use entity::{BspEntity, parse_entities, parse_vec3};
 pub use error::BspError;
+pub use navmesh::{
+    ENAV_FORMAT_VERSION, ENAV_MAGIC, EgwNavMesh, MAX_NAV_BYTES, MAX_NAV_LINKS_PER_TILE,
+    MAX_NAV_OFFMESH_LINKS, MAX_NAV_POLYS_PER_TILE, MAX_NAV_TILES, MAX_NAV_VERTS_PER_POLY,
+    MAX_NAV_VERTS_PER_TILE, NAV_AREA_CROUCH, NAV_AREA_DOORWAY, NAV_AREA_DROP, NAV_AREA_KNOWN_MASK,
+    NAV_AREA_LADDER, NAV_AREA_ROAD_VEHICLE, NAV_AREA_STAIR, NAV_AREA_WALKABLE, NAV_AREA_WATER,
+    NavLink, NavMeshError, NavOffMeshLink, NavPoly, NavPolyRef, NavTile, closest_point_on_poly,
+    point_in_poly_xy,
+};
 pub use parser::BspMap;
 pub use patch::{
     DEFAULT_PATCH_SUBDIVISIONS, TessellatedPatch, TessellatedVertex, adaptive_patch_levels,

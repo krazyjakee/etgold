@@ -740,8 +740,21 @@ pub(crate) fn assemble_world_pack(
         model_search_dirs,
     };
 
-    let compiled = compile_world_with_territories(&input, &extra_territories, &extra_links, false)
-        .map_err(ModkitError::Content)?;
+    let mut compiled =
+        compile_world_with_territories(&input, &extra_territories, &extra_links, false)
+            .map_err(ModkitError::Content)?;
+
+    if !compiled.manifest.tiles.is_empty() || !compiled.manifest.collision_brushes.is_empty() {
+        let (nav_path, nav_bytes) = crate::navmesh::bake_nav_for_compiled_world(
+            &mut compiled.manifest,
+            &compiled.heightfield_files,
+            &crate::navmesh::NavBakeConfig::default(),
+        )?;
+        compiled.manifest_toml = compiled.manifest.to_toml_string().map_err(|e| {
+            ModkitError::Content(format!("re-serialize manifest with navmesh_path: {e}"))
+        })?;
+        contents.add(nav_path, nav_bytes, "baked navmesh")?;
+    }
 
     if let CommandMapMode::Auto {
         vfs_path,
@@ -824,9 +837,8 @@ pub fn build_terrain_preview_for_pack(
     {
         let compiled = match name {
             "tank_arena" => crate::world::compile_tank_arena().map_err(ModkitError::Content)?,
-            "iron_valley" => {
-                crate::showcase::compile_iron_valley().map_err(ModkitError::Content)?
-            }
+            "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_dir))
+                .map_err(ModkitError::Content)?,
             _ => unreachable!(),
         };
         let mut tiles = Vec::with_capacity(compiled.manifest.tiles.len());
