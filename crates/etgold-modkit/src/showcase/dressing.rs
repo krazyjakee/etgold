@@ -10,9 +10,9 @@ mod sites;
 mod stock;
 
 use etgold_bsp::EgwInstance;
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 
-use super::objectives::{CabinetKind, GameplayPlan};
+use super::objectives::{Cabinet, CabinetKind, GameplayPlan};
 use super::props::PropKind;
 use super::stock::{self as stock_models, StockModel};
 use super::terrain::{Plot, RIVER_WATER_Z, Terrain, channel_depth, river_carve_weight};
@@ -88,13 +88,7 @@ impl Dresser<'_> {
 
     /// Lowest ground height sampled under a footprint of radius `r` around `c`.
     fn ground_min(&self, c: Vec2, r: f32) -> f32 {
-        let mut z = self.t.height.sample(c.x, c.y);
-        for k in 0..6 {
-            let a = k as f32 * std::f32::consts::TAU / 6.0;
-            let q = c + Vec2::new(a.cos(), a.sin()) * r * 0.7;
-            z = z.min(self.t.height.sample(q.x, q.y));
-        }
-        z
+        terrain_ground_min(self.t, c, r)
     }
 
     /// Push an authored `.glb` prop with explicit `[pitch, yaw, roll]` angles and world `(x, y, z)`.
@@ -263,6 +257,36 @@ fn local(plot: &Plot, lx: f32, ly: f32) -> Vec2 {
     plot.center + u * lx + u.perp() * ly
 }
 
+/// Lowest ground height sampled under a footprint of radius `r` around `c`.
+fn terrain_ground_min(t: &Terrain, c: Vec2, r: f32) -> f32 {
+    let mut z = t.height.sample(c.x, c.y);
+    for k in 0..6 {
+        let a = k as f32 * std::f32::consts::TAU / 6.0;
+        let q = c + Vec2::new(a.cos(), a.sin()) * r * 0.7;
+        z = z.min(t.height.sample(q.x, q.y));
+    }
+    z
+}
+
+/// Stock supply stand of a cabinet kind.
+const fn cabinet_stand_model(kind: CabinetKind) -> StockModel {
+    match kind {
+        CabinetKind::Health => stock_models::STAND_HEALTH,
+        CabinetKind::Supply => stock_models::STAND_AMMO,
+    }
+}
+
+/// World origin and yaw (degrees) of a cabinet's baked stock supply stand, rounded exactly like
+/// the placed instance. The `misc_cabinet_*` entity carries the same pose (`static_stand "1"`) so
+/// the packs the native host networks land on the stand's tags.
+pub(super) fn cabinet_stand_pose(t: &Terrain, c: &Cabinet) -> (Vec3, f32) {
+    let m = cabinet_stand_model(c.kind);
+    let z = terrain_ground_min(t, c.pos, 20.0) + m.ground_offset;
+    // The stands' shelves face local +X; turn them to face the players.
+    let yaw = round1((c.yaw_deg + 180.0).rem_euclid(360.0));
+    (Vec3::new(round1(c.pos.x), round1(c.pos.y), round1(z)), yaw)
+}
+
 /// Every dressing instance (authored `.glb` site dressing + stock `pak0.pk3` models), deterministic.
 pub(super) fn stock_dressing(
     t: &Terrain,
@@ -306,13 +330,17 @@ fn push_stock_exact(d: &mut Dresser<'_>, m: StockModel, p: Vec2, z: f32, yaw_deg
 /// every cabinet and stock sandbag piles (one or two courses) for planned cover.
 fn dress_gameplay(d: &mut Dresser<'_>, plan: &GameplayPlan) {
     for c in &plan.cabinets {
-        let m = match c.kind {
-            CabinetKind::Health => stock_models::STAND_HEALTH,
-            CabinetKind::Supply => stock_models::STAND_AMMO,
-        };
-        let z = d.ground_min(c.pos, 20.0);
-        // The stands' shelves face local +X; turn them to face the players.
-        push_stock_exact(d, m, c.pos, z, c.yaw_deg + 180.0);
+        let (origin, yaw) = cabinet_stand_pose(d.t, c);
+        d.out.push(EgwInstance {
+            model_path: cabinet_stand_model(c.kind).path.to_owned(),
+            origin: origin.to_array(),
+            angles_deg: [0.0, yaw, 0.0],
+            scale: 1.0,
+            hlod_cluster: None,
+            gameplay_occluder: false,
+            portal_area: -1,
+            lod_models: Vec::new(),
+        });
         d.taken.push((c.pos, 40.0));
     }
     for s in &plan.sandbags {

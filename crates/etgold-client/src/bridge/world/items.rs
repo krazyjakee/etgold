@@ -34,6 +34,10 @@ const CABINET_AMMO_ITEM_MODEL: &str = "models/multiplayer/supplies/ammobox_wm.md
 pub const MAX_CABINET_TAGS: usize = 6;
 /// Sentinel `onFireStart` value for an infinite-stock supply cabinet (`CG_Cabinet`).
 pub const CABINET_INFINITE_STOCK: i32 = -9999;
+/// Native-only `entityState_t.density` marker on an `ET_CABINET_H` / `ET_CABINET_A` entity from
+/// the native host (`etgold_server::objectives::NATIVE_CABINET_STATIC_STAND_DENSITY`): the stand
+/// model is baked into the static `.egw` world, so only the supply packs are drawn.
+pub const NATIVE_CABINET_STATIC_STAND_DENSITY: i32 = 0x2B6;
 /// `cabinetInfo[CT_HEALTH].tagsnames`.
 const CABINET_HEALTH_TAGS: [&str; MAX_CABINET_TAGS] = [
     "tag_Medikit_01",

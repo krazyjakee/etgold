@@ -22,6 +22,7 @@ use std::fmt::Write as _;
 use glam::{Vec2, Vec3};
 
 use super::compounds::{capture_point, compound_slots};
+use super::dressing::cabinet_stand_pose;
 use super::props::{MODEL_DIR, PropKind};
 use super::terrain::{
     RIVER_CLEARANCE, RIVER_WATER_Z, SiteKind, Terrain, playable_bounds, river_carve_weight,
@@ -1076,13 +1077,16 @@ pub(super) fn emit_entities(t: &Terrain, plan: &GameplayPlan, out: &mut String) 
             CabinetKind::Health => "misc_cabinet_health",
             CabinetKind::Supply => "misc_cabinet_supply",
         };
-        let z = t.height.sample(c.pos.x, c.pos.y);
+        // The entity sits exactly on its baked stock stand (`dressing.rs`) so the native host's
+        // networked supply packs land on the stand's tags; the stand itself is static world.
+        let (origin, yaw) = cabinet_stand_pose(t, c);
         let mut props = vec![
             ("classname", class.to_owned()),
-            ("origin", origin_str(c.pos.extend(z + 8.0))),
-            ("angle", format!("{}", c.yaw_deg)),
+            ("origin", format!("{} {} {}", origin.x, origin.y, origin.z)),
+            ("angle", format!("{yaw}")),
             ("radius", "96".to_owned()),
             ("team", c.team.to_owned()),
+            ("static_stand", "1".to_owned()),
         ];
         if let Some(region) = c.region {
             props.push(("region_id", region.to_owned()));

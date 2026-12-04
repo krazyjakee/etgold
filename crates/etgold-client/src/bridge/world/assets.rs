@@ -61,10 +61,12 @@ pub(super) enum LiveVisual {
         stand_frame: i32,
     },
     /// Health (`true`) or ammo (`false`) supply cabinet stand plus `0..=6` stocked packs
-    /// attached to the stand's tags (`CG_Cabinet`, #380).
+    /// attached to the stand's tags (`CG_Cabinet`, #380). `stand` is `false` when the stand model
+    /// is part of the static `.egw` world and only the packs are drawn.
     Cabinet {
         health: bool,
         stock: u8,
+        stand: bool,
     },
     /// `ET_BEAM` / `ET_BEAM_2` cable or energy beam (`CS_SHADERS` / `ropeShader` / `railCore`,
     /// `angles2` RGB tint, and quantized `DoRailCore` lengthwise UV repeat).
@@ -115,6 +117,7 @@ pub(super) enum LiveVisualRef<'a> {
     Cabinet {
         health: bool,
         stock: u8,
+        stand: bool,
     },
     Beam {
         shader: Option<&'a str>,
@@ -196,12 +199,14 @@ impl LiveVisual {
                 Self::Cabinet {
                     health: ah,
                     stock: as_,
+                    stand: ast,
                 },
                 LiveVisualRef::Cabinet {
                     health: bh,
                     stock: bs,
+                    stand: bst,
                 },
-            ) => ah == bh && as_ == bs,
+            ) => ah == bh && as_ == bs && ast == bst,
             (
                 Self::Beam {
                     shader: sa,
@@ -283,7 +288,15 @@ impl<'a> LiveVisualRef<'a> {
                 stand: stand.to_owned(),
                 stand_frame,
             },
-            Self::Cabinet { health, stock } => LiveVisual::Cabinet { health, stock },
+            Self::Cabinet {
+                health,
+                stock,
+                stand,
+            } => LiveVisual::Cabinet {
+                health,
+                stock,
+                stand,
+            },
             Self::Beam {
                 shader,
                 color_rgb,

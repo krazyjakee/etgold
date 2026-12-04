@@ -487,9 +487,19 @@ pub(super) fn spawn_visual(
             let scale = transform.scale;
             spawn_model_children(commands, root, ctx, &parts, local, scale, shadow_caster);
         }
-        LiveVisual::Cabinet { health, stock } => {
+        LiveVisual::Cabinet {
+            health,
+            stock,
+            stand,
+        } => {
             let (stand_path, item_path, tag_names) = cabinet_assets(*health);
-            let stand_parts = model_parts_q3(assets, weapons, ctx, stand_path, None, None);
+            // A stand baked into the static `.egw` world is not drawn twice; its tags still place
+            // the packs.
+            let stand_parts = if *stand {
+                model_parts_q3(assets, weapons, ctx, stand_path, None, None)
+            } else {
+                Arc::default()
+            };
             let count = usize::from(*stock).min(tag_names.len());
             let item_parts = if count > 0 {
                 model_parts_q3(assets, weapons, ctx, item_path, None, None)
