@@ -448,6 +448,10 @@ impl TextureCache {
     }
 
     /// Drains pending HD texture streaming registrations collected during map load.
+    pub fn has_pending_stream_entries(&self) -> bool {
+        !self.pending_stream_entries.is_empty()
+    }
+
     pub fn take_pending_stream_entries(&mut self) -> Vec<PendingStreamRegistration> {
         std::mem::take(&mut self.pending_stream_entries)
     }

@@ -212,12 +212,16 @@ pub fn spawn_egw_world_system(
         ps.set(grid.clone(), &egw.manifest.sun, profile.ambient_brightness);
     }
 
+    let is_classic = render_settings
+        .as_deref()
+        .is_some_and(|s| s.preset == crate::render::presets::VisualPreset::Classic);
     let state = &mut *state;
     let splat_tiles = world::spawn_terrain_tiles(
         &mut commands,
         egw,
         map_name,
         tier,
+        is_classic,
         prepared.as_mut(),
         vfs_res.as_deref(),
         state,

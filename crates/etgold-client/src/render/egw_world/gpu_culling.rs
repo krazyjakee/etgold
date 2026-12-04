@@ -20,10 +20,16 @@ use bevy::render::view::NoIndirectDrawing;
 
 use super::EgwWorldRenderState;
 use crate::hardware_profile::{HardwareProfileState, HardwareTier};
+use crate::render::presets::{RenderSettings, VisualPreset};
 
 /// Environment kill switch: `ETGOLD_EGW_GPU_OCCLUSION=0` keeps direct drawing / CPU culling on
 /// `.egw` maps.
 pub const EGW_GPU_OCCLUSION_ENV: &str = "ETGOLD_EGW_GPU_OCCLUSION";
+
+/// Minimum `.egw` prop instance count required before enabling two-phase Hi-Z GPU occlusion
+/// culling and indirect drawing. Small arenas (e.g. `tank_arena` with 0 props) render faster on
+/// the direct path without the extra depth prepass, Hi-Z pyramid, and indirect binning overhead.
+pub const EGW_GPU_OCCLUSION_MIN_INSTANCES: usize = 64;
 
 /// Marker on a GPU-culled, `VisibilityRange`-switched spatial chunk of merged static scattered
 /// props (trees, rocks, bushes), replacing dozens of per-prop ECS entities with one draw call
@@ -87,12 +93,31 @@ pub fn gpu_occlusion_supported(tier: Option<HardwareTier>, env_value: Option<&st
     !disabled && tier != Some(HardwareTier::Software)
 }
 
+/// Whether `.egw` GPU indirect drawing and Hi-Z occlusion culling should be enabled for the active
+/// world given `tier`, `preset`, `instance_count`, and [`EGW_GPU_OCCLUSION_ENV`].
+///
+/// Disabled in [`VisualPreset::Classic`] (no shadows, SSAO, or refractive water require a depth
+/// prepass, and the direct SDR path is ~2x faster without Hi-Z + indirect overhead) and on small
+/// `.egw` worlds below [`EGW_GPU_OCCLUSION_MIN_INSTANCES`].
+#[must_use]
+pub fn gpu_occlusion_enabled_for_world(
+    tier: Option<HardwareTier>,
+    preset: Option<VisualPreset>,
+    instance_count: usize,
+    env_value: Option<&str>,
+) -> bool {
+    preset != Some(VisualPreset::Classic)
+        && instance_count >= EGW_GPU_OCCLUSION_MIN_INSTANCES
+        && gpu_occlusion_supported(tier, env_value)
+}
+
 /// `PostUpdate` system managing [`NoIndirectDrawing`], [`DepthPrepass`], and [`OcclusionCulling`]
 /// on main world [`Camera3d`] entities when an `.egw` world is active (#139).
 #[allow(clippy::type_complexity)]
 pub fn sync_egw_gpu_occlusion_system(
     mut commands: Commands,
     loaded: Res<crate::render::LoadedMapAssets>,
+    render_settings: Option<Res<RenderSettings>>,
     hw_profile: Option<Res<HardwareProfileState>>,
     mut state: ResMut<EgwWorldRenderState>,
     mut cameras: Query<
@@ -115,10 +140,13 @@ pub fn sync_egw_gpu_occlusion_system(
     mut meshes: Query<&mut Mesh3d, Without<Camera3d>>,
 ) {
     let tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
+    let preset = render_settings.as_deref().map(|s| s.preset);
     let env_val = EGW_GPU_OCCLUSION_VALUE
         .get_or_init(|| std::env::var(EGW_GPU_OCCLUSION_ENV).ok())
         .as_deref();
-    let want_egw_gpu = loaded.egw.is_some() && gpu_occlusion_supported(tier, env_val);
+    let want_egw_gpu = loaded.egw.as_ref().is_some_and(|egw| {
+        gpu_occlusion_enabled_for_world(tier, preset, egw.manifest.instances.len(), env_val)
+    });
 
     let mut any_enabled = false;
     let mut entering_indirect = false;
@@ -216,13 +244,25 @@ pub fn sync_egw_gpu_occlusion_system(
 mod tests {
     use std::sync::Arc;
 
-    use etgold_bsp::{EGW_FORMAT_VERSION, EgwManifest, EgwSunLight};
+    use etgold_bsp::{EGW_FORMAT_VERSION, EgwInstance, EgwManifest, EgwSunLight};
 
     use super::*;
     use crate::render::LoadedMapAssets;
     use crate::render::egw_world::EgwWorldAssets;
 
-    fn dummy_egw() -> Arc<EgwWorldAssets> {
+    fn dummy_egw_with_instances(instance_count: usize) -> Arc<EgwWorldAssets> {
+        let instances = (0..instance_count)
+            .map(|i| EgwInstance {
+                model_path: "models/props/tree.glb".to_owned(),
+                origin: [i as f32 * 32.0, 0.0, 0.0],
+                angles_deg: [0.0, 0.0, 0.0],
+                scale: 1.0,
+                portal_area: -1,
+                hlod_cluster: None,
+                gameplay_occluder: false,
+                lod_models: Vec::new(),
+            })
+            .collect();
         Arc::new(EgwWorldAssets {
             manifest: EgwManifest {
                 version: EGW_FORMAT_VERSION,
@@ -238,7 +278,7 @@ mod tests {
                 probe_volume: None,
                 command_map: None,
                 tiles: Vec::new(),
-                instances: Vec::new(),
+                instances,
                 collision_brushes: Vec::new(),
                 inline_models: Vec::new(),
                 portal_areas: Vec::new(),
@@ -251,6 +291,10 @@ mod tests {
         })
     }
 
+    fn dummy_egw() -> Arc<EgwWorldAssets> {
+        dummy_egw_with_instances(EGW_GPU_OCCLUSION_MIN_INSTANCES)
+    }
+
     #[test]
     fn gpu_occlusion_gated_on_software_tier_and_env_switch() {
         assert!(gpu_occlusion_supported(Some(HardwareTier::High), None));
@@ -261,6 +305,69 @@ mod tests {
             Some("0")
         ));
         assert!(!gpu_occlusion_supported(None, Some("off")));
+    }
+
+    #[test]
+    fn gpu_occlusion_disabled_in_classic_and_small_worlds() {
+        assert!(gpu_occlusion_enabled_for_world(
+            Some(HardwareTier::High),
+            Some(VisualPreset::EtGold),
+            EGW_GPU_OCCLUSION_MIN_INSTANCES,
+            None,
+        ));
+        assert!(!gpu_occlusion_enabled_for_world(
+            Some(HardwareTier::High),
+            Some(VisualPreset::Classic),
+            10_000,
+            None,
+        ));
+        assert!(!gpu_occlusion_enabled_for_world(
+            Some(HardwareTier::High),
+            Some(VisualPreset::EtGold),
+            0,
+            None,
+        ));
+        assert!(!gpu_occlusion_enabled_for_world(
+            Some(HardwareTier::High),
+            Some(VisualPreset::EtGold),
+            EGW_GPU_OCCLUSION_MIN_INSTANCES - 1,
+            None,
+        ));
+    }
+
+    #[test]
+    fn switching_to_classic_disables_egw_gpu_occlusion_and_depth_prepass() {
+        let mut app = App::new();
+        app.init_resource::<LoadedMapAssets>()
+            .init_resource::<EgwWorldRenderState>()
+            .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
+            .add_systems(Update, sync_egw_gpu_occlusion_system);
+
+        let cam = app
+            .world_mut()
+            .spawn((Camera3d::default(), NoIndirectDrawing))
+            .id();
+        app.world_mut().resource_mut::<LoadedMapAssets>().egw = Some(dummy_egw());
+        app.update();
+        assert!(
+            app.world()
+                .resource::<EgwWorldRenderState>()
+                .gpu_occlusion_enabled
+        );
+        assert!(app.world().get::<OcclusionCulling>(cam).is_some());
+        assert!(app.world().get::<DepthPrepass>(cam).is_some());
+
+        // Switching to Classic restores direct drawing and strips the added DepthPrepass.
+        app.world_mut().resource_mut::<RenderSettings>().preset = VisualPreset::Classic;
+        app.update();
+        assert!(
+            !app.world()
+                .resource::<EgwWorldRenderState>()
+                .gpu_occlusion_enabled
+        );
+        assert!(app.world().get::<NoIndirectDrawing>(cam).is_some());
+        assert!(app.world().get::<OcclusionCulling>(cam).is_none());
+        assert!(app.world().get::<DepthPrepass>(cam).is_none());
     }
 
     #[test]

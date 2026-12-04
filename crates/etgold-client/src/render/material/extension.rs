@@ -545,6 +545,10 @@ impl Q3EnhancedKey {
     /// Localized BSP brush fog volumes ([`Q3_FLAG_FOG_PASS`] with `fog_volumes_active != 0`):
     /// enables `q3_brush_fog` volume projection (`Q3_FOG_VOLUMES`).
     pub const FOG_VOLUMES: u32 = 1 << 4;
+    /// Classic SDR baked-light fast path ([`Q3_FLAG_ET_GAMMA_LIGHT`] with no Visual Lab, water,
+    /// or glass): strips Bevy PBR lighting, Visual Lab, night dew, deluxemap, hybrid sun, and
+    /// aerial perspective from `q3_enhanced.wgsl` at compile time (`Q3_CLASSIC`).
+    pub const CLASSIC: u32 = 1 << 5;
     /// Pipeline state (no shader def): force depth writes on a translucent surface.
     pub const DEPTH_WRITE_ON: u32 = 1 << 8;
     /// Pipeline state (no shader def): disable depth writes on an opaque surface.
@@ -557,12 +561,13 @@ impl Q3EnhancedKey {
     pub const POLYGON_OFFSET: u32 = 1 << 14;
 
     /// `(bit, shader def)` table consumed by [`Self::shader_defs`].
-    pub const SHADER_DEFS: [(u32, &'static str); 5] = [
+    pub const SHADER_DEFS: [(u32, &'static str); 6] = [
         (Self::DISTANCE_CULL, "Q3_DISTANCE_CULL"),
         (Self::WATER, "Q3_WATER"),
         (Self::MULTI_LAYER, "Q3_MULTI_LAYER"),
         (Self::POM, "Q3_POM"),
         (Self::FOG_VOLUMES, "Q3_FOG_VOLUMES"),
+        (Self::CLASSIC, "Q3_CLASSIC"),
     ];
 
     /// Derives the key from a material uniform.
@@ -586,6 +591,12 @@ impl Q3EnhancedKey {
         }
         if (p.flags & Q3_FLAG_FOG_PASS) != 0 && p.fog_volumes_active != 0 {
             bits |= Self::FOG_VOLUMES;
+        }
+        if (p.flags & Q3_FLAG_ET_GAMMA_LIGHT) != 0
+            && p.exp_info.x == 0
+            && (p.flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) == 0
+        {
+            bits |= Self::CLASSIC;
         }
         if (p.flags & Q3_FLAG_DEPTH_WRITE_ON) != 0 {
             bits |= Self::DEPTH_WRITE_ON;
@@ -857,6 +868,9 @@ impl MaterialExtension for Q3EnhancedExtension {
                         continue;
                     }
                     if bit == Q3EnhancedKey::FOG_VOLUMES && is_deferred_prepass {
+                        continue;
+                    }
+                    if bit == Q3EnhancedKey::CLASSIC && is_deferred_prepass {
                         continue;
                     }
                     fragment.shader_defs.push(def.into());
