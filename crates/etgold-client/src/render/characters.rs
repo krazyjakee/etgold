@@ -23,7 +23,7 @@ use etgold_physics::EntityFlags;
 use etgold_vfs::Vfs;
 use tracing::{debug, warn};
 
-use super::models::evaluated_mesh_to_bevy_mesh;
+use super::models::{evaluated_mesh_to_bevy_mesh, evaluated_static_mesh_to_bevy_mesh};
 use super::ragdoll::RagdollSlot;
 
 mod animate;
@@ -59,7 +59,7 @@ const DEFAULT_SWING_SPEED: f32 = 0.1;
 /// locomotion playback speed, removing 20 Hz snapshot-boundary lean snaps.
 const VELOCITY_SMOOTH_TAU_MS: f32 = 45.0;
 
-/// Stock ET classes of both teams, pre-warmed at map load so the first sight of each
+/// Stock ET temperate classes of both teams, pre-warmed at map load so the first sight of each
 /// class mid-combat does not parse `.char` / `.mdm` / `.anim` / `.script` on the main thread.
 const STOCK_CHARACTERS: [&str; 10] = [
     "characters/temperate/axis/soldier.char",
@@ -73,6 +73,35 @@ const STOCK_CHARACTERS: [&str; 10] = [
     "characters/temperate/allied/fieldops.char",
     "characters/temperate/allied/cvops.char",
 ];
+
+/// Stock ET desert and winter climate classes, pre-warmed alongside [`STOCK_CHARACTERS`] whenever
+/// present in the mounted VFS so desert/winter maps do not stall mid-match (#122).
+const CLIMATE_STOCK_CHARACTERS: [&str; 20] = [
+    "characters/desert/axis/soldier.char",
+    "characters/desert/axis/medic.char",
+    "characters/desert/axis/engineer.char",
+    "characters/desert/axis/fieldops.char",
+    "characters/desert/axis/cvops.char",
+    "characters/desert/allied/soldier.char",
+    "characters/desert/allied/medic.char",
+    "characters/desert/allied/engineer.char",
+    "characters/desert/allied/fieldops.char",
+    "characters/desert/allied/cvops.char",
+    "characters/winter/axis/soldier.char",
+    "characters/winter/axis/medic.char",
+    "characters/winter/axis/engineer.char",
+    "characters/winter/axis/fieldops.char",
+    "characters/winter/axis/cvops.char",
+    "characters/winter/allied/soldier.char",
+    "characters/winter/allied/medic.char",
+    "characters/winter/allied/engineer.char",
+    "characters/winter/allied/fieldops.char",
+    "characters/winter/allied/cvops.char",
+];
+
+fn normalize_vfs_key(path: &str) -> String {
+    path.replace('\\', "/").to_ascii_lowercase()
+}
 
 /// Pre-skinned frame-0 body template meshes (with MikkTSpace tangents already generated) and
 /// frame-0 tag poses cached per `(lowercased .char path, undressed)` so spawning a new rig
@@ -89,18 +118,14 @@ pub(super) struct BodyMeshTemplate {
 }
 
 /// Loaded characters keyed by lower-cased `.char` path (`None` = failed, don't retry), the
-/// `.mdx` skeletons they share (one parsed copy per path across every class), pre-built frame-0
-/// body template meshes per `(char path, undressed)` (#93), plus shared frame-0 GPU mesh buffers
-/// for static MD3 heads/helmets/backpacks/rank badges.
-///
-/// `static_md3_meshes` is keyed by the address of an accessory model owned by a cached
-/// character: entries are only ever dropped together with the characters ([`Self::clear`]),
-/// so an address cannot be reused while its key is cached.
+/// `.mdx`/`.mdm`/`.md3`/`.anim`/`.script` assets they share, pre-built frame-0 body template
+/// meshes per `(char path, undressed)` (#93), plus shared GPU-only frame-0 mesh handles for
+/// static MD3 heads/helmets/backpacks/rank badges keyed by normalized VFS path (#122).
 #[derive(Resource, Default)]
 pub struct CharacterCache {
     characters: HashMap<String, Option<Arc<LoadedCharacter>>>,
     skeletons: SkeletonCache,
-    static_md3_meshes: HashMap<usize, Vec<(usize, Handle<Mesh>)>>,
+    static_md3_meshes: HashMap<(String, bool), Vec<(usize, Handle<Mesh>)>>,
     body_templates: HashMap<(String, bool), Arc<BodyMeshTemplate>>,
     /// Address of the VFS the cached characters were loaded from (`0` = none yet).
     vfs_id: usize,
@@ -138,10 +163,16 @@ impl CharacterCache {
         }
     }
 
-    /// Loads every [`STOCK_CHARACTERS`] entry not cached yet (worker side).
+    /// Loads every [`STOCK_CHARACTERS`] entry (plus present desert/winter climate variants) not
+    /// cached yet (worker side) (#122).
     pub fn prewarm_stock(&mut self, vfs: &Vfs) {
         for path in STOCK_CHARACTERS {
             let _ = self.get_or_load(vfs, path);
+        }
+        for path in CLIMATE_STOCK_CHARACTERS {
+            if vfs.exists(path) {
+                let _ = self.get_or_load(vfs, path);
+            }
         }
     }
 
@@ -150,7 +181,7 @@ impl CharacterCache {
     #[must_use]
     pub fn stock_surface_shaders(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for path in STOCK_CHARACTERS {
+        for &path in STOCK_CHARACTERS.iter().chain(&CLIMATE_STOCK_CHARACTERS) {
             let Some(Some(character)) = self.characters.get(path) else {
                 continue;
             };
@@ -221,19 +252,23 @@ impl CharacterCache {
         loaded
     }
 
-    /// Returns (building once) shared frame-0 GPU mesh handles for a static MD3 model owned by a
-    /// cached [`LoadedCharacter`].
-    fn static_md3_meshes(
+    /// Returns (building once) shared GPU-only (`RENDER_WORLD`) frame-0 mesh handles for a
+    /// static MD3 head/accessory model keyed by normalized VFS path so identical accessories
+    /// across classes share a single GPU mesh handle (#122).
+    pub(super) fn static_md3_meshes(
         &mut self,
+        model_path: &str,
         model: &etgold_models::Md3Model,
+        needs_tangents: bool,
         meshes: &mut Assets<Mesh>,
     ) -> &[(usize, Handle<Mesh>)] {
-        let key = std::ptr::from_ref(model) as usize;
+        let key = (normalize_vfs_key(model_path), needs_tangents);
         self.static_md3_meshes.entry(key).or_insert_with(|| {
             let mut out = Vec::with_capacity(model.surfaces.len());
             for idx in 0..model.surfaces.len() {
                 if let Ok(eval) = model.evaluate_surface(idx, 0, 0, 0.0) {
-                    out.push((idx, meshes.add(evaluated_mesh_to_bevy_mesh(&eval))));
+                    let mesh = evaluated_static_mesh_to_bevy_mesh(&eval, needs_tangents);
+                    out.push((idx, meshes.add(mesh)));
                 }
             }
             out
@@ -607,6 +642,9 @@ pub struct CharacterRig {
     attachments: Vec<RigAttachment>,
     /// `EF_HEADSHOT` state the hat / rank attachments were last shown for.
     last_headshot: Option<bool>,
+    /// Whether `NotShadowCaster` is currently attached to [`Self::surfaces`] (distant/frozen
+    /// rigs skip CSM shadow passes, #122).
+    shadow_disabled: bool,
     head_mouth: Option<TagPose>,
     head_tag_idx: Option<usize>,
     weapon_tag_idx: Option<usize>,

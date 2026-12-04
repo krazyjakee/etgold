@@ -820,3 +820,146 @@ fn body_template_cache_reuses_skinned_meshes_and_clears_on_reset() {
     cache.clear();
     assert!(cache.body_templates.is_empty());
 }
+
+#[test]
+fn single_part_attachment_collapses_wrapper_and_head_omits_shadow_caster() {
+    use bevy::ecs::world::CommandQueue;
+    use bevy::light::NotShadowCaster;
+
+    use crate::render::bsp_loader::TextureCache;
+    use crate::render::material::Q3MaterialAnimations;
+    use crate::render::presets::RenderSettings;
+    use super::animate::should_disable_rig_shadows;
+
+    let mut meshes = Assets::<Mesh>::default();
+    let mut std_mats = Assets::<StandardMaterial>::default();
+    let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+    let mut anims = Q3MaterialAnimations::default();
+    let mut images = Assets::<Image>::default();
+    let mut textures = TextureCache::default();
+    let settings = RenderSettings::default();
+    let mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let mat = ModelMaterial::Standard(std_mats.add(StandardMaterial::default()));
+    let ctx = Q3ModelAssetCtx {
+        meshes: &mut meshes,
+        materials: &mut std_mats,
+        q3_materials: &mut q3_mats,
+        material_animations: &mut anims,
+        images: &mut images,
+        textures: &mut textures,
+        vfs: None,
+        shaders: None,
+        settings: &settings,
+        material_cache: None,
+    };
+
+    let mut world = World::new();
+    let mut queue = CommandQueue::default();
+    let mut commands = Commands::new(&mut queue, &world);
+    let root = commands.spawn(LightgridLit::new()).id();
+    let pivot = commands.spawn(ChildOf(root)).id();
+    let mut out = Vec::new();
+    spawn_attachment(
+        &mut commands,
+        pivot,
+        vec![(mesh, mat)],
+        AttachKind::Head,
+        false,
+        false,
+        &ctx,
+        &mut out,
+    );
+    queue.apply(&mut world);
+
+    // Single-part attachment collapses the empty wrapper and mounts directly under `pivot` with
+    // `NotShadowCaster`.
+    assert_eq!(out.len(), 1);
+    let att_entity = out[0].entity;
+    assert!(world.get::<Mesh3d>(att_entity).is_some());
+    assert!(world.get::<NotShadowCaster>(att_entity).is_some());
+    assert!(world.get::<Children>(att_entity).is_none());
+
+    // Distant frozen live rigs disable shadow casting; near/throttled/preview rigs keep casting.
+    assert!(should_disable_rig_shadows(CharacterAnimLod::Frozen, false));
+    assert!(!should_disable_rig_shadows(CharacterAnimLod::Frozen, true));
+    assert!(!should_disable_rig_shadows(CharacterAnimLod::Full, false));
+    let throttled_disabled = should_disable_rig_shadows(CharacterAnimLod::Throttled, false);
+    assert!(!throttled_disabled);
+}
+
+#[test]
+fn static_md3_mesh_cache_deduplicates_by_normalized_vfs_path() {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::Indices;
+
+    let make_md3 = || etgold_models::Md3Model {
+        name: "rank.md3".to_owned(),
+        flags: 0,
+        num_tags: 0,
+        frames: vec![etgold_models::Md3Frame {
+            mins: glam::Vec3::ZERO,
+            maxs: glam::Vec3::ONE,
+            local_origin: glam::Vec3::ZERO,
+            radius: 1.0,
+            name: String::new(),
+        }],
+        tag_names: Vec::new(),
+        tag_poses: Vec::new(),
+        surfaces: vec![etgold_models::Md3Surface {
+            name: "rank".to_owned(),
+            flags: 0,
+            num_frames: 1,
+            num_verts: 3,
+            shaders: vec![etgold_models::Md3Shader {
+                name: "gfx/hud/ranks/rank2".to_owned(),
+                shader_index: 0,
+            }],
+            triangles: vec![[0, 1, 2]],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            vertices: vec![
+                etgold_models::Md3Vertex {
+                    xyz: [0, 0, 0],
+                    normal_encoded: 0,
+                },
+                etgold_models::Md3Vertex {
+                    xyz: [64, 0, 0],
+                    normal_encoded: 0,
+                },
+                etgold_models::Md3Vertex {
+                    xyz: [0, 64, 0],
+                    normal_encoded: 0,
+                },
+            ],
+        }],
+    };
+
+    // Two distinct Md3Model allocations at different addresses share one cached GPU Handle<Mesh>
+    // when keyed by normalized VFS path.
+    let m1 = make_md3();
+    let m2 = make_md3();
+    assert_ne!(std::ptr::from_ref(&m1), std::ptr::from_ref(&m2));
+
+    let mut cache = CharacterCache::default();
+    let mut meshes = Assets::<Mesh>::default();
+    let m1_meshes = cache.static_md3_meshes(
+        "models/players/temperate/axis/rank.md3",
+        &m1,
+        false,
+        &mut meshes,
+    );
+    let h1 = m1_meshes[0].1.clone();
+    let m2_meshes = cache.static_md3_meshes(
+        "MODELS\\PLAYERS\\TEMPERATE\\AXIS\\RANK.MD3",
+        &m2,
+        false,
+        &mut meshes,
+    );
+    let h2 = m2_meshes[0].1.clone();
+    assert_eq!(h1, h2);
+    assert_eq!(meshes.len(), 1);
+
+    let mesh = meshes.get(&h1).expect("cached static md3 mesh");
+    assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
+    assert!(matches!(mesh.indices(), Some(Indices::U16(_))));
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_none());
+}

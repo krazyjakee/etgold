@@ -209,6 +209,47 @@ fn spawn_attachment_meshes(
     }
 }
 
+/// Spawns a single non-shadow-casting attachment mesh directly under `parent` at `local`,
+/// collapsing the empty wrapper entity that would otherwise sit above single-surface weapons and
+/// weapon mods (#122).
+fn spawn_single_attachment_mesh(
+    commands: &mut Commands,
+    ctx: &Q3ModelAssetCtx<'_>,
+    parent: Entity,
+    name: &'static str,
+    local: Transform,
+    mesh: &Handle<Mesh>,
+    material: &crate::render::models::ModelMaterial,
+) -> Entity {
+    let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
+    let entity = material.spawn_lightgrid_child(commands, mesh.clone(), local, parent, false, lit);
+    commands
+        .entity(entity)
+        .insert((Name::new(name), Visibility::Inherited));
+    tag_model_deform_entity(commands, entity, mesh, ctx.material_animations);
+    entity
+}
+
+/// Spawns `parts` under `parent` at `local`, collapsing the wrapper node when `parts.len() == 1`
+/// (#122).
+fn spawn_attachment_node(
+    commands: &mut Commands,
+    ctx: &Q3ModelAssetCtx<'_>,
+    parent: Entity,
+    name: &'static str,
+    local: Transform,
+    parts: &ModelParts,
+) -> Entity {
+    if let [(mesh, material)] = parts.as_slice() {
+        return spawn_single_attachment_mesh(commands, ctx, parent, name, local, mesh, material);
+    }
+    let node = commands
+        .spawn((Name::new(name), local, Visibility::Inherited, ChildOf(parent)))
+        .id();
+    spawn_attachment_meshes(commands, ctx, node, parts);
+    node
+}
+
 /// Spawns third-person `modModels` attachments (`cg_weapons.c:2334-2381`) as children of
 /// `holder`, returning any socketed rifle-grenade node so it can hide after firing.
 #[allow(clippy::too_many_arguments)]
@@ -232,15 +273,14 @@ fn spawn_third_person_weapon_mods(
             let launcher_path = weap.mod_models[1].as_deref()?;
             let tag_flash = gun_model.interpolate_tag_pose("tag_flash", 0, 0, 0.0)?;
             let launcher_parts = cache.static_parts(launcher_path, None, ctx)?;
-            let launcher = commands
-                .spawn((
-                    Name::new("WeaponModLauncher"),
-                    tag_pose_to_bevy(&tag_flash),
-                    Visibility::Inherited,
-                    ChildOf(holder),
-                ))
-                .id();
-            spawn_attachment_meshes(commands, ctx, launcher, &launcher_parts);
+            let launcher = spawn_attachment_node(
+                commands,
+                ctx,
+                holder,
+                "WeaponModLauncher",
+                tag_pose_to_bevy(&tag_flash),
+                &launcher_parts,
+            );
             if !socketed_grenade {
                 return None;
             }
@@ -253,30 +293,28 @@ fn spawn_third_person_weapon_mods(
             } else {
                 tag_pose_to_bevy(&tag_prj)
             };
-            let grenade = commands
-                .spawn((
-                    Name::new("WeaponModRifleGrenade"),
-                    grenade_tf,
-                    Visibility::Inherited,
-                    ChildOf(launcher),
-                ))
-                .id();
-            spawn_attachment_meshes(commands, ctx, grenade, &grenade_parts);
+            let grenade = spawn_attachment_node(
+                commands,
+                ctx,
+                launcher,
+                "WeaponModRifleGrenade",
+                grenade_tf,
+                &grenade_parts,
+            );
             Some(grenade)
         }
         ThirdPersonMod::RifleScope => {
             let scope_path = weap.mod_models[2].as_deref()?;
             let tag_scope = gun_model.interpolate_tag_pose("tag_scope", 0, 0, 0.0)?;
             let scope_parts = cache.static_parts(scope_path, None, ctx)?;
-            let scope = commands
-                .spawn((
-                    Name::new("WeaponModScope"),
-                    tag_pose_to_bevy(&tag_scope),
-                    Visibility::Inherited,
-                    ChildOf(holder),
-                ))
-                .id();
-            spawn_attachment_meshes(commands, ctx, scope, &scope_parts);
+            spawn_attachment_node(
+                commands,
+                ctx,
+                holder,
+                "WeaponModScope",
+                tag_pose_to_bevy(&tag_scope),
+                &scope_parts,
+            );
             None
         }
         ThirdPersonMod::MgBipod { frame } => {
@@ -284,15 +322,14 @@ fn spawn_third_person_weapon_mods(
             let tag_bipod = gun_model.interpolate_tag_pose("tag_bipod", 0, 0, 0.0)?;
             let bipod_parts =
                 cache.static_parts_frame_custom(bipod_path, frame, None, None, ctx)?;
-            let bipod = commands
-                .spawn((
-                    Name::new("WeaponModBipod"),
-                    tag_pose_to_bevy(&tag_bipod),
-                    Visibility::Inherited,
-                    ChildOf(holder),
-                ))
-                .id();
-            spawn_attachment_meshes(commands, ctx, bipod, &bipod_parts);
+            spawn_attachment_node(
+                commands,
+                ctx,
+                holder,
+                "WeaponModBipod",
+                tag_pose_to_bevy(&tag_bipod),
+                &bipod_parts,
+            );
             None
         }
     }
@@ -421,46 +458,73 @@ fn spawn_weapon_model(
     if parts.is_none() && !missing {
         return None;
     }
-    let holder = commands
-        .spawn((
-            Name::new("HeldWeapon"),
+    let holder = if !missing
+        && let Some([(mesh, material)]) = parts.as_deref().map(Vec::as_slice)
+    {
+        spawn_single_attachment_mesh(
+            commands,
+            ctx,
+            parent,
+            "HeldWeapon",
             Transform::IDENTITY,
-            Visibility::Inherited,
-            ChildOf(parent),
-        ))
-        .id();
-    if missing {
-        let local = Transform::IDENTITY;
-        spawn_missing_model_marker(commands, ctx, holder, local, SMALL_MARKER_WIDTH);
-    }
-    if let Some(parts) = &parts {
-        spawn_attachment_meshes(commands, ctx, holder, parts);
-    }
+            mesh,
+            material,
+        )
+    } else {
+        let holder = commands
+            .spawn((
+                Name::new("HeldWeapon"),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                ChildOf(parent),
+            ))
+            .id();
+        if missing {
+            let local = Transform::IDENTITY;
+            spawn_missing_model_marker(commands, ctx, holder, local, SMALL_MARKER_WIDTH);
+        }
+        if let Some(parts) = &parts {
+            spawn_attachment_meshes(commands, ctx, holder, parts);
+        }
+        holder
+    };
     let model = cache.model(vfs, model_path);
     let tag = model.and_then(|m| m.interpolate_tag_pose("tag_flash", 0, 0, 0.0));
     let flash = tag.map(|tag| {
-        let node = commands
-            .spawn((
-                Name::new("MuzzleFlash"),
-                tag_pose_to_bevy(&tag).with_scale(Vec3::splat(flash_scale)),
-                Visibility::Hidden,
-                ChildOf(holder),
-            ))
-            .id();
+        let flash_tf = tag_pose_to_bevy(&tag).with_scale(Vec3::splat(flash_scale));
+        let flash_parts = flash_path.and_then(|p| cache.static_parts(p, None, ctx));
+        let node = if let Some([(mesh, material)]) = flash_parts.as_deref().map(Vec::as_slice) {
+            let entity = material
+                .spawn_mesh(commands, mesh.clone(), flash_tf, holder)
+                .insert((Name::new("MuzzleFlash"), Visibility::Hidden, NotShadowCaster))
+                .id();
+            tag_model_deform_entity(commands, entity, mesh, ctx.material_animations);
+            entity
+        } else {
+            let node = commands
+                .spawn((
+                    Name::new("MuzzleFlash"),
+                    flash_tf,
+                    Visibility::Hidden,
+                    ChildOf(holder),
+                ))
+                .id();
+            if let Some(parts) = &flash_parts {
+                for (mesh, material) in parts.iter() {
+                    let entity = material
+                        .spawn_mesh(commands, mesh.clone(), Transform::IDENTITY, node)
+                        .insert(NotShadowCaster)
+                        .id();
+                    tag_model_deform_entity(commands, entity, mesh, ctx.material_animations);
+                }
+            }
+            node
+        };
         if let Some((entity_num, left_hand)) = anchor {
             commands.entity(node).insert(MuzzleAnchor {
                 entity_num,
                 left_hand,
             });
-        }
-        if let Some(parts) = flash_path.and_then(|p| cache.static_parts(p, None, ctx)) {
-            for (mesh, material) in parts.iter() {
-                let entity = material
-                    .spawn_mesh(commands, mesh.clone(), Transform::IDENTITY, node)
-                    .insert(NotShadowCaster)
-                    .id();
-                tag_model_deform_entity(commands, entity, mesh, ctx.material_animations);
-            }
         }
         node
     });
