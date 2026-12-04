@@ -65,7 +65,14 @@ pub fn handle_spawn_vfx_events(
         Option<Res<crate::ui::CvarStore>>,
     ),
     existing_debris: Query<(), (With<ExpCombatDebris>, Without<PooledShellCasing>)>,
-    alive: Query<(), Or<(With<EphemeralVfx>, With<ActiveSmokePlume>, With<GibBloodTrail>)>>,
+    alive: Query<
+        (),
+        Or<(
+            With<EphemeralVfx>,
+            With<ActiveSmokePlume>,
+            With<GibBloodTrail>,
+        )>,
+    >,
     gib_rigs: Query<(&crate::render::characters::CharacterRig, &GlobalTransform)>,
     mut pooled: PooledBurstQuery<'_, '_>,
     (mut pooled_tracers, mut pooled_shells): (TracerPoolQuery<'_, '_>, ShellPoolQuery<'_, '_>),

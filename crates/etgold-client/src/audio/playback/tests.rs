@@ -832,7 +832,10 @@ fn looping_entity_updates_spatial_and_global_params_in_place_without_respawning(
         "spatial looping entity must update in place without respawning"
     );
     assert_eq!(updated_global.volume, 0.9);
-    assert_eq!((updated_spatial.volume, updated_spatial.range), (0.8, 1600.0));
+    assert_eq!(
+        (updated_spatial.volume, updated_spatial.range),
+        (0.8, 1600.0)
+    );
 
     let spatial_tf = app.world().get::<Transform>(spatial_ent).unwrap();
     assert_eq!(spatial_tf.translation, Vec3::new(25.0, 0.0, 0.0));

@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use zip::ZipArchive;
 
@@ -235,6 +235,7 @@ impl ArchivePool {
                 .inner
                 .lock()
                 .map_err(|_| VfsError::DownloadProtocol("PK3 archive pool lock poisoned".into()))?;
+            let inner = &mut *inner;
             if let Some(entry) = inner.entries.get_mut(&pk3.id) {
                 inner.tick = inner.tick.wrapping_add(1);
                 entry.last_used = inner.tick;
@@ -257,6 +258,7 @@ impl ArchivePool {
                 .inner
                 .lock()
                 .map_err(|_| VfsError::DownloadProtocol("PK3 archive pool lock poisoned".into()))?;
+            let inner = &mut *inner;
             if let Some(existing) = inner.entries.get_mut(&pk3.id) {
                 inner.tick = inner.tick.wrapping_add(1);
                 existing.last_used = inner.tick;

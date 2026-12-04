@@ -562,9 +562,8 @@ impl ServerBrowserState {
         let has_meta = self.search_meta_synced();
         match self.sort_by {
             ServerSortColumn::Ping => {
-                indices.sort_by(|&a, &b| {
-                    order(self.servers[a].ping_ms.cmp(&self.servers[b].ping_ms))
-                });
+                indices
+                    .sort_by(|&a, &b| order(self.servers[a].ping_ms.cmp(&self.servers[b].ping_ms)));
             }
             ServerSortColumn::Players => {
                 indices.sort_by(|&a, &b| {

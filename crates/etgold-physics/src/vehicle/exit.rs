@@ -181,7 +181,8 @@ impl ExitHull {
     }
 
     fn trace(&self, start: Vec3, end: Vec3) -> TraceResult {
-        self.obb.trace(start, end, STAND_MINS, STAND_MAXS, CONTENTS_SOLID, false)
+        self.obb
+            .trace(start, end, STAND_MINS, STAND_MAXS, CONTENTS_SOLID, false)
     }
 }
 

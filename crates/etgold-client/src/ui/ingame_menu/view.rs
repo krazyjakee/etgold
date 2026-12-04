@@ -810,10 +810,8 @@ pub(super) fn render_subpage_window(
                     et_subwindow(ui, "RCON", |ui| {
                         ui.horizontal(|ui| {
                             ui.label("rconPassword:");
-                            let mut pw = cvars
-                                .get_str("rconPassword")
-                                .unwrap_or_default()
-                                .to_owned();
+                            let mut pw =
+                                cvars.get_str("rconPassword").unwrap_or_default().to_owned();
                             if ui
                                 .add(
                                     egui::TextEdit::singleline(&mut pw)

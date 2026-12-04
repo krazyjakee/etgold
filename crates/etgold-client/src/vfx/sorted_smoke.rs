@@ -924,7 +924,9 @@ impl SortedSmokePool {
         }
         if tactical {
             // Evict the oldest decorative puff first, else the oldest tactical puff.
-            let victim = self.fifo_pop_front(false).or_else(|| self.fifo_pop_front(true));
+            let victim = self
+                .fifo_pop_front(false)
+                .or_else(|| self.fifo_pop_front(true));
             if let Some(idx) = victim {
                 self.particles[idx] = particle;
                 self.fifo_push_back(true, idx);
@@ -1607,8 +1609,7 @@ fn swap_sorted_smoke_mesh_buffers(
     } else {
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, std::mem::take(positions));
     }
-    if let Some(VertexAttributeValues::Float32x3(dst)) =
-        mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+    if let Some(VertexAttributeValues::Float32x3(dst)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
     {
         std::mem::swap(dst, normals);
     } else {
@@ -1925,7 +1926,15 @@ mod tests {
         let scratch_idx_ptr = indices.as_ptr();
 
         // Steady-state update with 2 quads reuses the warmed buffer pointer with zero allocation.
-        fill(2, &mut positions, &mut normals, &mut uvs_a, &mut uvs_b, &mut colors, &mut indices);
+        fill(
+            2,
+            &mut positions,
+            &mut normals,
+            &mut uvs_a,
+            &mut uvs_b,
+            &mut colors,
+            &mut indices,
+        );
         swap_sorted_smoke_mesh_buffers(
             &mut mesh,
             &mut positions,

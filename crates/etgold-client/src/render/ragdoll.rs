@@ -710,7 +710,8 @@ impl Ragdoll {
         self.pin_targets.clear();
         for (i, p) in self.particles.iter().enumerate() {
             if p.pinned {
-                self.pin_targets.push((i, p.pos, ctx.origin + ctx.axis * p.pin_model));
+                self.pin_targets
+                    .push((i, p.pos, ctx.origin + ctx.axis * p.pin_model));
             }
         }
 

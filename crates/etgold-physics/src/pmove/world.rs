@@ -662,8 +662,8 @@ impl CompositeSpatialCache {
 
         let span_x = (max_x - min_x).max(COMPOSITE_GRID_MIN_CELL_SIZE);
         let span_y = (max_y - min_y).max(COMPOSITE_GRID_MIN_CELL_SIZE);
-        let cell_size = (span_x.max(span_y) / COMPOSITE_GRID_MAX_DIM as f32)
-            .max(COMPOSITE_GRID_MIN_CELL_SIZE);
+        let cell_size =
+            (span_x.max(span_y) / COMPOSITE_GRID_MAX_DIM as f32).max(COMPOSITE_GRID_MIN_CELL_SIZE);
         if !cell_size.is_finite() || cell_size <= 0.0 {
             return;
         }
@@ -719,7 +719,8 @@ impl CompositeSpatialCache {
         }
         self.cell_entries.resize(running as usize, 0);
         self.cell_cursor.clear();
-        self.cell_cursor.extend_from_slice(&self.cell_offsets[..cell_count]);
+        self.cell_cursor
+            .extend_from_slice(&self.cell_offsets[..cell_count]);
 
         // Pass 2: scatter collider indices into CSR buckets in ascending order.
         for (idx, item) in self.prepared.iter().enumerate() {
@@ -957,9 +958,8 @@ fn point_contents_prepared_collider(
             {
                 return 0;
             }
-            clipmap.transformed_point_contents_unchecked_bounds(
-                point, model_idx, origin, angles_deg,
-            )
+            clipmap
+                .transformed_point_contents_unchecked_bounds(point, model_idx, origin, angles_deg)
         }
         PreparedColliderKind::OrientedBox { obb, contents, .. } => {
             if item.has_bounds

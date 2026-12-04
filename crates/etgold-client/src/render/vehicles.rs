@@ -1467,9 +1467,8 @@ pub fn sync_vehicle_entities_system(
         } else {
             let rig = if let Some(stock) = stock_model {
                 spawn_stock_md3_vehicle_rig(&mut commands, &stock, &net, vtype, &xforms)
-            } else if let Some((chosen_lod, glb)) = desired_glb
-                .map(|m| (desired_lod, m))
-                .or_else(|| {
+            } else if let Some((chosen_lod, glb)) =
+                desired_glb.map(|m| (desired_lod, m)).or_else(|| {
                     assets
                         .glb
                         .get(&(vtype, VehicleGlbLod::Lod0))
@@ -1513,12 +1512,16 @@ pub fn sync_vehicle_entities_system(
         if ent.e_type == ET_PLAYER
             && let Some(seat) = decode_entity_vehicle_seat(&ent.state)
         {
-            scratch.riders.insert(ent.number, (seat.vehicle_entity_num, false));
+            scratch
+                .riders
+                .insert(ent.number, (seat.vehicle_entity_num, false));
         }
     }
     if let Some(local) = seated {
         let local_client = session.cgame.prediction.predicted_player_state().client_num;
-        scratch.riders.insert(local_client, (local.vehicle_entity_num, true));
+        scratch
+            .riders
+            .insert(local_client, (local.vehicle_entity_num, true));
     }
     if scratch.riders.is_empty() {
         return;

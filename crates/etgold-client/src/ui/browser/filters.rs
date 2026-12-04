@@ -245,9 +245,7 @@ impl<'a> CompiledBrowserFilters<'a> {
         }
         if !self.name_include.is_empty() || !self.name_exclude.is_empty() {
             let name_passes = match meta {
-                Some(m) => {
-                    matches_terms(&m.hostname_lower, &self.name_include, &self.name_exclude)
-                }
+                Some(m) => matches_terms(&m.hostname_lower, &self.name_include, &self.name_exclude),
                 None => matches_terms(
                     &strip_colors(&entry.hostname).to_ascii_lowercase(),
                     &self.name_include,

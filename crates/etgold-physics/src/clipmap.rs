@@ -1000,9 +1000,8 @@ impl ClipMap {
         angles_deg: Vec3,
     ) -> u32 {
         if let Some(egw) = &self.egw {
-            return egw.transformed_point_contents_unchecked_bounds(
-                point, model_idx, origin, angles_deg,
-            );
+            return egw
+                .transformed_point_contents_unchecked_bounds(point, model_idx, origin, angles_deg);
         }
         let rel = point - origin;
         let local = if angles_deg != Vec3::ZERO {
