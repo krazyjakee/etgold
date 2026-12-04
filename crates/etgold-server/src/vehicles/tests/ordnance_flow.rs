@@ -602,7 +602,9 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
     assert_eq!(host.ordnance.planes.len(), 1);
     assert!(has_event(&host, EV_AIRSTRIKEMESSAGE, 0));
     assert!(has_event(&host, EV_GENERAL_SOUND, 0));
-    frames(&mut host, &mut bridge, t + 1_650, t + 2_650);
+    // Advance past `plane.spawn_ms` (`confirm + AIRSTRIKE_DELAY_MS - AIRSTRIKE_PLANE_PREROLL_MS`,
+    // ~t + 2_850) into the bomber's approach before the first bomb drops (~t + 4_050).
+    frames(&mut host, &mut bridge, t + 1_650, t + 3_050);
     assert!(
         host.snapshot_entities()
             .iter()
