@@ -26,7 +26,7 @@ use etgold_net::{
 };
 use etgold_physics::{
     CollisionWorld, EgwCollisionWorld, EgwHeightfieldData, IbspCollisionWorld, LinkedEntity,
-    PERS_TEAM, PmFlags, PmType, STAT_HEALTH, STAT_PLAYER_CLASS, TraceResult,
+    PERS_TEAM, PmFlags, PmType, STAT_HEALTH, STAT_PLAYER_CLASS, TraceResult, VehicleDefRegistry,
 };
 use etgold_quicdl::{QuicDlServer, SYSTEMINFO_KEY as QUICDL_SYSTEMINFO_KEY};
 use etgold_vfs::{Vfs, VfsConfig, normalize_vfs_dir, normalize_vfs_path};
@@ -79,7 +79,9 @@ use crate::territory::{
     TerritorySpawnChoice, WinReason,
 };
 use crate::timing::{CommandTimingVerdict, NATIVE_PMOVE_MSEC, NATIVE_SV_FPS};
-use crate::vehicles::{NativeVehicleGameHost, PC_ENGINEER, parse_vehicle_spawns};
+use crate::vehicles::{
+    LoadedVehicleDefs, NativeVehicleGameHost, PC_ENGINEER, parse_vehicle_spawns,
+};
 use crate::vote::CallVoteManager;
 use crate::world::ServerWorld;
 use crate::world_bounds::{
@@ -684,6 +686,8 @@ struct ServerState {
     pending_territory_host_events: Vec<String>,
     /// `etgold_quicdl` systeminfo value while QuicDL runs on the game port.
     quicdl_offer: Option<String>,
+    /// Data-driven vehicle definitions loaded from VFS for the active map (#168).
+    vehicle_defs: LoadedVehicleDefs,
 }
 
 impl ServerState {
@@ -2213,6 +2217,7 @@ impl DedicatedServer {
             territory_client_sync_dirty: Vec::new(),
             pending_territory_host_events: Vec::new(),
             quicdl_offer: quicdl.as_ref().map(QuicDlServer::offer),
+            vehicle_defs: LoadedVehicleDefs::with_builtins(),
         };
         state.sync_info_configstrings();
 
@@ -2384,6 +2389,12 @@ impl DedicatedServer {
     #[must_use]
     pub fn navmesh(&self) -> Option<&EgwNavMesh> {
         self.state.world.navmesh()
+    }
+
+    /// Active data-driven [`VehicleDefRegistry`] loaded from VFS for the current map (#168).
+    #[must_use]
+    pub fn vehicle_defs(&self) -> &VehicleDefRegistry {
+        &self.state.vehicle_defs.registry
     }
 
     /// Override or inject an `ENAV1` navigation mesh for the current map (#156).
@@ -2807,6 +2818,22 @@ impl DedicatedServer {
                 }
                 surviving_slots.push((slot_idx, is_bot));
             }
+        }
+
+        // Discover and publish active data-driven vehicle definitions from VFS for Native maps
+        // before `GAME_INIT` so `NativeVehicleGameHost` and clients receive identical IDs, paths,
+        // hashes, and `sv_pure` referenced paks (#168).
+        if next_mode == EtGoldServerMode::Native {
+            let loaded_defs = LoadedVehicleDefs::load_from_vfs(&self.state.vfs);
+            let vehicle_ent_str = egw_manifest
+                .map(|m| m.entity_string.as_str())
+                .unwrap_or_else(|| self.state.world.collision().entity_string());
+            loaded_defs.publish_configstrings(vehicle_ent_str, |idx, val| {
+                self.state.world.set_configstring(idx, val);
+            });
+            self.state.vehicle_defs = loaded_defs;
+        } else {
+            self.state.vehicle_defs = LoadedVehicleDefs::with_builtins();
         }
 
         self.state.info_broadcast_coalescer.begin_batch();
@@ -5276,6 +5303,22 @@ impl DedicatedServer {
         // Clear any linked entity colliders left over from before `map_restart` (`SV_ClearWorld`).
         for ent_num in 0..self.state.config.max_entities as i32 {
             self.state.world.collision_mut().unlink_entity(ent_num);
+        }
+
+        // Discover and publish active data-driven vehicle definitions from VFS for Native maps
+        // before `GAME_INIT` so `NativeVehicleGameHost` and clients receive identical IDs, paths,
+        // hashes, and `sv_pure` referenced paks (#168).
+        if next_mode == EtGoldServerMode::Native {
+            let loaded_defs = LoadedVehicleDefs::load_from_vfs(&self.state.vfs);
+            let vehicle_ent_str = egw_manifest
+                .map(|m| m.entity_string.as_str())
+                .unwrap_or_else(|| self.state.world.collision().entity_string());
+            loaded_defs.publish_configstrings(vehicle_ent_str, |idx, val| {
+                self.state.world.set_configstring(idx, val);
+            });
+            self.state.vehicle_defs = loaded_defs;
+        } else {
+            self.state.vehicle_defs = LoadedVehicleDefs::with_builtins();
         }
 
         self.state.info_broadcast_coalescer.begin_batch();
@@ -12273,6 +12316,243 @@ mod tests {
                 .unwrap()
                 .last_raw_usercmd_time
                 > 0
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn server_loads_custom_vehicle_toml_from_pk3_and_publishes_configstrings() {
+        use etgold_net::{
+            CS_VEHICLE_DEFS_BASE, CS_VEHICLE_DEFS_END, ET_VEHICLE, decode_entity_vehicle_def_id,
+            decode_vehicle_def_configstrings,
+        };
+        use etgold_physics::{BUILTIN_TANK_VEHICLE_TOML, VehicleDefId, format_vehicle_def_hash};
+
+        let jeep_toml = r#"
+schema_version = 1
+name = "jeep"
+display_name = "Recon Jeep"
+class = "wheeled"
+
+[hull]
+mins = [-76.0, -38.0, 0.0]
+maxs = [76.0, 38.0, 68.0]
+mass_kg = 1100.0
+ground_clearance = 14.0
+deck_height = 56.0
+superstructure_half_length = 0.0
+
+[handling]
+max_forward_speed = 520.0
+max_reverse_speed = 160.0
+acceleration = 360.0
+brake_decel = 480.0
+rolling_drag = 1.2
+lateral_grip = 8.5
+turn_rate_deg_per_sec = 82.0
+max_steer_angle_deg = 36.0
+wheel_radius = 16.0
+step_height = 20.0
+max_climb_deg = 32.0
+
+[suspension]
+probes = [
+    [52.0, 30.0],
+    [52.0, -30.0],
+    [-52.0, 30.0],
+    [-52.0, -30.0],
+]
+sag = 6.0
+travel = 12.0
+droop = 10.0
+damping = 0.4
+tilt_rate = 11.0
+body_pitch_per_g = 5.0
+body_roll_per_g = 6.0
+
+[health]
+max_health = 180
+default_respawn_ms = 20000
+
+[health.damage_multipliers]
+bullet = 0.4
+explosive = 1.0
+anti_tank = 1.5
+satchel = 1.5
+landmine = 1.5
+airstrike = 1.0
+artillery = 1.0
+flamethrower = 0.8
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [10.0, 14.0, 28.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = false
+pitch_min_deg = -35.0
+pitch_max_deg = 35.0
+exit_local_offset = [10.0, 68.0, 0.0]
+
+[[seats]]
+label = "Rear MG"
+role = "gunner"
+attach_tag = "tag_seat_mg"
+local_offset = [-36.0, 0.0, 36.0]
+eye_offset = [0.0, 0.0, 28.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = false
+weapon_slot = "top_mg"
+pitch_min_deg = -45.0
+pitch_max_deg = 15.0
+exit_local_offset = [-104.0, 0.0, 0.0]
+
+[weapons.top_mg]
+weapon_ref = "mg42"
+pivot_offset = [-36.0, 0.0, 56.0]
+muzzle_tag = "tag_muzzle_top_mg"
+fire_interval_ms = 90
+damage = 18
+heat_per_shot = 10
+cool_per_sec = 70.0
+slew_deg_per_sec = 210.0
+
+[render]
+model_lod0 = "models/vehicles/jeep_lod0.glb"
+model_lod1 = "models/vehicles/jeep_lod1.glb"
+hull_node = "hull"
+top_mg_node = "top_mg_mount"
+wheel_nodes = ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]
+steerable_wheel_nodes = ["wheel_fl", "wheel_fr"]
+"#;
+
+        let root = std::env::temp_dir().join(format!(
+            "etgold-server-custom-veh-def-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let etmain = root.join("etmain");
+        fs::create_dir_all(etmain.join("maps")).unwrap();
+        fs::create_dir_all(etmain.join("vehicles")).unwrap();
+
+        // Package `vehicles/jeep.vehicle.toml` in a `.pk3` and drop a malformed loose file to
+        // verify graceful skipping and `sv_pure` referenced-pak tracking.
+        write_stored_pk3_file(
+            &etmain.join("custom_vehicles.pk3"),
+            "vehicles/jeep.vehicle.toml",
+            jeep_toml.as_bytes(),
+        );
+        fs::write(
+            etmain.join("vehicles/broken.vehicle.toml"),
+            b"schema_version = 999\nname = \"INVALID!\"\n",
+        )
+        .unwrap();
+
+        let entity_string = concat!(
+            "{\n\"classname\" \"worldspawn\"\n}\n",
+            "{\n\"classname\" \"team_CTF_redspawn\"\n\"origin\" \"-200 0 32\"\n}\n",
+            "{\n\"classname\" \"vehicle_spawn\"\n\"vehicle_type\" \"tank\"\n",
+            "\"team\" \"axis\"\n\"origin\" \"0 0 16\"\n}\n",
+            "{\n\"classname\" \"vehicle_spawn\"\n\"vehicle_type\" \"jeep\"\n",
+            "\"team\" \"allies\"\n\"origin\" \"320 0 16\"\n}\n",
+            "{\n\"classname\" \"vehicle_spawn\"\n\"vehicle_type\" \"ufo\"\n",
+            "\"team\" \"axis\"\n\"origin\" \"600 0 16\"\n}\n",
+        );
+        let egw = EgwManifest {
+            version: etgold_bsp::EGW_FORMAT_VERSION,
+            name: "jeep_proving_ground".to_owned(),
+            world_mins: [-1024.0, -1024.0, -64.0],
+            world_maxs: [1024.0, 1024.0, 512.0],
+            navmesh_path: None,
+            grass_mask_path: None,
+            entity_string: entity_string.to_owned(),
+            territory_links: Vec::new(),
+            interior_lightmaps: Vec::new(),
+            sun: etgold_bsp::EgwSunLight::default(),
+            probe_volume: None,
+            command_map: None,
+            tiles: Vec::new(),
+            instances: Vec::new(),
+            collision_brushes: Vec::new(),
+            inline_models: Vec::new(),
+            portal_areas: Vec::new(),
+            bsp_prefabs: Vec::new(),
+            territories: Vec::new(),
+            materials: Vec::new(),
+            grass_layers: Vec::new(),
+        };
+        fs::write(
+            etmain.join("maps/jeep_proving_ground.egw"),
+            egw.to_manifest_string().unwrap(),
+        )
+        .unwrap();
+
+        let mut cfg = test_server_config();
+        cfg.sv_pure = true;
+        cfg.fs_basepath = root.clone();
+        cfg.fs_homepath = root.clone();
+        let mut server = DedicatedServer::bind_with_hosts(
+            cfg,
+            Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+            Box::new(NativeVehicleGameHost::new()),
+        )
+        .expect("bind server");
+        server
+            .load_map_by_name("jeep_proving_ground")
+            .expect("load map");
+
+        assert_eq!(server.mode(), EtGoldServerMode::Native);
+        assert_eq!(
+            server.vehicle_defs().id_by_name("jeep"),
+            Some(VehicleDefId(VehicleDefId::FIRST_CUSTOM_ID))
+        );
+        assert!(server.vehicle_defs().id_by_name("broken").is_none());
+
+        // CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END publishes active built-in `tank` (0) and
+        // custom `jeep` (2) with exact VFS paths and canonical content hashes.
+        let raw_slots: Vec<(u16, String)> = (CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END)
+            .map(|idx| (idx, server.state.world.get_configstring(idx).to_owned()))
+            .collect();
+        let entries =
+            decode_vehicle_def_configstrings(raw_slots.iter().map(|(i, s)| (*i, s.as_str())))
+                .expect("decode vehicle def configstrings");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].id, VehicleDefId::TANK.0);
+        assert_eq!(entries[0].name, "tank");
+        assert_eq!(
+            entries[0].content_hash,
+            format_vehicle_def_hash(BUILTIN_TANK_VEHICLE_TOML)
+        );
+        assert_eq!(entries[1].id, VehicleDefId::FIRST_CUSTOM_ID);
+        assert_eq!(entries[1].name, "jeep");
+        assert_eq!(entries[1].vfs_path, "vehicles/jeep.vehicle.toml");
+        assert_eq!(entries[1].content_hash, format_vehicle_def_hash(jeep_toml));
+
+        // Reading `vehicles/jeep.vehicle.toml` from `custom_vehicles.pk3` registered it as a
+        // `sv_pure` referenced pak in `CS_SYSTEMINFO`.
+        let sysinfo = server.state.world.get_configstring(CS_SYSTEMINFO);
+        assert!(
+            sysinfo.contains("etmain/custom_vehicles"),
+            "expected custom_vehicles.pk3 in sv_referencedPakNames, got: {sysinfo}"
+        );
+
+        // `NativeVehicleGameHost` spawned `tank` (id 0) and `jeep` (id 2), skipping unknown `ufo`.
+        let vehicle_def_ids: Vec<u16> = server
+            .hosts
+            .active()
+            .snapshot_entities()
+            .iter()
+            .filter(|e| e.e_type == ET_VEHICLE)
+            .filter_map(decode_entity_vehicle_def_id)
+            .collect();
+        assert_eq!(
+            vehicle_def_ids,
+            vec![VehicleDefId::TANK.0, VehicleDefId::FIRST_CUSTOM_ID]
         );
 
         let _ = fs::remove_dir_all(&root);

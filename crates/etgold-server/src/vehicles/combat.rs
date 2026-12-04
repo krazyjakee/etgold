@@ -13,7 +13,7 @@ use etgold_physics::bg_classes::{
 };
 use etgold_physics::{
     CollisionWorld, ENTITYNUM_NONE, ENTITYNUM_WORLD, MASK_SOLID, STAND_MAXS, STAND_MINS,
-    STAT_HEALTH, VehicleType, angle_vectors, footstep_for_surface, vehicle_spec, weapon_entry,
+    STAT_HEALTH, VehicleDefId, angle_vectors, footstep_for_surface, weapon_entry,
 };
 use glam::Vec3;
 
@@ -23,7 +23,9 @@ use super::ordnance::{
     OrdnanceKind, OrdnanceSpec, PW_INVULNERABLE, Path, PlayerBody, StrikeKind, dir_to_byte,
     means_of_death as mod_, temp_event_state,
 };
-use super::{NativeVehicleGameHost, clamp_i16, hull_closest_point, team_to_wire, weapon_slot};
+use super::{
+    NativeVehicleGameHost, ServerVehicle, clamp_i16, hull_closest_point, team_to_wire, weapon_slot,
+};
 use crate::game_abi::HostCombatEvent;
 use crate::interest::EntityTeam;
 
@@ -196,6 +198,35 @@ fn segment_distance(a: Vec3, b: Vec3, point: Vec3) -> (f32, f32) {
     (t, (a + ab * t).distance(point))
 }
 
+/// Damage scaling applied to explosive blasts against `v`, keeping built-in `tank` and
+/// `transport_truck` bit-identical while applying `[health.damage_multipliers]` to custom
+/// data-driven vehicles (#168).
+fn vehicle_explosive_damage_scale(v: &ServerVehicle, blast: &Blast, is_direct: bool) -> f32 {
+    if v.def_id == VehicleDefId::TANK {
+        return if is_direct {
+            1.0
+        } else {
+            blast.tank_splash_scale
+        };
+    }
+    if v.def_id == VehicleDefId::TRANSPORT_TRUCK {
+        return 1.0;
+    }
+    let m = &v.spec.damage_multipliers;
+    if is_direct {
+        return m.anti_tank.max(0.0);
+    }
+    let mult = match blast.cause.mod_id {
+        mod_::MOD_PANZERFAUST | mod_::MOD_BAZOOKA => m.anti_tank,
+        mod_::MOD_SATCHEL => m.satchel,
+        mod_::MOD_LANDMINE => m.landmine,
+        mod_::MOD_AIRSTRIKE => m.airstrike,
+        mod_::MOD_ARTY => m.artillery,
+        _ => m.explosive,
+    };
+    mult.max(0.0)
+}
+
 impl NativeVehicleGameHost {
     /// `G_Damage` for a player: spawn protection, health, `P_DamageFeedback` (view kick and
     /// directional blood from `from`) and, when it kills, `player_die` plus an obituary.
@@ -310,7 +341,8 @@ impl NativeVehicleGameHost {
             if let Some(seat) = p.seat
                 && let Some(v) = self.vehicle_by_entity(seat.vehicle_entity_num)
             {
-                let exposed = vehicle_spec(v.move_state.vehicle_type)
+                let exposed = v
+                    .spec
                     .seats
                     .get(usize::from(seat.seat_index))
                     .is_some_and(|s| s.exposed);
@@ -339,7 +371,8 @@ impl NativeVehicleGameHost {
                 continue;
             }
             if blast.direct_vehicle == Some(v.entity_num) {
-                let dmg = blast.damage.round() as i32;
+                let scale = vehicle_explosive_damage_scale(v, &blast, true);
+                let dmg = (blast.damage * scale).round() as i32;
                 if dmg > 0 {
                     vehicle_hits.push((v.entity_num, dmg));
                 }
@@ -367,11 +400,7 @@ impl NativeVehicleGameHost {
                     continue;
                 }
             }
-            let scale = if v.move_state.vehicle_type == VehicleType::Tank {
-                blast.tank_splash_scale
-            } else {
-                1.0
-            };
+            let scale = vehicle_explosive_damage_scale(v, &blast, false);
             let dmg = (blast.damage * (1.0 - dist / radius) * scale) as i32;
             if dmg > 0 {
                 vehicle_hits.push((v.entity_num, dmg));

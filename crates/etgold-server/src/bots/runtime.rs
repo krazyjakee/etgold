@@ -32,7 +32,7 @@ use etgold_physics::{
     CollisionWorld, ENTITYNUM_NONE, EntityFlags, HOLDBREATHTIME, MASK_SHOT, MASK_WATER,
     MAX_SPRINT_TIME, PERS_TEAM, PW_ADRENALINE, PmFlags, PmType, STAT_AIRLEFT, STAT_HEALTH,
     STAT_PLAYER_CLASS, STAT_SPRINTTIME, SURF_NOIMPACT, SeatRole, WeaponState, owns_weapon,
-    vehicle_spec, weapon_entry,
+    weapon_entry,
 };
 use etgold_vfs::Vfs;
 use glam::Vec3;
@@ -81,7 +81,7 @@ use super::vehicles::{
     AntiArmorDecision, BotVehicleSnapshot, TRUCK_DISMOUNT_DIST, VehicleDriverState,
     compute_tank_cannon_aim, compute_tank_top_mg_aim, evaluate_infantry_vs_vehicle,
     find_vehicle_repair_directive, select_vehicle_to_board, should_bail_out, step_vehicle_driver,
-    vehicle_path_filter,
+    vehicle_path_filter_for_spec,
 };
 use super::{BotManager, BotTickInput};
 use crate::interest::EntityTeam;
@@ -1400,7 +1400,7 @@ impl BotRuntime {
                                 .iter()
                                 .find(|v| v.entity_num == seat.vehicle_entity_num)
                         {
-                            vehicle_path_filter(agent_team, veh.vehicle_type)
+                            vehicle_path_filter_for_spec(agent_team, &veh.spec)
                         } else {
                             PathFilter::infantry(agent_team, disguised)
                         };
@@ -2043,8 +2043,9 @@ impl BotRuntime {
         ctx: &BotWorldContext<'_>,
     ) -> BotStepAction {
         let difficulty = self.manager.config.difficulty;
-        let spec = vehicle_spec(vehicle.vehicle_type);
-        let role = spec.seats.get(usize::from(seat.seat_index)).map(|s| s.role);
+        let spec = &vehicle.spec;
+        let seat_spec = spec.seats.get(usize::from(seat.seat_index));
+        let role = seat_spec.map(|s| s.role);
 
         let (best_target, bailout_reason) = {
             let brain = self.brains.entry(slot).or_default();
@@ -2173,9 +2174,14 @@ impl BotRuntime {
                         cmd.buttons |= buttons::BUTTON_ATTACK;
                     }
                 } else {
+                    let idle_yaw = if spec.turret_slew_deg_per_sec > 0.0 {
+                        vehicle.move_state.turret_yaw
+                    } else {
+                        vehicle.move_state.hull_angles.y
+                    };
                     cmd.set_view_angles(
                         -obs.delta_angles.x,
-                        vehicle.move_state.turret_yaw - obs.delta_angles.y,
+                        idle_yaw - obs.delta_angles.y,
                         -obs.delta_angles.z,
                     );
                 }
@@ -2191,12 +2197,15 @@ impl BotRuntime {
                     weapon: obs.weapon,
                     ..UserCmd::default()
                 };
+                let can_fire_personal = seat_spec.is_some_and(|s| s.can_fire_personal_weapon);
                 let dist_to_goal = vehicle.move_state.origin.distance(final_goal);
                 if dist_to_goal <= TRUCK_DISMOUNT_DIST
                     && vehicle.move_state.velocity.length() < 80.0
                 {
                     cmd.buttons |= buttons::BUTTON_ACTIVATE;
-                } else if let Some(target) = best_target.filter(|t| t.currently_visible) {
+                } else if can_fire_personal
+                    && let Some(target) = best_target.filter(|t| t.currently_visible)
+                {
                     let eye = obs.origin + Vec3::new(0.0, 0.0, obs.posture.eye_height());
                     let brain = self.brains.entry(slot).or_default();
                     let aim = brain.aim.update(
