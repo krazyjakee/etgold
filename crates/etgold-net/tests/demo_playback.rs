@@ -107,7 +107,7 @@ fn snapshots(events: &[ClientEvent]) -> Vec<&Snapshot> {
     events
         .iter()
         .filter_map(|e| match e {
-            ClientEvent::Snapshot(s) => Some(s),
+            ClientEvent::Snapshot(s) => Some(s.as_ref()),
             _ => None,
         })
         .collect()

@@ -1,6 +1,8 @@
 //! Reliable server command handling in the cgame: `Cmd_TokenizeString`-compatible
 //! argument parsing, reassembled `bcs` configstrings and `map_restart`.
 
+use std::sync::Arc;
+
 use etgold_cgame::{CGameChatMessage, CGameModule, CGameRuntime, HudAlertChannel};
 use etgold_net::{ServerCommandFilter, Snapshot, UserCmd};
 
@@ -73,12 +75,12 @@ fn map_restart_leaves_no_stale_prediction_commands() {
             ..UserCmd::default()
         });
     }
-    rt.on_snapshot(Snapshot {
+    rt.on_snapshot(Arc::new(Snapshot {
         server_time: 160,
         message_num: 1,
         valid: true,
         ..Snapshot::default()
-    })
+    }))
     .expect("snapshot accepted");
     assert_eq!(rt.prediction.current_cmd_number(), 10);
 

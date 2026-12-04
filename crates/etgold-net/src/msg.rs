@@ -9,7 +9,7 @@
 //!   - Remaining byte-aligned bits (`8`, `16`, `24`, `32`): Huffman-coded per byte via [`msg_huffman_codec`].
 
 use crate::error::NetError;
-use crate::huffman::{StaticHuffCodec, get_bit, msg_huffman_codec};
+use crate::huffman::{StaticHuffCodec, msg_huffman_codec};
 
 /// Maximum `MSG_ReadString` / `MSG_WriteString` length (`MAX_STRING_CHARS`).
 pub const MAX_STRING_CHARS: usize = 1024;
@@ -431,6 +431,31 @@ impl<'a> MsgReader<'a> {
         }
     }
 
+    /// Read a single bit (`false` = 0, `true` = 1) in bitstream mode (`MSG_ReadBits(msg, 1)`).
+    ///
+    /// Bit- and error-identical to `read_bits(1)` without width validation, signedness checks, or
+    /// loop overhead on hot delta-decompression paths (#129).
+    #[inline]
+    pub fn read_bit(&mut self) -> Result<bool, NetError> {
+        if self.readcount > self.data.len() {
+            return Err(NetError::UnexpectedEof("read past end of message"));
+        }
+        if self.oob {
+            return Err(NetError::InvalidBitCount(1));
+        }
+        let pos = self.bit;
+        let max_bits = self.data.len() << 3;
+        if pos >= max_bits {
+            self.readcount = self.data.len() + 1;
+            return Err(NetError::UnexpectedEof("bitstream raw bits past EOF"));
+        }
+        let bit = ((self.data[pos >> 3] >> (pos & 7)) & 1) != 0;
+        let end = pos + 1;
+        self.bit = end;
+        self.readcount = (end >> 3) + 1;
+        Ok(bit)
+    }
+
     /// Read `bits` bits (`MSG_ReadBits`).
     ///
     /// - `bits == 0` reads 32 bits (IEEE 754 float bit pattern).
@@ -495,14 +520,25 @@ impl<'a> MsgReader<'a> {
 
             if (rem_bits & 7) != 0 {
                 nbits = rem_bits & 7;
-                if self.bit + nbits > max_bits {
+                let pos = self.bit;
+                let end = pos.saturating_add(nbits);
+                if end > max_bits {
                     self.readcount = self.data.len() + 1;
                     return Err(NetError::UnexpectedEof("bitstream raw bits past EOF"));
                 }
-                for i in 0..nbits {
-                    let b = u32::from(get_bit(self.data, &mut self.bit));
-                    value |= b << i;
-                }
+                // Read all `nbits` (1..=7) LSB-first in one 2-byte little-endian peek + shift +
+                // mask instead of looping bit-by-bit (#129).
+                let byte_idx = pos >> 3;
+                let bit_idx = pos & 7;
+                let lo = u16::from(self.data[byte_idx]);
+                let hi = if bit_idx + nbits > 8 {
+                    u16::from(self.data[byte_idx + 1])
+                } else {
+                    0
+                };
+                let raw = (lo | (hi << 8)) >> bit_idx;
+                value = u32::from(raw) & ((1u32 << nbits) - 1);
+                self.bit = end;
                 rem_bits -= nbits;
             }
 
@@ -554,6 +590,14 @@ impl<'a> MsgReader<'a> {
     /// Read a 32-bit IEEE 754 float (`MSG_ReadFloat`).
     pub fn read_float(&mut self) -> Result<f32, NetError> {
         Ok(f32::from_bits(self.read_bits(32)? as u32))
+    }
+
+    /// Read `dst.len()` raw bytes directly into `dst` without heap allocation (`MSG_ReadData`).
+    pub fn read_data_into(&mut self, dst: &mut [u8]) -> Result<(), NetError> {
+        for slot in dst.iter_mut() {
+            *slot = self.read_byte()?;
+        }
+        Ok(())
     }
 
     /// Read `len` raw bytes (`MSG_ReadData`).
@@ -650,7 +694,7 @@ impl<'a> MsgReader<'a> {
 
     /// Read a keyed delta integer (`MSG_ReadDeltaKey`).
     pub fn read_delta_key(&mut self, key: i32, old_val: i32, bits: i32) -> Result<i32, NetError> {
-        if self.read_bits(1)? != 0 {
+        if self.read_bit()? {
             // Read the scrambled bits unsigned, un-XOR, and only then sign-extend: extending
             // first would smear the key's top bit across the result for negative widths.
             let unsigned_bits = if bits < 0 {
@@ -683,7 +727,7 @@ impl<'a> MsgReader<'a> {
 
     /// Read a keyed delta float (`MSG_ReadDeltaKeyFloat`).
     pub fn read_delta_key_float(&mut self, key: i32, old_val: f32) -> Result<f32, NetError> {
-        if self.read_bits(1)? != 0 {
+        if self.read_bit()? {
             let raw = self.read_bits(32)? ^ key;
             Ok(f32::from_bits(raw as u32))
         } else {
@@ -1031,6 +1075,114 @@ mod tests {
         assert!(matches!(
             oob.write_bit(true),
             Err(NetError::InvalidBitCount(1))
+        ));
+    }
+
+    #[test]
+    fn read_bit_and_fast_small_bit_peek_match_bit_by_bit_across_offsets_signs_and_eof() {
+        use crate::huffman::get_bit;
+
+        // Deterministic multi-byte pattern spanning byte boundaries with mixed 0/1 nibbles.
+        let raw_bytes: [u8; 6] = [0xA5, 0x3C, 0xF0, 0x0F, 0x96, 0x5A];
+
+        // 1. Sweep every starting bit offset 0..16 and width 1..=7 (both unsigned & negative
+        //    sign-extended), comparing fast `read_bits` against bit-by-bit `get_bit`.
+        for lead_bits in 0..16usize {
+            for nbits in 1..=7i32 {
+                // Unsigned parity.
+                let mut r_fast = MsgReader::new(&raw_bytes);
+                let mut ref_bit = 0usize;
+                for _ in 0..lead_bits {
+                    let expected = get_bit(&raw_bytes, &mut ref_bit) != 0;
+                    assert_eq!(r_fast.read_bit().unwrap(), expected);
+                }
+                let got_u = r_fast.read_bits(nbits).unwrap();
+                let mut expected_u = 0u32;
+                for i in 0..(nbits as usize) {
+                    expected_u |= u32::from(get_bit(&raw_bytes, &mut ref_bit)) << i;
+                }
+                assert_eq!(
+                    got_u, expected_u as i32,
+                    "unsigned mismatch at lead_bits={lead_bits}, nbits={nbits}"
+                );
+                assert_eq!(r_fast.bit_pos(), ref_bit);
+
+                // Negative (sign-extended) parity.
+                let mut r_signed = MsgReader::new(&raw_bytes);
+                for _ in 0..lead_bits {
+                    let _ = r_signed.read_bit().unwrap();
+                }
+                let got_s = r_signed.read_bits(-nbits).unwrap();
+                let sign_bit = 1u32 << ((nbits as usize) - 1);
+                let expected_s = if (expected_u & sign_bit) != 0 {
+                    (expected_u | !((1u32 << (nbits as usize)) - 1)) as i32
+                } else {
+                    expected_u as i32
+                };
+                assert_eq!(
+                    got_s, expected_s,
+                    "signed mismatch at lead_bits={lead_bits}, nbits={nbits}"
+                );
+            }
+        }
+
+        // 2. Exact end-of-buffer boundary: reading the final bits of a 1-byte buffer must not
+        //    index past `data.len()`, and the next read must return UnexpectedEof.
+        let one_byte = [0b1011_0101u8];
+        let mut r_edge = MsgReader::new(&one_byte);
+        assert_eq!(r_edge.read_bits(3).unwrap(), 0b101);
+        assert_eq!(r_edge.read_bits(5).unwrap(), 0b10110);
+        assert!(r_edge.is_eof());
+        assert!(matches!(r_edge.read_bit(), Err(NetError::UnexpectedEof(_))));
+        assert!(matches!(
+            r_edge.read_bits(1),
+            Err(NetError::UnexpectedEof(_))
+        ));
+
+        // 3. Partial truncation: only 3 bits remain, requesting 4 bits must error and set EOF.
+        let mut r_trunc = MsgReader::new(&one_byte);
+        assert_eq!(r_trunc.read_bits(5).unwrap(), 0b1_0101);
+        assert!(matches!(
+            r_trunc.read_bits(4),
+            Err(NetError::UnexpectedEof(_))
+        ));
+        assert!(r_trunc.is_eof());
+
+        // 4. OOB reader rejects `read_bit` with InvalidBitCount(1), matching `read_bits(1)`.
+        let mut oob = MsgReader::new_oob(&raw_bytes);
+        assert!(matches!(oob.read_bit(), Err(NetError::InvalidBitCount(1))));
+        assert!(matches!(
+            oob.read_bits(1),
+            Err(NetError::InvalidBitCount(1))
+        ));
+    }
+
+    #[test]
+    fn read_data_into_matches_read_data_and_reports_truncation() {
+        let payload = [0xDEu8, 0xAD, 0xBE, 0xEF, 0x12, 0x34, 0x56];
+        let mut w = MsgWriter::new(64);
+        w.write_bit(true).unwrap();
+        w.write_data(&payload).unwrap();
+        let wire = w.into_bytes();
+
+        let mut r_vec = MsgReader::new(&wire);
+        assert!(r_vec.read_bit().unwrap());
+        let expected = r_vec.read_data(payload.len()).unwrap();
+
+        let mut r_buf = MsgReader::new(&wire);
+        assert!(r_buf.read_bit().unwrap());
+        let mut dst = [0u8; 7];
+        r_buf.read_data_into(&mut dst).unwrap();
+        assert_eq!(dst.as_slice(), expected.as_slice());
+        assert_eq!(dst, payload);
+
+        // Truncated buffer returns UnexpectedEof.
+        let mut r_short = MsgReader::new(&wire[..wire.len() - 2]);
+        let _ = r_short.read_bit().unwrap();
+        let mut short_dst = [0u8; 7];
+        assert!(matches!(
+            r_short.read_data_into(&mut short_dst),
+            Err(NetError::UnexpectedEof(_))
         ));
     }
 }

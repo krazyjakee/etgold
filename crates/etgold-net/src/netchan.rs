@@ -79,7 +79,7 @@ pub struct Netchan {
     pub fragment_sequence: i32,
     /// Number of bytes currently accumulated in [`Self::fragment_buffer`].
     pub fragment_length: usize,
-    /// Reassembly buffer supporting messages up to [`MAX_MSGLEN`] (32 KiB).
+    /// Reassembly buffer allocated lazily on fragmented packets (up to [`MAX_MSGLEN`], 32 KiB).
     pub fragment_buffer: Vec<u8>,
 
     /// Whether outgoing fragments remain queued in [`Self::unsent_buffer`].
@@ -104,7 +104,7 @@ impl Netchan {
             qport,
             fragment_sequence: 0,
             fragment_length: 0,
-            fragment_buffer: vec![0u8; MAX_MSGLEN],
+            fragment_buffer: Vec::new(),
             unsent_fragments: false,
             unsent_fragment_start: 0,
             unsent_length: 0,
@@ -308,6 +308,7 @@ impl Netchan {
             if sequence != self.fragment_sequence {
                 self.fragment_sequence = sequence;
                 self.fragment_length = 0;
+                self.fragment_buffer.clear();
             }
 
             // Missing intermediate fragment: keep what we have so far and wait.
@@ -315,18 +316,18 @@ impl Netchan {
                 return Ok(None);
             }
 
-            if cursor + fragment_len > datagram.len()
-                || self.fragment_length + fragment_len > self.fragment_buffer.len()
-            {
+            let new_len = self.fragment_length.saturating_add(fragment_len);
+            if cursor + fragment_len > datagram.len() || new_len > MAX_MSGLEN {
                 return Err(NetError::InvalidNetchan(format!(
                     "illegal fragment length {fragment_len} at offset {}",
                     self.fragment_length
                 )));
             }
 
-            self.fragment_buffer[self.fragment_length..self.fragment_length + fragment_len]
-                .copy_from_slice(&datagram[cursor..cursor + fragment_len]);
-            self.fragment_length += fragment_len;
+            self.fragment_buffer.truncate(self.fragment_length);
+            self.fragment_buffer
+                .extend_from_slice(&datagram[cursor..cursor + fragment_len]);
+            self.fragment_length = new_len;
 
             if fragment_len == FRAGMENT_SIZE {
                 return Ok(None);
@@ -335,6 +336,10 @@ impl Netchan {
             out.clear();
             out.extend_from_slice(&self.fragment_buffer[..self.fragment_length]);
             self.fragment_length = 0;
+            self.fragment_buffer.clear();
+            if self.fragment_buffer.capacity() > UNSENT_BUFFER_SHRINK_THRESHOLD {
+                self.fragment_buffer.shrink_to(0);
+            }
             self.incoming_sequence = sequence;
             return Ok(Some(NetchanHeader {
                 sequence,
@@ -970,5 +975,57 @@ mod tests {
         assert_eq!(rx_buf, small_frag);
         assert!(server.unsent_buffer.capacity() <= UNSENT_BUFFER_SHRINK_THRESHOLD);
         assert!(server.unsent_buffer.capacity() >= small_frag.len());
+    }
+
+    #[test]
+    fn fragment_buffer_allocates_lazily_and_shrinks_after_large_reassembly() {
+        let mut server = Netchan::new(NetSource::Server, 0);
+        let mut client = Netchan::new_client(27962);
+        assert_eq!(server.fragment_buffer.capacity(), 0);
+        assert_eq!(client.fragment_buffer.capacity(), 0);
+
+        let mut tx_buf = Vec::with_capacity(MAX_PACKETLEN);
+        let mut rx_buf = Vec::with_capacity(MAX_MSGLEN);
+
+        // Unfragmented packets never allocate `fragment_buffer`.
+        let small = b"steady-state clc_move packet";
+        assert!(!client.transmit_into(small, &mut tx_buf).unwrap());
+        let hdr = server
+            .process_into(&tx_buf, &mut rx_buf)
+            .unwrap()
+            .expect("unfragmented packet");
+        assert_eq!(hdr.sequence, 1);
+        assert_eq!(rx_buf.as_slice(), small.as_slice());
+        assert_eq!(server.fragment_buffer.capacity(), 0);
+
+        // Large 24 KiB fragmented burst allocates lazily, reassembles bit-exact, then shrinks.
+        let big: Vec<u8> = (0..24_576).map(|i| ((i * 29 + 7) & 0xff) as u8).collect();
+        assert!(server.transmit_into(&big, &mut tx_buf).unwrap());
+        let mut completed = client.process_into(&tx_buf, &mut rx_buf).unwrap();
+        assert!(client.fragment_buffer.capacity() >= FRAGMENT_SIZE);
+        while server.unsent_fragments {
+            assert!(completed.is_none());
+            assert!(server.transmit_next_fragment_into(&mut tx_buf));
+            completed = client.process_into(&tx_buf, &mut rx_buf).unwrap();
+        }
+        assert!(completed.is_some());
+        assert_eq!(rx_buf, big);
+        assert_eq!(client.fragment_length, 0);
+        assert_eq!(client.fragment_buffer.len(), 0);
+        assert_eq!(client.fragment_buffer.capacity(), 0);
+
+        // Exact multiple of FRAGMENT_SIZE (trailing 0-byte fragment) also reassembles cleanly.
+        let exact_mult: Vec<u8> = (0..FRAGMENT_SIZE * 3)
+            .map(|i| ((i * 11 + 5) & 0xff) as u8)
+            .collect();
+        let dgrams = server.transmit_all(&exact_mult).unwrap();
+        assert_eq!(dgrams.len(), 4);
+        let mut out = None;
+        for d in &dgrams {
+            out = client.process_into(d, &mut rx_buf).unwrap();
+        }
+        assert!(out.is_some());
+        assert_eq!(rx_buf, exact_mult);
+        assert_eq!(client.fragment_buffer.capacity(), 0);
     }
 }

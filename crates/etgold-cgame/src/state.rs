@@ -980,14 +980,18 @@ impl CGameModule for CGameRuntime {
         Ok(out)
     }
 
-    fn on_snapshot(&mut self, mut snapshot: Snapshot) -> Result<(), CGameError> {
+    fn on_snapshot(&mut self, mut snapshot: Arc<Snapshot>) -> Result<(), CGameError> {
         if !snapshot.valid {
             return Err(CGameError::InvalidSnapshot(
                 "attempted to ingest invalid snapshot".to_owned(),
             ));
         }
         // Everything downstream works in ET:Legacy numbering and stats layout.
-        normalize_snapshot(&mut snapshot, self.state.game_profile);
+        // Only copy-on-write via `Arc::make_mut` when normalizing vanilla `etmain` snapshots;
+        // ET:Legacy / Native profiles share the decoded `Arc<Snapshot>` directly (#129).
+        if !self.state.game_profile.is_legacy() {
+            normalize_snapshot(Arc::make_mut(&mut snapshot), self.state.game_profile);
+        }
         self.interpolator.push_snapshot(snapshot);
         self.prediction.invalidate_mover_cache();
         Ok(())

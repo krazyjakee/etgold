@@ -69,7 +69,7 @@ fn entity_loop_sound_emits_looping_tracks_motion_and_stops_when_cleared_or_gone(
         ],
         ..Snapshot::default()
     };
-    rt.on_snapshot(snap1).expect("snap1");
+    rt.on_snapshot(Arc::new(snap1)).expect("snap1");
     let out1 = rt
         .tick_frame(
             &clipmap,
@@ -125,7 +125,7 @@ fn entity_loop_sound_emits_looping_tracks_motion_and_stops_when_cleared_or_gone(
         ],
         ..Snapshot::default()
     };
-    rt.on_snapshot(snap2).expect("snap2");
+    rt.on_snapshot(Arc::new(snap2)).expect("snap2");
     let out2 = rt
         .tick_frame(
             &clipmap,
@@ -160,7 +160,7 @@ fn entity_loop_sound_emits_looping_tracks_motion_and_stops_when_cleared_or_gone(
         entities: Vec::new(),
         ..Snapshot::default()
     };
-    rt.on_snapshot(snap3).expect("snap3");
+    rt.on_snapshot(Arc::new(snap3)).expect("snap3");
     let out3 = rt
         .tick_frame(
             &clipmap,
@@ -199,13 +199,13 @@ fn frame_with_event(
         ps.events[((seq - 1) & 3) as usize] = event.as_raw();
     }
     tweak(&mut ps);
-    rt.on_snapshot(Snapshot {
+    rt.on_snapshot(Arc::new(Snapshot {
         server_time: 1000 + seq * 50,
         message_num: seq + 1,
         valid: true,
         player_state: ps,
         ..Snapshot::default()
-    })
+    }))
     .unwrap();
     rt.tick_frame(
         &ClipMap::empty(),
@@ -446,7 +446,7 @@ fn weap_ready_firing_and_missile_loops_emit_and_transition() {
         entities: vec![rocket, early_rn, other_player],
         ..Snapshot::default()
     };
-    rt.on_snapshot(snap1).expect("snap1");
+    rt.on_snapshot(Arc::new(snap1)).expect("snap1");
     let out1 = rt
         .tick_frame(
             &clipmap,
@@ -502,7 +502,7 @@ fn weap_ready_firing_and_missile_loops_emit_and_transition() {
         entities: vec![early_rn, other_player],
         ..Snapshot::default()
     };
-    rt.on_snapshot(snap2).expect("snap2");
+    rt.on_snapshot(Arc::new(snap2)).expect("snap2");
     let out2 = rt
         .tick_frame(
             &clipmap,
@@ -555,13 +555,13 @@ fn artillery_parm_skips_recoil_and_batched_switch_preserves_weapon() {
         event_sequence: 1,
         ..PlayerState::default()
     };
-    rt.on_snapshot(Snapshot {
+    rt.on_snapshot(Arc::new(Snapshot {
         server_time: 1000,
         message_num: 1,
         valid: true,
         player_state: ps.clone(),
         ..Snapshot::default()
-    })
+    }))
     .expect("prime");
     let _ = rt
         .tick_frame(
@@ -578,13 +578,13 @@ fn artillery_parm_skips_recoil_and_batched_switch_preserves_weapon() {
     ps.events[1 & 3] = EntityEvent::FireWeapon.as_raw();
     ps.event_parms[1 & 3] = 1;
     ps.event_sequence = 2;
-    rt.on_snapshot(Snapshot {
+    rt.on_snapshot(Arc::new(Snapshot {
         server_time: 1050,
         message_num: 2,
         valid: true,
         player_state: ps.clone(),
         ..Snapshot::default()
-    })
+    }))
     .expect("arty snap");
     let arty_out = rt
         .tick_frame(
@@ -607,13 +607,13 @@ fn artillery_parm_skips_recoil_and_batched_switch_preserves_weapon() {
     ps.events[3 & 3] = EntityEvent::ChangeWeapon.as_raw();
     ps.event_parms[3 & 3] = 0;
     ps.event_sequence = 4;
-    rt.on_snapshot(Snapshot {
+    rt.on_snapshot(Arc::new(Snapshot {
         server_time: 1100,
         message_num: 3,
         valid: true,
         player_state: ps,
         ..Snapshot::default()
-    })
+    }))
     .expect("batched snap");
     let batched_out = rt
         .tick_frame(
@@ -667,14 +667,14 @@ fn satchel_charge_origin_tracks_viewed_client_locally_and_while_spectating() {
     };
     followed_satchel.pos.tr_base = Vec3::new(500.0, -100.0, 16.0);
 
-    rt.on_snapshot(Snapshot {
+    rt.on_snapshot(Arc::new(Snapshot {
         server_time: 2000,
         message_num: 1,
         valid: true,
         player_state: ps.clone(),
         entities: vec![foreign_satchel, followed_satchel],
         ..Snapshot::default()
-    })
+    }))
     .expect("snap");
     rt.tick_frame(
         &clipmap,
@@ -690,14 +690,14 @@ fn satchel_charge_origin_tracks_viewed_client_locally_and_while_spectating() {
     );
 
     // Once the satchel leaves the snapshot (detonated/defused), origin clears.
-    rt.on_snapshot(Snapshot {
+    rt.on_snapshot(Arc::new(Snapshot {
         server_time: 2050,
         message_num: 2,
         valid: true,
         player_state: ps,
         entities: vec![],
         ..Snapshot::default()
-    })
+    }))
     .expect("snap 2");
     rt.tick_frame(
         &clipmap,
@@ -730,14 +730,14 @@ fn player_revive_event_updates_cgame_state_last_revive_time() {
         event_parm: 5,
         ..etgold_net::EntityState::default()
     };
-    rt.on_snapshot(Snapshot {
+    rt.on_snapshot(Arc::new(Snapshot {
         server_time: 3100,
         message_num: 1,
         valid: true,
         player_state: ps,
         entities: vec![revive_ent],
         ..Snapshot::default()
-    })
+    }))
     .expect("revive snap");
     rt.tick_frame(
         &clipmap,
@@ -906,14 +906,14 @@ fn tick_frame_into_reuses_buffers_and_shares_arc_paths_across_frames() {
         ..PlayerState::default()
     };
     ps.stats[0] = 100;
-    rt.on_snapshot(Snapshot {
+    rt.on_snapshot(Arc::new(Snapshot {
         server_time: 1000,
         message_num: 1,
         valid: true,
         player_state: ps,
         entities: vec![prop],
         ..Snapshot::default()
-    })
+    }))
     .expect("snap");
 
     let clipmap = ClipMap::empty();
@@ -1076,14 +1076,14 @@ fn frame_entity_lookups_handle_sorted_and_unsorted_slices_and_multi_crew_vehicle
         ..PlayerState::default()
     };
     ps.stats[0] = 100;
-    rt.on_snapshot(Snapshot {
+    rt.on_snapshot(Arc::new(Snapshot {
         server_time: 1000,
         message_num: 1,
         valid: true,
         player_state: ps,
         entities: vec![crew(3, 0), crew(4, 1), tank_es],
         ..Snapshot::default()
-    })
+    }))
     .expect("snap");
 
     let mut out = CGameOutput::new();

@@ -20,7 +20,6 @@
 //! snapshot before the clip).
 
 use std::path::Path;
-use std::sync::Arc;
 
 use etgold_cvar::CmdArgs;
 
@@ -162,7 +161,7 @@ impl Cursor {
                 SharedServerEvent::Download(dl) => out.push(ClientEvent::Download(dl)),
                 SharedServerEvent::Snapshot(snap) => {
                     self.on_snapshot(&snap);
-                    out.push(ClientEvent::Snapshot(Arc::unwrap_or_clone(snap)));
+                    out.push(ClientEvent::Snapshot(snap));
                 }
             }
         }
@@ -209,8 +208,8 @@ impl Cursor {
             gs.server_command_sequence = self.server_command_sequence;
             out.push(ClientEvent::Gamestate(gs));
         }
-        if let Some(snap) = self.history.get(self.snap_message_num) {
-            out.push(ClientEvent::Snapshot(snap.clone()));
+        if let Some(snap) = self.history.get_arc(self.snap_message_num) {
+            out.push(ClientEvent::Snapshot(snap));
         }
         out
     }

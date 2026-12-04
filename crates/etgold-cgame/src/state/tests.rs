@@ -102,7 +102,7 @@ fn cgame_runtime_lifecycle_decodes_gamestate_votes_fireteams_and_runs_frame() {
         ..Snapshot::default()
     };
     snap.player_state.stats[0] = 100; // alive: first-person view with a viewmodel
-    rt.on_snapshot(snap).expect("snapshot accepted");
+    rt.on_snapshot(Arc::new(snap)).expect("snapshot accepted");
 
     let frame_out = rt
         .frame(
@@ -274,7 +274,7 @@ fn touching_an_objective_trigger_prints_you_are_near() {
         let mut snap = snapshot(x);
         snap.message_num = message_num;
         snap.server_time = 1000 + message_num * 50;
-        rt.on_snapshot(snap).expect("snapshot");
+        rt.on_snapshot(Arc::new(snap)).expect("snapshot");
         let out = rt
             .tick_frame(
                 &clipmap,
@@ -329,13 +329,13 @@ fn game_profile_follows_the_server_and_converts_snapshots_and_usercmds() {
     ps.stats[0] = 100;
     ps.stats[5] = 0; // vanilla STAT_PLAYER_CLASS = PC_SOLDIER
     ps.stats[8] = 0; // vanilla STAT_XP
-    rt.on_snapshot(Snapshot {
+    rt.on_snapshot(Arc::new(Snapshot {
         server_time: 1000,
         message_num: 1,
         valid: true,
         player_state: ps,
         ..Snapshot::default()
-    })
+    }))
     .unwrap();
     let snap_ps = &rt.interpolator.snap().unwrap().player_state;
     assert_eq!(snap_ps.weapon, 30);
@@ -396,13 +396,13 @@ fn forced_set_mg_drop_moves_weapon_select_along() {
     ps.weapons[0] = 1 << 30;
     ps.weapons[1] = 1 << (47 - 32);
     ps.ammoclip[30] = 150;
-    rt.on_snapshot(Snapshot {
+    rt.on_snapshot(Arc::new(Snapshot {
         server_time: 1000,
         message_num: 1,
         valid: true,
         player_state: ps,
         ..Snapshot::default()
-    })
+    }))
     .unwrap();
     rt.weapon_selection.weapon_select = 47;
     rt.push_usercmd(UserCmd {
@@ -539,7 +539,7 @@ fn scripted_dlights_screen_fade_and_target_effect_run_and_reset() {
         ..Snapshot::default()
     };
     snap.player_state.stats[0] = 100;
-    rt.on_snapshot(snap).expect("snapshot accepted");
+    rt.on_snapshot(Arc::new(snap)).expect("snapshot accepted");
     let mut frame = |rt: &mut CGameRuntime, time| {
         rt.frame(
             &mut engine,
@@ -728,13 +728,13 @@ fn auto_triggering_speakers_play_on_chan_item_with_a_random_wait() {
     let clipmap = ClipMap::empty();
     let mut plays = Vec::new();
     for (i, t) in [1000, 1050, 7000].into_iter().enumerate() {
-        rt.on_snapshot(Snapshot {
+        rt.on_snapshot(Arc::new(Snapshot {
             server_time: t,
             message_num: i as i32 + 1,
             valid: true,
             entities: vec![speaker],
             ..Snapshot::default()
-        })
+        }))
         .expect("snap");
         let out = rt
             .tick_frame(
@@ -859,4 +859,60 @@ fn native_client_slots_64_to_127_flow_through_scores_tinfo_and_cast() {
     assert_eq!(state.team_info[&95].health, 92);
     assert_eq!(state.team_info[&95].ping, 41);
     assert_eq!(state.players[&95].ping, 41);
+}
+
+#[test]
+fn on_snapshot_shares_arc_on_legacy_and_copy_on_writes_only_on_etmain() {
+    let mut legacy_rt = CGameRuntime::default();
+    let mut legacy_gs = Gamestate::default();
+    legacy_gs
+        .configstrings
+        .insert(0, r"\gamename\legacy\sv_hostname\Legacy".to_owned());
+    legacy_rt.on_gamestate(&legacy_gs).unwrap();
+    assert!(legacy_rt.game_profile().is_legacy());
+
+    let shared_legacy = Arc::new(Snapshot {
+        server_time: 1000,
+        message_num: 1,
+        valid: true,
+        ..Snapshot::default()
+    });
+    legacy_rt
+        .on_snapshot(Arc::clone(&shared_legacy))
+        .expect("legacy snapshot");
+    let stored_legacy = legacy_rt
+        .interpolator
+        .snap_arc()
+        .expect("interpolator stored arc");
+    assert!(
+        Arc::ptr_eq(&shared_legacy, stored_legacy),
+        "ET:Legacy / Native must share the decoded Arc<Snapshot> without deep cloning"
+    );
+
+    // Vanilla etmain mutates the snapshot via `Arc::make_mut` without modifying the caller's Arc.
+    let mut etmain_rt = CGameRuntime::default();
+    let mut etmain_gs = Gamestate::default();
+    etmain_gs
+        .configstrings
+        .insert(0, r"\gamename\etmain\sv_hostname\Vanilla".to_owned());
+    etmain_rt.on_gamestate(&etmain_gs).unwrap();
+    assert!(!etmain_rt.game_profile().is_legacy());
+
+    let shared_etmain = Arc::new(Snapshot {
+        server_time: 1000,
+        message_num: 1,
+        valid: true,
+        ..Snapshot::default()
+    });
+    etmain_rt
+        .on_snapshot(Arc::clone(&shared_etmain))
+        .expect("etmain snapshot");
+    let stored_etmain = etmain_rt
+        .interpolator
+        .snap_arc()
+        .expect("interpolator stored normalized arc");
+    assert!(
+        !Arc::ptr_eq(&shared_etmain, stored_etmain),
+        "vanilla etmain must copy-on-write so SnapshotHistory retains wire values"
+    );
 }
