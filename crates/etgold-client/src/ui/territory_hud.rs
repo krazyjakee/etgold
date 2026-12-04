@@ -321,7 +321,7 @@ pub const fn should_draw_territory_status(
 }
 
 #[derive(Default)]
-struct TerritoryHudCache {
+pub struct TerritoryHudCache {
     cvar_gen: Option<u64>,
     draw_2d: bool,
     hud_scale: Option<f32>,

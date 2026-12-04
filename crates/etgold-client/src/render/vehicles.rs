@@ -2828,7 +2828,7 @@ mod tests {
 
         let net = VehicleNetState {
             entity_num: 42,
-            vehicle_type: VehicleType::Tank,
+            vehicle_type_id: VehicleType::Tank.to_wire_u8(),
             team_num: 1,
             ..Default::default()
         };

@@ -99,7 +99,7 @@ pub fn perimeter_stake_offsets(radius: f32) -> [Vec3; PERIMETER_STAKE_COUNT] {
     })
 }
 
-struct CapturePointVisualAssets {
+pub struct CapturePointVisualAssets {
     pole_mesh: Handle<Mesh>,
     finial_mesh: Handle<Mesh>,
     base_mesh: Handle<Mesh>,
@@ -162,7 +162,7 @@ impl CapturePointVisualAssets {
     }
 }
 
-struct SpawnedCapturePoint {
+pub struct SpawnedCapturePoint {
     root: Entity,
     banner: Entity,
     origin_et: glam::Vec3,

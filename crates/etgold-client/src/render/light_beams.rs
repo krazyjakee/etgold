@@ -718,8 +718,8 @@ mod tests {
 
         // Frame 1 initializes fog_color on the material and packs fog alpha into MeshTag.
         app.update();
-        let initial_tag = *app.world().get::<MeshTag>(beam).expect("MeshTag");
-        let (lamp0, tip0) = unpack_beam_fog_tag(initial_tag);
+        let initial_tag = app.world().get::<MeshTag>(beam).expect("MeshTag").clone();
+        let (lamp0, tip0) = unpack_beam_fog_tag(initial_tag.clone());
         assert!(lamp0 > 0.0 && tip0 > lamp0, "lamp0={lamp0}, tip0={tip0}");
 
         // Frame 2: moving the camera and spinning the beam updates MeshTag with zero material mutation.
@@ -735,7 +735,7 @@ mod tests {
             !app.world().resource::<MaterialMutated>().0,
             "moving camera and rotating beam must never call Assets<LightBeamMaterial>::get_mut"
         );
-        let moved_tag = *app.world().get::<MeshTag>(beam).expect("MeshTag");
+        let moved_tag = app.world().get::<MeshTag>(beam).expect("MeshTag").clone();
         assert_ne!(
             moved_tag, initial_tag,
             "per-instance MeshTag must reflect the new camera depth"

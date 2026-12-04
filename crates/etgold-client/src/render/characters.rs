@@ -663,7 +663,7 @@ pub(super) enum RigSurfaceMode {
         lod_vert_counts: Vec<usize>,
         lod_meshes: Vec<Handle<Mesh>>,
         lod_tier: usize,
-        pending_material: Option<PendingGpuSurfaceMaterial>,
+        pending_material: Option<Box<PendingGpuSurfaceMaterial>>,
     },
     /// Compact CPU fallback (`Indices::U16`, no `ATTRIBUTE_COLOR` or stale `ATTRIBUTE_TANGENT`)
     /// used when GPU skinning is disabled or a model exceeds `MDM_MAX_GPU_BONES`.

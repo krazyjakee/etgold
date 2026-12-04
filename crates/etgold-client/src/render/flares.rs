@@ -355,7 +355,7 @@ fn quantize_flare_intensity_step(intensity: f32) -> u8 {
 /// so fade transitions never allocate per-flare private materials or mutate
 /// `Assets<StandardMaterial>` every step (#97).
 #[derive(Default)]
-struct FlareFadePalette {
+pub struct FlareFadePalette {
     entries: HashMap<FlareFadeKey, Handle<StandardMaterial>>,
     last_gain_bits: u32,
 }
@@ -1174,7 +1174,7 @@ mod perf_tests {
         app.init_resource::<Time>()
             .init_resource::<RenderCvarState>()
             .insert_resource(MapCollision {
-                clip: Some(empty_clip_map()),
+                clip: Some(empty_clip_map().into()),
             })
             .init_resource::<Assets<StandardMaterial>>()
             .add_systems(Update, update_flares_system);

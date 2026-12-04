@@ -330,6 +330,7 @@ impl RigView {
 
     /// `backlerp` buckets per animation frame: full rate when large on screen, coarser when
     /// small or only casting a shadow into view.
+    #[cfg(test)]
     pub(super) fn backlerp_steps(self) -> u16 {
         self.cadence_tier(false, CharacterAnimLod::Full)
             .backlerp_steps()

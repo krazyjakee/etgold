@@ -906,12 +906,12 @@ mod tests {
         let entities = vec![tank_ent, mover_ent, gunner_ent];
         let mut session = ClientGameSession::default();
         session.cgame.state.tag_parents.insert(75, 200);
-        let interp_index: super::EntityIndexMap = entities
+        let interp_index: super::super::EntityIndexMap = entities
             .iter()
             .enumerate()
             .map(|(i, e)| (e.number, i))
             .collect();
-        let syncs: super::EntityIndexMap = [(200, 0)].into_iter().collect();
+        let syncs: super::super::EntityIndexMap = [(200, 0)].into_iter().collect();
         let ctx = TagAttachCtx {
             render: &render,
             session: &session,

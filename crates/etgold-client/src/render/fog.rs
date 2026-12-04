@@ -786,7 +786,7 @@ fn transitioned_scene_fog(
 /// Cached parsed [`ServerViewLimits`] keyed on the raw `CS_SYSTEMINFO` string so
 /// [`sync_global_fog_system`] never calls `InfoString::parse` every render frame (#104).
 #[derive(Default)]
-struct CachedServerViewLimits {
+pub struct CachedServerViewLimits {
     last_raw: Option<String>,
     limits: ServerViewLimits,
     #[cfg(test)]
