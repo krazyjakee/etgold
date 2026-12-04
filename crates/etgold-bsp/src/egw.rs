@@ -427,7 +427,18 @@ pub struct EgwMaterialRef {
     /// Optional id Tech 3 `SURF_*` flags applied when this material is sampled as a terrain layer.
     #[serde(default)]
     pub surface_flags: u32,
+    /// Optional world size (Quake units) of one texture repeat when this material tiles across
+    /// terrain. `None` keeps the renderer default (about 384 units). Must lie in
+    /// [`MIN_EGW_MATERIAL_UV_WORLD_SIZE`]`..=`[`MAX_EGW_MATERIAL_UV_WORLD_SIZE`]; a 512² texture at
+    /// 256 units matches stock ET's 2 texels per unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv_world_size: Option<f32>,
 }
+
+/// Smallest accepted [`EgwMaterialRef::uv_world_size`] (Quake units per texture repeat).
+pub const MIN_EGW_MATERIAL_UV_WORLD_SIZE: f32 = 32.0;
+/// Largest accepted [`EgwMaterialRef::uv_world_size`] (Quake units per texture repeat).
+pub const MAX_EGW_MATERIAL_UV_WORLD_SIZE: f32 = 4096.0;
 
 /// Maximum `material_weights` entries per grass layer.
 pub const MAX_EGW_GRASS_MATERIAL_WEIGHTS: usize = 64;
@@ -2376,6 +2387,14 @@ fn validate_material(idx: usize, mat: &EgwMaterialRef) -> Result<(), EgwError> {
     if let Some(p) = &mat.orm_fallback_path {
         validate_vfs_path(Field(base, "orm_fallback_path"), p)?;
     }
+    if let Some(size) = mat.uv_world_size
+        && !(MIN_EGW_MATERIAL_UV_WORLD_SIZE..=MAX_EGW_MATERIAL_UV_WORLD_SIZE).contains(&size)
+    {
+        return Err(EgwError::OutOfBounds(format!(
+            "materials[{idx}].uv_world_size must be finite in \
+             [{MIN_EGW_MATERIAL_UV_WORLD_SIZE}, {MAX_EGW_MATERIAL_UV_WORLD_SIZE}], got {size}"
+        )));
+    }
     Ok(())
 }
 
@@ -2757,6 +2776,7 @@ mod tests {
                 orm_ktx2_path: Some("textures/terrain/grass_orm.ktx2".to_owned()),
                 orm_fallback_path: Some("textures/terrain/grass_orm.png".to_owned()),
                 surface_flags: 0x0008_0000,
+                uv_world_size: None,
             }],
             grass_layers: vec![EgwGrassLayer {
                 min_z: -128.0,
@@ -3112,6 +3132,25 @@ fallback_path = "textures/terrain/grass.tga"
     }
 
     #[test]
+    fn validates_material_uv_world_size_range_and_keeps_old_manifests_loading() {
+        let mut sized = sample_manifest();
+        sized.materials[0].uv_world_size = Some(256.0);
+        assert!(sized.validate().is_ok());
+        for bad in [0.0, 31.0, 4097.0, f32::NAN, f32::INFINITY, -256.0] {
+            let mut m = sample_manifest();
+            m.materials[0].uv_world_size = Some(bad);
+            assert!(matches!(m.validate(), Err(EgwError::OutOfBounds(_))), "{bad}");
+        }
+
+        let toml = "name = \"grass\"\nfallback_path = \"textures/terrain/grass.tga\"\n";
+        let legacy: EgwMaterialRef = toml::from_str(toml).expect("legacy material parses");
+        assert_eq!(legacy.uv_world_size, None);
+        let sized: EgwMaterialRef =
+            toml::from_str(&format!("{toml}uv_world_size = 224.0\n")).expect("sized parses");
+        assert_eq!(sized.uv_world_size, Some(224.0));
+    }
+
+    #[test]
     fn resolves_tile_layer_surface_flags_with_explicit_material_and_fallback_precedence() {
         const GRASS: u32 = 0x0008_0000;
         const GRAVEL: u32 = 0x0010_0000;
@@ -3128,6 +3167,7 @@ fallback_path = "textures/terrain/grass.tga"
                 orm_ktx2_path: None,
                 orm_fallback_path: None,
                 surface_flags: GRASS,
+                uv_world_size: None,
             },
             EgwMaterialRef {
                 name: "rock".to_owned(),
@@ -3138,6 +3178,7 @@ fallback_path = "textures/terrain/grass.tga"
                 orm_ktx2_path: None,
                 orm_fallback_path: None,
                 surface_flags: 0,
+                uv_world_size: None,
             },
             EgwMaterialRef {
                 name: "snow".to_owned(),
@@ -3148,6 +3189,7 @@ fallback_path = "textures/terrain/grass.tga"
                 orm_ktx2_path: None,
                 orm_fallback_path: None,
                 surface_flags: SNOW,
+                uv_world_size: None,
             },
         ];
         manifest.tiles[0].material_layers =

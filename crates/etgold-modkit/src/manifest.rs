@@ -535,6 +535,10 @@ pub struct WorldMaterialSpec {
     /// Optional VFS path to TGA/PNG/JPG fallback normal map texture.
     #[serde(default)]
     pub normal_fallback_path: Option<String>,
+    /// Optional world size (Quake units) of one texture repeat on terrain
+    /// ([`etgold_bsp::EgwMaterialRef::uv_world_size`]; renderer default about 384).
+    #[serde(default)]
+    pub uv_world_size: Option<f32>,
 }
 
 /// `[[world.instances]]` static prop placement in native Z-up Quake units.
@@ -1732,6 +1736,17 @@ fn validate_world_materials(materials: &[WorldMaterialSpec]) -> Result<(), Strin
         ] {
             if let Some(path) = opt {
                 check_pk3_path(path).map_err(|m| at(format!("{field}: {m}")))?;
+            }
+        }
+        if let Some(size) = mat.uv_world_size {
+            let range = etgold_bsp::egw::MIN_EGW_MATERIAL_UV_WORLD_SIZE
+                ..=etgold_bsp::egw::MAX_EGW_MATERIAL_UV_WORLD_SIZE;
+            if !range.contains(&size) {
+                return Err(at(format!(
+                    "uv_world_size {size} must be in [{}, {}] units",
+                    range.start(),
+                    range.end()
+                )));
             }
         }
     }

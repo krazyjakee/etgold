@@ -30,8 +30,18 @@ pub const EGW_TERRAIN_SHADER_SOURCE: &str =
 /// Environment kill switch: `ETGOLD_EGW_TERRAIN_SHADER=0` forces the CPU-baked terrain path.
 pub const EGW_TERRAIN_SHADER_ENV: &str = "ETGOLD_EGW_TERRAIN_SHADER";
 
-/// Weight of the rotated coarse anti-tiling sample mixed into every layer.
+/// Weight of the rotated coarse anti-tiling sample mixed into every layer, reached at
+/// [`EGW_TERRAIN_COARSE_RAMP_END`].
 pub const EGW_TERRAIN_COARSE_MIX: f32 = 0.3;
+
+/// Camera distance (Quake units) where the coarse anti-tiling mix starts ramping in from `0`, so
+/// the ground at eye level shows only the fine tap. Mirrors `EGW_COARSE_RAMP_START` in
+/// `egw_terrain.wgsl`.
+pub const EGW_TERRAIN_COARSE_RAMP_START: f32 = 192.0;
+
+/// Camera distance (Quake units) where the coarse anti-tiling mix reaches
+/// [`EGW_TERRAIN_COARSE_MIX`]. Mirrors `EGW_COARSE_RAMP_END` in `egw_terrain.wgsl`.
+pub const EGW_TERRAIN_COARSE_RAMP_END: f32 = 2048.0;
 
 /// Distance (Quake units) where fine terrain detail starts fading into the coarse anti-tiling tap.
 pub const EGW_TERRAIN_DETAIL_FADE_START: f32 = 5_000.0;
@@ -378,6 +388,16 @@ mod tests {
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn fragment("));
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn egw_layer_normal_grad("));
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn egw_layer_orm_grad("));
+    }
+
+    #[test]
+    fn shader_coarse_ramp_matches_rust_mirror() {
+        let start =
+            format!("const EGW_COARSE_RAMP_START: f32 = {EGW_TERRAIN_COARSE_RAMP_START:.1};");
+        let end = format!("const EGW_COARSE_RAMP_END: f32 = {EGW_TERRAIN_COARSE_RAMP_END:.1};");
+        assert!(EGW_TERRAIN_SHADER_SOURCE.contains(&start), "{start}");
+        assert!(EGW_TERRAIN_SHADER_SOURCE.contains(&end), "{end}");
+        assert!(EGW_TERRAIN_COARSE_RAMP_START < EGW_TERRAIN_COARSE_RAMP_END);
     }
 
     #[test]

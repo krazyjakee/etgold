@@ -845,6 +845,7 @@ pub fn compile_tank_arena() -> Result<CompiledWorld, String> {
                 orm_ktx2_path: None,
                 orm_fallback_path: None,
                 surface_flags: 0,
+                uv_world_size: None,
             },
             EgwMaterialRef {
                 name: "terrain/tank_arena_grass".to_owned(),
@@ -855,6 +856,7 @@ pub fn compile_tank_arena() -> Result<CompiledWorld, String> {
                 orm_ktx2_path: None,
                 orm_fallback_path: None,
                 surface_flags: 0,
+                uv_world_size: None,
             },
         ],
         grass_mask_path: None,
