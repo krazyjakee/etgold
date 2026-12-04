@@ -19,11 +19,12 @@
 //   #195 Foliage sun backlight wrap translucency
 //   #196 Depth-aware water absorption/shoreline foam & underwater caustics
 //
-// Pipeline permutations (`Q3EnhancedKey` in `render/material.rs`):
-// Only `Q3_DISTANCE_CULL` (for non-`Mask` surfaces using `distanceCull`) introduces an extra
-// `discard` shader def so plain opaque walls keep hardware Early-Z. Every other Q3 / Visual Lab
-// feature is selected by uniform control flow (`var<uniform> q3`) to avoid shader compilation
-// stalls and chunk pop-in when opening maps.
+// Pipeline permutations (`Q3EnhancedKey` in `render/material/extension.rs`):
+// `Q3_DISTANCE_CULL` (for non-`Mask` surfaces using `distanceCull`) keeps plain opaque walls
+// `discard`-free for hardware Early-Z; `Q3_WATER`, `Q3_MULTI_LAYER`, `Q3_POM`, and
+// `Q3_FOG_VOLUMES` strip large cold paths (water SSR/waves/foam, multi-stage compositing, POM
+// raymarching, and 8-volume brush fog) from plain single-stage surfaces to cut VGPR pressure.
+// Every other Q3 / Visual Lab feature is selected by uniform control flow (`var<uniform> q3`).
 //
 // Non-deferred prepasses (depth / normal / motion-vector and shadows) use the dedicated minimal
 // `q3_prepass.wgsl` module so Bevy's single-mutex `ShaderCache` never reparses this file for
@@ -62,13 +63,13 @@ import bevy_pbr::render::{
 };
 @if(!PREPASS_PIPELINE && DISTANCE_FOG)
 import bevy_pbr::render::mesh_view_bindings::fog;
-@if(!PREPASS_PIPELINE && VIEW_TRANSMISSION_TEXTURE)
+@if(Q3_WATER && !PREPASS_PIPELINE && VIEW_TRANSMISSION_TEXTURE)
 import bevy_pbr::render::mesh_view_bindings::{
     view_transmission_texture,
     view_transmission_sampler,
 };
 
-@if(!PREPASS_PIPELINE && DEPTH_PREPASS)
+@if(Q3_WATER && !PREPASS_PIPELINE && DEPTH_PREPASS)
 import bevy_pbr::{
     prepass::utils::prepass_depth,
     render::view_transformations::depth_ndc_to_view_z,
@@ -403,6 +404,7 @@ fn q3_fog_image(st: vec2<f32>) -> f32 {
 // ET:Legacy `RB_CalcFogTexCoords` + `RB_FogPass` for the fog volume containing `pos_et`:
 // rgb = fog colour, a = blend alpha (0 outside every volume, or while the viewer is inside the
 // volume: the camera fog of `render/fog.rs` covers that case). CPU mirror: `brush_fog`.
+@if(Q3_FOG_VOLUMES)
 fn q3_brush_fog(pos_et: vec3<f32>, eye_et: vec3<f32>, forward_et: vec3<f32>) -> vec4<f32> {
 @if(BINDLESS)
     let q3 = &q3_array[q3_data_idx];
@@ -472,7 +474,31 @@ fn q3_srgb_decode(c: vec3<f32>) -> vec3<f32> {
     return select(hi, x / 12.92, x <= vec3<f32>(0.04045));
 }
 
+// Fast branchless sRGB transfer approximations (zero `pow()` calls; < 0.0017 max error on [0, 1]
+// with an exact-inverse C1 square-root extension for HDR values > 1.0 so global fog never pops
+// on bright emissives).
+fn q3_srgb_encode_fast(c: vec3<f32>) -> vec3<f32> {
+    let x = max(c, vec3<f32>(0.0));
+    let s1 = sqrt(x);
+    let s2 = sqrt(s1);
+    let s3 = sqrt(s2);
+    let mid = 0.662002687 * s1 + 0.684122060 * s2 - 0.323583601 * s3 - 0.0225411470 * x;
+    let hi = vec3<f32>(1.0) + (s1 - vec3<f32>(1.0)) * (1.055 / 1.2);
+    let curve = select(mid, hi, x > vec3<f32>(1.0));
+    return select(curve, x * 12.92, x <= vec3<f32>(0.0031308));
+}
+
+fn q3_srgb_decode_fast(c: vec3<f32>) -> vec3<f32> {
+    let y = max(c, vec3<f32>(0.0));
+    let mid = y * (y * (y * 0.305306011 + vec3<f32>(0.682171111)) + vec3<f32>(0.012522878));
+    let u = vec3<f32>(1.0) + (y - vec3<f32>(1.0)) * (1.2 / 1.055);
+    let hi = u * u;
+    let curve = select(mid, hi, y > vec3<f32>(1.0));
+    return select(curve, y / 12.92, y <= vec3<f32>(0.04045));
+}
+
 // GL blend factor weight (codes from `etgold_shader::eval::blend_factor_code`).
+@if(Q3_MULTI_LAYER)
 fn q3_blend_factor(code: u32, src: vec4<f32>, dst: vec4<f32>) -> vec4<f32> {
     switch code {
         case 0u: { return vec4<f32>(0.0); }
@@ -514,6 +540,7 @@ fn q3_stretch_uv(ext: Q3StageExt, uv: vec2<f32>, time_sec: f32) -> vec2<f32> {
     return (uv - vec2<f32>(0.5)) * p + vec2<f32>(0.5);
 }
 
+@if(Q3_MULTI_LAYER)
 fn q3_layer_uv(
     layer: Q3StageLayer,
     ext: Q3StageExt,
@@ -714,6 +741,7 @@ fn q3_wave_color(
     return c;
 }
 
+@if(Q3_MULTI_LAYER)
 fn q3_layer_color(index: u32, time_sec: f32) -> vec4<f32> {
 @if(BINDLESS)
     let q3 = &q3_array[q3_data_idx];
@@ -733,6 +761,7 @@ fn q3_layer_color(index: u32, time_sec: f32) -> vec4<f32> {
     return c;
 }
 
+@if(Q3_MULTI_LAYER)
 fn q3_layer_src(
     layer: Q3StageLayer,
     ext: Q3StageExt,
@@ -816,6 +845,7 @@ fn q3_global_fog_alpha(
 // `Q3_EXT_POST_BLEND` layers are blended against the lit colour later (`q3_post_blend_gamma`).
 // `composite.a` tracks the framebuffer alpha (`GL_DST_ALPHA` factors); `layer_coverage` tracks
 // opaque/alpha-blended overlay coverage for additive-base surfaces (`Q3_FLAG_LAYER_COVERAGE`).
+@if(Q3_MULTI_LAYER)
 fn q3_apply_layer(
     layer: Q3StageLayer,
     ext: Q3StageExt,
@@ -858,6 +888,7 @@ fn q3_apply_layer(
 // Ordered post-light layers (`Q3_EXT_POST_BLEND`) blended with their full `(src, dst)` GL
 // factors against the lit colour `dst_g` in ET gamma space (e.g. `GL_ONE GL_ONE_MINUS_SRC_COLOR`
 // screen blends or alpha-blended decals drawn after `$lightmap`).
+@if(Q3_MULTI_LAYER)
 fn q3_post_blend_gamma(dst_in: vec3<f32>, srcs: array<vec4<f32>, 3>) -> vec3<f32> {
 @if(BINDLESS)
     let q3 = &q3_array[q3_data_idx];
@@ -879,6 +910,7 @@ fn q3_post_blend_gamma(dst_in: vec3<f32>, srcs: array<vec4<f32>, 3>) -> vec3<f32
     return dst_g.rgb;
 }
 
+@if(Q3_MULTI_LAYER)
 fn q3_has_post_blend() -> bool {
 @if(BINDLESS)
     let q3 = &q3_array[q3_data_idx];
@@ -889,6 +921,7 @@ fn q3_has_post_blend() -> bool {
 }
 
 // [`q3_post_blend_gamma`] for a linear lit colour where ET's unit light is `unit`.
+@if(Q3_MULTI_LAYER)
 fn q3_post_blend_linear(lit: vec3<f32>, unit: f32, srcs: array<vec4<f32>, 3>) -> vec3<f32> {
     let u = max(unit, 1e-4);
     let dst_g = q3_srgb_encode(lit / u);
@@ -993,6 +1026,7 @@ fn apply_q3_tcmod(uv_in: vec2<f32>, time_sec: f32) -> vec2<f32> {
 
 // Multi-octave wind-wave spectrum for organic, non-tiling water normals, wave height, and crest
 // sharpness (with distance-based anti-aliasing to prevent horizon shimmer).
+@if(Q3_WATER)
 struct Q3WaterWaveSample {
     slope: vec2<f32>,
     height: f32,
@@ -1001,6 +1035,49 @@ struct Q3WaterWaveSample {
     whitecap: f32,
 };
 
+// Precomputed `(cos(angle), sin(angle))` pairs for `sample_water_waves` octaves, warp phase
+// directions (`i * 2.39`), and close-range capillary detail trains (avoids 34 trig ops/pixel).
+@if(Q3_WATER)
+const Q3_WATER_SPREAD_CS: array<vec2<f32>, 7> = array<vec2<f32>, 7>(
+    vec2<f32>(1.0000000, 0.0000000),
+    vec2<f32>(0.8678192, 0.4968801),
+    vec2<f32>(0.8196480, -0.5728675),
+    vec2<f32>(0.5816831, 0.8134155),
+    vec2<f32>(0.4356824, -0.9001004),
+    vec2<f32>(-0.4610727, 0.8873624),
+    vec2<f32>(-0.1288445, -0.9916648),
+);
+@if(Q3_WATER)
+const Q3_WATER_WARP_CS: array<vec2<f32>, 7> = array<vec2<f32>, 7>(
+    vec2<f32>(1.0000000, 0.0000000),
+    vec2<f32>(-0.7306023, 0.6828032),
+    vec2<f32>(0.0675595, -0.9977152),
+    vec2<f32>(0.6318840, 0.7750629),
+    vec2<f32>(-0.9908714, -0.1348103),
+    vec2<f32>(0.8159819, -0.5780775),
+    vec2<f32>(-0.2014451, 0.9794998),
+);
+@if(Q3_WATER)
+const Q3_WATER_FREQS: array<f32, 7> = array<f32, 7>(0.017, 0.029, 0.047, 0.078, 0.127, 0.208, 0.337);
+// Deep-water dispersion: phase speed ~ 1/sqrt(k), so omega ~ sqrt(k).
+@if(Q3_WATER)
+const Q3_WATER_SPEEDS: array<f32, 7> = array<f32, 7>(0.95, 1.24, 1.58, 2.04, 2.60, 3.33, 4.24);
+@if(Q3_WATER)
+const Q3_WATER_AMPS: array<f32, 7> = array<f32, 7>(0.090, 0.082, 0.072, 0.060, 0.048, 0.036, 0.026);
+@if(Q3_WATER)
+const Q3_WATER_DETAIL_CS: array<vec2<f32>, 3> = array<vec2<f32>, 3>(
+    vec2<f32>(0.9286646, 0.3709205),
+    vec2<f32>(0.7384686, -0.6742879),
+    vec2<f32>(0.2962809, 0.9551009),
+);
+@if(Q3_WATER)
+const Q3_WATER_DETAIL_FREQS: array<f32, 3> = array<f32, 3>(0.52, 0.83, 1.31);
+@if(Q3_WATER)
+const Q3_WATER_DETAIL_SPEEDS: array<f32, 3> = array<f32, 3>(5.2, 6.6, 8.4);
+@if(Q3_WATER)
+const Q3_WATER_DETAIL_AMPS: array<f32, 3> = array<f32, 3>(0.024, 0.018, 0.012);
+
+@if(Q3_WATER)
 fn sample_water_waves(
     world_xz: vec2<f32>,
     time_sec: f32,
@@ -1038,11 +1115,11 @@ fn sample_water_waves(
         + q3_noise2((p_base - patch_drift * 1.6) * 0.0057 + vec2<f32>(41.3, 17.9)) * 0.38;
     let chop_gain = mix(0.40, 1.40, smoothstep(0.22, 0.78, wind_patch));
 
-    let spread = array<f32, 7>(0.0, 0.52, -0.61, 0.95, -1.12, 2.05, -1.70);
-    let freqs = array<f32, 7>(0.017, 0.029, 0.047, 0.078, 0.127, 0.208, 0.337);
-    // Deep-water dispersion: phase speed ~ 1/sqrt(k), so omega ~ sqrt(k).
-    let speeds = array<f32, 7>(0.95, 1.24, 1.58, 2.04, 2.60, 3.33, 4.24);
-    let amps = array<f32, 7>(0.090, 0.082, 0.072, 0.060, 0.048, 0.036, 0.026);
+    let spread_cs = Q3_WATER_SPREAD_CS;
+    let warp_cs = Q3_WATER_WARP_CS;
+    let freqs = Q3_WATER_FREQS;
+    let speeds = Q3_WATER_SPEEDS;
+    let amps = Q3_WATER_AMPS;
 
     let octaves = select(5u, 7u, quality >= 0.75);
     let exp_boost = select(1.0, 1.22, exp_waves);
@@ -1054,10 +1131,8 @@ fn sample_water_waves(
 
     for (var i = 0u; i < octaves; i = i + 1u) {
         let fi = f32(i);
-        let ang = spread[i];
-        let ca = cos(ang);
-        let sa = sin(ang);
-        let d = vec2<f32>(wind_dir.x * ca - wind_dir.y * sa, wind_dir.x * sa + wind_dir.y * ca);
+        let cs = spread_cs[i];
+        let d = vec2<f32>(wind_dir.x * cs.x - wind_dir.y * cs.y, wind_dir.x * cs.y + wind_dir.y * cs.x);
         let perp = vec2<f32>(-d.y, d.x);
         let f = freqs[i];
         // Relaxed distance anti-aliasing preserves mid-range choppy octaves while filtering far shimmer.
@@ -1067,7 +1142,7 @@ fn sample_water_waves(
             + vec2<f32>(fi * 11.3, fi * 5.7)
             + perp * (time_sec * 0.18);
         let group_env = 0.50 + 1.0 * q3_noise2(env_p);
-        let warp_phase = dot(warp, vec2<f32>(cos(fi * 2.39), sin(fi * 2.39))) * 1.6;
+        let warp_phase = dot(warp, warp_cs[i]) * 1.6;
         let phase = dot(p_base + disp, d) * f - time_sec * speeds[i] + warp_phase + fi * 1.91;
         let s = sin(phase);
         let c = cos(phase);
@@ -1096,16 +1171,15 @@ fn sample_water_waves(
     let detail_fade = 1.0 - smoothstep(140.0, 620.0, cam_dist);
     if detail_fade > 0.01 {
         let bend = q3_noise2(p_base * 0.041 + vec2<f32>(time_sec * 0.09, -time_sec * 0.07)) * 6.2831853;
-        let d_ang = array<f32, 3>(0.38, -0.74, 1.27);
-        let d_freq = array<f32, 3>(0.52, 0.83, 1.31);
-        let d_speed = array<f32, 3>(5.2, 6.6, 8.4);
-        let d_amp = array<f32, 3>(0.024, 0.018, 0.012);
+        let d_cs = Q3_WATER_DETAIL_CS;
+        let d_freq = Q3_WATER_DETAIL_FREQS;
+        let d_speed = Q3_WATER_DETAIL_SPEEDS;
+        let d_amp = Q3_WATER_DETAIL_AMPS;
         let d_trains = select(2u, 3u, quality >= 0.75);
         for (var j = 0u; j < d_trains; j = j + 1u) {
             let fj = f32(j);
-            let ca = cos(d_ang[j]);
-            let sa = sin(d_ang[j]);
-            let d = vec2<f32>(wind_dir.x * ca - wind_dir.y * sa, wind_dir.x * sa + wind_dir.y * ca);
+            let cs = d_cs[j];
+            let d = vec2<f32>(wind_dir.x * cs.x - wind_dir.y * cs.y, wind_dir.x * cs.y + wind_dir.y * cs.x);
             let ph = dot(p_base + disp * 0.35, d) * d_freq[j]
                 - time_sec * d_speed[j]
                 + bend * (1.0 + 0.45 * fj)
@@ -1126,6 +1200,7 @@ fn sample_water_waves(
 // as they reach land, then running up the beach as swash. `shore_dir` is the horizontal (Bevy XZ)
 // uphill direction of the seabed and `bed_slope` its gradient magnitude, both reconstructed from
 // the depth prepass (`grad_valid = 0` when that reconstruction failed).
+@if(Q3_WATER)
 struct Q3ShoreWaveSample {
     // Normal tilt (`-grad h`), added to the surface normal like `Q3WaterWaveSample::slope`.
     slope: vec2<f32>,
@@ -1140,6 +1215,7 @@ struct Q3ShoreWaveSample {
     uprush: f32,
 };
 
+@if(Q3_WATER)
 fn sample_shore_waves(
     world_xz: vec2<f32>,
     time_sec: f32,
@@ -1237,7 +1313,7 @@ fn sample_shore_waves(
 // Reconstructs the seabed point behind a screen pixel from the depth prepass, clamped to the
 // water plane so rocks/piers poking through the surface read as zero-depth shoreline.
 // `w = 0` when the pixel has no depth (sky / far plane).
-@if(!PREPASS_PIPELINE && DEPTH_PREPASS)
+@if(Q3_WATER && !PREPASS_PIPELINE && DEPTH_PREPASS)
 fn q3_water_floor_point(frag: vec2<f32>, water_y: f32) -> vec4<f32> {
     let vp_size = max(view.viewport.zw, vec2<f32>(1.0));
     let f = clamp(frag, view.viewport.xy + vec2<f32>(0.5), view.viewport.xy + vp_size - vec2<f32>(0.5));
@@ -1252,7 +1328,7 @@ fn q3_water_floor_point(frag: vec2<f32>, water_y: f32) -> vec4<f32> {
 
 // Seabed uphill direction (xy, Bevy XZ) and gradient magnitude (z) from central differences of
 // the depth prepass around `frag`; `w = 0` when any tap is invalid.
-@if(!PREPASS_PIPELINE && DEPTH_PREPASS)
+@if(Q3_WATER && !PREPASS_PIPELINE && DEPTH_PREPASS)
 fn q3_water_shore_gradient(frag: vec2<f32>, water_y: f32) -> vec4<f32> {
     let k = 3.0;
     let l = q3_water_floor_point(frag - vec2<f32>(k, 0.0), water_y);
@@ -1284,6 +1360,7 @@ fn q3_water_shore_gradient(frag: vec2<f32>, water_y: f32) -> vec4<f32> {
 // holes between them): thresholding it against a decaying density opens the holes first and
 // leaves a dissolving net, the way real surf foam breaks up. `clump` (0..1) adds occasional thick
 // patches that outlast the net around them, so it never reads as a regular mesh.
+@if(Q3_WATER)
 fn q3_foam_lace(p: vec2<f32>, time_sec: f32, clump: f32) -> f32 {
     let drift = vec2<f32>(time_sec * 0.19, -time_sec * 0.15);
     // Rotated between layers so the value-noise lattices never line up.
@@ -1307,6 +1384,7 @@ fn q3_foam_lace(p: vec2<f32>, time_sec: f32, clump: f32) -> f32 {
 // submerged surface), `vert_depth` the vertical depth of the bed, `retreat` the swash draw-down,
 // `bed_slope` the seabed gradient (0 when unknown) and `energy` how lively the water body is (1 for
 // open sea; ponds, rivers and troughs keep only a faint lapping fringe).
+@if(Q3_WATER)
 fn q3_water_foam(
     world_xz: vec2<f32>,
     time_sec: f32,
@@ -1429,6 +1507,24 @@ fn q3_noise2(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+// Value noise and its analytic 2D gradient `(value, d/dx, d/dy)` in one pass.
+fn q3_noise2_grad(p: vec2<f32>) -> vec3<f32> {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let du = 6.0 * f * (vec2<f32>(1.0) - f);
+    let a = q3_hash21(i);
+    let b = q3_hash21(i + vec2<f32>(1.0, 0.0));
+    let c = q3_hash21(i + vec2<f32>(0.0, 1.0));
+    let d = q3_hash21(i + vec2<f32>(1.0, 1.0));
+    let k0 = b - a;
+    let k1 = c - a;
+    let k2 = a - b - c + d;
+    let val = a + k0 * u.x + k1 * u.y + k2 * u.x * u.y;
+    let grad = vec2<f32>(k0 + k2 * u.y, k1 + k2 * u.x) * du;
+    return vec3<f32>(val, grad.x, grad.y);
+}
+
 // Night lighting (`r_expNightLighting`): HDR glow gain at full night (1 + boost).
 const Q3_NIGHT_GLOW_BOOST: f32 = 1.6;
 
@@ -1464,106 +1560,159 @@ struct Q3MicroDetail {
     albedo_delta: f32,
 };
 
-// Category-specific 3-octave world-space micro-height in roughly [-0.55, 0.55] (zero-mean so
-// overall surface brightness is preserved while stretched 2003 UVs gain crisp close-up grain).
-// Spatial frequencies are tuned in Quake units (~2.5 cm/u) from coarse plates/fractures (~2-3u)
-// down to medium ridges (~0.8u) and fine pores/fibers (~0.25-0.3u), with rotated octaves to
-// eliminate axis-aligned grid artifacts.
-fn q3_detail_height_2d(p: vec2<f32>, cat: u32, med_w: f32, fine_w: f32) -> f32 {
+// Category-specific 3-octave world-space micro-height and analytic 2D gradient `(h, dh/dx, dh/dy)`
+// in one pass (~3x fewer noise evaluations than finite differences). Height sits in roughly
+// [-0.55, 0.55] (zero-mean so overall surface brightness is preserved while stretched 2003 UVs
+// gain crisp close-up grain). Spatial frequencies are tuned in Quake units (~2.5 cm/u) from
+// coarse plates/fractures (~2-3u) down to medium ridges (~0.8u) and fine pores/fibers
+// (~0.25-0.3u), with rotated octaves to eliminate axis-aligned grid artifacts.
+fn q3_detail_height_grad_2d(p: vec2<f32>, cat: u32, med_w: f32, fine_w: f32) -> vec3<f32> {
     let rot1 = vec2<f32>(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
     let rot2 = vec2<f32>(p.x * 0.52 + p.y * 0.854, -p.x * 0.854 + p.y * 0.52);
 
     if cat == Q3_SURF_WOOD {
         // Organic wandering pine/spruce bark plates + ridged vertical furrows + fine wood fibers.
-        let warp_x = (q3_noise2(vec2<f32>(p.x * 0.14, p.y * 0.045)) - 0.5) * 2.2
-            + (q3_noise2(vec2<f32>(p.x * 0.35 + 7.1, p.y * 0.12 + 3.4)) - 0.5) * 0.65;
+        let w0 = q3_noise2_grad(vec2<f32>(p.x * 0.14, p.y * 0.045));
+        let w1 = q3_noise2_grad(vec2<f32>(p.x * 0.35 + 7.1, p.y * 0.12 + 3.4));
+        let warp_x = (w0.x - 0.5) * 2.2 + (w1.x - 0.5) * 0.65;
+        let dwx_dp = w0.yz * vec2<f32>(0.14, 0.045) * 2.2 + w1.yz * vec2<f32>(0.35, 0.12) * 0.65;
         let wp = vec2<f32>(p.x + warp_x, p.y);
-        let r0 = 1.0 - abs(q3_noise2(wp * vec2<f32>(0.42, 0.085)) * 2.0 - 1.0);
+        let n0 = q3_noise2_grad(wp * vec2<f32>(0.42, 0.085));
+        let s0 = n0.x * 2.0 - 1.0;
+        let r0 = 1.0 - abs(s0);
         // Subtle horizontal bark plate breaks so furrows segment naturally instead of pinstriping.
-        let plate = q3_noise2(wp * vec2<f32>(0.24, 0.19) + vec2<f32>(5.3, 11.7));
-        var h = (r0 * r0 - 0.34) * 0.72 + (plate - 0.5) * 0.28;
+        let pl = q3_noise2_grad(wp * vec2<f32>(0.24, 0.19) + vec2<f32>(5.3, 11.7));
+        var h = (r0 * r0 - 0.34) * 0.72 + (pl.x - 0.5) * 0.28;
+        var g_wp = n0.yz * vec2<f32>(0.42, 0.085) * (-4.0 * r0 * sign(s0) * 0.72)
+            + pl.yz * vec2<f32>(0.24, 0.19) * 0.28;
         if med_w > 0.01 {
-            let r1 = 1.0 - abs(q3_noise2(wp * vec2<f32>(1.18, 0.28) + vec2<f32>(17.3, 5.1)) * 2.0 - 1.0);
+            let n1 = q3_noise2_grad(wp * vec2<f32>(1.18, 0.28) + vec2<f32>(17.3, 5.1));
+            let s1 = n1.x * 2.0 - 1.0;
+            let r1 = 1.0 - abs(s1);
             h += (r1 * r1 - 0.34) * 0.50 * med_w;
+            g_wp += n1.yz * vec2<f32>(1.18, 0.28) * (-4.0 * r1 * sign(s1) * 0.50 * med_w);
         }
         if fine_w > 0.01 {
-            let r2 = q3_noise2(wp * vec2<f32>(3.1, 0.92) + vec2<f32>(3.7, 29.4)) - 0.5;
-            h += r2 * 0.40 * fine_w;
+            let n2 = q3_noise2_grad(wp * vec2<f32>(3.1, 0.92) + vec2<f32>(3.7, 29.4));
+            h += (n2.x - 0.5) * 0.40 * fine_w;
+            g_wp += n2.yz * vec2<f32>(3.1, 0.92) * (0.40 * fine_w);
         }
-        return h;
+        let g = vec2<f32>(g_wp.x * (1.0 + dwx_dp.x), g_wp.x * dwx_dp.y + g_wp.y);
+        return vec3<f32>(h, g.x, g.y);
     } else if cat == Q3_SURF_STONE {
         // Fractured stone crevices + pitted mineral grain + fine concrete/granite pores.
-        let w = (vec2<f32>(q3_noise2(p * 0.18), q3_noise2(p * 0.18 + vec2<f32>(13.4, 7.8))) - vec2<f32>(0.5)) * 1.4;
+        let wx = q3_noise2_grad(p * 0.18);
+        let wy = q3_noise2_grad(p * 0.18 + vec2<f32>(13.4, 7.8));
+        let w = (vec2<f32>(wx.x, wy.x) - vec2<f32>(0.5)) * 1.4;
+        let dwx_dp = wx.yz * (0.18 * 1.4);
+        let dwy_dp = wy.yz * (0.18 * 1.4);
         let wp = p + w;
-        let n0 = q3_noise2(wp * 0.42);
-        let ridge0 = 1.0 - abs(n0 * 2.0 - 1.0);
-        var h = (n0 - 0.5) * 0.48 + (ridge0 * ridge0 - 0.34) * 0.42;
+        let n0 = q3_noise2_grad(wp * 0.42);
+        let s0 = n0.x * 2.0 - 1.0;
+        let ridge0 = 1.0 - abs(s0);
+        var h = (n0.x - 0.5) * 0.48 + (ridge0 * ridge0 - 0.34) * 0.42;
+        let dh0_dn0 = 0.48 - 4.0 * ridge0 * sign(s0) * 0.42;
+        let g0_wp = n0.yz * (0.42 * dh0_dn0);
+        var g = vec2<f32>(
+            g0_wp.x * (1.0 + dwx_dp.x) + g0_wp.y * dwy_dp.x,
+            g0_wp.x * dwx_dp.y + g0_wp.y * (1.0 + dwy_dp.y),
+        );
         if med_w > 0.01 {
-            let n1 = q3_noise2(rot1 * 1.25 + vec2<f32>(11.7, 23.1));
-            h += (n1 - 0.5) * 0.48 * med_w;
+            let n1 = q3_noise2_grad(rot1 * 1.25 + vec2<f32>(11.7, 23.1));
+            h += (n1.x - 0.5) * 0.48 * med_w;
+            let g1 = n1.yz * (1.25 * 0.48 * med_w);
+            g += vec2<f32>(g1.x * 0.8 + g1.y * 0.6, -g1.x * 0.6 + g1.y * 0.8);
         }
         if fine_w > 0.01 {
-            let n2 = q3_noise2(rot2 * 3.1 + vec2<f32>(31.4, 7.9));
-            h += (n2 - 0.5) * 0.36 * fine_w;
+            let n2 = q3_noise2_grad(rot2 * 3.1 + vec2<f32>(31.4, 7.9));
+            h += (n2.x - 0.5) * 0.36 * fine_w;
+            let g2 = n2.yz * (3.1 * 0.36 * fine_w);
+            g += vec2<f32>(g2.x * 0.52 - g2.y * 0.854, g2.x * 0.854 + g2.y * 0.52);
         }
-        return h;
+        return vec3<f32>(h, g.x, g.y);
     } else if cat == Q3_SURF_SNOW {
         // Soft wind-packed snow crust undulations + packed clumps + fine crystalline snow grit.
-        let n0 = q3_noise2(p * 0.26);
-        var h = (n0 - 0.5) * 0.44;
+        let n0 = q3_noise2_grad(p * 0.26);
+        var h = (n0.x - 0.5) * 0.44;
+        var g = n0.yz * (0.26 * 0.44);
         if med_w > 0.01 {
-            let n1 = q3_noise2(rot1 * 1.05 + vec2<f32>(9.2, 14.7));
-            h += (n1 - 0.5) * 0.40 * med_w;
+            let n1 = q3_noise2_grad(rot1 * 1.05 + vec2<f32>(9.2, 14.7));
+            h += (n1.x - 0.5) * 0.40 * med_w;
+            let g1 = n1.yz * (1.05 * 0.40 * med_w);
+            g += vec2<f32>(g1.x * 0.8 + g1.y * 0.6, -g1.x * 0.6 + g1.y * 0.8);
         }
         if fine_w > 0.01 {
-            let n2 = q3_noise2(rot2 * 2.9 + vec2<f32>(27.1, 41.3));
-            h += (n2 - 0.5) * 0.34 * fine_w;
+            let n2 = q3_noise2_grad(rot2 * 2.9 + vec2<f32>(27.1, 41.3));
+            h += (n2.x - 0.5) * 0.34 * fine_w;
+            let g2 = n2.yz * (2.9 * 0.34 * fine_w);
+            g += vec2<f32>(g2.x * 0.52 - g2.y * 0.854, g2.x * 0.854 + g2.y * 0.52);
         }
-        return h;
+        return vec3<f32>(h, g.x, g.y);
     } else if cat == Q3_SURF_DIRT {
         // Granular soil clumps + medium gravel + fine sand grit.
-        let n0 = q3_noise2(p * 0.46);
-        var h = (n0 - 0.5) * 0.54;
+        let n0 = q3_noise2_grad(p * 0.46);
+        var h = (n0.x - 0.5) * 0.54;
+        var g = n0.yz * (0.46 * 0.54);
         if med_w > 0.01 {
-            let n1 = q3_noise2(rot1 * 1.38 + vec2<f32>(5.4, 19.8));
-            h += (n1 - 0.5) * 0.48 * med_w;
+            let n1 = q3_noise2_grad(rot1 * 1.38 + vec2<f32>(5.4, 19.8));
+            h += (n1.x - 0.5) * 0.48 * med_w;
+            let g1 = n1.yz * (1.38 * 0.48 * med_w);
+            g += vec2<f32>(g1.x * 0.8 + g1.y * 0.6, -g1.x * 0.6 + g1.y * 0.8);
         }
         if fine_w > 0.01 {
-            let n2 = q3_noise2(rot2 * 3.4 + vec2<f32>(43.2, 12.6));
-            h += (n2 - 0.5) * 0.36 * fine_w;
+            let n2 = q3_noise2_grad(rot2 * 3.4 + vec2<f32>(43.2, 12.6));
+            h += (n2.x - 0.5) * 0.36 * fine_w;
+            let g2 = n2.yz * (3.4 * 0.36 * fine_w);
+            g += vec2<f32>(g2.x * 0.52 - g2.y * 0.854, g2.x * 0.854 + g2.y * 0.52);
         }
-        return h;
+        return vec3<f32>(h, g.x, g.y);
     } else if cat == Q3_SURF_METAL {
         // Anisotropic brushed steel streaks + subtle rolled micro-pitting.
-        let n0 = q3_noise2(p * vec2<f32>(1.05, 0.22));
-        var h = (n0 - 0.5) * 0.46;
+        let n0 = q3_noise2_grad(p * vec2<f32>(1.05, 0.22));
+        var h = (n0.x - 0.5) * 0.46;
+        var g = n0.yz * vec2<f32>(1.05, 0.22) * 0.46;
         if med_w > 0.01 {
-            let n1 = q3_noise2(p * vec2<f32>(2.7, 0.55) + vec2<f32>(8.3, 21.7));
-            h += (n1 - 0.5) * 0.38 * med_w;
+            let n1 = q3_noise2_grad(p * vec2<f32>(2.7, 0.55) + vec2<f32>(8.3, 21.7));
+            h += (n1.x - 0.5) * 0.38 * med_w;
+            g += n1.yz * vec2<f32>(2.7, 0.55) * (0.38 * med_w);
         }
         if fine_w > 0.01 {
-            let n2 = q3_noise2(rot2 * 2.6 + vec2<f32>(19.1, 37.5));
-            h += (n2 - 0.5) * 0.26 * fine_w;
+            let n2 = q3_noise2_grad(rot2 * 2.6 + vec2<f32>(19.1, 37.5));
+            h += (n2.x - 0.5) * 0.26 * fine_w;
+            let g2 = n2.yz * (2.6 * 0.26 * fine_w);
+            g += vec2<f32>(g2.x * 0.52 - g2.y * 0.854, g2.x * 0.854 + g2.y * 0.52);
         }
-        return h;
+        return vec3<f32>(h, g.x, g.y);
     } else if cat == Q3_SURF_CLOTH {
-        let n0 = q3_noise2(p * 0.72);
-        var h = (n0 - 0.5) * 0.44;
+        let n0 = q3_noise2_grad(p * 0.72);
+        var h = (n0.x - 0.5) * 0.44;
+        var g = n0.yz * (0.72 * 0.44);
         if fine_w > 0.01 {
-            let weave = sin(p.x * 10.0) * sin(p.y * 10.0) * 0.20;
-            h += weave * fine_w;
+            let px = p.x * 10.0;
+            let py = p.y * 10.0;
+            let sx = sin(px);
+            let sy = sin(py);
+            h += sx * sy * (0.20 * fine_w);
+            g += vec2<f32>(cos(px) * sy, sx * cos(py)) * (2.0 * fine_w);
         }
-        return h;
+        return vec3<f32>(h, g.x, g.y);
     }
-    let n0 = q3_noise2(p * 0.42);
-    var h = (n0 - 0.5) * 0.46;
+    let n0 = q3_noise2_grad(p * 0.42);
+    var h = (n0.x - 0.5) * 0.46;
+    var g = n0.yz * (0.42 * 0.46);
     if med_w > 0.01 {
-        h += (q3_noise2(rot1 * 1.2 + vec2<f32>(13.1, 7.3)) - 0.5) * 0.40 * med_w;
+        let n1 = q3_noise2_grad(rot1 * 1.2 + vec2<f32>(13.1, 7.3));
+        h += (n1.x - 0.5) * 0.40 * med_w;
+        let g1 = n1.yz * (1.2 * 0.40 * med_w);
+        g += vec2<f32>(g1.x * 0.8 + g1.y * 0.6, -g1.x * 0.6 + g1.y * 0.8);
     }
     if fine_w > 0.01 {
-        h += (q3_noise2(rot2 * 2.9 + vec2<f32>(29.7, 17.9)) - 0.5) * 0.30 * fine_w;
+        let n2 = q3_noise2_grad(rot2 * 2.9 + vec2<f32>(29.7, 17.9));
+        h += (n2.x - 0.5) * 0.30 * fine_w;
+        let g2 = n2.yz * (2.9 * 0.30 * fine_w);
+        g += vec2<f32>(g2.x * 0.52 - g2.y * 0.854, g2.x * 0.854 + g2.y * 0.52);
     }
-    return h;
+    return vec3<f32>(h, g.x, g.y);
 }
 
 // #192 / #18 Smooth triplanar world-space procedural micro-detail grain + normal perturbation
@@ -1576,8 +1725,9 @@ fn q3_micro_detail(
     med_w: f32,
     fine_w: f32,
 ) -> Q3MicroDetail {
-    let an = abs(n);
-    let tw_raw = pow(max(an, vec3<f32>(1e-4)), vec3<f32>(6.0));
+    let an = max(abs(n), vec3<f32>(1e-4));
+    let an2 = an * an;
+    let tw_raw = an2 * an2 * an2;
     let tw = tw_raw / max(tw_raw.x + tw_raw.y + tw_raw.z, 1e-5);
 
     var amp_n = 0.62;
@@ -1609,40 +1759,29 @@ fn q3_micro_detail(
         amp_r = 0.16;
     }
 
-    let eps = 0.14;
-    let inv_eps = 1.0 / eps;
     var h_acc = 0.0;
     var n_acc = vec3<f32>(0.0);
 
     // Y-dominant (XZ floor / slope)
     if tw.y > 0.02 {
-        let p = world_pos.xz;
-        let h0 = q3_detail_height_2d(p, cat, med_w, fine_w);
-        let dx = (q3_detail_height_2d(p + vec2<f32>(eps, 0.0), cat, med_w, fine_w) - h0) * inv_eps;
-        let dz = (q3_detail_height_2d(p + vec2<f32>(0.0, eps), cat, med_w, fine_w) - h0) * inv_eps;
+        let d = q3_detail_height_grad_2d(world_pos.xz, cat, med_w, fine_w);
         let sy = select(-1.0, 1.0, n.y >= 0.0);
-        h_acc += h0 * tw.y;
-        n_acc += vec3<f32>(-dx * sy, 0.0, -dz * sy) * tw.y;
+        h_acc += d.x * tw.y;
+        n_acc += vec3<f32>(-d.y * sy, 0.0, -d.z * sy) * tw.y;
     }
     // X-dominant (ZY vertical wall / trunk side; .y = world vertical)
     if tw.x > 0.02 {
-        let p = world_pos.zy;
-        let h0 = q3_detail_height_2d(p, cat, med_w, fine_w);
-        let dz = (q3_detail_height_2d(p + vec2<f32>(eps, 0.0), cat, med_w, fine_w) - h0) * inv_eps;
-        let dy = (q3_detail_height_2d(p + vec2<f32>(0.0, eps), cat, med_w, fine_w) - h0) * inv_eps;
+        let d = q3_detail_height_grad_2d(world_pos.zy, cat, med_w, fine_w);
         let sx = select(-1.0, 1.0, n.x >= 0.0);
-        h_acc += h0 * tw.x;
-        n_acc += vec3<f32>(0.0, -dy * sx, -dz * sx) * tw.x;
+        h_acc += d.x * tw.x;
+        n_acc += vec3<f32>(0.0, -d.z * sx, -d.y * sx) * tw.x;
     }
     // Z-dominant (XY vertical wall / trunk side; .y = world vertical)
     if tw.z > 0.02 {
-        let p = world_pos.xy;
-        let h0 = q3_detail_height_2d(p, cat, med_w, fine_w);
-        let dx = (q3_detail_height_2d(p + vec2<f32>(eps, 0.0), cat, med_w, fine_w) - h0) * inv_eps;
-        let dy = (q3_detail_height_2d(p + vec2<f32>(0.0, eps), cat, med_w, fine_w) - h0) * inv_eps;
+        let d = q3_detail_height_grad_2d(world_pos.xy, cat, med_w, fine_w);
         let sz = select(-1.0, 1.0, n.z >= 0.0);
-        h_acc += h0 * tw.z;
-        n_acc += vec3<f32>(-dx * sz, -dy * sz, 0.0) * tw.z;
+        h_acc += d.x * tw.z;
+        n_acc += vec3<f32>(-d.y * sz, -d.z * sz, 0.0) * tw.z;
     }
 
     // Project gradient onto the surface tangent plane and bound slope spikes on sharp ridges.
@@ -1706,7 +1845,7 @@ fn q3_caustics(world_xz: vec2<f32>, time_sec: f32) -> f32 {
 // Builds a contrasted sky-to-horizon gradient (modulated by Visual Lab sky probe when active,
 // subtle overcast cloud structure, and soft lower-horizon fog blending) instead of replacing
 // grazing reflections with flat bright fog colour (#5).
-@if(!PREPASS_PIPELINE)
+@if(Q3_WATER && !PREPASS_PIPELINE)
 fn q3_water_sky_fallback(
     refl_dir: vec3<f32>,
     exp_flags: u32,
@@ -1769,7 +1908,7 @@ fn q3_water_sky_fallback(
 // Bevy's opaque `view_transmission_texture` and `DepthPrepass` (Bevy's built-in deferred SSR
 // does not cover forward `AlphaMode::Blend` water). Returns `rgb` = reflected colour (post-
 // exposure linear) and `a` = confidence in `[0, 1]`.
-@if(!PREPASS_PIPELINE && VIEW_TRANSMISSION_TEXTURE && DEPTH_PREPASS)
+@if(Q3_WATER && !PREPASS_PIPELINE && VIEW_TRANSMISSION_TEXTURE && DEPTH_PREPASS)
 fn q3_water_ssr(
     world_pos: vec3<f32>,
     refl_dir: vec3<f32>,
@@ -1788,6 +1927,11 @@ fn q3_water_ssr(
     // Interleaved gradient noise jitter breaks up visible raymarch step banding.
     let ign = fract(52.9829189 * fract(dot(frag_xy, vec2<f32>(0.06711056, 0.00583715))));
 
+    // Project ray origin and direction into clip space once before marching so both the coarse
+    // march and binary refinement step linearly in clip space without per-step mat4x4 multiplies.
+    let clip_origin = view.clip_from_world * vec4<f32>(world_pos, 1.0);
+    let clip_dir = view.clip_from_world * vec4<f32>(refl_dir, 0.0);
+
     var t = 4.0 + ign * 6.0;
     var prev_t = 0.0;
     var step_len = max(8.0, water_view_z * 0.014);
@@ -1796,8 +1940,7 @@ fn q3_water_ssr(
     var hit_thick_fade = 0.0;
 
     for (var i = 0u; i < 32u; i = i + 1u) {
-        let p = world_pos + refl_dir * t;
-        let clip = view.clip_from_world * vec4<f32>(p, 1.0);
+        let clip = clip_origin + clip_dir * t;
         if clip.w <= 0.001 {
             break;
         }
@@ -1822,8 +1965,7 @@ fn q3_water_ssr(
                     var best_uv = sample_frag / full_size;
                     for (var b = 0u; b < 4u; b = b + 1u) {
                         let mid = 0.5 * (lo + hi);
-                        let mp = world_pos + refl_dir * mid;
-                        let mclip = view.clip_from_world * vec4<f32>(mp, 1.0);
+                        let mclip = clip_origin + clip_dir * mid;
                         if mclip.w <= 0.001 {
                             break;
                         }
@@ -1935,60 +2077,61 @@ fn q3_ceiling_taps(world_xz: vec2<f32>) -> Q3CeilingTaps {
     );
 }
 
-// Bilinear `SkyCeilingMap` height at Bevy `(x, z)` that weights only valid texels (prevents
-// sentinel bleed and eliminates coarse grid staircase bands across sloped terrain). Returns
-// `(ceiling_y, valid, cell_span)`.
-fn q3_sample_ceiling_smooth(world_xz: vec2<f32>) -> vec3<f32> {
-    let taps = q3_ceiling_taps(world_xz);
-    let w = taps.weights * taps.valid;
-    let w_sum = w.x + w.y + w.z + w.w;
-    if w_sum < 1e-4 {
-        return vec3<f32>(0.0, 0.0, taps.cell_span);
-    }
-    return vec3<f32>(dot(taps.heights, w) / w_sum, 1.0, taps.cell_span);
-}
-
-// #10 SkyCeilingMap shelter factor in [0, 1] (`1` = open sky / exposed exterior, `0` = sheltered
-// under a solid bunker/tunnel roof). Offsets slightly along the horizontal geometric normal so
-// exterior building walls probe the open street column while interior bunker walls probe inward,
-// and pads vertical clearance by `tan(slope) * cell_span` so sloped hills never self-shelter.
-// CPU reference: `ibl_shelter_factor` in `render/visual_lab/materials.rs`.
-fn q3_ibl_shelter_factor(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
+// Lazily loads the fragment's shared 2x2 `SkyCeilingMap` taps once per fragment so IBL shelter,
+// hybrid outdoor masking, and rain exposure reuse the same 4 `Rgba16Float` loads instead of
+// issuing 8-12 duplicate `textureLoad`s. Offsets slightly along the horizontal geometric normal
+// so exterior walls probe the open street column while interior walls probe inward (on flat
+// floors `world_normal.xz == 0`, matching `world_pos.xz` exactly).
+fn q3_ensure_ceiling_taps(
+    cached: ptr<function, Q3CeilingTaps>,
+    loaded: ptr<function, bool>,
+    world_pos: vec3<f32>,
+    world_normal: vec3<f32>,
+) -> bool {
 @if(BINDLESS)
     let q3 = &q3_array[q3_data_idx];
 @else
     let q3 = &q3_uniform;
     if (*q3).exp_interior_probe.a < 0.5 {
+        return false;
+    }
+    if !(*loaded) {
+        *cached = q3_ceiling_taps(world_pos.xz + world_normal.xz * 10.0);
+        *loaded = true;
+    }
+    return true;
+}
+
+// #10 SkyCeilingMap shelter factor in [0, 1] (`1` = open sky / exposed exterior, `0` = sheltered
+// under a solid bunker/tunnel roof) evaluated from pre-fetched `SkyCeilingMap` taps. Pads
+// vertical clearance by `tan(slope) * cell_span` so sloped hills never self-shelter.
+// CPU reference: `ibl_shelter_factor` in `render/visual_lab/materials.rs`.
+fn q3_ibl_shelter_factor(
+    taps: Q3CeilingTaps,
+    world_pos: vec3<f32>,
+    world_normal: vec3<f32>,
+) -> f32 {
+    let w = taps.weights * taps.valid;
+    let w_sum = w.x + w.y + w.z + w.w;
+    if w_sum < 1e-4 {
         return 1.0;
     }
-    let probe_xz = world_pos.xz + world_normal.xz * 10.0;
-    let ceiling_sample = q3_sample_ceiling_smooth(probe_xz);
-    if ceiling_sample.y < 0.5 {
-        return 1.0;
-    }
+    let ceil_y = dot(taps.heights, w) / w_sum;
     let slope_tan = min(length(world_normal.xz) / max(abs(world_normal.y), 0.25), 2.5);
-    let slope_pad = slope_tan * ceiling_sample.z * 1.15;
-    let depth_below = ceiling_sample.x - world_pos.y - slope_pad;
+    let slope_pad = slope_tan * taps.cell_span * 1.15;
+    let depth_below = ceil_y - world_pos.y - slope_pad;
     return 1.0 - smoothstep(12.0, 48.0, depth_below);
 }
 
 // Hybrid-sun outdoor mask in [0, 1] (`1` = open sky, `0` = under a roof). Runs the same clearance
 // test as `q3_ibl_shelter_factor`, but per `SkyCeilingMap` texel, and blends the four *results*
-// bilinearly (percentage-closer style) instead of testing one interpolated height. A tall roof
-// next to open ground makes the interpolated height cross the 12..48 unit clearance window within
-// a unit or two, so a mask built from it is a hard grid-aligned stamp of every roof and overhang
-// footprint; that is harmless for specular IBL but shows as square blocks once the mask scales
-// baked diffuse light. Blending the results ramps across a full ceiling texel instead. Texels
-// without geometry count as open sky.
-fn q3_hybrid_outdoor_factor(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
-@if(BINDLESS)
-    let q3 = &q3_array[q3_data_idx];
-@else
-    let q3 = &q3_uniform;
-    if (*q3).exp_interior_probe.a < 0.5 {
-        return 1.0;
-    }
-    let taps = q3_ceiling_taps(world_pos.xz + world_normal.xz * 10.0);
+// bilinearly (percentage-closer style) instead of testing one interpolated height. Texels without
+// geometry count as open sky.
+fn q3_hybrid_outdoor_factor(
+    taps: Q3CeilingTaps,
+    world_pos: vec3<f32>,
+    world_normal: vec3<f32>,
+) -> f32 {
     let slope_tan = min(length(world_normal.xz) / max(abs(world_normal.y), 0.25), 2.5);
     let slope_pad = slope_tan * taps.cell_span * 1.15;
     let depth_below = taps.heights - vec4<f32>(world_pos.y + slope_pad);
@@ -1999,11 +2142,12 @@ fn q3_hybrid_outdoor_factor(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f3
 // #194 Rain exposure in [0, 1] (`1` = open to the sky, `0` = dry under a roof) of an up-facing
 // surface: the `WEATHER_EXPOSURE_MARGIN` clearance test (CPU reference: `weather_surface_exposed`
 // in `visual_lab/materials.rs`) run per `SkyCeilingMap` texel with the four *results* blended
-// bilinearly, like `q3_hybrid_outdoor_factor`. Testing one interpolated height instead puts the
-// whole wet-to-dry transition in a hairline along every roof, bridge and wall footprint, where
-// the half-wet mirror film shows as a thin bright squiggle tracing the map grid.
-fn q3_rain_exposure_factor(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
-    let taps = q3_ceiling_taps(world_pos.xz);
+// bilinearly, reusing the fragment's cached `SkyCeilingMap` taps.
+fn q3_rain_exposure_factor(
+    taps: Q3CeilingTaps,
+    world_pos: vec3<f32>,
+    world_normal: vec3<f32>,
+) -> f32 {
     let slope_tan = min(length(world_normal.xz) / max(abs(world_normal.y), 0.25), 2.5);
     let slope_pad = slope_tan * taps.cell_span * 1.15;
     let depth_below = taps.heights - vec4<f32>(world_pos.y + slope_pad);
@@ -2066,25 +2210,6 @@ fn q3_ibl_local_weight_with_shelter(
     return lum_w * shelter;
 }
 
-// #188 / #10 Local outdoor sky IBL weight in [0, 1] combining local baked light luminance AND
-// `SkyCeilingMap` shelter masking so metallic surfaces inside bunkers/tunnels never leak bright
-// outdoor sky reflections (even when near indoor bunker lamps).
-// CPU reference: `ibl_local_weight_with_shelter` in `render/visual_lab/materials.rs`.
-fn q3_ibl_local_weight(
-    lightmap_light: vec3<f32>,
-    vcol: vec3<f32>,
-    world_pos: vec3<f32>,
-    world_normal: vec3<f32>,
-    lg_override: vec3<f32>,
-) -> f32 {
-    return q3_ibl_local_weight_with_shelter(
-        lightmap_light,
-        vcol,
-        q3_ibl_shelter_factor(world_pos, world_normal),
-        lg_override,
-    );
-}
-
 // #10 Low-frequency sheltered interior reflection probe bounce specular (post-exposure linear).
 // Supplies warm/cool bunker bounce reflections driven by the map's derived interior lightgrid
 // probe + local baked irradiance when `ibl_w` is low so bunker steel reflects the bunker interior
@@ -2135,6 +2260,7 @@ fn q3_interior_ibl_specular(
 
 // #193 Lightweight 6-step Parallax Occlusion Mapping offset in UV space with linear
 // intersection refinement and explicit-gradient mip sampling.
+@if(Q3_POM)
 fn q3_pom_uv_offset(
     uv: vec2<f32>,
     uv_dx: vec2<f32>,
@@ -2407,8 +2533,8 @@ fn fragment(
     // #193 Optional Parallax Occlusion Mapping (distance-faded, opaque static walls only).
     // Derivatives are evaluated in uniform control flow (`exp_flags` is uniform) before the
     // per-fragment `cam_dist` gate so `textureSampleGrad` samples the height mip chain.
+@if(Q3_POM && VERTEX_TANGENTS) {
     if (exp_flags & Q3_EXP_POM) != 0u {
-@if(VERTEX_TANGENTS) {
         let uv_dx = dpdx(in.uv);
         let uv_dy = dpdy(in.uv);
         let pom_max_dist = select(384.0, 720.0, (exp_flags & Q3_EXP_MATERIAL_REALISM) != 0u);
@@ -2430,15 +2556,19 @@ fn fragment(
             in.uv += pom_delta;
             uv0 += pom_delta;
         }
-}
     }
+}
 }
 
     // Sample only active layers under uniform control flow (q3 is var<uniform>) before any
     // non-uniform discard.
+@if(Q3_MULTI_LAYER)
     var texel0 = vec4<f32>(1.0);
+@if(Q3_MULTI_LAYER)
     var texel1 = vec4<f32>(1.0);
+@if(Q3_MULTI_LAYER)
     var texel2 = vec4<f32>(1.0);
+@if(Q3_MULTI_LAYER) {
     if (*q3).light_params.y > 0.5 {
         if ((*q3).layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
 @if(BINDLESS)
@@ -2486,6 +2616,7 @@ fn fragment(
             );
         }
     }
+}
 
     // Multi-stage `tcGen environment` base stages (e.g. `road_puddle1`, `metal_wet1`) keep
     // `in.uv = uv0` so normal, roughness, and occlusion maps sample in mesh UV space matching
@@ -2569,13 +2700,19 @@ fn fragment(
     }
 
     // Composite the extra stage layers in draw order with their own blendFunc.
-    var post_light = vec3<f32>(0.0);
     var composite = base;
+@if(Q3_MULTI_LAYER)
+    var post_light = vec3<f32>(0.0);
+@if(Q3_MULTI_LAYER)
     var in_gamma = false;
+@if(Q3_MULTI_LAYER)
     var layer_coverage = 0.0;
     // Layer source colours, kept for the ordered post-light blends.
+@if(Q3_MULTI_LAYER)
     var layer_srcs = array<vec4<f32>, 3>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+@if(Q3_MULTI_LAYER)
     var post_blend = false;
+@if(Q3_MULTI_LAYER) {
     // Dynamic model flat lightgrid tint lives in `pbr_bindings::material.base_color.rgb` (applied
     // to Stage 0 by `pbr_input_from_standard_material`). Pre-light albedo layers on multi-stage
     // model shaders (e.g. `churchill_flat`, `mg42turret`, `blitz_sd_windows` envmap + diffuse
@@ -2612,6 +2749,7 @@ fn fragment(
         }
         post_blend = q3_has_post_blend();
     }
+}
     // Night lighting (`r_expNightLighting`): push additive glow layers (lit windows, lamp glass,
     // signs) and emissive surfaces into HDR (> 1.0) so the night-only, high-threshold bloom picks
     // them up, with per-window variation on static vertical glow surfaces. Environment-mapped
@@ -2631,7 +2769,9 @@ fn fragment(
             );
             glow_gain *= mix(vec3<f32>(1.0), window, night);
         }
+@if(Q3_MULTI_LAYER) {
         post_light *= glow_gain;
+}
         if ((*q3).flags & Q3_FLAG_IS_EMISSIVE) != 0u {
             pbr_input.material.emissive = vec4<f32>(
                 pbr_input.material.emissive.rgb * glow_gain,
@@ -2643,22 +2783,29 @@ fn fragment(
     // The surface coverage is the base stage alpha (layer blends update the emulated
     // framebuffer alpha only), except on additive-base + alpha-blended overlay shaders
     // (`battery/ocean_*`, `radios_sd/screen_*_fx`) where coverage comes from the overlay layers.
+@if(Q3_MULTI_LAYER) {
     if ((*q3).flags & Q3_FLAG_LAYER_COVERAGE) != 0u {
         let glow_a = clamp(max(composite.r, max(composite.g, composite.b)), 0.0, 1.0);
         composite.a = max(layer_coverage, select(0.0, glow_a, layer_coverage < 0.01));
     } else {
         composite.a = base.a;
     }
+}
     // Classic gamma-space lighting consumes the gamma composite directly when nothing between
     // here and the ET light block touches the albedo (no Visual Lab, no water/glass).
     let et_gamma_light = ((*q3).flags & Q3_FLAG_ET_GAMMA_LIGHT) != 0u;
+@if(Q3_MULTI_LAYER)
     let base_is_gamma = in_gamma
         && et_gamma_light
         && exp_flags == 0u
         && ((*q3).flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) == 0u;
+@if(!Q3_MULTI_LAYER)
+    let base_is_gamma = false;
+@if(Q3_MULTI_LAYER) {
     if in_gamma && !base_is_gamma {
         composite = vec4<f32>(q3_srgb_decode(composite.rgb), composite.a);
     }
+}
     pbr_input.material.base_color = composite;
 
     // Alpha-tested foliage / fences: reject before Visual Lab, gamma and lighting math. Alpha is
@@ -2688,6 +2835,8 @@ fn fragment(
     var ibl_w = 1.0;
     var cached_shelter = -1.0;
     var cached_hybrid_outdoor = -1.0;
+    var cached_ceiling_loaded = false;
+    var cached_ceiling_taps = Q3CeilingTaps(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), 32.0);
     // Perceptual roughness the rain film took off this surface (0 when dry).
     var rain_roughness_drop = 0.0;
     if exp_flags != 0u {
@@ -2771,10 +2920,19 @@ fn fragment(
         {
             let up_mask = smoothstep(0.58, 0.85, pbr_input.N.y);
             if up_mask > 0.01 {
-                let exposed_f = q3_rain_exposure_factor(
+                var exposed_f = 1.0;
+                if q3_ensure_ceiling_taps(
+                    &cached_ceiling_taps,
+                    &cached_ceiling_loaded,
                     in.world_position.xyz,
                     pbr_input.world_normal,
-                );
+                ) {
+                    exposed_f = q3_rain_exposure_factor(
+                        cached_ceiling_taps,
+                        in.world_position.xyz,
+                        pbr_input.world_normal,
+                    );
+                }
                 if exposed_f > 0.01 {
                     let w_amt = up_mask * exposed_f * clamp((*q3).exp_params.z, 0.0, 1.0);
                     // Darken wet stone/dirt up to 16%; lower roughness to wet sheen and add
@@ -2918,7 +3076,20 @@ fn fragment(
         }
 
         if (exp_flags & Q3_EXP_IBL) != 0u && (is_pbr_lit || ((*q3).flags & Q3_FLAG_IS_WATER) != 0u) {
-            cached_shelter = q3_ibl_shelter_factor(in.world_position.xyz, pbr_input.world_normal);
+            if q3_ensure_ceiling_taps(
+                &cached_ceiling_taps,
+                &cached_ceiling_loaded,
+                in.world_position.xyz,
+                pbr_input.world_normal,
+            ) {
+                cached_shelter = q3_ibl_shelter_factor(
+                    cached_ceiling_taps,
+                    in.world_position.xyz,
+                    pbr_input.world_normal,
+                );
+            } else {
+                cached_shelter = 1.0;
+            }
             ibl_w = q3_ibl_local_weight_with_shelter(
                 pbr_input.lightmap_light,
                 vcol.rgb,
@@ -2957,26 +3128,46 @@ fn fragment(
     // Always suppress Bevy's generic solid-glass transmission math on water; when
     // `VIEW_TRANSMISSION_TEXTURE` is active we perform our own physically-based water
     // refraction, Beer-Lambert absorption, above-water caustics, SSR, and shoreline foam.
+@if(Q3_WATER)
     var water_hq_active = false;
+@if(Q3_WATER)
     var water_from_below = false;
+@if(Q3_WATER)
     var water_orig_albedo = pbr_input.material.base_color;
+@if(Q3_WATER)
     var water_wave_slope = vec2<f32>(0.0);
+@if(Q3_WATER)
     var water_wave_height = 0.5;
+@if(Q3_WATER)
     var water_wave_crest = 0.0;
+@if(Q3_WATER)
     var water_horiz_mask = 1.0;
+@if(Q3_WATER)
     var water_ssr_conf = 0.0;
+@if(Q3_WATER)
     var water_ssr_col = vec3<f32>(0.0);
+@if(Q3_WATER)
     var water_depth_units = 64.0;
+@if(Q3_WATER)
     var water_vert_depth = 64.0;
+@if(Q3_WATER)
     var water_has_exact_depth = false;
+@if(Q3_WATER)
     var water_scene_ndc = 0.0;
+@if(Q3_WATER)
     var water_view_z = 64.0;
+@if(Q3_WATER)
     var water_shore_breaker = 0.0;
+@if(Q3_WATER)
     var water_swash_retreat = 0.0;
+@if(Q3_WATER)
     var water_swash_uprush = 0.0;
+@if(Q3_WATER)
     var water_bed_slope = 0.0;
+@if(Q3_WATER)
     var water_whitecap = 0.0;
 
+@if(Q3_WATER) {
     if ((*q3).flags & Q3_FLAG_IS_WATER) != 0u {
         pbr_input.material.specular_transmission = 0.0;
         let water_quality = (*q3).runtime.z;
@@ -3191,7 +3382,9 @@ fn fragment(
             pbr_input.material.reflectance = vec3<f32>(clamp(0.50 + fresnel * 0.4, 0.0, 1.0));
 }
         }
-    } else if ((*q3).flags & Q3_FLAG_IS_GLASS) != 0u {
+    }
+}
+    if ((*q3).flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) == Q3_FLAG_IS_GLASS {
         let n_dot_v = clamp(dot(pbr_input.N, pbr_input.V), 0.0, 1.0);
         let fresnel = pow(1.0 - n_dot_v, 4.0);
         pbr_input.material.base_color.a = clamp(pbr_input.material.base_color.a + fresnel * 0.30, 0.0, 1.0);
@@ -3307,7 +3500,20 @@ fn fragment(
         if is_pbr_lit && (exp_flags & Q3_EXP_IBL) != 0u {
             if lg_local_baked.x >= 0.0 {
                 if cached_shelter < 0.0 {
-                    cached_shelter = q3_ibl_shelter_factor(in.world_position.xyz, pbr_input.world_normal);
+                    if q3_ensure_ceiling_taps(
+                        &cached_ceiling_taps,
+                        &cached_ceiling_loaded,
+                        in.world_position.xyz,
+                        pbr_input.world_normal,
+                    ) {
+                        cached_shelter = q3_ibl_shelter_factor(
+                            cached_ceiling_taps,
+                            in.world_position.xyz,
+                            pbr_input.world_normal,
+                        );
+                    } else {
+                        cached_shelter = 1.0;
+                    }
                 }
                 ibl_w = q3_ibl_local_weight_with_shelter(
                     pbr_input.lightmap_light,
@@ -3394,37 +3600,49 @@ fn fragment(
         if (*q3).light_params.z > 0.0 {
             lit_g = min(lit_g, vec3<f32>(1.0)) * overbright_gain;
         }
+@if(Q3_MULTI_LAYER) {
         if (*q3).light_params.y > 0.5 {
             lit_g += q3_srgb_encode(post_light);
         }
         if post_blend {
             lit_g = q3_post_blend_gamma(lit_g, layer_srcs);
         }
+}
         pbr_input.material.base_color = vec4<f32>(
             q3_srgb_decode(clamp(lit_g, vec3<f32>(0.0), vec3<f32>(1.0))),
             pbr_input.material.base_color.a,
         );
     } else if ((*q3).flags & Q3_FLAG_FULLBRIGHT) != 0u {
-        var lit = pbr_input.material.base_color.rgb + post_light;
+        var lit = pbr_input.material.base_color.rgb;
+@if(Q3_MULTI_LAYER) {
+        lit += post_light;
         if post_blend {
             lit = q3_post_blend_linear(lit, 1.0, layer_srcs);
         }
+}
         pbr_input.material.base_color = vec4<f32>(lit, pbr_input.material.base_color.a);
     } else if ((*q3).flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
-        var lit = (pbr_input.material.base_color.rgb * vcol.rgb * overbright_lin + post_light)
-            * et_unit_light;
+        var lit_base = pbr_input.material.base_color.rgb * vcol.rgb * overbright_lin;
+@if(Q3_MULTI_LAYER) {
+        lit_base += post_light;
+}
+        var lit = lit_base * et_unit_light;
+@if(Q3_MULTI_LAYER) {
         if post_blend {
             lit = q3_post_blend_linear(lit, et_unit_light, layer_srcs);
         }
+}
         pbr_input.material.base_color = vec4<f32>(lit, pbr_input.material.base_color.a);
     } else {
         if ((*q3).flags & Q3_FLAG_HAS_LIGHTMAP) != 0u {
             pbr_input.lightmap_light *= overbright_lin;
         }
+@if(Q3_MULTI_LAYER) {
         pbr_input.material.emissive = vec4<f32>(
             pbr_input.material.emissive.rgb + post_light * et_unit_light,
             pbr_input.material.emissive.a,
         );
+}
     }
 
     // #9 Directional BSP deluxemap: zero-flat-shift normal-difference diffuse modulation and
@@ -3442,10 +3660,20 @@ fn fragment(
         // sunlit outdoor walls are not double-lit on top of Bevy's CSM sun.
         if (exp_flags & Q3_EXP_HYBRID_SUN) != 0u && (*q3).exp_sun_dir.w > 0.5 {
             if cached_hybrid_outdoor < 0.0 {
-                cached_hybrid_outdoor = q3_hybrid_outdoor_factor(
+                if q3_ensure_ceiling_taps(
+                    &cached_ceiling_taps,
+                    &cached_ceiling_loaded,
                     in.world_position.xyz,
                     pbr_input.world_normal,
-                );
+                ) {
+                    cached_hybrid_outdoor = q3_hybrid_outdoor_factor(
+                        cached_ceiling_taps,
+                        in.world_position.xyz,
+                        pbr_input.world_normal,
+                    );
+                } else {
+                    cached_hybrid_outdoor = 1.0;
+                }
             }
             let h = clamp((*q3).base_tc_offset.z, 0.0, 1.0);
             deluxe_d *= clamp(1.0 - cached_hybrid_outdoor * h, 0.0, 1.0);
@@ -3509,10 +3737,20 @@ fn fragment(
         && (*q3).exp_sun_dir.w > 0.5
     {
         if cached_hybrid_outdoor < 0.0 {
-            cached_hybrid_outdoor = q3_hybrid_outdoor_factor(
+            if q3_ensure_ceiling_taps(
+                &cached_ceiling_taps,
+                &cached_ceiling_loaded,
                 in.world_position.xyz,
                 pbr_input.world_normal,
-            );
+            ) {
+                cached_hybrid_outdoor = q3_hybrid_outdoor_factor(
+                    cached_ceiling_taps,
+                    in.world_position.xyz,
+                    pbr_input.world_normal,
+                );
+            } else {
+                cached_hybrid_outdoor = 1.0;
+            }
         }
         // Effective strength: hybrid amount x soft outdoor mask x baked-sun content of the texel.
         let h = clamp((*q3).base_tc_offset.z, 0.0, 1.0)
@@ -3599,6 +3837,7 @@ fn fragment(
         }
         // Lit (lightmap / real-time) surfaces blend their post-light layers here; the
         // in-shader light paths above already did.
+@if(Q3_MULTI_LAYER) {
         let in_shader_light = ((*q3).flags & (Q3_FLAG_FULLBRIGHT | Q3_FLAG_VERTEX_LIGHT)) != 0u;
         if post_blend && !in_shader_light {
             out.color = vec4<f32>(
@@ -3606,6 +3845,7 @@ fn fragment(
                 out.color.a,
             );
         }
+}
     } else {
         out.color = pbr_input.material.base_color;
         if !et_gamma_light && ((*q3).flags & Q3_FLAG_BASE_OPAQUE_ALPHA) == 0u {
@@ -3615,7 +3855,7 @@ fn fragment(
             );
         }
     }
-@if(!PREPASS_PIPELINE && VIEW_TRANSMISSION_TEXTURE) {
+@if(Q3_WATER && !PREPASS_PIPELINE && VIEW_TRANSMISSION_TEXTURE) {
     if water_hq_active {
         let pbr_spec = select(vec3<f32>(0.0), out.color.rgb, is_pbr_lit);
         let water_quality = (*q3).runtime.z;
@@ -3899,8 +4139,11 @@ fn fragment(
         || (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT) != 0u;
     pbr_input.material.flags = pbr_input.material.flags
         & (~pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT);
+@if(Q3_WATER)
     let skip_water_fog = ((*q3).flags & Q3_FLAG_IS_WATER) != 0u
         && ((*q3).fog_info.w != 0u || (water_hq_active && water_from_below));
+@if(!Q3_WATER)
+    let skip_water_fog = false;
     let clip_uw_fog = uw_medium > 0u && (*q3).water_surface_valid != 0u;
     if fog.mode != 0u && !skip_water_fog {
         if ((*q3).flags & Q3_FLAG_ADDITIVE_FOG) != 0u {
@@ -3917,11 +4160,11 @@ fn fragment(
                 // least `fog_g * fog_alpha`: add the glow on top of that lower bound in display
                 // space and emit the linear difference. Never brighter than ET; unchanged when
                 // the fog colour is black.
-                let lit_g = q3_srgb_encode(out.color.rgb) * (vec3<f32>(1.0) - fog_alpha);
-                let behind_g = q3_srgb_encode(fog.base_color.rgb) * fog_alpha;
+                let lit_g = q3_srgb_encode_fast(out.color.rgb) * (vec3<f32>(1.0) - fog_alpha);
+                let behind_g = q3_srgb_encode_fast(fog.base_color.rgb) * fog_alpha;
                 out.color = vec4<f32>(
                     max(
-                        q3_srgb_decode(behind_g + lit_g) - q3_srgb_decode(behind_g),
+                        q3_srgb_decode_fast(behind_g + lit_g) - q3_srgb_decode_fast(behind_g),
                         vec3<f32>(0.0),
                     ),
                     out.color.a,
@@ -3934,10 +4177,10 @@ fn fragment(
                 clip_uw_fog,
             );
             if any(fog_alpha > vec3<f32>(0.0)) {
-                let lit_g = q3_srgb_encode(out.color.rgb);
-                let fog_g = q3_srgb_encode(fog.base_color.rgb);
+                let lit_g = q3_srgb_encode_fast(out.color.rgb);
+                let fog_g = q3_srgb_encode_fast(fog.base_color.rgb);
                 out.color = vec4<f32>(
-                    q3_srgb_decode(mix(lit_g, fog_g, fog_alpha)),
+                    q3_srgb_decode_fast(mix(lit_g, fog_g, fog_alpha)),
                     out.color.a,
                 );
             }
@@ -3949,6 +4192,7 @@ fn fragment(
 @if(!PREPASS_PIPELINE)
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 @if(!PREPASS_PIPELINE) {
+@if(Q3_FOG_VOLUMES) {
     // `RB_FogPass`: blend the volume's fog colour over the finished surface in display space.
     if ((*q3).flags & Q3_FLAG_FOG_PASS) != 0u && (*q3).fog_info.x > 0u {
         let eye_et = q3_bevy_to_et(view.world_position);
@@ -3956,15 +4200,16 @@ fn fragment(
         let brush_fog = q3_brush_fog(pos_et, eye_et, forward_et);
         if ((*q3).flags & Q3_FLAG_FOG_ONLY) != 0u {
             // Stageless fog shader surface: nothing but the fog pass.
-            out.color = vec4<f32>(q3_srgb_decode(brush_fog.rgb), brush_fog.a);
+            out.color = vec4<f32>(q3_srgb_decode_fast(brush_fog.rgb), brush_fog.a);
         } else if brush_fog.a > 0.0 {
-            let lit_g = q3_srgb_encode(out.color.rgb);
+            let lit_g = q3_srgb_encode_fast(out.color.rgb);
             out.color = vec4<f32>(
-                q3_srgb_decode(mix(lit_g, brush_fog.rgb, brush_fog.a)),
+                q3_srgb_decode_fast(mix(lit_g, brush_fog.rgb, brush_fog.a)),
                 out.color.a,
             );
         }
     }
+}
     if ((*q3).flags & Q3_FLAG_SDR_GRADING) != 0u {
         out.color = q3_apply_sdr_grading(out.color, straight_alpha, pbr_input.material.flags);
     }

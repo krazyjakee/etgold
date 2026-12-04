@@ -41,7 +41,10 @@ use super::bsp_loader::{LoadedMapAssets, MapLoadState};
 use super::fog::inert_distance_fog;
 use super::light_beams::LightBeamMaterial;
 use super::lighting::SUN_SHADOW_CASTER_LAYER;
-use super::material::{Q3EnhancedExtension, Q3EnhancedKey, Q3EnhancedMaterial, Q3EnhancedUniform};
+use super::material::{
+    Q3_EXP_POM, Q3_FLAG_IS_WATER, Q3EnhancedExtension, Q3EnhancedKey, Q3EnhancedMaterial,
+    Q3EnhancedUniform,
+};
 use super::occlusion::WorldViewOcclusion;
 use super::presets::{RenderSettings, VisualPreset};
 use super::sky::{SKY_MAIN_LAYER, SkyMaterial, SkyPortalCamera};
@@ -599,17 +602,30 @@ pub fn prepare_canonical_pipeline_warmup_system(
         }
     };
 
+    let mut multi_layer_mat = make_q3(AlphaMode::Opaque, Some(Face::Back), false, false, want_pbr);
+    multi_layer_mat.extension.params.light_params.y = 1.0;
+
+    let water_unlit = ctx.settings.water_quality() <= 0.05;
+    let mut water_mat = make_q3(AlphaMode::Blend, None, true, water_unlit, false);
+    water_mat.extension.params.flags |= Q3_FLAG_IS_WATER;
+    if !water_unlit {
+        water_mat.base.specular_transmission = 1.0;
+    }
+
     // Core world & model permutations present in nearly every ET map (every world batch & `.md3`
     // model shares `VERTEX_COLORS`, collapsing all non-vertex-color duplicates):
     // 1. Opaque lightmapped wall (UV_1 + COLOR + PBR tangents on ET Gold)
-    // 2. Opaque unlit / vertex-lit / MD3 props (COLOR)
-    // 3. Opaque PBR-lit dynamic model / character / weapon (COLOR + tangents on ET Gold)
-    // 4. Alpha-masked double-sided grates / foliage (MAY_DISCARD + COLOR, casts shadows so both
+    // 2. Multi-stage lightmapped wall / terrain (`Q3_MULTI_LAYER`)
+    // 3. Opaque unlit / vertex-lit / MD3 props (COLOR)
+    // 4. Opaque PBR-lit dynamic model / character / weapon (COLOR + tangents on ET Gold)
+    // 5. Alpha-masked double-sided grates / foliage (MAY_DISCARD + COLOR, casts shadows so both
     //    forward AND prepass/shadow shaders compile upfront)
-    // 5. Alpha-masked swaying foliage (MAY_DISCARD + COLOR + sway, warms `q3_foliage_sway.wgsl`)
-    // 6. Alpha-blended decals / water / glass (Blend + COLOR)
-    // 7. Additive glow / coronas / light shafts (Add + COLOR)
-    let specs = [
+    // 6. Alpha-masked swaying foliage (MAY_DISCARD + COLOR + sway, warms `q3_foliage_sway.wgsl`)
+    // 7. Alpha-blended decals / glass (Blend + COLOR)
+    // 8. Reflective / refractive water (`Q3_WATER`, Blend + COLOR)
+    // 9. Additive glow / coronas / light shafts (Add + COLOR)
+    // 10. (Optional) POM opaque lightmapped wall (`Q3_POM`, when Visual Lab POM is enabled)
+    let mut specs = vec![
         (
             true,
             true,
@@ -619,6 +635,7 @@ pub fn prepare_canonical_pipeline_warmup_system(
             false,
             make_q3(AlphaMode::Opaque, Some(Face::Back), false, false, want_pbr),
         ),
+        (true, true, want_pbr, false, true, false, multi_layer_mat),
         (
             false,
             true,
@@ -664,6 +681,7 @@ pub fn prepare_canonical_pipeline_warmup_system(
             false,
             make_q3(AlphaMode::Blend, Some(Face::Back), false, true, false),
         ),
+        (false, true, false, false, false, false, water_mat),
         (
             false,
             true,
@@ -674,6 +692,11 @@ pub fn prepare_canonical_pipeline_warmup_system(
             make_q3(AlphaMode::Add, None, true, true, false),
         ),
     ];
+    if want_pbr && eff.pom {
+        let mut pom_mat = make_q3(AlphaMode::Opaque, Some(Face::Back), false, false, true);
+        pom_mat.extension.params.exp_info.x = Q3_EXP_POM;
+        specs.push((true, true, true, false, true, false, pom_mat));
+    }
 
     for (has_uv1, has_color, has_tangent, has_sway, has_lm, casts_shadows, mat) in specs {
         let mesh = state.degenerate_mesh(
