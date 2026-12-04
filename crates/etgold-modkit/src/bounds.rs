@@ -156,8 +156,14 @@ pub fn resolve_world_bounds(
     // in out-of-bounds countdown zones can never fall past the heightfield edge into the void.
     let (outer_mins_xy, outer_maxs_xy) = if let Some((t_mins, t_maxs, _, _)) = terrain {
         (
-            [base_mins_xy[0].min(t_mins[0]), base_mins_xy[1].min(t_mins[1])],
-            [base_maxs_xy[0].max(t_maxs[0]), base_maxs_xy[1].max(t_maxs[1])],
+            [
+                base_mins_xy[0].min(t_mins[0]),
+                base_mins_xy[1].min(t_mins[1]),
+            ],
+            [
+                base_maxs_xy[0].max(t_maxs[0]),
+                base_maxs_xy[1].max(t_maxs[1]),
+            ],
         )
     } else {
         (base_mins_xy, base_maxs_xy)
@@ -531,11 +537,31 @@ mod tests {
         let vehicle_maxs = Vec3::new(120.0, 64.0, 96.0);
 
         for (start, end, label) in [
-            (Vec3::new(3500.0, 0.0, 200.0), Vec3::new(4200.0, 0.0, 200.0), "+X"),
-            (Vec3::new(-3500.0, 0.0, 200.0), Vec3::new(-4200.0, 0.0, 200.0), "-X"),
-            (Vec3::new(0.0, 3500.0, 200.0), Vec3::new(0.0, 4200.0, 200.0), "+Y"),
-            (Vec3::new(0.0, -3500.0, 200.0), Vec3::new(0.0, -4200.0, 200.0), "-Y"),
-            (Vec3::new(3500.0, 3500.0, 2500.0), Vec3::new(4200.0, 4200.0, 2500.0), "NE high"),
+            (
+                Vec3::new(3500.0, 0.0, 200.0),
+                Vec3::new(4200.0, 0.0, 200.0),
+                "+X",
+            ),
+            (
+                Vec3::new(-3500.0, 0.0, 200.0),
+                Vec3::new(-4200.0, 0.0, 200.0),
+                "-X",
+            ),
+            (
+                Vec3::new(0.0, 3500.0, 200.0),
+                Vec3::new(0.0, 4200.0, 200.0),
+                "+Y",
+            ),
+            (
+                Vec3::new(0.0, -3500.0, 200.0),
+                Vec3::new(0.0, -4200.0, 200.0),
+                "-Y",
+            ),
+            (
+                Vec3::new(3500.0, 3500.0, 2500.0),
+                Vec3::new(4200.0, 4200.0, 2500.0),
+                "NE high",
+            ),
         ] {
             let foot = world.box_trace(start, end, STAND_MINS, STAND_MAXS, 0, MASK_PLAYERSOLID);
             assert!(

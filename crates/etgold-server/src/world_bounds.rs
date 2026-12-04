@@ -296,7 +296,12 @@ impl WorldBoundsTracker {
     pub fn player_remaining_ms(&self, client_num: i32) -> Option<i32> {
         let policy = self.policy?;
         let state = self.players.get(&client_num)?;
-        Some(policy.return_timeout_ms.saturating_sub(state.elapsed_ms).max(0))
+        Some(
+            policy
+                .return_timeout_ms
+                .saturating_sub(state.elapsed_ms)
+                .max(0),
+        )
     }
 
     /// Remaining grace time in milliseconds for `vehicle_id`, or `None` if currently in bounds.
@@ -304,7 +309,12 @@ impl WorldBoundsTracker {
     pub fn vehicle_remaining_ms(&self, vehicle_id: i32) -> Option<i32> {
         let policy = self.policy?;
         let state = self.vehicles.get(&vehicle_id)?;
-        Some(policy.return_timeout_ms.saturating_sub(state.elapsed_ms).max(0))
+        Some(
+            policy
+                .return_timeout_ms
+                .saturating_sub(state.elapsed_ms)
+                .max(0),
+        )
     }
 
     /// Advance out-of-bounds timers by `dt_ms` and return all warnings, banner clears, kills, and
@@ -541,10 +551,11 @@ mod tests {
         let _ = tracker.tick(1_000, false, &[p_out], &[veh_out.clone()]);
         let _ = tracker.tick(1_000, false, &[p_out], &[veh_out.clone()]);
         let final_ev = tracker.tick(1_000, false, &[p_out], &[veh_out]);
-        assert!(final_ev.iter().any(|e| matches!(
-            e,
-            WorldBoundsEvent::KillPlayer { client_num: 1, .. }
-        )));
+        assert!(
+            final_ev
+                .iter()
+                .any(|e| matches!(e, WorldBoundsEvent::KillPlayer { client_num: 1, .. }))
+        );
         assert!(final_ev.iter().any(|e| matches!(
             e,
             WorldBoundsEvent::EjectAndDestroyVehicle {

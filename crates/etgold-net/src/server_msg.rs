@@ -1473,7 +1473,10 @@ mod tests {
             )
             .unwrap();
 
-            assert_eq!(scratch, expected, "profile {profile:?}, no_delta={no_delta}");
+            assert_eq!(
+                scratch, expected,
+                "profile {profile:?}, no_delta={no_delta}"
+            );
             assert_eq!(scratch.reliable_commands.as_ptr(), cmd_ptr);
             assert_eq!(scratch.reliable_command_bytes.as_ptr(), raw_ptr);
             assert_eq!(scratch.usercmds.as_ptr(), uc_ptr);
