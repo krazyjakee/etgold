@@ -13,8 +13,9 @@ use super::articulation::{AnimatedTrackSurface, ResolvedVehicleRenderPaths, Vehi
 use crate::render::coords::et_to_bevy_pos;
 use crate::render::egw_world::{glb_standard_material, read_glb_scene};
 use crate::render::models::{
-    ModelMaterial, Q3ModelAssetCtx, evaluated_static_mesh_to_bevy_mesh,
-    glb_primitive_to_bevy_mesh_with_tangents, md3_parts_q3_custom, model_material_q3,
+    ModelMaterial, Q3ModelAssetCtx, build_glb_standard_material, decode_glb_texture,
+    evaluated_static_mesh_to_bevy_mesh, glb_primitive_to_bevy_mesh_with_tangents,
+    md3_parts_q3_custom, model_material_q3,
 };
 use crate::render::presets::VisualPreset;
 
@@ -560,6 +561,47 @@ pub(super) struct VehicleGlbModel {
     pub(super) parts: Vec<GlbRigPart>,
     /// Wheel pivots (Bevy Y-up, model space) indexed by `RigGroup::Wheel { index, .. }`.
     pub(super) wheel_pivots: Vec<GlbWheelPivot>,
+    /// Textured materials bake the intact/wreck look in at load time (instead of the flat
+    /// team/wreck body swap), so the rig must respawn when the vehicle is destroyed.
+    pub(super) respawn_on_damage: bool,
+}
+
+/// Wreck look for a textured vehicle material: scorched, dull and dark.
+fn scorch_textured_material(mat: &mut StandardMaterial) {
+    let c = mat.base_color.to_linear();
+    mat.base_color = Color::linear_rgba(
+        c.red * 0.16 + 0.004,
+        c.green * 0.15 + 0.004,
+        c.blue * 0.14 + 0.004,
+        c.alpha,
+    );
+    mat.metallic = 0.0;
+    mat.perceptual_roughness = mat.perceptual_roughness.max(0.92);
+}
+
+/// Stock texture for a glTF material named with a Q3 shader / texture path (`textures/...`,
+/// `models/...`): the shader's first image stage, else the name itself as a texture path.
+fn vehicle_q3_named_texture(
+    m: &etgold_models::GlbMaterial,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> Option<Handle<Image>> {
+    let name = m
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| crate::render::egw_world::stock::is_q3_material_name(n))?;
+    let vfs = ctx.vfs?;
+    let path = ctx
+        .shaders
+        .and_then(|shaders| crate::render::egw_world::stock::shader_image_path(shaders, name))
+        .unwrap_or_else(|| name.to_owned());
+    ctx.textures.load_diffuse_if_present(
+        vfs,
+        ctx.images,
+        &path,
+        false,
+        crate::render::image_quality::TextureLoadFlags::default(),
+    )
 }
 
 impl StockMd3VehicleModel {
@@ -1071,29 +1113,61 @@ fn split_evaluated_mesh_by_y(eval: &EvaluatedMesh) -> (EvaluatedMesh, EvaluatedM
 }
 
 impl VehicleGlbModel {
+    /// Load a glTF vehicle model. Materials named with a stock Q3 texture path or carrying
+    /// embedded textures (or non-opaque alpha) build glTF-correct PBR materials (linear
+    /// `baseColorFactor` x texture), scorched at load time when `destroyed`; plain untextured
+    /// opaque materials keep the legacy factor-only look and `_body` / `_armor` team swap.
     pub(super) fn load_for_def(
         vfs: &etgold_vfs::Vfs,
         path: &str,
         def: &VehicleDefinition,
         spec: &DynamicVehicleSpec,
         lod: VehicleGlbLod,
-        meshes: &mut Assets<Mesh>,
-        materials: &mut Assets<StandardMaterial>,
+        destroyed: bool,
+        ctx: &mut Q3ModelAssetCtx<'_>,
     ) -> Option<Self> {
         let scene = read_glb_scene(vfs, path)?;
-        let mats: Vec<(Handle<StandardMaterial>, bool, bool)> = scene
-            .materials
+        let mut decoded = HashMap::new();
+        let mut respawn_on_damage = false;
+        let mut mats: Vec<(Handle<StandardMaterial>, bool, bool)> =
+            Vec::with_capacity(scene.materials.len());
+        for m in &scene.materials {
+            let q3_texture = vehicle_q3_named_texture(m, ctx);
+            let has_embedded_texture = [
+                m.base_color_texture,
+                m.metallic_roughness_texture,
+                m.normal_texture,
+                m.occlusion_texture,
+                m.emissive_texture,
+            ]
             .iter()
-            .map(|m| {
+            .any(Option::is_some);
+            let full_pbr = q3_texture.is_some()
+                || has_embedded_texture
+                || m.alpha_mode != etgold_models::GlbAlphaMode::Opaque;
+            if !full_pbr {
                 let body = m
                     .name
                     .as_deref()
                     .is_some_and(|n| n.ends_with("_armor") || n.ends_with("_body"));
-                let has_normal = m.normal_texture.is_some();
-                (materials.add(glb_standard_material(m)), body, has_normal)
-            })
-            .collect();
-        let default_mat = materials.add(StandardMaterial::default());
+                mats.push((ctx.materials.add(glb_standard_material(m)), body, false));
+                continue;
+            }
+            let (mut std_mat, has_normal) = build_glb_standard_material(m, |tex_ref, role| {
+                decode_glb_texture(&scene, tex_ref, role, &mut decoded, ctx)
+            });
+            if let Some(texture) = q3_texture {
+                std_mat.base_color_texture = Some(texture);
+            }
+            if std_mat.alpha_mode == AlphaMode::Opaque {
+                respawn_on_damage = true;
+                if destroyed {
+                    scorch_textured_material(&mut std_mat);
+                }
+            }
+            mats.push((ctx.materials.add(std_mat), false, has_normal));
+        }
+        let default_mat = ctx.materials.add(StandardMaterial::default());
         let has_turret = spec.turret_slew_deg_per_sec > 0.0;
         let turret_pivot = spec.turret_pivot_local;
         let mg_pivot = if has_turret {
@@ -1101,7 +1175,10 @@ impl VehicleGlbModel {
         } else {
             spec.top_mg_pivot_offset
         };
-        let mut model = Self::default();
+        let mut model = Self {
+            respawn_on_damage,
+            ..Self::default()
+        };
         for prim in &scene.primitives {
             let group = classify_glb_node(prim.node_name.as_deref().unwrap_or(""), &def.render);
             let pivot = match group {
@@ -1138,7 +1215,9 @@ impl VehicleGlbModel {
                 .material
                 .and_then(|i| mats.get(i).cloned())
                 .unwrap_or_else(|| (default_mat.clone(), false, false));
-            let mesh = meshes.add(glb_primitive_to_bevy_mesh_with_tangents(&local, has_normal));
+            let mesh = ctx
+                .meshes
+                .add(glb_primitive_to_bevy_mesh_with_tangents(&local, has_normal));
             model.parts.push(GlbRigPart {
                 group,
                 mesh,

@@ -173,7 +173,7 @@ pub(crate) fn glb_embedded_mime_hint(mime_type: &str) -> &'static str {
     }
 }
 
-fn decode_glb_texture(
+pub(crate) fn decode_glb_texture(
     scene: &GlbScene,
     tex_ref: Option<GlbTextureRef>,
     role: GlbTextureRole,
