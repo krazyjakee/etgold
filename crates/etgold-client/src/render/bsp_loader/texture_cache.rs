@@ -1161,7 +1161,10 @@ mod tests {
                 false,
             )
             .expect("high normal");
-        assert_eq!(images.get(&high_n).unwrap().texture_descriptor.size.width, 512);
+        assert_eq!(
+            images.get(&high_n).unwrap().texture_descriptor.size.width,
+            512
+        );
         assert!(high_cache.fixed_pbr_vram_bytes() >= after_n * 3);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1220,7 +1223,10 @@ mod tests {
             .expect("bc7 orm");
         assert!(has_m);
         let orm_img = images.get(&orm_handle).expect("orm img");
-        assert_eq!(orm_img.texture_descriptor.format, TextureFormat::Bc7RgbaUnorm);
+        assert_eq!(
+            orm_img.texture_descriptor.format,
+            TextureFormat::Bc7RgbaUnorm
+        );
         assert_eq!(orm_img.texture_descriptor.size.width, 512);
 
         // Both streamed sidecars are registered under `textures/stone/wall` (lockstep with

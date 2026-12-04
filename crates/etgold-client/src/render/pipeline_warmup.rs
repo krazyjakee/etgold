@@ -1092,7 +1092,10 @@ pub fn spawn_map_pipeline_warmup_system(
                     has_sway,
                     lightmap: lightmap.cloned(),
                 };
-                if !layouts.iter().any(|existing| existing.key() == layout.key()) {
+                if !layouts
+                    .iter()
+                    .any(|existing| existing.key() == layout.key())
+                {
                     layouts.push(layout);
                 }
             }

@@ -931,8 +931,8 @@ impl TextureCache {
         if self.occlusions.contains_key(base_key) {
             return;
         }
-        let (ao_handle, ao_vram, ao_reg) = if let Some(sidecar_ao) = self
-            .resolve_sidecar_with_source(base_key, "_ao", SidecarMapKind::SingleChannelR8)
+        let (ao_handle, ao_vram, ao_reg) = if let Some(sidecar_ao) =
+            self.resolve_sidecar_with_source(base_key, "_ao", SidecarMapKind::SingleChannelR8)
             && let Some(up) = self.upload_resolved_sidecar(
                 images,
                 sidecar_ao,
@@ -982,8 +982,8 @@ impl TextureCache {
         if self.sidecar_root.is_none() && self.sidecar_packs.is_none() {
             return None;
         }
-        let (handle, vram_bytes, stream_reg) = if let Some(sidecar_ao) = self
-            .resolve_sidecar_with_source(&base_key, "_ao", SidecarMapKind::SingleChannelR8)
+        let (handle, vram_bytes, stream_reg) = if let Some(sidecar_ao) =
+            self.resolve_sidecar_with_source(&base_key, "_ao", SidecarMapKind::SingleChannelR8)
             && let Some(up) = self.upload_resolved_sidecar(
                 images,
                 sidecar_ao,
@@ -994,8 +994,8 @@ impl TextureCache {
             ) {
             self.sidecar_hits += 1;
             (Some(up.handle), up.vram_bytes, up.stream_reg)
-        } else if let Some(sidecar_orm) = self
-            .resolve_sidecar_with_source(&base_key, "_orm", SidecarMapKind::SingleChannelR8)
+        } else if let Some(sidecar_orm) =
+            self.resolve_sidecar_with_source(&base_key, "_orm", SidecarMapKind::SingleChannelR8)
             && let Some(up) = self.upload_resolved_sidecar(
                 images,
                 sidecar_orm,
@@ -1003,7 +1003,8 @@ impl TextureCache {
                 &base_key,
                 &format!("{base_key}_orm"),
                 None,
-            ) {
+            )
+        {
             self.sidecar_hits += 1;
             (Some(up.handle), up.vram_bytes, up.stream_reg)
         } else {

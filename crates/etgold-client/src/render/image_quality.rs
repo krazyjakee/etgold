@@ -581,9 +581,7 @@ fn downsample_rgba_direct(
                     out[dst + 1] = linear_to_srgb_u8(g_acc * inv_w);
                     out[dst + 2] = linear_to_srgb_u8(b_acc * inv_w);
                 }
-                out[dst + 3] = ((a_acc / count.max(1.0)) * 255.0)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
+                out[dst + 3] = ((a_acc / count.max(1.0)) * 255.0).round().clamp(0.0, 255.0) as u8;
             }
         }
     } else {
