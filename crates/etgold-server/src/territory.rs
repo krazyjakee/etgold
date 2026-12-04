@@ -1467,10 +1467,9 @@ impl TerritoryEngine {
                 }
                 // Fall back to a full-column downward sweep from the top of the region volume.
                 let sky_start = Vec3::new(x, y, top_z);
-                let sky_tr =
-                    world.box_trace(sky_start, end, Vec3::ZERO, Vec3::ZERO, 0, MASK_SOLID);
-                if !sky_tr.start_solid && sky_tr.fraction < 1.0 && sky_tr.end_pos.z.is_finite() {
-                    pt.origin.z = sky_tr.end_pos.z;
+                let tr = world.box_trace(sky_start, end, Vec3::ZERO, Vec3::ZERO, 0, MASK_SOLID);
+                if !tr.start_solid && tr.fraction < 1.0 && tr.end_pos.z.is_finite() {
+                    pt.origin.z = tr.end_pos.z;
                 }
             }
         }
