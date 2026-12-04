@@ -11,7 +11,7 @@ use super::{CS_CHARGETIMES, NativeVehicleGameHost, charge_times_configstring};
 use crate::error::ServerError;
 use crate::game_abi::{GameEngineBridge, GameHost, HostCombatEvent};
 use crate::interest::{EntityTeam, TrackedEntity};
-use crate::vehicles::combat::HullPose;
+use crate::vehicles::combat::{GIB_HEALTH, HullPose};
 use crate::vehicles::defs::LoadedVehicleDefs;
 use crate::vehicles::ordnance::{OrdnanceKind, OrdnanceState, PackKind};
 use crate::vehicles::player::{NativePlayer, compute_delta_angles, publish_player_info};
@@ -88,6 +88,8 @@ impl GameHost for NativeVehicleGameHost {
         self.mg42_init(&ent_str, level_time, engine);
         // `egw_objective` / cabinets (S2).
         self.objectives_init(&ent_str, level_time, engine);
+        // Player animation script for `legsAnim` / `torsoAnim` (E1).
+        self.load_player_anims(engine);
 
         Ok(())
     }
@@ -112,11 +114,12 @@ impl GameHost for NativeVehicleGameHost {
 
     fn client_connect(
         &mut self,
-        _client_num: i32,
+        client_num: i32,
         _first_time: bool,
-        _is_bot: bool,
+        is_bot: bool,
         _engine: &mut dyn GameEngineBridge,
     ) -> Result<Option<String>, ServerError> {
+        self.votes.set_bot_client(client_num, is_bot);
         Ok(None)
     }
 
@@ -194,8 +197,8 @@ impl GameHost for NativeVehicleGameHost {
         {
             engine.set_configstring(cs_idx, "");
         }
-        self.votes
-            .client_disconnected(client_num, self.players.len(), engine);
+        let voters = self.voting_clients();
+        self.votes.client_disconnected(client_num, voters, engine);
         Ok(())
     }
 
@@ -351,11 +354,15 @@ impl GameHost for NativeVehicleGameHost {
         self.run_ordnance(level_time, engine.collision_world());
         self.mg42_run_frame(level_time, dt_ms, engine.collision_world());
         self.tick_player_upkeep(level_time);
+        // `ClientEndFrame` -> `G_StoreClientPosition` (hitscan antilag markers).
+        self.infantry_antilag = engine.cvar_string("g_antilag").trim() != "0";
+        self.record_player_antilag(level_time);
 
         // Objectives: ownership, announcements, colliders, cabinets, spawn gates, radar (S2).
         self.objectives_frame(level_time, engine);
 
-        self.votes.tick(level_time, self.players.len(), engine);
+        let voters = self.voting_clients();
+        self.votes.tick(level_time, voters, engine);
         self.flush_territory_events(engine);
         Ok(())
     }
@@ -377,14 +384,14 @@ impl GameHost for NativeVehicleGameHost {
     fn snapshot_entities(&self) -> Vec<EntityState> {
         let mut ents = Vec::with_capacity(self.players.len() + self.vehicles.len());
         for (&client_num, player) in &self.players {
-            if !player.spectator {
+            if !player.spectator && player.health > GIB_HEALTH {
                 ents.push(self.player_entity_state(client_num, player));
             }
         }
         for vehicle in self.vehicles.iter().filter(|v| v.is_present()) {
             ents.push(vehicle.to_entity_state(self.last_frame_time));
         }
-        ents.extend(self.ordnance_entities().into_iter().map(|(es, _, _)| es));
+        ents.extend(self.ordnance_entities().into_iter().map(|(es, ..)| es));
         ents.extend(self.mg42_entity_states());
         ents.extend(self.objective_entities().into_iter().map(|(es, _, _)| es));
         ents.sort_by_key(|e| e.number);

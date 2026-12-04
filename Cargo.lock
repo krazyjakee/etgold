@@ -3191,6 +3191,7 @@ dependencies = [
  "ctrlc",
  "etgold-bsp",
  "etgold-cvar",
+ "etgold-models",
  "etgold-net",
  "etgold-physics",
  "etgold-quicdl",

@@ -8,19 +8,22 @@
 //! with the hull instead (`G_TryPushingEntity`). When the world blocks that push the hull is
 //! blocked like a stock mover (`G_MoverPush` failing): it returns to its pre-move pose and stops,
 //! so it never clips through a pinned teammate.
+//!
+//! Downed bodies (wounded or in limbo, any team) are gibbed like ET's `script_mover_blocked`
+//! gibs wounded clients and `ET_CORPSE`s. No-friendly-fire only protects living teammates: a
+//! teammate's body is treated as a corpse, so it never blocks the hull and cannot be revived.
 
 use etgold_physics::{
-    CollisionWorld, ENTITYNUM_WORLD, MASK_PLAYERSOLID, OrientedBox, PmFlags, STAND_MAXS,
-    STAND_MINS, angle_vectors, shortest_deg_delta, vehicle_local_to_world,
+    CollisionWorld, ENTITYNUM_WORLD, MASK_PLAYERSOLID, OrientedBox, STAND_MAXS, STAND_MINS,
+    angle_vectors, shortest_deg_delta, vehicle_local_to_world,
 };
 use glam::Vec3;
 
 use super::super::NativeVehicleGameHost;
 use super::super::ordnance::means_of_death::MOD_CRUSH;
-use super::super::support::TAPOUT_RESPAWN_MS;
-use super::damage::DamageCause;
+use super::damage::{DamageCause, GIB_HEALTH};
 
-/// `G_Damage(..., 9999, ...)`: always lethal, and past `GIB_HEALTH` (no revive).
+/// `G_Damage(..., 9999, ...)`: always lethal, and a take above 190 gibs (no revive).
 const CRUSH_DAMAGE: i32 = 9999;
 /// Horizontal hull travel (units) in one step below which a hull does not crush anyone
 /// (suspension settling and float noise on a parked vehicle).
@@ -109,7 +112,7 @@ impl NativeVehicleGameHost {
 
         let mut hits: Vec<(i32, Vec3)> = Vec::new();
         for (&cid, p) in &self.players {
-            if p.spectator || p.health <= 0 || p.seat.is_some() {
+            if p.spectator || p.health <= GIB_HEALTH || p.seat.is_some() {
                 continue;
             }
             // Riding on the deck / roof: carried, never crushed.
@@ -135,10 +138,12 @@ impl NativeVehicleGameHost {
 
         let mut blocked = false;
         for (cid, origin) in hits {
-            let Some(team) = self.players.get(&cid).map(|p| p.team) else {
+            let Some((team, downed)) = self.players.get(&cid).map(|p| (p.team, p.health <= 0))
+            else {
                 continue;
             };
-            let crushed = !self.is_friendly_vehicle(vehicle_idx, team)
+            // `damage_player` gibs (EV_GIB_PLAYER + limbo) on the > 190 take.
+            let crushed = (downed || !self.is_friendly_vehicle(vehicle_idx, team))
                 && self.damage_player(
                     cid,
                     driver.unwrap_or(ENTITYNUM_WORLD),
@@ -149,13 +154,16 @@ impl NativeVehicleGameHost {
                     world,
                 ) > 0;
             if crushed {
-                self.gib_crushed_player(cid);
                 tracing::debug!(
                     victim = cid,
                     vehicle = vehicle_ent,
                     driver = ?driver,
                     "player crushed by vehicle"
                 );
+                continue;
+            }
+            if downed {
+                // Bodies are never pushed along and never block the hull.
                 continue;
             }
             if !self.push_player_with_hull(cid, origin, before, after, vehicle_ent, world) {
@@ -173,22 +181,6 @@ impl NativeVehicleGameHost {
             );
         }
         blocked
-    }
-
-    /// A crushed body is past `GIB_HEALTH`: no revive, straight to limbo (as when tapping out).
-    fn gib_crushed_player(&mut self, client: i32) {
-        let Some(p) = self.players.get_mut(&client) else {
-            return;
-        };
-        if p.health > 0 {
-            return;
-        }
-        p.pm_ps.pm_flags.insert(PmFlags::LIMBO);
-        p.wire_ps.pm_flags |= PmFlags::LIMBO.bits() as i32;
-        let earliest = p.died_at_ms.saturating_add(TAPOUT_RESPAWN_MS);
-        if p.respawn_at_ms > 0 {
-            p.respawn_at_ms = p.respawn_at_ms.min(earliest);
-        }
     }
 
     /// `G_TryPushingEntity`: move a player the hull may not crush along with the hull's motion.

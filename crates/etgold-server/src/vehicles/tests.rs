@@ -23,7 +23,7 @@ use etgold_physics::{
 };
 use glam::Vec3;
 
-use super::combat::DamageCause;
+use super::combat::{DamageCause, GIB_HEALTH};
 use super::host::{NativeVehicleGameHost, TERRITORY_CLIENT_SYNC_PREFIX, TERRITORY_HOST_EVENT_KEY};
 use super::ordnance::ordnance_spec;
 use super::player::{
@@ -37,6 +37,7 @@ use crate::interest::{
     SpatialGrid, select_entities_for_observer,
 };
 
+mod anim_flow;
 mod ordnance_flow;
 
 struct TestBridge {
@@ -735,6 +736,18 @@ fn hitscan_hits_exposed_truck_bed_passenger_past_solid_hull_and_unseated_infantr
 
     host.bullet_spread = false;
     assert_eq!(host.client_player_state(0).weapon, WP_MP40);
+    // `PMF_RESPAWNED`: a fresh spawn cannot fire until attack has been up for one command.
+    bridge.cmds.insert(
+        0,
+        UserCmd {
+            server_time: 25,
+            weapon: WP_MP40 as u8,
+            angles: [angle2short(-15.0) as i32, 0, 0],
+            ..Default::default()
+        },
+    );
+    host.client_think(0, &mut bridge)
+        .expect("release attack after spawn");
     bridge.cmds.insert(
         0,
         UserCmd {
@@ -754,7 +767,7 @@ fn hitscan_hits_exposed_truck_bed_passenger_past_solid_hull_and_unseated_infantr
         .find(|e| e.attacker == 0 && e.victim == 3 && e.hit && !e.indirect)
         .expect("unseated infantry weapon must hit exposed truck bed passenger past hull");
     assert!(
-        hit.damage == 18 || (hit.headshot && hit.damage == 50),
+        hit.damage == 18 || (hit.headshot && hit.damage == 40),
         "{hit:?}"
     );
     assert_eq!(host.player_health(3), Some(100 - hit.damage));
@@ -957,7 +970,8 @@ fn enter_repair_los_engineer_ceiling_exit_wreck_lethality_pad_chat_and_team_cool
         100,
         bridge.collision_world()
     ));
-    assert_eq!(host.player_health(1), Some(0));
+    // 40 health - 50 ejection damage: wounded at negative health.
+    assert!(host.player_health(1).is_some_and(|h| h <= 0));
     assert_eq!(host.client_player_state(1).pm_type, PmType::Dead as i32);
 
     if let Some(p2) = host.players.get_mut(&2) {
@@ -1272,6 +1286,18 @@ fn pmove_fire_events_drive_hitscan_damage_ammo_and_entity_events() {
         weapon: WP_MP40 as u8,
         ..Default::default()
     };
+    // `PMF_RESPAWNED` blocks fire until attack is released once after spawning.
+    let release = UserCmd {
+        server_time: 25,
+        weapon: WP_MP40 as u8,
+        ..Default::default()
+    };
+    think(&mut host, &mut bridge, 0, release);
+    assert!(
+        (host.client_player_state(0).pm_flags & etgold_physics::PmFlags::RESPAWNED.bits() as i32)
+            == 0,
+        "released attack clears PMF_RESPAWNED"
+    );
     think(&mut host, &mut bridge, 0, attack(50));
     assert_eq!(host.player_health(1), Some(100 - 18), "MP40 body shot");
     let ps = host.client_player_state(0);
@@ -1285,6 +1311,21 @@ fn pmove_fire_events_drive_hitscan_damage_ammo_and_entity_events() {
     assert_eq!(shooter.weapon, WP_MP40);
     assert!(shooter.event_sequence > 0);
     assert!(shooter.events.contains(&EV_FIRE_WEAPON));
+    // `Bullet_Fire_Extended`: one `EV_BULLET` per round carrying the hit sound.
+    let bullet = host
+        .snapshot_entities()
+        .into_iter()
+        .find(|e| e.e_type == super::ordnance::ET_EVENTS + super::hitbox::EV_BULLET)
+        .expect("EV_BULLET temp entity");
+    assert_eq!(
+        (
+            bullet.other_entity_num,
+            bullet.other_entity_num2,
+            bullet.modelindex,
+            bullet.weapon
+        ),
+        (0, 1, super::hitbox::HIT_BODYSHOT, WP_MP40)
+    );
 
     let mut t = 50;
     while t < 1050 {
@@ -1293,7 +1334,12 @@ fn pmove_fire_events_drive_hitscan_damage_ammo_and_entity_events() {
     }
     let fired = 30 - i32::from(host.client_player_state(0).ammoclip[3]);
     assert!((6..=9).contains(&fired), "fired {fired} rounds in ~1 s");
-    assert_eq!(host.player_health(1), Some(0), "six body shots kill");
+    // Rounds after the kill keep hitting the wounded body, but bullets never gib it.
+    assert!(
+        host.player_health(1)
+            .is_some_and(|h| h <= 0 && h > GIB_HEALTH),
+        "six body shots kill"
+    );
 
     host.respawn_player(1, t);
     if let Some(p1) = host.players.get_mut(&1) {
@@ -1306,12 +1352,18 @@ fn pmove_fire_events_drive_hitscan_damage_ammo_and_entity_events() {
         think(&mut host, &mut bridge, 0, attack(t));
     }
     let events = host.drain_combat_events();
-    assert!(
-        events
-            .iter()
-            .any(|e| e.victim == 1 && e.headshot && e.damage == 50),
-        "{events:?}"
-    );
+    // First head shot: max(50, 36) less the helmet's 20%; the hat is lost (`EV_LOSE_HAT`,
+    // `EF_HEADSHOT`), so the next ones do the full 50.
+    let head_damage: Vec<i32> = events
+        .iter()
+        .filter(|e| e.victim == 1 && e.headshot)
+        .map(|e| e.damage)
+        .collect();
+    assert_eq!(head_damage.first(), Some(&40), "{events:?}");
+    assert!(head_damage[1..].contains(&50), "{events:?}");
+    let target = host.client_player_state(1);
+    assert!(target.e_flags & etgold_physics::EntityFlags::HEADSHOT.bits() as i32 != 0);
+    assert!(target.events.contains(&super::hitbox::EV_LOSE_HAT));
 }
 
 #[test]
@@ -1429,17 +1481,48 @@ fn weapon_params_parsing_and_damage_rules() {
         range: BULLET_RANGE,
         falloff: true,
         headshot_bonus: true,
+        antilag: true,
         cause: DamageCause::default(),
     };
-    assert_eq!(hitscan_player_damage(shot, 1000.0, false), 18);
-    assert_eq!(hitscan_player_damage(shot, 4000.0, false), 9);
-    assert_eq!(hitscan_player_damage(shot, 100.0, true), 50);
+    // `G_DamageFalloff(dist, 0.5)` is linear: 75% at 2000 u, floor 50% from 2500 u.
+    assert_eq!(hitscan_player_damage(shot, 1000.0, false, true), 18);
+    assert_eq!(hitscan_player_damage(shot, 2000.0, false, true), 13);
+    assert_eq!(hitscan_player_damage(shot, 4000.0, false, true), 9);
+    // Head shots: max(50, 2x), then the helmet takes 20% off the first one.
+    assert_eq!(hitscan_player_damage(shot, 100.0, true, false), 50);
+    assert_eq!(hitscan_player_damage(shot, 100.0, true, true), 40);
+    // Long-range SMG head shots also get `G_DamageFalloff(dist, 0.8)` after the doubling.
+    assert_eq!(hitscan_player_damage(shot, 4000.0, true, false), 9);
+    assert_eq!(hitscan_player_damage(shot, 4000.0, true, true), 7);
     let rifle = HitscanShot {
-        damage: 50,
+        damage: 34,
         falloff: false,
         ..shot
     };
-    assert_eq!(hitscan_player_damage(rifle, 4000.0, true), 100);
+    assert_eq!(hitscan_player_damage(rifle, 4000.0, true, false), 68);
+    assert_eq!(hitscan_player_damage(rifle, 4000.0, true, true), 54);
+    let scoped = HitscanShot {
+        damage: 50,
+        falloff: false,
+        cause: DamageCause::new(
+            super::ordnance::means_of_death::MOD_K43_SCOPE,
+            BG_WP_K43_SCOPE,
+        ),
+        ..shot
+    };
+    // The scoped K43 / Garand ignore the helmet.
+    assert_eq!(hitscan_player_damage(scoped, 4000.0, true, true), 100);
+    // No head-shot bonus when the MOD has no head shots (knife, MGs).
+    let mg = HitscanShot {
+        headshot_bonus: false,
+        ..rifle
+    };
+    assert_eq!(hitscan_player_damage(mg, 100.0, true, true), 34);
+    assert!(
+        !HitscanShot::for_bullet_weapon(WP_KNIFE, bullet_weapon_params(WP_KNIFE).expect("knife"))
+            .headshot_bonus
+    );
+    assert!(HitscanShot::for_bullet_weapon(WP_MP40, mp40).headshot_bonus);
 }
 
 const CUSTOM_JEEP_TOML: &str = r#"
@@ -1715,7 +1798,7 @@ fn moving_tank_crushes_enemy_infantry_and_pushes_teammates_aside() {
         );
         host.client_think(0, &mut bridge).expect("driver think");
         host.run_frame(t, &mut bridge).expect("run_frame");
-        if crushed_obituary.is_none() && host.player_health(1) == Some(0) {
+        if crushed_obituary.is_none() && host.player_health(1).is_some_and(|h| h <= 0) {
             crushed_obituary = host
                 .snapshot_entities()
                 .into_iter()
@@ -1725,8 +1808,8 @@ fn moving_tank_crushes_enemy_infantry_and_pushes_teammates_aside() {
 
     assert_eq!(
         host.player_health(1),
-        Some(0),
-        "enemy run over by the tank dies"
+        Some(GIB_HEALTH - 1),
+        "enemy run over by the tank is gibbed"
     );
     assert!(
         host.players[&1]

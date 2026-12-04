@@ -223,7 +223,8 @@ pub(in crate::vehicles) const fn ordnance_spec(weapon: i32) -> Option<OrdnanceSp
         WP_MORTAR2_SET => spec(MortarShell, weapon, 400, 400.0, MOD_MORTAR2),
         WP_DYNAMITE => spec(Dynamite, weapon, 400, 400.0, MOD_DYNAMITE),
         WP_SATCHEL => spec(Satchel, weapon, 250, 250.0, MOD_SATCHEL),
-        WP_LANDMINE => spec(Landmine, weapon, 250, 225.0, MOD_LANDMINE),
+        // bg_misc.c weaponTable WP_LANDMINE: splashDamage 250, splashRadius 250.
+        WP_LANDMINE => spec(Landmine, weapon, 250, 250.0, MOD_LANDMINE),
         WP_SMOKE_MARKER => spec(SmokeMarker, weapon, 0, 0.0, MOD_AIRSTRIKE),
         WP_SMOKE_BOMB => spec(SmokeBomb, weapon, 0, 0.0, MOD_SMOKEBOMB),
         _ => return None,

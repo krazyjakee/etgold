@@ -278,6 +278,14 @@ impl BuiltinClassicGameHost {
         }
     }
 
+    /// ET's `numVotingClients`: connected non-bot players (this host has no spectators).
+    fn voting_clients(&self) -> usize {
+        self.players
+            .keys()
+            .filter(|&&cid| !self.votes.is_bot_client(cid))
+            .count()
+    }
+
     fn pick_spawn_for(&self, client_num: i32, team: EntityTeam) -> (Vec3, f32) {
         let team_matches: Vec<&ClassicSpawnPoint> =
             self.spawns.iter().filter(|s| s.team == team).collect();
@@ -372,11 +380,12 @@ impl GameHost for BuiltinClassicGameHost {
 
     fn client_connect(
         &mut self,
-        _client_num: i32,
+        client_num: i32,
         _first_time: bool,
-        _is_bot: bool,
+        is_bot: bool,
         _engine: &mut dyn GameEngineBridge,
     ) -> Result<Option<String>, ServerError> {
+        self.votes.set_bot_client(client_num, is_bot);
         Ok(None)
     }
 
@@ -460,8 +469,8 @@ impl GameHost for BuiltinClassicGameHost {
         {
             engine.set_configstring(cs_idx, "");
         }
-        self.votes
-            .client_disconnected(client_num, self.players.len(), engine);
+        let voters = self.voting_clients();
+        self.votes.client_disconnected(client_num, voters, engine);
         Ok(())
     }
 
@@ -470,12 +479,11 @@ impl GameHost for BuiltinClassicGameHost {
         client_num: i32,
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
-        if self.votes.handle_client_command(
-            client_num,
-            self.players.len(),
-            self.last_frame_time,
-            engine,
-        ) {
+        let voters = self.voting_clients();
+        if self
+            .votes
+            .handle_client_command(client_num, voters, self.last_frame_time, engine)
+        {
             return Ok(());
         }
         let cmd = engine.argv(0);
@@ -573,7 +581,8 @@ impl GameHost for BuiltinClassicGameHost {
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
         self.last_frame_time = level_time;
-        self.votes.tick(level_time, self.players.len(), engine);
+        let voters = self.voting_clients();
+        self.votes.tick(level_time, voters, engine);
         Ok(())
     }
 

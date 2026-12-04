@@ -7,10 +7,19 @@
 //!   `canned_animations`, `statechanges`, `events`) including condition bitsets and defines.
 //! - [`AnimScript::script_animation`] / [`AnimScript::script_event`] with [`PlayerAnimState`]
 //!   port `BG_AnimScriptAnimation` / `BG_AnimScriptEvent` / `BG_PlayAnim` for local prediction.
+//! - [`PlayerAnimator`] drives them from a post-`Pmove` player snapshot ([`PlayerAnimFrame`]) the
+//!   way `bg_pmove.c` / `g_combat.c` / `g_weapon.c` do, for game hosts that network real
+//!   `legsAnim` / `torsoAnim` values.
 
 use crate::anim::AnimGroup;
 
+mod driver;
 mod parse;
+
+pub use driver::{
+    DEFAULT_ANIMATION_GROUP, DEFAULT_ANIMATION_SCRIPT, DEFAULT_CHARACTER_FILE, PlayerAnimFrame,
+    PlayerAnimSet, PlayerAnimator,
+};
 
 /// `ANIM_TOGGLEBIT` (`1 << (ANIM_BITS - 1)`, `ANIM_BITS = 10`).
 pub const ANIM_TOGGLEBIT: i32 = 1 << 9;
@@ -141,8 +150,16 @@ pub mod event {
     pub const CLIMB_DISMOUNT: usize = 10;
     pub const RELOAD: usize = 11;
     pub const REVIVE: usize = 12;
+    pub const DO_ALT_WEAPON_MODE: usize = 13;
+    pub const UNDO_ALT_WEAPON_MODE: usize = 14;
+    pub const DO_ALT_WEAPON_MODE_PRONE: usize = 15;
+    pub const UNDO_ALT_WEAPON_MODE_PRONE: usize = 16;
     pub const FIREWEAPONPRONE: usize = 17;
+    pub const FIREWEAPON2PRONE: usize = 18;
+    pub const RAISEWEAPONPRONE: usize = 19;
     pub const RELOADPRONE: usize = 20;
+    pub const NOPOWER: usize = 21;
+    pub const ACTIVATE: usize = 22;
 }
 
 /// Body parts (`animBodyPartsStr`).

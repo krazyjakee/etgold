@@ -1,23 +1,29 @@
 use std::sync::Arc;
 
+use etgold_net::EntityState;
 use etgold_physics::bg_classes::{
     WP_AMMO, WP_MEDIC_SYRINGE, WP_MEDKIT, WP_MOBILE_BROWNING, WP_MOBILE_MG42, WP_PANZERFAUST,
     WP_SATCHEL_DET,
 };
 use etgold_physics::{
-    CollisionWorld, ENTITYNUM_NONE, EV_FIRE_WEAPON, EntityFlags, MASK_SHOT, PmFlags, VehicleDefId,
-    angle_vectors, snap_vector, vehicle_cannon_muzzle_with_spec, vehicle_top_mg_muzzle_with_spec,
-    vehicle_world_bounds_with_spec, weapon_entry,
+    CollisionWorld, ENTITYNUM_NONE, EV_FIRE_WEAPON, EntityFlags, MASK_SHOT, PmFlags, PmType,
+    SURF_NOIMPACT, VehicleDefId, angle_vectors, snap_vector, vehicle_cannon_muzzle_with_spec,
+    vehicle_top_mg_muzzle_with_spec, vehicle_world_bounds_with_spec, weapon_entry,
 };
 use glam::Vec3;
 
 use super::NativeVehicleGameHost;
 use crate::game_abi::HostCombatEvent;
 use crate::interest::EntityTeam;
-use crate::vehicles::combat::{DamageCause, FiredShot};
+use crate::vehicles::combat::{DamageCause, FiredShot, GIB_HEALTH};
+use crate::vehicles::hitbox::{
+    EV_BULLET, EV_LOSE_HAT, EV_MISSILE_HIT, EV_PLAYER_HIT, HIT_BODYSHOT, HIT_HEADSHOT, HIT_NONE,
+    HitPose, PlayerTrace, mod_is_melee, mod_weapon_icon, snap_vector_towards,
+};
 use crate::vehicles::ordnance::{
-    self, Launch, LiveOrdnance, OrdnanceKind, OrdnanceSpec, PW_INVULNERABLE, PackKind, Path,
-    TANK_SHELL_SPEED, means_of_death as mods, ordnance_spec,
+    self, EV_MISSILE_MISS, Launch, LiveOrdnance, OrdnanceKind, OrdnanceSpec, PW_INVULNERABLE,
+    PackKind, Path, TANK_SHELL_SPEED, dir_to_byte, means_of_death as mods, ordnance_spec,
+    temp_event_state,
 };
 use crate::vehicles::player::{
     BULLET_RANGE, BulletWeapon, HitscanShot, PASSENGER_WEAPON_INTERVAL_MS, WP_BINOCULARS,
@@ -26,6 +32,10 @@ use crate::vehicles::player::{
 use crate::vehicles::vehicle_state::{
     VEHICLE_WEAPON_MAX_RANGE, VehicleSoundEvent, VehicleSoundKind, ray_aabb_distance,
 };
+
+/// Free entity slots kept back from cosmetic hit events (`EV_BULLET`, knife impacts) so heavy
+/// fire never starves projectiles, packs and obituaries.
+const HIT_EVENT_POOL_RESERVE: usize = 96;
 
 impl NativeVehicleGameHost {
     pub(in crate::vehicles) fn fire_tank_cannon(
@@ -202,6 +212,7 @@ impl NativeVehicleGameHost {
             range: VEHICLE_WEAPON_MAX_RANGE,
             falloff: false,
             headshot_bonus: false,
+            antilag: true,
             cause: DamageCause::new(mods::MOD_MACHINEGUN, 0),
         };
         self.apply_hitscan_shot(
@@ -330,20 +341,33 @@ impl NativeVehicleGameHost {
             .players
             .get(&shooter_client)
             .map_or(EntityTeam::Neutral, |p| p.team);
+        // `G_HistoricalTraceBegin`: foot players are rewound to what the shooter saw (`g_antilag`).
+        let rewind_players = rewind_ms > 0 && shot.antilag && self.infantry_antilag;
 
-        let mut hit_player: Option<(i32, f32, bool)> = None;
+        let mut hit_player: Option<(i32, PlayerTrace)> = None;
         for (&cid, player) in &self.players {
-            if cid == shooter_client || player.health <= 0 {
+            // Wounded bodies stay in the trace (`G_TempTraceIgnoreBodies` only skips corpses);
+            // gibbed and limbo players are gone.
+            if cid == shooter_client
+                || player.spectator
+                || player.health <= GIB_HEALTH
+                || player.pm_ps.pm_flags.contains(PmFlags::LIMBO)
+            {
                 continue;
             }
             if shooter_team != EntityTeam::Neutral && player.team == shooter_team {
                 continue;
             }
-            let mut target_origin = player.wire_ps.origin;
+            let mut pose = HitPose::of(&player.pm_ps, level_time);
+            pose.origin = player.wire_ps.origin;
+            if player.health <= 0 {
+                pose.eflags.insert(EntityFlags::DEAD);
+            }
             let mut allow_past_own_truck_hull: Option<i32> = None;
-            if let Some(seat) = player.seat
-                && let Some(v) = self.vehicle_by_entity(seat.vehicle_entity_num)
-            {
+            if let Some(seat) = player.seat {
+                let Some(v) = self.vehicle_by_entity(seat.vehicle_entity_num) else {
+                    continue;
+                };
                 let seat_spec = v.spec.seats.get(usize::from(seat.seat_index));
                 let exposed = seat_spec.is_some_and(|s| s.exposed);
                 if !exposed {
@@ -362,8 +386,12 @@ impl NativeVehicleGameHost {
                         .iter()
                         .find(|&&(occ, sidx, _)| occ == cid && sidx == seat.seat_index)
                 {
-                    target_origin = rewound;
+                    pose.origin = rewound;
                 }
+            } else if rewind_players && player.health > 0 && player.pm_ps.pm_type == PmType::Normal
+            {
+                // `G_AdjustSingleClientPosition` (only `G_AntilagSafe` clients move).
+                pose = player.antilag.pose_at(antilag_time, pose);
             }
 
             let effective_max_t = match (allow_past_own_truck_hull, closest_veh_hit) {
@@ -371,45 +399,21 @@ impl NativeVehicleGameHost {
                 _ => solid_max_t,
             };
 
-            let to_body = (target_origin + Vec3::new(0.0, 0.0, 24.0)) - origin;
-            let along = to_body.dot(dir);
-            if along <= 0.0 || along > effective_max_t {
-                continue;
-            }
-            let body_perp_sq = (to_body - dir * along).length_squared();
-            let to_head = (target_origin + Vec3::new(0.0, 0.0, 48.0)) - origin;
-            let head_along = to_head.dot(dir);
-            let head_hit = head_along > 0.0
-                && head_along <= effective_max_t
-                && (to_head - dir * head_along).length_squared() <= 14.0 * 14.0;
-            if (body_perp_sq <= 28.0 * 28.0 || head_hit)
-                && hit_player.is_none_or(|(_, best, _)| along < best)
+            if let Some(tr) = pose.trace(origin, dir, effective_max_t)
+                && hit_player.is_none_or(|(_, best)| tr.distance < best.distance)
             {
-                hit_player = Some((cid, along, head_hit));
+                hit_player = Some((cid, tr));
             }
         }
 
-        if let Some((victim, along, headshot)) = hit_player {
-            let damage = hitscan_player_damage(shot, along, headshot);
-            self.push_combat_event(HostCombatEvent {
-                attacker: shooter_client,
-                victim,
-                hit: true,
-                headshot,
-                indirect: false,
-                damage,
-                time_ms: level_time,
-            });
-            let cause = DamageCause {
-                headshot: headshot && shot.headshot_bonus,
-                ..shot.cause
-            };
-            let _ = self.damage_player(
-                victim,
+        if let Some((victim, tr)) = hit_player {
+            self.hitscan_hit_player(
                 shooter_client,
-                damage,
-                cause,
-                Some(origin),
+                victim,
+                origin,
+                dir,
+                tr,
+                shot,
                 level_time,
                 world,
             );
@@ -427,6 +431,41 @@ impl NativeVehicleGameHost {
         });
         // A `misc_mg42` tripod stopped the round (S3).
         self.mg42_bullet_hit(full_tr.entity_num, shooter_client, damage, world);
+
+        // Impact feedback for whatever stopped the round (`tr.entityNum`, `ENTITYNUM_NONE` when
+        // nothing did).
+        let (impact_ent, impact_t, normal, no_impact) = match closest_veh_hit {
+            Some((_, ent, t)) => (ent, t, -dir, false),
+            None if world_tr.fraction < 1.0 => (
+                world_tr.entity_num,
+                world_max_t,
+                world_tr.plane_normal,
+                world_tr.surface_flags & SURF_NOIMPACT != 0,
+            ),
+            None => (ENTITYNUM_NONE, world_max_t, -dir, true),
+        };
+        let impact = origin + dir * impact_t;
+        if mod_is_melee(shot.cause.mod_id) {
+            // `Weapon_Knife`: `EV_MISSILE_MISS` on world / non-client contact, nothing on a miss
+            // or a `SURF_NOIMPACT` surface.
+            if !no_impact && impact.is_finite() {
+                let mut es = temp_event_state(0, impact, EV_MISSILE_MISS, dir_to_byte(normal));
+                es.other_entity_num = impact_ent;
+                es.weapon = shot.cause.weapon;
+                es.client_num = shooter_client;
+                self.spawn_hit_feedback(es, level_time);
+            }
+        } else {
+            self.spawn_bullet_event(
+                shooter_client,
+                impact_ent,
+                origin,
+                impact,
+                shot,
+                HIT_NONE,
+                level_time,
+            );
+        }
 
         // Light weapons can still damage enemy soft-skinned vehicles (`bullet > 0.0`), while
         // built-in Transport Truck keeps its exact `damage / 2` formula.
@@ -446,6 +485,167 @@ impl NativeVehicleGameHost {
             };
             if hull_dmg > 0 {
                 self.damage_vehicle_by(shooter_client, hit_ent, hull_dmg, level_time, world);
+            }
+        }
+    }
+
+    /// `G_DamageExt` for a hitscan or knife hit on a client: `IsHeadShot` (living, damageable
+    /// target, `modTable.isHeadshot`), head-shot damage with falloff and the first-shot helmet,
+    /// `EF_HEADSHOT` + `EV_LOSE_HAT`, then the hit feedback: `EV_BULLET` carrying the hit sound
+    /// (`Bullet_Fire_Extended`) or, for the knife, `EV_MISSILE_HIT` + `EV_PLAYER_HIT`.
+    #[allow(clippy::too_many_arguments)]
+    fn hitscan_hit_player(
+        &mut self,
+        shooter_client: i32,
+        victim: i32,
+        origin: Vec3,
+        dir: Vec3,
+        tr: PlayerTrace,
+        shot: HitscanShot,
+        level_time: i32,
+        world: &dyn CollisionWorld,
+    ) {
+        let Some((alive, invulnerable, first_headshot)) = self.players.get(&victim).map(|p| {
+            (
+                p.health > 0,
+                p.wire_ps.powerups[PW_INVULNERABLE] > level_time,
+                !p.pm_ps.eflags.contains(EntityFlags::HEADSHOT),
+            )
+        }) else {
+            return;
+        };
+        let headshot = tr.head && alive && !invulnerable && shot.headshot_bonus;
+        let damage = hitscan_player_damage(shot, tr.distance, headshot, first_headshot);
+        // `hitEventType`: nothing for a protected target (`G_DamageExt` returns first).
+        let hit_type = if invulnerable {
+            HIT_NONE
+        } else if headshot {
+            HIT_HEADSHOT
+        } else {
+            HIT_BODYSHOT
+        };
+        // `G_LogRegionHit` regions (stats only in ET).
+        let region = if headshot {
+            "head"
+        } else if !alive || !shot.headshot_bonus {
+            "none"
+        } else if tr.legs {
+            "legs"
+        } else if tr.arms {
+            "arms"
+        } else {
+            "body"
+        };
+        tracing::trace!(shooter_client, victim, damage, region, "hitscan hit");
+
+        if headshot && let Some(p) = self.players.get_mut(&victim) {
+            if first_headshot {
+                p.add_client_event(EV_LOSE_HAT, dir_to_byte(dir));
+            }
+            p.pm_ps.eflags.insert(EntityFlags::HEADSHOT);
+            p.wire_ps.e_flags |= EntityFlags::HEADSHOT.bits() as i32;
+        }
+        self.push_combat_event(HostCombatEvent {
+            attacker: shooter_client,
+            victim,
+            hit: true,
+            headshot,
+            indirect: false,
+            damage,
+            time_ms: level_time,
+        });
+        let cause = DamageCause {
+            headshot,
+            ..shot.cause
+        };
+        let _ = self.damage_player(
+            victim,
+            shooter_client,
+            damage,
+            cause,
+            Some(origin),
+            level_time,
+            world,
+        );
+
+        let impact = origin + dir * tr.distance;
+        if mod_is_melee(shot.cause.mod_id) {
+            if impact.is_finite() {
+                let mut es = temp_event_state(0, impact, EV_MISSILE_HIT, dir_to_byte(tr.normal));
+                es.other_entity_num = victim;
+                es.weapon = shot.cause.weapon;
+                es.client_num = shooter_client;
+                self.spawn_hit_feedback(es, level_time);
+            }
+            if hit_type != HIT_NONE
+                && let Some(p) = self.players.get_mut(&shooter_client)
+            {
+                p.add_client_event(EV_PLAYER_HIT, hit_type);
+            }
+        } else {
+            self.spawn_bullet_event(
+                shooter_client,
+                victim,
+                origin,
+                impact,
+                shot,
+                hit_type,
+                level_time,
+            );
+        }
+    }
+
+    /// `Bullet_Fire_Extended`'s `G_TempEntity(impactPos, EV_BULLET)`: `otherEntityNum` shooter,
+    /// `otherEntityNum2` hit entity, `modelindex` hit sound, `weapon` the MOD's icon.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_bullet_event(
+        &mut self,
+        shooter_client: i32,
+        hit_entity: i32,
+        origin: Vec3,
+        impact: Vec3,
+        shot: HitscanShot,
+        hit_type: i32,
+        level_time: i32,
+    ) {
+        if !impact.is_finite() || !origin.is_finite() {
+            return;
+        }
+        let impact = snap_vector_towards(impact, origin);
+        let mut es = temp_event_state(0, impact, EV_BULLET, 0);
+        es.other_entity_num = shooter_client;
+        es.other_entity_num2 = hit_entity;
+        es.weapon = mod_weapon_icon(shot.cause.mod_id, shot.cause.weapon);
+        es.modelindex = hit_type;
+        self.spawn_hit_feedback(es, level_time);
+    }
+
+    /// Spawn a cosmetic hit temp event unless it would eat the slots ordnance, packs and
+    /// obituaries need (ET grows `level.num_entities`; the Native pool is fixed).
+    fn spawn_hit_feedback(&mut self, es: EntityState, level_time: i32) {
+        if self.ordnance.pool.available(level_time) <= HIT_EVENT_POOL_RESERVE {
+            tracing::trace!("entity pool low; hit feedback event dropped");
+            return;
+        }
+        let _ = self.ordnance.spawn_temp_event(es, level_time);
+    }
+
+    /// `ClientEndFrame` -> `G_StoreClientPosition`: one antilag marker per client and frame.
+    /// Clients that are not `G_AntilagSafe` (dead, limbo, seated, not `PM_NORMAL`) drop theirs so
+    /// a rewind never reaches across a respawn.
+    pub(in crate::vehicles) fn record_player_antilag(&mut self, level_time: i32) {
+        for p in self.players.values_mut() {
+            let safe = !p.spectator
+                && p.seat.is_none()
+                && p.health > 0
+                && p.pm_ps.pm_type == PmType::Normal
+                && !p.pm_ps.pm_flags.contains(PmFlags::LIMBO);
+            if safe {
+                let mut pose = HitPose::of(&p.pm_ps, level_time);
+                pose.origin = p.wire_ps.origin;
+                p.antilag.record(pose);
+            } else {
+                p.antilag.clear();
             }
         }
     }

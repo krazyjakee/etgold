@@ -14,7 +14,7 @@ use super::super::ordnance::{
 };
 use super::super::player::{PC_ENGINEER, WP_PLIERS};
 use super::super::{NativeVehicleGameHost, ServerVehicle, hull_closest_point, weapon_slot};
-use super::damage::DamageCause;
+use super::damage::{DamageCause, GIB_HEALTH};
 use crate::game_abi::HostCombatEvent;
 use crate::interest::EntityTeam;
 
@@ -22,8 +22,16 @@ const PLIERS_CHARGE_RANGE: f32 = 80.0;
 /// `HINT_DISARM` (`hintType_t` = 39): engineer pliers on a charge, with arm/defuse progress.
 const HINT_DISARM: i32 = 39;
 const PLIERS_CHARGE_RADIUS: f32 = 24.0;
+/// g_weapon.c:Weapon_Engineer `DYNAMITE_ARM_RATE` / `DYNAMITE_ARMED_COMPLETED`.
 const ARM_PROGRESS_PER_HIT: i32 = 7;
+/// g_weapon.c:Weapon_Engineer `LANDMINE_ARM_RATE` (about 1.05 s of pliers to arm).
+const LANDMINE_ARM_PROGRESS_PER_HIT: i32 = 12;
+/// `DYNAMITE_DISARM_RATE` / `LANDMINE_DISARM_RATE`.
 const DEFUSE_PROGRESS_PER_HIT: i32 = 3;
+/// `DYNAMITE_DISARMED_COMPLETED`.
+const DYNAMITE_DEFUSE_COMPLETED: i32 = 248;
+/// `LANDMINE_TASK_COMPLETED` (landmine arm and defuse).
+const LANDMINE_DEFUSE_COMPLETED: i32 = 250;
 const DYNAMITE_FUSE_MS: i32 = 30_000;
 const LANDMINE_TRIGGER_DELAY_MS: i32 = 300;
 const MIN_BOUNCE_SOUND_SPEED: f32 = 80.0;
@@ -127,7 +135,9 @@ impl NativeVehicleGameHost {
 
         let mut player_hits: Vec<(i32, i32)> = Vec::new();
         for (&cid, p) in &self.players {
-            if p.spectator || p.health <= 0 {
+            // Wounded bodies still take splash (`player_die` leaves `takedamage` set) and are
+            // gibbed past `GIB_HEALTH`; gibbed bodies are gone.
+            if p.spectator || p.health <= GIB_HEALTH {
                 continue;
             }
             if cid != blast.attacker
@@ -898,7 +908,11 @@ impl NativeVehicleGameHost {
             if o.team != team {
                 return;
             }
-            o.progress += ARM_PROGRESS_PER_HIT;
+            o.progress += if o.spec.kind == OrdnanceKind::Dynamite {
+                ARM_PROGRESS_PER_HIT
+            } else {
+                LANDMINE_ARM_PROGRESS_PER_HIT
+            };
             if o.progress < 250 {
                 return;
             }
@@ -931,7 +945,12 @@ impl NativeVehicleGameHost {
             }
         } else if o.team != team && level_time >= o.armed_at_ms.saturating_add(1_000) {
             o.progress += DEFUSE_PROGRESS_PER_HIT;
-            if o.progress < 248 {
+            let done = if o.spec.kind == OrdnanceKind::Dynamite {
+                DYNAMITE_DEFUSE_COMPLETED
+            } else {
+                LANDMINE_DEFUSE_COMPLETED
+            };
+            if o.progress < done {
                 return;
             }
             let removed = self.ordnance.live.remove(idx);
@@ -944,9 +963,10 @@ impl NativeVehicleGameHost {
         }
     }
 
+    /// Ordnance, packs, planes and temp events as `(state, team, single client, broadcast)`.
     pub(in crate::vehicles) fn ordnance_entities(
         &self,
-    ) -> Vec<(EntityState, EntityTeam, Option<i32>)> {
+    ) -> Vec<(EntityState, EntityTeam, Option<i32>, bool)> {
         let now = self.last_frame_time;
         let mut out = Vec::with_capacity(
             self.ordnance.live.len()
@@ -959,6 +979,7 @@ impl NativeVehicleGameHost {
                 o.entity_state(i32::from(o.team.wire_id()), now),
                 o.team,
                 None,
+                false,
             ));
         }
         for pack in &self.ordnance.packs {
@@ -966,7 +987,7 @@ impl NativeVehicleGameHost {
                 .players
                 .get(&pack.owner)
                 .map_or(EntityTeam::Neutral, |p| p.team);
-            out.push((pack.entity_state(), team, None));
+            out.push((pack.entity_state(), team, None, false));
         }
         for plane in &self.ordnance.planes {
             if now >= plane.spawn_ms {
@@ -974,11 +995,12 @@ impl NativeVehicleGameHost {
                     plane.entity_state(i32::from(plane.team.wire_id()), now),
                     plane.team,
                     None,
+                    false,
                 ));
             }
         }
         for t in &self.ordnance.temp_events {
-            out.push((t.state, EntityTeam::Neutral, t.single_client));
+            out.push((t.state, EntityTeam::Neutral, t.single_client, t.broadcast));
         }
         out
     }
