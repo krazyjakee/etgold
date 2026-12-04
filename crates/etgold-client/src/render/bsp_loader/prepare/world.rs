@@ -368,9 +368,10 @@ fn build_world_batches(
     }
 
     // Build all world batch meshes (including MikkTSpace tangent generation) in parallel.
-    let batches: Vec<PreparedBatch> = parallel_map_chunks(world_work, |chunk| {
-        chunk.into_iter().map(build_world_batch).collect()
-    });
+    let batches: Vec<PreparedBatch> =
+        parallel_map_chunks(world_work, ctx.parallel_workers, |chunk| {
+            chunk.into_iter().map(build_world_batch).collect()
+        });
     let water_batches = batches.iter().filter(|b| b.water_waves.is_some()).count();
     let alpha_shadow_batches = batches.iter().filter(|b| b.alpha_cutout.is_some()).count();
     let shadow_casters = shadow_group_builders

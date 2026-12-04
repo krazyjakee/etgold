@@ -780,14 +780,11 @@ fn main() {
     if let Some(mode) = launch.update_dialog {
         app.insert_resource(mode);
     }
-    // Cap `ComputeTaskPool` threads on high-core-count CPUs: Bevy's default spawns one compute
-    // worker per remaining logical core (e.g. 16 on a 24-thread CPU), which causes heavy futex
-    // wakeup/park contention across hundreds of micro-systems every frame. Four compute workers
-    // preserve parallel ECS scheduling and map texture decoding while cutting CPU usage and
-    // improving frame times substantially.
-    const MAX_COMPUTE_TASK_POOL_THREADS: usize = 4;
-    let mut task_pool_options = bevy::app::TaskPoolOptions::default();
-    task_pool_options.compute.max_threads = MAX_COMPUTE_TASK_POOL_THREADS;
+    // Keep `ComputeTaskPool` capped for low-contention ECS scheduling while sizing
+    // `AsyncComputeTaskPool` for the remaining cores so background map loads scale on 8+ cores
+    // without ever monopolizing ECS compute workers (#109).
+    let total_cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let task_pool_options = build_task_pool_options(total_cores);
 
     let primary_wgpu = hardware_profile::primary_wgpu_settings();
 
@@ -937,6 +934,62 @@ fn apply_launch_args_system(
         // Launch commands flow through the command buffer like console input.
         cmd_writer.write(ConsoleCommandEvent(format!("map \"{map_name}\"")));
     }
+}
+
+/// Cap on ECS `ComputeTaskPool` workers to avoid futex wakeup/park contention across
+/// micro-systems every frame.
+const MAX_COMPUTE_TASK_POOL_THREADS: usize = 4;
+/// Cap on `AsyncComputeTaskPool` workers so high-core CPUs scale background map loads without
+/// spawning dozens of idle threads (#109).
+const MAX_ASYNC_COMPUTE_TASK_POOL_THREADS: usize = 16;
+
+/// Machine-sized thread counts for Bevy's task pools (#109).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TaskPoolSizing {
+    io_threads: usize,
+    async_compute_threads: usize,
+    compute_threads: usize,
+}
+
+/// Computes bounded `IoTaskPool`, `AsyncComputeTaskPool`, and `ComputeTaskPool` thread counts for
+/// a machine with `total_cores` logical CPUs (#109).
+///
+/// Caps `ComputeTaskPool` at [`MAX_COMPUTE_TASK_POOL_THREADS`] for low-contention ECS scheduling
+/// and sizes `AsyncComputeTaskPool` to `cores - compute - 1` (clamped to `2..=16` on multi-core
+/// machines) so background map loads never stall ECS frames.
+fn compute_task_pool_sizing(total_cores: usize) -> TaskPoolSizing {
+    if total_cores <= 1 {
+        return TaskPoolSizing {
+            io_threads: 1,
+            async_compute_threads: 1,
+            compute_threads: 1,
+        };
+    }
+    let io_threads = if total_cores >= 8 { 2 } else { 1 };
+    let compute_threads = (total_cores / 2).clamp(1, MAX_COMPUTE_TASK_POOL_THREADS);
+    let async_compute_threads = total_cores
+        .saturating_sub(compute_threads)
+        .saturating_sub(1)
+        .clamp(2, MAX_ASYNC_COMPUTE_TASK_POOL_THREADS);
+    TaskPoolSizing {
+        io_threads,
+        async_compute_threads,
+        compute_threads,
+    }
+}
+
+/// Builds Bevy [`bevy::app::TaskPoolOptions`] with exact thread counts from
+/// [`compute_task_pool_sizing`] (#109).
+fn build_task_pool_options(total_cores: usize) -> bevy::app::TaskPoolOptions {
+    let sizing = compute_task_pool_sizing(total_cores);
+    let mut options = bevy::app::TaskPoolOptions::default();
+    options.io.min_threads = sizing.io_threads;
+    options.io.max_threads = sizing.io_threads;
+    options.async_compute.min_threads = sizing.async_compute_threads;
+    options.async_compute.max_threads = sizing.async_compute_threads;
+    options.compute.min_threads = sizing.compute_threads;
+    options.compute.max_threads = sizing.compute_threads;
+    options
 }
 
 #[cfg(test)]
@@ -1437,5 +1490,55 @@ pos = [0, 0, 0]
             parse(&["--timedemo", "   "]).early_action,
             Some(CliEarlyAction::InvalidArg(_))
         ));
+    }
+
+    #[test]
+    fn task_pool_sizing_reserves_compute_and_scales_async_across_core_counts() {
+        let cases = [
+            (1, 1, 1, 1),
+            (2, 1, 1, 2),
+            (4, 1, 2, 2),
+            (8, 2, 4, 3),
+            (16, 2, 4, 11),
+            (32, 2, 4, 16),
+        ];
+        for (cores, expected_io, expected_compute, expected_async) in cases {
+            let sizing = compute_task_pool_sizing(cores);
+            assert_eq!(
+                sizing,
+                TaskPoolSizing {
+                    io_threads: expected_io,
+                    compute_threads: expected_compute,
+                    async_compute_threads: expected_async,
+                },
+                "unexpected sizing for {cores} cores"
+            );
+            assert!(sizing.compute_threads >= 1);
+            assert!(sizing.compute_threads <= MAX_COMPUTE_TASK_POOL_THREADS);
+            if cores >= 4 {
+                assert!(sizing.compute_threads >= 2);
+            }
+            if cores >= 2 {
+                assert!(sizing.async_compute_threads >= 2);
+            }
+            if cores >= 8 {
+                assert!(sizing.compute_threads + sizing.async_compute_threads + 1 <= cores);
+            }
+            let opts = build_task_pool_options(cores);
+            assert_eq!(opts.io.min_threads, expected_io);
+            assert_eq!(opts.io.max_threads, expected_io);
+            assert_eq!(opts.compute.min_threads, expected_compute);
+            assert_eq!(opts.compute.max_threads, expected_compute);
+            assert_eq!(opts.async_compute.min_threads, expected_async);
+            assert_eq!(opts.async_compute.max_threads, expected_async);
+        }
+        assert!(
+            compute_task_pool_sizing(8).async_compute_threads
+                < compute_task_pool_sizing(16).async_compute_threads
+        );
+        assert!(
+            compute_task_pool_sizing(16).async_compute_threads
+                < compute_task_pool_sizing(32).async_compute_threads
+        );
     }
 }

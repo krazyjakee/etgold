@@ -3,11 +3,12 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use bevy::camera::primitives::Aabb;
 use bevy::prelude::*;
-use bevy::tasks::ComputeTaskPool;
+use bevy::tasks::AsyncComputeTaskPool;
 use etgold_bsp::{BspFace, BspMap};
 use etgold_physics::ClipMap;
 use etgold_shader::{DeformVertexes, ShaderDef, ShaderLibrary, normalize_shader_name};
@@ -222,35 +223,122 @@ pub(super) struct PreparedMap {
     pub(super) egw: Option<Arc<crate::render::egw_world::EgwWorldAssets>>,
 }
 
-/// Splits `items` round-robin across `ComputeTaskPool` worker threads when available, running
-/// `f` on each chunk in parallel and collecting all results. Falls back to sequential execution
-/// in minimal/headless worlds without a task pool.
-pub(super) fn parallel_map_chunks<T: Send, R: Send + 'static>(
+/// Maximum worker threads used by a background map-load phase (#109).
+const MAX_LOAD_WORKER_THREADS: usize = 16;
+
+/// Target micro-batch size for dynamic work-stealing in [`parallel_map_chunks`] (#109).
+const PARALLEL_CHUNK_SIZE: usize = 4;
+
+/// Computes the off-ECS worker thread count for background map loading on a machine with
+/// `total_cores` logical CPUs, leaving `ComputeTaskPool` (up to 4 threads) and the main thread
+/// free so ECS frames never stall (#109).
+pub(super) fn load_worker_threads_for_cores(total_cores: usize) -> usize {
+    if total_cores <= 1 {
+        return 1;
+    }
+    let compute_threads = (total_cores / 2).clamp(1, 4);
+    total_cores
+        .saturating_sub(compute_threads)
+        .saturating_sub(1)
+        .clamp(2, MAX_LOAD_WORKER_THREADS)
+}
+
+/// Off-ECS worker count for background map-load scopes (#109).
+///
+/// Mirrors the sized [`AsyncComputeTaskPool`] when initialized, or derives the same machine count
+/// from `std::thread::available_parallelism` in minimal/headless worlds without touching
+/// `ComputeTaskPool`.
+pub(super) fn load_worker_threads() -> usize {
+    if let Some(pool) = AsyncComputeTaskPool::try_get() {
+        return pool.thread_num().clamp(1, MAX_LOAD_WORKER_THREADS);
+    }
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    load_worker_threads_for_cores(cores)
+}
+
+fn join_scoped<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    match handle.join() {
+        Ok(value) => value,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
+/// Splits `items` into small micro-batches (up to [`PARALLEL_CHUNK_SIZE`] items) and runs `f`
+/// across up to `max_workers` scoped OS threads via dynamic `AtomicUsize` work-stealing,
+/// preserving exact input order (#109).
+///
+/// Leaves Bevy's `ComputeTaskPool` 100% free for ECS systems and is safe to nest inside
+/// background map-load scopes without risking executor-ticker deadlocks or panics.
+pub(super) fn parallel_map_chunks<T: Send, R: Send>(
     items: Vec<T>,
+    max_workers: usize,
     f: impl Fn(Vec<T>) -> Vec<R> + Sync,
 ) -> Vec<R> {
-    let Some(pool) = ComputeTaskPool::try_get() else {
-        return f(items);
-    };
-    let workers = pool.thread_num().clamp(1, items.len().max(1));
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let workers = max_workers.clamp(1, items.len());
     if workers <= 1 || items.len() <= 2 {
         return f(items);
     }
-    let mut buckets: Vec<Vec<T>> = (0..workers)
-        .map(|_| Vec::with_capacity(items.len().div_ceil(workers)))
-        .collect();
-    for (idx, item) in items.into_iter().enumerate() {
-        buckets[idx % workers].push(item);
+
+    let chunk_size = (items.len() / (workers * 2)).clamp(1, PARALLEL_CHUNK_SIZE);
+    let mut batches: Vec<Mutex<Option<Vec<T>>>> =
+        Vec::with_capacity(items.len().div_ceil(chunk_size));
+    let mut iter = items.into_iter();
+    loop {
+        let batch: Vec<T> = iter.by_ref().take(chunk_size).collect();
+        if batch.is_empty() {
+            break;
+        }
+        batches.push(Mutex::new(Some(batch)));
     }
-    let f = &f;
-    let chunks = pool.scope(|scope| {
-        for bucket in buckets {
-            if !bucket.is_empty() {
-                scope.spawn(async move { f(bucket) });
+    let batch_count = batches.len();
+    let results: Vec<Mutex<Option<Vec<R>>>> = (0..batch_count).map(|_| Mutex::new(None)).collect();
+    let next_batch = AtomicUsize::new(0);
+    let active_workers = workers.min(batch_count);
+
+    let worker_loop = || {
+        loop {
+            let idx = next_batch.fetch_add(1, Ordering::Relaxed);
+            if idx >= batch_count {
+                break;
+            }
+            let batch = batches[idx]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(batch) = batch {
+                let out = f(batch);
+                *results[idx]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(out);
             }
         }
+    };
+    let worker_ref = &worker_loop;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(active_workers.saturating_sub(1));
+        for _ in 1..active_workers {
+            handles.push(scope.spawn(worker_ref));
+        }
+        worker_ref();
+        for handle in handles {
+            join_scoped(handle);
+        }
     });
-    let total: usize = chunks.iter().map(Vec::len).sum();
+
+    let mut chunks: Vec<Vec<R>> = Vec::with_capacity(batch_count);
+    let mut total = 0usize;
+    for slot in results {
+        if let Some(chunk) = slot
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            total += chunk.len();
+            chunks.push(chunk);
+        }
+    }
     let mut out = Vec::with_capacity(total);
     for chunk in chunks {
         out.extend(chunk);
@@ -289,6 +377,8 @@ pub(super) struct BatchContext<'a> {
     pub(super) patch_subdivisions: usize,
     /// Tangents only feed normal / height maps, which exist only with procedural PBR maps.
     pub(super) want_tangents: bool,
+    /// Worker budget for parallel world/inline mesh building (#109).
+    pub(super) parallel_workers: usize,
 }
 
 impl BatchContext<'_> {
@@ -412,6 +502,13 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         .iter()
         .map(|s| shaders.get_or_default_cow(&s.name))
         .collect();
+    let total_load_workers = load_worker_threads();
+    let world_workers = if total_load_workers <= 2 {
+        1
+    } else {
+        total_load_workers.div_ceil(2)
+    };
+    let model_workers = total_load_workers.saturating_sub(world_workers).max(1);
     let ctx = BatchContext {
         bsp: &bsp,
         shader_defs: &shader_defs,
@@ -419,6 +516,7 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         overbright: settings.lightmap_overbright,
         patch_subdivisions: adaptive_patch_subdivisions(&bsp, patch_subdivisions_tier),
         want_tangents: settings.profile().procedural_normals,
+        parallel_workers: world_workers,
     };
 
     let t_pre = t_start.elapsed().as_millis();
@@ -430,47 +528,61 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     };
     // Overlap BSP mesh/inline-model batching, map-script initial state evaluation (plus
     // `remapshader` target discovery, #98), and character/weapon/gamemodel prefetching across
-    // `ComputeTaskPool` so model parsing runs in parallel with world geometry generation.
+    // bounded off-ECS load worker threads so `ComputeTaskPool` stays free for ECS frames (#109).
     let (
         world,
         material_keys,
         inline_parts,
         (script_initial_state, script_remaps),
         (model_shader_names, prefetched_gamemodels),
-    ) = if let Some(pool) = ComputeTaskPool::try_get().filter(|p| p.thread_num() > 1) {
-        let mut world_out = None;
-        let mut script_out = None;
-        let mut models_out = None;
-        pool.scope(|scope| {
-            scope.spawn(async {
-                let mut world =
-                    prepare_world(&ctx, &face_clusters, foliage_scale, water_tessellation_tier);
-                let mut material_keys = std::mem::take(&mut world.material_keys);
-                let inline_parts = prepare_inline_models(&ctx, &mut material_keys);
-                world_out = Some((world, material_keys, inline_parts));
-            });
-            scope.spawn(async {
-                let initial = Arc::new(crate::render::map_script::evaluate_map_initial_state(
-                    &bsp,
-                    &map_name,
-                    Some(&vfs),
-                ));
-                let remaps = scan_map_script_remaps(&vfs, &map_name);
-                script_out = Some((initial, remaps));
-            });
-            scope.spawn(async {
-                models_out = Some(prefetch_models(
+    ) = if total_load_workers > 1 {
+        std::thread::scope(|scope| {
+            let script_h = if total_load_workers >= 3 {
+                Some(scope.spawn(|| {
+                    let initial = Arc::new(crate::render::map_script::evaluate_map_initial_state(
+                        &bsp,
+                        &map_name,
+                        Some(&vfs),
+                    ));
+                    let remaps = scan_map_script_remaps(&vfs, &map_name);
+                    (initial, remaps)
+                }))
+            } else {
+                None
+            };
+            let models_h = scope.spawn(|| {
+                let script_inline = if total_load_workers < 3 {
+                    let initial = Arc::new(crate::render::map_script::evaluate_map_initial_state(
+                        &bsp,
+                        &map_name,
+                        Some(&vfs),
+                    ));
+                    let remaps = scan_map_script_remaps(&vfs, &map_name);
+                    Some((initial, remaps))
+                } else {
+                    None
+                };
+                let models = prefetch_models(
                     &bsp,
                     &vfs,
                     characters.as_mut(),
                     weapons.as_mut(),
-                ));
+                    model_workers,
+                );
+                (script_inline, models)
             });
-        });
-        let (world, material_keys, inline_parts) = world_out.expect("world task");
-        let script = script_out.expect("script task");
-        let models = models_out.expect("models task");
-        (world, material_keys, inline_parts, script, models)
+            let mut world =
+                prepare_world(&ctx, &face_clusters, foliage_scale, water_tessellation_tier);
+            let mut material_keys = std::mem::take(&mut world.material_keys);
+            let inline_parts = prepare_inline_models(&ctx, &mut material_keys);
+            let (script_inline, models) = join_scoped(models_h);
+            let script = match (script_h, script_inline) {
+                (Some(h), _) => join_scoped(h),
+                (None, Some(s)) => s,
+                (None, None) => unreachable!("script task runs in one branch"),
+            };
+            (world, material_keys, inline_parts, script, models)
+        })
     } else {
         let mut world = prepare_world(&ctx, &face_clusters, foliage_scale, water_tessellation_tier);
         let mut material_keys = std::mem::take(&mut world.material_keys);
@@ -481,7 +593,7 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             Some(&vfs),
         ));
         let script_remaps = scan_map_script_remaps(&vfs, &map_name);
-        let models = prefetch_models(&bsp, &vfs, characters.as_mut(), weapons.as_mut());
+        let models = prefetch_models(&bsp, &vfs, characters.as_mut(), weapons.as_mut(), 1);
         (
             world,
             material_keys,
@@ -572,9 +684,9 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     })
 }
 
-/// Independent BSP preprocessing passes, run concurrently across `ComputeTaskPool` when it has
-/// several threads: weather ceiling map, collision [`ClipMap`], face-to-PVS-cluster table and
-/// lightmap atlas.
+/// Independent BSP preprocessing passes, run concurrently across bounded off-ECS load worker
+/// threads: weather ceiling map, collision [`ClipMap`], face-to-PVS-cluster table and lightmap
+/// atlas (#109).
 fn run_bsp_passes(
     bsp: &BspMap,
     vfs: &Vfs,
@@ -594,35 +706,40 @@ fn run_bsp_passes(
         SkyCeilingMap::from_bsp_with_shaders(bsp, Some(shaders), crate::vfx::DEFAULT_SKY_CELL_SIZE)
     };
     let clip = || Arc::new(ClipMap::from_bsp(bsp));
-    let Some(pool) = ComputeTaskPool::try_get().filter(|pool| pool.thread_num() > 1) else {
+    let workers = load_worker_threads();
+    if workers <= 1 {
         let (ceiling, clip, clusters) = (ceiling(), clip(), build_face_cluster_map(bsp));
         let lightmaps = build_map_lightmaps(bsp, vfs, map_name, images, overbright);
         return (ceiling, clip, clusters, lightmaps);
-    };
+    }
     let mut lm_images = images.fork();
-    let (mut ceiling_out, mut clip_out, mut clusters_out, mut lightmaps_out) =
-        (None, None, None, None);
-    pool.scope(|scope| {
-        scope.spawn(async { ceiling_out = Some(ceiling()) });
-        scope.spawn(async { clip_out = Some(clip()) });
-        scope.spawn(async { clusters_out = Some(build_face_cluster_map(bsp)) });
-        scope.spawn(async {
-            lightmaps_out = Some(build_map_lightmaps(
-                bsp,
-                vfs,
-                map_name,
-                &mut lm_images,
-                overbright,
-            ));
-        });
+    let (ceiling_out, clip_out, clusters_out, lightmaps_out) = std::thread::scope(|scope| {
+        if workers >= 4 {
+            let ceiling_h = scope.spawn(ceiling);
+            let clip_h = scope.spawn(clip);
+            let clusters_h = scope.spawn(|| build_face_cluster_map(bsp));
+            let lightmaps = build_map_lightmaps(bsp, vfs, map_name, &mut lm_images, overbright);
+            (
+                join_scoped(ceiling_h),
+                join_scoped(clip_h),
+                join_scoped(clusters_h),
+                lightmaps,
+            )
+        } else {
+            let lm_ref = &mut lm_images;
+            let heavy_h = scope.spawn(move || {
+                let lightmaps = build_map_lightmaps(bsp, vfs, map_name, lm_ref, overbright);
+                let clip = clip();
+                (clip, lightmaps)
+            });
+            let ceiling = ceiling();
+            let clusters = build_face_cluster_map(bsp);
+            let (clip, lightmaps) = join_scoped(heavy_h);
+            (ceiling, clip, clusters, lightmaps)
+        }
     });
     images.extend(lm_images);
-    (
-        ceiling_out.expect("ceiling task"),
-        clip_out.expect("clip task"),
-        clusters_out.expect("clusters task"),
-        lightmaps_out.expect("lightmaps task"),
-    )
+    (ceiling_out, clip_out, clusters_out, lightmaps_out)
 }
 
 /// Loads a `misc_gamemodel` LOD set keyed by its lowercase VFS path.
@@ -641,6 +758,7 @@ fn prefetch_models(
     vfs: &Vfs,
     characters: Option<&mut CharacterCache>,
     weapons: Option<&mut WeaponAssetCache>,
+    max_workers: usize,
 ) -> (
     BTreeSet<String>,
     HashMap<String, Arc<etgold_models::Md3LodSet>>,
@@ -653,33 +771,25 @@ fn prefetch_models(
     gamemodel_paths.dedup();
 
     let mut model_shader_names: BTreeSet<String> = BTreeSet::new();
-    let loaded_gamemodels: Vec<(String, Arc<etgold_models::Md3LodSet>)> = if let Some(pool) =
-        ComputeTaskPool::try_get()
-        && pool.thread_num() > 1
-    {
-        let mut char_shaders = Vec::new();
-        let mut weap_shaders = Vec::new();
-        let mut gm_loaded = Vec::new();
-        pool.scope(|scope| {
-            if let Some(chars) = characters {
-                scope.spawn(async {
+    let loaded_gamemodels: Vec<(String, Arc<etgold_models::Md3LodSet>)> = if max_workers > 1 {
+        let gm_workers = max_workers.saturating_sub(1).max(1);
+        let (char_shaders, weap_shaders, gm_loaded) = std::thread::scope(|scope| {
+            let char_h = characters.map(|chars| {
+                scope.spawn(move || {
                     chars.prewarm_stock(vfs);
-                    char_shaders = chars.stock_surface_shaders();
-                });
-            }
-            if let Some(weaps) = weapons {
-                scope.spawn(async {
-                    weap_shaders = weaps.prewarm_stock(vfs);
-                });
-            }
-            scope.spawn(async {
-                gm_loaded = parallel_map_chunks(gamemodel_paths, |chunk| {
-                    chunk
-                        .into_iter()
-                        .filter_map(|path| load_gamemodel(vfs, path))
-                        .collect()
-                });
+                    chars.stock_surface_shaders()
+                })
             });
+            let weap_h = weapons.map(|weaps| scope.spawn(move || weaps.prewarm_stock(vfs)));
+            let gm_loaded = parallel_map_chunks(gamemodel_paths, gm_workers, |chunk| {
+                chunk
+                    .into_iter()
+                    .filter_map(|path| load_gamemodel(vfs, path))
+                    .collect()
+            });
+            let char_shaders = char_h.map(join_scoped).unwrap_or_default();
+            let weap_shaders = weap_h.map(join_scoped).unwrap_or_default();
+            (char_shaders, weap_shaders, gm_loaded)
         });
         model_shader_names.extend(char_shaders);
         model_shader_names.extend(weap_shaders);
@@ -806,8 +916,8 @@ enum TextureWorkItem {
 }
 
 /// Decodes / generates every map, model, and `.script` remap-target texture (diffuse, `animMap`
-/// frames, stage layers, procedural PBR maps) plus the sky farbox, in parallel across
-/// `ComputeTaskPool`.
+/// frames, stage layers, procedural PBR maps) plus the sky farbox using dynamic per-diffuse-group
+/// work-stealing across bounded off-ECS load worker threads (#109).
 fn decode_map_textures(
     src: &MapTextureSources,
     model_shader_names: BTreeSet<String>,
@@ -817,9 +927,7 @@ fn decode_map_textures(
 ) -> Option<PrefetchedSkyFarbox> {
     // Ensure the checkerboard fallback handle exists once before forking per-worker caches.
     let _ = textures.missing_fallback(images);
-    let workers = ComputeTaskPool::try_get()
-        .map_or(1, |p| p.thread_num())
-        .max(1);
+    let workers = load_worker_threads();
     if workers <= 1 {
         for &(shader_idx, has_lightmap) in src.material_keys {
             src.load_map_shader(shader_idx, has_lightmap, textures, images);
@@ -846,17 +954,21 @@ fn decode_map_textures(
     }
 
     // Group work items by normalized primary diffuse texture so two workers never decode the
-    // same diffuse image or generate duplicate PBR maps.
-    let mut diffuse_bucket: HashMap<String, usize> = HashMap::new();
-    let mut buckets: Vec<Vec<TextureWorkItem>> = (0..workers).map(|_| Vec::new()).collect();
+    // same diffuse image or generate duplicate PBR maps, while keeping each work unit small
+    // (one diffuse texture) for fine-grained dynamic work-stealing (#109).
+    let mut diffuse_group: HashMap<String, usize> = HashMap::new();
+    let mut groups: Vec<Vec<TextureWorkItem>> = Vec::new();
     let mut assign = |def: Option<&ShaderDef>, item: TextureWorkItem| {
         let key = def.map_or_else(
             || "missing".to_owned(),
             |def| normalize_shader_name(def.primary_diffuse_texture().unwrap_or(def.name.as_str())),
         );
-        let next = diffuse_bucket.len();
-        let bucket = *diffuse_bucket.entry(key).or_insert(next % workers);
-        buckets[bucket].push(item);
+        let group_idx = *diffuse_group.entry(key).or_insert_with(|| {
+            let idx = groups.len();
+            groups.push(Vec::new());
+            idx
+        });
+        groups[group_idx].push(item);
     };
     for &(shader_idx, has_lightmap) in src.material_keys {
         assign(
@@ -883,61 +995,85 @@ fn decode_map_textures(
         );
     }
 
+    let group_slots: Vec<Mutex<Option<Vec<TextureWorkItem>>>> =
+        groups.into_iter().map(|g| Mutex::new(Some(g))).collect();
+    let group_count = group_slots.len();
+    let next_group = AtomicUsize::new(0);
+    let active_workers = workers.min(group_count + 1);
     let base_sidecar_hits = textures.sidecar_hits;
     let base_textures = &*textures;
     let base_images = &*images;
     let mut sky_farbox = None;
-    let shards = ComputeTaskPool::get().scope(|scope| {
-        scope.spawn(async {
-            let mut local_tex = base_textures.staging_copy();
-            let mut local_img = base_images.fork();
-            sky_farbox = crate::render::sky::prefetch_sky_farbox(
-                src.bsp,
-                src.shaders,
-                src.vfs,
-                &mut local_tex,
-                &mut local_img,
-            );
-            (local_tex, local_img)
-        });
-        for bucket in buckets.into_iter().filter(|bucket| !bucket.is_empty()) {
-            scope.spawn(async move {
-                let mut local_tex = base_textures.staging_copy();
-                let mut local_img = base_images.fork();
-                for item in bucket {
-                    match item {
-                        TextureWorkItem::MapShader {
-                            shader_idx,
-                            has_lightmap,
-                        } => {
-                            src.load_map_shader(
-                                shader_idx,
-                                has_lightmap,
-                                &mut local_tex,
-                                &mut local_img,
-                            );
-                        }
-                        TextureWorkItem::ModelShader(name) => {
-                            src.load_model_shader(&name, &mut local_tex, &mut local_img);
-                        }
-                        TextureWorkItem::RemapShader {
-                            shader,
+
+    let run_texture_worker = |local_tex: &mut TextureCache, local_img: &mut StagedImages| {
+        loop {
+            let idx = next_group.fetch_add(1, Ordering::Relaxed);
+            if idx >= group_count {
+                break;
+            }
+            let group = group_slots[idx]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            let Some(items) = group else {
+                continue;
+            };
+            for item in items {
+                match item {
+                    TextureWorkItem::MapShader {
+                        shader_idx,
+                        has_lightmap,
+                    } => {
+                        src.load_map_shader(shader_idx, has_lightmap, local_tex, local_img);
+                    }
+                    TextureWorkItem::ModelShader(name) => {
+                        src.load_model_shader(&name, local_tex, local_img);
+                    }
+                    TextureWorkItem::RemapShader {
+                        shader,
+                        has_lightmap,
+                        is_model,
+                    } => {
+                        src.load_remap_shader(
+                            &shader,
                             has_lightmap,
                             is_model,
-                        } => {
-                            src.load_remap_shader(
-                                &shader,
-                                has_lightmap,
-                                is_model,
-                                &mut local_tex,
-                                &mut local_img,
-                            );
-                        }
+                            local_tex,
+                            local_img,
+                        );
                     }
                 }
-                (local_tex, local_img)
-            });
+            }
         }
+    };
+    let run_texture_worker_ref = &run_texture_worker;
+    let shards: Vec<(TextureCache, StagedImages)> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(active_workers.saturating_sub(1));
+        for _ in 1..active_workers {
+            handles.push(scope.spawn(move || {
+                let mut local_tex = base_textures.staging_copy();
+                let mut local_img = base_images.fork();
+                run_texture_worker_ref(&mut local_tex, &mut local_img);
+                (local_tex, local_img)
+            }));
+        }
+        // Calling thread prefetches the sky farbox first, then joins the dynamic texture queue.
+        let mut local_tex = base_textures.staging_copy();
+        let mut local_img = base_images.fork();
+        sky_farbox = crate::render::sky::prefetch_sky_farbox(
+            src.bsp,
+            src.shaders,
+            src.vfs,
+            &mut local_tex,
+            &mut local_img,
+        );
+        run_texture_worker_ref(&mut local_tex, &mut local_img);
+        let mut out = Vec::with_capacity(active_workers);
+        out.push((local_tex, local_img));
+        for handle in handles {
+            out.push(join_scoped(handle));
+        }
+        out
     });
 
     let mut added_sidecar_hits = 0usize;
@@ -1080,4 +1216,74 @@ fn texture_stream_bounds(
         }
     }
     stream_bounds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_worker_threads_for_cores_scales_while_leaving_ecs_compute_free() {
+        assert_eq!(load_worker_threads_for_cores(0), 1);
+        assert_eq!(load_worker_threads_for_cores(1), 1);
+        assert_eq!(load_worker_threads_for_cores(2), 2);
+        assert_eq!(load_worker_threads_for_cores(4), 2);
+        assert_eq!(load_worker_threads_for_cores(8), 3);
+        assert_eq!(load_worker_threads_for_cores(16), 11);
+        assert_eq!(load_worker_threads_for_cores(32), 16);
+        assert!(load_worker_threads() >= 1);
+        assert!(load_worker_threads() <= MAX_LOAD_WORKER_THREADS);
+    }
+
+    #[test]
+    fn parallel_map_chunks_preserves_order_and_handles_edge_sizes_without_compute_pool() {
+        // Empty input.
+        let empty: Vec<usize> = parallel_map_chunks(Vec::new(), 4, std::convert::identity);
+        assert!(empty.is_empty());
+
+        // Single-element and two-element inputs.
+        let doubled = |c: Vec<usize>| c.into_iter().map(|v| v * 2).collect();
+        assert_eq!(parallel_map_chunks(vec![42], 4, doubled), vec![84]);
+        assert_eq!(parallel_map_chunks(vec![3, 7], 4, doubled), vec![6, 14]);
+
+        // Large input with uneven work and filtering: dynamic work-stealing must use small
+        // micro-batches (<= PARALLEL_CHUNK_SIZE) and preserve exact input order without
+        // requiring `ComputeTaskPool` to be initialized.
+        let input: Vec<usize> = (0..257).collect();
+        let expected: Vec<usize> = input
+            .iter()
+            .copied()
+            .filter(|v| !v.is_multiple_of(7))
+            .map(|v| v * 3 + 1)
+            .collect();
+        let max_seen_chunk = AtomicUsize::new(0);
+        let actual = parallel_map_chunks(input.clone(), 4, |chunk| {
+            max_seen_chunk.fetch_max(chunk.len(), Ordering::Relaxed);
+            chunk
+                .into_iter()
+                .filter_map(|v| {
+                    // Simulate occasional heavy items to exercise work-stealing across workers.
+                    if v.is_multiple_of(31) {
+                        std::thread::yield_now();
+                    }
+                    (!v.is_multiple_of(7)).then_some(v * 3 + 1)
+                })
+                .collect()
+        });
+        assert_eq!(actual, expected);
+        assert!(
+            max_seen_chunk.load(Ordering::Relaxed) <= PARALLEL_CHUNK_SIZE,
+            "chunks must stay small to avoid straggler tails"
+        );
+
+        // Machine-derived worker count also preserves exact order.
+        let auto_actual = parallel_map_chunks(input, load_worker_threads(), |chunk| {
+            chunk
+                .into_iter()
+                .filter(|v| !v.is_multiple_of(7))
+                .map(|v| v * 3 + 1)
+                .collect()
+        });
+        assert_eq!(auto_actual, expected);
+    }
 }

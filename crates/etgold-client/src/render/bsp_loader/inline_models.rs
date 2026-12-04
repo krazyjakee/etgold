@@ -291,35 +291,37 @@ pub(super) fn prepare_inline_models(
         }
     }
 
-    let built_inline: Vec<(usize, PreparedPart)> = parallel_map_chunks(inline_work, |chunk| {
-        chunk
-            .into_iter()
-            .map(|mut work| {
-                let (deform, deform_aabb) = take_deform(&mut work.builder, work.deform_vertexes);
-                let mut mesh = work.builder.build_mesh();
-                if deform.is_none() {
-                    // Deformed parts are cloned per placement on the CPU; static ones never (#204).
-                    mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
-                }
-                (
-                    work.model_idx,
-                    PreparedPart {
-                        shader_idx: work.shader_idx,
-                        has_lightmap: work.has_lightmap,
-                        deluxemap_page: work.deluxemap_page,
-                        lightmap: work.lightmap,
-                        lightmap_uv_rect: work.lightmap_uv_rect,
-                        mesh,
-                        deform,
-                        deform_aabb,
-                        casts_shadows: work.casts_shadows,
-                        shadow_only: false,
-                        is_liquid_submodel: work.is_liquid_submodel,
-                    },
-                )
-            })
-            .collect()
-    });
+    let built_inline: Vec<(usize, PreparedPart)> =
+        parallel_map_chunks(inline_work, ctx.parallel_workers, |chunk| {
+            chunk
+                .into_iter()
+                .map(|mut work| {
+                    let (deform, deform_aabb) =
+                        take_deform(&mut work.builder, work.deform_vertexes);
+                    let mut mesh = work.builder.build_mesh();
+                    if deform.is_none() {
+                        // Deformed parts clone per placement on CPU; static ones never (#204).
+                        mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+                    }
+                    (
+                        work.model_idx,
+                        PreparedPart {
+                            shader_idx: work.shader_idx,
+                            has_lightmap: work.has_lightmap,
+                            deluxemap_page: work.deluxemap_page,
+                            lightmap: work.lightmap,
+                            lightmap_uv_rect: work.lightmap_uv_rect,
+                            mesh,
+                            deform,
+                            deform_aabb,
+                            casts_shadows: work.casts_shadows,
+                            shadow_only: false,
+                            is_liquid_submodel: work.is_liquid_submodel,
+                        },
+                    )
+                })
+                .collect()
+        });
     let mut inline_by_model: HashMap<usize, Vec<PreparedPart>> = HashMap::new();
     for (model_idx, part) in built_inline.into_iter().chain(inline_shadow_parts) {
         inline_by_model.entry(model_idx).or_default().push(part);
