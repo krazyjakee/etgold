@@ -382,7 +382,8 @@ fn iron_valley_grass_layers(pack_dir: Option<&Path>) -> Result<Vec<EgwGrassLayer
 /// # Errors
 /// Returns [`ModkitError`] if compilation or ZIP packaging fails.
 pub fn build_iron_valley_showcase_pk3(out_dir: &Path) -> Result<PathBuf, ModkitError> {
-    let compiled = compile_iron_valley().map_err(ModkitError::Content)?;
+    let mut compiled = compile_iron_valley().map_err(ModkitError::Content)?;
+    compiled.bake_navmesh().map_err(ModkitError::Content)?;
     let out_pk3 = out_dir.join(format!("{IRON_VALLEY_MAP_NAME}.pk3"));
     let report = write_compiled_world_pk3(&compiled, &out_pk3)?;
     Ok(report.pk3)
