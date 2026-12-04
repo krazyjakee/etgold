@@ -10,7 +10,7 @@
 //! material) and must be instanced by a node whose name starts with `col_` (see
 //! [`crate::prop_collision`]).
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 /// Convert an id Tech 3 Z-up point or direction to glTF `+Y` up.
 #[inline]
@@ -25,9 +25,56 @@ pub(crate) struct GeoAccum {
     pub(crate) normals: Vec<[f32; 3]>,
     pub(crate) uvs: Vec<[f32; 2]>,
     pub(crate) indices: Vec<u32>,
+    /// World-aligned box-projected UVs: Quake units per texture repeat along `(u, v)` (#138).
+    /// `None` keeps the legacy per-face / planar UVs.
+    pub(crate) uv_scale: Option<Vec2>,
 }
 
 impl GeoAccum {
+    /// Accumulator whose UVs are box-projected at `units` Quake units per texture repeat.
+    pub(crate) fn with_uv_scale(units: Vec2) -> Self {
+        Self {
+            uv_scale: Some(units.max(Vec2::splat(1.0))),
+            ..Self::default()
+        }
+    }
+
+    /// UV of id Tech 3 point `p` on a surface with normal `n`: box projection along the
+    /// dominant normal axis when [`Self::uv_scale`] is set (walls: `u` horizontal, `v` down;
+    /// floors / roofs: `u` along X, `v` along Y), else the legacy planar mapping.
+    fn uv_at(&self, p: Vec3, n: Vec3) -> [f32; 2] {
+        let Some(s) = self.uv_scale else {
+            return planar_uv(p);
+        };
+        let a = n.abs();
+        if a.z >= a.x && a.z >= a.y {
+            [p.x / s.x, p.y / s.y]
+        } else if a.x >= a.y {
+            [p.y * n.x.signum() / s.x, -p.z / s.y]
+        } else {
+            [-p.x * n.y.signum() / s.x, -p.z / s.y]
+        }
+    }
+
+    /// Append one quad (id Tech 3 corners, counter-clockwise seen from the front) with explicit
+    /// UVs and per-corner normals.
+    pub(crate) fn push_quad_uv(
+        &mut self,
+        corners_et: [Vec3; 4],
+        uvs: [[f32; 2]; 4],
+        normals_et: [Vec3; 4],
+    ) {
+        let base = self.positions.len() as u32;
+        for ((p, uv), n) in corners_et.iter().zip(uvs).zip(normals_et) {
+            self.positions.push(et_to_gltf(*p));
+            self.normals
+                .push(et_to_gltf(n.try_normalize().unwrap_or(Vec3::Z)));
+            self.uvs.push(uv);
+        }
+        self.indices
+            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
     /// Append an axis-aligned box authored in id Tech 3 Z-up (`mins..maxs`), converted to glTF
     /// `+Y` up (`(x, y, z) -> (x, z, -y)`) with counter-clockwise outward faces.
     pub(crate) fn push_box(&mut self, mins_et: Vec3, maxs_et: Vec3) {
@@ -78,8 +125,18 @@ impl GeoAccum {
             let base = self.positions.len() as u32;
             self.positions.extend_from_slice(&quad);
             self.normals.extend_from_slice(&[normal; 4]);
-            self.uvs
-                .extend_from_slice(&[[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
+            if self.uv_scale.is_some() {
+                // glTF (x, y, z) -> id Tech 3 (x, -z, y).
+                let et = |v: [f32; 3]| Vec3::new(v[0], -v[2], v[1]);
+                let n_et = et(normal);
+                for q in quad {
+                    let uv = self.uv_at(et(q), n_et);
+                    self.uvs.push(uv);
+                }
+            } else {
+                self.uvs
+                    .extend_from_slice(&[[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
+            }
             self.indices
                 .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
@@ -100,12 +157,13 @@ impl GeoAccum {
             if n.length_squared() <= 1e-12 {
                 continue;
             }
-            let n = et_to_gltf(n.normalize());
+            let n_et = n.normalize();
+            let n = et_to_gltf(n_et);
             let base = self.positions.len() as u32;
             for p in [a, b, c] {
                 self.positions.push(et_to_gltf(p));
                 self.normals.push(n);
-                self.uvs.push(planar_uv(p));
+                self.uvs.push(self.uv_at(p, n_et));
             }
             self.indices.extend_from_slice(&[base, base + 1, base + 2]);
         }
@@ -127,10 +185,10 @@ impl GeoAccum {
         }
         let base = self.positions.len() as u32;
         for (p, n) in verts_et.iter().zip(&acc) {
+            let n = n.try_normalize().unwrap_or(Vec3::Z);
             self.positions.push(et_to_gltf(*p));
-            self.normals
-                .push(et_to_gltf(n.try_normalize().unwrap_or(Vec3::Z)));
-            self.uvs.push(planar_uv(*p));
+            self.normals.push(et_to_gltf(n));
+            self.uvs.push(self.uv_at(*p, n));
         }
         for tri in tris {
             if tri.iter().all(|&i| (i as usize) < verts_et.len()) {

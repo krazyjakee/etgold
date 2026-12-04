@@ -20,6 +20,7 @@
 
 use bevy::prelude::*;
 use etgold_bsp::{EgwManifest, EgwSunLight};
+use etgold_net::systeminfo::ServerViewLimits;
 
 use super::{EgwRenderBudget, sanitize_linear_rgb};
 use crate::render::fog::{FogMode, FogSpec};
@@ -182,6 +183,44 @@ pub fn egw_aerial_altitude_factor(manifest: &EgwManifest, camera_et: Option<Vec3
     } else {
         1.0
     }
+}
+
+/// Whether the `.egw` world's `worldspawn` entity disables default atmospheric haze via
+/// `"egw_no_fog" "1"` (or `"true"` / `"yes"`), e.g. Iron Valley showcasing fog-free large-map
+/// visibility (#139).
+#[must_use]
+pub fn egw_worldspawn_no_fog(manifest: &EgwManifest) -> bool {
+    let Ok(entities) = etgold_bsp::parse_entities(&manifest.entity_string) else {
+        return false;
+    };
+    entities
+        .iter()
+        .find(|e| {
+            e.classname()
+                .is_some_and(|c| c.eq_ignore_ascii_case("worldspawn"))
+        })
+        .and_then(|ws| ws.get("egw_no_fog"))
+        .is_some_and(|raw| {
+            let v = raw.trim();
+            v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
+        })
+}
+
+/// Atmospheric haze for an `.egw` world, returning `None` when the map opts out with
+/// `"egw_no_fog" "1"` (#139) unless the server enforces an explicit `sv_fogDist` cap (fairness
+/// rule §6.2).
+#[must_use]
+pub fn egw_atmosphere_fog_for_world(
+    manifest: &EgwManifest,
+    budget: &EgwRenderBudget,
+    limits: ServerViewLimits,
+    camera_et: Option<Vec3>,
+) -> Option<FogSpec> {
+    let server_enforces_fog = limits.fog_dist.is_some_and(|d| d.is_finite() && d > 0.0);
+    if !server_enforces_fog && egw_worldspawn_no_fog(manifest) {
+        return None;
+    }
+    Some(egw_atmosphere_fog_at(manifest, budget, camera_et))
 }
 
 /// Atmospheric haze for an `.egw` world under `budget`, seen from `camera_et` (Z-up; `None` =
@@ -375,5 +414,34 @@ mod tests {
             ..EgwSunLight::default()
         });
         assert!(broken.is_finite());
+    }
+
+    #[test]
+    fn worldspawn_egw_no_fog_disables_default_haze_unless_server_enforces_fog_dist() {
+        let mut manifest = grid_manifest(4, 12_288.0);
+        let budget = EgwRenderBudget::for_tier(HardwareTier::High);
+        assert!(!egw_worldspawn_no_fog(&manifest));
+        assert!(
+            egw_atmosphere_fog_for_world(&manifest, &budget, ServerViewLimits::default(), None)
+                .is_some()
+        );
+
+        manifest.entity_string =
+            "{\n\"classname\" \"worldspawn\"\n\"egw_no_fog\" \"1\"\n}\n".to_owned();
+        assert!(egw_worldspawn_no_fog(&manifest));
+        assert_eq!(
+            egw_atmosphere_fog_for_world(&manifest, &budget, ServerViewLimits::default(), None),
+            None
+        );
+
+        // Server `sv_fogDist` overrides map opt-out for fairness (§6.2).
+        let limits = ServerViewLimits {
+            min_view_dist: None,
+            fog_dist: Some(8000.0),
+        };
+        let clamped = budget.with_server_view_limits(limits);
+        let fog = egw_atmosphere_fog_for_world(&manifest, &clamped, limits, None)
+            .expect("server fog overrides egw_no_fog");
+        assert!(matches!(fog.mode, FogMode::Linear { end, .. } if end <= 8000.0));
     }
 }

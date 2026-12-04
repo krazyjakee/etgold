@@ -189,6 +189,7 @@ impl Plugin for EtRenderPlugin {
             sun_effects::SunEffectsPlugin,
             vehicles::VehicleRenderPlugin,
             egw_world::terrain_material::EgwTerrainMaterialPlugin,
+            egw_world::impostor::EgwImpostorMaterialPlugin,
         ));
         if !app.is_plugin_added::<WireframePlugin>() {
             app.add_plugins(WireframePlugin::default());
@@ -207,6 +208,7 @@ impl Plugin for EtRenderPlugin {
             .init_resource::<GlobalFogState>()
             .init_resource::<MapCollision>()
             .init_resource::<EgwWorldRenderState>()
+            .init_resource::<egw_world::stock::EgwStockAssets>()
             .init_resource::<SkyPortalState>()
             .init_resource::<SkyRenderState>()
             .init_resource::<CharacterCache>()
@@ -219,6 +221,13 @@ impl Plugin for EtRenderPlugin {
             .init_resource::<VisualLabRuntimeAssets>()
             .init_resource::<visual_lab::TintedGlassProjections>()
             .add_message::<LoadMapRequest>()
+            .add_systems(
+                Update,
+                egw_world::stock::prepare_egw_stock_assets_system
+                    .after(handle_load_map_requests_system)
+                    .after(lighting::clear_model_material_cache_on_map_change_system)
+                    .before(egw_world::spawn_egw_world_system),
+            )
             .add_message::<ShaderRemapEvent>()
             .add_message::<crate::ui::video::VidRestartEvent>()
             .add_systems(
@@ -391,8 +400,11 @@ impl Plugin for EtRenderPlugin {
                     gamemodels::update_model_lods_system.after(pvs_visibility_system),
                     // Distance/PVS-aware HD texture mip streaming & smooth LOD transitions (#18).
                     image_quality::update_texture_streaming_system.after(pvs_visibility_system),
-                    // Dynamic ETGold World CDLOD tile streaming, HLOD & impostor LOD (#52, #54).
-                    egw_world::update_egw_world_streaming_system,
+                    // Dynamic ETGold World GPU occlusion culling, CDLOD tile streaming, HLOD &
+                    // impostor LOD (#52, #54, #139).
+                    egw_world::gpu_culling::sync_egw_gpu_occlusion_system,
+                    egw_world::update_egw_world_streaming_system
+                        .after(egw_world::gpu_culling::sync_egw_gpu_occlusion_system),
                     egw_world::update_egw_world_instance_lod_system
                         .after(egw_world::update_egw_world_streaming_system),
                 )

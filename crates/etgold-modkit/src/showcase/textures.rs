@@ -1,5 +1,5 @@
-//! Original procedural Iron Valley textures: seamless terrain layer textures, per-tile RGBA
-//! splat maps and the hill-shaded command map.
+//! Iron Valley terrain splat maps and the hill-shaded command map (original data), plus the
+//! stock `pak0.pk3` terrain layer textures they blend (#138).
 //!
 //! Splat channel order matches each tile's `material_layers`: `R` dirt, `G` grass, `B` rock,
 //! `A` gravel (roads, yards, river bed). Splat texel `(sx, sy)` covers world
@@ -15,26 +15,22 @@ use image::{Rgba, RgbaImage};
 use super::IRON_VALLEY_HALF_EXTENT as HALF;
 use super::props::PropKind;
 use super::scatter::Scattered;
+use super::stock::{self, StockTex};
 use super::terrain::{Field, Terrain, channel_depth};
-use crate::noise::{fbm, fbm_periodic, hash2_unit, perlin2_periodic, smoothstep};
+use crate::noise::{fbm, smoothstep};
 use crate::texture::encode_tga;
 
-/// Terrain layers in splat channel order.
-pub(super) const LAYERS: [&str; 4] = ["dirt", "grass", "rock", "gravel"];
-/// Side of every layer texture (seamlessly tileable).
-const LAYER_SIZE: u32 = 512;
+/// Terrain layers in splat channel order: `(material name, stock texture)`.
+pub(super) const LAYERS: [(&str, StockTex); 4] = [
+    ("iron_valley/dirt", stock::TERRAIN_DIRT),
+    ("iron_valley/grass", stock::TERRAIN_GRASS),
+    ("iron_valley/rock", stock::TERRAIN_ROCK),
+    ("iron_valley/gravel", stock::TERRAIN_GRAVEL),
+];
 /// Side of every per-tile splat map.
 pub(super) const SPLAT_SIZE: u32 = 512;
 /// Side of the command map image.
 pub(super) const COMMAND_MAP_SIZE: u32 = 1024;
-
-pub(super) fn material_name(layer: &str) -> String {
-    format!("terrain/iron_valley_{layer}")
-}
-
-pub(super) fn layer_texture_path(layer: &str) -> String {
-    format!("textures/iron_valley/{layer}.tga")
-}
 
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
@@ -52,105 +48,6 @@ fn scale3(a: [f32; 3], s: f32) -> [f32; 3] {
 fn to_rgba(c: [f32; 3]) -> Rgba<u8> {
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     Rgba([q(c[0]), q(c[1]), q(c[2]), 255])
-}
-
-/// Tileable pebble field: distance-based stones from one jittered point per cell.
-fn pebbles(px: u32, py: u32, cells: u32, seed: u32) -> (f32, f32) {
-    let cell = LAYER_SIZE as f32 / cells as f32;
-    let fx = px as f32 / cell;
-    let fy = py as f32 / cell;
-    let cx = fx.floor() as i32;
-    let cy = fy.floor() as i32;
-    let mut best = f32::INFINITY;
-    let mut tone = 0.0;
-    for dy in -1..=1 {
-        for dx in -1..=1 {
-            let gx = (cx + dx).rem_euclid(cells as i32);
-            let gy = (cy + dy).rem_euclid(cells as i32);
-            let jx = hash2_unit(gx, gy, seed);
-            let jy = hash2_unit(gx, gy, seed ^ 0x77);
-            let r = 0.25 + 0.3 * hash2_unit(gx, gy, seed ^ 0x99);
-            let d = Vec2::new(
-                cx as f32 + dx as f32 + jx - fx,
-                cy as f32 + dy as f32 + jy - fy,
-            )
-            .length()
-                / r;
-            if d < best {
-                best = d;
-                tone = hash2_unit(gx, gy, seed ^ 0x55);
-            }
-        }
-    }
-    (best, tone)
-}
-
-fn layer_pixel(layer: &str, px: u32, py: u32) -> [f32; 3] {
-    let u = px as f32 / LAYER_SIZE as f32;
-    let v = py as f32 / LAYER_SIZE as f32;
-    let grain = hash2_unit(px as i32, py as i32, 5) - 0.5;
-    match layer {
-        "grass" => {
-            let n = fbm_periodic(u * 8.0, v * 8.0, 4, 0.55, 8, 61);
-            let dry = smoothstep(0.15, 0.5, fbm_periodic(u * 3.0, v * 3.0, 3, 0.5, 3, 62));
-            let blades = perlin2_periodic(u * 128.0, v * 32.0, 32, 63).abs();
-            let base = mix([0.27, 0.40, 0.15], [0.38, 0.50, 0.20], n * 0.8 + 0.5);
-            let c = mix(base, [0.52, 0.50, 0.26], dry * 0.55);
-            scale3(c, 0.9 + 0.18 * blades + grain * 0.12)
-        }
-        "dirt" => {
-            let n = fbm_periodic(u * 6.0, v * 6.0, 4, 0.5, 6, 71);
-            let (d, tone) = pebbles(px, py, 40, 72);
-            let base = mix([0.36, 0.27, 0.18], [0.48, 0.37, 0.25], n * 0.8 + 0.5);
-            let c = if d < 1.0 {
-                mix(base, [0.55, 0.50, 0.44], 0.35 + tone * 0.4)
-            } else {
-                base
-            };
-            scale3(c, 0.95 + grain * 0.12)
-        }
-        "rock" => {
-            // Periodic domain warp keeps the texture seamless while breaking up the cracks.
-            let wu = u + 0.06 * fbm_periodic(u * 4.0, v * 4.0, 3, 0.5, 4, 84);
-            let wv = v + 0.06 * fbm_periodic(u * 4.0 + 5.2, v * 4.0 + 1.3, 3, 0.5, 4, 85);
-            let n = fbm_periodic(wu * 5.0, wv * 5.0, 5, 0.55, 5, 81);
-            let c1 = 1.0 - perlin2_periodic(wu * 9.0, wv * 9.0, 9, 82).abs();
-            let c2 = 1.0 - perlin2_periodic(wu * 23.0, wv * 23.0, 23, 86).abs();
-            let mask = smoothstep(-0.1, 0.3, fbm_periodic(u * 3.0, v * 3.0, 2, 0.5, 3, 87));
-            let crack =
-                smoothstep(0.955, 0.995, c1) * 0.3 * mask + smoothstep(0.96, 0.995, c2) * 0.18;
-            let lichen = smoothstep(0.35, 0.55, fbm_periodic(u * 9.0, v * 9.0, 3, 0.5, 9, 83));
-            let base = mix([0.40, 0.39, 0.37], [0.57, 0.56, 0.53], n * 0.9 + 0.5);
-            let c = mix(base, [0.46, 0.48, 0.30], lichen * 0.35);
-            scale3(c, (1.0 - crack) * (0.95 + grain * 0.1))
-        }
-        _ => {
-            // Gravel: dense pebbles on a dusty bed.
-            let (d, tone) = pebbles(px, py, 96, 91);
-            let n = fbm_periodic(u * 4.0, v * 4.0, 3, 0.5, 4, 92);
-            let bed = mix([0.46, 0.42, 0.35], [0.56, 0.52, 0.45], n * 0.8 + 0.5);
-            let c = if d < 1.0 {
-                mix([0.52, 0.50, 0.46], [0.70, 0.67, 0.60], tone)
-            } else {
-                scale3(bed, 0.8)
-            };
-            let shade = if d < 1.0 { 1.0 - d * d * 0.25 } else { 1.0 };
-            scale3(c, shade * (0.95 + grain * 0.1))
-        }
-    }
-}
-
-/// Seamless `512²` TGA layer textures `(vfs_path, bytes)` in [`LAYERS`] order.
-pub(super) fn build_layer_textures() -> Vec<(String, Vec<u8>)> {
-    LAYERS
-        .iter()
-        .map(|&layer| {
-            let img = RgbaImage::from_fn(LAYER_SIZE, LAYER_SIZE, |x, y| {
-                to_rgba(layer_pixel(layer, x, y))
-            });
-            (layer_texture_path(layer), encode_tga(&img))
-        })
-        .collect()
 }
 
 fn field_weight(fields: &[&Field], p: Vec2) -> Option<(bool, f32)> {
@@ -243,12 +140,11 @@ pub(super) fn build_splat(t: &Terrain, origin: Vec2, tile_size: f32) -> Vec<u8> 
     encode_tga(&img)
 }
 
-const PALETTE: [[f32; 3]; 4] = [
-    [0.50, 0.41, 0.29],
-    [0.38, 0.49, 0.25],
-    [0.55, 0.54, 0.51],
-    [0.70, 0.66, 0.57],
-];
+/// Command map colour of each splat layer: its stock texture's average, lifted like ET's
+/// overbright lightmapped terrain.
+fn palette() -> [[f32; 3]; 4] {
+    LAYERS.map(|(_, t)| scale3(t.avg, 2.5))
+}
 
 /// Hill-shaded top-down command map (north up) with roads, river, forests, rocks, buildings
 /// and bridges. `size` x `size` 24-bit TGA.
@@ -259,12 +155,13 @@ pub(super) fn build_command_map(t: &Terrain, props: &[Scattered]) -> Vec<u8> {
     let light = Vec3::new(-0.55, 0.6, 0.75).normalize();
     let world_of = |px: f32, py: f32| Vec2::new(-HALF + px * px_world, HALF - py * px_world);
     let pixel_of = |p: Vec2| Vec2::new((p.x + HALF) / px_world, (HALF - p.y) / px_world);
+    let palette = palette();
 
     let mut img = RgbaImage::from_fn(size, size, |px, py| {
         let p = world_of(px as f32 + 0.5, py as f32 + 0.5);
         let w = splat_weights(t, &fields, p.x, p.y);
         let mut c = [0.0f32; 3];
-        for (wi, pal) in w.iter().zip(PALETTE.iter()) {
+        for (wi, pal) in w.iter().zip(palette.iter()) {
             for (ck, pk) in c.iter_mut().zip(pal) {
                 *ck += wi * pk;
             }
@@ -309,8 +206,8 @@ pub(super) fn build_command_map(t: &Terrain, props: &[Scattered]) -> Vec<u8> {
     for s in props {
         let (col, radius, a) = if s.kind.is_tree() {
             let r = match s.kind {
-                PropKind::OakSpread => 150.0,
-                PropKind::OakRound | PropKind::PineWide => 120.0,
+                PropKind::TreeLarge => 150.0,
+                PropKind::TreeRound | PropKind::TreeWide => 120.0,
                 _ => 90.0,
             };
             ([0.12, 0.24, 0.10], r * s.scale, 0.8)
@@ -346,10 +243,10 @@ pub(super) fn build_command_map(t: &Terrain, props: &[Scattered]) -> Vec<u8> {
         .iter()
         .map(|p| {
             let col = match p.kind {
-                PropKind::House | PropKind::Farmhouse => [0.62, 0.30, 0.20],
-                PropKind::Cottage | PropKind::Church => [0.30, 0.31, 0.34],
-                PropKind::Barn => [0.50, 0.24, 0.17],
-                PropKind::Bunker => [0.55, 0.55, 0.52],
+                PropKind::House | PropKind::Church => [0.48, 0.50, 0.50],
+                PropKind::Farmhouse => [0.60, 0.54, 0.48],
+                PropKind::Cottage | PropKind::Barn => [0.30, 0.25, 0.24],
+                PropKind::Bunker => [0.50, 0.50, 0.53],
                 PropKind::Watchtower | PropKind::Sandbags => [0.42, 0.34, 0.24],
                 _ => [0.40, 0.42, 0.43],
             };

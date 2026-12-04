@@ -1,14 +1,21 @@
-//! Original procedural Iron Valley prop models (`.glb`): trees, bushes, rocks, enterable
-//! buildings, bunkers, watchtowers and sandbag walls.
+//! Procedural Iron Valley prop models (`.glb`) dressed in stock W:ET textures (#138): leaf-card
+//! trees and bushes, rocks, enterable buildings, bunkers and watchtowers.
+//!
+//! Geometry is original; every glTF material is *named* after a stock Q3 shader / texture
+//! (`textures/town_wall/town_c38a`, `models/mapobjects/tree_temperate_sd/leaves_temperate1`)
+//! that the ETGold client resolves from the always-mounted `pak0.pk3`, with world-aligned UVs at
+//! ET's usual texel density (see [`super::stock`]). No image data is bundled.
 //!
 //! Every model is authored in id Tech 3 Z-up, origin on the ground at the footprint centre.
 //! Buildings face local `-Y` (front door) and run their ridge along local `X`. Every solid render
 //! piece is paired with convex `col_*` collision geometry (see [`crate::prop_collision`]);
-//! foliage canopies and bushes are non-solid.
+//! foliage canopies and bushes are non-solid. Sandbag walls use the stock
+//! `sandbag1_45.md3` (see [`PropKind::stock_model`]).
 
 use glam::{Vec2, Vec3};
 
-use crate::glb::{Frustum, GeoAccum, GlbBuilder, icosphere, oriented_box_mesh};
+use super::stock::{self, StockModel, StockTex};
+use crate::glb::{GeoAccum, GlbBuilder, icosphere, oriented_box_mesh};
 use crate::noise::{SplitMix64, perlin2};
 
 /// VFS directory of every generated Iron Valley prop.
@@ -17,11 +24,11 @@ pub(super) const MODEL_DIR: &str = "models/iron_valley";
 /// Every generated prop archetype.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum PropKind {
-    PineTall,
-    PineWide,
-    OakRound,
-    OakSpread,
-    Birch,
+    TreeTall,
+    TreeWide,
+    TreeRound,
+    TreeLarge,
+    TreeSlim,
     BushRound,
     BushLow,
     RockBoulder,
@@ -40,11 +47,11 @@ pub(super) enum PropKind {
 
 impl PropKind {
     pub(super) const ALL: [Self; 19] = [
-        Self::PineTall,
-        Self::PineWide,
-        Self::OakRound,
-        Self::OakSpread,
-        Self::Birch,
+        Self::TreeTall,
+        Self::TreeWide,
+        Self::TreeRound,
+        Self::TreeLarge,
+        Self::TreeSlim,
         Self::BushRound,
         Self::BushLow,
         Self::RockBoulder,
@@ -63,11 +70,11 @@ impl PropKind {
 
     pub(super) const fn stem(self) -> &'static str {
         match self {
-            Self::PineTall => "pine_tall",
-            Self::PineWide => "pine_wide",
-            Self::OakRound => "oak_round",
-            Self::OakSpread => "oak_spread",
-            Self::Birch => "birch",
+            Self::TreeTall => "tree_tall",
+            Self::TreeWide => "tree_wide",
+            Self::TreeRound => "tree_round",
+            Self::TreeLarge => "tree_large",
+            Self::TreeSlim => "tree_slim",
             Self::BushRound => "bush_round",
             Self::BushLow => "bush_low",
             Self::RockBoulder => "rock_boulder",
@@ -85,12 +92,23 @@ impl PropKind {
         }
     }
 
-    /// LOD0 VFS path.
-    pub(super) fn path(self) -> String {
-        format!("{MODEL_DIR}/{}.glb", self.stem())
+    /// Stock model drawn instead of a generated `.glb` (sandbag walls).
+    pub(super) const fn stock_model(self) -> Option<StockModel> {
+        match self {
+            Self::Sandbags => Some(stock::SANDBAGS),
+            _ => None,
+        }
     }
 
-    /// Reduced LOD1 VFS path (every prop except watchtowers and sandbag walls has one).
+    /// LOD0 VFS path (the stock model path for [`Self::stock_model`] kinds).
+    pub(super) fn path(self) -> String {
+        match self.stock_model() {
+            Some(m) => m.path.to_owned(),
+            None => format!("{MODEL_DIR}/{}.glb", self.stem()),
+        }
+    }
+
+    /// Reduced LOD1 VFS path (every generated prop except watchtowers has one).
     pub(super) fn lod1_path(self) -> Option<String> {
         match self {
             Self::Watchtower | Self::Sandbags => None,
@@ -101,7 +119,7 @@ impl PropKind {
     pub(super) const fn is_tree(self) -> bool {
         matches!(
             self,
-            Self::PineTall | Self::PineWide | Self::OakRound | Self::OakSpread | Self::Birch
+            Self::TreeTall | Self::TreeWide | Self::TreeRound | Self::TreeLarge | Self::TreeSlim
         )
     }
 
@@ -137,10 +155,13 @@ impl PropKind {
     }
 }
 
-/// Build every prop `(vfs_path, glb_bytes)` (LOD0 and LOD1).
+/// Build every generated prop `(vfs_path, glb_bytes)` (LOD0 and LOD1).
 pub(super) fn build_prop_glbs() -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::new();
     for kind in PropKind::ALL {
+        if kind.stock_model().is_some() {
+            continue;
+        }
         out.push((kind.path(), build_prop(kind, false)?));
         if let Some(lod1) = kind.lod1_path() {
             out.push((lod1, build_prop(kind, true)?));
@@ -152,13 +173,13 @@ pub(super) fn build_prop_glbs() -> Result<Vec<(String, Vec<u8>)>, String> {
 fn build_prop(kind: PropKind, lod1: bool) -> Result<Vec<u8>, String> {
     let stem = kind.stem();
     let pb = match kind {
-        PropKind::PineTall => pine(lod1, 7, 5, 300.0, 120.0),
-        PropKind::PineWide => pine(lod1, 11, 4, 220.0, 150.0),
-        PropKind::OakRound => broadleaf(lod1, 21, false),
-        PropKind::OakSpread => broadleaf(lod1, 22, true),
-        PropKind::Birch => birch(lod1),
-        PropKind::BushRound => bush(lod1, 31, false),
-        PropKind::BushLow => bush(lod1, 32, true),
+        PropKind::TreeTall => card_tree(lod1, stock::LEAVES_BROAD, 460.0, 1.0, 11),
+        PropKind::TreeWide => card_tree(lod1, stock::LEAVES_DENSE, 380.0, 1.1, 12),
+        PropKind::TreeRound => card_tree(lod1, stock::LEAVES_DENSE, 300.0, 1.0, 21),
+        PropKind::TreeLarge => card_tree(lod1, stock::LEAVES_BROAD, 560.0, 1.15, 22),
+        PropKind::TreeSlim => card_tree(lod1, stock::LEAVES_SLIM, 440.0, 1.0, 51),
+        PropKind::BushRound => card_bush(lod1, stock::LEAVES_DENSE, 120.0, 31),
+        PropKind::BushLow => card_bush(lod1, stock::GRASS_TUFT, 64.0, 32),
         PropKind::RockBoulder => rock(lod1, 41, Vec3::new(96.0, 80.0, 64.0), false),
         PropKind::RockSlab => rock(lod1, 42, Vec3::new(150.0, 96.0, 46.0), false),
         PropKind::RockMossy => rock(lod1, 43, Vec3::new(112.0, 104.0, 72.0), true),
@@ -170,7 +191,7 @@ fn build_prop(kind: PropKind, lod1: bool) -> Result<Vec<u8>, String> {
         PropKind::Church => church(lod1),
         PropKind::Bunker => bunker(lod1),
         PropKind::Watchtower => watchtower(),
-        PropKind::Sandbags => sandbags(),
+        PropKind::Sandbags => return Err("sandbag walls use the stock sandbag model".to_owned()),
     };
     pb.finish(stem)
 }
@@ -185,11 +206,14 @@ fn srgb(c: [f32; 3]) -> [f32; 4] {
     [lin(c[0]), lin(c[1]), lin(c[2]), 1.0]
 }
 
+/// Brightening of stock texture averages for the far-field base colour factor (ET textures are
+/// authored dark for overbright lightmaps).
+const STOCK_FACTOR_GAIN: f32 = 1.6;
+
 struct Part {
-    name: String,
+    /// Stock Q3 shader / texture name, used verbatim as the glTF material name.
+    shader: &'static str,
     color: [f32; 4],
-    metallic: f32,
-    roughness: f32,
     geo: GeoAccum,
 }
 
@@ -212,12 +236,37 @@ impl PropBuilder {
         }
     }
 
-    fn mat(&mut self, name: &str, srgb_color: [f32; 3], metallic: f32, roughness: f32) -> usize {
+    /// Material slot wearing stock texture `t` with world-aligned UVs at `scale` times ET's
+    /// usual texel density (reuses an existing slot of the same texture and scale).
+    fn tex(&mut self, t: StockTex, scale: f32) -> usize {
+        let units = t.repeat_units(scale);
+        if let Some(i) = self
+            .parts
+            .iter()
+            .position(|p| p.shader == t.shader && p.geo.uv_scale == Some(units))
+        {
+            return i;
+        }
         self.parts.push(Part {
-            name: name.to_owned(),
-            color: srgb(srgb_color),
-            metallic,
-            roughness,
+            shader: t.shader,
+            color: srgb(t.avg.map(|c| c * STOCK_FACTOR_GAIN)),
+            geo: GeoAccum::with_uv_scale(units),
+        });
+        self.parts.len() - 1
+    }
+
+    /// Material slot wearing stock texture `t` with explicit per-vertex UVs (cards).
+    fn card_tex(&mut self, t: StockTex) -> usize {
+        if let Some(i) = self
+            .parts
+            .iter()
+            .position(|p| p.shader == t.shader && p.geo.uv_scale.is_none())
+        {
+            return i;
+        }
+        self.parts.push(Part {
+            shader: t.shader,
+            color: srgb(t.avg.map(|c| c * STOCK_FACTOR_GAIN)),
             geo: GeoAccum::default(),
         });
         self.parts.len() - 1
@@ -256,17 +305,12 @@ impl PropBuilder {
     fn finish(self, stem: &str) -> Result<Vec<u8>, String> {
         let mut b = GlbBuilder::new();
         let mut roots = Vec::new();
-        for part in &self.parts {
+        for (i, part) in self.parts.iter().enumerate() {
             if part.geo.indices.is_empty() {
                 continue;
             }
-            let mat = b.add_material(
-                &format!("{stem}_{}", part.name),
-                part.color,
-                part.metallic,
-                part.roughness,
-            );
-            let name = format!("{stem}_{}", part.name);
+            let mat = b.add_material(part.shader, part.color, 0.0, 0.9);
+            let name = format!("{stem}_{i}");
             let mesh = b.add_mesh(&name, &part.geo, mat)?;
             roots.push(b.add_node(&name, Some(mesh), Vec3::ZERO, Vec::new()));
         }
@@ -290,230 +334,106 @@ impl PropBuilder {
 // Vegetation
 // -----------------------------------------------------------------------------
 
-fn trunk(pb: &mut PropBuilder, m: usize, r0: f32, r1: f32, h: f32, segments: u32) {
-    pb.geo(m).push_frustum(Frustum {
-        base: Vec3::new(0.0, 0.0, -24.0),
-        r0,
-        r1,
-        height: h + 24.0,
-        segments,
-        phase: 0.3,
-        cap_bottom: false,
-        cap_top: true,
-        smooth: true,
-    });
+/// One vertical double-sided card: `width` wide, `height` tall, its image's bottom edge on
+/// `center` and facing `angle` radians. Each side is its own quad (0.25 units apart) so the side
+/// facing the camera is always front-facing; normals point away from the crown's centre (an
+/// ellipsoid around the card), so foliage shades like a rounded canopy (lit top, darker base)
+/// from either side instead of like a flat sheet.
+fn push_card(geo: &mut GeoAccum, center: Vec3, angle: f32, width: f32, height: f32) {
+    let dir = Vec3::new(angle.cos(), angle.sin(), 0.0);
+    let n = Vec3::new(-angle.sin(), angle.cos(), 0.0);
+    let hw = dir * (width * 0.5);
+    let up = Vec3::Z * height;
+    let crown = center + Vec3::Z * (height * 0.55);
+    let radii = Vec3::new(width * 0.5, width * 0.5, height * 0.5).max(Vec3::ONE);
+    for side in [1.0f32, -1.0] {
+        let c = center + n * (side * 0.125);
+        // Counter-clockwise seen from the `side` half-space (`-dir` is the viewer's right).
+        let (l, r) = if side > 0.0 { (hw, -hw) } else { (-hw, hw) };
+        let (ul, ur) = if side > 0.0 { (0.0, 1.0) } else { (1.0, 0.0) };
+        let corners = [c + l, c + r, c + r + up, c + l + up];
+        let normals = corners.map(|p| (p - crown) / radii + n * side * 0.3 + Vec3::Z * 0.4);
+        geo.push_quad_uv(
+            corners,
+            [[ul, 1.0], [ur, 1.0], [ur, 0.0], [ul, 0.0]],
+            normals,
+        );
+    }
 }
 
-/// Conifer: tapered trunk + stacked flat-shaded cones; `col_wood_trunk` square prism.
-fn pine(lod1: bool, seed: u64, tiers: u32, trunk_h: f32, radius: f32) -> PropBuilder {
+/// ET temperate tree: three (LOD1: two) crossed whole-tree leaf cards around a short textured
+/// trunk; `col_wood_trunk` square prism.
+fn card_tree(
+    lod1: bool,
+    leaves: StockTex,
+    height: f32,
+    width_scale: f32,
+    seed: u64,
+) -> PropBuilder {
     let mut rng = SplitMix64::new(seed);
     let mut pb = PropBuilder::new();
-    let bark = pb.mat("bark", [0.30, 0.22, 0.15], 0.0, 0.95);
-    let needles = pb.mat("needles", [0.13, 0.27, 0.14], 0.0, 0.9);
-    let needles2 = pb.mat("needles_tip", [0.18, 0.33, 0.17], 0.0, 0.9);
-    let total_h = trunk_h * 1.9;
-    trunk(
-        &mut pb,
-        bark,
-        11.0,
-        4.0,
-        total_h * 0.92,
-        if lod1 { 5 } else { 8 },
-    );
-    let tiers = if lod1 { 2 } else { tiers };
-    let segs = if lod1 { 6 } else { 10 };
-    for t in 0..tiers {
-        let f = t as f32 / tiers as f32;
-        let base_z = trunk_h * 0.35 + f * (total_h - trunk_h * 0.55);
-        let r = radius * (1.0 - f * 0.72) * rng.range(0.9, 1.08);
-        let h = (total_h - base_z) * if t + 1 == tiers { 1.0 } else { 0.62 };
-        let m = if t.is_multiple_of(2) {
-            needles
-        } else {
-            needles2
-        };
-        pb.geo(m).push_frustum(Frustum {
-            base: Vec3::new(rng.range(-4.0, 4.0), rng.range(-4.0, 4.0), base_z),
-            r0: r,
-            r1: 0.0,
-            height: h,
-            segments: segs,
-            phase: rng.range(0.0, 1.0),
-            cap_bottom: true,
-            cap_top: false,
-            smooth: false,
-        });
+    let aspect = leaves.size.0 as f32 / leaves.size.1 as f32;
+    let width = height * aspect * width_scale;
+    let trunk_r = (width * 0.024).clamp(6.0, 14.0);
+    let trunk_h = height * 0.3;
+    let leaf = pb.card_tex(leaves);
+    let cards = if lod1 { 2 } else { 3 };
+    let phase = rng.range(0.0, std::f32::consts::PI);
+    for i in 0..cards {
+        let a = phase + i as f32 * std::f32::consts::PI / cards as f32;
+        let w = width * rng.range(0.92, 1.05);
+        push_card(pb.geo(leaf), Vec3::new(0.0, 0.0, -8.0), a, w, height + 8.0);
     }
     if !lod1 {
+        let bark = pb.tex(stock::BARK, 0.5);
+        pb.geo(bark).push_frustum(crate::glb::Frustum {
+            base: Vec3::new(0.0, 0.0, -24.0),
+            r0: trunk_r,
+            r1: trunk_r * 0.6,
+            height: trunk_h + 24.0,
+            segments: 7,
+            phase: 0.3,
+            cap_bottom: false,
+            cap_top: true,
+            smooth: true,
+        });
         pb.col_box(
             "wood_trunk",
-            Vec3::new(-10.0, -10.0, -24.0),
-            Vec3::new(10.0, 10.0, trunk_h),
+            Vec3::new(-trunk_r, -trunk_r, -24.0),
+            Vec3::new(trunk_r, trunk_r, trunk_h.min(240.0)),
         );
     }
     pb
 }
 
-/// Lumpy smooth-shaded canopy blob (noise-displaced icosphere).
-fn blob(geo: &mut GeoAccum, center: Vec3, radius: Vec3, subdiv: u32, seed: u32) {
-    let (mut verts, tris) = icosphere(subdiv);
-    for v in &mut verts {
-        let n = perlin2(
-            v.x * 2.1 + v.z * 1.3 + seed as f32,
-            v.y * 2.1 - v.z * 0.7,
-            seed,
-        );
-        *v = center + *v * radius * (1.0 + 0.18 * n);
-    }
-    geo.push_smooth(&verts, &tris);
-}
-
-/// Broadleaf tree: trunk + branch stubs + clustered lumpy canopy blobs.
-fn broadleaf(lod1: bool, seed: u64, spread: bool) -> PropBuilder {
+/// Non-solid bush / grass clump: three (LOD1: two) crossed cards.
+fn card_bush(lod1: bool, leaves: StockTex, height: f32, seed: u64) -> PropBuilder {
     let mut rng = SplitMix64::new(seed);
     let mut pb = PropBuilder::new();
-    let bark = pb.mat("bark", [0.33, 0.25, 0.18], 0.0, 0.95);
-    let leaf_a = pb.mat("leaves", [0.24, 0.38, 0.13], 0.0, 0.85);
-    let leaf_b = pb.mat("leaves_light", [0.33, 0.45, 0.16], 0.0, 0.85);
-    let trunk_h = if spread { 170.0 } else { 210.0 };
-    trunk(
-        &mut pb,
-        bark,
-        17.0,
-        10.0,
-        trunk_h + 40.0,
-        if lod1 { 5 } else { 8 },
-    );
-    let crown_z = trunk_h + if spread { 80.0 } else { 110.0 };
-    let crown_r = if spread { 190.0 } else { 140.0 };
-    if lod1 {
-        blob(
-            pb.geo(leaf_a),
-            Vec3::new(0.0, 0.0, crown_z),
-            Vec3::new(crown_r * 1.1, crown_r * 1.1, crown_r * 0.8),
-            1,
-            seed as u32,
-        );
-    } else {
-        // Branch stubs.
-        for i in 0..3 {
-            let a = i as f32 * 2.1 + 0.4;
-            let dir = Vec3::new(a.cos(), a.sin(), 0.0);
-            let base = Vec3::new(0.0, 0.0, trunk_h - 10.0) + dir * 6.0;
-            let (v, t) = oriented_box_mesh(
-                base + dir * 40.0 + Vec3::Z * 30.0,
-                orthonormal_from(dir * 0.8 + Vec3::Z * 0.6),
-                Vec3::new(6.0, 6.0, 52.0),
-            );
-            pb.geo(bark).push_flat(&v, &t);
-        }
-        let blobs: u32 = if spread { 6 } else { 5 };
-        for i in 0..blobs {
-            let a = i as f32 / blobs as f32 * std::f32::consts::TAU + rng.range(-0.3, 0.3);
-            let ring = if i == 0 {
-                0.0
-            } else {
-                crown_r * rng.range(0.45, 0.62)
-            };
-            let c = Vec3::new(
-                a.cos() * ring,
-                a.sin() * ring,
-                crown_z + rng.range(-30.0, 40.0) + if i == 0 { 50.0 } else { 0.0 },
-            );
-            let r = crown_r * rng.range(0.52, 0.68);
-            let m = if i.is_multiple_of(2) { leaf_a } else { leaf_b };
-            blob(pb.geo(m), c, Vec3::new(r, r, r * 0.78), 1, seed as u32 + i);
-        }
-        pb.col_box(
-            "wood_trunk",
-            Vec3::new(-15.0, -15.0, -24.0),
-            Vec3::new(15.0, 15.0, trunk_h),
+    let aspect = leaves.size.0 as f32 / leaves.size.1 as f32;
+    let leaf = pb.card_tex(leaves);
+    let cards = if lod1 { 2 } else { 3 };
+    let phase = rng.range(0.0, std::f32::consts::PI);
+    for i in 0..cards {
+        let a = phase + i as f32 * std::f32::consts::PI / cards as f32;
+        let h = height * rng.range(0.85, 1.1);
+        push_card(
+            pb.geo(leaf),
+            Vec3::new(0.0, 0.0, -6.0),
+            a,
+            h * aspect * 1.3,
+            h + 6.0,
         );
     }
     pb
 }
 
-fn birch(lod1: bool) -> PropBuilder {
-    let mut rng = SplitMix64::new(51);
-    let mut pb = PropBuilder::new();
-    let bark = pb.mat("bark_white", [0.82, 0.80, 0.74], 0.0, 0.8);
-    let band = pb.mat("bark_band", [0.20, 0.19, 0.18], 0.0, 0.9);
-    let leaves = pb.mat("leaves", [0.45, 0.58, 0.22], 0.0, 0.85);
-    trunk(&mut pb, bark, 8.0, 4.0, 380.0, if lod1 { 4 } else { 7 });
-    if lod1 {
-        blob(
-            pb.geo(leaves),
-            Vec3::new(0.0, 0.0, 330.0),
-            Vec3::new(90.0, 90.0, 120.0),
-            1,
-            5,
-        );
-    } else {
-        for i in 0..5 {
-            let z = 60.0 + i as f32 * 55.0;
-            pb.render_box(band, Vec3::new(-8.6, -8.6, z), Vec3::new(8.6, 8.6, z + 5.0));
-        }
-        for i in 0..4u32 {
-            let a = i as f32 * 1.7;
-            let c = Vec3::new(a.cos() * 40.0, a.sin() * 40.0, 270.0 + i as f32 * 35.0);
-            let r = rng.range(55.0, 75.0);
-            blob(pb.geo(leaves), c, Vec3::new(r, r, r * 1.2), 1, 60 + i);
-        }
-        pb.col_box(
-            "wood_trunk",
-            Vec3::new(-8.0, -8.0, -24.0),
-            Vec3::new(8.0, 8.0, 240.0),
-        );
-    }
-    pb
-}
-
-/// Non-solid shrub made of a few low lumpy blobs.
-fn bush(lod1: bool, seed: u64, low: bool) -> PropBuilder {
-    let mut rng = SplitMix64::new(seed);
-    let mut pb = PropBuilder::new();
-    let a = pb.mat("leaves", [0.22, 0.34, 0.12], 0.0, 0.9);
-    let b = pb.mat("leaves_dark", [0.16, 0.27, 0.10], 0.0, 0.9);
-    let (n, r, h) = if low {
-        (4, 44.0, 0.55)
-    } else {
-        (3, 40.0, 0.85)
-    };
-    let n: u32 = if lod1 { 1 } else { n };
-    for i in 0..n {
-        let ang = i as f32 * 2.3;
-        let off = if lod1 { 0.0 } else { r * 0.7 };
-        let c = Vec3::new(ang.cos() * off, ang.sin() * off, r * h * 0.6);
-        let rr = r * if lod1 { 1.5 } else { rng.range(0.8, 1.1) };
-        let m = if i.is_multiple_of(2) { a } else { b };
-        blob(
-            pb.geo(m),
-            c,
-            Vec3::new(rr, rr, rr * h),
-            if lod1 { 0 } else { 1 },
-            seed as u32 + i,
-        );
-    }
-    pb
-}
-
-/// Faceted noise-displaced boulder with an optional moss cap; collision hull from the displaced
-/// base icosahedron.
+/// Faceted noise-displaced boulder (stock temperate rock texture) with an optional grass cap;
+/// collision hull from the displaced base icosahedron.
 fn rock(lod1: bool, seed: u32, size: Vec3, mossy: bool) -> PropBuilder {
     let mut pb = PropBuilder::new();
-    let stone = pb.mat(
-        "stone",
-        if mossy {
-            [0.42, 0.42, 0.38]
-        } else if seed.is_multiple_of(2) {
-            [0.50, 0.46, 0.40]
-        } else {
-            [0.47, 0.47, 0.46]
-        },
-        0.0,
-        0.92,
-    );
-    let moss = pb.mat("moss", [0.30, 0.38, 0.16], 0.0, 0.95);
+    let stone = pb.tex(stock::ROCK, 0.6);
+    let moss = pb.tex(stock::MOSS, 0.5);
     let shape = |v: Vec3| -> Vec3 {
         let s = seed as f32;
         let n = perlin2(v.x * 1.6 + s, v.y * 1.6 + v.z * 0.9, seed) * 0.6
@@ -548,15 +468,6 @@ fn rock(lod1: bool, seed: u32, size: Vec3, mossy: bool) -> PropBuilder {
         pb.col_hull("rock", hv, ht);
     }
     pb
-}
-
-/// Right-handed orthonormal basis whose third axis is `dir`.
-fn orthonormal_from(dir: Vec3) -> [Vec3; 3] {
-    let z = dir.normalize_or_zero();
-    let z = if z == Vec3::ZERO { Vec3::Z } else { z };
-    let x = z.any_orthonormal_vector();
-    let y = z.cross(x);
-    [x, y, z]
 }
 
 // -----------------------------------------------------------------------------
@@ -607,11 +518,11 @@ struct BuildingSpec {
     /// Roof pitch in degrees (`0` = flat slab).
     pitch_deg: f32,
     overhang: f32,
-    wall: [f32; 3],
-    roof: [f32; 3],
-    trim: [f32; 3],
-    floor: [f32; 3],
-    plinth: [f32; 3],
+    wall: StockTex,
+    roof: StockTex,
+    trim: StockTex,
+    floor: StockTex,
+    plinth: StockTex,
     /// Bays of the front (`-Y`), back (`+Y`), left (`-X`) and right (`+X`) walls.
     facades: [Vec<Bay>; 4],
     stairs: bool,
@@ -629,11 +540,11 @@ fn house_spec() -> BuildingSpec {
         top_h: 144.0,
         pitch_deg: 38.0,
         overhang: 20.0,
-        wall: [0.80, 0.74, 0.62],
-        roof: [0.56, 0.25, 0.17],
-        trim: [0.30, 0.21, 0.14],
-        floor: [0.45, 0.33, 0.22],
-        plinth: [0.46, 0.44, 0.41],
+        wall: stock::WALL_PLASTER,
+        roof: stock::ROOF_SLATE,
+        trim: stock::TIMBER,
+        floor: stock::FLOOR_PLANKS,
+        plinth: stock::STONE_BLOCKS,
         facades: [
             vec![
                 bay(-130.0, 64.0, &[(0, w), (1, w)]),
@@ -663,11 +574,11 @@ fn cottage_spec() -> BuildingSpec {
         top_h: 152.0,
         pitch_deg: 42.0,
         overhang: 20.0,
-        wall: [0.86, 0.84, 0.78],
-        roof: [0.25, 0.26, 0.29],
-        trim: [0.26, 0.20, 0.15],
-        floor: [0.42, 0.31, 0.21],
-        plinth: [0.44, 0.43, 0.40],
+        wall: stock::WALL_RUBBLE,
+        roof: stock::ROOF_SHINGLE,
+        trim: stock::TIMBER_DARK,
+        floor: stock::FLOOR_PLANKS,
+        plinth: stock::WALL_DARK_STONE,
         facades: [
             vec![
                 bay(-96.0, 80.0, &[(0, Hole::Door)]),
@@ -693,11 +604,11 @@ fn farmhouse_spec() -> BuildingSpec {
         top_h: 144.0,
         pitch_deg: 36.0,
         overhang: 24.0,
-        wall: [0.78, 0.66, 0.46],
-        roof: [0.50, 0.23, 0.15],
-        trim: [0.28, 0.19, 0.12],
-        floor: [0.44, 0.32, 0.21],
-        plinth: [0.48, 0.45, 0.40],
+        wall: stock::WALL_RUBBLE,
+        roof: stock::ROOF_TILES,
+        trim: stock::TIMBER,
+        floor: stock::FLOOR_PLANKS,
+        plinth: stock::STONE_BLOCKS,
         facades: [
             vec![
                 bay(-180.0, 64.0, &[(0, w), (1, w)]),
@@ -729,11 +640,11 @@ fn barn_spec() -> BuildingSpec {
         top_h: 232.0,
         pitch_deg: 40.0,
         overhang: 24.0,
-        wall: [0.50, 0.22, 0.15],
-        roof: [0.27, 0.27, 0.28],
-        trim: [0.80, 0.76, 0.66],
-        floor: [0.40, 0.34, 0.26],
-        plinth: [0.42, 0.40, 0.37],
+        wall: stock::WALL_PLANKS,
+        roof: stock::ROOF_SHINGLE,
+        trim: stock::TIMBER_DARK,
+        floor: stock::FLOOR_PLANKS,
+        plinth: stock::WALL_DARK_STONE,
         facades: [
             vec![
                 bay(-180.0, 80.0, &[(0, Hole::Door)]),
@@ -762,11 +673,11 @@ fn warehouse_spec() -> BuildingSpec {
         top_h: 280.0,
         pitch_deg: 16.0,
         overhang: 24.0,
-        wall: [0.58, 0.30, 0.22],
-        roof: [0.34, 0.36, 0.36],
-        trim: [0.62, 0.60, 0.56],
-        floor: [0.50, 0.49, 0.46],
-        plinth: [0.40, 0.39, 0.37],
+        wall: stock::WALL_CONCRETE,
+        roof: stock::ROOF_METAL,
+        trim: stock::TIMBER_DARK,
+        floor: stock::FLOOR_STONE,
+        plinth: stock::WALL_DARK_STONE,
         facades: [
             vec![
                 bay(-320.0, 80.0, &[(0, Hole::Door)]),
@@ -873,11 +784,11 @@ fn wall_with_openings(
 fn building(spec: &BuildingSpec, lod1: bool) -> PropBuilder {
     let mut pb = PropBuilder::new();
     pb.collision = !lod1;
-    let m_wall = pb.mat("walls", spec.wall, 0.0, 0.9);
-    let m_trim = pb.mat("timber", spec.trim, 0.0, 0.85);
-    let m_floor = pb.mat("floor", spec.floor, 0.0, 0.85);
-    let m_roof = pb.mat("roof", spec.roof, 0.0, 0.8);
-    let m_plinth = pb.mat("plinth", spec.plinth, 0.0, 0.95);
+    let m_wall = pb.tex(spec.wall, 1.0);
+    let m_trim = pb.tex(spec.trim, 0.5);
+    let m_floor = pb.tex(spec.floor, 1.0);
+    let m_roof = pb.tex(spec.roof, 1.0);
+    let m_plinth = pb.tex(spec.plinth, 1.0);
     let a = spec.half.x;
     let b = spec.half.y;
     let t = spec.wall_t;
@@ -1202,11 +1113,11 @@ fn church(lod1: bool) -> PropBuilder {
         top_h: 312.0,
         pitch_deg: 45.0,
         overhang: 16.0,
-        wall: [0.74, 0.71, 0.64],
-        roof: [0.27, 0.29, 0.32],
-        trim: [0.52, 0.49, 0.44],
-        floor: [0.47, 0.45, 0.42],
-        plinth: [0.42, 0.40, 0.37],
+        wall: stock::WALL_CHURCH,
+        roof: stock::ROOF_SLATE,
+        trim: stock::STONE_BLOCKS,
+        floor: stock::FLOOR_STONE,
+        plinth: stock::STONE_BLOCKS,
         facades: [
             vec![
                 bay(-200.0, 48.0, &[(0, tall)]),
@@ -1230,8 +1141,8 @@ fn church(lod1: bool) -> PropBuilder {
     };
     let mut pb = building(&spec, lod1);
     // Bell tower attached to the west gable (outside the nave's -X wall).
-    let stone = pb.mat("tower", [0.70, 0.67, 0.60], 0.0, 0.92);
-    let spire = pb.mat("spire", [0.24, 0.27, 0.30], 0.3, 0.6);
+    let stone = pb.tex(stock::WALL_CHURCH, 1.0);
+    let spire = pb.tex(stock::ROOF_SLATE, 1.0);
     let (x0, x1, h) = (-320.0 - 176.0, -320.0, 640.0);
     pb.solid_box(
         stone,
@@ -1241,7 +1152,7 @@ fn church(lod1: bool) -> PropBuilder {
     );
     if !lod1 {
         // Belfry openings rendered as dark recesses on the three free faces.
-        let dark = pb.mat("belfry", [0.10, 0.10, 0.11], 0.0, 0.9);
+        let dark = pb.tex(stock::ROOF_SHINGLE, 1.0);
         let (bz0, bz1) = (520.0, 600.0);
         for (lo, hi) in [
             (
@@ -1292,11 +1203,11 @@ fn bunker(lod1: bool) -> PropBuilder {
         top_h: 112.0,
         pitch_deg: 0.0,
         overhang: 16.0,
-        wall: [0.55, 0.54, 0.50],
-        roof: [0.48, 0.47, 0.44],
-        trim: [0.36, 0.36, 0.34],
-        floor: [0.42, 0.41, 0.38],
-        plinth: [0.40, 0.39, 0.36],
+        wall: stock::WALL_BUNKER,
+        roof: stock::WALL_BUNKER,
+        trim: stock::WALL_CONCRETE,
+        floor: stock::FLOOR_STONE,
+        plinth: stock::WALL_BUNKER,
         facades: [
             vec![
                 bay(-90.0, 120.0, &[(0, slit)]),
@@ -1311,7 +1222,7 @@ fn bunker(lod1: bool) -> PropBuilder {
         wall_tag: "",
     };
     let mut pb = building(&spec, lod1);
-    let concrete = pb.mat("blast_wall", [0.52, 0.51, 0.47], 0.0, 0.95);
+    let concrete = pb.tex(stock::WALL_BUNKER, 1.0);
     // Blast wall shielding the rear doorway (gap on the +X side to walk around).
     pb.solid_box(
         concrete,
@@ -1331,9 +1242,9 @@ fn bunker(lod1: bool) -> PropBuilder {
 /// Timber watchtower: four legs, platform with hatch, climbable `col_ladder`, parapet, roof.
 fn watchtower() -> PropBuilder {
     let mut pb = PropBuilder::new();
-    let wood = pb.mat("timber", [0.36, 0.27, 0.18], 0.0, 0.9);
-    let plank = pb.mat("planks", [0.46, 0.36, 0.24], 0.0, 0.9);
-    let roof = pb.mat("roof", [0.24, 0.26, 0.22], 0.0, 0.85);
+    let wood = pb.tex(stock::TIMBER_DARK, 0.5);
+    let plank = pb.tex(stock::FLOOR_PLANKS, 0.5);
+    let roof = pb.tex(stock::ROOF_SHINGLE, 1.0);
     let deck = 256.0;
     for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let c = Vec2::new(sx * 72.0, sy * 72.0);
@@ -1437,41 +1348,6 @@ fn watchtower() -> PropBuilder {
     pb
 }
 
-/// Curved-ish sandbag breastwork: staggered lumpy bags, one solid collision box.
-fn sandbags() -> PropBuilder {
-    let mut rng = SplitMix64::new(77);
-    let mut pb = PropBuilder::new();
-    let bag = pb.mat("burlap", [0.56, 0.50, 0.38], 0.0, 0.95);
-    let bag2 = pb.mat("burlap_dark", [0.47, 0.42, 0.32], 0.0, 0.95);
-    for row in 0..4 {
-        let z = -8.0 + row as f32 * 14.0;
-        let offset = if row % 2 == 0 { 0.0 } else { 18.0 };
-        let mut x = -128.0 + offset;
-        while x < 120.0 {
-            let len = rng.range(30.0, 38.0);
-            let yaw = rng.range(-0.08, 0.08);
-            let fwd = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
-            let m = if (row + (x as i32 / 36)) % 2 == 0 {
-                bag
-            } else {
-                bag2
-            };
-            pb.geo(m).push_oriented_box(
-                Vec3::new(x + len * 0.5, rng.range(-3.0, 3.0), z + 7.0),
-                [fwd, Vec3::Z.cross(fwd), Vec3::Z],
-                Vec3::new(len * 0.5, 20.0 - row as f32 * 2.0, 7.5),
-            );
-            x += len + 1.0;
-        }
-    }
-    pb.col_box(
-        "",
-        Vec3::new(-128.0, -22.0, -16.0),
-        Vec3::new(128.0, 22.0, 48.0),
-    );
-    pb
-}
-
 #[cfg(test)]
 mod tests {
     use etgold_models::{GlbLimits, GlbScene};
@@ -1495,6 +1371,15 @@ mod tests {
                 "{path}: {} hulls",
                 hulls.len()
             );
+            // Every material names a stock pak0 shader / texture (no bundled images).
+            assert!(scene.images.is_empty(), "{path}");
+            for mat in &scene.materials {
+                let name = mat.name.as_deref().unwrap_or("");
+                assert!(
+                    name.starts_with("textures/") || name.starts_with("models/mapobjects/"),
+                    "{path}: material {name}"
+                );
+            }
         }
     }
 }

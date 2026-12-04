@@ -381,7 +381,9 @@ pub struct EgwMaterialRef {
     /// Optional VFS path to BC7/KTX2 albedo texture.
     #[serde(default)]
     pub ktx2_path: Option<String>,
-    /// Required VFS path to TGA/PNG/JPG fallback albedo texture.
+    /// Required albedo image: a VFS path to a TGA/PNG/JPG file, an extension-less stock texture
+    /// name (`textures/temperate_sd/grass_dense1` resolves `.tga` / `.jpg` like id Tech 3), or a
+    /// Q3 shader name whose first image stage is used (#138).
     pub fallback_path: String,
     /// Optional VFS path to BC5/KTX2 normal map texture.
     #[serde(default)]
@@ -389,6 +391,140 @@ pub struct EgwMaterialRef {
     /// Optional VFS path to TGA/PNG/JPG fallback normal map texture.
     #[serde(default)]
     pub normal_fallback_path: Option<String>,
+}
+
+/// Supported `.egwsurf` brush-surface companion schema version.
+pub const EGW_SURFACE_FORMAT_VERSION: u32 = 1;
+
+/// Maximum accepted `.egwsurf` companion size in bytes (4 MiB).
+pub const MAX_EGW_SURFACE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum textured brush faces in one `.egwsurf` companion.
+pub const MAX_EGW_SURFACE_FACES: usize = 65_536;
+
+/// Maximum shader / texture name length on a textured brush face (`MAX_QPATH - 1`).
+pub const MAX_EGW_SHADER_NAME_LEN: usize = 63;
+
+/// One textured face of a world collision brush in an [`EgwSurfaceTable`].
+///
+/// Texture coordinates follow the Quake 3 `.map` projection baked into texel units: a world-space
+/// Z-up point `p` on the face maps to texel `(s, t) = (dot(p, s.xyz) + s.w, dot(p, t.xyz) + t.w)`;
+/// renderers divide by the texture's width / height.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwBrushFace {
+    /// Index into [`EgwManifest::collision_brushes`].
+    pub brush: u32,
+    /// Index into that brush's [`EgwCollisionBrush::planes`].
+    pub plane: u32,
+    /// Q3 shader or extension-less texture name (`textures/town_wall/town_c38a`).
+    pub shader: String,
+    /// Texel-space S projection `[x, y, z, offset]`.
+    pub s: [f32; 4],
+    /// Texel-space T projection `[x, y, z, offset]`.
+    pub t: [f32; 4],
+}
+
+/// Render-only brush surfaces of an ETGold World, stored beside the manifest as
+/// `maps/<name>.egwsurf` (TOML, #138).
+///
+/// Collision brushes carry only planes and flags; this companion names the Q3 shader and texture
+/// projection of every *drawn* world brush face so `.egw` brushes render like id Tech 3 world
+/// geometry. Brushes without entries keep the renderer's default material; servers never need it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct EgwSurfaceTable {
+    /// Format version (must equal [`EGW_SURFACE_FORMAT_VERSION`]).
+    pub version: u32,
+    /// Textured world brush faces.
+    #[serde(default)]
+    pub faces: Vec<EgwBrushFace>,
+}
+
+impl EgwSurfaceTable {
+    /// VFS path of the companion of map `map_name` (`maps/<name>.egwsurf`).
+    #[must_use]
+    pub fn vfs_path(map_name: &str) -> String {
+        let egw = resolve_egw_vfs_path(map_name);
+        let stem = egw.strip_suffix(".egw").unwrap_or(&egw);
+        format!("{stem}.egwsurf")
+    }
+
+    /// Parse and validate a companion from TOML text (size, version, caps, finite projections,
+    /// shader names).
+    pub fn parse(text: &str) -> Result<Self, EgwError> {
+        if text.len() > MAX_EGW_SURFACE_BYTES {
+            return Err(EgwError::TooLarge);
+        }
+        let table: Self = toml::from_str(text).map_err(|err| EgwError::Parse(err.to_string()))?;
+        table.validate()?;
+        Ok(table)
+    }
+
+    /// Serialize to TOML.
+    pub fn to_toml_string(&self) -> Result<String, EgwError> {
+        toml::to_string_pretty(self).map_err(|err| EgwError::Parse(err.to_string()))
+    }
+
+    /// Load the companion of `map_name` from `vfs`: `None` when the map has none, `Some(Err)`
+    /// when it exists but is invalid.
+    pub fn load_from_vfs(vfs: &Vfs, map_name: &str) -> Option<Result<Self, EgwError>> {
+        let path = Self::vfs_path(map_name);
+        if !vfs.exists(&path) {
+            return None;
+        }
+        Some(
+            vfs.read_bytes(&path)
+                .map_err(|err| EgwError::Parse(format!("failed to read '{path}': {err}")))
+                .and_then(|bytes| {
+                    if bytes.len() > MAX_EGW_SURFACE_BYTES {
+                        return Err(EgwError::TooLarge);
+                    }
+                    let text = std::str::from_utf8(&bytes)
+                        .map_err(|err| EgwError::Parse(format!("'{path}' is not UTF-8: {err}")))?;
+                    Self::parse(text)
+                }),
+        )
+    }
+
+    /// Validate version, caps, shader names and projections.
+    pub fn validate(&self) -> Result<(), EgwError> {
+        if self.version != EGW_SURFACE_FORMAT_VERSION {
+            return Err(EgwError::UnsupportedVersion);
+        }
+        if self.faces.len() > MAX_EGW_SURFACE_FACES {
+            return Err(EgwError::LimitExceeded(format!(
+                "surface faces {} exceed limit ({MAX_EGW_SURFACE_FACES})",
+                self.faces.len()
+            )));
+        }
+        for (idx, face) in self.faces.iter().enumerate() {
+            let name = face.shader.trim();
+            if name.is_empty() || name.len() > MAX_EGW_SHADER_NAME_LEN {
+                return Err(EgwError::Parse(format!(
+                    "faces[{idx}].shader must be 1..={MAX_EGW_SHADER_NAME_LEN} characters"
+                )));
+            }
+            validate_vfs_path(&format!("faces[{idx}].shader"), name)?;
+            if !face.s.iter().chain(face.t.iter()).all(|v| v.is_finite()) {
+                return Err(EgwError::OutOfBounds(format!(
+                    "faces[{idx}] texture projection is not finite"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Faces whose brush / plane index exists in `manifest` (stale entries are dropped).
+    pub fn faces_for<'a>(
+        &'a self,
+        manifest: &'a EgwManifest,
+    ) -> impl Iterator<Item = &'a EgwBrushFace> + 'a {
+        self.faces.iter().filter(|f| {
+            manifest
+                .collision_brushes
+                .get(f.brush as usize)
+                .is_some_and(|b| (f.plane as usize) < b.planes.len())
+        })
+    }
 }
 
 /// Decoded 16-bit heightfield sample grid (`EHF1` binary payload).
@@ -1593,6 +1729,48 @@ mod tests {
         assert!(matches!(
             EgwHeightfieldTileData::decode_ehf(&bad_z),
             Err(EgwError::InvalidHeightfield(_))
+        ));
+    }
+
+    #[test]
+    fn surface_table_round_trips_and_rejects_bad_faces() {
+        let face = EgwBrushFace {
+            brush: 0,
+            plane: 4,
+            shader: "textures/town_wall/town_c38a".to_owned(),
+            s: [2.0, 0.0, 0.0, 16.0],
+            t: [0.0, -2.0, 0.0, 0.0],
+        };
+        let table = EgwSurfaceTable {
+            version: EGW_SURFACE_FORMAT_VERSION,
+            faces: vec![face.clone()],
+        };
+        let text = table.to_toml_string().expect("serialize");
+        assert_eq!(EgwSurfaceTable::parse(&text).expect("parse"), table);
+        assert_eq!(
+            EgwSurfaceTable::vfs_path("iron_valley"),
+            "maps/iron_valley.egwsurf"
+        );
+        assert_eq!(
+            EgwSurfaceTable::vfs_path("maps/iron_valley.egw"),
+            "maps/iron_valley.egwsurf"
+        );
+
+        let mut bad = table.clone();
+        bad.faces[0].shader = "x".repeat(MAX_EGW_SHADER_NAME_LEN + 1);
+        assert!(bad.validate().is_err());
+        bad.faces[0].shader = "/abs/path".to_owned();
+        assert!(bad.validate().is_err());
+        bad.faces[0] = EgwBrushFace {
+            s: [f32::NAN, 0.0, 0.0, 0.0],
+            ..face
+        };
+        assert!(bad.validate().is_err());
+        bad.version = 99;
+        assert!(matches!(bad.validate(), Err(EgwError::UnsupportedVersion)));
+        assert!(matches!(
+            EgwSurfaceTable::parse(&" ".repeat(MAX_EGW_SURFACE_BYTES + 1)),
+            Err(EgwError::TooLarge)
         ));
     }
 }

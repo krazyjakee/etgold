@@ -30,7 +30,19 @@ pub const EGW_TERRAIN_SHADER_ENV: &str = "ETGOLD_EGW_TERRAIN_SHADER";
 /// Weight of the rotated coarse anti-tiling sample mixed into every layer.
 pub const EGW_TERRAIN_COARSE_MIX: f32 = 0.3;
 
-/// Terrain tile material: Bevy PBR plus GPU splat-map layer blending.
+/// Distance (Quake units) where fine terrain detail starts fading into the coarse anti-tiling tap.
+pub const EGW_TERRAIN_DETAIL_FADE_START: f32 = 5_000.0;
+
+/// Distance (Quake units) beyond which terrain skips the fine tap completely (#139).
+pub const EGW_TERRAIN_DETAIL_FADE_END: f32 = 14_000.0;
+
+/// Distance (Quake units) where baked horizon ridge self-shadowing begins fading in past CSM.
+pub const EGW_TERRAIN_HORIZON_SHADOW_START: f32 = 3_500.0;
+
+/// Strength (`0..1`) of baked far terrain horizon self-shadowing (#139).
+pub const EGW_TERRAIN_HORIZON_SHADOW_STRENGTH: f32 = 0.75;
+
+/// Terrain tile material: Bevy PBR plus GPU splat-map layer blending and CDLOD displacement.
 pub type EgwTerrainMaterial = ExtendedMaterial<StandardMaterial, EgwTerrainExtension>;
 
 /// Uniform block of [`EgwTerrainExtension`] (mirrors `EgwTerrainUniform` in the shader).
@@ -40,17 +52,24 @@ pub struct EgwTerrainUniform {
     pub layer_scale: Vec4,
     /// Linear RGB multiplier per layer (`1` for textured layers, a biome tint for missing ones).
     pub layer_tint: [Vec4; 4],
-    /// `x` = active layer count (`1..=4`), `y` = coarse anti-tiling mix, `z` / `w` reserved.
+    /// `x` = active layer count (`1..=4`), `y` = coarse anti-tiling mix, `z` = quadtree split
+    /// scale, `w` reserved.
     pub info: Vec4,
+    /// `x` = tile origin X (ET), `y` = tile origin Y (ET), `z` = tile size (`> 0` enables GPU
+    /// CDLOD vertex displacement + geomorphing), `w` = unit patch grid quads.
+    pub tile_bounds: Vec4,
+    /// `x` = detail fade start, `y` = detail fade end, `z` = horizon shadow start,
+    /// `w` = horizon shadow strength.
+    pub detail_params: Vec4,
 }
 
-/// Splat blending inputs bound at material slots `100..=107` (after the base material's).
+/// Splat blending and GPU displacement inputs bound at material slots `100..=108`.
 ///
 /// Every texture is always bound (missing layers use a 1×1 white repeat texture tinted through
 /// [`EgwTerrainUniform::layer_tint`]) so the shared layer sampler (taken from `layer0`) repeats.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct EgwTerrainExtension {
-    /// Layer scales, tints and layer count.
+    /// Layer scales, tints, layer count, tile displacement bounds, and distance detail params.
     #[uniform(100)]
     pub params: EgwTerrainUniform,
     /// RGBA splat weights in tile UV (linear `Rgba8Unorm`, clamped).
@@ -70,10 +89,29 @@ pub struct EgwTerrainExtension {
     /// Layer 3 albedo.
     #[texture(107)]
     pub layer3: Option<Handle<Image>>,
+    /// Per-tile `Rgba32Float` height/normal/horizon map (`textureLoad` only, unfilterable).
+    #[texture(108, filterable = false)]
+    pub height_data: Option<Handle<Image>>,
 }
 
 impl MaterialExtension for EgwTerrainExtension {
+    fn vertex_shader() -> ShaderRef {
+        EGW_TERRAIN_SHADER_HANDLE.into()
+    }
+
     fn fragment_shader() -> ShaderRef {
+        EGW_TERRAIN_SHADER_HANDLE.into()
+    }
+
+    fn prepass_vertex_shader() -> ShaderRef {
+        EGW_TERRAIN_SHADER_HANDLE.into()
+    }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        EGW_TERRAIN_SHADER_HANDLE.into()
+    }
+
+    fn deferred_vertex_shader() -> ShaderRef {
         EGW_TERRAIN_SHADER_HANDLE.into()
     }
 
@@ -131,12 +169,13 @@ mod tests {
 
     #[test]
     fn shader_declares_every_extension_binding() {
-        for binding in 100..=107 {
+        for binding in 100..=108 {
             assert!(
                 EGW_TERRAIN_SHADER_SOURCE.contains(&format!("@binding({binding})")),
                 "binding {binding}"
             );
         }
+        assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn vertex("));
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains("fn fragment("));
     }
 }

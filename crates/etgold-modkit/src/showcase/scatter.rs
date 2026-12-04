@@ -117,26 +117,26 @@ fn pick_tree(t: &Terrain, p: Vec2, h: u32) -> PropKind {
     let conifer = fbm(p.x / 5_000.0, p.y / 5_000.0, 2, 0.5, 33);
     if z > 1_050.0 || nz < 0.86 || conifer > 0.18 {
         if u < 0.6 {
-            PropKind::PineTall
+            PropKind::TreeTall
         } else {
-            PropKind::PineWide
+            PropKind::TreeWide
         }
     } else if (p.x - river_x(p.y)).abs() < 2_600.0 && u < 0.55 {
-        PropKind::Birch
+        PropKind::TreeSlim
     } else if u < 0.5 {
-        PropKind::OakRound
+        PropKind::TreeRound
     } else if u < 0.85 {
-        PropKind::OakSpread
+        PropKind::TreeLarge
     } else {
-        PropKind::Birch
+        PropKind::TreeSlim
     }
 }
 
 fn tree_radius(kind: PropKind) -> f32 {
     match kind {
-        PropKind::OakSpread => 150.0,
-        PropKind::OakRound => 120.0,
-        PropKind::PineWide => 110.0,
+        PropKind::TreeLarge => 150.0,
+        PropKind::TreeRound => 120.0,
+        PropKind::TreeWide => 110.0,
         _ => 80.0,
     }
 }
@@ -227,7 +227,7 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
                 if ctx.clear(q, 60.0, 60.0, 0.85) {
                     let z = ctx.ground(q, 20.0) - 6.0;
                     trees.push(Scattered {
-                        kind: PropKind::OakRound,
+                        kind: PropKind::TreeRound,
                         pos: q.extend(z),
                         angles: [0.0, (h % 4) as f32 * 90.0, 0.0],
                         scale: 0.7,
