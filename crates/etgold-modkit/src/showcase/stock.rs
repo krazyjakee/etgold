@@ -38,31 +38,31 @@ const fn tex(shader: &'static str, size: (u32, u32), avg: [f32; 3]) -> StockTex 
     StockTex { shader, size, avg }
 }
 
-// --- Terrain layers (radar / temperate set) ---------------------------------------------------
+// --- Terrain layers (temperate set aligned with Iron Valley concept art) ---------------------
 
-/// Ploughed fields, yards and road shoulders (Radar's grass / dirt mix).
+/// Ploughed fields, earthy riverbanks and worn road shoulders.
 pub(super) const TERRAIN_DIRT: StockTex = tex(
-    "textures/temperate_sd/master_grass_dirt3",
+    "textures/temperate_sd/dirt3",
     (512, 512),
-    [0.15, 0.13, 0.08],
+    [0.159, 0.121, 0.083],
 );
-/// Meadows and forest floor.
+/// Meadows, pastures and forest floor.
 pub(super) const TERRAIN_GRASS: StockTex = tex(
     "textures/temperate_sd/grass_dense1",
     (512, 512),
-    [0.12, 0.13, 0.04],
+    [0.123, 0.133, 0.045],
 );
-/// Slopes, crests and the mountain rim.
+/// Craggy grey-tan cliffs (Radar Hill, HQ bluffs, Westbrook ridge, mountain rim).
 pub(super) const TERRAIN_ROCK: StockTex = tex(
-    "textures/temperate_sd/rock_ugly_brown",
+    "textures/temperate_sd/rock_grayvar",
     (512, 512),
-    [0.21, 0.17, 0.14],
+    [0.322, 0.259, 0.203],
 );
-/// Road carriageways and the river bed.
+/// Pale grey-tan gravel for roads, town squares, HQ / depot yards and river shingle.
 pub(super) const TERRAIN_GRAVEL: StockTex = tex(
-    "textures/temperate_sd/dirt_m03icmp_brown",
-    (256, 256),
-    [0.18, 0.16, 0.15],
+    "textures/temperate_sd/rock_graynoise",
+    (512, 512),
+    [0.333, 0.274, 0.209],
 );
 
 // --- Architecture (European village set: town / chateau / village / miltary) -----------------
@@ -180,10 +180,15 @@ pub(super) const ROCK: StockTex = tex(
 /// Moss caps on rocks.
 pub(super) const MOSS: StockTex = TERRAIN_GRASS;
 
-// --- Sky --------------------------------------------------------------------------------------
+// --- Sky, Water & Rail ------------------------------------------------------------------------
 
 /// Daytime temperate sky (Battery's cloud dome over the Würzburg farbox).
 pub(super) const SKY_SHADER: &str = "textures/skies/sd_batterysky";
+/// Animated river water surface shader (`surfaceparm water`, `nonsolid`, `trans`).
+pub(super) const WATER_SHADER: &str = "textures/liquids_sd/siwa_water";
+/// Stock railway track surfaces for the Rail Depot sidings.
+pub(super) const RAIL_TOP: &str = "textures/props/rail_top_wils";
+pub(super) const RAIL_SIDE: &str = "textures/props/rail_side_wils";
 
 // --- Stock models -----------------------------------------------------------------------------
 

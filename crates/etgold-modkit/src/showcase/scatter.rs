@@ -11,7 +11,7 @@ use glam::{Vec2, Vec3};
 
 use super::IRON_VALLEY_HALF_EXTENT as HALF;
 use super::props::PropKind;
-use super::terrain::{Terrain, channel_depth, river_x};
+use super::terrain::{RIVER_WATER_Z, Terrain, channel_depth, river_carve_weight, river_x};
 use crate::noise::{SplitMix64, fbm, hash_u32, hash2_unit, smoothstep};
 
 /// Target maximum counts.
@@ -53,7 +53,11 @@ impl Ctx<'_> {
         if self.t.pad.sample(p.x, p.y) > 0.25 {
             return false;
         }
-        if channel_depth(p.x, p.y) > 2.0 || (p.x - river_x(p.y)).abs() < 380.0 + r {
+        if channel_depth(p.x, p.y) > 2.0
+            || river_carve_weight(p.x, p.y) > 0.01
+            || (p.x - river_x(p.y)).abs() < 420.0 + r
+            || self.t.height.sample(p.x, p.y) < RIVER_WATER_Z + 32.0
+        {
             return false;
         }
         if self.t.height.normal(p.x, p.y).z < max_slope_nz {

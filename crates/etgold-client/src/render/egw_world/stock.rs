@@ -484,13 +484,13 @@ fn spawn_textured_brushes(
             EgwWorldEntity,
             name,
         );
-        match material {
-            ModelMaterial::Standard(h) => {
-                commands.spawn((common, MeshMaterial3d(h)));
-            }
-            ModelMaterial::Enhanced(h) => {
-                commands.spawn((common, MeshMaterial3d(h)));
-            }
+        let is_liquid = shader.to_ascii_lowercase().contains("liquids");
+        let mut ec = match material {
+            ModelMaterial::Standard(h) => commands.spawn((common, MeshMaterial3d(h))),
+            ModelMaterial::Enhanced(h) => commands.spawn((common, MeshMaterial3d(h))),
+        };
+        if is_liquid {
+            ec.insert(bevy::light::NotShadowCaster);
         }
         spawned += 1;
     }

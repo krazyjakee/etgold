@@ -9,7 +9,7 @@ use glam::Vec2;
 
 use super::props::PropKind;
 use super::stock::{self, StockModel};
-use super::terrain::{HQ_X, Plot, Terrain, channel_depth, site};
+use super::terrain::{HQ_X, Plot, RIVER_WATER_Z, Terrain, channel_depth, river_carve_weight, site};
 use crate::noise::{SplitMix64, hash_u32};
 
 struct Dresser<'a> {
@@ -42,7 +42,11 @@ impl Dresser<'_> {
         if p.x.abs() > lim || p.y.abs() > lim {
             return false;
         }
-        if t.road_clear.sample(p.x, p.y) < road_margin + r || channel_depth(p.x, p.y) > 1.0 {
+        if t.road_clear.sample(p.x, p.y) < road_margin + r
+            || channel_depth(p.x, p.y) > 1.0
+            || river_carve_weight(p.x, p.y) > 0.01
+            || t.height.sample(p.x, p.y) < RIVER_WATER_Z + 28.0
+        {
             return false;
         }
         if t.height.normal(p.x, p.y).z < 0.85 {
@@ -207,21 +211,142 @@ pub(super) fn stock_dressing(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<EgwIn
         }
     }
 
-    // Radar Hill: the portable radar beside the summit square.
+    // Radar Hill: portable radar dish centered prominently between the two bunkers and flanking
+    // watchtowers (concept art 03, 06).
     let radar = site("radar_hill").center;
-    let spots: Vec<Vec2> = (0..16)
-        .map(|k| {
-            let a = k as f32 * std::f32::consts::TAU / 16.0;
-            radar + Vec2::new(a.cos(), a.sin()) * (720.0 + 160.0 * (k % 3) as f32)
-        })
-        .collect();
-    if d.place_any(stock::RADAR_DISH, &spots, 35.0, 1.0, 60.0)
-        && let Some(base) = d.out.last().cloned()
-    {
-        d.out.push(EgwInstance {
-            model_path: stock::RADAR_TOP.path.to_owned(),
-            ..base
-        });
+    let mut radar_spots = vec![
+        radar + Vec2::new(0.0, 220.0),
+        radar + Vec2::new(0.0, 320.0),
+        radar + Vec2::new(-120.0, 260.0),
+        radar + Vec2::new(120.0, 260.0),
+    ];
+    for k in 0..12 {
+        let a = k as f32 * std::f32::consts::TAU / 12.0;
+        radar_spots.push(radar + Vec2::new(a.cos(), a.sin()) * 560.0);
+    }
+    // Place the radar dish directly on the summit pad center-north between the two bunkers and
+    // flanking watchtowers (concept art 03, 06).
+    for &p in &radar_spots {
+        let z = t.height.sample(p.x, p.y) + stock::RADAR_DISH.ground_offset;
+        let blocked = t.plots.iter().any(|pl| pl.obb().contains(p, 96.0));
+        if !blocked {
+            let base = EgwInstance {
+                model_path: stock::RADAR_DISH.path.to_owned(),
+                origin: [round1(p.x), round1(p.y), round1(z)],
+                angles_deg: [0.0, 215.0, 0.0],
+                scale: 1.0,
+                hlod_cluster: Some(1),
+                gameplay_occluder: false,
+                portal_area: -1,
+                lod_models: Vec::new(),
+            };
+            d.out.push(base.clone());
+            d.out.push(EgwInstance {
+                model_path: stock::RADAR_TOP.path.to_owned(),
+                ..base
+            });
+            d.taken.push((p, 140.0));
+            break;
+        }
+    }
+
+    // Bridgehead defenses: dragon's teeth + sandbags flanking all three bridges on flat
+    // road shoulders off the carriageway (concept art 02, 05, 09).
+    for b in &t.bridges {
+        let dir = (b.b - b.a).normalize_or_zero();
+        let across = dir.perp();
+        let yaw = dir.y.atan2(dir.x).to_degrees();
+        for (end, out_dir) in [(b.a, -dir), (b.b, dir)] {
+            for side in [-1.0f32, 1.0] {
+                let teeth = end + out_dir * 260.0 + across * side * (b.half_width + 78.0);
+                let z = t.height.sample(teeth.x, teeth.y);
+                let flat = t.height.normal(teeth.x, teeth.y).z >= 0.94
+                    && river_carve_weight(teeth.x, teeth.y) < 0.01;
+                if flat && z > RIVER_WATER_Z + 80.0 && t.road_clear.sample(teeth.x, teeth.y) >= 40.0
+                {
+                    d.out.push(EgwInstance {
+                        model_path: stock::DRAGON_TEETH.path.to_owned(),
+                        origin: [
+                            round1(teeth.x),
+                            round1(teeth.y),
+                            round1(z + stock::DRAGON_TEETH.ground_offset),
+                        ],
+                        angles_deg: [0.0, round1(yaw.rem_euclid(360.0)), 0.0],
+                        scale: 1.0,
+                        hlod_cluster: None,
+                        gameplay_occluder: false,
+                        portal_area: -1,
+                        lod_models: Vec::new(),
+                    });
+                    d.taken.push((teeth, 64.0));
+                }
+                let bags = end + out_dir * 380.0 + across * side * (b.half_width + 115.0);
+                let bz = t.height.sample(bags.x, bags.y);
+                let bflat = t.height.normal(bags.x, bags.y).z >= 0.94
+                    && river_carve_weight(bags.x, bags.y) < 0.01;
+                if bflat && bz > RIVER_WATER_Z + 80.0 && t.road_clear.sample(bags.x, bags.y) >= 56.0
+                {
+                    d.out.push(EgwInstance {
+                        model_path: stock::SANDBAGS.path.to_owned(),
+                        origin: [
+                            round1(bags.x),
+                            round1(bags.y),
+                            round1(bz + stock::SANDBAGS.ground_offset),
+                        ],
+                        angles_deg: [0.0, round1((yaw + 90.0).rem_euclid(360.0)), 0.0],
+                        scale: 1.0,
+                        hlod_cluster: None,
+                        gameplay_occluder: false,
+                        portal_area: -1,
+                        lod_models: Vec::new(),
+                    });
+                    d.taken.push((bags, 72.0));
+                }
+            }
+        }
+    }
+
+    // Objective square sandbag cover arcs around Westbrook, Eastvale and Millford squares
+    // (concept art 05, 08, 09), placed off the road carriageway.
+    for (site_id, road_name) in [
+        ("westbrook", "north_road"),
+        ("eastvale", "south_road"),
+        ("millford_w", "highway"),
+        ("millford_e", "highway"),
+    ] {
+        let c = site(site_id).center;
+        let road = t.road(road_name);
+        let k0 = road.closest(c);
+        let tangent = road.tangent(k0);
+        let across = tangent.perp();
+        let yaw = tangent.y.atan2(tangent.x).to_degrees();
+        for side in [-1.0f32, 1.0] {
+            for along in [-110.0f32, 110.0] {
+                let p =
+                    road.points[k0] + tangent * along + across * side * (road.half_width + 78.0);
+                let z = t.height.sample(p.x, p.y);
+                let blocked = t.plots.iter().any(|pl| pl.obb().contains(p, 56.0))
+                    || t.road_clear.sample(p.x, p.y) < 32.0
+                    || z < RIVER_WATER_Z + 48.0;
+                if !blocked {
+                    d.out.push(EgwInstance {
+                        model_path: stock::SANDBAGS.path.to_owned(),
+                        origin: [
+                            round1(p.x),
+                            round1(p.y),
+                            round1(z + stock::SANDBAGS.ground_offset),
+                        ],
+                        angles_deg: [0.0, round1(yaw.rem_euclid(360.0)), 0.0],
+                        scale: 1.0,
+                        hlod_cluster: None,
+                        gameplay_occluder: false,
+                        portal_area: -1,
+                        lod_models: Vec::new(),
+                    });
+                    d.taken.push((p, 68.0));
+                }
+            }
+        }
     }
 
     // Village and farm buildings: rubble and bricks against the walls; barrels at barns and
