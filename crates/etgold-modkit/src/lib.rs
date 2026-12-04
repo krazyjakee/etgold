@@ -68,6 +68,7 @@ pub use skybox_3d::{
 };
 pub use water::{
     CompiledWaterOutput, CompiledWaterVolume, WorldWaterConfig, compile_water_volumes,
+    inject_worldspawn_waterfogvars,
 };
 pub use world_pack::build_terrain_preview_for_pack;
 

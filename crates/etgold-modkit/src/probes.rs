@@ -19,7 +19,7 @@ use etgold_bsp::{
     BspEntity, EGW_HARD_COORD_BOUND, EgwBspPrefab, EgwCollisionBrush, EgwManifest, EgwPortalArea,
     EgwProbeVolume, MAX_EGW_PORTAL_AREAS, MAX_EGW_PREFABS, MAX_EGW_PROBE_CELLS, parse_vec3,
 };
-use etgold_physics::CONTENTS_SOLID;
+use etgold_physics::{CONTENTS_PLAYERCLIP, CONTENTS_SOLID};
 use glam::Vec3;
 
 /// Magic header bytes for binary ETGold Probe Volume (`EPV1`) payloads.
@@ -845,7 +845,8 @@ fn golden_spiral_hemisphere(count: usize) -> Vec<Vec3> {
 }
 
 fn is_light_occluding_brush(brush: &EgwCollisionBrush) -> bool {
-    brush.contents == 0 || (brush.contents & CONTENTS_SOLID) != 0
+    (brush.contents & CONTENTS_PLAYERCLIP) == 0
+        && (brush.contents == 0 || (brush.contents & CONTENTS_SOLID) != 0)
 }
 
 fn point_inside_brush(p: Vec3, brush: &EgwCollisionBrush) -> bool {

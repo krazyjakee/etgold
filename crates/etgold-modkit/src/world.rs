@@ -160,7 +160,21 @@ fn is_non_solid_brush_entity(classname: &str) -> bool {
     let lower = classname.to_ascii_lowercase();
     lower == "territory_region"
         || lower == "territory_capture_point"
+        || lower == "func_terrain_cutout"
+        || lower == "func_portal_area"
+        || lower == "func_interior_probe"
         || lower.starts_with("trigger_")
+}
+
+fn is_volume_marker_entity(classname: &str) -> bool {
+    let lower = classname.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "func_terrain_cutout"
+            | "trigger_terrain_cutout"
+            | "func_portal_area"
+            | "func_interior_probe"
+    )
 }
 
 /// Parses `worldspawn` metadata, `misc_gltf_prop` instances, and scatter exclusions from a
@@ -315,6 +329,9 @@ pub(crate) fn compile_world_with_territories(
                 let hq = parse_team_hq_entity(ent)?;
                 raw_team_hqs.push(hq);
                 entity_blocks.push(format_entity_block(ent, None));
+            } else if is_volume_marker_entity(classname) {
+                let bounds = compute_entity_brush_bounds(&ent.brushes);
+                entity_blocks.push(format_volume_marker_entity_block(ent, bounds));
             } else if !ent.brushes.is_empty() {
                 let model_idx = inline_models.len() + 1;
                 let mut m_mins = Vec3::splat(f32::INFINITY);
@@ -498,6 +515,11 @@ pub(crate) fn compile_world_with_territories(
             }),
     };
 
+    let entity_string = entity_blocks.join("\n");
+    let parsed_entities = etgold_bsp::parse_entities(&entity_string).unwrap_or_default();
+    let (portal_areas, bsp_prefabs) =
+        crate::probes::extract_portal_areas_and_prefabs(&parsed_entities);
+
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
         name: map_name.to_owned(),
@@ -505,7 +527,7 @@ pub(crate) fn compile_world_with_territories(
         world_maxs: world_maxs.to_array(),
         navmesh_path: None,
         grass_mask_path: input.grass_mask_path.clone(),
-        entity_string: entity_blocks.join("\n"),
+        entity_string,
         territory_links,
         interior_lightmaps: Vec::new(),
         sun,
@@ -515,8 +537,8 @@ pub(crate) fn compile_world_with_territories(
         instances,
         collision_brushes,
         inline_models,
-        portal_areas: Vec::new(),
-        bsp_prefabs: Vec::new(),
+        portal_areas,
+        bsp_prefabs,
         territories,
         materials: input.materials.clone(),
         grass_layers: input.grass_layers.clone(),
@@ -1412,6 +1434,24 @@ fn parse_team_hq_entity(ent: &MapEntity) -> Result<(String, String), String> {
         "team_hq",
     )?;
     Ok((team, region_id))
+}
+
+fn format_volume_marker_entity_block(ent: &MapEntity, bounds: Option<(Vec3, Vec3)>) -> String {
+    let mut props = ent.properties.clone();
+    if let Some((mins, maxs)) = bounds {
+        props
+            .entry("mins".to_owned())
+            .or_insert_with(|| format!("{} {} {}", mins.x, mins.y, mins.z));
+        props
+            .entry("maxs".to_owned())
+            .or_insert_with(|| format!("{} {} {}", maxs.x, maxs.y, maxs.z));
+    }
+    let mut s = String::from("{\n");
+    for (k, v) in &props {
+        s.push_str(&format!("\"{k}\" \"{v}\"\n"));
+    }
+    s.push('}');
+    s
 }
 
 fn format_capture_point_entity_block(ent: &MapEntity, bounds: Option<(Vec3, Vec3)>) -> String {

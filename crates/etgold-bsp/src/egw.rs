@@ -745,6 +745,702 @@ impl EgwSurfaceTable {
     }
 }
 
+/// Supported `.egwsky` scaled 3D skybox vista companion schema version (#147).
+pub const EGW_SKYBOX_3D_FORMAT_VERSION: u32 = 1;
+
+/// Maximum accepted `.egwsky` companion size in bytes (64 KiB).
+pub const MAX_EGW_SKYBOX_3D_BYTES: usize = 64 * 1024;
+
+/// Default camera parallax ratio (`1:16`, Source Engine `sky_camera` default) for `.egwsky`.
+pub const DEFAULT_EGW_SKYBOX_3D_SCALE: f32 = 0.0625;
+
+const fn default_skybox_3d_version() -> u32 {
+    EGW_SKYBOX_3D_FORMAT_VERSION
+}
+
+const fn default_skybox_3d_scale() -> f32 {
+    DEFAULT_EGW_SKYBOX_3D_SCALE
+}
+
+/// Optional linear atmospheric haze inside a scaled 3D skybox vista camera (#147).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EgwSkybox3dFog {
+    /// Linear or sRGB haze colour in `0.0..=1.0` per channel.
+    pub color: [f32; 3],
+    /// Fog start distance in miniature vista Quake units (`>= 0.0`).
+    pub near: f32,
+    /// Fog end distance in miniature vista Quake units (`> near`).
+    pub far: f32,
+}
+
+/// Render-only scaled 3D skybox vista companion stored beside the manifest as
+/// `maps/<name>.egwsky` (TOML, #147).
+///
+/// Mirrors the render-only [`EgwSurfaceTable`] (`maps/<name>.egwsurf`) convention: servers never
+/// need it, and classic W:ET `props_skyportal` / `CS_SKYBOXORG` maps stay unaffected.
+///
+/// Scalar and array fields precede the optional `fog` table so TOML serialization stays valid.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwSkybox3d {
+    /// Format version (must equal [`EGW_SKYBOX_3D_FORMAT_VERSION`]).
+    #[serde(default = "default_skybox_3d_version")]
+    pub version: u32,
+    /// VFS path to a visual-only `.glb` miniature vista mesh, or empty for brush-only sky rooms.
+    #[serde(default)]
+    pub model: String,
+    /// Camera parallax ratio (`0.0..=1.0`; `0.0` = rotation-only, `0.0625` = 1:16).
+    #[serde(default = "default_skybox_3d_scale")]
+    pub scale: f32,
+    /// Reference center in playable Z-up world space (`[x, y, z]`).
+    #[serde(default)]
+    pub world_origin: [f32; 3],
+    /// Corresponding center in miniature Z-up vista space (`[x, y, z]`).
+    #[serde(default)]
+    pub portal_origin: [f32; 3],
+    /// Optional Euler orientation offset `[pitch, yaw, roll]` in ET degrees.
+    #[serde(default)]
+    pub rotation_deg: [f32; 3],
+    /// Optional miniature near clip plane override (`> 0.0`).
+    #[serde(default)]
+    pub clip_near: Option<f32>,
+    /// Optional miniature far clip plane override (`> clip_near`).
+    #[serde(default)]
+    pub clip_far: Option<f32>,
+    /// Optional linear atmospheric haze blending the playable horizon into the vista.
+    #[serde(default)]
+    pub fog: Option<EgwSkybox3dFog>,
+}
+
+impl EgwSkybox3d {
+    /// VFS path of the scaled 3D skybox companion for `map_name` (`maps/<name>.egwsky`).
+    #[must_use]
+    pub fn vfs_path(map_name: &str) -> String {
+        let egw = resolve_egw_vfs_path(map_name);
+        let stem = egw.strip_suffix(".egw").unwrap_or(&egw);
+        format!("{stem}.egwsky")
+    }
+
+    /// Parse and strictly validate a `.egwsky` companion from TOML text.
+    pub fn parse(text: &str) -> Result<Self, EgwError> {
+        if text.len() > MAX_EGW_SKYBOX_3D_BYTES {
+            return Err(EgwError::TooLarge);
+        }
+        let skybox: Self = toml::from_str(text).map_err(|err| EgwError::Parse(err.to_string()))?;
+        skybox.validate()?;
+        Ok(skybox)
+    }
+
+    /// Serialize to pretty TOML.
+    pub fn to_toml_string(&self) -> Result<String, EgwError> {
+        toml::to_string_pretty(self).map_err(|err| EgwError::Parse(err.to_string()))
+    }
+
+    /// Load the `.egwsky` companion of `map_name` from `vfs`: `None` when absent, `Some(Err)`
+    /// when present but invalid.
+    pub fn load_from_vfs(vfs: &Vfs, map_name: &str) -> Option<Result<Self, EgwError>> {
+        let path = Self::vfs_path(map_name);
+        if !vfs.exists(&path) {
+            return None;
+        }
+        Some(
+            vfs.read_bytes(&path)
+                .map_err(|err| EgwError::Parse(format!("failed to read '{path}': {err}")))
+                .and_then(|bytes| {
+                    if bytes.len() > MAX_EGW_SKYBOX_3D_BYTES {
+                        return Err(EgwError::TooLarge);
+                    }
+                    let text = std::str::from_utf8(&bytes)
+                        .map_err(|err| EgwError::Parse(format!("'{path}' is not UTF-8: {err}")))?;
+                    Self::parse(text)
+                }),
+        )
+    }
+
+    /// Validate version, parallax scale, bounds, optional `.glb` model path, fog, and clip planes.
+    pub fn validate(&self) -> Result<(), EgwError> {
+        if self.version != EGW_SKYBOX_3D_FORMAT_VERSION {
+            return Err(EgwError::UnsupportedVersion);
+        }
+        let model = self.model.trim();
+        if !model.is_empty() {
+            validate_vfs_path("skybox_3d.model", model)?;
+            let is_glb = model.len() >= 4
+                && model.as_bytes()[model.len() - 4..].eq_ignore_ascii_case(b".glb");
+            if !is_glb {
+                return Err(EgwError::Parse(format!(
+                    "skybox_3d.model '{model}' must reference a .glb asset"
+                )));
+            }
+        }
+        if !self.scale.is_finite() || !(0.0..=1.0).contains(&self.scale) {
+            return Err(EgwError::OutOfBounds(format!(
+                "skybox_3d.scale must be finite in 0.0..=1.0, got {}",
+                self.scale
+            )));
+        }
+        validate_vec3_bound("skybox_3d.world_origin", self.world_origin)?;
+        validate_vec3_bound("skybox_3d.portal_origin", self.portal_origin)?;
+        validate_vec3_finite("skybox_3d.rotation_deg", self.rotation_deg)?;
+        if let Some(near) = self.clip_near
+            && (!near.is_finite() || near <= 0.0)
+        {
+            return Err(EgwError::OutOfBounds(format!(
+                "skybox_3d.clip_near must be finite and > 0.0, got {near}"
+            )));
+        }
+        if let Some(far) = self.clip_far {
+            let min_far = self.clip_near.unwrap_or(0.0);
+            if !far.is_finite() || far <= min_far {
+                return Err(EgwError::OutOfBounds(format!(
+                    "skybox_3d.clip_far must be finite and > clip_near ({min_far}), got {far}"
+                )));
+            }
+        }
+        if let Some(fog) = self.fog {
+            if !fog
+                .color
+                .iter()
+                .all(|&c| c.is_finite() && (0.0..=1.0).contains(&c))
+            {
+                return Err(EgwError::OutOfBounds(
+                    "skybox_3d.fog.color channels must be finite in 0.0..=1.0".to_owned(),
+                ));
+            }
+            if !fog.near.is_finite() || fog.near < 0.0 {
+                return Err(EgwError::OutOfBounds(format!(
+                    "skybox_3d.fog.near must be finite and >= 0.0, got {}",
+                    fog.near
+                )));
+            }
+            if !fog.far.is_finite() || fog.far <= fog.near {
+                return Err(EgwError::OutOfBounds(format!(
+                    "skybox_3d.fog.far ({}) must be finite and > fog.near ({})",
+                    fog.far, fog.near
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Magic header bytes for binary ETGold Probe Volume (`EPV1`) payloads (#154).
+///
+/// Binary layout (all little-endian):
+/// - `[0..4]`: magic `"EPV1"`
+/// - `[4..8]`: `u32` version (`1`)
+/// - `[8..20]`: `[f32; 3]` `mins` (Z-up Quake units)
+/// - `[20..32]`: `[f32; 3]` `cell_size` (positive Quake units)
+/// - `[32..44]`: `[u32; 3]` `dims` (`[nx, ny, nz]`, `1 <= nx * ny * nz <= MAX_EGW_PROBE_CELLS`)
+/// - `[44..48]`: `u32` reserved flags (`0`)
+/// - `[48..]`: `nx * ny * nz` cells, each 16 bytes (`f32 sky_visibility`, `[f32; 3] irradiance`)
+pub const EPV_MAGIC: [u8; 4] = *b"EPV1";
+
+/// Supported `EPV1` binary probe payload version.
+pub const EPV_VERSION: u32 = 1;
+
+const EPV_HEADER_BYTES: usize = 48;
+const EPV_CELL_BYTES: usize = 16;
+const MAX_EPV_BYTES: usize = EPV_HEADER_BYTES + MAX_EGW_PROBE_CELLS * EPV_CELL_BYTES;
+
+/// Single decoded irradiance & sky-visibility probe cell from an `EPV1` payload (#154).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EgwProbeCell {
+    /// Fraction of upper-hemisphere sky rays reaching open sky (`0.0..=1.0`).
+    pub sky_visibility: f32,
+    /// Accumulated linear RGB local/indirect light irradiance.
+    pub irradiance: [f32; 3],
+}
+
+impl Default for EgwProbeCell {
+    fn default() -> Self {
+        Self {
+            sky_visibility: 1.0,
+            irradiance: [0.0, 0.0, 0.0],
+        }
+    }
+}
+
+/// Decoded 3D interior lighting probe grid (`EPV1`) in native Z-up Quake units (#154).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EgwProbeGrid {
+    /// World-space Z-up minimum corner of the probe grid.
+    pub mins: [f32; 3],
+    /// World-space Z-up maximum corner of the probe grid (`mins + dims * cell_size`).
+    pub maxs: [f32; 3],
+    /// Positive cell spacing along `[x, y, z]` in Quake units.
+    pub cell_size: [f32; 3],
+    /// Grid dimensions `[nx, ny, nz]` (`1 <= nx * ny * nz <= MAX_EGW_PROBE_CELLS`).
+    pub dims: [u32; 3],
+    /// Flat `[z][y][x]` row-major probe cells.
+    pub cells: Vec<EgwProbeCell>,
+}
+
+impl EgwProbeGrid {
+    /// Canonical VFS path of the baked `EPV1` probe payload for `map_name`
+    /// (`maps/<name>/probes.epv1`).
+    #[must_use]
+    pub fn vfs_path(map_name: &str) -> String {
+        let egw = resolve_egw_vfs_path(map_name);
+        let stem = egw.strip_suffix(".egw").unwrap_or(&egw);
+        format!("{stem}/probes.epv1")
+    }
+
+    /// Look up cell `(ix, iy, iz)` safely (`None` if out of bounds).
+    #[inline]
+    #[must_use]
+    pub fn get(&self, ix: u32, iy: u32, iz: u32) -> Option<EgwProbeCell> {
+        if ix >= self.dims[0] || iy >= self.dims[1] || iz >= self.dims[2] {
+            return None;
+        }
+        let idx = ((iz as usize) * (self.dims[1] as usize) + (iy as usize))
+            * (self.dims[0] as usize)
+            + (ix as usize);
+        self.cells.get(idx).copied()
+    }
+
+    /// Trilinearly sample this probe grid at native id Tech 3 Z-up `world_pos_et`.
+    #[must_use]
+    pub fn sample(&self, world_pos_et: Vec3) -> EgwProbeCell {
+        if self.cells.is_empty() || !world_pos_et.is_finite() {
+            return EgwProbeCell::default();
+        }
+        let nx = self.dims[0].max(1);
+        let ny = self.dims[1].max(1);
+        let nz = self.dims[2].max(1);
+
+        let fx =
+            ((world_pos_et.x - self.mins[0]) / self.cell_size[0] - 0.5).clamp(0.0, (nx - 1) as f32);
+        let fy =
+            ((world_pos_et.y - self.mins[1]) / self.cell_size[1] - 0.5).clamp(0.0, (ny - 1) as f32);
+        let fz =
+            ((world_pos_et.z - self.mins[2]) / self.cell_size[2] - 0.5).clamp(0.0, (nz - 1) as f32);
+
+        let x0 = fx.floor() as u32;
+        let y0 = fy.floor() as u32;
+        let z0 = fz.floor() as u32;
+        let x1 = (x0 + 1).min(nx - 1);
+        let y1 = (y0 + 1).min(ny - 1);
+        let z1 = (z0 + 1).min(nz - 1);
+
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+        let tz = fz - z0 as f32;
+
+        let mut sky = 0.0_f32;
+        let mut irr = [0.0_f32; 3];
+        for (dz, wz) in [(z0, 1.0 - tz), (z1, tz)] {
+            for (dy, wy) in [(y0, 1.0 - ty), (y1, ty)] {
+                for (dx, wx) in [(x0, 1.0 - tx), (x1, tx)] {
+                    let w = wx * wy * wz;
+                    let cell = self.get(dx, dy, dz).unwrap_or_default();
+                    sky += cell.sky_visibility * w;
+                    irr[0] += cell.irradiance[0] * w;
+                    irr[1] += cell.irradiance[1] * w;
+                    irr[2] += cell.irradiance[2] * w;
+                }
+            }
+        }
+
+        EgwProbeCell {
+            sky_visibility: sky.clamp(0.0, 1.0),
+            irradiance: [irr[0].max(0.0), irr[1].max(0.0), irr[2].max(0.0)],
+        }
+    }
+
+    /// Encode this probe grid into the binary `EPV1` format.
+    pub fn encode_epv1(&self) -> Result<Vec<u8>, EgwError> {
+        let cell_count = checked_epv_cell_count(self.dims)?;
+        if self.cells.len() != cell_count {
+            return Err(EgwError::Parse(format!(
+                "EPV1 cell buffer len {} does not match dims {:?} ({cell_count})",
+                self.cells.len(),
+                self.dims
+            )));
+        }
+        validate_epv_grid_geometry(self.mins, self.cell_size)?;
+
+        let mut out = Vec::with_capacity(EPV_HEADER_BYTES + cell_count * EPV_CELL_BYTES);
+        out.extend_from_slice(&EPV_MAGIC);
+        out.extend_from_slice(&EPV_VERSION.to_le_bytes());
+        for v in self.mins {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in self.cell_size {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for d in self.dims {
+            out.extend_from_slice(&d.to_le_bytes());
+        }
+        out.extend_from_slice(&0u32.to_le_bytes());
+
+        for cell in &self.cells {
+            let sky = if cell.sky_visibility.is_finite() {
+                cell.sky_visibility.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            out.extend_from_slice(&sky.to_le_bytes());
+            for c in cell.irradiance {
+                let clean = if c.is_finite() { c.max(0.0) } else { 0.0 };
+                out.extend_from_slice(&clean.to_le_bytes());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Decode and strictly validate a binary `EPV1` probe payload without panicking or OOM.
+    pub fn decode_epv1(bytes: &[u8]) -> Result<Self, EgwError> {
+        if bytes.len() > MAX_EPV_BYTES {
+            return Err(EgwError::LimitExceeded(format!(
+                "EPV1 payload size {} exceeds maximum ({MAX_EPV_BYTES})",
+                bytes.len()
+            )));
+        }
+        if bytes.len() < EPV_HEADER_BYTES {
+            return Err(EgwError::Parse(format!(
+                "truncated EPV1 header: expected at least {EPV_HEADER_BYTES} bytes, got {}",
+                bytes.len()
+            )));
+        }
+        if bytes[0..4] != EPV_MAGIC {
+            return Err(EgwError::Parse("invalid EPV1 magic bytes".to_owned()));
+        }
+        let version = read_u32_le(bytes, 4);
+        if version != EPV_VERSION {
+            return Err(EgwError::UnsupportedVersion);
+        }
+        let mins = [
+            read_f32_le(bytes, 8),
+            read_f32_le(bytes, 12),
+            read_f32_le(bytes, 16),
+        ];
+        let cell_size = [
+            read_f32_le(bytes, 20),
+            read_f32_le(bytes, 24),
+            read_f32_le(bytes, 28),
+        ];
+        let dims = [
+            read_u32_le(bytes, 32),
+            read_u32_le(bytes, 36),
+            read_u32_le(bytes, 40),
+        ];
+        let flags = read_u32_le(bytes, 44);
+        if flags != 0 {
+            return Err(EgwError::Parse(format!(
+                "unsupported non-zero EPV1 flags 0x{flags:08x}"
+            )));
+        }
+
+        validate_epv_grid_geometry(mins, cell_size)?;
+        let cell_count = checked_epv_cell_count(dims)?;
+        let maxs = [
+            mins[0] + (dims[0] as f32) * cell_size[0],
+            mins[1] + (dims[1] as f32) * cell_size[1],
+            mins[2] + (dims[2] as f32) * cell_size[2],
+        ];
+        validate_vec3_bound("epv1.maxs", maxs)?;
+
+        let expected_bytes = EPV_HEADER_BYTES
+            .checked_add(
+                cell_count
+                    .checked_mul(EPV_CELL_BYTES)
+                    .ok_or_else(|| EgwError::LimitExceeded("EPV1 byte size overflow".to_owned()))?,
+            )
+            .ok_or_else(|| EgwError::LimitExceeded("EPV1 byte size overflow".to_owned()))?;
+        if bytes.len() != expected_bytes {
+            return Err(EgwError::Parse(format!(
+                "EPV1 payload size mismatch: expected {expected_bytes} bytes, got {}",
+                bytes.len()
+            )));
+        }
+
+        let mut cells = Vec::with_capacity(cell_count);
+        let mut offset = EPV_HEADER_BYTES;
+        for _ in 0..cell_count {
+            let sky_visibility = read_f32_le(bytes, offset);
+            let r = read_f32_le(bytes, offset + 4);
+            let g = read_f32_le(bytes, offset + 8);
+            let b = read_f32_le(bytes, offset + 12);
+            offset += EPV_CELL_BYTES;
+            if !sky_visibility.is_finite() || !r.is_finite() || !g.is_finite() || !b.is_finite() {
+                return Err(EgwError::OutOfBounds(
+                    "non-finite float in EPV1 probe cell".to_owned(),
+                ));
+            }
+            cells.push(EgwProbeCell {
+                sky_visibility: sky_visibility.clamp(0.0, 1.0),
+                irradiance: [r.max(0.0), g.max(0.0), b.max(0.0)],
+            });
+        }
+
+        Ok(Self {
+            mins,
+            maxs,
+            cell_size,
+            dims,
+            cells,
+        })
+    }
+
+    /// Load and decode an `EPV1` probe payload from `vfs` at `path`.
+    pub fn load_from_vfs(vfs: &Vfs, path: &str) -> Result<Self, EgwError> {
+        validate_vfs_path("probe_data_path", path)?;
+        let bytes = vfs
+            .read_bytes(path)
+            .map_err(|err| EgwError::Parse(format!("failed to read '{path}': {err}")))?;
+        Self::decode_epv1(&bytes)
+    }
+}
+
+/// Magic header bytes for binary ETGold Cutout Mask (`ECM1`) heightfield tile sidecars (#154).
+///
+/// Binary layout (all little-endian):
+/// - `[0..4]`: magic `"ECM1"`
+/// - `[4..8]`: `u32` version (`1`)
+/// - `[8..12]`: `u32` `cells_x` (`1..=MAX_EGW_CUTOUT_CELLS_DIM`)
+/// - `[12..16]`: `u32` `cells_y` (`1..=MAX_EGW_CUTOUT_CELLS_DIM`)
+/// - `[16..]`: `(cells_x * cells_y).div_ceil(8)` bit-packed LSB-first mask bytes (`1` = cutout)
+pub const ECM_MAGIC: [u8; 4] = *b"ECM1";
+
+/// Supported `ECM1` binary cutout mask version.
+pub const ECM_VERSION: u32 = 1;
+
+/// Maximum cutout cell dimension along X or Y (`MAX_EGW_TILE_RESOLUTION - 1`).
+pub const MAX_EGW_CUTOUT_CELLS_DIM: u32 = MAX_EGW_TILE_RESOLUTION - 1;
+
+const ECM_HEADER_BYTES: usize = 16;
+
+/// Compact bit-packed per-tile heightfield cutout mask (`ECM1`) for punching underground bunker
+/// and tunnel entrances cleanly through terrain rendering and collision (#154).
+///
+/// Bit `1` marks a punched-out hole cell; bit `0` marks a solid terrain cell. Stored beside a
+/// tile's `EHF1` payload at [`Self::vfs_path_for_tile`] (`maps/<map>/tile_<i>.ecm1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EgwHeightfieldCutoutMask {
+    cells_x: u32,
+    cells_y: u32,
+    bits: Vec<u8>,
+}
+
+impl EgwHeightfieldCutoutMask {
+    /// Allocate an all-solid (zero cutout holes) mask for `(cells_x, cells_y)` terrain cells.
+    pub fn new(cells_x: u32, cells_y: u32) -> Result<Self, EgwError> {
+        let byte_len = validated_ecm_bit_bytes(cells_x, cells_y)?;
+        Ok(Self {
+            cells_x,
+            cells_y,
+            bits: vec![0u8; byte_len],
+        })
+    }
+
+    /// Derive the canonical companion `.ecm1` VFS path for a tile's `height_path`
+    /// (e.g. `"maps/valley/tile_0.ehf"` -> `"maps/valley/tile_0.ecm1"`).
+    #[must_use]
+    pub fn vfs_path_for_tile(height_path: &str) -> String {
+        let trimmed = height_path.trim().replace('\\', "/");
+        let bytes = trimmed.as_bytes();
+        let stem = if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".ehf") {
+            &trimmed[..trimmed.len() - 4]
+        } else {
+            &trimmed
+        };
+        format!("{stem}.ecm1")
+    }
+
+    /// Load the optional `.ecm1` companion mask for `tile` from `vfs`: `None` when no sidecar
+    /// exists, `Some(Err)` when present but malformed.
+    pub fn load_for_tile_from_vfs(
+        vfs: &Vfs,
+        tile: &EgwHeightfieldTile,
+    ) -> Option<Result<Self, EgwError>> {
+        let path = Self::vfs_path_for_tile(&tile.height_path);
+        if !vfs.exists(&path) {
+            return None;
+        }
+        Some(
+            vfs.read_bytes(&path)
+                .map_err(|err| EgwError::Parse(format!("failed to read '{path}': {err}")))
+                .and_then(|bytes| Self::decode_ecm1(&bytes)),
+        )
+    }
+
+    /// Number of terrain cells along X.
+    #[inline]
+    #[must_use]
+    pub const fn cells_x(&self) -> u32 {
+        self.cells_x
+    }
+
+    /// Number of terrain cells along Y.
+    #[inline]
+    #[must_use]
+    pub const fn cells_y(&self) -> u32 {
+        self.cells_y
+    }
+
+    /// Returns `true` when cell `(cx, cy)` is punched out (`false` for out-of-bounds indices).
+    #[inline]
+    #[must_use]
+    pub fn is_cell_cutout(&self, cx: u32, cy: u32) -> bool {
+        if cx >= self.cells_x || cy >= self.cells_y {
+            return false;
+        }
+        let bit_idx = (cy as usize) * (self.cells_x as usize) + (cx as usize);
+        (self.bits[bit_idx >> 3] & (1u8 << (bit_idx & 7))) != 0
+    }
+
+    /// Mark cell `(cx, cy)` as punched (`true`) or solid (`false`); ignores out-of-bounds cells.
+    #[inline]
+    pub fn set_cell_cutout(&mut self, cx: u32, cy: u32, cutout: bool) {
+        if cx >= self.cells_x || cy >= self.cells_y {
+            return;
+        }
+        let bit_idx = (cy as usize) * (self.cells_x as usize) + (cx as usize);
+        let byte = &mut self.bits[bit_idx >> 3];
+        let bit = 1u8 << (bit_idx & 7);
+        if cutout {
+            *byte |= bit;
+        } else {
+            *byte &= !bit;
+        }
+    }
+
+    /// Number of cells marked as punched cutouts.
+    #[must_use]
+    pub fn cutout_cell_count(&self) -> usize {
+        self.bits.iter().map(|&b| b.count_ones() as usize).sum()
+    }
+
+    /// Returns `true` when zero cells are punched out.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bits.iter().all(|&b| b == 0)
+    }
+
+    /// Encode this mask into the compact binary `ECM1` format.
+    #[must_use]
+    pub fn encode_ecm1(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(ECM_HEADER_BYTES + self.bits.len());
+        out.extend_from_slice(&ECM_MAGIC);
+        out.extend_from_slice(&ECM_VERSION.to_le_bytes());
+        out.extend_from_slice(&self.cells_x.to_le_bytes());
+        out.extend_from_slice(&self.cells_y.to_le_bytes());
+        out.extend_from_slice(&self.bits);
+        out
+    }
+
+    /// Decode and strictly validate a binary `ECM1` cutout mask without panicking or OOM.
+    pub fn decode_ecm1(bytes: &[u8]) -> Result<Self, EgwError> {
+        if bytes.len() < ECM_HEADER_BYTES {
+            return Err(EgwError::InvalidHeightfield(format!(
+                "truncated ECM1 header: expected at least {ECM_HEADER_BYTES} bytes, got {}",
+                bytes.len()
+            )));
+        }
+        if bytes[0..4] != ECM_MAGIC {
+            return Err(EgwError::InvalidHeightfield(
+                "invalid ECM1 magic bytes".to_owned(),
+            ));
+        }
+        let version = read_u32_le(bytes, 4);
+        if version != ECM_VERSION {
+            return Err(EgwError::UnsupportedVersion);
+        }
+        let cells_x = read_u32_le(bytes, 8);
+        let cells_y = read_u32_le(bytes, 12);
+        let expected_bit_bytes = validated_ecm_bit_bytes(cells_x, cells_y)?;
+        let expected_len = ECM_HEADER_BYTES
+            .checked_add(expected_bit_bytes)
+            .ok_or_else(|| EgwError::LimitExceeded("ECM1 payload length overflow".to_owned()))?;
+        if bytes.len() != expected_len {
+            return Err(EgwError::InvalidHeightfield(format!(
+                "ECM1 payload size mismatch: expected {expected_len} bytes, got {}",
+                bytes.len()
+            )));
+        }
+
+        let mut bits = bytes[ECM_HEADER_BYTES..].to_vec();
+        let total_bits = (cells_x as usize) * (cells_y as usize);
+        let rem_bits = total_bits & 7;
+        if rem_bits != 0
+            && let Some(last) = bits.last_mut()
+        {
+            *last &= (1u8 << rem_bits) - 1;
+        }
+
+        Ok(Self {
+            cells_x,
+            cells_y,
+            bits,
+        })
+    }
+}
+
+fn read_u32_le(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+fn read_f32_le(bytes: &[u8], offset: usize) -> f32 {
+    f32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+fn validate_epv_grid_geometry(mins: [f32; 3], cell_size: [f32; 3]) -> Result<(), EgwError> {
+    validate_vec3_bound("epv1.mins", mins)?;
+    for (axis, &step) in cell_size.iter().enumerate() {
+        if !step.is_finite() || step <= 0.0 {
+            return Err(EgwError::OutOfBounds(format!(
+                "epv1.cell_size[{axis}] must be finite and positive, got {step}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn checked_epv_cell_count(dims: [u32; 3]) -> Result<usize, EgwError> {
+    if dims[0] == 0 || dims[1] == 0 || dims[2] == 0 {
+        return Err(EgwError::Parse(format!(
+            "EPV1 dims {dims:?} must all be >= 1"
+        )));
+    }
+    let total = (dims[0] as usize)
+        .checked_mul(dims[1] as usize)
+        .and_then(|v| v.checked_mul(dims[2] as usize))
+        .ok_or_else(|| EgwError::LimitExceeded("EPV1 probe cell count overflow".to_owned()))?;
+    if total > MAX_EGW_PROBE_CELLS {
+        return Err(EgwError::LimitExceeded(format!(
+            "EPV1 probe cell count {total} exceeds MAX_EGW_PROBE_CELLS ({MAX_EGW_PROBE_CELLS})"
+        )));
+    }
+    Ok(total)
+}
+
+fn validated_ecm_bit_bytes(cells_x: u32, cells_y: u32) -> Result<usize, EgwError> {
+    if cells_x == 0
+        || cells_y == 0
+        || cells_x > MAX_EGW_CUTOUT_CELLS_DIM
+        || cells_y > MAX_EGW_CUTOUT_CELLS_DIM
+    {
+        return Err(EgwError::InvalidHeightfield(format!(
+            "ECM1 cutout dims {cells_x}x{cells_y} outside 1..={MAX_EGW_CUTOUT_CELLS_DIM}"
+        )));
+    }
+    let total_bits = (cells_x as usize)
+        .checked_mul(cells_y as usize)
+        .ok_or_else(|| EgwError::LimitExceeded("ECM1 cutout bit count overflow".to_owned()))?;
+    Ok(total_bits.div_ceil(8))
+}
+
 /// Decoded 16-bit heightfield sample grid (`EHF1` binary payload).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EgwHeightfieldTileData {
@@ -2464,5 +3160,142 @@ fallback_path = "textures/terrain/grass.tga"
         }
         let resolved = manifest.resolve_tile_layer_surface_flags(&manifest.tiles[0]);
         assert!(resolved.is_empty());
+    }
+
+    #[test]
+    fn skybox_3d_companion_round_trips_and_rejects_invalid_configs() {
+        let sky = EgwSkybox3d {
+            version: EGW_SKYBOX_3D_FORMAT_VERSION,
+            model: "models/iron_valley/vista_mountains.glb".to_owned(),
+            scale: 0.0625,
+            world_origin: [0.0, 0.0, 0.0],
+            portal_origin: [128.0, -64.0, 32.0],
+            rotation_deg: [0.0, 90.0, 0.0],
+            clip_near: Some(1.0),
+            clip_far: Some(16_384.0),
+            fog: Some(EgwSkybox3dFog {
+                color: [0.55, 0.62, 0.70],
+                near: 400.0,
+                far: 4_800.0,
+            }),
+        };
+        let toml_text = sky.to_toml_string().expect("serialize .egwsky");
+        let parsed = EgwSkybox3d::parse(&toml_text).expect("parse .egwsky");
+        assert_eq!(parsed, sky);
+        assert_eq!(
+            EgwSkybox3d::vfs_path("iron_valley"),
+            "maps/iron_valley.egwsky"
+        );
+        assert_eq!(
+            EgwSkybox3d::vfs_path("maps/iron_valley.egw"),
+            "maps/iron_valley.egwsky"
+        );
+
+        let mut bad = sky.clone();
+        bad.scale = 1.5;
+        assert!(matches!(bad.validate(), Err(EgwError::OutOfBounds(_))));
+
+        let mut bad_ext = sky.clone();
+        bad_ext.model = "models/vista.md3".to_owned();
+        assert!(matches!(bad_ext.validate(), Err(EgwError::Parse(_))));
+
+        let mut bad_fog = sky.clone();
+        bad_fog.fog = Some(EgwSkybox3dFog {
+            color: [0.5, 0.5, 0.5],
+            near: 1000.0,
+            far: 500.0,
+        });
+        assert!(matches!(bad_fog.validate(), Err(EgwError::OutOfBounds(_))));
+
+        let mut bad_clip = sky;
+        bad_clip.clip_near = Some(200.0);
+        bad_clip.clip_far = Some(100.0);
+        assert!(matches!(bad_clip.validate(), Err(EgwError::OutOfBounds(_))));
+    }
+
+    #[test]
+    fn epv1_probe_grid_round_trips_samples_and_rejects_corrupt_inputs() {
+        let grid = EgwProbeGrid {
+            mins: [0.0, 0.0, 0.0],
+            maxs: [256.0, 256.0, 128.0],
+            cell_size: [128.0, 128.0, 128.0],
+            dims: [2, 2, 1],
+            cells: vec![
+                EgwProbeCell {
+                    sky_visibility: 0.0,
+                    irradiance: [1.0, 0.5, 0.25],
+                },
+                EgwProbeCell {
+                    sky_visibility: 1.0,
+                    irradiance: [0.0, 0.0, 0.0],
+                },
+                EgwProbeCell {
+                    sky_visibility: 0.0,
+                    irradiance: [1.0, 0.5, 0.25],
+                },
+                EgwProbeCell {
+                    sky_visibility: 1.0,
+                    irradiance: [0.0, 0.0, 0.0],
+                },
+            ],
+        };
+        assert_eq!(
+            EgwProbeGrid::vfs_path("iron_valley"),
+            "maps/iron_valley/probes.epv1"
+        );
+        let encoded = grid.encode_epv1().expect("encode EPV1");
+        let decoded = EgwProbeGrid::decode_epv1(&encoded).expect("decode EPV1");
+        assert_eq!(decoded, grid);
+
+        // Midpoint between x=64 (sky=0) and x=192 (sky=1) interpolates to ~0.5.
+        let mid = decoded.sample(Vec3::new(128.0, 128.0, 64.0));
+        assert!((mid.sky_visibility - 0.5).abs() < 1e-5);
+        assert!((mid.irradiance[0] - 0.5).abs() < 1e-5);
+
+        // Reject truncated / bad magic / oversized dims without OOM.
+        assert!(EgwProbeGrid::decode_epv1(&encoded[..12]).is_err());
+        assert!(EgwProbeGrid::decode_epv1(&encoded[..encoded.len() - 4]).is_err());
+        let mut bad_magic = encoded.clone();
+        bad_magic[0] = b'X';
+        assert!(EgwProbeGrid::decode_epv1(&bad_magic).is_err());
+        let mut huge = encoded;
+        huge[32..36].copy_from_slice(&1024u32.to_le_bytes());
+        huge[36..40].copy_from_slice(&1024u32.to_le_bytes());
+        huge[40..44].copy_from_slice(&1024u32.to_le_bytes());
+        assert!(matches!(
+            EgwProbeGrid::decode_epv1(&huge),
+            Err(EgwError::LimitExceeded(_))
+        ));
+    }
+
+    #[test]
+    fn ecm1_cutout_mask_round_trips_maps_paths_and_rejects_corrupt_inputs() {
+        let mut mask = EgwHeightfieldCutoutMask::new(8, 8).expect("create mask");
+        mask.set_cell_cutout(3, 2, true);
+        mask.set_cell_cutout(4, 3, true);
+        assert_eq!(mask.cutout_cell_count(), 2);
+        assert!(!mask.is_empty());
+        assert!(mask.is_cell_cutout(3, 2));
+        assert!(!mask.is_cell_cutout(0, 0));
+        assert!(!mask.is_cell_cutout(99, 99));
+
+        assert_eq!(
+            EgwHeightfieldCutoutMask::vfs_path_for_tile("maps/valley/tile_0.ehf"),
+            "maps/valley/tile_0.ecm1"
+        );
+
+        let encoded = mask.encode_ecm1();
+        let decoded = EgwHeightfieldCutoutMask::decode_ecm1(&encoded).expect("decode ECM1");
+        assert_eq!(decoded, mask);
+
+        // Reject truncated / bad magic / oversized dims without OOM.
+        assert!(EgwHeightfieldCutoutMask::decode_ecm1(&encoded[..8]).is_err());
+        assert!(EgwHeightfieldCutoutMask::decode_ecm1(&encoded[..encoded.len() - 1]).is_err());
+        let mut bad_magic = encoded.clone();
+        bad_magic[0] = b'Z';
+        assert!(EgwHeightfieldCutoutMask::decode_ecm1(&bad_magic).is_err());
+        let mut huge = encoded;
+        huge[8..12].copy_from_slice(&(MAX_EGW_CUTOUT_CELLS_DIM + 1).to_le_bytes());
+        assert!(EgwHeightfieldCutoutMask::decode_ecm1(&huge).is_err());
     }
 }

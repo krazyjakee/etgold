@@ -278,6 +278,71 @@ impl CompiledWaterOutput {
     }
 }
 
+/// Insert a `"waterfogvars"` key into the `worldspawn` block of `entity_string` when not already
+/// authored, preserving all existing entity definitions (#152).
+#[must_use]
+pub fn inject_worldspawn_waterfogvars(entity_string: &str, waterfogvars: &str) -> String {
+    let bytes = entity_string.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i] != b'{' {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let open = i;
+        i += 1;
+        let mut in_quotes = false;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => in_quotes = !in_quotes,
+                b'}' if !in_quotes => {
+                    let close = i;
+                    let body = &entity_string[open + 1..close];
+                    let is_worldspawn = body.lines().any(|line| {
+                        let t = line.trim();
+                        t.starts_with("\"classname\"")
+                            && t.to_ascii_lowercase().contains("\"worldspawn\"")
+                    });
+                    if is_worldspawn {
+                        let already_present = body.lines().any(|line| {
+                            let t = line.trim();
+                            t.strip_prefix('"')
+                                .and_then(|rest| rest.find('"').map(|end| &rest[..end]))
+                                .is_some_and(|key| key.eq_ignore_ascii_case("waterfogvars"))
+                        });
+                        if already_present {
+                            return entity_string.to_owned();
+                        }
+                        let injected = format!("\"waterfogvars\" \"{waterfogvars}\"\n");
+                        let mut out =
+                            String::with_capacity(entity_string.len() + injected.len() + 2);
+                        out.push_str(&entity_string[..close]);
+                        if !body.ends_with('\n') {
+                            out.push('\n');
+                        }
+                        out.push_str(&injected);
+                        out.push_str(&entity_string[close..]);
+                        return out;
+                    }
+                    break;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        i += 1;
+    }
+
+    let mut out =
+        format!("{{\n\"classname\" \"worldspawn\"\n\"waterfogvars\" \"{waterfogvars}\"\n}}\n");
+    if !entity_string.trim().is_empty() {
+        out.push_str(entity_string);
+    }
+    out
+}
+
 /// Compiles `[[world.water]]` entries into exact `CONTENTS_WATER` [`EgwCollisionBrush`] volumes,
 /// `.egwsurf` [`EgwBrushFace`] records, subdivided Z-up [`WaterSurfaceQuad`]s, and underwater fog
 /// metadata (#152).

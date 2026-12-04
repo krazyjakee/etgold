@@ -284,6 +284,10 @@ pub struct WorldSpec {
     /// Optional VFS path to a world-aligned grass mask (`R`=growth, `G`=edge, `B`=moisture).
     #[serde(default)]
     pub grass_mask: Option<String>,
+    /// Optional world-aligned 1-bit/grayscale PNG terrain cutout mask relative to the pack root
+    /// (`luma < 128` punches bunker/tunnel holes across overlapping tiles, #154).
+    #[serde(default)]
+    pub cutout_mask: Option<PathBuf>,
     /// Procedural GPU grass / ground-cover layers (`[[world.grass]]`).
     #[serde(default)]
     pub grass: Vec<WorldGrassSpec>,
@@ -487,6 +491,10 @@ pub struct WorldTileSpec {
     /// Optional VFS path to a terrain material splat map.
     #[serde(default)]
     pub splat_path: Option<String>,
+    /// Optional per-tile 1-bit/grayscale PNG or `ECM1` cutout mask path relative to the pack root
+    /// (#154).
+    #[serde(default)]
+    pub cutout_mask: Option<PathBuf>,
     /// Ordered material names referenced by the splat map channels.
     #[serde(default)]
     pub material_layers: Vec<String>,
@@ -1049,6 +1057,31 @@ fn validate_world(world: &WorldSpec) -> Result<(), String> {
     if let Some(bounds) = &world.bounds {
         validate_world_bounds(world, bounds)?;
     }
+    if let Some(skybox) = &world.skybox_3d {
+        crate::skybox_3d::validate_skybox_3d(skybox, Path::new("pack.toml")).map_err(|err| {
+            match err {
+                ModkitError::Manifest { message, .. } => message,
+                other => other.to_string(),
+            }
+        })?;
+    }
+    if !world.water.is_empty() {
+        validate_world_water(world)?;
+    }
+    if let Some(cutout_path) = &world.cutout_mask {
+        if !is_relative_inside(cutout_path) {
+            return Err(format!(
+                "[world] cutout_mask '{}' must be a relative path inside the pack",
+                cutout_path.display()
+            ));
+        }
+        if !has_extension_ci(cutout_path, "png") {
+            return Err(format!(
+                "[world] cutout_mask '{}' must end in .png",
+                cutout_path.display()
+            ));
+        }
+    }
     validate_world_materials(&world.materials)?;
     validate_world_instances(&world.instances)?;
     validate_world_scatter(&world.scatter)?;
@@ -1424,6 +1457,39 @@ fn validate_world_bounds(world: &WorldSpec, bounds: &WorldBoundsConfig) -> Resul
     Ok(())
 }
 
+fn validate_world_water(world: &WorldSpec) -> Result<(), String> {
+    if world.water.len() > crate::water::MAX_WATER_VOLUMES {
+        return Err(format!(
+            "[[world.water]] count {} exceeds limit ({})",
+            world.water.len(),
+            crate::water::MAX_WATER_VOLUMES
+        ));
+    }
+    let default_bounds_xy = if let Some(hm) = &world.heightmap {
+        let (_, world_size) = hm.resolved_sizes();
+        (
+            hm.origin_xy,
+            [hm.origin_xy[0] + world_size, hm.origin_xy[1] + world_size],
+        )
+    } else if !world.tiles.is_empty() {
+        let mut mins = [f32::INFINITY; 2];
+        let mut maxs = [f32::NEG_INFINITY; 2];
+        for tile in &world.tiles {
+            mins[0] = mins[0].min(tile.origin_xy[0]);
+            mins[1] = mins[1].min(tile.origin_xy[1]);
+            maxs[0] = maxs[0].max(tile.origin_xy[0] + tile.tile_size);
+            maxs[1] = maxs[1].max(tile.origin_xy[1] + tile.tile_size);
+        }
+        (mins, maxs)
+    } else {
+        ([-1024.0, -1024.0], [1024.0, 1024.0])
+    };
+    for cfg in &world.water {
+        cfg.validate(default_bounds_xy)?;
+    }
+    Ok(())
+}
+
 fn validate_world_tiles(tiles: &[WorldTileSpec]) -> Result<(), String> {
     if tiles.len() > MAX_EGW_TILES {
         return Err(format!(
@@ -1578,6 +1644,20 @@ fn validate_world_tiles(tiles: &[WorldTileSpec]) -> Result<(), String> {
 
         if let Some(splat) = &tile.splat_path {
             check_pk3_path(splat).map_err(|m| at(format!("splat_path: {m}")))?;
+        }
+        if let Some(cutout_path) = &tile.cutout_mask {
+            if !is_relative_inside(cutout_path) {
+                return Err(at(format!(
+                    "cutout_mask '{}' must be a relative path inside the pack",
+                    cutout_path.display()
+                )));
+            }
+            if !has_extension_ci(cutout_path, "png") && !has_extension_ci(cutout_path, "ecm1") {
+                return Err(at(format!(
+                    "cutout_mask '{}' must end in .png or .ecm1",
+                    cutout_path.display()
+                )));
+            }
         }
         if tile.material_layers.len() > MAX_WORLD_MATERIAL_LAYERS_PER_TILE {
             return Err(at(format!(

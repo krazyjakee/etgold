@@ -58,15 +58,37 @@ pub struct EgwSkybox3d {
     /// Optional Euler orientation offset `[pitch, yaw, roll]` in ET degrees.
     #[serde(default)]
     pub rotation_deg: [f32; 3],
-    /// Optional linear atmospheric haze blending the playable horizon into the vista.
-    #[serde(default)]
-    pub fog: Option<EgwSkybox3dFog>,
     /// Optional miniature near clip plane override (`> 0.0`).
     #[serde(default)]
     pub clip_near: Option<f32>,
     /// Optional miniature far clip plane override (`> clip_near`).
     #[serde(default)]
     pub clip_far: Option<f32>,
+    /// Optional linear atmospheric haze blending the playable horizon into the vista.
+    #[serde(default)]
+    pub fog: Option<EgwSkybox3dFog>,
+}
+
+impl EgwSkybox3d {
+    /// Convert into the shared `etgold_bsp` `.egwsky` companion descriptor (#147).
+    #[must_use]
+    pub fn to_bsp_companion(&self) -> etgold_bsp::egw::EgwSkybox3d {
+        etgold_bsp::egw::EgwSkybox3d {
+            version: etgold_bsp::egw::EGW_SKYBOX_3D_FORMAT_VERSION,
+            model: self.model.clone(),
+            scale: self.scale,
+            world_origin: self.world_origin,
+            portal_origin: self.portal_origin,
+            rotation_deg: self.rotation_deg,
+            clip_near: self.clip_near,
+            clip_far: self.clip_far,
+            fog: self.fog.map(|f| etgold_bsp::egw::EgwSkybox3dFog {
+                color: f.color,
+                near: f.near,
+                far: f.far,
+            }),
+        }
+    }
 }
 
 const fn default_skybox_3d_scale() -> f32 {

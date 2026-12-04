@@ -131,6 +131,47 @@ impl HeightfieldCutoutMask {
         Ok(mask)
     }
 
+    /// Sample the sub-rectangle of a world-aligned grayscale cutout image covering `tile` within
+    /// combined terrain bounds `(world_mins_xy, world_maxs_xy)`, punching cells where
+    /// `luma < CUTOUT_LUMA_THRESHOLD` (#154).
+    pub fn from_world_luma8_region(
+        gray: &image::GrayImage,
+        tile: &EgwHeightfieldTile,
+        world_mins_xy: [f32; 2],
+        world_maxs_xy: [f32; 2],
+    ) -> Result<Self, CutoutError> {
+        let mut mask = Self::for_tile(tile)?;
+        let (img_w, img_h) = gray.dimensions();
+        let span_x = world_maxs_xy[0] - world_mins_xy[0];
+        let span_y = world_maxs_xy[1] - world_mins_xy[1];
+        if img_w == 0
+            || img_h == 0
+            || !span_x.is_finite()
+            || !span_y.is_finite()
+            || span_x <= 0.0
+            || span_y <= 0.0
+        {
+            return Ok(mask);
+        }
+
+        let cell_w = tile.tile_size / (mask.cells_x as f32);
+        let cell_h = tile.tile_size / (mask.cells_y as f32);
+        for cy in 0..mask.cells_y {
+            let wy = tile.origin_xy[1] + (cy as f32 + 0.5) * cell_h;
+            let v = ((wy - world_mins_xy[1]) / span_y).clamp(0.0, 1.0);
+            let py = ((v * img_h as f32).floor() as u32).min(img_h - 1);
+            for cx in 0..mask.cells_x {
+                let wx = tile.origin_xy[0] + (cx as f32 + 0.5) * cell_w;
+                let u = ((wx - world_mins_xy[0]) / span_x).clamp(0.0, 1.0);
+                let px = ((u * img_w as f32).floor() as u32).min(img_w - 1);
+                if gray.get_pixel(px, py).0[0] < CUTOUT_LUMA_THRESHOLD {
+                    mask.set_cell_cutout(cx, cy, true);
+                }
+            }
+        }
+        Ok(mask)
+    }
+
     /// Build a tile cutout mask by projecting all TrenchBroom `func_terrain_cutout` /
     /// `trigger_terrain_cutout` volumes from `entities` onto `tile`.
     pub fn from_trenchbroom_entities(
