@@ -1,10 +1,30 @@
 //! `pack.toml` manifest (see `mods/README.md` for the reference).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
+use etgold_bsp::{
+    EGW_HARD_COORD_BOUND, EgwSunLight, MAX_EGW_INSTANCES, MAX_EGW_LODS_PER_INSTANCE,
+    MAX_EGW_TERRITORIES, MAX_EGW_TILE_RESOLUTION, MAX_EGW_TILES,
+};
 use serde::Deserialize;
 
 use crate::ModkitError;
+
+/// Default LOD1 view distance (in Quake units) when `lod1_model` omits `lod1_distance`.
+pub const DEFAULT_WORLD_LOD1_DISTANCE: f32 = 4096.0;
+
+/// Maximum length of a `[world]` map stem (keeps `maps/<stem>/tile_255.ehf` under `MAX_QPATH`).
+const MAX_WORLD_MAP_STEM_LEN: usize = 48;
+/// Matches `etgold-bsp`'s internal material cap.
+const MAX_WORLD_MATERIALS: usize = 8192;
+/// Matches `etgold-bsp`'s internal per-tile material layer cap.
+const MAX_WORLD_MATERIAL_LAYERS_PER_TILE: usize = 16;
+/// Matches `etgold-bsp`'s internal territory link cap.
+const MAX_WORLD_TERRITORY_LINKS: usize = MAX_EGW_TERRITORIES * 8;
+
+/// Alias for [`Manifest`].
+pub type PackManifest = Manifest;
 
 /// Parsed `pack.toml`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -12,6 +32,9 @@ use crate::ModkitError;
 pub struct Manifest {
     /// `[pack]` table.
     pub pack: PackInfo,
+    /// Optional `[world]` table for data-driven ETGold World (`.egw`) map packs.
+    #[serde(default)]
+    pub world: Option<WorldSpec>,
     /// `[[model]]` entries.
     #[serde(default)]
     pub model: Vec<ModelEntry>,
@@ -127,6 +150,248 @@ pub struct ModelEntry {
     pub skin_shaders: Vec<String>,
 }
 
+fn default_sun_direction() -> [f32; 3] {
+    EgwSunLight::default().direction
+}
+
+fn default_sun_color() -> [f32; 3] {
+    EgwSunLight::default().color
+}
+
+fn default_sun_intensity() -> f32 {
+    EgwSunLight::default().intensity
+}
+
+fn default_sun_ambient() -> [f32; 3] {
+    EgwSunLight::default().ambient
+}
+
+fn default_instance_scale() -> f32 {
+    1.0
+}
+
+fn default_portal_area() -> i32 {
+    -1
+}
+
+/// `[world]` table: data-driven ETGold World (`.egw`) compilation and packaging spec.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldSpec {
+    /// Map stem (e.g. `my_valley` -> `maps/my_valley.egw`).
+    pub map: String,
+    /// Optional TrenchBroom `.map` source path relative to the pack directory.
+    #[serde(default)]
+    pub trenchbroom_map: Option<PathBuf>,
+    /// Directional sun and ambient lighting settings.
+    #[serde(default)]
+    pub sun: WorldSunSpec,
+    /// Optional VFS path to the command map texture (e.g. `levelshots/my_valley_cc.tga`).
+    #[serde(default)]
+    pub command_map: Option<String>,
+    /// World-space XY minimum corner (`[min_x, min_y]`) mapped to command map UV `(0, 0)`.
+    #[serde(default)]
+    pub command_map_mins: Option<[f32; 2]>,
+    /// World-space XY maximum corner (`[max_x, max_y]`) mapped to command map UV `(1, 1)`.
+    #[serde(default)]
+    pub command_map_maxs: Option<[f32; 2]>,
+    /// Bundle ETGold's built-in drivable vehicle `.glb` models (`models/vehicles/*.glb`).
+    #[serde(default)]
+    pub include_vehicles: bool,
+    /// Emit a TrenchBroom terrain preview `.glb` for the first heightfield tile.
+    #[serde(default)]
+    pub generate_preview_glb: bool,
+    /// Permit stock W:ET `pak0.pk3` `.md3`/`.mdc` model paths under standard `models/...` prefixes.
+    #[serde(default)]
+    pub allow_stock_models: bool,
+    /// Explicit stock/external VFS paths (or trailing-`/` prefixes) permitted without existing
+    /// inside this pack.
+    #[serde(default)]
+    pub allow_stock_paths: Vec<String>,
+    /// Compile-time stock-model `col_*` proxy `.glb` files keyed by target model VFS path.
+    /// Proxies contribute convex collision brushes at build time and are never packaged.
+    #[serde(default)]
+    pub collision_proxies: BTreeMap<String, PathBuf>,
+    /// Terrain heightfield tile definitions (`[[world.tiles]]`).
+    #[serde(default)]
+    pub tiles: Vec<WorldTileSpec>,
+    /// Terrain and surface material references (`[[world.materials]]`).
+    #[serde(default)]
+    pub materials: Vec<WorldMaterialSpec>,
+    /// Static prop placements (`[[world.instances]]` or `[[world.props]]`).
+    #[serde(default, alias = "props")]
+    pub instances: Vec<WorldInstanceSpec>,
+    /// Optional strategic territory regions (`[[world.territories]]`).
+    #[serde(default)]
+    pub territories: Vec<WorldTerritorySpec>,
+    /// Optional undirected strategic territory links (`[["axis_hq", "bridge"], ...]`).
+    #[serde(default)]
+    pub territory_links: Vec<[String; 2]>,
+}
+
+/// `[world.sun]` directional sunlight and ambient fill settings (Z-up direction).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldSunSpec {
+    /// Incoming sunlight direction vector in Z-up space.
+    #[serde(default = "default_sun_direction")]
+    pub direction: [f32; 3],
+    /// Linear RGB sun light color.
+    #[serde(default = "default_sun_color")]
+    pub color: [f32; 3],
+    /// Non-negative sunlight intensity multiplier.
+    #[serde(default = "default_sun_intensity")]
+    pub intensity: f32,
+    /// Linear RGB ambient fill color.
+    #[serde(default = "default_sun_ambient")]
+    pub ambient: [f32; 3],
+}
+
+impl Default for WorldSunSpec {
+    fn default() -> Self {
+        let d = EgwSunLight::default();
+        Self {
+            direction: d.direction,
+            color: d.color,
+            intensity: d.intensity,
+            ambient: d.ambient,
+        }
+    }
+}
+
+impl WorldSunSpec {
+    /// Converts into [`EgwSunLight`].
+    #[must_use]
+    pub fn to_egw(&self) -> EgwSunLight {
+        EgwSunLight {
+            direction: self.direction,
+            color: self.color,
+            intensity: self.intensity,
+            ambient: self.ambient,
+        }
+    }
+}
+
+/// `[[world.tiles]]` terrain heightfield tile definition.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldTileSpec {
+    /// World-space XY minimum corner (`[x, y]`) in Quake units.
+    pub origin_xy: [f32; 2],
+    /// Side length of this square tile in Quake units.
+    pub tile_size: f32,
+    /// Existing `EHF1` binary `.ehf` heightfield file relative to the pack root.
+    #[serde(default)]
+    pub height_file: Option<PathBuf>,
+    /// Constant Z elevation (in Quake units) for a flat terrain tile.
+    #[serde(default)]
+    pub flat_height: Option<f32>,
+    /// Inline 16-bit row-major height samples (`resolution * resolution` entries).
+    #[serde(default)]
+    pub samples: Option<Vec<u16>>,
+    /// Grid resolution (`2..=MAX_EGW_TILE_RESOLUTION`). Required for `samples`; defaults to `2`
+    /// for `flat_height`; read from the `EHF1` header for `height_file`.
+    #[serde(default)]
+    pub resolution: Option<u32>,
+    /// Minimum Z elevation mapped to sample `0`. Required for `samples`; defaults to
+    /// `flat_height` for flat tiles; read from the `EHF1` header for `height_file`.
+    #[serde(default)]
+    pub min_z: Option<f32>,
+    /// Maximum Z elevation mapped to sample `u16::MAX`. Required for `samples`; defaults to
+    /// `flat_height` for flat tiles; read from the `EHF1` header for `height_file`.
+    #[serde(default)]
+    pub max_z: Option<f32>,
+    /// Combined id Tech 3 `SURF_*` flags reported on terrain hits.
+    #[serde(default)]
+    pub surface_flags: u32,
+    /// Optional VFS path to a terrain material splat map.
+    #[serde(default)]
+    pub splat_path: Option<String>,
+    /// Ordered material names referenced by the splat map channels.
+    #[serde(default)]
+    pub material_layers: Vec<String>,
+}
+
+/// `[[world.materials]]` material reference matching [`etgold_bsp::EgwMaterialRef`].
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldMaterialSpec {
+    /// Logical material name referenced by terrain layers.
+    pub name: String,
+    /// Optional VFS path to BC7/KTX2 albedo texture.
+    #[serde(default)]
+    pub ktx2_path: Option<String>,
+    /// Required albedo texture VFS path, extension-less stock texture name, or Q3 shader name.
+    pub fallback_path: String,
+    /// Optional VFS path to BC5/KTX2 normal map texture.
+    #[serde(default)]
+    pub normal_ktx2_path: Option<String>,
+    /// Optional VFS path to TGA/PNG/JPG fallback normal map texture.
+    #[serde(default)]
+    pub normal_fallback_path: Option<String>,
+}
+
+/// `[[world.instances]]` static prop placement in native Z-up Quake units.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldInstanceSpec {
+    /// VFS path to the primary (LOD0) model asset.
+    pub model: String,
+    /// World-space Z-up position (`[x, y, z]`).
+    pub origin: [f32; 3],
+    /// Euler orientation `[pitch, yaw, roll]` in degrees.
+    #[serde(default)]
+    pub angles_deg: [f32; 3],
+    /// Uniform positive scale factor.
+    #[serde(default = "default_instance_scale")]
+    pub scale: f32,
+    /// Shorthand VFS path to a single LOD1 replacement model.
+    #[serde(default)]
+    pub lod1_model: Option<String>,
+    /// Maximum view distance for `lod1_model` (defaults to [`DEFAULT_WORLD_LOD1_DISTANCE`]).
+    #[serde(default)]
+    pub lod1_distance: Option<f32>,
+    /// Distance-ordered LOD replacement meshes (mutually exclusive with `lod1_model`).
+    #[serde(default)]
+    pub lod_models: Vec<WorldLodSpec>,
+    /// Optional hierarchical LOD cluster identifier.
+    #[serde(default)]
+    pub hlod_cluster: Option<u32>,
+    /// Whether this instance contributes to gameplay line-of-sight occlusion.
+    #[serde(default)]
+    pub gameplay_occluder: bool,
+    /// Area-portal region ID (`-1` for outdoor / unassigned).
+    #[serde(default = "default_portal_area")]
+    pub portal_area: i32,
+}
+
+/// One distance-switched LOD mesh entry on a [`WorldInstanceSpec`].
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldLodSpec {
+    /// Maximum view distance (in Quake units) at which this LOD is active.
+    pub max_distance: f32,
+    /// VFS path to the LOD model asset.
+    pub model: String,
+}
+
+/// `[[world.territories]]` strategic territory / sector volume.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldTerritorySpec {
+    /// Unique non-empty territory identifier.
+    pub id: String,
+    /// Display name for HUD and command map labels.
+    pub name: String,
+    /// World-space Z-up minimum bound (`[x, y, z]`).
+    pub mins: [f32; 3],
+    /// World-space Z-up maximum bound (`[x, y, z]`).
+    pub maxs: [f32; 3],
+    /// Optional permanent HQ team (`"axis"` or `"allies"`).
+    #[serde(default)]
+    pub is_hq_team: Option<String>,
+}
+
 impl Manifest {
     /// Parses and validates a manifest.
     ///
@@ -203,8 +468,506 @@ impl Manifest {
                 }
             }
         }
+        if let Some(world) = &self.world {
+            validate_world(world)?;
+        }
         Ok(())
     }
+}
+
+fn is_valid_coord(v: f32) -> bool {
+    v.is_finite() && (-EGW_HARD_COORD_BOUND..=EGW_HARD_COORD_BOUND).contains(&v)
+}
+
+fn check_vec3_bound(label: &str, v: [f32; 3]) -> Result<(), String> {
+    if v.iter().all(|&c| is_valid_coord(c)) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{label} {v:?} must be finite and within ±{EGW_HARD_COORD_BOUND}"
+        ))
+    }
+}
+
+fn check_bounds2(label: &str, mins: [f32; 2], maxs: [f32; 2]) -> Result<(), String> {
+    for axis in 0..2 {
+        if !is_valid_coord(mins[axis]) || !is_valid_coord(maxs[axis]) {
+            return Err(format!(
+                "{label} 2D bounds must be finite and within ±{EGW_HARD_COORD_BOUND}"
+            ));
+        }
+        if mins[axis] > maxs[axis] {
+            return Err(format!(
+                "{label} has inverted 2D bounds on axis {axis}: {} > {}",
+                mins[axis], maxs[axis]
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_bounds3(label: &str, mins: [f32; 3], maxs: [f32; 3]) -> Result<(), String> {
+    check_vec3_bound(&format!("{label}.mins"), mins)?;
+    check_vec3_bound(&format!("{label}.maxs"), maxs)?;
+    for axis in 0..3 {
+        if mins[axis] > maxs[axis] {
+            return Err(format!(
+                "{label} has inverted bounds on axis {axis}: {} > {}",
+                mins[axis], maxs[axis]
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn has_extension_ci(path: &Path, expected: &str) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(expected))
+}
+
+fn check_region_id<'a>(raw: &'a str, context: &str) -> Result<&'a str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{context}: id must not be empty"));
+    }
+    if trimmed
+        .chars()
+        .any(|c| matches!(c, ',' | '|' | ';' | '"' | '\\' | '\r' | '\n') || c.is_control())
+    {
+        return Err(format!(
+            "{context}: id '{trimmed}' contains invalid delimiter or control characters"
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn check_stock_pattern(pattern: &str) -> Result<(), String> {
+    let stripped = pattern.strip_suffix('/').unwrap_or(pattern);
+    check_pk3_path(stripped)
+}
+
+fn validate_world(world: &WorldSpec) -> Result<(), String> {
+    let map = &world.map;
+    if map.is_empty()
+        || map.len() > MAX_WORLD_MAP_STEM_LEN
+        || !map
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(format!(
+            "[world] map '{map}' must be 1-{MAX_WORLD_MAP_STEM_LEN} \
+             ASCII letters, digits, '_' or '-'"
+        ));
+    }
+
+    if let Some(map_path) = &world.trenchbroom_map {
+        if !is_relative_inside(map_path) {
+            return Err(format!(
+                "[world] trenchbroom_map '{}' must be a relative path inside the pack",
+                map_path.display()
+            ));
+        }
+        if !has_extension_ci(map_path, "map") {
+            return Err(format!(
+                "[world] trenchbroom_map '{}' must end in .map",
+                map_path.display()
+            ));
+        }
+    }
+
+    validate_world_sun(&world.sun)?;
+    validate_world_command_map(world)?;
+
+    for (i, pattern) in world.allow_stock_paths.iter().enumerate() {
+        check_stock_pattern(pattern)
+            .map_err(|m| format!("[world] allow_stock_paths[{}]: {m}", i + 1))?;
+    }
+
+    let mut proxy_targets = BTreeMap::new();
+    for (target, proxy_path) in &world.collision_proxies {
+        check_pk3_path(target)
+            .map_err(|m| format!("[world.collision_proxies] target '{target}': {m}"))?;
+        if let Some(prev) = proxy_targets.insert(target.to_ascii_lowercase(), target.as_str()) {
+            return Err(format!(
+                "[world.collision_proxies] duplicate target '{target}' conflicts with '{prev}' \
+                 (VFS paths are case-insensitive)"
+            ));
+        }
+        if !is_relative_inside(proxy_path) {
+            return Err(format!(
+                "[world.collision_proxies] proxy '{}' for '{target}' must be a relative path \
+                 inside the pack",
+                proxy_path.display()
+            ));
+        }
+        if !has_extension_ci(proxy_path, "glb") {
+            return Err(format!(
+                "[world.collision_proxies] proxy '{}' for '{target}' must end in .glb",
+                proxy_path.display()
+            ));
+        }
+    }
+
+    validate_world_tiles(&world.tiles)?;
+    validate_world_materials(&world.materials)?;
+    validate_world_instances(&world.instances)?;
+    validate_world_territories(world)?;
+    Ok(())
+}
+
+fn validate_world_sun(sun: &WorldSunSpec) -> Result<(), String> {
+    if !sun.direction.iter().all(|v| v.is_finite())
+        || !sun.color.iter().all(|v| v.is_finite())
+        || !sun.ambient.iter().all(|v| v.is_finite())
+    {
+        return Err("[world.sun] direction, color and ambient must be finite".to_owned());
+    }
+    if !sun.intensity.is_finite() || sun.intensity < 0.0 {
+        return Err(format!(
+            "[world.sun] intensity must be finite and non-negative, got {}",
+            sun.intensity
+        ));
+    }
+    let len_sq = sun.direction[0] * sun.direction[0]
+        + sun.direction[1] * sun.direction[1]
+        + sun.direction[2] * sun.direction[2];
+    if len_sq <= 1e-12 {
+        return Err("[world.sun] direction must be non-zero".to_owned());
+    }
+    Ok(())
+}
+
+fn validate_world_command_map(world: &WorldSpec) -> Result<(), String> {
+    match (
+        &world.command_map,
+        world.command_map_mins,
+        world.command_map_maxs,
+    ) {
+        (Some(path), Some(mins), Some(maxs)) => {
+            check_pk3_path(path).map_err(|m| format!("[world] command_map: {m}"))?;
+            check_bounds2("[world] command_map", mins, maxs)?;
+        }
+        (Some(_), _, _) => {
+            return Err(
+                "[world] command_map requires command_map_mins and command_map_maxs".to_owned(),
+            );
+        }
+        (None, None, None) => {}
+        (None, _, _) => {
+            return Err(
+                "[world] command_map_mins/maxs cannot be set without command_map".to_owned(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn validate_world_tiles(tiles: &[WorldTileSpec]) -> Result<(), String> {
+    if tiles.len() > MAX_EGW_TILES {
+        return Err(format!(
+            "[world.tiles] count {} exceeds MAX_EGW_TILES ({MAX_EGW_TILES})",
+            tiles.len()
+        ));
+    }
+    for (i, tile) in tiles.iter().enumerate() {
+        let at = |msg: String| format!("[[world.tiles]] #{}: {msg}", i + 1);
+        if !tile.tile_size.is_finite() || tile.tile_size <= 0.0 {
+            return Err(at(format!(
+                "tile_size must be finite and positive, got {}",
+                tile.tile_size
+            )));
+        }
+        let max_xy = [
+            tile.origin_xy[0] + tile.tile_size,
+            tile.origin_xy[1] + tile.tile_size,
+        ];
+        check_bounds2("bounds", tile.origin_xy, max_xy).map_err(&at)?;
+
+        for (j, prev) in tiles[..i].iter().enumerate() {
+            let b_min = prev.origin_xy;
+            let b_max = [b_min[0] + prev.tile_size, b_min[1] + prev.tile_size];
+            if tile.origin_xy[0] < b_max[0]
+                && b_min[0] < max_xy[0]
+                && tile.origin_xy[1] < b_max[1]
+                && b_min[1] < max_xy[1]
+            {
+                return Err(at(format!("overlaps tile #{}", j + 1)));
+            }
+        }
+
+        let source_count = usize::from(tile.height_file.is_some())
+            + usize::from(tile.flat_height.is_some())
+            + usize::from(tile.samples.is_some());
+        if source_count != 1 {
+            return Err(at(
+                "must specify exactly one of height_file, flat_height, or samples".to_owned(),
+            ));
+        }
+
+        if let Some(path) = &tile.height_file {
+            if !is_relative_inside(path) {
+                return Err(at(format!(
+                    "height_file '{}' must be a relative path inside the pack",
+                    path.display()
+                )));
+            }
+            if !has_extension_ci(path, "ehf") {
+                return Err(at(format!(
+                    "height_file '{}' must end in .ehf",
+                    path.display()
+                )));
+            }
+            if let Some(res) = tile.resolution {
+                check_tile_resolution(res).map_err(&at)?;
+            }
+            if let Some(min_z) = tile.min_z
+                && !is_valid_coord(min_z)
+            {
+                return Err(at(format!(
+                    "min_z {min_z} exceeds ±{EGW_HARD_COORD_BOUND}"
+                )));
+            }
+            if let Some(max_z) = tile.max_z
+                && !is_valid_coord(max_z)
+            {
+                return Err(at(format!(
+                    "max_z {max_z} exceeds ±{EGW_HARD_COORD_BOUND}"
+                )));
+            }
+            if let (Some(min_z), Some(max_z)) = (tile.min_z, tile.max_z)
+                && min_z > max_z
+            {
+                return Err(at(format!("inverted elevation bounds [{min_z}, {max_z}]")));
+            }
+        } else if let Some(flat_z) = tile.flat_height {
+            if !is_valid_coord(flat_z) {
+                return Err(at(format!(
+                    "flat_height {flat_z} must be finite and within ±{EGW_HARD_COORD_BOUND}"
+                )));
+            }
+            let res = tile.resolution.unwrap_or(2);
+            check_tile_resolution(res).map_err(&at)?;
+            let min_z = tile.min_z.unwrap_or(flat_z);
+            let max_z = tile.max_z.unwrap_or(flat_z);
+            if !is_valid_coord(min_z) || !is_valid_coord(max_z) || min_z > flat_z || flat_z > max_z
+            {
+                return Err(at(format!(
+                    "flat_height {flat_z} must lie within [{min_z}, {max_z}]"
+                )));
+            }
+        } else if let Some(samples) = &tile.samples {
+            let res = tile
+                .resolution
+                .ok_or_else(|| at("samples requires resolution".to_owned()))?;
+            check_tile_resolution(res).map_err(&at)?;
+            let min_z = tile
+                .min_z
+                .ok_or_else(|| at("samples requires min_z".to_owned()))?;
+            let max_z = tile
+                .max_z
+                .ok_or_else(|| at("samples requires max_z".to_owned()))?;
+            if !is_valid_coord(min_z) || !is_valid_coord(max_z) || min_z > max_z {
+                return Err(at(format!(
+                    "invalid elevation bounds [{min_z}, {max_z}] \
+                     (must be within ±{EGW_HARD_COORD_BOUND})"
+                )));
+            }
+            let expected = (res as usize)
+                .checked_mul(res as usize)
+                .ok_or_else(|| at("resolution sample count overflow".to_owned()))?;
+            if samples.len() != expected {
+                return Err(at(format!(
+                    "expected {expected} samples for resolution {res}x{res}, got {}",
+                    samples.len()
+                )));
+            }
+        }
+
+        if let Some(splat) = &tile.splat_path {
+            check_pk3_path(splat).map_err(|m| at(format!("splat_path: {m}")))?;
+        }
+        if tile.material_layers.len() > MAX_WORLD_MATERIAL_LAYERS_PER_TILE {
+            return Err(at(format!(
+                "material_layers count {} exceeds limit ({MAX_WORLD_MATERIAL_LAYERS_PER_TILE})",
+                tile.material_layers.len()
+            )));
+        }
+        for (layer_idx, layer) in tile.material_layers.iter().enumerate() {
+            if layer.trim().is_empty() {
+                return Err(at(format!(
+                    "material_layers[{}] must not be empty",
+                    layer_idx + 1
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_tile_resolution(res: u32) -> Result<(), String> {
+    if res < 2 {
+        return Err(format!("resolution {res} must be at least 2"));
+    }
+    if res > MAX_EGW_TILE_RESOLUTION {
+        return Err(format!(
+            "resolution {res} exceeds MAX_EGW_TILE_RESOLUTION ({MAX_EGW_TILE_RESOLUTION})"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_world_materials(materials: &[WorldMaterialSpec]) -> Result<(), String> {
+    if materials.len() > MAX_WORLD_MATERIALS {
+        return Err(format!(
+            "[world.materials] count {} exceeds limit ({MAX_WORLD_MATERIALS})",
+            materials.len()
+        ));
+    }
+    let mut seen_names = BTreeSet::new();
+    for (i, mat) in materials.iter().enumerate() {
+        let at = |msg: String| format!("[[world.materials]] #{} ({}): {msg}", i + 1, mat.name);
+        if mat.name.trim().is_empty() {
+            return Err(at("name must not be empty".to_owned()));
+        }
+        if !seen_names.insert(mat.name.trim().to_ascii_lowercase()) {
+            return Err(at("duplicate material name".to_owned()));
+        }
+        check_pk3_path(&mat.fallback_path).map_err(|m| at(format!("fallback_path: {m}")))?;
+        for (field, opt) in [
+            ("ktx2_path", &mat.ktx2_path),
+            ("normal_ktx2_path", &mat.normal_ktx2_path),
+            ("normal_fallback_path", &mat.normal_fallback_path),
+        ] {
+            if let Some(path) = opt {
+                check_pk3_path(path).map_err(|m| at(format!("{field}: {m}")))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_world_instances(instances: &[WorldInstanceSpec]) -> Result<(), String> {
+    if instances.len() > MAX_EGW_INSTANCES {
+        return Err(format!(
+            "[world.instances] count {} exceeds MAX_EGW_INSTANCES ({MAX_EGW_INSTANCES})",
+            instances.len()
+        ));
+    }
+    for (i, inst) in instances.iter().enumerate() {
+        let at = |msg: String| format!("[[world.instances]] #{} ({}): {msg}", i + 1, inst.model);
+        check_pk3_path(&inst.model).map_err(|m| at(format!("model: {m}")))?;
+        check_vec3_bound("origin", inst.origin).map_err(&at)?;
+        if !inst.angles_deg.iter().all(|v| v.is_finite()) {
+            return Err(at("angles_deg must be finite".to_owned()));
+        }
+        if !inst.scale.is_finite() || inst.scale <= 0.0 {
+            return Err(at(format!(
+                "scale must be finite and positive, got {}",
+                inst.scale
+            )));
+        }
+        if inst.lod1_model.is_some() && !inst.lod_models.is_empty() {
+            return Err(at("cannot set both lod1_model and lod_models".to_owned()));
+        }
+        if inst.lod1_distance.is_some() && inst.lod1_model.is_none() {
+            return Err(at("lod1_distance requires lod1_model".to_owned()));
+        }
+        if let Some(lod1) = &inst.lod1_model {
+            check_pk3_path(lod1).map_err(|m| at(format!("lod1_model: {m}")))?;
+            let dist = inst.lod1_distance.unwrap_or(DEFAULT_WORLD_LOD1_DISTANCE);
+            if !dist.is_finite() || dist <= 0.0 {
+                return Err(at(format!(
+                    "lod1_distance must be finite and positive, got {dist}"
+                )));
+            }
+        }
+        if inst.lod_models.len() > MAX_EGW_LODS_PER_INSTANCE {
+            return Err(at(format!(
+                "lod_models count {} exceeds MAX_EGW_LODS_PER_INSTANCE \
+                 ({MAX_EGW_LODS_PER_INSTANCE})",
+                inst.lod_models.len()
+            )));
+        }
+        for (lod_idx, lod) in inst.lod_models.iter().enumerate() {
+            check_pk3_path(&lod.model)
+                .map_err(|m| at(format!("lod_models[{}].model: {m}", lod_idx + 1)))?;
+            if !lod.max_distance.is_finite() || lod.max_distance <= 0.0 {
+                return Err(at(format!(
+                    "lod_models[{}].max_distance must be finite and positive",
+                    lod_idx + 1
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_world_territories(world: &WorldSpec) -> Result<(), String> {
+    if world.territories.len() > MAX_EGW_TERRITORIES {
+        return Err(format!(
+            "[world.territories] count {} exceeds MAX_EGW_TERRITORIES ({MAX_EGW_TERRITORIES})",
+            world.territories.len()
+        ));
+    }
+    if world.territory_links.len() > MAX_WORLD_TERRITORY_LINKS {
+        return Err(format!(
+            "[world] territory_links count {} exceeds limit ({MAX_WORLD_TERRITORY_LINKS})",
+            world.territory_links.len()
+        ));
+    }
+    let mut seen_ids = BTreeSet::new();
+    let mut has_axis_hq = false;
+    let mut has_allies_hq = false;
+    for (i, t) in world.territories.iter().enumerate() {
+        let label = format!("[[world.territories]] #{}", i + 1);
+        let id = check_region_id(&t.id, &label)?;
+        if !seen_ids.insert(id) {
+            return Err(format!("{label}: duplicate territory id '{id}'"));
+        }
+        if t.name.trim().is_empty() {
+            return Err(format!("{label} ('{id}'): name must not be empty"));
+        }
+        check_bounds3(&format!("{label} ('{id}')"), t.mins, t.maxs)?;
+        if let Some(team) = &t.is_hq_team {
+            let trimmed = team.trim();
+            if trimmed.eq_ignore_ascii_case("axis") {
+                has_axis_hq = true;
+            } else if trimmed.eq_ignore_ascii_case("allies") {
+                has_allies_hq = true;
+            } else {
+                return Err(format!(
+                    "{label} ('{id}'): invalid is_hq_team '{trimmed}' (expected 'axis' or 'allies')"
+                ));
+            }
+        }
+    }
+    for (i, [from, to]) in world.territory_links.iter().enumerate() {
+        let label = format!("[world] territory_links[{}]", i + 1);
+        let a = check_region_id(from, &label)?;
+        let b = check_region_id(to, &label)?;
+        if a == b {
+            return Err(format!("{label}: cannot link region '{a}' to itself"));
+        }
+        if world.trenchbroom_map.is_none() {
+            if !seen_ids.contains(a) {
+                return Err(format!("{label}: unknown territory '{a}'"));
+            }
+            if !seen_ids.contains(b) {
+                return Err(format!("{label}: unknown territory '{b}'"));
+            }
+        }
+    }
+    if world.trenchbroom_map.is_none()
+        && !world.territories.is_empty()
+        && (!has_axis_hq || !has_allies_hq)
+    {
+        return Err(format!(
+            "[world.territories] requires both an Axis HQ and an Allies HQ \
+             (axis_hq={has_axis_hq}, allies_hq={has_allies_hq})"
+        ));
+    }
+    Ok(())
 }
 
 /// Whether `path` is relative and never leaves its base directory.
@@ -312,5 +1075,191 @@ offset = [0.0, 0.0, 1.5]
             );
         }
         assert!(Manifest::parse("[pack]\nname = \"a b\"\nversion = 1\n", Path::new("p")).is_err());
+    }
+
+    #[test]
+    fn parses_valid_world_manifest() {
+        let text = r#"
+[pack]
+name = "custom_valley"
+version = 2
+
+[world]
+map = "custom_valley"
+trenchbroom_map = "maps/custom_valley.map"
+command_map = "levelshots/custom_valley_cc.tga"
+command_map_mins = [-4096.0, -4096.0]
+command_map_maxs = [4096.0, 4096.0]
+include_vehicles = true
+allow_stock_models = true
+allow_stock_paths = ["textures/temperate_sd/"]
+
+[world.sun]
+direction = [-0.4, -0.3, -0.86]
+color = [1.0, 0.95, 0.88]
+intensity = 3.0
+ambient = [0.25, 0.28, 0.32]
+
+[world.collision_proxies]
+"models/mapobjects/sandbags/sandbags.md3" = "collision/sandbags_col.glb"
+
+[[world.tiles]]
+origin_xy = [-4096.0, -4096.0]
+tile_size = 4096.0
+flat_height = 0.0
+resolution = 5
+splat_path = "maps/custom_valley/splat_0.tga"
+material_layers = ["terrain/dirt", "terrain/grass"]
+
+[[world.tiles]]
+origin_xy = [0.0, -4096.0]
+tile_size = 4096.0
+height_file = "terrain/tile_1.ehf"
+
+[[world.materials]]
+name = "terrain/dirt"
+fallback_path = "textures/temperate_sd/dirt3"
+
+[[world.instances]]
+model = "models/custom_valley/barn.glb"
+origin = [512.0, 256.0, 0.0]
+angles_deg = [0.0, 90.0, 0.0]
+scale = 1.25
+lod1_model = "models/custom_valley/barn_lod1.glb"
+lod1_distance = 6144.0
+
+[[world.territories]]
+id = "axis_hq"
+name = "Axis HQ"
+mins = [-4096.0, -1024.0, -64.0]
+maxs = [-2048.0, 1024.0, 512.0]
+is_hq_team = "axis"
+
+[[world.territories]]
+id = "allies_hq"
+name = "Allies HQ"
+mins = [2048.0, -1024.0, -64.0]
+maxs = [4096.0, 1024.0, 512.0]
+is_hq_team = "allies"
+"#;
+        let m = Manifest::parse(text, Path::new("pack.toml")).expect("valid world manifest");
+        let w = m.world.as_ref().expect("world table");
+        assert_eq!(w.map, "custom_valley");
+        assert_eq!(w.tiles.len(), 2);
+        assert_eq!(w.materials.len(), 1);
+        assert_eq!(w.instances.len(), 1);
+        assert_eq!(w.territories.len(), 2);
+        assert!(w.include_vehicles);
+        assert!(w.allow_stock_models);
+        assert_eq!(w.collision_proxies.len(), 1);
+    }
+
+    #[test]
+    fn rejects_invalid_world_manifest_paths_bounds_conflicts_and_limits() {
+        let check_err = |body: &str, needle: &str| {
+            let text = format!("[pack]\nname = \"w\"\nversion = 1\n{body}\n");
+            let Err(err) = Manifest::parse(&text, Path::new("pack.toml")) else {
+                panic!("expected error containing '{needle}' for:\n{body}");
+            };
+            assert!(
+                err.to_string().contains(needle),
+                "expected '{needle}' in '{err}'"
+            );
+        };
+
+        // Bad map stem / traversal / extension
+        check_err("[world]\nmap = \"../evil\"", "map");
+        check_err("[world]\nmap = \"a/b\"", "map");
+        check_err(
+            "[world]\nmap = \"ok\"\ntrenchbroom_map = \"../outside.map\"",
+            "relative path inside the pack",
+        );
+        check_err(
+            "[world]\nmap = \"ok\"\ntrenchbroom_map = \"maps/ok.bsp\"",
+            "must end in .map",
+        );
+
+        // Command map bounds & missing pairs
+        check_err(
+            "[world]\nmap = \"ok\"\ncommand_map = \"levelshots/ok.tga\"",
+            "command_map_mins",
+        );
+        check_err(
+            "[world]\nmap = \"ok\"\ncommand_map_mins = [-10.0, -10.0]\n\
+             command_map_maxs = [10.0, 10.0]",
+            "without command_map",
+        );
+        check_err(
+            "[world]\nmap = \"ok\"\ncommand_map = \"levelshots/ok.tga\"\n\
+             command_map_mins = [-70000.0, -10.0]\ncommand_map_maxs = [10.0, 10.0]",
+            "65536",
+        );
+
+        // Tile conflicts, overlaps & resolution limits
+        check_err(
+            "[world]\nmap = \"ok\"\n[[world.tiles]]\norigin_xy = [0.0, 0.0]\ntile_size = 1024.0",
+            "exactly one of height_file, flat_height, or samples",
+        );
+        check_err(
+            "[world]\nmap = \"ok\"\n[[world.tiles]]\norigin_xy = [0.0, 0.0]\ntile_size = 1024.0\n\
+             flat_height = 0.0\nheight_file = \"t.ehf\"",
+            "exactly one of height_file, flat_height, or samples",
+        );
+        check_err(
+            "[world]\nmap = \"ok\"\n[[world.tiles]]\norigin_xy = [0.0, 0.0]\ntile_size = 1024.0\n\
+             flat_height = 0.0\nresolution = 2000",
+            "MAX_EGW_TILE_RESOLUTION",
+        );
+        check_err(
+            "[world]\nmap = \"ok\"\n[[world.tiles]]\norigin_xy = [0.0, 0.0]\ntile_size = 1024.0\n\
+             flat_height = 0.0\n[[world.tiles]]\norigin_xy = [512.0, 512.0]\ntile_size = 1024.0\n\
+             flat_height = 0.0",
+            "overlaps",
+        );
+
+        // Instance out-of-bounds, bad path, conflicting LODs, too many LODs
+        check_err(
+            "[world]\nmap = \"ok\"\n[[world.instances]]\nmodel = \"/abs/prop.glb\"\n\
+             origin = [0.0, 0.0, 0.0]",
+            "relative path",
+        );
+        check_err(
+            "[world]\nmap = \"ok\"\n[[world.instances]]\nmodel = \"models/p.glb\"\n\
+             origin = [70000.0, 0.0, 0.0]",
+            "65536",
+        );
+        check_err(
+            "[world]\nmap = \"ok\"\n[[world.instances]]\nmodel = \"models/p.glb\"\n\
+             origin = [0.0, 0.0, 0.0]\nlod1_model = \"models/p1.glb\"\n\
+             [[world.instances.lod_models]]\nmax_distance = 1000.0\nmodel = \"models/p2.glb\"",
+            "cannot set both lod1_model and lod_models",
+        );
+        let too_many_lods = (0..=MAX_EGW_LODS_PER_INSTANCE)
+            .map(|i| {
+                format!(
+                    "[[world.instances.lod_models]]\nmax_distance = {}.0\nmodel = \"m{i}.glb\"\n",
+                    (i + 1) * 500
+                )
+            })
+            .collect::<String>();
+        check_err(
+            &format!(
+                "[world]\nmap = \"ok\"\n[[world.instances]]\nmodel = \"m.glb\"\n\
+                 origin = [0.0, 0.0, 0.0]\n{too_many_lods}"
+            ),
+            "MAX_EGW_LODS_PER_INSTANCE",
+        );
+
+        // Collision proxy conflict / bad extension
+        check_err(
+            "[world]\nmap = \"ok\"\n[world.collision_proxies]\n\
+             \"models/a.md3\" = \"col/a.obj\"",
+            "must end in .glb",
+        );
+        check_err(
+            "[world]\nmap = \"ok\"\n[world.collision_proxies]\n\
+             \"models/a.md3\" = \"col/a.glb\"\n\"Models/A.md3\" = \"col/b.glb\"",
+            "case-insensitive",
+        );
     }
 }

@@ -31,7 +31,7 @@ use glam::Vec3;
 
 use crate::trenchbroom::{MapBrush, MapEntity, build_terrain_preview_glb, parse_trenchbroom_map};
 use crate::vehicles::build_all_vehicle_glbs;
-use crate::{BuildReport, ModkitError, write_pk3};
+use crate::{BuildReport, EntrySource, ModkitError, write_pk3};
 
 /// Source heightfield input for [`compile_world`].
 #[derive(Debug, Clone)]
@@ -100,6 +100,15 @@ pub struct CompiledWorld {
 
 /// Compile a [`WorldCompileInput`] into a validated [`CompiledWorld`].
 pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String> {
+    compile_world_with_territories(input, &[], &[])
+}
+
+/// Compile a [`WorldCompileInput`] with optional manifest-defined territory regions and links.
+pub(crate) fn compile_world_with_territories(
+    input: &WorldCompileInput,
+    extra_territories: &[EgwTerritoryRegion],
+    extra_territory_links: &[(String, String)],
+) -> Result<CompiledWorld, String> {
     let map_name = input.name.trim();
     if map_name.is_empty()
         || map_name.contains('/')
@@ -114,16 +123,15 @@ pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String>
     let mut inline_models = Vec::new();
     let mut entity_blocks = Vec::new();
     let mut territories = Vec::new();
-    let mut territory_links = Vec::new();
+    let mut region_index_by_id: BTreeMap<String, usize> = BTreeMap::new();
+    let mut raw_links: Vec<(String, String)> = Vec::new();
+    let mut raw_capture_points: Vec<String> = Vec::new();
+    let mut raw_team_hqs: Vec<(String, String)> = Vec::new();
     let mut world_mins = Vec3::splat(f32::INFINITY);
     let mut world_maxs = Vec3::splat(f32::NEG_INFINITY);
 
     if let Some(ref map_text) = input.trenchbroom_map {
         let entities = parse_trenchbroom_map(map_text)?;
-        let mut region_index_by_id: BTreeMap<String, usize> = BTreeMap::new();
-        let mut raw_links: Vec<(String, String)> = Vec::new();
-        let mut raw_capture_points: Vec<String> = Vec::new();
-        let mut raw_team_hqs: Vec<(String, String)> = Vec::new();
 
         for (ent_idx, ent) in entities.iter().enumerate() {
             let classname = ent
@@ -198,15 +206,35 @@ pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String>
                 entity_blocks.push(format_entity_block(ent, None));
             }
         }
+    }
 
-        territory_links = finalize_territory_graph(
+    for region in extra_territories {
+        if region_index_by_id.contains_key(&region.id) {
+            return Err(format!("duplicate territory_region id '{}'", region.id));
+        }
+        world_mins = world_mins.min(Vec3::from_array(region.mins));
+        world_maxs = world_maxs.max(Vec3::from_array(region.maxs));
+        let idx = territories.len();
+        region_index_by_id.insert(region.id.clone(), idx);
+        territories.push(region.clone());
+    }
+    raw_links.extend(extra_territory_links.iter().cloned());
+
+    let territory_links = if !territories.is_empty()
+        || !raw_links.is_empty()
+        || !raw_capture_points.is_empty()
+        || !raw_team_hqs.is_empty()
+    {
+        finalize_territory_graph(
             &mut territories,
             &region_index_by_id,
             &raw_links,
             &raw_capture_points,
             &raw_team_hqs,
-        )?;
-    }
+        )?
+    } else {
+        Vec::new()
+    };
 
     // Prop collision: `col_*` glTF nodes of every instance whose model is available now.
     let inline_brushes: usize = inline_models.iter().map(|m| m.brushes.len()).sum();
@@ -217,16 +245,21 @@ pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String>
         &input.model_search_dirs,
         budget,
     );
-    if !prop.brushes.is_empty() || prop.skipped_pieces > 0 {
+    let proxy_budget = budget.saturating_sub(prop.brushes.len());
+    let proxy_prop =
+        compile_proxy_instance_collision(&input.instances, &input.model_sources, proxy_budget);
+    let prop_brushes = prop.brushes.len() + proxy_prop.brushes.len();
+    let prop_skipped = prop.skipped_pieces + proxy_prop.skipped_pieces;
+    if prop_brushes > 0 || prop_skipped > 0 {
         tracing::info!(
-            brushes = prop.brushes.len(),
-            models = prop.models_with_collision,
-            instances = prop.instances_with_collision,
-            skipped = prop.skipped_pieces,
+            brushes = prop_brushes,
+            models = prop.models_with_collision + proxy_prop.models_with_collision,
+            instances = prop.instances_with_collision + proxy_prop.instances_with_collision,
+            skipped = prop_skipped,
             "compiled col_* prop collision"
         );
     }
-    for brush in prop.brushes {
+    for brush in prop.brushes.into_iter().chain(proxy_prop.brushes) {
         world_mins = world_mins.min(Vec3::from_array(brush.mins));
         world_maxs = world_maxs.max(Vec3::from_array(brush.maxs));
         collision_brushes.push(brush);
@@ -404,6 +437,62 @@ fn textured_brush_faces(index: u32, brush: &MapBrush) -> Vec<EgwBrushFace> {
         .collect()
 }
 
+/// Compiles `col_*` proxy `.glb` hulls registered in `sources` for non-`.glb` instances (such as
+/// stock `.md3` / `.mdc` models).
+fn compile_proxy_instance_collision(
+    instances: &[EgwInstance],
+    sources: &BTreeMap<String, Vec<u8>>,
+    max_brushes: usize,
+) -> crate::prop_collision::InstanceCollision {
+    let mut cache: BTreeMap<&str, Vec<crate::prop_collision::CollisionHull>> = BTreeMap::new();
+    let mut result = crate::prop_collision::InstanceCollision::default();
+    for inst in instances {
+        let path = inst.model_path.as_str();
+        if path.to_ascii_lowercase().ends_with(".glb") {
+            continue;
+        }
+        let hulls = cache.entry(path).or_insert_with(|| {
+            let bytes = sources.get(path).or_else(|| {
+                sources
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(path))
+                    .map(|(_, v)| v)
+            });
+            let hulls = match bytes {
+                Some(bytes) => crate::prop_collision::collision_hulls_from_glb(bytes)
+                    .unwrap_or_else(|err| {
+                        tracing::warn!(model = path, %err, "cannot read proxy prop collision");
+                        Vec::new()
+                    }),
+                None => Vec::new(),
+            };
+            if !hulls.is_empty() {
+                result.models_with_collision += 1;
+            }
+            hulls
+        });
+        if hulls.is_empty() {
+            continue;
+        }
+        let (brushes, skipped) = crate::prop_collision::instance_brushes(hulls, inst);
+        result.skipped_pieces += skipped;
+        let room = max_brushes.saturating_sub(result.brushes.len());
+        if brushes.len() > room {
+            result.skipped_pieces += brushes.len() - room;
+            tracing::warn!(
+                model = path,
+                max_brushes,
+                "proxy prop collision brush budget exhausted; remaining pieces skipped"
+            );
+        }
+        if room > 0 && !brushes.is_empty() {
+            result.instances_with_collision += 1;
+        }
+        result.brushes.extend(brushes.into_iter().take(room));
+    }
+    result
+}
+
 /// Package a [`CompiledWorld`] into a deterministic `.pk3` archive (`maps/<name>.egw`, `EHF1`
 /// heightfields, and any bundled original assets such as vehicle `.glb` models).
 pub fn write_compiled_world_pk3(
@@ -413,13 +502,13 @@ pub fn write_compiled_world_pk3(
     let mut files = BTreeMap::new();
     files.insert(
         format!("maps/{}.egw", world.manifest.name),
-        world.manifest_toml.as_bytes().to_vec(),
+        EntrySource::Bytes(world.manifest_toml.as_bytes().to_vec()),
     );
     for (path, bytes) in &world.heightfield_files {
-        files.insert(path.clone(), bytes.clone());
+        files.insert(path.clone(), EntrySource::Bytes(bytes.clone()));
     }
     for (path, bytes) in &world.extra_files {
-        files.insert(path.clone(), bytes.clone());
+        files.insert(path.clone(), EntrySource::Bytes(bytes.clone()));
     }
     if let Some(parent) = out_pk3.parent()
         && !parent.as_os_str().is_empty()
@@ -1535,5 +1624,33 @@ mod tests {
         assert_eq!(brush.planes.len(), 10);
         assert!(brush.planes.iter().all(|p| p.surface_flags
             == etgold_physics::SURF_WOOD | etgold_physics::SURF_NODRAW));
+    }
+
+    #[test]
+    fn stock_md3_col_proxy_compiles_into_solid_brush() {
+        let mut input = territory_compile_input(String::new());
+        input.trenchbroom_map = None;
+        input.instances = vec![EgwInstance {
+            model_path: "models/mapobjects/sandbags/sandbags.md3".to_owned(),
+            origin: [128.0, 0.0, 0.0],
+            angles_deg: [0.0, 0.0, 0.0],
+            scale: 1.0,
+            hlod_cluster: None,
+            gameplay_occluder: false,
+            portal_area: -1,
+            lod_models: Vec::new(),
+        }];
+        input.model_sources.insert(
+            "models/mapobjects/sandbags/sandbags.md3".to_owned(),
+            col_prop_glb(),
+        );
+        let compiled = compile_world(&input).expect("compile");
+        assert_eq!(compiled.manifest.collision_brushes.len(), 1);
+        let world = EgwCollisionWorld::from_manifest(&compiled.manifest, Vec::new());
+        use etgold_physics::CollisionWorld;
+        assert_ne!(
+            world.point_contents(Vec3::new(128.0, 0.0, 32.0), 0) & CONTENTS_SOLID,
+            0
+        );
     }
 }
