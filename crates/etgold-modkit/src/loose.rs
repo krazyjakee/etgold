@@ -622,11 +622,15 @@ fn compile_builtin_world_if_matching(pack_dir: &Path) -> Option<Result<CompiledW
     if !BUILTIN_WORLDS.contains(&name) {
         return None;
     }
-    match name {
-        "tank_arena" => Some(crate::world::compile_tank_arena()),
-        "iron_valley" => Some(crate::showcase::compile_iron_valley()),
-        _ => None,
-    }
+    let compiled = match name {
+        "tank_arena" => crate::world::compile_tank_arena(),
+        "iron_valley" => crate::showcase::compile_iron_valley(),
+        _ => return None,
+    };
+    Some(compiled.and_then(|mut world| {
+        world.bake_navmesh()?;
+        Ok(world)
+    }))
 }
 
 fn compiled_world_to_contents(compiled: CompiledWorld) -> Result<Contents, ModkitError> {

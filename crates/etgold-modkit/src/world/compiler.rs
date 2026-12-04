@@ -191,6 +191,26 @@ impl CompiledWorld {
         Ok(())
     }
 
+    /// Bake the `.egwnav` bot navigation mesh into this world (as `[world]` pack builds do),
+    /// setting `manifest.navmesh_path` and adding `maps/<name>.egwnav` to [`Self::extra_files`].
+    /// Built-in worlds call this before packaging so bots path-find instead of walking straight
+    /// lines into walls. A world with no terrain and no collision is left unchanged.
+    pub fn bake_navmesh(&mut self) -> Result<(), String> {
+        if self.manifest.tiles.is_empty() && self.manifest.collision_brushes.is_empty() {
+            return Ok(());
+        }
+        let (path, bytes) = crate::navmesh::bake_nav_for_compiled_world(
+            &mut self.manifest,
+            &self.heightfield_files,
+            &crate::navmesh::NavBakeConfig::default(),
+        )
+        .map_err(|e| format!("bake navmesh: {e}"))?;
+        self.extra_files
+            .retain(|(existing, _)| !existing.eq_ignore_ascii_case(&path));
+        self.extra_files.push((path, bytes));
+        self.refresh_manifest_toml()
+    }
+
     /// The manifest files to ship, serialized from [`Self::manifest`]: `maps/<name>.egw` (TOML)
     /// and, when the world has instances or collision brushes, the binary
     /// `maps/<name>.egwbin` sidecar holding them.
@@ -786,7 +806,8 @@ pub fn build_builtin_world(
         _ => return None,
     };
     Some(
-        compiled.map_err(ModkitError::Content).and_then(|world| {
+        compiled.map_err(ModkitError::Content).and_then(|mut world| {
+            world.bake_navmesh().map_err(ModkitError::Content)?;
             write_compiled_world_pk3(&world, &out_dir.join(format!("{name}.pk3")))
         }),
     )
