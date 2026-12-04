@@ -162,6 +162,20 @@ pub(crate) fn register_core_render_shaders(app: &mut App) {
             compose: visual_lab::foliage_sway_shader_source_with_body,
         },
     );
+    // GPU water surface waves vertex stage (#95), sharing `q3_enhanced.wgsl`'s uniform structs.
+    shader_reload::register_composed_shader(
+        app,
+        &visual_lab::Q3_WATER_WAVES_SHADER_HANDLE,
+        shader_reload::ComposedShaderSpec {
+            primary_file_name: "q3_water_waves.wgsl",
+            dependency_file_name: "q3_enhanced.wgsl",
+            embedded_path: "embedded://etgold_client/q3_water_waves.wesl",
+            kind: shader_reload::ShaderKind::Wesl,
+            embedded_primary: visual_lab::Q3_WATER_WAVES_SHADER_BODY,
+            embedded_dependency: Q3_ENHANCED_SHADER_SOURCE,
+            compose: visual_lab::water_waves_shader_source_with_body,
+        },
+    );
     shader_reload::register_embedded_shader(
         app,
         &sky::Q3_SKY_SHADER_HANDLE,

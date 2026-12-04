@@ -63,4 +63,8 @@ pub use lights::{MAX_DYNAMIC_SHADOW_LIGHTS, update_visual_lab_lights_system};
 pub use materials::sync_visual_lab_materials_system;
 pub use ray_tracing::sync_ray_tracing_capability_system;
 pub use tinted_glass::{TintedGlassProjections, update_tinted_glass_shadows_system};
-pub use water_waves::update_water_waves_system;
+pub(crate) use water_waves::Q3_WATER_WAVES_SHADER_BODY;
+pub use water_waves::{
+    ATTRIBUTE_WATER_WAVE_DAMPING, Q3_WATER_WAVES_SHADER_HANDLE, update_water_waves_system,
+    water_waves_shader_source_with_body, water_waves_vertex_attribute,
+};

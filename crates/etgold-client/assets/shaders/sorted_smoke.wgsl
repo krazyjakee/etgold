@@ -2,13 +2,16 @@
 // CPU side: `vfx/sorted_smoke.rs`).
 //
 // Drawn back-to-front per frame by camera view-Z so overlapping high-contrast volumetric flipbook
-// puffs never suffer `bevy_hanabi`'s per-frame `atomicAdd` draw-order flicker. Supports:
+// puffs never suffer `bevy_hanabi`'s per-frame `atomicAdd` draw-order flicker. Uses a static
+// GPU-only quad mesh encoding `(particle_idx, corner_x, corner_y)` in `vertex.position` and pulls
+// compact 48-byte per-particle records from a read-only storage buffer (`smoke_buffer`), avoiding
+// per-frame full-mesh CPU rebuilds and re-interleaving (#95). Supports:
 //   - view-aligned rotated billboard expansion per camera (`view.world_from_view`),
-//   - smooth inter-frame flipbook cross-fading (`uv_b.x` continuous frame position),
+//   - smooth inter-frame flipbook cross-fading (`frame_and_soft.x` continuous frame position),
 //   - optional Visual Lab `#200` soft scene-depth fade (`scene_depth_texture`, `R16Float`).
 
 import bevy_pbr::render::{
-    forward_io::{Vertex, VertexOutput, decompress_vertex},
+    forward_io::{Vertex, decompress_vertex},
     mesh_view_bindings::view,
     view_transformations::position_world_to_clip,
 };
@@ -19,6 +22,28 @@ struct SortedSmokeUniform {
     grid: vec4<f32>,
     // x = soft_depth_enabled (0.0 or 1.0), y = soft_depth_scale (16384.0), z = unused, w = unused
     soft: vec4<f32>,
+};
+
+struct SortedSmokeParticle {
+    // xyz = world-space centre, w = half_size
+    pos_half: vec4<f32>,
+    // x = roll_radians, y = continuous flipbook frame, z = soft_fade_dist, w = unused
+    anim: vec4<f32>,
+    // linear RGBA particle tint * lighting * lifetime alpha
+    color: vec4<f32>,
+};
+
+struct SortedSmokeParticleBuffer {
+    // x = active_count, y/z/w = reserved
+    meta: vec4<f32>,
+    particles: array<SortedSmokeParticle>,
+};
+
+struct SmokeVertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) frame_and_soft: vec2<f32>,
+    @location(2) color: vec4<f32>,
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0)
@@ -33,32 +58,45 @@ var atlas_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3)
 var scene_depth_texture: texture_2d<f32>;
 
+@group(constants::MATERIAL_BIND_GROUP) @binding(4)
+var<storage, read> smoke_buffer: SortedSmokeParticleBuffer;
+
 @vertex
-fn vertex(vertex_in: Vertex) -> VertexOutput {
-    var out: VertexOutput;
+fn vertex(vertex_in: Vertex) -> SmokeVertexOutput {
+    var out: SmokeVertexOutput;
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
 
-    // `vertex.position` holds the particle's world-space centre; `vertex.normal` packs
-    // `(corner_x * half_size, corner_y * half_size, roll_radians)`.
+    // Static quad mesh encodes `(particle_idx, corner_x, corner_y)` in `vertex.position`
+    // (`corner` in `{-1, +1}^2`, CCW: BL, BR, TR, TL).
+    let particle_idx = u32(max(round(vertex.position.x), 0.0));
+    let active_count = min(
+        u32(max(round(smoke_buffer.meta.x), 0.0)),
+        arrayLength(&smoke_buffer.particles),
+    );
+    if particle_idx >= active_count {
+        out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        out.uv = vec2<f32>(0.0);
+        out.frame_and_soft = vec2<f32>(0.0);
+        out.color = vec4<f32>(0.0);
+        return out;
+    }
+
+    let p = smoke_buffer.particles[particle_idx];
+    let corner = vertex.position.yz;
+    let offset = corner * p.pos_half.w;
+
     let cam_right = view.world_from_view[0].xyz;
     let cam_up = view.world_from_view[1].xyz;
-    let c = cos(vertex.normal.z);
-    let s = sin(vertex.normal.z);
-    let rx = vertex.normal.x * c - vertex.normal.y * s;
-    let ry = vertex.normal.x * s + vertex.normal.y * c;
-    let world_pos = vertex.position + cam_right * rx + cam_up * ry;
+    let c = cos(p.anim.x);
+    let s = sin(p.anim.x);
+    let rx = offset.x * c - offset.y * s;
+    let ry = offset.x * s + offset.y * c;
+    let world_pos = p.pos_half.xyz + cam_right * rx + cam_up * ry;
 
-    out.world_position = vec4<f32>(world_pos, 1.0);
     out.position = position_world_to_clip(world_pos);
-    out.world_normal = vec3<f32>(0.0, 0.0, 1.0);
-@if(VERTEX_UVS_A)
-    out.uv = vertex.uv;
-@if(VERTEX_UVS_B)
-    out.uv_b = vertex.uv_b;
-@if(VERTEX_COLORS)
-    out.color = vertex.color;
-@if(VERTEX_OUTPUT_INSTANCE_INDEX)
-    out.instance_index = vertex_in.instance_index;
+    out.uv = vec2<f32>(corner.x * 0.5 + 0.5, 0.5 - corner.y * 0.5);
+    out.frame_and_soft = p.anim.yz;
+    out.color = p.color;
     return out;
 }
 
@@ -72,14 +110,14 @@ fn flipbook_uv(local_uv: vec2<f32>, frame_index: u32, cols: u32, inv_grid: vec2<
 }
 
 @fragment
-fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fragment(in: SmokeVertexOutput) -> @location(0) vec4<f32> {
     let cols = max(u32(smoke.grid.x), 1u);
     let rows = max(u32(smoke.grid.y), 1u);
     let frame_count = max(u32(smoke.grid.z), 1u);
     let inv_grid = vec2<f32>(1.0 / f32(cols), 1.0 / f32(rows));
 
-    // `in.uv_b.x` = continuous frame position, `in.uv_b.y` = per-particle soft depth fade distance.
-    let raw_frame = max(in.uv_b.x, 0.0);
+    // `in.frame_and_soft.x` = continuous frame position, `in.frame_and_soft.y` = soft fade distance.
+    let raw_frame = max(in.frame_and_soft.x, 0.0);
     let frame_a_i = u32(floor(raw_frame)) % frame_count;
     let frac = fract(raw_frame);
     let frame_b_i = select(
@@ -100,7 +138,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     if smoke.soft.x > 0.5 {
-        let fade_dist = max(in.uv_b.y, 1e-3);
+        let fade_dist = max(in.frame_and_soft.y, 1e-3);
         let sd_dims = vec2<i32>(textureDimensions(scene_depth_texture));
         let sd_uv = clamp(
             (in.position.xy - view.viewport.xy) / max(view.viewport.zw, vec2<f32>(1.0)),
