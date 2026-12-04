@@ -796,6 +796,141 @@ fn etmain_always_replays_from_the_snapshot() {
 }
 
 #[test]
+fn etmain_incremental_prediction_replays_only_new_cmds_between_snapshots() {
+    let cm = ClipMap::empty();
+    let cfg = PmoveConfig {
+        game: GameProfile::Etmain,
+        pmove_fixed: true,
+        pmove_msec: 8,
+        ..PmoveConfig::default()
+    };
+    let frame = |physics_time, cg_time| PredictionFrame {
+        physics_time,
+        cg_time,
+        entities: &[],
+    };
+    let move_cmd = |tick: i32| {
+        let mut cmd = UserCmd {
+            server_time: 1000 + tick * 8,
+            forward_move: 127,
+            right_move: if tick <= 3 { 64 } else { -64 },
+            buttons: Buttons::SPRINT.bits() as u8,
+            ..UserCmd::default()
+        };
+        cmd.set_view_angles(0.0, tick as f32 * 3.0, 0.0);
+        cmd
+    };
+
+    let mut opt = PredictionState::new(cfg);
+    opt.config.optimize_prediction = true;
+    let mut full = PredictionState::new(cfg);
+    full.config.optimize_prediction = false;
+
+    let snap0 = standing_player_state(Vec3::new(0.0, 0.0, 500.0), 1000);
+    for tick in 1..=5 {
+        let cmd = move_cmd(tick);
+        opt.record_usercmd(cmd);
+        full.record_usercmd(cmd);
+    }
+
+    // First pass on snap0: full replay of all 5 commands.
+    let ps_opt = opt.predict(&snap0, &frame(1000, 1040), &cm, &[]).clone();
+    let ps_full = full.predict(&snap0, &frame(1000, 1040), &cm, &[]).clone();
+    assert_eq!(opt.stats.num_predicted, 5);
+    assert_eq!(opt.stats.num_played_back, 0);
+    assert_eq!(ps_opt, ps_full);
+
+    // Same snapshot, intermediate render frame with 0 new commands: 0 pmove calls.
+    let ps_opt = opt.predict(&snap0, &frame(1000, 1044), &cm, &[]).clone();
+    let ps_full = full.predict(&snap0, &frame(1000, 1044), &cm, &[]).clone();
+    assert_eq!(opt.stats.num_predicted, 0);
+    assert_eq!(opt.stats.num_played_back, 5);
+    assert_eq!(full.stats.num_predicted, 5);
+    assert_eq!(ps_opt, ps_full);
+    assert_eq!(
+        opt.predicted_pmove_state().ext.sprint_time,
+        full.predicted_pmove_state().ext.sprint_time
+    );
+
+    // Same snapshot, 2 new commands added: replays only the 2 new commands.
+    for tick in 6..=7 {
+        let cmd = move_cmd(tick);
+        opt.record_usercmd(cmd);
+        full.record_usercmd(cmd);
+    }
+    let ps_opt = opt.predict(&snap0, &frame(1000, 1056), &cm, &[]).clone();
+    let ps_full = full.predict(&snap0, &frame(1000, 1056), &cm, &[]).clone();
+    assert_eq!(opt.stats.num_predicted, 2);
+    assert_eq!(opt.stats.num_played_back, 5);
+    assert_eq!(ps_opt, ps_full);
+
+    // New authoritative snapshot acknowledging t = 1024 (tick 3) with a 0.05-unit server nudge:
+    // etmain always replays from the new snapshot (4 remaining commands), never masking it.
+    let mut server_pm = player_state_to_pmove(&snap0);
+    for tick in 1..=3 {
+        pmove(&mut server_pm, &usercmd_to_pmove_input(&move_cmd(tick)), &cm, &cfg);
+    }
+    let mut snap1 = snap0;
+    apply_pmove_to_player_state(&server_pm, &mut snap1);
+    snap1.origin.x += 0.05;
+
+    let ps_opt = opt.predict(&snap1, &frame(1050, 1060), &cm, &[]).clone();
+    let ps_full = full.predict(&snap1, &frame(1050, 1060), &cm, &[]).clone();
+    assert_eq!(opt.stats.num_predicted, 4);
+    assert_eq!(opt.stats.num_played_back, 0);
+    assert_eq!(ps_opt, ps_full);
+
+    // Subsequent render frame on snap1 hits the incremental cache again.
+    let ps_opt = opt.predict(&snap1, &frame(1050, 1064), &cm, &[]).clone();
+    let ps_full = full.predict(&snap1, &frame(1050, 1064), &cm, &[]).clone();
+    assert_eq!(opt.stats.num_predicted, 0);
+    assert_eq!(opt.stats.num_played_back, 4);
+    assert_eq!(ps_opt, ps_full);
+
+    // `cg_optimizePrediction 0` disables incremental replay immediately.
+    opt.config.optimize_prediction = false;
+    let ps_opt = opt.predict(&snap1, &frame(1050, 1068), &cm, &[]).clone();
+    assert_eq!(opt.stats.num_predicted, 4);
+    assert_eq!(opt.stats.num_played_back, 0);
+    assert_eq!(ps_opt, ps_full);
+
+    // Re-enabling rebuilds cleanly on the first pass and caches on the next.
+    opt.config.optimize_prediction = true;
+    opt.predict(&snap1, &frame(1050, 1072), &cm, &[]);
+    assert_eq!(opt.stats.num_predicted, 4);
+    opt.predict(&snap1, &frame(1050, 1076), &cm, &[]);
+    assert_eq!(opt.stats.num_predicted, 0);
+    assert_eq!(opt.stats.num_played_back, 4);
+}
+
+#[test]
+fn unacked_cmds_into_preserves_order_and_handles_ring_wrap() {
+    let mut pred = PredictionState::default();
+    let mut buf = [UserCmd::default(); CMD_BACKUP];
+    assert!(pred.unacked_cmds_into(1000, &mut buf).is_empty());
+
+    // Push 80 commands (wrapping the 64-slot ring buffer).
+    for tick in 1..=80 {
+        pred.record_usercmd(UserCmd {
+            server_time: 1000 + tick * 8,
+            ..UserCmd::default()
+        });
+    }
+
+    // All 64 buffered commands are newer than 1000 -> returns oldest-first 17..=80.
+    let all = pred.unacked_cmds_into(1000, &mut buf);
+    assert_eq!(all.len(), CMD_BACKUP);
+    assert_eq!(all.first().expect("first").server_time, 1000 + 17 * 8);
+    assert_eq!(all.last().expect("last").server_time, 1000 + 80 * 8);
+
+    // Filtering after tick 70 returns only ticks 71..=80.
+    let tail = pred.unacked_cmds_into(1000 + 70 * 8, &mut buf);
+    assert_eq!(tail.len(), 10);
+    assert_eq!(tail[0].server_time, 1000 + 71 * 8);
+    assert_eq!(tail[9].server_time, 1000 + 80 * 8);
+}
+
+#[test]
 fn optimize_prediction_reuses_saved_states_across_animation_changes() {
     let cm = ClipMap::empty();
     let mut predictor = PredictionState::new(PmoveConfig::default());
