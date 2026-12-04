@@ -199,6 +199,20 @@ impl VisualLabFoliageSway {
         Some((Self { rest_bounds }, weights))
     }
 
+    /// Sway marker for a mesh that already carries [`ATTRIBUTE_FOLIAGE_SWAY_WEIGHT`] (such as an
+    /// instanced `.glb` foliage / canopy prop), reading its rest bounds from `ATTRIBUTE_POSITION`.
+    #[must_use]
+    pub fn from_mesh(mesh: &Mesh) -> Option<Self> {
+        mesh.attribute(ATTRIBUTE_FOLIAGE_SWAY_WEIGHT)?;
+        let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3()?;
+        let first = Vec3::from_array(*positions.first()?);
+        let rest_bounds = positions
+            .iter()
+            .map(|p| Vec3::from_array(*p))
+            .fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p)));
+        Some(Self { rest_bounds })
+    }
+
     /// Conservative mesh-space bounds covering every swayed pose: the rest bounds padded by
     /// [`FOLIAGE_SWAY_MAX_OFFSET`] (insert together with `NoAutoAabb`).
     #[must_use]

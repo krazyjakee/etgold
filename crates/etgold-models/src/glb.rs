@@ -240,6 +240,9 @@ pub struct GlbPrimitive {
     pub normals: Vec<Vec3>,
     /// Texture coordinates of the base-colour texture's set (zeros when absent).
     pub uvs: Vec<Vec2>,
+    /// Optional linear RGBA vertex colours from `COLOR_0` (one per vertex when present; for
+    /// ETGold foliage/canopy props, channel `0` carries the `[0, 1]` GPU wind-sway weight).
+    pub colors: Option<Vec<[f32; 4]>>,
     /// Counter-clockwise triangle list, every index `< positions.len()`.
     pub indices: Vec<u32>,
 }
@@ -746,6 +749,29 @@ fn read_primitive(
             ));
         }
     }
+    if let Some(colors) = primitive.get(&Semantic::Colors(0)) {
+        let dims = colors.dimensions();
+        if !matches!(dims, Dimensions::Vec3 | Dimensions::Vec4) {
+            return Err(malformed(
+                "COLOR_0",
+                format!("unexpected dimensions {dims:?}"),
+            ));
+        }
+        let n = check_accessor(
+            &colors,
+            blob,
+            "COLOR_0",
+            dims,
+            &[DataType::F32, DataType::U8, DataType::U16],
+            limits.max_vertices,
+        )?;
+        if n != count {
+            return Err(malformed(
+                "COLOR_0",
+                format!("{n} colors for {count} vertices"),
+            ));
+        }
+    }
     if let Some(indices) = primitive.indices() {
         check_accessor(
             &indices,
@@ -771,6 +797,8 @@ fn read_primitive(
         || vec![Vec2::ZERO; count],
         |t| t.into_f32().map(Vec2::from).collect(),
     );
+    let colors: Option<Vec<[f32; 4]>> =
+        reader.read_colors(0).map(|c| c.into_rgba_f32().collect());
     let mut indices: Vec<u32> = match reader.read_indices() {
         Some(it) => it.into_u32().collect(),
         None => (0..count as u32).collect(),
@@ -779,6 +807,7 @@ fn read_primitive(
     if positions.len() != count
         || normals.as_ref().is_some_and(|n| n.len() != count)
         || uvs.len() != count
+        || colors.as_ref().is_some_and(|c| c.len() != count)
     {
         return Err(malformed("primitive", "attribute counts disagree"));
     }
@@ -791,6 +820,10 @@ fn read_primitive(
     if positions.iter().any(|p| !p.is_finite())
         || normals.iter().flatten().any(|n| !n.is_finite())
         || uvs.iter().any(|t| !t.is_finite())
+        || colors
+            .iter()
+            .flatten()
+            .any(|c| c.iter().any(|v| !v.is_finite()))
     {
         return Err(malformed("primitive", "non-finite vertex attribute"));
     }
@@ -831,6 +864,7 @@ fn read_primitive(
         positions,
         normals,
         uvs,
+        colors,
         indices,
     })
 }

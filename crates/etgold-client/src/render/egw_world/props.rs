@@ -443,6 +443,7 @@ mod tests {
             ],
             normals: vec![Vec3::Z; 3],
             uvs: vec![Vec2::ZERO; 3],
+            colors: None,
             indices: vec![0, 1, 2],
         }
     }

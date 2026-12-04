@@ -56,10 +56,12 @@ const FOLIAGE_SWAY_CYCLES_2: f32 = 2767.0 / 3600.0;
 // Vertices at or below this weight are anchored (`FOLIAGE_SWAY_MIN_WEIGHT`).
 const FOLIAGE_SWAY_MIN_WEIGHT: f32 = 1e-4;
 
-// Mesh-space wind displacement of a vertex at rest position `rest` with sway weight `weight`
-// (`0` = anchored base, `1` = free tip). `exp_wind.xz` holds the horizontal sway vector
-// (wind direction times amplitude in Quake units).
-fn q3_foliage_sway_offset(rest: vec3<f32>, weight: f32, instance_index: u32) -> vec3<f32> {
+// World-space wind displacement of a vertex at world rest position `world_rest` with sway weight
+// `weight` (`0` = anchored base, `1` = free tip). `exp_wind.xz` holds the horizontal sway vector
+// (wind direction times amplitude in Quake units). Evaluating in world space keeps BSP world
+// batches identical (`world_from_local` is identity) while giving instanced `.glb` foliage props
+// distinct per-instance gust phases and a consistent world wind direction regardless of yaw.
+fn q3_foliage_sway_offset(world_rest: vec3<f32>, weight: f32, instance_index: u32) -> vec3<f32> {
 @if(BINDLESS)
     let q3_slot = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
 @if(BINDLESS)
@@ -77,7 +79,7 @@ fn q3_foliage_sway_offset(rest: vec3<f32>, weight: f32, instance_index: u32) -> 
     let sway = (*q3).exp_wind.xz;
     let phase_1 = fract(time_sec * FOLIAGE_SWAY_CYCLES_1) * FOLIAGE_SWAY_TAU;
     let phase_2 = fract(time_sec * FOLIAGE_SWAY_CYCLES_2) * FOLIAGE_SWAY_TAU;
-    let spatial = rest.x * 0.025 + rest.z * 0.021;
+    let spatial = world_rest.x * 0.025 + world_rest.z * 0.021;
     let gust = sin(spatial + phase_1) * 0.7 + sin(spatial * 2.3 + phase_2 + 1.1) * 0.3;
     let shift = gust * weight;
     return vec3<f32>(sway.x * shift, -abs(shift) * length(sway) * 0.12, sway.y * shift);
@@ -87,10 +89,7 @@ fn q3_foliage_sway_offset(rest: vec3<f32>, weight: f32, instance_index: u32) -> 
 @vertex
 fn vertex(vertex_in: Vertex, @location(8) sway_weight: f32) -> VertexOutput {
     var out: VertexOutput;
-    var vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
-    vertex.position +=
-        q3_foliage_sway_offset(vertex.position, sway_weight, vertex_in.instance_index);
-
+    let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
 
 @if(VERTEX_NORMALS)
@@ -99,13 +98,18 @@ fn vertex(vertex_in: Vertex, @location(8) sway_weight: f32) -> VertexOutput {
         vertex_in.instance_index
     );
 
-@if(VERTEX_POSITIONS)
-    out.world_position = mesh_functions::mesh_position_local_to_world(
+@if(VERTEX_POSITIONS) {
+    var world_pos = mesh_functions::mesh_position_local_to_world(
         world_from_local,
         vec4<f32>(vertex.position, 1.0)
     );
-@if(VERTEX_POSITIONS)
+    world_pos += vec4<f32>(
+        q3_foliage_sway_offset(world_pos.xyz, sway_weight, vertex_in.instance_index),
+        0.0
+    );
+    out.world_position = world_pos;
     out.position = position_world_to_clip(out.world_position.xyz);
+}
 
 @if(VERTEX_UVS_A)
     out.uv = vertex.uv;
@@ -136,16 +140,18 @@ fn vertex(vertex_in: Vertex, @location(8) sway_weight: f32) -> VertexOutput {
 @vertex
 fn vertex(vertex_in: Vertex, @location(8) sway_weight: f32) -> VertexOutput {
     var out: VertexOutput;
-    var vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
-    vertex.position +=
-        q3_foliage_sway_offset(vertex.position, sway_weight, vertex_in.instance_index);
-
+    let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
 
-    out.world_position = mesh_functions::mesh_position_local_to_world(
+    var world_pos = mesh_functions::mesh_position_local_to_world(
         world_from_local,
         vec4<f32>(vertex.position, 1.0)
     );
+    let sway_offset =
+        q3_foliage_sway_offset(world_pos.xyz, sway_weight, vertex_in.instance_index);
+    world_pos += vec4<f32>(sway_offset, 0.0);
+
+    out.world_position = world_pos;
     out.position = position_world_to_clip(out.world_position.xyz);
 @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
     out.unclipped_depth = out.position.z;
@@ -181,7 +187,7 @@ fn vertex(vertex_in: Vertex, @location(8) sway_weight: f32) -> VertexOutput {
     out.previous_world_position = mesh_functions::mesh_position_local_to_world(
         prev_model,
         vec4<f32>(vertex.position, 1.0)
-    );
+    ) + vec4<f32>(sway_offset, 0.0);
 }
 
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)

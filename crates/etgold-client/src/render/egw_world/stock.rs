@@ -116,17 +116,19 @@ pub fn spawn_part(
     mesh: &Handle<Mesh>,
     material: &ModelMaterial,
 ) {
-    spawn_part_with_options(parent, mesh, material, true, None);
+    spawn_part_with_options(parent, mesh, material, true, None, None);
 }
 
-/// Spawn one mesh part under `parent` with optional shadow-caster suppression and
-/// [`bevy::camera::visibility::VisibilityRange`] dithered LOD cross-fading (#139).
+/// Spawn one mesh part under `parent` with optional shadow-caster suppression,
+/// [`bevy::camera::visibility::VisibilityRange`] dithered LOD cross-fading (#139), and padded
+/// wind-sway culling bounds when the mesh carries `ATTRIBUTE_FOLIAGE_SWAY_WEIGHT`.
 pub fn spawn_part_with_options(
     parent: &mut ChildSpawnerCommands,
     mesh: &Handle<Mesh>,
     material: &ModelMaterial,
     cast_shadows: bool,
     visibility_range: Option<&bevy::camera::visibility::VisibilityRange>,
+    sway: Option<crate::render::visual_lab::VisualLabFoliageSway>,
 ) {
     let mut ec = match material {
         ModelMaterial::Standard(h) => {
@@ -141,6 +143,9 @@ pub fn spawn_part_with_options(
     }
     if let Some(range) = visibility_range {
         ec.insert(range.clone());
+    }
+    if let Some(sway) = sway {
+        ec.insert((sway.padded_aabb(), bevy::camera::visibility::NoAutoAabb, sway));
     }
 }
 
@@ -647,6 +652,7 @@ mod tests {
                 Vec2::new(1.0, 1.0),
                 Vec2::new(0.0, 1.0),
             ],
+            colors: None,
             indices: vec![0, 1, 2, 0, 2, 3],
         }
     }
