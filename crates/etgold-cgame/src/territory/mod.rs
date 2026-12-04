@@ -7,12 +7,13 @@
 //! Wire format matches `etgold-server` over reserved Protocol 84 / `EtGoldNative` configstring
 //! slots `943..960`:
 //! - `943` ([`CS_TERRITORY_META`]): mode preset, region/link counts, tickets, scores, active front,
-//!   winner, and dominance hold progress.
+//!   winner, and dominance hold progress / duration (`hd`) / regions needed (`hn`).
 //! - `944..954` ([`CS_TERRITORY_REGIONS_BASE`]): chunked region ownership, progress, flags, bounds.
 //! - `954..958` ([`CS_TERRITORY_LINKS_BASE`]): chunked undirected adjacency links (`a-b`).
 //! - `958..960` ([`CS_TERRITORY_CAPPOINTS_BASE`]): time-based capture-point telemetry for smooth
 //!   client-side capture bar interpolation without a stream of server progress packets.
 
+mod announcer;
 mod hud_state;
 #[cfg(test)]
 mod tests;
@@ -39,6 +40,10 @@ const _: () = assert!(
     "territory configstring range must fit strictly within CS_MAX..=CS_PLAYERS_EXT"
 );
 
+pub use announcer::{
+    DOMINANCE_COUNTDOWN_MS, DOMINANCE_FINAL_WARNING_MS, TerritoryCue, TerritoryCueClock,
+    TerritoryVoice,
+};
 pub use hud_state::TerritoryHudState;
 pub use types::{
     ActiveCaptureZoneHud, CapturePointView, FireteamRallyStatus, TerritoryAnnouncement,

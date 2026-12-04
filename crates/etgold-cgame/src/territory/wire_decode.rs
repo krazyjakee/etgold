@@ -14,6 +14,8 @@ pub(super) const MAX_DECODED_REGIONS: usize = 128;
 pub(super) const MAX_DECODED_LINKS: usize = 1024;
 /// Hard upper bound on decoded capture points.
 pub(super) const MAX_DECODED_CAPPOINTS: usize = 256;
+/// Upper bound on a decoded dominance hold duration (1 hour).
+const MAX_DECODED_HOLD_DURATION_MS: i32 = 3_600_000;
 
 pub(super) struct ParsedTerritoryMeta {
     pub(super) mode: TerritoryPreset,
@@ -27,6 +29,10 @@ pub(super) struct ParsedTerritoryMeta {
     pub(super) winner: Option<Team>,
     pub(super) hold_team: Option<Team>,
     pub(super) hold_progress_pct: u8,
+    /// Dominance hold duration (`hd`, ms; `0` = unknown / disabled).
+    pub(super) hold_duration_ms: i32,
+    /// Non-HQ regions needed to start the dominance hold (`hn`; `0` = unknown / disabled).
+    pub(super) hold_regions_needed: usize,
     pub(super) rally_status: Option<FireteamRallyStatus>,
 }
 
@@ -46,6 +52,8 @@ pub(super) fn parse_meta_configstring(
     let mut winner = None;
     let mut hold_team = None;
     let mut hold_pct = 0u8;
+    let mut hold_duration_ms = 0i32;
+    let mut hold_needed = 0usize;
     let mut rally_status = prev_rally_status;
 
     for pair in value.split(';') {
@@ -77,6 +85,13 @@ pub(super) fn parse_meta_configstring(
                     hold_pct = p_str.parse::<u8>().unwrap_or(0).min(100);
                 }
             }
+            "hd" => {
+                hold_duration_ms = v
+                    .parse::<i32>()
+                    .unwrap_or(0)
+                    .clamp(0, MAX_DECODED_HOLD_DURATION_MS);
+            }
+            "hn" => hold_needed = v.parse::<usize>().unwrap_or(0).min(MAX_DECODED_REGIONS),
             "rl" => {
                 rally_status = parse_rally_status_token(v);
             }
@@ -100,6 +115,8 @@ pub(super) fn parse_meta_configstring(
         winner,
         hold_team,
         hold_progress_pct: hold_pct,
+        hold_duration_ms,
+        hold_regions_needed: hold_needed,
         rally_status,
     })
 }

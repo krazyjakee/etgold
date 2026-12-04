@@ -87,9 +87,12 @@ impl TerritoryEngine {
             .map(EntityTeam::wire_id)
             .unwrap_or(0);
         let hold_pct = self.dominance_hold_pct();
+        let (hold_duration_ms, hold_needed) = self.dominance_hold_wire();
 
+        // `hd` (hold duration ms) and `hn` (non-HQ regions needed) drive the client's dominance
+        // countdown and announcer; older clients ignore unknown keys.
         let meta = format!(
-            "v={};m={};rc={};lc={};at={};lt={};as={};ls={};af={};w={};wh={}:{}",
+            "v={};m={};rc={};lc={};at={};lt={};as={};ls={};af={};w={};wh={}:{};hd={};hn={}",
             TERRITORY_WIRE_VERSION,
             self.mode.wire_id(),
             self.regions.len(),
@@ -102,6 +105,8 @@ impl TerritoryEngine {
             winner_code,
             self.dominance_hold_team.wire_id(),
             hold_pct,
+            hold_duration_ms,
+            hold_needed,
         );
         out.push((CS_TERRITORY_META, meta));
 

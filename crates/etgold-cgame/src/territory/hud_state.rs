@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use glam::Vec3;
 
+use super::announcer::{TerritoryCue, TerritoryCueClock, TerritoryCueInput, TerritoryCueTracker};
 use super::types::{
     ActiveCaptureZoneHud, CapturePointView, FireteamRallyStatus, TerritoryAnnouncement,
     TerritoryAnnouncementKind, TerritoryLinkView, TerritoryMapOverlay, TerritoryMapOverlayRef,
@@ -43,6 +44,8 @@ pub struct TerritoryHudState {
     winner: Option<Team>,
     hold_team: Option<Team>,
     hold_progress_pct: u8,
+    hold_duration_ms: i32,
+    hold_regions_needed: usize,
     rally_status: Option<FireteamRallyStatus>,
     region_slots: [Vec<TerritoryRegionView>; MAX_TERRITORY_REGION_SLOTS],
     link_slots: [Vec<TerritoryLinkView>; MAX_TERRITORY_LINK_SLOTS],
@@ -52,6 +55,7 @@ pub struct TerritoryHudState {
     capture_points: Vec<CapturePointView>,
     prev_regions: BTreeMap<usize, PrevRegionSnapshot>,
     announcements: VecDeque<TerritoryAnnouncement>,
+    cues: TerritoryCueTracker,
 }
 
 impl Default for TerritoryHudState {
@@ -78,6 +82,8 @@ impl TerritoryHudState {
             winner: None,
             hold_team: None,
             hold_progress_pct: 0,
+            hold_duration_ms: 0,
+            hold_regions_needed: 0,
             rally_status: None,
             region_slots: std::array::from_fn(|_| Vec::new()),
             link_slots: std::array::from_fn(|_| Vec::new()),
@@ -87,6 +93,7 @@ impl TerritoryHudState {
             capture_points: Vec::new(),
             prev_regions: BTreeMap::new(),
             announcements: VecDeque::new(),
+            cues: TerritoryCueTracker::default(),
         }
     }
 
@@ -299,6 +306,56 @@ impl TerritoryHudState {
         })
     }
 
+    /// Milliseconds left on the active dominance-hold countdown, or `None` when no team holds
+    /// the threshold or the server does not advertise the hold duration (`hd`).
+    #[must_use]
+    pub fn dominance_hold_remaining_ms(&self) -> Option<i32> {
+        if !self.active
+            || self.winner.is_some()
+            || self.hold_team.is_none()
+            || self.hold_duration_ms <= 0
+        {
+            return None;
+        }
+        let left_pct = i64::from(100 - self.hold_progress_pct.min(100));
+        Some((i64::from(self.hold_duration_ms) * left_pct / 100) as i32)
+    }
+
+    /// Non-HQ regions a team must hold to start the dominance countdown (`None` if unknown).
+    #[must_use]
+    pub fn dominance_regions_needed(&self) -> Option<usize> {
+        (self.hold_regions_needed > 0).then_some(self.hold_regions_needed)
+    }
+
+    /// `true` while `team`'s own HQ region is contested (enemy pressure on its capture point).
+    #[must_use]
+    pub fn hq_under_attack(&self, team: Team) -> bool {
+        is_active_team(team)
+            && self
+                .regions
+                .iter()
+                .any(|r| r.is_hq_team == Some(team) && r.owner == team && r.contested)
+    }
+
+    /// Advance the match-deciding voice / centre-print cue tracker (dominance countdown, match
+    /// time warnings, HQ under attack) for the local team at `clock`.
+    pub fn step_cues(&mut self, clock: TerritoryCueClock) -> Vec<TerritoryCue> {
+        if !self.active {
+            return Vec::new();
+        }
+        let input = TerritoryCueInput {
+            local_team: self.local_team,
+            clock,
+            winner: self.winner,
+            hold_team: self.hold_team,
+            hold_remaining_ms: self.dominance_hold_remaining_ms(),
+            hold_duration_ms: self.hold_duration_ms,
+            hold_regions_needed: self.hold_regions_needed,
+            hq_under_attack: self.hq_under_attack(self.local_team),
+        };
+        self.cues.step(&input)
+    }
+
     /// Drain pending HUD announcement events in FIFO order.
     pub fn drain_announcements(&mut self) -> Vec<TerritoryAnnouncement> {
         self.announcements.drain(..).collect()
@@ -326,6 +383,8 @@ impl TerritoryHudState {
         self.winner = parsed.winner;
         self.hold_team = parsed.hold_team;
         self.hold_progress_pct = parsed.hold_progress_pct;
+        self.hold_duration_ms = parsed.hold_duration_ms;
+        self.hold_regions_needed = parsed.hold_regions_needed;
         self.rally_status = parsed.rally_status;
 
         if prev_winner.is_none()

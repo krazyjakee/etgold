@@ -305,15 +305,10 @@ impl TerritoryEngine {
             }
         }
 
-        if self.config.dominance_hold_fraction > 0.0
-            && self.config.dominance_hold_duration_ms > 0
-            && total_non_hq > 0
-        {
+        if self.dominance_hold_enabled() && total_non_hq > 0 {
             let prev_dom_team = self.dominance_hold_team;
             let prev_dom_pct = self.dominance_hold_pct();
-            let threshold =
-                ((total_non_hq as f32) * self.config.dominance_hold_fraction).ceil() as usize;
-            let threshold = threshold.max(1);
+            let threshold = self.dominance_regions_needed_of(total_non_hq);
             let dominant = if axis_non_hq >= threshold && axis_non_hq > allies_non_hq {
                 EntityTeam::Axis
             } else if allies_non_hq >= threshold && allies_non_hq > axis_non_hq {
@@ -483,6 +478,30 @@ impl TerritoryEngine {
         } else {
             0
         }
+    }
+
+    /// Whether the dominance-hold win condition is enabled by the config.
+    fn dominance_hold_enabled(&self) -> bool {
+        self.config.dominance_hold_fraction > 0.0 && self.config.dominance_hold_duration_ms > 0
+    }
+
+    /// Non-HQ regions a team must hold (out of `total_non_hq` active ones) to start the
+    /// dominance-hold countdown.
+    fn dominance_regions_needed_of(&self, total_non_hq: usize) -> usize {
+        (((total_non_hq as f32) * self.config.dominance_hold_fraction).ceil() as usize).max(1)
+    }
+
+    /// `(hold duration ms, regions needed)` for the HUD countdown and announcer, or `(0, 0)`
+    /// when the dominance win condition is disabled.
+    pub(super) fn dominance_hold_wire(&self) -> (i32, usize) {
+        let (_, _, total_non_hq) = self.count_non_hq_regions();
+        if !self.dominance_hold_enabled() || total_non_hq == 0 {
+            return (0, 0);
+        }
+        (
+            self.config.dominance_hold_duration_ms,
+            self.dominance_regions_needed_of(total_non_hq),
+        )
     }
 
     fn finish_match(&mut self, outcome: MatchOutcome) {
