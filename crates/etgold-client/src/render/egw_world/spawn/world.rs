@@ -344,8 +344,8 @@ pub(super) fn spawn_terrain_tiles(
     let default_terrain_mat = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         base_color_texture: Some(terrain_detail.clone()),
-        perceptual_roughness: 0.93,
-        reflectance: 0.18,
+        perceptual_roughness: terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
+        reflectance: terrain_material::EGW_TERRAIN_DEFAULT_REFLECTANCE,
         // Outward-wound border skirts allow hardware backface culling on every terrain tile.
         double_sided: false,
         cull_mode: Some(bevy::render::render_resource::Face::Back),

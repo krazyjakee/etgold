@@ -123,6 +123,7 @@ fn spawn_hlod_clusters(
     let hlod_mat = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         perceptual_roughness: 0.94,
+        reflectance: 0.08,
         ..default()
     });
     let mut hlod_clusters = 0usize;
