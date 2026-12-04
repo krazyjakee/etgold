@@ -7,7 +7,10 @@
 //!   building team construct or rebuild it with pliers (`build_time_ms` for one engineer, more
 //!   engineers are faster); the other team destroys it with dynamite (or satchels when
 //!   `satchel "1"`). Each state draws its own model (`model_built` / `model_unbuilt` /
-//!   `model_destroyed`, `.glb` or `.md3`) and `solid_boxes` collide only while it stands.
+//!   `model_destroyed`, `.glb` or `.md3`). `solid_boxes` collide while it stands; the optional
+//!   `solid_boxes_unbuilt` / `solid_boxes_destroyed` give the unbuilt construction site (marker
+//!   crates, sandbags, plank stacks: solid in stock ET) and the wreck their own collision. The
+//!   under-construction blueprint stays non-solid, as in `CG_Constructible` / `G_Constructible`.
 //!   Effects: `radar_intel`, `command_post`, `vehicle_depot` and `bridge`.
 //! - **`misc_cabinet_health` / `misc_cabinet_supply`**: health / ammo regeneration areas.
 //!
@@ -32,8 +35,9 @@ use crate::world::tokenize_entity_string;
 /// First entity slot used by objective render / collider entities: right after the `0..128`
 /// client slots and below the `misc_mg42` slots at `416..512`. (`128..` inline brush models are
 /// only linked by the classic `BuiltinClassicGameHost`, never by the Native vehicle host that
-/// runs objectives.) Each objective takes two render entities plus one per solid box, so a map
-/// like Iron Valley with six 12-box command posts needs well over 80 slots.
+/// runs objectives.) Each objective takes two render entities plus one collider per solid box of
+/// its largest state (the states share collider slots), so a map like Iron Valley with six
+/// 12-box command posts needs well over 80 slots.
 pub const OBJECTIVE_ENTITY_BASE: i32 = 128;
 /// One past the last objective entity slot (`MG42_ENTITY_BASE`).
 pub const OBJECTIVE_ENTITY_END: i32 = 416;
@@ -138,13 +142,27 @@ pub struct ObjectiveDef {
     pub model_unbuilt: String,
     /// Model drawn while destroyed (destructible).
     pub model_destroyed: String,
-    /// Local-space solid boxes `(mins, maxs)`, rotated by `yaw_deg`.
+    /// Local-space solid boxes `(mins, maxs)` of the built / intact state, rotated by `yaw_deg`.
     pub solid_boxes: Vec<(Vec3, Vec3)>,
+    /// Local-space solid boxes of the unbuilt state (`model_unbuilt`: the construction site).
+    pub solid_boxes_unbuilt: Vec<(Vec3, Vec3)>,
+    /// Local-space solid boxes of the destroyed state (`model_destroyed`: the wreck).
+    pub solid_boxes_destroyed: Vec<(Vec3, Vec3)>,
     /// Gameplay effect.
     pub effect: ObjectiveEffect,
 }
 
 impl ObjectiveDef {
+    /// Local-space solid boxes of the model drawn in `state` (the blueprint is never solid).
+    #[must_use]
+    pub fn boxes_for(&self, state: ObjectiveState) -> &[(Vec3, Vec3)] {
+        match state {
+            ObjectiveState::Built => &self.solid_boxes,
+            ObjectiveState::Unbuilt => &self.solid_boxes_unbuilt,
+            ObjectiveState::Destroyed => &self.solid_boxes_destroyed,
+        }
+    }
+
     /// Rotate a local offset by the objective yaw.
     #[must_use]
     pub fn local_to_world(&self, local: Vec3) -> Vec3 {
@@ -178,10 +196,9 @@ impl ObjectiveDef {
         pos.is_finite() && self.distance_to(pos) <= self.radius
     }
 
-    /// Conservative world-space AABB of solid box `i`.
+    /// Conservative world-space AABB of the local box `(mins, maxs)`.
     #[must_use]
-    pub fn box_world_aabb(&self, i: usize) -> Option<(Vec3, Vec3)> {
-        let &(mins, maxs) = self.solid_boxes.get(i)?;
+    pub fn box_world_aabb(&self, (mins, maxs): (Vec3, Vec3)) -> (Vec3, Vec3) {
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = Vec3::splat(f32::NEG_INFINITY);
         for corner in 0..8 {
@@ -194,7 +211,7 @@ impl ObjectiveDef {
             lo = lo.min(w);
             hi = hi.max(w);
         }
-        Some((lo, hi))
+        (lo, hi)
     }
 
     /// `true` when a world-space AABB overlaps any (oriented) solid box.
@@ -244,7 +261,8 @@ pub struct Objective {
     pub base_entity: Option<i32>,
     /// Entity number of the built model (blueprint while under construction).
     pub built_entity: Option<i32>,
-    /// Entity numbers of the solid box colliders (parallel to `def.solid_boxes`).
+    /// Entity numbers of the solid box colliders, shared by every state: box `i` of
+    /// [`ObjectiveDef::boxes_for`] the current state uses slot `i`.
     pub collider_entities: Vec<i32>,
     /// Model slots of `[built, unbuilt, destroyed]`: `1 +` index into the distinct model list
     /// (`0` = none), mapped to `CS_MODELS` indices by [`MapObjectives::set_model_cs_indices`].
@@ -262,6 +280,12 @@ impl Objective {
     #[must_use]
     pub const fn is_built(&self) -> bool {
         matches!(self.state, ObjectiveState::Built)
+    }
+
+    /// Local-space solid boxes of the current state.
+    #[must_use]
+    pub fn active_boxes(&self) -> &[(Vec3, Vec3)] {
+        self.def.boxes_for(self.state)
     }
 
     /// `true` while partially constructed.
@@ -720,6 +744,8 @@ fn parse_objective(ent: &HashMap<String, String>) -> Option<ObjectiveDef> {
         model_unbuilt: sanitize_model_path(ent.get("model_unbuilt"), &id, "model_unbuilt"),
         model_destroyed: sanitize_model_path(ent.get("model_destroyed"), &id, "model_destroyed"),
         solid_boxes: parse_boxes(ent.get("solid_boxes"), &id),
+        solid_boxes_unbuilt: parse_boxes(ent.get("solid_boxes_unbuilt"), &id),
+        solid_boxes_destroyed: parse_boxes(ent.get("solid_boxes_destroyed"), &id),
         id,
         name,
         origin,
@@ -849,7 +875,16 @@ impl MapObjectives {
             models.len() as i32
         };
         for o in &mut self.objectives {
-            let needed = 2 + o.def.solid_boxes.len() as i32;
+            let colliders = [
+                ObjectiveState::Built,
+                ObjectiveState::Unbuilt,
+                ObjectiveState::Destroyed,
+            ]
+            .map(|s| o.def.boxes_for(s).len())
+            .into_iter()
+            .max()
+            .unwrap_or(0) as i32;
+            let needed = 2 + colliders;
             if next_ent + needed > OBJECTIVE_ENTITY_END {
                 tracing::warn!(
                     objective = %o.def.id,
@@ -859,9 +894,7 @@ impl MapObjectives {
             }
             o.base_entity = Some(next_ent);
             o.built_entity = Some(next_ent + 1);
-            o.collider_entities = (0..o.def.solid_boxes.len() as i32)
-                .map(|i| next_ent + 2 + i)
-                .collect();
+            o.collider_entities = (0..colliders).map(|i| next_ent + 2 + i).collect();
             next_ent += needed;
             o.model_indices = [
                 model_index(&o.def.model_built, &mut models),
@@ -1225,11 +1258,14 @@ impl MapObjectives {
                 es.angles = angles;
                 es
             };
-            // Interest bounds of the render entities: the solid boxes, else the reach radius.
+            // Interest bounds of the render entities: the solid boxes of every state, else the
+            // reach radius.
             let (vis_mins, vis_maxs) = o
                 .def
                 .solid_boxes
                 .iter()
+                .chain(&o.def.solid_boxes_unbuilt)
+                .chain(&o.def.solid_boxes_destroyed)
                 .copied()
                 .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
                 .map_or_else(
@@ -1263,19 +1299,15 @@ impl MapObjectives {
                 }
                 out.push((es, vis_mins, vis_maxs));
             }
-            if o.is_built() {
-                for (i, &num) in o.collider_entities.iter().enumerate() {
-                    let Some(&(mins, maxs)) = o.def.solid_boxes.get(i) else {
-                        continue;
-                    };
-                    let mut es = base(num, 0);
-                    es.e_flags = EF_FAKEBMODEL;
-                    es.solid = encode_box_solid(mins, maxs);
-                    es.origin2 = mins;
-                    es.angles2 = maxs;
-                    es.density = ORIENTED_FAKEBMODEL_DENSITY;
-                    out.push((es, mins, maxs));
-                }
+            // Colliders of the drawn base / built model; the blueprint is never solid.
+            for (&num, &(mins, maxs)) in o.collider_entities.iter().zip(o.active_boxes()) {
+                let mut es = base(num, 0);
+                es.e_flags = EF_FAKEBMODEL;
+                es.solid = encode_box_solid(mins, maxs);
+                es.origin2 = mins;
+                es.angles2 = maxs;
+                es.density = ORIENTED_FAKEBMODEL_DENSITY;
+                out.push((es, mins, maxs));
             }
         }
         out

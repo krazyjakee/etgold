@@ -53,6 +53,14 @@ const COMMAND_POST_BOXES: [([f32; 3], [f32; 3]); 12] = [
     ([82.0, 64.0, 0.0], [114.0, 88.0, 48.0]),
     ([-60.0, -52.0, 0.0], [-20.0, 32.0, 32.0]),
 ];
+/// Collision of the unbuilt `command_post_unbuilt.glb` construction site (its `col_*` hulls):
+/// the supply crate stack, the sandbag pile and the plank stack. Solid like the marker crates of a
+/// stock W:ET construction site; the origin (where engineers work) stays outside every box.
+const COMMAND_POST_UNBUILT_BOXES: [([f32; 3], [f32; 3]); 3] = [
+    ([-62.0, -56.0, 0.0], [-20.0, 12.0, 54.0]),
+    ([-6.0, 24.0, -4.0], [90.0, 90.0, 26.0]),
+    ([-122.0, 46.0, 0.0], [-6.0, 100.0, 28.0]),
+];
 /// Smallest angle (radians) between two forward groups of one capture site.
 const GROUP_SEPARATION: f32 = 1.2;
 
@@ -122,8 +130,10 @@ pub(super) struct Objective {
     pub model_built: String,
     pub model_unbuilt: String,
     pub model_destroyed: String,
-    /// Local-space boxes `(mins, maxs)` rotated by the yaw.
+    /// Local-space boxes `(mins, maxs)` rotated by the yaw (built / intact state).
     pub solid_boxes: Vec<([f32; 3], [f32; 3])>,
+    /// Local-space boxes of the unbuilt construction site (`model_unbuilt`).
+    pub solid_boxes_unbuilt: Vec<([f32; 3], [f32; 3])>,
 }
 
 /// A stock sandbag pile (`sandbag1_45.md3`, ~112u long along its local X).
@@ -741,6 +751,7 @@ pub(super) fn plan(t: &Terrain, outside: &[(Vec2, f32)]) -> GameplayPlan {
             model_built: PropKind::RadarDishLarge.path(),
             model_unbuilt: String::new(),
             model_destroyed: model("radar_dish_large_destroyed"),
+            solid_boxes_unbuilt: Vec::new(),
             // From the `col_*` hulls of `radar_dish_large.glb` (Z-up). The 28u concrete plinth
             // is left out so the origin (where bots go to plant / repair) is never inside a box.
             solid_boxes: vec![
@@ -781,6 +792,7 @@ pub(super) fn plan(t: &Terrain, outside: &[(Vec2, f32)]) -> GameplayPlan {
             model_built: model("depot_fuel_pumps"),
             model_unbuilt: String::new(),
             model_destroyed: model("depot_fuel_pumps_destroyed"),
+            solid_boxes_unbuilt: Vec::new(),
             // `col_*` hulls of `depot_fuel_pumps.glb` (pumps face local -Y, towards the yard);
             // the 12u plinth stays walkable so the origin is never inside a box.
             solid_boxes: vec![
@@ -834,6 +846,7 @@ pub(super) fn plan(t: &Terrain, outside: &[(Vec2, f32)]) -> GameplayPlan {
                         model_unbuilt: model("command_post_unbuilt"),
                         model_destroyed: String::new(),
                         solid_boxes: COMMAND_POST_BOXES.to_vec(),
+                        solid_boxes_unbuilt: COMMAND_POST_UNBUILT_BOXES.to_vec(),
                     });
                     pl.reserve(p, 180.0);
                 }
@@ -1024,6 +1037,14 @@ pub(super) fn emit_entities(t: &Terrain, plan: &GameplayPlan, out: &mut String) 
             (
                 "solid_boxes",
                 o.solid_boxes
+                    .iter()
+                    .map(fmt_box)
+                    .collect::<Vec<_>>()
+                    .join(";"),
+            ),
+            (
+                "solid_boxes_unbuilt",
+                o.solid_boxes_unbuilt
                     .iter()
                     .map(fmt_box)
                     .collect::<Vec<_>>()

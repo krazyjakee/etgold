@@ -687,6 +687,7 @@ its own keys.
 | `build_time_ms` | `15000` | Build time for one engineer. Several engineers add their work together. Accepted range `250..600000`. |
 | `model_built` / `model_unbuilt` / `model_destroyed` | empty | VFS paths to `.glb` / `.gltf` / `.md3` / `.mdc` models. An empty key draws nothing in that state. "Unbuilt" covers both never-built and destroyed constructibles. `col_*` nodes in a `.glb` are not drawn. Stock pak0 models can be referenced by path. |
 | `solid_boxes` | none | `x0 y0 z0 x1 y1 z1;...` local-space boxes rotated by `angle`, up to 16 per objective. They block players, vehicles and bullets only while the objective is built or intact. The server and client prediction collide with the same oriented boxes. |
+| `solid_boxes_unbuilt` / `solid_boxes_destroyed` | none | Same format. Collision of `model_unbuilt` (the construction site: marker crates, sandbags, plank stacks, which are solid in stock W:ET) and of `model_destroyed` (the wreck), active only in that state. Keep the origin outside them so engineers can reach it. The under-construction blueprint is never solid. |
 | `effect` | `none` | See below. |
 
 **Playing them.** An engineer holding the pliers inside `radius` sees the build cursor hint

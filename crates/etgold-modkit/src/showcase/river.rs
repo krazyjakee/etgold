@@ -687,6 +687,8 @@ pub(super) fn push_assault_bridges(t: &Terrain, out: &mut String) {
         // M3b's published collision: deck slab plus both hand rails (the origin, under the
         // deck, stays outside the boxes).
         let boxes = "-300 -48 58 300 48 72;-300 42 72 300 48 110;-300 -48 72 300 -42 110";
+        // `assault_footbridge_unbuilt`'s `col_*` hulls: both 70u deck stubs and the plank stack.
+        let boxes_unbuilt = "-300 -48 58 -230 48 72;230 -48 58 300 48 72;-292 -36 72 -230 36 104";
         push_entity(
             out,
             &[
@@ -708,6 +710,7 @@ pub(super) fn push_assault_bridges(t: &Terrain, out: &mut String) {
                 ("model_unbuilt", PropKind::AssaultFootbridgeUnbuilt.path()),
                 ("model_destroyed", String::new()),
                 ("solid_boxes", boxes.to_owned()),
+                ("solid_boxes_unbuilt", boxes_unbuilt.to_owned()),
                 ("effect", "bridge".to_owned()),
             ],
         );
