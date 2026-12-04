@@ -63,7 +63,7 @@ use glam::Vec3;
 
 use self::combat::{DamageCause, FiredShot, bullet_means_of_death};
 use self::ordnance::{
-    OrdnanceState, PW_INVULNERABLE, PackKind, means_of_death as mods, ordnance_spec,
+    OrdnanceKind, OrdnanceState, PW_INVULNERABLE, PackKind, means_of_death as mods, ordnance_spec,
 };
 use crate::error::ServerError;
 use crate::game_abi::{GameEngineBridge, GameHost, HostCombatEvent, sanitized_player_name};
@@ -3389,9 +3389,42 @@ impl GameHost for NativeVehicleGameHost {
             }
         } else if cmd.eq_ignore_ascii_case("team") && engine.argc() >= 2 {
             self.handle_team_command(client_num, engine);
-        } else if cmd.eq_ignore_ascii_case("forcetapout") || cmd.eq_ignore_ascii_case("tapout") {
-            // Give up on a revive and respawn as soon as allowed (#137).
+        } else if cmd.eq_ignore_ascii_case("forcetapout")
+            || cmd.eq_ignore_ascii_case("tapout")
+            || cmd.eq_ignore_ascii_case("limbo")
+        {
+            // Give up on a revive and respawn as soon as allowed (#137, #156).
             self.tap_out(client_num, self.last_frame_time);
+        } else if cmd.eq_ignore_ascii_case("kill") {
+            let world = engine.collision_world();
+            self.kill_player(client_num, self.last_frame_time, world);
+        } else if cmd.eq_ignore_ascii_case("vsay_team") && engine.argc() >= 2 {
+            let macro_id: String = engine
+                .argv(1)
+                .chars()
+                .filter(|c| !c.is_control() && *c != '"')
+                .take(48)
+                .collect();
+            let (sender_team, sender_spec) = self
+                .players
+                .get(&client_num)
+                .map_or((EntityTeam::Neutral, false), |p| (p.team, p.spectator));
+            let line = format!("vtchat 0 {client_num} 0 {macro_id}");
+            let recipients: Vec<i32> = self
+                .players
+                .iter()
+                .filter(|(_, p)| {
+                    if sender_spec {
+                        p.spectator
+                    } else {
+                        sender_team == EntityTeam::Neutral || p.team == sender_team
+                    }
+                })
+                .map(|(&cid, _)| cid)
+                .collect();
+            for cid in recipients {
+                engine.send_server_command(cid, &line);
+            }
         } else if (cmd.eq_ignore_ascii_case("say") || cmd.eq_ignore_ascii_case("say_team"))
             && engine.argc() > 1
         {
@@ -3982,6 +4015,154 @@ impl GameHost for NativeVehicleGameHost {
         );
         self.flush_territory_events(engine);
         destroyed
+    }
+
+    fn bot_vehicle_snapshots(
+        &self,
+        is_human_client: &dyn Fn(i32) -> bool,
+    ) -> Vec<crate::bots::BotVehicleSnapshot> {
+        let now = self.last_frame_time;
+        let player_teams: HashMap<i32, EntityTeam> = self
+            .players
+            .iter()
+            .filter(|(_, p)| !p.spectator)
+            .map(|(&cid, p)| (cid, p.team))
+            .collect();
+        self.vehicles
+            .iter()
+            .map(|v| {
+                let spec = vehicle_spec(v.move_state.vehicle_type);
+                let seats = v
+                    .occupants
+                    .iter()
+                    .take(spec.seats.len())
+                    .map(|occ| {
+                        occ.map(|client_num| crate::bots::VehicleSeatOccupant {
+                            client_num,
+                            is_human: is_human_client(client_num),
+                        })
+                    })
+                    .collect();
+                let origin = v.move_state.origin;
+                let incoming_hazard = self.ordnance.strikes.iter().any(|s| {
+                    let r = s.spec.splash_radius.max(320.0);
+                    s.origin.distance_squared(origin) <= r * r
+                }) || self.ordnance.live.iter().any(|o| {
+                    matches!(
+                        o.spec.kind,
+                        OrdnanceKind::SmokeMarker | OrdnanceKind::Satchel | OrdnanceKind::Dynamite
+                    ) && o.origin.distance_squared(origin) <= 320.0 * 320.0
+                });
+                crate::bots::BotVehicleSnapshot {
+                    entity_num: v.entity_num,
+                    vehicle_type: v.move_state.vehicle_type,
+                    team: v.effective_team(&player_teams),
+                    move_state: v.move_state,
+                    health: v.health,
+                    max_health: spec.max_health,
+                    seats,
+                    main_cannon_ready: now >= v.cannon_ready_time,
+                    top_mg_heat: v.top_mg_heat.round().clamp(0.0, 255.0) as u8,
+                    top_mg_overheated: v.top_mg_overheated,
+                    incoming_hazard,
+                }
+            })
+            .collect()
+    }
+
+    fn bot_smoke_clouds(&self) -> Vec<crate::bots::SmokeCloud> {
+        let now = self.last_frame_time;
+        self.ordnance
+            .live
+            .iter()
+            .filter(|o| o.spec.kind == OrdnanceKind::SmokeBomb)
+            .filter_map(|o| {
+                let radius = o.smoke_radius(now);
+                (radius > 0).then_some(crate::bots::SmokeCloud {
+                    center: o.origin,
+                    radius: radius as f32,
+                })
+            })
+            .collect()
+    }
+
+    fn bot_world_hazards(&self) -> Vec<crate::bots::WorldHazard> {
+        let now = self.last_frame_time;
+        let mut out = Vec::with_capacity(self.ordnance.live.len() + self.ordnance.strikes.len());
+        for o in &self.ordnance.live {
+            let kind = match o.spec.kind {
+                OrdnanceKind::Grenade => crate::bots::HazardKind::LiveGrenade,
+                OrdnanceKind::SmokeMarker => crate::bots::HazardKind::AirstrikeMarker,
+                OrdnanceKind::Dynamite if o.armed => crate::bots::HazardKind::ArmedDynamite,
+                OrdnanceKind::Satchel => crate::bots::HazardKind::ArmedSatchel,
+                OrdnanceKind::Landmine if o.triggered => crate::bots::HazardKind::TriggeredLandmine,
+                _ => continue,
+            };
+            let fuse_remaining_ms = o
+                .fuse_at_ms
+                .map(|f| f.saturating_sub(now).max(0) as u32);
+            out.push(crate::bots::WorldHazard {
+                kind,
+                origin: o.origin,
+                radius: o.spec.splash_radius,
+                fuse_remaining_ms,
+            });
+        }
+        for s in &self.ordnance.strikes {
+            out.push(crate::bots::WorldHazard {
+                kind: crate::bots::HazardKind::AirstrikeMarker,
+                origin: s.origin,
+                radius: s.spec.splash_radius,
+                fuse_remaining_ms: Some(s.at_ms.saturating_sub(now).max(0) as u32),
+            });
+        }
+        out
+    }
+
+    fn bot_world_pickups(&self) -> Vec<crate::bots::WorldPickup> {
+        self.ordnance
+            .packs
+            .iter()
+            .map(|p| crate::bots::WorldPickup {
+                entity_num: p.entity_num,
+                kind: match p.kind {
+                    PackKind::Health => crate::bots::PickupKind::Medpack,
+                    PackKind::Ammo => crate::bots::PickupKind::AmmoPack,
+                },
+                origin: p.origin,
+                available: true,
+                remaining_charges: 1,
+            })
+            .collect()
+    }
+
+    fn bot_player_seat(&self, client_num: i32) -> Option<PlayerVehicleSeat> {
+        self.player_seat(client_num)
+    }
+
+    fn bot_team_active_landmines(&self, team: EntityTeam) -> usize {
+        self.ordnance
+            .live
+            .iter()
+            .filter(|o| o.spec.kind == OrdnanceKind::Landmine && o.team == team)
+            .count()
+    }
+
+    fn bot_armed_dynamite(&self) -> Vec<crate::bots::ArmedDynamite> {
+        let now = self.last_frame_time;
+        self.ordnance
+            .live
+            .iter()
+            .filter(|o| o.spec.kind == OrdnanceKind::Dynamite && o.armed)
+            .map(|o| crate::bots::ArmedDynamite {
+                goal_id: crate::bots::blackboard_goal_id(&format!("dyna:{}", o.entity_num)),
+                planter_team: crate::bots::BotTeam::from_entity_team(o.team),
+                pos: o.origin,
+                fuse_remaining_ms: o
+                    .fuse_at_ms
+                    .map_or(30_000, |f| f.saturating_sub(now).max(0) as u32),
+            })
+            .collect()
     }
 }
 

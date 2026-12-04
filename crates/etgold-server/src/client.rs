@@ -2,7 +2,7 @@
 //! history, and legacy-vs-ETGold client tracking (#49, #50).
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use etgold_cvar::InfoString;
@@ -146,6 +146,9 @@ pub struct ServerClient {
     pub score: i32,
     /// Estimated smoothed round-trip ping in milliseconds for `statusResponse` / scoreboard (#69).
     pub ping_ms: i32,
+    /// `true` for server-hosted synthetic bot slots (no UDP peer, skipped by Netchan/timeouts,
+    /// #156).
+    pub is_bot: bool,
     /// Whether at least one RTT sample has been measured into [`Self::ping_ms`].
     has_ping_sample: bool,
 }
@@ -211,8 +214,22 @@ impl ServerClient {
             last_report_at: None,
             score: 0,
             ping_ms: 0,
+            is_bot: false,
             has_ping_sample: false,
         }
+    }
+
+    /// Allocate a synthetic server-hosted bot client slot (no UDP socket, ping = `0`, #156).
+    #[must_use]
+    pub fn new_bot(client_num: usize, userinfo: InfoString, now: Instant) -> Self {
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let mut client = Self::new_connected(client_num, addr, 0, 0, userinfo, now);
+        client.is_bot = true;
+        client.state = ClientSlotState::Active;
+        client.pure_verified = true;
+        client.gamestate_sent = true;
+        client.ping_ms = 0;
+        client
     }
 
     /// Returns `true` if this client is a legacy ET 2.60b / ET:Legacy client (no `etgold` key).

@@ -1124,6 +1124,37 @@ pub trait GameHost {
     ) -> bool {
         false
     }
+    /// Export live drivable vehicle snapshots for multi-crew bot AI (#160).
+    fn bot_vehicle_snapshots(
+        &self,
+        _is_human_client: &dyn Fn(i32) -> bool,
+    ) -> Vec<crate::bots::BotVehicleSnapshot> {
+        Vec::new()
+    }
+    /// Export active `WP_SMOKE_BOMB` occlusion spheres for bot perception (#157).
+    fn bot_smoke_clouds(&self) -> Vec<crate::bots::SmokeCloud> {
+        Vec::new()
+    }
+    /// Export active explosive/strike world hazards for bot evasion (#157).
+    fn bot_world_hazards(&self) -> Vec<crate::bots::WorldHazard> {
+        Vec::new()
+    }
+    /// Export dropped health/ammo supply packs for bot sustain detours (#158).
+    fn bot_world_pickups(&self) -> Vec<crate::bots::WorldPickup> {
+        Vec::new()
+    }
+    /// Return a player's active vehicle seat binding for multi-crew bot AI (#160).
+    fn bot_player_seat(&self, _client_num: i32) -> Option<etgold_net::PlayerVehicleSeat> {
+        None
+    }
+    /// Count active landmines owned by `team` for Engineer `team_maxLandmines` capping (#158).
+    fn bot_team_active_landmines(&self, _team: EntityTeam) -> usize {
+        0
+    }
+    /// Export currently armed dynamite charges for Engineer defuse / guard AI (#158, #162).
+    fn bot_armed_dynamite(&self) -> Vec<crate::bots::ArmedDynamite> {
+        Vec::new()
+    }
 }
 
 /// Platform filename for the native ET / ET:Legacy `qagame` shared library.

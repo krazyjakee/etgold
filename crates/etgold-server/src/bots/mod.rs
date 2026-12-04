@@ -20,6 +20,7 @@ pub mod locomotion;
 pub mod objectives;
 pub mod path;
 pub mod perception;
+pub mod runtime;
 pub mod scheduler;
 pub mod squad;
 pub mod vehicles;
@@ -35,11 +36,11 @@ use etgold_net::UserCmd;
 use glam::Vec3;
 
 pub use classes::{
-    ActiveHeavyCounts, BotLoadoutSelection, ClassAction, CovertOpsBrain, CovertOpsTickInput,
-    DynamitePhase, EnemyCorpseInfo, EnemyDynamiteInfo, EngineerBrain, EngineerTickInput,
-    FieldOpsBrain, FieldOpsTickInput, FireSupportTarget, LandmineOpportunity, MedicAllyInfo,
-    MedicBrain, MedicTickInput, PlantObjectiveInfo, RepairTargetInfo, SatchelPhase, SoldierBrain,
-    SoldierTickInput, TeamRosterCounts, TeamWeaponLimits, choose_balanced_class,
+    ActiveHeavyCounts, AmmoAllyInfo, BotLoadoutSelection, ClassAction, CovertOpsBrain,
+    CovertOpsTickInput, DynamitePhase, EnemyCorpseInfo, EnemyDynamiteInfo, EngineerBrain,
+    EngineerTickInput, FieldOpsBrain, FieldOpsTickInput, FireSupportTarget, LandmineOpportunity,
+    MedicAllyInfo, MedicBrain, MedicTickInput, PlantObjectiveInfo, RepairTargetInfo, SatchelPhase,
+    SoldierBrain, SoldierTickInput, TeamRosterCounts, TeamWeaponLimits, choose_balanced_class,
     select_bot_loadout,
 };
 pub use classic_modes::{
@@ -91,6 +92,10 @@ pub use perception::{
     TARGET_MEMORY_MS, VisibleCandidate, WorldHazard, ZOOMED_FOV_DEG, ZOOMED_VIEW_RANGE,
     blocked_by_smoke, disguise_detection_probability, evaluate_hazard_avoidance,
     segment_intersects_sphere,
+};
+pub use runtime::{
+    BotFillMode, BotPlayerObservation, BotRuntime, BotStepAction, BotTickBatch, BotWorldContext,
+    load_classic_bot_hints_from_vfs, load_navmesh_from_vfs,
 };
 pub use scheduler::{
     BotBudgetConfig, BotDebugConfig, BotScheduler, BotSpatialGrid, BotTickPlan, BotTickTelemetry,
