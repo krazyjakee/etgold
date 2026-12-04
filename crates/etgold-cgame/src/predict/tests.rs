@@ -1257,12 +1257,14 @@ fn cached_mover_mask_tracks_native_bmodel_entities_at_or_above_1024() {
     let dynamic = [
         DynamicEntityCollider::TempBox {
             entity_num: 4095,
+            origin: Vec3::ZERO,
             mins: Vec3::splat(-16.0),
             maxs: Vec3::splat(16.0),
             contents: 1,
         },
         DynamicEntityCollider::TempBox {
             entity_num: 4096,
+            origin: Vec3::ZERO,
             mins: Vec3::splat(-16.0),
             maxs: Vec3::splat(16.0),
             contents: 1,

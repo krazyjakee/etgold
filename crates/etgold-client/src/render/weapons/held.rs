@@ -652,7 +652,7 @@ pub fn update_held_weapons_system(
             Some(h) => h,
             None => &mut fresh,
         };
-        let rig_visible = inh_vis.is_none_or(InheritedVisibility::get);
+        let rig_visible = inh_vis.is_none_or(|v| v.get());
         let weapon_or_team_changed = held.weapon != state.weapon || held.team != state.team;
         let dynamic_shader = weapon_has_dynamic_custom_shader(state.weapon);
 

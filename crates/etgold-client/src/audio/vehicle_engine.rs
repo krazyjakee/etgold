@@ -647,6 +647,7 @@ pub fn update_vehicle_engine_audio(
             .unwrap_or(obs.origin_et);
         let hull_yaw = interp.map(|e| e.angles.y).filter(|y| y.is_finite());
 
+        let is_move_hint = obs.spec.is_move_hint;
         samples.push(FrameVehicleSample {
             key: VehicleAudioKey::Classic(ent_num),
             is_classic: true,
@@ -659,7 +660,7 @@ pub fn update_vehicle_engine_audio(
             vel_z: None,
             active_demand: true,
             destroyed: false,
-            server_move_hint: Some(obs.spec.is_move_hint),
+            server_move_hint: Some(is_move_hint),
             volume_scale: obs.volume,
             range: effective_range(obs.range),
             enclosed_first_person: false,

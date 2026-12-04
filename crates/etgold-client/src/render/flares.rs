@@ -1044,7 +1044,7 @@ pub fn update_flares_system(
 
     let ctx = FlareFrameCtx {
         cvars: &cvars,
-        clip: collision.clip.as_ref(),
+        clip: collision.clip.as_deref(),
         bsp,
         plumes: &plumes,
         eye_bevy,

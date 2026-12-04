@@ -376,8 +376,8 @@ pub fn pack_beam_fog_tag(lamp_alpha: f32, tip_alpha: f32) -> MeshTag {
 /// Unpacks `(lamp, tip)` global fog opacities from a [`MeshTag`] created by [`pack_beam_fog_tag`].
 #[must_use]
 pub fn unpack_beam_fog_tag(tag: MeshTag) -> (f32, f32) {
-    let lo = (tag.0 & 0xFFFF) as f32 / 65_535.0;
-    let hi = ((tag.0 >> 16) & 0xFFFF) as f32 / 65_535.0;
+    let lo = (tag.value & 0xFFFF) as f32 / 65_535.0;
+    let hi = ((tag.value >> 16) & 0xFFFF) as f32 / 65_535.0;
     (lo, hi)
 }
 
@@ -500,7 +500,7 @@ pub fn update_light_beams_system(
         };
         if let Some(mut tag) = mesh_tag {
             tag.set_if_neq(fog_tag);
-        } else if fog_tag.0 != 0 {
+        } else if fog_tag.value != 0 {
             commands.entity(entity).insert(fog_tag);
         }
 

@@ -1557,7 +1557,7 @@ mod tests {
         let (pitch, yaw) = sold
             .solve_mortar_angles(Vec3::ZERO, Vec3::new(2_000.0, 0.0, 0.0))
             .expect("valid mortar solution");
-        assert!(pitch < -25.0 && pitch >= -85.0);
+        assert!((-85.0..-25.0).contains(&pitch));
         assert!(yaw.abs() < 1.0);
     }
 

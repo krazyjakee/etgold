@@ -126,7 +126,7 @@ const NO_DATA_GRACE_FRAMES: u32 = 3;
 
 /// Returns the currently enabled client-managed texture-pack `.pk3` paths for `home_path`.
 pub(crate) fn enabled_managed_paks(home_path: &Path) -> Vec<PathBuf> {
-    crate::ui::hd_textures::enabled_paks(home_path).unwrap_or_default()
+    crate::ui::hd_textures::enabled_paks(home_path).map_or_else(Vec::new, Vec::from)
 }
 
 /// Builds a client VFS with any enabled managed texture pack.

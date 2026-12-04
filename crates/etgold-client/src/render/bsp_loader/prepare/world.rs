@@ -28,7 +28,7 @@ use crate::render::visual_lab::water_waves::{
 use crate::render::visual_lab::{ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, VisualLabFoliageSway};
 
 /// Batches worldspawn faces and builds their meshes (see [`batch_worldspawn`]).
-pub(super) fn prepare_world(
+pub(in crate::render::bsp_loader) fn prepare_world(
     ctx: &BatchContext,
     face_clusters: &[BTreeSet<i32>],
     foliage_scale: f32,

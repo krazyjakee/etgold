@@ -172,20 +172,26 @@ pub(super) fn sort_cached_rows(
 ) {
     let ascending = browser.sort_ascending;
     let order = |ord: std::cmp::Ordering| if ascending { ord } else { ord.reverse() };
-    let entry_of = |row: &CachedRow| -> &ServerEntry {
+    fn entry_of<'a>(row: &'a CachedRow, browser: &'a ServerBrowserState) -> &'a ServerEntry {
         match row {
             CachedRow::Live(idx) => &browser.servers[*idx],
             CachedRow::Placeholder(p) => &p.entry,
         }
-    };
+    }
     let has_meta = browser.search_meta_synced();
     match browser.sort_by {
         ServerSortColumn::Ping => {
-            rows.sort_by(|a, b| order(entry_of(a).ping_ms.cmp(&entry_of(b).ping_ms)));
+            rows.sort_by(|a, b| {
+                order(
+                    entry_of(a, browser)
+                        .ping_ms
+                        .cmp(&entry_of(b, browser).ping_ms),
+                )
+            });
         }
         ServerSortColumn::Players => rows.sort_by(|a, b| {
-            let ea = entry_of(a);
-            let eb = entry_of(b);
+            let ea = entry_of(a, browser);
+            let eb = entry_of(b, browser);
             order(
                 ea.human_players
                     .cmp(&eb.human_players)
@@ -194,13 +200,13 @@ pub(super) fn sort_cached_rows(
         }),
         ServerSortColumn::Name => {
             if has_meta {
-                let name_key = |row: &CachedRow| -> &str {
+                fn name_key<'a>(row: &'a CachedRow, browser: &'a ServerBrowserState) -> &'a str {
                     match row {
                         CachedRow::Live(idx) => browser.search_meta[*idx].hostname_lower.as_str(),
                         CachedRow::Placeholder(p) => p.hostname_lower.as_str(),
                     }
-                };
-                rows.sort_by(|a, b| order(name_key(a).cmp(name_key(b))));
+                }
+                rows.sort_by(|a, b| order(name_key(a, browser).cmp(name_key(b, browser))));
             } else {
                 rows.sort_by_cached_key(|row| match row {
                     CachedRow::Live(idx) => {
@@ -215,36 +221,36 @@ pub(super) fn sort_cached_rows(
         }
         ServerSortColumn::Map => {
             if has_meta {
-                let map_key = |row: &CachedRow| -> &str {
+                fn map_key<'a>(row: &'a CachedRow, browser: &'a ServerBrowserState) -> &'a str {
                     match row {
                         CachedRow::Live(idx) => browser.search_meta[*idx].map_lower.as_str(),
                         CachedRow::Placeholder(p) => p.entry.map_name.as_str(),
                     }
-                };
-                rows.sort_by(|a, b| order(map_key(a).cmp(map_key(b))));
+                }
+                rows.sort_by(|a, b| order(map_key(a, browser).cmp(map_key(b, browser))));
             } else {
                 rows.sort_by(|a, b| {
                     order(cmp_ascii_lowercase_only(
-                        &entry_of(a).map_name,
-                        &entry_of(b).map_name,
+                        &entry_of(a, browser).map_name,
+                        &entry_of(b, browser).map_name,
                     ))
                 });
             }
         }
         ServerSortColumn::Mod => {
             if has_meta {
-                let mod_key = |row: &CachedRow| -> &str {
+                fn mod_key<'a>(row: &'a CachedRow, browser: &'a ServerBrowserState) -> &'a str {
                     match row {
                         CachedRow::Live(idx) => browser.search_meta[*idx].mod_lower.as_str(),
                         CachedRow::Placeholder(p) => p.entry.fs_game.as_str(),
                     }
-                };
-                rows.sort_by(|a, b| order(mod_key(a).cmp(mod_key(b))));
+                }
+                rows.sort_by(|a, b| order(mod_key(a, browser).cmp(mod_key(b, browser))));
             } else {
                 rows.sort_by(|a, b| {
                     order(cmp_ascii_lowercase_only(
-                        &entry_of(a).fs_game,
-                        &entry_of(b).fs_game,
+                        &entry_of(a, browser).fs_game,
+                        &entry_of(b, browser).fs_game,
                     ))
                 });
             }
@@ -252,11 +258,11 @@ pub(super) fn sort_cached_rows(
         ServerSortColumn::GameType => {
             rows.sort_by(|a, b| {
                 let ga = extras
-                    .parsed_info(entry_of(a).address)
+                    .parsed_info(entry_of(a, browser).address)
                     .gametype
                     .unwrap_or(i32::MAX);
                 let gb = extras
-                    .parsed_info(entry_of(b).address)
+                    .parsed_info(entry_of(b, browser).address)
                     .gametype
                     .unwrap_or(i32::MAX);
                 order(ga.cmp(&gb))
