@@ -29,6 +29,13 @@ pub const EFFECTS_SPATIAL_POOL_MIN_VOICES: usize = 8;
 /// Maximum simultaneous voices for [`EffectsSpatialPool`] (one-shot and entity combat SFX).
 pub const EFFECTS_SPATIAL_POOL_MAX_VOICES: usize = 64;
 
+/// Minimum pre-allocated voices for [`VehicleSpatialPool`].
+pub const VEHICLE_SPATIAL_POOL_MIN_VOICES: usize = 8;
+
+/// Maximum simultaneous voices for [`VehicleSpatialPool`] (engine / turret / track loops plus
+/// start, stop, rev and suspension one-shots of every vehicle within earshot).
+pub const VEHICLE_SPATIAL_POOL_MAX_VOICES: usize = 32;
+
 /// Maximum new spatial combat/entity sound spawns accepted in a single frame before more distant
 /// spawns are dropped so 64–128 player firefights cannot saturate [`EffectsSpatialPool`] and evict
 /// close combat audio.
@@ -188,6 +195,14 @@ pub struct EffectsBusPool;
 #[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EffectsSpatialPool;
 
+/// Dedicated 3D spatialized sampler pool routed to [`EffectsBusNode`] for vehicle engine,
+/// turret and suspension audio. Keeping vehicles out of [`EffectsSpatialPool`] means a busy
+/// firefight can never starve or steal a running engine loop (Firewheel pools drop queued
+/// samples after their 100 ms queue lifetime and never let a one-shot take a looping voice), and
+/// engine loops can never block one-shot start-up / shutdown cues.
+#[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VehicleSpatialPool;
+
 /// Dedicated 3D spatialized sampler pool routed to [`EffectsBusNode`] for map `.sps` ambient
 /// looping speakers so ambient loops can never starve spatial combat SFX voices.
 #[derive(PoolLabel, Debug, Clone, PartialEq, Eq, Hash)]
@@ -277,6 +292,18 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
         .spawn((
             SamplerPool(EffectsSpatialPool),
             PoolSize(EFFECTS_SPATIAL_POOL_MIN_VOICES..=EFFECTS_SPATIAL_POOL_MAX_VOICES),
+            sample_effects![
+                reverb_send(),
+                SpatialBasicNode::default(),
+                ItdNode::default()
+            ],
+        ))
+        .connect(EffectsBusNode);
+
+    commands
+        .spawn((
+            SamplerPool(VehicleSpatialPool),
+            PoolSize(VEHICLE_SPATIAL_POOL_MIN_VOICES..=VEHICLE_SPATIAL_POOL_MAX_VOICES),
             sample_effects![
                 reverb_send(),
                 SpatialBasicNode::default(),

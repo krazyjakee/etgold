@@ -9,6 +9,8 @@ pub const SOUND_TANK_IDLE: &str = "sound/vehicles/tank/tank_idle.wav";
 pub const SOUND_TANK_MOVE: &str = "sound/vehicles/tank/tank_move.wav";
 pub const SOUND_TANK_REVUP: &str = "sound/vehicles/tank/tank_revup.wav";
 pub const SOUND_TANK_REVDOWN: &str = "sound/vehicles/tank/tank_revdown.wav";
+pub const SOUND_TANK_START: &str = "sound/vehicles/tank/tank_start.wav";
+pub const SOUND_TANK_STOP: &str = "sound/vehicles/tank/tank_stop.wav";
 pub const SOUND_TANK_TURRET_START: &str = "sound/vehicles/tank/turret_end.wav";
 pub const SOUND_TANK_TURRET_SPIN: &str = "sound/vehicles/tank/turret_spin.wav";
 pub const SOUND_TANK_TURRET_STOP: &str = "sound/vehicles/tank/turret_end.wav";
@@ -17,6 +19,8 @@ pub const SOUND_TRUCK_IDLE: &str = "sound/vehicles/truck/truck_idle.wav";
 pub const SOUND_TRUCK_MOVE: &str = "sound/vehicles/truck/truck_move.wav";
 pub const SOUND_TRUCK_REVUP: &str = "sound/vehicles/truck/truck_revup.wav";
 pub const SOUND_TRUCK_REVDOWN: &str = "sound/vehicles/truck/truck_revdown.wav";
+pub const SOUND_TRUCK_START: &str = "sound/vehicles/truck/truck_start.wav";
+pub const SOUND_TRUCK_STOP: &str = "sound/vehicles/truck/truck_stop.wav";
 
 /// Stock landing sound pitched down for heavy damped chassis/suspension impacts.
 pub const SOUND_VEHICLE_SUSPENSION_THUMP: &str = "sound/player/land1.wav";
@@ -55,6 +59,10 @@ pub struct VehicleLoopSpec {
     pub move_path: Option<String>,
     pub revup_path: Option<String>,
     pub revdown_path: Option<String>,
+    /// Engine cold-start one-shot (stock `*_start.wav`); falls back to `revup_path` when `None`.
+    pub start_path: Option<String>,
+    /// Engine shutdown one-shot (stock `*_stop.wav`); falls back to `revdown_path` when `None`.
+    pub stop_path: Option<String>,
     /// Optional continuous track clatter or tyre roll loop layer (`[audio] track_or_tyre_loop`).
     pub track_or_tyre_path: Option<String>,
     /// Optional turret traverse spin loop (`[audio] turret_spin`).
@@ -78,6 +86,8 @@ impl VehicleLoopSpec {
                 move_path: Some(SOUND_TANK_MOVE.to_owned()),
                 revup_path: Some(SOUND_TANK_REVUP.to_owned()),
                 revdown_path: Some(SOUND_TANK_REVDOWN.to_owned()),
+                start_path: Some(SOUND_TANK_START.to_owned()),
+                stop_path: Some(SOUND_TANK_STOP.to_owned()),
                 track_or_tyre_path: None,
                 turret_spin_path: Some(SOUND_TANK_TURRET_SPIN.to_owned()),
                 turret_stop_path: Some(SOUND_TANK_TURRET_STOP.to_owned()),
@@ -90,6 +100,8 @@ impl VehicleLoopSpec {
                 move_path: Some(SOUND_TRUCK_MOVE.to_owned()),
                 revup_path: Some(SOUND_TRUCK_REVUP.to_owned()),
                 revdown_path: Some(SOUND_TRUCK_REVDOWN.to_owned()),
+                start_path: Some(SOUND_TRUCK_START.to_owned()),
+                stop_path: Some(SOUND_TRUCK_STOP.to_owned()),
                 track_or_tyre_path: None,
                 turret_spin_path: None,
                 turret_stop_path: None,
@@ -148,6 +160,9 @@ impl VehicleLoopSpec {
             .rev_down
             .clone()
             .or_else(|| (!custom_idle).then(|| default_revdown.to_owned()));
+        // Stock `*_start` / `*_stop` cues accompany the stock engine loops they were recorded
+        // with; custom engine loops fall back to their own `rev_up` / `rev_down`.
+        let (start_path, stop_path) = stock_start_stop_paths(&idle_path);
         let has_turret = spec.turret_slew_deg_per_sec > 0.0;
         let turret_spin_path = def
             .audio
@@ -171,12 +186,33 @@ impl VehicleLoopSpec {
             move_path,
             revup_path,
             revdown_path,
+            start_path,
+            stop_path,
             track_or_tyre_path: def.audio.track_or_tyre_loop.clone(),
             turret_spin_path,
             turret_stop_path,
             suspension_thump_path,
             is_move_hint: false,
         }
+    }
+}
+
+/// Stock W:ET engine start-up / shutdown one-shots matching the stock engine loop folder of
+/// `idle_path` (`sound/vehicles/tank/` or `sound/vehicles/truck/`), else `(None, None)`.
+fn stock_start_stop_paths(idle_path: &str) -> (Option<String>, Option<String>) {
+    let p = normalize_sound_path_cow(idle_path);
+    if p.starts_with("sound/vehicles/tank/") {
+        (
+            Some(SOUND_TANK_START.to_owned()),
+            Some(SOUND_TANK_STOP.to_owned()),
+        )
+    } else if p.starts_with("sound/vehicles/truck/") {
+        (
+            Some(SOUND_TRUCK_START.to_owned()),
+            Some(SOUND_TRUCK_STOP.to_owned()),
+        )
+    } else {
+        (None, None)
     }
 }
 
@@ -251,6 +287,8 @@ pub fn classify_vehicle_engine_loop(path: &str) -> Option<VehicleLoopSpec> {
             move_path,
             revup_path,
             revdown_path,
+            start_path: None,
+            stop_path: None,
             track_or_tyre_path: None,
             turret_spin_path: None,
             turret_stop_path: None,
@@ -270,6 +308,8 @@ pub fn classify_vehicle_engine_loop(path: &str) -> Option<VehicleLoopSpec> {
             move_path,
             revup_path,
             revdown_path,
+            start_path: None,
+            stop_path: None,
             track_or_tyre_path: None,
             turret_spin_path: None,
             turret_stop_path: None,
@@ -284,6 +324,8 @@ pub fn classify_vehicle_engine_loop(path: &str) -> Option<VehicleLoopSpec> {
             move_path: None,
             revup_path,
             revdown_path,
+            start_path: None,
+            stop_path: None,
             track_or_tyre_path: None,
             turret_spin_path: None,
             turret_stop_path: None,
