@@ -107,6 +107,7 @@ pub fn nearest_target_hit(
 
 /// Oriented hull box of `vehicle_type` at `origin` / `hull_angles`, inflated to the visible model.
 #[must_use]
+#[allow(dead_code)]
 pub fn vehicle_target(vehicle_type: VehicleType, origin: Vec3, hull_angles: Vec3) -> ShotTarget {
     let spec = vehicle_spec(vehicle_type);
     ShotTarget {

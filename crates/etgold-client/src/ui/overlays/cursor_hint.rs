@@ -151,7 +151,7 @@ const CH_VEHICLE_DIST: f32 = 180.0;
 /// Local first-person cursor hint fallback when aiming at an interactable Native drivable vehicle
 /// (`ET_VEHICLE`) while on foot: shows the classic W:ET hand indicator (`HINT_ACTIVATE`).
 #[must_use]
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn resolve_local_vehicle_cursor_hint(
     view: CrosshairView,
     player_origin: glam::Vec3,
