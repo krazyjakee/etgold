@@ -1,4 +1,5 @@
-//! First-launch wizard window and its steps (welcome, EULA, download, HD textures, profile).
+//! First-launch wizard window and its steps (welcome, EULA, download, HD textures, profile &
+//! controls).
 
 use super::*;
 
@@ -147,7 +148,7 @@ pub(super) fn render_step_strip(ui: &mut egui::Ui, active: OnboardingStep) {
         "2. LICENSE",
         "3. GAME ASSETS",
         "4. HD TEXTURES",
-        "5. PROFILE",
+        "5. PROFILE & KEYS",
     ];
     let cur = active.index();
     et_box_frame(
@@ -608,7 +609,7 @@ pub(super) fn render_profile_step(
     }
 
     if let Some(identity) = wizard.identity.as_mut() {
-        et_subwindow(ui, "PLAYER PROFILE", |ui| {
+        et_subwindow(ui, "PLAYER PROFILE & CONTROLS", |ui| {
             render_identity_step(ui, identity);
         });
     }
@@ -637,7 +638,7 @@ pub(super) fn render_profile_step(
     });
 }
 
-/// The #85 first-launch step: profile, player name (with colour preview) and mouse.
+/// The #85 first-launch step: profile, player name (with colour preview), mouse and controls.
 pub(super) fn render_identity_step(ui: &mut egui::Ui, identity: &mut WizardIdentity) {
     egui::Grid::new("wizard_identity")
         .num_columns(2)
@@ -671,6 +672,20 @@ pub(super) fn render_identity_step(ui: &mut egui::Ui, identity: &mut WizardIdent
             ui.end_row();
             ui.label("");
             ui.checkbox(&mut identity.invert_mouse, "Invert mouse");
+            ui.end_row();
+            ui.label("Controls:");
+            ui.horizontal(|ui| {
+                for scheme in ControlScheme::ALL {
+                    ui.radio_value(&mut identity.control_scheme, scheme, scheme.label());
+                }
+            });
+            ui.end_row();
+            ui.label("");
+            ui.label(
+                egui::RichText::new(identity.control_scheme.summary())
+                    .size(11.5)
+                    .color(egui_colors::TEXT_MUTED),
+            );
             ui.end_row();
         });
     if profile::sanitize_profile_name(&identity.profile_name).is_none() {

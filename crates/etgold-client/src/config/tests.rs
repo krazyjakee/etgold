@@ -391,8 +391,8 @@ fn crashed_session_offers_safe_mode() {
 fn live_profile_switch_saves_old_and_loads_new_without_restart() {
     let home = temp_home("live_switch");
     let game = home.join(DEFAULT_GAME);
-    profile::create_profile_with_settings(&game, "Alice", "^1Alice", 4.0, false).unwrap();
-    profile::create_profile_with_settings(&game, "Bob", "^4Bob", 1.8, true).unwrap();
+    profile::create_profile_with_settings(&game, "Alice", "^1Alice", 4.0, false, "").unwrap();
+    profile::create_profile_with_settings(&game, "Bob", "^4Bob", 1.8, true, "").unwrap();
 
     let startup = StartupCommands {
         lines: vec![
@@ -487,7 +487,7 @@ fn live_rename_and_delete_active_profile() {
     ));
 
     // Once another profile exists, deleting the active profile switches live and removes it.
-    profile::create_profile_with_settings(&game, "Scout", "^2Scout", 3.0, false).unwrap();
+    profile::create_profile_with_settings(&game, "Scout", "^2Scout", 3.0, false, "").unwrap();
     let (deleted, switched) = client
         .state
         .delete_profile(

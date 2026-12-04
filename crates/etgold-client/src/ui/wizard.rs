@@ -29,6 +29,7 @@ use etgold_vfs::VfsConfig;
 
 use crate::cmd::home_game_dir;
 use crate::config::{DEFAULT_GAME, StartupCommands};
+use crate::input::ControlScheme;
 use crate::profile;
 use crate::ui::asset_downloader::{
     DownloadProgress, DownloadStage, DownloadUpdate, OFFICIAL_WET_EULA_TEXT,
@@ -364,7 +365,7 @@ pub enum OnboardingStep {
     DownloadAssets,
     /// Optional ETGold AI HD texture pack.
     HdTextures,
-    /// Player name, color preview, optional `etkey` import, and mouse setup.
+    /// Player name, color preview, optional `etkey` import, mouse and control scheme.
     ProfileSetup,
 }
 
@@ -380,7 +381,7 @@ impl OnboardingStep {
     }
 }
 
-/// Profile, player name and mouse settings chosen in the wizard.
+/// Profile, player name, mouse settings and control scheme chosen in the wizard.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WizardIdentity {
     /// Profile folder name (sanitized on save).
@@ -391,6 +392,8 @@ pub struct WizardIdentity {
     pub sensitivity: f32,
     /// Negative `m_pitch`.
     pub invert_mouse: bool,
+    /// Keyboard preset written into the new profile's binds.
+    pub control_scheme: ControlScheme,
 }
 
 impl WizardIdentity {
@@ -410,6 +413,7 @@ impl WizardIdentity {
                 .get_f32("sensitivity")
                 .unwrap_or(crate::input::DEFAULT_SENSITIVITY),
             invert_mouse: cvars.get_f32("m_pitch").is_some_and(|p| p < 0.0),
+            control_scheme: ControlScheme::default(),
         }
     }
 }
@@ -490,6 +494,7 @@ fn apply_wizard_profile(cvars: &mut CvarRegistry, identity: &WizardIdentity) {
         &identity.player_name,
         identity.sensitivity,
         identity.invert_mouse,
+        &identity.control_scheme.bind_cfg_lines(),
     ) {
         Ok(name) => {
             info!(profile = %name, "Created player profile");

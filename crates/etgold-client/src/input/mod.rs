@@ -30,7 +30,7 @@ use bevy::prelude::*;
 use crate::cmd::CmdSystems;
 use crate::ui::CvarStore;
 
-pub use binds::{InputKey, KeyBindTable, PadKey};
+pub use binds::{ControlScheme, InputKey, KeyBindTable, PadKey};
 pub use controller::{
     ConnectedGamepadInfo, ControllerButtonPreset, ControllerGlyphStyle, ControllerRumbleQueue,
     GamepadTelemetry, StickLayout, apply_controller_button_preset, apply_stick_layout,
