@@ -165,7 +165,8 @@ impl super::DedicatedServer {
             };
 
             let ps = if dl_msg.is_none() && !streaming {
-                let ps = self.hosts.active().client_player_state(slot_idx as i32);
+                // Followers (spectator chase cam, limbo) see the followed client's state.
+                let ps = self.hosts.active().client_view_state(slot_idx as i32);
                 if let Some(client) = self.state.clients[slot_idx].as_mut() {
                     // `PERS_SCORE = 0` in `persEnum_t`.
                     client.score = i32::from(ps.persistant[0]);

@@ -65,6 +65,8 @@ pub(in crate::vehicles) mod means_of_death {
     pub(in crate::vehicles) const MOD_AKIMBO_LUGER: i32 = 54;
     pub(in crate::vehicles) const MOD_AKIMBO_SILENCEDCOLT: i32 = 55;
     pub(in crate::vehicles) const MOD_AKIMBO_SILENCEDLUGER: i32 = 56;
+    /// Airstrike marker canister going off ("stood on X's airstrike marker").
+    pub(in crate::vehicles) const MOD_SMOKEGRENADE: i32 = 57;
     pub(in crate::vehicles) const MOD_KNIFE_KABAR: i32 = 61;
     pub(in crate::vehicles) const MOD_MOBILE_BROWNING: i32 = 62;
     pub(in crate::vehicles) const MOD_MORTAR2: i32 = 63;
@@ -73,9 +75,9 @@ pub(in crate::vehicles) mod means_of_death {
 }
 
 use means_of_death::{
-    MOD_AIRSTRIKE, MOD_BAZOOKA, MOD_DYNAMITE, MOD_GPG40, MOD_GRENADE_LAUNCHER,
-    MOD_GRENADE_PINEAPPLE, MOD_LANDMINE, MOD_M7, MOD_MORTAR, MOD_MORTAR2, MOD_PANZERFAUST,
-    MOD_SATCHEL, MOD_SMOKEBOMB,
+    MOD_BAZOOKA, MOD_DYNAMITE, MOD_GPG40, MOD_GRENADE_LAUNCHER, MOD_GRENADE_PINEAPPLE,
+    MOD_LANDMINE, MOD_M7, MOD_MORTAR, MOD_MORTAR2, MOD_PANZERFAUST, MOD_SATCHEL, MOD_SMOKEBOMB,
+    MOD_SMOKEGRENADE,
 };
 
 pub(in crate::vehicles) const MASK_MISSILESHOT: u32 = MASK_SHOT | CONTENTS_MISSILECLIP;
@@ -99,7 +101,7 @@ pub(in crate::vehicles) const GRENADE_MAXS: Vec3 = Vec3::new(4.0, 4.0, 6.0);
 const WORLD_FLOOR_Z: f32 = -65_536.0;
 
 /// Re-base flying bodies periodically so the interest grid follows long mortar / rocket flights.
-const REBASE_INTERVAL_MS: i32 = 500;
+pub(super) const REBASE_INTERVAL_MS: i32 = 500;
 
 /// Reflected normal speed below which a body on a walkable plane settles instead of micro-hopping.
 const MIN_BOUNCE_NORMAL_SPEED: f32 = 45.0;
@@ -138,32 +140,42 @@ pub(in crate::vehicles) enum OrdnanceKind {
 pub(in crate::vehicles) const TANK_SHELL_SPEED: f32 = 6_400.0;
 
 impl OrdnanceKind {
-    /// Bounce / settling profile for bouncing bodies, `None` for impact-fused projectiles.
-    pub(in crate::vehicles) const fn bounce(self) -> Option<BounceProfile> {
+    /// `EF_BOUNCE | EF_BOUNCE_HALF` in the weapFireTable (`G_BounceMissile`): grenades, rifle
+    /// grenades, charges and canisters bounce; everything else explodes on impact.
+    pub(in crate::vehicles) const fn bounces(self) -> bool {
         match self {
-            Self::Grenade => Some(BounceProfile {
-                restitution: 0.45,
-                friction: 0.65,
-                stop_speed: 48.0,
-            }),
-            // Heavy charges and smoke canisters settle where thrown with minimal rebound.
-            Self::Dynamite
+            Self::Grenade
+            | Self::RifleGrenade
+            | Self::Dynamite
             | Self::Satchel
             | Self::Landmine
             | Self::SmokeMarker
-            | Self::SmokeBomb => Some(BounceProfile {
-                restitution: 0.22,
-                friction: 0.38,
-                stop_speed: 55.0,
-            }),
-            Self::RifleGrenade
-            | Self::Rocket
+            | Self::SmokeBomb => true,
+            Self::Rocket
             | Self::MortarShell
             | Self::Spotter
             | Self::SpotterShell
             | Self::ArtilleryShell
-            | Self::TankShell => None,
+            | Self::TankShell => false,
         }
+    }
+
+    /// `WEAPON_FIRING_MODE_THROWABLE` (`MissileGroundCheck`, "ignore body" once stopped).
+    pub(in crate::vehicles) const fn throwable(self) -> bool {
+        matches!(
+            self,
+            Self::Grenade
+                | Self::Dynamite
+                | Self::Satchel
+                | Self::Landmine
+                | Self::SmokeMarker
+                | Self::SmokeBomb
+        )
+    }
+
+    /// `CONTENTS_CORPSE` charges (dynamite, satchel, landmine) never fly through the sky.
+    pub(in crate::vehicles) const fn corpse_contents(self) -> bool {
+        matches!(self, Self::Dynamite | Self::Satchel | Self::Landmine)
     }
 
     pub(in crate::vehicles) const fn bounds(self) -> (Vec3, Vec3) {
@@ -225,7 +237,9 @@ pub(in crate::vehicles) const fn ordnance_spec(weapon: i32) -> Option<OrdnanceSp
         WP_SATCHEL => spec(Satchel, weapon, 250, 250.0, MOD_SATCHEL),
         // bg_misc.c weaponTable WP_LANDMINE: splashDamage 250, splashRadius 250.
         WP_LANDMINE => spec(Landmine, weapon, 250, 250.0, MOD_LANDMINE),
-        WP_SMOKE_MARKER => spec(SmokeMarker, weapon, 0, 0.0, MOD_AIRSTRIKE),
+        // weaponTable WP_SMOKE_MARKER: the canister itself goes off with 140 / 140 once the
+        // airstrike has been called (`G_ExplodeMissile`, MOD_SMOKEGRENADE).
+        WP_SMOKE_MARKER => spec(SmokeMarker, weapon, 140, 140.0, MOD_SMOKEGRENADE),
         WP_SMOKE_BOMB => spec(SmokeBomb, weapon, 0, 0.0, MOD_SMOKEBOMB),
         _ => return None,
     })
@@ -492,6 +506,15 @@ pub(in crate::vehicles) struct LiveOrdnance {
     pub smoke_since_ms: Option<i32>,
     pub spotter_expire_at_ms: i32,
     pub last_bounce_event_ms: i32,
+    /// G_RunMissile `count`: went through a sky surface and flies above the skybox.
+    pub in_sky: bool,
+    /// `s.groundEntityNum` for G_BounceMissile (`ENTITYNUM_WORLD` after a world floor bounce).
+    pub ground_entity: i32,
+    /// "ignore body": a stopped throwable no longer collides with players.
+    pub bodies_ignored: bool,
+    /// G_RunMissile `count2` for mortar shells: `0` not yet descending under a high sky, `1`
+    /// descending (whistle armed), `2` `EV_MISSILE_FALLING` sent.
+    pub fall_stage: u8,
     pub event_sequence: i32,
     pub events: [i32; 4],
     pub event_parms: [i32; 4],
@@ -531,6 +554,10 @@ impl LiveOrdnance {
             smoke_since_ms: None,
             spotter_expire_at_ms: 0,
             last_bounce_event_ms: i32::MIN / 2,
+            in_sky: false,
+            ground_entity: ENTITYNUM_NONE,
+            bodies_ignored: false,
+            fall_stage: 0,
             event_sequence: 0,
             events: [0; 4],
             event_parms: [0; 4],

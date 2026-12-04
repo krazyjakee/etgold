@@ -5,7 +5,6 @@ mod damage;
 mod splash;
 
 pub(in crate::vehicles) use crush::HullPose;
-pub(in crate::vehicles) use damage::MOD_SWITCHTEAM;
 pub(in crate::vehicles) use damage::{
     DamageCause, FiredShot, GIB_HEALTH, Knockback, bullet_means_of_death,
 };
@@ -14,6 +13,7 @@ pub(in crate::vehicles) use damage::{
     EV_GIB_PLAYER, EV_MEDIC_CALL, EV_PAIN, EXPLOSIVE_KNOCKBACK_MAX_XY, EXPLOSIVE_KNOCKBACK_MAX_Z,
     G_KNOCKBACK, MOD_SUICIDE,
 };
+pub(in crate::vehicles) use damage::{MOD_BACKSTAB, MOD_FLAMETHROWER, MOD_SWITCHTEAM};
 pub(in crate::vehicles) use splash::Blast;
 
 #[cfg(test)]

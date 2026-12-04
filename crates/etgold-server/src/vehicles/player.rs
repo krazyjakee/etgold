@@ -4,10 +4,10 @@ use etgold_net::{
     encode_player_vehicle_seat, player_configstring_index, short2angle,
 };
 use etgold_physics::bg_classes::{
-    self, PC_COVERTOPS, PC_FIELDOPS, PC_MEDIC, SK_NUM_SKILLS, TEAM_ALLIES, TEAM_AXIS,
-    WP_AKIMBO_COLT, WP_AKIMBO_LUGER, WP_AKIMBO_SILENCEDCOLT, WP_AKIMBO_SILENCEDLUGER, WP_CARBINE,
-    WP_COLT, WP_FG42, WP_FG42_SCOPE, WP_GARAND, WP_GARAND_SCOPE, WP_K43, WP_K43_SCOPE, WP_KAR98,
-    WP_KNIFE, WP_KNIFE_KABAR, WP_LUGER, WP_MOBILE_BROWNING, WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42,
+    self, PC_COVERTOPS, PC_FIELDOPS, PC_MEDIC, TEAM_ALLIES, TEAM_AXIS, WP_AKIMBO_COLT,
+    WP_AKIMBO_LUGER, WP_AKIMBO_SILENCEDCOLT, WP_AKIMBO_SILENCEDLUGER, WP_CARBINE, WP_COLT,
+    WP_FG42, WP_FG42_SCOPE, WP_GARAND, WP_GARAND_SCOPE, WP_K43, WP_K43_SCOPE, WP_KAR98, WP_KNIFE,
+    WP_KNIFE_KABAR, WP_LUGER, WP_MOBILE_BROWNING, WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42,
     WP_MOBILE_MG42_SET, WP_MP34, WP_MP40, WP_SILENCED_COLT, WP_SILENCER, WP_STEN, WP_THOMPSON,
 };
 use etgold_physics::{
@@ -18,6 +18,7 @@ use etgold_physics::{
 use glam::Vec3;
 
 use super::combat::{DamageCause, bullet_means_of_death};
+use super::host::xp_stats::{PlayerXpStats, sync_player_xp_to_ps};
 use crate::game_abi::{GameEngineBridge, sanitized_player_name};
 use crate::interest::EntityTeam;
 
@@ -31,8 +32,6 @@ pub(in crate::vehicles) const WP_BINOCULARS: i32 = bg_classes::WP_BINOCULARS;
 
 /// `persistant[PERS_SPAWN_COUNT]`: bumped on every spawn so cgame runs `CG_Respawn`.
 pub(in crate::vehicles) const PERS_SPAWN_COUNT: usize = 4;
-
-const NATIVE_SKILLS: [i32; SK_NUM_SKILLS] = [0; SK_NUM_SKILLS];
 
 pub(in crate::vehicles) const BULLET_RANGE: f32 = 8192.0;
 const KNIFE_RANGE: f32 = 48.0;
@@ -152,7 +151,7 @@ pub(in crate::vehicles) fn publish_player_info(
     engine.set_configstring(cs_idx, &value);
 }
 
-/// `CS_PLAYERS` infostring body for `player` (`n\..\t\..\c\..\lc\..[\lw\..]`).
+/// `CS_PLAYERS` infostring body for `player` (`n\..\t\..\c\..\lc\..[\lw\..]\r\..\m\..\s\..\w\..`).
 pub(in crate::vehicles) fn player_info_string(name: &str, player: &NativePlayer) -> String {
     let (team, class, latched) = (
         player.wire_team(),
@@ -163,7 +162,13 @@ pub(in crate::vehicles) fn player_info_string(name: &str, player: &NativePlayer)
         0 => String::new(),
         w => format!("\\lw\\{w}"),
     };
-    format!("n\\{name}\\t\\{team}\\c\\{class}\\lc\\{latched}{latched_weapon}")
+    let rank = player.stats.rank;
+    let medals = player.stats.medals_configstring();
+    let skills = player.stats.skills_configstring();
+    let cur_weapon = player.wire_ps.weapon;
+    format!(
+        "n\\{name}\\t\\{team}\\c\\{class}\\lc\\{latched}{latched_weapon}\\r\\{rank}\\m\\{medals}\\s\\{skills}\\w\\{cur_weapon}"
+    )
 }
 
 #[inline]
@@ -226,6 +231,8 @@ pub(in crate::vehicles) struct BulletWeapon {
     pub spread: f32,
     pub falloff: bool,
     pub scoped: bool,
+    /// `WEAPON_TYPE_RIFLE`: `Bullet_Fire` forces `aimSpreadScale = 1` (fixed spread).
+    pub rifle: bool,
     pub range: f32,
 }
 
@@ -235,6 +242,7 @@ const fn bullet(damage: i32, spread: f32, falloff: bool) -> BulletWeapon {
         spread,
         falloff,
         scoped: false,
+        rifle: false,
         range: BULLET_RANGE,
     }
 }
@@ -256,11 +264,15 @@ pub(in crate::vehicles) const fn bullet_weapon_params(weapon: i32) -> Option<Bul
         WP_MP40 | WP_THOMPSON => bullet(18, 400.0, true),
         WP_STEN | WP_MP34 => bullet(14, 200.0, true),
         WP_FG42 => bullet(16, 500.0, true),
-        WP_KAR98 | WP_CARBINE | WP_GARAND | WP_K43 => bullet(34, 250.0, false),
+        WP_KAR98 | WP_CARBINE | WP_GARAND | WP_K43 => BulletWeapon {
+            rifle: true,
+            ..bullet(34, 250.0, false)
+        },
         WP_MOBILE_MG42 | WP_MOBILE_BROWNING => bullet(18, 2500.0, false),
         WP_MOBILE_MG42_SET | WP_MOBILE_BROWNING_SET => bullet(18, 125.0, false),
         WP_GARAND_SCOPE | WP_K43_SCOPE => BulletWeapon {
             scoped: true,
+            rifle: true,
             range: BULLET_RANGE * 2.0,
             ..bullet(50, 700.0, false)
         },
@@ -336,6 +348,29 @@ pub(in crate::vehicles) fn hitscan_player_damage(
     take
 }
 
+/// Flamethrower bookkeeping on a client: the `gentity_t` / `gclient_t` flame fields used by
+/// g_weapon.c:`G_BurnMeGood`, g_missile.c:`G_BurnTarget` / `fire_flamechunk` and the
+/// g_active.c:`P_WorldEffects` afterburn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::vehicles) struct PlayerBurn {
+    /// `s.onFireStart` / `s.onFireEnd`: the entity burns (cgame `CG_EntOnFire`) in between.
+    pub on_fire_start: i32,
+    pub on_fire_end: i32,
+    /// `flameQuota` / `flameQuotaTime`.
+    pub quota: i32,
+    pub quota_time: i32,
+    /// `lastBurnedFrameTime`: flames hurt this body at most every 50 ms (direct) / 100 ms.
+    pub last_burned_ms: i32,
+    /// `client->lastBurnTime`: the last afterburn tick (`MIN_BURN_INTERVAL`).
+    pub last_burn_tick_ms: i32,
+    /// `flameBurnEnt`: who is credited with afterburn damage.
+    pub attacker: i32,
+    /// The shooter's `count2`: `fire_flamechunk` spawns a chunk on every other fire event.
+    pub skip_next_chunk: bool,
+    /// `client->flametime`: the flamer stays `SVF_BROADCAST` until this level time.
+    pub broadcast_until: i32,
+}
+
 /// Per-player server state tracked by [`super::host::NativeVehicleGameHost`].
 #[derive(Debug, Clone)]
 pub(in crate::vehicles) struct NativePlayer {
@@ -393,6 +428,10 @@ pub(in crate::vehicles) struct NativePlayer {
     pub air_out_ms: i32,
     /// `ent->damage`: the current drowning damage step (`UNDERWATER_DAMAGE` up to 15).
     pub drown_damage: i32,
+    /// Flamethrower burning state (`host/flamethrower.rs`).
+    pub burn: PlayerBurn,
+    /// Match XP, skills, rank, medals, and combat statistics (`host/xp_stats.rs`).
+    pub stats: PlayerXpStats,
 }
 
 impl NativePlayer {
@@ -441,6 +480,8 @@ impl NativePlayer {
             antilag: super::hitbox::PlayerAntilag::default(),
             air_out_ms: now.saturating_add(HOLDBREATHTIME),
             drown_damage: super::host::UNDERWATER_DAMAGE,
+            burn: PlayerBurn::default(),
+            stats: PlayerXpStats::default(),
         }
     }
 
@@ -509,7 +550,7 @@ impl NativePlayer {
             self.latched_class,
             self.primary_weapon,
             self.secondary_weapon,
-            &NATIVE_SKILLS,
+            &self.stats.skill_levels,
         );
         self.player_class = loadout.class;
         self.latched_class = loadout.class;
@@ -522,6 +563,7 @@ impl NativePlayer {
             self.pm_ps.persistant[PERS_SPAWN_COUNT].wrapping_add(1) & 0x7fff;
         self.wire_ps.persistant[PERS_SPAWN_COUNT] =
             clamp_i16(self.pm_ps.persistant[PERS_SPAWN_COUNT]);
+        sync_player_xp_to_ps(self);
         sync_pmove_weapon_state(&self.pm_ps, &mut self.wire_ps, self.health);
     }
 
@@ -590,6 +632,13 @@ impl NativePlayer {
         self.pm_ps.maxs.z = STAND_MAXS.z;
         self.pm_ps.water_level = 0;
         self.pm_ps.water_type = 0;
+        // `ClientSpawn` clears the playerstate (`ps.onFireStart`); the fresh life is invulnerable
+        // through any leftover `s.onFireEnd`, so drop the burn outright.
+        self.burn = PlayerBurn {
+            broadcast_until: self.burn.broadcast_until,
+            ..PlayerBurn::default()
+        };
+        self.wire_ps.on_fire_start = 0;
     }
 
     /// Become a free-flying spectator; caller must have already vacated any vehicle seat.
@@ -660,7 +709,8 @@ pub(in crate::vehicles) fn latched_weapons(
         secondary = fit(def.secondary, p.secondary_weapon);
     }
     if secondary == 0 {
-        secondary = bg_classes::best_secondary_weapon(team_id, class, primary, &NATIVE_SKILLS);
+        secondary =
+            bg_classes::best_secondary_weapon(team_id, class, primary, &p.stats.skill_levels);
     }
     (primary, secondary)
 }

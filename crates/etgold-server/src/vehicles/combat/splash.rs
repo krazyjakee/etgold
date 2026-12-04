@@ -7,11 +7,12 @@ use etgold_physics::{
 use glam::Vec3;
 
 use super::super::hitbox::{EV_PLAYER_HIT, HIT_BODYSHOT};
+use super::super::host::xp_stats::{SK_EXPLOSIVES_AND_CONSTRUCTION, SK_MILITARY_INTELLIGENCE};
+use super::super::objective_feedback::{DYNAMITE_DEFUSED, DYNAMITE_PLANTED};
 use super::super::ordnance::{
-    self, ARMORED_HULL_EXPLOSIVE_SCALE, EV_GRENADE_BOUNCE, EV_MISSILE_MISS, EV_MISSILE_MISS_SMALL,
-    LiveOrdnance, MAX_LANDMINES_PER_TEAM, MAX_ORDNANCE_PER_CLIENT, Motion, OrdnanceKind,
-    OrdnanceSpec, Path, PlayerBody, StrikeKind, dir_to_byte, means_of_death as mod_,
-    temp_event_state,
+    self, ARMORED_HULL_EXPLOSIVE_SCALE, EV_GRENADE_BOUNCE, EV_MISSILE_MISS, LiveOrdnance,
+    MAX_LANDMINES_PER_TEAM, MAX_ORDNANCE_PER_CLIENT, Motion, OrdnanceKind, OrdnanceSpec, Path,
+    PlayerBody, StrikeKind, dir_to_byte, means_of_death as mod_, temp_event_state,
 };
 use super::super::player::{PC_ENGINEER, WP_PLIERS};
 use super::super::{
@@ -65,7 +66,6 @@ const LANDMINE_SPOT_COMPLETED: i32 = 250;
 const BINOCULAR_ANGLE_DEG: f32 = 13.3;
 /// `HINT_LANDMINE` (`hintType_t` = 44): covert ops binocular spotting progress.
 const HINT_LANDMINE: i32 = 44;
-const MIN_BOUNCE_SOUND_SPEED: f32 = 80.0;
 const BOUNCE_SOUND_COOLDOWN_MS: i32 = 160;
 
 /// One explosion's splash (`G_RadiusDamage`).
@@ -79,6 +79,9 @@ pub(in crate::vehicles) struct Blast {
     pub cause: DamageCause,
     pub direct_vehicle: Option<i32>,
     pub tank_splash_scale: f32,
+    /// `G_RadiusDamage` `ignore`: the client a missile struck directly (`G_MissileImpact`
+    /// "splash damage (doesn't apply to person directly hit)").
+    pub ignore: Option<i32>,
 }
 
 /// `CanDamage`: true when the blast at `from` reaches a body at `origin`, ignoring `pass`.
@@ -169,7 +172,7 @@ impl NativeVehicleGameHost {
         for (&cid, p) in &self.players {
             // Wounded bodies still take splash (`player_die` leaves `takedamage` set) and are
             // gibbed past `GIB_HEALTH`; gibbed bodies are gone.
-            if p.spectator || p.health <= GIB_HEALTH {
+            if p.spectator || p.health <= GIB_HEALTH || blast.ignore == Some(cid) {
                 continue;
             }
             if cid != blast.attacker
@@ -274,6 +277,14 @@ impl NativeVehicleGameHost {
             );
             if attacker_is_client && cid != blast.attacker && dealt > 0 {
                 hit_enemy = true;
+                self.record_weapon_hit(
+                    blast.attacker,
+                    cid,
+                    blast.cause.weapon,
+                    blast.cause.mod_id,
+                    false,
+                    None,
+                );
                 // `G_DamageExt` hit sound for the attacker (`hitEventType`): explosives are not
                 // `isHeadshot` MODs, so a splash hit on an enemy is always `HIT_BODYSHOT`.
                 if let Some(p) = self.players.get_mut(&blast.attacker) {
@@ -362,12 +373,18 @@ impl NativeVehicleGameHost {
                 "no free entity slot for an explosion event"
             );
         }
+        self.explosion_shake(spec.weapon, spec.splash_damage, origin, level_time);
         self.pending_territory_events.push(format!(
             "explosion:{owner}:{:.2}:{:.2}:{:.2}:{:.1}:{}",
             origin.x, origin.y, origin.z, spec.splash_radius, spec.splash_damage
         ));
         // Dynamite (and satchels where allowed) destroy enemy map objectives in reach (S2).
-        self.objectives_blast(spec.kind, team, origin);
+        self.objectives_blast(owner, spec.kind, team, origin);
+        self.record_weapon_shot(owner, spec.weapon);
+        // G_MissileImpact: the struck client takes the weapon's direct `damage`, and the splash
+        // skips them.
+        let ignore =
+            self.missile_direct_hit(spec, owner, team, hit_entity, -normal, level_time, world);
         let is_tank_shell = spec.kind == OrdnanceKind::TankShell;
         let direct_vehicle =
             (is_tank_shell && self.vehicle_index(hit_entity).is_some()).then_some(hit_entity);
@@ -385,10 +402,75 @@ impl NativeVehicleGameHost {
                 } else {
                     ARMORED_HULL_EXPLOSIVE_SCALE
                 },
+                ignore,
             },
             level_time,
             world,
         );
+    }
+
+    /// G_MissileImpact direct damage: a missile with a weaponTable `damage` (rockets, mortar and
+    /// artillery shells) that struck a client deals it to them, pushed along the flight `dir`.
+    /// Friendly fire stays off. Returns the struck client, whom the splash then skips even when
+    /// the hit itself was blocked.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::vehicles) fn missile_direct_hit(
+        &mut self,
+        spec: OrdnanceSpec,
+        owner: i32,
+        team: EntityTeam,
+        hit_entity: i32,
+        dir: Vec3,
+        level_time: i32,
+        world: &dyn CollisionWorld,
+    ) -> Option<i32> {
+        let damage = ordnance::impact_damage(spec.kind);
+        if damage <= 0 {
+            return None;
+        }
+        let (victim_team, victim_origin) = self
+            .players
+            .get(&hit_entity)
+            .filter(|p| !p.spectator)
+            .map(|p| (p.team, p.wire_ps.origin))?;
+        if hit_entity != owner && team != EntityTeam::Neutral && victim_team == team {
+            return Some(hit_entity);
+        }
+        let dir = if dir.is_finite() && dir.length_squared() > 1e-6 {
+            dir.normalize()
+        } else {
+            // "stepped on a grenade".
+            Vec3::Z
+        };
+        let dealt = self.damage_player_ext(
+            hit_entity,
+            owner,
+            damage,
+            DamageCause::new(spec.means_of_death, spec.weapon),
+            Some(victim_origin - dir * 64.0),
+            Some(Knockback {
+                dir,
+                take: damage,
+                half: false,
+            }),
+            level_time,
+            world,
+        );
+        if dealt > 0 && hit_entity != owner && self.players.contains_key(&owner) {
+            if let Some(p) = self.players.get_mut(&owner) {
+                p.add_client_event(EV_PLAYER_HIT, HIT_BODYSHOT);
+            }
+            self.push_combat_event(HostCombatEvent {
+                attacker: owner,
+                victim: hit_entity,
+                hit: true,
+                headshot: false,
+                indirect: false,
+                damage: dealt,
+                time_ms: level_time,
+            });
+        }
+        Some(hit_entity)
     }
 
     pub(in crate::vehicles) fn launch_ordnance(
@@ -452,8 +534,10 @@ impl NativeVehicleGameHost {
                 (Some(fuse), fuse + 1_000)
             }
             OrdnanceKind::RifleGrenade => (Some(4_000), 5_000),
-            OrdnanceKind::Rocket => (Some(10_000), 11_000),
-            OrdnanceKind::MortarShell => (Some(15_000), 16_000),
+            // weapFireTable: rockets explode after 20 s (removed quietly above the sky); mortar
+            // shells have no fuse and fly until they hit something or leave the world.
+            OrdnanceKind::Rocket => (Some(20_000), 21_000),
+            OrdnanceKind::MortarShell => (None, 30_000),
             OrdnanceKind::Dynamite => (None, 60_000),
             OrdnanceKind::Landmine => (None, 120_000),
             OrdnanceKind::Satchel => (None, 300_000),
@@ -570,7 +654,8 @@ impl NativeVehicleGameHost {
 
     /// g_teammapdata.c:G_CheckSpottedLandMines: every 500 ms each living covert ops looking
     /// through binoculars adds 50 spotting progress to the armed enemy mines in view; at 250 the
-    /// mine is revealed (`modelindex2`) to everyone. XP and the `PM_MINES` popup are not ported.
+    /// mine is revealed (`modelindex2`) to everyone with the `PM_MINES` popup
+    /// (`G_PopupMessageForMines`). XP is not ported.
     fn spot_landmines(&mut self, level_time: i32, world: &dyn CollisionWorld) {
         if level_time.saturating_sub(self.ordnance.last_mine_spot_ms) < LANDMINE_SPOT_INTERVAL_MS {
             return;
@@ -611,7 +696,7 @@ impl NativeVehicleGameHost {
                 continue;
             }
             let mut hint = None;
-            let mut revealed = 0usize;
+            let mut revealed: Vec<Vec3> = Vec::new();
             for o in &mut self.ordnance.live {
                 if o.spec.kind != OrdnanceKind::Landmine
                     || !o.armed
@@ -627,16 +712,29 @@ impl NativeVehicleGameHost {
                     (o.spot_progress + LANDMINE_SPOT_PER_PASS).min(LANDMINE_SPOT_COMPLETED);
                 if o.spot_progress >= LANDMINE_SPOT_COMPLETED {
                     o.spotted = true;
-                    revealed += 1;
+                    revealed.push(o.origin);
                 }
                 hint = Some((level_time, o.spot_progress));
             }
             if let Some(hint) = hint {
                 self.ordnance.mine_spot_hints.insert(client, hint);
             }
-            for _ in 0..revealed {
+            // `effect2Time`: the spotter's enemy (the mine's team).
+            let mine_team = if team == EntityTeam::Axis {
+                EntityTeam::Allies
+            } else {
+                EntityTeam::Axis
+            };
+            for origin in revealed {
+                self.mines_spotted_popup(client, mine_team, origin, level_time);
                 self.ordnance
                     .notify(client, "cp \"Landmine revealed\"".to_owned());
+                self.add_skill_points(
+                    client,
+                    SK_MILITARY_INTELLIGENCE,
+                    2.0,
+                    "spotting a landmine",
+                );
             }
         }
     }
@@ -676,7 +774,7 @@ impl NativeVehicleGameHost {
         self.spot_landmines(level_time, world);
         let bodies = self.player_bodies();
         let mut detonations: Vec<(OrdnanceSpec, i32, EntityTeam, Vec3, Vec3, i32)> = Vec::new();
-        let mut spotter_impacts: Vec<(i32, EntityTeam, Vec3, Vec3, i32)> = Vec::new();
+        let mut spotter_impacts: Vec<(i32, EntityTeam, Vec3, Vec3, i32, i32)> = Vec::new();
         let mut markers: Vec<(i32, i32, EntityTeam, Vec3, Vec3)> = Vec::new();
         let mut lost_satchels: Vec<i32> = Vec::new();
         let live = std::mem::take(&mut self.ordnance.live);
@@ -684,18 +782,7 @@ impl NativeVehicleGameHost {
         for mut o in live {
             let kind = o.spec.kind;
             let mut remove = false;
-            let motion = ordnance::step_body(
-                &mut o.path,
-                &mut o.origin,
-                &mut o.last_step_ms,
-                level_time,
-                kind.bounds(),
-                kind.bounce(),
-                world,
-                &bodies,
-                o.owner,
-                o.pass_entity,
-            );
+            let motion = ordnance::step_missile(&mut o, level_time, world, &bodies);
             match motion {
                 Motion::Impact {
                     pos,
@@ -708,6 +795,7 @@ impl NativeVehicleGameHost {
                             o.team,
                             pos,
                             normal,
+                            hit_entity,
                             o.spotter_expire_at_ms,
                         ));
                     } else {
@@ -716,17 +804,10 @@ impl NativeVehicleGameHost {
                     remove = true;
                 }
                 Motion::Lost => remove = true,
-                Motion::Bounced {
-                    surface_flags,
-                    impact_speed,
-                }
-                | Motion::Stopped {
-                    surface_flags,
-                    impact_speed,
-                } => {
-                    if impact_speed >= MIN_BOUNCE_SOUND_SPEED
-                        && level_time.saturating_sub(o.last_bounce_event_ms)
-                            >= BOUNCE_SOUND_COOLDOWN_MS
+                Motion::Bounced { surface_flags, .. } | Motion::Stopped { surface_flags, .. } => {
+                    // G_MissileImpact: `EV_GRENADE_BOUNCE` on every bounce (rate-limited so a
+                    // body wedged in geometry cannot flood the event slots).
+                    if level_time.saturating_sub(o.last_bounce_event_ms) >= BOUNCE_SOUND_COOLDOWN_MS
                     {
                         o.push_event(EV_GRENADE_BOUNCE, footstep_for_surface(surface_flags));
                         o.last_bounce_event_ms = level_time;
@@ -736,11 +817,15 @@ impl NativeVehicleGameHost {
             }
             if !remove
                 && !o.path.is_moving()
-                && kind.bounce().is_some()
+                && kind.bounces()
                 && ordnance::unsupported(world, o.origin, kind.bounds())
             {
                 // Underlying vehicle or support moved away: fall again.
                 o.path = Path::gravity(o.origin, Vec3::ZERO, level_time);
+            }
+            if !remove && o.in_sky && o.fuse_at_ms.is_some_and(|t| level_time >= t) {
+                // A fuse running out above the skybox hurts nobody: drop it quietly.
+                remove = true;
             }
             if !remove {
                 let fuse_due = o.fuse_at_ms.is_some_and(|t| level_time >= t);
@@ -755,6 +840,18 @@ impl NativeVehicleGameHost {
                                 o.origin,
                                 o.thrower_origin,
                             ));
+                        } else if fuse_due {
+                            // G_ExplodeMissile: the canister goes off once the strike is called
+                            // or refused (140 / 140, MOD_SMOKEGRENADE).
+                            detonations.push((
+                                o.spec,
+                                o.owner,
+                                o.team,
+                                o.origin,
+                                Vec3::Z,
+                                ENTITYNUM_WORLD,
+                            ));
+                            remove = true;
                         }
                     }
                     OrdnanceKind::SmokeBomb => {
@@ -805,6 +902,7 @@ impl NativeVehicleGameHost {
                                 o.team,
                                 o.origin,
                                 Vec3::Z,
+                                ENTITYNUM_WORLD,
                                 o.spotter_expire_at_ms,
                             ));
                             remove = true;
@@ -845,34 +943,41 @@ impl NativeVehicleGameHost {
                 spec, owner, team, pos, normal, hit_entity, level_time, world,
             );
         }
-        for (owner, team, pos, normal, spotter_expire_at_ms) in spotter_impacts {
-            let n = if normal.is_finite() && normal.length_squared() > 1e-6 {
-                normal.normalize()
-            } else {
-                Vec3::Z
-            };
-            let hit = pos + n * 2.0;
-            let mut puff = temp_event_state(0, hit, EV_MISSILE_MISS_SMALL, dir_to_byte(n));
-            puff.weapon = ordnance::WP_ARTY;
-            puff.client_num = owner;
-            let _ = self.ordnance.spawn_temp_event(puff, level_time);
-            self.spawn_artillery_spotter_smoke(owner, team, hit, spotter_expire_at_ms, level_time);
+        for (owner, team, pos, normal, hit_entity, spotter_expire_at_ms) in spotter_impacts {
+            self.artillery_spotter_impact(
+                owner,
+                team,
+                pos,
+                normal,
+                hit_entity,
+                spotter_expire_at_ms,
+                level_time,
+                world,
+            );
         }
         for owner in lost_satchels {
             self.reset_satchel_detonator(owner);
         }
         for (marker_ent, owner, team, marker, thrower) in markers {
-            let called = self.call_airstrike(owner, team, marker, thrower, level_time, world);
+            // weapon_checkAirStrike: with friendly fire off, the marker of a thrower who left for
+            // the spectators fizzles harmlessly within 50 ms.
+            let fizzles = self.players.get(&owner).is_none_or(|p| p.spectator);
+            let explode_at_ms = if fizzles {
+                level_time.saturating_add((self.crandom() * 50.0) as i32)
+            } else {
+                self.call_airstrike(owner, team, marker, thrower, level_time, world)
+            };
             if let Some(m) = self
                 .ordnance
                 .live
                 .iter_mut()
                 .find(|o| o.entity_num == marker_ent)
             {
-                m.expire_at_ms = match called {
-                    Some(last_bomb_ms) => last_bomb_ms.saturating_add(1_500),
-                    None => level_time.saturating_add(400),
-                };
+                if fizzles {
+                    m.spec.splash_damage = 0;
+                }
+                m.fuse_at_ms = Some(explode_at_ms.max(level_time));
+                m.expire_at_ms = explode_at_ms.max(level_time).saturating_add(1_000);
             }
         }
         self.run_packs(level_time, world);
@@ -1104,12 +1209,15 @@ impl NativeVehicleGameHost {
             self.pliers_disarm_satchel(engineer, idx, level_time);
             return;
         }
-        // Map objectives (S2): no dynamite at friendly objectives; announce planted / defused.
+        // Map objectives (S2): no dynamite at friendly objectives; announce planted / defused
+        // with the `PM_DYNAMITE` popup (`G_DynamitePlantedAnnoucement` / `G_DisarmDynamite`), or
+        // a centre-print for objectives without a `CS_OID_TRIGGERS` slot.
         let (charge_pos, charge_kind, charge_armed, charge_team) = {
             let o = &self.ordnance.live[idx];
             (o.origin, o.spec.kind, o.armed, o.team)
         };
         let mut objective_note: Option<String> = None;
+        let mut objective_popup: Option<(i32, i32)> = None;
         if charge_kind == OrdnanceKind::Dynamite {
             if !charge_armed && charge_team == team {
                 match self.objectives_arm_check(team, charge_pos) {
@@ -1118,17 +1226,27 @@ impl NativeVehicleGameHost {
                         return;
                     }
                     Ok(Some(name)) => {
-                        objective_note = Some(format!(
-                            "cp \"{} dynamite planted at the {name}!\"",
-                            crate::objectives::team_label(team)
-                        ));
+                        objective_popup = self
+                            .dynamite_objective_oid(team, charge_pos, true)
+                            .map(|oid| (DYNAMITE_PLANTED, oid));
+                        if objective_popup.is_none() {
+                            objective_note = Some(format!(
+                                "cp \"{} dynamite planted at the {name}!\"",
+                                crate::objectives::team_label(team)
+                            ));
+                        }
                     }
                     Ok(None) => {}
                 }
             } else if charge_armed && charge_team != team {
-                objective_note = self
-                    .objective_name_near(charge_pos)
-                    .map(|name| format!("cp \"Dynamite defused at the {name}!\""));
+                objective_popup = self
+                    .dynamite_objective_oid(team, charge_pos, false)
+                    .map(|oid| (DYNAMITE_DEFUSED, oid));
+                if objective_popup.is_none() {
+                    objective_note = self
+                        .objective_name_near(charge_pos)
+                        .map(|name| format!("cp \"Dynamite defused at the {name}!\""));
+                }
             }
         }
         let o = &mut self.ordnance.live[idx];
@@ -1161,7 +1279,9 @@ impl NativeVehicleGameHost {
             }
             self.ordnance
                 .notify(engineer, format!("cp \"{name} armed!\""));
-            if let Some(note) = objective_note.take() {
+            if let Some((action, oid)) = objective_popup {
+                self.dynamite_popup(action, oid, team, level_time);
+            } else if let Some(note) = objective_note.take() {
                 self.ordnance.notify(-1, note);
             }
             if name == "Dynamite" {
@@ -1175,6 +1295,19 @@ impl NativeVehicleGameHost {
                 for mate in mates {
                     self.ordnance.notify(mate, msg.clone());
                 }
+                self.add_skill_points(
+                    engineer,
+                    SK_EXPLOSIVES_AND_CONSTRUCTION,
+                    3.0,
+                    "planting dynamite",
+                );
+            } else {
+                self.add_skill_points(
+                    engineer,
+                    SK_EXPLOSIVES_AND_CONSTRUCTION,
+                    1.0,
+                    "arming a landmine",
+                );
             }
         } else if level_time >= o.armed_at_ms.saturating_add(1_000) {
             // No team check: a team may lift its own mines or defuse its own dynamite.
@@ -1194,7 +1327,17 @@ impl NativeVehicleGameHost {
             }
             self.ordnance
                 .notify(engineer, format!("cp \"{name} defused!\""));
-            if let Some(note) = objective_note.take() {
+            if removed.team != team {
+                let (xp, reason) = if removed.spec.kind == OrdnanceKind::Dynamite {
+                    (5.0, "defusing dynamite")
+                } else {
+                    (3.0, "disarming a landmine")
+                };
+                self.add_skill_points(engineer, SK_EXPLOSIVES_AND_CONSTRUCTION, xp, reason);
+            }
+            if let Some((action, oid)) = objective_popup {
+                self.dynamite_popup(action, oid, team, level_time);
+            } else if let Some(note) = objective_note.take() {
                 self.ordnance.notify(-1, note);
             }
         }
@@ -1215,6 +1358,18 @@ impl NativeVehicleGameHost {
         self.reset_satchel_detonator(removed.owner);
         self.ordnance
             .notify(engineer, "cp \"Satchel charge disarmed\"".to_owned());
+        if self
+            .players
+            .get(&engineer)
+            .is_some_and(|p| p.team != removed.team)
+        {
+            self.add_skill_points(
+                engineer,
+                SK_EXPLOSIVES_AND_CONSTRUCTION,
+                3.0,
+                "disarming a satchel",
+            );
+        }
     }
 
     /// `G_DisarmLandmine` -> `Add_Ammo(ent, WP_LANDMINE, 1, qfalse)`: one landmine back into

@@ -169,12 +169,14 @@ pub(super) fn render_scoreboard_team_table(
     const XP_W: f32 = 42.0;
     const SR_W: f32 = 40.0;
     const DELTA_W: f32 = 42.0;
-    const KD_W: f32 = 42.0;
+    const K_W: f32 = 26.0;
+    const D_W: f32 = 26.0;
+    const KD_RATIO_W: f32 = 38.0;
     const PING_W: f32 = 34.0;
     let extra_w = if show_rating { SR_W + DELTA_W } else { 0.0 };
-    let num_cols = if show_rating { 8 } else { 6 };
-    let cols_w = RNK_W + CLS_W + XP_W + extra_w + KD_W + PING_W;
-    let name_w = (inner_w - cols_w - SP * (num_cols - 1) as f32).max(72.0);
+    let num_cols = if show_rating { 10 } else { 8 };
+    let cols_w = RNK_W + CLS_W + XP_W + extra_w + K_W + D_W + KD_RATIO_W + PING_W;
+    let name_w = (inner_w - cols_w - SP * (num_cols - 1) as f32).max(68.0);
     let hdr = |ui: &mut egui::Ui, width: f32, label: &str| {
         fixed_cell(ui, width, 15.0, |ui| {
             ui.label(
@@ -212,7 +214,9 @@ pub(super) fn render_scoreboard_team_table(
                         hdr(ui, SR_W, "SR");
                         hdr(ui, DELTA_W, "+/-");
                     }
-                    hdr(ui, KD_W, "K/D");
+                    hdr(ui, K_W, "K");
+                    hdr(ui, D_W, "D");
+                    hdr(ui, KD_RATIO_W, "K/D");
                     hdr(ui, PING_W, "PING");
                     ui.end_row();
                     for p in players {
@@ -287,12 +291,30 @@ pub(super) fn render_scoreboard_team_table(
                                 );
                             });
                         }
-                        let kd = db.kills.get(&p.client_num).copied().unwrap_or_default();
-                        fixed_cell(ui, KD_W, 17.0, |ui| {
+                        let (kills, deaths) = db
+                            .kills
+                            .get(&p.client_num)
+                            .map_or((p.kills, p.deaths), |kd| (kd.kills, kd.deaths));
+                        fixed_cell(ui, K_W, 17.0, |ui| {
                             ui.label(
-                                egui::RichText::new(format!("{}/{}", kd.kills, kd.deaths))
+                                egui::RichText::new(kills.to_string())
                                     .monospace()
                                     .size(10.5),
+                            );
+                        });
+                        fixed_cell(ui, D_W, 17.0, |ui| {
+                            ui.label(
+                                egui::RichText::new(deaths.to_string())
+                                    .monospace()
+                                    .size(10.5),
+                            );
+                        });
+                        fixed_cell(ui, KD_RATIO_W, 17.0, |ui| {
+                            ui.label(
+                                egui::RichText::new(format_kd_ratio(kills, deaths))
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(kd_ratio_color(kills, deaths)),
                             );
                         });
                         fixed_cell(ui, PING_W, 17.0, |ui| {
@@ -587,6 +609,18 @@ pub(super) fn render_player_stats_card(
                     row(ui, "Rank:", rank_title(p.team, p.rank).to_owned());
                     row(ui, "Time:", time_str);
                     row(ui, "XP:", p.score.to_string());
+                    let (kills, deaths) = db
+                        .kills
+                        .get(&p.client_num)
+                        .map_or((p.kills, p.deaths), |kd| (kd.kills, kd.deaths));
+                    row(
+                        ui,
+                        "K / D (K/D):",
+                        format!(
+                            "{kills} / {deaths} ({})",
+                            format_kd_ratio(kills, deaths)
+                        ),
+                    );
                     if debrief_rating_enabled(state, db) {
                         let (rating, delta) = debrief_client_rating(state, db, p.client_num);
                         let (delta_text, delta_color) = format_skill_rating_delta(delta);
@@ -731,14 +765,15 @@ pub(super) fn player_list(
     const COL_SPACING_X: f32 = 4.0;
     const RNK_W: f32 = 24.0;
     const TIME_W: f32 = 38.0;
-    const STAT_W: f32 = 24.0;
+    const STAT_W: f32 = 22.0;
+    const KD_RATIO_W: f32 = 34.0;
     const XP_W: f32 = 38.0;
     const SR_W: f32 = 40.0;
     const DELTA_W: f32 = 42.0;
-    const FIXED_SUM: f32 = RNK_W + TIME_W + STAT_W * 7.0 + XP_W;
+    const FIXED_SUM: f32 = RNK_W + TIME_W + STAT_W * 7.0 + KD_RATIO_W + XP_W;
     let fixed_sum = FIXED_SUM + if show_rating { SR_W + DELTA_W } else { 0.0 };
-    let num_cols = if show_rating { 13 } else { 11 };
-    let player_w = (inner_w - fixed_sum - COL_SPACING_X * (num_cols - 1) as f32).max(76.0);
+    let num_cols = if show_rating { 14 } else { 12 };
+    let player_w = (inner_w - fixed_sum - COL_SPACING_X * (num_cols - 1) as f32).max(72.0);
 
     let hdr = |ui: &mut egui::Ui, width: f32, label: &str| {
         fixed_cell(ui, width, 15.0, |ui| {
@@ -767,8 +802,9 @@ pub(super) fn player_list(
                     hdr(ui, player_w, "NAME");
                     hdr(ui, TIME_W, "TIME");
                     hdr(ui, STAT_W, "K");
-                    hdr(ui, STAT_W, "A");
                     hdr(ui, STAT_W, "D");
+                    hdr(ui, KD_RATIO_W, "K/D");
+                    hdr(ui, STAT_W, "A");
                     hdr(ui, STAT_W, "G");
                     hdr(ui, STAT_W, "SK");
                     hdr(ui, STAT_W, "TK");
@@ -820,11 +856,28 @@ pub(super) fn player_list(
                                 .size(10.5),
                             );
                         });
-                        let kd = db.kills.get(&p.client_num).copied().unwrap_or_default();
+                        let kd = db.kills.get(&p.client_num).copied().unwrap_or(KillStats {
+                            kills: p.kills,
+                            deaths: p.deaths,
+                            ..KillStats::default()
+                        });
+                        for val in [kd.kills, kd.deaths] {
+                            fixed_cell(ui, STAT_W, 16.0, |ui| {
+                                ui.label(
+                                    egui::RichText::new(val.to_string()).monospace().size(10.5),
+                                );
+                            });
+                        }
+                        fixed_cell(ui, KD_RATIO_W, 16.0, |ui| {
+                            ui.label(
+                                egui::RichText::new(format_kd_ratio(kd.kills, kd.deaths))
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(kd_ratio_color(kd.kills, kd.deaths)),
+                            );
+                        });
                         for val in [
-                            kd.kills,
                             kd.assists,
-                            kd.deaths,
                             kd.gibs,
                             kd.self_kills,
                             kd.team_kills,

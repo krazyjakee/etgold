@@ -27,7 +27,7 @@ impl GameHost for NativeVehicleGameHost {
         &mut self,
         level_time: i32,
         random_seed: i32,
-        _restart: bool,
+        restart: bool,
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
         for v in self.vehicles.drain(..) {
@@ -82,14 +82,19 @@ impl GameHost for NativeVehicleGameHost {
         }
 
         self.ordnance = OrdnanceState::new(VEHICLE_ENTITY_BASE, self.vehicles.len());
+        self.flames.clear();
+        self.xp_stats.reset(level_time);
         self.next_regen_ms = level_time.saturating_add(1_000);
         engine.set_configstring(CS_CHARGETIMES, &charge_times_configstring());
+        // Game state (warmup / playing), `CS_WARMUP`, `CS_INTERMISSION*`, map round rules.
+        self.round_init(restart, &ent_str, engine);
         // Reinforcement waves: limbo-time cvars, `CS_LEVEL_START_TIME`, `CS_REINFSEEDS`.
         self.reinforce_init(level_time, random_seed, engine);
         // `misc_mg42` emplacements (S3).
         self.mg42_init(&ent_str, level_time, engine);
         // `egw_objective` / cabinets (S2).
         self.objectives_init(&ent_str, level_time, engine);
+        self.world_ents_init(&ent_str, level_time, engine);
         // Player animation script for `legsAnim` / `torsoAnim` (E1).
         self.load_player_anims(engine);
 
@@ -102,6 +107,8 @@ impl GameHost for NativeVehicleGameHost {
         }
         self.mg42_shutdown(engine);
         self.objectives_shutdown(engine);
+        // `G_WriteSessionData`: teams and loadouts survive `map_restart` and map changes.
+        self.round_write_sessions();
         self.players.clear();
         self.preferred_spawns.clear();
         self.supplied_clients.clear();
@@ -130,6 +137,8 @@ impl GameHost for NativeVehicleGameHost {
         } else if first_time {
             self.spectator_joins.insert(client_num);
         }
+        // `G_InitSessionData` on a first connection, else `G_ReadSessionData` in `client_begin`.
+        self.round_client_connect(client_num, first_time);
         Ok(None)
     }
 
@@ -139,11 +148,21 @@ impl GameHost for NativeVehicleGameHost {
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
         self.sync_territory_client_from_bridge(client_num, engine);
-        let team = if client_num % 2 == 0 {
+        let parity_team = if client_num % 2 == 0 {
             EntityTeam::Axis
         } else {
             EntityTeam::Allies
         };
+        // `G_ReadSessionData`: after `map_restart` (the warmup countdown) or a map change a
+        // client keeps its team, class and weapons, or stays a spectator.
+        let session = self.round.sessions.remove(&client_num);
+        let team = session
+            .filter(|s| !s.spectator && s.team != EntityTeam::Neutral)
+            .map_or(parity_team, |s| s.team);
+        if team != parity_team {
+            // The territory bridge seeded this slot's spawn for its slot-parity team.
+            self.preferred_spawns.remove(&client_num);
+        }
         let (spawn_origin, yaw_deg) = self.pick_spawn_for(client_num, team);
         let now = self.last_frame_time;
         let target_angles = Vec3::new(0.0, yaw_deg, 0.0);
@@ -172,7 +191,10 @@ impl GameHost for NativeVehicleGameHost {
         wire_ps.persistant[7] = -1;
 
         let mut player = NativePlayer::new(pm_ps, wire_ps, team, now, target_angles);
-        if self.spectator_joins.remove(&client_num) {
+        if let Some(s) = session {
+            s.read_into(&mut player);
+        }
+        if self.spectator_joins.remove(&client_num) || session.is_some_and(|s| s.spectator) {
             // g_client.c:ClientBegin for `TEAM_SPECTATOR`: a free-flying spectator, published
             // as team 3 so cgame opens the limbo / team menu (the client's join flow) for the
             // first `team` pick, which then waits in limbo for that team's reinforcement wave.
@@ -210,6 +232,7 @@ impl GameHost for NativeVehicleGameHost {
         self.toss_weapon_on_disconnect(client_num, self.last_frame_time, world);
         self.players.remove(&client_num);
         self.spectator_joins.remove(&client_num);
+        self.round_client_disconnect(client_num);
         // `ClientDisconnect`: only landmines and satchels fade; planted dynamite, grenades,
         // fire-support strikes and packs outlive their owner.
         self.ordnance.remove_owned(client_num, self.last_frame_time);
@@ -231,6 +254,10 @@ impl GameHost for NativeVehicleGameHost {
         client_num: i32,
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
+        // `ready` / `imready` / `follow*`, team-join checks, the intermission command filter.
+        if self.round_client_command(client_num, engine) {
+            return Ok(());
+        }
         self.handle_client_command(client_num, engine)
     }
 
@@ -239,6 +266,10 @@ impl GameHost for NativeVehicleGameHost {
         client_num: i32,
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
+        // `ClientIntermissionThink`, or a following spectator (no pmove in `SPECTATOR_FOLLOW`).
+        if self.round_client_think(client_num, engine) {
+            return Ok(());
+        }
         self.step_client_think(client_num, engine)
     }
 
@@ -251,6 +282,15 @@ impl GameHost for NativeVehicleGameHost {
         let dt_secs = (dt_ms as f32) * 0.001;
         self.last_frame_time = level_time;
         self.sound_events.clear();
+        // `BeginIntermission` / `GS_INTERMISSION` (ours or the territory bridge's): every client
+        // is held in `PM_INTERMISSION` and the world stops; only votes and queued server
+        // commands keep going until `ExitLevel` loads the next map.
+        if self.round_intermission_frame(level_time, engine) {
+            let voters = self.voting_clients();
+            self.votes.tick(level_time, voters, engine);
+            self.flush_territory_events(engine);
+            return Ok(());
+        }
         self.sync_all_territory_clients_from_bridge(engine);
         self.sync_vehicle_pads(level_time, engine);
 
@@ -366,12 +406,17 @@ impl GameHost for NativeVehicleGameHost {
             }
         }
 
+        // Per-team airstrike / artillery budgets (`G_RunFrame` counters, `ps.ammo[WP_ARTY]`).
+        self.fire_support_frame(level_time, engine);
         self.run_ordnance(level_time, engine.collision_world());
         self.run_weapon_drops(level_time, engine.collision_world());
         self.mg42_run_frame(level_time, dt_ms, engine.collision_world());
         self.tick_player_upkeep(level_time);
         // `ClientEndFrame` -> `P_WorldEffects` (drowning, slime, lava).
         self.player_world_effects(level_time, engine.collision_world());
+        // `G_RunFlamechunk` + the `P_WorldEffects` flamethrower afterburn (WS15).
+        self.run_flames(level_time, engine.collision_world());
+        self.world_ents_frame(level_time, engine.collision_world());
         // `ClientEndFrame` -> `G_StoreClientPosition` (hitscan antilag markers).
         self.infantry_antilag = engine.cvar_string("g_antilag").trim() != "0";
         self.record_player_antilag(level_time);
@@ -380,6 +425,12 @@ impl GameHost for NativeVehicleGameHost {
         self.objectives_frame(level_time, engine);
         // Far-field gunfire / explosion / engine cues for native clients (#171).
         self.far_noise_frame(level_time);
+        // `CheckTeamStatus` (`tinfo`), `G_UpdateTeamMapData` / `G_SendMapEntityInfo` (`entnfo`).
+        self.team_feeds_frame(level_time, engine);
+        // Play time, `xpgain` popups, and dirty `CS_PLAYERS` rank/skill updates.
+        self.xp_stats_frame(dt_ms, engine);
+        // Follow-cam upkeep, then `CheckWolfMP` (warmup / countdown) or `CheckExitRules`.
+        self.round_frame(level_time, engine);
 
         let voters = self.voting_clients();
         self.votes.tick(level_time, voters, engine);
@@ -401,6 +452,11 @@ impl GameHost for NativeVehicleGameHost {
             })
     }
 
+    fn client_view_state(&self, client_num: i32) -> PlayerState {
+        // `SpectatorClientEndFrame`: followers see the followed client's playerstate.
+        self.follow_view_state(client_num)
+    }
+
     fn snapshot_entities(&self) -> Vec<EntityState> {
         let mut ents = Vec::with_capacity(self.players.len() + self.vehicles.len());
         for (&client_num, player) in &self.players {
@@ -413,6 +469,7 @@ impl GameHost for NativeVehicleGameHost {
         }
         ents.extend(self.ordnance_entities().into_iter().map(|(es, ..)| es));
         ents.extend(self.mg42_entity_states());
+        ents.extend(self.world_ent_states());
         ents.extend(self.objective_entities().into_iter().map(|(es, _, _)| es));
         ents.sort_by_key(|e| e.number);
         ents
@@ -639,5 +696,21 @@ impl GameHost for NativeVehicleGameHost {
                     .map_or(30_000, |f| f.saturating_sub(now).max(0) as u32),
             })
             .collect()
+    }
+
+    fn award_xp(
+        &mut self,
+        client_num: i32,
+        skill: usize,
+        points: f32,
+        reason: &str,
+        engine: &mut dyn GameEngineBridge,
+    ) {
+        self.add_skill_points(client_num, skill, points, reason);
+        self.flush_xp_and_player_info(engine);
+    }
+
+    fn on_intermission(&mut self, engine: &mut dyn GameEngineBridge) {
+        self.enter_intermission_stats(engine);
     }
 }

@@ -20,7 +20,8 @@ use crate::ui::state::ScoreboardViewModel;
 pub use draw::{SbIcons, render_scoreboard_and_fireteam_system};
 pub use model::{
     SCORE_REQUEST_INTERVAL_SECS, ScoreRequestTimer, ScoreRow, ScoreboardCache,
-    ScoreboardTerritoryInfo, build_score_rows, format_scoreboard_banner_territory,
-    format_scoreboard_map_bias, format_scoreboard_team_territory, format_skill_rating, live_header,
-    rank_short, request_scores_system, scoreboard_signature, scoreboard_territory_info,
+    ScoreboardTerritoryInfo, build_score_rows, format_kd_ratio,
+    format_scoreboard_banner_territory, format_scoreboard_map_bias,
+    format_scoreboard_team_territory, format_skill_rating, kd_ratio_color, live_header, rank_short,
+    request_scores_system, scoreboard_signature, scoreboard_territory_info,
 };

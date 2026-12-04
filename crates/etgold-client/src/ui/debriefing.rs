@@ -38,7 +38,7 @@ use crate::cmd::{ForwardToServerCommand, LocalCommandEvent};
 use crate::input::InputState;
 use crate::ui::chat::{IncomingChat, format_chat_line, hidden_by_team_chats_only};
 use crate::ui::fireteam::FireteamUiState;
-use crate::ui::scoreboard::{format_skill_rating, rank_short};
+use crate::ui::scoreboard::{format_kd_ratio, format_skill_rating, kd_ratio_color, rank_short};
 use crate::ui::state::{
     ChatChannel, ChatSubmitEvent, CvarStore, PlayerClass, Team, UiOverlays, UiScreen,
 };
@@ -407,6 +407,8 @@ impl DebriefingState {
                 self.kills.extend(parse_impkd(args, true));
                 self.got_kd = true;
             }
+            "impkd2" => self.kills.extend(parse_impkd_with_base(args, 64)),
+            "impkd3" => self.kills.extend(parse_impkd_with_base(args, 96)),
             "imws" => {
                 self.weapon_stats = Some(parse_imws(args));
                 self.got_ws = true;

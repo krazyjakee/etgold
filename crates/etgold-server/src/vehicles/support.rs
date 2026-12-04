@@ -2,28 +2,37 @@
 //! regeneration and the ET team max-health bonus; field ops ammo packs, smoke-marker airstrikes
 //! and binocular artillery; spawn protection and the wounded / tap-out window before respawn.
 
+/// Per-team airstrike / artillery rate limits (#54, #60).
+pub(in crate::vehicles) mod fire_support;
+
 use etgold_physics::bg_classes::{self, PC_FIELDOPS, PC_MEDIC, TEAM_ALLIES, TEAM_AXIS};
 use etgold_physics::weapon::{WEAPON_TYPE_GRENADE, WEAPON_TYPE_SYRINGUE};
 use etgold_physics::{
     CollisionWorld, ENTITYNUM_NONE, EntityFlags, MASK_SHOT, MASK_SOLID, MAX_WEAPONS, PmFlags,
-    PmType, PmovePlayerState, STAND_MAXS, STAND_MINS, STAT_HEALTH, WP_NUM_WEAPONS, angle_vectors,
-    bg_add_predictable_event, owns_weapon, snap_vector, weapon_entry,
+    PmType, PmovePlayerState, STAND_MAXS, STAND_MINS, STAT_HEALTH, SURF_NOIMPACT, WP_NUM_WEAPONS,
+    WeaponState, angle_vectors, bg_add_predictable_event, owns_weapon, snap_vector, weapon_entry,
 };
 use glam::Vec3;
 
+use super::combat::{Blast, DamageCause};
 use super::ordnance::{
-    self, AIRSTRIKE_BOMB, ARTILLERY_SHELL, ARTILLERY_SPOTTER_SHELL, AirstrikePlane, BounceProfile,
-    DroppedPack, EV_AIRSTRIKEMESSAGE, EV_ARTYMESSAGE, EV_GENERAL_SOUND, EV_ITEM_PICKUP,
-    EV_MISSILE_FALLING, EV_PLAYER_REVIVE, GAMESOUND_WPN_AIRSTRIKE_PLANE, ITEM_MAXS, ITEM_MINS,
-    Launch, LiveOrdnance, MAX_PACKS_PER_CLIENT, MAX_PENDING_STRIKES, Motion, OrdnanceKind,
-    OrdnanceSpec, PW_INVULNERABLE, PackKind, Path, PendingStrike, StrikeKind,
-    means_of_death::MOD_ARTY, temp_event_state,
+    self, AIRSTRIKE_BOMB, ARMORED_HULL_EXPLOSIVE_SCALE, ARTILLERY_SHELL, ARTILLERY_SPOTTER_SHELL,
+    AirstrikePlane, BounceProfile, DroppedPack, EV_AIRSTRIKEMESSAGE, EV_ARTYMESSAGE,
+    EV_GENERAL_SOUND, EV_ITEM_PICKUP, EV_MISSILE_FALLING, EV_MISSILE_MISS_SMALL, EV_PLAYER_REVIVE,
+    GAMESOUND_WPN_AIRSTRIKE_PLANE, ITEM_MAXS, ITEM_MINS, Launch, LiveOrdnance, MASK_MISSILESHOT,
+    MAX_PACKS_PER_CLIENT, MAX_PENDING_STRIKES, Motion, OrdnanceKind, OrdnanceSpec, PW_INVULNERABLE,
+    PackKind, Path, PendingStrike, StrikeKind, WP_ARTY, dir_to_byte, means_of_death::MOD_ARTY,
+    temp_event_state,
+};
+use super::host::xp_stats::{
+    SK_BATTLE_SENSE, SK_FIRST_AID, SK_SIGNALS, WS_SYRINGE, sync_player_xp_to_ps,
 };
 use super::{
     NativeVehicleGameHost, aabb_overlaps, clamp_i16, ray_aabb_distance, sync_pmove_weapon_state,
     weapon_slot,
 };
 use crate::interest::EntityTeam;
+use fire_support::FireSupport;
 
 /// `item_health` quantity.
 const HEALTH_PACK_HEAL: i32 = 20;
@@ -47,6 +56,9 @@ const SYRINGE_RANGE: f32 = 72.0;
 /// Spawn protection after a revive.
 const REVIVE_SHIELD_MS: i32 = 3_000;
 
+/// `ReviveEntity`: `PMF_TIME_LOCKPLAYER` for the revive animation (`pm_time = 2100`).
+const REVIVE_LOCK_MS: i32 = 2_100;
+
 /// Medic self-regeneration per second (`ClientTimerActions`).
 const MEDIC_REGEN_PER_SEC: i32 = 3;
 
@@ -64,14 +76,21 @@ const AIRSTRIKE_PLANE_SPEED: f32 = 1_400.0;
 const AIRSTRIKE_PLANE_PREROLL_MS: i32 = 1_200;
 const AIRSTRIKE_PLANE_TAIL_MS: i32 = 1_200;
 
-/// Artillery fire mission: shells, scatter radius, fall duration (`750 ms` like ET:Legacy),
-/// spotter launch delay, and barrage timing.
-const ARTILLERY_SHELLS: usize = 7;
+/// g_weapon.c:Weapon_Artillery / artillerySpotterThink fire mission. The spotter thinks 5 s after
+/// the call and drops the spotter round (`count = 5`: the spotter round, then four shells).
+const ARTILLERY_SPOTTER_DELAY_MS: i32 = 5_000;
+const ARTILLERY_SHELLS: usize = 4;
+/// Spotter round scatter (`crandom() * 50`, "to prevent spotter round assassinations") and shell
+/// scatter (`crandom() * 250`).
+const ARTILLERY_SPOTTER_SPREAD: f32 = 50.0;
 const ARTILLERY_SPREAD: f32 = 250.0;
+/// The next shell drops at the last bomb's `nextthink` (fire_missile WP_ARTY: +2000, plus 3950
+/// after the spotter round) `+ crandom() * 800`.
+const ARTILLERY_SHELL_THINK_MS: i32 = 2_000;
+const ARTILLERY_SPOTTER_EXTRA_MS: i32 = 3_950;
+const ARTILLERY_JITTER_MS: f32 = 800.0;
+/// Bombs fall from the sky to the ground in 750 ms (`(ground - sky) / 0.75`).
 const ARTILLERY_FALL_MS: i32 = 750;
-const ARTILLERY_SPOTTER_LAUNCH_MS: i32 = 600;
-const ARTILLERY_DELAY_MS: i32 = 4_000;
-const ARTILLERY_INTERVAL_MS: i32 = 700;
 
 /// Binocular target designation range.
 const ARTILLERY_RANGE: f32 = 8192.0;
@@ -172,6 +191,9 @@ impl NativeVehicleGameHost {
                 EntityTeam::Neutral => 0,
             };
             let mut max = (100 + 10 * medics).min(125);
+            if p.stats.skill_levels[SK_BATTLE_SENSE] >= 3 {
+                max += 15;
+            }
             if p.player_class == PC_MEDIC {
                 // `pers.maxHealth *= 1.12` (int *= double, truncating).
                 max = (f64::from(max) * 1.12) as i32;
@@ -412,9 +434,39 @@ impl NativeVehicleGameHost {
                     .map(|(&cid, _)| cid)
                     .collect();
                 takers.sort_unstable();
-                used = takers
+                let picked_by = takers
                     .into_iter()
-                    .any(|cid| self.apply_pack(cid, pack.kind));
+                    .find(|&cid| self.apply_pack(cid, pack.kind));
+                used = picked_by.is_some();
+                if let Some(taker) = picked_by
+                    && taker != pack.owner
+                {
+                    let same_team = self
+                        .players
+                        .get(&taker)
+                        .zip(self.players.get(&pack.owner))
+                        .is_some_and(|(t, o)| !o.spectator && t.team == o.team);
+                    if same_team {
+                        match pack.kind {
+                            PackKind::Health => {
+                                self.add_skill_points(
+                                    pack.owner,
+                                    SK_FIRST_AID,
+                                    1.0,
+                                    "healing a teammate",
+                                );
+                            }
+                            PackKind::Ammo => {
+                                self.add_skill_points(
+                                    pack.owner,
+                                    SK_SIGNALS,
+                                    1.0,
+                                    "resupplying a teammate",
+                                );
+                            }
+                        }
+                    }
+                }
             }
             if used {
                 self.ordnance.pool.free(pack.entity_num, now);
@@ -482,18 +534,36 @@ impl NativeVehicleGameHost {
                 best = Some((cid, t));
             }
         }
-        if let Some((target, _)) = best {
-            self.revive_player(target, medic, now);
+        match best {
+            Some((target, _)) => self.revive_player(target, medic, now),
+            // "If the medicine wasn't used, give back the ammo".
+            None => self.refund_syringe(medic),
         }
     }
 
-    /// `ReviveEntity`: back on their feet at half health with brief protection.
+    /// `Weapon_Syringe` refund: a syringe that revived nobody returns its ammo
+    /// (`ammoclip[clipIndex] += 1`), so medics never run dry from misses.
+    fn refund_syringe(&mut self, medic: i32) {
+        let Some(p) = self.players.get_mut(&medic) else {
+            return;
+        };
+        let clip = weapon_slot(weapon_entry(bg_classes::WP_MEDIC_SYRINGE).clip_index);
+        p.pm_ps.ammoclip[clip] = p.pm_ps.ammoclip[clip].saturating_add(1);
+        p.wire_ps.ammoclip[clip] = clamp_i16(p.pm_ps.ammoclip[clip]);
+    }
+
+    /// `ReviveEntity`: back on their feet at half health (or 100% with First Aid level 3) with
+    /// brief protection.
     pub(super) fn revive_player(&mut self, target: i32, medic: i32, now: i32) {
         let shield = if self.spawn_shield_ms > 0 {
             REVIVE_SHIELD_MS
         } else {
             0
         };
+        let full_revive = self
+            .players
+            .get(&medic)
+            .is_some_and(|m| m.stats.skill_levels[SK_FIRST_AID] >= 3);
         self.refresh_max_health();
         let Some(p) = self.players.get_mut(&target) else {
             return;
@@ -501,7 +571,12 @@ impl NativeVehicleGameHost {
         if p.spectator || p.health > 0 {
             return;
         }
-        p.health = ((p.max_health + 1) / 2).max(1);
+        // `healamt = (int)(ps.stats[STAT_MAX_HEALTH] * 0.5)` (or full max_health at First Aid L3).
+        p.health = if full_revive {
+            p.max_health.max(1)
+        } else {
+            ((p.max_health as f32 * 0.5) as i32).max(1)
+        };
         p.pm_ps.stats[STAT_HEALTH] = p.health;
         p.wire_ps.stats[STAT_HEALTH] = clamp_i16(p.health);
         p.pm_ps.pm_type = PmType::Normal;
@@ -515,6 +590,14 @@ impl NativeVehicleGameHost {
         p.reset_spawn_vitals();
         p.pm_ps.velocity = Vec3::ZERO;
         p.wire_ps.velocity = Vec3::ZERO;
+        // `ReviveEntity`: weapon ready, then `ANIM_ET_REVIVE` holds the player still for 2.1 s
+        // (`PMF_TIME_LOCKPLAYER`, `pm_time = 2100`).
+        p.pm_ps.weaponstate = WeaponState::Ready as i32;
+        p.wire_ps.weaponstate = p.pm_ps.weaponstate;
+        p.pm_ps.pm_flags.insert(PmFlags::TIME_LOCKPLAYER);
+        p.pm_ps.pm_time = REVIVE_LOCK_MS;
+        p.wire_ps.pm_flags |= PmFlags::TIME_LOCKPLAYER.bits() as i32;
+        p.wire_ps.pm_time = REVIVE_LOCK_MS;
         p.respawn_at_ms = 0;
         p.died_at_ms = 0;
         p.wire_ps.powerups[PW_INVULNERABLE] = if shield > 0 {
@@ -530,6 +613,17 @@ impl NativeVehicleGameHost {
         }
         // `ANIM_ET_REVIVE` (stand-up animation).
         self.animate_revive(target);
+        // `cp "[lon]You have been revived by [lof]<medic>^7!"` (needs the engine for the name).
+        self.objective_host
+            .feedback
+            .queue_revive_notice(target, medic);
+        if let Some(m) = self.players.get_mut(&medic) {
+            m.stats.revives = m.stats.revives.saturating_add(1);
+            m.stats.weapons[WS_SYRINGE].shots = m.stats.weapons[WS_SYRINGE].shots.saturating_add(1);
+            m.stats.weapons[WS_SYRINGE].hits = m.stats.weapons[WS_SYRINGE].hits.saturating_add(1);
+            sync_player_xp_to_ps(m);
+        }
+        self.add_skill_points(medic, SK_FIRST_AID, 4.0, "reviving a teammate");
     }
 
     /// Send a `SVF_SINGLECLIENT` HQ fire-support voice-over event (`EV_AIRSTRIKEMESSAGE` /
@@ -602,9 +696,19 @@ impl NativeVehicleGameHost {
         self.ordnance.live.push(spotter);
     }
 
-    /// `weapon_callAirStrike`: confirm open sky, play HQ voice-over and jet flyby sound, spawn
-    /// the team bomber (`ET_AIRSTRIKE_PLANE`), and drop ten bombs **perpendicular** to the
-    /// thrower -> marker line (`G_AirStrikeExplode`). Returns `Some(last_bomb_ms)` when called.
+    /// `G_HQSay`: a yellow HQ / pilot line in `client`'s chat.
+    fn hq_say(&mut self, client: i32, name: &str, message: &str) {
+        self.ordnance
+            .notify(client, format!("gamechat \"{name}^3{message}\" 1"));
+    }
+
+    /// `weapon_checkAirStrike` + `weapon_callAirStrike`: refuse when the team's airstrike budget
+    /// is spent ("All available planes are already en-route.") or the marker has no open sky
+    /// ("Aborting, can't see target."); otherwise charge the budget, play the pilot's HQ
+    /// voice-over and the jet flyby sound, spawn the team bomber (`ET_AIRSTRIKE_PLANE`) and drop
+    /// ten bombs **perpendicular** to the thrower -> marker line (`G_AirStrikeExplode`).
+    /// Returns when the marker canister itself goes off (`G_ExplodeMissile`): 1 s after a
+    /// refusal, 1.95 s after an abort, just after the last bomb otherwise.
     pub(super) fn call_airstrike(
         &mut self,
         owner: i32,
@@ -613,23 +717,22 @@ impl NativeVehicleGameHost {
         thrower: Vec3,
         now: i32,
         world: &dyn CollisionWorld,
-    ) -> Option<i32> {
-        if !ordnance::open_sky_above(world, marker) {
-            self.send_hq_support_voice(owner, EV_AIRSTRIKEMESSAGE, 1, now);
-            self.ordnance.notify(
-                owner,
-                "cpm \"Airstrike aborted: no clear sky above the marker.\"".to_owned(),
-            );
-            return None;
-        }
-        if self.ordnance.strikes.len() + AIRSTRIKE_BOMBS > MAX_PENDING_STRIKES {
+    ) -> i32 {
+        let refused_at = now.saturating_add(1_000);
+        if !self.fire_support_available(team, FireSupport::Airstrike)
+            || self.ordnance.strikes.len() + AIRSTRIKE_BOMBS > MAX_PENDING_STRIKES
+        {
+            self.hq_say(owner, "HQ: ", "All available planes are already en-route.");
             self.send_hq_support_voice(owner, EV_AIRSTRIKEMESSAGE, 0, now);
-            self.ordnance.notify(
-                owner,
-                "cpm \"Airstrike denied: too many fire missions in progress.\"".to_owned(),
-            );
-            return None;
+            return refused_at;
         }
+        if !ordnance::open_sky_above(world, marker) {
+            self.hq_say(owner, "Pilot: ", "Aborting, can't see target.");
+            self.send_hq_support_voice(owner, EV_AIRSTRIKEMESSAGE, 1, now);
+            return now.saturating_add(1_950 + (self.crandom() * 50.0) as i32);
+        }
+        // Arty / airstrike rate limiting.
+        self.add_fire_support(team, FireSupport::Airstrike);
         let mut to_marker = marker - thrower;
         to_marker.z = 0.0;
         let to_marker = if to_marker.is_finite() && to_marker.length_squared() > 1e-4 {
@@ -693,18 +796,105 @@ impl NativeVehicleGameHost {
             });
         }
         // HQ confirm voice-over + spatial jet flyby sound (`GAMESOUND_WPN_AIRSTRIKE_PLANE`).
+        self.hq_say(owner, "Pilot: ", "Affirmative, on my way!");
         self.send_hq_support_voice(owner, EV_AIRSTRIKEMESSAGE, 2, now);
         let plane_snd =
             temp_event_state(0, marker, EV_GENERAL_SOUND, GAMESOUND_WPN_AIRSTRIKE_PLANE);
         let _ = self.ordnance.spawn_temp_event(plane_snd, now);
-        self.ordnance
-            .notify(owner, "cpm \"Airstrike inbound!\"".to_owned());
-        Some(last_bomb_ms)
+        // The canister goes off about 50 ms after the last bomb lands, as in ET (bombs land
+        // 1.0-1.9 s after the call, the canister at 1.95 s).
+        last_bomb_ms.saturating_add(50 + (self.crandom() * 50.0) as i32)
     }
 
-    /// `Weapon_Artillery`: a field ops with a full charge bar designates the spot their
-    /// binoculars point at; HQ confirms, an incoming spotter shell whistles in to plant red/blue
-    /// spotter smoke, and a barrage of falling `WP_ARTY` shells arcs in from off-map batteries.
+    /// Where an artillery bomb aimed `spread` units around `target` lands
+    /// (`artillerySpotterThink`): straight down from the sky above the target at a random
+    /// `crandom() * spread` offset, onto whatever it meets first (roofs included). A column
+    /// without ground falls back to the target itself.
+    fn artillery_drop_point(
+        &mut self,
+        world: &dyn CollisionWorld,
+        target: Vec3,
+        spread: f32,
+    ) -> Vec3 {
+        let ox = self.crandom() * spread;
+        let oy = self.crandom() * spread;
+        let sky_z = ordnance::sky_altitude_above(world, target, 2_400.0);
+        let start = Vec3::new(target.x + ox, target.y + oy, sky_z.max(target.z));
+        let end = Vec3::new(start.x, start.y, target.z - 4_096.0);
+        if start.is_finite() && end.is_finite() {
+            let tr = world.trace_world_and_entities(
+                start,
+                end,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                ENTITYNUM_NONE,
+                MASK_MISSILESHOT,
+                false,
+            );
+            if !tr.start_solid && !tr.all_solid && tr.fraction < 1.0 {
+                return tr.end_pos + tr.plane_normal * 2.0;
+            }
+        }
+        ordnance::drop_point(world, target.x, target.y, target.z).unwrap_or(target)
+    }
+
+    /// The spotter round landing (`G_MissileImpact` of the first `artillerySpotterThink` bomb):
+    /// the weapon's 400 direct damage to a struck client, its 90 / 50 splash (`splashDamage` /
+    /// `splashRadius` overrides), and the red / blue spotter smoke (`G_ArtilleryExplode` smoke
+    /// trails) marking the target until the barrage is over.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::vehicles) fn artillery_spotter_impact(
+        &mut self,
+        owner: i32,
+        team: EntityTeam,
+        pos: Vec3,
+        normal: Vec3,
+        hit_entity: i32,
+        spotter_expire_at_ms: i32,
+        now: i32,
+        world: &dyn CollisionWorld,
+    ) {
+        if !pos.is_finite() {
+            return;
+        }
+        let n = if normal.is_finite() && normal.length_squared() > 1e-6 {
+            normal.normalize()
+        } else {
+            Vec3::Z
+        };
+        let hit = pos + n * 2.0;
+        let mut puff = temp_event_state(0, hit, EV_MISSILE_MISS_SMALL, dir_to_byte(n));
+        puff.weapon = WP_ARTY;
+        puff.client_num = owner;
+        let _ = self.ordnance.spawn_temp_event(puff, now);
+        let spec = ARTILLERY_SPOTTER_SHELL;
+        let ignore = self.missile_direct_hit(spec, owner, team, hit_entity, -n, now, world);
+        self.radius_damage(
+            Blast {
+                origin: hit,
+                attacker: owner,
+                attacker_team: team,
+                damage: spec.splash_damage as f32,
+                radius: spec.splash_radius,
+                cause: DamageCause::new(spec.means_of_death, spec.weapon),
+                direct_vehicle: None,
+                tank_splash_scale: ARMORED_HULL_EXPLOSIVE_SCALE,
+                ignore,
+            },
+            now,
+            world,
+        );
+        self.spawn_artillery_spotter_smoke(owner, team, hit, spotter_expire_at_ms, now);
+    }
+
+    /// `Weapon_Artillery`: a field ops with a full charge bar (`ReadyToCallArtillery`, otherwise
+    /// nothing happens) designates the spot their binoculars point at. Refused when the team's
+    /// artillery budget is spent ("Insufficient fire support.") or the target has no open sky
+    /// ("Aborting, can't see target."); aiming at the sky does nothing. Otherwise HQ confirms
+    /// ("Firing for effect!"), the budget is charged, and `artillerySpotterThink` drops the
+    /// spotter round 5 s later (±50 scatter, 90 / 50 splash), then four 400 / 400 shells (±250
+    /// scatter): the first 5.95 s after the spotter round, each next one 2 s after the previous,
+    /// every gap ±0.8 s. Each bomb falls from the sky for 750 ms.
     pub(super) fn call_artillery(&mut self, owner: i32, now: i32, world: &dyn CollisionWorld) {
         let Some((eye, forward, team, class, charge_time)) = self
             .players
@@ -726,13 +916,16 @@ impl NativeVehicleGameHost {
         if class != PC_FIELDOPS || forward == Vec3::ZERO || !eye.is_finite() {
             return;
         }
-        let full_bar = self.pmove_config.charge_times.fieldops;
-        if full_bar > 0 && now.saturating_sub(charge_time) < full_bar {
+        // ReadyToCallArtillery: `level.time - classWeaponTime > fieldopsChargeTime`.
+        let full_bar = self.team_charge_times(team).fieldops;
+        if now.saturating_sub(charge_time) <= full_bar {
+            return;
+        }
+        if matches!(team, EntityTeam::Axis | EntityTeam::Allies)
+            && !self.fire_support_available(team, FireSupport::Artillery)
+        {
+            self.hq_say(owner, "Fire Mission: ", "Insufficient fire support.");
             self.send_hq_support_voice(owner, EV_ARTYMESSAGE, 0, now);
-            self.ordnance.notify(
-                owner,
-                "cp \"You do not have enough charge for a fire mission.\"".to_owned(),
-            );
             return;
         }
         let tr = world.trace_world_and_entities(
@@ -744,72 +937,67 @@ impl NativeVehicleGameHost {
             MASK_SHOT,
             false,
         );
-        if tr.start_solid || tr.fraction >= 1.0 {
-            self.send_hq_support_voice(owner, EV_ARTYMESSAGE, 1, now);
-            self.ordnance
-                .notify(owner, "cp \"Invalid artillery target.\"".to_owned());
+        if tr.start_solid || tr.fraction >= 1.0 || tr.surface_flags & SURF_NOIMPACT != 0 {
             return;
         }
         let target = tr.end_pos + tr.plane_normal * 2.0;
         if !ordnance::open_sky_above(world, target) {
+            self.hq_say(owner, "Fire Mission: ", "Aborting, can't see target.");
             self.send_hq_support_voice(owner, EV_ARTYMESSAGE, 1, now);
-            self.ordnance.notify(
-                owner,
-                "cp \"Artillery target is not under open sky.\"".to_owned(),
-            );
             return;
         }
         if self.ordnance.strikes.len() + ARTILLERY_SHELLS + 1 > MAX_PENDING_STRIKES {
+            // Server-wide cap on queued strikes (Native safety limit).
+            self.hq_say(owner, "Fire Mission: ", "Insufficient fire support.");
             self.send_hq_support_voice(owner, EV_ARTYMESSAGE, 0, now);
-            self.ordnance.notify(
-                owner,
-                "cp \"Fire mission denied: too many in progress.\"".to_owned(),
-            );
             return;
         }
+        // Arty / airstrike rate limiting.
+        self.add_fire_support(team, FireSupport::Artillery);
+        self.hq_say(owner, "Fire Mission: ", "Firing for effect!");
+        self.send_hq_support_voice(owner, EV_ARTYMESSAGE, 2, now);
         if let Some(p) = self.players.get_mut(&owner) {
             p.pm_ps.class_weapon_time = now;
             p.wire_ps.class_weapon_time = now;
         }
-        let last_shell_ms = now
-            .saturating_add(ARTILLERY_DELAY_MS + ARTILLERY_SHELLS as i32 * ARTILLERY_INTERVAL_MS);
-        // 1. Incoming spotter round: whistles in first and drops the team-colored spotter smoke.
+
+        // The spotter round, then the shells: each launches from the sky when the spotter
+        // thinks and lands `ARTILLERY_FALL_MS` later.
+        let spotter_at = now.saturating_add(ARTILLERY_SPOTTER_DELAY_MS);
+        let spotter_hit = self.artillery_drop_point(world, target, ARTILLERY_SPOTTER_SPREAD);
+        let mut shells = Vec::with_capacity(ARTILLERY_SHELLS);
+        let mut at = spotter_at;
+        let mut think_ms = ARTILLERY_SHELL_THINK_MS + ARTILLERY_SPOTTER_EXTRA_MS;
+        for _ in 0..ARTILLERY_SHELLS {
+            let jitter = (self.crandom() * ARTILLERY_JITTER_MS) as i32;
+            at = at.saturating_add(think_ms + jitter);
+            think_ms = ARTILLERY_SHELL_THINK_MS;
+            let hit = self.artillery_drop_point(world, target, ARTILLERY_SPREAD);
+            shells.push((at, hit));
+        }
+        let last_shell_ms = shells.last().map_or(spotter_at, |&(at, _)| at);
         self.ordnance.strikes.push(PendingStrike {
-            at_ms: now.saturating_add(ARTILLERY_SPOTTER_LAUNCH_MS),
-            origin: target,
+            at_ms: spotter_at,
+            origin: spotter_hit,
             owner,
             team,
             spec: ARTILLERY_SPOTTER_SHELL,
             kind: StrikeKind::ArtillerySpotter {
-                spotter_expire_at_ms: last_shell_ms.saturating_add(1_500),
+                spotter_expire_at_ms: last_shell_ms
+                    .saturating_add(ARTILLERY_FALL_MS)
+                    .saturating_add(1_500),
             },
         });
-        // 2. Main barrage: each shell launches from the sky `ARTILLERY_FALL_MS` before impact so
-        //    clients draw the incoming arc, smoke ribbon and artillery whistle.
-        for i in 0..ARTILLERY_SHELLS {
-            let ox = self.crandom() * ARTILLERY_SPREAD;
-            let oy = self.crandom() * ARTILLERY_SPREAD;
-            let Some(hit) = ordnance::drop_point(world, target.x + ox, target.y + oy, target.z)
-            else {
-                continue;
-            };
-            let jitter = (self.crandom() * 200.0) as i32;
-            let impact_delay = ARTILLERY_DELAY_MS + i as i32 * ARTILLERY_INTERVAL_MS + jitter;
-            let launch_at = now
-                .saturating_add(impact_delay.saturating_sub(ARTILLERY_FALL_MS))
-                .max(now.saturating_add(1));
+        for (at_ms, origin) in shells {
             self.ordnance.strikes.push(PendingStrike {
-                at_ms: launch_at,
-                origin: hit,
+                at_ms,
+                origin,
                 owner,
                 team,
                 spec: ARTILLERY_SHELL,
                 kind: StrikeKind::ArtilleryShell,
             });
         }
-        self.send_hq_support_voice(owner, EV_ARTYMESSAGE, 2, now);
-        self.ordnance
-            .notify(owner, "cpm \"Fire mission called!\"".to_owned());
     }
 }
 

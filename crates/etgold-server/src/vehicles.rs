@@ -12,6 +12,8 @@ mod identify;
 /// Mountable `misc_mg42` emplacements (S3); lives in `src/mg42.rs`.
 #[path = "mg42.rs"]
 pub mod mg42;
+/// Objective popups, HQ voice lines, `CS_OID_*`, command-post charge bonus (#191).
+mod objective_feedback;
 /// `egw_objective` / cabinet glue (S2).
 mod objective_hooks;
 mod ordnance;

@@ -1,20 +1,24 @@
 //! [`NativeVehicleGameHost`] glue for `.egw` map objectives and supply cabinets
 //! ([`crate::objectives`]): collider linking, snapshot entities, engineer construction, explosive
 //! destruction, announcements, cursor hints, cabinet regeneration, command-post spawn gates and
-//! the `radar_intel` command-map feed.
+//! the `radar_intel` command-map contacts (sent in the `entnfo` of `host/team_feeds.rs`).
 
 use std::collections::HashMap;
 
 use etgold_net::EntityState;
 use etgold_physics::bg_classes::{WP_DYNAMITE, WP_SATCHEL};
 use etgold_physics::{
-    CONTENTS_SOLID, CollisionWorld, ENTITYNUM_NONE, LinkedEntity, PmFlags, STAND_MAXS, STAND_MINS,
-    STAT_HEALTH, bg_add_predictable_event,
+    CONTENTS_SOLID, CollisionWorld, ENTITYNUM_NONE, LinkedEntity, PmFlags, PmoveConfig, STAND_MAXS,
+    STAND_MINS, STAT_HEALTH, bg_add_predictable_event,
 };
 use glam::Vec3;
 
 use super::combat::{DamageCause, GIB_HEALTH};
-use super::ordnance::{EV_ITEM_PICKUP, ITEM_MAXS, ITEM_MINS, PackKind, temp_event_state};
+use super::host::xp_stats::{SK_EXPLOSIVES_AND_CONSTRUCTION, SK_MILITARY_INTELLIGENCE};
+use super::objective_feedback::ObjectiveFeedbackState;
+use super::ordnance::{
+    EV_GENERAL_SOUND, EV_ITEM_PICKUP, ITEM_MAXS, ITEM_MINS, PackKind, temp_event_state,
+};
 use super::support::add_magic_ammo;
 use super::{
     NativeVehicleGameHost, OrdnanceKind, PC_ENGINEER, PW_INVULNERABLE, WP_PLIERS,
@@ -28,6 +32,10 @@ use crate::objectives::{
 };
 
 /// `HINT_DYNAMITE` (`hintType_t` = 41): dynamite target.
+/// `GAMESOUND_WORLD_BUILD` ("sound/world/build.wav") for `EV_GENERAL_SOUND`.
+const GAMESOUND_WORLD_BUILD: i32 = 11;
+/// Length of the build sound: `constructSoundTime = level.time + 4000`.
+const CONSTRUCT_SOUND_MS: i32 = 4_000;
 const HINT_DYNAMITE: i32 = 41;
 /// `HINT_CONSTRUCTIBLE` (`hintType_t` = 42): build a constructible objective (progress bar).
 const HINT_CONSTRUCTIBLE: i32 = 42;
@@ -39,18 +47,12 @@ const CABINET_TICK_MS: i32 = 1_000;
 const ITEM_HEALTH_CABINET: i32 = 4;
 /// Command-post spawn gates are re-sent this often (the territory engine may be re-created).
 const SPAWN_GATE_RESEND_MS: i32 = 5_000;
-/// `radar_intel` command-map refresh period.
-const RADAR_UPDATE_MS: i32 = 2_000;
 /// Territory ownership is re-read from the configstrings this often.
 const REGION_REFRESH_MS: i32 = 200;
 /// `CS_MODELS`.
 const CS_MODELS: u16 = 64;
 /// `MAX_MODELS`.
 const MAX_MODELS: u16 = 256;
-/// `map_entity_type::NATIVE_RADAR_CONTACT`: an enemy player revealed by `radar_intel`.
-const ME_RADAR_CONTACT: i32 = 64;
-/// Keep an `entnfo` below `MAX_STRING_CHARS`.
-const MAX_ENTNFO_CHARS: usize = 960;
 /// `MOD_CRUSH_CONSTRUCTION`: crushed by a construction finishing around you.
 const MOD_CRUSH_CONSTRUCTION: i32 = 47;
 /// `EV_BUILDDECAYED_SOUND`: a partial construction decayed.
@@ -67,12 +69,22 @@ pub(super) struct ObjectiveHostState {
     next_cabinet_ms: i32,
     next_gate_send_ms: i32,
     last_gates: Vec<(String, bool)>,
-    next_radar_ms: i32,
     next_region_ms: i32,
-    /// `[Axis, Allies]`: an `entnfo` with radar contacts was sent last time.
-    radar_was_active: [bool; 2],
     /// `lastConstructibleBlockingWarnTime` per client.
     block_warned_ms: HashMap<i32, i32>,
+    /// `client->constructSoundTime` per client: next time the build sound may play.
+    construct_sound_ms: HashMap<i32, i32>,
+    /// Popups, voice lines, `CS_OID_*`, command-post charge bonus and revive prints (#191).
+    pub(in crate::vehicles) feedback: ObjectiveFeedbackState,
+}
+
+impl ObjectiveHostState {
+    /// `pm` config for a player of `team`: `base` with the team's `level.*ChargeTime`
+    /// (command-post bonus included).
+    #[must_use]
+    pub(in crate::vehicles) fn team_pm(&self, base: &PmoveConfig, team: EntityTeam) -> PmoveConfig {
+        self.feedback.pmove_config_for(base, team)
+    }
 }
 
 impl NativeVehicleGameHost {
@@ -88,9 +100,9 @@ impl NativeVehicleGameHost {
         self.objective_host = ObjectiveHostState {
             next_cabinet_ms: level_time,
             next_gate_send_ms: level_time,
-            next_radar_ms: level_time,
             ..ObjectiveHostState::default()
         };
+        self.objective_feedback_init(engine);
         if self.objectives.is_empty() {
             return;
         }
@@ -177,6 +189,7 @@ impl NativeVehicleGameHost {
     /// Per-frame upkeep: territory ownership, announcements, colliders, cabinets, spawn gates and
     /// radar.
     pub(super) fn objectives_frame(&mut self, level_time: i32, engine: &mut dyn GameEngineBridge) {
+        self.objective_feedback_frame(engine);
         if self.objectives.is_empty() {
             return;
         }
@@ -203,13 +216,13 @@ impl NativeVehicleGameHost {
         }
         for event in self.objectives.drain_events() {
             self.announce_objective_event(&event, engine);
+            self.objective_event_feedback(&event, level_time, engine);
         }
         if self.objectives.take_collision_dirty() {
             self.sync_objective_colliders(engine);
         }
         self.tick_cabinets(level_time);
         self.send_spawn_gates(level_time);
-        self.send_radar_contacts(level_time, engine);
     }
 
     fn announce_objective_event(&self, event: &ObjectiveEvent, engine: &mut dyn GameEngineBridge) {
@@ -333,7 +346,11 @@ impl NativeVehicleGameHost {
         cost_ms: f32,
         now_ms: i32,
     ) -> bool {
-        let charge = self.pmove_config.charge_times.engineer;
+        let Some(team) = self.players.get(&client_num).map(|p| p.team) else {
+            return false;
+        };
+        // `level.engineerChargeTime[team]` (command-post bonus included).
+        let charge = self.team_charge_times(team).engineer;
         let Some(p) = self.players.get_mut(&client_num) else {
             return false;
         };
@@ -383,7 +400,7 @@ impl NativeVehicleGameHost {
         };
         let cost_ms = self.objectives.build_charge_cost_ms(
             index,
-            self.pmove_config.charge_times.engineer,
+            self.team_charge_times(team).engineer,
             dt_ms,
         );
         if !self.ready_to_construct(client_num, cost_ms, now_ms) {
@@ -392,9 +409,23 @@ impl NativeVehicleGameHost {
         match self.objectives.contribute_build(index, team, dt_ms, now_ms) {
             Some(BuildOutcome::Completed) => {
                 self.crush_construction_blockers(index, client_num, now_ms, world);
+                self.add_skill_points(
+                    client_num,
+                    SK_EXPLOSIVES_AND_CONSTRUCTION,
+                    7.5,
+                    "constructing an objective",
+                );
             }
             Some(BuildOutcome::Progress(_)) => self.warn_construction_blockers(index, now_ms),
-            None => {}
+            None => return,
+        }
+        // `Weapon_Engineer`: the build sound plays as a player event at most every 4 s (its length).
+        let next = self.objective_host.construct_sound_ms.entry(client_num).or_insert(0);
+        if *next == 0 || now_ms > *next {
+            *next = now_ms.saturating_add(CONSTRUCT_SOUND_MS);
+            if let Some(p) = self.players.get_mut(&client_num) {
+                p.add_client_event(EV_GENERAL_SOUND, GAMESOUND_WORLD_BUILD);
+            }
         }
     }
 
@@ -513,15 +544,34 @@ impl NativeVehicleGameHost {
         None
     }
 
-    /// Explosion of `kind` by `team` at `pos`: dynamite (and satchels where allowed) destroy
-    /// enemy objectives in reach.
-    pub(super) fn objectives_blast(&mut self, kind: OrdnanceKind, team: EntityTeam, pos: Vec3) {
+    /// Explosion of `kind` by `attacker` (`team`) at `pos`: dynamite (and satchels where allowed)
+    /// destroy enemy objectives in reach and award construction/covert XP.
+    pub(super) fn objectives_blast(
+        &mut self,
+        attacker: i32,
+        kind: OrdnanceKind,
+        team: EntityTeam,
+        pos: Vec3,
+    ) {
         let satchel = match kind {
             OrdnanceKind::Dynamite => false,
             OrdnanceKind::Satchel => true,
             _ => return,
         };
-        let _ = self.objectives.apply_blast(pos, team, satchel);
+        let destroyed = self.objectives.apply_blast(pos, team, satchel);
+        if !destroyed.is_empty() {
+            let skill = if satchel {
+                SK_MILITARY_INTELLIGENCE
+            } else {
+                SK_EXPLOSIVES_AND_CONSTRUCTION
+            };
+            self.add_skill_points(
+                attacker,
+                skill,
+                7.5 * destroyed.len() as f32,
+                "destroying an objective",
+            );
+        }
     }
 
     /// Dynamite being armed by `team` at `pos`: `Err(message)` near a friendly objective, else
@@ -671,66 +721,38 @@ impl NativeVehicleGameHost {
         self.objective_host.next_gate_send_ms = level_time.saturating_add(SPAWN_GATE_RESEND_MS);
     }
 
-    /// `radar_intel`: send each team with an operational radar an `entnfo` listing the enemy
-    /// players inside regions adjacent to its own (ET's command-map entity feed). A team whose
-    /// radar goes down gets one empty `entnfo` to clear the contacts.
-    fn send_radar_contacts(&mut self, level_time: i32, engine: &mut dyn GameEngineBridge) {
-        if level_time < self.objective_host.next_radar_ms {
-            return;
-        }
-        self.objective_host.next_radar_ms = level_time.saturating_add(RADAR_UPDATE_MS);
+    /// `radar_intel`: the enemy players `team` sees through an operational radar (those inside
+    /// regions adjacent to its own), by client number. `host/team_feeds.rs` lists them in the
+    /// team's `entnfo` next to its players and mines, so the command map keeps one entity list.
+    pub(super) fn radar_contact_clients(&self, team: EntityTeam) -> Vec<i32> {
         if !self
             .objectives
             .objectives()
             .iter()
             .any(|o| o.def.effect == ObjectiveEffect::RadarIntel)
         {
-            return;
+            return Vec::new();
         }
-        for (slot, team) in [(0usize, EntityTeam::Axis), (1usize, EntityTeam::Allies)] {
-            let regions = self.objectives.radar_regions(team);
-            let active = !regions.is_empty();
-            if !active && !self.objective_host.radar_was_active[slot] {
-                continue;
-            }
-            self.objective_host.radar_was_active[slot] = active;
-            // Enemy entries go in the enemy team's block (`entnfo <axis> <allies> ...`).
-            let mut body = String::new();
-            let mut count = 0usize;
-            if active {
-                let view = self.objectives.regions();
-                for (&cid, p) in &self.players {
-                    if p.spectator || p.health <= 0 || !p.team.is_enemy_of(team) {
-                        continue;
-                    }
-                    let pos = p.pm_ps.origin;
-                    if !view.region_at(pos).is_some_and(|r| regions.contains(&r)) {
-                        continue;
-                    }
-                    let entry = format!(
-                        " {ME_RADAR_CONTACT} {} {} {} {cid}",
-                        (pos.x / 128.0) as i32,
-                        (pos.y / 128.0) as i32,
-                        p.pm_ps.view_angles.y.round() as i32,
-                    );
-                    if body.len() + entry.len() > MAX_ENTNFO_CHARS {
-                        break;
-                    }
-                    body.push_str(&entry);
-                    count += 1;
-                }
-            }
-            let cmd = if team == EntityTeam::Allies {
-                format!("entnfo {count} 0{body}")
-            } else {
-                format!("entnfo 0 {count}{body}")
-            };
-            for (&cid, p) in &self.players {
-                if !p.spectator && p.team == team {
-                    engine.send_server_command(cid, &cmd);
-                }
-            }
+        let regions = self.objectives.radar_regions(team);
+        if regions.is_empty() {
+            return Vec::new();
         }
+        let view = self.objectives.regions();
+        let mut out: Vec<i32> = self
+            .players
+            .iter()
+            .filter(|(_, p)| {
+                !p.spectator
+                    && p.health > 0
+                    && p.team.is_enemy_of(team)
+                    && view
+                        .region_at(p.pm_ps.origin)
+                        .is_some_and(|r| regions.contains(&r))
+            })
+            .map(|(&cid, _)| cid)
+            .collect();
+        out.sort_unstable();
+        out
     }
 }
 

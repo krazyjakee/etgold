@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use etgold_net::EntityState;
 use etgold_physics::bg_classes::{
-    WP_AMMO, WP_MEDIC_SYRINGE, WP_MEDKIT, WP_MOBILE_BROWNING, WP_MOBILE_MG42, WP_PANZERFAUST,
-    WP_SATCHEL_DET,
+    PC_COVERTOPS, WP_AMMO, WP_FLAMETHROWER, WP_MEDIC_SYRINGE, WP_MEDKIT, WP_MOBILE_BROWNING,
+    WP_MOBILE_MG42, WP_PANZERFAUST, WP_SATCHEL_DET,
 };
 use etgold_physics::{
     CollisionWorld, ENTITYNUM_NONE, EV_FIRE_WEAPON, EntityFlags, MASK_SHOT, PmFlags, PmType,
@@ -13,9 +13,10 @@ use etgold_physics::{
 use glam::Vec3;
 
 use super::NativeVehicleGameHost;
+use super::xp_stats::{HitRegion, mod_to_ws};
 use crate::game_abi::HostCombatEvent;
 use crate::interest::EntityTeam;
-use crate::vehicles::combat::{DamageCause, FiredShot, GIB_HEALTH, Knockback};
+use crate::vehicles::combat::{DamageCause, FiredShot, GIB_HEALTH, Knockback, MOD_BACKSTAB};
 use crate::vehicles::hitbox::{
     EV_BULLET, EV_LOSE_HAT, EV_MISSILE_HIT, EV_PLAYER_HIT, HIT_BODYSHOT, HIT_HEADSHOT, HIT_NONE,
     HitPose, PlayerTrace, mod_is_melee, mod_weapon_icon, snap_vector_towards,
@@ -305,12 +306,19 @@ impl NativeVehicleGameHost {
         }
         p.next_personal_fire_ms =
             server_time.saturating_add(wd.next_shot_time.max(PASSENGER_WEAPON_INTERVAL_MS));
+        // Firing never ends spawn / revive protection: ET only lets `PW_INVULNERABLE` expire.
         p.fired_since_spawn = true;
-        p.wire_ps.powerups[PW_INVULNERABLE] = 0;
         p.push_entity_event(EV_FIRE_WEAPON, 0);
         let aim_spread = p.pm_ps.aim_spread_scale;
-        let Some(dir) = self.bullet_direction(weapon, bw, aim_angles, aim_spread, false, false)
-        else {
+        let Some(dir) = self.bullet_direction(
+            weapon,
+            bw,
+            aim_angles,
+            aim_spread,
+            false,
+            false,
+            server_time,
+        ) else {
             return;
         };
         let shot = HitscanShot::for_bullet_weapon(weapon, bw);
@@ -329,6 +337,12 @@ impl NativeVehicleGameHost {
         world: &dyn CollisionWorld,
     ) {
         let damage = shot.damage;
+        if let Some(ws) = mod_to_ws(shot.cause.mod_id, shot.cause.weapon)
+            && let Some(p) = self.players.get_mut(&shooter_client)
+            && !p.spectator
+        {
+            p.stats.weapons[ws].shots = p.stats.weapons[ws].shots.saturating_add(1);
+        }
         let (rewind_ms, antilag_time) = self.shooter_antilag_target(shooter_client, level_time);
         let end = origin + dir * shot.range.clamp(0.0, VEHICLE_WEAPON_MAX_RANGE);
         let full_tr = world.trace_world_and_entities(
@@ -552,7 +566,15 @@ impl NativeVehicleGameHost {
             return;
         };
         let headshot = tr.head && alive && !invulnerable && shot.headshot_bonus;
-        let damage = hitscan_player_damage(shot, tr.distance, headshot, first_headshot);
+        let melee = mod_is_melee(shot.cause.mod_id);
+        let (damage, mod_id) = if melee {
+            self.knife_damage(shooter_client, victim, shot)
+        } else {
+            (
+                hitscan_player_damage(shot, tr.distance, headshot, first_headshot),
+                shot.cause.mod_id,
+            )
+        };
         // `hitEventType`: nothing for a protected target (`G_DamageExt` returns first).
         let hit_type = if invulnerable {
             HIT_NONE
@@ -562,18 +584,28 @@ impl NativeVehicleGameHost {
             HIT_BODYSHOT
         };
         // `G_LogRegionHit` regions (stats only in ET).
-        let region = if headshot {
-            "head"
+        let (region, hit_region) = if headshot {
+            ("head", Some(HitRegion::Head))
         } else if !alive || !shot.headshot_bonus {
-            "none"
+            ("none", None)
         } else if tr.legs {
-            "legs"
+            ("legs", Some(HitRegion::Legs))
         } else if tr.arms {
-            "arms"
+            ("arms", Some(HitRegion::Arms))
         } else {
-            "body"
+            ("body", Some(HitRegion::Body))
         };
         tracing::trace!(shooter_client, victim, damage, region, "hitscan hit");
+        if alive && !invulnerable {
+            self.record_weapon_hit(
+                shooter_client,
+                victim,
+                shot.cause.weapon,
+                mod_id,
+                headshot,
+                hit_region,
+            );
+        }
 
         if headshot && let Some(p) = self.players.get_mut(&victim) {
             if first_headshot {
@@ -592,20 +624,25 @@ impl NativeVehicleGameHost {
             time_ms: level_time,
         });
         let cause = DamageCause {
+            mod_id,
             headshot,
             ..shot.cause
         };
         // `G_DamageExt` knockback: bullets push along the shot (`Bullet_Fire_Extended` passes
         // `forward`); `Weapon_Knife` passes `vec3_origin`, which only sets `PMF_TIME_KNOCKBACK`.
         // The push scales with the falloff damage before the head-shot bonus.
-        let knockback = Knockback {
-            dir: if mod_is_melee(shot.cause.mod_id) {
-                Vec3::ZERO
-            } else {
-                dir
-            },
-            take: hitscan_player_damage(shot, tr.distance, false, first_headshot),
-            half: false,
+        let knockback = if melee {
+            Knockback {
+                dir: Vec3::ZERO,
+                take: damage,
+                half: false,
+            }
+        } else {
+            Knockback {
+                dir,
+                take: hitscan_player_damage(shot, tr.distance, false, first_headshot),
+                half: false,
+            }
         };
         let _ = self.damage_player_ext(
             victim,
@@ -643,6 +680,33 @@ impl NativeVehicleGameHost {
                 level_time,
             );
         }
+    }
+
+    /// `Weapon_Knife` damage and MOD: the table damage (10), doubled for covert ops, or 100 and
+    /// `MOD_BACKSTAB` when the victim faces away (`G_GetEnemyPosition` == `POSITION_BEHIND`,
+    /// wounded bodies included), then `+ rand() % 5`. The assassin skill (exact kill / instagib)
+    /// needs the skill system and is not granted on Native servers.
+    fn knife_damage(&mut self, shooter: i32, victim: i32, shot: HitscanShot) -> (i32, i32) {
+        let Some((class, attacker_angles)) = self
+            .players
+            .get(&shooter)
+            .map(|p| (p.player_class, p.pm_ps.view_angles))
+        else {
+            return (shot.damage, shot.cause.mod_id);
+        };
+        let target_angles = self.players.get(&victim).map(|p| p.pm_ps.view_angles);
+        let mut damage = shot.damage.max(0);
+        let mut mod_id = shot.cause.mod_id;
+        if class == PC_COVERTOPS {
+            damage <<= 1;
+        }
+        if target_angles.is_some_and(|t| knife_from_behind(attacker_angles, t)) {
+            damage = 100;
+            mod_id = MOD_BACKSTAB;
+        }
+        // `rand() % 5`: uniform 0..=4.
+        let roll = (((self.crandom() + 1.0) * 2.5) as i32).clamp(0, 4);
+        (damage + roll, mod_id)
     }
 
     /// `Bullet_Fire_Extended`'s `G_TempEntity(impactPos, EV_BULLET)`: `otherEntityNum` shooter,
@@ -700,6 +764,10 @@ impl NativeVehicleGameHost {
         }
     }
 
+    /// g_weapon.c `CalcMuzzlePoints` + `Bullet_Fire` / `Bullet_Endpos`: scoped weapons fire
+    /// down the swaying scope view with no random spread; everything else spreads by
+    /// `aimSpreadScale + 0.15` (capped at 1), x2 in the air, while rifles always use their fixed
+    /// table spread (`WEAPON_TYPE_RIFLE` -> `aimSpreadScale = 1`, applied last).
     #[allow(clippy::too_many_arguments)]
     fn bullet_direction(
         &mut self,
@@ -709,7 +777,13 @@ impl NativeVehicleGameHost {
         aim_spread: i32,
         airborne: bool,
         braced: bool,
+        level_time: i32,
     ) -> Option<Vec3> {
+        let angles = if bw.scoped && self.bullet_spread {
+            scoped_sway_angles(angles, aim_spread, level_time)
+        } else {
+            angles
+        };
         let (forward, right, up) = angle_vectors(angles);
         let forward = forward.normalize_or_zero();
         if forward == Vec3::ZERO {
@@ -721,6 +795,9 @@ impl NativeVehicleGameHost {
         let mut aim_scale = (aim_spread as f32 / 255.0 + 0.15).min(1.0);
         if airborne {
             aim_scale = 2.0;
+        }
+        if bw.rifle {
+            aim_scale = 1.0;
         }
         let mut spread = bw.spread * aim_scale;
         if braced && (weapon == WP_MOBILE_MG42 || weapon == WP_MOBILE_BROWNING) {
@@ -776,6 +853,7 @@ impl NativeVehicleGameHost {
             WP_PLIERS if self.mg42_try_repair(client_num, level_time, world) => return,
             WP_PLIERS => return self.pliers_charge_work(client_num, level_time, world),
             WP_BINOCULARS => return,
+            WP_FLAMETHROWER => return self.fire_flamethrower(client_num, level_time, world),
             _ => {}
         }
         if let Some(spec) = ordnance_spec(weapon) {
@@ -786,11 +864,120 @@ impl NativeVehicleGameHost {
         let Some(bw) = bullet_weapon_params(weapon) else {
             return;
         };
-        let Some(dir) = self.bullet_direction(weapon, bw, angles, aim_spread, airborne, braced)
+        let Some(dir) =
+            self.bullet_direction(weapon, bw, angles, aim_spread, airborne, braced, level_time)
         else {
             return;
         };
         let shot = HitscanShot::for_bullet_weapon(weapon, bw);
         self.apply_hitscan_shot(client_num, client_num, eye, dir, shot, level_time, world);
+    }
+}
+
+/// g_misc.c `G_GetEnemyPosition` == `POSITION_BEHIND`: both players' level (pitch-free) view
+/// directions agree by more than 0.6, i.e. the attacker stands behind the target.
+fn knife_from_behind(attacker_angles: Vec3, target_angles: Vec3) -> bool {
+    let level = |a: Vec3| angle_vectors(Vec3::new(0.0, a.y, a.z)).0;
+    level(attacker_angles).dot(level(target_angles)) > 0.6
+}
+
+/// `ZOOM_PITCH_*` / `ZOOM_YAW_*` (bg_public.h): scope sway amplitude per unit of
+/// `aimSpreadScale`, the settled minimum, and frequency (Hz).
+const ZOOM_PITCH_AMPLITUDE: f32 = 0.13;
+const ZOOM_PITCH_FREQUENCY: f64 = 0.24;
+const ZOOM_PITCH_MIN_AMPLITUDE: f32 = 0.1;
+const ZOOM_YAW_AMPLITUDE: f32 = 0.7;
+const ZOOM_YAW_FREQUENCY: f64 = 0.12;
+const ZOOM_YAW_MIN_AMPLITUDE: f32 = 0.2;
+
+/// g_weapon.c `CalcMuzzlePoints`: a scoped weapon's shot follows the scope sway the cgame draws,
+/// a sine of `level.time` whose amplitude grows with `currentAimSpreadScale`
+/// (`ps.aimSpreadScale / 255`) and never settles below the minimum.
+fn scoped_sway_angles(angles: Vec3, aim_spread_scale: i32, level_time: i32) -> Vec3 {
+    let scale = aim_spread_scale as f32 / 255.0;
+    let seconds = f64::from(level_time) / 1000.0;
+    let pitch_phase = seconds * ZOOM_PITCH_FREQUENCY * std::f64::consts::TAU;
+    let yaw_phase = seconds * ZOOM_YAW_FREQUENCY * std::f64::consts::TAU;
+    let pitch =
+        (ZOOM_PITCH_AMPLITUDE * scale).max(ZOOM_PITCH_MIN_AMPLITUDE) * pitch_phase.sin() as f32;
+    let yaw = (ZOOM_YAW_AMPLITUDE * scale).max(ZOOM_YAW_MIN_AMPLITUDE) * yaw_phase.sin() as f32;
+    Vec3::new(angles.x + pitch, angles.y + yaw, angles.z)
+}
+
+#[cfg(test)]
+mod tests {
+    use etgold_physics::bg_classes::{WP_GARAND_SCOPE, WP_K43_SCOPE, WP_KAR98, WP_MP40};
+
+    use super::*;
+
+    /// Largest lateral offset (at `BULLET_RANGE`) over 400 shots looking down +X.
+    fn max_spread(
+        host: &mut NativeVehicleGameHost,
+        weapon: i32,
+        aim_spread: i32,
+        airborne: bool,
+    ) -> f32 {
+        let bw = bullet_weapon_params(weapon).expect("bullet weapon");
+        (0..400)
+            .filter_map(|_| {
+                host.bullet_direction(weapon, bw, Vec3::ZERO, aim_spread, airborne, false, 0)
+            })
+            .map(|d| (d.y / d.x).abs().max((d.z / d.x).abs()) * BULLET_RANGE)
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn rifles_use_fixed_spread_while_smgs_scale_with_aim_spread() {
+        let mut host = NativeVehicleGameHost::new();
+        // Settled: SMGs tighten to `0.15 * spread`, rifles keep the full 250.
+        assert!(max_spread(&mut host, WP_MP40, 0, false) <= 400.0 * 0.15 + 0.5);
+        assert!(max_spread(&mut host, WP_KAR98, 0, false) > 200.0);
+        // Airborne doubles SMG spread but not rifle spread (the rifle rule is applied last).
+        assert!(max_spread(&mut host, WP_MP40, 0, true) > 600.0);
+        assert!(max_spread(&mut host, WP_KAR98, 255, true) <= 250.0 + 0.5);
+        assert!(bullet_weapon_params(WP_KAR98).is_some_and(|b| b.rifle));
+        assert!(bullet_weapon_params(WP_MOBILE_MG42).is_some_and(|b| !b.rifle));
+    }
+
+    #[test]
+    fn scoped_shots_follow_the_scope_sway() {
+        // `sin(0) == 0`: no sway at level time 0.
+        assert_eq!(scoped_sway_angles(Vec3::ZERO, 255, 0), Vec3::ZERO);
+        // A quarter yaw period (1 / (4 * 0.12) s): full yaw amplitude, settled vs. unsettled.
+        let quarter = 2_083;
+        let settled = scoped_sway_angles(Vec3::ZERO, 0, quarter);
+        let moving = scoped_sway_angles(Vec3::ZERO, 255, quarter);
+        assert!(
+            (settled.y - ZOOM_YAW_MIN_AMPLITUDE).abs() < 1e-3,
+            "{settled:?}"
+        );
+        assert!((moving.y - ZOOM_YAW_AMPLITUDE).abs() < 1e-3, "{moving:?}");
+        assert!(settled.x.abs() <= ZOOM_PITCH_MIN_AMPLITUDE + 1e-6);
+
+        // The shot itself leaves along the swayed view, without random spread.
+        let mut host = NativeVehicleGameHost::new();
+        for weapon in [WP_K43_SCOPE, WP_GARAND_SCOPE] {
+            let bw = bullet_weapon_params(weapon).expect("scoped");
+            let dir = host
+                .bullet_direction(weapon, bw, Vec3::ZERO, 255, false, false, quarter)
+                .expect("dir");
+            let (forward, _, _) = angle_vectors(moving);
+            assert!(dir.distance(forward.normalize()) < 1e-5);
+        }
+    }
+
+    #[test]
+    fn backstab_needs_the_target_facing_away() {
+        let yaw = |y: f32| Vec3::new(0.0, y, 0.0);
+        assert!(knife_from_behind(yaw(0.0), yaw(0.0)));
+        assert!(
+            knife_from_behind(yaw(10.0), Vec3::new(-60.0, 40.0, 0.0)),
+            "pitch ignored"
+        );
+        assert!(
+            !knife_from_behind(yaw(0.0), yaw(60.0)),
+            "cos 60 = 0.5 is side-on"
+        );
+        assert!(!knife_from_behind(yaw(0.0), yaw(180.0)), "face to face");
     }
 }

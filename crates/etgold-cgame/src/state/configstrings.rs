@@ -257,7 +257,25 @@ impl CGameState {
                 axis_offset_ms,
                 allies_offset_ms,
             } => {
+                let prev_state = self.match_info.game_state;
                 self.match_info.game_state = game_state;
+                let reset_kd = matches!(
+                    game_state,
+                    GameStateKind::Warmup | GameStateKind::WarmupCountdown | GameStateKind::Reset
+                ) || (game_state == GameStateKind::Playing
+                    && matches!(
+                        prev_state,
+                        GameStateKind::Warmup
+                            | GameStateKind::WarmupCountdown
+                            | GameStateKind::WaitingForPlayers
+                            | GameStateKind::Reset
+                    ));
+                if reset_kd && prev_state != game_state {
+                    for p in self.players.values_mut() {
+                        p.kills = 0;
+                        p.deaths = 0;
+                    }
+                }
                 if let Some(v) = axis_offset_ms {
                     self.match_info.axis_reinforce_offset_ms = v;
                 }
@@ -284,6 +302,8 @@ impl CGameState {
                     if let Some(prev) = self.players.get(&client_num) {
                         p.score = prev.score;
                         p.ping = prev.ping;
+                        p.kills = prev.kills;
+                        p.deaths = prev.deaths;
                         p.fireteam_id = prev.fireteam_id;
                     }
                     self.players.insert(client_num, p);

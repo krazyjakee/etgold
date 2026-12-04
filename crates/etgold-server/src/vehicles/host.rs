@@ -1,14 +1,26 @@
 mod anim;
 /// Text and voice chat (`G_Say` / `G_Voice`).
 mod chat;
+/// Flamethrower chunks, burning and afterburn (WS15).
+mod flamethrower;
+/// Spectator / limbo follow-cam (`follow`, `follownext`, `followprev`, `PMF_FOLLOW`, #188).
+mod follow;
 mod game_host;
 mod infantry;
 mod interaction;
 mod player_solid;
 /// ET reinforcement waves (`g_redlimbotime` / `g_bluelimbotime`, `CS_REINFSEEDS`).
 mod reinforce;
+/// Round flow: warmup, ready-up, timelimit, intermission and `nextmap` (#193).
+mod round;
+/// `sc0`/`sc1`, `tinfo` and `entnfo` teammate HUD feeds (#189).
+mod team_feeds;
 mod weapons;
 mod world_effects;
+/// Authored `.egw` world entities: `target_speaker`, `trigger_hurt`, `target_location` (#194).
+mod world_ents;
+/// XP, skill levels, ranks, combat stats and debriefing feeds (`g_stats.c`).
+pub(in crate::vehicles) mod xp_stats;
 
 pub(in crate::vehicles) use world_effects::UNDERWATER_DAMAGE;
 #[cfg(test)]
@@ -118,6 +130,16 @@ pub struct NativeVehicleGameHost {
     pub(in crate::vehicles) spectator_joins: HashSet<i32>,
     /// Far-field noise cue bursts and engine cadence (`vehicles/far_noise.rs`, #171).
     pub(in crate::vehicles) far_noise: super::far_noise::FarNoiseState,
+    /// Scoreboard / team overlay / command map feed timers (`host/team_feeds.rs`).
+    pub(in crate::vehicles) team_feeds: team_feeds::TeamFeedsState,
+    /// Speakers, hurt triggers, locations and the game manager (`host/world_ents.rs`).
+    pub(in crate::vehicles) world_ents: world_ents::WorldEntState,
+    /// Live flamethrower chunks (`host/flamethrower.rs`).
+    pub(in crate::vehicles) flames: flamethrower::FlameState,
+    /// Warmup / intermission / session / follow state (`host/round.rs`, `host/follow.rs`).
+    pub(in crate::vehicles) round: round::RoundState,
+    /// Match XP, skill progression, ranks, combat stats and debriefing feeds (`host/xp_stats.rs`).
+    pub(in crate::vehicles) xp_stats: xp_stats::XpStatsState,
 }
 
 impl Default for NativeVehicleGameHost {
@@ -161,6 +183,11 @@ impl NativeVehicleGameHost {
             reinforce: reinforce::ReinforceState::default(),
             spectator_joins: HashSet::new(),
             far_noise: super::far_noise::FarNoiseState::default(),
+            team_feeds: team_feeds::TeamFeedsState::default(),
+            world_ents: world_ents::WorldEntState::default(),
+            flames: flamethrower::FlameState::default(),
+            round: round::RoundState::default(),
+            xp_stats: xp_stats::XpStatsState::default(),
         }
     }
 
@@ -493,13 +520,13 @@ impl NativeVehicleGameHost {
                 continue;
             }
             let es = self.player_entity_state(client_num, player);
-            out.push(TrackedEntity::new(
-                es,
-                player.team,
-                true,
-                STAND_MINS,
-                STAND_MAXS,
-            ));
+            let tracked = TrackedEntity::new(es, player.team, true, STAND_MINS, STAND_MAXS);
+            // `Weapon_FlamethrowerFire`: a flamer stays `SVF_BROADCAST` for 2.5 s.
+            out.push(if player.burn.broadcast_until > level_time {
+                tracked.with_broadcast()
+            } else {
+                tracked
+            });
         }
 
         for vehicle in self.vehicles.iter().filter(|v| v.is_present()) {
@@ -539,6 +566,8 @@ impl NativeVehicleGameHost {
         }
         // `misc_mg42` guns and tripods (S3).
         out.extend(self.mg42_tracked_entities());
+        // Game manager and `target_speaker`s (#194).
+        out.extend(self.world_ent_tracked());
         // Map objective models and solid-box colliders (S2).
         // Objective render models (non-zero `modelindex`) are broadcast so landmarks such as the
         // radar dish or a blown bridge read from anywhere; collider boxes stay distance-culled.
@@ -587,6 +616,9 @@ impl NativeVehicleGameHost {
         if player.wire_ps.powerups[PW_INVULNERABLE] > self.last_frame_time {
             es.powerups |= 1 << PW_INVULNERABLE;
         }
+        // `G_BurnMeGood`: `s.onFireStart` / `s.onFireEnd` (cgame `CG_EntOnFire`).
+        es.on_fire_start = player.burn.on_fire_start;
+        es.on_fire_end = player.burn.on_fire_end;
         es.event_sequence = player.es_event_sequence;
         es.events = player.es_events;
         es.event_parms = player.es_event_parms;

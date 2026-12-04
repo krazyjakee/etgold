@@ -21,6 +21,8 @@ pub fn build_scoreboard(sb: &mut ScoreboardViewModel, state: &CGameState) {
             name: player.name.clone(),
             class: ui_class(player.class),
             xp: player.score,
+            kills: player.kills,
+            deaths: player.deaths,
             ping_ms: player.ping.max(0).unsigned_abs(),
             ready: false,
             is_bot: false,

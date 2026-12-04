@@ -67,9 +67,9 @@ impl super::DedicatedServer {
                     .set_configstring(CS_LEVEL_START_TIME, &level_time_ms.to_string());
                 self.state.set_configstring(CS_INTERMISSION, "0");
                 self.state.set_configstring(CS_MULTI_MAPWINNER, r"\w\-1");
-                self.state.set_configstring(CS_WOLFINFO, r"\gamestate\4");
                 self.state.set_configstring(CS_INTERMISSION_START_TIME, "0");
-                let _ = self.state.cvars.force_set("gamestate", "4");
+                // `gamestate` / `CS_WOLFINFO` belong to the game host's round flow (warmup,
+                // countdown, `GS_PLAYING`); the territory match waits for `GS_PLAYING` below.
                 for (idx, val) in engine.encode_configstrings(level_time_ms) {
                     self.state.set_configstring(idx, &val);
                 }
@@ -128,21 +128,31 @@ impl super::DedicatedServer {
         if !self.territory_intermission {
             return;
         }
+        let mut connected = 0usize;
         let mut active_humans = 0usize;
         let mut ready_humans = 0usize;
         for (slot_idx, slot) in self.state.clients.iter().enumerate() {
-            if let Some(client) = slot.as_ref()
-                && !client.is_bot
-                && ServerState::is_live_client_state(client.state)
-            {
-                active_humans += 1;
-                if self.territory_intermission_ready.contains(&slot_idx) {
-                    ready_humans += 1;
-                }
+            let Some(client) = slot.as_ref() else {
+                continue;
+            };
+            if !ServerState::is_live_client_state(client.state) {
+                continue;
+            }
+            connected += 1;
+            // g_main.c:CheckIntermissionExit: only playing humans vote with `imready`;
+            // spectators and bots never hold the debriefing up.
+            let ps = self.hosts.active().client_player_state(slot_idx as i32);
+            if client.is_bot || team_from_player_state(&ps) == EntityTeam::Neutral {
+                continue;
+            }
+            active_humans += 1;
+            if self.territory_intermission_ready.contains(&slot_idx) {
+                ready_humans += 1;
             }
         }
-        // Exit intermission promptly once every human player is READY or no humans remain.
-        if active_humans == 0 || ready_humans >= active_humans {
+        // An empty server rotates at once; otherwise once every playing human is READY (with
+        // only bots or spectators left the full debriefing runs, as in ET).
+        if connected == 0 || (active_humans > 0 && ready_humans >= active_humans) {
             let soon = self
                 .state
                 .level_time_ms
@@ -173,6 +183,18 @@ impl super::DedicatedServer {
             return;
         }
         if !self.territory_match_started {
+            // The game host runs ET's warmup and countdown (`CheckWolfMP`); the territory
+            // match clock starts with `GS_PLAYING` after the countdown's `map_restart`. Until
+            // then host events and capture-state changes still flush.
+            if self
+                .state
+                .cvars
+                .get_i32("gamestate")
+                .is_some_and(|gs| gs != 0)
+            {
+                self.flush_territory_events_and_configstrings_inner(true);
+                return;
+            }
             self.territory_match_started = true;
             // Small-population layout (`min_players`): evaluated once per round, counting every
             // connected human and bot (players still loading after a map change included).
@@ -188,8 +210,6 @@ impl super::DedicatedServer {
             }
             self.state
                 .set_configstring(CS_LEVEL_START_TIME, &level_time_ms.to_string());
-            self.state.set_configstring(CS_WOLFINFO, r"\gamestate\0");
-            let _ = self.state.cvars.force_set("gamestate", "0");
         }
         if let Some(engine) = self.territory_engine.as_mut() {
             engine.tick(level_time_ms, dt_ms, &self.territory_players_scratch);
@@ -445,6 +465,32 @@ impl super::DedicatedServer {
                 };
                 self.state
                     .send_server_command(-1, &format!("cpm \"{msg}\""));
+                if new_owner != EntityTeam::Neutral {
+                    let cappers: Vec<i32> = self
+                        .territory_engine
+                        .as_ref()
+                        .and_then(|e| e.region(region_idx))
+                        .and_then(|r| r.capture_points.get(point_idx))
+                        .map(|pt| {
+                            self.territory_players_scratch
+                                .iter()
+                                .filter(|p| {
+                                    p.alive && p.team == new_owner && pt.contains_point(p.origin)
+                                })
+                                .map(|p| p.client_num)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for cid in cappers {
+                        self.hosts.active_mut().award_xp(
+                            cid,
+                            0,
+                            5.0,
+                            "capturing a control point",
+                            &mut self.state,
+                        );
+                    }
+                }
             }
             TerritoryEvent::RegionOwnerChanged {
                 region_idx,
@@ -471,6 +517,29 @@ impl super::DedicatedServer {
                         .send_server_command(-1, &format!("cpm \"{cpm_msg}\""));
                     self.state
                         .send_server_command(-1, &format!("cp \"{new_lbl} captured {r_name}!\""));
+                    let cappers: Vec<i32> = self
+                        .territory_engine
+                        .as_ref()
+                        .and_then(|e| e.region(region_idx))
+                        .map(|r| {
+                            self.territory_players_scratch
+                                .iter()
+                                .filter(|p| {
+                                    p.alive && p.team == new_owner && r.contains_point(p.origin)
+                                })
+                                .map(|p| p.client_num)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for cid in cappers {
+                        self.hosts.active_mut().award_xp(
+                            cid,
+                            0,
+                            5.0,
+                            "capturing a sector",
+                            &mut self.state,
+                        );
+                    }
                 }
             }
             TerritoryEvent::RegionCutOff { region_idx, team } => {
@@ -593,6 +662,7 @@ impl super::DedicatedServer {
             .send_server_command(-1, &format!("cpm \"{msg}\""));
         self.state
             .send_server_command(-1, &format!("print \"{msg}\\n\""));
+        self.hosts.active_mut().on_intermission(&mut self.state);
     }
 
     pub(super) fn apply_territory_host_events(&mut self) {
@@ -645,12 +715,20 @@ impl super::DedicatedServer {
                             })
                             .map(|fs| fs.id)
                     {
-                        let _ = engine.contribute_forward_spawn_build(
+                        if let Ok(true) = engine.contribute_forward_spawn_build(
                             fs_id,
                             team,
                             true,
                             dt_secs * FORWARD_SPAWN_BUILD_PCT_PER_SEC,
-                        );
+                        ) {
+                            self.hosts.active_mut().award_xp(
+                                cid,
+                                1,
+                                5.0,
+                                "building a forward spawn",
+                                &mut self.state,
+                            );
+                        }
                     }
                 }
             } else if let Some(rest) = raw.strip_prefix("spawn_gate:") {
@@ -673,6 +751,7 @@ impl super::DedicatedServer {
                     let ps = self.hosts.active().client_player_state(cid);
                     let attacker_team = team_from_player_state(&ps);
                     self.apply_territory_explosion(
+                        cid,
                         attacker_team,
                         Vec3::new(x, y, z),
                         radius,
@@ -685,6 +764,7 @@ impl super::DedicatedServer {
 
     fn apply_territory_explosion(
         &mut self,
+        attacker_cid: i32,
         attacker_team: EntityTeam,
         impact: Vec3,
         radius: f32,
@@ -698,31 +778,45 @@ impl super::DedicatedServer {
         {
             return;
         }
-        let Some(engine) = self.territory_engine.as_mut() else {
-            return;
-        };
-        let r_sq = radius * radius;
-        let fs_targets: Vec<u32> = engine
-            .forward_spawns()
-            .values()
-            .filter(|fs| {
-                attacker_team.is_enemy_of(fs.team) && fs.origin.distance_squared(impact) <= r_sq
-            })
-            .map(|fs| fs.id)
-            .collect();
-        for fs_id in fs_targets {
-            engine.damage_forward_spawn(fs_id, attacker_team, damage, true);
+        let mut destroyed = 0u32;
+        if let Some(engine) = self.territory_engine.as_mut() {
+            let r_sq = radius * radius;
+            let fs_targets: Vec<u32> = engine
+                .forward_spawns()
+                .values()
+                .filter(|fs| {
+                    attacker_team.is_enemy_of(fs.team)
+                        && fs.origin.distance_squared(impact) <= r_sq
+                })
+                .map(|fs| fs.id)
+                .collect();
+            for fs_id in fs_targets {
+                if engine.damage_forward_spawn(fs_id, attacker_team, damage, true) {
+                    destroyed += 1;
+                }
+            }
+            let rally_targets: Vec<u16> = engine
+                .rally_points()
+                .values()
+                .filter(|r| {
+                    attacker_team.is_enemy_of(r.team) && r.origin.distance_squared(impact) <= r_sq
+                })
+                .map(|r| r.fireteam_id)
+                .collect();
+            for ft_id in rally_targets {
+                if engine.damage_rally_point(ft_id, attacker_team, damage) {
+                    destroyed += 1;
+                }
+            }
         }
-        let rally_targets: Vec<u16> = engine
-            .rally_points()
-            .values()
-            .filter(|r| {
-                attacker_team.is_enemy_of(r.team) && r.origin.distance_squared(impact) <= r_sq
-            })
-            .map(|r| r.fireteam_id)
-            .collect();
-        for ft_id in rally_targets {
-            engine.damage_rally_point(ft_id, attacker_team, damage);
+        if destroyed > 0 {
+            self.hosts.active_mut().award_xp(
+                attacker_cid,
+                1,
+                5.0 * destroyed as f32,
+                "destroying enemy spawn",
+                &mut self.state,
+            );
         }
     }
 }
