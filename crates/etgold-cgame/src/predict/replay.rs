@@ -122,9 +122,9 @@ impl PredictionState {
             || PmFlags::from_bits_retain(authoritative_ps.pm_flags as u32).contains(PmFlags::LIMBO);
         let respawned = PmFlags::from_bits_retain(authoritative_ps.pm_flags as u32)
             .contains(PmFlags::RESPAWNED);
-        if !game.is_legacy()
-            && ((self.last_snapshot_dead && !dead) || (respawned && !self.last_snapshot_respawned))
-        {
+        let etmain_ext_reset = !game.is_legacy()
+            && ((self.last_snapshot_dead && !dead) || (respawned && !self.last_snapshot_respawned));
+        if etmain_ext_reset {
             for ext in std::iter::once(&mut self.latest_ext).chain(self.ext_history.iter_mut()) {
                 ext.sprint_time = MAX_SPRINT_TIME as f32;
                 ext.air_left = HOLDBREATHTIME;
@@ -200,6 +200,8 @@ impl PredictionState {
                 self.latest_ext = pm.ext;
             }
             self.last_mover_pose = None;
+            self.last_physics_time = i32::MIN;
+            self.last_auth_command_time = i32::MIN;
             self.predicted_pmove = player_state_to_pmove(&ps);
             self.predicted_ps = ps;
             self.last_replayed_count = 0;
@@ -210,41 +212,53 @@ impl PredictionState {
         // Native drivable vehicles (#58): a seated player does not run `bg_pmove`; the server
         // pins them to the seat of a vehicle stepped by `bg_vmove`. Drivers replay their
         // unacknowledged commands through `vmove`, other seats ride the interpolated hull.
-        let unacked = if etgold_net::decode_player_vehicle_seat(authoritative_ps).is_some() {
-            self.unacked_cmds(authoritative_ps.command_time)
-        } else {
-            Vec::new()
-        };
-        self.seated_vehicle = self.vehicle_predictor.resolve_local_seat(
-            authoritative_ps,
-            frame.entities,
-            rendered_entities,
-            &unacked,
-            clipmap,
-            cg_time,
-        );
-        if let Some(seated) = &self.seated_vehicle {
-            let mut ps = authoritative_ps.clone();
-            if let Some(pose) = seated.seat_pose() {
-                ps.origin = pose.origin;
-                ps.velocity = seated.state.velocity;
-            }
-            if let Some(cmd) = unacked.last() {
-                ps.command_time = cmd.server_time;
-                for axis in 0..3 {
-                    let short = i32::from(cmd.angles[axis] as i16) + ps.delta_angles[axis];
-                    ps.viewangles[axis] = short2angle(short as i16);
+        if etgold_net::decode_player_vehicle_seat(authoritative_ps).is_some() {
+            let mut unacked_buf = [UserCmd::default(); CMD_BACKUP];
+            let unacked = self.unacked_cmds_into(authoritative_ps.command_time, &mut unacked_buf);
+            self.seated_vehicle = self.vehicle_predictor.resolve_local_seat_with_snap_time(
+                authoritative_ps,
+                frame.entities,
+                rendered_entities,
+                unacked,
+                clipmap,
+                cg_time,
+                Some(frame.physics_time),
+            );
+            if let Some(seated) = &self.seated_vehicle {
+                let mut ps = authoritative_ps.clone();
+                if let Some(pose) = seated.seat_pose() {
+                    ps.origin = pose.origin;
+                    ps.velocity = seated.state.velocity;
                 }
+                if let Some(cmd) = unacked.last() {
+                    ps.command_time = cmd.server_time;
+                    for axis in 0..3 {
+                        let short = i32::from(cmd.angles[axis] as i16) + ps.delta_angles[axis];
+                        ps.viewangles[axis] = short2angle(short as i16);
+                    }
+                }
+                let simulated = self.vehicle_predictor.last_vmove_steps;
+                if seated.predicted {
+                    self.stats.num_predicted = simulated;
+                    self.stats.num_played_back = unacked.len().saturating_sub(simulated);
+                }
+                self.predicted_error = Vec3::ZERO;
+                self.predicted_error_time = cg_time;
+                self.last_prediction_error = 0.0;
+                self.last_mover_pose = None;
+                self.last_physics_time = i32::MIN;
+                self.last_auth_command_time = i32::MIN;
+                self.predicted_pmove = player_state_to_pmove(&ps);
+                self.predicted_ps = ps;
+                self.last_replayed_count = simulated;
+                self.valid = true;
+                return &self.predicted_ps;
             }
-            self.predicted_error = Vec3::ZERO;
-            self.predicted_error_time = cg_time;
-            self.last_prediction_error = 0.0;
-            self.last_mover_pose = None;
-            self.predicted_pmove = player_state_to_pmove(&ps);
-            self.predicted_ps = ps;
-            self.last_replayed_count = unacked.len();
-            self.valid = true;
-            return &self.predicted_ps;
+        } else {
+            if self.vehicle_predictor.is_active() {
+                self.vehicle_predictor.reset();
+            }
+            self.seated_vehicle = None;
         }
 
         // Save only the fields needed to detect prediction errors before running pmove.
@@ -346,27 +360,34 @@ impl PredictionState {
         pm_state.ext = self.latest_ext;
         let physics_time = frame.physics_time;
 
-        // `cg_optimizePrediction` (ET:Legacy): decide which command to start predicting from.
-        let optimize = self.config.optimize_prediction && game.is_legacy();
+        // `cg_optimizePrediction`: decide which command to start predicting from.
+        // On ET:Legacy, saved states bridge both intermediate frames and new snapshots (via
+        // `saved_prediction_ok`). On `etmain`-derived mods, saved states are reused incrementally
+        // between snapshots (same `physics_time` and `command_time`), while every new snapshot
+        // replays from the authoritative server state (vanilla never calls `CG_PredictionOk`).
+        let optimize = self.config.optimize_prediction;
         let mut predict_cmd = 0;
         let mut state_index = 0;
         let full_predict_from = current - CMD_BACKUP as i32 + 1;
         if optimize {
-            if teleported || self.stats.exceeded_cmd_backup {
+            if teleported || self.stats.exceeded_cmd_backup || etmain_ext_reset {
                 self.last_predicted_command = 0;
                 self.backup_state_tail = self.backup_state_top;
                 predict_cmd = full_predict_from;
-            } else if physics_time == self.last_physics_time {
-                // No new information: incremental predict.
+            } else if physics_time == self.last_physics_time
+                && authoritative_ps.command_time == self.last_auth_command_time
+            {
+                // No new authoritative snapshot: incremental predict from cached backup states.
                 predict_cmd = self.last_predicted_command + 1;
-            } else {
+            } else if game.is_legacy() {
                 let mut error = true;
                 let mut i = self.backup_state_top;
                 while i != self.backup_state_tail {
                     let code = self.backup_states[i]
                         .as_ref()
-                        .filter(|saved| saved.ps.command_time == authoritative_ps.command_time)
-                        .map(|saved| saved_prediction_ok(authoritative_ps, &saved.ps, game));
+                        .and_then(|saved| saved.ps.as_ref())
+                        .filter(|saved_ps| saved_ps.command_time == authoritative_ps.command_time)
+                        .map(|saved_ps| saved_prediction_ok(authoritative_ps, saved_ps, game));
                     if let Some(code) = code {
                         if code != 0 {
                             self.stats.last_mismatch = code;
@@ -394,9 +415,21 @@ impl PredictionState {
                     self.backup_state_tail = self.backup_state_top;
                     predict_cmd = full_predict_from;
                 }
+            } else {
+                // New authoritative snapshot on an `etmain`-derived profile: always replay from
+                // the snapshot so small server differences are never masked by `prediction_ok`.
+                self.last_predicted_command = 0;
+                self.backup_state_tail = self.backup_state_top;
+                predict_cmd = full_predict_from;
             }
             self.last_physics_time = physics_time;
+            self.last_auth_command_time = authoritative_ps.command_time;
             state_index = self.backup_state_top;
+        } else {
+            self.last_predicted_command = 0;
+            self.backup_state_tail = self.backup_state_top;
+            self.last_physics_time = i32::MIN;
+            self.last_auth_command_time = i32::MIN;
         }
 
         // The latest command tells us which commands are from a previous map_restart.
@@ -481,7 +514,7 @@ impl PredictionState {
             if !run {
                 match self.backup_states[state_index].as_ref() {
                     Some(saved)
-                        if saved.ps.command_time == pmove_final_time(&cfg, input.server_time) => {}
+                        if saved.pm.command_time == pmove_final_time(&cfg, input.server_time) => {}
                     Some(_) => {
                         self.miss(SHOWMISS_ERRORS, || "saved state miss".to_owned());
                         predict_cmd = cmd_num;
@@ -538,18 +571,37 @@ impl PredictionState {
                 if optimize {
                     self.last_predicted_command = cmd_num;
                     if (state_index + 1) % MAX_BACKUP_STATES != self.backup_state_top {
-                        let snap_ps = snapshot_ps.get_or_insert_with(|| authoritative_ps.clone());
-                        apply_pmove_to_player_state(&pm_state, snap_ps);
-                        match &mut self.backup_states[state_index] {
-                            Some(slot) => {
-                                slot.ps.clone_from(snap_ps);
-                                slot.pm.clone_from(&pm_state);
+                        if game.is_legacy() {
+                            let snap_ps =
+                                snapshot_ps.get_or_insert_with(|| authoritative_ps.clone());
+                            apply_pmove_to_player_state(&pm_state, snap_ps);
+                            match &mut self.backup_states[state_index] {
+                                Some(slot) => {
+                                    match &mut slot.ps {
+                                        Some(ps) => ps.clone_from(snap_ps),
+                                        ps @ None => *ps = Some(snap_ps.clone()),
+                                    }
+                                    slot.pm.clone_from(&pm_state);
+                                }
+                                slot @ None => {
+                                    *slot = Some(BackupState {
+                                        ps: Some(snap_ps.clone()),
+                                        pm: pm_state.clone(),
+                                    });
+                                }
                             }
-                            slot @ None => {
-                                *slot = Some(BackupState {
-                                    ps: snap_ps.clone(),
-                                    pm: pm_state.clone(),
-                                });
+                        } else {
+                            match &mut self.backup_states[state_index] {
+                                Some(slot) => {
+                                    slot.ps = None;
+                                    slot.pm.clone_from(&pm_state);
+                                }
+                                slot @ None => {
+                                    *slot = Some(BackupState {
+                                        ps: None,
+                                        pm: pm_state.clone(),
+                                    });
+                                }
                             }
                         }
                         state_index = (state_index + 1) % MAX_BACKUP_STATES;

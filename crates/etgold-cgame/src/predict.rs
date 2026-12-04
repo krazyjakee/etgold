@@ -114,10 +114,13 @@ pub const PREDICTION_STRINGS: [&str; 28] = [
 /// Prediction cvars (`cg_optimizePrediction`, `cg_nopredict`, `cg_showmiss`), set by callers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PredictionConfig {
-    /// `cg_optimizePrediction`: reuse saved states and only predict new commands. ET:Legacy
-    /// only: vanilla 2.60b `cg_predict.c` has no such cvar (its `CG_PredictionOk` is never
-    /// called) and replays every command from the snapshot, so a server state within the
-    /// 0.1-unit tolerance always replaces the client's own.
+    /// `cg_optimizePrediction`: reuse saved states and only predict new commands.
+    ///
+    /// On ET:Legacy, saved states bridge both intermediate frames and new snapshots (when
+    /// `saved_prediction_ok` matches within the 0.1-unit tolerance). On `etmain`-derived mods,
+    /// saved states are reused incrementally between snapshots (`physics_time` unchanged), while
+    /// every new snapshot still replays from the authoritative server state (vanilla 2.60b never
+    /// calls `CG_PredictionOk`, so a server state within 0.1 units always replaces the client's).
     pub optimize_prediction: bool,
     /// `cg_nopredict`: show the snapshot state with the latest command's view angles.
     pub no_predict: bool,
@@ -160,9 +163,12 @@ pub struct PredictionFrame<'a> {
 }
 
 /// One `cg_optimizePrediction` saved state (`cg.backupStates[]`).
+///
+/// `ps` is only populated on `GameProfile::Legacy` where `saved_prediction_ok` compares snapshot
+/// playerstates; `etmain`-derived incremental passes only need `pm`.
 #[derive(Debug, Clone)]
 struct BackupState {
-    ps: PlayerState,
+    ps: Option<PlayerState>,
     pm: PmovePlayerState,
 }
 
@@ -213,6 +219,7 @@ pub struct PredictionState {
     backup_state_tail: usize,
     last_predicted_command: i32,
     last_physics_time: i32,
+    last_auth_command_time: i32,
     valid: bool,
     // Reusable scratch buffer and per-snapshot cache for `SOLID_BMODEL` mover colliders.
     mover_colliders_scratch: Vec<DynamicEntityCollider>,
@@ -293,6 +300,7 @@ impl PredictionState {
             backup_state_tail: 0,
             last_predicted_command: 0,
             last_physics_time: i32::MIN,
+            last_auth_command_time: i32::MIN,
             valid: false,
             mover_colliders_scratch: Vec::new(),
             cached_movers: Vec::new(),
@@ -406,14 +414,24 @@ impl PredictionState {
         self.seated_vehicle.as_ref()
     }
 
-    /// Buffered commands newer than `command_time`, oldest first.
-    fn unacked_cmds(&self, command_time: i32) -> Vec<UserCmd> {
+    /// Copy buffered commands newer than `command_time` (oldest first) into `buf` without heap
+    /// allocation and return the populated prefix slice.
+    fn unacked_cmds_into<'a>(
+        &self,
+        command_time: i32,
+        buf: &'a mut [UserCmd; CMD_BACKUP],
+    ) -> &'a [UserCmd] {
         let current = self.cmd_number;
-        let oldest = (current - CMD_BACKUP as i32 + 1).max(1);
-        (oldest..=current)
-            .map(|n| self.cmd_buffer[(n as usize) & CMD_MASK])
-            .filter(|cmd| cmd.server_time > command_time)
-            .collect()
+        let oldest = current.saturating_sub(CMD_BACKUP as i32 - 1).max(1);
+        let mut len = 0;
+        for n in oldest..=current {
+            let cmd = self.cmd_buffer[(n as usize) & CMD_MASK];
+            if cmd.server_time > command_time && len < buf.len() {
+                buf[len] = cmd;
+                len += 1;
+            }
+        }
+        &buf[..len]
     }
 
     /// Current monotonic `UserCmd` sequence number (`0` if none recorded).

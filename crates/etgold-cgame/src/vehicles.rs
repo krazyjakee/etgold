@@ -11,7 +11,7 @@
 mod motion;
 
 use etgold_net::{
-    EntityState, PlayerState, UserCmd, VehicleNetState, decode_entity_vehicle_seat,
+    CMD_BACKUP, EntityState, PlayerState, UserCmd, VehicleNetState, decode_entity_vehicle_seat,
     decode_player_vehicle_seat, short2angle,
 };
 use etgold_physics::{
@@ -56,6 +56,19 @@ pub const CHASE_ARM_OUT_SEC: f32 = 0.45;
 
 /// Fraction of the cosmetic sprung-body heave the chase camera follows.
 pub const CHASE_CAM_SUSPENSION_FOLLOW: f32 = 0.35;
+
+/// Maximum chase-pivot drift (Quake units²) within which [`local_vehicle_view`] reuses the
+/// chase-arm obstruction trace computed during [`VehiclePresentation`] construction
+/// (`0.5² = 0.25`, well inside the 6-unit trace box half-extent).
+const CHASE_ARM_CACHE_VIEW_PIVOT_EPS_SQ: f32 = 0.25;
+
+/// Tighter chase-pivot drift (Quake units²) within which `finish_presentation` reuses the
+/// previous frame's chase-arm trace (`0.1² = 0.01`) on stationary/parked frames.
+const CHASE_ARM_CACHE_FRAME_PIVOT_EPS_SQ: f32 = 0.01;
+
+/// Minimum cosine similarity between chase look directions for reusing a cached trace
+/// (`cos(0.25°) ≈ 0.99999`).
+const CHASE_ARM_CACHE_DIR_COS: f32 = 0.999_99;
 
 /// Ground contact reach (Quake units) used to seed `grounded` before replaying driver commands,
 /// so a hull resting on the ground starts grounded (as the server carries it).
@@ -236,6 +249,28 @@ impl LocalSeatedVehicle {
     }
 }
 
+/// Cached result of [`chase_arm_fraction`] so `finish_presentation` and [`local_vehicle_view`]
+/// avoid issuing duplicate `ClipMap::box_trace` calls on the same frame/pose.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CachedChaseArmTrace {
+    pivot: Vec3,
+    fwd: Vec3,
+    clipmap_ptr: usize,
+    fraction: f32,
+}
+
+impl CachedChaseArmTrace {
+    #[inline]
+    fn matches(&self, clipmap: &ClipMap, pivot: Vec3, fwd: Vec3, pivot_eps_sq: f32) -> bool {
+        self.clipmap_ptr == std::ptr::from_ref(clipmap) as usize
+            && self.fraction.is_finite()
+            && pivot.is_finite()
+            && fwd.is_finite()
+            && (pivot - self.pivot).length_squared() <= pivot_eps_sq
+            && fwd.dot(self.fwd) >= CHASE_ARM_CACHE_DIR_COS
+    }
+}
+
 /// Presentation-only pose of the seated vehicle shared by the camera and the hull renderer
 /// (#86). Prediction and the server never see it.
 #[derive(Debug, Clone, PartialEq)]
@@ -252,6 +287,9 @@ pub struct VehiclePresentation {
     pub chase_pivot_z: f32,
     /// Eased chase-arm length fraction (`0..=1`): pulls in fast, eases out slowly.
     pub chase_arm: f32,
+    /// Cached chase-arm obstruction trace from `finish_presentation` (reused by
+    /// [`local_vehicle_view`] when the pose, look direction, and clipmap match).
+    chase_arm_trace: Option<CachedChaseArmTrace>,
 }
 
 impl VehiclePresentation {
@@ -265,6 +303,7 @@ impl VehiclePresentation {
             suspension_to: SuspensionOffset::default(),
             chase_pivot_z: state.origin.z,
             chase_arm: 1.0,
+            chase_arm_trace: None,
         }
     }
 
@@ -312,6 +351,40 @@ pub fn interpolated_vehicle_move(ent: &InterpolatedEntity) -> Option<VehicleMove
     net_state_to_vehicle_move(&net, 0)
 }
 
+/// Key identifying the authoritative snapshot base, seat, config, and collision world backing
+/// [`ClientVehiclePredictor`]'s cached `vmove` replay chain.
+#[derive(Debug, Clone, PartialEq)]
+struct VehicleReplayBaseKey {
+    snap_server_time: Option<i32>,
+    vehicle_entity_num: i32,
+    seat_index: u8,
+    base_state: VehicleMoveState,
+    delta_angles: [i32; 3],
+    cfg: VmoveConfig,
+    world_ptr: usize,
+}
+
+/// One cached `vmove` replay step inside [`VehicleReplayRing`].
+#[derive(Debug, Clone)]
+struct VehicleReplayStep {
+    input: VehicleMoveInput,
+    state: VehicleMoveState,
+}
+
+/// Fixed-size backup ring (`CMD_BACKUP` slots) of cached `vmove` steps.
+#[derive(Debug, Clone)]
+struct VehicleReplayRing {
+    slots: Box<[Option<VehicleReplayStep>; CMD_BACKUP]>,
+}
+
+impl Default for VehicleReplayRing {
+    fn default() -> Self {
+        Self {
+            slots: Box::new([const { None }; CMD_BACKUP]),
+        }
+    }
+}
+
 /// Client-side vehicle predictor that replays unacknowledged driver `UserCmd`s through
 /// [`etgold_physics::vmove`] against the client's [`CollisionWorld`].
 #[derive(Debug, Clone, Default)]
@@ -326,6 +399,17 @@ pub struct ClientVehiclePredictor {
     /// Distance between the server-acknowledged hull origin and what was predicted for the
     /// same command (`0` until measured). Logged at `etgold_cgame::vehpred=debug`.
     pub last_reconcile_error: f32,
+    /// Number of `vmove` command steps executed on the most recent prediction pass (`0` on a
+    /// full cache hit).
+    pub last_vmove_steps: usize,
+    /// Authoritative base key for [`Self::replay_seeded_base`] and [`Self::replay_ring`].
+    replay_base_key: Option<VehicleReplayBaseKey>,
+    /// Ground-contact-seeded snapshot base state for [`Self::replay_base_key`].
+    replay_seeded_base: Option<VehicleMoveState>,
+    /// Fixed-size backup ring (`CMD_BACKUP` slots) of cached `(input, state)` replay steps.
+    replay_ring: VehicleReplayRing,
+    /// Number of valid sequential steps in [`Self::replay_ring`] (`0..=CMD_BACKUP`).
+    replay_ring_len: usize,
     /// Predicted state before the last replayed command (driver sub-tick blend source).
     tick_from: Option<VehicleMoveState>,
     /// Last presented driver state (no error offset): blend source when every command was
@@ -344,6 +428,7 @@ pub struct ClientVehiclePredictor {
     chase_pivot_z: Option<f32>,
     chase_pivot_z_vel: f32,
     chase_arm: Option<f32>,
+    last_chase_arm_trace: Option<CachedChaseArmTrace>,
     last_frame_time: Option<i32>,
 }
 
@@ -362,9 +447,30 @@ impl ClientVehiclePredictor {
         self.last_error_time = 0;
         self.history.clear();
         self.last_reconcile_error = 0.0;
+        self.last_vmove_steps = 0;
+        self.invalidate_replay_cache();
         self.reset_presentation();
         self.presentation_predicted = None;
         self.last_frame_time = None;
+    }
+
+    /// Drop the cached incremental `vmove` replay chain so the next driver pass replays from
+    /// scratch.
+    fn invalidate_replay_cache(&mut self) {
+        self.replay_base_key = None;
+        self.replay_seeded_base = None;
+        for slot in &mut self.replay_ring.slots[..self.replay_ring_len] {
+            *slot = None;
+        }
+        self.replay_ring_len = 0;
+    }
+
+    /// `true` when this predictor currently holds any active vehicle or replay cache state.
+    #[must_use]
+    pub(crate) const fn is_active(&self) -> bool {
+        self.last_vehicle_ent.is_some()
+            || self.replay_base_key.is_some()
+            || self.presentation_predicted.is_some()
     }
 
     /// Settle the sprung body, snap the chase camera and drop sub-tick blend sources.
@@ -379,6 +485,7 @@ impl ClientVehiclePredictor {
         self.chase_pivot_z = None;
         self.chase_pivot_z_vel = 0.0;
         self.chase_arm = None;
+        self.last_chase_arm_trace = None;
     }
 
     /// Switch between presenting the predicted and the interpolated hull (resets on change).
@@ -404,6 +511,8 @@ impl ClientVehiclePredictor {
     /// - When the local player occupies a driver seat (`SeatRole::Driver` or
     ///   `SeatRole::DriverGunner`), replays unacknowledged commands through deterministic
     ///   [`vmove`] against `world` so driving feels instant and matches server authority.
+    ///   Between snapshots, previously simulated commands are served from the `CMD_BACKUP`
+    ///   replay cache so only newly recorded commands run `vmove`.
     /// - For gunners and passengers, returns the authoritative vehicle state directly (with
     ///   client-responsive top-MG aim preview for Tank seat 1).
     pub fn predict_local_vehicle(
@@ -415,55 +524,94 @@ impl ClientVehiclePredictor {
         cfg: &VmoveConfig,
         cg_time: i32,
     ) -> Option<VehicleMoveState> {
+        self.predict_local_vehicle_with_snap_time(
+            ps,
+            entities,
+            unacked_cmds,
+            world,
+            cfg,
+            cg_time,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn predict_local_vehicle_with_snap_time(
+        &mut self,
+        ps: &PlayerState,
+        entities: &[EntityState],
+        unacked_cmds: &[UserCmd],
+        world: &dyn CollisionWorld,
+        cfg: &VmoveConfig,
+        cg_time: i32,
+        snap_server_time: Option<i32>,
+    ) -> Option<VehicleMoveState> {
         let Some(binding) = decode_player_vehicle_seat(ps) else {
             self.reset();
             return None;
         };
 
-        let net = entities
-            .iter()
-            .find(|e| e.number == binding.vehicle_entity_num)
+        let net = find_entity_by_num(entities, binding.vehicle_entity_num)
             .and_then(VehicleNetState::from_entity_state)?;
-        let mut state = net_state_to_vehicle_move(&net, ps.command_time)?;
-        let spec = vehicle_spec(state.vehicle_type);
+        let mut base_state = net_state_to_vehicle_move(&net, ps.command_time)?;
+        let spec = vehicle_spec(base_state.vehicle_type);
         let seat = spec.seats.get(usize::from(binding.seat_index))?;
 
-        if seat.role.is_driver() && !state.destroyed {
-            // The wire has no ground contact: start from what the server most likely carries.
-            seed_ground_contact(&mut state, world, binding.vehicle_entity_num);
-            if let Some(&(_, predicted)) = self
-                .history
-                .iter()
-                .find(|(time, _)| *time == ps.command_time)
-            {
-                // The server disagreed with what we predicted for this command (e.g. a
-                // rate-limited command it skipped): hide the jump with `cg_errorDecay`-style
-                // smoothing, snapping only on gross mispredictions.
-                let delta = predicted - state.origin;
-                self.last_reconcile_error = delta.length();
-                if !self.last_reconcile_error.is_finite()
-                    || self.last_reconcile_error >= VEHICLE_PREDICT_SNAP_DIST
+        if seat.role.is_driver() && !base_state.destroyed {
+            let world_ptr = std::ptr::from_ref(world).cast::<()>() as usize;
+            let base_key = VehicleReplayBaseKey {
+                snap_server_time,
+                vehicle_entity_num: binding.vehicle_entity_num,
+                seat_index: binding.seat_index,
+                base_state: base_state.clone(),
+                delta_angles: ps.delta_angles,
+                cfg: *cfg,
+                world_ptr,
+            };
+            let cache_hit_base = self.replay_base_key.as_ref() == Some(&base_key)
+                && self.replay_seeded_base.is_some();
+
+            if !cache_hit_base {
+                self.invalidate_replay_cache();
+                // The wire has no ground contact: start from what the server most likely carries.
+                seed_ground_contact(&mut base_state, world, binding.vehicle_entity_num);
+                if let Some(&(_, predicted)) = self
+                    .history
+                    .iter()
+                    .find(|(time, _)| *time == ps.command_time)
                 {
-                    self.error_offset = Vec3::ZERO;
-                    self.reset_presentation();
-                } else if self.last_reconcile_error > 0.01 {
-                    self.error_offset = self.smoothed_error_offset(cg_time) + delta;
-                    self.last_error_time = cg_time;
-                    // The prediction chain moved by `-delta`: keep the sprung body's chassis
-                    // memory on the new chain so the correction does not jolt it.
-                    self.suspension.shift(-delta);
-                    if let Some(last) = &mut self.last_tick_to {
-                        last.origin -= delta;
+                    // The server disagreed with what we predicted for this command (e.g. a
+                    // rate-limited command it skipped): hide the jump with `cg_errorDecay`-style
+                    // smoothing, snapping only on gross mispredictions.
+                    let delta = predicted - base_state.origin;
+                    self.last_reconcile_error = delta.length();
+                    if !self.last_reconcile_error.is_finite()
+                        || self.last_reconcile_error >= VEHICLE_PREDICT_SNAP_DIST
+                    {
+                        self.error_offset = Vec3::ZERO;
+                        self.reset_presentation();
+                    } else if self.last_reconcile_error > 0.01 {
+                        self.error_offset = self.smoothed_error_offset(cg_time) + delta;
+                        self.last_error_time = cg_time;
+                        // The prediction chain moved by `-delta`: keep the sprung body's chassis
+                        // memory on the new chain so the correction does not jolt it.
+                        self.suspension.shift(-delta);
+                        if let Some(last) = &mut self.last_tick_to {
+                            last.origin -= delta;
+                        }
                     }
+                    tracing::debug!(
+                        target: "etgold_cgame::vehpred",
+                        command_time = ps.command_time,
+                        error = self.last_reconcile_error,
+                        "vehicle prediction reconciled"
+                    );
                 }
-                tracing::debug!(
-                    target: "etgold_cgame::vehpred",
-                    command_time = ps.command_time,
-                    error = self.last_reconcile_error,
-                    "vehicle prediction reconciled"
-                );
+                self.history.retain(|(time, _)| *time > ps.command_time);
+                self.replay_base_key = Some(base_key);
+                self.replay_seeded_base = Some(base_state);
             }
-            self.history.retain(|(time, _)| *time > ps.command_time);
+
             // Server time went backwards (map restart): feed the sprung body afresh.
             if unacked_cmds
                 .last()
@@ -471,10 +619,24 @@ impl ClientVehiclePredictor {
             {
                 self.suspension_tick_time = i32::MIN;
             }
-            let tuning = suspension_tuning(state.vehicle_type);
-            let mut tick_from = None;
+
+            let seeded_base_ref = self
+                .replay_seeded_base
+                .as_ref()
+                .expect("seeded base populated");
+            let tuning = suspension_tuning(seeded_base_ref.vehicle_type);
+            let mut cur_command_time = seeded_base_ref.command_time;
+
+            let mut step_idx: usize = 0;
+            let mut matched_prefix = true;
+            let mut last_cached_idx: Option<usize> = None;
+            let mut prev_cached_idx: Option<usize> = None;
+            let mut state: Option<VehicleMoveState> = None;
+            let mut tick_from: Option<VehicleMoveState> = None;
+            let mut vmove_steps: usize = 0;
+
             for cmd in unacked_cmds {
-                if cmd.server_time <= state.command_time {
+                if cmd.server_time <= cur_command_time {
                     continue;
                 }
                 let aim = Vec3::new(
@@ -491,32 +653,116 @@ impl ClientVehiclePredictor {
                     has_driver: true,
                     top_gunner_aim_angles: None,
                 };
-                let before = state.clone();
-                vmove(&mut state, &input, world, binding.vehicle_entity_num, cfg);
+
+                if matched_prefix
+                    && step_idx < self.replay_ring_len
+                    && let Some(cached) = self.replay_ring.slots[step_idx].as_ref()
+                    && cached.input == input
+                {
+                    prev_cached_idx = last_cached_idx;
+                    last_cached_idx = Some(step_idx);
+                    cur_command_time = cached.state.command_time;
+                    step_idx += 1;
+                    continue;
+                }
+
+                if matched_prefix {
+                    matched_prefix = false;
+                    let start = match last_cached_idx {
+                        Some(idx) => self.replay_ring.slots[idx]
+                            .as_ref()
+                            .expect("matched cached step")
+                            .state
+                            .clone(),
+                        None => self
+                            .replay_seeded_base
+                            .as_ref()
+                            .expect("seeded base populated")
+                            .clone(),
+                    };
+                    state = Some(start);
+                    for slot in &mut self.replay_ring.slots[step_idx..self.replay_ring_len] {
+                        *slot = None;
+                    }
+                    self.replay_ring_len = step_idx;
+                }
+
+                let st = state.as_mut().expect("state materialized on first miss");
+                let before = st.clone();
+                vmove(st, &input, world, binding.vehicle_entity_num, cfg);
+                vmove_steps += 1;
+                cur_command_time = st.command_time;
                 // Each command tick is fed to the cosmetic sprung body exactly once, at its
                 // fixed vmove step, so the bounce is identical at any render frame rate.
-                if state.command_time > before.command_time
-                    && state.command_time > self.suspension_tick_time
+                if st.command_time > before.command_time
+                    && st.command_time > self.suspension_tick_time
                 {
-                    let dt = (state.command_time - before.command_time) as f32 * 0.001;
+                    let dt = (st.command_time - before.command_time) as f32 * 0.001;
                     self.suspension_from = self.suspension.offset();
                     self.suspension
-                        .advance(tuning, state.origin, state.hull_angles, dt);
+                        .advance(tuning, st.origin, st.hull_angles, dt);
                     self.suspension_to = self.suspension.offset();
-                    self.suspension_tick_time = state.command_time;
+                    self.suspension_tick_time = st.command_time;
                 }
                 tick_from = Some(before);
                 if self
                     .history
                     .back()
-                    .is_none_or(|(t, _)| *t < state.command_time)
+                    .is_none_or(|(t, _)| *t < st.command_time)
                 {
                     if self.history.len() >= 256 {
                         self.history.pop_front();
                     }
-                    self.history.push_back((state.command_time, state.origin));
+                    self.history.push_back((st.command_time, st.origin));
                 }
+                if step_idx < CMD_BACKUP {
+                    self.replay_ring.slots[step_idx] = Some(VehicleReplayStep {
+                        input,
+                        state: st.clone(),
+                    });
+                    self.replay_ring_len = step_idx + 1;
+                }
+                step_idx += 1;
             }
+
+            if matched_prefix && step_idx < self.replay_ring_len {
+                for slot in &mut self.replay_ring.slots[step_idx..self.replay_ring_len] {
+                    *slot = None;
+                }
+                self.replay_ring_len = step_idx;
+            }
+
+            let state = match state {
+                Some(st) => st,
+                None => match last_cached_idx {
+                    Some(idx) => {
+                        tick_from = Some(match prev_cached_idx {
+                            Some(prev_idx) => self.replay_ring.slots[prev_idx]
+                                .as_ref()
+                                .expect("previous cached step")
+                                .state
+                                .clone(),
+                            None => self
+                                .replay_seeded_base
+                                .as_ref()
+                                .expect("seeded base populated")
+                                .clone(),
+                        });
+                        self.replay_ring.slots[idx]
+                            .as_ref()
+                            .expect("last cached step")
+                            .state
+                            .clone()
+                    }
+                    None => self
+                        .replay_seeded_base
+                        .as_ref()
+                        .expect("seeded base populated")
+                        .clone(),
+                },
+            };
+
+            self.last_vmove_steps = vmove_steps;
             // Nothing replayed (every command acknowledged): blend from the last presented
             // tick instead of holding the hull still for a frame.
             self.tick_from = tick_from.or_else(|| {
@@ -534,7 +780,10 @@ impl ClientVehiclePredictor {
             }
             self.last_vehicle_ent = Some(binding.vehicle_entity_num);
             self.last_predicted_origin = state.origin;
+            Some(state)
         } else {
+            self.invalidate_replay_cache();
+            self.last_vmove_steps = 0;
             self.last_vehicle_ent = Some(binding.vehicle_entity_num);
             self.error_offset = Vec3::ZERO;
             self.tick_from = None;
@@ -542,15 +791,14 @@ impl ClientVehiclePredictor {
             if seat.role == SeatRole::Gunner
                 && let Some(last_cmd) = unacked_cmds.last()
             {
-                state.top_mg_pitch =
+                base_state.top_mg_pitch =
                     short2angle((last_cmd.angles[0].wrapping_add(ps.delta_angles[0])) as i16)
                         .clamp(seat.pitch_min_deg, seat.pitch_max_deg);
-                state.top_mg_yaw =
+                base_state.top_mg_yaw =
                     short2angle((last_cmd.angles[1].wrapping_add(ps.delta_angles[1])) as i16);
             }
+            Some(base_state)
         }
-
-        Some(state)
     }
 
     /// Resolve the local player's seated vehicle for this frame (`None` when on foot).
@@ -567,17 +815,37 @@ impl ClientVehiclePredictor {
         clipmap: &ClipMap,
         cg_time: i32,
     ) -> Option<LocalSeatedVehicle> {
+        self.resolve_local_seat_with_snap_time(
+            ps,
+            snapshot_entities,
+            rendered_entities,
+            unacked_cmds,
+            clipmap,
+            cg_time,
+            None,
+        )
+    }
+
+    /// [`Self::resolve_local_seat`] tagged with the authoritative snapshot's `server_time` so the
+    /// incremental `vmove` replay cache invalidates cleanly whenever a new snapshot arrives.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn resolve_local_seat_with_snap_time(
+        &mut self,
+        ps: &PlayerState,
+        snapshot_entities: &[EntityState],
+        rendered_entities: &[InterpolatedEntity],
+        unacked_cmds: &[UserCmd],
+        clipmap: &ClipMap,
+        cg_time: i32,
+        snap_server_time: Option<i32>,
+    ) -> Option<LocalSeatedVehicle> {
         let Some(binding) = decode_player_vehicle_seat(ps) else {
             self.reset();
             return None;
         };
-        let interpolated = rendered_entities
-            .iter()
-            .find(|e| e.number == binding.vehicle_entity_num)
+        let interpolated = find_interpolated_by_num(rendered_entities, binding.vehicle_entity_num)
             .and_then(interpolated_vehicle_move);
-        let snapshot = snapshot_entities
-            .iter()
-            .find(|e| e.number == binding.vehicle_entity_num)
+        let snapshot = find_entity_by_num(snapshot_entities, binding.vehicle_entity_num)
             .and_then(VehicleNetState::from_entity_state)
             .and_then(|net| net_state_to_vehicle_move(&net, ps.command_time));
         let vehicle_type = interpolated
@@ -606,13 +874,14 @@ impl ClientVehiclePredictor {
             && let Some(world) = clipmap.egw_world()
         {
             self.enter_presentation_mode(true);
-            if let Some(mut state) = self.predict_local_vehicle(
+            if let Some(mut state) = self.predict_local_vehicle_with_snap_time(
                 ps,
                 snapshot_entities,
                 unacked_cmds,
                 world,
                 &VmoveConfig::default(),
                 cg_time,
+                snap_server_time,
             ) {
                 let error = self.smoothed_error_offset(cg_time);
                 state.origin += error;
@@ -642,6 +911,8 @@ impl ClientVehiclePredictor {
             }
         }
         self.enter_presentation_mode(false);
+        self.invalidate_replay_cache();
+        self.last_vmove_steps = 0;
         self.last_vehicle_ent = Some(binding.vehicle_entity_num);
         let mut state = interpolated.or(snapshot)?;
         // Responsive local aim preview for the Tank top-MG gunner.
@@ -704,8 +975,9 @@ impl ClientVehiclePredictor {
             suspension_to: self.suspension_to,
             chase_pivot_z: 0.0,
             chase_arm: 1.0,
+            chase_arm_trace: None,
         };
-        let (chassis, _) = presentation.sample(cg_time, 0.0);
+        let (chassis, suspension) = presentation.sample(cg_time, 0.0);
         let target_z = chassis.origin.z;
         let pivot_z = match self.chase_pivot_z {
             Some(z) if (target_z - z).abs() < CHASE_PIVOT_SNAP_DIST => {
@@ -740,12 +1012,29 @@ impl ClientVehiclePredictor {
         self.chase_pivot_z = Some(pivot_z);
         presentation.chase_pivot_z = pivot_z;
 
+        let bounce = if suspension.heave.is_finite() {
+            suspension.heave * CHASE_CAM_SUSPENSION_FOLLOW
+        } else {
+            0.0
+        };
         let pivot = Vec3::new(
             chassis.origin.x,
             chassis.origin.y,
-            pivot_z + CHASE_CAM_UP_OFFSET,
+            pivot_z + CHASE_CAM_UP_OFFSET + bounce,
         );
-        let target_arm = chase_arm_fraction(clipmap, pivot, chase_arm_direction(view_angles));
+        let fwd = chase_arm_direction(view_angles);
+        let trace = self
+            .last_chase_arm_trace
+            .filter(|c| c.matches(clipmap, pivot, fwd, CHASE_ARM_CACHE_FRAME_PIVOT_EPS_SQ))
+            .unwrap_or_else(|| CachedChaseArmTrace {
+                pivot,
+                fwd,
+                clipmap_ptr: std::ptr::from_ref(clipmap) as usize,
+                fraction: chase_arm_fraction(clipmap, pivot, fwd),
+            });
+        self.last_chase_arm_trace = Some(trace);
+        presentation.chase_arm_trace = Some(trace);
+        let target_arm = trace.fraction;
         let arm = match self.chase_arm {
             Some(arm) if arm.is_finite() => {
                 let tau = if target_arm < arm {
@@ -977,7 +1266,10 @@ pub fn local_vehicle_view(
             );
             let fwd = chase_arm_direction(angles);
             let desired = pivot - fwd * CHASE_CAM_BACK_DIST;
-            let hard_limit = chase_arm_fraction(clipmap, pivot, fwd);
+            let hard_limit = presentation
+                .chase_arm_trace
+                .filter(|c| c.matches(clipmap, pivot, fwd, CHASE_ARM_CACHE_VIEW_PIVOT_EPS_SQ))
+                .map_or_else(|| chase_arm_fraction(clipmap, pivot, fwd), |c| c.fraction);
             let eased = if presentation.chase_arm.is_finite() {
                 presentation.chase_arm.clamp(0.0, 1.0)
             } else {
@@ -993,6 +1285,29 @@ pub fn local_vehicle_view(
     })
 }
 
+/// Look up an entity by `number` using `binary_search_by_key` on snapshot-sorted slices, with a
+/// linear fallback if a synthetic caller passed an unsorted slice.
+#[inline]
+fn find_entity_by_num(entities: &[EntityState], number: i32) -> Option<&EntityState> {
+    match entities.binary_search_by_key(&number, |e| e.number) {
+        Ok(idx) => Some(&entities[idx]),
+        Err(_) => entities.iter().find(|e| e.number == number),
+    }
+}
+
+/// Look up an interpolated entity by `number` using `binary_search_by_key` on snapshot-sorted
+/// slices, with a linear fallback if a synthetic caller passed an unsorted slice.
+#[inline]
+fn find_interpolated_by_num(
+    entities: &[InterpolatedEntity],
+    number: i32,
+) -> Option<&InterpolatedEntity> {
+    match entities.binary_search_by_key(&number, |e| e.number) {
+        Ok(idx) => Some(&entities[idx]),
+        Err(_) => entities.iter().find(|e| e.number == number),
+    }
+}
+
 /// Render pose of a remote player riding a vehicle: `None` when `player` is not seated,
 /// `Some(None)` when their seat is inside an armoured hull (not drawn), otherwise the seat pose
 /// on the interpolated vehicle in `rendered` (so crew never jitter against the moving hull).
@@ -1002,9 +1317,7 @@ pub fn seated_crew_pose(
     rendered: &[InterpolatedEntity],
 ) -> Option<Option<SeatWorldPose>> {
     let binding = decode_entity_vehicle_seat(&player.state)?;
-    let vehicle = rendered
-        .iter()
-        .find(|e| e.number == binding.vehicle_entity_num)
+    let vehicle = find_interpolated_by_num(rendered, binding.vehicle_entity_num)
         .and_then(interpolated_vehicle_move)?;
     let seat = vehicle_spec(vehicle.vehicle_type)
         .seats
@@ -1023,9 +1336,7 @@ pub fn resolve_seated_entity_pose(
     entities: &[EntityState],
 ) -> Option<SeatWorldPose> {
     let binding = decode_entity_vehicle_seat(player_es)?;
-    let net = entities
-        .iter()
-        .find(|e| e.number == binding.vehicle_entity_num)
+    let net = find_entity_by_num(entities, binding.vehicle_entity_num)
         .and_then(VehicleNetState::from_entity_state)?;
     let state = net_state_to_vehicle_move(&net, 0)?;
     vehicle_seat_world_transform(&state, binding.seat_index)
@@ -1039,9 +1350,7 @@ pub fn build_vehicle_hud(
     server_time_ms: i32,
 ) -> Option<VehicleHudState> {
     let binding = decode_player_vehicle_seat(ps)?;
-    let net = entities
-        .iter()
-        .find(|e| e.number == binding.vehicle_entity_num)
+    let net = find_entity_by_num(entities, binding.vehicle_entity_num)
         .and_then(VehicleNetState::from_entity_state)?;
     let vehicle_type = VehicleType::from_wire_u8(net.vehicle_type_id)?;
     let spec = vehicle_spec(vehicle_type);
@@ -1639,5 +1948,256 @@ mod tests {
         .expect("tp cam");
         assert!(fp.origin.is_finite() && tp.origin.is_finite());
         assert!(tp.origin.distance(mv.origin) > 100.0);
+    }
+
+    #[test]
+    fn driver_prediction_cache_skips_unchanged_cmds_and_invalidates_cleanly() {
+        let clip = flat_egw_clip();
+        let mut occupants = [None; WIRE_MAX_VEHICLE_SEATS];
+        occupants[0] = Some(0);
+        let start = settled_tank(&clip);
+        let es = tank_net(&start, occupants).to_entity_state(1000, 0);
+        let mut cmds: Vec<UserCmd> = (1..=16)
+            .map(|i| UserCmd {
+                server_time: 1000 + i * 8,
+                forward_move: 127,
+                right_move: if i > 6 { 48 } else { 0 },
+                ..Default::default()
+            })
+            .collect();
+        let ps = seated_ps(1000, 0);
+
+        let mut predictor = ClientVehiclePredictor::new();
+        let first = predictor
+            .resolve_local_seat_with_snap_time(
+                &ps,
+                &[es],
+                &[],
+                &cmds[..10],
+                &clip,
+                1080,
+                Some(1000),
+            )
+            .expect("first pass");
+        assert_eq!(predictor.last_vmove_steps, 10);
+
+        // Repeated render frame with unchanged snapshot and commands: full cache hit (0 vmove).
+        let cached = predictor
+            .resolve_local_seat_with_snap_time(
+                &ps,
+                &[es],
+                &[],
+                &cmds[..10],
+                &clip,
+                1084,
+                Some(1000),
+            )
+            .expect("cached pass");
+        assert_eq!(predictor.last_vmove_steps, 0);
+        assert_eq!(cached.state, first.state);
+        assert_eq!(cached.presentation.from, first.presentation.from);
+
+        // Appending 3 new commands replays only those 3 and stays bit-identical to full replay.
+        let inc = predictor
+            .resolve_local_seat_with_snap_time(
+                &ps,
+                &[es],
+                &[],
+                &cmds[..13],
+                &clip,
+                1104,
+                Some(1000),
+            )
+            .expect("incremental pass");
+        assert_eq!(predictor.last_vmove_steps, 3);
+        let mut fresh = ClientVehiclePredictor::new();
+        let ref_inc = fresh
+            .resolve_local_seat_with_snap_time(
+                &ps,
+                &[es],
+                &[],
+                &cmds[..13],
+                &clip,
+                1104,
+                Some(1000),
+            )
+            .expect("fresh incremental");
+        assert_eq!(inc.state, ref_inc.state);
+        assert_eq!(inc.presentation.from, ref_inc.presentation.from);
+
+        // New snapshot server time invalidates the base key and forces a full replay.
+        let resnapped = predictor
+            .resolve_local_seat_with_snap_time(
+                &ps,
+                &[es],
+                &[],
+                &cmds[..13],
+                &clip,
+                1108,
+                Some(1050),
+            )
+            .expect("new snapshot");
+        assert_eq!(predictor.last_vmove_steps, 13);
+        assert_eq!(resnapped.state, ref_inc.state);
+
+        // Modifying command 5 keeps steps 0..5 cached and replays only steps 5..13 (8 commands).
+        cmds[5].right_move = -64;
+        let diverged = predictor
+            .resolve_local_seat_with_snap_time(
+                &ps,
+                &[es],
+                &[],
+                &cmds[..13],
+                &clip,
+                1112,
+                Some(1050),
+            )
+            .expect("diverged");
+        assert_eq!(predictor.last_vmove_steps, 8);
+        let mut fresh_div = ClientVehiclePredictor::new();
+        let ref_div = fresh_div
+            .resolve_local_seat_with_snap_time(
+                &ps,
+                &[es],
+                &[],
+                &cmds[..13],
+                &clip,
+                1112,
+                Some(1050),
+            )
+            .expect("fresh diverged");
+        assert_eq!(diverged.state, ref_div.state);
+
+        // Switching to a non-driver seat clears the driver replay cache; returning replays all.
+        let gunner = predictor
+            .resolve_local_seat_with_snap_time(
+                &seated_ps(1000, 1),
+                &[es],
+                &[interp(es)],
+                &cmds[..13],
+                &clip,
+                1116,
+                Some(1050),
+            )
+            .expect("gunner");
+        assert!(!gunner.predicted);
+        assert_eq!(predictor.last_vmove_steps, 0);
+        let back = predictor
+            .resolve_local_seat_with_snap_time(
+                &ps,
+                &[es],
+                &[],
+                &cmds[..13],
+                &clip,
+                1120,
+                Some(1050),
+            )
+            .expect("driver again");
+        assert_eq!(predictor.last_vmove_steps, 13);
+        assert_eq!(back.state, ref_div.state);
+    }
+
+    #[test]
+    fn chase_arm_trace_is_reused_between_presentation_and_local_view() {
+        let clip = flat_egw_clip();
+        let mut occupants = [None; WIRE_MAX_VEHICLE_SEATS];
+        occupants[0] = Some(0);
+        let start = settled_tank(&clip);
+        let cmds = driver_cmds(4, 0);
+        let es = tank_net(&start, occupants).to_entity_state(1000, 0);
+        let ps = seated_ps(1000, 0);
+        let last = cmds.last().expect("cmds").server_time;
+
+        let mut predictor = ClientVehiclePredictor::new();
+        let mut seated = predictor
+            .resolve_local_seat(&ps, &[es], &[], &cmds, &clip, last)
+            .expect("seated");
+        let trace = seated
+            .presentation
+            .chase_arm_trace
+            .as_mut()
+            .expect("presentation caches chase-arm trace");
+        trace.fraction = 0.42;
+        seated.presentation.chase_arm = 1.0;
+
+        // Matching pose, angles, and clipmap reuse the cached fraction instead of re-tracing.
+        let tp = local_vehicle_view(
+            &seated,
+            Vec3::ZERO,
+            VehicleCameraMode::ThirdPerson,
+            &clip,
+            last,
+            0.0,
+        )
+        .expect("tp cached");
+        let (chassis, suspension) = seated.presentation_at(last, 0.0);
+        let pivot = Vec3::new(
+            chassis.origin.x,
+            chassis.origin.y,
+            seated.presentation.chase_pivot_z
+                + CHASE_CAM_UP_OFFSET
+                + suspension.heave * CHASE_CAM_SUSPENSION_FOLLOW,
+        );
+        let arm = (pivot - tp.origin).length();
+        assert!((arm - 0.42 * CHASE_CAM_BACK_DIST).abs() < 1e-2, "{arm}");
+
+        // Turning the view outside the cache cone misses and traces open ground (`1.0`).
+        let rotated = local_vehicle_view(
+            &seated,
+            Vec3::new(0.0, 30.0, 0.0),
+            VehicleCameraMode::ThirdPerson,
+            &clip,
+            last,
+            0.0,
+        )
+        .expect("tp rotated");
+        let arm_rot = (pivot - rotated.origin).length();
+        assert!((arm_rot - CHASE_CAM_BACK_DIST).abs() < 1e-2, "{arm_rot}");
+    }
+
+    #[test]
+    fn sorted_and_unsorted_entity_lookups_find_vehicles() {
+        let mut occupants = [None; WIRE_MAX_VEHICLE_SEATS];
+        occupants[0] = Some(3);
+        occupants[1] = Some(4);
+        let state =
+            VehicleMoveState::spawn(VehicleType::Tank, Vec3::new(100.0, 0.0, 10.0), 90.0, 0);
+        let tank_es = tank_net(&state, occupants).to_entity_state(1000, 0);
+        let filler = |number: i32| EntityState {
+            number,
+            ..Default::default()
+        };
+        let mut crew_es = EntityState {
+            number: 4,
+            e_type: 1,
+            ..Default::default()
+        };
+        encode_entity_vehicle_seat(
+            &mut crew_es,
+            Some(PlayerVehicleSeat {
+                vehicle_entity_num: 512,
+                seat_index: 1,
+            }),
+        );
+        let sorted = [filler(10), filler(200), tank_es, filler(800)];
+        let unsorted = [filler(800), tank_es, filler(10)];
+        let ps = seated_ps(1000, 1);
+
+        for entities in [sorted.as_slice(), unsorted.as_slice()] {
+            let hud = build_vehicle_hud(&ps, entities, 1000).expect("hud");
+            assert_eq!(hud.vehicle_entity_num, 512);
+            let pose = resolve_seated_entity_pose(&crew_es, entities).expect("pose");
+            assert!(pose.origin.z > state.origin.z + 60.0);
+        }
+        let sorted_rendered = [
+            interp(filler(10)),
+            interp(filler(200)),
+            interp(tank_es),
+            interp(filler(800)),
+        ];
+        let pose = seated_crew_pose(&interp(crew_es), &sorted_rendered)
+            .flatten()
+            .expect("sorted crew pose");
+        assert!(pose.origin.z > state.origin.z + 60.0);
     }
 }
