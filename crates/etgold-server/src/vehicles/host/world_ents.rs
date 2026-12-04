@@ -625,6 +625,10 @@ impl NativeVehicleGameHost {
 
     /// Closest `target_location` name to `origin` (`CG_GetLocation` without the PVS test), for
     /// team chat / `tinfo` location tags. `None` when the map has no locations.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "consumed by tests until tinfo/chat use it")
+    )]
     pub(in crate::vehicles) fn location_for(&self, origin: Vec3) -> Option<&str> {
         self.world_ents
             .locations
