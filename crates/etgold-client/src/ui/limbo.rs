@@ -189,6 +189,7 @@ pub fn render_limbo_menu_system(
     fireteams: Res<FireteamTable>,
     ui_images: Option<Res<UiVfsImages>>,
     hud: Option<Res<HudViewModel>>,
+    debriefing: Option<Res<crate::ui::debriefing::DebriefingState>>,
     mut console_cmds: MessageWriter<ConsoleCommandEvent>,
     mut preview: Option<ResMut<LimboPreview>>,
     time: Option<Res<Time<Real>>>,
@@ -201,7 +202,10 @@ pub fn render_limbo_menu_system(
     if map.is_changed() {
         cache.textures.synced = None;
     }
-    if *screen.get() != UiScreen::InGame || !overlays.show_limbo {
+    if *screen.get() != UiScreen::InGame
+        || !overlays.show_limbo
+        || debriefing.as_deref().is_some_and(|d| d.intermission)
+    {
         cache.was_open = false;
         if let Some(preview) = preview.as_deref_mut()
             && preview.wanted.is_some()

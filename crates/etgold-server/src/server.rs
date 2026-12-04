@@ -124,12 +124,20 @@ const MAX_FINGERPRINT_EVALS_PER_TICK: usize = 2;
 const FINGERPRINT_PURGE_INTERVAL: Duration = Duration::from_secs(300);
 /// Default fingerprint ban duration in days when omitted from `fp_ban` (#82).
 const DEFAULT_FP_BAN_DAYS: u64 = 30;
+/// `CS_LEVEL_START_TIME` (`11`): server timestamp when the active round began.
+const CS_LEVEL_START_TIME: u16 = 11;
 /// `CS_INTERMISSION` (`12`): non-zero during end-of-round intermission.
 const CS_INTERMISSION: u16 = 12;
 /// `CS_MULTI_MAPWINNER` (`14`): winning team info string (`\w\0` = Axis, `\w\1` = Allies).
 const CS_MULTI_MAPWINNER: u16 = 14;
+/// `CS_WOLFINFO` (`21`): `\gamestate\N` (`0` playing, `3` intermission, `4` waiting for players).
+const CS_WOLFINFO: u16 = 21;
 /// `CS_INTERMISSION_START_TIME` (`36`): server timestamp when intermission started.
 const CS_INTERMISSION_START_TIME: u16 = 36;
+/// Automatic Territory intermission duration before restarting the round (60s, matches debriefing).
+const TERRITORY_INTERMISSION_DURATION_MS: i32 = 60_000;
+/// Short restart delay once every active human player clicks READY (or when the server is empty).
+const TERRITORY_INTERMISSION_READY_DELAY_MS: i32 = 1_500;
 /// `CS_FIRETEAMS` (`893`), classic slots `0..12`.
 const CS_FIRETEAMS: u16 = 893;
 /// Classic `MAX_FIRETEAMS` (`12`).
@@ -1987,6 +1995,8 @@ pub struct DedicatedServer {
     territory_last_input: HashMap<usize, (i32, [i32; 3])>,
     territory_selected_spawns: HashMap<usize, TerritorySpawnChoice>,
     territory_intermission: bool,
+    territory_match_started: bool,
+    territory_intermission_ready: BTreeSet<usize>,
     territory_players_scratch: Vec<PlayerPresence>,
     world_bounds: WorldBoundsTracker,
     world_bounds_players_scratch: Vec<BoundsPlayerObservation>,
@@ -2220,6 +2230,8 @@ impl DedicatedServer {
             territory_last_input: HashMap::new(),
             territory_selected_spawns: HashMap::new(),
             territory_intermission: false,
+            territory_match_started: false,
+            territory_intermission_ready: BTreeSet::new(),
             territory_players_scratch: Vec::with_capacity(max_slots),
             world_bounds: WorldBoundsTracker::default(),
             world_bounds_players_scratch: Vec::with_capacity(max_slots),
@@ -2673,6 +2685,8 @@ impl DedicatedServer {
         self.territory_last_input.clear();
         self.territory_selected_spawns.clear();
         self.territory_intermission = false;
+        self.territory_match_started = false;
+        self.territory_intermission_ready.clear();
         self.state.clear_territory_client_syncs();
         self.state.pending_territory_host_events.clear();
         self.world_bounds.set_policy(None);
@@ -3074,6 +3088,7 @@ impl DedicatedServer {
         }
         self.territory_last_input.remove(&slot_idx);
         self.territory_selected_spawns.remove(&slot_idx);
+        self.territory_intermission_ready.remove(&slot_idx);
         self.state.remove_territory_client_sync(slot_idx as i32);
         self.world_bounds.forget_player(slot_idx as i32);
         if let Some(engine) = self.territory_engine.as_mut() {
@@ -4380,6 +4395,7 @@ impl DedicatedServer {
                         .client_disconnect(idx as i32, &mut self.state);
                 }
                 self.territory_last_input.remove(&idx);
+                self.territory_intermission_ready.remove(&idx);
                 self.suspicion.remove_client(idx as i32);
                 self.admin_review.remove_client(idx as i32);
                 idx
@@ -5139,6 +5155,11 @@ impl DedicatedServer {
         }
 
         if self.territory_engine.is_some() {
+            if self.territory_intermission && cmd.eq_ignore_ascii_case("imready") {
+                self.territory_intermission_ready.insert(slot_idx);
+                self.maybe_accelerate_territory_intermission_restart();
+                return;
+            }
             if cmd.eq_ignore_ascii_case("setspawnpt") || cmd.eq_ignore_ascii_case("spawnpt") {
                 self.handle_territory_setspawnpt(slot_idx, &args);
                 return;
@@ -5282,6 +5303,8 @@ impl DedicatedServer {
         self.territory_last_input.clear();
         self.territory_selected_spawns.clear();
         self.territory_intermission = false;
+        self.territory_match_started = false;
+        self.territory_intermission_ready.clear();
         self.state.clear_territory_client_syncs();
         self.state.pending_territory_host_events.clear();
         self.world_bounds.reset();
@@ -6050,16 +6073,33 @@ impl DedicatedServer {
         // honoring explicit Territory / Frontline / Conquest `g_gametype` settings (`7..=9`).
         let mode = TerritoryMode::from_gametype(self.state.config.gametype)
             .unwrap_or(TerritoryMode::Territory);
-        match TerritoryEngine::from_egw_manifest(manifest, mode, TerritoryConfig::default()) {
+        let mut territory_cfg = TerritoryConfig::default();
+        if let Some(tl_mins) = self
+            .state
+            .cvars
+            .get_str("timelimit")
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            && tl_mins.is_finite()
+            && tl_mins >= 0.0
+        {
+            territory_cfg.time_limit_ms = (tl_mins * 60_000.0).round() as i32;
+        }
+        match TerritoryEngine::from_egw_manifest(manifest, mode, territory_cfg) {
             Ok(mut engine) => {
                 let level_time_ms = self.state.level_time_ms;
                 self.territory_intermission = false;
+                self.territory_match_started = false;
+                self.territory_intermission_ready.clear();
                 self.territory_selected_spawns.clear();
                 self.state.clear_territory_client_syncs();
                 self.state.pending_territory_host_events.clear();
+                self.state
+                    .set_configstring(CS_LEVEL_START_TIME, &level_time_ms.to_string());
                 self.state.set_configstring(CS_INTERMISSION, "0");
                 self.state.set_configstring(CS_MULTI_MAPWINNER, r"\w\-1");
+                self.state.set_configstring(CS_WOLFINFO, r"\gamestate\4");
                 self.state.set_configstring(CS_INTERMISSION_START_TIME, "0");
+                let _ = self.state.cvars.force_set("gamestate", "4");
                 for (idx, val) in engine.encode_configstrings(level_time_ms) {
                     self.state.set_configstring(idx, &val);
                 }
@@ -6114,13 +6154,61 @@ impl DedicatedServer {
         }
     }
 
+    fn maybe_accelerate_territory_intermission_restart(&mut self) {
+        if !self.territory_intermission {
+            return;
+        }
+        let mut active_humans = 0usize;
+        let mut ready_humans = 0usize;
+        for (slot_idx, slot) in self.state.clients.iter().enumerate() {
+            if let Some(client) = slot.as_ref()
+                && !client.is_bot
+                && ServerState::is_live_client_state(client.state)
+            {
+                active_humans += 1;
+                if self.territory_intermission_ready.contains(&slot_idx) {
+                    ready_humans += 1;
+                }
+            }
+        }
+        // Exit intermission promptly once every human player is READY or no humans remain.
+        if active_humans == 0 || ready_humans >= active_humans {
+            let soon = self
+                .state
+                .level_time_ms
+                .saturating_add(TERRITORY_INTERMISSION_READY_DELAY_MS);
+            self.restart_time_ms = Some(self.restart_time_ms.map_or(soon, |cur| cur.min(soon)));
+        }
+    }
+
     fn tick_territory(&mut self, dt_ms: i32) {
-        if self.territory_engine.is_none() || self.territory_intermission || dt_ms <= 0 {
+        if self.territory_engine.is_none() || dt_ms <= 0 {
+            return;
+        }
+        if self.territory_intermission {
+            self.maybe_accelerate_territory_intermission_restart();
             return;
         }
         self.apply_territory_host_events();
         let level_time_ms = self.state.level_time_ms;
         self.populate_territory_players_scratch();
+        let has_team_player = self
+            .territory_players_scratch
+            .iter()
+            .any(|p| p.team != EntityTeam::Neutral);
+        if !has_team_player {
+            // Do not advance the match clock while waiting for players to join a team, so an
+            // empty or spectator-only server never times out into a draw intermission.
+            self.sync_territory_clients_from_scratch();
+            return;
+        }
+        if !self.territory_match_started {
+            self.territory_match_started = true;
+            self.state
+                .set_configstring(CS_LEVEL_START_TIME, &level_time_ms.to_string());
+            self.state.set_configstring(CS_WOLFINFO, r"\gamestate\0");
+            let _ = self.state.cvars.force_set("gamestate", "0");
+        }
         if let Some(engine) = self.territory_engine.as_mut() {
             engine.tick(level_time_ms, dt_ms, &self.territory_players_scratch);
         }
@@ -6451,6 +6539,7 @@ impl DedicatedServer {
 
     fn apply_territory_match_ended(&mut self, outcome: MatchOutcome) {
         self.territory_intermission = true;
+        self.territory_intermission_ready.clear();
         let winner_cs = match outcome.winner {
             Some(EntityTeam::Axis) => r"\w\0",
             Some(EntityTeam::Allies) => r"\w\1",
@@ -6458,9 +6547,20 @@ impl DedicatedServer {
         };
         self.state.set_configstring(CS_MULTI_MAPWINNER, winner_cs);
         self.state.set_configstring(CS_INTERMISSION, "1");
+        self.state.set_configstring(CS_WOLFINFO, r"\gamestate\3");
         self.state.set_configstring(
             CS_INTERMISSION_START_TIME,
             &self.state.level_time_ms.to_string(),
+        );
+        let _ = self.state.cvars.force_set("gamestate", "3");
+        // Schedule automatic round restart when the 60s debriefing timer expires.
+        let auto_restart_at = self
+            .state
+            .level_time_ms
+            .saturating_add(TERRITORY_INTERMISSION_DURATION_MS);
+        self.restart_time_ms = Some(
+            self.restart_time_ms
+                .map_or(auto_restart_at, |cur| cur.min(auto_restart_at)),
         );
         let reason_str = match outcome.reason {
             WinReason::EnemyHqCaptured => "Enemy HQ captured",
@@ -7887,7 +7987,7 @@ impl DedicatedServer {
         let gamestate = self.state.cvars.get_i32("gamestate").unwrap_or(0);
         let phase = if intermission {
             BotMatchPhase::Intermission
-        } else if gamestate == 2 || gamestate == 3 {
+        } else if gamestate == 1 || gamestate == 2 || gamestate == 4 {
             BotMatchPhase::Warmup
         } else {
             BotMatchPhase::Active

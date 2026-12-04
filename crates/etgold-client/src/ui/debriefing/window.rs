@@ -334,7 +334,7 @@ pub fn render_debriefing_system(
     }
     if !db.show {
         if let Ok(ctx) = contexts.ctx_mut() {
-            render_reopen_hint(ctx);
+            render_reopen_hint(ctx, &session.cgame.state);
         }
         return;
     }

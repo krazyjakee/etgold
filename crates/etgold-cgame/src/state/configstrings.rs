@@ -212,6 +212,8 @@ impl CGameState {
             DecodedConfigstring::Intermission(active) => {
                 if active {
                     self.match_info.game_state = GameStateKind::Intermission;
+                } else if self.match_info.game_state == GameStateKind::Intermission {
+                    self.match_info.game_state = GameStateKind::Playing;
                 }
             }
             DecodedConfigstring::MultiInfo {

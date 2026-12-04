@@ -646,12 +646,23 @@ fn update_timer_readouts_system(
                     )
                     .is_ok()
             }
-            Readout::WarmupTitle => fb.warmup && write!(text, "^3WARMUP").is_ok(),
-            Readout::WarmupText => match (fb.warmup, fb.warmup_countdown_secs) {
-                (true, Some(secs)) => write!(text, "^3Match begins in: ^1{secs}").is_ok(),
-                (true, None) => write!(text, "^7Waiting for players to ready up").is_ok(),
-                _ => false,
-            },
+            Readout::WarmupTitle => {
+                if fb.waiting_for_players {
+                    write!(text, "^3WAITING FOR PLAYERS").is_ok()
+                } else {
+                    fb.warmup && write!(text, "^3WARMUP").is_ok()
+                }
+            }
+            Readout::WarmupText => {
+                match (fb.warmup, fb.waiting_for_players, fb.warmup_countdown_secs) {
+                    (true, _, Some(secs)) => write!(text, "^3Match begins in: ^1{secs}").is_ok(),
+                    (true, true, None) => write!(text, "^7Join a team to start the match").is_ok(),
+                    (true, false, None) => {
+                        write!(text, "^7Waiting for players to ready up").is_ok()
+                    }
+                    _ => false,
+                }
+            }
             Readout::LocalTime => {
                 if flags.draw_time {
                     let secs = std::time::SystemTime::now()

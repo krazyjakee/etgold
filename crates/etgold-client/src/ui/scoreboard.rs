@@ -511,7 +511,7 @@ pub fn render_scoreboard_and_fireteam_system(
     if scoreboard.is_changed() && sb_cache.rows_key == Some(CachedRowsKey::Offline) {
         sb_cache.rows_key = None;
     }
-    if *screen.get() != UiScreen::InGame || !overlays.show_scoreboard {
+    if *screen.get() != UiScreen::InGame || !overlays.show_scoreboard || debriefing.intermission {
         return;
     }
     let state = &session.cgame.state;

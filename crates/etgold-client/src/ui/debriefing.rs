@@ -39,7 +39,9 @@ use crate::input::InputState;
 use crate::ui::chat::{IncomingChat, format_chat_line, hidden_by_team_chats_only};
 use crate::ui::fireteam::FireteamUiState;
 use crate::ui::scoreboard::{format_skill_rating, rank_short};
-use crate::ui::state::{ChatChannel, ChatSubmitEvent, CvarStore, PlayerClass, Team, UiScreen};
+use crate::ui::state::{
+    ChatChannel, ChatSubmitEvent, CvarStore, PlayerClass, Team, UiOverlays, UiScreen,
+};
 use crate::ui::stats::{
     PlayerStats, SKILL_NAMES, StatsState, UiServerCommand, WEAPON_STATS_INFO, request_statsdump,
 };
@@ -461,6 +463,7 @@ pub fn update_debriefing_system(
     cvars: Res<CvarStore>,
     mut db: ResMut<DebriefingState>,
     mut stats: ResMut<StatsState>,
+    mut overlays: Option<ResMut<UiOverlays>>,
     mut forward: MessageWriter<ForwardToServerCommand>,
     mut music: Option<MessageWriter<MusicCommand>>,
 ) {
@@ -523,6 +526,10 @@ pub fn update_debriefing_system(
         db.reset_round(state.local_client_num);
         db.intermission = true;
         db.show = true;
+        if let Some(ov) = overlays.as_deref_mut() {
+            ov.show_limbo = false;
+            ov.show_scoreboard = false;
+        }
         refresh_campaign(&mut db, state.match_info.gametype, session.vfs.as_deref());
         if cvars.0.get_i32("cg_autoAction").unwrap_or(0) & AA_STATSDUMP != 0 {
             request_statsdump(&mut stats, now, &mut forward);
