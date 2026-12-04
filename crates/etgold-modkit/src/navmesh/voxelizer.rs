@@ -75,7 +75,15 @@ pub(super) fn compute_tile_grid(
         return None;
     }
 
-    let mut tile_size = config.tile_size.unwrap_or(default_tile_size).max(64.0);
+    // Split large inherited heightfield tiles evenly (keeping terrain tile boundaries aligned)
+    // so the per-axis cell cap still yields fine cells on huge terrain worlds.
+    let auto_tile_size = if default_tile_size.is_finite() && default_tile_size > 0.0 {
+        let splits = (default_tile_size / config.max_auto_tile_size).ceil().max(1.0);
+        default_tile_size / splits
+    } else {
+        default_tile_size
+    };
+    let mut tile_size = config.tile_size.unwrap_or(auto_tile_size).max(64.0);
 
     // Align grid origin to heightfield tile origins so navmesh tile boundaries coincide cleanly
     // with terrain tile boundaries.

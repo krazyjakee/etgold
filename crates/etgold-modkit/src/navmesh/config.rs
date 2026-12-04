@@ -23,6 +23,11 @@ pub const DEFAULT_CELL_SIZE: f32 = 32.0;
 pub const DEFAULT_NAV_TILE_SIZE: f32 = 1024.0;
 /// Default cap on rasterization cells per tile axis (bounds compile time on 4k/8k tiles).
 pub const DEFAULT_MAX_CELLS_PER_TILE_AXIS: usize = 64;
+/// Default upper bound on the automatic navmesh tile size (Quake units) when inheriting large
+/// heightfield tiles: 12288-unit terrain tiles split into 3x3 nav tiles of 4096 units, so the
+/// per-axis cell cap yields 64-unit cells that resolve walls ~28 units and thicker (192-unit cells
+/// smeared whole revetment walls and building sides into walkable polygons).
+pub const DEFAULT_MAX_AUTO_TILE_SIZE: f32 = 4096.0;
 /// Default minimum horizontal obstacle clearance (Quake units) for `NAV_AREA_ROAD_VEHICLE`.
 pub const DEFAULT_VEHICLE_CLEARANCE: f32 = 96.0;
 /// Default minimum surface normal Z for `NAV_AREA_ROAD_VEHICLE`.
@@ -52,6 +57,9 @@ pub struct NavBakeConfig {
     pub tile_size: Option<f32>,
     /// Cap on sampling cells per tile axis (default `64`).
     pub max_cells_per_tile_axis: usize,
+    /// Upper bound on the automatic tile size when [`Self::tile_size`] is `None`: larger
+    /// heightfield tiles are split evenly into nav tiles no bigger than this (default `4096.0`).
+    pub max_auto_tile_size: f32,
     /// Player hull radius (`18.0` in W:ET).
     pub agent_radius: f32,
     /// Standing player hull height (`72.0` in W:ET).
@@ -84,6 +92,7 @@ impl Default for NavBakeConfig {
             cell_size: DEFAULT_CELL_SIZE,
             tile_size: None,
             max_cells_per_tile_axis: DEFAULT_MAX_CELLS_PER_TILE_AXIS,
+            max_auto_tile_size: DEFAULT_MAX_AUTO_TILE_SIZE,
             agent_radius: DEFAULT_AGENT_RADIUS,
             agent_height: DEFAULT_AGENT_HEIGHT,
             agent_crouch_height: DEFAULT_AGENT_CROUCH_HEIGHT,
@@ -112,6 +121,12 @@ impl NavBakeConfig {
             && (!ts.is_finite() || ts <= 0.0)
         {
             return Err(format!("tile_size must be finite and positive, got {ts}"));
+        }
+        if !self.max_auto_tile_size.is_finite() || self.max_auto_tile_size < 64.0 {
+            return Err(format!(
+                "max_auto_tile_size must be finite and >= 64, got {}",
+                self.max_auto_tile_size
+            ));
         }
         if self.max_cells_per_tile_axis < 4 {
             return Err(format!(
