@@ -66,7 +66,9 @@ pub use skybox_3d::{
     SkyCameraEntity, WorldSkybox3dConfig, extract_sky_camera_entity, merge_skybox_3d_with_entity,
     validate_skybox_3d, validate_vista_glb_package,
 };
-pub use water::{CompiledWaterOutput, CompiledWaterVolume, WorldWaterConfig, compile_water_volumes};
+pub use water::{
+    CompiledWaterOutput, CompiledWaterVolume, WorldWaterConfig, compile_water_volumes,
+};
 pub use world_pack::build_terrain_preview_for_pack;
 
 /// Manifest file name inside a pack directory.

@@ -822,13 +822,8 @@ mod tests {
 
         let main_tf = Transform::from_translation(et_to_bevy_pos(main_cam_et))
             .with_rotation(Quat::from_rotation_y(0.75));
-        let portal_tf = compute_portal_camera_transform(
-            portal_origin,
-            world_origin,
-            0.0,
-            Vec3::ZERO,
-            &main_tf,
-        );
+        let portal_tf =
+            compute_portal_camera_transform(portal_origin, world_origin, 0.0, Vec3::ZERO, &main_tf);
         assert_eq!(portal_tf.translation, et_to_bevy_pos(portal_origin));
         assert_eq!(portal_tf.rotation, main_tf.rotation);
     }
