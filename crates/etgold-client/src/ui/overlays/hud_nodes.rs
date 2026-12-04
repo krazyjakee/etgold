@@ -25,7 +25,7 @@ use super::cursor_hint::{
     CursorHintInput, CursorHintResolver, ResolvedCursorHint, apply_engineer_forward_spawn_hint,
     cursor_hint_needs_dynamic_colliders, cursor_hint_pulse, cursor_hint_scan_due,
     resolve_engineer_forward_spawn_hint, resolve_local_cursor_hint,
-    resolve_local_vehicle_cursor_hint,
+    resolve_local_vehicle_cursor_hint_with_registry,
 };
 use super::scope_material::ScopeReticleMaterial;
 use super::{
@@ -355,7 +355,7 @@ pub(super) fn resolve_cursor_hint_system(
                         .or_else(|| {
                             has_vehicles
                                 .then(|| {
-                                    resolve_local_vehicle_cursor_hint(
+                                    resolve_local_vehicle_cursor_hint_with_registry(
                                         view,
                                         pred.origin,
                                         team,
@@ -363,6 +363,7 @@ pub(super) fn resolve_cursor_hint_system(
                                         session.link.clipmap.as_deref(),
                                         entities,
                                         active_colliders,
+                                        &session.cgame.state.vehicle_defs,
                                     )
                                 })
                                 .flatten()

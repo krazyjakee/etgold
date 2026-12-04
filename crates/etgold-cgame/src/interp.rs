@@ -9,10 +9,11 @@ use std::sync::Arc;
 
 use etgold_net::{
     EntityState, PlayerState, SNAPFLAG_NOT_ACTIVE, SNAPFLAG_SERVERCOUNT, Snapshot, Trajectory,
-    TrajectoryType,
+    TrajectoryType, decode_entity_vehicle_def_id,
 };
 use etgold_physics::{
-    CONTENTS_BODY, CONTENTS_SOLID, DynamicEntityCollider, VehicleType, angle_vectors,
+    CONTENTS_BODY, CONTENTS_SOLID, DynamicEntityCollider, VehicleDefId, VehicleDefRegistry,
+    angle_vectors,
 };
 use glam::{Mat3, Vec3};
 use serde::{Deserialize, Serialize};
@@ -66,20 +67,27 @@ pub fn is_prediction_solid(ent: &EntityState) -> bool {
     )
 }
 
-/// Oriented hull collider for a Native drivable vehicle (`ET_VEHICLE`, #86 / #87).
+/// Oriented hull collider for a Native drivable vehicle (`ET_VEHICLE`, #86 / #87 / #168).
 ///
 /// The packed `solid` box can only describe an axial square, so prediction rebuilds the exact
-/// box the server links — the archetype's hull bounds rotated by the interpolated hull angles —
-/// from `modelindex` (the vehicle archetype), without any extra wire data.
+/// box the server links — the vehicle definition's hull bounds rotated by the interpolated hull
+/// angles — from `modelindex` (the vehicle definition ID), without any extra wire data.
 #[must_use]
 pub fn vehicle_hull_collider(ent: &InterpolatedEntity) -> Option<DynamicEntityCollider> {
+    vehicle_hull_collider_with_registry(ent, crate::vehicles::builtin_vehicle_registry())
+}
+
+/// Oriented hull collider for any data-driven `ET_VEHICLE` looked up in `registry` (#168).
+#[must_use]
+pub fn vehicle_hull_collider_with_registry(
+    ent: &InterpolatedEntity,
+    registry: &VehicleDefRegistry,
+) -> Option<DynamicEntityCollider> {
     if ent.e_type != ET_VEHICLE || !(ent.origin.is_finite() && ent.angles.is_finite()) {
         return None;
     }
-    let vehicle_type = u8::try_from(ent.state.modelindex)
-        .ok()
-        .and_then(VehicleType::from_wire_u8)?;
-    let spec = vehicle_type.spec();
+    let def_id = decode_entity_vehicle_def_id(&ent.state)?;
+    let spec = registry.get_spec(VehicleDefId(def_id))?;
     Some(DynamicEntityCollider::OrientedBox {
         entity_num: ent.number,
         origin: ent.origin,
@@ -230,6 +238,7 @@ pub struct SnapshotInterpolator {
     this_frame_teleport: bool,
     skipped_snaps: Vec<Arc<Snapshot>>,
     splines: Arc<SplinePaths>,
+    vehicle_defs: Arc<VehicleDefRegistry>,
 }
 
 impl Default for SnapshotInterpolator {
@@ -252,6 +261,7 @@ impl SnapshotInterpolator {
             this_frame_teleport: false,
             skipped_snaps: Vec::new(),
             splines: Arc::default(),
+            vehicle_defs: Arc::clone(crate::vehicles::builtin_vehicle_registry()),
         }
     }
 
@@ -259,6 +269,12 @@ impl SnapshotInterpolator {
     /// `TR_SPLINE` / `TR_LINEAR_PATH` entities.
     pub fn set_splines(&mut self, splines: Arc<SplinePaths>) {
         self.splines = splines;
+    }
+
+    /// Install the active data-driven [`VehicleDefRegistry`] (kept across [`Self::reset`]) used
+    /// to resolve oriented hull bounds for custom `ET_VEHICLE` entities (#168).
+    pub fn set_vehicle_defs(&mut self, vehicle_defs: Arc<VehicleDefRegistry>) {
+        self.vehicle_defs = vehicle_defs;
     }
 
     /// The current map's spline paths.
@@ -708,7 +724,7 @@ impl SnapshotInterpolator {
             if ent.number == local_client_num || !is_prediction_solid(&ent.state) {
                 continue;
             }
-            if let Some(hull) = vehicle_hull_collider(ent) {
+            if let Some(hull) = vehicle_hull_collider_with_registry(ent, &self.vehicle_defs) {
                 out.push(hull);
             } else if let Some(model_idx) = ent.inline_model_index {
                 out.push(DynamicEntityCollider::InlineModel {

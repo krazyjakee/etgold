@@ -10,24 +10,39 @@
 
 mod motion;
 
+use std::sync::{Arc, LazyLock};
+
 use etgold_net::{
-    CMD_BACKUP, EntityState, PlayerState, UserCmd, VehicleNetState, decode_entity_vehicle_seat,
-    decode_player_vehicle_seat, short2angle,
+    CMD_BACKUP, EntityState, PlayerState, UserCmd, VehicleNetState, decode_entity_vehicle_def_id,
+    decode_entity_vehicle_seat, decode_player_vehicle_seat, short2angle,
+    vehicle_def_id_from_wire_u8,
 };
 use etgold_physics::{
-    ClipMap, CollisionWorld, MASK_PLAYERSOLID, MASK_SOLID, SeatRole, SeatWorldPose,
-    VehicleMoveInput, VehicleMoveState, VehicleType, VmoveConfig, angle_vectors,
-    shortest_deg_delta, vehicle_seat_world_transform, vehicle_spec, vmove,
+    ClipMap, CollisionWorld, DynamicVehicleSpec, MASK_PLAYERSOLID, MASK_SOLID, SeatRole,
+    SeatWorldPose, VehicleDefId, VehicleDefRegistry, VehicleMoveInput, VehicleMoveState,
+    VehicleType, VmoveConfig, angle_vectors, shortest_deg_delta,
+    vehicle_seat_world_transform_with_spec, vmove_with_spec,
 };
 use glam::Vec3;
 pub use motion::{
     POSE_SMOOTH_ANGLE_SEC, POSE_SMOOTH_POSITION_SEC, POSE_SMOOTH_RATE_SEC, POSE_SMOOTH_SNAP_DEG,
     POSE_SMOOTH_SNAP_DIST, SUSPENSION_STEP_SEC, SuspensionOffset, SuspensionTuning,
     TANK_SUSPENSION, TRUCK_SUSPENSION, VehiclePoseSmoother, VehicleSuspensionFx, exp_blend,
-    lerp_vehicle_state, smooth_damp, suspension_tuning,
+    lerp_vehicle_state, smooth_damp, suspension_tuning, suspension_tuning_for_spec,
 };
 
 use crate::interp::InterpolatedEntity;
+
+/// Shared read-only built-in vehicle registry (`tank` = 0, `transport_truck` = 1) reused by legacy
+/// helpers that do not accept an explicit [`VehicleDefRegistry`].
+static BUILTIN_VEHICLE_REGISTRY: LazyLock<Arc<VehicleDefRegistry>> =
+    LazyLock::new(|| Arc::new(VehicleDefRegistry::with_builtins()));
+
+/// Borrow the cached built-in [`VehicleDefRegistry`] (`tank` and `transport_truck`).
+#[must_use]
+pub fn builtin_vehicle_registry() -> &'static Arc<VehicleDefRegistry> {
+    &BUILTIN_VEHICLE_REGISTRY
+}
 
 /// Conversion factor from id Tech 3 units/sec to km/h (`32 id units ≈ 1 meter`, `1 m/s = 3.6 km/h`).
 const QUAKE_UNITS_PER_SEC_TO_KMH: f32 = 3.6 / 32.0;
@@ -108,9 +123,11 @@ pub struct VehicleHudSeat {
     /// Zero-based seat index (`0..seat_count`).
     pub index: u8,
     /// Human-readable seat label (e.g. `"Driver / Cannon"`, `"Top MG"`, `"Bed L1"`).
-    pub label: &'static str,
+    pub label: String,
     /// Seat functional role.
     pub role: SeatRole,
+    /// Optional mounted weapon slot operated by this seat (`"main_cannon"`, `"top_mg"`).
+    pub weapon_slot: Option<String>,
     /// `true` if occupied by any player.
     pub occupied: bool,
     /// Client slot of the occupant, if occupied.
@@ -126,12 +143,16 @@ pub struct VehicleHudSeat {
 pub struct VehicleHudState {
     /// Networked vehicle entity number.
     pub vehicle_entity_num: i32,
-    /// Vehicle archetype (`Tank` or `TransportTruck`).
+    /// Active data-driven vehicle definition ID (`0 = tank`, `1 = transport_truck`, `2+ = custom`).
+    pub def_id: VehicleDefId,
+    /// Canonical lowercase vehicle definition name (e.g. `"tank"`, `"willys_jeep"`).
+    pub def_name: String,
+    /// Legacy/fallback drivetrain archetype (`Tank` for tracked, `TransportTruck` for wheeled).
     pub vehicle_type: VehicleType,
     /// Team affiliation (`0 = Neutral`, `1 = Axis`, `2 = Allies`).
     pub team_num: i32,
-    /// Display name (e.g. `"Battle Tank"`, `"Transport Truck"`).
-    pub display_name: &'static str,
+    /// Display name (e.g. `"Battle Tank"`, `"Transport Truck"`, `"Willys Jeep"`).
+    pub display_name: String,
     /// Zero-based seat occupied by the local player.
     pub local_seat_index: u8,
     /// Functional role of the local player's seat.
@@ -174,8 +195,29 @@ pub struct VehicleHudState {
     pub seats: Vec<VehicleHudSeat>,
 }
 
+/// Decode the wire [`VehicleDefId`] carried inside a [`VehicleNetState`].
+#[must_use]
+pub const fn decode_vehicle_def_id(net: &VehicleNetState) -> Option<VehicleDefId> {
+    match vehicle_def_id_from_wire_u8(net.vehicle_type_id) {
+        Some(raw) => Some(VehicleDefId(raw)),
+        None => None,
+    }
+}
+
+/// Legacy/fallback [`VehicleType`] for any [`DynamicVehicleSpec`] (preserves exact built-ins and
+/// maps custom tracked/wheeled definitions to `Tank`/`TransportTruck`).
+#[must_use]
+pub const fn fallback_vehicle_type_for_spec(spec: &DynamicVehicleSpec) -> VehicleType {
+    match spec.legacy_vehicle_type {
+        Some(vtype) => vtype,
+        None if spec.tracked => VehicleType::Tank,
+        None => VehicleType::TransportTruck,
+    }
+}
+
 /// Convert a decoded [`VehicleNetState`] into a [`VehicleMoveState`] suitable for `bg_vmove`
-/// prediction or seat-transform evaluation.
+/// prediction or seat-transform evaluation (built-in Tank / Transport Truck archetypes only;
+/// see [`net_state_to_vehicle_move_with_registry`] for data-driven custom definitions).
 ///
 /// Ground contact is not on the wire: `grounded` starts `false` here and driver prediction
 /// re-seeds it from the collision world before replaying commands (see
@@ -186,7 +228,45 @@ pub fn net_state_to_vehicle_move(
     command_time: i32,
 ) -> Option<VehicleMoveState> {
     let vehicle_type = VehicleType::from_wire_u8(net.vehicle_type_id)?;
-    Some(VehicleMoveState {
+    Some(net_state_to_vehicle_move_inner(
+        net,
+        vehicle_type,
+        command_time,
+    ))
+}
+
+/// Convert a decoded [`VehicleNetState`] into a [`VehicleMoveState`] using an explicit
+/// [`DynamicVehicleSpec`].
+#[must_use]
+pub fn net_state_to_vehicle_move_with_spec(
+    net: &VehicleNetState,
+    spec: &DynamicVehicleSpec,
+    command_time: i32,
+) -> VehicleMoveState {
+    net_state_to_vehicle_move_inner(net, fallback_vehicle_type_for_spec(spec), command_time)
+}
+
+/// Resolve `net.vehicle_type_id` against `registry` and construct its [`VehicleMoveState`].
+#[must_use]
+pub fn net_state_to_vehicle_move_with_registry(
+    net: &VehicleNetState,
+    registry: &VehicleDefRegistry,
+    command_time: i32,
+) -> Option<(VehicleDefId, VehicleMoveState)> {
+    let def_id = decode_vehicle_def_id(net)?;
+    let spec = registry.get_spec(def_id)?;
+    Some((
+        def_id,
+        net_state_to_vehicle_move_with_spec(net, spec, command_time),
+    ))
+}
+
+fn net_state_to_vehicle_move_inner(
+    net: &VehicleNetState,
+    vehicle_type: VehicleType,
+    command_time: i32,
+) -> VehicleMoveState {
+    VehicleMoveState {
         vehicle_type,
         command_time,
         origin: net.origin,
@@ -201,7 +281,7 @@ pub fn net_state_to_vehicle_move(
         grounded: false,
         ground_normal: Vec3::Z,
         destroyed: net.destroyed,
-    })
+    }
 }
 
 /// The vehicle seat the local player occupies this frame, with the vehicle state the camera,
@@ -211,6 +291,10 @@ pub fn net_state_to_vehicle_move(
 pub struct LocalSeatedVehicle {
     /// Networked vehicle entity number.
     pub vehicle_entity_num: i32,
+    /// Data-driven vehicle definition ID (`0 = tank`, `1 = transport_truck`, `2+ = custom`).
+    pub def_id: VehicleDefId,
+    /// Runtime physics/seat specification backing this vehicle.
+    pub spec: Arc<DynamicVehicleSpec>,
     /// Zero-based seat index.
     pub seat_index: u8,
     /// Functional role of the seat.
@@ -228,7 +312,7 @@ impl LocalSeatedVehicle {
     /// World pose of the local player's seat.
     #[must_use]
     pub fn seat_pose(&self) -> Option<SeatWorldPose> {
-        vehicle_seat_world_transform(&self.state, self.seat_index)
+        vehicle_seat_world_transform_with_spec(&self.state, &self.spec, self.seat_index)
     }
 
     /// Unsprung chassis pose and sprung-body offset to draw at render time `time_ms + sub_ms`.
@@ -245,7 +329,7 @@ impl LocalSeatedVehicle {
     #[must_use]
     pub fn visual_state(&self, time_ms: i32, sub_ms: f32) -> VehicleMoveState {
         let (chassis, suspension) = self.presentation_at(time_ms, sub_ms);
-        suspension.apply(&chassis)
+        suspension.apply_for_spec(&chassis, &self.spec)
     }
 }
 
@@ -337,10 +421,23 @@ impl VehiclePresentation {
     }
 }
 
-/// Vehicle state of an interpolated `ET_VEHICLE` entity: hull origin / angles come from the
-/// interpolated trajectory, articulation (turret, MG, wheels) from the latest snapshot.
+/// Vehicle state of an interpolated `ET_VEHICLE` entity (built-in Tank / Transport Truck
+/// archetypes only; see [`interpolated_vehicle_move_with_registry`] for data-driven definitions).
 #[must_use]
 pub fn interpolated_vehicle_move(ent: &InterpolatedEntity) -> Option<VehicleMoveState> {
+    interpolated_vehicle_move_with_registry(ent, builtin_vehicle_registry()).map(|(_, mv)| mv)
+}
+
+/// Vehicle definition ID and state of an interpolated `ET_VEHICLE` entity resolved against
+/// `registry`: hull origin / angles come from the interpolated trajectory, articulation (turret,
+/// MG, wheels) from the latest snapshot.
+#[must_use]
+pub fn interpolated_vehicle_move_with_registry(
+    ent: &InterpolatedEntity,
+    registry: &VehicleDefRegistry,
+) -> Option<(VehicleDefId, VehicleMoveState)> {
+    let def_id = VehicleDefId(decode_entity_vehicle_def_id(&ent.state)?);
+    let spec = registry.get_spec(def_id)?;
     let mut net = VehicleNetState::from_entity_state(&ent.state)?;
     if ent.origin.is_finite() {
         net.origin = ent.origin;
@@ -348,15 +445,17 @@ pub fn interpolated_vehicle_move(ent: &InterpolatedEntity) -> Option<VehicleMove
     if ent.angles.is_finite() {
         net.hull_angles = ent.angles;
     }
-    net_state_to_vehicle_move(&net, 0)
+    Some((def_id, net_state_to_vehicle_move_with_spec(&net, spec, 0)))
 }
 
-/// Key identifying the authoritative snapshot base, seat, config, and collision world backing
-/// [`ClientVehiclePredictor`]'s cached `vmove` replay chain.
+/// Key identifying the authoritative snapshot base, definition, seat, config, and collision world
+/// backing [`ClientVehiclePredictor`]'s cached `vmove` replay chain.
 #[derive(Debug, Clone, PartialEq)]
 struct VehicleReplayBaseKey {
     snap_server_time: Option<i32>,
     vehicle_entity_num: i32,
+    def_id: VehicleDefId,
+    registry_ptr: usize,
     seat_index: u8,
     base_state: VehicleMoveState,
     delta_angles: [i32; 3],
@@ -386,9 +485,11 @@ impl Default for VehicleReplayRing {
 }
 
 /// Client-side vehicle predictor that replays unacknowledged driver `UserCmd`s through
-/// [`etgold_physics::vmove`] against the client's [`CollisionWorld`].
-#[derive(Debug, Clone, Default)]
+/// [`etgold_physics::vmove_with_spec`] against the client's [`CollisionWorld`].
+#[derive(Debug, Clone)]
 pub struct ClientVehiclePredictor {
+    /// Active data-driven vehicle definition registry (built-ins at `0`/`1`, custom defs at `2+`).
+    registry: Arc<VehicleDefRegistry>,
     last_vehicle_ent: Option<i32>,
     last_predicted_origin: Vec3,
     error_offset: Vec3,
@@ -432,11 +533,58 @@ pub struct ClientVehiclePredictor {
     last_frame_time: Option<i32>,
 }
 
+impl Default for ClientVehiclePredictor {
+    fn default() -> Self {
+        Self {
+            registry: Arc::clone(builtin_vehicle_registry()),
+            last_vehicle_ent: None,
+            last_predicted_origin: Vec3::ZERO,
+            error_offset: Vec3::ZERO,
+            last_error_time: 0,
+            history: std::collections::VecDeque::new(),
+            last_reconcile_error: 0.0,
+            last_vmove_steps: 0,
+            replay_base_key: None,
+            replay_seeded_base: None,
+            replay_ring: VehicleReplayRing::default(),
+            replay_ring_len: 0,
+            tick_from: None,
+            last_tick_to: None,
+            suspension_tick_time: 0,
+            suspension: VehicleSuspensionFx::default(),
+            suspension_from: SuspensionOffset::default(),
+            suspension_to: SuspensionOffset::default(),
+            ride_smoother: VehiclePoseSmoother::default(),
+            presentation_predicted: None,
+            chase_pivot_z: None,
+            chase_pivot_z_vel: 0.0,
+            chase_arm: None,
+            last_chase_arm_trace: None,
+            last_frame_time: None,
+        }
+    }
+}
+
 impl ClientVehiclePredictor {
-    /// Create a fresh [`ClientVehiclePredictor`].
+    /// Create a fresh [`ClientVehiclePredictor`] backed by built-in vehicle definitions.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Replace the active [`VehicleDefRegistry`] used for local prediction and seat resolution,
+    /// invalidating any cached `vmove` replay chain when the registry changes.
+    pub fn set_registry(&mut self, registry: Arc<VehicleDefRegistry>) {
+        if !Arc::ptr_eq(&self.registry, &registry) {
+            self.registry = registry;
+            self.invalidate_replay_cache();
+        }
+    }
+
+    /// Borrow the active [`VehicleDefRegistry`].
+    #[must_use]
+    pub const fn registry(&self) -> &Arc<VehicleDefRegistry> {
+        &self.registry
     }
 
     /// Clear prediction reconciliation history (e.g. on map change or disembark).
@@ -510,7 +658,7 @@ impl ClientVehiclePredictor {
     ///
     /// - When the local player occupies a driver seat (`SeatRole::Driver` or
     ///   `SeatRole::DriverGunner`), replays unacknowledged commands through deterministic
-    ///   [`vmove`] against `world` so driving feels instant and matches server authority.
+    ///   [`vmove_with_spec`] against `world` so driving feels instant and matches server authority.
     ///   Between snapshots, previously simulated commands are served from the `CMD_BACKUP`
     ///   replay cache so only newly recorded commands run `vmove`.
     /// - For gunners and passengers, returns the authoritative vehicle state directly (with
@@ -553,15 +701,20 @@ impl ClientVehiclePredictor {
 
         let net = find_entity_by_num(entities, binding.vehicle_entity_num)
             .and_then(VehicleNetState::from_entity_state)?;
-        let mut base_state = net_state_to_vehicle_move(&net, ps.command_time)?;
-        let spec = vehicle_spec(base_state.vehicle_type);
+        let registry = Arc::clone(&self.registry);
+        let def_id = decode_vehicle_def_id(&net)?;
+        let spec = registry.get_spec(def_id)?;
+        let mut base_state = net_state_to_vehicle_move_with_spec(&net, spec, ps.command_time);
         let seat = spec.seats.get(usize::from(binding.seat_index))?;
 
         if seat.role.is_driver() && !base_state.destroyed {
             let world_ptr = std::ptr::from_ref(world).cast::<()>() as usize;
+            let registry_ptr = Arc::as_ptr(&registry) as usize;
             let base_key = VehicleReplayBaseKey {
                 snap_server_time,
                 vehicle_entity_num: binding.vehicle_entity_num,
+                def_id,
+                registry_ptr,
                 seat_index: binding.seat_index,
                 base_state: base_state.clone(),
                 delta_angles: ps.delta_angles,
@@ -574,7 +727,12 @@ impl ClientVehiclePredictor {
             if !cache_hit_base {
                 self.invalidate_replay_cache();
                 // The wire has no ground contact: start from what the server most likely carries.
-                seed_ground_contact(&mut base_state, world, binding.vehicle_entity_num);
+                seed_ground_contact_with_spec(
+                    &mut base_state,
+                    spec,
+                    world,
+                    binding.vehicle_entity_num,
+                );
                 if let Some(&(_, predicted)) = self
                     .history
                     .iter()
@@ -624,7 +782,7 @@ impl ClientVehiclePredictor {
                 .replay_seeded_base
                 .as_ref()
                 .expect("seeded base populated");
-            let tuning = suspension_tuning(seeded_base_ref.vehicle_type);
+            let tuning = suspension_tuning_for_spec(spec);
             let mut cur_command_time = seeded_base_ref.command_time;
 
             let mut step_idx: usize = 0;
@@ -689,7 +847,7 @@ impl ClientVehiclePredictor {
 
                 let st = state.as_mut().expect("state materialized on first miss");
                 let before = st.clone();
-                vmove(st, &input, world, binding.vehicle_entity_num, cfg);
+                vmove_with_spec(st, &input, spec, world, binding.vehicle_entity_num, cfg);
                 vmove_steps += 1;
                 cur_command_time = st.command_time;
                 // Each command tick is fed to the cosmetic sprung body exactly once, at its
@@ -700,7 +858,7 @@ impl ClientVehiclePredictor {
                     let dt = (st.command_time - before.command_time) as f32 * 0.001;
                     self.suspension_from = self.suspension.offset();
                     self.suspension
-                        .advance(tuning, st.origin, st.hull_angles, dt);
+                        .advance(&tuning, st.origin, st.hull_angles, dt);
                     self.suspension_to = self.suspension.offset();
                     self.suspension_tick_time = st.command_time;
                 }
@@ -803,7 +961,7 @@ impl ClientVehiclePredictor {
 
     /// Resolve the local player's seated vehicle for this frame (`None` when on foot).
     ///
-    /// Drivers replay `unacked_cmds` through [`vmove`] against the client's ETGold World
+    /// Drivers replay `unacked_cmds` through [`vmove_with_spec`] against the client's ETGold World
     /// collision (the exact model the Native server steps); gunners and passengers ride the
     /// interpolated vehicle so their view and the rendered hull never drift apart.
     pub fn resolve_local_seat(
@@ -843,19 +1001,20 @@ impl ClientVehiclePredictor {
             self.reset();
             return None;
         };
+        let registry = Arc::clone(&self.registry);
         let interpolated = find_interpolated_by_num(rendered_entities, binding.vehicle_entity_num)
-            .and_then(interpolated_vehicle_move);
+            .and_then(|ent| interpolated_vehicle_move_with_registry(ent, &registry));
         let snapshot = find_entity_by_num(snapshot_entities, binding.vehicle_entity_num)
             .and_then(VehicleNetState::from_entity_state)
-            .and_then(|net| net_state_to_vehicle_move(&net, ps.command_time));
-        let vehicle_type = interpolated
+            .and_then(|net| {
+                net_state_to_vehicle_move_with_registry(&net, &registry, ps.command_time)
+            });
+        let def_id = interpolated
             .as_ref()
             .or(snapshot.as_ref())
-            .map(|s| s.vehicle_type)?;
-        let role = vehicle_spec(vehicle_type)
-            .seats
-            .get(usize::from(binding.seat_index))?
-            .role;
+            .map(|(id, _)| *id)?;
+        let spec = registry.get_spec(def_id)?;
+        let role = spec.seats.get(usize::from(binding.seat_index))?.role;
 
         let dt = self.frame_dt(cg_time);
         let view_angles = cmd_view_angles(ps, unacked_cmds);
@@ -863,6 +1022,7 @@ impl ClientVehiclePredictor {
             tracing::info!(
                 target: "etgold_cgame::vehpred",
                 vehicle = binding.vehicle_entity_num,
+                def_id = def_id.0,
                 seat = binding.seat_index,
                 ?role,
                 vmove_prediction = role.is_driver() && clipmap.egw_world().is_some(),
@@ -902,6 +1062,8 @@ impl ClientVehiclePredictor {
                 );
                 return Some(LocalSeatedVehicle {
                     vehicle_entity_num: binding.vehicle_entity_num,
+                    def_id,
+                    spec: Arc::new(spec.clone()),
                     seat_index: binding.seat_index,
                     role,
                     state,
@@ -914,13 +1076,11 @@ impl ClientVehiclePredictor {
         self.invalidate_replay_cache();
         self.last_vmove_steps = 0;
         self.last_vehicle_ent = Some(binding.vehicle_entity_num);
-        let mut state = interpolated.or(snapshot)?;
-        // Responsive local aim preview for the Tank top-MG gunner.
+        let (_, mut state) = interpolated.or(snapshot)?;
+        // Responsive local aim preview for mounted top-MG gunners.
         if role == SeatRole::Gunner
             && let Some(last_cmd) = unacked_cmds.last()
-            && let Some(seat) = vehicle_spec(vehicle_type)
-                .seats
-                .get(usize::from(binding.seat_index))
+            && let Some(seat) = spec.seats.get(usize::from(binding.seat_index))
         {
             state.top_mg_pitch =
                 short2angle((last_cmd.angles[0].wrapping_add(ps.delta_angles[0])) as i16)
@@ -936,18 +1096,16 @@ impl ClientVehiclePredictor {
         let mut ride = state.clone();
         ride.origin = origin;
         ride.hull_angles = hull_angles;
-        self.suspension.advance(
-            suspension_tuning(ride.vehicle_type),
-            origin,
-            hull_angles,
-            dt,
-        );
+        let tuning = suspension_tuning_for_spec(spec);
+        self.suspension.advance(&tuning, origin, hull_angles, dt);
         self.suspension_from = self.suspension.offset();
         self.suspension_to = self.suspension_from;
         let presentation =
             self.finish_presentation(ride.clone(), ride, view_angles, clipmap, cg_time, dt);
         Some(LocalSeatedVehicle {
             vehicle_entity_num: binding.vehicle_entity_num,
+            def_id,
+            spec: Arc::new(spec.clone()),
             seat_index: binding.seat_index,
             role,
             state,
@@ -1086,12 +1244,12 @@ fn cmd_view_angles(ps: &PlayerState, cmds: &[UserCmd]) -> Vec3 {
 /// previous step's contact to pick its ground-probe reach. A hull resting on driveable ground
 /// starts grounded like the server's; one hanging higher starts airborne, which is what the
 /// server carries while a vehicle falls.
-fn seed_ground_contact(
+fn seed_ground_contact_with_spec(
     state: &mut VehicleMoveState,
+    spec: &DynamicVehicleSpec,
     world: &dyn CollisionWorld,
     pass_entity_num: i32,
 ) {
-    let spec = state.spec();
     let tr = world.trace_world_and_entities(
         state.origin + Vec3::new(0.0, 0.0, 2.0),
         state.origin - Vec3::new(0.0, 0.0, SEED_GROUND_REACH),
@@ -1149,7 +1307,8 @@ fn chase_arm_fraction(clipmap: &ClipMap, pivot: Vec3, fwd: Vec3) -> f32 {
     }
 }
 
-/// Compute the Z-up camera pose for a player seated in `vehicle` at `seat_index`.
+/// Compute the Z-up camera pose for a player seated in `vehicle` at `seat_index` (built-in
+/// archetypes; see [`compute_vehicle_camera_with_spec`] for any data-driven definition).
 #[must_use]
 pub fn compute_vehicle_camera(
     vehicle: &VehicleMoveState,
@@ -1159,9 +1318,33 @@ pub fn compute_vehicle_camera(
     world: Option<&dyn CollisionWorld>,
     vehicle_entity_num: i32,
 ) -> Option<VehicleCameraPose> {
-    let spec = vehicle_spec(vehicle.vehicle_type);
+    let def_id = VehicleDefId::from_vehicle_type(vehicle.vehicle_type);
+    let spec = builtin_vehicle_registry().get_spec(def_id)?;
+    compute_vehicle_camera_with_spec(
+        vehicle,
+        spec,
+        seat_index,
+        player_aim_deg,
+        mode,
+        world,
+        vehicle_entity_num,
+    )
+}
+
+/// Compute the Z-up camera pose for a player seated in any data-driven vehicle `spec` at
+/// `seat_index`.
+#[must_use]
+pub fn compute_vehicle_camera_with_spec(
+    vehicle: &VehicleMoveState,
+    spec: &DynamicVehicleSpec,
+    seat_index: u8,
+    player_aim_deg: Vec3,
+    mode: VehicleCameraMode,
+    world: Option<&dyn CollisionWorld>,
+    vehicle_entity_num: i32,
+) -> Option<VehicleCameraPose> {
     let seat = spec.seats.get(usize::from(seat_index))?;
-    let pose = vehicle_seat_world_transform(vehicle, seat_index)?;
+    let pose = vehicle_seat_world_transform_with_spec(vehicle, spec, seat_index)?;
 
     let aim_angles = match seat.role {
         SeatRole::DriverGunner => Vec3::new(vehicle.turret_pitch, vehicle.turret_yaw, 0.0),
@@ -1229,12 +1412,10 @@ pub fn local_vehicle_view(
     time_ms: i32,
     sub_ms: f32,
 ) -> Option<VehicleCameraPose> {
-    let seat = vehicle_spec(seated.state.vehicle_type)
-        .seats
-        .get(usize::from(seated.seat_index))?;
+    let seat = seated.spec.seats.get(usize::from(seated.seat_index))?;
     let (chassis, suspension) = seated.presentation_at(time_ms, sub_ms);
-    let body = suspension.apply(&chassis);
-    let pose = vehicle_seat_world_transform(&body, seated.seat_index)?;
+    let body = suspension.apply_for_spec(&chassis, &seated.spec);
+    let pose = vehicle_seat_world_transform_with_spec(&body, &seated.spec, seated.seat_index)?;
     let mut angles = view_angles_deg;
     let (pitch_min, pitch_max) = match mode {
         VehicleCameraMode::FirstPerson => (seat.pitch_min_deg, seat.pitch_max_deg),
@@ -1308,52 +1489,93 @@ fn find_interpolated_by_num(
     }
 }
 
-/// Render pose of a remote player riding a vehicle: `None` when `player` is not seated,
-/// `Some(None)` when their seat is inside an armoured hull (not drawn), otherwise the seat pose
-/// on the interpolated vehicle in `rendered` (so crew never jitter against the moving hull).
+/// Render pose of a remote player riding a vehicle (built-in archetypes; see
+/// [`seated_crew_pose_with_registry`] for data-driven definitions).
 #[must_use]
 pub fn seated_crew_pose(
     player: &InterpolatedEntity,
     rendered: &[InterpolatedEntity],
 ) -> Option<Option<SeatWorldPose>> {
+    seated_crew_pose_with_registry(player, rendered, builtin_vehicle_registry())
+}
+
+/// Render pose of a remote player riding any registered vehicle: `None` when `player` is not
+/// seated, `Some(None)` when their seat is inside an armoured hull (not drawn), otherwise the seat
+/// pose on the interpolated vehicle in `rendered` (so crew never jitter against the moving hull).
+#[must_use]
+pub fn seated_crew_pose_with_registry(
+    player: &InterpolatedEntity,
+    rendered: &[InterpolatedEntity],
+    registry: &VehicleDefRegistry,
+) -> Option<Option<SeatWorldPose>> {
     let binding = decode_entity_vehicle_seat(&player.state)?;
-    let vehicle = find_interpolated_by_num(rendered, binding.vehicle_entity_num)
-        .and_then(interpolated_vehicle_move)?;
-    let seat = vehicle_spec(vehicle.vehicle_type)
-        .seats
-        .get(usize::from(binding.seat_index))?;
+    let (def_id, vehicle) = find_interpolated_by_num(rendered, binding.vehicle_entity_num)
+        .and_then(|ent| interpolated_vehicle_move_with_registry(ent, registry))?;
+    let spec = registry.get_spec(def_id)?;
+    let seat = spec.seats.get(usize::from(binding.seat_index))?;
     if !seat.exposed {
         return Some(None);
     }
-    Some(vehicle_seat_world_transform(&vehicle, binding.seat_index))
+    Some(vehicle_seat_world_transform_with_spec(
+        &vehicle,
+        spec,
+        binding.seat_index,
+    ))
 }
 
 /// Resolve a remote seated player's Z-up world [`SeatWorldPose`] from their parent vehicle entity
-/// inside `entities`, avoiding passenger jitter or drift relative to moving hulls.
+/// inside `entities` (built-in archetypes; see [`resolve_seated_entity_pose_with_registry`] for
+/// data-driven definitions).
 #[must_use]
 pub fn resolve_seated_entity_pose(
     player_es: &EntityState,
     entities: &[EntityState],
 ) -> Option<SeatWorldPose> {
+    resolve_seated_entity_pose_with_registry(player_es, entities, builtin_vehicle_registry())
+}
+
+/// Resolve a remote seated player's Z-up world [`SeatWorldPose`] from their parent vehicle entity
+/// inside `entities` using `registry`, avoiding passenger jitter or drift relative to moving
+/// hulls.
+#[must_use]
+pub fn resolve_seated_entity_pose_with_registry(
+    player_es: &EntityState,
+    entities: &[EntityState],
+    registry: &VehicleDefRegistry,
+) -> Option<SeatWorldPose> {
     let binding = decode_entity_vehicle_seat(player_es)?;
     let net = find_entity_by_num(entities, binding.vehicle_entity_num)
         .and_then(VehicleNetState::from_entity_state)?;
-    let state = net_state_to_vehicle_move(&net, 0)?;
-    vehicle_seat_world_transform(&state, binding.seat_index)
+    let (def_id, state) = net_state_to_vehicle_move_with_registry(&net, registry, 0)?;
+    let spec = registry.get_spec(def_id)?;
+    vehicle_seat_world_transform_with_spec(&state, spec, binding.seat_index)
 }
 
-/// Build the pure-Rust [`VehicleHudState`] view-model for the local player if seated in a vehicle.
+/// Build the pure-Rust [`VehicleHudState`] view-model for the local player if seated in a built-in
+/// vehicle (see [`build_vehicle_hud_with_registry`] for data-driven definitions).
 #[must_use]
 pub fn build_vehicle_hud(
     ps: &PlayerState,
     entities: &[EntityState],
     server_time_ms: i32,
 ) -> Option<VehicleHudState> {
+    build_vehicle_hud_with_registry(ps, entities, server_time_ms, builtin_vehicle_registry())
+}
+
+/// Build the pure-Rust [`VehicleHudState`] view-model for the local player if seated in any
+/// vehicle registered in `registry`.
+#[must_use]
+pub fn build_vehicle_hud_with_registry(
+    ps: &PlayerState,
+    entities: &[EntityState],
+    server_time_ms: i32,
+    registry: &VehicleDefRegistry,
+) -> Option<VehicleHudState> {
     let binding = decode_player_vehicle_seat(ps)?;
     let net = find_entity_by_num(entities, binding.vehicle_entity_num)
         .and_then(VehicleNetState::from_entity_state)?;
-    let vehicle_type = VehicleType::from_wire_u8(net.vehicle_type_id)?;
-    let spec = vehicle_spec(vehicle_type);
+    let def_id = decode_vehicle_def_id(&net)?;
+    let spec = registry.get_spec(def_id)?;
     let local_seat = spec.seats.get(usize::from(binding.seat_index))?;
 
     let max_health = net.max_health.max(spec.max_health).max(1);
@@ -1368,8 +1590,9 @@ pub fn build_vehicle_hud(
             let is_local = s.index == binding.seat_index;
             VehicleHudSeat {
                 index: s.index,
-                label: s.label,
+                label: s.label.clone(),
                 role: s.role,
+                weapon_slot: s.weapon_slot.clone(),
                 occupied: occ.is_some() || is_local,
                 occupant_client: occ,
                 is_local_player: is_local,
@@ -1392,9 +1615,11 @@ pub fn build_vehicle_hud(
 
     Some(VehicleHudState {
         vehicle_entity_num: net.entity_num,
-        vehicle_type,
+        def_id,
+        def_name: spec.name.clone(),
+        vehicle_type: fallback_vehicle_type_for_spec(spec),
         team_num: net.team_num,
-        display_name: spec.display_name,
+        display_name: spec.display_name.clone(),
         local_seat_index: binding.seat_index,
         local_seat_role: local_seat.role,
         health,
@@ -1422,9 +1647,9 @@ pub fn build_vehicle_hud(
 mod tests {
     use etgold_net::{
         PlayerVehicleSeat, WIRE_MAX_VEHICLE_SEATS, encode_entity_vehicle_seat,
-        encode_player_vehicle_seat,
+        encode_player_vehicle_seat, vehicle_def_id_to_wire_u8,
     };
-    use etgold_physics::IbspCollisionWorld;
+    use etgold_physics::{IbspCollisionWorld, vehicle_seat_world_transform, vmove};
 
     use super::*;
 
@@ -2202,5 +2427,231 @@ mod tests {
             .flatten()
             .expect("sorted crew pose");
         assert!(pose.origin.z > state.origin.z + 60.0);
+    }
+
+    const TEST_JEEP_TOML: &str = r#"
+schema_version = 1
+name = "willys_jeep"
+display_name = "Willys Jeep"
+class = "wheeled"
+
+[hull]
+mins = [-76.0, -34.0, 0.0]
+maxs = [76.0, 34.0, 62.0]
+mass_kg = 1150.0
+ground_clearance = 14.0
+deck_height = 56.0
+superstructure_half_length = 0.0
+
+[handling]
+max_forward_speed = 520.0
+max_reverse_speed = 160.0
+acceleration = 360.0
+brake_decel = 480.0
+rolling_drag = 1.15
+lateral_grip = 9.5
+turn_rate_deg_per_sec = 92.0
+max_steer_angle_deg = 36.0
+wheel_radius = 15.0
+step_height = 20.0
+max_climb_deg = 34.0
+
+[suspension]
+probes = [
+    [52.0, 26.0],
+    [52.0, -26.0],
+    [-52.0, 26.0],
+    [-52.0, -26.0],
+]
+sag = 6.0
+travel = 10.0
+droop = 10.0
+damping = 0.4
+tilt_rate = 12.0
+body_pitch_per_g = 5.0
+body_roll_per_g = 4.5
+
+[health]
+max_health = 180
+default_respawn_ms = 20000
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [6.0, 14.0, 28.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = false
+pitch_min_deg = -35.0
+pitch_max_deg = 35.0
+exit_local_offset = [12.0, 66.0, 0.0]
+
+[[seats]]
+label = "Passenger"
+role = "passenger"
+attach_tag = "tag_seat_pass_1"
+local_offset = [6.0, -14.0, 28.0]
+eye_offset = [0.0, 0.0, 24.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = true
+pitch_min_deg = -75.0
+pitch_max_deg = 65.0
+exit_local_offset = [12.0, -66.0, 0.0]
+
+[[seats]]
+label = "Rear MG"
+role = "gunner"
+attach_tag = "tag_seat_top_mg"
+local_offset = [-36.0, 0.0, 38.0]
+eye_offset = [0.0, 0.0, 26.0]
+exposed = true
+attached_to_turret = false
+can_fire_personal_weapon = false
+weapon_slot = "top_mg"
+pitch_min_deg = -50.0
+pitch_max_deg = 20.0
+exit_local_offset = [-96.0, 0.0, 0.0]
+
+[weapons.top_mg]
+weapon_ref = "browning"
+pivot_offset = [-32.0, 0.0, 56.0]
+muzzle_tag = "tag_muzzle_top_mg"
+fire_interval_ms = 90
+damage = 18
+heat_per_shot = 10
+cool_per_sec = 70.0
+slew_deg_per_sec = 210.0
+
+[render]
+model_lod0 = "models/vehicles/willys_jeep_lod0.glb"
+model_lod1 = "models/vehicles/willys_jeep_lod1.glb"
+damaged_model = "models/vehicles/willys_jeep_wreck.glb"
+hull_node = "jeep_hull"
+top_mg_node = "jeep_pedestal_mg"
+wheel_nodes = ["jeep_wheel_fl", "jeep_wheel_fr", "jeep_wheel_rl", "jeep_wheel_rr"]
+steerable_wheel_nodes = ["jeep_wheel_fl", "jeep_wheel_fr"]
+"#;
+
+    #[test]
+    fn custom_jeep_definition_predicts_with_vmove_with_spec_and_populates_hud_and_seats() {
+        let mut reg = VehicleDefRegistry::with_builtins();
+        let jeep_id = reg
+            .register_from_toml(TEST_JEEP_TOML)
+            .expect("register jeep");
+        assert_eq!(jeep_id, VehicleDefId(2));
+        let spec = reg.get_spec(jeep_id).expect("jeep spec").clone();
+        let reg_arc = Arc::new(reg);
+
+        let clip = flat_egw_clip();
+        let world = clip.egw_world().expect("egw world");
+        let cfg = VmoveConfig::default();
+
+        let mut start = VehicleMoveState::spawn(
+            fallback_vehicle_type_for_spec(&spec),
+            Vec3::new(0.0, 0.0, 14.0),
+            0.0,
+            1000,
+        );
+        let cmds: Vec<UserCmd> = (1..=80)
+            .map(|i| UserCmd {
+                server_time: 1000 + i * 8,
+                forward_move: 127,
+                right_move: if i > 40 { 48 } else { 0 },
+                ..Default::default()
+            })
+            .collect();
+        let mut server = start.clone();
+        for cmd in &cmds {
+            let input = VehicleMoveInput {
+                server_time: cmd.server_time,
+                forward_move: cmd.forward_move,
+                right_move: cmd.right_move,
+                up_move: cmd.up_move,
+                driver_aim_angles: Vec3::ZERO,
+                has_driver: true,
+                top_gunner_aim_angles: None,
+            };
+            vmove_with_spec(&mut server, &input, &spec, world, 512, &cfg);
+        }
+        assert!(server.origin.x > 60.0, "jeep drove forward");
+
+        // Encode the jeep with wire vehicle_type_id = 3 (def_id 2 -> modelindex 3).
+        let mut occupants = [None; WIRE_MAX_VEHICLE_SEATS];
+        occupants[0] = Some(0);
+        occupants[2] = Some(5);
+        start.command_time = 1000;
+        let jeep_net = VehicleNetState {
+            entity_num: 512,
+            vehicle_type_id: vehicle_def_id_to_wire_u8(jeep_id.0).expect("wire u8"),
+            team_num: 2,
+            origin: start.origin,
+            velocity: start.velocity,
+            hull_angles: start.hull_angles,
+            health: 150,
+            max_health: 180,
+            forward_speed: 200.0,
+            seat_count: 3,
+            occupants,
+            top_mg_heat: 80,
+            ..Default::default()
+        };
+        let jeep_es = jeep_net.to_entity_state(1000, 0);
+        assert_eq!(decode_entity_vehicle_def_id(&jeep_es), Some(2));
+
+        let mut predictor = ClientVehiclePredictor::new();
+        predictor.set_registry(Arc::clone(&reg_arc));
+        let seated = predictor
+            .resolve_local_seat(&seated_ps(1000, 0), &[jeep_es], &[], &cmds, &clip, 1640)
+            .expect("custom jeep driver seated");
+        assert!(seated.predicted);
+        assert_eq!(seated.def_id, jeep_id);
+        assert_eq!(seated.role, SeatRole::Driver);
+        assert_eq!(seated.state.origin, server.origin);
+        assert_eq!(seated.state.hull_angles, server.hull_angles);
+
+        // First-person camera uses the custom jeep driver seat offset (`local + eye z = 52`).
+        let fp = local_vehicle_view(
+            &seated,
+            Vec3::ZERO,
+            VehicleCameraMode::FirstPerson,
+            &clip,
+            1640,
+            0.0,
+        )
+        .expect("jeep fp view");
+        assert!(fp.origin.is_finite());
+
+        // HUD reflects custom display name, 3 seats, no main cannon, and top MG weapon.
+        let hud = build_vehicle_hud_with_registry(&seated_ps(1000, 2), &[jeep_es], 1000, &reg_arc)
+            .expect("jeep hud");
+        assert_eq!(hud.def_id, jeep_id);
+        assert_eq!(hud.def_name, "willys_jeep");
+        assert_eq!(hud.display_name, "Willys Jeep");
+        assert_eq!(hud.seats.len(), 3);
+        assert_eq!(hud.seats[2].label, "Rear MG");
+        assert_eq!(hud.seats[2].weapon_slot.as_deref(), Some("top_mg"));
+        assert!(!hud.has_main_cannon);
+        assert!(hud.has_top_mg);
+        assert_eq!(hud.local_seat_role, SeatRole::Gunner);
+
+        // Remote passenger seat pose resolves using the custom spec.
+        let mut passenger_es = EntityState {
+            number: 5,
+            e_type: 1,
+            ..Default::default()
+        };
+        encode_entity_vehicle_seat(
+            &mut passenger_es,
+            Some(PlayerVehicleSeat {
+                vehicle_entity_num: 512,
+                seat_index: 1,
+            }),
+        );
+        let pose = resolve_seated_entity_pose_with_registry(&passenger_es, &[jeep_es], &reg_arc)
+            .expect("jeep passenger pose");
+        assert!((pose.origin.y - (-14.0)).abs() < 1e-3, "{pose:?}");
     }
 }

@@ -327,12 +327,20 @@ impl PredictionState {
         let splines = std::mem::take(&mut self.splines);
         let local_tag_parent = self.local_tag_parent;
         let local_tag_mover = self.local_tag_mover;
+        let vehicle_defs = Arc::clone(self.vehicle_predictor.registry());
         *self = Self::new(pmove_config);
         self.config = config;
         self.error_decay_ms = error_decay_ms;
         self.splines = splines;
         self.local_tag_parent = local_tag_parent;
         self.local_tag_mover = local_tag_mover;
+        self.vehicle_predictor.set_registry(vehicle_defs);
+    }
+
+    /// Install the active data-driven [`etgold_physics::VehicleDefRegistry`] for vehicle
+    /// prediction (#168).
+    pub fn set_vehicle_defs(&mut self, defs: Arc<etgold_physics::VehicleDefRegistry>) {
+        self.vehicle_predictor.set_registry(defs);
     }
 
     /// Invalidate cached `SOLID_BMODEL` prediction colliders (call when a new snapshot arrives

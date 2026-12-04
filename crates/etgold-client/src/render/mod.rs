@@ -99,8 +99,8 @@ pub use sky::{
     Skybox3dVistaState,
 };
 pub use vehicles::{
-    VehicleArticulationTransforms, VehicleRenderPlugin, VehicleVisualAssets, VehicleVisualRoot,
-    et_model_angles_to_bevy_quat, vehicle_part_transforms,
+    ClientVehicleDefs, VehicleArticulationTransforms, VehicleRenderPlugin, VehicleVisualAssets,
+    VehicleVisualRoot, et_model_angles_to_bevy_quat, vehicle_part_transforms,
 };
 pub use visual_lab::{
     CachedEffectiveVisualLab, VisualLabConfig, VisualLabDiagnostics, VisualLabRuntimeAssets,

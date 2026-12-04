@@ -392,3 +392,188 @@ fn classic_mover_crossfades_without_respawning_and_fades_out_on_stop() {
     assert!(tug.idle_entity().is_some());
     assert!(tug.move_entity().is_none());
 }
+
+#[test]
+fn data_driven_vehicle_audio_selects_profile_tuning_and_track_or_tyre_layers() {
+    use etgold_physics::{VehicleDefId, VehicleDefRegistry, VehicleDefinition};
+
+    const CUSTOM_JEEP_AUDIO_TOML: &str = r#"
+schema_version = 1
+name = "scout_jeep"
+display_name = "Scout Jeep"
+class = "wheeled"
+
+[hull]
+mins = [-72.0, -32.0, 0.0]
+maxs = [72.0, 32.0, 58.0]
+ground_clearance = 14.0
+
+[handling]
+max_forward_speed = 540.0
+max_reverse_speed = 160.0
+acceleration = 350.0
+brake_decel = 480.0
+rolling_drag = 1.2
+lateral_grip = 9.0
+turn_rate_deg_per_sec = 90.0
+max_steer_angle_deg = 35.0
+wheel_radius = 15.0
+step_height = 20.0
+max_climb_deg = 32.0
+
+[suspension]
+probes = [[50.0, 24.0], [50.0, -24.0], [-50.0, 24.0], [-50.0, -24.0]]
+sag = 6.0
+travel = 10.0
+droop = 10.0
+damping = 0.4
+tilt_rate = 11.0
+
+[health]
+max_health = 160
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [6.0, 12.0, 28.0]
+eye_offset = [0.0, 0.0, 24.0]
+pitch_min_deg = -35.0
+pitch_max_deg = 35.0
+exit_local_offset = [10.0, 64.0, 0.0]
+
+[render]
+model_lod0 = "models/vehicles/scout_jeep_lod0.glb"
+
+[audio]
+engine_profile = "truck"
+idle_loop = "sound/vehicles/jeep/jeep_idle.wav"
+move_loop = "sound/vehicles/jeep/jeep_move.wav"
+rev_up = "sound/vehicles/jeep/jeep_revup.wav"
+track_or_tyre_loop = "sound/vehicles/jeep/tyre_gravel.wav"
+suspension_thump = "sound/vehicles/jeep/bump.wav"
+has_gears = true
+"#;
+
+    const CUSTOM_HALFTRACK_AUDIO_TOML: &str = r#"
+schema_version = 1
+name = "light_halftrack"
+display_name = "Light Halftrack"
+class = "tracked"
+
+[hull]
+mins = [-110.0, -48.0, 0.0]
+maxs = [110.0, 48.0, 82.0]
+ground_clearance = 18.0
+
+[handling]
+max_forward_speed = 320.0
+max_reverse_speed = 110.0
+acceleration = 230.0
+brake_decel = 360.0
+rolling_drag = 1.6
+lateral_grip = 8.5
+turn_rate_deg_per_sec = 64.0
+max_steer_angle_deg = 0.0
+wheel_radius = 16.0
+step_height = 24.0
+max_climb_deg = 35.0
+
+[suspension]
+probes = [[80.0, 38.0], [80.0, -38.0], [-80.0, 38.0], [-80.0, -38.0]]
+sag = 7.0
+travel = 14.0
+droop = 11.0
+damping = 0.45
+tilt_rate = 9.0
+
+[health]
+max_health = 350
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [24.0, 14.0, 40.0]
+eye_offset = [0.0, 0.0, 24.0]
+pitch_min_deg = -30.0
+pitch_max_deg = 25.0
+exit_local_offset = [24.0, 76.0, 0.0]
+
+[render]
+model_lod0 = "models/vehicles/halftrack_lod0.glb"
+
+[audio]
+track_or_tyre_loop = "sound/vehicles/halftrack/tracks_clatter.wav"
+"#;
+
+    // Built-ins stay identical to static TANK_ENGINE_TUNING / TRUCK_ENGINE_TUNING.
+    let reg = VehicleDefRegistry::with_builtins();
+    let tank_def = reg.get(VehicleDefId::TANK).expect("tank def");
+    let tank_spec = reg.get_spec(VehicleDefId::TANK).expect("tank spec");
+    assert_eq!(
+        EngineTuning::for_definition(tank_def, tank_spec),
+        VehicleAudioArchetype::Tank.tuning()
+    );
+    let truck_def = reg.get(VehicleDefId::TRANSPORT_TRUCK).expect("truck def");
+    let truck_spec = reg
+        .get_spec(VehicleDefId::TRANSPORT_TRUCK)
+        .expect("truck spec");
+    assert_eq!(
+        EngineTuning::for_definition(truck_def, truck_spec),
+        VehicleAudioArchetype::Truck.tuning()
+    );
+
+    // Custom wheeled jeep uses custom idle/move/revup/tyre paths + 540 u/s reference + gears.
+    let jeep_def = VehicleDefinition::parse_toml(CUSTOM_JEEP_AUDIO_TOML).expect("jeep def");
+    let jeep_spec = jeep_def.to_vehicle_spec();
+    let jeep_loop = VehicleLoopSpec::for_definition(&jeep_def, &jeep_spec);
+    let jeep_tuning = EngineTuning::for_definition(&jeep_def, &jeep_spec);
+    assert_eq!(jeep_loop.archetype, VehicleAudioArchetype::Truck);
+    assert_eq!(jeep_loop.idle_path, "sound/vehicles/jeep/jeep_idle.wav");
+    assert_eq!(
+        jeep_loop.move_path.as_deref(),
+        Some("sound/vehicles/jeep/jeep_move.wav")
+    );
+    assert_eq!(
+        jeep_loop.revup_path.as_deref(),
+        Some("sound/vehicles/jeep/jeep_revup.wav")
+    );
+    assert_eq!(
+        jeep_loop.track_or_tyre_path.as_deref(),
+        Some("sound/vehicles/jeep/tyre_gravel.wav")
+    );
+    assert_eq!(
+        jeep_loop.suspension_thump_path.as_deref(),
+        Some("sound/vehicles/jeep/bump.wav")
+    );
+    assert_eq!(jeep_tuning.native_ref_speed, 540.0);
+    assert_eq!(jeep_tuning.pivot_yaw_ref_deg_per_sec, 0.0);
+    assert!(jeep_tuning.has_gears);
+
+    // Custom tracked halftrack infers Tank profile, fallback tank idle/move, 320 u/s speed ref,
+    // 64 deg/s neutral-steer pivot load, and its declared track clatter loop.
+    let ht_def = VehicleDefinition::parse_toml(CUSTOM_HALFTRACK_AUDIO_TOML).expect("halftrack def");
+    let ht_spec = ht_def.to_vehicle_spec();
+    let ht_loop = VehicleLoopSpec::for_definition(&ht_def, &ht_spec);
+    let ht_tuning = EngineTuning::for_definition(&ht_def, &ht_spec);
+    assert_eq!(ht_loop.archetype, VehicleAudioArchetype::Tank);
+    assert_eq!(ht_loop.idle_path, SOUND_TANK_IDLE);
+    assert_eq!(ht_loop.move_path.as_deref(), Some(SOUND_TANK_MOVE));
+    assert_eq!(
+        ht_loop.track_or_tyre_path.as_deref(),
+        Some("sound/vehicles/halftrack/tracks_clatter.wav")
+    );
+    assert_eq!(ht_tuning.native_ref_speed, 320.0);
+    assert_eq!(ht_tuning.pivot_yaw_ref_deg_per_sec, 64.0);
+    assert!(!ht_tuning.has_gears);
+
+    // EngineAudioModel with custom tuning produces silent surface_roll when parked and active
+    // surface_roll gain/speed when driving or neutral-steer pivoting.
+    let mut model = EngineAudioModel::with_tuning(ht_loop.archetype, ht_tuning, false, 100);
+    let parked = tick_n(&mut model, 20, 0.05, true, 0.0, 0.0);
+    assert!(parked.surface_roll_gain < 0.01);
+    let moving = tick_n(&mut model, 30, 0.05, true, 240.0, 0.0);
+    assert!(moving.surface_roll_gain > 0.25);
+    assert!(moving.surface_roll_speed > 1.0);
+}

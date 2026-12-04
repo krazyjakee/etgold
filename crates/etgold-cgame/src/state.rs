@@ -6,17 +6,21 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use etgold_cvar::{CmdArgs, atof, atoi};
-use etgold_net::{Gamestate, PlayerState, SNAPFLAG_SERVERCOUNT, Snapshot, TrajectoryType, UserCmd};
+use etgold_net::{
+    Gamestate, PlayerState, SNAPFLAG_SERVERCOUNT, Snapshot, TrajectoryType, UserCmd,
+    VehicleDefWireEntry, decode_vehicle_def_configstrings, is_vehicle_def_configstring,
+};
 use etgold_physics::weapon::{
     WEAPON_TYPE_RIFLE, WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET,
 };
 use etgold_physics::{
     ChargeTimes, ClipMap, CompositeWorld, DynamicEntityCollider, EntityFlags, PERS_TEAM,
-    PW_ADRENALINE, PmFlags, PmType, PmoveConfig, STAT_HEALTH, weapon_has_type,
+    PW_ADRENALINE, PmFlags, PmType, PmoveConfig, STAT_HEALTH, VehicleDefError, VehicleDefId,
+    VehicleDefRegistry, VehicleDefinition, canonical_vehicle_def_hash, weapon_has_type,
 };
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::bg_public::{
     EF_FAKEBMODEL, EF_TELEPORT_BIT, ET_CONSTRUCTIBLE, ET_FLAMEBARREL, ET_MISSILE, ET_MOVER,
@@ -90,6 +94,16 @@ pub struct PendingComplaint {
 pub struct LimboState {
     /// Selected spawnpoint index (`0` = default auto-spawn, `1..=16` = specific spawn).
     pub selected_spawn_point: u8,
+}
+
+/// Result summary returned by [`CGameState::load_vehicle_defs_from_reader`] and
+/// [`CGameRuntime::load_vehicle_defs`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VehicleDefLoadReport {
+    /// Number of definitions loaded or verified from the wire directory.
+    pub loaded: usize,
+    /// Number of entries skipped due to missing files, parse/validation errors, or hash mismatch.
+    pub skipped: usize,
 }
 
 /// Complete client-side game state backing the HUD, Scoreboard, Command Map, and Limbo menu.
@@ -237,6 +251,20 @@ pub struct CGameState {
     /// Local player's active capture zone HUD bar, updated from player origin/time (#53).
     #[serde(default)]
     pub active_capture_zone: Option<ActiveCaptureZoneHud>,
+    /// Raw `CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END` configstring payloads by slot (#168).
+    #[serde(skip)]
+    pub vehicle_def_configstrings: BTreeMap<u16, String>,
+    /// Decoded server vehicle definition directory entries sorted by ascending `id` (#168).
+    #[serde(skip)]
+    pub vehicle_def_wire_entries: Vec<VehicleDefWireEntry>,
+    /// Active runtime vehicle definition registry (`0 = tank`, `1 = transport_truck`,
+    /// `2+ = custom`).
+    #[serde(skip)]
+    pub vehicle_defs: Arc<VehicleDefRegistry>,
+    /// Monotonic revision bumped whenever [`Self::vehicle_def_wire_entries`] or
+    /// [`Self::vehicle_defs`] changes so the host/client can reload VFS TOMLs lazily (#168).
+    #[serde(skip)]
+    pub vehicle_defs_revision: u64,
 }
 
 impl CGameState {
@@ -363,6 +391,172 @@ impl CGameState {
             .active_capture_zone(player_origin, client_time_ms);
         self.active_capture_zone.as_ref()
     }
+
+    /// Re-decode [`Self::vehicle_def_wire_entries`] from [`Self::vehicle_def_configstrings`].
+    ///
+    /// Malformed or conflicting configstring payloads log a warning and leave the current registry
+    /// intact (never panicking).
+    pub fn rebuild_vehicle_def_wire_entries(&mut self) {
+        let slots = self
+            .vehicle_def_configstrings
+            .iter()
+            .map(|(&idx, val)| (idx, val.as_str()));
+        match decode_vehicle_def_configstrings(slots) {
+            Ok(entries) => {
+                if entries != self.vehicle_def_wire_entries {
+                    self.vehicle_def_wire_entries = entries;
+                    self.vehicle_defs = Arc::clone(crate::vehicles::builtin_vehicle_registry());
+                    self.vehicle_defs_revision = self.vehicle_defs_revision.wrapping_add(1);
+                }
+            }
+            Err(err) => {
+                warn!(%err, "ignoring malformed CS_VEHICLE_DEFS configstring payload");
+            }
+        }
+    }
+
+    /// Populate [`Self::vehicle_defs`] by reading every `.vehicle.toml` advertised in
+    /// [`Self::vehicle_def_wire_entries`] through `read` (typically backed by the `sv_pure`-gated
+    /// VFS).
+    ///
+    /// When `verify_hash` is `true` (or [`MatchInfo::sv_pure`] is set) and a wire entry carries a
+    /// non-empty `content_hash`, the loaded TOML's [`canonical_vehicle_def_hash`] must match
+    /// exactly; missing files, invalid TOMLs, name mismatches, and hash mismatches warn and are
+    /// skipped cleanly without panicking. Built-in `tank` (`0`) and `transport_truck` (`1`) remain
+    /// registered at all times.
+    pub fn load_vehicle_defs_from_reader(
+        &mut self,
+        verify_hash: bool,
+        read: impl Fn(&str) -> Option<String>,
+    ) -> VehicleDefLoadReport {
+        let mut registry = VehicleDefRegistry::with_builtins();
+        let mut report = VehicleDefLoadReport::default();
+        let check_hash = verify_hash || self.match_info.sv_pure;
+
+        for entry in &self.vehicle_def_wire_entries {
+            let def_id = VehicleDefId(entry.id);
+            if def_id == VehicleDefId::TANK || def_id == VehicleDefId::TRANSPORT_TRUCK {
+                if check_hash && !entry.content_hash.is_empty() {
+                    let builtin_matches = registry
+                        .content_hash(def_id)
+                        .is_some_and(|h| format!("{h:016x}") == entry.content_hash);
+                    if !builtin_matches && let Some(vfs_text) = read(&entry.vfs_path) {
+                        let actual = format!("{:016x}", canonical_vehicle_def_hash(&vfs_text));
+                        if actual != entry.content_hash {
+                            warn!(
+                                id = entry.id,
+                                name = %entry.name,
+                                path = %entry.vfs_path,
+                                expected = %entry.content_hash,
+                                actual = %actual,
+                                "built-in vehicle def hash differs from server; keeping built-in"
+                            );
+                        }
+                    }
+                }
+                report.loaded += 1;
+                continue;
+            }
+
+            let Some(toml_str) = read(&entry.vfs_path) else {
+                warn!(
+                    id = entry.id,
+                    name = %entry.name,
+                    path = %entry.vfs_path,
+                    "vehicle definition file missing from VFS; skipping"
+                );
+                report.skipped += 1;
+                continue;
+            };
+            let actual_hash = canonical_vehicle_def_hash(&toml_str);
+            let actual_hex = format!("{actual_hash:016x}");
+            if check_hash && !entry.content_hash.is_empty() && actual_hex != entry.content_hash {
+                warn!(
+                    id = entry.id,
+                    name = %entry.name,
+                    path = %entry.vfs_path,
+                    expected = %entry.content_hash,
+                    actual = %actual_hex,
+                    "vehicle definition content hash mismatch (sv_pure parity); skipping"
+                );
+                report.skipped += 1;
+                continue;
+            }
+            let def = match VehicleDefinition::parse_toml(&toml_str) {
+                Ok(def) => def,
+                Err(err) => {
+                    warn!(
+                        id = entry.id,
+                        name = %entry.name,
+                        path = %entry.vfs_path,
+                        %err,
+                        "invalid vehicle definition TOML; skipping"
+                    );
+                    report.skipped += 1;
+                    continue;
+                }
+            };
+            if def.name != entry.name {
+                warn!(
+                    id = entry.id,
+                    wire_name = %entry.name,
+                    toml_name = %def.name,
+                    path = %entry.vfs_path,
+                    "vehicle definition name does not match wire directory entry; skipping"
+                );
+                report.skipped += 1;
+                continue;
+            }
+            if let Err(err) = registry.register_with_id(def_id, def, actual_hash) {
+                warn!(
+                    id = entry.id,
+                    name = %entry.name,
+                    path = %entry.vfs_path,
+                    %err,
+                    "failed to register vehicle definition; skipping"
+                );
+                report.skipped += 1;
+                continue;
+            }
+            report.loaded += 1;
+        }
+
+        self.vehicle_defs = Arc::new(registry);
+        self.vehicle_defs_revision = self.vehicle_defs_revision.wrapping_add(1);
+        report
+    }
+
+    /// Parse, optionally hash-verify, and register a single `.vehicle.toml` definition at `id`.
+    ///
+    /// # Errors
+    /// Returns [`VehicleDefError`] if `expected_hash` mismatches, TOML parsing/validation fails,
+    /// or `id`/name collides with an existing entry.
+    pub fn register_vehicle_def_toml(
+        &mut self,
+        id: VehicleDefId,
+        toml_str: &str,
+        expected_hash: Option<&str>,
+    ) -> Result<(), VehicleDefError> {
+        let actual_hash = canonical_vehicle_def_hash(toml_str);
+        if let Some(expected) = expected_hash
+            && !expected.is_empty()
+        {
+            let actual_hex = format!("{actual_hash:016x}");
+            if actual_hex != expected {
+                return Err(VehicleDefError::Validation(format!(
+                    "content hash mismatch for vehicle def {}: expected {expected}, \
+                     got {actual_hex}",
+                    id.0
+                )));
+            }
+        }
+        let def = VehicleDefinition::parse_toml(toml_str)?;
+        let mut next = (*self.vehicle_defs).clone();
+        next.register_with_id(id, def, actual_hash)?;
+        self.vehicle_defs = Arc::new(next);
+        self.vehicle_defs_revision = self.vehicle_defs_revision.wrapping_add(1);
+        Ok(())
+    }
 }
 
 /// Complete Pure-Rust `cgame` runtime integrating [`CGameState`], [`SnapshotInterpolator`],
@@ -410,7 +604,10 @@ pub struct CGameRuntime {
     tank_hulls_scratch: Vec<i32>,
     /// Reusable per-frame cache of decoded `ET_VEHICLE` poses keyed by entity number so multi-crew
     /// vehicles decode `VehicleNetState` at most once per frame.
-    frame_vehicle_moves_scratch: Vec<(i32, Option<etgold_physics::VehicleMoveState>)>,
+    frame_vehicle_moves_scratch: Vec<(
+        i32,
+        Option<(VehicleDefId, etgold_physics::VehicleMoveState)>,
+    )>,
     /// Interned `Arc<str>` paths for viewmodels and looping/static sounds emitted every frame.
     frame_path_interner: HashSet<Arc<str>>,
     /// `cg_autoswitch` mode: `0` = Off, `1` = Always, `2` = If new, `3` = If better,
@@ -495,6 +692,26 @@ impl CGameRuntime {
             }
         }
         self.weapon_assets.len()
+    }
+
+    /// Load and validate all server-advertised `vehicles/<name>.vehicle.toml` definitions from the
+    /// active VFS into [`CGameState::vehicle_defs`] (#168).
+    pub fn load_vehicle_defs(
+        &mut self,
+        verify_hash: bool,
+        read: impl Fn(&str) -> Option<String>,
+    ) -> VehicleDefLoadReport {
+        let report = self.state.load_vehicle_defs_from_reader(verify_hash, read);
+        self.sync_vehicle_defs();
+        report
+    }
+
+    /// Propagate [`CGameState::vehicle_defs`] into prediction and snapshot interpolation (#168).
+    fn sync_vehicle_defs(&mut self) {
+        self.prediction
+            .set_vehicle_defs(Arc::clone(&self.state.vehicle_defs));
+        self.interpolator
+            .set_vehicle_defs(Arc::clone(&self.state.vehicle_defs));
     }
 
     /// Construct a new [`CGameRuntime`] with the given [`PmoveConfig`].
@@ -668,7 +885,7 @@ impl CGameRuntime {
         // `weaponbank <N>` (keys `1`..`7`) switches directly to seat `N`, and `weapalt` (RMB)
         // toggles the driver's first-person gunner optic vs third-person chase view.
         if let Some(seated) = self.prediction.seated_vehicle() {
-            let spec = etgold_physics::vehicle_spec(seated.state.vehicle_type);
+            let spec = &seated.spec;
             let seat_spec = spec.seats.get(usize::from(seated.seat_index));
             if name == "weapalt" && seated.role.is_driver() {
                 self.vehicle_driver_first_person = !self.vehicle_driver_first_person;
@@ -887,6 +1104,7 @@ impl CGameModule for CGameRuntime {
         self.events.reset();
         // A map change can switch mod: re-detect the game module on every gamestate.
         self.sync_game_profile();
+        self.sync_vehicle_defs();
         self.weapon_selection.reset();
         self.view.reset();
         self.active_looping_entities.clear();
@@ -934,6 +1152,9 @@ impl CGameModule for CGameRuntime {
             self.state.sync_territory_local_team();
         }
         self.sync_game_profile();
+        if etgold_net::is_vehicle_def_configstring(index) {
+            self.sync_vehicle_defs();
+        }
         if index == crate::objectives::CS_MODINFO {
             self.prediction.apply_modinfo(value);
         } else if index == crate::objectives::CS_SERVERINFO {

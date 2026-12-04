@@ -16,6 +16,9 @@ impl CGameState {
         if !self.fireteam_configstrings.is_empty() {
             self.parse_fireteams();
         }
+        if !self.vehicle_def_configstrings.is_empty() {
+            self.rebuild_vehicle_def_wire_entries();
+        }
         // `CS_SHADERSTATE` indexes `CS_SHADERS`; resolve once the whole table is known.
         self.refresh_shader_state();
     }
@@ -64,6 +67,18 @@ impl CGameState {
         self.cast.apply_configstring(index, value);
         self.objective_cs.apply_configstring(index, value);
         self.apply_territory_configstring(index, value);
+        if is_vehicle_def_configstring(index) {
+            if value.is_empty() {
+                self.vehicle_def_configstrings.remove(&index);
+            } else {
+                self.vehicle_def_configstrings
+                    .insert(index, value.to_owned());
+            }
+            if update_fireteams {
+                self.rebuild_vehicle_def_wire_entries();
+            }
+            return;
+        }
         if index == crate::objectives::CS_MODINFO {
             self.skill_rating.apply_modinfo(value);
         }

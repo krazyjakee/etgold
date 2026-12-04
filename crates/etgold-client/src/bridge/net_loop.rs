@@ -264,6 +264,29 @@ pub fn music_command_for_server_command(command: &str) -> Option<crate::audio::M
     crate::audio::parse_music_server_command(command)
 }
 
+/// Synchronize data-driven vehicle definitions (`CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END`)
+/// from the active `sv_pure`-enforced VFS into both `cgame` and the client [`ClientVehicleDefs`]
+/// resource (#168).
+pub fn sync_cgame_vehicle_defs(
+    cgame: &mut CGameRuntime,
+    vfs: Option<&etgold_vfs::Vfs>,
+    client_defs: Option<&mut crate::render::vehicles::ClientVehicleDefs>,
+) {
+    if let Some(defs) = client_defs {
+        defs.sync_from_cgame(cgame, vfs);
+    } else if !cgame.state.vehicle_def_wire_entries.is_empty()
+        && let Some(vfs) = vfs
+    {
+        let report = cgame.load_vehicle_defs(true, |path| vfs.read_text(path).ok());
+        info!(
+            loaded = report.loaded,
+            skipped = report.skipped,
+            total = cgame.state.vehicle_defs.len(),
+            "loaded data-driven vehicle definitions from VFS"
+        );
+    }
+}
+
 /// `PreUpdate`: cvar sync, socket poll, and event routing into the cgame.
 #[allow(clippy::too_many_arguments)]
 pub fn net_receive_system(
@@ -280,7 +303,10 @@ pub fn net_receive_system(
     mut connection_ui: ResMut<ConnectionUiState>,
     mut commands: Commands,
     mut sysinfo: ResMut<crate::net_features::sysinfo::SystemInfoState>,
-    mut decal_pool: Option<ResMut<crate::vfx::DecalPool>>,
+    (mut decal_pool, mut vehicle_defs): (
+        Option<ResMut<crate::vfx::DecalPool>>,
+        Option<ResMut<crate::render::vehicles::ClientVehicleDefs>>,
+    ),
     ticks: SystemChangeTick,
 ) {
     if session.net.is_none() && session.link.drop_reason.is_none() {
@@ -357,6 +383,11 @@ pub fn net_receive_system(
                         &mut sysinfo,
                         &gs,
                     );
+                    sync_cgame_vehicle_defs(
+                        &mut session.cgame,
+                        session.vfs.as_deref(),
+                        vehicle_defs.as_deref_mut(),
+                    );
                     // `Com_InitDownloads`: fetch referenced paks we do not have.
                     if let Some(vfs) = session.vfs.as_deref() {
                         let system_info = gs.system_info();
@@ -424,9 +455,17 @@ pub fn net_receive_system(
                     if let Some(m) = music_command_for_server_command(&command) {
                         audio.music.write(m);
                     }
+                    let prev_vehicle_defs_rev = session.cgame.state.vehicle_defs_revision;
                     match session.cgame.on_server_command(&command) {
                         Ok(out) => session.link.pending_output.extend(out),
                         Err(err) => debug!(%err, command = %command, "cgame server command failed"),
+                    }
+                    if session.cgame.state.vehicle_defs_revision != prev_vehicle_defs_rev {
+                        sync_cgame_vehicle_defs(
+                            &mut session.cgame,
+                            session.vfs.as_deref(),
+                            vehicle_defs.as_deref_mut(),
+                        );
                     }
                 }
                 ClientEvent::Snapshot(snap) => {
@@ -541,6 +580,9 @@ pub fn net_receive_system(
                 .music
                 .write(crate::audio::MusicCommand::Stop { fade_out_ms: 0 });
         }
+        if let Some(defs) = vehicle_defs.as_deref_mut() {
+            defs.reset_to_builtins();
+        }
         print_console(&mut console, &reason);
         if www_disconnect {
             return;
@@ -614,6 +656,7 @@ pub fn finish_loading_system(
     loaded: Res<LoadedMapAssets>,
     map_collision: Option<Res<MapCollision>>,
     mut session: ResMut<ClientGameSession>,
+    mut vehicle_defs: Option<ResMut<crate::render::vehicles::ClientVehicleDefs>>,
 ) {
     let LinkPhase::Loading { map } = &session.link.phase else {
         return;
@@ -682,6 +725,11 @@ pub fn finish_loading_system(
         reused_clip.unwrap_or_else(|| Arc::new(ClipMap::from_bsp_for_server(bsp, vanilla_patches))),
     );
     load_cgame_map_entities(&mut session.cgame, session.vfs.as_deref(), bsp, map);
+    sync_cgame_vehicle_defs(
+        &mut session.cgame,
+        session.vfs.as_deref(),
+        vehicle_defs.as_deref_mut(),
+    );
     let queued = match &session.vfs {
         Some(vfs) => net.send_cp_from_vfs(vfs),
         None => {
