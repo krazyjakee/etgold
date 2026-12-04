@@ -4,6 +4,8 @@
 //! Z-up `f32`** Quake units (`glam::Vec3`) across all coordinates, bounds, tiles, brushes,
 //! instances, and heightfield normals.
 
+use std::fmt;
+
 use etgold_vfs::{Vfs, normalize_vfs_path};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -503,7 +505,7 @@ impl EgwSurfaceTable {
                     "faces[{idx}].shader must be 1..={MAX_EGW_SHADER_NAME_LEN} characters"
                 )));
             }
-            validate_vfs_path(&format!("faces[{idx}].shader"), name)?;
+            validate_vfs_path(Field(Indexed("faces", idx), "shader"), name)?;
             if !face.s.iter().chain(face.t.iter()).all(|v| v.is_finite()) {
                 return Err(EgwError::OutOfBounds(format!(
                     "faces[{idx}] texture projection is not finite"
@@ -876,7 +878,7 @@ impl EgwManifest {
         }
         let mut total_brushes = self.collision_brushes.len();
         for (idx, brush) in self.collision_brushes.iter().enumerate() {
-            validate_brush(&format!("collision_brushes[{idx}]"), brush)?;
+            validate_brush(Indexed("collision_brushes", idx), brush)?;
         }
 
         if self.inline_models.len() > MAX_EGW_INLINE_MODELS {
@@ -886,7 +888,8 @@ impl EgwManifest {
             )));
         }
         for (idx, model) in self.inline_models.iter().enumerate() {
-            validate_bounds3(&format!("inline_models[{idx}]"), model.mins, model.maxs)?;
+            let inline = Indexed("inline_models", idx);
+            validate_bounds3(inline, model.mins, model.maxs)?;
             total_brushes = total_brushes
                 .checked_add(model.brushes.len())
                 .ok_or_else(|| EgwError::LimitExceeded("total brush count overflow".to_owned()))?;
@@ -896,7 +899,7 @@ impl EgwManifest {
                 )));
             }
             for (b_idx, brush) in model.brushes.iter().enumerate() {
-                validate_brush(&format!("inline_models[{idx}].brushes[{b_idx}]"), brush)?;
+                validate_brush(SubIndexed(inline, "brushes", b_idx), brush)?;
             }
         }
 
@@ -917,9 +920,10 @@ impl EgwManifest {
             )));
         }
         for (idx, prefab) in self.bsp_prefabs.iter().enumerate() {
-            validate_vfs_path(&format!("bsp_prefabs[{idx}].bsp_path"), &prefab.bsp_path)?;
-            validate_vec3_bound(&format!("bsp_prefabs[{idx}].origin"), prefab.origin)?;
-            validate_vec3_finite(&format!("bsp_prefabs[{idx}].angles_deg"), prefab.angles_deg)?;
+            let base = Indexed("bsp_prefabs", idx);
+            validate_vfs_path(Field(base, "bsp_path"), &prefab.bsp_path)?;
+            validate_vec3_bound(Field(base, "origin"), prefab.origin)?;
+            validate_vec3_finite(Field(base, "angles_deg"), prefab.angles_deg)?;
         }
 
         if self.territories.len() > MAX_EGW_TERRITORIES {
@@ -934,11 +938,8 @@ impl EgwManifest {
                     "territories[{idx}] id and name must not be empty"
                 )));
             }
-            validate_bounds3(
-                &format!("territories[{idx}]"),
-                territory.mins,
-                territory.maxs,
-            )?;
+            let label = Indexed("territories", idx);
+            validate_bounds3(label, territory.mins, territory.maxs)?;
         }
 
         if self.territory_links.len() > MAX_EGW_TERRITORY_LINKS {
@@ -962,7 +963,7 @@ impl EgwManifest {
             )));
         }
         for (idx, lm) in self.interior_lightmaps.iter().enumerate() {
-            validate_vfs_path(&format!("interior_lightmaps[{idx}]"), lm)?;
+            validate_vfs_path(Indexed("interior_lightmaps", idx), lm)?;
         }
 
         if self.materials.len() > MAX_EGW_MATERIALS {
@@ -997,11 +998,41 @@ fn resolve_egw_vfs_path(map_name: &str) -> String {
     }
 }
 
+/// Zero-allocation structured label formatting `"{name}[{idx}]"` on error paths only.
+#[derive(Clone, Copy)]
+struct Indexed(&'static str, usize);
+
+impl fmt::Display for Indexed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}[{}]", self.0, self.1)
+    }
+}
+
+/// Zero-allocation structured label formatting `"{parent}.{field}"` on error paths only.
+#[derive(Clone, Copy)]
+struct Field<L>(L, &'static str);
+
+impl<L: fmt::Display> fmt::Display for Field<L> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.0, self.1)
+    }
+}
+
+/// Zero-allocation structured label formatting `"{parent}.{name}[{idx}]"` on error paths only.
+#[derive(Clone, Copy)]
+struct SubIndexed<L>(L, &'static str, usize);
+
+impl<L: fmt::Display> fmt::Display for SubIndexed<L> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}[{}]", self.0, self.1, self.2)
+    }
+}
+
 fn is_valid_coord(v: f32) -> bool {
     v.is_finite() && (-EGW_HARD_COORD_BOUND..=EGW_HARD_COORD_BOUND).contains(&v)
 }
 
-fn validate_vec3_finite(label: &str, v: [f32; 3]) -> Result<(), EgwError> {
+fn validate_vec3_finite(label: impl fmt::Display, v: [f32; 3]) -> Result<(), EgwError> {
     if v.iter().all(|c| c.is_finite()) {
         Ok(())
     } else {
@@ -1011,7 +1042,7 @@ fn validate_vec3_finite(label: &str, v: [f32; 3]) -> Result<(), EgwError> {
     }
 }
 
-fn validate_vec3_bound(label: &str, v: [f32; 3]) -> Result<(), EgwError> {
+fn validate_vec3_bound(label: impl fmt::Display, v: [f32; 3]) -> Result<(), EgwError> {
     if v.iter().all(|&c| is_valid_coord(c)) {
         Ok(())
     } else {
@@ -1021,9 +1052,13 @@ fn validate_vec3_bound(label: &str, v: [f32; 3]) -> Result<(), EgwError> {
     }
 }
 
-fn validate_bounds3(label: &str, mins: [f32; 3], maxs: [f32; 3]) -> Result<(), EgwError> {
-    validate_vec3_bound(&format!("{label}.mins"), mins)?;
-    validate_vec3_bound(&format!("{label}.maxs"), maxs)?;
+fn validate_bounds3(
+    label: impl fmt::Display + Copy,
+    mins: [f32; 3],
+    maxs: [f32; 3],
+) -> Result<(), EgwError> {
+    validate_vec3_bound(Field(label, "mins"), mins)?;
+    validate_vec3_bound(Field(label, "maxs"), maxs)?;
     for axis in 0..3 {
         if mins[axis] > maxs[axis] {
             return Err(EgwError::OutOfBounds(format!(
@@ -1035,7 +1070,11 @@ fn validate_bounds3(label: &str, mins: [f32; 3], maxs: [f32; 3]) -> Result<(), E
     Ok(())
 }
 
-fn validate_bounds2(label: &str, mins: [f32; 2], maxs: [f32; 2]) -> Result<(), EgwError> {
+fn validate_bounds2(
+    label: impl fmt::Display,
+    mins: [f32; 2],
+    maxs: [f32; 2],
+) -> Result<(), EgwError> {
     for axis in 0..2 {
         if !is_valid_coord(mins[axis]) || !is_valid_coord(maxs[axis]) {
             return Err(EgwError::OutOfBounds(format!(
@@ -1052,7 +1091,7 @@ fn validate_bounds2(label: &str, mins: [f32; 2], maxs: [f32; 2]) -> Result<(), E
     Ok(())
 }
 
-fn validate_vfs_path(field: &str, path: &str) -> Result<(), EgwError> {
+fn validate_vfs_path(field: impl fmt::Display, path: &str) -> Result<(), EgwError> {
     normalize_vfs_path(path).map_err(|err| EgwError::Parse(format!("invalid {field}: {err}")))?;
     Ok(())
 }
@@ -1110,6 +1149,7 @@ fn validate_probe_volume(pv: &EgwProbeVolume) -> Result<(), EgwError> {
 }
 
 fn validate_tile(idx: usize, tile: &EgwHeightfieldTile) -> Result<(), EgwError> {
+    let base = Indexed("tiles", idx);
     if !tile.tile_size.is_finite() || tile.tile_size <= 0.0 {
         return Err(EgwError::OutOfBounds(format!(
             "tiles[{idx}].tile_size must be finite and positive, got {}",
@@ -1118,7 +1158,7 @@ fn validate_tile(idx: usize, tile: &EgwHeightfieldTile) -> Result<(), EgwError> 
     }
     let max_x = tile.origin_xy[0] + tile.tile_size;
     let max_y = tile.origin_xy[1] + tile.tile_size;
-    validate_bounds2(&format!("tiles[{idx}]"), tile.origin_xy, [max_x, max_y])?;
+    validate_bounds2(base, tile.origin_xy, [max_x, max_y])?;
 
     if tile.resolution > MAX_EGW_TILE_RESOLUTION {
         return Err(EgwError::LimitExceeded(format!(
@@ -1140,9 +1180,9 @@ fn validate_tile(idx: usize, tile: &EgwHeightfieldTile) -> Result<(), EgwError> 
         )));
     }
 
-    validate_vfs_path(&format!("tiles[{idx}].height_path"), &tile.height_path)?;
+    validate_vfs_path(Field(base, "height_path"), &tile.height_path)?;
     if let Some(splat) = &tile.splat_path {
-        validate_vfs_path(&format!("tiles[{idx}].splat_path"), splat)?;
+        validate_vfs_path(Field(base, "splat_path"), splat)?;
     }
     if tile.material_layers.len() > MAX_EGW_MATERIAL_LAYERS_PER_TILE {
         return Err(EgwError::LimitExceeded(format!(
@@ -1161,9 +1201,10 @@ fn validate_tile(idx: usize, tile: &EgwHeightfieldTile) -> Result<(), EgwError> 
 }
 
 fn validate_instance(idx: usize, inst: &EgwInstance) -> Result<(), EgwError> {
-    validate_vfs_path(&format!("instances[{idx}].model_path"), &inst.model_path)?;
-    validate_vec3_bound(&format!("instances[{idx}].origin"), inst.origin)?;
-    validate_vec3_finite(&format!("instances[{idx}].angles_deg"), inst.angles_deg)?;
+    let base = Indexed("instances", idx);
+    validate_vfs_path(Field(base, "model_path"), &inst.model_path)?;
+    validate_vec3_bound(Field(base, "origin"), inst.origin)?;
+    validate_vec3_finite(Field(base, "angles_deg"), inst.angles_deg)?;
     if !inst.scale.is_finite() || inst.scale <= 0.0 {
         return Err(EgwError::OutOfBounds(format!(
             "instances[{idx}].scale must be finite and positive, got {}",
@@ -1182,15 +1223,16 @@ fn validate_instance(idx: usize, inst: &EgwInstance) -> Result<(), EgwError> {
                 "instances[{idx}].lod_models[{lod_idx}].max_distance must be finite and positive"
             )));
         }
-        validate_vfs_path(
-            &format!("instances[{idx}].lod_models[{lod_idx}].model_path"),
-            &lod.model_path,
-        )?;
+        let lod_path = Field(SubIndexed(base, "lod_models", lod_idx), "model_path");
+        validate_vfs_path(lod_path, &lod.model_path)?;
     }
     Ok(())
 }
 
-fn validate_brush(label: &str, brush: &EgwCollisionBrush) -> Result<(), EgwError> {
+fn validate_brush(
+    label: impl fmt::Display + Copy,
+    brush: &EgwCollisionBrush,
+) -> Result<(), EgwError> {
     validate_bounds3(label, brush.mins, brush.maxs)?;
     if brush.planes.len() > MAX_EGW_PLANES_PER_BRUSH {
         return Err(EgwError::LimitExceeded(format!(
@@ -1202,7 +1244,8 @@ fn validate_brush(label: &str, brush: &EgwCollisionBrush) -> Result<(), EgwError
     // has distance up to sqrt(3) * EGW_HARD_COORD_BOUND (< 2.0 * EGW_HARD_COORD_BOUND).
     let max_plane_dist = EGW_HARD_COORD_BOUND * 2.0;
     for (p_idx, plane) in brush.planes.iter().enumerate() {
-        validate_vec3_finite(&format!("{label}.planes[{p_idx}].normal"), plane.normal)?;
+        let normal_label = Field(SubIndexed(label, "planes", p_idx), "normal");
+        validate_vec3_finite(normal_label, plane.normal)?;
         if Vec3::from_array(plane.normal).length_squared() <= 1e-12 {
             return Err(EgwError::OutOfBounds(format!(
                 "{label}.planes[{p_idx}].normal must be non-zero"
@@ -1226,7 +1269,7 @@ fn validate_portal_area(idx: usize, area: &EgwPortalArea) -> Result<(), EgwError
             area.area_id
         )));
     }
-    validate_bounds3(&format!("portal_areas[{idx}]"), area.mins, area.maxs)?;
+    validate_bounds3(Indexed("portal_areas", idx), area.mins, area.maxs)?;
     if area.connected_areas.len() > MAX_EGW_PORTAL_AREAS {
         return Err(EgwError::LimitExceeded(format!(
             "portal_areas[{idx}].connected_areas exceeds limit ({MAX_EGW_PORTAL_AREAS})"
@@ -1243,23 +1286,21 @@ fn validate_portal_area(idx: usize, area: &EgwPortalArea) -> Result<(), EgwError
 }
 
 fn validate_material(idx: usize, mat: &EgwMaterialRef) -> Result<(), EgwError> {
+    let base = Indexed("materials", idx);
     if mat.name.trim().is_empty() {
         return Err(EgwError::Parse(format!(
             "materials[{idx}].name must not be empty"
         )));
     }
-    validate_vfs_path(
-        &format!("materials[{idx}].fallback_path"),
-        &mat.fallback_path,
-    )?;
+    validate_vfs_path(Field(base, "fallback_path"), &mat.fallback_path)?;
     if let Some(p) = &mat.ktx2_path {
-        validate_vfs_path(&format!("materials[{idx}].ktx2_path"), p)?;
+        validate_vfs_path(Field(base, "ktx2_path"), p)?;
     }
     if let Some(p) = &mat.normal_ktx2_path {
-        validate_vfs_path(&format!("materials[{idx}].normal_ktx2_path"), p)?;
+        validate_vfs_path(Field(base, "normal_ktx2_path"), p)?;
     }
     if let Some(p) = &mat.normal_fallback_path {
-        validate_vfs_path(&format!("materials[{idx}].normal_fallback_path"), p)?;
+        validate_vfs_path(Field(base, "normal_fallback_path"), p)?;
     }
     Ok(())
 }

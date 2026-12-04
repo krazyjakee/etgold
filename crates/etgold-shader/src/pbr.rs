@@ -201,69 +201,68 @@ const STOCK_PRIORITY_PREFIXES: &[(&str, MaterialClass)] = &[
 
 /// Curated stock `pak0.pk3` texture/model directory families used as a fallback when neither
 /// explicit `SurfaceParms` nor filename tokens identify a more specific material.
+///
+/// Must stay sorted lexicographically by prefix for binary search in [`lookup_dir_family`].
+/// Every entry has exactly two `/`-terminated ASCII lowercase segments of length at most
+/// [`MAX_DIR_FAMILY_PREFIX_LEN`].
 const STOCK_DIR_FAMILIES: &[(&str, MaterialClass)] = &[
-    // Bare metal families
-    ("textures/metals_sd/", MaterialClass::BareMetal),
-    ("textures/metal_misc/", MaterialClass::BareMetal),
-    // Weathered concrete / bunkers / town & lab interiors
+    ("models/characters/", MaterialClass::Cloth),
+    ("models/foliage/", MaterialClass::GrassFoliage),
+    ("models/furniture/", MaterialClass::DryWood),
+    ("models/players/", MaterialClass::Cloth),
+    ("textures/assault/", MaterialClass::WeatheredConcrete),
+    ("textures/assault_rock/", MaterialClass::RoughStone),
     ("textures/battery_wall/", MaterialClass::WeatheredConcrete),
+    ("textures/broken_castle/", MaterialClass::RoughStone),
     ("textures/bunker_sd/", MaterialClass::WeatheredConcrete),
+    ("textures/castle_door/", MaterialClass::DryWood),
+    ("textures/castle_wall/", MaterialClass::RoughStone),
+    ("textures/castle_wood/", MaterialClass::DryWood),
+    ("textures/cathedrale_wall/", MaterialClass::RoughStone),
+    ("textures/chat_wood/", MaterialClass::DryWood),
+    ("textures/chateau/", MaterialClass::RoughStone),
+    ("textures/desert_sd/", MaterialClass::DirtSand),
+    ("textures/doors/", MaterialClass::DryWood),
+    ("textures/egypt_door_sd/", MaterialClass::DryWood),
+    ("textures/egypt_floor_sd/", MaterialClass::RoughStone),
+    ("textures/egypt_trim_sd/", MaterialClass::RoughStone),
+    ("textures/egypt_walls_sd/", MaterialClass::RoughStone),
+    ("textures/egypt_walls_xp/", MaterialClass::RoughStone),
+    ("textures/egypt_wood_sd/", MaterialClass::DryWood),
+    ("textures/factory_sd/", MaterialClass::WeatheredConcrete),
+    ("textures/forest_sd/", MaterialClass::DirtSand),
+    ("textures/graveyard/", MaterialClass::RoughStone),
+    ("textures/metal_misc/", MaterialClass::BareMetal),
+    ("textures/metals_sd/", MaterialClass::BareMetal),
     ("textures/miltary_wall/", MaterialClass::WeatheredConcrete),
+    ("textures/occult/", MaterialClass::RoughStone),
+    ("textures/rubble/", MaterialClass::DirtSand),
     ("textures/seawall_wall/", MaterialClass::WeatheredConcrete),
-    ("textures/tobruk_wall_sd/", MaterialClass::WeatheredConcrete),
+    ("textures/sleepy/", MaterialClass::WeatheredConcrete),
+    ("textures/snow/", MaterialClass::Snow),
+    ("textures/snow_sd/", MaterialClass::Snow),
+    ("textures/stone/", MaterialClass::RoughStone),
+    ("textures/temperate_sd/", MaterialClass::DirtSand),
+    ("textures/terrain/", MaterialClass::DirtSand),
     ("textures/tobruk_roof_sd/", MaterialClass::WeatheredConcrete),
-    ("textures/town_wall/", MaterialClass::WeatheredConcrete),
+    ("textures/tobruk_wall_sd/", MaterialClass::WeatheredConcrete),
     ("textures/town_floor/", MaterialClass::WeatheredConcrete),
     ("textures/town_roof/", MaterialClass::WeatheredConcrete),
+    ("textures/town_wall/", MaterialClass::WeatheredConcrete),
+    ("textures/town_wood/", MaterialClass::DryWood),
+    ("textures/tree/", MaterialClass::GrassFoliage),
     ("textures/village/", MaterialClass::WeatheredConcrete),
     (
         "textures/village_interior/",
         MaterialClass::WeatheredConcrete,
     ),
-    ("textures/xlab_wall/", MaterialClass::WeatheredConcrete),
-    ("textures/xlab_floor/", MaterialClass::WeatheredConcrete),
-    ("textures/factory_sd/", MaterialClass::WeatheredConcrete),
-    ("textures/assault/", MaterialClass::WeatheredConcrete),
-    ("textures/sleepy/", MaterialClass::WeatheredConcrete),
-    // Rough stone / sandstone / castle / quarry rock
-    ("textures/stone/", MaterialClass::RoughStone),
-    ("textures/assault_rock/", MaterialClass::RoughStone),
-    ("textures/castle_wall/", MaterialClass::RoughStone),
-    ("textures/broken_castle/", MaterialClass::RoughStone),
-    ("textures/cathedrale_wall/", MaterialClass::RoughStone),
-    ("textures/chateau/", MaterialClass::RoughStone),
-    ("textures/egypt_walls_sd/", MaterialClass::RoughStone),
-    ("textures/egypt_walls_xp/", MaterialClass::RoughStone),
-    ("textures/egypt_trim_sd/", MaterialClass::RoughStone),
-    ("textures/egypt_floor_sd/", MaterialClass::RoughStone),
-    ("textures/graveyard/", MaterialClass::RoughStone),
-    ("textures/occult/", MaterialClass::RoughStone),
-    // Dry wood families
     ("textures/wood/", MaterialClass::DryWood),
-    ("textures/castle_wood/", MaterialClass::DryWood),
-    ("textures/chat_wood/", MaterialClass::DryWood),
-    ("textures/egypt_wood_sd/", MaterialClass::DryWood),
-    ("textures/town_wood/", MaterialClass::DryWood),
-    ("textures/castle_door/", MaterialClass::DryWood),
-    ("textures/egypt_door_sd/", MaterialClass::DryWood),
-    ("textures/doors/", MaterialClass::DryWood),
-    ("models/furniture/", MaterialClass::DryWood),
-    // Snow families
-    ("textures/snow/", MaterialClass::Snow),
-    ("textures/snow_sd/", MaterialClass::Snow),
-    // Dirt / sand / rubble terrain families
-    ("textures/desert_sd/", MaterialClass::DirtSand),
-    ("textures/terrain/", MaterialClass::DirtSand),
-    ("textures/rubble/", MaterialClass::DirtSand),
-    ("textures/temperate_sd/", MaterialClass::DirtSand),
-    ("textures/forest_sd/", MaterialClass::DirtSand),
-    // Foliage families
-    ("textures/tree/", MaterialClass::GrassFoliage),
-    ("models/foliage/", MaterialClass::GrassFoliage),
-    // Cloth / characters
-    ("models/players/", MaterialClass::Cloth),
-    ("models/characters/", MaterialClass::Cloth),
+    ("textures/xlab_floor/", MaterialClass::WeatheredConcrete),
+    ("textures/xlab_wall/", MaterialClass::WeatheredConcrete),
 ];
+
+/// Maximum byte length of any prefix in [`STOCK_DIR_FAMILIES`].
+const MAX_DIR_FAMILY_PREFIX_LEN: usize = 26;
 
 /// Automatically derive [`PbrSurfaceHint`] from a shader's [`SurfaceParms`], name, and stages.
 #[must_use]
@@ -273,23 +272,18 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
     let diffuse_path = primary_material_texture(shader);
     let shader_stem = filename_stem(name);
     let diffuse_stem = diffuse_path.map(filename_stem);
+    let tokens = StemTokens::from_stems(shader_stem, diffuse_stem);
     let is_sky = parms.contains(SurfaceParms::SKY) || shader.sky_parms.is_some();
 
-    let is_lava = parms.contains(SurfaceParms::LAVA)
-        || matches_any_stem_token(shader_stem, diffuse_stem, &["lava", "magma"]);
-    let is_slime = parms.contains(SurfaceParms::SLIME)
-        || matches_any_stem_token(shader_stem, diffuse_stem, &["slime", "acid"]);
+    let is_lava = parms.contains(SurfaceParms::LAVA) || tokens.has(TF_LAVA);
+    let is_slime = parms.contains(SurfaceParms::SLIME) || tokens.has(TF_SLIME);
 
-    let is_puddle = matches_any_stem_token(shader_stem, diffuse_stem, &["puddle", "bigpuddle"]);
+    let is_puddle = tokens.has(TF_PUDDLE);
     let is_ice_or_non_water = parms.contains(SurfaceParms::SLICK)
         || parms.contains(SurfaceParms::GLASS)
         || shader.polygon_offset
         || is_puddle
-        || matches_any_stem_token(
-            shader_stem,
-            diffuse_stem,
-            &["ice", "icelake", "icicle", "riverbed"],
-        );
+        || tokens.has(TF_ICE_NON_WATER);
 
     // Name heuristics only classify surfaces whose base stage is actually see-through:
     // an opaque shader merely *named* `water` / `glass` — or an opaque envmap base stage with a
@@ -310,21 +304,11 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
             && !is_slime
             && !is_ice_or_non_water
             && see_through
-            && (has_dir_segment(name, &["liquids", "liquids_sd"])
-                || diffuse_path.is_some_and(|p| has_dir_segment(p, &["liquids", "liquids_sd"]))
-                || matches_any_stem_token(
-                    shader_stem,
-                    diffuse_stem,
-                    &["water", "ocean", "river", "lake", "pond", "sea"],
-                )));
+            && (tokens.has(TF_WATER)
+                || has_dir_segment(name, &["liquids", "liquids_sd"])
+                || diffuse_path.is_some_and(|p| has_dir_segment(p, &["liquids", "liquids_sd"]))));
 
-    let is_glass = parms.contains(SurfaceParms::GLASS)
-        || (see_through
-            && matches_any_stem_token(
-                shader_stem,
-                diffuse_stem,
-                &["glass", "windshield", "window", "windows"],
-            ));
+    let is_glass = parms.contains(SurfaceParms::GLASS) || (see_through && tokens.has(TF_GLASS));
 
     let has_env_map = shader
         .stages
@@ -344,14 +328,7 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
         });
 
     let has_additive_glow = has_additive_glow_stage(shader);
-    let has_emissive_name = has_dir_segment(name, &["lights"])
-        || matches_any_stem_token(
-            shader_stem,
-            diffuse_stem,
-            &[
-                "flame", "flames", "fire", "glow", "neon", "lamp", "lamps", "bulb", "bulbs",
-            ],
-        );
+    let has_emissive_name = tokens.has(TF_EMISSIVE) || has_dir_segment(name, &["lights"]);
 
     let is_emissive = !is_sky
         && (is_lava
@@ -363,8 +340,7 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
         parms,
         name,
         diffuse_path,
-        shader_stem,
-        diffuse_stem,
+        tokens,
         is_water,
         is_glass,
         is_slime,
@@ -417,8 +393,7 @@ fn classify_material(
     parms: SurfaceParms,
     name: &str,
     diffuse_path: Option<&str>,
-    shader_stem: &str,
-    diffuse_stem: Option<&str>,
+    tokens: StemTokens,
     is_water: bool,
     is_glass: bool,
     is_slime: bool,
@@ -445,13 +420,9 @@ fn classify_material(
     }
 
     // 2. Explicit mapmaker-authored `SurfaceParms` always take precedence over path heuristics.
-    if let Some(class) = classify_from_surface_parms(
-        parms,
-        shader_stem,
-        diffuse_stem,
-        has_env_map,
-        envmap_under_diffuse_coat,
-    ) {
+    if let Some(class) =
+        classify_from_surface_parms(parms, tokens, has_env_map, envmap_under_diffuse_coat)
+    {
         let (r, m, f) = class.base_pbr();
         return (class, r, m, f);
     }
@@ -464,26 +435,21 @@ fn classify_material(
     }
 
     // 4. High-priority curated stock overrides (camouflaged military vehicles, gold bars).
-    if let Some(class) = lookup_prefix_table(name, diffuse_path, STOCK_PRIORITY_PREFIXES) {
+    if let Some(class) = lookup_priority_prefix(name, diffuse_path) {
         let (r, m, f) = class.base_pbr();
         return (class, r, m, f);
     }
 
     // 5. Filename-token classification on the shader's final path segment and primary diffuse
     // texture stem (never arbitrary substrings of parent map folder names like `mp_railgun`).
-    if let Some(class) = classify_from_stem_tokens(
-        shader_stem,
-        diffuse_stem,
-        has_env_map,
-        envmap_under_diffuse_coat,
-    ) {
+    if let Some(class) = classify_from_stem_tokens(tokens, has_env_map, envmap_under_diffuse_coat) {
         let (r, m, f) = class.base_pbr();
         return (class, r, m, f);
     }
 
     // 6. Curated stock `pak0.pk3` directory-family fallbacks (checked on both shader path and
     // primary diffuse texture path).
-    if let Some(class) = lookup_prefix_table(name, diffuse_path, STOCK_DIR_FAMILIES) {
+    if let Some(class) = lookup_dir_family(name, diffuse_path) {
         let (r, m, f) = class.base_pbr();
         return (class, r, m, f);
     }
@@ -501,8 +467,7 @@ fn classify_material(
 
 fn classify_from_surface_parms(
     parms: SurfaceParms,
-    shader_stem: &str,
-    diffuse_stem: Option<&str>,
+    tokens: StemTokens,
     has_env_map: bool,
     envmap_under_diffuse_coat: bool,
 ) -> Option<MaterialClass> {
@@ -510,8 +475,7 @@ fn classify_from_surface_parms(
         return Some(MaterialClass::Ice);
     }
     if parms.contains(SurfaceParms::METALSTEPS) {
-        let is_chrome = (has_env_map && !envmap_under_diffuse_coat)
-            || matches_any_stem_token(shader_stem, diffuse_stem, CHROME_TOKENS);
+        let is_chrome = (has_env_map && !envmap_under_diffuse_coat) || tokens.has(TF_CHROME);
         return Some(if is_chrome {
             MaterialClass::Chrome
         } else {
@@ -542,329 +506,417 @@ fn classify_from_surface_parms(
     None
 }
 
-const CHROME_TOKENS: &[&str] = &[
-    "chrome", "mirror", "polish", "polished", "shine", "shiny", "brass", "gold", "copper",
-    "bronze", "silver", "tinfx",
+const TF_LAVA: u32 = 1 << 0;
+const TF_SLIME: u32 = 1 << 1;
+const TF_PUDDLE: u32 = 1 << 2;
+const TF_ICE_NON_WATER: u32 = 1 << 3;
+const TF_WATER: u32 = 1 << 4;
+const TF_GLASS: u32 = 1 << 5;
+const TF_EMISSIVE: u32 = 1 << 6;
+const TF_PAINTED_ARMOR: u32 = 1 << 7;
+const TF_CHROME: u32 = 1 << 8;
+const TF_BARE_METAL: u32 = 1 << 9;
+const TF_ICE: u32 = 1 << 10;
+const TF_SNOW: u32 = 1 << 11;
+const TF_WET: u32 = 1 << 12;
+const TF_WOOD: u32 = 1 << 13;
+const TF_GRASS: u32 = 1 << 14;
+const TF_CLOTH: u32 = 1 << 15;
+const TF_DIRT_SAND: u32 = 1 << 16;
+const TF_ROUGH_STONE: u32 = 1 << 17;
+const TF_CONCRETE: u32 = 1 << 18;
+const TF_GENERIC_TERRAIN: u32 = 1 << 19;
+
+/// Maximum byte length of any ASCII lowercase keyword in [`KEYWORD_FLAGS`].
+const MAX_KEYWORD_LEN: usize = 14;
+
+/// Sorted ASCII lowercase keyword-to-bitmask table searched once per stem token via binary search.
+const KEYWORD_FLAGS: &[(&str, u32)] = &[
+    ("acid", TF_SLIME),
+    ("afloor", TF_CONCRETE),
+    ("alu", TF_BARE_METAL),
+    ("aluminium", TF_BARE_METAL),
+    ("aluminum", TF_BARE_METAL),
+    ("ametal", TF_BARE_METAL),
+    ("armor", TF_PAINTED_ARMOR),
+    ("armour", TF_PAINTED_ARMOR),
+    ("ash", TF_DIRT_SAND),
+    ("asphalt", TF_CONCRETE),
+    ("atruss", TF_BARE_METAL),
+    ("awall", TF_CONCRETE),
+    ("bags", TF_CLOTH),
+    ("banner", TF_CLOTH),
+    ("banners", TF_CLOTH),
+    ("barb", TF_BARE_METAL),
+    ("bark", TF_WOOD),
+    ("barrel", TF_BARE_METAL),
+    ("barrels", TF_BARE_METAL),
+    ("bars", TF_BARE_METAL),
+    ("beam", TF_WOOD),
+    ("beams", TF_WOOD),
+    ("bedlinen", TF_CLOTH),
+    ("bedlinenpillow", TF_CLOTH),
+    ("bench", TF_WOOD),
+    ("bigblock", TF_ROUGH_STONE),
+    ("bigpuddle", TF_PUDDLE | TF_DIRT_SAND),
+    ("bigrock", TF_ROUGH_STONE),
+    ("blitz", TF_PAINTED_ARMOR),
+    ("block", TF_ROUGH_STONE),
+    ("board", TF_WOOD),
+    ("boards", TF_WOOD),
+    ("boots", TF_CLOTH),
+    ("borderroad", TF_DIRT_SAND),
+    ("boulder", TF_ROUGH_STONE),
+    ("branch", TF_GRASS),
+    ("branches", TF_GRASS),
+    ("brass", TF_CHROME),
+    ("brick", TF_ROUGH_STONE),
+    ("bricks", TF_ROUGH_STONE),
+    ("bricktrim", TF_ROUGH_STONE),
+    ("bronze", TF_CHROME),
+    ("bulb", TF_EMISSIVE),
+    ("bulbs", TF_EMISSIVE),
+    ("bunker", TF_CONCRETE),
+    ("bunkertrim", TF_CONCRETE),
+    ("bunkerwall", TF_CONCRETE),
+    ("bush", TF_GRASS),
+    ("bushes", TF_GRASS),
+    ("cable", TF_BARE_METAL),
+    ("cables", TF_BARE_METAL),
+    ("canvas", TF_CLOTH),
+    ("carpet", TF_CLOTH),
+    ("castle", TF_ROUGH_STONE),
+    ("cathedral", TF_ROUGH_STONE),
+    ("cathedrale", TF_ROUGH_STONE),
+    ("ceiling", TF_CONCRETE),
+    ("cement", TF_CONCRETE),
+    ("chain", TF_BARE_METAL),
+    ("chains", TF_BARE_METAL),
+    ("chair", TF_WOOD),
+    ("chrome", TF_CHROME),
+    ("churchill", TF_PAINTED_ARMOR),
+    ("chwood", TF_WOOD),
+    ("cinder", TF_DIRT_SAND),
+    ("cliff", TF_ROUGH_STONE),
+    ("cloth", TF_CLOTH),
+    ("coal", TF_DIRT_SAND),
+    ("cobble", TF_ROUGH_STONE),
+    ("cobblestone", TF_ROUGH_STONE),
+    ("column", TF_ROUGH_STONE),
+    ("concrete", TF_CONCRETE),
+    ("copper", TF_CHROME),
+    ("crate", TF_WOOD),
+    ("crates", TF_WOOD),
+    ("ctrim", TF_CONCRETE),
+    ("curb", TF_CONCRETE),
+    ("curtain", TF_CLOTH),
+    ("curtains", TF_CLOTH),
+    ("cwood", TF_WOOD),
+    ("damp", TF_WET),
+    ("debri", TF_DIRT_SAND),
+    ("debris", TF_DIRT_SAND),
+    ("desk", TF_WOOD),
+    ("dirt", TF_DIRT_SAND),
+    ("door", TF_WOOD),
+    ("doors", TF_WOOD),
+    ("duct", TF_BARE_METAL),
+    ("ducts", TF_BARE_METAL),
+    ("dust", TF_DIRT_SAND),
+    ("dusty", TF_DIRT_SAND),
+    ("earth", TF_DIRT_SAND),
+    ("fabric", TF_CLOTH),
+    ("fern", TF_GRASS),
+    ("ferns", TF_GRASS),
+    ("fire", TF_EMISSIVE),
+    ("flag", TF_CLOTH),
+    ("flags", TF_CLOTH),
+    ("flagstone", TF_ROUGH_STONE),
+    ("flame", TF_EMISSIVE),
+    ("flames", TF_EMISSIVE),
+    ("floor", TF_CONCRETE),
+    ("floorboard", TF_WOOD),
+    ("foliage", TF_GRASS),
+    ("frost", TF_ICE),
+    ("generator", TF_BARE_METAL),
+    ("girder", TF_BARE_METAL),
+    ("girders", TF_BARE_METAL),
+    ("glacier", TF_ICE),
+    ("glass", TF_GLASS),
+    ("glow", TF_EMISSIVE),
+    ("gold", TF_CHROME),
+    ("granite", TF_ROUGH_STONE),
+    ("grass", TF_GRASS),
+    ("grassfoliage", TF_GRASS),
+    ("grate", TF_BARE_METAL),
+    ("grates", TF_BARE_METAL),
+    ("grave", TF_ROUGH_STONE),
+    ("gravel", TF_DIRT_SAND),
+    ("graveyard", TF_ROUGH_STONE),
+    ("grill", TF_BARE_METAL),
+    ("grille", TF_BARE_METAL),
+    ("ground", TF_GENERIC_TERRAIN),
+    ("guardh", TF_CONCRETE),
+    ("guardrail", TF_BARE_METAL),
+    ("guardrails", TF_BARE_METAL),
+    ("halftrack", TF_PAINTED_ARMOR),
+    ("handrail", TF_BARE_METAL),
+    ("handrails", TF_BARE_METAL),
+    ("hedge", TF_GRASS),
+    ("hedges", TF_GRASS),
+    ("ice", TF_ICE_NON_WATER | TF_ICE),
+    ("icelake", TF_ICE_NON_WATER | TF_ICE),
+    ("icicle", TF_ICE_NON_WATER | TF_ICE),
+    ("iron", TF_BARE_METAL),
+    ("ivy", TF_GRASS),
+    ("jagdpanther", TF_PAINTED_ARMOR),
+    ("lake", TF_WATER),
+    ("lamp", TF_EMISSIVE),
+    ("lamps", TF_EMISSIVE),
+    ("lava", TF_LAVA),
+    ("leaf", TF_GRASS),
+    ("leaves", TF_GRASS),
+    ("linen", TF_CLOTH),
+    ("lmterrain", TF_GENERIC_TERRAIN),
+    ("log", TF_WOOD),
+    ("logs", TF_WOOD),
+    ("machine", TF_BARE_METAL),
+    ("magma", TF_LAVA),
+    ("marble", TF_CONCRETE),
+    ("marblefloor", TF_CONCRETE),
+    ("masonry", TF_ROUGH_STONE),
+    ("mdoor", TF_BARE_METAL),
+    ("menhir", TF_ROUGH_STONE),
+    ("metal", TF_BARE_METAL),
+    ("metaltrim", TF_BARE_METAL),
+    ("minemetal", TF_BARE_METAL),
+    ("mirror", TF_CHROME),
+    ("mortar", TF_CONCRETE),
+    ("moss", TF_GRASS),
+    ("mud", TF_DIRT_SAND),
+    ("muddy", TF_DIRT_SAND),
+    ("mxdebri", TF_DIRT_SAND),
+    ("mxrock", TF_ROUGH_STONE),
+    ("mxsnow", TF_SNOW),
+    ("neon", TF_EMISSIVE),
+    ("ocean", TF_WATER),
+    ("pallet", TF_WOOD),
+    ("panel", TF_CONCRETE),
+    ("panzer", TF_PAINTED_ARMOR),
+    ("path", TF_DIRT_SAND),
+    ("pavement", TF_ROUGH_STONE),
+    ("pillar", TF_ROUGH_STONE),
+    ("pillow", TF_CLOTH),
+    ("pine", TF_GRASS),
+    ("pipe", TF_BARE_METAL),
+    ("pipes", TF_BARE_METAL),
+    ("plank", TF_WOOD),
+    ("planks", TF_WOOD),
+    ("plant", TF_GRASS),
+    ("plants", TF_GRASS),
+    ("plaster", TF_CONCRETE),
+    ("polish", TF_CHROME),
+    ("polished", TF_CHROME),
+    ("pond", TF_WATER),
+    ("puddle", TF_PUDDLE | TF_DIRT_SAND),
+    ("quarry", TF_ROUGH_STONE),
+    ("rafter", TF_WOOD),
+    ("rail", TF_BARE_METAL),
+    ("railing", TF_BARE_METAL),
+    ("railings", TF_BARE_METAL),
+    ("rails", TF_BARE_METAL),
+    ("river", TF_WATER),
+    ("riverbed", TF_ICE_NON_WATER | TF_DIRT_SAND),
+    ("rivet", TF_BARE_METAL),
+    ("rivets", TF_BARE_METAL),
+    ("road", TF_DIRT_SAND),
+    ("rock", TF_ROUGH_STONE),
+    ("roof", TF_CONCRETE),
+    ("roughbrick", TF_ROUGH_STONE),
+    ("rubble", TF_DIRT_SAND),
+    ("rug", TF_CLOTH),
+    ("rugs", TF_CLOTH),
+    ("ruin", TF_ROUGH_STONE),
+    ("ruins", TF_ROUGH_STONE),
+    ("sand", TF_DIRT_SAND),
+    ("sandbag", TF_CLOTH),
+    ("sandbags", TF_CLOTH),
+    ("sandstone", TF_ROUGH_STONE),
+    ("sandy", TF_DIRT_SAND),
+    ("sandygrass", TF_DIRT_SAND),
+    ("sdkfz", TF_PAINTED_ARMOR),
+    ("sea", TF_WATER),
+    ("seawall", TF_CONCRETE),
+    ("sherman", TF_PAINTED_ARMOR),
+    ("shine", TF_CHROME),
+    ("shiny", TF_CHROME),
+    ("shrub", TF_GRASS),
+    ("shrubs", TF_GRASS),
+    ("shudder", TF_WOOD),
+    ("shutter", TF_WOOD),
+    ("silver", TF_CHROME),
+    ("slate", TF_ROUGH_STONE),
+    ("slick", TF_WET),
+    ("slime", TF_SLIME),
+    ("snow", TF_SNOW),
+    ("snowdetail", TF_SNOW),
+    ("snowdrift", TF_SNOW),
+    ("snowfade", TF_SNOW),
+    ("snowy", TF_SNOW),
+    ("soil", TF_DIRT_SAND),
+    ("stairs", TF_CONCRETE),
+    ("steel", TF_BARE_METAL),
+    ("steelplate", TF_BARE_METAL),
+    ("step", TF_CONCRETE),
+    ("steps", TF_CONCRETE),
+    ("stone", TF_ROUGH_STONE),
+    ("stucco", TF_CONCRETE),
+    ("table", TF_WOOD),
+    ("tankhull", TF_PAINTED_ARMOR),
+    ("tapestry", TF_CLOTH),
+    ("tarmac", TF_CONCRETE),
+    ("tarp", TF_CLOTH),
+    ("tarpaulin", TF_CLOTH),
+    ("tent", TF_CLOTH),
+    ("tents", TF_CLOTH),
+    ("terrain", TF_GENERIC_TERRAIN),
+    ("tile", TF_CONCRETE),
+    ("tiles", TF_CONCRETE),
+    ("timber", TF_WOOD),
+    ("tinfx", TF_CHROME),
+    ("tobruk", TF_CONCRETE),
+    ("trail", TF_DIRT_SAND),
+    ("tree", TF_GRASS),
+    ("trees", TF_GRASS),
+    ("trim", TF_CONCRETE),
+    ("trunck", TF_WOOD),
+    ("trunk", TF_WOOD),
+    ("truss", TF_BARE_METAL),
+    ("turret", TF_PAINTED_ARMOR),
+    ("uniform", TF_CLOTH),
+    ("vent", TF_BARE_METAL),
+    ("vents", TF_BARE_METAL),
+    ("vine", TF_GRASS),
+    ("vines", TF_GRASS),
+    ("wall", TF_CONCRETE),
+    ("walltest", TF_CONCRETE),
+    ("water", TF_WATER),
+    ("weapon", TF_PAINTED_ARMOR),
+    ("weapons", TF_PAINTED_ARMOR),
+    ("weed", TF_GRASS),
+    ("weeds", TF_GRASS),
+    ("wet", TF_WET),
+    ("wetcobble", TF_WET),
+    ("wetroad", TF_WET),
+    ("wetstone", TF_WET),
+    ("window", TF_GLASS),
+    ("windows", TF_GLASS),
+    ("windshield", TF_GLASS),
+    ("wire", TF_BARE_METAL),
+    ("wood", TF_WOOD),
+    ("wooden", TF_WOOD),
+    ("xconcrete", TF_CONCRETE),
+    ("xfloor", TF_CONCRETE),
+    ("xmetal", TF_BARE_METAL),
+    ("xpanel", TF_CONCRETE),
+    ("xtrim", TF_CONCRETE),
 ];
 
-const PAINTED_ARMOR_TOKENS: &[&str] = &[
-    "churchill",
-    "jagdpanther",
-    "panzer",
-    "sherman",
-    "blitz",
-    "halftrack",
-    "sdkfz",
-    "armor",
-    "armour",
-    "tankhull",
-    "turret",
-    "weapon",
-    "weapons",
-];
+/// Bitmask of keyword groups matched across a shader's filename stem and primary diffuse stem,
+/// scanned once per shader using a small stack buffer.
+#[derive(Clone, Copy, Default)]
+struct StemTokens(u32);
 
-const BARE_METAL_TOKENS: &[&str] = &[
-    "metal",
-    "ametal",
-    "xmetal",
-    "minemetal",
-    "metaltrim",
-    "steel",
-    "steelplate",
-    "iron",
-    "alu",
-    "aluminum",
-    "aluminium",
-    "pipe",
-    "pipes",
-    "grate",
-    "grates",
-    "girder",
-    "girders",
-    "rail",
-    "rails",
-    "railing",
-    "railings",
-    "guardrail",
-    "guardrails",
-    "handrail",
-    "handrails",
-    "barrel",
-    "barrels",
-    "truss",
-    "atruss",
-    "duct",
-    "ducts",
-    "vent",
-    "vents",
-    "bars",
-    "barb",
-    "wire",
-    "chain",
-    "chains",
-    "cable",
-    "cables",
-    "grille",
-    "grill",
-    "rivet",
-    "rivets",
-    "mdoor",
-    "machine",
-    "generator",
-];
+impl StemTokens {
+    fn from_stems(shader_stem: &str, diffuse_stem: Option<&str>) -> Self {
+        let mut flags = 0u32;
+        Self::scan(shader_stem, &mut flags);
+        if let Some(stem) = diffuse_stem.filter(|&s| s != shader_stem) {
+            Self::scan(stem, &mut flags);
+        }
+        Self(flags)
+    }
 
-const ICE_TOKENS: &[&str] = &["ice", "icelake", "icicle", "glacier", "frost"];
+    #[inline]
+    const fn has(self, flag: u32) -> bool {
+        (self.0 & flag) != 0
+    }
 
-const SNOW_TOKENS: &[&str] = &[
-    "snow",
-    "mxsnow",
-    "snowy",
-    "snowdetail",
-    "snowdrift",
-    "snowfade",
-];
-
-const WOOD_TOKENS: &[&str] = &[
-    "wood",
-    "cwood",
-    "chwood",
-    "wooden",
-    "plank",
-    "planks",
-    "crate",
-    "crates",
-    "timber",
-    "board",
-    "boards",
-    "log",
-    "logs",
-    "bark",
-    "trunk",
-    "trunck",
-    "shutter",
-    "shudder",
-    "desk",
-    "table",
-    "chair",
-    "bench",
-    "door",
-    "doors",
-    "beam",
-    "beams",
-    "rafter",
-    "pallet",
-    "floorboard",
-];
-
-const GRASS_TOKENS: &[&str] = &[
-    "grass",
-    "grassfoliage",
-    "foliage",
-    "leaf",
-    "leaves",
-    "tree",
-    "trees",
-    "bush",
-    "bushes",
-    "hedge",
-    "hedges",
-    "fern",
-    "ferns",
-    "vine",
-    "vines",
-    "moss",
-    "ivy",
-    "pine",
-    "shrub",
-    "shrubs",
-    "weed",
-    "weeds",
-    "plant",
-    "plants",
-    "branch",
-    "branches",
-];
-
-const CLOTH_TOKENS: &[&str] = &[
-    "carpet",
-    "cloth",
-    "fabric",
-    "flag",
-    "flags",
-    "banner",
-    "banners",
-    "rug",
-    "rugs",
-    "canvas",
-    "tent",
-    "tents",
-    "linen",
-    "bedlinen",
-    "bedlinenpillow",
-    "pillow",
-    "curtain",
-    "curtains",
-    "tarp",
-    "tarpaulin",
-    "sandbag",
-    "sandbags",
-    "bags",
-    "uniform",
-    "boots",
-    "tapestry",
-];
-
-const WET_TOKENS: &[&str] = &["wet", "wetstone", "wetcobble", "wetroad", "damp", "slick"];
-
-const ROUGH_STONE_TOKENS: &[&str] = &[
-    "rock",
-    "bigrock",
-    "mxrock",
-    "stone",
-    "cobble",
-    "cobblestone",
-    "brick",
-    "bricks",
-    "roughbrick",
-    "bricktrim",
-    "boulder",
-    "cliff",
-    "granite",
-    "slate",
-    "sandstone",
-    "quarry",
-    "masonry",
-    "castle",
-    "cathedrale",
-    "cathedral",
-    "grave",
-    "graveyard",
-    "menhir",
-    "ruin",
-    "ruins",
-    "column",
-    "pillar",
-    "pavement",
-    "flagstone",
-    "block",
-    "bigblock",
-];
-
-const CONCRETE_TOKENS: &[&str] = &[
-    "concrete",
-    "xconcrete",
-    "bunker",
-    "bunkerwall",
-    "bunkertrim",
-    "cement",
-    "plaster",
-    "stucco",
-    "mortar",
-    "asphalt",
-    "tarmac",
-    "tile",
-    "tiles",
-    "marble",
-    "marblefloor",
-    "roof",
-    "wall",
-    "awall",
-    "walltest",
-    "floor",
-    "afloor",
-    "xfloor",
-    "trim",
-    "ctrim",
-    "xtrim",
-    "ceiling",
-    "step",
-    "steps",
-    "stairs",
-    "curb",
-    "seawall",
-    "tobruk",
-    "guardh",
-    "panel",
-    "xpanel",
-];
-
-const DIRT_SAND_TOKENS: &[&str] = &[
-    "gravel",
-    "rubble",
-    "dirt",
-    "sand",
-    "sandy",
-    "sandygrass",
-    "mud",
-    "muddy",
-    "earth",
-    "soil",
-    "debri",
-    "debris",
-    "mxdebri",
-    "dust",
-    "dusty",
-    "path",
-    "trail",
-    "road",
-    "borderroad",
-    "puddle",
-    "bigpuddle",
-    "coal",
-    "ash",
-    "cinder",
-    "riverbed",
-];
-
-const GENERIC_TERRAIN_TOKENS: &[&str] = &["terrain", "lmterrain", "ground"];
+    /// Splits `stem` into maximal ASCII alphabetic runs, lowercases each candidate on the stack,
+    /// and ORs its matched keyword flags into `flags`.
+    fn scan(stem: &str, flags: &mut u32) {
+        let bytes = stem.as_bytes();
+        let mut i = 0;
+        let mut buf = [0u8; MAX_KEYWORD_LEN];
+        while i < bytes.len() {
+            while i < bytes.len() && !bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            let len = i - start;
+            if len == 0 || len > MAX_KEYWORD_LEN {
+                continue;
+            }
+            for (dst, &src) in buf[..len].iter_mut().zip(&bytes[start..i]) {
+                *dst = src.to_ascii_lowercase();
+            }
+            if let Ok(tok) = std::str::from_utf8(&buf[..len])
+                && let Ok(idx) = KEYWORD_FLAGS.binary_search_by_key(&tok, |&(kw, _)| kw)
+            {
+                *flags |= KEYWORD_FLAGS[idx].1;
+            }
+        }
+    }
+}
 
 fn classify_from_stem_tokens(
-    shader_stem: &str,
-    diffuse_stem: Option<&str>,
+    tokens: StemTokens,
     has_env_map: bool,
     envmap_under_diffuse_coat: bool,
 ) -> Option<MaterialClass> {
-    if matches_any_stem_token(shader_stem, diffuse_stem, PAINTED_ARMOR_TOKENS) {
+    if tokens.has(TF_PAINTED_ARMOR) {
         return Some(MaterialClass::PaintedArmor);
     }
-    if matches_any_stem_token(shader_stem, diffuse_stem, CHROME_TOKENS) {
+    if tokens.has(TF_CHROME) {
         return Some(MaterialClass::Chrome);
     }
-    if matches_any_stem_token(shader_stem, diffuse_stem, BARE_METAL_TOKENS) {
+    if tokens.has(TF_BARE_METAL) {
         return Some(if has_env_map && !envmap_under_diffuse_coat {
             MaterialClass::Chrome
         } else {
             MaterialClass::BareMetal
         });
     }
-    if matches_any_stem_token(shader_stem, diffuse_stem, ICE_TOKENS) {
+    if tokens.has(TF_ICE) {
         return Some(MaterialClass::Ice);
     }
-    if matches_any_stem_token(shader_stem, diffuse_stem, SNOW_TOKENS) {
+    if tokens.has(TF_SNOW) {
         return Some(MaterialClass::Snow);
     }
-    if matches_any_stem_token(shader_stem, diffuse_stem, WET_TOKENS) {
+    if tokens.has(TF_WET) {
         return Some(MaterialClass::WetStone);
     }
-    if matches_any_stem_token(shader_stem, diffuse_stem, WOOD_TOKENS) {
+    if tokens.has(TF_WOOD) {
         return Some(MaterialClass::DryWood);
     }
-    if matches_any_stem_token(shader_stem, diffuse_stem, GRASS_TOKENS) {
+    if tokens.has(TF_GRASS) {
         return Some(MaterialClass::GrassFoliage);
     }
-    if matches_any_stem_token(shader_stem, diffuse_stem, CLOTH_TOKENS) {
+    if tokens.has(TF_CLOTH) {
         return Some(MaterialClass::Cloth);
     }
-    if matches_any_stem_token(shader_stem, diffuse_stem, DIRT_SAND_TOKENS) {
+    if tokens.has(TF_DIRT_SAND) {
         return Some(MaterialClass::DirtSand);
     }
-    if matches_any_stem_token(shader_stem, diffuse_stem, ROUGH_STONE_TOKENS) {
+    if tokens.has(TF_ROUGH_STONE) {
         return Some(MaterialClass::RoughStone);
     }
-    if matches_any_stem_token(shader_stem, diffuse_stem, CONCRETE_TOKENS) {
+    if tokens.has(TF_CONCRETE) {
         return Some(MaterialClass::WeatheredConcrete);
     }
-    if matches_any_stem_token(shader_stem, diffuse_stem, GENERIC_TERRAIN_TOKENS) {
+    if tokens.has(TF_GENERIC_TERRAIN) {
         return Some(MaterialClass::DirtSand);
     }
     None
@@ -896,23 +948,6 @@ fn filename_stem(path: &str) -> &str {
     }
 }
 
-/// Returns `true` if any alphabetic token in `stem` (split on `/`, `\`, `_`, `-`, digits, and
-/// punctuation) matches one of `keywords` case-insensitively.
-fn stem_has_any_token(stem: &str, keywords: &[&str]) -> bool {
-    stem.split(|c: char| !c.is_ascii_alphabetic())
-        .filter(|tok| !tok.is_empty())
-        .any(|tok| keywords.iter().any(|kw| tok.eq_ignore_ascii_case(kw)))
-}
-
-fn matches_any_stem_token(
-    shader_stem: &str,
-    diffuse_stem: Option<&str>,
-    keywords: &[&str],
-) -> bool {
-    stem_has_any_token(shader_stem, keywords)
-        || diffuse_stem.is_some_and(|stem| stem_has_any_token(stem, keywords))
-}
-
 /// Returns `true` if any non-final directory segment of `path` matches one of `segments`
 /// case-insensitively.
 fn has_dir_segment(path: &str, segments: &[&str]) -> bool {
@@ -929,20 +964,64 @@ fn has_dir_segment(path: &str, segments: &[&str]) -> bool {
     false
 }
 
-/// Case-insensitive forward-slash prefix match against a curated path table, checking the shader
-/// name first and then the primary diffuse texture path.
-fn lookup_prefix_table(
-    shader_name: &str,
-    diffuse_path: Option<&str>,
-    table: &[(&str, MaterialClass)],
-) -> Option<MaterialClass> {
+/// Case-insensitive forward-slash prefix match against [`STOCK_PRIORITY_PREFIXES`], checking the
+/// shader name first and then the primary diffuse texture path.
+fn lookup_priority_prefix(shader_name: &str, diffuse_path: Option<&str>) -> Option<MaterialClass> {
     let find = |path: &str| {
         let trimmed = path.trim_start_matches(['/', '\\']);
-        table
+        if !starts_with_path_ci(trimmed, "models/") {
+            return None;
+        }
+        STOCK_PRIORITY_PREFIXES
             .iter()
             .find_map(|&(prefix, class)| starts_with_path_ci(trimmed, prefix).then_some(class))
     };
-    find(shader_name).or_else(|| diffuse_path.and_then(find))
+    find(shader_name).or_else(|| diffuse_path.filter(|&p| p != shader_name).and_then(find))
+}
+
+/// Case-insensitive forward-slash two-segment directory lookup against sorted
+/// [`STOCK_DIR_FAMILIES`], checking the shader name first and then the primary diffuse texture
+/// path.
+fn lookup_dir_family(shader_name: &str, diffuse_path: Option<&str>) -> Option<MaterialClass> {
+    let find = |path: &str| {
+        let mut buf = [0u8; MAX_DIR_FAMILY_PREFIX_LEN];
+        let prefix = two_segment_prefix(path, &mut buf)?;
+        STOCK_DIR_FAMILIES
+            .binary_search_by_key(&prefix, |&(p, _)| p)
+            .ok()
+            .map(|idx| STOCK_DIR_FAMILIES[idx].1)
+    };
+    find(shader_name).or_else(|| diffuse_path.filter(|&p| p != shader_name).and_then(find))
+}
+
+/// Normalizes the leading two path segments (including the trailing `/`, e.g.
+/// `"textures/bunker_sd/"`) into `buf` in ASCII lowercase with forward slashes.
+fn two_segment_prefix<'a>(
+    path: &str,
+    buf: &'a mut [u8; MAX_DIR_FAMILY_PREFIX_LEN],
+) -> Option<&'a str> {
+    let trimmed = path.trim_start_matches(['/', '\\']).as_bytes();
+    let mut slashes = 0u8;
+    let mut len = 0usize;
+    for &b in trimmed {
+        if len >= buf.len() || !b.is_ascii() {
+            return None;
+        }
+        let norm = if b == b'\\' {
+            b'/'
+        } else {
+            b.to_ascii_lowercase()
+        };
+        buf[len] = norm;
+        len += 1;
+        if norm == b'/' {
+            slashes += 1;
+            if slashes == 2 {
+                return std::str::from_utf8(&buf[..len]).ok();
+            }
+        }
+    }
+    None
 }
 
 fn starts_with_path_ci(path: &str, prefix: &str) -> bool {
@@ -955,4 +1034,54 @@ fn starts_with_path_ci(path: &str, prefix: &str) -> bool {
         let norm_a = if a == b'\\' { b'/' } else { a };
         norm_a.eq_ignore_ascii_case(&b)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_search_tables_are_strictly_sorted_and_bounded() {
+        for pair in KEYWORD_FLAGS.windows(2) {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "KEYWORD_FLAGS out of order: {:?} >= {:?}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+        for &(kw, flags) in KEYWORD_FLAGS {
+            assert!(
+                kw.len() <= MAX_KEYWORD_LEN,
+                "keyword {kw:?} exceeds MAX_KEYWORD_LEN"
+            );
+            assert!(
+                kw.bytes().all(|b| b.is_ascii_lowercase()),
+                "keyword {kw:?} must be ASCII lowercase"
+            );
+            assert_ne!(flags, 0, "keyword {kw:?} must set at least one flag");
+        }
+
+        for pair in STOCK_DIR_FAMILIES.windows(2) {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "STOCK_DIR_FAMILIES out of order: {:?} >= {:?}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+        for &(prefix, _) in STOCK_DIR_FAMILIES {
+            assert!(
+                prefix.len() <= MAX_DIR_FAMILY_PREFIX_LEN,
+                "prefix {prefix:?} exceeds MAX_DIR_FAMILY_PREFIX_LEN"
+            );
+            assert_eq!(
+                prefix.bytes().filter(|&b| b == b'/').count(),
+                2,
+                "prefix {prefix:?} must have exactly two segments"
+            );
+            assert!(prefix.ends_with('/'));
+            assert!(prefix.is_ascii());
+        }
+    }
 }

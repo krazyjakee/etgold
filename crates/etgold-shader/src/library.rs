@@ -77,6 +77,15 @@ impl ShaderLibrary {
         }
     }
 
+    /// Creates an empty [`ShaderLibrary`] with pre-allocated capacity for at least `capacity`
+    /// shader definitions.
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            shaders: HashMap::with_capacity(capacity),
+        }
+    }
+
     /// Loads and parses all `scripts/*.shader` files from a mounted [`Vfs`].
     ///
     /// Shader name collisions resolve like ET:Legacy (see [`Self::from_scripts_in_search_order`]).
@@ -84,6 +93,11 @@ impl ShaderLibrary {
     /// directives are deduplicated across all loaded scripts with a single `tracing::warn!`.
     #[must_use]
     pub fn load_from_vfs(vfs: &Vfs) -> Self {
+        // Stock `pak0.pk3` ships ~105 `scripts/*.shader` files (~20 shaders each on average);
+        // pre-sizing avoids repeated `HashMap` rehashes while capping against adversarial VFSes.
+        const ESTIMATED_SHADERS_PER_SCRIPT: usize = 24;
+        const MAX_PREALLOC_SHADERS: usize = 16_384;
+
         let script_paths = match vfs.list_files_in_search_order("scripts", Some("shader")) {
             Ok(paths) => paths,
             Err(err) => {
@@ -92,7 +106,11 @@ impl ShaderLibrary {
             }
         };
 
-        let mut library = Self::new();
+        let estimated = script_paths
+            .len()
+            .saturating_mul(ESTIMATED_SHADERS_PER_SCRIPT)
+            .min(MAX_PREALLOC_SHADERS);
+        let mut library = Self::with_capacity(estimated);
         let mut warned = HashSet::new();
         // Process scripts in reverse search order (matching `from_scripts_in_search_order`),
         // reading and parsing one file at a time so each source buffer is dropped immediately.
@@ -129,8 +147,12 @@ impl ShaderLibrary {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
+        const MAX_PREALLOC_SHADERS: usize = 16_384;
+
         let scripts: Vec<S> = scripts.into_iter().collect();
-        let mut library = Self::new();
+        let total_bytes: usize = scripts.iter().map(|s| s.as_ref().len()).sum();
+        let estimated = (total_bytes / 256).min(MAX_PREALLOC_SHADERS);
+        let mut library = Self::with_capacity(estimated);
         let mut warned = HashSet::new();
         for source in scripts.iter().rev() {
             for shader in parse_shader_script_for_library(source.as_ref(), &mut warned) {

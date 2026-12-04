@@ -316,43 +316,73 @@ pub fn projection_shadow_deform(
     }
 }
 
+const fn build_noise_perm() -> [u8; 256] {
+    let mut table = [0u8; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        // `s_noise_perm[i & 255]`: a value in `0..=255`.
+        let h = crate::ir::smooth_value_noise_1d_hash(i as i64);
+        table[i] = (((h + 1.0) * 127.5) as i64 & 255) as u8;
+        i += 1;
+    }
+    table
+}
+
+const fn build_noise_vals() -> [f32; 256] {
+    let mut table = [0.0_f32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        table[i] = crate::ir::smooth_value_noise_1d_hash(i as i64 + 4096);
+        i += 1;
+    }
+    table
+}
+
+const NOISE_PERM: [u8; 256] = build_noise_perm();
+const NOISE_VALS: [f32; 256] = build_noise_vals();
+
 /// Deterministic 4D lattice value noise in `[-1, 1]` with the structure of ET:Legacy
 /// `R_NoiseGet4f` (256-entry value table indexed through a permutation, quadrilinear blend).
 /// The reference tables come from the C library `rand()`, so the exact values are
 /// platform-specific; a fixed hash stands in for them.
 #[must_use]
 pub fn noise_4d(x: f32, y: f32, z: f32, t: f32) -> f32 {
-    fn perm(i: i64) -> i64 {
-        // `s_noise_perm[i & 255]`: a value in `0..=255`.
-        let h = crate::ir::smooth_value_noise_1d_hash(i & 255);
-        ((h + 1.0) * 127.5) as i64 & 255
-    }
-    fn value(ix: i64, iy: i64, iz: i64, it: i64) -> f32 {
-        let index = perm(ix + perm(iy + perm(iz + perm(it))));
-        crate::ir::smooth_value_noise_1d_hash(index + 4096)
-    }
     let (fx, fy, fz, ft) = (x.floor(), y.floor(), z.floor(), t.floor());
     if !(fx.is_finite() && fy.is_finite() && fz.is_finite() && ft.is_finite()) {
         return 0.0;
     }
-    let (ix, iy, iz, it) = (fx as i64, fy as i64, fz as i64, ft as i64);
+    let ix0 = (fx as i64 as usize) & 255;
+    let iy0 = (fy as i64 as usize) & 255;
+    let iz0 = (fz as i64 as usize) & 255;
+    let it0 = (ft as i64 as usize) & 255;
+    let ix1 = (ix0 + 1) & 255;
+    let iy1 = (iy0 + 1) & 255;
+    let iz1 = (iz0 + 1) & 255;
+    let it1 = (it0 + 1) & 255;
+
     let (dx, dy, dz, dt) = (x - fx, y - fy, z - fz, t - ft);
     let lerp = |a: f32, b: f32, f: f32| a + (b - a) * f;
+    let val = |ix: usize, piy: usize| NOISE_VALS[NOISE_PERM[(ix + piy) & 255] as usize];
+
+    let pits = [NOISE_PERM[it0] as usize, NOISE_PERM[it1] as usize];
     let mut layer = [0.0_f32; 2];
-    for (i, slot) in layer.iter_mut().enumerate() {
-        let it = it + i as i64;
+    for (slot, pit) in layer.iter_mut().zip(pits) {
+        let piz0 = NOISE_PERM[(iz0 + pit) & 255] as usize;
+        let piz1 = NOISE_PERM[(iz1 + pit) & 255] as usize;
+
+        let piy00 = NOISE_PERM[(iy0 + piz0) & 255] as usize;
+        let piy10 = NOISE_PERM[(iy1 + piz0) & 255] as usize;
         let front = lerp(
-            lerp(value(ix, iy, iz, it), value(ix + 1, iy, iz, it), dx),
-            lerp(value(ix, iy + 1, iz, it), value(ix + 1, iy + 1, iz, it), dx),
+            lerp(val(ix0, piy00), val(ix1, piy00), dx),
+            lerp(val(ix0, piy10), val(ix1, piy10), dx),
             dy,
         );
+
+        let piy01 = NOISE_PERM[(iy0 + piz1) & 255] as usize;
+        let piy11 = NOISE_PERM[(iy1 + piz1) & 255] as usize;
         let back = lerp(
-            lerp(value(ix, iy, iz + 1, it), value(ix + 1, iy, iz + 1, it), dx),
-            lerp(
-                value(ix, iy + 1, iz + 1, it),
-                value(ix + 1, iy + 1, iz + 1, it),
-                dx,
-            ),
+            lerp(val(ix0, piy01), val(ix1, piy01), dx),
+            lerp(val(ix0, piy11), val(ix1, piy11), dx),
             dy,
         );
         *slot = lerp(front, back, dz);
