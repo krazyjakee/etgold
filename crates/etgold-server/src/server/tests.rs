@@ -3134,7 +3134,7 @@ fn world_bounds_tracker_warns_and_kills_oob_player_in_dedicated_server() {
 #[test]
 fn bots_addbot_kickbots_status_debug_and_oob_reporting() {
     let mut server = DedicatedServer::bind(test_server_config()).expect("bind server");
-    let desc = MapDescriptor::classic("bot_oasis");
+    let desc = MapDescriptor::native_world("bot_oasis");
     server
         .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
         .expect("load map");
@@ -3195,7 +3195,7 @@ fn bots_addbot_kickbots_status_debug_and_oob_reporting() {
 }
 
 #[test]
-fn bots_sleep_when_empty_and_tick_usercmds_on_classic_map() {
+fn bots_sleep_when_empty_and_tick_usercmds_on_native_objective_map() {
     use etgold_bsp::EGW_FORMAT_VERSION;
 
     let entity_lump = concat!(
@@ -3207,7 +3207,7 @@ fn bots_sleep_when_empty_and_tick_usercmds_on_classic_map() {
     );
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
-        name: "classic_bot_arena".to_owned(),
+        name: "native_objective_bot_arena".to_owned(),
         world_mins: [-2048.0, -2048.0, -64.0],
         world_maxs: [2048.0, 2048.0, 512.0],
         navmesh_path: None,
@@ -3231,18 +3231,18 @@ fn bots_sleep_when_empty_and_tick_usercmds_on_classic_map() {
     let world = EgwCollisionWorld::from_manifest(&manifest, Vec::new());
 
     let mut server = DedicatedServer::bind(test_server_config()).expect("bind server");
-    let desc = MapDescriptor::classic("classic_bot_arena");
+    let desc = MapDescriptor::native_world("native_objective_bot_arena");
     server
         .load_map_with_world(&desc, Box::new(world))
-        .expect("load classic map");
+        .expect("load native objective map");
 
-    // Classic W:ET goal auto-discovery hooks into non-Territory map load (#162).
+    // Non-Territory Native objective maps still hook into goal auto-discovery (#162).
     let goals = server
         .bot_runtime()
         .classic_goals
         .as_ref()
-        .expect("classic goals discovered on classic map");
-    assert!(!goals.goals.is_empty(), "expected discovered classic goals");
+        .expect("objective goals discovered on non-territory Native map");
+    assert!(!goals.goals.is_empty(), "expected discovered objective goals");
 
     let mut now = Instant::now();
     let _ = server.execute_console_command("addbot axis soldier", now);
@@ -3285,7 +3285,7 @@ fn bots_yield_slot_for_joining_human_when_server_is_full() {
     let mut cfg = test_server_config();
     cfg.max_clients = 2;
     let mut server = DedicatedServer::bind(cfg).expect("bind server");
-    let mut desc = MapDescriptor::classic("full_bot_yield");
+    let mut desc = MapDescriptor::native_world("full_bot_yield");
     desc.max_clients = 2;
     server
         .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
@@ -3299,6 +3299,10 @@ fn bots_yield_slot_for_joining_human_when_server_is_full() {
 
     // Connecting human on a full bot server evicts a bot instead of being rejected (#156).
     let mut client_cfg = NetClientConfig::default();
+    client_cfg
+        .userinfo
+        .set(ETGOLD_USERINFO_KEY, &native_etgold_userinfo())
+        .unwrap();
     client_cfg.userinfo.set("name", "HumanHero").unwrap();
     let mut client = NetClient::bind_ephemeral(client_cfg).expect("client");
     client.connect(server.local_addr()).expect("connect");
@@ -3314,6 +3318,92 @@ fn bots_yield_slot_for_joining_human_when_server_is_full() {
     assert_eq!(server.human_client_count(), 1);
     assert_eq!(server.bot_count(), 1);
     assert_eq!(server.active_client_count(), 2);
+}
+
+#[test]
+fn classic_maps_disable_native_bots_and_delegate_to_omnibot() {
+    let mut server = DedicatedServer::bind(test_server_config()).expect("bind server");
+    let classic = MapDescriptor::classic("oasis");
+    server
+        .load_map_with_world(&classic, Box::new(IbspCollisionWorld::empty()))
+        .expect("load classic map");
+    assert_eq!(server.mode(), EtGoldServerMode::Classic);
+
+    // Native bot runtime stays completely inactive on Classic maps: no goals, no navmesh, and
+    // `bot_minplayers` / `bot_enable` never spawn ETGold's native bots (Omni-Bot owns them).
+    assert!(server.bot_runtime().classic_goals.is_none());
+    assert!(server.navmesh().is_none());
+
+    let mut now = Instant::now();
+    let _ = server.execute_console_command("set bot_enable 1", now);
+    let _ = server.execute_console_command("set bot_minplayers 8", now);
+    let _ = server.execute_console_command("set bot_sleep_when_empty 0", now);
+    for _ in 0..25 {
+        now += Duration::from_millis(50);
+        server.tick(50, now).expect("classic tick");
+    }
+    assert_eq!(server.bot_count(), 0);
+    assert_eq!(server.bot_runtime().manager.bot_count(), 0);
+    assert_eq!(server.bot_runtime().scheduler.telemetry().total_ticks, 0);
+
+    // Native `addbot` / `kickbots` / `bot_debug` do not run native bot logic on Classic maps.
+    let add_out = server.execute_console_command("addbot axis medic Hans", now);
+    assert!(
+        add_out.contains("Omni-Bot"),
+        "expected Omni-Bot guidance on Classic addbot: {add_out}"
+    );
+    assert_eq!(server.bot_count(), 0);
+    let debug_out = server.execute_console_command("bot_debug", now);
+    assert!(debug_out.contains("Omni-Bot"));
+    let status_out = server.execute_console_command("bot_status", now);
+    assert!(status_out.contains("native_ai=disabled"));
+
+    // Classic `CS_SERVERINFO` omits inactive native bot cvars.
+    let serverinfo = server.state.build_serverinfo();
+    assert!(serverinfo.get("bot_enable").is_none());
+    assert!(serverinfo.get("bot_minplayers").is_none());
+    assert!(serverinfo.get("bot_difficulty").is_none());
+
+    // `qagame` Omni-Bot can allocate, name, and free bot slots via `G_BOT_ALLOCATE_CLIENT` /
+    // `G_BOT_FREE_CLIENT`, and OOB/status report them accurately without waking `bot_runtime`.
+    let omni_slot = server.state.bot_allocate_client(-1);
+    assert!(omni_slot >= 0, "expected free Omni-Bot slot");
+    server.state.set_userinfo(omni_slot, r"\name\^2OmniBot\team\r");
+    assert_eq!(server.bot_count(), 1);
+    assert_eq!(server.bot_runtime().manager.bot_count(), 0);
+    let info = server.state.build_info_response_info(Some("chal"));
+    assert_eq!(info.get("clients"), Some("1"));
+    assert_eq!(info.get("bots"), Some("1"));
+    assert_eq!(info.get("g_humanplayers"), Some("0"));
+    let console_status = server.execute_console_command("status", now);
+    assert!(console_status.contains("OmniBot"));
+    assert!(console_status.contains("BOT"));
+
+    now += Duration::from_millis(50);
+    server.tick(50, now).expect("tick with omnibot slot");
+    assert_eq!(server.bot_runtime().scheduler.telemetry().total_ticks, 0);
+
+    server.state.bot_free_client(omni_slot);
+    assert_eq!(server.bot_count(), 0);
+
+    // Transitioning from Native (with active native bots) to Classic drops all native bots.
+    let native = MapDescriptor::native_world("iron_valley");
+    server
+        .load_map_with_world(&native, Box::new(IbspCollisionWorld::empty()))
+        .expect("load native map");
+    assert_eq!(server.mode(), EtGoldServerMode::Native);
+    let _ = server.execute_console_command("set bot_minplayers 0", now);
+    let _ = server.execute_console_command("addbot axis soldier", now);
+    let _ = server.execute_console_command("addbot allies medic", now);
+    assert_eq!(server.bot_count(), 2);
+    assert_eq!(server.bot_runtime().manager.bot_count(), 2);
+
+    server
+        .load_map_with_world(&classic, Box::new(IbspCollisionWorld::empty()))
+        .expect("switch back to classic map");
+    assert_eq!(server.mode(), EtGoldServerMode::Classic);
+    assert_eq!(server.bot_count(), 0);
+    assert_eq!(server.bot_runtime().manager.bot_count(), 0);
 }
 
 #[test]

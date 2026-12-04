@@ -1,6 +1,8 @@
 use std::fmt::Write as _;
 use std::time::Instant;
 
+use etgold_net::EtGoldServerMode;
+
 use super::CS_INTERMISSION;
 use super::engine_bridge::ServerState;
 use super::snapshots::team_from_player_state;
@@ -12,6 +14,15 @@ use crate::client::{ClientSlotState, ServerClient};
 use crate::interest::EntityTeam;
 
 impl super::DedicatedServer {
+    /// Whether ETGold's built-in Rust bot runtime is active for the current server mode.
+    ///
+    /// Classic maps (`EtGoldServerMode::Classic`) rely on `qagame`'s existing Omni-Bot
+    /// integration instead of ETGold's native bot logic.
+    #[inline]
+    pub(super) const fn native_bots_enabled(&self) -> bool {
+        matches!(self.state.mode, EtGoldServerMode::Native)
+    }
+
     pub(super) fn count_human_teams(&self) -> (usize, usize) {
         if !self.game_initialized {
             return (0, 0);
@@ -41,6 +52,12 @@ impl super::DedicatedServer {
         now: Instant,
     ) -> Result<(), String> {
         let slot_idx = spawned.client_num;
+        if !self.native_bots_enabled() {
+            self.bot_runtime.on_bot_removed(slot_idx);
+            return Err(
+                "native bots are disabled on Classic maps; use Omni-Bot instead".to_owned(),
+            );
+        }
         if slot_idx >= self.state.clients.len() {
             self.bot_runtime.on_bot_removed(slot_idx);
             return Err(format!("bot slot {slot_idx} out of range"));
@@ -84,6 +101,9 @@ impl super::DedicatedServer {
     }
 
     pub(super) fn sync_bot_team_and_class(&mut self, slot_idx: usize, now: Instant) {
+        if !self.native_bots_enabled() {
+            return;
+        }
         let Some((team, class)) = self.bot_runtime.manager.agent_mut(slot_idx).map(|agent| {
             agent.team_class_synced = true;
             (agent.team, agent.class)
@@ -137,6 +157,9 @@ impl super::DedicatedServer {
     }
 
     pub(super) fn reconcile_bot_quota(&mut self, now: Instant) {
+        if !self.native_bots_enabled() {
+            return;
+        }
         let enabled = self.bot_runtime.manager.config.enable;
         let fill_mode = self.bot_runtime.fill_mode;
         let configured_min = self.bot_runtime.manager.config.min_players;
@@ -209,8 +232,36 @@ impl super::DedicatedServer {
         }
     }
 
+    fn sync_classic_bot_scores(&mut self) {
+        if self.state.active_bot_count() == 0 {
+            return;
+        }
+        let mut score_changed = false;
+        for (slot_idx, slot) in self.state.clients.iter_mut().enumerate() {
+            let Some(client) = slot.as_mut() else {
+                continue;
+            };
+            if !client.is_bot || !ServerState::is_live_client_state(client.state) {
+                continue;
+            }
+            let ps = self.hosts.active().client_player_state(slot_idx as i32);
+            let score = i32::from(ps.persistant[0]);
+            if client.score != score {
+                client.score = score;
+                score_changed = true;
+            }
+        }
+        if score_changed {
+            self.state.invalidate_oob_cache();
+        }
+    }
+
     pub(super) fn tick_bots(&mut self, dt_ms: i32, now: Instant) {
         if !self.game_initialized {
+            return;
+        }
+        if !self.native_bots_enabled() {
+            self.sync_classic_bot_scores();
             return;
         }
         let intermission = self.territory_intermission
@@ -345,6 +396,15 @@ impl super::DedicatedServer {
     }
 
     pub(super) fn format_bot_status(&self) -> String {
+        if !self.native_bots_enabled() {
+            let omnibot_enable = self.state.cvars.get_i32("omnibot_enable").unwrap_or(0);
+            return format!(
+                "bots: native_ai=disabled (Classic map uses Omni-Bot) bots={} humans={} \
+                 omnibot_enable={omnibot_enable}\n",
+                self.state.active_bot_count(),
+                self.state.human_client_count(),
+            );
+        }
         let cfg = &self.bot_runtime.manager.config;
         let (bot_ax, bot_al) = self.bot_runtime.manager.team_counts();
         let nav_str = self.state.world.navmesh().map_or_else(

@@ -56,6 +56,15 @@ impl ServerState {
             if !cvar.flags().contains(CvarFlags::SERVERINFO) {
                 continue;
             }
+            // Classic maps rely on `qagame`'s Omni-Bot (`omnibot_playing`), not ETGold's native
+            // bot runtime; keep our native bot cvars out of Classic `CS_SERVERINFO`.
+            if self.mode == EtGoldServerMode::Classic
+                && (cvar.name().eq_ignore_ascii_case("bot_enable")
+                    || cvar.name().eq_ignore_ascii_case("bot_minplayers")
+                    || cvar.name().eq_ignore_ascii_case("bot_difficulty"))
+            {
+                continue;
+            }
             if info.contains_key(cvar.name()) {
                 continue;
             }
@@ -494,6 +503,16 @@ pub(in crate::server) fn register_server_cvars(
         "fs_game",
         &config.fs_game,
         CvarFlags::SYSTEMINFO | CvarFlags::INIT,
+    );
+    let _ = cvars.register(
+        "fs_basepath",
+        &config.fs_basepath.to_string_lossy(),
+        CvarFlags::INIT,
+    );
+    let _ = cvars.register(
+        "fs_homepath",
+        &config.fs_homepath.to_string_lossy(),
+        CvarFlags::INIT,
     );
     let _ = cvars.register("mapname", "", CvarFlags::SERVERINFO | CvarFlags::ROM);
     let _ = cvars.register("sv_serverid", "1", CvarFlags::SYSTEMINFO | CvarFlags::ROM);

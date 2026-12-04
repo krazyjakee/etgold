@@ -287,6 +287,24 @@ impl BotRuntime {
         self.quota_dirty = true;
     }
 
+    /// Clear all native bot runtime state when entering a Classic map so ETGold's native bot
+    /// logic stays completely inactive and `qagame`'s Omni-Bot handles Classic bots.
+    pub fn reset_for_classic_map(&mut self) {
+        self.manager.clear_bots();
+        self.scheduler.on_map_change();
+        self.blackboard.clear();
+        self.sector_cache.clear();
+        self.spatial_grid.clear();
+        self.voice_throttle.clear();
+        self.sensory_events.clear();
+        self.pending_human_requests.clear();
+        self.mg42.clear();
+        self.offmesh_index = None;
+        self.brains.clear();
+        self.classic_goals = None;
+        self.quota_dirty = false;
+    }
+
     /// Reset transient round state on `map_restart` while keeping map goals & bot roster intact.
     pub fn on_map_restart(&mut self) {
         self.manager.on_map_change();

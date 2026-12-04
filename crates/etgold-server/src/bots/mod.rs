@@ -392,6 +392,13 @@ impl BotManager {
         self.agents.remove(&client_num)
     }
 
+    /// Remove all managed bots and transient navigation gate state (e.g. when switching to a
+    /// Classic map handled by Omni-Bot).
+    pub fn clear_bots(&mut self) {
+        self.agents.clear();
+        self.dynamic_nav.clear();
+    }
+
     /// Select the best bot slot to vacate (preferring auto-backfill bots on `preferred_team`,
     /// falling back to any bot so a connecting human player is never blocked).
     #[must_use]

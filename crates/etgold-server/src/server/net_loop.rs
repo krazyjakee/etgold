@@ -56,7 +56,9 @@ impl super::DedicatedServer {
             }
             self.state
                 .mark_client_zombie_in_index(slot_idx, addr, qport, true);
-            self.bot_runtime.quota_dirty = true;
+            if self.native_bots_enabled() {
+                self.bot_runtime.quota_dirty = true;
+            }
         }
         self.territory_last_input.remove(&slot_idx);
         self.territory_selected_spawns.remove(&slot_idx);

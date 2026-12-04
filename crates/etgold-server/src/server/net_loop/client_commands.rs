@@ -353,6 +353,7 @@ impl DedicatedServer {
             .and_then(Option::as_ref)
             .is_some_and(|c| c.is_bot);
         if !is_bot_sender
+            && self.native_bots_enabled()
             && (cmd.eq_ignore_ascii_case("vsay_team") || cmd.eq_ignore_ascii_case("say_team"))
             && args.argc() >= 2
             && self.bot_runtime.manager.bot_count() > 0

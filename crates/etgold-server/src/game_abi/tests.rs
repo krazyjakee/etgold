@@ -39,6 +39,9 @@ struct MockEngine {
     unlinked: Vec<i32>,
     cvar_descriptions: HashMap<String, String>,
     sounds: Vec<(String, bool, i32)>,
+    bot_alloc_result: i32,
+    bot_alloc_requests: Vec<i32>,
+    bot_freed: Vec<i32>,
 }
 
 impl MockEngine {
@@ -59,6 +62,9 @@ impl MockEngine {
             unlinked: Vec::new(),
             cvar_descriptions: HashMap::new(),
             sounds: Vec::new(),
+            bot_alloc_result: -1,
+            bot_alloc_requests: Vec::new(),
+            bot_freed: Vec::new(),
         }
     }
 }
@@ -153,6 +159,13 @@ impl GameEngineBridge for MockEngine {
     }
     fn get_usercmd(&self, _client_num: i32) -> UserCmd {
         UserCmd::default()
+    }
+    fn bot_allocate_client(&mut self, client_num: i32) -> i32 {
+        self.bot_alloc_requests.push(client_num);
+        self.bot_alloc_result
+    }
+    fn bot_free_client(&mut self, client_num: i32) {
+        self.bot_freed.push(client_num);
     }
     fn next_entity_token(&mut self) -> Option<String> {
         None
@@ -726,20 +739,41 @@ fn trigger_bmodel_override_contents_hits_trigger_trace_and_skips_solid_trace() {
 }
 
 #[test]
-fn bot_alloc_returns_minus_one_and_bot_free_returns_zero() {
+fn bot_alloc_and_free_forward_to_engine_bridge() {
     let mut engine = MockEngine::new(IbspCollisionWorld::empty());
     let mut host = NativeHostContext::default();
-    let _guard = ActiveCallGuard::install(&mut engine, &mut host);
+    {
+        let _guard = ActiveCallGuard::install(&mut engine, &mut host);
 
-    // SAFETY: Valid `c_int` argument matching `G_BOT_ALLOCATE_CLIENT` / `G_BOT_FREE_CLIENT`.
-    let (alloc_ret, free_ret) = unsafe {
-        (
-            etgold_qagame_syscall(game_import::G_BOT_ALLOCATE_CLIENT, 0 as c_int),
-            etgold_qagame_syscall(game_import::G_BOT_FREE_CLIENT, 0 as c_int),
-        )
-    };
-    assert_eq!(alloc_ret, -1);
-    assert_eq!(free_ret, 0);
+        // SAFETY: Valid `c_int` argument matching `G_BOT_ALLOCATE_CLIENT` / `G_BOT_FREE_CLIENT`.
+        let (alloc_ret, free_ret) = unsafe {
+            (
+                etgold_qagame_syscall(game_import::G_BOT_ALLOCATE_CLIENT, -1 as c_int),
+                etgold_qagame_syscall(game_import::G_BOT_FREE_CLIENT, 3 as c_int),
+            )
+        };
+        assert_eq!(alloc_ret, -1);
+        assert_eq!(free_ret, 0);
+    }
+    assert_eq!(engine.bot_alloc_requests, vec![-1]);
+    assert_eq!(engine.bot_freed, vec![3]);
+
+    engine.bot_alloc_result = 7;
+    {
+        let _guard = ActiveCallGuard::install(&mut engine, &mut host);
+
+        // SAFETY: Valid `c_int` argument matching `G_BOT_ALLOCATE_CLIENT` / `G_BOT_FREE_CLIENT`.
+        let (alloc_ret, free_ret) = unsafe {
+            (
+                etgold_qagame_syscall(game_import::G_BOT_ALLOCATE_CLIENT, 7 as c_int),
+                etgold_qagame_syscall(game_import::G_BOT_FREE_CLIENT, 7 as c_int),
+            )
+        };
+        assert_eq!(alloc_ret, 7);
+        assert_eq!(free_ret, 0);
+    }
+    assert_eq!(engine.bot_alloc_requests, vec![-1, 7]);
+    assert_eq!(engine.bot_freed, vec![3, 7]);
 }
 
 #[test]

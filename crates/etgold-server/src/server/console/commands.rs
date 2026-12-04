@@ -637,6 +637,16 @@ impl DedicatedServer {
         }
 
         if cmd.eq_ignore_ascii_case("addbot") || cmd.eq_ignore_ascii_case("kickbots") {
+            if !self.native_bots_enabled() {
+                self.state.cmd_args = args;
+                return match self.hosts.active_mut().console_command(&mut self.state) {
+                    Ok(true) => String::new(),
+                    Ok(false) => "Native bots are disabled on Classic maps; use Omni-Bot \
+                         (omnibot_enable 1 / bot ...) instead.\n"
+                        .to_owned(),
+                    Err(err) => format!("Game error: {err}\n"),
+                };
+            }
             let parsed = match parse_bot_command(trimmed) {
                 Ok(c) => c,
                 Err(err) => return format!("{err}\n"),
@@ -697,6 +707,11 @@ impl DedicatedServer {
             return self.format_bot_status();
         }
         if cmd.eq_ignore_ascii_case("bot_debug") {
+            if !self.native_bots_enabled() {
+                return "Native bot debug is disabled on Classic maps; bots are managed by \
+                        Omni-Bot.\n"
+                    .to_owned();
+            }
             if args.argc() >= 2 {
                 let raw = args.args_from(1);
                 match BotDebugConfig::parse_command_arg(&raw) {

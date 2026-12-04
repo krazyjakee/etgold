@@ -527,8 +527,11 @@ unsafe fn dispatch_game_import(
             };
             isize::from(tr.start_solid)
         }
-        game_import::G_BOT_ALLOCATE_CLIENT => -1,
-        game_import::G_BOT_FREE_CLIENT => 0,
+        game_import::G_BOT_ALLOCATE_CLIENT => engine.bot_allocate_client(a0 as i32) as isize,
+        game_import::G_BOT_FREE_CLIENT => {
+            engine.bot_free_client(a0 as i32);
+            0
+        }
         game_import::G_ENTITIES_IN_BOX => {
             // SAFETY: `a0` and `a1` point to `const vec3_t`, `a2` is `*mut i32` of length `a3`.
             let mins = unsafe { read_opt_vec3(a0) };
