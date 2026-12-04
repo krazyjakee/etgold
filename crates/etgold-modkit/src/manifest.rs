@@ -808,16 +808,12 @@ fn validate_world_tiles(tiles: &[WorldTileSpec]) -> Result<(), String> {
             if let Some(min_z) = tile.min_z
                 && !is_valid_coord(min_z)
             {
-                return Err(at(format!(
-                    "min_z {min_z} exceeds ±{EGW_HARD_COORD_BOUND}"
-                )));
+                return Err(at(format!("min_z {min_z} exceeds ±{EGW_HARD_COORD_BOUND}")));
             }
             if let Some(max_z) = tile.max_z
                 && !is_valid_coord(max_z)
             {
-                return Err(at(format!(
-                    "max_z {max_z} exceeds ±{EGW_HARD_COORD_BOUND}"
-                )));
+                return Err(at(format!("max_z {max_z} exceeds ±{EGW_HARD_COORD_BOUND}")));
             }
             if let (Some(min_z), Some(max_z)) = (tile.min_z, tile.max_z)
                 && min_z > max_z
