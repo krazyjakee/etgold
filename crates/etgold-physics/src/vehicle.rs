@@ -527,7 +527,7 @@ pub const TRANSPORT_TRUCK_SPEC: VehicleSpec = VehicleSpec {
 impl VehicleSpec {
     /// Borrow a lightweight zero-allocation view for [`chassis`].
     #[must_use]
-    pub(super) fn as_chassis_ref(&self) -> chassis::ChassisSpecRef<'_> {
+    fn as_chassis_ref(&self) -> chassis::ChassisSpecRef<'_> {
         let driver_pitch = self.seats.first().map(|s| chassis::SeatPitchRange {
             pitch_min_deg: s.pitch_min_deg,
             pitch_max_deg: s.pitch_max_deg,
