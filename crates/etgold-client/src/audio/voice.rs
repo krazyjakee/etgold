@@ -637,10 +637,7 @@ Medic
             axis: parse_voice_script(VOICE).unwrap(),
             allies: parse_voice_script(VOICE).unwrap(),
         };
-        let mut state = CGameState {
-            local_client_num: 0,
-            ..CGameState::default()
-        };
+        let mut state = CGameState::default();
         state.map_locations.load_map_entities(vec![
             vec![
                 ("classname", "worldspawn"),

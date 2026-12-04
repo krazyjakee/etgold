@@ -2,7 +2,6 @@
 //! buses, including `S_StartSoundEx` channel-slot starts.
 
 use std::num::NonZeroU32;
-use std::sync::Arc;
 
 use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::ecs::system::SystemParam;
@@ -24,7 +23,6 @@ use crate::audio::channels::{
     ChannelSlots, ChannelSound, ChannelStart, SoundChannel, SoundFlags, et_spatial_node,
 };
 use crate::audio::reverb::{ListenerReverb, NoReverb};
-use crate::audio::stream::StreamedWav;
 
 /// Stops a sound entity if it still exists.
 pub(crate) fn despawn_sound(commands: &mut Commands, entity: Entity) {
@@ -114,8 +112,11 @@ impl SoundLoader<'_> {
 /// output rate so Firewheel plays it at native pitch and tempo without resampling again.
 #[cfg(test)]
 #[must_use]
-pub(crate) fn streamed_wav_sample(bytes: Arc<[u8]>, out_rate: NonZeroU32) -> Option<AudioSample> {
-    let res = StreamedWav::new(bytes, out_rate)?;
+pub(crate) fn streamed_wav_sample(
+    bytes: std::sync::Arc<[u8]>,
+    out_rate: NonZeroU32,
+) -> Option<AudioSample> {
+    let res = crate::audio::stream::StreamedWav::new(bytes, out_rate)?;
     Some(AudioSample::new(res, out_rate))
 }
 
