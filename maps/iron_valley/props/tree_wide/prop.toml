@@ -1,0 +1,36 @@
+# ETGold prop manifest for iron_valley/tree_wide
+
+[prop]
+map = "iron_valley"
+name = "tree_wide"
+category = "tree"
+solid = true
+has_lod1 = true
+wind_sway = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [240.0, 240.0, 380.0]
+forward_axis = "+X"
+description = "Wide spreading European pine conifer with sturdy flared bark trunk sunk to Z=-12u, exposed lower dead stub branches, and five broad overlapping drooping alpha-masked foliage bough tiers from Z=70u to Z=380u."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+# Material slots: stock/HD VFS-referenced textures only (zero embedded images in exported GLBs).
+[[material]]
+slot = "trunk_bark"
+source = "vfs"
+vfs_path = "models/mapobjects/tree_temperate_sd/trunk_temperate"
+fallback_srgb = [0.1179, 0.0993, 0.0761]
+roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "canopy_foliage"
+source = "vfs"
+vfs_path = "models/mapobjects/tree_temperate_sd/leaves_temperate2"
+fallback_srgb = [0.0999, 0.1085, 0.0693]
+roughness = 0.88
+metallic = 0.0
+alpha_mode = "MASK"
+double_sided = true

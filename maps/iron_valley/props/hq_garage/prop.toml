@@ -1,0 +1,48 @@
+# ETGold prop manifest for Iron Valley: hq_garage
+
+[prop]
+map = "iron_valley"
+name = "hq_garage"
+category = "building"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [512.0, 288.0, 176.0]
+forward_axis = "-Y"
+description = "Roofed flat-concrete 3-bay WWII HQ motor-pool vehicle shelter / garage with sunk concrete apron slab, reinforced concrete walls and exterior buttress pilasters, three wide drive-in vehicle bays with bevelled columns and knee-haunches, heavy front lintel header beam, recessed parapet corrugated metal roof deck, interior wheel-stop curbs, and high rear louvered ventilation slits."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "concrete_wall"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_m01"
+fallback_srgb = [0.1904, 0.1924, 0.2054]
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "concrete_trim"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+fallback_srgb = [0.2537, 0.2587, 0.2487]
+roughness = 0.88
+metallic = 0.0
+
+[[material]]
+slot = "roof_metal"
+source = "vfs"
+vfs_path = "textures/miltary_wall/mroof_m01a"
+fallback_srgb = [0.1141, 0.1036, 0.1043]
+roughness = 0.66
+metallic = 0.42
+
+[[material]]
+slot = "floor_apron"
+source = "vfs"
+vfs_path = "textures/town_floor/floor_d01"
+fallback_srgb = [0.2012, 0.2014, 0.1947]
+roughness = 0.92
+metallic = 0.0

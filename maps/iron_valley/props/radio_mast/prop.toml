@@ -1,0 +1,40 @@
+# ETGold prop manifest — maps/iron_valley/props/radio_mast/prop.toml
+
+[prop]
+map = "iron_valley"
+name = "radio_mast"
+category = "fortification"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [112.0, 112.0, 640.0]
+forward_axis = "+X"
+description = "Tall WWII steel lattice radio communications antenna mast on a chamfered concrete foundation plinth with 4 corner steel anchor plates and gussets, tapered 4-leg open steel lattice truss with 12 horizontal strut bays and diagonal X-bracing, upper circular service ring and cross-arm dipole antenna arrays at Z=540u and Z=590u, and a slender stepped lightning-rod mast tip to Z=640u."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "concrete_footing"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+fallback_srgb = [0.2537, 0.2587, 0.2487]
+roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "steel_lattice_frame"
+source = "vfs"
+vfs_path = "textures/factory_sd/metal_wall1"
+fallback_srgb = [0.157, 0.1573, 0.1757]
+roughness = 0.62
+metallic = 0.35
+
+[[material]]
+slot = "steel_plates_and_fittings"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+fallback_srgb = [0.1316, 0.1345, 0.1054]
+roughness = 0.56
+metallic = 0.42

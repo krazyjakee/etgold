@@ -122,6 +122,36 @@ def read_vec3_accessor(gltf: dict[str, Any], bin_chunk: bytes, acc_idx: int) -> 
     return out
 
 
+def read_color0_red(gltf: dict[str, Any], bin_chunk: bytes, acc_idx: int) -> list[float]:
+    acc = gltf["accessors"][acc_idx]
+    if "sparse" in acc:
+        raise ValueError(f"accessor {acc_idx} uses unsupported sparse encoding")
+    acc_type = acc.get("type")
+    comp = acc.get("componentType")
+    if acc_type not in ("VEC3", "VEC4"):
+        raise ValueError(f"COLOR_0 accessor {acc_idx} has unsupported type {acc_type}")
+    comp_count = 3 if acc_type == "VEC3" else 4
+    bv = gltf["bufferViews"][acc["bufferView"]]
+    base = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    count = acc["count"]
+    out: list[float] = []
+    if comp == 5126:  # FLOAT
+        stride = bv.get("byteStride") or (comp_count * 4)
+        for i in range(count):
+            out.append(struct.unpack_from("<f", bin_chunk, base + i * stride)[0])
+    elif comp == 5123:  # UNSIGNED_SHORT normalized
+        stride = bv.get("byteStride") or (comp_count * 2)
+        for i in range(count):
+            out.append(struct.unpack_from("<H", bin_chunk, base + i * stride)[0] / 65535.0)
+    elif comp == 5121:  # UNSIGNED_BYTE normalized
+        stride = bv.get("byteStride") or comp_count
+        for i in range(count):
+            out.append(bin_chunk[base + i * stride] / 255.0)
+    else:
+        raise ValueError(f"COLOR_0 accessor {acc_idx} has unsupported componentType {comp}")
+    return out
+
+
 def mat4_mul(a: list[float], b: list[float]) -> list[float]:
     # Column-major 4x4 multiplication
     out = [0.0] * 16
@@ -184,6 +214,7 @@ def validate_glb(
     *,
     is_lod1: bool,
     expect_solid: bool,
+    expect_wind_sway: bool,
     allowed_original_mats: set[str],
 ) -> tuple[list[str], list[str], dict[str, Any]]:
     errors: list[str] = []
@@ -281,6 +312,9 @@ def validate_glb(
     total_prims = 0
     render_prims = 0
     col_nodes: list[dict[str, Any]] = []
+    sway_prims = 0
+    sway_min = float("inf")
+    sway_max = float("-inf")
 
     lo = [float("inf")] * 3
     hi = [float("-inf")] * 3
@@ -354,8 +388,17 @@ def validate_glb(
                     col_nodes.append({"name": nname, "unique_verts": len(unique), "extent": [round(x, 2) for x in cext]})
                 else:
                     render_prims += 1
-                    if "TEXCOORD_0" not in prim.get("attributes", {}):
+                    attrs = prim.get("attributes", {})
+                    if "TEXCOORD_0" not in attrs:
                         warnings.append(f"render node '{nname}' missing TEXCOORD_0 UVs")
+                    if "COLOR_0" in attrs:
+                        sway_prims += 1
+                        reds = read_color0_red(gltf, bin_chunk, attrs["COLOR_0"])
+                        if any(not math.isfinite(r) or r < -1e-3 or r > 1.001 for r in reds):
+                            errors.append(f"render node '{nname}' COLOR_0.r sway weights out of [0, 1]")
+                        elif reds:
+                            sway_min = min(sway_min, min(reds))
+                            sway_max = max(sway_max, max(reds))
                     for p in et_pts:
                         for i in range(3):
                             lo[i] = min(lo[i], p[i])
@@ -376,6 +419,16 @@ def validate_glb(
         errors.append("no drawable non-collision triangle primitives found")
     if not is_lod1 and expect_solid and not col_nodes:
         errors.append("solid prop LOD0 is missing `col_*` collision nodes (set solid = false in prop.toml if non-solid)")
+    if not is_lod1 and expect_wind_sway:
+        if sway_prims == 0 or sway_max <= 1e-4:
+            warnings.append(
+                "prop.toml sets wind_sway = true, but LOD0 has no movable COLOR_0 sway weights (> 0); "
+                "bake weights with prop_lib.apply_foliage_sway_weights / apply_canopy_sway_weights"
+            )
+    if is_lod1 and sway_prims > 0:
+        warnings.append(
+            f"LOD1 contains COLOR_0 sway weights on {sway_prims} primitive(s); keep LOD1 static (no sway weights)"
+        )
 
     bounds = None
     if all(math.isfinite(x) for x in lo + hi):
@@ -399,6 +452,10 @@ def validate_glb(
         "render_primitives": render_prims,
         "collision_pieces": len(col_nodes),
         "embedded_images": len(images),
+        "sway_primitives": sway_prims,
+        "sway_weight_range": (
+            [round(sway_min, 3), round(sway_max, 3)] if sway_prims > 0 and math.isfinite(sway_min) else None
+        ),
         "bounds": bounds,
         "materials": mat_summary,
     }
@@ -417,6 +474,7 @@ def main() -> int:
 
     prop_name = prop_dir.name
     expect_solid = True
+    expect_wind_sway = False
     allowed_original_mats: set[str] = set()
     manifest_path = prop_dir / "prop.toml"
     all_errors: list[str] = []
@@ -428,6 +486,7 @@ def main() -> int:
         if prop_tbl.get("name"):
             prop_name = str(prop_tbl["name"])
         expect_solid = bool(prop_tbl.get("solid", True))
+        expect_wind_sway = bool(prop_tbl.get("wind_sway", False))
         for mat_cfg in manifest.get("material", []):
             if mat_cfg.get("source") == "original" and mat_cfg.get("name"):
                 allowed_original_mats.add(str(mat_cfg["name"]).lower())
@@ -443,7 +502,11 @@ def main() -> int:
 
     report: dict[str, Any] = {}
     errs0, warns0, sum0 = validate_glb(
-        lod0, is_lod1=False, expect_solid=expect_solid, allowed_original_mats=allowed_original_mats
+        lod0,
+        is_lod1=False,
+        expect_solid=expect_solid,
+        expect_wind_sway=expect_wind_sway,
+        allowed_original_mats=allowed_original_mats,
     )
     all_errors.extend(f"[LOD0] {e}" for e in errs0)
     all_warnings.extend(f"[LOD0] {w}" for w in warns0)
@@ -451,7 +514,11 @@ def main() -> int:
 
     if lod1.is_file():
         errs1, warns1, sum1 = validate_glb(
-            lod1, is_lod1=True, expect_solid=False, allowed_original_mats=allowed_original_mats
+            lod1,
+            is_lod1=True,
+            expect_solid=False,
+            expect_wind_sway=False,
+            allowed_original_mats=allowed_original_mats,
         )
         all_errors.extend(f"[LOD1] {e}" for e in errs1)
         all_warnings.extend(f"[LOD1] {w}" for w in warns1)

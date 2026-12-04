@@ -1,0 +1,64 @@
+# ETGold prop manifest for Iron Valley: house
+
+[prop]
+map = "iron_valley"
+name = "house"
+category = "building"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [496.0, 400.0, 455.0]
+forward_axis = "-Y"
+description = "WWII 2-storey enterable Central European half-timbered village house (Fachwerkhaus) with sunk stone foundation plinth, lower stone-and-plaster walls, exposed dark timber upper-storey framing with belt course, corner posts, diagonal braces, and mullions, recessed timber-framed doorways and windows, interior wooden staircase with stairwell balustrade, steep 38-degree pitched slate gable roof with protruding timber eaves and bargeboards, and a weathered stone chimney."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "plaster_wall"
+source = "vfs"
+vfs_path = "textures/town_wall/town_c61a"
+fallback_srgb = [0.2657, 0.2501, 0.2285]
+roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "stone_plinth"
+source = "vfs"
+vfs_path = "textures/castle_wall/castle_c17"
+fallback_srgb = [0.3113, 0.3117, 0.2991]
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "roof_slate"
+source = "vfs"
+vfs_path = "textures/town_roof/roof_c02"
+fallback_srgb = [0.222, 0.229, 0.2245]
+roughness = 0.85
+metallic = 0.0
+
+[[material]]
+slot = "timber_framing"
+source = "vfs"
+vfs_path = "textures/town_wood/wood_c01"
+fallback_srgb = [0.1924, 0.1764, 0.1767]
+roughness = 0.88
+metallic = 0.0
+
+[[material]]
+slot = "wood_trim"
+source = "vfs"
+vfs_path = "textures/wood/wood_m06a"
+fallback_srgb = [0.1479, 0.101, 0.0719]
+roughness = 0.84
+metallic = 0.0
+
+[[material]]
+slot = "floor_planks"
+source = "vfs"
+vfs_path = "textures/wood/wood_m02"
+fallback_srgb = [0.1927, 0.1549, 0.1237]
+roughness = 0.86
+metallic = 0.0

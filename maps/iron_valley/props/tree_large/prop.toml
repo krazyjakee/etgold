@@ -1,0 +1,36 @@
+# ETGold prop manifest for Iron Valley: tree_large
+
+[prop]
+map = "iron_valley"
+name = "tree_large"
+category = "tree"
+solid = true
+has_lod1 = true
+wind_sway = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [340.0, 340.0, 540.0]
+forward_axis = "+X"
+description = "Large spreading European oak tree with root-flared gnarled dark oak trunk, 5-6 stout primary limbs and secondary boughs, and a broad multi-lobed alpha-masked broadleaf canopy."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+# Material slots (100% stock/HD VFS-referenced; zero embedded copyrighted textures)
+[[material]]
+slot = "oak_trunk"
+source = "vfs"
+vfs_path = "models/mapobjects/tree_temperate_sd/trunk_temperate"
+fallback_srgb = [0.1179, 0.0993, 0.0761]
+roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "oak_foliage"
+source = "vfs"
+vfs_path = "models/mapobjects/tree_temperate_sd/leaves_temperate1"
+fallback_srgb = [0.1696, 0.1659, 0.1065]
+roughness = 0.84
+metallic = 0.0
+alpha_mode = "MASK"
+double_sided = true

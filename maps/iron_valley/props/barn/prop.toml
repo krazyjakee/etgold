@@ -1,0 +1,58 @@
+# ETGold prop manifest for Iron Valley: barn
+
+[prop]
+map = "iron_valley"
+name = "barn"
+category = "building"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+# Outer walls: 640x448u (x=-320..+320, y=-224..+224); eaves: 688x496u (x=-344..+344, y=-248..+248);
+# sunk stone plinth Z=-24u up to ridge cap Z=+421u -> 445u total height.
+dimensions_et = [688.0, 496.0, 445.0]
+forward_axis = "-Y"
+description = "Large WWII European timber-and-stone agricultural barn with sunk dark fieldstone plinth (Z=-24..48u), weathered vertical timber planking, heavy dark timber post-and-beam framing with diagonal knee braces and gable trusswork, wide 192x208u drive-through openings on both -X and +X gable ends with Z-braced hinged open barn doors folded back, -Y personnel door and high hayloft windows, interior plank floor and exposed king-post roof trusses, and 40-degree pitched weathered shingle roof."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "wall_planks"
+source = "vfs"
+vfs_path = "textures/wood/wood_c01"
+fallback_srgb = [0.2200, 0.2109, 0.1958]
+roughness = 0.88
+metallic = 0.0
+
+[[material]]
+slot = "timber_trim"
+source = "vfs"
+vfs_path = "textures/wood/wood_m06a"
+fallback_srgb = [0.1479, 0.1010, 0.0719]
+roughness = 0.86
+metallic = 0.0
+
+[[material]]
+slot = "floor_planks"
+source = "vfs"
+vfs_path = "textures/wood/wood_m02"
+fallback_srgb = [0.1927, 0.1549, 0.1237]
+roughness = 0.88
+metallic = 0.0
+
+[[material]]
+slot = "stone_plinth"
+source = "vfs"
+vfs_path = "textures/town_wall/town_c91"
+fallback_srgb = [0.1686, 0.1636, 0.1542]
+roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "roof_shingle"
+source = "vfs"
+vfs_path = "textures/town_roof/roof_c03a"
+fallback_srgb = [0.0997, 0.0750, 0.0823]
+roughness = 0.89
+metallic = 0.0

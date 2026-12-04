@@ -46,6 +46,7 @@ VALID_COL_SURFACES = frozenset(
 )
 
 PREVIEW_ONLY_PROP = "_etgold_preview_only_image"
+SWAY_COLOR_ATTR = "ETGOLD_SWAY"
 
 
 def reset_scene() -> None:
@@ -263,6 +264,109 @@ def _link_mesh_object(name: str, bm: bmesh.BMesh, material: bpy.types.Material |
     if material is not None:
         obj.data.materials.append(material)
     return obj
+
+
+def apply_sway_weights(
+    obj: bpy.types.Object,
+    weight_fn,
+    *,
+    phase_fn=None,
+) -> tuple[float, float]:
+    """Bake per-vertex GPU wind-sway weights into the `ETGOLD_SWAY` color attribute (exported as glTF `COLOR_0`).
+
+    Channel convention (matches `etgold-client` `q3_foliage_sway.wgsl` / `ATTRIBUTE_FOLIAGE_SWAY_WEIGHT`):
+    - `R`: primary wind sway weight in `[0.0, 1.0]` (`0.0` = anchored base/trunk/pole, `1.0` = free tip)
+    - `G`: optional secondary leaf/cloth flutter phase in `[0.0, 1.0]` (defaults to `0.0`)
+    - `B`: reserved (`0.0`)
+    - `A`: `1.0`
+
+    Call ONLY on LOD0 movable meshes (canopies, bushes, draped netting). Never call on trunks,
+    rigid props, collision meshes, or LOD1 meshes. Returns `(min_weight, max_weight)`.
+    """
+    mesh = obj.data
+    attrs = mesh.color_attributes
+    attr = attrs.get(SWAY_COLOR_ATTR)
+    if attr is None:
+        attr = attrs.new(name=SWAY_COLOR_ATTR, type="FLOAT_COLOR", domain="POINT")
+    elif attr.domain != "POINT" or attr.data_type != "FLOAT_COLOR":
+        attrs.remove(attr)
+        attr = attrs.new(name=SWAY_COLOR_ATTR, type="FLOAT_COLOR", domain="POINT")
+
+    w_min = 1.0
+    w_max = 0.0
+    for idx, v in enumerate(mesh.vertices):
+        world_co = obj.matrix_world @ v.co
+        w = max(0.0, min(1.0, float(weight_fn(world_co))))
+        ph = max(0.0, min(1.0, float(phase_fn(world_co)))) if phase_fn is not None else 0.0
+        attr.data[idx].color = (w, ph, 0.0, 1.0)
+        w_min = min(w_min, w)
+        w_max = max(w_max, w)
+
+    if not mesh.vertices:
+        return (0.0, 0.0)
+    return (w_min, w_max)
+
+
+def apply_foliage_sway_weights(
+    obj: bpy.types.Object,
+    *,
+    z_min: float = 0.0,
+    z_max: float = 128.0,
+    radius_min: float = 0.0,
+    radius_max: float = 0.0,
+    power: float = 1.5,
+    max_weight: float = 1.0,
+) -> tuple[float, float]:
+    """Convenience sway mask for trees and bushes: anchors vertices at `<= z_min` (and inside
+    `radius_min` when `radius_max > radius_min`), ramping smoothly to `max_weight` toward the
+    upper crown and outer bough tips."""
+    z_span = max(1e-4, float(z_max - z_min))
+    r_span = max(0.0, float(radius_max - radius_min))
+    p = max(0.25, float(power))
+    cap = max(0.0, min(1.0, float(max_weight)))
+
+    def _weight(co: Vector) -> float:
+        tz = max(0.0, min(1.0, (co.z - z_min) / z_span))
+        if r_span > 1e-4:
+            r = math.hypot(co.x, co.y)
+            tr = max(0.0, min(1.0, (r - radius_min) / r_span))
+            t = max(tz * 0.55 + tr * 0.45, tz * tr)
+        else:
+            t = tz
+        return (t**p) * cap
+
+    def _phase(co: Vector) -> float:
+        return (0.5 + 0.5 * math.sin(co.x * 0.07 + co.y * 0.09 + co.z * 0.05))
+
+    return apply_sway_weights(obj, _weight, phase_fn=_phase)
+
+
+def apply_canopy_sway_weights(
+    obj: bpy.types.Object,
+    anchor_points: Iterable[Sequence[float]],
+    *,
+    anchor_radius: float = 14.0,
+    falloff_radius: float = 72.0,
+    max_weight: float = 0.85,
+) -> tuple[float, float]:
+    """Convenience sway mask for draped camouflage netting / banners / tarps: pins vertices near
+    `anchor_points` (poles, eaves, stakes) to `0.0` and ramps smoothly to `max_weight` across the
+    free-hanging center and hem skirts."""
+    anchors = [Vector((float(p[0]), float(p[1]), float(p[2]))) for p in anchor_points]
+    span = max(1e-4, float(falloff_radius - anchor_radius))
+    cap = max(0.0, min(1.0, float(max_weight)))
+
+    def _weight(co: Vector) -> float:
+        if not anchors:
+            return cap
+        d = min((co - a).length for a in anchors)
+        t = max(0.0, min(1.0, (d - anchor_radius) / span))
+        return (t * t * (3.0 - 2.0 * t)) * cap
+
+    def _phase(co: Vector) -> float:
+        return 0.5 + 0.5 * math.sin(co.x * 0.06 - co.y * 0.08)
+
+    return apply_sway_weights(obj, _weight, phase_fn=_phase)
 
 
 def apply_box_uv(
@@ -595,7 +699,17 @@ def export_glb(
         obj.hide_set(False)
         obj.select_set(True)
 
-    bpy.ops.export_scene.gltf(
+    # Strip any sway weights on LOD1 / non-collision exports or collision nodes just in case.
+    has_sway_attr = False
+    for obj in bpy.context.scene.objects:
+        if obj.type != "MESH" or not obj.select_get():
+            continue
+        if is_collision_obj(obj) and SWAY_COLOR_ATTR in obj.data.color_attributes:
+            obj.data.color_attributes.remove(obj.data.color_attributes[SWAY_COLOR_ATTR])
+        elif SWAY_COLOR_ATTR in obj.data.color_attributes:
+            has_sway_attr = True
+
+    export_kwargs = dict(
         filepath=str(out_path),
         export_format="GLB",
         use_selection=True,
@@ -614,4 +728,12 @@ def export_glb(
         export_cameras=False,
         export_lights=False,
     )
+    if has_sway_attr:
+        export_kwargs["export_vertex_color"] = "NAME"
+        export_kwargs["export_vertex_color_name"] = SWAY_COLOR_ATTR
+        export_kwargs["export_all_vertex_colors"] = False
+    else:
+        export_kwargs["export_vertex_color"] = "NONE"
+
+    bpy.ops.export_scene.gltf(**export_kwargs)
     return out_path

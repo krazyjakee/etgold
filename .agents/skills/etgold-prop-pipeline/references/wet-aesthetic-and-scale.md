@@ -66,3 +66,26 @@ original W:ET maps (`oasis`, `goldrush`, `radar`, `fueldump`, `battery`,
 Hard engine caps (`GlbLimits::runtime_prop()`):
 `<= 32 MiB` file, `<= 65,536` vertices, `<= 262,144` indices, `<= 256` primitives,
 `<= 4,096` nodes, single embedded image `<= 16 MiB` and `<= 4096×4096`.
+
+## 5. Wind Sway & Procedural Animation Convention
+
+Static props **never** embed glTF `animations` or `skins`. Environmental motion
+lives in `etgold-client`'s GPU vertex shader (`q3_foliage_sway.wgsl` +
+`render/visual_lab/foliage.rs`) so thousands of instanced trees and bushes sway
+at zero CPU cost with synchronized shadows and weather wind direction.
+
+- **Opt-in only:** Set `wind_sway = true` in `prop.toml` only for trees, bushes,
+  grass tufts, camouflage canopies, and banners. Rigid props omit it (`false`).
+- **LOD0 movable parts only:** Bake weights via `prop_lib.apply_foliage_sway_weights`,
+  `apply_canopy_sway_weights`, or `apply_sway_weights` onto the movable mesh
+  (`ETGOLD_SWAY` → exported as glTF `COLOR_0`):
+  - `R` = primary sway amplitude weight (`0.0` = anchored trunk/root/pole,
+    `1.0` = free branch tip or hanging hem)
+  - `G` = secondary flutter phase offset (`0.0..1.0`)
+  - `B = 0.0`, `A = 1.0`
+- **Keep trunks, poles, rocks, buildings, `col_*`, and LOD1 static** (zero
+  `COLOR_0` attribute) so distant LODs/impostors stay cheap and anchored bases
+  never detach from the ground.
+- **Rigid mechanical motion** (e.g., rotating radar dish head): separate the
+  moving assembly into a named glTF child node driven by client `Transform`
+  rotation rather than vertex sway or glTF animations.

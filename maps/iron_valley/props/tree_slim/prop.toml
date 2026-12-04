@@ -1,0 +1,38 @@
+# ETGold prop manifest for Iron Valley: tree_slim
+
+[prop]
+map = "iron_valley"
+name = "tree_slim"
+category = "tree"
+solid = true
+has_lod1 = true
+wind_sway = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [160.0, 160.0, 440.0]
+forward_axis = "+X"
+description = "Slender Central European silver birch tree (Betula pendula) with slightly sinuous chalky lenticel-speckled bark trunk, fissured base, delicate ascending side branches, and an airy upright deciduous crown of crossed alpha-masked foliage cards."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "birch_bark"
+name = "iron_valley_birch_bark"
+source = "original"
+albedo = "textures/birch_bark_albedo.png"
+normal = "textures/birch_bark_n.png"
+orm = "textures/birch_bark_orm.png"
+roughness = 0.88
+metallic = 0.0
+license = "Original / ETGold"
+
+[[material]]
+slot = "birch_foliage"
+source = "vfs"
+vfs_path = "models/mapobjects/tree_temperate_sd/leaves_temperate3"
+fallback_srgb = [0.1447, 0.1423, 0.0911]
+roughness = 0.88
+metallic = 0.0
+alpha_mode = "MASK"
+double_sided = true
