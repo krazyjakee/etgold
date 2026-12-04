@@ -1,0 +1,348 @@
+//! Player-vs-player solidity for the Native host (#176, parity C-48).
+//!
+//! Stock ET links every living client as `CONTENTS_BODY` (`ClientSpawn`) and runs `Pmove` with
+//! `MASK_PLAYERSOLID`, so players can't walk through each other and a medic stops beside the
+//! patient. The Native host keeps player bodies out of the shared [`CollisionWorld`] on purpose:
+//! linked there, every `MASK_SHOT` / `MASK_MISSILESHOT` trace (hitscan ahead of the antilag hitbox
+//! pass, projectiles, splash and sky checks) and every `vmove` hull trace would stop on the live,
+//! un-rewound player box, and tanks could no longer push players (#170). Instead the other
+//! players' boxes are added to each player's own `pmove` traces through [`PlayerSolidPmoveWorld`].
+//!
+//! Players who already overlap (stacked spawn points, a revive on top of the medic) are not solid
+//! to each other until they separate, matching ET's `StuckInClient` / `WolfReviveBbox`, which keep
+//! a stuck client `CONTENTS_CORPSE` until it is clear.
+//!
+//! [`CollisionWorld`]: etgold_physics::CollisionWorld
+
+use etgold_physics::{CONTENTS_BODY, ClipMap, PmFlags, PmType, PmoveWorld, TraceResult};
+use glam::Vec3;
+
+use super::NativeVehicleGameHost;
+use crate::vehicles::player::NativePlayer;
+
+/// Base search radius (units) for bodies that can block one `pmove` command.
+const BODY_QUERY_RADIUS: f32 = 192.0;
+
+/// Longest command (seconds) one `pmove` call may simulate, scaling the search radius by speed.
+const BODY_QUERY_CMD_SECONDS: f32 = 0.25;
+
+/// A living player's collision box (`r.currentOrigin`, `r.mins`, `r.maxs`, `CONTENTS_BODY`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::vehicles) struct PlayerBody {
+    pub entity_num: i32,
+    pub origin: Vec3,
+    pub mins: Vec3,
+    pub maxs: Vec3,
+}
+
+/// Whether `p` has a solid body: alive, on foot (seated crew ride inside the hull) and not a
+/// spectator or limbo player. Corpses are `CONTENTS_CORPSE` in ET, which `MASK_PLAYERSOLID` skips.
+pub(in crate::vehicles) fn has_solid_body(p: &NativePlayer) -> bool {
+    !p.spectator
+        && p.health > 0
+        && p.seat.is_none()
+        && !p.pm_ps.pm_flags.contains(PmFlags::LIMBO)
+        && !matches!(p.pm_ps.pm_type, PmType::Dead | PmType::Spectator)
+        && p.pm_ps.origin.is_finite()
+        && p.pm_ps.mins.is_finite()
+        && p.pm_ps.maxs.is_finite()
+}
+
+/// Solid bodies of every player except `mover_num` within reach of a mover at `origin` moving at
+/// `velocity`. The live, stance-aware `pm_ps.mins/maxs` are used (crouch / prone / standing).
+fn collect_solid_bodies<'a>(
+    players: impl IntoIterator<Item = (i32, &'a NativePlayer)>,
+    mover_num: i32,
+    origin: Vec3,
+    velocity: Vec3,
+) -> Vec<PlayerBody> {
+    if !origin.is_finite() {
+        return Vec::new();
+    }
+    let speed = if velocity.is_finite() {
+        velocity.length()
+    } else {
+        0.0
+    };
+    let radius = BODY_QUERY_RADIUS + speed * BODY_QUERY_CMD_SECONDS;
+    let radius_sq = radius * radius;
+    players
+        .into_iter()
+        .filter(|&(num, p)| {
+            num != mover_num
+                && has_solid_body(p)
+                && p.pm_ps.origin.distance_squared(origin) <= radius_sq
+        })
+        .map(|(num, p)| PlayerBody {
+            entity_num: num,
+            origin: p.pm_ps.origin,
+            mins: p.pm_ps.mins,
+            maxs: p.pm_ps.maxs,
+        })
+        .collect()
+}
+
+impl NativeVehicleGameHost {
+    /// Other players' solid bodies that can block `client_num`'s next `pmove`, for
+    /// [`PlayerSolidPmoveWorld`]. Empty when `client_num` is unknown.
+    pub(in crate::vehicles) fn solid_player_bodies(&self, client_num: i32) -> Vec<PlayerBody> {
+        let Some(mover) = self.players.get(&client_num) else {
+            return Vec::new();
+        };
+        collect_solid_bodies(
+            self.players.iter().map(|(&num, p)| (num, p)),
+            client_num,
+            mover.pm_ps.origin,
+            mover.pm_ps.velocity,
+        )
+    }
+}
+
+/// [`PmoveWorld`] adding other players' `CONTENTS_BODY` boxes to an inner world's traces whenever
+/// the trace mask includes `CONTENTS_BODY` (`MASK_PLAYERSOLID`, the living player's `pm.tracemask`;
+/// `pmove` already drops it for dead and spectating players).
+pub(in crate::vehicles) struct PlayerSolidPmoveWorld<'a, W: ?Sized> {
+    inner: &'a W,
+    bodies: &'a [PlayerBody],
+}
+
+impl<'a, W: PmoveWorld + ?Sized> PlayerSolidPmoveWorld<'a, W> {
+    pub(in crate::vehicles) fn new(inner: &'a W, bodies: &'a [PlayerBody]) -> Self {
+        Self { inner, bodies }
+    }
+}
+
+impl<W: PmoveWorld + ?Sized> PmoveWorld for PlayerSolidPmoveWorld<'_, W> {
+    fn trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        content_mask: u32,
+    ) -> TraceResult {
+        let mut best = self.inner.trace(start, end, mins, maxs, content_mask);
+        if (content_mask & CONTENTS_BODY) == 0
+            || self.bodies.is_empty()
+            || best.all_solid
+            || best.fraction == 0.0
+        {
+            return best;
+        }
+        clip_to_bodies(&mut best, self.bodies, start, end, mins, maxs);
+        best
+    }
+
+    fn point_contents(&self, point: Vec3) -> u32 {
+        self.inner.point_contents(point)
+    }
+}
+
+/// `SV_ClipMoveToEntities` against player bodies: sweep the capsule fitted to `[mins, maxs]`
+/// (ET's `trap_TraceCapsule` for `pm.trace`) against each body box and keep the nearest hit.
+fn clip_to_bodies(
+    best: &mut TraceResult,
+    bodies: &[PlayerBody],
+    start: Vec3,
+    end: Vec3,
+    mins: Vec3,
+    maxs: Vec3,
+) {
+    // Conservative sweep bounds: the fitted capsule never leaves `[mins, maxs]`.
+    let sweep_min = start.min(end) + mins.min(maxs) - Vec3::ONE;
+    let sweep_max = start.max(end) + mins.max(maxs) + Vec3::ONE;
+    for body in bodies {
+        let body_min = body.origin + body.mins;
+        let body_max = body.origin + body.maxs;
+        if sweep_max.x < body_min.x
+            || sweep_min.x > body_max.x
+            || sweep_max.y < body_min.y
+            || sweep_min.y > body_max.y
+            || sweep_max.z < body_min.z
+            || sweep_min.z > body_max.z
+        {
+            continue;
+        }
+        let mut candidate = ClipMap::trace_temp_box_capsule(
+            start,
+            end,
+            mins,
+            maxs,
+            body.origin,
+            body.mins,
+            body.maxs,
+            CONTENTS_BODY,
+        );
+        // Already inside this body: the two aren't solid to each other until they separate
+        // (`StuckInClient` -> `CONTENTS_CORPSE` -> `WolfReviveBbox`), so stacked players walk
+        // apart instead of sticking.
+        if candidate.start_solid || candidate.all_solid {
+            continue;
+        }
+        if candidate.fraction < best.fraction {
+            candidate.entity_num = body.entity_num;
+            candidate.start_solid = best.start_solid;
+            *best = candidate;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use etgold_net::PlayerState;
+    use etgold_physics::{
+        PmoveConfig, PmoveInput, PmovePlayerState, STAND_MAXS, STAND_MINS, pmove,
+    };
+
+    use super::*;
+    use crate::interest::EntityTeam;
+
+    fn air_player(origin: Vec3, velocity: Vec3) -> PmovePlayerState {
+        PmovePlayerState {
+            origin,
+            velocity,
+            ..PmovePlayerState::default()
+        }
+    }
+
+    fn config() -> PmoveConfig {
+        PmoveConfig {
+            pmove_fixed: true,
+            pmove_msec: 8,
+            ..PmoveConfig::default()
+        }
+    }
+
+    fn body(entity_num: i32, origin: Vec3) -> PlayerBody {
+        PlayerBody {
+            entity_num,
+            origin,
+            mins: STAND_MINS,
+            maxs: STAND_MAXS,
+        }
+    }
+
+    /// Fly `ps` for `ticks` 8 ms commands with no input against `bodies` in an empty world.
+    fn fly(ps: &mut PmovePlayerState, bodies: &[PlayerBody], ticks: i32) {
+        let world = ClipMap::empty();
+        let cfg = config();
+        for tick in 1..=ticks {
+            let input = PmoveInput {
+                server_time: tick * 8,
+                ..PmoveInput::default()
+            };
+            pmove(
+                ps,
+                &input,
+                &PlayerSolidPmoveWorld::new(&world, bodies),
+                &cfg,
+            );
+        }
+    }
+
+    #[test]
+    fn a_player_running_into_another_stops_at_its_body() {
+        let other = body(3, Vec3::new(40.0, 0.0, 1000.0));
+
+        let mut blocked = air_player(Vec3::new(-20.0, 0.0, 1000.0), Vec3::new(300.0, 0.0, 0.0));
+        fly(&mut blocked, &[other], 50);
+        // Two 30-unit-wide boxes: centres stay at least 30 apart.
+        assert!(
+            blocked.origin.x <= other.origin.x - 30.0 + 0.5,
+            "mover must stop at the other player's body, got x={}",
+            blocked.origin.x
+        );
+        assert!(
+            blocked.origin.x > 0.0,
+            "mover must still move up to the body"
+        );
+
+        // Same move with no bodies flies straight through the spot.
+        let mut free = air_player(Vec3::new(-20.0, 0.0, 1000.0), Vec3::new(300.0, 0.0, 0.0));
+        fly(&mut free, &[], 50);
+        assert!(free.origin.x > other.origin.x + 30.0);
+    }
+
+    #[test]
+    fn overlapping_players_are_not_stuck_in_each_other() {
+        // Spawned on the same spot: neither is solid to the other until they separate.
+        let other = body(4, Vec3::new(10.0, 0.0, 1000.0));
+        let mut ps = air_player(Vec3::new(0.0, 0.0, 1000.0), Vec3::new(-300.0, 0.0, 0.0));
+        fly(&mut ps, &[other], 25);
+        assert!(
+            ps.origin.x < -40.0,
+            "stacked player must move apart, got x={}",
+            ps.origin.x
+        );
+        assert!(ps.velocity.x < -250.0, "stacked player must not be blocked");
+    }
+
+    #[test]
+    fn bodies_only_block_masks_with_contents_body() {
+        let world = ClipMap::empty();
+        let bodies = [body(2, Vec3::new(50.0, 0.0, 0.0))];
+        let solid = PlayerSolidPmoveWorld::new(&world, &bodies);
+        let (start, end) = (Vec3::ZERO, Vec3::new(100.0, 0.0, 0.0));
+        let hit = solid.trace(start, end, STAND_MINS, STAND_MAXS, CONTENTS_BODY);
+        assert!(hit.fraction < 1.0);
+        assert_eq!(hit.entity_num, 2);
+        assert_eq!(hit.contents, CONTENTS_BODY);
+        let through = solid.trace(start, end, STAND_MINS, STAND_MAXS, !CONTENTS_BODY);
+        assert!((through.fraction - 1.0).abs() < f32::EPSILON);
+    }
+
+    fn native(team: EntityTeam, origin: Vec3) -> NativePlayer {
+        NativePlayer::new(
+            PmovePlayerState {
+                origin,
+                ..PmovePlayerState::default()
+            },
+            PlayerState::default(),
+            team,
+            0,
+            Vec3::ZERO,
+        )
+    }
+
+    #[test]
+    fn only_living_on_foot_players_near_the_mover_are_solid() {
+        let mut host = NativeVehicleGameHost::new();
+        host.players.insert(0, native(EntityTeam::Axis, Vec3::ZERO));
+        host.players
+            .insert(1, native(EntityTeam::Allies, Vec3::new(40.0, 0.0, 0.0)));
+        let mut dead = native(EntityTeam::Axis, Vec3::new(0.0, 40.0, 0.0));
+        dead.health = 0;
+        host.players.insert(2, dead);
+        let mut spectator = native(EntityTeam::Neutral, Vec3::new(-40.0, 0.0, 0.0));
+        spectator.spectator = true;
+        host.players.insert(3, spectator);
+        let mut seated = native(EntityTeam::Axis, Vec3::new(0.0, -40.0, 0.0));
+        seated.seat = Some(etgold_net::PlayerVehicleSeat {
+            vehicle_entity_num: 100,
+            seat_index: 0,
+        });
+        host.players.insert(4, seated);
+        let mut limbo = native(EntityTeam::Allies, Vec3::new(20.0, 20.0, 0.0));
+        limbo.pm_ps.pm_flags.insert(PmFlags::LIMBO);
+        host.players.insert(5, limbo);
+        host.players
+            .insert(6, native(EntityTeam::Axis, Vec3::new(5_000.0, 0.0, 0.0)));
+        let mut crouched = native(EntityTeam::Axis, Vec3::new(-20.0, -20.0, 0.0));
+        crouched.pm_ps.maxs.z = 24.0;
+        host.players.insert(7, crouched);
+
+        let mut bodies = host.solid_player_bodies(0);
+        bodies.sort_by_key(|b| b.entity_num);
+        let nums: Vec<i32> = bodies.iter().map(|b| b.entity_num).collect();
+        assert_eq!(
+            nums,
+            vec![1, 7],
+            "teammates and enemies alike; never self, dead or seated"
+        );
+        assert!(
+            (bodies[1].maxs.z - 24.0).abs() < f32::EPSILON,
+            "stance-aware box"
+        );
+        assert!(host.solid_player_bodies(99).is_empty());
+    }
+}

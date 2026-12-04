@@ -4,6 +4,7 @@ mod chat;
 mod game_host;
 mod infantry;
 mod interaction;
+mod player_solid;
 /// ET reinforcement waves (`g_redlimbotime` / `g_bluelimbotime`, `CS_REINFSEEDS`).
 mod reinforce;
 mod weapons;

@@ -23,6 +23,7 @@ use crate::vehicles::player::{
 use crate::vehicles::spawns::PlayerSpawnDef;
 use crate::vehicles::vehicle_state::step_top_mg_aim;
 
+use super::player_solid::PlayerSolidPmoveWorld;
 use super::world_effects::is_fall_damage_event;
 
 /// `DEAD_BODYHEIGHT_BBOX`: `player_die` sets `ps.maxs[2]` to this for the `PM_DEAD` box.
@@ -638,6 +639,8 @@ impl NativeVehicleGameHost {
         let mut pliers_active = false;
         // Mounted `misc_mg42` gunners: gun arcs into `pmext` before pmove (S3).
         self.mg42_prepare_pmove(client_num, engine.collision_world());
+        // Other living players block this player's pmove (`CONTENTS_BODY`, #176).
+        let solid_bodies = self.solid_player_bodies(client_num);
         if let Some(player) = self.players.get_mut(&client_num) {
             player.last_aim_angles = aim_angles;
             player.last_cmd_time = cmd.server_time;
@@ -658,12 +661,8 @@ impl NativeVehicleGameHost {
             let pre_anim = anim::PreMoveAnim::capture(&player.pm_ps);
             let world_adapter =
                 CollisionWorldPmoveAdapter::new(engine.collision_world(), ENTITYNUM_NONE);
-            pmove(
-                &mut player.pm_ps,
-                &input,
-                &world_adapter,
-                &self.pmove_config,
-            );
+            let solid_world = PlayerSolidPmoveWorld::new(&world_adapter, &solid_bodies);
+            pmove(&mut player.pm_ps, &input, &solid_world, &self.pmove_config);
             player.wire_ps.command_time = player.pm_ps.command_time;
             player.wire_ps.origin = player.pm_ps.origin;
             player.wire_ps.velocity = player.pm_ps.velocity;
