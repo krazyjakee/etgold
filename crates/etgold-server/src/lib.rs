@@ -16,6 +16,7 @@
 //!   keyed-hash shared ban lists (#55).
 
 pub mod anticheat;
+pub mod bots;
 pub mod challenge;
 pub mod client;
 pub mod config;
@@ -41,6 +42,22 @@ pub use anticheat::{
     RollingDemoBuffer, STAT_ANOMALY_COOLDOWN_MS, SUBHUMAN_REACTION_MS, ServerCombatBaseline,
     ServerDemoFrame, SuspicionEvent, SuspicionSignalKind, SuspicionTracker,
     scaled_votekick_threshold, suspicion_scaled_votekick_threshold,
+};
+pub use bots::{
+    AreaCostWeights, BOT_STATUS_PING_MS, BOT_USERINFO_FLAG_KEY, BotAgent, BotClass, BotCommand,
+    BotConfig, BotDifficulty, BotLocomotionObservation, BotLocomotionState, BotManager,
+    BotMatchPhase, BotQuotaPlan, BotStuckDetector, BotTeam, BotTickInput, BotTickOutput,
+    BotVitalDecision, BotVitalInput, BotVitalState, DEFAULT_BOT_DIFFICULTY, DEFAULT_BOT_MAXBOTS,
+    DEFAULT_BOT_MINPLAYERS, DEFAULT_BOT_NAMES, DEFAULT_INFANTRY_CLEARANCE,
+    DEFAULT_MAX_PATH_EXPANSIONS, DEFAULT_NAV_SNAP_DISTANCE, DEFAULT_VEHICLE_CLEARANCE,
+    DOOR_ACTIVATE_RADIUS, DynamicGateKind, DynamicNavState, LocalObstacle, LocomotionStepResult,
+    MAX_BOT_SLOTS, MEDIC_APPROACH_RADIUS, NavPath, NavWaypoint, OFFMESH_REACH_RADIUS,
+    POST_REVIVE_GRACE_MS, PathFilter, QuotaApplyResult, SPRINT_RESUME_STAMINA_MS,
+    SPRINT_STOP_STAMINA_MS, STUCK_TIER1_MS, STUCK_TIER2_MS, STUCK_TIER3_KILL_MS, SpawnedBotSlot,
+    StuckRecoveryAction, TAPOUT_REINFORCE_WINDOW_MS, WATER_SURFACE_AIR_THRESHOLD_MS,
+    WAYPOINT_REACH_RADIUS, allocate_bot_name, build_bot_userinfo, compute_quota_plan,
+    find_nearest_passable_poly, find_path, find_path_allowing_partial, is_bot_userinfo,
+    look_angles_to, parse_bot_command, sanitize_bot_name, weapon_can_fire_underwater,
 };
 pub use challenge::{CHALLENGE_MIN_INTERVAL, CHALLENGE_TTL, ChallengeTable, MAX_CHALLENGES};
 pub use client::{
