@@ -1,0 +1,275 @@
+//! Vehicles running over infantry (`script_mover_blocked` / `G_MoverPush` -> `MOD_CRUSH`).
+//!
+//! Native-host players are not linked into the collision world, so `vmove` never sees them and
+//! a moving hull simply sweeps over anyone in its path; the oriented-hull trace then lets the
+//! embedded player walk back out (#87). Like the stock W:ET tank (`G_Damage(other, ent, ent,
+//! NULL, NULL, 9999, 0, MOD_CRUSH)`), a hull that moves into a player on foot crushes them.
+//! Without friendly fire (Native servers), teammates and spawn-shielded players are pushed along
+//! with the hull instead (`G_TryPushingEntity`), or left where they are when the world blocks
+//! the push.
+
+use etgold_physics::{
+    CollisionWorld, ENTITYNUM_WORLD, MASK_PLAYERSOLID, OrientedBox, PmFlags, STAND_MAXS,
+    STAND_MINS, angle_vectors, shortest_deg_delta, vehicle_local_to_world,
+};
+use glam::Vec3;
+
+use super::super::NativeVehicleGameHost;
+use super::super::ordnance::means_of_death::MOD_CRUSH;
+use super::super::support::TAPOUT_RESPAWN_MS;
+use super::damage::DamageCause;
+
+/// `G_Damage(..., 9999, ...)`: always lethal, and past `GIB_HEALTH` (no revive).
+const CRUSH_DAMAGE: i32 = 9999;
+/// Horizontal hull travel (units) in one step below which a hull does not crush anyone
+/// (suspension settling and float noise on a parked vehicle).
+const MIN_CRUSH_TRAVEL: f32 = 0.25;
+/// Hull yaw change (degrees) in one step below which a hull does not crush anyone.
+const MIN_CRUSH_TURN_DEG: f32 = 0.05;
+/// Player box shrink (units) so a body merely flush against the hull is not crushed.
+const CRUSH_CONTACT_SHRINK: f32 = 1.0;
+
+/// Hull pose of a vehicle before a `vmove` step
+/// (see [`NativeVehicleGameHost::crush_players_under_vehicle`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::vehicles) struct HullPose {
+    pub origin: Vec3,
+    pub angles: Vec3,
+}
+
+/// Rigidly carry world point `point` from hull pose `from` to hull pose `to`.
+fn carry_point(from: HullPose, to: HullPose, point: Vec3) -> Vec3 {
+    let (forward, right, up) = angle_vectors(from.angles);
+    let rel = point - from.origin;
+    let local = Vec3::new(rel.dot(forward), -rel.dot(right), rel.dot(up));
+    vehicle_local_to_world(to.origin, to.angles, local)
+}
+
+/// `true` when the player box `[mins, maxs]` at `origin` penetrates `hull` (flush contact and
+/// standing on top do not count).
+fn penetrates(hull: &OrientedBox, origin: Vec3, mins: Vec3, maxs: Vec3) -> bool {
+    let shrink = Vec3::splat(CRUSH_CONTACT_SHRINK);
+    let (lo, hi) = (mins + shrink, maxs - shrink);
+    if lo.cmpge(hi).any() {
+        return false;
+    }
+    hull.trace(origin, origin, lo, hi, 1, false).start_solid
+}
+
+impl NativeVehicleGameHost {
+    /// Crush (or push aside) players on foot the hull of `vehicle_idx` moved into while stepping
+    /// from `before` to its current pose. Call after the hull's `vmove` + `link_entity`.
+    pub(in crate::vehicles) fn crush_players_under_vehicle(
+        &mut self,
+        vehicle_idx: usize,
+        before: HullPose,
+        level_time: i32,
+        world: &dyn CollisionWorld,
+    ) {
+        let Some(v) = self.vehicles.get(vehicle_idx) else {
+            return;
+        };
+        if !v.is_present() || v.is_destroyed() {
+            return;
+        }
+        let after = HullPose {
+            origin: v.move_state.origin,
+            angles: v.move_state.hull_angles,
+        };
+        let travel = (after.origin - before.origin).truncate().length();
+        let turn = shortest_deg_delta(before.angles.y, after.angles.y).abs();
+        if !(travel >= MIN_CRUSH_TRAVEL || turn >= MIN_CRUSH_TURN_DEG)
+            || !travel.is_finite()
+            || !turn.is_finite()
+        {
+            return;
+        }
+        let (mins, maxs) = (v.spec.hull_mins, v.spec.hull_maxs);
+        let (Some(hull_before), Some(hull_after)) = (
+            OrientedBox::new(before.origin, before.angles, mins, maxs),
+            OrientedBox::new(after.origin, after.angles, mins, maxs),
+        ) else {
+            return;
+        };
+        let vehicle_ent = v.entity_num;
+        // `script_mover_blocked` credits the mover; credit the driver behind the controls.
+        let driver = v
+            .spec
+            .seats
+            .iter()
+            .enumerate()
+            .filter(|(_, seat)| seat.role.is_driver())
+            .find_map(|(idx, _)| v.occupants.get(idx).copied().flatten());
+
+        let mut hits: Vec<(i32, Vec3)> = Vec::new();
+        for (&cid, p) in &self.players {
+            if p.spectator || p.health <= 0 || p.seat.is_some() {
+                continue;
+            }
+            // Riding on the deck / roof: carried, never crushed.
+            if p.pm_ps.ground_entity_num == vehicle_ent {
+                continue;
+            }
+            let origin = p.pm_ps.origin;
+            let (p_mins, p_maxs) = if p.pm_ps.maxs.z > p.pm_ps.mins.z {
+                (p.pm_ps.mins, p.pm_ps.maxs)
+            } else {
+                (STAND_MINS, STAND_MAXS)
+            };
+            if !origin.is_finite()
+                || !penetrates(&hull_after, origin, p_mins, p_maxs)
+                || penetrates(&hull_before, origin, p_mins, p_maxs)
+            {
+                continue;
+            }
+            hits.push((cid, origin));
+        }
+        // Deterministic order regardless of `HashMap` iteration.
+        hits.sort_unstable_by_key(|&(cid, _)| cid);
+
+        for (cid, origin) in hits {
+            let Some(team) = self.players.get(&cid).map(|p| p.team) else {
+                continue;
+            };
+            let crushed = !self.is_friendly_vehicle(vehicle_idx, team)
+                && self.damage_player(
+                    cid,
+                    driver.unwrap_or(ENTITYNUM_WORLD),
+                    CRUSH_DAMAGE,
+                    DamageCause::new(MOD_CRUSH, 0),
+                    Some(after.origin),
+                    level_time,
+                    world,
+                ) > 0;
+            if crushed {
+                self.gib_crushed_player(cid);
+                tracing::debug!(
+                    victim = cid,
+                    vehicle = vehicle_ent,
+                    driver = ?driver,
+                    "player crushed by vehicle"
+                );
+                continue;
+            }
+            self.push_player_with_hull(cid, origin, before, after, vehicle_ent, world);
+        }
+    }
+
+    /// A crushed body is past `GIB_HEALTH`: no revive, straight to limbo (as when tapping out).
+    fn gib_crushed_player(&mut self, client: i32) {
+        let Some(p) = self.players.get_mut(&client) else {
+            return;
+        };
+        if p.health > 0 {
+            return;
+        }
+        p.pm_ps.pm_flags.insert(PmFlags::LIMBO);
+        p.wire_ps.pm_flags |= PmFlags::LIMBO.bits() as i32;
+        let earliest = p.died_at_ms.saturating_add(TAPOUT_RESPAWN_MS);
+        if p.respawn_at_ms > 0 {
+            p.respawn_at_ms = p.respawn_at_ms.min(earliest);
+        }
+    }
+
+    /// `G_TryPushingEntity`: move a player the hull may not crush along with the hull's motion,
+    /// leaving them in place when the world blocks the push.
+    fn push_player_with_hull(
+        &mut self,
+        client: i32,
+        origin: Vec3,
+        before: HullPose,
+        after: HullPose,
+        vehicle_ent: i32,
+        world: &dyn CollisionWorld,
+    ) {
+        let Some(p) = self.players.get_mut(&client) else {
+            return;
+        };
+        let carried = carry_point(before, after, origin);
+        // Keep the player's height: the hull pushes sideways, it does not lift or bury anyone.
+        let target = Vec3::new(carried.x, carried.y, origin.z);
+        if !target.is_finite() {
+            return;
+        }
+        let (mins, maxs) = if p.pm_ps.maxs.z > p.pm_ps.mins.z {
+            (p.pm_ps.mins, p.pm_ps.maxs)
+        } else {
+            (STAND_MINS, STAND_MAXS)
+        };
+        let tr = world.trace_world_and_entities(
+            origin,
+            target,
+            mins,
+            maxs,
+            vehicle_ent,
+            MASK_PLAYERSOLID,
+            false,
+        );
+        if tr.start_solid || tr.all_solid || tr.fraction < 1.0 {
+            return;
+        }
+        p.pm_ps.origin = target;
+        p.wire_ps.origin = target;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::Vec3;
+
+    use super::{HullPose, carry_point, penetrates};
+    use etgold_physics::{OrientedBox, STAND_MAXS, STAND_MINS};
+
+    #[test]
+    fn carry_point_follows_hull_translation_and_yaw() {
+        let before = HullPose {
+            origin: Vec3::ZERO,
+            angles: Vec3::ZERO,
+        };
+        let moved = HullPose {
+            origin: Vec3::new(10.0, 0.0, 0.0),
+            angles: Vec3::ZERO,
+        };
+        let p = carry_point(before, moved, Vec3::new(160.0, 0.0, 24.0));
+        assert!((p - Vec3::new(170.0, 0.0, 24.0)).length() < 1e-3);
+
+        let turned = HullPose {
+            origin: Vec3::ZERO,
+            angles: Vec3::new(0.0, 90.0, 0.0),
+        };
+        let p = carry_point(before, turned, Vec3::new(100.0, 0.0, 24.0));
+        assert!((p - Vec3::new(0.0, 100.0, 24.0)).length() < 1e-3);
+    }
+
+    #[test]
+    fn flush_contact_does_not_penetrate_but_overlap_does() {
+        let hull = OrientedBox::new(
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::new(-148.0, -70.0, 0.0),
+            Vec3::new(144.0, 70.0, 104.0),
+        )
+        .expect("finite hull");
+        // Flush against the nose (player box min x = 144).
+        assert!(!penetrates(
+            &hull,
+            Vec3::new(162.0, 0.0, 24.0),
+            STAND_MINS,
+            STAND_MAXS
+        ));
+        // Standing on the roof.
+        assert!(!penetrates(
+            &hull,
+            Vec3::new(0.0, 0.0, 128.0),
+            STAND_MINS,
+            STAND_MAXS
+        ));
+        // Nose driven 10 units into the player.
+        assert!(penetrates(
+            &hull,
+            Vec3::new(152.0, 0.0, 24.0),
+            STAND_MINS,
+            STAND_MAXS
+        ));
+    }
+}
