@@ -783,6 +783,42 @@ fn transitioned_scene_fog(
     shown
 }
 
+/// Cached parsed [`ServerViewLimits`] keyed on the raw `CS_SYSTEMINFO` string so
+/// [`sync_global_fog_system`] never calls `InfoString::parse` every render frame (#104).
+#[derive(Default)]
+struct CachedServerViewLimits {
+    last_raw: Option<String>,
+    limits: ServerViewLimits,
+    #[cfg(test)]
+    parse_count: usize,
+}
+
+impl CachedServerViewLimits {
+    fn resolve(&mut self, raw_systeminfo: &str) -> ServerViewLimits {
+        if self.last_raw.as_deref() == Some(raw_systeminfo) {
+            return self.limits;
+        }
+        let info = etgold_net::InfoString::parse(raw_systeminfo);
+        let limits = parse_systeminfo_view_limits(&info);
+        match &mut self.last_raw {
+            Some(buf) => raw_systeminfo.clone_into(buf),
+            None => self.last_raw = Some(raw_systeminfo.to_owned()),
+        }
+        self.limits = limits;
+        #[cfg(test)]
+        {
+            self.parse_count += 1;
+        }
+        limits
+    }
+
+    fn clear(&mut self) -> bool {
+        let was_synced = self.last_raw.take().is_some();
+        self.limits = ServerViewLimits::default();
+        was_synced
+    }
+}
+
 /// Pushes the effective fog into the existing distance-fog pipeline
 /// ([`MapFogSettings`] → `DistanceFog` on cameras).
 ///
@@ -800,10 +836,10 @@ pub fn sync_global_fog_system(
     settings: Option<Res<super::presets::RenderSettings>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
     session: Option<Res<crate::bridge::ClientGameSession>>,
-    (mut state, mut last_clock_epoch, mut synced_server_limits): (
+    (mut state, mut last_clock_epoch, mut server_limits_cache): (
         Local<FogSyncState>,
         Local<u64>,
-        Local<bool>,
+        Local<CachedServerViewLimits>,
     ),
 ) {
     if super::PresentationClock::take_epoch_reset(clock.as_deref(), &mut last_clock_epoch) {
@@ -816,16 +852,16 @@ pub fn sync_global_fog_system(
             .filter(|n| n.state() >= ConnectionState::Primed)
             .and_then(|n| n.gamestate());
         if let Some(gs) = gamestate {
-            let limits = parse_systeminfo_view_limits(&gs.system_info());
+            let raw = gs
+                .configstrings
+                .get(&etgold_net::CS_SYSTEMINFO)
+                .map_or("", String::as_str);
+            let limits = server_limits_cache.resolve(raw);
             if fog.server_view_limits != limits {
                 fog.server_view_limits = limits;
             }
-            *synced_server_limits = true;
-        } else if *synced_server_limits {
-            if !fog.server_view_limits.is_empty() {
-                fog.server_view_limits = ServerViewLimits::default();
-            }
-            *synced_server_limits = false;
+        } else if server_limits_cache.clear() && !fog.server_view_limits.is_empty() {
+            fog.server_view_limits = ServerViewLimits::default();
         }
     }
     let request = fog.pending_transition_ms;
@@ -987,5 +1023,34 @@ mod server_fog_floor_tests {
                 .server_view_limits
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn cached_server_view_limits_reuses_parsed_value_until_systeminfo_changes() {
+        let mut cache = CachedServerViewLimits::default();
+        let sysinfo_a = r"\sv_pure\1\sv_minViewDist\5000\sv_fogDist\8000";
+        let sysinfo_b = r"\sv_pure\1\sv_minViewDist\5000\sv_fogDist\12000";
+
+        let first = cache.resolve(sysinfo_a);
+        assert_eq!(first.min_view_dist, Some(5000.0));
+        assert_eq!(first.fog_dist, Some(8000.0));
+        assert_eq!(cache.parse_count, 1);
+
+        // Unchanged CS_SYSTEMINFO hits cache without re-parsing.
+        let second = cache.resolve(sysinfo_a);
+        assert_eq!(second, first);
+        assert_eq!(cache.parse_count, 1);
+
+        // Changed CS_SYSTEMINFO invalidates cache and parses updated limits.
+        let updated = cache.resolve(sysinfo_b);
+        assert_eq!(updated.fog_dist, Some(12_000.0));
+        assert_eq!(cache.parse_count, 2);
+
+        // Disconnecting clears cached state so reconnect parses cleanly.
+        assert!(cache.clear());
+        assert!(!cache.clear());
+        let after_clear = cache.resolve(sysinfo_b);
+        assert_eq!(after_clear, updated);
+        assert_eq!(cache.parse_count, 3);
     }
 }
