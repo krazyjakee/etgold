@@ -132,10 +132,13 @@ impl TankEngineAudio {
                 tank.move_loop = Some((path.to_owned(), volume));
                 None
             }
-            _ => Some(tank.move_loop.as_ref().map_or(
-                (tank.kind.default_move_loop(), 1.0),
-                |(p, v)| (p.as_str(), *v),
-            )),
+            _ => Some(
+                tank.move_loop
+                    .as_ref()
+                    .map_or((tank.kind.default_move_loop(), 1.0), |(p, v)| {
+                        (p.as_str(), *v)
+                    }),
+            ),
         }
     }
 }

@@ -567,8 +567,8 @@ impl EngineAudioModel {
 
         // Classic map vehicles have map-scripted speeds: adapt upward gently if faster than baseline.
         if self.is_classic && self.smooth_speed > self.ref_speed {
-            self.ref_speed = (self.ref_speed + (self.smooth_speed - self.ref_speed) * 0.25)
-                .min(600.0);
+            self.ref_speed =
+                (self.ref_speed + (self.smooth_speed - self.ref_speed) * 0.25).min(600.0);
         }
 
         // Envelope & idle-down grace state machine.
@@ -584,7 +584,8 @@ impl EngineAudioModel {
             self.idle_grace_secs = (self.idle_grace_secs - dt).max(0.0);
         }
 
-        let engine_powered = !input.destroyed && (input.active_demand || self.idle_grace_secs > 0.0);
+        let engine_powered =
+            !input.destroyed && (input.active_demand || self.idle_grace_secs > 0.0);
         let prev_envelope = self.envelope;
         if engine_powered {
             let step = if ENVELOPE_FADE_IN_SECS > 0.0 {
@@ -662,8 +663,7 @@ impl EngineAudioModel {
             } else {
                 speed_clamped.max(pivot_norm * 0.72).max(move_hint_boost)
             };
-            (base_rpm + self.load * 0.22 + self.script_rev_nudge - shift_dip * 0.25)
-                .clamp(0.0, 1.0)
+            (base_rpm + self.load * 0.22 + self.script_rev_nudge - shift_dip * 0.25).clamp(0.0, 1.0)
         } else {
             // Engine winding down during shutdown.
             0.0
@@ -715,8 +715,9 @@ impl EngineAudioModel {
             1.0
         };
 
-        let idle_speed_base =
-            lerp(tuning.idle_speed_min, tuning.idle_speed_max, self.rpm) * lope_pitch * shutdown_sag;
+        let idle_speed_base = lerp(tuning.idle_speed_min, tuning.idle_speed_max, self.rpm)
+            * lope_pitch
+            * shutdown_sag;
         let move_speed_base = lerp(
             tuning.move_speed_min,
             tuning.move_speed_max,
@@ -738,7 +739,11 @@ impl EngineAudioModel {
         } else {
             1.0
         };
-        let perspective_gain = if input.enclosed_first_person { 0.78 } else { 1.0 };
+        let perspective_gain = if input.enclosed_first_person {
+            0.78
+        } else {
+            1.0
+        };
         let master = self.envelope * tuning.base_gain * vol_scale * perspective_gain * lope_gain;
 
         let idle_gain = (master * idle_weight * 0.72).clamp(0.0, 1.0);
@@ -747,8 +752,8 @@ impl EngineAudioModel {
 
         // Log-frequency lowpass sweep with RPM/load, capped warmer inside enclosed 1P cabins.
         let brightness = (self.rpm * 0.55 + self.load * 0.45).clamp(0.0, 1.0);
-        let mut cutoff =
-            tuning.cutoff_idle_hz * (tuning.cutoff_load_hz / tuning.cutoff_idle_hz).powf(brightness);
+        let mut cutoff = tuning.cutoff_idle_hz
+            * (tuning.cutoff_load_hz / tuning.cutoff_idle_hz).powf(brightness);
         if input.enclosed_first_person {
             cutoff = cutoff.min(tuning.cabin_cutoff_hz);
         }

@@ -1283,7 +1283,10 @@ samples = [0, 16384, 32768, 8192, 32768, 49152, 16384, 49152, 65535]
         .expect("utf8 arena");
         assert!(arena.contains("\"ridge_watch\""), "{arena}");
         assert!(arena.contains("\"Ridge 'Alpha' Watch\""), "{arena}");
-        assert!(arena.contains("\"Hold the ridge.\\nPush east.\""), "{arena}");
+        assert!(
+            arena.contains("\"Hold the ridge.\\nPush east.\""),
+            "{arena}"
+        );
         assert!(arena.contains("\"wolfmp wolfsw\""), "{arena}");
         assert!(arena.contains("timelimit\t35"), "{arena}");
         assert!(arena.contains("axisRespawnTime\t22"), "{arena}");

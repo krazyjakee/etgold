@@ -145,7 +145,11 @@ pub fn spawn_part_with_options(
         ec.insert(range.clone());
     }
     if let Some(sway) = sway {
-        ec.insert((sway.padded_aabb(), bevy::camera::visibility::NoAutoAabb, sway));
+        ec.insert((
+            sway.padded_aabb(),
+            bevy::camera::visibility::NoAutoAabb,
+            sway,
+        ));
     }
 }
 
