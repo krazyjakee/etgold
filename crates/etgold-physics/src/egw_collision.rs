@@ -2581,7 +2581,14 @@ fn trace_through_heightfield_triangle(
             if f_exact > enter_exact {
                 enter_exact = f_exact;
                 enter_clip = f_clip;
-                hit_kind = TriHitKind::Surface(bevel_plane);
+                // Keep the triangle's true steep normal when `n_top.z < 0.7` so unwalkable
+                // heightfield cliffs cannot be stair-climbed via per-cell `+Z` ridge bevels.
+                let report_plane = if n_top.z >= 0.7 {
+                    bevel_plane
+                } else {
+                    top_plane
+                };
+                hit_kind = TriHitKind::Surface(report_plane);
             }
         } else if d1 <= 0.0 && d2 > 0.0 {
             let f = ((d1 + SURFACE_CLIP_EPSILON) / (d1 - d2)).min(1.0);
