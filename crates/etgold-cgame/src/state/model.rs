@@ -318,8 +318,7 @@ impl CGameState {
                 let attacker_team = self.players.get(&attacker_id).map(|p| p.team);
                 let is_teamkill = matches!(
                     (attacker_team, victim_team),
-                    (Some(Team::Axis), Some(Team::Axis))
-                        | (Some(Team::Allies), Some(Team::Allies))
+                    (Some(Team::Axis), Some(Team::Axis)) | (Some(Team::Allies), Some(Team::Allies))
                 );
                 if !is_teamkill && let Some(attacker) = self.players.get_mut(&attacker_id) {
                     attacker.kills = attacker.kills.saturating_add(1);

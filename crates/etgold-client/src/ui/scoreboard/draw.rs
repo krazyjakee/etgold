@@ -501,17 +501,8 @@ fn render_team_column(
         const W_LIVES: f32 = 22.0;
         const W_PING: f32 = 34.0;
         const W_RDY: f32 = 20.0;
-        const FIXED_COLS_W: f32 = W_FT
-            + W_CLASS
-            + W_RANK
-            + W_XP
-            + W_K
-            + W_D
-            + W_KD
-            + W_TIME
-            + W_LIVES
-            + W_PING
-            + W_RDY;
+        const FIXED_COLS_W: f32 =
+            W_FT + W_CLASS + W_RANK + W_XP + W_K + W_D + W_KD + W_TIME + W_LIVES + W_PING + W_RDY;
         const ROW_H: f32 = 19.0;
         let fixed_w = FIXED_COLS_W + if show_rating { W_SR } else { 0.0 };
         let num_cols = if show_rating { 13 } else { 12 };

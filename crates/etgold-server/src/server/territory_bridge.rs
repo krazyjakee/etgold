@@ -785,8 +785,7 @@ impl super::DedicatedServer {
                 .forward_spawns()
                 .values()
                 .filter(|fs| {
-                    attacker_team.is_enemy_of(fs.team)
-                        && fs.origin.distance_squared(impact) <= r_sq
+                    attacker_team.is_enemy_of(fs.team) && fs.origin.distance_squared(impact) <= r_sq
                 })
                 .map(|fs| fs.id)
                 .collect();

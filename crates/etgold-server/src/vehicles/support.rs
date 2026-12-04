@@ -15,6 +15,9 @@ use etgold_physics::{
 use glam::Vec3;
 
 use super::combat::{Blast, DamageCause};
+use super::host::xp_stats::{
+    SK_BATTLE_SENSE, SK_FIRST_AID, SK_SIGNALS, WS_SYRINGE, sync_player_xp_to_ps,
+};
 use super::ordnance::{
     self, AIRSTRIKE_BOMB, ARMORED_HULL_EXPLOSIVE_SCALE, ARTILLERY_SHELL, ARTILLERY_SPOTTER_SHELL,
     AirstrikePlane, BounceProfile, DroppedPack, EV_AIRSTRIKEMESSAGE, EV_ARTYMESSAGE,
@@ -23,9 +26,6 @@ use super::ordnance::{
     MAX_PACKS_PER_CLIENT, MAX_PENDING_STRIKES, Motion, OrdnanceKind, OrdnanceSpec, PW_INVULNERABLE,
     PackKind, Path, PendingStrike, StrikeKind, WP_ARTY, dir_to_byte, means_of_death::MOD_ARTY,
     temp_event_state,
-};
-use super::host::xp_stats::{
-    SK_BATTLE_SENSE, SK_FIRST_AID, SK_SIGNALS, WS_SYRINGE, sync_player_xp_to_ps,
 };
 use super::{
     NativeVehicleGameHost, aabb_overlaps, clamp_i16, ray_aabb_distance, sync_pmove_weapon_state,
