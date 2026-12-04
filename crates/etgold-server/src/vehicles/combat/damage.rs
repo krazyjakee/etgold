@@ -49,7 +49,8 @@ pub(in crate::vehicles) const EV_MEDIC_CALL: i32 = 127;
 
 /// `meansOfDeath_t` values the Native host only needs here.
 const MOD_GRENADE: i32 = 4;
-const MOD_FLAMETHROWER: i32 = 17;
+/// `MOD_FLAMETHROWER` (flame chunks and afterburn).
+pub(in crate::vehicles) const MOD_FLAMETHROWER: i32 = 17;
 const MOD_MAPMORTAR: i32 = 19;
 const MOD_MAPMORTAR_SPLASH: i32 = 20;
 const MOD_TELEFRAG: i32 = 31;
@@ -60,7 +61,8 @@ const MOD_CRUSH_CONSTRUCTIONDEATH: i32 = 48;
 const MOD_CRUSH_CONSTRUCTIONDEATH_NOATTACKER: i32 = 49;
 /// `MOD_SWITCHTEAM` (`SetTeam`: leaving a team alive; cgame prints no obituary).
 pub(in crate::vehicles) const MOD_SWITCHTEAM: i32 = 59;
-const MOD_BACKSTAB: i32 = 65;
+/// `MOD_BACKSTAB` (`Weapon_Knife` from behind).
+pub(in crate::vehicles) const MOD_BACKSTAB: i32 = 65;
 
 /// `modTable[mod].isExplosive`: only explosive damage may take a body past `GIB_HEALTH`.
 pub(in crate::vehicles) const fn is_explosive_mod(mod_id: i32) -> bool {
@@ -311,6 +313,7 @@ impl NativeVehicleGameHost {
                 p.pain_debounce_ms = level_time.saturating_add(PAIN_DEBOUNCE_MS);
                 p.add_client_event(EV_PAIN, p.health);
             }
+            self.record_player_damage(victim, attacker, take, level_time);
             return take;
         }
         let gibbed = p.health <= GIB_HEALTH;
@@ -318,12 +321,15 @@ impl NativeVehicleGameHost {
         let underwater = p.pm_ps.water_level >= 3;
         let gib_dir = dir.unwrap_or(Vec3::ZERO);
         if was_alive {
+            self.record_player_damage(victim, attacker, take.min(health_before.max(0)), level_time);
             // `player_die`.
             self.note_death_anim_context(victim, cause.weapon, from);
             self.kill_player(victim, level_time, world);
+            self.record_player_death_and_kill_xp(victim, attacker, cause, level_time);
             self.spawn_obituary(victim, attacker, cause, level_time);
             if gibbed {
                 self.gib_player(victim, gib_dir, health_before, level_time);
+                self.record_player_gib(victim, attacker, true);
             } else if !no_yell_medic(cause.mod_id)
                 && !underwater
                 && let Some(p) = self.players.get_mut(&victim)
@@ -333,6 +339,7 @@ impl NativeVehicleGameHost {
         } else if gibbed {
             // `body_die` / `GibEntity` on a wounded body.
             self.gib_player(victim, gib_dir, health_before, level_time);
+            self.record_player_gib(victim, attacker, false);
         } else if past_force_limbo {
             self.force_limbo(victim, level_time);
         }
@@ -462,7 +469,9 @@ impl NativeVehicleGameHost {
             return;
         }
         self.kill_player(client, now, world);
-        self.spawn_obituary(client, client, DamageCause::new(MOD_SUICIDE, 0), now);
+        let cause = DamageCause::new(MOD_SUICIDE, 0);
+        self.record_player_death_and_kill_xp(client, client, cause, now);
+        self.spawn_obituary(client, client, cause, now);
         self.force_limbo(client, now);
     }
 

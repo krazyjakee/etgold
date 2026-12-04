@@ -34,9 +34,9 @@ use glam::Vec3;
 
 use super::combat::{Blast, DamageCause};
 use super::{
-    HINT_BUILD, HINT_NONE, HitscanShot, NativeVehicleGameHost, PC_ENGINEER, PW_INVULNERABLE,
-    VEHICLE_ENTITY_BASE, clamp_i16, encode_box_solid, mods, parse_entity_blocks, parse_team,
-    parse_vec3, ray_aabb_distance,
+    HINT_BUILD, HINT_NONE, HitscanShot, NativeVehicleGameHost, PC_ENGINEER, VEHICLE_ENTITY_BASE,
+    clamp_i16, encode_box_solid, mods, parse_entity_blocks, parse_team, parse_vec3,
+    ray_aabb_distance,
 };
 use crate::game_abi::GameEngineBridge;
 use crate::interest::{EntityTeam, TrackedEntity};
@@ -919,9 +919,9 @@ impl NativeVehicleGameHost {
             }
         }
         self.mg42.guns[idx].pre_pmove_event_sequence = p.pm_ps.event_sequence;
+        // Firing never ends spawn / revive protection (ET lets `PW_INVULNERABLE` expire).
         if shots > 0 {
             p.fired_since_spawn = true;
-            p.wire_ps.powerups[PW_INVULNERABLE] = 0;
         }
         for _ in 0..shots {
             self.mg42_fire(idx, client_num, level_time, world);
@@ -1091,7 +1091,11 @@ impl NativeVehicleGameHost {
         if !self.mg42_is_repairable(target.index, client_num) {
             return false;
         }
-        let charge = self.pmove_config.charge_times.engineer;
+        let team = self
+            .players
+            .get(&client_num)
+            .map_or(EntityTeam::Neutral, |p| p.team);
+        let charge = self.team_charge_times(team).engineer;
         let Some(p) = self.players.get_mut(&client_num) else {
             return false;
         };

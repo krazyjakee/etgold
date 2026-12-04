@@ -276,6 +276,10 @@ pub struct ScoreboardPlayer {
     pub class: PlayerClass,
     /// Match / campaign XP.
     pub xp: i32,
+    /// Match enemy kills.
+    pub kills: i32,
+    /// Match deaths.
+    pub deaths: i32,
     /// Round-trip latency in milliseconds.
     pub ping_ms: u32,
     /// Ready status (warmup / tournament mode).

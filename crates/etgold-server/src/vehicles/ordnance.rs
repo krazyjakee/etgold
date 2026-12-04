@@ -2,6 +2,7 @@
 //! medic / field ops packs, delayed fire-support strikes, and transient event entities.
 
 mod airstrike;
+mod missile;
 mod packs;
 mod projectiles;
 mod state;
@@ -14,6 +15,9 @@ pub(in crate::vehicles) use airstrike::{
     MAX_PENDING_STRIKES, PendingStrike, StrikeKind, WP_ARTY, drop_point, open_sky_above,
     sky_altitude_above,
 };
+#[cfg(test)]
+pub(in crate::vehicles) use missile::RIFLE_GRENADE_ARM_MS;
+pub(in crate::vehicles) use missile::{impact_damage, step_missile};
 pub(in crate::vehicles) use packs::{
     DroppedPack, DroppedWeapon, EV_ITEM_PICKUP, EV_PLAYER_REVIVE, ITEM_MAXS, ITEM_MINS,
     MAX_PACKS_PER_CLIENT, PackKind, WEAPON_DROP_LIFETIME_MS, weapon_item_index,
@@ -96,11 +100,16 @@ mod tests {
         for w in [0, 1, 3, 8, 11, 12, 19, 20, 21, 55, -4, 9999] {
             assert!(ordnance_spec(w).is_none(), "{w}");
         }
+        // `EF_BOUNCE | EF_BOUNCE_HALF` ordnance bounces (`G_BounceMissile`), the rest explodes.
+        assert!(OrdnanceKind::Grenade.bounces());
+        assert!(OrdnanceKind::RifleGrenade.bounces());
+        assert!(!OrdnanceKind::Rocket.bounces());
+        assert!(!OrdnanceKind::MortarShell.bounces());
         assert_eq!(
-            OrdnanceKind::Grenade.bounce().map(|b| b.restitution),
-            Some(0.45)
+            ordnance_spec(WP_SMOKE_MARKER).map(|s| (s.splash_damage, s.splash_radius)),
+            Some((140, 140.0)),
+            "airstrike canister goes off with 140 / 140"
         );
-        assert!(OrdnanceKind::Rocket.bounce().is_none());
     }
 
     #[test]

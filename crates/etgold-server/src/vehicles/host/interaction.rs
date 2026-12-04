@@ -9,6 +9,7 @@ use etgold_physics::{
 use glam::Vec3;
 
 use super::NativeVehicleGameHost;
+use super::xp_stats::SK_HEAVY_WEAPONS;
 use crate::vehicles::combat::DamageCause;
 use crate::vehicles::ordnance::means_of_death as mods;
 use crate::vehicles::player::{HINT_ACTIVATE, HINT_BUILD, HINT_NONE, PC_ENGINEER, WP_PLIERS};
@@ -269,6 +270,24 @@ impl NativeVehicleGameHost {
             .flatten()
             .copied()
             .collect();
+        let vehicle_team = self.vehicles[v_idx].team;
+        let had_enemy_occupant = self.players.get(&attacker).is_some_and(|a| {
+            !a.spectator
+                && (vehicle_team.is_enemy_of(a.team)
+                    || ejected.iter().any(|occ| {
+                        self.players
+                            .get(occ)
+                            .is_some_and(|op| op.team.is_enemy_of(a.team))
+                    }))
+        });
+        if had_enemy_occupant {
+            self.add_skill_points(
+                attacker,
+                SK_HEAVY_WEAPONS,
+                5.0,
+                "destroying an enemy vehicle",
+            );
+        }
         for occ in ejected {
             self.exit_vehicle(occ, world);
             let _ = self.damage_player(
@@ -348,9 +367,14 @@ impl NativeVehicleGameHost {
         let v = &mut self.vehicles[idx];
         v.repair_remainder += repair_hp;
         let whole = v.repair_remainder.floor() as i32;
+        let mut new_health = v.health;
+        let mut repaired = 0;
         if whole > 0 {
             v.repair_remainder -= whole as f32;
+            let before = v.health;
             v.health = (v.health + whole).min(max_hp);
+            repaired = v.health.saturating_sub(before);
+            new_health = v.health;
             self.sound_events.push(VehicleSoundEvent {
                 vehicle_entity_num: v.entity_num,
                 kind: VehicleSoundKind::Repair,
@@ -358,7 +382,10 @@ impl NativeVehicleGameHost {
                 server_time_ms: level_time,
             });
         }
-        Some(v.health)
+        if repaired > 0 {
+            self.record_vehicle_repair(client_num, repaired, new_health >= max_hp);
+        }
+        Some(new_health)
     }
 
     pub(super) fn update_player_cursor_hint(

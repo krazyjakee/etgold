@@ -103,6 +103,10 @@ pub struct ScoreRow {
     pub fireteam: Option<char>,
     /// XP / score.
     pub xp: i32,
+    /// Match enemy kills.
+    pub kills: i32,
+    /// Match deaths.
+    pub deaths: i32,
     /// ET:Legacy skill rating (`mu - 3*sigma`) when `CS_MODINFO` `R != 0`.
     pub rating: Option<f32>,
     /// Minutes played.
@@ -134,6 +138,27 @@ impl ScoreboardRating {
             CgTeam::Allies => self.allies_prob,
             CgTeam::Spectator | CgTeam::Free => 0.0,
         }
+    }
+}
+
+/// Formats a player K/D ratio (`%.2f`), treating 0 deaths as divisor 1 (`5/0` → `"5.00"`,
+/// `0/0` → `"0.00"`).
+#[must_use]
+pub fn format_kd_ratio(kills: i32, deaths: i32) -> String {
+    let k = kills.max(0) as f32;
+    let d = deaths.max(1) as f32;
+    format!("{:.2}", k / d)
+}
+
+/// Colour accent for a K/D ratio cell (`>= 1.0` green when kills > 0, `0/0` muted, else parchment).
+#[must_use]
+pub fn kd_ratio_color(kills: i32, deaths: i32) -> egui::Color32 {
+    if kills <= 0 && deaths <= 0 {
+        egui_colors::TEXT_MUTED
+    } else if kills > 0 && kills >= deaths {
+        egui_colors::ACCENT_COMPATIBLE
+    } else {
+        egui_colors::TEXT_PARCHMENT
     }
 }
 
@@ -188,6 +213,8 @@ pub fn scoreboard_signature(state: &CGameState, fireteams: &BTreeMap<u8, Firetea
         p.class.hash(&mut h);
         p.rank.hash(&mut h);
         p.score.hash(&mut h);
+        p.kills.hash(&mut h);
+        p.deaths.hash(&mut h);
         p.ping.hash(&mut h);
     }
     fireteams.len().hash(&mut h);
@@ -258,6 +285,8 @@ pub fn build_score_rows(
             rank: p.rank,
             fireteam,
             xp: score.map_or(p.score, |s| s.score),
+            kills: p.kills,
+            deaths: p.deaths,
             rating: state.skill_rating.client_rating(client),
             time_min: score.map_or(0, |s| s.time_min),
             lives: score.and_then(|s| (s.respawns_left >= 0).then_some(s.respawns_left)),
@@ -416,6 +445,8 @@ fn offline_rows(sb: &ScoreboardViewModel) -> Vec<ScoreRow> {
         rank: 0,
         fireteam: None,
         xp: p.xp,
+        kills: p.kills,
+        deaths: p.deaths,
         rating: None,
         time_min: 0,
         lives: None,
@@ -440,6 +471,8 @@ fn offline_rows(sb: &ScoreboardViewModel) -> Vec<ScoreRow> {
             rank: 0,
             fireteam: None,
             xp: 0,
+            kills: 0,
+            deaths: 0,
             rating: None,
             time_min: 0,
             lives: None,

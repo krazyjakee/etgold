@@ -149,6 +149,13 @@ pub fn format_skill_rating_delta(delta: Option<f32>) -> (String, egui::Color32) 
 pub fn parse_impkd(args: &CmdArgs, second_half: bool) -> Vec<(i32, KillStats)> {
     let n = args.argc().saturating_sub(1) / 7;
     let base = if second_half { n } else { 0 };
+    parse_impkd_with_base(args, base)
+}
+
+/// Parses an `impkd*` chunk starting at client slot `base` (7 values per slot).
+#[must_use]
+pub fn parse_impkd_with_base(args: &CmdArgs, base: usize) -> Vec<(i32, KillStats)> {
+    let n = args.argc().saturating_sub(1) / 7;
     (0..n)
         .map(|j| {
             let v = |k: usize| atoi(args.argv(j * 7 + k));

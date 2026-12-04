@@ -6,8 +6,9 @@ use etgold_cgame::{Team as CgTeam, rank_title};
 
 use super::model::{
     CachedRowsKey, ScoreRow, ScoreboardCache, ScoreboardRating, ScoreboardTerritoryInfo,
-    format_scoreboard_banner_territory, format_scoreboard_map_bias,
-    format_scoreboard_team_territory, format_skill_rating, rank_short, scoreboard_territory_info,
+    format_kd_ratio, format_scoreboard_banner_territory, format_scoreboard_map_bias,
+    format_scoreboard_team_territory, format_skill_rating, kd_ratio_color, rank_short,
+    scoreboard_territory_info,
 };
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
@@ -198,7 +199,7 @@ pub(super) fn render_scoreboard_window(
     icons: &SbIcons,
 ) {
     let viewport = ctx.content_rect().size();
-    let win_w = (viewport.x - 32.0).clamp(520.0, 980.0);
+    let win_w = (viewport.x - 32.0).clamp(560.0, 1140.0);
     let win_h = (viewport.y - 64.0).clamp(340.0, 560.0);
     let map_upper = sb.map_name.trim().to_ascii_uppercase();
 
@@ -487,23 +488,35 @@ fn render_team_column(
         // Distribute full container width cleanly across all columns so the flexible PLAYER
         // column expands to fill the team panel.
         let show_rating = rating_info.is_some();
-        const COL_SPACING_X: f32 = 6.0;
-        const W_FT: f32 = 18.0;
-        const W_CLASS: f32 = 24.0;
-        const W_RANK: f32 = 24.0;
+        const COL_SPACING_X: f32 = 5.0;
+        const W_FT: f32 = 16.0;
+        const W_CLASS: f32 = 20.0;
+        const W_RANK: f32 = 20.0;
         const W_XP: f32 = 34.0;
-        const W_SR: f32 = 40.0;
-        const W_TIME: f32 = 32.0;
-        const W_LIVES: f32 = 24.0;
-        const W_PING: f32 = 36.0;
-        const W_RDY: f32 = 22.0;
-        const FIXED_COLS_W: f32 =
-            W_FT + W_CLASS + W_RANK + W_XP + W_TIME + W_LIVES + W_PING + W_RDY;
+        const W_SR: f32 = 38.0;
+        const W_K: f32 = 24.0;
+        const W_D: f32 = 24.0;
+        const W_KD: f32 = 36.0;
+        const W_TIME: f32 = 28.0;
+        const W_LIVES: f32 = 22.0;
+        const W_PING: f32 = 34.0;
+        const W_RDY: f32 = 20.0;
+        const FIXED_COLS_W: f32 = W_FT
+            + W_CLASS
+            + W_RANK
+            + W_XP
+            + W_K
+            + W_D
+            + W_KD
+            + W_TIME
+            + W_LIVES
+            + W_PING
+            + W_RDY;
         const ROW_H: f32 = 19.0;
         let fixed_w = FIXED_COLS_W + if show_rating { W_SR } else { 0.0 };
-        let num_cols = if show_rating { 10 } else { 9 };
+        let num_cols = if show_rating { 13 } else { 12 };
         let player_col_w =
-            (avail_w - fixed_w - COL_SPACING_X * (num_cols - 1) as f32 - 8.0).max(80.0);
+            (avail_w - fixed_w - COL_SPACING_X * (num_cols - 1) as f32 - 8.0).max(76.0);
         let local_row_idx = local_client.filter(|&c| c >= 0).and_then(|c| {
             row_indices
                 .iter()
@@ -533,6 +546,9 @@ fn render_team_column(
         if show_rating {
             draw_hdr("SR", W_SR);
         }
+        draw_hdr("K", W_K);
+        draw_hdr("D", W_D);
+        draw_hdr("K/D", W_KD);
         draw_hdr("Time", W_TIME);
         draw_hdr("Liv", W_LIVES);
         draw_hdr("Ping", W_PING);
@@ -642,6 +658,28 @@ fn render_team_column(
                         });
                         x += W_SR + COL_SPACING_X;
                     }
+
+                    // Kills
+                    paint_scoreboard_cell(ui, cell_rect(x, W_K), scroll_clip, |ui| {
+                        ui.label(egui::RichText::new(r.kills.to_string()).monospace());
+                    });
+                    x += W_K + COL_SPACING_X;
+
+                    // Deaths
+                    paint_scoreboard_cell(ui, cell_rect(x, W_D), scroll_clip, |ui| {
+                        ui.label(egui::RichText::new(r.deaths.to_string()).monospace());
+                    });
+                    x += W_D + COL_SPACING_X;
+
+                    // K/D ratio
+                    paint_scoreboard_cell(ui, cell_rect(x, W_KD), scroll_clip, |ui| {
+                        ui.label(
+                            egui::RichText::new(format_kd_ratio(r.kills, r.deaths))
+                                .monospace()
+                                .color(kd_ratio_color(r.kills, r.deaths)),
+                        );
+                    });
+                    x += W_KD + COL_SPACING_X;
 
                     // Time
                     paint_scoreboard_cell(ui, cell_rect(x, W_TIME), scroll_clip, |ui| {

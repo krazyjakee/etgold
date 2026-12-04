@@ -310,6 +310,9 @@ impl super::DedicatedServer {
         );
         self.state.sync_info_configstrings();
         let _ = self.state.cvars.force_set("mapname", &descriptor.name);
+        // sv_ccmds.c:SV_Map_f: a new map starts from `GS_INITIALIZE` (the game turns it into
+        // `GS_WARMUP`), never from the previous map's playing or intermission state.
+        let _ = self.state.cvars.force_set("gamestate", "-1");
         let _ = self
             .state
             .cvars

@@ -12,6 +12,7 @@ use tracing::warn;
 
 use crate::classes::{ClassChargeConfig, Team};
 use crate::engine_api::{CGameKillFeedEntry, CGameShaderRemap};
+use crate::events::MeansOfDeath;
 use crate::events::game_sound;
 use crate::events::game_sound_arc;
 use crate::locations::MapLocations;
@@ -294,13 +295,36 @@ impl CGameState {
         list
     }
 
-    /// Push new killfeed entries into the bounded rolling HUD history.
+    /// Push new killfeed entries into the bounded rolling HUD history and update live per-player
+    /// match kill/death totals (`EV_OBITUARY`).
     pub fn record_kill_feed(&mut self, entries: &[CGameKillFeedEntry]) {
         for entry in entries {
             if self.kill_feed.len() >= MAX_KILL_FEED_ENTRIES {
                 self.kill_feed.pop_front();
             }
             self.kill_feed.push_back(entry.clone());
+
+            if entry.means_of_death == MeansOfDeath::SwitchTeam {
+                continue;
+            }
+            let victim_team = self.players.get(&entry.victim_client_num).map(|p| p.team);
+            if let Some(victim) = self.players.get_mut(&entry.victim_client_num) {
+                victim.deaths = victim.deaths.saturating_add(1);
+            }
+            if !entry.is_suicide
+                && let Some(attacker_id) = entry.attacker_client_num
+                && attacker_id != entry.victim_client_num
+            {
+                let attacker_team = self.players.get(&attacker_id).map(|p| p.team);
+                let is_teamkill = matches!(
+                    (attacker_team, victim_team),
+                    (Some(Team::Axis), Some(Team::Axis))
+                        | (Some(Team::Allies), Some(Team::Allies))
+                );
+                if !is_teamkill && let Some(attacker) = self.players.get_mut(&attacker_id) {
+                    attacker.kills = attacker.kills.saturating_add(1);
+                }
+            }
         }
     }
 

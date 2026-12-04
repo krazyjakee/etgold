@@ -40,9 +40,10 @@ pub(in crate::vehicles) const AIRSTRIKE_BOMB: OrdnanceSpec = spec(
 pub(in crate::vehicles) const ARTILLERY_SHELL: OrdnanceSpec =
     spec(OrdnanceKind::ArtilleryShell, WP_ARTY, 400, 400.0, MOD_ARTY);
 
-/// Incoming artillery spotter round: non-lethal, spawns team-colored spotter smoke on impact.
+/// Incoming artillery spotter round (`artillerySpotterThink` first bomb: `splashDamage = 90`,
+/// `splashRadius = 50`); spawns the team-colored spotter smoke on impact.
 pub(in crate::vehicles) const ARTILLERY_SPOTTER_SHELL: OrdnanceSpec =
-    spec(OrdnanceKind::SpotterShell, WP_ARTY, 0, 0.0, MOD_ARTY);
+    spec(OrdnanceKind::SpotterShell, WP_ARTY, 90, 50.0, MOD_ARTY);
 
 /// Active airstrike bomber (`ET_AIRSTRIKE_PLANE`, `TR_LINEAR` bombing run).
 #[derive(Debug, Clone)]

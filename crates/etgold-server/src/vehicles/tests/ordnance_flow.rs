@@ -518,7 +518,7 @@ fn medic_packs_revive_regen_and_team_max_health_with_tap_out() {
 }
 
 #[test]
-fn ammo_pack_refills_and_spawn_protection_blocks_damage_until_fired_or_expired() {
+fn ammo_pack_refills_and_spawn_protection_blocks_damage_until_expired() {
     let mut bridge = TestBridge::new(duel_test_world());
     let mut host = NativeVehicleGameHost::new();
     host.init(0, 1, false, &mut bridge).expect("init");
@@ -550,7 +550,7 @@ fn ammo_pack_refills_and_spawn_protection_blocks_damage_until_fired_or_expired()
     );
     assert_eq!(ps.powerups[PW_INVULNERABLE], 0);
 
-    // Firing breaks a fresh spawn shield.
+    // Firing does not break a fresh spawn shield (ET only lets `PW_INVULNERABLE` expire).
     host.client_begin(2, &mut bridge).expect("axis 2");
     assert!(host.client_player_state(2).powerups[PW_INVULNERABLE] > 3_050);
     // `PMF_RESPAWNED`: attack must come up once after spawning before the weapon fires.
@@ -576,7 +576,8 @@ fn ammo_pack_refills_and_spawn_protection_blocks_damage_until_fired_or_expired()
             ..Default::default()
         },
     );
-    assert_eq!(host.client_player_state(2).powerups[PW_INVULNERABLE], 0);
+    assert!(host.players[&2].fired_since_spawn, "the shot went off");
+    assert!(host.client_player_state(2).powerups[PW_INVULNERABLE] > 3_100);
 
     // Field ops ammo pack: one clip of reserve for the teammate who touches it.
     host.set_player_class(2, PC_FIELDOPS);
@@ -727,29 +728,60 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
             .any(|o| o.spec.weapon == WP_DYNAMITE)
     );
 
-    // Field ops artillery: needs a full bar, plays HQ confirm, whistles in a spotter round that
-    // plants team-colored spotter smoke, and arcs in seven falling `WP_ARTY` shells.
+    // Field ops artillery (Weapon_Artillery / artillerySpotterThink): needs a full bar, plays
+    // HQ confirm, and 5 s later whistles in a spotter round that plants team-colored spotter
+    // smoke, then four falling `WP_ARTY` shells: the first 5.95 s +- 0.8 s after the spotter
+    // round, each next one 2 s +- 0.8 s after the previous.
     host.set_player_class(2, PC_FIELDOPS);
     assert!(host.player_health(2).is_some_and(|h| h > 0));
     aim(&mut host, 2, Vec3::new(4.0, 0.0, 0.0));
     let now = 36_050;
     host.call_artillery(2, now, bridge.collision_world());
-    assert_eq!(host.ordnance.strikes.len(), 8);
+    assert_eq!(
+        host.ordnance.strikes.len(),
+        5,
+        "spotter round + four shells"
+    );
     assert_eq!(host.client_player_state(2).class_weapon_time, now);
+    let budget = host.ordnance.fire_support;
+    assert!(
+        budget.axis_artillery + budget.allied_artillery > 0,
+        "team budget charged"
+    );
     assert!(has_event(&host, EV_ARTYMESSAGE, 0));
+    let mut schedule: Vec<i32> = host.ordnance.strikes.iter().map(|s| s.at_ms).collect();
+    schedule.sort_unstable();
+    assert_eq!(schedule[0], now + 5_000, "spotter round at +5 s");
+    let first_shell = schedule[1] - schedule[0];
+    assert!((5_150..=6_750).contains(&first_shell), "{schedule:?}");
+    for pair in schedule[1..].windows(2) {
+        assert!(
+            (1_200..=2_800).contains(&(pair[1] - pair[0])),
+            "{schedule:?}"
+        );
+    }
+    assert!(
+        host.ordnance
+            .strikes
+            .iter()
+            .all(|s| s.team == host.players[&2].team)
+    );
     host.call_artillery(2, now + 100, bridge.collision_world());
     assert_eq!(
         host.ordnance.strikes.len(),
-        8,
+        5,
         "no charge for a second mission"
     );
     let mut spotter_seen = false;
     let mut falling_seen = false;
     let mut shell_seen = false;
     let mut t = now;
-    while t < now + 12_500 {
+    while t < now + 21_500 {
         t += 50;
         host.run_frame(t, &mut bridge).expect("barrage");
+        if t < now + 5_000 {
+            assert_eq!(host.ordnance.strikes.len(), 5, "nothing falls before +5 s");
+        }
         spotter_seen |= host
             .ordnance
             .live
@@ -770,12 +802,18 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
     assert!(shell_seen && host.ordnance.strikes.is_empty());
 
     // A thrown smoke marker confirms at 1.5 s, plays HQ + jet sound, spawns an ET_AIRSTRIKE_PLANE
-    // overhead, and queues ten bombs perpendicular to the thrower -> marker line.
+    // overhead, queues ten bombs perpendicular to the thrower -> marker line, and charges the
+    // team's airstrike budget.
     let marker = ordnance_spec(WP_SMOKE_MARKER).expect("marker");
     host.launch_ordnance(2, marker, 0, t, bridge.collision_world());
     frames(&mut host, &mut bridge, t, t + 1_650);
     assert_eq!(host.ordnance.strikes.len(), 10);
     assert_eq!(host.ordnance.planes.len(), 1);
+    let budget = host.ordnance.fire_support;
+    assert!(
+        budget.axis_airstrike + budget.allied_airstrike > 0,
+        "team budget charged"
+    );
     assert!(has_event(&host, EV_AIRSTRIKEMESSAGE, 0));
     assert!(has_event(&host, EV_GENERAL_SOUND, 0));
     // Advance past `plane.spawn_ms` (`confirm + AIRSTRIKE_DELAY_MS - AIRSTRIKE_PLANE_PREROLL_MS`,

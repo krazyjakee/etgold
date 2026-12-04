@@ -337,6 +337,10 @@ impl NativeVehicleGameHost {
             self.cmd_kill(client_num, self.last_frame_time, world);
         } else if self.handle_chat_command(client_num, engine) {
             // `say` / `say_team` / `say_buddy` / `say_teamnl` / `vsay*` (`host/chat.rs`).
+        } else if self.handle_team_feeds_command(client_num, &cmd, engine) {
+            // `score` -> `sc0` / `sc1` (`host/team_feeds.rs`).
+        } else if self.handle_stats_command(client_num, &cmd, engine) {
+            // `impt` / `impkd` / `imwa` / `imws` / `sgstats` / `weaponstats` / `stshots`.
         } else if cmd.eq_ignore_ascii_case("resupply") {
             self.sync_territory_client_from_bridge(client_num, engine);
             if !self.client_supplied(client_num) {
@@ -673,7 +677,9 @@ impl NativeVehicleGameHost {
             let world_adapter =
                 CollisionWorldPmoveAdapter::new(engine.collision_world(), ENTITYNUM_NONE);
             let solid_world = PlayerSolidPmoveWorld::new(&world_adapter, &solid_bodies);
-            pmove(&mut player.pm_ps, &input, &solid_world, &self.pmove_config);
+            let mut config = self.objective_host.team_pm(&self.pmove_config, player.team);
+            config.skills = player.stats.skill_levels;
+            pmove(&mut player.pm_ps, &input, &solid_world, &config);
             player.wire_ps.command_time = player.pm_ps.command_time;
             player.wire_ps.origin = player.pm_ps.origin;
             player.wire_ps.velocity = player.pm_ps.velocity;
@@ -730,14 +736,14 @@ impl NativeVehicleGameHost {
                     });
                 }
             }
-            // Binocular spotting does not close the re-equip window or break spawn protection.
+            // Binocular spotting does not close the re-equip window. Firing never ends spawn /
+            // revive protection: ET only lets `PW_INVULNERABLE` expire.
             let attacked = shots.iter().any(|s| {
                 (s.event != etgold_physics::EV_FIRE_WEAPON || s.parm != 1)
                     && s.weapon != WP_BINOCULARS
             });
             if attacked {
                 player.fired_since_spawn = true;
-                player.wire_ps.powerups[PW_INVULNERABLE] = 0;
             }
             player.note_spawn_movement();
             if shots.iter().any(|s| s.fuse_ms > 0) {
@@ -790,6 +796,7 @@ impl NativeVehicleGameHost {
             self.ordnance_cursor_hint(client_num, world);
             self.apply_objective_cursor_hint(client_num);
             self.mg42_cursor_hint(client_num, world);
+            self.revive_cursor_hint(client_num, world);
         }
         self.flush_territory_events(engine);
 

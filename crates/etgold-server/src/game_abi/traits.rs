@@ -286,6 +286,12 @@ pub trait GameHost {
     fn console_command(&mut self, engine: &mut dyn GameEngineBridge) -> Result<bool, ServerError>;
     /// Build the current `PlayerState` for `client_num` to embed in an `svc_snapshot`.
     fn client_player_state(&self, client_num: i32) -> PlayerState;
+    /// The `PlayerState` `client_num`'s own snapshot carries. Game logic keeps reading
+    /// [`Self::client_player_state`]; hosts with a chase cam return the followed client's state
+    /// here (g_active.c:SpectatorClientEndFrame copies it with `PMF_FOLLOW`).
+    fn client_view_state(&self, client_num: i32) -> PlayerState {
+        self.client_player_state(client_num)
+    }
     /// Collect current active `EntityState`s sorted by ascending entity number.
     fn snapshot_entities(&self) -> Vec<EntityState>;
     /// Collect current active entities paired with server visibility metadata (`SVF_*`, AABB
@@ -430,6 +436,20 @@ pub trait GameHost {
     fn bot_mg42_emplacements(&self) -> Vec<crate::bots::mg42::BotMg42Emplacement> {
         Vec::new()
     }
+    /// Award XP in `skill` (`0..7`) to `client_num` for an engine-level event (e.g. territory
+    /// sector capture, forward spawn construction, squad rally deployment).
+    fn award_xp(
+        &mut self,
+        _client_num: i32,
+        _skill: usize,
+        _points: f32,
+        _reason: &str,
+        _engine: &mut dyn GameEngineBridge,
+    ) {
+    }
+    /// Notify the host that an engine-level intermission has started (e.g. Territory victory) so
+    /// it can publish endgame awards, team XP configstrings, and final scores.
+    fn on_intermission(&mut self, _engine: &mut dyn GameEngineBridge) {}
 }
 
 /// Platform filename for the native ET / ET:Legacy `qagame` shared library.

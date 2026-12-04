@@ -186,6 +186,12 @@ pub struct PlayerInfo {
     pub score: i32,
     /// Network ping in milliseconds.
     pub ping: i32,
+    /// Match enemy kills tracked live from `EV_OBITUARY`.
+    #[serde(default)]
+    pub kills: i32,
+    /// Match deaths tracked live from `EV_OBITUARY`.
+    #[serde(default)]
+    pub deaths: i32,
     /// Spoofed enemy player name when Covert Ops disguised (`dn` key).
     pub disguised_name: Option<String>,
     /// Spoofed rank when Covert Ops disguised (`dr` key).
@@ -283,6 +289,8 @@ impl PlayerInfo {
             skill_levels,
             score: 0,
             ping: 0,
+            kills: 0,
+            deaths: 0,
             disguised_name,
             disguised_rank,
             fireteam_id: None,

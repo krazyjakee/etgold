@@ -283,6 +283,13 @@ impl DedicatedServer {
         match result {
             Ok(_) => {
                 self.flush_territory_events_and_configstrings();
+                self.hosts.active_mut().award_xp(
+                    cid,
+                    0,
+                    3.0,
+                    "deploying a rally point",
+                    &mut self.state,
+                );
                 self.state
                     .send_server_command(cid, "cpm \"Squad rally point deployed!\"");
             }
@@ -350,6 +357,13 @@ impl DedicatedServer {
                         .map_or(100, |fs| fs.build_progress.round() as i32);
                     self.flush_territory_events_and_configstrings();
                     if now_built {
+                        self.hosts.active_mut().award_xp(
+                            cid,
+                            1,
+                            5.0,
+                            "building a forward spawn",
+                            &mut self.state,
+                        );
                         self.state
                             .send_server_command(cid, "cpm \"Forward spawn completed!\"");
                     } else {
@@ -380,6 +394,13 @@ impl DedicatedServer {
                     .unwrap_or(false);
                 self.flush_territory_events_and_configstrings();
                 if built {
+                    self.hosts.active_mut().award_xp(
+                        cid,
+                        1,
+                        5.0,
+                        "building a forward spawn",
+                        &mut self.state,
+                    );
                     self.state
                         .send_server_command(cid, "cpm \"Forward spawn completed!\"");
                 } else {
@@ -404,7 +425,7 @@ impl DedicatedServer {
         if !is_player_alive_for_territory(&ps) || team == EntityTeam::Neutral {
             return;
         }
-        self.apply_territory_explosion(team, ps.origin, FORWARD_SPAWN_WORK_RADIUS, 300);
+        self.apply_territory_explosion(cid, team, ps.origin, FORWARD_SPAWN_WORK_RADIUS, 300);
         self.flush_territory_events_and_configstrings();
     }
 }

@@ -651,7 +651,26 @@ impl DedicatedServer {
             && self.state.level_time_ms >= restart_at
         {
             self.restart_time_ms = None;
-            self.perform_map_restart(now)?;
+            if self.territory_intermission {
+                // g_main.c:ExitLevel: `vstr nextmap` (the server's `nextmap` runs the cvar, else
+                // the configured map rotation); `map_restart 0` (back to warmup) when that loads
+                // no map, as `CheckExitRules` does after a failed `ExitLevel`.
+                let has_next = self
+                    .state
+                    .cvars
+                    .get_str("nextmap")
+                    .is_some_and(|v| !v.trim().is_empty())
+                    || !self.state.config.map_rotation.is_empty();
+                if has_next {
+                    let out = self.execute_console_command("nextmap", now);
+                    tracing::info!(output = %out.trim(), "territory intermission over: nextmap");
+                }
+                if self.territory_intermission {
+                    let _ = self.execute_console_command("map_restart 0", now);
+                }
+            } else {
+                self.perform_map_restart(now)?;
+            }
         }
         self.tick_bots(dt_ms, now);
         self.hosts

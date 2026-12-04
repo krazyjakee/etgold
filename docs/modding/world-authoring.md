@@ -332,10 +332,12 @@ All entities below are defined in `tools/trenchbroom/ETGold/ETGold.fgd` and pres
 | `egw_bounds_mins` | `"-15872 -15872"` | Playable XY minimum corner `[min_x, min_y]` |
 | `egw_bounds_maxs` | `"15872 15872"` | Playable XY maximum corner `[max_x, max_y]` |
 | `egw_bounds_return_secs` | `"10"` | Return-to-battlefield grace period in seconds |
+| `egw_defending_team` | `"axis"` / `"allies"` | Maps without territories: this team wins when the `timelimit` runs out (ET's `wm_set_defending_team` + `wm_setwinner`). Without it the timelimit ends the round in a draw. |
+| `egw_win_objectives` | `"radar_dish;depot"` | Maps without territories: `egw_objective` ids (`;`, `,` or space separated, up to 64). Once all are complete (a `destructible` destroyed, a `constructible` built) the attackers win and the round ends (`wm_endround`). The attackers are the enemies of `egw_defending_team`, else the team that built the constructibles or the enemies of the destructibles' fixed `team`. |
 
 ### Core Gameplay Entities
 
-- **Player spawns:** `team_CTF_redspawn` (Axis), `team_CTF_bluespawn` (Allies), `info_player_deathmatch`, `info_player_intermission`.
+- **Player spawns:** `team_CTF_redspawn` (Axis), `team_CTF_bluespawn` (Allies), `info_player_deathmatch`, `info_player_intermission` (the first one, with `angles` or `angle`, is where the Native host parks every player during the end-of-round intermission).
 - **Vehicles:** `vehicle_spawn` (`vehicle_type` = `"tank"`, `"transport_truck"`, or any custom `<name>` defined under `vehicles/<name>.vehicle.toml`; or `vehicle_role` = `"tank"` / `"transport_truck"` to spawn each team's own vehicle, see [Team Vehicles](#team-vehicles-vehicle_role); `team` = `"axis"` / `"allies"` / `"neutral"`). Set `include_vehicles = true` under `[world]` in `pack.toml` to bundle ETGold's built-in vehicle `.glb` models and canonical `.vehicle.toml` definitions.
 - **Territory / Frontline / Conquest:**
   - `territory_region` (brush volume with `region_id`, `region_name`, optional `is_hq_team`)

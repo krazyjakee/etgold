@@ -7,6 +7,7 @@ use glam::Vec3;
 use super::airstrike::{AirstrikePlane, PendingStrike};
 use super::packs::{DroppedPack, DroppedWeapon};
 use super::projectiles::{LiveOrdnance, OrdnanceKind, Path};
+use crate::vehicles::support::fire_support::FireSupportState;
 
 pub(in crate::vehicles) const ET_EVENTS: i32 = 62;
 
@@ -131,6 +132,8 @@ pub(in crate::vehicles) struct OrdnanceState {
     pub last_mine_spot_ms: i32,
     /// `landmineSpottedTime` / `count2` per covert ops client for `HINT_LANDMINE`.
     pub mine_spot_hints: HashMap<i32, (i32, i32)>,
+    /// Per-team airstrike / artillery rate-limit counters (`level.*AirstrikeCounter`).
+    pub fire_support: FireSupportState,
 }
 
 impl OrdnanceState {

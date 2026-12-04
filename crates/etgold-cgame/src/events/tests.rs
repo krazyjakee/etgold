@@ -54,6 +54,8 @@ fn test_player(client_num: i32, name: &str) -> PlayerInfo {
         skill_levels: [0; SK_NUM_SKILLS],
         score: 0,
         ping: 0,
+        kills: 0,
+        deaths: 0,
         disguised_name: None,
         disguised_rank: 0,
         fireteam_id: None,
