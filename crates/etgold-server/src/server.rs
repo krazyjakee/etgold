@@ -1076,7 +1076,7 @@ impl ServerState {
             self.sync_and_broadcast_info_configstrings(CvarFlags::SERVERINFO);
         } else if name.eq_ignore_ascii_case("sv_fingerprintAutoKick") {
             self.fingerprint_auto_kick = value.trim() != "0";
-        } else if name.len() >= 4 && name[..4].eq_ignore_ascii_case("bot_") {
+        } else if name.is_char_boundary(4) && name[..4].eq_ignore_ascii_case("bot_") {
             self.bot_cvars_dirty = true;
             if name.eq_ignore_ascii_case("bot_skill") {
                 let _ = self.cvars.force_set("bot_difficulty", value);
@@ -3056,8 +3056,11 @@ impl DedicatedServer {
             .get(slot_idx)
             .and_then(Option::as_ref)
             .and_then(|c| {
-                ServerState::is_live_client_state(c.state)
-                    .then_some((c.addr, c.netchan.qport, c.is_bot))
+                ServerState::is_live_client_state(c.state).then_some((
+                    c.addr,
+                    c.netchan.qport,
+                    c.is_bot,
+                ))
             })
         else {
             return false;
@@ -3846,7 +3849,10 @@ impl DedicatedServer {
                 match BotDebugConfig::parse_command_arg(&raw) {
                     Ok(cfg) => {
                         self.bot_runtime.scheduler.config.debug = cfg;
-                        let _ = self.state.cvars.force_set("bot_debug", &cfg.mask.to_string());
+                        let _ = self
+                            .state
+                            .cvars
+                            .force_set("bot_debug", &cfg.mask.to_string());
                         return format!(
                             "bot_debug set to 0x{:x} ({})\n",
                             cfg.mask,
@@ -4431,9 +4437,7 @@ impl DedicatedServer {
                         .filter(|&idx| {
                             idx >= start_slot
                                 && idx < max_clients
-                                && self.state.clients[idx]
-                                    .as_ref()
-                                    .is_some_and(|c| c.is_bot)
+                                && self.state.clients[idx].as_ref().is_some_and(|c| c.is_bot)
                         })
                         .or_else(|| {
                             self.state
@@ -5477,9 +5481,7 @@ impl DedicatedServer {
         let client_slots = self.state.clients.len();
         for slot_idx in 0..client_slots {
             let needs_poll = self.state.clients[slot_idx].as_ref().is_some_and(|c| {
-                !c.is_bot
-                    && ServerState::is_live_client_state(c.state)
-                    && c.has_unsent_fragments()
+                !c.is_bot && ServerState::is_live_client_state(c.state) && c.has_unsent_fragments()
             });
             if !needs_poll {
                 continue;
@@ -6349,7 +6351,8 @@ impl DedicatedServer {
                 level_time_ms,
                 selected,
             );
-            self.state.set_territory_client_sync(player.client_num, sync);
+            self.state
+                .set_territory_client_sync(player.client_num, sync);
         }
     }
 
@@ -7854,15 +7857,10 @@ impl DedicatedServer {
     }
 
     fn sync_bot_team_and_class(&mut self, slot_idx: usize, now: Instant) {
-        let Some((team, class)) = self
-            .bot_runtime
-            .manager
-            .agent_mut(slot_idx)
-            .map(|agent| {
-                agent.team_class_synced = true;
-                (agent.team, agent.class)
-            })
-        else {
+        let Some((team, class)) = self.bot_runtime.manager.agent_mut(slot_idx).map(|agent| {
+            agent.team_class_synced = true;
+            (agent.team, agent.class)
+        }) else {
             return;
         };
         let team_cmd = format!("team {}", team.et_team_cmd_arg());
@@ -7874,15 +7872,17 @@ impl DedicatedServer {
     fn collect_bot_player_observations(&mut self) -> Vec<BotPlayerObservation> {
         let mut out = Vec::with_capacity(self.state.active_client_count());
         let mut score_changed = false;
-        for slot_idx in 0..self.state.clients.len() {
-            let Some(is_bot) = self.state.clients[slot_idx].as_ref().and_then(|c| {
-                ServerState::is_live_client_state(c.state).then_some(c.is_bot)
-            }) else {
+        for (slot_idx, slot) in self.state.clients.iter_mut().enumerate() {
+            let Some(client) = slot.as_mut() else {
                 continue;
             };
+            if !ServerState::is_live_client_state(client.state) {
+                continue;
+            }
+            let is_bot = client.is_bot;
             let cid = slot_idx as i32;
             let ps = self.hosts.active().client_player_state(cid);
-            if is_bot && let Some(client) = self.state.clients[slot_idx].as_mut() {
+            if is_bot {
                 let score = i32::from(ps.persistant[0]);
                 if client.score != score {
                     client.score = score;
@@ -7945,7 +7945,11 @@ impl DedicatedServer {
         }
         if !res.added.is_empty() {
             let mut players = self.collect_bot_player_observations();
-            let has_vehicles = !self.hosts.active().bot_vehicle_snapshots(&|_| false).is_empty();
+            let has_vehicles = !self
+                .hosts
+                .active()
+                .bot_vehicle_snapshots(&|_| false)
+                .is_empty();
             for mut spawned in res.added {
                 let (balanced_class, _, _) = self.bot_runtime.select_balanced_class_and_loadout(
                     spawned.team,
@@ -7956,8 +7960,7 @@ impl DedicatedServer {
                     agent.class = balanced_class;
                 }
                 spawned.class = balanced_class;
-                spawned.userinfo =
-                    build_bot_userinfo(&spawned.name, spawned.team, balanced_class);
+                spawned.userinfo = build_bot_userinfo(&spawned.name, spawned.team, balanced_class);
                 let slot_idx = spawned.client_num;
                 if self.spawn_bot_slot(spawned, now).is_ok() {
                     let ps = self.hosts.active().client_player_state(slot_idx as i32);
@@ -9463,19 +9466,34 @@ mod tests {
 
         // A fragmented snapshot is still being paced out when `donedl` arrives.
         let t1 = t0 + GAMESTATE_RESEND_INTERVAL * 5;
-        server.state.clients[0].as_mut().unwrap().netchan.unsent_fragments = true;
+        server.state.clients[0]
+            .as_mut()
+            .unwrap()
+            .netchan
+            .unsent_fragments = true;
         server.execute_client_command(0, "donedl", false, t1);
-        assert!(client(&server).gamestate_requested, "donedl must not be dropped");
+        assert!(
+            client(&server).gamestate_requested,
+            "donedl must not be dropped"
+        );
         assert_eq!(client(&server).last_gamestate_sent_at, Some(t0));
 
         // Fragments drained: the next frame answers it.
-        server.state.clients[0].as_mut().unwrap().netchan.unsent_fragments = false;
+        server.state.clients[0]
+            .as_mut()
+            .unwrap()
+            .netchan
+            .unsent_fragments = false;
         server.send_client_messages(t1);
         assert!(!client(&server).gamestate_requested);
         assert_eq!(client(&server).last_gamestate_sent_at, Some(t1));
 
         // A repeat within the resend interval waits, and holds back snapshots until it is sent.
-        server.state.clients[0].as_mut().unwrap().netchan.unsent_fragments = false;
+        server.state.clients[0]
+            .as_mut()
+            .unwrap()
+            .netchan
+            .unsent_fragments = false;
         server.execute_client_command(0, "donedl", false, t1);
         assert!(client(&server).gamestate_requested);
         let seq = client(&server).netchan.outgoing_sequence;
@@ -9486,7 +9504,11 @@ mod tests {
             "no snapshot may go out ahead of the requested gamestate"
         );
         let t2 = t1 + GAMESTATE_RESEND_INTERVAL;
-        server.state.clients[0].as_mut().unwrap().netchan.unsent_fragments = false;
+        server.state.clients[0]
+            .as_mut()
+            .unwrap()
+            .netchan
+            .unsent_fragments = false;
         server.send_client_messages(t2);
         assert!(!client(&server).gamestate_requested);
         assert_eq!(client(&server).last_gamestate_sent_at, Some(t2));
@@ -11650,12 +11672,8 @@ mod tests {
         let now = Instant::now();
 
         for slot in 0..5usize {
-            let client = make_active_native_client(
-                slot,
-                &format!("P{slot}"),
-                47000 + slot as u16,
-                now,
-            );
+            let client =
+                make_active_native_client(slot, &format!("P{slot}"), 47000 + slot as u16, now);
             let expected_eval = now + crate::client::FINGERPRINT_EVAL_STAGGER_STEP * (slot as u32);
             assert_eq!(client.last_fingerprint_eval_at, expected_eval);
             server.state.set_client_slot(slot, client);
@@ -11766,7 +11784,9 @@ mod tests {
             Box::new(NativeVehicleGameHost::new()),
         )
         .expect("bind");
-        server.load_map_by_name("rev_gate_valley").expect("load territory map");
+        server
+            .load_map_by_name("rev_gate_valley")
+            .expect("load territory map");
 
         let now = Instant::now();
         let c0 = make_active_native_client(0, "AxisScout", 47100, now);
@@ -11801,10 +11821,8 @@ mod tests {
     fn world_bounds_tracker_warns_and_kills_oob_player_in_dedicated_server() {
         use etgold_bsp::EGW_FORMAT_VERSION;
 
-        let root = std::env::temp_dir().join(format!(
-            "etgold-server-world-bounds-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("etgold-server-world-bounds-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let maps_dir = root.join("etmain/maps");
         fs::create_dir_all(&maps_dir).unwrap();
@@ -11856,9 +11874,14 @@ mod tests {
             Box::new(NativeVehicleGameHost::new()),
         )
         .expect("bind");
-        server.load_map_by_name("bounded_valley").expect("load bounded map");
+        server
+            .load_map_by_name("bounded_valley")
+            .expect("load bounded map");
 
-        let policy = server.world_bounds().policy().expect("parsed bounds policy");
+        let policy = server
+            .world_bounds()
+            .policy()
+            .expect("parsed bounds policy");
         assert_eq!(policy.return_timeout_ms, 2_000);
 
         let now = Instant::now();
@@ -11881,7 +11904,10 @@ mod tests {
 
         // Exceeding the 2s grace period kills the out-of-bounds player.
         server.tick_world_bounds(1_600);
-        assert_eq!(server.hosts.active().client_player_state(0).stats[STAT_HEALTH], 0);
+        assert_eq!(
+            server.hosts.active().client_player_state(0).stats[STAT_HEALTH],
+            0
+        );
         assert!(
             client_queued_commands(server.state.clients[0].as_ref().unwrap())
                 .iter()
@@ -12013,7 +12039,14 @@ mod tests {
         now += Duration::from_millis(50);
         server.tick(50, now).expect("hibernating tick");
         assert!(server.bot_runtime().scheduler.telemetry().hibernating);
-        assert!(server.bot_runtime().scheduler.telemetry().total_hibernated_ticks >= 1);
+        assert!(
+            server
+                .bot_runtime()
+                .scheduler
+                .telemetry()
+                .total_hibernated_ticks
+                >= 1
+        );
 
         // Disabling `bot_sleep_when_empty` wakes bots and feeds synthesized UserCmds into pmove.
         let _ = server.execute_console_command("bot_sleep_when_empty 0", now);
@@ -12207,7 +12240,14 @@ mod tests {
         assert!(server.territory_engine.is_some());
         assert!(server.bot_runtime().classic_goals.is_none());
         assert_eq!(server.navmesh().map(EgwNavMesh::total_polys), Some(1));
-        assert_eq!(server.hosts.active().bot_vehicle_snapshots(&|_| false).len(), 1);
+        assert_eq!(
+            server
+                .hosts
+                .active()
+                .bot_vehicle_snapshots(&|_| false)
+                .len(),
+            1
+        );
 
         let mut now = Instant::now();
         let _ = server.execute_console_command("bot_sleep_when_empty 0", now);
@@ -12219,8 +12259,20 @@ mod tests {
             server.tick(50, now).expect("territory bot tick");
         }
         assert!(server.bot_runtime().scheduler.telemetry().total_ticks >= 25);
-        assert!(server.state.clients[0].as_ref().unwrap().last_raw_usercmd_time > 0);
-        assert!(server.state.clients[1].as_ref().unwrap().last_raw_usercmd_time > 0);
+        assert!(
+            server.state.clients[0]
+                .as_ref()
+                .unwrap()
+                .last_raw_usercmd_time
+                > 0
+        );
+        assert!(
+            server.state.clients[1]
+                .as_ref()
+                .unwrap()
+                .last_raw_usercmd_time
+                > 0
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

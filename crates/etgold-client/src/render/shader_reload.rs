@@ -852,7 +852,7 @@ mod tests {
         expected.sort();
 
         assert_eq!(disk_files, expected);
-        assert_eq!(disk_files.len(), 18);
+        assert_eq!(disk_files.len(), ALL_CLIENT_SHADER_FILES.len());
     }
 
     #[test]

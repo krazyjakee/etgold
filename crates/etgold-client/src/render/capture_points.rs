@@ -468,6 +468,7 @@ pub fn sync_capture_point_flags_system(
     }
 
     // Load or refresh stock `flagpole.md3` whenever `MapVfsResource` becomes available or changes.
+    let cache = &mut *cache;
     let vfs_key = vfs.as_deref().map(|v| Arc::as_ptr(&v.vfs) as usize);
     if cache.stock_vfs_key != vfs_key {
         cache.stock_vfs_key = vfs_key;

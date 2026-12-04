@@ -64,7 +64,7 @@ use super::objectives::{
 use super::path::{BotTeam, NavPath, NavWaypoint, PathFilter};
 use super::perception::{
     BotPerception, BotPosture, CollisionWorldLos, LosChecker, PerceptionObserver, SensoryEvent,
-    SensoryEventKind, SmokeCloud, VisibleCandidate, WorldHazard, evaluate_hazard_avoidance,
+    SmokeCloud, VisibleCandidate, WorldHazard, evaluate_hazard_avoidance,
 };
 use super::scheduler::{
     BotBudgetConfig, BotScheduler, BotSpatialGrid, BotVoiceThrottle, GoalReservationPhase,
@@ -614,7 +614,8 @@ impl BotRuntime {
         if has_territory_engine {
             self.classic_goals = None;
         } else {
-            let mut goals = discover_classic_goals(entity_string);
+            let parsed_entities = etgold_bsp::parse_entities(entity_string).unwrap_or_default();
+            let mut goals = discover_classic_goals(&parsed_entities);
             if let Some(hints) = load_classic_bot_hints_from_vfs(vfs, map_name) {
                 goals.apply_hints(&hints);
             }
@@ -665,6 +666,7 @@ impl BotRuntime {
 
     /// Record a human `vsay_team` or `say_team` command for bot squad response & fireteam orders
     /// (#158).
+    #[allow(clippy::too_many_arguments)]
     pub fn on_human_team_message(
         &mut self,
         is_vsay: bool,

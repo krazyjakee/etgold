@@ -92,10 +92,7 @@ impl Plugin for EtUiPlugin {
         // systems, layout, tessellation, or GPU uploads (#126).
         app.configure_sets(
             PreUpdate,
-            (
-                EguiPreUpdateSet::ProcessInput,
-                EguiPreUpdateSet::BeginPass,
-            )
+            (EguiPreUpdateSet::ProcessInput, EguiPreUpdateSet::BeginPass)
                 .run_if(any_egui_overlay_visible),
         );
         // Run egui passes after transform propagation and camera updates so world-projected
@@ -420,7 +417,10 @@ pub fn any_egui_overlay_visible(params: EguiOverlayGateParams<'_>) -> bool {
             .stats
             .as_deref()
             .is_some_and(|s| s.show_stats || s.show_topshots || s.show_objectives)
-        || aux.quickmessage.as_deref().is_some_and(|q| q.open.is_some())
+        || aux
+            .quickmessage
+            .as_deref()
+            .is_some_and(|q| q.open.is_some())
         || aux.prompts.as_deref().is_some_and(|p| p.active.is_some())
         || aux
             .connection
@@ -560,6 +560,7 @@ fn sync_egui_ui_scale_system(
 }
 
 /// Translates UI-owned [`LocalCommandEvent`]s into overlay state transitions and view actions.
+#[allow(clippy::too_many_arguments)]
 fn dispatch_ui_console_commands_system(
     mut cmd_reader: MessageReader<LocalCommandEvent>,
     screen: Res<State<UiScreen>>,

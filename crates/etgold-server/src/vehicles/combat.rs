@@ -122,6 +122,8 @@ pub(super) struct Blast {
     pub damage: f32,
     /// Radius of the linear falloff.
     pub radius: f32,
+    /// Kill-feed cause.
+    pub cause: DamageCause,
     /// Direct-impact vehicle entity (receives full unscaled damage and is skipped by splash).
     pub direct_vehicle: Option<i32>,
     /// Multiplier applied to splash damage against armoured Tank hulls.
