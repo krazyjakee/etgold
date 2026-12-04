@@ -390,7 +390,12 @@ impl super::DedicatedServer {
                 .active()
                 .bot_player_seat(cid)
                 .map_or_else(String::new, |s| {
-                    format!(" seat={}:{}", s.vehicle_entity_num, s.seat_index)
+                    format!(
+                        " seat={}:{}{}",
+                        s.vehicle_entity_num,
+                        s.seat_index,
+                        self.bot_runtime.debug_vehicle_label(agent.client_num)
+                    )
                 });
             let path = agent.locomotion.path().map_or_else(
                 || "none".to_owned(),

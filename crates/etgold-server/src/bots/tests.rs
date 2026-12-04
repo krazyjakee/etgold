@@ -806,35 +806,53 @@ fn stuck_detector_tiered_recovery_and_warmup_or_revive_pause() {
 
     // Paused (warmup or post-revive stand-up): never accumulates stuck time.
     for _ in 0..30 {
-        let act = stuck.update(Vec3::ZERO, 100, true, true, true);
+        let act = stuck.update(Vec3::ZERO, 100, true, true, true, false);
         assert_eq!(act, StuckRecoveryAction::None);
     }
     assert_eq!(stuck.stalled_ms(), 0);
 
     // Active play without progress: None -> Tier 1 JumpAndStrafe -> Tier 2 Repath -> Tier 3 Kill.
     assert_eq!(
-        stuck.update(Vec3::ZERO, 50, true, false, true),
+        stuck.update(Vec3::ZERO, 50, true, false, true, false),
         StuckRecoveryAction::None
     );
     assert_eq!(
-        stuck.update(Vec3::ZERO, 500, true, false, true),
+        stuck.update(Vec3::ZERO, 500, true, false, true, false),
         StuckRecoveryAction::None
     );
-    let tier1 = stuck.update(Vec3::ZERO, 300, true, false, true);
+    let tier1 = stuck.update(Vec3::ZERO, 300, true, false, true, false);
     assert!(matches!(tier1, StuckRecoveryAction::JumpAndStrafe { .. }));
 
-    let tier2 = stuck.update(Vec3::ZERO, 1_100, true, false, true);
+    let tier2 = stuck.update(Vec3::ZERO, 1_100, true, false, true, false);
     assert_eq!(tier2, StuckRecoveryAction::Repath);
 
-    let tier3 = stuck.update(Vec3::ZERO, 4_500, true, false, true);
+    let tier3 = stuck.update(Vec3::ZERO, 4_500, true, false, true, false);
     assert_eq!(tier3, StuckRecoveryAction::KillFallback);
 
     // Moving >= 12 Quake units clears stuck state immediately.
     assert_eq!(
-        stuck.update(Vec3::new(32.0, 0.0, 0.0), 50, true, false, true),
+        stuck.update(Vec3::new(32.0, 0.0, 0.0), 50, true, false, true, false),
         StuckRecoveryAction::None
     );
     assert_eq!(stuck.stalled_ms(), 0);
+}
+
+#[test]
+fn stuck_detector_ignores_tier1_jump_height_but_counts_ladder_climbs() {
+    let mut stuck = BotStuckDetector::new();
+    let _ = stuck.update(Vec3::ZERO, 50, true, false, true, false);
+    let _ = stuck.update(Vec3::ZERO, 800, true, false, true, false);
+    // A wall-pinned bot hopping in place (Tier-1 jump) must keep escalating to a repath.
+    let hop = stuck.update(Vec3::new(2.0, 0.0, 40.0), 1_100, true, false, true, false);
+    assert_eq!(hop, StuckRecoveryAction::Repath);
+
+    // On a ladder vertical travel is real progress.
+    let mut climber = BotStuckDetector::new();
+    let _ = climber.update(Vec3::ZERO, 50, true, false, true, true);
+    let _ = climber.update(Vec3::ZERO, 800, true, false, true, true);
+    let up = climber.update(Vec3::new(0.0, 0.0, 40.0), 100, true, false, true, true);
+    assert_eq!(up, StuckRecoveryAction::None);
+    assert_eq!(climber.stalled_ms(), 0);
 }
 
 #[test]

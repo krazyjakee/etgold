@@ -11,6 +11,7 @@ mod vfs_load;
 use std::collections::HashMap;
 
 use etgold_cvar::{CvarFlags, CvarRegistry};
+use etgold_net::PlayerVehicleSeat;
 use etgold_vfs::Vfs;
 use glam::Vec3;
 
@@ -83,6 +84,12 @@ struct BotBrainState {
     top_mg_cooling: bool,
     immobilized_ms: u32,
     prev_vehicle_pos: Option<Vec3>,
+    /// Vehicle seat the bot occupied on its last seated step (resets per-vehicle timers when the
+    /// bot boards a different vehicle or seat).
+    last_vehicle_seat: Option<PlayerVehicleSeat>,
+    /// `(vehicle entity, until level ms)`: a vehicle the bot bailed out of, not re-boarded until
+    /// the cooldown ends (an immobile car would otherwise trap the bot in a board/bail loop).
+    bailed_vehicle: Option<(i32, i32)>,
     territory_assignment: Option<BotObjectiveAssignment>,
     classic_decision: Option<ClassicActionDecision>,
     reserved_goal_id: Option<u64>,
@@ -118,6 +125,8 @@ impl Default for BotBrainState {
             top_mg_cooling: false,
             immobilized_ms: 0,
             prev_vehicle_pos: None,
+            last_vehicle_seat: None,
+            bailed_vehicle: None,
             territory_assignment: None,
             classic_decision: None,
             reserved_goal_id: None,
@@ -405,6 +414,24 @@ impl BotRuntime {
             false,
         );
         (class, loadout.primary_weapon, loadout.secondary_weapon)
+    }
+
+    /// Short `bot_status` label for a seated bot's vehicle-driving state: immobilized timer,
+    /// driver stall / reverse-unstuck timers, and the last vehicle anchor position.
+    #[must_use]
+    pub fn debug_vehicle_label(&self, slot: usize) -> String {
+        let Some(brain) = self.brains.get(&slot) else {
+            return String::new();
+        };
+        let anchor = brain
+            .prev_vehicle_pos
+            .map_or_else(|| "-".to_owned(), |p| format!("({:.0},{:.0})", p.x, p.y));
+        format!(
+            " imm={} stall={} rev={} anchor={anchor}",
+            brain.immobilized_ms,
+            brain.vehicle_driver.stalled_ms(),
+            brain.vehicle_driver.reverse_remaining_ms()
+        )
     }
 
     /// Short `bot_status` label for a bot's current tactical job (MG42 gunner job, territory
