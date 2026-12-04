@@ -187,7 +187,11 @@ fn medic_approaches_a_standoff_point_beside_the_patient() {
 
     // Once stopped at the standoff (plus the path arrival slack) it revives from there.
     let standing_off = medic_standoff_point(medic_origin, downed.pos, MEDIC_REVIVE_STANDOFF)
-        + (medic_origin - downed.pos).truncate().normalize().extend(0.0) * 20.0;
+        + (medic_origin - downed.pos)
+            .truncate()
+            .normalize()
+            .extend(0.0)
+            * 20.0;
     let act = medic.step(&MedicTickInput {
         origin: standing_off,
         health: 100,

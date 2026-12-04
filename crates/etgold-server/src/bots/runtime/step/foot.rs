@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
 use etgold_net::buttons;
-use etgold_physics::{EntityFlags, SeatRole};
 use etgold_physics::bg_classes::WP_MEDIC_ADRENALINE;
 use etgold_physics::weapon::WP_SATCHEL_DET;
+use etgold_physics::{EntityFlags, SeatRole};
 use glam::Vec3;
 
 use super::detour::{HullFootprint, find_vehicle_detour, find_wall_detour};
@@ -115,18 +115,16 @@ impl BotRuntime {
                 .filter(|&(_, until)| ctx.level_time_ms < until)
                 .map(|(ent, _)| ent)
         });
-        let board_decision = if obs.alive
-            && !ctx.vehicles.is_empty()
-            && self.mg42.job_gun(slot).is_none()
-        {
-            select_vehicle_to_board(obs.origin, agent_team, agent_class, ctx.vehicles, 900.0)
-                .filter(|b| {
-                    bailed_vehicle != Some(b.vehicle_entity)
-                        && (goal_far || b.role == SeatRole::Gunner)
-                })
-        } else {
-            None
-        };
+        let board_decision =
+            if obs.alive && !ctx.vehicles.is_empty() && self.mg42.job_gun(slot).is_none() {
+                select_vehicle_to_board(obs.origin, agent_team, agent_class, ctx.vehicles, 900.0)
+                    .filter(|b| {
+                        bailed_vehicle != Some(b.vehicle_entity)
+                            && (goal_far || b.role == SeatRole::Gunner)
+                    })
+            } else {
+                None
+            };
         // A crewed vehicle stopped right here with free seats is waiting for riders (#180): take
         // it even for a medium trip. The tactical pass doesn't plan this, so the foot step walks
         // to it itself.
