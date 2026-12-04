@@ -227,7 +227,7 @@ fn run_pose_eval_job(job: &mut PoseEvalJob) {
 /// worker threads when `jobs.len() >= PARALLEL_POSE_EVAL_THRESHOLD` (#91, #121).
 pub(super) fn evaluate_pose_jobs(jobs: &mut [PoseEvalJob]) {
     let workers = std::thread::available_parallelism()
-        .map_or(1, usize::get)
+        .map_or(1, std::num::NonZeroUsize::get)
         .min(MAX_POSE_EVAL_WORKERS)
         .min(jobs.len());
     if jobs.len() < PARALLEL_POSE_EVAL_THRESHOLD || workers <= 1 {
@@ -626,7 +626,7 @@ pub fn animate_characters_system(
                         );
                         commands
                             .entity(surface.entity)
-                            .insert((MeshMaterial3d(handle), tag));
+                            .insert((MeshMaterial3d(handle), tag.clone()));
                     }
                 }
             }

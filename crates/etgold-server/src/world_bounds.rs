@@ -548,8 +548,8 @@ mod tests {
             active: true,
             occupant_clients: vec![2],
         };
-        let _ = tracker.tick(1_000, false, &[p_out], &[veh_out.clone()]);
-        let _ = tracker.tick(1_000, false, &[p_out], &[veh_out.clone()]);
+        let _ = tracker.tick(1_000, false, &[p_out], std::slice::from_ref(&veh_out));
+        let _ = tracker.tick(1_000, false, &[p_out], std::slice::from_ref(&veh_out));
         let final_ev = tracker.tick(1_000, false, &[p_out], &[veh_out]);
         assert!(
             final_ev

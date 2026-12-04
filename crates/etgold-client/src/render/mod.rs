@@ -220,9 +220,11 @@ impl Plugin for EtRenderPlugin {
             vehicles::VehicleRenderPlugin,
             characters::MdmGpuSkinningPlugin,
             egw_world::terrain_material::EgwTerrainMaterialPlugin,
-            egw_world::impostor::EgwImpostorMaterialPlugin,
         ));
-        app.add_plugins(capture_points::CapturePointsRenderPlugin);
+        app.add_plugins((
+            egw_world::impostor::EgwImpostorMaterialPlugin,
+            capture_points::CapturePointsRenderPlugin,
+        ));
         if !app.is_plugin_added::<WireframePlugin>() {
             app.add_plugins(WireframePlugin::default());
         }

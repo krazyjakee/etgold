@@ -776,7 +776,7 @@ impl MdmBonePaletteAtlas {
             return;
         }
         self.dirty = false;
-        if let Some(image) = images.get_mut(&MDM_BONE_PALETTE_TEXTURE_HANDLE)
+        if let Some(mut image) = images.get_mut(&MDM_BONE_PALETTE_TEXTURE_HANDLE)
             && let Some(data) = image.data.as_mut()
             && data.len() == MDM_PALETTE_BYTES_LEN
         {

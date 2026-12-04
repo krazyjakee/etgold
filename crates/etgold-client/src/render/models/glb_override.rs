@@ -347,7 +347,7 @@ pub fn glb_parts_q3(
 
         if has_sway
             && let ModelMaterial::Enhanced(ref handle) = material
-            && let Some(q3_mat) = ctx.q3_materials.get_mut(handle)
+            && let Some(mut q3_mat) = ctx.q3_materials.get_mut(handle)
         {
             q3_mat.extension.params.exp_info.z |= Q3_META_ALLOW_FOLIAGE_SWAY;
         }

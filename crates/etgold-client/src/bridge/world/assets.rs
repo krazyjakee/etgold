@@ -612,7 +612,7 @@ pub(super) fn model_parts_q3(
         return Arc::clone(parts);
     }
     let skin_map = skin.and_then(|s| weapons.skin(vfs, s));
-    let prefetched = assets.prefetched_gamemodels.get(&key.0).map(Arc::as_ref);
+    let prefetched = assets.prefetched_gamemodels.get(&key.0).cloned();
     let built = load_static_model_parts(
         path,
         prefetched,

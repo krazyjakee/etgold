@@ -1470,19 +1470,18 @@ fn decode_map_textures(
     let mut diffuse_group: HashMap<String, usize> = HashMap::new();
     let mut groups: Vec<Vec<TextureWorkItem>> = Vec::new();
     let mut stage_scan: Vec<(usize, Cow<'_, ShaderDef>, bool)> = Vec::new();
-    let mut assign =
-        |def: Option<Cow<'_, ShaderDef>>, item: TextureWorkItem, allow_primary_streaming: bool| {
-            let key = shader_texture_group_key(def.as_deref());
-            let group_idx = *diffuse_group.entry(key).or_insert_with(|| {
-                let idx = groups.len();
-                groups.push(Vec::new());
-                idx
-            });
-            groups[group_idx].push(item);
-            if let Some(def) = def {
-                stage_scan.push((group_idx, def, allow_primary_streaming));
-            }
-        };
+    let mut assign = |def: Option<_>, item: TextureWorkItem, allow_primary_streaming: bool| {
+        let key = shader_texture_group_key(def.as_deref());
+        let group_idx = *diffuse_group.entry(key).or_insert_with(|| {
+            let idx = groups.len();
+            groups.push(Vec::new());
+            idx
+        });
+        groups[group_idx].push(item);
+        if let Some(def) = def {
+            stage_scan.push((group_idx, def, allow_primary_streaming));
+        }
+    };
     for &(shader_idx, has_lightmap) in src.material_keys {
         assign(
             src.shader_defs.get(shader_idx).map(|d| Cow::Borrowed(&**d)),

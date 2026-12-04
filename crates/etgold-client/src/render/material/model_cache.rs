@@ -582,7 +582,7 @@ impl ModelMaterialCache {
             return;
         };
         self.lightgrid_table_dirty = false;
-        if let Some(image) = images.get_mut(&Self::LIGHTGRID_TABLE_TEXTURE_HANDLE)
+        if let Some(mut image) = images.get_mut(&Self::LIGHTGRID_TABLE_TEXTURE_HANDLE)
             && let Some(data) = image.data.as_mut()
             && data.len() == Self::LIGHTGRID_TABLE_BYTES_LEN
         {

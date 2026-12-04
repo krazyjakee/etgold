@@ -204,7 +204,7 @@ pub fn load_prop_model(
     let parts = super::glb_scene_parts(&scene, meshes, materials)
         .into_iter()
         .map(|(mesh_handle, mat)| {
-            if let Some(mesh) = meshes.get_mut(&mesh_handle) {
+            if let Some(mut mesh) = meshes.get_mut(&mesh_handle) {
                 mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
             }
             (mesh_handle, ModelMaterial::Standard(mat))

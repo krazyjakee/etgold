@@ -304,7 +304,7 @@ pub(super) fn sync_shared_uniforms(
         && let Some(images) = images
     {
         let bytes = sync.shared.encode_scene_texture_bytes();
-        if let Some(image) = images.get_mut(&Q3_GLOBAL_SCENE_TEXTURE_HANDLE) {
+        if let Some(mut image) = images.get_mut(&Q3_GLOBAL_SCENE_TEXTURE_HANDLE) {
             image.data = Some(bytes);
         } else {
             let _ = images.insert(

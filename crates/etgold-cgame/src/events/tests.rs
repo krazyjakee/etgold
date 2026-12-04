@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use etgold_net::{EntityState, MAX_PS_EVENTS, PlayerState, ProtocolProfile};
+use etgold_net::{
+    EntityState, MAX_GENTITIES, MAX_PS_EVENTS, NATIVE_MAX_GENTITIES, PlayerState, ProtocolProfile,
+};
 use etgold_physics::{
     GameProfile, SURF_CARPET, SURF_GRASS, SURF_GRAVEL, SURF_METAL, SURF_NOSTEPS, SURF_ROOF,
     SURF_SNOW, SURF_SPLASH, SURF_WOOD,

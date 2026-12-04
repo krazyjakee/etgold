@@ -798,7 +798,7 @@ impl CachedServerViewLimits {
         if self.last_raw.as_deref() == Some(raw_systeminfo) {
             return self.limits;
         }
-        let info = etgold_net::InfoString::parse(raw_systeminfo);
+        let info = InfoString::parse(raw_systeminfo);
         let limits = parse_systeminfo_view_limits(&info);
         match &mut self.last_raw {
             Some(buf) => raw_systeminfo.clone_into(buf),

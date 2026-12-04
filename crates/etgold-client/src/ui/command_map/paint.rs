@@ -202,12 +202,12 @@ impl MapPaintScratch {
     /// Paints the Territory / Frontline / Conquest overlay onto a command map or automap view
     /// (#53), reusing this scratch buffer's dense region lookup table and polygon clip buffers
     /// across frames.
-    pub fn paint_territory_overlay(
+    pub fn paint_territory_overlay<'a>(
         &mut self,
         painter: &egui::Painter,
         shape: MapShape,
         proj: &MapProjection,
-        overlay: impl Into<TerritoryMapOverlayRef<'_>>,
+        overlay: impl Into<TerritoryMapOverlayRef<'a>>,
         now_secs: f64,
         show_labels: bool,
     ) -> TerritoryOverlayPaintStats {
@@ -1050,11 +1050,11 @@ pub fn territory_link_stroke(style: TerritoryLinkStyle) -> egui::Stroke {
 /// - cut-off warning badges (`!`) when disconnected from HQ supply,
 /// - animated contested pulse rings when under capture pressure, and
 /// - compact capture progress bars for active/partial capture states.
-pub fn paint_territory_overlay(
+pub fn paint_territory_overlay<'a>(
     painter: &egui::Painter,
     shape: MapShape,
     proj: &MapProjection,
-    overlay: impl Into<TerritoryMapOverlayRef<'_>>,
+    overlay: impl Into<TerritoryMapOverlayRef<'a>>,
     now_secs: f64,
     show_labels: bool,
 ) -> TerritoryOverlayPaintStats {
