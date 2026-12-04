@@ -359,8 +359,8 @@ pub fn bake_hemi_octahedral_atlas(
                         let h_frac = w0 * vy[0] + w1 * vy[1] + w2 * vy[2];
                         let ao = 0.82 + 0.18 * h_frac;
                         let rgb = (tri.srgb * ao).clamp(Vec3::ZERO, Vec3::ONE);
-                        let mut n = (tri.n[0] * w0 + tri.n[1] * w1 + tri.n[2] * w2)
-                            .normalize_or(Vec3::Y);
+                        let mut n =
+                            (tri.n[0] * w0 + tri.n[1] * w1 + tri.n[2] * w2).normalize_or(Vec3::Y);
                         if n.dot(dir) < 0.0 {
                             n = -n;
                         }
