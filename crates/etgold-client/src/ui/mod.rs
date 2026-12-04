@@ -55,9 +55,10 @@ use bevy::camera::CameraUpdateSystems;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+use bevy_egui::input::EguiWantsInput;
 use bevy_egui::{
     EguiContexts, EguiInput, EguiPlugin, EguiPostUpdateSet, EguiPreUpdateSet,
-    EguiPrimaryContextPass, EguiRenderOutput, EguiWantsInput,
+    EguiPrimaryContextPass, EguiRenderOutput,
 };
 use etgold_physics::pmove::{PERS_TEAM, PmFlags, STAT_HEALTH, TEAM_SPECTATOR};
 
@@ -501,7 +502,7 @@ pub fn any_egui_overlay_visible(params: EguiOverlayGateParams<'_>) -> bool {
 fn clear_egui_when_hidden_system(
     mut inputs: Query<&mut EguiInput>,
     mut outputs: Query<&mut EguiRenderOutput>,
-    mut wants_input: Option<ResMut<EguiWantsInput>>,
+    wants_input: Option<ResMut<EguiWantsInput>>,
 ) {
     if let Some(mut wants) = wants_input
         && wants.wants_any_input()

@@ -1120,7 +1120,7 @@ fn update_compass_hud_system(
     // Update GPU compass map material (levelshot, rotation, zoom, FOV cone, circle/square mask).
     if let (Some(mat_handle), Some(materials)) =
         (entities.material.as_ref(), materials.as_deref_mut())
-        && let Some(mat) = materials.get_mut(mat_handle)
+        && let Some(mut mat) = materials.get_mut(mat_handle)
     {
         let levelshot_handle = params
             .data
