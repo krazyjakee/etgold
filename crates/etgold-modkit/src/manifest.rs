@@ -163,6 +163,38 @@ fn default_portal_area() -> i32 {
     -1
 }
 
+fn default_tiles_per_side() -> u32 {
+    1
+}
+
+fn default_scatter_spacing() -> f32 {
+    128.0
+}
+
+fn default_scatter_max_slope_deg() -> f32 {
+    35.0
+}
+
+fn default_scatter_scale_range() -> [f32; 2] {
+    [1.0, 1.0]
+}
+
+fn default_scatter_density() -> f32 {
+    1.0
+}
+
+fn default_scatter_clearance() -> f32 {
+    96.0
+}
+
+fn default_scatter_weight() -> f32 {
+    1.0
+}
+
+fn default_scatter_random_yaw() -> bool {
+    true
+}
+
 /// `[world]` table: data-driven ETGold World (`.egw`) compilation and packaging spec.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -211,7 +243,7 @@ pub struct WorldSpec {
     /// Bundle ETGold's built-in drivable vehicle `.glb` models (`models/vehicles/*.glb`).
     #[serde(default)]
     pub include_vehicles: bool,
-    /// Emit a TrenchBroom terrain preview `.glb` for the first heightfield tile.
+    /// Emit a TrenchBroom terrain preview `.glb` covering all heightfield tiles.
     #[serde(default)]
     pub generate_preview_glb: bool,
     /// Permit stock W:ET `pak0.pk3` `.md3`/`.mdc` model paths under standard `models/...` prefixes.
@@ -225,6 +257,10 @@ pub struct WorldSpec {
     /// Proxies contribute convex collision brushes at build time and are never packaged.
     #[serde(default)]
     pub collision_proxies: BTreeMap<String, PathBuf>,
+    /// Single large heightmap & optional splat mask auto-sliced into an `N × N` tile grid
+    /// (`[world.heightmap]`, mutually exclusive with `[[world.tiles]]`).
+    #[serde(default)]
+    pub heightmap: Option<WorldHeightmapSpec>,
     /// Terrain heightfield tile definitions (`[[world.tiles]]`).
     #[serde(default)]
     pub tiles: Vec<WorldTileSpec>,
@@ -234,12 +270,67 @@ pub struct WorldSpec {
     /// Static prop placements (`[[world.instances]]` or `[[world.props]]`).
     #[serde(default, alias = "props")]
     pub instances: Vec<WorldInstanceSpec>,
+    /// Declarative foliage and prop scatter rules (`[[world.scatter]]`).
+    #[serde(default)]
+    pub scatter: Vec<WorldScatterSpec>,
     /// Optional strategic territory regions (`[[world.territories]]`).
     #[serde(default)]
     pub territories: Vec<WorldTerritorySpec>,
     /// Optional undirected strategic territory links (`[["axis_hq", "bridge"], ...]`).
     #[serde(default)]
     pub territory_links: Vec<[String; 2]>,
+}
+
+/// `[world.heightmap]` single-image heightmap & optional splat mask auto-sliced into an `N × N`
+/// seamless grid of `EHF1` tiles (#141).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldHeightmapSpec {
+    /// 16-bit grayscale PNG or raw little-endian `.r16` heightmap path relative to the pack root.
+    pub image: PathBuf,
+    /// World-space XY minimum corner (`[x, y]`) of the combined terrain footprint in Quake units.
+    pub origin_xy: [f32; 2],
+    /// Combined world-space side length in Quake units (mutually exclusive with `tile_size`).
+    #[serde(default)]
+    pub world_size: Option<f32>,
+    /// Side length of each individual tile in Quake units (mutually exclusive with `world_size`).
+    #[serde(default)]
+    pub tile_size: Option<f32>,
+    /// Number of tiles along each axis (`N` for an `N × N` grid; defaults to `1`).
+    #[serde(default = "default_tiles_per_side", alias = "grid")]
+    pub tiles_per_side: u32,
+    /// Minimum Z elevation mapped to sample `0`.
+    pub min_z: f32,
+    /// Maximum Z elevation mapped to sample `u16::MAX` (must satisfy `min_z < max_z`).
+    pub max_z: f32,
+    /// Optional per-tile sample grid resolution (`2..=MAX_EGW_TILE_RESOLUTION`). When omitted,
+    /// inferred from the source image dimensions.
+    #[serde(default)]
+    pub tile_resolution: Option<u32>,
+    /// Optional RGBA splat mask image (`.png`, `.tga`, `.jpg`, `.jpeg`) relative to the pack root,
+    /// auto-sliced per tile and packaged as `maps/<map>/splat_<idx>.tga`.
+    #[serde(default)]
+    pub splat_image: Option<PathBuf>,
+    /// Combined id Tech 3 `SURF_*` flags reported on terrain hits.
+    #[serde(default)]
+    pub surface_flags: u32,
+    /// Ordered material names referenced by the splat map channels.
+    #[serde(default)]
+    pub material_layers: Vec<String>,
+}
+
+impl WorldHeightmapSpec {
+    /// Resolves `(tile_size, world_size)` for this heightmap grid.
+    #[must_use]
+    pub fn resolved_sizes(&self) -> (f32, f32) {
+        let n = self.tiles_per_side.max(1) as f32;
+        if let Some(world_size) = self.world_size {
+            (world_size / n, world_size)
+        } else {
+            let tile_size = self.tile_size.unwrap_or(0.0);
+            (tile_size, tile_size * n)
+        }
+    }
 }
 
 /// `[world.sun]` directional sunlight and ambient fill overrides (Z-up direction).
@@ -290,6 +381,9 @@ pub struct WorldTileSpec {
     /// Existing `EHF1` binary `.ehf` heightfield file relative to the pack root.
     #[serde(default)]
     pub height_file: Option<PathBuf>,
+    /// 16-bit grayscale PNG or raw little-endian `.r16` heightmap file relative to the pack root.
+    #[serde(default)]
+    pub heightmap: Option<PathBuf>,
     /// Constant Z elevation (in Quake units) for a flat terrain tile.
     #[serde(default)]
     pub flat_height: Option<f32>,
@@ -297,15 +391,15 @@ pub struct WorldTileSpec {
     #[serde(default)]
     pub samples: Option<Vec<u16>>,
     /// Grid resolution (`2..=MAX_EGW_TILE_RESOLUTION`). Required for `samples`; defaults to `2`
-    /// for `flat_height`; read from the `EHF1` header for `height_file`.
+    /// for `flat_height`; inferred from `heightmap` or the `EHF1` header when omitted.
     #[serde(default)]
     pub resolution: Option<u32>,
-    /// Minimum Z elevation mapped to sample `0`. Required for `samples`; defaults to
-    /// `flat_height` for flat tiles; read from the `EHF1` header for `height_file`.
+    /// Minimum Z elevation mapped to sample `0`. Required for `samples` and `heightmap`; defaults
+    /// to `flat_height` for flat tiles; read from the `EHF1` header for `height_file`.
     #[serde(default)]
     pub min_z: Option<f32>,
-    /// Maximum Z elevation mapped to sample `u16::MAX`. Required for `samples`; defaults to
-    /// `flat_height` for flat tiles; read from the `EHF1` header for `height_file`.
+    /// Maximum Z elevation mapped to sample `u16::MAX`. Required for `samples` and `heightmap`;
+    /// defaults to `flat_height` for flat tiles; read from the `EHF1` header for `height_file`.
     #[serde(default)]
     pub max_z: Option<f32>,
     /// Combined id Tech 3 `SURF_*` flags reported on terrain hits.
@@ -397,6 +491,92 @@ pub struct WorldTerritorySpec {
     /// Optional permanent HQ team (`"axis"` or `"allies"`).
     #[serde(default)]
     pub is_hq_team: Option<String>,
+}
+
+/// `[[world.scatter]]` declarative foliage and prop scatter rule (#144).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldScatterSpec {
+    /// Optional human-readable label for diagnostics.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Deterministic PRNG seed for jitter, density acceptance, prop selection, yaw, and scale.
+    #[serde(default)]
+    pub seed: u64,
+    /// Optional grayscale density mask image (`.png`, `.tga`, `.jpg`, `.jpeg`) relative to the
+    /// pack root, aligned to `bounds_mins`/`bounds_maxs` or the combined terrain bounds.
+    #[serde(default)]
+    pub density_mask: Option<PathBuf>,
+    /// Optional biome splat channel selector (`0` = R, `1` = G, `2` = B, `3` = A) sampled from
+    /// per-tile terrain splat maps.
+    #[serde(default)]
+    pub splat_channel: Option<u8>,
+    /// Optional grayscale exclusion mask image (`.png`, `.tga`, `.jpg`, `.jpeg`) relative to the
+    /// pack root; pixels with brightness `>= 0.5` block placements.
+    #[serde(default)]
+    pub exclusion_mask: Option<PathBuf>,
+    /// Optional world-space XY minimum corner (`[min_x, min_y]`) for this scatter rule and masks.
+    #[serde(default)]
+    pub bounds_mins: Option<[f32; 2]>,
+    /// Optional world-space XY maximum corner (`[max_x, max_y]`) for this scatter rule and masks.
+    #[serde(default)]
+    pub bounds_maxs: Option<[f32; 2]>,
+    /// Minimum horizontal spacing (Quake units) between scattered instances in this rule.
+    #[serde(default = "default_scatter_spacing")]
+    pub min_spacing: f32,
+    /// Density multiplier in `(0.0, 1.0]` applied on top of mask/splat density.
+    #[serde(default = "default_scatter_density")]
+    pub density: f32,
+    /// Optional maximum number of instances emitted by this scatter rule.
+    #[serde(default)]
+    pub max_count: Option<u32>,
+    /// Minimum terrain slope angle in degrees (`0.0..=90.0`).
+    #[serde(default)]
+    pub min_slope_deg: f32,
+    /// Maximum terrain slope angle in degrees (`0.0..=90.0`).
+    #[serde(default = "default_scatter_max_slope_deg")]
+    pub max_slope_deg: f32,
+    /// Optional minimum terrain Z elevation in Quake units.
+    #[serde(default)]
+    pub min_z: Option<f32>,
+    /// Optional maximum terrain Z elevation in Quake units.
+    #[serde(default)]
+    pub max_z: Option<f32>,
+    /// Uniform `[min_scale, max_scale]` range (positive, `min <= max`).
+    #[serde(default = "default_scatter_scale_range")]
+    pub scale_range: [f32; 2],
+    /// Randomize yaw over `0..360°` (defaults to `true`).
+    #[serde(default = "default_scatter_random_yaw")]
+    pub random_yaw: bool,
+    /// Vertical offset in Quake units added to terrain Z (negative sinks trunks on slopes).
+    #[serde(default)]
+    pub z_offset: f32,
+    /// Clearance margin in Quake units around worldspawn brushes, placed props, player spawns
+    /// (`info_player_*`, `team_CTF_*`), and vehicle pads (`vehicle_spawn`).
+    #[serde(default = "default_scatter_clearance")]
+    pub clearance: f32,
+    /// Weighted candidate prop models (`[[world.scatter.props]]`).
+    pub props: Vec<WorldScatterPropSpec>,
+}
+
+/// One weighted prop entry in `[[world.scatter.props]]` (#144).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldScatterPropSpec {
+    /// VFS path to the primary (LOD0) prop model asset.
+    pub model: String,
+    /// Positive relative selection weight (defaults to `1.0`).
+    #[serde(default = "default_scatter_weight")]
+    pub weight: f32,
+    /// Optional VFS path to a LOD1 replacement model.
+    #[serde(default)]
+    pub lod1_model: Option<String>,
+    /// Optional LOD1 switch distance in Quake units (defaults to [`DEFAULT_WORLD_LOD1_DISTANCE`]).
+    #[serde(default, alias = "lod1_distance")]
+    pub lod1_dist: Option<f32>,
+    /// Whether instances of this prop contribute to gameplay line-of-sight occlusion.
+    #[serde(default)]
+    pub gameplay_occluder: bool,
 }
 
 impl Manifest {
@@ -617,9 +797,18 @@ fn validate_world(world: &WorldSpec) -> Result<(), String> {
         }
     }
 
+    if world.heightmap.is_some() && !world.tiles.is_empty() {
+        return Err(
+            "[world] cannot specify both [world.heightmap] and [[world.tiles]]".to_owned(),
+        );
+    }
+    if let Some(hm) = &world.heightmap {
+        validate_world_heightmap(hm)?;
+    }
     validate_world_tiles(&world.tiles)?;
     validate_world_materials(&world.materials)?;
     validate_world_instances(&world.instances)?;
+    validate_world_scatter(&world.scatter)?;
     validate_world_territories(world)?;
     Ok(())
 }
@@ -746,6 +935,115 @@ fn validate_world_command_map(world: &WorldSpec) -> Result<(), String> {
     Ok(())
 }
 
+fn is_heightmap_ext(path: &Path) -> bool {
+    has_extension_ci(path, "png") || has_extension_ci(path, "r16")
+}
+
+fn is_raster_image_ext(path: &Path) -> bool {
+    ["png", "tga", "jpg", "jpeg"]
+        .iter()
+        .any(|ext| has_extension_ci(path, ext))
+}
+
+fn validate_world_heightmap(hm: &WorldHeightmapSpec) -> Result<(), String> {
+    let at = |msg: String| format!("[world.heightmap] {msg}");
+    if !is_relative_inside(&hm.image) {
+        return Err(at(format!(
+            "image '{}' must be a relative path inside the pack",
+            hm.image.display()
+        )));
+    }
+    if !is_heightmap_ext(&hm.image) {
+        return Err(at(format!(
+            "image '{}' must end in .png or .r16",
+            hm.image.display()
+        )));
+    }
+    if hm.tiles_per_side == 0 {
+        return Err(at("tiles_per_side must be at least 1".to_owned()));
+    }
+    let total_tiles = (hm.tiles_per_side as usize)
+        .checked_mul(hm.tiles_per_side as usize)
+        .ok_or_else(|| at("tiles_per_side overflow".to_owned()))?;
+    if total_tiles > MAX_EGW_TILES {
+        return Err(at(format!(
+            "tiles_per_side {} yields {total_tiles} tiles, exceeding MAX_EGW_TILES \
+             ({MAX_EGW_TILES})",
+            hm.tiles_per_side
+        )));
+    }
+    match (hm.world_size, hm.tile_size) {
+        (Some(ws), None) => {
+            if !ws.is_finite() || ws <= 0.0 {
+                return Err(at(format!(
+                    "world_size must be finite and positive, got {ws}"
+                )));
+            }
+        }
+        (None, Some(ts)) => {
+            if !ts.is_finite() || ts <= 0.0 {
+                return Err(at(format!(
+                    "tile_size must be finite and positive, got {ts}"
+                )));
+            }
+        }
+        (Some(_), Some(_)) => {
+            return Err(at("cannot specify both world_size and tile_size".to_owned()));
+        }
+        (None, None) => {
+            return Err(at("must specify either world_size or tile_size".to_owned()));
+        }
+    }
+    let (_, world_size) = hm.resolved_sizes();
+    let max_xy = [hm.origin_xy[0] + world_size, hm.origin_xy[1] + world_size];
+    check_bounds2("bounds", hm.origin_xy, max_xy).map_err(&at)?;
+
+    if !is_valid_coord(hm.min_z) || !is_valid_coord(hm.max_z) {
+        return Err(at(format!(
+            "elevation bounds [{}, {}] must be finite and within ±{EGW_HARD_COORD_BOUND}",
+            hm.min_z, hm.max_z
+        )));
+    }
+    if hm.min_z >= hm.max_z {
+        return Err(at(format!(
+            "min_z ({}) must be strictly less than max_z ({})",
+            hm.min_z, hm.max_z
+        )));
+    }
+    if let Some(res) = hm.tile_resolution {
+        check_tile_resolution(res).map_err(&at)?;
+    }
+    if let Some(splat) = &hm.splat_image {
+        if !is_relative_inside(splat) {
+            return Err(at(format!(
+                "splat_image '{}' must be a relative path inside the pack",
+                splat.display()
+            )));
+        }
+        if !is_raster_image_ext(splat) {
+            return Err(at(format!(
+                "splat_image '{}' must end in .png, .tga, .jpg, or .jpeg",
+                splat.display()
+            )));
+        }
+    }
+    if hm.material_layers.len() > MAX_WORLD_MATERIAL_LAYERS_PER_TILE {
+        return Err(at(format!(
+            "material_layers count {} exceeds limit ({MAX_WORLD_MATERIAL_LAYERS_PER_TILE})",
+            hm.material_layers.len()
+        )));
+    }
+    for (layer_idx, layer) in hm.material_layers.iter().enumerate() {
+        if layer.trim().is_empty() {
+            return Err(at(format!(
+                "material_layers[{}] must not be empty",
+                layer_idx + 1
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn validate_world_tiles(tiles: &[WorldTileSpec]) -> Result<(), String> {
     if tiles.len() > MAX_EGW_TILES {
         return Err(format!(
@@ -780,11 +1078,13 @@ fn validate_world_tiles(tiles: &[WorldTileSpec]) -> Result<(), String> {
         }
 
         let source_count = usize::from(tile.height_file.is_some())
+            + usize::from(tile.heightmap.is_some())
             + usize::from(tile.flat_height.is_some())
             + usize::from(tile.samples.is_some());
         if source_count != 1 {
             return Err(at(
-                "must specify exactly one of height_file, flat_height, or samples".to_owned(),
+                "must specify exactly one of height_file, heightmap, flat_height, or samples"
+                    .to_owned(),
             ));
         }
 
@@ -818,6 +1118,39 @@ fn validate_world_tiles(tiles: &[WorldTileSpec]) -> Result<(), String> {
                 && min_z > max_z
             {
                 return Err(at(format!("inverted elevation bounds [{min_z}, {max_z}]")));
+            }
+        } else if let Some(path) = &tile.heightmap {
+            if !is_relative_inside(path) {
+                return Err(at(format!(
+                    "heightmap '{}' must be a relative path inside the pack",
+                    path.display()
+                )));
+            }
+            if !is_heightmap_ext(path) {
+                return Err(at(format!(
+                    "heightmap '{}' must end in .png or .r16",
+                    path.display()
+                )));
+            }
+            if let Some(res) = tile.resolution {
+                check_tile_resolution(res).map_err(&at)?;
+            }
+            let min_z = tile
+                .min_z
+                .ok_or_else(|| at("heightmap requires min_z".to_owned()))?;
+            let max_z = tile
+                .max_z
+                .ok_or_else(|| at("heightmap requires max_z".to_owned()))?;
+            if !is_valid_coord(min_z) || !is_valid_coord(max_z) {
+                return Err(at(format!(
+                    "elevation bounds [{min_z}, {max_z}] must be finite and within \
+                     ±{EGW_HARD_COORD_BOUND}"
+                )));
+            }
+            if min_z >= max_z {
+                return Err(at(format!(
+                    "heightmap min_z ({min_z}) must be strictly less than max_z ({max_z})"
+                )));
             }
         } else if let Some(flat_z) = tile.flat_height {
             if !is_valid_coord(flat_z) {
@@ -976,6 +1309,142 @@ fn validate_world_instances(instances: &[WorldInstanceSpec]) -> Result<(), Strin
                     "lod_models[{}].max_distance must be finite and positive",
                     lod_idx + 1
                 )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_world_scatter(rules: &[WorldScatterSpec]) -> Result<(), String> {
+    for (i, rule) in rules.iter().enumerate() {
+        let tag = rule
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|n| format!(" ({n})"))
+            .unwrap_or_default();
+        let at = |msg: String| format!("[[world.scatter]] #{}{tag}: {msg}", i + 1);
+
+        if rule.props.is_empty() {
+            return Err(at("props must contain at least one entry".to_owned()));
+        }
+        if !rule.min_spacing.is_finite() || rule.min_spacing < 1.0 {
+            return Err(at(format!(
+                "min_spacing must be finite and at least 1.0, got {}",
+                rule.min_spacing
+            )));
+        }
+        if !rule.density.is_finite() || rule.density <= 0.0 || rule.density > 1.0 {
+            return Err(at(format!(
+                "density must be finite and in (0.0, 1.0], got {}",
+                rule.density
+            )));
+        }
+        if !rule.min_slope_deg.is_finite()
+            || !rule.max_slope_deg.is_finite()
+            || !(0.0..=90.0).contains(&rule.min_slope_deg)
+            || !(0.0..=90.0).contains(&rule.max_slope_deg)
+            || rule.min_slope_deg > rule.max_slope_deg
+        {
+            return Err(at(format!(
+                "slope bounds [{}, {}] must be in 0..=90 degrees with \
+                 min_slope_deg <= max_slope_deg",
+                rule.min_slope_deg, rule.max_slope_deg
+            )));
+        }
+        if let Some(min_z) = rule.min_z
+            && !is_valid_coord(min_z)
+        {
+            return Err(at(format!("min_z {min_z} exceeds ±{EGW_HARD_COORD_BOUND}")));
+        }
+        if let Some(max_z) = rule.max_z
+            && !is_valid_coord(max_z)
+        {
+            return Err(at(format!("max_z {max_z} exceeds ±{EGW_HARD_COORD_BOUND}")));
+        }
+        if let (Some(min_z), Some(max_z)) = (rule.min_z, rule.max_z)
+            && min_z > max_z
+        {
+            return Err(at(format!("inverted elevation bounds [{min_z}, {max_z}]")));
+        }
+        let [s_min, s_max] = rule.scale_range;
+        if !s_min.is_finite() || !s_max.is_finite() || s_min <= 0.0 || s_min > s_max {
+            return Err(at(format!(
+                "scale_range [{s_min}, {s_max}] must be finite, positive, and min <= max"
+            )));
+        }
+        if !is_valid_coord(rule.z_offset) {
+            return Err(at(format!(
+                "z_offset {} must be finite and within ±{EGW_HARD_COORD_BOUND}",
+                rule.z_offset
+            )));
+        }
+        if !rule.clearance.is_finite()
+            || rule.clearance < 0.0
+            || rule.clearance > EGW_HARD_COORD_BOUND
+        {
+            return Err(at(format!(
+                "clearance {} must be finite and in 0..={EGW_HARD_COORD_BOUND}",
+                rule.clearance
+            )));
+        }
+        if let Some(ch) = rule.splat_channel
+            && ch > 3
+        {
+            return Err(at(format!("splat_channel {ch} must be in 0..=3")));
+        }
+        for (field, opt_path) in [
+            ("density_mask", &rule.density_mask),
+            ("exclusion_mask", &rule.exclusion_mask),
+        ] {
+            if let Some(path) = opt_path {
+                if !is_relative_inside(path) {
+                    return Err(at(format!(
+                        "{field} '{}' must be a relative path inside the pack",
+                        path.display()
+                    )));
+                }
+                if !is_raster_image_ext(path) {
+                    return Err(at(format!(
+                        "{field} '{}' must end in .png, .tga, .jpg, or .jpeg",
+                        path.display()
+                    )));
+                }
+            }
+        }
+        match (rule.bounds_mins, rule.bounds_maxs) {
+            (Some(lo), Some(hi)) => {
+                check_bounds2("bounds", lo, hi).map_err(&at)?;
+                if lo[0] >= hi[0] || lo[1] >= hi[1] {
+                    return Err(at("bounds_mins must be < bounds_maxs".to_owned()));
+                }
+            }
+            (None, None) => {}
+            _ => {
+                return Err(at("bounds_mins and bounds_maxs must both be set".to_owned()));
+            }
+        }
+        for (prop_idx, prop) in rule.props.iter().enumerate() {
+            let pat = |msg: String| at(format!("props[{}] ({}): {msg}", prop_idx + 1, prop.model));
+            check_pk3_path(&prop.model).map_err(|m| pat(format!("model: {m}")))?;
+            if !prop.weight.is_finite() || prop.weight <= 0.0 {
+                return Err(pat(format!(
+                    "weight must be finite and positive, got {}",
+                    prop.weight
+                )));
+            }
+            if prop.lod1_dist.is_some() && prop.lod1_model.is_none() {
+                return Err(pat("lod1_dist requires lod1_model".to_owned()));
+            }
+            if let Some(lod1) = &prop.lod1_model {
+                check_pk3_path(lod1).map_err(|m| pat(format!("lod1_model: {m}")))?;
+                let dist = prop.lod1_dist.unwrap_or(DEFAULT_WORLD_LOD1_DISTANCE);
+                if !dist.is_finite() || dist <= 0.0 {
+                    return Err(pat(format!(
+                        "lod1_dist must be finite and positive, got {dist}"
+                    )));
+                }
             }
         }
     }
@@ -1277,12 +1746,12 @@ is_hq_team = "allies"
         // Tile conflicts, overlaps & resolution limits
         check_err(
             "[world]\nmap = \"ok\"\n[[world.tiles]]\norigin_xy = [0.0, 0.0]\ntile_size = 1024.0",
-            "exactly one of height_file, flat_height, or samples",
+            "exactly one of height_file, heightmap, flat_height, or samples",
         );
         check_err(
             "[world]\nmap = \"ok\"\n[[world.tiles]]\norigin_xy = [0.0, 0.0]\ntile_size = 1024.0\n\
              flat_height = 0.0\nheight_file = \"t.ehf\"",
-            "exactly one of height_file, flat_height, or samples",
+            "exactly one of height_file, heightmap, flat_height, or samples",
         );
         check_err(
             "[world]\nmap = \"ok\"\n[[world.tiles]]\norigin_xy = [0.0, 0.0]\ntile_size = 1024.0\n\
@@ -1391,5 +1860,105 @@ intensity = 2.5
         assert_eq!(w.command_map.as_deref(), Some("auto"));
         assert_eq!(w.sun.intensity, Some(2.5));
         assert_eq!(w.sun.direction, None);
+    }
+
+    #[test]
+    fn parses_and_validates_heightmap_and_scatter_manifest_rules() {
+        let text = r#"
+[pack]
+name = "forest_basin"
+version = 1
+
+[world]
+map = "forest_basin"
+
+[world.heightmap]
+image = "terrain/height.png"
+origin_xy = [-4096.0, -4096.0]
+world_size = 8192.0
+tiles_per_side = 2
+min_z = -128.0
+max_z = 512.0
+tile_resolution = 65
+splat_image = "terrain/splat.png"
+material_layers = ["terrain/dirt", "terrain/grass"]
+
+[[world.scatter]]
+name = "pines"
+seed = 42
+density_mask = "terrain/forest_mask.png"
+splat_channel = 1
+exclusion_mask = "terrain/no_trees.png"
+min_spacing = 160.0
+density = 0.8
+max_count = 500
+min_slope_deg = 0.0
+max_slope_deg = 28.0
+min_z = 0.0
+max_z = 400.0
+scale_range = [0.8, 1.3]
+z_offset = -8.0
+clearance = 128.0
+
+[[world.scatter.props]]
+model = "models/foliage/pine_a.glb"
+weight = 2.0
+lod1_model = "models/foliage/pine_a_lod1.glb"
+lod1_dist = 3072.0
+gameplay_occluder = true
+
+[[world.scatter.props]]
+model = "models/foliage/pine_b.glb"
+weight = 1.0
+"#;
+        let m = Manifest::parse(text, Path::new("pack.toml")).expect("parse");
+        let w = m.world.as_ref().expect("world");
+        let hm = w.heightmap.as_ref().expect("heightmap");
+        assert_eq!(hm.tiles_per_side, 2);
+        assert_eq!(hm.resolved_sizes(), (4096.0, 8192.0));
+        assert_eq!(w.scatter.len(), 1);
+        assert_eq!(w.scatter[0].props.len(), 2);
+        assert_eq!(w.scatter[0].splat_channel, Some(1));
+        assert_eq!(w.scatter[0].z_offset, -8.0);
+
+        let check_err = |body: &str, needle: &str| {
+            let full = format!("[pack]\nname = \"w\"\nversion = 1\n{body}\n");
+            let Err(err) = Manifest::parse(&full, Path::new("pack.toml")) else {
+                panic!("expected error containing '{needle}' for:\n{body}");
+            };
+            assert!(
+                err.to_string().contains(needle),
+                "expected '{needle}' in '{err}'"
+            );
+        };
+
+        // Inverted min_z >= max_z on [world.heightmap]
+        check_err(
+            "[world]\nmap = \"ok\"\n[world.heightmap]\nimage = \"h.png\"\n\
+             origin_xy = [0.0, 0.0]\nworld_size = 1024.0\nmin_z = 100.0\nmax_z = 100.0",
+            "strictly less than max_z",
+        );
+        // Both [world.heightmap] and [[world.tiles]] rejected
+        check_err(
+            "[world]\nmap = \"ok\"\n[world.heightmap]\nimage = \"h.r16\"\n\
+             origin_xy = [0.0, 0.0]\nworld_size = 1024.0\nmin_z = 0.0\nmax_z = 256.0\n\
+             [[world.tiles]]\norigin_xy = [0.0, 0.0]\ntile_size = 1024.0\nflat_height = 0.0",
+            "cannot specify both [world.heightmap] and [[world.tiles]]",
+        );
+        // Invalid splat_channel > 3 and empty props on [[world.scatter]]
+        check_err(
+            "[world]\nmap = \"ok\"\n[[world.scatter]]\nsplat_channel = 4\n\
+             [[world.scatter.props]]\nmodel = \"models/t.glb\"",
+            "splat_channel",
+        );
+        check_err(
+            "[world]\nmap = \"ok\"\n[[world.scatter]]\nprops = []",
+            "at least one entry",
+        );
+        check_err(
+            "[world]\nmap = \"ok\"\n[[world.scatter]]\nmin_slope_deg = 40.0\n\
+             max_slope_deg = 20.0\n[[world.scatter.props]]\nmodel = \"models/t.glb\"",
+            "slope bounds",
+        );
     }
 }

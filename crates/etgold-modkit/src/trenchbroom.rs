@@ -24,8 +24,12 @@ const MAX_SKIP_DEPTH: usize = 32;
 const MAX_SKIP_TOKENS: usize = 1_000_000;
 /// Maximum trailing texture/flag tokens on a single brush face line.
 const MAX_FACE_TRAILING_TOKENS: usize = 64;
-/// Maximum grid samples per axis emitted into a terrain preview `.glb`.
-const MAX_PREVIEW_DIM: u32 = 129;
+/// Default maximum grid samples per tile axis emitted into a terrain preview `.glb`.
+pub const DEFAULT_PREVIEW_RESOLUTION: u32 = 129;
+/// Maximum allowed preview resolution per tile axis (`MAX_EGW_TILE_RESOLUTION`).
+pub const MAX_PREVIEW_RESOLUTION: u32 = etgold_bsp::MAX_EGW_TILE_RESOLUTION;
+/// Legacy alias for [`DEFAULT_PREVIEW_RESOLUTION`].
+const MAX_PREVIEW_DIM: u32 = DEFAULT_PREVIEW_RESOLUTION;
 /// Half-extent (id units) of the initial face polygon built by `base_winding_for_plane`.
 const MAX_WINDING_COORD: f64 = 1.0e7;
 /// On-plane tolerance (id units) used when clipping face windings against brush half-spaces.
@@ -229,8 +233,27 @@ pub fn parse_trenchbroom_map(text: &str) -> Result<Vec<MapEntity>, String> {
     Ok(entities)
 }
 
+/// Borrowed descriptor of one 16-bit heightfield tile for [`build_multi_tile_terrain_preview_glb`].
+#[derive(Debug, Clone, Copy)]
+pub struct TerrainPreviewTile<'a> {
+    /// Sample grid width along X (`>= 2`).
+    pub width: u32,
+    /// Sample grid height along Y (`>= 2`).
+    pub height: u32,
+    /// Minimum Z elevation mapped to sample `0`.
+    pub min_z: f32,
+    /// Maximum Z elevation mapped to sample `u16::MAX`.
+    pub max_z: f32,
+    /// Row-major (`y * width + x`) 16-bit height samples.
+    pub samples: &'a [u16],
+    /// World-space XY minimum corner (`[x, y]`) in id Tech 3 `+Z`-up Quake units.
+    pub origin_xy: [f32; 2],
+    /// Side length of this square tile in Quake units.
+    pub tile_size: f32,
+}
+
 /// Builds a self-contained binary glTF 2.0 (`.glb`) terrain preview mesh for TrenchBroom from a
-/// 16-bit heightfield tile.
+/// single 16-bit heightfield tile.
 ///
 /// Samples are laid out row-major (`y * width + x`) over `[origin_xy[0], origin_xy[0] + tile_size]`
 /// × `[origin_xy[1], origin_xy[1] + tile_size]` in id Tech 3 `+Z`-up space, linearly mapping
@@ -250,110 +273,148 @@ pub fn build_terrain_preview_glb(
     origin_xy: [f32; 2],
     tile_size: f32,
 ) -> Result<Vec<u8>, String> {
-    if width < 2 || height < 2 {
-        return Err(format!(
-            "heightfield dimensions must be at least 2x2 (got {width}x{height})"
-        ));
+    let tile = TerrainPreviewTile {
+        width,
+        height,
+        min_z,
+        max_z,
+        samples,
+        origin_xy,
+        tile_size,
+    };
+    build_multi_tile_terrain_preview_glb(std::slice::from_ref(&tile), MAX_PREVIEW_DIM)
+}
+
+/// Builds a combined binary glTF 2.0 (`.glb`) terrain preview mesh covering all heightfield tiles
+/// in a world, aligned with id Tech 3 / TrenchBroom coordinates (`(x, y, z) -> (x, z, -y)`).
+///
+/// Each tile is decimated independently to at most `max_resolution × max_resolution` vertices
+/// while preserving exact tile boundary coordinates so adjacent tiles meet seamlessly.
+///
+/// # Errors
+/// Returns a diagnostic if `tiles` is empty, `max_resolution` is outside
+/// `2..=MAX_PREVIEW_RESOLUTION`, or any tile has invalid dimensions, bounds, or sample counts.
+pub fn build_multi_tile_terrain_preview_glb(
+    tiles: &[TerrainPreviewTile<'_>],
+    max_resolution: u32,
+) -> Result<Vec<u8>, String> {
+    if tiles.is_empty() {
+        return Err("terrain preview requires at least one tile".to_owned());
     }
-    if !tile_size.is_finite() || tile_size <= 0.0 {
+    if !(2..=MAX_PREVIEW_RESOLUTION).contains(&max_resolution) {
         return Err(format!(
-            "tile_size must be finite and positive (got {tile_size})"
-        ));
-    }
-    if !min_z.is_finite() || !max_z.is_finite() || max_z < min_z {
-        return Err(format!(
-            "height bounds must be finite with max_z >= min_z (got {min_z}..{max_z})"
-        ));
-    }
-    if !origin_xy[0].is_finite() || !origin_xy[1].is_finite() {
-        return Err("origin_xy must be finite".to_owned());
-    }
-    let expected_samples = usize::try_from(width)
-        .ok()
-        .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
-        .ok_or_else(|| "heightfield dimensions overflow".to_owned())?;
-    if samples.len() != expected_samples {
-        return Err(format!(
-            "sample count {} does not match {width}x{height} ({expected_samples})",
-            samples.len()
+            "preview resolution {max_resolution} must be in 2..={MAX_PREVIEW_RESOLUTION}"
         ));
     }
 
-    let out_w = width.min(MAX_PREVIEW_DIM);
-    let out_h = height.min(MAX_PREVIEW_DIM);
-    let vert_count = (out_w as usize) * (out_h as usize);
-    let quad_count = ((out_w - 1) as usize) * ((out_h - 1) as usize);
-    let idx_count = quad_count * 6;
+    let mut total_verts = 0usize;
+    let mut total_indices = 0usize;
+    for tile in tiles {
+        validate_preview_tile(tile)?;
+        let out_w = tile.width.min(max_resolution) as usize;
+        let out_h = tile.height.min(max_resolution) as usize;
+        let verts = out_w
+            .checked_mul(out_h)
+            .ok_or_else(|| "terrain preview vertex count overflow".to_owned())?;
+        let idxs = (out_w - 1)
+            .checked_mul(out_h - 1)
+            .and_then(|q| q.checked_mul(6))
+            .ok_or_else(|| "terrain preview index count overflow".to_owned())?;
+        total_verts = total_verts
+            .checked_add(verts)
+            .ok_or_else(|| "terrain preview total vertex count overflow".to_owned())?;
+        total_indices = total_indices
+            .checked_add(idxs)
+            .ok_or_else(|| "terrain preview total index count overflow".to_owned())?;
+    }
+    if u32::try_from(total_verts).is_err() {
+        return Err("terrain preview exceeds u32 vertex index limit".to_owned());
+    }
 
-    let mut positions = Vec::with_capacity(vert_count);
-    let mut uvs = Vec::with_capacity(vert_count);
+    let mut positions = Vec::with_capacity(total_verts);
+    let mut uvs = Vec::with_capacity(total_verts);
+    let mut normals = Vec::with_capacity(total_verts);
+    let mut indices = Vec::with_capacity(total_indices);
     let mut pos_min = Vec3::splat(f32::INFINITY);
     let mut pos_max = Vec3::splat(f32::NEG_INFINITY);
 
-    let z_span = max_z - min_z;
-    let w_max = u64::from(width - 1);
-    let h_max = u64::from(height - 1);
-    let out_w_max = u64::from(out_w - 1);
-    let out_h_max = u64::from(out_h - 1);
-    let width_usize = width as usize;
+    for tile in tiles {
+        let out_w = tile.width.min(max_resolution);
+        let out_h = tile.height.min(max_resolution);
+        let base_vert = positions.len();
+        let base_vert_u32 = base_vert as u32;
+        let tile_verts = (out_w as usize) * (out_h as usize);
 
-    for gy in 0..out_h {
-        let sy = ((u64::from(gy) * h_max + out_h_max / 2) / out_h_max) as usize;
-        let v = sy as f32 / (height - 1) as f32;
-        let y_id = origin_xy[1] + v * tile_size;
-        let row_offset = sy * width_usize;
-        for gx in 0..out_w {
-            let sx = ((u64::from(gx) * w_max + out_w_max / 2) / out_w_max) as usize;
-            let u = sx as f32 / (width - 1) as f32;
-            let x_id = origin_xy[0] + u * tile_size;
-            let z_id = min_z + (f32::from(samples[row_offset + sx]) / 65535.0) * z_span;
+        let z_span = tile.max_z - tile.min_z;
+        let w_max = u64::from(tile.width - 1);
+        let h_max = u64::from(tile.height - 1);
+        let out_w_max = u64::from(out_w - 1);
+        let out_h_max = u64::from(out_h - 1);
+        let width_usize = tile.width as usize;
 
-            // id Tech 3 +Z-up (x, y, z) -> glTF +Y-up (x, z, -y).
-            let p = [clean_zero(x_id), clean_zero(z_id), clean_zero(-y_id)];
-            let p_vec = Vec3::from(p);
-            if !p_vec.is_finite() {
-                return Err("heightfield vertex position overflowed f32".to_owned());
+        for gy in 0..out_h {
+            let sy = ((u64::from(gy) * h_max + out_h_max / 2) / out_h_max) as usize;
+            let v = sy as f32 / (tile.height - 1) as f32;
+            let y_id = tile.origin_xy[1] + v * tile.tile_size;
+            let row_offset = sy * width_usize;
+            for gx in 0..out_w {
+                let sx = ((u64::from(gx) * w_max + out_w_max / 2) / out_w_max) as usize;
+                let u = sx as f32 / (tile.width - 1) as f32;
+                let x_id = tile.origin_xy[0] + u * tile.tile_size;
+                let z_id =
+                    tile.min_z + (f32::from(tile.samples[row_offset + sx]) / 65535.0) * z_span;
+
+                // id Tech 3 +Z-up (x, y, z) -> glTF +Y-up (x, z, -y).
+                let p = [clean_zero(x_id), clean_zero(z_id), clean_zero(-y_id)];
+                let p_vec = Vec3::from(p);
+                if !p_vec.is_finite() {
+                    return Err("heightfield vertex position overflowed f32".to_owned());
+                }
+                pos_min = pos_min.min(p_vec);
+                pos_max = pos_max.max(p_vec);
+                positions.push(p);
+                uvs.push([u, v]);
             }
-            pos_min = pos_min.min(p_vec);
-            pos_max = pos_max.max(p_vec);
-            positions.push(p);
-            uvs.push([u, v]);
         }
+
+        let idx_start = indices.len();
+        for gy in 0..(out_h - 1) {
+            let row0 = base_vert_u32 + gy * out_w;
+            let row1 = base_vert_u32 + (gy + 1) * out_w;
+            for gx in 0..(out_w - 1) {
+                let i00 = row0 + gx;
+                let i10 = row0 + gx + 1;
+                let i01 = row1 + gx;
+                let i11 = row1 + gx + 1;
+                // Counter-clockwise winding in glTF +Y-up space (upward normals).
+                indices.extend_from_slice(&[i00, i10, i11, i00, i11, i01]);
+            }
+        }
+
+        let mut normal_acc = vec![Vec3::ZERO; tile_verts];
+        for &[t0, t1, t2] in indices[idx_start..].as_chunks::<3>().0 {
+            let i0 = t0 as usize - base_vert;
+            let i1 = t1 as usize - base_vert;
+            let i2 = t2 as usize - base_vert;
+            let a = Vec3::from(positions[base_vert + i0]);
+            let b = Vec3::from(positions[base_vert + i1]);
+            let c = Vec3::from(positions[base_vert + i2]);
+            let face = (b - a).cross(c - a);
+            normal_acc[i0] += face;
+            normal_acc[i1] += face;
+            normal_acc[i2] += face;
+        }
+        normals.extend(
+            normal_acc
+                .into_iter()
+                .map(|n| n.try_normalize().unwrap_or(Vec3::Y).to_array()),
+        );
     }
+
+    let vert_count = positions.len();
+    let idx_count = indices.len();
     let pos_min = pos_min.to_array();
     let pos_max = pos_max.to_array();
-
-    let mut indices = Vec::with_capacity(idx_count);
-    for gy in 0..(out_h - 1) {
-        let row0 = gy * out_w;
-        let row1 = (gy + 1) * out_w;
-        for gx in 0..(out_w - 1) {
-            let i00 = row0 + gx;
-            let i10 = row0 + gx + 1;
-            let i01 = row1 + gx;
-            let i11 = row1 + gx + 1;
-            // Counter-clockwise winding in glTF +Y-up space (upward normals).
-            indices.extend_from_slice(&[i00, i10, i11, i00, i11, i01]);
-        }
-    }
-
-    let mut normal_acc = vec![Vec3::ZERO; positions.len()];
-    for &[t0, t1, t2] in indices.as_chunks::<3>().0 {
-        let i0 = t0 as usize;
-        let i1 = t1 as usize;
-        let i2 = t2 as usize;
-        let a = Vec3::from(positions[i0]);
-        let b = Vec3::from(positions[i1]);
-        let c = Vec3::from(positions[i2]);
-        let face = (b - a).cross(c - a);
-        normal_acc[i0] += face;
-        normal_acc[i1] += face;
-        normal_acc[i2] += face;
-    }
-    let normals: Vec<[f32; 3]> = normal_acc
-        .into_iter()
-        .map(|n| n.try_normalize().unwrap_or(Vec3::Y).to_array())
-        .collect();
 
     let mut bin: Vec<u8> = Vec::with_capacity(vert_count * 32 + idx_count * 4);
     let mut push_view = |bytes: &[u8]| -> (usize, usize) {
@@ -457,6 +518,47 @@ pub fn build_terrain_preview_glb(
 #[inline]
 fn clean_zero(v: f32) -> f32 {
     if v == 0.0 { 0.0 } else { v }
+}
+
+fn validate_preview_tile(tile: &TerrainPreviewTile<'_>) -> Result<(), String> {
+    if tile.width < 2 || tile.height < 2 {
+        return Err(format!(
+            "heightfield dimensions must be at least 2x2 (got {}x{})",
+            tile.width, tile.height
+        ));
+    }
+    if !tile.tile_size.is_finite() || tile.tile_size <= 0.0 {
+        return Err(format!(
+            "tile_size must be finite and positive (got {})",
+            tile.tile_size
+        ));
+    }
+    if !tile.min_z.is_finite() || !tile.max_z.is_finite() || tile.max_z < tile.min_z {
+        return Err(format!(
+            "height bounds must be finite with max_z >= min_z (got {}..{})",
+            tile.min_z, tile.max_z
+        ));
+    }
+    if !tile.origin_xy[0].is_finite() || !tile.origin_xy[1].is_finite() {
+        return Err("origin_xy must be finite".to_owned());
+    }
+    let expected_samples = usize::try_from(tile.width)
+        .ok()
+        .and_then(|w| {
+            usize::try_from(tile.height)
+                .ok()
+                .and_then(|h| w.checked_mul(h))
+        })
+        .ok_or_else(|| "heightfield dimensions overflow".to_owned())?;
+    if tile.samples.len() != expected_samples {
+        return Err(format!(
+            "sample count {} does not match {}x{} ({expected_samples})",
+            tile.samples.len(),
+            tile.width,
+            tile.height
+        ));
+    }
+    Ok(())
 }
 
 fn is_collision_shader(shader: &str) -> bool {
@@ -1319,5 +1421,63 @@ textures/common/caulk
         assert!(build_terrain_preview_glb(4, 4, 0.0, 10.0, &[0; 3], [0.0, 0.0], 64.0).is_err());
         assert!(build_terrain_preview_glb(4, 4, 10.0, 0.0, &[0; 16], [0.0, 0.0], 64.0).is_err());
         assert!(build_terrain_preview_glb(4, 4, 0.0, 10.0, &[0; 16], [0.0, 0.0], 0.0).is_err());
+    }
+
+    #[test]
+    fn multi_tile_terrain_preview_glb_covers_full_2x2_world_footprint() {
+        let low = vec![0u16; 17 * 17];
+        let high = vec![u16::MAX; 17 * 17];
+        let tiles = [
+            TerrainPreviewTile {
+                width: 17,
+                height: 17,
+                min_z: -64.0,
+                max_z: 256.0,
+                samples: &low,
+                origin_xy: [-2048.0, -2048.0],
+                tile_size: 2048.0,
+            },
+            TerrainPreviewTile {
+                width: 17,
+                height: 17,
+                min_z: -64.0,
+                max_z: 256.0,
+                samples: &low,
+                origin_xy: [0.0, -2048.0],
+                tile_size: 2048.0,
+            },
+            TerrainPreviewTile {
+                width: 17,
+                height: 17,
+                min_z: -64.0,
+                max_z: 256.0,
+                samples: &high,
+                origin_xy: [-2048.0, 0.0],
+                tile_size: 2048.0,
+            },
+            TerrainPreviewTile {
+                width: 17,
+                height: 17,
+                min_z: -64.0,
+                max_z: 256.0,
+                samples: &high,
+                origin_xy: [0.0, 0.0],
+                tile_size: 2048.0,
+            },
+        ];
+
+        let glb = build_multi_tile_terrain_preview_glb(&tiles, 9).expect("2x2 preview glb");
+        let mut scene = GlbScene::from_bytes(&glb, &GlbLimits::default()).expect("parse preview");
+        assert_eq!(scene.primitives.len(), 1);
+        assert_eq!(scene.primitives[0].positions.len(), 4 * 9 * 9);
+        assert_eq!(scene.primitives[0].indices.len(), 4 * 8 * 8 * 6);
+
+        scene.convert_to_id_tech_axes();
+        let (id_lo, id_hi) = scene.bounds().expect("id bounds");
+        assert!((id_lo - Vec3::new(-2048.0, -2048.0, -64.0)).length() < 1e-2);
+        assert!((id_hi - Vec3::new(2048.0, 2048.0, 256.0)).length() < 1e-2);
+
+        assert!(build_multi_tile_terrain_preview_glb(&[], 9).is_err());
+        assert!(build_multi_tile_terrain_preview_glb(&tiles, 1).is_err());
     }
 }

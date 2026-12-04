@@ -20,14 +20,21 @@ use image::{ImageReader, RgbaImage};
 use crate::command_map::{
     DEFAULT_COMMAND_MAP_SIZE, generate_command_map_tga, heightfield_bounds_xy,
 };
-use crate::manifest::{
-    DEFAULT_WORLD_LOD1_DISTANCE, Manifest, WorldInstanceSpec, WorldSpec, WorldTileSpec,
+use crate::manifest::{DEFAULT_WORLD_LOD1_DISTANCE, Manifest, WorldInstanceSpec, WorldSpec};
+use crate::scatter::compile_world_scatter;
+use crate::terrain_import::{load_world_terrain, read_bounded_file};
+use crate::trenchbroom::{
+    DEFAULT_PREVIEW_RESOLUTION, MAX_PREVIEW_RESOLUTION, TerrainPreviewTile,
+    build_multi_tile_terrain_preview_glb,
 };
 use crate::world::{
-    HeightfieldTileInput, WorldCompileInput, WorldspawnMetadata, compile_world_with_territories,
-    inspect_trenchbroom_map,
+    HeightfieldTileInput, MapInspection, WorldCompileInput, WorldspawnMetadata,
+    compile_world_with_territories, inspect_trenchbroom_map,
 };
-use crate::{Contents, ModkitError, SOURCE_DIR, collect_files, compile_manifest_models, io_err};
+use crate::{
+    Contents, MANIFEST_FILE, ModkitError, SOURCE_DIR, collect_files, compile_manifest_models,
+    io_err,
+};
 
 /// Standard W:ET `pak0.pk3` stock model prefixes allowed when `[world] allow_stock_models = true`.
 const STOCK_MODEL_PREFIXES: &[&str] = &[
@@ -104,135 +111,6 @@ fn is_allowed_stock_model(vfs_path: &str, world: &WorldSpec) -> bool {
         && STOCK_MODEL_PREFIXES
             .iter()
             .any(|prefix| lower.starts_with(prefix))
-}
-
-fn read_bounded_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, ModkitError> {
-    let meta = fs::metadata(path).map_err(io_err(path))?;
-    if !meta.is_file() {
-        return Err(ModkitError::Content(format!(
-            "{} is not a regular file",
-            path.display()
-        )));
-    }
-    if meta.len() > max_bytes {
-        return Err(ModkitError::Content(format!(
-            "{} is {} bytes, over the {max_bytes}-byte limit",
-            path.display(),
-            meta.len()
-        )));
-    }
-    fs::read(path).map_err(io_err(path))
-}
-
-fn load_tile_input(
-    pack_dir: &Path,
-    idx: usize,
-    tile: &WorldTileSpec,
-) -> Result<HeightfieldTileInput, ModkitError> {
-    let at = |msg: String| ModkitError::Content(format!("[[world.tiles]] #{}: {msg}", idx + 1));
-    if let Some(rel) = &tile.height_file {
-        let full = pack_dir.join(rel);
-        let bytes = read_bounded_file(&full, MAX_WORLD_SOURCE_BYTES)?;
-        let decoded = EgwHeightfieldTileData::decode_ehf(&bytes)
-            .map_err(|e| at(format!("invalid EHF1 file '{}': {e}", rel.display())))?;
-        if decoded.width != decoded.height {
-            return Err(at(format!(
-                "EHF1 file '{}' must be square (got {}x{})",
-                rel.display(),
-                decoded.width,
-                decoded.height
-            )));
-        }
-        if let Some(res) = tile.resolution
-            && res != decoded.width
-        {
-            return Err(at(format!(
-                "resolution {res} conflicts with EHF1 header width {} in '{}'",
-                decoded.width,
-                rel.display()
-            )));
-        }
-        if let Some(min_z) = tile.min_z
-            && (min_z - decoded.min_z).abs() > 1e-4
-        {
-            return Err(at(format!(
-                "min_z {min_z} conflicts with EHF1 header min_z {} in '{}'",
-                decoded.min_z,
-                rel.display()
-            )));
-        }
-        if let Some(max_z) = tile.max_z
-            && (max_z - decoded.max_z).abs() > 1e-4
-        {
-            return Err(at(format!(
-                "max_z {max_z} conflicts with EHF1 header max_z {} in '{}'",
-                decoded.max_z,
-                rel.display()
-            )));
-        }
-        return Ok(HeightfieldTileInput {
-            origin_xy: tile.origin_xy,
-            tile_size: tile.tile_size,
-            min_z: decoded.min_z,
-            max_z: decoded.max_z,
-            resolution: decoded.width,
-            samples: decoded.samples,
-            surface_flags: tile.surface_flags,
-            splat_path: tile.splat_path.clone(),
-            material_layers: tile.material_layers.clone(),
-        });
-    }
-
-    if let Some(flat_z) = tile.flat_height {
-        let resolution = tile.resolution.unwrap_or(2);
-        let min_z = tile.min_z.unwrap_or(flat_z);
-        let max_z = tile.max_z.unwrap_or(flat_z);
-        let sample = if max_z > min_z {
-            let norm = ((flat_z - min_z) / (max_z - min_z)).clamp(0.0, 1.0);
-            (norm * f32::from(u16::MAX)).round() as u16
-        } else {
-            0
-        };
-        let count = (resolution as usize)
-            .checked_mul(resolution as usize)
-            .ok_or_else(|| at("resolution sample count overflow".to_owned()))?;
-        return Ok(HeightfieldTileInput {
-            origin_xy: tile.origin_xy,
-            tile_size: tile.tile_size,
-            min_z,
-            max_z,
-            resolution,
-            samples: vec![sample; count],
-            surface_flags: tile.surface_flags,
-            splat_path: tile.splat_path.clone(),
-            material_layers: tile.material_layers.clone(),
-        });
-    }
-
-    if let Some(samples) = &tile.samples {
-        let resolution = tile
-            .resolution
-            .ok_or_else(|| at("samples requires resolution".to_owned()))?;
-        let min_z = tile
-            .min_z
-            .ok_or_else(|| at("samples requires min_z".to_owned()))?;
-        let max_z = tile
-            .max_z
-            .ok_or_else(|| at("samples requires max_z".to_owned()))?;
-        return Ok(HeightfieldTileInput {
-            origin_xy: tile.origin_xy,
-            tile_size: tile.tile_size,
-            min_z,
-            max_z,
-            resolution,
-            samples: samples.clone(),
-            surface_flags: tile.surface_flags,
-            splat_path: tile.splat_path.clone(),
-            material_layers: tile.material_layers.clone(),
-        });
-    }
-
-    Err(at("missing height data source".to_owned()))
 }
 
 fn to_egw_instance(inst: &WorldInstanceSpec) -> EgwInstance {
@@ -445,6 +323,27 @@ fn validate_world_asset_refs(
         }
     }
 
+    for (rule_idx, rule) in world.scatter.iter().enumerate() {
+        for (prop_idx, prop) in rule.props.iter().enumerate() {
+            let label = format!(
+                "[[world.scatter]] #{} props[{}] model",
+                rule_idx + 1,
+                prop_idx + 1
+            );
+            let stock_ok = is_allowed_stock_model(&prop.model, world);
+            check_packaged_or_stock(pack_dir, &label, &prop.model, contents, stock_ok)?;
+            if let Some(lod1) = &prop.lod1_model {
+                let lod_label = format!(
+                    "[[world.scatter]] #{} props[{}] lod1_model",
+                    rule_idx + 1,
+                    prop_idx + 1
+                );
+                let lod_ok = is_allowed_stock_model(lod1, world);
+                check_packaged_or_stock(pack_dir, &lod_label, lod1, contents, lod_ok)?;
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -540,9 +439,13 @@ pub(crate) fn assemble_world_pack(
         None => None,
     };
 
-    let (ws_meta, map_instances) = match &trenchbroom_map {
+    let MapInspection {
+        meta: ws_meta,
+        instances: map_instances,
+        exclusions: mut scatter_exclusions,
+    } = match &trenchbroom_map {
         Some(text) => inspect_trenchbroom_map(text).map_err(ModkitError::Content)?,
-        None => (WorldspawnMetadata::default(), Vec::new()),
+        None => MapInspection::default(),
     };
     if world.instances.len() + map_instances.len() > MAX_EGW_INSTANCES {
         return Err(ModkitError::Content(format!(
@@ -568,6 +471,14 @@ pub(crate) fn assemble_world_pack(
             referenced_models.insert(lod.model_path.to_ascii_lowercase());
         }
     }
+    for rule in &world.scatter {
+        for prop in &rule.props {
+            referenced_models.insert(prop.model.to_ascii_lowercase());
+            if let Some(lod1) = &prop.lod1_model {
+                referenced_models.insert(lod1.to_ascii_lowercase());
+            }
+        }
+    }
 
     // Compile-time-only inputs are never copied verbatim even if stored under `src/`.
     let mut compile_only_paths = BTreeSet::new();
@@ -577,9 +488,26 @@ pub(crate) fn assemble_world_pack(
     if let Some(levelshot_rel) = &world.levelshot {
         compile_only_paths.insert(clean_pack_path(pack_dir, levelshot_rel));
     }
+    if let Some(hm) = &world.heightmap {
+        compile_only_paths.insert(clean_pack_path(pack_dir, &hm.image));
+        if let Some(splat_rel) = &hm.splat_image {
+            compile_only_paths.insert(clean_pack_path(pack_dir, splat_rel));
+        }
+    }
     for tile in &world.tiles {
         if let Some(hf_rel) = &tile.height_file {
             compile_only_paths.insert(clean_pack_path(pack_dir, hf_rel));
+        }
+        if let Some(hm_rel) = &tile.heightmap {
+            compile_only_paths.insert(clean_pack_path(pack_dir, hm_rel));
+        }
+    }
+    for rule in &world.scatter {
+        if let Some(mask_rel) = &rule.density_mask {
+            compile_only_paths.insert(clean_pack_path(pack_dir, mask_rel));
+        }
+        if let Some(excl_rel) = &rule.exclusion_mask {
+            compile_only_paths.insert(clean_pack_path(pack_dir, excl_rel));
         }
     }
     for proxy_rel in world.collision_proxies.values() {
@@ -656,12 +584,12 @@ pub(crate) fn assemble_world_pack(
         )?;
     }
 
-    validate_world_asset_refs(pack_dir, world, &ws_meta, &map_instances, &contents)?;
-
-    let mut heightfields = Vec::with_capacity(world.tiles.len());
-    for (idx, tile) in world.tiles.iter().enumerate() {
-        heightfields.push(load_tile_input(pack_dir, idx, tile)?);
+    let mut loaded_terrain = load_world_terrain(pack_dir, world, true)?;
+    for (splat_path, splat_bytes) in loaded_terrain.generated_splat_files {
+        contents.add(splat_path, splat_bytes, "auto-sliced terrain splat")?;
     }
+
+    validate_world_asset_refs(pack_dir, world, &ws_meta, &map_instances, &contents)?;
 
     let mut model_sources = BTreeMap::new();
     for (target, proxy_rel) in &world.collision_proxies {
@@ -681,7 +609,13 @@ pub(crate) fn assemble_world_pack(
         .instances
         .iter()
         .map(|i| i.model.as_str())
-        .chain(map_instances.iter().map(|i| i.model_path.as_str()));
+        .chain(map_instances.iter().map(|i| i.model_path.as_str()))
+        .chain(
+            world
+                .scatter
+                .iter()
+                .flat_map(|r| r.props.iter().map(|p| p.model.as_str())),
+        );
     for model_path in all_model_paths {
         if !model_path.to_ascii_lowercase().ends_with(".glb")
             || model_sources.contains_key(model_path)
@@ -697,8 +631,51 @@ pub(crate) fn assemble_world_pack(
         }
     }
 
-    let instances: Vec<EgwInstance> = world.instances.iter().map(to_egw_instance).collect();
-    let cm_mode = resolve_command_map_mode(world, &ws_meta, &heightfields, &contents)?;
+    let cm_mode =
+        resolve_command_map_mode(world, &ws_meta, &loaded_terrain.heightfields, &contents)?;
+    let needs_decoded_splats = world.scatter.iter().any(|r| r.splat_channel.is_some())
+        || matches!(cm_mode, CommandMapMode::Auto { .. });
+    if needs_decoded_splats {
+        for (hf, slot) in loaded_terrain
+            .heightfields
+            .iter()
+            .zip(&mut loaded_terrain.decoded_splats)
+        {
+            if slot.is_some() {
+                continue;
+            }
+            let Some(splat) = hf.splat_path.as_deref() else {
+                continue;
+            };
+            let Some(disk) = src_disk_by_lower.get(&splat.to_ascii_lowercase()) else {
+                continue;
+            };
+            if let Ok(bytes) = read_bounded_file(disk, MAX_WORLD_SOURCE_BYTES)
+                && let Ok(img) = decode_bounded_image(&bytes, disk)
+            {
+                *slot = Some(img);
+            }
+        }
+    }
+
+    for inst in &world.instances {
+        scatter_exclusions
+            .points
+            .push([inst.origin[0], inst.origin[1]]);
+    }
+    let remaining_instances =
+        MAX_EGW_INSTANCES.saturating_sub(world.instances.len() + map_instances.len());
+    let scattered_instances = compile_world_scatter(
+        pack_dir,
+        world,
+        &loaded_terrain.heightfields,
+        &loaded_terrain.decoded_splats,
+        &scatter_exclusions,
+        remaining_instances,
+    )?;
+
+    let mut instances: Vec<EgwInstance> = world.instances.iter().map(to_egw_instance).collect();
+    instances.extend(scattered_instances);
     let command_map = match &cm_mode {
         CommandMapMode::Explicit(opt) => opt.clone(),
         CommandMapMode::Auto {
@@ -753,7 +730,7 @@ pub(crate) fn assemble_world_pack(
     let input = WorldCompileInput {
         name: world.map.clone(),
         trenchbroom_map,
-        heightfields,
+        heightfields: loaded_terrain.heightfields,
         instances,
         sun: resolved_sun,
         command_map,
@@ -771,19 +748,9 @@ pub(crate) fn assemble_world_pack(
         bounds_xy,
     } = cm_mode
     {
-        let splats: Vec<Option<RgbaImage>> = input
-            .heightfields
-            .iter()
-            .map(|hf| {
-                let splat = hf.splat_path.as_deref()?;
-                let disk = src_disk_by_lower.get(&splat.to_ascii_lowercase())?;
-                let bytes = read_bounded_file(disk, MAX_WORLD_SOURCE_BYTES).ok()?;
-                decode_bounded_image(&bytes, disk).ok()
-            })
-            .collect();
         let tga = generate_command_map_tga(
             &input.heightfields,
-            &splats,
+            &loaded_terrain.decoded_splats,
             &compiled.manifest.sun,
             &compiled.manifest.collision_brushes,
             bounds_xy,
@@ -815,6 +782,101 @@ pub(crate) fn assemble_world_pack(
     }
 
     Ok(contents)
+}
+
+/// Builds a combined TrenchBroom terrain preview `.glb` covering all heightfield tiles of a
+/// `[world]` pack (or built-in world directory such as `maps/tank_arena` / `maps/iron_valley`)
+/// and writes it to `out_glb`.
+///
+/// `resolution` caps the sample grid per axis of each tile (`2..=MAX_PREVIEW_RESOLUTION`,
+/// defaulting to [`DEFAULT_PREVIEW_RESOLUTION`]).
+///
+/// # Errors
+/// Returns [`ModkitError`] if the pack manifest or heightfields are invalid, there are no terrain
+/// tiles, or writing `out_glb` fails.
+pub fn build_terrain_preview_for_pack(
+    pack_dir: &Path,
+    out_glb: &Path,
+    resolution: Option<u32>,
+) -> Result<PathBuf, ModkitError> {
+    let res = resolution.unwrap_or(DEFAULT_PREVIEW_RESOLUTION);
+    if !(2..=MAX_PREVIEW_RESOLUTION).contains(&res) {
+        return Err(ModkitError::Content(format!(
+            "preview resolution {res} must be in 2..={MAX_PREVIEW_RESOLUTION}"
+        )));
+    }
+
+    let manifest_path = pack_dir.join(MANIFEST_FILE);
+    let heightfields = if manifest_path.exists() {
+        let text = fs::read_to_string(&manifest_path).map_err(io_err(&manifest_path))?;
+        let manifest = Manifest::parse(&text, &manifest_path)?;
+        let world = manifest.world.as_ref().ok_or_else(|| {
+            ModkitError::Content(format!(
+                "{} does not define a [world] table",
+                manifest_path.display()
+            ))
+        })?;
+        load_world_terrain(pack_dir, world, false)?.heightfields
+    } else if let Some(name) = pack_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|name| crate::world::BUILTIN_WORLDS.contains(name))
+    {
+        let compiled = match name {
+            "tank_arena" => crate::world::compile_tank_arena().map_err(ModkitError::Content)?,
+            "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_dir))
+                .map_err(ModkitError::Content)?,
+            _ => unreachable!(),
+        };
+        let mut tiles = Vec::with_capacity(compiled.manifest.tiles.len());
+        for (tile, (_, ehf_bytes)) in compiled
+            .manifest
+            .tiles
+            .iter()
+            .zip(&compiled.heightfield_files)
+        {
+            let data = EgwHeightfieldTileData::decode_ehf(ehf_bytes)
+                .map_err(|e| ModkitError::Content(format!("invalid compiled EHF1 tile: {e}")))?;
+            tiles.push(HeightfieldTileInput {
+                origin_xy: tile.origin_xy,
+                tile_size: tile.tile_size,
+                min_z: data.min_z,
+                max_z: data.max_z,
+                resolution: data.width,
+                samples: data.samples,
+                surface_flags: tile.surface_flags,
+                splat_path: tile.splat_path.clone(),
+                material_layers: tile.material_layers.clone(),
+            });
+        }
+        tiles
+    } else {
+        let _ = fs::read_to_string(&manifest_path).map_err(io_err(&manifest_path))?;
+        Vec::new()
+    };
+
+    let preview_tiles: Vec<TerrainPreviewTile<'_>> = heightfields
+        .iter()
+        .map(|hf| TerrainPreviewTile {
+            width: hf.resolution,
+            height: hf.resolution,
+            min_z: hf.min_z,
+            max_z: hf.max_z,
+            samples: &hf.samples,
+            origin_xy: hf.origin_xy,
+            tile_size: hf.tile_size,
+        })
+        .collect();
+    let glb =
+        build_multi_tile_terrain_preview_glb(&preview_tiles, res).map_err(ModkitError::Content)?;
+
+    if let Some(parent) = out_glb.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(io_err(parent))?;
+    }
+    fs::write(out_glb, glb).map_err(io_err(out_glb))?;
+    Ok(out_glb.to_owned())
 }
 
 #[cfg(test)]
@@ -1337,5 +1399,185 @@ samples = [0, 16384, 32768, 8192, 32768, 49152, 16384, 49152, 65535]
         write_file(&pack_dir.join("pack.toml"), auto_no_tiles.as_bytes());
         let err = validate_pack(&pack_dir).expect_err("auto command_map without tiles must fail");
         assert!(err.to_string().contains("heightfield tile"), "{err}");
+    }
+
+    #[test]
+    fn builds_auto_sliced_heightmap_scatter_collision_and_multi_tile_preview() {
+        use etgold_models::{GlbLimits, GlbScene};
+        use image::{DynamicImage, GrayImage, ImageBuffer, ImageFormat, Luma, Rgba, RgbaImage};
+
+        let scratch = Scratch::new("import-scatter");
+        let pack_dir = scratch.0.join("pine_valley");
+        let out_dir = scratch.0.join("dist");
+
+        // 9x9 16-bit PNG heightmap -> 2x2 grid of 5x5 seamless tiles over [-2048, 2048]^2.
+        let side = 9u32;
+        let mut hm_samples = Vec::with_capacity((side * side) as usize);
+        for y in 0..side {
+            for x in 0..side {
+                hm_samples.push(((y * 2048 + x * 512) as u16).min(u16::MAX));
+            }
+        }
+        let mut hm_png = Vec::new();
+        DynamicImage::ImageLuma16(
+            ImageBuffer::<Luma<u16>, Vec<u16>>::from_raw(side, side, hm_samples).expect("luma16"),
+        )
+        .write_to(&mut std::io::Cursor::new(&mut hm_png), ImageFormat::Png)
+        .expect("encode heightmap png");
+
+        // 16x16 global RGBA splat image: channel 1 (G) active on north half (y >= 8).
+        let mut splat_png = Vec::new();
+        RgbaImage::from_fn(16, 16, |_x, y| {
+            if y >= 8 {
+                Rgba([0, 255, 0, 0])
+            } else {
+                Rgba([255, 0, 0, 0])
+            }
+        })
+        .write_to(&mut std::io::Cursor::new(&mut splat_png), ImageFormat::Png)
+        .expect("encode splat png");
+
+        // 16x16 grayscale density mask: white on east half (x >= 8).
+        let mut density_png = Vec::new();
+        DynamicImage::ImageLuma8(GrayImage::from_fn(16, 16, |x, _y| {
+            Luma([if x >= 8 { 255 } else { 0 }])
+        }))
+        .write_to(&mut std::io::Cursor::new(&mut density_png), ImageFormat::Png)
+        .expect("encode density png");
+
+        // TrenchBroom map with a worldspawn brush and a player spawn inside the NE quadrant.
+        let map_text = r#"
+{
+"classname" "worldspawn"
+{
+( 400 400 0 ) ( 400 600 0 ) ( 400 400 128 ) col_concrete 0 0 0 1 1
+( 600 400 0 ) ( 600 400 128 ) ( 600 600 0 ) col_concrete 0 0 0 1 1
+( 400 400 0 ) ( 400 400 128 ) ( 600 400 0 ) col_concrete 0 0 0 1 1
+( 400 600 0 ) ( 600 600 0 ) ( 400 600 128 ) col_concrete 0 0 0 1 1
+( 400 400 0 ) ( 600 400 0 ) ( 400 600 0 ) col_concrete 0 0 0 1 1
+( 400 400 128 ) ( 400 600 128 ) ( 600 400 128 ) col_concrete 0 0 0 1 1
+}
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "1024 1024 64"
+}
+{
+"classname" "vehicle_spawn"
+"origin" "1536 512 64"
+}
+"#;
+
+        let manifest = r#"
+[pack]
+name = "pine_valley"
+version = 1
+
+[world]
+map = "pine_valley"
+trenchbroom_map = "maps/pine_valley.map"
+
+[world.heightmap]
+image = "terrain/height.png"
+origin_xy = [-2048.0, -2048.0]
+world_size = 4096.0
+tiles_per_side = 2
+min_z = 0.0
+max_z = 256.0
+splat_image = "terrain/splat.png"
+material_layers = ["terrain/dirt", "terrain/grass"]
+
+[[world.scatter]]
+name = "ne_pines"
+seed = 2026
+density_mask = "terrain/forest_mask.png"
+splat_channel = 1
+min_spacing = 256.0
+max_slope_deg = 45.0
+clearance = 192.0
+scale_range = [0.9, 1.1]
+
+[[world.scatter.props]]
+model = "models/pine.glb"
+weight = 1.0
+"#;
+
+        write_file(&pack_dir.join("pack.toml"), manifest.as_bytes());
+        write_file(&pack_dir.join("maps/pine_valley.map"), map_text.as_bytes());
+        write_file(&pack_dir.join("terrain/height.png"), &hm_png);
+        write_file(&pack_dir.join("terrain/splat.png"), &splat_png);
+        write_file(&pack_dir.join("terrain/forest_mask.png"), &density_png);
+        write_file(
+            &pack_dir.join("src/models/pine.glb"),
+            &test_prop_with_col_glb("col_wood_trunk"),
+        );
+
+        validate_pack(&pack_dir).expect("validate pack");
+        let report = build_pack(&pack_dir, &out_dir).expect("build pack");
+        let files = read_pk3(&report.pk3);
+
+        // 4 seamless EHF1 tiles and 4 auto-sliced splat TGAs must be packaged.
+        for idx in 0..4 {
+            assert!(files.contains_key(&format!("maps/pine_valley/tile_{idx}.ehf")));
+            assert!(files.contains_key(&format!("maps/pine_valley/splat_{idx}.tga")));
+        }
+        // Raw source heightmap / splat / scatter mask must NOT be copied into pk3.
+        assert!(!files.contains_key("terrain/height.png"));
+        assert!(!files.contains_key("terrain/forest_mask.png"));
+
+        let t0 = EgwHeightfieldTileData::decode_ehf(&files["maps/pine_valley/tile_0.ehf"])
+            .expect("decode tile 0");
+        let t1 = EgwHeightfieldTileData::decode_ehf(&files["maps/pine_valley/tile_1.ehf"])
+            .expect("decode tile 1");
+        let r = t0.width as usize;
+        for j in 0..r {
+            assert_eq!(t0.samples[j * r + (r - 1)], t1.samples[j * r]);
+        }
+
+        let egw_text = std::str::from_utf8(&files["maps/pine_valley.egw"]).expect("utf8 egw");
+        let egw = EgwManifest::parse(egw_text).expect("valid egw");
+        assert_eq!(egw.tiles.len(), 4);
+        assert!(
+            !egw.instances.is_empty(),
+            "scatter must populate instances in NE quadrant"
+        );
+        // 1 worldspawn brush + 1 col_* brush per scattered pine.
+        assert_eq!(egw.collision_brushes.len(), 1 + egw.instances.len());
+
+        let world = EgwCollisionWorld::from_manifest(&egw, Vec::new());
+        for inst in &egw.instances {
+            assert_eq!(inst.model_path, "models/pine.glb");
+            let p = Vec3::from_array(inst.origin);
+            // Must respect clearance around spawn (1024, 1024), vehicle (1536, 512), and brush.
+            let spawn_d = ((p.x - 1024.0).powi(2) + (p.y - 1024.0).powi(2)).sqrt();
+            let veh_d = ((p.x - 1536.0).powi(2) + (p.y - 512.0).powi(2)).sqrt();
+            assert!(spawn_d >= 192.0 - 1e-2, "spawn clearance violated: {spawn_d}");
+            assert!(veh_d >= 192.0 - 1e-2, "vehicle clearance violated: {veh_d}");
+            // Compiled col_* trunk brush must be solid at instance origin + 32 Z.
+            assert_ne!(
+                world.point_contents(p + Vec3::new(0.0, 0.0, 32.0), 0) & CONTENTS_SOLID,
+                0
+            );
+        }
+
+        // Deterministic rebuild produces byte-identical .pk3.
+        let first_pk3 = std::fs::read(&report.pk3).expect("read pk3");
+        build_pack(&pack_dir, &out_dir).expect("rebuild pk3");
+        assert_eq!(std::fs::read(&report.pk3).expect("reread pk3"), first_pk3);
+
+        // Multi-tile terrain-preview .glb covers full [-2048, 2048]^2 footprint.
+        let preview_path = scratch.0.join("preview/pine_valley_terrain.glb");
+        crate::build_terrain_preview_for_pack(&pack_dir, &preview_path, Some(5))
+            .expect("build terrain preview");
+        let glb_bytes = std::fs::read(&preview_path).expect("read preview glb");
+        let mut scene =
+            GlbScene::from_bytes(&glb_bytes, &GlbLimits::default()).expect("parse preview glb");
+        assert_eq!(scene.primitives[0].positions.len(), 4 * 5 * 5);
+        scene.convert_to_id_tech_axes();
+        let (lo, hi) = scene.bounds().expect("preview bounds");
+        assert!((lo.x + 2048.0).abs() < 1e-2);
+        assert!((lo.y + 2048.0).abs() < 1e-2);
+        assert!((hi.x - 2048.0).abs() < 1e-2);
+        assert!((hi.y - 2048.0).abs() < 1e-2);
     }
 }
