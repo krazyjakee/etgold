@@ -4,8 +4,8 @@
 use bevy::prelude::*;
 use etgold_cgame::bg_public::ET_PLAYER;
 use etgold_cgame::cursor_hints::{
-    HINT_ACTIVATE, HINT_BUILD, HINT_FORCENONE, HINT_KNIFE, HINT_LADDER, HINT_NONE,
-    HINT_RESTRICTED, HINT_WATER,
+    HINT_ACTIVATE, HINT_BUILD, HINT_FORCENONE, HINT_KNIFE, HINT_LADDER, HINT_NONE, HINT_RESTRICTED,
+    HINT_WATER,
 };
 use etgold_cgame::territory::TerritoryHudState;
 use etgold_cgame::{InterpolatedEntity, MAX_CLIENTS, Team as CgTeam, WeaponId};

@@ -483,8 +483,8 @@ impl NativeVehicleGameHost {
             origin.x, origin.y, origin.z, spec.splash_radius, spec.splash_damage
         ));
         let is_tank_shell = spec.kind == OrdnanceKind::TankShell;
-        let direct_vehicle = (is_tank_shell && self.vehicle_index(hit_entity).is_some())
-            .then_some(hit_entity);
+        let direct_vehicle =
+            (is_tank_shell && self.vehicle_index(hit_entity).is_some()).then_some(hit_entity);
         self.radius_damage(
             Blast {
                 origin,

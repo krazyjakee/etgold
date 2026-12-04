@@ -345,9 +345,7 @@ fn spawn_vehicle_oneshot(
     listener_et: Option<glam::Vec3>,
     is_local_vehicle: bool,
 ) {
-    if !is_local_vehicle
-        && let Some(l_et) = listener_et
-    {
+    if !is_local_vehicle && let Some(l_et) = listener_et {
         let cutoff = audible_cutoff_distance(range);
         if !pos.is_finite() || l_et.distance(bevy_to_et_pos(pos)) > cutoff {
             return;
@@ -368,7 +366,13 @@ fn spawn_vehicle_oneshot(
     let settings = PlaybackSettings::default().with_speed(speed);
     let transform = Transform::from_translation(pos);
     let effects = sample_effects![(
-        et_vehicle_spatial_node(range, volume, panning_threshold, cutoff_hz, is_local_vehicle),
+        et_vehicle_spatial_node(
+            range,
+            volume,
+            panning_threshold,
+            cutoff_hz,
+            is_local_vehicle
+        ),
         SpatialScale(Vec3::ONE),
     )];
     commands.spawn((

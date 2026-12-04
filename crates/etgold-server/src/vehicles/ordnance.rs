@@ -719,7 +719,10 @@ impl LiveOrdnance {
         };
         es.pos = self.path.to_wire();
         es.origin = self.origin;
-        if matches!(self.spec.kind, OrdnanceKind::Rocket | OrdnanceKind::TankShell) {
+        if matches!(
+            self.spec.kind,
+            OrdnanceKind::Rocket | OrdnanceKind::TankShell
+        ) {
             // `fire_rocket`: the model faces along its current flight velocity.
             let d = self.path.velocity(now);
             if d.length_squared() > 1e-4 {
