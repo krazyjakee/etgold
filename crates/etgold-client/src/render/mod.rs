@@ -217,6 +217,7 @@ impl Plugin for EtRenderPlugin {
             night::NightLightingPlugin,
             sun_effects::SunEffectsPlugin,
             vehicles::VehicleRenderPlugin,
+            characters::MdmGpuSkinningPlugin,
             egw_world::terrain_material::EgwTerrainMaterialPlugin,
             egw_world::impostor::EgwImpostorMaterialPlugin,
         ));

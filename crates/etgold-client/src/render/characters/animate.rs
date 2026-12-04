@@ -2,16 +2,18 @@
 //! CPU skinning and tag placement of attachments and weapon sockets.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use bevy::camera::primitives::Frustum;
 use bevy::light::NotShadowCaster;
-use bevy::mesh::Indices;
+use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use etgold_models::animscript::{ANIMFL_FIRINGANIM, cond, movetype};
 use etgold_models::character::angle_subtract;
+use etgold_models::mdm::select_discrete_lod_tier;
 use etgold_models::{
-    AnimConditions, LerpFrame, LerpPart, PlayerAngleInput, SkeletonPose, Swing, TagPose,
-    angles_to_axis, lod_indices_into, skin_surface_into,
+    AnimConditions, LerpFrame, LerpPart, LoadedCharacter, PlayerAngleInput, SkeletonPose, Swing,
+    TagPose, angles_to_axis, skin_surface_into,
 };
 
 use crate::bridge::net_loop::LiveFrame;
@@ -20,7 +22,7 @@ use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use crate::render::egw_world::build_impostor_quad_mesh;
 use crate::render::gamemodels::ModelLodSettings;
 use crate::render::models::{
-    et_axis_to_bevy_rotation, flip_q3_triangle_winding, tag_pose_to_bevy,
+    et_axis_to_bevy_rotation, tag_pose_to_bevy, update_bevy_mesh_skinned_lod_indices,
     update_bevy_mesh_skinned_prefix_in_place,
 };
 use crate::render::multiview::MultiviewCamera;
@@ -35,9 +37,10 @@ use crate::ui::CvarStore;
 use etgold_cgame::bg_public::{EF_CROUCHING, EF_MOUNTEDTANK, EF_PRONE, EF_ZOOMING};
 
 use super::budget::*;
+use super::gpu_skin::{MdmBonePaletteAtlas, MdmSkinnedMaterial};
 use super::{
     AttachKind, CharacterAnimState, CharacterPreview, CharacterRig, DEFAULT_SWING_SPEED, EF_DEAD,
-    EF_FIRING, EF_HEADSHOT, rig_mesh, travel_lean,
+    EF_FIRING, EF_HEADSHOT, RigSurfaceMode, rig_mesh, travel_lean,
 };
 
 /// Width (Quake units) of a distant `Low`-tier player silhouette billboard quad (#54).
@@ -130,12 +133,173 @@ pub(super) fn player_impostor_transform(
     }
 }
 
+/// Minimum dirty rigs in one frame before fanning out `.mdx` pose evaluation and CPU-fallback
+/// skinning across worker threads via `std::thread::scope` (#91, #121).
+const PARALLEL_POSE_EVAL_THRESHOLD: usize = 4;
+
+/// Maximum worker threads used for parallel skeletal pose evaluation per frame.
+const MAX_POSE_EVAL_WORKERS: usize = 4;
+
+/// CPU-fallback skinned surface output computed during parallel pose evaluation.
+pub(super) struct CpuSurfaceSkinOutput {
+    pub(super) surface_index: usize,
+    pub(super) lod_verts: usize,
+    pub(super) positions: Vec<glam::Vec3>,
+    pub(super) normals: Vec<glam::Vec3>,
+}
+
+/// Self-contained skeletal pose evaluation (and optional CPU-fallback skinning) work item so
+/// dirty rigs evaluate `.mdx` bone hierarchies in parallel before writing bone palettes or
+/// fallback meshes (#91, #121).
+pub(super) struct PoseEvalJob {
+    pub(super) entity: Entity,
+    pub(super) character: Arc<LoadedCharacter>,
+    pub(super) undressed: bool,
+    pub(super) legs: LerpFrame,
+    pub(super) torso: LerpFrame,
+    pub(super) torso_offset: glam::Vec3,
+    pub(super) lod_fraction: f32,
+    pub(super) pose_key: CharacterPoseKey,
+    pub(super) cadence_tier: SkinCadenceTier,
+    pub(super) stagger_slot: u32,
+    pub(super) dead: bool,
+    pub(super) ragdoll_owns: bool,
+    pub(super) ragdoll_quality: RagdollQuality,
+    pub(super) body_origin: Option<glam::Vec3>,
+    pub(super) head_angles: glam::Vec3,
+    pub(super) torso_angles: glam::Vec3,
+    /// Surface indices requiring CPU fallback skinning (empty for GPU-skinned or ragdoll rigs).
+    pub(super) cpu_surface_indices: Vec<usize>,
+    /// Output bone matrices (`ET Z-up`).
+    pub(super) bone_matrices: Vec<glam::Mat4>,
+    /// Output CPU-fallback skinned surface prefixes.
+    pub(super) cpu_surfaces: Vec<CpuSurfaceSkinOutput>,
+    /// Whether `evaluate_pose_into` succeeded.
+    pub(super) ok: bool,
+}
+
+fn run_pose_eval_job(job: &mut PoseEvalJob) {
+    job.ok = job
+        .character
+        .evaluate_pose_into(
+            &job.legs,
+            &job.torso,
+            job.torso_offset,
+            &mut job.bone_matrices,
+        )
+        .is_ok();
+    job.cpu_surfaces.clear();
+    if !job.ok || job.cpu_surface_indices.is_empty() {
+        return;
+    }
+    let body_mesh = rig_mesh(&job.character, job.undressed);
+    let pose = SkeletonPose {
+        bone_matrices: std::mem::take(&mut job.bone_matrices),
+    };
+    for &surf_idx in &job.cpu_surface_indices {
+        let Some(surface) = body_mesh.surfaces.get(surf_idx) else {
+            continue;
+        };
+        let lod_verts = surface.lod_vertex_count(job.lod_fraction);
+        let mut positions = Vec::with_capacity(lod_verts);
+        let mut normals = Vec::with_capacity(lod_verts);
+        if skin_surface_into(
+            surface,
+            &pose,
+            Some(lod_verts),
+            &mut positions,
+            &mut normals,
+        )
+        .is_ok()
+        {
+            job.cpu_surfaces.push(CpuSurfaceSkinOutput {
+                surface_index: surf_idx,
+                lod_verts,
+                positions,
+                normals,
+            });
+        }
+    }
+    job.bone_matrices = pose.bone_matrices;
+}
+
+/// Evaluates `jobs` serially for small batches and across up to [`MAX_POSE_EVAL_WORKERS`] scoped
+/// worker threads when `jobs.len() >= PARALLEL_POSE_EVAL_THRESHOLD` (#91, #121).
+pub(super) fn evaluate_pose_jobs(jobs: &mut [PoseEvalJob]) {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::get)
+        .min(MAX_POSE_EVAL_WORKERS)
+        .min(jobs.len());
+    if jobs.len() < PARALLEL_POSE_EVAL_THRESHOLD || workers <= 1 {
+        for job in jobs {
+            run_pose_eval_job(job);
+        }
+        return;
+    }
+    let chunk_size = jobs.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        for chunk in jobs.chunks_mut(chunk_size) {
+            scope.spawn(move || {
+                for job in chunk {
+                    run_pose_eval_job(job);
+                }
+            });
+        }
+    });
+}
+
+/// Updates head and head-accessory attachment transforms from relative head angles.
+fn update_head_attachments(
+    rig: &mut CharacterRig,
+    head_angles: glam::Vec3,
+    torso_angles: glam::Vec3,
+    cadence_tier: SkinCadenceTier,
+    pose_changed: bool,
+    transforms: &mut Query<&mut Transform, Without<CharacterRig>>,
+) {
+    let head_rel = glam::Vec3::new(
+        angle_subtract(head_angles.x, torso_angles.x),
+        angle_subtract(head_angles.y, torso_angles.y),
+        angle_subtract(head_angles.z, torso_angles.z),
+    );
+    let head_rel_q = [
+        quantize_transform_angle(head_rel.x, cadence_tier),
+        quantize_transform_angle(head_rel.y, cadence_tier),
+        quantize_transform_angle(head_rel.z, cadence_tier),
+    ];
+    if !pose_changed && rig.last_head_rel_q == Some(head_rel_q) {
+        return;
+    }
+    rig.last_head_rel = head_rel;
+    rig.last_head_rel_q = Some(head_rel_q);
+    let head_tag = rig.last_head_tag_base.map(|tag| {
+        tag.compose(&TagPose {
+            origin: glam::Vec3::ZERO,
+            axis: angles_to_axis(head_rel),
+        })
+    });
+    for attachment in &rig.attachments {
+        let tag = match attachment.kind {
+            AttachKind::Head => head_tag,
+            AttachKind::HeadAccessory => head_tag
+                .zip(rig.head_mouth)
+                .map(|(head, mouth)| head.compose(&mouth)),
+            AttachKind::Body(_) => continue,
+        };
+        if let (Some(tag), Ok(mut transform)) = (tag, transforms.get_mut(attachment.entity)) {
+            transform.set_if_neq(tag_pose_to_bevy(&tag));
+        }
+    }
+}
+
 /// Reusable scratch buffers for zero-allocation skeletal pose evaluation, CPU skinning, and
 /// `Low`-tier distant player impostor billboard management.
 pub struct CharacterSkinScratch {
     pose: SkeletonPose,
     positions: Vec<glam::Vec3>,
     normals: Vec<glam::Vec3>,
+    lod_indices: Vec<u32>,
+    pose_jobs: Vec<PoseEvalJob>,
     /// `(cg.time, sub_ms)` of the previous live frame (`cg.frametime` source with sub-ms
     /// precision).
     last_cg_time: Option<(i32, f32)>,
@@ -169,6 +333,8 @@ impl Default for CharacterSkinScratch {
             },
             positions: Vec::new(),
             normals: Vec::new(),
+            lod_indices: Vec::new(),
+            pose_jobs: Vec::new(),
             last_cg_time: None,
             smooth_candidates: Vec::new(),
             smooth_selected: Vec::new(),
@@ -249,10 +415,13 @@ pub fn animate_characters_system(
     ),
     cached_vl: Option<Res<crate::render::visual_lab::CachedEffectiveVisualLab>>,
     session: Option<Res<crate::bridge::ClientGameSession>>,
-    (mut commands, mut meshes, mut materials): (
+    (mut commands, mut meshes, mut materials, mut images, mut mdm_materials, mut bone_atlas): (
         Commands,
         ResMut<Assets<Mesh>>,
         Option<ResMut<Assets<StandardMaterial>>>,
+        Option<ResMut<Assets<Image>>>,
+        Option<ResMut<Assets<MdmSkinnedMaterial>>>,
+        Option<ResMut<MdmBonePaletteAtlas>>,
     ),
     mut rigs: Query<(
         Entity,
@@ -274,6 +443,7 @@ pub fn animate_characters_system(
     view_vis: Query<&ViewVisibility>,
     mut transforms: Query<&mut Transform, Without<CharacterRig>>,
     mut visibilities: Query<&mut Visibility, Without<CharacterRig>>,
+    mut mesh_handles: Query<&mut Mesh3d, Without<CharacterRig>>,
     mut scratch: Local<CharacterSkinScratch>,
 ) {
     let scratch = &mut *scratch;
@@ -421,7 +591,47 @@ pub fn animate_characters_system(
         );
     }
 
+    scratch.pose_jobs.clear();
+    let now_ms_f64 = f64::from(now_ms) + f64::from(now_sub_ms);
+
     for (entity, mut state, mut rig, inh_vis, root_transform, root_local, preview) in &mut rigs {
+        // Bind shared GPU skinning materials and allocate a bone-palette row slot on frame 0
+        // before any visibility or cadence early-outs so the rig renders skinned immediately.
+        if rig.uses_gpu_skinning()
+            && let (Some(atlas), Some(mdm_mats)) =
+                (bone_atlas.as_deref_mut(), mdm_materials.as_deref_mut())
+        {
+            let slot = match rig.gpu_slot {
+                Some(slot) => Some(slot),
+                None => {
+                    let allocated = atlas.alloc_slot(entity);
+                    rig.gpu_slot = allocated;
+                    allocated
+                }
+            };
+            if let Some(slot) = slot {
+                let tag = MeshTag::new(slot);
+                for surface in &mut rig.surfaces {
+                    if let RigSurfaceMode::Gpu {
+                        pending_material, ..
+                    } = &mut surface.mode
+                        && let Some(pending) = pending_material.take()
+                    {
+                        let handle = atlas.get_or_insert_material(
+                            &pending.shader_key,
+                            &pending.base_material,
+                            pending.classic,
+                            pending.texture_epoch,
+                            mdm_mats,
+                        );
+                        commands
+                            .entity(surface.entity)
+                            .insert((MeshMaterial3d(handle), tag));
+                    }
+                }
+            }
+        }
+
         if inh_vis.is_some_and(|v| !v.get()) {
             continue;
         }
@@ -792,8 +1002,7 @@ pub fn animate_characters_system(
         }
 
         // A ragdoll moves the bones outside the pose key, throttled to ~30 Hz when distant or
-        // settling so it does not force full GPU mesh re-skins every high-FPS frame (#94, #123).
-        let now_ms_f64 = f64::from(now_ms) + f64::from(now_sub_ms);
+        // settling so it does not force full pose re-evaluations every high-FPS frame (#94, #123).
         let stagger_slot = if state.client_num >= 0 {
             state.client_num as u32
         } else {
@@ -813,154 +1022,231 @@ pub fn animate_characters_system(
             );
         let pose_changed = ragdoll_dirty || (key_changed && cadence_ready);
         if pose_changed {
-            if ch
-                .evaluate_pose_into(
-                    &state.legs,
-                    &state.torso,
-                    torso_offset,
-                    &mut scratch.pose.bone_matrices,
-                )
-                .is_err()
-            {
-                continue;
-            }
-            let ragdoll_live = ragdoll_owns
-                && match (ch.reference_skeleton(), body_origin) {
-                    (Some(skeleton), Some(origin)) => state.ragdoll.apply(
-                        &RagdollPose {
-                            bones: &skeleton.bones,
-                            origin,
-                            axis: rig.last_legs_axis,
-                            frametime_ms,
-                            seed: clock
-                                .as_deref()
-                                .and_then(|c| c.derive_seed_u32("ragdoll", state.client_num as u64))
-                                .unwrap_or_else(|| {
-                                    (state.client_num as u32).wrapping_mul(31) ^ now_ms as u32
-                                }),
-                            clip,
-                            quality: ragdoll_quality,
-                        },
-                        &mut scratch.pose.bone_matrices,
-                    ),
-                    _ => {
-                        state.ragdoll.cancel();
-                        false
-                    }
-                };
             let lod_fraction = f32::from(pose_key.lod_q) / LOD_FRACTION_STEPS;
-            for rig_surface in &mut rig.surfaces {
-                let Some(surface) = body_mesh.surfaces.get(rig_surface.index) else {
-                    continue;
-                };
-                // `R_MDM` collapse pass: compute target vertex budget and skin into scratch
-                // BEFORE `meshes.get_mut` so a failed skin pass never marks the GPU mesh dirty
-                // and triggers a needless vertex/index buffer re-upload.
-                let lod_verts = surface.lod_vertex_count(lod_fraction);
-                if skin_surface_into(
-                    surface,
-                    &scratch.pose,
-                    Some(lod_verts),
-                    &mut scratch.positions,
-                    &mut scratch.normals,
-                )
-                .is_err()
-                {
-                    continue;
-                }
-                let Some(mut mesh) = meshes.get_mut(&rig_surface.mesh) else {
-                    continue;
-                };
-                // Rebuild the index buffer only when the continuous-LOD vertex budget moves.
-                if lod_verts != rig_surface.lod_verts
-                    && let Some(Indices::U32(indices)) = mesh.indices_mut()
-                {
-                    lod_indices_into(surface, lod_verts, indices);
-                    flip_q3_triangle_winding(indices);
-                    rig_surface.lod_verts = lod_verts;
-                }
-                update_bevy_mesh_skinned_prefix_in_place(
-                    &mut mesh,
-                    &scratch.positions,
-                    &scratch.normals,
-                );
-            }
-            rig.last_head_tag_base = rig
-                .head_tag_idx
-                .and_then(|idx| body_mesh.evaluate_tag_pose_by_index(idx, &scratch.pose));
-            for (slot, tag_idx) in rig.last_gib_tags.iter_mut().zip(rig.gib_tag_indices) {
-                *slot = tag_idx
-                    .and_then(|idx| body_mesh.evaluate_tag_pose_by_index(idx, &scratch.pose));
-            }
-
-            // Update body-mounted attachments and held weapon sockets from the fresh pose.
-            for attachment in &rig.attachments {
-                if let AttachKind::Body(tag_idx) = attachment.kind
-                    && let Some(tag) = body_mesh.evaluate_tag_pose_by_index(tag_idx, &scratch.pose)
-                    && let Ok(mut transform) = transforms.get_mut(attachment.entity)
-                {
-                    transform.set_if_neq(tag_pose_to_bevy(&tag));
-                }
-            }
-            for (slot, tag_idx) in [
-                (rig.weapon_slot, rig.weapon_tag_idx),
-                (rig.weapon_slot2, rig.weapon_tag2_idx),
-            ] {
-                if let Some(tag_idx) = tag_idx
-                    && let Some(tag) = body_mesh.evaluate_tag_pose_by_index(tag_idx, &scratch.pose)
-                    && let Ok(mut transform) = transforms.get_mut(slot)
-                {
-                    transform.set_if_neq(tag_pose_to_bevy(&tag));
-                }
-            }
-            // While ragdolling, forget the key so the next frame re-skins (and so does the first
-            // frame after the ragdoll lets go).
-            rig.last_pose = (!ragdoll_live).then_some(pose_key);
-            rig.last_skin_cadence = (!ragdoll_live).then(|| {
-                let last_bucket = staggered_cadence_bucket(now_ms_f64, cadence_tier, stagger_slot);
-                SkinCadenceRecord {
-                    last_time_ms: now_ms_f64,
-                    last_bucket,
-                    tier: cadence_tier,
-                    dead,
-                }
+            let cpu_surface_indices = if ragdoll_owns {
+                Vec::new()
+            } else {
+                rig.surfaces
+                    .iter()
+                    .filter_map(|s| match s.mode {
+                        RigSurfaceMode::Cpu { .. } => Some(s.index),
+                        RigSurfaceMode::Gpu { .. } => None,
+                    })
+                    .collect()
+            };
+            scratch.pose_jobs.push(PoseEvalJob {
+                entity,
+                character: Arc::clone(&rig.character),
+                undressed: rig.undressed,
+                legs: state.legs.clone(),
+                torso: state.torso.clone(),
+                torso_offset,
+                lod_fraction,
+                pose_key,
+                cadence_tier,
+                stagger_slot,
+                dead,
+                ragdoll_owns,
+                ragdoll_quality,
+                body_origin,
+                head_angles,
+                torso_angles,
+                cpu_surface_indices,
+                bone_matrices: Vec::new(),
+                cpu_surfaces: Vec::new(),
+                ok: false,
             });
+        } else {
+            update_head_attachments(
+                rig,
+                head_angles,
+                torso_angles,
+                cadence_tier,
+                false,
+                &mut transforms,
+            );
+        }
+    }
+
+    // Phase 2: evaluate all dirty `.mdx` bone hierarchies (and any CPU-fallback skinning) in
+    // parallel across worker threads (#91, #121).
+    evaluate_pose_jobs(&mut scratch.pose_jobs);
+
+    // Phase 3: write GPU bone palettes (zero `Assets<Mesh>::get_mut`!) or CPU fallback meshes,
+    // swap discrete LOD handles, and update skeletal tag attachments.
+    for mut job in scratch.pose_jobs.drain(..) {
+        if !job.ok {
+            continue;
+        }
+        let Ok((_, mut state, mut rig, _, _, _, _)) = rigs.get_mut(job.entity) else {
+            continue;
+        };
+        let state = &mut *state;
+        let rig = &mut *rig;
+        let ch = &*rig.character;
+        let body_mesh = rig_mesh(ch, rig.undressed);
+
+        let ragdoll_live = job.ragdoll_owns
+            && match (ch.reference_skeleton(), job.body_origin) {
+                (Some(skeleton), Some(origin)) => state.ragdoll.apply(
+                    &RagdollPose {
+                        bones: &skeleton.bones,
+                        origin,
+                        axis: rig.last_legs_axis,
+                        frametime_ms,
+                        seed: clock
+                            .as_deref()
+                            .and_then(|c| c.derive_seed_u32("ragdoll", state.client_num as u64))
+                            .unwrap_or_else(|| {
+                                (state.client_num as u32).wrapping_mul(31) ^ now_ms as u32
+                            }),
+                        clip,
+                        quality: job.ragdoll_quality,
+                    },
+                    &mut job.bone_matrices,
+                ),
+                _ => {
+                    state.ragdoll.cancel();
+                    false
+                }
+            };
+
+        if let Some(slot) = rig.gpu_slot
+            && let Some(atlas) = bone_atlas.as_deref_mut()
+        {
+            atlas.write_rig_pose(slot, &job.bone_matrices);
         }
 
-        // Head: `CG_PositionRotatedEntityOnTag(head, body, "tag_head")` with head angles
-        // relative to the torso.
-        let head_rel = glam::Vec3::new(
-            angle_subtract(head_angles.x, torso_angles.x),
-            angle_subtract(head_angles.y, torso_angles.y),
-            angle_subtract(head_angles.z, torso_angles.z),
-        );
-        let head_rel_q = [
-            quantize_transform_angle(head_rel.x, cadence_tier),
-            quantize_transform_angle(head_rel.y, cadence_tier),
-            quantize_transform_angle(head_rel.z, cadence_tier),
-        ];
-        if pose_changed || rig.last_head_rel_q != Some(head_rel_q) {
-            rig.last_head_rel = head_rel;
-            rig.last_head_rel_q = Some(head_rel_q);
-            let head_tag = rig.last_head_tag_base.map(|tag| {
-                tag.compose(&TagPose {
-                    origin: glam::Vec3::ZERO,
-                    axis: angles_to_axis(head_rel),
-                })
-            });
-            for attachment in &rig.attachments {
-                let tag = match attachment.kind {
-                    AttachKind::Head => head_tag,
-                    AttachKind::HeadAccessory => head_tag
-                        .zip(rig.head_mouth)
-                        .map(|(head, mouth)| head.compose(&mouth)),
-                    AttachKind::Body(_) => continue,
-                };
-                if let (Some(tag), Ok(mut transform)) = (tag, transforms.get_mut(attachment.entity))
-                {
-                    transform.set_if_neq(tag_pose_to_bevy(&tag));
+        scratch.pose.bone_matrices = job.bone_matrices;
+        for rig_surface in &mut rig.surfaces {
+            let Some(surface) = body_mesh.surfaces.get(rig_surface.index) else {
+                continue;
+            };
+            match &mut rig_surface.mode {
+                RigSurfaceMode::Gpu {
+                    lod_vert_counts,
+                    lod_meshes,
+                    lod_tier,
+                    ..
+                } => {
+                    let target_verts = surface.lod_vertex_count(job.lod_fraction);
+                    let new_tier = select_discrete_lod_tier(lod_vert_counts, target_verts);
+                    if new_tier != *lod_tier
+                        && let Some(new_mesh) = lod_meshes.get(new_tier)
+                        && let Ok(mut mesh3d) = mesh_handles.get_mut(rig_surface.entity)
+                    {
+                        mesh3d.0 = new_mesh.clone();
+                        *lod_tier = new_tier;
+                    }
+                }
+                RigSurfaceMode::Cpu { mesh, lod_verts } => {
+                    let pre_skinned = (!ragdoll_live)
+                        .then(|| {
+                            job.cpu_surfaces
+                                .iter()
+                                .find(|s| s.surface_index == rig_surface.index)
+                        })
+                        .flatten();
+                    let (target_verts, pos_slice, nrm_slice) = if let Some(out) = pre_skinned {
+                        (
+                            out.lod_verts,
+                            out.positions.as_slice(),
+                            out.normals.as_slice(),
+                        )
+                    } else {
+                        let target = surface.lod_vertex_count(job.lod_fraction);
+                        if skin_surface_into(
+                            surface,
+                            &scratch.pose,
+                            Some(target),
+                            &mut scratch.positions,
+                            &mut scratch.normals,
+                        )
+                        .is_err()
+                        {
+                            continue;
+                        }
+                        (
+                            target,
+                            scratch.positions.as_slice(),
+                            scratch.normals.as_slice(),
+                        )
+                    };
+                    let Some(mut mesh_asset) = meshes.get_mut(mesh) else {
+                        continue;
+                    };
+                    if target_verts != *lod_verts {
+                        update_bevy_mesh_skinned_lod_indices(
+                            &mut mesh_asset,
+                            surface,
+                            target_verts,
+                            &mut scratch.lod_indices,
+                        );
+                        *lod_verts = target_verts;
+                    }
+                    update_bevy_mesh_skinned_prefix_in_place(&mut mesh_asset, pos_slice, nrm_slice);
                 }
             }
+        }
+
+        rig.last_head_tag_base = rig
+            .head_tag_idx
+            .and_then(|idx| body_mesh.evaluate_tag_pose_by_index(idx, &scratch.pose));
+        for (slot, tag_idx) in rig.last_gib_tags.iter_mut().zip(rig.gib_tag_indices) {
+            *slot =
+                tag_idx.and_then(|idx| body_mesh.evaluate_tag_pose_by_index(idx, &scratch.pose));
+        }
+
+        // Update body-mounted attachments and held weapon sockets from the fresh pose.
+        for attachment in &rig.attachments {
+            if let AttachKind::Body(tag_idx) = attachment.kind
+                && let Some(tag) = body_mesh.evaluate_tag_pose_by_index(tag_idx, &scratch.pose)
+                && let Ok(mut transform) = transforms.get_mut(attachment.entity)
+            {
+                transform.set_if_neq(tag_pose_to_bevy(&tag));
+            }
+        }
+        for (slot, tag_idx) in [
+            (rig.weapon_slot, rig.weapon_tag_idx),
+            (rig.weapon_slot2, rig.weapon_tag2_idx),
+        ] {
+            if let Some(tag_idx) = tag_idx
+                && let Some(tag) = body_mesh.evaluate_tag_pose_by_index(tag_idx, &scratch.pose)
+                && let Ok(mut transform) = transforms.get_mut(slot)
+            {
+                transform.set_if_neq(tag_pose_to_bevy(&tag));
+            }
+        }
+        // While ragdolling, forget the key so the next frame re-skins (and so does the first
+        // frame after the ragdoll lets go).
+        rig.last_pose = (!ragdoll_live).then_some(job.pose_key);
+        rig.last_skin_cadence = (!ragdoll_live).then(|| {
+            let last_bucket =
+                staggered_cadence_bucket(now_ms_f64, job.cadence_tier, job.stagger_slot);
+            SkinCadenceRecord {
+                last_time_ms: now_ms_f64,
+                last_bucket,
+                tier: job.cadence_tier,
+                dead: job.dead,
+            }
+        });
+
+        update_head_attachments(
+            rig,
+            job.head_angles,
+            job.torso_angles,
+            job.cadence_tier,
+            true,
+            &mut transforms,
+        );
+    }
+
+    if let Some(atlas) = bone_atlas.as_deref_mut() {
+        if atlas.active_slot_count() > 0 {
+            atlas.reclaim_dead_slots(|root| rigs.contains(root));
+        }
+        if let Some(images) = images.as_deref_mut() {
+            atlas.flush_to_image(images);
         }
     }
 

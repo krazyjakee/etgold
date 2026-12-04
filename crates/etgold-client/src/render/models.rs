@@ -812,6 +812,63 @@ pub fn evaluated_static_mesh_to_bevy_mesh(eval: &EvaluatedMesh, needs_tangents: 
     )
 }
 
+/// Convert a Z-up [`EvaluatedMesh`] from `etgold-models` into a compact CPU-skinned Bevy Y-up
+/// [`Mesh`] (`MAIN_WORLD | RENDER_WORLD`, [`Indices::U16`] when `verts <= 65535`, omitting
+/// constant-white `ATTRIBUTE_COLOR` and stale frame-0 `ATTRIBUTE_TANGENT`: 32 B/vert vs 64 B/vert,
+/// #91, #121).
+#[must_use]
+pub fn evaluated_cpu_skinned_mesh_to_bevy_mesh(eval: &EvaluatedMesh) -> Mesh {
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    let positions: Vec<[f32; 3]> = eval
+        .positions
+        .iter()
+        .map(|&p| et_to_bevy_pos(p).to_array())
+        .collect();
+    let normals: Vec<[f32; 3]> = eval
+        .normals
+        .iter()
+        .map(|&n| et_to_bevy_normal(n).to_array())
+        .collect();
+    let uvs: Vec<[f32; 2]> = eval.uvs.iter().map(|&uv| [uv.x, uv.y]).collect();
+    let mut indices = eval.indices.clone();
+    flip_q3_triangle_winding(&mut indices);
+
+    let vert_count = positions.len();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(build_compact_indices(indices, vert_count));
+    mesh
+}
+
+/// Rebuild a CPU-skinned [`Mesh`]'s index buffer (`Indices::U16` or `Indices::U32`) in place for
+/// an `R_MDM` continuous-LOD vertex budget (`lod_verts`), flipping triangle winding to Bevy CCW
+/// (#91, #121).
+pub fn update_bevy_mesh_skinned_lod_indices(
+    mesh: &mut Mesh,
+    surface: &etgold_models::MdmSurface,
+    lod_verts: usize,
+    scratch_indices: &mut Vec<u32>,
+) {
+    match mesh.indices_mut() {
+        Some(Indices::U16(indices)) => {
+            etgold_models::lod_indices_into(surface, lod_verts, scratch_indices);
+            flip_q3_triangle_winding(scratch_indices);
+            indices.clear();
+            indices.reserve(scratch_indices.len());
+            indices.extend(scratch_indices.iter().map(|&i| i as u16));
+        }
+        Some(Indices::U32(indices)) => {
+            etgold_models::lod_indices_into(surface, lod_verts, indices);
+            flip_q3_triangle_winding(indices);
+        }
+        None => {}
+    }
+}
+
 /// Convert a Z-up [`EvaluatedMesh`] from `etgold-models` into a CPU-retained Bevy Y-up [`Mesh`]
 /// (`MAIN_WORLD | RENDER_WORLD`, `Indices::U32`, with tangents) for CPU-skinned or dynamically
 /// mutated models.
@@ -1060,5 +1117,24 @@ mod static_mesh_tests {
         let q3_norm = ModelMaterial::Enhanced(q3_mats.add(q3_norm_mat));
         assert!(!q3_plain.needs_tangents(&std_mats, &q3_mats));
         assert!(q3_norm.needs_tangents(&std_mats, &q3_mats));
+    }
+
+    #[test]
+    fn cpu_skinned_body_mesh_drops_color_and_stale_tangent_with_u16_indices() {
+        let eval = sample_eval_triangle();
+        let mesh = evaluated_cpu_skinned_mesh_to_bevy_mesh(&eval);
+        assert_eq!(
+            mesh.asset_usage,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD
+        );
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_POSITION).is_some());
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_NORMAL).is_some());
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some());
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_none());
+        let Some(Indices::U16(idx)) = mesh.indices() else {
+            panic!("expected compact U16 indices for CPU-skinned mesh");
+        };
+        assert_eq!(idx, &[0, 2, 1]);
     }
 }
