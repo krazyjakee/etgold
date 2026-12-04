@@ -100,10 +100,7 @@ pub enum StreamReloadSource {
         kind: SidecarMapKind,
     },
     /// Loose cosmetic PBR sidecar file on disk (`<homepath>/etgold_pbr/...`).
-    SidecarFile {
-        path: PathBuf,
-        kind: SidecarMapKind,
-    },
+    SidecarFile { path: PathBuf, kind: SidecarMapKind },
     /// Cosmetic PBR sidecar packaged inside indexed `.pk3` packs.
     SidecarPack {
         packs: Arc<CosmeticSidecarPacks>,
@@ -1478,9 +1475,7 @@ mod tests {
             )
         };
         let (q3_hit, q3_miss) = {
-            let mut mats = app
-                .world_mut()
-                .resource_mut::<Assets<Q3EnhancedMaterial>>();
+            let mut mats = app.world_mut().resource_mut::<Assets<Q3EnhancedMaterial>>();
             let hit = mats.add(Q3EnhancedMaterial {
                 base: StandardMaterial {
                     base_color_texture: Some(img_target.clone()),

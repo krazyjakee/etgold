@@ -824,7 +824,9 @@ pub fn build_terrain_preview_for_pack(
     {
         let compiled = match name {
             "tank_arena" => crate::world::compile_tank_arena().map_err(ModkitError::Content)?,
-            "iron_valley" => crate::showcase::compile_iron_valley().map_err(ModkitError::Content)?,
+            "iron_valley" => {
+                crate::showcase::compile_iron_valley().map_err(ModkitError::Content)?
+            }
             _ => unreachable!(),
         };
         let mut tiles = Vec::with_capacity(compiled.manifest.tiles.len());

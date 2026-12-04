@@ -23,9 +23,7 @@ fn build_streamed_pbr_rgba_image(
             let (img, _) = build_downsampled_normal_mip_image(rgba, mip_filter, target_skip);
             img
         }
-        SidecarMapKind::Orm => {
-            build_downsampled_orm_mip_image(rgba, mip_filter, target_skip, None)
-        }
+        SidecarMapKind::Orm => build_downsampled_orm_mip_image(rgba, mip_filter, target_skip, None),
         SidecarMapKind::SingleChannelR8 => build_downsampled_r8_mip_image(rgba, target_skip),
     };
     finish_streamed_image(image, quality, false)
