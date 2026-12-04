@@ -844,9 +844,9 @@ impl StockMd3VehicleModel {
 
         // Original `blitz_sd_windows` is an opaque envmap+diffuse shader because 2003 W:ET never
         // had a seated driver or cab interior. Swap it to translucent tinted automotive glass on
-        // intact trucks (and omit shattered glass on destroyed wrecks), then add a dark inward
-        // cab liner + interior (seat, dash, steering wheel, split-windshield mullion) so a seated
-        // driver is clearly visible through the windshield and side windows.
+        // intact trucks (and omit shattered glass on destroyed wrecks), then add the cab interior
+        // (`blitz_cab_interior.glb`: liner, dash, gauges, steering wheel, controls, bench seat) so
+        // a seated driver is clearly visible through the windshield and side windows.
         let glass_mat = (!destroyed).then(|| {
             ModelMaterial::Standard(ctx.materials.add(StandardMaterial {
                 // Subtle WWII automotive glass tint with restrained specular reflectance so HDR
@@ -883,7 +883,8 @@ impl StockMd3VehicleModel {
                 }
                 continue;
             }
-            if surf_name.eq_ignore_ascii_case("cab")
+            if destroyed
+                && surf_name.eq_ignore_ascii_case("cab")
                 && let Ok(eval) = body_md3.evaluate_surface(surf_idx, 0, 0, 0.0)
             {
                 cab_liner_eval = super::blitz_cab::build_blitz_cab_liner(&eval);
@@ -903,8 +904,7 @@ impl StockMd3VehicleModel {
             &mut hull_parts,
             cab_liner_eval.as_ref(),
             destroyed,
-            ctx.meshes,
-            ctx.materials,
+            ctx,
         );
         hull_parts.extend(window_parts);
 
