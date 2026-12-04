@@ -901,7 +901,7 @@ pub(crate) fn assemble_world_pack(
             .manifest
             .validate()
             .map_err(|e| ModkitError::Content(format!("compiled .egw manifest invalid: {e}")))?;
-        compiled.manifest_toml = compiled.manifest.to_manifest_string().map_err(|e| {
+        compiled.refresh_manifest_toml().map_err(|e| {
             ModkitError::Content(format!("re-serialize compiled .egw manifest: {e}"))
         })?;
     }
@@ -932,11 +932,10 @@ pub(crate) fn assemble_world_pack(
         )?;
     }
 
-    contents.add(
-        format!("maps/{}.egw", world.map),
-        compiled.manifest_toml.into_bytes(),
-        "compiled .egw manifest",
-    )?;
+    // `maps/<map>.egw` TOML plus its binary `maps/<map>.egwbin` instance/brush sidecar.
+    for (path, bytes) in compiled.manifest_files().map_err(ModkitError::Content)? {
+        contents.add(path, bytes, "compiled .egw manifest")?;
+    }
     for (path, bytes) in compiled.heightfield_files {
         contents.add(path, bytes, "compiled heightfield tile")?;
     }
@@ -1585,7 +1584,8 @@ origin = [512.0, 0.0, 0.0]
         assert!(!files.contains_key("maps/test_valley.map"));
 
         let egw_text = std::str::from_utf8(&files["maps/test_valley.egw"]).expect("utf8");
-        let egw = EgwManifest::parse(egw_text).expect("valid egw");
+        let bin = files.get("maps/test_valley.egwbin").map(Vec::as_slice);
+        let egw = EgwManifest::parse_with_sidecar(egw_text, bin).expect("valid egw");
         assert_eq!(egw.name, "test_valley");
         assert_eq!(egw.tiles.len(), 2);
         assert_eq!(egw.instances.len(), 2);
@@ -1850,7 +1850,8 @@ samples = [0, 16384, 32768, 8192, 32768, 49152, 16384, 49152, 65535]
 
         // #142: misc_gltf_prop extracted, stripped from entity_string, col_* compiled, sun merged.
         let egw_text = std::str::from_utf8(&files["maps/ridge_watch.egw"]).expect("utf8 egw");
-        let egw = EgwManifest::parse(egw_text).expect("valid egw");
+        let bin = files.get("maps/ridge_watch.egwbin").map(Vec::as_slice);
+        let egw = EgwManifest::parse_with_sidecar(egw_text, bin).expect("valid egw");
         assert_eq!(egw.instances.len(), 2);
         assert!(!egw.entity_string.contains("misc_gltf_prop"));
         assert_eq!(egw.collision_brushes.len(), 2);
@@ -2032,7 +2033,8 @@ weight = 1.0
         }
 
         let egw_text = std::str::from_utf8(&files["maps/pine_valley.egw"]).expect("utf8 egw");
-        let egw = EgwManifest::parse(egw_text).expect("valid egw");
+        let bin = files.get("maps/pine_valley.egwbin").map(Vec::as_slice);
+        let egw = EgwManifest::parse_with_sidecar(egw_text, bin).expect("valid egw");
         assert_eq!(egw.tiles.len(), 4);
         assert!(
             !egw.instances.is_empty(),
@@ -2276,8 +2278,9 @@ cutout_mask = "terrain/tile_0_cutout.png"
         }
         assert!(!files.contains_key("terrain/tile_0_cutout.png"));
 
-        let egw = EgwManifest::parse(
+        let egw = EgwManifest::parse_with_sidecar(
             std::str::from_utf8(&files["maps/bunker_fjord.egw"]).expect("utf8 egw"),
+            files.get("maps/bunker_fjord.egwbin").map(Vec::as_slice),
         )
         .expect("parse egw");
 

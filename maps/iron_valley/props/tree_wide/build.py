@@ -687,6 +687,19 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         _add_trunk_collision()
 
 
+def _add_lod1_core() -> None:
+    """Dense far silhouette: an opaque dark conifer core cone inside the LOD1 bough tiers, so
+    distant spruces read as solid tapered crowns instead of sparse flat whorls."""
+    import blender_mesh_kit as kit
+
+    mat = prop_lib.make_vfs_material(
+        "textures/temperate_sd/grass_dense1", fallback_srgb=(0.123, 0.133, 0.045), roughness=0.95
+    )
+    core = kit.Acc("tree_wide_core_lod1", mat, units_per_tile=96.0)
+    core.cyl((0.0, 0.0, 112.0), (0.0, 0.0, 352.0), 54.0, 8.0, seg=7)
+    core.link()
+
+
 def main() -> None:
     args = parse_args()
     preview_manifest = prop_lib.load_preview_manifest(args.preview_manifest)
@@ -699,6 +712,7 @@ def main() -> None:
 
     # Build and export LOD1 (zero collision nodes)
     build_geometry(preview_manifest, lod1=True)
+    _add_lod1_core()
     prop_lib.export_glb(PROP_DIR / f"{PROP_NAME}_lod1.glb", include_collision=False)
 
 

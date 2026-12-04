@@ -14,6 +14,9 @@ maps/iron_valley/props/<prop_name>/
 └── <prop_name>_lod1.glb    # Optional LOD1 GLB (zero col_* nodes)
 ```
 
+`_shared/` is not a prop: it holds `gen_textures.py` and the original (CC0) clay-roof and
+red-brick textures that several buildings embed, because pak0 has no equivalent.
+
 ## Authoring Workflow
 
 Use the workspace skill **`.agents/skills/etgold-prop-pipeline/SKILL.md`** to

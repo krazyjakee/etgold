@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Deterministic Blender builder for `hedgerow_gap` (Iron Valley hedge segment with a field gate).
+
+Same 512 u segment as `hedgerow` (local X, tiles end-to-end with it) with a 160 u wide gap at the
+centre (x = -80..+80) between two oak gate posts. A weathered five-bar field gate hangs open on
+the -X post, swung ~100 degrees out to the -Y side, so infantry and light vehicles pass freely.
+
+Origin: ground level at the segment centre. Collision: one `col_grass_*` box per hedge half,
+`col_wood_*` boxes for both posts and the open gate (waist-high cover). The gap itself is clear.
+
+Usage:
+    blender --background --python maps/iron_valley/props/hedgerow_gap/build.py -- \
+      --preview-manifest /tmp/etgold-prop-cache/hedgerow/textures.json
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import math
+import sys
+from pathlib import Path
+
+from mathutils import Vector
+
+PROP_DIR = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("hedgerow_build", PROP_DIR.parent / "hedgerow" / "build.py")
+hedge = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(hedge)  # also puts the pipeline scripts dir on sys.path
+
+import blender_prop_lib as prop_lib  # noqa: E402
+import blender_mesh_kit as kit  # noqa: E402
+
+VFS_GATE = "textures/town_wood/wood_c01"
+VFS_POST = "models/mapobjects/tree_temperate_sd/trunk_temperate"
+
+GAP_HALF = 80.0
+POST_HALF = 6.0
+GATE_LEN = GAP_HALF * 2.0 - POST_HALF * 2.0 - 6.0
+GATE_OPEN_DEG = -100.0  # rotation about the hinge post (closed gate runs along +X)
+
+
+def gate_frame(u: float, v: float, z: float) -> Vector:
+    a = math.radians(GATE_OPEN_DEG)
+    hinge = Vector((-GAP_HALF + POST_HALF + 2.0, 0.0, 0.0))
+    return hinge + Vector((math.cos(a) * u - math.sin(a) * v, math.sin(a) * u + math.cos(a) * v, z))
+
+
+def add_gate(acc: kit.Acc, posts: kit.Acc, *, lod1: bool) -> None:
+    # Oak gate posts (squared, slightly proud of the gate top)
+    for sx in (-1.0, 1.0):
+        x = sx * (GAP_HALF - POST_HALF)
+        posts.box((x, 0.0, 44.0), (POST_HALF * 2.0, POST_HALF * 2.0, 112.0))
+        if not lod1:
+            posts.box((x, 0.0, 101.0), (POST_HALF * 2.0 + 2.0, POST_HALF * 2.0 + 2.0, 3.0))
+    # Five-bar gate (stiles, rails, diagonal brace)
+    bars = (12.0, 22.0, 32.0, 42.0, 53.0) if not lod1 else (12.0, 32.0, 53.0)
+    for z in bars:
+        acc.prism(gate_frame(0.0, 0.0, z), gate_frame(GATE_LEN, 0.0, z), 3.0, 4.5)
+    acc.prism(gate_frame(2.0, 0.0, 6.0), gate_frame(2.0, 0.0, 60.0), 5.0, 5.0)
+    acc.prism(gate_frame(GATE_LEN - 2.0, 0.0, 6.0), gate_frame(GATE_LEN - 2.0, 0.0, 58.0), 4.0, 4.0)
+    acc.prism(gate_frame(4.0, 0.0, 14.0), gate_frame(GATE_LEN * 0.62, 0.0, 52.0), 3.0, 4.0)
+    if not lod1:
+        acc.prism(gate_frame(GATE_LEN * 0.5, 0.0, 8.0), gate_frame(GATE_LEN * 0.5, 0.0, 56.0), 3.0, 4.0)
+        # iron hinge straps
+        for z in (14.0, 50.0):
+            acc.box(gate_frame(8.0, 0.0, z), (14.0, 5.0, 2.0), rot=(0.0, 0.0, GATE_OPEN_DEG))
+
+
+def build(preview_manifest: dict, *, lod1: bool) -> None:
+    prop_lib.reset_scene()
+    mats = hedge.make_materials(preview_manifest)
+    m_gate = prop_lib.make_vfs_material(VFS_GATE, fallback_srgb=(0.27, 0.25, 0.22), roughness=0.9, preview_manifest=preview_manifest)
+    m_post = prop_lib.make_vfs_material(VFS_POST, fallback_srgb=(0.1179, 0.0993, 0.0761), roughness=0.92, preview_manifest=preview_manifest)
+    suffix = "_lod1" if lod1 else ""
+    accs = hedge.new_accs(mats, suffix)
+    hedge.build_hedge_section(accs, -hedge.HALF_LEN, -GAP_HALF - 10.0, lod1=lod1, seed=3.0, round_end=True, col_label="hedge_west")
+    hedge.build_hedge_section(accs, GAP_HALF + 10.0, hedge.HALF_LEN, lod1=lod1, seed=5.0, round_start=True, col_label="hedge_east")
+    hedge.link_accs(accs, lod1=lod1)
+    gate = kit.Acc(f"gate{suffix}", m_gate, units_per_tile=64.0)
+    posts = kit.Acc(f"gate_posts{suffix}", m_post, units_per_tile=96.0)
+    add_gate(gate, posts, lod1=lod1)
+    gate.link()
+    posts.link()
+    if not lod1:
+        for sx, name in ((-1.0, "post_west"), (1.0, "post_east")):
+            x = sx * (GAP_HALF - POST_HALF)
+            kit.col_box_minmax(name, (x - POST_HALF, -POST_HALF, -10.0), (x + POST_HALF, POST_HALF, 100.0), surface="wood")
+        mid = gate_frame(GATE_LEN * 0.5, 0.0, 0.0)
+        prop_lib.add_col_box(
+            "gate", center=(mid.x, mid.y, 31.0), size=(GATE_LEN, 6.0, 54.0), surface="wood",
+            rotation_deg=(0.0, 0.0, GATE_OPEN_DEG),
+        )
+
+
+def main() -> None:
+    args = hedge.parse_args()
+    manifest = prop_lib.load_preview_manifest(args.preview_manifest)
+    build(manifest, lod1=False)
+    if not args.skip_preview:
+        prop_lib.render_preview_sheet(PROP_DIR / "preview.png", panel_size=384, samples=12)
+    prop_lib.export_glb(PROP_DIR / "hedgerow_gap.glb", include_collision=True)
+    build(manifest, lod1=True)
+    prop_lib.export_glb(PROP_DIR / "hedgerow_gap_lod1.glb", include_collision=False)
+
+
+if __name__ == "__main__":
+    main()

@@ -60,7 +60,19 @@ and village plot placement stay collision-free.
 | `church` | Building | `(500, 232)` | Nave + bell tower at `-X` (`x = -496`), front entry, LOD1 |
 | `bunker` | Fortification | `(208, 272)` | Concrete bunker, firing slits `-Y`, rear blast wall `+Y` (`+264`), LOD1 |
 | `watchtower` | Fortification | `(96, 96)` | Raised guard platform + climbable `col_ladder_*` + hatch (no LOD1 required) |
+| `watermill` | Building | `(328, 240)` | Millford hero mill: 2 storeys, front door `-Y`, ridge `X`, water wheel + mill race on local `+X` (river side), LOD1 |
 | `sandbags` | Cover | `(136, 32)` | Waist-high stacked sandbag wall (~44u tall, no LOD1 required) |
+
+## Village Palette & Shared Original Textures
+
+Iron Valley's villages follow concept art 01 / 09: red clay-tile roofs, cream or ochre plaster
+(`textures/egypt_walls_sd/stucco02` / `stucco03`) with dark timber framing
+(`textures/town_wood/wood_c01`), and stone plinths and quoins (`textures/castle_wall/castle_c17`,
+rubble `textures/town_wall/town_c38a`). pak0 has no red clay tile or red brick, so
+`maps/iron_valley/props/_shared/gen_textures.py` generates 100% original ones
+(`_shared/textures/clay_roof_*.jpg`, `brick_red_*.jpg`). Reference them with
+`make_original_material("iv_clay_roof" / "iv_brick_red", ...)`, albedo + normal on LOD0 and
+albedo only on LOD1.
 
 ## Adding Brand-New Iron Valley Props
 

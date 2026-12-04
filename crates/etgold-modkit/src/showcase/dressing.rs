@@ -10,6 +10,7 @@
 use etgold_bsp::{EgwInstance, EgwLodEntry};
 use glam::Vec2;
 
+use super::objectives::{CabinetKind, GameplayPlan};
 use super::props::PropKind;
 use super::stock::{self, StockModel};
 use super::terrain::{
@@ -886,7 +887,11 @@ fn dress_authored_sites(d: &mut Dresser<'_>, rng: &mut SplitMix64) {
 }
 
 /// Every dressing instance (authored `.glb` site dressing + stock `pak0.pk3` models), deterministic.
-pub(super) fn stock_dressing(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<EgwInstance> {
+pub(super) fn stock_dressing(
+    t: &Terrain,
+    keep_out: &[(Vec2, f32)],
+    gameplay: &GameplayPlan,
+) -> Vec<EgwInstance> {
     let mut d = Dresser {
         t,
         keep_out,
@@ -894,6 +899,10 @@ pub(super) fn stock_dressing(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<EgwIn
         taken: Vec::new(),
     };
     let mut rng = SplitMix64::new(0x0d7e_55ed);
+
+    // Gameplay set pieces first: supply stands at every cabinet, sandbag cover in front of spawn
+    // groups, at HQ spawn lines and around strongpoints.
+    dress_gameplay(&mut d, gameplay);
 
     // First: authored Iron Valley rail depot, camp, village, signpost, and farm fence props.
     dress_rail_depot(&mut d);
@@ -918,20 +927,34 @@ pub(super) fn stock_dressing(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<EgwIn
         d.taken.push((plot.center, 140.0));
     }
 
-    // HQs: supply stands beside the spawn field, dragon's teeth across the approaches.
+    // HQs: dragon's teeth across the approaches (supply stands come from the HQ cabinets), and
+    // a supply dump behind each sandbagged spawn line.
     for sign in [-1.0f32, 1.0] {
         let cx = sign * HQ_X;
         let face = -sign;
         let facing = if face > 0.0 { 0.0 } else { 180.0 };
-        for (i, side) in [-1.0f32, 1.0].into_iter().enumerate() {
-            for k in 0..3 {
-                let m = if (k + i).is_multiple_of(2) {
-                    stock::STAND_AMMO
-                } else {
-                    stock::STAND_HEALTH
-                };
-                let p = Vec2::new(cx + face * (-1_060.0 + k as f32 * 140.0), side * 540.0);
-                d.place(m, p, facing + 90.0 * side, 1.0, 40.0);
+        for s in [-1.0f32, 1.0] {
+            let at = |x: f32, y: f32| Vec2::new(cx + face * x, s * y);
+            d.place_authored(PropKind::TarpCargoStack, at(-960.0, 560.0), 90.0, 1.0, 24.0);
+            for (x, y, yaw) in [(-960.0f32, 700.0f32, 4.0f32), (-1_010.0, 760.0, 92.0)] {
+                if d.place_authored(PropKind::SupplyCrate, at(x, y), yaw, 1.0, 24.0) {
+                    let p = at(x, y);
+                    let z = d.ground_min(p, 24.0) + 36.0;
+                    d.push_authored_exact(
+                        PropKind::SupplyCrate,
+                        p,
+                        z,
+                        yaw + 7.0,
+                        1.0,
+                        None,
+                        false,
+                        None,
+                    );
+                }
+            }
+            for k in 0..4 {
+                let p = at(-930.0 + (k % 2) as f32 * 30.0, 840.0 + (k / 2) as f32 * 30.0);
+                d.place_authored(PropKind::FuelDrum, p, rng.range(0.0, 360.0), 1.0, 24.0);
             }
         }
         let mut slot = 0;
@@ -1148,6 +1171,47 @@ pub(super) fn stock_dressing(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<EgwIn
     // waterline barbed-wire fences, timber boom pilings, dragon's teeth, and bank sandbag nests.
     dress_river_end_barriers(&mut d);
     d.out
+}
+
+/// Stock model instance at an exact spot (no free-space test), lifted by its ground offset.
+fn push_stock_exact(d: &mut Dresser<'_>, m: StockModel, p: Vec2, z: f32, yaw_deg: f32) {
+    d.out.push(EgwInstance {
+        model_path: m.path.to_owned(),
+        origin: [round1(p.x), round1(p.y), round1(z + m.ground_offset)],
+        angles_deg: [0.0, round1(yaw_deg.rem_euclid(360.0)), 0.0],
+        scale: 1.0,
+        hlod_cluster: None,
+        gameplay_occluder: false,
+        portal_area: -1,
+        lod_models: Vec::new(),
+    });
+}
+
+/// Visual models of the gameplay plan: stock `stand_health` / `stand_ammo` supply stands at
+/// every cabinet and stock sandbag piles (one or two courses) for planned cover.
+fn dress_gameplay(d: &mut Dresser<'_>, plan: &GameplayPlan) {
+    let t = d.t;
+    for c in &plan.cabinets {
+        let m = match c.kind {
+            CabinetKind::Health => stock::STAND_HEALTH,
+            CabinetKind::Supply => stock::STAND_AMMO,
+        };
+        let z = d.ground_min(c.pos, 20.0);
+        // The stands' shelves face local +X; turn them to face the players.
+        push_stock_exact(d, m, c.pos, z, c.yaw_deg + 180.0);
+        d.taken.push((c.pos, 40.0));
+    }
+    for s in &plan.sandbags {
+        let z = d.ground_min(s.pos, 48.0);
+        push_stock_exact(d, stock::SANDBAGS, s.pos, z, s.yaw_deg);
+        if s.stacked {
+            // Second course offset half a bag so the joints interlock.
+            let along = Vec2::from_angle(s.yaw_deg.to_radians());
+            push_stock_exact(d, stock::SANDBAGS, s.pos + along * 6.0, z + 28.0, s.yaw_deg + 180.0);
+        }
+        d.taken.push((s.pos, 64.0));
+    }
+    let _ = t;
 }
 
 /// Place visual river-end blockades at `y = ±RIVER_END_Y`: double rows of barbed wire strung

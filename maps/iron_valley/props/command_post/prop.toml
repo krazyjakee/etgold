@@ -1,0 +1,71 @@
+# ETGold prop manifest for Iron Valley: command_post
+
+[prop]
+map = "iron_valley"
+name = "command_post"
+category = "objective"
+solid = true
+has_lod1 = true
+dimensions_et = [272.0, 240.0, 300.0]
+forward_axis = "+X"
+description = "Built forward command post (egw_objective effect command_post): olive ridge radio tent inside a U of waist-high sandbags open on +X, field table with stock W:ET radio set, map board, crates and a guyed whip antenna. Origin on the ground at the footprint centre."
+
+[[material]]
+slot = "tent_canvas"
+name = "iron_valley_tarp_canvas"
+source = "original"
+albedo = "../tarp_cargo_stack/textures/tarp_canvas_albedo.png"
+normal = "../tarp_cargo_stack/textures/tarp_canvas_n.png"
+orm = "../tarp_cargo_stack/textures/tarp_canvas_orm.png"
+roughness = 0.90
+metallic = 0.0
+license = "Original / ETGold (shared with tarp_cargo_stack)"
+
+[[material]]
+slot = "sandbags"
+source = "vfs"
+vfs_path = "textures/props/bags_m01"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "timber"
+source = "vfs"
+vfs_path = "textures/wood/wood_m02"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "crates"
+source = "vfs"
+vfs_path = "textures/props/box_m01"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "metal"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "radio_body"
+source = "vfs"
+vfs_path = "models/mapobjects/radios_sd/command6"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "radio_face"
+source = "vfs"
+vfs_path = "models/mapobjects/radios_sd/command1"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "map_board"
+source = "vfs"
+vfs_path = "textures/props_sd/board_cl01m"
+roughness = 0.90
+metallic = 0.0

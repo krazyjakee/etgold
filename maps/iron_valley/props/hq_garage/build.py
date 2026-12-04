@@ -296,6 +296,46 @@ class MaterialMeshAccumulator:
                 pass
         tmp.free()
         self._apply_uv_to_faces(new_faces, units_per_tile=units_per_tile, uv_offset=uv_offset, rot90=rot90)
+        return new_faces
+
+    def add_box_unit_uv(
+        self,
+        x0: float,
+        x1: float,
+        y0: float,
+        y1: float,
+        z0: float,
+        z1: float,
+        *,
+        u_tiles: float = 1.0,
+        v_tiles: float = 1.0,
+    ) -> None:
+        """Box whose every face maps the whole texture once (lockers, notice boards)."""
+        xa, xb = min(x0, x1), max(x0, x1)
+        ya, yb = min(y0, y1), max(y0, y1)
+        za, zb = min(z0, z1), max(z0, z1)
+        sx, sy, sz = xb - xa, yb - ya, zb - za
+        if min(sx, sy, sz) < 1e-4:
+            return
+        tmp = bmesh.new()
+        bmesh.ops.create_cube(tmp, size=1.0)
+        bmesh.ops.transform(tmp, matrix=Matrix.Diagonal((sx, sy, sz, 1.0)), verts=tmp.verts)
+        bmesh.ops.transform(
+            tmp, matrix=Matrix.Translation(((xa + xb) * 0.5, (ya + yb) * 0.5, (za + zb) * 0.5)), verts=tmp.verts
+        )
+        faces = self._merge_temp(tmp, units_per_tile=128.0, uv_offset=(0.0, 0.0), rot90=False)
+        for face in faces:
+            n = face.normal
+            ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+            for loop in face.loops:
+                co = loop.vert.co
+                if az >= ax and az >= ay:
+                    u, v = (co.x - xa) / sx, (co.y - ya) / sy
+                elif ax >= ay:
+                    u, v = (co.y - ya) / sy, (co.z - za) / sz
+                else:
+                    u, v = (co.x - xa) / sx, (co.z - za) / sz
+                loop[self.uv_layer].uv = (u * u_tiles, v * v_tiles)
 
     def finalize(self) -> bpy.types.Object | None:
         if len(self.bm.faces) == 0:
@@ -313,10 +353,54 @@ class MaterialMeshAccumulator:
 
 def make_materials(preview_manifest: dict[str, dict]) -> dict[str, bpy.types.Material]:
     return {
+        # Light weathered board-formed concrete walls ...
         "wall": prop_lib.make_vfs_material(
-            "textures/miltary_wall/concrete_m01",
-            fallback_srgb=(0.1904, 0.1924, 0.2054),
+            "textures/seawall_wall/wall03_mid",
+            fallback_srgb=(0.3334, 0.3221, 0.2959),
             roughness=0.90,
+            metallic=0.0,
+            preview_manifest=preview_manifest,
+        ),
+        # ... with a darker rain-stained header beam, plinth boots and water table.
+        "band": prop_lib.make_vfs_material(
+            "textures/miltary_wall/concrete_m01",
+            fallback_srgb=(0.1887, 0.1935, 0.2058),
+            roughness=0.92,
+            metallic=0.0,
+            preview_manifest=preview_manifest,
+        ),
+        "plate": prop_lib.make_vfs_material(
+            "textures/metal_misc/diamond_c_01b",
+            fallback_srgb=(0.1147, 0.1179, 0.1293),
+            roughness=0.55,
+            metallic=0.7,
+            preview_manifest=preview_manifest,
+        ),
+        "wood": prop_lib.make_vfs_material(
+            "textures/wood/wood_m02",
+            fallback_srgb=(0.194, 0.159, 0.1256),
+            roughness=0.86,
+            metallic=0.0,
+            preview_manifest=preview_manifest,
+        ),
+        "iron": prop_lib.make_vfs_material(
+            "textures/metals_sd/detail_b",
+            fallback_srgb=(0.1321, 0.1358, 0.1059),
+            roughness=0.52,
+            metallic=0.7,
+            preview_manifest=preview_manifest,
+        ),
+        "locker": prop_lib.make_vfs_material(
+            "textures/props/lockers_c02",
+            fallback_srgb=(0.1534, 0.1502, 0.1289),
+            roughness=0.6,
+            metallic=0.5,
+            preview_manifest=preview_manifest,
+        ),
+        "board": prop_lib.make_vfs_material(
+            "textures/props/board_c03",
+            fallback_srgb=(0.2608, 0.2139, 0.1763),
+            roughness=0.85,
             metallic=0.0,
             preview_manifest=preview_manifest,
         ),
@@ -344,6 +428,69 @@ def make_materials(preview_manifest: dict[str, dict]) -> dict[str, bpy.types.Mat
     }
 
 
+# Interior layout (keeps M5's six in-bay spawn spots at x = -163 / 0 / +163, y = -20 / +70 and
+# every drive-in bay 150u wide x ~180u deep clear for vehicles).
+MID_COLUMN_Y = ((-40.0, -24.0), (38.0, 54.0))   # free-standing columns on the bay divider lines
+BENCH_Y0 = 100.0                                # workbenches stand against the rear wall
+PIT_COVER = (-28.0, 28.0, -60.0, 40.0)          # centre-bay inspection pit steel cover (x0,x1,y0,y1)
+
+
+def build_interior(
+    acc_trim: "MaterialMeshAccumulator",
+    acc_band: "MaterialMeshAccumulator",
+    mats: dict[str, bpy.types.Material],
+) -> list[tuple[str, str, tuple[float, float, float, float, float, float]]]:
+    """Build interior cover dressing; returns `(label, surface, box)` collision boxes."""
+    acc_wood = MaterialMeshAccumulator("garage_workbench_wood", mats["wood"])
+    acc_iron = MaterialMeshAccumulator("garage_workshop_iron", mats["iron"])
+    acc_plate = MaterialMeshAccumulator("garage_pit_cover", mats["plate"])
+    acc_locker = MaterialMeshAccumulator("garage_tool_lockers", mats["locker"])
+    acc_board = MaterialMeshAccumulator("garage_notice_board", mats["board"])
+    cols: list[tuple[str, str, tuple[float, float, float, float, float, float]]] = []
+
+    # 1. Free-standing reinforced columns on both bay divider lines (cover between bays)
+    for sx in (-1.0, 1.0):
+        x0, x1 = sorted((sx * PIER_INNER_X, sx * PIER_OUTER_X))
+        for i, (y0, y1) in enumerate(MID_COLUMN_Y):
+            acc_band.add_box(x0 - 1.5, x1 + 1.5, y0 - 1.5, y1 + 1.5, FLOOR_Z, FLOOR_Z + 14.0, bevel_width=0.8)
+            acc_trim.add_box(x0, x1, y0, y1, FLOOR_Z + 14.0, BAY_CLEAR_Z, bevel_width=1.0)
+            acc_trim.add_box(x0 - 1.0, x1 + 1.0, y0 - 3.0, y1 + 3.0, BAY_CLEAR_Z - 10.0, BAY_CLEAR_Z)
+            cols.append((f"column_{'l' if sx < 0 else 'r'}{i}", "", (x0 - 1.5, x1 + 1.5, y0 - 1.5, y1 + 1.5, FLOOR_Z, BAY_CLEAR_Z)))
+
+    # 2. Heavy timber workbenches against the rear wall (left bay full width, right bay half)
+    bench_top = FLOOR_Z + 36.0
+    for label, bx0, bx1 in (("bench_left", -228.0, -100.0), ("bench_right", 100.0, 196.0)):
+        # Solid plank-fronted base cabinet (crouch cover) + overhanging top board
+        acc_wood.add_box(bx0 + 2.0, bx1 - 2.0, BENCH_Y0 + 3.0, REAR_INNER_Y - 2.5, FLOOR_Z, bench_top - 4.0, units_per_tile=64.0)
+        acc_wood.add_box(bx0, bx1, BENCH_Y0, REAR_INNER_Y - 2.5, bench_top - 4.0, bench_top, bevel_width=0.6, units_per_tile=96.0)
+        # Iron vise, toolbox and corner straps
+        vx = bx0 + 18.0
+        acc_iron.add_box(vx - 5.0, vx + 5.0, BENCH_Y0 - 2.0, BENCH_Y0 + 10.0, bench_top, bench_top + 9.0)
+        acc_iron.add_box(bx1 - 40.0, bx1 - 14.0, BENCH_Y0 + 4.0, BENCH_Y0 + 16.0, bench_top, bench_top + 10.0)
+        for ex in (bx0 + 2.0, bx1 - 4.0):
+            acc_iron.add_box(ex, ex + 2.0, BENCH_Y0 + 2.5, BENCH_Y0 + 3.2, FLOOR_Z + 2.0, bench_top - 5.0)
+        cols.append((label, "wood", (bx0, bx1, BENCH_Y0, REAR_INNER_Y, FLOOR_Z, bench_top)))
+        # Notice / tool board on the rear wall above the bench
+        cx = 0.5 * (bx0 + bx1)
+        acc_board.add_box_unit_uv(cx - 30.0, cx + 30.0, REAR_INNER_Y - 3.0, REAR_INNER_Y - 0.5, bench_top + 22.0, bench_top + 72.0)
+
+    # 3. Tall steel tool lockers in the right bay's rear corner (behind the wheel stop line)
+    lk_x0, lk_x1 = 200.0, WALL_INNER_X - 2.5
+    lk_y0, lk_y1 = BENCH_Y0 + 2.0, REAR_INNER_Y - 2.5
+    acc_locker.add_box_unit_uv(lk_x0, lk_x1, lk_y0, lk_y1, FLOOR_Z, FLOOR_Z + 80.0, u_tiles=0.5)
+    cols.append(("lockers", "metal", (lk_x0, WALL_INNER_X, lk_y0, REAR_INNER_Y, FLOOR_Z, FLOOR_Z + 80.0)))
+
+    # 4. Centre-bay inspection pit steel cover plate on a concrete kerb (1.5u, step-over)
+    px0, px1, py0, py1 = PIT_COVER
+    acc_band.add_box(px0 - 3.0, px1 + 3.0, py0 - 3.0, py1 + 3.0, FLOOR_Z, FLOOR_Z + 1.0)
+    acc_plate.add_box(px0, px1, py0, py1, FLOOR_Z + 1.0, FLOOR_Z + 2.5, units_per_tile=64.0)
+    cols.append(("pit_cover", "metal", (px0 - 3.0, px1 + 3.0, py0 - 3.0, py1 + 3.0, FLOOR_Z, FLOOR_Z + 2.5)))
+
+    for acc in (acc_wood, acc_iron, acc_plate, acc_locker, acc_board):
+        acc.finalize()
+    return cols
+
+
 def build_lod0(preview_manifest: dict[str, dict]) -> None:
     prop_lib.reset_scene()
     mats = make_materials(preview_manifest)
@@ -352,6 +499,7 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
     acc_trim = MaterialMeshAccumulator("garage_concrete_trim", mats["trim"])
     acc_roof = MaterialMeshAccumulator("garage_roof_metal", mats["roof"])
     acc_floor = MaterialMeshAccumulator("garage_floor_apron", mats["floor"])
+    acc_band = MaterialMeshAccumulator("garage_concrete_band", mats["band"])
 
     # -----------------------------------------------------------------------
     # 1. Grounded Concrete Apron Slab & Sunk Sub-Grade Plinth (Z = -16..4.5u)
@@ -360,7 +508,7 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
     # and no upward horizontal face sits near Z = 0.0!
     plinth_top_z = -1.5
     curb_top_z = FLOOR_Z + 0.5
-    acc_wall.add_box(
+    acc_band.add_box(
         -APRON_HALF_X, APRON_HALF_X,
         -APRON_HALF_Y, APRON_HALF_Y,
         PLINTH_Z0, plinth_top_z,
@@ -432,7 +580,7 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
             by0 = max(FRONT_Y, py0 - 1.0)
             by1 = min(REAR_OUTER_Y, py1 + 1.0)
             boot_y_spans.append((by0, by1))
-            acc_trim.add_box(
+            acc_band.add_box(
                 bx0, bx1,
                 by0, by1,
                 curb_top_z, boot_top_z,
@@ -454,7 +602,7 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
             wt_y0 = boot_y_spans[i][1]
             wt_y1 = boot_y_spans[i + 1][0]
             if wt_y1 > wt_y0 + 0.5:
-                acc_trim.add_box(
+                acc_band.add_box(
                     base_x0, base_x1,
                     wt_y0, wt_y1,
                     curb_top_z, wt_top_z,
@@ -570,7 +718,7 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
         rbx0 = max(-WALL_OUTER_X, rx0 - 1.0)
         rbx1 = min(WALL_OUTER_X, rx1 + 1.0)
         rear_boot_x_spans.append((rbx0, rbx1))
-        acc_trim.add_box(
+        acc_band.add_box(
             rbx0, rbx1,
             REAR_OUTER_Y, REAR_OUTER_Y + 5.5,
             curb_top_z, boot_top_z,
@@ -589,7 +737,7 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
         wt_x0 = rear_boot_x_spans[i][1]
         wt_x1 = rear_boot_x_spans[i + 1][0]
         if wt_x1 > wt_x0 + 0.5:
-            acc_trim.add_box(
+            acc_band.add_box(
                 wt_x0, wt_x1,
                 REAR_OUTER_Y, REAR_OUTER_Y + 2.0,
                 curb_top_z, wt_top_z,
@@ -630,7 +778,7 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
         is_outer = is_outer_left or is_outer_right
 
         # Flared concrete plinth boot at column base (Z = 4..18u) — shaft rises cleanly above it
-        acc_trim.add_box(
+        acc_band.add_box(
             cx0 if is_outer_left else (cx0 - 0.8),
             cx1 if is_outer_right else (cx1 + 0.8),
             FRONT_Y - 4.2,
@@ -695,7 +843,7 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
             )
 
     # Heavy reinforced concrete front lintel header beam (Z = 148..159u, caps front corner pilasters cleanly!)
-    acc_trim.add_box(
+    acc_band.add_box(
         -WALL_OUTER_X - 4.0, WALL_OUTER_X + 4.0,
         FRONT_Y - 3.5, PIER_BACK_Y,
         BAY_CLEAR_Z, LINTEL_TOP_Z,
@@ -911,11 +1059,17 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
             units_per_tile=64.0,
         )
 
-    # Finalize render meshes (only 4 render primitives total!)
+    # -----------------------------------------------------------------------
+    # 6b. Fightable interior: mid-bay cover columns, rear workbenches, tool lockers, pit cover
+    # -----------------------------------------------------------------------
+    interior_cols = build_interior(acc_trim, acc_band, mats)
+
+    # Finalize render meshes
     acc_wall.finalize()
     acc_trim.finalize()
     acc_roof.finalize()
     acc_floor.finalize()
+    acc_band.finalize()
 
     # -----------------------------------------------------------------------
     # 7. Convex Collision Hulls (LOD0 ONLY — Non-overlapping, Fully Drive-in!)
@@ -1008,6 +1162,14 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
         size=(para_ix * 2.0, para_oy1 - para_iy1, para_col_h),
         surface="roof",
     )
+    # Interior cover masses
+    for label, surf, (x0, x1, y0, y1, z0, z1) in interior_cols:
+        prop_lib.add_col_box(
+            label,
+            center=(0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1)),
+            size=(x1 - x0, y1 - y0, z1 - z0),
+            surface=surf,
+        )
 
 
 def build_lod1(preview_manifest: dict[str, dict]) -> None:
@@ -1019,6 +1181,7 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
     acc_trim = MaterialMeshAccumulator("garage_lod1_trim", mats["trim"])
     acc_roof = MaterialMeshAccumulator("garage_lod1_roof", mats["roof"])
     acc_floor = MaterialMeshAccumulator("garage_lod1_floor", mats["floor"])
+    acc_band = MaterialMeshAccumulator("garage_lod1_band", mats["band"])
 
     # Grounded concrete apron slab (Z = -16 .. 4)
     acc_floor.add_box(
@@ -1048,7 +1211,7 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
         is_outer_left = not h_neg
         is_outer_right = not h_pos
         # Base plinth boot (Z = 4..18u) — shaft rises cleanly above it without coplanar overlap
-        acc_trim.add_box(
+        acc_band.add_box(
             cx0 if is_outer_left else (cx0 - 0.8),
             cx1 if is_outer_right else (cx1 + 0.8),
             FRONT_Y - 4.0, PIER_BACK_Y,
@@ -1075,7 +1238,7 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
             acc_trim.add_haunch_x(cx0, cx0 - 5.5, FRONT_Y - 1.5, PIER_BACK_Y - 1.0, BAY_CLEAR_Z - 12.0, BAY_CLEAR_Z)
 
     # Front lintel header beam (caps front corner pilasters cleanly at BAY_CLEAR_Z!)
-    acc_trim.add_box(
+    acc_band.add_box(
         -WALL_OUTER_X - 4.0, WALL_OUTER_X + 4.0,
         FRONT_Y - 3.0, bay_recess_y,
         BAY_CLEAR_Z, LINTEL_TOP_Z,
@@ -1106,7 +1269,7 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
         bx0 = -(WALL_OUTER_X + 2.0) if sx < 0 else WALL_OUTER_X
         bx1 = -WALL_OUTER_X if sx < 0 else (WALL_OUTER_X + 2.0)
         for i in range(len(side_pil_y) - 1):
-            acc_trim.add_box(bx0, bx1, side_pil_y[i][1], side_pil_y[i + 1][0], FLOOR_Z, FLOOR_Z + 10.0, units_per_tile=128.0)
+            acc_band.add_box(bx0, bx1, side_pil_y[i][1], side_pil_y[i + 1][0], FLOOR_Z, FLOOR_Z + 10.0, units_per_tile=128.0)
     rear_pil_x = (
         (-WALL_OUTER_X, -WALL_INNER_X + 4.0),
         (-PIER_OUTER_X, -PIER_INNER_X),
@@ -1116,7 +1279,7 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
     for rx0, rx1 in rear_pil_x:
         acc_trim.add_box(rx0, rx1, REAR_OUTER_Y, REAR_OUTER_Y + 4.0, FLOOR_Z, LINTEL_TOP_Z, units_per_tile=128.0)
     for i in range(len(rear_pil_x) - 1):
-        acc_trim.add_box(rear_pil_x[i][1], rear_pil_x[i + 1][0], REAR_OUTER_Y, REAR_OUTER_Y + 2.0, FLOOR_Z, FLOOR_Z + 10.0, units_per_tile=128.0)
+        acc_band.add_box(rear_pil_x[i][1], rear_pil_x[i + 1][0], REAR_OUTER_Y, REAR_OUTER_Y + 2.0, FLOOR_Z, FLOOR_Z + 10.0, units_per_tile=128.0)
 
     # Hollow 4-sided cornice ring
     acc_trim.add_box(-APRON_HALF_X, APRON_HALF_X, FRONT_Y - 6.0, para_iy0, CORNICE_Z0, CORNICE_Z1, units_per_tile=128.0)
@@ -1157,6 +1320,7 @@ def build_lod1(preview_manifest: dict[str, dict]) -> None:
     acc_trim.finalize()
     acc_roof.finalize()
     acc_floor.finalize()
+    acc_band.finalize()
 
 
 def main() -> None:

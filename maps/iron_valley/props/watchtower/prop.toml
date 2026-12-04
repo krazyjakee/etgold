@@ -10,7 +10,7 @@ has_lod1 = true
 # X = -100..+100 (200u roof overhang), Y = -100..+100 (200u), Z = -20..+446 (466u total, ground Z = 0)
 dimensions_et = [200.0, 200.0, 466.0]
 forward_axis = "-Y"
-description = "Authentic WWII wooden military guard watchtower matching Iron Valley Radar Hill, Rail Depot, and HQ fortifications: four heavy tapered timber corner posts sunk to Z=-20u in timber/concrete footing blocks, two structural tiers of bold horizontal ledger beams and diagonal X-bracing on all four sides (solid collision), elevated planked guard deck at Z=244..256u with a 60u-wide front parapet entry opening for an exterior vertical timber ladder mounted on the outside -Y face (Z=0..262u), waist-high timber plank parapet walls with top ledge rails (Z=256..300u), overhanging 4-sided pyramidal shingled roof (Z=376..446u) with exposed rafter eaves, and forged iron gusset plates and carriage bolts."
+description = "Authentic WWII wooden military guard watchtower matching Iron Valley Radar Hill, Rail Depot, and HQ fortifications: four heavy tapered timber corner posts sunk to Z=-20u in timber/concrete footing blocks, two structural tiers of bold horizontal ledger beams and diagonal X-bracing on all four sides (solid collision), elevated planked guard deck at Z=244..256u with a 60u-wide front parapet entry opening for an exterior vertical timber ladder mounted on the outside -Y face (Z=0..262u), waist-high timber plank parapet walls with top ledge rails (Z=256..304u, 48u so a crouched player is fully covered), overhanging 4-sided pyramidal shingled roof (Z=376..446u) with exposed rafter eaves, and forged iron gusset plates and carriage bolts."
 
 [reference]
 backend = "image-generator"

@@ -12,6 +12,16 @@ Target dimensions: 624 x 432 x 465u above ground (plinth Z = -24..0u):
              upper storey Z = 160..304u, 36-deg pitched gable roof ridge Z = 443.5u,
              offset stone chimney at (-200, +50) reaching Z = 465.0u.
 
+Palette (concept art 01 / 09): rubble-stone ground storey (`town_wall/town_c38a`) with dressed
+castle_c17 plinth + quoins, cream plaster upper storey (`egypt_walls_sd/stucco02`) with dark
+oak Fachwerk (posts, sill/head rails, corner braces), and the shared original red clay-tile roof.
+
+Interior (fightable): ground floor = front parlour (y < 40) | rear stair hall (y > 48) split by a
+wall at y = 40..48 (doors x = -194..-106 and -4..84), east kitchen behind a wall at x = 96..104
+(doors y = -124..-36 and 76..164) with a stone hearth (x 240..272, y 64..144). Upper floor =
+three front bedrooms (walls y = 40..48, x = -120..-112, x = 88..96) off a rear landing, plus a
+rear-east room behind x = 112..120 (door y = 68..156).
+
 Usage:
     blender --background --python maps/iron_valley/props/farmhouse/build.py -- \
       --preview-manifest /tmp/etgold-prop-cache/farmhouse/textures.json
@@ -40,6 +50,8 @@ sys.path.insert(0, str(REPO_ROOT / ".agents" / "skills" / "etgold-prop-pipeline"
 import blender_prop_lib as prop_lib  # noqa: E402
 
 PROP_NAME = PROP_DIR.name
+# Shared 100% original Iron Valley textures (pak0 has no red clay-tile roof).
+SHARED_TEX = PROP_DIR.parent / "_shared" / "textures"
 
 # ---------------------------------------------------------------------------
 # Master architectural dimensions (id Tech 3 Z-up, 32u = 1 m)
@@ -325,8 +337,17 @@ class MaterialMeshAccumulator:
         return obj
 
 
-def make_materials(preview_manifest: dict[str, dict]) -> dict[str, bpy.types.Material]:
+def make_materials(
+    preview_manifest: dict[str, dict], *, lod1: bool = False
+) -> dict[str, bpy.types.Material]:
     return {
+        "plaster": prop_lib.make_vfs_material(
+            "textures/egypt_walls_sd/stucco02",
+            fallback_srgb=(0.5579, 0.5082, 0.4503),
+            roughness=0.92,
+            metallic=0.0,
+            preview_manifest=preview_manifest,
+        ),
         "stone_wall": prop_lib.make_vfs_material(
             "textures/town_wall/town_c38a",
             fallback_srgb=(0.224, 0.2132, 0.1927),
@@ -341,12 +362,11 @@ def make_materials(preview_manifest: dict[str, dict]) -> dict[str, bpy.types.Mat
             metallic=0.0,
             preview_manifest=preview_manifest,
         ),
-        "roof_tile": prop_lib.make_vfs_material(
-            "textures/tobruk_roof_sd/tobruk_roof2",
-            fallback_srgb=(0.2583, 0.2401, 0.2162),
-            roughness=0.86,
-            metallic=0.0,
-            preview_manifest=preview_manifest,
+        "roof_tile": prop_lib.make_original_material(
+            "iv_clay_roof",
+            SHARED_TEX / "clay_roof_albedo.jpg",
+            normal_path=None if lod1 else SHARED_TEX / "clay_roof_n.jpg",
+            roughness=0.82,
         ),
         "timber_frame": prop_lib.make_vfs_material(
             "textures/town_wood/wood_c01",
@@ -371,6 +391,20 @@ def wall_box_coords(
     if along_x:
         return (min(u0, u1), max(u0, u1), min(t0, t1), max(t0, t1), min(z0, z1), max(z0, z1))
     return (min(t0, t1), max(t0, t1), min(u0, u1), max(u0, u1), min(z0, z1), max(z0, z1))
+
+
+# Masonry (rubble stone) below the belt beam, cream plaster above it.
+STOREY_SPLIT_Z = 0.5 * (FLOOR1_BOT_Z + FLOOR1_Z)  # 152.0, hidden behind the proud belt beam
+
+
+def add_storey_wall_box(
+    acc: dict[str, MaterialMeshAccumulator],
+    x0: float, x1: float, y0: float, y1: float, zb: float, zt: float,
+) -> None:
+    if zb < STOREY_SPLIT_Z:
+        acc["stone_wall"].add_box(x0, x1, y0, y1, zb, min(zt, STOREY_SPLIT_Z), units_per_tile=128.0)
+    if zt > STOREY_SPLIT_Z:
+        acc["plaster"].add_box(x0, x1, y0, y1, max(zb, STOREY_SPLIT_Z), zt, units_per_tile=128.0)
 
 
 def add_wall_with_openings(
@@ -424,11 +458,11 @@ def add_wall_with_openings(
         for oz0, oz1 in covering_vis:
             if oz0 - cur_z >= 0.5:
                 x0, x1, y0, y1, zb, zt = wall_box_coords(along_x, a, b, t0, t1, cur_z, oz0)
-                acc["stone_wall"].add_box(x0, x1, y0, y1, zb, zt, units_per_tile=128.0)
+                add_storey_wall_box(acc, x0, x1, y0, y1, zb, zt)
             cur_z = max(cur_z, oz1)
         if z1 - cur_z >= 0.5:
             x0, x1, y0, y1, zb, zt = wall_box_coords(along_x, a, b, t0, t1, cur_z, z1)
-            acc["stone_wall"].add_box(x0, x1, y0, y1, zb, zt, units_per_tile=128.0)
+            add_storey_wall_box(acc, x0, x1, y0, y1, zb, zt)
 
         # Collision boxes matching exact gameplay openings
         if not lod1:
@@ -590,7 +624,8 @@ def add_wall_with_openings(
                 x0, x1, y0, y1, zb, zt, units_per_tile=96.0
             )
             # Subtle exterior dressed stone side cheek blocks flanking window (strictly proud of t_out)
-            for side_u in (ou0 - 5.0, ou1):
+            # (ground storey only: upper-storey windows sit in the Fachwerk frame)
+            for side_u in (ou0 - 5.0, ou1) if oz0 < FLOOR1_Z else ():
                 jt0 = t_out + out_sign * 2.0
                 jt1 = t_out
                 x0, x1, y0, y1, zb, zt = wall_box_coords(
@@ -661,14 +696,13 @@ def add_plinth_and_quoins(acc: dict[str, MaterialMeshAccumulator], *, lod1: bool
                 qx1 = sx * HALF_X + (18.0 if sx < 0 else 3.0)
                 qy0 = sy * HALF_Y - (3.0 if sy < 0 else 18.0)
                 qy1 = sy * HALF_Y + (18.0 if sy < 0 else 3.0)
-                acc["stone_trim"].add_box(qx0, qx1, qy0, qy1, pz1, WALL_TOP_Z - 10.0, units_per_tile=96.0)
+                acc["stone_trim"].add_box(qx0, qx1, qy0, qy1, pz1, FLOOR1_BOT_Z, units_per_tile=96.0)
         return
 
     q_proj = 3.5
     # Two vertical runs separated by the timber belt beam (Z = 144..160)
     runs = [
         (29.0, FLOOR1_BOT_Z - 0.5, 5),           # Ground storey: 5 courses (~22.9u each)
-        (FLOOR1_Z + 0.5, WALL_TOP_Z - 10.5, 6),  # Upper storey: 6 courses (~22.2u each)
     ]
     for z_start, z_end, n_courses in runs:
         ch = (z_end - z_start) / n_courses
@@ -797,9 +831,9 @@ def add_interior_floors_and_stairs(acc: dict[str, MaterialMeshAccumulator]) -> N
         sx1 = sx0 + STAIR_RUN
         sz_top = FLOOR0_Z + (i + 1) * STAIR_RISE
         sz_riser_bot = FLOOR0_Z + i * STAIR_RISE
-        # Solid timber under-carriage / riser block
+        # Solid timber riser block down to the floor (matches the solid col_wood_stairs ramp hull)
         acc["wood_plank"].add_box(
-            sx0 + 1.5, sx1, STAIR_Y0 + 3.0, STAIR_Y1 - 3.0, max(FLOOR0_Z, sz_riser_bot - 12.0), sz_top - 3.2,
+            sx0 + 1.5, sx1, STAIR_Y0 + 3.0, STAIR_Y1 - 3.0, FLOOR0_Z, sz_top - 3.2,
             units_per_tile=96.0
         )
         # Projecting plank tread with crisp 1.5u bullnose overhang (top tread stops flush at WELL_X1)
@@ -940,7 +974,7 @@ def add_gable_roof_and_chimney(acc: dict[str, MaterialMeshAccumulator], *, lod1:
         acc["roof_tile"].add_prism(
             rverts,
             rfaces,
-            custom_uv_fn=_roof_tile_uv_fn(side, units_per_tile=96.0),
+            custom_uv_fn=_roof_tile_uv_fn(side, units_per_tile=128.0),
         )
 
     # Raised clay ridge cap running length along X (inset 0.6u from ±EAVE_X to avoid coplanar end overlap)
@@ -1171,9 +1205,171 @@ def add_gable_roof_and_chimney(acc: dict[str, MaterialMeshAccumulator], *, lod1:
         )
 
 
+# ---------------------------------------------------------------------------
+# Upper-storey Fachwerk (half-timbering) on the four outer faces
+# ---------------------------------------------------------------------------
+FW_Z0 = FLOOR1_Z            # 160 (top of belt beam)
+FW_Z1 = WALL_TOP_Z - 10.0   # 294 (underside of eaves plate / gable tie beam)
+FW_SILL = (184.0, 192.0)    # Breast rail just below the stone window sills (196)
+FW_HEAD = (272.0, 281.0)    # Head rail level with the window lintels (272..282)
+
+
+def add_fachwerk_face(
+    acc: dict[str, MaterialMeshAccumulator],
+    *,
+    along_x: bool,
+    out_sign: float,
+    t_out: float,
+    u_min: float,
+    u_max: float,
+    windows: Sequence[tuple[float, float]],
+) -> None:
+    timber = acc["timber_frame"]
+    post_p, rail_p, brace_p = 3.5, 3.0, 3.2
+
+    def box(u0: float, u1: float, proud: float, z0: float, z1: float, *, horiz: bool) -> None:
+        x0, x1, y0, y1, zb, zt = wall_box_coords(along_x, u0, u1, t_out, t_out + out_sign * proud, z0, z1)
+        timber.add_box(x0, x1, y0, y1, zb, zt, units_per_tile=96.0, rot90=horiz)
+
+    corner = 12.0
+    wrap = post_p if along_x else 0.0
+    posts = [(u_min - wrap, u_min + corner), (u_max - corner, u_max + wrap)]
+    for wu0, wu1 in windows:
+        posts.append((wu0 - 19.0, wu0 - 9.0))
+        posts.append((wu1 + 9.0, wu1 + 19.0))
+    posts.sort()
+    merged: list[tuple[float, float]] = []
+    for a, b in posts:
+        if merged and a <= merged[-1][1] + 2.0:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    win_mid = [(wu0 - 9.0, wu1 + 9.0) for wu0, wu1 in windows]
+
+    def in_window(u: float) -> bool:
+        return any(a - 1.0 <= u <= b + 1.0 for a, b in win_mid)
+
+    # Mid posts in wide solid bays
+    extra = []
+    for (_, a), (b, _) in zip(merged[:-1], merged[1:]):
+        if b - a > 110.0 and not in_window(0.5 * (a + b)):
+            n = int((b - a) // 90.0)
+            for k in range(1, n + 1):
+                c = a + (b - a) * k / (n + 1)
+                extra.append((c - 5.0, c + 5.0))
+    allp = sorted(merged + extra)
+    for a, b in allp:
+        box(a, b, post_p, FW_Z0, FW_Z1, horiz=False)
+
+    # Breast and head rails in the solid bays between posts
+    bays = [(a1, b0) for (_, a1), (b0, _) in zip(allp[:-1], allp[1:]) if b0 - a1 > 4.0]
+    for a, b in bays:
+        if in_window(0.5 * (a + b)):
+            continue
+        box(a, b, rail_p, FW_SILL[0], FW_SILL[1], horiz=True)
+        box(a, b, rail_p, FW_HEAD[0], FW_HEAD[1], horiz=True)
+
+    # Diagonal corner braces (Streben) in the two end bays, leaning toward the corners
+    n_hint = Vector((0.0, out_sign, 0.0)) if along_x else Vector((out_sign, 0.0, 0.0))
+    t_mid = t_out + out_sign * (0.5 * brace_p)
+    for (a, b), toward_low in ((bays[0], True), (bays[-1], False)) if bays else ():
+        if in_window(0.5 * (a + b)) or b - a < 24.0:
+            continue
+        ua, ub = (b - 2.0, a + 2.0) if toward_low else (a + 2.0, b - 2.0)
+        p0 = Vector((ua, t_mid, FW_Z0 + 4.0) if along_x else (t_mid, ua, FW_Z0 + 4.0))
+        p1 = Vector((ub, t_mid, FW_Z1 - 4.0) if along_x else (t_mid, ub, FW_Z1 - 4.0))
+        d = (p1 - p0)
+        length = d.length
+        dx = d.normalized()
+        w = dx.cross(n_hint).normalized()
+        rot = Matrix(((dx.x, n_hint.x, w.x), (dx.y, n_hint.y, w.y), (dx.z, n_hint.z, w.z)))
+        timber.add_oriented_box(
+            tuple(0.5 * (p0 + p1)), (length, brace_p, 9.0), rot, units_per_tile=96.0, rot90=True
+        )
+
+
+def add_upper_fachwerk(acc: dict[str, MaterialMeshAccumulator]) -> None:
+    def upper(openings) -> list[tuple[float, float]]:
+        return [(u0, u1) for u0, u1, z0, _, _ in openings if z0 >= FLOOR1_Z]
+
+    add_fachwerk_face(acc, along_x=True, out_sign=-1.0, t_out=-HALF_Y, u_min=-HALF_X, u_max=HALF_X,
+                      windows=upper(FRONT_OPENINGS))
+    add_fachwerk_face(acc, along_x=True, out_sign=1.0, t_out=HALF_Y, u_min=-HALF_X, u_max=HALF_X,
+                      windows=upper(REAR_OPENINGS))
+    for sx in (-1.0, 1.0):
+        add_fachwerk_face(acc, along_x=False, out_sign=sx, t_out=sx * HALF_X, u_min=-HALF_Y,
+                          u_max=HALF_Y, windows=upper(SIDE_OPENINGS))
+
+
+# ---------------------------------------------------------------------------
+# Interior partitions (fightable room layout); doors are 88u wide x 112u clear
+# (name, along_x, t0, t1, u0, u1, z0, z1, [door clear spans (u0, u1)])
+# ---------------------------------------------------------------------------
+P_DOOR_H = 112.0
+PARTITIONS = [
+    ("g_east", False, 96.0, 104.0, IY0, IY1, FLOOR0_Z, FLOOR1_BOT_Z, [(-124.0, -36.0), (76.0, 164.0)]),
+    ("g_hall", True, 40.0, 48.0, IX0, 96.0, FLOOR0_Z, FLOOR1_BOT_Z, [(-194.0, -106.0), (-4.0, 84.0)]),
+    ("u_front", True, 40.0, 48.0, IX0, IX1, FLOOR1_Z, CEIL_BOT_Z,
+     [(-240.0, -152.0), (-44.0, 44.0), (140.0, 228.0)]),
+    ("u_west", False, -120.0, -112.0, IY0, 40.0, FLOOR1_Z, CEIL_BOT_Z, [(-124.0, -36.0)]),
+    ("u_east", False, 88.0, 96.0, IY0, 40.0, FLOOR1_Z, CEIL_BOT_Z, [(-124.0, -36.0)]),
+    ("u_rear", False, 112.0, 120.0, 48.0, IY1, FLOOR1_Z, CEIL_BOT_Z, [(68.0, 156.0)]),
+]
+HEARTH = (IX1 - 32.0, IX1, 64.0, 144.0, FLOOR0_Z, FLOOR0_Z + 56.0)
+
+
+def _wall_rects(u0: float, u1: float, z0: float, z1: float, holes) -> list[tuple[float, float, float, float]]:
+    cuts = sorted({u0, u1, *[max(u0, min(u1, h)) for a, b in holes for h in (a, b)]})
+    out = []
+    for a, b in zip(cuts[:-1], cuts[1:]):
+        if b - a < 0.5:
+            continue
+        mid = 0.5 * (a + b)
+        if any(ha <= mid <= hb for ha, hb in holes):
+            if z1 - (z0 + P_DOOR_H) > 0.5:
+                out.append((a, b, z0 + P_DOOR_H, z1))
+        else:
+            out.append((a, b, z0, z1))
+    return out
+
+
+def add_interior_partitions(acc: dict[str, MaterialMeshAccumulator]) -> None:
+    for name, along_x, t0, t1, u0, u1, z0, z1, doors in PARTITIONS:
+        for idx, (a, b, za, zb) in enumerate(_wall_rects(u0, u1, z0, z1, doors)):
+            x0, x1, y0, y1, zz0, zz1 = wall_box_coords(along_x, a, b, t0, t1, za, zb)
+            acc["plaster"].add_box(x0, x1, y0, y1, zz0, zz1, units_per_tile=128.0)
+            prop_lib.add_col_box(
+                f"part_{name}_{idx:02d}",
+                (0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (zz0 + zz1)),
+                (x1 - x0, y1 - y0, zz1 - zz0),
+                surface="",
+            )
+        for a, b in doors:
+            for fa, fb in ((t0 - 2.0, t0), (t1, t1 + 2.0)):
+                for pa, pb in ((a - 7.0, a), (b, b + 7.0)):
+                    x0, x1, y0, y1, zz0, zz1 = wall_box_coords(along_x, pa, pb, fa, fb, z0, z0 + P_DOOR_H)
+                    acc["timber_frame"].add_box(x0, x1, y0, y1, zz0, zz1, units_per_tile=96.0)
+                x0, x1, y0, y1, zz0, zz1 = wall_box_coords(
+                    along_x, a - 7.0, b + 7.0, fa, fb, z0 + P_DOOR_H, z0 + P_DOOR_H + 9.0
+                )
+                acc["timber_frame"].add_box(x0, x1, y0, y1, zz0, zz1, units_per_tile=96.0, rot90=True)
+
+    # Kitchen hearth (waist-high stone cover) with a timber mantel
+    hx0, hx1, hy0, hy1, hz0, hz1 = HEARTH
+    acc["stone_trim"].add_box(hx0, hx1, hy0, hy1, hz0, hz1, bevel_width=1.0, units_per_tile=96.0)
+    acc["timber_frame"].add_box(hx0 - 4.0, hx1, hy0 - 4.0, hy1 + 4.0, hz1, hz1 + 5.0,
+                                units_per_tile=96.0, rot90=True)
+    prop_lib.add_col_box(
+        "hearth",
+        (0.5 * (hx0 - 4.0 + hx1), 0.5 * (hy0 + hy1), 0.5 * (hz0 + hz1 + 5.0)),
+        (hx1 - hx0 + 4.0, hy1 - hy0 + 8.0, hz1 + 5.0 - hz0),
+        surface="",
+    )
+
+
 def build_farmhouse(preview_manifest: dict[str, dict], *, lod1: bool) -> None:
     prop_lib.reset_scene()
-    mats = make_materials(preview_manifest)
+    mats = make_materials(preview_manifest, lod1=lod1)
     acc = {
         slot: MaterialMeshAccumulator(f"farmhouse_{slot}" + ("_lod1" if lod1 else ""), mat)
         for slot, mat in mats.items()
@@ -1234,12 +1430,14 @@ def build_farmhouse(preview_manifest: dict[str, dict], *, lod1: bool) -> None:
     # 2. Dressed stone plinth foundation & alternating corner quoins
     add_plinth_and_quoins(acc, lod1=lod1)
 
-    # 3. Horizontal dark oak belt beam & eaves/gable wall plates
+    # 3. Horizontal dark oak belt beam & eaves/gable wall plates + upper-storey Fachwerk
     add_timber_belt_and_plates(acc, lod1=lod1)
+    add_upper_fachwerk(acc)
 
     # 4. Enterable interior floors, ceiling joists, wooden staircase & guard rails (LOD0 only)
     if not lod1:
         add_interior_floors_and_stairs(acc)
+        add_interior_partitions(acc)
 
     # 5. 36-deg pitched clay tile gable roof, eaves rafters, vertical plank gables & stone chimney
     add_gable_roof_and_chimney(acc, lod1=lod1)

@@ -1,0 +1,55 @@
+# ETGold prop manifest for Iron Valley: command_post_unbuilt
+
+[prop]
+map = "iron_valley"
+name = "command_post_unbuilt"
+category = "objective"
+solid = true
+has_lod1 = true
+dimensions_et = [256.0, 224.0, 100.0]
+forward_axis = "+X"
+description = "Unbuilt command post construction site: corner stakes and marker rope tracing the command_post footprint, the stock engineer construction pennant, supply crates, a low sandbag pile, timber planks and the folded tent. Same origin/orientation as command_post."
+
+[[material]]
+slot = "sandbags"
+source = "vfs"
+vfs_path = "textures/props/bags_m01"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "timber"
+source = "vfs"
+vfs_path = "textures/wood/wood_m02"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "crates"
+source = "vfs"
+vfs_path = "models/mapobjects/cmarker/neutral_crate"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "marker_rope"
+source = "vfs"
+vfs_path = "textures/props/rope_m01"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "metal"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "construction_pennant"
+source = "vfs"
+vfs_path = "models/mapobjects/cmarker/cflagneutral"
+roughness = 0.90
+metallic = 0.0
+alpha_mode = "MASK"
+double_sided = true

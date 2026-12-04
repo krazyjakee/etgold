@@ -17,8 +17,8 @@ use super::props::PropKind;
 use super::scatter::{Scattered, forest_mask};
 use super::stock::{self, StockTex};
 use super::terrain::{
-    Crater, Field, RIVER_WATER_Z, Terrain, depot_rail_tracks, gully_weight, river_beach_weight,
-    river_carve_weight,
+    Crater, CrossingKind, Field, RIVER_WATER_Z, STRONGPOINT_HALF, Terrain, depot_rail_tracks,
+    gully_weight, river_beach_weight, river_carve_weight,
 };
 use crate::noise::{fbm, smoothstep};
 use crate::texture::encode_tga;
@@ -83,22 +83,31 @@ pub(super) fn splat_weights(
     let forest = forest_mask(x, y);
 
     // Craggy grey Alpine rock on steep cliffs (Radar Hill, HQ bluffs, Westbrook ridge, mountain
-    // rim) and high peaks.
-    let mut rock = smoothstep(0.925, 0.76, nz) * 2.4 + smoothstep(1_350.0, 2_150.0, h) * 1.4;
+    // wall) and the high peaks; Alpine meadows survive on the gentler benches up to ~2,400u, with
+    // dark forest-floor soil on the lower mountain slopes.
+    let high = smoothstep(1_500.0, 2_600.0, h);
+    let bench = smoothstep(0.80, 0.90, nz);
+    let mut rock = smoothstep(0.90, 0.74, nz) * 2.4 + high * (1.6 - 0.9 * bench);
     rock += smoothstep(0.22, 0.52, n1) * smoothstep(0.96, 0.85, nz) * 0.75;
+    rock += smoothstep(0.30, 0.62, n1 + 0.5 * n2) * smoothstep(900.0, 1_600.0, h) * 0.9;
+    let lower_slopes = smoothstep(500.0, 900.0, h) * (1.0 - smoothstep(1_500.0, 2_100.0, h));
     let mut dirt = 0.08
         + 0.32 * smoothstep(0.08, 0.50, n1 + 0.35 * n2)
-        + 0.28 * smoothstep(0.18, 0.55, forest);
-    let mut grass = 1.15 - 0.80 * smoothstep(1_250.0, 2_050.0, h);
+        + 0.28 * smoothstep(0.18, 0.55, forest)
+        + 0.45 * lower_slopes * smoothstep(0.93, 0.82, nz);
+    let mut grass = 1.15 - 0.80 * smoothstep(1_250.0, 2_050.0, h) * (1.0 - 0.75 * bench)
+        - 0.6 * smoothstep(2_300.0, 2_900.0, h);
     let mut gravel = 0.0;
 
-    // Roads: crisp pale gravel carriageway with worn dirt shoulders.
+    // Roads: crisp pale gravel carriageway with worn dirt shoulders. Cut banks of sunken lanes
+    // and road cuttings stay earthy/grassy rather than turning to cliff rock.
     let road = t.road.sample(x, y);
     let core = smoothstep(0.32 + 0.18 * n2, 0.72 + 0.18 * n2, t.road_core.sample(x, y));
     gravel += core * 5.2;
-    dirt += (road - core).max(0.0) * 1.25;
+    let cut_bank = (road - core).max(0.0) * smoothstep(0.95, 0.80, nz);
+    dirt += (road - core).max(0.0) * 1.25 + cut_bank * 1.6;
     grass *= 1.0 - core;
-    rock *= 1.0 - 0.85 * core;
+    rock *= (1.0 - 0.85 * core) * (1.0 - 0.8 * smoothstep(0.1, 0.5, road) * (1.0 - high));
 
     // Riverbanks: pale pebbly shingle along the waterline & bed, earthy bank above it, and bright
     // gravel/shingle beaches on walkable off-ramps so swimmers spot exits immediately.
@@ -291,7 +300,10 @@ pub(super) fn build_grass_map(t: &Terrain) -> Vec<u8> {
 /// Command map colour of each splat layer: its stock texture's average, lifted like ET's
 /// overbright lightmapped terrain.
 fn palette() -> [[f32; 3]; 4] {
-    LAYERS.map(|(_, t)| scale3(t.avg, 2.5))
+    let mut p = LAYERS.map(|(_, t)| scale3(t.avg, 2.5));
+    // The lichen rock's warm average reads tan when lifted; show cliffs as the grey they render.
+    p[2] = mix(p[2], [0.55, 0.56, 0.54], 0.6);
+    p
 }
 
 /// Hill-shaded top-down command map (north up) with roads, river, forests, rocks, buildings
@@ -417,6 +429,26 @@ pub(super) fn build_command_map(t: &Terrain, props: &[Scattered]) -> Vec<u8> {
     }
     for track in depot_rail_tracks() {
         boxes.push((track, [0.34, 0.31, 0.29]));
+    }
+    // River crossings: pale ford bars, timber footbridges, the weir sill and the wrecked rail
+    // bridge drawn across the channel.
+    for c in &t.crossings {
+        let yaw = c.across.y.atan2(c.across.x);
+        let (half, col) = match c.kind {
+            CrossingKind::Ford => (Vec2::new(560.0, c.half_width * 0.7), [0.72, 0.69, 0.58]),
+            CrossingKind::Footbridge => (Vec2::new(300.0, 56.0), [0.46, 0.36, 0.24]),
+            CrossingKind::Weir => (Vec2::new(420.0, 64.0), [0.66, 0.66, 0.64]),
+            CrossingKind::WreckedRailBridge => (Vec2::new(520.0, 80.0), [0.30, 0.28, 0.27]),
+            CrossingKind::Beach => continue,
+        };
+        boxes.push((super::terrain::Obb::new(c.center, half, yaw), col));
+    }
+    // Minor strongpoints: sandbagged olive squares.
+    for sp in &t.strongpoints {
+        boxes.push((
+            super::terrain::Obb::new(sp.center, STRONGPOINT_HALF * 0.55, sp.yaw),
+            [0.40, 0.42, 0.24],
+        ));
     }
     for (obb, col) in boxes {
         let r = (obb.half.length() / px_world).ceil() as i32 + 1;

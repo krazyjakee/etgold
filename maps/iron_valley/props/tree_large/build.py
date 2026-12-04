@@ -5,9 +5,11 @@ Authoring conventions:
 - Target dimensions: ~340 x 340 x 540u (large spreading European oak tree).
 - Materials: 100% stock/HD VFS-referenced (`trunk_temperate`, `leaves_temperate1`),
   zero embedded images in exported `.glb`s.
-- Render primitives: 2 merged meshes (`tree_large_trunk`, `tree_large_foliage`).
+- Render primitives: 2 merged meshes (`tree_large_trunk`, `tree_large_foliage`); LOD1 adds `core`.
 - Collision: 1 convex `col_wood_trunk` prism around the main trunk (Z = 0..160u).
-- LOD1: simplified trunk/main fork + 10 crossed foliage cards (~25% tris, zero `col_*`).
+- Crown: rounded multi-lobed oak/lime crown (outward leaf cards on 6 ellipsoid clusters around an
+  opaque `grass_dense1` leaf-mass core), never flat-topped.
+- LOD1: simplified trunk/main fork + the same clusters with larger cards and the core.
 """
 
 from __future__ import annotations
@@ -29,9 +31,23 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import blender_prop_lib as prop_lib  # noqa: E402
+import blender_mesh_kit as kit  # noqa: E402
 
 VFS_TRUNK = "models/mapobjects/tree_temperate_sd/trunk_temperate"
 VFS_LEAVES = "models/mapobjects/tree_temperate_sd/leaves_temperate1"
+VFS_CORE = "textures/temperate_sd/grass_dense1"
+
+# Rounded, multi-lobed broadleaf crown (European oak / lime): overlapping ellipsoid clusters
+# ((centre), (radii)) dressed with outward-facing leaf cards around a dark opaque leaf-mass core.
+CROWN_CLUSTERS = [
+    ((0.0, 0.0, 318.0), (150.0, 150.0, 118.0)),
+    ((8.0, -10.0, 420.0), (112.0, 108.0, 92.0)),
+    ((96.0, 44.0, 292.0), (84.0, 80.0, 70.0)),
+    ((-86.0, -58.0, 286.0), (88.0, 84.0, 72.0)),
+    ((-28.0, 98.0, 352.0), (82.0, 78.0, 74.0)),
+    ((60.0, -88.0, 372.0), (76.0, 74.0, 70.0)),
+]
+LEAF_UV = (0.0, 0.30, 1.0, 1.0)
 
 FALLBACK_TRUNK_SRGB = (0.1179, 0.0993, 0.0761)
 FALLBACK_LEAVES_SRGB = (0.1696, 0.1659, 0.1065)
@@ -280,6 +296,7 @@ def add_foliage_card(
 def build_lod0(
     mat_trunk: bpy.types.Material,
     mat_leaves: bpy.types.Material,
+    mat_core: bpy.types.Material,
 ) -> None:
     """Build LOD0 geometry (1 trunk mesh + 1 foliage mesh + 1 convex col_wood_trunk)."""
     # ------------------------------------------------------------------
@@ -446,98 +463,26 @@ def build_lod0(
     prop_lib._link_mesh_object("tree_large_trunk", bm_trunk, mat_trunk)
 
     # ------------------------------------------------------------------
-    # 2. BROAD MULTI-LOBED BROADLEAF CANOPY (36 OVERLAPPING FOLIAGE CARDS)
+    # 2. ROUNDED MULTI-LOBED BROADLEAF CROWN (outward leaf cards on 6 ellipsoid clusters)
     # ------------------------------------------------------------------
-    # Strictly map V in [0.40, 0.96] to the dense leafy crown of leaves_temperate1,
-    # avoiding both the lower trunk stem (V < 0.36) and the sparse empty top border (V > 0.96).
     bm_leaves = bmesh.new()
     uv_leaves = bm_leaves.loops.layers.uv.verify()
-
-    # Tuple: (r_anchor, z_anchor, az_deg, pitch_deg, roll_deg, width, length, arch, cup, v_min, flip_u)
-    canopy_cards: list[tuple[float, float, float, float, float, float, float, float, float, float, bool]] = [
-        # --- Tier 1: Lower broad spreading oak bough skirt (12 cards, ~340x340u crown footprint) ---
-        # 6 wide domed horizontal-ish oak bough shelves catching sunlight & forming broad oak skirt
-        (32.0, 212.0, 18.0, 10.0, 5.0, 152.0, 128.0, 28.0, 20.0, 0.40, False),
-        (34.0, 224.0, 78.0, 12.0, -6.0, 148.0, 124.0, 26.0, 18.0, 0.41, True),
-        (32.0, 216.0, 138.0, 9.0, 6.0, 154.0, 128.0, 28.0, 20.0, 0.40, False),
-        (34.0, 228.0, 198.0, 13.0, -5.0, 148.0, 124.0, 26.0, 18.0, 0.42, True),
-        (32.0, 208.0, 258.0, 8.0, 6.0, 152.0, 126.0, 28.0, 20.0, 0.40, False),
-        (34.0, 220.0, 318.0, 11.0, -6.0, 148.0, 124.0, 26.0, 18.0, 0.41, True),
-        # 6 outer-perimeter face-out billowing clusters (steeply pitched so Front/Side views are thick & lush)
-        (72.0, 194.0, 48.0, 56.0, 14.0, 144.0, 122.0, 22.0, 14.0, 0.40, True),
-        (74.0, 200.0, 108.0, 54.0, -14.0, 142.0, 120.0, 22.0, 14.0, 0.41, False),
-        (72.0, 192.0, 168.0, 58.0, 15.0, 144.0, 122.0, 22.0, 14.0, 0.40, True),
-        (74.0, 204.0, 228.0, 55.0, -15.0, 142.0, 120.0, 22.0, 14.0, 0.42, False),
-        (72.0, 190.0, 288.0, 57.0, 14.0, 144.0, 122.0, 22.0, 14.0, 0.40, True),
-        (74.0, 198.0, 348.0, 54.0, -14.0, 142.0, 120.0, 22.0, 14.0, 0.41, False),
-
-        # --- Tier 2: Mid-crown lush broad multi-lobed canopy (12 outer + 4 inner core = 16 cards) ---
-        # 6 wide domed mid-crown bough shelves overlapping Tier 1 seamlessly
-        (26.0, 294.0, 48.0, 18.0, -6.0, 156.0, 130.0, 28.0, 18.0, 0.40, False),
-        (28.0, 304.0, 108.0, 20.0, 7.0, 152.0, 126.0, 26.0, 18.0, 0.41, True),
-        (26.0, 290.0, 168.0, 17.0, -7.0, 156.0, 130.0, 28.0, 18.0, 0.40, False),
-        (28.0, 308.0, 228.0, 21.0, 6.0, 152.0, 126.0, 26.0, 18.0, 0.42, True),
-        (26.0, 292.0, 288.0, 18.0, -6.0, 156.0, 128.0, 28.0, 18.0, 0.40, False),
-        (28.0, 300.0, 348.0, 19.0, 7.0, 152.0, 126.0, 26.0, 18.0, 0.41, True),
-        # 6 mid-crown outer billowing face-out clusters filling the wide shoulders of the oak
-        (68.0, 272.0, 16.0, 56.0, -15.0, 140.0, 126.0, 20.0, 13.0, 0.41, True),
-        (70.0, 280.0, 76.0, 54.0, 16.0, 140.0, 124.0, 20.0, 13.0, 0.40, False),
-        (68.0, 274.0, 136.0, 58.0, -14.0, 142.0, 126.0, 20.0, 13.0, 0.41, True),
-        (70.0, 284.0, 196.0, 55.0, 15.0, 140.0, 124.0, 20.0, 13.0, 0.42, False),
-        (68.0, 270.0, 256.0, 57.0, -15.0, 142.0, 126.0, 20.0, 13.0, 0.40, True),
-        (70.0, 278.0, 316.0, 54.0, 14.0, 140.0, 124.0, 20.0, 13.0, 0.41, False),
-        # 4 inner crown cross-baffle cards bridging mid-crown seamlessly into the upper dome (zero gaps!)
-        (16.0, 322.0, 30.0, 74.0, 18.0, 146.0, 152.0, 18.0, 10.0, 0.41, False),
-        (16.0, 328.0, 120.0, 72.0, -18.0, 146.0, 152.0, 18.0, 10.0, 0.40, True),
-        (16.0, 320.0, 210.0, 75.0, 18.0, 146.0, 152.0, 18.0, 10.0, 0.41, False),
-        (16.0, 330.0, 300.0, 73.0, -18.0, 146.0, 152.0, 18.0, 10.0, 0.40, True),
-
-        # --- Tier 3: Upper rounded crown dome & oak crest (8 cards, seamless feathery oak dome to Z ~ 524u) ---
-        # 4 broad upper shoulder billowing lobes bridging Tier 2 into the upper crown (zero neck pinch)
-        (46.0, 368.0, 22.0, 44.0, 12.0, 148.0, 126.0, 22.0, 14.0, 0.40, False),
-        (46.0, 374.0, 112.0, 46.0, -12.0, 146.0, 124.0, 22.0, 14.0, 0.41, True),
-        (46.0, 366.0, 202.0, 43.0, 12.0, 148.0, 126.0, 22.0, 14.0, 0.40, False),
-        (46.0, 372.0, 292.0, 45.0, -12.0, 146.0, 124.0, 22.0, 14.0, 0.41, True),
-        # 4 soft feathered crown cap clusters peaking gently at Z~524u with airy leaf tips
-        (-22.0, 444.0, 65.0, 18.0, 14.0, 144.0, 132.0, 24.0, 16.0, 0.40, False),
-        (-22.0, 448.0, 155.0, 20.0, -14.0, 142.0, 130.0, 24.0, 16.0, 0.41, True),
-        (-22.0, 442.0, 245.0, 17.0, 14.0, 144.0, 132.0, 24.0, 16.0, 0.40, False),
-        (-22.0, 446.0, 335.0, 19.0, -14.0, 142.0, 130.0, 24.0, 16.0, 0.41, True),
-    ]
-
-    for r_anc, z_anc, az_deg, pitch_deg, roll_deg, w, ln, arch, cup, v_min, flip_u in canopy_cards:
-        az_rad = math.radians(az_deg)
-        anchor = (math.cos(az_rad) * r_anc, math.sin(az_rad) * r_anc, z_anc)
-        add_foliage_card(
-            bm_leaves,
-            uv_leaves,
-            anchor=anchor,
-            azimuth_deg=az_deg,
-            pitch_deg=pitch_deg,
-            roll_deg=roll_deg,
-            width=w,
-            length=ln,
-            arch=arch,
-            cup=cup,
-            cols=2,
-            rows=2,
-            u_min=0.02,
-            u_max=0.98,
-            v_min=v_min,
-            v_max=0.985,
-            flip_u=flip_u,
-            base_taper=0.78,
-        )
-
+    kit.add_lobe_crown(bm_leaves, uv_leaves, CROWN_CLUSTERS, n_total=72, card=124.0, uv_rect=LEAF_UV,
+                       seed=1.0, min_dir_z=-0.4, depth=0.8, bulge=18.0)
+    # inner crossed fill cards so gaps between lobes never show sky straight through the crown
+    for i in range(3):
+        az = math.radians(20.0 + i * 60.0)
+        n = Vector((math.cos(az), math.sin(az), 0.0))
+        kit.crown_card(bm_leaves, uv_leaves, Vector((0.0, 0.0, 345.0)), n, 250.0, 230.0, LEAF_UV, bulge=0.0)
     fol_obj = prop_lib._link_mesh_object("tree_large_foliage", bm_leaves, mat_leaves)
     prop_lib.apply_foliage_sway_weights(
         fol_obj,
-        z_min=135.0,
+        z_min=160.0,
         z_max=515.0,
         radius_min=18.0,
-        radius_max=175.0,
+        radius_max=190.0,
         power=1.4,
-        max_weight=0.95,
+        max_weight=0.6,
     )
 
     # ------------------------------------------------------------------
@@ -555,6 +500,7 @@ def build_lod0(
 def build_lod1(
     mat_trunk: bpy.types.Material,
     mat_leaves: bpy.types.Material,
+    mat_core: bpy.types.Material,
 ) -> None:
     """Build simplified LOD1 (~25% of LOD0 triangles, zero collision nodes)."""
     bm_trunk = bmesh.new()
@@ -607,53 +553,18 @@ def build_lod1(
 
     prop_lib._link_mesh_object("tree_large_trunk_lod1", bm_trunk, mat_trunk)
 
-    # 10 broad crossed/domed foliage cards matching LOD0 broad oak silhouette (~25% total tris)
+    # Same crown clusters with fewer, larger cards + the opaque core (dense rounded far crown).
     bm_leaves = bmesh.new()
     uv_leaves = bm_leaves.loops.layers.uv.verify()
-
-    lod1_cards = [
-        # 6 wide lower/mid sweeping oak canopy cards
-        (24.0, 232.0, 18.0, 26.0, 10.0, 162.0, 140.0, 28.0, 16.0, 0.40, False),
-        (24.0, 248.0, 78.0, 30.0, -10.0, 160.0, 138.0, 28.0, 16.0, 0.41, True),
-        (24.0, 236.0, 138.0, 25.0, 10.0, 162.0, 140.0, 28.0, 16.0, 0.40, False),
-        (24.0, 252.0, 198.0, 31.0, -10.0, 160.0, 138.0, 28.0, 16.0, 0.41, True),
-        (24.0, 230.0, 258.0, 26.0, 10.0, 162.0, 140.0, 28.0, 16.0, 0.40, False),
-        (24.0, 244.0, 318.0, 29.0, -10.0, 160.0, 138.0, 28.0, 16.0, 0.41, True),
-        # 4 soft feathered upper dome cards matching LOD0 rounded oak crown (~522u)
-        (-24.0, 440.0, 48.0, 18.0, 14.0, 158.0, 148.0, 26.0, 16.0, 0.40, False),
-        (-24.0, 444.0, 138.0, 20.0, -14.0, 156.0, 146.0, 26.0, 16.0, 0.41, True),
-        (-24.0, 438.0, 228.0, 17.0, 14.0, 158.0, 148.0, 26.0, 16.0, 0.40, False),
-        (-24.0, 442.0, 318.0, 19.0, -14.0, 156.0, 146.0, 26.0, 16.0, 0.41, True),
-    ]
-
-    for r_anc, z_anc, az_deg, pitch_deg, roll_deg, w, ln, arch, cup, v_min, flip_u in lod1_cards:
-        az_rad = math.radians(az_deg)
-        anchor = (math.cos(az_rad) * r_anc, math.sin(az_rad) * r_anc, z_anc)
-        add_foliage_card(
-            bm_leaves,
-            uv_leaves,
-            anchor=anchor,
-            azimuth_deg=az_deg,
-            pitch_deg=pitch_deg,
-            roll_deg=roll_deg,
-            width=w,
-            length=ln,
-            arch=arch,
-            cup=cup,
-            cols=2,
-            rows=2,
-            u_min=0.02,
-            u_max=0.98,
-            v_min=v_min,
-            v_max=0.985,
-            flip_u=flip_u,
-            base_taper=0.78,
-        )
-
+    kit.add_lobe_crown(bm_leaves, uv_leaves, CROWN_CLUSTERS, n_total=40, card=140.0, uv_rect=LEAF_UV,
+                       seed=2.0, min_dir_z=-0.4, depth=0.82, bulge=0.0, grid=1)
     prop_lib._link_mesh_object("tree_large_foliage_lod1", bm_leaves, mat_leaves)
+    core = kit.Acc("tree_large_core_lod1", mat_core, units_per_tile=96.0)
+    kit.add_core_ellipsoids(core, CROWN_CLUSTERS[:2], scale=0.55, seg=6, rings=4)
+    core.link()
 
 
-def _make_materials(preview_manifest: dict[str, dict]) -> tuple[bpy.types.Material, bpy.types.Material]:
+def _make_materials(preview_manifest: dict[str, dict]) -> tuple[bpy.types.Material, bpy.types.Material, bpy.types.Material]:
     mat_trunk = prop_lib.make_vfs_material(
         VFS_TRUNK,
         fallback_srgb=FALLBACK_TRUNK_SRGB,
@@ -672,7 +583,13 @@ def _make_materials(preview_manifest: dict[str, dict]) -> tuple[bpy.types.Materi
         double_sided=True,
         preview_manifest=preview_manifest,
     )
-    return mat_trunk, mat_leaves
+    mat_core = prop_lib.make_vfs_material(
+        VFS_CORE,
+        fallback_srgb=(0.123, 0.133, 0.045),
+        roughness=0.95,
+        preview_manifest=preview_manifest,
+    )
+    return mat_trunk, mat_leaves, mat_core
 
 
 def main() -> None:
@@ -681,8 +598,8 @@ def main() -> None:
 
     # --- Build LOD0 ---
     prop_lib.reset_scene()
-    mat_trunk, mat_leaves = _make_materials(preview_manifest)
-    build_lod0(mat_trunk, mat_leaves)
+    mat_trunk, mat_leaves, mat_core = _make_materials(preview_manifest)
+    build_lod0(mat_trunk, mat_leaves, mat_core)
 
     # Prevent transparent ray-depth black spots across overlapping alpha foliage cards
     bpy.context.scene.cycles.transparent_max_bounces = 32
@@ -699,8 +616,8 @@ def main() -> None:
 
     # --- Build LOD1 ---
     prop_lib.reset_scene()
-    mat_trunk_l1, mat_leaves_l1 = _make_materials({})
-    build_lod1(mat_trunk_l1, mat_leaves_l1)
+    mat_trunk_l1, mat_leaves_l1, mat_core_l1 = _make_materials({})
+    build_lod1(mat_trunk_l1, mat_leaves_l1, mat_core_l1)
     prop_lib.export_glb(PROP_DIR / "tree_large_lod1.glb", include_collision=False)
 
 

@@ -9,7 +9,7 @@ has_lod1 = true
 # Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
 dimensions_et = [624.0, 432.0, 465.0]
 forward_axis = "-Y"
-description = "Authentic WWII 2-storey enterable European stone-and-timber farmhouse matching Kesselfeld and Hollow Farm in Iron Valley: 576x384u rubble stone masonry body with sunk dressed stone plinth, corner stone quoins, horizontal timber belt beam, framed windows with stone sills and timber lintels, two front and one rear recessed doorways, 36-degree pitched clay tile gable roof with protruding timber eaves and exposed rafter tails, offset stone chimney, and interior plank floors with walkable wooden staircase."
+description = "Authentic WWII 2-storey enterable European stone-and-timber farmhouse matching Kesselfeld and Hollow Farm in Iron Valley: 576x384u body with a rubble-stone ground storey, cream-plaster Fachwerk upper storey, sunk dressed stone plinth, ground-storey corner quoins, interior partitions (parlour, stair hall, kitchen with hearth; three front bedrooms, landing and rear room upstairs), horizontal timber belt beam, framed windows with stone sills and timber lintels, two front and one rear recessed doorways, 36-degree pitched red clay-tile gable roof with protruding timber eaves and exposed rafter tails, offset stone chimney, and interior plank floors with walkable wooden staircase."
 
 [reference]
 backend = "image-generator"
@@ -32,11 +32,21 @@ roughness = 0.90
 metallic = 0.0
 
 [[material]]
-slot = "roof_tile"
+slot = "plaster"
 source = "vfs"
-vfs_path = "textures/tobruk_roof_sd/tobruk_roof2"
-fallback_srgb = [0.2583, 0.2401, 0.2162]
-roughness = 0.86
+vfs_path = "textures/egypt_walls_sd/stucco02"
+fallback_srgb = [0.5579, 0.5082, 0.4503]
+roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "roof_tile"
+source = "original"
+name = "iv_clay_roof"
+albedo = "../_shared/textures/clay_roof_albedo.jpg"
+normal = "../_shared/textures/clay_roof_n.jpg"
+license = "CC0-1.0"
+roughness = 0.82
 metallic = 0.0
 
 [[material]]
