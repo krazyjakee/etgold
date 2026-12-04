@@ -103,21 +103,15 @@ impl NativeVehicleGameHost {
         }
     }
 
-    /// Link the solid boxes of standing objectives; unlink the others.
+    /// Link the solid boxes of every objective's current state (built structure, unbuilt
+    /// construction site or wreck; never the blueprint); unlink the others.
     fn sync_objective_colliders(&mut self, engine: &mut dyn GameEngineBridge) {
         for num in self.objective_host.linked.drain(..) {
             engine.unlink_entity(num);
         }
         for o in self.objectives.objectives() {
-            if !o.is_built() {
-                continue;
-            }
-            for (i, &num) in o.collider_entities.iter().enumerate() {
-                let (Some(&(mins, maxs)), Some((abs_mins, abs_maxs))) =
-                    (o.def.solid_boxes.get(i), o.def.box_world_aabb(i))
-                else {
-                    continue;
-                };
+            for (&num, &(mins, maxs)) in o.collider_entities.iter().zip(o.active_boxes()) {
+                let (abs_mins, abs_maxs) = o.def.box_world_aabb((mins, maxs));
                 let mut linked = LinkedEntity {
                     entity_num: num,
                     origin: o.def.origin,
