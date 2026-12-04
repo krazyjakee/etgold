@@ -1,15 +1,21 @@
 //! `CG_ScanForCrosshairEntity`: the player, vehicle or constructible under the crosshair.
+//!
+//! On ETGold Worlds (`.egw`) the trace reaches across the whole world (#173) and Native
+//! drivable vehicles (`ET_VEHICLE`) report their display name and hull health (#175).
 
 use bevy::prelude::*;
 use etgold_cgame::bg_public::PW_OPS_DISGUISED;
 use etgold_cgame::{
-    CGameModule, CGameRenderEvent, CGameState, EF_TAGCONNECT, InterpolatedEntity, MAX_CLIENTS,
-    PlayerClass as CgClass, SkillCategory, Team as CgTeam,
+    CGameModule, CGameRenderEvent, CGameState, EF_TAGCONNECT, ET_VEHICLE, InterpolatedEntity,
+    MAX_CLIENTS, PlayerClass as CgClass, SkillCategory, Team as CgTeam,
 };
-use etgold_net::{NATIVE_MAX_CLIENTS, PlayerState, Snapshot};
+use etgold_net::{
+    NATIVE_MAX_CLIENTS, PlayerState, Snapshot, VehicleNetState, decode_entity_vehicle_def_id,
+    decode_player_vehicle_seat,
+};
 use etgold_physics::contents::{CONTENTS_BODY, CONTENTS_ITEM, CONTENTS_SOLID};
 use etgold_physics::{
-    ClipMap, CompositeWorld, DynamicEntityCollider, ENTITYNUM_WORLD, angle_vectors,
+    ClipMap, CompositeWorld, DynamicEntityCollider, ENTITYNUM_WORLD, VehicleDefId, angle_vectors,
 };
 
 use super::{ET_CONSTRUCTIBLE_MARKER, ET_MOVER, ET_PLAYER, VIEWLOCK_MEDIC, ui_class, ui_team};
@@ -19,8 +25,54 @@ use crate::ui::{HudViewModel, PlayerClass, Team};
 
 /// `CG_ScanForCrosshairEntity` trace length.
 const CROSSHAIR_RANGE: f32 = 8192.0;
+/// Upper bound of the crosshair trace on an ETGold World (`.egw`): the diagonal of the
+/// recommended `±40 000`-unit precision band, rounded up.
+const NATIVE_CROSSHAIR_RANGE_MAX: f32 = 131_072.0;
 /// Crosshair-target re-trace period (~30 Hz) instead of every render frame.
 pub(super) const CROSSHAIR_SCAN_INTERVAL_MS: i32 = 33;
+
+/// Crosshair trace length: stock `8192` units on BSP maps; on an ETGold World (`.egw`, tens of
+/// thousands of units across) the world diagonal, so a teammate or vehicle in view reads at any
+/// range instead of vanishing past ~250 m.
+fn crosshair_range(clipmap: Option<&ClipMap>) -> f32 {
+    let Some(clip) = clipmap.filter(|c| c.egw_world().is_some()) else {
+        return CROSSHAIR_RANGE;
+    };
+    let diagonal = clip
+        .model_bounds(0)
+        .map_or(f32::NAN, |(mins, maxs)| (maxs - mins).length());
+    if diagonal.is_finite() {
+        diagonal.clamp(CROSSHAIR_RANGE, NATIVE_CROSSHAIR_RANGE_MAX)
+    } else {
+        NATIVE_CROSSHAIR_RANGE_MAX
+    }
+}
+
+/// Native drivable vehicle (`ET_VEHICLE`) under the crosshair, friend or foe: the definition's
+/// display name and the networked hull health / max health (`density` / `origin2[0]`).
+fn crosshair_vehicle_target(
+    state: &CGameState,
+    ent: &InterpolatedEntity,
+) -> Option<CrosshairTarget> {
+    let net = VehicleNetState::from_entity_state(&ent.state)?;
+    let spec = decode_entity_vehicle_def_id(&ent.state)
+        .and_then(|id| state.vehicle_defs.get_spec(VehicleDefId(id)));
+    let name = spec
+        .map(|s| s.display_name.as_str())
+        .filter(|n| !n.is_empty())?;
+    let spec_max_health = spec.map_or(0, |s| s.max_health);
+    let max_health = net.max_health.max(spec_max_health).max(1);
+    Some(CrosshairTarget {
+        client_num: ent.number,
+        name: name.to_owned(),
+        health: net.health.clamp(0, max_health),
+        max_health,
+        class: PlayerClass::Soldier,
+        rank: 0,
+        team: Team::Spectator,
+        is_player: false,
+    })
+}
 
 /// Rendered camera pose extracted from `CGameRenderEvent::CameraUpdate` (`cg.refdef`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -151,8 +203,9 @@ fn crosshair_player_target(
 ///
 /// Closed doors and solid movers occlude players behind them; named `ET_MOVER` vehicles
 /// (`effect1_time != 0`) report their `CS_SCRIPT_MOVER_NAMES` display name and `dl_intensity`
-/// health (`0..=255`), and named `ET_CONSTRUCTIBLE_MARKER` entities report their
-/// `CS_CONSTRUCTION_NAMES` display name.
+/// health (`0..=255`), Native `ET_VEHICLE` vehicles their definition display name and hull
+/// health, and named `ET_CONSTRUCTIBLE_MARKER` entities report their `CS_CONSTRUCTION_NAMES`
+/// display name.
 #[must_use]
 pub fn scan_crosshair_target(
     hud_team: Team,
@@ -172,7 +225,7 @@ pub fn scan_crosshair_target(
         return None;
     }
     let (forward, _, _) = angle_vectors(view.angles_deg);
-    let end = view.origin + forward * CROSSHAIR_RANGE;
+    let end = view.origin + forward * crosshair_range(clipmap);
     let empty = ClipMap::empty();
     let world = CompositeWorld {
         clipmap: clipmap.unwrap_or(&empty),
@@ -222,6 +275,12 @@ pub fn scan_crosshair_target(
                 is_player: false,
             })
         }
+        ET_VEHICLE => {
+            if spectator && !shoutcaster {
+                return None;
+            }
+            crosshair_vehicle_target(state, ent)
+        }
         ET_CONSTRUCTIBLE_MARKER => {
             if spectator {
                 return None;
@@ -259,6 +318,10 @@ pub(super) fn crosshair_target(
         snap.player_state.client_num,
         colliders,
     );
+    // A seated player's own hull would swallow every trace from a first-person seat.
+    if let Some(seat) = decode_player_vehicle_seat(&snap.player_state) {
+        colliders.retain(|c| c.entity_num() != seat.vehicle_entity_num);
+    }
     scan_crosshair_target(
         hud.team,
         &snap.player_state,
@@ -370,5 +433,70 @@ mod tests {
         assert_eq!(target.client_num, 75);
         assert_eq!(target.name, "^2NativeMate");
         assert!(target.is_player);
+    }
+
+    #[test]
+    fn crosshair_scan_reports_native_vehicle_name_and_hull_health() {
+        let state = CGameState::new();
+        let ps = PlayerState {
+            client_num: 2,
+            ..PlayerState::default()
+        };
+        let view = CrosshairView {
+            origin: glam::Vec3::new(0.0, 0.0, 40.0),
+            angles_deg: glam::Vec3::ZERO,
+            third_person: false,
+        };
+        // An enemy tank (definition 0, wire `modelindex` 1) at 240 / 600 hull health.
+        let origin = glam::Vec3::new(600.0, 0.0, 0.0);
+        let tank = InterpolatedEntity {
+            number: 300,
+            e_type: ET_VEHICLE,
+            e_flags: 0,
+            origin,
+            angles: glam::Vec3::ZERO,
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 1,
+            weapon: 0,
+            client_num: 0,
+            team_num: 1,
+            teleported: false,
+            state: EntityState {
+                number: 300,
+                e_type: ET_VEHICLE,
+                modelindex: 1,
+                team_num: 1,
+                density: 240,
+                origin2: glam::Vec3::new(600.0, 0.0, 1.0),
+                ..EntityState::default()
+            },
+        };
+        let hull = DynamicEntityCollider::OrientedBox {
+            entity_num: 300,
+            origin,
+            angles_deg: glam::Vec3::ZERO,
+            mins: glam::Vec3::new(-150.0, -80.0, 0.0),
+            maxs: glam::Vec3::new(150.0, 80.0, 100.0),
+            contents: CONTENTS_SOLID,
+        };
+        let spec = state
+            .vehicle_defs
+            .get_spec(VehicleDefId(0))
+            .expect("built-in tank");
+        let (ents, hulls) = ([tank], [hull]);
+        let scanned = scan_crosshair_target(Team::Allies, &ps, &state, view, None, &ents, &hulls);
+        let target = scanned.expect("enemy vehicle identified");
+        assert_eq!(target.client_num, 300);
+        assert_eq!(target.name, spec.display_name);
+        assert_eq!(target.health, 240);
+        assert_eq!(target.max_health, spec.max_health.max(600));
+        assert!(!target.is_player);
+    }
+
+    #[test]
+    fn crosshair_range_is_stock_without_an_etgold_world() {
+        assert_eq!(crosshair_range(None), CROSSHAIR_RANGE);
+        assert_eq!(crosshair_range(Some(&ClipMap::empty())), CROSSHAIR_RANGE);
     }
 }
