@@ -422,6 +422,8 @@ pub(in crate::vehicles) struct NativePlayer {
     pub anim: PlayerAnimator,
     /// `pain_debounce_time`: no `EV_PAIN` before this level time.
     pub pain_debounce_ms: i32,
+    /// `pmext.shoveTime`: last time this player shoved someone (500 ms cooldown).
+    pub shove_time_ms: i32,
     /// `clientMarkers` for hitscan antilag (`G_StoreClientPosition`).
     pub antilag: super::hitbox::PlayerAntilag,
     /// `airOutTime`: level time the breath runs out while under water (`P_WorldEffects`).
@@ -477,6 +479,7 @@ impl NativePlayer {
             died_at_ms: 0,
             anim: PlayerAnimator::default(),
             pain_debounce_ms: 0,
+            shove_time_ms: i32::MIN / 2,
             antilag: super::hitbox::PlayerAntilag::default(),
             air_out_ms: now.saturating_add(HOLDBREATHTIME),
             drown_damage: super::host::UNDERWATER_DAMAGE,

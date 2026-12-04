@@ -486,7 +486,9 @@ impl NativeVehicleGameHost {
 
         if activate_pressed {
             let world = engine.collision_world();
-            if self.mg42_activate(client_num, world) {
+            if self.try_shove(client_num, self.last_frame_time, world) {
+                // `Cmd_Activate2_f`: shoved the player under the crosshair.
+            } else if self.mg42_activate(client_num, world) {
                 // Mounted or dismounted a `misc_mg42` (S3).
             } else if self.player_seat(client_num).is_some() {
                 self.exit_vehicle(client_num, world);

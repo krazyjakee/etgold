@@ -13,6 +13,7 @@ mod player_solid;
 mod reinforce;
 /// Round flow: warmup, ready-up, timelimit, intermission and `nextmap` (#193).
 mod round;
+mod shove;
 /// `sc0`/`sc1`, `tinfo` and `entnfo` teammate HUD feeds (#189).
 mod team_feeds;
 mod weapons;
