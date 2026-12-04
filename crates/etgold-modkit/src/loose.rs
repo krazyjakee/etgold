@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use etgold_bsp::{
-    EgwManifest, MAX_EGW_BRUSHES, MAX_EGW_INLINE_MODELS, MAX_EGW_INSTANCES,
-    MAX_EGW_MANIFEST_BYTES, MAX_EGW_TERRITORIES, MAX_EGW_TILES,
+    EgwManifest, MAX_EGW_BRUSHES, MAX_EGW_INLINE_MODELS, MAX_EGW_INSTANCES, MAX_EGW_MANIFEST_BYTES,
+    MAX_EGW_TERRITORIES, MAX_EGW_TILES,
 };
 use etgold_models::{GlbLimits, GlbScene};
 use glam::Vec3;
