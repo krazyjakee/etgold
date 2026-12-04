@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::camera::visibility::NoAutoAabb;
 use bevy::ecs::system::SystemParam;
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
@@ -11,15 +12,18 @@ use bevy::light::{DirectionalLightShadowMap, NotShadowCaster};
 use bevy::pbr::Lightmap;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, Task};
+use bevy_seedling::context::SampleRate;
+use bevy_seedling::prelude::AudioSample;
 use etgold_cvar::CvarRegistry;
 use etgold_shader::ShaderLibrary;
 
 use super::prepare::PreparedBatch;
 use super::{
-    FoliageBatch, InlineBrushModel, LoadMapRequest, LoadedMapAssets, MapLoadJob, MapVfsResource,
-    MergedSunShadowSource, PreparedMap, PvsCullByLayers, StagedImages, SubmodelMeshPart,
-    SunShadowCasterBatch, SunShadowCasterMeta, TextureCache, all_scene_layers,
+    FoliageBatch, InlineBrushModel, LoadMapRequest, LoadedMapAssets, MapLoadJob, MapPrecacheLists,
+    MapVfsResource, MergedSunShadowSource, PreparedMap, PvsCullByLayers, StagedImages,
+    SubmodelMeshPart, SunShadowCasterBatch, SunShadowCasterMeta, TextureCache, all_scene_layers,
     build_shader_material, prepare_map, spawn_inline_model_part, sun_shadow_caster_layers,
+    vfs_content_signature,
 };
 use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::render::characters::CharacterCache;
@@ -37,6 +41,17 @@ use crate::render::visual_lab::{VisualLabConfig, VisualLabRuntimeAssets};
 use crate::render::weapons::WeaponAssetCache;
 use crate::ui::CvarStore;
 use crate::ui::video::VidRestartEvent;
+
+/// Optional audio resources updated at map commit with background-precached `CS_SOUNDS` and
+/// `.sps` ambient sounds (#111).
+#[derive(SystemParam)]
+pub struct MapAudioPrecacheParams<'w> {
+    pub sound_cache: Option<ResMut<'w, crate::audio::SoundCache>>,
+    pub audio_samples: Option<ResMut<'w, Assets<AudioSample>>>,
+    pub sample_rate: Option<Res<'w, SampleRate>>,
+    pub embedded_assets: Option<Res<'w, EmbeddedAssetRegistry>>,
+    pub asset_server: Option<Res<'w, AssetServer>>,
+}
 
 /// Bundled ECS parameters for [`handle_load_map_requests_system`].
 #[derive(SystemParam)]
@@ -72,6 +87,8 @@ pub struct MapLoaderParams<'w, 's> {
     pub hardware_profile: Option<Res<'w, HardwareProfileState>>,
     pub compressed_formats: Option<Res<'w, CompressedImageFormatSupport>>,
     pub clock: Option<Res<'w, crate::render::PresentationClock>>,
+    pub cvars: Option<Res<'w, CvarStore>>,
+    pub audio_precache: MapAudioPrecacheParams<'w>,
 }
 
 /// Applies latched texture and lightmap cvars (`r_picmip`, `r_mapOverBrightBits`,
@@ -488,6 +505,27 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
         weapons.sync_vfs(&vfs);
     }
 
+    let precache = params
+        .session
+        .as_deref()
+        .map(|s| MapPrecacheLists::from_cgame_state(&s.cgame.state))
+        .unwrap_or_default();
+    let vfs_sig = vfs_content_signature(&vfs);
+    let (cached_gamemodels, cached_glb_overrides) =
+        if params.loaded_map.prefetched_models_vfs_sig == vfs_sig {
+            (
+                params.loaded_map.prefetched_gamemodels.clone(),
+                params.loaded_map.prefetched_glb_overrides.clone(),
+            )
+        } else {
+            (HashMap::new(), HashMap::new())
+        };
+    let model_overrides = params
+        .cvars
+        .as_deref()
+        .and_then(|c| c.0.get_i32("cl_modelOverrides"))
+        .is_none_or(|v| v != 0);
+
     let job = MapLoadJob {
         map_name: map_name.to_owned(),
         vfs,
@@ -511,6 +549,10 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
             .weapons
             .as_deref()
             .map(WeaponAssetCache::staging_copy),
+        precache,
+        cached_gamemodels,
+        cached_glb_overrides,
+        model_overrides,
     };
     params.map_load.map_name = Some(map_name.to_owned());
     if let Some(pool) = AsyncComputeTaskPool::try_get() {
@@ -555,6 +597,9 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         characters,
         weapons,
         prefetched_gamemodels,
+        prefetched_glb_overrides,
+        prefetched_models_vfs_sig,
+        prefetched_sounds,
         script_initial_state,
         stream_bounds,
         egw,
@@ -588,6 +633,27 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
     }
     if let (Some(cache), Some(staged)) = (params.weapons.as_deref_mut(), weapons) {
         cache.absorb_staged(staged);
+    }
+    if let Some(sound_cache) = params.audio_precache.sound_cache.as_deref_mut() {
+        let installed = sound_cache.install_prefetched_for_vfs(
+            &vfs,
+            prefetched_sounds,
+            params.audio_precache.audio_samples.as_deref_mut(),
+            params
+                .audio_precache
+                .sample_rate
+                .as_deref()
+                .map(SampleRate::get),
+            params.audio_precache.embedded_assets.as_deref(),
+            params.audio_precache.asset_server.as_deref(),
+        );
+        if installed > 0 {
+            tracing::debug!(
+                map = %map_name,
+                installed,
+                "installed background-precached map sounds on commit"
+            );
+        }
     }
     params.shader_remaps.reset_map_materials();
 
@@ -866,6 +932,8 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
     loaded.foliage_instances = foliage_instances;
     loaded.sky_clusters = sky_clusters;
     loaded.prefetched_gamemodels = prefetched_gamemodels;
+    loaded.prefetched_glb_overrides = prefetched_glb_overrides;
+    loaded.prefetched_models_vfs_sig = prefetched_models_vfs_sig;
     loaded.script_initial_state = Some(script_initial_state);
     loaded.egw = egw;
 }

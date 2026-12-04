@@ -19,14 +19,12 @@ use crate::audio::buses::{
     AmbientSpatialPool, AudioBus, EffectsBusPool, EffectsSpatialPool, MusicBusPool, UiBusPool,
     VoiceBusPool, VoiceSpatialPool, linear_to_seedling_volume,
 };
-use crate::audio::cache::{
-    AudioVfs, SoundCache, normalize_sound_path_cow, read_sound_bytes, wav_vfs_path,
-};
+use crate::audio::cache::{AudioVfs, SoundCache, normalize_sound_path_cow};
 use crate::audio::channels::{
     ChannelSlots, ChannelSound, ChannelStart, SoundChannel, SoundFlags, et_spatial_node,
 };
 use crate::audio::reverb::{ListenerReverb, NoReverb};
-use crate::audio::stream::{StreamedWav, parse_wav_header};
+use crate::audio::stream::StreamedWav;
 
 /// Stops a sound entity if it still exists.
 pub(crate) fn despawn_sound(commands: &mut Commands, entity: Entity) {
@@ -93,17 +91,17 @@ impl SoundLoader<'_> {
         )
     }
 
-    /// `trap_S_GetSoundLength` in milliseconds for a PCM WAV: cached, else read from the VFS
-    /// header and cached.
+    /// `trap_S_GetSoundLength` in milliseconds for a PCM WAV: returns the cached duration when
+    /// known, else loads once through [`SoundCache`] so both its duration and shared `Arc<[u8]>`
+    /// bytes stay warm for playback (#111).
     pub fn duration_ms(&mut self, path: &str) -> Option<f64> {
-        if let Some(dur) = self.cache.duration_ms(path) {
-            return Some(dur);
-        }
-        let vfs = self.vfs.as_deref()?;
-        let bytes = read_sound_bytes(&vfs.0, &wav_vfs_path(path)?).ok()?;
-        let dur = parse_wav_header(&bytes)?.duration_ms();
-        self.cache.insert_duration_ms(path, dur);
-        Some(dur)
+        let rate = self.rate();
+        self.cache.probe_or_load_duration_ms(
+            path,
+            self.vfs.as_deref().map(|v| v.0.as_ref()),
+            self.assets.as_deref_mut(),
+            rate,
+        )
     }
 
     /// Records a PCM WAV duration in milliseconds in the underlying [`SoundCache`].

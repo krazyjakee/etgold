@@ -9,8 +9,11 @@ mod ui_audio;
 use std::sync::Arc;
 
 use bevy::asset::io::embedded::EmbeddedAssetRegistry;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy_seedling::prelude::{SamplePlayer, SamplePriority, SpatialListener3D};
+use bevy::tasks::{AsyncComputeTaskPool, Task};
+use bevy_seedling::context::SampleRate;
+use bevy_seedling::prelude::{AudioSample, SamplePlayer, SamplePriority, SpatialListener3D};
 use etgold_cgame::{Team, VoiceChatMode};
 
 use energy_tap::AudioEnergyTap;
@@ -22,7 +25,10 @@ pub use ui_audio::{
 
 use crate::audio::announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerInput, AnnouncerState};
 use crate::audio::buses::{AudioBus, spatial_sample_priority};
-use crate::audio::cache::{AudioVfs, SoundCache};
+use crate::audio::cache::{
+    AudioVfs, PrefetchedSounds, SoundCache, collect_map_precache_sound_paths,
+    prefetch_sounds_from_vfs,
+};
 use crate::audio::channels::{LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags};
 use crate::audio::playback::{
     BufferedSoundScripts, ChannelRequest, ChannelSounds, PlaySoundEvent, SoundLoader,
@@ -45,7 +51,7 @@ use crate::bridge::net_loop::raw_map_name;
 use crate::cmd::LocalCommandEvent;
 use crate::input::ConsoleCommandEvent;
 use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
-use crate::render::{LoadMapRequest, LoadedMapAssets};
+use crate::render::{LoadMapRequest, LoadedMapAssets, MapLoadState};
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::{ChatChannel, ChatEntry, CvarStore, HudViewModel};
 
@@ -67,8 +73,22 @@ pub fn clear_sound_cache_on_vfs_change(
     if let Some(vfs) = vfs
         && vfs.is_changed()
     {
-        cache.clear_with_embedded(embedded.as_deref());
+        cache.on_vfs_changed(&vfs.0, embedded.as_deref());
     }
+}
+
+/// Optional resources used by [`load_map_audio_scripts`] to precache `CS_SOUNDS` and `.sps`
+/// speaker sounds off the main thread when the BSP map loader is not already handling the map
+/// load (#111).
+#[derive(SystemParam)]
+pub struct SoundPrecacheParams<'w> {
+    session: Option<Res<'w, ClientGameSession>>,
+    cache: Option<ResMut<'w, SoundCache>>,
+    audio_samples: Option<ResMut<'w, Assets<AudioSample>>>,
+    sample_rate: Option<Res<'w, SampleRate>>,
+    embedded: Option<Res<'w, EmbeddedAssetRegistry>>,
+    asset_server: Option<Res<'w, AssetServer>>,
+    map_load: Option<Res<'w, MapLoadState>>,
 }
 
 /// Loads the team `.voice` lists whenever the VFS is (re)mounted.
@@ -80,7 +100,8 @@ pub fn load_voice_lists(vfs: Option<Res<AudioVfs>>, mut lists: ResMut<VoiceChatL
     }
 }
 
-/// Map load: `.sounds` scripts and `.sps` speakers (`CG_SoundInit`, `BG_LoadSpeakerScript`).
+/// Map load: `.sounds` scripts and `.sps` speakers (`CG_SoundInit`, `BG_LoadSpeakerScript`), plus
+/// background sound precaching when not already owned by an active BSP map load (#111).
 #[allow(clippy::too_many_arguments)]
 pub fn load_map_audio_scripts(
     mut commands: Commands,
@@ -89,9 +110,31 @@ pub fn load_map_audio_scripts(
     vfs: Option<Res<AudioVfs>>,
     mut scripts: ResMut<SoundScripts>,
     mut speakers: ResMut<ScriptSpeakers>,
+    mut precache: SoundPrecacheParams<'_>,
+    mut precache_task: Local<Option<Task<PrefetchedSounds>>>,
 ) {
+    if let Some(task) = precache_task.as_mut()
+        && let Some(prefetched) = bevy::tasks::futures::check_ready(task)
+    {
+        *precache_task = None;
+        if let Some(cache) = precache.cache.as_deref_mut() {
+            let installed = cache.install_prefetched(
+                prefetched,
+                precache.audio_samples.as_deref_mut(),
+                precache.sample_rate.as_deref().map(SampleRate::get),
+                precache.embedded.as_deref(),
+                precache.asset_server.as_deref(),
+            );
+            if installed > 0 {
+                tracing::debug!(installed, "installed background-precached map sounds");
+            }
+        }
+    }
+
+    let mut had_map_request = false;
     let mut map = None;
     for req in map_requests.read() {
+        had_map_request = true;
         map = Some(raw_map_name(&req.map_name));
     }
     for req in speaker_loads.read() {
@@ -116,6 +159,57 @@ pub fn load_map_audio_scripts(
             Err(err) => tracing::warn!(%path, %err, "invalid speaker script"),
         },
         Err(_) => tracing::debug!(%path, "no speaker script for map"),
+    }
+
+    // When `MapLoadState` is present, `bsp_loader::prepare_map` already prefetches `CS_SOUNDS`
+    // and `.sps` speakers off-thread during the loading screen; avoid duplicate VFS work.
+    if had_map_request && precache.map_load.is_some() {
+        *precache_task = None;
+        return;
+    }
+    if precache.cache.is_none() {
+        return;
+    }
+    let cs_sounds: Vec<String> = if had_map_request {
+        precache
+            .session
+            .as_deref()
+            .map(|s| {
+                s.cgame
+                    .state
+                    .sounds
+                    .iter()
+                    .skip(1)
+                    .flatten()
+                    .map(|p| p.trim())
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let paths = collect_map_precache_sound_paths(&vfs.0, &map, &cs_sounds, Some(&scripts));
+    if paths.is_empty() {
+        *precache_task = None;
+        return;
+    }
+    if let Some(pool) = AsyncComputeTaskPool::try_get() {
+        let vfs_arc = Arc::clone(&vfs.0);
+        *precache_task =
+            Some(pool.spawn(async move { prefetch_sounds_from_vfs(&vfs_arc, &paths) }));
+    } else {
+        let prefetched = prefetch_sounds_from_vfs(&vfs.0, &paths);
+        if let Some(cache) = precache.cache.as_deref_mut() {
+            cache.install_prefetched(
+                prefetched,
+                precache.audio_samples.as_deref_mut(),
+                precache.sample_rate.as_deref().map(SampleRate::get),
+                precache.embedded.as_deref(),
+                precache.asset_server.as_deref(),
+            );
+        }
     }
 }
 
