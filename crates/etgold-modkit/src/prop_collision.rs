@@ -19,6 +19,10 @@
 //!   `col_snow_*`, `col_roof_*`, `col_rubble_*`, `col_ladder_*` (climbable) and `col_slick_*`.
 //!   All faces also carry `SURF_NODRAW`: the brushes are invisible collision hulls.
 //!
+//! * **Stock `.md3` / `.mdc` models** (#138) cannot carry `col_*` nodes: register a
+//!   collision-only `.glb` (just `col_*` nodes) under the stock model's VFS path in
+//!   `model_sources`. It is only read at compile time and need not be packaged.
+//!
 //! Each piece is transformed by the instance `origin`, `angles_deg` (`[pitch, yaw, roll]`, id
 //! Tech 3 `AngleVectors` convention, model `+X` forward / `+Y` left / `+Z` up) and uniform
 //! `scale`, gets `CONTENTS_SOLID`, outward face planes and axial bevel planes (q3map

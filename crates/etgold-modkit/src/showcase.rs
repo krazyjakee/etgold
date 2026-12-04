@@ -72,7 +72,10 @@ const BRIDGE_STONE: (&str, &str) = (
     "textures/castle_wall/castle_c17",
     "textures/castle_wall/castle_c17",
 );
-const FIELD_WALL: (&str, &str) = ("textures/town_wall/town_c38a", "textures/town_wall/town_c38a");
+const FIELD_WALL: (&str, &str) = (
+    "textures/town_wall/town_c38a",
+    "textures/town_wall/town_c38a",
+);
 const REVETMENT: (&str, &str) = (
     "textures/miltary_wall/concrete_m01",
     "textures/miltary_wall/concrete_m01",
@@ -425,18 +428,16 @@ fn push_obb_brush(out: &mut String, center: Vec3, half: Vec3, yaw: f32, shaders:
 /// Texture-axis component with four decimals.
 fn fmt_axis(v: f32) -> String {
     let r = (v * 10_000.0).round() / 10_000.0;
-    if r == 0.0 { "0".to_owned() } else { format!("{r}") }
+    if r == 0.0 {
+        "0".to_owned()
+    } else {
+        format!("{r}")
+    }
 }
 
 /// Wall brush standing on the terrain: bottom sunk below the lowest sample, top `height` above
 /// the mean ground.
-fn push_ground_wall(
-    t: &Terrain,
-    out: &mut String,
-    obb: &Obb,
-    height: f32,
-    shaders: (&str, &str),
-) {
+fn push_ground_wall(t: &Terrain, out: &mut String, obb: &Obb, height: f32, shaders: (&str, &str)) {
     let samples = obb.samples();
     let lo = samples
         .iter()
