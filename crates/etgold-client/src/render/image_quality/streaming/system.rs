@@ -29,9 +29,17 @@ fn build_streamed_pbr_rgba_image(
     finish_streamed_image(image, quality, false)
 }
 
+fn sidecar_kind_to_cache_kind(kind: SidecarMapKind) -> CachedTextureKind {
+    match kind {
+        SidecarMapKind::Normal => CachedTextureKind::Normal,
+        SidecarMapKind::Orm => CachedTextureKind::Orm,
+        SidecarMapKind::SingleChannelR8 => CachedTextureKind::Height,
+    }
+}
+
 /// Decodes `vfs_path` (or a PBR sidecar [`StreamReloadSource`]) at `target_skip` mip levels for
 /// [`update_texture_streaming_system`] (runs off-thread on [`AsyncComputeTaskPool`] whenever
-/// available, #18, #120).
+/// available, #18, #112, #120). Uses the persistent processed-texture disk cache when configured.
 #[allow(clippy::too_many_arguments)]
 fn build_streamed_mip_image(
     vfs: Option<&etgold_vfs::Vfs>,
@@ -43,8 +51,112 @@ fn build_streamed_mip_image(
     mip_filter: MipFilterMode,
     compressed_dds: bool,
     target_skip: u32,
+    full_width: u32,
+    full_height: u32,
+    disk_cache_dir: Option<&std::path::Path>,
+    vfs_sig: u64,
+    sidecar_packs_sig: u64,
 ) -> Option<Image> {
     let picmip = flags.picmip_levels(&quality);
+    let promo_cache_key = disk_cache_dir.and_then(|_| {
+        let (kind, entry_path, source_checksum) = match reload_source {
+            Some(StreamReloadSource::SidecarFile { path, kind }) => (
+                sidecar_kind_to_cache_kind(*kind),
+                path.to_string_lossy().into_owned(),
+                hash_file_metadata_sig(path),
+            ),
+            Some(StreamReloadSource::SidecarPack {
+                base_key,
+                suffix,
+                kind,
+                ..
+            }) => (
+                sidecar_kind_to_cache_kind(*kind),
+                format!("{base_key}{suffix}"),
+                sidecar_packs_sig,
+            ),
+            Some(StreamReloadSource::VfsPbr {
+                vfs_path: pbr_path,
+                kind,
+            }) => (sidecar_kind_to_cache_kind(*kind), pbr_path.clone(), vfs_sig),
+            None => (CachedTextureKind::Diffuse, vfs_path.to_owned(), vfs_sig),
+        };
+        (source_checksum != 0).then_some(TextureDiskCacheKey {
+            source_checksum,
+            entry_path,
+            kind,
+            picmip,
+            mip_filter,
+            mipmaps: flags.mipmaps,
+            clamped,
+            base_dim: 0,
+            target_skip,
+            supports_bc: compressed_dds,
+            pbr_params_hash: 0,
+        })
+    });
+
+    if let (Some(cache_dir), Some(key)) = (disk_cache_dir, promo_cache_key.as_ref())
+        && let Some(cached) = load_cached_texture(cache_dir, key)
+    {
+        let sampler = quality.sampler_descriptor(clamped, cached.mip_level_count > 1);
+        return Some(cached.into_bevy_image(sampler));
+    }
+
+    let built = build_streamed_mip_image_uncached(
+        vfs,
+        vfs_path,
+        reload_source,
+        quality,
+        flags,
+        clamped,
+        mip_filter,
+        compressed_dds,
+        target_skip,
+        picmip,
+    )?;
+
+    if let (Some(cache_dir), Some(key), Some(data)) = (
+        disk_cache_dir,
+        promo_cache_key.as_ref(),
+        built.data.as_deref(),
+    ) {
+        let cache_flags = if compressed_dds {
+            CACHED_TEX_FLAG_COMPRESSED_DDS
+        } else {
+            0
+        };
+        let _ = save_cached_texture_slice(
+            cache_dir,
+            key,
+            built.texture_descriptor.format,
+            built.texture_descriptor.size.width,
+            built.texture_descriptor.size.height,
+            built.texture_descriptor.mip_level_count,
+            full_width.max(1),
+            full_height.max(1),
+            target_skip,
+            cache_flags,
+            data,
+        );
+    }
+
+    Some(built)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_streamed_mip_image_uncached(
+    vfs: Option<&etgold_vfs::Vfs>,
+    vfs_path: &str,
+    reload_source: Option<&StreamReloadSource>,
+    quality: TextureQuality,
+    flags: TextureLoadFlags,
+    clamped: bool,
+    mip_filter: MipFilterMode,
+    compressed_dds: bool,
+    target_skip: u32,
+    picmip: u32,
+) -> Option<Image> {
     match reload_source {
         Some(StreamReloadSource::SidecarFile { path, kind }) => {
             let meta = std::fs::metadata(path).ok()?;
@@ -289,7 +401,7 @@ pub fn update_texture_streaming_system(
             let alive = images.get(&entry.handle).is_some();
             if !alive {
                 if let Some(ref tail) = entry.demoted_tail {
-                    removed_tail_bytes = removed_tail_bytes.saturating_add(tail.data.len());
+                    removed_tail_bytes = removed_tail_bytes.saturating_add(tail.memory_bytes());
                 }
                 reload_sources.remove(id);
                 cell_pvs_cache.remove(id);
@@ -354,6 +466,20 @@ pub fn update_texture_streaming_system(
         );
         if !actions.is_empty() {
             let vfs = vfs_res.as_deref().map(|r| Arc::clone(&r.vfs));
+            let disk_cache_dir = texture_cache
+                .as_deref()
+                .and_then(|c| c.disk_cache_dir().map(PathBuf::from))
+                .or_else(|| {
+                    vfs.as_deref()
+                        .and_then(|v| texture_disk_cache_dir(&v.config().home_path))
+                });
+            let vfs_sig = texture_cache
+                .as_deref()
+                .and_then(|c| vfs.as_deref().map(|v| c.effective_vfs_sig(v)))
+                .unwrap_or(0);
+            let sidecar_packs_sig = texture_cache
+                .as_deref()
+                .map_or(0, TextureCache::sidecar_packs_hash);
             for action in actions {
                 let (StreamAction::Demote {
                     asset_id,
@@ -364,14 +490,16 @@ pub fn update_texture_streaming_system(
                     target_skip,
                 }) = action;
                 if matches!(action, StreamAction::Demote { .. }) {
-                    // Fast zero-I/O path when we hold the compact reduced base-mip tail.
+                    // Fast zero-decode path when we hold a shared or disk-cached base-mip tail.
                     let fast_img = streaming.entries.get(&asset_id).and_then(|entry| {
                         let tail = entry.demoted_tail.as_ref()?;
-                        (tail.mip_skip == target_skip).then(|| {
-                            let sampler =
-                                quality.sampler_descriptor(entry.clamped, tail.mip_level_count > 1);
-                            (entry.handle.clone(), tail.to_bevy_image(sampler))
-                        })
+                        if tail.mip_skip != target_skip {
+                            return None;
+                        }
+                        let sampler =
+                            quality.sampler_descriptor(entry.clamped, tail.mip_level_count > 1);
+                        let img = tail.to_bevy_image(sampler)?;
+                        Some((entry.handle.clone(), img))
                     });
                     if let Some((handle, demoted_img)) = fast_img {
                         if let Some(mut slot) = images.get_mut(&handle) {
@@ -390,7 +518,7 @@ pub fn update_texture_streaming_system(
                 if needs_vfs && vfs.is_none() {
                     continue;
                 }
-                let (vfs_path, flags, clamped, mip_filter, compressed_dds) = {
+                let (vfs_path, flags, clamped, mip_filter, compressed_dds, full_w, full_h) = {
                     let Some(entry) = streaming.entries.get_mut(&asset_id) else {
                         continue;
                     };
@@ -401,9 +529,12 @@ pub fn update_texture_streaming_system(
                         entry.clamped,
                         entry.mip_filter,
                         entry.compressed_dds,
+                        entry.full_width,
+                        entry.full_height,
                     )
                 };
                 let vfs_clone = vfs.clone();
+                let cache_dir_clone = disk_cache_dir.clone();
                 let decode = move || {
                     build_streamed_mip_image(
                         vfs_clone.as_deref(),
@@ -415,6 +546,11 @@ pub fn update_texture_streaming_system(
                         mip_filter,
                         compressed_dds,
                         target_skip,
+                        full_w,
+                        full_h,
+                        cache_dir_clone.as_deref(),
+                        vfs_sig,
+                        sidecar_packs_sig,
                     )
                 };
                 if let Some(pool) = AsyncComputeTaskPool::try_get() {

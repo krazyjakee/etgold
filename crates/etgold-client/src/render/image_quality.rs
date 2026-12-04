@@ -23,11 +23,21 @@ use crate::hardware_profile::HardwareTier;
 use crate::ui::CvarStore;
 
 mod dds;
+mod disk_cache;
 mod mips;
 mod normals;
 mod streaming;
 use dds::bc_block_bytes;
 pub use dds::{CompressedDdsImage, parse_compressed_dds, slice_uncompressed_mip_chain};
+pub use disk_cache::{
+    CACHED_TEX_FLAG_COMPRESSED_DDS, CACHED_TEX_FLAG_COSMETIC_SIDECAR, CACHED_TEX_FLAG_HAS_ALPHA,
+    CACHED_TEX_FLAG_HAS_AUTHORED_METALLIC, CACHED_TEX_FLAG_ORM_OCCLUSION, CachedTextureEntry,
+    CachedTextureKind, MAX_TEXTURE_CACHE_FILE_BYTES, TEXTURE_CACHE_FORMAT_VERSION,
+    TEXTURE_CACHE_MAGIC, TEXTURE_CACHE_SUBDIR, TextureDiskCacheKey, decode_cached_texture,
+    disk_cache_entry_exists, encode_cached_texture, hash_file_metadata_sig, hash_pbr_params,
+    load_cached_texture, load_cached_texture_at_path, save_cached_texture,
+    save_cached_texture_slice, texture_disk_cache_dir, texture_disk_cache_path,
+};
 pub(crate) use mips::mip_chain_total_bytes;
 pub use mips::{
     apply_picmip, build_texture_image, build_texture_image_from_raw,
@@ -43,7 +53,7 @@ pub use normals::{
 };
 pub use streaming::{
     PendingStreamRegistration, SidecarMapKind, StreamReloadSource, StreamSurfaceBound,
-    StreamedMipTail, TextureStreamingState, update_texture_streaming_system,
+    StreamedMipTail, StreamedMipTailData, TextureStreamingState, update_texture_streaming_system,
 };
 
 /// Stock `r_mapOverBrightBits` default.

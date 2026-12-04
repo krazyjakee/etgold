@@ -1,7 +1,7 @@
 //! Visual Lab PBR maps of [`TextureCache`]: drop-in / cosmetic sidecar (`_n`, `_r`, `_m`, `_orm`,
 //! `_ao`, `_h`; #14, #202) or procedural multi-scale normal, ORM and POM height maps (#15, #193),
-//! with BC5/BC7 `.dds` pass-through, lockstep HD sidecar streaming, Toksvig roughness folding, and
-//! `r_textureVramBudgetMb` VRAM accounting (#120).
+//! with BC5/BC7 `.dds` pass-through, lockstep HD sidecar streaming, Toksvig roughness folding,
+//! persistent disk caching, and `r_textureVramBudgetMb` VRAM accounting (#112, #120).
 
 use std::sync::Arc;
 
@@ -11,17 +11,21 @@ use bevy::render::render_resource::TextureFormat;
 use etgold_shader::{MaterialClass, normalize_shader_name};
 use etgold_vfs::Vfs;
 use image::RgbaImage;
+use sha2::{Digest, Sha256};
 
 use super::{CachedImage, CachedOptionalImage, CachedRoughness, TextureCache, image_vram_bytes};
 use crate::render::bsp_loader::{
     ImageSink, create_missing_texture_image, decode_rgba, read_vfs_texture_bytes,
 };
 use crate::render::image_quality::{
+    CACHED_TEX_FLAG_COMPRESSED_DDS, CACHED_TEX_FLAG_COSMETIC_SIDECAR,
+    CACHED_TEX_FLAG_HAS_AUTHORED_METALLIC, CACHED_TEX_FLAG_ORM_OCCLUSION, CachedTextureKind,
     CompressedDdsImage, MAX_TEXTURE_DIM, NormalMipLengths, PendingStreamRegistration,
-    SidecarMapKind, StreamReloadSource, StreamedMipTail, TextureLoadFlags,
+    SidecarMapKind, StreamReloadSource, StreamedMipTail, TextureDiskCacheKey, TextureLoadFlags,
     build_downsampled_normal_mip_image, build_downsampled_orm_mip_image,
-    build_downsampled_r8_mip_image, max_dim_cap_skips, parse_compressed_dds,
-    streaming_base_mip_skip,
+    build_downsampled_r8_mip_image, disk_cache_entry_exists, hash_file_metadata_sig,
+    hash_pbr_params, load_cached_texture, max_dim_cap_skips, parse_compressed_dds,
+    streaming_base_mip_skip, texture_disk_cache_path,
 };
 use crate::render::material::{
     MultiscaleLuma, Q3EnhancedMaterial, compose_metallic_roughness_sidecars,
@@ -47,6 +51,13 @@ struct UploadedPbr {
     vram_bytes: u64,
     stream_reg: Option<PendingStreamRegistration>,
     normal_lengths: Option<NormalMipLengths>,
+}
+
+struct DiskLoadedPbr {
+    handle: Handle<Image>,
+    vram_bytes: u64,
+    stream_reg: Option<PendingStreamRegistration>,
+    raw_flags: u32,
 }
 
 enum ResolvedSidecar {
@@ -113,6 +124,246 @@ impl TextureCache {
         } else {
             512
         }
+    }
+
+    fn pbr_source_checksum(&self, vfs: Option<&Vfs>, base_key: &str, suffixes: &[&str]) -> u64 {
+        let vfs_sig = match vfs {
+            Some(v) => self.effective_vfs_sig(v),
+            None => self.vfs_sig,
+        };
+        let mut hasher = Sha256::new();
+        hasher.update(b"ETGPBRSRC1");
+        hasher.update(vfs_sig.to_le_bytes());
+        hasher.update(self.sidecar_packs_hash().to_le_bytes());
+        if let Some(root) = self.sidecar_root.as_deref()
+            && is_safe_sidecar_base(base_key)
+        {
+            for &suffix in suffixes {
+                for ext in SIDECAR_IMAGE_EXTS {
+                    let full = root.join(format!("{base_key}{suffix}.{ext}"));
+                    let sig = hash_file_metadata_sig(&full);
+                    if sig != 0 {
+                        hasher.update(suffix.as_bytes());
+                        hasher.update(ext.as_bytes());
+                        hasher.update(sig.to_le_bytes());
+                        break;
+                    }
+                }
+            }
+        }
+        let digest = hasher.finalize();
+        u64::from_le_bytes([
+            digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+        ]) | 1
+    }
+
+    fn pbr_stream_base_dim(&self) -> u32 {
+        if self.streaming_enabled {
+            self.streaming_base_dim.max(256)
+        } else {
+            0
+        }
+    }
+
+    fn normal_disk_cache_key(
+        &self,
+        vfs: Option<&Vfs>,
+        base_key: &str,
+        material_class: MaterialClass,
+    ) -> TextureDiskCacheKey {
+        TextureDiskCacheKey {
+            source_checksum: self.pbr_source_checksum(vfs, base_key, &["_n"]),
+            entry_path: base_key.to_owned(),
+            kind: CachedTextureKind::Normal,
+            picmip: TextureLoadFlags::default().picmip_levels(&self.quality),
+            mip_filter: self.mip_filter,
+            mipmaps: true,
+            clamped: false,
+            base_dim: self.pbr_stream_base_dim(),
+            target_skip: 0,
+            supports_bc: self.supports_bc_compression,
+            pbr_params_hash: hash_pbr_params(
+                material_class as u8,
+                0,
+                0,
+                self.multiscale_normals,
+                self.procedural_pbr_max_dim(),
+                self.streaming_enabled,
+            ),
+        }
+    }
+
+    fn roughness_disk_cache_key(
+        &self,
+        vfs: Option<&Vfs>,
+        base_key: &str,
+        base_roughness: f32,
+        metallic: f32,
+        material_class: MaterialClass,
+    ) -> TextureDiskCacheKey {
+        let r_q = (base_roughness.clamp(0.0, 1.0) * 100.0).round() as u8;
+        let m_q = (metallic.clamp(0.0, 1.0) * 100.0).round() as u8;
+        TextureDiskCacheKey {
+            source_checksum: self.pbr_source_checksum(vfs, base_key, &["_orm", "_r", "_m"]),
+            entry_path: base_key.to_owned(),
+            kind: CachedTextureKind::Orm,
+            picmip: TextureLoadFlags::default().picmip_levels(&self.quality),
+            mip_filter: self.mip_filter,
+            mipmaps: true,
+            clamped: false,
+            base_dim: self.pbr_stream_base_dim(),
+            target_skip: 0,
+            supports_bc: self.supports_bc_compression,
+            pbr_params_hash: hash_pbr_params(
+                material_class as u8,
+                r_q,
+                m_q,
+                self.multiscale_normals,
+                self.procedural_pbr_max_dim(),
+                self.streaming_enabled,
+            ),
+        }
+    }
+
+    fn height_disk_cache_key(&self, vfs: Option<&Vfs>, base_key: &str) -> TextureDiskCacheKey {
+        TextureDiskCacheKey {
+            source_checksum: self.pbr_source_checksum(vfs, base_key, &["_h"]),
+            entry_path: base_key.to_owned(),
+            kind: CachedTextureKind::Height,
+            picmip: TextureLoadFlags::default().picmip_levels(&self.quality),
+            mip_filter: self.mip_filter,
+            mipmaps: true,
+            clamped: false,
+            base_dim: self.pbr_stream_base_dim(),
+            target_skip: 0,
+            supports_bc: self.supports_bc_compression,
+            pbr_params_hash: hash_pbr_params(
+                0,
+                0,
+                0,
+                self.multiscale_normals,
+                self.procedural_pbr_max_dim(),
+                self.streaming_enabled,
+            ),
+        }
+    }
+
+    fn occlusion_disk_cache_key(&self, base_key: &str) -> TextureDiskCacheKey {
+        TextureDiskCacheKey {
+            source_checksum: self.pbr_source_checksum(None, base_key, &["_ao", "_orm"]),
+            entry_path: base_key.to_owned(),
+            kind: CachedTextureKind::Occlusion,
+            picmip: TextureLoadFlags::default().picmip_levels(&self.quality),
+            mip_filter: self.mip_filter,
+            mipmaps: true,
+            clamped: false,
+            base_dim: self.pbr_stream_base_dim(),
+            target_skip: 0,
+            supports_bc: self.supports_bc_compression,
+            pbr_params_hash: hash_pbr_params(0, 0, 0, false, 0, self.streaming_enabled),
+        }
+    }
+
+    fn resolve_sidecar_reload_source_only(
+        &self,
+        base_key: &str,
+        suffix: &'static str,
+        kind: SidecarMapKind,
+        is_cosmetic_sidecar: bool,
+    ) -> StreamReloadSource {
+        if let Some(root) = self.sidecar_root.as_deref()
+            && is_safe_sidecar_base(base_key)
+        {
+            for ext in SIDECAR_IMAGE_EXTS {
+                let full = root.join(format!("{base_key}{suffix}.{ext}"));
+                if full.is_file() {
+                    return StreamReloadSource::SidecarFile { path: full, kind };
+                }
+            }
+        }
+        if is_cosmetic_sidecar && let Some(packs) = self.sidecar_packs.as_ref() {
+            return StreamReloadSource::SidecarPack {
+                packs: Arc::clone(packs),
+                base_key: base_key.to_owned(),
+                suffix,
+                kind,
+            };
+        }
+        StreamReloadSource::VfsPbr {
+            vfs_path: format!("{base_key}{suffix}"),
+            kind,
+        }
+    }
+
+    fn load_pbr_from_disk_cache<S: ImageSink + ?Sized>(
+        &mut self,
+        images: &mut S,
+        cache_key: &TextureDiskCacheKey,
+        base_key: &str,
+        suffix: &'static str,
+        kind: SidecarMapKind,
+    ) -> Option<DiskLoadedPbr> {
+        let cache_dir = self.disk_cache_dir.as_deref()?;
+        let cached = load_cached_texture(cache_dir, cache_key)?;
+        let raw_flags = cached.flags;
+        let base_skip = cached.mip_skip;
+        let full_w = cached.full_width;
+        let full_h = cached.full_height;
+        let w = cached.width;
+        let h = cached.height;
+        let mips = cached.mip_level_count;
+        let fmt = cached.format;
+        let compressed_dds = cached.compressed_dds();
+        let is_cosmetic = cached.is_cosmetic_sidecar();
+        let sampler = self.quality.sampler_descriptor(false, mips > 1);
+        let image = cached.into_bevy_image(sampler);
+        let vram_bytes = if base_skip > 0 && self.streaming_enabled {
+            0
+        } else {
+            image_vram_bytes(&image)
+        };
+        let handle = images.add_image(image);
+        let stream_reg = (base_skip > 0 && self.streaming_enabled).then(|| {
+            let tail = StreamedMipTail::from_disk_cache(
+                w,
+                h,
+                mips,
+                fmt,
+                base_skip,
+                texture_disk_cache_path(cache_dir, cache_key),
+                cache_key.digest_128(),
+            );
+            PendingStreamRegistration {
+                handle: handle.clone(),
+                vfs_path: format!("{base_key}{suffix}"),
+                normalized_key: base_key.to_owned(),
+                full_width: full_w,
+                full_height: full_h,
+                format: fmt,
+                clamped: false,
+                flags: TextureLoadFlags::default(),
+                mip_filter: self.mip_filter,
+                compressed_dds,
+                current_mip_skip: base_skip,
+                base_mip_skip: base_skip,
+                demoted_tail: Some(tail),
+                reload_source: Some(self.resolve_sidecar_reload_source_only(
+                    base_key,
+                    suffix,
+                    kind,
+                    is_cosmetic,
+                )),
+            }
+        });
+        if let Some(ref reg) = stream_reg {
+            self.pending_stream_entries.push(reg.clone());
+        }
+        Some(DiskLoadedPbr {
+            handle,
+            vram_bytes,
+            stream_reg,
+            raw_flags,
+        })
     }
 
     fn resolve_sidecar(&self, base_key: &str, suffix: &str) -> Option<RgbaImage> {
@@ -187,6 +438,7 @@ impl TextureCache {
         None
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn upload_compressed_pbr_dds<S: ImageSink + ?Sized>(
         &mut self,
         images: &mut S,
@@ -194,6 +446,8 @@ impl TextureCache {
         base_key: &str,
         vfs_path: &str,
         reload: StreamReloadSource,
+        cache_key: Option<&TextureDiskCacheKey>,
+        extra_cache_flags: u32,
     ) -> Option<UploadedPbr> {
         let flags = TextureLoadFlags::default();
         let picmip = flags.picmip_levels(&self.quality);
@@ -208,18 +462,15 @@ impl TextureCache {
         let sampler = self.quality.sampler_descriptor(false, has_mips);
         let image = dds.to_bevy_image(total_skip, sampler, RenderAssetUsages::RENDER_WORLD)?;
         let fmt = image.texture_descriptor.format;
-        let tail = if base_skip > 0 {
-            image.data.as_ref().map(|d| StreamedMipTail {
-                width: image.texture_descriptor.size.width,
-                height: image.texture_descriptor.size.height,
-                mip_level_count: image.texture_descriptor.mip_level_count,
-                format: fmt,
-                mip_skip: base_skip,
-                data: Arc::new(d.clone()),
-            })
-        } else {
-            None
-        };
+        let disk_tail = self.persist_image_to_disk_cache(
+            cache_key,
+            &image,
+            full_w,
+            full_h,
+            base_skip,
+            CACHED_TEX_FLAG_COMPRESSED_DDS | extra_cache_flags,
+        );
+        let tail = self.build_mip_tail(&image, base_skip, disk_tail);
         let vram_bytes = if base_skip > 0 {
             0
         } else {
@@ -263,6 +514,8 @@ impl TextureCache {
         vfs_path: &str,
         reload: StreamReloadSource,
         normal_lengths: Option<&NormalMipLengths>,
+        cache_key: Option<&TextureDiskCacheKey>,
+        extra_cache_flags: u32,
     ) -> UploadedPbr {
         let rgba = self.picmip(rgba);
         let (full_w, full_h, _) = max_dim_cap_skips(rgba.width(), rgba.height());
@@ -285,18 +538,15 @@ impl TextureCache {
         };
         let image = self.finish_image(img, false);
         let fmt = image.texture_descriptor.format;
-        let tail = if base_skip > 0 {
-            image.data.as_ref().map(|d| StreamedMipTail {
-                width: image.texture_descriptor.size.width,
-                height: image.texture_descriptor.size.height,
-                mip_level_count: image.texture_descriptor.mip_level_count,
-                format: fmt,
-                mip_skip: base_skip,
-                data: Arc::new(d.clone()),
-            })
-        } else {
-            None
-        };
+        let disk_tail = self.persist_image_to_disk_cache(
+            cache_key,
+            &image,
+            full_w,
+            full_h,
+            base_skip,
+            extra_cache_flags,
+        );
+        let tail = self.build_mip_tail(&image, base_skip, disk_tail);
         let vram_bytes = if base_skip > 0 {
             0
         } else {
@@ -339,11 +589,14 @@ impl TextureCache {
         base_key: &str,
         vfs_path: &str,
         normal_lengths: Option<&NormalMipLengths>,
+        cache_key: Option<&TextureDiskCacheKey>,
+        extra_cache_flags: u32,
     ) -> Option<UploadedPbr> {
+        let flags = CACHED_TEX_FLAG_COSMETIC_SIDECAR | extra_cache_flags;
         match sidecar {
-            ResolvedSidecar::CompressedDds { dds, reload } => {
-                self.upload_compressed_pbr_dds(images, &dds, base_key, vfs_path, reload)
-            }
+            ResolvedSidecar::CompressedDds { dds, reload } => self.upload_compressed_pbr_dds(
+                images, &dds, base_key, vfs_path, reload, cache_key, flags,
+            ),
             ResolvedSidecar::DecodedRgba { rgba, reload } => Some(self.upload_streamable_pbr_rgba(
                 images,
                 rgba,
@@ -352,6 +605,8 @@ impl TextureCache {
                 vfs_path,
                 reload,
                 normal_lengths,
+                cache_key,
+                flags,
             )),
         }
     }
@@ -459,15 +714,39 @@ impl TextureCache {
         let want_rough = Self::needs_procedural_orm(base_roughness, metallic)
             || self.sidecar_root.is_some()
             || self.sidecar_packs.is_some();
-        !self.normals.contains_key(&base_key)
-            || (want_rough
-                && !self.roughness.contains_key(&roughness_key(
-                    base_key.clone(),
+        let disk_dir = (self.vfs_sig != 0)
+            .then_some(self.disk_cache_dir.as_deref())
+            .flatten();
+
+        let has_normal = self.normals.contains_key(&base_key)
+            || disk_dir.is_some_and(|dir| {
+                let key = self.normal_disk_cache_key(None, &base_key, material_class);
+                disk_cache_entry_exists(dir, &key)
+            });
+        let has_rough = !want_rough
+            || self.roughness.contains_key(&roughness_key(
+                base_key.clone(),
+                base_roughness,
+                metallic,
+                material_class,
+            ))
+            || disk_dir.is_some_and(|dir| {
+                let key = self.roughness_disk_cache_key(
+                    None,
+                    &base_key,
                     base_roughness,
                     metallic,
                     material_class,
-                )))
-            || (want_height && !self.heights.contains_key(&base_key))
+                );
+                disk_cache_entry_exists(dir, &key)
+            });
+        let has_height = !want_height
+            || self.heights.contains_key(&base_key)
+            || disk_dir.is_some_and(|dir| {
+                let key = self.height_disk_cache_key(None, &base_key);
+                disk_cache_entry_exists(dir, &key)
+            });
+        !has_normal || !has_rough || !has_height
     }
 
     /// Matte dielectrics (`metallic <= 0.01 && base_roughness >= 0.55`) get no perceptible gain
@@ -508,6 +787,31 @@ impl TextureCache {
             return Some(handle);
         }
 
+        let normal_cache_key = self
+            .disk_cache_dir
+            .as_ref()
+            .map(|_| self.normal_disk_cache_key(Some(vfs), &base_key, material_class));
+        if let Some(ref key) = normal_cache_key
+            && let Some(loaded) =
+                self.load_pbr_from_disk_cache(images, key, &base_key, "_n", SidecarMapKind::Normal)
+        {
+            if (loaded.raw_flags & CACHED_TEX_FLAG_COSMETIC_SIDECAR) != 0 {
+                self.sidecar_hits += 1;
+            }
+            self.last_normal_lengths = None;
+            self.fixed_pbr_vram_bytes = self.fixed_pbr_vram_bytes.saturating_add(loaded.vram_bytes);
+            self.normals.insert(
+                base_key,
+                CachedImage {
+                    handle: loaded.handle.clone(),
+                    generation,
+                    vram_bytes: loaded.vram_bytes,
+                    stream_reg: loaded.stream_reg,
+                },
+            );
+            return Some(loaded.handle);
+        }
+
         // Prefer local Visual Lab cosmetic PBR sidecar (`<homepath>/etgold_pbr/<path>_n.*` or
         // cosmetic PBR `.pk3` packs, #202, #14), then VFS drop-in override `<path>_n.<ext>`,
         // then class-tuned multi-scale procedural.
@@ -523,6 +827,8 @@ impl TextureCache {
                 &base_key,
                 &override_base,
                 None,
+                normal_cache_key.as_ref(),
+                0,
             )?
         } else if self.supports_bc_compression
             && let Some((resolved, bytes)) = read_vfs_texture_bytes(vfs, &override_base)
@@ -537,6 +843,8 @@ impl TextureCache {
                     vfs_path: override_base.clone(),
                     kind: SidecarMapKind::Normal,
                 },
+                normal_cache_key.as_ref(),
+                0,
             )
         {
             up
@@ -552,6 +860,8 @@ impl TextureCache {
                     kind: SidecarMapKind::Normal,
                 },
                 None,
+                normal_cache_key.as_ref(),
+                0,
             )
         } else {
             let max_dim = self.procedural_pbr_max_dim();
@@ -568,7 +878,23 @@ impl TextureCache {
                 }
             };
             if self.multiscale_normals && want_height && !self.heights.contains_key(&base_key) {
-                let (h_handle, h_vram, h_reg) = if let Some(sidecar_h) = self
+                let height_cache_key = self
+                    .disk_cache_dir
+                    .as_ref()
+                    .map(|_| self.height_disk_cache_key(Some(vfs), &base_key));
+                let (h_handle, h_vram, h_reg) = if let Some(ref h_key) = height_cache_key
+                    && let Some(loaded) = self.load_pbr_from_disk_cache(
+                        images,
+                        h_key,
+                        &base_key,
+                        "_h",
+                        SidecarMapKind::SingleChannelR8,
+                    ) {
+                    if (loaded.raw_flags & CACHED_TEX_FLAG_COSMETIC_SIDECAR) != 0 {
+                        self.sidecar_hits += 1;
+                    }
+                    (loaded.handle, loaded.vram_bytes, loaded.stream_reg)
+                } else if let Some(sidecar_h) = self
                     .resolve_sidecar_with_source(&base_key, "_h", SidecarMapKind::SingleChannelR8)
                     && let Some(up) = self.upload_resolved_sidecar(
                         images,
@@ -577,11 +903,23 @@ impl TextureCache {
                         &base_key,
                         &format!("{base_key}_h"),
                         None,
+                        height_cache_key.as_ref(),
+                        0,
                     ) {
                     self.sidecar_hits += 1;
                     (up.handle, up.vram_bytes, up.stream_reg)
                 } else {
                     let height_img = self.with_mips(pyramid.height_map());
+                    let hw = height_img.texture_descriptor.size.width;
+                    let hh = height_img.texture_descriptor.size.height;
+                    let _ = self.persist_image_to_disk_cache(
+                        height_cache_key.as_ref(),
+                        &height_img,
+                        hw,
+                        hh,
+                        0,
+                        0,
+                    );
                     let vram = image_vram_bytes(&height_img);
                     (images.add_image(height_img), vram, None)
                 };
@@ -598,6 +936,9 @@ impl TextureCache {
             }
             let (w, h, raw) = pyramid.normal_rgba(material_class.normal_strength());
             let (img, lengths) = self.make_normal_image_with_lengths(w, h, raw);
+            let nw = img.texture_descriptor.size.width;
+            let nh = img.texture_descriptor.size.height;
+            let _ = self.persist_image_to_disk_cache(normal_cache_key.as_ref(), &img, nw, nh, 0, 0);
             let vram_bytes = image_vram_bytes(&img);
             UploadedPbr {
                 handle: images.add_image(img),
@@ -647,6 +988,36 @@ impl TextureCache {
             }
             return Some(handle);
         }
+
+        let height_cache_key = self
+            .disk_cache_dir
+            .as_ref()
+            .map(|_| self.height_disk_cache_key(Some(vfs), &base_key));
+        if let Some(ref key) = height_cache_key
+            && let Some(loaded) = self.load_pbr_from_disk_cache(
+                images,
+                key,
+                &base_key,
+                "_h",
+                SidecarMapKind::SingleChannelR8,
+            )
+        {
+            if (loaded.raw_flags & CACHED_TEX_FLAG_COSMETIC_SIDECAR) != 0 {
+                self.sidecar_hits += 1;
+            }
+            self.fixed_pbr_vram_bytes = self.fixed_pbr_vram_bytes.saturating_add(loaded.vram_bytes);
+            self.heights.insert(
+                base_key,
+                CachedImage {
+                    handle: loaded.handle.clone(),
+                    generation,
+                    vram_bytes: loaded.vram_bytes,
+                    stream_reg: loaded.stream_reg,
+                },
+            );
+            return Some(loaded.handle);
+        }
+
         if let Some(sidecar_h) =
             self.resolve_sidecar_with_source(&base_key, "_h", SidecarMapKind::SingleChannelR8)
             && let Some(up) = self.upload_resolved_sidecar(
@@ -656,6 +1027,8 @@ impl TextureCache {
                 &base_key,
                 &format!("{base_key}_h"),
                 None,
+                height_cache_key.as_ref(),
+                0,
             )
         {
             self.sidecar_hits += 1;
@@ -685,6 +1058,10 @@ impl TextureCache {
             }
         };
         let height_img = self.with_mips(pyramid.height_map());
+        let hw = height_img.texture_descriptor.size.width;
+        let hh = height_img.texture_descriptor.size.height;
+        let _ =
+            self.persist_image_to_disk_cache(height_cache_key.as_ref(), &height_img, hw, hh, 0, 0);
         let vram_bytes = image_vram_bytes(&height_img);
         let handle = images.add_image(height_img);
         self.fixed_pbr_vram_bytes = self.fixed_pbr_vram_bytes.saturating_add(vram_bytes);
@@ -742,6 +1119,41 @@ impl TextureCache {
             .take_if(|(key, _)| key == &base_key)
             .map(|(_, lengths)| lengths);
 
+        let orm_cache_key = self.disk_cache_dir.as_ref().map(|_| {
+            self.roughness_disk_cache_key(
+                Some(vfs),
+                &base_key,
+                base_roughness,
+                metallic,
+                material_class,
+            )
+        });
+        if let Some(ref key) = orm_cache_key
+            && let Some(loaded) =
+                self.load_pbr_from_disk_cache(images, key, &base_key, "_orm", SidecarMapKind::Orm)
+        {
+            if (loaded.raw_flags & CACHED_TEX_FLAG_COSMETIC_SIDECAR) != 0 {
+                self.sidecar_hits += 1;
+            }
+            let has_authored_metallic =
+                (loaded.raw_flags & CACHED_TEX_FLAG_HAS_AUTHORED_METALLIC) != 0;
+            if (loaded.raw_flags & CACHED_TEX_FLAG_ORM_OCCLUSION) != 0 {
+                self.populate_orm_occlusion(images, &base_key, &loaded.handle, generation);
+            }
+            self.fixed_pbr_vram_bytes = self.fixed_pbr_vram_bytes.saturating_add(loaded.vram_bytes);
+            self.roughness.insert(
+                cache_key,
+                CachedRoughness {
+                    handle: loaded.handle.clone(),
+                    has_authored_metallic,
+                    generation,
+                    vram_bytes: loaded.vram_bytes,
+                    stream_reg: loaded.stream_reg,
+                },
+            );
+            return Some((loaded.handle, has_authored_metallic));
+        }
+
         let sidecar_orm = self.resolve_sidecar_with_source(&base_key, "_orm", SidecarMapKind::Orm);
         let sidecar_r = self.resolve_sidecar(&base_key, "_r");
         let sidecar_m = self.resolve_sidecar(&base_key, "_m");
@@ -759,7 +1171,7 @@ impl TextureCache {
         let (handle, vram_bytes, stream_reg) = match (sidecar_orm, sidecar_r, sidecar_m) {
             (Some(orm_res), None, None) => {
                 // Pure `_orm` sidecar: pass BC7/BC3/BC1 `.dds` straight through or stream
-                // uncompressed maps in lockstep with diffuse (#120).
+                // uncompressed maps in lockstep with diffuse (#112, #120).
                 let up = self.upload_resolved_sidecar(
                     images,
                     orm_res,
@@ -767,6 +1179,8 @@ impl TextureCache {
                     &base_key,
                     &format!("{base_key}_orm"),
                     normal_lengths.as_ref(),
+                    orm_cache_key.as_ref(),
+                    CACHED_TEX_FLAG_HAS_AUTHORED_METALLIC | CACHED_TEX_FLAG_ORM_OCCLUSION,
                 )?;
                 self.populate_orm_occlusion(images, &base_key, &up.handle, generation);
                 (up.handle, up.vram_bytes, up.stream_reg)
@@ -787,6 +1201,8 @@ impl TextureCache {
                             vfs_path: override_base.clone(),
                             kind: SidecarMapKind::Orm,
                         },
+                        orm_cache_key.as_ref(),
+                        0,
                     )
                 {
                     (up.handle, up.vram_bytes, up.stream_reg)
@@ -805,6 +1221,8 @@ impl TextureCache {
                             kind: SidecarMapKind::Orm,
                         },
                         normal_lengths.as_ref(),
+                        orm_cache_key.as_ref(),
+                        0,
                     );
                     (up.handle, up.vram_bytes, up.stream_reg)
                 } else {
@@ -829,6 +1247,16 @@ impl TextureCache {
                     let (w, h, raw) =
                         pyramid.roughness_orm_rgba(base_roughness, metallic, material_class);
                     let img = self.make_orm_image_with_lengths(w, h, raw, normal_lengths.as_ref());
+                    let rw = img.texture_descriptor.size.width;
+                    let rh = img.texture_descriptor.size.height;
+                    let _ = self.persist_image_to_disk_cache(
+                        orm_cache_key.as_ref(),
+                        &img,
+                        rw,
+                        rh,
+                        0,
+                        0,
+                    );
                     let vram = image_vram_bytes(&img);
                     (images.add_image(img), vram, None)
                 }
@@ -895,6 +1323,23 @@ impl TextureCache {
                     rgba.into_raw(),
                     normal_lengths.as_ref(),
                 );
+                let rw = img.texture_descriptor.size.width;
+                let rh = img.texture_descriptor.size.height;
+                let mut persist_flags = CACHED_TEX_FLAG_COSMETIC_SIDECAR;
+                if has_authored_metallic {
+                    persist_flags |= CACHED_TEX_FLAG_HAS_AUTHORED_METALLIC;
+                }
+                if sidecar_orm_present {
+                    persist_flags |= CACHED_TEX_FLAG_ORM_OCCLUSION;
+                }
+                let _ = self.persist_image_to_disk_cache(
+                    orm_cache_key.as_ref(),
+                    &img,
+                    rw,
+                    rh,
+                    0,
+                    persist_flags,
+                );
                 let vram = image_vram_bytes(&img);
                 let mr_handle = images.add_image(img);
 
@@ -931,8 +1376,24 @@ impl TextureCache {
         if self.occlusions.contains_key(base_key) {
             return;
         }
-        let (ao_handle, ao_vram, ao_reg) = if let Some(sidecar_ao) =
-            self.resolve_sidecar_with_source(base_key, "_ao", SidecarMapKind::SingleChannelR8)
+        let occ_cache_key = self
+            .disk_cache_dir
+            .as_ref()
+            .map(|_| self.occlusion_disk_cache_key(base_key));
+        let (ao_handle, ao_vram, ao_reg) = if let Some(ref key) = occ_cache_key
+            && let Some(loaded) = self.load_pbr_from_disk_cache(
+                images,
+                key,
+                base_key,
+                "_ao",
+                SidecarMapKind::SingleChannelR8,
+            ) {
+            if (loaded.raw_flags & CACHED_TEX_FLAG_COSMETIC_SIDECAR) != 0 {
+                self.sidecar_hits += 1;
+            }
+            (loaded.handle, loaded.vram_bytes, loaded.stream_reg)
+        } else if let Some(sidecar_ao) = self
+            .resolve_sidecar_with_source(base_key, "_ao", SidecarMapKind::SingleChannelR8)
             && let Some(up) = self.upload_resolved_sidecar(
                 images,
                 sidecar_ao,
@@ -940,6 +1401,8 @@ impl TextureCache {
                 base_key,
                 &format!("{base_key}_ao"),
                 None,
+                occ_cache_key.as_ref(),
+                0,
             ) {
             self.sidecar_hits += 1;
             (up.handle, up.vram_bytes, up.stream_reg)
@@ -982,8 +1445,37 @@ impl TextureCache {
         if self.sidecar_root.is_none() && self.sidecar_packs.is_none() {
             return None;
         }
-        let (handle, vram_bytes, stream_reg) = if let Some(sidecar_ao) =
-            self.resolve_sidecar_with_source(&base_key, "_ao", SidecarMapKind::SingleChannelR8)
+        let occ_cache_key = self
+            .disk_cache_dir
+            .as_ref()
+            .map(|_| self.occlusion_disk_cache_key(&base_key));
+        if let Some(ref key) = occ_cache_key
+            && let Some(loaded) = self.load_pbr_from_disk_cache(
+                images,
+                key,
+                &base_key,
+                "_ao",
+                SidecarMapKind::SingleChannelR8,
+            )
+        {
+            if (loaded.raw_flags & CACHED_TEX_FLAG_COSMETIC_SIDECAR) != 0 {
+                self.sidecar_hits += 1;
+            }
+            self.fixed_pbr_vram_bytes = self.fixed_pbr_vram_bytes.saturating_add(loaded.vram_bytes);
+            self.occlusions.insert(
+                base_key,
+                CachedOptionalImage {
+                    handle: Some(loaded.handle.clone()),
+                    generation,
+                    vram_bytes: loaded.vram_bytes,
+                    stream_reg: loaded.stream_reg,
+                },
+            );
+            return Some(loaded.handle);
+        }
+
+        let (handle, vram_bytes, stream_reg) = if let Some(sidecar_ao) = self
+            .resolve_sidecar_with_source(&base_key, "_ao", SidecarMapKind::SingleChannelR8)
             && let Some(up) = self.upload_resolved_sidecar(
                 images,
                 sidecar_ao,
@@ -991,11 +1483,13 @@ impl TextureCache {
                 &base_key,
                 &format!("{base_key}_ao"),
                 None,
+                occ_cache_key.as_ref(),
+                0,
             ) {
             self.sidecar_hits += 1;
             (Some(up.handle), up.vram_bytes, up.stream_reg)
-        } else if let Some(sidecar_orm) =
-            self.resolve_sidecar_with_source(&base_key, "_orm", SidecarMapKind::SingleChannelR8)
+        } else if let Some(sidecar_orm) = self
+            .resolve_sidecar_with_source(&base_key, "_orm", SidecarMapKind::SingleChannelR8)
             && let Some(up) = self.upload_resolved_sidecar(
                 images,
                 sidecar_orm,
@@ -1003,8 +1497,9 @@ impl TextureCache {
                 &base_key,
                 &format!("{base_key}_orm"),
                 None,
-            )
-        {
+                occ_cache_key.as_ref(),
+                0,
+            ) {
             self.sidecar_hits += 1;
             (Some(up.handle), up.vram_bytes, up.stream_reg)
         } else {
