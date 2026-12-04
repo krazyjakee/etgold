@@ -242,6 +242,10 @@ All entities below are defined in `tools/trenchbroom/ETGold/ETGold.fgd` and pres
 | `sun_intensity` | `"3.0"` | Sunlight intensity multiplier |
 | `ambient_color` | `"61 71 87"` | Ambient fill RGB |
 | `egw_command_map` | `"auto"` or `"levelshots/map_cc.tga"` | Overhead command map |
+| `egw_bounds_mode` | `"clip_wall"`, `"out_of_bounds"`, `"both"` | Playable-area boundary enforcement mode (written automatically by `[world.bounds]`) |
+| `egw_bounds_mins` | `"-15872 -15872"` | Playable XY minimum corner `[min_x, min_y]` |
+| `egw_bounds_maxs` | `"15872 15872"` | Playable XY maximum corner `[max_x, max_y]` |
+| `egw_bounds_return_secs` | `"10"` | Return-to-battlefield grace period in seconds |
 
 ### Core Gameplay Entities
 
@@ -257,7 +261,38 @@ All entities below are defined in `tools/trenchbroom/ETGold/ETGold.fgd` and pres
 
 ---
 
-## 8. Command Map, Levelshot, Validation & Shipping
+## 8. Playable-Area Boundaries (`[world.bounds]`)
+
+Open-terrain `.egw` worlds do not require manually drawing skybox-high clip brushes around the map in TrenchBroom. Add `[world.bounds]` to `pack.toml` to keep both on-foot players (`bg_pmove`) and drivable vehicles (`bg_vmove`) inside the playable footprint with identical client/server `CollisionWorld` parity:
+
+```toml
+[world.bounds]
+mode = "clip_wall"           # "clip_wall" (default), "out_of_bounds", or "both"
+inset = 256.0                # inward margin (Quake units) from terrain / explicit XY edges
+return_timeout_secs = 10.0   # grace period before kill/eject in "out_of_bounds" or "both"
+# mins_xy = [-16384.0, -16384.0]  # optional override (defaults to combined terrain XY)
+# maxs_xy = [16384.0, 16384.0]
+# wall_height_min = -2048.0       # optional vertical clip-wall overrides
+# wall_height_max = 8192.0
+```
+
+### Enforcement Modes
+
+- **`clip_wall` (default):** Synthesizes four invisible (`SURF_NODRAW | SURF_NOIMPACT | SURF_NOMARKS`), corner-sealed `CONTENTS_SOLID | CONTENTS_PLAYERCLIP` axial brushes enclosing the inset playable XY rectangle across the full vertical airspace. Because the brushes are baked directly into `EgwManifest.collision_brushes`, both client prediction (`bg_pmove` / `vmove`) and server authoritative physics stop infantry and vehicles at the exact same plane with zero desync.
+- **`out_of_bounds`:** Writes `egw_bounds_*` metadata keys into `worldspawn` so `etgold-server` displays a return-to-battlefield countdown banner (`cp`) when an alive player or vehicle crosses the inset playable box, resets immediately upon re-entry, and kills players / ejects & destroys vehicles if the timer expires (spectators, dead players, and intermission are exempt). Whenever `inset > 0` (or terrain extends past `mins_xy..maxs_xy`), `etgold-modkit` also emits four outer safety clip walls at the raw terrain edge so no one can drive into the void during their countdown.
+- **`both`:** Combines the soft out-of-bounds return timer at the inset playable rectangle with hard perimeter clip walls at the outer terrain / boundary edge.
+
+### Aligning Playable Bounds with Terrain Edges & `[world.skybox_3d]` Vistas
+
+When pairing an open valley heightfield with a surrounding 3D mountain skybox (`[world.skybox_3d]`, #147):
+
+1. Set `inset` to at least `256`–`512` Quake units (`~8`–`16 m`) inside the heightfield perimeter so players and tanks never look straight down over the raw terrain mesh edge.
+2. Sculpt a gentle natural perimeter ridge or treeline strip inside that outer inset margin so the transition into the surrounding `[world.skybox_3d]` vista looks continuous from ground level.
+3. For soft-border battlefield maps (e.g. wide tank valleys), use `mode = "both"` (or `mode = "out_of_bounds"`) with `inset = 512.0` and `return_timeout_secs = 10.0`: players get a clear warning before hitting the terrain edge, and the outer safety clip walls guarantee nobody can ever escape off the heightfield.
+
+---
+
+## 9. Command Map, Levelshot, Validation & Shipping
 
 - **Command map:** Set `command_map = "auto"` (or omit it when heightfield tiles exist) to synthesize a north-up hill-shaded `levelshots/<map>_cc.tga` automatically from terrain elevation, splat maps, sunlight, and solid brushwork.
 - **Levelshot & `.arena`:** Point `levelshot = "assets/loading.png"` (`.png`/`.jpg`/`.tga`) to convert and package `levelshots/<map>.tga`. `scripts/<map>.arena` is generated automatically from `title`, `description`, `gametypes`, `timelimit`, `axis_respawntime`, and `allied_respawntime` unless you supply your own under `src/scripts/<map>.arena`.

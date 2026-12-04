@@ -33,6 +33,7 @@ pub mod timing;
 pub mod vehicles;
 pub mod vote;
 pub mod world;
+pub mod world_bounds;
 
 pub use anticheat::{
     AIM_SNAP_THRESHOLD_DEG, AdminReviewState, DEFAULT_DEMO_BUFFER_FRAMES,
@@ -141,3 +142,9 @@ pub use vote::{
     CS_VOTE_NO, CS_VOTE_STRING, CS_VOTE_TIME, CS_VOTE_YES, CallVoteManager, VOTE_DURATION_MS,
 };
 pub use world::{ServerWorld, tokenize_entity_string};
+pub use world_bounds::{
+    BoundsPlayerObservation, BoundsVehicleObservation, DEFAULT_RETURN_TIMEOUT_SECS,
+    MAX_RETURN_TIMEOUT_SECS, MIN_RETURN_TIMEOUT_SECS, WORLDSPAWN_BOUNDS_MAXS_KEY,
+    WORLDSPAWN_BOUNDS_MINS_KEY, WORLDSPAWN_BOUNDS_MODE_KEY, WORLDSPAWN_BOUNDS_RETURN_SECS_KEY,
+    WorldBoundsEnforcementMode, WorldBoundsEvent, WorldBoundsPolicy, WorldBoundsTracker,
+};
