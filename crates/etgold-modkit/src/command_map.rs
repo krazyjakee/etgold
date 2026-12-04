@@ -176,11 +176,11 @@ fn elevation_range(tiles: &[HeightfieldTileInput]) -> (f32, f32) {
     }
 }
 
-fn find_tile<'a>(
-    tiles: &'a [HeightfieldTileInput],
+fn find_tile(
+    tiles: &[HeightfieldTileInput],
     wx: f32,
     wy: f32,
-) -> Option<(usize, &'a HeightfieldTileInput, f32, f32)> {
+) -> Option<(usize, &HeightfieldTileInput, f32, f32)> {
     for (idx, tile) in tiles.iter().enumerate() {
         let max_x = tile.origin_xy[0] + tile.tile_size;
         let max_y = tile.origin_xy[1] + tile.tile_size;

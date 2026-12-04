@@ -1502,7 +1502,7 @@ impl ClassicMapGoals {
                     if team_mask.includes(ctx.team)
                         && preferred_class.is_none_or(|c| c == ctx.class)
                     {
-                        let class_match = if preferred_class == Some(ctx.class) {
+                        let class_match = if *preferred_class == Some(ctx.class) {
                             0.12
                         } else {
                             0.0

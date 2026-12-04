@@ -116,20 +116,24 @@ impl TeamWeaponLimits {
             max_mortar: if team_size < 6 {
                 1
             } else {
-                (team_size / 8).max(1)
+                const_max_usize(team_size / 8, 1)
             },
             max_flamethrower: if team_size < 8 {
                 1
             } else {
-                (team_size / 8).max(1)
+                const_max_usize(team_size / 8, 1)
             },
             max_scoped_sniper: if team_size < 6 {
                 1
             } else {
-                (team_size / 6).max(1)
+                const_max_usize(team_size / 6, 1)
             },
         }
     }
+}
+
+const fn const_max_usize(a: usize, b: usize) -> usize {
+    if a > b { a } else { b }
 }
 
 /// Primary + secondary weapon loadout selected for a spawning bot.

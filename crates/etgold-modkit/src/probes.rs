@@ -223,11 +223,11 @@ impl ProbeGrid {
             mins[1] + (dims[1] as f32) * cell_size[1],
             mins[2] + (dims[2] as f32) * cell_size[2],
         ];
-        for axis in 0..3 {
-            if !maxs[axis].is_finite() || maxs[axis].abs() > EGW_HARD_COORD_BOUND {
+        for (axis, &max_val) in maxs.iter().enumerate() {
+            if !max_val.is_finite() || max_val.abs() > EGW_HARD_COORD_BOUND {
                 return Err(ProbeError::InvalidBounds(format!(
                     "decoded maxs[{axis}] {} exceeds coordinate bound",
-                    maxs[axis]
+                    max_val
                 )));
             }
         }

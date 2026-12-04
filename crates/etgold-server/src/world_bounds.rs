@@ -228,8 +228,8 @@ fn format_warning_cmd(remaining_secs: u32) -> String {
 }
 
 fn remaining_whole_secs(timeout_ms: i32, elapsed_ms: i32) -> u32 {
-    let rem_ms = timeout_ms.saturating_sub(elapsed_ms).max(0);
-    rem_ms.div_ceil(1_000).max(1) as u32
+    let rem_ms = timeout_ms.saturating_sub(elapsed_ms).max(0) as u32;
+    rem_ms.div_ceil(1_000).max(1)
 }
 
 /// Stateful per-map tracker enforcing [`WorldBoundsPolicy`] out-of-bounds countdowns for players
