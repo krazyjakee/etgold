@@ -1,0 +1,266 @@
+# ETGold World (`.egw`) Community Mapping Guide
+
+This guide walks through creating, iterating on, validating, and shipping an **ETGold World** (`.egw`) map pack using **Blender / Gaea / QGIS**, **TrenchBroom**, and **`etgold-modkit`**.
+
+Classic `.pk3` model/texture override packs are documented in [`mods/README.md`](../../mods/README.md).
+
+---
+
+## 1. Quickstart (5 Minutes)
+
+Scaffold a complete, buildable starter world project:
+
+```sh
+cargo run -p etgold-modkit -- init-world ./my_first_map
+```
+
+This creates:
+
+```text
+my_first_map/
+  pack.toml                             # World manifest ([pack], [world], [world.heightmap], materials)
+  CREDITS.md                            # Attribution file copied to the .pk3 root
+  maps/my_first_map.map                 # Starter TrenchBroom map (spawns, vehicle, wall brush, prop, light)
+  terrain/heightmap.png                 # 16-bit grayscale PNG heightmap
+  terrain/splat.png                     # RGBA terrain material splat mask
+  src/models/props/starter_crate.glb    # Starter glTF 2.0 prop with a convex col_wood_crate hull
+```
+
+Validate budgets and asset references, build a `.pk3`, or build directly to a loose directory:
+
+```sh
+# Validate manifest, asset references, and engine budgets
+cargo run -p etgold-modkit -- validate ./my_first_map
+
+# Build a versioned .pk3 for distribution (dist/my_first_map_v1.pk3)
+cargo run -p etgold-modkit -- build ./my_first_map --out ./dist
+
+# Fast-iteration loose build (skips ZIP compression and unchanged files)
+cargo run -p etgold-modkit -- build --loose /tmp/etgold_dev/etmain ./my_first_map
+
+# Watch mode: automatically rebuild loose output when you save in TrenchBroom or Blender
+cargo run -p etgold-modkit -- build --loose /tmp/etgold_dev/etmain --watch ./my_first_map
+```
+
+Test locally in `etgold-client` using an isolated `fs_homepath` (never touch your production install):
+
+```sh
+cargo run -p etgold-client -- +set fs_homepath /tmp/etgold_dev --map my_first_map
+```
+
+---
+
+## 2. TrenchBroom Setup
+
+ETGold ships a ready-to-use TrenchBroom game configuration under [`tools/trenchbroom/ETGold/`](../../tools/trenchbroom/ETGold/):
+
+- `GameConfig.cfg` — Quake 3 / Valve 220 brush formats, `±65,536` soft map bounds, and visual transparency tags for `col_*`, `common/caulk`, `common/clip*`, `trigger_*`, and `territory_*`.
+- `ETGold.fgd` — Entity definitions for `worldspawn`, spawns, `misc_gltf_prop`, `misc_gamemodel`, `vehicle_spawn`, `light`, `target_speaker`, `trigger_hurt`, inline `func_*` models, and `territory_*` volumes.
+
+### Installing into TrenchBroom
+
+1. Copy the `tools/trenchbroom/ETGold` folder into TrenchBroom's user `games/` directory:
+   - **Linux:** `~/.TrenchBroom/games/ETGold/`
+   - **macOS:** `~/Library/Application Support/TrenchBroom/games/ETGold/`
+   - **Windows:** `%APPDATA%\TrenchBroom\games\ETGold\`
+2. Restart TrenchBroom and open **Preferences -> Games -> ETGold**.
+3. Set the **Game Path** to a directory containing an `etmain/` folder with your stock W:ET `pak0.pk3` (and optionally your loose `--loose` output directory).
+4. Open `maps/<your_map>.map` using the **ETGold** game profile (`Quake3` or `Quake3 (Valve)` format).
+
+---
+
+## 3. Coordinate System & Engine Budgets
+
+All gameplay, physics (`bg_pmove` / `vmove`), BSP/EGW collision, and TrenchBroom coordinates use **id Tech 3 right-handed `+Z`-up**:
+
+- **Axes:** `+X` east/forward, `+Y` north/left, `+Z` up.
+- **Scale:** `32` Quake units ≈ `1` meter (a standing player is `72` units tall, `36 × 36` units wide).
+- **Recommended world bounds:** `±40,000` units (~2.5 km × 2.5 km) for optimal `f32` precision.
+- **Hard world bounds:** `±65,536` units (enforced on every tile, brush, instance, and territory).
+
+| Budget | Hard Cap | Notes |
+| --- | ---: | --- |
+| Heightfield tiles | `256` | Up to `16 × 16` tiles (`MAX_EGW_TILES`) |
+| Per-tile resolution | `2..=1025` | Samples per axis (`MAX_EGW_TILE_RESOLUTION`) |
+| Static prop instances | `32,768` | Combined manual + `.map` + `[[world.scatter]]` (`MAX_EGW_INSTANCES`) |
+| Convex collision brushes | `65,536` | Worldspawn + compiled `col_*` prop hulls + inline brushes (`MAX_EGW_BRUSHES`) |
+| Inline brush submodels (`*N`) | `1,024` | `func_*`, `trigger_*` brush entities (`MAX_EGW_INLINE_MODELS`) |
+| Territory regions | `128` | `MAX_EGW_TERRITORIES` |
+| `.egw` manifest size | `16 MiB` | `MAX_EGW_MANIFEST_BYTES` |
+
+Run `etgold-modkit validate <pack_dir>` at any time to print your current utilization against every cap.
+
+---
+
+## 4. Terrain Authoring (16-Bit Heightmaps, Splat Masks & Preview)
+
+### Heightmap Formats & Orientation
+
+`etgold-modkit` imports **16-bit grayscale PNG** (`.png`) and **raw little-endian 16-bit** (`.r16`) heightmaps exported from Blender, Gaea, World Machine, or QGIS:
+
+- Sample `0` maps to `min_z`; sample `65535` maps to `max_z` (must satisfy `min_z < max_z`).
+- Row `0` maps to `origin_xy[1]` (`min_y`) and row `H - 1` maps to `origin_xy[1] + size` (`max_y`), matching `EHF1` tiles, splat UVs, and scatter masks.
+
+### Option A: Single-Image `N × N` Auto-Slicing (`[world.heightmap]`)
+
+Author one large heightmap and optional RGBA splat mask; `etgold-modkit` slices them into an `N × N` grid of seamless `EHF1` tiles, **duplicating shared border samples** so adjacent tiles stitch with zero cracks:
+
+```toml
+[world.heightmap]
+image = "terrain/valley_2049.png"   # 2049x2049 -> exact 4x4 grid of 513x513 tiles (or resampled)
+origin_xy = [-16384.0, -16384.0]
+world_size = 32768.0                # or specify tile_size = 8192.0
+tiles_per_side = 4                  # alias: grid = 4
+min_z = -256.0
+max_z = 2048.0
+tile_resolution = 257               # optional override (2..=1025)
+splat_image = "terrain/splat.png"   # auto-sliced into maps/<map>/splat_0.tga .. splat_15.tga
+material_layers = ["terrain/dirt", "terrain/grass", "terrain/rock", "terrain/gravel"]
+```
+
+### Option B: Explicit Per-Tile List (`[[world.tiles]]`)
+
+For custom tile layouts, mix `.png`, `.r16`, pre-encoded `.ehf`, `flat_height`, or inline `samples`:
+
+```toml
+[[world.tiles]]
+origin_xy = [-4096.0, -4096.0]
+tile_size = 4096.0
+heightmap = "terrain/tile_sw.r16"   # or height_file = "terrain/tile_sw.ehf", or flat_height = 0.0
+min_z = -64.0
+max_z = 512.0
+splat_path = "maps/my_map/splat_0.tga"
+material_layers = ["terrain/dirt", "terrain/grass", "terrain/rock", "terrain/gravel"]
+```
+
+### TrenchBroom Terrain Preview `.glb`
+
+Generate a combined multi-tile glTF 2.0 proxy mesh aligned with id Tech 3 / TrenchBroom coordinates:
+
+```sh
+cargo run -p etgold-modkit -- terrain-preview ./my_first_map \
+  --out ./my_first_map/src/models/terrain_preview.glb \
+  --resolution 129
+```
+
+Load it in TrenchBroom as a reference prop at `origin "0 0 0"` while placing buildings, roads, and cover (remove or keep it out of `pack.toml` / `maps/*.map` before final release so it isn't rendered on top of the real heightfield).
+
+---
+
+## 5. Prop Authoring in Blender (`.glb`, PBR vs Q3 Shaders, `col_*` Collision)
+
+Runtime world props are standard binary **glTF 2.0 (`.glb`)** files placed under `src/models/...`. Blender's `.blend` and `.blend1` files under `src/` are automatically excluded from `.pk3` builds.
+
+### Axes & Scale
+
+Model in Blender using id Tech 3 axes (`+X` forward, `+Y` left, `+Z` up, `1` Blender unit = `1` Quake unit, so a `2 m` door is `64` units tall) and export with Blender's default glTF `+Y Up` enabled. ETGold applies the exact inverse `(x, y, z) -> (x, -z, y)` on load.
+
+### Materials: Embedded PBR vs Stock Q3 Shaders
+
+- **Embedded PBR textures:** Author standard Principled BSDF materials (albedo, metallic/roughness, normal) and embed textures in the `.glb`.
+- **Stock W:ET `.md3` / `.mdc` models:** Enable `allow_stock_models = true` (or add explicit prefixes to `allow_stock_paths`) under `[world]` to reference stock `pak0.pk3` assets without copying copyrighted files. Register compile-time collision hulls via `[world.collision_proxies]`:
+
+```toml
+[world]
+allow_stock_models = true
+
+[world.collision_proxies]
+"models/mapobjects/sandbags/sandbags.md3" = "collision/sandbags_col.glb"
+```
+
+### Convex `col_*` Collision Convention
+
+Any glTF **node** whose name begins with `col_` (case-insensitive) is compiled at build time into an invisible (`SURF_NODRAW`) `CONTENTS_SOLID` convex brush per triangle primitive and is never drawn by the client:
+
+- Author every `col_*` mesh convex; split L-shapes, walls with doorways, and stairs into separate `col_*` nodes.
+- Pieces over `64` welded vertices or `40` hull faces automatically fall back to their oriented AABB box.
+- Add an optional surface keyword immediately after `col_` to set footsteps, bullet impacts, and climbing behavior:
+  - `col_wood_*`, `col_metal_*`, `col_glass_*`, `col_grass_*`, `col_gravel_*`, `col_snow_*`, `col_roof_*`, `col_rubble_*`, `col_ladder_*` (climbable), `col_slick_*`.
+
+### Placing Props, LODs & Occluders
+
+Place props either in TrenchBroom (`misc_gltf_prop` entity) or declaratively in `pack.toml` (`[[world.instances]]`):
+
+- `lod1_model` + `lod1_dist` (default `2048` in `.map`, `4096` in `pack.toml`) switches to a simpler mesh at distance.
+- `gameplay_occluder = 1` / `true` guarantees a cover prop is never culled on lower graphics tiers, preserving fair sightlines across all clients.
+
+---
+
+## 6. Declarative Foliage & Prop Scatter (`[[world.scatter]]`)
+
+Populate forests, bushes, and boulder fields deterministically without hand-placing thousands of props:
+
+```toml
+[[world.scatter]]
+name = "valley_pines"
+seed = 2026
+density_mask = "terrain/forest_mask.png"   # optional grayscale PNG (white = 100%, black = 0%)
+splat_channel = 1                          # optional RGBA splat channel (0=R, 1=G, 2=B, 3=A)
+exclusion_mask = "terrain/road_mask.png"   # optional grayscale mask (>= 50% blocks placement)
+min_spacing = 192.0                        # strict minimum horizontal distance (Quake units)
+density = 0.85                             # multiplier in (0.0, 1.0]
+max_count = 1500                           # optional cap (uniformly distributed via reservoir sampling)
+min_slope_deg = 0.0
+max_slope_deg = 30.0
+min_z = 32.0
+max_z = 1200.0
+scale_range = [0.85, 1.25]
+z_offset = -8.0                            # sink trunks slightly to avoid floating bases on slopes
+clearance = 128.0                          # auto-clearance around brushes, props, spawns & vehicles
+
+[[world.scatter.props]]
+model = "models/foliage/pine_a.glb"
+weight = 2.5
+lod1_model = "models/foliage/pine_a_lod1.glb"
+lod1_dist = 3072.0
+gameplay_occluder = true
+
+[[world.scatter.props]]
+model = "models/foliage/pine_b.glb"
+weight = 1.0
+```
+
+Scattered props are 100% deterministic for a given `seed`, respect `MAX_EGW_INSTANCES`, automatically clear worldspawn brushes, manually placed props, `info_player_*` / `team_CTF_*` spawns, and `vehicle_spawn` pads, and compile `col_*` collision hulls identically to hand-placed props.
+
+---
+
+## 7. Gameplay Entities, Lighting, Audio & Weather
+
+All entities below are defined in `tools/trenchbroom/ETGold/ETGold.fgd` and preserved in `EgwManifest.entity_string`:
+
+### `worldspawn` Keys
+
+| Key | Example | Purpose |
+| --- | --- | --- |
+| `message` | `"Alpine Pass"` | Map display title (fallback when `[world] title` is unset) |
+| `sky` | `"textures/skies/sd_batterysky"` | Q3 skybox shader |
+| `atmosphere` | `"T=RAIN,B=5 10,C=0.5"` | W:ET rain/snow weather particle configuration |
+| `fog` | `"textures/fog/valley_fog"` | Global fog override |
+| `egw_no_fog` | `"1"` | Disable automatic EGW horizon haze (unless server sets `sv_fogDist`) |
+| `sun_direction` | `"-0.45 -0.35 -0.82"` | Z-up directional sunlight vector (overridden by `[world.sun]`) |
+| `sun_color` | `"255 245 224"` | Sunlight RGB (`0..1` or `0..255`) |
+| `sun_intensity` | `"3.0"` | Sunlight intensity multiplier |
+| `ambient_color` | `"61 71 87"` | Ambient fill RGB |
+| `egw_command_map` | `"auto"` or `"levelshots/map_cc.tga"` | Overhead command map |
+
+### Core Gameplay Entities
+
+- **Player spawns:** `team_CTF_redspawn` (Axis), `team_CTF_bluespawn` (Allies), `info_player_deathmatch`, `info_player_intermission`.
+- **Vehicles:** `vehicle_spawn` (`vehicle_type` = `"tank"` or `"transport_truck"`, `team` = `"axis"` / `"allies"` / `"neutral"`). Set `include_vehicles = true` under `[world]` in `pack.toml` to bundle ETGold's built-in vehicle `.glb` models.
+- **Territory / Frontline / Conquest:**
+  - `territory_region` (brush volume with `region_id`, `region_name`, optional `is_hq_team`)
+  - `territory_link` (`from_region`, `to_region` undirected lattice edge)
+  - `territory_capture_point` (brush volume or origin linked to `region_id` + `point_name`)
+  - `team_hq` (`team` = `"axis"` / `"allies"`, `region_id`)
+- **Lighting & Audio:** `light` (`light`, `_color`, `radius`, `style`), `target_speaker` (`noise`, `spawnflags` for looped-on/global, `wait`, `random`, `volume`, `range`).
+- **Hazards & Stock Props:** `trigger_hurt` (brush volume with `dmg` and `spawnflags`), `misc_gamemodel` (`.md3`/`.mdc` static/scripted prop with `model`, `skin`, `modelscale`).
+
+---
+
+## 8. Command Map, Levelshot, Validation & Shipping
+
+- **Command map:** Set `command_map = "auto"` (or omit it when heightfield tiles exist) to synthesize a north-up hill-shaded `levelshots/<map>_cc.tga` automatically from terrain elevation, splat maps, sunlight, and solid brushwork.
+- **Levelshot & `.arena`:** Point `levelshot = "assets/loading.png"` (`.png`/`.jpg`/`.tga`) to convert and package `levelshots/<map>.tga`. `scripts/<map>.arena` is generated automatically from `title`, `description`, `gametypes`, `timelimit`, `axis_respawntime`, and `allied_respawntime` unless you supply your own under `src/scripts/<map>.arena`.
+- **Fast iteration:** Use `etgold-modkit build --loose /tmp/etgold_dev/etmain --watch ./my_first_map` while editing; only changed files are rewritten on disk.
+- **Budget check:** Run `etgold-modkit validate ./my_first_map` before release to verify zero missing assets, inspect budget percentages, and catch oversized `.glb`s or large props missing `col_*` hulls.
+- **Shipping:** Bump `version` in `pack.toml`, run `etgold-modkit build ./my_first_map --out ./dist`, and copy `dist/<name>_v<version>.pk3` into your server's `etmain/` (or `fs_game`) directory.

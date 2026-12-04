@@ -20,11 +20,19 @@
 @SolidClass = worldspawn : "ETGold World Spawn"
 [
     message(string) : "Map Title" : "" : "Display name shown on the loading screen and scoreboard"
+    sky(string) : "Sky Shader" : "" : "Q3 skybox shader name (e.g. textures/skies/sd_batterysky)"
+    sky_shader(string) : "Sky Shader (Legacy Alias)" : "" : "Alias for sky: Q3 sky shader name (e.g. textures/skies/sd_batterysky)"
+    atmosphere(string) : "Weather / Atmosphere" : "" : "W:ET weather string (e.g. T=RAIN,B=5 10,C=0.5 or T=SNOW,B=3 6,C=0.5)"
+    fog(string) : "Global Fog" : "" : "Optional global fog shader or distance override"
+    egw_no_fog(choices) : "Disable Default Distance Haze" : 0 : "Disable automatic EGW horizon haze (overridden when server sets sv_fogDist)" =
+    [
+        0 : "No (Use Distance Haze)"
+        1 : "Yes (Clear Horizon)"
+    ]
     sun_direction(string) : "Sun Direction" : "-0.4 -0.3 -0.86" : "Normalized directional sun vector in id Tech 3 Z-up space"
     sun_color(color255) : "Sun Color" : "255 245 225" : "Directional sunlight RGB color"
     sun_intensity(float) : "Sun Intensity" : "1.0" : "Directional sunlight intensity multiplier (non-negative)"
     ambient_color(color255) : "Ambient Color" : "51 56 66" : "Ambient sky fill RGB color"
-    sky_shader(string) : "Sky Shader" : "" : "Q3 sky shader name (e.g. textures/skies/sd_batterysky)"
     egw_terrain(string) : "ETGold Terrain Path" : "" : "Relative path to the 16-bit heightfield source or tile manifest"
     egw_command_map(string) : "Command Map Texture" : "" : "Relative path to the overhead command map image (or 'auto')"
 ]
@@ -75,6 +83,59 @@
     ]
 ]
 
+@PointClass base(Targetname, Angles) color(160 200 255) size(-16 -16 -16, 16 16 16) model({ "path": model }) = misc_gamemodel : "Static / Scripted Q3 MD3 or MDC Prop"
+[
+    model(string) : "MD3 / MDC Model" : "" : "VFS path to a stock or custom .md3 / .mdc model (e.g. models/mapobjects/sandbags/sandbags.md3)"
+    skin(string) : "Skin File" : "" : "Optional .skin override path for this model"
+    modelscale(float) : "Uniform Scale" : "1.0" : "Uniform model scale factor"
+    modelscale_vec(string) : "Non-Uniform Scale" : "" : "Optional non-uniform scale vector (x y z)"
+    scriptname(string) : "Script Name" : "" : "Optional map script block name (makes entity server-managed)"
+    frames(integer) : "Animation Frames" : 0 : "Number of animation frames when animating"
+    start(integer) : "Start Frame" : 0 : "Starting animation frame index"
+    fps(float) : "Animation FPS" : "20.0" : "Animation playback rate in frames per second"
+    spawnflags(flags) =
+    [
+        1 : "Start Hidden (Trigger Spawn)" : 0
+        2 : "Orient to Ground" : 0
+    ]
+]
+
+// -----------------------------------------------------------------------------
+// Lighting & Ambient Audio
+// -----------------------------------------------------------------------------
+
+@PointClass base(Targetname, Target) color(255 255 120) size(-8 -8 -8, 8 8 8) = light : "Point Light Emitter (Interiors, Bunkers, Lamps, Campfires)"
+[
+    light(float) : "Intensity / Radius" : "300" : "Light intensity / falloff radius in id units"
+    _color(color1) : "RGB Color" : "1 1 1" : "Normalized RGB light color (0.0 to 1.0 per channel)"
+    radius(float) : "Spotlight Radius" : "64" : "Optional spotlight cone radius at target distance"
+    scale(float) : "Intensity Scale" : "1.0" : "Multiplier applied to light intensity"
+    style(integer) : "Light Style" : 0 : "Optional Q3 light style index (0 = steady)"
+    spawnflags(flags) =
+    [
+        1 : "Nonlinear Attenuation" : 0
+        2 : "Angle Attenuation" : 0
+    ]
+]
+
+@PointClass base(Targetname) color(0 200 180) size(-8 -8 -8, 8 8 8) = target_speaker : "Ambient / Triggered World Sound Emitter"
+[
+    noise(string) : "Sound File" : "" : "VFS path to WAV audio file (e.g. sound/world/wind.wav)"
+    wait(float) : "Retrigger Delay (sec)" : "0" : "Seconds between automatic retriggers when non-looped (0 = trigger only)"
+    random(float) : "Random Variance (sec)" : "0" : "Random +/- seconds added to wait delay"
+    volume(integer) : "Volume" : 255 : "Playback volume (0 to 255)"
+    range(float) : "Audible Range" : "1250" : "Maximum attenuation distance in id units"
+    spawnflags(flags) =
+    [
+        1 : "Looped On" : 0
+        2 : "Looped Off" : 0
+        4 : "Global (Map-Wide)" : 0
+        8 : "Activator Only" : 0
+        16 : "Visdummy" : 0
+        32 : "No PVS Culling" : 0
+    ]
+]
+
 @PointClass base(Targetname) color(255 160 40) size(-64 -64 0, 64 64 64) = vehicle_spawn : "Drivable Vehicle Spawn Point"
 [
     vehicle_type(choices) : "Vehicle Type" : "tank" : "Archetype spawned at this pad" =
@@ -114,6 +175,20 @@
 @SolidClass base(Targetname, Target) color(220 220 60) = trigger_multiple : "Repeatable Trigger Volume"
 [
     wait(float) : "Reset Delay" : "0.5" : "Minimum seconds between consecutive activations"
+]
+
+@SolidClass base(Targetname, Target) color(220 40 40) = trigger_hurt : "Hazard Damage Volume (Cliffs, Deep Water, Minefields, Out-of-Bounds)"
+[
+    dmg(integer) : "Damage" : 5 : "Damage dealt per tick while inside the volume (use >= 999 for instant kill)"
+    life(float) : "Lifetime (sec)" : "0" : "Optional duration before removing itself (0 = permanent)"
+    spawnflags(flags) =
+    [
+        1 : "Start Off" : 0
+        2 : "Toggle" : 0
+        4 : "Silent (No Pain Sound)" : 0
+        8 : "No Protection (Ignores Spawn Shield)" : 0
+        16 : "Slow (1 Hz Damage Rate)" : 0
+    ]
 ]
 
 // -----------------------------------------------------------------------------

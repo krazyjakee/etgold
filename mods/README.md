@@ -5,6 +5,10 @@ into one versioned `.pk3` for game servers to serve. The repository holds only s
 models, text files, textures with a compatible licence); `*.md3` and `*.pk3` are generated at
 build time and never committed.
 
+> Building a full **ETGold World (`.egw`)** map with heightfield terrain, TrenchBroom brushwork,
+> glTF props, and scatter rules? See the **[ETGold World Authoring Guide](../docs/modding/world-authoring.md)**
+> (`etgold-modkit init-world`, `terrain-preview`, `validate`, `build --loose --watch`).
+
 ```
 mods/
   README.md               # this file
