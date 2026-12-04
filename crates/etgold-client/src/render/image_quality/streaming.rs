@@ -48,10 +48,7 @@ pub enum StreamedMipTailData {
     Shared(Arc<[u8]>),
     /// Pre-built `.etx` file already persisted in the on-disk texture cache: zero extra RAM copy
     /// at map load; demotion reads the verified mip chain directly from disk (#112).
-    DiskCached {
-        path: PathBuf,
-        key_digest: [u8; 16],
-    },
+    DiskCached { path: PathBuf, key_digest: [u8; 16] },
 }
 
 /// Compact reduced base-mip tail retained (within [`STREAMING_COLD_TAIL_BUDGET_BYTES`], or backed

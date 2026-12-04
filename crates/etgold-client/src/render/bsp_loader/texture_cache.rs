@@ -874,15 +874,12 @@ impl TextureCache {
             return (handle, None);
         }
 
-        let stream_base_dim = if self.streaming_enabled
-            && allow_streaming
-            && flags.mipmaps
-            && flags.allow_picmip
-        {
-            self.streaming_base_dim.max(256)
-        } else {
-            0
-        };
+        let stream_base_dim =
+            if self.streaming_enabled && allow_streaming && flags.mipmaps && flags.allow_picmip {
+                self.streaming_base_dim.max(256)
+            } else {
+                0
+            };
         let diffuse_cache_key = self.disk_cache_dir.as_ref().map(|_| TextureDiskCacheKey {
             source_checksum: self.effective_vfs_sig(vfs),
             entry_path: normalized_key.clone(),

@@ -545,7 +545,12 @@ mod tests {
 
     #[test]
     fn parses_bake_nav_command() {
-        let basic = os_args(&["bake-nav", "maps/iron_valley", "--out", "iron_valley.egwnav"]);
+        let basic = os_args(&[
+            "bake-nav",
+            "maps/iron_valley",
+            "--out",
+            "iron_valley.egwnav",
+        ]);
         assert_eq!(
             parse_args(basic).expect("bake-nav"),
             Some(Command::BakeNav {

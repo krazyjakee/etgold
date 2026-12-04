@@ -244,7 +244,12 @@ fn spawn_attachment_node(
         return spawn_single_attachment_mesh(commands, ctx, parent, name, local, mesh, material);
     }
     let node = commands
-        .spawn((Name::new(name), local, Visibility::Inherited, ChildOf(parent)))
+        .spawn((
+            Name::new(name),
+            local,
+            Visibility::Inherited,
+            ChildOf(parent),
+        ))
         .id();
     spawn_attachment_meshes(commands, ctx, node, parts);
     node
@@ -458,9 +463,7 @@ fn spawn_weapon_model(
     if parts.is_none() && !missing {
         return None;
     }
-    let holder = if !missing
-        && let Some([(mesh, material)]) = parts.as_deref().map(Vec::as_slice)
-    {
+    let holder = if !missing && let Some([(mesh, material)]) = parts.as_deref().map(Vec::as_slice) {
         spawn_single_attachment_mesh(
             commands,
             ctx,
@@ -496,7 +499,11 @@ fn spawn_weapon_model(
         let node = if let Some([(mesh, material)]) = flash_parts.as_deref().map(Vec::as_slice) {
             let entity = material
                 .spawn_mesh(commands, mesh.clone(), flash_tf, holder)
-                .insert((Name::new("MuzzleFlash"), Visibility::Hidden, NotShadowCaster))
+                .insert((
+                    Name::new("MuzzleFlash"),
+                    Visibility::Hidden,
+                    NotShadowCaster,
+                ))
                 .id();
             tag_model_deform_entity(commands, entity, mesh, ctx.material_animations);
             entity
