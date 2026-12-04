@@ -556,8 +556,8 @@ impl BotRuntime {
 
             // Only ride when the trip is worth it: a bot whose goal is next to it would drive to
             // the path end at once, sit immobilized, bail out and re-board in a loop (HQ stalls).
-            let goal_far = desired_goal
-                .is_some_and(|(g, _)| g.distance(obs.origin) >= BOARD_MIN_GOAL_DIST);
+            let goal_far =
+                desired_goal.is_some_and(|(g, _)| g.distance(obs.origin) >= BOARD_MIN_GOAL_DIST);
             // MG42 gunners (R4) do not get pulled away to vehicles.
             if obs.seat.is_none() && !ctx.vehicles.is_empty() && self.mg42.job_gun(slot).is_none() {
                 if let Some(rep) = find_vehicle_repair_directive(

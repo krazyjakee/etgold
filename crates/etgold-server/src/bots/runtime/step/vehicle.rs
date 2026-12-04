@@ -83,7 +83,9 @@ impl BotRuntime {
                     if a.locomotion.advance_vehicle_waypoints(veh_origin, reach) {
                         veh_origin
                     } else {
-                        a.locomotion.current_waypoint().map_or(final_goal, |wp| wp.pos)
+                        a.locomotion
+                            .current_waypoint()
+                            .map_or(final_goal, |wp| wp.pos)
                     }
                 });
                 let nearby_allies: Vec<Vec3> = ctx
