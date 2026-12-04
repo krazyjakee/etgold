@@ -214,23 +214,57 @@ pub(super) fn character_visual<'a>(
     })
 }
 
-/// Resolve `(seated, hide_personal_weapon, locked_body_yaw)` for a player riding a Native vehicle.
+/// How a player riding a Native vehicle seat is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct VehicleSeatAnim {
+    seated: bool,
+    hide_personal_weapon: bool,
+    locked_body_yaw: Option<f32>,
+    /// Mans a mounted MG (`SeatRole::Gunner`): stands at the gun like a W:ET tank gunner.
+    mounted_mg: bool,
+}
+
+impl VehicleSeatAnim {
+    fn for_seat(seat: Option<&etgold_physics::DynamicSeatSpec>, hull_yaw: f32) -> Self {
+        let lock_body = seat.is_some_and(|s| {
+            s.role == SeatRole::Driver || (!s.can_fire_personal_weapon && !s.attached_to_turret)
+        });
+        Self {
+            seated: true,
+            hide_personal_weapon: seat.is_some_and(|s| !s.can_fire_personal_weapon),
+            locked_body_yaw: lock_body.then_some(hull_yaw),
+            mounted_mg: seat.is_some_and(|s| s.role == SeatRole::Gunner),
+        }
+    }
+
+    fn apply(self, anim: &mut CharacterAnimState) {
+        anim.vehicle_seated = self.seated;
+        anim.vehicle_hide_weapon = self.hide_personal_weapon;
+        anim.vehicle_body_yaw = self.locked_body_yaw;
+        anim.vehicle_mounted_mg = self.mounted_mg;
+    }
+}
+
+/// Resolve how a player riding a Native vehicle is drawn (seated pose, hidden personal weapon,
+/// locked body yaw, mounted-MG stance).
 fn resolve_vehicle_seat_anim(
     session: &ClientGameSession,
     binding: Option<etgold_net::PlayerVehicleSeat>,
     predicted_local: bool,
-) -> (bool, bool, Option<f32>) {
+) -> VehicleSeatAnim {
     if predicted_local && let Some(local) = session.cgame.prediction.seated_vehicle() {
         let seat = local.spec.seats.get(usize::from(local.seat_index));
-        let hide_weapon = seat.is_none_or(|s| !s.can_fire_personal_weapon);
-        let lock_body = seat.is_some_and(|s| {
-            s.role == SeatRole::Driver || (!s.can_fire_personal_weapon && !s.attached_to_turret)
-        });
-        let body_yaw = lock_body.then_some(local.state.hull_angles.y);
-        return (true, hide_weapon, body_yaw);
+        let mut anim = VehicleSeatAnim::for_seat(seat, local.state.hull_angles.y);
+        // Unknown seat: keep the personal weapon hidden (matches the pre-seat-table behaviour).
+        anim.hide_personal_weapon |= seat.is_none();
+        return anim;
     }
     let Some(binding) = binding else {
-        return (false, false, None);
+        return VehicleSeatAnim::default();
+    };
+    let unresolved = VehicleSeatAnim {
+        seated: true,
+        ..VehicleSeatAnim::default()
     };
     let interp = session.cgame.interpolated_entities();
     let vehicle_ent = match interp.binary_search_by_key(&binding.vehicle_entity_num, |e| e.number) {
@@ -243,18 +277,15 @@ fn resolve_vehicle_seat_anim(
     let Some((def_id, vehicle_move)) =
         vehicle_ent.and_then(|ent| interpolated_vehicle_move_with_registry(ent, registry))
     else {
-        return (true, false, None);
+        return unresolved;
     };
     let Some(spec) = registry.get_spec(def_id) else {
-        return (true, false, None);
+        return unresolved;
     };
-    let seat = spec.seats.get(usize::from(binding.seat_index));
-    let hide_weapon = seat.is_some_and(|s| !s.can_fire_personal_weapon);
-    let lock_body = seat.is_some_and(|s| {
-        s.role == SeatRole::Driver || (!s.can_fire_personal_weapon && !s.attached_to_turret)
-    });
-    let body_yaw = lock_body.then_some(vehicle_move.hull_angles.y);
-    (true, hide_weapon, body_yaw)
+    VehicleSeatAnim::for_seat(
+        spec.seats.get(usize::from(binding.seat_index)),
+        vehicle_move.hull_angles.y,
+    )
 }
 
 /// Feeds a character rig its networked animation state, or the predicted playerstate for the
@@ -287,23 +318,19 @@ pub(super) fn update_character_anim(
             ps.velocity,
         );
         anim.set_on_ground(Some(ps.ground_entity_num != ENTITYNUM_NONE));
-        let (seated, hide_weapon, body_yaw) = resolve_vehicle_seat_anim(
+        resolve_vehicle_seat_anim(
             view.session,
             etgold_net::decode_player_vehicle_seat(ps),
             true,
-        );
-        anim.vehicle_seated = seated;
-        anim.vehicle_hide_weapon = hide_weapon;
-        anim.vehicle_body_yaw = body_yaw;
+        )
+        .apply(anim);
     } else if let Some(ent) = e.ent {
-        let (seated, hide_weapon, body_yaw) = resolve_vehicle_seat_anim(
+        resolve_vehicle_seat_anim(
             view.session,
             etgold_net::decode_entity_vehicle_seat(&ent.state),
             false,
-        );
-        anim.vehicle_seated = seated;
-        anim.vehicle_hide_weapon = hide_weapon;
-        anim.vehicle_body_yaw = body_yaw;
+        )
+        .apply(anim);
         // When `next_snap` is temporarily absent for a `TR_INTERPOLATE` player, `ent.velocity`
         // drops to zero; fall back to the server's `pos.trDelta` velocity so travel lean and
         // locomotion speed do not snap to zero on a late snapshot.

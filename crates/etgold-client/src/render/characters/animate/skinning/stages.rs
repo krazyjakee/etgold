@@ -2,7 +2,7 @@ use bevy::light::NotShadowCaster;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use etgold_cgame::bg_public::{EF_CROUCHING, EF_MOUNTEDTANK, EF_PRONE, EF_ZOOMING};
-use etgold_models::animscript::{ANIMFL_FIRINGANIM, cond, movetype};
+use etgold_models::animscript::{ANIMFL_FIRINGANIM, BodyPart, MOUNTED_MG42, cond, movetype};
 use etgold_models::character::angle_subtract;
 use etgold_models::mdm::select_discrete_lod_tier;
 use etgold_models::{
@@ -269,7 +269,35 @@ pub(super) fn advance_rig_angles_and_anims(
     let mut legs_anim = state.legs_anim;
     let mut torso_override = None;
     let no_server_anim = state.legs_anim == 0 && state.torso_anim == 0;
-    if !dead
+    if !dead && !state.corpse && state.vehicle_seated && state.vehicle_mounted_mg {
+        // Mounted-MG crew (tank cupola MG) stand at the gun like a W:ET `EF_MOUNTEDTANK`
+        // gunner: `mounted mg42` -> `both stand_mg42` (`firing_mg42` while firing). No weapon
+        // condition, so the `weapons ...` items ahead of it in the script never match.
+        let firing = state.e_flags & EF_FIRING != 0;
+        let mut conds = AnimConditions::default();
+        conds.set(cond::MOUNTED, MOUNTED_MG42);
+        if firing {
+            conds.set(cond::FIRING, 1);
+        }
+        let scripted = ch
+            .script
+            .as_ref()
+            .and_then(|script| script.script_animation(&conds, 0, movetype::IDLE, state.client_num))
+            .and_then(|command| command.parts[0])
+            .map(|part| part.anim_index);
+        let fallback = || {
+            if firing {
+                anims.index_of("firing_mg42")
+            } else {
+                None
+            }
+            .or_else(|| anims.index_of("stand_mg42"))
+        };
+        if let Some(idx) = scripted.or_else(fallback) {
+            legs_anim = idx as i32;
+            torso_override = Some(idx as i32);
+        }
+    } else if !dead
         && !state.corpse
         && (state.vehicle_seated || no_server_anim)
         && let Some(script) = &ch.script
@@ -296,11 +324,20 @@ pub(super) fn advance_rig_angles_and_anims(
         let command = script
             .script_animation(&conds, 0, mt, state.client_num)
             .or_else(|| script.script_animation(&conds, 0, movetype::IDLE, state.client_num));
-        if let Some(command) = command {
-            if let Some(legs) = command.parts[0] {
-                legs_anim = legs.anim_index as i32;
+        // `BG_PlayAnim` per part: `both x` (stored as a single part) drives legs *and* torso, and
+        // `torso x legs y` lists the torso first. Mapping by slot instead left a `both` command's
+        // torso on networked anim 0 (`default_animation` / `death_machinegun_1`), whose held last
+        // frame folds the upper body ~90° forward over standing legs.
+        for part in command.iter().flat_map(|c| c.parts.iter().flatten()) {
+            let idx = part.anim_index as i32;
+            match part.body_part {
+                BodyPart::Legs => legs_anim = idx,
+                BodyPart::Torso => torso_override = Some(idx),
+                BodyPart::Both => {
+                    legs_anim = idx;
+                    torso_override = Some(idx);
+                }
             }
-            torso_override = command.parts[1].map(|torso| torso.anim_index as i32);
         }
         // Stock W:ET `body.mdx` has no dedicated chair-sitting clip, and `alert_crchidle_2h`
         // twists the shoulders ~51° sideways into a rifle stance. For non-firing seated crew
