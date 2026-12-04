@@ -317,10 +317,11 @@ pub fn validate_vista_glb_package(
         source,
     })?;
     let mut header = [0u8; 4];
-    file.read_exact(&mut header).map_err(|source| ModkitError::Io {
-        path: source_path.clone(),
-        source,
-    })?;
+    file.read_exact(&mut header)
+        .map_err(|source| ModkitError::Io {
+            path: source_path.clone(),
+            source,
+        })?;
     if header != GLB_MAGIC {
         return Err(ModkitError::Content(format!(
             "3D skybox vista '{}' is not a valid binary glTF (.glb) file (bad magic header)",
@@ -374,11 +375,7 @@ fn validate_vista_model_path(raw: &str, manifest_path: &Path) -> Result<String, 
     Ok(trimmed.to_owned())
 }
 
-fn validate_vec3_finite(
-    v: [f32; 3],
-    field: &str,
-    manifest_path: &Path,
-) -> Result<(), ModkitError> {
+fn validate_vec3_finite(v: [f32; 3], field: &str, manifest_path: &Path) -> Result<(), ModkitError> {
     if v.iter().all(|c| c.is_finite()) {
         Ok(())
     } else {

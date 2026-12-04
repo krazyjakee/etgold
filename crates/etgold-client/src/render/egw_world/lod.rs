@@ -134,8 +134,7 @@ impl CameraStreamingGate {
 
         let needs_update = self.dirty
             || self.last_camera_et.is_none_or(|prev| {
-                prev.distance_squared(camera_et)
-                    >= self.min_move_distance * self.min_move_distance
+                prev.distance_squared(camera_et) >= self.min_move_distance * self.min_move_distance
             })
             || self
                 .last_forward

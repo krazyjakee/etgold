@@ -968,7 +968,10 @@ mod egw_sky_extent_tests {
 
         app.update();
 
-        let tf = app.world().get::<Transform>(sky_ent).expect("sky transform");
+        let tf = app
+            .world()
+            .get::<Transform>(sky_ent)
+            .expect("sky transform");
         assert_eq!(tf.translation, cam_pos);
         assert!(
             tf.scale.x >= EGW_SKY_CUBE_HALF_EXTENT,

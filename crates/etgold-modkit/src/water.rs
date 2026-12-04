@@ -166,7 +166,9 @@ impl WorldWaterConfig {
             ));
         }
         if let Some(rgb) = self.fog_color
-            && rgb.iter().any(|&c| !c.is_finite() || !(0.0..=1.0).contains(&c))
+            && rgb
+                .iter()
+                .any(|&c| !c.is_finite() || !(0.0..=1.0).contains(&c))
         {
             return Err(format!(
                 "world.water '{label}': fog_color channels must be finite and in 0.0..=1.0"
@@ -305,7 +307,8 @@ pub fn compile_water_volumes(
         let brush_index = u32::try_from(out.collision_brushes.len())
             .map_err(|_| "water brush index overflow".to_owned())?;
 
-        out.collision_brushes.push(build_water_collision_brush(mins, maxs));
+        out.collision_brushes
+            .push(build_water_collision_brush(mins, maxs));
         out.surface_faces.push(EgwBrushFace {
             brush: brush_index,
             plane: TOP_WATER_PLANE_INDEX,
