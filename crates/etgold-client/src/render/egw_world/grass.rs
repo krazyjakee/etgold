@@ -231,7 +231,7 @@ pub fn update_egw_grass_system(
                 base: StandardMaterial {
                     base_color: Color::WHITE,
                     perceptual_roughness: layer.roughness,
-                    reflectance: 0.08,
+                    reflectance: 0.04,
                     double_sided: true,
                     cull_mode: None,
                     alpha_mode: AlphaMode::Mask(alpha_cutoff),

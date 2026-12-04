@@ -656,7 +656,7 @@ pub(super) fn resolve_tile_material(
                     // Per-layer normal maps are blended inside `egw_terrain.wgsl`.
                     normal_map_texture: None,
                     perceptual_roughness: terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
-                    reflectance: 0.18,
+                    reflectance: terrain_material::EGW_TERRAIN_DEFAULT_REFLECTANCE,
                     double_sided,
                     cull_mode,
                     ..default()
@@ -716,8 +716,8 @@ pub(super) fn resolve_tile_material(
             base_color: Color::WHITE,
             base_color_texture: Some(albedo_handle),
             normal_map_texture: normal_handle,
-            perceptual_roughness: 0.93,
-            reflectance: 0.18,
+            perceptual_roughness: terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
+            reflectance: terrain_material::EGW_TERRAIN_DEFAULT_REFLECTANCE,
             double_sided: false,
             cull_mode: Some(bevy::render::render_resource::Face::Back),
             ..default()
@@ -736,8 +736,8 @@ pub(super) fn resolve_tile_material(
                 .clone()
                 .or_else(|| Some(terrain_detail.clone())),
             normal_map_texture: primary.normal_tex.clone(),
-            perceptual_roughness: 0.93,
-            reflectance: 0.18,
+            perceptual_roughness: terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
+            reflectance: terrain_material::EGW_TERRAIN_DEFAULT_REFLECTANCE,
             double_sided: false,
             cull_mode: Some(bevy::render::render_resource::Face::Back),
             ..default()

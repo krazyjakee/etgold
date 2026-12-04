@@ -58,6 +58,13 @@ pub const EGW_TERRAIN_HORIZON_SHADOW_STRENGTH: f32 = 0.75;
 /// Default terrain perceptual roughness when a layer has no `_r` or `_orm` sidecar (#153).
 pub const EGW_TERRAIN_DEFAULT_ROUGHNESS: f32 = 0.93;
 
+/// Default dielectric reflectance for matte `.egw` terrain surfaces (turf, soil, gravel, rock).
+///
+/// Stock W:ET terrain albedos sit near `0.01..0.03` linear; higher dielectric reflectance (e.g.
+/// `0.18`, `F90 ~= 0.26`) produces grazing forward-sun GGX specular brighter than the diffuse
+/// texture itself, washing sunlit hillsides into flat grey.
+pub const EGW_TERRAIN_DEFAULT_REFLECTANCE: f32 = 0.06;
+
 /// Bitmask flags in [`EgwTerrainUniform::info`] (`.w`) enabling per-layer normal maps (`0..=3`).
 pub const EGW_TERRAIN_PBR_NORMAL_BITS: [u32; 4] = [1 << 0, 1 << 1, 1 << 2, 1 << 3];
 

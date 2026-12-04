@@ -786,7 +786,7 @@ pub fn create_impostor_material(
             base_color: Color::WHITE,
             alpha_mode: AlphaMode::Mask(IMPOSTOR_ALPHA_CUTOFF),
             perceptual_roughness: 0.92,
-            reflectance: 0.16,
+            reflectance: 0.06,
             double_sided: true,
             cull_mode: None,
             ..default()

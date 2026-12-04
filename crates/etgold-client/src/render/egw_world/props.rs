@@ -298,7 +298,7 @@ pub fn prop_impostor_material(info: Option<&EgwPropModelInfo>) -> StandardMateri
     StandardMaterial {
         base_color: Color::srgb(c.x, c.y, c.z),
         perceptual_roughness: 0.95,
-        reflectance: 0.2,
+        reflectance: 0.08,
         double_sided: true,
         cull_mode: None,
         ..default()
