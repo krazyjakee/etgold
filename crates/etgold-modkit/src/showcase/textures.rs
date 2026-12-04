@@ -95,7 +95,8 @@ pub(super) fn splat_weights(
         + 0.32 * smoothstep(0.08, 0.50, n1 + 0.35 * n2)
         + 0.28 * smoothstep(0.18, 0.55, forest)
         + 0.45 * lower_slopes * smoothstep(0.93, 0.82, nz);
-    let mut grass = 1.15 - 0.80 * smoothstep(1_250.0, 2_050.0, h) * (1.0 - 0.75 * bench)
+    let mut grass = 1.15
+        - 0.80 * smoothstep(1_250.0, 2_050.0, h) * (1.0 - 0.75 * bench)
         - 0.6 * smoothstep(2_300.0, 2_900.0, h);
     let mut gravel = 0.0;
 

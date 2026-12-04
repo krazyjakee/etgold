@@ -28,9 +28,7 @@ use glam::Vec2;
 pub(super) use self::furniture::{Gen, furnish_interiors, generated_glbs};
 use super::props::PropKind;
 use super::stock::{self, StockModel};
-use super::terrain::{
-    Obb, Plot, RIVER_CLEARANCE, Terrain, river_carve_weight, river_x, site,
-};
+use super::terrain::{Obb, Plot, RIVER_CLEARANCE, Terrain, river_carve_weight, river_x, site};
 use super::{CAPTURE_SITES, IRON_VALLEY_HALF_EXTENT as HALF};
 use crate::noise::SplitMix64;
 
@@ -63,7 +61,10 @@ pub(super) enum WallStyle {
 impl WallStyle {
     pub(super) const fn shaders(self) -> (&'static str, &'static str) {
         match self {
-            Self::Fieldstone => ("textures/town_wall/town_c38a", "textures/town_wall/town_c38a"),
+            Self::Fieldstone => (
+                "textures/town_wall/town_c38a",
+                "textures/town_wall/town_c38a",
+            ),
             Self::Churchyard => (
                 "textures/castle_wall/castle_c17",
                 "textures/town_wall/church_c01dm",
@@ -255,7 +256,11 @@ enum Drop {
 /// Linear barrier kinds.
 #[derive(Debug, Clone, Copy)]
 enum Line {
-    Wall { height: f32, style: WallStyle, thick: f32 },
+    Wall {
+        height: f32,
+        style: WallStyle,
+        thick: f32,
+    },
     Palisade,
     Fence,
     /// Bocage hedgerow (gates become `hedgerow_gap` segments).
@@ -422,7 +427,14 @@ impl<'a> Plan<'a> {
             }
         }
         let why = self.building_why(&Obb::new(base, kind.half_footprint(), yaw));
-        tracing::debug!(site = self.id, ?kind, a, s, ?why, "compound building skipped");
+        tracing::debug!(
+            site = self.id,
+            ?kind,
+            a,
+            s,
+            ?why,
+            "compound building skipped"
+        );
         false
     }
 
@@ -467,15 +479,19 @@ impl<'a> Plan<'a> {
         None
     }
 
-
     /// Fixed-offset structure (world-axis compounds), skipped when a road or plot moved onto it.
     fn fixed(&mut self, kind: PropKind, dx: f32, dy: f32, yaw_deg: f32) -> bool {
-        for (nx, ny) in [(0.0, 0.0), (0.0, 96.0), (0.0, -96.0), (96.0, 0.0), (-96.0, 0.0)] {
+        for (nx, ny) in [
+            (0.0, 0.0),
+            (0.0, 96.0),
+            (0.0, -96.0),
+            (96.0, 0.0),
+            (-96.0, 0.0),
+        ] {
             let c = self.f.o + Vec2::new(dx + nx, dy + ny);
             let obb = Obb::new(c, kind.half_footprint(), yaw_deg.to_radians());
-            let road_ok = Self::samples(&obb, 2).all(|q| {
-                self.land(q) && self.t.road_clear.sample(q.x, q.y) >= 24.0
-            });
+            let road_ok = Self::samples(&obb, 2)
+                .all(|q| self.land(q) && self.t.road_clear.sample(q.x, q.y) >= 24.0);
             if road_ok && !self.any_plot(&obb, 16.0, 16.0) {
                 self.plots.push(Plot {
                     kind,
@@ -640,7 +656,15 @@ impl<'a> Plan<'a> {
     /// Rectangular ring centred at local `(ca, cs)` with half extents `(ha, hs)`;
     /// `gates` are `(edge, t in 0..1 along the edge, width)`.
     #[allow(clippy::too_many_arguments)]
-    fn ring(&mut self, ca: f32, cs: f32, ha: f32, hs: f32, kinds: [Line; 4], gates: &[(Edge, f32, f32)]) {
+    fn ring(
+        &mut self,
+        ca: f32,
+        cs: f32,
+        ha: f32,
+        hs: f32,
+        kinds: [Line; 4],
+        gates: &[(Edge, f32, f32)],
+    ) {
         let corners = [
             (ca - ha, cs - hs),
             (ca + ha, cs - hs),
@@ -701,7 +725,13 @@ impl<'a> Plan<'a> {
         let p = self.f.at(a, s);
         let yaw = self.f.yaw_deg() + yaw_local;
         // Small nudges keep designed cover when a road or building edge is a little closer.
-        for (na, ns) in [(0.0, 0.0), (0.0, 40.0), (0.0, -40.0), (40.0, 0.0), (-40.0, 0.0)] {
+        for (na, ns) in [
+            (0.0, 0.0),
+            (0.0, 40.0),
+            (0.0, -40.0),
+            (40.0, 0.0),
+            (-40.0, 0.0),
+        ] {
             let q = p + self.f.u * na + self.f.v * ns;
             if self.put_world(item, q, yaw, stack) {
                 return true;
@@ -748,7 +778,15 @@ impl<'a> Plan<'a> {
     }
 
     /// Short low wall (cover) of `len` along local yaw.
-    fn low_wall(&mut self, a: f32, s: f32, len: f32, yaw_local: f32, height: f32, style: WallStyle) {
+    fn low_wall(
+        &mut self,
+        a: f32,
+        s: f32,
+        len: f32,
+        yaw_local: f32,
+        height: f32,
+        style: WallStyle,
+    ) {
         let d = Vec2::from_angle(yaw_local.to_radians());
         let (da, ds) = (d.x * len * 0.5, d.y * len * 0.5);
         self.line(
@@ -775,9 +813,7 @@ impl<'a> Plan<'a> {
         let mut runs: Vec<u32> = self
             .walls
             .iter()
-            .filter(|w| {
-                w.height >= 44.0 && Self::samples(&w.obb, 1).any(|q| self.near(q))
-            })
+            .filter(|w| w.height >= 44.0 && Self::samples(&w.obb, 1).any(|q| self.near(q)))
             .map(|w| w.run)
             .collect();
         runs.sort_unstable();
@@ -800,7 +836,9 @@ impl<'a> Plan<'a> {
     fn fill_cover(&mut self, want: usize, palette: &[Item]) {
         let phase = self.rng.range(0.0, 360.0);
         let mut k = 0usize;
-        'outer: for r in [300.0f32, 400.0, 500.0, 220.0, 560.0, 350.0, 450.0, 160.0, 260.0, 530.0] {
+        'outer: for r in [
+            300.0f32, 400.0, 500.0, 220.0, 560.0, 350.0, 450.0, 160.0, 260.0, 530.0,
+        ] {
             for step in 0..36 {
                 if self.cover_count() >= want {
                     break 'outer;
@@ -811,7 +849,11 @@ impl<'a> Plan<'a> {
                 let yaw = ang.to_degrees() + 90.0;
                 for j in 0..palette.len() {
                     let item = palette[(k + j) % palette.len()];
-                    let stack = if matches!(item, Item::Prop(PropKind::SupplyCrate)) { 2 } else { 1 };
+                    let stack = if matches!(item, Item::Prop(PropKind::SupplyCrate)) {
+                        2
+                    } else {
+                        1
+                    };
                     if self.put_world(item, p, yaw, stack) {
                         k += j + 1;
                         break;
@@ -861,7 +903,14 @@ impl<'a> Plan<'a> {
     }
 
     /// Best sheltered free spot in `r_lo..r_hi` from `centre`.
-    fn best_spot(&self, centre: Vec2, r_lo: f32, r_hi: f32, radius: f32, road: f32) -> Option<Vec2> {
+    fn best_spot(
+        &self,
+        centre: Vec2,
+        r_lo: f32,
+        r_hi: f32,
+        radius: f32,
+        road: f32,
+    ) -> Option<Vec2> {
         let mut best: Option<(f32, Vec2)> = None;
         let rings = 5;
         for i in 0..=rings {
@@ -919,7 +968,10 @@ impl<'a> Plan<'a> {
                     if !self.spot_free(p, 40.0, 60.0) || !self.spot_free(p - d * 72.0, 32.0, 24.0) {
                         continue;
                     }
-                    let road = self.t.road_clear.sample((c + d * 1_200.0).x, (c + d * 1_200.0).y);
+                    let road = self
+                        .t
+                        .road_clear
+                        .sample((c + d * 1_200.0).x, (c + d * 1_200.0).y);
                     cands.push((self.shelter(p) + road * 0.2, p, d.y.atan2(d.x)));
                 }
             }
@@ -1172,7 +1224,14 @@ fn westbrook(p: &mut Plan<'_>) {
         ],
     );
     // Back gardens behind the south row.
-    p.line(-1_380.0, -720.0, -160.0, -720.0, Line::Fence, &[(0.5, 120.0)]);
+    p.line(
+        -1_380.0,
+        -720.0,
+        -160.0,
+        -720.0,
+        Line::Fence,
+        &[(0.5, 120.0)],
+    );
     p.prop(PropKind::Haystack, -700.0, -900.0, 10.0);
     p.prop(PropKind::TimberLogPile, 300.0, -800.0, 0.0);
     p.model(Gen::Cart, 800.0, -880.0, 70.0);
@@ -1270,8 +1329,22 @@ fn hollow_farm(p: &mut Plan<'_>) {
     p.model(Gen::Rubble, 20.0, 760.0, 60.0);
     p.prop(PropKind::StoneWallRuined, -40.0, 560.0, 0.0);
     // Paddock fences and a hay barn yard outside.
-    p.line(-1_400.0, 1_400.0, 1_400.0, 1_400.0, Line::Hedge, &[(0.3, 160.0), (0.7, 160.0)]);
-    p.line(-1_300.0, 200.0, -1_300.0, 1_300.0, Line::Hedge, &[(0.5, 160.0)]);
+    p.line(
+        -1_400.0,
+        1_400.0,
+        1_400.0,
+        1_400.0,
+        Line::Hedge,
+        &[(0.3, 160.0), (0.7, 160.0)],
+    );
+    p.line(
+        -1_300.0,
+        200.0,
+        -1_300.0,
+        1_300.0,
+        Line::Hedge,
+        &[(0.5, 160.0)],
+    );
     p.prop(PropKind::Haystack, -1_000.0, 1_150.0, 0.0);
     p.prop(PropKind::Haystack, 900.0, 1_250.0, 30.0);
     p.prop(PropKind::TimberLogPile, -950.0, -700.0, 0.0);
@@ -1471,8 +1544,22 @@ fn millford_e(p: &mut Plan<'_>) {
             1,
         );
     }
-    p.line(-700.0, 300.0, -700.0, 1_100.0, Line::Palisade, &[(0.5, 140.0)]);
-    p.line(-700.0, -300.0, -700.0, -1_300.0, Line::Palisade, &[(0.5, 140.0)]);
+    p.line(
+        -700.0,
+        300.0,
+        -700.0,
+        1_100.0,
+        Line::Palisade,
+        &[(0.5, 140.0)],
+    );
+    p.line(
+        -700.0,
+        -300.0,
+        -700.0,
+        -1_300.0,
+        Line::Palisade,
+        &[(0.5, 140.0)],
+    );
     p.fill_cover(19, &military_palette());
 }
 
@@ -1493,9 +1580,30 @@ fn rail_depot(p: &mut Plan<'_>) {
         p.fixed(kind, dx, dy, yaw);
     }
     // Yard walls (the timber palisade along the sidings is depot dressing).
-    p.line(-1_560.0, -1_250.0, -1_560.0, 1_200.0, CONCRETE, &[(0.75, 120.0)]);
-    p.line(-1_560.0, -1_250.0, 400.0, -1_250.0, CONCRETE, &[(0.55, 300.0), (0.85, 112.0)]);
-    p.line(400.0, 1_220.0, -1_560.0, 1_220.0, CONCRETE, &[(0.85, 120.0)]);
+    p.line(
+        -1_560.0,
+        -1_250.0,
+        -1_560.0,
+        1_200.0,
+        CONCRETE,
+        &[(0.75, 120.0)],
+    );
+    p.line(
+        -1_560.0,
+        -1_250.0,
+        400.0,
+        -1_250.0,
+        CONCRETE,
+        &[(0.55, 300.0), (0.85, 112.0)],
+    );
+    p.line(
+        400.0,
+        1_220.0,
+        -1_560.0,
+        1_220.0,
+        CONCRETE,
+        &[(0.85, 120.0)],
+    );
     // Concrete blast walls and freight across the yard.
     p.low_wall(-420.0, -260.0, 200.0, 90.0, 72.0, WallStyle::Concrete);
     p.low_wall(-120.0, 380.0, 220.0, 0.0, 72.0, WallStyle::Concrete);
@@ -1576,8 +1684,7 @@ pub(super) fn place_compounds(t: &mut Terrain) {
         build(&mut plan);
         let (compound, plots) = plan.finish();
         t.plots.extend(plots);
-        t.obstacles
-            .extend(compound.walls.iter().map(|w| w.obb));
+        t.obstacles.extend(compound.walls.iter().map(|w| w.obb));
         t.obstacles.extend(
             compound
                 .pieces
@@ -1622,10 +1729,7 @@ fn r1(v: f32) -> f32 {
 }
 
 /// Every compound piece instance plus furnished interiors.
-pub(super) fn compound_instances(
-    t: &Terrain,
-    prop_glbs: &[(String, Vec<u8>)],
-) -> Vec<EgwInstance> {
+pub(super) fn compound_instances(t: &Terrain, prop_glbs: &[(String, Vec<u8>)]) -> Vec<EgwInstance> {
     let mut out = Vec::new();
     for c in &t.compounds {
         for piece in &c.pieces {
@@ -1669,10 +1773,18 @@ pub(super) fn compound_instances(
                 _ => Vec::new(),
             };
             for k in 0..piece.stack {
-                let jitter = if k == 0 { 0.0 } else { f32::from(k) * 7.0 - 3.0 };
+                let jitter = if k == 0 {
+                    0.0
+                } else {
+                    f32::from(k) * 7.0 - 3.0
+                };
                 out.push(EgwInstance {
                     model_path: item.path(),
-                    origin: [r1(piece.p.x), r1(piece.p.y), r1(z + lift + step * f32::from(k))],
+                    origin: [
+                        r1(piece.p.x),
+                        r1(piece.p.y),
+                        r1(z + lift + step * f32::from(k)),
+                    ],
                     angles_deg: [
                         r1(pitch),
                         r1((piece.yaw_deg + jitter).rem_euclid(360.0)),

@@ -47,8 +47,8 @@ use glam::{Vec2, Vec3};
 use self::props::PropKind;
 use self::scatter::Scattered;
 use self::terrain::{
-    FLOODPLAIN_Z, GRID_N, HQ_X, Obb, RIVER_BED_Z, RIVER_END_Y, RIVER_WATER_END_Y,
-    RIVER_WATER_Z, Terrain, river_x, site,
+    FLOODPLAIN_Z, GRID_N, HQ_X, Obb, RIVER_BED_Z, RIVER_END_Y, RIVER_WATER_END_Y, RIVER_WATER_Z,
+    Terrain, river_x, site,
 };
 use crate::ModkitError;
 use crate::vehicles::build_all_vehicle_glbs;
@@ -139,7 +139,11 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
     let mut instances = build_instances(t, &scattered);
     // Authored site dressing (rail depot, cargo, palisades, signposts, farm fences) + stock pak0
     // set dressing (sandbag walls, supply stands, wire, debris, wrecks, ...).
-    instances.extend(dressing::stock_dressing(t, &layout.keep_out, &layout.gameplay));
+    instances.extend(dressing::stock_dressing(
+        t,
+        &layout.keep_out,
+        &layout.gameplay,
+    ));
     instances.extend(river::bridge_cover_instances(t));
     tracing::info!(
         plots = t.plots.len(),
@@ -294,7 +298,9 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
         .extend(crate::vehicles::iron_valley_vehicle_files(pack_dir)?);
     compiled.extra_files.extend(prop_glbs);
     compiled.extra_files.extend(compound_glbs);
-    compiled.extra_files.extend(river::bridge_objective_glbs(t)?);
+    compiled
+        .extra_files
+        .extend(river::bridge_objective_glbs(t)?);
     compiled.extra_files.extend(splats);
     compiled
         .extra_files
@@ -335,7 +341,10 @@ fn clear_clutter_around_mg42s(instances: &mut Vec<EgwInstance>, plan: &objective
     });
     let removed = before - instances.len();
     if removed > 0 {
-        tracing::debug!(removed, "iron_valley: cleared clutter from MG42 emplacements");
+        tracing::debug!(
+            removed,
+            "iron_valley: cleared clutter from MG42 emplacements"
+        );
     }
 }
 
@@ -942,7 +951,9 @@ fn build_map_source(t: &Terrain, layout: &mut Layout) {
     // (see `showcase/objectives.rs`).
     layout.gameplay = objectives::plan(t, &layout.keep_out);
     objectives::emit_entities(t, &layout.gameplay, out);
-    layout.keep_out.extend(layout.gameplay.keep_out.iter().copied());
+    layout
+        .keep_out
+        .extend(layout.gameplay.keep_out.iter().copied());
 
     // Intermission camera overlooking Millford Crossing, the river water, church and bridge.
     let cam = Vec2::new(river_x(-2_200.0) - 2_000.0, -2_200.0);

@@ -30,11 +30,11 @@
 //!   (`ordnance`, `combat`, `support` submodules).
 
 mod combat;
-/// `egw_objective` / cabinet glue (S2).
-mod objective_hooks;
 /// Mountable `misc_mg42` emplacements (S3); lives in `src/mg42.rs`.
 #[path = "mg42.rs"]
 pub mod mg42;
+/// `egw_objective` / cabinet glue (S2).
+mod objective_hooks;
 mod ordnance;
 mod pads;
 mod support;
@@ -76,11 +76,11 @@ use etgold_vfs::Vfs;
 use glam::Vec3;
 
 use self::combat::{DamageCause, FiredShot, bullet_means_of_death};
-use self::pads::VehiclePadSync;
 use self::ordnance::{
     Launch, LiveOrdnance, OrdnanceKind, OrdnanceSpec, OrdnanceState, PW_INVULNERABLE, PackKind,
     Path, TANK_SHELL_SPEED, means_of_death as mods, ordnance_spec,
 };
+use self::pads::VehiclePadSync;
 use crate::error::ServerError;
 use crate::game_abi::{GameEngineBridge, GameHost, HostCombatEvent, sanitized_player_name};
 use crate::interest::{EntityTeam, TrackedEntity, quantize_out_of_sight_sound_origin};
@@ -1130,8 +1130,7 @@ pub fn parse_vehicle_spawns(entity_string: &str) -> Vec<VehicleSpawnDef> {
             .map_or(vehicle_spec(vtype).default_respawn_ms, |secs| {
                 (secs * 1000.0).round() as i32
             });
-        let (team_owner, region_id, objective_id) =
-            parse_vehicle_pad_keys(&props, origin, false);
+        let (team_owner, region_id, objective_id) = parse_vehicle_pad_keys(&props, origin, false);
 
         spawns.push(VehicleSpawnDef {
             vehicle_type: vtype,
@@ -1199,8 +1198,7 @@ pub fn parse_vehicle_spawns_with_registry(
             .map_or(spec.default_respawn_ms, |secs| {
                 (secs * 1000.0).round() as i32
             });
-        let (team_owner, region_id, objective_id) =
-            parse_vehicle_pad_keys(&props, origin, true);
+        let (team_owner, region_id, objective_id) = parse_vehicle_pad_keys(&props, origin, true);
 
         spawns.push(VehicleSpawnDef {
             vehicle_type: vtype,
@@ -2594,11 +2592,19 @@ impl NativeVehicleGameHost {
         // Map objective models and solid-box colliders (S2).
         // Objective render models (non-zero `modelindex`) are broadcast so landmarks such as the
         // radar dish or a blown bridge read from anywhere; collider boxes stay distance-culled.
-        out.extend(self.objective_entities().into_iter().map(|(es, mins, maxs)| {
-            let render = es.modelindex > 0;
-            let tracked = TrackedEntity::new(es, EntityTeam::Neutral, false, mins, maxs);
-            if render { tracked.with_broadcast() } else { tracked }
-        }));
+        out.extend(
+            self.objective_entities()
+                .into_iter()
+                .map(|(es, mins, maxs)| {
+                    let render = es.modelindex > 0;
+                    let tracked = TrackedEntity::new(es, EntityTeam::Neutral, false, mins, maxs);
+                    if render {
+                        tracked.with_broadcast()
+                    } else {
+                        tracked
+                    }
+                }),
+        );
 
         out.sort_by_key(|t| t.state.number);
         out
