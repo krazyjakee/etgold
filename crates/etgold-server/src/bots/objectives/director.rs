@@ -47,7 +47,34 @@ impl TerritoryStrategicDirector {
         }
 
         let chokes = detect_supply_choke_sectors(engine, entity_team);
-        let (attack_sectors, defend_sectors) = score_team_sectors(engine, entity_team);
+        let (attack_sectors, mut defend_sectors) = score_team_sectors(engine, entity_team);
+        // If enemies actually pushed into an owned rear/HQ sector, add it as a genuine defense
+        // target even when it is not yet formally capturable.
+        for cluster in enemy_clusters.iter().filter(|c| c.enemy_count > 0) {
+            if engine
+                .region(cluster.region_index)
+                .is_some_and(|r| r.owner == entity_team && r.active)
+                && !defend_sectors
+                    .iter()
+                    .any(|s| s.region_index == cluster.region_index)
+            {
+                let is_hq = engine
+                    .region(cluster.region_index)
+                    .is_some_and(|r| r.hq_team == Some(entity_team));
+                defend_sectors.push(SectorPriority {
+                    region_index: cluster.region_index,
+                    is_attack: false,
+                    score: if is_hq { 95.0 } else { 60.0 } + cluster.enemy_count as f32 * 8.0,
+                    supply_dependents: 0,
+                    reconnects_supply: false,
+                });
+            }
+        }
+        defend_sectors.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.region_index.cmp(&b.region_index))
+        });
         let offense_ratio = compute_offense_ratio(engine, entity_team, &chokes);
 
         let mut assigned: BTreeMap<i32, BotObjectiveAssignment> = BTreeMap::new();

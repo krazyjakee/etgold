@@ -311,9 +311,15 @@ pub fn local_vehicle_view(
     let mut angles = view_angles_deg;
     let (pitch_min, pitch_max) = match mode {
         VehicleCameraMode::FirstPerson => (seat.pitch_min_deg, seat.pitch_max_deg),
-        // Chase camera allows looking further down into terrain valleys from ridges.
+        // Tank main cannon (`DriverGunner`) stays within the gun's elevation/depression limits so
+        // the crosshair never dips below what the turret can aim at; other chase seats allow
+        // looking slightly further into terrain valleys.
         VehicleCameraMode::ThirdPerson => {
-            (seat.pitch_min_deg.min(-25.0), seat.pitch_max_deg.max(24.0))
+            if seat.role == SeatRole::DriverGunner {
+                (seat.pitch_min_deg, seat.pitch_max_deg)
+            } else {
+                (seat.pitch_min_deg.min(-25.0), seat.pitch_max_deg.max(24.0))
+            }
         }
     };
     angles.x = angles.x.clamp(pitch_min, pitch_max);

@@ -675,7 +675,7 @@ fn cannon_splash_respects_los_wall_and_enclosed_tank_driver() {
 }
 
 #[test]
-fn friendly_fire_blocked_for_vehicles_and_infantry() {
+fn friendly_fire_blocked_for_occupied_vehicles_and_allowed_for_empty_vehicles() {
     let ents = r#"
 { "classname" "team_CTF_redspawn" "origin" "-660 0 32" "angle" "0" }
 { "classname" "vehicle_spawn" "vehicle_type" "tank" "team" "axis" "origin" "-520 0 16" "angle" "0" }
@@ -687,9 +687,26 @@ fn friendly_fire_blocked_for_vehicles_and_infantry() {
     host.init(0, 1, false, &mut bridge).expect("init");
     host.client_begin(0, &mut bridge).expect("axis 0");
     host.client_begin(2, &mut bridge).expect("axis 2");
+    host.client_begin(4, &mut bridge).expect("axis 4");
+    host.client_begin(6, &mut bridge).expect("axis 6");
     let _ = host
         .try_enter_nearest_vehicle(0, bridge.collision_world())
         .expect("axis 0 tank");
+    // Occupy friendly tank 1 and truck 2 first so friendly fire is blocked while crewed.
+    if let Some(p4) = host.players.get_mut(&4) {
+        p4.pm_ps.origin = Vec3::new(-150.0, -90.0, 24.0);
+        p4.wire_ps.origin = Vec3::new(-150.0, -90.0, 24.0);
+    }
+    let _ = host
+        .try_enter_nearest_vehicle(4, bridge.collision_world())
+        .expect("axis 4 tank 1");
+    if let Some(p6) = host.players.get_mut(&6) {
+        p6.pm_ps.origin = Vec3::new(-150.0, 240.0, 24.0);
+        p6.wire_ps.origin = Vec3::new(-150.0, 240.0, 24.0);
+    }
+    let _ = host
+        .try_enter_nearest_vehicle(6, bridge.collision_world())
+        .expect("axis 6 truck 2");
 
     host.vehicles[0].move_state.turret_pitch = 4.0;
     let friendly_tank_hp = host.vehicles[1].health;
@@ -699,7 +716,7 @@ fn friendly_fire_blocked_for_vehicles_and_infantry() {
     }
     assert_eq!(
         host.vehicles[1].health, friendly_tank_hp,
-        "friendly tank must not take friendly cannon damage"
+        "occupied friendly tank must not take friendly cannon damage"
     );
 
     let friendly_truck_hp = host.vehicles[2].health;
@@ -714,7 +731,32 @@ fn friendly_fire_blocked_for_vehicles_and_infantry() {
     );
     assert_eq!(
         host.vehicles[2].health, friendly_truck_hp,
-        "friendly truck must not take friendly small-arms damage"
+        "occupied friendly truck must not take friendly small-arms damage"
+    );
+
+    // Once nobody is inside the friendly vehicles, teammates can damage and blow them up.
+    assert!(host.exit_vehicle(4, bridge.collision_world()));
+    assert!(host.exit_vehicle(6, bridge.collision_world()));
+    host.fire_tank_cannon(0, 0, 5_000, bridge.collision_world());
+    for step in 1..=10 {
+        host.run_ordnance(5_000 + step * 25, bridge.collision_world());
+    }
+    assert!(
+        host.vehicles[1].health < friendly_tank_hp,
+        "empty friendly tank must take friendly explosive damage"
+    );
+    host.apply_hitscan_ray(
+        2,
+        2,
+        Vec3::new(-320.0, 180.0, 48.0),
+        Vec3::X,
+        40,
+        5_000,
+        bridge.collision_world(),
+    );
+    assert!(
+        host.vehicles[2].health < friendly_truck_hp,
+        "empty friendly truck must take friendly small-arms damage"
     );
 }
 

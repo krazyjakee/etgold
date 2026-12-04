@@ -509,13 +509,25 @@ impl NativeVehicleGameHost {
         let dt_ms = (cmd.server_time - prev_cmd_time).clamp(0, 200);
 
         if let Some(binding) = self.player_seat(client_num) {
-            // `PM_UpdateViewAngles` pitch clamp + delta rebase for seated occupants (#178): they
-            // skip pmove, so without it mouse pitch accumulates until `cmd + delta` wraps through
-            // ±180° and the view flips between straight down and straight up.
+            let Some(v_idx) = self.vehicle_index(binding.vehicle_entity_num) else {
+                return Ok(());
+            };
+            let spec = Arc::clone(&self.vehicles[v_idx].spec);
+            let seat_spec = spec.seats.get(usize::from(binding.seat_index));
+            let role = seat_spec.map(|s| s.role);
+
+            // `PM_UpdateViewAngles`-style pitch clamp + delta rebase for seated occupants (#178):
+            // clamp directly to the seat's `[pitch_min_deg, pitch_max_deg]` so scrolling past the
+            // turret/gun elevation stops never accumulates invisible dead space past the limit.
+            let (min_short, max_short) = seat_spec.map_or((-16000, 16000), |s| {
+                let lo = i32::from(angle2short(s.pitch_min_deg)).clamp(-16000, 16000);
+                let hi = i32::from(angle2short(s.pitch_max_deg)).clamp(-16000, 16000);
+                (lo.min(hi), lo.max(hi))
+            });
             let cmd_pitch = i32::from(cmd.angles[0] as i16);
             let pitch_short = i32::from(cmd_pitch.wrapping_add(delta_wire[0]) as i16);
-            let aim_angles = if pitch_short.abs() > 16000 {
-                let clamped = pitch_short.clamp(-16000, 16000);
+            let aim_angles = if pitch_short < min_short || pitch_short > max_short {
+                let clamped = pitch_short.clamp(min_short, max_short);
                 let rebased = i32::from(clamped.wrapping_sub(cmd_pitch) as i16);
                 if let Some(p) = self.players.get_mut(&client_num) {
                     p.wire_ps.delta_angles[0] = rebased;
@@ -532,12 +544,6 @@ impl NativeVehicleGameHost {
                 p.wire_ps.command_time = cmd.server_time;
                 p.wire_ps.viewangles = aim_angles;
             }
-            let Some(v_idx) = self.vehicle_index(binding.vehicle_entity_num) else {
-                return Ok(());
-            };
-            let spec = Arc::clone(&self.vehicles[v_idx].spec);
-            let seat_spec = spec.seats.get(usize::from(binding.seat_index));
-            let role = seat_spec.map(|s| s.role);
 
             match role {
                 Some(SeatRole::Driver | SeatRole::DriverGunner) => {

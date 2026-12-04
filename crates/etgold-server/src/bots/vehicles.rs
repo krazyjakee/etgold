@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use etgold_net::{UserCmd, buttons};
 use etgold_physics::bg_classes::{
-    WP_BAZOOKA, WP_BINOCULARS, WP_DYNAMITE, WP_GPG40, WP_LANDMINE, WP_M7, WP_PANZERFAUST,
-    WP_SATCHEL, WP_SMOKE_MARKER,
+    WP_BAZOOKA, WP_BINOCULARS, WP_DYNAMITE, WP_GPG40, WP_GRENADE_LAUNCHER, WP_GRENADE_PINEAPPLE,
+    WP_LANDMINE, WP_M7, WP_PANZERFAUST, WP_SATCHEL, WP_SMOKE_MARKER,
 };
 use etgold_physics::{
     DynamicVehicleSpec, OrientedBox, SeatRole, VehicleClass, VehicleDefId, VehicleMoveInput,
@@ -1339,7 +1339,25 @@ pub fn evaluate_infantry_vs_vehicle(
         }
     }
 
-    // 3. Soft-skinned vehicles can still be damaged by small arms; armored hulls cannot.
+    // 3. Hand grenades against armored hulls when no exposed gunner is present and in throwing
+    //    range (clear of self-splash).
+    if enemy_vehicle.is_armored_against_small_arms() && (220.0..=920.0).contains(&surf_dist) {
+        let grenade = if has(WP_GRENADE_LAUNCHER) {
+            Some(WP_GRENADE_LAUNCHER)
+        } else if has(WP_GRENADE_PINEAPPLE) {
+            Some(WP_GRENADE_PINEAPPLE)
+        } else {
+            None
+        };
+        if let Some(weapon) = grenade {
+            return AntiArmorDecision::EngageHull {
+                weapon,
+                aim_point: hull_center,
+            };
+        }
+    }
+
+    // 4. Soft-skinned vehicles can still be damaged by small arms; armored hulls cannot.
     if !enemy_vehicle.is_armored_against_small_arms() {
         let fallback_wp = owned_weapons.first().copied().unwrap_or(0);
         if fallback_wp > 0 {

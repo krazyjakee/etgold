@@ -30,6 +30,9 @@ pub struct FireSupportTarget {
 pub struct FieldOpsTickInput<'a> {
     pub origin: Vec3,
     pub self_ammo_low: bool,
+    /// `true` when enough charge bar is available for an ammo pack (`>= 25%`).
+    pub pack_charge_ready: bool,
+    /// `true` when the full charge bar is ready for airstrike / artillery (`100%`).
     pub charge_ready: bool,
     pub allies: &'a [AmmoAllyInfo],
     pub friendly_positions: &'a [Vec3],
@@ -57,7 +60,7 @@ impl FieldOpsBrain {
 
     /// Evaluate Field Ops priorities for one tick.
     pub fn step(&mut self, input: &FieldOpsTickInput<'_>) -> ClassAction {
-        if input.self_ammo_low {
+        if input.self_ammo_low && input.pack_charge_ready {
             return ClassAction::MoveAndUse {
                 target_pos: input.origin,
                 weapon_id: WP_AMMO as u8,
@@ -70,47 +73,51 @@ impl FieldOpsBrain {
             };
         }
 
-        let needy = input
-            .allies
-            .iter()
-            .filter(|a| (a.requested_ammo || a.needs_ammo) && a.pos.distance(input.origin) <= 384.0)
-            .min_by(|a, b| {
-                b.requested_ammo.cmp(&a.requested_ammo).then_with(|| {
-                    a.pos
-                        .distance_squared(input.origin)
-                        .total_cmp(&b.pos.distance_squared(input.origin))
-                })
-            });
-        if let Some(ally) = needy {
-            return ClassAction::MoveAndUse {
-                target_pos: ally.pos,
-                weapon_id: WP_AMMO as u8,
-                crouch: false,
-                prone: false,
-                attack: ally.pos.distance(input.origin) <= 220.0,
-                activate: false,
-                aim_override: Some(ally.pos + Vec3::new(0.0, 0.0, 20.0)),
-                disable_rifle_nade: false,
-            };
-        }
-
-        if self.spawn_dispense_packs > 0
-            && let Some(near_ally) = input
+        if input.pack_charge_ready {
+            let needy = input
                 .allies
                 .iter()
-                .find(|a| a.pos.distance(input.origin) <= 256.0)
-        {
-            self.spawn_dispense_packs -= 1;
-            return ClassAction::MoveAndUse {
-                target_pos: near_ally.pos,
-                weapon_id: WP_AMMO as u8,
-                crouch: false,
-                prone: false,
-                attack: true,
-                activate: false,
-                aim_override: Some(near_ally.pos + Vec3::new(0.0, 0.0, 20.0)),
-                disable_rifle_nade: false,
-            };
+                .filter(|a| {
+                    (a.requested_ammo || a.needs_ammo) && a.pos.distance(input.origin) <= 384.0
+                })
+                .min_by(|a, b| {
+                    b.requested_ammo.cmp(&a.requested_ammo).then_with(|| {
+                        a.pos
+                            .distance_squared(input.origin)
+                            .total_cmp(&b.pos.distance_squared(input.origin))
+                    })
+                });
+            if let Some(ally) = needy {
+                return ClassAction::MoveAndUse {
+                    target_pos: ally.pos,
+                    weapon_id: WP_AMMO as u8,
+                    crouch: false,
+                    prone: false,
+                    attack: ally.pos.distance(input.origin) <= 220.0,
+                    activate: false,
+                    aim_override: Some(ally.pos + Vec3::new(0.0, 0.0, 20.0)),
+                    disable_rifle_nade: false,
+                };
+            }
+
+            if self.spawn_dispense_packs > 0
+                && let Some(near_ally) = input
+                    .allies
+                    .iter()
+                    .find(|a| a.pos.distance(input.origin) <= 256.0)
+            {
+                self.spawn_dispense_packs -= 1;
+                return ClassAction::MoveAndUse {
+                    target_pos: near_ally.pos,
+                    weapon_id: WP_AMMO as u8,
+                    crouch: false,
+                    prone: false,
+                    attack: true,
+                    activate: false,
+                    aim_override: Some(near_ally.pos + Vec3::new(0.0, 0.0, 20.0)),
+                    disable_rifle_nade: false,
+                };
+            }
         }
 
         if input.charge_ready

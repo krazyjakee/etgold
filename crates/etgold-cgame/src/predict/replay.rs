@@ -215,12 +215,13 @@ impl PredictionState {
         if etgold_net::decode_player_vehicle_seat(authoritative_ps).is_some() {
             let mut unacked_buf = [UserCmd::default(); CMD_BACKUP];
             let unacked = self.unacked_cmds_into(authoritative_ps.command_time, &mut unacked_buf);
-            self.seated_vehicle = self.vehicle_predictor.resolve_local_seat_with_snap_time(
+            self.seated_vehicle = self.vehicle_predictor.resolve_local_seat_with_colliders(
                 authoritative_ps,
                 frame.entities,
                 rendered_entities,
                 unacked,
                 clipmap,
+                dynamic_colliders,
                 cg_time,
                 Some(frame.physics_time),
             );
@@ -230,12 +231,22 @@ impl PredictionState {
                     ps.origin = pose.origin;
                     ps.velocity = seated.state.velocity;
                 }
-                if let Some(cmd) = unacked.last() {
+                let (pitch_min, pitch_max) = seated
+                    .spec
+                    .seats
+                    .get(usize::from(seated.seat_index))
+                    .map_or((-89.0, 89.0), |s| (s.pitch_min_deg, s.pitch_max_deg));
+                // Step every unacked command through the seat's pitch clamp + delta rebase in
+                // order (matching the server's per-command clamp) so scrolling past the turret or
+                // gun elevation stops never accumulates invisible dead space.
+                for cmd in unacked {
                     ps.command_time = cmd.server_time;
-                    // Also rebases `ps.delta_angles[PITCH]`, which the live render angles
-                    // (`live_render_view_angles`) are built on.
-                    ps.viewangles =
-                        super::convert::seated_view_angles(cmd.angles, &mut ps.delta_angles);
+                    ps.viewangles = super::convert::seated_view_angles_clamped(
+                        cmd.angles,
+                        &mut ps.delta_angles,
+                        pitch_min,
+                        pitch_max,
+                    );
                 }
                 let simulated = self.vehicle_predictor.last_vmove_steps;
                 if seated.predicted {

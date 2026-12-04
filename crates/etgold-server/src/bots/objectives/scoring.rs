@@ -258,6 +258,11 @@ pub fn detect_supply_choke_sectors(
         visited
     };
 
+    let enemy = match team {
+        EntityTeam::Axis => EntityTeam::Allies,
+        EntityTeam::Allies => EntityTeam::Axis,
+        EntityTeam::Neutral => return Vec::new(),
+    };
     let baseline = reachable_without(None);
     let mut chokes = Vec::new();
     for &idx in &baseline {
@@ -274,7 +279,7 @@ pub fn detect_supply_choke_sectors(
                 .neighbors
                 .iter()
                 .filter_map(|&n| regions.get(n))
-                .any(|n| n.owner != team);
+                .any(|n| n.owner == enemy && n.active);
             chokes.push(SupplyChokeInfo {
                 region_index: idx,
                 dependent_regions: lost,
@@ -433,14 +438,28 @@ pub fn score_team_sectors(
                 .neighbors
                 .iter()
                 .filter_map(|&n| regions.get(n))
-                .any(|n| n.owner != team);
+                .any(|n| n.owner == enemy && n.active);
             let choke = choke_map.get(&r.index).copied();
-            if !r.contested && !enemy_can_hit && !enemy_adj && choke.is_none() {
+            let choke_threatened = choke.is_some_and(|c| c.threatened);
+            // Never station defenders in main-base HQ or safe rear sectors unless there is a
+            // genuine threat (contested, attackable by enemy, or bordering an enemy-owned sector);
+            // neutral neighbors at match start must push bots forward to capture instead.
+            if r.hq_team == Some(team) {
+                if !r.contested && !enemy_can_hit && !enemy_adj {
+                    continue;
+                }
+            } else if !r.contested && !enemy_can_hit && !enemy_adj && !choke_threatened {
                 continue;
             }
             let mut score = 20.0_f32;
             if r.hq_team == Some(team) {
-                score += if r.contested { 120.0 } else { 55.0 };
+                score += if r.contested {
+                    120.0
+                } else if enemy_can_hit {
+                    55.0
+                } else {
+                    25.0
+                };
             }
             if r.contested {
                 score += 65.0;

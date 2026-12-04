@@ -227,12 +227,27 @@ const PITCH_LIMIT_SHORT: i32 = 16000;
 /// `cmd + delta` wraps through `±180°` as an `i16`, and the view flips between looking straight
 /// down and straight up.
 pub(super) fn seated_view_angles(cmd_angles: [i32; 3], delta_angles: &mut [i32; 3]) -> Vec3 {
+    seated_view_angles_clamped(cmd_angles, delta_angles, -89.0, 89.0)
+}
+
+/// [`seated_view_angles`] clamped to explicit seat pitch limits `[pitch_min_deg, pitch_max_deg]`
+/// (clamped within `±16000` shorts), rebasing `delta_angles[PITCH]` so scrolling past the seat's
+/// elevation stops never accumulates dead space.
+pub(super) fn seated_view_angles_clamped(
+    cmd_angles: [i32; 3],
+    delta_angles: &mut [i32; 3],
+    pitch_min_deg: f32,
+    pitch_max_deg: f32,
+) -> Vec3 {
+    let lo = i32::from(angle2short(pitch_min_deg)).clamp(-PITCH_LIMIT_SHORT, PITCH_LIMIT_SHORT);
+    let hi = i32::from(angle2short(pitch_max_deg)).clamp(-PITCH_LIMIT_SHORT, PITCH_LIMIT_SHORT);
+    let (min_short, max_short) = (lo.min(hi), lo.max(hi));
     let mut out = [0.0f32; 3];
     for (axis, angle) in out.iter_mut().enumerate() {
         let cmd = i32::from(cmd_angles[axis] as i16);
         let mut short = i32::from(cmd.wrapping_add(delta_angles[axis]) as i16);
-        if axis == 0 && !(-PITCH_LIMIT_SHORT..=PITCH_LIMIT_SHORT).contains(&short) {
-            short = short.clamp(-PITCH_LIMIT_SHORT, PITCH_LIMIT_SHORT);
+        if axis == 0 && !(min_short..=max_short).contains(&short) {
+            short = short.clamp(min_short, max_short);
             delta_angles[axis] = i32::from(short.wrapping_sub(cmd) as i16 as u16);
         }
         *angle = short2angle(short as i16);

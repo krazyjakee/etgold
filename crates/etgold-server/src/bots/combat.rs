@@ -7,11 +7,12 @@
 use etgold_net::{UserCmd, buttons};
 use etgold_physics::bg_classes::{
     WP_AKIMBO_COLT, WP_AKIMBO_LUGER, WP_AKIMBO_SILENCEDCOLT, WP_AKIMBO_SILENCEDLUGER, WP_BAZOOKA,
-    WP_CARBINE, WP_COLT, WP_FG42, WP_FG42_SCOPE, WP_FLAMETHROWER, WP_GARAND, WP_GARAND_SCOPE,
-    WP_GPG40, WP_GRENADE_LAUNCHER, WP_GRENADE_PINEAPPLE, WP_K43, WP_K43_SCOPE, WP_KAR98, WP_KNIFE,
-    WP_KNIFE_KABAR, WP_LUGER, WP_M7, WP_MOBILE_BROWNING, WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42,
-    WP_MOBILE_MG42_SET, WP_MORTAR, WP_MORTAR_SET, WP_MORTAR2, WP_MORTAR2_SET, WP_MP34, WP_MP40,
-    WP_PANZERFAUST, WP_SILENCED_COLT, WP_SILENCER, WP_STEN, WP_THOMPSON,
+    WP_BINOCULARS, WP_CARBINE, WP_COLT, WP_FG42, WP_FG42_SCOPE, WP_FLAMETHROWER, WP_GARAND,
+    WP_GARAND_SCOPE, WP_GPG40, WP_GRENADE_LAUNCHER, WP_GRENADE_PINEAPPLE, WP_K43, WP_K43_SCOPE,
+    WP_KAR98, WP_KNIFE, WP_KNIFE_KABAR, WP_LUGER, WP_M7, WP_MOBILE_BROWNING,
+    WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42, WP_MOBILE_MG42_SET, WP_MORTAR, WP_MORTAR_SET,
+    WP_MORTAR2, WP_MORTAR2_SET, WP_MP34, WP_MP40, WP_PANZERFAUST, WP_SILENCED_COLT, WP_SILENCER,
+    WP_SMOKE_MARKER, WP_STEN, WP_THOMPSON,
 };
 use etgold_physics::{WP_DUMMY_MG42, shortest_deg_delta};
 use glam::{Vec2, Vec3};
@@ -227,6 +228,20 @@ pub const fn weapon_combat_spec(weapon_id: u8) -> WeaponCombatSpec {
             gravity_scale: 1.0,
             splash_radius: 320.0,
             anti_vehicle: true,
+            ..base
+        },
+        WP_SMOKE_MARKER => WeaponCombatSpec {
+            category: WeaponCategory::Utility,
+            ideal_range: 520.0,
+            max_range: 920.0,
+            projectile_speed: 780.0,
+            gravity_scale: 1.0,
+            ..base
+        },
+        WP_BINOCULARS => WeaponCombatSpec {
+            category: WeaponCategory::Utility,
+            ideal_range: 1_800.0,
+            max_range: 5_000.0,
             ..base
         },
         _ => base,
@@ -475,9 +490,9 @@ pub fn select_best_weapon(inventory: &[OwnedWeaponAmmo], ctx: &WeaponSelectConte
             score *= 0.25;
         }
 
-        // Slight hysteresis to avoid weapon-switch thrashing on ties.
+        // Hysteresis to avoid weapon-switch thrashing on ties or while a switch is in flight.
         if item.weapon_id == ctx.current_weapon {
-            score += 0.04;
+            score += 0.12;
         }
 
         if best.is_none_or(|(best_score, _)| score > best_score) {

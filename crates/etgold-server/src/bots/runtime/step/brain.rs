@@ -1,5 +1,6 @@
 use etgold_physics::bg_classes::{WP_MEDIC_ADRENALINE, WP_SMOKE_BOMB};
 use etgold_physics::weapon::WP_BINOCULARS;
+use etgold_physics::{CollisionWorld, ENTITYNUM_NONE, MASK_SHOT};
 use glam::Vec3;
 
 use crate::bots::classes::{
@@ -14,10 +15,53 @@ use crate::bots::perception::PerceivedTarget;
 use crate::bots::runtime::BotRuntime;
 use crate::bots::runtime::observation::{BotPlayerObservation, BotWorldContext};
 use crate::bots::runtime::vfs_load::has_open_sky_above;
+use crate::bots::squad::PickupKind;
 use crate::bots::vehicles::find_vehicle_repair_directive;
 
 /// `team_maxLandmines` default limit per team.
 const TEAM_MAX_LANDMINES: usize = 10;
+
+/// Native class charge bar durations (ms), matching `NATIVE_CHARGE_TIMES` in `vehicles/host.rs`.
+const MEDIC_CHARGE_MS: i32 = 45_000;
+const ENGINEER_CHARGE_MS: i32 = 30_000;
+const FIELDOPS_CHARGE_MS: i32 = 40_000;
+const COVERTOPS_CHARGE_MS: i32 = 30_000;
+
+/// Returns `true` when `ps.class_weapon_time` has recharged at least `coeff` of `full_charge_ms`,
+/// matching `PM_Weapon`'s `(server_time - class_weapon_time) >= charge_time * coeff` check.
+#[inline]
+fn class_charge_ready(
+    class_weapon_time: i32,
+    level_time_ms: i32,
+    full_charge_ms: i32,
+    coeff: f32,
+) -> bool {
+    let elapsed = i64::from(level_time_ms) - i64::from(class_weapon_time);
+    (elapsed as f32) >= (full_charge_ms as f32) * coeff
+}
+
+/// Checks whether a Field Ops at `eye` can designate `target_pos` with binoculars (`call_artillery`
+/// traces `MASK_SHOT` out to 8192 units and requires open sky above the hit point).
+fn can_designate_artillery(world: &dyn CollisionWorld, eye: Vec3, target_pos: Vec3) -> bool {
+    let dir = (target_pos - eye).normalize_or_zero();
+    if dir == Vec3::ZERO || !eye.is_finite() || !target_pos.is_finite() {
+        return false;
+    }
+    let tr = world.trace_world_and_entities(
+        eye,
+        eye + dir * 8_192.0,
+        Vec3::ZERO,
+        Vec3::ZERO,
+        ENTITYNUM_NONE,
+        MASK_SHOT,
+        false,
+    );
+    if tr.start_solid || tr.fraction >= 1.0 {
+        return false;
+    }
+    let hit = tr.end_pos + tr.plane_normal * 2.0;
+    hit.distance_squared(target_pos) <= 512.0 * 512.0 && has_open_sky_above(world, hit)
+}
 
 /// Engineer bots take on `.egw` map objectives within this distance (S2). Sized for large open
 /// maps (Iron Valley is ~49k units across): objectives are reached over the navmesh, so a short
@@ -49,12 +93,24 @@ impl BotRuntime {
                         is_downed: p.wounded,
                     })
                     .collect();
+                let nearby_medpack = ctx.pickups.iter().any(|p| {
+                    p.available
+                        && matches!(p.kind, PickupKind::Medpack | PickupKind::HealthCabinet)
+                        && p.origin.distance_squared(obs.origin) <= 220.0 * 220.0
+                });
+                let pack_charge_ready =
+                    class_charge_ready(obs.ps.class_weapon_time, ctx.level_time_ms, MEDIC_CHARGE_MS, 0.25);
                 let input = MedicTickInput {
                     origin: obs.origin,
-                    health: obs.health,
+                    health: if nearby_medpack {
+                        obs.max_health
+                    } else {
+                        obs.health
+                    },
                     max_health: obs.max_health,
                     has_adrenaline_unlock: obs.has_weapon(WP_MEDIC_ADRENALINE),
                     adrenaline_active: obs.adrenaline_active,
+                    pack_charge_ready,
                     under_heavy_fire_or_push: enemy_nearby && obs.health < obs.max_health,
                     enemy_nearby,
                     allies: &allies,
@@ -74,6 +130,7 @@ impl BotRuntime {
                     })
                     .collect();
                 let friendly_positions: Vec<Vec3> = allies.iter().map(|a| a.pos).collect();
+                let eye = obs.origin + Vec3::new(0.0, 0.0, obs.posture.eye_height());
                 let fire_support_target = self
                     .brains
                     .get(&slot)
@@ -81,17 +138,41 @@ impl BotRuntime {
                     .and_then(|a| match a.directive {
                         ObjectiveDirectiveKind::FireSupportStrike {
                             target_pos, weapon, ..
-                        } => Some(FireSupportTarget {
-                            pos: target_pos,
-                            has_sky_clearance: has_open_sky_above(ctx.world, target_pos),
-                            prefer_artillery: weapon == WP_BINOCULARS,
-                        }),
+                        } => {
+                            let prefer_artillery = weapon == WP_BINOCULARS;
+                            let has_sky_clearance = if prefer_artillery {
+                                can_designate_artillery(ctx.world, eye, target_pos)
+                            } else {
+                                has_open_sky_above(ctx.world, target_pos)
+                            };
+                            Some(FireSupportTarget {
+                                pos: target_pos,
+                                has_sky_clearance,
+                                prefer_artillery,
+                            })
+                        }
                         _ => None,
                     });
+                let nearby_ammo_pack = ctx.pickups.iter().any(|p| {
+                    p.available
+                        && matches!(p.kind, PickupKind::AmmoPack | PickupKind::AmmoCabinet)
+                        && p.origin.distance_squared(obs.origin) <= 220.0 * 220.0
+                });
                 let input = FieldOpsTickInput {
                     origin: obs.origin,
-                    self_ammo_low: obs.ammo_fraction < 0.25,
-                    charge_ready: obs.ps.class_weapon_time <= ctx.level_time_ms,
+                    self_ammo_low: obs.ammo_fraction < 0.25 && !nearby_ammo_pack,
+                    pack_charge_ready: class_charge_ready(
+                        obs.ps.class_weapon_time,
+                        ctx.level_time_ms,
+                        FIELDOPS_CHARGE_MS,
+                        0.25,
+                    ),
+                    charge_ready: class_charge_ready(
+                        obs.ps.class_weapon_time,
+                        ctx.level_time_ms,
+                        FIELDOPS_CHARGE_MS,
+                        1.0,
+                    ),
                     allies: &allies,
                     friendly_positions: &friendly_positions,
                     fire_support_target,
@@ -210,7 +291,12 @@ impl BotRuntime {
                 };
                 let input = EngineerTickInput {
                     origin: obs.origin,
-                    charge_ready: obs.ps.class_weapon_time <= ctx.level_time_ms,
+                    charge_ready: class_charge_ready(
+                        obs.ps.class_weapon_time,
+                        ctx.level_time_ms,
+                        ENGINEER_CHARGE_MS,
+                        1.0,
+                    ),
                     team_active_mines,
                     team_max_landmines: TEAM_MAX_LANDMINES,
                     enemy_dynamite,
@@ -288,7 +374,12 @@ impl BotRuntime {
                     enemy_watching_close: best_target
                         .is_some_and(|t| t.currently_visible && t.distance <= 450.0),
                     smoke_charge_ready: obs.has_weapon(WP_SMOKE_BOMB)
-                        && obs.ps.class_weapon_time <= ctx.level_time_ms,
+                        && class_charge_ready(
+                            obs.ps.class_weapon_time,
+                            ctx.level_time_ms,
+                            COVERTOPS_CHARGE_MS,
+                            1.0,
+                        ),
                     enemy_corpse: None,
                     satchel_target_pos,
                     active_satchel_pos: None,

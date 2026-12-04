@@ -8,7 +8,7 @@ use etgold_physics::bg_classes::{
     WP_MORTAR, WP_MORTAR_SET, WP_MORTAR2, WP_MORTAR2_SET, WP_MP34, WP_MP40, WP_PANZERFAUST,
     WP_SILENCED_COLT, WP_SILENCER, WP_SMOKE_MARKER, WP_STEN, WP_THOMPSON,
 };
-use etgold_physics::weapon::{WP_BINOCULARS, WP_DYNAMITE, WP_SATCHEL};
+use etgold_physics::weapon::{WEAPON_TYPE_GRENADE, WP_BINOCULARS, WP_DYNAMITE, WP_SATCHEL};
 use etgold_physics::{
     CollisionWorld, ENTITYNUM_NONE, EntityFlags, HOLDBREATHTIME, MASK_WATER, MAX_SPRINT_TIME,
     PERS_TEAM, PW_ADRENALINE, PmFlags, PmType, STAT_AIRLEFT, STAT_HEALTH, STAT_PLAYER_CLASS,
@@ -183,9 +183,10 @@ impl BotPlayerObservation {
             .unwrap_or(0);
         let ammo_in_clip = i32::from(ps.ammoclip[clip_slot]);
         let ammo_reserve = i32::from(ps.ammo[ammo_slot]);
-        let max_ammo = wd.max_ammo.max(wd.max_clip).max(1);
-        let ammo_fraction =
-            ((ammo_in_clip + ammo_reserve).max(0) as f32 / max_ammo as f32).clamp(0.0, 1.0);
+        // Measure sustain ammo from the player's primary combat firearm (not utility items such as
+        // `WP_BINOCULARS` or `WP_AMMO`), so switching to a class tool never flips `ammo_fraction`
+        // to 0.0 or 1.0 and causes Field Ops weapon-change loops.
+        let ammo_fraction = primary_combat_ammo_fraction(&ps);
         let delta_angles = Vec3::new(
             short2angle(ps.delta_angles[0] as i16),
             short2angle(ps.delta_angles[1] as i16),
@@ -280,15 +281,40 @@ impl BotPlayerObservation {
         out
     }
 
-    pub(super) fn owned_weapon_ids(&self) -> Vec<i32> {
+    pub(super) fn usable_anti_armor_weapon_ids(&self, level_time_ms: i32) -> Vec<i32> {
         let mut out = Vec::with_capacity(12);
         for &wid in COMBAT_WEAPON_IDS {
-            if owns_weapon(self.ps.weapons, wid) {
-                out.push(wid);
+            if !owns_weapon(self.ps.weapons, wid) {
+                continue;
             }
+            let wd = weapon_entry(wid);
+            if wd.use_ammo {
+                let clip_idx = usize::try_from(wd.clip_index)
+                    .ok()
+                    .filter(|&i| i < self.ps.ammoclip.len())
+                    .unwrap_or(0);
+                let ammo_idx = usize::try_from(wd.ammo_index)
+                    .ok()
+                    .filter(|&i| i < self.ps.ammo.len())
+                    .unwrap_or(0);
+                if i32::from(self.ps.ammoclip[clip_idx]) + i32::from(self.ps.ammo[ammo_idx]) <= 0 {
+                    continue;
+                }
+            }
+            out.push(wid);
         }
+        let elapsed_ms = i64::from(level_time_ms) - i64::from(self.ps.class_weapon_time);
+        let charge_ms = match self.class {
+            BotClass::Engineer => 30_000_i64,
+            BotClass::FieldOps => 40_000_i64,
+            BotClass::CovertOps => 30_000_i64,
+            _ => 30_000_i64,
+        };
+        let full_charge_ready = elapsed_ms >= charge_ms;
         for wid in [WP_DYNAMITE, WP_SATCHEL, WP_SMOKE_MARKER, WP_BINOCULARS] {
-            if owns_weapon(self.ps.weapons, wid) {
+            if owns_weapon(self.ps.weapons, wid)
+                && (wid == WP_SATCHEL || full_charge_ready)
+            {
                 out.push(wid);
             }
         }
@@ -338,6 +364,31 @@ pub struct BotTickBatch {
     pub hibernating: bool,
     pub actions: Vec<BotStepAction>,
     pub fireteams_changed: bool,
+}
+
+fn primary_combat_ammo_fraction(ps: &PlayerState) -> f32 {
+    for &wid in COMBAT_WEAPON_IDS {
+        if !owns_weapon(ps.weapons, wid) {
+            continue;
+        }
+        let wd = weapon_entry(wid);
+        if !wd.use_ammo || (wd.kind & WEAPON_TYPE_GRENADE) != 0 {
+            continue;
+        }
+        let clip_slot = usize::try_from(wd.clip_index)
+            .ok()
+            .filter(|&i| i < ps.ammoclip.len())
+            .unwrap_or(0);
+        let ammo_slot = usize::try_from(wd.ammo_index)
+            .ok()
+            .filter(|&i| i < ps.ammo.len())
+            .unwrap_or(0);
+        let clip = i32::from(ps.ammoclip[clip_slot]);
+        let reserve = i32::from(ps.ammo[ammo_slot]);
+        let max_ammo = wd.max_ammo.max(wd.max_clip).max(1);
+        return ((clip + reserve).max(0) as f32 / max_ammo as f32).clamp(0.0, 1.0);
+    }
+    1.0
 }
 
 fn sample_water_level(world: &dyn CollisionWorld, origin: Vec3, posture: BotPosture) -> i32 {

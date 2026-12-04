@@ -424,6 +424,21 @@ impl NativeVehicleGameHost {
             })
     }
 
+    /// Returns `true` when `vehicle_idx` belongs to `shooter_team` AND currently has at least one
+    /// occupant inside. Empty friendly vehicles may be damaged and destroyed by teammates (e.g. to
+    /// clear a stuck or blocking vehicle so it respawns).
+    pub(in crate::vehicles) fn is_occupied_friendly_vehicle(
+        &self,
+        vehicle_idx: usize,
+        shooter_team: EntityTeam,
+    ) -> bool {
+        self.is_friendly_vehicle(vehicle_idx, shooter_team)
+            && self
+                .vehicles
+                .get(vehicle_idx)
+                .is_some_and(ServerVehicle::has_any_occupant)
+    }
+
     fn is_vehicle_spawn_pad_clear(&self, vehicle_idx: usize, level_time: i32) -> bool {
         let Some(v) = self.vehicles.get(vehicle_idx) else {
             return false;

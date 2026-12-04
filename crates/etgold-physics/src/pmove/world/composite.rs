@@ -6,7 +6,8 @@ use glam::Vec3;
 
 use super::{DynamicEntityCollider, PmoveWorld};
 use crate::clipmap::{ClipMap, ModelWorldBounds, TraceResult};
-use crate::collision_world::dda_traverse_2d;
+use crate::collision_world::{CollisionWorld, LinkedEntity, dda_traverse_2d};
+use crate::contents::ENTITYNUM_NONE;
 use crate::vehicle::OrientedBox;
 
 /// Minimum prepared collider count before building a 2D XY spatial grid in [`CompositeWorld`].
@@ -56,6 +57,28 @@ impl CompositeWorld<'_> {
         end: Vec3,
         mins: Vec3,
         maxs: Vec3,
+        content_mask: u32,
+        capsule: bool,
+    ) -> TraceResult {
+        self.sweep_filtered(
+            start,
+            end,
+            mins,
+            maxs,
+            ENTITYNUM_NONE,
+            content_mask,
+            capsule,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sweep_filtered(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        pass_entity_num: i32,
         content_mask: u32,
         capsule: bool,
     ) -> TraceResult {
@@ -123,6 +146,7 @@ impl CompositeWorld<'_> {
                                 end,
                                 mins,
                                 maxs,
+                                pass_entity_num,
                                 content_mask,
                                 capsule,
                                 &mut bounds,
@@ -144,6 +168,7 @@ impl CompositeWorld<'_> {
                             end,
                             mins,
                             maxs,
+                            pass_entity_num,
                             content_mask,
                             capsule,
                             &mut bounds,
@@ -162,6 +187,7 @@ impl CompositeWorld<'_> {
                         end,
                         mins,
                         maxs,
+                        pass_entity_num,
                         content_mask,
                         capsule,
                         &mut bounds,
@@ -175,21 +201,8 @@ impl CompositeWorld<'_> {
 
         best
     }
-}
 
-impl PmoveWorld for CompositeWorld<'_> {
-    fn trace(
-        &self,
-        start: Vec3,
-        end: Vec3,
-        mins: Vec3,
-        maxs: Vec3,
-        content_mask: u32,
-    ) -> TraceResult {
-        self.sweep(start, end, mins, maxs, content_mask, true)
-    }
-
-    fn point_contents(&self, point: Vec3) -> u32 {
+    fn point_contents_filtered(&self, point: Vec3, pass_entity_num: i32) -> u32 {
         let mut contents = self.clipmap.point_contents(point, 0);
         if self.entities.is_empty() || !point.is_finite() {
             return contents;
@@ -223,6 +236,7 @@ impl PmoveWorld for CompositeWorld<'_> {
                                 point,
                                 point_min,
                                 point_max,
+                                pass_entity_num,
                             );
                         }
                     } else {
@@ -245,6 +259,7 @@ impl PmoveWorld for CompositeWorld<'_> {
                                         point,
                                         point_min,
                                         point_max,
+                                        pass_entity_num,
                                     );
                                 }
                             }
@@ -259,6 +274,7 @@ impl PmoveWorld for CompositeWorld<'_> {
                         point,
                         point_min,
                         point_max,
+                        pass_entity_num,
                     );
                 }
             } else {
@@ -269,12 +285,229 @@ impl PmoveWorld for CompositeWorld<'_> {
                         point,
                         point_min,
                         point_max,
+                        pass_entity_num,
                     );
                 }
             }
         });
 
         contents
+    }
+}
+
+impl PmoveWorld for CompositeWorld<'_> {
+    fn trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        content_mask: u32,
+    ) -> TraceResult {
+        self.sweep(start, end, mins, maxs, content_mask, true)
+    }
+
+    fn point_contents(&self, point: Vec3) -> u32 {
+        self.point_contents_filtered(point, ENTITYNUM_NONE)
+    }
+}
+
+impl CollisionWorld for CompositeWorld<'_> {
+    fn box_trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        content_mask: u32,
+    ) -> TraceResult {
+        self.clipmap
+            .box_trace(start, end, mins, maxs, model_idx, content_mask)
+    }
+
+    fn capsule_trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        content_mask: u32,
+    ) -> TraceResult {
+        self.clipmap
+            .capsule_trace(start, end, mins, maxs, model_idx, content_mask)
+    }
+
+    fn transformed_box_trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        content_mask: u32,
+        origin: Vec3,
+        angles_deg: Vec3,
+    ) -> TraceResult {
+        self.clipmap.transformed_box_trace(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            content_mask,
+            origin,
+            angles_deg,
+        )
+    }
+
+    fn transformed_capsule_trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        content_mask: u32,
+        origin: Vec3,
+        angles_deg: Vec3,
+    ) -> TraceResult {
+        self.clipmap.transformed_capsule_trace(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            content_mask,
+            origin,
+            angles_deg,
+        )
+    }
+
+    fn point_contents(&self, point: Vec3, model_idx: usize) -> u32 {
+        self.clipmap.point_contents(point, model_idx)
+    }
+
+    fn transformed_point_contents(
+        &self,
+        point: Vec3,
+        model_idx: usize,
+        origin: Vec3,
+        angles_deg: Vec3,
+    ) -> u32 {
+        self.clipmap
+            .transformed_point_contents(point, model_idx, origin, angles_deg)
+    }
+
+    fn num_inline_models(&self) -> usize {
+        self.clipmap.num_models()
+    }
+
+    fn inline_model_bounds(&self, model_idx: usize) -> Option<(Vec3, Vec3)> {
+        self.clipmap.model_bounds(model_idx)
+    }
+
+    fn entity_string(&self) -> &str {
+        self.clipmap
+            .egw_world()
+            .map_or("", CollisionWorld::entity_string)
+    }
+
+    fn point_leafnum(&self, point: Vec3) -> usize {
+        self.clipmap
+            .egw_world()
+            .map_or(0, |w| w.point_leafnum(point))
+    }
+
+    fn box_leafnums(&self, mins: Vec3, maxs: Vec3, max_leaves: usize) -> Vec<usize> {
+        self.clipmap
+            .egw_world()
+            .map_or_else(Vec::new, |w| w.box_leafnums(mins, maxs, max_leaves))
+    }
+
+    fn leaf_cluster(&self, leaf_num: usize) -> i32 {
+        self.clipmap
+            .egw_world()
+            .map_or(-1, |w| w.leaf_cluster(leaf_num))
+    }
+
+    fn leaf_area(&self, leaf_num: usize) -> i32 {
+        self.clipmap
+            .egw_world()
+            .map_or(-1, |w| w.leaf_area(leaf_num))
+    }
+
+    fn num_clusters(&self) -> usize {
+        self.clipmap
+            .egw_world()
+            .map_or(0, CollisionWorld::num_clusters)
+    }
+
+    fn in_pvs(&self, p1: Vec3, p2: Vec3) -> bool {
+        self.clipmap.egw_world().is_none_or(|w| w.in_pvs(p1, p2))
+    }
+
+    fn in_pvs_ignore_portals(&self, p1: Vec3, p2: Vec3) -> bool {
+        self.clipmap
+            .egw_world()
+            .is_none_or(|w| w.in_pvs_ignore_portals(p1, p2))
+    }
+
+    fn cluster_pvs(&self, cluster: i32) -> Option<&[u8]> {
+        self.clipmap
+            .egw_world()
+            .and_then(|w| w.cluster_pvs(cluster))
+    }
+
+    fn adjust_area_portal_state(&mut self, _area1: i32, _area2: i32, _open: bool) {}
+
+    fn areas_connected(&self, area1: i32, area2: i32) -> bool {
+        self.clipmap
+            .egw_world()
+            .is_none_or(|w| w.areas_connected(area1, area2))
+    }
+
+    fn write_area_bits(&self, area: i32, out: &mut [u8]) -> usize {
+        if let Some(w) = self.clipmap.egw_world() {
+            w.write_area_bits(area, out)
+        } else {
+            out.fill(0);
+            out.len().min(crate::collision_world::MAX_MAP_AREA_BYTES)
+        }
+    }
+
+    fn link_entity(&mut self, _entity: LinkedEntity) {}
+
+    fn unlink_entity(&mut self, _entity_num: i32) {}
+
+    fn entities_in_box(&self, _mins: Vec3, _maxs: Vec3, _max_count: usize) -> Vec<i32> {
+        Vec::new()
+    }
+
+    fn trace_world_and_entities(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        pass_entity_num: i32,
+        content_mask: u32,
+        capsule: bool,
+    ) -> TraceResult {
+        self.sweep_filtered(
+            start,
+            end,
+            mins,
+            maxs,
+            pass_entity_num,
+            content_mask,
+            capsule,
+        )
+    }
+
+    fn point_contents_world_and_entities(&self, point: Vec3, pass_entity_num: i32) -> u32 {
+        self.point_contents_filtered(point, pass_entity_num)
     }
 }
 
@@ -724,11 +957,20 @@ fn test_prepared_collider(
     end: Vec3,
     mins: Vec3,
     maxs: Vec3,
+    pass_entity_num: i32,
     content_mask: u32,
     capsule: bool,
     bounds: &mut CompositeSweepBounds,
     best: &mut TraceResult,
 ) -> bool {
+    let item_entity_num = match item.kind {
+        PreparedColliderKind::TempBox { entity_num, .. }
+        | PreparedColliderKind::InlineModel { entity_num, .. }
+        | PreparedColliderKind::OrientedBox { entity_num, .. } => entity_num,
+    };
+    if pass_entity_num != ENTITYNUM_NONE && item_entity_num == pass_entity_num {
+        return false;
+    }
     let mut candidate = match item.kind {
         PreparedColliderKind::TempBox {
             entity_num,
@@ -843,7 +1085,16 @@ fn point_contents_prepared_collider(
     point: Vec3,
     point_min: Vec3,
     point_max: Vec3,
+    pass_entity_num: i32,
 ) -> u32 {
+    let item_entity_num = match item.kind {
+        PreparedColliderKind::TempBox { entity_num, .. }
+        | PreparedColliderKind::InlineModel { entity_num, .. }
+        | PreparedColliderKind::OrientedBox { entity_num, .. } => entity_num,
+    };
+    if pass_entity_num != ENTITYNUM_NONE && item_entity_num == pass_entity_num {
+        return 0;
+    }
     match item.kind {
         PreparedColliderKind::TempBox { contents, .. } => {
             if point.x >= item.wmin.x

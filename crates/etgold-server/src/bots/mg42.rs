@@ -271,12 +271,18 @@ fn threat_count(gun: &BotMg42Emplacement, enemies: &[Vec3]) -> usize {
 }
 
 /// Region placement of a gun for `team`: the region index to defend from it, and whether that
-/// region is on the frontline. `None` when the gun is neither in nor next to an owned region.
+/// region is on an active enemy frontline (not merely bordering neutral unclaimed sectors). `None`
+/// when the gun is neither in nor next to an owned region.
 fn gun_region_for_team(
     engine: &TerritoryEngine,
     team: EntityTeam,
     gun: &BotMg42Emplacement,
 ) -> Option<(usize, bool)> {
+    let enemy = match team {
+        EntityTeam::Axis => EntityTeam::Allies,
+        EntityTeam::Allies => EntityTeam::Axis,
+        EntityTeam::Neutral => return None,
+    };
     let regions = engine.regions();
     let inside_xy = |r: &crate::territory::TerritoryRegionState, margin: f32| {
         gun.origin.x >= r.mins.x - margin
@@ -287,10 +293,11 @@ fn gun_region_for_team(
     let owned = |r: &crate::territory::TerritoryRegionState| r.owner == team && r.active;
     let frontline = |r: &crate::territory::TerritoryRegionState| {
         r.contested
+            || engine.can_team_capture_region(enemy, r.index)
             || r.neighbors
                 .iter()
                 .filter_map(|&n| regions.get(n))
-                .any(|n| n.owner != team && n.active)
+                .any(|n| n.owner == enemy && n.active)
     };
     if let Some(r) = regions.iter().find(|r| owned(r) && inside_xy(r, 0.0)) {
         return Some((r.index, frontline(r)));
@@ -299,7 +306,7 @@ fn gun_region_for_team(
         .iter()
         .filter(|r| owned(r) && inside_xy(r, ADJACENT_MARGIN))
         .min_by(|a, b| xy_dist(a.center(), gun.origin).total_cmp(&xy_dist(b.center(), gun.origin)))
-        .map(|r| (r.index, true))
+        .map(|r| (r.index, frontline(r)))
 }
 
 impl BotMg42Director {
@@ -396,12 +403,37 @@ impl BotMg42Director {
         }
         self.territory_active = true;
         let entity_team = team.to_entity_team();
+        let enemy_entity_team = team
+            .opposite()
+            .map_or(EntityTeam::Neutral, BotTeam::to_entity_team);
         let team_profiles: Vec<&BotStrategicProfile> =
             profiles.iter().filter(|p| p.team == team).collect();
         let obs_of = |slot: usize| players.iter().find(|p| p.slot_idx == slot);
         let gun_of = |ent: i32| guns.iter().find(|g| g.entity_num == ent && g.valid());
         self.bot_cooldown_until.retain(|_, until| *until > now);
         self.gun_cooldown_until.retain(|_, until| *until > now);
+
+        // Living enemies (the strategic layer already plans from true positions, like the
+        // enemy clusters) decide which guns have a genuine threat worth manning now.
+        let enemies: Vec<Vec3> = players
+            .iter()
+            .filter(|p| p.alive && Some(p.team) == team.opposite())
+            .map(|p| p.origin)
+            .collect();
+        let gun_has_threat = |gun: &BotMg42Emplacement, region_index: usize, frontline: bool| {
+            let is_hq = engine
+                .region(region_index)
+                .is_some_and(|r| r.hq_team == Some(entity_team));
+            let contested = engine.region(region_index).is_some_and(|r| r.contested);
+            let enemy_can_hit = engine.can_team_capture_region(enemy_entity_team, region_index);
+            let threats = threat_count(gun, &enemies);
+            if is_hq || !frontline {
+                // Main-base (HQ) and safe rear MGs are only manned under genuine threat.
+                threats > 0 || contested || enemy_can_hit
+            } else {
+                true
+            }
+        };
 
         // 1. Validate this team's existing jobs.
         let slots: Vec<usize> = self
@@ -447,7 +479,9 @@ impl BotMg42Director {
             let placement = gun_region_for_team(engine, entity_team, gun);
             let mut reason = if gun.destroyed {
                 Some(Mg42DismountReason::Destroyed)
-            } else if !gun.usable_by(team) || placement.is_none() {
+            } else if !gun.usable_by(team)
+                || placement.is_none_or(|(r, fl)| !gun_has_threat(gun, r, fl))
+            {
                 Some(Mg42DismountReason::Reassigned)
             } else {
                 None
@@ -514,17 +548,6 @@ impl BotMg42Director {
         // 2. Hand out new jobs up to the team cap.
         let cap = gunner_cap(team_profiles.len());
         let mut active = self.active_jobs(team);
-        // Living enemies (the strategic layer already plans from true positions, like the
-        // enemy clusters) decide which guns are worth manning now.
-        let enemies: Vec<Vec3> = if active < cap {
-            players
-                .iter()
-                .filter(|p| p.alive && Some(p.team) == team.opposite())
-                .map(|p| p.origin)
-                .collect()
-        } else {
-            Vec::new()
-        };
         while active < cap {
             let mut best: Option<(f32, usize, usize, usize)> = None; // (score, slot, gun, region)
             for prof in &team_profiles {
@@ -563,6 +586,9 @@ impl BotMg42Director {
                     else {
                         continue;
                     };
+                    if !gun_has_threat(gun, region_index, frontline) {
+                        continue;
+                    }
                     // Strongly prefer guns that cover enemies now (or a contested region): an
                     // empty field of fire means an idle dismount 25 s later.
                     let threats = threat_count(gun, &enemies);

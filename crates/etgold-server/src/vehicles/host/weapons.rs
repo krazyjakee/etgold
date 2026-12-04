@@ -504,10 +504,10 @@ impl NativeVehicleGameHost {
             );
         }
 
-        // Light weapons can still damage enemy soft-skinned vehicles (`bullet > 0.0`), while
-        // built-in Transport Truck keeps its exact `damage / 2` formula.
+        // Light weapons can still damage enemy (or unoccupied friendly) soft-skinned vehicles
+        // (`bullet > 0.0`), while built-in Transport Truck keeps its exact `damage / 2` formula.
         if let Some((hit_idx, hit_ent, _)) = closest_veh_hit
-            && !self.is_friendly_vehicle(hit_idx, shooter_team)
+            && !self.is_occupied_friendly_vehicle(hit_idx, shooter_team)
         {
             let v = &self.vehicles[hit_idx];
             let hull_dmg = if v.spec.legacy_vehicle_type == Some(VehicleType::TransportTruck) {
