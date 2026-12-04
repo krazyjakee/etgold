@@ -888,21 +888,11 @@ pub enum GoalReservationPhase {
     InUse,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct GoalSlotState {
     caps: GoalSlotCaps,
     in_progress: Vec<usize>,
     in_use: Vec<usize>,
-}
-
-impl Default for GoalSlotState {
-    fn default() -> Self {
-        Self {
-            caps: GoalSlotCaps::default(),
-            in_progress: Vec::new(),
-            in_use: Vec::new(),
-        }
-    }
 }
 
 /// Shared per-team coordination blackboard preventing bot dogpiling (`MaxUsers_InProgress` /
@@ -1241,8 +1231,8 @@ impl SectorPathCache {
             start_sector,
             goal_sector,
         };
-        if self.entries.contains_key(&key) {
-            self.entries.insert(key, path);
+        if let Some(slot) = self.entries.get_mut(&key) {
+            *slot = path;
             return;
         }
         while self.entries.len() >= self.max_entries {
