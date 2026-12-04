@@ -320,12 +320,15 @@ impl GameHost for NativeVehicleGameHost {
                     );
                     engine.link_entity(self.vehicles[idx].to_linked_entity());
                     // A driverless hull still coasting / rolling downhill crushes like a driven one.
-                    self.crush_players_under_vehicle(
+                    if self.crush_players_under_vehicle(
                         idx,
                         before,
                         level_time,
                         engine.collision_world(),
-                    );
+                    ) {
+                        engine.link_entity(self.vehicles[idx].to_linked_entity());
+                        self.sync_vehicle_occupants(idx);
+                    }
                 }
             }
 

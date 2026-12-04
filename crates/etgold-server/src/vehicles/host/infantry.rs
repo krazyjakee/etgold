@@ -514,12 +514,15 @@ impl NativeVehicleGameHost {
                     );
                     engine.link_entity(self.vehicles[v_idx].to_linked_entity());
                     self.sync_vehicle_occupants(v_idx);
-                    self.crush_players_under_vehicle(
+                    if self.crush_players_under_vehicle(
                         v_idx,
                         before,
                         server_time,
                         engine.collision_world(),
-                    );
+                    ) {
+                        engine.link_entity(self.vehicles[v_idx].to_linked_entity());
+                        self.sync_vehicle_occupants(v_idx);
+                    }
 
                     if attack_down && role == Some(SeatRole::DriverGunner) {
                         let world = engine.collision_world();
