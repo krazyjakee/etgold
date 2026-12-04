@@ -32,6 +32,7 @@ pub use build::{
     material_is_unlit, plain_q3_material, standard_pbr_scalars,
 };
 use build::{preset_shader_flags, water_transmission};
+pub(crate) use extension::Q3_PREPASS_SHADER_BODY;
 use extension::{
     Q3_DELUXE_ACTIVE, Q3_EXT_ALPHA_ENTITY, Q3_EXT_ALPHA_NORMALZFADE, Q3_EXT_ALPHA_ONE_MINUS_ENTITY,
     Q3_EXT_ALPHA_PORTAL, Q3_EXT_ALPHA_SPECULAR, Q3_EXT_CLAMPMAP, Q3_EXT_POST_BLEND,
@@ -49,7 +50,6 @@ use extension::{
     Q3_TCGEN_BASE, Q3_TCGEN_ENVIRONMENT, Q3_TCGEN_LIGHTMAP, Q3_WAVE_INVERSE_SAWTOOTH, Q3_WAVE_NONE,
     Q3_WAVE_SQUARE, Q3_WAVE_TRIANGLE, Q3FogVolumeUniform, Q3StageExtUniform,
 };
-pub(crate) use extension::Q3_PREPASS_SHADER_BODY;
 pub use extension::{
     Q3_ENHANCED_SHADER_HANDLE, Q3_ENHANCED_SHADER_SOURCE, Q3_EXP_AERIAL_PERSPECTIVE,
     Q3_EXP_DIR_LIGHTGRID, Q3_EXP_FOLIAGE_BACKLIGHT, Q3_EXP_FOLIAGE_SWAY, Q3_EXP_HYBRID_SUN,

@@ -455,10 +455,7 @@ pub fn prepare_canonical_pipeline_warmup_system(
     >,
 ) {
     let map_loading = ctx.map_load.is_loading();
-    let has_loaded_map = ctx
-        .loaded_map
-        .as_deref()
-        .is_some_and(|m| m.bsp.is_some());
+    let has_loaded_map = ctx.loaded_map.as_deref().is_some_and(|m| m.bsp.is_some());
     let cinematic_playing = ctx
         .cinematic
         .as_deref()
@@ -679,8 +676,13 @@ pub fn prepare_canonical_pipeline_warmup_system(
     ];
 
     for (has_uv1, has_color, has_tangent, has_sway, has_lm, casts_shadows, mat) in specs {
-        let mesh =
-            state.degenerate_mesh(&mut assets.meshes, has_uv1, has_color, has_tangent, has_sway);
+        let mesh = state.degenerate_mesh(
+            &mut assets.meshes,
+            has_uv1,
+            has_color,
+            has_tangent,
+            has_sway,
+        );
         let material = assets.q3_materials.add(mat);
         let mut ec = commands.spawn((
             Name::new("PipelineWarmupCanonical"),
