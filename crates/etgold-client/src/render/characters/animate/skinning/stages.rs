@@ -22,6 +22,7 @@ use crate::render::characters::budget::{
     MainCameraView, SkinCadenceRecord, staggered_cadence_bucket,
 };
 use crate::render::characters::gpu_skin::{MdmBonePaletteAtlas, MdmSkinnedMaterial};
+use crate::render::characters::seated_pose::{SEATED_LEGS_SWIVEL_DEG, seated_legs_anim};
 use crate::render::characters::{
     AttachKind, CharacterAnimState, CharacterRig, EF_DEAD, EF_FIRING, RigSurfaceMode, rig_mesh,
     travel_lean,
@@ -243,6 +244,14 @@ pub(super) fn advance_rig_angles_and_anims(
         let rel_yaw = angle_subtract(view_angles.y, seat_yaw).clamp(-55.0, 55.0);
         torso_angles = glam::Vec3::new(0.0, seat_yaw + rel_yaw * 0.15, 0.0);
         head_angles = glam::Vec3::new(view_angles.x.clamp(-25.0, 25.0), seat_yaw + rel_yaw, 0.0);
+    } else if state.sits_in_vehicle()
+        && let Some(hull_yaw) = state.vehicle_hull_yaw
+    {
+        // Armed riders turn the torso to aim but stay in their seat: the legs swivel only a
+        // little off hull-forward instead of swinging out through the vehicle's sides.
+        let rel_yaw = angle_subtract(torso_angles.y, hull_yaw)
+            .clamp(-SEATED_LEGS_SWIVEL_DEG, SEATED_LEGS_SWIVEL_DEG);
+        legs_angles = glam::Vec3::new(0.0, hull_yaw + rel_yaw, 0.0);
     }
     let smoothed_vel = state.update_smoothed_velocity(frametime_ms);
     // Lean towards the direction of travel (standing/crouching locomotion only), then
@@ -263,9 +272,10 @@ pub(super) fn advance_rig_angles_and_anims(
     state.torso_yaw = torso_angles.y;
     state.torso_pitch = torso_angles.x;
 
-    // Native vehicle crew ride in the crouched idle of their weapon; a live player whose
-    // server sends no animation at all (`legsAnim == torsoAnim == 0`, e.g. a game host without
-    // animation scripts) stands idle / runs instead of lying in frame 0.
+    // Native vehicle crew ride with the torso in the crouched idle of their weapon (the legs sit,
+    // see `seated_pose`); a live player whose server sends no animation at all (`legsAnim ==
+    // torsoAnim == 0`, e.g. a game host without animation scripts) stands idle / runs instead of
+    // lying in frame 0.
     let mut legs_anim = state.legs_anim;
     let mut torso_override = None;
     let no_server_anim = state.legs_anim == 0 && state.torso_anim == 0;
@@ -339,9 +349,8 @@ pub(super) fn advance_rig_angles_and_anims(
                 }
             }
         }
-        // Stock W:ET `body.mdx` has no dedicated chair-sitting clip, and `alert_crchidle_2h`
-        // twists the shoulders ~51° sideways into a rifle stance. For non-firing seated crew
-        // (e.g. truck driver), pair crouched legs with `satchel_remote_stand` on the torso:
+        // `alert_crchidle_2h` twists the shoulders ~51° sideways into a rifle stance. For
+        // non-firing seated crew (e.g. truck driver), play `satchel_remote_stand` on the torso:
         // square forward shoulders (+0.5°), centered head, and both hands symmetrically
         // forward on the steering wheel.
         if state.vehicle_seated
@@ -350,6 +359,11 @@ pub(super) fn advance_rig_angles_and_anims(
         {
             torso_override = Some(idx as i32);
         }
+    }
+    // Sitting riders play standing idle legs, which `seated_pose` bends into a seated posture
+    // once the skeleton is evaluated.
+    if let Some(idx) = seated_legs_anim(state, anims) {
+        legs_anim = idx;
     }
 
     // Local turn shuffle (`CG_PlayerAnimation`: legs yawing -> TURNLEFT / TURNRIGHT).

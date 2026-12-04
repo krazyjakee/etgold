@@ -30,6 +30,7 @@ use super::ragdoll::RagdollSlot;
 mod animate;
 mod budget;
 mod gpu_skin;
+mod seated_pose;
 mod spawn;
 
 pub use animate::animate_characters_system;
@@ -437,7 +438,8 @@ pub struct CharacterAnimState {
     /// `groundEntityNum != ENTITYNUM_NONE` of a live player's body; `None` when unknown
     /// (corpses, previews), which keeps the body from ragdolling.
     pub on_ground: Option<bool>,
-    /// Rides a Native vehicle seat: drawn in the crouched idle of its weapon.
+    /// Rides a Native vehicle seat: drawn sitting (legs bent by `seated_pose`) with the torso in
+    /// the crouched idle of its weapon, or standing at a mounted MG ([`Self::vehicle_mounted_mg`]).
     pub vehicle_seated: bool,
     /// Seated in a vehicle seat that cannot fire personal infantry weapons (e.g. truck driver):
     /// hides the third-person held weapon and uses a two-handed seated steering/control posture.
@@ -445,6 +447,9 @@ pub struct CharacterAnimState {
     /// Locked hull-forward body yaw (ET degrees) for seated drivers / non-turret cockpit crew so
     /// orbiting a chase camera turns only the head rather than twisting the body backwards.
     pub vehicle_body_yaw: Option<f32>,
+    /// Hull yaw (ET degrees) of the vehicle a seated rider is in, when known: a sitting rider's
+    /// legs stay near hull-forward on the seat even while the torso turns to aim.
+    pub vehicle_hull_yaw: Option<f32>,
     /// Mans a vehicle's mounted MG (`SeatRole::Gunner`, e.g. the tank cupola MG): drawn standing
     /// in the W:ET `mounted mg42` stance (`stand_mg42` / `firing_mg42`) instead of crouched.
     pub vehicle_mounted_mg: bool,
@@ -490,6 +495,7 @@ impl CharacterAnimState {
             vehicle_seated: false,
             vehicle_hide_weapon: false,
             vehicle_body_yaw: None,
+            vehicle_hull_yaw: None,
             vehicle_mounted_mg: false,
             ragdoll: RagdollSlot::default(),
             lean: 0.0,
@@ -502,6 +508,16 @@ impl CharacterAnimState {
             torso: LerpFrame::default(),
             angles: PlayerAngles::default(),
         }
+    }
+
+    /// Living vehicle rider drawn in the procedural seated pose (every seat except a mounted
+    /// MG, whose gunner stands at the gun).
+    #[must_use]
+    pub fn sits_in_vehicle(&self) -> bool {
+        self.vehicle_seated
+            && !self.vehicle_mounted_mg
+            && !self.corpse
+            && self.e_flags & EF_DEAD == 0
     }
 
     /// Copy the networked fields of an entity (`legsAnim`, `torsoAnim`, `lerpAngles`,

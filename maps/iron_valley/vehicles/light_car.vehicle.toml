@@ -61,9 +61,10 @@ airstrike = 1.0
 artillery = 1.0
 flamethrower = 0.75
 
-# Seated riders use the crouched idle pose (hips a few units below the player origin), so each
-# anchor sits ~6.5u above its cushion in the authored model (front buckets z 30.5, rear bench
-# z 32.5; floor z 18), like the transport truck's driver (cab bench 61.5, anchor 69). Eyes sit
+# Seated riders are drawn in the client's procedural seated pose (hips 7u below the player
+# origin, feet ~19u below it on the floor), so each anchor sits ~6.5u above its cushion in the
+# authored model (front buckets z 30.5, rear bench z 32.5; floor z 18), like the transport
+# truck's driver (cab bench 62.6, floor 50.5, anchor 69). Eyes sit
 # 19.5u above the anchor (front z 56.5, rear z 58.5), below the windscreen top (z 63.5). The
 # model's tag_seat_* empties mirror these offsets.
 [[seats]]
