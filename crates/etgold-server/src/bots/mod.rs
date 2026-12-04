@@ -13,12 +13,14 @@
 //!   Limbo / Reinforce-Wave state machine.
 
 pub mod classes;
+pub mod classic_modes;
 pub mod combat;
 pub mod lifecycle;
 pub mod locomotion;
 pub mod objectives;
 pub mod path;
 pub mod perception;
+pub mod scheduler;
 pub mod squad;
 pub mod vehicles;
 
@@ -39,6 +41,13 @@ pub use classes::{
     MedicBrain, MedicTickInput, PlantObjectiveInfo, RepairTargetInfo, SatchelPhase, SoldierBrain,
     SoldierTickInput, TeamRosterCounts, TeamWeaponLimits, choose_balanced_class,
     select_bot_loadout,
+};
+pub use classic_modes::{
+    ArmedDynamite, BotHintSpot, BotHintSpotKind, CabinetKind, CarryableState,
+    ClassicActionDecision, ClassicActionKind, ClassicBotContext, ClassicBotHints, ClassicGameMode,
+    ClassicGoal, ClassicGoalKind, ClassicMapGoals, ClassicSpawnPoint, EmplacementArcParams,
+    EmplacementController, EmplacementDismountReason, EmplacementKind, EmplacementStepInput,
+    EmplacementStepOutput, GoalTeamMask, discover_classic_goals,
 };
 pub use combat::{
     AimStepOutput, BotAimController, CombatMovementOutput, CombatMovementSuppress,
@@ -82,6 +91,12 @@ pub use perception::{
     TARGET_MEMORY_MS, VisibleCandidate, WorldHazard, ZOOMED_FOV_DEG, ZOOMED_VIEW_RANGE,
     blocked_by_smoke, disguise_detection_probability, evaluate_hazard_avoidance,
     segment_intersects_sphere,
+};
+pub use scheduler::{
+    BotBudgetConfig, BotDebugConfig, BotScheduler, BotSpatialGrid, BotTickPlan, BotTickTelemetry,
+    BotVoiceThrottle, GoalReservationPhase, GoalSlotCaps, PathQueryRequest, ScheduledPathResult,
+    SectorPathCache, SpatialEntry, StuckEventLog, TeamBlackboard, blackboard_goal_id,
+    spatial_flags,
 };
 pub use squad::{
     BASE_BOT_VOICE_COOLDOWN_MS, BASE_SAME_MACRO_COOLDOWN_MS, BASE_TEAM_VOICE_COOLDOWN_MS,
