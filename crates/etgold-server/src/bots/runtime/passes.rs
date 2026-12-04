@@ -346,7 +346,9 @@ impl BotRuntime {
                     && ctx
                         .vehicles
                         .iter()
-                        .find(|v| v.entity_num == seat.vehicle_entity_num && !v.move_state.destroyed)
+                        .find(|v| {
+                            v.entity_num == seat.vehicle_entity_num && !v.move_state.destroyed
+                        })
                         .and_then(|v| v.spec.seats.get(usize::from(seat.seat_index)))
                         .is_some_and(|s| !s.exposed)
                 {

@@ -702,10 +702,9 @@ pub fn update_egw_sky_ceiling_system(
     let Some(mut ceiling) = ceiling else {
         return;
     };
-    let cam_xz = cameras
-        .iter()
-        .next()
-        .map_or(Vec2::ZERO, |tf| Vec2::new(tf.translation.x, tf.translation.z));
+    let cam_xz = cameras.iter().next().map_or(Vec2::ZERO, |tf| {
+        Vec2::new(tf.translation.x, tf.translation.z)
+    });
     let key = Arc::as_ptr(egw) as usize;
     let moved_far = state.1.is_none_or(|prev| {
         prev.distance_squared(cam_xz)

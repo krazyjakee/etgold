@@ -87,7 +87,10 @@ pub(super) fn build_territory_dossier_sitrep(
         }
         if r.inactive {
             sector_lines.push(TerritorySitrepLine {
-                text: format!("{} — (inactive this round — low player count)", r.name.trim()),
+                text: format!(
+                    "{} — (inactive this round — low player count)",
+                    r.name.trim()
+                ),
                 urgent: false,
             });
             continue;
@@ -833,8 +836,7 @@ pub(super) fn active_spawn_label(live_map: Option<&LiveMap<'_>>, limbo: &LimboVi
     }
     if let Some(live) = live_map {
         if live.state.territory.is_active()
-            && let Some(label) =
-                resolve_territory_spawn_label(live.state.territory.regions(), id)
+            && let Some(label) = resolve_territory_spawn_label(live.state.territory.regions(), id)
         {
             return label;
         }

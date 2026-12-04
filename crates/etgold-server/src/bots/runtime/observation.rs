@@ -312,9 +312,7 @@ impl BotPlayerObservation {
         };
         let full_charge_ready = elapsed_ms >= charge_ms;
         for wid in [WP_DYNAMITE, WP_SATCHEL, WP_SMOKE_MARKER, WP_BINOCULARS] {
-            if owns_weapon(self.ps.weapons, wid)
-                && (wid == WP_SATCHEL || full_charge_ready)
-            {
+            if owns_weapon(self.ps.weapons, wid) && (wid == WP_SATCHEL || full_charge_ready) {
                 out.push(wid);
             }
         }
