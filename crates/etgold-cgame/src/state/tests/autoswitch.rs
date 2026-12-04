@@ -37,13 +37,13 @@ fn cg_autoswitch_respects_all_modes_on_weapon_and_ammo_pickups() {
         assert_eq!(rt.auto_switch, mode);
 
         // Frame 1: initial loadout, no pickup event.
-        rt.on_snapshot(Snapshot {
+        rt.on_snapshot(Arc::new(Snapshot {
             server_time: 1000,
             message_num: 1,
             valid: true,
             player_state: make_ps(initial_weaps, current, 0, 0),
             ..Snapshot::default()
-        })
+        }))
         .unwrap();
         rt.tick_frame(
             &clipmap,
@@ -55,13 +55,13 @@ fn cg_autoswitch_respects_all_modes_on_weapon_and_ammo_pickups() {
         .unwrap();
 
         // Frame 2: player picks up `item_idx`.
-        rt.on_snapshot(Snapshot {
+        rt.on_snapshot(Arc::new(Snapshot {
             server_time: 1050,
             message_num: 2,
             valid: true,
             player_state: make_ps(after_weaps, current, 1, item_idx),
             ..Snapshot::default()
-        })
+        }))
         .unwrap();
         rt.tick_frame(
             &clipmap,

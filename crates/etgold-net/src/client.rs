@@ -9,6 +9,7 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use etgold_cvar::{CvarRegistry, InfoString};
@@ -227,8 +228,8 @@ pub enum ClientEvent {
     },
     /// Download block or WWW redirect (`svc_download`).
     Download(DownloadMessage),
-    /// World snapshot decoded (`svc_snapshot`).
-    Snapshot(Snapshot),
+    /// World snapshot decoded (`svc_snapshot`), shared via [`Arc`] with `SnapshotHistory`.
+    Snapshot(Arc<Snapshot>),
     /// OOB `print` from the server or the `rcon` target (rcon replies, informational text).
     Print {
         /// Sender.

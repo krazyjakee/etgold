@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use etgold_net::{Gamestate, Snapshot, UserCmd};
 use etgold_physics::{ClipMap, TraceResult};
@@ -260,8 +261,9 @@ pub trait CGameModule {
     /// Process a reliable server command string (`svc_serverCommand`).
     fn on_server_command(&mut self, command: &str) -> Result<CGameOutput, CGameError>;
 
-    /// Ingest a newly decoded world snapshot (`svc_snapshot`).
-    fn on_snapshot(&mut self, snapshot: Snapshot) -> Result<(), CGameError>;
+    /// Ingest a newly decoded world snapshot (`svc_snapshot`), shared via [`Arc`] to avoid
+    /// per-snapshot deep copies on ET:Legacy / Native profiles (#129).
+    fn on_snapshot(&mut self, snapshot: Arc<Snapshot>) -> Result<(), CGameError>;
 
     /// Record a newly sampled local `UserCmd` into the prediction ring buffer.
     fn push_usercmd(&mut self, cmd: UserCmd) -> i32;

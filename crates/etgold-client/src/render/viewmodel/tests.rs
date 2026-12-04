@@ -805,13 +805,13 @@ fn unarmed_clears_rig_and_anchors_while_preserving_mounted_tank_transitions() {
             let mut session = app.world_mut().resource_mut::<ClientGameSession>();
             session
                 .cgame
-                .on_snapshot(etgold_net::Snapshot {
+                .on_snapshot(std::sync::Arc::new(etgold_net::Snapshot {
                     server_time: time,
                     message_num: seq,
                     valid: true,
                     player_state: ps,
                     ..etgold_net::Snapshot::default()
-                })
+                }))
                 .expect("snap");
             session
                 .cgame

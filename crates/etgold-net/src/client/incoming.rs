@@ -2,7 +2,6 @@
 //! snapshot statistics, demo recording and engine-side server commands.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Instant;
 
 use etgold_cvar::{CmdArgs, InfoString};
@@ -192,7 +191,7 @@ impl NetClient {
                             self.transition(ConnectionState::Active, events);
                         }
                     }
-                    events.push(ClientEvent::Snapshot(Arc::unwrap_or_clone(snap)));
+                    events.push(ClientEvent::Snapshot(snap));
                 }
             }
         }
@@ -495,12 +494,19 @@ mod profile_tests {
                 .handle_datagram(server_addr, &dgram, &mut events)
                 .unwrap();
         }
-        assert!(events.iter().any(|e| {
-            matches!(
-                e,
-                ClientEvent::Snapshot(s) if s.entities.iter().any(|ent| ent.number == 5000)
-            )
-        }));
+        let emitted = events
+            .iter()
+            .find_map(|e| match e {
+                ClientEvent::Snapshot(s) => Some(s),
+                _ => None,
+            })
+            .expect("snapshot event");
+        assert!(emitted.entities.iter().any(|ent| ent.number == 5000));
+        let cached = client
+            .snapshot_history
+            .get_arc(emitted.message_num)
+            .expect("snapshot cached in SnapshotHistory");
+        assert!(std::sync::Arc::ptr_eq(emitted, &cached));
 
         // 3. `cs 1` update switching back to Classic updates `client.config.profile`.
         events.clear();

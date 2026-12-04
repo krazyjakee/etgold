@@ -294,6 +294,25 @@ impl InlineAreaMask {
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
+
+    /// Clear the area mask back to length 0.
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// Read `len` area-mask bytes directly from `reader` without heap allocation.
+    ///
+    /// Returns [`NetError::Protocol`] when `len > MAX_MAP_AREA_BYTES`.
+    pub fn read_from(&mut self, reader: &mut MsgReader<'_>, len: usize) -> Result<(), NetError> {
+        if len > MAX_MAP_AREA_BYTES {
+            return Err(NetError::Protocol(format!(
+                "invalid snapshot area_mask length {len} (max {MAX_MAP_AREA_BYTES})"
+            )));
+        }
+        reader.read_data_into(&mut self.bytes[..len])?;
+        self.len = len as u8;
+        Ok(())
+    }
 }
 
 impl std::ops::Deref for InlineAreaMask {
@@ -454,6 +473,20 @@ impl SnapshotHistory {
         let slot = self.snapshots[(message_num as usize) & PACKET_MASK].as_deref()?;
         if slot.valid && slot.message_num == message_num {
             Some(slot)
+        } else {
+            None
+        }
+    }
+
+    /// Look up a valid cached snapshot by its exact `message_num` as a shared [`Arc`].
+    #[must_use]
+    pub fn get_arc(&self, message_num: i32) -> Option<Arc<Snapshot>> {
+        if message_num < 0 {
+            return None;
+        }
+        let slot = self.snapshots[(message_num as usize) & PACKET_MASK].as_ref()?;
+        if slot.valid && slot.message_num == message_num {
+            Some(Arc::clone(slot))
         } else {
             None
         }
@@ -1469,5 +1502,28 @@ mod native_tests {
         .unwrap();
 
         assert_eq!(w_map.as_bytes(), w_slice.as_bytes());
+    }
+
+    #[test]
+    fn inline_area_mask_reads_from_msg_reader_and_clears_without_alloc() {
+        let mut w = MsgWriter::new(64);
+        w.write_data(&[0xFF, 0x0F, 0xA5]).unwrap();
+        let bytes = w.into_bytes();
+
+        let mut r = MsgReader::new(&bytes);
+        let mut mask = InlineAreaMask::new();
+        mask.read_from(&mut r, 3).unwrap();
+        assert_eq!(mask.len(), 3);
+        assert_eq!(&*mask, &[0xFF, 0x0F, 0xA5]);
+
+        mask.clear();
+        assert!(mask.is_empty());
+        assert_eq!(mask.as_slice(), &[]);
+
+        let mut r_over = MsgReader::new(&bytes);
+        assert!(matches!(
+            mask.read_from(&mut r_over, MAX_MAP_AREA_BYTES + 1),
+            Err(NetError::Protocol(_))
+        ));
     }
 }

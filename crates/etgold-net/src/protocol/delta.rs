@@ -70,13 +70,13 @@ pub fn read_delta_usercmd_key(
     from: &UserCmd,
 ) -> Result<UserCmd, NetError> {
     let mut to = *from;
-    if reader.read_bits(1)? != 0 {
+    if reader.read_bit()? {
         to.server_time = from.server_time.wrapping_add(reader.read_bits(8)?);
     } else {
         to.server_time = reader.read_bits(32)?;
     }
 
-    if reader.read_bits(1)? != 0 {
+    if reader.read_bit()? {
         key ^= to.server_time;
         to.angles[0] = reader.read_delta_key(key, from.angles[0], 16)?;
         to.angles[1] = reader.read_delta_key(key, from.angles[1], 16)?;
@@ -221,12 +221,12 @@ pub(crate) fn read_delta_entity_opt(
     }
 
     // Check remove bit.
-    if reader.read_bits(1)? == 1 {
+    if reader.read_bit()? {
         return Ok(None);
     }
 
     // Check delta bit.
-    if reader.read_bits(1)? == 0 {
+    if !reader.read_bit()? {
         let mut unchanged = *from;
         unchanged.number = number;
         return Ok(Some(unchanged));
@@ -245,20 +245,20 @@ pub(crate) fn read_delta_entity_opt(
     to.number = number;
 
     for (i, field) in fields[..lc].iter().enumerate() {
-        if reader.read_bits(1)? == 0 {
+        if !reader.read_bit()? {
             continue;
         }
         if field.bits == 0 {
-            if reader.read_bits(1)? == 0 {
+            if !reader.read_bit()? {
                 to.set_field_raw(i, 0.0f32.to_bits());
-            } else if reader.read_bits(1)? == 0 {
+            } else if !reader.read_bit()? {
                 let trunc = reader.read_bits(FLOAT_INT_BITS)? - FLOAT_INT_BIAS;
                 to.set_field_raw(i, (trunc as f32).to_bits());
             } else {
                 let bits = reader.read_bits(32)? as u32;
                 to.set_field_raw(i, bits);
             }
-        } else if reader.read_bits(1)? == 0 {
+        } else if !reader.read_bit()? {
             to.set_field_raw(i, 0);
         } else {
             let val = reader.read_bits(field.bits)? as u32;
@@ -405,11 +405,11 @@ pub fn read_delta_playerstate(
     }
 
     for (i, field) in fields[..lc].iter().enumerate() {
-        if reader.read_bits(1)? == 0 {
+        if !reader.read_bit()? {
             continue;
         }
         if field.bits == 0 {
-            if reader.read_bits(1)? == 0 {
+            if !reader.read_bit()? {
                 let trunc = reader.read_bits(FLOAT_INT_BITS)? - FLOAT_INT_BIAS;
                 to.set_field_raw(i, (trunc as f32).to_bits());
             } else {
@@ -423,11 +423,11 @@ pub fn read_delta_playerstate(
     }
 
     // Infrequent arrays.
-    if reader.read_bits(1)? != 0 {
+    if reader.read_bit()? {
         read_delta_array_i16(reader, &mut to.stats)?;
         read_delta_array_i16(reader, &mut to.persistant)?;
         read_delta_array_i16(reader, &mut to.holdable)?;
-        if reader.read_bits(1)? != 0 {
+        if reader.read_bit()? {
             let mut bits = reader.read_short()? as u16;
             while bits != 0 {
                 let i = bits.trailing_zeros() as usize;
@@ -438,7 +438,7 @@ pub fn read_delta_playerstate(
     }
 
     // Reserve ammo (outer bit + 4 groups of 16 shorts).
-    if reader.read_bits(1)? != 0 {
+    if reader.read_bit()? {
         for g in 0..4 {
             let base = g * 16;
             read_delta_array_i16(reader, &mut to.ammo[base..base + 16])?;
@@ -514,7 +514,7 @@ fn write_delta_array_i16(
 }
 
 fn read_delta_array_i16(reader: &mut MsgReader<'_>, values: &mut [i16]) -> Result<(), NetError> {
-    if reader.read_bits(1)? != 0 {
+    if reader.read_bit()? {
         let mut bits = reader.read_short()? as u16;
         while bits != 0 {
             let i = bits.trailing_zeros() as usize;

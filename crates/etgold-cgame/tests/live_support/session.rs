@@ -424,7 +424,7 @@ impl LiveSession {
         self.cgame_running = true;
     }
 
-    fn on_snapshot(&mut self, wire: Snapshot) {
+    fn on_snapshot(&mut self, wire: Arc<Snapshot>) {
         self.snapshots += 1;
         if !wire.valid {
             self.invalid_snapshots += 1;
@@ -433,7 +433,7 @@ impl LiveSession {
         self.decode.snapshot(&wire, self.runtime.game_profile());
         // The oracles compare in the internal (ET:Legacy) numbering, as the cgame does after
         // `CGameModule::on_snapshot` converted a vanilla `etmain` snapshot.
-        let mut snap = wire.clone();
+        let mut snap = (*wire).clone();
         normalize_snapshot(&mut snap, self.runtime.game_profile());
         let tb = snap.player_state.e_flags & EF_TELEPORT_BIT;
         if self.last_teleport_bit.is_some_and(|b| b != tb) {

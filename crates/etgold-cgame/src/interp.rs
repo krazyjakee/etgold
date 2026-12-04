@@ -221,14 +221,14 @@ pub struct InterpolatedEntity {
 /// `frame_interpolation` (`0.0..=1.0`), and evaluates all entity & inline brush mover poses.
 #[derive(Debug, Clone)]
 pub struct SnapshotInterpolator {
-    snap: Option<Snapshot>,
-    next_snap: Option<Snapshot>,
-    queue: VecDeque<Snapshot>,
+    snap: Option<Arc<Snapshot>>,
+    next_snap: Option<Arc<Snapshot>>,
+    queue: VecDeque<Arc<Snapshot>>,
     cg_time: i32,
     cg_time_sub_ms: f32,
     frame_interpolation: f32,
     this_frame_teleport: bool,
-    skipped_snaps: Vec<Snapshot>,
+    skipped_snaps: Vec<Arc<Snapshot>>,
     splines: Arc<SplinePaths>,
 }
 
@@ -288,13 +288,19 @@ impl SnapshotInterpolator {
     /// Borrow the active base snapshot (`cg.snap`).
     #[must_use]
     pub fn snap(&self) -> Option<&Snapshot> {
+        self.snap.as_deref()
+    }
+
+    /// Borrow the active base snapshot as a shared [`Arc`] (`cg.snap`).
+    #[must_use]
+    pub fn snap_arc(&self) -> Option<&Arc<Snapshot>> {
         self.snap.as_ref()
     }
 
     /// Borrow the active target snapshot (`cg.nextSnap`), if buffered.
     #[must_use]
     pub fn next_snap(&self) -> Option<&Snapshot> {
-        self.next_snap.as_ref()
+        self.next_snap.as_deref()
     }
 
     /// `cg.thisFrameTeleport`: the snapshot promoted into `snap` on this frame teleported
@@ -307,7 +313,7 @@ impl SnapshotInterpolator {
     /// Intermediate snapshots that were promoted and immediately superseded during the latest
     /// [`Self::advance_time`] call, so single-snapshot `freeAfterEvent` entity events are not
     /// lost across frame hitches or multi-snapshot bursts.
-    pub fn take_skipped_snaps(&mut self) -> Vec<Snapshot> {
+    pub fn take_skipped_snaps(&mut self) -> Vec<Arc<Snapshot>> {
         std::mem::take(&mut self.skipped_snaps)
     }
 
@@ -353,7 +359,8 @@ impl SnapshotInterpolator {
     /// is not yet in the game) are dropped. Snapshots older than the newest queued `server_time`
     /// are ignored, except across a `SNAPFLAG_SERVERCOUNT` flip (server restart) where the
     /// buffer restarts from the new snapshot.
-    pub fn push_snapshot(&mut self, snap: Snapshot) {
+    pub fn push_snapshot(&mut self, snap: impl Into<Arc<Snapshot>>) {
+        let snap = snap.into();
         if !snap.valid || snap.snap_flags & SNAPFLAG_NOT_ACTIVE != 0 {
             return;
         }

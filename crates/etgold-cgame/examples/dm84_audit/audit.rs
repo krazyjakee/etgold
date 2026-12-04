@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use etgold_bsp::BspMap;
 use etgold_cgame::events::{EntityEvent, et_events_base};
@@ -983,7 +984,7 @@ impl Auditor<'_> {
         }
     }
 
-    fn snapshot(&mut self, snap: Snapshot) {
+    fn snapshot(&mut self, snap: Arc<Snapshot>) {
         count(&mut self.report.svc, "svc_snapshot");
         if !snap.valid {
             self.report.invalid_snapshots += 1;
