@@ -1162,9 +1162,8 @@ mod tests {
     fn pooled_emitters_respect_cap_and_reuse_oldest_in_place() {
         use std::collections::HashSet;
 
-        let mut app = setup_modfx_test_app(
-            "effect hit { count 6\nlifetime 2.0 }\non blood { spawn hit }",
-        );
+        let mut app =
+            setup_modfx_test_app("effect hit { count 6\nlifetime 2.0 }\non blood { spawn hit }");
 
         // Warm up the pool to its exact cap across frames while all bursts remain active.
         for i in 0..MAX_MOD_FX_EMITTERS {
