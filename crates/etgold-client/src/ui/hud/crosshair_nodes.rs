@@ -18,11 +18,24 @@ pub fn crosshair_px_scale(vs: &VirtualScreen, ui_scale: f32) -> f32 {
     vs.scale / ui_scale.max(0.01)
 }
 
+/// Base logical box size of the fixed [`HudCrosshairSdf`] node spawned in `hud/spawn.rs`.
+const SDF_CROSSHAIR_BASE_SIZE: f32 = 64.0;
+
+/// Animates the fixed-size [`HudCrosshairSdf`] quad via [`UiTransform`] instead of resizing
+/// `Node` on every weapon-spread change.
+fn sdf_crosshair_transform(box_size: f32, off: Vec2) -> UiTransform {
+    UiTransform {
+        translation: Val2::new(Val::Px(off.x.round()), Val::Px(off.y.round())),
+        scale: Vec2::splat(box_size / SDF_CROSSHAIR_BASE_SIZE),
+        ..UiTransform::IDENTITY
+    }
+}
+
 /// Local cache for [`update_hud_crosshair_system`].
 #[derive(Default)]
 pub struct HudCrosshairCache {
     initialized: bool,
-    custom_cvars: Option<(u64, Option<crate::ui::crosshair::CustomCrosshairCvars>)>,
+    cvar_cache: Option<(u64, i32, Option<crate::ui::crosshair::CustomCrosshairCvars>)>,
     sdf_handle: Option<Handle<crate::ui::crosshair::CrosshairMaterial>>,
 }
 
@@ -68,6 +81,7 @@ fn apply_sdf_crosshair(
         (
             &mut MaterialNode<crate::ui::crosshair::CrosshairMaterial>,
             &mut Node,
+            &mut UiTransform,
             &mut Visibility,
         ),
         (
@@ -105,22 +119,30 @@ fn apply_sdf_crosshair(
     let Some(handle) = sdf_handle.as_ref() else {
         return false;
     };
-    let half = box_size * 0.5;
-    let (l, t, sz) = (
-        Val::Px(off.x.round() - half),
-        Val::Px(off.y.round() - half),
-        Val::Px(box_size),
+    let base_half = SDF_CROSSHAIR_BASE_SIZE * 0.5;
+    let (base_l, base_t, base_sz) = (
+        Val::Px(-base_half),
+        Val::Px(-base_half),
+        Val::Px(SDF_CROSSHAIR_BASE_SIZE),
     );
+    let target_transform = sdf_crosshair_transform(box_size, off);
     let target_vis = visible_if(visible);
-    for (mut mat_node, mut node, mut vis) in sdf_layer.iter_mut() {
+    for (mut mat_node, mut node, mut transform, mut vis) in sdf_layer.iter_mut() {
         if mat_node.0 != *handle {
             mat_node.0 = handle.clone();
         }
-        if node.left != l || node.top != t || node.width != sz || node.height != sz {
-            node.left = l;
-            node.top = t;
-            node.width = sz;
-            node.height = sz;
+        if node.left != base_l
+            || node.top != base_t
+            || node.width != base_sz
+            || node.height != base_sz
+        {
+            node.left = base_l;
+            node.top = base_t;
+            node.width = base_sz;
+            node.height = base_sz;
+        }
+        if *transform != target_transform {
+            *transform = target_transform;
         }
         vis.set_if_neq(target_vis);
     }
@@ -147,6 +169,7 @@ pub fn update_hud_crosshair_system(
         (
             &mut MaterialNode<crate::ui::crosshair::CrosshairMaterial>,
             &mut Node,
+            &mut UiTransform,
             &mut Visibility,
         ),
         (
@@ -201,18 +224,18 @@ pub fn update_hud_crosshair_system(
 
     let reg = &cvars.0;
     let cfg = hud.crosshair;
-    let draw = reg.get_i32("cg_drawCrosshair").unwrap_or(0);
-    let drawn = crosshair_drawn(&hud, draw, zoom.as_deref());
-    // `cg_customCrosshair*` cvars (colours included) are parsed once per cvar generation.
+    // `cg_drawCrosshair` and `cg_customCrosshair*` cvars are parsed once per cvar generation.
     let generation = reg.generation();
-    let parsed = match cache.custom_cvars {
-        Some((cached, parsed)) if cached == generation && !cvars.is_added() => parsed,
+    let (draw, parsed) = match cache.cvar_cache {
+        Some((cached, draw, parsed)) if cached == generation && !cvars.is_added() => (draw, parsed),
         _ => {
+            let draw = reg.get_i32("cg_drawCrosshair").unwrap_or(0);
             let parsed = CustomCrosshairCvars::from_cvars(reg);
-            cache.custom_cvars = Some((generation, parsed));
-            parsed
+            cache.cvar_cache = Some((generation, draw, parsed));
+            (draw, parsed)
         }
     };
+    let drawn = crosshair_drawn(&hud, draw, zoom.as_deref());
     let feedback = &hud.feedback;
     let custom = parsed.map(|c| c.resolve(hud.health, feedback.aim_spread, feedback.airborne));
     let px = crosshair_px_scale(&viewport.0, ui_scale.0);
@@ -233,7 +256,7 @@ pub fn update_hud_crosshair_system(
             return;
         }
 
-        for (_, _, mut vis) in &mut sdf_layer {
+        for (_, _, _, mut vis) in &mut sdf_layer {
             vis.set_if_neq(Visibility::Hidden);
         }
         let (w, len, o) = (
@@ -335,7 +358,7 @@ pub fn update_hud_crosshair_system(
     let stock = crosshair_path(draw).is_some_and(|p| ui_images.contains(&p));
     let procedural = drawn && !stock;
     if !procedural {
-        for (_, _, mut vis) in &mut sdf_layer {
+        for (_, _, _, mut vis) in &mut sdf_layer {
             vis.set_if_neq(Visibility::Hidden);
         }
         hide_crosshair_nodes(&mut arms, &mut dot);
@@ -367,7 +390,7 @@ pub fn update_hud_crosshair_system(
         return;
     }
 
-    for (_, _, mut vis) in &mut sdf_layer {
+    for (_, _, _, mut vis) in &mut sdf_layer {
         vis.set_if_neq(Visibility::Hidden);
     }
     let fb_border = UiRect::all(Val::Px(outline));
@@ -437,5 +460,21 @@ pub fn update_hud_crosshair_system(
             node.border_radius = dot_radius;
         }
         vis.set_if_neq(visible_if(cfg.center_dot));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sdf_crosshair_transform_scales_and_offsets_fixed_quad() {
+        let base = sdf_crosshair_transform(SDF_CROSSHAIR_BASE_SIZE, Vec2::ZERO);
+        assert_eq!(base.scale, Vec2::ONE);
+        assert_eq!(base.translation, Val2::new(Val::Px(0.0), Val::Px(0.0)));
+
+        let wide = sdf_crosshair_transform(128.0, Vec2::new(3.4, -2.6));
+        assert_eq!(wide.scale, Vec2::splat(2.0));
+        assert_eq!(wide.translation, Val2::new(Val::Px(3.0), Val::Px(-3.0)));
     }
 }

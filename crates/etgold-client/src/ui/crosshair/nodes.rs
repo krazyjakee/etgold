@@ -164,6 +164,23 @@ const BAR_RECT: VRect = VRect::new(265.0, 183.0, 110.0, 10.0);
 /// `weaponstability`.
 const STABILITY_RECT: VRect = VRect::new(50.0, 208.0, 10.0, 64.0);
 
+/// Maps a left-anchored horizontal fill fraction (`0..=1`) onto a fixed `100% x 100%` node via
+/// [`UiTransform`] so changing target health never triggers UI relayout.
+fn health_bar_transform(frac: f32) -> UiTransform {
+    let f = frac.clamp(0.0, 1.0);
+    UiTransform {
+        translation: Val2::new(Val::Percent((f - 1.0) * 50.0), Val::Px(0.0)),
+        scale: Vec2::new(f, 1.0),
+        ..UiTransform::IDENTITY
+    }
+}
+
+/// Maps a vertically-centred spread fraction (`0..=1`) onto a fixed `100% x 100%` node via
+/// [`UiTransform`] so weapon spread changes never trigger UI relayout.
+fn stability_bar_transform(spread: f32) -> UiTransform {
+    UiTransform::from_scale(Vec2::new(1.0, spread.clamp(0.0, 1.0)))
+}
+
 pub(super) fn spawn_crosshair_info_system(
     mut commands: Commands,
     root: Query<Entity, With<HudRoot>>,
@@ -212,6 +229,7 @@ pub(super) fn spawn_crosshair_info_system(
                 BorderColor::all(Color::srgba(0.5, 0.5, 0.5, 0.5)),
             ))
             .with_children(|track| {
+                // Fixed full-width bar; fill extent is driven by `UiTransform`.
                 track.spawn((
                     CrosshairBarFill,
                     Node {
@@ -219,6 +237,7 @@ pub(super) fn spawn_crosshair_info_system(
                         height: Val::Percent(100.0),
                         ..default()
                     },
+                    health_bar_transform(1.0),
                     BackgroundColor(Color::WHITE),
                 ));
             });
@@ -240,17 +259,48 @@ pub(super) fn spawn_crosshair_info_system(
             Visibility::Hidden,
         ))
         .with_children(|bar| {
+            // Fixed full-height bar; centred spread extent is driven by `UiTransform`.
             bar.spawn((
                 StabilityBarFill,
                 Node {
                     position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    top: Val::Px(0.0),
                     width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
                     ..default()
                 },
+                stability_bar_transform(0.0),
                 BackgroundColor(Color::srgba(0.0, 1.0, 0.0, 0.5)),
             ));
         });
     });
+}
+
+/// Cached crosshair info / stability cvars, refreshed only when `CvarRegistry::generation` bumps.
+#[derive(Default)]
+struct CrosshairInfoCvars {
+    generation: Option<u64>,
+    fade_ms: f64,
+    draw: i32,
+    info: i32,
+    names: bool,
+    spread_scale: i32,
+}
+
+impl CrosshairInfoCvars {
+    fn refresh(&mut self, reg: &etgold_cvar::CvarRegistry) {
+        let generation = reg.generation();
+        if self.generation == Some(generation) {
+            return;
+        }
+        self.generation = Some(generation);
+        self.fade_ms = f64::from(reg.get_i32("cg_drawCrosshairFade").unwrap_or(250).max(0));
+        self.draw = reg.get_i32("cg_drawCrosshair").unwrap_or(1);
+        self.info = reg.get_i32("cg_drawCrosshairInfo").unwrap_or(7);
+        self.names = reg.get_i32("cg_drawCrosshairNames").unwrap_or(1) != 0;
+        self.spread_scale = reg.get_i32("cg_drawSpreadScale").unwrap_or(1);
+    }
 }
 
 /// Last crosshair target seen and when (`cg.crosshairClientNum` / `cg.crosshairEntTime`).
@@ -259,6 +309,7 @@ pub(super) struct TargetMemory {
     target: Option<CrosshairTarget>,
     seen_ms: f64,
     drawn: Option<(String, u8)>,
+    cvars: CrosshairInfoCvars,
 }
 
 fn apply_text_alpha_recursive(
@@ -302,7 +353,7 @@ pub(super) fn update_crosshair_info_system(
     mut fade_text_q: Query<(Option<&mut TextColor>, Option<&mut TextShadow>)>,
     mut bar_root: Query<&mut Visibility, (With<CrosshairBarRoot>, Without<StabilityBarRoot>)>,
     mut bar_fill: Query<
-        (&mut Node, &mut BackgroundColor),
+        (&mut UiTransform, &mut BackgroundColor),
         (With<CrosshairBarFill>, Without<StabilityBarFill>),
     >,
     mut bar_icons: Query<(
@@ -312,16 +363,16 @@ pub(super) fn update_crosshair_info_system(
     )>,
     mut stab_root: Query<&mut Visibility, (With<StabilityBarRoot>, Without<CrosshairBarRoot>)>,
     mut stab_fill: Query<
-        (&mut Node, &mut BackgroundColor),
+        (&mut UiTransform, &mut BackgroundColor),
         (With<StabilityBarFill>, Without<CrosshairBarFill>),
     >,
 ) {
     if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
         return;
     }
-    let reg = &cvars.0;
     let now = time.elapsed_secs_f64() * 1000.0;
     let memory = &mut *memory;
+    memory.cvars.refresh(&cvars.0);
     if let Some(t) = &hud.feedback.crosshair_target {
         // Refresh in place; the name is only re-cloned when the target changes.
         match &mut memory.target {
@@ -338,15 +389,15 @@ pub(super) fn update_crosshair_info_system(
         }
         memory.seen_ms = now;
     }
-    let fade_ms = f64::from(reg.get_i32("cg_drawCrosshairFade").unwrap_or(250).max(0));
-    let draw = reg.get_i32("cg_drawCrosshair").unwrap_or(1);
+    let fade_ms = memory.cvars.fade_ms;
+    let draw = memory.cvars.draw;
     let alpha = memory
         .target
         .as_ref()
         .and_then(|_| fade_alpha(now - memory.seen_ms, fade_ms))
         .filter(|_| draw >= 0);
-    let info = reg.get_i32("cg_drawCrosshairInfo").unwrap_or(7);
-    let names = reg.get_i32("cg_drawCrosshairNames").unwrap_or(1) != 0;
+    let info = memory.cvars.info;
+    let names = memory.cvars.names;
 
     // Name (`CG_DrawCrosshairNames`, white 75 %).
     let wanted = alpha
@@ -399,11 +450,11 @@ pub(super) fn update_crosshair_info_system(
         };
         let mut c = color_for_health(color_hp, [1.0, 1.0, 1.0, 0.75]);
         c[3] = 0.75 * a;
-        let width_val = Val::Percent(frac * 100.0);
+        let target_transform = health_bar_transform(frac);
         let fill_color = rgba(c);
-        for (mut node, mut bg) in &mut bar_fill {
-            if node.width != width_val {
-                node.width = width_val;
+        for (mut transform, mut bg) in &mut bar_fill {
+            if *transform != target_transform {
+                *transform = target_transform;
             }
             if bg.0 != fill_color {
                 bg.0 = fill_color;
@@ -437,7 +488,7 @@ pub(super) fn update_crosshair_info_system(
     }
 
     // Weapon stability (`CG_DrawWeapStability`): green steady -> red full spread.
-    let mode = reg.get_i32("cg_drawSpreadScale").unwrap_or(1);
+    let mode = memory.cvars.spread_scale;
     let visible = stability_bar_visible(mode, &hud.weapon_name, hud.team == Team::Spectator)
         && hud.health > 0;
     for mut vis in &mut stab_root {
@@ -449,17 +500,48 @@ pub(super) fn update_crosshair_info_system(
         } else {
             hud.feedback.aim_spread.clamp(0.0, 1.0)
         };
-        let height_val = Val::Percent(spread * 100.0);
-        let top_val = Val::Percent((1.0 - spread) * 50.0);
+        let target_transform = stability_bar_transform(spread);
         let stab_color = Color::srgba(spread, 1.0 - spread, 0.0, 0.5);
-        for (mut node, mut bg) in &mut stab_fill {
-            if node.height != height_val || node.top != top_val {
-                node.height = height_val;
-                node.top = top_val;
+        for (mut transform, mut bg) in &mut stab_fill {
+            if *transform != target_transform {
+                *transform = target_transform;
             }
             if bg.0 != stab_color {
                 bg.0 = stab_color;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_transforms_avoid_node_relayout() {
+        let full_hp = health_bar_transform(1.0);
+        assert_eq!(full_hp.scale, Vec2::ONE);
+        assert_eq!(
+            full_hp.translation,
+            Val2::new(Val::Percent(0.0), Val::Px(0.0))
+        );
+
+        let half_hp = health_bar_transform(0.5);
+        assert_eq!(half_hp.scale, Vec2::new(0.5, 1.0));
+        assert_eq!(
+            half_hp.translation,
+            Val2::new(Val::Percent(-25.0), Val::Px(0.0))
+        );
+
+        let zero_hp = health_bar_transform(0.0);
+        assert_eq!(zero_hp.scale, Vec2::new(0.0, 1.0));
+        assert_eq!(
+            zero_hp.translation,
+            Val2::new(Val::Percent(-50.0), Val::Px(0.0))
+        );
+
+        assert_eq!(stability_bar_transform(0.0).scale, Vec2::new(1.0, 0.0));
+        assert_eq!(stability_bar_transform(0.4).scale, Vec2::new(1.0, 0.4));
+        assert_eq!(stability_bar_transform(1.5).scale, Vec2::ONE);
     }
 }

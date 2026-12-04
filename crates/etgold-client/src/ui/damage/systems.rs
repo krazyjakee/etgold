@@ -109,6 +109,61 @@ pub(super) fn spawn_damage_overlay_system(
     });
 }
 
+/// Base logical size of the fixed [`HudHitmarker`] node spawned in `hud/spawn.rs`.
+const HITMARKER_BASE_SIZE: f32 = 26.0;
+
+/// Scales the fixed-size [`HudHitmarker`] node via [`UiTransform`] instead of resizing `Node`
+/// during hitmarker decay.
+fn hitmarker_transform(hit_size: f32) -> UiTransform {
+    UiTransform::from_scale(Vec2::splat(hit_size / HITMARKER_BASE_SIZE))
+}
+
+/// Cached damage-feedback cvars, refreshed only when `CvarRegistry::generation` changes.
+#[derive(Default)]
+pub(super) struct DamageFeedbackCvars {
+    generation: Option<u64>,
+    hit_sounds: i32,
+    flash_time_ms: f64,
+    blood_flash: f32,
+}
+
+impl DamageFeedbackCvars {
+    fn refresh(&mut self, reg: &etgold_cvar::CvarRegistry) {
+        let generation = reg.generation();
+        if self.generation == Some(generation) {
+            return;
+        }
+        self.generation = Some(generation);
+        self.hit_sounds = reg.get_i32("cg_hitSounds").unwrap_or(HITSOUNDS_ON);
+        let flash_time = reg.get_f32("cg_bloodFlashTime").unwrap_or(1500.0).max(0.0);
+        self.flash_time_ms = f64::from(flash_time);
+        self.blood_flash = reg.get_f32("cg_bloodFlash").unwrap_or(1.0).clamp(0.0, 1.0);
+    }
+}
+
+/// Cached view-overlay cvars, refreshed only when `CvarRegistry::generation` changes.
+#[derive(Default)]
+pub(super) struct ViewOverlayCvars {
+    generation: Option<u64>,
+    blood_damage_blend: f32,
+    fov_x: f32,
+}
+
+impl ViewOverlayCvars {
+    fn refresh(&mut self, reg: &etgold_cvar::CvarRegistry) {
+        let generation = reg.generation();
+        if self.generation == Some(generation) {
+            return;
+        }
+        self.generation = Some(generation);
+        self.blood_damage_blend = reg
+            .get_f32("cg_bloodDamageBlend")
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        self.fov_x = reg.get_f32("cg_fov").unwrap_or(90.0).clamp(1.0, 160.0);
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update_damage_feedback_system(
     time: Res<Time>,
@@ -121,8 +176,9 @@ pub(super) fn update_damage_feedback_system(
     mut state: ResMut<DamageFeedbackState>,
     mut sounds: MessageWriter<PlaySoundEvent>,
     mut last_viewport: Local<(f32, f32, f32)>,
+    mut cvar_cache: Local<DamageFeedbackCvars>,
     mut hitmarker: Query<
-        (&mut Node, &mut ImageNode, &mut Visibility),
+        (&mut UiTransform, &mut ImageNode, &mut Visibility),
         (
             With<HudHitmarker>,
             Without<LowHealthVignette>,
@@ -154,7 +210,7 @@ pub(super) fn update_damage_feedback_system(
     if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
         return;
     }
-    let reg = &cvars.0;
+    cvar_cache.refresh(&cvars.0);
     let inv = 1.0 / ui_scale.0.max(0.01);
     let vs = windows
         .single()
@@ -169,7 +225,7 @@ pub(super) fn update_damage_feedback_system(
     }
     let now = time.elapsed_secs_f64() * 1000.0;
     if !hud.feedback.hits.is_empty() {
-        let bits = reg.get_i32("cg_hitSounds").unwrap_or(HITSOUNDS_ON);
+        let bits = cvar_cache.hit_sounds;
         for kind in std::mem::take(&mut hud.feedback.hits) {
             if let Some(path) = hit_sound(kind, bits) {
                 sounds.write(PlaySoundEvent::Global {
@@ -182,7 +238,7 @@ pub(super) fn update_damage_feedback_system(
             hud.crosshair.hitmarker_alpha = 1.0;
         }
     }
-    let flash_time = f64::from(reg.get_f32("cg_bloodFlashTime").unwrap_or(1500.0).max(0.0));
+    let flash_time = cvar_cache.flash_time_ms;
     if !hud.feedback.damage.is_empty() {
         for hit in std::mem::take(&mut hud.feedback.damage) {
             state.flash_until_ms = now + flash_time;
@@ -203,11 +259,11 @@ pub(super) fn update_damage_feedback_system(
         _ => (0.95, 0.22, 0.18),
     };
     let hit_px = vs.as_ref().map_or(1.0, |v| v.scale) * hud.hud_scale.clamp(0.5, 2.0) * inv;
-    let hit_size = (26.0 * hit_px * (1.0 + 0.24 * alpha * alpha))
+    let hit_size = (HITMARKER_BASE_SIZE * hit_px * (1.0 + 0.24 * alpha * alpha))
         .round()
         .max(12.0);
-    let hit_half = hit_size * 0.5;
-    for (mut node, mut image, mut vis) in &mut hitmarker {
+    let target_transform = hitmarker_transform(hit_size);
+    for (mut transform, mut image, mut vis) in &mut hitmarker {
         if alpha > 0.01
             && let Some(handle) = &overlay.hitmarker
         {
@@ -218,12 +274,8 @@ pub(super) fn update_damage_feedback_system(
             if image.color != color {
                 image.color = color;
             }
-            let (l, t, sz) = (Val::Px(-hit_half), Val::Px(-hit_half), Val::Px(hit_size));
-            if node.left != l || node.top != t || node.width != sz || node.height != sz {
-                node.left = l;
-                node.top = t;
-                node.width = sz;
-                node.height = sz;
+            if *transform != target_transform {
+                *transform = target_transform;
             }
             vis.set_if_neq(Visibility::Inherited);
         } else {
@@ -233,7 +285,7 @@ pub(super) fn update_damage_feedback_system(
 
     // `CG_DrawFlashDamage` with smooth ease-out decay. Omnidirectional hits (`flash_angle == None`)
     // drive the seamless full-perimeter radial vignette instead of stacking 8 overlapping boxes.
-    let flash = reg.get_f32("cg_bloodFlash").unwrap_or(1.0).clamp(0.0, 1.0);
+    let flash = cvar_cache.blood_flash;
     let flash_alpha = if flash > 0.0 && flash_time > 0.0 && state.flash_until_ms > now {
         let t = (((state.flash_until_ms - now) / flash_time) as f32).clamp(0.0, 1.0);
         t.powf(1.55) * flash
@@ -414,6 +466,7 @@ pub(super) fn update_view_overlays_system(
     windows: Query<&Window, With<PrimaryWindow>>,
     ui_scale: Res<UiScale>,
     mut third_person: Local<bool>,
+    mut cvar_cache: Local<ViewOverlayCvars>,
     mut fire_q: Query<(&mut ImageNode, &mut Visibility), With<FireFlashOverlay>>,
     mut blobs: Query<
         (&ViewDamageBlob, &mut Node, &mut ImageNode, &mut Visibility),
@@ -422,7 +475,7 @@ pub(super) fn update_view_overlays_system(
 ) {
     let in_game = screen.is_none_or(|s| *s.get() == UiScreen::InGame);
     let now = time.elapsed_secs_f64() * 1000.0;
-    let reg = &cvars.0;
+    cvar_cache.refresh(&cvars.0);
 
     // `CG_DrawFlashFire`.
     let live = frame.as_deref().filter(|f| f.active);
@@ -473,16 +526,13 @@ pub(super) fn update_view_overlays_system(
     }
 
     // `CG_DamageBlendBlob`: sprites 8 units in front of the eye, projected with `cg_fov`.
-    let blend = reg
-        .get_f32("cg_bloodDamageBlend")
-        .unwrap_or(0.0)
-        .clamp(0.0, 1.0);
+    let blend = cvar_cache.blood_damage_blend;
     let window = windows
         .single()
         .ok()
         .map(|w| Vec2::new(w.width(), w.height()));
     let inv = 1.0 / ui_scale.0.max(0.01);
-    let fov_x = reg.get_f32("cg_fov").unwrap_or(90.0).clamp(1.0, 160.0);
+    let fov_x = cvar_cache.fov_x;
     for (blob, mut node, mut image, mut vis) in &mut blobs {
         let sprite = state.view_damage[blob.0].blob(now);
         let (Some((frame_idx, offset, radius)), Some(size), true) =

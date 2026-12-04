@@ -187,7 +187,7 @@ pub(super) fn render_live_command_map(
     let mut picked = None;
 
     let territory_active = map.state.territory.is_active();
-    let territory_overlay = territory_active.then(|| map.state.territory.map_overlay());
+    let territory_overlay = territory_active.then(|| map.state.territory.map_overlay_ref());
 
     ui.vertical_centered(|ui| {
         picked = limbo_command_map_with_territory(
@@ -196,7 +196,7 @@ pub(super) fn render_live_command_map(
             coords.as_ref(),
             map.textures,
             map.icons,
-            territory_overlay.as_ref(),
+            territory_overlay,
             map.state.active_capture_zone.as_ref(),
             now_secs,
             scratch,

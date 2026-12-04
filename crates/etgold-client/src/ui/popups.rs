@@ -283,6 +283,70 @@ fn apply_popup_alpha_recursive(
     }
 }
 
+/// Cached popup filter / timing cvars, refreshed only when `CvarRegistry::generation` changes.
+struct PopupCvarCache {
+    generation: Option<u64>,
+    filter: i32,
+    big_filter: i32,
+    xp_style: i32,
+    pm_timing: FeedTiming,
+    xp_timing: FeedTiming,
+}
+
+impl Default for PopupCvarCache {
+    fn default() -> Self {
+        Self {
+            generation: None,
+            filter: POPUP_WEAPON_ICON,
+            big_filter: 0,
+            xp_style: POPUP_XPGAIN_SCROLL_DOWN,
+            pm_timing: FeedTiming {
+                feed_ms: 0.0,
+                stay_ms: 2000.0,
+                fade_ms: 2500.0,
+            },
+            xp_timing: FeedTiming {
+                feed_ms: 200.0,
+                stay_ms: 1000.0,
+                fade_ms: 250.0,
+            },
+        }
+    }
+}
+
+impl PopupCvarCache {
+    fn refresh(&mut self, cvars: &CvarStore) {
+        let generation = cvars.0.generation();
+        if self.generation == Some(generation) {
+            return;
+        }
+        self.generation = Some(generation);
+        self.filter = cvars
+            .0
+            .get_i32("cg_popupFilter")
+            .unwrap_or(POPUP_WEAPON_ICON);
+        self.big_filter = cvars.0.get_i32("cg_popupBigFilter").unwrap_or(0);
+        self.xp_style = cvars
+            .0
+            .get_i32("cg_popupXPGainFilter")
+            .unwrap_or(POPUP_XPGAIN_SCROLL_DOWN);
+        self.pm_timing = timing(
+            cvars,
+            "cg_popupTime",
+            "cg_popupStayTime",
+            "cg_popupFadeTime",
+            [0, 2000, 2500],
+        );
+        self.xp_timing = timing(
+            cvars,
+            "cg_popupXPGainTime",
+            "cg_popupXPGainStayTime",
+            "cg_popupXPGainFadeTime",
+            [200, 1000, 250],
+        );
+    }
+}
+
 /// Drains the bridge queues, applies filters and timing, plays big-popup sounds and rebuilds the
 /// three popup components when their content changes (updating fade alpha in-place).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -304,6 +368,7 @@ fn update_popups_system(
         Option<&mut ImageNode>,
     )>,
     mut last: Local<[PopupLaneCache; 3]>,
+    mut cvar_cache: Local<PopupCvarCache>,
 ) {
     if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
         return;
@@ -324,29 +389,12 @@ fn update_popups_system(
     }
 
     let now = time.elapsed_secs_f64() * 1000.0;
-    let filter = cvars
-        .0
-        .get_i32("cg_popupFilter")
-        .unwrap_or(POPUP_WEAPON_ICON);
-    let big_filter = cvars.0.get_i32("cg_popupBigFilter").unwrap_or(0);
-    let xp_style = cvars
-        .0
-        .get_i32("cg_popupXPGainFilter")
-        .unwrap_or(POPUP_XPGAIN_SCROLL_DOWN);
-    let pm_timing = timing(
-        &cvars,
-        "cg_popupTime",
-        "cg_popupStayTime",
-        "cg_popupFadeTime",
-        [0, 2000, 2500],
-    );
-    let xp_timing = timing(
-        &cvars,
-        "cg_popupXPGainTime",
-        "cg_popupXPGainStayTime",
-        "cg_popupXPGainFadeTime",
-        [200, 1000, 250],
-    );
+    cvar_cache.refresh(&cvars);
+    let filter = cvar_cache.filter;
+    let big_filter = cvar_cache.big_filter;
+    let xp_style = cvar_cache.xp_style;
+    let pm_timing = cvar_cache.pm_timing;
+    let xp_timing = cvar_cache.xp_timing;
 
     let mut new_big = Vec::new();
     let state = &mut *state;
