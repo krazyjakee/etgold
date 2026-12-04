@@ -235,7 +235,9 @@ fn resolve_vehicle_seat_anim(
     let interp = session.cgame.interpolated_entities();
     let vehicle_ent = match interp.binary_search_by_key(&binding.vehicle_entity_num, |e| e.number) {
         Ok(idx) => interp.get(idx),
-        Err(_) => interp.iter().find(|e| e.number == binding.vehicle_entity_num),
+        Err(_) => interp
+            .iter()
+            .find(|e| e.number == binding.vehicle_entity_num),
     };
     let registry = &session.cgame.state.vehicle_defs;
     let Some((def_id, vehicle_move)) =

@@ -806,9 +806,11 @@ pub fn build_builtin_world(
         _ => return None,
     };
     Some(
-        compiled.map_err(ModkitError::Content).and_then(|mut world| {
-            world.bake_navmesh().map_err(ModkitError::Content)?;
-            write_compiled_world_pk3(&world, &out_dir.join(format!("{name}.pk3")))
-        }),
+        compiled
+            .map_err(ModkitError::Content)
+            .and_then(|mut world| {
+                world.bake_navmesh().map_err(ModkitError::Content)?;
+                write_compiled_world_pk3(&world, &out_dir.join(format!("{name}.pk3")))
+            }),
     )
 }
