@@ -11,7 +11,7 @@ use glam::Vec3;
 
 use super::{NativeVehicleGameHost, anim};
 use crate::error::ServerError;
-use crate::game_abi::{GameEngineBridge, sanitized_player_name};
+use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
 use crate::vehicles::combat::{DamageCause, FiredShot, HullPose, MOD_SWITCHTEAM};
 use crate::vehicles::ordnance::PW_INVULNERABLE;
@@ -334,74 +334,8 @@ impl NativeVehicleGameHost {
         } else if cmd.eq_ignore_ascii_case("kill") {
             let world = engine.collision_world();
             self.cmd_kill(client_num, self.last_frame_time, world);
-        } else if cmd.eq_ignore_ascii_case("vsay_team") && engine.argc() >= 2 {
-            let macro_id: String = engine
-                .argv(1)
-                .chars()
-                .filter(|c| !c.is_control() && *c != '"')
-                .take(48)
-                .collect();
-            let (sender_team, sender_spec) = self
-                .players
-                .get(&client_num)
-                .map_or((EntityTeam::Neutral, false), |p| (p.team, p.spectator));
-            let line = format!("vtchat 0 {client_num} 0 {macro_id}");
-            let recipients: Vec<i32> = self
-                .players
-                .iter()
-                .filter(|(_, p)| {
-                    if sender_spec {
-                        p.spectator
-                    } else {
-                        sender_team == EntityTeam::Neutral || p.team == sender_team
-                    }
-                })
-                .map(|(&cid, _)| cid)
-                .collect();
-            for cid in recipients {
-                engine.send_server_command(cid, &line);
-            }
-        } else if (cmd.eq_ignore_ascii_case("say") || cmd.eq_ignore_ascii_case("say_team"))
-            && engine.argc() > 1
-        {
-            let mut msg = String::new();
-            for i in 1..engine.argc() {
-                if i > 1 {
-                    msg.push(' ');
-                }
-                msg.push_str(&engine.argv(i));
-            }
-            let safe: String = msg
-                .chars()
-                .filter(|c| !c.is_control())
-                .map(|c| if c == '"' { '\'' } else { c })
-                .take(256)
-                .collect();
-            let name = sanitized_player_name(engine, client_num);
-            if cmd.eq_ignore_ascii_case("say_team") {
-                let (sender_team, sender_spec) = self
-                    .players
-                    .get(&client_num)
-                    .map_or((EntityTeam::Neutral, false), |p| (p.team, p.spectator));
-                let line = format!("tchat \"{name}: {safe}\"");
-                let recipients: Vec<i32> = self
-                    .players
-                    .iter()
-                    .filter(|(_, p)| {
-                        if sender_spec {
-                            p.spectator
-                        } else {
-                            sender_team == EntityTeam::Neutral || p.team == sender_team
-                        }
-                    })
-                    .map(|(&cid, _)| cid)
-                    .collect();
-                for cid in recipients {
-                    engine.send_server_command(cid, &line);
-                }
-            } else {
-                engine.send_server_command(-1, &format!("chat \"{name}: {safe}\""));
-            }
+        } else if self.handle_chat_command(client_num, engine) {
+            // `say` / `say_team` / `say_buddy` / `say_teamnl` / `vsay*` (`host/chat.rs`).
         } else if cmd.eq_ignore_ascii_case("resupply") {
             self.sync_territory_client_from_bridge(client_num, engine);
             if !self.client_supplied(client_num) {
@@ -778,6 +712,7 @@ impl NativeVehicleGameHost {
                 player.fired_since_spawn = true;
                 player.wire_ps.powerups[PW_INVULNERABLE] = 0;
             }
+            player.note_spawn_movement();
             if shots.iter().any(|s| s.fuse_ms > 0) {
                 player.pm_ps.grenade_time_left = 0;
                 player.wire_ps.grenade_time_left = 0;

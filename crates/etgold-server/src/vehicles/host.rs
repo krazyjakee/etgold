@@ -1,4 +1,6 @@
 mod anim;
+/// Text and voice chat (`G_Say` / `G_Voice`).
+mod chat;
 mod game_host;
 mod infantry;
 mod interaction;
@@ -11,7 +13,7 @@ pub(in crate::vehicles) use world_effects::UNDERWATER_DAMAGE;
 #[cfg(test)]
 pub(in crate::vehicles) use world_effects::{MOD_FALLING, MOD_WATER, fall_damage};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use etgold_models::animscript::PlayerAnimSet;
@@ -109,6 +111,10 @@ pub struct NativeVehicleGameHost {
     pub(in crate::vehicles) player_anims: Option<Arc<PlayerAnimSet>>,
     /// Reinforcement wave clock (`level.startTime`, per-team offsets and limbo times).
     pub(in crate::vehicles) reinforce: reinforce::ReinforceState,
+    /// Human clients connecting for the first time (`ClientConnect` with `firstTime`): like ET's
+    /// `G_InitSessionData` they begin as spectators with the limbo / team menu open instead of
+    /// on a provisional team.
+    pub(in crate::vehicles) spectator_joins: HashSet<i32>,
 }
 
 impl Default for NativeVehicleGameHost {
@@ -150,6 +156,7 @@ impl NativeVehicleGameHost {
             mg42: mg42::Mg42State::default(),
             player_anims: None,
             reinforce: reinforce::ReinforceState::default(),
+            spectator_joins: HashSet::new(),
         }
     }
 
