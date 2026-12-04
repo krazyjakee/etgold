@@ -13,8 +13,9 @@ Dimensions (id Tech 3 Z-up, 32u = 1m):
   - Upper circular steel service ring + lower cross-arm dipoles at Z=540u
   - Upper central mast column + wide rectangular-loop dipole array at Z=590u
   - Stepped slender lightning-rod mast tip to Z=640u
-  - Collision (LOD0 only): convex `col_footing` (104x104x24u) and tapered central
-    `col_metal_tower` prism (48x48u base to 24x24u top, Z=24..580u)
+  - Collision (LOD0 only): convex `col_footing` (104x104x24u), movement-only tapered central
+    `col_clip_metal_tower` prism (48x48u base to 24x24u top, Z=24..580u), solid hulls on the
+    4 corner legs and the feeder junction box (shots and sight pass through the open lattice)
   - LOD1: simplified tapered 4-leg frame with 6 bays, single alternating diagonals,
     simplified service ring & antenna crossbars (~25% of LOD0 triangles, zero col_*)
 
@@ -756,7 +757,8 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
             size=(PLINTH_W, PLINTH_W, PLINTH_H),
             surface="",
         )
-        # Tapered central tower collision prism: 48x48u base to 24x24u top, Z = 24 .. 580u
+        # Open lattice: the tapered central prism (48x48u base to 24x24u top, Z = 24 .. 580u)
+        # is movement-only clip so shots and line of sight pass between the members ...
         tower_col_pts = [
             (-24.0, -24.0, TRUSS_Z0),
             (+24.0, -24.0, TRUSS_Z0),
@@ -767,7 +769,24 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
             (+12.0, +12.0, TRUSS_Z1),
             (-12.0, +12.0, TRUSS_Z1),
         ]
-        prop_lib.add_col_hull("tower", tower_col_pts, surface="metal")
+        prop_lib.add_col_hull("tower", tower_col_pts, surface="metal", clip=True)
+        # ... while the 4 tapered corner legs (exact render frustums) stay solid
+        for i, (p0, p1) in enumerate(zip(corner_pts(leg_z0), corner_pts(TRUSS_Z1))):
+            hw0, hw1 = LEG_W_BOT * 0.5, LEG_W_TOP * 0.5
+            leg_pts = [
+                (p.x + sx * hw, p.y + sy * hw, p.z)
+                for p, hw in ((p0, hw0), (p1, hw1))
+                for sx in (-1.0, 1.0)
+                for sy in (-1.0, 1.0)
+            ]
+            prop_lib.add_col_hull(f"leg_{i}", leg_pts, surface="metal")
+        # Feeder junction box on the plinth (12 x 16 x 16u + front door plate)
+        prop_lib.add_col_box(
+            "junction_box",
+            center=(12.6, 0.0, PLINTH_H + 8.0),
+            size=(13.2, 16.0, 16.0),
+            surface="metal",
+        )
 
 
 def main() -> None:

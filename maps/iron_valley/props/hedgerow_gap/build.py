@@ -6,7 +6,8 @@ centre (x = -80..+80) between two oak gate posts. A weathered five-bar field gat
 the -X post, swung ~100 degrees out to the -Y side, so infantry and light vehicles pass freely.
 
 Origin: ground level at the segment centre. Collision: one `col_grass_*` box per hedge half,
-`col_wood_*` boxes for both posts and the open gate (waist-high cover). The gap itself is clear.
+`col_wood_*` boxes for both posts, a movement-only `col_clip_wood_gate` slab for the open gate
+plus thin solid boxes on its bars, stiles and brace. The gap itself is clear.
 
 Usage:
     blender --background --python maps/iron_valley/props/hedgerow_gap/build.py -- \
@@ -85,11 +86,40 @@ def build(preview_manifest: dict, *, lod1: bool) -> None:
         for sx, name in ((-1.0, "post_west"), (1.0, "post_east")):
             x = sx * (GAP_HALF - POST_HALF)
             kit.col_box_minmax(name, (x - POST_HALF, -POST_HALF, -10.0), (x + POST_HALF, POST_HALF, 100.0), surface="wood")
-        mid = gate_frame(GATE_LEN * 0.5, 0.0, 0.0)
+        add_gate_collision()
+
+
+def add_gate_collision() -> None:
+    """Open five-bar gate: the waist-high slab is movement-only clip (shots and sight pass between
+    the bars); the bars, stiles and brace of `add_gate` (LOD0) are thin solid boxes."""
+    mid = gate_frame(GATE_LEN * 0.5, 0.0, 0.0)
+    prop_lib.add_col_box(
+        "gate", center=(mid.x, mid.y, 31.0), size=(GATE_LEN, 6.0, 54.0), surface="wood",
+        rotation_deg=(0.0, 0.0, GATE_OPEN_DEG), clip=True,
+    )
+
+    def member(label: str, u0: float, z0: float, u1: float, z1: float, thick: float) -> None:
+        a, b = gate_frame(u0, 0.0, z0), gate_frame(u1, 0.0, z1)
+        du, dz = u1 - u0, z1 - z0
+        length = math.hypot(du, dz)
+        pitch = -math.degrees(math.atan2(dz, du))
         prop_lib.add_col_box(
-            "gate", center=(mid.x, mid.y, 31.0), size=(GATE_LEN, 6.0, 54.0), surface="wood",
-            rotation_deg=(0.0, 0.0, GATE_OPEN_DEG),
+            label, center=tuple((a + b) * 0.5), size=(length, thick, thick), surface="wood",
+            rotation_deg=(0.0, pitch, GATE_OPEN_DEG),
         )
+
+    for i, z in enumerate((12.0, 22.0, 32.0, 42.0, 53.0)):
+        member(f"gate_bar_{i}", 0.0, z, GATE_LEN, z, 4.5)
+    for label, u, z0, z1, thick in (
+        ("gate_stile_hinge", 2.0, 6.0, 60.0, 5.0),
+        ("gate_stile_head", GATE_LEN - 2.0, 6.0, 58.0, 4.0),
+        ("gate_stile_mid", GATE_LEN * 0.5, 8.0, 56.0, 4.0),
+    ):
+        prop_lib.add_col_box(
+            label, center=tuple(gate_frame(u, 0.0, (z0 + z1) * 0.5)), size=(thick, thick, z1 - z0),
+            surface="wood", rotation_deg=(0.0, 0.0, GATE_OPEN_DEG),
+        )
+    member("gate_brace", 4.0, 14.0, GATE_LEN * 0.62, 52.0, 4.0)
 
 
 def main() -> None:

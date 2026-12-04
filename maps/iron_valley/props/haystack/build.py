@@ -148,7 +148,7 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
         (84.0, 26.0, 0.89),
         (96.0, 10.0, 0.98),
     ]
-    _build_hay_dome("haystack_body", m_straw, segs=16, rings=rings, jitter=0.055)
+    body = _build_hay_dome("haystack_body", m_straw, segs=16, rings=rings, jitter=0.055)
 
     # Central wooden staddle pole protruding at the peak
     prop_lib.add_cylinder(
@@ -162,13 +162,42 @@ def build_lod0(preview_manifest: dict[str, dict]) -> None:
         units_per_tile=64.0,
     )
 
-    # Convex collision hull (8-sided tapered frustum <= 24 verts, surface=wood)
-    col_pts = []
-    for z, r in [(0.0, 64.0), (46.0, 56.0), (88.0, 24.0)]:
-        for k in range(8):
-            a = k * math.tau / 8.0
-            col_pts.append((r * math.cos(a), r * math.sin(a), z))
-    prop_lib.add_col_hull("haystack", col_pts, surface="wood")
+    # Collision: two convex hulls that circumscribe the actual dome vertices (an inscribed hull
+    # leaves the visible straw surface outside the solid, so shots and sight would cross "air").
+    # The straw surface is hay, so the impact/footstep surface is grass, not wood.
+    body_verts = [v.co.copy() for v in body.data.vertices]
+    prop_lib.add_col_hull(
+        "haystack_lower", _hay_hull_points(body_verts, [-6.0, 28.0, 48.0]), surface="grass"
+    )
+    prop_lib.add_col_hull(
+        "haystack_upper",
+        _hay_hull_points(body_verts, [48.0, 68.0, 84.0, 96.0], apex_z=rings[-1][0] + 4.0),
+        surface="grass",
+    )
+
+
+def _hay_hull_points(
+    verts: list[Vector], levels: list[float], *, apex_z: float | None = None, n_dirs: int = 8
+) -> list[tuple[float, float, float]]:
+    """Polygon per ring level circumscribing that ring's vertices (shared face normals keep the
+    side faces planar, so the hull stays well under the 40-plane runtime cap)."""
+    normals = [
+        (math.cos((k + 0.5) * math.tau / n_dirs), math.sin((k + 0.5) * math.tau / n_dirs))
+        for k in range(n_dirs)
+    ]
+    pts: list[tuple[float, float, float]] = []
+    for z in levels:
+        ring = [v for v in verts if abs(v.z - z) < 0.01 and (abs(v.x) > 0.01 or abs(v.y) > 0.01)]
+        d = [max(v.x * nx + v.y * ny for v in ring) for nx, ny in normals]
+        for k in range(n_dirs):
+            (ax, ay), (bx, by) = normals[k], normals[(k + 1) % n_dirs]
+            det = ax * by - ay * bx
+            x = (d[k] * by - ay * d[(k + 1) % n_dirs]) / det
+            y = (ax * d[(k + 1) % n_dirs] - d[k] * bx) / det
+            pts.append((round(x, 3), round(y, 3), z))
+    if apex_z is not None:
+        pts.append((0.0, 0.0, apex_z))
+    return pts
 
 
 def build_lod1(preview_manifest: dict[str, dict]) -> None:

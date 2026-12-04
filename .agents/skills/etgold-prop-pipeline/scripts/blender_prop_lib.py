@@ -462,14 +462,15 @@ def add_cylinder(
     return obj
 
 
-def _col_node_name(label: str, surface: str) -> str:
+def _col_node_name(label: str, surface: str, clip: bool = False) -> str:
     surf = surface.strip().lower()
     if surf not in VALID_COL_SURFACES:
         raise ValueError(f"Invalid collision surface '{surface}'. Allowed: {sorted(VALID_COL_SURFACES)}")
     clean_label = label.strip().lower().replace(" ", "_")
+    prefix = "col_clip_" if clip else "col_"
     if surf:
-        return f"col_{surf}_{clean_label}"
-    return f"col_{clean_label}"
+        return f"{prefix}{surf}_{clean_label}"
+    return f"{prefix}{clean_label}"
 
 
 def _collision_material() -> bpy.types.Material:
@@ -490,9 +491,16 @@ def add_col_box(
     *,
     surface: str = "",
     rotation_deg: Sequence[float] = (0.0, 0.0, 0.0),
+    clip: bool = False,
 ) -> bpy.types.Object:
-    """Create a convex `col_*` collision box (8 vertices, 6 faces, exact in etgold-modkit)."""
-    name = _col_node_name(label, surface)
+    """Create a convex `col_*` collision box (8 vertices, 6 faces, exact in etgold-modkit).
+
+    Solid (default) boxes stop movement, bullets, impact marks and line of sight, so they must
+    hug visible geometry. `clip=True` makes a movement-only `col_clip_*` box (players, vehicles,
+    bot navmesh) that shots and sight pass through: use it for the coarse volume of see-through
+    parts (railings, ladders, lattices, braces) next to thin solid boxes on the visible members.
+    """
+    name = _col_node_name(label, surface, clip)
     bm = bmesh.new()
     bmesh.ops.create_cube(bm, size=1.0)
     scale_mat = Matrix.Diagonal((size[0], size[1], size[2], 1.0))
@@ -509,9 +517,13 @@ def add_col_hull(
     points: Iterable[Sequence[float]],
     *,
     surface: str = "",
+    clip: bool = False,
 ) -> bpy.types.Object:
-    """Create a convex hull `col_*` collision mesh from arbitrary 3D points (<= 64 points recommended)."""
-    name = _col_node_name(label, surface)
+    """Create a convex hull `col_*` collision mesh from arbitrary 3D points (<= 64 points recommended).
+
+    `clip=True` makes it movement-only (`col_clip_*`, see `add_col_box`).
+    """
+    name = _col_node_name(label, surface, clip)
     bm = bmesh.new()
     for p in points:
         bm.verts.new((float(p[0]), float(p[1]), float(p[2])))

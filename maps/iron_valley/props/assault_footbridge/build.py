@@ -151,8 +151,16 @@ def add_collision(*, unbuilt: bool) -> None:
                 kit.col_box_minmax(f"pile_{int(x + 300)}_{'n' if sy > 0 else 's'}", (x - PILE_R, sy * PILE_Y - PILE_R, PILE_BOTTOM), (x + PILE_R, sy * PILE_Y + PILE_R, top), surface="wood")
         return
     kit.col_box_minmax("deck", (-HALF_LEN, -HALF_W, DECK_TOP - DECK_T - 8.0), (HALF_LEN, HALF_W, DECK_TOP), surface="wood")
+    post_xs = [-HALF_LEN + 6.0 + (2.0 * HALF_LEN - 12.0) * i / 6 for i in range(7)]  # add_deck posts
     for sy, name in ((-1.0, "rail_s"), (1.0, "rail_n")):
-        kit.col_box_minmax(name, (-HALF_LEN, sy * RAIL_Y - 3.0, DECK_TOP), (HALF_LEN, sy * RAIL_Y + 3.0, RAIL_TOP), surface="wood")
+        # The railing is mostly air: the full-height volume only blocks movement (col_clip_*),
+        # and thin solid boxes hug the top rail, mid rail and posts for bullets / sight.
+        y = sy * RAIL_Y
+        prop_lib.add_col_box(name, (0.0, y, (DECK_TOP + RAIL_TOP) * 0.5), (2.0 * HALF_LEN, 6.0, RAIL_TOP - DECK_TOP), surface="wood", clip=True)
+        prop_lib.add_col_box(f"{name}_top", (0.0, y, RAIL_TOP - 2.5), (2.0 * HALF_LEN, 5.0, 5.0), surface="wood")
+        prop_lib.add_col_box(f"{name}_mid", (0.0, y, DECK_TOP + 18.0), (2.0 * HALF_LEN, 3.0, 4.0), surface="wood")
+        for i, x in enumerate(post_xs):
+            prop_lib.add_col_box(f"{name}_post{i}", (x, y, (DECK_TOP + RAIL_TOP - 5.0) * 0.5), (6.0, 6.0, RAIL_TOP - 5.0 - DECK_TOP), surface="wood")
     for x in BENT_XS:
         for sy in (-1.0, 1.0):
             kit.col_box_minmax(f"pile_{int(x + 300)}_{'n' if sy > 0 else 's'}", (x - PILE_R, sy * PILE_Y - PILE_R, PILE_BOTTOM), (x + PILE_R, sy * PILE_Y + PILE_R, CAP_Z), surface="wood")

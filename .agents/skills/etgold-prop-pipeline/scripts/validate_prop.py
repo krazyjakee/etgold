@@ -8,6 +8,11 @@ Checks:
    embed image bytes in `.glb`.
 4. `col_*` collision rules: valid surface keywords, convex-hull input vertex counts (<= 64),
    extents in [0.5, 16384], LOD1 contains zero `col_*` nodes.
+   See-through guard (needs numpy): a solid `col_*` hull (not `col_clip_*`) must hug visible
+   geometry. Random rays through the hull that cross no drawable triangle measure its "air"
+   fraction; > SEE_THROUGH_WARN warns and > SEE_THROUGH_ERROR fails, because solid hulls stop
+   bullets, impact marks and the server's line of sight where players see through the prop.
+   Use `col_clip_*` (movement-only) for the coarse volume plus thin solid pieces on the parts.
 5. Coordinate bounds converted to id Tech 3 Z-up (`(x, y, z) -> (x, -z, y)`), ground alignment.
 """
 
@@ -36,6 +41,7 @@ MAX_IMAGE_DIM = 4096
 # Mirror crates/etgold-modkit/src/prop_collision.rs
 MAX_COL_PIECES = 512
 MAX_HULL_VERTS = 64
+MAX_HULL_FACES = 40
 MIN_PIECE_EXTENT = 0.5
 MAX_PIECE_EXTENT = 16_384.0
 VALID_COL_KEYWORDS = {
@@ -51,6 +57,97 @@ VALID_COL_KEYWORDS = {
     "slick",
 }
 STOCK_VFS_PREFIXES = ("textures/", "models/")
+# Keyword after `col_` marking a movement-only (CONTENTS_PLAYERCLIP) piece: `col_clip_*`.
+CLIP_KEYWORD = "clip"
+# Air fraction of a solid hull (rays through it that miss every drawable triangle).
+SEE_THROUGH_WARN = 0.25
+SEE_THROUGH_ERROR = 0.35
+SEE_THROUGH_RAYS = 400
+
+
+def split_col_name(nname: str) -> tuple[str, bool]:
+    """Return (`col_` suffix without the clip keyword, is_clip)."""
+    rest = nname[4:]
+    head = rest[: len(CLIP_KEYWORD)]
+    tail = rest[len(CLIP_KEYWORD) : len(CLIP_KEYWORD) + 1]
+    if head.lower() == CLIP_KEYWORD and not tail.isalpha():
+        return rest[len(CLIP_KEYWORD) :].lstrip("_"), True
+    return rest, False
+
+
+def hull_air_fraction(hull_pts: list, tris: Any, np: Any, rays: int = SEE_THROUGH_RAYS) -> float | None:
+    """Fraction of random rays through the convex hull of `hull_pts` that hit no triangle in
+    `tris` (N x 3 x 3, id Tech 3 units) within the hull (+-1u). `None` when not measurable."""
+    from itertools import combinations
+
+    pts = np.unique(np.round(np.asarray(hull_pts, dtype=np.float64) * 64.0) / 64.0, axis=0)
+    if len(pts) < 4:
+        return None
+    lo, hi = pts.min(0), pts.max(0)
+    if len(pts) > 64:
+        pts = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+    idx = np.array(list(combinations(range(len(pts)), 3)))
+    a, b, c = pts[idx[:, 0]], pts[idx[:, 1]], pts[idx[:, 2]]
+    nrm = np.cross(b - a, c - a)
+    ln = np.linalg.norm(nrm, axis=1)
+    keep = ln > 1e-6
+    nrm = nrm[keep] / ln[keep, None]
+    d = (nrm * a[keep]).sum(1)
+    side = nrm @ pts.T - d[:, None]
+    eps = max(float((hi - lo).max()) * 1e-4, 0.01)
+    out_pos = (side <= eps).all(1)
+    out_neg = (side >= -eps).all(1)
+    planes = np.concatenate([np.c_[nrm[out_pos], d[out_pos]], np.c_[-nrm[out_neg], -d[out_neg]]])
+    # Merge duplicate planes (several triangles per face).
+    uniq: list = []
+    for pl in planes:
+        if not any(np.dot(pl[:3], q[:3]) >= 0.99999 and abs(pl[3] - q[3]) <= eps * 4 for q in uniq):
+            uniq.append(pl)
+    planes = np.array(uniq)
+    if len(planes) > MAX_HULL_FACES:
+        # etgold-modkit falls back to the AABB box: measure what will actually be compiled.
+        planes = np.array(
+            [[1, 0, 0, hi[0]], [-1, 0, 0, -lo[0]], [0, 1, 0, hi[1]], [0, -1, 0, -lo[1]], [0, 0, 1, hi[2]], [0, 0, -1, -lo[2]]],
+            dtype=np.float64,
+        )
+    if len(planes) < 4:
+        return None
+    center, ext = (lo + hi) / 2, hi - lo
+    near = tris[((tris.max(1) >= lo - 1.0) & (tris.min(1) <= hi + 1.0)).all(1)]
+    v0 = near[:, 0]
+    e1, e2 = near[:, 1] - v0, near[:, 2] - v0
+    rng = np.random.default_rng(0x5EE)
+    tested = air = 0
+    for _ in range(rays):
+        dvec = rng.normal(size=3)
+        dvec /= np.linalg.norm(dvec)
+        org = center + (rng.random(3) - 0.5) * ext * 0.9
+        nd = planes[:, :3] @ dvec
+        no = planes[:, :3] @ org - planes[:, 3]
+        if ((np.abs(nd) < 1e-12) & (no > 0)).any():
+            continue
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = -no / nd
+        t0 = t[nd < 0].max(initial=-1e18)
+        t1 = t[nd > 0].min(initial=1e18)
+        if t1 - t0 < 1.0:
+            continue
+        tested += 1
+        if len(near) == 0:
+            air += 1
+            continue
+        p = np.cross(dvec, e2)
+        det = (e1 * p).sum(1)
+        ok = np.abs(det) > 1e-9
+        inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+        s = org - v0
+        u = (s * p).sum(1) * inv
+        q = np.cross(s, e1)
+        v = (q * dvec).sum(1) * inv
+        tt = (e2 * q).sum(1) * inv
+        if not (ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (tt >= t0 - 1.0) & (tt <= t1 + 1.0)).any():
+            air += 1
+    return air / tested if tested >= 20 else None
 
 
 def parse_glb(path: Path) -> tuple[dict[str, Any], bytes, int]:
@@ -120,6 +217,16 @@ def read_vec3_accessor(gltf: dict[str, Any], bin_chunk: bytes, acc_idx: int) -> 
         x, y, z = struct.unpack_from("<fff", bin_chunk, base + i * stride)
         out.append((x, y, z))
     return out
+
+
+def read_indices(gltf: dict[str, Any], bin_chunk: bytes, acc_idx: int) -> list[int]:
+    acc = gltf["accessors"][acc_idx]
+    bv = gltf["bufferViews"][acc["bufferView"]]
+    fmt = {5121: "B", 5123: "H", 5125: "I"}.get(acc["componentType"])
+    if fmt is None or acc.get("type") != "SCALAR":
+        raise ValueError(f"index accessor {acc_idx} has unsupported layout")
+    off = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    return list(struct.unpack_from(f"<{acc['count']}{fmt}", bin_chunk, off))
 
 
 def read_color0_red(gltf: dict[str, Any], bin_chunk: bytes, acc_idx: int) -> list[float]:
@@ -312,6 +419,8 @@ def validate_glb(
     total_prims = 0
     render_prims = 0
     col_nodes: list[dict[str, Any]] = []
+    col_points: list[tuple[str, bool, list]] = []
+    render_tris: list = []
     sway_prims = 0
     sway_min = float("inf")
     sway_max = float("-inf")
@@ -359,7 +468,8 @@ def validate_glb(
                 if is_col:
                     if is_lod1:
                         errors.append(f"LOD1 must not contain collision node '{nname}'")
-                    rest = nname[4:]
+                    rest, is_clip = split_col_name(nname)
+                    col_points.append((nname, is_clip, et_pts))
                     kw = ""
                     for ch in rest:
                         if ch.isalpha():
@@ -388,6 +498,16 @@ def validate_glb(
                     col_nodes.append({"name": nname, "unique_verts": len(unique), "extent": [round(x, 2) for x in cext]})
                 else:
                     render_prims += 1
+                    tri_idx = (
+                        read_indices(gltf, bin_chunk, prim["indices"])
+                        if "indices" in prim
+                        else list(range(vcount))
+                    )
+                    render_tris.extend(
+                        (et_pts[tri_idx[k]], et_pts[tri_idx[k + 1]], et_pts[tri_idx[k + 2]])
+                        for k in range(0, len(tri_idx) - 2, 3)
+                        if max(tri_idx[k : k + 3]) < vcount
+                    )
                     attrs = prim.get("attributes", {})
                     if "TEXCOORD_0" not in attrs:
                         warnings.append(f"render node '{nname}' missing TEXCOORD_0 UVs")
@@ -417,6 +537,31 @@ def validate_glb(
         errors.append(f"collision pieces {len(col_nodes)} exceed cap ({MAX_COL_PIECES})")
     if render_prims == 0:
         errors.append("no drawable non-collision triangle primitives found")
+    see_through: list[dict[str, Any]] = []
+    if not is_lod1 and col_points and render_tris:
+        try:
+            import numpy as np
+        except ImportError:
+            warnings.append("numpy not installed; see-through collision hull check skipped")
+        else:
+            tris = np.asarray(render_tris, dtype=np.float64)
+            for cname, is_clip, pts in col_points:
+                if is_clip:
+                    continue
+                air = hull_air_fraction(pts, tris, np)
+                if air is None or air <= SEE_THROUGH_WARN:
+                    continue
+                see_through.append({"name": cname, "air": round(air, 2)})
+                msg = (
+                    f"solid collision node '{cname}' is {air:.0%} air (rays through it miss the "
+                    "visible mesh): bullets, marks and line of sight stop on nothing. Hug the "
+                    "visible parts with thin solid pieces and move the coarse movement volume to "
+                    "`col_clip_*`"
+                )
+                if air > SEE_THROUGH_ERROR:
+                    errors.append(msg)
+                else:
+                    warnings.append(msg)
     if not is_lod1 and expect_solid and not col_nodes:
         errors.append("solid prop LOD0 is missing `col_*` collision nodes (set solid = false in prop.toml if non-solid)")
     if not is_lod1 and expect_wind_sway:
@@ -451,6 +596,8 @@ def validate_glb(
         "triangles": total_indices // 3,
         "render_primitives": render_prims,
         "collision_pieces": len(col_nodes),
+        "clip_pieces": sum(1 for _, is_clip, _ in col_points if is_clip),
+        "see_through_hulls": see_through,
         "embedded_images": len(images),
         "sway_primitives": sway_prims,
         "sway_weight_range": (

@@ -39,6 +39,9 @@ import blender_mesh_kit as kit  # noqa: E402
 BREAK_Z = 132.0  # the pedestal buckles above this height
 BEND_DEG = 32.0  # lean of the buckled top section (toward -X)
 HEAD_HOME = Vector((175.0, 10.0, 0.0))  # where the toppled head comes to rest (x, y)
+# reflector collision shell around the crumpled paraboloid (crumple noise is +-2.5u)
+DISH_SHELL_FRONT = 3.0
+DISH_SHELL_BACK = 7.0
 
 
 def head_matrix() -> Matrix:
@@ -50,13 +53,19 @@ def head_matrix() -> Matrix:
 
 def bend_tower(bm: bmesh.BMesh) -> None:
     """Buckle every vertex above BREAK_Z: rotate about a hinge line on the -X face."""
+    for v in bm.verts:
+        v.co = bent_point(v.co)
+
+
+def bent_point(co: Vector) -> Vector:
+    """Where `bend_tower` moves a pedestal point."""
+    if co.z <= BREAK_Z:
+        return co
     hinge = Vector((-rd.TOWER_HALF_BOT, 0.0, BREAK_Z))
     rot = Matrix.Rotation(math.radians(-BEND_DEG), 3, "Y")
-    for v in bm.verts:
-        if v.co.z > BREAK_Z:
-            t = min(1.0, (v.co.z - BREAK_Z) / 18.0)  # short crumple zone above the break
-            bent = hinge + rot @ (v.co - hinge)
-            v.co = v.co.lerp(bent, t)
+    t = min(1.0, (co.z - BREAK_Z) / 18.0)  # short crumple zone above the break
+    bent = hinge + rot @ (co - hinge)
+    return co.lerp(bent, t)
 
 
 def crumple(bm: bmesh.BMesh, amp: float, seed: float) -> None:
@@ -183,15 +192,17 @@ def add_collision(hm: Matrix, dz: float) -> None:
         for sy in (-1.0, 1.0):
             ped.append((sx * (rd.TOWER_HALF_BOT + 3.0), sy * (rd.TOWER_HALF_BOT + 3.0), rd.PLINTH_H))
             ped.append((sx * (half_break + 3.0), sy * (half_break + 3.0), BREAK_Z))
-    prop_lib.add_col_hull("pedestal", ped, surface="metal")
-    # toppled head: dish backing slab + cabin block, in their fallen pose
+    # the stump is an open X-braced lattice: movement-only frustum + solid corner legs (whole
+    # legs, their tops buckled with the pedestal like `bend_tower` does to the render boxes)
+    prop_lib.add_col_hull("pedestal", ped, surface="metal", clip=True)
+    for label, leg in rd.pedestal_leg_hulls():
+        prop_lib.add_col_hull(label, [tuple(bent_point(Vector(p))) for p in leg], surface="metal")
+    # toppled head in its fallen pose: thin shell pieces around the crumpled reflector (a slab
+    # across the bowl would be solid air in front of it). The wire mesh is torn open, so the
+    # shell is movement-only; the solid dished hub plate + mounting drum stops shots.
     shift = Matrix.Translation((0.0, 0.0, dz)) @ hm
-    dish = []
-    for u_val in (24.0, 66.0):
-        for i in range(12):
-            a = 2.0 * math.pi * i / 12.0
-            dish.append(tuple(shift @ rd.dish_point(u_val, rd.DISH_RADIUS * math.cos(a), rd.DISH_RADIUS * math.sin(a))))
-    prop_lib.add_col_hull("dish", dish, surface="metal")
+    for label, pts in rd.dish_shell_hulls(front=DISH_SHELL_FRONT, back=DISH_SHELL_BACK):
+        prop_lib.add_col_hull(label, [tuple(shift @ p) for p in pts], surface="metal", clip=label != "dish_hub")
     cab = []
     for x in (-33.0, 35.0):
         for y in (-38.0, 38.0):

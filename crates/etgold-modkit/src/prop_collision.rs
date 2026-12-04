@@ -18,6 +18,14 @@
 //!   face: `col_wood_*`, `col_metal_*`, `col_glass_*`, `col_grass_*`, `col_gravel_*`,
 //!   `col_snow_*`, `col_roof_*`, `col_rubble_*`, `col_ladder_*` (climbable) and `col_slick_*`.
 //!   All faces also carry `SURF_NODRAW`: the brushes are invisible collision hulls.
+//! * **Solid vs clip.** A plain `col_*` piece is `CONTENTS_SOLID`: it stops players, vehicles,
+//!   bullets, explosions, impact marks and the server's anti-wallhack line of sight, so it must
+//!   hug geometry you can actually see (beams, slats, walls), never the air around it. A
+//!   `col_clip_*` piece (`col_clip_wood_*`, `col_clip_metal_*`, ... take the same surface
+//!   keywords after `clip_`) is `CONTENTS_PLAYERCLIP`: it only stops movement (`bg_pmove`
+//!   infantry, `bg_vmove` vehicles, the bot navmesh) while shots, marks and LOS pass through.
+//!   Use it for the coarse movement volume of see-through props (railings, ladders, lattice
+//!   masts, tank traps, X-braces, table legs) and add thin solid pieces for the visible parts.
 //!
 //! * **Stock `.md3` / `.mdc` models** (#138) cannot carry `col_*` nodes: register a
 //!   collision-only `.glb` (just `col_*` nodes) under the stock model's VFS path in
@@ -25,10 +33,11 @@
 //!
 //! Each piece is transformed by the instance `origin`, `angles_deg` (`[pitch, yaw, roll]`, id
 //! Tech 3 `AngleVectors` convention, model `+X` forward / `+Y` left / `+Z` up) and uniform
-//! `scale`, gets `CONTENTS_SOLID`, outward face planes and axial bevel planes (q3map
-//! `AddBrushBevels` axial pass: box traces are exact against boxes and prisms rotated about Z).
-//! Edge bevels are not generated to keep manifests compact, so an axis-aligned box sweeping
-//! past an oblique edge of a tilted hull (rocks, roof gables) may stop a few units early.
+//! `scale`, gets its piece's contents (solid or clip, see above), outward face planes and axial
+//! bevel planes (q3map `AddBrushBevels` axial pass: box traces are exact against boxes and prisms
+//! rotated about Z). Edge bevels are not generated to keep manifests compact, so an axis-aligned
+//! box sweeping past an oblique edge of a tilted hull (rocks, roof gables) may stop a few units
+//! early.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -38,13 +47,17 @@ use etgold_bsp::{
 };
 use etgold_models::{GlbLimits, GlbScene};
 use etgold_physics::{
-    CONTENTS_SOLID, SURF_GLASS, SURF_GRASS, SURF_GRAVEL, SURF_LADDER, SURF_METAL, SURF_NODRAW,
-    SURF_ROOF, SURF_RUBBLE, SURF_SLICK, SURF_SNOW, SURF_WOOD, angle_vectors,
+    CONTENTS_PLAYERCLIP, CONTENTS_SOLID, SURF_GLASS, SURF_GRASS, SURF_GRAVEL, SURF_LADDER,
+    SURF_METAL, SURF_NODRAW, SURF_ROOF, SURF_RUBBLE, SURF_SLICK, SURF_SNOW, SURF_WOOD,
+    angle_vectors,
 };
 use glam::Vec3;
 
 /// Node-name prefix marking collision-only glTF geometry.
 pub const COLLISION_NODE_PREFIX: &str = "col_";
+/// Keyword right after [`COLLISION_NODE_PREFIX`] marking a movement-only
+/// (`CONTENTS_PLAYERCLIP`) piece: `col_clip_*`.
+pub const COLLISION_CLIP_KEYWORD: &str = "clip";
 /// Maximum `col_*` primitives read from a single model.
 pub const MAX_COLLISION_PIECES_PER_MODEL: usize = 512;
 /// Maximum distinct vertices hulled per piece (more: oriented AABB box).
@@ -79,6 +92,8 @@ pub struct CollisionHull {
     pub name: String,
     /// `SURF_*` flags applied to every face (always includes `SURF_NODRAW`).
     pub surface_flags: u32,
+    /// `CONTENTS_*` of the compiled brush ([`collision_contents_for_name`]).
+    pub contents: u32,
     /// Hull vertices.
     pub vertices: Vec<Vec3>,
     /// Hull faces.
@@ -98,10 +113,39 @@ pub struct InstanceCollision {
     pub skipped_pieces: usize,
 }
 
-/// `SURF_*` flags for a `col_<keyword>...` node name (always includes `SURF_NODRAW`).
+/// Name after `col_`, and whether it carries the `clip_` (movement-only) keyword.
+fn split_clip_keyword(name: &str) -> (&str, bool) {
+    let rest = name.get(COLLISION_NODE_PREFIX.len()..).unwrap_or("");
+    let n = COLLISION_CLIP_KEYWORD.len();
+    let is_clip = rest
+        .get(..n)
+        .is_some_and(|k| k.eq_ignore_ascii_case(COLLISION_CLIP_KEYWORD))
+        && rest
+            .as_bytes()
+            .get(n)
+            .is_none_or(|b| !b.is_ascii_alphabetic());
+    if is_clip {
+        (rest[n..].trim_start_matches('_'), true)
+    } else {
+        (rest, false)
+    }
+}
+
+/// `CONTENTS_*` for a `col_*` node name: `CONTENTS_PLAYERCLIP` (movement only) for
+/// `col_clip_*`, otherwise `CONTENTS_SOLID`.
+#[must_use]
+pub fn collision_contents_for_name(name: &str) -> u32 {
+    if split_clip_keyword(name).1 {
+        CONTENTS_PLAYERCLIP
+    } else {
+        CONTENTS_SOLID
+    }
+}
+
+/// `SURF_*` flags for a `col_[clip_]<keyword>...` node name (always includes `SURF_NODRAW`).
 #[must_use]
 pub fn surface_flags_for_collision_name(name: &str) -> u32 {
-    let rest = name.get(COLLISION_NODE_PREFIX.len()..).unwrap_or("");
+    let rest = split_clip_keyword(name).0;
     let keyword: String = rest
         .chars()
         .take_while(char::is_ascii_alphabetic)
@@ -164,6 +208,7 @@ pub fn collision_hulls_from_glb(bytes: &[u8]) -> Result<Vec<CollisionHull>, Stri
             Some((vertices, faces)) => hulls.push(CollisionHull {
                 name: name.to_owned(),
                 surface_flags: surface_flags_for_collision_name(name),
+                contents: collision_contents_for_name(name),
                 vertices,
                 faces,
             }),
@@ -408,7 +453,7 @@ pub fn instance_brushes(
         out.push(EgwCollisionBrush {
             mins: lo.to_array(),
             maxs: hi.to_array(),
-            contents: CONTENTS_SOLID,
+            contents: hull.contents,
             planes: planes
                 .into_iter()
                 .map(|(n, d)| EgwBrushPlane {
@@ -552,6 +597,60 @@ mod tests {
         );
         let n2 = b.add_node("COL_flat", Some(flat), Vec3::ZERO, Vec::new());
         b.finish(vec![n0, n1, n2]).expect("glb")
+    }
+
+    #[test]
+    fn clip_keyword_selects_movement_only_contents_and_keeps_surface() {
+        assert_eq!(collision_contents_for_name("col_wood_beam"), CONTENTS_SOLID);
+        assert_eq!(collision_contents_for_name("col_beam"), CONTENTS_SOLID);
+        assert_eq!(
+            collision_contents_for_name("col_clip_metal_trap"),
+            CONTENTS_PLAYERCLIP
+        );
+        assert_eq!(
+            collision_contents_for_name("COL_Clip_rail"),
+            CONTENTS_PLAYERCLIP
+        );
+        assert_eq!(collision_contents_for_name("col_clip"), CONTENTS_PLAYERCLIP);
+        // `clip` must be a whole keyword.
+        assert_eq!(collision_contents_for_name("col_clipboard"), CONTENTS_SOLID);
+        assert_eq!(
+            surface_flags_for_collision_name("col_clip_metal_trap"),
+            SURF_METAL | SURF_NODRAW
+        );
+        assert_eq!(
+            surface_flags_for_collision_name("col_clip_ladder_climb"),
+            SURF_LADDER | SURF_NODRAW
+        );
+        assert_eq!(
+            surface_flags_for_collision_name("col_clip_rail"),
+            SURF_NODRAW
+        );
+
+        let mut b = GlbBuilder::new();
+        let (v, t) = oriented_box_mesh(Vec3::ZERO, [Vec3::X, Vec3::Y, Vec3::Z], Vec3::splat(8.0));
+        let solid = b
+            .add_collision_mesh("col_metal_beam", &v, &t)
+            .expect("solid");
+        let clip = b
+            .add_collision_mesh("col_clip_metal_trap", &v, &t)
+            .expect("clip");
+        let n0 = b.add_node("col_metal_beam", Some(solid), Vec3::ZERO, Vec::new());
+        let n1 = b.add_node("col_clip_metal_trap", Some(clip), Vec3::ZERO, Vec::new());
+        let hulls = collision_hulls_from_glb(&b.finish(vec![n0, n1]).expect("glb")).expect("hulls");
+        let inst = EgwInstance {
+            model_path: "models/test.glb".to_owned(),
+            origin: [0.0, 0.0, 64.0],
+            angles_deg: [0.0, 0.0, 0.0],
+            scale: 1.0,
+            hlod_cluster: None,
+            gameplay_occluder: false,
+            portal_area: -1,
+            lod_models: Vec::new(),
+        };
+        let (brushes, _) = instance_brushes(&hulls, &inst);
+        let contents: Vec<u32> = brushes.iter().map(|b| b.contents).collect();
+        assert_eq!(contents, [CONTENTS_SOLID, CONTENTS_PLAYERCLIP]);
     }
 
     #[test]

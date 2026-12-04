@@ -856,10 +856,10 @@ def build_hay_lofts(
 def add_hay_loft_collision() -> None:
     lay = loft_layout()
 
-    def col(label: str, surface: str, lo: Sequence[float], hi: Sequence[float]) -> None:
+    def col(label: str, surface: str, lo: Sequence[float], hi: Sequence[float], *, clip: bool = False) -> None:
         c = (0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2]))
         s = (abs(hi[0] - lo[0]), abs(hi[1] - lo[1]), abs(hi[2] - lo[2]))
-        prop_lib.add_col_box(label, c, s, surface=surface)
+        prop_lib.add_col_box(label, c, s, surface=surface, clip=clip)
 
     for i, (lo, hi) in enumerate(lay["decks"]):
         col(f"loft_deck_{i}", "wood", lo, hi)
@@ -884,9 +884,20 @@ def add_hay_loft_collision() -> None:
             (x_top, y, LOFT_TOP_Z),
         ]
     prop_lib.add_col_hull("wood_stair_ramp", ramp, surface="")
-    # Climbable ladder volume on the south loft's west face
+    # Climbable ladder volume on the south loft's west face. It is mostly air between the rungs,
+    # so it only blocks movement (col_clip_ladder_climb keeps SURF_LADDER for climbing); thin
+    # solid boxes hug the stiles and rungs drawn in build_hay_lofts. They keep the `ladder`
+    # surface too, because ladder detection reads whichever surface the player's trace hits.
     lx = S_LOFT_X[0]
-    col("climb", "ladder", (lx - 10.0, LADDER_Y[0], FLOOR_Z), (lx, LADDER_Y[1], LOFT_TOP_Z + 4.0))
+    col("climb", "ladder", (lx - 10.0, LADDER_Y[0], FLOOR_Z), (lx, LADDER_Y[1], LOFT_TOP_Z + 4.0), clip=True)
+    vx = lx - 6.0
+    for side, ly in zip(("l", "r"), LADDER_Y):
+        col(f"stile_{side}", "ladder", (vx - 3.0, ly - 2.0, FLOOR_Z), (vx + 3.0, ly + 2.0, LOFT_TOP_Z + 36.0))
+    rz, i = FLOOR_Z + 14.0, 0
+    while rz < LOFT_TOP_Z + 30.0:
+        col(f"rung_{i}", "ladder", (vx - 2.0, LADDER_Y[0] + 2.0, rz - 1.5), (vx + 2.0, LADDER_Y[1] - 2.0, rz + 1.5))
+        rz += 16.0
+        i += 1
 
 
 # ---------------------------------------------------------------------------

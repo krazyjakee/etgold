@@ -11,7 +11,8 @@ Heavy WWII European steel-and-timber end-of-line railway buffer stop / track bum
 - Thick two-course beveled horizontal timber buffer beam (Z = 34.0..48.5u) with iron
   top/bottom clamping saddle straps and end reinforcing bands reaching Z = 52.0u
 - Paired circular bolted steel buffer discs and stout cast plunger housings facing -X
-- Single convex `col_metal_bumper` wedge hull in LOD0; zero col_* in LOD1
+- LOD0 collision: movement-only `col_clip_metal_bumper` wedge hull plus solid boxes/hulls on the
+  sleepers, timber beam, struts, braces and buffers; zero col_* in LOD1
 - 100% VFS-referenced stock/HD materials (zero embedded images in exported GLBs)
 
 Usage:
@@ -888,8 +889,9 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
     # 6. CONVEX COLLISION HULL (LOD0 ONLY)
     # =========================================================================
     if not lod1:
-        # 1 convex wedge hull (`col_metal_bumper`, 10 unique verts) tightly enclosing the
-        # buffer discs, timber beam, front A-frame struts, and diagonal rear anchor braces.
+        # The wedge (`col_clip_metal_bumper`, 10 unique verts) enclosing the buffer discs, timber
+        # beam, front A-frame struts and diagonal rear anchor braces is movement-only clip: shots
+        # and line of sight pass through the open A-frames. The visible members are solid.
         col_y = 42.0
         col_profile_xz = [
             (-33.5, 0.0),   # Front base beneath buffer discs
@@ -899,7 +901,59 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
             (-33.5, 52.0),  # Top front enclosing buffer discs & beam
         ]
         col_pts = [(x, y, z) for (x, z) in col_profile_xz for y in (-col_y, col_y)]
-        prop_lib.add_col_hull("bumper", col_pts, surface="metal")
+        prop_lib.add_col_hull("bumper", col_pts, surface="metal", clip=True)
+
+        for i, (sx, wx, hz, _, _) in enumerate(sleepers):
+            prop_lib.add_col_box(
+                f"sleeper_{i}", center=(sx, 0.0, hz * 0.5), size=(wx, sleeper_half_y * 2.0, hz),
+                surface="wood",
+            )
+        prop_lib.add_col_box(
+            "buffer_beam", center=(beam_cx, 0.0, 41.25), size=(beam_depth_x, beam_half_y * 2.0, 14.5),
+            surface="wood",
+        )
+        for r_idx, ry in enumerate(rail_y_positions):
+            prop_lib.add_col_hull(
+                f"strut_front_{r_idx}",
+                _segment_box_pts(Vector((-24.5, ry, 7.8)), Vector((-10.8, ry, 48.0)), 2.8, 3.3),
+                surface="metal",
+            )
+            prop_lib.add_col_hull(
+                f"brace_rear_{r_idx}",
+                _segment_box_pts(Vector((-6.2, ry, 47.4)), Vector((35.0, ry, 8.2)), 2.6, 3.0),
+                surface="metal",
+            )
+            # Top clamping saddle over the beam, buffer backing plate, disc and plunger housing
+            prop_lib.add_col_box(
+                f"saddle_{r_idx}", center=(-13.2, ry, 50.25), size=(14.4, 7.8, 3.5), surface="metal"
+            )
+            prop_lib.add_col_box(
+                f"buffer_plate_{r_idx}", center=(-20.2, ry, buf_z), size=(1.4, 15.6, 14.0),
+                surface="metal",
+            )
+            for label, rings in (
+                (f"buffer_disc_{r_idx}", ((-33.0, 8.4), (-30.0, 8.4))),
+                (f"buffer_housing_{r_idx}", ((-30.0, 5.9), (-20.4, 5.9))),
+            ):
+                pts = []
+                for x, r in rings:
+                    for k in range(12):
+                        a = k * math.tau / 12.0
+                        pts.append((x, ry + r * math.cos(a), buf_z + r * math.sin(a)))
+                prop_lib.add_col_hull(label, pts, surface="metal")
+
+
+def _segment_box_pts(p0: Vector, p1: Vector, hu: float, hv: float) -> list[tuple[float, float, float]]:
+    """Corners of the rectangular envelope of `_append_extruded_profile_along_segment` (u = +Y)."""
+    t_axis = (p1 - p0).normalized()
+    v_vec = t_axis.cross(Vector((0.0, 1.0, 0.0))).normalized()
+    u_vec = v_vec.cross(t_axis).normalized()
+    return [
+        tuple(p + u_vec * su * hu + v_vec * sv * hv)
+        for p in (p0, p1)
+        for su in (-1.0, 1.0)
+        for sv in (-1.0, 1.0)
+    ]
 
 
 def main() -> None:

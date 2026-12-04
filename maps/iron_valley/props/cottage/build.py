@@ -1322,6 +1322,10 @@ def _add_collision_hulls() -> None:
     for wname, along_x, u0, u1, t0, t1, openings in wall_defs:
         boxes = _wall_boxes_around_openings(u0, u1, PLINTH_Z0, WALL_TOP_Z, openings)
         for idx, (a, b, za, zb) in enumerate(boxes):
+            if zb <= FLOOR_Z + 0.5:
+                # under a doorway only the stone threshold slab (SUBGRADE_TOP_Z..FLOOR_Z) is built;
+                # a solid box down to the sunk skirt would be air below it
+                za = SUBGRADE_TOP_Z
             if along_x:
                 col_box_bounds(f"wall_{wname}_{idx}", a, b, t0, t1, za, zb, "rubble")
             else:

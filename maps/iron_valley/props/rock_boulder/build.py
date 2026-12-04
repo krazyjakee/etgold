@@ -448,43 +448,39 @@ def clean_and_normalize_boulder(
     mesh.update()
 
 
-def extract_extremal_hull_points(obj: bpy.types.Object, max_verts: int = 26) -> list[tuple[float, float, float]]:
-    """Select <= max_verts extremal vertices from the boulder mesh for a tight convex collision hull."""
+def circumscribed_hull_points(obj: bpy.types.Object) -> list[tuple[float, float, float]]:
+    """Corner points of a k-DOP that circumscribes the boulder mesh.
+
+    Every plane is a support plane of the visible vertices along one of 26 fixed directions, so
+    the solid hull touches the rock surface on every side instead of sitting inside it (an
+    inscribed hull leaves the visible faces outside the solid: shots and sight then stop on
+    "air" behind them). 26 planes keep it under the 40-plane / 64-vertex runtime hull caps.
+    """
     verts = [v.co.copy() for v in obj.data.vertices]
     if not verts:
         return []
-
-    dirs: list[Vector] = []
+    planes: list[tuple[Vector, float]] = []
     for dx in (-1.0, 0.0, 1.0):
         for dy in (-1.0, 0.0, 1.0):
             for dz in (-1.0, 0.0, 1.0):
                 if dx == 0.0 and dy == 0.0 and dz == 0.0:
                     continue
-                dirs.append(Vector((dx, dy, dz * 1.1)).normalized())
-
-    picked: list[Vector] = []
-    seen: set[tuple[int, int, int]] = set()
-    for d in dirs:
-        best = max(verts, key=lambda p: p.dot(d))
-        key = (round(best.x * 2.0), round(best.y * 2.0), round(best.z * 2.0))
-        if key not in seen:
-            seen.add(key)
-            picked.append(best)
-
-    if len(picked) > max_verts:
-        selected = [max(picked, key=lambda p: p.z)]
-        remaining = [p for p in picked if p != selected[0]]
-        while len(selected) < max_verts and remaining:
-            nxt = max(remaining, key=lambda p: min((p - s).length_squared for s in selected))
-            selected.append(nxt)
-            remaining.remove(nxt)
-        picked = selected
-
-    out: list[tuple[float, float, float]] = []
-    for p in picked:
-        z = BASE_Z if p.z <= BASE_Z + 1.0 else p.z * 0.99
-        out.append((p.x * 0.99, p.y * 0.99, z))
-    return out
+                n = Vector((dx, dy, dz * 1.1)).normalized()
+                planes.append((n, max(p.dot(n) for p in verts)))
+    corners: dict[tuple[int, int, int], tuple[float, float, float]] = {}
+    for i in range(len(planes)):
+        for j in range(i + 1, len(planes)):
+            for k in range(j + 1, len(planes)):
+                (a, da), (b, db), (c, dc) = planes[i], planes[j], planes[k]
+                det = a.dot(b.cross(c))
+                if abs(det) < 1e-6:
+                    continue
+                pt = (b.cross(c) * da + c.cross(a) * db + a.cross(b) * dc) / det
+                if any(n.dot(pt) > d + 1e-3 for n, d in planes):
+                    continue
+                key = (round(pt.x * 64.0), round(pt.y * 64.0), round(pt.z * 64.0))
+                corners.setdefault(key, (round(pt.x, 3), round(pt.y, 3), round(pt.z, 3)))
+    return list(corners.values())
 
 
 def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> None:
@@ -514,7 +510,7 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
     print(f"[{PROP_NAME}] {'LOD1' if lod1 else 'LOD0'} render mesh: {len(boulder.data.vertices)} verts, {tri_count} tris")
 
     if not lod1:
-        hull_pts = extract_extremal_hull_points(boulder, max_verts=26)
+        hull_pts = circumscribed_hull_points(boulder)
         col_obj = prop_lib.add_col_hull("boulder", hull_pts, surface="rubble")
         print(f"[{PROP_NAME}] collision '{col_obj.name}': {len(col_obj.data.vertices)} hull verts")
 

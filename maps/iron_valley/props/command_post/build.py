@@ -240,7 +240,18 @@ def add_collision() -> None:
     for s, name in ((-1.0, "tent_front_s"), (1.0, "tent_front_n")):
         lo, hi = sorted((s * DOOR_HW, s * TENT_HY))
         kit.col_box_minmax(name, (TENT_X1 - 2.0, lo, 0.0), (TENT_X1 + 2.0, hi, EAVE_Z))
-    kit.col_box_minmax("table", (-60.0, -52.0, 0.0), (-20.0, 32.0, 32.0), surface="wood")
+    # Field table (see add_interior): the volume under the top is movement-only clip so shots and
+    # sight pass between the legs; the top, legs and the radio sets on it are solid.
+    tx, ty, tz = -40.0, -10.0, 30.0
+    prop_lib.add_col_box("table", center=(-40.0, -10.0, 16.0), size=(40.0, 84.0, 32.0), surface="wood", clip=True)
+    prop_lib.add_col_box("table_top", center=(tx, ty, tz), size=(40.0, 84.0, 3.0), surface="wood")
+    for i, (sx, sy) in enumerate(((-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0))):
+        prop_lib.add_col_box(
+            f"table_leg_{i}", center=(tx + sx * 16.0, ty + sy * 38.0, tz * 0.5), size=(3.0, 3.0, tz), surface="wood"
+        )
+    rx, ry = tx - 6.0, ty - 18.0
+    prop_lib.add_col_box("radio", center=(rx + 0.05, ry, tz + 13.0), size=(16.1, 30.0, 24.0), surface="metal")
+    prop_lib.add_col_box("radio_battery", center=(rx - 1.0, ry + 30.0, tz + 7.0), size=(12.0, 18.0, 12.0), surface="metal")
     kit.col_box_minmax("crates_n", (TENT_X1 + 10.0, 64.0, 0.0), (TENT_X1 + 42.0, 88.0, 48.0), surface="wood")
 
 

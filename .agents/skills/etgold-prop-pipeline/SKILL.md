@@ -45,6 +45,12 @@ needed.
    - Solid props must include convex `col_*` (or `col_<surface>_*`) mesh nodes
      in LOD0 (max 64 unique vertices / 40 faces per piece; concave parts split
      into multiple convex pieces).
+   - Solid `col_*` hulls stop bullets, impact marks and the server's anti-wallhack
+     line of sight, so they must hug **visible** geometry. For see-through parts
+     (railings, ladders, lattices, braces, legs, wheels) put the coarse movement
+     volume in a movement-only `col_clip_*` hull (`add_col_box(..., clip=True)`,
+     `CONTENTS_PLAYERCLIP`) and add thin solid boxes on the visible members.
+     `validate_prop.py` fails solid hulls that are more than 35% air.
    - `_lod1.glb` must contain **zero** `col_*` nodes and **zero** wind-sway
      vertex weights.
    - **Never author glTF keyframe `animations` or `skins` on static props.**
@@ -175,7 +181,9 @@ Write `maps/<map_name>/props/<prop_name>/build.py` importing
 4. Add convex collision nodes with `add_col_box(...)` / `add_col_hull(...)` using
    the proper surface keyword (`col_wood_*`, `col_metal_*`, `col_roof_*`,
    `col_ladder_*`, etc.). Keep doorways `>= 80 x 112` units and stairs `<= 16`
-   unit risers.
+   unit risers. Solid hulls must hug what players see; use `clip=True`
+   (`col_clip_*`, movement only) for the volume around railings, ladders, braces
+   and other see-through parts (ladder pieces keep the `ladder` keyword).
 5. **Optional wind sway (trees, bushes, draped netting/banners only):**
    - Set `wind_sway = true` in `prop.toml` only for props that should move in
      weather wind (leave omitted/`false` for buildings, rocks, crates, railcars).

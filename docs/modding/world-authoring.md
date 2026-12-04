@@ -212,12 +212,15 @@ allow_stock_models = true
 
 ### Convex `col_*` Collision Convention
 
-Any glTF **node** whose name begins with `col_` (case-insensitive) is compiled at build time into an invisible (`SURF_NODRAW`) `CONTENTS_SOLID` convex brush per triangle primitive and is never drawn by the client:
+Any glTF **node** whose name begins with `col_` (case-insensitive) is compiled at build time into an invisible (`SURF_NODRAW`) convex brush per triangle primitive (`CONTENTS_SOLID`, or `CONTENTS_PLAYERCLIP` for `col_clip_*`, see below) and is never drawn by the client:
 
 - Author every `col_*` mesh convex; split L-shapes, walls with doorways, and stairs into separate `col_*` nodes.
 - Pieces over `64` welded vertices or `40` hull faces automatically fall back to their oriented AABB box.
 - Add an optional surface keyword immediately after `col_` to set footsteps, bullet impacts, and climbing behavior:
   - `col_wood_*`, `col_metal_*`, `col_glass_*`, `col_grass_*`, `col_gravel_*`, `col_snow_*`, `col_roof_*`, `col_rubble_*`, `col_ladder_*` (climbable), `col_slick_*`.
+- **Solid vs movement-only clip.** A plain `col_*` hull is `CONTENTS_SOLID`: it stops players and vehicles **and** bullets, explosions, impact marks and the server's anti-wallhack line of sight (enemies behind it are not sent to clients). It must therefore hug geometry players can actually see. Name a piece `col_clip_*` (`col_clip_wood_*`, `col_clip_ladder_*`, … — the surface keyword follows `clip_`) to compile it as `CONTENTS_PLAYERCLIP` instead: it blocks infantry, vehicles and the bot navmesh, while shots, marks and sight pass through.
+- For anything you can see through — railings, ladders, lattice masts, tank traps, X-braces, table and cart undersides — keep the coarse movement volume as one `col_clip_*` box and add thin solid `col_*` boxes on the visible members (rails, posts, stiles, beams, table tops, wheels). A single solid box around a see-through prop makes enemies vanish behind it and puts bullet holes in midair. The prop validator (`.agents/skills/etgold-prop-pipeline/scripts/validate_prop.py`) measures how much of each solid hull is air and fails above 35%.
+- Brushes textured entirely with `common/clip` / `common/playerclip` compile the same way (`CONTENTS_PLAYERCLIP`, movement only); use a visible or `common/caulk` brush where shots must be stopped.
 
 ### Placing Props, LODs & Occluders
 
