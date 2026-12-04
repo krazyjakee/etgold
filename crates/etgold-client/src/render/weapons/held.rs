@@ -21,8 +21,8 @@ use super::fire::{
     EjectBrassFunc, MuzzleAnchor, MuzzleAnchors, ThirdPersonBrass, collect_frame_shooters_into,
 };
 use super::{
-    EF_PRONE_MOVING, MUZZLE_FLASH_TIME_MS, ModelParts, SYRINGE_VISUAL_RECOVERY_TIME_MS,
-    WeaponAssetCache, weapon_draws_muzzle_flash_model,
+    EF_PRONE_MOVING, ModelParts, SYRINGE_VISUAL_RECOVERY_TIME_MS, WeaponAssetCache,
+    muzzle_flash_active, muzzle_flash_roll_deg, weapon_draws_muzzle_flash_model,
 };
 use crate::bridge::net_loop::LiveFrame;
 use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource};
@@ -32,7 +32,9 @@ use crate::render::missing_model::{SMALL_MARKER_WIDTH, spawn_missing_model_marke
 use crate::render::models::{
     Q3ModelAssetCtx, Q3ModelAssetParams, tag_model_deform_entity, tag_pose_to_bevy,
 };
+use crate::ui::CvarStore;
 use crate::ui::hud_extras::skill_available;
+use crate::vfx::particles::should_draw_muzzle_flash;
 
 /// Cached visibility state of third-person muzzle flash nodes to skip redundant ECS lookups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,8 +54,10 @@ pub struct HeldWeapon {
     /// Aid Lv4).
     custom_shader: Option<String>,
     holders: Vec<Entity>,
-    /// Flash nodes and whether each rides the left-hand (`tag_weapon2`) akimbo pistol.
-    flashes: Vec<(Entity, bool)>,
+    /// Flash nodes: `(entity, left_hand, base_tag_pose)` where `left_hand` rides `tag_weapon2`.
+    flashes: Vec<(Entity, bool, TagPose)>,
+    /// `.weap` `thirdPerson.flashScale` (`None` -> unscaled `1.0`).
+    flash_scale: Option<f32>,
     /// Socketed rifle-grenade projectile nodes (`WP_GPG40` / `WP_M7` on `tag_prj`), hidden once
     /// fired (`cent->firedTime != 0`).
     socketed_grenades: Vec<Entity>,
@@ -439,22 +443,44 @@ pub(super) const fn held_weapon_sockets(weapon: i32) -> (bool, bool) {
     }
 }
 
+/// `CG_AddPlayerWeapon` (`cg_weapons.c:2484-2501`): third-person mortar flash offset
+/// (`+1.0 forward, +8.5 left, +9.0 up` along `flash.axis`).
+#[must_use]
+fn third_person_flash_tag_pose(weapon: i32, tag: TagPose) -> TagPose {
+    if matches!(
+        WeaponId::from_i32(weapon),
+        Some(WeaponId::Mortar | WeaponId::MortarSet | WeaponId::Mortar2 | WeaponId::Mortar2Set)
+    ) {
+        TagPose {
+            origin: tag.origin
+                + tag.axis.x_axis * 1.0
+                + tag.axis.y_axis * 8.5
+                + tag.axis.z_axis * 9.0,
+            axis: tag.axis,
+        }
+    } else {
+        tag
+    }
+}
+
 /// Spawns a static model (and its `tag_flash` flash model, scaled by `flashScale`) under
 /// `parent` with an optional `customShader` override (`WP_AMMO` / `WP_MEDIC_SYRINGE` upgrade and
-/// recovery shaders); returns `(holder, flash node)`. `anchor` is `(entity number, left hand)`.
+/// recovery shaders); returns `(holder, (flash node, base tag pose))`. `anchor` is
+/// `(entity number, left hand)`.
 #[allow(clippy::too_many_arguments)]
 fn spawn_weapon_model(
     commands: &mut Commands,
     cache: &mut WeaponAssetCache,
     ctx: &mut Q3ModelAssetCtx<'_>,
     parent: Entity,
+    weapon: i32,
     model_path: &str,
     skin: Option<&str>,
     custom_shader: Option<&str>,
     flash_path: Option<&str>,
     flash_scale: f32,
     anchor: Option<(i32, bool)>,
-) -> Option<(Entity, Option<Entity>)> {
+) -> Option<(Entity, Option<(Entity, TagPose)>)> {
     let vfs = ctx.vfs?;
     let parts = cache.static_parts_frame_custom(model_path, 0, skin, custom_shader, ctx);
     // A held model that failed to load shows the "ERROR" marker (#27); one that loaded without
@@ -492,7 +518,9 @@ fn spawn_weapon_model(
         holder
     };
     let model = cache.model(vfs, model_path);
-    let tag = model.and_then(|m| m.interpolate_tag_pose("tag_flash", 0, 0, 0.0));
+    let tag = model
+        .and_then(|m| m.interpolate_tag_pose("tag_flash", 0, 0, 0.0))
+        .map(|t| third_person_flash_tag_pose(weapon, t));
     let flash = tag.map(|tag| {
         let flash_tf = tag_pose_to_bevy(&tag).with_scale(Vec3::splat(flash_scale));
         let flash_parts = flash_path.and_then(|p| cache.static_parts(p, None, ctx));
@@ -533,7 +561,7 @@ fn spawn_weapon_model(
                 left_hand,
             });
         }
-        node
+        (node, tag)
     });
     Some((holder, flash))
 }
@@ -569,6 +597,7 @@ pub fn update_held_weapons_system(
     mut commands: Commands,
     frame: Option<Res<LiveFrame>>,
     session: Option<Res<crate::bridge::ClientGameSession>>,
+    cvars: Option<Res<CvarStore>>,
     vfs: Option<Res<MapVfsResource>>,
     mut cache: ResMut<WeaponAssetCache>,
     mut asset_params: HeldWeaponAssetParams,
@@ -579,13 +608,22 @@ pub fn update_held_weapons_system(
         Option<&InheritedVisibility>,
         Option<&mut HeldWeapon>,
     )>,
-    mut visibility: Query<&mut Visibility>,
+    mut nodes: Query<(&mut Transform, &mut Visibility)>,
     mut scratch: Local<HeldWeaponScratch>,
     mut anchors: Option<ResMut<MuzzleAnchors>>,
 ) {
     let Some(vfs) = vfs else {
         return;
     };
+    let cg_muzzle_flash = cvars
+        .as_deref()
+        .and_then(|c| c.0.get_i32("cg_muzzleFlash"))
+        .unwrap_or(1);
+    let cg_muzzle_flash_old = cvars
+        .as_deref()
+        .and_then(|c| c.0.get_i32("cg_muzzleFlashOld"))
+        .unwrap_or(0);
+    let allow_3p_flash = should_draw_muzzle_flash(cg_muzzle_flash, false);
     cache.sync_vfs(&vfs.vfs);
     let map_ptr = asset_params
         .loaded_map
@@ -690,6 +728,7 @@ pub fn update_held_weapons_system(
                     commands.entity(entity).try_despawn();
                 }
                 held.flashes.clear();
+                held.flash_scale = None;
                 held.socketed_grenades.clear();
                 if weapon_or_team_changed {
                     held.fired_ms = None;
@@ -717,7 +756,11 @@ pub fn update_held_weapons_system(
                         .flatten();
                     // `CG_AddPlayerWeapon`: team gun skins of the (disguise-flipped) uniform team.
                     let skin = third_person_skin(state.team, tp).map(str::to_owned);
-                    let flash_scale = crate::render::viewmodel::flash_scale(tp.flash_scale);
+                    held.flash_scale = tp.flash_scale;
+                    let flash_scale = crate::render::viewmodel::flash_scale_with_old(
+                        tp.flash_scale,
+                        cg_muzzle_flash_old,
+                    );
                     let local_tf = third_person_weapon_local_transform(state.weapon);
                     if let Some(model) = assets.third_person_model().map(str::to_owned) {
                         let (right, left) = held_weapon_sockets(state.weapon);
@@ -732,6 +775,7 @@ pub fn update_held_weapons_system(
                                 &mut cache,
                                 &mut ctx,
                                 slot,
+                                state.weapon,
                                 &model,
                                 skin.as_deref(),
                                 want_shader,
@@ -755,7 +799,8 @@ pub fn update_held_weapons_system(
                                     held.socketed_grenades.push(grenade);
                                 }
                                 held.holders.push(holder);
-                                held.flashes.extend(flash.map(|f| (f, left_hand)));
+                                held.flashes
+                                    .extend(flash.map(|(f, tag)| (f, left_hand, tag)));
                             }
                         }
                     }
@@ -793,7 +838,7 @@ pub fn update_held_weapons_system(
             };
             let mut all_ok = true;
             for &holder in &held.holders {
-                if let Ok(mut vis) = visibility.get_mut(holder) {
+                if let Ok((_, mut vis)) = nodes.get_mut(holder) {
                     vis.set_if_neq(want);
                 } else {
                     all_ok = false;
@@ -812,7 +857,7 @@ pub fn update_held_weapons_system(
             };
             let mut all_ok = true;
             for &grenade in &held.socketed_grenades {
-                if let Ok(mut vis) = visibility.get_mut(grenade) {
+                if let Ok((_, mut vis)) = nodes.get_mut(grenade) {
                     vis.set_if_neq(want);
                 } else {
                     all_ok = false;
@@ -822,11 +867,10 @@ pub fn update_held_weapons_system(
                 held.last_grenade_on = Some(grenade_on);
             }
         }
-        let flash_on = !hidden
+        let flash_on = allow_3p_flash
+            && !hidden
             && weapon_draws_muzzle_flash_model(state.weapon)
-            && held.fired_ms.is_some_and(|t| {
-                now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS.max(1) || t == now_ms
-            });
+            && muzzle_flash_active(held.fired_ms, now_ms);
         let flash_vis = if !flash_on {
             FlashVisState::Off
         } else if held.akimbo {
@@ -834,15 +878,30 @@ pub fn update_held_weapons_system(
         } else {
             FlashVisState::OnAll
         };
-        if !held.flashes.is_empty() && held.last_flash_vis != Some(flash_vis) {
+        if !held.flashes.is_empty() && (flash_on || held.last_flash_vis != Some(flash_vis)) {
+            let scale = crate::render::viewmodel::flash_scale_with_old(
+                held.flash_scale,
+                cg_muzzle_flash_old,
+            );
             let mut all_ok = true;
-            for &(flash, left_hand) in &held.flashes {
+            for &(flash, left_hand, base_tag) in &held.flashes {
                 let this_hand = match flash_vis {
                     FlashVisState::Off => false,
                     FlashVisState::OnAll => true,
                     FlashVisState::OnHand(left) => left_hand == left,
                 };
-                if let Ok(mut vis) = visibility.get_mut(flash) {
+                if let Ok((mut tf, mut vis)) = nodes.get_mut(flash) {
+                    if this_hand {
+                        let roll = muzzle_flash_roll_deg(
+                            now_ms,
+                            state.client_num.wrapping_add(i32::from(left_hand)),
+                        );
+                        let rolled = base_tag.compose(&TagPose {
+                            origin: glam::Vec3::ZERO,
+                            axis: angles_to_axis(glam::Vec3::new(0.0, 0.0, roll)),
+                        });
+                        tf.set_if_neq(tag_pose_to_bevy(&rolled).with_scale(Vec3::splat(scale)));
+                    }
                     vis.set_if_neq(if this_hand {
                         Visibility::Inherited
                     } else {

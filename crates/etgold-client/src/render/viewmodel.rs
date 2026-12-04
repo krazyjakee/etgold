@@ -26,35 +26,44 @@ use etgold_physics::{PERS_HWEAPON_USE, PERS_TEAM, PmFlags, WeaponState};
 
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource};
 use super::characters::EF_FIRING;
+use super::coords::et_to_bevy_normal;
 use super::et_to_bevy_pos;
+use super::fog::MapCollision;
 use super::lighting::{lightgrid_et_tint, sample_viewmodel_lightgrid_et};
 use super::material::LightgridVariantKey;
 use super::models::{
     ModelMaterial, Q3ModelAssetParams, et_axis_to_bevy_rotation, tag_pose_to_bevy,
 };
+use super::presets::VisualPreset;
 use super::weapons::{
     EF_PRONE_MOVING, EjectBrassFunc, FirstPersonBrass, MUZZLE_FLASH_TIME_MS, MuzzleAnchors,
     WeaponAssetCache, WeaponAssets, entity_fired_this_frame, et_anchor_to_bevy,
-    held_ammo_custom_shader, syringe_custom_shader, weapon_draws_muzzle_flash_model,
+    held_ammo_custom_shader, muzzle_flash_active, muzzle_flash_dlight_jitter,
+    muzzle_flash_roll_deg, syringe_custom_shader, weapon_draws_muzzle_flash_model,
 };
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::ui::CvarStore;
+use crate::vfx::particles::{muzzle_flash_dlight_color, should_draw_muzzle_flash};
 
 mod pose;
 mod rig;
 
 use pose::{
     ProneCrawlTracker, RifleGrenadeAttachment, ViewModelHideInput, angle_normalize_180,
-    apply_lean_weapon_adjust, barrel_heat_glow, clamp_rifle_grenade_detach_frames, depth_compress,
-    effective_weap_anim, etl_dynamic_gun_fov_shift, first_person_brass_point,
-    garand_reload_part_pose, gun_fov_z_offset, gun_offset_cvars, heated_base_color, is_set_weapon,
-    mounted_tank_mg_motion, mounted_tank_viewmodel_visible, mounted_tank_weapon, part_hidden,
-    prone_crawl_retraction_offset, resolve_mounted_weapon_angles, rifle_grenade_attachment,
-    rifle_grenade_muzzle_pose, satchel_det_indicator, set_weapon_gun_pose, set_weapon_part_pose,
-    viewmodel_hidden, viewmodel_skin_team,
+    apply_lean_weapon_adjust, apply_viewmodel_muzzle_dlight_dir,
+    apply_viewmodel_muzzle_dlight_flat, barrel_heat_glow, clamp_rifle_grenade_detach_frames,
+    depth_compress, effective_weap_anim, etl_dynamic_gun_fov_shift, first_person_brass_point,
+    first_person_flash_offset, garand_reload_part_pose, gun_fov_z_offset, gun_offset_cvars,
+    heated_base_color, is_set_weapon, mounted_tank_mg_motion, mounted_tank_viewmodel_visible,
+    mounted_tank_weapon, offset_tag_forward, part_hidden, prone_crawl_retraction_offset,
+    resolve_mounted_weapon_angles, rifle_grenade_attachment, rifle_grenade_muzzle_pose,
+    satchel_det_indicator, set_weapon_gun_pose, set_weapon_part_pose, viewmodel_hidden,
+    viewmodel_skin_team,
 };
-pub use pose::{flash_scale, is_set_mortar, mounted_tank_uses_browning};
+pub use pose::{
+    flash_scale, flash_scale_with_old, is_set_mortar, mounted_tank_uses_browning,
+};
 use rig::spawn_viewmodel_root;
 
 /// Uniform scale toward the eye applied to the viewmodel (depth compression).
@@ -129,6 +138,8 @@ struct ViewModelContent {
     /// The gun's (static) `tag_flash` pose.
     flash_tag: Option<TagPose>,
     flash_node: Entity,
+    /// Whether this viewmodel loaded a valid `flashModel` (`cg_weapons.c:2567`).
+    has_flash_model: bool,
     /// Akimbo pistols: both muzzles are hands tags (`tag_flash2` for `EV_FIRE_WEAPON`,
     /// `tag_flash` for `EV_FIRE_WEAPONB`) with one flash node each, children of the content.
     akimbo: Option<AkimboFlashes>,
@@ -150,6 +161,8 @@ struct ViewModelContent {
     last_lightgrid: Option<LightgridVariantKey>,
     /// Last quantized barrel-heat level applied to mounted tank MG materials (`0..=31`).
     last_heat_q: Option<u8>,
+    /// Last quantized muzzle-flash dynamic light intensity applied to viewmodel materials.
+    last_muzzle_dlight_q: Option<u8>,
 }
 
 /// First-person akimbo muzzles on the hands model (`CG_AddPlayerWeapon`: `tag_flash2` /
@@ -182,8 +195,13 @@ pub struct ViewModelRig {
     prone_crawl: ProneCrawlTracker,
     /// VFS the content was built from (rebuilt on a new mount).
     vfs_id: usize,
+    /// Loaded map identity the content was built against (rebuilt on map change so `animMap`
+    /// animations re-register after `Q3MaterialAnimations::clear`).
+    map_ptr: usize,
     /// [`TextureCache::epoch`] the content was built with (rebuilt after `vid_restart`).
     texture_epoch: u32,
+    /// Active visual preset the content was built with (rebuilt on `Classic` <-> `ET Gold` toggle).
+    preset: VisualPreset,
 }
 
 /// Reusable scratch buffers and cached cvar state for [`sync_viewmodel_system`].
@@ -198,6 +216,12 @@ pub struct ViewModelScratch {
     gun_fov_offset: i32,
     /// `cg_fov` cvar value if registered (`None` falls back to `session.cgame.view.settings.fov`).
     cg_fov: Option<f32>,
+    /// `cg_muzzleFlash` (`0` off, `1` 1P+3P, `2` 3P only).
+    muzzle_flash: i32,
+    /// `cg_muzzleFlashDlight` (`0` follow `cg_muzzleFlash`, `1` off, `2` on, `3` 3P only).
+    muzzle_flash_dlight: i32,
+    /// `cg_muzzleFlashOld` (`0` ET:Legacy `.weap` `flashScale`, `1` unscaled 2.60b).
+    muzzle_flash_old: i32,
 }
 
 impl Default for ViewModelScratch {
@@ -210,6 +234,9 @@ impl Default for ViewModelScratch {
             gun_offset: glam::Vec3::ZERO,
             gun_fov_offset: DEFAULT_GUN_FOV_OFFSET,
             cg_fov: None,
+            muzzle_flash: 1,
+            muzzle_flash_dlight: 0,
+            muzzle_flash_old: 0,
         }
     }
 }
@@ -268,6 +295,7 @@ pub fn sync_viewmodel_system(
     cvars: Option<Res<CvarStore>>,
     vfs: Option<Res<MapVfsResource>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
+    collision: Option<Res<MapCollision>>,
     cached_vl: Option<Res<super::visual_lab::CachedEffectiveVisualLab>>,
     mut rig: ResMut<ViewModelRig>,
     mut cache: ResMut<WeaponAssetCache>,
@@ -330,6 +358,9 @@ pub fn sync_viewmodel_system(
                 c.0.get_i32("cg_gunFovOffset")
                     .unwrap_or(DEFAULT_GUN_FOV_OFFSET);
             scratch.cg_fov = c.0.get_f32("cg_fov").filter(|v| v.is_finite());
+            scratch.muzzle_flash = c.0.get_i32("cg_muzzleFlash").unwrap_or(1);
+            scratch.muzzle_flash_dlight = c.0.get_i32("cg_muzzleFlashDlight").unwrap_or(0);
+            scratch.muzzle_flash_old = c.0.get_i32("cg_muzzleFlashOld").unwrap_or(0);
             scratch.last_cvar_gen = Some(cvar_gen);
         }
         scratch.draw_gun
@@ -451,11 +482,22 @@ pub fn sync_viewmodel_system(
         )
     };
     let vfs_id = Arc::as_ptr(&vfs.vfs) as usize;
+    let map_ptr = loaded_map
+        .as_deref()
+        .and_then(|m| m.bsp.as_ref())
+        .map_or(0, |bsp| Arc::as_ptr(bsp) as usize);
     let texture_epoch = asset_params.textures.epoch();
-    if rig.vfs_id != vfs_id || rig.texture_epoch != texture_epoch {
+    let preset = asset_params.settings.preset;
+    if rig.vfs_id != vfs_id
+        || rig.map_ptr != map_ptr
+        || rig.texture_epoch != texture_epoch
+        || rig.preset != preset
+    {
         rig.despawn_content(&mut commands);
         rig.vfs_id = vfs_id;
+        rig.map_ptr = map_ptr;
         rig.texture_epoch = texture_epoch;
+        rig.preset = preset;
     }
     if rig.key != Some((rig_weapon, team, shader_variant)) {
         // The viewmodel tints its own (uncached) materials in place from the eye position.
@@ -510,9 +552,78 @@ pub fn sync_viewmodel_system(
     };
     let assets = Arc::clone(&content.assets);
 
+    // Track `fired_ms` before lighting and parts so the viewmodel self-illumination dlight,
+    // `WP_PANZERFAUST` visor part 1 (`firedTime + 700 ms`, `cg_weapons.c:1942-1948`), and muzzle
+    // flash model trigger on the exact shot frame.
+    let direct_shot = frame
+        .output
+        .shots
+        .iter()
+        .rev()
+        .find(|s| s.shooter_entity_num == ps.client_num && s.e_flags & EF_ZOOMING == 0);
+    let fired_event = if direct_shot.is_some() {
+        true
+    } else if !frame.output.shots.is_empty() {
+        false
+    } else if anchors.frame_shooters_recorded {
+        anchors.frame_shooters.contains(&ps.client_num)
+    } else {
+        entity_fired_this_frame(&frame.output, ps.client_num)
+    };
+    let tank_firing = mounted_tank && (ps.e_flags & EF_FIRING != 0);
+    if fired_event
+        || (tank_firing
+            && fired_ms.is_none_or(|t| {
+                let dt = now_ms.wrapping_sub(t);
+                dt < 0 || dt >= MUZZLE_FLASH_TIME_MS * 2
+            }))
+    {
+        *fired_ms = Some(now_ms);
+    }
+    let fired_elapsed_ms = fired_ms.map(|t| now_ms.wrapping_sub(t));
+    let flash_window = muzzle_flash_active(*fired_ms, now_ms);
+
+    // Muzzle-flash dynamic self-illumination on the viewmodel gun & hands
+    // (`R_SetupEntityLighting`, `tr_light.c:458-473`, `cg_weapons.c:2637-2641`, `2947-2950`).
+    let view_axis = angles_to_axis(*view_angles);
+    let underwater = collision
+        .as_deref()
+        .and_then(|c| c.clip.as_deref())
+        .is_some_and(|clip| {
+            clip.point_contents(*eye + view_axis.x_axis * 16.0, 0)
+                & etgold_physics::contents::MASK_WATER
+                != 0
+        });
+    let raw_dlight_rgb = if mounted_tank {
+        Some([1.0, 0.6, 0.23])
+    } else {
+        assets.file.flash_dlight_color
+    };
+    let muzzle_dlight = if flash_window && (mounted_tank || weapon_draws_muzzle_flash_model(weapon))
+    {
+        muzzle_flash_dlight_color(
+            content.has_flash_model,
+            raw_dlight_rgb,
+            true,
+            (scratch.muzzle_flash, scratch.muzzle_flash_dlight),
+            underwater,
+        )
+        .map(|color| {
+            let lin = color.to_linear();
+            let jitter = muzzle_flash_dlight_jitter(now_ms, ps.client_num);
+            (Vec3::new(lin.red, lin.green, lin.blue), jitter)
+        })
+    } else {
+        None
+    };
+    let muzzle_dlight_q = muzzle_dlight.map_or(0, |(_, jitter)| {
+        ((jitter - 1.0) * 64.0).round().clamp(1.0, 255.0) as u8
+    });
+
     // Sample the BSP lightgrid at the player's eye position to shade viewmodel hands and weapon
-    // (their only lighting: ET's `rgbGen lightingDiffuse` ambient + directed shading, falling
-    // back to the flat tint on maps without a lightgrid). Mounted tank MGs also add barrel heat.
+    // (their only lighting: ET's `rgbGen lightingDiffuse` ambient + directed shading plus muzzle
+    // flash dlight, falling back to the flat tint on maps without a lightgrid). Mounted tank MGs
+    // also add barrel heat.
     let heat_glow = if mounted_tank {
         barrel_heat_glow(ps.cur_weap_heat)
     } else {
@@ -535,19 +646,45 @@ pub fn sync_viewmodel_system(
         });
     let stale = match &lightgrid {
         Some((_, _, key)) => {
-            content.last_lightgrid != Some(*key) || content.last_heat_q != Some(heat_q)
+            content.last_lightgrid != Some(*key)
+                || content.last_heat_q != Some(heat_q)
+                || content.last_muzzle_dlight_q != Some(muzzle_dlight_q)
         }
-        None => mounted_tank && content.last_heat_q != Some(heat_q),
+        None => {
+            (mounted_tank && content.last_heat_q != Some(heat_q))
+                || content.last_muzzle_dlight_q != Some(muzzle_dlight_q)
+        }
     };
     if stale {
+        let forward_bevy = et_to_bevy_normal(view_axis.x_axis).normalize_or(Vec3::NEG_Z);
         let (tint, heated_dir) = match lightgrid {
             Some((bsp, dir_sample, key)) => {
                 content.last_lightgrid = Some(key);
                 let heat = Vec3::new(heat_glow * 1.1, heat_glow * 0.22, heat_glow * 0.03);
-                let dir = dir_sample.map(|(amb, directed, dir)| (amb + heat, directed, dir));
-                (lightgrid_et_tint(bsp, *eye), dir)
+                let dir = dir_sample.map(|(amb, directed, dir)| {
+                    let base = (amb + heat, directed, dir);
+                    if let Some((flash_lin, jitter)) = muzzle_dlight {
+                        apply_viewmodel_muzzle_dlight_dir(base, flash_lin, jitter, forward_bevy)
+                    } else {
+                        base
+                    }
+                });
+                let base_tint = lightgrid_et_tint(bsp, *eye);
+                let final_tint = if let Some((flash_lin, jitter)) = muzzle_dlight {
+                    apply_viewmodel_muzzle_dlight_flat(base_tint, flash_lin, jitter)
+                } else {
+                    base_tint
+                };
+                (final_tint, dir)
             }
-            None => (Color::WHITE, None),
+            None => {
+                let final_tint = if let Some((flash_lin, jitter)) = muzzle_dlight {
+                    apply_viewmodel_muzzle_dlight_flat(Color::WHITE, flash_lin, jitter)
+                } else {
+                    Color::WHITE
+                };
+                (final_tint, None)
+            }
         };
         for (mat, base_tint) in &content.lit_materials {
             mat.apply_lightgrid(
@@ -559,36 +696,10 @@ pub fn sync_viewmodel_system(
             );
         }
         content.last_heat_q = Some(heat_q);
+        content.last_muzzle_dlight_q = Some(muzzle_dlight_q);
     }
-
-    // Track `fired_ms` before evaluating parts so `WP_PANZERFAUST` visor part 1 hides after
-    // `firedTime + 700 ms` (`cg_weapons.c:1942-1948`) and muzzle flash triggers cleanly.
-    let direct_shot = frame
-        .output
-        .shots
-        .iter()
-        .rev()
-        .find(|s| s.shooter_entity_num == ps.client_num && s.e_flags & EF_ZOOMING == 0);
-    let fired_event = if direct_shot.is_some() {
-        true
-    } else if !frame.output.shots.is_empty() {
-        false
-    } else if anchors.frame_shooters_recorded {
-        anchors.frame_shooters.contains(&ps.client_num)
-    } else {
-        entity_fired_this_frame(&frame.output, ps.client_num)
-    };
-    let tank_firing = mounted_tank && (ps.e_flags & EF_FIRING != 0);
-    if fired_event
-        || (tank_firing
-            && fired_ms.is_none_or(|t| now_ms.wrapping_sub(t) >= MUZZLE_FLASH_TIME_MS * 2))
-    {
-        *fired_ms = Some(now_ms);
-    }
-    let fired_elapsed_ms = fired_ms.map(|t| now_ms.wrapping_sub(t));
 
     // Hand / mounted tank MG pose (`CG_CalculateWeaponPosition` / `CG_AddViewWeapon`).
-    let view_axis = angles_to_axis(*view_angles);
     let effective_fov = scratch.cg_fov.unwrap_or(session.cgame.view.settings.fov);
     let fov_z = gun_fov_z_offset(effective_fov, scratch.gun_fov_offset);
     let hand = if mounted_tank {
@@ -846,9 +957,30 @@ pub fn sync_viewmodel_system(
         place(&mut nodes, node, pose.as_ref(), pose.is_some());
     }
 
-    let flash_tag = content.flash_tag;
-    let flash_on = (mounted_tank || weapon_draws_muzzle_flash_model(weapon))
-        && fired_ms.is_some_and(|t| t == now_ms || now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS);
+    let fov_y_deg = (effective_fov.to_radians() * 0.5)
+        .tan()
+        .mul_add(0.75, 0.0)
+        .atan()
+        .to_degrees()
+        * 2.0;
+    let fp_flash_offset = if mounted_tank {
+        0.0
+    } else {
+        first_person_flash_offset(weapon, fov_y_deg, anim_index)
+    };
+    let flash_tag = content
+        .flash_tag
+        .map(|tag| offset_tag_forward(tag, fp_flash_offset));
+    let draw_1p_flash = if mounted_tank {
+        // `cg_weapons.c:2941`: tank mounted MG 1P flash requires `cg_muzzleFlash == 1`.
+        scratch.muzzle_flash == 1
+    } else {
+        should_draw_muzzle_flash(scratch.muzzle_flash, true)
+    };
+    let flash_on = draw_1p_flash
+        && content.has_flash_model
+        && (mounted_tank || weapon_draws_muzzle_flash_model(weapon))
+        && flash_window;
     // `cent->akimboFire`: `EV_FIRE_WEAPONB` fired the hands' `tag_flash` / `tag_brass`.
     let fire_hand = match direct_shot {
         Some(shot) if shot.hand == etgold_cgame::ShotHand::AkimboLeft => 1,
@@ -856,7 +988,7 @@ pub fn sync_viewmodel_system(
         _ => usize::from(anchors.akimbo_fire(ps.client_num)),
     };
     // `angles[ROLL] = crandom() * 10`.
-    let roll = ((now_ms.wrapping_mul(7919)).rem_euclid(2001) as f32) / 100.0 - 10.0;
+    let roll = muzzle_flash_roll_deg(now_ms, ps.client_num);
     let flash_pose = |tag: &TagPose| {
         let rolled = tag.compose(&TagPose {
             origin: glam::Vec3::ZERO,
@@ -865,7 +997,10 @@ pub fn sync_viewmodel_system(
         let scale = if mounted_tank {
             MOUNTED_TANK_FLASH_SCALE
         } else {
-            flash_scale(assets.file.first_person.flash_scale)
+            flash_scale_with_old(
+                assets.file.first_person.flash_scale,
+                scratch.muzzle_flash_old,
+            )
         };
         tag_pose_to_bevy(&rolled).with_scale(Vec3::splat(scale))
     };

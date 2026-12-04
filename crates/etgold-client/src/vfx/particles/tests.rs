@@ -1088,11 +1088,6 @@ fn pliers_and_tools_emit_no_muzzle_light_while_firearms_do() {
         .resource::<VfxEffectPresets>()
         .tool_sparks
         .clone();
-    let muzzle_flash = app
-        .world()
-        .resource::<VfxEffectPresets>()
-        .muzzle_flash
-        .clone();
 
     {
         let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
@@ -1127,10 +1122,6 @@ fn pliers_and_tools_emit_no_muzzle_light_while_firearms_do() {
         handles.contains(&tool_sparks),
         "WP_PLIERS must spawn subtle tool sparks"
     );
-    assert!(
-        !handles.contains(&muzzle_flash),
-        "WP_PLIERS and tools must never spawn gunfire muzzle flash"
-    );
     let lights: Vec<_> = app
         .world()
         .resource::<Messages<SpawnCombatLightEvent>>()
@@ -1142,7 +1133,8 @@ fn pliers_and_tools_emit_no_muzzle_light_while_firearms_do() {
         "WP_PLIERS and tools must emit zero dynamic combat lights, got {lights:?}"
     );
 
-    // Real firearm (MP40 = 3) emits both muzzle flash and its combat light.
+    // Real firearm (MP40 = 3) emits ET:Legacy 320u dynamic combat light (the flame itself is
+    // rendered by the stock 3D `*_flash.mdc` model, not a synthetic Hanabi dot burst).
     app.world_mut()
         .resource_mut::<Messages<SpawnVfxEvent>>()
         .write(SpawnVfxEvent::MuzzleFlash {
@@ -1152,7 +1144,6 @@ fn pliers_and_tools_emit_no_muzzle_light_while_firearms_do() {
             follow_local_muzzle: false,
         });
     app.update();
-    assert!(effect_handles(&mut app).contains(&muzzle_flash));
     let firearm_lights: Vec<_> = app
         .world()
         .resource::<Messages<SpawnCombatLightEvent>>()
@@ -1161,6 +1152,15 @@ fn pliers_and_tools_emit_no_muzzle_light_while_firearms_do() {
         .collect();
     assert_eq!(firearm_lights.len(), 1);
     assert_eq!(firearm_lights[0].kind, CombatLightKind::MuzzleFlash);
+    assert!(
+        (firearm_lights[0].range - crate::vfx::lights::MUZZLE_FLASH_DLIGHT_RANGE).abs() < 1e-3,
+        "muzzle flash dlight range must match ET:Legacy 320u"
+    );
+    assert!(barrel_smoke_puff_spec(10, true).is_some(), "Sten 1P smoke");
+    assert!(barrel_smoke_puff_spec(54, false).is_some(), "MP34 3P smoke");
+    assert!(barrel_smoke_puff_spec(43, true).is_some(), "MortarSet smoke");
+    assert!(barrel_smoke_puff_spec(5, true).is_some(), "Panzerfaust smoke");
+    assert!(barrel_smoke_puff_spec(3, true).is_none(), "MP40 has no barrel smoke");
 }
 
 #[test]
@@ -1176,10 +1176,9 @@ fn local_muzzle_flash_tracks_live_viewmodel_anchor_while_strafing() {
         .first_person = Some((0, initial_muzzle, Vec3::NEG_Z));
     app.world_mut()
         .resource_mut::<Messages<SpawnVfxEvent>>()
-        .write(SpawnVfxEvent::MuzzleFlash {
+        .write(SpawnVfxEvent::FlamethrowerJet {
             pos: Vec3::new(-100.0, 0.0, 0.0),
             dir: Vec3::X,
-            weapon_id: 3,
             follow_local_muzzle: true,
         });
     app.update();

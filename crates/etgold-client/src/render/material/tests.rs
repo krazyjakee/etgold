@@ -270,6 +270,44 @@ fn lightmap_attachment_and_fullbright_follow_et_stage_semantics() {
     assert_ne!(u.flags & Q3_FLAG_BASE_INVERT_FILTER, 0);
     assert_ne!(u.flags & Q3_FLAG_BASE_OPAQUE_ALPHA, 0);
 
+    // Stock `f_machinegun` (`blendFunc GL_ONE GL_ONE`): must force opaque alpha so Bevy's
+    // `AlphaMode::Add` premultiplication (`rgb * a`) does not double-multiply RGBA flash textures;
+    // `GL_SRC_ALPHA GL_ONE` must keep its source alpha intact.
+    let flashes = library(
+        r"
+        models/weapons2/machinegun/f_machinegun
+        {
+            cull disable
+            nofog
+            sort additive
+            {
+                animMap 2 models/weapons2/machinegun/f_machinegun.tga models/weapons2/machinegun/f_machinegun1.tga
+                blendfunc GL_ONE GL_ONE
+            }
+        }
+        textures/test/src_alpha_add
+        {
+            {
+                map textures/test/glow.tga
+                blendfunc GL_SRC_ALPHA GL_ONE
+            }
+        }
+        ",
+    );
+    let f_mg = flashes
+        .get("models/weapons2/machinegun/f_machinegun")
+        .expect("f_machinegun");
+    assert_eq!(map_alpha_mode(f_mg), AlphaMode::Add);
+    let u_mg = extract_q3_uniform(f_mg, false, &RenderSettings::default());
+    assert_ne!(u_mg.flags & Q3_FLAG_BASE_OPAQUE_ALPHA, 0);
+    assert_ne!(u_mg.flags & Q3_FLAG_FULLBRIGHT, 0);
+    let src_alpha_add = flashes
+        .get("textures/test/src_alpha_add")
+        .expect("src_alpha_add");
+    assert_eq!(map_alpha_mode(src_alpha_add), AlphaMode::Add);
+    let u_sa = extract_q3_uniform(src_alpha_add, false, &RenderSettings::default());
+    assert_eq!(u_sa.flags & Q3_FLAG_BASE_OPAQUE_ALPHA, 0);
+
     // Lightmap-first shaders stay opaque even though the texture stage uses a filter blend.
     let lm_first = library(
         r"

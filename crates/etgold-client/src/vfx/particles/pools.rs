@@ -19,7 +19,6 @@ use crate::vfx::sprites::VfxSpriteTextures;
 pub(super) enum BurstArchetype {
     ExplosionFireball,
     ExplosionEmbers,
-    MuzzleFlash,
     ImpactSparks,
     ToolSparks,
     BloodPuff,
@@ -44,7 +43,6 @@ impl BurstArchetype {
         match self {
             Self::ExplosionFireball
             | Self::ExplosionEmbers
-            | Self::MuzzleFlash
             | Self::ToolSparks
             | Self::WaterSpray
             | Self::WaterMist => 8,
@@ -72,7 +70,6 @@ impl BurstArchetype {
             | Self::WaterMist => Some(LitParticleKind::DustOrDebris),
             Self::ExplosionFireball
             | Self::ExplosionEmbers
-            | Self::MuzzleFlash
             | Self::ImpactSparks
             | Self::ToolSparks
             | Self::FlamethrowerJet
@@ -92,8 +89,7 @@ impl BurstArchetype {
                 Some(&sprites.smoke_puff)
             }
             Self::ImpactDirt | Self::BlastDirt => Some(&sprites.ground_splash),
-            Self::MuzzleFlash
-            | Self::ImpactWood
+            Self::ImpactWood
             | Self::ImpactGlass
             | Self::Bubbles
             | Self::WaterSpray
@@ -107,7 +103,6 @@ impl BurstArchetype {
         match self {
             Self::ExplosionFireball => 1.3,
             Self::ExplosionEmbers => 1.5,
-            Self::MuzzleFlash => 0.15,
             Self::ImpactSparks => 0.55,
             Self::ToolSparks => 0.4,
             Self::BloodPuff | Self::BloodDroplets => 0.65,

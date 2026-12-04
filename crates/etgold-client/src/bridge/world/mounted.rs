@@ -20,7 +20,6 @@ use crate::render::bsp_loader::PvsCluster;
 use crate::render::et_to_bevy_pos;
 use crate::render::models::tag_model_deform_entity;
 use crate::render::models::{Q3ModelAssetCtx, tag_pose_to_bevy};
-use crate::render::weapons::MUZZLE_FLASH_TIME_MS;
 use crate::render::weapons::MuzzleAnchor;
 use crate::render::weapons::entity_fired_this_frame;
 use crate::render::weapons::{MountedGunAnchor, WeaponAssetCache};
@@ -717,9 +716,20 @@ pub(super) fn sync_mounted_flash(
     let now = view.cg_time_ms;
     let fired_now = entity_fired_this_frame(output, spec.shooter_entity)
         || entity_fired_this_frame(output, e.num);
+    let is_self_first_person = !view.third_person && spec.shooter_entity == view.ps.client_num;
+    let allow_flash =
+        crate::vfx::particles::should_draw_muzzle_flash(view.muzzle_flash, is_self_first_person);
     let anchor = MuzzleAnchor {
         entity_num: spec.anchor_entity,
         left_hand: false,
+    };
+    let rolled_local = |base: Transform| {
+        let roll = crate::render::weapons::muzzle_flash_roll_deg(now, e.num);
+        Transform {
+            translation: base.translation,
+            rotation: base.rotation * Quat::from_rotation_x(roll.to_radians()),
+            scale: base.scale,
+        }
     };
     if let Some(entry) = world
         .mounted_flashes
@@ -729,9 +739,8 @@ pub(super) fn sync_mounted_flash(
         if fired_now {
             entry.fired_ms = Some(now);
         }
-        let want_vis = entry
-            .fired_ms
-            .is_some_and(|t| now.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS.max(1) || t == now);
+        let want_vis =
+            allow_flash && crate::render::weapons::muzzle_flash_active(entry.fired_ms, now);
         if entry.visible != want_vis {
             entry.visible = want_vis;
             commands.entity(entry.node).insert(if want_vis {
@@ -744,16 +753,19 @@ pub(super) fn sync_mounted_flash(
             entry.anchor_entity = spec.anchor_entity;
             commands.entity(entry.node).insert(anchor);
         }
-        if entry.local != local {
-            entry.local = local;
-            commands.entity(entry.node).insert(local);
+        let next_local = if want_vis { rolled_local(local) } else { local };
+        if entry.local != next_local {
+            entry.local = next_local;
+            commands.entity(entry.node).insert(next_local);
         }
         return;
     }
     if let Some(old) = world.mounted_flashes.remove(&e.num) {
         commands.entity(old.node).try_despawn();
     }
-    let visibility = if fired_now {
+    let show_now = allow_flash && fired_now;
+    let spawn_local = if show_now { rolled_local(local) } else { local };
+    let visibility = if show_now {
         Visibility::Inherited
     } else {
         Visibility::Hidden
@@ -761,7 +773,7 @@ pub(super) fn sync_mounted_flash(
     let node = commands
         .spawn((
             Name::new("MountedMuzzleFlash"),
-            local,
+            spawn_local,
             visibility,
             anchor,
             ChildOf(parent),
@@ -782,8 +794,8 @@ pub(super) fn sync_mounted_flash(
             parent,
             node,
             anchor_entity: spec.anchor_entity,
-            visible: fired_now,
-            local,
+            visible: show_now,
+            local: spawn_local,
             fired_ms: fired_now.then_some(now),
         },
     );

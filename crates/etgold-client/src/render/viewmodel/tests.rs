@@ -232,6 +232,17 @@ fn scope_mods_gun_offsets_and_flash_scale() {
     assert_eq!(flash_scale(None), 1.0);
     assert_eq!(flash_scale(Some(0.0)), 1.0);
     assert_eq!(flash_scale(Some(0.6)), 0.6);
+    assert_eq!(flash_scale_with_old(Some(0.5), 0), 0.5);
+    assert_eq!(flash_scale_with_old(Some(0.5), 1), 1.0);
+    assert_eq!(first_person_flash_offset(WP_KAR98, 73.739_784, 0), 8.0);
+    assert_eq!(first_person_flash_offset(WP_GARAND, 73.739_784, 0), 14.0);
+    assert_eq!(first_person_flash_offset(WP_CARBINE, 73.739_784, 0), 14.0);
+    assert_eq!(first_person_flash_offset(31, 73.739_784, 0), 14.0);
+    assert_eq!(first_person_flash_offset(3, 73.739_784, 0), 0.0);
+    assert!(muzzle_flash_active(Some(1000), 1000));
+    assert!(muzzle_flash_active(Some(1000), 1029));
+    assert!(!muzzle_flash_active(Some(1000), 1030));
+    assert!(!muzzle_flash_active(Some(1000), 990));
     let mut cvars = etgold_cvar::CvarRegistry::default();
     assert_eq!(gun_offset_cvars(&cvars), glam::Vec3::ZERO);
     cvars

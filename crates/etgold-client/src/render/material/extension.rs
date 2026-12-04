@@ -80,7 +80,9 @@ pub const Q3_FLAG_DISTANCE_CULL: u32 = 1 << 12;
 /// Uniform flag: first-stage `blendFunc GL_ZERO GL_ONE_MINUS_SRC_COLOR` (inverse filter, e.g.
 /// fueldump `snow_track03` tyre tracks): the multiply blend receives `1 - src` (gamma space).
 pub const Q3_FLAG_BASE_INVERT_FILTER: u32 = 1 << 13;
-/// Uniform flag: multiplicative first-stage blend; texture alpha is ignored (forced to `1`).
+/// Uniform flag: first-stage blend ignores source alpha (`blendFunc filter` / inverse filter /
+/// `GL_ONE GL_ONE` additive); texture alpha is forced to `1` so Bevy's premultiplication preserves
+/// exact OpenGL source factors.
 pub const Q3_FLAG_BASE_OPAQUE_ALPHA: u32 = 1 << 14;
 /// Uniform flag (Classic preset): baked light is applied as ET's exact gamma-space
 /// `texture * light` and output directly (no Bevy PBR lighting).

@@ -5,8 +5,8 @@ use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
 use etgold_shader::eval::has_autosprite;
 use etgold_shader::{
-    AlphaFunc, AlphaGen, BlendFunc, CullMode, MapSource, RgbGen, ShaderDef, ShaderStage,
-    SurfaceParms, TcGen, TcMod,
+    AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, MapSource, RgbGen, ShaderDef,
+    ShaderStage, SurfaceParms, TcGen, TcMod,
 };
 
 use super::*;
@@ -147,10 +147,20 @@ pub fn extract_q3_uniform(
         u.flags |= Q3_FLAG_NEEDS_ENV_UV;
     }
 
+    let alpha_mode = map_alpha_mode(shader);
     if let Some(blend) = world_blend_func(shader) {
         if is_inverse_filter(blend) {
             u.flags |= Q3_FLAG_BASE_INVERT_FILTER | Q3_FLAG_BASE_OPAQUE_ALPHA;
-        } else if blend.is_filter() {
+        } else if blend.is_filter()
+            || (alpha_mode == AlphaMode::Add
+                && blend.src == BlendFactor::One
+                && blend.dst == BlendFactor::One
+                && shader.distance_cull.is_none())
+        {
+            // `GL_ONE GL_ONE` (`blendFunc add`) ignores source alpha in OpenGL / id Tech 3, while
+            // Bevy's `AlphaMode::Add` premultiplies `color.rgb * color.a`. Force `alpha = 1` so
+            // RGBA additive textures such as `models/weapons2/machinegun/f_machinegun.tga` are not
+            // multiplied by their alpha channel a second time. `GL_SRC_ALPHA GL_ONE` keeps alpha.
             u.flags |= Q3_FLAG_BASE_OPAQUE_ALPHA;
         }
     }
@@ -174,7 +184,6 @@ pub fn extract_q3_uniform(
         u.tc_mod_a.y = 0.02;
     }
 
-    let alpha_mode = map_alpha_mode(shader);
     if matches!(alpha_mode, AlphaMode::Mask(_)) {
         u.flags |= Q3_FLAG_ALPHA_MASK;
     }
@@ -688,6 +697,32 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
     build_q3_enhanced_material_with_pbr(inputs, Q3PbrSidecarInputs::default())
 }
 
+/// Linear additive brightness gain for stock weapon muzzle-flash shaders (`f_machinegun`,
+/// `f_rocketl`, `f_lightning`).
+///
+/// Stock W:ET authored `f_machinegun.tga` / `f_machinegun1.tga` for sRGB gamma-space
+/// `GL_ONE GL_ONE` addition (`max RGB = 183, 153, 95` = linear `0.47, 0.32, 0.11`). In Bevy's
+/// linear HDR pipeline under `TonyMcMapface` tonemapping, adding `0.47` linear reads as a faint
+/// brownish smudge instead of an incandescent flash; scaling the linear emission restores stock
+/// ET fiery contrast in both `ET Gold` (HDR) and `Classic` (SDR).
+#[must_use]
+pub(super) fn muzzle_flash_additive_gain(shader_name: &str, preset: VisualPreset) -> Option<f32> {
+    let lower = shader_name.to_ascii_lowercase();
+    if lower.ends_with("/f_machinegun") || lower.ends_with("/f_lightning") {
+        Some(match preset {
+            VisualPreset::EtGold => 2.4,
+            VisualPreset::Classic => 1.45,
+        })
+    } else if lower.ends_with("/f_rocketl") || lower.ends_with("/rocketl14") {
+        Some(match preset {
+            VisualPreset::EtGold => 1.8,
+            VisualPreset::Classic => 1.15,
+        })
+    } else {
+        None
+    }
+}
+
 /// [`build_q3_enhanced_material`] with optional authored PBR sidecar metadata (`_ao`/`_orm`
 /// indirect occlusion and authored `_m`/`_orm` metallic scalar gating, `#14`).
 #[must_use]
@@ -713,6 +748,10 @@ pub fn build_q3_enhanced_material_with_pbr(
         Color::srgba(0.85, 0.95, 1.0, 0.72)
     } else if hint.is_glass {
         Color::srgba(0.92, 0.96, 1.0, 0.38)
+    } else if alpha_mode == AlphaMode::Add
+        && let Some(gain) = muzzle_flash_additive_gain(&inputs.shader.name, inputs.settings.preset)
+    {
+        Color::LinearRgba(LinearRgba::rgb(gain, gain, gain))
     } else {
         Color::WHITE
     };
