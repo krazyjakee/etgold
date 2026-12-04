@@ -24,6 +24,7 @@ import bevy_pbr::render::{
 
 @if(!PREPASS_PIPELINE || DEFERRED_PREPASS)
 import bevy_pbr::render::{
+    mesh_view_bindings::view,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
 };
@@ -309,7 +310,10 @@ fn fragment(
         let hemi_bounce = mix(0.88, 1.08, clamp(pbr_input.N.y * 0.5 + 0.5, 0.0, 1.0));
         pbr_input.diffuse_occlusion = vec3<f32>(0.0);
         lg_irradiance = lg_amb * hemi_bounce + lg_directed.rgb * (lg_dir_raw.w * ndl);
-        et_unit_light = max(lg_directed.w, 0.0);
+        // `lg_directed.w` stores `settings.lightmap_exposure()` (physical cd/m^2, matching
+        // `q3.light_params.x`); multiply by `view.exposure` just like `q3_enhanced.wgsl` so
+        // lightgrid irradiance stays in the same post-exposure unit space as `apply_pbr_lighting`.
+        et_unit_light = max(lg_directed.w, 0.0) * view.exposure;
         use_lg_irradiance = true;
     } else if lg_ambient.a > 0.1 {
         pbr_input.material.base_color = vec4<f32>(

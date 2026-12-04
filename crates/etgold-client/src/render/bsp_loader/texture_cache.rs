@@ -596,6 +596,22 @@ impl TextureCache {
         self.diffuse.get(&key).and_then(|c| c.dims)
     }
 
+    /// Returns whether a cached diffuse texture carries any transparent pixels (`alpha < 255`),
+    /// if the texture was found in the VFS.
+    #[must_use]
+    pub fn cached_diffuse_has_alpha(
+        &self,
+        texture_path: &str,
+        clamped: bool,
+        flags: TextureLoadFlags,
+    ) -> Option<bool> {
+        let key = (normalize_shader_name(texture_path), clamped, flags);
+        self.diffuse
+            .get(&key)
+            .filter(|c| c.found)
+            .map(|c| c.has_alpha)
+    }
+
     /// Active texture quality.
     #[must_use]
     pub fn quality(&self) -> TextureQuality {

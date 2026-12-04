@@ -2,18 +2,18 @@
 //! models and runtime shader remaps (#63, #211).
 
 use bevy::prelude::*;
-use etgold_shader::{MapSource, ShaderDef, ShaderStage};
+use etgold_shader::{AlphaGen, MapSource, ShaderDef, ShaderStage};
 use etgold_vfs::Vfs;
 use image::RgbaImage;
 
 use super::{ImageSink, TextureCache};
 use crate::render::image_quality::TextureLoadFlags;
 use crate::render::material::{
-    MultiscaleLuma, Q3_MAX_STAGE_LAYERS, Q3EnhancedMaterial, Q3MaterialAnimation,
-    Q3MaterialAnimations, Q3MaterialBuildInputs, Q3PbrSidecarInputs, Q3StageAnimation,
-    build_q3_enhanced_material_with_pbr, compute_exp_meta_flags, is_fog_only_shader,
-    material_is_unlit, plan_stage_layers, primary_diffuse_stage, stage_texture_frames,
-    standard_pbr_scalars,
+    MultiscaleLuma, Q3_FLAG_DEPTH_WRITE_OFF, Q3_FLAG_DEPTH_WRITE_ON, Q3_MAX_STAGE_LAYERS,
+    Q3EnhancedMaterial, Q3MaterialAnimation, Q3MaterialAnimations, Q3MaterialBuildInputs,
+    Q3PbrSidecarInputs, Q3StageAnimation, build_q3_enhanced_material_with_pbr,
+    compute_exp_meta_flags, is_fog_only_shader, material_is_unlit, plan_stage_layers,
+    primary_diffuse_stage, stage_texture_frames, standard_pbr_scalars,
 };
 use crate::render::presets::RenderSettings;
 
@@ -42,6 +42,8 @@ pub struct ShaderTextures {
     pub diffuse: Handle<Image>,
     /// Source dimensions of the diffuse texture, if known.
     pub diffuse_dims: Option<(u32, u32)>,
+    /// Whether the loaded diffuse texture contains any pixel with `alpha < 255`.
+    pub diffuse_has_alpha: Option<bool>,
     /// `animMap` frames (or single image) of the base stage.
     pub base_frames: Vec<Handle<Image>>,
     /// Frames of every composited extra stage layer.
@@ -94,6 +96,7 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
         .as_deref()
         .map(RgbaImage::dimensions)
         .or_else(|| texture_cache.cached_diffuse_dims(diffuse_path, clamped, flags));
+    let diffuse_has_alpha = texture_cache.cached_diffuse_has_alpha(diffuse_path, clamped, flags);
 
     // Multi-stage composition (#37/#65): load every animMap frame of the base stage and the
     // textures of up to Q3_MAX_STAGE_LAYERS extra stages.
@@ -188,6 +191,7 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
     ShaderTextures {
         diffuse,
         diffuse_dims,
+        diffuse_has_alpha,
         base_frames,
         layer_frames,
         normal,
@@ -312,6 +316,27 @@ fn build_shader_material_for(
             has_authored_metallic_map: textures.has_authored_metallic,
         },
     );
+    // Single-stage dynamic model shaders authored with `blendFunc GL_SRC_ALPHA
+    // GL_ONE_MINUS_SRC_ALPHA` on a fully opaque RGB texture (e.g. `zz_etgold_xmas_v3` hats)
+    // evaluate to 100% opaque colour, but leaving them in `AlphaMode::Blend` disables depth
+    // writes and lets back-facing interior triangles sort over the front. Promote them to
+    // opaque with depth writes restored when no alpha source can ever produce `< 1.0`.
+    let opaque_blend_model = dynamic_model
+        && mat.base.alpha_mode == AlphaMode::Blend
+        && textures.diffuse_has_alpha == Some(false)
+        && mat.base.base_color.alpha() >= 0.999
+        && !def.polygon_offset
+        && !def.pbr_hint.is_water
+        && !def.pbr_hint.is_glass
+        && !is_fog_only_shader(def)
+        && plan.layers.is_empty()
+        && plan
+            .base
+            .is_some_and(|st| st.alpha_gen == AlphaGen::Identity && st.alpha_func.is_none());
+    if opaque_blend_model {
+        mat.base.alpha_mode = AlphaMode::Opaque;
+        mat.extension.params.flags &= !(Q3_FLAG_DEPTH_WRITE_OFF | Q3_FLAG_DEPTH_WRITE_ON);
+    }
     if textures.pbr_skipped_unlit {
         // Keep the scalars the (never sampled) procedural maps implied, so prepass / deferred
         // outputs stay bit-identical (#204).

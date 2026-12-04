@@ -162,12 +162,12 @@ pub fn convert(
                 "texture path '{image_path}' is longer than 63 bytes"
             ));
         }
-        let image = surface_texture(&scene, mat, entry.texture_format)
+        let (image, has_alpha) = surface_texture(&scene, mat, entry.texture_format)
             .map_err(|e| format!("surface '{name}': {e}"))?;
         textures.push((image_path.clone(), image));
-        shaders.push(shader_text(&shader, &image_path, mat));
+        shaders.push(shader_text(&shader, &image_path, mat, has_alpha));
         for skin_shader in &entry.skin_shaders {
-            shaders.push(shader_text(skin_shader, &image_path, mat));
+            shaders.push(shader_text(skin_shader, &image_path, mat, has_alpha));
         }
         let surface = Md3StaticSurface {
             name,
@@ -331,7 +331,7 @@ fn surface_texture(
     scene: &GlbScene,
     material: Option<&GlbMaterial>,
     format: TextureFormat,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, bool), String> {
     let factor = material.map_or([1.0; 4], |m| m.base_color_factor);
     let image = match material.and_then(|m| m.base_color_texture) {
         Some(tex) => {
@@ -342,18 +342,24 @@ fn surface_texture(
         }
         None => texture::solid(factor),
     };
-    if format == TextureFormat::Jpg && texture::has_alpha(&image) {
+    let has_alpha = texture::has_alpha(&image);
+    if format == TextureFormat::Jpg && has_alpha {
         if material.is_some_and(|m| m.alpha_mode != GlbAlphaMode::Opaque) {
             return Err("material uses alpha, which JPEG cannot store (use tga)".to_owned());
         }
         tracing::warn!("texture alpha channel dropped by JPEG export");
     }
-    texture::encode(&image, format)
+    Ok((texture::encode(&image, format)?, has_alpha))
 }
 
 /// One shader script entry: lightgrid-lit texture, with alpha test/blend and culling taken
-/// from the glTF material.
-fn shader_text(shader: &str, image_path: &str, material: Option<&GlbMaterial>) -> String {
+/// from the glTF material when the texture actually carries transparency (`has_alpha`).
+fn shader_text(
+    shader: &str,
+    image_path: &str,
+    material: Option<&GlbMaterial>,
+    has_alpha: bool,
+) -> String {
     let mut text = format!("{shader}\n{{\n");
     if material.is_some_and(|m| m.double_sided) {
         text.push_str("\tcull disable\n");
@@ -361,15 +367,17 @@ fn shader_text(shader: &str, image_path: &str, material: Option<&GlbMaterial>) -
     text.push_str(&format!(
         "\t{{\n\t\tmap {image_path}\n\t\trgbGen lightingDiffuse\n"
     ));
-    match material.map(|m| (m.alpha_mode, m.alpha_cutoff)) {
-        Some((GlbAlphaMode::Mask, cutoff)) => {
-            let func = if cutoff <= 0.01 { "GT0" } else { "GE128" };
-            text.push_str(&format!("\t\talphaFunc {func}\n"));
+    if has_alpha {
+        match material.map(|m| (m.alpha_mode, m.alpha_cutoff)) {
+            Some((GlbAlphaMode::Mask, cutoff)) => {
+                let func = if cutoff <= 0.01 { "GT0" } else { "GE128" };
+                text.push_str(&format!("\t\talphaFunc {func}\n"));
+            }
+            Some((GlbAlphaMode::Blend, _)) => {
+                text.push_str("\t\tblendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA\n");
+            }
+            _ => {}
         }
-        Some((GlbAlphaMode::Blend, _)) => {
-            text.push_str("\t\tblendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA\n");
-        }
-        _ => {}
     }
     text.push_str("\t}\n}\n");
     text
@@ -447,9 +455,21 @@ mod tests {
             double_sided: true,
             ..GlbMaterial::default()
         };
-        let text = shader_text("models/x/y", "models/x/y.tga", Some(&mat));
+        let text = shader_text("models/x/y", "models/x/y.tga", Some(&mat), true);
         assert!(text.starts_with("models/x/y\n{\n\tcull disable\n"));
         assert!(text.contains("map models/x/y.tga"));
         assert!(text.contains("alphaFunc GE128"));
+
+        // Opaque textures must not emit `blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA`
+        // (disables depth writes and causes back-face sorting holes on solid meshes).
+        let blend_mat = GlbMaterial {
+            alpha_mode: GlbAlphaMode::Blend,
+            double_sided: true,
+            ..GlbMaterial::default()
+        };
+        let opaque_text = shader_text("models/x/hat", "models/x/hat.tga", Some(&blend_mat), false);
+        assert!(!opaque_text.contains("blendFunc"));
+        let alpha_text = shader_text("models/x/hat", "models/x/hat.tga", Some(&blend_mat), true);
+        assert!(alpha_text.contains("blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA"));
     }
 }
