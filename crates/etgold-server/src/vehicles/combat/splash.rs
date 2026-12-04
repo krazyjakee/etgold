@@ -211,7 +211,7 @@ impl NativeVehicleGameHost {
 
         let mut vehicle_hits: Vec<(i32, i32)> = Vec::new();
         for (idx, v) in self.vehicles.iter().enumerate() {
-            if v.is_destroyed() || self.is_friendly_vehicle(idx, blast.attacker_team) {
+            if v.is_destroyed() || self.is_occupied_friendly_vehicle(idx, blast.attacker_team) {
                 continue;
             }
             if blast.direct_vehicle == Some(v.entity_num) {

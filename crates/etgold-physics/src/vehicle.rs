@@ -461,7 +461,10 @@ pub const TANK_SPEC: VehicleSpec = VehicleSpec {
     step_height: 28.0,
     turret_slew_deg_per_sec: 75.0,
     turret_pivot_local: Vec3::new(-6.0, 0.0, 66.0),
-    cannon_muzzle_offset: Vec3::new(124.0, 0.0, 8.0),
+    // Matches the Churchill turret barrel height (mid-turret z ≈ 86 above ground, between the
+    // z = 72 hull deck and z = 104 turret roof) so shells clear low 48 u bridge parapets even at
+    // full +12° gun depression.
+    cannon_muzzle_offset: Vec3::new(112.0, 0.0, 20.0),
     main_cannon_reload_ms: 3500,
     main_cannon_damage: 220,
     main_cannon_splash_radius: 256.0,

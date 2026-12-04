@@ -339,6 +339,19 @@ impl BotRuntime {
                 if !other.alive {
                     continue;
                 }
+                // Enclosed vehicle crew (e.g. Tank driver seat 0) cannot be shot with small arms;
+                // the vehicle hull itself is emitted as the `is_vehicle: true` candidate below so
+                // bots use explosives/grenades or avoid armored hulls instead of spraying bullets.
+                if let Some(seat) = other.seat
+                    && ctx
+                        .vehicles
+                        .iter()
+                        .find(|v| v.entity_num == seat.vehicle_entity_num && !v.move_state.destroyed)
+                        .and_then(|v| v.spec.seats.get(usize::from(seat.seat_index)))
+                        .is_some_and(|s| !s.exposed)
+                {
+                    continue;
+                }
                 cands.push(VisibleCandidate {
                     entity_id: other.slot_idx as i32,
                     team: other.team,

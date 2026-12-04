@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use etgold_net::buttons;
 use etgold_physics::bg_classes::WP_MEDIC_ADRENALINE;
 use etgold_physics::weapon::WP_SATCHEL_DET;
-use etgold_physics::{EntityFlags, SeatRole};
+use etgold_physics::{EntityFlags, SeatRole, WeaponState};
 use glam::Vec3;
 
 use super::detour::{HullFootprint, find_vehicle_detour, find_wall_detour};
@@ -11,7 +11,8 @@ use crate::bots::BotTickInput;
 use crate::bots::classes::ClassAction;
 use crate::bots::classic_modes::{ClassicActionKind, EmplacementStepInput};
 use crate::bots::combat::{
-    CombatMovementSuppress, WeaponSelectContext, compute_combat_movement, select_best_weapon,
+    CombatMovementSuppress, WeaponCategory, WeaponSelectContext, compute_combat_movement,
+    select_best_weapon, weapon_combat_spec,
 };
 use crate::bots::lifecycle::{BotClass, BotMatchPhase, BotVitalInput, BotVitalState};
 use crate::bots::locomotion::{BotLocomotionObservation, StuckRecoveryAction, look_angles_to};
@@ -409,6 +410,28 @@ impl BotRuntime {
         let reinforce_remaining_ms =
             15_000_u32.saturating_sub((ctx.level_time_ms.max(0) as u32) % 15_000);
 
+        // When no class action is overriding the weapon and the bot is left holding a utility
+        // tool (e.g. binoculars, ammo pack, medkit, pliers after finishing its job), switch back
+        // to a combat weapon so it doesn't wander unarmed.
+        let default_weapon = if let Some(wp) = class_weapon_override {
+            wp
+        } else if weapon_combat_spec(obs.weapon).category == WeaponCategory::Utility {
+            let inventory = obs.owned_weapons_ammo();
+            let idle_ctx = WeaponSelectContext {
+                target_distance: 512.0,
+                target_is_vehicle: false,
+                target_is_shielded: false,
+                water_level: obs.water_level,
+                current_weapon: obs.weapon,
+                in_mid_duel: false,
+                disable_rifle_nade: true,
+                is_deployed_heavy: obs.deployed_heavy,
+            };
+            select_best_weapon(&inventory, &idle_ctx).unwrap_or(obs.weapon)
+        } else {
+            obs.weapon
+        };
+
         let loco_obs = BotLocomotionObservation {
             server_time_ms: ctx.level_time_ms,
             dt_ms: ctx.dt_ms,
@@ -422,7 +445,7 @@ impl BotRuntime {
             on_ladder: obs.on_ladder,
             is_crouched: obs.posture == BotPosture::Crouched,
             is_prone: obs.posture == BotPosture::Prone,
-            weapon: class_weapon_override.unwrap_or(obs.weapon),
+            weapon: default_weapon,
             ammo_in_clip: obs.ammo_in_clip,
             ammo_reserve: obs.ammo_reserve,
             in_combat: best_target.is_some_and(|t| t.currently_visible),
@@ -644,16 +667,21 @@ impl BotRuntime {
             }
         } else if !hold_fire_stealth && let Some(mut target) = best_target {
             let mut engage_target = true;
+            let mut forced_anti_armor_weapon: Option<u8> = None;
             if target.is_vehicle
                 && let Some(enemy_veh) = ctx
                     .vehicles
                     .iter()
                     .find(|v| v.entity_num == target.entity_id)
             {
-                let owned_ids = obs.owned_weapon_ids();
+                let owned_ids = obs.usable_anti_armor_weapon_ids(ctx.level_time_ms);
                 match evaluate_infantry_vs_vehicle(obs.origin, agent_class, &owned_ids, enemy_veh) {
                     AntiArmorDecision::EngageHull { weapon, aim_point } => {
-                        tick_out.cmd.weapon = weapon as u8;
+                        let wp = weapon as u8;
+                        tick_out.cmd.weapon = wp;
+                        if enemy_veh.is_armored_against_small_arms() {
+                            forced_anti_armor_weapon = Some(wp);
+                        }
                         target.last_known_pos = aim_point - Vec3::new(0.0, 0.0, 48.0);
                     }
                     AntiArmorDecision::TargetExposedOccupant { aim_point, .. } => {
@@ -667,19 +695,42 @@ impl BotRuntime {
             }
 
             if engage_target {
-                let inventory = obs.owned_weapons_ammo();
-                let wp_ctx = WeaponSelectContext {
-                    target_distance: target.distance,
-                    target_is_vehicle: target.is_vehicle,
-                    target_is_shielded: target.is_shielded,
-                    water_level: obs.water_level,
-                    current_weapon: tick_out.cmd.weapon,
-                    in_mid_duel: target.currently_visible && target.distance < 800.0,
-                    disable_rifle_nade,
-                    is_deployed_heavy: obs.deployed_heavy,
-                };
-                if let Some(best_wp) = select_best_weapon(&inventory, &wp_ctx) {
-                    tick_out.cmd.weapon = best_wp;
+                // Keep the anti-armor explosive / grenade chosen for an armored hull instead of
+                // letting `select_best_weapon` overwrite it back to an SMG/rifle.
+                if forced_anti_armor_weapon.is_none() {
+                    // Prevent scoped-rifle vs `pm_forced_weapon_switches` unscope loops while
+                    // moving fast (`pmove` forces unscope when speed > 127 u/s and not walking).
+                    let moving_fast = obs.velocity.length() > 110.0;
+                    let inventory: Vec<_> = obs
+                        .owned_weapons_ammo()
+                        .into_iter()
+                        .filter(|item| {
+                            !moving_fast
+                                || weapon_combat_spec(item.weapon_id).category
+                                    != WeaponCategory::ScopedRifle
+                        })
+                        .collect();
+                    let in_flight_weapon = if (obs.ps.weaponstate == WeaponState::Dropping as i32
+                        || obs.ps.weaponstate == WeaponState::DroppingToReload as i32)
+                        && obs.ps.next_weapon > 0
+                    {
+                        obs.ps.next_weapon.clamp(0, 255) as u8
+                    } else {
+                        tick_out.cmd.weapon
+                    };
+                    let wp_ctx = WeaponSelectContext {
+                        target_distance: target.distance,
+                        target_is_vehicle: target.is_vehicle,
+                        target_is_shielded: target.is_shielded,
+                        water_level: obs.water_level,
+                        current_weapon: in_flight_weapon,
+                        in_mid_duel: target.currently_visible && target.distance < 800.0,
+                        disable_rifle_nade,
+                        is_deployed_heavy: obs.deployed_heavy,
+                    };
+                    if let Some(best_wp) = select_best_weapon(&inventory, &wp_ctx) {
+                        tick_out.cmd.weapon = best_wp;
+                    }
                 }
 
                 let friendly_positions: Vec<Vec3> = ctx

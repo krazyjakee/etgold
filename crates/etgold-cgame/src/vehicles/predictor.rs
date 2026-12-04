@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
 use etgold_net::{
-    CMD_BACKUP, EntityState, PlayerState, UserCmd, VehicleNetState, decode_entity_vehicle_def_id,
-    decode_player_vehicle_seat, short2angle,
+    CMD_BACKUP, EntityState, PlayerState, UserCmd, VehicleNetState, angle2short,
+    decode_entity_vehicle_def_id, decode_player_vehicle_seat, short2angle,
 };
 use etgold_physics::{
-    ClipMap, CollisionWorld, DynamicVehicleSpec, MASK_PLAYERSOLID, SeatRole, SeatWorldPose,
-    VehicleDefId, VehicleDefRegistry, VehicleMoveInput, VehicleMoveState, VehicleType, VmoveConfig,
+    CONTENTS_BODY, ClipMap, CollisionWorld, CompositeWorld, DynamicEntityCollider,
+    DynamicVehicleSpec, MASK_PLAYERSOLID, SeatRole, SeatWorldPose, VehicleDefId,
+    VehicleDefRegistry, VehicleMoveInput, VehicleMoveState, VehicleType, VmoveConfig,
     vehicle_seat_world_transform_with_spec, vmove_with_spec,
 };
 use glam::Vec3;
@@ -415,6 +416,7 @@ impl ClientVehiclePredictor {
         entities: &[EntityState],
         unacked_cmds: &[UserCmd],
         world: &dyn CollisionWorld,
+        world_ptr: usize,
         cfg: &VmoveConfig,
         cg_time: i32,
         snap_server_time: Option<i32>,
@@ -433,7 +435,6 @@ impl ClientVehiclePredictor {
         let seat = spec.seats.get(usize::from(binding.seat_index))?;
 
         if seat.role.is_driver() && !base_state.destroyed {
-            let world_ptr = std::ptr::from_ref(world).cast::<()>() as usize;
             let registry_ptr = Arc::as_ptr(&registry) as usize;
             let base_key = VehicleReplayBaseKey {
                 snap_server_time,
@@ -518,12 +519,24 @@ impl ClientVehiclePredictor {
             let mut tick_from: Option<VehicleMoveState> = None;
             let mut vmove_steps: usize = 0;
 
+            let mut delta_pitch = ps.delta_angles[0];
+            let (min_pitch_short, max_pitch_short) = {
+                let lo = i32::from(angle2short(seat.pitch_min_deg)).clamp(-16000, 16000);
+                let hi = i32::from(angle2short(seat.pitch_max_deg)).clamp(-16000, 16000);
+                (lo.min(hi), lo.max(hi))
+            };
             for cmd in unacked_cmds {
                 if cmd.server_time <= cur_command_time {
                     continue;
                 }
+                let cmd_pitch = i32::from(cmd.angles[0] as i16);
+                let mut pitch_short = i32::from(cmd_pitch.wrapping_add(delta_pitch) as i16);
+                if !(min_pitch_short..=max_pitch_short).contains(&pitch_short) {
+                    pitch_short = pitch_short.clamp(min_pitch_short, max_pitch_short);
+                    delta_pitch = i32::from(pitch_short.wrapping_sub(cmd_pitch) as i16 as u16);
+                }
                 let aim = Vec3::new(
-                    short2angle((cmd.angles[0].wrapping_add(ps.delta_angles[0])) as i16),
+                    short2angle(pitch_short as i16),
                     short2angle((cmd.angles[1].wrapping_add(ps.delta_angles[1])) as i16),
                     short2angle((cmd.angles[2].wrapping_add(ps.delta_angles[2])) as i16),
                 );
@@ -722,6 +735,33 @@ impl ClientVehiclePredictor {
         cg_time: i32,
         snap_server_time: Option<i32>,
     ) -> Option<LocalSeatedVehicle> {
+        self.resolve_local_seat_with_colliders(
+            ps,
+            snapshot_entities,
+            rendered_entities,
+            unacked_cmds,
+            clipmap,
+            &[],
+            cg_time,
+            snap_server_time,
+        )
+    }
+
+    /// [`Self::resolve_local_seat_with_snap_time`] with the frame's dynamic entity colliders
+    /// (destructible bridges like `millford_bridge`, other vehicles, inline brush movers) so
+    /// client `bg_vmove` collides with the exact same world surfaces as the server.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn resolve_local_seat_with_colliders(
+        &mut self,
+        ps: &PlayerState,
+        snapshot_entities: &[EntityState],
+        rendered_entities: &[InterpolatedEntity],
+        unacked_cmds: &[UserCmd],
+        clipmap: &ClipMap,
+        dynamic_colliders: &[DynamicEntityCollider],
+        cg_time: i32,
+        snap_server_time: Option<i32>,
+    ) -> Option<LocalSeatedVehicle> {
         let Some(binding) = decode_player_vehicle_seat(ps) else {
             self.reset();
             return None;
@@ -755,15 +795,33 @@ impl ClientVehiclePredictor {
             );
             self.reset_presentation();
         }
-        if role.is_driver()
-            && let Some(world) = clipmap.egw_world()
-        {
+        if role.is_driver() && clipmap.egw_world().is_some() {
+            // Exclude infantry `CONTENTS_BODY` temp boxes (vehicles crush infantry rather than
+            // colliding with them, matching server `vmove`), while keeping solid objective spans
+            // (e.g. destructible bridges), other vehicle hulls, and inline brush movers.
+            let vehicle_colliders: Vec<DynamicEntityCollider> = dynamic_colliders
+                .iter()
+                .copied()
+                .filter(|c| match *c {
+                    DynamicEntityCollider::TempBox { contents, .. } => {
+                        (contents & CONTENTS_BODY) == 0
+                    }
+                    DynamicEntityCollider::InlineModel { .. }
+                    | DynamicEntityCollider::OrientedBox { .. } => true,
+                })
+                .collect();
+            let world = CompositeWorld {
+                clipmap,
+                entities: &vehicle_colliders,
+            };
+            let world_ptr = std::ptr::from_ref(clipmap) as usize;
             self.enter_presentation_mode(true);
             if let Some(mut state) = self.predict_local_vehicle_with_snap_time(
                 ps,
                 snapshot_entities,
                 unacked_cmds,
-                world,
+                &world,
+                world_ptr,
                 &VmoveConfig::default(),
                 cg_time,
                 snap_server_time,

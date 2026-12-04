@@ -48,6 +48,8 @@ pub struct MedicTickInput<'a> {
     pub max_health: i32,
     pub has_adrenaline_unlock: bool,
     pub adrenaline_active: bool,
+    /// `true` when enough charge bar is available for a medpack (`>= 25%`).
+    pub pack_charge_ready: bool,
     pub under_heavy_fire_or_push: bool,
     pub enemy_nearby: bool,
     pub allies: &'a [MedicAllyInfo],
@@ -118,6 +120,7 @@ impl MedicBrain {
         }
 
         if !input.enemy_nearby
+            && input.pack_charge_ready
             && let Some((ally_id, remaining)) = self.post_revive_heal_target
         {
             if let Some(ally) = input
@@ -152,7 +155,8 @@ impl MedicBrain {
             }
         }
 
-        if input.health > 0 && input.health < (input.max_health * 60) / 100 {
+        if input.pack_charge_ready && input.health > 0 && input.health < (input.max_health * 60) / 100
+        {
             return ClassAction::MoveAndUse {
                 target_pos: input.origin,
                 weapon_id: WP_MEDKIT as u8,
@@ -165,15 +169,16 @@ impl MedicBrain {
             };
         }
 
-        if let Some(hurt) = input
-            .allies
-            .iter()
-            .filter(|a| !a.is_downed && a.health > 0 && a.health < (a.max_health * 80) / 100)
-            .min_by(|a, b| {
-                a.pos
-                    .distance_squared(input.origin)
-                    .total_cmp(&b.pos.distance_squared(input.origin))
-            })
+        if input.pack_charge_ready
+            && let Some(hurt) = input
+                .allies
+                .iter()
+                .filter(|a| !a.is_downed && a.health > 0 && a.health < (a.max_health * 80) / 100)
+                .min_by(|a, b| {
+                    a.pos
+                        .distance_squared(input.origin)
+                        .total_cmp(&b.pos.distance_squared(input.origin))
+                })
             && hurt.pos.distance(input.origin) <= 384.0
         {
             return ClassAction::MoveAndUse {
@@ -188,7 +193,8 @@ impl MedicBrain {
             };
         }
 
-        if self.spawn_dispense_packs > 0
+        if input.pack_charge_ready
+            && self.spawn_dispense_packs > 0
             && !input.enemy_nearby
             && let Some(near_ally) = input
                 .allies
