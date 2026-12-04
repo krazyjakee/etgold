@@ -98,13 +98,27 @@ pub(crate) fn wav_vfs_path(file: &str) -> Option<Cow<'_, str>> {
     }
 }
 
+/// Original ETGold truck horn (`sound/etgold/vehicles/truck_horn.wav`, #180): stock `pak0` has
+/// no vehicle horn.
+const BUNDLED_TRUCK_HORN_WAV: &[u8] = include_bytes!("../../assets/sounds/truck_horn.wav");
+
+/// Original ETGold sounds bundled in the client, used when no pack provides the path.
+fn bundled_sound_bytes(path: &str) -> Option<&'static [u8]> {
+    match normalize_sound_path_cow(path).as_ref() {
+        "sound/etgold/vehicles/truck_horn.wav" => Some(BUNDLED_TRUCK_HORN_WAV),
+        _ => None,
+    }
+}
+
 /// Reads a sound file from the VFS; menu sounds ([`is_menu_sound_path`]) only from base assets.
+/// Falls back to [`bundled_sound_bytes`] when the VFS has no such file.
 pub(crate) fn read_sound_bytes(vfs: &Vfs, path: &str) -> Result<Vec<u8>, VfsError> {
-    if is_menu_sound_path(path) {
+    let read = if is_menu_sound_path(path) {
         vfs.read_base_bytes(path)
     } else {
         vfs.read_bytes(path)
-    }
+    };
+    read.or_else(|err| bundled_sound_bytes(path).map(<[u8]>::to_vec).ok_or(err))
 }
 
 /// Candidate VFS paths to probe for a requested sound path: `.wav` / `.ogg` names first as

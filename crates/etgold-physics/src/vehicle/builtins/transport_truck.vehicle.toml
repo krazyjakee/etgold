@@ -163,4 +163,7 @@ rev_up = "sound/vehicles/truck/truck_revup.wav"
 rev_down = "sound/vehicles/truck/truck_revdown.wav"
 destruction = "sound/weapons/artillery/artillery_expl_1.wav"
 suspension_thump = "sound/player/land1.wav"
+# Original ETGold horn (stock W:ET pak0 ships no vehicle horn); clients stay silent until the
+# sound is packaged.
+horn = "sound/etgold/vehicles/truck_horn.wav"
 has_gears = true

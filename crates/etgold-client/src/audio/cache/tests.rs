@@ -413,3 +413,19 @@ fn sound_cache_retains_loaded_audio_across_rescoped_vfs_and_clears_on_layer_chan
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn bundled_truck_horn_is_a_pcm_wav_used_only_when_no_pack_provides_it() {
+    let bytes = bundled_sound_bytes("sound/etgold/vehicles/truck_horn.wav").expect("bundled");
+    let info = parse_wav_header(bytes).expect("valid PCM wav");
+    assert!(info.duration_ms() > 100.0);
+    assert!(bundled_sound_bytes("sound/weapons/mp40/mp40_fire.wav").is_none());
+
+    let (dir, vfs) = temp_cache_vfs("bundled-horn");
+    assert_eq!(
+        read_sound_bytes(&vfs, "sound/etgold/vehicles/truck_horn.wav").unwrap(),
+        bytes
+    );
+    assert!(read_sound_bytes(&vfs, "sound/etgold/vehicles/missing.wav").is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}

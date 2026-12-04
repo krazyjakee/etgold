@@ -115,6 +115,10 @@ pub struct ServerVehicle {
     /// Top MG fired during client think since the last `run_frame` (see
     /// [`Self::cannon_fire_pending`]).
     pub mg_fire_pending: bool,
+    /// Earliest server time (ms) the horn may sound again (#180).
+    pub horn_ready_time: i32,
+    /// Server time (ms) until which the networked `VEHICLE_FLAG_HORN` stays up (#180).
+    pub horn_until_ms: i32,
     pub respawn_at_ms: i32,
     pub repair_remainder: f32,
     pub antilag_history: VecDeque<VehicleAntilagSample>,
@@ -177,6 +181,8 @@ impl ServerVehicle {
             mg_fired_this_tick: false,
             cannon_fire_pending: false,
             mg_fire_pending: false,
+            horn_ready_time: level_time,
+            horn_until_ms: 0,
             respawn_at_ms: 0,
             repair_remainder: 0.0,
             antilag_history: VecDeque::with_capacity(MAX_ANTILAG_SAMPLES),
@@ -408,6 +414,10 @@ impl ServerVehicle {
             .to_net_state(level_time)
             .to_entity_state(level_time, solid);
         let _ = encode_entity_vehicle_def_id(&mut es, self.def_id.0);
+        etgold_net::vehicle::encode_entity_vehicle_horn(
+            &mut es,
+            !self.is_destroyed() && level_time < self.horn_until_ms,
+        );
         es
     }
 
@@ -452,6 +462,8 @@ impl ServerVehicle {
         self.mg_fired_this_tick = false;
         self.cannon_fire_pending = false;
         self.mg_fire_pending = false;
+        self.horn_ready_time = level_time;
+        self.horn_until_ms = 0;
         self.respawn_at_ms = 0;
         self.repair_remainder = 0.0;
         self.antilag_history.clear();

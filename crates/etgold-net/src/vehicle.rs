@@ -64,6 +64,31 @@ pub const VEHICLE_FLAG_MG_OVERHEATED: u32 = 1 << 17;
 pub const VEHICLE_FLAG_CANNON_FIRING: u32 = 1 << 18;
 /// Packed `dmg_flags` bit: top-mounted MG fired this snapshot window (muzzle flash cue).
 pub const VEHICLE_FLAG_MG_FIRING: u32 = 1 << 19;
+/// Packed `dmg_flags` bit: the horn is sounding (#180). The server holds it up for a short
+/// window after each blast (longer than one snapshot) and clients play the vehicle definition's
+/// horn positionally on its rising edge, so a dropped snapshot can't swallow a blast.
+pub const VEHICLE_FLAG_HORN: u32 = 1 << 20;
+
+/// Set or clear [`VEHICLE_FLAG_HORN`] on an encoded vehicle [`EntityState`]. No-op for
+/// entities other than `ET_VEHICLE`.
+pub fn encode_entity_vehicle_horn(es: &mut EntityState, sounding: bool) {
+    if es.e_type != ET_VEHICLE {
+        return;
+    }
+    let mut flags = es.dmg_flags as u32;
+    if sounding {
+        flags |= VEHICLE_FLAG_HORN;
+    } else {
+        flags &= !VEHICLE_FLAG_HORN;
+    }
+    es.dmg_flags = flags as i32;
+}
+
+/// `true` when an `ET_VEHICLE` [`EntityState`] carries [`VEHICLE_FLAG_HORN`].
+#[must_use]
+pub const fn decode_entity_vehicle_horn(es: &EntityState) -> bool {
+    es.e_type == ET_VEHICLE && ((es.dmg_flags as u32) & VEHICLE_FLAG_HORN) != 0
+}
 
 /// Decoded wire snapshot of a Native drivable vehicle entity (`e_type == ET_VEHICLE`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -473,5 +498,58 @@ mod tests {
         let decoded_es = read_delta_entity(&mut ereader, &EntityState::default(), num, profile)
             .expect("decode native seated player entity");
         assert_eq!(decode_entity_vehicle_seat(&decoded_es), Some(binding));
+    }
+
+    #[test]
+    fn vehicle_horn_flag_round_trips_without_touching_other_status_bits() {
+        let net = VehicleNetState {
+            entity_num: 1100,
+            health: 250,
+            max_health: 300,
+            seat_count: 5,
+            cannon_reload_byte: 200,
+            top_mg_heat: 17,
+            mg_overheated: true,
+            ..VehicleNetState::default()
+        };
+        let mut es = net.to_entity_state(5_000, 0);
+        assert!(!decode_entity_vehicle_horn(&es));
+
+        encode_entity_vehicle_horn(&mut es, true);
+        let profile = ProtocolProfile::EtGoldNative;
+        let mut writer = MsgWriter::new(MAX_MSGLEN);
+        write_delta_entity(
+            &mut writer,
+            &EntityState::default(),
+            Some(&es),
+            true,
+            profile,
+        )
+        .expect("encode honking vehicle");
+        let bytes = writer.into_bytes();
+        let mut reader = MsgReader::new(&bytes);
+        let num = reader
+            .read_bits(profile.entity_num_bits())
+            .expect("read native entity num");
+        assert_eq!(num, es.number);
+        let decoded = read_delta_entity(&mut reader, &EntityState::default(), num, profile)
+            .expect("decode honking vehicle");
+        assert!(decode_entity_vehicle_horn(&decoded));
+        let status = VehicleNetState::from_entity_state(&decoded).expect("vehicle state");
+        assert_eq!(status.cannon_reload_byte, 200);
+        assert_eq!(status.top_mg_heat, 17);
+        assert!(status.mg_overheated);
+        assert!(!status.destroyed);
+
+        encode_entity_vehicle_horn(&mut es, false);
+        assert!(!decode_entity_vehicle_horn(&es));
+        let cleared = VehicleNetState::from_entity_state(&es).expect("vehicle state");
+        assert!(cleared.mg_overheated);
+
+        // Only vehicles carry the flag.
+        let mut other = EntityState::default();
+        encode_entity_vehicle_horn(&mut other, true);
+        assert_eq!(other.dmg_flags, 0);
+        assert!(!decode_entity_vehicle_horn(&other));
     }
 }

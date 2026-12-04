@@ -37,7 +37,43 @@ use crate::vehicles::vehicle_state::{
 /// fire never starves projectiles, packs and obituaries.
 const HIT_EVENT_POOL_RESERVE: usize = 96;
 
+/// Minimum spacing (ms) between two horn blasts from one vehicle (#180), so held or spammed
+/// `+attack` can't drone it.
+pub(in crate::vehicles) const VEHICLE_HORN_COOLDOWN_MS: i32 = 1_500;
+
+/// How long (ms) the networked `VEHICLE_FLAG_HORN` stays up after a blast. Clients play the horn
+/// on the flag's rising edge; spanning several 50 ms snapshots means one dropped snapshot can't
+/// swallow it, and staying well under the cooldown keeps consecutive blasts distinct edges.
+pub(in crate::vehicles) const VEHICLE_HORN_FLAG_MS: i32 = 600;
+
 impl NativeVehicleGameHost {
+    /// Sound `vehicle_idx`'s horn: `+attack` from a seat with no weapon (the driver seat of an
+    /// unarmed vehicle), for humans and bot drivers calling passengers alike (#180). The blast
+    /// reaches every client through the vehicle entity's `VEHICLE_FLAG_HORN`, and each plays the
+    /// vehicle definition's horn sound at the hull. Returns `true` when a new blast started
+    /// (`false` on cooldown or for a wreck / dormant pad).
+    pub(in crate::vehicles) fn sound_vehicle_horn(
+        &mut self,
+        vehicle_idx: usize,
+        level_time: i32,
+    ) -> bool {
+        let Some(v) = self.vehicles.get_mut(vehicle_idx) else {
+            return false;
+        };
+        if v.dormant || v.is_destroyed() {
+            return false;
+        }
+        // A ready time further out than one cooldown is left over from before a level-time
+        // reset (map restart): ignore it rather than muting the horn.
+        let wait = v.horn_ready_time.saturating_sub(level_time);
+        if wait > 0 && wait <= VEHICLE_HORN_COOLDOWN_MS {
+            return false;
+        }
+        v.horn_ready_time = level_time.saturating_add(VEHICLE_HORN_COOLDOWN_MS);
+        v.horn_until_ms = level_time.saturating_add(VEHICLE_HORN_FLAG_MS);
+        true
+    }
+
     pub(in crate::vehicles) fn fire_tank_cannon(
         &mut self,
         vehicle_idx: usize,

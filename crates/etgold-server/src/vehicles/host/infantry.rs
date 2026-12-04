@@ -589,6 +589,9 @@ impl NativeVehicleGameHost {
                     if attack_down && role == Some(SeatRole::DriverGunner) {
                         let world = engine.collision_world();
                         self.fire_tank_cannon(v_idx, client_num, server_time, world);
+                    } else if attack_down && role == Some(SeatRole::Driver) {
+                        // A seat with no weapon: `+attack` sounds the horn (#180).
+                        self.sound_vehicle_horn(v_idx, server_time);
                     }
                 }
                 Some(SeatRole::Gunner) => {

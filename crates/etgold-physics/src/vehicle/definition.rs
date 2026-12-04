@@ -600,6 +600,10 @@ pub struct VehicleAudioDef {
     /// Optional suspension landing impact sound.
     #[serde(default)]
     pub suspension_thump: Option<String>,
+    /// Optional horn one-shot, sounded by `+attack` from a seat with no weapon (e.g. the
+    /// truck driver) and by bot drivers calling passengers aboard (#180).
+    #[serde(default)]
+    pub horn: Option<String>,
     /// Whether the engine model simulates multi-gear upshifts/downshifts.
     #[serde(default)]
     pub has_gears: Option<bool>,
@@ -1955,6 +1959,7 @@ fn validate_audio(a: &VehicleAudioDef) -> Result<(), String> {
         ("audio.mg_overheat", &a.mg_overheat),
         ("audio.destruction", &a.destruction),
         ("audio.suspension_thump", &a.suspension_thump),
+        ("audio.horn", &a.horn),
     ] {
         if let Some(path) = opt {
             validate_vfs_path(field, path)?;

@@ -9,8 +9,9 @@ const BAILED_VEHICLE_REBOARD_COOLDOWN_MS: i32 = 30_000;
 use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
 use crate::bots::runtime::vfs_load::directive_target_pos;
 use crate::bots::vehicles::{
-    BotVehicleSnapshot, TRUCK_DISMOUNT_DIST, VEHICLE_IMMOBILIZED_PROGRESS_EPS,
-    compute_tank_cannon_aim, compute_tank_top_mg_aim, should_bail_out, step_vehicle_driver,
+    BailoutReason, BotVehicleSnapshot, TRUCK_DISMOUNT_DIST, TRUCK_PICKUP_RADIUS,
+    VEHICLE_IMMOBILIZED_PROGRESS_EPS, compute_tank_cannon_aim, compute_tank_top_mg_aim,
+    should_bail_out, step_vehicle_driver, waypoint_inside_min_turn_circle,
 };
 
 impl BotRuntime {
@@ -51,7 +52,12 @@ impl BotRuntime {
                 brain.prev_vehicle_pos = Some(veh_pos);
             }
             let target = brain.perception.best_target();
-            let bail = should_bail_out(vehicle, brain.immobilized_ms);
+            // A driver that made no progress for several windows (orbiting, unreachable goal)
+            // gives up on the vehicle and continues on foot (#179).
+            let mut bail = should_bail_out(vehicle, brain.immobilized_ms);
+            if bail.is_none() && brain.vehicle_driver.abandon_requested() {
+                bail = Some(BailoutReason::ImmobilizedOrFlipped);
+            }
             (target, bail)
         };
 
@@ -103,22 +109,34 @@ impl BotRuntime {
                 // end is reached, hold position (the driver brakes when `next_wp` is on top of it).
                 let veh_origin = vehicle.move_state.origin;
                 let reach = ((spec.hull_maxs.x - spec.hull_mins.x) * 0.5).clamp(64.0, 192.0);
+                let cant_turn_to = |pos: Vec3| waypoint_inside_min_turn_circle(vehicle, pos);
                 let next_wp = self.manager.agent_mut(slot).map_or(final_goal, |a| {
                     if a.locomotion.advance_vehicle_waypoints(veh_origin, reach) {
                         veh_origin
                     } else {
+                        // A path corner inside the hull's minimum turning circle (typically one
+                        // right beside the spawn) can't be driven to; steering at it orbits it
+                        // forever (#179). Head for the next one instead (never skips the final
+                        // waypoint or an off-mesh link; the driver reverses out for those).
+                        a.locomotion.skip_waypoints_while(|wp| cant_turn_to(wp.pos));
                         a.locomotion
                             .current_waypoint()
                             .map_or(final_goal, |wp| wp.pos)
                     }
                 });
-                let nearby_allies: Vec<Vec3> = ctx
+                let hull_reach = spec.hull_maxs.length().max(spec.hull_mins.length());
+                let ally_scan_radius = TRUCK_PICKUP_RADIUS + hull_reach;
+                let nearby_allies: Vec<(Vec3, Vec3)> = ctx
                     .players
                     .iter()
                     .filter(|p| {
-                        p.slot_idx != slot && p.alive && p.team == obs.team && p.seat.is_none()
+                        p.slot_idx != slot
+                            && p.alive
+                            && p.team == obs.team
+                            && p.seat.is_none()
+                            && p.origin.distance(veh_origin) <= ally_scan_radius
                     })
-                    .map(|p| p.origin)
+                    .map(|p| (p.origin, p.velocity))
                     .collect();
 
                 let (desired_aim, fire_cannon) = if role == Some(SeatRole::DriverGunner)
@@ -149,6 +167,20 @@ impl BotRuntime {
                     desired_aim,
                     fire_cannon,
                 );
+                if drive.replan_requested {
+                    // No progress toward the goal for a whole window (orbiting, a stale or
+                    // unreachable route): drop the path so the tactical pass plans a fresh one
+                    // from where the hull is now (#179).
+                    tracing::debug!(
+                        slot,
+                        vehicle = vehicle.entity_num,
+                        strikes = brain.vehicle_driver.no_progress_strikes(),
+                        "bot driver made no progress; replanning"
+                    );
+                    if let Some(agent) = self.manager.agent_mut(slot) {
+                        agent.locomotion.clear_path();
+                    }
+                }
                 drive.cmd.set_view_angles(
                     desired_aim.x - obs.delta_angles.x,
                     desired_aim.y - obs.delta_angles.y,
