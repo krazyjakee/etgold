@@ -1669,7 +1669,8 @@ fn radar_hill(p: &mut Plan<'_>) {
 
 /// Lay out every capture-site compound (called from `place_all_plots`).
 pub(super) fn place_compounds(t: &mut Terrain) {
-    let order: [(&str, u32, f32, fn(&mut Plan<'_>)); 8] = [
+    type CompoundSpec = (&'static str, u32, f32, fn(&mut Plan<'_>));
+    let order: [CompoundSpec; 8] = [
         ("radar_hill", 1, 0.0, radar_hill),
         ("rail_depot", 9, 0.0, rail_depot),
         ("westbrook", 2, 1.0, westbrook),

@@ -175,8 +175,7 @@ pub fn parse_mg42_spawns(entity_string: &str) -> Vec<Mg42SpawnDef> {
             .or_else(|| parse_f32(&props, "angle").map(|yaw| Vec3::new(0.0, yaw, 0.0)))
             .unwrap_or(Vec3::ZERO);
         let harc = match parse_f32(&props, "harc") {
-            None => MG42_DEFAULT_HARC,
-            Some(v) if v == 0.0 => MG42_DEFAULT_HARC,
+            None | Some(0.0) => MG42_DEFAULT_HARC,
             Some(v) if v > 0.0 => v.clamp(MG42_MIN_HARC, 180.0),
             Some(v) => {
                 tracing::warn!(harc = v, ?origin, "misc_mg42 negative harc; using default");
@@ -184,8 +183,7 @@ pub fn parse_mg42_spawns(entity_string: &str) -> Vec<Mg42SpawnDef> {
             }
         };
         let varc = match parse_f32(&props, "varc") {
-            None => MG42_DEFAULT_VARC,
-            Some(v) if v == 0.0 => MG42_DEFAULT_VARC,
+            None | Some(0.0) => MG42_DEFAULT_VARC,
             Some(v) if v > 0.0 => v.min(180.0),
             Some(v) => {
                 tracing::warn!(varc = v, ?origin, "misc_mg42 negative varc; using default");
