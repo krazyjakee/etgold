@@ -238,7 +238,7 @@ impl Vfs {
             // Query the merged pure index once per candidate (`O(C)`) and pick the minimum
             // `pure_pk3_rank`, breaking ties by earliest candidate order.
             let mut best_pk3: Option<(usize, usize, usize, usize)> = None;
-            for (norm_idx, &(_, ref key)) in normalized.iter().enumerate() {
+            for (norm_idx, (_, key)) in normalized.iter().enumerate() {
                 if let Some(&(pk3_idx, zip_index)) = self.pure_pk3_index.get(key.as_ref()) {
                     let rank = self.pure_pk3_rank(pk3_idx);
                     if best_pk3.is_none_or(|(best_rank, _, _, _)| rank < best_rank) {
@@ -283,7 +283,7 @@ impl Vfs {
         // highest-precedence active PK3 hit, then check only loose directory layers that outrank
         // that PK3 hit.
         let mut best_pk3: Option<(usize, usize, usize, usize)> = None;
-        for (norm_idx, &(_, ref key)) in normalized.iter().enumerate() {
+        for (norm_idx, (_, key)) in normalized.iter().enumerate() {
             if let Some(&(pk3_idx, zip_index)) = self.pk3_index.get(key.as_ref()) {
                 let rank = self.ordered_pk3_rank(pk3_idx);
                 if best_pk3.is_none_or(|(best_rank, _, _, _)| rank < best_rank) {
