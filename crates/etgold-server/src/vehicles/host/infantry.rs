@@ -505,6 +505,22 @@ impl NativeVehicleGameHost {
         let dt_ms = (cmd.server_time - prev_cmd_time).clamp(0, 200);
 
         if let Some(binding) = self.player_seat(client_num) {
+            // `PM_UpdateViewAngles` pitch clamp + delta rebase for seated occupants (#178): they
+            // skip pmove, so without it mouse pitch accumulates until `cmd + delta` wraps through
+            // ±180° and the view flips between straight down and straight up.
+            let cmd_pitch = i32::from(cmd.angles[0] as i16);
+            let pitch_short = i32::from(cmd_pitch.wrapping_add(delta_wire[0]) as i16);
+            let aim_angles = if pitch_short.abs() > 16000 {
+                let clamped = pitch_short.clamp(-16000, 16000);
+                let rebased = i32::from(clamped.wrapping_sub(cmd_pitch) as i16);
+                if let Some(p) = self.players.get_mut(&client_num) {
+                    p.wire_ps.delta_angles[0] = rebased;
+                    p.pm_ps.delta_angles.x = short2angle(rebased as i16);
+                }
+                Vec3::new(short2angle(clamped as i16), aim_angles.y, aim_angles.z)
+            } else {
+                aim_angles
+            };
             if let Some(p) = self.players.get_mut(&client_num) {
                 p.last_aim_angles = aim_angles;
                 p.last_cmd_time = cmd.server_time;
