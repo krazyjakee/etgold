@@ -298,25 +298,21 @@ impl CGameRuntime {
         };
         let mut view = self.view.calc_view(&view_input, Some(&view_world));
 
-        // Native drivable vehicles: drivers get a chase camera behind the hull by default
-        // (toggleable to first-person gunner optic via `weapalt` / RMB); gunners & passengers look
-        // from their seat eye unless `cg_thirdPerson` is on.
+        // Native drivable vehicles: tracked armoured drivers (tanks) get a third-person chase
+        // camera behind the hull by default (toggleable to first-person gunner optic via `weapalt`
+        // / RMB); wheeled drivers (light cars, transport trucks), gunners & passengers look from
+        // their seat eye unless `cg_thirdPerson` is on.
         let seated = self.prediction.seated_vehicle().cloned();
         let mut vehicle_optic_zoom = false;
         // First-person Native mounted MG seat (`SeatRole::Gunner`, e.g. the tank cupola MG):
         // W:ET's `EF_MOUNTEDTANK` gunner view (`CG_CalcFov`: `fov_x = 75`).
         let mut vehicle_mg_seat = false;
         if let Some(seated) = &seated {
-            let chase = if seated.role.is_driver() {
-                self.view.settings.third_person != 0 || !self.vehicle_driver_first_person
-            } else {
-                self.view.settings.third_person != 0
-            };
-            let mode = if chase {
-                crate::vehicles::VehicleCameraMode::ThirdPerson
-            } else {
-                crate::vehicles::VehicleCameraMode::FirstPerson
-            };
+            let mode = seated.camera_mode(
+                self.view.settings.third_person != 0,
+                self.vehicle_driver_first_person,
+            );
+            let chase = mode == crate::vehicles::VehicleCameraMode::ThirdPerson;
             if !chase && seated.role == etgold_physics::SeatRole::DriverGunner {
                 vehicle_optic_zoom = true;
             }

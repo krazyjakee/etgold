@@ -102,15 +102,17 @@ pub use vehicle::definition::{
 };
 pub use vehicle::{
     DEFAULT_VMOVE_MSEC, MAX_VEHICLE_SEATS, OrientedBox, SeatRole, SeatSpec, SeatWorldPose,
-    TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleMoveInput, VehicleMoveState, VehicleSpec, VehicleType,
+    TANK_SPEC, TRANSPORT_TRUCK_SPEC, VEHICLE_CHASE_CAM_BACK_DIST, VEHICLE_CHASE_CAM_PITCH_MAX_DEG,
+    VEHICLE_CHASE_CAM_PITCH_MIN_DEG, VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT,
+    VEHICLE_CHASE_CAM_UP_OFFSET, VehicleMoveInput, VehicleMoveState, VehicleSpec, VehicleType,
     VmoveConfig, approach_angle_deg, find_clear_exit_origin, find_clear_exit_origin_with_spec,
     is_oriented_hull_entity, mark_oriented_hull_entity, normalize_deg_360,
     oriented_box_world_bounds, point_in_oriented_box, shortest_deg_delta, tank_cannon_muzzle,
     tank_top_mg_muzzle, trace_oriented_box, vehicle_cannon_muzzle_with_spec,
-    vehicle_local_to_world, vehicle_roof_exit_origin, vehicle_roof_exit_origin_with_spec,
-    vehicle_seat_world_transform, vehicle_seat_world_transform_with_spec, vehicle_spec,
-    vehicle_top_mg_muzzle_with_spec, vehicle_world_bounds, vehicle_world_bounds_with_spec, vmove,
-    vmove_with_spec,
+    vehicle_chase_arm_direction, vehicle_local_to_world, vehicle_roof_exit_origin,
+    vehicle_roof_exit_origin_with_spec, vehicle_seat_world_transform,
+    vehicle_seat_world_transform_with_spec, vehicle_spec, vehicle_top_mg_muzzle_with_spec,
+    vehicle_world_bounds, vehicle_world_bounds_with_spec, vmove, vmove_with_spec,
 };
 pub use wet_move::{
     CROUCH_MAXS, CROUCH_MINS, CROUCH_VIEWHEIGHT, DEAD_VIEWHEIGHT, MAX_SPRINT_TIME, PRONE_MAXS,

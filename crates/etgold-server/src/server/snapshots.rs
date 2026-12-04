@@ -4,7 +4,7 @@ use etgold_net::{
     DownloadMessage, EtGoldServerMode, InlineAreaMask, MAX_BATCH_SIZE, PlayerState,
     ProtocolProfile, SNAPFLAG_NOT_ACTIVE, Snapshot,
 };
-use etgold_physics::{CollisionWorld, PERS_TEAM};
+use etgold_physics::{CollisionWorld, MAX_MAP_AREA_BYTES, PERS_TEAM};
 use glam::Vec3;
 
 use super::engine_bridge::ServerState;
@@ -17,7 +17,7 @@ use crate::game_abi::{
 };
 use crate::interest::{
     AssembledSnapshotEntities, ClientInterestState, DEFAULT_MTU_PAYLOAD_LIMIT,
-    DEFAULT_MTU_TRAILER_RESERVE, DynamicMtuBudget, EntityTeam, ObserverView,
+    DEFAULT_MTU_TRAILER_RESERVE, DynamicMtuBudget, EntityTeam, ObserverChaseCamera, ObserverView,
 };
 use crate::pure::{ClientDownload, MAX_DOWNLOAD_WINDOW};
 
@@ -261,7 +261,10 @@ impl super::DedicatedServer {
                     let Some(ps) = rc.ps.as_ref() else {
                         continue;
                     };
-                    let eye_origin = ps.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32);
+                    let (eye_origin, chase_camera) = self
+                        .hosts
+                        .active()
+                        .client_observer_eyes(ps, self.state.world.collision());
                     let view_distance = self
                         .state
                         .config
@@ -269,6 +272,7 @@ impl super::DedicatedServer {
                     observer_views.push(ObserverView {
                         client_num: ps.client_num,
                         eye_origin,
+                        chase_camera,
                         velocity: ps.velocity,
                         team: team_from_player_state(ps),
                         view_distance,
@@ -330,8 +334,9 @@ impl super::DedicatedServer {
                     );
                 }
 
-                for ((rc_idx, assembled), state) in valid_indices
+                for (((rc_idx, obs_view), assembled), state) in valid_indices
                     .into_iter()
+                    .zip(observer_views.into_iter())
                     .zip(assembled_list)
                     .zip(observer_states)
                 {
@@ -354,12 +359,12 @@ impl super::DedicatedServer {
                     let Some(ps) = rc.ps.take() else {
                         continue;
                     };
-                    let area_mask = {
-                        let world = self.state.world.collision();
-                        let leaf = world.point_leafnum(ps.origin);
-                        let area = world.leaf_area(leaf);
-                        InlineAreaMask::from_writer(|buf| world.write_area_bits(area, buf).max(1))
-                    };
+                    let area_mask = compute_observer_area_mask(
+                        self.state.world.collision(),
+                        ps.origin,
+                        obs_view.eye_origin,
+                        obs_view.chase_camera,
+                    );
 
                     let mut snap_flags = self.state.snap_flag_server_bit;
                     if rc.client_state == ClientSlotState::Primed {
@@ -784,4 +789,61 @@ pub(super) fn team_from_player_state(ps: &PlayerState) -> EntityTeam {
         2 => EntityTeam::Allies,
         _ => EntityTeam::Neutral,
     }
+}
+
+/// Build the snapshot area-portal occlusion bitmask (`1` = closed, `0` = open) for an observer,
+/// keeping any area open if it is connected to the player's primary eye or optional third-person
+/// chase camera.
+fn compute_observer_area_mask(
+    world: &dyn CollisionWorld,
+    ps_origin: Vec3,
+    eye_origin: Vec3,
+    chase_camera: Option<ObserverChaseCamera>,
+) -> InlineAreaMask {
+    let primary_area = {
+        let eye_area = if eye_origin.is_finite() {
+            world.leaf_area(world.point_leafnum(eye_origin))
+        } else {
+            -1
+        };
+        if eye_area >= 0 {
+            eye_area
+        } else {
+            world.leaf_area(world.point_leafnum(ps_origin))
+        }
+    };
+
+    InlineAreaMask::from_writer(|buf| {
+        let mut len = world.write_area_bits(primary_area, buf).max(1);
+        if let Some(chase) = chase_camera {
+            for pt in [Some(chase.eye_origin), chase.pivot_origin]
+                .into_iter()
+                .flatten()
+            {
+                if !pt.is_finite() {
+                    continue;
+                }
+                let extra_area = world.leaf_area(world.point_leafnum(pt));
+                if extra_area >= 0 && extra_area != primary_area {
+                    let mut extra_buf = [0u8; MAX_MAP_AREA_BYTES];
+                    let extra_len = world.write_area_bits(extra_area, &mut extra_buf).max(1);
+                    let merged_len = len.max(extra_len).min(MAX_MAP_AREA_BYTES);
+                    if merged_len > len {
+                        buf[len..merged_len].fill(0);
+                    }
+                    if merged_len > extra_len {
+                        extra_buf[extra_len..merged_len].fill(0);
+                    }
+                    for (dst, &src) in buf[..merged_len]
+                        .iter_mut()
+                        .zip(&extra_buf[..merged_len])
+                    {
+                        *dst &= src;
+                    }
+                    len = merged_len;
+                }
+            }
+        }
+        len
+    })
 }

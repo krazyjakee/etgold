@@ -448,6 +448,7 @@ fn multi_crew_tank_truck_combat_repair_wreck_and_los_exposed_occupants() {
     let observer = ObserverView {
         client_num: 1,
         eye_origin: Vec3::new(520.0, 0.0, 64.0),
+        chase_camera: None,
         velocity: Vec3::ZERO,
         team: EntityTeam::Allies,
         view_distance: 4096.0,
@@ -1938,4 +1939,79 @@ fn moving_tank_crushes_enemy_infantry_and_pushes_teammates_aside() {
         mate.x - 18.0 >= nose_x - 2.0,
         "teammate kept out of the hull: player {mate:?}, nose x {nose_x}"
     );
+}
+
+#[test]
+fn client_observer_eyes_returns_chase_camera_for_tank_driver_only() {
+    let mut bridge = TestBridge::new(vehicle_test_world());
+    let mut host = test_host();
+    host.init(0, 42, false, &mut bridge).expect("init");
+    for cid in [0, 1, 2, 4] {
+        host.client_begin(cid, &mut bridge).expect("begin");
+    }
+
+    // Client 0 -> Tank driver (seat 0); Client 2 -> Tank top MG gunner (seat 1);
+    // Client 1 -> Transport truck driver (seat 0); Client 4 -> stays on foot.
+    let s0 = host
+        .try_enter_nearest_vehicle(0, bridge.collision_world())
+        .expect("tank driver");
+    let s2 = host
+        .try_enter_nearest_vehicle(2, bridge.collision_world())
+        .expect("tank gunner");
+    let t1 = host
+        .try_enter_nearest_vehicle(1, bridge.collision_world())
+        .expect("truck driver");
+    assert_eq!(s0.seat_index, 0);
+    assert_eq!(s2.seat_index, 1);
+    assert_eq!(t1.seat_index, 0);
+
+    let world = bridge.collision_world();
+
+    let ps0 = host.client_player_state(0);
+    let (eye0, chase0) = host.client_observer_eyes(&ps0, world);
+    let chase0 = chase0.expect("tank driver must receive a third-person chase camera");
+    let tank = host.vehicle_by_entity(s0.vehicle_entity_num).expect("tank");
+    assert!(
+        chase0.eye_origin.z > eye0.z,
+        "tank chase camera ({:?}) should sit above the 1P turret optic ({:?})",
+        chase0.eye_origin,
+        eye0
+    );
+    assert!(
+        chase0.pivot_origin.is_some_and(|p| p.z > tank.move_state.origin.z + 100.0),
+        "tank chase pivot should be elevated above hull: {:?}",
+        chase0.pivot_origin
+    );
+
+    let ps2 = host.client_player_state(2);
+    let (_, chase2) = host.client_observer_eyes(&ps2, world);
+    assert!(
+        chase2.is_none(),
+        "tank top MG gunner stays first-person with no chase camera"
+    );
+
+    let ps1 = host.client_player_state(1);
+    let (eye1, chase1) = host.client_observer_eyes(&ps1, world);
+    let truck = host
+        .vehicle_by_entity(t1.vehicle_entity_num)
+        .expect("truck");
+    let truck_pose = etgold_physics::vehicle_seat_world_transform_with_spec(
+        &truck.move_state,
+        &truck.spec,
+        0,
+    )
+    .expect("truck driver seat pose");
+    assert!(
+        (eye1 - truck_pose.eye_origin).length() < 1e-3,
+        "truck driver primary eye must match seat eye"
+    );
+    assert!(
+        chase1.is_none(),
+        "wheeled transport truck driver stays first-person with no chase camera"
+    );
+
+    let ps4 = host.client_player_state(4);
+    let (eye4, chase4) = host.client_observer_eyes(&ps4, world);
+    assert_eq!(eye4, ps4.origin + Vec3::new(0.0, 0.0, ps4.viewheight as f32));
+    assert!(chase4.is_none(), "on-foot player has no chase camera");
 }

@@ -167,13 +167,29 @@ impl TrackedEntity {
     }
 }
 
+/// Optional third-person chase camera viewpoint for an observer (e.g. a tank driver).
+///
+/// Evaluated alongside [`ObserverView::eye_origin`] without feeding into the symmetric eye-to-eye
+/// cache so third-person drivers see enemies visible over walls/crests while enemies on foot
+/// never gain reverse sightlines through the elevated camera.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObserverChaseCamera {
+    /// Wall-clamped world-space Z-up chase camera eye origin.
+    pub eye_origin: Vec3,
+    /// Optional wall-clamped pivot anchor above the hull (`pivot` of the chase arm) so arm
+    /// pull-in/ease-out and rapid mouse orbits over low cover avoid pop-in.
+    pub pivot_origin: Option<Vec3>,
+}
+
 /// Per-client observer parameters used to cull, filter, and budget snapshot entities.
 #[derive(Debug, Clone, Copy)]
 pub struct ObserverView {
     /// Observer client/entity slot number (excluded from its own packet entities).
     pub client_num: i32,
-    /// Observer eye position in native Z-up Quake units.
+    /// Primary observer eye position in native Z-up Quake units (character eye or 1P seat eye).
     pub eye_origin: Vec3,
+    /// Optional third-person chase camera viewpoint (e.g. tank driver chase cam).
+    pub chase_camera: Option<ObserverChaseCamera>,
     /// Observer linear velocity in native Z-up Quake units/second.
     pub velocity: Vec3,
     /// Observer team affiliation.

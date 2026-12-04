@@ -55,6 +55,46 @@ pub const DEFAULT_VMOVE_MSEC: i32 = 8;
 /// Maximum simulation sub-steps processed in a single [`vmove`] call to bound stall catch-up.
 const MAX_VMOVE_STEPS_PER_CMD: i32 = 32;
 
+/// Distance (Quake units) behind the vehicle in third-person chase camera mode.
+pub const VEHICLE_CHASE_CAM_BACK_DIST: f32 = 310.0;
+
+/// Vertical elevation offset (Quake units) above the vehicle origin in third-person chase mode,
+/// clearing the original Churchill turret roof and top-mounted MG nest.
+pub const VEHICLE_CHASE_CAM_UP_OFFSET: f32 = 142.0;
+
+/// Minimum orbit pitch (degrees, negative = looking upward) for the third-person chase arm so it
+/// never dives into the ground behind the hull when aiming upward.
+pub const VEHICLE_CHASE_CAM_PITCH_MIN_DEG: f32 = -14.0;
+
+/// Maximum orbit pitch (degrees, positive = looking downward) for the third-person chase arm.
+pub const VEHICLE_CHASE_CAM_PITCH_MAX_DEG: f32 = 24.0;
+
+/// Half-extent (Quake units) of the collision trace box used to pull the chase camera in front of
+/// solid world geometry.
+pub const VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT: f32 = 6.0;
+
+/// Unit forward vector of the third-person chase arm for `view_angles_deg` (`[pitch, yaw, roll]`),
+/// shared by client camera placement (`etgold-cgame`) and server visibility culling
+/// (`etgold-server`).
+#[must_use]
+pub fn vehicle_chase_arm_direction(view_angles_deg: Vec3) -> Vec3 {
+    let pitch = if view_angles_deg.x.is_finite() {
+        view_angles_deg.x.clamp(
+            VEHICLE_CHASE_CAM_PITCH_MIN_DEG,
+            VEHICLE_CHASE_CAM_PITCH_MAX_DEG,
+        )
+    } else {
+        0.0
+    };
+    let yaw = if view_angles_deg.y.is_finite() {
+        view_angles_deg.y
+    } else {
+        0.0
+    };
+    let (fwd, _, _) = angle_vectors(Vec3::new(pitch, yaw, 0.0));
+    fwd
+}
+
 /// Supported Native-mode drivable vehicle archetypes (plan §7b.2).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]

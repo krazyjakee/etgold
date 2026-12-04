@@ -1,6 +1,8 @@
 use etgold_physics::{
-    ClipMap, CollisionWorld, DynamicVehicleSpec, MASK_SOLID, SeatRole, VehicleDefId,
-    VehicleMoveState, angle_vectors, vehicle_seat_world_transform_with_spec,
+    ClipMap, CollisionWorld, DynamicVehicleSpec, MASK_SOLID, SeatRole,
+    VEHICLE_CHASE_CAM_BACK_DIST, VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT, VEHICLE_CHASE_CAM_UP_OFFSET,
+    VehicleDefId, VehicleMoveState, angle_vectors, vehicle_chase_arm_direction,
+    vehicle_seat_world_transform_with_spec,
 };
 use glam::Vec3;
 
@@ -9,11 +11,11 @@ use super::motion::{SuspensionOffset, lerp_vehicle_state};
 use super::predictor::LocalSeatedVehicle;
 
 /// Distance (Quake units) behind the vehicle in third-person chase camera mode.
-pub(super) const CHASE_CAM_BACK_DIST: f32 = 310.0;
+pub(super) const CHASE_CAM_BACK_DIST: f32 = VEHICLE_CHASE_CAM_BACK_DIST;
 
 /// Vertical elevation offset (Quake units) above the vehicle origin in third-person chase mode,
 /// clearing the original Churchill turret roof and top-mounted MG nest.
-pub(super) const CHASE_CAM_UP_OFFSET: f32 = 142.0;
+pub(super) const CHASE_CAM_UP_OFFSET: f32 = VEHICLE_CHASE_CAM_UP_OFFSET;
 
 /// Smoothing time (s) of the chase-camera pivot height: after riding the hull's vertical
 /// velocity, terrain pops / ground snaps are eased in critically damped.
@@ -164,18 +166,7 @@ impl VehiclePresentation {
 /// Unit vector from the chase pivot toward the camera's look direction (orbit pitch clamped
 /// so the arm never dives into the ground behind the hull when aiming upward).
 pub(super) fn chase_arm_direction(view_angles: Vec3) -> Vec3 {
-    let pitch = if view_angles.x.is_finite() {
-        view_angles.x.clamp(-14.0, 24.0)
-    } else {
-        0.0
-    };
-    let yaw = if view_angles.y.is_finite() {
-        view_angles.y
-    } else {
-        0.0
-    };
-    let (fwd, _, _) = angle_vectors(Vec3::new(pitch, yaw, 0.0));
-    fwd
+    vehicle_chase_arm_direction(view_angles)
 }
 
 /// Unobstructed fraction (`0..=1`) of the chase arm from `pivot` back along `-fwd`.
@@ -184,14 +175,8 @@ pub(super) fn chase_arm_fraction(clipmap: &ClipMap, pivot: Vec3, fwd: Vec3) -> f
         return 0.0;
     }
     let desired = pivot - fwd * CHASE_CAM_BACK_DIST;
-    let tr = clipmap.box_trace(
-        pivot,
-        desired,
-        Vec3::splat(-6.0),
-        Vec3::splat(6.0),
-        0,
-        MASK_SOLID,
-    );
+    let half = Vec3::splat(VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT);
+    let tr = clipmap.box_trace(pivot, desired, -half, half, 0, MASK_SOLID);
     if tr.start_solid || tr.all_solid || !tr.fraction.is_finite() {
         0.0
     } else {

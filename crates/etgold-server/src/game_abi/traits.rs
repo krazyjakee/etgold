@@ -4,7 +4,7 @@ use glam::Vec3;
 
 use super::ffi_types::{HostCombatEvent, SnapshotEntityEntry, game_import};
 use crate::error::ServerError;
-use crate::interest::{EntityTeam, TrackedEntity};
+use crate::interest::{EntityTeam, ObserverChaseCamera, TrackedEntity};
 use crate::territory::TerritoryClientSync;
 use crate::vehicles::VehicleSoundEvent;
 use crate::world_bounds::BoundsVehicleObservation;
@@ -291,6 +291,19 @@ pub trait GameHost {
     /// here (g_active.c:SpectatorClientEndFrame copies it with `PMF_FOLLOW`).
     fn client_view_state(&self, client_num: i32) -> PlayerState {
         self.client_player_state(client_num)
+    }
+    /// Compute the primary eye origin and optional third-person chase camera viewpoint used by
+    /// server-side interest/LOS/PVS culling for the viewer represented by `ps`.
+    ///
+    /// On-foot players use `ps.origin + (0, 0, ps.viewheight)` with no chase camera. Seated
+    /// vehicle occupants use their seat's exact world eye origin, and tracked armoured vehicle
+    /// drivers (tanks) additionally return their wall-clamped third-person chase camera.
+    fn client_observer_eyes(
+        &self,
+        ps: &PlayerState,
+        _world: &dyn CollisionWorld,
+    ) -> (Vec3, Option<ObserverChaseCamera>) {
+        (ps.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32), None)
     }
     /// Collect current active `EntityState`s sorted by ascending entity number.
     fn snapshot_entities(&self) -> Vec<EntityState>;
