@@ -136,15 +136,28 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     if tile_size > 1.0 {
         let patch_size = max(length(world_from_local[0].xyz), 1.0);
         let grid_quads = max(egw_terrain.tile_bounds.w, 2.0);
-        let split_scale = max(egw_terrain.info.z, 0.45);
-        let morph_end = patch_size * 1.85 * split_scale;
-        let morph_start = morph_end * 0.65;
+        // Geomorph band: mirrors `terrain_quadtree::geomorph_band` (change both together).
+        // `split_dist` (R) is where the CPU replaces this patch with its four children, so the
+        // patch is only ever drawn between R and its parent's merge distance 2R:
+        // - by `morph_end` (just inside 2R) it sits exactly on the parent's grid, so swapping it
+        //   for the parent moves no vertex;
+        // - up to `morph_start` (R plus the patch diagonal) it is unmorphed, which covers every
+        //   edge it can share with finer patches and the moment its own children replace it.
+        let split_scale = max(egw_terrain.info.z, 1.0);
+        let split_dist = patch_size * 1.85 * split_scale;
+        let morph_margin = min(64.0, patch_size * 0.04);
+        let morph_end = 2.0 * split_dist - morph_margin;
+        let morph_start = min(split_dist + patch_size * 1.4143 + morph_margin, morph_end - 1.0);
 
         // Continuous CDLOD vertex geomorphing in local patch UV space: odd vertices slide onto
-        // their parent even vertices as distance approaches `morph_end`. Using
+        // their parent even vertices as the horizontal distance approaches `morph_end`. Using
         // `view.lod_view_world_position` keeps shadow cascades morphed identically to the camera.
         let rough_dist = length(view.lod_view_world_position.xz - world_pos.xz);
-        let morph = clamp((rough_dist - morph_start) / max(morph_end - morph_start, 1.0), 0.0, 1.0);
+        var morph = clamp((rough_dist - morph_start) / max(morph_end - morph_start, 1.0), 0.0, 1.0);
+        // Whole-tile root patches have no parent to merge into.
+        if patch_size >= tile_size * 0.999 {
+            morph = 0.0;
+        }
         let grid_pos = out_uv * grid_quads;
         let frac_odd = fract(grid_pos * 0.5) * 2.0;
         let morphed_uv = clamp((grid_pos - frac_odd * morph) / grid_quads, vec2<f32>(0.0), vec2<f32>(1.0));
