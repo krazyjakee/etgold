@@ -423,8 +423,8 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
         let v = u.perp();
         for side in [-1.0_f32, 1.0] {
             for k in -2..=2 {
-                let h =
-                    hash_u32((fi as u32) * 97 ^ ((k + 10) as u32) ^ if side > 0.0 { 1 } else { 2 });
+                let seed = ((fi as u32) * 97) ^ ((k + 10) as u32) ^ if side > 0.0 { 1 } else { 2 };
+                let h = hash_u32(seed);
                 if unit(h) < 0.55 {
                     let q = field.obb.c
                         + u * (k as f32 * (field.obb.half.x * 0.38))
