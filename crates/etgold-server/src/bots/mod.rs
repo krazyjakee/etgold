@@ -173,7 +173,7 @@ pub struct BotTickOutput {
     /// Physics-true [`UserCmd`] to feed through the normal server `bg_pmove` step.
     pub cmd: UserCmd,
     /// Reliable client commands to dispatch on behalf of this bot (e.g. `"ready"`, `"limbo"`,
-    /// `"kill"`, `"team r"`, `"class m"`).
+    /// `"kill"`, `"team r m"`, `"class m"`).
     pub client_commands: Vec<String>,
     /// Current stuck-recovery action.
     pub stuck_action: StuckRecoveryAction,
@@ -633,8 +633,13 @@ impl BotManager {
 
         let mut client_commands: Vec<String> = Vec::new();
         if !agent.team_class_synced {
-            client_commands.push(format!("team {}", agent.team.et_team_cmd_arg()));
-            client_commands.push(format!("class {}", agent.class.et_class_cmd_arg()));
+            // Class rides with the team join (`team <t> <class>`); a separate `class` command
+            // after the join spawn would only latch until the next respawn.
+            client_commands.push(format!(
+                "team {} {}",
+                agent.team.et_team_cmd_arg(),
+                agent.class.et_class_cmd_arg()
+            ));
             agent.team_class_synced = true;
         }
         if match_phase == BotMatchPhase::Warmup && !agent.ready_sent {

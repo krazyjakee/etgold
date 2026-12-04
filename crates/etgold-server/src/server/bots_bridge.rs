@@ -90,10 +90,11 @@ impl super::DedicatedServer {
         }) else {
             return;
         };
-        let team_cmd = format!("team {}", team.et_team_cmd_arg());
-        let class_cmd = format!("class {}", class.et_class_cmd_arg());
-        self.execute_client_command(slot_idx, &team_cmd, false, now);
-        self.execute_client_command(slot_idx, &class_cmd, false, now);
+        // One `team <t> <class>` command (ET `Cmd_Team_f`): the class rides along with the team
+        // join so it applies at that spawn. A separate `class` after the join spawn only latches
+        // until the next respawn, leaving every bot on the default class.
+        let cmd = format!("team {} {}", team.et_team_cmd_arg(), class.et_class_cmd_arg());
+        self.execute_client_command(slot_idx, &cmd, false, now);
     }
 
     fn collect_bot_player_observations(&mut self) -> Vec<BotPlayerObservation> {
