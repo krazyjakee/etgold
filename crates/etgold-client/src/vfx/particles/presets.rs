@@ -4,9 +4,7 @@ use bevy::prelude::*;
 use bevy_hanabi::EffectAsset;
 
 use super::{TracerMaterialCache, VfxEffectPresets, VfxQuality};
-use crate::vfx::effects::{
-    DEFAULT_SPEC, Edge, EffectLibrary, FxSpec, Size, Velocity, build_with_depth,
-};
+use crate::vfx::effects::{DEFAULT_SPEC, EffectLibrary, FxSpec, Size, Velocity, build_with_depth};
 use crate::vfx::smoke::{
     build_burning_tank_smoke_effect_with_depth, build_covert_smoke_effect_with_depth,
 };

@@ -879,6 +879,7 @@ mod egui_gate_tests {
                 name: "Alice".to_owned(),
                 class: PlayerClass::Medic,
                 health: 100,
+                max_health: 100,
                 location: "Old City".to_owned(),
                 is_leader: true,
             });
