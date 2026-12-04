@@ -6,6 +6,7 @@ use etgold_physics::bg_classes::WP_MEDIC_ADRENALINE;
 use etgold_physics::weapon::WP_SATCHEL_DET;
 use glam::Vec3;
 
+use super::detour::find_wall_detour;
 use crate::bots::BotTickInput;
 use crate::bots::classes::ClassAction;
 use crate::bots::classic_modes::{ClassicActionKind, EmplacementStepInput};
@@ -18,7 +19,9 @@ use crate::bots::mg42::Mg42Control;
 use crate::bots::objectives::ObjectiveDirectiveKind;
 use crate::bots::path::PathFilter;
 use crate::bots::perception::{BotPosture, evaluate_hazard_avoidance};
-use crate::bots::runtime::{BotRuntime, FOOT_DIRECT_PATH_DIST};
+use crate::bots::runtime::{
+    BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_DIRECT_PATH_DIST, WALL_DETOUR_INTERVAL_MS,
+};
 use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
 use crate::bots::runtime::vfs_load::{direct_fallback_path, directive_target_pos};
 use crate::bots::scheduler::PathQueryRequest;
@@ -98,12 +101,23 @@ impl BotRuntime {
             None
         };
 
-        let board_decision =
-            if obs.alive && !ctx.vehicles.is_empty() && self.mg42.job_gun(slot).is_none() {
-                select_vehicle_to_board(obs.origin, agent_team, agent_class, ctx.vehicles, 900.0)
-            } else {
-                None
-            };
+        // Same gate as the tactical pass: only ride when the travel goal is far away.
+        let travel_goal = self.brains.get(&slot).and_then(|b| {
+            b.territory_assignment
+                .as_ref()
+                .map(|a| directive_target_pos(&a.directive))
+                .or_else(|| b.classic_decision.map(|d| d.target_pos))
+        });
+        let goal_far = travel_goal.is_some_and(|g| g.distance(obs.origin) >= BOARD_MIN_GOAL_DIST);
+        let board_decision = if obs.alive
+            && goal_far
+            && !ctx.vehicles.is_empty()
+            && self.mg42.job_gun(slot).is_none()
+        {
+            select_vehicle_to_board(obs.origin, agent_team, agent_class, ctx.vehicles, 900.0)
+        } else {
+            None
+        };
         let mut territory_goal: Option<Vec3> = None;
         if obs.alive
             && let Some(brain) = self.brains.get_mut(&slot)
@@ -376,11 +390,16 @@ impl BotRuntime {
             StuckRecoveryAction::JumpAndStrafe { .. } => {
                 self.scheduler
                     .record_stuck_event(ctx.tick, now_u64, slot, obs.origin, 1);
+                // Jump-strafing nudges the bot past the progress epsilon, which restarts stall
+                // detection before the repath tier: a bot pushing into a wall never escalates.
+                self.try_wall_detour(slot, obs, ctx);
             }
             StuckRecoveryAction::Repath => {
                 self.scheduler
                     .record_stuck_event(ctx.tick, now_u64, slot, obs.origin, 2);
-                if ctx.navmesh.is_some()
+                if self.try_wall_detour(slot, obs, ctx) {
+                    // Walking around the obstacle; a re-run of A* would return the same path.
+                } else if ctx.navmesh.is_some()
                     && let Some(goal) = goal_override.or_else(|| self.manager.agent(slot)?.goal)
                 {
                     let filter = PathFilter::infantry(agent_team, obs.disguised_covert);
@@ -691,5 +710,38 @@ impl BotRuntime {
             cmd: tick_out.cmd,
             client_commands: tick_out.client_commands,
         })
+    }
+}
+
+impl BotRuntime {
+    /// Splice a local wall-follow detour into a stuck bot's path when it is pinned against world
+    /// geometry its path runs through (coarse navmesh cells swallow thin walls, so A* hands back
+    /// the same path). Probes at most once per [`WALL_DETOUR_INTERVAL_MS`] per bot.
+    fn try_wall_detour(
+        &mut self,
+        slot: usize,
+        obs: &BotPlayerObservation,
+        ctx: &BotWorldContext<'_>,
+    ) -> bool {
+        let Some(brain) = self.brains.get_mut(&slot) else {
+            return false;
+        };
+        if ctx.level_time_ms.saturating_sub(brain.last_detour_ms) < WALL_DETOUR_INTERVAL_MS {
+            return false;
+        }
+        brain.last_detour_ms = ctx.level_time_ms;
+        let Some(agent) = self.manager.agent_mut(slot) else {
+            return false;
+        };
+        let Some(points) = agent
+            .locomotion
+            .current_waypoint()
+            .and_then(|wp| find_wall_detour(ctx.world, obs.origin, wp.pos))
+        else {
+            return false;
+        };
+        tracing::debug!(bot = slot, origin = ?obs.origin, ?points, "bot wall detour");
+        agent.locomotion.insert_detour(&points);
+        true
     }
 }

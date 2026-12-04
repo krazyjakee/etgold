@@ -60,6 +60,12 @@ const FOOT_GOAL_HOLD_MS: i32 = 600;
 /// of waiting on the budgeted A* queue (final approach to a revive / build / pickup spot).
 const FOOT_DIRECT_PATH_DIST: f32 = 192.0;
 
+/// Bots only board a vehicle when their travel goal is at least this far away (Quake units).
+const BOARD_MIN_GOAL_DIST: f32 = 2_500.0;
+
+/// Minimum spacing (ms) between wall-detour probes for one stuck bot.
+const WALL_DETOUR_INTERVAL_MS: i32 = 1_000;
+
 /// Per-bot stateful AI brains covering perception, aiming, class state machines, fireteams,
 /// vehicles, emplacements, and active objective assignments.
 #[derive(Debug, Clone)]
@@ -92,6 +98,8 @@ struct BotBrainState {
     /// (revive, build/plant, pickup, hazard escape, fireteam follow, human assist). While recent,
     /// the tactical pass leaves `agent.goal` / the navmesh path to the foot step.
     foot_goal_ms: i32,
+    /// Level time (ms) of the last wall-detour probe (rate limit).
+    last_detour_ms: i32,
 }
 
 impl Default for BotBrainState {
@@ -122,6 +130,7 @@ impl Default for BotBrainState {
             last_damage_ms: i32::MIN / 2,
             last_territory_cmd_ms: i32::MIN / 2,
             foot_goal_ms: i32::MIN / 2,
+            last_detour_ms: i32::MIN / 2,
         }
     }
 }

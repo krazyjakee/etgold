@@ -11,7 +11,7 @@ use super::vfs_load::{
     build_enemy_clusters, direct_fallback_path, directive_target_pos, ensure_cached_offmesh_index,
     find_squad_anchor,
 };
-use super::{BotRuntime, FOOT_GOAL_HOLD_MS, HUMAN_ASSIST_DURATION_MS};
+use super::{BOARD_MIN_GOAL_DIST, BotRuntime, FOOT_GOAL_HOLD_MS, HUMAN_ASSIST_DURATION_MS};
 use crate::bots::classic_modes::ClassicBotContext;
 use crate::bots::locomotion::LocalObstacle;
 use crate::bots::objectives::{BotStrategicProfile, SectorDefenseAsset};
@@ -554,6 +554,10 @@ impl BotRuntime {
                 desired_goal = Some((pos, Some(gid)));
             }
 
+            // Only ride when the trip is worth it: a bot whose goal is next to it would drive to
+            // the path end at once, sit immobilized, bail out and re-board in a loop (HQ stalls).
+            let goal_far = desired_goal
+                .is_some_and(|(g, _)| g.distance(obs.origin) >= BOARD_MIN_GOAL_DIST);
             // MG42 gunners (R4) do not get pulled away to vehicles.
             if obs.seat.is_none() && !ctx.vehicles.is_empty() && self.mg42.job_gun(slot).is_none() {
                 if let Some(rep) = find_vehicle_repair_directive(
@@ -574,13 +578,15 @@ impl BotRuntime {
                     ) {
                         desired_goal = Some((rep.stand_pos, Some(gid)));
                     }
-                } else if let Some(board) = select_vehicle_to_board(
-                    obs.origin,
-                    agent_team,
-                    agent_class,
-                    ctx.vehicles,
-                    900.0,
-                ) {
+                } else if goal_far
+                    && let Some(board) = select_vehicle_to_board(
+                        obs.origin,
+                        agent_team,
+                        agent_class,
+                        ctx.vehicles,
+                        900.0,
+                    )
+                {
                     let gid = blackboard_goal_id(&format!(
                         "veh_seat:{}:{}",
                         board.vehicle_entity, board.seat_index
@@ -592,7 +598,16 @@ impl BotRuntime {
                         GoalReservationPhase::InProgress,
                         now_u64,
                     ) {
-                        desired_goal = Some((board.approach_pos, Some(gid)));
+                        // Path to the vehicle itself: `approach_pos` is the hull point closest
+                        // to the bot, so it slides as the bot walks and re-planned the path (and
+                        // discarded any wall detour) every tactical tick. Reaching the hull puts
+                        // the bot in enter reach.
+                        let target = ctx
+                            .vehicles
+                            .iter()
+                            .find(|v| v.entity_num == board.vehicle_entity)
+                            .map_or(board.approach_pos, |v| v.move_state.origin);
+                        desired_goal = Some((target, Some(gid)));
                     }
                 }
             }
@@ -602,9 +617,7 @@ impl BotRuntime {
             let foot_goal_active = self.brains.get(&slot).is_some_and(|b| {
                 ctx.level_time_ms.saturating_sub(b.foot_goal_ms) < FOOT_GOAL_HOLD_MS
             });
-            if !foot_goal_active
-                && let Some((goal_pos, goal_id)) = desired_goal
-            {
+            if !foot_goal_active && let Some((goal_pos, goal_id)) = desired_goal {
                 let goal_moved =
                     prev_goal.is_none_or(|g| g.distance_squared(goal_pos) > 32.0 * 32.0);
                 if current_path_stale || goal_moved {

@@ -1,4 +1,5 @@
 mod brain;
+mod detour;
 mod foot;
 mod vehicle;
 
