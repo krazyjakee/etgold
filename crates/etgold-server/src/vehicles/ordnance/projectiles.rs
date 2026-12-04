@@ -126,13 +126,15 @@ pub(in crate::vehicles) enum OrdnanceKind {
     Spotter,
     SpotterShell,
     ArtilleryShell,
-    /// Tank main cannon high-velocity flat-trajectory shell (`TR_LINEAR`, explodes on impact) so
-    /// it lands where the gunner's crosshair points.
+    /// Tank main cannon high-velocity ballistic shell (`TR_GRAVITY`, explodes on impact).
     TankShell,
 }
 
-/// Muzzle speed (Quake units/sec) of a Native Tank main cannon projectile (`~190 m/s`).
-pub(in crate::vehicles) const TANK_SHELL_SPEED: f32 = 6_000.0;
+/// Muzzle speed (Quake units/sec) of a Native Tank main cannon projectile (`~200 m/s`).
+///
+/// Twice the original `3200` so the `TR_GRAVITY` arc drops a quarter as much
+/// (`0.5 * DEFAULT_GRAVITY * (range / speed)^2`): ~10u at 1000u, ~39u at 2000u, ~156u at 4000u.
+pub(in crate::vehicles) const TANK_SHELL_SPEED: f32 = 6_400.0;
 
 impl OrdnanceKind {
     /// Bounce / settling profile for bouncing bodies, `None` for impact-fused projectiles.
