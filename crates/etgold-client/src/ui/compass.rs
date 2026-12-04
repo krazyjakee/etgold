@@ -152,6 +152,7 @@ pub struct CompassCache {
     live: LiveMapView,
     icons: Vec<MapIcon>,
     scratch: MapPaintScratch,
+    expanded_scratch: MapPaintScratch,
     cvars: CompassCvarCache,
 }
 
@@ -398,6 +399,7 @@ pub fn render_compass_system(
         live,
         icons,
         scratch,
+        expanded_scratch,
         cvars: cvar_cache,
     } = &mut *cache;
     if (draw_compass || draw_expanded) && (data.is_changed() || textures.synced.is_none()) {
@@ -697,9 +699,17 @@ pub fn render_compass_system(
 
         let map_painter = painter.with_clip_rect(map_rect);
         let shape = MapShape::Rect(map_rect);
-        paint_map_background(&map_painter, shape, &proj, Some(c), textures, 0.86, scratch);
+        paint_map_background(
+            &map_painter,
+            shape,
+            &proj,
+            Some(c),
+            textures,
+            0.86,
+            expanded_scratch,
+        );
         if state.territory.is_active() {
-            scratch.paint_territory_overlay(
+            expanded_scratch.paint_territory_overlay(
                 &map_painter,
                 shape,
                 &proj,
@@ -722,7 +732,7 @@ pub fn render_compass_system(
                 label_primary_objectives: true,
                 labels: true,
             },
-            scratch,
+            expanded_scratch,
         );
         painter.line_segment(
             [map_rect.left_top(), map_rect.right_top()],

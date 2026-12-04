@@ -189,10 +189,10 @@ impl Plugin for EtUiPlugin {
                 (
                     apply_et_theme_once_system,
                     sync_egui_ui_scale_system,
-                    brand::render_branded_fallback_backdrop_system,
-                    wizard::render_first_launch_wizard_system,
+                    brand::render_branded_fallback_backdrop_system.run_if(not_in_game),
+                    wizard::render_first_launch_wizard_system.run_if(is_first_launch_wizard),
                     browser::render_main_menu_and_browser_system,
-                    hud::render_map_explorer_overlay_system,
+                    hud::render_map_explorer_overlay_system.run_if(is_offline_map_explorer_screen),
                     join_flow::render_join_flow_system,
                     limbo::render_limbo_menu_system,
                     scoreboard::render_scoreboard_and_fireteam_system,
@@ -277,6 +277,23 @@ pub fn effective_ui_scale(
     }
 }
 
+fn not_in_game(screen: Res<State<UiScreen>>) -> bool {
+    *screen.get() != UiScreen::InGame
+}
+
+fn is_first_launch_wizard(screen: Res<State<UiScreen>>) -> bool {
+    *screen.get() == UiScreen::FirstLaunchWizard
+}
+
+fn is_offline_map_explorer_screen(
+    screen: Res<State<UiScreen>>,
+    session: Option<Res<crate::bridge::ClientGameSession>>,
+    frame: Option<Res<crate::bridge::net_loop::LiveFrame>>,
+) -> bool {
+    *screen.get() == UiScreen::InGame
+        && hud::is_offline_map_explorer(session.as_deref(), frame.as_deref())
+}
+
 fn apply_et_theme_once_system(mut contexts: EguiContexts, mut initialized: Local<bool>) {
     if *initialized {
         return;
@@ -294,13 +311,20 @@ fn sync_egui_ui_scale_system(
     mut contexts: EguiContexts,
     windows: Query<&Window, With<PrimaryWindow>>,
     cvars: Option<Res<CvarStore>>,
+    mut cache: Local<Option<(Option<u64>, u32, u32)>>,
 ) {
-    let Ok(ctx) = contexts.ctx_mut() else {
-        return;
-    };
     let (w, h) = windows
         .single()
         .map_or((1920.0, 1080.0), |win| (win.width(), win.height()));
+    let cvar_gen = cvars.as_deref().map(|c| c.0.generation());
+    let key = (cvar_gen, w.to_bits(), h.to_bits());
+    if *cache == Some(key) {
+        return;
+    }
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+    *cache = Some(key);
     let cvar = cvars.as_deref().and_then(|c| c.0.get_f32("ui_scale"));
     let target = effective_ui_scale(cvar, w, h);
     if (ctx.zoom_factor() - target).abs() > 1e-4 {

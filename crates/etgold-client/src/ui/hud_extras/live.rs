@@ -15,7 +15,9 @@ use etgold_physics::{
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
-use crate::bridge::viewmodels::{player_ammo_value, player_ammo_value_for};
+use crate::bridge::viewmodels::{
+    player_ammo_value, player_ammo_value_for, resolve_landmine_supply,
+};
 use crate::input::{InputKey, KeyBindTable};
 use crate::ui::overlays::ResolvedCursorHint;
 use crate::ui::state::{HudViewModel, UiScreen};
@@ -382,7 +384,12 @@ pub(crate) fn update_hud_extras_state_system(
         {
             next.hint_text.clone_from(&hint.text);
         }
-        let landmines = TeamLandmineSupply::from_entities(&snap.entities);
+        let landmines = resolve_landmine_supply(
+            &mut hud.bypass_change_detection().feedback.landmine_supply,
+            ps.weapon,
+            snap.server_time,
+            &snap.entities,
+        );
         next.clip_fraction = clip_fraction_for(ps, gs, landmines);
     }
     if *state != *next {

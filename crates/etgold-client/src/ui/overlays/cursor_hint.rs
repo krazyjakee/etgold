@@ -117,6 +117,29 @@ pub fn cursor_hint_pulse(style: i32, now_ms: f64) -> (f32, f32) {
     (scale, alpha)
 }
 
+/// Local cursor-hint trace period (~30 Hz, matching `CROSSHAIR_SCAN_INTERVAL_MS` in
+/// `bridge/viewmodels/crosshair.rs`), avoiding 240+ FPS traces while `server_cursor_hint` is
+/// `HINT_NONE`.
+pub const CURSOR_HINT_SCAN_INTERVAL_MS: i32 = 33;
+
+/// Returns `true` when `ps_weapon` can trigger the melee backstab hint (`HINT_KNIFE`), which is
+/// the only local cursor-hint fallback that traces against dynamic entities (ladder and water
+/// hints only test static world geometry).
+#[must_use]
+pub fn cursor_hint_needs_dynamic_colliders(ps_weapon: i32) -> bool {
+    weapon_entry(ps_weapon).kind & WEAPON_TYPE_MELEE != 0
+}
+
+/// Returns `true` when the ~30 Hz local cursor-hint trace is due at `now_ms` (or after a time
+/// rollback / demo seek).
+#[must_use]
+pub const fn cursor_hint_scan_due(last_scan_ms: Option<i32>, now_ms: i32) -> bool {
+    match last_scan_ms {
+        None => true,
+        Some(last) => now_ms < last || now_ms - last >= CURSOR_HINT_SCAN_INTERVAL_MS,
+    }
+}
+
 /// Local first-person cursor hint fallback (`CG_CheckForCursorHints` in `cg_draw.c`):
 /// ladder (`SURF_LADDER` when not already climbing), knife backstab (`WEAPON_TYPE_MELEE`
 /// within `CH_KNIFE_DIST` from behind), or water (`CONTENTS_WATER`).
@@ -185,8 +208,7 @@ pub fn resolve_local_cursor_hint(
     {
         return None;
     }
-    if is_client && (weapon_entry(ps_weapon).kind & WEAPON_TYPE_MELEE != 0) && dist <= CH_KNIFE_DIST
-    {
+    if is_client && cursor_hint_needs_dynamic_colliders(ps_weapon) && dist <= CH_KNIFE_DIST {
         let (pforward, _, _) = angle_vectors(glam::Vec3::new(0.0, ps_view_yaw_deg, 0.0));
         let (eforward, _, _) = angle_vectors(glam::Vec3::new(0.0, ent.angles.y, 0.0));
         if eforward.dot(pforward) > 0.6 {
@@ -416,6 +438,30 @@ mod tests {
                 &[non_player],
                 &[collider],
             ),
+            None
+        );
+    }
+
+    #[test]
+    fn cursor_hint_melee_gating_and_30hz_throttle() {
+        assert!(cursor_hint_needs_dynamic_colliders(WeaponId::Knife.as_i32()));
+        assert!(!cursor_hint_needs_dynamic_colliders(WeaponId::Mp40.as_i32()));
+        assert!(!cursor_hint_needs_dynamic_colliders(WeaponId::Thompson.as_i32()));
+
+        assert!(cursor_hint_scan_due(None, 1000));
+        assert!(!cursor_hint_scan_due(Some(1000), 1000));
+        assert!(!cursor_hint_scan_due(Some(1000), 1032));
+        assert!(cursor_hint_scan_due(Some(1000), 1033));
+        assert!(cursor_hint_scan_due(Some(1000), 500));
+
+        // Non-melee weapons trace static geometry only (empty dynamic collider slice).
+        let view = CrosshairView {
+            origin: glam::Vec3::new(0.0, 0.0, 20.0),
+            angles_deg: glam::Vec3::ZERO,
+            third_person: false,
+        };
+        assert_eq!(
+            resolve_local_cursor_hint(view, WeaponId::Mp40.as_i32(), 0, 0.0, 50, None, &[], &[]),
             None
         );
     }

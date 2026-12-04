@@ -283,6 +283,9 @@ pub struct HudFeedback {
     pub hits: Vec<HitKind>,
     /// Pending damage taken.
     pub damage: Vec<DamageHit>,
+    /// Cached `(snap.server_time, supply)` scanned from `ET_GAMEMANAGER` while holding landmines,
+    /// shared between `bridge/viewmodels` and `hud_extras`.
+    pub landmine_supply: Option<(i32, Option<etgold_cgame::TeamLandmineSupply>)>,
 }
 
 /// Decoupled in-game HUD view-model populated by `etgold-cgame` / `etgold-net`.

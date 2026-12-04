@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
@@ -96,10 +96,81 @@ static UNIT_CIRCLE: LazyLock<[(f32, f32); CIRCLE_SEGMENTS]> = LazyLock::new(|| {
     })
 });
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MapShapeKey {
+    Circle { cx: u32, cy: u32, r: u32 },
+    Rect {
+        min_x: u32,
+        min_y: u32,
+        max_x: u32,
+        max_y: u32,
+    },
+}
+
+impl MapShapeKey {
+    fn from_shape(shape: MapShape) -> Self {
+        match shape {
+            MapShape::Circle { center, radius } => Self::Circle {
+                cx: center.x.to_bits(),
+                cy: center.y.to_bits(),
+                r: radius.to_bits(),
+            },
+            MapShape::Rect(r) => Self::Rect {
+                min_x: r.min.x.to_bits(),
+                min_y: r.min.y.to_bits(),
+                max_x: r.max.x.to_bits(),
+                max_y: r.max.y.to_bits(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BgTexKey {
+    shape: MapShapeKey,
+    tex: egui::TextureId,
+    alpha: u8,
+    center_px: [u32; 2],
+    center_world: [u32; 2],
+    scale: [u32; 2],
+    rotation: u32,
+    mins: [u32; 2],
+    maxs: [u32; 2],
+}
+
+impl BgTexKey {
+    fn new(
+        shape: MapShapeKey,
+        tex: egui::TextureId,
+        alpha: u8,
+        proj: &MapProjection,
+        coords: &MapCoords,
+    ) -> Self {
+        Self {
+            shape,
+            tex,
+            alpha,
+            center_px: [proj.center_px.x.to_bits(), proj.center_px.y.to_bits()],
+            center_world: [proj.center_world.x.to_bits(), proj.center_world.y.to_bits()],
+            scale: [proj.scale.x.to_bits(), proj.scale.y.to_bits()],
+            rotation: proj.rotation.to_bits(),
+            mins: [coords.mins.x.to_bits(), coords.mins.y.to_bits()],
+            maxs: [coords.maxs.x.to_bits(), coords.maxs.y.to_bits()],
+        }
+    }
+}
+
 /// Reusable per-view buffers for [`paint_map_background`], [`paint_map_icons`] and
 /// [`paint_territory_overlay`].
 #[derive(Debug, Default)]
 pub struct MapPaintScratch {
+    bg_outline_key: Option<MapShapeKey>,
+    bg_outline: Vec<egui::Pos2>,
+    bg_mask_key: Option<(MapShapeKey, u8)>,
+    bg_mask_mesh: Option<Arc<egui::Mesh>>,
+    bg_tex_key: Option<BgTexKey>,
+    bg_tex_mesh: Option<Arc<egui::Mesh>>,
+    bg_tex_empty: bool,
     uv_poly: Vec<(Vec2, Vec2)>,
     clipped: Vec<(Vec2, Vec2)>,
     clip_tmp: Vec<(Vec2, Vec2)>,
@@ -110,6 +181,10 @@ pub struct MapPaintScratch {
     territory_outline_run: Vec<egui::Pos2>,
     /// Spawn flag screen positions of the last [`paint_map_icons`] call.
     pub flags: Vec<(u8, Vec2)>,
+    #[cfg(test)]
+    bg_outline_rebuilds: u64,
+    #[cfg(test)]
+    bg_tex_mesh_rebuilds: u64,
 }
 
 /// Dense lookup ceiling for region indices in [`paint_territory_overlay`] (matches cgame's
@@ -276,9 +351,60 @@ pub fn team_color(team: CgTeam) -> egui::Color32 {
     }
 }
 
+/// Writes the outline vertices of `shape` into `out` without reallocating when capacity suffices.
+fn write_shape_polygon(shape: MapShape, out: &mut Vec<egui::Pos2>) {
+    out.clear();
+    match shape {
+        MapShape::Circle { center, radius } => {
+            out.reserve(CIRCLE_SEGMENTS);
+            out.extend(
+                UNIT_CIRCLE
+                    .iter()
+                    .map(|&(c, s)| center + egui::vec2(c, s) * radius),
+            );
+        }
+        MapShape::Rect(r) => {
+            out.extend_from_slice(&[
+                r.left_top(),
+                r.right_top(),
+                r.right_bottom(),
+                r.left_bottom(),
+            ]);
+        }
+    }
+}
+
+/// Populates a triangle-fan `egui::Mesh` inside `slot`, reusing its vertex/index buffers in place
+/// via `Arc::get_mut` when the previous frame's shape has been dropped.
+fn write_fan_mesh(
+    slot: &mut Option<Arc<egui::Mesh>>,
+    texture_id: egui::TextureId,
+    count: usize,
+    fill_vertices: impl FnOnce(&mut Vec<egui::epaint::Vertex>),
+) {
+    let mesh = match slot.as_mut().and_then(Arc::get_mut) {
+        Some(existing) => {
+            existing.texture_id = texture_id;
+            existing.vertices.clear();
+            existing.indices.clear();
+            existing
+        }
+        None => {
+            *slot = Some(Arc::new(egui::Mesh::with_texture(texture_id)));
+            Arc::get_mut(slot.as_mut().expect("mesh just inserted")).expect("unique arc")
+        }
+    };
+    mesh.vertices.reserve(count);
+    mesh.indices.reserve(count.saturating_sub(2) * 3);
+    fill_vertices(&mut mesh.vertices);
+    for i in 1..(mesh.vertices.len() as u32).saturating_sub(1) {
+        mesh.add_triangle(0, i, i + 1);
+    }
+}
+
 /// Draws the map background: black mask, the `_cc` image clipped to its own extent, or a
-/// procedural grid when the levelshot / mapcoords are missing. `scratch` holds the UV polygon and
-/// clip buffers.
+/// procedural grid when the levelshot / mapcoords are missing. `scratch` caches the 64-vertex
+/// circle outline, mask mesh and levelshot mesh across frames.
 pub fn paint_map_background(
     painter: &egui::Painter,
     shape: MapShape,
@@ -289,44 +415,78 @@ pub fn paint_map_background(
     scratch: &mut MapPaintScratch,
 ) {
     let a = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
-    let poly = shape.polygon();
-    let textured = textures.levelshot.zip(coords);
-    if let Some((_, coords)) = textured {
-        scratch.uv_poly.clear();
-        scratch.uv_poly.extend(
-            poly.iter()
-                .map(|p| (vec(*p), coords.world_to_norm(proj.screen_to_world(vec(*p))))),
-        );
+    let shape_key = MapShapeKey::from_shape(shape);
+    if scratch.bg_outline_key != Some(shape_key) {
+        write_shape_polygon(shape, &mut scratch.bg_outline);
+        scratch.bg_outline_key = Some(shape_key);
+        #[cfg(test)]
+        {
+            scratch.bg_outline_rebuilds += 1;
+        }
     }
-    // The mask shape takes ownership of the outline (no clone needed).
-    painter.add(egui::Shape::convex_polygon(
-        poly,
-        egui::Color32::from_rgba_unmultiplied(0x10, 0x14, 0x0f, a),
-        egui::Stroke::NONE,
-    ));
-    if let Some((tex, _)) = textured {
-        clip_to_unit_uv_into(
-            &scratch.uv_poly,
-            &mut scratch.clipped,
-            &mut scratch.clip_tmp,
+    let mask_key = (shape_key, a);
+    if scratch.bg_mask_key != Some(mask_key) {
+        let mask_color = egui::Color32::from_rgba_unmultiplied(0x10, 0x14, 0x0f, a);
+        let outline = &scratch.bg_outline;
+        write_fan_mesh(
+            &mut scratch.bg_mask_mesh,
+            egui::TextureId::default(),
+            outline.len(),
+            |verts| {
+                verts.extend(outline.iter().map(|&p| egui::epaint::Vertex {
+                    pos: p,
+                    uv: egui::epaint::WHITE_UV,
+                    color: mask_color,
+                }));
+            },
         );
-        let clipped = &scratch.clipped;
-        if clipped.len() >= 3 {
-            let mut mesh = egui::Mesh::with_texture(tex);
-            mesh.vertices.reserve(clipped.len());
-            mesh.indices.reserve((clipped.len() - 2) * 3);
-            let tint = egui::Color32::from_white_alpha(a);
-            for (p, uv) in clipped {
-                mesh.vertices.push(egui::epaint::Vertex {
-                    pos: pos(*p),
-                    uv: egui::pos2(uv.x, uv.y),
-                    color: tint,
+        scratch.bg_mask_key = Some(mask_key);
+    }
+    if let Some(mask) = scratch.bg_mask_mesh.as_ref()
+        && !mask.vertices.is_empty()
+    {
+        painter.add(egui::Shape::mesh(Arc::clone(mask)));
+    }
+
+    if let Some((tex, coords)) = textures.levelshot.zip(coords) {
+        let tex_key = BgTexKey::new(shape_key, tex, a, proj, coords);
+        if scratch.bg_tex_key != Some(tex_key) {
+            scratch.uv_poly.clear();
+            scratch.uv_poly.extend(
+                scratch
+                    .bg_outline
+                    .iter()
+                    .map(|p| (vec(*p), coords.world_to_norm(proj.screen_to_world(vec(*p))))),
+            );
+            clip_to_unit_uv_into(
+                &scratch.uv_poly,
+                &mut scratch.clipped,
+                &mut scratch.clip_tmp,
+            );
+            let clipped = &scratch.clipped;
+            if clipped.len() >= 3 {
+                let tint = egui::Color32::from_white_alpha(a);
+                write_fan_mesh(&mut scratch.bg_tex_mesh, tex, clipped.len(), |verts| {
+                    verts.extend(clipped.iter().map(|&(p, uv)| egui::epaint::Vertex {
+                        pos: pos(p),
+                        uv: egui::pos2(uv.x, uv.y),
+                        color: tint,
+                    }));
                 });
+                scratch.bg_tex_empty = false;
+            } else {
+                scratch.bg_tex_empty = true;
             }
-            for i in 1..(clipped.len() as u32 - 1) {
-                mesh.add_triangle(0, i, i + 1);
+            scratch.bg_tex_key = Some(tex_key);
+            #[cfg(test)]
+            {
+                scratch.bg_tex_mesh_rebuilds += 1;
             }
-            painter.add(egui::Shape::mesh(mesh));
+        }
+        if !scratch.bg_tex_empty
+            && let Some(mesh) = scratch.bg_tex_mesh.as_ref()
+        {
+            painter.add(egui::Shape::mesh(Arc::clone(mesh)));
         }
         return;
     }
@@ -1885,5 +2045,62 @@ mod clip_tests {
         }
         assert!(scratch.territory_region_slots.len() <= MAX_TERRITORY_INDEX_SLOTS);
         assert!(scratch.territory_clipped.capacity() >= 3);
+    }
+
+    #[test]
+    fn compass_circle_outline_and_mesh_cache_reuse_across_frames() {
+        let ctx = egui::Context::default();
+        let shape = compass_shapes()[0];
+        let coords = MapCoords::from_worldspawn(Some("-4096 4096"), Some("4096 -4096")).unwrap();
+        let proj0 = compass_projection(shape, Vec2::ZERO, 0.0);
+        let proj1 = compass_projection(shape, Vec2::ZERO, 45.0);
+        let textures = MapTextures {
+            levelshot: Some(egui::TextureId::Managed(7)),
+            ..Default::default()
+        };
+        let mut scratch = MapPaintScratch::default();
+
+        let mut paint = |proj: &MapProjection, s: MapShape| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let painter = ui.ctx().layer_painter(egui::LayerId::background());
+                paint_map_background(
+                    &painter,
+                    s,
+                    proj,
+                    Some(&coords),
+                    &textures,
+                    1.0,
+                    &mut scratch,
+                );
+            });
+            output.textures_delta.clear();
+            output.shapes.len()
+        };
+
+        // Frame 1 builds the 64-vertex circle outline and levelshot mesh once.
+        assert_eq!(paint(&proj0, shape), 2);
+        assert_eq!(scratch.bg_outline_rebuilds, 1);
+        assert_eq!(scratch.bg_tex_mesh_rebuilds, 1);
+        assert_eq!(scratch.bg_outline.len(), CIRCLE_SEGMENTS);
+
+        // Frame 2 with identical pose reuses both cached meshes without rebuilding.
+        assert_eq!(paint(&proj0, shape), 2);
+        assert_eq!(scratch.bg_outline_rebuilds, 1);
+        assert_eq!(scratch.bg_tex_mesh_rebuilds, 1);
+
+        // Frame 3 rotating the compass keeps the 64-vertex circle outline cached and only updates
+        // the textured mesh in place.
+        assert_eq!(paint(&proj1, shape), 2);
+        assert_eq!(scratch.bg_outline_rebuilds, 1);
+        assert_eq!(scratch.bg_tex_mesh_rebuilds, 2);
+
+        // Frame 4 changing radius invalidates both outline and mesh caches.
+        let bigger = MapShape::Circle {
+            center: shape.center(),
+            radius: COMPASS_R + 10.0,
+        };
+        assert_eq!(paint(&proj1, bigger), 2);
+        assert_eq!(scratch.bg_outline_rebuilds, 2);
+        assert_eq!(scratch.bg_tex_mesh_rebuilds, 3);
     }
 }

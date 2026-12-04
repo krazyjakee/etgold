@@ -20,8 +20,8 @@ use crate::ui::theme::{HUD_BG, HUD_BORDER};
 use crate::ui::vfs_assets::{UiVfsImages, ensure_ui_image};
 
 use super::cursor_hint::{
-    CursorHintInput, CursorHintResolver, ResolvedCursorHint, cursor_hint_pulse,
-    resolve_local_cursor_hint,
+    CursorHintInput, CursorHintResolver, ResolvedCursorHint, cursor_hint_needs_dynamic_colliders,
+    cursor_hint_pulse, cursor_hint_scan_due, resolve_local_cursor_hint,
 };
 use super::scope_material::ScopeReticleMaterial;
 use super::{
@@ -239,6 +239,43 @@ pub(super) fn ps_view(session: &ClientGameSession) -> Option<PsView> {
     })
 }
 
+/// Generation-keyed cvar cache and ~30 Hz local cursor-hint trace cache for
+/// [`resolve_cursor_hint_system`].
+#[derive(Default)]
+struct CursorHintScanCache {
+    cvar_gen: Option<u64>,
+    hints_enabled: bool,
+    fade_ms: i32,
+    hint_alpha: f32,
+    last_scan_ms: Option<i32>,
+    last_client_num: Option<i32>,
+    last_weapon: Option<i32>,
+    last_fallback: Option<(i32, i32)>,
+}
+
+impl CursorHintScanCache {
+    fn refresh_cvars(&mut self, reg: &etgold_cvar::CvarRegistry) {
+        let generation = reg.generation();
+        if self.cvar_gen == Some(generation) {
+            return;
+        }
+        self.cvar_gen = Some(generation);
+        self.hints_enabled = reg.get_i32("cg_cursorHints").unwrap_or(1) != 0;
+        self.fade_ms = reg.get_i32("cg_cursorHintsFade").unwrap_or(50).max(0);
+        self.hint_alpha = reg
+            .get_f32("cg_cursorHintsAlpha")
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
+    }
+
+    fn reset_scan(&mut self) {
+        self.last_scan_ms = None;
+        self.last_client_num = None;
+        self.last_weapon = None;
+        self.last_fallback = None;
+    }
+}
+
 /// Resolves cursor hint type, progress, text, and fade lifetime once per frame into
 /// [`ResolvedCursorHint`] for `cursorhints`, `cursorhintsbar`, and `cursorhintstext`.
 #[allow(clippy::too_many_arguments)]
@@ -249,16 +286,14 @@ pub(super) fn resolve_cursor_hint_system(
     session: Option<Res<ClientGameSession>>,
     mut resolver: Local<CursorHintResolver>,
     mut colliders: Local<Vec<DynamicEntityCollider>>,
+    mut scan_cache: Local<CursorHintScanCache>,
     mut resolved: ResMut<ResolvedCursorHint>,
 ) {
     let in_game = screen.is_none_or(|s| *s.get() == UiScreen::InGame);
-    let reg = &cvars.0;
-    let hints_enabled = reg.get_i32("cg_cursorHints").unwrap_or(1) != 0;
-    let fade_ms = reg.get_i32("cg_cursorHintsFade").unwrap_or(50).max(0);
-    let hint_alpha = reg
-        .get_f32("cg_cursorHintsAlpha")
-        .unwrap_or(1.0)
-        .clamp(0.0, 1.0);
+    scan_cache.refresh_cvars(&cvars.0);
+    let hints_enabled = scan_cache.hints_enabled;
+    let fade_ms = scan_cache.fade_ms;
+    let hint_alpha = scan_cache.hint_alpha;
 
     let next = if let Some(frame) = frame.as_deref().filter(|f| f.active && in_game)
         && let Some(session) = session.as_deref()
@@ -272,26 +307,46 @@ pub(super) fn resolve_cursor_hint_system(
             if hints_enabled && team != TEAM_SPECTATOR && ps.server_cursor_hint == HINT_NONE {
                 let view = crosshair_view_from_render(&frame.output.render, pred);
                 if view.third_person {
+                    scan_cache.reset_scan();
                     None
                 } else {
-                    let entities = session.cgame.interpolated_entities();
-                    session.cgame.interpolator.build_dynamic_colliders_into(
-                        entities,
-                        ps.client_num,
-                        &mut colliders,
-                    );
-                    resolve_local_cursor_hint(
-                        view,
-                        ps.weapon,
-                        ps.pm_flags,
-                        ps.viewangles.y,
-                        fade_ms,
-                        session.link.clipmap.as_deref(),
-                        entities,
-                        &colliders,
-                    )
+                    let context_changed = scan_cache.last_client_num != Some(ps.client_num)
+                        || scan_cache.last_weapon != Some(ps.weapon);
+                    if context_changed
+                        || cursor_hint_scan_due(scan_cache.last_scan_ms, frame.cg_time_ms)
+                    {
+                        scan_cache.last_scan_ms = Some(frame.cg_time_ms);
+                        scan_cache.last_client_num = Some(ps.client_num);
+                        scan_cache.last_weapon = Some(ps.weapon);
+                        // Ladder and water hints only trace static world geometry; skip rebuilding
+                        // dynamic entity colliders unless holding a melee weapon.
+                        let (entities, active_colliders) =
+                            if cursor_hint_needs_dynamic_colliders(ps.weapon) {
+                                let entities = session.cgame.interpolated_entities();
+                                session.cgame.interpolator.build_dynamic_colliders_into(
+                                    entities,
+                                    ps.client_num,
+                                    &mut colliders,
+                                );
+                                (entities, colliders.as_slice())
+                            } else {
+                                (&[][..], &[][..])
+                            };
+                        scan_cache.last_fallback = resolve_local_cursor_hint(
+                            view,
+                            ps.weapon,
+                            ps.pm_flags,
+                            ps.viewangles.y,
+                            fade_ms,
+                            session.link.clipmap.as_deref(),
+                            entities,
+                            active_colliders,
+                        );
+                    }
+                    scan_cache.last_fallback
                 }
             } else {
+                scan_cache.reset_scan();
                 None
             };
         resolver.update(&CursorHintInput {
@@ -308,6 +363,7 @@ pub(super) fn resolve_cursor_hint_system(
             local_fallback,
         })
     } else {
+        scan_cache.reset_scan();
         resolver.update(&CursorHintInput {
             active: false,
             now_ms: 0.0,
