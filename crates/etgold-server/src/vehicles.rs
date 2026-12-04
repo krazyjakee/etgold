@@ -5,6 +5,8 @@ mod defs;
 /// Player hit volumes, hit regions and infantry antilag for hitscan.
 mod hitbox;
 mod host;
+/// Crosshair `identifyClient` / `identifyClientHealth` (#173).
+mod identify;
 /// Mountable `misc_mg42` emplacements (S3); lives in `src/mg42.rs`.
 #[path = "mg42.rs"]
 pub mod mg42;

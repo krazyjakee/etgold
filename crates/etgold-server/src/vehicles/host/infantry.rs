@@ -377,6 +377,7 @@ impl NativeVehicleGameHost {
             p.prev_activate_down = activate_down;
             p.last_raw_cmd_angles = cmd.angles;
         }
+        self.update_identify_client(client_num, cmd.ident_client);
 
         if let Some(p) = self.players.get_mut(&client_num)
             && p.spectator
