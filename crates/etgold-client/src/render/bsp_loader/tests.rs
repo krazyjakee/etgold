@@ -3029,7 +3029,10 @@ fn static_bsp_and_inline_meshes_use_render_world_while_deforming_retain_main_wor
         .find(|b| b.shader_idx == 1)
         .expect("deforming world batch");
     assert!(static_world.deform.is_none());
-    assert_eq!(static_world.mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
+    assert_eq!(
+        static_world.mesh.asset_usage,
+        RenderAssetUsages::RENDER_WORLD
+    );
     assert!(deform_world.deform.is_some());
     assert_eq!(
         deform_world.mesh.asset_usage,
@@ -3052,7 +3055,10 @@ fn static_bsp_and_inline_meshes_use_render_world_while_deforming_retain_main_wor
         .find(|p| !p.shadow_only && p.shader_idx == 1)
         .expect("deforming inline part");
     assert!(static_inline.deform.is_none());
-    assert_eq!(static_inline.mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
+    assert_eq!(
+        static_inline.mesh.asset_usage,
+        RenderAssetUsages::RENDER_WORLD
+    );
     assert!(deform_inline.deform.is_some());
     assert_eq!(
         deform_inline.mesh.asset_usage,

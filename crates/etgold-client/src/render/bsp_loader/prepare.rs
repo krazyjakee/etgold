@@ -1232,53 +1232,54 @@ fn decode_map_textures(
     let base_images = &*images;
     let mut sky_farbox = None;
 
-    let run_texture_worker = |local_tex: &mut TextureCache,
-                              local_img: &mut StagedImages,
-                              local_glass: &mut Vec<(usize, AssetId<Image>)>| {
-        loop {
-            let idx = next_group.fetch_add(1, Ordering::Relaxed);
-            if idx >= group_count {
-                break;
-            }
-            let group = group_slots[idx]
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            let Some(items) = group else {
-                continue;
-            };
-            for item in items {
-                match item {
-                    TextureWorkItem::MapShader {
-                        shader_idx,
-                        has_lightmap,
-                    } => {
-                        if let Some(glass) =
-                            src.load_map_shader(shader_idx, has_lightmap, local_tex, local_img)
-                        {
-                            local_glass.push(glass);
+    let run_texture_worker =
+        |local_tex: &mut TextureCache,
+         local_img: &mut StagedImages,
+         local_glass: &mut Vec<(usize, AssetId<Image>)>| {
+            loop {
+                let idx = next_group.fetch_add(1, Ordering::Relaxed);
+                if idx >= group_count {
+                    break;
+                }
+                let group = group_slots[idx]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                let Some(items) = group else {
+                    continue;
+                };
+                for item in items {
+                    match item {
+                        TextureWorkItem::MapShader {
+                            shader_idx,
+                            has_lightmap,
+                        } => {
+                            if let Some(glass) =
+                                src.load_map_shader(shader_idx, has_lightmap, local_tex, local_img)
+                            {
+                                local_glass.push(glass);
+                            }
                         }
-                    }
-                    TextureWorkItem::ModelShader(name) => {
-                        src.load_model_shader(&name, local_tex, local_img);
-                    }
-                    TextureWorkItem::RemapShader {
-                        shader,
-                        has_lightmap,
-                        is_model,
-                    } => {
-                        src.load_remap_shader(
-                            &shader,
+                        TextureWorkItem::ModelShader(name) => {
+                            src.load_model_shader(&name, local_tex, local_img);
+                        }
+                        TextureWorkItem::RemapShader {
+                            shader,
                             has_lightmap,
                             is_model,
-                            local_tex,
-                            local_img,
-                        );
+                        } => {
+                            src.load_remap_shader(
+                                &shader,
+                                has_lightmap,
+                                is_model,
+                                local_tex,
+                                local_img,
+                            );
+                        }
                     }
                 }
             }
-        }
-    };
+        };
     let run_texture_worker_ref = &run_texture_worker;
     let shards: Vec<(TextureCache, StagedImages, Vec<(usize, AssetId<Image>)>)> =
         std::thread::scope(|scope| {
