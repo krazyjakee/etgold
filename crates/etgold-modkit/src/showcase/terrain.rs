@@ -796,7 +796,7 @@ pub(super) fn gully_weight(x: f32, y: f32) -> f32 {
         let perp = dir.perp();
         let rel = p - g.a;
         let s = rel.dot(dir);
-        if s < -g.width || s > len + g.width {
+        if !(-g.width..=len + g.width).contains(&s) {
             continue;
         }
         let t = (s / len).clamp(0.0, 1.0);

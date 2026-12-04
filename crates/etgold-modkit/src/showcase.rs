@@ -255,10 +255,9 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
     }
     compiled.extra_files.extend(prop_glbs);
     compiled.extra_files.extend(splats);
-    compiled.extra_files.push((
-        GRASS_MAP_PATH.to_owned(),
-        textures::build_grass_map(t),
-    ));
+    compiled
+        .extra_files
+        .push((GRASS_MAP_PATH.to_owned(), textures::build_grass_map(t)));
     compiled.extra_files.push((
         COMMAND_MAP_PATH.to_owned(),
         textures::build_command_map(t, &scattered),
@@ -293,8 +292,7 @@ fn iron_valley_grass_layers(pack_dir: Option<&Path>) -> Result<Vec<EgwGrassLayer
     let (origin, text) = match &override_path {
         Some(path) => (
             path.display().to_string(),
-            std::fs::read_to_string(path)
-                .map_err(|e| format!("read {}: {e}", path.display()))?,
+            std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?,
         ),
         None => (
             "maps/iron_valley/grass.toml".to_owned(),

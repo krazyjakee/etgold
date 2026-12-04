@@ -2367,7 +2367,7 @@ fn validate_grass_layer(idx: usize, layer: &EgwGrassLayer) -> Result<(), EgwErro
     }
     let base = Indexed("grass_layers", idx);
     validate_vfs_path(Field(base, "texture_path"), &layer.texture_path)?;
-    if !layer.density.is_finite() || layer.density < 0.0 || layer.density > 64.0 {
+    if !layer.density.is_finite() || !(0.0..=64.0).contains(&layer.density) {
         return Err(EgwError::OutOfBounds(format!(
             "grass_layers[{idx}].density must be finite in [0, 64], got {}",
             layer.density

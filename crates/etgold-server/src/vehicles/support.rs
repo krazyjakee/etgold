@@ -535,6 +535,7 @@ impl NativeVehicleGameHost {
 
     /// Spawn a falling `WP_ARTY` missile (`TR_LINEAR` over [`ARTILLERY_FALL_MS`]) from open sky
     /// down onto `hit` and raise `EV_MISSILE_FALLING` for its incoming whistle and ballistic arc.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn spawn_falling_arty_shell(
         &mut self,
         spec: OrdnanceSpec,
@@ -682,7 +683,8 @@ impl NativeVehicleGameHost {
         }
         // HQ confirm voice-over + spatial jet flyby sound (`GAMESOUND_WPN_AIRSTRIKE_PLANE`).
         self.send_hq_support_voice(owner, EV_AIRSTRIKEMESSAGE, 2, now);
-        let plane_snd = temp_event_state(0, marker, EV_GENERAL_SOUND, GAMESOUND_WPN_AIRSTRIKE_PLANE);
+        let plane_snd =
+            temp_event_state(0, marker, EV_GENERAL_SOUND, GAMESOUND_WPN_AIRSTRIKE_PLANE);
         let _ = self.ordnance.spawn_temp_event(plane_snd, now);
         self.ordnance
             .notify(owner, "cpm \"Airstrike inbound!\"".to_owned());

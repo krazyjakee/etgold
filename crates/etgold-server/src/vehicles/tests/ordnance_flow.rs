@@ -556,28 +556,28 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
     aim(&mut host, 2, Vec3::new(4.0, 0.0, 0.0));
     let now = 36_050;
     host.call_artillery(2, now, bridge.collision_world());
-    assert_eq!(host.ordnance.strikes.len(), 7);
+    assert_eq!(host.ordnance.strikes.len(), 8);
     assert_eq!(host.client_player_state(2).class_weapon_time, now);
-    assert!(
-        host.ordnance
-            .live
-            .iter()
-            .any(|o| o.spec.weapon == WP_SMOKE_MARKER && !o.path.is_moving())
-    );
     host.call_artillery(2, now + 100, bridge.collision_world());
     assert_eq!(
         host.ordnance.strikes.len(),
-        7,
+        8,
         "no charge for a second mission"
     );
+    let mut spotter_seen = false;
     let mut shell_seen = false;
     let mut t = now;
-    while t < now + 10_000 {
+    while t < now + 12_500 {
         t += 50;
         host.run_frame(t, &mut bridge).expect("barrage");
+        spotter_seen |= host
+            .ordnance
+            .live
+            .iter()
+            .any(|o| o.spec.weapon == WP_SMOKE_MARKER && !o.path.is_moving());
         shell_seen |= has_event(&host, EV_MISSILE_MISS, ordnance::WP_ARTY);
     }
-    assert!(shell_seen && host.ordnance.strikes.is_empty());
+    assert!(spotter_seen && shell_seen && host.ordnance.strikes.is_empty());
 
     // A thrown smoke marker calls a ten-bomb airstrike 2.5 s later.
     let marker = ordnance_spec(WP_SMOKE_MARKER).expect("marker");

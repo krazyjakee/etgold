@@ -1748,8 +1748,7 @@ impl NativeVehicleGameHost {
                 parts.next().and_then(|s| s.parse::<f32>().ok()),
                 parts.next().and_then(|s| s.parse::<f32>().ok()),
                 parts.next().and_then(|s| s.parse::<f32>().ok()),
-            )
-        {
+            ) {
             Some((Vec3::new(x, y, z), yaw, is_rally))
         } else {
             None
@@ -4050,9 +4049,7 @@ impl GameHost for NativeVehicleGameHost {
                 OrdnanceKind::Landmine if o.triggered => crate::bots::HazardKind::TriggeredLandmine,
                 _ => continue,
             };
-            let fuse_remaining_ms = o
-                .fuse_at_ms
-                .map(|f| f.saturating_sub(now).max(0) as u32);
+            let fuse_remaining_ms = o.fuse_at_ms.map(|f| f.saturating_sub(now).max(0) as u32);
             out.push(crate::bots::WorldHazard {
                 kind,
                 origin: o.origin,

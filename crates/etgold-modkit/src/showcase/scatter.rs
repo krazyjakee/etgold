@@ -101,7 +101,7 @@ impl Ctx<'_> {
             return false;
         }
         let z = self.t.height.sample(p.x, p.y);
-        if z < RIVER_WATER_Z - 6.0 || z > RIVER_WATER_Z + 125.0 {
+        if !(RIVER_WATER_Z - 6.0..=RIVER_WATER_Z + 125.0).contains(&z) {
             return false;
         }
         if self.t.height.normal(p.x, p.y).z < 0.40 {
@@ -531,7 +531,7 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
                 let base_p = Vec2::new(rx + side * bank_off, y_r + (unit(h ^ 0x44) - 0.5) * 80.0);
                 let clump_n = 3 + (h % 3) as usize;
                 for k in 0..clump_n {
-                    let hk = hash_u32(h ^ (k as u32).wrapping_mul(0x45d9_f3b));
+                    let hk = hash_u32(h ^ (k as u32).wrapping_mul(0x045d_9f3b));
                     let q =
                         base_p + Vec2::new((unit(hk) - 0.5) * 75.0, (unit(hk ^ 9) - 0.5) * 100.0);
                     if ctx.clear_bank(q, 20.0) {

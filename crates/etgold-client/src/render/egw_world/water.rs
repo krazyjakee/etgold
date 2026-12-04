@@ -592,7 +592,7 @@ pub fn upgrade_egw_water_brush_entities_system(
             .entity(entity)
             .insert((EgwWaterSurface, NotShadowCaster));
         if let Some(mats) = q3_materials.as_deref_mut()
-            && let Some(mat) = mats.get_mut(&mat_handle.0)
+            && let Some(mut mat) = mats.get_mut(&mat_handle.0)
         {
             mat.base.alpha_mode = AlphaMode::Blend;
             mat.base.double_sided = true;
