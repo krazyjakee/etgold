@@ -397,7 +397,9 @@ mod tests {
         let end = format!("const EGW_COARSE_RAMP_END: f32 = {EGW_TERRAIN_COARSE_RAMP_END:.1};");
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains(&start), "{start}");
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains(&end), "{end}");
-        assert!(EGW_TERRAIN_COARSE_RAMP_START < EGW_TERRAIN_COARSE_RAMP_END);
+        const {
+            const { assert!(EGW_TERRAIN_COARSE_RAMP_START < EGW_TERRAIN_COARSE_RAMP_END) };
+        }
     }
 
     #[test]
