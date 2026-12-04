@@ -1,7 +1,7 @@
 //! Player and corpse `.char` selection (`CG_CharacterForClientinfo`, Covert Ops disguises).
 
 use etgold_cgame::bg_public::{PW_OPS_CLASS_1, PW_OPS_DISGUISED};
-use etgold_cgame::{Team as CgTeam, WeaponId};
+use etgold_cgame::{CGameModule, Team as CgTeam, WeaponId};
 
 use super::ET_CORPSE;
 use super::ET_PLAYER;
@@ -17,10 +17,12 @@ use crate::render::CharacterAnimState;
 use crate::render::characters::LeanInput;
 use bevy::prelude::*;
 use etgold_cgame::PlayerInfo;
+use etgold_cgame::vehicles::interpolated_vehicle_move_with_registry;
 use etgold_net::ENTITYNUM_NONE;
 use etgold_net::TrajectoryType;
 use etgold_physics::PERS_TEAM;
 use etgold_physics::STAT_PLAYER_CLASS;
+use etgold_physics::SeatRole;
 use std::borrow::Cow;
 
 /// Stock `.char` files ([`etgold_models::character_file`]) as static strings, indexed
@@ -212,6 +214,47 @@ pub(super) fn character_visual<'a>(
     })
 }
 
+/// Resolve `(seated, hide_personal_weapon, locked_body_yaw)` for a player riding a Native vehicle.
+fn resolve_vehicle_seat_anim(
+    session: &ClientGameSession,
+    binding: Option<etgold_net::PlayerVehicleSeat>,
+    predicted_local: bool,
+) -> (bool, bool, Option<f32>) {
+    if predicted_local && let Some(local) = session.cgame.prediction.seated_vehicle() {
+        let seat = local.spec.seats.get(usize::from(local.seat_index));
+        let hide_weapon = seat.is_none_or(|s| !s.can_fire_personal_weapon);
+        let lock_body = seat.is_some_and(|s| {
+            s.role == SeatRole::Driver || (!s.can_fire_personal_weapon && !s.attached_to_turret)
+        });
+        let body_yaw = lock_body.then_some(local.state.hull_angles.y);
+        return (true, hide_weapon, body_yaw);
+    }
+    let Some(binding) = binding else {
+        return (false, false, None);
+    };
+    let interp = session.cgame.interpolated_entities();
+    let vehicle_ent = match interp.binary_search_by_key(&binding.vehicle_entity_num, |e| e.number) {
+        Ok(idx) => interp.get(idx),
+        Err(_) => interp.iter().find(|e| e.number == binding.vehicle_entity_num),
+    };
+    let registry = &session.cgame.state.vehicle_defs;
+    let Some((def_id, vehicle_move)) =
+        vehicle_ent.and_then(|ent| interpolated_vehicle_move_with_registry(ent, registry))
+    else {
+        return (true, false, None);
+    };
+    let Some(spec) = registry.get_spec(def_id) else {
+        return (true, false, None);
+    };
+    let seat = spec.seats.get(usize::from(binding.seat_index));
+    let hide_weapon = seat.is_some_and(|s| !s.can_fire_personal_weapon);
+    let lock_body = seat.is_some_and(|s| {
+        s.role == SeatRole::Driver || (!s.can_fire_personal_weapon && !s.attached_to_turret)
+    });
+    let body_yaw = lock_body.then_some(vehicle_move.hull_angles.y);
+    (true, hide_weapon, body_yaw)
+}
+
 /// Feeds a character rig its networked animation state, or the predicted playerstate for the
 /// view body (`BG_PlayerStateToEntityState`).
 pub(super) fn update_character_anim(
@@ -242,9 +285,23 @@ pub(super) fn update_character_anim(
             ps.velocity,
         );
         anim.set_on_ground(Some(ps.ground_entity_num != ENTITYNUM_NONE));
-        anim.vehicle_seated = etgold_net::decode_player_vehicle_seat(ps).is_some();
+        let (seated, hide_weapon, body_yaw) = resolve_vehicle_seat_anim(
+            view.session,
+            etgold_net::decode_player_vehicle_seat(ps),
+            true,
+        );
+        anim.vehicle_seated = seated;
+        anim.vehicle_hide_weapon = hide_weapon;
+        anim.vehicle_body_yaw = body_yaw;
     } else if let Some(ent) = e.ent {
-        anim.vehicle_seated = etgold_net::decode_entity_vehicle_seat(&ent.state).is_some();
+        let (seated, hide_weapon, body_yaw) = resolve_vehicle_seat_anim(
+            view.session,
+            etgold_net::decode_entity_vehicle_seat(&ent.state),
+            false,
+        );
+        anim.vehicle_seated = seated;
+        anim.vehicle_hide_weapon = hide_weapon;
+        anim.vehicle_body_yaw = body_yaw;
         // When `next_snap` is temporarily absent for a `TR_INTERPOLATE` player, `ent.velocity`
         // drops to zero; fall back to the server's `pos.trDelta` velocity so travel lean and
         // locomotion speed do not snap to zero on a late snapshot.
