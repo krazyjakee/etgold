@@ -10,17 +10,22 @@
 //! - 9 strategic territories (2 HQs + 7 contested sectors) in a 16-edge tactical graph, capture
 //!   points, 64 spawns per team at each HQ plus neutral forward spawn clusters in every sector.
 //! - 6 tank and 6 transport-truck `vehicle_spawn` pads.
-//! - Original procedural `.glb` props: 3 tree species (5 variants), 2 bushes, 3 rocks (each with
-//!   an LOD1), enterable houses / cottages / farmhouses / barns / warehouses / churches with
-//!   doorways, windows, floors, stairs and pitched roofs, bunkers, watchtowers, sandbag walls.
+//! - Procedural `.glb` props dressed in stock W:ET textures (#138): 5 leaf-card trees, 2 bushes,
+//!   3 rocks (each with an LOD1), enterable houses / cottages / farmhouses / barns / warehouses /
+//!   churches with doorways, windows, floors, stairs and pitched roofs, bunkers, watchtowers.
 //!   Solid parts carry `col_*` collision nodes compiled to brushes (#84).
-//! - Seamless procedural terrain layer textures, per-tile RGBA splat maps and a hill-shaded
-//!   command map.
+//! - Stock `.md3` / `.mdc` set dressing (sandbags, dragon's teeth, supply stands, wire, PaK 75,
+//!   radar, debris, barrels, spools, lorry wrecks) with compile-time hull collision.
+//! - Stock temperate terrain layers blended by original per-tile RGBA splat maps, textured world
+//!   brushes (`.egwsurf`), the `sd_batterysky` sky and a hill-shaded command map.
 //!
-//! Zero copyrighted W:ET assets are referenced or bundled.
+//! ETGold clients always mount `pak0.pk3`: stock assets are referenced by VFS path only, never
+//! copied into the pack, and the build never reads them (see `showcase/stock.rs`).
 
+mod dressing;
 mod props;
 mod scatter;
+mod stock;
 mod terrain;
 mod textures;
 
@@ -58,7 +63,24 @@ pub const IRON_VALLEY_MIN_Z: f32 = -512.0;
 pub const IRON_VALLEY_MAX_Z: f32 = 3_584.0;
 
 const COMMAND_MAP_PATH: &str = "levelshots/iron_valley_cc.tga";
-const COVER_SHADER: &str = "textures/common/col_concrete";
+/// Stock surfaces of the world brushes `(top / bottom, sides)` (#138).
+const BRIDGE_DECK: (&str, &str) = (
+    "textures/assault_rock/concrete_m02",
+    "textures/castle_wall/castle_c17",
+);
+const BRIDGE_STONE: (&str, &str) = (
+    "textures/castle_wall/castle_c17",
+    "textures/castle_wall/castle_c17",
+);
+const FIELD_WALL: (&str, &str) = ("textures/town_wall/town_c38a", "textures/town_wall/town_c38a");
+const REVETMENT: (&str, &str) = (
+    "textures/miltary_wall/concrete_m01",
+    "textures/miltary_wall/concrete_m01",
+);
+const PLATFORM: (&str, &str) = (
+    "textures/miltary_wall/concrete_c05",
+    "textures/miltary_wall/concrete_c05",
+);
 
 const IRON_VALLEY_ARENA_SCRIPT: &str = "{\n\
     map             \"iron_valley\"\n\
@@ -95,7 +117,9 @@ pub fn compile_iron_valley() -> Result<CompiledWorld, String> {
     let mut layout = Layout::default();
     build_map_source(t, &mut layout);
     let scattered = scatter::scatter(t, &layout.keep_out);
-    let instances = build_instances(t, &scattered);
+    let mut instances = build_instances(t, &scattered);
+    // Stock pak0 set dressing (sandbag walls, supply stands, wire, debris, wrecks, ...).
+    instances.extend(dressing::stock_dressing(t, &layout.keep_out));
     tracing::info!(
         plots = t.plots.len(),
         scattered = scattered.len(),
@@ -106,11 +130,14 @@ pub fn compile_iron_valley() -> Result<CompiledWorld, String> {
     );
 
     let prop_glbs = props::build_prop_glbs()?;
-    let model_sources: BTreeMap<String, Vec<u8>> = prop_glbs.iter().cloned().collect();
+    // Generated props carry their own `col_*` nodes; stock models get compile-time-only hull
+    // `.glb`s keyed by their pak0 path (never packaged).
+    let mut model_sources: BTreeMap<String, Vec<u8>> = prop_glbs.iter().cloned().collect();
+    model_sources.extend(stock::collision_sources()?);
 
     let layer_names: Vec<String> = textures::LAYERS
         .iter()
-        .map(|l| textures::material_name(l))
+        .map(|(name, _)| (*name).to_owned())
         .collect();
     let mut tiles = Vec::with_capacity(16);
     let mut splats = Vec::with_capacity(16);
@@ -152,12 +179,13 @@ pub fn compile_iron_valley() -> Result<CompiledWorld, String> {
     }
     debug_assert_eq!(GRID_N, IRON_VALLEY_TILES_PER_AXIS * per + 1);
 
+    // Terrain layers are stock temperate textures, referenced by name (resolved from pak0).
     let materials = textures::LAYERS
         .iter()
-        .map(|l| EgwMaterialRef {
-            name: textures::material_name(l),
+        .map(|(name, tex)| EgwMaterialRef {
+            name: (*name).to_owned(),
             ktx2_path: None,
-            fallback_path: textures::layer_texture_path(l),
+            fallback_path: tex.shader.to_owned(),
             normal_ktx2_path: None,
             normal_fallback_path: None,
         })
@@ -168,11 +196,12 @@ pub fn compile_iron_valley() -> Result<CompiledWorld, String> {
         trenchbroom_map: Some(layout.map_source),
         heightfields: tiles,
         instances,
+        // Afternoon sun from the north-west under `sd_batterysky`, in its `q3map_sun` colour.
         sun: EgwSunLight {
-            direction: [-0.46, -0.37, -0.81],
-            color: [1.0, 0.95, 0.86],
-            intensity: 3.1,
-            ambient: [0.22, 0.25, 0.31],
+            direction: [0.587, -0.492, -0.643],
+            color: [1.0, 0.96, 0.87],
+            intensity: 3.4,
+            ambient: [0.36, 0.38, 0.42],
         },
         command_map: Some(EgwCommandMap {
             image_path: COMMAND_MAP_PATH.to_owned(),
@@ -199,9 +228,6 @@ pub fn compile_iron_valley() -> Result<CompiledWorld, String> {
             .push((bundle.lod1_path, bundle.lod1_bytes));
     }
     compiled.extra_files.extend(prop_glbs);
-    compiled
-        .extra_files
-        .extend(textures::build_layer_textures());
     compiled.extra_files.extend(splats);
     compiled.extra_files.push((
         COMMAND_MAP_PATH.to_owned(),
@@ -345,9 +371,11 @@ fn fmt_f(v: f32) -> String {
     }
 }
 
-/// Oriented box brush (yaw about +Z) in TrenchBroom Quake 3 format: three points per face,
-/// clockwise seen from outside, so `(p2 - p0) x (p1 - p0)` is the outward normal.
-fn push_obb_brush(out: &mut String, center: Vec3, half: Vec3, yaw: f32, shader: &str) {
+/// Oriented box brush (yaw about +Z) in TrenchBroom Valve 220 format: three points per face,
+/// clockwise seen from outside, so `(p2 - p0) x (p1 - p0)` is the outward normal. Texture axes
+/// follow the box (sides: `u` along the face, `v` down; caps: along the box axes) at ET's `0.5`
+/// texel scale, so rotated walls never stretch their stock textures.
+fn push_obb_brush(out: &mut String, center: Vec3, half: Vec3, yaw: f32, shaders: (&str, &str)) {
     let u = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
     let v = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
     let z = Vec3::Z;
@@ -365,9 +393,15 @@ fn push_obb_brush(out: &mut String, center: Vec3, half: Vec3, yaw: f32, shader: 
         let p0 = center + offset;
         let p1 = p0 + t2 * 64.0;
         let p2 = p0 + t1 * 64.0;
+        let n = offset.normalize_or_zero();
+        let (shader, tu, tv) = if n.z.abs() > 0.5 {
+            (shaders.0, u, -v)
+        } else {
+            (shaders.1, z.cross(n), -z)
+        };
         let _ = writeln!(
             out,
-            "( {} {} {} ) ( {} {} {} ) ( {} {} {} ) {shader} 0 0 0 1 1",
+            "( {} {} {} ) ( {} {} {} ) ( {} {} {} ) {shader} [ {} {} {} 0 ] [ {} {} {} 0 ] 0 0.5 0.5",
             fmt_f(p0.x),
             fmt_f(p0.y),
             fmt_f(p0.z),
@@ -377,14 +411,32 @@ fn push_obb_brush(out: &mut String, center: Vec3, half: Vec3, yaw: f32, shader: 
             fmt_f(p2.x),
             fmt_f(p2.y),
             fmt_f(p2.z),
+            fmt_axis(tu.x),
+            fmt_axis(tu.y),
+            fmt_axis(tu.z),
+            fmt_axis(tv.x),
+            fmt_axis(tv.y),
+            fmt_axis(tv.z),
         );
     }
     out.push_str("}\n");
 }
 
+/// Texture-axis component with four decimals.
+fn fmt_axis(v: f32) -> String {
+    let r = (v * 10_000.0).round() / 10_000.0;
+    if r == 0.0 { "0".to_owned() } else { format!("{r}") }
+}
+
 /// Wall brush standing on the terrain: bottom sunk below the lowest sample, top `height` above
 /// the mean ground.
-fn push_ground_wall(t: &Terrain, out: &mut String, obb: &Obb, height: f32) {
+fn push_ground_wall(
+    t: &Terrain,
+    out: &mut String,
+    obb: &Obb,
+    height: f32,
+    shaders: (&str, &str),
+) {
     let samples = obb.samples();
     let lo = samples
         .iter()
@@ -403,7 +455,7 @@ fn push_ground_wall(t: &Terrain, out: &mut String, obb: &Obb, height: f32) {
         obb.c.extend((z0 + z1) * 0.5),
         Vec3::new(obb.half.x, obb.half.y, (z1 - z0) * 0.5),
         yaw,
-        COVER_SHADER,
+        shaders,
     );
 }
 
@@ -434,7 +486,11 @@ fn push_spawn(out: &mut String, classname: &str, p: Vec2, z_off: f32, angle: f32
 fn build_map_source(t: &Terrain, layout: &mut Layout) {
     let out = &mut layout.map_source;
     out.push_str("// Original ETGold Iron Valley 128p showcase geometry (#56, #85)\n{\n");
-    out.push_str("\"classname\" \"worldspawn\"\n\"message\" \"Iron Valley\"\n");
+    out.push_str(
+        "\"classname\" \"worldspawn\"\n\"message\" \"Iron Valley\"\n\"egw_no_fog\" \"1\"\n",
+    );
+    // Stock sky shader drawn by the client's Q3 sky renderer (#138).
+    let _ = writeln!(out, "\"sky\" \"{}\"", stock::SKY_SHADER);
 
     // Bridges: deck, parapets and a centre pier over the river bed.
     for b in &t.bridges {
@@ -448,7 +504,7 @@ fn build_map_source(t: &Terrain, layout: &mut Layout) {
             mid.extend(b.deck_top - 20.0),
             Vec3::new(len * 0.5, b.half_width, 20.0),
             yaw,
-            COVER_SHADER,
+            BRIDGE_DECK,
         );
         for side in [-1.0f32, 1.0] {
             push_obb_brush(
@@ -456,7 +512,7 @@ fn build_map_source(t: &Terrain, layout: &mut Layout) {
                 (mid + across * side * (b.half_width + 12.0)).extend(b.deck_top + 4.0),
                 Vec3::new(len * 0.5, 12.0, 44.0),
                 yaw,
-                COVER_SHADER,
+                BRIDGE_STONE,
             );
         }
         let pier_top = b.deck_top - 40.0;
@@ -469,15 +525,15 @@ fn build_map_source(t: &Terrain, layout: &mut Layout) {
                 c.extend((pier_top + pier_bottom) * 0.5),
                 Vec3::new(40.0, b.half_width - 32.0, (pier_top - pier_bottom) * 0.5),
                 yaw,
-                COVER_SHADER,
+                BRIDGE_STONE,
             );
         }
     }
     // HQ vehicle revetments and the depot loading platform (registered as obstacles).
     for obb in terrain::hq_revetments() {
-        push_ground_wall(t, out, &obb, 96.0);
+        push_ground_wall(t, out, &obb, 96.0, REVETMENT);
     }
-    push_ground_wall(t, out, &terrain::depot_platform(), 40.0);
+    push_ground_wall(t, out, &terrain::depot_platform(), 40.0, PLATFORM);
 
     // Waist-high cover walls flanking each contested square.
     for (_, site_id, road_name, _) in CAPTURE_SITES {
@@ -500,7 +556,7 @@ fn build_map_source(t: &Terrain, layout: &mut Layout) {
                 || t.obstacles.iter().any(|o| o.overlaps(&obb, 48.0))
                 || t.road_clear.sample(p.x, p.y) < 60.0;
             if !blocked {
-                push_ground_wall(t, out, &obb, 56.0);
+                push_ground_wall(t, out, &obb, 56.0, FIELD_WALL);
                 layout.keep_out.push((p, 160.0));
             }
         }
@@ -637,7 +693,7 @@ fn round1(v: f32) -> f32 {
 
 fn build_instances(t: &Terrain, scattered: &[Scattered]) -> Vec<EgwInstance> {
     let mut out = Vec::with_capacity(t.plots.len() + scattered.len());
-    for plot in &t.plots {
+    for plot in t.plots.iter().filter(|p| p.kind.stock_model().is_none()) {
         let occluder = plot.kind.is_building();
         out.push(EgwInstance {
             model_path: plot.kind.path(),
@@ -675,7 +731,7 @@ mod tests {
     use std::fs;
     use std::io::Read;
 
-    use etgold_bsp::{EgwHeightfieldTileData, EgwManifest};
+    use etgold_bsp::{EgwHeightfieldTileData, EgwManifest, EgwSurfaceTable};
     use etgold_models::{GlbLimits, GlbScene};
     use etgold_physics::{
         CONTENTS_SOLID, CollisionWorld, EgwCollisionWorld, EgwHeightfieldData, PmoveConfig,
@@ -782,7 +838,7 @@ mod tests {
         assert!(instances.len() > 3_000, "{} instances", instances.len());
         let trees = instances
             .iter()
-            .filter(|i| i.model_path.contains("pine") || i.model_path.contains("oak"))
+            .filter(|i| i.model_path.contains("/tree_"))
             .count();
         assert!(trees > 1_500, "{trees} trees");
         assert!(
@@ -791,19 +847,47 @@ mod tests {
                 .any(|i| i.model_path.ends_with("church.glb"))
         );
 
-        // Bundled GLBs: 4 vehicle + 19 props (LOD0) + 17 LOD1.
+        // Stock pak0 set dressing is referenced, never bundled (#138).
+        let stock_paths: HashSet<&str> = stock::MODELS.iter().map(|m| m.path).collect();
+        for m in stock::MODELS {
+            if m.path != stock::RADAR_TOP.path {
+                assert!(
+                    instances.iter().any(|i| i.model_path == m.path),
+                    "no {} placed",
+                    m.path
+                );
+            }
+        }
+        assert!(compiled.manifest.entity_string.contains(stock::SKY_SHADER));
+        let surfaces = compiled
+            .extra_files
+            .iter()
+            .find(|(p, _)| p == "maps/iron_valley.egwsurf")
+            .map(|(_, b)| {
+                EgwSurfaceTable::parse(std::str::from_utf8(b).expect("utf8")).expect("surfaces")
+            })
+            .expect("textured brush surfaces");
+        assert!(surfaces.faces.len() > 100);
+        assert_eq!(
+            surfaces.faces_for(&compiled.manifest).count(),
+            surfaces.faces.len()
+        );
+
+        // Bundled GLBs: 4 vehicle + 18 generated props (LOD0) + 17 LOD1; sandbag walls are the
+        // stock model.
         let glbs: Vec<_> = compiled
             .extra_files
             .iter()
             .filter(|(p, _)| p.ends_with(".glb"))
             .collect();
-        assert_eq!(glbs.len(), 4 + 19 + 17);
+        assert_eq!(glbs.len(), 4 + 18 + 17);
         for (path, bytes) in glbs {
             let scene = GlbScene::from_bytes(bytes, &GlbLimits::runtime_prop())
                 .unwrap_or_else(|e| panic!("invalid bundled GLB {path}: {e}"));
             assert!(!scene.primitives.is_empty());
         }
-        // Every referenced model, layer texture, splat and the command map is bundled.
+        // Every generated model, splat and the command map is bundled; stock models and
+        // textures are not, and no image other than splats / the command map ships.
         let files: HashSet<&str> = compiled
             .extra_files
             .iter()
@@ -811,7 +895,8 @@ mod tests {
             .collect();
         for inst in instances {
             assert!(
-                files.contains(inst.model_path.as_str()),
+                files.contains(inst.model_path.as_str())
+                    || stock_paths.contains(inst.model_path.as_str()),
                 "{}",
                 inst.model_path
             );
@@ -825,10 +910,19 @@ mod tests {
         }
         for mat in &compiled.manifest.materials {
             assert!(
-                files.contains(mat.fallback_path.as_str()),
+                mat.fallback_path.starts_with("textures/temperate_sd/"),
                 "{}",
                 mat.fallback_path
             );
+            assert!(!files.contains(mat.fallback_path.as_str()));
+        }
+        for path in &files {
+            if path.ends_with(".tga") || path.ends_with(".jpg") {
+                assert!(
+                    path.starts_with("maps/iron_valley/splat_") || *path == COMMAND_MAP_PATH,
+                    "unexpected bundled image {path}"
+                );
+            }
         }
         for tile in &compiled.manifest.tiles {
             assert!(files.contains(tile.splat_path.as_deref().unwrap_or("")));
@@ -866,8 +960,9 @@ mod tests {
             assert!(entries.contains_key(&format!("maps/iron_valley/splat_{tile_idx}.tga")));
         }
         assert!(entries.contains_key("models/iron_valley/house.glb"));
-        assert!(entries.contains_key("models/iron_valley/pine_tall_lod1.glb"));
-        assert!(entries.contains_key("textures/iron_valley/grass.tga"));
+        assert!(entries.contains_key("models/iron_valley/tree_tall_lod1.glb"));
+        assert!(entries.contains_key("maps/iron_valley.egwsurf"));
+        assert!(!entries.keys().any(|k| k.starts_with("textures/")));
         assert!(entries.contains_key("models/vehicles/tank_lod0.glb"));
         assert!(entries.contains_key("models/vehicles/transport_truck_lod0.glb"));
 

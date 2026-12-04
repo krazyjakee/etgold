@@ -18,6 +18,10 @@ use super::{EgwFrustumPlanes, EgwRenderBudget};
 /// unknown (no VFS, missing model).
 pub const DEFAULT_PROP_BOUND_RADIUS: f32 = 128.0;
 
+/// Deadband fraction (`±8%`) applied around LOD / HLOD / impostor switch distances so camera
+/// jitter near a boundary never flickers on fog-free worlds (#139).
+pub const LOD_HYSTERESIS_FRACTION: f32 = 0.08;
+
 /// Compact per-instance representation chosen by [`EgwInstanceLodTable::evaluate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InstanceLodChoice {
@@ -130,12 +134,16 @@ pub fn select_mesh_level(instance: &EgwInstance, distance: f32, coarsest: u16) -
 /// - Cull when the instance's nearest bound point is beyond its cull distance (§6.2 fairness:
 ///   `gameplay_occluder` instances use at least `budget.min_occluder_distance`). Instances with
 ///   a cheap far representation (`lod_models` or an HLOD cluster) use at least
-///   `budget.lod_prop_cull_distance`, so big worlds keep their props out to the haze (#85).
+///   `budget.lod_prop_cull_distance`, so big worlds keep their props across the whole valley (#85,
+///   #139).
 /// - Cull cosmetic props whose bounding radius subtends less than `budget.min_prop_view_angle`
 ///   (radius / distance): they would be a pixel or two wide.
 /// - HLOD when its cluster's nearest member is at least `budget.hlod_switch_distance` away.
-/// - Beyond `budget.impostor_switch_distance`, cosmetic props with LOD meshes keep their coarsest
-///   LOD; props without LODs collapse to an impostor billboard.
+/// - Beyond `budget.impostor_switch_distance`, non-occluder props transition to baked
+///   hemi-octahedral impostors when `budget.octahedral_impostors` is enabled (#139); otherwise
+///   props with LOD meshes keep their coarsest LOD and props without LODs use flat quads.
+/// - When `previous` is provided, a [`LOD_HYSTERESIS_FRACTION`] deadband resists rapid toggling
+///   when strafing across a switch distance.
 #[allow(clippy::too_many_arguments)]
 fn choose(
     instance: &EgwInstance,
@@ -144,6 +152,7 @@ fn choose(
     distance: f32,
     radius: f32,
     cluster: Option<(u32, f32)>,
+    previous: Option<InstanceLodChoice>,
     budget: &EgwRenderBudget,
 ) -> InstanceLodChoice {
     let mut max_dist = budget.cosmetic_cull_distance;
@@ -165,19 +174,37 @@ fn choose(
     {
         return InstanceLodChoice::Culled;
     }
-    if let Some((cluster_id, nearest_member)) = cluster
-        && nearest_member >= budget.hlod_switch_distance
-    {
-        return InstanceLodChoice::HlodCluster(cluster_id);
-    }
-    if !occluder && distance >= budget.impostor_switch_distance {
-        return if instance.lod_models.is_empty() {
-            InstanceLodChoice::Impostor
+    if let Some((cluster_id, nearest_member)) = cluster {
+        let hlod_thresh = if matches!(previous, Some(InstanceLodChoice::HlodCluster(_))) {
+            budget.hlod_switch_distance * (1.0 - LOD_HYSTERESIS_FRACTION)
         } else {
-            InstanceLodChoice::Mesh(coarsest)
+            budget.hlod_switch_distance
         };
+        if nearest_member >= hlod_thresh {
+            return InstanceLodChoice::HlodCluster(cluster_id);
+        }
     }
-    InstanceLodChoice::Mesh(select_mesh_level(instance, distance, coarsest))
+    if !occluder {
+        let imp_thresh = if previous == Some(InstanceLodChoice::Impostor) {
+            budget.impostor_switch_distance * (1.0 - LOD_HYSTERESIS_FRACTION)
+        } else {
+            budget.impostor_switch_distance
+        };
+        if distance >= imp_thresh {
+            return if budget.octahedral_impostors || instance.lod_models.is_empty() {
+                InstanceLodChoice::Impostor
+            } else {
+                InstanceLodChoice::Mesh(coarsest)
+            };
+        }
+    }
+    let effective_dist = match previous {
+        Some(InstanceLodChoice::Mesh(prev_lvl)) if prev_lvl > 1 => {
+            distance * (1.0 + LOD_HYSTERESIS_FRACTION)
+        }
+        _ => distance,
+    };
+    InstanceLodChoice::Mesh(select_mesh_level(instance, effective_dist, coarsest))
 }
 
 /// Choice for a single instance at `distance` (its own HLOD cluster decided by that distance
@@ -195,6 +222,7 @@ pub fn select_instance_lod_choice(
         distance,
         0.0,
         instance.hlod_cluster.map(|c| (c, distance)),
+        None,
         budget,
     )
 }
@@ -290,10 +318,13 @@ impl EgwInstanceLodTable {
         frame: &mut EgwInstanceLodFrame,
     ) {
         let n = self.entries.len().min(instances.len());
-        frame.choices.clear();
-        frame
-            .choices
-            .resize(self.entries.len(), InstanceLodChoice::Culled);
+        let had_previous = frame.choices.len() == self.entries.len();
+        if !had_previous {
+            frame.choices.clear();
+            frame
+                .choices
+                .resize(self.entries.len(), InstanceLodChoice::Culled);
+        }
         frame.cluster_min_dist.clear();
         frame
             .cluster_min_dist
@@ -314,6 +345,7 @@ impl EgwInstanceLodTable {
         }
 
         for (idx, entry) in self.entries[..n].iter().enumerate() {
+            let previous = had_previous.then_some(frame.choices[idx]);
             let choice = if !entry.valid
                 || visible_portal_areas.is_some_and(|areas| {
                     entry.portal_area >= 0 && !areas.contains(&entry.portal_area)
@@ -335,6 +367,7 @@ impl EgwInstanceLodTable {
                     camera_et.distance(entry.origin),
                     entry.radius,
                     cluster,
+                    previous,
                     budget,
                 )
             };
@@ -355,6 +388,9 @@ impl EgwInstanceLodTable {
                 }
             }
             frame.choices[idx] = choice;
+        }
+        for slot in &mut frame.choices[n..] {
+            *slot = InstanceLodChoice::Culled;
         }
         stats.culled += self.entries.len() - n;
         frame.stats = stats;
@@ -391,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn lod_props_keep_coarsest_mesh_instead_of_impostor_until_cull() {
+    fn lod_props_transition_to_octahedral_impostors_or_keep_coarsest_when_disabled() {
         let mut tree = inst("models/tree.glb", 0.0, false);
         tree.lod_models = vec![
             EgwLodEntry {
@@ -403,7 +439,11 @@ mod tests {
                 model_path: "models/tree_lod1.glb".to_owned(),
             },
         ];
-        let b = budget();
+        // With baked hemi-octahedral impostors enabled (#139): LOD0 -> LOD1 -> Impostor -> Culled.
+        let b = EgwRenderBudget {
+            octahedral_impostors: true,
+            ..budget()
+        };
         assert_eq!(coarsest_lod_level(&tree), 2);
         assert_eq!(
             select_instance_lod_choice(&tree, 1000.0, &b),
@@ -413,25 +453,70 @@ mod tests {
             select_instance_lod_choice(&tree, 4000.0, &b),
             InstanceLodChoice::Mesh(2)
         );
-        // Beyond every LOD entry and inside the impostor range: still the coarsest mesh.
+        // Between LOD1 end and impostor switch: coarsest LOD mesh.
         assert_eq!(
             select_instance_lod_choice(&tree, 5500.0, &b),
             InstanceLodChoice::Mesh(2)
         );
+        // Past impostor_switch_distance: transitions to baked octahedral impostor.
         assert_eq!(
             select_instance_lod_choice(&tree, 8000.0, &b),
-            InstanceLodChoice::Mesh(2)
+            InstanceLodChoice::Impostor
         );
         assert_eq!(
             select_instance_lod_choice(&tree, 9500.0, &b),
             InstanceLodChoice::Culled
         );
-        // A bush without LODs collapses to an impostor in the same range.
+
+        // Fallback mode (`octahedral_impostors = false`): LOD props keep coarsest mesh instead of
+        // flat solid-colour rectangles, while props without LODs still use flat impostors.
+        let fallback = EgwRenderBudget {
+            octahedral_impostors: false,
+            ..budget()
+        };
+        assert_eq!(
+            select_instance_lod_choice(&tree, 8000.0, &fallback),
+            InstanceLodChoice::Mesh(2)
+        );
         let bush = inst("models/bush.glb", 0.0, false);
         assert_eq!(
-            select_instance_lod_choice(&bush, 8000.0, &b),
+            select_instance_lod_choice(&bush, 8000.0, &fallback),
             InstanceLodChoice::Impostor
         );
+    }
+
+    #[test]
+    fn lod_hysteresis_prevents_flicker_across_impostor_boundary() {
+        let instances = vec![inst("models/pine.glb", 6100.0, false)];
+        let table = EgwInstanceLodTable::build(&instances, |_| Some(100.0));
+        let mut frame = EgwInstanceLodFrame::default();
+        let b = budget();
+
+        // Cross into impostor range at 6100 units.
+        table.evaluate(&instances, Vec3::ZERO, None, None, &b, &mut frame);
+        assert_eq!(frame.choices[0], InstanceLodChoice::Impostor);
+
+        // Step slightly closer (5800 units, inside the 8% deadband 5520..6000): stays Impostor.
+        table.evaluate(
+            &instances,
+            Vec3::new(300.0, 0.0, 0.0),
+            None,
+            None,
+            &b,
+            &mut frame,
+        );
+        assert_eq!(frame.choices[0], InstanceLodChoice::Impostor);
+
+        // Step well inside the deadband (5400 units < 5520): switches back to 3D Mesh.
+        table.evaluate(
+            &instances,
+            Vec3::new(700.0, 0.0, 0.0),
+            None,
+            None,
+            &b,
+            &mut frame,
+        );
+        assert_eq!(frame.choices[0], InstanceLodChoice::Mesh(0));
     }
 
     #[test]

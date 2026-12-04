@@ -1,12 +1,18 @@
 # Iron Valley (128-Player `.egw` Showcase Map)
 
-Original ETGold World (`.egw`) 128-player showcase map built to demonstrate large tiled terrain,
-linked territory control, multi-crew drivable vehicles, prop collision, HLOD clustering, and
-server/client `CollisionWorld` parity (issues #56, #84, #85).
+ETGold World (`.egw`) 128-player showcase map built to demonstrate large tiled terrain, linked
+territory control, multi-crew drivable vehicles, prop collision, HLOD clustering, and
+server/client `CollisionWorld` parity (issues #56, #84, #85), dressed to look like an original
+Wolfenstein: Enemy Territory map (#138).
 
-Everything in the pack — terrain, splat maps, layer textures, command map, buildings, trees,
-rocks, vehicles and collision — is generated procedurally and deterministically by
-`etgold_modkit::showcase` (100% original content, zero copyrighted W:ET assets).
+**Assets.** ETGold clients always mount the stock `pak0.pk3`, so Iron Valley *references* stock
+W:ET textures, shaders, models and the sky by VFS path and ships **only original data**:
+terrain heightfields, splat maps, the command map, entity / brush layout, collision, and
+procedural prop geometry (`.glb`) whose glTF material *names* are stock shader paths. No
+`pak0.pk3` file (image, model or shader) is copied into the pack, and building the pack never
+reads `pak0.pk3` (stock texture sizes, colours and model bounds are hard-coded in
+`crates/etgold-modkit/src/showcase/stock.rs`). Everything is generated deterministically by
+`etgold_modkit::showcase`.
 
 ## Layout Overview
 
@@ -43,16 +49,40 @@ rocks, vehicles and collision — is generated procedurally and deterministicall
 - **Spawns:** 64 per team on each HQ plateau, 8 neutral `info_player_deathmatch` forward spawns
   on the road through every contested square (usable by the owning team), an intermission camera
   over Millford.
-- **Props:** ~2,600 trees (pines, oaks, birches) in noise-masked groves, woodland, tree lines
-  and orchards; ~600 boulders on slopes, ridges and the rim; ~640 bushes; ~80 structures.
-  Trees, rocks and bushes reference an LOD1 via `lod_models`; buildings are HLOD-clustered per
-  site and marked `gameplay_occluder`.
-- **Textures:** seamless `512²` dirt / grass / rock / gravel layer textures
-  (`textures/iron_valley/*.tga`), per-tile RGBA splat maps (`maps/iron_valley/splat_N.tga`,
-  channels in `material_layers` order: dirt, grass, rock, gravel) and a `1024²` hill-shaded
-  command map (`levelshots/iron_valley_cc.tga`, north up, aligned to the world bounds).
+- **Props:** ~2,600 trees in noise-masked groves, woodland, tree lines and orchards; ~600
+  boulders on slopes, ridges and the rim; ~640 bushes; ~80 structures. Trees are ET-style
+  crossed leaf cards (`models/mapobjects/tree_temperate_sd/leaves_temperate1..3`, alpha-tested
+  through their stock shaders) around a `trunk_temperate` trunk; bushes use
+  `leaves_temperate2` / `plants_sd/grass_green1` cards; rocks wear
+  `rocks_sd/rock_temperate2_big`. Trees, rocks and bushes reference an LOD1 via `lod_models`;
+  buildings are HLOD-clustered per site and marked `gameplay_occluder`. Authored Blender prop sources and `.glb` assets live under
+  [`maps/iron_valley/props/`](./props/README.md).
+- **Set dressing (stock models):** `miltary_trim/sandbag1_45.md3` sandbag walls,
+  `dragon_teeth_wils.md3` lines and `supplystands/stand_ammo` / `stand_health` at both HQs,
+  `barbwire.mdc` and a `pak75_sd/pak75.md3` at the bunkers, the Radar map's
+  `portable_radar_sd` dish on Radar Hill, `debris/rubble*` / `brick6` against village walls,
+  `furniture/barrel/barrel_a.mdc`, `spool_sd/spool.md3` and burnt-out
+  `blitz_sd/blitzbody_damaged` lorries in farm and depot yards.
+- **Terrain textures:** the Radar / temperate set, by name: `temperate_sd/master_grass_dirt3`
+  (dirt), `grass_dense1` (grass), `rock_ugly_brown` (rock) and `dirt_m03icmp_brown` (roads and
+  river bed), blended by original per-tile RGBA splat maps (`maps/iron_valley/splat_N.tga`,
+  channels in `material_layers` order: dirt, grass, rock, gravel). A `1024²` hill-shaded command
+  map (`levelshots/iron_valley_cc.tga`, north up, aligned to the world bounds) is generated in
+  the same palette.
+- **Sky and sun:** worldspawn `"sky" "textures/skies/sd_batterysky"` (Battery's cloud dome over
+  the Würzburg farbox), drawn by the client's Q3 sky renderer; an afternoon sun from the
+  north-west in the sky's `q3map_sun` colour.
 
 ## Buildings and `col_*` collision
+
+Buildings use a coherent European village set: plaster (`town_wall/town_c61a`), rubble-stone
+(`town_c38a`) and church-stone (`church_c01dm`) walls, slate / shingle / clay-tile roofs
+(`town_roof/roof_c02`, `roof_c03a`, `tobruk_roof_sd/tobruk_roof2`), `town_wood` / `wood` timber
+and plank floors, plank barns (`wood/wood_c01`), concrete warehouses with corrugated roofs
+(`miltary_wall/concrete_c05`, `mroof_m01a`) and board-formed concrete bunkers
+(`miltary_wall/concrete_m01`), all at ET's 0.5 texel scale with world-aligned UVs. Bridges, HQ
+revetments, the depot platform and the field walls are world brushes textured with stock
+shaders through the `maps/iron_valley.egwsurf` brush-surface companion.
 
 Houses, cottages, farmhouses, barns, warehouses and churches are enterable: doorways at least
 80 × 112 units, open window bays, floor slabs, pitched roofs, and in two-storey buildings a
@@ -68,13 +98,21 @@ keyword after the prefix sets footstep / gameplay surface flags (`col_wood_*`, `
 modkit-built world whose prop models are available at compile time (see
 `crates/etgold-modkit/src/prop_collision.rs`).
 
+Stock `.md3` / `.mdc` dressing cannot carry `col_*` nodes, so the showcase registers a small
+collision-only `.glb` (one `col_<keyword>` box sized from the measured stock bounds, trimmed
+for the PaK 75, radar and spool) under each stock model path in `model_sources`. Every placed
+instance therefore gets a convex `SURF_NODRAW` hull brush like any other prop; these `.glb`s
+exist only during the build and are never packaged. Debris, barbed wire and the radar head are
+non-solid.
+
 ## Compiling with `etgold-modkit`
 
 `maps/iron_valley/` has no `pack.toml`: `etgold-modkit build` recognises it as a built-in
 procedurally generated world (`etgold_modkit::showcase::compile_iron_valley`) and writes
-`iron_valley.pk3` containing `maps/iron_valley.egw`, the 16 `tile_*.ehf` heightfields and
-`splat_*.tga` maps, layer textures, the command map, `scripts/iron_valley.arena`, vehicle
-`.glb` models and all prop `.glb` models (~10 MB, ~3 s):
+`iron_valley.pk3` containing `maps/iron_valley.egw`, `maps/iron_valley.egwsurf`, the 16
+`tile_*.ehf` heightfields and `splat_*.tga` maps, the command map,
+`scripts/iron_valley.arena`, vehicle `.glb` models and all generated prop `.glb` models
+(~8 MB, ~3 s). The client needs the stock `pak0.pk3` mounted to draw it:
 
 ```bash
 cargo run -p etgold-modkit -- build maps/iron_valley --out dist/mods

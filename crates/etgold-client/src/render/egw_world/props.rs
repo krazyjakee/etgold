@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use etgold_models::{GlbPrimitive, GlbScene};
 
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
+use crate::render::models::ModelMaterial;
 
 /// Case-insensitive name prefix of glTF nodes that only feed build-time collision brushes and are
 /// never drawn.
@@ -123,11 +124,12 @@ fn primitive_srgb(scene: &GlbScene, prim: &GlbPrimitive) -> Vec3 {
     }
 }
 
-/// A drawable `.glb` prop model loaded for an `.egw` world.
+/// A drawable prop model loaded for an `.egw` world: a `.glb` (plain PBR factors, or Q3 shader
+/// materials via [`super::stock`]) or a stock `.md3` / `.mdc`.
 #[derive(Debug, Clone, Default)]
 pub struct EgwPropModel {
     /// Render meshes + materials (empty when the model is missing or has nothing drawable).
-    pub parts: Vec<(Handle<Mesh>, Handle<StandardMaterial>)>,
+    pub parts: Vec<(Handle<Mesh>, ModelMaterial)>,
     /// Bounds / averaged colour of the drawable geometry.
     pub info: Option<EgwPropModelInfo>,
     /// Drawable geometry (embedded images dropped) kept while the world spawns, for merged HLOD
@@ -142,10 +144,17 @@ pub fn load_prop_model(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) -> EgwPropModel {
+    // Stock id Tech 3 models are prepared by `stock::prepare_egw_stock_assets_system`.
+    if super::stock::is_q3_model_path(path) {
+        return EgwPropModel::default();
+    }
     let Some(mut scene) = super::read_glb_scene(vfs, path) else {
         return EgwPropModel::default();
     };
-    let parts = super::glb_scene_parts(&scene, meshes, materials);
+    let parts = super::glb_scene_parts(&scene, meshes, materials)
+        .into_iter()
+        .map(|(mesh, mat)| (mesh, ModelMaterial::Standard(mat)))
+        .collect();
     let info = EgwPropModelInfo::from_scene(&scene);
     // Only geometry + material factors are needed past this point.
     scene.images = Vec::new();

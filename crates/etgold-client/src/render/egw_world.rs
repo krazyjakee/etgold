@@ -34,10 +34,14 @@ use crate::render::models::ensure_valid_mesh_tangents;
 use crate::render::presets::{RenderSettings, VisualPreset};
 
 pub mod atmosphere;
+pub mod gpu_culling;
+pub mod impostor;
 pub mod lod;
 pub mod props;
+pub mod stock;
 pub mod terrain_material;
 pub mod terrain_normals;
+pub mod terrain_quadtree;
 
 pub use lod::{
     EgwInstanceLodFrame, EgwInstanceLodStats, EgwInstanceLodTable, InstanceLodChoice,
@@ -79,6 +83,9 @@ pub struct EgwRenderBudget {
     /// linear haze turning opaque where cosmetic props cull, for `Low` / `Software` and whenever
     /// the server enforces `sv_fogDist`).
     pub aerial_haze: bool,
+    /// Use baked GPU hemi-octahedral impostors (and spatially chunked impostor batches) beyond
+    /// `impostor_switch_distance` even for props that have `lod_models` (#139).
+    pub octahedral_impostors: bool,
 }
 
 impl Default for EgwRenderBudget {
@@ -94,13 +101,14 @@ impl Default for EgwRenderBudget {
             lod_prop_cull_distance: 0.0,
             min_prop_view_angle: 0.0,
             aerial_haze: false,
+            octahedral_impostors: true,
         }
     }
 }
 
 impl EgwRenderBudget {
     /// Per-tier ETGold World render budget calibrated for 2012 `Low` through modern `High`
-    /// hardware (plan §6.1–§6.2, #54).
+    /// hardware (plan §6.1–§6.2, #54, #139).
     ///
     /// Fairness rule §6.2: `min_occluder_distance` is identical across every tier so low settings
     /// never reveal more than high settings.
@@ -112,24 +120,26 @@ impl EgwRenderBudget {
                 min_cdlod_level: 0,
                 cdlod_base_distance: 2560.0,
                 hlod_switch_distance: 10_240.0,
-                impostor_switch_distance: 18_000.0,
+                impostor_switch_distance: 10_000.0,
                 cosmetic_cull_distance: 28_000.0,
                 min_occluder_distance: 16_000.0,
                 lod_prop_cull_distance: 96_000.0,
                 min_prop_view_angle: 0.0012,
                 aerial_haze: true,
+                octahedral_impostors: true,
             },
             HardwareTier::Mid => Self {
                 max_resident_tiles: 32,
                 min_cdlod_level: 0,
                 cdlod_base_distance: 2048.0,
                 hlod_switch_distance: 8192.0,
-                impostor_switch_distance: 14_000.0,
+                impostor_switch_distance: 8_000.0,
                 cosmetic_cull_distance: 20_000.0,
                 min_occluder_distance: 16_000.0,
                 lod_prop_cull_distance: 72_000.0,
                 min_prop_view_angle: 0.002,
                 aerial_haze: true,
+                octahedral_impostors: true,
             },
             HardwareTier::Low => Self {
                 // 2012 reference class (GTX 650 / HD 7750 1 GB VRAM, Core i3-3220, 4 GB RAM).
@@ -137,12 +147,13 @@ impl EgwRenderBudget {
                 min_cdlod_level: 1,
                 cdlod_base_distance: 1024.0,
                 hlod_switch_distance: 4096.0,
-                impostor_switch_distance: 6144.0,
+                impostor_switch_distance: 5_120.0,
                 cosmetic_cull_distance: 10_000.0,
                 min_occluder_distance: 16_000.0,
-                lod_prop_cull_distance: 0.0,
+                lod_prop_cull_distance: 48_000.0,
                 min_prop_view_angle: 0.003,
                 aerial_haze: false,
+                octahedral_impostors: true,
             },
             HardwareTier::Software => Self {
                 max_resident_tiles: 9,
@@ -155,6 +166,7 @@ impl EgwRenderBudget {
                 lod_prop_cull_distance: 0.0,
                 min_prop_view_angle: 0.004,
                 aerial_haze: false,
+                octahedral_impostors: false,
             },
         }
     }
@@ -516,6 +528,12 @@ pub struct EgwWorldRenderState {
     camera_far_applied: bool,
     /// `.egw` haze last written into [`crate::render::fog::GlobalFogState::map`].
     applied_haze: Option<crate::render::fog::FogSpec>,
+    /// Static sub-tile CDLOD quadtrees for GPU-displaced terrain tiles (#139).
+    terrain_quadtrees: HashMap<usize, terrain_quadtree::TerrainTileQuadtree>,
+    /// Reusable per-tile active patch visibility flags (avoids per-frame allocation).
+    quadtree_active: HashMap<usize, Vec<bool>>,
+    /// Camera position (id Tech 3 Z-up) at which terrain quadtree splits were last evaluated.
+    quadtree_camera: Option<Vec3>,
 }
 
 /// How a terrain tile mesh is built for its bound material, kept across CDLOD rebuilds.
@@ -564,6 +582,9 @@ impl EgwWorldRenderState {
         self.instance_table = None;
         self.instance_frame = EgwInstanceLodFrame::default();
         self.impostor_camera = None;
+        self.terrain_quadtrees.clear();
+        self.quadtree_active.clear();
+        self.quadtree_camera = None;
     }
 
     /// Synchronize [`Self::budget`] from the detected [`HardwareTier`] (when present) and active
@@ -800,6 +821,13 @@ pub struct EgwInstanceEntity {
     pub impostor_entity: Option<Entity>,
     /// World yaw (radians, Bevy Y-up) the impostor last faced (`NaN` before the first turn).
     pub impostor_yaw: f32,
+    /// When `true`, Bevy's native [`bevy::camera::visibility::VisibilityRange`] dithers between
+    /// `lod_levels` on the GPU so [`update_egw_world_instance_lod_system`] keeps all mesh LOD
+    /// groups inherited while in [`InstanceLodChoice::Mesh`] instead of hard-swapping them (#139).
+    pub dithered_lods: bool,
+    /// When `true`, this instance's far impostor is rendered by a shared spatially chunked
+    /// [`EgwImpostorChunkEntity`] rather than a per-instance child quad (#139).
+    pub chunked_impostor: bool,
 }
 
 impl EgwInstanceEntity {
@@ -816,6 +844,8 @@ impl EgwInstanceEntity {
             lod_levels,
             impostor_entity,
             impostor_yaw: f32::NAN,
+            dithered_lods: false,
+            chunked_impostor: false,
         }
     }
 
@@ -845,6 +875,10 @@ pub struct EgwHlodClusterEntity {
 /// Marker on an `.egw` impostor billboard quad child entity (#52).
 #[derive(Component, Debug, Clone, Copy)]
 pub struct EgwImpostorQuad;
+
+/// Marker on a spatially chunked `.egw` hemi-octahedral impostor batch entity (#139).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct EgwImpostorChunkEntity;
 
 /// Build a UV-tiled (and, for the procedural material, slope-tinted) Bevy Y-up terrain tile
 /// [`Mesh`] at `cdlod_level` (`0..=4`).
@@ -1223,13 +1257,18 @@ fn build_egw_image(rgba: image::RgbaImage, format: TextureFormat, repeat: bool) 
 }
 
 fn load_egw_materials(
-    vfs: &etgold_vfs::Vfs,
+    vfs_res: &crate::render::MapVfsResource,
     refs: &[EgwMaterialRef],
     images: &mut Assets<Image>,
 ) -> HashMap<String, LoadedEgwMaterial> {
+    let vfs = vfs_res.vfs.as_ref();
     let mut out = HashMap::with_capacity(refs.len());
     for mat_ref in refs {
-        let diffuse_rgba = load_egw_rgba_image(vfs, &mat_ref.fallback_path);
+        // Image path, extension-less stock texture, or Q3 shader name (#138).
+        let diffuse_rgba = load_egw_rgba_image(vfs, &mat_ref.fallback_path).or_else(|| {
+            stock::shader_image_path(&vfs_res.shaders, &mat_ref.fallback_path)
+                .and_then(|p| load_egw_rgba_image(vfs, &p))
+        });
         if diffuse_rgba.is_none()
             && let Some(ktx2_path) = mat_ref.ktx2_path.as_deref()
             && vfs.exists(ktx2_path)
@@ -1435,6 +1474,8 @@ struct TerrainGpuContext<'a> {
 #[allow(clippy::too_many_arguments)]
 fn resolve_tile_material(
     tile: &EgwHeightfieldTile,
+    tile_data: &EgwHeightfieldTileData,
+    world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
     manifest: &EgwManifest,
     vfs: Option<&etgold_vfs::Vfs>,
     loaded_materials: &HashMap<String, LoadedEgwMaterial>,
@@ -1444,6 +1485,7 @@ fn resolve_tile_material(
     images: &mut Assets<Image>,
     gpu: Option<&mut TerrainGpuContext<'_>>,
     bake_max_dim: u32,
+    quadtree_split_scale: f32,
 ) -> (TileMaterial, TerrainTileStyle) {
     let default_repeat = default_tile_uv_repeat(tile);
 
@@ -1504,6 +1546,12 @@ fn resolve_tile_material(
                 384.0
             };
             let [layer0, layer1, layer2, layer3] = layers;
+            let height_data = images.add(terrain_quadtree::build_tile_terrain_data_image(
+                tile,
+                tile_data,
+                &manifest.sun,
+                world_tiles,
+            ));
             let mat = gpu.materials.add(terrain_material::EgwTerrainMaterial {
                 base: StandardMaterial {
                     base_color: Color::WHITE,
@@ -1513,8 +1561,10 @@ fn resolve_tile_material(
                     uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(default_repeat)),
                     perceptual_roughness: 0.93,
                     reflectance: 0.18,
-                    double_sided: true,
-                    cull_mode: None,
+                    // GPU-displaced CDLOD patches wind CCW upward (+Y) with no skirts, so hardware
+                    // backface culling cuts terrain rasterization overhead in half (#139).
+                    double_sided: false,
+                    cull_mode: Some(bevy::render::render_resource::Face::Back),
                     ..default()
                 },
                 extension: terrain_material::EgwTerrainExtension {
@@ -1524,8 +1574,20 @@ fn resolve_tile_material(
                         info: Vec4::new(
                             channels.len().max(1) as f32,
                             terrain_material::EGW_TERRAIN_COARSE_MIX,
+                            quadtree_split_scale,
                             0.0,
-                            0.0,
+                        ),
+                        tile_bounds: Vec4::new(
+                            tile.origin_xy[0],
+                            tile.origin_xy[1],
+                            tile.tile_size,
+                            terrain_quadtree::PATCH_GRID_QUADS as f32,
+                        ),
+                        detail_params: Vec4::new(
+                            terrain_material::EGW_TERRAIN_DETAIL_FADE_START,
+                            terrain_material::EGW_TERRAIN_DETAIL_FADE_END,
+                            terrain_material::EGW_TERRAIN_HORIZON_SHADOW_START,
+                            terrain_material::EGW_TERRAIN_HORIZON_SHADOW_STRENGTH,
                         ),
                     },
                     splat: Some(splat_tex),
@@ -1533,6 +1595,7 @@ fn resolve_tile_material(
                     layer1,
                     layer2,
                     layer3,
+                    height_data: Some(height_data),
                 },
             });
             return (TileMaterial::Splat(mat), style);
@@ -1880,10 +1943,21 @@ fn load_bsp_prefab_parts(
     parts
 }
 
+/// Asset storage bundle for [`spawn_egw_world_system`] (keeps parameter count under Bevy's 16
+/// `SystemParam` limit).
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct EgwSpawnAssets<'w> {
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    images: ResMut<'w, Assets<Image>>,
+    terrain_materials: Option<ResMut<'w, Assets<terrain_material::EgwTerrainMaterial>>>,
+    impostor_materials: Option<ResMut<'w, Assets<impostor::EgwImpostorMaterial>>>,
+}
+
 /// Spawn the ETGold World scene (terrain tiles, convex cover brushes, HLOD cluster proxies,
-/// static glTF props + LOD chains + impostor billboards, directional sun, and IBSP prefabs) when
-/// a new `.egw` map becomes current. The entities carry `MapEntity` so the next map load despawns
-/// them with the rest of the map.
+/// static glTF props + LOD chains + baked hemi-octahedral impostor chunks, directional sun, and
+/// IBSP prefabs) when a new `.egw` map becomes current. The entities carry `MapEntity` so the next
+/// map load despawns them with the rest of the map.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_egw_world_system(
     mut commands: Commands,
@@ -1891,17 +1965,22 @@ pub fn spawn_egw_world_system(
     vfs_res: Option<Res<crate::render::MapVfsResource>>,
     hw_profile: Option<Res<HardwareProfileState>>,
     render_settings: Option<Res<RenderSettings>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    mut terrain_materials: Option<ResMut<Assets<terrain_material::EgwTerrainMaterial>>>,
+    mut assets: EgwSpawnAssets,
     mut state: ResMut<EgwWorldRenderState>,
     mut clear_color: Option<ResMut<ClearColor>>,
     mut ambient: Option<ResMut<GlobalAmbientLight>>,
     mut existing_suns: Query<(&mut DirectionalLight, &mut Transform, &mut MapSunLight)>,
+    mut stock_assets: Option<ResMut<stock::EgwStockAssets>>,
     mut last: Local<Option<usize>>,
     mut saved_clear: Local<Option<Color>>,
 ) {
+    let EgwSpawnAssets {
+        mut meshes,
+        mut materials,
+        mut images,
+        mut terrain_materials,
+        mut impostor_materials,
+    } = assets;
     if !loaded.is_changed() {
         return;
     }
@@ -1956,7 +2035,7 @@ pub fn spawn_egw_world_system(
     });
     let loaded_materials = vfs_res
         .as_deref()
-        .map(|vfs| load_egw_materials(&vfs.vfs, &egw.manifest.materials, &mut images))
+        .map(|vfs| load_egw_materials(vfs, &egw.manifest.materials, &mut images))
         .unwrap_or_default();
 
     // GPU splat-blended terrain when its material plugin is installed (CPU bake otherwise).
@@ -1983,10 +2062,14 @@ pub fn spawn_egw_world_system(
         1024
     };
     let mut splat_tiles = 0usize;
+    let mut unit_patch_mesh: Option<Handle<Mesh>> = None;
+    let quadtree_split_scale = (state.budget.cdlod_base_distance / 2048.0).clamp(0.45, 2.0);
 
     for (idx, (tile, data)) in egw.tiles.iter().enumerate() {
         let (tile_mat, style) = resolve_tile_material(
             tile,
+            data,
+            &egw.tiles,
             &egw.manifest,
             vfs_res.as_deref().map(|v| v.vfs.as_ref()),
             &loaded_materials,
@@ -1996,29 +2079,64 @@ pub fn spawn_egw_world_system(
             &mut images,
             gpu_ctx.as_mut(),
             bake_max_dim,
+            quadtree_split_scale,
         );
         state.tile_styles.insert(idx, style);
-        let mesh = build_styled_terrain_tile_mesh(tile, data, initial_lod, style, &egw.tiles);
         state.resident_tiles.insert(idx, initial_lod);
-        let tile_entity = (
-            Mesh3d(meshes.add(mesh)),
-            Transform::IDENTITY,
-            Visibility::Inherited,
-            EgwTerrainTileEntity {
-                tile_index: idx,
-                current_lod: initial_lod,
-            },
-            MapEntity,
-            EgwWorldEntity,
-            Name::new(format!("egw_terrain_{idx}")),
-        );
         match tile_mat {
             TileMaterial::Standard(mat) => {
-                commands.spawn((tile_entity, MeshMaterial3d(mat)));
+                let mesh =
+                    build_styled_terrain_tile_mesh(tile, data, initial_lod, style, &egw.tiles);
+                commands.spawn((
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(mat),
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                    EgwTerrainTileEntity {
+                        tile_index: idx,
+                        current_lod: initial_lod,
+                    },
+                    MapEntity,
+                    EgwWorldEntity,
+                    Name::new(format!("egw_terrain_{idx}")),
+                ));
             }
             TileMaterial::Splat(mat) => {
                 splat_tiles += 1;
-                commands.spawn((tile_entity, MeshMaterial3d(mat)));
+                let patch_mesh = unit_patch_mesh
+                    .get_or_insert_with(|| {
+                        meshes.add(terrain_quadtree::build_cdlod_unit_patch_mesh(
+                            terrain_quadtree::PATCH_GRID_QUADS,
+                        ))
+                    })
+                    .clone();
+                let qt = terrain_quadtree::TerrainTileQuadtree::build(
+                    idx,
+                    tile,
+                    data,
+                    terrain_quadtree::QUADTREE_MAX_DEPTH,
+                );
+                for node in &qt.nodes {
+                    commands.spawn((
+                        Mesh3d(patch_mesh.clone()),
+                        MeshMaterial3d(mat.clone()),
+                        node.patch_transform(),
+                        node.local_aabb(),
+                        bevy::camera::visibility::NoAutoAabb,
+                        if node.node_index == 0 {
+                            Visibility::Inherited
+                        } else {
+                            Visibility::Hidden
+                        },
+                        terrain_quadtree::EgwTerrainPatchEntity {
+                            tile_index: idx,
+                            node_index: node.node_index,
+                        },
+                        MapEntity,
+                        EgwWorldEntity,
+                    ));
+                }
+                state.terrain_quadtrees.insert(idx, qt);
             }
         }
     }
@@ -2031,8 +2149,12 @@ pub fn spawn_egw_world_system(
         ..default()
     });
     let mut brushes = 0usize;
-    for brush in &egw.manifest.collision_brushes {
-        if brush.contents & etgold_physics::CONTENTS_SOLID == 0 {
+    for (brush_index, brush) in egw.manifest.collision_brushes.iter().enumerate() {
+        if brush.contents & etgold_physics::CONTENTS_SOLID == 0
+            || stock_assets
+                .as_deref()
+                .is_some_and(|s| s.is_textured_brush(brush_index))
+        {
             continue;
         }
         let Some(mesh) = brush_mesh(brush) else {
@@ -2057,7 +2179,13 @@ pub fn spawn_egw_world_system(
                 .chain(inst.lod_models.iter().map(|lod| &lod.model_path));
             for path in paths {
                 if !models.contains_key(path) {
-                    let model = props::load_prop_model(&vfs.vfs, path, &mut meshes, &mut materials);
+                    // Stock `.md3` / Q3-shaded models come prepared from `stock` (#138).
+                    let model = stock_assets
+                        .as_deref_mut()
+                        .and_then(|s| s.take_model(path))
+                        .unwrap_or_else(|| {
+                            props::load_prop_model(&vfs.vfs, path, &mut meshes, &mut materials)
+                        });
                     models.insert(path.clone(), model);
                 }
             }
@@ -2118,6 +2246,8 @@ pub fn spawn_egw_world_system(
                 MeshMaterial3d(hlod_mat.clone()),
                 Transform::IDENTITY,
                 Visibility::Hidden,
+                // Distant HLOD cluster proxies sit beyond CSM shadow range (#139).
+                bevy::light::NotShadowCaster,
                 EgwHlodClusterEntity { cluster_id },
                 crate::render::lighting::MapEntity,
                 EgwWorldEntity,
@@ -2125,6 +2255,44 @@ pub fn spawn_egw_world_system(
             ));
         }
     }
+
+    // Bake one hemi-octahedral impostor atlas per unique prop archetype when GPU impostors are
+    // available, and batch non-occluder scattered props into spatial chunks (1 draw call per
+    // archetype per 4096-unit cell, #139).
+    let use_octahedral = impostor_materials.is_some()
+        && impostor::octahedral_impostors_enabled(
+            tier,
+            std::env::var(impostor::EGW_OCTAHEDRAL_IMPOSTORS_ENV)
+                .ok()
+                .as_deref(),
+        );
+    if !use_octahedral {
+        state.budget.octahedral_impostors = false;
+        state.base_budget.octahedral_impostors = false;
+    }
+
+    struct BakedArchetype {
+        sphere_center_bevy: Vec3,
+        sphere_radius: f32,
+        material: Handle<impostor::EgwImpostorMaterial>,
+    }
+    let mut baked_impostors: HashMap<String, Option<BakedArchetype>> = HashMap::new();
+    let mut impostor_chunks: BTreeMap<(String, (i32, i32)), impostor::ImpostorChunkBuilder> =
+        BTreeMap::new();
+
+    let imp_dist = state.budget.impostor_switch_distance;
+    let fade_half = impostor::IMPOSTOR_FADE_HALF_WIDTH;
+    let lod_fade_half = 256.0_f32;
+    let max_prop_cull = state
+        .budget
+        .cosmetic_cull_distance
+        .max(state.budget.lod_prop_cull_distance);
+    let chunk_fade_range = Vec4::new(
+        (imp_dist - fade_half).max(0.0),
+        imp_dist,
+        (max_prop_cull - fade_half * 1.5).max(imp_dist),
+        max_prop_cull,
+    );
 
     let mut props = 0usize;
     let mut impostors: HashMap<String, (Handle<Mesh>, Handle<StandardMaterial>, Vec3)> =
@@ -2136,10 +2304,66 @@ pub fn spawn_egw_world_system(
         let Some(root_tf) = props::instance_transform(inst) else {
             continue;
         };
-        // Impostor quad sized from the model's bounds and tinted with its averaged colour, only
-        // for props that can collapse to one (occluders never do; LOD props keep their coarsest
-        // mesh instead, see `lod::select_instance_lod_choice`).
-        let impostor = (!inst.gameplay_occluder && inst.lod_models.is_empty()).then(|| {
+        let prop_radius = primary
+            .info
+            .map_or(lod::DEFAULT_PROP_BOUND_RADIUS, |i| i.radius())
+            * root_tf.scale.x;
+        // Shadow-caster budget (#139): small cosmetic props (bushes, small rocks, sandbags) and
+        // distant LOD1+ meshes on non-occluders skip CSM shadow cascades.
+        let primary_casts_shadows = inst.gameplay_occluder || prop_radius >= 96.0;
+
+        // Baked hemi-octahedral chunked impostor for non-occluder, non-HLOD props.
+        let stock_md3 = stock::is_q3_model_path(&inst.model_path);
+        let mut chunked_impostor = false;
+        if use_octahedral && !inst.gameplay_occluder && inst.hlod_cluster.is_none() && !stock_md3 {
+            let entry = baked_impostors
+                .entry(inst.model_path.clone())
+                .or_insert_with(|| {
+                    let coarsest_path =
+                        instance_level_model_path(inst, lod::coarsest_lod_level(inst));
+                    let scene = [coarsest_path, inst.model_path.as_str()]
+                        .into_iter()
+                        .filter_map(|p| models.get(p))
+                        .find_map(|m| m.scene.as_ref())?;
+                    let atlas = impostor::bake_hemi_octahedral_atlas(
+                        scene,
+                        primary.info.as_ref(),
+                        impostor::IMPOSTOR_ATLAS_GRID,
+                        impostor::IMPOSTOR_CELL_PIXELS,
+                    )?;
+                    let imp_mats = impostor_materials.as_deref_mut()?;
+                    let material = impostor::create_impostor_material(
+                        &atlas,
+                        chunk_fade_range,
+                        &mut images,
+                        imp_mats,
+                    );
+                    Some(BakedArchetype {
+                        sphere_center_bevy: atlas.sphere_center_bevy,
+                        sphere_radius: atlas.sphere_radius,
+                        material,
+                    })
+                });
+            if let Some(baked) = entry {
+                let center_world = root_tf.transform_point(baked.sphere_center_bevy);
+                let world_radius = baked.sphere_radius * root_tf.scale.x;
+                let yaw_rad = inst.angles_deg[1].to_radians();
+                let chunk_key = impostor::impostor_chunk_key([inst.origin[0], inst.origin[1]]);
+                impostor_chunks
+                    .entry((inst.model_path.clone(), chunk_key))
+                    .or_default()
+                    .push(center_world, world_radius, yaw_rad, [1.0, 1.0, 1.0, 1.0]);
+                chunked_impostor = true;
+            }
+        }
+
+        // Flat fallback quad impostor when octahedral baking isn't active/available (e.g. Software
+        // tier or headless tests without `EgwImpostorMaterialPlugin`).
+        let collapsible = !chunked_impostor
+            && !inst.gameplay_occluder
+            && inst.lod_models.is_empty()
+            && !stock_md3;
+        let impostor = collapsible.then(|| {
             impostors
                 .entry(inst.model_path.clone())
                 .or_insert_with(|| {
@@ -2154,6 +2378,29 @@ pub fn spawn_egw_world_system(
                 .clone()
         });
 
+        // Native GPU `VisibilityRange` dithered cross-fade between `LOD0 <-> LOD1 <-> Impostor`
+        // for fog-free transitions on chunked octahedral props (#139).
+        let dithered_lods = chunked_impostor && !inst.lod_models.is_empty();
+        let lod0_cutoff = inst
+            .lod_models
+            .first()
+            .map_or(imp_dist, |l| l.max_distance.min(imp_dist));
+        let lod0_range = dithered_lods.then(|| bevy::camera::visibility::VisibilityRange {
+            start_margin: 0.0..0.0,
+            end_margin: (lod0_cutoff - lod_fade_half).max(0.0)..(lod0_cutoff + lod_fade_half),
+            use_aabb: false,
+        });
+        let lod1_range = dithered_lods.then(|| {
+            let start_lo = (lod0_cutoff - lod_fade_half).max(0.0);
+            let start_hi = (lod0_cutoff + lod_fade_half).min(imp_dist);
+            let end_lo = (imp_dist - fade_half).max(start_hi);
+            bevy::camera::visibility::VisibilityRange {
+                start_margin: start_lo..start_hi,
+                end_margin: end_lo..imp_dist,
+                use_aabb: false,
+            }
+        });
+
         props += 1;
         let mut lod_levels: Vec<Entity> = Vec::with_capacity(1 + inst.lod_models.len());
         let mut impostor_entity = None;
@@ -2165,7 +2412,13 @@ pub fn spawn_egw_world_system(
                 EgwWorldEntity,
             ))
             .with_children(|parent| {
-                let primary_root = spawn_lod_group(parent, &primary.parts, Visibility::Inherited);
+                let primary_root = spawn_lod_group(
+                    parent,
+                    &primary.parts,
+                    Visibility::Inherited,
+                    primary_casts_shadows,
+                    lod0_range.as_ref(),
+                );
                 lod_levels.push(primary_root);
                 let mut spawned: Vec<(&str, Entity)> =
                     vec![(inst.model_path.as_str(), primary_root)];
@@ -2174,7 +2427,19 @@ pub fn spawn_egw_world_system(
                     let entity = if let Some(&(_, e)) = spawned.iter().find(|(p, _)| *p == path) {
                         e
                     } else if let Some(model) = models.get(path).filter(|m| !m.parts.is_empty()) {
-                        let e = spawn_lod_group(parent, &model.parts, Visibility::Hidden);
+                        let vis = if dithered_lods {
+                            Visibility::Inherited
+                        } else {
+                            Visibility::Hidden
+                        };
+                        let lod_casts_shadows = inst.gameplay_occluder;
+                        let e = spawn_lod_group(
+                            parent,
+                            &model.parts,
+                            vis,
+                            lod_casts_shadows,
+                            lod1_range.as_ref(),
+                        );
                         spawned.push((path, e));
                         e
                     } else {
@@ -2198,10 +2463,33 @@ pub fn spawn_egw_world_system(
                 });
             })
             .id();
-        commands.entity(root_entity).insert(EgwInstanceEntity::new(
-            idx,
-            lod_levels,
-            impostor_entity,
+        let mut ent = EgwInstanceEntity::new(idx, lod_levels, impostor_entity);
+        ent.dithered_lods = dithered_lods;
+        ent.chunked_impostor = chunked_impostor;
+        commands.entity(root_entity).insert(ent);
+    }
+
+    let mut impostor_chunk_entities = 0usize;
+    for ((model_path, (cx, cy)), builder) in impostor_chunks {
+        let Some(Some(baked)) = baked_impostors.get(&model_path) else {
+            continue;
+        };
+        let Some((mesh, aabb)) = builder.build() else {
+            continue;
+        };
+        impostor_chunk_entities += 1;
+        commands.spawn((
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(baked.material.clone()),
+            Transform::IDENTITY,
+            aabb,
+            bevy::camera::visibility::NoAutoAabb,
+            Visibility::Inherited,
+            bevy::light::NotShadowCaster,
+            EgwImpostorChunkEntity,
+            crate::render::lighting::MapEntity,
+            EgwWorldEntity,
+            Name::new(format!("egw_impostor_chunk_{cx}_{cy}")),
         ));
     }
     drop(models);
@@ -2261,6 +2549,7 @@ pub fn spawn_egw_world_system(
         splat_tiles,
         brushes,
         hlod_clusters,
+        impostor_chunks = impostor_chunk_entities,
         props,
         prefabs,
         "spawned ETGold World scene"
@@ -2359,7 +2648,7 @@ pub fn update_egw_world_streaming_system(
     mut state: ResMut<EgwWorldRenderState>,
     mut meshes: ResMut<Assets<Mesh>>,
     cameras: Query<
-        &GlobalTransform,
+        (&GlobalTransform, Option<&Frustum>),
         (
             With<Camera3d>,
             Without<crate::render::sky::SkyPortalCamera>,
@@ -2375,7 +2664,14 @@ pub fn update_egw_world_streaming_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
-    mut tiles: Query<(&mut EgwTerrainTileEntity, &mut Mesh3d, &mut Visibility)>,
+    mut tiles: Query<
+        (&mut EgwTerrainTileEntity, &mut Mesh3d, &mut Visibility),
+        Without<terrain_quadtree::EgwTerrainPatchEntity>,
+    >,
+    mut patches: Query<
+        (&terrain_quadtree::EgwTerrainPatchEntity, &mut Visibility),
+        Without<EgwTerrainTileEntity>,
+    >,
 ) {
     let Some(egw) = loaded.egw.as_ref() else {
         // Leaving an `.egw` world: hand the classic far plane back to BSP maps, and drop the
@@ -2418,16 +2714,35 @@ pub fn update_egw_world_streaming_system(
         }
     }
     state.camera_far_applied = true;
-    let camera_et = cameras
-        .iter()
-        .next()
-        .map(|cam_gt| bevy_to_et_pos(cam_gt.translation()));
+    let (camera_et, frustum_et) = match cameras.iter().next() {
+        Some((cam_gt, cam_frustum)) => (
+            Some(bevy_to_et_pos(cam_gt.translation())),
+            cam_frustum.and_then(EgwFrustumPlanes::from_bevy_frustum),
+        ),
+        None => (None, None),
+    };
     if let Some(fog) = fog_state.as_mut() {
-        let haze = atmosphere::egw_atmosphere_fog_at(&egw.manifest, &state.budget, camera_et);
-        if fog.map != Some(haze) {
-            fog.map = Some(haze);
+        let haze = atmosphere::egw_atmosphere_fog_for_world(
+            &egw.manifest,
+            &state.budget,
+            limits,
+            camera_et,
+        );
+        match haze {
+            Some(spec) => {
+                if fog.map != Some(spec) {
+                    fog.map = Some(spec);
+                }
+                state.applied_haze = Some(spec);
+            }
+            None => {
+                if let Some(prev) = state.applied_haze.take()
+                    && fog.map == Some(prev)
+                {
+                    fog.map = None;
+                }
+            }
         }
-        state.applied_haze = Some(haze);
     }
 
     let Some(camera_et) = camera_et else {
@@ -2467,6 +2782,39 @@ pub fn update_egw_world_streaming_system(
                     let _ = meshes.remove(old_handle.id());
                 }
                 tile_ent.current_lod = u32::MAX;
+            }
+        }
+    }
+
+    // Update GPU-displaced sub-tile CDLOD quadtree patch visibility (#139).
+    if !state.terrain_quadtrees.is_empty() {
+        let should_update = state
+            .quadtree_camera
+            .is_none_or(|prev| prev.distance_squared(camera_et) > 32.0 * 32.0)
+            || frustum_et.is_some();
+        if should_update {
+            state.quadtree_camera = Some(camera_et);
+            for (&tile_idx, qt) in &state.terrain_quadtrees {
+                let active = state.quadtree_active.entry(tile_idx).or_default();
+                if state.resident_tiles.contains_key(&tile_idx) {
+                    qt.select_visible(camera_et, frustum_et.as_ref(), &state.budget, active);
+                } else {
+                    active.clear();
+                    active.resize(qt.nodes.len(), false);
+                }
+            }
+            for (patch, mut vis) in &mut patches {
+                let on = state
+                    .quadtree_active
+                    .get(&patch.tile_index)
+                    .and_then(|v| v.get(patch.node_index))
+                    .copied()
+                    .unwrap_or(false);
+                vis.set_if_neq(if on {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                });
             }
         }
     }
@@ -2624,14 +2972,23 @@ pub fn update_egw_world_instance_lod_system(
         match choice {
             InstanceLodChoice::Mesh(level) => {
                 root_vis.set_if_neq(Visibility::Inherited);
-                let target = inst.level_entity(level);
-                for &child in &inst.lod_levels {
-                    if let Ok(mut vis) = child_vis.get_mut(child) {
-                        vis.set_if_neq(if Some(child) == target {
-                            Visibility::Inherited
-                        } else {
-                            Visibility::Hidden
-                        });
+                if inst.dithered_lods {
+                    // Bevy's native `VisibilityRange` cross-fades `lod_levels` on the GPU.
+                    for &child in &inst.lod_levels {
+                        if let Ok(mut vis) = child_vis.get_mut(child) {
+                            vis.set_if_neq(Visibility::Inherited);
+                        }
+                    }
+                } else {
+                    let target = inst.level_entity(level);
+                    for &child in &inst.lod_levels {
+                        if let Ok(mut vis) = child_vis.get_mut(child) {
+                            vis.set_if_neq(if Some(child) == target {
+                                Visibility::Inherited
+                            } else {
+                                Visibility::Hidden
+                            });
+                        }
                     }
                 }
                 if let Some(imp) = inst.impostor_entity
@@ -2641,26 +2998,31 @@ pub fn update_egw_world_instance_lod_system(
                 }
             }
             InstanceLodChoice::Impostor => {
-                root_vis.set_if_neq(Visibility::Inherited);
-                for &child in &inst.lod_levels {
-                    if let Ok(mut vis) = child_vis.get_mut(child) {
-                        vis.set_if_neq(Visibility::Hidden);
+                if inst.chunked_impostor {
+                    // Rendered by the shared spatially chunked `EgwImpostorChunkEntity` (#139).
+                    root_vis.set_if_neq(Visibility::Hidden);
+                } else {
+                    root_vis.set_if_neq(Visibility::Inherited);
+                    for &child in &inst.lod_levels {
+                        if let Ok(mut vis) = child_vis.get_mut(child) {
+                            vis.set_if_neq(Visibility::Hidden);
+                        }
                     }
-                }
-                if let Some(imp) = inst.impostor_entity
-                    && let Ok(mut vis) = child_vis.get_mut(imp)
-                {
-                    vis.set_if_neq(Visibility::Inherited);
-                }
-                if let Some(yaw) = orient_impostor(
-                    inst.impostor_entity,
-                    inst.impostor_yaw,
-                    inst_gt,
-                    camera_bevy,
-                    true,
-                    &mut impostor_transforms,
-                ) {
-                    inst.impostor_yaw = yaw;
+                    if let Some(imp) = inst.impostor_entity
+                        && let Ok(mut vis) = child_vis.get_mut(imp)
+                    {
+                        vis.set_if_neq(Visibility::Inherited);
+                    }
+                    if let Some(yaw) = orient_impostor(
+                        inst.impostor_entity,
+                        inst.impostor_yaw,
+                        inst_gt,
+                        camera_bevy,
+                        true,
+                        &mut impostor_transforms,
+                    ) {
+                        inst.impostor_yaw = yaw;
+                    }
                 }
             }
             InstanceLodChoice::HlodCluster(_) | InstanceLodChoice::Culled => {
@@ -2679,18 +3041,46 @@ pub fn update_egw_world_instance_lod_system(
     }
 }
 
-/// Spawn one hidden-or-shown LOD group (a [`EgwLodMeshPart`] with one child per mesh part) under
-/// an `.egw` instance root.
+/// Spawn one hidden-or-shown LOD group (a [`EgwLodMeshPart`]) under an `.egw` instance root.
+/// Single-part LODs spawn directly as the `EgwLodMeshPart` entity without an extra wrapper node
+/// (#139).
 fn spawn_lod_group(
     parent: &mut ChildSpawnerCommands,
-    parts: &[(Handle<Mesh>, Handle<StandardMaterial>)],
+    parts: &[(Handle<Mesh>, crate::render::models::ModelMaterial)],
     visibility: Visibility,
+    cast_shadows: bool,
+    visibility_range: Option<&bevy::camera::visibility::VisibilityRange>,
 ) -> Entity {
+    if let [(mesh, mat)] = parts {
+        let mut ec = match mat {
+            crate::render::models::ModelMaterial::Standard(h) => parent.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(h.clone()),
+                Transform::IDENTITY,
+                visibility,
+                EgwLodMeshPart,
+            )),
+            crate::render::models::ModelMaterial::Enhanced(h) => parent.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(h.clone()),
+                Transform::IDENTITY,
+                visibility,
+                EgwLodMeshPart,
+            )),
+        };
+        if !cast_shadows {
+            ec.insert(bevy::light::NotShadowCaster);
+        }
+        if let Some(range) = visibility_range {
+            ec.insert(range.clone());
+        }
+        return ec.id();
+    }
     parent
         .spawn((Transform::IDENTITY, visibility, EgwLodMeshPart))
         .with_children(|group| {
             for (mesh, mat) in parts {
-                group.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())));
+                stock::spawn_part_with_options(group, mesh, mat, cast_shadows, visibility_range);
             }
         })
         .id()

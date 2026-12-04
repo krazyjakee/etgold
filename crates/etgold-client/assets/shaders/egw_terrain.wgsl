@@ -1,29 +1,40 @@
-// ETGold World (`.egw`) terrain splat material (Bevy 0.20 WESL extension over StandardMaterial,
-// #52, `render/egw_world/terrain_material.rs`).
+// ETGold World (`.egw`) GPU-displaced CDLOD terrain shader (Bevy 0.20 WESL extension over
+// StandardMaterial, #52, #139, `render/egw_world/terrain_material.rs`).
 //
-// Blends up to four world-space tiled layer textures by the tile's RGBA splat map (sampled at
-// tile UV: row 0 = the tile's minimum-Y edge, column 0 = its minimum-X edge) at full texture
-// resolution, with a rotated coarse second sample per layer to break up visible repetition, then
-// runs Bevy's standard PBR lighting (sun, shadows, distance fog). Layer normal detail comes from
-// the base StandardMaterial normal map (tiled by its `uv_transform`). The CPU-baked albedo path in
-// `render/egw_world.rs` is the fallback when this material is unavailable.
+// Vertex stage:
+// - Displaces the shared `33 × 33` unit grid patch (`x in [0, 1]`, `z in [-1, 0]`) using the
+//   tile's `Rgba32Float` height/normal/horizon map (`textureLoad` bilinear filter, exact `f32`
+//   height matching `EgwCollisionWorld`).
+// - Applies continuous Strugar CDLOD vertex geomorphing so odd vertices smoothly slide onto their
+//   parent even vertices near patch split boundaries — zero T-junction cracks and zero LOD pop on
+//   fog-free worlds like Iron Valley.
 //
-// Every texture is sampled unconditionally at the top level so derivatives stay in uniform
-// control flow.
+// Fragment stage:
+// - Precomputes world-XY gradients once and gates `textureSampleGrad` on splat weight `> 0.001`
+//   so inactive layers cost zero texture bandwidth.
+// - Smoothly fades out the fine high-frequency layer tap beyond `detail_params.x..y` so distant
+//   terrain only samples the coarse anti-tiling tap (no far shimmer, half texture bandwidth).
+// - Applies precomputed sun horizon self-shadowing (`detail_params.z..w`) beyond CSM range so
+//   distant ridges retain crisp relief all the way across a 49k fog-free valley.
 
 import bevy_pbr::render::{
+    mesh_functions,
+    mesh_view_bindings::view,
     pbr_functions::alpha_discard,
-    pbr_fragment::pbr_input_from_standard_material,
+    view_transformations::position_world_to_clip,
 };
 
+@if(!PREPASS_PIPELINE || DEFERRED_PREPASS)
+import bevy_pbr::render::pbr_fragment::pbr_input_from_standard_material;
 @if(PREPASS_PIPELINE)
-import bevy_pbr::{
-    prepass::io::{VertexOutput, FragmentOutput},
-    deferred::functions::deferred_output,
-};
-@else
+import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};
+@if(PREPASS_PIPELINE && PREPASS_FRAGMENT)
+import bevy_pbr::prepass::io::FragmentOutput;
+@if(PREPASS_PIPELINE && DEFERRED_PREPASS)
+import bevy_pbr::deferred::functions::deferred_output;
+@if(!PREPASS_PIPELINE)
 import bevy_pbr::render::{
-    forward_io::{VertexOutput, FragmentOutput},
+    forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 };
@@ -33,8 +44,13 @@ struct EgwTerrainUniform {
     layer_scale: vec4<f32>,
     // Linear RGB multiplier per layer (1 for textured layers, a biome tint for missing ones).
     layer_tint: array<vec4<f32>, 4>,
-    // x = active layer count (1..4), y = coarse anti-tiling sample mix, z / w reserved.
+    // x = active layer count (1..4), y = coarse anti-tiling sample mix, z = split scale, w = 0.
     info: vec4<f32>,
+    // x = tile origin X (ET), y = tile origin Y (ET), z = tile size (>0 enables GPU displacement),
+    // w = unit patch grid quads (e.g. 32.0).
+    tile_bounds: vec4<f32>,
+    // x = detail fade start, y = detail fade end, z = horizon shadow start, w = horizon strength.
+    detail_params: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -53,41 +69,187 @@ var egw_layer1_texture: texture_2d<f32>;
 var egw_layer2_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(107)
 var egw_layer3_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(108)
+var egw_height_data: texture_2d<f32>;
 
-// Layer colour at world position `et_xy` (id Tech 3 XY units): the tiled sample mixed with a
-// rotated, ~5x coarser one so kilometre-wide tiles don't show a repeating grid.
-fn egw_layer_color(
-    tex: texture_2d<f32>,
-    et_xy: vec2<f32>,
-    scale: f32,
-    coarse_mix: f32,
-) -> vec3<f32> {
-    let uv = et_xy / max(scale, 1.0);
-    let near = textureSample(tex, egw_layer_sampler, uv).rgb;
-    let rotated = vec2<f32>(uv.x * 0.8 - uv.y * 0.6, uv.x * 0.6 + uv.y * 0.8);
-    let coarse = textureSample(tex, egw_layer_sampler, rotated * 0.21 + vec2<f32>(0.37, 0.11)).rgb;
-    return mix(near, coarse, coarse_mix);
+// Exact bilinear `textureLoad` over the tile's `Rgba32Float` height/normal/horizon texture.
+fn sample_tile_height_data(tile_uv: vec2<f32>) -> vec4<f32> {
+    let dims = textureDimensions(egw_height_data, 0);
+    let max_i = vec2<i32>(max(i32(dims.x) - 1, 0), max(i32(dims.y) - 1, 0));
+    let uv = clamp(tile_uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    let f = uv * vec2<f32>(f32(max_i.x), f32(max_i.y));
+    let i0 = vec2<i32>(floor(f));
+    let i1 = min(i0 + vec2<i32>(1, 1), max_i);
+    let t = clamp(f - vec2<f32>(i0), vec2<f32>(0.0), vec2<f32>(1.0));
+
+    let s00 = textureLoad(egw_height_data, i0, 0);
+    let s10 = textureLoad(egw_height_data, vec2<i32>(i1.x, i0.y), 0);
+    let s01 = textureLoad(egw_height_data, vec2<i32>(i0.x, i1.y), 0);
+    let s11 = textureLoad(egw_height_data, i1, 0);
+    return mix(mix(s00, s10, t.x), mix(s01, s11, t.x), t.y);
 }
 
+@vertex
+fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let v = decompress_vertex(vertex_no_morph, vertex_no_morph.instance_index);
+    let world_from_local = mesh_functions::get_world_from_local(vertex_no_morph.instance_index);
+
+    let tile_size = egw_terrain.tile_bounds.z;
+    var world_pos = mesh_functions::mesh_position_local_to_world(
+        world_from_local,
+        vec4<f32>(v.position, 1.0),
+    ).xyz;
+    var world_normal = vec3<f32>(0.0, 1.0, 0.0);
+@if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
+@if(VERTEX_NORMALS) {
+    world_normal = mesh_functions::mesh_normal_local_to_world(
+        v.normal,
+        vertex_no_morph.instance_index,
+    );
+}
+}
+    var out_uv = vec2<f32>(0.0, 0.0);
+@if(VERTEX_UVS_A) {
+    out_uv = v.uv;
+}
+    var horizon_factor = 1.0;
+    var cam_dist = length(view.world_position - world_pos);
+
+    if tile_size > 1.0 {
+        let patch_size = max(length(world_from_local[0].xyz), 1.0);
+        let grid_quads = max(egw_terrain.tile_bounds.w, 2.0);
+        let split_scale = max(egw_terrain.info.z, 0.45);
+        let morph_end = patch_size * 1.85 * split_scale;
+        let morph_start = morph_end * 0.65;
+
+        // Continuous CDLOD vertex geomorphing in local patch UV space: odd vertices slide onto
+        // their parent even vertices as distance approaches `morph_end`. Using
+        // `view.lod_view_world_position` keeps shadow cascades morphed identically to the camera.
+        let rough_dist = length(view.lod_view_world_position.xz - world_pos.xz);
+        let morph = clamp((rough_dist - morph_start) / max(morph_end - morph_start, 1.0), 0.0, 1.0);
+        let grid_pos = out_uv * grid_quads;
+        let frac_odd = fract(grid_pos * 0.5) * 2.0;
+        let morphed_uv = clamp((grid_pos - frac_odd * morph) / grid_quads, vec2<f32>(0.0), vec2<f32>(1.0));
+
+        let local_morphed = vec3<f32>(morphed_uv.x, 0.0, -morphed_uv.y);
+        let morphed_xz = mesh_functions::mesh_position_local_to_world(
+            world_from_local,
+            vec4<f32>(local_morphed, 1.0),
+        ).xyz;
+
+        // Convert Bevy XZ -> id Tech 3 XY (`(x, -z)`) and map to tile UV `[0, 1]^2`.
+        let et_xy = vec2<f32>(morphed_xz.x, -morphed_xz.z);
+        let tile_uv = clamp(
+            (et_xy - egw_terrain.tile_bounds.xy) / tile_size,
+            vec2<f32>(0.0),
+            vec2<f32>(1.0),
+        );
+        let hd = sample_tile_height_data(tile_uv);
+        world_pos = vec3<f32>(morphed_xz.x, hd.x, morphed_xz.z);
+
+        let nz_et = sqrt(max(1.0 - hd.y * hd.y - hd.z * hd.z, 0.0001));
+        // Z-up `(nx, ny, nz)` -> Bevy Y-up `(nx, nz, -ny)`.
+        world_normal = normalize(vec3<f32>(hd.y, nz_et, -hd.z));
+        out_uv = tile_uv;
+        horizon_factor = clamp(hd.w, 0.25, 1.0);
+        cam_dist = length(view.world_position - world_pos);
+    }
+
+    out.world_position = vec4<f32>(world_pos, 1.0);
+    out.position = position_world_to_clip(world_pos);
+@if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
+    out.unclipped_depth = out.position.z;
+    out.position.z = min(out.position.z, 1.0);
+}
+@if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
+    out.world_normal = world_normal;
+@if(VERTEX_TANGENTS) {
+    let t = normalize(cross(vec3<f32>(0.0, 0.0, -1.0), world_normal));
+    out.world_tangent = vec4<f32>(t, 1.0);
+}
+}
+@if(VERTEX_UVS_A) {
+    out.uv = out_uv;
+}
+@if(VERTEX_UVS_B) {
+    out.uv_b = vec2<f32>(horizon_factor, cam_dist);
+}
+@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+    out.instance_index = vertex_no_morph.instance_index;
+}
+    return out;
+}
+
+// Layer colour at world position `et_xy` using precomputed screen-space derivatives so gated
+// calls stay derivative-exact, and smoothly dropping the fine tap at long distance (#139).
+fn egw_layer_color_grad(
+    tex: texture_2d<f32>,
+    et_xy: vec2<f32>,
+    dx_xy: vec2<f32>,
+    dy_xy: vec2<f32>,
+    scale: f32,
+    coarse_mix: f32,
+    detail_fade: f32,
+) -> vec3<f32> {
+    let inv_s = 1.0 / max(scale, 1.0);
+    let uv = et_xy * inv_s;
+    let duv_dx = dx_xy * inv_s;
+    let duv_dy = dy_xy * inv_s;
+
+    let r_uv = vec2<f32>(uv.x * 0.8 - uv.y * 0.6, uv.x * 0.6 + uv.y * 0.8) * 0.21
+        + vec2<f32>(0.37, 0.11);
+    let r_dx = vec2<f32>(duv_dx.x * 0.8 - duv_dx.y * 0.6, duv_dx.x * 0.6 + duv_dx.y * 0.8) * 0.21;
+    let r_dy = vec2<f32>(duv_dy.x * 0.8 - duv_dy.y * 0.6, duv_dy.x * 0.6 + duv_dy.y * 0.8) * 0.21;
+
+    if detail_fade <= 0.02 {
+        return textureSampleGrad(tex, egw_layer_sampler, r_uv, r_dx, r_dy).rgb;
+    }
+    let near = textureSampleGrad(tex, egw_layer_sampler, uv, duv_dx, duv_dy).rgb;
+    let eff_coarse = mix(1.0, coarse_mix, detail_fade);
+    if eff_coarse <= 0.001 {
+        return near;
+    }
+    let coarse = textureSampleGrad(tex, egw_layer_sampler, r_uv, r_dx, r_dy).rgb;
+    return mix(near, coarse, eff_coarse);
+}
+
+@if(!PREPASS_PIPELINE || PREPASS_FRAGMENT)
 @fragment
 fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+@if(PREPASS_PIPELINE && !DEFERRED_PREPASS) {
+    var out: FragmentOutput;
+@if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
+    out.frag_depth = in.unclipped_depth;
+}
+@if(NORMAL_PREPASS) {
+    out.normal = vec4<f32>(normalize(in.world_normal) * 0.5 + vec3<f32>(0.5), 1.0);
+}
+    return out;
+} @else {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
     let splat = textureSample(egw_splat_texture, egw_splat_sampler, in.uv);
     // Bevy Y-up world -> id Tech 3 XY (`(x, y, z) -> (x, -z)` on the ground plane).
     let et_xy = vec2<f32>(in.world_position.x, -in.world_position.z);
+    let dx_xy = dpdx(et_xy);
+    let dy_xy = dpdy(et_xy);
+
     let coarse_mix = clamp(egw_terrain.info.y, 0.0, 1.0);
-    let c0 = egw_layer_color(egw_layer0_texture, et_xy, egw_terrain.layer_scale.x, coarse_mix)
-        * egw_terrain.layer_tint[0].rgb;
-    let c1 = egw_layer_color(egw_layer1_texture, et_xy, egw_terrain.layer_scale.y, coarse_mix)
-        * egw_terrain.layer_tint[1].rgb;
-    let c2 = egw_layer_color(egw_layer2_texture, et_xy, egw_terrain.layer_scale.z, coarse_mix)
-        * egw_terrain.layer_tint[2].rgb;
-    let c3 = egw_layer_color(egw_layer3_texture, et_xy, egw_terrain.layer_scale.w, coarse_mix)
-        * egw_terrain.layer_tint[3].rgb;
+    var horizon_factor = 1.0;
+    var cam_dist = length(view.world_position - in.world_position.xyz);
+@if(VERTEX_UVS_B) {
+    horizon_factor = clamp(in.uv_b.x, 0.25, 1.0);
+    cam_dist = max(in.uv_b.y, 0.0);
+}
+    let dp = egw_terrain.detail_params;
+    var detail_fade = 1.0;
+    if dp.y > dp.x {
+        detail_fade = 1.0 - clamp((cam_dist - dp.x) / max(dp.y - dp.x, 1.0), 0.0, 1.0);
+    }
 
     // Channels beyond the tile's declared layers carry no weight.
     let count = egw_terrain.info.x;
@@ -99,8 +261,42 @@ fn fragment(
     );
     let w = max(splat, vec4<f32>(0.0)) * mask;
     let sum = w.x + w.y + w.z + w.w;
-    let blended = (c0 * w.x + c1 * w.y + c2 * w.z + c3 * w.w) / max(sum, 1e-4);
-    let albedo = select(c0, blended, sum > 1e-4);
+    let nw = select(vec4<f32>(1.0, 0.0, 0.0, 0.0), w / max(sum, 1e-4), sum > 1e-4);
+
+    // Splat-gated layer sampling: skip inactive layers (`nw <= 0.001`) to cut texture bandwidth.
+    var albedo = vec3<f32>(0.0);
+    if nw.x > 0.001 {
+        let c0 = egw_layer_color_grad(
+            egw_layer0_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.x, coarse_mix, detail_fade,
+        ) * egw_terrain.layer_tint[0].rgb;
+        albedo += c0 * nw.x;
+    }
+    if nw.y > 0.001 {
+        let c1 = egw_layer_color_grad(
+            egw_layer1_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.y, coarse_mix, detail_fade,
+        ) * egw_terrain.layer_tint[1].rgb;
+        albedo += c1 * nw.y;
+    }
+    if nw.z > 0.001 {
+        let c2 = egw_layer_color_grad(
+            egw_layer2_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.z, coarse_mix, detail_fade,
+        ) * egw_terrain.layer_tint[2].rgb;
+        albedo += c2 * nw.z;
+    }
+    if nw.w > 0.001 {
+        let c3 = egw_layer_color_grad(
+            egw_layer3_texture, et_xy, dx_xy, dy_xy, egw_terrain.layer_scale.w, coarse_mix, detail_fade,
+        ) * egw_terrain.layer_tint[3].rgb;
+        albedo += c3 * nw.w;
+    }
+
+    // Far topographic horizon self-shadowing past directional CSM range (#139).
+    if dp.w > 0.001 {
+        let h_blend = clamp((cam_dist - dp.z) / max(dp.z * 0.6, 512.0), 0.0, 1.0);
+        let relief = mix(1.0, horizon_factor, h_blend * clamp(dp.w, 0.0, 1.0));
+        albedo *= relief;
+    }
+
     pbr_input.material.base_color = vec4<f32>(albedo, 1.0) * pbr_input.material.base_color;
 
     pbr_input.material.base_color = alpha_discard(
@@ -109,18 +305,17 @@ fn fragment(
         pbr_input.material.base_color
     );
 
-@if(PREPASS_PIPELINE)
-    let out = deferred_output(in, pbr_input);
-@if(!PREPASS_PIPELINE)
+@if(PREPASS_PIPELINE) {
+    return deferred_output(in, pbr_input);
+} @else {
     var out: FragmentOutput;
-@if(!PREPASS_PIPELINE)
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         out.color = apply_pbr_lighting(pbr_input);
     } else {
         out.color = pbr_input.material.base_color;
     }
-@if(!PREPASS_PIPELINE)
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
-
     return out;
+}
+}
 }

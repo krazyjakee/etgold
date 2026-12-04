@@ -10,16 +10,21 @@
 //! `CONTENTS_SOLID` brush per primitive of each glTF node named `col_*`, transformed by the
 //! instance origin, angles and scale. See [`crate::prop_collision`] for the full convention.
 //! World brushes get axial bevel planes so axis-aligned box traces stay exact.
+//!
+//! Brush surfaces (#138): worldspawn brush faces with a real shader (not `common/*`, caulk,
+//! clip, `col_*`, …) and Quake 3 / Valve 220 texture parameters are written to the
+//! `maps/<name>.egwsurf` companion ([`EgwSurfaceTable`]: shader + texel-space projection per
+//! face), which the client uses to draw them with their Q3 shaders.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use etgold_bsp::{
-    EGW_FORMAT_VERSION, EgwBrushPlane, EgwCollisionBrush, EgwCommandMap, EgwHeightfieldTile,
-    EgwHeightfieldTileData, EgwInlineModel, EgwInstance, EgwManifest, EgwMaterialRef,
-    EgwProbeVolume, EgwSunLight, EgwTerritoryRegion, MAX_EGW_BRUSHES, MAX_EGW_PLANES_PER_BRUSH,
-    MAX_EGW_TERRITORIES,
+    EGW_FORMAT_VERSION, EGW_SURFACE_FORMAT_VERSION, EgwBrushFace, EgwBrushPlane, EgwCollisionBrush,
+    EgwCommandMap, EgwHeightfieldTile, EgwHeightfieldTileData, EgwInlineModel, EgwInstance,
+    EgwManifest, EgwMaterialRef, EgwProbeVolume, EgwSunLight, EgwSurfaceTable, EgwTerritoryRegion,
+    MAX_EGW_BRUSHES, MAX_EGW_PLANES_PER_BRUSH, MAX_EGW_TERRITORIES,
 };
 use etgold_physics::{CONTENTS_SOLID, SURF_GRASS, SURF_GRAVEL};
 use glam::Vec3;
@@ -105,6 +110,7 @@ pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String>
     }
 
     let mut collision_brushes = Vec::new();
+    let mut surface_faces: Vec<EgwBrushFace> = Vec::new();
     let mut inline_models = Vec::new();
     let mut entity_blocks = Vec::new();
     let mut territories = Vec::new();
@@ -132,6 +138,9 @@ pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String>
                     let compiled = map_brush_to_egw(brush);
                     world_mins = world_mins.min(Vec3::from_array(compiled.mins));
                     world_maxs = world_maxs.max(Vec3::from_array(compiled.maxs));
+                    if let Ok(index) = u32::try_from(collision_brushes.len()) {
+                        surface_faces.extend(textured_brush_faces(index, brush));
+                    }
                     collision_brushes.push(compiled);
                 }
                 entity_blocks.push(format_entity_block(ent, None));
@@ -321,13 +330,78 @@ pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String>
     let validated = EgwManifest::parse(&manifest_toml)
         .map_err(|e| format!("compiled .egw manifest failed validation: {e}"))?;
 
+    // Render-only brush face shaders and texture projections (#138).
+    let mut extra_files = Vec::new();
+    if !surface_faces.is_empty() {
+        let table = EgwSurfaceTable {
+            version: EGW_SURFACE_FORMAT_VERSION,
+            faces: surface_faces,
+        };
+        let text = table
+            .to_toml_string()
+            .map_err(|e| format!("failed to serialize brush surfaces: {e}"))?;
+        EgwSurfaceTable::parse(&text)
+            .map_err(|e| format!("compiled brush surfaces failed validation: {e}"))?;
+        extra_files.push((EgwSurfaceTable::vfs_path(map_name), text.into_bytes()));
+    }
+
     Ok(CompiledWorld {
         manifest: validated,
         manifest_toml,
         heightfield_files,
-        extra_files: Vec::new(),
+        extra_files,
         preview_glb,
     })
+}
+
+/// Whether a brush face shader is drawn with its own texture (not a tool / collision shader).
+fn is_textured_face_shader(shader: &str) -> bool {
+    let lower = shader.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower.len() > etgold_bsp::MAX_EGW_SHADER_NAME_LEN {
+        return false;
+    }
+    let tool = lower.starts_with("common/")
+        || lower.starts_with("textures/common/")
+        || lower.starts_with("col_")
+        || lower == "noshader"
+        || [
+            "caulk", "nodraw", "clip", "trigger", "hint", "skip", "origin",
+        ]
+        .iter()
+        .any(|k| {
+            lower
+                .rsplit('/')
+                .next()
+                .is_some_and(|leaf| leaf.contains(k))
+        });
+    let path_ok = !lower.starts_with('/')
+        && !lower.contains('\\')
+        && !lower.contains("..")
+        && !lower.ends_with('/')
+        && !lower.contains(char::is_whitespace);
+    !tool && path_ok
+}
+
+/// Textured faces of world brush `index` (plane order matches [`map_brush_to_egw`]).
+fn textured_brush_faces(index: u32, brush: &MapBrush) -> Vec<EgwBrushFace> {
+    brush
+        .planes
+        .iter()
+        .enumerate()
+        .filter_map(|(plane, p)| {
+            let tex = p.tex?;
+            if !is_textured_face_shader(&p.shader) {
+                return None;
+            }
+            Some(EgwBrushFace {
+                brush: index,
+                plane: u32::try_from(plane).ok()?,
+                shader: p.shader.trim().to_owned(),
+                s: tex.s,
+                t: tex.t,
+            })
+        })
+        .collect()
 }
 
 /// Package a [`CompiledWorld`] into a deterministic `.pk3` archive (`maps/<name>.egw`, `EHF1`
@@ -1234,6 +1308,46 @@ mod tests {
             model_sources: BTreeMap::new(),
             model_search_dirs: Vec::new(),
         }
+    }
+
+    #[test]
+    fn textured_world_brushes_emit_a_surface_companion() {
+        let map = r#"
+{
+"classname" "worldspawn"
+{
+( -32 -32 0 ) ( -32 32 0 ) ( -32 -32 64 ) textures/town_wall/town_c38a 0 0 0 0.5 0.5
+( 32 -32 0 ) ( 32 -32 64 ) ( 32 32 0 ) textures/town_wall/town_c38a 0 0 0 0.5 0.5
+( -32 -32 0 ) ( -32 -32 64 ) ( 32 -32 0 ) textures/town_wall/town_c38a 0 0 0 0.5 0.5
+( -32 32 0 ) ( 32 32 0 ) ( -32 32 64 ) textures/town_wall/town_c38a 0 0 0 0.5 0.5
+( -32 -32 0 ) ( 32 -32 0 ) ( -32 32 0 ) textures/common/caulk 0 0 0 1 1
+( -32 -32 64 ) ( -32 32 64 ) ( 32 -32 64 ) textures/town_roof/roof_c02 0 0 0 0.5 0.5
+}
+{
+( 100 -16 0 ) ( 100 16 0 ) ( 100 -16 32 ) textures/common/col_concrete 0 0 0 1 1
+( 132 -16 0 ) ( 132 -16 32 ) ( 132 16 0 ) textures/common/col_concrete 0 0 0 1 1
+( 100 -16 0 ) ( 100 -16 32 ) ( 132 -16 0 ) textures/common/col_concrete 0 0 0 1 1
+( 100 16 0 ) ( 132 16 0 ) ( 100 16 32 ) textures/common/col_concrete 0 0 0 1 1
+( 100 -16 0 ) ( 132 -16 0 ) ( 100 16 0 ) textures/common/col_concrete 0 0 0 1 1
+( 100 -16 32 ) ( 100 16 32 ) ( 132 -16 32 ) textures/common/col_concrete 0 0 0 1 1
+}
+"sky" "textures/skies/sd_batterysky"
+}
+"#;
+        let compiled = compile_world(&territory_compile_input(map.to_owned())).expect("compile");
+        let (path, bytes) = compiled
+            .extra_files
+            .iter()
+            .find(|(p, _)| p.ends_with(".egwsurf"))
+            .expect("surface companion");
+        assert_eq!(path, "maps/territory_test.egwsurf");
+        let table =
+            EgwSurfaceTable::parse(std::str::from_utf8(bytes).expect("utf8")).expect("parse");
+        // Five drawn faces of brush 0 (caulk skipped); the tool-textured brush has none.
+        assert_eq!(table.faces.len(), 5);
+        assert!(table.faces.iter().all(|f| f.brush == 0 && f.plane != 4));
+        assert_eq!(table.faces_for(&compiled.manifest).count(), 5);
+        assert!(compiled.manifest.entity_string.contains("sd_batterysky"));
     }
 
     #[test]

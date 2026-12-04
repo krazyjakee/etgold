@@ -233,10 +233,20 @@ pub fn spawn_map_sky_system(
     let ptr = Arc::as_ptr(bsp) as usize;
     let new_map = *last_bsp != Some(ptr);
     if new_map {
-        *map_sky = select_sky_shader(bsp, &vfs_res.shaders).map(|primary| {
-            let secondary = secondary_sky_faces(bsp, &vfs_res.shaders, &primary.name);
-            (primary, secondary)
-        });
+        // ETGold Worlds have no sky faces: their worldspawn `sky` key names the shader (#138).
+        let egw_sky = || {
+            loaded_map
+                .egw
+                .is_some()
+                .then(|| egw_worldspawn_sky_shader(bsp, &vfs_res.shaders))
+                .flatten()
+        };
+        *map_sky = select_sky_shader(bsp, &vfs_res.shaders)
+            .or_else(egw_sky)
+            .map(|primary| {
+                let secondary = secondary_sky_faces(bsp, &vfs_res.shaders, &primary.name);
+                (primary, secondary)
+            });
     }
     // The sky shaders actually drawn: the map's skies, through active remaps.
     let remaps_ref = remaps.as_deref();
@@ -387,6 +397,32 @@ pub fn spawn_map_sky_system(
         face_skies = ?secondary_names,
         "spawned map sky"
     );
+}
+
+/// Sky shader named by the worldspawn `sky` key of an ETGold World stand-in BSP (`.egw` maps
+/// have no sky faces; e.g. `"sky" "textures/skies/sd_batterysky"`). Only scripted sky shaders
+/// (`skyParms` / `surfaceparm sky`) qualify.
+#[must_use]
+pub fn egw_worldspawn_sky_shader(
+    bsp: &etgold_bsp::BspMap,
+    shaders: &etgold_shader::ShaderLibrary,
+) -> Option<ShaderDef> {
+    let name = bsp
+        .entities
+        .iter()
+        .find(|e| {
+            e.classname()
+                .is_some_and(|c| c.eq_ignore_ascii_case("worldspawn"))
+        })?
+        .get("sky")?
+        .trim();
+    let def = shaders.get(name)?;
+    if def.is_sky() {
+        Some(def.clone())
+    } else {
+        tracing::warn!(sky = %name, "worldspawn sky key does not name a sky shader");
+        None
+    }
 }
 
 /// Gives main cameras the [`SKY_MAIN_LAYER`] (in addition to the default layer 0).
