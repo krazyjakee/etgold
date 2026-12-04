@@ -5,6 +5,10 @@
 //! runs straight through them; re-running A* just returns the same path. When a bot is stuck this
 //! probes the real collision world with player-hull traces, walks along the blocking surface to
 //! find where the way toward the waypoint opens up, and returns waypoints that go around it.
+//!
+//! Drivable vehicles are server entities, not BSP brushes, so world traces pass straight through
+//! them and neither the navmesh nor the wall-follow probe knows a parked tank is there.
+//! [`find_vehicle_detour`] routes around their oriented hull footprints instead.
 
 use etgold_physics::{CollisionWorld, MASK_PLAYERSOLID};
 use glam::{Vec2, Vec3};
@@ -25,6 +29,17 @@ const MAX_DROP: f32 = 64.0;
 /// Sweep the probe hull `dist` units from grounded `from` along unit XY `dir`, then settle it back
 /// onto the ground. `None` if blocked or the step would walk off a ledge.
 fn walk(world: &dyn CollisionWorld, from: Vec3, dir: Vec2, dist: f32) -> Option<Vec3> {
+    walk_with_drop(world, from, dir, dist, MAX_DROP)
+}
+
+/// [`walk`] accepting a drop of up to `max_drop` units at the end of the step.
+fn walk_with_drop(
+    world: &dyn CollisionWorld,
+    from: Vec3,
+    dir: Vec2,
+    dist: f32,
+    max_drop: f32,
+) -> Option<Vec3> {
     let end = from + dir.extend(0.0) * dist;
     let tr = world.box_trace(from, end, PROBE_MINS, PROBE_MAXS, 0, MASK_PLAYERSOLID);
     if tr.start_solid || tr.all_solid || tr.fraction < 1.0 {
@@ -32,7 +47,7 @@ fn walk(world: &dyn CollisionWorld, from: Vec3, dir: Vec2, dist: f32) -> Option<
     }
     let down = world.box_trace(
         end,
-        end - Vec3::new(0.0, 0.0, MAX_DROP + 18.0),
+        end - Vec3::new(0.0, 0.0, max_drop + 18.0),
         Vec3::new(-17.0, -17.0, -24.0),
         Vec3::new(17.0, 17.0, 40.0),
         0,
@@ -46,11 +61,22 @@ fn walk(world: &dyn CollisionWorld, from: Vec3, dir: Vec2, dist: f32) -> Option<
 
 /// Walk in `STEP` increments (each re-grounded) for up to `dist` units.
 fn walk_far(world: &dyn CollisionWorld, from: Vec3, dir: Vec2, dist: f32) -> Option<Vec3> {
+    walk_far_with_drop(world, from, dir, dist, MAX_DROP)
+}
+
+/// [`walk_far`] accepting a drop of up to `max_drop` units per step.
+fn walk_far_with_drop(
+    world: &dyn CollisionWorld,
+    from: Vec3,
+    dir: Vec2,
+    dist: f32,
+    max_drop: f32,
+) -> Option<Vec3> {
     let mut p = from;
     let mut left = dist;
     while left > 0.5 {
         let d = left.min(STEP);
-        p = walk(world, p, dir, d)?;
+        p = walk_with_drop(world, p, dir, d, max_drop)?;
         left -= d;
     }
     Some(p)
@@ -126,4 +152,299 @@ pub(super) fn find_wall_detour(
         }
     }
     best.map(|(_, pts)| pts)
+}
+
+/// Clearance kept between a vehicle hull and the player's centre: W:ET player half-width plus a
+/// margin so the bot doesn't scrape the hull (and re-trigger stuck detection) on the way round.
+pub(super) const VEHICLE_CLEARANCE: f32 = 17.0 + 20.0;
+/// Inset applied to footprint tests so paths running exactly along the inflated edge don't count
+/// as passing through it.
+const FOOTPRINT_EPS: f32 = 1.0;
+/// Drop accepted when stepping off a hull footprint the bot is standing inside (it may be on the
+/// deck or a fender after dismounting).
+const VEHICLE_DECK_DROP: f32 = 160.0;
+/// Vertical slack (Quake units) when deciding whether a bot is level with a hull.
+const VEHICLE_Z_SLACK: f32 = 48.0;
+
+/// Yaw-only XY footprint of a vehicle hull, inflated by [`VEHICLE_CLEARANCE`].
+#[derive(Debug, Clone, Copy)]
+pub(super) struct HullFootprint {
+    center: Vec2,
+    fwd: Vec2,
+    left: Vec2,
+    half: Vec2,
+    z_min: f32,
+    z_max: f32,
+}
+
+impl HullFootprint {
+    /// Footprint of local hull bounds `[mins, maxs]` placed at `origin` with hull yaw `yaw_deg`.
+    /// `None` for non-finite input.
+    pub(super) fn new(origin: Vec3, yaw_deg: f32, mins: Vec3, maxs: Vec3) -> Option<Self> {
+        if !(origin.is_finite() && yaw_deg.is_finite() && mins.is_finite() && maxs.is_finite()) {
+            return None;
+        }
+        let lo = mins.min(maxs);
+        let hi = mins.max(maxs);
+        let (sin, cos) = yaw_deg.to_radians().sin_cos();
+        let fwd = Vec2::new(cos, sin);
+        let left = fwd.perp();
+        let local_center = (lo + hi) * 0.5;
+        let center = origin.truncate() + fwd * local_center.x + left * local_center.y;
+        let half = (hi - lo).truncate() * 0.5 + Vec2::splat(VEHICLE_CLEARANCE);
+        Some(Self {
+            center,
+            fwd,
+            left,
+            half,
+            z_min: origin.z + lo.z,
+            z_max: origin.z + hi.z,
+        })
+    }
+
+    fn to_local(&self, p: Vec2) -> Vec2 {
+        let d = p - self.center;
+        Vec2::new(d.dot(self.fwd), d.dot(self.left))
+    }
+
+    fn to_world(&self, l: Vec2) -> Vec2 {
+        self.center + self.fwd * l.x + self.left * l.y
+    }
+
+    /// `true` when a player origin at height `z` is level with the hull (feet below its top,
+    /// head above its base), including standing on it.
+    fn level_with(&self, z: f32) -> bool {
+        z > self.z_min - VEHICLE_Z_SLACK && z < self.z_max + VEHICLE_Z_SLACK
+    }
+
+    /// `true` when `p` (XY) lies strictly inside the inflated footprint.
+    fn contains(&self, p: Vec2) -> bool {
+        let l = self.to_local(p);
+        l.x.abs() < self.half.x - FOOTPRINT_EPS && l.y.abs() < self.half.y - FOOTPRINT_EPS
+    }
+
+    /// `true` when a player at `pos` (Z-up) would stand inside the inflated footprint.
+    pub(super) fn blocks_point(&self, pos: Vec3) -> bool {
+        self.level_with(pos.z) && self.contains(pos.truncate())
+    }
+
+    /// `true` when segment `a -> b` (XY) passes through the inflated footprint's interior.
+    fn segment_hits(&self, a: Vec2, b: Vec2) -> bool {
+        let h = self.half - Vec2::splat(FOOTPRINT_EPS);
+        if h.x <= 0.0 || h.y <= 0.0 {
+            return false;
+        }
+        let la = self.to_local(a);
+        let d = self.to_local(b) - la;
+        // Liang–Barsky clip against the axis-aligned local box.
+        let mut t0 = 0.0_f32;
+        let mut t1 = 1.0_f32;
+        for (p0, dp, ext) in [(la.x, d.x, h.x), (la.y, d.y, h.y)] {
+            if dp.abs() < 1e-6 {
+                if p0.abs() >= ext {
+                    return false;
+                }
+                continue;
+            }
+            let (ta, tb) = ((-ext - p0) / dp, (ext - p0) / dp);
+            t0 = t0.max(ta.min(tb));
+            t1 = t1.min(ta.max(tb));
+            if t0 >= t1 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// `true` when a bot at `origin` heading for `target` would walk into this hull.
+    pub(super) fn blocks_segment(&self, origin: Vec3, target: Vec3) -> bool {
+        self.level_with(origin.z)
+            && (self.contains(origin.truncate())
+                || self.segment_hits(origin.truncate(), target.truncate()))
+    }
+
+    /// Inflated footprint corners in counter-clockwise order.
+    fn corners(&self) -> [Vec2; 4] {
+        let h = self.half;
+        [
+            self.to_world(Vec2::new(h.x, h.y)),
+            self.to_world(Vec2::new(-h.x, h.y)),
+            self.to_world(Vec2::new(-h.x, -h.y)),
+            self.to_world(Vec2::new(h.x, -h.y)),
+        ]
+    }
+
+    /// Nearest point on the inflated footprint's boundary to an interior point `p`.
+    fn push_out(&self, p: Vec2) -> Vec2 {
+        let mut l = self.to_local(p);
+        if self.half.x - l.x.abs() < self.half.y - l.y.abs() {
+            l.x = self.half.x.copysign(l.x);
+        } else {
+            l.y = self.half.y.copysign(l.y);
+        }
+        self.to_world(l)
+    }
+
+    /// Squared XY distance from `p` to the footprint centre.
+    fn center_dist_sq(&self, p: Vec2) -> f32 {
+        self.center.distance_squared(p)
+    }
+}
+
+/// Find waypoints that take a bot at `origin` around a vehicle hull standing between it and
+/// `target` (or that it is pressed against / standing on).
+///
+/// Candidate routes hug the inflated hull corners going either way round; the shortest whose legs
+/// are walkable in the real collision world wins. Returns `None` when no hull blocks the way or no
+/// walkable route was found (e.g. the vehicle is wedged against a wall on both sides).
+pub(super) fn find_vehicle_detour(
+    world: &dyn CollisionWorld,
+    hulls: &[HullFootprint],
+    origin: Vec3,
+    target: Vec3,
+) -> Option<Vec<Vec3>> {
+    if !origin.is_finite() || !target.is_finite() {
+        return None;
+    }
+    let o2 = origin.truncate();
+    let hull = hulls
+        .iter()
+        .filter(|h| h.blocks_segment(origin, target))
+        .min_by(|a, b| a.center_dist_sq(o2).total_cmp(&b.center_dist_sq(o2)))?;
+
+    // A goal under the hull itself: aim for the nearest reachable spot beside it.
+    let t2 = if hull.contains(target.truncate()) {
+        hull.push_out(target.truncate())
+    } else {
+        target.truncate()
+    };
+    let start = if hull.contains(o2) {
+        hull.push_out(o2)
+    } else {
+        o2
+    };
+
+    // Enumerate corner chains from `start`, going either way round, until `t2` is in view.
+    let corners = hull.corners();
+    let mut candidates: Vec<(f32, Vec<Vec2>)> = Vec::with_capacity(8);
+    if !hull.segment_hits(start, t2) {
+        candidates.push((o2.distance(start) + start.distance(t2), Vec::new()));
+    }
+    for first in 0..corners.len() {
+        for step in [1, corners.len() - 1] {
+            let mut chain: Vec<Vec2> = Vec::with_capacity(corners.len());
+            let mut last = start;
+            let mut len = o2.distance(start);
+            let mut idx = first;
+            for _ in 0..corners.len() {
+                let c = corners[idx];
+                if hull.segment_hits(last, c) {
+                    break;
+                }
+                len += last.distance(c);
+                chain.push(c);
+                last = c;
+                if !hull.segment_hits(c, t2) {
+                    candidates.push((len + c.distance(t2), chain));
+                    break;
+                }
+                idx = (idx + step) % corners.len();
+            }
+        }
+    }
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    'candidate: for (_, chain) in candidates {
+        let mut points = Vec::with_capacity(chain.len() + 1);
+        let mut p = origin;
+        if start != o2 {
+            let leg = start - o2;
+            let dist = leg.length();
+            p = walk_far_with_drop(world, p, leg / dist, dist, VEHICLE_DECK_DROP)?;
+            points.push(p);
+        }
+        for c in chain {
+            let leg = c - p.truncate();
+            let dist = leg.length();
+            if dist < 0.5 {
+                continue;
+            }
+            let Some(next) = walk_far(world, p, leg / dist, dist) else {
+                continue 'candidate;
+            };
+            p = next;
+            points.push(p);
+        }
+        // The final leg must at least start out clear toward the target.
+        let to_t = t2 - p.truncate();
+        let d_t = to_t.length();
+        if d_t >= 1.0 && walk_far(world, p, to_t / d_t, d_t.min(CLEAR_AHEAD)).is_none() {
+            continue;
+        }
+        if points.is_empty() {
+            return None;
+        }
+        return Some(points);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Tank-sized hull at the origin facing +X: inflated footprint spans x ±183, y ±107.
+    fn tank() -> HullFootprint {
+        HullFootprint::new(
+            Vec3::ZERO,
+            0.0,
+            Vec3::new(-146.0, -70.0, 0.0),
+            Vec3::new(146.0, 70.0, 104.0),
+        )
+        .expect("finite hull")
+    }
+
+    #[test]
+    fn segment_through_hull_is_blocked_and_beside_it_is_not() {
+        let hull = tank();
+        let z = 24.0;
+        assert!(hull.blocks_segment(Vec3::new(-300.0, 0.0, z), Vec3::new(300.0, 0.0, z)));
+        assert!(!hull.blocks_segment(Vec3::new(-300.0, 150.0, z), Vec3::new(300.0, 150.0, z)));
+        // Pressed against the side: inside the inflated footprint even when walking away.
+        assert!(hull.blocks_segment(Vec3::new(0.0, 90.0, z), Vec3::new(0.0, 400.0, z)));
+        // Far above the deck (e.g. on a bridge) the hull is irrelevant.
+        assert!(!hull.blocks_segment(Vec3::new(-300.0, 0.0, 400.0), Vec3::new(300.0, 0.0, 400.0)));
+    }
+
+    #[test]
+    fn yawed_hull_footprint_rotates() {
+        let hull = HullFootprint::new(
+            Vec3::ZERO,
+            90.0,
+            Vec3::new(-146.0, -70.0, 0.0),
+            Vec3::new(146.0, 70.0, 104.0),
+        )
+        .expect("finite hull");
+        // Long axis now runs along Y.
+        assert!(hull.blocks_point(Vec3::new(0.0, 170.0, 24.0)));
+        assert!(!hull.blocks_point(Vec3::new(170.0, 0.0, 24.0)));
+    }
+
+    #[test]
+    fn push_out_reaches_nearest_edge() {
+        let hull = tank();
+        let out = hull.push_out(Vec2::new(10.0, 90.0));
+        assert!((out - Vec2::new(10.0, 107.0)).length() < 1e-3);
+        assert!(!hull.contains(out));
+    }
+
+    #[test]
+    fn corner_legs_run_along_the_edge_not_through_it() {
+        let hull = tank();
+        let c = hull.corners();
+        for (i, &corner) in c.iter().enumerate() {
+            assert!(!hull.segment_hits(corner, c[(i + 1) % c.len()]));
+        }
+        assert!(hull.segment_hits(c[0], c[2]));
+    }
 }
