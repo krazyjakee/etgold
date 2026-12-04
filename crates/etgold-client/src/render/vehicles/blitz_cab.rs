@@ -217,22 +217,10 @@ impl BlitzInteriorMeshBuilder {
             );
         }
         // Center hub + 3 spokes (bottom, upper-left, upper-right).
-        self.push_beam(
-            center - n * 1.4,
-            center + n * 1.4,
-            2.1,
-            2.1,
-            up,
-        );
+        self.push_beam(center - n * 1.4, center + n * 1.4, 2.1, 2.1, up);
         for deg in [270.0_f32, 30.0, 150.0] {
             let a = deg.to_radians();
-            self.push_beam(
-                center,
-                pt(a, radius - rim_half_thick * 0.5),
-                0.75,
-                0.55,
-                n,
-            );
+            self.push_beam(center, pt(a, radius - rim_half_thick * 0.5), 0.75, 0.55, n);
         }
     }
 

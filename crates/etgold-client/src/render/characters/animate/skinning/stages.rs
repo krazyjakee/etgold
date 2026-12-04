@@ -242,11 +242,7 @@ pub(super) fn advance_rig_angles_and_anims(
         legs_angles = glam::Vec3::new(0.0, seat_yaw, 0.0);
         let rel_yaw = angle_subtract(view_angles.y, seat_yaw).clamp(-55.0, 55.0);
         torso_angles = glam::Vec3::new(0.0, seat_yaw + rel_yaw * 0.15, 0.0);
-        head_angles = glam::Vec3::new(
-            view_angles.x.clamp(-25.0, 25.0),
-            seat_yaw + rel_yaw,
-            0.0,
-        );
+        head_angles = glam::Vec3::new(view_angles.x.clamp(-25.0, 25.0), seat_yaw + rel_yaw, 0.0);
     }
     let smoothed_vel = state.update_smoothed_velocity(frametime_ms);
     // Lean towards the direction of travel (standing/crouching locomotion only), then

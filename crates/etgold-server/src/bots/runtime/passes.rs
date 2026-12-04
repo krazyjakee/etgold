@@ -553,10 +553,7 @@ impl BotRuntime {
             }
 
             // MG42 gunners (R4) do not get pulled away to vehicles.
-            if obs.seat.is_none()
-                && !ctx.vehicles.is_empty()
-                && self.mg42.job_gun(slot).is_none()
-            {
+            if obs.seat.is_none() && !ctx.vehicles.is_empty() && self.mg42.job_gun(slot).is_none() {
                 if let Some(rep) = find_vehicle_repair_directive(
                     obs.origin,
                     agent_team,

@@ -298,9 +298,7 @@ fn gun_region_for_team(
     regions
         .iter()
         .filter(|r| owned(r) && inside_xy(r, ADJACENT_MARGIN))
-        .min_by(|a, b| {
-            xy_dist(a.center(), gun.origin).total_cmp(&xy_dist(b.center(), gun.origin))
-        })
+        .min_by(|a, b| xy_dist(a.center(), gun.origin).total_cmp(&xy_dist(b.center(), gun.origin)))
         .map(|r| (r.index, true))
 }
 
@@ -542,9 +540,7 @@ impl BotMg42Director {
                 if !obs.alive || obs.seat.is_some() || obs.team != team {
                     continue;
                 }
-                let assignment = assignments
-                    .iter()
-                    .find(|a| a.client_num == prof.client_num);
+                let assignment = assignments.iter().find(|a| a.client_num == prof.client_num);
                 let defend_region = match assignment {
                     None => None,
                     Some(a) if a.role == TacticalRole::Defend => Some(a.region_index),
@@ -620,7 +616,12 @@ impl BotMg42Director {
                         .map(|e| xy_dist(*e, g.origin))
                         .fold(f32::INFINITY, f32::min);
                     gun_region_for_team(engine, entity_team, g).map(|(r, _)| {
-                        (g.entity_num, r, threat_count(g, &enemies), nearest.min(1e6) as i32)
+                        (
+                            g.entity_num,
+                            r,
+                            threat_count(g, &enemies),
+                            nearest.min(1e6) as i32,
+                        )
                     })
                 })
                 .collect();
@@ -706,7 +707,11 @@ impl BotMg42Director {
             self.jobs.remove(&slot);
             return None;
         };
-        if gun.destroyed || gun.gunner.is_some_and(|g| usize::try_from(g).ok() != Some(slot)) {
+        if gun.destroyed
+            || gun
+                .gunner
+                .is_some_and(|g| usize::try_from(g).ok() != Some(slot))
+        {
             self.jobs.remove(&slot);
             return None;
         }
@@ -790,7 +795,9 @@ impl BotMg42Director {
         now: i32,
     ) -> Mg42MountedTick {
         let gun = guns.iter().find(|g| {
-            g.valid() && g.gunner.is_some_and(|c| usize::try_from(c).ok() == Some(slot))
+            g.valid()
+                && g.gunner
+                    .is_some_and(|c| usize::try_from(c).ok() == Some(slot))
         });
         let Some(gun) = gun else {
             // Not a Native emplacement (or the host has not caught up): leave the controller

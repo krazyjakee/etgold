@@ -98,14 +98,12 @@ impl BotRuntime {
             None
         };
 
-        let board_decision = if obs.alive
-            && !ctx.vehicles.is_empty()
-            && self.mg42.job_gun(slot).is_none()
-        {
-            select_vehicle_to_board(obs.origin, agent_team, agent_class, ctx.vehicles, 900.0)
-        } else {
-            None
-        };
+        let board_decision =
+            if obs.alive && !ctx.vehicles.is_empty() && self.mg42.job_gun(slot).is_none() {
+                select_vehicle_to_board(obs.origin, agent_team, agent_class, ctx.vehicles, 900.0)
+            } else {
+                None
+            };
         let mut territory_goal: Option<Vec3> = None;
         if obs.alive
             && let Some(brain) = self.brains.get_mut(&slot)
@@ -391,8 +389,8 @@ impl BotRuntime {
                         yaw - obs.delta_angles.y,
                         -obs.delta_angles.z,
                     );
-                    let dist = Vec3::new(target.x - obs.origin.x, target.y - obs.origin.y, 0.0)
-                        .length();
+                    let dist =
+                        Vec3::new(target.x - obs.origin.x, target.y - obs.origin.y, 0.0).length();
                     cmd.forward_move = if dist > 96.0 { 127 } else { 64 };
                 }
                 Mg42Control::Mount { aim, press } => {
