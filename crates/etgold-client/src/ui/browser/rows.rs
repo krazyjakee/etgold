@@ -2,29 +2,132 @@
 
 use super::*;
 
-/// Cached filtered & sorted server rows so we don't re-filter, re-sort, and clone every
-/// `ServerEntry` on every frame when neither the server list nor filters changed.
+/// Minimum interval between visible-row cache rebuilds while a master/LAN refresh or ping sweep
+/// is actively streaming replies (~10 Hz). User filter/sort/tab edits, structural removals, and
+/// refresh completion bypass this throttle and rebuild immediately.
+pub const ROW_CACHE_REFRESH_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Owned placeholder for an offline Favourite / Recent address without a live row in
+/// [`ServerBrowserState::servers`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaceholderRow {
+    pub(super) entry: ServerEntry,
+    pub(super) hostname_lower: String,
+}
+
+/// One row in [`BrowserRowCache`]: either a zero-copy index into
+/// [`ServerBrowserState::servers`] or an owned placeholder for an offline Favourite / Recent
+/// server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CachedRow {
+    /// Index into [`ServerBrowserState::servers`].
+    Live(usize),
+    /// Synthesized placeholder for an offline Favourite / Recent address.
+    Placeholder(Box<PlaceholderRow>),
+}
+
+impl CachedRow {
+    /// Resolves this cached row to a [`ServerEntry`] reference against `servers`.
+    #[must_use]
+    pub fn resolve<'a>(&'a self, servers: &'a [ServerEntry]) -> Option<&'a ServerEntry> {
+        match self {
+            Self::Live(idx) => servers.get(*idx),
+            Self::Placeholder(row) => Some(&row.entry),
+        }
+    }
+}
+
+/// Cached filtered & sorted server row indices so we don't re-filter, re-sort, or clone every
+/// `ServerEntry` on every frame, and so streaming refresh sweeps rebuild at most ~10 Hz.
 #[derive(Default)]
 pub struct BrowserRowCache {
-    pub(super) rows: Vec<ServerEntry>,
+    pub(super) rows: Vec<CachedRow>,
     pub(super) valid: bool,
+    pub(super) force_rebuild: bool,
+    pub(super) last_rebuild: Option<Instant>,
+    pub(super) was_refreshing: bool,
+    pub(super) structural_generation: u64,
+    pub(super) min_servers_len: usize,
 }
 
 impl BrowserRowCache {
-    /// Invalidates the cached rows whenever the browser is off-screen or its source data changed.
-    ///
-    /// Must run on every frame (including while `InGame` / `Connecting` / `MainMenu`) before any
-    /// early return so Bevy's per-system change-detection tick never swallows updates to
-    /// [`ServerBrowserState`] or [`BrowserExtras`] that happened off the Server Browser screen.
+    /// Updates cache validity on every frame (including while `InGame` / `Connecting` /
+    /// `MainMenu`) before any early return so Bevy's per-system change-detection tick never
+    /// swallows updates to [`ServerBrowserState`] or [`BrowserExtras`] that happened off the
+    /// Server Browser screen.
     pub fn sync_validity(
         &mut self,
         current_screen: UiScreen,
         browser_changed: bool,
         extras_changed: bool,
+        refreshing: bool,
     ) {
-        if current_screen != UiScreen::ServerBrowser || browser_changed || extras_changed {
+        if current_screen != UiScreen::ServerBrowser {
             self.valid = false;
+            self.force_rebuild = true;
+            self.was_refreshing = refreshing;
+            return;
         }
+        if self.was_refreshing && !refreshing {
+            // Refresh / ping sweep just completed: flush the final list immediately.
+            self.valid = false;
+            self.force_rebuild = true;
+        } else if browser_changed || extras_changed {
+            self.valid = false;
+            if !refreshing {
+                self.force_rebuild = true;
+            }
+        }
+        self.was_refreshing = refreshing;
+    }
+
+    /// Marks the cache dirty for an immediate rebuild (bypassing the streaming-refresh throttle),
+    /// e.g. after user filter, sort, tab, or favourite changes.
+    pub fn mark_immediate_rebuild(&mut self) {
+        self.valid = false;
+        self.force_rebuild = true;
+    }
+
+    /// Returns `true` when the row cache should rebuild right now at `now`.
+    #[must_use]
+    pub fn should_rebuild(
+        &self,
+        now: Instant,
+        refreshing: bool,
+        structural_generation: u64,
+        servers_len: usize,
+    ) -> bool {
+        if structural_generation != self.structural_generation
+            || servers_len < self.min_servers_len
+        {
+            return true;
+        }
+        if self.valid {
+            return false;
+        }
+        if self.force_rebuild || !refreshing {
+            return true;
+        }
+        self.last_rebuild
+            .is_none_or(|last| now.saturating_duration_since(last) >= ROW_CACHE_REFRESH_INTERVAL)
+    }
+
+    /// Rebuilds the cached row indices from `browser` and `extras`.
+    pub fn rebuild(&mut self, browser: &ServerBrowserState, extras: &BrowserExtras, now: Instant) {
+        self.rows = visible_cached_rows(browser, extras);
+        self.min_servers_len = self
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                CachedRow::Live(idx) => Some(*idx + 1),
+                CachedRow::Placeholder(_) => None,
+            })
+            .max()
+            .unwrap_or(0);
+        self.structural_generation = browser.structural_generation;
+        self.last_rebuild = Some(now);
+        self.valid = true;
+        self.force_rebuild = false;
     }
 }
 
@@ -46,95 +149,155 @@ pub(super) fn placeholder_entry(addr: SocketAddr, name: Option<&str>) -> ServerE
     }
 }
 
-/// `gametype` of `addr` from its `getinfo` reply.
-pub(super) fn server_gametype(extras: &BrowserExtras, addr: SocketAddr) -> Option<i32> {
-    extras
-        .infos
-        .get(&addr)
-        .and_then(|i| i.get("gametype"))
-        .and_then(|v| v.trim().parse::<i32>().ok())
+fn make_placeholder_row(addr: SocketAddr, name: Option<&str>) -> PlaceholderRow {
+    let entry = placeholder_entry(addr, name);
+    let hostname_lower = strip_colors(&entry.hostname).to_ascii_lowercase();
+    PlaceholderRow {
+        entry,
+        hostname_lower,
+    }
 }
 
-/// Stable sort of browser rows by `column` (every column, every source tab); `gametype` looks up
-/// a server's `g_gametype` (unknown types sort last when ascending).
-pub fn sort_rows(
-    rows: &mut [ServerEntry],
-    column: ServerSortColumn,
-    ascending: bool,
-    gametype: impl Fn(SocketAddr) -> Option<i32>,
+fn cmp_ascii_lowercase_only(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+}
+
+/// Stable sort of cached browser rows by `browser.sort_by` without cloning [`ServerEntry`] or
+/// allocating temporary strings when precomputed search metadata is present.
+pub(super) fn sort_cached_rows(
+    rows: &mut [CachedRow],
+    browser: &ServerBrowserState,
+    extras: &BrowserExtras,
 ) {
+    let ascending = browser.sort_ascending;
     let order = |ord: std::cmp::Ordering| if ascending { ord } else { ord.reverse() };
-    match column {
-        ServerSortColumn::Ping => rows.sort_by(|a, b| order(a.ping_ms.cmp(&b.ping_ms))),
+    let entry_of = |row: &CachedRow| -> &ServerEntry {
+        match row {
+            CachedRow::Live(idx) => &browser.servers[*idx],
+            CachedRow::Placeholder(p) => &p.entry,
+        }
+    };
+    let has_meta = browser.search_meta_synced();
+    match browser.sort_by {
+        ServerSortColumn::Ping => {
+            rows.sort_by(|a, b| order(entry_of(a).ping_ms.cmp(&entry_of(b).ping_ms)));
+        }
         ServerSortColumn::Players => rows.sort_by(|a, b| {
+            let ea = entry_of(a);
+            let eb = entry_of(b);
             order(
-                a.human_players
-                    .cmp(&b.human_players)
-                    .then_with(|| a.total_players().cmp(&b.total_players())),
+                ea.human_players
+                    .cmp(&eb.human_players)
+                    .then_with(|| ea.total_players().cmp(&eb.total_players())),
             )
         }),
         ServerSortColumn::Name => {
-            rows.sort_by_cached_key(|s| strip_colors(&s.hostname).to_ascii_lowercase());
-            if !ascending {
-                rows.reverse();
+            if has_meta {
+                let name_key = |row: &CachedRow| -> &str {
+                    match row {
+                        CachedRow::Live(idx) => browser.search_meta[*idx].hostname_lower.as_str(),
+                        CachedRow::Placeholder(p) => p.hostname_lower.as_str(),
+                    }
+                };
+                rows.sort_by(|a, b| order(name_key(a).cmp(name_key(b))));
+            } else {
+                rows.sort_by_cached_key(|row| match row {
+                    CachedRow::Live(idx) => {
+                        strip_colors(&browser.servers[*idx].hostname).to_ascii_lowercase()
+                    }
+                    CachedRow::Placeholder(p) => p.hostname_lower.clone(),
+                });
+                if !ascending {
+                    rows.reverse();
+                }
             }
         }
         ServerSortColumn::Map => {
-            rows.sort_by_cached_key(|s| s.map_name.to_ascii_lowercase());
-            if !ascending {
-                rows.reverse();
+            if has_meta {
+                let map_key = |row: &CachedRow| -> &str {
+                    match row {
+                        CachedRow::Live(idx) => browser.search_meta[*idx].map_lower.as_str(),
+                        CachedRow::Placeholder(p) => p.entry.map_name.as_str(),
+                    }
+                };
+                rows.sort_by(|a, b| order(map_key(a).cmp(map_key(b))));
+            } else {
+                rows.sort_by(|a, b| {
+                    order(cmp_ascii_lowercase_only(
+                        &entry_of(a).map_name,
+                        &entry_of(b).map_name,
+                    ))
+                });
             }
         }
         ServerSortColumn::Mod => {
-            rows.sort_by_cached_key(|s| s.fs_game.to_ascii_lowercase());
-            if !ascending {
-                rows.reverse();
+            if has_meta {
+                let mod_key = |row: &CachedRow| -> &str {
+                    match row {
+                        CachedRow::Live(idx) => browser.search_meta[*idx].mod_lower.as_str(),
+                        CachedRow::Placeholder(p) => p.entry.fs_game.as_str(),
+                    }
+                };
+                rows.sort_by(|a, b| order(mod_key(a).cmp(mod_key(b))));
+            } else {
+                rows.sort_by(|a, b| {
+                    order(cmp_ascii_lowercase_only(
+                        &entry_of(a).fs_game,
+                        &entry_of(b).fs_game,
+                    ))
+                });
             }
         }
         ServerSortColumn::GameType => {
-            rows.sort_by_cached_key(|s| gametype(s.address).unwrap_or(i32::MAX));
-            if !ascending {
-                rows.reverse();
-            }
+            rows.sort_by(|a, b| {
+                let ga = extras
+                    .parsed_info(entry_of(a).address)
+                    .gametype
+                    .unwrap_or(i32::MAX);
+                let gb = extras
+                    .parsed_info(entry_of(b).address)
+                    .gametype
+                    .unwrap_or(i32::MAX);
+                order(ga.cmp(&gb))
+            });
         }
     }
 }
 
-/// Rows shown for the active tab, after every filter and the active sort.
+/// Cached row indices (plus placeholders for offline favourites/recents) shown for the active tab,
+/// after every filter and the active sort.
 #[must_use]
-pub fn visible_rows(browser: &ServerBrowserState, extras: &BrowserExtras) -> Vec<ServerEntry> {
-    let mut rows = unsorted_visible_rows(browser, extras);
-    // Internet / LAN rows arrive sorted by `filtered_and_sorted` except for the gametype column,
-    // which needs the `getinfo` replies; Favourites / Recent are sorted here.
-    if extras.source == BrowserSource::Favourites
-        || extras.source == BrowserSource::Recent
-        || browser.sort_by == ServerSortColumn::GameType
-    {
-        sort_rows(&mut rows, browser.sort_by, browser.sort_ascending, |addr| {
-            server_gametype(extras, addr)
-        });
-    }
-    rows
-}
-
-pub(super) fn unsorted_visible_rows(
+pub(super) fn visible_cached_rows(
     browser: &ServerBrowserState,
     extras: &BrowserExtras,
-) -> Vec<ServerEntry> {
-    match extras.source {
+) -> Vec<CachedRow> {
+    let client_ver = etgold_net::current_client_semver();
+    let needle = browser.search_text.trim().to_ascii_lowercase();
+    let has_meta = browser.search_meta_synced();
+    let mut rows: Vec<CachedRow> = match extras.source {
         BrowserSource::Internet | BrowserSource::Lan => {
             let want_lan = extras.source == BrowserSource::Lan;
-            browser
-                .filtered_and_sorted()
-                .into_iter()
-                .filter(|s| {
-                    let lan = extras.row_sources.get(&s.address) == Some(&ServerSource::Lan);
-                    let manual = extras.row_sources.get(&s.address) == Some(&ServerSource::Manual);
-                    (lan == want_lan) && !manual
-                })
-                .filter(|s| extras.filters.passes(s, extras.infos.get(&s.address)))
-                .cloned()
-                .collect()
+            let compiled = CompiledBrowserFilters::new(&extras.filters);
+            let mut out = Vec::new();
+            for (idx, srv) in browser.servers.iter().enumerate() {
+                let src = extras.row_sources.get(&srv.address);
+                let lan = src == Some(&ServerSource::Lan);
+                let manual = src == Some(&ServerSource::Manual);
+                if lan != want_lan || manual {
+                    continue;
+                }
+                if !browser.passes_base_filters(idx, client_ver, &needle) {
+                    continue;
+                }
+                let meta = has_meta.then(|| &browser.search_meta[idx]);
+                let parsed = extras.parsed_info(srv.address);
+                if compiled.passes(srv, meta, parsed) {
+                    out.push(CachedRow::Live(idx));
+                }
+            }
+            out
         }
         BrowserSource::Favourites | BrowserSource::Recent => {
             let addrs: Vec<SocketAddr> = if extras.source == BrowserSource::Favourites {
@@ -144,33 +307,76 @@ pub(super) fn unsorted_visible_rows(
             } else {
                 extras.recent.iter().map(|(a, _)| *a).collect()
             };
-            let mut by_addr: HashMap<SocketAddr, &ServerEntry> =
-                HashMap::with_capacity(browser.servers.len());
-            for server in &browser.servers {
-                by_addr.entry(server.address).or_insert(server);
-            }
-            let needle = browser.search_text.trim().to_ascii_lowercase();
-            addrs
-                .into_iter()
-                .map(|addr| {
-                    by_addr
-                        .get(&addr)
-                        .copied()
-                        .cloned()
-                        .unwrap_or_else(|| placeholder_entry(addr, extras.known_name(addr)))
-                })
-                .filter(ServerEntry::is_supported_by_running_client)
-                .filter(|s| {
-                    needle.is_empty()
-                        || strip_colors(&s.hostname)
+            let mut out = Vec::with_capacity(addrs.len());
+            for addr in addrs {
+                if let Some(idx) = browser.get_server_index(addr) {
+                    let srv = &browser.servers[idx];
+                    if let Some(ver) = client_ver
+                        && !srv.is_version_compatible(ver)
+                    {
+                        continue;
+                    }
+                    if !needle.is_empty() {
+                        let matched = if has_meta {
+                            let meta = &browser.search_meta[idx];
+                            meta.hostname_lower.contains(&needle)
+                                || meta.map_lower.contains(&needle)
+                                || meta.mod_lower.contains(&needle)
+                        } else {
+                            strip_colors(&srv.hostname)
+                                .to_ascii_lowercase()
+                                .contains(&needle)
+                                || srv.map_name.to_ascii_lowercase().contains(&needle)
+                                || srv.fs_game.to_ascii_lowercase().contains(&needle)
+                        };
+                        if !matched {
+                            continue;
+                        }
+                    }
+                    out.push(CachedRow::Live(idx));
+                } else {
+                    let placeholder = make_placeholder_row(addr, extras.known_name(addr));
+                    if let Some(ver) = client_ver
+                        && !placeholder.entry.is_version_compatible(ver)
+                    {
+                        continue;
+                    }
+                    if !needle.is_empty()
+                        && !placeholder.hostname_lower.contains(&needle)
+                        && !placeholder
+                            .entry
+                            .map_name
                             .to_ascii_lowercase()
                             .contains(&needle)
-                        || s.map_name.to_ascii_lowercase().contains(&needle)
-                        || s.fs_game.to_ascii_lowercase().contains(&needle)
-                })
-                .collect()
+                        && !placeholder
+                            .entry
+                            .fs_game
+                            .to_ascii_lowercase()
+                            .contains(&needle)
+                    {
+                        continue;
+                    }
+                    out.push(CachedRow::Placeholder(Box::new(placeholder)));
+                }
+            }
+            out
         }
-    }
+    };
+    sort_cached_rows(&mut rows, browser, extras);
+    rows
+}
+
+/// Owned snapshot of rows shown for the active tab, after every filter and the active sort.
+#[cfg(test)]
+#[must_use]
+pub fn visible_rows(browser: &ServerBrowserState, extras: &BrowserExtras) -> Vec<ServerEntry> {
+    visible_cached_rows(browser, extras)
+        .into_iter()
+        .filter_map(|row| match row {
+            CachedRow::Live(idx) => browser.servers.get(idx).cloned(),
+            CachedRow::Placeholder(p) => Some(p.entry),
+        })
+        .collect()
 }
 
 /// Zero-allocation ASCII case-insensitive string comparator for sorting server info keys.

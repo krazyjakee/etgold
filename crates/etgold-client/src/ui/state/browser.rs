@@ -1,5 +1,7 @@
 //! Server browser and download overlay view-models.
 
+use std::collections::HashMap;
+
 use etgold_net::{
     EtGoldServerMode, SemVer, current_client_semver, parse_etgold_server_info, satisfies_etgold_min,
 };
@@ -212,11 +214,52 @@ impl ServerEntry {
     }
 }
 
+/// Precomputed color-stripped, ASCII-lowercased fields for a [`ServerEntry`] so filtering and
+/// sorting avoid repeated `strip_colors` / `to_ascii_lowercase` allocations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerSearchMeta {
+    /// `strip_colors(&entry.hostname).to_ascii_lowercase()`.
+    pub hostname_lower: String,
+    /// `entry.map_name.to_ascii_lowercase()`.
+    pub map_lower: String,
+    /// `entry.fs_game.to_ascii_lowercase()`.
+    pub mod_lower: String,
+}
+
+impl ServerSearchMeta {
+    /// Computes normalized search/sort strings for `entry`.
+    #[must_use]
+    pub fn from_entry(entry: &ServerEntry) -> Self {
+        Self {
+            hostname_lower: strip_colors(&entry.hostname).to_ascii_lowercase(),
+            map_lower: entry.map_name.to_ascii_lowercase(),
+            mod_lower: entry.fs_game.to_ascii_lowercase(),
+        }
+    }
+}
+
+fn cmp_ascii_lowercase(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+}
+
 /// Decoupled Server Browser filter, sort, favorites, and server list state.
 #[derive(Resource, Debug, Clone)]
 pub struct ServerBrowserState {
     /// Discovered servers.
     pub servers: Vec<ServerEntry>,
+    /// `SocketAddr` -> index into [`Self::servers`], maintained by [`Self::upsert_server`],
+    /// [`Self::remove_server`], [`Self::retain_servers`], and [`Self::clear_servers`].
+    pub(crate) server_index: HashMap<SocketAddr, usize>,
+    /// Parallel to [`Self::servers`]: precomputed color-stripped, ASCII-lowercased hostname,
+    /// map, and mod strings populated on insert/update.
+    pub(crate) search_meta: Vec<ServerSearchMeta>,
+    /// Monotonic counter bumped whenever entries are removed or reordered in [`Self::servers`]
+    /// so cached row indices rebuild immediately.
+    pub(crate) structural_generation: u64,
+    /// Whether a master/LAN refresh or ping sweep is actively running.
+    pub(crate) refreshing: bool,
     /// Show only compatible (`etmain` / `legacy`) servers.
     pub filter_compatible_only: bool,
     /// Hide empty servers (0 total players).
@@ -253,6 +296,10 @@ impl Default for ServerBrowserState {
     fn default() -> Self {
         Self {
             servers: Vec::new(),
+            server_index: HashMap::new(),
+            search_meta: Vec::new(),
+            structural_generation: 0,
+            refreshing: false,
             filter_compatible_only: true,
             filter_non_empty: false,
             filter_not_full: false,
@@ -274,6 +321,194 @@ impl Default for ServerBrowserState {
 }
 
 impl ServerBrowserState {
+    /// Rebuilds [`Self::server_index`] and [`Self::search_meta`] from [`Self::servers`].
+    pub fn rebuild_index(&mut self) {
+        self.server_index.clear();
+        self.search_meta.clear();
+        self.server_index.reserve(self.servers.len());
+        self.search_meta.reserve(self.servers.len());
+        for (idx, srv) in self.servers.iter().enumerate() {
+            self.search_meta.push(ServerSearchMeta::from_entry(srv));
+            self.server_index.entry(srv.address).or_insert(idx);
+        }
+    }
+
+    /// Returns the index of `addr` in [`Self::servers`] in O(1) when indexed, falling back to
+    /// a linear scan if [`Self::servers`] was mutated directly.
+    #[must_use]
+    pub fn get_server_index(&self, addr: SocketAddr) -> Option<usize> {
+        if let Some(&idx) = self.server_index.get(&addr)
+            && self.servers.get(idx).is_some_and(|s| s.address == addr)
+        {
+            return Some(idx);
+        }
+        if self.server_index.len() != self.servers.len() {
+            return self.servers.iter().position(|s| s.address == addr);
+        }
+        None
+    }
+
+    /// Returns the server row for `addr`, if present.
+    #[must_use]
+    pub fn get_server(&self, addr: SocketAddr) -> Option<&ServerEntry> {
+        self.get_server_index(addr)
+            .and_then(|idx| self.servers.get(idx))
+    }
+
+    /// Returns a mutable reference to the server row for `addr`, if present.
+    ///
+    /// Callers modifying `hostname`, `map_name`, or `fs_game` should use [`Self::upsert_server`]
+    /// so [`Self::search_meta`] stays synchronized.
+    pub fn get_server_mut(&mut self, addr: SocketAddr) -> Option<&mut ServerEntry> {
+        if self.server_index.len() != self.servers.len() {
+            self.rebuild_index();
+        }
+        let &idx = self.server_index.get(&addr)?;
+        self.servers.get_mut(idx)
+    }
+
+    /// Inserts or updates a server row in O(1) and refreshes its precomputed search/sort keys.
+    pub fn upsert_server(&mut self, entry: ServerEntry) {
+        if self.server_index.len() != self.servers.len()
+            || self.search_meta.len() != self.servers.len()
+        {
+            self.rebuild_index();
+        }
+        let meta = ServerSearchMeta::from_entry(&entry);
+        let addr = entry.address;
+        if let Some(&idx) = self.server_index.get(&addr) {
+            self.servers[idx] = entry;
+            self.search_meta[idx] = meta;
+        } else {
+            let idx = self.servers.len();
+            self.servers.push(entry);
+            self.search_meta.push(meta);
+            self.server_index.insert(addr, idx);
+        }
+    }
+
+    /// Removes the server row for `addr` in O(1) via swap-remove, keeping the address index
+    /// and precomputed search metadata in sync.
+    pub fn remove_server(&mut self, addr: SocketAddr) -> bool {
+        if self.server_index.len() != self.servers.len()
+            || self.search_meta.len() != self.servers.len()
+        {
+            self.rebuild_index();
+        }
+        let Some(idx) = self.server_index.remove(&addr) else {
+            return false;
+        };
+        self.servers.swap_remove(idx);
+        self.search_meta.swap_remove(idx);
+        if let Some(moved) = self.servers.get(idx) {
+            self.server_index.insert(moved.address, idx);
+        }
+        self.structural_generation = self.structural_generation.wrapping_add(1);
+        true
+    }
+
+    /// Retains only server rows matching `keep`, keeping the address index and search metadata
+    /// synchronized.
+    pub fn retain_servers(&mut self, mut keep: impl FnMut(&ServerEntry) -> bool) {
+        if self.server_index.len() != self.servers.len()
+            || self.search_meta.len() != self.servers.len()
+        {
+            self.rebuild_index();
+        }
+        let orig_len = self.servers.len();
+        let mut write = 0;
+        for read in 0..orig_len {
+            if keep(&self.servers[read]) {
+                if write != read {
+                    self.servers.swap(write, read);
+                    self.search_meta.swap(write, read);
+                }
+                write += 1;
+            }
+        }
+        if write == orig_len {
+            return;
+        }
+        self.servers.truncate(write);
+        self.search_meta.truncate(write);
+        self.server_index.clear();
+        for (idx, srv) in self.servers.iter().enumerate() {
+            self.server_index.insert(srv.address, idx);
+        }
+        self.structural_generation = self.structural_generation.wrapping_add(1);
+    }
+
+    /// Clears all server rows along with their address index and search metadata.
+    pub fn clear_servers(&mut self) {
+        if self.servers.is_empty() && self.server_index.is_empty() && self.search_meta.is_empty() {
+            return;
+        }
+        self.servers.clear();
+        self.search_meta.clear();
+        self.server_index.clear();
+        self.structural_generation = self.structural_generation.wrapping_add(1);
+    }
+
+    /// Returns whether [`Self::search_meta`] is synchronized with [`Self::servers`].
+    #[must_use]
+    pub(crate) fn search_meta_synced(&self) -> bool {
+        self.search_meta.len() == self.servers.len()
+    }
+
+    /// Whether `self.servers[idx]` passes all base [`ServerBrowserState`] filters.
+    /// `needle` must already be trimmed and ASCII-lowercased.
+    #[must_use]
+    pub(crate) fn passes_base_filters(
+        &self,
+        idx: usize,
+        client_ver: Option<SemVer>,
+        needle: &str,
+    ) -> bool {
+        let srv = &self.servers[idx];
+        if let Some(ver) = client_ver
+            && !srv.is_version_compatible(ver)
+        {
+            return false;
+        }
+        if self.filter_compatible_only && !srv.compatibility.is_compatible() {
+            return false;
+        }
+        if self.filter_non_empty && srv.total_players() == 0 {
+            return false;
+        }
+        if self.filter_not_full && srv.total_players() >= srv.max_players {
+            return false;
+        }
+        if self.filter_favorites_only && !self.favorites.contains(&srv.address) {
+            return false;
+        }
+        if self.max_ping_ms > 0 && srv.ping_ms > self.max_ping_ms {
+            return false;
+        }
+        if !needle.is_empty() {
+            if self.search_meta.len() == self.servers.len() {
+                let meta = &self.search_meta[idx];
+                if !meta.hostname_lower.contains(needle)
+                    && !meta.map_lower.contains(needle)
+                    && !meta.mod_lower.contains(needle)
+                {
+                    return false;
+                }
+            } else {
+                let clean_name = strip_colors(&srv.hostname).to_ascii_lowercase();
+                let map = srv.map_name.to_ascii_lowercase();
+                let fs_game = srv.fs_game.to_ascii_lowercase();
+                if !clean_name.contains(needle)
+                    && !map.contains(needle)
+                    && !fs_game.contains(needle)
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Toggles favorite status for `address` and returns the new favorite state.
     pub fn toggle_favorite(&mut self, address: SocketAddr) -> bool {
         if self.favorites.remove(&address) {
@@ -313,87 +548,93 @@ impl ServerBrowserState {
     #[must_use]
     pub fn filtered_and_sorted_for_version(&self, client_ver: Option<SemVer>) -> Vec<&ServerEntry> {
         let needle = self.search_text.trim().to_ascii_lowercase();
-        let mut list: Vec<&ServerEntry> = self
-            .servers
-            .iter()
-            .filter(|srv| {
-                if let Some(ver) = client_ver
-                    && !srv.is_version_compatible(ver)
-                {
-                    return false;
-                }
-                if self.filter_compatible_only && !srv.compatibility.is_compatible() {
-                    return false;
-                }
-                if self.filter_non_empty && srv.total_players() == 0 {
-                    return false;
-                }
-                if self.filter_not_full && srv.total_players() >= srv.max_players {
-                    return false;
-                }
-                if self.filter_favorites_only && !self.favorites.contains(&srv.address) {
-                    return false;
-                }
-                if self.max_ping_ms > 0 && srv.ping_ms > self.max_ping_ms {
-                    return false;
-                }
-                if !needle.is_empty() {
-                    let clean_name = strip_colors(&srv.hostname).to_ascii_lowercase();
-                    let map = srv.map_name.to_ascii_lowercase();
-                    let fs_game = srv.fs_game.to_ascii_lowercase();
-                    if !clean_name.contains(&needle)
-                        && !map.contains(&needle)
-                        && !fs_game.contains(&needle)
-                    {
-                        return false;
-                    }
-                }
-                true
-            })
+        let mut indices: Vec<usize> = (0..self.servers.len())
+            .filter(|&idx| self.passes_base_filters(idx, client_ver, &needle))
             .collect();
 
+        let order = |ord: std::cmp::Ordering| {
+            if self.sort_ascending {
+                ord
+            } else {
+                ord.reverse()
+            }
+        };
+        let has_meta = self.search_meta_synced();
         match self.sort_by {
-            ServerSortColumn::Ping => list.sort_by(|a, b| {
-                let ord = a.ping_ms.cmp(&b.ping_ms);
-                if self.sort_ascending {
-                    ord
-                } else {
-                    ord.reverse()
-                }
-            }),
-            ServerSortColumn::Players => list.sort_by(|a, b| {
-                let ord = a
-                    .human_players
-                    .cmp(&b.human_players)
-                    .then_with(|| a.total_players().cmp(&b.total_players()));
-                if self.sort_ascending {
-                    ord
-                } else {
-                    ord.reverse()
-                }
-            }),
+            ServerSortColumn::Ping => {
+                indices.sort_by(|&a, &b| {
+                    order(self.servers[a].ping_ms.cmp(&self.servers[b].ping_ms))
+                });
+            }
+            ServerSortColumn::Players => {
+                indices.sort_by(|&a, &b| {
+                    let sa = &self.servers[a];
+                    let sb = &self.servers[b];
+                    order(
+                        sa.human_players
+                            .cmp(&sb.human_players)
+                            .then_with(|| sa.total_players().cmp(&sb.total_players())),
+                    )
+                });
+            }
             ServerSortColumn::Name => {
-                list.sort_by_cached_key(|s| strip_colors(&s.hostname).to_ascii_lowercase());
-                if !self.sort_ascending {
-                    list.reverse();
+                if has_meta {
+                    indices.sort_by(|&a, &b| {
+                        order(
+                            self.search_meta[a]
+                                .hostname_lower
+                                .cmp(&self.search_meta[b].hostname_lower),
+                        )
+                    });
+                } else {
+                    indices.sort_by_cached_key(|&i| {
+                        strip_colors(&self.servers[i].hostname).to_ascii_lowercase()
+                    });
+                    if !self.sort_ascending {
+                        indices.reverse();
+                    }
                 }
             }
             ServerSortColumn::Map => {
-                list.sort_by_cached_key(|s| s.map_name.to_ascii_lowercase());
-                if !self.sort_ascending {
-                    list.reverse();
+                if has_meta {
+                    indices.sort_by(|&a, &b| {
+                        order(
+                            self.search_meta[a]
+                                .map_lower
+                                .cmp(&self.search_meta[b].map_lower),
+                        )
+                    });
+                } else {
+                    indices.sort_by(|&a, &b| {
+                        order(cmp_ascii_lowercase(
+                            &self.servers[a].map_name,
+                            &self.servers[b].map_name,
+                        ))
+                    });
                 }
             }
             ServerSortColumn::Mod => {
-                list.sort_by_cached_key(|s| s.fs_game.to_ascii_lowercase());
-                if !self.sort_ascending {
-                    list.reverse();
+                if has_meta {
+                    indices.sort_by(|&a, &b| {
+                        order(
+                            self.search_meta[a]
+                                .mod_lower
+                                .cmp(&self.search_meta[b].mod_lower),
+                        )
+                    });
+                } else {
+                    indices.sort_by(|&a, &b| {
+                        order(cmp_ascii_lowercase(
+                            &self.servers[a].fs_game,
+                            &self.servers[b].fs_game,
+                        ))
+                    });
                 }
             }
             // The gametype lives in the per-server `getinfo` reply held by the browser extras.
             ServerSortColumn::GameType => {}
         }
-        list
+        indices.into_iter().map(|i| &self.servers[i]).collect()
     }
 }
 

@@ -106,6 +106,43 @@ pub(super) fn load_map_lists(menu: &mut IngameMenuState, session: &ClientGameSes
     menu.campaigns = campaigns;
 }
 
+/// Cached Switch Map preview levelshot so `UiVfsImages` / `Assets<Image>` are only mutably
+/// borrowed when the selected map changes or `UiVfsImages` reloads.
+#[derive(Default)]
+pub struct SwitchMapLevelshotCache {
+    map_name: Option<String>,
+    texture: Option<(egui::TextureId, egui::Vec2)>,
+}
+
+#[derive(PartialEq, Eq)]
+struct OverlaysMutationKey {
+    show_limbo: bool,
+    show_join_flow: bool,
+    show_scoreboard: bool,
+    show_console: bool,
+    show_settings: bool,
+    show_netgraph: bool,
+    show_dev_tools: bool,
+    show_chat_input: bool,
+    chat_channel: crate::ui::state::ChatChannel,
+}
+
+impl OverlaysMutationKey {
+    fn from_state(o: &UiOverlays) -> Self {
+        Self {
+            show_limbo: o.show_limbo,
+            show_join_flow: o.show_join_flow,
+            show_scoreboard: o.show_scoreboard,
+            show_console: o.show_console,
+            show_settings: o.show_settings,
+            show_netgraph: o.show_netgraph,
+            show_dev_tools: o.show_dev_tools,
+            show_chat_input: o.show_chat_input,
+            chat_channel: o.chat_channel,
+        }
+    }
+}
+
 /// Renders the in-game menu.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn render_ingame_menu_system(
@@ -122,7 +159,15 @@ pub fn render_ingame_menu_system(
     mut load_map: MessageWriter<LoadMapRequest>,
     mut forward: MessageWriter<ForwardToServerCommand>,
     mut console: MessageWriter<ConsoleCommandEvent>,
+    mut levelshot_cache: Local<SwitchMapLevelshotCache>,
 ) {
+    // Invalidate the cached egui TextureId whenever `UiVfsImages` reloads (even while the menu
+    // is closed, e.g. on a VFS remount) so returning to Switch Map never binds a freed handle.
+    if ui_images.as_ref().is_some_and(|u| u.is_changed()) {
+        levelshot_cache.map_name = None;
+        levelshot_cache.texture = None;
+    }
+
     if !menu.open || *screen.get() != UiScreen::InGame || overlays.show_settings {
         return;
     }
@@ -152,16 +197,22 @@ pub fn render_ingame_menu_system(
             })
         })
         .flatten();
-    let switch_map_levelshot = (menu.page == IngamePage::SwitchMap)
-        .then(|| {
-            let map_name = menu.selected_map.as_deref()?;
-            let vfs = session.vfs.as_deref()?;
-            let imgs = ui_images.as_deref_mut()?;
-            let asset_imgs = images.as_deref_mut()?;
-            let key = ensure_levelshot_loaded(vfs, map_name, asset_imgs, imgs)?;
-            egui_texture(&mut contexts, imgs, &key)
-        })
-        .flatten();
+    let switch_map_levelshot = if menu.page == IngamePage::SwitchMap {
+        let selected_map = menu.selected_map.as_deref();
+        if levelshot_cache.map_name.as_deref() != selected_map {
+            levelshot_cache.map_name = selected_map.map(str::to_owned);
+            levelshot_cache.texture = selected_map.and_then(|map_name| {
+                let vfs = session.vfs.as_deref()?;
+                let imgs = ui_images.as_deref_mut()?;
+                let asset_imgs = images.as_deref_mut()?;
+                let key = ensure_levelshot_loaded(vfs, map_name, asset_imgs, imgs)?;
+                egui_texture(&mut contexts, imgs, &key)
+            });
+        }
+        levelshot_cache.texture
+    } else {
+        None
+    };
 
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
@@ -175,31 +226,51 @@ pub fn render_ingame_menu_system(
     let menu = &mut *menu;
 
     if menu.page == IngamePage::Main {
+        let overlays_before = OverlaysMutationKey::from_state(&overlays);
+        let fav_len_before = browser.favorites.len();
+        let fav_names_len_before = extras.favourite_names.len();
+        let overlays_mut = overlays.bypass_change_detection();
+        let browser_mut = browser.bypass_change_detection();
+        let extras_mut = extras.bypass_change_detection();
         render_main_docked(
             ctx,
             menu,
-            &mut overlays,
-            &mut browser,
-            &mut extras,
+            overlays_mut,
+            browser_mut,
+            extras_mut,
             &live,
             connected,
             small_logo,
             &mut local,
             &mut close,
         );
+        if OverlaysMutationKey::from_state(overlays_mut) != overlays_before {
+            overlays.set_changed();
+        }
+        let fav_changed = browser_mut.favorites.len() != fav_len_before;
+        if fav_changed {
+            browser.set_changed();
+        }
+        if fav_changed || extras_mut.favourite_names.len() != fav_names_len_before {
+            extras.set_changed();
+        }
     } else {
+        let cvar_gen_before = cvars.0.generation();
         render_subpage_window(
             ctx,
             menu,
             &session,
             &live,
             switch_map_levelshot,
-            &mut cvars,
+            &mut cvars.bypass_change_detection().0,
             &mut send,
             &mut local,
             &mut load_map_target,
             &mut close,
         );
+        if cvars.0.generation() != cvar_gen_before {
+            cvars.set_changed();
+        }
     }
 
     if let Some(map_name) = load_map_target {
@@ -331,7 +402,7 @@ pub(super) fn render_subpage_window(
     session: &ClientGameSession,
     live: &LiveServer,
     switch_map_levelshot: Option<(egui::TextureId, egui::Vec2)>,
-    cvars: &mut CvarStore,
+    cvars: &mut etgold_cvar::CvarRegistry,
     send: &mut Vec<String>,
     local: &mut Vec<String>,
     load_map_target: &mut Option<String>,
@@ -740,7 +811,6 @@ pub(super) fn render_subpage_window(
                         ui.horizontal(|ui| {
                             ui.label("rconPassword:");
                             let mut pw = cvars
-                                .0
                                 .get_str("rconPassword")
                                 .unwrap_or_default()
                                 .to_owned();
@@ -752,7 +822,7 @@ pub(super) fn render_subpage_window(
                                 )
                                 .changed()
                             {
-                                let _ = cvars.0.set("rconPassword", &pw);
+                                let _ = cvars.set("rconPassword", &pw);
                             }
                         });
                         ui.add_space(4.0);

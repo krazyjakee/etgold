@@ -51,7 +51,7 @@ pub(super) fn uncached_saved_addresses(
     };
     candidates
         .into_iter()
-        .filter(|addr| !browser.servers.iter().any(|s| s.address == *addr))
+        .filter(|addr| browser.get_server_index(*addr).is_none())
         .collect()
 }
 

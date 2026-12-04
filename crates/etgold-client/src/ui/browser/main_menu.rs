@@ -165,7 +165,7 @@ pub(super) fn mod_entry_layout_job(
 pub(super) fn render_pregame_dialogs(
     ctx: &egui::Context,
     pregame: &mut PregameMenuState,
-    cvars: &mut CvarStore,
+    cvars: &mut etgold_cvar::CvarRegistry,
     app_exit: &mut MessageWriter<AppExit>,
 ) {
     if !pregame.confirm_quit && !pregame.mods_open {
@@ -219,7 +219,6 @@ pub(super) fn render_pregame_dialogs(
     }
 
     let current = cvars
-        .0
         .get_str("fs_game")
         .map(str::trim)
         .filter(|g| !g.is_empty())
@@ -304,7 +303,7 @@ pub(super) fn render_pregame_dialogs(
     if let Some(game) = load {
         // `fs_game` is `CVAR_INIT`: the config system remounts the VFS and re-executes the
         // game folder's `etconfig.cfg` (`FS_Restart`) when it changes.
-        let _ = cvars.0.force_set("fs_game", &game);
+        let _ = cvars.force_set("fs_game", &game);
         pregame.mods_open = false;
     }
 }

@@ -31,6 +31,62 @@ pub struct ConsoleOverlayContext<'w> {
     hud_layout: Option<Res<'w, crate::ui::hud_layout::HudLayout>>,
 }
 
+#[derive(PartialEq, Eq)]
+struct OverlaysMutationKey {
+    show_limbo: bool,
+    show_join_flow: bool,
+    show_scoreboard: bool,
+    show_console: bool,
+    show_settings: bool,
+    show_netgraph: bool,
+    show_dev_tools: bool,
+    show_chat_input: bool,
+    chat_channel: crate::ui::state::ChatChannel,
+}
+
+impl OverlaysMutationKey {
+    fn from_state(o: &UiOverlays) -> Self {
+        Self {
+            show_limbo: o.show_limbo,
+            show_join_flow: o.show_join_flow,
+            show_scoreboard: o.show_scoreboard,
+            show_console: o.show_console,
+            show_settings: o.show_settings,
+            show_netgraph: o.show_netgraph,
+            show_dev_tools: o.show_dev_tools,
+            show_chat_input: o.show_chat_input,
+            chat_channel: o.chat_channel,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct ConsoleUiMutationKey {
+    generation: u64,
+    scroll_offset: usize,
+    input_line: String,
+    focus_input_next_frame: bool,
+    history_index: Option<usize>,
+    history_len: usize,
+    completion_index: Option<usize>,
+    completion_candidates_len: usize,
+}
+
+impl ConsoleUiMutationKey {
+    fn from_state(c: &ConsoleState) -> Self {
+        Self {
+            generation: c.generation(),
+            scroll_offset: c.scroll_offset,
+            input_line: c.input_line.clone(),
+            focus_input_next_frame: c.focus_input_next_frame,
+            history_index: c.history_index,
+            history_len: c.history.len(),
+            completion_index: c.completion_index,
+            completion_candidates_len: c.completion_candidates.len(),
+        }
+    }
+}
+
 /// Renders the drop-down console (`~`), Lagometer / Netgraph, and BSP/Entity Dev Tools.
 #[allow(clippy::too_many_arguments)]
 pub fn render_console_and_devtools_system(
@@ -197,31 +253,49 @@ pub fn render_console_and_devtools_system(
             vfs: session.vfs.as_deref(),
             commands: &commands,
         };
+        let console_before = ConsoleUiMutationKey::from_state(&console);
+        let overlays_before = OverlaysMutationKey::from_state(&overlays);
+        let console_mut = console.bypass_change_detection();
+        let overlays_mut = overlays.bypass_change_detection();
         render_dropdown_console(
             ctx,
-            &mut console,
-            &mut overlays,
+            console_mut,
+            overlays_mut,
             &view,
             &completion,
             clipboard.as_deref_mut(),
             &mut cmd_writer,
         );
+        if ConsoleUiMutationKey::from_state(console_mut) != console_before {
+            console.set_changed();
+        }
+        if OverlaysMutationKey::from_state(overlays_mut) != overlays_before {
+            overlays.set_changed();
+        }
     }
 
     if overlays.show_netgraph {
-        render_netgraph_window(ctx, &netgraph, &mut overlays.show_netgraph);
+        let mut show_netgraph = overlays.show_netgraph;
+        render_netgraph_window(ctx, &netgraph, &mut show_netgraph);
+        if show_netgraph != overlays.show_netgraph {
+            overlays.show_netgraph = show_netgraph;
+        }
     }
 
     if overlays.show_dev_tools {
         let gen_before = cvars.0.generation();
+        let mut show_dev_tools = overlays.show_dev_tools;
         render_dev_tools_window(
             ctx,
             &mut devtools,
             &mut cvars.bypass_change_detection().0,
             crosshair_shader.as_deref(),
-            &mut overlays.show_dev_tools,
+            &mut show_dev_tools,
             &mut dev_matched,
         );
+        if show_dev_tools != overlays.show_dev_tools {
+            overlays.show_dev_tools = show_dev_tools;
+        }
         if cvars.0.generation() != gen_before {
             cvars.set_changed();
         }

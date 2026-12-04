@@ -666,28 +666,113 @@ fn main_menu_exit_and_mods_open_dialogs_instead_of_quitting() {
 #[test]
 fn row_cache_invalidates_off_screen_and_on_state_changes() {
     let mut cache = BrowserRowCache {
-        rows: vec![entry("192.0.2.1:27960", "Alpha", 2, 0)],
+        rows: vec![CachedRow::Live(0)],
         valid: true,
+        min_servers_len: 1,
+        ..BrowserRowCache::default()
     };
-    cache.sync_validity(UiScreen::ServerBrowser, false, false);
+    cache.sync_validity(UiScreen::ServerBrowser, false, false, false);
     assert!(cache.valid);
 
     // Leaving ServerBrowser (e.g. entering a match or main menu) must invalidate so
     // mutations made while off-screen are never hidden behind stale rows on return.
-    cache.sync_validity(UiScreen::InGame, false, false);
+    cache.sync_validity(UiScreen::InGame, false, false, false);
     assert!(!cache.valid);
+    assert!(cache.force_rebuild);
 
     cache.valid = true;
-    cache.sync_validity(UiScreen::MainMenu, false, false);
+    cache.force_rebuild = false;
+    cache.sync_validity(UiScreen::MainMenu, false, false, false);
     assert!(!cache.valid);
+    assert!(cache.force_rebuild);
 
     cache.valid = true;
-    cache.sync_validity(UiScreen::ServerBrowser, true, false);
+    cache.force_rebuild = false;
+    cache.sync_validity(UiScreen::ServerBrowser, true, false, false);
     assert!(!cache.valid);
+    assert!(cache.force_rebuild);
 
     cache.valid = true;
-    cache.sync_validity(UiScreen::ServerBrowser, false, true);
+    cache.force_rebuild = false;
+    cache.sync_validity(UiScreen::ServerBrowser, false, true, false);
     assert!(!cache.valid);
+    assert!(cache.force_rebuild);
+}
+
+#[test]
+fn row_cache_throttles_streaming_refresh_and_flushes_on_user_edit_or_completion() {
+    let mut browser = ServerBrowserState {
+        filter_compatible_only: false,
+        ..ServerBrowserState::default()
+    };
+    let extras = BrowserExtras::default();
+    let srv_a = entry("192.0.2.1:27960", "^1Alpha", 4, 0);
+    let srv_b = entry("192.0.2.2:27960", "^2Beta", 2, 0);
+    browser.upsert_server(srv_a.clone());
+
+    let t0 = Instant::now();
+    let mut cache = BrowserRowCache::default();
+    cache.sync_validity(UiScreen::ServerBrowser, true, false, true);
+    assert!(cache.should_rebuild(
+        t0,
+        true,
+        browser.structural_generation,
+        browser.servers.len(),
+    ));
+    cache.rebuild(&browser, &extras, t0);
+    assert_eq!(cache.rows, vec![CachedRow::Live(0)]);
+
+    // Streaming reply within the 100 ms throttle window is deferred.
+    browser.upsert_server(srv_b);
+    cache.sync_validity(UiScreen::ServerBrowser, true, false, true);
+    assert!(!cache.should_rebuild(
+        t0 + Duration::from_millis(20),
+        true,
+        browser.structural_generation,
+        browser.servers.len(),
+    ));
+
+    // Once the throttle interval elapses, rebuild fires.
+    let t1 = t0 + ROW_CACHE_REFRESH_INTERVAL;
+    assert!(cache.should_rebuild(
+        t1,
+        true,
+        browser.structural_generation,
+        browser.servers.len(),
+    ));
+    cache.rebuild(&browser, &extras, t1);
+    assert_eq!(cache.rows.len(), 2);
+
+    // User filter/sort/tab change bypasses the throttle immediately.
+    cache.mark_immediate_rebuild();
+    assert!(cache.should_rebuild(
+        t1 + Duration::from_millis(5),
+        true,
+        browser.structural_generation,
+        browser.servers.len(),
+    ));
+    cache.rebuild(&browser, &extras, t1 + Duration::from_millis(5));
+
+    // Structural removal (e.g. ServerBlocked) bypasses the throttle immediately so cached
+    // indices can never go out of bounds.
+    assert!(browser.remove_server(srv_a.address));
+    assert!(cache.should_rebuild(
+        t1 + Duration::from_millis(10),
+        true,
+        browser.structural_generation,
+        browser.servers.len(),
+    ));
+    cache.rebuild(&browser, &extras, t1 + Duration::from_millis(10));
+    assert_eq!(cache.rows.len(), 1);
+
+    // Refresh completion (`true -> false`) flushes immediately without waiting 100 ms.
+    cache.sync_validity(UiScreen::ServerBrowser, false, false, false);
+    assert!(cache.should_rebuild(
+        t1 + Duration::from_millis(15),
+        false,
+        browser.structural_generation,
+        browser.servers.len(),
+    ));
 }
 
 #[test]

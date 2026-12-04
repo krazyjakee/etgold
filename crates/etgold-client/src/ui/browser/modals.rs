@@ -109,9 +109,7 @@ pub(super) fn render_server_info_modal(
             ui.add_space(6.0);
             if let Some(sel) = browser.selected {
                 let entry = browser
-                    .servers
-                    .iter()
-                    .find(|s| s.address == sel)
+                    .get_server(sel)
                     .cloned()
                     .unwrap_or_else(|| placeholder_entry(sel, extras.known_name(sel)));
                 ui.horizontal(|ui| {

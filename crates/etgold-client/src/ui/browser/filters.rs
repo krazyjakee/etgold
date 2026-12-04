@@ -132,16 +132,63 @@ pub struct BrowserFilters {
     pub name_exclude: String,
 }
 
-pub(super) fn info_flag(info: Option<&InfoString>, key: &str) -> bool {
-    info.and_then(|i| i.get(key))
-        .and_then(|v| v.trim().parse::<i32>().ok())
-        .is_some_and(|v| v != 0)
+/// Pre-parsed `getinfo` filter/sort fields for one server so filtering and sorting never
+/// re-scan `InfoString` keys or re-parse integers on every cache rebuild.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ParsedServerInfo {
+    /// Parsed `gametype` (`g_gametype`), if present and valid.
+    pub gametype: Option<i32>,
+    /// `friendlyFire != 0`.
+    pub friendly_fire: bool,
+    /// `g_antilag != 0`.
+    pub antilag: bool,
+    /// `maxlives != 0`.
+    pub maxlives: bool,
+    /// `weaprestrict` present and `!= 100`.
+    pub weapons_restricted: bool,
+    /// `balancedteams != 0`.
+    pub balanced_teams: bool,
+}
+
+impl ParsedServerInfo {
+    /// Parses all browser filter/sort flags from a `getinfo` [`InfoString`] in a single pass.
+    #[must_use]
+    pub fn from_info(info: &InfoString) -> Self {
+        let mut parsed = Self::default();
+        for (key, value) in info.iter() {
+            if key.eq_ignore_ascii_case("gametype") {
+                parsed.gametype = value.trim().parse::<i32>().ok();
+            } else if key.eq_ignore_ascii_case("friendlyFire") {
+                parsed.friendly_fire = value.trim().parse::<i32>().ok().is_some_and(|v| v != 0);
+            } else if key.eq_ignore_ascii_case("g_antilag") {
+                parsed.antilag = value.trim().parse::<i32>().ok().is_some_and(|v| v != 0);
+            } else if key.eq_ignore_ascii_case("maxlives") {
+                parsed.maxlives = value.trim().parse::<i32>().ok().is_some_and(|v| v != 0);
+            } else if key.eq_ignore_ascii_case("weaprestrict") {
+                parsed.weapons_restricted = value.trim().parse::<i32>().unwrap_or(100) != 100;
+            } else if key.eq_ignore_ascii_case("balancedteams") {
+                parsed.balanced_teams = value.trim().parse::<i32>().ok().is_some_and(|v| v != 0);
+            }
+        }
+        parsed
+    }
 }
 
 pub(super) fn split_terms(list: &str) -> impl Iterator<Item = String> + '_ {
     list.split(',')
         .map(|t| t.trim().to_ascii_lowercase())
         .filter(|t| !t.is_empty())
+}
+
+fn has_any_term(list: &str) -> bool {
+    list.split(',').any(|t| !t.trim().is_empty())
+}
+
+fn matches_terms(value_lower: &str, include: &[String], exclude: &[String]) -> bool {
+    if !include.is_empty() && !include.iter().any(|t| value_lower.contains(t.as_str())) {
+        return false;
+    }
+    !exclude.iter().any(|t| value_lower.contains(t.as_str()))
 }
 
 pub(super) fn matches_include_exclude(value: &str, include: &str, exclude: &str) -> bool {
@@ -153,39 +200,110 @@ pub(super) fn matches_include_exclude(value: &str, include: &str, exclude: &str)
     !split_terms(exclude).any(|t| value.contains(&t))
 }
 
+/// Pre-split, ASCII-lowercased include/exclude filter terms computed once per row-cache rebuild.
+pub(super) struct CompiledBrowserFilters<'a> {
+    filters: &'a BrowserFilters,
+    map_include: Vec<String>,
+    map_exclude: Vec<String>,
+    name_include: Vec<String>,
+    name_exclude: Vec<String>,
+}
+
+impl<'a> CompiledBrowserFilters<'a> {
+    pub(super) fn new(filters: &'a BrowserFilters) -> Self {
+        Self {
+            filters,
+            map_include: split_terms(&filters.map_include).collect(),
+            map_exclude: split_terms(&filters.map_exclude).collect(),
+            name_include: split_terms(&filters.name_include).collect(),
+            name_exclude: split_terms(&filters.name_exclude).collect(),
+        }
+    }
+
+    /// Whether `entry` passes every filter in [`BrowserFilters`] (caller checks client version).
+    pub(super) fn passes(
+        &self,
+        entry: &ServerEntry,
+        meta: Option<&crate::ui::state::ServerSearchMeta>,
+        parsed: ParsedServerInfo,
+    ) -> bool {
+        if !self.filters.passes_flags(entry, parsed) {
+            return false;
+        }
+        if !self.map_include.is_empty() || !self.map_exclude.is_empty() {
+            let map_passes = match meta {
+                Some(m) => matches_terms(&m.map_lower, &self.map_include, &self.map_exclude),
+                None => matches_terms(
+                    &entry.map_name.to_ascii_lowercase(),
+                    &self.map_include,
+                    &self.map_exclude,
+                ),
+            };
+            if !map_passes {
+                return false;
+            }
+        }
+        if !self.name_include.is_empty() || !self.name_exclude.is_empty() {
+            let name_passes = match meta {
+                Some(m) => {
+                    matches_terms(&m.hostname_lower, &self.name_include, &self.name_exclude)
+                }
+                None => matches_terms(
+                    &strip_colors(&entry.hostname).to_ascii_lowercase(),
+                    &self.name_include,
+                    &self.name_exclude,
+                ),
+            };
+            if !name_passes {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 impl BrowserFilters {
+    fn passes_flags(&self, entry: &ServerEntry, parsed: ParsedServerInfo) -> bool {
+        if let Some(gt) = self.gametype
+            && parsed.gametype != Some(gt)
+        {
+            return false;
+        }
+        self.humans.passes(entry.human_players > 0)
+            && self.password.passes(entry.needs_password)
+            && self.friendly_fire.passes(parsed.friendly_fire)
+            && self.antilag.passes(parsed.antilag)
+            && self.maxlives.passes(parsed.maxlives)
+            && self.weapons_restricted.passes(parsed.weapons_restricted)
+            && self.balanced_teams.passes(parsed.balanced_teams)
+            && self.pure.passes(entry.pure)
+    }
+
     /// Whether `entry` (with its `getinfo` reply `info`, if any) passes every filter.
     #[must_use]
     pub fn passes(&self, entry: &ServerEntry, info: Option<&InfoString>) -> bool {
         if !entry.is_supported_by_running_client() {
             return false;
         }
-        if let Some(gt) = self.gametype {
-            let server_gt = info
-                .and_then(|i| i.get("gametype"))
-                .and_then(|v| v.trim().parse::<i32>().ok());
-            if server_gt != Some(gt) {
-                return false;
-            }
+        let parsed = info.map(ParsedServerInfo::from_info).unwrap_or_default();
+        if !self.passes_flags(entry, parsed) {
+            return false;
         }
-        let weaprestrict = info
-            .and_then(|i| i.get("weaprestrict"))
-            .and_then(|v| v.trim().parse::<i32>().ok())
-            .unwrap_or(100);
-        self.humans.passes(entry.human_players > 0)
-            && self.password.passes(entry.needs_password)
-            && self.friendly_fire.passes(info_flag(info, "friendlyFire"))
-            && self.antilag.passes(info_flag(info, "g_antilag"))
-            && self.maxlives.passes(info_flag(info, "maxlives"))
-            && self.weapons_restricted.passes(weaprestrict != 100)
-            && self.balanced_teams.passes(info_flag(info, "balancedteams"))
-            && self.pure.passes(entry.pure)
-            && matches_include_exclude(&entry.map_name, &self.map_include, &self.map_exclude)
-            && matches_include_exclude(
+        if (has_any_term(&self.map_include) || has_any_term(&self.map_exclude))
+            && !matches_include_exclude(&entry.map_name, &self.map_include, &self.map_exclude)
+        {
+            return false;
+        }
+        if (has_any_term(&self.name_include) || has_any_term(&self.name_exclude))
+            && !matches_include_exclude(
                 &strip_colors(&entry.hostname),
                 &self.name_include,
                 &self.name_exclude,
             )
+        {
+            return false;
+        }
+        true
     }
 }
 

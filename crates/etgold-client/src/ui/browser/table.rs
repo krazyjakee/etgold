@@ -60,9 +60,9 @@ pub(super) fn column_header_tab(
 pub(super) fn render_server_table(
     ui: &mut egui::Ui,
     textures: &BrowserTextures,
-    rows: &[ServerEntry],
+    rows: &[CachedRow],
     browser: &mut ServerBrowserState,
-    extras: &mut BrowserExtras,
+    extras: &BrowserExtras,
     intents: &mut BrowserIntents,
 ) {
     let bottom_reserved = 82.0;
@@ -211,7 +211,9 @@ pub(super) fn render_server_table(
                 let row_h = 21.0;
                 scroll.show_rows(ui, row_h, rows.len(), |ui, row_range| {
                     for idx in row_range {
-                        let srv = &rows[idx];
+                        let Some(srv) = rows[idx].resolve(&browser.servers) else {
+                            continue;
+                        };
                         let (row_rect, _) = ui
                             .allocate_exact_size(egui::vec2(table_w, row_h), egui::Sense::hover());
                         let selected = browser.selected == Some(srv.address);
@@ -395,11 +397,7 @@ pub(super) fn render_server_table(
                                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                             );
                             cell.set_clip_rect(rect.intersect(scroll_clip));
-                            let gametype = extras
-                                .infos
-                                .get(&srv.address)
-                                .and_then(|i| i.get("gametype"))
-                                .and_then(|v| v.trim().parse::<i32>().ok());
+                            let gametype = extras.parsed_info(srv.address).gametype;
                             cell.label(
                                 egui::RichText::new(gametype_short(gametype))
                                     .size(11.5)
