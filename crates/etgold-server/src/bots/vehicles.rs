@@ -1102,7 +1102,7 @@ mod tests {
         assert!(aim.aim_angles_deg.y > 0.0);
         assert!(aim.should_fire);
 
-        // Target high overhead exceeds main cannon elevation limit (-20 deg) -> clamped, no fire.
+        // Target high overhead exceeds main cannon elevation limit (-22 deg) -> clamped, no fire.
         let high = compute_tank_cannon_aim(
             &tank,
             Vec3::new(200.0, 0.0, 600.0),
@@ -1110,7 +1110,8 @@ mod tests {
             false,
             BotDifficulty::Hard,
         );
-        assert!(high.aim_angles_deg.x >= -20.0 - 1e-3);
+        let min_pitch = vehicle_spec(VehicleType::Tank).seats[0].pitch_min_deg;
+        assert!((high.aim_angles_deg.x - min_pitch).abs() <= 1e-3);
         assert!(!high.should_fire);
 
         // Top MG stops firing at heat >= TOP_MG_HEAT_STOP and resumes below TOP_MG_HEAT_RESUME.

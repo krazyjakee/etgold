@@ -604,6 +604,71 @@ pub fn find_nearest_passable_poly(
     best
 }
 
+/// Snap a path goal to the nearest polygon on `nav` within `max_dist`, returning `None` if the
+/// closest polygon is impassable under `filter` (so goals inside narrow alleys, roofs, or closed
+/// gates never silently snap backward onto an adjacent passable polygon).
+fn find_nearest_goal_poly(
+    nav: &EgwNavMesh,
+    pos: Vec3,
+    max_dist: f32,
+    filter: &PathFilter,
+    dynamic: &DynamicNavState,
+) -> Option<(NavPolyRef, Vec3, f32)> {
+    if !pos.is_finite()
+        || !max_dist.is_finite()
+        || max_dist < 0.0
+        || !filter.min_clearance.is_finite()
+    {
+        return None;
+    }
+
+    const TIE_EPS_SQ: f32 = 1e-4;
+    let max_dist_sq = max_dist * max_dist;
+    let mut best_dist_sq = max_dist_sq;
+    let mut best: Option<(NavPolyRef, Vec3, bool)> = None;
+
+    for (tile_idx, tile) in nav.tiles.iter().enumerate() {
+        if tile.polys.is_empty() {
+            continue;
+        }
+        if aabb_distance_squared(pos, tile.mins, tile.maxs) > best_dist_sq + TIE_EPS_SQ {
+            continue;
+        }
+        let Ok(tile_u16) = u16::try_from(tile_idx) else {
+            break;
+        };
+        for (poly_idx, poly) in tile.polys.iter().enumerate() {
+            let Ok(poly_u16) = u16::try_from(poly_idx) else {
+                break;
+            };
+            if aabb_distance_squared(pos, poly.mins, poly.maxs) > best_dist_sq + TIE_EPS_SQ {
+                continue;
+            }
+            let closest = closest_point_on_poly(tile, poly, pos);
+            if !closest.is_finite() {
+                continue;
+            }
+            let dist_sq = pos.distance_squared(closest);
+            if dist_sq > max_dist_sq {
+                continue;
+            }
+            let poly_ref = NavPolyRef::new(tile_u16, poly_u16);
+            let passable = filter.allows_poly(poly, poly_ref, dynamic);
+            let closer = dist_sq + TIE_EPS_SQ < best_dist_sq;
+            let tied = (dist_sq - best_dist_sq).abs() <= TIE_EPS_SQ;
+            let better = best.is_none_or(|(_, _, bp)| closer || (tied && passable && !bp));
+            if better {
+                best_dist_sq = dist_sq;
+                best = Some((poly_ref, closest, passable));
+            }
+        }
+    }
+
+    best.and_then(|(poly_ref, closest, passable)| {
+        passable.then_some((poly_ref, closest, best_dist_sq.sqrt()))
+    })
+}
+
 #[derive(Debug, Clone, Copy)]
 struct OffMeshEdge {
     target: NavPolyRef,
@@ -690,7 +755,7 @@ fn find_path_with_options(
 
     let (start_ref, start_pos, _) =
         find_nearest_passable_poly(nav, start, filter.max_snap_distance, filter, dynamic)?;
-    let goal_hit = find_nearest_passable_poly(nav, goal, filter.max_snap_distance, filter, dynamic);
+    let goal_hit = find_nearest_goal_poly(nav, goal, filter.max_snap_distance, filter, dynamic);
     let (goal_ref, goal_pos) = match goal_hit {
         Some((gref, gpos, _)) => (Some(gref), gpos),
         None if allow_partial => (None, goal),

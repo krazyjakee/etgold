@@ -97,10 +97,12 @@ fn add_magic_ammo(ps: &mut PmovePlayerState, team: EntityTeam, class: i32) -> bo
     let mut added = false;
     let grenade = def.grenade;
     if grenade.weapon > 0 {
-        let slot = weapon_slot(weapon_entry(grenade.weapon).clip_index);
-        let cap = grenade.starting_clip.max(1);
-        if ps.ammoclip[slot] < cap {
-            ps.ammoclip[slot] += 1;
+        let gwd = weapon_entry(grenade.weapon);
+        let ammo_slot = weapon_slot(gwd.ammo_index);
+        let clip_slot = weapon_slot(gwd.clip_index);
+        let cap = grenade.starting_ammo.max(1);
+        if ps.ammo[ammo_slot].saturating_add(ps.ammoclip[clip_slot]) < cap {
+            ps.ammo[ammo_slot] += 1;
             give_weapon_bit(&mut ps.weapons, grenade.weapon);
             added = true;
         }
@@ -667,14 +669,14 @@ mod tests {
         let _ = bg_classes::set_wolf_spawn_weapons(&mut ps, TEAM_AXIS, PC_SOLDIER, 0, 0, &[0; 7]);
         let mp40 = weapon_entry(WP_MP40);
         let gren = weapon_entry(WP_GRENADE_LAUNCHER);
-        let (ammo_slot, gren_slot) = (weapon_slot(mp40.ammo_index), weapon_slot(gren.clip_index));
-        let full_grenades = ps.ammoclip[gren_slot];
+        let (ammo_slot, gren_slot) = (weapon_slot(mp40.ammo_index), weapon_slot(gren.ammo_index));
+        let full_grenades = ps.ammo[gren_slot];
         assert!(full_grenades > 0, "soldiers spawn with grenades");
         ps.ammo[ammo_slot] = 0;
-        ps.ammoclip[gren_slot] = 0;
+        ps.ammo[gren_slot] = 0;
         assert!(add_magic_ammo(&mut ps, EntityTeam::Axis, PC_SOLDIER));
         assert_eq!(ps.ammo[ammo_slot], mp40.max_clip);
-        assert_eq!(ps.ammoclip[gren_slot], 1);
+        assert_eq!(ps.ammo[gren_slot], 1);
         assert!(owns_weapon(ps.weapons, WP_GRENADE_LAUNCHER));
         // Saturates instead of overflowing.
         for _ in 0..100 {

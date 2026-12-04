@@ -462,9 +462,13 @@ pub fn score_team_sectors(
                 score += 20.0;
             }
             if let Some(c) = choke {
-                score += 32.0 * c.dependent_regions as f32;
-                if c.threatened {
-                    score += 24.0;
+                if c.threatened || enemy_can_hit {
+                    score += 32.0 * c.dependent_regions as f32;
+                    if c.threatened {
+                        score += 24.0;
+                    }
+                } else {
+                    score += (4.0 * c.dependent_regions as f32).min(12.0);
                 }
             }
             if !r.supplied {
@@ -652,14 +656,6 @@ impl TerritoryStrategicDirector {
         let chokes = detect_supply_choke_sectors(engine, entity_team);
         let (attack_sectors, defend_sectors) = score_team_sectors(engine, entity_team);
         let offense_ratio = compute_offense_ratio(engine, entity_team, &chokes);
-        let target_attackers = if attack_sectors.is_empty() {
-            0
-        } else if defend_sectors.is_empty() {
-            team_bots.len()
-        } else {
-            ((team_bots.len() as f32 * offense_ratio).round() as usize)
-                .clamp(1, team_bots.len().saturating_sub(1).max(1))
-        };
 
         let mut assigned: BTreeMap<i32, BotObjectiveAssignment> = BTreeMap::new();
         let mut used_assets: HashSet<usize> = HashSet::new();
@@ -874,6 +870,15 @@ impl TerritoryStrategicDirector {
             .filter(|b| !assigned.contains_key(&b.client_num))
             .collect();
         remaining.sort_by_key(|b| b.client_num);
+
+        let target_attackers = if attack_sectors.is_empty() {
+            0
+        } else if defend_sectors.is_empty() {
+            remaining.len()
+        } else {
+            ((remaining.len() as f32 * offense_ratio).round() as usize)
+                .clamp(1, remaining.len().saturating_sub(1).max(1))
+        };
 
         let mut attackers_assigned = 0usize;
         let mut atk_cursor = 0usize;

@@ -2058,7 +2058,8 @@ mod tests {
             .expect("escort");
         assert_eq!(escort.action, ClassicActionKind::EscortCarrier);
 
-        let axis_ctx = base_ctx(BotTeam::Axis, BotClass::Soldier);
+        let mut axis_ctx = base_ctx(BotTeam::Axis, BotClass::Soldier);
+        axis_ctx.client_num = 3;
         let chase = map_goals
             .select_goal(&axis_ctx, &bb, ClassicGameMode::Objective)
             .expect("chase");
