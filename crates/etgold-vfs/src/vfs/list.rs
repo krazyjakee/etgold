@@ -8,6 +8,9 @@ use super::{LayerIndex, Vfs};
 use crate::error::VfsError;
 use crate::path::normalize_vfs_dir;
 
+/// File extensions recognized as discoverable playable maps by [`Vfs::list_discoverable_maps`].
+const DISCOVERABLE_MAP_EXTS: &[&str] = &[".bsp", ".egw"];
+
 impl Vfs {
     /// List deduplicated, sorted normalized VFS file paths directly inside `dir` from base
     /// `etmain` layers only (excluding game mods and non-stock third-party `.pk3` archives).
@@ -134,28 +137,28 @@ impl Vfs {
             for &idx in &self.pure_all_pk3_indices {
                 let pk3 = &self.pk3_layers[idx];
                 results.extend(
-                    pk3.matching_entries("maps", Some(".bsp"), false)
-                        .map(str::to_owned),
-                );
-                results.extend(
-                    pk3.matching_entries("maps", Some(".egw"), false)
+                    pk3.matching_entries_multi_ext("maps", DISCOVERABLE_MAP_EXTS, false)
                         .map(str::to_owned),
                 );
             }
             return Ok(results.into_iter().collect());
         }
 
+        // Single pass per loose directory (avoids calling `fs::read_dir` twice per dir) and
+        // single pass per `.pk3` entry table (avoids scanning every archive twice).
+        let mut loose_scratch = BTreeSet::new();
         for dir_layer in &self.dir_layers {
-            collect_loose_dir_files(dir_layer, "maps", Some(".bsp"), false, &mut results);
-            collect_loose_dir_files(dir_layer, "maps", Some(".egw"), false, &mut results);
+            loose_scratch.clear();
+            collect_loose_dir_files(dir_layer, "maps", None, false, &mut loose_scratch);
+            for path in &loose_scratch {
+                if has_any_ext(path, DISCOVERABLE_MAP_EXTS) {
+                    results.insert(path.clone());
+                }
+            }
         }
         for pk3 in &self.pk3_layers {
             results.extend(
-                pk3.matching_entries("maps", Some(".bsp"), false)
-                    .map(str::to_owned),
-            );
-            results.extend(
-                pk3.matching_entries("maps", Some(".egw"), false)
+                pk3.matching_entries_multi_ext("maps", DISCOVERABLE_MAP_EXTS, false)
                     .map(str::to_owned),
             );
         }
@@ -314,6 +317,18 @@ impl Pk3Layer {
             .filter(move |path| matches_dir_and_ext(path, dir, ext, recursive))
     }
 
+    fn matching_entries_multi_ext<'a>(
+        &'a self,
+        dir: &'a str,
+        exts: &'a [&'a str],
+        recursive: bool,
+    ) -> impl Iterator<Item = &'a str> {
+        self.entries
+            .keys()
+            .map(AsRef::<str>::as_ref)
+            .filter(move |path| matches_dir_and_exts(path, dir, exts, recursive))
+    }
+
     fn matching_subdirs<'a>(&'a self, dir: &'a str) -> impl Iterator<Item = &'a str> {
         self.entries
             .keys()
@@ -346,12 +361,12 @@ fn normalize_extension(ext: Option<&str>) -> Option<String> {
     }
 }
 
-pub(super) fn matches_dir_and_ext(
-    normalized_path: &str,
-    norm_dir: &str,
-    norm_ext: Option<&str>,
-    recursive: bool,
-) -> bool {
+#[inline]
+fn has_any_ext(normalized_path: &str, exts: &[&str]) -> bool {
+    exts.iter().any(|ext| normalized_path.ends_with(ext))
+}
+
+fn matches_dir_only(normalized_path: &str, norm_dir: &str, recursive: bool) -> bool {
     let remainder = if norm_dir.is_empty() {
         normalized_path
     } else {
@@ -370,12 +385,33 @@ pub(super) fn matches_dir_and_ext(
     if !recursive && remainder.contains('/') {
         return false;
     }
+    true
+}
+
+pub(super) fn matches_dir_and_ext(
+    normalized_path: &str,
+    norm_dir: &str,
+    norm_ext: Option<&str>,
+    recursive: bool,
+) -> bool {
+    if !matches_dir_only(normalized_path, norm_dir, recursive) {
+        return false;
+    }
     if let Some(ext) = norm_ext
         && !normalized_path.ends_with(ext)
     {
         return false;
     }
     true
+}
+
+fn matches_dir_and_exts(
+    normalized_path: &str,
+    norm_dir: &str,
+    exts: &[&str],
+    recursive: bool,
+) -> bool {
+    matches_dir_only(normalized_path, norm_dir, recursive) && has_any_ext(normalized_path, exts)
 }
 
 fn immediate_subdir<'a>(normalized_path: &'a str, norm_dir: &str) -> Option<&'a str> {
@@ -386,4 +422,74 @@ fn immediate_subdir<'a>(normalized_path: &'a str, norm_dir: &str) -> Option<&'a 
     };
     let (subdir, _) = remainder.split_once('/')?;
     (!subdir.is_empty()).then_some(subdir)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    use crate::{Vfs, VfsConfig};
+
+    struct TempDirGuard(PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn single_pass_list_discoverable_maps_merges_bsp_and_egw_from_loose_and_pk3() {
+        let root = std::env::temp_dir().join(format!(
+            "etgold-vfs-list-maps-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _guard = TempDirGuard(root.clone());
+
+        // Loose maps in etmain/maps (mixed case, non-map files, and nested subdir to ignore).
+        let loose_maps = root.join("etmain/maps");
+        fs::create_dir_all(loose_maps.join("nested")).unwrap();
+        fs::write(loose_maps.join("Oasis.BSP"), b"IBSP").unwrap();
+        fs::write(loose_maps.join("iron_valley.egw"), b"version = 1\n").unwrap();
+        fs::write(loose_maps.join("oasis.script"), b"game_manager {}").unwrap();
+        fs::write(loose_maps.join("nested/ignored.bsp"), b"IBSP").unwrap();
+
+        // Packaged maps in a .pk3 archive (including duplicate oasis.bsp to verify dedup).
+        let pk3_path = root.join("etmain/pak_test.pk3");
+        let file = fs::File::create(&pk3_path).unwrap();
+        let mut writer = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (name, bytes) in [
+            ("maps/oasis.bsp", b"IBSP".as_slice()),
+            ("maps/goldrush.bsp", b"IBSP".as_slice()),
+            ("maps/tank_arena.egw", b"version = 1\n".as_slice()),
+            ("maps/goldrush.txt", b"readme".as_slice()),
+            ("maps/sub/skip.egw", b"version = 1\n".as_slice()),
+        ] {
+            writer.start_file(name, opts).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+
+        let vfs = Vfs::mount(VfsConfig::new(&root, &root, "etmain")).unwrap();
+        let maps = vfs.list_discoverable_maps().unwrap();
+        assert_eq!(
+            maps,
+            vec![
+                "maps/goldrush.bsp",
+                "maps/iron_valley.egw",
+                "maps/oasis.bsp",
+                "maps/tank_arena.egw",
+            ]
+        );
+    }
 }
