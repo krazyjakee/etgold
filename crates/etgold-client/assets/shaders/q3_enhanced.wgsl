@@ -2377,7 +2377,8 @@ fn q3_interior_ibl_specular(
     let f90 = clamp(dot(f0, vec3<f32>(50.0 * 0.33)), 0.0, 1.0);
     let one_minus_nv = 1.0 - ndotv;
     let om2 = one_minus_nv * one_minus_nv;
-    let fresnel_env = f0 + (max(vec3<f32>(f90 * (1.0 - rough)), f0) - f0) * (om2 * om2 * one_minus_nv);
+    let rough_gloss = (1.0 - rough) * (1.0 - rough);
+    let fresnel_env = f0 + (max(vec3<f32>(f90 * rough_gloss), f0) - f0) * (om2 * om2 * one_minus_nv);
 
     // Subtle ceiling-vs-floor reflection gradient so bunker steel shifts convincingly with camera angle.
     let refl_dir = reflect(-view_dir, n_detail);
@@ -3691,6 +3692,15 @@ fn fragment(
                 );
             }
             pbr_input.specular_occlusion = base_spec_occ * ibl_w;
+            if cached_shelter >= 0.0
+                && ((*q3).flags & Q3_FLAG_HAS_LIGHTMAP) == 0u
+                && !use_lg_irradiance
+            {
+                // On non-lightmapped worlds (`.egw`), `EnvironmentMapLight` supplies outdoor sky
+                // diffuse irradiance as well as specular reflections; roofs gently attenuate
+                // indoor sky diffuse without crushing doorway/garage readability.
+                pbr_input.diffuse_occlusion *= mix(0.62, 1.0, cached_shelter);
+            }
             if ((*q3).flags & Q3_FLAG_IS_WATER) == 0u
                 && (pbr_input.material.metallic > 0.05 || pbr_input.material.perceptual_roughness < 0.55)
             {

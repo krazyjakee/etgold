@@ -12,6 +12,7 @@ mod sync;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use apply::{EGW_FLAT_AMBIENT_BRIGHTNESS, EGW_IBL_AMBIENT_BRIGHTNESS};
 pub use apply::{
     apply_preset_to_camera, apply_render_settings_system, make_bloom, sun_cascade_config,
 };

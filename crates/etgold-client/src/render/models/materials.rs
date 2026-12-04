@@ -372,10 +372,41 @@ fn build_model_material_q3(
     ctx: &mut Q3ModelAssetCtx<'_>,
     shader_trimmed: &str,
 ) -> Option<ModelMaterial> {
-    if let Some(def) = ctx.shaders.and_then(|lib| lib.get(shader_trimmed)) {
+    let synthetic_world_tex;
+    let is_synthetic_world_tex;
+    let shader_def = if let Some(def) = ctx.shaders.and_then(|lib| lib.get(shader_trimmed)) {
+        is_synthetic_world_tex = false;
+        Some(def)
+    } else if shader_trimmed
+        .get(..9)
+        .is_some_and(|p| p.eq_ignore_ascii_case("textures/"))
+    {
+        // Unscripted world textures (`textures/...`, e.g. `textures/miltary_wall/concrete_c05`,
+        // `textures/metals_sd/detail_b`, `textures/town_wall/town_c38a`) placed on `.glb`/`.md3`
+        // architectural props should derive `PbrSurfaceHint` + procedural normals/ORM just like
+        // BSP faces (`ShaderLibrary::default_for_texture`) instead of falling back to flat matte
+        // quads with mismatched reflectance next to scripted walls on the same building.
+        synthetic_world_tex = ShaderLibrary::default_for_texture(shader_trimmed);
+        is_synthetic_world_tex = true;
+        Some(&synthetic_world_tex)
+    } else {
+        is_synthetic_world_tex = false;
+        None
+    };
+
+    if let Some(def) = shader_def {
         if def.is_nodraw() {
             return None;
         }
+        let synthetic_has_alpha = if is_synthetic_world_tex {
+            ctx.vfs.is_some_and(|vfs| {
+                ctx.textures
+                    .load_diffuse_with_alpha(vfs, ctx.images, shader_trimmed, false)
+                    .1
+            })
+        } else {
+            false
+        };
         let handle = if let Some(vfs) = ctx.vfs {
             build_model_shader_material(
                 def,
@@ -414,6 +445,12 @@ fn build_model_material_q3(
                 mat.base.unlit = false;
                 mat.extension.params.flags &=
                     !(Q3_FLAG_VERTEX_LIGHT | Q3_FLAG_BAKED_LIGHT | Q3_FLAG_ET_GAMMA_LIGHT);
+            }
+            if synthetic_has_alpha {
+                let (alpha_mode, cull_mode, double_sided) = unscripted_model_alpha_cull(true);
+                mat.base.alpha_mode = alpha_mode;
+                mat.base.cull_mode = cull_mode;
+                mat.base.double_sided = double_sided;
             }
         }
         return Some(ModelMaterial::Enhanced(handle));

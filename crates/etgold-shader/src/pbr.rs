@@ -61,23 +61,23 @@ impl MaterialClass {
     #[must_use]
     pub const fn base_pbr(self) -> (f32, f32, f32) {
         match self {
-            Self::BareMetal => (0.36, 0.82, 0.60),
+            Self::BareMetal => (0.48, 0.78, 0.50),
             Self::Chrome => (0.20, 0.92, 0.72),
-            Self::PaintedArmor => (0.72, 0.0, 0.28),
-            Self::WeatheredConcrete => (0.80, 0.0, 0.35),
-            Self::RoughStone => (0.88, 0.0, 0.32),
+            Self::PaintedArmor => (0.72, 0.0, 0.26),
+            Self::WeatheredConcrete => (0.82, 0.0, 0.28),
+            Self::RoughStone => (0.88, 0.0, 0.25),
             Self::WetStone => (0.30, 0.0, 0.50),
-            Self::DryWood => (0.76, 0.0, 0.34),
-            Self::Snow => (0.84, 0.0, 0.32),
+            Self::DryWood => (0.80, 0.0, 0.26),
+            Self::Snow => (0.84, 0.0, 0.30),
             Self::Ice => (0.14, 0.0, 0.60),
-            Self::DirtSand => (0.90, 0.0, 0.25),
-            Self::GrassFoliage => (0.88, 0.0, 0.24),
+            Self::DirtSand => (0.90, 0.0, 0.22),
+            Self::GrassFoliage => (0.88, 0.0, 0.22),
             Self::Cloth => (0.92, 0.0, 0.20),
             Self::Glass => (0.06, 0.05, 0.75),
             Self::Water => (0.08, 0.0, 0.55),
             Self::Slime => (0.25, 0.0, 0.45),
             Self::Lava => (0.45, 0.0, 0.35),
-            Self::Generic => (0.80, 0.0, 0.35),
+            Self::Generic => (0.82, 0.0, 0.28),
         }
     }
 
@@ -85,7 +85,7 @@ impl MaterialClass {
     #[must_use]
     pub const fn roughness_range(self) -> (f32, f32) {
         match self {
-            Self::BareMetal => (0.22, 0.48),
+            Self::BareMetal => (0.34, 0.62),
             Self::Chrome => (0.10, 0.28),
             Self::PaintedArmor => (0.58, 0.84),
             Self::WeatheredConcrete => (0.70, 0.92),

@@ -63,7 +63,11 @@ pub(super) fn apply_egw_sun_light(
     if let Some(amb) = ambient {
         let ac = sanitize_linear_rgb(sun.ambient, EgwSunLight::default().ambient);
         amb.color = Color::linear_rgb(ac[0], ac[1], ac[2]);
-        amb.brightness = profile.ambient_brightness;
+        amb.brightness = if profile.hdr_enabled {
+            crate::render::presets::EGW_IBL_AMBIENT_BRIGHTNESS
+        } else {
+            crate::render::presets::EGW_FLAT_AMBIENT_BRIGHTNESS
+        };
         amb.affects_lightmapped_meshes = false;
     }
 

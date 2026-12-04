@@ -666,3 +666,59 @@ pub fn update_egw_world_instance_lod_system(
         });
     }
 }
+
+/// Half-extent (Quake units) of the camera-local `.egw` [`SkyCeilingMap`] window (`512 × 512` at
+/// `16u/cell` = `8,192 × 8,192` units centered on the viewer).
+const EGW_SKY_CEILING_HALF_EXTENT: f32 = 4_096.0;
+
+/// Horizontal camera travel (Quake units) from the last rasterized center before re-centering the
+/// `.egw` [`SkyCeilingMap`] window.
+const EGW_SKY_CEILING_RECENTER_DIST: f32 = 1_024.0;
+
+/// Maintains a camera-centered 16-unit [`SkyCeilingMap`] rasterized from the loaded `.egw`
+/// world's solid collision brushes so indoor building interiors (garages, bunkers, barns, houses)
+/// shelter Sky IBL reflections, diffuse sky fill, and rain/snow precipitation cleanly across huge
+/// multi-kilometer worlds.
+#[allow(clippy::type_complexity)]
+pub fn update_egw_sky_ceiling_system(
+    loaded: Option<Res<crate::render::LoadedMapAssets>>,
+    cameras: Query<
+        &Transform,
+        (
+            With<Camera3d>,
+            Without<crate::render::sky::SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
+    ceiling: Option<ResMut<crate::vfx::SkyCeilingMap>>,
+    mut state: Local<(Option<usize>, Option<Vec2>)>,
+) {
+    let Some(egw) = loaded.as_deref().and_then(|m| m.egw.as_ref()) else {
+        if state.0.is_some() {
+            *state = (None, None);
+        }
+        return;
+    };
+    let Some(mut ceiling) = ceiling else {
+        return;
+    };
+    let cam_xz = cameras
+        .iter()
+        .next()
+        .map_or(Vec2::ZERO, |tf| Vec2::new(tf.translation.x, tf.translation.z));
+    let key = Arc::as_ptr(egw) as usize;
+    let moved_far = state.1.is_none_or(|prev| {
+        prev.distance_squared(cam_xz)
+            >= EGW_SKY_CEILING_RECENTER_DIST * EGW_SKY_CEILING_RECENTER_DIST
+    });
+    if state.0 == Some(key) && !moved_far {
+        return;
+    }
+    *ceiling = crate::vfx::SkyCeilingMap::from_egw_brushes_window(
+        &egw.manifest.collision_brushes,
+        cam_xz,
+        EGW_SKY_CEILING_HALF_EXTENT,
+        crate::vfx::DEFAULT_SKY_CELL_SIZE,
+    );
+    *state = (Some(key), Some(cam_xz));
+}

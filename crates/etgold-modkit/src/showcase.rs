@@ -200,13 +200,15 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
         trenchbroom_map: Some(layout.map_source),
         heightfields: tiles,
         instances,
-        // Afternoon sun matching the sky shader's `q3map_sun 1 .95 .9 200 210 28` (sun in the
-        // south-south-west, 28° up) breaking through the clouds, with a cool sky ambient.
+        // Calibrated afternoon sun matching the sky shader's `q3map_sun 1 .95 .9 200 210 28`
+        // (sun in the south-south-west, 28° up): warm direct sunlight (~4,000 lux base) paired
+        // with cool sky shadow fill so textures keep their authored colour saturation without
+        // clipping into TonyMcMapface's highlight desaturation shoulder.
         sun: EgwSunLight {
             direction: [0.765, 0.441, -0.469],
-            color: [1.0, 0.95, 0.9],
-            intensity: 4.2,
-            ambient: [0.46, 0.5, 0.57],
+            color: [1.0, 0.94, 0.86],
+            intensity: 2.5,
+            ambient: [0.28, 0.34, 0.44],
         },
         command_map: Some(EgwCommandMap {
             image_path: COMMAND_MAP_PATH.to_owned(),

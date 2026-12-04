@@ -82,6 +82,7 @@ struct VisualLabMaterialSyncKey {
     sun_intensity_bits: u32,
     sun_dir_bevy_bits: [u32; 3],
     map_fog_ext_bits: u32,
+    is_egw: bool,
 }
 
 #[inline]
@@ -364,6 +365,7 @@ pub fn sync_visual_lab_materials_system(
     let map_fog_ext = fog_state
         .effective()
         .map_or(0.0, |f| f.extinction_coefficient());
+    let is_egw = loaded_map.egw.is_some();
 
     // Diff only material-relevant inputs instead of blanket `runtime.is_changed()` /
     // `fog_state.is_changed()` / `settings.is_changed()` so live diagnostic counters on
@@ -387,6 +389,7 @@ pub fn sync_visual_lab_materials_system(
         sun_intensity_bits: runtime.sun_intensity.to_bits(),
         sun_dir_bevy_bits: vec3_bits(runtime.sun_dir_bevy),
         map_fog_ext_bits: map_fog_ext.to_bits(),
+        is_egw,
     };
     let full_rescan = state.key != Some(key) || pom_heights_added;
     if !full_rescan && added_ids.is_empty() {
@@ -466,15 +469,26 @@ pub fn sync_visual_lab_materials_system(
     // Scale hybrid sun & aerial perspective automatically by map sun strength and existing map fog
     // so stormy night / dense-fog maps (Radar, Battery) keep authentic mood without double-fogging
     // or over-darkening, while sunny/snowy maps (Fuel Dump, Oasis, Rail Gun) get full Crisp Alpine.
+    // Large `.egw` worlds have no baked lightmaps and already apply uniform `DistanceFog` aerial
+    // haze to terrain and props alike, so skip both bits there to prevent double-hazing props
+    // against the terrain.
     let sun_base_lux = if runtime.has_sun {
         sun_base_illuminance_from_intensity(runtime.sun_intensity)
     } else {
         0.0
     };
     let sun_ratio = ((sun_base_lux - 300.0) / 1100.0).clamp(0.0, 1.0);
-    let hybrid_sun_eff = (eff.hybrid_sun * sun_ratio).clamp(0.0, 1.0);
+    let hybrid_sun_eff = if is_egw {
+        0.0
+    } else {
+        (eff.hybrid_sun * sun_ratio).clamp(0.0, 1.0)
+    };
     let fog_clear_factor = (1.0 - map_fog_ext / 0.0012).clamp(0.0, 1.0);
-    let aerial_eff = (eff.aerial_perspective * fog_clear_factor * sun_ratio).clamp(0.0, 1.0);
+    let aerial_eff = if is_egw {
+        0.0
+    } else {
+        (eff.aerial_perspective * fog_clear_factor * sun_ratio).clamp(0.0, 1.0)
+    };
 
     let bind_ceiling =
         runtime.ceiling_valid && (weather_flag != 0 || eff.ibl || hybrid_sun_eff > 0.005);
