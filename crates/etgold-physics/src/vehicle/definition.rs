@@ -982,6 +982,16 @@ impl DynamicVehicleSpec {
         }
     }
 
+    /// Whether drivers seated in this vehicle may use the third-person chase camera.
+    ///
+    /// Tracked armoured vehicles (tanks) default to third-person chase with a first-person gunner
+    /// optic toggle (`weapalt`). Wheeled vehicles (light cars, transport trucks) are restricted to
+    /// first-person cab view.
+    #[must_use]
+    pub const fn allows_driver_chase_camera(&self) -> bool {
+        self.tracked
+    }
+
     /// Borrow a lightweight zero-allocation view for [`super::chassis`].
     #[must_use]
     pub(super) fn as_chassis_ref(&self) -> ChassisSpecRef<'_> {

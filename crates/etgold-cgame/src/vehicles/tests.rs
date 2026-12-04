@@ -969,3 +969,86 @@ fn seat_can_aim_follows_seat_weapons_not_vehicle_names() {
     custom.seats[1].weapon_slot = Some("top_mg".to_owned());
     assert!(seat_can_aim(&custom, 1), "mounted weapon slot");
 }
+
+#[test]
+fn wheeled_vehicles_stay_first_person_while_tank_drivers_allow_chase_camera() {
+    let reg = builtin_vehicle_registry();
+    let (tank_id, tank_spec) = reg.get_spec_by_name("tank").expect("tank");
+    let (truck_id, truck_spec) = reg.get_spec_by_name("transport_truck").expect("truck");
+    assert!(tank_spec.allows_driver_chase_camera());
+    assert!(!truck_spec.allows_driver_chase_camera());
+
+    let make_seated = |def_id: VehicleDefId, spec: &DynamicVehicleSpec, seat_index: u8| {
+        let state = VehicleMoveState::default();
+        LocalSeatedVehicle {
+            vehicle_entity_num: 512,
+            def_id,
+            spec: Arc::new(spec.clone()),
+            seat_index,
+            role: spec.seats[usize::from(seat_index)].role,
+            presentation: VehiclePresentation::still(&state),
+            state,
+            predicted: true,
+        }
+    };
+
+    let tank_driver = make_seated(tank_id, tank_spec, 0);
+    assert!(tank_driver.allows_chase_camera());
+    assert_eq!(
+        tank_driver.camera_mode(false, false),
+        VehicleCameraMode::ThirdPerson
+    );
+    assert_eq!(
+        tank_driver.camera_mode(false, true),
+        VehicleCameraMode::FirstPerson
+    );
+
+    let tank_gunner = make_seated(tank_id, tank_spec, 1);
+    assert!(!tank_gunner.allows_chase_camera());
+    assert_eq!(
+        tank_gunner.camera_mode(false, false),
+        VehicleCameraMode::FirstPerson
+    );
+
+    let truck_driver = make_seated(truck_id, truck_spec, 0);
+    assert!(!truck_driver.allows_chase_camera());
+    assert_eq!(
+        truck_driver.camera_mode(false, false),
+        VehicleCameraMode::FirstPerson
+    );
+    assert_eq!(
+        truck_driver.camera_mode(false, true),
+        VehicleCameraMode::FirstPerson
+    );
+    assert_eq!(
+        truck_driver.camera_mode(true, false),
+        VehicleCameraMode::ThirdPerson
+    );
+
+    // HUD reports chase toggle availability accurately per vehicle/seat.
+    let tank_net = VehicleNetState {
+        entity_num: 512,
+        vehicle_type: VehicleType::Tank,
+        vehicle_type_id: vehicle_def_id_to_wire_u8(tank_id.0).expect("tank wire u8"),
+        health: tank_spec.max_health,
+        max_health: tank_spec.max_health,
+        ..Default::default()
+    };
+    let tank_es = tank_net.to_entity_state(1000, 0);
+    let tank_hud = build_vehicle_hud_with_registry(&seated_ps(1000, 0), &[tank_es], 1000, reg)
+        .expect("tank hud");
+    assert!(tank_hud.allows_chase_camera);
+
+    let truck_net = VehicleNetState {
+        entity_num: 512,
+        vehicle_type: VehicleType::TransportTruck,
+        vehicle_type_id: vehicle_def_id_to_wire_u8(truck_id.0).expect("truck wire u8"),
+        health: truck_spec.max_health,
+        max_health: truck_spec.max_health,
+        ..Default::default()
+    };
+    let truck_es = truck_net.to_entity_state(1000, 0);
+    let truck_hud = build_vehicle_hud_with_registry(&seated_ps(1000, 0), &[truck_es], 1000, reg)
+        .expect("truck hud");
+    assert!(!truck_hud.allows_chase_camera);
+}

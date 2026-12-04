@@ -225,19 +225,43 @@ pub(super) struct PrecomputedObserverPeeks {
     pub eye: Vec3,
     pub vel_eye: Option<Vec3>,
     pub cardinal_peeks: [Option<Vec3>; 4],
+    /// Optional wall-clamped secondary anchor (e.g. chase camera pivot above a tank hull) tested
+    /// only if rays from [`Self::eye`] fail.
+    pub anchor_eye: Option<Vec3>,
     pub valid: bool,
 }
 
 impl PrecomputedObserverPeeks {
     pub(super) fn compute(world: &dyn CollisionWorld, observer: &ObserverView) -> Self {
-        let eye = observer.eye_origin;
+        Self::compute_from_eye(world, observer.eye_origin, observer.velocity, None)
+    }
+
+    pub(super) fn compute_chase(
+        world: &dyn CollisionWorld,
+        observer: &ObserverView,
+    ) -> Option<Self> {
+        let chase = observer.chase_camera?;
+        let peeks = Self::compute_from_eye(
+            world,
+            chase.eye_origin,
+            observer.velocity,
+            chase.pivot_origin,
+        );
+        peeks.valid.then_some(peeks)
+    }
+
+    fn compute_from_eye(
+        world: &dyn CollisionWorld,
+        eye: Vec3,
+        velocity: Vec3,
+        anchor_eye: Option<Vec3>,
+    ) -> Self {
         if !eye.is_finite() {
             return Self::default();
         }
 
-        let vel_eye = if observer.velocity.is_finite() && observer.velocity.length_squared() > 1.0 {
-            let vel_offset =
-                (observer.velocity * PEEK_LATENCY_SECS).clamp_length_max(MAX_PEEK_VEL_OFFSET);
+        let vel_eye = if velocity.is_finite() && velocity.length_squared() > 1.0 {
+            let vel_offset = (velocity * PEEK_LATENCY_SECS).clamp_length_max(MAX_PEEK_VEL_OFFSET);
             let clamped = clamp_sample_point(world, eye, eye + vel_offset);
             (clamped.distance_squared(eye) > 1.0).then_some(clamped)
         } else {
@@ -254,10 +278,13 @@ impl PrecomputedObserverPeeks {
             }
         }
 
+        let anchor_eye = anchor_eye.filter(|p| p.is_finite() && p.distance_squared(eye) > 1.0);
+
         Self {
             eye,
             vel_eye,
             cardinal_peeks,
+            anchor_eye,
             valid: true,
         }
     }
@@ -339,6 +366,7 @@ impl SymmetricRayCache {
 pub(super) struct TickContext<'a> {
     pub target_samples: &'a [PrecomputedTargetSamples],
     pub observer_peeks: &'a [PrecomputedObserverPeeks],
+    pub observer_chase_peeks: &'a [Option<PrecomputedObserverPeeks>],
     pub entity_to_observer: &'a [u32],
     pub sym_cache: &'a SymmetricRayCache,
 }
@@ -357,66 +385,79 @@ pub(super) fn is_enemy_visible_precomputed(
     }
 
     let eye = observer_peeks.eye;
-    if !points_in_pvs(world, eye, target_samples.origin)
-        && !points_in_pvs(world, eye, target_samples.center)
-    {
-        return false;
-    }
-
-    if sym_eye_clear == Some(true) {
-        return true;
-    }
-
-    if ray_reaches(world, eye, target_samples.center) {
-        return true;
-    }
-
     let head_distinct_from_center =
         target_samples.head.distance_squared(target_samples.center) > 1e-2;
-    let head_already_tested_sym = sym_eye_clear.is_some()
-        && other_eye.is_some_and(|oe| oe.distance_squared(target_samples.head) <= 1.0);
-    if head_distinct_from_center
-        && !head_already_tested_sym
-        && ray_reaches(world, eye, target_samples.head)
-    {
-        return true;
-    }
+    let eye_in_pvs = points_in_pvs(world, eye, target_samples.origin)
+        || points_in_pvs(world, eye, target_samples.center);
 
-    if target_samples.feet.distance_squared(target_samples.center) > 1e-2
-        && ray_reaches(world, eye, target_samples.feet)
-    {
-        return true;
-    }
-
-    for &corner in &target_samples.padded_corners {
-        if corner.distance_squared(target_samples.head) > 1e-2 && ray_reaches(world, eye, corner) {
+    if eye_in_pvs {
+        if sym_eye_clear == Some(true) {
             return true;
+        }
+
+        if ray_reaches(world, eye, target_samples.center) {
+            return true;
+        }
+
+        let head_already_tested_sym = sym_eye_clear.is_some()
+            && other_eye.is_some_and(|oe| oe.distance_squared(target_samples.head) <= 1.0);
+        if head_distinct_from_center
+            && !head_already_tested_sym
+            && ray_reaches(world, eye, target_samples.head)
+        {
+            return true;
+        }
+
+        if target_samples.feet.distance_squared(target_samples.center) > 1e-2
+            && ray_reaches(world, eye, target_samples.feet)
+        {
+            return true;
+        }
+
+        for &corner in &target_samples.padded_corners {
+            if corner.distance_squared(target_samples.head) > 1e-2
+                && ray_reaches(world, eye, corner)
+            {
+                return true;
+            }
+        }
+
+        if let Some(vel_pt) = target_samples.vel_ahead
+            && ray_reaches(world, eye, vel_pt)
+        {
+            return true;
+        }
+
+        let primary_peek_target = if head_distinct_from_center {
+            target_samples.head
+        } else {
+            target_samples.center
+        };
+        if let Some(vel_eye) = observer_peeks.vel_eye
+            && ray_reaches(world, vel_eye, primary_peek_target)
+        {
+            return true;
+        }
+
+        for peek_eye in observer_peeks
+            .perpendicular_peeks(target_samples.center)
+            .into_iter()
+            .flatten()
+        {
+            if ray_reaches(world, peek_eye, primary_peek_target) {
+                return true;
+            }
         }
     }
 
-    if let Some(vel_pt) = target_samples.vel_ahead
-        && ray_reaches(world, eye, vel_pt)
+    if let Some(anchor) = observer_peeks.anchor_eye
+        && (points_in_pvs(world, anchor, target_samples.origin)
+            || points_in_pvs(world, anchor, target_samples.center))
     {
-        return true;
-    }
-
-    let primary_peek_target = if head_distinct_from_center {
-        target_samples.head
-    } else {
-        target_samples.center
-    };
-    if let Some(vel_eye) = observer_peeks.vel_eye
-        && ray_reaches(world, vel_eye, primary_peek_target)
-    {
-        return true;
-    }
-
-    for peek_eye in observer_peeks
-        .perpendicular_peeks(target_samples.center)
-        .into_iter()
-        .flatten()
-    {
-        if ray_reaches(world, peek_eye, primary_peek_target) {
+        if ray_reaches(world, anchor, target_samples.center) {
+            return true;
+        }
+        if head_distinct_from_center && ray_reaches(world, anchor, target_samples.head) {
             return true;
         }
     }
@@ -455,63 +496,73 @@ pub fn is_enemy_visible(
         (Vec3::ZERO, Vec3::ZERO)
     };
     let center = target_origin + (lo + hi) * 0.5;
-    if !points_in_pvs(world, observer.eye_origin, target_origin)
-        && !points_in_pvs(world, observer.eye_origin, center)
-    {
+    let primary_in_pvs = points_in_pvs(world, observer.eye_origin, target_origin)
+        || points_in_pvs(world, observer.eye_origin, center);
+
+    if primary_in_pvs {
+        // Fast path: direct center ray avoids precomputing clamp traces on open sightlines.
+        if ray_reaches(world, observer.eye_origin, center) {
+            return true;
+        }
+
+        let head = Vec3::new(center.x, center.y, target_origin.z + hi.z);
+        if head.distance_squared(center) > 1e-2 && ray_reaches(world, observer.eye_origin, head) {
+            return true;
+        }
+
+        let feet = Vec3::new(center.x, center.y, target_origin.z + lo.z);
+        if feet.distance_squared(center) > 1e-2 && ray_reaches(world, observer.eye_origin, feet) {
+            return true;
+        }
+    } else if observer.chase_camera.is_none() {
         return false;
     }
 
-    // Fast path: direct center ray avoids precomputing clamp traces on open sightlines.
-    if ray_reaches(world, observer.eye_origin, center) {
-        return true;
-    }
-
-    let head = Vec3::new(center.x, center.y, target_origin.z + hi.z);
-    if head.distance_squared(center) > 1e-2 && ray_reaches(world, observer.eye_origin, head) {
-        return true;
-    }
-
-    let feet = Vec3::new(center.x, center.y, target_origin.z + lo.z);
-    if feet.distance_squared(center) > 1e-2 && ray_reaches(world, observer.eye_origin, feet) {
-        return true;
-    }
-
     let target_samples = PrecomputedTargetSamples::compute(world, target);
-    let observer_peeks = PrecomputedObserverPeeks::compute(world, observer);
+    if primary_in_pvs {
+        let observer_peeks = PrecomputedObserverPeeks::compute(world, observer);
 
-    for &corner in &target_samples.padded_corners {
-        if corner.distance_squared(target_samples.head) > 1e-2
-            && ray_reaches(world, observer_peeks.eye, corner)
+        for &corner in &target_samples.padded_corners {
+            if corner.distance_squared(target_samples.head) > 1e-2
+                && ray_reaches(world, observer_peeks.eye, corner)
+            {
+                return true;
+            }
+        }
+
+        if let Some(vel_pt) = target_samples.vel_ahead
+            && ray_reaches(world, observer_peeks.eye, vel_pt)
         {
             return true;
         }
-    }
 
-    if let Some(vel_pt) = target_samples.vel_ahead
-        && ray_reaches(world, observer_peeks.eye, vel_pt)
-    {
-        return true;
-    }
-
-    let primary_peek_target = if head.distance_squared(center) > 1e-2 {
-        target_samples.head
-    } else {
-        target_samples.center
-    };
-    if let Some(vel_eye) = observer_peeks.vel_eye
-        && ray_reaches(world, vel_eye, primary_peek_target)
-    {
-        return true;
-    }
-
-    for peek_eye in observer_peeks
-        .perpendicular_peeks(target_samples.center)
-        .into_iter()
-        .flatten()
-    {
-        if ray_reaches(world, peek_eye, primary_peek_target) {
+        let primary_peek_target =
+            if target_samples.head.distance_squared(target_samples.center) > 1e-2 {
+                target_samples.head
+            } else {
+                target_samples.center
+            };
+        if let Some(vel_eye) = observer_peeks.vel_eye
+            && ray_reaches(world, vel_eye, primary_peek_target)
+        {
             return true;
         }
+
+        for peek_eye in observer_peeks
+            .perpendicular_peeks(target_samples.center)
+            .into_iter()
+            .flatten()
+        {
+            if ray_reaches(world, peek_eye, primary_peek_target) {
+                return true;
+            }
+        }
+    }
+
+    if let Some(chase_peeks) = PrecomputedObserverPeeks::compute_chase(world, observer)
+        && is_enemy_visible_precomputed(world, &chase_peeks, &target_samples, None, None)
+    {
+        return true;
     }
 
     false

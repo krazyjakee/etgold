@@ -7,7 +7,7 @@ use etgold_net::{EntityState, MsgWriter, Snapshot};
 use etgold_physics::CollisionWorld;
 use glam::Vec3;
 
-use super::grid::{ObserverView, SpatialGrid, TrackedEntity};
+use super::grid::{ObserverChaseCamera, ObserverView, SpatialGrid, TrackedEntity};
 use super::los::{
     PrecomputedObserverPeeks, PrecomputedTargetSamples, QuantizedSoundOrigin,
     TEMPORAL_LOS_TTL_TICKS, TickContext, is_enemy_visible_precomputed, points_in_pvs,
@@ -49,10 +49,35 @@ const MAX_OCCLUDED_LOS_CACHE_ENTRIES: usize = 256;
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct OccludedLosCacheEntry {
     observer_eye: Vec3,
+    observer_chase: Option<ObserverChaseCamera>,
     observer_vel: Vec3,
     target_origin: Vec3,
     target_vel: Vec3,
     recorded_tick: u64,
+}
+
+#[inline]
+fn optional_point_within_threshold(a: Option<Vec3>, b: Option<Vec3>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(pa), Some(pb)) => pa.distance_squared(pb) <= TEMPORAL_LOS_MOVE_THRESHOLD_SQ,
+        _ => false,
+    }
+}
+
+#[inline]
+fn chase_camera_within_threshold(
+    a: Option<ObserverChaseCamera>,
+    b: Option<ObserverChaseCamera>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(ca), Some(cb)) => {
+            ca.eye_origin.distance_squared(cb.eye_origin) <= TEMPORAL_LOS_MOVE_THRESHOLD_SQ
+                && optional_point_within_threshold(ca.pivot_origin, cb.pivot_origin)
+        }
+        _ => false,
+    }
 }
 
 impl OccludedLosCacheEntry {
@@ -60,6 +85,7 @@ impl OccludedLosCacheEntry {
     fn is_valid(
         &self,
         observer_eye: Vec3,
+        observer_chase: Option<ObserverChaseCamera>,
         observer_vel: Vec3,
         target_origin: Vec3,
         target_vel: Vec3,
@@ -69,6 +95,7 @@ impl OccludedLosCacheEntry {
             return false;
         }
         observer_eye.distance_squared(self.observer_eye) <= TEMPORAL_LOS_MOVE_THRESHOLD_SQ
+            && chase_camera_within_threshold(observer_chase, self.observer_chase)
             && target_origin.distance_squared(self.target_origin) <= TEMPORAL_LOS_MOVE_THRESHOLD_SQ
             && observer_vel.distance_squared(self.observer_vel) <= TEMPORAL_LOS_VEL_DELTA_SQ
             && target_vel.distance_squared(self.target_vel) <= TEMPORAL_LOS_VEL_DELTA_SQ
@@ -134,10 +161,12 @@ impl ClientInterestState {
     }
 
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     fn has_valid_occluded_los(
         &self,
         entity_num: i32,
         observer_eye: Vec3,
+        observer_chase: Option<ObserverChaseCamera>,
         observer_vel: Vec3,
         target_origin: Vec3,
         target_vel: Vec3,
@@ -148,6 +177,7 @@ impl ClientInterestState {
             .is_some_and(|entry| {
                 entry.is_valid(
                     observer_eye,
+                    observer_chase,
                     observer_vel,
                     target_origin,
                     target_vel,
@@ -157,10 +187,12 @@ impl ClientInterestState {
     }
 
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     fn record_occluded_los(
         &mut self,
         entity_num: i32,
         observer_eye: Vec3,
+        observer_chase: Option<ObserverChaseCamera>,
         observer_vel: Vec3,
         target_origin: Vec3,
         target_vel: Vec3,
@@ -180,6 +212,7 @@ impl ClientInterestState {
             entity_num,
             OccludedLosCacheEntry {
                 observer_eye,
+                observer_chase,
                 observer_vel,
                 target_origin,
                 target_vel,
@@ -409,16 +442,32 @@ fn evaluate_relevancy_and_priority(
     }
 
     scratch.begin_observer(entities.len());
+    let chase_cam = observer.chase_camera.and_then(|c| {
+        c.eye_origin.is_finite().then_some(ObserverChaseCamera {
+            eye_origin: c.eye_origin,
+            pivot_origin: c.pivot_origin.filter(|p| p.is_finite()),
+        })
+    });
+    let query_radius = match chase_cam {
+        Some(c) => {
+            let eye_pad = observer.eye_origin.distance(c.eye_origin).min(1024.0);
+            let pivot_pad = c
+                .pivot_origin
+                .map_or(0.0, |p| observer.eye_origin.distance(p).min(1024.0));
+            observer.view_distance + eye_pad.max(pivot_pad)
+        }
+        None => observer.view_distance,
+    };
     grid.query_radius(
         observer.eye_origin,
-        observer.view_distance,
+        query_radius,
         &mut scratch.candidate_indices,
     );
     // Broadcast entities beyond the view radius join the candidates (the few in range were
     // already returned by the grid query).
     for (idx, entity) in entities.iter().enumerate() {
         if entity.broadcast
-            && observer.eye_origin.distance(entity.world_origin()) > observer.view_distance
+            && observer.eye_origin.distance(entity.world_origin()) > query_radius
             && !scratch.candidate_indices.contains(&idx)
         {
             scratch.candidate_indices.push(idx);
@@ -431,6 +480,7 @@ fn evaluate_relevancy_and_priority(
         Vec3::ZERO
     };
     let mut local_obs_peeks: Option<PrecomputedObserverPeeks> = None;
+    let mut local_chase_peeks: Option<Option<PrecomputedObserverPeeks>> = None;
 
     for &idx in &scratch.candidate_indices {
         let Some(entity) = entities.get(idx) else {
@@ -454,7 +504,11 @@ fn evaluate_relevancy_and_priority(
         if !origin.is_finite() {
             continue;
         }
-        let dist = observer.eye_origin.distance(origin);
+        let primary_dist = observer.eye_origin.distance(origin);
+        let dist = match chase_cam {
+            Some(c) => primary_dist.min(c.eye_origin.distance(origin)),
+            None => primary_dist,
+        };
         if dist > observer.view_distance && !entity.broadcast {
             continue;
         }
@@ -466,6 +520,7 @@ fn evaluate_relevancy_and_priority(
             if interest_state.has_valid_occluded_los(
                 entity.state.number,
                 observer.eye_origin,
+                chase_cam,
                 obs_vel,
                 origin,
                 target_vel,
@@ -488,24 +543,55 @@ fn evaluate_relevancy_and_priority(
                 let other_eye = target_obs_idx
                     .and_then(|other_i| ctx.observer_peeks.get(other_i))
                     .map(|p| p.eye);
-                is_enemy_visible_precomputed(
+                let primary_vis = is_enemy_visible_precomputed(
                     world,
                     &ctx.observer_peeks[obs_i],
                     &ctx.target_samples[idx],
                     sym_clear,
                     other_eye,
-                )
+                );
+                primary_vis
+                    || ctx
+                        .observer_chase_peeks
+                        .get(obs_i)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|chase_peeks| {
+                            is_enemy_visible_precomputed(
+                                world,
+                                chase_peeks,
+                                &ctx.target_samples[idx],
+                                None,
+                                None,
+                            )
+                        })
             } else {
                 let target_samples = PrecomputedTargetSamples::compute(world, entity);
                 let obs_peeks = local_obs_peeks
                     .get_or_insert_with(|| PrecomputedObserverPeeks::compute(world, observer));
-                is_enemy_visible_precomputed(world, obs_peeks, &target_samples, None, None)
+                let primary_vis =
+                    is_enemy_visible_precomputed(world, obs_peeks, &target_samples, None, None);
+                primary_vis
+                    || local_chase_peeks
+                        .get_or_insert_with(|| {
+                            PrecomputedObserverPeeks::compute_chase(world, observer)
+                        })
+                        .as_ref()
+                        .is_some_and(|chase_peeks| {
+                            is_enemy_visible_precomputed(
+                                world,
+                                chase_peeks,
+                                &target_samples,
+                                None,
+                                None,
+                            )
+                        })
             };
 
             if !visible {
                 interest_state.record_occluded_los(
                     entity.state.number,
                     observer.eye_origin,
+                    chase_cam,
                     obs_vel,
                     origin,
                     target_vel,
@@ -526,10 +612,17 @@ fn evaluate_relevancy_and_priority(
                 origin
             };
             // Far noise cues are heard over hills and through walls: they skip the PVS test.
-            if !is_far_noise_entity(&entity.state)
-                && !points_in_pvs(world, observer.eye_origin, origin)
-                && !points_in_pvs(world, observer.eye_origin, center)
-            {
+            let in_pvs = is_far_noise_entity(&entity.state)
+                || points_in_pvs(world, observer.eye_origin, origin)
+                || points_in_pvs(world, observer.eye_origin, center)
+                || chase_cam.is_some_and(|c| {
+                    points_in_pvs(world, c.eye_origin, origin)
+                        || points_in_pvs(world, c.eye_origin, center)
+                        || c.pivot_origin.is_some_and(|p| {
+                            points_in_pvs(world, p, origin) || points_in_pvs(world, p, center)
+                        })
+                });
+            if !in_pvs {
                 continue;
             }
         }

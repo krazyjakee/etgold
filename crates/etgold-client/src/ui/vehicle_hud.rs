@@ -85,17 +85,11 @@ pub fn sync_vehicle_hud_system(
         &session.cgame.state.vehicle_defs,
     );
     let seated = session.cgame.prediction.seated_vehicle();
-    let chase = match seated {
-        Some(s) if s.role.is_driver() => {
-            session.cgame.view.settings.third_person != 0
-                || !session.cgame.vehicle_driver_first_person
-        }
-        _ => session.cgame.view.settings.third_person != 0,
-    };
-    hud.camera_mode = if chase {
-        VehicleCameraMode::ThirdPerson
-    } else {
-        VehicleCameraMode::FirstPerson
+    let third_person_cvar = session.cgame.view.settings.third_person != 0;
+    hud.camera_mode = match seated {
+        Some(s) => s.camera_mode(third_person_cvar, session.cgame.vehicle_driver_first_person),
+        None if third_person_cvar => VehicleCameraMode::ThirdPerson,
+        None => VehicleCameraMode::FirstPerson,
     };
 
     // When seated, sync predicted hull/turret yaw and speed into the HUD so the schematic and
@@ -888,7 +882,7 @@ pub fn render_vehicle_hud_system(
 
                     let hint_size = 9.5 * ts;
                     let seat_keys = format!("1-{}", state.seats.len());
-                    if state.local_seat_role.is_driver() {
+                    if state.allows_chase_camera {
                         let cam_action = match hud.camera_mode {
                             VehicleCameraMode::FirstPerson => "Chase",
                             VehicleCameraMode::ThirdPerson => {

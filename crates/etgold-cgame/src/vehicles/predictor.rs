@@ -15,8 +15,8 @@ use glam::Vec3;
 use super::camera::{
     CHASE_ARM_CACHE_FRAME_PIVOT_EPS_SQ, CHASE_ARM_IN_SEC, CHASE_ARM_OUT_SEC,
     CHASE_CAM_SUSPENSION_FOLLOW, CHASE_CAM_UP_OFFSET, CHASE_PIVOT_SMOOTH_SEC,
-    CHASE_PIVOT_SNAP_DIST, CachedChaseArmTrace, VehiclePresentation, chase_arm_direction,
-    chase_arm_fraction,
+    CHASE_PIVOT_SNAP_DIST, CachedChaseArmTrace, VehicleCameraMode, VehiclePresentation,
+    chase_arm_direction, chase_arm_fraction,
 };
 use super::motion::{
     SuspensionOffset, VehiclePoseSmoother, VehicleSuspensionFx, exp_blend, smooth_damp,
@@ -157,6 +157,34 @@ impl LocalSeatedVehicle {
     #[must_use]
     pub fn seat_can_aim(&self) -> bool {
         seat_can_aim(&self.spec, self.seat_index)
+    }
+
+    /// `true` when this seat may use the third-person chase camera in normal gameplay (tracked
+    /// armoured vehicle drivers such as tanks; wheeled cars/trucks and non-driver seats stay in
+    /// first person).
+    #[must_use]
+    pub fn allows_chase_camera(&self) -> bool {
+        self.role.is_driver() && self.spec.allows_driver_chase_camera()
+    }
+
+    /// Effective camera mode for the local seated player given `cg_thirdPerson != 0` and the
+    /// driver's `weapalt` first-person optic toggle (`driver_first_person`).
+    #[must_use]
+    pub fn camera_mode(
+        &self,
+        third_person_cvar: bool,
+        driver_first_person: bool,
+    ) -> VehicleCameraMode {
+        let chase = if self.allows_chase_camera() {
+            third_person_cvar || !driver_first_person
+        } else {
+            third_person_cvar
+        };
+        if chase {
+            VehicleCameraMode::ThirdPerson
+        } else {
+            VehicleCameraMode::FirstPerson
+        }
     }
 
     /// Unsprung chassis pose and sprung-body offset to draw at render time `time_ms + sub_ms`.

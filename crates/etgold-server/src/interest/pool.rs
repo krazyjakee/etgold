@@ -405,6 +405,7 @@ unsafe fn run_batch_mtu_eval_job(ctx_ptr: *const (), scratch: &mut WorkerScratch
 struct TickPrecomputeBuffers {
     target_samples: Vec<PrecomputedTargetSamples>,
     observer_peeks: Vec<PrecomputedObserverPeeks>,
+    observer_chase_peeks: Vec<Option<PrecomputedObserverPeeks>>,
     entity_to_observer: Vec<u32>,
     sym_cache: SymmetricRayCache,
 }
@@ -431,9 +432,13 @@ impl TickPrecomputeBuffers {
 
         self.observer_peeks.clear();
         self.observer_peeks.reserve(observers.len());
+        self.observer_chase_peeks.clear();
+        self.observer_chase_peeks.reserve(observers.len());
         for obs in observers {
             self.observer_peeks
                 .push(PrecomputedObserverPeeks::compute(world, obs));
+            self.observer_chase_peeks
+                .push(PrecomputedObserverPeeks::compute_chase(world, obs));
         }
 
         self.entity_to_observer.clear();
@@ -443,6 +448,7 @@ impl TickPrecomputeBuffers {
                 && let Some(entity) = entities.get(ent_idx)
                 && entity.state.number == obs.client_num
                 && entity.is_player
+                && obs.chase_camera.is_none()
                 && obs.eye_origin.is_finite()
                 && entity.world_origin().distance_squared(obs.eye_origin) <= 96.0 * 96.0
             {
@@ -457,6 +463,7 @@ impl TickPrecomputeBuffers {
         TickContext {
             target_samples: &self.target_samples,
             observer_peeks: &self.observer_peeks,
+            observer_chase_peeks: &self.observer_chase_peeks,
             entity_to_observer: &self.entity_to_observer,
             sym_cache: &self.sym_cache,
         }

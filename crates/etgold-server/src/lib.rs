@@ -94,11 +94,12 @@ pub use interest::{
     AssembledSnapshotEntities, COARSE_SOUND_QUANT_STEP, ClientInterestState, DEFAULT_CELL_SIZE,
     DEFAULT_MTU_PAYLOAD_LIMIT, DEFAULT_MTU_TRAILER_RESERVE, DEFAULT_SNAPSHOT_MTU_BUDGET,
     DynamicMtuBudget, ENEMY_LOS_PADDING, EntityTeam, FAR_ENTITY_DISTANCE, InterestEngine,
-    InterestResult, InterestWorkerPool, LOS_OPAQUE_MASK, NEAR_ENTITY_DISTANCE, ObserverView,
-    QuantizedSoundOrigin, SpatialGrid, TrackedEntity, evaluate_interest_parallel,
-    evaluate_observer_interest, is_enemy_visible, measure_delta_entity_bits,
-    quantize_out_of_sight_sound_origin, remaining_mtu_budget, route_sound_origin_for_observer,
-    select_entities_for_observer, select_entities_with_dynamic_mtu,
+    InterestResult, InterestWorkerPool, LOS_OPAQUE_MASK, NEAR_ENTITY_DISTANCE,
+    ObserverChaseCamera, ObserverView, QuantizedSoundOrigin, SpatialGrid, TrackedEntity,
+    evaluate_interest_parallel, evaluate_observer_interest, is_enemy_visible,
+    measure_delta_entity_bits, quantize_out_of_sight_sound_origin, remaining_mtu_budget,
+    route_sound_origin_for_observer, select_entities_for_observer,
+    select_entities_with_dynamic_mtu,
 };
 pub use map_load_cache::{
     DiscoverableMapsCache, InfoBroadcastCoalescer, PreloadedMapPayload, format_discoverable_maps,

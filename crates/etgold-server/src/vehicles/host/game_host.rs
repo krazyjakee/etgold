@@ -3,14 +3,17 @@ use std::sync::Arc;
 
 use etgold_net::{EntityState, PlayerState, PlayerVehicleSeat, player_configstring_index};
 use etgold_physics::{
-    PERS_TEAM, PmovePlayerState, STAND_VIEWHEIGHT, STAT_HEALTH, VehicleMoveInput, vmove_with_spec,
+    CollisionWorld, MASK_SOLID, PERS_TEAM, PmovePlayerState, STAND_VIEWHEIGHT, STAT_HEALTH,
+    SeatRole, VEHICLE_CHASE_CAM_BACK_DIST, VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT,
+    VEHICLE_CHASE_CAM_UP_OFFSET, VehicleMoveInput, vehicle_chase_arm_direction,
+    vehicle_seat_world_transform_with_spec, vmove_with_spec,
 };
 use glam::Vec3;
 
 use super::{CS_CHARGETIMES, NativeVehicleGameHost, charge_times_configstring};
 use crate::error::ServerError;
 use crate::game_abi::{GameEngineBridge, GameHost, HostCombatEvent};
-use crate::interest::{EntityTeam, TrackedEntity};
+use crate::interest::{EntityTeam, ObserverChaseCamera, TrackedEntity};
 use crate::vehicles::combat::{GIB_HEALTH, HullPose};
 use crate::vehicles::defs::LoadedVehicleDefs;
 use crate::vehicles::ordnance::{OrdnanceKind, OrdnanceState, PackKind};
@@ -455,6 +458,94 @@ impl GameHost for NativeVehicleGameHost {
     fn client_view_state(&self, client_num: i32) -> PlayerState {
         // `SpectatorClientEndFrame`: followers see the followed client's playerstate.
         self.follow_view_state(client_num)
+    }
+
+    fn client_observer_eyes(
+        &self,
+        ps: &PlayerState,
+        world: &dyn CollisionWorld,
+    ) -> (Vec3, Option<ObserverChaseCamera>) {
+        let default_eye = ps.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32);
+        let Some(binding) = self.players.get(&ps.client_num).and_then(|p| p.seat) else {
+            return (default_eye, None);
+        };
+        let Some(v_idx) = self.vehicle_index(binding.vehicle_entity_num) else {
+            return (default_eye, None);
+        };
+        let vehicle = &self.vehicles[v_idx];
+        let Some(seat) = vehicle.spec.seats.get(usize::from(binding.seat_index)) else {
+            return (default_eye, None);
+        };
+        let Some(pose) = vehicle_seat_world_transform_with_spec(
+            &vehicle.move_state,
+            &vehicle.spec,
+            binding.seat_index,
+        ) else {
+            return (default_eye, None);
+        };
+        let primary_eye = if pose.eye_origin.is_finite() {
+            pose.eye_origin
+        } else {
+            default_eye
+        };
+        if !seat.role.is_driver() || !vehicle.spec.allows_driver_chase_camera() {
+            return (primary_eye, None);
+        }
+
+        let hull_origin = vehicle.move_state.origin;
+        if !hull_origin.is_finite() {
+            return (primary_eye, None);
+        }
+
+        let half = Vec3::splat(VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT);
+        let desired_pivot = hull_origin + Vec3::new(0.0, 0.0, VEHICLE_CHASE_CAM_UP_OFFSET);
+        let anchor_z = (vehicle.spec.hull_maxs.z * 0.5).clamp(8.0, VEHICLE_CHASE_CAM_UP_OFFSET);
+        let pivot_anchor = hull_origin + Vec3::new(0.0, 0.0, anchor_z);
+        let pivot_tr = world.box_trace(pivot_anchor, desired_pivot, -half, half, 0, MASK_SOLID);
+        let clamped_pivot = if pivot_tr.start_solid
+            || pivot_tr.all_solid
+            || !pivot_tr.fraction.is_finite()
+        {
+            primary_eye
+        } else {
+            pivot_anchor.lerp(desired_pivot, pivot_tr.fraction.clamp(0.0, 1.0))
+        };
+
+        let (pitch_min, pitch_max) = if seat.role == SeatRole::DriverGunner {
+            (seat.pitch_min_deg, seat.pitch_max_deg)
+        } else {
+            (seat.pitch_min_deg.min(-25.0), seat.pitch_max_deg.max(24.0))
+        };
+        let pitch = if ps.viewangles.x.is_finite() {
+            ps.viewangles.x.clamp(pitch_min, pitch_max)
+        } else {
+            0.0
+        };
+        let yaw = if ps.viewangles.y.is_finite() {
+            ps.viewangles.y
+        } else {
+            vehicle.move_state.hull_angles.y
+        };
+        let fwd = vehicle_chase_arm_direction(Vec3::new(pitch, yaw, 0.0));
+        let desired_cam = clamped_pivot - fwd * VEHICLE_CHASE_CAM_BACK_DIST;
+        let arm_tr = world.box_trace(clamped_pivot, desired_cam, -half, half, 0, MASK_SOLID);
+        let arm_frac = if arm_tr.start_solid || arm_tr.all_solid || !arm_tr.fraction.is_finite() {
+            0.0
+        } else {
+            arm_tr.fraction.clamp(0.0, 1.0)
+        };
+        let chase_eye = clamped_pivot.lerp(desired_cam, arm_frac);
+        if !chase_eye.is_finite() {
+            return (primary_eye, None);
+        }
+
+        (
+            primary_eye,
+            Some(ObserverChaseCamera {
+                eye_origin: chase_eye,
+                pivot_origin: clamped_pivot.is_finite().then_some(clamped_pivot),
+            }),
+        )
     }
 
     fn snapshot_entities(&self) -> Vec<EntityState> {

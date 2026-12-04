@@ -19,10 +19,10 @@ use super::los::TEMPORAL_LOS_TTL_TICKS;
 use super::{
     AssembledSnapshotEntities, COARSE_SOUND_QUANT_STEP, ClientInterestState, DEFAULT_CELL_SIZE,
     DEFAULT_MTU_PAYLOAD_LIMIT, DEFAULT_MTU_TRAILER_RESERVE, DEFAULT_SNAPSHOT_MTU_BUDGET,
-    DynamicMtuBudget, EntityTeam, InterestEngine, InterestWorkerPool, ObserverView, SpatialGrid,
-    TrackedEntity, evaluate_interest_parallel, evaluate_observer_interest, is_enemy_visible,
-    quantize_out_of_sight_sound_origin, remaining_mtu_budget, select_entities_for_observer,
-    select_entities_with_dynamic_mtu,
+    DynamicMtuBudget, EntityTeam, InterestEngine, InterestWorkerPool, ObserverChaseCamera,
+    ObserverView, SpatialGrid, TrackedEntity, evaluate_interest_parallel,
+    evaluate_observer_interest, is_enemy_visible, quantize_out_of_sight_sound_origin,
+    remaining_mtu_budget, select_entities_for_observer, select_entities_with_dynamic_mtu,
 };
 
 const PLAYER_MINS: Vec3 = Vec3::new(-15.0, -15.0, -24.0);
@@ -474,6 +474,7 @@ fn priority_accumulator_emits_near_every_tick_and_throttles_far() {
     let observer = ObserverView {
         client_num: 0,
         eye_origin: Vec3::ZERO,
+        chase_camera: None,
         velocity: Vec3::ZERO,
         team: EntityTeam::Allies,
         view_distance: 5000.0,
@@ -512,6 +513,7 @@ fn enemy_secret_entities_reach_own_team_spectators_and_listed_enemies_only() {
         let observer = ObserverView {
             client_num,
             eye_origin: Vec3::ZERO,
+            chase_camera: None,
             velocity: Vec3::ZERO,
             team,
             view_distance: 5000.0,
@@ -562,6 +564,7 @@ fn mtu_byte_budget_caps_emitted_entities_and_prioritizes_threats() {
     let observer = ObserverView {
         client_num: 0,
         eye_origin: Vec3::ZERO,
+        chase_camera: None,
         velocity: Vec3::ZERO,
         team: EntityTeam::Allies,
         view_distance: 2048.0,
@@ -609,6 +612,7 @@ fn hidden_enemy_behind_solid_bsp_wall_is_never_emitted_while_open_enemy_and_alli
     let observer = ObserverView {
         client_num: 0,
         eye_origin: Vec3::new(-200.0, 0.0, 40.0),
+        chase_camera: None,
         velocity: Vec3::new(320.0, 0.0, 0.0),
         team: EntityTeam::Allies,
         view_distance: 2048.0,
@@ -678,6 +682,7 @@ fn parallel_batch_evaluation_matches_sequential_across_128_observers() {
         .map(|e| ObserverView {
             client_num: e.state.number,
             eye_origin: e.world_origin() + Vec3::new(0.0, 0.0, 40.0),
+            chase_camera: None,
             velocity: Vec3::new(100.0, 0.0, 0.0),
             team: e.team,
             view_distance: 2048.0,
@@ -769,6 +774,7 @@ fn carry_forward_prevents_entity_blinking_and_emits_zero_wire_bits() {
     let observer = ObserverView {
         client_num: 0,
         eye_origin: Vec3::new(-200.0, 0.0, 40.0),
+        chase_camera: None,
         velocity: Vec3::ZERO,
         team: EntityTeam::Allies,
         view_distance: 5000.0,
@@ -862,6 +868,7 @@ fn head_and_feet_direct_los_detects_peeking_over_sill_and_under_gap() {
     let observer = ObserverView {
         client_num: 0,
         eye_origin: Vec3::new(-200.0, 0.0, 44.0),
+        chase_camera: None,
         velocity: Vec3::ZERO,
         team: EntityTeam::Allies,
         view_distance: 2048.0,
@@ -921,6 +928,7 @@ fn translucent_glass_allows_los_while_opaque_wall_behind_glass_still_blocks() {
     let observer = ObserverView {
         client_num: 0,
         eye_origin: Vec3::new(-200.0, 0.0, 40.0),
+        chase_camera: None,
         velocity: Vec3::ZERO,
         team: EntityTeam::Allies,
         view_distance: 2048.0,
@@ -955,6 +963,7 @@ fn visible_enemies_records_only_emitted_enemies_sorted_for_binary_search() {
     let observer = ObserverView {
         client_num: 0,
         eye_origin: Vec3::ZERO,
+        chase_camera: None,
         velocity: Vec3::ZERO,
         team: EntityTeam::Allies,
         view_distance: 2048.0,
@@ -994,6 +1003,7 @@ fn los_raycast_budget_stays_within_twelve_rays_and_exploits_symmetry() {
     let observers = vec![ObserverView {
         client_num: 0,
         eye_origin: Vec3::new(-200.0, 0.0, 40.0),
+        chase_camera: None,
         velocity: Vec3::new(0.0, 250.0, 0.0),
         team: EntityTeam::Allies,
         view_distance: 2048.0,
@@ -1021,6 +1031,7 @@ fn los_raycast_budget_stays_within_twelve_rays_and_exploits_symmetry() {
         ObserverView {
             client_num: 0,
             eye_origin: Vec3::new(-100.0, 0.0, 40.0),
+            chase_camera: None,
             velocity: Vec3::ZERO,
             team: EntityTeam::Allies,
             view_distance: 2048.0,
@@ -1029,6 +1040,7 @@ fn los_raycast_budget_stays_within_twelve_rays_and_exploits_symmetry() {
         ObserverView {
             client_num: 1,
             eye_origin: Vec3::new(100.0, 0.0, 40.0),
+            chase_camera: None,
             velocity: Vec3::ZERO,
             team: EntityTeam::Axis,
             view_distance: 2048.0,
@@ -1067,6 +1079,7 @@ fn temporal_los_cache_skips_redundant_traces_and_invalidates_on_move_teleport_an
     let observer = ObserverView {
         client_num: 0,
         eye_origin: Vec3::new(-200.0, 0.0, 40.0),
+        chase_camera: None,
         velocity: Vec3::ZERO,
         team: EntityTeam::Allies,
         view_distance: 2048.0,
@@ -1157,6 +1170,7 @@ fn persistent_worker_pool_reuses_threads_and_preserves_index_alignment_on_panic(
         .map(|e| ObserverView {
             client_num: e.state.number,
             eye_origin: e.world_origin() + Vec3::new(0.0, 0.0, 40.0),
+            chase_camera: None,
             velocity: Vec3::ZERO,
             team: e.team,
             view_distance: 2048.0,
@@ -1232,6 +1246,7 @@ fn csr_spatial_grid_reuses_storage_and_provides_o1_exposed_occupant_lookup() {
     let observer = ObserverView {
         client_num: 0,
         eye_origin: Vec3::new(-200.0, 0.0, 40.0),
+        chase_camera: None,
         velocity: Vec3::ZERO,
         team: EntityTeam::Allies,
         view_distance: 2048.0,
@@ -1313,6 +1328,7 @@ fn dynamic_mtu_budget_packs_with_real_msg_writer_delta_size_and_carries_forward(
     let observer = ObserverView {
         client_num: 0,
         eye_origin: Vec3::ZERO,
+        chase_camera: None,
         velocity: Vec3::ZERO,
         team: EntityTeam::Allies,
         view_distance: 2048.0,
@@ -1411,6 +1427,7 @@ fn out_of_sight_sound_routing_preserves_visible_and_quantizes_occluded() {
     let observer = ObserverView {
         client_num: 0,
         eye_origin: Vec3::new(-200.0, 0.0, 40.0),
+        chase_camera: None,
         velocity: Vec3::ZERO,
         team: EntityTeam::Allies,
         view_distance: 2048.0,
@@ -1442,6 +1459,7 @@ fn evaluate_batch_with_mtu_into_reuses_recycled_entity_vec_capacity() {
     let observers = vec![ObserverView {
         client_num: 0,
         eye_origin: Vec3::ZERO,
+        chase_camera: None,
         velocity: Vec3::ZERO,
         team: EntityTeam::Allies,
         view_distance: 2048.0,
@@ -1523,6 +1541,7 @@ fn throttled_entity_carries_latest_sent_state_instead_of_older_acked_base() {
     let observer = ObserverView {
         client_num: 0,
         eye_origin: Vec3::ZERO,
+        chase_camera: None,
         velocity: Vec3::ZERO,
         team: EntityTeam::Allies,
         view_distance: 2048.0,
@@ -1633,6 +1652,7 @@ fn far_noise_cues_reach_native_clients_past_view_distance_only() {
     let observer = ObserverView {
         client_num: 0,
         eye_origin: Vec3::ZERO,
+        chase_camera: None,
         velocity: Vec3::ZERO,
         team: EntityTeam::Allies,
         view_distance: 2048.0,
@@ -1673,4 +1693,129 @@ fn far_noise_cues_reach_native_clients_past_view_distance_only() {
     assert_eq!(select(ProtocolProfile::EtGoldNative), vec![700]);
     assert!(select(ProtocolProfile::EtLegacy).is_empty());
     assert!(select(ProtocolProfile::Et260b).is_empty());
+}
+
+#[test]
+fn chase_camera_sees_enemy_over_wall_without_leaking_back_via_symmetric_cache() {
+    // Mid-height wall (`z = -512..=110`) hides an on-foot enemy from a low seat eye (`z = 80`),
+    // while an elevated third-person tank chase camera (`z = 190`) looks straight over the wall.
+    let low_wall_world = make_box_brushes_world(&[(
+        Vec3::new(-16.0, -512.0, -512.0),
+        Vec3::new(16.0, 512.0, 110.0),
+        0,
+        CONTENTS_SOLID,
+    )]);
+    let tall_wall_world = make_box_brushes_world(&[(
+        Vec3::new(-16.0, -512.0, -512.0),
+        Vec3::new(16.0, 512.0, 420.0),
+        0,
+        CONTENTS_SOLID,
+    )]);
+
+    let tank_driver = make_entity(0, Vec3::new(-200.0, 0.0, 32.0), EntityTeam::Allies, true, 32);
+    let foot_enemy = make_entity(1, Vec3::new(200.0, 0.0, 32.0), EntityTeam::Axis, true, 32);
+    let entities = vec![tank_driver, foot_enemy.clone()];
+
+    let chase_cam = ObserverChaseCamera {
+        eye_origin: Vec3::new(-460.0, 0.0, 190.0),
+        pivot_origin: Some(Vec3::new(-200.0, 0.0, 142.0)),
+    };
+    let tank_1p_only = ObserverView {
+        client_num: 0,
+        eye_origin: Vec3::new(-200.0, 0.0, 80.0),
+        chase_camera: None,
+        velocity: Vec3::ZERO,
+        team: EntityTeam::Allies,
+        view_distance: 2048.0,
+        byte_budget: DEFAULT_SNAPSHOT_MTU_BUDGET,
+    };
+    let tank_with_chase = ObserverView {
+        chase_camera: Some(chase_cam),
+        ..tank_1p_only
+    };
+    let foot_observer = ObserverView {
+        client_num: 1,
+        eye_origin: Vec3::new(200.0, 0.0, 70.0),
+        chase_camera: None,
+        velocity: Vec3::ZERO,
+        team: EntityTeam::Axis,
+        view_distance: 2048.0,
+        byte_budget: DEFAULT_SNAPSHOT_MTU_BUDGET,
+    };
+
+    assert!(
+        !is_enemy_visible(&low_wall_world, &tank_1p_only, &foot_enemy),
+        "low seat eye alone is blocked by the 110u wall"
+    );
+    assert!(
+        is_enemy_visible(&low_wall_world, &tank_with_chase, &foot_enemy),
+        "third-person chase camera must see enemy over the 110u wall"
+    );
+    assert!(
+        !is_enemy_visible(&tall_wall_world, &tank_with_chase, &foot_enemy),
+        "tall wall blocking both seat eye and chase camera must still occlude enemy"
+    );
+
+    let mut engine = InterestEngine::new(DEFAULT_CELL_SIZE, 1);
+    engine.rebuild_grid(&entities);
+    let observers = vec![tank_with_chase, foot_observer];
+    let mut states = vec![ClientInterestState::new(); 2];
+    let results = engine.evaluate_batch(&low_wall_world, &entities, &observers, &mut states);
+    assert_eq!(
+        results[0].visible_enemies,
+        vec![1],
+        "tank driver sees enemy over wall via chase camera"
+    );
+    assert!(
+        results[1].visible_enemies.is_empty(),
+        "on-foot enemy must NOT gain reverse sightline to tank occupant via symmetric ray cache"
+    );
+
+    // Orbiting the chase camera around a tall corner wall invalidates the temporal occluded cache
+    // immediately even when the primary seat eye has not moved.
+    let corner_wall = make_box_brushes_world(&[(
+        Vec3::new(-16.0, -512.0, -512.0),
+        Vec3::new(16.0, 120.0, 420.0),
+        0,
+        CONTENTS_SOLID,
+    )]);
+    let mut corner_state = ClientInterestState::new();
+    let mut grid = SpatialGrid::default();
+    grid.rebuild(&entities);
+    let occluded_obs = ObserverView {
+        chase_camera: Some(ObserverChaseCamera {
+            eye_origin: Vec3::new(-460.0, -60.0, 160.0),
+            pivot_origin: Some(Vec3::new(-200.0, 0.0, 142.0)),
+        }),
+        ..tank_1p_only
+    };
+    let (_, vis_before) = select_entities_for_observer(
+        &corner_wall,
+        &grid,
+        &entities,
+        &occluded_obs,
+        &mut corner_state,
+    );
+    assert!(vis_before.is_empty());
+    assert_eq!(corner_state.los_cache_len(), 1);
+
+    let orbited_obs = ObserverView {
+        chase_camera: Some(ObserverChaseCamera {
+            eye_origin: Vec3::new(-200.0, 260.0, 160.0),
+            pivot_origin: Some(Vec3::new(-200.0, 0.0, 142.0)),
+        }),
+        ..tank_1p_only
+    };
+    let (_, vis_after) = select_entities_for_observer(
+        &corner_wall,
+        &grid,
+        &entities,
+        &orbited_obs,
+        &mut corner_state,
+    );
+    assert_eq!(
+        vis_after,
+        vec![1],
+        "orbiting chase camera around corner must immediately invalidate temporal occluded cache"
+    );
 }

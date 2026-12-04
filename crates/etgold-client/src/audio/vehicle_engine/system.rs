@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use bevy_seedling::pool::Sampler;
 use bevy_seedling::prelude::{SampleEffects, SamplePlayer, SpatialBasicNode, SpatialListener3D};
 use bevy_seedling::sample::QueuedSample;
-use etgold_cgame::{CGameModule, decode_vehicle_def_id};
+use etgold_cgame::{CGameModule, VehicleCameraMode, decode_vehicle_def_id};
 use etgold_net::{ET_VEHICLE, VehicleNetState};
 use etgold_physics::shortest_deg_delta;
 
@@ -206,12 +206,13 @@ pub fn update_vehicle_engine_audio(
             .as_deref()
             .map_or(&session.cgame.state.vehicle_defs, |d| &d.registry);
         let seated = session.cgame.prediction.seated_vehicle();
+        let third_person_cvar = session.cgame.view.settings.third_person != 0;
         let chase = match seated {
-            Some(s) if s.role.is_driver() => {
-                session.cgame.view.settings.third_person != 0
-                    || !session.cgame.vehicle_driver_first_person
+            Some(s) => {
+                s.camera_mode(third_person_cvar, session.cgame.vehicle_driver_first_person)
+                    == VehicleCameraMode::ThirdPerson
             }
-            _ => session.cgame.view.settings.third_person != 0,
+            None => third_person_cvar,
         };
         let render_time = live_frame
             .as_deref()

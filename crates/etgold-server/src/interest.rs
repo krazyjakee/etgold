@@ -12,7 +12,9 @@ mod priority;
 #[cfg(test)]
 mod tests;
 
-pub use grid::{DEFAULT_CELL_SIZE, EntityTeam, ObserverView, SpatialGrid, TrackedEntity};
+pub use grid::{
+    DEFAULT_CELL_SIZE, EntityTeam, ObserverChaseCamera, ObserverView, SpatialGrid, TrackedEntity,
+};
 pub use los::{
     COARSE_SOUND_QUANT_STEP, ENEMY_LOS_PADDING, LOS_OPAQUE_MASK, QuantizedSoundOrigin,
     is_enemy_visible, quantize_out_of_sight_sound_origin, route_sound_origin_for_observer,

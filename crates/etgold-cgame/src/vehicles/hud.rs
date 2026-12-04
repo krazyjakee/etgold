@@ -90,6 +90,9 @@ pub struct VehicleHudState {
     pub respawn_remaining_secs: f32,
     /// `true` if the local player can fire personal weapons from their seat (truck passengers).
     pub can_fire_personal_weapon: bool,
+    /// `true` if the local seat can toggle between third-person chase and first-person camera
+    /// (tracked armoured vehicle drivers such as tanks; wheeled cars/trucks stay first-person).
+    pub allows_chase_camera: bool,
     /// Ordered list of all seats on this vehicle.
     pub seats: Vec<VehicleHudSeat>,
 }
@@ -244,6 +247,7 @@ pub fn build_vehicle_hud_with_registry(
         destroyed: net.destroyed,
         respawn_remaining_secs,
         can_fire_personal_weapon: local_seat.can_fire_personal_weapon,
+        allows_chase_camera: local_seat.role.is_driver() && spec.allows_driver_chase_camera(),
         seats,
     })
 }
