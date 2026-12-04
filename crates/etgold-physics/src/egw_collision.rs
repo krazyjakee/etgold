@@ -4683,6 +4683,7 @@ mod tests {
                 orm_ktx2_path: None,
                 orm_fallback_path: None,
                 surface_flags: SURF_GRASS,
+                uv_world_size: None,
             },
             EgwMaterialRef {
                 name: "snow".to_owned(),
@@ -4693,6 +4694,7 @@ mod tests {
                 orm_ktx2_path: None,
                 orm_fallback_path: None,
                 surface_flags: SURF_SNOW,
+                uv_world_size: None,
             },
         ];
 
