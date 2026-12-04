@@ -254,7 +254,7 @@ fn build_1x1_linear_repeat_image(pixel: [u8; 4]) -> Image {
         TextureDimension::D2,
         pixel.to_vec(),
         TextureFormat::Rgba8Unorm,
-        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        RenderAssetUsages::RENDER_WORLD,
     );
     img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,

@@ -18,7 +18,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
-use etgold_bsp::{EgwHeightfieldTile, EgwHeightfieldTileData};
+use etgold_bsp::{EgwHeightfieldCutoutMask, EgwHeightfieldTile, EgwHeightfieldTileData};
 
 use super::MAX_CDLOD_LEVEL;
 use super::props::compact_indices;
@@ -129,6 +129,36 @@ pub fn append_outward_terrain_skirts(
     colors: Option<&mut Vec<[f32; 4]>>,
     indices: &mut Vec<u32>,
 ) {
+    append_outward_terrain_skirts_masked(
+        nx,
+        ny,
+        skirt_depth,
+        None,
+        positions,
+        normals,
+        uvs,
+        tangents,
+        colors,
+        indices,
+    );
+}
+
+/// Like [`append_outward_terrain_skirts`], skipping any border skirt segment whose corresponding
+/// flag in `skip_edges` (`[south, north, west, east]` in edge-walk order) is `true` so `ECM1`
+/// cutout holes along tile edges leave no floating skirt curtains (#119, #154).
+#[allow(clippy::too_many_arguments)]
+pub fn append_outward_terrain_skirts_masked(
+    nx: usize,
+    ny: usize,
+    skirt_depth: f32,
+    skip_edges: Option<[&[bool]; 4]>,
+    positions: &mut Vec<[f32; 3]>,
+    normals: &mut Vec<[f32; 3]>,
+    uvs: &mut Vec<[f32; 2]>,
+    tangents: Option<&mut Vec<[f32; 4]>>,
+    colors: Option<&mut Vec<[f32; 4]>>,
+    indices: &mut Vec<u32>,
+) {
     if nx < 2 || ny < 2 || !skirt_depth.is_finite() || skirt_depth <= 0.0 {
         return;
     }
@@ -141,7 +171,8 @@ pub fn append_outward_terrain_skirts(
 
     let mut tangents = tangents;
     let mut colors = colors;
-    for edge in [&south, &north, &west, &east] {
+    for (edge_idx, edge) in [&south, &north, &west, &east].into_iter().enumerate() {
+        let skip = skip_edges.map(|s| s[edge_idx]);
         let base = positions.len() as u32;
         for &src in edge {
             let s = src as usize;
@@ -157,6 +188,9 @@ pub fn append_outward_terrain_skirts(
             }
         }
         for k in 0..(edge.len() - 1) {
+            if skip.is_some_and(|flags| flags.get(k).copied().unwrap_or(false)) {
+                continue;
+            }
             let top0 = edge[k];
             let top1 = edge[k + 1];
             let bot0 = base + k as u32;
@@ -177,6 +211,29 @@ pub fn build_async_terrain_tile_mesh(
     skirt_depth: f32,
     include_vertex_colors: bool,
 ) -> Mesh {
+    build_async_terrain_tile_mesh_styled(
+        tile,
+        data,
+        cdlod_level,
+        skirt_depth,
+        include_vertex_colors,
+        1.0,
+        None,
+    )
+}
+
+/// [`build_async_terrain_tile_mesh`] with UV repeat scaling and an optional `ECM1` cutout mask
+/// (#118, #119, #154).
+#[must_use]
+pub fn build_async_terrain_tile_mesh_styled(
+    tile: &EgwHeightfieldTile,
+    data: &EgwHeightfieldTileData,
+    cdlod_level: u32,
+    skirt_depth: f32,
+    include_vertex_colors: bool,
+    uv_repeat: f32,
+    cutout_mask: Option<&EgwHeightfieldCutoutMask>,
+) -> Mesh {
     let stride = (1u32 << cdlod_level.min(MAX_CDLOD_LEVEL)).max(1);
     let w = data.width.max(2);
     let h = data.height.max(2);
@@ -189,6 +246,11 @@ pub fn build_async_terrain_tile_mesh(
     let grid_verts = nx * ny;
     let skirt_verts = if skirt_depth > 0.0 { 2 * (nx + ny) } else { 0 };
     let total_verts = grid_verts + skirt_verts;
+    let safe_uv = if uv_repeat.is_finite() && uv_repeat > 0.0 {
+        uv_repeat
+    } else {
+        1.0
+    };
 
     let mut heights: Vec<f32> = Vec::with_capacity(grid_verts);
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(total_verts);
@@ -208,7 +270,7 @@ pub fn build_async_terrain_tile_mesh(
             let et_norm = data.sample_normal_at_uv(u, v, tile.tile_size);
             positions.push(et_to_bevy_pos(et_pos).to_array());
             normals.push(et_to_bevy_normal(et_norm).to_array());
-            uvs.push([u, v]);
+            uvs.push([u * safe_uv, v * safe_uv]);
         }
     }
 
@@ -218,8 +280,28 @@ pub fn build_async_terrain_tile_mesh(
     let mut colors = include_vertex_colors
         .then(|| compute_terrain_vertex_colors_slice(&positions, &normals));
 
+    let quad_cutout = |r: usize, c: usize| -> bool {
+        cutout_mask.is_some_and(|m| {
+            let cx0 = cols[c];
+            let cx1 = cols[c + 1].max(cx0 + 1).min(m.cells_x());
+            let cy0 = rows[r];
+            let cy1 = rows[r + 1].max(cy0 + 1).min(m.cells_y());
+            for cy in cy0..cy1 {
+                for cx in cx0..cx1 {
+                    if m.is_cell_cutout(cx, cy) {
+                        return true;
+                    }
+                }
+            }
+            false
+        })
+    };
+
     for r in 0..(ny - 1) {
         for c in 0..(nx - 1) {
+            if quad_cutout(r, c) {
+                continue;
+            }
             let i00 = (r * nx + c) as u32;
             let i10 = i00 + 1;
             let i01 = ((r + 1) * nx + c) as u32;
@@ -229,17 +311,36 @@ pub fn build_async_terrain_tile_mesh(
         }
     }
 
-    append_outward_terrain_skirts(
-        nx,
-        ny,
-        skirt_depth,
-        &mut positions,
-        &mut normals,
-        &mut uvs,
-        Some(&mut tangents),
-        colors.as_mut(),
-        &mut indices,
-    );
+    if cutout_mask.is_some() && skirt_depth > 0.0 {
+        let south_skip: Vec<bool> = (0..(nx - 1)).map(|c| quad_cutout(0, c)).collect();
+        let north_skip: Vec<bool> = (0..(nx - 1)).rev().map(|c| quad_cutout(ny - 2, c)).collect();
+        let west_skip: Vec<bool> = (0..(ny - 1)).rev().map(|r| quad_cutout(r, 0)).collect();
+        let east_skip: Vec<bool> = (0..(ny - 1)).map(|r| quad_cutout(r, nx - 2)).collect();
+        append_outward_terrain_skirts_masked(
+            nx,
+            ny,
+            skirt_depth,
+            Some([&south_skip, &north_skip, &west_skip, &east_skip]),
+            &mut positions,
+            &mut normals,
+            &mut uvs,
+            Some(&mut tangents),
+            colors.as_mut(),
+            &mut indices,
+        );
+    } else {
+        append_outward_terrain_skirts(
+            nx,
+            ny,
+            skirt_depth,
+            &mut positions,
+            &mut normals,
+            &mut uvs,
+            Some(&mut tangents),
+            colors.as_mut(),
+            &mut indices,
+        );
+    }
 
     let vertex_count = positions.len();
     let mut mesh = Mesh::new(
@@ -277,6 +378,8 @@ pub struct TerrainRebuildJob {
     pub data: Arc<EgwHeightfieldTileData>,
     pub skirt_depth: f32,
     pub include_vertex_colors: bool,
+    pub uv_repeat: f32,
+    pub cutout_mask: Option<Arc<EgwHeightfieldCutoutMask>>,
 }
 
 /// Completed terrain tile mesh ready to commit to `Assets<Mesh>` on the main thread.
@@ -295,6 +398,15 @@ pub struct CompletedTerrainRebuild {
 pub struct AsyncTerrainRebuildQueue {
     in_flight: HashMap<usize, (u32, Task<CompletedTerrainRebuild>)>,
     ready: VecDeque<CompletedTerrainRebuild>,
+}
+
+impl std::fmt::Debug for AsyncTerrainRebuildQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AsyncTerrainRebuildQueue")
+            .field("in_flight", &self.in_flight.len())
+            .field("ready", &self.ready.len())
+            .finish()
+    }
 }
 
 impl AsyncTerrainRebuildQueue {
@@ -329,12 +441,14 @@ impl AsyncTerrainRebuildQueue {
         let cdlod_level = job.cdlod_level;
         if let Some(pool) = AsyncComputeTaskPool::try_get() {
             let task = pool.spawn(async move {
-                let mesh = build_async_terrain_tile_mesh(
+                let mesh = build_async_terrain_tile_mesh_styled(
                     &job.tile,
                     &job.data,
                     job.cdlod_level,
                     job.skirt_depth,
                     job.include_vertex_colors,
+                    job.uv_repeat,
+                    job.cutout_mask.as_deref(),
                 );
                 CompletedTerrainRebuild {
                     tile_index: job.tile_index,
@@ -344,12 +458,14 @@ impl AsyncTerrainRebuildQueue {
             });
             self.in_flight.insert(tile_index, (cdlod_level, task));
         } else {
-            let mesh = build_async_terrain_tile_mesh(
+            let mesh = build_async_terrain_tile_mesh_styled(
                 &job.tile,
                 &job.data,
                 job.cdlod_level,
                 job.skirt_depth,
                 job.include_vertex_colors,
+                job.uv_repeat,
+                job.cutout_mask.as_deref(),
             );
             self.ready.push_back(CompletedTerrainRebuild {
                 tile_index,
@@ -510,6 +626,8 @@ mod tests {
                 data: Arc::clone(&data),
                 skirt_depth: 32.0,
                 include_vertex_colors: false,
+                uv_repeat: 1.0,
+                cutout_mask: None,
             });
         }
         // Duplicate request for tile 0 at same LOD is ignored; newer LOD supersedes cleanly.
@@ -520,6 +638,8 @@ mod tests {
             data: Arc::clone(&data),
             skirt_depth: 32.0,
             include_vertex_colors: false,
+            uv_repeat: 1.0,
+            cutout_mask: None,
         });
         assert_eq!(queue.pending_count(), 5);
         queue.enqueue(TerrainRebuildJob {
@@ -529,8 +649,21 @@ mod tests {
             data,
             skirt_depth: 32.0,
             include_vertex_colors: false,
+            uv_repeat: 1.0,
+            cutout_mask: None,
         });
         assert_eq!(queue.pending_count(), 5);
+
+        // Wait for any background AsyncComputeTaskPool tasks to finish into `ready` without
+        // committing them, then verify strict per-frame commit capping (2 + 2 + 1).
+        for _ in 0..400 {
+            let _ = queue.drain_completed(0);
+            if queue.in_flight.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(queue.in_flight.is_empty());
 
         // Drain capped at MAX_TERRAIN_COMMITS_PER_FRAME = 2 per frame across 3 frames.
         let f1 = queue.drain_completed(MAX_TERRAIN_COMMITS_PER_FRAME);

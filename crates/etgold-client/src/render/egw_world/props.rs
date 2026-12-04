@@ -24,6 +24,18 @@ pub const MAX_HLOD_PROXY_VERTICES: usize = 262_144;
 /// Default spatial chunk width (Quake units) for batching static cover collision brushes (#119).
 pub const DEFAULT_COVER_BRUSH_CHUNK_SIZE: f32 = 2048.0;
 
+/// Spatial chunk width (Quake units) for merging static scattered props (trees, rocks, bushes)
+/// into GPU-culled, `VisibilityRange`-switched chunk batches (#139).
+pub const SCATTER_CHUNK_SIZE: f32 = 2048.0;
+
+/// Minimum qualifying scatter instances sharing an archetype and spatial chunk required to merge
+/// into a GPU-culled scatter batch instead of individual flat prop entities (#139).
+pub const SCATTER_BATCH_MIN_INSTANCES: usize = 4;
+
+/// Maximum vertices per merged scatter chunk (keeps every chunk on compact 16-bit `Indices::U16`,
+/// halving index buffer VRAM and bandwidth, #119, #139).
+pub const MAX_SCATTER_CHUNK_VERTICES: usize = 65_530;
+
 /// Minimum model bounding radius (Quake units) required for a static prop to cast CSM shadows
 /// (#119). Smaller cosmetic clutter receives `NotShadowCaster`.
 pub const SHADOW_CASTER_MIN_BOUND_RADIUS: f32 = 48.0;
@@ -662,14 +674,257 @@ fn append_brush_geometry(
                 [bp.x / 128.0, -bp.y / 128.0]
             });
         }
+        let a = winding[0];
+        let flip = (winding[1] - a).cross(winding[2] - a).dot(n) < 0.0;
         for k in 1..(winding.len() - 1) {
-            accum
-                .indices
-                .extend_from_slice(&[base, base + k as u32, base + k as u32 + 1]);
+            if flip {
+                accum
+                    .indices
+                    .extend_from_slice(&[base, base + k as u32 + 1, base + k as u32]);
+            } else {
+                accum
+                    .indices
+                    .extend_from_slice(&[base, base + k as u32, base + k as u32 + 1]);
+            }
         }
     }
 
     accum.indices.len() > before_indices
+}
+
+/// Spatial chunk key `(cx, cy)` for a static scatter prop at world XY `origin_xy` (Z-up, #139).
+#[must_use]
+pub fn scatter_chunk_key(origin_xy: [f32; 2]) -> (i32, i32) {
+    (
+        (origin_xy[0] / SCATTER_CHUNK_SIZE).floor() as i32,
+        (origin_xy[1] / SCATTER_CHUNK_SIZE).floor() as i32,
+    )
+}
+
+/// One finalized GPU-culled static scatter batch mesh (`RenderAssetUsages::RENDER_WORLD`, compact
+/// `Indices::U16`) with its tight world-space [`bevy::camera::primitives::Aabb`] (#139).
+#[derive(Debug)]
+pub struct BuiltScatterChunk {
+    /// Merged world-space `RENDER_WORLD` mesh.
+    pub mesh: Mesh,
+    /// Tight world-space AABB for Bevy frustum culling, GPU Hi-Z occlusion, and `VisibilityRange`.
+    pub aabb: bevy::camera::primitives::Aabb,
+    /// Number of prop instances merged into [`Self::mesh`].
+    pub instance_count: usize,
+}
+
+/// Accumulates static non-interactive prop instances (sharing one archetype, LOD level, and
+/// material) into `<= MAX_SCATTER_CHUNK_VERTICES` world-space `RENDER_WORLD` chunks so thousands
+/// of scattered trees, rocks, and bushes render as a handful of GPU-culled, GPU-LOD-switched
+/// draw calls with zero per-prop ECS entities (#139).
+#[derive(Debug, Default)]
+pub struct StaticScatterBatchBuilder {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    tangents: Vec<[f32; 4]>,
+    colors: Vec<[f32; 4]>,
+    sway_weights: Vec<f32>,
+    indices: Vec<u32>,
+    has_uvs: bool,
+    has_tangents: bool,
+    has_colors: bool,
+    has_sway: bool,
+    aabb_min: Vec3,
+    aabb_max: Vec3,
+    instance_count: usize,
+    completed: Vec<BuiltScatterChunk>,
+}
+
+impl StaticScatterBatchBuilder {
+    /// Append `src_mesh` placed at `transform` (Bevy Y-up). Returns `false` if `src_mesh` lacks
+    /// readable triangle positions/indices or exceeds [`MAX_SCATTER_CHUNK_VERTICES`] on its own.
+    pub fn push_mesh(&mut self, src_mesh: &Mesh, transform: &Transform) -> bool {
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(src_pos)) =
+            src_mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            return false;
+        };
+        let vcount = src_pos.len();
+        if vcount == 0 || vcount > MAX_SCATTER_CHUNK_VERTICES {
+            return false;
+        }
+        let Some(src_indices) = src_mesh.indices() else {
+            return false;
+        };
+        if src_indices.len() < 3 {
+            return false;
+        }
+
+        if self.instance_count > 0
+            && self.positions.len().saturating_add(vcount) > MAX_SCATTER_CHUNK_VERTICES
+        {
+            self.flush_current();
+        }
+
+        let src_normals = match src_mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+            Some(bevy::mesh::VertexAttributeValues::Float32x3(n)) if n.len() == vcount => Some(n),
+            _ => None,
+        };
+        let src_uvs = match src_mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+            Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) if uv.len() == vcount => {
+                Some(uv)
+            }
+            _ => None,
+        };
+        let src_tangents = match src_mesh.attribute(Mesh::ATTRIBUTE_TANGENT) {
+            Some(bevy::mesh::VertexAttributeValues::Float32x4(t)) if t.len() == vcount => Some(t),
+            _ => None,
+        };
+        let src_colors = match src_mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+            Some(bevy::mesh::VertexAttributeValues::Float32x4(c)) if c.len() == vcount => Some(c),
+            _ => None,
+        };
+        let src_sway = match src_mesh
+            .attribute(crate::render::visual_lab::ATTRIBUTE_FOLIAGE_SWAY_WEIGHT)
+        {
+            Some(bevy::mesh::VertexAttributeValues::Float32(w)) if w.len() == vcount => Some(w),
+            _ => None,
+        };
+
+        // Backfill optional attributes if an earlier mesh in this chunk lacked them.
+        let prev_verts = self.positions.len();
+        if src_uvs.is_some() && !self.has_uvs {
+            self.has_uvs = true;
+            self.uvs.resize(prev_verts, [0.0, 0.0]);
+        }
+        if src_tangents.is_some() && !self.has_tangents {
+            self.has_tangents = true;
+            self.tangents.resize(prev_verts, [1.0, 0.0, 0.0, 1.0]);
+        }
+        if src_colors.is_some() && !self.has_colors {
+            self.has_colors = true;
+            self.colors.resize(prev_verts, [1.0, 1.0, 1.0, 1.0]);
+        }
+        if src_sway.is_some() && !self.has_sway {
+            self.has_sway = true;
+            self.sway_weights.resize(prev_verts, 0.0);
+        }
+
+        let Ok(base) = u32::try_from(prev_verts) else {
+            return false;
+        };
+        let rot = transform.rotation;
+        for (i, &p) in src_pos.iter().enumerate() {
+            let wp = transform.transform_point(Vec3::from_array(p));
+            let wp = if wp.is_finite() {
+                wp
+            } else {
+                transform.translation
+            };
+            if self.positions.is_empty() && i == 0 {
+                self.aabb_min = wp;
+                self.aabb_max = wp;
+            } else {
+                self.aabb_min = self.aabb_min.min(wp);
+                self.aabb_max = self.aabb_max.max(wp);
+            }
+            self.positions.push(wp.to_array());
+
+            let wn = src_normals
+                .map_or(Vec3::Y, |ns| (rot * Vec3::from_array(ns[i])).normalize_or(Vec3::Y));
+            self.normals.push(wn.to_array());
+
+            if self.has_uvs {
+                self.uvs
+                    .push(src_uvs.map_or([0.0, 0.0], |uvs| uvs[i]));
+            }
+            if self.has_tangents {
+                let wt = src_tangents.map_or([1.0, 0.0, 0.0, 1.0], |ts| {
+                    let t = ts[i];
+                    let dir = (rot * Vec3::new(t[0], t[1], t[2])).normalize_or(Vec3::X);
+                    [dir.x, dir.y, dir.z, t[3]]
+                });
+                self.tangents.push(wt);
+            }
+            if self.has_colors {
+                self.colors
+                    .push(src_colors.map_or([1.0, 1.0, 1.0, 1.0], |cs| cs[i]));
+            }
+            if self.has_sway {
+                self.sway_weights.push(src_sway.map_or(0.0, |ws| ws[i]));
+            }
+        }
+
+        match src_indices {
+            Indices::U16(idx) => {
+                for &i in idx {
+                    self.indices.push(base + u32::from(i));
+                }
+            }
+            Indices::U32(idx) => {
+                for &i in idx {
+                    self.indices.push(base + i);
+                }
+            }
+        }
+        self.instance_count += 1;
+        true
+    }
+
+    fn flush_current(&mut self) {
+        if self.instance_count == 0 || self.indices.is_empty() {
+            self.positions.clear();
+            self.normals.clear();
+            self.uvs.clear();
+            self.tangents.clear();
+            self.colors.clear();
+            self.sway_weights.clear();
+            self.indices.clear();
+            self.instance_count = 0;
+            return;
+        }
+        let vertex_count = self.positions.len();
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, std::mem::take(&mut self.positions));
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, std::mem::take(&mut self.normals));
+        if self.has_uvs {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, std::mem::take(&mut self.uvs));
+        }
+        if self.has_tangents {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, std::mem::take(&mut self.tangents));
+        }
+        if self.has_colors {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, std::mem::take(&mut self.colors));
+        }
+        if self.has_sway {
+            mesh.insert_attribute(
+                crate::render::visual_lab::ATTRIBUTE_FOLIAGE_SWAY_WEIGHT,
+                std::mem::take(&mut self.sway_weights),
+            );
+        }
+        mesh.insert_indices(compact_indices(
+            vertex_count,
+            std::mem::take(&mut self.indices),
+        ));
+        let aabb = bevy::camera::primitives::Aabb::from_min_max(self.aabb_min, self.aabb_max);
+        let count = self.instance_count;
+        self.instance_count = 0;
+        self.has_uvs = false;
+        self.has_tangents = false;
+        self.has_colors = false;
+        self.has_sway = false;
+        self.completed.push(BuiltScatterChunk {
+            mesh,
+            aabb,
+            instance_count: count,
+        });
+    }
+
+    /// Finish and return all built chunks.
+    #[must_use]
+    pub fn build(mut self) -> Vec<BuiltScatterChunk> {
+        self.flush_current();
+        self.completed
+    }
 }
 
 fn clip_brush_winding(points: &[Vec3], normal: Vec3, dist: f32) -> Vec<Vec3> {
@@ -867,5 +1122,35 @@ mod tests {
         assert!(!prop_should_cast_shadow(0, true, false, 512.0));
         assert!(!prop_should_cast_shadow(0, false, true, 512.0));
         assert!(!prop_should_cast_shadow(0, false, false, 24.0));
+    }
+
+    #[test]
+    fn static_scatter_batch_builder_merges_instances_into_u16_render_world_chunk() {
+        let mut src = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        src.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[0.0, 0.0, 0.0], [32.0, 0.0, 0.0], [16.0, 64.0, 0.0]],
+        );
+        src.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 3]);
+        src.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]);
+        src.insert_indices(Indices::U16(vec![0, 1, 2]));
+
+        let mut builder = StaticScatterBatchBuilder::default();
+        for i in 0..6 {
+            let tf = Transform::from_translation(Vec3::new((i as f32) * 128.0, 0.0, 0.0))
+                .with_rotation(Quat::from_rotation_y((i as f32) * 0.5));
+            assert!(builder.push_mesh(&src, &tf));
+        }
+        let chunks = builder.build();
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].instance_count, 6);
+        assert_eq!(chunks[0].mesh.count_vertices(), 18);
+        assert_eq!(chunks[0].mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
+        assert!(matches!(chunks[0].mesh.indices(), Some(Indices::U16(_))));
+        assert!(chunks[0].aabb.max().x >= 600.0);
+        assert!(chunks[0].aabb.max().y >= 63.0);
     }
 }

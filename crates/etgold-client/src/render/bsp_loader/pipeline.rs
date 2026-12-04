@@ -259,6 +259,7 @@ impl MapLoadState {
         if cancelled {
             tracing::debug!(map = ?self.map_name, "cancelled background map load");
         }
+        crate::render::egw_world::clear_prepared_egw_cache();
         self.map_name = None;
     }
 }

@@ -23,6 +23,28 @@ use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 /// `.egw` maps.
 pub const EGW_GPU_OCCLUSION_ENV: &str = "ETGOLD_EGW_GPU_OCCLUSION";
 
+/// Marker on a GPU-culled, `VisibilityRange`-switched spatial chunk of merged static scattered
+/// props (trees, rocks, bushes), replacing dozens of per-prop ECS entities with one draw call
+/// (#139).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EgwScatterChunkEntity {
+    /// Spatial chunk coordinates `(cx, cy)` in id Tech 3 XY space.
+    pub chunk: (i32, i32),
+    /// Mesh LOD level represented by this chunk (`0` = LOD0, `1` = LOD1, ...).
+    pub lod_level: u16,
+    /// Number of prop instances merged into this chunk draw call.
+    pub instance_count: usize,
+}
+
+/// Diagnostic counters for GPU-culled static scatter batching on the active `.egw` world (#139).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EgwScatterStats {
+    /// Total scattered prop instances collapsed into [`EgwScatterChunkEntity`] batches.
+    pub batched_instances: usize,
+    /// Total [`EgwScatterChunkEntity`] draw entities spawned across all chunks and LODs.
+    pub scatter_chunk_entities: usize,
+}
+
 /// Marker attached to a world [`Camera3d`] while `.egw` GPU indirect drawing and Hi-Z occlusion
 /// culling are active on it, recording whether this system added [`DepthPrepass`].
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
