@@ -3,11 +3,14 @@ use etgold_physics::SeatRole;
 use glam::Vec3;
 
 use crate::bots::runtime::BotRuntime;
+
+/// How long (ms) a bot avoids re-boarding a vehicle it just bailed out of.
+const BAILED_VEHICLE_REBOARD_COOLDOWN_MS: i32 = 30_000;
 use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
 use crate::bots::runtime::vfs_load::directive_target_pos;
 use crate::bots::vehicles::{
-    BotVehicleSnapshot, TRUCK_DISMOUNT_DIST, compute_tank_cannon_aim, compute_tank_top_mg_aim,
-    should_bail_out, step_vehicle_driver,
+    BotVehicleSnapshot, TRUCK_DISMOUNT_DIST, VEHICLE_IMMOBILIZED_PROGRESS_EPS,
+    compute_tank_cannon_aim, compute_tank_top_mg_aim, should_bail_out, step_vehicle_driver,
 };
 
 impl BotRuntime {
@@ -26,9 +29,19 @@ impl BotRuntime {
 
         let (best_target, bailout_reason) = {
             let brain = self.brains.entry(slot).or_default();
+            // Per-vehicle timers must not carry over from a previous ride: a stale immobilized
+            // timer bails the bot out on the very frame it boards, while `+activate` is still held.
+            if brain.last_vehicle_seat != Some(seat) {
+                brain.last_vehicle_seat = Some(seat);
+                brain.immobilized_ms = 0;
+                brain.prev_vehicle_pos = None;
+                brain.vehicle_driver.reset();
+            }
             let veh_pos = vehicle.move_state.origin;
-            if let Some(prev) = brain.prev_vehicle_pos {
-                if prev.distance_squared(veh_pos) < 4.0 {
+            if let Some(anchor) = brain.prev_vehicle_pos {
+                if anchor.distance_squared(veh_pos)
+                    < VEHICLE_IMMOBILIZED_PROGRESS_EPS * VEHICLE_IMMOBILIZED_PROGRESS_EPS
+                {
                     brain.immobilized_ms = brain.immobilized_ms.saturating_add(ctx.dt_ms);
                 } else {
                     brain.immobilized_ms = 0;
@@ -48,7 +61,18 @@ impl BotRuntime {
                 weapon: obs.weapon,
                 ..UserCmd::default()
             };
-            cmd.buttons |= buttons::BUTTON_ACTIVATE;
+            // The host exits on a fresh `+activate` press: pulse it (an edge every 200 ms) rather
+            // than holding it, or a bail that starts with the button already down never exits.
+            if (ctx.level_time_ms / 100) & 1 == 0 {
+                cmd.buttons |= buttons::BUTTON_ACTIVATE;
+            }
+            if let Some(brain) = self.brains.get_mut(&slot) {
+                brain.bailed_vehicle = Some((
+                    vehicle.entity_num,
+                    ctx.level_time_ms
+                        .saturating_add(BAILED_VEHICLE_REBOARD_COOLDOWN_MS),
+                ));
+            }
             cmd.set_view_angles(
                 obs.view_angles.x - obs.delta_angles.x,
                 obs.view_angles.y - obs.delta_angles.y,

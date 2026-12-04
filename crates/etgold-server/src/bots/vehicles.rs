@@ -64,6 +64,11 @@ pub const VEHICLE_REVERSE_MANEUVER_MS: u32 = 1_100;
 /// Immobilized duration (ms) after which a bot crew bails out to continue on foot.
 pub const VEHICLE_IMMOBILIZED_BAILOUT_MS: u32 = 5_000;
 
+/// Hull displacement (Quake units) from the immobilization anchor that counts as real progress.
+/// Measured from an anchor, not frame to frame: suspension bob and reverse-turn unstuck rocking
+/// keep a pinned hull moving a few units every tick, which used to reset the bail-out timer.
+pub const VEHICLE_IMMOBILIZED_PROGRESS_EPS: f32 = 64.0;
+
 /// Health percentage (`0..=100`) at or below which bot crew bails out before hull explosion.
 pub const VEHICLE_CRITICAL_HEALTH_PCT: i32 = 15;
 

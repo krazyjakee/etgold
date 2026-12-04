@@ -33,8 +33,12 @@ pub const WATER_SURFACE_AIR_THRESHOLD_MS: i32 = 5_000;
 /// Maximum reach distance (Quake units) to pulse `+activate` on a doorway / `func_door`.
 pub const DOOR_ACTIVATE_RADIUS: f32 = 96.0;
 
-/// Horizontal displacement (Quake units) considered meaningful forward progress by stuck detection.
+/// Displacement (Quake units) considered meaningful forward progress by stuck detection
+/// (horizontal only unless climbing a ladder or swimming).
 const STUCK_PROGRESS_EPS: f32 = 12.0;
+
+/// Minimum interval (ms) between partial-path continuation queries for one bot.
+pub const PARTIAL_CONTINUE_INTERVAL_MS: i32 = 1_000;
 
 /// Elapsed stalled time (ms) before entering Tier-1 jump/strafe unblock recovery.
 pub const STUCK_TIER1_MS: u32 = 700;
@@ -251,6 +255,10 @@ impl BotStuckDetector {
     }
 
     /// Advance stuck detection by `dt_ms` and return any active recovery action.
+    ///
+    /// Only horizontal displacement counts as progress unless `vertical_progress` (ladder / water):
+    /// the Tier-1 jump itself lifts a wall-pinned bot past [`STUCK_PROGRESS_EPS`], which used to
+    /// reset the stall timer every hop so the bot jumped in place forever and never repathed.
     pub fn update(
         &mut self,
         origin: Vec3,
@@ -258,6 +266,7 @@ impl BotStuckDetector {
         wants_to_move: bool,
         paused: bool,
         allow_kill_fallback: bool,
+        vertical_progress: bool,
     ) -> StuckRecoveryAction {
         if paused || !wants_to_move || !origin.is_finite() {
             self.reset();
@@ -273,8 +282,11 @@ impl BotStuckDetector {
             }
         };
 
-        // Measure 3D progress (including vertical progress on ladders/water).
-        if origin.distance_squared(anchor) >= STUCK_PROGRESS_EPS * STUCK_PROGRESS_EPS {
+        let mut delta = origin - anchor;
+        if !vertical_progress {
+            delta.z = 0.0;
+        }
+        if delta.length_squared() >= STUCK_PROGRESS_EPS * STUCK_PROGRESS_EPS {
             self.anchor_pos = Some(origin);
             self.stalled_ms = 0;
             self.repath_emitted = false;
@@ -324,6 +336,8 @@ pub struct BotLocomotionState {
     sprinting: bool,
     door_pulse_toggle: bool,
     stuck: BotStuckDetector,
+    /// Level time (ms) of the last partial-path continuation request (rate limit).
+    last_partial_continue_ms: Option<i32>,
 }
 
 impl Default for BotLocomotionState {
@@ -344,6 +358,7 @@ impl BotLocomotionState {
             sprinting: false,
             door_pulse_toggle: false,
             stuck: BotStuckDetector::new(),
+            last_partial_continue_ms: None,
         }
     }
 
@@ -367,6 +382,33 @@ impl BotLocomotionState {
     #[must_use]
     pub fn path(&self) -> Option<&NavPath> {
         self.path.as_ref()
+    }
+
+    /// `true` once the bot is on the last leg of a partial path (A* hit its expansion cap or the
+    /// goal was unreachable): the rest of the route must be planned from here, or the bot walks to
+    /// the partial end and stands there with nothing left to follow.
+    #[must_use]
+    pub fn partial_path_nearly_consumed(&self) -> bool {
+        self.path
+            .as_ref()
+            .is_some_and(|p| p.partial && self.waypoint_index + 2 >= p.waypoints.len())
+    }
+
+    /// Returns `true` (at most once per [`PARTIAL_CONTINUE_INTERVAL_MS`]) when the caller should
+    /// queue a continuation path query because [`Self::partial_path_nearly_consumed`]. The rate
+    /// limit keeps a bot at a genuine dead end from re-running a capped A* every server frame.
+    pub fn take_partial_continuation(&mut self, now_ms: i32) -> bool {
+        if !self.partial_path_nearly_consumed() {
+            return false;
+        }
+        if self
+            .last_partial_continue_ms
+            .is_some_and(|t| now_ms.saturating_sub(t) < PARTIAL_CONTINUE_INTERVAL_MS)
+        {
+            return false;
+        }
+        self.last_partial_continue_ms = Some(now_ms);
+        true
     }
 
     /// Active target waypoint along [`Self::path`], if any.
@@ -485,6 +527,7 @@ impl BotLocomotionState {
             wants_to_move,
             stuck_paused,
             allow_kill_fallback,
+            obs.on_ladder || obs.water_level >= 2,
         );
         let repath_requested = matches!(stuck_action, StuckRecoveryAction::Repath);
 

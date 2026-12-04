@@ -300,7 +300,10 @@ impl BotRuntime {
                 let path_stale = agent
                     .locomotion
                     .path()
-                    .is_none_or(|p| p.nav_generation != dyn_gen);
+                    .is_none_or(|p| p.nav_generation != dyn_gen)
+                    || agent
+                        .locomotion
+                        .take_partial_continuation(ctx.level_time_ms);
                 if goal_moved || path_stale {
                     agent.goal = Some(goal);
                     if direct_goal || obs.origin.distance(goal) <= FOOT_DIRECT_PATH_DIST {

@@ -586,6 +586,11 @@ impl BotRuntime {
                         ctx.vehicles,
                         900.0,
                     )
+                    && !self.brains.get(&slot).is_some_and(|b| {
+                        b.bailed_vehicle.is_some_and(|(ent, until)| {
+                            ent == board.vehicle_entity && ctx.level_time_ms < until
+                        })
+                    })
                 {
                     let gid = blackboard_goal_id(&format!(
                         "veh_seat:{}:{}",
@@ -620,7 +625,15 @@ impl BotRuntime {
             if !foot_goal_active && let Some((goal_pos, goal_id)) = desired_goal {
                 let goal_moved =
                     prev_goal.is_none_or(|g| g.distance_squared(goal_pos) > 32.0 * 32.0);
-                if current_path_stale || goal_moved {
+                // A consumed partial path (A* expansion cap on a long trip) needs the rest of the
+                // route planned from here, or the bot stands at its end indefinitely.
+                if current_path_stale
+                    || goal_moved
+                    || self
+                        .manager
+                        .agent_mut(slot)
+                        .is_some_and(|a| a.locomotion.take_partial_continuation(ctx.level_time_ms))
+                {
                     if let Some(agent) = self.manager.agent_mut(slot) {
                         agent.goal = Some(goal_pos);
                     }
