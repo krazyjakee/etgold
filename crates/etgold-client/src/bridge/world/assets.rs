@@ -338,6 +338,9 @@ pub(super) struct LiveAssets {
     /// Cached frame-0 static MD3/MDC/GLB LOD meshes and template materials keyed by
     /// `(lowercase_model_path, lowercase_skin_path)`.
     static_models: HashMap<(String, String), Arc<LiveModelParts>>,
+    /// Map-load prefetched `Md3LodSet`s keyed by lowercase VFS path so live `CS_MODELS` spawns
+    /// avoid main-thread VFS reads and MD3 parsing (#111).
+    prefetched_gamemodels: HashMap<String, Arc<etgold_models::Md3LodSet>>,
     /// Cached per-VFS availability of external `.md3` / `.mdc` / `.mds` models with drawable
     /// surfaces (#382 graceful fallback on missing art).
     model_available: HashMap<String, bool>,
@@ -369,6 +372,7 @@ impl LiveAssets {
             self.glb_tag_scenes.clear();
             self.tag_files.clear();
             self.static_models.clear();
+            self.prefetched_gamemodels.clear();
             self.model_available.clear();
             self.corona_texture = None;
             self.corona_materials.clear();
@@ -386,12 +390,24 @@ impl LiveAssets {
         if id != self.map_id {
             self.map_id = id;
             self.static_models.clear();
+            self.prefetched_gamemodels.clear();
             self.mds_models.clear();
             self.beam_materials.clear();
             self.beam_tinted_materials.clear();
             self.spotlight_materials.clear();
             self.corona_materials.clear();
             self.tank_bits_tags = [None, None];
+        }
+    }
+
+    /// Refreshes the map-load prefetched `Md3LodSet` table when a newly prepared map is active
+    /// (#111).
+    pub(super) fn sync_prefetched_gamemodels(
+        &mut self,
+        prefetched: &HashMap<String, Arc<etgold_models::Md3LodSet>>,
+    ) {
+        if self.prefetched_gamemodels.len() != prefetched.len() {
+            self.prefetched_gamemodels.clone_from(prefetched);
         }
     }
 
@@ -589,9 +605,10 @@ pub(super) fn model_parts_q3(
         return Arc::clone(parts);
     }
     let skin_map = skin.and_then(|s| weapons.skin(vfs, s));
+    let prefetched = assets.prefetched_gamemodels.get(&key.0).map(Arc::as_ref);
     let built = load_static_model_parts(
         path,
-        None,
+        prefetched,
         skin_map.as_deref(),
         shader,
         assets.model_overrides_enabled(),
