@@ -3,7 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
-use bevy_seedling::prelude::{SpatialBasicNode, SpatialListener3D};
+use bevy_seedling::pool::Sampler;
+use bevy_seedling::prelude::{SampleEffects, SamplePlayer, SpatialBasicNode, SpatialListener3D};
+use bevy_seedling::sample::QueuedSample;
 use etgold_cgame::{CGameModule, decode_vehicle_def_id};
 use etgold_net::{ET_VEHICLE, VehicleNetState};
 use etgold_physics::shortest_deg_delta;
@@ -32,6 +34,75 @@ use crate::render::sky::SkyPortalCamera;
 /// rather than smoothly moving.
 const TELEPORT_DIST_SQ: f32 = 160.0 * 160.0;
 
+/// Seconds between `debug`-level vehicle audio summaries.
+const DIAG_SUMMARY_SECS: f32 = 2.0;
+
+/// Rate-limited diagnostics for the vehicle audio path, enabled with
+/// `RUST_LOG=etgold_client::audio::vehicle_engine=debug`.
+#[derive(Default)]
+pub struct VehicleAudioDiag {
+    /// `(entity_num, reason)` pairs already reported as skipped.
+    skipped: HashSet<(i32, &'static str)>,
+    summary_secs: f32,
+}
+
+impl VehicleAudioDiag {
+    fn skip(&mut self, entity_num: i32, reason: &'static str) {
+        if self.skipped.insert((entity_num, reason)) {
+            tracing::debug!(entity_num, reason, "vehicle audio: ignoring ET_VEHICLE");
+        }
+    }
+}
+
+/// Diagnostics view of vehicle sample players: assigned voice, queue state, effect nodes.
+type VoiceQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Option<&'static Sampler>,
+        Has<QueuedSample>,
+        Option<&'static SampleEffects>,
+    ),
+    With<SamplePlayer>,
+>;
+
+/// Seedling voice state of a vehicle emitter for diagnostics: assignment, live playhead
+/// (seconds), and the emitter's spatial node volume / lowpass cutoff.
+fn voice_state(
+    entity: Option<Entity>,
+    voices: &VoiceQuery<'_, '_>,
+    nodes: &Query<&mut SpatialBasicNode>,
+) -> String {
+    let Some(entity) = entity else {
+        return "none".to_owned();
+    };
+    let Ok((sampler, queued, effects)) = voices.get(entity) else {
+        return "gone".to_owned();
+    };
+    let node = effects
+        .and_then(|fx| fx.iter().find_map(|e| nodes.get(e).ok()))
+        .map_or_else(
+            || " spatial_node=missing".to_owned(),
+            |n| {
+                format!(
+                    " vol={:.3} cutoff={:.0}Hz pan={:.2}",
+                    n.volume.linear(),
+                    n.muffle_cutoff_hz,
+                    n.panning_threshold
+                )
+            },
+        );
+    match sampler {
+        Some(s) => format!(
+            "playing={} head={:.2}s{node}",
+            s.is_playing(),
+            s.try_playhead_seconds().map_or(-1.0, |h| h.0)
+        ),
+        None if queued => format!("queued{node}"),
+        None => format!("unassigned{node}"),
+    }
+}
+
 /// One frame's sampled kinematic snapshot for either a Native `ET_VEHICLE` or classic `ET_MOVER`.
 struct FrameVehicleSample {
     key: VehicleAudioKey,
@@ -46,6 +117,8 @@ struct FrameVehicleSample {
     turret_yaw: Option<f32>,
     vel_z: Option<f32>,
     active_demand: bool,
+    /// Occupied seats reported by the server (diagnostics; `0` for classic movers).
+    occupied: usize,
     destroyed: bool,
     server_move_hint: Option<bool>,
     volume_scale: f32,
@@ -82,6 +155,8 @@ pub fn update_vehicle_engine_audio(
     >,
     mut emitters: EmitterQuery<'_, '_>,
     mut spatial_nodes: Query<&mut SpatialBasicNode>,
+    voices: VoiceQuery<'_, '_>,
+    mut diag: Local<VehicleAudioDiag>,
 ) {
     let dt = time
         .as_deref()
@@ -148,15 +223,19 @@ pub fn update_vehicle_engine_audio(
                 continue;
             }
             let Some(net) = VehicleNetState::from_entity_state(&ent.state) else {
+                diag.skip(ent.number, "undecodable vehicle net state");
                 continue;
             };
             let Some(def_id) = decode_vehicle_def_id(&net) else {
+                diag.skip(ent.number, "no vehicle definition id");
                 continue;
             };
             let Some(def) = registry.get(def_id) else {
+                diag.skip(ent.number, "vehicle definition not in client registry");
                 continue;
             };
             let Some(veh_spec) = registry.get_spec(def_id) else {
+                diag.skip(ent.number, "vehicle spec not in client registry");
                 continue;
             };
 
@@ -224,10 +303,14 @@ pub fn update_vehicle_engine_audio(
             };
 
             if !origin_et.is_finite() {
+                diag.skip(ent.number, "non-finite origin");
                 continue;
             }
 
-            let active_demand = !destroyed && (net.occupied_count() > 0 || speed_qu > 8.0);
+            // The vehicle the local player is seated in always runs its engine, even before the
+            // server's occupied-seat bitmask catches up with local seat prediction.
+            let occupied = net.occupied_count();
+            let active_demand = !destroyed && (is_local || occupied > 0 || speed_qu > 8.0);
             let spec = VehicleLoopSpec::for_definition(def, veh_spec);
             let tuning = EngineTuning::for_definition(def, veh_spec);
             let has_turret = veh_spec.turret_slew_deg_per_sec > 0.0;
@@ -244,6 +327,7 @@ pub fn update_vehicle_engine_audio(
                 turret_yaw: has_turret.then_some(turret_yaw),
                 vel_z: Some(vel_et.z),
                 active_demand,
+                occupied,
                 destroyed,
                 server_move_hint: None,
                 volume_scale: 1.0,
@@ -285,6 +369,7 @@ pub fn update_vehicle_engine_audio(
             turret_yaw: None,
             vel_z: None,
             active_demand: true,
+            occupied: 0,
             destroyed: false,
             server_move_hint: Some(is_move_hint),
             volume_scale: obs.volume,
@@ -292,6 +377,21 @@ pub fn update_vehicle_engine_audio(
             enclosed_first_person: false,
             is_local_vehicle: false,
         });
+    }
+
+    diag.summary_secs += dt;
+    let log_summary = diag.summary_secs >= DIAG_SUMMARY_SECS
+        && tracing::enabled!(target: "etgold_client::audio::vehicle_engine", tracing::Level::DEBUG);
+    if log_summary {
+        diag.summary_secs = 0.0;
+        tracing::debug!(
+            session = session.is_some(),
+            et_vehicles = interpolated.iter().filter(|e| e.e_type == ET_VEHICLE).count(),
+            samples = samples.len(),
+            tracked = audio.vehicles.len(),
+            listener = ?listener_et,
+            "vehicle audio summary"
+        );
     }
 
     // Fast path when no vehicles are active or fading.
@@ -313,6 +413,14 @@ pub fn update_vehicle_engine_audio(
     for sample in samples {
         seen_scratch.insert(sample.key);
         let entry = vehicles.entry(sample.key).or_insert_with(|| {
+            tracing::debug!(
+                key = ?sample.key,
+                local = sample.is_local_vehicle,
+                idle = %sample.spec.idle_path,
+                move_path = ?sample.spec.move_path,
+                range = sample.range,
+                "vehicle audio: tracking vehicle"
+            );
             ActiveVehicleEngine::new(
                 sample.spec.clone(),
                 sample.tuning,
@@ -352,6 +460,9 @@ pub fn update_vehicle_engine_audio(
             entry.spec.suspension_thump_path = sample.spec.suspension_thump_path;
         }
         entry.last_range = sample.range;
+        entry.diag_local = sample.is_local_vehicle;
+        entry.diag_occupied = sample.occupied;
+        entry.diag_speed = sample.speed_qu;
         entry.last_volume_scale = sample.volume_scale;
 
         // Derive displacement velocity & angular rates cleanly from previous frame pose.
@@ -476,6 +587,13 @@ pub fn update_vehicle_engine_audio(
             None
         };
         if let Some((path, volume, min_cutoff_hz)) = cue {
+            tracing::debug!(
+                key = ?sample.key,
+                path,
+                volume,
+                local,
+                "vehicle audio: engine cue"
+            );
             spawn_vehicle_oneshot(
                 &mut commands,
                 &mut loader,
@@ -624,5 +742,30 @@ pub fn update_vehicle_engine_audio(
 
     for key in remove_scratch.drain(..) {
         vehicles.remove(&key);
+    }
+
+    if log_summary {
+        for (key, entry) in vehicles.iter() {
+            let mix = entry.last_mix;
+            tracing::debug!(
+                ?key,
+                dist = listener_et.map(|l| l.distance(entry.last_origin_et)),
+                range = entry.last_range,
+                local = entry.diag_local,
+                occupied = entry.diag_occupied,
+                speed = entry.diag_speed,
+                idle = %voice_state(entry.handles.idle, &voices, &spatial_nodes),
+                move_layer = %voice_state(entry.handles.move_layer, &voices, &spatial_nodes),
+                idle_missing = entry.handles.idle_missing,
+                move_missing = entry.handles.move_missing,
+                idle_gain = mix.map(|m| m.idle_gain),
+                move_gain = mix.map(|m| m.move_gain),
+                single_gain = mix.map(|m| m.single_gain),
+                silent = mix.map(|m| m.is_silent),
+                loop_spawns = entry.handles.loop_spawns,
+                loop_vanished = entry.handles.loop_vanished,
+                "vehicle audio entry"
+            );
+        }
     }
 }
