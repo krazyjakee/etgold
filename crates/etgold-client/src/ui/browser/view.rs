@@ -216,7 +216,7 @@ pub(super) struct BrowserIntents {
 pub(super) fn render_server_browser(
     ctx: &egui::Context,
     textures: &BrowserTextures,
-    rows: &[ServerEntry],
+    rows: &[CachedRow],
     motd_text: Option<&str>,
     next_screen: &mut NextState<UiScreen>,
     browser: &mut ServerBrowserState,
@@ -238,9 +238,7 @@ pub(super) fn render_server_browser(
     let win_size = browser_window_size(ctx.content_rect().size());
     let selected_entry = browser.selected.map(|sel| {
         browser
-            .servers
-            .iter()
-            .find(|s| s.address == sel)
+            .get_server(sel)
             .cloned()
             .unwrap_or_else(|| placeholder_entry(sel, extras.known_name(sel)))
     });

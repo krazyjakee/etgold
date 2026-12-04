@@ -109,37 +109,25 @@ pub fn entry_for(server: &BrowserServer) -> Option<ServerEntry> {
     Some(entry)
 }
 
-fn upsert(browser: &mut ServerBrowserState, entry: ServerEntry) {
-    match browser
-        .servers
-        .iter_mut()
-        .find(|s| s.address == entry.address)
-    {
-        Some(slot) => *slot = entry,
-        None => browser.servers.push(entry),
-    }
-}
-
-/// Applies one [`BrowserEvent`] to the browser rows.
-pub fn apply_browser_event(
+fn apply_browser_event_with<'a>(
     browser: &mut ServerBrowserState,
     service_rows: &[BrowserServer],
+    lookup: impl Fn(SocketAddr) -> Option<&'a BrowserServer>,
     event: BrowserEvent,
 ) {
-    let row = |addr: SocketAddr| service_rows.iter().find(|s| s.address == addr);
     match event {
         BrowserEvent::ServerInfo { address, .. } => {
-            if let Some(entry) = row(address).and_then(entry_for) {
-                upsert(browser, entry);
+            if let Some(entry) = lookup(address).and_then(entry_for) {
+                browser.upsert_server(entry);
             }
         }
         BrowserEvent::PingTimedOut(address) => {
-            if let Some(slot) = browser.servers.iter_mut().find(|s| s.address == address) {
+            if let Some(slot) = browser.get_server_mut(address) {
                 slot.ping_ms = UNREACHABLE_PING_MS;
             }
         }
         BrowserEvent::ServerBlocked(address) => {
-            browser.servers.retain(|s| s.address != address);
+            browser.remove_server(address);
             if browser.selected == Some(address) {
                 browser.selected = None;
                 browser.selected_players.clear();
@@ -151,11 +139,7 @@ pub fn apply_browser_event(
             }
             // Keep the row's measured `getinfo` ping and counts; refresh the player list and
             // backfill any ETGold handshake metadata present in `statusResponse`.
-            if let Some(slot) = browser
-                .servers
-                .iter_mut()
-                .find(|s| s.address == status.address)
-            {
+            if let Some(slot) = browser.get_server_mut(status.address) {
                 if slot.etgold_mode.is_none() {
                     slot.etgold_mode = status.etgold_mode;
                 }
@@ -163,7 +147,7 @@ pub fn apply_browser_event(
                     slot.etgold_min = status.etgold_min;
                 }
             } else {
-                upsert(browser, ServerEntry::from_server_status(&status));
+                browser.upsert_server(ServerEntry::from_server_status(&status));
             }
         }
         BrowserEvent::MasterFinished {
@@ -183,18 +167,31 @@ pub fn apply_browser_event(
     }
 }
 
-/// Records the raw info strings, row source and refresh time of one [`BrowserEvent`].
-pub fn record_browser_extras(
-    extras: &mut BrowserExtras,
+/// Applies one [`BrowserEvent`] to the browser rows.
+pub fn apply_browser_event(
+    browser: &mut ServerBrowserState,
     service_rows: &[BrowserServer],
+    event: BrowserEvent,
+) {
+    apply_browser_event_with(
+        browser,
+        service_rows,
+        |addr| service_rows.iter().find(|s| s.address == addr),
+        event,
+    );
+}
+
+fn record_browser_extras_with<'a>(
+    extras: &mut BrowserExtras,
+    lookup: impl Fn(SocketAddr) -> Option<&'a BrowserServer>,
     event: &BrowserEvent,
 ) {
     match event {
         BrowserEvent::ServerInfo { address, .. } => {
-            if let Some(row) = service_rows.iter().find(|s| s.address == *address) {
+            if let Some(row) = lookup(*address) {
                 extras.row_sources.insert(row.address, row.source);
                 if let Some(info) = &row.info {
-                    extras.infos.insert(row.address, info.clone());
+                    extras.insert_info(row.address, info.clone());
                 }
             }
         }
@@ -204,13 +201,24 @@ pub fn record_browser_extras(
                 .insert(status.address, status.info.clone());
         }
         BrowserEvent::ServerBlocked(address) => {
-            extras.infos.remove(address);
-            extras.status_infos.remove(address);
-            extras.row_sources.remove(address);
+            extras.remove_server_info(address);
         }
         BrowserEvent::RefreshComplete => extras.last_refresh = Some(Instant::now()),
         _ => {}
     }
+}
+
+/// Records the raw info strings, row source and refresh time of one [`BrowserEvent`].
+pub fn record_browser_extras(
+    extras: &mut BrowserExtras,
+    service_rows: &[BrowserServer],
+    event: &BrowserEvent,
+) {
+    record_browser_extras_with(
+        extras,
+        |addr| service_rows.iter().find(|s| s.address == addr),
+        event,
+    );
 }
 
 /// `Update`: forwards [`BrowserPingRequest`]s to the browser service.
@@ -238,15 +246,20 @@ pub fn poll_master_refresh_system(
         return;
     };
     let events = svc.poll(Instant::now());
+    let refreshing = svc.browser().is_refreshing();
+    if browser.refreshing != refreshing {
+        browser.refreshing = refreshing;
+    }
     if events.is_empty() {
         return;
     }
-    let rows = svc.browser().servers();
+    let svc_browser = svc.browser();
+    let rows = svc_browser.servers();
     for event in events {
         if let Some(extras) = extras.as_deref_mut() {
-            record_browser_extras(extras, rows, &event);
+            record_browser_extras_with(extras, |addr| svc_browser.server(addr), &event);
         }
-        apply_browser_event(&mut browser, rows, event);
+        apply_browser_event_with(&mut browser, rows, |addr| svc_browser.server(addr), event);
     }
 }
 
@@ -258,13 +271,13 @@ pub fn clear_rows_for(browser: &mut ServerBrowserState, refresh: &MasterRefresh,
         ServerSource::Global
     };
     let Some(svc) = refresh.service.as_ref().and_then(|m| m.lock().ok()) else {
-        browser.servers.clear();
+        browser.clear_servers();
         return;
     };
-    let rows = svc.browser().servers();
-    browser.servers.retain(|entry| {
-        rows.iter()
-            .find(|s| s.address == entry.address)
+    let svc_browser = svc.browser();
+    browser.retain_servers(|entry| {
+        svc_browser
+            .server(entry.address)
             .is_some_and(|s| s.source != source)
     });
 }

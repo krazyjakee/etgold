@@ -87,6 +87,8 @@ pub struct BrowserExtras {
     pub show_filters: bool,
     /// Latest `getinfo` reply per server.
     pub infos: HashMap<SocketAddr, InfoString>,
+    /// Pre-parsed filter/sort flags extracted from [`Self::infos`] on insert/update.
+    pub(crate) parsed_infos: HashMap<SocketAddr, ParsedServerInfo>,
     /// Latest `getstatus` serverinfo per server.
     pub status_infos: HashMap<SocketAddr, InfoString>,
     /// Where each row came from (master, LAN, manual ping).
@@ -139,6 +141,36 @@ impl BrowserExtras {
         self.show_server_info = false;
     }
 
+    /// Inserts or updates a server's `getinfo` reply and its pre-parsed filter/sort flags.
+    pub fn insert_info(&mut self, addr: SocketAddr, info: InfoString) {
+        let parsed = ParsedServerInfo::from_info(&info);
+        self.parsed_infos.insert(addr, parsed);
+        self.infos.insert(addr, info);
+    }
+
+    /// Removes cached `getinfo`, parsed flags, `getstatus`, and source metadata for `addr`.
+    pub fn remove_server_info(&mut self, addr: &SocketAddr) {
+        self.infos.remove(addr);
+        self.parsed_infos.remove(addr);
+        self.status_infos.remove(addr);
+        self.row_sources.remove(addr);
+    }
+
+    /// Returns pre-parsed `getinfo` flags for `addr`, falling back to parsing [`Self::infos`]
+    /// on demand if a caller (e.g. a test) populated `infos` directly.
+    #[must_use]
+    pub fn parsed_info(&self, addr: SocketAddr) -> ParsedServerInfo {
+        if let Some(&parsed) = self.parsed_infos.get(&addr) {
+            return parsed;
+        }
+        if self.parsed_infos.len() != self.infos.len()
+            && let Some(info) = self.infos.get(&addr)
+        {
+            return ParsedServerInfo::from_info(info);
+        }
+        ParsedServerInfo::default()
+    }
+
     /// Display name of a favourite / recent server without a live row.
     #[must_use]
     pub fn known_name(&self, addr: SocketAddr) -> Option<&str> {
@@ -160,9 +192,7 @@ impl BrowserExtras {
             .iter()
             .map(|&addr| {
                 let name = browser
-                    .servers
-                    .iter()
-                    .find(|s| s.address == addr)
+                    .get_server(addr)
                     .map(|s| s.hostname.clone())
                     .or_else(|| self.favourite_names.get(&addr).cloned())
                     .unwrap_or_default();
@@ -231,6 +261,7 @@ pub fn persist_browser_lists_system(
     mut browser: ResMut<ServerBrowserState>,
     mut extras: ResMut<BrowserExtras>,
     mut pending_save: Local<bool>,
+    mut last_cvar_gen: Local<Option<u64>>,
 ) {
     if browser.is_changed() || extras.is_changed() {
         *pending_save = true;
@@ -238,6 +269,11 @@ pub fn persist_browser_lists_system(
     if !config.is_some_and(|c| c.is_loaded()) {
         return;
     }
+    let cvar_gen = cvars.0.generation();
+    if extras.persisted.is_some() && !*pending_save && *last_cvar_gen == Some(cvar_gen) {
+        return;
+    }
+    *last_cvar_gen = Some(cvar_gen);
     let (Some(favourites_path), Some(recent_path)) = (
         browser_list_file(&cvars.0, profile::FAVOURITES_FILE),
         browser_list_file(&cvars.0, RECENT_FILE),
@@ -391,9 +427,7 @@ pub fn track_recent_server_system(
         Some((addr, hostname)) => {
             let resolved_name = if hostname.is_empty() {
                 browser
-                    .servers
-                    .iter()
-                    .find(|s| s.address == addr)
+                    .get_server(addr)
                     .map(|s| s.hostname.clone())
                     .or_else(|| extras.known_name(addr).map(str::to_owned))
                     .unwrap_or_default()

@@ -49,7 +49,7 @@ mod rows;
 mod table;
 mod view;
 
-pub use filters::GAMETYPES;
+pub use filters::{GAMETYPES, ParsedServerInfo};
 pub use lists::BrowserExtras;
 pub use map_explorer::MapExplorerState;
 pub use view::{fit_rect_preserving_aspect, render_server_details};
@@ -126,6 +126,35 @@ impl BrowserTextures {
 }
 
 #[derive(PartialEq, Eq)]
+struct OverlaysUiMutationKey {
+    show_limbo: bool,
+    show_join_flow: bool,
+    show_scoreboard: bool,
+    show_console: bool,
+    show_settings: bool,
+    show_netgraph: bool,
+    show_dev_tools: bool,
+    show_chat_input: bool,
+    chat_channel: crate::ui::state::ChatChannel,
+}
+
+impl OverlaysUiMutationKey {
+    fn from_state(o: &UiOverlays) -> Self {
+        Self {
+            show_limbo: o.show_limbo,
+            show_join_flow: o.show_join_flow,
+            show_scoreboard: o.show_scoreboard,
+            show_console: o.show_console,
+            show_settings: o.show_settings,
+            show_netgraph: o.show_netgraph,
+            show_dev_tools: o.show_dev_tools,
+            show_chat_input: o.show_chat_input,
+            chat_channel: o.chat_channel,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
 struct BrowserUiMutationKey {
     filter_compatible_only: bool,
     filter_non_empty: bool,
@@ -136,6 +165,7 @@ struct BrowserUiMutationKey {
     sort_by: ServerSortColumn,
     sort_ascending: bool,
     selected: Option<SocketAddr>,
+    selected_players_len: usize,
     favorites_len: usize,
     direct_connect_addr: String,
     direct_connect_password: String,
@@ -155,6 +185,7 @@ impl BrowserUiMutationKey {
             sort_by: b.sort_by,
             sort_ascending: b.sort_ascending,
             selected: b.selected,
+            selected_players_len: b.selected_players.len(),
             favorites_len: b.favorites.len(),
             direct_connect_addr: b.direct_connect_addr.clone(),
             direct_connect_password: b.direct_connect_password.clone(),
@@ -225,7 +256,12 @@ pub fn render_main_menu_and_browser_system(
 ) {
     let (ref mut textures, ref mut row_cache) = *local_caches;
     let current_screen = *screen.get();
-    row_cache.sync_validity(current_screen, browser.is_changed(), extras.is_changed());
+    row_cache.sync_validity(
+        current_screen,
+        browser.is_changed(),
+        extras.is_changed(),
+        browser.refreshing,
+    );
 
     // Invalidate cached egui TextureIds whenever `UiVfsImages` reloads (even off-screen, e.g. on
     // a VFS remount while in-game) so returning to the browser never binds freed handles.
@@ -269,7 +305,7 @@ pub fn render_main_menu_and_browser_system(
 
         let selected_map = browser
             .selected
-            .and_then(|sel| browser.servers.iter().find(|s| s.address == sel))
+            .and_then(|sel| browser.get_server(sel))
             .map(|srv| srv.map_name.as_str())
             .filter(|name| !name.is_empty() && *name != "?");
         if textures.preview_map.as_deref() != selected_map {
@@ -290,17 +326,50 @@ pub fn render_main_menu_and_browser_system(
 
     match current_screen {
         UiScreen::MainMenu => {
+            let overlays_before = OverlaysUiMutationKey::from_state(&overlays);
+            let credits_before = credits.as_deref().map(|c| c.show_credits);
+            let map_explorer_open_before = assets.map_explorer.open;
+            let pregame_before = (assets.pregame.confirm_quit, assets.pregame.mods_open);
+            let overlays_mut = overlays.bypass_change_detection();
+            let credits_mut = credits.as_mut().map(|c| c.bypass_change_detection());
+            let map_explorer_mut = assets.map_explorer.bypass_change_detection();
+            let pregame_mut = assets.pregame.bypass_change_detection();
             render_main_menu(
                 ctx,
                 &cvars,
-                credits.as_deref_mut(),
-                &mut assets.map_explorer,
-                &mut assets.pregame,
+                credits_mut,
+                map_explorer_mut,
+                pregame_mut,
                 &mut next_screen,
-                &mut overlays,
+                overlays_mut,
                 &mut console_cmds,
             );
-            render_pregame_dialogs(ctx, &mut assets.pregame, &mut cvars, &mut app_exit);
+            if OverlaysUiMutationKey::from_state(overlays_mut) != overlays_before {
+                overlays.set_changed();
+            }
+            if let (Some(credits_res), Some(before)) = (credits.as_mut(), credits_before)
+                && credits_res.show_credits != before
+            {
+                credits_res.set_changed();
+            }
+            if assets.map_explorer.open != map_explorer_open_before {
+                assets.map_explorer.set_changed();
+            }
+            if (assets.pregame.confirm_quit, assets.pregame.mods_open) != pregame_before {
+                assets.pregame.set_changed();
+            }
+            if assets.pregame.confirm_quit || assets.pregame.mods_open {
+                let cvar_gen_before = cvars.0.generation();
+                render_pregame_dialogs(
+                    ctx,
+                    &mut assets.pregame,
+                    &mut cvars.bypass_change_detection().0,
+                    &mut app_exit,
+                );
+                if cvars.0.generation() != cvar_gen_before {
+                    cvars.set_changed();
+                }
+            }
             if assets.map_explorer.open {
                 render_map_explorer_modal(
                     ctx,
@@ -313,9 +382,14 @@ pub fn render_main_menu_and_browser_system(
         }
         UiScreen::ServerBrowser => {
             let motd_text = assets.motd.as_deref().and_then(|m| m.text.as_deref());
-            if !row_cache.valid {
-                row_cache.rows = visible_rows(&browser, &extras);
-                row_cache.valid = true;
+            let now = Instant::now();
+            if row_cache.should_rebuild(
+                now,
+                browser.refreshing,
+                browser.structural_generation,
+                browser.servers.len(),
+            ) {
+                row_cache.rebuild(&browser, &extras, now);
             }
             let browser_before = BrowserUiMutationKey::from_state(&browser);
             let extras_before = ExtrasUiMutationKey::from_state(&extras);
@@ -337,20 +411,38 @@ pub fn render_main_menu_and_browser_system(
             let extras_changed = ExtrasUiMutationKey::from_state(extras_mut) != extras_before;
             if browser_changed {
                 browser.set_changed();
-                row_cache.valid = false;
+                row_cache.mark_immediate_rebuild();
             }
             if extras_changed {
                 extras.set_changed();
-                row_cache.valid = false;
+                row_cache.mark_immediate_rebuild();
             }
         }
         UiScreen::Downloading => {
-            render_download_modal(ctx, &mut next_screen, &mut download, &mut browser_actions);
+            let download_before = (download.active, download.cancel_requested);
+            render_download_modal(
+                ctx,
+                &mut next_screen,
+                download.bypass_change_detection(),
+                &mut browser_actions,
+            );
+            if (download.active, download.cancel_requested) != download_before {
+                download.set_changed();
+            }
         }
         UiScreen::Connecting => {}
         UiScreen::FirstLaunchWizard | UiScreen::InGame => {
             if download.active {
-                render_download_modal(ctx, &mut next_screen, &mut download, &mut browser_actions);
+                let download_before = (download.active, download.cancel_requested);
+                render_download_modal(
+                    ctx,
+                    &mut next_screen,
+                    download.bypass_change_detection(),
+                    &mut browser_actions,
+                );
+                if (download.active, download.cancel_requested) != download_before {
+                    download.set_changed();
+                }
             }
         }
     }
