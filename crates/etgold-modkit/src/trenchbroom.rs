@@ -26,10 +26,10 @@ const MAX_SKIP_TOKENS: usize = 1_000_000;
 const MAX_FACE_TRAILING_TOKENS: usize = 64;
 /// Maximum grid samples per axis emitted into a terrain preview `.glb`.
 const MAX_PREVIEW_DIM: u32 = 129;
-/// Tolerance (id units) for triple-plane intersection half-space inclusion checks.
-const PLANE_INCLUSION_EPSILON: f64 = 1e-2;
-/// Minimum scalar triple product magnitude for three planes to define a unique intersection.
-const TRIPLE_PRODUCT_EPSILON: f64 = 1e-6;
+/// Half-extent (id units) of the initial face polygon built by `base_winding_for_plane`.
+const MAX_WINDING_COORD: f64 = 1.0e7;
+/// On-plane tolerance (id units) used when clipping face windings against brush half-spaces.
+const WINDING_CLIP_EPSILON: f64 = 1e-3;
 
 /// A single brush face half-space plane (`normal.dot(p) <= dist`) in id Tech 3 `+Z`-up space.
 #[derive(Debug, Clone, PartialEq)]
@@ -871,34 +871,146 @@ fn parse_finite_f64(lexer: &mut MapLexer<'_>, line: usize) -> Result<f64, String
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlaneSide {
+    Front,
+    Back,
+    On,
+}
+
+fn base_winding_for_plane(normal: DVec3, dist: f64, out: &mut Vec<DVec3>) {
+    let ax = normal.x.abs();
+    let ay = normal.y.abs();
+    let az = normal.z.abs();
+    let vup = if az >= ax && az >= ay {
+        DVec3::X
+    } else {
+        DVec3::Z
+    };
+    let vup = (vup - normal * vup.dot(normal)).normalize() * MAX_WINDING_COORD;
+    let vright = vup.cross(normal);
+    let org = normal * dist;
+
+    out.clear();
+    out.push(org - vright + vup);
+    out.push(org + vright + vup);
+    out.push(org + vright - vup);
+    out.push(org - vright - vup);
+}
+
+#[inline]
+fn clip_axis(n_axis: f64, dist: f64, p1: f64, p2: f64, t: f64) -> f64 {
+    if n_axis == 1.0 {
+        dist
+    } else if n_axis == -1.0 {
+        -dist
+    } else {
+        p1 + t * (p2 - p1)
+    }
+}
+
+fn chop_winding_in_place(
+    winding: &mut Vec<DVec3>,
+    normal: DVec3,
+    dist: f64,
+    scratch: &mut Vec<DVec3>,
+    dists: &mut Vec<f64>,
+    sides: &mut Vec<PlaneSide>,
+) {
+    let n = winding.len();
+    if n < 3 {
+        winding.clear();
+        return;
+    }
+
+    dists.clear();
+    sides.clear();
+    let mut front_count = 0usize;
+    let mut back_count = 0usize;
+    for &p in winding.iter() {
+        let dot = normal.dot(p) - dist;
+        dists.push(dot);
+        let side = if dot > WINDING_CLIP_EPSILON {
+            front_count += 1;
+            PlaneSide::Front
+        } else if dot < -WINDING_CLIP_EPSILON {
+            back_count += 1;
+            PlaneSide::Back
+        } else {
+            PlaneSide::On
+        };
+        sides.push(side);
+    }
+    if front_count == 0 {
+        return;
+    }
+    if back_count == 0 {
+        winding.clear();
+        return;
+    }
+
+    dists.push(dists[0]);
+    sides.push(sides[0]);
+
+    scratch.clear();
+    for i in 0..n {
+        let p1 = winding[i];
+        let s1 = sides[i];
+        if s1 == PlaneSide::On {
+            scratch.push(p1);
+            continue;
+        }
+        if s1 == PlaneSide::Back {
+            scratch.push(p1);
+        }
+        let s2 = sides[i + 1];
+        if s2 == PlaneSide::On || s2 == s1 {
+            continue;
+        }
+        let p2 = winding[(i + 1) % n];
+        let dot = dists[i] / (dists[i] - dists[i + 1]);
+        let mid = DVec3::new(
+            clip_axis(normal.x, dist, p1.x, p2.x, dot),
+            clip_axis(normal.y, dist, p1.y, p2.y, dot),
+            clip_axis(normal.z, dist, p1.z, p2.z, dot),
+        );
+        scratch.push(mid);
+    }
+
+    std::mem::swap(winding, scratch);
+    if winding.len() < 3 {
+        winding.clear();
+    }
+}
+
 fn compute_brush_bounds(planes: &[(DVec3, f64)]) -> Result<(Vec3, Vec3), String> {
     let mut mins = DVec3::splat(f64::INFINITY);
     let mut maxs = DVec3::splat(f64::NEG_INFINITY);
     let mut found = false;
 
-    for (i, &(n0, d0)) in planes.iter().enumerate() {
-        for (j_off, &(n1, d1)) in planes[i + 1..].iter().enumerate() {
-            let n0_x_n1 = n0.cross(n1);
-            for &(n2, d2) in &planes[i + j_off + 2..] {
-                let n1_x_n2 = n1.cross(n2);
-                let denom = n0.dot(n1_x_n2);
-                if denom.abs() < TRIPLE_PRODUCT_EPSILON {
-                    continue;
-                }
-                let n2_x_n0 = n2.cross(n0);
-                let p = (n1_x_n2 * d0 + n2_x_n0 * d1 + n0_x_n1 * d2) / denom;
-                if !p.is_finite() {
-                    continue;
-                }
-                if planes
-                    .iter()
-                    .all(|&(n, d)| n.dot(p) <= d + PLANE_INCLUSION_EPSILON)
-                {
-                    mins = mins.min(p);
-                    maxs = maxs.max(p);
-                    found = true;
-                }
+    let mut winding = Vec::with_capacity(16);
+    let mut scratch = Vec::with_capacity(16);
+    let mut dists = Vec::with_capacity(16);
+    let mut sides = Vec::with_capacity(16);
+
+    for (i, &(n_i, d_i)) in planes.iter().enumerate() {
+        base_winding_for_plane(n_i, d_i, &mut winding);
+        for (j, &(n_j, d_j)) in planes.iter().enumerate() {
+            if i == j {
+                continue;
             }
+            chop_winding_in_place(&mut winding, n_j, d_j, &mut scratch, &mut dists, &mut sides);
+            if winding.is_empty() {
+                break;
+            }
+        }
+        for &p in &winding {
+            if !p.is_finite() {
+                return Err("brush bounds overflow f64".to_owned());
+            }
+            mins = mins.min(p);
+            maxs = maxs.max(p);
+            found = true;
         }
     }
 
@@ -1102,6 +1214,40 @@ textures/common/caulk
         assert!(parse_trenchbroom_map(&too_many).is_err());
 
         assert!(parse_trenchbroom_map("{ \"classname\" \"worldspawn\"").is_err());
+    }
+
+    #[test]
+    fn compute_brush_bounds_handles_many_plane_prism_and_empty_volume() {
+        // 32-sided regular prism of apothem 100 in XY, Z in [-32, 96].
+        let sides = 32usize;
+        let r = 100.0f64;
+        let mut planes = Vec::with_capacity(sides + 2);
+        planes.push((DVec3::NEG_Z, 32.0));
+        planes.push((DVec3::Z, 96.0));
+        for k in 0..sides {
+            let angle = (k as f64) * std::f64::consts::TAU / (sides as f64);
+            planes.push((DVec3::new(angle.cos(), angle.sin(), 0.0), r));
+        }
+        let (mins, maxs) = compute_brush_bounds(&planes).expect("32-sided prism bounds");
+        let circum = (r / (std::f64::consts::PI / (sides as f64)).cos()) as f32;
+        assert!((mins.x + r as f32).abs() < 1e-2, "{mins:?}");
+        assert!((maxs.x - r as f32).abs() < 1e-2, "{maxs:?}");
+        assert!((mins.y + r as f32).abs() < 1e-2, "{mins:?}");
+        assert!((maxs.y - r as f32).abs() < 1e-2, "{maxs:?}");
+        assert!((mins.z + 32.0).abs() < 1e-3, "{mins:?}");
+        assert!((maxs.z - 96.0).abs() < 1e-3, "{maxs:?}");
+        assert!(maxs.x <= circum + 1e-2);
+
+        // Inverted planes (x <= 0 and x >= 10) yield no convex volume.
+        let empty = [
+            (DVec3::X, 0.0),
+            (DVec3::NEG_X, -10.0),
+            (DVec3::Y, 10.0),
+            (DVec3::NEG_Y, 10.0),
+            (DVec3::Z, 10.0),
+            (DVec3::NEG_Z, 10.0),
+        ];
+        assert!(compute_brush_bounds(&empty).is_err());
     }
 
     #[test]

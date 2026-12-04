@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Cursor, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use image::{ImageFormat, ImageReader, RgbaImage};
@@ -37,6 +37,9 @@ pub const DEFAULT_MAX_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Default maximum estimated BC-compressed GPU VRAM footprint with mipmaps (256 MiB).
 pub const DEFAULT_MAX_VRAM_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Output buffer size for streaming deterministic `.pk3` writes (256 KiB).
+const PK3_WRITE_BUF_BYTES: usize = 256 * 1024;
 
 /// Recognized cosmetic PBR sidecar channel role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -263,14 +266,19 @@ pub fn validate_pbr_sidecar_dir(
             )));
         }
 
-        let bytes = fs::read(&full_path).map_err(io_err(&full_path))?;
-        if bytes.is_empty() {
+        if source_bytes == 0 {
             return Err(ModkitError::Content(format!(
                 "empty sidecar image '{rel_str}'"
             )));
         }
-        let rgba = decode_image_bounded(&bytes, ext, &rel_str)?;
-        let (width, height) = rgba.dimensions();
+        let (width, height, normal_rgba) = if suffix == PbrSuffix::Normal {
+            let rgba = decode_image_bounded(&full_path, ext, &rel_str)?;
+            let (w, h) = rgba.dimensions();
+            (w, h, Some(rgba))
+        } else {
+            let (w, h) = read_image_dimensions_bounded(&full_path, ext, &rel_str)?;
+            (w, h, None)
+        };
 
         if config.require_power_of_two && (!width.is_power_of_two() || !height.is_power_of_two()) {
             return Err(ModkitError::Content(format!(
@@ -314,7 +322,7 @@ pub fn validate_pbr_sidecar_dir(
             }
         }
 
-        if suffix == PbrSuffix::Normal
+        if let Some(rgba) = normal_rgba
             && let Some(issue) = check_normal_map_z_channel(&rgba, &rel_str)
         {
             if config.fail_on_bad_normal_z {
@@ -391,16 +399,12 @@ pub fn build_pbr_sidecar_pk3(
     }
     let validation = validate_pbr_sidecar_dir(sidecar_dir, config)?;
 
-    let mut archive_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut archive_files: BTreeMap<String, PathBuf> = BTreeMap::new();
     for entry in &validation.files {
-        let src = sidecar_dir.join(&entry.pk3_path);
-        let bytes = fs::read(&src).map_err(io_err(&src))?;
-        archive_files.insert(entry.pk3_path.clone(), bytes);
+        archive_files.insert(entry.pk3_path.clone(), sidecar_dir.join(&entry.pk3_path));
     }
     for doc in &validation.metadata_files {
-        let src = sidecar_dir.join(doc);
-        let bytes = fs::read(&src).map_err(io_err(&src))?;
-        archive_files.insert(doc.clone(), bytes);
+        archive_files.insert(doc.clone(), sidecar_dir.join(doc));
     }
 
     fs::create_dir_all(out_dir).map_err(io_err(out_dir))?;
@@ -468,29 +472,55 @@ fn path_to_pk3_rel(rel: &Path, full_path: &Path) -> Result<String, ModkitError> 
     Ok(parts.join("/"))
 }
 
-fn decode_image_bounded(bytes: &[u8], ext: &str, label: &str) -> Result<RgbaImage, ModkitError> {
+fn open_image_reader(
+    path: &Path,
+    ext: &str,
+    label: &str,
+) -> Result<ImageReader<BufReader<fs::File>>, ModkitError> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_SIDECAR_DIM);
     limits.max_image_height = Some(MAX_SIDECAR_DIM);
     limits.max_alloc = Some(64 << 20);
 
+    let file = fs::File::open(path).map_err(io_err(path))?;
+    let buffered = BufReader::new(file);
     let mut reader = match ImageFormat::from_extension(ext) {
-        Some(fmt) => ImageReader::with_format(Cursor::new(bytes), fmt),
-        None => ImageReader::new(Cursor::new(bytes))
+        Some(fmt) => ImageReader::with_format(buffered, fmt),
+        None => ImageReader::new(buffered)
             .with_guessed_format()
             .map_err(|e| ModkitError::Content(format!("failed to sniff '{label}': {e}")))?,
     };
     reader.limits(limits);
-    let img = reader
-        .decode()
-        .map_err(|e| ModkitError::Content(format!("invalid image '{label}': {e}")))?
-        .to_rgba8();
-    let (w, h) = img.dimensions();
+    Ok(reader)
+}
+
+fn check_image_dims(w: u32, h: u32, label: &str) -> Result<(u32, u32), ModkitError> {
     if w == 0 || h == 0 || w > MAX_SIDECAR_DIM || h > MAX_SIDECAR_DIM {
         return Err(ModkitError::Content(format!(
             "image '{label}' has out-of-bounds dimensions {w}x{h} (must be 1..={MAX_SIDECAR_DIM})"
         )));
     }
+    Ok((w, h))
+}
+
+fn read_image_dimensions_bounded(
+    path: &Path,
+    ext: &str,
+    label: &str,
+) -> Result<(u32, u32), ModkitError> {
+    let (w, h) = open_image_reader(path, ext, label)?
+        .into_dimensions()
+        .map_err(|e| ModkitError::Content(format!("invalid image '{label}': {e}")))?;
+    check_image_dims(w, h, label)
+}
+
+fn decode_image_bounded(path: &Path, ext: &str, label: &str) -> Result<RgbaImage, ModkitError> {
+    let img = open_image_reader(path, ext, label)?
+        .decode()
+        .map_err(|e| ModkitError::Content(format!("invalid image '{label}': {e}")))?
+        .to_rgba8();
+    let (w, h) = img.dimensions();
+    check_image_dims(w, h, label)?;
     Ok(img)
 }
 
@@ -506,10 +536,9 @@ fn find_reference_diffuse_dims(
         if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_SIDECAR_FILE_BYTES {
             continue;
         }
-        let bytes = fs::read(&candidate).map_err(io_err(&candidate))?;
         let label = candidate.display().to_string();
-        let img = decode_image_bounded(&bytes, ext, &label)?;
-        return Ok(Some(img.dimensions()));
+        let dims = read_image_dimensions_bounded(&candidate, ext, &label)?;
+        return Ok(Some(dims));
     }
     Ok(None)
 }
@@ -553,7 +582,7 @@ fn estimate_bc_vram_with_mips(width: u32, height: u32, suffix: PbrSuffix) -> u64
 
 fn write_deterministic_pk3(
     path: &Path,
-    files: &BTreeMap<String, Vec<u8>>,
+    files: &BTreeMap<String, PathBuf>,
 ) -> Result<(), ModkitError> {
     let zip_err = |e: zip::result::ZipError| ModkitError::Zip {
         path: path.to_owned(),
@@ -566,12 +595,14 @@ fn write_deterministic_pk3(
         .last_modified_time(DateTime::default())
         .unix_permissions(0o644);
     let write_res = (|| {
-        let mut zw = ZipWriter::new(file);
-        for (name, bytes) in files {
+        let mut zw = ZipWriter::new(BufWriter::with_capacity(PK3_WRITE_BUF_BYTES, file));
+        let mut copy_buf = vec![0u8; 64 * 1024];
+        for (name, src_path) in files {
             zw.start_file(name.as_str(), options).map_err(&zip_err)?;
-            zw.write_all(bytes).map_err(io_err(&tmp))?;
+            copy_file_to_zip(src_path, &mut zw, &tmp, &mut copy_buf)?;
         }
-        zw.finish().map_err(&zip_err)?;
+        let mut writer = zw.finish().map_err(&zip_err)?;
+        writer.flush().map_err(io_err(&tmp))?;
         Ok(())
     })();
     if let Err(err) = write_res {
@@ -581,9 +612,26 @@ fn write_deterministic_pk3(
     fs::rename(&tmp, path).map_err(io_err(path))
 }
 
+fn copy_file_to_zip(
+    src_path: &Path,
+    dst: &mut impl Write,
+    dst_path: &Path,
+    buf: &mut [u8],
+) -> Result<(), ModkitError> {
+    let mut src = fs::File::open(src_path).map_err(io_err(src_path))?;
+    loop {
+        let n = match src.read(buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(io_err(src_path)(err)),
+        };
+        dst.write_all(&buf[..n]).map_err(io_err(dst_path))?;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use image::Rgba;
