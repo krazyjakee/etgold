@@ -37,7 +37,7 @@ pub enum UiScreen {
 }
 
 /// Active overlay visibility flags (independent of the base [`UiScreen`]).
-#[derive(Resource, Debug, Clone, Default)]
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct UiOverlays {
     /// Limbo team/class/weapon/spawn selection overlay (`L`).
     pub show_limbo: bool,

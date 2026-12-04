@@ -66,9 +66,8 @@ impl ScreenshotScreen {
     }
 }
 
-/// Escapes a string for JSON serialization.
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
+/// Appends `s` as an RFC 8259 JSON string literal onto `out`.
+pub fn write_json_string(out: &mut String, s: &str) {
     out.push('"');
     for ch in s.chars() {
         match ch {
@@ -77,6 +76,8 @@ fn json_escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
             c if (c as u32) < 0x20 => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
@@ -84,6 +85,13 @@ fn json_escape(s: &str) -> String {
         }
     }
     out.push('"');
+}
+
+/// Escapes a string as an RFC 8259 JSON string literal (always single-line).
+#[must_use]
+pub fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    write_json_string(&mut out, s);
     out
 }
 

@@ -1,4 +1,4 @@
-//! Crosshair BSP surface raycast for the Dev Tools shader overlay (#124).
+//! Crosshair BSP surface raycast for the Dev Tools shader overlay.
 
 use bevy::prelude::*;
 use etgold_bsp::{BspFace, BspMap, FaceType};
@@ -128,7 +128,7 @@ pub fn raycast_bsp_shader(
                 if verts.is_empty() || indices.len() < 3 {
                     continue;
                 }
-                // Bounding-box pre-reject for triangle soups (#218): most worldspawn meshes
+                // Bounding-box pre-reject for triangle soups: most worldspawn meshes
                 // are nowhere near the centre ray.
                 if face.face_type == FaceType::Mesh {
                     let (mins, maxs) = verts.iter().fold(
@@ -284,7 +284,7 @@ pub fn raycast_bsp_shader(
 }
 
 /// Updates [`CrosshairShaderInfo`] along the main camera's center ray while Dev Tools'
-/// Shader Overlay (`devtools.show_shader_names`) is active (#124).
+/// Shader Overlay (`devtools.show_shader_names`) is active.
 pub fn update_crosshair_shader_system(
     devtools: Option<Res<crate::ui::DevToolsState>>,
     loaded_map: Res<LoadedMapAssets>,
@@ -319,7 +319,7 @@ pub fn update_crosshair_shader_system(
     let origin_et = bevy_to_et_pos(cam_tf.translation());
     let forward_et = bevy_to_et_normal(*cam_tf.forward());
     let clipmap = collision.as_ref().and_then(|c| c.clip.as_deref());
-    // The world is static: a still camera re-reads the same face, so skip the re-trace (#218).
+    // The world is static: a still camera re-reads the same face, so skip the re-trace.
     let ray = (
         origin_et,
         forward_et,

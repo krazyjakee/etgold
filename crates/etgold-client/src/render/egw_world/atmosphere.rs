@@ -22,7 +22,7 @@ use bevy::prelude::*;
 use etgold_bsp::{EgwManifest, EgwSunLight};
 use etgold_net::systeminfo::ServerViewLimits;
 
-use super::{EgwRenderBudget, sanitize_linear_rgb};
+use super::{EgwRenderBudget, spawn::sanitize_linear_rgb};
 use crate::render::fog::{FogMode, FogSpec};
 use crate::render::freecam::{MAX_WORLD_CAMERA_FAR, world_camera_far};
 
@@ -68,7 +68,7 @@ pub fn egw_world_bounds(manifest: &EgwManifest) -> (Vec3, Vec3) {
 }
 
 /// Radius (Quake units) around the camera inside which streamed terrain is always resident, for
-/// the nearest-first residency of [`super::EgwWorldRenderState::update_tile_streaming`]. `None`
+/// the nearest-first residency of [`super::update_egw_world_streaming_system`]. `None`
 /// when every tile fits in `budget.max_resident_tiles` (no holes anywhere).
 ///
 /// The nearest `N` tiles of a square grid form a block about `floor(sqrt(N))` tiles wide around

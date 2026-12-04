@@ -52,35 +52,25 @@ const PM_WATERFRICTION: f32 = 1.0;
 const PM_SLAGFRICTION: f32 = 1.0;
 const PM_LADDERFRICTION: f32 = 14.0;
 const PM_SPECTATORFRICTION: f32 = 5.0;
-/// `SPRINTTIME`.
 const SPRINTTIME: f32 = 20000.0;
-/// `DEFAULT_VIEWHEIGHT`.
 const DEFAULT_VIEWHEIGHT: i32 = 40;
-/// `PRONE_BODYHEIGHT_BBOX`.
 const PRONE_BODYHEIGHT_BBOX: f32 = 16.0;
-/// `MG42_YAWSPEED` (degrees per second).
+/// Degrees per second.
 const MG42_YAWSPEED: f32 = 300.0;
 const LEAN_MAX: f32 = 28.0;
 const LEAN_TIME_TO: f32 = 200.0;
 const LEAN_TIME_FR: f32 = 300.0;
 const TRACE_LADDER_DIST: f32 = 48.0;
-/// `stats[STAT_DEAD_YAW]`.
 const STAT_DEAD_YAW: usize = 2;
-/// `stats[STAT_PS_FLAGS]`.
 const STAT_PS_FLAGS: usize = 6;
 const STAT_LEAN_LEFT: i32 = 0x1;
 const STAT_LEAN_RIGHT: i32 = 0x2;
-/// `powerups[PW_NOFATIGUE]`.
 const PW_NOFATIGUE: usize = 4;
-/// `SK_BATTLE_SENSE`.
 const SK_BATTLE_SENSE: usize = 0;
-/// `SK_BATTLE_SENSE_STAMINA_RECHARGE`.
 const SK_BATTLE_SENSE_STAMINA_RECHARGE: i32 = 2;
-/// `SK_SOLDIER_DEXTERITY`.
 const SK_SOLDIER_DEXTERITY: i32 = 3;
-/// `EF_BREATH` (`EF_SPINNING`).
+/// Same bit as `EF_SPINNING` in `bg_public.h`.
 const EF_BREATH: u32 = 0x0000_0100;
-/// `WP_FLAMETHROWER`.
 const WP_FLAMETHROWER: i32 = 6;
 
 // q_math helpers with the reference evaluation order.

@@ -31,48 +31,29 @@ mod feed;
 
 use feed::*;
 
-/// `POPUP_FILTER_CONNECT`.
+// `cg_popupFilter`, `cg_popupBigFilter`, and `cg_popupXpgainFilter` bitflags.
 pub const POPUP_FILTER_CONNECT: i32 = 1 << 0;
-/// `POPUP_FILTER_TEAMJOIN`.
 pub const POPUP_FILTER_TEAMJOIN: i32 = 1 << 1;
-/// `POPUP_FILTER_MISSION`.
 pub const POPUP_FILTER_MISSION: i32 = 1 << 2;
-/// `POPUP_FILTER_PICKUP`.
 pub const POPUP_FILTER_PICKUP: i32 = 1 << 3;
-/// `POPUP_FILTER_DEATH`.
 pub const POPUP_FILTER_DEATH: i32 = 1 << 4;
-/// `POPUP_FILTER_ECHO` (`PM_MESSAGE`).
+/// `PM_MESSAGE` filter bit.
 pub const POPUP_FILTER_ECHO: i32 = 1 << 5;
-/// `POPUP_WEAPON_ICON`.
 pub const POPUP_WEAPON_ICON: i32 = 1 << 6;
-/// `POPUP_SWAP_VICTIM_KILLER`.
 pub const POPUP_SWAP_VICTIM_KILLER: i32 = 1 << 8;
-/// `POPUP_SCROLL_DOWN`.
 pub const POPUP_SCROLL_DOWN: i32 = 1 << 10;
-/// `POPUP_FILTER_ANNOUNCE`.
 pub const POPUP_FILTER_ANNOUNCE: i32 = 1 << 11;
-/// `POPUP_FILTER_ENEMY`.
 pub const POPUP_FILTER_ENEMY: i32 = 1 << 12;
-/// `POPUP_FILTER_OWN_TEAM`.
 pub const POPUP_FILTER_OWN_TEAM: i32 = 1 << 13;
-/// `POPUP_FILTER_SELF`.
 pub const POPUP_FILTER_SELF: i32 = 1 << 14;
-/// `POPUP_FILTER_SUICIDE`.
 pub const POPUP_FILTER_SUICIDE: i32 = 1 << 15;
-/// `POPUP_BIG_FILTER_SKILL`.
 pub const POPUP_BIG_FILTER_SKILL: i32 = 1 << 0;
-/// `POPUP_BIG_FILTER_RANK`.
 pub const POPUP_BIG_FILTER_RANK: i32 = 1 << 1;
-/// `POPUP_XPGAIN_SCROLL_DOWN`.
 pub const POPUP_XPGAIN_SCROLL_DOWN: i32 = 1 << 0;
-/// `POPUP_XPGAIN_NO_REASON`.
 pub const POPUP_XPGAIN_NO_REASON: i32 = 1 << 1;
-/// `POPUP_XPGAIN_NO_STACK`.
 pub const POPUP_XPGAIN_NO_STACK: i32 = 1 << 2;
-/// `POPUP_XPGAIN_NO_XP_ADD_UP`.
 pub const POPUP_XPGAIN_NO_XP_ADD_UP: i32 = 1 << 3;
 
-/// `NUM_PM_STACK_ITEMS`.
 const MAX_POPUPS: usize = 32;
 /// Rows drawn by the `popupmessages` component (96 units / ~line height).
 const VISIBLE_POPUPS: usize = 6;
@@ -80,9 +61,7 @@ const VISIBLE_POPUPS: usize = 6;
 const VISIBLE_XP: usize = 4;
 const TS_POPUP: f32 = 0.22;
 
-/// `pmitemsbig`.
 const BIG_RECT: VRect = VRect::new(347.0, 292.0, 290.0, 57.0);
-/// `xpgain`.
 const XP_RECT: VRect = VRect::new(400.0, 235.0, 178.0, 53.0);
 
 /// Extra stock art used by the popups, crosshair bar and damage feedback (loaded from the VFS
@@ -104,11 +83,8 @@ pub const EXTRA_HUD_IMAGES: &[&str] = &[
 /// Popup stack state.
 #[derive(Resource, Debug, Default)]
 pub struct PopupState {
-    /// `popupmessages`.
     pub stack: Feed<PopupLine>,
-    /// `pmitemsbig`.
     pub big: BigLane,
-    /// `xpgain`.
     pub xp: Feed<XpItem>,
 }
 

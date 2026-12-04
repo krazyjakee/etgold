@@ -1,4 +1,14 @@
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use bevy::light::EnvironmentMapLight;
+use bevy::pbr::DistanceFog;
+use bevy::render::render_resource::{TextureFormat, TextureViewDimension};
+
 use super::*;
+use crate::render::bsp_loader::{LoadedMapAssets, MapLoadState};
+use crate::render::material::Q3EnhancedMaterial;
+use crate::render::visual_lab::IBL_CUBEMAP_FACE_SIZE;
 
 #[test]
 fn headless_pipelines_ready_defaults_to_ready() {
@@ -76,7 +86,7 @@ fn abort_cleans_up_placeholder_ibl_and_inactive_camera_does_not_finish_warmup() 
         .add_systems(Update, spawn_map_pipeline_warmup_system);
 
     // Abort path removes placeholder markers and placeholder IBL while keeping invariant
-    // `DistanceFog` so `MeshPipelineKey::DISTANCE_FOG` never flips (#348).
+    // `DistanceFog` so `MeshPipelineKey::DISTANCE_FOG` never flips.
     let cam = app
         .world_mut()
         .spawn((
@@ -98,7 +108,7 @@ fn abort_cleans_up_placeholder_ibl_and_inactive_camera_does_not_finish_warmup() 
     assert!(app.world().get::<EnvironmentMapLight>(cam).is_none());
 
     // With an active Phase-2 proxy and an inactive Camera3d, render frames advancing must not
-    // despawn warmup proxies until a primary Camera3d is actually active (#348).
+    // despawn warmup proxies until a primary Camera3d is actually active.
     let proxy = app.world_mut().spawn(PipelineWarmupProxy).id();
     let bsp = Arc::new(etgold_bsp::BspMap {
         header: etgold_bsp::BspHeader {

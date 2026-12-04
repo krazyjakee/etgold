@@ -515,3 +515,128 @@ fn display_space_forward_z_fog_preserves_shadow_contrast_and_matches_et_table() 
         srgb_decode_vec3(behind + Vec3::splat(0.8) * (1.0 - alpha_mid)) - srgb_decode_vec3(behind);
     assert!((att_mid - et_add).length() < 1e-5);
 }
+
+mod server_fog_floor_tests {
+    use super::super::*;
+
+    #[test]
+    fn server_fog_dist_clamps_linear_and_exponential_fog_and_synthesizes_when_absent() {
+        let limits = ServerViewLimits {
+            min_view_dist: Some(8000.0),
+            fog_dist: Some(10_000.0),
+        };
+
+        // Farther linear map fog is clamped down to sv_fogDist.
+        let wide_linear = FogSpec::from_gl(1000.0, 24_000.0, Vec3::splat(0.5), 1.1).unwrap();
+        let clamped = enforce_server_fog_limit(Some(wide_linear), limits).unwrap();
+        assert_eq!(
+            clamped.mode,
+            FogMode::Linear {
+                start: 1000.0,
+                end: 10_000.0,
+            }
+        );
+
+        // Tighter map fog is preserved untouched.
+        let dense_linear = FogSpec::from_gl(0.0, 4000.0, Vec3::splat(0.3), 1.1).unwrap();
+        assert_eq!(
+            enforce_server_fog_limit(Some(dense_linear), limits),
+            Some(dense_linear)
+        );
+
+        // Thinner exponential fog is tightened so 95% opacity hits at sv_fogDist.
+        let thin_exp = FogSpec::from_gl(0.0, 5.0, Vec3::splat(0.6), 0.0001).unwrap();
+        let tightened = enforce_server_fog_limit(Some(thin_exp), limits).unwrap();
+        let expected_density = 20.0_f32.ln() / 10_000.0;
+        assert!(matches!(
+            tightened.mode,
+            FogMode::Exponential { density } if (density - expected_density).abs() < 1e-6
+        ));
+
+        // Fogless map still gets a server-enforced horizon fog opaque at sv_fogDist.
+        let synth = enforce_server_fog_limit(None, limits).unwrap();
+        assert_eq!(synth.color, SERVER_ENFORCED_FOG_DEFAULT_COLOR);
+        assert_eq!(
+            synth.mode,
+            FogMode::Linear {
+                start: 2500.0,
+                end: 10_000.0,
+            }
+        );
+    }
+
+    #[test]
+    fn global_fog_state_applies_and_syncs_systeminfo_fog_floor() {
+        let mut state = GlobalFogState {
+            map: FogSpec::from_gl(0.0, 25_000.0, Vec3::splat(0.7), 1.1),
+            ..Default::default()
+        };
+        state.apply_cs_systeminfo(r"\sv_minViewDist\6000\sv_fogDist\9000");
+        assert_eq!(state.server_view_limits.min_view_dist, Some(6000.0));
+        assert_eq!(state.server_view_limits.fog_dist, Some(9000.0));
+        assert_eq!(
+            state.effective().map(|f| f.mode),
+            Some(FogMode::Linear {
+                start: 0.0,
+                end: 9000.0,
+            })
+        );
+
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .insert_resource(state)
+            .insert_resource(MapFogSettings { fog: None })
+            .add_systems(Update, sync_global_fog_system);
+        app.update();
+
+        let pushed = app
+            .world()
+            .resource::<MapFogSettings>()
+            .fog
+            .as_ref()
+            .expect("clamped fog pushed");
+        assert!(matches!(
+            pushed.falloff,
+            FogFalloff::Linear { end, .. } if (end - 9000.0).abs() < 1e-3
+        ));
+
+        app.world_mut()
+            .resource_mut::<GlobalFogState>()
+            .clear_server();
+        assert!(
+            app.world()
+                .resource::<GlobalFogState>()
+                .server_view_limits
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn cached_server_view_limits_reuses_parsed_value_until_systeminfo_changes() {
+        let mut cache = CachedServerViewLimits::default();
+        let sysinfo_a = r"\sv_pure\1\sv_minViewDist\5000\sv_fogDist\8000";
+        let sysinfo_b = r"\sv_pure\1\sv_minViewDist\5000\sv_fogDist\12000";
+
+        let first = cache.resolve(sysinfo_a);
+        assert_eq!(first.min_view_dist, Some(5000.0));
+        assert_eq!(first.fog_dist, Some(8000.0));
+        assert_eq!(cache.parse_count, 1);
+
+        // Unchanged CS_SYSTEMINFO hits cache without re-parsing.
+        let second = cache.resolve(sysinfo_a);
+        assert_eq!(second, first);
+        assert_eq!(cache.parse_count, 1);
+
+        // Changed CS_SYSTEMINFO invalidates cache and parses updated limits.
+        let updated = cache.resolve(sysinfo_b);
+        assert_eq!(updated.fog_dist, Some(12_000.0));
+        assert_eq!(cache.parse_count, 2);
+
+        // Disconnecting clears cached state so reconnect parses cleanly.
+        assert!(cache.clear());
+        assert!(!cache.clear());
+        let after_clear = cache.resolve(sysinfo_b);
+        assert_eq!(after_clear, updated);
+        assert_eq!(cache.parse_count, 3);
+    }
+}

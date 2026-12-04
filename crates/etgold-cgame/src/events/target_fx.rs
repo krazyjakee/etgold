@@ -22,19 +22,12 @@ const TARGET_EFFECT_DEBRIS: i32 = 64;
 /// Debris material of `CG_Explodef` (`FXTYPE_*` in `bg_public.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum DebrisMaterial {
-    /// `FXTYPE_WOOD`.
     Wood,
-    /// `FXTYPE_GLASS`.
     Glass,
-    /// `FXTYPE_METAL`.
     Metal,
-    /// `FXTYPE_GIBS`.
     Gibs,
-    /// `FXTYPE_BRICK`.
     Brick,
-    /// `FXTYPE_STONE`.
     Stone,
-    /// `FXTYPE_FABRIC`.
     Fabric,
 }
 

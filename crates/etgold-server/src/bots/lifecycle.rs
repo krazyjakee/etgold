@@ -1,17 +1,17 @@
 //! Bot slot lifecycle, server cvars & console commands, quota/team balancing up to 256 clients,
-//! human-join slot yielding, and the W:ET Wounded / Limbo / Reinforce-Wave state machine (#156).
+//! human-join slot yielding, and the W:ET Wounded / Limbo / Reinforce-Wave state machine.
 
 use std::collections::HashSet;
 
 use etgold_cvar::{CvarFlags, CvarRegistry, InfoString};
-use etgold_physics::bg_classes::{PC_COVERTOPS, PC_ENGINEER, PC_FIELDOPS, PC_MEDIC, PC_SOLDIER};
+use etgold_physics::bg_classes::{PC_COVERTOPS, PC_ENGINEER, PC_FIELDOPS, PC_MEDIC};
 
 use super::locomotion::BotDifficulty;
 use super::path::BotTeam;
 use crate::client::DEFAULT_CLIENT_RATE_BPS;
 
 /// Hard upper bound on supported client/bot slots (supports up to 256 clients cleanly without
-/// Classic `MAX_CLIENTS = 64` or C++ Omni-Bot ABI limits, #156).
+/// Classic `MAX_CLIENTS = 64` or C++ Omni-Bot ABI limits).
 pub const MAX_BOT_SLOTS: usize = 256;
 
 /// Ping reported for server-hosted bots in scoreboard and OOB `statusResponse` (`0` = bot).
@@ -108,19 +108,6 @@ impl BotClass {
             PC_FIELDOPS => Self::FieldOps,
             PC_COVERTOPS => Self::CovertOps,
             _ => Self::Soldier,
-        }
-    }
-
-    /// Convert to W:ET `STAT_PLAYER_CLASS` integer (`PC_*`).
-    #[inline]
-    #[must_use]
-    pub const fn to_et_class(self) -> i32 {
-        match self {
-            Self::Soldier => PC_SOLDIER,
-            Self::Medic => PC_MEDIC,
-            Self::Engineer => PC_ENGINEER,
-            Self::FieldOps => PC_FIELDOPS,
-            Self::CovertOps => PC_COVERTOPS,
         }
     }
 

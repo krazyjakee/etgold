@@ -32,7 +32,7 @@ pub fn rank_badge_shader(rank: u8) -> Option<String> {
 
 /// Spawns an attachment node under `pivot` with shared template materials; lit parts follow
 /// the lightgrid sampled once at the character root. Heads, rank badges, and `md3_*`
-/// accessories omit shadow casting (`NotShadowCaster`) to keep CSM cascade passes lean (#122).
+/// accessories omit shadow casting (`NotShadowCaster`) to keep CSM cascade passes lean.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_attachment(
     commands: &mut Commands,
@@ -58,7 +58,7 @@ pub(super) fn spawn_attachment(
 }
 
 /// [`spawn_attachment`] with every part placed at `local` inside the attachment node.
-/// Single-part attachments collapse their wrapper entity and mount directly under `pivot` (#122).
+/// Single-part attachments collapse their wrapper entity and mount directly under `pivot`.
 #[allow(clippy::too_many_arguments)]
 fn spawn_attachment_at(
     commands: &mut Commands,
@@ -207,7 +207,7 @@ pub(super) fn character_surface_material(
 
 /// Pair shared frame-0 MD3 meshes from `cache` (deduplicated by normalized VFS `model_path`)
 /// with shared template materials: each surface's `skin` shader, or `shader_override` on every
-/// surface (`AccessoryKind::Rank` badges) (#122).
+/// surface (`AccessoryKind::Rank` badges).
 pub(super) fn cached_md3_parts(
     model_path: &str,
     model: &etgold_models::Md3Model,

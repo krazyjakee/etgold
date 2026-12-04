@@ -33,6 +33,8 @@ mod gpu_skin;
 mod spawn;
 
 pub use animate::animate_characters_system;
+#[cfg(test)]
+pub(crate) use budget::select_nearest_entities;
 use budget::{CharacterPoseKey, SkinCadenceRecord};
 pub use gpu_skin::{
     ATTRIBUTE_MDM_BONE_INDICES, ATTRIBUTE_MDM_BONE_WEIGHTS, ATTRIBUTE_MDM_OFFSET_0,
@@ -86,7 +88,7 @@ const STOCK_CHARACTERS: [&str; 10] = [
 ];
 
 /// Stock ET desert and winter climate classes, pre-warmed alongside [`STOCK_CHARACTERS`] whenever
-/// present in the mounted VFS so desert/winter maps do not stall mid-match (#122).
+/// present in the mounted VFS so desert/winter maps do not stall mid-match.
 const CLIMATE_STOCK_CHARACTERS: [&str; 20] = [
     "characters/desert/axis/soldier.char",
     "characters/desert/axis/medic.char",
@@ -116,7 +118,7 @@ fn normalize_vfs_key(path: &str) -> String {
 
 /// Pre-skinned frame-0 body template meshes (with MikkTSpace tangents already generated) and
 /// frame-0 tag poses cached per `(lowercased .char path, undressed)` so spawning a new rig
-/// clones the template meshes instead of re-running skinning and tangent generation (#93).
+/// clones the template meshes instead of re-running skinning and tangent generation.
 #[derive(Clone)]
 pub(super) struct BodyMeshTemplate {
     pub(super) surfaces: Vec<(usize, Mesh)>,
@@ -130,9 +132,9 @@ pub(super) struct BodyMeshTemplate {
 
 /// Loaded characters keyed by lower-cased `.char` path (`None` = failed, don't retry), the
 /// `.mdx`/`.mdm`/`.md3`/`.anim`/`.script` assets they share, shared immutable `RENDER_WORLD`
-/// GPU-skinned discrete-LOD body meshes (#91, #121), compact CPU-skinned fallback templates
-/// (#93), plus shared GPU-only frame-0 mesh handles for static MD3 heads/helmets/backpacks/rank
-/// badges keyed by normalized VFS path (#122).
+/// GPU-skinned discrete-LOD body meshes, compact CPU-skinned fallback templates,
+/// plus shared GPU-only frame-0 mesh handles for static MD3 heads/helmets/backpacks/rank
+/// badges keyed by normalized VFS path.
 #[derive(Resource, Default)]
 pub struct CharacterCache {
     characters: HashMap<String, Option<Arc<LoadedCharacter>>>,
@@ -140,7 +142,7 @@ pub struct CharacterCache {
     static_md3_meshes: HashMap<(String, bool), Vec<(usize, Handle<Mesh>)>>,
     body_templates: HashMap<(String, bool), Arc<BodyMeshTemplate>>,
     gpu_body_surfaces: HashMap<(String, bool, bool), Arc<GpuBodySurfaceSet>>,
-    /// Enabled by [`MdmGpuSkinningPlugin`] when GPU `.mdm` skinning is active (#91, #121).
+    /// Enabled by [`MdmGpuSkinningPlugin`] when GPU `.mdm` skinning is active.
     gpu_skinning_enabled: bool,
     /// Address of the VFS the cached characters were loaded from (`0` = none yet).
     vfs_id: usize,
@@ -165,7 +167,7 @@ impl CharacterCache {
         self.vfs_sig = sig;
     }
 
-    /// Enables or disables the GPU `.mdm` skinning path for newly spawned character rigs (#91).
+    /// Enables or disables the GPU `.mdm` skinning path for newly spawned character rigs.
     pub fn set_gpu_skinning_enabled(&mut self, enabled: bool) {
         self.gpu_skinning_enabled = enabled;
     }
@@ -192,7 +194,7 @@ impl CharacterCache {
     }
 
     /// Loads every [`STOCK_CHARACTERS`] entry (plus present desert/winter climate variants) not
-    /// cached yet (worker side) (#122).
+    /// cached yet (worker side).
     pub fn prewarm_stock(&mut self, vfs: &Vfs) {
         for path in STOCK_CHARACTERS {
             let _ = self.get_or_load(vfs, path);
@@ -282,7 +284,7 @@ impl CharacterCache {
 
     /// Returns (building once) shared GPU-only (`RENDER_WORLD`) frame-0 mesh handles for a
     /// static MD3 head/accessory model keyed by normalized VFS path so identical accessories
-    /// across classes share a single GPU mesh handle (#122).
+    /// across classes share a single GPU mesh handle.
     pub(super) fn static_md3_meshes(
         &mut self,
         model_path: &str,
@@ -304,7 +306,7 @@ impl CharacterCache {
     }
 
     /// Returns (building once) shared immutable `RENDER_WORLD` GPU-skinned discrete-LOD body
-    /// meshes and frame-0 tag poses for `(char_path, undressed, needs_tangents)` (#91, #121).
+    /// meshes and frame-0 tag poses for `(char_path, undressed, needs_tangents)`.
     pub(super) fn get_or_build_gpu_body_surfaces(
         &mut self,
         char_path: &str,
@@ -330,7 +332,7 @@ impl CharacterCache {
 
     /// Returns (building once) compact CPU-skinned fallback frame-0 body template meshes
     /// (`Indices::U16`, no constant `ATTRIBUTE_COLOR` or stale `ATTRIBUTE_TANGENT`) and tag poses
-    /// for `(char_path, undressed)` (#91, #93, #121).
+    /// for `(char_path, undressed)`.
     pub(super) fn get_or_build_body_template(
         &mut self,
         char_path: &str,
@@ -435,7 +437,7 @@ pub struct CharacterAnimState {
     /// `groundEntityNum != ENTITYNUM_NONE` of a live player's body; `None` when unknown
     /// (corpses, previews), which keeps the body from ragdolling.
     pub on_ground: Option<bool>,
-    /// Rides a Native vehicle seat (#58): drawn in the crouched idle of its weapon.
+    /// Rides a Native vehicle seat: drawn in the crouched idle of its weapon.
     pub vehicle_seated: bool,
     /// Seated in a vehicle seat that cannot fire personal infantry weapons (e.g. truck driver):
     /// hides the third-person held weapon and uses a two-handed seated steering/control posture.
@@ -662,7 +664,7 @@ struct RigAttachment {
     headshot_hides: bool,
 }
 
-/// Skinning backend of one `.mdm` surface on a [`CharacterRig`] (#91, #121).
+/// Skinning backend of one `.mdm` surface on a [`CharacterRig`].
 #[derive(Debug, Clone)]
 pub(super) enum RigSurfaceMode {
     /// GPU vertex-shader skinning: shares immutable `RENDER_WORLD` discrete-LOD meshes and reads
@@ -723,10 +725,10 @@ pub struct CharacterRig {
     /// `EF_HEADSHOT` state the hat / rank attachments were last shown for.
     last_headshot: Option<bool>,
     /// Whether `NotShadowCaster` is currently attached to [`Self::surfaces`] (distant/frozen
-    /// rigs skip CSM shadow passes, #122).
+    /// rigs skip CSM shadow passes).
     shadow_disabled: bool,
     /// Allocated row (`1..=255`) in [`MdmBonePaletteAtlas`] for GPU-skinned rigs (`None` before
-    /// first animate tick or on CPU-skinned fallback rigs, #91, #121).
+    /// first animate tick or on CPU-skinned fallback rigs).
     pub(super) gpu_slot: Option<u32>,
     /// Last lightgrid keys written into [`MdmBonePaletteAtlas`] for this rig.
     pub(super) last_lightgrid_keys: Option<(LightgridVariantKey, LightgridVariantKey)>,
@@ -761,7 +763,7 @@ impl CharacterRig {
     }
 
     /// Clears cached pose, cadence, and rotation keys when a pooled rig is re-armed for a new
-    /// entity so the first visible frame immediately re-skins and updates transforms (#92, #93).
+    /// entity so the first visible frame immediately re-skins and updates transforms.
     pub fn reset_for_rearm(&mut self) {
         self.last_pose = None;
         self.last_skin_cadence = None;

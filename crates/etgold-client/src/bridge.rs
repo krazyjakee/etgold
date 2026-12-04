@@ -26,7 +26,7 @@ use crate::audio::{
     AudioVfs, ClearLoopingSoundsEvent, MusicCommand, ScriptSpeakers, is_menu_music_screen,
 };
 use crate::cmd::{CmdSystems, ForwardToServerCommand, LocalCommandEvent};
-use crate::input::{ConsoleCommandEvent, InputSettings};
+use crate::input::ConsoleCommandEvent;
 use crate::net_features::SystemInfoState;
 use crate::render::{
     LoadMapRequest, LoadedMapAssets, MapVfsResource, RenderSettings, VisualPreset,
@@ -101,7 +101,7 @@ impl Plugin for EtBridgePlugin {
             .init_resource::<auto_actions::AutoActionState>()
             .init_resource::<world::ZoomOverlayState>()
             .init_resource::<OfflinePlayer>()
-            // Live-entity models share templates through the render cache (#206); also present in
+            // Live-entity models share templates through the render cache; also present in
             // headless apps that run the bridge without the full render plugin.
             .init_resource::<crate::render::ModelMaterialCache>()
             .add_systems(
@@ -120,7 +120,6 @@ impl Plugin for EtBridgePlugin {
                 (
                     handle_vfs_path_confirmed_system,
                     sync_graphics_preset_system.before(crate::render::sync_graphics_cvars_system),
-                    sync_cvars_to_input_system,
                     sync_visual_preset_cvar_system.before(sync_graphics_preset_system),
                     handle_browser_and_match_actions_system.before(CmdSystems::Execute),
                     sync_limbo_server_game_system,
@@ -264,7 +263,7 @@ fn download_frame_system(
         if let Some(sysinfo) = sysinfo.as_deref_mut() {
             // Defer the VFS re-index to the single `sysinfo` remount path (async in
             // `systeminfo_system` or once on the resent gamestate in `mount_for_gamestate`) so
-            // downloads never trigger a redundant double VFS rebuild (#108).
+            // downloads never trigger a redundant double VFS rebuild.
             sysinfo.invalidate_vfs_mount();
         } else if let Some(config) = session.vfs.as_ref().map(|v| v.config().clone())
             && let Err(err) = install_vfs(&mut commands, session, config)
@@ -335,19 +334,6 @@ pub fn register_cgame_cvars(reg: &mut CvarRegistry) {
         "1",
         CvarFlags::ARCHIVE | CvarFlags::USERINFO | CvarFlags::PROTECTED,
     );
-}
-
-/// Keeps input settings synced with `CvarStore`. Audio bus volumes are synced solely from
-/// `CvarStore` via `crate::audio::settings::sync_volume_cvars`.
-///
-/// `cl_wwwDownload` (a `USERINFO` cvar, see [`register_cgame_cvars`]) reaches the live
-/// connection through the userinfo diff in [`net_loop::net_receive_system`]; writing it into
-/// the net config here first would hide the change from that diff, so the server would never
-/// get the `userinfo` update.
-fn sync_cvars_to_input_system(cvars: Res<CvarStore>, mut input_settings: ResMut<InputSettings>) {
-    if cvars.is_changed() {
-        input_settings.sync_from_cvars(&cvars.0);
-    }
 }
 
 /// Applies `r_visualPreset` cvar changes (console, cfg, settings) to the renderer and VFX.
@@ -527,7 +513,7 @@ fn handle_bridge_local_commands_system(
 }
 
 /// Formats a ready-to-paste `[[shot]]` TOML snippet for the given Bevy camera transform and
-/// projection, converting back into ET Z-up coordinates with `look` 256 units ahead (#41).
+/// projection, converting back into ET Z-up coordinates with `look` 256 units ahead.
 #[must_use]
 pub(crate) fn format_camera_scene_shot(
     name: &str,
@@ -548,7 +534,7 @@ pub(crate) fn format_camera_scene_shot(
 
 /// Handles `scene_shot [name]`: formats the current 3D camera pose as a `[[shot]]` TOML block
 /// (ET Z-up `pos`, `look` 256 units ahead, horizontal `fov`), logs it, prints it to the in-game
-/// console, and copies it to the clipboard when available (#41).
+/// console, and copies it to the clipboard when available.
 fn handle_scene_shot_command_system(
     mut reader: MessageReader<LocalCommandEvent>,
     cameras: Query<
@@ -794,7 +780,7 @@ pub(crate) fn limbo_commit_commands(
         })
         .unwrap_or(WeaponId::None);
     let weapon2 = limbo_secondary(limbo, cg_team, cg_class, weapon1, skills);
-    // Internal numbering is ET:Legacy's; etmain servers expect vanilla `weapon_t` (#227).
+    // Internal numbering is ET:Legacy's; etmain servers expect vanilla `weapon_t`.
     vec![format!(
         "team {team} {class} {} {}",
         game.weapon_to_wire(weapon1.as_i32()),
@@ -917,7 +903,7 @@ mod download_system_tests {
 
         // First tick clears initial resource insertion ticks.
         app.update();
-        // Second idle tick must not deref_mut `session` or `overlay` (#104).
+        // Second idle tick must not deref_mut `session` or `overlay`.
         app.update();
         let probe = app.world().resource::<ChangeProbe>();
         assert!(!probe.session_changed);
@@ -965,7 +951,7 @@ mod download_system_tests {
         assert!(!session.download.complete);
         assert!(
             Arc::ptr_eq(&vfs, session.vfs.as_ref().expect("vfs still mounted")),
-            "download completion must not synchronously rebuild the VFS before sysinfo (#108)"
+            "download completion must not synchronously rebuild the VFS before sysinfo"
         );
         assert!(
             !app.world().contains_resource::<MapVfsResource>(),

@@ -3,10 +3,6 @@
 
 use super::*;
 
-pub(super) fn atof(s: &str) -> f32 {
-    s.trim().parse().unwrap_or_else(|_| atoi(s) as f32)
-}
-
 /// One `CS_ENDGAME_STATS` award: `<client> <value> <team>`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AwardEntry {
@@ -89,19 +85,12 @@ pub fn select_awards(entries: &[AwardEntry], state: &CGameState) -> Vec<AwardRow
 /// `impkd0` / `impkd1` row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KillStats {
-    /// Kills.
     pub kills: i32,
-    /// Kill assists.
     pub assists: i32,
-    /// Deaths.
     pub deaths: i32,
-    /// Gibs.
     pub gibs: i32,
-    /// Self kills.
     pub self_kills: i32,
-    /// Team kills.
     pub team_kills: i32,
-    /// Team gibs.
     pub team_gibs: i32,
 }
 

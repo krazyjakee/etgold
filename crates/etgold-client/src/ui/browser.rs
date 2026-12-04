@@ -126,35 +126,6 @@ impl BrowserTextures {
 }
 
 #[derive(PartialEq, Eq)]
-struct OverlaysUiMutationKey {
-    show_limbo: bool,
-    show_join_flow: bool,
-    show_scoreboard: bool,
-    show_console: bool,
-    show_settings: bool,
-    show_netgraph: bool,
-    show_dev_tools: bool,
-    show_chat_input: bool,
-    chat_channel: crate::ui::state::ChatChannel,
-}
-
-impl OverlaysUiMutationKey {
-    fn from_state(o: &UiOverlays) -> Self {
-        Self {
-            show_limbo: o.show_limbo,
-            show_join_flow: o.show_join_flow,
-            show_scoreboard: o.show_scoreboard,
-            show_console: o.show_console,
-            show_settings: o.show_settings,
-            show_netgraph: o.show_netgraph,
-            show_dev_tools: o.show_dev_tools,
-            show_chat_input: o.show_chat_input,
-            chat_channel: o.chat_channel,
-        }
-    }
-}
-
-#[derive(PartialEq, Eq)]
 struct BrowserUiMutationKey {
     filter_compatible_only: bool,
     filter_non_empty: bool,
@@ -326,7 +297,7 @@ pub fn render_main_menu_and_browser_system(
 
     match current_screen {
         UiScreen::MainMenu => {
-            let overlays_before = OverlaysUiMutationKey::from_state(&overlays);
+            let overlays_before = *overlays;
             let credits_before = credits.as_deref().map(|c| c.show_credits);
             let map_explorer_open_before = assets.map_explorer.open;
             let pregame_before = (assets.pregame.confirm_quit, assets.pregame.mods_open);
@@ -344,7 +315,7 @@ pub fn render_main_menu_and_browser_system(
                 overlays_mut,
                 &mut console_cmds,
             );
-            if OverlaysUiMutationKey::from_state(overlays_mut) != overlays_before {
+            if *overlays_mut != overlays_before {
                 overlays.set_changed();
             }
             if let (Some(credits_res), Some(before)) = (credits.as_mut(), credits_before)

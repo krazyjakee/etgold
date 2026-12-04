@@ -1,0 +1,547 @@
+use etgold_net::{
+    MAX_PS_EVENTS, MAX_WEAPONS, PlayerState, PlayerVehicleSeat, angle2short,
+    encode_player_vehicle_seat, player_configstring_index, short2angle,
+};
+use etgold_physics::bg_classes::{
+    self, PC_COVERTOPS, PC_FIELDOPS, PC_MEDIC, SK_NUM_SKILLS, TEAM_ALLIES, TEAM_AXIS,
+    WP_AKIMBO_COLT, WP_AKIMBO_LUGER, WP_AKIMBO_SILENCEDCOLT, WP_AKIMBO_SILENCEDLUGER, WP_CARBINE,
+    WP_COLT, WP_FG42, WP_FG42_SCOPE, WP_GARAND, WP_GARAND_SCOPE, WP_K43, WP_K43_SCOPE, WP_KAR98,
+    WP_KNIFE, WP_KNIFE_KABAR, WP_LUGER, WP_MOBILE_BROWNING, WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42,
+    WP_MOBILE_MG42_SET, WP_MP34, WP_MP40, WP_SILENCED_COLT, WP_SILENCER, WP_STEN, WP_THOMPSON,
+};
+use etgold_physics::{
+    EV_FIRE_WEAPON, EV_FIRE_WEAPON_LASTSHOT, EV_FIRE_WEAPONB, EntityFlags, PERS_TEAM, PmFlags,
+    PmType, PmovePlayerState, STAT_HEALTH, TEAM_SPECTATOR, WP_NUM_WEAPONS,
+};
+use glam::Vec3;
+
+use super::combat::{DamageCause, bullet_means_of_death};
+use crate::game_abi::{GameEngineBridge, sanitized_player_name};
+use crate::interest::EntityTeam;
+
+/// `WP_PLIERS` (`21` in both W:ET 2.60b and ET:Legacy) used for engineer wrench repair.
+///
+/// The Native host speaks the internal ET:Legacy `weapon_t` numbering on the wire, matching
+/// `etgold-physics` weapon/class tables.
+pub const WP_PLIERS: i32 = bg_classes::WP_PLIERS;
+
+pub(in crate::vehicles) const WP_BINOCULARS: i32 = bg_classes::WP_BINOCULARS;
+
+/// `persistant[PERS_SPAWN_COUNT]`: bumped on every spawn so cgame runs `CG_Respawn`.
+pub(in crate::vehicles) const PERS_SPAWN_COUNT: usize = 4;
+
+const NATIVE_SKILLS: [i32; SK_NUM_SKILLS] = [0; SK_NUM_SKILLS];
+
+/// Class / weapon change selected within this window (before firing) re-equips in place.
+const SPAWN_LOADOUT_GRACE_MS: i32 = 3_000;
+
+pub(in crate::vehicles) const BULLET_RANGE: f32 = 8192.0;
+const KNIFE_RANGE: f32 = 48.0;
+
+const PC_SOLDIER: i32 = 0;
+
+/// W:ET `PC_ENGINEER` player class ID (`2`), required for pliers/wrench vehicle repair.
+pub const PC_ENGINEER: i32 = 2;
+
+pub(in crate::vehicles) const HINT_NONE: i32 = 0;
+pub(in crate::vehicles) const HINT_ACTIVATE: i32 = 3;
+pub(in crate::vehicles) const HINT_BUILD: i32 = 38;
+
+/// Floor (ms) on a seated truck-bed passenger's fire interval.
+pub(in crate::vehicles) const PASSENGER_WEAPON_INTERVAL_MS: i32 = 50;
+
+/// Minimum cooldown (ms) between voluntary `team` switches to prevent instant-heal spamming.
+pub(in crate::vehicles) const TEAM_SWITCH_COOLDOWN_MS: i32 = 5_000;
+
+/// Wounded/revivable window (ms) before automatic respawn; tapping out shortens it to
+/// [`super::support::TAPOUT_RESPAWN_MS`].
+pub(in crate::vehicles) const PLAYER_RESPAWN_DELAY_MS: i32 = 10_000;
+
+pub(in crate::vehicles) fn parse_player_class(raw: &str) -> Option<i32> {
+    let c = raw.trim();
+    if c.eq_ignore_ascii_case("soldier") || c.eq_ignore_ascii_case("s") || c == "0" {
+        Some(PC_SOLDIER)
+    } else if c.eq_ignore_ascii_case("medic") || c.eq_ignore_ascii_case("m") || c == "1" {
+        Some(PC_MEDIC)
+    } else if c.eq_ignore_ascii_case("engineer")
+        || c.eq_ignore_ascii_case("eng")
+        || c.eq_ignore_ascii_case("e")
+        || c == "2"
+    {
+        Some(PC_ENGINEER)
+    } else if c.eq_ignore_ascii_case("fieldops")
+        || c.eq_ignore_ascii_case("fops")
+        || c.eq_ignore_ascii_case("f")
+        || c == "3"
+    {
+        Some(PC_FIELDOPS)
+    } else if c.eq_ignore_ascii_case("covertops")
+        || c.eq_ignore_ascii_case("cov")
+        || c.eq_ignore_ascii_case("c")
+        || c == "4"
+    {
+        Some(PC_COVERTOPS)
+    } else {
+        None
+    }
+}
+
+/// Team requested by a `team` client command (`G_TeamDataForString`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::vehicles) enum TeamChoice {
+    Team(EntityTeam),
+    Spectator,
+    Auto,
+}
+
+pub(in crate::vehicles) fn parse_team_command(raw: &str) -> Option<TeamChoice> {
+    let t = raw.trim();
+    let is = |names: &[&str]| names.iter().any(|n| t.eq_ignore_ascii_case(n));
+    if is(&["r", "red", "axis", "1"]) {
+        Some(TeamChoice::Team(EntityTeam::Axis))
+    } else if is(&["b", "blue", "allies", "2"]) {
+        Some(TeamChoice::Team(EntityTeam::Allies))
+    } else if is(&["s", "spec", "spectator", "3"]) {
+        Some(TeamChoice::Spectator)
+    } else if is(&["a", "auto"]) {
+        Some(TeamChoice::Auto)
+    } else {
+        None
+    }
+}
+
+pub(in crate::vehicles) fn parse_weapon_arg(raw: &str) -> i32 {
+    raw.trim().parse::<i32>().map_or(0, sanitize_weapon)
+}
+
+pub(in crate::vehicles) const fn sanitize_weapon(weapon: i32) -> i32 {
+    if weapon > 0 && weapon < WP_NUM_WEAPONS as i32 {
+        weapon
+    } else {
+        0
+    }
+}
+
+/// Publish `client_num`'s player-info configstring using [`player_configstring_index`] so slots
+/// `0..64` write to `CS_PLAYERS` and Native slots `64..128` write to `CS_PLAYERS_EXT`.
+pub(in crate::vehicles) fn publish_player_info(
+    engine: &mut dyn GameEngineBridge,
+    client_num: i32,
+    team_wire: i32,
+    player_class: i32,
+) {
+    let Some(cs_idx) = usize::try_from(client_num)
+        .ok()
+        .and_then(player_configstring_index)
+    else {
+        return;
+    };
+    let name = sanitized_player_name(engine, client_num);
+    let value = format!("n\\{name}\\t\\{team_wire}\\c\\{player_class}");
+    engine.set_configstring(cs_idx, &value);
+}
+
+#[inline]
+pub(in crate::vehicles) fn clamp_i16(v: i32) -> i16 {
+    v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+}
+
+#[inline]
+pub(in crate::vehicles) fn weapon_slot(index: i32) -> usize {
+    usize::try_from(index)
+        .ok()
+        .filter(|&i| i < MAX_WEAPONS)
+        .unwrap_or(0)
+}
+
+/// Copy pmove-owned weapon, event and stat state into the networked playerstate while keeping
+/// `stats[STAT_HEALTH]` host-authoritative.
+pub(in crate::vehicles) fn sync_pmove_weapon_state(
+    pm: &PmovePlayerState,
+    wire: &mut PlayerState,
+    health: i32,
+) {
+    wire.weapon = pm.weapon;
+    wire.weaponstate = pm.weaponstate;
+    wire.next_weapon = pm.next_weapon;
+    wire.weapon_time = pm.weapon_time;
+    wire.weapon_delay = pm.weapon_delay;
+    wire.grenade_time_left = pm.grenade_time_left;
+    wire.weap_anim = pm.weap_anim;
+    wire.weapons = pm.weapons;
+    for (dst, &src) in wire.ammo.iter_mut().zip(pm.ammo.iter()) {
+        *dst = clamp_i16(src);
+    }
+    for (dst, &src) in wire.ammoclip.iter_mut().zip(pm.ammoclip.iter()) {
+        *dst = clamp_i16(src);
+    }
+    wire.aim_spread_scale = pm.aim_spread_scale;
+    wire.cur_weap_heat = pm.cur_weap_heat;
+    wire.class_weapon_time = pm.class_weapon_time;
+    wire.event_sequence = pm.event_sequence;
+    wire.events[..MAX_PS_EVENTS].copy_from_slice(&pm.events);
+    wire.event_parms[..MAX_PS_EVENTS].copy_from_slice(&pm.event_parms);
+    for (dst, &src) in wire.stats.iter_mut().zip(pm.stats.iter()) {
+        *dst = clamp_i16(src);
+    }
+    wire.stats[STAT_HEALTH] = clamp_i16(health);
+}
+
+pub(in crate::vehicles) const fn is_fire_event(event: i32) -> bool {
+    matches!(
+        event,
+        EV_FIRE_WEAPON | EV_FIRE_WEAPONB | EV_FIRE_WEAPON_LASTSHOT
+    )
+}
+
+/// Hitscan parameters of an infantry bullet weapon from ET:Legacy's weapon table.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::vehicles) struct BulletWeapon {
+    pub damage: i32,
+    pub spread: f32,
+    pub falloff: bool,
+    pub scoped: bool,
+    pub range: f32,
+}
+
+const fn bullet(damage: i32, spread: f32, falloff: bool) -> BulletWeapon {
+    BulletWeapon {
+        damage,
+        spread,
+        falloff,
+        scoped: false,
+        range: BULLET_RANGE,
+    }
+}
+
+pub(in crate::vehicles) const fn bullet_weapon_params(weapon: i32) -> Option<BulletWeapon> {
+    Some(match weapon {
+        WP_KNIFE | WP_KNIFE_KABAR => BulletWeapon {
+            range: KNIFE_RANGE,
+            ..bullet(10, 0.0, false)
+        },
+        WP_LUGER
+        | WP_COLT
+        | WP_SILENCER
+        | WP_SILENCED_COLT
+        | WP_AKIMBO_COLT
+        | WP_AKIMBO_LUGER
+        | WP_AKIMBO_SILENCEDCOLT
+        | WP_AKIMBO_SILENCEDLUGER => bullet(18, 600.0, true),
+        WP_MP40 | WP_THOMPSON => bullet(18, 400.0, true),
+        WP_STEN | WP_MP34 => bullet(14, 200.0, true),
+        WP_FG42 => bullet(16, 500.0, true),
+        WP_KAR98 | WP_CARBINE | WP_GARAND | WP_K43 => bullet(34, 250.0, false),
+        WP_MOBILE_MG42 | WP_MOBILE_BROWNING => bullet(18, 2500.0, false),
+        WP_MOBILE_MG42_SET | WP_MOBILE_BROWNING_SET => bullet(18, 125.0, false),
+        WP_GARAND_SCOPE | WP_K43_SCOPE => BulletWeapon {
+            scoped: true,
+            range: BULLET_RANGE * 2.0,
+            ..bullet(50, 700.0, false)
+        },
+        WP_FG42_SCOPE => BulletWeapon {
+            scoped: true,
+            range: BULLET_RANGE * 2.0,
+            ..bullet(30, 200.0, false)
+        },
+        _ => return None,
+    })
+}
+
+/// Hitscan shot resolved against players and soft-skinned vehicles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::vehicles) struct HitscanShot {
+    pub damage: i32,
+    pub range: f32,
+    pub falloff: bool,
+    pub headshot_bonus: bool,
+    pub cause: DamageCause,
+}
+
+impl HitscanShot {
+    pub(in crate::vehicles) const fn for_bullet_weapon(weapon: i32, bw: BulletWeapon) -> Self {
+        Self {
+            damage: bw.damage,
+            range: bw.range,
+            falloff: bw.falloff,
+            headshot_bonus: true,
+            cause: DamageCause::new(bullet_means_of_death(weapon), weapon),
+        }
+    }
+}
+
+pub(in crate::vehicles) fn hitscan_player_damage(
+    shot: HitscanShot,
+    distance: f32,
+    headshot: bool,
+) -> i32 {
+    let mut damage = shot.damage;
+    if shot.falloff {
+        let d2 = distance * distance;
+        let scale = (1.0 - (d2 - 1500.0 * 1500.0) / (2500.0 * 2500.0 - 1500.0 * 1500.0) * 0.5)
+            .clamp(0.5, 1.0);
+        damage = (damage as f32 * scale) as i32;
+    }
+    if headshot && shot.headshot_bonus {
+        damage = if damage * 2 < 50 { 50 } else { damage * 2 };
+    }
+    damage
+}
+
+/// Per-player server state tracked by [`super::host::NativeVehicleGameHost`].
+#[derive(Debug, Clone)]
+pub(in crate::vehicles) struct NativePlayer {
+    pub pm_ps: PmovePlayerState,
+    pub wire_ps: PlayerState,
+    pub team: EntityTeam,
+    pub player_class: i32,
+    pub health: i32,
+    pub ping_ms: i32,
+    pub seat: Option<PlayerVehicleSeat>,
+    pub prev_activate_down: bool,
+    pub next_personal_fire_ms: i32,
+    pub last_aim_angles: Vec3,
+    pub last_raw_cmd_angles: [i32; 3],
+    pub last_cmd_time: i32,
+    pub last_team_switch_ms: Option<i32>,
+    pub respawn_at_ms: i32,
+    pub spectator: bool,
+    /// Provisional auto-balanced loadout can re-equip immediately until the client picks a team/class.
+    pub has_chosen_team: bool,
+    pub latched_class: i32,
+    pub primary_weapon: i32,
+    pub secondary_weapon: i32,
+    pub spawn_time_ms: i32,
+    pub fired_since_spawn: bool,
+    pub es_event_sequence: i32,
+    pub es_events: [i32; MAX_PS_EVENTS],
+    pub es_event_parms: [i32; MAX_PS_EVENTS],
+    /// `CG_GetPlayerMaxHealth`: `100 + 10` per team medic (capped at `125`), medics `x1.12`.
+    pub max_health: i32,
+    /// Level time of the last death (`0` while alive), for the tap-out window.
+    pub died_at_ms: i32,
+}
+
+impl NativePlayer {
+    pub(in crate::vehicles) fn new(
+        pm_ps: PmovePlayerState,
+        wire_ps: PlayerState,
+        team: EntityTeam,
+        now: i32,
+        aim: Vec3,
+    ) -> Self {
+        Self {
+            pm_ps,
+            wire_ps,
+            team,
+            player_class: PC_SOLDIER,
+            health: 100,
+            ping_ms: 0,
+            seat: None,
+            prev_activate_down: false,
+            next_personal_fire_ms: now,
+            last_aim_angles: aim,
+            last_raw_cmd_angles: [0; 3],
+            last_cmd_time: now,
+            last_team_switch_ms: None,
+            respawn_at_ms: 0,
+            spectator: false,
+            has_chosen_team: false,
+            latched_class: PC_SOLDIER,
+            primary_weapon: 0,
+            secondary_weapon: 0,
+            spawn_time_ms: now,
+            fired_since_spawn: false,
+            es_event_sequence: 0,
+            es_events: [0; MAX_PS_EVENTS],
+            es_event_parms: [0; MAX_PS_EVENTS],
+            max_health: 100,
+            died_at_ms: 0,
+        }
+    }
+
+    pub(in crate::vehicles) const fn wire_team(&self) -> i32 {
+        if self.spectator {
+            TEAM_SPECTATOR
+        } else {
+            self.team.wire_id() as i32
+        }
+    }
+
+    pub(in crate::vehicles) const fn can_reequip_in_place(&self, now: i32) -> bool {
+        !self.spectator
+            && self.health > 0
+            && self.seat.is_none()
+            && (!self.has_chosen_team
+                || (!self.fired_since_spawn
+                    && now.saturating_sub(self.spawn_time_ms) <= SPAWN_LOADOUT_GRACE_MS))
+    }
+
+    pub(in crate::vehicles) fn push_entity_event(&mut self, event: i32, parm: i32) {
+        let slot = (self.es_event_sequence as usize) & (MAX_PS_EVENTS - 1);
+        self.es_events[slot] = event;
+        self.es_event_parms[slot] = parm;
+        self.es_event_sequence = (self.es_event_sequence + 1) & 0xff;
+    }
+
+    /// `SetWolfSpawnWeapons` with the latched class/weapons and bump `PERS_SPAWN_COUNT`.
+    pub(in crate::vehicles) fn apply_spawn_loadout(&mut self, now: i32) {
+        let team = if self.team == EntityTeam::Allies {
+            TEAM_ALLIES
+        } else {
+            TEAM_AXIS
+        };
+        let loadout = bg_classes::set_wolf_spawn_weapons(
+            &mut self.pm_ps,
+            team,
+            self.latched_class,
+            self.primary_weapon,
+            self.secondary_weapon,
+            &NATIVE_SKILLS,
+        );
+        self.player_class = loadout.class;
+        self.latched_class = loadout.class;
+        self.primary_weapon = loadout.primary;
+        self.secondary_weapon = loadout.secondary;
+        self.spawn_time_ms = now;
+        self.fired_since_spawn = false;
+        self.pm_ps.persistant[PERS_TEAM] = self.wire_team();
+        self.pm_ps.stats[STAT_HEALTH] = self.health;
+        self.pm_ps.persistant[PERS_SPAWN_COUNT] =
+            self.pm_ps.persistant[PERS_SPAWN_COUNT].wrapping_add(1) & 0x7fff;
+        self.wire_ps.persistant[PERS_SPAWN_COUNT] =
+            clamp_i16(self.pm_ps.persistant[PERS_SPAWN_COUNT]);
+        sync_pmove_weapon_state(&self.pm_ps, &mut self.wire_ps, self.health);
+    }
+
+    /// Reset movement/body state for a fresh spawn at `origin` facing `angles`. Caller must have
+    /// already vacated any vehicle seat.
+    pub(in crate::vehicles) fn spawn_at(
+        &mut self,
+        origin: Vec3,
+        angles: Vec3,
+        delta_wire: [i32; 3],
+        delta_deg: Vec3,
+        now: i32,
+    ) {
+        self.spectator = false;
+        self.health = 100;
+        self.respawn_at_ms = 0;
+        self.seat = None;
+        self.pm_ps.pm_type = PmType::Normal;
+        self.pm_ps.pm_flags = PmFlags::empty();
+        self.pm_ps.pm_time = 0;
+        self.pm_ps.eflags = EntityFlags::empty();
+        self.pm_ps.origin = origin;
+        self.pm_ps.velocity = Vec3::ZERO;
+        self.pm_ps.view_angles = angles;
+        self.pm_ps.delta_angles = delta_deg;
+        self.wire_ps.pm_type = PmType::Normal as i32;
+        self.wire_ps.pm_flags = 0;
+        self.wire_ps.pm_time = 0;
+        self.wire_ps.e_flags = 0;
+        self.wire_ps.origin = origin;
+        self.wire_ps.velocity = Vec3::ZERO;
+        self.wire_ps.viewangles = angles;
+        self.wire_ps.delta_angles = delta_wire;
+        self.wire_ps.team_num = i32::from(self.team.wire_id());
+        self.wire_ps.persistant[PERS_TEAM] = i16::from(self.team.wire_id());
+        self.last_aim_angles = angles;
+        encode_player_vehicle_seat(&mut self.wire_ps, None);
+        self.apply_spawn_loadout(now);
+    }
+
+    /// Become a free-flying spectator; caller must have already vacated any vehicle seat.
+    pub(in crate::vehicles) fn become_spectator(&mut self) {
+        self.spectator = true;
+        self.team = EntityTeam::Neutral;
+        self.health = 0;
+        self.respawn_at_ms = 0;
+        self.seat = None;
+        self.pm_ps.pm_type = PmType::Spectator;
+        self.pm_ps.pm_flags = PmFlags::empty();
+        self.pm_ps.eflags = EntityFlags::empty();
+        self.pm_ps.velocity = Vec3::ZERO;
+        self.pm_ps.weapons = [0; 2];
+        self.pm_ps.weapon = 0;
+        self.pm_ps.ammo.fill(0);
+        self.pm_ps.ammoclip.fill(0);
+        self.pm_ps.persistant[PERS_TEAM] = TEAM_SPECTATOR;
+        self.wire_ps.pm_type = PmType::Spectator as i32;
+        self.wire_ps.pm_flags = 0;
+        self.wire_ps.e_flags = 0;
+        self.wire_ps.velocity = Vec3::ZERO;
+        self.wire_ps.team_num = TEAM_SPECTATOR;
+        self.wire_ps.persistant[PERS_TEAM] = TEAM_SPECTATOR as i16;
+        encode_player_vehicle_seat(&mut self.wire_ps, None);
+        // Spectators report nominal 100 wire health (`ClientSpawn`), while `self.health == 0`
+        // keeps them excluded from damage, spawn-pad, and resupply checks.
+        sync_pmove_weapon_state(&self.pm_ps, &mut self.wire_ps, 100);
+    }
+}
+
+/// `Cmd_Team_f` weapon latching with cross-team weapon fallback (e.g. Panzerfaust <-> Bazooka).
+pub(in crate::vehicles) fn latched_weapons(
+    p: &NativePlayer,
+    team: EntityTeam,
+    class: i32,
+    weapon1: i32,
+    weapon2: i32,
+) -> (i32, i32) {
+    let team_id = if team == EntityTeam::Allies {
+        TEAM_ALLIES
+    } else {
+        TEAM_AXIS
+    };
+    let def = bg_classes::player_class_def(team_id, class);
+    let class_change = class != p.player_class || class != p.latched_class;
+    let fit = |list: &[bg_classes::ClassWeapon], weapon: i32| -> i32 {
+        let has = |w: i32| w != 0 && list.iter().any(|c| c.weapon == w);
+        let equivalent = bg_classes::team_equivalent_weapon(weapon);
+        if has(weapon) {
+            weapon
+        } else if has(equivalent) {
+            equivalent
+        } else {
+            0
+        }
+    };
+    let mut primary = weapon1;
+    if primary == 0 && !class_change {
+        primary = fit(def.primary, p.primary_weapon);
+    }
+    if primary == 0 {
+        primary = def.primary[0].weapon;
+    }
+    let mut secondary = weapon2;
+    if secondary == 0 && !class_change {
+        secondary = fit(def.secondary, p.secondary_weapon);
+    }
+    if secondary == 0 {
+        secondary = bg_classes::best_secondary_weapon(team_id, class, primary, &NATIVE_SKILLS);
+    }
+    (primary, secondary)
+}
+
+/// Compute `delta_angles` shorts so `cmd_angles + delta_angles == target_angles`.
+pub(in crate::vehicles) fn compute_delta_angles(
+    target_deg: Vec3,
+    raw_cmd_angles: [i32; 3],
+) -> ([i32; 3], Vec3) {
+    let target_shorts = [
+        i32::from(angle2short(target_deg.x)),
+        i32::from(angle2short(target_deg.y)),
+        i32::from(angle2short(target_deg.z)),
+    ];
+    let delta_wire = [
+        i32::from((target_shorts[0].wrapping_sub(raw_cmd_angles[0])) as i16),
+        i32::from((target_shorts[1].wrapping_sub(raw_cmd_angles[1])) as i16),
+        i32::from((target_shorts[2].wrapping_sub(raw_cmd_angles[2])) as i16),
+    ];
+    let delta_deg = Vec3::new(
+        short2angle(delta_wire[0] as i16),
+        short2angle(delta_wire[1] as i16),
+        short2angle(delta_wire[2] as i16),
+    );
+    (delta_wire, delta_deg)
+}

@@ -525,3 +525,110 @@ pub(crate) fn checked_vert_index(
     }
     Ok(raw as u32)
 }
+
+/// Token emitted by [`tokenize_com`] for id Tech 3 script/config files (`.script`, `.weap`,
+/// `weapon.cfg`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ComToken<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) line: usize,
+    pub(crate) newline_before: bool,
+    pub(crate) quoted: bool,
+}
+
+impl ComToken<'_> {
+    pub(crate) fn is_open(&self) -> bool {
+        !self.quoted && self.text == "{"
+    }
+
+    pub(crate) fn is_close(&self) -> bool {
+        !self.quoted && self.text == "}"
+    }
+
+    pub(crate) fn is_brace(&self) -> bool {
+        !self.quoted && (self.text == "{" || self.text == "}")
+    }
+}
+
+/// `COM_ParseExt` / `COM_Parse` tokenizer: whitespace separated, `//` and `/* */` comments,
+/// quoted strings, and optional standalone `{` / `}` brace tokens when `split_braces` is true.
+pub(crate) fn tokenize_com(text: &str, split_braces: bool) -> Vec<ComToken<'_>> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut line = 1;
+    let mut newline = true;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'\n' {
+            line += 1;
+            newline = true;
+            i += 1;
+        } else if c <= b' ' {
+            i += 1;
+        } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
+                if b[i] == b'\n' {
+                    line += 1;
+                }
+                i += 1;
+            }
+            i = (i + 2).min(b.len());
+        } else if split_braces && (c == b'{' || c == b'}') {
+            out.push(ComToken {
+                text: &text[i..i + 1],
+                line,
+                newline_before: newline,
+                quoted: false,
+            });
+            newline = false;
+            i += 1;
+        } else if c == b'"' {
+            let start = i + 1;
+            i += 1;
+            while i < b.len() && b[i] != b'"' && b[i] != b'\n' {
+                i += 1;
+            }
+            out.push(ComToken {
+                text: &text[start..i],
+                line,
+                newline_before: newline,
+                quoted: true,
+            });
+            newline = false;
+            if i < b.len() && b[i] == b'"' {
+                i += 1;
+            }
+        } else {
+            let start = i;
+            if split_braces {
+                while i < b.len()
+                    && b[i] > b' '
+                    && b[i] != b'{'
+                    && b[i] != b'}'
+                    && b[i] != b'"'
+                    && !(b[i] == b'/' && matches!(b.get(i + 1), Some(b'/' | b'*')))
+                {
+                    i += 1;
+                }
+            } else {
+                while i < b.len() && b[i] > b' ' {
+                    i += 1;
+                }
+            }
+            out.push(ComToken {
+                text: &text[start..i],
+                line,
+                newline_before: newline,
+                quoted: false,
+            });
+            newline = false;
+        }
+    }
+    out
+}

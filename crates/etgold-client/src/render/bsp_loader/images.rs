@@ -1,5 +1,5 @@
-//! Image sinks ([`Assets<Image>`] or off-thread [`StagedImages`], #211) and bounded VFS texture
-//! decoding (`.tga`/`.jpg`/`.png`/`.dds`, #360) with the missing-texture checkerboard.
+//! Image sinks ([`Assets<Image>`] or off-thread [`StagedImages`]) and bounded VFS texture
+//! decoding (`.tga`/`.jpg`/`.png`/`.dds`) with the missing-texture checkerboard.
 
 use bevy::asset::{AssetHandleProvider, RenderAssetUsages};
 use bevy::prelude::*;
@@ -15,7 +15,7 @@ use crate::render::material::repeating_linear_sampler;
 const TEXTURE_EXTENSIONS: [&str; 5] = ["tga", "jpg", "jpeg", "png", "dds"];
 
 /// Destination of decoded texture images: [`Assets<Image>`] on the main thread, or
-/// [`StagedImages`] on a background map-load worker (#211).
+/// [`StagedImages`] on a background map-load worker.
 pub trait ImageSink {
     /// Stores `image` and returns its strong handle.
     fn add_image(&mut self, image: Image) -> Handle<Image>;
@@ -27,7 +27,7 @@ impl ImageSink for Assets<Image> {
     }
 }
 
-/// [`ImageSink`] for map-load workers (#211): reserves [`Assets<Image>`] handles off the main
+/// [`ImageSink`] for map-load workers: reserves [`Assets<Image>`] handles off the main
 /// thread and keeps the decoded images until [`Self::commit`] inserts them on the main thread.
 pub struct StagedImages {
     provider: AssetHandleProvider,
@@ -119,7 +119,7 @@ pub fn create_missing_texture_image() -> Image {
     image
 }
 
-/// Maximum decode buffer allocation for untrusted VFS textures (64 MiB, #360).
+/// Maximum decode buffer allocation for untrusted VFS textures (64 MiB).
 const MAX_TEXTURE_DECODE_ALLOC: u64 = 64 * 1024 * 1024;
 fn texture_decode_limits() -> image::Limits {
     let mut limits = image::Limits::default();
@@ -149,7 +149,7 @@ fn decode_with_limits(bytes: &[u8], format: Option<ImageFormat>) -> Option<RgbaI
 }
 
 /// Decodes `.tga` / `.jpg` / `.png` / `.dds` bytes to RGBA8, enforcing dimension and allocation
-/// limits on untrusted assets (#360). TGA has no magic header, so the filename extension is tried
+/// limits on untrusted assets. TGA has no magic header, so the filename extension is tried
 /// first, then magic-byte sniffing.
 #[must_use]
 pub fn decode_rgba(bytes: &[u8], path: &str) -> Option<RgbaImage> {
@@ -185,7 +185,7 @@ fn vfs_texture_candidates(path: &str) -> Option<Vec<String>> {
 }
 
 /// Reads the raw bytes of the highest-precedence VFS texture file matching `path` (`.tga`, `.jpg`,
-/// `.jpeg`, `.png`, `.dds`), returning `(resolved_vfs_path, bytes)` (#18).
+/// `.jpeg`, `.png`, `.dds`), returning `(resolved_vfs_path, bytes)`.
 pub(crate) fn read_vfs_texture_bytes(vfs: &Vfs, path: &str) -> Option<(String, Vec<u8>)> {
     let candidates = vfs_texture_candidates(path)?;
     vfs.read_first_by_layer_precedence(&candidates)

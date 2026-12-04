@@ -2,6 +2,7 @@
 //! carrying on movers (`CG_AdjustPositionForMover`).
 
 use super::*;
+use crate::interp::{find_entity_by_num, find_interpolated_by_num};
 
 /// Mounted-weapon view limits refreshed before every command (`CG_PredictPlayerState` sets
 /// them on `cg.pmext`; the server re-reads them in `ClientThink_real`).
@@ -232,22 +233,5 @@ impl PredictionState {
             pm_state.view_angles.y += delta_angles.y;
         }
         Some((mover_num, new_pose.0, new_pose.1))
-    }
-}
-
-fn find_entity_by_num(entities: &[EntityState], number: i32) -> Option<&EntityState> {
-    match entities.binary_search_by_key(&number, |e| e.number) {
-        Ok(idx) => Some(&entities[idx]),
-        Err(_) => entities.iter().find(|e| e.number == number),
-    }
-}
-
-fn find_interpolated_by_num(
-    entities: &[InterpolatedEntity],
-    number: i32,
-) -> Option<&InterpolatedEntity> {
-    match entities.binary_search_by_key(&number, |e| e.number) {
-        Ok(idx) => Some(&entities[idx]),
-        Err(_) => entities.iter().find(|e| e.number == number),
     }
 }

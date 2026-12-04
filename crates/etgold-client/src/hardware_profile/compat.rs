@@ -1,4 +1,4 @@
-//! Startup 2012 minimum-spec GPU gate and unsupported-GPU dialog (`#48`, plan §6.1–§6.1.2).
+//! Startup 2012 minimum-spec GPU gate and unsupported-GPU dialog.
 //!
 //! - Restricts wgpu backend selection strictly to primary backends (Vulkan, DirectX 12, Metal) so
 //!   OpenGL/GLES is never selected on pre-2012 hardware.
@@ -22,7 +22,7 @@ use super::GpuDeviceType;
 pub const UNSUPPORTED_GPU_DIALOG_TITLE: &str = "ETGold — Unsupported Graphics Card";
 
 /// Exact dialog text displayed when no compatible primary-backend GPU with compute shaders is
-/// detected (plan §6.1.2, `#48`).
+/// detected.
 pub const UNSUPPORTED_GPU_DIALOG_TEXT: &str = concat!(
     "ETGold needs a graphics card with Vulkan, DirectX 12 or Metal support ",
     "(roughly 2012 or newer). Your system was not detected as compatible."

@@ -1,0 +1,571 @@
+use std::collections::HashMap;
+
+use etgold_net::buttons;
+use etgold_physics::EntityFlags;
+use etgold_physics::bg_classes::WP_MEDIC_ADRENALINE;
+use etgold_physics::weapon::WP_SATCHEL_DET;
+use glam::Vec3;
+
+use crate::bots::BotTickInput;
+use crate::bots::classes::ClassAction;
+use crate::bots::classic_modes::{ClassicActionKind, EmplacementStepInput};
+use crate::bots::combat::{
+    CombatMovementSuppress, WeaponSelectContext, compute_combat_movement, select_best_weapon,
+};
+use crate::bots::lifecycle::{BotClass, BotMatchPhase, BotVitalInput, BotVitalState};
+use crate::bots::locomotion::{BotLocomotionObservation, StuckRecoveryAction, look_angles_to};
+use crate::bots::objectives::ObjectiveDirectiveKind;
+use crate::bots::path::PathFilter;
+use crate::bots::perception::{BotPosture, evaluate_hazard_avoidance};
+use crate::bots::runtime::BotRuntime;
+use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
+use crate::bots::runtime::vfs_load::{direct_fallback_path, directive_target_pos};
+use crate::bots::scheduler::PathQueryRequest;
+use crate::bots::squad::{SustainNeed, VoiceMacro, select_sustain_pickup};
+use crate::bots::vehicles::{
+    AntiArmorDecision, evaluate_infantry_vs_vehicle, select_vehicle_to_board,
+};
+use crate::territory::TerritoryEngine;
+
+impl BotRuntime {
+    pub(super) fn step_foot_bot(
+        &mut self,
+        slot: usize,
+        obs: &BotPlayerObservation,
+        ctx: &BotWorldContext<'_>,
+        player_by_slot: &HashMap<usize, usize>,
+        territory_engine: Option<&TerritoryEngine>,
+    ) -> Option<BotStepAction> {
+        let difficulty = self.manager.config.difficulty;
+        let dyn_gen = self.manager.dynamic_nav.generation();
+        let active_bot_count = self.manager.bot_count();
+        let now_u64 = ctx.level_time_ms.max(0) as u64;
+
+        let agent_team = self.manager.agent(slot)?.team;
+        let agent_class = self.manager.agent(slot)?.class;
+        let mut extra_cmds: Vec<String> = Vec::new();
+
+        let hazard_avoid = evaluate_hazard_avoidance(obs.origin, ctx.hazards);
+
+        let best_target = self
+            .brains
+            .get(&slot)
+            .and_then(|b| b.perception.best_target());
+        let class_action = if obs.alive {
+            self.evaluate_class_brain(
+                slot,
+                obs,
+                agent_team,
+                agent_class,
+                best_target.as_ref(),
+                ctx,
+            )
+        } else {
+            ClassAction::None
+        };
+
+        let fireteam_dir = if obs.alive
+            && let Some(engine) = territory_engine
+            && let Some(brain) = self.brains.get(&slot)
+            && let Some(leader_cid) = brain.fireteam.human_leader_client_num
+            && let Ok(leader_slot) = usize::try_from(leader_cid)
+            && let Some(&l_idx) = player_by_slot.get(&leader_slot)
+        {
+            let leader = &ctx.players[l_idx];
+            brain.fireteam.evaluate_order(
+                &engine.fireteams,
+                slot as i32,
+                leader.origin,
+                leader.view_angles.y,
+                ctx.level_time_ms,
+            )
+        } else {
+            None
+        };
+
+        let pickup_sel = if obs.alive {
+            let need = SustainNeed {
+                origin: obs.origin,
+                health: obs.health,
+                max_health: obs.max_health,
+                ammo_low: obs.ammo_fraction < 0.25,
+                wants_better_weapon: false,
+                in_combat: best_target.is_some_and(|t| t.currently_visible),
+            };
+            select_sustain_pickup(&need, ctx.pickups)
+        } else {
+            None
+        };
+
+        let board_decision = if obs.alive && !ctx.vehicles.is_empty() {
+            select_vehicle_to_board(obs.origin, agent_team, agent_class, ctx.vehicles, 900.0)
+        } else {
+            None
+        };
+        let mut territory_goal: Option<Vec3> = None;
+        if obs.alive
+            && let Some(brain) = self.brains.get_mut(&slot)
+            && let Some(ref assign) = brain.territory_assignment
+        {
+            let pos = directive_target_pos(&assign.directive);
+            territory_goal = Some(pos);
+            let dist = obs.origin.distance(pos);
+            let can_cmd = ctx
+                .level_time_ms
+                .saturating_sub(brain.last_territory_cmd_ms)
+                >= 1_000;
+            if can_cmd {
+                match assign.directive {
+                    ObjectiveDirectiveKind::BuildOrRepairForwardSpawn { .. } if dist <= 220.0 => {
+                        extra_cmds.push("construct_spawn".to_owned());
+                        brain.last_territory_cmd_ms = ctx.level_time_ms;
+                    }
+                    ObjectiveDirectiveKind::DeploySquadRally { .. } if dist <= 160.0 => {
+                        extra_cmds.push("rally".to_owned());
+                        brain.last_territory_cmd_ms = ctx.level_time_ms;
+                    }
+                    ObjectiveDirectiveKind::DestroyHostileSpawn { .. } if dist <= 200.0 => {
+                        extra_cmds.push("sabotage".to_owned());
+                        brain.last_territory_cmd_ms = ctx.level_time_ms;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let classic_decision = self.brains.get(&slot).and_then(|b| b.classic_decision);
+        let assist_goal = self
+            .brains
+            .get(&slot)
+            .and_then(|b| b.pending_human_assist.map(|(p, _)| p));
+
+        let mut goal_override: Option<Vec3> = None;
+        let mut urgent = false;
+        let mut class_weapon_override: Option<u8> = None;
+        let mut class_crouch = false;
+        let mut class_prone = false;
+        let mut class_attack = false;
+        let mut class_activate = false;
+        let mut class_aim_override: Option<Vec3> = None;
+        let mut disable_rifle_nade = false;
+        let mut hold_fire_stealth = false;
+
+        if let Some(avoid) = hazard_avoid {
+            goal_override = Some(avoid.safe_point);
+            urgent = avoid.should_sprint;
+            class_crouch = avoid.should_crouch;
+        } else {
+            match class_action {
+                ClassAction::MoveAndUse {
+                    target_pos,
+                    weapon_id,
+                    crouch,
+                    prone,
+                    attack,
+                    activate,
+                    aim_override,
+                    disable_rifle_nade: drn,
+                } => {
+                    goal_override = Some(target_pos);
+                    class_weapon_override = Some(weapon_id);
+                    class_crouch = crouch;
+                    class_prone = prone;
+                    class_attack = attack;
+                    class_activate = activate;
+                    class_aim_override = aim_override;
+                    disable_rifle_nade = drn;
+                    urgent = true;
+                }
+                ClassAction::RetreatAndGuard {
+                    safe_pos,
+                    watch_pos,
+                    disable_rifle_nade: drn,
+                } => {
+                    goal_override = Some(safe_pos);
+                    class_aim_override = Some(watch_pos);
+                    disable_rifle_nade = drn;
+                    urgent = true;
+                }
+                ClassAction::ActivateAdrenaline => {
+                    class_weapon_override = Some(WP_MEDIC_ADRENALINE as u8);
+                    class_attack = true;
+                    urgent = true;
+                }
+                ClassAction::DetonateSatchel => {
+                    class_weapon_override = Some(WP_SATCHEL_DET as u8);
+                    class_attack = true;
+                }
+                ClassAction::UndeployAndStand => {
+                    class_activate = true;
+                }
+                ClassAction::HoldFireStealth => {
+                    hold_fire_stealth = true;
+                }
+                ClassAction::None => {}
+            }
+        }
+
+        if goal_override.is_none() {
+            if let Some(pos) = assist_goal {
+                goal_override = Some(pos);
+                urgent = true;
+            } else if let Some(board) = board_decision {
+                goal_override = Some(board.approach_pos);
+                if board.in_enter_reach {
+                    class_activate = true;
+                }
+            } else if let Some(pk) = pickup_sel {
+                goal_override = Some(pk.target_pos);
+            } else if let Some(ft_dir) = fireteam_dir {
+                goal_override = Some(ft_dir.target_pos);
+                urgent = ft_dir.urgent_sprint;
+            } else if let Some(t_goal) = territory_goal {
+                goal_override = Some(t_goal);
+            } else if let Some(c_dec) = classic_decision {
+                goal_override = Some(c_dec.target_pos);
+                if matches!(
+                    c_dec.action,
+                    ClassicActionKind::ActivateSwitch
+                        | ClassicActionKind::MountEmplacement
+                        | ClassicActionKind::MountVehicleTurret
+                ) && obs.origin.distance(c_dec.target_pos) <= 96.0
+                {
+                    class_activate = true;
+                }
+            }
+        }
+
+        // Without a navmesh, maintain a direct-waypoint fallback path so locomotion moves.
+        if ctx.navmesh.is_none()
+            && let Some(goal) = goal_override
+            && let Some(agent) = self.manager.agent_mut(slot)
+        {
+            let needs_direct = agent.locomotion.path().is_none()
+                || agent
+                    .goal
+                    .is_none_or(|g| g.distance_squared(goal) > 24.0 * 24.0);
+            if needs_direct {
+                agent.goal = Some(goal);
+                agent
+                    .locomotion
+                    .set_path(direct_fallback_path(obs.origin, goal, dyn_gen));
+            }
+        }
+
+        let obstacles = self.collect_local_obstacles(slot, obs, player_by_slot, ctx.players);
+
+        let nearest_friendly_medic_dist = if obs.wounded {
+            ctx.players
+                .iter()
+                .filter(|p| {
+                    p.slot_idx != slot
+                        && p.alive
+                        && p.team == agent_team
+                        && p.class == BotClass::Medic
+                })
+                .map(|p| p.origin.distance(obs.origin))
+                .min_by(f32::total_cmp)
+        } else {
+            None
+        };
+        let reinforce_remaining_ms =
+            15_000_u32.saturating_sub((ctx.level_time_ms.max(0) as u32) % 15_000);
+
+        let loco_obs = BotLocomotionObservation {
+            server_time_ms: ctx.level_time_ms,
+            dt_ms: ctx.dt_ms,
+            origin: obs.origin,
+            velocity: obs.velocity,
+            view_angles: obs.view_angles,
+            delta_angles: obs.delta_angles,
+            water_level: obs.water_level,
+            air_left_ms: obs.air_left_ms,
+            sprint_time_ms: obs.sprint_time_ms,
+            on_ladder: obs.on_ladder,
+            is_crouched: obs.posture == BotPosture::Crouched,
+            is_prone: obs.posture == BotPosture::Prone,
+            weapon: class_weapon_override.unwrap_or(obs.weapon),
+            ammo_in_clip: obs.ammo_in_clip,
+            ammo_reserve: obs.ammo_reserve,
+            in_combat: best_target.is_some_and(|t| t.currently_visible),
+            urgent,
+            post_revive_grace_ms: 0,
+            match_active: self.manager.match_phase() == BotMatchPhase::Active,
+        };
+        let vital_input = BotVitalInput {
+            is_wounded: obs.wounded,
+            is_in_limbo: obs.limbo,
+            nearest_friendly_medic_dist,
+            friendly_medic_approaching: nearest_friendly_medic_dist.is_some_and(|d| d <= 512.0),
+            reinforce_remaining_ms,
+            dt_ms: ctx.dt_ms,
+        };
+        let tick_input = BotTickInput {
+            locomotion: loco_obs,
+            vital: vital_input,
+            obstacles: &obstacles,
+            disguised_covert: obs.disguised_covert,
+            // Pass `goal_override` only when navmesh is absent so `tick_bot` never bypasses
+            // `BotScheduler`'s budgeted A* path queue.
+            goal_override: if ctx.navmesh.is_none() {
+                goal_override
+            } else {
+                None
+            },
+        };
+
+        // Pass `nav = None` into `tick_bot`: budgeted A* is owned by `BotScheduler`.
+        let mut tick_out = self.manager.tick_bot(slot, None, &tick_input)?;
+        tick_out.client_commands.extend(extra_cmds);
+
+        match tick_out.stuck_action {
+            StuckRecoveryAction::JumpAndStrafe { .. } => {
+                self.scheduler
+                    .record_stuck_event(ctx.tick, now_u64, slot, obs.origin, 1);
+            }
+            StuckRecoveryAction::Repath => {
+                self.scheduler
+                    .record_stuck_event(ctx.tick, now_u64, slot, obs.origin, 2);
+                if ctx.navmesh.is_some()
+                    && let Some(goal) = goal_override.or_else(|| self.manager.agent(slot)?.goal)
+                {
+                    let filter = PathFilter::infantry(agent_team, obs.disguised_covert);
+                    self.scheduler.enqueue_path_query(PathQueryRequest {
+                        client_num: slot,
+                        start: obs.origin,
+                        goal,
+                        filter,
+                        goal_id: self.brains.get(&slot).and_then(|b| b.reserved_goal_id),
+                    });
+                }
+            }
+            StuckRecoveryAction::KillFallback => {
+                self.scheduler
+                    .record_stuck_event(ctx.tick, now_u64, slot, obs.origin, 3);
+            }
+            StuckRecoveryAction::None => {}
+        }
+
+        if !obs.alive
+            || matches!(
+                tick_out.vital_state,
+                BotVitalState::Wounded { .. } | BotVitalState::Limbo
+            )
+        {
+            return Some(BotStepAction {
+                slot_idx: slot,
+                cmd: tick_out.cmd,
+                client_commands: tick_out.client_commands,
+            });
+        }
+
+        if EntityFlags::from_bits_truncate(obs.ps.e_flags as u32).contains(EntityFlags::MG42_ACTIVE)
+        {
+            let visible_enemies: Vec<Vec3> = self
+                .brains
+                .get(&slot)
+                .map(|b| {
+                    b.perception
+                        .targets()
+                        .values()
+                        .filter(|t| t.currently_visible)
+                        .map(|t| t.last_known_pos + Vec3::new(0.0, 0.0, t.posture.torso_height()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let emp_in = EmplacementStepInput {
+                gunner_pos: obs.origin + Vec3::new(0.0, 0.0, obs.posture.eye_height()),
+                dt_ms: ctx.dt_ms,
+                barrel_heat: obs.weapon_heat_frac,
+                intact: true,
+                health_fraction: (obs.health as f32 / obs.max_health.max(1) as f32).clamp(0.0, 1.0),
+                visible_enemies: &visible_enemies,
+                incoming_damage_dir: None,
+            };
+            let brain = self.brains.entry(slot).or_default();
+            let emp_out = brain.emplacement.step(&emp_in);
+            tick_out.cmd.set_view_angles(
+                emp_out.aim_angles_deg[0] - obs.delta_angles.x,
+                emp_out.aim_angles_deg[1] - obs.delta_angles.y,
+                -obs.delta_angles.z,
+            );
+            if emp_out.fire {
+                tick_out.cmd.buttons |= buttons::BUTTON_ATTACK;
+            }
+            if emp_out.dismount {
+                tick_out.cmd.buttons |= buttons::BUTTON_ACTIVATE;
+            }
+            return Some(BotStepAction {
+                slot_idx: slot,
+                cmd: tick_out.cmd,
+                client_commands: tick_out.client_commands,
+            });
+        }
+
+        if class_crouch {
+            tick_out.cmd.up_move = -127;
+        }
+        if class_prone {
+            tick_out.cmd.wbuttons |= buttons::WBUTTON_PRONE;
+        }
+        if class_activate {
+            tick_out.cmd.buttons |= buttons::BUTTON_ACTIVATE;
+        }
+        if let Some(wp) = class_weapon_override {
+            tick_out.cmd.weapon = wp;
+        }
+
+        if let Some(aim_pos) = class_aim_override {
+            let eye = obs.origin + Vec3::new(0.0, 0.0, obs.posture.eye_height());
+            let (pitch, yaw) = look_angles_to(eye, aim_pos);
+            tick_out.cmd.set_view_angles(
+                pitch - obs.delta_angles.x,
+                yaw - obs.delta_angles.y,
+                -obs.delta_angles.z,
+            );
+            if class_attack {
+                tick_out.cmd.buttons |= buttons::BUTTON_ATTACK;
+            }
+        } else if !hold_fire_stealth && let Some(mut target) = best_target {
+            let mut engage_target = true;
+            if target.is_vehicle
+                && let Some(enemy_veh) = ctx
+                    .vehicles
+                    .iter()
+                    .find(|v| v.entity_num == target.entity_id)
+            {
+                let owned_ids = obs.owned_weapon_ids();
+                match evaluate_infantry_vs_vehicle(obs.origin, agent_class, &owned_ids, enemy_veh) {
+                    AntiArmorDecision::EngageHull { weapon, aim_point } => {
+                        tick_out.cmd.weapon = weapon as u8;
+                        target.last_known_pos = aim_point - Vec3::new(0.0, 0.0, 48.0);
+                    }
+                    AntiArmorDecision::TargetExposedOccupant { aim_point, .. } => {
+                        target.is_vehicle = false;
+                        target.last_known_pos = aim_point - Vec3::new(0.0, 0.0, 30.0);
+                    }
+                    AntiArmorDecision::AvoidArmoredHull => {
+                        engage_target = false;
+                    }
+                }
+            }
+
+            if engage_target {
+                let inventory = obs.owned_weapons_ammo();
+                let wp_ctx = WeaponSelectContext {
+                    target_distance: target.distance,
+                    target_is_vehicle: target.is_vehicle,
+                    target_is_shielded: target.is_shielded,
+                    water_level: obs.water_level,
+                    current_weapon: tick_out.cmd.weapon,
+                    in_mid_duel: target.currently_visible && target.distance < 800.0,
+                    disable_rifle_nade,
+                    is_deployed_heavy: obs.deployed_heavy,
+                };
+                if let Some(best_wp) = select_best_weapon(&inventory, &wp_ctx) {
+                    tick_out.cmd.weapon = best_wp;
+                }
+
+                let friendly_positions: Vec<Vec3> = ctx
+                    .players
+                    .iter()
+                    .filter(|p| p.slot_idx != slot && p.alive && p.team == agent_team)
+                    .map(|p| p.origin)
+                    .collect();
+                let eye = obs.origin + Vec3::new(0.0, 0.0, obs.posture.eye_height());
+                let aim_out = {
+                    let brain = self.brains.entry(slot).or_default();
+                    brain.aim.update(
+                        ctx.level_time_ms,
+                        ctx.dt_ms,
+                        eye,
+                        obs.view_angles,
+                        obs.delta_angles,
+                        tick_out.cmd.weapon,
+                        obs.weapon_heat_frac,
+                        obs.water_level,
+                        &target,
+                        difficulty,
+                        &friendly_positions,
+                        ctx.friendly_fire,
+                    )
+                };
+                tick_out.cmd.angles = aim_out.quantized_cmd_angles;
+                tick_out.cmd.buttons |= aim_out.buttons;
+                tick_out.cmd.wbuttons |= aim_out.wbuttons;
+
+                let suppress = CombatMovementSuppress {
+                    reviving: matches!(class_action, ClassAction::MoveAndUse { .. }),
+                    zoomed: obs.zoomed,
+                    deployed_heavy: obs.deployed_heavy,
+                    on_ladder: obs.on_ladder,
+                    swimming: obs.water_level >= 2,
+                    prone: obs.posture == BotPosture::Prone,
+                };
+                let cm = compute_combat_movement(
+                    ctx.level_time_ms,
+                    obs.health,
+                    obs.reloading,
+                    obs.sprint_time_ms,
+                    target.distance,
+                    difficulty,
+                    suppress,
+                );
+                if target.currently_visible && hazard_avoid.is_none() {
+                    if cm.right_move != 0 {
+                        tick_out.cmd.right_move = cm.right_move;
+                    }
+                    if cm.retreat_to_cover {
+                        tick_out.cmd.forward_move = cm.forward_move;
+                    }
+                    if cm.up_move != 0 {
+                        tick_out.cmd.up_move = cm.up_move;
+                    }
+                    if cm.sprint {
+                        tick_out.cmd.buttons |= buttons::BUTTON_SPRINT;
+                    }
+                }
+            }
+        } else if class_attack {
+            tick_out.cmd.buttons |= buttons::BUTTON_ATTACK;
+        }
+
+        if obs.health > 0 && obs.health < (obs.max_health * 45) / 100 {
+            let mut voice_cmds = HashMap::new();
+            self.try_queue_voice_macro(
+                slot,
+                agent_team,
+                active_bot_count,
+                VoiceMacro::NeedMedic,
+                ctx.level_time_ms,
+                now_u64,
+                false,
+                &mut voice_cmds,
+            );
+            if let Some(cmds) = voice_cmds.remove(&slot) {
+                tick_out.client_commands.extend(cmds);
+            }
+        } else if obs.ammo_fraction < 0.15 {
+            let mut voice_cmds = HashMap::new();
+            self.try_queue_voice_macro(
+                slot,
+                agent_team,
+                active_bot_count,
+                VoiceMacro::NeedAmmo,
+                ctx.level_time_ms,
+                now_u64,
+                false,
+                &mut voice_cmds,
+            );
+            if let Some(cmds) = voice_cmds.remove(&slot) {
+                tick_out.client_commands.extend(cmds);
+            }
+        }
+
+        Some(BotStepAction {
+            slot_idx: slot,
+            cmd: tick_out.cmd,
+            client_commands: tick_out.client_commands,
+        })
+    }
+}

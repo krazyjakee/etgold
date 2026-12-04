@@ -355,18 +355,6 @@ impl BigInfoString {
     pub fn clear(&mut self) {
         self.0.clear();
     }
-
-    /// Borrows the underlying [`InfoString`].
-    #[must_use]
-    pub const fn as_info_string(&self) -> &InfoString {
-        &self.0
-    }
-
-    /// Consumes this wrapper and returns the underlying [`InfoString`].
-    #[must_use]
-    pub fn into_info_string(self) -> InfoString {
-        self.0
-    }
 }
 
 impl fmt::Display for BigInfoString {

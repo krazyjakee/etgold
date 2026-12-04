@@ -1,5 +1,13 @@
-use super::*;
-use etgold_net::EntityState;
+use super::caches::*;
+use super::math::*;
+use super::systems::*;
+use crate::render::characters::EF_DEAD;
+use crate::vfx::particles::EphemeralVfx;
+use bevy::prelude::*;
+use etgold_cgame::InterpolatedEntity;
+use etgold_cgame::bg_public::EF_CROUCHING;
+use etgold_cgame::events::EntityEvent;
+use etgold_net::{EntityState, NATIVE_MAX_CLIENTS};
 
 fn test_entity(
     number: i32,
@@ -358,4 +366,72 @@ fn lost_hat_ring_bounds_active_helmets_and_evicts_oldest() {
     assert_eq!(xs.len(), MAX_LOST_HATS);
     let oldest_kept = xs.iter().copied().fold(f32::INFINITY, f32::min);
     assert_eq!(oldest_kept, 5.0, "oldest 5 helmets must be evicted first");
+}
+
+#[test]
+fn native_client_event_history_tracks_slots_64_to_127() {
+    let ent = |number: i32, event: i32, parm: i32| InterpolatedEntity {
+        number,
+        e_type: 1,
+        e_flags: 0,
+        origin: glam::Vec3::ZERO,
+        angles: glam::Vec3::ZERO,
+        velocity: glam::Vec3::ZERO,
+        inline_model_index: None,
+        model_index: 0,
+        weapon: 0,
+        client_num: number,
+        team_num: 0,
+        teleported: false,
+        state: EntityState {
+            number,
+            event,
+            event_parm: parm,
+            ..EntityState::default()
+        },
+    };
+    let lose_hat = EntityEvent::LoseHat.as_raw();
+    let mut history = ClientEventHistory::default();
+    let frame = [
+        ent(64, lose_hat, 10),
+        ent(127, lose_hat, 20),
+        ent(128, lose_hat, 30),
+    ];
+
+    // Classic 64-slot limit ignores slot 64.
+    let mut classic_fired = Vec::new();
+    for_each_client_event_in(
+        &mut history.0,
+        MAX_CLIENTS,
+        &frame,
+        EntityEvent::LoseHat,
+        |e| {
+            classic_fired.push((e.number, e.state.event_parm));
+        },
+    );
+    assert!(classic_fired.is_empty());
+
+    // Native 128-slot limit fires 64 and 127 while ignoring 128.
+    let mut native_fired = Vec::new();
+    for_each_client_event_in(
+        &mut history.0,
+        NATIVE_MAX_CLIENTS,
+        &frame,
+        EntityEvent::LoseHat,
+        |e| {
+            native_fired.push((e.number, e.state.event_parm));
+        },
+    );
+    assert_eq!(native_fired, [(64, 10), (127, 20)]);
+
+    // Absent slots clear via the u128 bitmask and fire again on re-entry.
+    for_each_client_event_in(
+        &mut history.0,
+        NATIVE_MAX_CLIENTS,
+        &[],
+        EntityEvent::LoseHat,
+        |_| {},
+    );
+    assert_eq!(history.0[64], None);
+    assert_eq!(history.0[127], None);
 }

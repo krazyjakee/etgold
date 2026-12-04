@@ -7,7 +7,7 @@ use super::*;
 use crate::render::fog::srgb_encode_vec3;
 
 /// [`MeshTag`] carrying an entity's `shaderRGBA` (`refEntity_t::shaderRGBA`) for
-/// `rgbGen` / `alphaGen entity` stages (#278). The colour is stored bit-inverted so untagged
+/// `rgbGen` / `alphaGen entity` stages. The colour is stored bit-inverted so untagged
 /// meshes (tag `0`) read opaque white, the colour ETGold assumed before.
 #[must_use]
 pub fn entity_color_mesh_tag(shader_rgba: [u8; 4]) -> MeshTag {
@@ -134,7 +134,7 @@ fn smoothstep_cpu(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// CPU mirror of `Q3WaterWaveSample` in `q3_enhanced.wgsl` (#5).
+/// CPU mirror of `Q3WaterWaveSample` in `q3_enhanced.wgsl`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WaterWaveSampleCpu {
     /// Analytical horizontal wave slope `(dh/dx, dh/dz)`.
@@ -145,7 +145,7 @@ pub struct WaterWaveSampleCpu {
     pub crest: f32,
 }
 
-/// CPU mirror of `sample_water_waves` in `q3_enhanced.wgsl` (#5): multi-scale world-space domain
+/// CPU mirror of `sample_water_waves` in `q3_enhanced.wgsl`: multi-scale world-space domain
 /// warping before octave 0, cross-directional swell breakup, and relaxed mid-range distance AA.
 #[must_use]
 pub fn sample_water_waves_cpu(
@@ -234,7 +234,7 @@ pub fn sample_water_waves_cpu(
 }
 
 /// Inputs to [`evaluate_water_shading_breakdown`]: a deterministic CPU mirror of `water_hq_active`
-/// in `q3_enhanced.wgsl` separating body, reflection, depth, and foam contributions (#5).
+/// in `q3_enhanced.wgsl` separating body, reflection, depth, and foam contributions.
 #[derive(Debug, Clone, Copy)]
 pub struct WaterShadingInputs {
     /// World XZ coordinate of the water fragment (Bevy space).
@@ -275,7 +275,7 @@ pub struct WaterShadingInputs {
     pub depth_absorption_scale: f32,
 }
 
-/// Separated water shading contributions returned by [`evaluate_water_shading_breakdown`] (#5).
+/// Separated water shading contributions returned by [`evaluate_water_shading_breakdown`].
 #[derive(Debug, Clone, Copy)]
 pub struct WaterShadingBreakdown {
     /// Water body contribution (refraction + Beer-Lambert scatter + authored sea layer, linear).
@@ -295,7 +295,7 @@ pub struct WaterShadingBreakdown {
 }
 
 /// Evaluates the separated body / reflection / depth / foam breakdown matching `water_hq_active`
-/// in `q3_enhanced.wgsl` (#5).
+/// in `q3_enhanced.wgsl`.
 #[must_use]
 pub fn evaluate_water_shading_breakdown(inputs: &WaterShadingInputs) -> WaterShadingBreakdown {
     let ws = sample_water_waves_cpu(

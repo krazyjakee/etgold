@@ -39,27 +39,16 @@ pub struct TeamInfoEntry {
 
 /// `ME_*` command map entity type (`mapEntityType_t`).
 pub mod map_entity_type {
-    /// `ME_PLAYER`.
     pub const PLAYER: i32 = 0;
-    /// `ME_PLAYER_REVIVE`.
     pub const PLAYER_REVIVE: i32 = 1;
-    /// `ME_PLAYER_DISGUISED`.
     pub const PLAYER_DISGUISED: i32 = 2;
-    /// `ME_PLAYER_OBJECTIVE`.
     pub const PLAYER_OBJECTIVE: i32 = 3;
-    /// `ME_CONSTRUCT`.
     pub const CONSTRUCT: i32 = 4;
-    /// `ME_DESTRUCT`.
     pub const DESTRUCT: i32 = 5;
-    /// `ME_DESTRUCT_2`.
     pub const DESTRUCT_2: i32 = 6;
-    /// `ME_LANDMINE`.
     pub const LANDMINE: i32 = 7;
-    /// `ME_TANK`.
     pub const TANK: i32 = 8;
-    /// `ME_TANK_DEAD`.
     pub const TANK_DEAD: i32 = 9;
-    /// `ME_COMMANDMAP_MARKER`.
     pub const COMMANDMAP_MARKER: i32 = 10;
     /// ETGold Native only: an enemy player revealed by a `radar_intel` map objective
     /// (`kind x y yaw client`, listed in the enemy team's block). Stock servers never send it.

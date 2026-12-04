@@ -1,4 +1,4 @@
-//! Playable-area boundary enforcement for open `.egw` worlds (#150).
+//! Playable-area boundary enforcement for open `.egw` worlds.
 //!
 //! Translates `[world.bounds]` from `pack.toml` into:
 //! 1. Four invisible, corner-sealed axial `CONTENTS_SOLID | CONTENTS_PLAYERCLIP`
@@ -296,19 +296,19 @@ pub fn build_perimeter_clip_brushes(
     [west, east, south, north]
 }
 
+pub(crate) fn entity_line_key(line: &str) -> Option<&str> {
+    let rest = line.trim().strip_prefix('"')?;
+    let end_quote = rest.find('"')?;
+    Some(&rest[..end_quote])
+}
+
 fn is_bounds_key_line(line: &str) -> bool {
-    let trimmed = line.trim();
-    let Some(rest) = trimmed.strip_prefix('"') else {
-        return false;
-    };
-    let Some(end_quote) = rest.find('"') else {
-        return false;
-    };
-    let key = &rest[..end_quote];
-    key.eq_ignore_ascii_case(WORLDSPAWN_BOUNDS_MODE_KEY)
-        || key.eq_ignore_ascii_case(WORLDSPAWN_BOUNDS_MINS_KEY)
-        || key.eq_ignore_ascii_case(WORLDSPAWN_BOUNDS_MAXS_KEY)
-        || key.eq_ignore_ascii_case(WORLDSPAWN_BOUNDS_RETURN_SECS_KEY)
+    entity_line_key(line).is_some_and(|key| {
+        key.eq_ignore_ascii_case(WORLDSPAWN_BOUNDS_MODE_KEY)
+            || key.eq_ignore_ascii_case(WORLDSPAWN_BOUNDS_MINS_KEY)
+            || key.eq_ignore_ascii_case(WORLDSPAWN_BOUNDS_MAXS_KEY)
+            || key.eq_ignore_ascii_case(WORLDSPAWN_BOUNDS_RETURN_SECS_KEY)
+    })
 }
 
 fn format_worldspawn_bounds_lines(resolved: &ResolvedWorldBounds) -> String {
@@ -328,7 +328,7 @@ fn format_worldspawn_bounds_lines(resolved: &ResolvedWorldBounds) -> String {
 
 /// Find the `(open_brace, close_brace)` byte indices of the `worldspawn` entity block inside an
 /// id Tech 3 entity lump, respecting double-quoted values.
-fn find_worldspawn_block(entity_string: &str) -> Option<(usize, usize)> {
+pub(crate) fn find_worldspawn_block(entity_string: &str) -> Option<(usize, usize)> {
     let bytes = entity_string.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -366,6 +366,14 @@ fn find_worldspawn_block(entity_string: &str) -> Option<(usize, usize)> {
     None
 }
 
+pub(crate) fn prepend_worldspawn_block(entity_string: &str, injected: &str) -> String {
+    let mut out = format!("{{\n\"classname\" \"worldspawn\"\n{injected}}}\n");
+    if !entity_string.trim().is_empty() {
+        out.push_str(entity_string);
+    }
+    out
+}
+
 /// Insert or replace `egw_bounds_*` metadata keys in the `worldspawn` block of `entity_string`.
 ///
 /// Preserves all other `worldspawn` properties and all subsequent entity definitions intact.
@@ -398,11 +406,7 @@ pub fn inject_worldspawn_bounds_keys(
         out.push_str(suffix);
         out
     } else {
-        let mut out = format!("{{\n\"classname\" \"worldspawn\"\n{injected}}}\n");
-        if !entity_string.trim().is_empty() {
-            out.push_str(entity_string);
-        }
-        out
+        prepend_worldspawn_block(entity_string, &injected)
     }
 }
 

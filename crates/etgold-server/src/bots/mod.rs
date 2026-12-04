@@ -1,4 +1,4 @@
-//! Native server-hosted Bot AI foundation for `etgold-server` (#156).
+//! Native server-hosted Bot AI foundation for `etgold-server`.
 //!
 //! Pure Rust (Bevy-free), native id Tech 3 right-handed Z-up (`glam::Vec3`), designed to scale up
 //! to 256 client slots cleanly without Classic `MAX_CLIENTS = 64` or C++ Omni-Bot ABI limits:

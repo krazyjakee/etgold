@@ -401,12 +401,9 @@ mod tests {
         register_visual_lab_cvars_system, sync_visual_lab_cvars_system,
     };
     use crate::ui::CvarStore;
-    use crate::vfx::lights::{CombatLightKind, CombatLightRequest};
+    use crate::vfx::lights::{CombatLightKind, SpawnCombatLightEvent};
     use crate::vfx::particles::{SmokeKind, VfxQuality};
-    use crate::vfx::smoke::{
-        COVERT_SMOKE_CORE_OPACITY, build_covert_smoke_effect_with_depth, smoke_fairness_spec,
-    };
-    use crate::vfx::soft_particles::SoftDepthParams;
+    use crate::vfx::smoke::{COVERT_SMOKE_CORE_OPACITY, smoke_fairness_spec};
 
     fn bsp_with_lightgrid(light_grid: LightGrid) -> BspMap {
         BspMap {
@@ -517,7 +514,7 @@ mod tests {
 
         let mut pool = CombatLightPool::new(4);
         let _ = pool.try_allocate(
-            CombatLightRequest {
+            SpawnCombatLightEvent {
                 pos: Vec3::new(40.0, 0.0, 0.0),
                 color: Color::srgb(1.0, 0.48, 0.12),
                 intensity: 180_000.0,
@@ -546,7 +543,7 @@ mod tests {
         // Far-away light beyond cutoff contributes nothing.
         let mut far_pool = CombatLightPool::new(4);
         let _ = far_pool.try_allocate(
-            CombatLightRequest {
+            SpawnCombatLightEvent {
                 pos: Vec3::new(2500.0, 0.0, 0.0),
                 color: Color::srgb(1.0, 0.48, 0.12),
                 intensity: 300_000.0,
@@ -613,7 +610,7 @@ mod tests {
         // Extreme combat light right on top of a Covert Ops smoke plume.
         let mut pool = CombatLightPool::new(4);
         let _ = pool.try_allocate(
-            CombatLightRequest {
+            SpawnCombatLightEvent {
                 pos: Vec3::ZERO,
                 color: Color::WHITE,
                 intensity: 5_000_000.0,
@@ -641,23 +638,12 @@ mod tests {
             "covert smoke must clamp dark floor: {rgb:?}"
         );
 
-        // Both hard and soft-depth Covert Ops smoke assets declare the light property while
-        // keeping cross-quality fairness opacity intact.
+        // Cross-quality Covert Ops smoke fairness opacity remains identical across presets.
         for quality in [VfxQuality::Classic, VfxQuality::Enhanced, VfxQuality::Ultra] {
             assert_eq!(
                 smoke_fairness_spec(quality, SmokeKind::CovertSmoke).core_opacity,
                 COVERT_SMOKE_CORE_OPACITY
             );
-            for depth in [None, Some(SoftDepthParams::COVERT_SMOKE)] {
-                let asset = build_covert_smoke_effect_with_depth(quality, depth);
-                assert!(
-                    asset
-                        .properties()
-                        .iter()
-                        .any(|p| p.name() == PARTICLE_LIGHT_PROP),
-                    "{quality:?} depth={depth:?} missing {PARTICLE_LIGHT_PROP}"
-                );
-            }
         }
     }
 

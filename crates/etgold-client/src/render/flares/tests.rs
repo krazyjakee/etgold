@@ -1,7 +1,18 @@
-use etgold_bsp::BspMap;
+use std::time::Duration;
 
+use bevy::asset::RenderAssetUsages;
+use bevy::prelude::*;
+use etgold_bsp::BspMap;
+use etgold_physics::{ClipMap, MASK_SOLID};
+
+use super::fade::*;
 use super::sources::*;
-use super::*;
+use super::spawn::*;
+use super::update::*;
+use crate::render::et_to_bevy_pos;
+use crate::render::fog::MapCollision;
+use crate::render::image_quality::{RenderCvarState, linear_to_srgb_u8_exact};
+use crate::vfx::ActiveSmokePlume;
 
 fn flare_view_cone_weight(to_flare: Vec3, forward: Vec3, fov_x: f32, fov_y: f32) -> f32 {
     let (cos_inner, cos_outer) = view_cone_cos_bounds(fov_x, fov_y);
@@ -668,4 +679,221 @@ fn dynamic_corona_follows_parent_as_root_shares_materials_and_despawns_with_pare
     app.update();
     assert!(app.world().get_entity(corona_a).is_err());
     assert!(app.world().get_entity(corona_b).is_ok());
+}
+
+fn empty_clip_map() -> ClipMap {
+    use etgold_bsp::{
+        BSP_MAGIC, BSP_VERSION, BspHeader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
+    };
+    let bsp = BspMap {
+        header: BspHeader {
+            magic: BSP_MAGIC,
+            version: BSP_VERSION,
+            lumps: [LumpDirEntry {
+                offset: 0,
+                length: 0,
+            }; LUMP_COUNT],
+        },
+        entities: Vec::new(),
+        shaders: Vec::new(),
+        planes: Vec::new(),
+        nodes: Vec::new(),
+        leaves: Vec::new(),
+        leaf_faces: Vec::new(),
+        leaf_brushes: Vec::new(),
+        models: Vec::new(),
+        brushes: Vec::new(),
+        brush_sides: Vec::new(),
+        draw_verts: Vec::new(),
+        draw_indexes: Vec::new(),
+        fogs: Vec::new(),
+        faces: Vec::new(),
+        lightmaps: Vec::new(),
+        light_grid: LightGrid::empty(),
+        vis_data: BspVisData::default(),
+    };
+    ClipMap::from_bsp(&bsp)
+}
+
+#[test]
+fn flare_occlusion_traces_are_round_robin_budgeted_across_frames() {
+    let mut app = App::new();
+    app.init_resource::<Time>()
+        .init_resource::<RenderCvarState>()
+        .insert_resource(MapCollision {
+            clip: Some(empty_clip_map().into()),
+        })
+        .init_resource::<Assets<StandardMaterial>>()
+        .add_systems(Update, update_flares_system);
+
+    app.world_mut().spawn((
+        Camera3d::default(),
+        GlobalTransform::from(Transform::from_translation(Vec3::ZERO)),
+        Projection::Perspective(PerspectiveProjection::default()),
+    ));
+
+    let shared = app
+        .world_mut()
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial::default());
+    let count = MAX_FLARE_TRACES_PER_FRAME * 3;
+    let entities: Vec<Entity> = (0..count)
+        .map(|i| {
+            app.world_mut()
+                .spawn((
+                    FlareBillboard {
+                        source: FlareSource {
+                            origin: Vec3::new((i as f32 - 12.0) * 8.0, 400.0, 0.0),
+                            color: Vec3::ONE,
+                            scale: 1.0,
+                            kind: FlareKind::Corona,
+                        },
+                        fade: FlareFade::default(),
+                        material: Handle::default(),
+                        applied: 0.0,
+                        shared: Some(shared.clone()),
+                        last_trace: None,
+                    },
+                    MeshMaterial3d(shared.clone()),
+                    Transform::default(),
+                    Visibility::Hidden,
+                ))
+                .id()
+        })
+        .collect();
+
+    let traced_count = |world: &World| {
+        entities
+            .iter()
+            .filter(|&&e| world.get::<FlareBillboard>(e).unwrap().last_trace.is_some())
+            .count()
+    };
+
+    // Frame 1 traces at most MAX_FLARE_TRACES_PER_FRAME flares.
+    app.world_mut()
+        .resource_mut::<Time>()
+        .advance_by(Duration::from_secs_f32(1.0 / 60.0));
+    app.update();
+    assert_eq!(traced_count(app.world()), MAX_FLARE_TRACES_PER_FRAME);
+
+    // Frame 2 advances the round-robin cursor to trace the next slice.
+    app.world_mut()
+        .resource_mut::<Time>()
+        .advance_by(Duration::from_secs_f32(1.0 / 60.0));
+    app.update();
+    assert_eq!(traced_count(app.world()), MAX_FLARE_TRACES_PER_FRAME * 2);
+
+    // Frame 3 finishes tracing all 3*N flares without starving any entity.
+    app.world_mut()
+        .resource_mut::<Time>()
+        .advance_by(Duration::from_secs_f32(1.0 / 60.0));
+    app.update();
+    assert_eq!(traced_count(app.world()), count);
+}
+
+#[test]
+fn fading_flares_share_quantized_palette_without_per_flare_material_churn() {
+    let mut app = App::new();
+    app.init_resource::<Time>()
+        .init_resource::<RenderCvarState>()
+        .init_resource::<MapCollision>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .add_systems(Update, update_flares_system);
+
+    app.world_mut().spawn((
+        Camera3d::default(),
+        GlobalTransform::from(Transform::from_translation(Vec3::ZERO)),
+        Projection::Perspective(PerspectiveProjection::default()),
+    ));
+
+    let shared = app
+        .world_mut()
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial::default());
+    let entities: Vec<Entity> = (0..12)
+        .map(|i| {
+            app.world_mut()
+                .spawn((
+                    FlareBillboard {
+                        source: FlareSource {
+                            origin: Vec3::new((i as f32 - 6.0) * 16.0, 400.0, 0.0),
+                            color: Vec3::new(1.0, 0.85, 0.7),
+                            scale: 1.0,
+                            kind: FlareKind::Corona,
+                        },
+                        fade: FlareFade::default(),
+                        material: Handle::default(),
+                        applied: 0.0,
+                        shared: Some(shared.clone()),
+                        last_trace: None,
+                    },
+                    MeshMaterial3d(shared.clone()),
+                    Transform::default(),
+                    Visibility::Hidden,
+                ))
+                .id()
+        })
+        .collect();
+
+    // Partial fade step: all 12 flares share ONE quantized palette material handle.
+    app.world_mut()
+        .resource_mut::<Time>()
+        .advance_by(Duration::from_secs_f32(0.05));
+    app.update();
+    let first_handle = app
+        .world()
+        .get::<MeshMaterial3d<StandardMaterial>>(entities[0])
+        .unwrap()
+        .0
+        .clone();
+    assert_ne!(first_handle, shared);
+    for &e in &entities[1..] {
+        assert_eq!(
+            app.world()
+                .get::<MeshMaterial3d<StandardMaterial>>(e)
+                .unwrap()
+                .0,
+            first_handle,
+            "same-colour fading flares must share one quantized palette material"
+        );
+    }
+    assert_eq!(
+        app.world().resource::<Assets<StandardMaterial>>().len(),
+        2,
+        "1 shared full material + 1 shared fading palette step for all 12 flares"
+    );
+
+    // Complete a full fade-in cycle to warm the palette, then reset and fade in again:
+    // zero additional materials should be allocated on subsequent fade cycles.
+    for _ in 0..8 {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(0.02));
+        app.update();
+    }
+    let warmed_count = app.world().resource::<Assets<StandardMaterial>>().len();
+    assert!(warmed_count <= usize::from(FLARE_FADE_STEPS));
+
+    for &e in &entities {
+        app.world_mut()
+            .get_mut::<FlareBillboard>(e)
+            .unwrap()
+            .fade
+            .reset();
+    }
+    app.world_mut()
+        .resource_mut::<Time>()
+        .advance_by(Duration::from_secs_f32(0.05));
+    app.update();
+    for _ in 0..8 {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(0.02));
+        app.update();
+    }
+    assert_eq!(
+        app.world().resource::<Assets<StandardMaterial>>().len(),
+        warmed_count,
+        "repeated fades reuse the warmed quantized palette with zero new allocations"
+    );
 }

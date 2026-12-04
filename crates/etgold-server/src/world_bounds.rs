@@ -1,4 +1,4 @@
-//! Server-side playable-area boundary enforcement for open `.egw` worlds (#150).
+//! Server-side playable-area boundary enforcement for open `.egw` worlds.
 //!
 //! Parses `egw_bounds_*` metadata written to `worldspawn` by `etgold-modkit` (zero breaking
 //! changes to the `.egw` manifest format) and enforces out-of-bounds return-to-battlefield
@@ -286,29 +286,11 @@ impl WorldBoundsTracker {
         self.vehicle_warned_clients.remove(&client_num);
     }
 
-    /// Drop tracking state for a removed vehicle.
-    pub fn forget_vehicle(&mut self, vehicle_id: i32) {
-        self.vehicles.remove(&vehicle_id);
-    }
-
     /// Remaining grace time in milliseconds for `client_num`, or `None` if currently in bounds.
     #[must_use]
     pub fn player_remaining_ms(&self, client_num: i32) -> Option<i32> {
         let policy = self.policy?;
         let state = self.players.get(&client_num)?;
-        Some(
-            policy
-                .return_timeout_ms
-                .saturating_sub(state.elapsed_ms)
-                .max(0),
-        )
-    }
-
-    /// Remaining grace time in milliseconds for `vehicle_id`, or `None` if currently in bounds.
-    #[must_use]
-    pub fn vehicle_remaining_ms(&self, vehicle_id: i32) -> Option<i32> {
-        let policy = self.policy?;
-        let state = self.vehicles.get(&vehicle_id)?;
         Some(
             policy
                 .return_timeout_ms

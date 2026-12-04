@@ -40,7 +40,7 @@ pub use mirror::{
     DEFAULT_MIRROR_URLS, FetchedMirrorIndex, MAX_MIRROR_INDEX_BYTES, MIRROR_INDEX_GZ,
     MIRROR_INDEX_HEADER, MIRROR_INDEX_TSV, MirrorEntry, MirrorIndex, MirrorIndexSource,
     Pk3Fingerprint, STOCK_PAK_FILES, file_sha256_hex, inspect_pk3, is_sha256_hex, is_stock_pak,
-    mirror_cache_dir, parse_mirror_urls, sha256_hex,
+    mirror_cache_dir, parse_mirror_urls, sha256_bytes, sha256_hex,
 };
 pub use path::{
     DLCACHE_DIR, is_valid_download_segment, normalize_vfs_dir, normalize_vfs_path,

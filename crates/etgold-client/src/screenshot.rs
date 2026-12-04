@@ -1,4 +1,4 @@
-//! In-game screenshots (#100), after ET:Legacy `src/renderer/tr_init.c` (`R_ScreenShot_f`,
+//! In-game screenshots, after ET:Legacy `src/renderer/tr_init.c` (`R_ScreenShot_f`,
 //! `R_ScreenshotFilename`, `R_LevelShot`) and `cgame/cg_draw.c` (`cg_autoAction`).
 //!
 //! - `screenshot [silent|levelshot|<name>]`, `screenshotJPEG`, `screenshotPNG` and
@@ -28,7 +28,10 @@ use crate::ui::{ConsoleState, CvarStore};
 
 mod automation;
 
-pub use automation::{BenchmarkRecorder, LogoLayoutMeta, ScreenshotMeta, ScreenshotScreen};
+pub use automation::{
+    BenchmarkRecorder, LogoLayoutMeta, ScreenshotMeta, ScreenshotScreen, json_escape,
+    write_json_string,
+};
 
 /// Screenshot folder under `<fs_game>/`.
 pub const SCREENSHOT_DIR: &str = "screenshots";

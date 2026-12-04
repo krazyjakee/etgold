@@ -1,8 +1,8 @@
-//! Global, server and underwater fog (#38 / #66): `fogvars`, `waterfogvars`, BSP global fog
+//! Global, server and underwater fog: `fogvars`, `waterfogvars`, BSP global fog
 //! volumes (`_fog` worldspawn → `fogParms`), `CS_FOGVARS` / `CS_GLOBALFOGVARS` configstrings,
 //! resolved into the existing [`crate::vfx::MapFogSettings`] distance fog.
 //!
-//! Bridge API (#41): the [`GlobalFogState`] resource. Feed configstrings with
+//! Bridge API: the [`GlobalFogState`] resource. Feed configstrings with
 //! [`GlobalFogState::apply_cs_fogvars`] (`CS_FOGVARS` = 18) and
 //! [`GlobalFogState::apply_cs_globalfogvars`] (`CS_GLOBALFOGVARS` = 33); call
 //! [`GlobalFogState::clear_server`] on disconnect. Map-derived fog is filled automatically when
@@ -48,7 +48,7 @@ pub struct FogSpec {
 impl FogSpec {
     /// ET `R_SetFog(var1 = start, var2 = end, density)`: `density >= 1` is linear, else
     /// exponential. Returns `None` for ET's "clear this fog" (`start == end == 0`) or non-finite
-    /// inputs (#361).
+    /// inputs.
     #[must_use]
     pub fn from_gl(start: f32, end: f32, color: Vec3, density: f32) -> Option<Self> {
         if !start.is_finite() || !end.is_finite() || !density.is_finite() || !color.is_finite() {
@@ -109,7 +109,7 @@ impl FogSpec {
     ///
     /// `GL_EXP` fog is exactly `k = density`. `GL_LINEAR` fog is matched at its far distance:
     /// it is fully opaque at `end`, which an exponential reaches to within 5% at `ln(20) / end`.
-    /// Used by Visual Lab volumetric fog (`#190`) to avoid stacking a second medium on maps whose
+    /// Used by Visual Lab volumetric fog to avoid stacking a second medium on maps whose
     /// own fog already provides it.
     #[must_use]
     pub fn extinction_coefficient(&self) -> f32 {
@@ -158,7 +158,7 @@ impl FogSpec {
         }
     }
 
-    /// Bevy [`DistanceFog`] equivalent, sanitizing any non-finite parameters (#361).
+    /// Bevy [`DistanceFog`] equivalent, sanitizing any non-finite parameters.
     #[must_use]
     pub fn to_distance_fog(&self) -> DistanceFog {
         let sanitize_unit = |v: f32| {
@@ -368,10 +368,10 @@ pub fn inert_distance_fog() -> DistanceFog {
 }
 
 /// Neutral atmospheric haze colour used when a server enforces `sv_fogDist` on a map without its
-/// own fog shader (#54).
+/// own fog shader.
 pub const SERVER_ENFORCED_FOG_DEFAULT_COLOR: Vec3 = Vec3::new(0.58, 0.68, 0.80);
 
-/// Enforces server-mandated fog visibility ceiling (`sv_fogDist`, plan §6.2 / #54) on `spec` so
+/// Enforces server-mandated fog visibility ceiling (`sv_fogDist`) on `spec` so
 /// client graphics settings can never see farther than the server-enforced opaque fog horizon.
 ///
 /// - When `limits.fog_dist` is `None` (or non-finite / `<= 0`), returns `spec` unchanged.
@@ -494,7 +494,7 @@ impl GlobalFogState {
     }
 
     /// Fog that applies to the main view (underwater > containing fog volume > server >
-    /// global override > map), clamped by server-enforced `sv_fogDist` when active (#54).
+    /// global override > map), clamped by server-enforced `sv_fogDist` when active.
     #[must_use]
     pub fn effective(&self) -> Option<FogSpec> {
         if self.underwater && self.water.is_some() {
@@ -509,7 +509,7 @@ impl GlobalFogState {
     }
 
     /// The server / map fog without viewer-dependent overrides (the transition target),
-    /// honoring server-enforced `sv_fogDist` (#54).
+    /// honoring server-enforced `sv_fogDist`.
     fn scene_fog(&self) -> Option<FogSpec> {
         enforce_server_fog_limit(
             self.server.or(self.global_override).or(self.map),
@@ -517,12 +517,7 @@ impl GlobalFogState {
         )
     }
 
-    /// Applies server-enforced visibility and fog bounds (`sv_minViewDist`, `sv_fogDist`, #54).
-    pub fn apply_server_view_limits(&mut self, limits: ServerViewLimits) {
-        self.server_view_limits = limits;
-    }
-
-    /// Parses and applies `sv_minViewDist` / `sv_fogDist` from a `CS_SYSTEMINFO` string (#54).
+    /// Parses and applies `sv_minViewDist` / `sv_fogDist` from a `CS_SYSTEMINFO` string.
     pub fn apply_cs_systeminfo(&mut self, systeminfo: &str) {
         let info = InfoString::parse(systeminfo);
         self.server_view_limits = parse_systeminfo_view_limits(&info);
@@ -540,7 +535,7 @@ impl GlobalFogState {
     }
 
     /// Applies `CS_FOGVARS` (`"near far density r g b time"`, `CG_ParseFog`): a far of `0`
-    /// returns to the map fog. Non-finite tokens are sanitized to `0.0` (#361).
+    /// returns to the map fog. Non-finite tokens are sanitized to `0.0`.
     pub fn apply_cs_fogvars(&mut self, configstring: &str) {
         let v: Vec<f32> = configstring
             .split_whitespace()
@@ -562,7 +557,7 @@ impl GlobalFogState {
     }
 
     /// Applies `CS_GLOBALFOGVARS` (`"restore duration [r g b depthForOpaque]"`,
-    /// `CG_ParseGlobalFog`). Non-finite tokens are sanitized to `0.0` (#361).
+    /// `CG_ParseGlobalFog`). Non-finite tokens are sanitized to `0.0`.
     pub fn apply_cs_globalfogvars(&mut self, configstring: &str) {
         let v: Vec<f32> = configstring
             .split_whitespace()
@@ -597,7 +592,7 @@ impl GlobalFogState {
 /// Resolves the map fog and underwater fog of `bsp`.
 ///
 /// Map fog precedence matches stock ET 2.60b / ET:Legacy renderer1 (`tr_bsp.c` `R_LoadFogs`,
-/// `tr_shader.c` `ParseShader`, `tr_shade.c` `RB_FogPass`, `cg_main.c` `CG_ParseFog`, #1):
+/// `tr_shader.c` `ParseShader`, `tr_shade.c` `RB_FogPass`, `cg_main.c` `CG_ParseFog`):
 /// 1. **Worldspawn `_fog` (`LUMP_FOGS` entry with `brushNum == -1` and shader `fogParms`):**
 ///    `R_LoadFogs` sets `tr.world->globalFog`, which q3map2 assigns to world surfaces so
 ///    `RB_FogPass` always projects it via `RB_CalcFogTexCoords` + `tr.fogImage`.
@@ -705,7 +700,7 @@ pub fn refresh_map_fog_system(
     }
     *last_bsp = Some(ptr);
 
-    // The background map load already built the clip map off the main thread (#211).
+    // The background map load already built the clip map off the main thread.
     collision.clip = Some(
         loaded_map
             .clip
@@ -784,7 +779,7 @@ fn transitioned_scene_fog(
 }
 
 /// Cached parsed [`ServerViewLimits`] keyed on the raw `CS_SYSTEMINFO` string so
-/// [`sync_global_fog_system`] never calls `InfoString::parse` every render frame (#104).
+/// [`sync_global_fog_system`] never calls `InfoString::parse` every render frame.
 #[derive(Default)]
 pub struct CachedServerViewLimits {
     last_raw: Option<String>,
@@ -822,8 +817,8 @@ impl CachedServerViewLimits {
 /// Pushes the effective fog into the existing distance-fog pipeline
 /// ([`MapFogSettings`] → `DistanceFog` on cameras).
 ///
-/// `CS_FOGVARS` / `CS_GLOBALFOGVARS` changes fade over their requested time (#279). When an
-/// experimental Visual Lab mood preset (`r_expMoodPreset`, `#315`) is active, non-underwater fog
+/// `CS_FOGVARS` / `CS_GLOBALFOGVARS` changes fade over their requested time. When an
+/// experimental Visual Lab mood preset (`r_expMoodPreset`) is active, non-underwater fog
 /// colour is harmonized via [`super::visual_lab::mood::apply_mood_to_fog_color`] and restored
 /// identically when returning to `"map"` or `VisualPreset::Classic`.
 #[allow(clippy::too_many_arguments)]
@@ -928,129 +923,3 @@ pub fn sync_global_fog_system(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod server_fog_floor_tests {
-    use super::*;
-
-    #[test]
-    fn server_fog_dist_clamps_linear_and_exponential_fog_and_synthesizes_when_absent() {
-        let limits = ServerViewLimits {
-            min_view_dist: Some(8000.0),
-            fog_dist: Some(10_000.0),
-        };
-
-        // Farther linear map fog is clamped down to sv_fogDist.
-        let wide_linear = FogSpec::from_gl(1000.0, 24_000.0, Vec3::splat(0.5), 1.1).unwrap();
-        let clamped = enforce_server_fog_limit(Some(wide_linear), limits).unwrap();
-        assert_eq!(
-            clamped.mode,
-            FogMode::Linear {
-                start: 1000.0,
-                end: 10_000.0,
-            }
-        );
-
-        // Tighter map fog is preserved untouched.
-        let dense_linear = FogSpec::from_gl(0.0, 4000.0, Vec3::splat(0.3), 1.1).unwrap();
-        assert_eq!(
-            enforce_server_fog_limit(Some(dense_linear), limits),
-            Some(dense_linear)
-        );
-
-        // Thinner exponential fog is tightened so 95% opacity hits at sv_fogDist.
-        let thin_exp = FogSpec::from_gl(0.0, 5.0, Vec3::splat(0.6), 0.0001).unwrap();
-        let tightened = enforce_server_fog_limit(Some(thin_exp), limits).unwrap();
-        let expected_density = 20.0_f32.ln() / 10_000.0;
-        assert!(matches!(
-            tightened.mode,
-            FogMode::Exponential { density } if (density - expected_density).abs() < 1e-6
-        ));
-
-        // Fogless map still gets a server-enforced horizon fog opaque at sv_fogDist.
-        let synth = enforce_server_fog_limit(None, limits).unwrap();
-        assert_eq!(synth.color, SERVER_ENFORCED_FOG_DEFAULT_COLOR);
-        assert_eq!(
-            synth.mode,
-            FogMode::Linear {
-                start: 2500.0,
-                end: 10_000.0,
-            }
-        );
-    }
-
-    #[test]
-    fn global_fog_state_applies_and_syncs_systeminfo_fog_floor() {
-        let mut state = GlobalFogState {
-            map: FogSpec::from_gl(0.0, 25_000.0, Vec3::splat(0.7), 1.1),
-            ..Default::default()
-        };
-        state.apply_cs_systeminfo(r"\sv_minViewDist\6000\sv_fogDist\9000");
-        assert_eq!(state.server_view_limits.min_view_dist, Some(6000.0));
-        assert_eq!(state.server_view_limits.fog_dist, Some(9000.0));
-        assert_eq!(
-            state.effective().map(|f| f.mode),
-            Some(FogMode::Linear {
-                start: 0.0,
-                end: 9000.0,
-            })
-        );
-
-        let mut app = App::new();
-        app.init_resource::<Time>()
-            .insert_resource(state)
-            .insert_resource(MapFogSettings { fog: None })
-            .add_systems(Update, sync_global_fog_system);
-        app.update();
-
-        let pushed = app
-            .world()
-            .resource::<MapFogSettings>()
-            .fog
-            .as_ref()
-            .expect("clamped fog pushed");
-        assert!(matches!(
-            pushed.falloff,
-            FogFalloff::Linear { end, .. } if (end - 9000.0).abs() < 1e-3
-        ));
-
-        app.world_mut()
-            .resource_mut::<GlobalFogState>()
-            .clear_server();
-        assert!(
-            app.world()
-                .resource::<GlobalFogState>()
-                .server_view_limits
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn cached_server_view_limits_reuses_parsed_value_until_systeminfo_changes() {
-        let mut cache = CachedServerViewLimits::default();
-        let sysinfo_a = r"\sv_pure\1\sv_minViewDist\5000\sv_fogDist\8000";
-        let sysinfo_b = r"\sv_pure\1\sv_minViewDist\5000\sv_fogDist\12000";
-
-        let first = cache.resolve(sysinfo_a);
-        assert_eq!(first.min_view_dist, Some(5000.0));
-        assert_eq!(first.fog_dist, Some(8000.0));
-        assert_eq!(cache.parse_count, 1);
-
-        // Unchanged CS_SYSTEMINFO hits cache without re-parsing.
-        let second = cache.resolve(sysinfo_a);
-        assert_eq!(second, first);
-        assert_eq!(cache.parse_count, 1);
-
-        // Changed CS_SYSTEMINFO invalidates cache and parses updated limits.
-        let updated = cache.resolve(sysinfo_b);
-        assert_eq!(updated.fog_dist, Some(12_000.0));
-        assert_eq!(cache.parse_count, 2);
-
-        // Disconnecting clears cached state so reconnect parses cleanly.
-        assert!(cache.clear());
-        assert!(!cache.clear());
-        let after_clear = cache.resolve(sysinfo_b);
-        assert_eq!(after_clear, updated);
-        assert_eq!(cache.parse_count, 3);
-    }
-}

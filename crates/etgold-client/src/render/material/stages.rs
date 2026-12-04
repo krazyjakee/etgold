@@ -392,20 +392,20 @@ pub fn stage_texture_frames(stage: &ShaderStage) -> Vec<&str> {
     }
 }
 
-/// Maximum absolute UV scroll speed (`tcMod scroll`) accepted from untrusted shaders (#376).
+/// Maximum absolute UV scroll speed (`tcMod scroll`) accepted from untrusted shaders.
 pub(super) const MAX_TCMOD_SCROLL_RATE: f32 = 256.0;
-/// Maximum absolute UV rotation speed in degrees/sec (`tcMod rotate`, #376).
+/// Maximum absolute UV rotation speed in degrees/sec (`tcMod rotate`).
 pub(super) const MAX_TCMOD_ROTATE_DEG_PER_SEC: f32 = 7200.0;
-/// Maximum absolute UV turbulence amplitude (`tcMod turb`, #376).
+/// Maximum absolute UV turbulence amplitude (`tcMod turb`).
 pub(super) const MAX_TCMOD_TURB_AMP: f32 = 16.0;
-/// Maximum absolute UV turbulence frequency (`tcMod turb`, #376).
+/// Maximum absolute UV turbulence frequency (`tcMod turb`).
 pub(super) const MAX_TCMOD_TURB_FREQ: f32 = 256.0;
-/// Maximum absolute `tcMod stretch` wave frequency (#376).
+/// Maximum absolute `tcMod stretch` wave frequency.
 pub(super) const MAX_TCMOD_WAVE_FREQ: f32 = 256.0;
-/// Maximum `animMap` playback frequency in frames/sec (#376).
+/// Maximum `animMap` playback frequency in frames/sec.
 pub(super) const MAX_ANIM_MAP_FREQ: f32 = 240.0;
 /// Wrap period (seconds) for CPU shader wave clocks (1 hour, preserving sub-ms `f32` precision
-/// on long matches while matching Bevy's `elapsed_secs_wrapped`, #376).
+/// on long matches while matching Bevy's `elapsed_secs_wrapped`).
 const SHADER_CLOCK_WRAP_SECS: f64 = 3600.0;
 
 #[inline]

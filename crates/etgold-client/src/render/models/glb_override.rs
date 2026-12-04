@@ -1,4 +1,4 @@
-//! Optional etgold-only `.glb` visual overrides beside `.md3`/`.mdc` static props (#36).
+//! Optional etgold-only `.glb` visual overrides beside `.md3`/`.mdc` static props.
 //!
 //! When `cl_modelOverrides` is enabled (`1`, default), a sibling `foo.glb` in an active VFS layer
 //! at the same or higher search priority than the resolved `foo.md3`/`foo.mdc` (respecting
@@ -100,7 +100,7 @@ fn glb_primitive_sway_weights(prim: &GlbPrimitive) -> Option<Vec<f32>> {
 
 /// Converts a single id Tech 3 Z-up [`GlbPrimitive`] (already transformed by
 /// [`GlbScene::convert_to_id_tech_axes`]) into a GPU-only (`RENDER_WORLD`) Bevy Y-up [`Mesh`]
-/// with compact `Indices::U16` when `verts <= 65535` and optional MikkTSpace tangents (#122).
+/// with compact `Indices::U16` when `verts <= 65535` and optional MikkTSpace tangents.
 ///
 /// Unlike `.md3`/`.mdc` models (which are clockwise), glTF triangles are already counter-clockwise,
 /// and both `gltf_to_id_tech` and [`et_to_bevy_pos`] have determinant `+1`, so indices are kept in
@@ -152,7 +152,7 @@ pub fn glb_primitive_to_bevy_mesh(prim: &GlbPrimitive) -> Mesh {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum GlbTextureRole {
+pub(crate) enum GlbTextureRole {
     BaseColor,
     MetallicRoughness,
     Normal,
@@ -160,7 +160,7 @@ enum GlbTextureRole {
     Emissive,
 }
 
-fn mime_path_hint(mime_type: &str) -> &'static str {
+pub(crate) fn glb_embedded_mime_hint(mime_type: &str) -> &'static str {
     let lower = mime_type.trim();
     if lower.eq_ignore_ascii_case("image/png") {
         "embedded.png"
@@ -185,7 +185,7 @@ fn decode_glb_texture(
         return cached.clone();
     }
     let image = scene.images.get(tex.image)?;
-    let hint = mime_path_hint(&image.mime_type);
+    let hint = glb_embedded_mime_hint(&image.mime_type);
     let handle = match decode_rgba(&image.bytes, hint) {
         Some(rgba) => {
             let h = match role {
@@ -227,47 +227,19 @@ fn resolve_glb_skin_shader<'a>(
     .find_map(|name| skin.get(name))
 }
 
-fn build_glb_pbr_material(
-    scene: &GlbScene,
+pub(crate) fn build_glb_standard_material(
     mat: &GlbMaterial,
-    decoded: &mut HashMap<(usize, GlbTextureRole), Option<Handle<Image>>>,
-    ctx: &mut Q3ModelAssetCtx<'_>,
-) -> ModelMaterial {
-    let base_color_texture = decode_glb_texture(
-        scene,
-        mat.base_color_texture,
-        GlbTextureRole::BaseColor,
-        decoded,
-        ctx,
-    );
-    let metallic_roughness_texture = decode_glb_texture(
-        scene,
+    mut decode_tex: impl FnMut(Option<GlbTextureRef>, GlbTextureRole) -> Option<Handle<Image>>,
+) -> (StandardMaterial, bool) {
+    let base_color_texture = decode_tex(mat.base_color_texture, GlbTextureRole::BaseColor);
+    let metallic_roughness_texture = decode_tex(
         mat.metallic_roughness_texture,
         GlbTextureRole::MetallicRoughness,
-        decoded,
-        ctx,
     );
-    let normal_map_texture = decode_glb_texture(
-        scene,
-        mat.normal_texture,
-        GlbTextureRole::Normal,
-        decoded,
-        ctx,
-    );
-    let occlusion_texture = decode_glb_texture(
-        scene,
-        mat.occlusion_texture,
-        GlbTextureRole::Occlusion,
-        decoded,
-        ctx,
-    );
-    let emissive_texture = decode_glb_texture(
-        scene,
-        mat.emissive_texture,
-        GlbTextureRole::Emissive,
-        decoded,
-        ctx,
-    );
+    let normal_map_texture = decode_tex(mat.normal_texture, GlbTextureRole::Normal);
+    let occlusion_texture = decode_tex(mat.occlusion_texture, GlbTextureRole::Occlusion);
+    let emissive_texture = decode_tex(mat.emissive_texture, GlbTextureRole::Emissive);
+    let has_normal = normal_map_texture.is_some();
 
     let [r, g, b, a] = mat.base_color_factor;
     let [er, eg, eb] = mat.emissive_factor;
@@ -297,6 +269,18 @@ fn build_glb_pbr_material(
         cull_mode,
         ..default()
     };
+    (std_mat, has_normal)
+}
+
+fn build_glb_pbr_material(
+    scene: &GlbScene,
+    mat: &GlbMaterial,
+    decoded: &mut HashMap<(usize, GlbTextureRole), Option<Handle<Image>>>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> ModelMaterial {
+    let (std_mat, _) = build_glb_standard_material(mat, |tex_ref, role| {
+        decode_glb_texture(scene, tex_ref, role, decoded, ctx)
+    });
     let handle = ctx
         .q3_materials
         .add(plain_q3_material(std_mat, ctx.settings));
@@ -360,14 +344,14 @@ pub fn glb_parts_q3(
     parts
 }
 
-/// Loads a static prop model (`path`) with optional priority-aware `.glb` override (#36) and
+/// Loads a static prop model (`path`) with optional priority-aware `.glb` override and
 /// graceful fallback chain:
 ///
 /// 1. If `model_overrides` is `true` and the model is not a multi-frame animated `.md3`/`.mdc`,
 ///    try a sibling `.glb` at the same or higher VFS search priority (respecting `sv_pure 1`).
 /// 2. If the `.glb` is absent, shadowed by a higher-priority `.md3`/`.mdc`, or fails to parse
 ///    (logged via `tracing::warn!`), fall back to the `.md3`/`.mdc` LOD chain.
-/// 3. If neither succeeds, return `None` so callers draw the "ERROR" marker (#27).
+/// 3. If neither succeeds, return `None` so callers draw the "ERROR" marker.
 pub fn load_static_model_parts(
     path: &str,
     prefetched_md3: Option<Arc<Md3LodSet>>,

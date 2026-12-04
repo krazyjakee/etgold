@@ -572,25 +572,9 @@ fn write_synthetic_paks(dir: &Path, count: usize) {
     }
 }
 
-/// CRC-32 (IEEE) for [`stored_zip`].
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for &b in data {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xEDB8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
-}
-
 /// A one-file uncompressed zip (`.pk3`) archive.
 fn stored_zip(name: &str, data: &[u8]) -> Vec<u8> {
-    let crc = crc32(data);
+    let crc = etgold_vfs::crc32_bytes(data);
     let size = u32::try_from(data.len()).expect("small test file");
     let name_len = u16::try_from(name.len()).expect("short name");
     let mut zip = Vec::new();

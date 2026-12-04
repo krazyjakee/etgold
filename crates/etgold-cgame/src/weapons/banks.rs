@@ -3,9 +3,7 @@
 
 use super::*;
 
-/// `MAX_WEAP_BANKS_MP`.
 pub const MAX_WEAP_BANKS_MP: usize = 10;
-/// `MAX_WEAPS_IN_BANK_MP`.
 pub const MAX_WEAPS_IN_BANK_MP: usize = 18;
 /// `weapBankSwitchOrder`: rifle, pistol, grenade, knife.
 pub const WEAP_BANK_SWITCH_ORDER: [usize; 4] = [3, 2, 4, 1];
@@ -176,7 +174,6 @@ pub(super) fn next_weap_in_bank(bank: usize, cycle: i32) -> i32 {
     bank_slot(bank, next)
 }
 
-/// `getNextWeapInBankBynum`.
 pub(super) fn next_weap_in_bank_bynum(weapon: i32) -> i32 {
     weapon_bank_index(weapon).map_or(weapon, |(b, c)| next_weap_in_bank(b, c as i32))
 }
@@ -200,12 +197,10 @@ pub(super) fn prev_weap_in_bank(bank: usize, cycle: i32) -> i32 {
     bank_slot(bank, cycle as usize)
 }
 
-/// `getPrevWeapInBankBynum`.
 pub(super) fn prev_weap_in_bank_bynum(weapon: i32) -> i32 {
     weapon_bank_index(weapon).map_or(weapon, |(b, c)| prev_weap_in_bank(b, c as i32))
 }
 
-/// `getNextBankWeap`.
 pub(super) fn next_bank_weap(bank: i32, cycle: usize, same_bank_position: bool) -> i32 {
     let bank = (bank + 1).rem_euclid(MAX_WEAP_BANKS_MP as i32) as usize;
     if same_bank_position && bank_slot(bank, cycle) != 0 {
@@ -214,7 +209,6 @@ pub(super) fn next_bank_weap(bank: i32, cycle: usize, same_bank_position: bool) 
     bank_slot(bank, 0)
 }
 
-/// `getPrevBankWeap`.
 pub(super) fn prev_bank_weap(bank: i32, cycle: usize, same_bank_position: bool) -> i32 {
     let mut bank = bank;
     for _ in 0..MAX_WEAP_BANKS_MP {
@@ -234,7 +228,6 @@ pub(super) fn prev_bank_weap(bank: i32, cycle: usize, same_bank_position: bool) 
     0
 }
 
-/// `BG_PlayerMounted`.
 #[must_use]
 pub fn player_mounted(e_flags: i32) -> bool {
     EntityFlags::from_bits_truncate(e_flags as u32)

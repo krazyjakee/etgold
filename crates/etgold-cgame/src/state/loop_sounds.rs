@@ -1,6 +1,11 @@
 //! Entity loop sounds (`CG_EntityEffects` / `CG_AddSoundWeapon` in `cg_ents.c` / `cg_weapons.c`).
 
-use super::*;
+use etgold_physics::weapon::WEAPON_TYPE_RIFLENADE;
+use etgold_physics::{EntityFlags, weapon_has_type};
+
+use crate::bg_public::{ET_FLAMEBARREL, ET_MISSILE, ET_MOVER, ET_RAMJET, ET_SPEAKER};
+use crate::interp::{InterpolatedEntity, SOLID_BMODEL};
+use crate::weapons::{WeaponAssetTable, WeaponId};
 
 /// Loop slot of the listener's underwater ambience (`ENTITYNUM_NONE`: no real entity).
 pub(super) const UNDERWATER_LOOP_ENTITY: i32 = 1023;

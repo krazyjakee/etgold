@@ -79,40 +79,6 @@ pub struct ActiveVote {
     pub local_voted: Option<bool>,
 }
 
-/// `EV_PLAYER_HIT` hit type (`HIT_TEAMSHOT` / `HIT_HEADSHOT` / `HIT_BODYSHOT`, `bg_public.h`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HitKind {
-    /// `HIT_TEAMSHOT = 1`.
-    Team,
-    /// `HIT_HEADSHOT = 2`.
-    Head,
-    /// `HIT_BODYSHOT = 3`.
-    Body,
-}
-
-impl HitKind {
-    /// Decodes the `EV_PLAYER_HIT` `eventParm` (`HIT_NONE` and unknown values = `None`).
-    #[must_use]
-    pub const fn from_event_parm(parm: i32) -> Option<Self> {
-        match parm {
-            1 => Some(Self::Team),
-            2 => Some(Self::Head),
-            3 => Some(Self::Body),
-            _ => None,
-        }
-    }
-}
-
-impl From<etgold_cgame::HitEventKind> for HitKind {
-    fn from(kind: etgold_cgame::HitEventKind) -> Self {
-        match kind {
-            etgold_cgame::HitEventKind::Team => Self::Team,
-            etgold_cgame::HitEventKind::Head => Self::Head,
-            etgold_cgame::HitEventKind::Body => Self::Body,
-        }
-    }
-}
-
 /// Damage taken this frame (`CG_DamageFeedback`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DamageHit {
@@ -140,7 +106,6 @@ pub struct CrosshairTarget {
     pub class: PlayerClass,
     /// Rank (bar insignia for players).
     pub rank: u8,
-    /// Team.
     pub team: Team,
     /// `true` for players (draws class/rank insignia); `false` for map interactives.
     pub is_player: bool,
@@ -221,15 +186,7 @@ pub struct BigPopupRequest {
 }
 
 /// XP gain popup request (`xpgain`, `CG_AddPMItemXP`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct XpGainRequest {
-    /// Skill index (`SK_*`).
-    pub skill: i32,
-    /// XP delta.
-    pub points: f32,
-    /// Reason text.
-    pub reason: String,
-}
+pub type XpGainRequest = etgold_cgame::CGameXpGain;
 
 /// Live gameplay feedback for the HUD timers, crosshair, popups and hit / damage feedback,
 /// filled by the bridge. Queues are drained by the UI modules.
@@ -282,7 +239,7 @@ pub struct HudFeedback {
     /// Pending XP gains.
     pub xp_gains: Vec<XpGainRequest>,
     /// Pending `EV_PLAYER_HIT` feedback for the local player.
-    pub hits: Vec<HitKind>,
+    pub hits: Vec<etgold_cgame::HitEventKind>,
     /// Pending damage taken.
     pub damage: Vec<DamageHit>,
     /// Cached `(snap.server_time, supply)` scanned from `ET_GAMEMANAGER` while holding landmines,

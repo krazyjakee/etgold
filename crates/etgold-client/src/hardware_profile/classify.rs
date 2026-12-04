@@ -15,7 +15,7 @@ pub enum HardwareTier {
     Mid,
     /// 2012 minimum-spec reference class (Kepler GeForce 600 / GTX 650, GCN 1.0 Radeon HD 7000 /
     /// HD 7750, Intel Haswell iGPU) and other entry-level/integrated GPUs or constrained hosts:
-    /// lightweight settings sized for 1 GB VRAM and 2C/4T CPUs (`#48`).
+    /// lightweight settings sized for 1 GB VRAM and 2C/4T CPUs.
     Low,
     /// CPU software rasterizer or virtualized GPU: `Classic` SDR fast path.
     Software,
@@ -23,7 +23,7 @@ pub enum HardwareTier {
 
 impl HardwareTier {
     /// Hard total VRAM ceiling (MiB) for the 2012 reference `Low` tier (GTX 650 1 GB /
-    /// HD 7750 1 GB; plan §6.1, #54).
+    /// HD 7750 1 GB).
     pub const LOW_MAX_TOTAL_VRAM_MB: u32 = 1024;
 
     /// Human-readable display label.
@@ -37,12 +37,12 @@ impl HardwareTier {
         }
     }
 
-    /// Automatic HD texture streaming VRAM budget in MiB for this hardware tier (`#18`).
+    /// Automatic HD texture streaming VRAM budget in MiB for this hardware tier.
     ///
     /// On [`Self::Low`], this `256 MiB` slice combines with
     /// [`Self::terrain_streaming_vram_budget_mb`] (`192 MiB`) and
     /// [`Self::fixed_gpu_overhead_reserve_mb`] (`384 MiB`) to stay strictly within the 1 GB
-    /// ([`Self::LOW_MAX_TOTAL_VRAM_MB`]) VRAM cap (#54).
+    /// ([`Self::LOW_MAX_TOTAL_VRAM_MB`]) VRAM cap.
     #[must_use]
     pub const fn auto_texture_vram_budget_mb(self) -> u32 {
         match self {
@@ -53,7 +53,7 @@ impl HardwareTier {
     }
 
     /// Dedicated GPU memory slice (MiB) for streamed ETGold World (`.egw`) CDLOD terrain tiles,
-    /// splat masks, and HLOD/impostor buffers (#54).
+    /// splat masks, and HLOD/impostor buffers.
     #[must_use]
     pub const fn terrain_streaming_vram_budget_mb(self) -> u32 {
         match self {
@@ -65,7 +65,7 @@ impl HardwareTier {
     }
 
     /// Reserved GPU memory headroom (MiB) for swapchain targets, depth/shadow maps, shaders, and
-    /// static world/character meshes (#54).
+    /// static world/character meshes.
     #[must_use]
     pub const fn fixed_gpu_overhead_reserve_mb(self) -> u32 {
         match self {
@@ -77,7 +77,7 @@ impl HardwareTier {
     }
 
     /// Total GPU VRAM budget cap (MiB) across textures, streamed terrain, and fixed render
-    /// targets/meshes (`<= 1024 MiB` on [`Self::Low`], plan §6.1 / #54).
+    /// targets/meshes (`<= 1024 MiB` on [`Self::Low`]).
     #[must_use]
     pub const fn total_vram_budget_mb(self) -> u32 {
         match self {
@@ -88,7 +88,7 @@ impl HardwareTier {
         }
     }
 
-    /// Per-tier ETGold World (`.egw`) CDLOD, HLOD cluster, and impostor render budget (#54).
+    /// Per-tier ETGold World (`.egw`) CDLOD, HLOD cluster, and impostor render budget.
     #[must_use]
     pub const fn egw_render_budget(self) -> EgwRenderBudget {
         EgwRenderBudget::for_tier(self)
@@ -116,11 +116,11 @@ pub struct HardwareRecommendation {
     pub particle_quality: i32,
     /// Recommended `r_scale` (`0.2..=4.0`).
     pub render_scale: f32,
-    /// Recommended `r_textureStreaming` (`#18`).
+    /// Recommended `r_textureStreaming`.
     pub texture_streaming: bool,
-    /// Recommended `r_textureVramBudgetMb` (`0` = Auto from tier, or explicit MiB, `#18`).
+    /// Recommended `r_textureVramBudgetMb` (`0` = Auto from tier, or explicit MiB).
     pub texture_vram_budget_mb: u32,
-    /// Recommended graduated `ET Gold` enhancements (`#13`).
+    /// Recommended graduated `ET Gold` enhancements.
     pub graduated: GraduatedEnhancements,
     /// Concise human-readable rationale for the classification.
     pub reason: String,

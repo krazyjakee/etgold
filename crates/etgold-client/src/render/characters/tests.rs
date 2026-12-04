@@ -478,7 +478,7 @@ fn smooth_character_budget_caps_near_field_count_and_keeps_far_and_classic_quant
     // Reverse order to prove sorting picks the closest, not the first.
     candidates.reverse();
     let mut selected = Vec::new();
-    select_smooth_near_field(
+    select_nearest_entities(
         &mut candidates,
         SMOOTH_ANIM_MAX_DIST,
         MAX_SMOOTH_ANIM_CHARACTERS,
@@ -802,7 +802,7 @@ fn body_template_cache_reuses_skinned_meshes_and_clears_on_reset() {
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(first.surfaces.len(), 1);
     // Compact CPU-skinned fallback template uses Indices::U16 and drops constant-white
-    // ATTRIBUTE_COLOR + stale frame-0 ATTRIBUTE_TANGENT (#91, #121).
+    // ATTRIBUTE_COLOR + stale frame-0 ATTRIBUTE_TANGENT.
     let cpu_mesh = &first.surfaces[0].1;
     assert!(matches!(
         cpu_mesh.indices(),

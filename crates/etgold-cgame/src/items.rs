@@ -5,16 +5,13 @@
 
 use crate::weapons::WeaponId;
 
-/// `itemType_t`.
+/// C `itemType_t` item category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemType {
-    /// `IT_BAD`.
     Bad,
     /// `IT_WEAPON` (dropped weapons, ammo / health packs thrown by Field Ops / Medics).
     Weapon,
-    /// `IT_AMMO`.
     Ammo,
-    /// `IT_HEALTH`.
     Health,
     /// `IT_TEAM` (objectives / flags).
     Team,
@@ -22,9 +19,7 @@ pub enum ItemType {
     Treasure,
 }
 
-/// `PW_REDFLAG`.
 pub const PW_REDFLAG: i32 = 5;
-/// `PW_BLUEFLAG`.
 pub const PW_BLUEFLAG: i32 = 6;
 
 /// One `gitem_t`.
@@ -36,11 +31,8 @@ pub struct ItemDef {
     pub pickup_sound: &'static str,
     /// `world_model[MAX_ITEM_MODELS]` (empty = none).
     pub world_model: [&'static str; 3],
-    /// `giType`.
     pub item_type: ItemType,
-    /// `giWeapon`.
     pub weapon: WeaponId,
-    /// `giPowerUp`.
     pub powerup: i32,
 }
 
@@ -71,7 +63,6 @@ const fn item(
     }
 }
 
-/// `ITEM_MAX_ITEMS`.
 pub const ITEM_MAX_ITEMS: usize = 81;
 
 /// `bg_itemlist`, indexed by `itemType_t` / `ET_ITEM` `modelindex`.
