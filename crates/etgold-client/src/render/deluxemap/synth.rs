@@ -2,8 +2,10 @@
 //! light direction, triangle rasterization into lightmap atlas tiles and gutter dilation.
 
 use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use bevy::tasks::ComputeTaskPool;
+use bevy::tasks::AsyncComputeTaskPool;
 use etgold_bsp::{BspEntity, BspFace, BspMap, FaceType};
 use etgold_physics::{ClipMap, MASK_OPAQUE, SURF_SKY};
 use etgold_shader::{ShaderDef, ShaderLibrary, SunLightDef};
@@ -584,7 +586,7 @@ fn dilate_page_tile_gutters(
 /// Runs deterministically in 3 bounded passes:
 /// 1. Rasterize lightmapped faces (planar, mesh, curved patches) into per-page G-buffers.
 /// 2. Shade every covered texel via sun visibility, bounded point light LOS, and lightgrid fallback
-///    (parallelized across Bevy's [`ComputeTaskPool`] when available).
+///    (parallelized across bounded off-ECS load worker threads so `ComputeTaskPool` stays free).
 /// 3. Dilate UV island gutters strictly within each [`LightmapTile`] rect.
 #[must_use]
 pub fn synthesize_deluxemap_pages(
@@ -758,20 +760,47 @@ pub fn synthesize_deluxemap_pages(
             }
         };
 
-        if let Some(pool) = ComputeTaskPool::try_get()
-            && pool.thread_num() > 1
-            && total >= 256
-        {
-            let workers = pool.thread_num().max(1);
-            let texels_per_chunk = total.div_ceil(workers).max(64);
-            let bytes_per_chunk = texels_per_chunk * 4;
+        let workers = deluxemap_worker_threads();
+        if workers > 1 && total >= 256 {
+            // Dynamic work-stealing across small texel bands avoids straggler tails when one
+            // atlas region has dense ClipMap raycasts, without touching `ComputeTaskPool` (#109).
+            const TEXELS_PER_CHUNK: usize = 256;
+            let bytes_per_chunk = TEXELS_PER_CHUNK * 4;
+            let chunks: Vec<Mutex<Option<(usize, &mut [u8])>>> = pixels
+                .chunks_mut(bytes_per_chunk)
+                .enumerate()
+                .map(|(chunk_idx, slice)| Mutex::new(Some((chunk_idx * TEXELS_PER_CHUNK, slice))))
+                .collect();
+            let chunk_count = chunks.len();
+            let next_chunk = AtomicUsize::new(0);
+            let active_workers = workers.min(chunk_count);
             let shade_slice = &shade_slice;
-            pool.scope(|scope| {
-                for (chunk_idx, pixel_chunk) in pixels.chunks_mut(bytes_per_chunk).enumerate() {
-                    let start_texel = chunk_idx * texels_per_chunk;
-                    scope.spawn(async move {
+            let run_worker = || {
+                loop {
+                    let idx = next_chunk.fetch_add(1, Ordering::Relaxed);
+                    if idx >= chunk_count {
+                        break;
+                    }
+                    let slot = chunks[idx]
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    if let Some((start_texel, pixel_chunk)) = slot {
                         shade_slice(start_texel, pixel_chunk);
-                    });
+                    }
+                }
+            };
+            let run_worker_ref = &run_worker;
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(active_workers.saturating_sub(1));
+                for _ in 1..active_workers {
+                    handles.push(scope.spawn(run_worker_ref));
+                }
+                run_worker_ref();
+                for handle in handles {
+                    if let Err(payload) = handle.join() {
+                        std::panic::resume_unwind(payload);
+                    }
                 }
             });
         } else {
@@ -794,4 +823,22 @@ pub fn synthesize_deluxemap_pages(
     }
 
     pages_out
+}
+
+/// Worker count for load-time deluxemap shading, leaving `ComputeTaskPool` free for ECS (#109).
+fn deluxemap_worker_threads() -> usize {
+    const MAX_WORKERS: usize = 16;
+    if let Some(pool) = AsyncComputeTaskPool::try_get() {
+        return pool.thread_num().clamp(1, MAX_WORKERS);
+    }
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    if cores <= 1 {
+        1
+    } else {
+        let compute = (cores / 2).clamp(1, 4);
+        cores
+            .saturating_sub(compute)
+            .saturating_sub(1)
+            .clamp(2, MAX_WORKERS)
+    }
 }
