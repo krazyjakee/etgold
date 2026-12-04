@@ -688,7 +688,7 @@ fn parse_objective(ent: &HashMap<String, String>) -> Option<ObjectiveDef> {
     let radius = ent
         .get("radius")
         .and_then(|s| s.trim().parse::<f32>().ok())
-        .filter(|r| r.is_finite() && *r >= 16.0 && *r <= 4096.0)
+        .filter(|r| r.is_finite() && (16.0..=4096.0).contains(r))
         .unwrap_or(DEFAULT_OBJECTIVE_RADIUS);
     let build_time_ms = ent
         .get("build_time_ms")
@@ -741,7 +741,7 @@ fn parse_cabinet(ent: &HashMap<String, String>, health: bool) -> Option<Cabinet>
     let radius = ent
         .get("radius")
         .and_then(|s| s.trim().parse::<f32>().ok())
-        .filter(|r| r.is_finite() && *r >= 8.0 && *r <= 2048.0)
+        .filter(|r| r.is_finite() && (8.0..=2048.0).contains(r))
         .unwrap_or(DEFAULT_CABINET_RADIUS);
     let team = match ent.get("team").map(|s| s.trim()) {
         None | Some("") => None,
@@ -1345,7 +1345,7 @@ mod tests {
   "origin" "100 0 0" "angle" "90" "kind" "destructible" "team" "owner" "region_id" "radar"
   "effect" "radar_intel" "solid_boxes" "-10 -20 0 10 20 64" "model_built" "models/a.glb" }
 { "classname" "egw_objective" "objective_id" "cp" "kind" "constructible" "team" "allies"
-  "origin" "0 0 0" "effect" "command_post" "region_id" "mill" "build_time_ms" "1000" }
+  "origin" "1000 0 0" "effect" "command_post" "region_id" "mill" "build_time_ms" "1000" }
 { "classname" "misc_cabinet_health" "origin" "0 0 0" }
 "#;
 
@@ -1374,10 +1374,10 @@ mod tests {
         assert!(m.is_operational("cp"));
         assert_eq!(m.command_post_gates(), vec![("mill".to_owned(), false)]);
         assert_eq!(
-            m.apply_blast(Vec3::ZERO, EntityTeam::Axis, true),
+            m.apply_blast(Vec3::new(1000.0, 0.0, 0.0), EntityTeam::Axis, true),
             Vec::<usize>::new()
         );
-        assert_eq!(m.apply_blast(Vec3::ZERO, EntityTeam::Axis, false), vec![1]);
+        assert_eq!(m.apply_blast(Vec3::new(1000.0, 0.0, 0.0), EntityTeam::Axis, false), vec![1]);
         assert!(!m.is_operational("cp"));
     }
 }

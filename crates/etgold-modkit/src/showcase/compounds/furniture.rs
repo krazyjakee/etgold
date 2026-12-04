@@ -1074,7 +1074,8 @@ pub(in crate::showcase) fn furnish_interiors(
                 .map(|(_, bytes)| analyze(bytes))
                 .unwrap_or_default()
         });
-        let mut rng = SplitMix64::new(0xf0_7a1e ^ (pi as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut rng =
+            SplitMix64::new(0x00f0_7a1e ^ (pi as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         for room in rooms.iter() {
             for placed in furnish_room(plot.kind, room, &mut rng) {
                 out.push(world_instance(plot, &placed));

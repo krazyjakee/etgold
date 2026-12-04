@@ -805,6 +805,7 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
 const HEDGEROW: Option<(PropKind, PropKind)> = Some((PropKind::Hedgerow, PropKind::HedgerowGap));
 
 /// Generic prop at `p` (yaw in degrees), grounded at the lowest sample under radius `r`.
+#[allow(clippy::too_many_arguments)]
 fn prop_at(
     ctx: &Ctx<'_>,
     kind: PropKind,
@@ -893,7 +894,7 @@ fn push_fieldcraft(ctx: &Ctx<'_>, out: &mut Vec<Scattered>) {
     for &(p, h) in &plan.skirt_bushes {
         if ctx.clear(p, 40.0, 40.0, 0.82) {
             let s = 0.9 + 0.5 * unit(hash_u32(h ^ 0x6060));
-            let kind = if h % 4 == 0 {
+            let kind = if h.is_multiple_of(4) {
                 PropKind::BushLow
             } else {
                 PropKind::BushRound
@@ -959,7 +960,7 @@ fn push_fieldcraft(ctx: &Ctx<'_>, out: &mut Vec<Scattered>) {
             FeatureKind::Haystacks => {
                 let n = 2;
                 for k in 0..n {
-                    let hk = hash_u32(h ^ (k as u32 + 3) * 0x27d4_eb2d);
+                    let hk = hash_u32(h ^ (k as u32 + 3).wrapping_mul(0x27d4_eb2d));
                     let q = f.p
                         + along * ((k as f32 - (n - 1) as f32 * 0.5) * 250.0)
                         + across * ((unit(hk) - 0.5) * 80.0);
@@ -978,9 +979,9 @@ fn push_fieldcraft(ctx: &Ctx<'_>, out: &mut Vec<Scattered>) {
                 }
             }
             FeatureKind::RuinedWall => {
-                let n = 1 + i32::from(h % 5 == 0);
+                let n = 1 + i32::from(h.is_multiple_of(5));
                 for k in 0..n {
-                    let hk = hash_u32(h ^ (k as u32 + 9) * 0x1656_67b1);
+                    let hk = hash_u32(h ^ (k as u32 + 9).wrapping_mul(0x1656_67b1));
                     let skew = (unit(hk) - 0.5) * 0.5;
                     let d = (along * skew.cos() + across * skew.sin()).normalize_or_zero();
                     let q = f.p + along * (k as f32 * 250.0);

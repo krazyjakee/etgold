@@ -1478,7 +1478,11 @@ mod tests {
         );
 
         // Stock pak0 set dressing is referenced, never bundled (#138).
-        let stock_paths: HashSet<&str> = stock::MODELS.iter().map(|m| m.path).collect();
+        let stock_paths: HashSet<&str> = stock::MODELS
+            .iter()
+            .chain(stock::COMPOUND_MODELS.iter())
+            .map(|m| m.path)
+            .collect();
         for m in stock::MODELS {
             if m.path != stock::RADAR_TOP.path {
                 assert!(
@@ -1503,14 +1507,14 @@ mod tests {
             surfaces.faces.len()
         );
 
-        // Bundled GLBs: 4 vehicle + 39 authored props (LOD0) + 39 LOD1; sandbag walls use the
-        // stock model.
+        // Bundled GLBs: 4 vehicle + 2 light_car + 49 authored props (LOD0 + LOD1) + 18 compound
+        // generated + 2 Millford bridge spans; sandbag walls use the stock model.
         let glbs: Vec<_> = compiled
             .extra_files
             .iter()
             .filter(|(p, _)| p.ends_with(".glb"))
             .collect();
-        assert_eq!(glbs.len(), 4 + 39 + 39);
+        assert_eq!(glbs.len(), 4 + 2 + 49 * 2 + 18 + 2);
         for (path, bytes) in glbs {
             let scene = GlbScene::from_bytes(bytes, &GlbLimits::runtime_prop())
                 .unwrap_or_else(|e| panic!("invalid bundled GLB {path}: {e}"));
@@ -1553,7 +1557,8 @@ mod tests {
         }
         for mat in &compiled.manifest.materials {
             assert!(
-                mat.fallback_path.starts_with("textures/temperate_sd/"),
+                mat.fallback_path.starts_with("textures/temperate_sd/")
+                    || mat.fallback_path.starts_with("models/mapobjects/rocks_sd/"),
                 "{}",
                 mat.fallback_path
             );

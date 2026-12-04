@@ -297,14 +297,14 @@ impl NativeVehicleGameHost {
         let origin = p.pm_ps.origin;
         let weapon = p.wire_ps.weapon;
         let objectives = &self.objectives;
-        if p.player_class == PC_ENGINEER && weapon == WP_PLIERS {
-            if let Some(i) =
+        if p.player_class == PC_ENGINEER
+            && weapon == WP_PLIERS
+            && let Some(i) =
                 objectives.nearest_in_reach(origin, |i| objectives.can_build(i, p.team))
-            {
-                let progress = objectives.objectives()[i].progress;
-                let val = (progress * 255.0).round().clamp(1.0, 255.0) as i32;
-                return Some((HINT_CONSTRUCTIBLE, val));
-            }
+        {
+            let progress = objectives.objectives()[i].progress;
+            let val = (progress * 255.0).round().clamp(1.0, 255.0) as i32;
+            return Some((HINT_CONSTRUCTIBLE, val));
         }
         let satchel = weapon == WP_SATCHEL;
         if (weapon == WP_DYNAMITE || satchel)
