@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use etgold_net::{EntityState, PlayerState, angle2short, player_configstring_index, short2angle};
+use etgold_net::{
+    EntityState, PlayerState, TrajectoryType, angle2short, player_configstring_index, short2angle,
+};
 use etgold_physics::{
     Buttons, CONTENTS_BODY, CONTENTS_SOLID, CROUCH_MAXS, CROUCH_MINS, CROUCH_VIEWHEIGHT,
     CollisionWorldPmoveAdapter, ENTITYNUM_NONE, LinkedEntity, PERS_TEAM, PmoveConfig, PmoveInput,
@@ -299,8 +301,13 @@ impl BuiltinClassicGameHost {
             solid: encode_player_solid(player.pm_ps.view_height),
             ..Default::default()
         };
+        // `BG_PlayerStateToEntityState`: interpolated players (trDelta = velocity).
+        es.pos.tr_type = TrajectoryType::Interpolate;
+        es.pos.tr_type_raw = TrajectoryType::Interpolate.as_i32();
         es.pos.tr_base = player.wire_ps.origin;
         es.pos.tr_delta = player.wire_ps.velocity;
+        es.apos.tr_type = TrajectoryType::Interpolate;
+        es.apos.tr_type_raw = TrajectoryType::Interpolate.as_i32();
         es.apos.tr_base = player.wire_ps.viewangles;
         es
     }

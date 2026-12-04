@@ -6,7 +6,7 @@ mod weapons;
 use std::collections::HashMap;
 
 use etgold_net::{
-    EF_VEHICLE_SEATED, EntityState, PlayerVehicleSeat, WIRE_MAX_VEHICLE_SEATS,
+    EF_VEHICLE_SEATED, EntityState, PlayerVehicleSeat, TrajectoryType, WIRE_MAX_VEHICLE_SEATS,
     encode_entity_vehicle_seat,
 };
 use etgold_physics::bg_classes;
@@ -514,8 +514,15 @@ impl NativeVehicleGameHost {
             solid: encode_box_solid(STAND_MINS, STAND_MAXS),
             ..Default::default()
         };
+        // `BG_PlayerStateToEntityState`: players are `TR_INTERPOLATE` (trDelta = velocity) so
+        // clients lerp them between snapshots and read their velocity for locomotion animation;
+        // left `TR_STATIONARY`, every remote player popped snapshot-to-snapshot and idled.
+        es.pos.tr_type = TrajectoryType::Interpolate;
+        es.pos.tr_type_raw = TrajectoryType::Interpolate.as_i32();
         es.pos.tr_base = player.wire_ps.origin;
         es.pos.tr_delta = player.wire_ps.velocity;
+        es.apos.tr_type = TrajectoryType::Interpolate;
+        es.apos.tr_type_raw = TrajectoryType::Interpolate.as_i32();
         es.apos.tr_base = player.wire_ps.viewangles;
         es.weapon = player.pm_ps.weapon;
         es.e_flags = player.wire_ps.e_flags & !EF_VEHICLE_SEATED;
