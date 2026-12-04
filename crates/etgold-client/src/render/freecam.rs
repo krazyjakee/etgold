@@ -134,6 +134,13 @@ pub fn spawn_freecam_camera(
         }),
         transform,
         controller,
+        // Visibility-range (dithered LOD) culling for directional shadow cascades measures
+        // distance from the shadow LOD origin. Bevy falls back to an arbitrary window camera
+        // (UI / sky-portal / blit cameras sit far from the player), so the GPU culling pass
+        // dropped every LOD0 mesh from the sun's cascades while the CPU pass (which uses this
+        // camera) had already rejected LOD1. `.egw` buildings then cast no sun shadows and lit
+        // their own interiors. Pin the origin to the gameplay view.
+        bevy::camera::ShadowLodOrigin,
     ));
     apply_preset_to_camera(&mut entity_commands, &profile);
     // Reserve the grading slot up front (neutral until `apply_render_settings_system` writes
