@@ -476,8 +476,8 @@ fn lit_viewmodel_materials_are_lightgrid_only_and_keep_their_textures() {
             Vec4::new(0.3, 0.3, 0.3, 1.0)
         );
         assert_eq!(
-            Q3EnhancedKey::from(&mat.extension),
-            Q3EnhancedKey::default()
+            Q3EnhancedKey::from(&mat.extension).bits & !Q3EnhancedKey::MULTI_LAYER,
+            0
         );
     }
     // The scripted gun keeps its composited texture stage.

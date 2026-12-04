@@ -500,15 +500,17 @@ impl Q3EnhancedUniform {
     }
 }
 
-/// Compact pipeline specialization key of [`Q3EnhancedExtension`] (#203).
+/// Compact pipeline specialization key of [`Q3EnhancedExtension`] (#203, #117).
 ///
-/// Specialization key of [`Q3EnhancedExtension`], carrying only true pipeline-state differences
-/// (`depthWrite` / `depthFunc`, `nodraw`) and `Q3_DISTANCE_CULL` (for non-`Mask` surfaces using
-/// `distanceCull`, keeping plain opaque walls `discard`-free for hardware Early-Z).
+/// Carries true pipeline-state differences (`depthWrite` / `depthFunc`, `nodraw`, `polygonOffset`)
+/// plus five high-impact shader-def gates (`Q3_DISTANCE_CULL`, `Q3_WATER`, `Q3_MULTI_LAYER`,
+/// `Q3_POM`, `Q3_FOG_VOLUMES`) that strip large cold paths (~850 lines of water SSR/waves/foam,
+/// 3-layer compositing live across PBR lighting, POM raymarching, and 8-volume brush fog) from
+/// plain opaque single-stage walls, characters, and viewmodels to cut VGPR pressure and improve
+/// GPU wavefront occupancy.
 ///
-/// All other Q3 / Visual Lab features are evaluated under uniform control flow (`var<uniform> q3`)
-/// in `q3_enhanced.wgsl` so map opening compiles a handful of shared pipelines instead of dozens
-/// of serial shader permutations.
+/// All other Q3 / Visual Lab features stay under uniform control flow (`var<uniform> q3`) in
+/// `q3_enhanced.wgsl` so map opening keeps a compact pipeline set.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Q3EnhancedKey {
     /// `Q3EnhancedKey::*` bits.
@@ -519,6 +521,18 @@ impl Q3EnhancedKey {
     /// `distanceCull` foliage fade on a non-`Mask` surface: the only Q3-specific `discard`
     /// (`Q3_DISTANCE_CULL`). `AlphaMode::Mask` surfaces already have `MAY_DISCARD` and reuse it.
     pub const DISTANCE_CULL: u32 = 1 << 0;
+    /// Reflective animated water ([`Q3_FLAG_IS_WATER`]): enables wave, shore, foam, refraction,
+    /// and SSR paths (`Q3_WATER`).
+    pub const WATER: u32 = 1 << 1;
+    /// Multi-stage compositing (`light_params.y > 0.5`): enables extra stage sampling,
+    /// gamma-space compositing, and post-light blends (`Q3_MULTI_LAYER`).
+    pub const MULTI_LAYER: u32 = 1 << 2;
+    /// Parallax Occlusion Mapping ([`Q3_EXP_POM`]): enables height-map raymarch UV offset
+    /// (`Q3_POM`).
+    pub const POM: u32 = 1 << 3;
+    /// Localized BSP brush fog volumes ([`Q3_FLAG_FOG_PASS`] with `fog_info.x > 0`): enables
+    /// `q3_brush_fog` volume projection (`Q3_FOG_VOLUMES`).
+    pub const FOG_VOLUMES: u32 = 1 << 4;
     /// Pipeline state (no shader def): force depth writes on a translucent surface.
     pub const DEPTH_WRITE_ON: u32 = 1 << 8;
     /// Pipeline state (no shader def): disable depth writes on an opaque surface.
@@ -531,7 +545,13 @@ impl Q3EnhancedKey {
     pub const POLYGON_OFFSET: u32 = 1 << 14;
 
     /// `(bit, shader def)` table consumed by [`Self::shader_defs`].
-    pub const SHADER_DEFS: [(u32, &'static str); 1] = [(Self::DISTANCE_CULL, "Q3_DISTANCE_CULL")];
+    pub const SHADER_DEFS: [(u32, &'static str); 5] = [
+        (Self::DISTANCE_CULL, "Q3_DISTANCE_CULL"),
+        (Self::WATER, "Q3_WATER"),
+        (Self::MULTI_LAYER, "Q3_MULTI_LAYER"),
+        (Self::POM, "Q3_POM"),
+        (Self::FOG_VOLUMES, "Q3_FOG_VOLUMES"),
+    ];
 
     /// Derives the key from a material uniform.
     #[must_use]
@@ -542,6 +562,18 @@ impl Q3EnhancedKey {
         // materials need an extra `Q3_DISTANCE_CULL` permutation.
         if (p.flags & Q3_FLAG_DISTANCE_CULL) != 0 && (p.flags & Q3_FLAG_ALPHA_MASK) == 0 {
             bits |= Self::DISTANCE_CULL;
+        }
+        if (p.flags & Q3_FLAG_IS_WATER) != 0 {
+            bits |= Self::WATER;
+        }
+        if p.light_params.y > 0.5 {
+            bits |= Self::MULTI_LAYER;
+        }
+        if (p.exp_info.x & Q3_EXP_POM) != 0 {
+            bits |= Self::POM;
+        }
+        if (p.flags & Q3_FLAG_FOG_PASS) != 0 && p.fog_info.x > 0 {
+            bits |= Self::FOG_VOLUMES;
         }
         if (p.flags & Q3_FLAG_DEPTH_WRITE_ON) != 0 {
             bits |= Self::DEPTH_WRITE_ON;
@@ -769,10 +801,27 @@ impl MaterialExtension for Q3EnhancedExtension {
             }
             // Emit `Q3_DISTANCE_CULL` on both main/deferred and camera prepass pipelines when
             // `MAY_DISCARD` is not already present (`@if(Q3_DISTANCE_CULL || MAY_DISCARD)`).
-            if !is_shadow_pass && !has_def(&fragment.shader_defs, "MAY_DISCARD") {
-                fragment
-                    .shader_defs
-                    .extend(key.shader_defs().map(Into::into));
+            let may_discard = has_def(&fragment.shader_defs, "MAY_DISCARD");
+            if !is_shadow_pass && !may_discard && key.contains(Q3EnhancedKey::DISTANCE_CULL) {
+                fragment.shader_defs.push("Q3_DISTANCE_CULL".into());
+            }
+            // Feature-gate shader defs (`Q3_WATER`, `Q3_MULTI_LAYER`, `Q3_POM`, `Q3_FOG_VOLUMES`)
+            // apply only to `q3_enhanced.wgsl` (forward / deferred main passes), never to the
+            // minimal `q3_prepass.wgsl` module.
+            if main_pass && fragment.shader == Q3_ENHANCED_SHADER_HANDLE {
+                let is_deferred_prepass = has_def(&fragment.shader_defs, "PREPASS_PIPELINE");
+                for (bit, def) in Q3EnhancedKey::SHADER_DEFS {
+                    if bit == Q3EnhancedKey::DISTANCE_CULL || !key.contains(bit) {
+                        continue;
+                    }
+                    if bit == Q3EnhancedKey::POM && !has_tangents {
+                        continue;
+                    }
+                    if bit == Q3EnhancedKey::FOG_VOLUMES && is_deferred_prepass {
+                        continue;
+                    }
+                    fragment.shader_defs.push(def.into());
+                }
             }
         }
         // Stage `depthWrite` / `depthFunc` (#278, #345): main / deferred passes apply the full

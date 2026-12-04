@@ -976,14 +976,22 @@ fn specialization_key_selects_lean_permutations() {
     assert_eq!(key, Q3EnhancedKey::default());
     assert_eq!(key.shader_defs().count(), 0);
 
-    // Multi-stage terrain, Classic gamma/SDR grading, water, tcMod, GPU waves and Visual Lab
-    // all branch uniformly on `q3` so they share the default pipeline key without triggering
-    // extra shader compilations on map open.
+    // Multi-stage terrain specializes `Q3_MULTI_LAYER`, while Classic gamma/SDR grading, tcMod,
+    // GPU waves, and non-POM Visual Lab flags stay under uniform control flow on `q3`.
     let lib = library(TERRAIN_SCRIPT);
     let terrain = lib.get("textures/mp_siwa/lmterrain_0to1").expect("terrain");
     let terrain_mat = build_test_material(terrain, true, &enhanced);
     assert!(terrain_mat.extension.params.light_params.y > 0.5);
-    assert_eq!(key_of(&terrain_mat), Q3EnhancedKey::default());
+    assert_eq!(
+        key_of(&terrain_mat),
+        Q3EnhancedKey {
+            bits: Q3EnhancedKey::MULTI_LAYER,
+        }
+    );
+    assert_eq!(
+        key_of(&terrain_mat).shader_defs().collect::<Vec<_>>(),
+        ["Q3_MULTI_LAYER"]
+    );
 
     let classic_wall = build_test_material(&wall, true, &classic);
     assert_ne!(
@@ -1044,18 +1052,36 @@ fn specialization_key_selects_lean_permutations() {
     assert!(key.contains(Q3EnhancedKey::DISTANCE_CULL));
     assert_eq!(key.shader_defs().collect::<Vec<_>>(), ["Q3_DISTANCE_CULL"]);
 
-    // Water: uniform flags set, shared pipeline key.
+    // Water specializes `Q3_WATER` so opaque walls never compile the water SSR/wave/foam path.
     let pool = fences.get("textures/test/pool").expect("pool");
     let pool_mat = build_test_material(pool, false, &enhanced);
     assert_ne!(pool_mat.extension.params.flags & Q3_FLAG_IS_WATER, 0);
     assert_ne!(pool_mat.extension.params.flags & Q3_FLAG_HAS_TC_MOD, 0);
     assert_ne!(pool_mat.extension.params.wave_funcs, UVec4::ZERO);
-    assert_eq!(key_of(&pool_mat), Q3EnhancedKey::default());
+    assert_eq!(
+        key_of(&pool_mat),
+        Q3EnhancedKey {
+            bits: Q3EnhancedKey::WATER,
+        }
+    );
+    assert_eq!(
+        key_of(&pool_mat).shader_defs().collect::<Vec<_>>(),
+        ["Q3_WATER"]
+    );
 
-    // Visual Lab flags stay in the uniform without splitting pipelines.
+    // Non-specialized Visual Lab flags stay in the uniform without splitting pipelines, while
+    // POM specializes `Q3_POM`.
     let mut lab = build_test_material(&wall, true, &enhanced);
     lab.extension.params.exp_info.x = Q3_EXP_MICRO_DETAIL;
     assert_eq!(key_of(&lab), Q3EnhancedKey::default());
+    lab.extension.params.exp_info.x |= Q3_EXP_POM;
+    assert_eq!(
+        key_of(&lab),
+        Q3EnhancedKey {
+            bits: Q3EnhancedKey::POM,
+        }
+    );
+    assert_eq!(key_of(&lab).shader_defs().collect::<Vec<_>>(), ["Q3_POM"]);
 
     // Every shader def is consumed by `q3_enhanced.wgsl`.
     for (_, def) in Q3EnhancedKey::SHADER_DEFS {
@@ -1725,7 +1751,12 @@ fn shared_uniforms_sync_fog_volumes_and_overbright_into_materials() {
     assert_eq!(w.extension.params.fog_info.x, 1);
     assert_eq!(w.extension.params.fog_volumes[0], vol);
     assert_eq!(w.extension.params.light_params.z, 1.0);
-    assert_eq!(key_of(w), Q3EnhancedKey::default());
+    assert_eq!(
+        key_of(w),
+        Q3EnhancedKey {
+            bits: Q3EnhancedKey::FOG_VOLUMES,
+        }
+    );
     let g = materials.get(glow.id()).unwrap();
     assert_eq!(
         g.extension.params.fog_info,
@@ -1801,7 +1832,12 @@ fn entity_colour_stages_read_the_instance_mesh_tag() {
     // The CPU terms are neutral: the shader multiplies the entity colour itself.
     assert_eq!(u.base_color_mod, Vec4::ONE);
     assert_eq!(u.layers[0].color, Vec4::ONE);
-    assert_eq!(Q3EnhancedKey::from_params(&u), Q3EnhancedKey::default());
+    assert_eq!(
+        Q3EnhancedKey::from_params(&u),
+        Q3EnhancedKey {
+            bits: Q3EnhancedKey::MULTI_LAYER,
+        }
+    );
     // Untagged meshes read opaque white (the previous assumption).
     assert_eq!(entity_color_from_mesh_tag(0), Vec4::ONE);
     let tag = entity_color_mesh_tag([255, 128, 0, 64]);
@@ -2641,4 +2677,77 @@ fn directional_lightgrid_variant_encodes_hull_gradient_and_dedups_uniform_zones(
     // Shader mirror declares both Issue #10 and Issue #12 uniform fields.
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("exp_interior_probe: vec4<f32>"));
     assert!(Q3_ENHANCED_SHADER_SOURCE.contains("exp_lg_grad: vec4<f32>"));
+}
+
+#[test]
+fn specialization_key_derives_feature_bits_and_shader_defs() {
+    // Plain uniform has no shader defs.
+    let plain = Q3EnhancedUniform::default();
+    let plain_key = Q3EnhancedKey::from_params(&plain);
+    assert_eq!(plain_key, Q3EnhancedKey::default());
+    assert!(plain_key.shader_defs().next().is_none());
+
+    // `FOG_VOLUMES` requires both `Q3_FLAG_FOG_PASS` and at least one active fog volume.
+    let fog_flag_only = Q3EnhancedUniform {
+        flags: Q3_FLAG_FOG_PASS,
+        ..default()
+    };
+    assert_eq!(
+        Q3EnhancedKey::from_params(&fog_flag_only),
+        Q3EnhancedKey::default()
+    );
+    let fog_count_only = Q3EnhancedUniform {
+        fog_info: UVec4::new(2, 1, 0, 0),
+        ..default()
+    };
+    assert_eq!(
+        Q3EnhancedKey::from_params(&fog_count_only),
+        Q3EnhancedKey::default()
+    );
+    let fog_active = Q3EnhancedUniform {
+        flags: Q3_FLAG_FOG_PASS,
+        fog_info: UVec4::new(2, 1, 0, 0),
+        ..default()
+    };
+    let fog_key = Q3EnhancedKey::from_params(&fog_active);
+    assert!(fog_key.contains(Q3EnhancedKey::FOG_VOLUMES));
+    assert_eq!(
+        fog_key.shader_defs().collect::<Vec<_>>(),
+        ["Q3_FOG_VOLUMES"]
+    );
+
+    // Combined feature bits emit all matching shader defs in canonical table order.
+    let combined = Q3EnhancedUniform {
+        flags: Q3_FLAG_DISTANCE_CULL | Q3_FLAG_IS_WATER | Q3_FLAG_FOG_PASS,
+        light_params: Vec4::new(1.0, 2.0, 0.0, 0.0),
+        exp_info: UVec4::new(Q3_EXP_POM, 0, 0, 0),
+        fog_info: UVec4::new(1, 1, 0, 0),
+        ..default()
+    };
+    let key = Q3EnhancedKey::from_params(&combined);
+    let expected_bits = Q3EnhancedKey::DISTANCE_CULL
+        | Q3EnhancedKey::WATER
+        | Q3EnhancedKey::MULTI_LAYER
+        | Q3EnhancedKey::POM
+        | Q3EnhancedKey::FOG_VOLUMES;
+    assert!(key.contains(expected_bits));
+    assert_eq!(
+        key.shader_defs().collect::<Vec<_>>(),
+        [
+            "Q3_DISTANCE_CULL",
+            "Q3_WATER",
+            "Q3_MULTI_LAYER",
+            "Q3_POM",
+            "Q3_FOG_VOLUMES",
+        ]
+    );
+
+    // Performance optimizations wired in `q3_enhanced.wgsl` (#117).
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_ensure_ceiling_taps("));
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_noise2_grad("));
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_detail_height_grad_2d("));
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("const Q3_WATER_SPREAD_CS:"));
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_srgb_encode_fast("));
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_srgb_decode_fast("));
+    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("let clip_origin = view.clip_from_world"));
 }

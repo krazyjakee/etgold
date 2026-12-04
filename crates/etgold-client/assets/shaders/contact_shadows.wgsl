@@ -55,16 +55,9 @@ fn load_receiver_depth(coord: vec2<i32>) -> ReceiverDepth {
 }
 
 fn load_occluder_depth(coord: vec2<i32>) -> f32 {
-    @if(MULTISAMPLED) {
-        let sample_count = i32(textureNumSamples(depth_texture));
-        var max_depth: f32 = textureLoad(depth_texture, coord, 0);
-        for (var s: i32 = 1; s < sample_count; s = s + 1) {
-            max_depth = max(max_depth, textureLoad(depth_texture, coord, s));
-        }
-        return max_depth;
-    } @else {
-        return textureLoad(depth_texture, coord, 0);
-    }
+    // Sample 0 only for raymarch occluder taps: avoids 4x MSAA depth loads per step while
+    // `load_receiver_depth` still resolves all MSAA samples at the origin pixel for clean edges.
+    return textureLoad(depth_texture, coord, 0);
 }
 
 fn view_pos_from_uv_depth(uv: vec2<f32>, depth: f32) -> vec3<f32> {
@@ -113,7 +106,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
     let dist_ratio = clamp(linear_depth / max_dist, 0.0, 1.0);
     let ray_len = settings.ray_params.x * mix(0.65, 1.35, dist_ratio);
-    let step_len = ray_len / f32(steps);
+    let inv_steps = 1.0 / f32(steps);
 
     // Interleaved gradient noise breaks up step banding without temporal flicker.
     let ign = fract(52.9829189 * fract(dot(in.position.xy, vec2<f32>(0.06711056, 0.00583715))));
@@ -123,15 +116,21 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let thickness = settings.ray_params.y + linear_depth * 0.015;
     let depth_dims_f = vec2<f32>(depth_dims);
 
+    // Project ray origin and displacement to clip space once before marching so each step is a
+    // linear interpolation in clip space instead of a full mat4x4 multiply.
+    let clip_start = view.clip_from_view * vec4<f32>(view_pos, 1.0);
+    let clip_delta = view.clip_from_view * vec4<f32>(sun_dir * ray_len, 0.0);
+    let view_z_delta = sun_dir.z * ray_len;
+
     var occlusion: f32 = 0.0;
     for (var i: i32 = 0; i < steps; i = i + 1) {
-        let t = (f32(i) + jitter) * step_len;
-        let sample_view = view_pos + sun_dir * t;
+        let frac = (f32(i) + jitter) * inv_steps;
+        let sample_view_z = view_pos.z + view_z_delta * frac;
         // Stop if the ray crosses behind the camera near plane.
-        if sample_view.z >= -0.5 {
+        if sample_view_z >= -0.5 {
             break;
         }
-        let clip = view.clip_from_view * vec4<f32>(sample_view, 1.0);
+        let clip = clip_start + clip_delta * frac;
         if clip.w <= 1e-5 {
             break;
         }
@@ -152,7 +151,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             continue;
         }
 
-        let ray_linear = -sample_view.z;
+        let ray_linear = -sample_view_z;
         let delta = ray_linear - scene_linear;
         if delta > depth_bias && delta < thickness {
             let thick_fade = 1.0 - smoothstep(thickness * 0.55, thickness, delta);
