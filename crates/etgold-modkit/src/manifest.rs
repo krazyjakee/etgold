@@ -798,9 +798,7 @@ fn validate_world(world: &WorldSpec) -> Result<(), String> {
     }
 
     if world.heightmap.is_some() && !world.tiles.is_empty() {
-        return Err(
-            "[world] cannot specify both [world.heightmap] and [[world.tiles]]".to_owned(),
-        );
+        return Err("[world] cannot specify both [world.heightmap] and [[world.tiles]]".to_owned());
     }
     if let Some(hm) = &world.heightmap {
         validate_world_heightmap(hm)?;

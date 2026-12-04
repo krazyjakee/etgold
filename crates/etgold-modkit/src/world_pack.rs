@@ -824,8 +824,7 @@ pub fn build_terrain_preview_for_pack(
     {
         let compiled = match name {
             "tank_arena" => crate::world::compile_tank_arena().map_err(ModkitError::Content)?,
-            "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_dir))
-                .map_err(ModkitError::Content)?,
+            "iron_valley" => crate::showcase::compile_iron_valley().map_err(ModkitError::Content)?,
             _ => unreachable!(),
         };
         let mut tiles = Vec::with_capacity(compiled.manifest.tiles.len());
@@ -1442,7 +1441,10 @@ samples = [0, 16384, 32768, 8192, 32768, 49152, 16384, 49152, 65535]
         DynamicImage::ImageLuma8(GrayImage::from_fn(16, 16, |x, _y| {
             Luma([if x >= 8 { 255 } else { 0 }])
         }))
-        .write_to(&mut std::io::Cursor::new(&mut density_png), ImageFormat::Png)
+        .write_to(
+            &mut std::io::Cursor::new(&mut density_png),
+            ImageFormat::Png,
+        )
         .expect("encode density png");
 
         // TrenchBroom map with a worldspawn brush and a player spawn inside the NE quadrant.
@@ -1551,7 +1553,10 @@ weight = 1.0
             // Must respect clearance around spawn (1024, 1024), vehicle (1536, 512), and brush.
             let spawn_d = ((p.x - 1024.0).powi(2) + (p.y - 1024.0).powi(2)).sqrt();
             let veh_d = ((p.x - 1536.0).powi(2) + (p.y - 512.0).powi(2)).sqrt();
-            assert!(spawn_d >= 192.0 - 1e-2, "spawn clearance violated: {spawn_d}");
+            assert!(
+                spawn_d >= 192.0 - 1e-2,
+                "spawn clearance violated: {spawn_d}"
+            );
             assert!(veh_d >= 192.0 - 1e-2, "vehicle clearance violated: {veh_d}");
             // Compiled col_* trunk brush must be solid at instance origin + 32 Z.
             assert_ne!(
