@@ -12,7 +12,14 @@
 //!   crates, sandbags, plank stacks: solid in stock ET) and the wreck their own collision. The
 //!   under-construction blueprint stays non-solid, as in `CG_Constructible` / `G_Constructible`.
 //!   Effects: `radar_intel`, `command_post`, `vehicle_depot` and `bridge`.
-//! - **`misc_cabinet_health` / `misc_cabinet_supply`**: health / ammo regeneration areas.
+//! - **`misc_cabinet_health` / `misc_cabinet_supply`**: health / ammo supply stands
+//!   (`SP_misc_cabinet_*` + `trigger_heal` / `trigger_ammo`). Each is networked as an
+//!   `ET_CABINET_H` / `ET_CABINET_A` entity whose `onFireStart` / `onFireEnd` carry the remaining
+//!   / full pool, so clients draw the stock stand with as many packs as the charge allows
+//!   (`CG_Cabinet`). `healrate` / `ammorate` (default 20 HP / 1 clip per second) and the optional
+//!   `healtotal` / `ammototal` pool (unlimited by default, regenerating one point every 10 s /
+//!   60 s) follow stock. `static_stand "1"` means the stand model is baked into the static world
+//!   (with its own collision): only the packs are networked and the cabinet is not solid.
 //!
 //! Region ownership comes from the territory configstrings (`CS_TERRITORY_REGIONS_BASE..`,
 //! `CS_TERRITORY_LINKS_BASE..`), so the host needs no extra channel to the territory engine.
@@ -37,7 +44,7 @@ use crate::world::tokenize_entity_string;
 /// only linked by the classic `BuiltinClassicGameHost`, never by the Native vehicle host that
 /// runs objectives.) Each objective takes two render entities plus one collider per solid box of
 /// its largest state (the states share collider slots), so a map like Iron Valley with six
-/// 12-box command posts needs well over 80 slots.
+/// 12-box command posts needs well over 80 slots. Each cabinet then takes one `ET_CABINET_*`.
 pub const OBJECTIVE_ENTITY_BASE: i32 = 128;
 /// One past the last objective entity slot (`MG42_ENTITY_BASE`).
 pub const OBJECTIVE_ENTITY_END: i32 = 416;
@@ -55,6 +62,29 @@ pub const DEFAULT_OBJECTIVE_RADIUS: f32 = 160.0;
 pub const DEFAULT_BUILD_TIME_MS: i32 = 15_000;
 /// Default cabinet radius.
 pub const DEFAULT_CABINET_RADIUS: f32 = 96.0;
+/// `onFireStart` / `onFireEnd` (and pool) value of an unlimited cabinet (`trigger_heal` /
+/// `trigger_ammo` `health = -9999`).
+pub const CABINET_INFINITE_STOCK: i32 = -9999;
+/// g_trigger.c:SP_trigger_heal `healrate` default: health given per second.
+pub const DEFAULT_HEAL_RATE: i32 = 20;
+/// g_trigger.c:SP_trigger_ammo `ammorate` default: magic-ammo clips given per second.
+pub const DEFAULT_AMMO_RATE: i32 = 1;
+/// g_trigger.c `HEALTH_REGENTIME`: a finite health pool regains one point this often.
+pub const HEALTH_REGEN_MS: i32 = 10_000;
+/// g_trigger.c `AMMO_REGENTIME`: a finite ammo pool regains one clip this often.
+pub const AMMO_REGEN_MS: i32 = 60_000;
+/// Largest accepted `healrate` / `ammorate`.
+const MAX_CABINET_RATE: i32 = 1_000;
+/// Largest accepted `healtotal` / `ammototal`.
+const MAX_CABINET_TOTAL: i32 = 1_000_000;
+/// `SP_misc_cabinet_health` / `SP_misc_cabinet_supply` solid box.
+pub const CABINET_MINS: Vec3 = Vec3::new(-20.0, -20.0, 0.0);
+/// See [`CABINET_MINS`].
+pub const CABINET_MAXS: Vec3 = Vec3::new(20.0, 20.0, 60.0);
+/// Native-only `entityState_t.density` marker on an `ET_CABINET_H` / `ET_CABINET_A` entity: the
+/// stand model is part of the static `.egw` world, so the client draws only the supply packs on
+/// the stand's tags (mirrored by the client's `NATIVE_CABINET_STATIC_STAND_DENSITY`).
+pub const NATIVE_CABINET_STATIC_STAND_DENSITY: i32 = 0x2B6;
 /// `constructible_chargebarreq` default (g_mover.c:SP_func_constructible): one full engineer
 /// charge bar per complete build.
 pub const DEFAULT_CHARGE_BAR_REQ: f32 = 1.0;
@@ -72,6 +102,10 @@ const ET_GENERAL: i32 = 0;
 const EF_FAKEBMODEL: i32 = 0x0001_0000;
 /// `STATE_UNDERCONSTRUCTION` (networked in `powerups`): blueprint construction shader.
 const STATE_UNDERCONSTRUCTION: i32 = 2;
+/// `entityType_t::ET_CABINET_H`: health supply stand.
+const ET_CABINET_H: i32 = 51;
+/// `entityType_t::ET_CABINET_A`: ammo supply stand.
+const ET_CABINET_A: i32 = 52;
 
 /// Construction / destruction rule of an objective.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,6 +348,40 @@ pub struct Cabinet {
     pub team: Option<ObjectiveTeamRule>,
     /// Region (needed for `owner`).
     pub region_id: Option<String>,
+    /// Stand yaw (`angle`), degrees.
+    pub yaw_deg: f32,
+    /// `static_stand "1"`: the stand model is baked into the static world, so only the packs are
+    /// networked and the cabinet entity is not solid.
+    pub static_stand: bool,
+    /// `healrate` (health) / `ammorate` (magic-ammo clips) handed out per second.
+    pub rate: i32,
+    /// `healtotal` / `ammototal`: full pool, [`CABINET_INFINITE_STOCK`] when unlimited.
+    pub total: i32,
+    /// Remaining pool (`trigger_heal` / `trigger_ammo` `health`), [`CABINET_INFINITE_STOCK`]
+    /// when unlimited.
+    pub stock: i32,
+    /// Next pool regeneration (`trigger_heal_think` / `trigger_ammo_think`).
+    pub next_regen_ms: i32,
+    /// Networked `ET_CABINET_H` / `ET_CABINET_A` entity number (`None` = out of slots).
+    pub entity: Option<i32>,
+}
+
+impl Cabinet {
+    /// `true` when the pool is unlimited.
+    #[must_use]
+    pub const fn infinite(&self) -> bool {
+        self.stock == CABINET_INFINITE_STOCK
+    }
+
+    /// Pool left to hand out (`i32::MAX` when unlimited).
+    #[must_use]
+    pub fn available(&self) -> i32 {
+        if self.infinite() {
+            i32::MAX
+        } else {
+            self.stock.max(0)
+        }
+    }
 }
 
 /// One territory region as decoded from the configstrings.
@@ -801,6 +869,26 @@ fn parse_cabinet(ent: &HashMap<String, String>, health: bool) -> Option<Cabinet>
             rule
         }
     };
+    let yaw_deg = ent
+        .get("angle")
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0);
+    let (rate_key, total_key, default_rate) = if health {
+        ("healrate", "healtotal", DEFAULT_HEAL_RATE)
+    } else {
+        ("ammorate", "ammototal", DEFAULT_AMMO_RATE)
+    };
+    let rate = ent
+        .get(rate_key)
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .map_or(default_rate, |r| r.clamp(0, MAX_CABINET_RATE));
+    // `atoi(healtotal) <= 0` means unlimited.
+    let total = ent
+        .get(total_key)
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .filter(|&t| t > 0)
+        .map_or(CABINET_INFINITE_STOCK, |t| t.min(MAX_CABINET_TOTAL));
     Some(Cabinet {
         health,
         origin,
@@ -810,6 +898,13 @@ fn parse_cabinet(ent: &HashMap<String, String>, health: bool) -> Option<Cabinet>
             .get("region_id")
             .map(|s| sanitize_text(s, 32))
             .filter(|s| !s.is_empty()),
+        yaw_deg,
+        static_stand: parse_bool(ent.get("static_stand"), false, "static_stand", "cabinet"),
+        rate,
+        total,
+        stock: total,
+        next_regen_ms: 0,
+        entity: None,
     })
 }
 
@@ -923,6 +1018,14 @@ impl MapObjectives {
             ];
         }
         self.models = models;
+        for c in &mut self.cabinets {
+            if next_ent >= OBJECTIVE_ENTITY_END {
+                tracing::warn!("out of objective entity slots; remaining cabinets are invisible");
+                break;
+            }
+            c.entity = Some(next_ent);
+            next_ent += 1;
+        }
     }
 
     /// Distinct model paths the host registers in `CS_MODELS` (`G_ModelIndex`).
@@ -971,6 +1074,40 @@ impl MapObjectives {
     #[must_use]
     pub fn cabinets(&self) -> &[Cabinet] {
         &self.cabinets
+    }
+
+    /// Take up to `amount` from cabinet `index`'s pool (`self->health -= ..` in `heal_touch` /
+    /// `ammo_touch`); returns how much was taken. Unlimited cabinets always give `amount`.
+    pub fn draw_cabinet(&mut self, index: usize, amount: i32) -> i32 {
+        let Some(c) = self.cabinets.get_mut(index) else {
+            return 0;
+        };
+        let amount = amount.max(0);
+        if c.infinite() {
+            return amount;
+        }
+        let taken = amount.min(c.stock.max(0));
+        c.stock -= taken;
+        taken
+    }
+
+    /// `trigger_heal_think` / `trigger_ammo_think`: every `HEALTH_REGENTIME` / `AMMO_REGENTIME`
+    /// a finite pool regains one point, up to its total.
+    pub fn regen_cabinets(&mut self, now_ms: i32) {
+        for c in &mut self.cabinets {
+            if c.infinite() || now_ms < c.next_regen_ms {
+                continue;
+            }
+            let period = if c.health {
+                HEALTH_REGEN_MS
+            } else {
+                AMMO_REGEN_MS
+            };
+            c.next_regen_ms = now_ms.saturating_add(period);
+            if c.stock < c.total {
+                c.stock += 1;
+            }
+        }
     }
 
     /// Decoded territory regions.
@@ -1345,6 +1482,30 @@ impl MapObjectives {
                 out.push((es, mins, maxs));
             }
         }
+        // `SP_misc_cabinet_*` stands: `CG_Cabinet` draws `onFireStart / onFireEnd` of the packs.
+        for c in &self.cabinets {
+            let Some(number) = c.entity else {
+                continue;
+            };
+            let angles = Vec3::new(0.0, c.yaw_deg, 0.0);
+            let mut es = EntityState {
+                number,
+                e_type: if c.health { ET_CABINET_H } else { ET_CABINET_A },
+                on_fire_start: c.stock,
+                on_fire_end: c.total,
+                ..Default::default()
+            };
+            es.pos.tr_base = c.origin;
+            es.apos.tr_base = angles;
+            es.origin = c.origin;
+            es.angles = angles;
+            if c.static_stand {
+                es.density = NATIVE_CABINET_STATIC_STAND_DENSITY;
+            } else {
+                es.solid = encode_box_solid(CABINET_MINS, CABINET_MAXS);
+            }
+            out.push((es, CABINET_MINS, CABINET_MAXS));
+        }
         out
     }
 }
@@ -1504,5 +1665,54 @@ mod tests {
         );
         // Nothing left to decay.
         assert!(m.decay_stale(200_000).is_empty());
+    }
+
+    #[test]
+    fn cabinets_network_their_pool_and_regenerate() {
+        let ents = r#"
+{ "classname" "misc_cabinet_health" "origin" "10 20 30" "angle" "90" "static_stand" "1" }
+{ "classname" "misc_cabinet_supply" "origin" "0 0 0" "ammototal" "4" "ammorate" "2" }
+{ "classname" "misc_cabinet_health" "origin" "0 0 0" "healrate" "junk" "healtotal" "-5" }
+"#;
+        let mut m = MapObjectives::from_entity_string(ents);
+        let cabs = m.cabinets();
+        assert_eq!(cabs.len(), 3);
+        assert_eq!((cabs[0].rate, cabs[0].total), (20, CABINET_INFINITE_STOCK));
+        assert_eq!((cabs[1].rate, cabs[1].total, cabs[1].stock), (2, 4, 4));
+        assert_eq!((cabs[2].rate, cabs[2].total), (20, CABINET_INFINITE_STOCK));
+        assert!(cabs[0].static_stand && !cabs[1].static_stand);
+
+        let states = m.entity_states();
+        assert_eq!(states.len(), 3);
+        let (health, _, _) = &states[0];
+        assert_eq!(health.e_type, ET_CABINET_H);
+        assert_eq!(health.number, OBJECTIVE_ENTITY_BASE);
+        assert_eq!(health.origin, Vec3::new(10.0, 20.0, 30.0));
+        assert_eq!(health.angles.y, 90.0);
+        assert_eq!(
+            (health.on_fire_start, health.on_fire_end),
+            (CABINET_INFINITE_STOCK, CABINET_INFINITE_STOCK)
+        );
+        // Baked stand: packs only, not solid.
+        assert_eq!(health.density, NATIVE_CABINET_STATIC_STAND_DENSITY);
+        assert_eq!(health.solid, 0);
+        let (ammo, _, _) = &states[1];
+        assert_eq!(ammo.e_type, ET_CABINET_A);
+        assert_eq!((ammo.on_fire_start, ammo.on_fire_end), (4, 4));
+        assert_ne!(ammo.solid, 0);
+
+        // Unlimited cabinets always give; finite pools drain and regenerate one per period.
+        assert_eq!(m.draw_cabinet(0, 20), 20);
+        assert_eq!(m.draw_cabinet(1, 3), 3);
+        assert_eq!(m.draw_cabinet(1, 3), 1);
+        assert_eq!(m.draw_cabinet(1, 3), 0);
+        assert_eq!(m.entity_states()[1].0.on_fire_start, 0);
+        m.regen_cabinets(0);
+        assert_eq!(m.cabinets()[1].stock, 1);
+        m.regen_cabinets(AMMO_REGEN_MS - 1);
+        assert_eq!(m.cabinets()[1].stock, 1);
+        m.regen_cabinets(AMMO_REGEN_MS);
+        assert_eq!(m.cabinets()[1].stock, 2);
+        assert_eq!(m.cabinets()[0].stock, CABINET_INFINITE_STOCK);
     }
 }

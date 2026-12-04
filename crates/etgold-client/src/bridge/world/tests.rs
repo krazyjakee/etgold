@@ -1562,18 +1562,28 @@ fn health_and_ammo_cabinets_track_stock_tags_and_missing_item_art() {
     let full_health = LiveVisual::Cabinet {
         health: true,
         stock: 6,
+        stand: true,
     };
     assert!(full_health.matches(&LiveVisualRef::Cabinet {
         health: true,
         stock: 6,
+        stand: true,
     }));
     assert!(!full_health.matches(&LiveVisualRef::Cabinet {
         health: true,
         stock: 3,
+        stand: true,
     }));
     assert!(!full_health.matches(&LiveVisualRef::Cabinet {
         health: false,
         stock: 6,
+        stand: true,
+    }));
+    // A native cabinet whose stand is baked into the static world (packs only) is distinct.
+    assert!(!full_health.matches(&LiveVisualRef::Cabinet {
+        health: true,
+        stock: 6,
+        stand: false,
     }));
 
     // Spawning verifies full, partial, empty, refill, tag-count bounding, and missing item art.

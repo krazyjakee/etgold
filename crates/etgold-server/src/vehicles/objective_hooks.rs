@@ -9,34 +9,34 @@ use etgold_net::EntityState;
 use etgold_physics::bg_classes::{WP_DYNAMITE, WP_SATCHEL};
 use etgold_physics::{
     CONTENTS_SOLID, CollisionWorld, ENTITYNUM_NONE, LinkedEntity, PmFlags, STAND_MAXS, STAND_MINS,
-    STAT_HEALTH,
+    STAT_HEALTH, bg_add_predictable_event,
 };
 use glam::Vec3;
 
 use super::combat::{DamageCause, GIB_HEALTH};
-use super::ordnance::{ITEM_MAXS, ITEM_MINS, temp_event_state};
+use super::ordnance::{EV_ITEM_PICKUP, ITEM_MAXS, ITEM_MINS, PackKind, temp_event_state};
 use super::support::add_magic_ammo;
 use super::{
-    NativeVehicleGameHost, OrdnanceKind, PC_ENGINEER, PW_INVULNERABLE, WP_PLIERS, clamp_i16,
+    NativeVehicleGameHost, OrdnanceKind, PC_ENGINEER, PW_INVULNERABLE, WP_PLIERS,
     sync_pmove_weapon_state,
 };
 use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
-use crate::objectives::{BuildOutcome, MapObjectives, ObjectiveEffect, ObjectiveEvent, team_label};
+use crate::objectives::{
+    BuildOutcome, CABINET_MAXS, CABINET_MINS, MapObjectives, ObjectiveEffect, ObjectiveEvent,
+    team_label,
+};
 
 /// `HINT_DYNAMITE` (`hintType_t` = 41): dynamite target.
 const HINT_DYNAMITE: i32 = 41;
 /// `HINT_CONSTRUCTIBLE` (`hintType_t` = 42): build a constructible objective (progress bar).
 const HINT_CONSTRUCTIBLE: i32 = 42;
 
-/// Cabinet tick period.
+/// Cabinet tick period (`heal_touch` / `ammo_touch` give out `healrate` / `ammorate` once per
+/// second: `self->timestamp = level.time + 1000`).
 const CABINET_TICK_MS: i32 = 1_000;
-/// Health a health cabinet restores per tick (g_trigger.c:SP_trigger_heal `healrate` default
-/// 20 per second, capped at `STAT_MAX_HEALTH` in `heal_touch`).
-const CABINET_HEALTH_PER_TICK: i32 = 20;
-/// Ammo cabinets hand out one `BG_AddMagicAmmo` every this many ticks (g_trigger.c:
-/// SP_trigger_ammo `ammorate` default 1 clip per second in `ammo_touch`).
-const CABINET_AMMO_EVERY_TICKS: u32 = 1;
+/// `ITEM_HEALTH_CABINET` in `bg_itemlist`: the `EV_ITEM_PICKUP` parm of a cabinet heal.
+const ITEM_HEALTH_CABINET: i32 = 4;
 /// Command-post spawn gates are re-sent this often (the territory engine may be re-created).
 const SPAWN_GATE_RESEND_MS: i32 = 5_000;
 /// `radar_intel` command-map refresh period.
@@ -65,7 +65,6 @@ pub(super) struct ObjectiveHostState {
     /// Collider entity numbers currently linked.
     linked: Vec<i32>,
     next_cabinet_ms: i32,
-    cabinet_ticks: u32,
     next_gate_send_ms: i32,
     last_gates: Vec<(String, bool)>,
     next_radar_ms: i32,
@@ -146,6 +145,27 @@ impl NativeVehicleGameHost {
                 engine.link_entity(linked);
                 self.objective_host.linked.push(num);
             }
+        }
+        // `SP_misc_cabinet_*`: a networked stand is a solid axial box (a stand baked into the
+        // static world collides through the world instead).
+        for c in self.objectives.cabinets() {
+            let Some(num) = c.entity.filter(|_| !c.static_stand) else {
+                continue;
+            };
+            engine.link_entity(LinkedEntity {
+                entity_num: num,
+                origin: c.origin,
+                angles_deg: Vec3::ZERO,
+                mins: CABINET_MINS,
+                maxs: CABINET_MAXS,
+                abs_mins: c.origin + CABINET_MINS - Vec3::ONE,
+                abs_maxs: c.origin + CABINET_MAXS + Vec3::ONE,
+                contents: CONTENTS_SOLID,
+                inline_model: None,
+                owner_num: ENTITYNUM_NONE,
+                linked: true,
+            });
+            self.objective_host.linked.push(num);
         }
     }
 
@@ -533,19 +553,20 @@ impl NativeVehicleGameHost {
             .map(|i| objectives.objectives()[i].def.name.clone())
     }
 
-    /// Health / ammo cabinet regeneration.
+    /// Health / ammo cabinets (`heal_touch` / `ammo_touch`, once per second): every living,
+    /// on-foot player in range of an allowed cabinet with stock left gets up to `healrate` health
+    /// (capped at max health) and `ammorate` magic-ammo clips, drawn from the cabinet's pool, with
+    /// the stock `EV_ITEM_PICKUP` sound. Finite pools regenerate (`trigger_*_think`).
     fn tick_cabinets(&mut self, level_time: i32) {
-        if self.objectives.cabinets().is_empty() || level_time < self.objective_host.next_cabinet_ms
-        {
+        if self.objectives.cabinets().is_empty() {
+            return;
+        }
+        self.objectives.regen_cabinets(level_time);
+        if level_time < self.objective_host.next_cabinet_ms {
             return;
         }
         self.objective_host.next_cabinet_ms = level_time.saturating_add(CABINET_TICK_MS);
-        self.objective_host.cabinet_ticks = self.objective_host.cabinet_ticks.wrapping_add(1);
-        let ammo_tick = self
-            .objective_host
-            .cabinet_ticks
-            .is_multiple_of(CABINET_AMMO_EVERY_TICKS);
-        let cabinets: Vec<(bool, Vec3, f32, Option<EntityTeam>)> = self
+        let cabinets: Vec<(bool, Vec3, f32, Option<EntityTeam>, i32)> = self
             .objectives
             .cabinets()
             .iter()
@@ -553,37 +574,72 @@ impl NativeVehicleGameHost {
                 let team = c
                     .team
                     .map(|rule| self.objectives.resolve_team(rule, c.region_id.as_deref()));
-                (c.health, c.origin, c.radius, team)
+                (c.health, c.origin, c.radius, team, c.rate)
             })
             .collect();
-        let cids: Vec<i32> = self.players.keys().copied().collect();
+        let mut cids: Vec<i32> = self.players.keys().copied().collect();
+        cids.sort_unstable();
         for cid in cids {
             if !self.client_supplied(cid) {
                 continue;
             }
+            let Some((origin, team)) = self
+                .players
+                .get(&cid)
+                .filter(|p| !p.spectator && p.health > 0 && p.seat.is_none())
+                .map(|p| (p.pm_ps.origin, p.team))
+            else {
+                continue;
+            };
+            // First cabinet of the kind in range that can still give (`touchClients`): any health
+            // left, or a full `ammorate` of ammo (`ammo_touch` gives only whole `ammorate`s).
+            let objectives = &self.objectives;
+            let pick = |health: bool| {
+                cabinets
+                    .iter()
+                    .enumerate()
+                    .find(|&(i, &(h, at, r, cab_team, rate))| {
+                        h == health
+                            && rate > 0
+                            && cab_team.is_none_or(|t| t == team)
+                            && at.distance_squared(origin) <= r * r
+                            && objectives.cabinets()[i].available() >= if h { 1 } else { rate }
+                    })
+                    .map(|(i, c)| (i, c.4))
+            };
+            let (heal_cab, ammo_cab) = (pick(true), pick(false));
             let Some(p) = self.players.get_mut(&cid) else {
                 continue;
             };
-            if p.spectator || p.health <= 0 || p.seat.is_some() {
-                continue;
-            }
-            let origin = p.pm_ps.origin;
-            let allowed = |team: Option<EntityTeam>| team.is_none_or(|t| t == p.team);
-            let near = |health: bool| {
-                cabinets.iter().any(|&(h, at, r, team)| {
-                    h == health && allowed(team) && at.distance_squared(origin) <= r * r
-                })
-            };
-            let (heal, ammo) = (near(true), ammo_tick && near(false));
             let mut changed = false;
-            if heal && p.health < p.max_health {
-                p.health = (p.health + CABINET_HEALTH_PER_TICK).min(p.max_health);
-                p.pm_ps.stats[STAT_HEALTH] = p.health;
-                p.wire_ps.stats[STAT_HEALTH] = clamp_i16(p.health);
-                changed = true;
+            if let Some((index, rate)) = heal_cab
+                && p.health < p.max_health
+            {
+                let heal = self
+                    .objectives
+                    .draw_cabinet(index, (p.max_health - p.health).min(rate));
+                if heal > 0 {
+                    p.health = (p.health + heal).min(p.max_health);
+                    p.pm_ps.stats[STAT_HEALTH] = p.health;
+                    bg_add_predictable_event(&mut p.pm_ps, EV_ITEM_PICKUP, ITEM_HEALTH_CABINET);
+                    p.push_entity_event(EV_ITEM_PICKUP, ITEM_HEALTH_CABINET);
+                    changed = true;
+                }
             }
-            if ammo && add_magic_ammo(&mut p.pm_ps, p.team, p.player_class) {
-                changed = true;
+            // `ammo_touch`: `AddMagicAmmo(ent, ammorate)`, charged to the pool if anything was
+            // added.
+            if let Some((index, rate)) = ammo_cab {
+                let mut added = false;
+                for _ in 0..rate {
+                    added |= add_magic_ammo(&mut p.pm_ps, p.team, p.player_class);
+                }
+                if added {
+                    self.objectives.draw_cabinet(index, rate);
+                    let parm = PackKind::Ammo.item_index();
+                    bg_add_predictable_event(&mut p.pm_ps, EV_ITEM_PICKUP, parm);
+                    p.push_entity_event(EV_ITEM_PICKUP, parm);
+                    changed = true;
+                }
             }
             if changed {
                 sync_pmove_weapon_state(&p.pm_ps, &mut p.wire_ps, p.health);

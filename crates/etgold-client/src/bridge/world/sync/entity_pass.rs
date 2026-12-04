@@ -21,7 +21,7 @@ use super::super::camera::frame_third_person;
 use super::super::characters::{character_visual, update_character_anim};
 use super::super::configstrings::game_model_skin;
 use super::super::effects::{MAX_DYNAMIC_SPOTLIGHTS, beam_visual, corona_visual, spotlight_visual};
-use super::super::items::{cabinet_stock_count, item_visual};
+use super::super::items::{NATIVE_CABINET_STATIC_STAND_DENSITY, cabinet_stock_count, item_visual};
 use super::super::lights::{ScriptedDlightQuery, collect_frame_lights, sync_scripted_dlights};
 use super::super::missiles::{LandmineViewer, missile_visual};
 use super::super::mounted::{
@@ -434,8 +434,15 @@ pub fn sync_live_entities_system(
             EntityVisualKind::Cabinet(health) => {
                 let stock =
                     state.map_or(0, |s| cabinet_stock_count(s.on_fire_start, s.on_fire_end)) as u8;
+                // Native `.egw` cabinets whose stand is baked into the static world draw packs only.
+                let stand =
+                    state.is_none_or(|s| s.density != NATIVE_CABINET_STATIC_STAND_DENSITY);
                 Some((
-                    LiveVisualRef::Cabinet { health, stock },
+                    LiveVisualRef::Cabinet {
+                        health,
+                        stock,
+                        stand,
+                    },
                     model_rotation(angles_deg),
                 ))
             }
