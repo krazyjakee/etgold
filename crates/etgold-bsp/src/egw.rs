@@ -2394,10 +2394,7 @@ fn validate_grass_layer(idx: usize, layer: &EgwGrassLayer) -> Result<(), EgwErro
         ("width_range", layer.width_range),
         ("height_range", layer.height_range),
     ] {
-        if !range[0].is_finite()
-            || !range[1].is_finite()
-            || range[0] <= 0.0
-            || range[0] > range[1]
+        if !range[0].is_finite() || !range[1].is_finite() || range[0] <= 0.0 || range[0] > range[1]
         {
             return Err(EgwError::OutOfBounds(format!(
                 "grass_layers[{idx}].{label} {range:?} is invalid"

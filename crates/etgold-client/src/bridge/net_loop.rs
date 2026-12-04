@@ -808,7 +808,11 @@ pub fn net_frame_system(
     let max_fps = cvars.0.get_i32("com_maxfps").unwrap_or(125);
     let tick_msec = crate::input::pacing::tick_interval_msec(max_fps) as i32;
     // `cls.realtime`: never older than the snapshots just parsed (see `LinkState::net_realtime`).
-    let sampled = session.link.net_realtime.take().unwrap_or_else(Instant::now);
+    let sampled = session
+        .link
+        .net_realtime
+        .take()
+        .unwrap_or_else(Instant::now);
     let origin = time.first_update().unwrap_or_else(|| time.startup());
     let elapsed_ms_f64 = sampled.saturating_duration_since(origin).as_secs_f64() * 1000.0;
     let realtime_ms = elapsed_ms_f64.floor() as i32;
@@ -924,7 +928,10 @@ pub fn net_frame_system(
     } else {
         move_cgame_output(out, &mut session.link.pending_output);
         let scratch = &mut *frame_scratch;
-        match session.cgame.tick_frame_into(&clipmap, frame_input, scratch) {
+        match session
+            .cgame
+            .tick_frame_into(&clipmap, frame_input, scratch)
+        {
             Ok(()) => move_cgame_output(out, scratch),
             Err(err) => debug!(%err, "cgame frame failed"),
         }

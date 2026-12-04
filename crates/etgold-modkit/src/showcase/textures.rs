@@ -237,9 +237,10 @@ pub(super) fn build_grass_map(t: &Terrain) -> Vec<u8> {
         if (24.0..=240.0).contains(&rc) {
             edge = edge.max(1.0 - smoothstep(80.0, 240.0, (rc - 90.0).abs()));
         }
-        if t.plots.iter().any(|pl| {
-            !pl.obb().contains(p, 16.0) && pl.obb().contains(p, 160.0)
-        }) {
+        if t.plots
+            .iter()
+            .any(|pl| !pl.obb().contains(p, 16.0) && pl.obb().contains(p, 160.0))
+        {
             edge = edge.max(0.85);
         }
         for f in &t.fields {
@@ -270,8 +271,7 @@ pub(super) fn build_grass_map(t: &Terrain) -> Vec<u8> {
         // Steep rock-to-grass transition skirt.
         edge = edge.max(smoothstep(0.95, 0.87, nz) * smoothstep(0.70, 0.84, nz) * 0.8);
 
-        let river_moist =
-            smoothstep(0.01, 0.14, cw) * (1.0 - smoothstep(0.28, 0.50, cw)) * 0.95;
+        let river_moist = smoothstep(0.01, 0.14, cw) * (1.0 - smoothstep(0.28, 0.50, cw)) * 0.95;
         let ridge_dry = smoothstep(700.0, 1_500.0, h) * 0.40;
         let moisture = (0.40 + 0.45 * gw + 0.35 * smoothstep(0.15, 0.55, forest) + river_moist
             - ridge_dry)

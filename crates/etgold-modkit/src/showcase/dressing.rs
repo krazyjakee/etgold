@@ -654,13 +654,13 @@ fn dress_authored_sites(d: &mut Dresser<'_>, rng: &mut SplitMix64) {
         let across = tangent.perp();
         let yaw = tangent.y.atan2(tangent.x).to_degrees();
         for side in [-1.0f32, 1.0] {
-            let tarp_p =
-                road.points[k0] + tangent * (side * 40.0) + across * side * (road.half_width + 145.0);
+            let tarp_p = road.points[k0]
+                + tangent * (side * 40.0)
+                + across * side * (road.half_width + 145.0);
             d.place_authored(PropKind::TarpCargoStack, tarp_p, yaw + 4.0, 1.0, 32.0);
             for (along, extra) in [(-145.0f32, 136.0f32), (145.0, 136.0)] {
-                let cp = road.points[k0]
-                    + tangent * along
-                    + across * side * (road.half_width + extra);
+                let cp =
+                    road.points[k0] + tangent * along + across * side * (road.half_width + extra);
                 if d.place_authored(PropKind::SupplyCrate, cp, yaw + 12.0 * side, 1.0, 32.0)
                     && side > 0.0
                 {
@@ -703,9 +703,8 @@ fn dress_authored_sites(d: &mut Dresser<'_>, rng: &mut SplitMix64) {
             0.0f32, 160.0, -160.0, 320.0, -320.0, 520.0, -520.0, 680.0, -680.0,
         ] {
             for side in [1.0f32, -1.0] {
-                let p = road.points[k0]
-                    + tangent * along
-                    + across * side * (road.half_width + 64.0);
+                let p =
+                    road.points[k0] + tangent * along + across * side * (road.half_width + 64.0);
                 if d.place_authored(PropKind::RoadSignpost, p, yaw, 1.0, 24.0) {
                     break 'sign;
                 }
@@ -852,13 +851,7 @@ fn dress_authored_sites(d: &mut Dresser<'_>, rng: &mut SplitMix64) {
                 let along = -obb.half.x + (i as f32 + 0.5) * seg_len;
                 let p = obb.c + u * along + v * (side_y * (obb.half.y + 24.0));
                 if d.free(p, 52.0, 72.0) && t.height.normal(p.x, p.y).z >= 0.88 {
-                    d.push_segment_grounded(
-                        PropKind::StoneWallRuined,
-                        p,
-                        yaw_x,
-                        None,
-                        Some(52.0),
-                    );
+                    d.push_segment_grounded(PropKind::StoneWallRuined, p, yaw_x, None, Some(52.0));
                 }
             }
         }

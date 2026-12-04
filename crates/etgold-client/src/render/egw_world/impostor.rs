@@ -318,9 +318,8 @@ pub fn resolve_impostor_bake_textures(
                 .unwrap_or(name);
             let decoded = vfs.and_then(|v| super::load_egw_rgba_image(v, tex_path));
             if let Some(rgba) = decoded {
-                let effective_cutoff = alpha_cutoff.or_else(|| {
-                    (foliage_hint || rgba.pixels().any(|p| p[3] < 240)).then_some(128)
-                });
+                let effective_cutoff = alpha_cutoff
+                    .or_else(|| (foliage_hint || rgba.pixels().any(|p| p[3] < 240)).then_some(128));
                 out.push(Some(ImpostorBakeTexture {
                     rgba,
                     alpha_cutoff: effective_cutoff,
@@ -372,8 +371,16 @@ pub fn resolve_impostor_bake_textures(
 fn sample_bake_texture(img: &image::RgbaImage, u: f32, v: f32) -> [u8; 4] {
     let w = img.width().max(1);
     let h = img.height().max(1);
-    let su = if u.is_finite() { u.rem_euclid(1.0) } else { 0.0 };
-    let sv = if v.is_finite() { v.rem_euclid(1.0) } else { 0.0 };
+    let su = if u.is_finite() {
+        u.rem_euclid(1.0)
+    } else {
+        0.0
+    };
+    let sv = if v.is_finite() {
+        v.rem_euclid(1.0)
+    } else {
+        0.0
+    };
     let tx = ((su * w as f32).floor() as u32).min(w - 1);
     let ty = ((sv * h as f32).floor() as u32).min(h - 1);
     img.get_pixel(tx, ty).0
@@ -1039,7 +1046,10 @@ mod tests {
         }
         let mut png_bytes = Vec::new();
         leaf_img
-            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
             .expect("encode leaf png");
 
         let nanos = std::time::SystemTime::now()
@@ -1116,7 +1126,10 @@ mod tests {
             .iter()
             .filter(|px| px[3] == 255)
             .collect();
-        assert!(!opaque_pixels.is_empty(), "leaf silhouette must be rasterized");
+        assert!(
+            !opaque_pixels.is_empty(),
+            "leaf silhouette must be rasterized"
+        );
         let transparent_pixels = atlas
             .albedo_rgba
             .as_chunks::<4>()

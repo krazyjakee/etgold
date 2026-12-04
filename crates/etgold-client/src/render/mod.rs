@@ -456,8 +456,9 @@ impl Plugin for EtRenderPlugin {
                     image_quality::update_texture_streaming_system.after(pvs_visibility_system),
                     // Dynamic ETGold World GPU occlusion culling, CDLOD tile streaming, HLOD &
                     // impostor LOD (#52, #54, #139).
-                    egw_world::gpu_culling::sync_egw_gpu_occlusion_system
-                        .before(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades),
+                    egw_world::gpu_culling::sync_egw_gpu_occlusion_system.before(
+                        bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades,
+                    ),
                     egw_world::update_egw_world_streaming_system
                         .after(egw_world::gpu_culling::sync_egw_gpu_occlusion_system),
                     egw_world::grass::update_egw_grass_system

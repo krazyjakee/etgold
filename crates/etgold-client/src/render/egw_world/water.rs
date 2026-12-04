@@ -464,15 +464,17 @@ pub fn sample_egw_underwater_state(
 ) -> Option<EgwUnderwaterSample> {
     let mut best: Option<&EgwWaterVolume> = None;
     for vol in volumes {
-        if vol.contains_camera(camera_pos_et)
-            && best.is_none_or(|prev| vol.water_z > prev.water_z)
+        if vol.contains_camera(camera_pos_et) && best.is_none_or(|prev| vol.water_z > prev.water_z)
         {
             best = Some(vol);
         }
     }
     let vol = best?;
-    let surface_bevy =
-        et_to_bevy_pos(glam::Vec3::new(camera_pos_et.x, camera_pos_et.y, vol.water_z));
+    let surface_bevy = et_to_bevy_pos(glam::Vec3::new(
+        camera_pos_et.x,
+        camera_pos_et.y,
+        vol.water_z,
+    ));
     Some(EgwUnderwaterSample {
         medium: SubmersionMedium::Water,
         water_surface_z_et: vol.water_z,

@@ -123,9 +123,7 @@ pub fn procedural_fireteam_diamond_image() -> Image {
                 data.extend_from_slice(&[0, 0, 0, 0]);
                 continue;
             }
-            let shade = ((fill_cov * 255.0) / total_a)
-                .clamp(0.0, 255.0)
-                .round() as u8;
+            let shade = ((fill_cov * 255.0) / total_a).clamp(0.0, 255.0).round() as u8;
             let alpha = (total_a * 255.0).clamp(0.0, 255.0).round() as u8;
             data.extend_from_slice(&[shade, shade, shade, alpha]);
         }
@@ -627,7 +625,15 @@ pub(super) struct FireteamHudUiQueries<'w, 's> {
     vis: Query<'w, 's, &'static mut Visibility>,
     bgs: Query<'w, 's, &'static mut BackgroundColor>,
     images: Query<'w, 's, &'static mut ImageNode>,
-    texts: Query<'w, 's, (&'static mut Text, &'static mut TextFont, &'static mut TextColor)>,
+    texts: Query<
+        'w,
+        's,
+        (
+            &'static mut Text,
+            &'static mut TextFont,
+            &'static mut TextColor,
+        ),
+    >,
     children: Query<'w, 's, &'static Children>,
 }
 
@@ -1123,8 +1129,7 @@ pub(super) fn update_fireteam_hud_system(
         if let Ok(mut node) = ui.nodes.get_mut(ent.health_text) {
             set_display(&mut node, show_hp_text);
         }
-        if show_hp_text
-            && let Ok((mut txt, mut font, mut col)) = ui.texts.get_mut(ent.health_text)
+        if show_hp_text && let Ok((mut txt, mut font, mut col)) = ui.texts.get_mut(ent.health_text)
         {
             if txt.0 != formatted.health {
                 txt.0.clone_from(&formatted.health);
@@ -1321,8 +1326,7 @@ pub(super) fn update_fireteam_sprites_system(
             continue;
         }
         let z_offset = fireteam_sprite_z_offset(e.e_flags, e.state.anim_movetype);
-        let world =
-            crate::render::coords::et_to_bevy_pos(e.origin + Vec3::new(0.0, 0.0, z_offset));
+        let world = crate::render::coords::et_to_bevy_pos(e.origin + Vec3::new(0.0, 0.0, z_offset));
         let Ok(p) = camera.world_to_viewport(cam_tf, world) else {
             continue;
         };

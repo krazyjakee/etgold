@@ -289,54 +289,59 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
     // Rocks on slopes, ridges, rims and clustered boulder cover pockets across open hills.
     let mut rocks = Vec::new();
     let mut pocket_centers: Vec<(Vec2, f32)> = Vec::new();
-    let push_rock = |out: &mut Vec<Scattered>, p: Vec2, h: u32, scale: f32, prio_salt: u32| -> Option<f32> {
-        let kind = rock_kind(p, h);
-        let half = kind.half_footprint() * scale;
-        let r = half.length();
-        // Keep rocks off sheer cliffs (nz < 0.72) so boulders never overhang vertical slopes.
-        if !ctx.clear(p, r * 0.85, 80.0, 0.72) {
-            return None;
-        }
-        let yaw_deg = (unit(hash_u32(h ^ 0x5151)) * 360.0).round();
-        let yaw = yaw_deg.to_radians();
-        let fwd = Vec2::new(yaw.cos(), yaw.sin());
-        let left = fwd.perp();
-        let h_f = t.height.sample((p + fwd * half.x).x, (p + fwd * half.x).y);
-        let h_b = t.height.sample((p - fwd * half.x).x, (p - fwd * half.x).y);
-        let h_l = t.height.sample((p + left * half.y).x, (p + left * half.y).y);
-        let h_r = t.height.sample((p - left * half.y).x, (p - left * half.y).y);
-        let u = unit(hash_u32(h ^ 0x9999));
-        let v = unit(hash_u32(h ^ 0x3131));
-        let pitch_deg = (-(h_f - h_b).atan2(2.0 * half.x).to_degrees() * 0.75
-            + (u - 0.5) * 8.0)
-            .clamp(-24.0, 24.0)
-            .round();
-        let roll_deg = ((h_l - h_r).atan2(2.0 * half.y).to_degrees() * 0.75 + (v - 0.5) * 8.0)
-            .clamp(-24.0, 24.0)
-            .round();
-        let (sp, cp) = pitch_deg.to_radians().sin_cos();
-        let (sr, cr) = roll_deg.to_radians().sin_cos();
-        let mut req_z = t.height.sample(p.x, p.y);
-        for &sx in &[-1.0f32, 0.0, 1.0] {
-            for &sy in &[-1.0f32, 0.0, 1.0] {
-                let lx = sx * half.x;
-                let ly = sy * half.y;
-                let q = p + fwd * lx + left * ly;
-                let gh = t.height.sample(q.x, q.y);
-                let base_dz = -lx * sp + ly * sr * cp - 8.0 * scale * cr * cp;
-                req_z = req_z.min(gh - base_dz);
+    let push_rock =
+        |out: &mut Vec<Scattered>, p: Vec2, h: u32, scale: f32, prio_salt: u32| -> Option<f32> {
+            let kind = rock_kind(p, h);
+            let half = kind.half_footprint() * scale;
+            let r = half.length();
+            // Keep rocks off sheer cliffs (nz < 0.72) so boulders never overhang vertical slopes.
+            if !ctx.clear(p, r * 0.85, 80.0, 0.72) {
+                return None;
             }
-        }
-        let z = req_z - 4.0 * scale;
-        out.push(Scattered {
-            kind,
-            pos: p.extend(z),
-            angles: [pitch_deg, yaw_deg, roll_deg],
-            scale: (scale * 100.0).round() / 100.0,
-            priority: hash_u32(h ^ prio_salt),
-        });
-        Some(r)
-    };
+            let yaw_deg = (unit(hash_u32(h ^ 0x5151)) * 360.0).round();
+            let yaw = yaw_deg.to_radians();
+            let fwd = Vec2::new(yaw.cos(), yaw.sin());
+            let left = fwd.perp();
+            let h_f = t.height.sample((p + fwd * half.x).x, (p + fwd * half.x).y);
+            let h_b = t.height.sample((p - fwd * half.x).x, (p - fwd * half.x).y);
+            let h_l = t
+                .height
+                .sample((p + left * half.y).x, (p + left * half.y).y);
+            let h_r = t
+                .height
+                .sample((p - left * half.y).x, (p - left * half.y).y);
+            let u = unit(hash_u32(h ^ 0x9999));
+            let v = unit(hash_u32(h ^ 0x3131));
+            let pitch_deg = (-(h_f - h_b).atan2(2.0 * half.x).to_degrees() * 0.75
+                + (u - 0.5) * 8.0)
+                .clamp(-24.0, 24.0)
+                .round();
+            let roll_deg = ((h_l - h_r).atan2(2.0 * half.y).to_degrees() * 0.75 + (v - 0.5) * 8.0)
+                .clamp(-24.0, 24.0)
+                .round();
+            let (sp, cp) = pitch_deg.to_radians().sin_cos();
+            let (sr, cr) = roll_deg.to_radians().sin_cos();
+            let mut req_z = t.height.sample(p.x, p.y);
+            for &sx in &[-1.0f32, 0.0, 1.0] {
+                for &sy in &[-1.0f32, 0.0, 1.0] {
+                    let lx = sx * half.x;
+                    let ly = sy * half.y;
+                    let q = p + fwd * lx + left * ly;
+                    let gh = t.height.sample(q.x, q.y);
+                    let base_dz = -lx * sp + ly * sr * cp - 8.0 * scale * cr * cp;
+                    req_z = req_z.min(gh - base_dz);
+                }
+            }
+            let z = req_z - 4.0 * scale;
+            out.push(Scattered {
+                kind,
+                pos: p.extend(z),
+                angles: [pitch_deg, yaw_deg, roll_deg],
+                scale: (scale * 100.0).round() / 100.0,
+                priority: hash_u32(h ^ prio_salt),
+            });
+            Some(r)
+        };
 
     for (p, h) in jittered(500.0, 201) {
         let z = t.height.sample(p.x, p.y);
@@ -418,9 +423,8 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
         let v = u.perp();
         for side in [-1.0_f32, 1.0] {
             for k in -2..=2 {
-                let h = hash_u32(
-                    (fi as u32) * 97 ^ ((k + 10) as u32) ^ if side > 0.0 { 1 } else { 2 },
-                );
+                let h =
+                    hash_u32((fi as u32) * 97 ^ ((k + 10) as u32) ^ if side > 0.0 { 1 } else { 2 });
                 if unit(h) < 0.55 {
                     let q = field.obb.c
                         + u * (k as f32 * (field.obb.half.x * 0.38))
@@ -511,9 +515,8 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
     while y_r <= HALF - 800.0 {
         let rx = river_x(y_r);
         for side in [-1.0_f32, 1.0] {
-            let h = hash_u32(
-                r_idx.wrapping_mul(0x9e37_79b9) ^ if side > 0.0 { 0x11 } else { 0x22 },
-            );
+            let h =
+                hash_u32(r_idx.wrapping_mul(0x9e37_79b9) ^ if side > 0.0 { 0x11 } else { 0x22 });
             if unit(h) < 0.78 {
                 let mut found_bank = None;
                 for step in 0..9 {
@@ -525,13 +528,12 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
                     }
                 }
                 let bank_off = found_bank.unwrap_or_else(|| 250.0 + unit(h ^ 0x33) * 140.0);
-                let base_p =
-                    Vec2::new(rx + side * bank_off, y_r + (unit(h ^ 0x44) - 0.5) * 80.0);
+                let base_p = Vec2::new(rx + side * bank_off, y_r + (unit(h ^ 0x44) - 0.5) * 80.0);
                 let clump_n = 3 + (h % 3) as usize;
                 for k in 0..clump_n {
                     let hk = hash_u32(h ^ (k as u32).wrapping_mul(0x45d9_f3b));
-                    let q = base_p
-                        + Vec2::new((unit(hk) - 0.5) * 75.0, (unit(hk ^ 9) - 0.5) * 100.0);
+                    let q =
+                        base_p + Vec2::new((unit(hk) - 0.5) * 75.0, (unit(hk ^ 9) - 0.5) * 100.0);
                     if ctx.clear_bank(q, 20.0) {
                         let scale = 0.85 + 0.55 * unit(hk ^ 0x55);
                         let z = ctx.ground(q, 14.0 * scale) - 8.0;

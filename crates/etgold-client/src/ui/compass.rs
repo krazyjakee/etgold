@@ -921,7 +921,15 @@ struct CompassUiQueries<'w, 's> {
     images: Query<'w, 's, &'static mut ImageNode>,
     transforms: Query<'w, 's, &'static mut UiTransform>,
     z_indices: Query<'w, 's, &'static mut ZIndex>,
-    texts: Query<'w, 's, (&'static mut Text, &'static mut TextFont, &'static mut TextColor)>,
+    texts: Query<
+        'w,
+        's,
+        (
+            &'static mut Text,
+            &'static mut TextFont,
+            &'static mut TextColor,
+        ),
+    >,
 }
 
 fn set_centered_box(node: &mut Node, cx: f32, cy: f32, w: f32, h: f32) {
@@ -1408,8 +1416,7 @@ fn update_compass_hud_system(
 
         // Outward directional rim-beacon chevron for off-compass primary / urgent objectives.
         let delta = raw_p - centre_local;
-        let show_beacon =
-            clamped && highlighted && delta.length() >= 1e-2 && params.art.is_some();
+        let show_beacon = clamped && highlighted && delta.length() >= 1e-2 && params.art.is_some();
         if let Ok(mut vis) = ui.vis.get_mut(slot.rim_beacon) {
             vis.set_if_neq(visible_if(show_beacon));
         }
@@ -1513,7 +1520,11 @@ fn update_compass_hud_system(
             obj.name.clone()
         };
         let label = truncate_caption(&display_name, approx_chars);
-        let name_color = if urgent { accent } else { theme::TEXT_PARCHMENT };
+        let name_color = if urgent {
+            accent
+        } else {
+            theme::TEXT_PARCHMENT
+        };
 
         if let Ok((mut txt, mut font, mut col)) = ui.texts.get_mut(entities.caption_name) {
             if txt.0 != label {
@@ -1893,7 +1904,11 @@ mod tests {
 
         // Circular & square rim clamping pull exterior points strictly inside the inset rim.
         let c_inner = CompassRect::new(0.0, 0.0, 100.0, 100.0);
-        assert!(compass_shape_contains(c_inner, false, Vec2::new(50.0, 50.0)));
+        assert!(compass_shape_contains(
+            c_inner,
+            false,
+            Vec2::new(50.0, 50.0)
+        ));
         assert!(!compass_shape_contains(c_inner, false, Vec2::new(5.0, 5.0)));
         assert!(compass_shape_contains(c_inner, true, Vec2::new(5.0, 5.0)));
         let clamped_circle = compass_shape_clamp(c_inner, false, Vec2::new(200.0, 50.0), 6.0);
