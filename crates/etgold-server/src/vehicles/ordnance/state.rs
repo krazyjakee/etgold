@@ -1,10 +1,12 @@
+use std::collections::HashMap;
+
 use etgold_net::EntityState;
 use etgold_physics::ENTITYNUM_WORLD;
 use glam::Vec3;
 
 use super::airstrike::{AirstrikePlane, PendingStrike};
 use super::packs::DroppedPack;
-use super::projectiles::{LiveOrdnance, Path};
+use super::projectiles::{LiveOrdnance, OrdnanceKind, Path};
 
 pub(in crate::vehicles) const ET_EVENTS: i32 = 62;
 
@@ -123,6 +125,10 @@ pub(in crate::vehicles) struct OrdnanceState {
     pub temp_events: Vec<TempEvent>,
     pub strikes: Vec<PendingStrike>,
     pub server_commands: Vec<(i32, String)>,
+    /// `level.lastMapSpottedMinesUpdate`: level time of the last covert ops spotting pass.
+    pub last_mine_spot_ms: i32,
+    /// `landmineSpottedTime` / `count2` per covert ops client for `HINT_LANDMINE`.
+    pub mine_spot_hints: HashMap<i32, (i32, i32)>,
 }
 
 impl OrdnanceState {
@@ -196,29 +202,21 @@ impl OrdnanceState {
         self.live.iter().filter(|o| o.owner == client).count()
     }
 
+    /// `SetTeam` / `ClientDisconnect` clean-up of `client`'s ordnance: `G_ExplodeMines`
+    /// (`g_landminetimeout`, default 1: `G_FadeItems(MOD_LANDMINE)`) and
+    /// `G_FadeItems(MOD_SATCHEL)` remove their landmines and satchels. Everything else stays in
+    /// the world exactly as in ET: planted (armed) dynamite, grenades and rockets in flight,
+    /// queued airstrikes / artillery and their planes, smoke markers and dropped packs, so
+    /// switching team or disconnecting never defuses a charge.
     pub(in crate::vehicles) fn remove_owned(&mut self, client: i32, now: i32) {
         let pool = &mut self.pool;
         self.live.retain(|o| {
-            let keep = o.owner != client;
-            if !keep {
+            let fades = o.owner == client
+                && matches!(o.spec.kind, OrdnanceKind::Landmine | OrdnanceKind::Satchel);
+            if fades {
                 pool.free(o.entity_num, now);
             }
-            keep
+            !fades
         });
-        self.packs.retain(|p| {
-            let keep = p.owner != client;
-            if !keep {
-                pool.free(p.entity_num, now);
-            }
-            keep
-        });
-        self.planes.retain(|p| {
-            let keep = p.owner != client;
-            if !keep {
-                pool.free(p.entity_num, now);
-            }
-            keep
-        });
-        self.strikes.retain(|s| s.owner != client);
     }
 }

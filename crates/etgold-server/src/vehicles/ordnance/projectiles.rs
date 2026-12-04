@@ -478,9 +478,15 @@ pub(in crate::vehicles) struct LiveOrdnance {
     pub armed_at_ms: i32,
     pub progress: i32,
     pub triggered: bool,
-    /// Landmine: the planter has been off the armed mine at least once, so stepping back on
-    /// sets it off (arming while standing on it must not blow the engineer up instantly).
-    pub owner_clear: bool,
+    /// Landmine: level time of `LandMineTrigger` (`s.time` while triggered).
+    pub triggered_at_ms: i32,
+    /// Landmine: revealed to the enemy by covert ops binoculars (`s.modelindex2`).
+    pub spotted: bool,
+    /// Landmine: covert ops spotting progress, +50 per spotting pass up to 250 (`count2`).
+    pub spot_progress: i32,
+    /// Landmine: covert ops currently spotting it and the level time of that pass
+    /// (`s.density - 1`, `missionLevel`).
+    pub spotter: Option<(i32, i32)>,
     pub strike_called: bool,
     pub thrower_origin: Vec3,
     pub smoke_since_ms: Option<i32>,
@@ -516,7 +522,10 @@ impl LiveOrdnance {
             armed_at_ms: 0,
             progress: 0,
             triggered: false,
-            owner_clear: false,
+            triggered_at_ms: 0,
+            spotted: false,
+            spot_progress: 0,
+            spotter: None,
             strike_called: false,
             thrower_origin: launch.start,
             smoke_since_ms: None,
@@ -546,6 +555,20 @@ impl LiveOrdnance {
         let left = self.expire_at_ms.saturating_sub(now).max(0) as f32;
         let fade = (left / 4_000.0).min(1.0);
         ((grow * fade) as i32).max(if fade > 0.0 { 17 } else { 0 })
+    }
+
+    /// `s.density - 1`: the covert ops spotting this landmine, until `G_LandmineThink` (200 ms) or
+    /// `LandminePostThink` (5 s, triggered mines) times it out.
+    pub(in crate::vehicles) fn landmine_spotter(&self, now: i32) -> Option<i32> {
+        let (client, at_ms) = self.spotter?;
+        let window = if self.triggered { 5_000 } else { 200 };
+        (now.saturating_sub(at_ms) <= window).then_some(client)
+    }
+
+    /// `G_LandmineSnapshotCallback`: an armed, untriggered and unspotted landmine is hidden from
+    /// the enemy team (triggered and spotted mines drop the callback and go to everyone).
+    pub(in crate::vehicles) fn landmine_hidden_from_enemies(&self) -> bool {
+        self.spec.kind == OrdnanceKind::Landmine && self.armed && !self.triggered && !self.spotted
     }
 
     pub(in crate::vehicles) fn entity_state(&self, team_wire: i32, now: i32) -> EntityState {
@@ -594,7 +617,12 @@ impl LiveOrdnance {
                 } else {
                     i32::from(self.armed)
                 };
-                es.density = self.owner + 1;
+                // `LandMineTrigger`: "communicate trigger time to client".
+                if self.triggered {
+                    es.time = self.triggered_at_ms;
+                }
+                es.modelindex2 = i32::from(self.spotted);
+                es.density = self.landmine_spotter(now).map_or(0, |client| client + 1);
                 if !self.armed {
                     es.team_num = team_wire + 4;
                 }

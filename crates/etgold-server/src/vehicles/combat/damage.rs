@@ -4,13 +4,15 @@ use etgold_physics::bg_classes::{
     WP_KNIFE, WP_KNIFE_KABAR, WP_LUGER, WP_MOBILE_BROWNING, WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42,
     WP_MOBILE_MG42_SET, WP_MP34, WP_MP40, WP_SILENCED_COLT, WP_SILENCER, WP_STEN, WP_THOMPSON,
 };
-use etgold_physics::{CollisionWorld, ENTITYNUM_WORLD, PmFlags, STAT_HEALTH};
+use etgold_physics::weapon::WEAPON_TYPE_SET;
+use etgold_physics::{
+    CollisionWorld, ENTITYNUM_WORLD, PmFlags, PmType, STAT_HEALTH, weapon_has_type,
+};
 use glam::Vec3;
 
 use super::super::ordnance::{
     EV_OBITUARY, PW_INVULNERABLE, dir_to_byte, means_of_death as mod_, temp_event_state,
 };
-use super::super::support::TAPOUT_RESPAWN_MS;
 use super::super::{NativeVehicleGameHost, clamp_i16};
 
 /// `GIB_HEALTH`: a body at or below this health is gibbed and can no longer be revived.
@@ -26,6 +28,17 @@ const MIN_HEALTH: i32 = -999;
 const PAIN_DEBOUNCE_MS: i32 = 700;
 /// `P_DamageFeedback` caps `ps.damageCount` at 127.
 const MAX_DAMAGE_COUNT: i32 = 127;
+/// `g_knockback` default (g_cvars.c).
+pub(in crate::vehicles) const G_KNOCKBACK: f32 = 1000.0;
+/// `G_DamageExt`: `float mass = 200`.
+const KNOCKBACK_MASS: f32 = 200.0;
+/// `G_DamageExt`: `knockback = MIN(take, 200)`.
+const MAX_KNOCKBACK: i32 = 200;
+/// `G_ClampExplosiveKnockbackVelocity`: `KNOCKBACK_EXPLOSION_AIR_MAX_XY * 1000 /
+/// KNOCKBACK_EXPLOSION_AIR_MAX_MSEC` (96 u over 200 ms).
+pub(in crate::vehicles) const EXPLOSIVE_KNOCKBACK_MAX_XY: f32 = 96.0 * 1000.0 / 200.0;
+/// `KNOCKBACK_EXPLOSION_AIR_MAX_Z * 1000 / KNOCKBACK_EXPLOSION_AIR_MAX_MSEC` (64 u over 200 ms).
+pub(in crate::vehicles) const EXPLOSIVE_KNOCKBACK_MAX_Z: f32 = 64.0 * 1000.0 / 200.0;
 
 /// `EV_PAIN` (eventParm = health after the hit).
 pub(in crate::vehicles) const EV_PAIN: i32 = 63;
@@ -45,7 +58,8 @@ pub(in crate::vehicles) const MOD_SUICIDE: i32 = 33;
 const MOD_CRUSH_CONSTRUCTION: i32 = 47;
 const MOD_CRUSH_CONSTRUCTIONDEATH: i32 = 48;
 const MOD_CRUSH_CONSTRUCTIONDEATH_NOATTACKER: i32 = 49;
-const MOD_SWITCHTEAM: i32 = 59;
+/// `MOD_SWITCHTEAM` (`SetTeam`: leaving a team alive; cgame prints no obituary).
+pub(in crate::vehicles) const MOD_SWITCHTEAM: i32 = 59;
 const MOD_BACKSTAB: i32 = 65;
 
 /// `modTable[mod].isExplosive`: only explosive damage may take a body past `GIB_HEALTH`.
@@ -175,6 +189,78 @@ pub(super) fn damage_dir_bytes(dir: Vec3) -> (i32, i32) {
     (to_byte(-pitch), to_byte(yaw))
 }
 
+/// `G_DamageExt` knockback input: the attack `dir` (normalized on use; a zero vector stands for
+/// ET's `vec3_origin`, which still sets `PMF_TIME_KNOCKBACK` but pushes nothing), the `take` the
+/// push scales with (before head-shot, adrenaline and flak-jacket scaling) and
+/// `DAMAGE_HALF_KNOCKBACK`. Damage without a direction (`dir == NULL`) passes no `Knockback`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::vehicles) struct Knockback {
+    pub dir: Vec3,
+    pub take: i32,
+    pub half: bool,
+}
+
+/// `G_DamageExt` knockback amount: `MIN(take, 200)`, halved for `DAMAGE_HALF_KNOCKBACK` and
+/// halved again while the target holds a `WEAPON_TYPE_SET` weapon. ET keeps it in an `int`, so
+/// every halving truncates.
+pub(in crate::vehicles) fn knockback_amount(take: i32, half: bool, held_weapon: i32) -> i32 {
+    let mut knockback = take.clamp(0, MAX_KNOCKBACK);
+    if half {
+        knockback /= 2;
+    }
+    if weapon_has_type(held_weapon, WEAPON_TYPE_SET) {
+        knockback /= 2;
+    }
+    knockback
+}
+
+/// `G_DamageExt`: your own grenades, dynamite, rifle grenades and landmines only lift you a
+/// quarter as much (`targ == attacker`); the panzerfaust keeps its full vertical push.
+const fn self_knockback_damps_vertical(mod_id: i32) -> bool {
+    matches!(
+        mod_id,
+        MOD_GRENADE
+            | mod_::MOD_GRENADE_LAUNCHER
+            | mod_::MOD_GRENADE_PINEAPPLE
+            | mod_::MOD_DYNAMITE
+            | mod_::MOD_GPG40
+            | mod_::MOD_M7
+            | mod_::MOD_LANDMINE
+    )
+}
+
+/// `G_DamageExt` "figure momentum add": `velocity + dir * g_knockback * knockback / mass`, the
+/// self-explosive vertical damping and `G_ClampExplosiveKnockbackVelocity` for explosive MODs.
+pub(in crate::vehicles) fn knockback_velocity(
+    velocity: Vec3,
+    dir: Vec3,
+    knockback: i32,
+    self_hit: bool,
+    mod_id: i32,
+) -> Vec3 {
+    let dir = if dir.is_finite() {
+        dir.normalize_or_zero()
+    } else {
+        Vec3::ZERO
+    };
+    let mut out = velocity + dir * (G_KNOCKBACK * knockback as f32 / KNOCKBACK_MASS);
+    if self_hit && self_knockback_damps_vertical(mod_id) {
+        out.z *= 0.25;
+    }
+    if is_explosive_mod(mod_id) {
+        out.x = out
+            .x
+            .clamp(-EXPLOSIVE_KNOCKBACK_MAX_XY, EXPLOSIVE_KNOCKBACK_MAX_XY);
+        out.y = out
+            .y
+            .clamp(-EXPLOSIVE_KNOCKBACK_MAX_XY, EXPLOSIVE_KNOCKBACK_MAX_XY);
+        out.z = out
+            .z
+            .clamp(-EXPLOSIVE_KNOCKBACK_MAX_Z, EXPLOSIVE_KNOCKBACK_MAX_Z);
+    }
+    out
+}
+
 impl NativeVehicleGameHost {
     /// `G_DamageExt` for a player: spawn protection, health, `P_DamageFeedback` + `EV_PAIN`,
     /// `player_die` (obituary, "Medic!") and the wounded-body rules: a downed body keeps taking
@@ -253,6 +339,64 @@ impl NativeVehicleGameHost {
         take
     }
 
+    /// [`Self::damage_player`] plus the `G_DamageExt` knockback impulse. ET adds the push before
+    /// `player_die`, which keeps the velocity, so a killing blow still throws the body. The Native
+    /// push is added after the damage; `kill_player` keeps the velocity like `player_die`, so the
+    /// result is the same. Riders in a vehicle
+    /// and noclip players are never pushed, nor is a body that went to limbo (gibbed). Friendly
+    /// fire is off on Native servers, so only self damage reaches here from a teammate, and it
+    /// pushes (rocket / grenade jumps).
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::vehicles) fn damage_player_ext(
+        &mut self,
+        victim: i32,
+        attacker: i32,
+        damage: i32,
+        cause: DamageCause,
+        from: Option<Vec3>,
+        knockback: Option<Knockback>,
+        level_time: i32,
+        world: &dyn CollisionWorld,
+    ) -> i32 {
+        // `FL_NO_KNOCKBACK` / noclip / vehicle riders, judged before `player_die` can eject them.
+        let knockback = knockback.and_then(|kb| {
+            let p = self.players.get(&victim)?;
+            if p.seat.is_some() || p.pm_ps.pm_type == PmType::Noclip {
+                return None;
+            }
+            let amount = knockback_amount(kb.take, kb.half, p.pm_ps.weapon);
+            (amount > 0).then_some((amount, kb.dir))
+        });
+        let dealt = self.damage_player(victim, attacker, damage, cause, from, level_time, world);
+        if dealt <= 0 {
+            return dealt;
+        }
+        if let Some((amount, dir)) = knockback
+            && let Some(p) = self.players.get_mut(&victim)
+            && !p.spectator
+            && p.seat.is_none()
+            && !p.pm_ps.pm_flags.contains(PmFlags::LIMBO)
+        {
+            let velocity = knockback_velocity(
+                p.pm_ps.velocity,
+                dir,
+                amount,
+                victim == attacker,
+                cause.mod_id,
+            );
+            p.pm_ps.velocity = velocity;
+            p.wire_ps.velocity = velocity;
+            // "set the timer so that the other client can't cancel out the movement immediately"
+            if p.pm_ps.pm_time == 0 {
+                p.pm_ps.pm_time = (amount * 2).clamp(50, 200);
+                p.pm_ps.pm_flags.insert(PmFlags::TIME_KNOCKBACK);
+                p.wire_ps.pm_time = p.pm_ps.pm_time;
+                p.wire_ps.pm_flags |= PmFlags::TIME_KNOCKBACK.bits() as i32;
+            }
+        }
+        dealt
+    }
+
     /// `GibEntity` (`EV_GIB_PLAYER`) plus the `limbo()` that `ClientThink` forces once health is at
     /// or below `GIB_HEALTH`: the body is hidden from snapshots and can no longer be revived.
     /// `damage` is the victim's health before the gibbing hit (ET passes it as `effect3Time`).
@@ -283,9 +427,10 @@ impl NativeVehicleGameHost {
         self.force_limbo(client, level_time);
     }
 
-    /// `limbo()` for a downed player: no more revives, respawn once the minimum death time has
-    /// passed. Unlike a voluntary tap out there is no grace period.
-    pub(in crate::vehicles) fn force_limbo(&mut self, client: i32, now: i32) {
+    /// `limbo()` for a downed player: no more revives; the player respawns with their team's
+    /// next reinforcement wave (`host/reinforce.rs`). Unlike a voluntary tap out there is no
+    /// `respawnTime` lock.
+    pub(in crate::vehicles) fn force_limbo(&mut self, client: i32, _now: i32) {
         let Some(p) = self.players.get_mut(&client) else {
             return;
         };
@@ -294,10 +439,6 @@ impl NativeVehicleGameHost {
         }
         p.pm_ps.pm_flags.insert(PmFlags::LIMBO);
         p.wire_ps.pm_flags |= PmFlags::LIMBO.bits() as i32;
-        if p.respawn_at_ms > 0 {
-            let earliest = now.max(p.died_at_ms.saturating_add(TAPOUT_RESPAWN_MS));
-            p.respawn_at_ms = p.respawn_at_ms.min(earliest);
-        }
     }
 
     /// `Cmd_Kill_f`: a living player dies by `MOD_SUICIDE` (obituary) and goes straight to limbo;

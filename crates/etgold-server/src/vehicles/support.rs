@@ -54,12 +54,6 @@ const MEDIC_REGEN_PER_SEC: i32 = 3;
 /// host speaks on the wire). The cgame HUD health bar and low-health warning read it.
 pub(super) const STAT_MAX_HEALTH: usize = 3;
 
-/// A wounded player cannot tap out during the first second after dying.
-pub(super) const TAPOUT_GRACE_MS: i32 = 1_000;
-
-/// Fastest respawn after death (tapping out right away).
-pub(super) const TAPOUT_RESPAWN_MS: i32 = 3_000;
-
 /// Bombs per airstrike, their spacing along the strike line, interval, delay from marker
 /// confirmation to first impact, bomber speed, and pre-roll / post-run margins.
 const AIRSTRIKE_BOMBS: usize = 10;
@@ -245,8 +239,9 @@ impl NativeVehicleGameHost {
         }
     }
 
-    /// Tap out of the wounded state (`limbo`): no more revives, respawn as soon as the minimum
-    /// death time has passed.
+    /// Tap out of the wounded state (g_active.c:ClientThink_real `limbo`): no more revives, the
+    /// player respawns with their team's next reinforcement wave (`host/reinforce.rs`). Only
+    /// once `respawnTime` (death + 800 ms) has passed.
     pub(super) fn tap_out(&mut self, client: i32, now: i32) {
         let Some(p) = self.players.get_mut(&client) else {
             return;
@@ -255,14 +250,12 @@ impl NativeVehicleGameHost {
             || p.health > 0
             || p.respawn_at_ms <= 0
             || p.pm_ps.pm_flags.contains(PmFlags::LIMBO)
-            || now < p.died_at_ms.saturating_add(TAPOUT_GRACE_MS)
+            || now <= p.respawn_at_ms
         {
             return;
         }
         p.pm_ps.pm_flags.insert(PmFlags::LIMBO);
         p.wire_ps.pm_flags |= PmFlags::LIMBO.bits() as i32;
-        let earliest = now.max(p.died_at_ms.saturating_add(TAPOUT_RESPAWN_MS));
-        p.respawn_at_ms = p.respawn_at_ms.min(earliest);
     }
 
     /// `Weapon_Medic` / `Weapon_MagicAmmo`: toss a pack 64 units ahead (`LaunchItem`).

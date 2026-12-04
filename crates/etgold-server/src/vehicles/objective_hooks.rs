@@ -3,16 +3,22 @@
 //! destruction, announcements, cursor hints, cabinet regeneration, command-post spawn gates and
 //! the `radar_intel` command-map feed.
 
+use std::collections::HashMap;
+
 use etgold_net::EntityState;
 use etgold_physics::bg_classes::{WP_DYNAMITE, WP_SATCHEL};
 use etgold_physics::{
-    CONTENTS_SOLID, ENTITYNUM_NONE, LinkedEntity, STAND_MAXS, STAND_MINS, STAT_HEALTH,
+    CONTENTS_SOLID, CollisionWorld, ENTITYNUM_NONE, LinkedEntity, PmFlags, STAND_MAXS, STAND_MINS,
+    STAT_HEALTH,
 };
 use glam::Vec3;
 
+use super::combat::{DamageCause, GIB_HEALTH};
+use super::ordnance::{ITEM_MAXS, ITEM_MINS, temp_event_state};
 use super::support::add_magic_ammo;
 use super::{
-    NativeVehicleGameHost, OrdnanceKind, PC_ENGINEER, WP_PLIERS, clamp_i16, sync_pmove_weapon_state,
+    NativeVehicleGameHost, OrdnanceKind, PC_ENGINEER, PW_INVULNERABLE, WP_PLIERS, clamp_i16,
+    sync_pmove_weapon_state,
 };
 use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
@@ -45,6 +51,13 @@ const MAX_MODELS: u16 = 256;
 const ME_RADAR_CONTACT: i32 = 64;
 /// Keep an `entnfo` below `MAX_STRING_CHARS`.
 const MAX_ENTNFO_CHARS: usize = 960;
+/// `MOD_CRUSH_CONSTRUCTION`: crushed by a construction finishing around you.
+const MOD_CRUSH_CONSTRUCTION: i32 = 47;
+/// `EV_BUILDDECAYED_SOUND`: a partial construction decayed.
+const EV_BUILDDECAYED_SOUND: i32 = 120;
+/// g_weapon.c `MIN_BLOCKINGWARNING_INTERVAL`: per-player rate of the "leave the construction
+/// area" warning.
+const MIN_BLOCKING_WARNING_INTERVAL_MS: i32 = 3_000;
 
 /// Per-map host-side objective bookkeeping that is not part of the pure state machine.
 #[derive(Debug, Clone, Default)]
@@ -59,6 +72,8 @@ pub(super) struct ObjectiveHostState {
     next_region_ms: i32,
     /// `[Axis, Allies]`: an `entnfo` with radar contacts was sent last time.
     radar_was_active: [bool; 2],
+    /// `lastConstructibleBlockingWarnTime` per client.
+    block_warned_ms: HashMap<i32, i32>,
 }
 
 impl NativeVehicleGameHost {
@@ -151,6 +166,21 @@ impl NativeVehicleGameHost {
                 .objectives
                 .refresh_regions(|i| engine.get_configstring(i));
         }
+        // `func_constructible_underconstructionthink`: idle partial builds decay with
+        // `EV_BUILDDECAYED_SOUND` at the site.
+        for index in self.objectives.decay_stale(level_time) {
+            if let Some(origin) = self
+                .objectives
+                .objectives()
+                .get(index)
+                .map(|o| o.def.origin)
+            {
+                let es = temp_event_state(0, origin, EV_BUILDDECAYED_SOUND, 0);
+                if self.ordnance.spawn_temp_event(es, level_time).is_none() {
+                    tracing::debug!(index, "no free entity slot for a build-decayed event");
+                }
+            }
+        }
         for event in self.objectives.drain_events() {
             self.announce_objective_event(&event, engine);
         }
@@ -206,13 +236,18 @@ impl NativeVehicleGameHost {
                 format!("Engineers are constructing the {}!", name_of(index)),
                 Some(team),
             ),
+            ObjectiveEvent::Decayed { index, team } => (
+                format!("The {} construction has decayed!", name_of(index)),
+                Some(team),
+            ),
         };
         tracing::info!(%text, "objective event");
         let index = match *event {
             ObjectiveEvent::Built { index, .. }
             | ObjectiveEvent::Destroyed { index, .. }
             | ObjectiveEvent::Abandoned { index, .. }
-            | ObjectiveEvent::ConstructionStarted { index, .. } => index,
+            | ObjectiveEvent::ConstructionStarted { index, .. }
+            | ObjectiveEvent::Decayed { index, .. } => index,
         };
         if let Some(team) = team_only {
             for (&cid, p) in &self.players {
@@ -235,24 +270,82 @@ impl NativeVehicleGameHost {
         }
     }
 
-    /// `true` when a living player stands inside objective `index`'s solid boxes.
-    fn objective_occupied(&self, index: usize) -> bool {
+    /// Clients inside objective `index`'s built footprint (`HandleEntsThatBlockConstructible`):
+    /// living players, plus wounded bodies when `include_wounded` (ET treats those as corpses).
+    fn construction_blockers(&self, index: usize, include_wounded: bool) -> Vec<i32> {
         let Some(o) = self.objectives.objectives().get(index) else {
-            return false;
+            return Vec::new();
         };
         if o.def.solid_boxes.is_empty() {
-            return false;
+            return Vec::new();
         }
-        self.players.values().any(|p| {
-            !p.spectator
-                && p.health > 0
-                && o.def
-                    .overlaps_aabb(p.pm_ps.origin + STAND_MINS, p.pm_ps.origin + STAND_MAXS)
-        })
+        let mut out: Vec<i32> = self
+            .players
+            .iter()
+            .filter(|(_, p)| {
+                let present = p.health > 0
+                    || (include_wounded
+                        && p.health > GIB_HEALTH
+                        && !p.pm_ps.pm_flags.contains(PmFlags::LIMBO));
+                if p.spectator || p.seat.is_some() || !present {
+                    return false;
+                }
+                let (mins, maxs) = if p.pm_ps.maxs.z > p.pm_ps.mins.z {
+                    (p.pm_ps.mins, p.pm_ps.maxs)
+                } else {
+                    (STAND_MINS, STAND_MAXS)
+                };
+                o.def
+                    .overlaps_aabb(p.pm_ps.origin + mins, p.pm_ps.origin + maxs)
+            })
+            .map(|(&cid, _)| cid)
+            .collect();
+        out.sort_unstable();
+        out
     }
 
-    /// Engineer pliers held for `dt_ms` on the nearest buildable objective.
-    pub(super) fn objectives_pliers(&mut self, client_num: i32, dt_ms: i32, now_ms: i32) {
+    /// `ReadyToConstruct` (g_active.c): pay `cost_ms` of `client_num`'s engineer charge bar
+    /// (`classWeaponTime`, first clamped to at most one full bar). When the bar cannot pay
+    /// (`classWeaponTime` would pass `now_ms`) nothing is charged and `false` is returned.
+    pub(super) fn ready_to_construct(
+        &mut self,
+        client_num: i32,
+        cost_ms: f32,
+        now_ms: i32,
+    ) -> bool {
+        let charge = self.pmove_config.charge_times.engineer;
+        let Some(p) = self.players.get_mut(&client_num) else {
+            return false;
+        };
+        let mut weapon_time = p.pm_ps.class_weapon_time;
+        if weapon_time.saturating_add(charge) < now_ms {
+            weapon_time = now_ms.saturating_sub(charge);
+        }
+        let cost = if cost_ms.is_finite() {
+            f64::from(cost_ms.max(0.0))
+        } else {
+            0.0
+        };
+        // `int += float`: the sum is truncated back to whole milliseconds.
+        let next = (f64::from(weapon_time) + cost).min(f64::from(i32::MAX)) as i32;
+        if next > now_ms {
+            return false;
+        }
+        p.pm_ps.class_weapon_time = next;
+        p.wire_ps.class_weapon_time = next;
+        true
+    }
+
+    /// Engineer pliers held for `dt_ms` on the nearest buildable objective (`TryConstructing`):
+    /// each tick is paid from the charge bar, players in the footprint are warned while it goes
+    /// up and crushed when it completes.
+    pub(super) fn objectives_pliers(
+        &mut self,
+        client_num: i32,
+        dt_ms: i32,
+        now_ms: i32,
+        world: &dyn CollisionWorld,
+    ) {
         let Some((origin, team)) = self
             .players
             .get(&client_num)
@@ -268,15 +361,102 @@ impl NativeVehicleGameHost {
         else {
             return;
         };
-        let blocked = self.objective_occupied(index);
-        if let Some(BuildOutcome::Blocked) = self
-            .objectives
-            .contribute_build(index, team, dt_ms, now_ms, blocked)
-            && self.objectives.note_blocked(index, now_ms)
-        {
-            let name = &self.objectives.objectives()[index].def.name;
-            let text = format!("cp \"Clear the {name} to finish construction!\"");
-            self.ordnance.notify(client_num, text);
+        let cost_ms = self.objectives.build_charge_cost_ms(
+            index,
+            self.pmove_config.charge_times.engineer,
+            dt_ms,
+        );
+        if !self.ready_to_construct(client_num, cost_ms, now_ms) {
+            return;
+        }
+        match self.objectives.contribute_build(index, team, dt_ms, now_ms) {
+            Some(BuildOutcome::Completed) => {
+                self.crush_construction_blockers(index, client_num, now_ms, world);
+            }
+            Some(BuildOutcome::Progress(_)) => self.warn_construction_blockers(index, now_ms),
+            None => {}
+        }
+    }
+
+    /// `HandleEntsThatBlockConstructible` while building: players standing in the footprint
+    /// get a centre-print warning, at most every `MIN_BLOCKINGWARNING_INTERVAL` each.
+    fn warn_construction_blockers(&mut self, index: usize, now_ms: i32) {
+        for cid in self.construction_blockers(index, false) {
+            let last = self
+                .objective_host
+                .block_warned_ms
+                .get(&cid)
+                .copied()
+                .unwrap_or(i32::MIN / 2);
+            if now_ms.saturating_sub(last) < MIN_BLOCKING_WARNING_INTERVAL_MS {
+                continue;
+            }
+            self.objective_host.block_warned_ms.insert(cid, now_ms);
+            self.ordnance.notify(
+                cid,
+                "cp \"Warning, leave the construction area...\" 1".to_owned(),
+            );
+        }
+    }
+
+    /// `HandleEntsThatBlockConstructible` on completion: players and wounded bodies in the
+    /// footprint take `GIB_DAMAGE(health)` of `MOD_CRUSH_CONSTRUCTION` from the builder with
+    /// `DAMAGE_NO_PROTECTION` (spawn shield and team ignored), and the charges, grenades and
+    /// packs lying there are removed.
+    fn crush_construction_blockers(
+        &mut self,
+        index: usize,
+        builder: i32,
+        now_ms: i32,
+        world: &dyn CollisionWorld,
+    ) {
+        for cid in self.construction_blockers(index, true) {
+            let Some(health) = self.players.get_mut(&cid).map(|p| {
+                p.wire_ps.powerups[PW_INVULNERABLE] = 0;
+                p.health
+            }) else {
+                continue;
+            };
+            let damage = health.saturating_sub(GIB_HEALTH).saturating_add(1);
+            self.damage_player(
+                cid,
+                builder,
+                damage,
+                DamageCause::new(MOD_CRUSH_CONSTRUCTION, WP_PLIERS),
+                None,
+                now_ms,
+                world,
+            );
+        }
+        let Some(def) = self.objectives.objectives().get(index).map(|o| &o.def) else {
+            return;
+        };
+        if def.solid_boxes.is_empty() {
+            return;
+        }
+        let mut lost_satchels = Vec::new();
+        let ordnance = &mut self.ordnance;
+        let pool = &mut ordnance.pool;
+        ordnance.live.retain(|o| {
+            let (mins, maxs) = o.spec.kind.bounds();
+            let inside = def.overlaps_aabb(o.origin + mins, o.origin + maxs);
+            if inside {
+                pool.free(o.entity_num, now_ms);
+                if o.spec.kind == OrdnanceKind::Satchel {
+                    lost_satchels.push(o.owner);
+                }
+            }
+            !inside
+        });
+        ordnance.packs.retain(|pack| {
+            let inside = def.overlaps_aabb(pack.origin + ITEM_MINS, pack.origin + ITEM_MAXS);
+            if inside {
+                pool.free(pack.entity_num, now_ms);
+            }
+            !inside
+        });
+        for owner in lost_satchels {
+            self.reset_satchel_detonator(owner);
         }
     }
 

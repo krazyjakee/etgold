@@ -2,7 +2,14 @@ mod anim;
 mod game_host;
 mod infantry;
 mod interaction;
+/// ET reinforcement waves (`g_redlimbotime` / `g_bluelimbotime`, `CS_REINFSEEDS`).
+mod reinforce;
 mod weapons;
+mod world_effects;
+
+pub(in crate::vehicles) use world_effects::UNDERWATER_DAMAGE;
+#[cfg(test)]
+pub(in crate::vehicles) use world_effects::{MOD_FALLING, MOD_WATER, fall_damage};
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -100,6 +107,8 @@ pub struct NativeVehicleGameHost {
     /// Player animation group + script (`animModelInfo`); `None` when unavailable, in which case
     /// `legsAnim` / `torsoAnim` stay 0 and clients animate players themselves.
     pub(in crate::vehicles) player_anims: Option<Arc<PlayerAnimSet>>,
+    /// Reinforcement wave clock (`level.startTime`, per-team offsets and limbo times).
+    pub(in crate::vehicles) reinforce: reinforce::ReinforceState,
 }
 
 impl Default for NativeVehicleGameHost {
@@ -140,6 +149,7 @@ impl NativeVehicleGameHost {
             vehicle_pads: VehiclePadSync::default(),
             mg42: mg42::Mg42State::default(),
             player_anims: None,
+            reinforce: reinforce::ReinforceState::default(),
         }
     }
 
@@ -494,6 +504,10 @@ impl NativeVehicleGameHost {
             }
             if broadcast {
                 tracked = tracked.with_broadcast();
+            }
+            // Unspotted armed landmines stay off enemy snapshots (`G_LandmineSnapshotCallback`).
+            if let Some(reveal) = self.landmine_enemy_reveal(tracked.state.number) {
+                tracked = tracked.with_enemy_secret(reveal);
             }
             out.push(tracked);
         }

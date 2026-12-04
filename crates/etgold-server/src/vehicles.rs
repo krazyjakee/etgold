@@ -37,7 +37,7 @@ pub(in crate::vehicles) use etgold_bsp::parse_vec3;
 pub(in crate::vehicles) use host::CS_CHARGETIMES;
 pub(in crate::vehicles) use ordnance::{OrdnanceKind, PW_INVULNERABLE, means_of_death as mods};
 #[cfg(test)]
-pub(in crate::vehicles) use player::PLAYER_RESPAWN_DELAY_MS;
+pub(in crate::vehicles) use player::DEATH_RESPAWN_LOCK_MS;
 pub(in crate::vehicles) use player::{
     HINT_BUILD, HINT_NONE, HitscanShot, clamp_i16, sync_pmove_weapon_state, weapon_slot,
 };
