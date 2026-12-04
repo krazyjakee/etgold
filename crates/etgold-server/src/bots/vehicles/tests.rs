@@ -1,5 +1,11 @@
+use etgold_bsp::{
+    EGW_FORMAT_VERSION, EgwHeightfieldTile, EgwHeightfieldTileData, EgwManifest, EgwSunLight,
+};
 use etgold_physics::bg_classes::WP_MP40;
-use etgold_physics::{VehicleDefRegistry, VehicleDefinition};
+use etgold_physics::{
+    EgwCollisionWorld, EgwHeightfieldData, VehicleDefRegistry, VehicleDefinition, VmoveConfig,
+    vmove,
+};
 
 use super::*;
 
@@ -248,7 +254,7 @@ fn vehicle_driver_steers_pauses_for_allies_and_executes_reverse_turn_unstuck() {
         Vec3::new(1000.0, 0.0, 0.0),
         Vec3::new(2000.0, 0.0, 0.0),
         false,
-        &[Vec3::new(-180.0, 40.0, 18.0)],
+        &[(Vec3::new(-180.0, 40.0, 18.0), Vec3::ZERO)],
         Vec3::ZERO,
         false,
     );
@@ -592,4 +598,440 @@ fn custom_wheeled_jeep_boarding_driving_gunning_anti_armor_and_repair() {
     assert!(rep.in_repair_reach);
     let filter = vehicle_path_filter_for_spec(BotTeam::Allies, &damaged_jeep.spec);
     assert!((48.0..TANK_NAV_CLEARANCE).contains(&filter.min_clearance));
+}
+
+/// Flat ground (`z = 0`) over `[-4096, 4096]^2` for driving bot vehicles through real `bg_vmove`.
+fn flat_drive_world() -> EgwCollisionWorld {
+    let res = 17u32;
+    let tile = EgwHeightfieldTile {
+        origin_xy: [-4096.0, -4096.0],
+        tile_size: 8192.0,
+        resolution: res,
+        min_z: -64.0,
+        max_z: 64.0,
+        height_path: "maps/bot_drive_test/tile_0.ehf".to_owned(),
+        splat_path: None,
+        surface_flags: 0,
+        material_layers: Vec::new(),
+        layer_surface_flags: Vec::new(),
+    };
+    let data = EgwHeightfieldTileData {
+        width: res,
+        height: res,
+        min_z: -64.0,
+        max_z: 64.0,
+        samples: vec![u16::MAX / 2; (res * res) as usize],
+    };
+    let manifest = EgwManifest {
+        version: EGW_FORMAT_VERSION,
+        name: "bot_drive_test".to_owned(),
+        world_mins: [-4096.0, -4096.0, -64.0],
+        world_maxs: [4096.0, 4096.0, 1024.0],
+        navmesh_path: None,
+        grass_mask_path: None,
+        entity_string: String::new(),
+        territory_links: Vec::new(),
+        interior_lightmaps: Vec::new(),
+        sun: EgwSunLight::default(),
+        probe_volume: None,
+        command_map: None,
+        tiles: vec![tile.clone()],
+        instances: Vec::new(),
+        collision_brushes: Vec::new(),
+        inline_models: Vec::new(),
+        portal_areas: Vec::new(),
+        bsp_prefabs: Vec::new(),
+        territories: Vec::new(),
+        materials: Vec::new(),
+        grass_layers: Vec::new(),
+    };
+    EgwCollisionWorld::from_manifest(&manifest, vec![EgwHeightfieldData::new(tile, data)])
+}
+
+#[test]
+fn min_turning_circle_geometry_matches_bg_vmove_steering() {
+    let truck = mk_vehicle(
+        513,
+        VehicleType::TransportTruck,
+        EntityTeam::Allies,
+        Vec3::ZERO,
+        0.0,
+        300,
+    );
+    // Truck: 68 deg/s at full authority (120 u/s) -> ~101u tightest radius.
+    let r_min = vehicle_turn_radius_at_speed(&truck.spec, 0.0);
+    assert!((r_min - 101.1).abs() < 1.0, "r_min = {r_min}");
+    assert!(vehicle_turn_radius_at_speed(&truck.spec, 420.0) > 350.0);
+
+    // Facing +X: a point 150u to the left needs a 75u arc (inside); 250u needs 125u (outside).
+    let arc = forward_arc_radius_to(Vec3::ZERO, 0.0, Vec3::new(0.0, 150.0, 0.0));
+    assert!((arc - 75.0).abs() < 0.1);
+    let inside = |x: f32, y: f32| waypoint_inside_min_turn_circle(&truck, Vec3::new(x, y, 0.0));
+    assert!(inside(0.0, 150.0));
+    assert!(inside(40.0, -120.0));
+    assert!(!inside(0.0, 250.0));
+    assert!(!inside(600.0, 150.0));
+    assert!(!inside(-500.0, 0.0));
+
+    // Tracked hulls pivot in place: nothing is ever inside their turning circle.
+    let tank = mk_vehicle(
+        512,
+        VehicleType::Tank,
+        EntityTeam::Axis,
+        Vec3::ZERO,
+        0.0,
+        600,
+    );
+    let near_left = Vec3::new(0.0, 40.0, 0.0);
+    assert!(!waypoint_inside_min_turn_circle(&tank, near_left));
+}
+
+#[test]
+fn truck_reaches_waypoint_inside_min_turning_circle_without_orbiting() {
+    let world = flat_drive_world();
+    let cfg = VmoveConfig::default();
+    let mut truck = mk_vehicle(
+        513,
+        VehicleType::TransportTruck,
+        EntityTeam::Allies,
+        Vec3::new(0.0, 0.0, 8.0),
+        0.0,
+        300,
+    );
+    // Rolling out of the spawn at cruise speed with the next waypoint hard left and close:
+    // unreachable on any forward arc, so plain pursuit circles it forever (#179).
+    truck.move_state.velocity = Vec3::new(400.0, 0.0, 0.0);
+    let waypoint = Vec3::new(0.0, 150.0, 8.0);
+    let final_goal = Vec3::new(0.0, 4000.0, 8.0);
+    assert!(waypoint_inside_min_turn_circle(&truck, waypoint));
+    // Same reach radius the runtime uses to advance a driver's waypoints.
+    let reach = ((truck.spec.hull_maxs.x - truck.spec.hull_mins.x) * 0.5).clamp(64.0, 192.0);
+
+    let mut drv = VehicleDriverState::new();
+    let mut time = truck.move_state.command_time;
+    let mut yaw_swept = 0.0f32;
+    let mut turned_around = false;
+    let mut reached_ms = None;
+    for tick in 0..400 {
+        let dist = Vec2::new(
+            waypoint.x - truck.move_state.origin.x,
+            waypoint.y - truck.move_state.origin.y,
+        )
+        .length();
+        if dist <= reach {
+            reached_ms = Some(tick * 50);
+            break;
+        }
+        time += 50;
+        let out = step_vehicle_driver(
+            &mut drv,
+            &truck,
+            time,
+            50,
+            waypoint,
+            final_goal,
+            false,
+            &[],
+            Vec3::ZERO,
+            false,
+        );
+        turned_around |= out.turning_around;
+        let yaw_before = truck.move_state.hull_angles.y;
+        vmove(&mut truck.move_state, &out.vmove_input, &world, 513, &cfg);
+        yaw_swept += shortest_deg_delta(yaw_before, truck.move_state.hull_angles.y).abs();
+    }
+    let Some(reached_ms) = reached_ms else {
+        panic!(
+            "truck never reached the waypoint: origin {:?}, yaw swept {yaw_swept}",
+            truck.move_state.origin
+        );
+    };
+    assert!(
+        turned_around,
+        "a waypoint inside the turning circle needs a reverse turnaround"
+    );
+    assert!(reached_ms <= 15_000, "took {reached_ms} ms");
+    assert!(
+        yaw_swept < 540.0,
+        "truck circled the waypoint: swept {yaw_swept} deg"
+    );
+}
+
+#[test]
+fn driver_without_progress_replans_then_abandons_the_vehicle() {
+    let mut truck = mk_vehicle(
+        513,
+        VehicleType::TransportTruck,
+        EntityTeam::Allies,
+        Vec3::ZERO,
+        0.0,
+        300,
+    );
+    let goal = Vec3::new(5000.0, 0.0, 0.0);
+
+    // Driving straight at the goal is progress: no replan, no abandon.
+    let mut straight = VehicleDriverState::new();
+    for i in 0..500 {
+        truck.move_state.origin = Vec3::new(i as f32 * 20.0 - 4000.0, 0.0, 0.0);
+        let out = step_vehicle_driver(
+            &mut straight,
+            &truck,
+            1_000 + i * 50,
+            50,
+            goal,
+            goal,
+            false,
+            &[],
+            Vec3::ZERO,
+            false,
+        );
+        assert!(!out.replan_requested);
+    }
+    assert!(!straight.abandon_requested());
+
+    // Orbiting (moving every tick, never getting anywhere): each 8 s window without progress
+    // asks for a fresh path, and the third in a row gives up on the vehicle.
+    let mut orbit = VehicleDriverState::new();
+    let mut replans = Vec::new();
+    for i in 0..=480 {
+        let theta = (i as f32 * 5.0).to_radians();
+        truck.move_state.origin = Vec3::new(300.0 * theta.cos(), 300.0 * theta.sin(), 0.0);
+        truck.move_state.hull_angles.y = i as f32 * 5.0 + 90.0;
+        let out = step_vehicle_driver(
+            &mut orbit,
+            &truck,
+            1_000 + i * 50,
+            50,
+            goal,
+            goal,
+            false,
+            &[],
+            Vec3::ZERO,
+            false,
+        );
+        assert!(
+            !out.reversing_unstuck,
+            "orbiting hull is moving, not stalled"
+        );
+        if out.replan_requested {
+            replans.push(i);
+        }
+    }
+    assert_eq!(replans, vec![160, 320, 480]);
+    assert_eq!(
+        orbit.no_progress_strikes(),
+        VEHICLE_NO_PROGRESS_ABANDON_STRIKES
+    );
+    assert!(orbit.abandon_requested());
+    // The hull itself is fine: the bail comes from the driver giving up, not damage.
+    assert!(should_bail_out(&truck, 0).is_none());
+
+    orbit.reset();
+    assert!(!orbit.abandon_requested());
+    assert_eq!(orbit.no_progress_strikes(), 0);
+}
+
+#[test]
+fn bot_driver_honks_and_waits_only_for_allies_heading_aboard() {
+    let mut truck = mk_vehicle(
+        513,
+        VehicleType::TransportTruck,
+        EntityTeam::Allies,
+        Vec3::ZERO,
+        0.0,
+        300,
+    );
+    truck.seats[0] = Some(VehicleSeatOccupant {
+        client_num: 4,
+        is_human: false,
+    });
+    let wp = Vec3::new(1000.0, 0.0, 0.0);
+    let goal = Vec3::new(3000.0, 0.0, 0.0);
+    let idle_ally = (Vec3::new(0.0, 300.0, 0.0), Vec3::ZERO);
+    let walking_ally = (Vec3::new(0.0, 300.0, 0.0), Vec3::new(0.0, -120.0, 0.0));
+    let heading = |(o, v): (Vec3, Vec3)| ally_heading_for_vehicle(&truck, o, v);
+    assert!(!heading(idle_ally));
+    assert!(heading(walking_ally));
+    assert!(heading((Vec3::new(0.0, 120.0, 0.0), Vec3::ZERO)));
+
+    // An ally just standing nearby: honk once, wait out the grace period, then leave.
+    let mut drv = VehicleDriverState::new();
+    let mut honks = 0;
+    let mut paused_ticks = 0;
+    for i in 0..60 {
+        let out = step_vehicle_driver(
+            &mut drv,
+            &truck,
+            1_000 + i * 50,
+            50,
+            wp,
+            goal,
+            false,
+            &[idle_ally],
+            Vec3::ZERO,
+            false,
+        );
+        let attack = out.cmd.buttons & buttons::BUTTON_ATTACK != 0;
+        assert_eq!(out.sound_horn, attack);
+        if out.sound_horn {
+            assert_eq!(i, 0, "honk when the pickup pause starts");
+            honks += 1;
+        }
+        if !out.holding_position {
+            break;
+        }
+        paused_ticks += 1;
+    }
+    assert_eq!(honks, 1);
+    assert_eq!(paused_ticks, (TRUCK_PICKUP_GRACE_MS / 50) as usize);
+    // Pause spent: it doesn't stop again for the same spot even if the ally now walks over.
+    let again = step_vehicle_driver(
+        &mut drv,
+        &truck,
+        5_000,
+        50,
+        wp,
+        goal,
+        false,
+        &[walking_ally],
+        Vec3::ZERO,
+        false,
+    );
+    assert!(!again.holding_position);
+
+    // An ally walking over keeps it waiting up to the full pause, with a second honk.
+    let mut drv = VehicleDriverState::new();
+    let mut honk_ticks = Vec::new();
+    let mut paused_ticks = 0;
+    for i in 0..100 {
+        let out = step_vehicle_driver(
+            &mut drv,
+            &truck,
+            1_000 + i * 50,
+            50,
+            wp,
+            goal,
+            false,
+            &[walking_ally],
+            Vec3::ZERO,
+            false,
+        );
+        if out.sound_horn {
+            honk_ticks.push(i);
+        }
+        if !out.holding_position {
+            break;
+        }
+        paused_ticks += 1;
+    }
+    let rehonk_tick = (TRUCK_PICKUP_REHONK_MS / 50 - 1) as i32;
+    assert_eq!(honk_ticks, vec![0, rehonk_tick]);
+    assert_eq!(paused_ticks, (TRUCK_PICKUP_PAUSE_MS / 50) as usize);
+
+    // No pickup stop (or horn) with an enemy in view, or for an armed tank.
+    let mut drv = VehicleDriverState::new();
+    let under_fire = step_vehicle_driver(
+        &mut drv,
+        &truck,
+        1_000,
+        50,
+        wp,
+        goal,
+        true,
+        &[walking_ally],
+        Vec3::ZERO,
+        false,
+    );
+    assert!(!under_fire.holding_position);
+    assert!(!under_fire.sound_horn);
+    let tank = mk_vehicle(
+        512,
+        VehicleType::Tank,
+        EntityTeam::Allies,
+        Vec3::ZERO,
+        0.0,
+        600,
+    );
+    let mut drv = VehicleDriverState::new();
+    let tank_out = step_vehicle_driver(
+        &mut drv,
+        &tank,
+        1_000,
+        50,
+        wp,
+        goal,
+        false,
+        &[walking_ally],
+        Vec3::ZERO,
+        false,
+    );
+    assert!(!tank_out.holding_position);
+    assert!(!tank_out.sound_horn);
+}
+
+#[test]
+fn infantry_take_a_ride_on_a_waiting_crewed_vehicle() {
+    let mut truck = mk_vehicle(
+        513,
+        VehicleType::TransportTruck,
+        EntityTeam::Allies,
+        Vec3::ZERO,
+        0.0,
+        300,
+    );
+    let team = BotTeam::Allies;
+    let bot = Vec3::new(0.0, 260.0, 24.0);
+    let far_goal = Vec3::new(3000.0, 0.0, 0.0);
+
+    // Nobody driving: not a ride.
+    assert!(!truck.is_waiting_for_passengers());
+    let no_driver = select_waiting_ride(bot, team, far_goal, &[truck.clone()], None);
+    assert!(no_driver.is_none());
+
+    truck.seats[0] = Some(VehicleSeatOccupant {
+        client_num: 4,
+        is_human: false,
+    });
+    assert!(truck.is_waiting_for_passengers());
+    let ride = select_waiting_ride(bot, team, far_goal, &[truck.clone()], None)
+        .expect("ride the waiting truck");
+    assert_eq!(ride.vehicle_entity, 513);
+    assert_eq!(ride.role, SeatRole::Passenger);
+    assert_ne!(ride.seat_index, 0);
+    assert!(!ride.in_enter_reach);
+
+    // Goal close by, wrong team, recently bailed, or the truck already moving: no ride.
+    let near_goal = Vec3::new(400.0, 260.0, 0.0);
+    let short_trip = select_waiting_ride(bot, team, near_goal, &[truck.clone()], None);
+    assert!(short_trip.is_none());
+    let enemy = select_waiting_ride(bot, BotTeam::Axis, far_goal, &[truck.clone()], None);
+    assert!(enemy.is_none());
+    let bailed = select_waiting_ride(bot, team, far_goal, &[truck.clone()], Some(513));
+    assert!(bailed.is_none());
+    let mut moving = truck.clone();
+    moving.move_state.velocity = Vec3::new(200.0, 0.0, 0.0);
+    assert!(!moving.is_waiting_for_passengers());
+    let rolling_away = select_waiting_ride(bot, team, far_goal, &[moving], None);
+    assert!(rolling_away.is_none());
+
+    // Full truck: nothing to ride.
+    let mut full = truck.clone();
+    for (idx, seat) in full.seats.iter_mut().enumerate() {
+        *seat = Some(VehicleSeatOccupant {
+            client_num: 10 + idx as i32,
+            is_human: false,
+        });
+    }
+    let no_seat = select_waiting_ride(bot, team, far_goal, &[full], None);
+    assert!(no_seat.is_none());
+
+    // Boarding scores a waiting truck's passenger seat above a moving one's.
+    let class = BotClass::Soldier;
+    let waiting = select_vehicle_to_board(bot, team, class, &[truck.clone()], 900.0);
+    let waiting_score = waiting.expect("board waiting truck").score;
+    let mut rolling = truck;
+    rolling.move_state.velocity = Vec3::new(200.0, 0.0, 0.0);
+    let rolling = select_vehicle_to_board(bot, team, class, &[rolling], 900.0);
+    let rolling_score = rolling.expect("board rolling truck").score;
+    assert!(waiting_score > rolling_score);
 }

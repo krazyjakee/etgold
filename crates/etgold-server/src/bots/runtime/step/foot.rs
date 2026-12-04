@@ -27,7 +27,7 @@ use crate::bots::runtime::{
 use crate::bots::scheduler::PathQueryRequest;
 use crate::bots::squad::{SustainNeed, VoiceMacro, select_sustain_pickup};
 use crate::bots::vehicles::{
-    AntiArmorDecision, evaluate_infantry_vs_vehicle, select_vehicle_to_board,
+    AntiArmorDecision, evaluate_infantry_vs_vehicle, select_vehicle_to_board, select_waiting_ride,
 };
 use crate::territory::TerritoryEngine;
 
@@ -115,6 +115,24 @@ impl BotRuntime {
             && self.mg42.job_gun(slot).is_none()
         {
             select_vehicle_to_board(obs.origin, agent_team, agent_class, ctx.vehicles, 900.0)
+        } else {
+            None
+        };
+        // A crewed vehicle stopped right here with free seats is waiting for riders (#180): take
+        // it even for a medium trip. The tactical pass doesn't plan this, so the foot step walks
+        // to it itself.
+        let waiting_ride = if obs.alive
+            && board_decision.is_none()
+            && !ctx.vehicles.is_empty()
+            && self.mg42.job_gun(slot).is_none()
+            && let Some(goal) = travel_goal
+        {
+            let bailed = self.brains.get(&slot).and_then(|b| {
+                b.bailed_vehicle
+                    .filter(|&(_, until)| ctx.level_time_ms < until)
+                    .map(|(ent, _)| ent)
+            });
+            select_waiting_ride(obs.origin, agent_team, goal, ctx.vehicles, bailed)
         } else {
             None
         };
@@ -239,6 +257,14 @@ impl BotRuntime {
             } else if let Some(board) = board_decision {
                 goal_override = Some(board.approach_pos);
                 if board.in_enter_reach {
+                    class_activate = true;
+                }
+            } else if let Some(ride) = waiting_ride {
+                goal_override = Some(ride.approach_pos);
+                foot_owned_goal = true;
+                direct_goal = true;
+                urgent = true;
+                if ride.in_enter_reach {
                     class_activate = true;
                 }
             } else if let Some(pk) = pickup_sel {

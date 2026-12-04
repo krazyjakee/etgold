@@ -20,6 +20,7 @@ pub mod settings;
 pub mod speakers;
 pub mod stream;
 pub mod vehicle_engine;
+pub mod vehicle_horn;
 pub mod voice;
 
 use bevy::prelude::*;
@@ -149,6 +150,10 @@ impl Plugin for EtAudioPlugin {
                     .chain(),
             )
                 .chain(),
+        )
+        .add_systems(
+            Update,
+            vehicle_horn::play_vehicle_horns.before(playback::handle_play_sound_events),
         )
         .add_systems(
             Last,
