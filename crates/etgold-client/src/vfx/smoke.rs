@@ -2,30 +2,19 @@
 //! cross-quality visibility fairness invariants.
 
 use bevy::prelude::*;
-use bevy_hanabi::{
-    AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
-    ColorOverLifetimeModifier, EffectAsset, EffectMaterial, EffectSpawner, ExprWriter, Gradient,
-    LinearDragModifier, OrientMode, OrientModifier, SetAttributeModifier,
-    SetPositionSphereModifier, SetVelocitySphereModifier, ShapeDimension, SimulationCondition,
-    SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
-};
+use bevy_hanabi::{EffectMaterial, EffectSpawner};
 use etgold_bsp::BspMap;
 
 use crate::render::bsp_loader::PvsCluster;
 use crate::render::coords::bevy_to_et_pos;
 use crate::render::occlusion::WorldViewOcclusion;
-use crate::vfx::effects::{DEFAULT_SPEC, FxSpec, Size, Velocity, build_with_depth};
-use crate::vfx::particle_lighting::{
-    LitParticleEmitter, LitParticleKind, add_particle_light_property,
-    build_particle_light_color_expr,
-};
+use crate::vfx::particle_lighting::{LitParticleEmitter, LitParticleKind};
 use crate::vfx::particles::{SmokeKind, VfxEffectPresets, VfxQuality};
-use crate::vfx::soft_particles::{AlphaDiscardModifier, SoftDepthParams, SoftDepthParticle};
+use crate::vfx::soft_particles::SoftDepthParticle;
 use crate::vfx::sorted_smoke::SortedSmokeEmitter;
-use crate::vfx::sprites::{VfxSpriteKind, attach_sprite_slot, build_flipbook_animation};
 
 /// Concurrent smoke plume cap; spawning past it evicts the oldest plume (ET:Legacy bounds smoke
-/// with a fixed `MAX_SMOKESPRITES = 512` sprite pool) (#215).
+/// with a fixed `MAX_SMOKESPRITES = 512` sprite pool).
 pub const MAX_ACTIVE_SMOKE_PLUMES: usize = 8;
 
 /// Default Covert Ops smoke cloud occlusion radius in id Tech 3 / W:ET world units.
@@ -188,210 +177,6 @@ pub fn smoke_occludes_sightline<'a>(
         .any(|plume| plume.occludes_segment(start, end))
 }
 
-/// Builds the Covert Ops smoke effect tailored to `quality` while preserving
-/// [`COVERT_SMOKE_CORE_OPACITY`] and [`COVERT_SMOKE_RADIUS_RATIO`], optionally with the `#200`
-/// scene-depth soft fade. The colour / size gradients, spawn rate and capacity are shared, so the
-/// core opacity holds for both variants; the short contact fade (see
-/// [`SoftDepthParams::COVERT_SMOKE`]) only softens wall and floor intersections.
-#[must_use]
-pub fn build_covert_smoke_effect_with_depth(
-    quality: VfxQuality,
-    depth: Option<SoftDepthParams>,
-) -> EffectAsset {
-    let spec = smoke_fairness_spec(quality, SmokeKind::CovertSmoke);
-    let peak_alpha = spec.core_opacity;
-
-    let mut color_gradient = Gradient::new();
-    if spec.soft_edge_fade {
-        color_gradient.add_key(
-            0.0,
-            Vec4::new(SMOKE_GREY + 0.04, SMOKE_GREY + 0.04, SMOKE_GREY + 0.05, 0.0),
-        );
-        color_gradient.add_key(
-            0.18,
-            Vec4::new(
-                SMOKE_GREY + 0.02,
-                SMOKE_GREY + 0.02,
-                SMOKE_GREY + 0.03,
-                peak_alpha,
-            ),
-        );
-        color_gradient.add_key(
-            0.78,
-            Vec4::new(SMOKE_GREY, SMOKE_GREY, SMOKE_GREY + 0.01, peak_alpha),
-        );
-        color_gradient.add_key(
-            1.0,
-            Vec4::new(SMOKE_GREY - 0.03, SMOKE_GREY - 0.03, SMOKE_GREY - 0.02, 0.0),
-        );
-    } else {
-        // Classic preset: crisper ramp so reduced particle count maintains identical coverage.
-        color_gradient.add_key(
-            0.0,
-            Vec4::new(
-                SMOKE_GREY + 0.02,
-                SMOKE_GREY + 0.02,
-                SMOKE_GREY + 0.03,
-                peak_alpha * 0.5,
-            ),
-        );
-        color_gradient.add_key(
-            0.12,
-            Vec4::new(
-                SMOKE_GREY + 0.01,
-                SMOKE_GREY + 0.01,
-                SMOKE_GREY + 0.02,
-                peak_alpha,
-            ),
-        );
-        color_gradient.add_key(
-            0.85,
-            Vec4::new(SMOKE_GREY - 0.01, SMOKE_GREY - 0.01, SMOKE_GREY, peak_alpha),
-        );
-        color_gradient.add_key(
-            1.0,
-            Vec4::new(SMOKE_GREY - 0.03, SMOKE_GREY - 0.03, SMOKE_GREY - 0.02, 0.0),
-        );
-    }
-
-    let mut size_gradient = Gradient::new();
-    size_gradient.add_key(0.0, Vec3::splat(spec.particle_size * 0.45));
-    size_gradient.add_key(0.3, Vec3::splat(spec.particle_size));
-    size_gradient.add_key(1.0, Vec3::splat(spec.particle_size * 1.15));
-
-    let writer = ExprWriter::new();
-    let light_prop = add_particle_light_property(&writer);
-    let light_expr = build_particle_light_color_expr(&writer, light_prop, None);
-    let init_pos = SetPositionSphereModifier {
-        center: writer.lit(Vec3::ZERO).expr(),
-        radius: writer.lit(COVERT_SMOKE_DEFAULT_RADIUS * 0.55).expr(),
-        dimension: ShapeDimension::Volume,
-    };
-    let init_vel = SetVelocitySphereModifier {
-        center: writer.lit(Vec3::ZERO).expr(),
-        speed: writer.lit(14.0).uniform(writer.lit(38.0)).expr(),
-    };
-    let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
-    let init_lifetime = SetAttributeModifier::new(
-        Attribute::LIFETIME,
-        writer.lit(2.4).uniform(writer.lit(3.6)).expr(),
-    );
-    let init_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
-    let update_light = SetAttributeModifier::new(Attribute::HDR_COLOR, light_expr);
-    let init_roll = SetAttributeModifier::new(
-        Attribute::F32_5,
-        writer
-            .lit(0.0)
-            .uniform(writer.lit(std::f32::consts::TAU))
-            .expr(),
-    );
-    let init_spin = SetAttributeModifier::new(
-        Attribute::F32_6,
-        writer.lit(-0.25).uniform(writer.lit(0.25)).expr(),
-    );
-    let rotation = (writer.attr(Attribute::F32_5)
-        + writer.attr(Attribute::F32_6) * writer.attr(Attribute::AGE))
-    .expr();
-    let flipbook = build_flipbook_animation(&writer, VfxSpriteKind::SmokePuff);
-    let update_drag = LinearDragModifier::new(writer.lit(1.8).expr());
-    let update_buoyancy = AccelModifier::new(writer.lit(Vec3::new(0.0, 12.0, 0.0)).expr());
-    let mut module = writer.finish();
-    let depth_fade = depth.map(|d| d.attach(&mut module, false));
-    let sprite_tex = attach_sprite_slot(&mut module, VfxSpriteKind::SmokePuff);
-
-    let name = match (spec.soft_edge_fade, depth.is_some()) {
-        (true, false) => "et_covert_smoke_enhanced",
-        (false, false) => "et_covert_smoke_classic",
-        (true, true) => "et_covert_smoke_enhanced_soft_depth",
-        (false, true) => "et_covert_smoke_classic_soft_depth",
-    };
-
-    let mut asset = EffectAsset::new(256, SpawnerSettings::rate(spec.spawn_rate.into()), module)
-        .with_name(name)
-        .with_simulation_space(SimulationSpace::Global)
-        // Keep simulating while PVS-culled so a plume never "resumes" thinner when it re-enters
-        // view (smoke must occlude identically for every viewer).
-        .with_simulation_condition(SimulationCondition::Always)
-        .with_alpha_mode(HanabiAlphaMode::Blend)
-        .init(init_pos)
-        .init(init_vel)
-        .init(init_age)
-        .init(init_lifetime)
-        .init(init_light)
-        .init(init_roll)
-        .init(init_spin);
-    let (flipbook_update, flipbook_render) = if let Some(fb) = flipbook {
-        if let Some(m) = fb.init_offset {
-            asset = asset.init(m);
-        }
-        asset = asset.init(fb.init_index);
-        (Some(fb.update_index), Some(fb.render))
-    } else {
-        (None, None)
-    };
-    asset = asset
-        .update(update_drag)
-        .update(update_buoyancy)
-        .update(update_light);
-    if let Some(m) = flipbook_update {
-        asset = asset.update(m);
-    }
-    asset = asset
-        .render(ColorOverLifetimeModifier {
-            gradient: color_gradient,
-            blend: ColorBlendMode::Modulate,
-            mask: ColorBlendMask::RGBA,
-        })
-        .render(SizeOverLifetimeModifier {
-            gradient: size_gradient,
-            screen_space_size: false,
-        })
-        .render(OrientModifier::new(OrientMode::FaceCameraPosition).with_rotation(rotation))
-        .render(sprite_tex);
-    if let Some(fb) = flipbook_render {
-        asset = asset.render(fb);
-    }
-    asset = asset.render(AlphaDiscardModifier);
-    if let Some(fade) = depth_fade {
-        asset.render(fade)
-    } else {
-        asset
-    }
-}
-
-/// Dark billowing smoke column for damaged / destroyed tanks and objectives.
-const BURNING_TANK_SMOKE: FxSpec = FxSpec {
-    name: "et_burning_tank_smoke",
-    capacity: 192,
-    spawner_rate: Some(16.0),
-    colors: &[
-        (0.0, [0.24, 0.16, 0.10, 0.0]),
-        (0.15, [0.12, 0.11, 0.11, BURNING_TANK_CORE_OPACITY]),
-        (0.75, [0.08, 0.08, 0.09, BURNING_TANK_CORE_OPACITY * 0.65]),
-        (1.0, [0.06, 0.06, 0.07, 0.0]),
-    ],
-    size: Size::Gradient(&[
-        (0.0, [22.0, 22.0, 22.0]),
-        (0.5, [56.0, 56.0, 56.0]),
-        (1.0, [94.0, 94.0, 94.0]),
-    ]),
-    pos_radius: 18.0,
-    velocity: Velocity::Box(Vec3::new(-18.0, 52.0, -18.0), Vec3::new(18.0, 96.0, 18.0)),
-    lifetime: (2.8, 4.5),
-    accel: Vec3::new(14.0, 18.0, 6.0),
-    drag: 0.45,
-    drag_first: true,
-    lit: true,
-    sprite: Some(VfxSpriteKind::SmokeWispy),
-    ..DEFAULT_SPEC
-};
-
-/// Builds the burning-tank smoke column, optionally with the `#200` scene-depth soft fade.
-#[must_use]
-pub fn build_burning_tank_smoke_effect_with_depth(depth: Option<SoftDepthParams>) -> EffectAsset {
-    build_with_depth(&BURNING_TANK_SMOKE, depth)
-}
-
 /// Conservative [`PvsCluster`] for a smoke plume: the clusters of its center and of probe points
 /// spanning its occlusion volume (plus the rising column), so the plume is only PVS-culled when
 /// no part of it can be seen. Any probe outside the cluster tree (`-1`), or no BSP at all, makes
@@ -435,7 +220,7 @@ pub fn smoke_pvs_cluster(
 
 /// Spawns a smoke plume entity using the depth-sorted volumetric smoke renderer corresponding to
 /// `(quality, kind)`, carrying its precomputed [`PvsCluster`] from spawn so PVS culling never
-/// inserts/removes it later. When `depth_material` is present (`#200` soft particles active),
+/// inserts/removes it later. When `depth_material` is present (soft particles active),
 /// attaches [`SoftDepthParticle`] while keeping the [`ActiveSmokePlume`] occlusion radius / core
 /// opacity strictly identical.
 #[allow(clippy::too_many_arguments)]
@@ -492,8 +277,7 @@ pub fn spawn_smoke_plume_with(
 }
 
 /// Advances active smoke plume lifetimes, halts new particle emission during tail fade-out
-/// and while an opaque menu / cinematic hides the world (#209), and despawns expired plumes
-/// cleanly.
+/// and while an opaque menu / cinematic hides the world, and despawns expired plumes cleanly.
 #[allow(clippy::type_complexity)]
 pub fn tick_smoke_plumes(
     mut commands: Commands,
@@ -540,6 +324,7 @@ pub fn tick_smoke_plumes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy_hanabi::SpawnerSettings;
 
     #[test]
     fn covert_smoke_occlusion_is_identical_between_enhanced_and_classic() {

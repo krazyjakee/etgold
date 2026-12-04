@@ -83,8 +83,8 @@ impl CombatLightKind {
     }
 }
 
-/// Buffered Bevy message requesting a pooled dynamic combat [`PointLight`].
-#[derive(Message, Debug, Clone)]
+/// Buffered Bevy message and allocation descriptor requesting a pooled dynamic combat [`PointLight`].
+#[derive(Message, Debug, Clone, Copy)]
 pub struct SpawnCombatLightEvent {
     pub pos: Vec3,
     pub color: Color,
@@ -92,34 +92,6 @@ pub struct SpawnCombatLightEvent {
     pub range: f32,
     pub duration_sec: f32,
     pub kind: CombatLightKind,
-}
-
-/// Pure request descriptor for [`CombatLightPool::try_allocate`].
-#[derive(Debug, Clone, Copy)]
-pub struct CombatLightRequest {
-    pub pos: Vec3,
-    pub color: Color,
-    pub intensity: f32,
-    pub range: f32,
-    pub duration_sec: f32,
-    pub kind: CombatLightKind,
-}
-
-impl From<&SpawnCombatLightEvent> for CombatLightRequest {
-    fn from(ev: &SpawnCombatLightEvent) -> Self {
-        Self {
-            pos: ev.pos,
-            color: ev.color,
-            intensity: ev.intensity,
-            range: ev.range,
-            duration_sec: if !ev.duration_sec.is_finite() || ev.duration_sec > 0.0 {
-                ev.duration_sec
-            } else {
-                ev.kind.default_duration_sec()
-            },
-            kind: ev.kind,
-        }
-    }
 }
 
 /// Active pooled dynamic combat light entry tracked by [`CombatLightPool`].
@@ -302,7 +274,12 @@ impl CombatLightPool {
 
     /// Attempts to insert a new combat light, evicting the lowest-priority active light
     /// if the pool is full and the incoming light outranks it.
-    pub fn try_allocate(&mut self, req: CombatLightRequest, viewer_pos: Vec3) -> AllocationOutcome {
+    pub fn try_allocate(
+        &mut self,
+        req: impl std::borrow::Borrow<SpawnCombatLightEvent>,
+        viewer_pos: Vec3,
+    ) -> AllocationOutcome {
+        let req = req.borrow();
         let linear = req.color.to_linear();
         let color_finite = linear.red.is_finite()
             && linear.green.is_finite()
@@ -447,7 +424,7 @@ fn active_viewer_pos(cameras: &ViewerCameras) -> Vec3 {
         .map_or(Vec3::ZERO, |(_, tf)| tf.translation())
 }
 
-fn combat_light_bundle(req: CombatLightRequest) -> (PointLight, Transform, Visibility) {
+fn combat_light_bundle(req: &SpawnCombatLightEvent) -> (PointLight, Transform, Visibility) {
     (
         PointLight {
             color: req.color,
@@ -461,7 +438,7 @@ fn combat_light_bundle(req: CombatLightRequest) -> (PointLight, Transform, Visib
     )
 }
 
-fn spawn_combat_light_entity(commands: &mut Commands, req: CombatLightRequest) -> Entity {
+fn spawn_combat_light_entity(commands: &mut Commands, req: &SpawnCombatLightEvent) -> Entity {
     commands.spawn(combat_light_bundle(req)).id()
 }
 
@@ -487,10 +464,13 @@ pub fn handle_combat_light_events(
     let viewer_pos = active_viewer_pos(&cameras);
 
     // Lights spawned during this run are not query-visible until commands apply; a same-frame
-    // eviction overwrites their components in place instead of despawning/respawning (#215).
+    // eviction overwrites their components in place instead of despawning/respawning.
     let mut spawned_this_run: Vec<Entity> = Vec::new();
     for event in events.read() {
-        let req = CombatLightRequest::from(event);
+        let mut req = *event;
+        if req.duration_sec.is_finite() && req.duration_sec <= 0.0 {
+            req.duration_sec = req.kind.default_duration_sec();
+        }
         match pool.try_allocate(req, viewer_pos) {
             AllocationOutcome::Allocated { id, evicted } => {
                 let candidate = evicted
@@ -510,13 +490,13 @@ pub fn handle_combat_light_events(
                 } else if let Some(pending) = candidate
                     && spawned_this_run.contains(&pending)
                 {
-                    commands.entity(pending).insert(combat_light_bundle(req));
+                    commands.entity(pending).insert(combat_light_bundle(&req));
                     pending
                 } else {
                     if let Some(stale) = candidate {
                         commands.entity(stale).try_despawn();
                     }
-                    let fresh = spawn_combat_light_entity(&mut commands, req);
+                    let fresh = spawn_combat_light_entity(&mut commands, &req);
                     spawned_this_run.push(fresh);
                     fresh
                 };
@@ -570,8 +550,8 @@ mod tests {
         intensity: f32,
         duration_sec: f32,
         kind: CombatLightKind,
-    ) -> CombatLightRequest {
-        CombatLightRequest {
+    ) -> SpawnCombatLightEvent {
+        SpawnCombatLightEvent {
             pos,
             color: Color::WHITE,
             intensity,
@@ -813,27 +793,27 @@ mod tests {
         let base = req(Vec3::ZERO, 50_000.0, 0.2, CombatLightKind::Explosion);
 
         let bad_cases = [
-            CombatLightRequest {
+            SpawnCombatLightEvent {
                 pos: Vec3::new(f32::NAN, 0.0, 0.0),
                 ..base
             },
-            CombatLightRequest {
+            SpawnCombatLightEvent {
                 intensity: f32::NAN,
                 ..base
             },
-            CombatLightRequest {
+            SpawnCombatLightEvent {
                 intensity: f32::INFINITY,
                 ..base
             },
-            CombatLightRequest {
+            SpawnCombatLightEvent {
                 range: f32::NAN,
                 ..base
             },
-            CombatLightRequest {
+            SpawnCombatLightEvent {
                 duration_sec: f32::NAN,
                 ..base
             },
-            CombatLightRequest {
+            SpawnCombatLightEvent {
                 color: Color::LinearRgba(LinearRgba::new(f32::NAN, 1.0, 1.0, 1.0)),
                 ..base
             },

@@ -268,50 +268,6 @@ impl SettingsTab {
     }
 }
 
-/// Anti-aliasing quality option exposed in Settings UI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AntiAliasingMode {
-    /// No post-process AA.
-    Off,
-    /// Fast Approximate Anti-Aliasing.
-    #[default]
-    Fxaa,
-    /// 4x Multisample Anti-Aliasing.
-    Msaa4x,
-}
-
-impl AntiAliasingMode {
-    /// Display name.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::Fxaa => "FXAA",
-            Self::Msaa4x => "MSAA 4x",
-        }
-    }
-
-    /// Canonical cvar value for `r_antialiasing`.
-    #[must_use]
-    pub const fn cvar_value(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Fxaa => "fxaa",
-            Self::Msaa4x => "msaa4x",
-        }
-    }
-
-    /// Parses an `r_antialiasing` cvar string (`off`/`0`, `fxaa`/`1`, `msaa4x`/`2`).
-    #[must_use]
-    pub fn from_cvar_str(value: &str) -> Option<Self> {
-        match RenderAntiAliasing::parse_cvar(value)? {
-            RenderAntiAliasing::Off => Some(Self::Off),
-            RenderAntiAliasing::Fxaa => Some(Self::Fxaa),
-            RenderAntiAliasing::Msaa4x => Some(Self::Msaa4x),
-        }
-    }
-}
-
 /// Live editable Options state synchronized from [`CvarStore`], [`InputSettings`], and
 /// [`HudViewModel`].
 #[derive(Resource, Debug, Clone)]
@@ -333,7 +289,7 @@ pub struct SettingsDraft {
     /// HDR Bloom intensity (`0.0..=1.0`).
     pub bloom_intensity: f32,
     /// Anti-aliasing mode.
-    pub anti_aliasing: AntiAliasingMode,
+    pub anti_aliasing: RenderAntiAliasing,
     /// Water shader quality (`0` = Classic, `1` = Reflective, `2` = High).
     pub water_quality: i32,
     /// GPU particle density (`0` = Low, `1` = Medium, `2` = High, `3` = Ultra).
@@ -406,7 +362,7 @@ impl Default for SettingsDraft {
             shadow_quality: 3,
             ssao_enabled: false,
             bloom_intensity: 0.0,
-            anti_aliasing: AntiAliasingMode::Fxaa,
+            anti_aliasing: RenderAntiAliasing::Fxaa,
             water_quality: 2,
             particle_quality: 3,
             texture_streaming: true,
@@ -454,7 +410,7 @@ impl SettingsDraft {
         if self.shadow_quality == 3
             && !self.ssao_enabled
             && self.bloom_intensity.abs() < 0.005
-            && self.anti_aliasing == AntiAliasingMode::Fxaa
+            && self.anti_aliasing == RenderAntiAliasing::Fxaa
             && self.water_quality == 2
             && self.particle_quality == 3
             && self.texture_streaming
@@ -465,7 +421,7 @@ impl SettingsDraft {
         } else if self.shadow_quality == 0
             && !self.ssao_enabled
             && self.bloom_intensity.abs() < 0.005
-            && self.anti_aliasing == AntiAliasingMode::Off
+            && self.anti_aliasing == RenderAntiAliasing::Off
             && self.water_quality == 0
             && self.particle_quality == 0
             && !self.texture_streaming
@@ -499,7 +455,7 @@ impl SettingsDraft {
         }
         if let Some(mode) = cvars
             .get_str("r_antialiasing")
-            .and_then(AntiAliasingMode::from_cvar_str)
+            .and_then(RenderAntiAliasing::parse_cvar)
         {
             self.anti_aliasing = mode;
         }
@@ -612,7 +568,7 @@ impl SettingsDraft {
 
     /// Sets `r_antialiasing` and updates the active preset state (`ET Gold` / `Classic` /
     /// `Custom`).
-    pub fn set_anti_aliasing(&mut self, mode: AntiAliasingMode, cvars: &mut CvarRegistry) {
+    pub fn set_anti_aliasing(&mut self, mode: RenderAntiAliasing, cvars: &mut CvarRegistry) {
         self.anti_aliasing = mode;
         let _ = cvars.set("r_antialiasing", mode.cvar_value());
         self.update_preset_from_options(cvars);

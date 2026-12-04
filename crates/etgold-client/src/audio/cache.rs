@@ -25,13 +25,13 @@ use crate::bridge::net_loop::raw_map_name;
 const EMBEDDED_VFS_PREFIX: &str = "etgold_vfs";
 
 /// Hard upper bound on non-PCM WAV header/metadata bytes scanned before the `data` chunk during
-/// header-only duration probes so hostile/malformed streams never read unbounded data (#111).
+/// header-only duration probes so hostile/malformed streams never read unbounded data.
 const MAX_WAV_HEADER_SCAN_BYTES: usize = 64 * 1024;
 
-/// Maximum size of a single sound file accepted by background map precaching (16 MiB, #111).
+/// Maximum size of a single sound file accepted by background map precaching (16 MiB).
 const MAX_PRECACHE_SOUND_FILE_BYTES: usize = 16 * 1024 * 1024;
 
-/// Maximum total raw bytes read across one background map sound precache batch (64 MiB, #111).
+/// Maximum total raw bytes read across one background map sound precache batch (64 MiB).
 const MAX_PRECACHE_SOUND_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 
 /// Resource holding a shared mounted [`Vfs`] handle so [`SoundCache`] can load `.wav` and
@@ -165,7 +165,7 @@ fn pcm_wav_duration_ms(channels: u16, sample_rate: u32, bits: u16, data_len: usi
 }
 
 /// Parses a PCM WAV duration (ms) from a header prefix slice without requiring or clamping to the
-/// full `data` chunk payload (#111).
+/// full `data` chunk payload.
 #[must_use]
 pub fn parse_wav_header_duration_ms(bytes: &[u8]) -> Option<f64> {
     if bytes.get(0..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
@@ -199,7 +199,7 @@ pub fn parse_wav_header_duration_ms(bytes: &[u8]) -> Option<f64> {
     None
 }
 
-/// Header-only PCM WAV duration probe from any [`Read`] stream (#111): reads RIFF/chunk headers
+/// Header-only PCM WAV duration probe from any [`Read`] stream: reads RIFF/chunk headers
 /// up to the 8-byte `data` chunk header (bounded by [`MAX_WAV_HEADER_SCAN_BYTES`]) and returns
 /// immediately without reading any PCM sample payload.
 pub fn probe_wav_duration_ms_from_reader<R: Read>(reader: &mut R) -> Option<f64> {
@@ -261,7 +261,7 @@ pub fn probe_wav_duration_ms_from_reader<R: Read>(reader: &mut R) -> Option<f64>
     }
 }
 
-/// One sound payload read off the main thread during map load (#111).
+/// One sound payload read off the main thread during map load.
 #[derive(Debug, Clone)]
 pub enum PrefetchedSoundPayload {
     /// Valid 8/16-bit PCM `.wav` bytes ready to wrap in [`StreamedWav`] without copying, plus its
@@ -277,12 +277,12 @@ pub enum PrefetchedSoundPayload {
 }
 
 /// Batch of server-registered (`CS_SOUNDS`) and map-speaker sounds read from [`Vfs`] off the main
-/// thread (#111).
+/// thread.
 #[derive(Debug, Default)]
 pub struct PrefetchedSounds {
     /// Pointer identity of the [`Vfs`] this batch was read from.
     pub vfs_ptr: usize,
-    /// Active-layer content signature of the [`Vfs`] this batch was read from (#108).
+    /// Active-layer content signature of the [`Vfs`] this batch was read from.
     pub vfs_sig: u64,
     /// Normalized lookup key -> pre-read payload.
     pub entries: Vec<(String, PrefetchedSoundPayload)>,
@@ -300,7 +300,7 @@ impl PrefetchedSounds {
 
 /// Collects and expands the deduplicated sound file paths to precache for `map_name` from
 /// gamestate `CS_SOUNDS` entries, `.sounds` script variants, and `sound/maps/<map>.sps` ambient
-/// speakers (#111).
+/// speakers.
 #[must_use]
 pub fn collect_map_precache_sound_paths(
     vfs: &Vfs,
@@ -368,7 +368,7 @@ pub fn collect_map_precache_sound_paths(
 
 /// Reads and classifies `raw_paths` from `vfs` off the main thread (bounded by
 /// [`MAX_PRECACHE_SOUND_FILE_BYTES`] and [`MAX_PRECACHE_SOUND_TOTAL_BYTES`] so untrusted servers
-/// cannot OOM the client) so first play never blocks the main thread on `.pk3` inflate (#111).
+/// cannot OOM the client) so first play never blocks the main thread on `.pk3` inflate.
 #[must_use]
 pub fn prefetch_sounds_from_vfs(vfs: &Arc<Vfs>, raw_paths: &[String]) -> PrefetchedSounds {
     let vfs_ptr = Arc::as_ptr(vfs) as usize;
@@ -477,17 +477,17 @@ pub struct SoundCache {
     /// path. Shares the exact same `Arc` allocation with [`StreamedWav`] handles so retaining it
     /// adds zero duplicate byte copies while avoiding VFS re-reads across sample-rate changes,
     /// `load_or_get` <-> `load_streamed_with_duration`, duration probes, and background map-load
-    /// precaching before `SampleRate` is published (#111).
+    /// precaching before `SampleRate` is published.
     wav_bytes: HashMap<String, (Arc<[u8]>, f64)>,
     /// Background-prefetched non-PCM payloads (`.ogg`, compressed `.wav`) awaiting staging into
-    /// [`EmbeddedAssetRegistry`] once [`AssetServer`] is available (#111).
+    /// [`EmbeddedAssetRegistry`] once [`AssetServer`] is available.
     prefetched_encoded: HashMap<String, (String, Vec<u8>)>,
     /// Pointer identity of the [`Vfs`] currently synced into this cache so map-commit installation
     /// and `clear_sound_cache_on_vfs_change` do not double-clear on the same mounted VFS.
     synced_vfs_ptr: Option<usize>,
     /// Active-layer content signature of the [`Vfs`] currently synced into this cache (`0` until
     /// first sync) so [`Vfs::rescoped`] map changes with identical active layers preserve cached
-    /// sounds (#108).
+    /// sounds.
     synced_vfs_sig: u64,
     /// Temporary `EmbeddedAssetRegistry` paths staged for non-PCM decoding; removed once loaded
     /// or failed, or on [`Self::clear_with_embedded`].
@@ -568,7 +568,7 @@ impl SoundCache {
 
     /// Invalidates cached sounds whenever `AudioVfs`'s active-layer content signature changes
     /// (mod switch, `sv_pure` manifest change, custom map pak change), while preserving cached
-    /// handles across [`Vfs::rescoped`] transitions with identical active layers (#108). Missing
+    /// handles across [`Vfs::rescoped`] transitions with identical active layers. Missing
     /// tombstones are always cleared on a new VFS instance so newly added files are retried.
     pub fn on_vfs_changed(&mut self, vfs: &Arc<Vfs>, embedded: Option<&EmbeddedAssetRegistry>) {
         let ptr = Arc::as_ptr(vfs) as usize;
@@ -587,7 +587,7 @@ impl SoundCache {
 
     /// Installs a background-prefetched sound batch produced by [`prefetch_sounds_from_vfs`]
     /// for `vfs`, invalidating stale entries first only if the active layer stack changed
-    /// (#108, #111).
+    /// handles across VFS layer changes.
     pub fn install_prefetched_for_vfs(
         &mut self,
         vfs: &Arc<Vfs>,
@@ -603,7 +603,7 @@ impl SoundCache {
 
     /// Installs a background-prefetched sound batch produced by [`prefetch_sounds_from_vfs`]
     /// into [`Self::wav_bytes`], [`Self::durations_ms`], and (when audio storage is ready)
-    /// [`Self::loaded`] so first play never touches the VFS on the main thread (#111).
+    /// [`Self::loaded`] so first play never touches the VFS on the main thread.
     pub fn install_prefetched(
         &mut self,
         prefetched: PrefetchedSounds,
@@ -680,7 +680,7 @@ impl SoundCache {
 
     /// Returns the cached duration in milliseconds for `raw_path`, or reads the PCM WAV once from
     /// `vfs`, caching both its duration and shared `Arc<[u8]>` bytes (so subsequent playback never
-    /// performs a second VFS read, #111).
+    /// performs a second VFS read).
     pub fn probe_or_load_duration_ms(
         &mut self,
         raw_path: &str,
@@ -854,7 +854,7 @@ impl SoundCache {
         }
 
         // Hit shared PCM WAV bytes already read by background precaching, streaming playback, or
-        // a duration probe before touching the VFS (#111).
+        // a duration probe before touching the VFS.
         if let Some(wav_path) = wav_vfs_path(key)
             && let Some((bytes, dur)) = self.wav_bytes.get(wav_path.as_ref()).cloned()
         {
@@ -874,7 +874,7 @@ impl SoundCache {
             return None;
         }
 
-        // Hit background-prefetched non-PCM bytes before touching the VFS (#111).
+        // Hit background-prefetched non-PCM bytes before touching the VFS.
         if let Some((candidate, bytes)) = self.prefetched_encoded.remove(key) {
             if let (Some(embedded), Some(asset_server)) = (embedded, asset_server) {
                 let handle = self.stage_embedded(&candidate, bytes, embedded, asset_server);
@@ -976,420 +976,4 @@ impl SoundCache {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::audio::stream::test_pcm_wav;
-    use etgold_vfs::VfsConfig;
-
-    fn temp_cache_vfs(label: &str) -> (PathBuf, Vfs) {
-        let dir =
-            std::env::temp_dir().join(format!("etgold-audio-cache-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let base = dir.join("base");
-        let home = dir.join("home");
-        std::fs::create_dir_all(base.join("etmain/sound/weapons/mp40")).unwrap();
-        std::fs::create_dir_all(base.join("etmain/sound/vo")).unwrap();
-        std::fs::create_dir_all(home.join("etmain")).unwrap();
-        std::fs::write(
-            base.join("etmain/sound/weapons/mp40/mp40_fire.wav"),
-            test_pcm_wav(1, 22_050, &[0i16; 2205]),
-        )
-        .unwrap();
-        std::fs::write(
-            base.join("etmain/sound/vo/news.wav"),
-            test_pcm_wav(1, 22_050, &[0i16; 4410]),
-        )
-        .unwrap();
-        let vfs = Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap();
-        (dir, vfs)
-    }
-
-    #[test]
-    fn sound_cache_normalizes_paths_and_deduplicates_missing_entries() {
-        assert_eq!(
-            normalize_sound_path("/Sound\\Weapons\\MP40\\MP40_Fire.WAV "),
-            "sound/weapons/mp40/mp40_fire.wav"
-        );
-
-        let mut cache = SoundCache::new();
-        assert!(
-            cache
-                .load_or_get("sound/missing/clip.wav", None, None, None, None, None)
-                .is_none()
-        );
-        assert!(cache.is_missing("SOUND\\MISSING\\CLIP.WAV"));
-        assert_eq!(cache.missing_count(), 1);
-
-        // Subsequent lookups with different casing/slashes remain deduplicated.
-        assert!(
-            cache
-                .load_or_get("/SOUND/missing/clip.wav", None, None, None, None, None)
-                .is_none()
-        );
-        assert_eq!(cache.missing_count(), 1);
-    }
-
-    #[test]
-    fn pcm_wav_loads_directly_into_audio_sample_assets_without_embedded_registry() {
-        let (dir, vfs) = temp_cache_vfs("direct-pcm");
-        let mut assets = Assets::<AudioSample>::default();
-        let embedded = EmbeddedAssetRegistry::default();
-        let mut cache = SoundCache::new();
-        let rate = NonZeroU32::new(48_000).unwrap();
-
-        let h1 = cache
-            .load_or_get(
-                "sound/weapons/mp40/mp40_fire.wav",
-                Some(&vfs),
-                Some(&mut assets),
-                Some(rate),
-                Some(&embedded),
-                None,
-            )
-            .expect("PCM WAV should load directly into Assets<AudioSample>");
-        let h2 = cache
-            .load_or_get(
-                "SOUND\\WEAPONS\\MP40\\MP40_FIRE.WAV",
-                Some(&vfs),
-                Some(&mut assets),
-                Some(rate),
-                Some(&embedded),
-                None,
-            )
-            .expect("second lookup should hit cache");
-        assert_eq!(h1.id(), h2.id());
-        assert!(h1.is_strong());
-        assert_eq!(assets.len(), 1);
-        assert!(assets.get(h1.id()).is_some());
-        assert_eq!(cache.loaded_count(), 1);
-        assert_eq!(cache.pending_embedded_count(), 0);
-        assert!(
-            embedded
-                .remove_asset(std::path::Path::new(
-                    "etgold_vfs/g0/sound/weapons/mp40/mp40_fire.wav"
-                ))
-                .is_none(),
-            "PCM WAV must not insert raw bytes into EmbeddedAssetRegistry"
-        );
-        assert!(
-            cache
-                .duration_ms("sound/weapons/mp40/mp40_fire.wav")
-                .is_some_and(|d| (d - 100.0).abs() < 1.0)
-        );
-
-        cache.clear_with_embedded(Some(&embedded));
-        assert_eq!(cache.loaded_count(), 0);
-        assert_eq!(cache.pending_embedded_count(), 0);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn streamed_wav_cache_reuses_handles_by_normalized_path_and_rate() {
-        let (dir, vfs) = temp_cache_vfs("streamed-cache");
-        let mut assets = Assets::<AudioSample>::default();
-        let mut cache = SoundCache::new();
-        let rate_48k = NonZeroU32::new(48_000).unwrap();
-        let rate_44k = NonZeroU32::new(44_100).unwrap();
-
-        let (h1, d1) = cache
-            .load_streamed_with_duration(
-                "sound/vo/news.wav",
-                Some(&vfs),
-                Some(&mut assets),
-                Some(rate_48k),
-            )
-            .expect("first streamed load should succeed");
-        let (h2, d2) = cache
-            .load_streamed_with_duration(
-                "SOUND\\VO\\NEWS",
-                Some(&vfs),
-                Some(&mut assets),
-                Some(rate_48k),
-            )
-            .expect("cached streamed load should succeed");
-        assert_eq!(h1.id(), h2.id());
-        assert_eq!(d1, d2);
-        assert!(d1.is_some_and(|d| (d - 200.0).abs() < 1.0));
-        assert_eq!(assets.len(), 1);
-        assert_eq!(cache.streamed_count(), 1);
-
-        // Different output sample rate gets its own resampled entry.
-        let (h3, _) = cache
-            .load_streamed_with_duration(
-                "sound/vo/news.wav",
-                Some(&vfs),
-                Some(&mut assets),
-                Some(rate_44k),
-            )
-            .expect("different rate should create separate StreamedWav");
-        assert_ne!(h1.id(), h3.id());
-        assert_eq!(assets.len(), 2);
-        assert_eq!(cache.streamed_count(), 2);
-
-        cache.clear();
-        assert_eq!(cache.streamed_count(), 0);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn menu_sound_paths_are_classified_separately_from_gameplay_audio() {
-        assert!(is_menu_sound_path("sound/menu/filter.wav"));
-        assert!(is_menu_sound_path("\\SOUND\\Menu\\Select.WAV"));
-        assert!(is_menu_sound_path("sound/menu/cancel.wav"));
-        assert!(is_menu_sound_path("sound/music/menu_server.wav"));
-        assert!(is_menu_sound_path("sound/music/menu_server"));
-        assert!(!is_menu_sound_path("sound/music/axis_win.wav"));
-        assert!(!is_menu_sound_path("sound/misc/talk.wav"));
-        assert!(!is_menu_sound_path("sound/weapons/mp40/mp40_fire.wav"));
-    }
-
-    #[test]
-    fn header_only_wav_duration_probe_never_reads_pcm_payload() {
-        let pcm_samples = vec![0i16; 22_050]; // 1000 ms @ 22050 Hz mono 16-bit (44,100 bytes)
-        let data_len = (pcm_samples.len() * 2) as u32;
-        let mut wav = Vec::new();
-        wav.extend_from_slice(b"RIFF");
-        wav.extend_from_slice(&(36 + 16 + data_len).to_le_bytes());
-        wav.extend_from_slice(b"WAVE");
-        // Insert an extra metadata chunk before `fmt ` to exercise chunk skipping.
-        wav.extend_from_slice(b"JUNK");
-        wav.extend_from_slice(&8u32.to_le_bytes());
-        wav.extend_from_slice(&[0u8; 8]);
-        wav.extend_from_slice(b"fmt ");
-        wav.extend_from_slice(&16u32.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&22_050u32.to_le_bytes());
-        wav.extend_from_slice(&(22_050u32 * 2).to_le_bytes());
-        wav.extend_from_slice(&2u16.to_le_bytes());
-        wav.extend_from_slice(&16u16.to_le_bytes());
-        wav.extend_from_slice(b"data");
-        wav.extend_from_slice(&data_len.to_le_bytes());
-        let header_end = wav.len();
-        for s in pcm_samples {
-            wav.extend_from_slice(&s.to_le_bytes());
-        }
-
-        // Prefix-slice parser reports full 1000 ms duration from only the header bytes.
-        let prefix_dur = parse_wav_header_duration_ms(&wav[..header_end])
-            .expect("header-only prefix slice should parse duration");
-        assert!((prefix_dur - 1000.0).abs() < 0.5);
-
-        // Stream reader stops right at the `data` chunk header without touching PCM bytes.
-        let mut cursor = std::io::Cursor::new(&wav);
-        let reader_dur = probe_wav_duration_ms_from_reader(&mut cursor)
-            .expect("reader probe should parse duration");
-        assert!((reader_dur - 1000.0).abs() < 0.5);
-        assert_eq!(cursor.position() as usize, header_end);
-        assert!(cursor.position() < 128);
-    }
-
-    #[test]
-    fn background_sound_precache_populates_cache_and_durations_without_main_thread_vfs_reads() {
-        let (dir, _) = temp_cache_vfs("precache-bg");
-        let base = dir.join("base");
-        std::fs::create_dir_all(base.join("etmain/sound/scripts")).unwrap();
-        std::fs::create_dir_all(base.join("etmain/sound/maps")).unwrap();
-        std::fs::write(
-            base.join("etmain/sound/scripts/oasis.sounds"),
-            "hq_news {\n  streaming\n  sound sound/vo/news.wav\n}\n",
-        )
-        .unwrap();
-        let sps = concat!(
-            "speakerScript {\n",
-            "  speakerDef {\n",
-            "    noise \"sound/weapons/mp40/mp40_fire.wav\"\n",
-            "  }\n",
-            "}\n",
-        );
-        std::fs::write(base.join("etmain/sound/maps/oasis.sps"), sps).unwrap();
-        let vfs = Arc::new(Vfs::mount(VfsConfig::new(&base, dir.join("home"), "etmain")).unwrap());
-
-        let paths = collect_map_precache_sound_paths(
-            &vfs,
-            "maps/oasis.bsp",
-            &["hq_news".to_owned(), "sound/missing/absent.wav".to_owned()],
-            None,
-        );
-        assert_eq!(
-            paths,
-            vec![
-                "sound/missing/absent.wav".to_owned(),
-                "sound/vo/news.wav".to_owned(),
-                "sound/weapons/mp40/mp40_fire.wav".to_owned(),
-            ]
-        );
-
-        let prefetched = prefetch_sounds_from_vfs(&vfs, &paths);
-        assert_eq!(prefetched.entries.len(), 2);
-        assert_eq!(prefetched.missing, vec!["sound/missing/absent.wav"]);
-
-        // Install before SampleRate is ready: durations + shared Arc<[u8]> are immediately warm.
-        let mut cache = SoundCache::new();
-        let installed = cache.install_prefetched_for_vfs(&vfs, prefetched, None, None, None, None);
-        assert_eq!(installed, 2);
-        assert_eq!(cache.cached_wav_bytes_count(), 2);
-        assert!(cache.has_cached_wav_bytes("sound/vo/news"));
-        assert!(cache.is_missing("sound/missing/absent.wav"));
-        assert!(
-            cache
-                .duration_ms("sound/vo/news")
-                .is_some_and(|d| (d - 200.0).abs() < 1.0)
-        );
-        assert!(
-            cache
-                .duration_ms("sound/weapons/mp40/mp40_fire.wav")
-                .is_some_and(|d| (d - 100.0).abs() < 1.0)
-        );
-
-        // First play AND streaming play succeed with `vfs = None` (zero main-thread VFS reads).
-        let mut assets = Assets::<AudioSample>::default();
-        let rate = NonZeroU32::new(48_000).unwrap();
-        let h_fire = cache
-            .load_or_get(
-                "sound/weapons/mp40/mp40_fire.wav",
-                None,
-                Some(&mut assets),
-                Some(rate),
-                None,
-                None,
-            )
-            .expect("precached PCM WAV must hit cache without VFS");
-        assert!(assets.get(h_fire.id()).is_some());
-
-        let (h_stream, dur_stream) = cache
-            .load_streamed_with_duration("sound/vo/news", None, Some(&mut assets), Some(rate))
-            .expect("precached streaming WAV must hit cache without VFS");
-        assert!(assets.get(h_stream.id()).is_some());
-        assert!(dur_stream.is_some_and(|d| (d - 200.0).abs() < 1.0));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn probe_or_load_duration_ms_caches_wav_bytes_for_subsequent_playback() {
-        let (dir, vfs) = temp_cache_vfs("probe-caches-bytes");
-        let mut assets = Assets::<AudioSample>::default();
-        let mut cache = SoundCache::new();
-        let rate = NonZeroU32::new(48_000).unwrap();
-
-        let dur = cache
-            .probe_or_load_duration_ms("sound/vo/news", Some(&vfs), None, None)
-            .expect("duration probe should succeed");
-        assert!((dur - 200.0).abs() < 1.0);
-        assert!(cache.has_cached_wav_bytes("sound/vo/news.wav"));
-
-        // Subsequent playback hits cached Arc<[u8]> with `vfs = None` (no second VFS read).
-        let handle = cache
-            .load_or_get(
-                "sound/vo/news.wav",
-                None,
-                Some(&mut assets),
-                Some(rate),
-                None,
-                None,
-            )
-            .expect("playback after duration probe must not re-read VFS");
-        assert!(assets.get(handle.id()).is_some());
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn sound_cache_retains_loaded_audio_across_rescoped_vfs_and_clears_on_layer_change() {
-        use std::io::Write;
-        use zip::write::SimpleFileOptions;
-        use zip::{CompressionMethod, ZipWriter};
-
-        let (dir, _) = temp_cache_vfs("rescope-retain");
-        let base = dir.join("base");
-        let etmain = base.join("etmain");
-        let wav_bytes = std::fs::read(etmain.join("sound/vo/news.wav")).unwrap();
-
-        let write_pk3 = |name: &str, entries: &[(&str, &[u8])]| {
-            let file = std::fs::File::create(etmain.join(name)).unwrap();
-            let mut writer = ZipWriter::new(file);
-            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-            for &(entry, bytes) in entries {
-                writer.start_file(entry, opts).unwrap();
-                writer.write_all(bytes).unwrap();
-            }
-            writer.finish().unwrap();
-        };
-        write_pk3(
-            "pak0.pk3",
-            &[
-                ("maps/oasis.bsp", b"oasis"),
-                ("maps/goldrush.bsp", b"goldrush"),
-                ("sound/vo/news.wav", &wav_bytes),
-            ],
-        );
-        write_pk3("custom_map.pk3", &[("maps/custom.bsp", b"custom")]);
-
-        let vfs_base = Vfs::mount(VfsConfig::new(&base, dir.join("home"), "etmain")).unwrap();
-        let mut oasis = vfs_base.rescoped();
-        oasis.set_local_map_scope(Some("oasis"));
-        let vfs_oasis = Arc::new(oasis);
-
-        let mut goldrush = vfs_base.rescoped();
-        goldrush.set_local_map_scope(Some("goldrush"));
-        let vfs_goldrush = Arc::new(goldrush);
-
-        let mut custom = vfs_base.rescoped();
-        custom.set_local_map_scope(Some("custom"));
-        let vfs_custom = Arc::new(custom);
-
-        let mut cache = SoundCache::new();
-        let mut assets = Assets::<AudioSample>::default();
-        let rate = NonZeroU32::new(48_000).unwrap();
-
-        cache.on_vfs_changed(&vfs_oasis, None);
-        let h1 = cache
-            .load_or_get(
-                "sound/vo/news.wav",
-                Some(&vfs_oasis),
-                Some(&mut assets),
-                Some(rate),
-                None,
-                None,
-            )
-            .expect("initial load");
-        let _ = cache.load_or_get(
-            "sound/absent.wav",
-            Some(&vfs_oasis),
-            Some(&mut assets),
-            Some(rate),
-            None,
-            None,
-        );
-        assert_eq!(cache.loaded_count(), 1);
-        assert_eq!(cache.missing_count(), 1);
-
-        // Rescoped VFS with identical active layers retains loaded sound + WAV bytes while
-        // clearing missing tombstones.
-        cache.on_vfs_changed(&vfs_goldrush, None);
-        assert_eq!(cache.loaded_count(), 1);
-        assert_eq!(cache.cached_wav_bytes_count(), 1);
-        assert_eq!(cache.missing_count(), 0);
-        let h2 = cache
-            .load_or_get(
-                "sound/vo/news.wav",
-                None,
-                Some(&mut assets),
-                Some(rate),
-                None,
-                None,
-            )
-            .expect("cached sound survives rescoped VFS without re-reading");
-        assert_eq!(h1, h2);
-
-        // Changing active layers (custom_map.pk3 activated) clears all cached sounds.
-        cache.on_vfs_changed(&vfs_custom, None);
-        assert_eq!(cache.loaded_count(), 0);
-        assert_eq!(cache.cached_wav_bytes_count(), 0);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

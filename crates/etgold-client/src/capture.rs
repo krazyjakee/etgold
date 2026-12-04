@@ -40,9 +40,9 @@ struct ScreenshotCaptureState {
     elapsed_after_ready: f64,
     /// Consecutive frames with no render pipelines left compiling.
     idle_frames: u32,
-    /// True once pipelines settled and fixed-step presentation stepping started (#42).
+    /// True once pipelines settled and fixed-step presentation stepping started.
     deterministic_stepping_started: bool,
-    /// Number of deterministic fixed-step frames rendered since pipelines became idle (#42).
+    /// Number of deterministic fixed-step frames rendered since pipelines became idle.
     deterministic_frames: u32,
     captured: bool,
     frames_after_capture: u32,
@@ -620,7 +620,7 @@ fn measure_logo_layout(
 
 /// Keeps clean 3D world screenshots (`--screenshot` without `--screenshot-screen` and with
 /// `cg_draw2D 0`) free of auto-opened Join Flow / Limbo modals and spectator 2D HUD overlays
-/// when capturing from a live `etlded` server (#7).
+/// when capturing from a live `etlded` server.
 fn suppress_world_screenshot_ui_system(
     launch: Res<LaunchArgs>,
     loaded: Res<LoadedMapAssets>,
@@ -668,7 +668,7 @@ fn suppress_world_screenshot_ui_system(
 /// `--benchmark-frames` run, or the active shot pose & FOV of a `--scene` batch run.
 /// Runs in `PostUpdate` after `sync_live_camera_system` and `offline_pmove_system` (and before
 /// fog/sky/transform propagation), only writing when the camera differs, so the requested pose
-/// holds identically for both offline `--map` and live `--connect` / `+connect` captures (#7).
+/// holds identically for both offline `--map` and live `--connect` / `+connect` captures.
 fn apply_launch_camera_system(
     launch: Res<LaunchArgs>,
     scene_runner: Option<Res<scene::SceneRunnerState>>,
@@ -730,7 +730,7 @@ fn screenshot_capture_system(
     };
 
     // A `--connect` / `+connect` launch loads the server's map and streams live snapshots, so
-    // wait for both the BSP and the first active live snapshot before counting settle frames (#7).
+    // wait for both the BSP and the first active live snapshot before counting settle frames.
     let connecting = launch
         .console_lines
         .iter()
@@ -905,7 +905,7 @@ fn benchmark_frames_system(
             p99_ms = format_args!("{:.2}", summary.p99_ms),
             "Benchmark complete"
         );
-        // Draw workload (#213): CPU-culled mesh draws per view kind and queued phase commands.
+        // Draw workload: CPU-culled mesh draws per view kind and queued phase commands.
         if let Some(stats) = workload.as_deref() {
             let (last, peak) = (stats.last, stats.peak);
             info!(

@@ -1,7 +1,7 @@
-//! GPU block-compressed (BC1/BC3/BC5/BC7) `.dds` pass-through and mip-chain slicing (#18).
+//! GPU block-compressed (BC1/BC3/BC5/BC7) `.dds` pass-through and mip-chain slicing.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{ImageSampler, ImageSamplerDescriptor};
+use bevy::image::{Image, ImageSampler, ImageSamplerDescriptor};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use super::*;
@@ -21,7 +21,7 @@ pub const fn bc_block_bytes(format: TextureFormat) -> Option<usize> {
 }
 
 /// Parsed GPU-compressed 2D `.dds` texture (BC7, BC3/DXT5, BC1/DXT1, BC5) ready to upload without
-/// re-expanding to RGBA8 (~4× lower VRAM footprint, #18).
+/// re-expanding to RGBA8 (~4× lower VRAM footprint).
 #[derive(Debug, Clone)]
 pub struct CompressedDdsImage {
     /// Width of mip level 0.
@@ -102,7 +102,7 @@ impl CompressedDdsImage {
 }
 
 /// Safely parses a GPU block-compressed `.dds` buffer (BC7 / BC3 / BC1 / BC5, DX10 or legacy
-/// FourCC) without panicking or OOMing on untrusted assets (#18). Returns `None` for unsupported,
+/// FourCC) without panicking or OOMing on untrusted assets. Returns `None` for unsupported,
 /// uncompressed, non-2D, non-4px-aligned, or truncated inputs so callers fall back to RGBA8 decode.
 #[must_use]
 pub fn parse_compressed_dds(
@@ -249,34 +249,4 @@ pub fn parse_compressed_dds(
         has_alpha,
         data: bytes[data_offset..end].to_vec(),
     })
-}
-
-/// Slices mip levels `skip_levels..levels` out of an already-built uncompressed mip chain buffer.
-#[must_use]
-pub fn slice_uncompressed_mip_chain(
-    full_width: u32,
-    full_height: u32,
-    bpp: usize,
-    full_data: &[u8],
-    skip_levels: u32,
-) -> Option<(u32, u32, u32, Vec<u8>)> {
-    if full_width == 0 || full_height == 0 || bpp == 0 {
-        return None;
-    }
-    let total_mips = mip_level_count(full_width, full_height);
-    let clamped_skip = skip_levels.min(total_mips.saturating_sub(1));
-    let mut offset = 0usize;
-    let mut w = full_width;
-    let mut h = full_height;
-    for _ in 0..clamped_skip {
-        let level_bytes = (w as usize).checked_mul(h as usize)?.checked_mul(bpp)?;
-        offset = offset.checked_add(level_bytes)?;
-        w = (w / 2).max(1);
-        h = (h / 2).max(1);
-    }
-    if offset > full_data.len() {
-        return None;
-    }
-    let remaining_mips = total_mips.saturating_sub(clamped_skip).max(1);
-    Some((w, h, remaining_mips, full_data[offset..].to_vec()))
 }

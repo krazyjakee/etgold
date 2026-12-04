@@ -15,7 +15,7 @@ use zip::ZipArchive;
 
 /// Maximum raw file size (bytes) read from `<homepath>/etgold_pbr/` for a single cosmetic
 /// sidecar texture before decoding.
-const MAX_SIDECAR_FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_SIDECAR_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Allowed cosmetic-only PBR sidecar suffixes. Never includes diffuse or alpha
 /// overrides. `_orm` packs `R = AO`, `G = Roughness`, `B = Metallic`.
@@ -25,11 +25,11 @@ pub const ALLOWED_PBR_SIDECAR_SUFFIXES: [&str; 6] = ["_n", "_r", "_m", "_h", "_a
 pub const PBR_SIDECAR_SUBDIR: &str = "etgold_pbr";
 
 /// Supported cosmetic PBR sidecar image extensions in precedence order.
-const SIDECAR_IMAGE_EXTS: [&str; 4] = ["png", "tga", "jpg", "dds"];
+pub(crate) const SIDECAR_IMAGE_EXTS: [&str; 4] = ["png", "tga", "jpg", "dds"];
 
 /// Normalized sidecar base path, rejecting empty, absolute, drive-qualified and `..` traversal
 /// paths.
-fn safe_sidecar_base(texture_path: &str) -> Option<String> {
+pub(crate) fn safe_sidecar_base(texture_path: &str) -> Option<String> {
     let base = normalize_shader_name(texture_path);
     let unsafe_path =
         base.is_empty() || base.starts_with('/') || base.contains("..") || base.contains(':');

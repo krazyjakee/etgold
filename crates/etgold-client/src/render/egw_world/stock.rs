@@ -41,8 +41,8 @@ use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
 use crate::render::lighting::MapEntity;
 use crate::render::material::ModelMaterialCache;
 use crate::render::models::{
-    ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, ensure_valid_mesh_tangents, glb_parts_q3,
-    load_static_model_parts, model_material_q3,
+    ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, ensure_valid_mesh_tangents,
+    glb_embedded_mime_hint, glb_parts_q3, load_static_model_parts, model_material_q3,
 };
 
 /// Side length (Quake units) of the XY cells textured brush faces are merged into, so far
@@ -108,15 +108,6 @@ impl EgwStockAssets {
     pub fn is_textured_brush(&self, index: usize) -> bool {
         self.textured_brushes.contains(&index)
     }
-}
-
-/// Spawn one mesh part with `material` under `parent` (instance LOD groups).
-pub fn spawn_part(
-    parent: &mut ChildSpawnerCommands,
-    mesh: &Handle<Mesh>,
-    material: &ModelMaterial,
-) {
-    spawn_part_with_options(parent, mesh, material, true, None, None);
 }
 
 /// Spawn one mesh part under `parent` with optional shadow-caster suppression,
@@ -277,23 +268,10 @@ fn q3_material_skin(scene: &GlbScene) -> Option<SkinMapping> {
     }
 }
 
-fn embedded_image_hint(mime_type: &str) -> &'static str {
-    let lower = mime_type.trim();
-    if lower.eq_ignore_ascii_case("image/png") {
-        "embedded.png"
-    } else if lower.eq_ignore_ascii_case("image/jpeg") || lower.eq_ignore_ascii_case("image/jpg") {
-        "embedded.jpg"
-    } else if lower.eq_ignore_ascii_case("image/webp") {
-        "embedded.webp"
-    } else {
-        "embedded"
-    }
-}
-
 /// Alpha-weighted average linear RGB of an sRGB-encoded embedded base-color image (`None` when
 /// decoding fails or every pixel is fully transparent).
 fn average_embedded_image_linear_rgb(image: &GlbImage) -> Option<Vec3> {
-    let rgba = decode_rgba(&image.bytes, embedded_image_hint(&image.mime_type))?;
+    let rgba = decode_rgba(&image.bytes, glb_embedded_mime_hint(&image.mime_type))?;
     let srgb_to_linear: [f64; 256] = std::array::from_fn(|i| {
         let lin = Color::srgb(i as f32 / 255.0, 0.0, 0.0).to_linear();
         f64::from(lin.red)

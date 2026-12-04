@@ -1,8 +1,39 @@
 //! The per-frame streaming system: polls background mip decodes, applies the planner's
 //! promote / demote decisions to `Assets<Image>` and rebinds only affected materials via the O(1)
-//! reverse index (#18, #99, #120).
+//! reverse index.
 
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use bevy::asset::RenderAssetUsages;
+use bevy::ecs::message::MessageCursor;
+use bevy::image::ImageSampler;
+use bevy::prelude::*;
+use bevy::render::render_resource::TextureFormat;
+use bevy::tasks::AsyncComputeTaskPool;
+
+use super::planner::StreamDecodeResult;
 use super::*;
+use crate::hardware_profile::{HardwareProfileState, HardwareTier};
+use crate::render::bsp_loader::{
+    LoadedMapAssets, MapVfsResource, TextureCache, decode_rgba, decode_rgba_from_vfs,
+    read_vfs_texture_bytes,
+};
+use crate::render::coords::bevy_to_et_pos;
+use crate::render::image_quality::{
+    CACHED_TEX_FLAG_COMPRESSED_DDS, CachedTextureKind, MAX_COMPRESSED_DDS_BYTES, MAX_TEXTURE_DIM,
+    MipFilterMode, RenderCvarState, TextureDiskCacheKey, TextureLoadFlags, TextureQuality,
+    apply_picmip, build_downsampled_normal_mip_image, build_downsampled_orm_mip_image,
+    build_downsampled_r8_mip_image, build_downsampled_rgba_mip_image,
+    effective_texture_vram_budget_mb, hash_file_metadata_sig, load_cached_texture,
+    parse_compressed_dds, save_cached_texture_slice, streaming_base_dim_for_budget_mb,
+    texture_disk_cache_dir,
+};
+use crate::render::material::Q3EnhancedMaterial;
+use crate::render::multiview::MultiviewCamera;
+use crate::render::presets::{RenderSettings, VisualPreset};
+use crate::render::sky::SkyPortalCamera;
 
 fn finish_streamed_image(mut image: Image, quality: TextureQuality, clamped: bool) -> Image {
     let has_mips = image.texture_descriptor.mip_level_count > 1;
@@ -39,7 +70,7 @@ fn sidecar_kind_to_cache_kind(kind: SidecarMapKind) -> CachedTextureKind {
 
 /// Decodes `vfs_path` (or a PBR sidecar [`StreamReloadSource`]) at `target_skip` mip levels for
 /// [`update_texture_streaming_system`] (runs off-thread on [`AsyncComputeTaskPool`] whenever
-/// available, #18, #112, #120). Uses the persistent processed-texture disk cache when configured.
+/// available). Uses the persistent processed-texture disk cache when configured.
 #[allow(clippy::too_many_arguments)]
 fn build_streamed_mip_image(
     vfs: Option<&etgold_vfs::Vfs>,
@@ -263,7 +294,7 @@ fn build_streamed_mip_image_uncached(
     Some(finish_streamed_image(image, quality, clamped))
 }
 
-/// Per-frame distance-based HD texture mip streaming system (#18, #99, #120).
+/// Per-frame distance-based HD texture mip streaming system.
 ///
 /// Runs in `PostUpdate` after `TransformSystems::Propagate`:
 /// - Incrementally updates the O(1) image→material reverse index from `AssetEvent`s and executes
@@ -309,7 +340,7 @@ pub fn update_texture_streaming_system(
     let streaming = &mut *streaming;
 
     // 0a. Keep the O(1) image->material reverse index incrementally synced every frame so
-    // double-buffered `AssetEvent` messages are never missed (#99, #120).
+    // double-buffered `AssetEvent` messages are never missed.
     if let Some(q3_mats) = q3_materials.as_deref() {
         streaming
             .material_index
@@ -322,7 +353,7 @@ pub fn update_texture_streaming_system(
     }
 
     // 0b. Drain any late-loaded world/shader HD textures and sync non-streamed PBR VRAM usage
-    // against `r_textureVramBudgetMb` (#18, #120).
+    // against `r_textureVramBudgetMb`.
     if let Some(cache) = texture_cache.as_deref_mut() {
         let late = cache.take_pending_stream_entries();
         if !late.is_empty() {
@@ -382,7 +413,7 @@ pub fn update_texture_streaming_system(
     }
 
     // 2. Prune entries whose image assets were evicted (event-driven O(evicted) when `AssetEvent`
-    // messages are available, avoiding an O(N) `entries.retain` walk every frame, #99).
+    // messages are available, avoiding an O(N) `entries.retain` walk every frame).
     let mut pruned_any = false;
     if let Some(ev_msgs) = image_events.as_deref() {
         for ev in image_cursor.read(ev_msgs) {

@@ -7,28 +7,12 @@
 //! subpages open as centered sharp-bordered ET subwindows.
 
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, egui};
-use etgold_cvar::{CmdArgs, InfoString};
-use etgold_net::StatusPlayer;
+use etgold_cvar::CmdArgs;
 
-use crate::bridge::ClientGameSession;
-use crate::cmd::{CmdContext, CommandRegistry, ForwardToServerCommand, LocalCommandEvent};
-use crate::input::{ConsoleCommandEvent, InputKey, InputState, KeyBindTable, PadKey, PadKeyInput};
-use crate::render::LoadMapRequest;
-use crate::ui::browser::{BrowserExtras, GAMETYPES, render_server_details};
+use crate::cmd::{CmdContext, CommandRegistry, LocalCommandEvent};
+use crate::input::{InputKey, InputState, KeyBindTable, PadKey, PadKeyInput};
 use crate::ui::settings::SettingsDraft;
-use crate::ui::state::{CvarStore, ServerBrowserState, UiOverlays, UiScreen};
-use crate::ui::theme::{
-    egui_colors, et_button, et_ingame_frame, et_primary_button, et_subwindow, et_titlebar,
-    label_quake_colored,
-};
-use crate::ui::vfs_assets::{
-    UiVfsImages, egui_texture, ensure_levelshot_loaded, preferred_small_logo,
-};
-use crate::ui::vote_menu::{
-    self, CS_SERVERTOGGLES, MAP_VOTES, MISC_VOTES, PLAYER_REF_ACTIONS, PLAYER_VOTES,
-    REFEREE_ACTIONS, callvote_command, clean_player_name, ref_command, vote_button,
-};
+use crate::ui::state::{UiOverlays, UiScreen};
 
 mod view;
 

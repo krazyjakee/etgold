@@ -1,5 +1,4 @@
-//! Unified presentation clock and deterministic PRNG seed derivation for reproducible captures
-//! (#42).
+//! Unified presentation clock and deterministic PRNG seed derivation for reproducible captures.
 //!
 //! Normal gameplay uses [`PresentationClockMode::Live`], which mirrors Bevy's live `Time` without
 //! mutating any Bevy clock resource or altering gameplay / `etgold-physics` `bg_pmove` math.
@@ -50,48 +49,9 @@ pub const fn fnv1a_64(bytes: &[u8]) -> u64 {
 }
 
 /// Operating mode of [`PresentationClock`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PresentationClockMode {
-    /// Normal live play: mirrors Bevy's `Time` without mutating any Bevy clock.
-    #[default]
-    Live,
-    /// Frozen at a fixed timestamp `ms` (`dt = 0` on every frame).
-    Frozen {
-        /// Constant presentation timestamp in milliseconds.
-        ms: u64,
-    },
-    /// Fixed-step frame series starting at `start_ms` and advancing by `step_ms` per frame.
-    FixedStep {
-        /// Initial presentation timestamp in milliseconds.
-        start_ms: u64,
-        /// Per-frame presentation increment in milliseconds.
-        step_ms: u32,
-    },
-}
+pub type PresentationClockMode = SceneTimeMode;
 
-impl From<SceneTimeMode> for PresentationClockMode {
-    fn from(mode: SceneTimeMode) -> Self {
-        match mode {
-            SceneTimeMode::Live => Self::Live,
-            SceneTimeMode::Frozen { ms } => Self::Frozen { ms },
-            SceneTimeMode::FixedStep { start_ms, step_ms } => Self::FixedStep { start_ms, step_ms },
-        }
-    }
-}
-
-impl From<PresentationClockMode> for SceneTimeMode {
-    fn from(mode: PresentationClockMode) -> Self {
-        match mode {
-            PresentationClockMode::Live => Self::Live,
-            PresentationClockMode::Frozen { ms } => Self::Frozen { ms },
-            PresentationClockMode::FixedStep { start_ms, step_ms } => {
-                Self::FixedStep { start_ms, step_ms }
-            }
-        }
-    }
-}
-
-/// Unified renderer/VFX presentation clock and deterministic seed source (#42).
+/// Unified renderer/VFX presentation clock and deterministic seed source.
 #[derive(Resource, Debug, Clone)]
 pub struct PresentationClock {
     mode: PresentationClockMode,
@@ -327,13 +287,7 @@ impl PresentationClock {
     #[must_use]
     pub const fn to_scene_time(&self) -> SceneTime {
         SceneTime {
-            mode: match self.mode {
-                PresentationClockMode::Live => SceneTimeMode::Live,
-                PresentationClockMode::Frozen { ms } => SceneTimeMode::Frozen { ms },
-                PresentationClockMode::FixedStep { start_ms, step_ms } => {
-                    SceneTimeMode::FixedStep { start_ms, step_ms }
-                }
-            },
+            mode: self.mode,
             seed: self.seed,
         }
     }
@@ -467,17 +421,6 @@ impl PresentationClock {
         match clock {
             Some(c) if c.is_deterministic() => c.delta_secs(),
             _ => time.delta_secs(),
-        }
-    }
-
-    /// Resolves presentation frame delta seconds (`f64`), falling back to Bevy's `time` in live
-    /// mode or headless tests without [`PresentationClock`].
-    #[inline]
-    #[must_use]
-    pub fn resolve_delta_secs_f64(clock: Option<&Self>, time: &Time) -> f64 {
-        match clock {
-            Some(c) if c.is_deterministic() => c.delta_secs_f64(),
-            _ => time.delta_secs_f64(),
         }
     }
 }

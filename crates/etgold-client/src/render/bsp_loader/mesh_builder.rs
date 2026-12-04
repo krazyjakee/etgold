@@ -1,12 +1,12 @@
 //! Worldspawn / inline submodel mesh batching: planar, Bezier patch (curvature-adaptive
 //! tessellation), triangle soup and foliage faces, lightmap atlas UVs, shader-driven vertex
-//! colours, and merged depth-only sun shadow casters (#213).
+//! colours, and merged depth-only sun shadow casters.
 
 use std::collections::BTreeSet;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
-use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use bevy::mesh::{PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use etgold_bsp::{BspFace, BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType};
 use etgold_physics::{SURF_NODRAW, SURF_SKY};
@@ -18,9 +18,11 @@ use etgold_shader::{DeformVertexes, MapSource, ShaderDef, TcGen};
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos, et_to_bevy_tangent};
 use crate::render::lighting::{LightmapTile, MapLightmaps};
 use crate::render::material::{VertexColorEncoding, shader_uses_lightmap};
-use crate::render::models::{ensure_valid_mesh_tangents, fallback_orthogonal_tangent};
+use crate::render::models::{
+    build_compact_indices, ensure_valid_mesh_tangents, fallback_orthogonal_tangent,
+};
 
-/// Maximum vertices emitted per foliage batch to bound untrusted BSP foliage expansion (#360).
+/// Maximum vertices emitted per foliage batch to bound untrusted BSP foliage expansion.
 const MAX_FOLIAGE_BATCH_VERTICES: usize = 262_144;
 
 /// Undeformed Z-up source geometry captured for CPU `deformVertexes` evaluation.
@@ -55,7 +57,7 @@ pub(super) struct MeshBatchBuilder {
     pub(super) foliage_height_scale: Option<f32>,
     /// Number of foliage instances expanded into this batch.
     pub(super) foliage_instances: usize,
-    /// Visual-only Bezier patch subdivision level (`#199`, defaults to `DEFAULT_PATCH_SUBDIVISIONS`).
+    /// Visual-only Bezier patch subdivision level (defaults to `DEFAULT_PATCH_SUBDIVISIONS`).
     pub(super) patch_subdivisions: usize,
     /// Atlas placement applied to `UV_1` of the faces appended next (`None` = keep as is).
     pub(super) uv1_tile: Option<LightmapTile>,
@@ -63,7 +65,7 @@ pub(super) struct MeshBatchBuilder {
     pub(super) keep_uv1: bool,
     /// Emit `TANGENT` (only when normal / height maps can be bound, i.e. procedural PBR maps).
     pub(super) want_tangents: bool,
-    /// Number of appended non-foliage faces (foliage-only batches cast no shadows, #213).
+    /// Number of appended non-foliage faces (foliage-only batches cast no shadows).
     pub(super) solid_faces: usize,
     /// `deformVertexes text0..7`: ET draws nothing (empty `refdef.text`), so faces are skipped.
     pub(super) deform_hidden: bool,
@@ -131,7 +133,7 @@ impl BatchLightmap {
         }
     }
 
-    /// Lightmap atlas page index (`0..lightmaps.pages.len()`) for deluxemap binding (#9).
+    /// Lightmap atlas page index (`0..lightmaps.pages.len()`) for deluxemap binding.
     pub(super) fn page_index(self, lightmaps: &MapLightmaps) -> Option<usize> {
         match self {
             Self::None => None,
@@ -303,7 +305,7 @@ impl MeshBatchBuilder {
             self.uv0s.push(uv0.to_array());
             self.uv1s.push(self.lightmap_uv(v.uv1));
             self.tangents.push([0.0; 4]);
-            // Vertex colours are encoded per shader (issue #39): neutral white for
+            // Vertex colours are encoded per shader: neutral white for
             // `rgbGen identity` surfaces, calibrated baked light for vertex-lit surfaces, and raw
             // vertex alpha for `alphaGen vertex` terrain blends. `q3_enhanced.wgsl` consumes
             // them instead of StandardMaterial's unconditional albedo multiply.
@@ -523,7 +525,7 @@ impl MeshBatchBuilder {
             DEFAULT_PATCH_SUBDIVISIONS
         };
         // Flat / extruded sub-patch directions collapse to one subdivision without changing
-        // the rasterised surface (#213); curved directions keep `subdiv`.
+        // the rasterised surface; curved directions keep `subdiv`.
         let Ok(patch) = bsp.tessellate_face_adaptive(face_idx, subdiv) else {
             return;
         };
@@ -570,7 +572,7 @@ impl MeshBatchBuilder {
             // `etgold_bsp::patch` computes `w = sign((N × T) · +dP/dv)` (`+V` bitangent),
             // whereas Bevy's MikkTSpace (`Mesh::generate_tangents`) negates `w` so
             // `B = w * (N × T)` aligns with `-dP/dv` (OpenGL `+Y`-up normal maps). Flip `w`
-            // so Bezier patches match planar/mesh BSP faces with zero seam inversion (#14).
+            // so Bezier patches match planar/mesh BSP faces with zero seam inversion.
             let mut bevy_t = et_to_bevy_tangent(v.tangent);
             bevy_t[3] = -bevy_t[3];
             self.tangents
@@ -599,7 +601,7 @@ impl MeshBatchBuilder {
         }
     }
 
-    /// Conservative mesh-space bounds of the batch for CPU `deformVertexes` (#212): the rest
+    /// Conservative mesh-space bounds of the batch for CPU `deformVertexes`: the rest
     /// geometry padded by the largest displacement any deform can apply (wave / move / bulge
     /// amplitude, autosprite stamp radius), so the batch can be frustum culled instead of
     /// carrying `NoFrustumCulling`. `None` when the batch has no deforms.
@@ -640,14 +642,14 @@ impl MeshBatchBuilder {
         if self.keep_uv1 {
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, self.uv1s);
         }
-        mesh.insert_indices(compact_indices(self.indices, vertex_count));
+        mesh.insert_indices(build_compact_indices(self.indices, vertex_count));
 
         if self.want_tangents {
             if all_explicit {
                 mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, self.tangents);
             } else {
                 // Generate MikkTSpace tangents for procedural/drop-in normal mapping with
-                // orthogonal fallback for degenerate UVs/triangles (#14).
+                // orthogonal fallback for degenerate UVs/triangles.
                 ensure_valid_mesh_tangents(&mut mesh);
                 if any_explicit
                     && let Some(VertexAttributeValues::Float32x4(generated)) =
@@ -667,17 +669,7 @@ impl MeshBatchBuilder {
     }
 }
 
-/// Emits `Indices::U16` when every index fits (`vertex_count <= 65536`), halving the index
-/// buffer of ~99% of world batches; `Indices::U32` otherwise.
-pub(super) fn compact_indices(indices: Vec<u32>, vertex_count: usize) -> Indices {
-    if vertex_count <= usize::from(u16::MAX) + 1 {
-        Indices::U16(indices.into_iter().map(|i| i as u16).collect())
-    } else {
-        Indices::U32(indices)
-    }
-}
-
-/// Depth-only geometry of one [`SunShadowCasterBatch`] (#213): positions and triangles of every
+/// Depth-only geometry of one [`SunShadowCasterBatch`]: positions and triangles of every
 /// merged opaque static world batch in a spatial cell (rendered two-sided so single-sided /
 /// `common/caulk`-backed bunker ceilings block sunlight).
 #[derive(Default)]
@@ -724,7 +716,7 @@ impl ShadowCasterBuilder {
             RenderAssetUsages::RENDER_WORLD,
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions);
-        mesh.insert_indices(compact_indices(self.indices, vertex_count));
+        mesh.insert_indices(build_compact_indices(self.indices, vertex_count));
         mesh
     }
 }

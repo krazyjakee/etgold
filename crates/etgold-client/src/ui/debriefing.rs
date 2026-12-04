@@ -26,7 +26,7 @@ use etgold_cgame::{
     GT_WOLF_TERRITORY, GameStateKind, SK_NUM_SKILLS, SKILL_XP_THRESHOLDS, SkillLevelTable,
     Team as CgTeam, TerritoryPreset, rank_title,
 };
-use etgold_cvar::{CmdArgs, InfoString, atoi};
+use etgold_cvar::{CmdArgs, InfoString, atof, atoi};
 use etgold_net::systeminfo::AA_STATSDUMP;
 use etgold_vfs::Vfs;
 

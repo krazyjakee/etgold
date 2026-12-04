@@ -15,7 +15,7 @@ use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 use etgold_bsp::{EgwManifest, EgwProbeCell, EgwProbeGrid, EgwSunLight};
 
-use super::sanitize_linear_rgb;
+use super::spawn::sanitize_linear_rgb;
 use crate::render::coords::{bevy_to_et_pos, et_to_bevy_normal};
 use crate::render::lighting::{LightgridLit, LightgridTemplate, quantize_lightgrid_color};
 use crate::render::material::{

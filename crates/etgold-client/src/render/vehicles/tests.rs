@@ -1,0 +1,473 @@
+use bevy::light::NotShadowCaster;
+use bevy::prelude::*;
+use etgold_net::VehicleNetState;
+use etgold_physics::{TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleType};
+
+use super::articulation::*;
+use super::assets::*;
+use super::spawn::*;
+use crate::bridge::world::LiveEntity;
+use crate::hardware_profile::HardwareTier;
+use crate::render::coords::et_to_bevy_pos;
+use crate::render::models::ModelMaterial;
+use crate::render::presets::VisualPreset;
+
+#[test]
+fn model_angles_and_vehicle_articulation_preserve_yup_axes() {
+    let q_zero = et_model_angles_to_bevy_quat(glam::Vec3::ZERO);
+    assert!((q_zero * Vec3::X - Vec3::X).length() < 1e-5);
+    assert!((q_zero * Vec3::Y - Vec3::Y).length() < 1e-5);
+    assert!((q_zero * Vec3::Z - Vec3::Z).length() < 1e-5);
+
+    // +90 deg yaw (ET North = +Y) maps local +X nose to Bevy -Z.
+    let q_north = et_model_angles_to_bevy_quat(glam::Vec3::new(0.0, 90.0, 0.0));
+    assert!((q_north * Vec3::X - Vec3::NEG_Z).length() < 1e-5);
+
+    let net = VehicleNetState {
+        entity_num: 512,
+        vehicle_type_id: VehicleType::Tank.to_wire_u8(),
+        origin: glam::Vec3::new(100.0, 200.0, 32.0),
+        hull_angles: glam::Vec3::new(0.0, 90.0, 0.0),
+        turret_yaw: 180.0,
+        turret_pitch: -15.0,
+        top_mg_yaw: 270.0,
+        top_mg_pitch: -30.0,
+        wheel_spin_deg: 45.0,
+        steer_angle_deg: 15.0,
+        ..Default::default()
+    };
+    let xforms = vehicle_part_transforms(&net);
+    assert_eq!(xforms.hull.translation, Vec3::new(100.0, 32.0, -200.0));
+    assert!((xforms.turret_local.rotation * Vec3::X - Vec3::NEG_Z).length() < 1e-4);
+    assert!((xforms.barrel_local.rotation * Vec3::X).y > 0.2);
+
+    // Track motion follows forward speed and neutral-steer turning cleanly.
+    assert_eq!(
+        compute_track_motion(120.0, 0.0),
+        (TrackMotion::Forward, TrackMotion::Forward)
+    );
+    assert_eq!(
+        compute_track_motion(-60.0, 0.0),
+        (TrackMotion::Backward, TrackMotion::Backward)
+    );
+    assert_eq!(
+        compute_track_motion(0.0, -1.0),
+        (TrackMotion::Forward, TrackMotion::Backward)
+    );
+    assert_eq!(
+        compute_track_motion(0.0, 0.0),
+        (TrackMotion::Idle, TrackMotion::Idle)
+    );
+}
+
+#[test]
+fn crew_reanchor_and_planted_wheels_follow_the_right_frames() {
+    let raw_origin = glam::Vec3::new(100.0, 0.0, 0.0);
+    let drawn_origin = glam::Vec3::new(110.0, 0.0, 4.0);
+    let drawn_angles = glam::Vec3::new(3.0, 90.0, -2.0);
+    let from = hull_transform(raw_origin, glam::Vec3::ZERO);
+    let to = hull_transform(drawn_origin, drawn_angles);
+    // A rider 50 units forward / 80 up keeps that seat offset on the drawn hull.
+    let mut rider = Transform::from_translation(et_to_bevy_pos(glam::Vec3::new(150.0, 0.0, 80.0)));
+    reanchor(&mut rider, &from, &to);
+    let expected = et_to_bevy_pos(etgold_physics::vehicle_local_to_world(
+        drawn_origin,
+        drawn_angles,
+        glam::Vec3::new(50.0, 0.0, 80.0),
+    ));
+    assert!((rider.translation - expected).length() < 1e-3, "{rider:?}");
+    let mut still = Transform::from_translation(Vec3::new(1.0, 2.0, 3.0));
+    reanchor(&mut still, &from, &from);
+    assert!((still.translation - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-5);
+
+    // A wheel hub posed in the bouncing body's space lands where the chassis puts it.
+    let chassis = hull_transform(drawn_origin, glam::Vec3::new(0.0, 90.0, 0.0));
+    let (rot, offset) = chassis_in_body_space(&to, &chassis);
+    let hub = Vec3::new(72.0, 20.0, 38.0);
+    let via_body = to.transform_point(offset + rot * hub);
+    assert!((via_body - chassis.transform_point(hub)).length() < 1e-3);
+    let (rot, offset) = chassis_in_body_space(&chassis, &chassis);
+    assert!(offset.length() < 1e-5 && rot.angle_between(Quat::IDENTITY) < 1e-4);
+}
+
+#[test]
+fn vehicle_glb_lod1_paths_and_distance_thresholds_scale_with_tier_and_hysteresis() {
+    assert_eq!(
+        vehicle_glb_path(VehicleType::Tank, VehicleGlbLod::Lod0),
+        TANK_SPEC.model_path
+    );
+    assert_eq!(
+        vehicle_glb_path(VehicleType::Tank, VehicleGlbLod::Lod1),
+        TANK_SPEC.lod1_model_path
+    );
+    assert_eq!(
+        vehicle_glb_path(VehicleType::TransportTruck, VehicleGlbLod::Lod0),
+        TRANSPORT_TRUCK_SPEC.model_path
+    );
+    assert_eq!(
+        vehicle_glb_path(VehicleType::TransportTruck, VehicleGlbLod::Lod1),
+        TRANSPORT_TRUCK_SPEC.lod1_model_path
+    );
+
+    let low = vehicle_lod1_distance_for_tier(HardwareTier::Low);
+    let mid = vehicle_lod1_distance_for_tier(HardwareTier::Mid);
+    let high = vehicle_lod1_distance_for_tier(HardwareTier::High);
+    assert!(low < mid && mid < high);
+
+    // Near vehicle stays LOD0; crossing `low` switches to LOD1.
+    assert_eq!(
+        select_vehicle_glb_lod(low - 1.0, low, VehicleGlbLod::Lod0, true),
+        VehicleGlbLod::Lod0
+    );
+    assert_eq!(
+        select_vehicle_glb_lod(low, low, VehicleGlbLod::Lod0, true),
+        VehicleGlbLod::Lod1
+    );
+
+    // Hysteresis keeps LOD1 active until clearly inside `low - VEHICLE_LOD1_HYSTERESIS`.
+    assert_eq!(
+        select_vehicle_glb_lod(low - 32.0, low, VehicleGlbLod::Lod1, true),
+        VehicleGlbLod::Lod1
+    );
+    assert_eq!(
+        select_vehicle_glb_lod(
+            low - VEHICLE_LOD1_HYSTERESIS - 1.0,
+            low,
+            VehicleGlbLod::Lod1,
+            true
+        ),
+        VehicleGlbLod::Lod0
+    );
+
+    // Missing LOD1 asset or invalid distance safely degrades to LOD0.
+    assert_eq!(
+        select_vehicle_glb_lod(low * 4.0, low, VehicleGlbLod::Lod0, false),
+        VehicleGlbLod::Lod0
+    );
+    assert_eq!(
+        select_vehicle_glb_lod(f32::NAN, low, VehicleGlbLod::Lod1, true),
+        VehicleGlbLod::Lod0
+    );
+}
+
+#[test]
+fn parked_vehicle_transform_guard_suppresses_sub_epsilon_jitter_and_quat_sign_flip() {
+    #[derive(Resource, Default)]
+    struct NextTransform(Option<Transform>);
+
+    #[derive(Resource, Default)]
+    struct ChangedCount(usize);
+
+    fn apply_next(next: Res<NextTransform>, mut q: Query<&mut Transform>) {
+        if let Some(target) = next.0 {
+            for tf in &mut q {
+                set_transform_if_changed(tf, target);
+            }
+        }
+    }
+
+    fn count_changed(q: Query<(), Changed<Transform>>, mut count: ResMut<ChangedCount>) {
+        count.0 = q.iter().count();
+    }
+
+    let mut app = App::new();
+    app.init_resource::<NextTransform>()
+        .init_resource::<ChangedCount>()
+        .add_systems(Update, (apply_next, count_changed).chain());
+
+    let base = Transform {
+        translation: Vec3::new(128.0, 20.0, -64.0),
+        rotation: Quat::from_rotation_y(0.75_f32).normalize(),
+        scale: Vec3::ONE,
+    };
+    let ent = app.world_mut().spawn(base).id();
+    // Initial spawn counts as changed on the first tick.
+    app.update();
+    assert_eq!(app.world().resource::<ChangedCount>().0, 1);
+
+    // Identical transform, sub-epsilon position jitter, and negated identical quaternion (-q)
+    // must not trigger Bevy change detection.
+    let jittered_flipped = Transform {
+        translation: base.translation + Vec3::new(1e-5, -1e-5, 1e-5),
+        rotation: -base.rotation,
+        scale: Vec3::ONE,
+    };
+    app.world_mut().resource_mut::<NextTransform>().0 = Some(jittered_flipped);
+    app.update();
+    assert_eq!(app.world().resource::<ChangedCount>().0, 0);
+
+    // Real motion updates the transform and triggers change detection.
+    let moved = Transform {
+        translation: base.translation + Vec3::new(2.0, 0.0, 0.0),
+        rotation: Quat::from_rotation_y(0.80_f32).normalize(),
+        scale: Vec3::ONE,
+    };
+    app.world_mut().resource_mut::<NextTransform>().0 = Some(moved);
+    app.update();
+    assert_eq!(app.world().resource::<ChangedCount>().0, 1);
+    assert_eq!(*app.world().get::<Transform>(ent).unwrap(), moved);
+}
+
+#[test]
+fn rider_entity_cache_resolves_seated_riders_without_full_scan_on_steady_frames() {
+    #[derive(Resource, Default)]
+    struct RiderTestState {
+        scratch: VehicleSyncScratch,
+        scanned: bool,
+    }
+
+    fn resolve_system(
+        mut state: ResMut<RiderTestState>,
+        live: Query<(Entity, &LiveEntity)>,
+        added: Query<(Entity, &LiveEntity), Added<LiveEntity>>,
+    ) {
+        state.scanned = resolve_rider_entities(&mut state.scratch, &live, &added);
+    }
+
+    let mut app = App::new();
+    app.init_resource::<RiderTestState>()
+        .add_systems(Update, resolve_system);
+
+    // Populate many unrelated non-rider LiveEntities alongside one remote rider (client 7),
+    // then advance a tick so `Added<LiveEntity>` is no longer set when the riders enter.
+    for num in 20..120 {
+        app.world_mut().spawn(LiveEntity { entity_num: num });
+    }
+    let remote_rider = app.world_mut().spawn(LiveEntity { entity_num: 7 }).id();
+    app.update();
+    assert!(!app.world().resource::<RiderTestState>().scanned);
+
+    // Seat remote rider (7) and first-person local driver (0, currently has no LiveEntity).
+    {
+        let mut state = app.world_mut().resource_mut::<RiderTestState>();
+        state.scratch.riders.insert(7, (512, false));
+        state.scratch.riders.insert(0, (512, true));
+    }
+
+    // Frame 1: initial cold lookup scans once to populate both entries.
+    app.update();
+    {
+        let state = app.world().resource::<RiderTestState>();
+        let entities = &state.scratch.rider_entities;
+        assert!(state.scanned);
+        assert_eq!(entities.get(&7), Some(&Some(remote_rider)));
+        assert_eq!(entities.get(&0), Some(&None));
+    }
+
+    // Frame 2: steady state skips scanning `live_entities` even with an unspawned 1P rider.
+    app.update();
+    assert!(!app.world().resource::<RiderTestState>().scanned);
+
+    // Frame 3: local driver switches to 3P -> `Added<LiveEntity>` updates cache without scan.
+    let local_rider = app.world_mut().spawn(LiveEntity { entity_num: 0 }).id();
+    app.update();
+    {
+        let state = app.world().resource::<RiderTestState>();
+        let entities = &state.scratch.rider_entities;
+        assert!(!state.scanned);
+        assert_eq!(entities.get(&0), Some(&Some(local_rider)));
+    }
+
+    // Frame 4: remote rider despawns -> invalid handle detected once, then steady again.
+    app.world_mut().entity_mut(remote_rider).despawn();
+    app.update();
+    {
+        let state = app.world().resource::<RiderTestState>();
+        assert!(state.scanned);
+        assert_eq!(state.scratch.rider_entities.get(&7), Some(&None));
+    }
+    app.update();
+    assert!(!app.world().resource::<RiderTestState>().scanned);
+}
+
+#[test]
+fn vehicle_visual_assets_invalidates_on_map_epoch_and_preset_change() {
+    let mut world = World::new();
+    let r1 = world.spawn_empty().id();
+    let r2 = world.spawn_empty().id();
+    let r3 = world.spawn_empty().id();
+
+    let make_rig = |root: Entity| SpawnedVehicleRig {
+        root,
+        vehicle_type: VehicleType::Tank,
+        is_stock_md3: false,
+        glb_lods: None,
+        turret: None,
+        turret_pivot_bevy: Vec3::ZERO,
+        barrel: None,
+        top_mg: None,
+        top_mg_gun: None,
+        wheels: [None; 4],
+        wheel_pivots: [Vec3::ZERO; 4],
+        hull_mesh_entities: Vec::new(),
+        track_surfaces: Vec::new(),
+        last_hull_yaw: 0.0,
+        destroyed: false,
+        team_num: 1,
+    };
+
+    let mut assets = VehicleVisualAssets::default();
+    assert!(
+        assets
+            .sync_gpu_state(0x100, 0x200, 1, VisualPreset::EtGold)
+            .is_empty()
+    );
+    let stock_key = StockModelKey {
+        vehicle_type: VehicleType::Tank,
+        is_axis: true,
+        destroyed: false,
+    };
+    let glb_key = (VehicleType::Tank, VehicleGlbLod::Lod0);
+    assets.stock_md3.insert(stock_key, None);
+    assets.glb.insert(glb_key, None);
+    assets.spawned.insert(10, make_rig(r1));
+    assets.motion.insert(10, RenderedVehicleMotion::default());
+
+    // Identical state keeps caches and spawned rigs untouched.
+    assert!(
+        assets
+            .sync_gpu_state(0x100, 0x200, 1, VisualPreset::EtGold)
+            .is_empty()
+    );
+    assert_eq!(assets.stock_md3.len(), 1);
+    assert_eq!(assets.glb.len(), 1);
+    assert_eq!(assets.spawned.len(), 1);
+
+    // `vid_restart` (texture_epoch change) clears GPU caches and returns spawned roots while
+    // preserving motion smoothing on the same map.
+    let despawned = assets.sync_gpu_state(0x100, 0x200, 2, VisualPreset::EtGold);
+    assert_eq!(despawned, vec![r1]);
+    assert!(assets.stock_md3.is_empty());
+    assert!(assets.glb.is_empty());
+    assert_eq!(assets.motion.len(), 1);
+
+    // Preset switch invalidates GPU caches and respawns active rigs.
+    assets.stock_md3.insert(stock_key, None);
+    assets.spawned.insert(10, make_rig(r2));
+    let despawned = assets.sync_gpu_state(0x100, 0x200, 2, VisualPreset::Classic);
+    assert_eq!(despawned, vec![r2]);
+    assert!(assets.stock_md3.is_empty());
+
+    // Map change invalidates GPU caches, despawns rigs, and clears motion state.
+    assets.glb.insert(glb_key, None);
+    assets.spawned.insert(10, make_rig(r3));
+    let despawned = assets.sync_gpu_state(0x100, 0x300, 2, VisualPreset::Classic);
+    assert_eq!(despawned, vec![r3]);
+    assert!(assets.glb.is_empty());
+    assert!(assets.motion.is_empty());
+}
+
+#[test]
+fn small_vehicle_subparts_carry_not_shadow_caster() {
+    use bevy::ecs::world::CommandQueue;
+
+    let mut world = World::new();
+    let mut meshes = Assets::<Mesh>::default();
+    let mut materials = Assets::<StandardMaterial>::default();
+    let mut assets = VehicleVisualAssets::default();
+    assets.ensure_initialized(&mut meshes, &mut materials);
+
+    let net = VehicleNetState {
+        entity_num: 42,
+        vehicle_type_id: VehicleType::Tank.to_wire_u8(),
+        team_num: 1,
+        ..Default::default()
+    };
+    let xforms = vehicle_part_transforms(&net);
+
+    // 1) Fallback cuboid tank: barrel and top_mg children omit shadow casting.
+    let mut queue = CommandQueue::default();
+    let mut commands = Commands::new(&mut queue, &world);
+    let rig = spawn_vehicle_rig(&mut commands, &assets, &net, VehicleType::Tank, &xforms);
+    queue.apply(&mut world);
+    let barrel = rig.barrel.expect("barrel pivot");
+    let top_mg = rig.top_mg.expect("top_mg pivot");
+    let barrel_children: Vec<Entity> = world
+        .get::<Children>(barrel)
+        .expect("barrel children")
+        .iter()
+        .collect();
+    let mg_children: Vec<Entity> = world
+        .get::<Children>(top_mg)
+        .expect("top_mg children")
+        .iter()
+        .collect();
+    assert!(
+        barrel_children
+            .iter()
+            .all(|&e| world.get::<NotShadowCaster>(e).is_some())
+    );
+    assert!(
+        mg_children
+            .iter()
+            .all(|&e| world.get::<NotShadowCaster>(e).is_some())
+    );
+    assert!(
+        rig.hull_mesh_entities
+            .iter()
+            .all(|&e| world.get::<NotShadowCaster>(e).is_none())
+    );
+
+    // 2) Stock MD3 vehicle: cogwheels and top MG parts carry NotShadowCaster; hull casts.
+    let mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let mat = ModelMaterial::Standard(materials.add(StandardMaterial::default()));
+    let stock = StockMd3VehicleModel {
+        hull_parts: vec![
+            StockSurfacePart {
+                mesh: mesh.clone(),
+                material: mat.clone(),
+                track_anim: None,
+                casts_shadow: true,
+            },
+            StockSurfacePart {
+                mesh: mesh.clone(),
+                material: mat.clone(),
+                track_anim: None,
+                casts_shadow: false,
+            },
+        ],
+        hull_offset_bevy: Vec3::ZERO,
+        turret_parts: vec![(mesh.clone(), mat.clone())],
+        turret_pivot_bevy: Vec3::ZERO,
+        mg_base_parts: vec![(mesh.clone(), mat.clone())],
+        mg_base_offset_bevy: Vec3::ZERO,
+        mg_nest_parts: vec![(mesh.clone(), mat.clone())],
+        mg_nest_pivot_bevy: Vec3::ZERO,
+        mg_gun_parts: vec![(mesh, mat)],
+        mg_gun_pivot_bevy: Vec3::ZERO,
+        wheels: [None, None, None, None],
+    };
+    let mut queue = CommandQueue::default();
+    let mut commands = Commands::new(&mut queue, &world);
+    let md3_rig =
+        spawn_stock_md3_vehicle_rig(&mut commands, &stock, &net, VehicleType::Tank, &xforms);
+    queue.apply(&mut world);
+    let mg_nest = md3_rig.top_mg.expect("mg nest");
+    let mg_gun = md3_rig.top_mg_gun.expect("mg gun");
+    for node in [mg_nest, mg_gun] {
+        let children: Vec<Entity> = world
+            .get::<Children>(node)
+            .expect("mg children")
+            .iter()
+            .collect();
+        assert!(
+            children
+                .iter()
+                .filter(|&&e| world.get::<Mesh3d>(e).is_some())
+                .all(|&e| world.get::<NotShadowCaster>(e).is_some())
+        );
+    }
+    // Exactly 1 hull surface (hull armor) casts shadows; cogwheels has NotShadowCaster.
+    let root_meshes: Vec<Entity> = world
+        .get::<Children>(md3_rig.root)
+        .expect("root children")
+        .iter()
+        .filter(|&e| world.get::<Mesh3d>(e).is_some())
+        .collect();
+    assert_eq!(root_meshes.len(), 2);
+    let non_casters = root_meshes
+        .iter()
+        .filter(|&&e| world.get::<NotShadowCaster>(e).is_some())
+        .count();
+    assert_eq!(non_casters, 1);
+}

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::light::NotShadowCaster;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
 use etgold_bsp::{EgwBrushFace, EgwCollisionBrush, EgwManifest, EgwSurfaceTable};
 use etgold_physics::CONTENTS_WATER;
@@ -28,7 +28,7 @@ use crate::render::material::{
     Q3_FLAG_GLOBAL_FOG, Q3_FLAG_HAS_TC_TURB, Q3_FLAG_IS_WATER, Q3_GLOBAL_SCENE_TEXTURE_HANDLE,
     Q3_MAX_STAGE_LAYERS, Q3EnhancedMaterial, Q3MaterialBuildInputs, build_q3_enhanced_material,
 };
-use crate::render::models::ensure_valid_mesh_tangents;
+use crate::render::models::{build_compact_indices, ensure_valid_mesh_tangents};
 use crate::render::presets::RenderSettings;
 
 /// Default shader fallback for `CONTENTS_WATER` brushes without an explicit `.egwsurf` face.
@@ -420,14 +420,7 @@ pub fn build_egw_water_mesh(
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0_f32; 4]; vertex_count]);
-    if let Ok(max_idx) = u16::try_from(vertex_count.saturating_sub(1))
-        && max_idx < u16::MAX
-    {
-        let u16_indices: Vec<u16> = indices.into_iter().map(|i| i as u16).collect();
-        mesh.insert_indices(Indices::U16(u16_indices));
-    } else {
-        mesh.insert_indices(Indices::U32(indices));
-    }
+    mesh.insert_indices(build_compact_indices(indices, vertex_count));
     ensure_valid_mesh_tangents(&mut mesh);
     mesh
 }
@@ -611,6 +604,7 @@ pub fn upgrade_egw_water_brush_entities_system(
 
 #[cfg(test)]
 mod tests {
+    use bevy::mesh::Indices;
     use etgold_bsp::{EGW_FORMAT_VERSION, EgwBrushPlane};
 
     use super::*;

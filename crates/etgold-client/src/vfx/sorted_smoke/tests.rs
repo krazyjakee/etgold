@@ -1,0 +1,410 @@
+use bevy::mesh::Indices;
+use bevy::prelude::*;
+use bevy::render::storage::ShaderBuffer;
+
+use super::pool::*;
+use super::presets::*;
+use super::render::*;
+use crate::render::PresentationClock;
+use crate::vfx::particles::{SmokeKind, VfxQuality};
+use crate::vfx::smoke::smoke_fairness_spec;
+use crate::vfx::soft_particles::SOFT_DEPTH_SCALE;
+
+#[test]
+fn back_to_front_sort_orders_farther_puffs_first_and_breaks_ties_deterministically() {
+    let mut pool = SortedSmokePool::default();
+    let make = |id: u64, z: f32| SmokeParticle {
+        spawn_id: id,
+        atlas: SmokeAtlas::Cloud,
+        kind: SortedSmokeEmitterKind::PyroSmoke,
+        emitter: None,
+        pos: Vec3::new(0.0, 0.0, z),
+        vel: Vec3::ZERO,
+        accel: Vec3::ZERO,
+        drag: 0.0,
+        drag_first: false,
+        age: 1.0,
+        lifetime: 5.0,
+        start_size: 20.0,
+        end_size: 100.0,
+        scale: 1.0,
+        roll_phase: 0.0,
+        spin_rate: 0.0,
+        spin_start_age: 0.0,
+        frame_offset: 0.0,
+        base_color: Vec4::ONE,
+        light_rgb: Vec3::ONE,
+        fade_start: 0.0,
+        soft_fade_dist: 24.0,
+    };
+    // Camera at origin looking toward -Z: z = -300 is farthest, z = -50 is nearest.
+    pool.push_particle(make(10, -50.0));
+    pool.push_particle(make(20, -300.0));
+    pool.push_particle(make(5, -150.0));
+    pool.push_particle(make(2, -150.0));
+
+    let cam_pos = Vec3::ZERO;
+    let cam_fwd = Vec3::NEG_Z;
+    let mut entries: Vec<(f32, u64, usize)> = pool
+        .particles
+        .iter()
+        .enumerate()
+        .map(|(i, p)| ((p.pos - cam_pos).dot(cam_fwd), p.spawn_id, i))
+        .collect();
+    entries.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let ordered_ids: Vec<u64> = entries.iter().map(|e| e.1).collect();
+    assert_eq!(ordered_ids, vec![20, 2, 5, 10]);
+}
+
+#[test]
+fn tactical_covert_smoke_is_never_starved_at_global_particle_cap() {
+    let mut pool = SortedSmokePool::default();
+    let deco = SortedSmokeEmitter::pyro_smoke(33.0, Vec4::ONE, 1.0, Vec3::Y * 40.0, 1.0);
+    let covert = SortedSmokeEmitter::covert_smoke(smoke_fairness_spec(
+        VfxQuality::Ultra,
+        SmokeKind::CovertSmoke,
+    ));
+    let gtf = GlobalTransform::IDENTITY;
+    for _ in 0..(MAX_SORTED_SMOKE_PARTICLES + 128) {
+        pool.spawn_from_emitter(Entity::PLACEHOLDER, &deco, &gtf);
+    }
+    assert_eq!(pool.len(), MAX_SORTED_SMOKE_PARTICLES);
+    for _ in 0..32 {
+        pool.spawn_from_emitter(Entity::PLACEHOLDER, &covert, &gtf);
+    }
+    assert_eq!(pool.len(), MAX_SORTED_SMOKE_PARTICLES);
+    let tactical_count = pool
+        .particles()
+        .iter()
+        .filter(|p| p.kind.is_tactical())
+        .count();
+    assert_eq!(tactical_count, 32);
+}
+
+#[test]
+fn seeded_sorted_smoke_simulation_is_bit_identical_across_runs() {
+    let run = || {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<SortedSmokePool>()
+            .insert_resource(PresentationClock::fixed_step(0, 16, Some(42)))
+            .add_systems(Update, simulate_sorted_smoke_system);
+        app.world_mut().spawn((
+            SortedSmokeEmitter::pyro_smoke(
+                33.0,
+                Vec4::new(0.214, 0.214, 1.0, 0.5),
+                1.0,
+                Vec3::new(18.0, 42.0, 6.0),
+                1.0,
+            ),
+            Transform::from_xyz(10.0, 20.0, 30.0),
+            GlobalTransform::from(Transform::from_xyz(10.0, 20.0, 30.0)),
+        ));
+        for _ in 0..20 {
+            app.world_mut()
+                .resource_mut::<PresentationClock>()
+                .tick_frame();
+            app.update();
+        }
+        app.world()
+            .resource::<SortedSmokePool>()
+            .particles()
+            .iter()
+            .map(|p| {
+                (
+                    p.spawn_id,
+                    p.pos,
+                    p.current_size(),
+                    p.current_color(),
+                    p.current_frame(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let a = run();
+    let b = run();
+    assert!(!a.is_empty());
+    assert_eq!(a, b);
+}
+
+#[test]
+fn fifo_eviction_preserves_oldest_first_and_tactical_priority_across_expiry() {
+    let make = |id: u64, kind: SortedSmokeEmitterKind| SmokeParticle {
+        spawn_id: id,
+        atlas: kind.atlas(),
+        kind,
+        emitter: None,
+        pos: Vec3::ZERO,
+        vel: Vec3::ZERO,
+        accel: Vec3::ZERO,
+        drag: 0.0,
+        drag_first: false,
+        age: 0.0,
+        lifetime: 5.0,
+        start_size: 20.0,
+        end_size: 40.0,
+        scale: 1.0,
+        roll_phase: 0.0,
+        spin_rate: 0.0,
+        spin_start_age: 0.0,
+        frame_offset: 0.0,
+        base_color: Vec4::ONE,
+        light_rgb: Vec3::ONE,
+        fade_start: 0.0,
+        soft_fade_dist: 24.0,
+    };
+    let covert = SortedSmokeEmitterKind::CovertSmoke {
+        soft_edge_fade: true,
+        particle_size: 64.0,
+        core_opacity: 0.9,
+    };
+
+    let mut pool = SortedSmokePool::default();
+    for id in 0..MAX_SORTED_SMOKE_PARTICLES as u64 {
+        pool.push_particle(make(id, SortedSmokeEmitterKind::PyroSmoke));
+    }
+    // Expire two mid-array entries via O(1) swap-remove, then refill and overflow by 2.
+    pool.swap_remove_particle(0);
+    pool.swap_remove_particle(5);
+    assert_eq!(pool.len(), MAX_SORTED_SMOKE_PARTICLES - 2);
+    let base = MAX_SORTED_SMOKE_PARTICLES as u64;
+    for id in base..(base + 4) {
+        pool.push_particle(make(id, SortedSmokeEmitterKind::PyroSmoke));
+    }
+    assert_eq!(pool.len(), MAX_SORTED_SMOKE_PARTICLES);
+    // Oldest surviving decorative IDs after removing 0 and 5 were 1 and 2; overflowing by 2
+    // must evict exactly 1 and 2.
+    assert!(!pool.particles().iter().any(|p| p.spawn_id == 1));
+    assert!(!pool.particles().iter().any(|p| p.spawn_id == 2));
+    assert!(pool.particles().iter().any(|p| p.spawn_id == 3));
+
+    // Fill the entire pool with tactical smoke: decorative pushes are dropped, while a new
+    // tactical push evicts only the oldest tactical particle.
+    pool.clear();
+    for id in 0..MAX_SORTED_SMOKE_PARTICLES as u64 {
+        pool.push_particle(make(id, covert));
+    }
+    pool.push_particle(make(99_999, SortedSmokeEmitterKind::PyroSmoke));
+    assert!(pool.particles().iter().all(|p| p.kind.is_tactical()));
+    assert!(!pool.particles().iter().any(|p| p.spawn_id == 99_999));
+
+    pool.push_particle(make(100_000, covert));
+    assert!(!pool.particles().iter().any(|p| p.spawn_id == 0));
+    assert!(pool.particles().iter().any(|p| p.spawn_id == 1));
+    assert!(pool.particles().iter().any(|p| p.spawn_id == 100_000));
+}
+
+#[test]
+fn static_quad_mesh_and_storage_buffer_avoid_per_frame_mesh_reuploads() {
+    let mut app = App::new();
+    app.init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<ShaderBuffer>>()
+        .init_resource::<Assets<SortedSmokeMaterial>>()
+        .init_resource::<SortedSmokePool>()
+        .init_resource::<SortedSmokeRenderer>()
+        .add_systems(Update, build_sorted_smoke_meshes_system);
+
+    let initial_cap = INITIAL_SMOKE_QUAD_CAPACITY;
+    let initial_bytes = smoke_buffer_capacity_bytes(initial_cap);
+    let mesh_handle = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(build_static_quad_mesh(initial_cap));
+    let buf_handle = app
+        .world_mut()
+        .resource_mut::<Assets<ShaderBuffer>>()
+        .add(build_smoke_storage_buffer(initial_cap));
+    let mat_handle = app
+        .world_mut()
+        .resource_mut::<Assets<SortedSmokeMaterial>>()
+        .add(SortedSmokeMaterial {
+            params: SortedSmokeUniform {
+                grid: Vec4::new(8.0, 8.0, 64.0, 1.0),
+                soft: Vec4::new(0.0, SOFT_DEPTH_SCALE, 0.0, 0.0),
+            },
+            atlas: None,
+            scene_depth: None,
+            particles: buf_handle.clone(),
+        });
+    let bucket_ent = app.world_mut().spawn(Visibility::Hidden).id();
+    app.world_mut()
+        .resource_mut::<SortedSmokeRenderer>()
+        .buckets[SmokeAtlas::Cloud.index()] = Some(AtlasRenderBucket {
+        entity: bucket_ent,
+        mesh: mesh_handle.clone(),
+        buffer: buf_handle.clone(),
+        material: mat_handle.clone(),
+        quad_capacity: initial_cap,
+        gpu_capacity_bytes: initial_bytes,
+        visible: false,
+    });
+
+    let make_puff = |id: u64, z: f32| SmokeParticle {
+        spawn_id: id,
+        atlas: SmokeAtlas::Cloud,
+        kind: SortedSmokeEmitterKind::PyroSmoke,
+        emitter: None,
+        pos: Vec3::new(0.0, 0.0, z),
+        vel: Vec3::ZERO,
+        accel: Vec3::ZERO,
+        drag: 0.0,
+        drag_first: false,
+        age: 1.0,
+        lifetime: 5.0,
+        start_size: 20.0,
+        end_size: 40.0,
+        scale: 1.0,
+        roll_phase: 0.25,
+        spin_rate: 0.0,
+        spin_start_age: 0.0,
+        frame_offset: 0.0,
+        base_color: Vec4::ONE,
+        light_rgb: Vec3::ONE,
+        fade_start: 0.0,
+        soft_fade_dist: 24.0,
+    };
+    {
+        let mut pool = app.world_mut().resource_mut::<SortedSmokePool>();
+        pool.push_particle(make_puff(1, -50.0));
+        pool.push_particle(make_puff(2, -250.0));
+    }
+
+    let mesh_ticks_before = app
+        .world()
+        .get_resource_change_ticks::<Assets<Mesh>>()
+        .expect("mesh ticks")
+        .changed;
+    let mat_ticks_before = app
+        .world()
+        .get_resource_change_ticks::<Assets<SortedSmokeMaterial>>()
+        .expect("mat ticks")
+        .changed;
+
+    // Steady-state update within initial capacity must NOT mutate Mesh or Material assets.
+    app.update();
+    let mesh_ticks_after = app
+        .world()
+        .get_resource_change_ticks::<Assets<Mesh>>()
+        .expect("mesh ticks")
+        .changed;
+    let mat_ticks_after = app
+        .world()
+        .get_resource_change_ticks::<Assets<SortedSmokeMaterial>>()
+        .expect("mat ticks")
+        .changed;
+    assert_eq!(
+        mesh_ticks_before, mesh_ticks_after,
+        "steady smoke frames must never mutate the static quad mesh"
+    );
+    assert_eq!(
+        mat_ticks_before, mat_ticks_after,
+        "steady smoke frames must never mutate the material bind group"
+    );
+
+    let buf = app
+        .world()
+        .resource::<Assets<ShaderBuffer>>()
+        .get(&buf_handle)
+        .expect("storage buffer");
+    assert_eq!(buf.buffer_size(), initial_bytes);
+    let packed = buf.cast_slice::<[f32; 4]>().expect("packed vec4 slice");
+    // Header + 2 particles * 3 vec4s = 7 vec4s (112 bytes uploaded, not full capacity).
+    assert_eq!(packed.len(), 1 + 2 * SORTED_SMOKE_PARTICLE_VEC4S);
+    assert_eq!(packed[0][0], 2.0);
+    // Back-to-front order: z = -250 (farther) precedes z = -50 (nearer).
+    assert_eq!(packed[1][2], -250.0);
+    assert_eq!(packed[4][2], -50.0);
+
+    // Static mesh uses compact U16 indices.
+    let mesh = app
+        .world()
+        .resource::<Assets<Mesh>>()
+        .get(&mesh_handle)
+        .expect("static mesh");
+    assert!(matches!(mesh.indices(), Some(Indices::U16(idx)) if idx.len() == initial_cap * 6));
+
+    // Exceeding initial_cap grows the static mesh & storage buffer once to the next power of 2.
+    {
+        let mut pool = app.world_mut().resource_mut::<SortedSmokePool>();
+        for id in 3..=(initial_cap as u64 + 5) {
+            pool.push_particle(make_puff(id, -100.0 - id as f32));
+        }
+    }
+    app.update();
+    let grown_cap = initial_cap * 2;
+    let mesh_grown = app
+        .world()
+        .resource::<Assets<Mesh>>()
+        .get(&mesh_handle)
+        .expect("grown static mesh");
+    assert_eq!(mesh_grown.count_vertices(), grown_cap * 4);
+    let buf_grown = app
+        .world()
+        .resource::<Assets<ShaderBuffer>>()
+        .get(&buf_handle)
+        .expect("grown storage buffer");
+    assert_eq!(
+        buf_grown.buffer_size(),
+        smoke_buffer_capacity_bytes(grown_cap)
+    );
+}
+
+#[test]
+fn emitter_light_rgb_updates_are_batched_per_emitter_and_propagate_on_change() {
+    let mut app = App::new();
+    app.init_resource::<Time>()
+        .init_resource::<SortedSmokePool>()
+        .insert_resource(PresentationClock::fixed_step(0, 16, Some(7)))
+        .add_systems(Update, simulate_sorted_smoke_system);
+
+    let mut em = SortedSmokeEmitter::smoke_puff_burst(4, Vec4::ONE, 24.0, Vec3::Y * 10.0, 2.0);
+    em.light_rgb = Vec3::new(0.4, 0.5, 0.6);
+    let emitter_ent = app
+        .world_mut()
+        .spawn((em, Transform::IDENTITY, GlobalTransform::IDENTITY))
+        .id();
+
+    // Frame 1 spawns 4 puffs carrying the emitter's initial light_rgb.
+    app.world_mut()
+        .resource_mut::<PresentationClock>()
+        .tick_frame();
+    app.update();
+    {
+        let pool = app.world().resource::<SortedSmokePool>();
+        assert_eq!(pool.len(), 4);
+        assert!(
+            pool.particles()
+                .iter()
+                .all(|p| p.light_rgb == Vec3::new(0.4, 0.5, 0.6))
+        );
+    }
+
+    // Frame 2 with unchanged light_rgb leaves `changed_emitter_lights` empty (zero per-particle
+    // light sync lookups).
+    app.world_mut()
+        .resource_mut::<PresentationClock>()
+        .tick_frame();
+    app.update();
+    assert!(
+        app.world()
+            .resource::<SortedSmokePool>()
+            .changed_emitter_lights
+            .is_empty()
+    );
+
+    // Frame 3 mutates emitter light_rgb (e.g. nearby combat flash) and verifies propagation.
+    let flash = Vec3::new(1.5, 0.9, 0.3);
+    app.world_mut()
+        .entity_mut(emitter_ent)
+        .get_mut::<SortedSmokeEmitter>()
+        .expect("emitter")
+        .light_rgb = flash;
+    app.world_mut()
+        .resource_mut::<PresentationClock>()
+        .tick_frame();
+    app.update();
+    let pool = app.world().resource::<SortedSmokePool>();
+    assert_eq!(pool.changed_emitter_lights.len(), 1);
+    assert!(pool.particles().iter().all(|p| p.light_rgb == flash));
+}

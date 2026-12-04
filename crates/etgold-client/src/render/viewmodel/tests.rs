@@ -1,18 +1,33 @@
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use etgold_cgame::bg_public::{
+    EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, PM_DEAD, PM_INTERMISSION, PW_OPS_DISGUISED,
+    WEAPON_FIRING, WEAPON_RELOADING,
+};
+use etgold_cgame::{CGameModule, CGameRenderEvent};
+use etgold_models::weap::weap_anim;
+use etgold_models::{TagPose, WeaponAnimation, angles_to_axis};
+use etgold_physics::weapon::{ATTRIBUT_AKIMBO, WP_AMMO, WP_BINOCULARS, WP_SATCHEL};
+use etgold_physics::{PERS_TEAM, TEAM_SPECTATOR, weapon_entry};
+
+use super::assets::*;
 use super::pose::*;
 use super::rig::*;
 use super::*;
+use crate::bridge::ClientGameSession;
+use crate::bridge::net_loop::LiveFrame;
 use crate::bridge::world::FirstPersonViewModel;
 use crate::render::TextureCache;
+use crate::render::bsp_loader::MapVfsResource;
 use crate::render::characters::EF_DEAD;
 use crate::render::material::{Q3EnhancedMaterial, Q3MaterialAnimations};
-use crate::render::models::Q3ModelAssetCtx;
+use crate::render::models::{ModelMaterial, Q3ModelAssetCtx};
 use crate::render::presets::RenderSettings;
-use etgold_cgame::bg_public::{
-    EF_MG42_ACTIVE, EF_MOUNTEDTANK, PM_DEAD, PM_INTERMISSION, WEAPON_FIRING, WEAPON_RELOADING,
+use crate::render::weapons::{
+    EjectBrassFunc, MuzzleAnchors, WeaponAssetCache, muzzle_flash_active,
+    weapon_draws_muzzle_flash_model,
 };
-use etgold_models::WeaponAnimation;
-use etgold_physics::weapon::{ATTRIBUT_AKIMBO, WP_BINOCULARS, WP_SATCHEL};
-use etgold_physics::{TEAM_SPECTATOR, weapon_entry};
 
 fn visible() -> ViewModelHideInput {
     ViewModelHideInput {

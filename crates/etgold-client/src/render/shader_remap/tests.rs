@@ -1,4 +1,23 @@
-use super::super::material::plain_q3_material;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use bevy::asset::AssetId;
+use bevy::light::NotShadowCaster;
+use bevy::prelude::*;
+use etgold_cgame::CGameShaderRemap;
+use etgold_shader::ShaderLibrary;
+
+use super::super::bsp_loader::{
+    LoadedMapAssets, MapVfsResource, MergedSunShadowSource, SunShadowCasterBatch,
+    SunShadowCasterMeta, TextureCache,
+};
+use super::super::material::{
+    LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations,
+    plain_q3_material,
+};
+use super::super::presets::RenderSettings;
+use super::script_scan::PrewarmedRemapWarmupEntry;
+use super::table::RemapTargetKey;
 use super::*;
 
 #[test]
@@ -58,7 +77,7 @@ fn record_remap_churn(
 
 #[test]
 fn active_remaps_do_not_dirty_state_or_untouched_surfaces_each_frame() {
-    // #218: a full pass only flags the surfaces it swaps; steady frames flag nothing.
+    // A full pass only flags the surfaces it swaps; steady frames flag nothing.
     let mut app = App::new();
     app.add_message::<ShaderRemapEvent>()
         .init_resource::<ShaderRemapState>()
@@ -207,8 +226,7 @@ fn model_surfaces_follow_remaps_across_lightgrid_variant_swaps() {
         });
     assert_ne!(dark_variant, lit_variant);
     // Pre-built target template so the test needs no VFS: lightgrid variants are cached
-    // solely in `ModelMaterialCache` so `prune_unused_variants` can evict unused buckets
-    // (#359).
+    // solely in `ModelMaterialCache` so `prune_unused_variants` can evict unused buckets.
     let target_template = world
         .resource_mut::<Assets<Q3EnhancedMaterial>>()
         .add(plain_q3_material(StandardMaterial::default(), &settings));
@@ -253,7 +271,7 @@ fn model_surfaces_follow_remaps_across_lightgrid_variant_swaps() {
         Some(lit_variant.id())
     );
     // `ShaderRemapState` keeps only the template, never strong handles to lightgrid variants:
-    // once `flag` moved to `lit`, pruning evicts the unused `dark` target variant (#359).
+    // once `flag` moved to `lit`, pruning evicts the unused `dark` target variant.
     let variants_before = app.world().resource::<ModelMaterialCache>().variant_count();
     app.world_mut()
         .resource_mut::<ModelMaterialCache>()
@@ -388,7 +406,7 @@ fn remaps_to_nodraw_hide_and_time_offsets_restart_the_stage_clock() {
     }
 
     // `nodraw` hides the surface by stashing/removing `Mesh3d` (no `Q3_FLAG_NODRAW` material)
-    // and suspends the affected `SunShadowCasterBatch` while its sibling casts directly (#359).
+    // and suspends the affected `SunShadowCasterBatch` while its sibling casts directly.
     assert!(app.world().get::<Mesh3d>(crate_surface).is_none());
     assert!(app.world().get::<NotShadowCaster>(crate_surface).is_some());
     assert!(app.world().get::<Mesh3d>(caster).is_none());

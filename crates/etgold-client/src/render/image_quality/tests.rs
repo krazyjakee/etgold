@@ -1,12 +1,18 @@
+use bevy::image::ImageFilterMode;
+use bevy::prelude::*;
+use bevy::render::render_resource::TextureFormat;
+use etgold_cvar::{CvarFlags, CvarRegistry};
 use image::RgbaImage;
 
 use super::mips::*;
 use super::normals::*;
 use super::streaming::*;
 use super::*;
+use crate::hardware_profile::HardwareTier;
+use crate::render::lighting::DEFAULT_LIGHTMAP_OVERBRIGHT;
 
 /// Downsamples an sRGB `RgbaImage` by 2× in linear light using the 4-tap alpha-weighted
-/// Mitchell-Netravali filter (#18).
+/// Mitchell-Netravali filter.
 fn downsample_half_linear_srgb(src: &RgbaImage, clamped: bool) -> RgbaImage {
     let (w, h) = src.dimensions();
     let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
@@ -45,7 +51,7 @@ fn mip_chain_reaches_1x1_and_averages() {
 
 #[test]
 fn world_textures_get_a_mip_chain() {
-    // Acceptance (#64): distant floor textures no longer shimmer -> mip count above 1.
+    // Distant floor textures must generate a full mip chain (mip count above 1).
     let img = build_texture_image(&checker(256, 256), TextureFormat::Rgba8UnormSrgb, true);
     assert_eq!(img.texture_descriptor.mip_level_count, 9);
     let expected: usize = (0..9).map(|l| (256_usize >> l).pow(2) * 4).sum();
@@ -86,7 +92,7 @@ fn clamped_mip_chain_preserves_transparent_and_black_outer_borders() {
 
 #[test]
 fn r8unorm_mip_chain_and_invalid_inputs_are_handled_safely() {
-    // 1-channel R8Unorm height map mip chain (#362).
+    // 1-channel R8Unorm height map mip chain.
     let raw_r8 = vec![128_u8; 16 * 8];
     let r8 = build_texture_image_from_raw(16, 8, raw_r8, TextureFormat::R8Unorm, true);
     assert_eq!(r8.texture_descriptor.size.width, 16);
@@ -97,7 +103,7 @@ fn r8unorm_mip_chain_and_invalid_inputs_are_handled_safely() {
         Some(16 * 8 + 8 * 4 + 4 * 2 + 2 + 1)
     );
 
-    // Invalid 0-dimension or length-mismatched buffers degrade to a valid 1×1 texture (#360).
+    // Invalid 0-dimension or length-mismatched buffers degrade to a valid 1×1 texture.
     let zero = build_texture_image_from_raw(0, 16, Vec::new(), TextureFormat::Rgba8Unorm, true);
     assert_eq!(zero.texture_descriptor.size.width, 1);
     assert_eq!(zero.texture_descriptor.size.height, 1);
@@ -109,7 +115,7 @@ fn r8unorm_mip_chain_and_invalid_inputs_are_handled_safely() {
     assert_eq!(bad_r8.texture_descriptor.size.height, 1);
     assert_eq!(bad_r8.data.as_ref().map(Vec::len), Some(1));
 
-    // Oversized textures are downscaled to <= MAX_TEXTURE_DIM before mip allocation (#360).
+    // Oversized textures are downscaled to <= MAX_TEXTURE_DIM before mip allocation.
     let wide_w = MAX_TEXTURE_DIM + 2;
     let wide = build_texture_image_from_raw(
         wide_w,

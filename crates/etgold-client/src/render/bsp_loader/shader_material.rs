@@ -1,5 +1,5 @@
 //! Shader texture loading and [`Q3EnhancedMaterial`] construction shared by world batches,
-//! models and runtime shader remaps (#63, #211).
+//! models and runtime shader remaps.
 
 use bevy::prelude::*;
 use etgold_shader::{AlphaGen, MapSource, ShaderDef, ShaderStage};
@@ -36,7 +36,7 @@ fn load_stage_frames<S: ImageSink + ?Sized>(
         .collect()
 }
 
-/// Every texture of one shader material, loaded through [`TextureCache`] (#211).
+/// Every texture of one shader material, loaded through [`TextureCache`].
 pub struct ShaderTextures {
     /// Primary diffuse texture (checkerboard when missing).
     pub diffuse: Handle<Image>,
@@ -52,19 +52,19 @@ pub struct ShaderTextures {
     pub normal: Option<Handle<Image>>,
     /// Drop-in / procedural metallic-roughness map.
     pub roughness: Option<Handle<Image>>,
-    /// Optional cosmetic indirect ambient occlusion map (`_ao` or `_orm` R-channel, `#14`).
+    /// Optional cosmetic indirect ambient occlusion map (`_ao` or `_orm` R-channel).
     pub occlusion: Option<Handle<Image>>,
-    /// `true` when an authored `_m` or `_orm` sidecar supplied the metallic channel (`#14`).
+    /// `true` when an authored `_m` or `_orm` sidecar supplied the metallic channel.
     pub has_authored_metallic: bool,
     /// Visual Lab height map.
     pub height: Option<Handle<Image>>,
-    /// Procedural PBR maps were skipped because Bevy draws the surface unlit (#204).
+    /// Procedural PBR maps were skipped because Bevy draws the surface unlit.
     pub pbr_skipped_unlit: bool,
 }
 
 /// Loads (or generates) every texture `def` needs into `texture_cache` / `images` without
-/// building a material: used directly by map-load workers to decode off the main thread
-/// (#211), and by [`build_shader_material`].
+/// building a material: used directly by map-load workers to decode off the main thread, and
+/// by [`build_shader_material`].
 ///
 /// `dynamic_model` keeps procedural PBR maps on surfaces that are unlit at build time, since
 /// model spawners may switch those materials to lit afterwards.
@@ -98,7 +98,7 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
         .or_else(|| texture_cache.cached_diffuse_dims(diffuse_path, clamped, flags));
     let diffuse_has_alpha = texture_cache.cached_diffuse_has_alpha(diffuse_path, clamped, flags);
 
-    // Multi-stage composition (#37/#65): load every animMap frame of the base stage and the
+    // Multi-stage composition: load every animMap frame of the base stage and the
     // textures of up to Q3_MAX_STAGE_LAYERS extra stages.
     let plan = plan_stage_layers(def);
     let base_frames = plan.base.map_or_else(Vec::new, |stage| {
@@ -110,14 +110,13 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
         .map(|stage| load_stage_frames(texture_cache, vfs, images, stage, flags))
         .collect();
 
-    // Bevy never samples normal / metallic-roughness maps of unlit or fog-only materials
-    // (#204, #358).
+    // Bevy never samples normal / metallic-roughness maps of unlit or fog-only materials.
     let wants_pbr =
         profile.procedural_normals && !def.pbr_hint.is_water && !is_fog_only_shader(def);
     let pbr_skipped_unlit = wants_pbr && !dynamic_model && material_is_unlit(def, has_lightmap);
     let (normal, roughness, occlusion, has_authored_metallic, height) =
         if wants_pbr && !pbr_skipped_unlit {
-            // POM height maps (#193) only while POM is effectively on: with Visual Lab / POM off
+            // POM height maps are only loaded while POM is effectively on: with Visual Lab / POM off
             // eligible materials are remembered and get their height map lazily on toggle-on.
             let want_height = texture_cache.pom_heights()
                 && !dynamic_model
@@ -135,7 +134,7 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
             // from `primary_material_texture` so puddle/wet brushes keep the asphalt/metal grain
             // of neighbouring brushes instead of turning mirror-flat from `envmap_radar.tga`.
             let pbr_source_path = def.primary_material_texture().unwrap_or(diffuse_path);
-            // On a diffuse cache hit, decode the source once for every missing PBR map (#211).
+            // On a diffuse cache hit, decode the source once for every missing PBR map.
             let shared_pyramid = match diffuse_rgba.as_deref() {
                 Some(rgba) if pbr_source_path == diffuse_path => {
                     Some(MultiscaleLuma::from_diffuse(rgba))
@@ -206,7 +205,7 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
 /// Builds one [`Q3EnhancedMaterial`] for `def` (all stage textures with `nopicmip` /
 /// `nomipmaps` honoured, `animMap` frames, procedural PBR maps) and registers its animation.
 ///
-/// Shared by the BSP loader and runtime shader remaps (#63).
+/// Shared by the BSP loader and runtime shader remaps.
 #[allow(clippy::too_many_arguments)]
 pub fn build_shader_material(
     def: &ShaderDef,
@@ -339,7 +338,7 @@ fn build_shader_material_for(
     }
     if textures.pbr_skipped_unlit {
         // Keep the scalars the (never sampled) procedural maps implied, so prepass / deferred
-        // outputs stay bit-identical (#204).
+        // outputs stay bit-identical.
         let (roughness, metallic) =
             standard_pbr_scalars(def, settings, true, textures.has_authored_metallic);
         mat.base.perceptual_roughness = roughness;

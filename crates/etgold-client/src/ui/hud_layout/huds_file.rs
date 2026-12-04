@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 
+use crate::ui::crosshair::parse_et_color;
 use crate::ui::virtual_screen::VRect;
 
 use super::json::Json;
@@ -18,30 +19,6 @@ pub fn color_to_hex(c: [f32; 4]) -> String {
         b(c[2]),
         b(c[3])
     )
-}
-
-/// Parses `rrggbb[aa]` (optional `#` / `0x`).
-#[must_use]
-pub fn hex_to_color(s: &str) -> Option<[f32; 4]> {
-    let s = s.trim();
-    let s = s
-        .strip_prefix('#')
-        .or_else(|| s.strip_prefix("0x"))
-        .unwrap_or(s);
-    if !(s.len() == 6 || s.len() == 8) || !s.is_ascii() {
-        return None;
-    }
-    let byte = |i: usize| {
-        u8::from_str_radix(&s[i..i + 2], 16)
-            .ok()
-            .map(|v| f32::from(v) / 255.0)
-    };
-    Some([
-        byte(0)?,
-        byte(2)?,
-        byte(4)?,
-        if s.len() == 8 { byte(6)? } else { 1.0 },
-    ])
 }
 
 fn num(v: f32) -> Json {
@@ -103,7 +80,7 @@ pub(super) fn hud_to_json(hud: &HudProfile) -> Json {
 /// Merges the JSON fields present in `obj` into `c` (`CG_ReadHudJsonObject` field by field).
 fn merge_component(c: &mut HudComponent, obj: &Json) {
     let f = |k: &str| obj.get(k).and_then(Json::as_f64);
-    let color = |k: &str| obj.get(k).and_then(Json::as_str).and_then(hex_to_color);
+    let color = |k: &str| obj.get(k).and_then(Json::as_str).and_then(parse_et_color);
     if let Some(r) = obj.get("rect") {
         let g = |k: &str, d: f32| r.get(k).and_then(Json::as_f64).map_or(d, |v| v as f32);
         c.rect = VRect::new(

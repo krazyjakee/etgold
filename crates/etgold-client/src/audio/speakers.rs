@@ -214,15 +214,7 @@ pub struct ScriptSpeakerCommand {
 }
 
 /// [`ScriptSpeakerCommand`] action.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SpeakerAction {
-    /// Flip `activated`.
-    Toggle,
-    /// Activate.
-    On,
-    /// Deactivate.
-    Off,
-}
+pub type SpeakerAction = etgold_cgame::ScriptSpeakerAction;
 
 /// Listener pose and optional BSP visibility data used to cull map `.sps` speakers to the
 /// audible neighborhood (`CG_AddScriptSpeakers`).

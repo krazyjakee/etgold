@@ -1214,3 +1214,191 @@ fn scoped_view_and_extreme_flicks_protect_motion_blur_readability() {
         "expected clamped flick shutter, got {clamped}"
     );
 }
+
+mod depth_prepass_tests {
+    use std::sync::Arc;
+
+    use bevy::light::DirectionalLightShadowMap;
+    use etgold_bsp::{
+        BSP_MAGIC, BSP_VERSION, BspHeader, BspMap, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
+    };
+
+    use super::super::*;
+    use crate::render::presets::apply_render_settings_system;
+
+    fn profile_for(tier: HardwareTier) -> HardwareProfileState {
+        let mut state = HardwareProfileState::default();
+        state.recommendation.tier = tier;
+        state
+    }
+
+    fn bsp_with_clusters(num_clusters: i32) -> Arc<BspMap> {
+        Arc::new(BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: Vec::new(),
+            planes: Vec::new(),
+            nodes: Vec::new(),
+            leaves: Vec::new(),
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: Vec::new(),
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid {
+                origin: glam::Vec3::ZERO,
+                cell_size: glam::Vec3::new(64.0, 64.0, 128.0),
+                bounds: [0, 0, 0],
+                cells: Vec::new(),
+            },
+            vis_data: BspVisData {
+                num_vecs: num_clusters,
+                vec_size: 1,
+                vecs: Vec::new(),
+            },
+        })
+    }
+
+    fn depth_policy_app(preset: VisualPreset) -> App {
+        let mut app = App::new();
+        app.insert_resource(RenderSettings::with_preset(preset))
+            .init_resource::<GlobalAmbientLight>()
+            .init_resource::<DirectionalLightShadowMap>()
+            .init_resource::<LoadedMapAssets>()
+            .init_resource::<GlobalFogState>()
+            .init_resource::<VisualLabConfig>()
+            .init_resource::<VisualLabDiagnostics>()
+            .init_resource::<VisualLabRuntimeAssets>()
+            .add_systems(
+                Update,
+                (
+                    apply_render_settings_system,
+                    apply_visual_lab_camera_system.after(apply_render_settings_system),
+                ),
+            );
+        app
+    }
+
+    #[test]
+    fn early_z_policy_respects_preset_hardware_tier_and_interior_cluster_threshold() {
+        let early_z = early_z_depth_prepass_enabled;
+        let below = INTERIOR_DEPTH_PREPASS_MIN_CLUSTERS - 1;
+        let at_threshold = INTERIOR_DEPTH_PREPASS_MIN_CLUSTERS;
+
+        // ET Gold keeps early-Z active on Mid+ GPUs even on dry / empty scenes.
+        assert!(early_z(VisualPreset::EtGold, Some(HardwareTier::High), 0));
+        assert!(early_z(VisualPreset::EtGold, Some(HardwareTier::Mid), 0));
+
+        // Low / Software tiers intentionally skip early-Z on dry maps (2012 iGPU budget).
+        assert!(!early_z(
+            VisualPreset::EtGold,
+            Some(HardwareTier::Low),
+            1024
+        ));
+        assert!(!early_z(
+            VisualPreset::EtGold,
+            Some(HardwareTier::Software),
+            1024
+        ));
+
+        // Unprobed hardware falls back to the interior-heavy BSP cluster threshold.
+        assert!(!early_z(VisualPreset::EtGold, None, below));
+        assert!(early_z(VisualPreset::EtGold, None, at_threshold));
+
+        // Classic never forces early-Z regardless of hardware tier or map complexity.
+        for tier in [
+            None,
+            Some(HardwareTier::High),
+            Some(HardwareTier::Mid),
+            Some(HardwareTier::Low),
+            Some(HardwareTier::Software),
+        ] {
+            assert!(!early_z(VisualPreset::Classic, tier, 1024));
+        }
+    }
+
+    #[test]
+    fn camera_depth_prepass_tracks_mid_high_low_tiers_and_classic_on_dry_maps() {
+        let mut app = depth_policy_app(VisualPreset::EtGold);
+        {
+            let mut s = app.world_mut().resource_mut::<RenderSettings>();
+            s.overrides.ssao = Some(false);
+            // Mid-tier default reflective water (`r_waterQuality 1`): previously stripped
+            // DepthPrepass on dry maps.
+            s.overrides.water_quality = Some(1);
+        }
+        app.insert_resource(profile_for(HardwareTier::Mid));
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(cam).is_some());
+
+        // Switching to Low tier + Classic water on a dry map removes DepthPrepass for 2012 iGPUs.
+        app.world_mut()
+            .resource_mut::<HardwareProfileState>()
+            .recommendation
+            .tier = HardwareTier::Low;
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .water_quality = Some(0);
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(cam).is_none());
+
+        // Explicitly enabling high-quality water (`r_waterQuality 2`) still enables DepthPrepass
+        // even on Low tier because water depth sampling requires it.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .water_quality = Some(2);
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(cam).is_some());
+
+        // Classic strips DepthPrepass even on High tier.
+        app.world_mut()
+            .resource_mut::<HardwareProfileState>()
+            .recommendation
+            .tier = HardwareTier::High;
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .set_preset(VisualPreset::Classic);
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(cam).is_none());
+    }
+
+    #[test]
+    fn unprobed_interior_heavy_bsp_enables_depth_prepass_under_et_gold_only() {
+        let mut app = depth_policy_app(VisualPreset::EtGold);
+        {
+            let mut s = app.world_mut().resource_mut::<RenderSettings>();
+            s.overrides.ssao = Some(false);
+            s.overrides.water_quality = Some(0);
+        }
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(cam).is_none());
+
+        // Loading an interior-heavy BSP (>= 256 PVS clusters) activates early-Z DepthPrepass.
+        app.world_mut().resource_mut::<LoadedMapAssets>().bsp = Some(bsp_with_clusters(512));
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(cam).is_some());
+
+        // Switching to Classic disables DepthPrepass cleanly on the same map.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .set_preset(VisualPreset::Classic);
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(cam).is_none());
+    }
+}

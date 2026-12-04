@@ -5,9 +5,6 @@ use bevy_hanabi::EffectAsset;
 
 use super::{TracerMaterialCache, VfxEffectPresets, VfxQuality};
 use crate::vfx::effects::{DEFAULT_SPEC, EffectLibrary, FxSpec, Size, Velocity, build_with_depth};
-use crate::vfx::smoke::{
-    build_burning_tank_smoke_effect_with_depth, build_covert_smoke_effect_with_depth,
-};
 use crate::vfx::soft_particles::SoftDepthParams;
 use crate::vfx::sprites::{VfxSpriteKind, VfxSpriteTextures};
 
@@ -52,32 +49,16 @@ impl VfxEffectPresets {
         }
     }
 
-    /// Maps a hard smoke/fire/explosion effect handle to its `#200` scene-depth soft variant.
+    /// Maps a hard fire/explosion effect handle to its scene-depth soft variant.
     #[must_use]
     pub fn soft_depth_variant_for(
         &self,
         handle: &Handle<EffectAsset>,
     ) -> Option<Handle<EffectAsset>> {
-        if *handle == self.smoke_covert_enhanced {
-            Some(self.smoke_covert_enhanced_soft_depth.clone())
-        } else if *handle == self.smoke_covert_classic {
-            Some(self.smoke_covert_classic_soft_depth.clone())
-        } else if *handle == self.smoke_burning_tank {
-            Some(self.smoke_burning_tank_soft_depth.clone())
-        } else if *handle == self.explosion_fireball || *handle == self.explosion_fireball_classic {
+        if *handle == self.explosion_fireball || *handle == self.explosion_fireball_classic {
             Some(self.explosion_fireball_soft_depth.clone())
         } else if *handle == self.flamethrower_jet || *handle == self.flamethrower_jet_classic {
             Some(self.flamethrower_jet_soft_depth.clone())
-        } else if *handle == self.fx.blast_smoke {
-            Some(self.fx.blast_smoke_soft_depth.clone())
-        } else if *handle == self.fx.smoke_puff {
-            Some(self.fx.smoke_puff_soft_depth.clone())
-        } else if *handle == self.fx.smoke_column {
-            Some(self.fx.smoke_column_soft_depth.clone())
-        } else if *handle == self.fx.smoker {
-            Some(self.fx.smoker_soft_depth.clone())
-        } else if *handle == self.fx.pyro_smoke {
-            Some(self.fx.pyro_smoke_soft_depth.clone())
         } else if *handle == self.fx.fire {
             Some(self.fx.fire_soft_depth.clone())
         } else if *handle == self.fx.flame_stream {
@@ -110,28 +91,8 @@ pub fn init_vfx_presets(
     let flamethrower_jet = fx(&FLAMETHROWER_JET);
     let flamethrower_jet_classic = fx(&FLAMETHROWER_JET_CLASSIC);
     let fire = Some(SoftDepthParams::FIRE);
-    let covert = Some(SoftDepthParams::COVERT_SMOKE);
     let explosion_fireball_soft_depth = effects.add(build_with_depth(&EXPLOSION_FIREBALL, fire));
     let flamethrower_jet_soft_depth = effects.add(build_with_depth(&FLAMETHROWER_JET, fire));
-    let smoke_covert_enhanced = effects.add(build_covert_smoke_effect_with_depth(
-        VfxQuality::Enhanced,
-        None,
-    ));
-    let smoke_covert_classic = effects.add(build_covert_smoke_effect_with_depth(
-        VfxQuality::Classic,
-        None,
-    ));
-    let smoke_burning_tank = effects.add(build_burning_tank_smoke_effect_with_depth(None));
-    let smoke_covert_enhanced_soft_depth = effects.add(build_covert_smoke_effect_with_depth(
-        VfxQuality::Enhanced,
-        covert,
-    ));
-    let smoke_covert_classic_soft_depth = effects.add(build_covert_smoke_effect_with_depth(
-        VfxQuality::Classic,
-        covert,
-    ));
-    let smoke_burning_tank_soft_depth =
-        effects.add(build_burning_tank_smoke_effect_with_depth(fire));
 
     let shell_casing_mesh = meshes.add(Cuboid::new(0.8, 0.8, 2.2));
     let shell_casing_cylinder_mesh =
@@ -189,14 +150,8 @@ pub fn init_vfx_presets(
         gib_burst_classic,
         flamethrower_jet,
         flamethrower_jet_classic,
-        smoke_covert_enhanced,
-        smoke_covert_classic,
-        smoke_burning_tank,
         explosion_fireball_soft_depth,
         flamethrower_jet_soft_depth,
-        smoke_covert_enhanced_soft_depth,
-        smoke_covert_classic_soft_depth,
-        smoke_burning_tank_soft_depth,
         shell_casing_mesh,
         shell_casing_cylinder_mesh,
         shell_casing_material,

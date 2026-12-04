@@ -1,5 +1,5 @@
 //! PVS cluster / area-portal visibility of world batches across the main, sky-portal and
-//! multiview scene views (`R_MarkLeaves` parity, #207, #280).
+//! multiview scene views (`R_MarkLeaves` parity).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -56,7 +56,7 @@ impl PvsCluster {
     }
 
     /// [`Self::is_visible_from`] that also skips clusters whose areas the server's area mask
-    /// seals off (`R_MarkLeaves` "check for door connection", #280).
+    /// seals off (`R_MarkLeaves` "check for door connection").
     #[must_use]
     pub fn is_visible_through_areas(
         &self,
@@ -77,7 +77,7 @@ impl PvsCluster {
     }
 }
 
-/// Server area-portal visibility (`snapshot.areamask`, #280): bit `area` set means the area is
+/// Server area-portal visibility (`snapshot.areamask`): bit `area` set means the area is
 /// sealed off from the viewer (closed `areaportal` door), as in `R_MarkLeaves`. Empty (offline,
 /// disconnected) culls nothing.
 #[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
@@ -96,7 +96,7 @@ impl AreaMask {
     }
 }
 
-/// Areas of the leaves of every PVS cluster (`BspLeaf::area` per `BspLeaf::cluster`, #280).
+/// Areas of the leaves of every PVS cluster (`BspLeaf::area` per `BspLeaf::cluster`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClusterAreas(Vec<Vec<i32>>);
 
@@ -146,7 +146,7 @@ pub fn all_scene_layers() -> RenderLayers {
     scene_layers(true, true, true)
 }
 
-/// Per-view scene layers (#207): `main` = layer `0`, `portal` = [`SKY_PORTAL_SCENE_LAYER`],
+/// Per-view scene layers: `main` = layer `0`, `portal` = [`SKY_PORTAL_SCENE_LAYER`],
 /// `multiview` = [`MULTIVIEW_SCENE_LAYER`]. All `false` yields `RenderLayers::none()`.
 #[must_use]
 pub fn scene_layers(main: bool, portal: bool, multiview: bool) -> RenderLayers {
@@ -228,18 +228,18 @@ pub struct PvsScratch {
     locked_cluster: Option<i32>,
     /// Cached `(portal origin, portal cluster)`.
     portal_cache: Option<(Vec3, i32)>,
-    /// Leaf areas per cluster of the loaded map (#280) and its `Arc<BspMap>` address.
+    /// Leaf areas per cluster of the loaded map and its `Arc<BspMap>` address.
     cluster_areas: ClusterAreas,
     cluster_areas_map: usize,
 }
 
-/// PVS clusters of every scene view (#207): each view only renders what its own PVS reaches.
+/// PVS clusters of every scene view: each view only renders what its own PVS reaches.
 struct PvsViews<'a> {
     bsp: &'a BspMap,
     main: i32,
     portal: Option<i32>,
     multiview: &'a [i32],
-    /// Server area mask of the main view and the cluster areas it is tested against (#280).
+    /// Server area mask of the main view and the cluster areas it is tested against.
     areas: &'a ClusterAreas,
     area_mask: &'a AreaMask,
 }
@@ -283,7 +283,7 @@ fn apply_pvs_views(
         let mut target = scene_layers(main, portal, multiview);
         // Preserve `SUN_SHADOW_CASTER_LAYER` on shadow-casting entities (e.g. budgeted map
         // `PointLight`s in `visual_lab/lights.rs`) while any scene view's PVS reaches them,
-        // so crossing a cluster boundary never drops layer 27 for 1 frame (#369).
+        // so crossing a cluster boundary never drops layer 27 for 1 frame.
         if (main || portal || multiview)
             && layers.intersects(&RenderLayers::layer(SUN_SHADOW_CASTER_LAYER))
         {
@@ -303,7 +303,7 @@ fn apply_pvs_views(
 /// Per-frame PVS culling of [`PvsCluster`] entities from the active 3D camera's current (or
 /// `r_lockpvs`-frozen) BSP cluster.
 ///
-/// Secondary views no longer union their PVS into the shared [`Visibility`] (#207): every
+/// Secondary views no longer union their PVS into the shared [`Visibility`]: every
 /// entity's [`RenderLayers`] carry layer `0` only when the main view's PVS reaches it,
 /// [`SKY_PORTAL_SCENE_LAYER`] for the sky portal camera's PVS and [`MULTIVIEW_SCENE_LAYER`] for
 /// the PIP cameras' PVS; `Visibility::Hidden` is used only when no view reaches it. Also flags
@@ -403,7 +403,7 @@ pub fn pvs_visibility_system(
     let cam_et = bevy_to_et_pos(cam_transform.translation());
     let current_cluster = resolve_pvs_cluster(bsp, cam_et, lock_pvs, &mut scratch.locked_cluster);
 
-    // The main view only needs the sky portal while a sky surface is in its PVS (#207).
+    // The main view only needs the sky portal while a sky surface is in its PVS.
     if let Some(mut sky) = sky_state {
         let sky_in_pvs = current_cluster < 0
             || loaded_map.sky_clusters.is_empty()
@@ -416,7 +416,7 @@ pub fn pvs_visibility_system(
         }
     }
 
-    // While the sky-portal camera renders, its own PVS feeds the portal scene layer (#66).
+    // While the sky-portal camera renders, its own PVS feeds the portal scene layer.
     let portal_active = portal_cameras.iter().any(|camera| camera.is_active);
     let portal_cluster = portal
         .as_ref()
@@ -430,7 +430,7 @@ pub fn pvs_visibility_system(
                 cluster
             }
         });
-    // Multiview PIP cameras (#106) see their own PVS through the multiview scene layer.
+    // Multiview PIP cameras see their own PVS through the multiview scene layer.
     // Skip isolated UI preview cameras (`!cam.is_world_pip()`, e.g. HUD head / limbo turntable)
     // which sit outside the BSP (cluster -1) and would otherwise disable PVS culling map-wide.
     scratch.multiview.clear();
