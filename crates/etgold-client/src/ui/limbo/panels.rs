@@ -893,11 +893,8 @@ mod tests {
         );
 
         // Spectator sees contested sector + cut-off warning.
-        let spec = build_territory_dossier_sitrep(
-            overlay.as_overlay_ref(),
-            CgTeam::Spectator,
-            Vec2::ZERO,
-        );
+        let spec =
+            build_territory_dossier_sitrep(overlay.as_overlay_ref(), CgTeam::Spectator, Vec2::ZERO);
         assert_eq!(spec.cutoff_warnings.len(), 1);
         assert!(spec.directive.as_ref().unwrap().urgent);
     }

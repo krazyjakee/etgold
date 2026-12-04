@@ -508,9 +508,7 @@ pub fn resolve_territory_objective(
             team: region.owner,
         });
     }
-    if let Some((region, world, label, _)) =
-        pick_spec(&|r| r.is_hq_team.is_none() && r.cut_off)
-    {
+    if let Some((region, world, label, _)) = pick_spec(&|r| r.is_hq_team.is_none() && r.cut_off) {
         return Some(TerritoryObjectiveTarget {
             region_index: region.index,
             label,

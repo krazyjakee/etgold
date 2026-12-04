@@ -136,8 +136,7 @@ pub fn build_territory_status_into(
     }
 
     let total_sectors = axis_sectors + allies_sectors + neutral_sectors;
-    let axis_bleeding =
-        overlay.mode == TerritoryPreset::Conquest && axis_sectors < allies_sectors;
+    let axis_bleeding = overlay.mode == TerritoryPreset::Conquest && axis_sectors < allies_sectors;
     let allies_bleeding =
         overlay.mode == TerritoryPreset::Conquest && allies_sectors < axis_sectors;
 
@@ -597,12 +596,7 @@ fn paint_counter_tile(
     );
 }
 
-fn paint_sector_pip(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    pip: SectorPipView,
-    now_secs: f64,
-) {
+fn paint_sector_pip(painter: &egui::Painter, rect: egui::Rect, pip: SectorPipView, now_secs: f64) {
     let fill = match pip.owner {
         CgTeam::Axis => egui_colors::ACCENT_CRIMSON,
         CgTeam::Allies => egui_colors::ACCENT_ALLIES,
@@ -675,12 +669,8 @@ fn paint_dominance_hold_bar(
             inner.min,
             egui::vec2((inner.width() * frac).max(1.0), inner.height()),
         );
-        let bar_color = egui::Color32::from_rgba_unmultiplied(
-            team_tint.r(),
-            team_tint.g(),
-            team_tint.b(),
-            165,
-        );
+        let bar_color =
+            egui::Color32::from_rgba_unmultiplied(team_tint.r(), team_tint.g(), team_tint.b(), 165);
         painter.rect_filled(fill_rect, egui::CornerRadius::ZERO, bar_color);
     }
     painter.rect_stroke(
@@ -815,8 +805,12 @@ mod tests {
         let content = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1920.0, 1080.0));
         let vs = VirtualScreen::new(1920.0, 1080.0, 1.0);
         assert!(territory_status_strip_rect(content, &vs, &layout).is_some());
-        assert!(should_draw_territory_status(true, true, false, false, true, true, true));
-        assert!(!should_draw_territory_status(true, true, false, false, true, false, true));
+        assert!(should_draw_territory_status(
+            true, true, false, false, true, true, true
+        ));
+        assert!(!should_draw_territory_status(
+            true, true, false, false, true, false, true
+        ));
 
         layout.draw_2d = false;
         assert!(territory_status_strip_rect(content, &vs, &layout).is_none());
