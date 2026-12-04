@@ -15,6 +15,7 @@ pub(crate) mod glb;
 pub mod init_world;
 pub mod loose;
 pub mod manifest;
+pub mod navmesh;
 pub mod noise;
 pub mod pbr;
 pub mod prop_collision;
@@ -42,6 +43,7 @@ pub use loose::{
     watch_packs_loose,
 };
 pub use manifest::{Manifest, PackManifest, WorldSpec};
+pub use navmesh::{NavBakeConfig, NavBakeReport, bake_nav_for_pack, bake_navmesh};
 pub use world_pack::build_terrain_preview_for_pack;
 
 /// Manifest file name inside a pack directory.
