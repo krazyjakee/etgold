@@ -561,7 +561,7 @@ fn build_plan(t: &Terrain) -> FieldPlan {
         let corners = [o.c - ex - ey, o.c + ex - ey, o.c + ex + ey, o.c - ex + ey];
         for k in 0..4 {
             let arc = Arc::new(vec![corners[k], corners[(k + 1) % 4]]);
-            b.lay(&arc, kind, h ^ (k as u32 + 1) * 0x3c6e_f372, 140.0, None);
+            b.lay(&arc, kind, h ^ (k as u32 + 1).wrapping_mul(0x3c6e_f372), 140.0, None);
         }
     }
 
@@ -578,8 +578,9 @@ fn build_plan(t: &Terrain) -> FieldPlan {
             let mut s = 0.0;
             let mut k = 0u32;
             while s < total {
-                let h =
-                    hash_u32((ri as u32) << 20 ^ (side > 0.0) as u32 ^ k.wrapping_mul(0x632b_e5ab));
+                let h = hash_u32(
+                    ((ri as u32) << 20) ^ (side > 0.0) as u32 ^ k.wrapping_mul(0x632b_e5ab),
+                );
                 let stretch = 1_400.0 + unit(h) * 600.0;
                 let e = (s + stretch).min(total);
                 let kind = match unit(h ^ 0x44) {
@@ -605,7 +606,7 @@ fn build_plan(t: &Terrain) -> FieldPlan {
             let mut k = 0u32;
             while i < road.points.len() {
                 let h = hash_u32(
-                    (ri as u32).wrapping_mul(0x51ed_270b) ^ k ^ ((side > 0.0) as u32) << 30,
+                    (ri as u32).wrapping_mul(0x51ed_270b) ^ k ^ (((side > 0.0) as u32) << 30),
                 );
                 if unit(h) < 0.6 {
                     let tan = road.tangent(i);

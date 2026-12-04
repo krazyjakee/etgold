@@ -896,10 +896,11 @@ pub(super) fn plan(t: &Terrain, outside: &[(Vec2, f32)]) -> GameplayPlan {
                 pl.cabinet_pair(p, (s.center - p).normalize_or_zero(), "owner", Some(region));
             }
         }
-        if region == "rail_depot" && pumps.is_none() {
-            if let Some(p) = pl.find_spot(&[], s.center, 48.0, &[300.0, 420.0]) {
-                pl.cabinet_pair(p, (s.center - p).normalize_or_zero(), "owner", Some(region));
-            }
+        if region == "rail_depot"
+            && pumps.is_none()
+            && let Some(p) = pl.find_spot(&[], s.center, 48.0, &[300.0, 420.0])
+        {
+            pl.cabinet_pair(p, (s.center - p).normalize_or_zero(), "owner", Some(region));
         }
     }
 

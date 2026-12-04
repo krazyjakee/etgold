@@ -949,7 +949,7 @@ pub(super) fn bridge_cover_instances(t: &Terrain) -> Vec<EgwInstance> {
         let len = (b.b - b.a).length();
         let mid = (b.a + b.b) * 0.5;
         let hw = b.half_width;
-        let flip = if bi % 2 == 0 { 1.0f32 } else { -1.0 };
+        let flip = if bi.is_multiple_of(2) { 1.0f32 } else { -1.0 };
         let (x_teeth, x_lorry, x_bags) = if is_objective_bridge(t, b) {
             let m = objective_half_span(b);
             let stub = len * 0.5 - m;
@@ -1023,7 +1023,7 @@ pub(super) fn crossing_dressing(t: &Terrain) -> Vec<(PropKind, Vec3, f32, f32)> 
                 // Gravel / cobble scatter on both exits.
                 for k in 0..8u32 {
                     let h = crate::noise::hash_u32(ci as u32 * 7919 + k * 31 + 5);
-                    let s_side = if k % 2 == 0 { -1.0 } else { 1.0 };
+                    let s_side = if k.is_multiple_of(2) { -1.0 } else { 1.0 };
                     let along = (((h & 0xff) as f32 / 255.0) - 0.5) * 2.0 * c.half_width;
                     let Some(edge) =
                         probe_bank(t, c.center, c.across * s_side, RIVER_WATER_Z, 1_200.0)

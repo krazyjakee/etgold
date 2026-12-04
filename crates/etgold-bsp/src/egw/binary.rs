@@ -120,11 +120,11 @@ impl EgwBinarySidecar {
                         "egwbin model path '{path}' must be 1..={MAX_EGWBIN_STRING_BYTES} bytes"
                     )));
                 }
-                if !string_index.contains_key(path) {
+                if let std::collections::hash_map::Entry::Vacant(entry) = string_index.entry(path) {
                     let idx = u32::try_from(strings.len()).map_err(|_| {
                         EgwError::LimitExceeded("egwbin string table overflow".to_owned())
                     })?;
-                    string_index.insert(path, idx);
+                    entry.insert(idx);
                     strings.push(path);
                 }
             }
