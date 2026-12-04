@@ -104,6 +104,10 @@ pub const REGION_FLAG_RALLY_POINT: u8 = 1 << 5;
 pub const REGION_FLAG_ATTACKABLE_AXIS: u8 = 1 << 6;
 /// Wire flag bit: Allies is currently permitted to attack/capture this region.
 pub const REGION_FLAG_ATTACKABLE_ALLIES: u8 = 1 << 7;
+/// Extended region wire flag (optional 16th region-record field, appended after the 15 legacy
+/// fields so older decoders ignore it): the region is disabled for this round because the
+/// server population is below its `min_players` (small-population layout).
+pub const REGION_EXT_FLAG_INACTIVE: u8 = 1 << 0;
 
 /// Maximum expanded fireteams per team in Native 128-player mode (`16` Axis + `16` Allies = `32`).
 pub const MAX_NATIVE_FIRETEAMS_PER_TEAM: usize = 16;
@@ -325,6 +329,9 @@ pub struct CapturePointDef {
     pub maxs: Option<Vec3>,
     /// Spherical XY capture radius (Quake units) used when `mins`/`maxs` are absent or for HUD.
     pub capture_radius: f32,
+    /// Minimum active player count (`min_players` key) at match start for this point to be
+    /// enabled (`0` = always enabled).
+    pub min_players: u16,
 }
 
 impl CapturePointDef {
@@ -337,7 +344,15 @@ impl CapturePointDef {
             mins: None,
             maxs: None,
             capture_radius: capture_radius.max(32.0),
+            min_players: 0,
         }
+    }
+
+    /// Set the small-population [`Self::min_players`] threshold.
+    #[must_use]
+    pub const fn with_min_players(mut self, min_players: u16) -> Self {
+        self.min_players = min_players;
+        self
     }
 
     /// Create a brush-volume capture point spanning `[mins, maxs]` in Z-up space.
@@ -352,6 +367,7 @@ impl CapturePointDef {
             mins: Some(mins),
             maxs: Some(maxs),
             capture_radius: radius,
+            min_players: 0,
         }
     }
 }
@@ -419,6 +435,8 @@ pub struct CapturePointState {
     pub axis_present: u16,
     /// Living, non-idle Allies players inside the point on the latest tick.
     pub allies_present: u16,
+    /// Small-population threshold copied from [`CapturePointDef::min_players`].
+    pub min_players: u16,
 }
 
 impl CapturePointState {
@@ -479,6 +497,16 @@ pub struct TerritoryRegionState {
     pub spawns: Vec<RegionSpawnPoint>,
     /// Sorted neighbor region indices forming the undirected adjacency graph.
     pub neighbors: Vec<usize>,
+    /// `false` when the region was disabled at match start because the server population was
+    /// below [`Self::min_players`]: it stays neutral, cannot be captured, has no links, and its
+    /// spawns are unusable for the rest of the round.
+    pub active: bool,
+    /// Small-population threshold (`min_players` key on `territory_region`; `0` = always on).
+    pub min_players: u16,
+    /// `false` while a `command_post` `egw_objective` of this region is not built for the
+    /// owner: its forward (`info_player_deathmatch`) spawns are unusable (S2,
+    /// [`TerritoryEngine::set_region_spawn_gate`]). Team-specific spawns are never gated.
+    pub forward_spawns_open: bool,
 }
 
 impl TerritoryRegionState {
@@ -1057,6 +1085,12 @@ pub struct TerritoryEngine {
     cached_base_spawns: [Vec<SpawnOption>; 2],
     /// Revision stamp of each entry in [`Self::cached_base_spawns`].
     cached_base_spawns_rev: [u64; 2],
+    /// Every authored adjacency edge `(a, b)` (`a < b`) before small-population filtering.
+    all_links: Vec<(usize, usize)>,
+    /// Per-edge `min_players` thresholds from `territory_link` entities (absent = `0`).
+    link_min_players: BTreeMap<(usize, usize), u16>,
+    /// Active player count the small-population layout was evaluated with this round.
+    population_applied: Option<usize>,
 }
 
 impl TerritoryEngine {
@@ -1116,6 +1150,7 @@ impl TerritoryEngine {
                     contested: false,
                     axis_present: 0,
                     allies_present: 0,
+                    min_players: pt.min_players,
                 });
             }
             // Ensure capturable regions have at least one capture point at their center.
@@ -1142,6 +1177,7 @@ impl TerritoryEngine {
                     contested: false,
                     axis_present: 0,
                     allies_present: 0,
+                    min_players: 0,
                 });
             }
 
@@ -1163,6 +1199,9 @@ impl TerritoryEngine {
                 capture_points,
                 spawns: def.spawns,
                 neighbors: Vec::new(),
+                active: true,
+                min_players: 0,
+                forward_spawns_open: true,
             });
         }
 
@@ -1233,7 +1272,10 @@ impl TerritoryEngine {
             config,
             regions,
             region_index_by_id,
+            all_links: links.clone(),
             links,
+            link_min_players: BTreeMap::new(),
+            population_applied: None,
             frontline_chain,
             axis_tickets: initial_tickets,
             allies_tickets: initial_tickets,
@@ -1269,12 +1311,32 @@ impl TerritoryEngine {
     ) -> Result<Self, TerritoryError> {
         let mut capture_points_by_region: BTreeMap<String, Vec<CapturePointDef>> = BTreeMap::new();
         let mut raw_spawns: Vec<RegionSpawnPoint> = Vec::new();
+        let mut region_min_players: BTreeMap<String, u16> = BTreeMap::new();
+        let mut link_min_players: Vec<(String, String, u16)> = Vec::new();
 
         for ent in parse_entity_maps(&manifest.entity_string) {
             let Some(classname) = ent.get("classname").map(String::as_str) else {
                 continue;
             };
-            if classname.eq_ignore_ascii_case("territory_capture_point") {
+            if classname.eq_ignore_ascii_case("territory_region") {
+                let min_players = parse_min_players(&ent, classname);
+                if min_players > 0
+                    && let Some(id) = ent
+                        .get("region_id")
+                        .or_else(|| ent.get("targetname"))
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                {
+                    region_min_players.insert(id.to_owned(), min_players);
+                }
+            } else if classname.eq_ignore_ascii_case("territory_link") {
+                let min_players = parse_min_players(&ent, classname);
+                if min_players > 0
+                    && let (Some(a), Some(b)) = (ent.get("from_region"), ent.get("to_region"))
+                {
+                    link_min_players.push((a.trim().to_owned(), b.trim().to_owned(), min_players));
+                }
+            } else if classname.eq_ignore_ascii_case("territory_capture_point") {
                 let Some(region_id) = ent
                     .get("region_id")
                     .map(|s| s.trim())
@@ -1302,7 +1364,8 @@ impl TerritoryEngine {
                     CapturePointDef::spherical(point_name, origin, radius)
                 } else {
                     continue;
-                };
+                }
+                .with_min_players(parse_min_players(&ent, classname));
                 capture_points_by_region
                     .entry(region_id.to_owned())
                     .or_default()
@@ -1359,7 +1422,166 @@ impl TerritoryEngine {
             });
         }
 
-        Self::new(mode, config, region_defs, manifest.territory_links.clone())
+        let mut engine = Self::new(mode, config, region_defs, manifest.territory_links.clone())?;
+        engine.set_min_players_thresholds(&region_min_players, &link_min_players);
+        Ok(engine)
+    }
+
+    /// Install small-population `min_players` thresholds for regions (by id) and links (by
+    /// endpoint ids). Unknown ids are logged and ignored. HQ regions are never disabled.
+    pub fn set_min_players_thresholds(
+        &mut self,
+        regions: &BTreeMap<String, u16>,
+        links: &[(String, String, u16)],
+    ) {
+        for (id, &min_players) in regions {
+            let Some(&idx) = self.region_index_by_id.get(id.as_str()) else {
+                tracing::warn!(region = %id, "min_players on unknown territory_region; ignored");
+                continue;
+            };
+            if self.regions[idx].hq_team.is_some() {
+                tracing::warn!(region = %id, "min_players on an HQ region is ignored");
+                continue;
+            }
+            self.regions[idx].min_players = min_players;
+        }
+        for (a, b, min_players) in links {
+            let (Some(&ia), Some(&ib)) = (
+                self.region_index_by_id.get(a.as_str()),
+                self.region_index_by_id.get(b.as_str()),
+            ) else {
+                tracing::warn!(
+                    from = %a,
+                    to = %b,
+                    "min_players on unknown territory_link; ignored"
+                );
+                continue;
+            };
+            let edge = if ia < ib { (ia, ib) } else { (ib, ia) };
+            let slot = self.link_min_players.entry(edge).or_insert(0);
+            *slot = (*slot).max(*min_players);
+        }
+    }
+
+    /// Active player count the small-population layout was evaluated with this round, if any.
+    #[must_use]
+    pub const fn population_applied(&self) -> Option<usize> {
+        self.population_applied
+    }
+
+    /// `true` when any region, link or capture point carries a `min_players` threshold.
+    #[must_use]
+    pub fn has_min_players_layout(&self) -> bool {
+        !self.link_min_players.is_empty()
+            || self.regions.iter().any(|r| {
+                r.min_players > 0 || r.capture_points.iter().any(|p| p.min_players > 0)
+            })
+    }
+
+    /// Evaluate the small-population layout once at match / round start (never mid-match).
+    ///
+    /// With `active_players` below an element's `min_players`:
+    /// - a region becomes inactive (forced neutral, uncapturable, no links, no spawns);
+    /// - a link is dropped from the lattice (and so is every link touching an inactive region);
+    /// - a capture point is removed from its region. A non-HQ region left without capture
+    ///   points becomes inactive too.
+    ///
+    /// Later calls in the same round are ignored. Returns the number of inactive regions.
+    pub fn apply_min_players(&mut self, active_players: usize) -> usize {
+        if self.population_applied.is_some() {
+            return self.regions.iter().filter(|r| !r.active).count();
+        }
+        self.population_applied = Some(active_players);
+        if !self.has_min_players_layout() {
+            return 0;
+        }
+        let below = |min: u16| min > 0 && active_players < usize::from(min);
+
+        let mut changed = false;
+        for region in &mut self.regions {
+            let had_points = !region.capture_points.is_empty();
+            let before = region.capture_points.len();
+            region.capture_points.retain(|pt| !below(pt.min_players));
+            if region.capture_points.len() != before {
+                changed = true;
+                for (i, pt) in region.capture_points.iter_mut().enumerate() {
+                    pt.point_index = i;
+                }
+            }
+            let starved = had_points && region.capture_points.is_empty();
+            if region.hq_team.is_none() && (below(region.min_players) || starved) {
+                region.active = false;
+                region.owner = EntityTeam::Neutral;
+                region.contested = false;
+                region.capture_points.clear();
+                changed = true;
+            }
+        }
+
+        let links: Vec<(usize, usize)> = self
+            .all_links
+            .iter()
+            .copied()
+            .filter(|&(a, b)| {
+                self.regions[a].active
+                    && self.regions[b].active
+                    && !below(self.link_min_players.get(&(a, b)).copied().unwrap_or(0))
+            })
+            .collect();
+        if links != self.links {
+            changed = true;
+        }
+        self.links = links;
+        for region in &mut self.regions {
+            region.neighbors.clear();
+        }
+        for &(a, b) in &self.links {
+            self.regions[a].neighbors.push(b);
+            self.regions[b].neighbors.push(a);
+        }
+        for region in &mut self.regions {
+            region.neighbors.sort_unstable();
+        }
+        if self.mode == TerritoryMode::Frontline {
+            let axis_hq = self
+                .regions
+                .iter()
+                .position(|r| r.hq_team == Some(EntityTeam::Axis))
+                .unwrap_or(0);
+            let allies_hq = self
+                .regions
+                .iter()
+                .position(|r| r.hq_team == Some(EntityTeam::Allies))
+                .unwrap_or(self.regions.len().saturating_sub(1));
+            self.frontline_chain = build_frontline_chain(&self.regions, axis_hq, allies_hq);
+        }
+
+        let inactive: Vec<usize> = self
+            .regions
+            .iter()
+            .filter(|r| !r.active)
+            .map(|r| r.index)
+            .collect();
+        for &idx in &inactive {
+            self.destroy_forward_spawns_in_region_not_owned_by(idx, EntityTeam::Neutral);
+        }
+        let _ = self.recompute_supply(false);
+        if changed {
+            self.mark_discrete_dirty();
+        }
+        tracing::info!(
+            active_players,
+            inactive_regions = inactive.len(),
+            links = self.links.len(),
+            "territory small-population layout applied"
+        );
+        inactive.len()
+    }
+
+    /// `true` when region `idx` takes part in this round (see [`Self::apply_min_players`]).
+    #[must_use]
+    pub fn is_region_active(&self, idx: usize) -> bool {
+        self.regions.get(idx).is_some_and(|r| r.active)
     }
 
     /// Active game-mode preset.
@@ -1378,6 +1600,20 @@ impl TerritoryEngine {
     #[must_use]
     pub fn regions(&self) -> &[TerritoryRegionState] {
         &self.regions
+    }
+
+    /// Open or close the neutral (`info_player_deathmatch`) forward spawns of region `id`
+    /// (`command_post` objectives, S2). Returns `false` for an unknown region.
+    pub fn set_region_spawn_gate(&mut self, id: &str, open: bool) -> bool {
+        let Some(&idx) = self.region_index_by_id.get(id) else {
+            return false;
+        };
+        let region = &mut self.regions[idx];
+        if region.forward_spawns_open != open {
+            region.forward_spawns_open = open;
+            self.mark_discrete_dirty();
+        }
+        true
     }
 
     /// Look up a region index by its string ID.
@@ -1588,7 +1824,7 @@ impl TerritoryEngine {
         let Some(region) = self.regions.get(region_idx) else {
             return false;
         };
-        if region.hq_team == Some(team) {
+        if region.hq_team == Some(team) || !region.active {
             return false;
         }
 
@@ -2491,9 +2727,14 @@ impl TerritoryEngine {
         let center = region.center();
         let half = region.half_extents_xy();
         let (pa, pl, pt) = region.point_ownership_counts();
+        let ext_flags = if region.active {
+            0
+        } else {
+            REGION_EXT_FLAG_INACTIVE
+        };
 
         format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             region.index,
             sanitize_wire_field(&region.id, 32),
             sanitize_wire_field(&region.name, 40),
@@ -2509,6 +2750,7 @@ impl TerritoryEngine {
             pa,
             pl,
             pt,
+            ext_flags,
         )
     }
 
@@ -2682,7 +2924,7 @@ impl TerritoryEngine {
         let mut allies = 0usize;
         let mut total = 0usize;
         for region in &self.regions {
-            if region.hq_team.is_some() {
+            if region.hq_team.is_some() || !region.active {
                 continue;
             }
             total += 1;
@@ -2827,6 +3069,10 @@ fn collect_team_base_spawns_into(
             continue;
         }
         for sp in &region.spawns {
+            // Neutral forward spawns need the region's command post (S2).
+            if sp.preferred_team == EntityTeam::Neutral && !region.forward_spawns_open {
+                continue;
+            }
             if sp.preferred_team == EntityTeam::Neutral || sp.preferred_team == team {
                 out.push(SpawnOption {
                     kind: SpawnOptionKind::RegionSpawn {
@@ -3227,6 +3473,79 @@ fn parse_vec3(raw: &str) -> Option<Vec3> {
         return None;
     }
     Some(Vec3::new(x, y, z))
+}
+
+/// Parse an entity's optional `min_players` key (`0` when absent; invalid values warn and fall
+/// back to `0`).
+fn parse_min_players(ent: &BTreeMap<String, String>, classname: &str) -> u16 {
+    let Some(raw) = ent.get("min_players").map(|s| s.trim()) else {
+        return 0;
+    };
+    if raw.is_empty() {
+        return 0;
+    }
+    match raw.parse::<u32>() {
+        Ok(v) => u16::try_from(v).unwrap_or(u16::MAX),
+        Err(_) => {
+            tracing::warn!(classname, value = raw, "invalid min_players; treating as 0");
+            0
+        }
+    }
+}
+
+/// Region ownership as seen on the territory wire (decoded from [`CS_TERRITORY_REGIONS_BASE`]),
+/// for game hosts that only see configstrings (vehicle pads, objectives).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerritoryWireRegion {
+    /// Region identifier (`region_id`, sanitized to 32 chars).
+    pub id: String,
+    /// Current owner.
+    pub owner: EntityTeam,
+    /// `false` when disabled by the small-population layout ([`REGION_EXT_FLAG_INACTIVE`]).
+    pub active: bool,
+}
+
+/// Decode region ids, owners and active flags from the territory region configstrings.
+///
+/// `get_configstring` is queried for `CS_TERRITORY_REGIONS_BASE..+MAX_TERRITORY_REGION_SLOTS`.
+/// Malformed records are skipped; `out` is cleared first and holds at most
+/// [`MAX_EGW_TERRITORIES`] entries.
+pub fn decode_wire_regions(
+    mut get_configstring: impl FnMut(u16) -> String,
+    out: &mut Vec<TerritoryWireRegion>,
+) {
+    out.clear();
+    for slot in 0..MAX_TERRITORY_REGION_SLOTS {
+        let raw = get_configstring(CS_TERRITORY_REGIONS_BASE + slot as u16);
+        for record in raw.split('|') {
+            if out.len() >= MAX_EGW_TERRITORIES {
+                return;
+            }
+            let mut parts = record.split(',');
+            let (Some(_index), Some(id), Some(_name), Some(owner)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let id = id.trim();
+            let Ok(owner) = owner.trim().parse::<u8>() else {
+                continue;
+            };
+            if id.is_empty() {
+                continue;
+            }
+            // Fields 5..=15 are legacy; field 16 (optional) carries the extended flags.
+            let ext = parts
+                .nth(11)
+                .and_then(|s| s.trim().parse::<u8>().ok())
+                .unwrap_or(0);
+            out.push(TerritoryWireRegion {
+                id: id.to_owned(),
+                owner: team_from_wire(owner),
+                active: ext & REGION_EXT_FLAG_INACTIVE == 0,
+            });
+        }
+    }
 }
 
 fn point_in_aabb(pos: Vec3, mins: Vec3, maxs: Vec3) -> bool {

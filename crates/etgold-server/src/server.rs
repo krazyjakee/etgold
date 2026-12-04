@@ -6263,6 +6263,18 @@ impl DedicatedServer {
         }
         if !self.territory_match_started {
             self.territory_match_started = true;
+            // Small-population layout (`min_players`): evaluated once per round, counting every
+            // connected human and bot (players still loading after a map change included).
+            let population = self
+                .state
+                .clients
+                .iter()
+                .flatten()
+                .filter(|c| ServerState::is_live_client_state(c.state))
+                .count();
+            if let Some(engine) = self.territory_engine.as_mut() {
+                engine.apply_min_players(population);
+            }
             self.state
                 .set_configstring(CS_LEVEL_START_TIME, &level_time_ms.to_string());
             self.state.set_configstring(CS_WOLFINFO, r"\gamestate\0");
@@ -6696,6 +6708,13 @@ impl DedicatedServer {
                             dt_secs * FORWARD_SPAWN_BUILD_PCT_PER_SEC,
                         );
                     }
+                }
+            } else if let Some(rest) = raw.strip_prefix("spawn_gate:") {
+                // `command_post` objective gates from the Native host (S2).
+                if let Some((region_id, open)) = rest.rsplit_once(':')
+                    && let Some(engine) = self.territory_engine.as_mut()
+                {
+                    let _ = engine.set_region_spawn_gate(region_id, open == "1");
                 }
             } else if let Some(rest) = raw.strip_prefix("explosion:") {
                 let mut parts = rest.split(':');
@@ -8086,6 +8105,7 @@ impl DedicatedServer {
         let hazards = self.hosts.active().bot_world_hazards();
         let pickups = self.hosts.active().bot_world_pickups();
         let armed_dynamite = self.hosts.active().bot_armed_dynamite();
+        let map_objectives = self.hosts.active().bot_map_objectives();
         let team_landmines = (
             self.hosts
                 .active()
@@ -8115,6 +8135,7 @@ impl DedicatedServer {
                 pickups: &pickups,
                 armed_dynamite: &armed_dynamite,
                 team_landmines,
+                map_objectives: &map_objectives,
             };
             self.bot_runtime
                 .step_tick(&ctx, self.territory_engine.as_mut())

@@ -25,6 +25,9 @@ pub use egw::{
     MAX_EGW_SHADER_NAME_LEN, MAX_EGW_SKYBOX_3D_BYTES, MAX_EGW_SURFACE_BYTES, MAX_EGW_SURFACE_FACES,
     MAX_EGW_TERRITORIES, MAX_EGW_TILE_RESOLUTION, MAX_EGW_TILES,
 };
+pub use egw::{
+    EGWBIN_MAGIC, EGWBIN_VERSION, EgwBinarySidecar, MAX_EGWBIN_BYTES, MAX_EGWBIN_STRING_BYTES,
+};
 pub use entity::{BspEntity, parse_entities, parse_vec3};
 pub use error::BspError;
 pub use navmesh::{

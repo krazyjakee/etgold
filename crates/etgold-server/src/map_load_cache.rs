@@ -94,7 +94,20 @@ pub fn load_map_payload_once(
             .or_else(|_| vfs.read_discoverable_bytes(&egw_path))
             .map_err(|_| ServerError::MapNotFound(map_name.to_owned()))?;
         let manifest_toml = etgold_vfs::decode_et_text(&manifest_bytes).into_owned();
-        let manifest = EgwManifest::parse(&manifest_toml)
+        // Binary instance/brush sidecar (`maps/<map>.egwbin`), read with the same scoping.
+        let sidecar_path = EgwManifest::sidecar_vfs_path(&egw_path);
+        let sidecar = if vfs.exists_discoverable(&sidecar_path) {
+            Some(
+                vfs.read_bytes(&sidecar_path)
+                    .or_else(|_| vfs.read_discoverable_bytes(&sidecar_path))
+                    .map_err(|err| {
+                        ServerError::Config(format!("failed to read '{sidecar_path}': {err}"))
+                    })?,
+            )
+        } else {
+            None
+        };
+        let manifest = EgwManifest::parse_with_sidecar(&manifest_toml, sidecar.as_deref())
             .map_err(|err| ServerError::Config(err.to_string()))?;
         let has_vehicles = !parse_vehicle_spawns(&manifest.entity_string).is_empty();
         return Ok(PreloadedMapPayload::Egw {

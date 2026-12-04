@@ -367,6 +367,9 @@ impl BotPlayerObservation {
     }
 }
 
+/// Engineer bots take on `.egw` map objectives within this squared distance (S2).
+const BOT_OBJECTIVE_RANGE_SQ: f32 = 2_000.0 * 2_000.0;
+
 /// Shared world observations passed into [`BotRuntime::step_tick`].
 pub struct BotWorldContext<'a> {
     pub tick: u64,
@@ -384,6 +387,8 @@ pub struct BotWorldContext<'a> {
     pub pickups: &'a [WorldPickup],
     pub armed_dynamite: &'a [ArmedDynamite],
     pub team_landmines: (usize, usize),
+    /// `.egw` map objectives engineers can build or destroy (S2).
+    pub map_objectives: &'a [crate::objectives::BotMapObjective],
 }
 
 /// Per-bot action emitted by [`BotRuntime::step_tick`] for [`crate::DedicatedServer`] to apply.
@@ -2352,6 +2357,23 @@ impl BotRuntime {
                             }),
                             _ => None,
                         })
+                })
+                .or_else(|| {
+                    // Build / rebuild the team's `.egw` map objectives (S2).
+                    let my_team = team.to_entity_team();
+                    ctx.map_objectives
+                        .iter()
+                        .filter(|o| o.buildable_by == my_team)
+                        .map(|o| o.pos)
+                        .filter(|p| p.distance_squared(obs.origin) <= BOT_OBJECTIVE_RANGE_SQ)
+                        .min_by(|a, b| {
+                            a.distance_squared(obs.origin)
+                                .total_cmp(&b.distance_squared(obs.origin))
+                        })
+                        .map(|pos| RepairTargetInfo {
+                            pos,
+                            is_vehicle_hull: false,
+                        })
                 });
                 let plant_objective = self
                     .brains
@@ -2366,6 +2388,28 @@ impl BotRuntime {
                             })
                         }
                         _ => None,
+                    })
+                    .or_else(|| {
+                        // Dynamite enemy `.egw` map objectives (S2).
+                        let slot_idx = match team {
+                            BotTeam::Axis => 0,
+                            BotTeam::Allies => 1,
+                            BotTeam::Spectator => return None,
+                        };
+                        ctx.map_objectives
+                            .iter()
+                            .filter(|o| o.destroyable_by[slot_idx])
+                            .map(|o| o.pos)
+                            .filter(|p| p.distance_squared(obs.origin) <= BOT_OBJECTIVE_RANGE_SQ)
+                            .min_by(|a, b| {
+                                a.distance_squared(obs.origin)
+                                    .total_cmp(&b.distance_squared(obs.origin))
+                            })
+                            .map(|pos| PlantObjectiveInfo {
+                                pos,
+                                unarmed_charge_pos: None,
+                                armed_charge_pos: None,
+                            })
                     });
                 let team_active_mines = match team {
                     BotTeam::Axis => ctx.team_landmines.0,

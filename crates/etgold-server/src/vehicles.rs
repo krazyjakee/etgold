@@ -30,7 +30,13 @@
 //!   (`ordnance`, `combat`, `support` submodules).
 
 mod combat;
+/// `egw_objective` / cabinet glue (S2).
+mod objective_hooks;
+/// Mountable `misc_mg42` emplacements (S3); lives in `src/mg42.rs`.
+#[path = "mg42.rs"]
+pub mod mg42;
 mod ordnance;
+mod pads;
 mod support;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -70,6 +76,7 @@ use etgold_vfs::Vfs;
 use glam::Vec3;
 
 use self::combat::{DamageCause, FiredShot, bullet_means_of_death};
+use self::pads::VehiclePadSync;
 use self::ordnance::{
     Launch, LiveOrdnance, OrdnanceKind, OrdnanceSpec, OrdnanceState, PW_INVULNERABLE, PackKind,
     Path, TANK_SHELL_SPEED, means_of_death as mods, ordnance_spec,
@@ -562,6 +569,51 @@ pub struct VehicleSpawnDef {
     pub yaw_deg: f32,
     /// Delay in milliseconds after destruction before respawning.
     pub respawn_ms: i32,
+    /// `team "owner"`: the pad belongs to whoever currently owns [`Self::region_id`] (a neutral
+    /// region spawns nothing).
+    pub team_owner: bool,
+    /// Optional territory region the pad belongs to (`region_id` key). A region disabled by the
+    /// small-population layout disables the pad.
+    pub region_id: Option<String>,
+    /// Optional `egw_objective` gate (`objective_id` key): the pad only (re)spawns while
+    /// `MapObjectives::is_operational(id)`.
+    pub objective_id: Option<String>,
+}
+
+impl VehicleSpawnDef {
+    /// `true` when the pad's spawning depends on territory ownership, a region or an objective,
+    /// so it is driven by the pad sync in `run_frame` instead of spawning unconditionally.
+    #[must_use]
+    pub fn is_gated(&self) -> bool {
+        self.team_owner || self.region_id.is_some() || self.objective_id.is_some()
+    }
+}
+
+/// Parse the `vehicle_spawn` pad-gating keys (`team "owner"`, `region_id`, `objective_id`).
+fn parse_vehicle_pad_keys(
+    props: &HashMap<String, String>,
+    origin: Vec3,
+    warn: bool,
+) -> (bool, Option<String>, Option<String>) {
+    let non_empty = |key: &str| {
+        props
+            .get(key)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(64).collect::<String>())
+    };
+    let team_owner = props
+        .get("team")
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("owner"));
+    let region_id = non_empty("region_id");
+    let objective_id = non_empty("objective_id");
+    if warn && team_owner && region_id.is_none() {
+        tracing::warn!(
+            ?origin,
+            "vehicle_spawn with team \"owner\" has no region_id; the pad will never spawn"
+        );
+    }
+    (team_owner, region_id, objective_id)
 }
 
 /// Parsed player spawn point from the map entity lump.
@@ -679,6 +731,13 @@ pub struct ServerVehicle {
     pub antilag_history: VecDeque<VehicleAntilagSample>,
     /// Client slot whose command clock last drove `move_state.command_time` (`None` if empty).
     last_driver: Option<i32>,
+    /// `true` while a gated pad (`team "owner"`, `region_id`, `objective_id`) holds no vehicle:
+    /// the slot is unlinked, absent from snapshots and treated as destroyed.
+    pub dormant: bool,
+    /// Last region owner seen by the pad sync for `team "owner"` pads (`None` until known).
+    pad_owner: Option<EntityTeam>,
+    /// Server time of the last frame with any occupant (orphaned-vehicle abandonment).
+    last_occupied_ms: i32,
 }
 
 impl ServerVehicle {
@@ -731,8 +790,30 @@ impl ServerVehicle {
             repair_remainder: 0.0,
             antilag_history: VecDeque::with_capacity(MAX_ANTILAG_SAMPLES),
             last_driver: None,
+            dormant: false,
+            pad_owner: None,
+            last_occupied_ms: level_time,
             spawn,
         }
+    }
+
+    /// `true` when the vehicle exists in the world (intact or wreck), i.e. not a dormant pad.
+    #[must_use]
+    pub const fn is_present(&self) -> bool {
+        !self.dormant
+    }
+
+    /// Remove the vehicle from the world, leaving its pad dormant until `respawn_at_ms`. The
+    /// caller unlinks the entity. Occupants must already have been ejected.
+    fn make_dormant(&mut self, respawn_at_ms: i32) {
+        self.dormant = true;
+        self.health = 0;
+        self.move_state.destroyed = true;
+        self.move_state.velocity = Vec3::ZERO;
+        self.occupants = [None; WIRE_MAX_VEHICLE_SEATS];
+        self.last_driver = None;
+        self.respawn_at_ms = respawn_at_ms.max(1);
+        self.antilag_history.clear();
     }
 
     /// Number of valid seats on this vehicle.
@@ -993,6 +1074,14 @@ impl ServerVehicle {
         self.repair_remainder = 0.0;
         self.antilag_history.clear();
         self.last_driver = None;
+        self.dormant = false;
+        self.last_occupied_ms = level_time;
+    }
+
+    /// [`Self::respawn`] as `team` (the pad's current owner for `team "owner"` pads).
+    pub fn respawn_as(&mut self, level_time: i32, team: EntityTeam) {
+        self.respawn(level_time);
+        self.team = team;
     }
 }
 
@@ -1041,6 +1130,8 @@ pub fn parse_vehicle_spawns(entity_string: &str) -> Vec<VehicleSpawnDef> {
             .map_or(vehicle_spec(vtype).default_respawn_ms, |secs| {
                 (secs * 1000.0).round() as i32
             });
+        let (team_owner, region_id, objective_id) =
+            parse_vehicle_pad_keys(&props, origin, false);
 
         spawns.push(VehicleSpawnDef {
             vehicle_type: vtype,
@@ -1050,6 +1141,9 @@ pub fn parse_vehicle_spawns(entity_string: &str) -> Vec<VehicleSpawnDef> {
             origin,
             yaw_deg,
             respawn_ms,
+            team_owner,
+            region_id,
+            objective_id,
         });
     }
     spawns
@@ -1105,6 +1199,8 @@ pub fn parse_vehicle_spawns_with_registry(
             .map_or(spec.default_respawn_ms, |secs| {
                 (secs * 1000.0).round() as i32
             });
+        let (team_owner, region_id, objective_id) =
+            parse_vehicle_pad_keys(&props, origin, true);
 
         spawns.push(VehicleSpawnDef {
             vehicle_type: vtype,
@@ -1114,6 +1210,9 @@ pub fn parse_vehicle_spawns_with_registry(
             origin,
             yaw_deg,
             respawn_ms,
+            team_owner,
+            region_id,
+            objective_id,
         });
     }
     spawns
@@ -2009,6 +2108,14 @@ pub struct NativeVehicleGameHost {
     spawn_shield_ms: i32,
     /// Next once-a-second regeneration / max-health tick.
     next_regen_ms: i32,
+    /// `egw_objective` / cabinet state (S2).
+    objectives: crate::objectives::MapObjectives,
+    /// Host-side objective bookkeeping (linked colliders, cabinet / gate / radar timers) (S2).
+    objective_host: objective_hooks::ObjectiveHostState,
+    /// Territory-driven `vehicle_spawn` pad gating (S1).
+    vehicle_pads: VehiclePadSync,
+    /// `misc_mg42` emplacements (S3).
+    mg42: mg42::Mg42State,
 }
 
 /// `g_spawnInvul`: spawn protection after (re)spawning, broken by firing.
@@ -2078,7 +2185,17 @@ impl NativeVehicleGameHost {
             ordnance: OrdnanceState::default(),
             spawn_shield_ms: SPAWN_SHIELD_MS,
             next_regen_ms: 0,
+            objectives: crate::objectives::MapObjectives::default(),
+            objective_host: objective_hooks::ObjectiveHostState::default(),
+            vehicle_pads: VehiclePadSync::default(),
+            mg42: mg42::Mg42State::default(),
         }
+    }
+
+    /// Borrow the map objective state (`egw_objective`, cabinets).
+    #[must_use]
+    pub fn objectives(&self) -> &crate::objectives::MapObjectives {
+        &self.objectives
     }
 
     /// `crandom()`: uniform in `[-1, 1)`.
@@ -2404,7 +2521,7 @@ impl NativeVehicleGameHost {
         }
 
         for (other_idx, other) in self.vehicles.iter().enumerate() {
-            if other_idx == vehicle_idx {
+            if other_idx == vehicle_idx || other.dormant {
                 continue;
             }
             let (o_mins, o_maxs) = vehicle_world_bounds_with_spec(&other.move_state, &other.spec);
@@ -2443,7 +2560,7 @@ impl NativeVehicleGameHost {
             ));
         }
 
-        for vehicle in &self.vehicles {
+        for vehicle in self.vehicles.iter().filter(|v| v.is_present()) {
             let es = vehicle.to_entity_state(level_time);
             let team = vehicle.effective_team(&player_teams);
             let tracked = TrackedEntity::new(
@@ -2472,6 +2589,16 @@ impl NativeVehicleGameHost {
             }
             out.push(tracked);
         }
+        // `misc_mg42` guns and tripods (S3).
+        out.extend(self.mg42_tracked_entities());
+        // Map objective models and solid-box colliders (S2).
+        // Objective render models (non-zero `modelindex`) are broadcast so landmarks such as the
+        // radar dish or a blown bridge read from anywhere; collider boxes stay distance-culled.
+        out.extend(self.objective_entities().into_iter().map(|(es, mins, maxs)| {
+            let render = es.modelindex > 0;
+            let tracked = TrackedEntity::new(es, EntityTeam::Neutral, false, mins, maxs);
+            if render { tracked.with_broadcast() } else { tracked }
+        }));
 
         out.sort_by_key(|t| t.state.number);
         out
@@ -3230,7 +3357,7 @@ impl NativeVehicleGameHost {
         let mut closest_veh_hit: Option<(usize, i32, f32)> = None;
         if rewind_ms > 0 {
             for (idx, v) in self.vehicles.iter().enumerate() {
-                if v.entity_num == pass_ent {
+                if v.entity_num == pass_ent || v.dormant {
                     continue;
                 }
                 let (bmin, bmax) = v.sample_antilag_at(level_time, antilag_time).map_or_else(
@@ -3354,6 +3481,8 @@ impl NativeVehicleGameHost {
             damage: 0,
             time_ms: level_time,
         });
+        // A `misc_mg42` tripod stopped the round (S3).
+        self.mg42_bullet_hit(full_tr.entity_num, shooter_client, damage, world);
 
         // Light weapons can still damage enemy soft-skinned vehicles (`bullet > 0.0`), while
         // built-in Transport Truck keeps its exact `damage / 2` formula.
@@ -3513,6 +3642,8 @@ impl NativeVehicleGameHost {
             WP_AMMO => return self.throw_pack(client_num, PackKind::Ammo, level_time, world),
             WP_MEDIC_SYRINGE => return self.syringe_revive(client_num, level_time, world),
             WP_SATCHEL_DET => return self.detonate_satchels(client_num, level_time, world),
+            // Emplaced guns first, like `Weapon_Engineer` (S3).
+            WP_PLIERS if self.mg42_try_repair(client_num, level_time, world) => return,
             WP_PLIERS => return self.pliers_charge_work(client_num, level_time),
             WP_BINOCULARS => return,
             _ => {}
@@ -3730,6 +3861,7 @@ impl GameHost for NativeVehicleGameHost {
 
         let ent_str = engine.collision_world().entity_string().to_owned();
         self.player_spawns = parse_player_spawns(&ent_str);
+        self.vehicle_pads.reset(level_time);
         let (loaded_defs, from_cs) = LoadedVehicleDefs::load_from_bridge(engine);
         if !from_cs {
             loaded_defs.publish_configstrings(&ent_str, |idx, val| {
@@ -3752,6 +3884,12 @@ impl GameHost for NativeVehicleGameHost {
             let ent_num = VEHICLE_ENTITY_BASE + idx as i32;
             let mut vehicle = ServerVehicle::from_spawn_with_spec(ent_num, spawn, spec, level_time);
             settle_vehicle_on_ground(&mut vehicle, engine.collision_world());
+            if vehicle.spawn.is_gated() {
+                // Territory / objective gated pads spawn from `run_frame` once allowed (S1).
+                vehicle.make_dormant(level_time);
+                self.vehicles.push(vehicle);
+                continue;
+            }
             let linked = vehicle.to_linked_entity();
             self.vehicles.push(vehicle);
             engine.link_entity(linked);
@@ -3762,6 +3900,10 @@ impl GameHost for NativeVehicleGameHost {
         self.next_regen_ms = level_time.saturating_add(1_000);
         // Clients predict the class charge bar with the same times pmove uses here.
         engine.set_configstring(CS_CHARGETIMES, &charge_times_configstring());
+        // `misc_mg42` emplacements (S3).
+        self.mg42_init(&ent_str, level_time, engine);
+        // `egw_objective` / cabinets (S2).
+        self.objectives_init(&ent_str, level_time, engine);
 
         Ok(())
     }
@@ -3770,6 +3912,8 @@ impl GameHost for NativeVehicleGameHost {
         for v in self.vehicles.drain(..) {
             engine.unlink_entity(v.entity_num);
         }
+        self.mg42_shutdown(engine);
+        self.objectives_shutdown(engine);
         self.players.clear();
         self.preferred_spawns.clear();
         self.supplied_clients.clear();
@@ -4085,7 +4229,9 @@ impl GameHost for NativeVehicleGameHost {
 
         if activate_pressed {
             let world = engine.collision_world();
-            if self.player_seat(client_num).is_some() {
+            if self.mg42_activate(client_num, world) {
+                // Mounted or dismounted a `misc_mg42` (S3).
+            } else if self.player_seat(client_num).is_some() {
                 self.exit_vehicle(client_num, world);
             } else {
                 let _ = self.try_enter_nearest_vehicle(client_num, world);
@@ -4218,6 +4364,8 @@ impl GameHost for NativeVehicleGameHost {
         // heat and spread all advance exactly as the client predicts them.
         let mut shots: Vec<FiredShot> = Vec::new();
         let mut pliers_active = false;
+        // Mounted `misc_mg42` gunners: gun arcs into `pmext` before pmove (S3).
+        self.mg42_prepare_pmove(client_num, engine.collision_world());
         if let Some(player) = self.players.get_mut(&client_num) {
             player.last_aim_angles = aim_angles;
             player.last_cmd_time = cmd.server_time;
@@ -4309,12 +4457,16 @@ impl GameHost for NativeVehicleGameHost {
                 && (weaponstate == WeaponState::Ready as i32
                     || weaponstate == WeaponState::Firing as i32);
         }
+        // Mounted `misc_mg42`: stay behind the gun and fire its rounds (S3).
+        self.mg42_after_pmove(client_num, server_time, engine.collision_world());
 
         // Engineer pliers / wrench repair while `+attack` is held with `WP_PLIERS` up (#73, #53).
         if pliers_active && dt_ms > 0 {
             let dt_secs = (dt_ms as f32) * 0.001;
             let world = engine.collision_world();
             let _ = self.repair_nearest_vehicle(client_num, dt_secs, server_time, world);
+            // Construct / rebuild map objectives (S2).
+            self.objectives_pliers(client_num, dt_ms, server_time);
             if self
                 .players
                 .get(&client_num)
@@ -4334,6 +4486,8 @@ impl GameHost for NativeVehicleGameHost {
         {
             let world = engine.collision_world();
             self.update_player_cursor_hint(client_num, world);
+            self.apply_objective_cursor_hint(client_num);
+            self.mg42_cursor_hint(client_num, world);
         }
         self.flush_territory_events(engine);
 
@@ -4350,6 +4504,7 @@ impl GameHost for NativeVehicleGameHost {
         self.last_frame_time = level_time;
         self.sound_events.clear();
         self.sync_all_territory_clients_from_bridge(engine);
+        self.sync_vehicle_pads(level_time, engine);
 
         // Respawn dead players once their respawn timer expires.
         let to_respawn: Vec<i32> = self
@@ -4371,11 +4526,25 @@ impl GameHost for NativeVehicleGameHost {
             if self.vehicles[idx].is_destroyed() {
                 if self.vehicles[idx].respawn_at_ms > 0
                     && level_time >= self.vehicles[idx].respawn_at_ms
-                    && self.is_vehicle_spawn_pad_clear(idx, level_time)
                 {
-                    self.vehicles[idx].respawn(level_time);
-                    settle_vehicle_on_ground(&mut self.vehicles[idx], engine.collision_world());
-                    engine.link_entity(self.vehicles[idx].to_linked_entity());
+                    // Gated pads (`team "owner"`, `region_id`, `objective_id`) may be disabled:
+                    // the wreck then leaves the world until the pad allows a respawn (S1).
+                    match self.pad_respawn_team(idx, level_time) {
+                        Some(team) if self.is_vehicle_spawn_pad_clear(idx, level_time) => {
+                            self.vehicles[idx].respawn_as(level_time, team);
+                            settle_vehicle_on_ground(
+                                &mut self.vehicles[idx],
+                                engine.collision_world(),
+                            );
+                            engine.link_entity(self.vehicles[idx].to_linked_entity());
+                        }
+                        Some(_) => {}
+                        None if !self.vehicles[idx].dormant => {
+                            let at = self.vehicles[idx].respawn_at_ms;
+                            self.despawn_vehicle_to_pad(idx, at, engine);
+                        }
+                        None => {}
+                    }
                 }
                 continue;
             }
@@ -4445,7 +4614,11 @@ impl GameHost for NativeVehicleGameHost {
         // Missiles, charges, packs and fire support against the moved hulls, then regeneration
         // and spawn-protection upkeep (#137).
         self.run_ordnance(level_time, engine.collision_world());
+        self.mg42_run_frame(level_time, dt_ms, engine.collision_world());
         self.tick_player_upkeep(level_time);
+
+        // Objectives: ownership, announcements, colliders, cabinets, spawn gates, radar (S2).
+        self.objectives_frame(level_time, engine);
 
         self.votes.tick(level_time, self.players.len(), engine);
         self.flush_territory_events(engine);
@@ -4473,10 +4646,12 @@ impl GameHost for NativeVehicleGameHost {
                 ents.push(self.player_entity_state(client_num, player));
             }
         }
-        for vehicle in &self.vehicles {
+        for vehicle in self.vehicles.iter().filter(|v| v.is_present()) {
             ents.push(vehicle.to_entity_state(self.last_frame_time));
         }
         ents.extend(self.ordnance_entities().into_iter().map(|(es, _, _)| es));
+        ents.extend(self.mg42_entity_states());
+        ents.extend(self.objective_entities().into_iter().map(|(es, _, _)| es));
         ents.sort_by_key(|e| e.number);
         ents
     }
@@ -4561,6 +4736,7 @@ impl GameHost for NativeVehicleGameHost {
             .collect();
         self.vehicles
             .iter()
+            .filter(|v| v.is_present())
             .map(|v| {
                 let seats = v
                     .occupants
@@ -4676,6 +4852,10 @@ impl GameHost for NativeVehicleGameHost {
             .iter()
             .filter(|o| o.spec.kind == OrdnanceKind::Landmine && o.team == team)
             .count()
+    }
+
+    fn bot_map_objectives(&self) -> Vec<crate::objectives::BotMapObjective> {
+        self.objectives.bot_targets()
     }
 
     fn bot_armed_dynamite(&self) -> Vec<crate::bots::ArmedDynamite> {

@@ -448,6 +448,8 @@ impl NativeVehicleGameHost {
         for (entity_num, dmg) in vehicle_hits {
             self.damage_vehicle_by(blast.attacker, entity_num, dmg, level_time, world);
         }
+        // `misc_mg42` guns and tripods (S3).
+        self.mg42_radius_damage(&blast, world);
     }
 
     /// `G_ExplodeMissile`: explosion event, territory `explosion:` signal and splash damage of
@@ -511,6 +513,8 @@ impl NativeVehicleGameHost {
             "explosion:{owner}:{:.2}:{:.2}:{:.2}:{:.1}:{}",
             origin.x, origin.y, origin.z, spec.splash_radius, spec.splash_damage
         ));
+        // Dynamite (and satchels where allowed) destroy enemy map objectives in reach (S2).
+        self.objectives_blast(spec.kind, team, origin);
         let is_tank_shell = spec.kind == OrdnanceKind::TankShell;
         let direct_vehicle =
             (is_tank_shell && self.vehicle_index(hit_entity).is_some()).then_some(hit_entity);
@@ -1026,6 +1030,33 @@ impl NativeVehicleGameHost {
         let Some(idx) = target else {
             return;
         };
+        // Map objectives (S2): no dynamite at friendly objectives; announce planted / defused.
+        let (charge_pos, charge_kind, charge_armed, charge_team) = {
+            let o = &self.ordnance.live[idx];
+            (o.origin, o.spec.kind, o.armed, o.team)
+        };
+        let mut objective_note: Option<String> = None;
+        if charge_kind == OrdnanceKind::Dynamite {
+            if !charge_armed && charge_team == team {
+                match self.objectives_arm_check(team, charge_pos) {
+                    Err(msg) => {
+                        self.ordnance.notify(engineer, msg);
+                        return;
+                    }
+                    Ok(Some(name)) => {
+                        objective_note = Some(format!(
+                            "cp \"{} dynamite planted at the {name}!\"",
+                            crate::objectives::team_label(team)
+                        ));
+                    }
+                    Ok(None) => {}
+                }
+            } else if charge_armed && charge_team != team {
+                objective_note = self
+                    .objective_name_near(charge_pos)
+                    .map(|name| format!("cp \"Dynamite defused at the {name}!\""));
+            }
+        }
         let o = &mut self.ordnance.live[idx];
         let name = if o.spec.kind == OrdnanceKind::Dynamite {
             "Dynamite"
@@ -1052,6 +1083,9 @@ impl NativeVehicleGameHost {
             }
             self.ordnance
                 .notify(engineer, format!("cp \"{name} armed!\""));
+            if let Some(note) = objective_note.take() {
+                self.ordnance.notify(-1, note);
+            }
             if name == "Dynamite" {
                 let msg = "cpm \"Dynamite planted: 30 seconds to detonation!\"".to_owned();
                 let mates: Vec<i32> = self
@@ -1073,6 +1107,9 @@ impl NativeVehicleGameHost {
             self.ordnance.pool.free(removed.entity_num, level_time);
             self.ordnance
                 .notify(engineer, format!("cp \"{name} defused!\""));
+            if let Some(note) = objective_note.take() {
+                self.ordnance.notify(-1, note);
+            }
         }
     }
 

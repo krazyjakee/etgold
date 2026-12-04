@@ -187,7 +187,9 @@ impl MapIcon {
 }
 
 /// `entnfo` entry → icon kind for a viewer on `viewer_team` (spectators see both teams).
-/// Enemy entries and the local player (drawn separately) are skipped (`CG_DrawMap`).
+/// Enemy entries and the local player (drawn separately) are skipped (`CG_DrawMap`). Native
+/// radar contacts ([`map_entity_type::NATIVE_RADAR_CONTACT`]) are enemy players drawn in their
+/// team's color.
 #[must_use]
 pub fn classify_map_entity(
     e: &MapEntityInfo,
@@ -195,6 +197,9 @@ pub fn classify_map_entity(
     local_client: i32,
 ) -> Option<MapIconKind> {
     let spectator = matches!(viewer_team, CgTeam::Spectator | CgTeam::Free);
+    if e.kind == map_entity_type::NATIVE_RADAR_CONTACT {
+        return Some(MapIconKind::Teammate);
+    }
     if !spectator && e.team != viewer_team {
         return None;
     }
