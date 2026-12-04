@@ -93,17 +93,17 @@ fn fresh_human_joins_as_spectator_and_deploys_through_limbo_on_the_wave() {
         host.client_begin(cid, &mut bridge).expect("begin");
     }
 
-    // `ClientBegin` as `TEAM_SPECTATOR`: team 3 in `CS_PLAYERS` opens the client's limbo menu.
-    let ps = host.client_player_state(0);
-    assert_eq!(i32::from(ps.persistant[PERS_TEAM]), TEAM_SPECTATOR);
-    assert_eq!(ps.pm_type, PmType::Spectator as i32);
-    assert!(bridge.get_configstring(689).contains("\\t\\3"));
-    assert!(!host.snapshot_entities().iter().any(|e| e.number == 0));
-    // Bots and reconnects still go straight onto a team (bot fill is unaffected).
-    for cid in [1, 3] {
-        assert!(alive(&host, cid), "client {cid} spawned");
-        assert_eq!(host.players[&cid].team, EntityTeam::Allies);
+    // `ClientBegin` as `TEAM_SPECTATOR`: team 3 in `CS_PLAYERS` opens the client's onboarding /
+    // limbo menu on fresh connections and fresh rounds alike. Bots still go straight onto a team.
+    for cid in [0, 3] {
+        let ps = host.client_player_state(cid);
+        assert_eq!(i32::from(ps.persistant[PERS_TEAM]), TEAM_SPECTATOR);
+        assert_eq!(ps.pm_type, PmType::Spectator as i32);
+        assert!(!host.snapshot_entities().iter().any(|e| e.number == cid));
     }
+    assert!(bridge.get_configstring(689).contains("\\t\\3"));
+    assert!(alive(&host, 1), "bot client 1 spawned");
+    assert_eq!(host.players[&1].team, EntityTeam::Allies);
 
     // The limbo menu's `team` pick waits in limbo for the team's reinforcement wave.
     let joined = 1_000;

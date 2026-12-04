@@ -104,14 +104,15 @@ impl GameHost for NativeVehicleGameHost {
         Ok(())
     }
 
-    fn shutdown(&mut self, _restart: bool, engine: &mut dyn GameEngineBridge) {
+    fn shutdown(&mut self, restart: bool, engine: &mut dyn GameEngineBridge) {
         for v in self.vehicles.drain(..) {
             engine.unlink_entity(v.entity_num);
         }
         self.mg42_shutdown(engine);
         self.objectives_shutdown(engine);
-        // `G_WriteSessionData`: teams and loadouts survive `map_restart` and map changes.
-        self.round_write_sessions();
+        // Preserve teams/loadouts only across the warmup countdown restart; new rounds reset
+        // humans to spectator so everyone picks team & loadout in onboarding.
+        self.round_write_sessions(restart);
         self.players.clear();
         self.preferred_spawns.clear();
         self.supplied_clients.clear();
@@ -132,16 +133,16 @@ impl GameHost for NativeVehicleGameHost {
         _engine: &mut dyn GameEngineBridge,
     ) -> Result<Option<String>, ServerError> {
         self.votes.set_bot_client(client_num, is_bot);
-        // `G_InitSessionData`: a fresh human connection starts as a spectator. Bots join their
-        // team straight away (`team <t> <class>` right after `client_begin`), and a reconnect /
-        // map change keeps the provisional team assignment.
-        if is_bot {
-            self.spectator_joins.remove(&client_num);
-        } else if first_time {
-            self.spectator_joins.insert(client_num);
-        }
         // `G_InitSessionData` on a first connection, else `G_ReadSessionData` in `client_begin`.
         self.round_client_connect(client_num, first_time);
+        // Fresh human connections and fresh round restarts (no preserved warmup session) start as
+        // spectator so the client's onboarding flow lets players pick a team and loadout at the
+        // start of each round. Bots join their team straight away.
+        if is_bot {
+            self.spectator_joins.remove(&client_num);
+        } else if first_time || !self.round.sessions.contains_key(&client_num) {
+            self.spectator_joins.insert(client_num);
+        }
         Ok(None)
     }
 
@@ -391,6 +392,11 @@ impl GameHost for NativeVehicleGameHost {
                         self.sync_vehicle_occupants(idx);
                     }
                 }
+            }
+
+            if self.check_vehicle_water_destruction(idx, level_time, engine.collision_world()) {
+                engine.link_entity(self.vehicles[idx].to_linked_entity());
+                continue;
             }
 
             if self.vehicles[idx].move_state.velocity.length_squared() > 16.0 {

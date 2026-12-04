@@ -371,7 +371,7 @@ impl super::DedicatedServer {
                 });
             }
             for (idx, val) in cs_updates {
-                self.state.world.set_configstring(idx, &val);
+                self.state.set_configstring(idx, &val);
             }
             self.state.vehicle_defs = loaded_defs;
         } else {
@@ -535,7 +535,7 @@ impl super::DedicatedServer {
                 });
             }
             for (idx, val) in cs_updates {
-                self.state.world.set_configstring(idx, &val);
+                self.state.set_configstring(idx, &val);
             }
             self.state.vehicle_defs = loaded_defs;
         } else {

@@ -311,6 +311,8 @@ pub struct JoinFlowSnapshot {
     pub screen: UiScreen,
     /// Active live server connection ID (`None` when disconnected, offline, or in a demo).
     pub connection: Option<LiveConnectionId>,
+    /// Current `sv_serverid` for the loaded map/gamestate (changes on map loads / `nextmap`).
+    pub server_id: i32,
     /// Whether demo playback is active.
     pub demo_active: bool,
     /// Whether a live cgame frame with a valid snapshot is active.
@@ -342,8 +344,13 @@ pub struct JoinFlowState {
     pub step: JoinStep,
     /// Playable team selected inside the flow (`Some(Allies)` / `Some(Axis)`), if picked.
     pub chosen_team: Option<Team>,
-    /// Connection for which initial auto-open has already been handled.
+    /// Connection for which initial auto-open has already been handled for the current round.
     pub handled_connection: Option<LiveConnectionId>,
+    /// `sv_serverid` for which auto-open has already been handled.
+    pub handled_server_id: Option<i32>,
+    /// `true` while we have observed intermission/debriefing, so exiting intermission into a new
+    /// round re-arms onboarding for unassigned players.
+    pub saw_intermission: bool,
     /// Deployment submission / spawn-wave / rejection status for Step 4.
     pub deploy_status: DeployStatus,
     /// Latest server rejection message observed while the flow is open.
@@ -364,6 +371,19 @@ impl JoinFlowState {
         self.step = JoinStep::Team;
         self.chosen_team = None;
         self.handled_connection = None;
+        self.handled_server_id = None;
+        self.saw_intermission = false;
+        self.deploy_status = DeployStatus::Ready;
+        self.last_rejection = None;
+    }
+
+    /// Re-arms automatic onboarding for the start of a new round (e.g. `map_restart` or exiting
+    /// intermission) so unassigned/spectating players pick a team and loadout cleanly.
+    pub fn rearm_for_new_round(&mut self) {
+        self.handled_connection = None;
+        self.handled_server_id = None;
+        self.saw_intermission = false;
+        self.chosen_team = None;
         self.deploy_status = DeployStatus::Ready;
         self.last_rejection = None;
     }
@@ -391,9 +411,17 @@ impl JoinFlowState {
             return;
         };
 
-        if snap.screen != UiScreen::InGame || snap.intermission {
-            // Keep `handled_connection` intact so map transitions within the same connection
-            // never re-trigger initial auto-open.
+        if snap.intermission {
+            self.saw_intermission = true;
+            self.close();
+            return;
+        }
+        if self.saw_intermission {
+            self.rearm_for_new_round();
+        }
+        if snap.screen != UiScreen::InGame {
+            // Keep `handled_connection` intact while loading unless a new round (`server_id` /
+            // `map_restart` / post-intermission) arrives.
             self.close();
             return;
         }
@@ -404,13 +432,16 @@ impl JoinFlowState {
             return;
         }
 
-        // Auto-open once per fresh live connection as soon as the match is ready and the player
-        // is unassigned/spectating.
-        if self.handled_connection != Some(conn_id)
+        // Auto-open once per fresh live connection or new round (`server_id` change, `map_restart`,
+        // or post-intermission) as soon as the match is ready and the player is unassigned.
+        let new_round = self.handled_connection != Some(conn_id)
+            || self.handled_server_id != Some(snap.server_id);
+        if new_round
             && snap.match_ready
             && let Some(local_team) = snap.local_team
         {
             self.handled_connection = Some(conn_id);
+            self.handled_server_id = Some(snap.server_id);
             if local_team == Team::Spectator && !snap.shoutcaster {
                 if let Some(state) = cgame_state {
                     sync_limbo_from_server(limbo, state);
@@ -474,13 +505,18 @@ impl JoinFlowState {
         }
     }
 
-    /// Inspects an incoming reliable server command (`cp`, `cpm`, `print`) for team/class/weapon
-    /// rejection notices while the flow is open.
+    /// Inspects an incoming reliable server command for `map_restart` (which re-arms round-start
+    /// onboarding if the server resets the player to spectator) and for team/class/weapon
+    /// rejection notices (`cp`, `cpm`, `print`) while the flow is open.
     pub fn on_server_command(&mut self, raw_command: &str) {
+        let args = CmdArgs::tokenize(raw_command);
+        if args.argv(0).eq_ignore_ascii_case("map_restart") {
+            self.rearm_for_new_round();
+            return;
+        }
         if !self.open {
             return;
         }
-        let args = CmdArgs::tokenize(raw_command);
         if !matches!(args.argv(0), "cp" | "cpm" | "print") {
             return;
         }

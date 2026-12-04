@@ -19,6 +19,7 @@ fn base_snap(connection: Option<LiveConnectionId>) -> JoinFlowSnapshot {
     JoinFlowSnapshot {
         screen: UiScreen::InGame,
         connection,
+        server_id: 1,
         demo_active: false,
         match_ready: true,
         intermission: false,
@@ -81,7 +82,7 @@ fn fresh_live_connection_auto_opens_once_and_skips_respawns_and_map_transitions(
     flow.sync_lifecycle(&alive, &mut limbo, None);
     assert!(!flow.open);
 
-    // Map transition within the same connection (`InGame -> Connecting -> InGame`).
+    // Re-entering InGame on the same round (`server_id` unchanged) does not re-open.
     let mut map_load = base_snap(Some(c1));
     map_load.screen = UiScreen::Connecting;
     map_load.match_ready = false;
@@ -92,8 +93,31 @@ fn fresh_live_connection_auto_opens_once_and_skips_respawns_and_map_transitions(
     flow.sync_lifecycle(&ready, &mut limbo, None);
     assert!(
         !flow.open,
-        "same connection map transition must not re-open"
+        "same round transition must not re-open"
     );
+
+    // New round via `map_restart` or post-intermission re-opens onboarding when unassigned,
+    // while keeping it closed if the server preserved a playable team.
+    flow.on_server_command("map_restart");
+    flow.sync_lifecycle(&ready, &mut limbo, None);
+    assert!(flow.open, "map_restart into spectator must open onboarding");
+    assert_eq!(flow.step, JoinStep::Team);
+    assert!(!flow.choose_spectator(&mut limbo, Some(Team::Spectator)));
+    assert!(!flow.open);
+
+    // Exiting intermission into a new round re-opens onboarding when unassigned.
+    let mut inter = base_snap(Some(c1));
+    inter.intermission = true;
+    flow.sync_lifecycle(&inter, &mut limbo, None);
+    assert!(!flow.open);
+    let mut next_round = base_snap(Some(c1));
+    next_round.server_id = 2;
+    flow.sync_lifecycle(&next_round, &mut limbo, None);
+    assert!(
+        flow.open,
+        "new round after intermission must open onboarding"
+    );
+    assert_eq!(flow.step, JoinStep::Team);
 
     // Disconnect resets connection tracking; a fresh connection auto-opens again.
     let disconnected = base_snap(None);

@@ -361,12 +361,16 @@ impl PathFilter {
         }
     }
 
-    /// Ground vehicle filter (wide clearance, excludes ladders/crouch/drops).
+    /// Ground vehicle filter (wide clearance, excludes ladders/crouch/drops/water).
     #[must_use]
     pub fn vehicle(team: BotTeam, clearance_radius: f32) -> Self {
         Self {
             include_areas: NAV_AREA_ROAD_VEHICLE | NAV_AREA_WALKABLE,
-            exclude_areas: NAV_AREA_CROUCH | NAV_AREA_LADDER | NAV_AREA_DROP | NAV_AREA_DOORWAY,
+            exclude_areas: NAV_AREA_CROUCH
+                | NAV_AREA_LADDER
+                | NAV_AREA_DROP
+                | NAV_AREA_DOORWAY
+                | NAV_AREA_WATER,
             min_clearance: clearance_radius.max(DEFAULT_VEHICLE_CLEARANCE),
             team,
             disguised_covert: false,

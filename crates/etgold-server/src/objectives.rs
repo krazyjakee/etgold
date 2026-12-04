@@ -1076,6 +1076,16 @@ impl MapObjectives {
         &self.cabinets
     }
 
+    /// `true` when `cabinet` belongs to a territory region currently cut off from HQ supply.
+    #[must_use]
+    pub fn cabinet_cut_off(&self, cabinet: &Cabinet) -> bool {
+        cabinet
+            .region_id
+            .as_deref()
+            .and_then(|id| self.regions.by_id(id))
+            .is_some_and(|(_, r)| r.cut_off)
+    }
+
     /// Take up to `amount` from cabinet `index`'s pool (`self->health -= ..` in `heal_touch` /
     /// `ammo_touch`); returns how much was taken. Unlimited cabinets always give `amount`.
     pub fn draw_cabinet(&mut self, index: usize, amount: i32) -> i32 {
@@ -1483,15 +1493,18 @@ impl MapObjectives {
             }
         }
         // `SP_misc_cabinet_*` stands: `CG_Cabinet` draws `onFireStart / onFireEnd` of the packs.
+        // A cabinet whose region is cut off from HQ supply renders empty shelves (`0`) to match
+        // `tick_cabinets`.
         for c in &self.cabinets {
             let Some(number) = c.entity else {
                 continue;
             };
+            let cut_off = self.cabinet_cut_off(c);
             let angles = Vec3::new(0.0, c.yaw_deg, 0.0);
             let mut es = EntityState {
                 number,
                 e_type: if c.health { ET_CABINET_H } else { ET_CABINET_A },
-                on_fire_start: c.stock,
+                on_fire_start: if cut_off { 0 } else { c.stock },
                 on_fire_end: c.total,
                 ..Default::default()
             };

@@ -354,12 +354,14 @@ fn apply_systeminfo_pmove(
 }
 
 /// `Update`: systeminfo, `sv_cvar` enforcement, `cg_uinfo`, restore on disconnect.
+#[allow(clippy::too_many_arguments)]
 pub fn systeminfo_system(
     mut commands: Commands,
     mut session: ResMut<ClientGameSession>,
     mut cvars: ResMut<CvarStore>,
     mut console: ResMut<ConsoleState>,
     mut state: ResMut<SystemInfoState>,
+    mut vehicle_defs: Option<ResMut<crate::render::vehicles::ClientVehicleDefs>>,
     mut last_svcvar_check: Local<Option<(u64, u64)>>,
     mut last_uinfo_gen: Local<Option<u64>>,
 ) {
@@ -407,6 +409,11 @@ pub fn systeminfo_system(
                     Ok(resource) => {
                         let shared = Arc::clone(&resource.vfs);
                         session.vfs = Some(Arc::clone(&shared));
+                        crate::bridge::net_loop::sync_cgame_vehicle_defs(
+                            &mut session.cgame,
+                            session.vfs.as_deref(),
+                            vehicle_defs.as_deref_mut(),
+                        );
                         commands.insert_resource(AudioVfs(shared));
                         commands.insert_resource(resource);
                         state.vfs_manifest = pending.manifest;

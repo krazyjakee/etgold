@@ -405,6 +405,12 @@ impl ViewState {
         angles.x += dmg_pitch;
         angles.z += dmg_roll;
 
+        // Vehicle occupants ride at vehicle velocity without running; keep damage kick, skip
+        // walk/run pitch, roll, and vertical head bob.
+        if etgold_net::decode_player_vehicle_seat(ps).is_some() {
+            return (angles, 0.0);
+        }
+
         let (forward, right, _) = angle_vectors(angles);
         angles.x += ps.velocity.dot(forward) * run_pitch;
         angles.z -= ps.velocity.dot(-right) * run_roll;
@@ -528,13 +534,20 @@ impl ViewState {
             };
         }
 
-        if self.bobfracsin > 0.0 && ps.bob_cycle == 0 {
-            self.lastvalid_bobcycle = self.bobcycle;
-            self.lastvalid_bobfracsin = self.bobfracsin;
+        if etgold_net::decode_player_vehicle_seat(ps).is_some() {
+            self.bobcycle = 0;
+            self.bobfracsin = 0.0;
+            self.lastvalid_bobfracsin = 0.0;
+            self.xyspeed = 0.0;
+        } else {
+            if self.bobfracsin > 0.0 && ps.bob_cycle == 0 {
+                self.lastvalid_bobcycle = self.bobcycle;
+                self.lastvalid_bobfracsin = self.bobfracsin;
+            }
+            self.bobcycle = (ps.bob_cycle & 128) >> 7;
+            self.bobfracsin = ((ps.bob_cycle & 127) as f32 / 127.0 * PI).sin().abs();
+            self.xyspeed = ps.velocity.x.hypot(ps.velocity.y);
         }
-        self.bobcycle = (ps.bob_cycle & 128) >> 7;
-        self.bobfracsin = ((ps.bob_cycle & 127) as f32 / 127.0 * PI).sin().abs();
-        self.xyspeed = ps.velocity.x.hypot(ps.velocity.y);
 
         let third_person = self.rendering_third_person(snap);
         let mut angles = ps.viewangles;

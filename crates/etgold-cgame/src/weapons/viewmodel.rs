@@ -194,8 +194,13 @@ impl ViewModelState {
                 WeaponAnimState::Idle
             };
 
-            // Weapon walk bob (driven by horizontal speed).
-            let horiz_speed = ps.velocity.x.hypot(ps.velocity.y);
+            // Weapon walk bob (driven by horizontal speed). Vehicle occupants ride at vehicle
+            // speed without running, so suppress walk bob while seated.
+            let horiz_speed = if etgold_net::decode_player_vehicle_seat(ps).is_some() {
+                0.0
+            } else {
+                ps.velocity.x.hypot(ps.velocity.y)
+            };
             let bob_scale = (horiz_speed / 320.0).clamp(0.0, 1.2);
             if bob_scale > 0.05 {
                 self.bob_phase =

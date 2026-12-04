@@ -159,6 +159,10 @@ pub(in crate::vehicles) struct RoundState {
     pub frozen: HashSet<i32>,
     /// `G_WriteSessionData`, read back by `client_begin`.
     pub sessions: HashMap<i32, SessionData>,
+    /// Keep team/loadout sessions across the next `map_restart` (only set for warmup countdown
+    /// transitions into `GS_PLAYING` or back to `GS_WARMUP`; fresh rounds clear sessions so every
+    /// human returns to the team/loadout onboarding flow).
+    pub preserve_sessions_next_restart: bool,
     /// Spectator / limbo follow state (`host/follow.rs`).
     pub follow: HashMap<i32, FollowState>,
     /// Authored map rules.
@@ -516,11 +520,18 @@ impl NativeVehicleGameHost {
         set_map_winner(engine, self.round.map.defending_team);
     }
 
-    /// `G_WriteSessionData` (`G_ShutdownGame`): remember every client's team and loadout.
-    pub(super) fn round_write_sessions(&mut self) {
-        for (&cid, p) in &self.players {
-            self.round.sessions.insert(cid, SessionData::write(p));
+    /// `G_WriteSessionData` (`G_ShutdownGame`): preserve team and loadout only across the warmup
+    /// countdown restart into `GS_PLAYING` (or countdown abort back to `GS_WARMUP`). Fresh rounds
+    /// (new map load, post-intermission restart, or manual/vote `map_restart`) clear sessions so
+    /// every human starts unassigned and goes through team/loadout onboarding.
+    pub(super) fn round_write_sessions(&mut self, restart: bool) {
+        self.round.sessions.clear();
+        if restart && self.round.preserve_sessions_next_restart {
+            for (&cid, p) in &self.players {
+                self.round.sessions.insert(cid, SessionData::write(p));
+            }
         }
+        self.round.preserve_sessions_next_restart = false;
     }
 
     /// `ClientConnect`: a first-time connection starts a fresh session (`G_InitSessionData`).
@@ -722,11 +733,13 @@ impl NativeVehicleGameHost {
                 engine
                     .send_server_command(-1, "cp \"^1COUNTDOWN STOPPED!^7  Back to warmup...\n\"");
                 self.round.last_restart_ms = now;
+                self.round.preserve_sessions_next_restart = true;
                 engine.send_console_command(EXEC_APPEND, &format!("map_restart 0 {GS_WARMUP}"));
             }
             WarmupAction::RestartMatch => {
                 // `level.warmupTime += 10000`: retry if the restart does not happen.
                 self.round.warmup_time_ms = self.round.warmup_time_ms.saturating_add(10_000);
+                self.round.preserve_sessions_next_restart = true;
                 engine.send_console_command(EXEC_APPEND, "map_restart 0");
             }
         }

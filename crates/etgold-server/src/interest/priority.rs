@@ -640,6 +640,19 @@ fn evaluate_relevancy_and_priority(
                 }
             }
         }
+        // Symmetric guarantee: if a seated occupant is visible (e.g. an enemy in an open-top
+        // light car whose head/torso clears cover before the low hull does), their vehicle MUST
+        // also be replicated so riders never appear floating without a hull.
+        if entity.is_player
+            && let Some(seat) = etgold_net::decode_entity_vehicle_seat(&entity.state)
+            && let Some(veh_idx) = grid.entity_index(seat.vehicle_entity_num)
+            && entities
+                .get(veh_idx)
+                .is_some_and(|e| e.state.number == seat.vehicle_entity_num && e.is_vehicle)
+            && scratch.forced_marks.mark(veh_idx)
+        {
+            scratch.forced_exposed_indices.push(veh_idx);
+        }
 
         if scratch.relevant_marks.mark(idx) {
             scratch.relevant_nums.push(entity.state.number);
@@ -669,25 +682,54 @@ fn evaluate_relevancy_and_priority(
         }
     }
 
-    // Guarantee exposed occupants of any visible vehicle are included in `O(1)` per occupant.
-    for &occ_idx in &scratch.forced_exposed_indices {
-        if scratch.relevant_marks.is_marked(occ_idx) {
-            continue;
-        }
-        let entity = &entities[occ_idx];
+    // Guarantee exposed occupants of any visible vehicle AND the parent vehicle of any visible
+    // seated occupant are included in the snapshot in `O(1)` per link (including bumping
+    // staggered priority accumulators so neither the hull nor its rider is dropped on first sight).
+    let mut forced_cursor = 0;
+    while forced_cursor < scratch.forced_exposed_indices.len() {
+        let forced_idx = scratch.forced_exposed_indices[forced_cursor];
+        forced_cursor += 1;
+        let entity = &entities[forced_idx];
         let num = entity.state.number;
         let origin = entity.world_origin();
         if !origin.is_finite() {
             continue;
         }
-        let is_enemy = observer.team.is_enemy_of(entity.team);
-        if is_enemy {
-            interest_state.occluded_los_cache.remove(&num);
-            if scratch.enemy_visible_marks.mark(occ_idx) {
-                scratch.all_visible_enemy_indices.push(occ_idx);
+        if entity.is_vehicle {
+            for &occ in &entity.vehicle_exposed_occupants {
+                if occ == observer.client_num {
+                    continue;
+                }
+                if let Some(occ_idx) = grid.entity_index(occ)
+                    && entities.get(occ_idx).is_some_and(|e| e.state.number == occ)
+                    && scratch.forced_marks.mark(occ_idx)
+                {
+                    scratch.forced_exposed_indices.push(occ_idx);
+                }
             }
         }
-        if scratch.relevant_marks.mark(occ_idx) {
+        let is_enemy = observer.team.is_enemy_of(entity.team);
+        if scratch.relevant_marks.is_marked(forced_idx) {
+            // Already relevant, but beyond `NEAR_ENTITY_DISTANCE` staggered priority throttling
+            // may have left it below `PRIORITY_SEND_THRESHOLD`; promote it so vehicle and rider
+            // arrive together.
+            let acc = interest_state
+                .priority_accumulator
+                .entry(num)
+                .or_insert(0.0);
+            if *acc < PRIORITY_SEND_THRESHOLD {
+                *acc = PRIORITY_SEND_THRESHOLD;
+                scratch.eligible.push((*acc, forced_idx, is_enemy));
+            }
+            continue;
+        }
+        if is_enemy {
+            interest_state.occluded_los_cache.remove(&num);
+            if scratch.enemy_visible_marks.mark(forced_idx) {
+                scratch.all_visible_enemy_indices.push(forced_idx);
+            }
+        }
+        if scratch.relevant_marks.mark(forced_idx) {
             scratch.relevant_nums.push(num);
         }
         let dist = observer.eye_origin.distance(origin);
@@ -697,7 +739,7 @@ fn evaluate_relevancy_and_priority(
             .entry(num)
             .or_insert(0.0);
         *acc = (*acc + inc).clamp(PRIORITY_SEND_THRESHOLD, MAX_ACCUMULATED_PRIORITY);
-        scratch.eligible.push((*acc, occ_idx, is_enemy));
+        scratch.eligible.push((*acc, forced_idx, is_enemy));
     }
 
     interest_state.priority_accumulator.retain(|&num, _| {

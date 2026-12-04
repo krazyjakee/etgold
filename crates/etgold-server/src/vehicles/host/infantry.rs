@@ -2,10 +2,11 @@ use std::sync::Arc;
 
 use etgold_net::{EF_VEHICLE_SEATED, MAX_PS_EVENTS, angle2short, buttons, short2angle};
 use etgold_physics::bg_classes;
+use etgold_physics::weapon::{ANIM_TOGGLEBIT, WEAP_RAISE};
 use etgold_physics::{
     Buttons, CollisionWorld, CollisionWorldPmoveAdapter, ENTITYNUM_NONE, EntityFlags, PmFlags,
-    PmType, PmoveInput, STAT_HEALTH, SeatRole, VehicleMoveInput, WButtons, WeaponState, pmove,
-    vehicle_seat_world_transform_with_spec, vmove_with_spec,
+    PmType, PmoveInput, STAT_HEALTH, SeatRole, VehicleMoveInput, WButtons, WeaponState,
+    owns_weapon, pmove, vehicle_seat_world_transform_with_spec, vmove_with_spec,
 };
 use glam::Vec3;
 
@@ -602,8 +603,13 @@ impl NativeVehicleGameHost {
                         engine.link_entity(self.vehicles[v_idx].to_linked_entity());
                         self.sync_vehicle_occupants(v_idx);
                     }
-
-                    if attack_down && role == Some(SeatRole::DriverGunner) {
+                    if self.check_vehicle_water_destruction(
+                        v_idx,
+                        server_time,
+                        engine.collision_world(),
+                    ) {
+                        engine.link_entity(self.vehicles[v_idx].to_linked_entity());
+                    } else if attack_down && role == Some(SeatRole::DriverGunner) {
                         let world = engine.collision_world();
                         self.fire_tank_cannon(v_idx, client_num, server_time, world);
                     } else if attack_down && role == Some(SeatRole::Driver) {
@@ -625,13 +631,39 @@ impl NativeVehicleGameHost {
                     self.sync_vehicle_occupants(v_idx);
                 }
                 Some(SeatRole::Passenger)
-                    if attack_down && seat_spec.is_some_and(|s| s.can_fire_personal_weapon) =>
+                    if seat_spec.is_some_and(|s| s.can_fire_personal_weapon) =>
                 {
-                    if let Some(pose) = vehicle_seat_world_transform_with_spec(
-                        &self.vehicles[v_idx].move_state,
-                        &spec,
-                        binding.seat_index,
-                    ) {
+                    let requested = sanitize_weapon(i32::from(cmd.weapon));
+                    let mut switched = false;
+                    if requested > 0
+                        && let Some(p) = self.players.get_mut(&client_num)
+                        && p.pm_ps.weapon != requested
+                        && owns_weapon(p.pm_ps.weapons, requested)
+                    {
+                        p.pm_ps.weapon = requested;
+                        p.pm_ps.next_weapon = requested;
+                        p.pm_ps.weaponstate = WeaponState::Ready as i32;
+                        p.pm_ps.weapon_time = 0;
+                        p.pm_ps.weapon_delay = 0;
+                        let toggle = (p.pm_ps.weap_anim & ANIM_TOGGLEBIT) ^ ANIM_TOGGLEBIT;
+                        p.pm_ps.weap_anim = WEAP_RAISE | toggle;
+                        p.next_personal_fire_ms = server_time.saturating_add(250);
+                        sync_pmove_weapon_state(&p.pm_ps, &mut p.wire_ps, p.health);
+                        switched = true;
+                    }
+                    if switched && let Some(p) = self.players.get(&client_num) {
+                        publish_player_info(engine, client_num, p);
+                    }
+                    if (cmd.wbuttons & buttons::WBUTTON_RELOAD) != 0 {
+                        self.reload_passenger_weapon(client_num, server_time);
+                    }
+                    if attack_down
+                        && let Some(pose) = vehicle_seat_world_transform_with_spec(
+                            &self.vehicles[v_idx].move_state,
+                            &spec,
+                            binding.seat_index,
+                        )
+                    {
                         let vehicle_ent = self.vehicles[v_idx].entity_num;
                         let world = engine.collision_world();
                         self.fire_passenger_weapon(

@@ -92,6 +92,12 @@ pub fn net_receive_system(
     }
     let now_secs = time.elapsed_secs_f64();
     let session = &mut *session;
+    // Re-sync data-driven vehicle definitions whenever the active VFS changes (e.g. local map
+    // scoping in `bsp_loader/pipeline.rs` or background pure VFS remounts in `sysinfo.rs`);
+    // `sync_from_cgame` short-circuits in O(1) when `(revision, vfs_ptr)` is unchanged.
+    if let Some(defs) = vehicle_defs.as_deref_mut() {
+        defs.sync_from_cgame(&mut session.cgame, session.vfs.as_deref());
+    }
     let mut dropped = session.link.drop_reason.take();
 
     if let Some(net) = session.net.as_mut() {

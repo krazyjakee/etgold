@@ -3,7 +3,7 @@ mod weapon_drops;
 
 use etgold_net::{PlayerVehicleSeat, encode_player_vehicle_seat};
 use etgold_physics::{
-    CollisionWorld, ENTITYNUM_WORLD, MASK_PLAYERSOLID, SeatRole, angle_vectors,
+    CollisionWorld, ENTITYNUM_WORLD, MASK_PLAYERSOLID, MASK_WATER, SeatRole, angle_vectors,
     find_clear_exit_origin_with_spec, vehicle_seat_world_transform_with_spec,
 };
 use glam::Vec3;
@@ -100,6 +100,8 @@ impl NativeVehicleGameHost {
                 player.wire_ps.origin = pose.origin;
                 player.wire_ps.velocity = velocity;
             }
+            player.pm_ps.bob_cycle = 0;
+            player.wire_ps.bob_cycle = 0;
             player.wire_ps.cur_weap_heat = top_mg_heat;
             encode_player_vehicle_seat(&mut player.wire_ps, Some(binding));
         }
@@ -208,10 +210,40 @@ impl NativeVehicleGameHost {
                 player.pm_ps.origin = pose.origin;
                 player.wire_ps.origin = pose.origin;
             }
+            player.pm_ps.bob_cycle = 0;
+            player.wire_ps.bob_cycle = 0;
             player.wire_ps.cur_weap_heat = top_mg_heat;
             encode_player_vehicle_seat(&mut player.wire_ps, Some(new_binding));
         }
         Some(target_seat)
+    }
+
+    /// Instantly destroys a vehicle that has entered water, slime, or lava.
+    pub(in crate::vehicles) fn check_vehicle_water_destruction(
+        &mut self,
+        v_idx: usize,
+        level_time: i32,
+        world: &dyn CollisionWorld,
+    ) -> bool {
+        let Some(v) = self.vehicles.get(v_idx) else {
+            return false;
+        };
+        if v.dormant || v.is_destroyed() {
+            return false;
+        }
+        let origin = v.move_state.origin;
+        let ent_num = v.entity_num;
+        let z_low = v.spec.hull_mins.z + 12.0;
+        let z_mid = (v.spec.hull_mins.z + v.spec.hull_maxs.z) * 0.5;
+        let in_water = [z_low, z_mid].into_iter().any(|dz| {
+            let probe = Vec3::new(origin.x, origin.y, origin.z + dz);
+            (world.point_contents_world_and_entities(probe, ent_num) & MASK_WATER) != 0
+        });
+        if !in_water {
+            return false;
+        }
+        let lethal = v.health.max(1);
+        self.damage_vehicle(ent_num, lethal, level_time, world)
     }
 
     pub fn damage_vehicle(

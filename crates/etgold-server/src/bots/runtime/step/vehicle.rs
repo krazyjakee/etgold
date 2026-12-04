@@ -1,5 +1,5 @@
 use etgold_net::{PlayerVehicleSeat, UserCmd, buttons};
-use etgold_physics::SeatRole;
+use etgold_physics::{CollisionWorld, MASK_SOLID, MASK_WATER, SeatRole};
 use glam::Vec3;
 
 use crate::bots::runtime::BotRuntime;
@@ -174,15 +174,34 @@ impl BotRuntime {
                     desired_aim,
                     fire_cannon,
                 );
-                if drive.replan_requested {
+                // Vehicles blow up instantly on entering water: probe the ground/bridge ahead in
+                // the commanded travel direction and brake/reverse + replan before plunging in.
+                let mut water_blocked = false;
+                if drive.cmd.forward_move != 0
+                    && let Some(steer_away) =
+                        water_ahead_for_vehicle(vehicle, ctx.world, drive.cmd.forward_move)
+                {
+                    water_blocked = true;
+                    if drive.cmd.forward_move > 0
+                        && water_ahead_for_vehicle(vehicle, ctx.world, -1).is_none()
+                    {
+                        drive.cmd.forward_move = -127;
+                        drive.cmd.right_move = steer_away;
+                    } else {
+                        drive.cmd.forward_move = 0;
+                        drive.cmd.up_move = -127;
+                    }
+                }
+                if drive.replan_requested || water_blocked {
                     // No progress toward the goal for a whole window (orbiting, a stale or
-                    // unreachable route): drop the path so the tactical pass plans a fresh one
-                    // from where the hull is now (#179).
+                    // unreachable route) or water hazard ahead: drop the path so the tactical pass
+                    // plans a fresh dry route from where the hull is now (#179).
                     tracing::debug!(
                         slot,
                         vehicle = vehicle.entity_num,
                         strikes = brain.vehicle_driver.no_progress_strikes(),
-                        "bot driver made no progress; replanning"
+                        water_blocked,
+                        "bot driver replanning vehicle route"
                     );
                     if let Some(agent) = self.manager.agent_mut(slot) {
                         agent.locomotion.clear_path();
@@ -286,5 +305,72 @@ impl BotRuntime {
                 }
             }
         }
+    }
+}
+
+/// Probes downward along the vehicle's intended travel direction (`forward_move > 0` forward,
+/// `< 0` reverse) to detect unbridged water before the hull drives into it.
+///
+/// Tracing with `MASK_SOLID | MASK_WATER` hits solid bridge decks above water first, so vehicles
+/// continue smoothly across bridges while braking before riverbanks. Returns `Some(right_move)`
+/// suggesting which way to steer away when water is detected, or `None` when clear.
+fn water_ahead_for_vehicle(
+    vehicle: &BotVehicleSnapshot,
+    world: &dyn CollisionWorld,
+    forward_move: i8,
+) -> Option<i8> {
+    let origin = vehicle.move_state.origin;
+    let yaw = vehicle.move_state.hull_angles.y.to_radians();
+    let (sy, cy) = yaw.sin_cos();
+    let sign = if forward_move >= 0 { 1.0 } else { -1.0 };
+    let fwd = Vec3::new(cy * sign, sy * sign, 0.0);
+    // Right vector in id Tech 3 Z-up (`+X` forward, `+Y` left -> right is `(sin, -cos)`).
+    let right = Vec3::new(sy, -cy, 0.0);
+    let half_len = ((vehicle.spec.hull_maxs.x - vehicle.spec.hull_mins.x) * 0.5).max(48.0);
+    let half_w = ((vehicle.spec.hull_maxs.y - vehicle.spec.hull_mins.y) * 0.5).max(24.0);
+
+    let probes = [
+        (half_len + 48.0, 0.0, 0i8),
+        (half_len + 120.0, 0.0, 0i8),
+        (half_len + 120.0, half_w * 0.75, -127i8),
+        (half_len + 120.0, -half_w * 0.75, 127i8),
+        (half_len + 210.0, 0.0, 0i8),
+    ];
+
+    let mut hit = false;
+    let mut steer: i32 = 0;
+    for (d_fwd, d_right, away_steer) in probes {
+        let xy = origin + fwd * d_fwd + right * d_right;
+        let start = Vec3::new(xy.x, xy.y, origin.z + 48.0);
+        let end = Vec3::new(xy.x, xy.y, origin.z - 192.0);
+        let tr = world.trace_world_and_entities(
+            start,
+            end,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            vehicle.entity_num,
+            MASK_SOLID | MASK_WATER,
+            false,
+        );
+        let water_hit = (tr.contents & MASK_WATER) != 0
+            || (tr.fraction < 1.0
+                && (world.point_contents_world_and_entities(
+                    tr.end_pos + Vec3::new(0.0, 0.0, 4.0),
+                    vehicle.entity_num,
+                ) & MASK_WATER)
+                    != 0);
+        if water_hit {
+            hit = true;
+            steer += i32::from(away_steer);
+        }
+    }
+    if hit {
+        Some(if steer == 0 {
+            127
+        } else {
+            steer.clamp(-127, 127) as i8
+        })
+    } else {
+        None
     }
 }
