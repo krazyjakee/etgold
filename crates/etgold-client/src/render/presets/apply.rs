@@ -35,6 +35,19 @@ const SUN_FIRST_CASCADE_FAR_BOUND: f32 = 384.0;
 /// Near bound (Quake units) of the first sun CSM cascade.
 const SUN_CASCADE_MIN_DISTANCE: f32 = 4.0;
 
+/// Residual omnidirectional `GlobalAmbientLight::brightness` (cd/m^2) on non-lightmapped `.egw`
+/// worlds when HDR Sky IBL (`EnvironmentMapLight`) already supplies directional sky-vs-ground
+/// diffuse irradiance and specular reflections. Keeping this as a low interior floor (~0.02–0.03
+/// linear) avoids double-counting outdoor ambient and prevents Bevy's `pbr_ambient` specular term
+/// (which ignores `specular_occlusion`) from washing out indoor metals and matte props at grazing
+/// angles.
+pub(crate) const EGW_IBL_AMBIENT_BRIGHTNESS: f32 = 75.0;
+
+/// Fallback `GlobalAmbientLight::brightness` (cd/m^2) on non-lightmapped `.egw` worlds when Sky
+/// IBL is off (`Classic` preset or `r_expIbl 0`): provides grounded shadow fill (~0.12–0.15
+/// linear) instead of stock BSP's `940.0` dynamic-entity fallback.
+pub(crate) const EGW_FLAT_AMBIENT_BRIGHTNESS: f32 = 240.0;
+
 /// Map sun [`CascadeShadowConfig`] for `profile` (cascade count and far bound), tuned for
 /// Quake-unit world scale. Cascades blend over [`CascadeShadowConfig::overlap_proportion`]; Bevy
 /// 0.20 has no fade-out past the last cascade, so the far bound stays a hard edge.
@@ -227,6 +240,8 @@ pub struct AppliedRenderSettings {
     sun_base_colors: HashMap<Entity, Color>,
     /// Whether the last applied profile was resolved for a large `.egw` world.
     large_world: Option<bool>,
+    /// Whether Sky IBL was active on the last pass (drives `.egw` `GlobalAmbientLight` floor).
+    ibl: Option<bool>,
 }
 
 /// Live-apply system synchronizing [`RenderSettings`] changes to cameras, shadows,
@@ -257,7 +272,7 @@ pub fn apply_render_settings_system(
     mut sun_lights: Query<(
         Entity,
         &mut DirectionalLight,
-        &MapSunLight,
+        Ref<MapSunLight>,
         Option<&mut CascadeShadowConfig>,
     )>,
     mut point_lights: Query<(&MapPointLight, &mut Visibility)>,
@@ -277,9 +292,9 @@ pub fn apply_render_settings_system(
         .as_deref()
         .map_or(0.0, NightLighting::effective_amount);
     let has_new_camera = cameras.iter().any(|(_, cam)| cam.is_added());
-    let has_new_sun = sun_lights
-        .iter()
-        .any(|(entity, ..)| !applied.sun_base_colors.contains_key(&entity));
+    let has_new_sun = sun_lights.iter().any(|(entity, _, meta, _)| {
+        meta.is_changed() || !applied.sun_base_colors.contains_key(&entity)
+    });
     let large_world_dirty = applied.large_world != Some(large_world);
     if !settings_changed
         && !large_world_dirty
@@ -334,6 +349,7 @@ pub fn apply_render_settings_system(
     let tonemap_dirty = applied.tonemap != eff_vl.tonemap;
     let ao_dirty = applied.lightmap_ao_bits != eff_vl.lightmap_ao.to_bits();
     let hybrid_sun_dirty = applied.hybrid_sun_bits != eff_vl.hybrid_sun.to_bits();
+    let ibl_dirty = applied.ibl != Some(eff_vl.ibl);
     // Physical night eye-adaptation factor derived from the loaded map's base sun illuminance:
     // daylight/snow maps (Fuel Dump 2156, Oasis 1954, Battery 1549) stay at 0.0; moonlit/stormy
     // night maps (Gold Rush 739 -> 0.39, Radar 233 -> 1.0) receive calibrated EV lift so dark
@@ -356,6 +372,7 @@ pub fn apply_render_settings_system(
     applied.night_factor_bits = night_factor.to_bits();
     applied.night_amount_bits = night_amount.to_bits();
     applied.large_world = Some(large_world);
+    applied.ibl = Some(eff_vl.ibl);
 
     for (cam_entity, cam_ref) in &cameras {
         let is_new = cam_ref.is_added();
@@ -413,15 +430,26 @@ pub fn apply_render_settings_system(
         let cascades_dirty = settings_changed || has_new_sun || large_world_dirty;
         let wanted_cascades = cascades_dirty.then(|| sun_cascade_config(&profile));
         for (sun_entity, mut dir_light, sun_meta, cascade_cfg) in &mut sun_lights {
-            let base_color = *applied
-                .sun_base_colors
-                .entry(sun_entity)
-                .or_insert(dir_light.color);
+            let base_color = if sun_meta.is_changed() {
+                applied.sun_base_colors.insert(sun_entity, dir_light.color);
+                dir_light.color
+            } else {
+                *applied
+                    .sun_base_colors
+                    .entry(sun_entity)
+                    .or_insert(dir_light.color)
+            };
             // Scale hybrid real-time sun automatically by the map's sun intensity so stormy night
             // maps (Radar) keep 100% rich night lightmaps while sunny maps (Fuel Dump, Oasis,
-            // Battery) get full crisp 2048px CSM shadows and PBR sunlight.
+            // Battery) get full crisp 2048px CSM shadows and PBR sunlight. Large `.egw` worlds have
+            // no baked BSP lightmaps — their `EgwSunLight` is already full real-time direct sun,
+            // so `hybrid_lux_boost` must never stack on top of it.
             let sun_ratio = ((sun_meta.base_illuminance - 300.0) / 1100.0).clamp(0.0, 1.0);
-            let hybrid_eff = eff_vl.hybrid_sun * sun_ratio;
+            let hybrid_eff = if large_world {
+                0.0
+            } else {
+                eff_vl.hybrid_sun * sun_ratio
+            };
             let hybrid_on = hybrid_eff > 0.005 && profile.directional_shadows;
             let hybrid_lux_boost = if hybrid_on {
                 1.0 + hybrid_eff * 2.1
@@ -452,13 +480,25 @@ pub fn apply_render_settings_system(
         }
     }
 
-    if !settings_changed {
-        return;
+    if settings_changed || large_world_dirty || ibl_dirty {
+        let target_ambient = if large_world {
+            if eff_vl.ibl {
+                EGW_IBL_AMBIENT_BRIGHTNESS
+            } else {
+                EGW_FLAT_AMBIENT_BRIGHTNESS
+            }
+        } else {
+            profile.ambient_brightness
+        };
+        if (ambient.brightness - target_ambient).abs() > 1e-3 || ambient.affects_lightmapped_meshes
+        {
+            ambient.brightness = target_ambient;
+            ambient.affects_lightmapped_meshes = false;
+        }
     }
 
-    if ambient.brightness != profile.ambient_brightness || ambient.affects_lightmapped_meshes {
-        ambient.brightness = profile.ambient_brightness;
-        ambient.affects_lightmapped_meshes = false;
+    if !settings_changed {
+        return;
     }
 
     if shadow_map.size != profile.shadow_map_size {

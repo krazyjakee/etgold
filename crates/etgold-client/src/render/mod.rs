@@ -375,6 +375,10 @@ impl Plugin for EtRenderPlugin {
                         .before(visual_lab::apply_visual_lab_camera_system)
                         .before(visual_lab::update_tinted_glass_shadows_system)
                         .before(visual_lab::update_visual_lab_diagnostics_system),
+                    egw_world::update_egw_sky_ceiling_system
+                        .after(handle_load_map_requests_system)
+                        .after(freecam_movement_system)
+                        .before(visual_lab::refresh_visual_lab_map_assets_system),
                     visual_lab::refresh_visual_lab_map_assets_system
                         .after(handle_load_map_requests_system)
                         .after(fog::refresh_map_fog_system)

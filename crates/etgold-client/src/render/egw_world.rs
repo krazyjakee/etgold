@@ -51,7 +51,10 @@ pub use lod::{
 pub use prefabs::{glb_scene_parts, glb_standard_material, read_glb_scene};
 pub use probes::{EgwProbeGridState, EgwProbeLit};
 pub use spawn::{EgwSpawnAssets, EgwSpawnCompanionState, spawn_egw_world_system};
-pub use streaming::{update_egw_world_instance_lod_system, update_egw_world_streaming_system};
+pub use streaming::{
+    update_egw_sky_ceiling_system, update_egw_world_instance_lod_system,
+    update_egw_world_streaming_system,
+};
 pub use terrain_mesh::{
     build_impostor_quad_mesh, build_terrain_tile_mesh, build_terrain_tile_mesh_in_world,
     build_terrain_tile_mesh_with_cutout,

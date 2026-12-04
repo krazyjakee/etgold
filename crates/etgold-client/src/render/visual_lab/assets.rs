@@ -389,11 +389,12 @@ fn resolve_egw_sun_params(
         color[1] /= max_c;
         color[2] /= max_c;
     }
-    // `EgwSunLight::intensity = 1.0` produces 1_600 lux in `apply_egw_sun_light`, matching Q3's
-    // `REFERENCE_SUN_INTENSITY = 150.0` (1_650 lux in `sun_base_illuminance_from_intensity`).
+    // `.egw` daylight `intensity` (~2.0–2.5) carries full real-time sunlight with no baked
+    // lightmaps; map it into the Q3 `q3map_sun` daylight range (~150–190) so the HDR IBL solar
+    // disk matches stock sunlit maps instead of saturating the `16.0` HDR clamp.
     (
         true,
-        intensity * 150.0,
+        intensity * 75.0,
         Vec3::new(dir_et.x, dir_et.y, dir_et.z),
         dir_bevy,
         Vec3::from_array(color),

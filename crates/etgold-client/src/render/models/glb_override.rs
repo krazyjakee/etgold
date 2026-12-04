@@ -254,11 +254,26 @@ pub(crate) fn build_glb_standard_material(
         Some(Face::Back)
     };
 
+    // Attenuate dielectric reflectance on rough matte materials (canvas tarps, clay roofs, straw,
+    // weathered wood/plaster) so custom glTF props harmonize with terrain (`0.18`) and Q3 matte
+    // shaders (`0.20..0.28`) instead of carrying Bevy's default `0.50` milky grazing Fresnel wash,
+    // while smooth dielectrics and metals retain full specular response.
+    let reflectance = if mat.metallic_factor >= 0.5 {
+        0.50
+    } else if metallic_roughness_texture.is_some() {
+        0.30
+    } else {
+        let t = ((mat.roughness_factor - 0.45) / (0.90 - 0.45)).clamp(0.0, 1.0);
+        let smooth = t * t * (3.0 - 2.0 * t);
+        0.46 + (0.22 - 0.46) * smooth
+    };
+
     let std_mat = StandardMaterial {
         base_color: Color::linear_rgba(r, g, b, a),
         base_color_texture,
         metallic: mat.metallic_factor,
         perceptual_roughness: mat.roughness_factor,
+        reflectance,
         metallic_roughness_texture,
         normal_map_texture,
         occlusion_texture,

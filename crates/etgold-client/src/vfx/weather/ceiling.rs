@@ -105,6 +105,138 @@ impl SkyCeilingMap {
         }
     }
 
+    /// Computes a camera-local [`SkyCeilingMap`] over `[center_bevy_xz - half_extent,
+    /// center_bevy_xz + half_extent]` from an `.egw` world's solid collision brushes (building
+    /// roofs, walls, overhangs, bunkers, bridges).
+    ///
+    /// Leaves a 2-cell open-sky border around the perimeter so clamped GPU lookups outside the
+    /// local window resolve as open sky instead of smearing a boundary roof into the distance.
+    #[must_use]
+    pub fn from_egw_brushes_window(
+        brushes: &[etgold_bsp::EgwCollisionBrush],
+        center_bevy_xz: Vec2,
+        half_extent: f32,
+        cell_size: f32,
+    ) -> Self {
+        let cell_size = cell_size.max(4.0);
+        let half_extent = half_extent.max(cell_size * 8.0);
+        let side = (((half_extent * 2.0) / cell_size).round().max(16.0) as usize).min(512);
+        let snapped_cx = (center_bevy_xz.x / cell_size).round() * cell_size;
+        let snapped_cz = (center_bevy_xz.y / cell_size).round() * cell_size;
+        let half_w = (side as f32 * 0.5) * cell_size;
+        let origin_x = snapped_cx - half_w;
+        let origin_z = snapped_cz - half_w;
+        let max_x = origin_x + side as f32 * cell_size;
+        let max_z = origin_z + side as f32 * cell_size;
+
+        let mut heights = vec![f32::NEG_INFINITY; side * side];
+        let mut undersides = vec![f32::NEG_INFINITY; side * side];
+        let non_roof_mask = CONTENTS_NON_ROOF_VOLUME as u32;
+        let min_cell = 2usize;
+        let max_cell = side.saturating_sub(3);
+
+        for brush in brushes {
+            if (brush.contents & CONTENTS_SOLID) == 0 || (brush.contents & non_roof_mask) != 0 {
+                continue;
+            }
+            let [mx0, my0, mz0] = brush.mins;
+            let [mx1, my1, mz1] = brush.maxs;
+            if !mx0.is_finite()
+                || !my0.is_finite()
+                || !mz0.is_finite()
+                || !mx1.is_finite()
+                || !my1.is_finite()
+                || !mz1.is_finite()
+            {
+                continue;
+            }
+            let (et_x0, et_x1) = (mx0.min(mx1), mx0.max(mx1));
+            let (et_y0, et_y1) = (my0.min(my1), my0.max(my1));
+            let (et_z0, et_z1) = (mz0.min(mz1), mz0.max(mz1));
+            if (et_x1 - et_x0) < MIN_CEILING_FACE_SPAN && (et_y1 - et_y0) < MIN_CEILING_FACE_SPAN {
+                continue;
+            }
+            // Convert ET Z-up XY bounds to Bevy Y-up XZ (`bevy_x = et_x`, `bevy_z = -et_y`).
+            let b_min_x = et_x0;
+            let b_max_x = et_x1;
+            let b_min_z = -et_y1;
+            let b_max_z = -et_y0;
+            if b_max_x < origin_x || b_min_x > max_x || b_max_z < origin_z || b_min_z > max_z {
+                continue;
+            }
+            let gx0 = (((b_min_x - origin_x) / cell_size).floor() as isize)
+                .clamp(min_cell as isize, max_cell as isize) as usize;
+            let gx1 = (((b_max_x - origin_x) / cell_size).ceil() as isize)
+                .clamp(min_cell as isize, max_cell as isize) as usize;
+            let gz0 = (((b_min_z - origin_z) / cell_size).floor() as isize)
+                .clamp(min_cell as isize, max_cell as isize) as usize;
+            let gz1 = (((b_max_z - origin_z) / cell_size).ceil() as isize)
+                .clamp(min_cell as isize, max_cell as isize) as usize;
+
+            let axial = brush.planes.is_empty();
+            for gz in gz0..=gz1 {
+                let bevy_z = origin_z + (gz as f32 + 0.5) * cell_size;
+                if bevy_z < b_min_z || bevy_z > b_max_z {
+                    continue;
+                }
+                let et_y = -bevy_z;
+                let row = gz * side;
+                for gx in gx0..=gx1 {
+                    let et_x = origin_x + (gx as f32 + 0.5) * cell_size;
+                    if et_x < b_min_x || et_x > b_max_x {
+                        continue;
+                    }
+                    let (z_lo, z_hi) = if axial {
+                        (et_z0, et_z1)
+                    } else {
+                        let mut lo = et_z0;
+                        let mut hi = et_z1;
+                        let mut inside = true;
+                        for plane in &brush.planes {
+                            let [nx, ny, nz] = plane.normal;
+                            let rhs = plane.dist - (nx * et_x + ny * et_y);
+                            if nz.abs() < 1e-5 {
+                                if rhs < -0.05 {
+                                    inside = false;
+                                    break;
+                                }
+                            } else if nz > 0.0 {
+                                hi = hi.min(rhs / nz);
+                            } else {
+                                lo = lo.max(rhs / nz);
+                            }
+                            if hi < lo - 0.05 {
+                                inside = false;
+                                break;
+                            }
+                        }
+                        if !inside || hi < lo {
+                            continue;
+                        }
+                        (lo, hi)
+                    };
+                    let idx = row + gx;
+                    if z_hi > heights[idx] {
+                        heights[idx] = z_hi;
+                    }
+                    if z_hi - z_lo > 1.0 && z_lo > undersides[idx] {
+                        undersides[idx] = z_lo;
+                    }
+                }
+            }
+        }
+
+        Self {
+            origin_x,
+            origin_z,
+            cell_size,
+            width: side,
+            depth: side,
+            heights,
+            undersides,
+        }
+    }
+
     /// Computes a [`SkyCeilingMap`] from an IBSP v47 [`BspMap`] by rasterizing all opaque
     /// non-sky world surfaces into Bevy `(X, Z)` columns and recording the highest roof/ground
     /// elevation `Y` per cell.
