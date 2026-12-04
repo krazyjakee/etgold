@@ -715,10 +715,10 @@ fn update_overhead_sprites_system(
         .map(|(_, t)| *t);
     let (Some(session), Some(frame), Some(camera), true) = (session, frame, camera, active) else {
         for (_, (entity, _)) in state.spawned.drain() {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
         for entity in state.free.drain(..) {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
         if !active {
             state.clear_materials();
@@ -880,7 +880,7 @@ fn update_overhead_sprites_system(
                 vis.set_if_neq(Visibility::Hidden);
                 free.push(*entity);
             }
-            _ => commands.entity(*entity).despawn(),
+            _ => commands.entity(*entity).try_despawn(),
         }
         false
     });

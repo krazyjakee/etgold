@@ -393,7 +393,7 @@ pub fn spawn_player_character(
         } else {
             let Some(template) = cache.get_or_build_body_template(char_path, &character, undressed)
             else {
-                commands.entity(pivot).despawn();
+                commands.entity(pivot).try_despawn();
                 return false;
             };
             for (idx, template_mesh) in &template.surfaces {
@@ -438,7 +438,7 @@ pub fn spawn_player_character(
             )
         };
     if surfaces.is_empty() {
-        commands.entity(pivot).despawn();
+        commands.entity(pivot).try_despawn();
         return false;
     }
 

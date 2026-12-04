@@ -687,7 +687,7 @@ pub fn update_held_weapons_system(
             };
             if weapon_or_team_changed || held.custom_shader.as_deref() != want_shader {
                 for entity in held.holders.drain(..) {
-                    commands.entity(entity).despawn();
+                    commands.entity(entity).try_despawn();
                 }
                 held.flashes.clear();
                 held.socketed_grenades.clear();

@@ -238,7 +238,7 @@ pub(super) fn sync_scripted_dlights(
     pool.retain(|num, entity| {
         let keep = seen.contains(num);
         if !keep {
-            commands.entity(*entity).despawn();
+            commands.entity(*entity).try_despawn();
         }
         keep
     });

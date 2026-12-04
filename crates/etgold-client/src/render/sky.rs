@@ -325,7 +325,7 @@ pub fn spawn_map_sky_system(
     if !new_map {
         // A remap swapped a sky: replace the skies (map entities go with the map anyway).
         for entity in &existing {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
     }
 

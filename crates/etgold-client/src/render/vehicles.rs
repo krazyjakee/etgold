@@ -1447,7 +1447,7 @@ pub fn sync_vehicle_entities_system(
                 || (!rig.is_stock_md3 && stock_model.is_some())
         });
         if needs_respawn && let Some(old) = assets.spawned.remove(&net.entity_num) {
-            commands.entity(old.root).despawn();
+            commands.entity(old.root).try_despawn();
         }
 
         let body_mat = assets.body_material(net.team_num, net.destroyed);
@@ -1641,7 +1641,7 @@ pub fn sync_vehicle_entities_system(
     );
     for &id in &scratch.stale {
         if let Some(rig) = assets.spawned.remove(&id) {
-            commands.entity(rig.root).despawn();
+            commands.entity(rig.root).try_despawn();
         }
     }
     assets.motion.retain(|id, _| scratch.seen.contains(id));

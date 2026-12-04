@@ -672,7 +672,7 @@ pub fn spawn_misc_gamemodels_system(
     let allow_offline_preview = offline_preview.should_spawn();
     if !allow_offline_preview {
         for entity in &offline_preview.existing {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
     }
     let model_overrides = render_cvars.as_deref().is_none_or(|c| c.model_overrides);
@@ -692,7 +692,7 @@ pub fn spawn_misc_gamemodels_system(
     }
     if !bsp_changed && overrides_changed {
         for entity in &existing_gamemodels {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
     }
     *last_bsp = Some(ptr);

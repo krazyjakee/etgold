@@ -460,7 +460,9 @@ pub fn tick_underwater_bubbles_system(
             if let Some(clip) = clip
                 && !is_submerged(clip.point_contents(bevy_to_et_pos(tf.translation), 0))
             {
-                commands.entity(entity).despawn();
+                // `try_despawn`: `tick_ephemeral_vfx` runs in parallel in `Update` and may
+                // despawn the same bubble on the same frame when its lifetime expires.
+                commands.entity(entity).try_despawn();
             }
         }
     }

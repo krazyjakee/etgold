@@ -325,7 +325,7 @@ pub(crate) fn sync_multiview_cameras_system(
     );
     for pid in &scratch.stale {
         if let Some(t) = views.targets.remove(pid) {
-            commands.entity(t.camera).despawn();
+            commands.entity(t.camera).try_despawn();
             images.remove(&t.image);
         }
     }
@@ -523,6 +523,7 @@ impl Plugin for MultiviewPlugin {
                         .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
                     sync_secondary_view_sun_system
                         .after(sync_multiview_cameras_system)
+                        .after(crate::render::occlusion::unload_world_on_menu_return_system)
                         .before(TransformSystems::Propagate),
                 ),
             )

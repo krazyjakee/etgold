@@ -473,7 +473,7 @@ pub fn sync_live_entities_system(
                     | LiveVisual::Cabinet { .. }
             );
             if static_prop {
-                commands.entity(*entity).despawn();
+                commands.entity(*entity).try_despawn();
                 overrides_despawned = true;
                 false
             } else {
@@ -870,7 +870,7 @@ pub fn sync_live_entities_system(
                     );
                     scratch.rig_pool.push_pending_pool(old_entity, old_visual);
                 } else {
-                    commands.entity(old_entity).despawn();
+                    commands.entity(old_entity).try_despawn();
                 }
             }
         } else if let Some(grace) = scratch.rig_pool.take_grace(e.num) {
@@ -1064,7 +1064,7 @@ pub fn sync_live_entities_system(
                     .airstrike_flyouts
                     .push(AirstrikeFlyout { entity, flight });
             }
-            _ => commands.entity(entity).despawn(),
+            _ => commands.entity(entity).try_despawn(),
         }
     }
     scratch.expired_rigs.clear();
@@ -1295,14 +1295,14 @@ fn despawn_live_world(
     rig_pool: &mut CharacterRigPool,
 ) {
     for (_, (entity, _)) in world.spawned.drain() {
-        commands.entity(entity).despawn();
+        commands.entity(entity).try_despawn();
     }
     for entity in rig_pool.drain_all() {
         commands.entity(entity).try_despawn();
     }
     world.pvs_anchors.clear();
     for (_, entity) in world.dlights.drain() {
-        commands.entity(entity).despawn();
+        commands.entity(entity).try_despawn();
     }
     for (_, _, mut vis) in &mut brushes.placed {
         vis.set_if_neq(Visibility::Inherited);

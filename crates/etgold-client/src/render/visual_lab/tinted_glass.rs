@@ -605,13 +605,13 @@ pub fn update_tinted_glass_shadows_system(
     let active_cookies = if !want_active || specs.is_empty() {
         if current_count > 0 {
             for entity in &existing_cookies {
-                commands.entity(entity).despawn();
+                commands.entity(entity).try_despawn();
             }
         }
         0
     } else if current_count == 0 || proj_changed {
         for entity in &existing_cookies {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
         if let Some((merged_mesh, baked_count, merged_clusters)) = build_merged_cookie_mesh(specs) {
             let cookie_tex = cache
