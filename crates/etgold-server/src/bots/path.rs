@@ -926,7 +926,9 @@ fn find_path_with_options(
     let mut guard = 0usize;
     let max_steps = g_scores.len().saturating_add(1);
     loop {
-        let area_flags = nav.get_poly(cur).map_or(NAV_AREA_WALKABLE, |(_, p)| p.area_flags);
+        let area_flags = nav
+            .get_poly(cur)
+            .map_or(NAV_AREA_WALKABLE, |(_, p)| p.area_flags);
         if let Some(&entry) = came_from.get(&cur) {
             steps_rev.push(CorridorStep {
                 poly: cur,
@@ -1269,7 +1271,10 @@ fn segment_portal_crossing(
     portal_right: Vec3,
 ) -> Vec3 {
     let r = Vec2::new(seg_b.x - seg_a.x, seg_b.y - seg_a.y);
-    let s = Vec2::new(portal_right.x - portal_left.x, portal_right.y - portal_left.y);
+    let s = Vec2::new(
+        portal_right.x - portal_left.x,
+        portal_right.y - portal_left.y,
+    );
     let denom = r.x * s.y - r.y * s.x;
     if denom.abs() > 1e-5 {
         let qp = Vec2::new(portal_left.x - seg_a.x, portal_left.y - seg_a.y);

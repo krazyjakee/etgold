@@ -115,11 +115,41 @@ fn multi_tile_astar_and_funnel_string_pulling_hugs_corners() {
     // Tile 1 (tx=0, ty=1):
     //   P2: [128..256, 128..256] (north-east arm)
     let mut t0 = empty_tile(0, 0);
-    let p0 = push_quad_poly(&mut t0, 0, 0.0, 0.0, 128.0, 128.0, 0.0, NAV_AREA_WALKABLE, 48.0);
-    let p1 = push_quad_poly(&mut t0, 0, 128.0, 0.0, 256.0, 128.0, 0.0, NAV_AREA_WALKABLE, 48.0);
+    let p0 = push_quad_poly(
+        &mut t0,
+        0,
+        0.0,
+        0.0,
+        128.0,
+        128.0,
+        0.0,
+        NAV_AREA_WALKABLE,
+        48.0,
+    );
+    let p1 = push_quad_poly(
+        &mut t0,
+        0,
+        128.0,
+        0.0,
+        256.0,
+        128.0,
+        0.0,
+        NAV_AREA_WALKABLE,
+        48.0,
+    );
 
     let mut t1 = empty_tile(0, 1);
-    let p2 = push_quad_poly(&mut t1, 1, 128.0, 128.0, 256.0, 256.0, 0.0, NAV_AREA_WALKABLE, 48.0);
+    let p2 = push_quad_poly(
+        &mut t1,
+        1,
+        128.0,
+        128.0,
+        256.0,
+        256.0,
+        0.0,
+        NAV_AREA_WALKABLE,
+        48.0,
+    );
 
     install_tile_links(
         &mut t0,
@@ -194,8 +224,8 @@ fn multi_tile_astar_and_funnel_string_pulling_hugs_corners() {
         .windows(2)
         .map(|w| w[0].pos.distance(w[1].pos))
         .sum();
-    let centroid_len = start.distance(Vec3::new(192.0, 64.0, 0.0))
-        + Vec3::new(192.0, 64.0, 0.0).distance(goal);
+    let centroid_len =
+        start.distance(Vec3::new(192.0, 64.0, 0.0)) + Vec3::new(192.0, 64.0, 0.0).distance(goal);
     assert!(
         funnel_len + 40.0 < centroid_len,
         "funnel path ({funnel_len}) must be much tighter than centroid path ({centroid_len})"
@@ -311,9 +341,7 @@ fn offmesh_ladder_clearance_filter_disconnected_and_nan_safety() {
     assert_eq!(roof_path.corridor, vec![p_ground, p_roof]);
     assert!(
         roof_path.waypoints.iter().any(|w| {
-            w.offmesh_link == Some(0)
-                && !w.is_offmesh_exit
-                && (w.area_flags & NAV_AREA_LADDER) != 0
+            w.offmesh_link == Some(0) && !w.is_offmesh_exit && (w.area_flags & NAV_AREA_LADDER) != 0
         }),
         "ladder entry waypoint must be tagged"
     );
@@ -379,7 +407,17 @@ fn offmesh_ladder_clearance_filter_disconnected_and_nan_safety() {
 fn dynamic_nav_gates_bridges_barricades_and_disguised_covert_doors() {
     // 3-polygon straight bridge/doorway chain: P0 -> P1 (dynamic gate) -> P2.
     let mut t0 = empty_tile(0, 0);
-    let p0 = push_quad_poly(&mut t0, 0, 0.0, 0.0, 100.0, 100.0, 0.0, NAV_AREA_WALKABLE, 36.0);
+    let p0 = push_quad_poly(
+        &mut t0,
+        0,
+        0.0,
+        0.0,
+        100.0,
+        100.0,
+        0.0,
+        NAV_AREA_WALKABLE,
+        36.0,
+    );
     let p1 = push_quad_poly(
         &mut t0,
         0,
@@ -391,7 +429,17 @@ fn dynamic_nav_gates_bridges_barricades_and_disguised_covert_doors() {
         NAV_AREA_WALKABLE | NAV_AREA_DOORWAY,
         36.0,
     );
-    let p2 = push_quad_poly(&mut t0, 0, 200.0, 0.0, 300.0, 100.0, 0.0, NAV_AREA_WALKABLE, 36.0);
+    let p2 = push_quad_poly(
+        &mut t0,
+        0,
+        200.0,
+        0.0,
+        300.0,
+        100.0,
+        0.0,
+        NAV_AREA_WALKABLE,
+        36.0,
+    );
 
     install_tile_links(
         &mut t0,
