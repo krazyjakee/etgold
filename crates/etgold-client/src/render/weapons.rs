@@ -51,6 +51,41 @@ pub const fn weapon_draws_muzzle_flash_model(weapon: i32) -> bool {
     weapon != WP_FLAMETHROWER
 }
 
+/// Whether `now_ms` is inside the `[0, MUZZLE_FLASH_TIME_MS)` window after `fired_ms`
+/// (`cg.time - cent->firedTime < MUZZLE_FLASH_TIME`, guarding against backward clock jumps).
+#[must_use]
+pub const fn muzzle_flash_active(fired_ms: Option<i32>, now_ms: i32) -> bool {
+    match fired_ms {
+        Some(t) => {
+            let dt = now_ms.wrapping_sub(t);
+            dt >= 0 && dt < MUZZLE_FLASH_TIME_MS
+        }
+        None => false,
+    }
+}
+
+/// Deterministic per-frame muzzle flash roll in `[-10°, +10°]` (`angles[ROLL] = crandom() * 10`,
+/// `cg_weapons.c:2409`, `2926`).
+#[must_use]
+pub fn muzzle_flash_roll_deg(now_ms: i32, salt: i32) -> f32 {
+    let hash = now_ms
+        .wrapping_mul(7919)
+        .wrapping_add(salt.wrapping_mul(104_729));
+    (hash.rem_euclid(2001) as f32) / 100.0 - 10.0
+}
+
+/// Deterministic ET:Legacy muzzle flash dlight intensity flicker (`1.25 + (rand() & 31) / 128.0`,
+/// `cg_weapons.c:2639`).
+#[must_use]
+pub fn muzzle_flash_dlight_jitter(now_ms: i32, salt: i32) -> f32 {
+    let bits = (now_ms
+        .wrapping_mul(16_645)
+        .wrapping_add(salt.wrapping_mul(31_337))
+        .rotate_right(5))
+        & 31;
+    1.25 + (bits as f32) / 128.0
+}
+
 /// `bg_weapontable[].weapFile`: the `weapons/<name>.weap` stem for a `weapon_t`.
 #[must_use]
 pub const fn weap_file_name(weapon: i32) -> Option<&'static str> {

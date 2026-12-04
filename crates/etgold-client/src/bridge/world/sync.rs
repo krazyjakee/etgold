@@ -323,6 +323,8 @@ pub(super) struct FrameView<'a> {
     pub(super) mine_viewer: LandmineViewer,
     /// `cg_drawAirstrikePlanes`.
     pub(super) draw_airstrike_planes: bool,
+    /// `cg_muzzleFlash` (`0` off, `1` 1P+3P, `2` 3P only).
+    pub(super) muzzle_flash: i32,
     /// `cg.renderingThirdPerson`.
     pub(super) third_person: bool,
 }
@@ -524,6 +526,11 @@ pub fn sync_live_entities_system(
             .as_deref()
             .and_then(|c| c.0.get_i32("cg_drawAirstrikePlanes"))
             .is_none_or(|v| v != 0),
+        muzzle_flash: model_assets
+            .cvars
+            .as_deref()
+            .and_then(|c| c.0.get_i32("cg_muzzleFlash"))
+            .unwrap_or(1),
         third_person,
     };
     let dynamic_lights = model_assets

@@ -1699,10 +1699,62 @@ pub fn sync_vehicle_entities_system(
 
 /// `WP_PANZERFAUST`: muzzle-flash profile reused for the tank main cannon.
 const CANNON_FLASH_WEAPON: u16 = 5;
-/// `WP_MOBILE_MG42`: muzzle-flash profile reused for the tank top MG.
-const TOP_MG_FLASH_WEAPON: u16 = 46;
+/// `WP_MOBILE_MG42_SET`: muzzle-flash profile reused for the tank top MG.
+const TOP_MG_FLASH_WEAPON: u16 = 47;
+/// Stock tank cannon muzzle flash model (`pak0.pk3`).
+const TANK_CANNON_FLASH_MODEL: &str = "models/mapobjects/tanks_sd/churchhill_flash.mdc";
+/// Stock tank top-MG muzzle flash model (`pak0.pk3`).
+const TANK_MG_FLASH_MODEL: &str = "models/weapons2/machinegun/mg42_flash.mdc";
 /// Effect trace range (Quake units), the server's `VEHICLE_WEAPON_MAX_RANGE`.
 const VEHICLE_WEAPON_TRACE_RANGE: f32 = 24_000.0;
+
+/// Spawns a transient 30 ms (`MUZZLE_FLASH_TIME_MS`) stock 3D muzzle flash model at a vehicle
+/// muzzle (`muzzle_bevy`, pointing along `dir_bevy`), rolled `±10°` around forward (`+X`).
+#[allow(clippy::too_many_arguments)]
+fn spawn_vehicle_flash_model(
+    commands: &mut Commands,
+    weapons: &mut crate::render::weapons::WeaponAssetCache,
+    ctx: &mut crate::render::models::Q3ModelAssetCtx<'_>,
+    model_path: &str,
+    muzzle_bevy: Vec3,
+    dir_bevy: Vec3,
+    scale: f32,
+    roll_deg: f32,
+) {
+    let Some(parts) = weapons.static_parts(model_path, None, ctx) else {
+        return;
+    };
+    let forward = dir_bevy.normalize_or(Vec3::X);
+    let rot = Quat::from_rotation_arc(Vec3::X, forward) * Quat::from_rotation_x(roll_deg.to_radians());
+    let tf = Transform {
+        translation: muzzle_bevy,
+        rotation: rot,
+        scale: Vec3::splat(scale),
+    };
+    let duration_sec = (crate::render::weapons::MUZZLE_FLASH_TIME_MS as f32) / 1000.0;
+    let node = commands
+        .spawn((
+            Name::new("VehicleMuzzleFlash"),
+            tf,
+            Visibility::Inherited,
+            crate::vfx::particles::EphemeralVfx {
+                remaining_sec: duration_sec,
+            },
+        ))
+        .id();
+    for (mesh, material) in parts.iter() {
+        let child = material
+            .spawn_mesh(commands, mesh.clone(), Transform::IDENTITY, node)
+            .insert(NotShadowCaster)
+            .id();
+        crate::render::models::tag_model_deform_entity(
+            commands,
+            child,
+            mesh,
+            ctx.material_animations,
+        );
+    }
+}
 
 /// Per-vehicle state of the last snapshot handled by [`vehicle_weapon_fx_system`].
 #[derive(Debug, Clone, Copy, Default)]
@@ -1726,9 +1778,15 @@ pub struct VehicleFxScratch {
 /// MG42/Browning gunfire, overheat steam, destruction explosion) driven by server snapshots.
 /// Continuous engine, turret traverse, and suspension audio run per frame in
 /// [`crate::audio::vehicle_engine::update_vehicle_engine_audio`].
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub fn vehicle_weapon_fx_system(
+    mut commands: Commands,
     session: Option<Res<ClientGameSession>>,
+    cvars: Option<Res<crate::ui::CvarStore>>,
+    vfs: Option<Res<crate::render::bsp_loader::MapVfsResource>>,
+    mut weapons: Option<ResMut<crate::render::weapons::WeaponAssetCache>>,
+    mut material_cache: Option<ResMut<crate::render::material::ModelMaterialCache>>,
+    mut asset_params: crate::render::models::Q3ModelAssetParams,
     mut vfx: MessageWriter<crate::vfx::SpawnVfxEvent>,
     mut sound_writer: Option<ResMut<Messages<PlaySoundEvent>>>,
     mut scratch: Local<VehicleFxScratch>,
@@ -1756,6 +1814,17 @@ pub fn vehicle_weapon_fx_system(
 
     let clip = session.link.clipmap.as_deref();
     let seated = session.cgame.prediction.seated_vehicle();
+    let allow_vehicle_flash = cvars
+        .as_deref()
+        .and_then(|c| c.0.get_i32("cg_muzzleFlash"))
+        .unwrap_or(1)
+        != 0;
+    if let (Some(vfs), Some(weapons)) = (vfs.as_deref(), weapons.as_deref_mut()) {
+        weapons.sync_vfs(&vfs.vfs);
+    }
+    let mut flash_ctx = vfs
+        .as_deref()
+        .map(|v| asset_params.ctx(Some(v), material_cache.as_deref_mut()));
     // #88 / #123: lazily collect shot targets once per frame on the first vehicle shot and reuse
     // `scratch.shot_targets` across all cannon/top-MG shots this snapshot.
     let mut targets_ready = false;
@@ -1836,9 +1905,26 @@ pub fn vehicle_weapon_fx_system(
         {
             tracing::debug!(vehicle = net.entity_num, ?muzzle, "vehicle cannon fired");
             let muzzle_bevy = et_to_bevy_pos(muzzle);
+            let dir_bevy = et_to_bevy_pos(dir);
+            if allow_vehicle_flash
+                && let (Some(weapons), Some(ctx)) = (weapons.as_deref_mut(), flash_ctx.as_mut())
+            {
+                let roll =
+                    crate::render::weapons::muzzle_flash_roll_deg(snap.server_time, net.entity_num);
+                spawn_vehicle_flash_model(
+                    &mut commands,
+                    weapons,
+                    ctx,
+                    TANK_CANNON_FLASH_MODEL,
+                    muzzle_bevy,
+                    dir_bevy,
+                    1.8,
+                    roll,
+                );
+            }
             vfx.write(SpawnVfxEvent::MuzzleFlash {
                 pos: muzzle_bevy,
-                dir: et_to_bevy_pos(dir),
+                dir: dir_bevy,
                 weapon_id: CANNON_FLASH_WEAPON,
                 follow_local_muzzle: false,
             });
@@ -1857,9 +1943,28 @@ pub fn vehicle_weapon_fx_system(
         {
             let (impact, hit) = shot_impact(net.entity_num, muzzle, dir, &mut scratch.shot_targets);
             let muzzle_bevy = et_to_bevy_pos(muzzle);
+            let dir_bevy = et_to_bevy_pos(dir);
+            if allow_vehicle_flash
+                && let (Some(weapons), Some(ctx)) = (weapons.as_deref_mut(), flash_ctx.as_mut())
+            {
+                let roll = crate::render::weapons::muzzle_flash_roll_deg(
+                    snap.server_time,
+                    net.entity_num.wrapping_add(1),
+                );
+                spawn_vehicle_flash_model(
+                    &mut commands,
+                    weapons,
+                    ctx,
+                    TANK_MG_FLASH_MODEL,
+                    muzzle_bevy,
+                    dir_bevy,
+                    0.85,
+                    roll,
+                );
+            }
             vfx.write(SpawnVfxEvent::MuzzleFlash {
                 pos: muzzle_bevy,
-                dir: et_to_bevy_pos(dir),
+                dir: dir_bevy,
                 weapon_id: TOP_MG_FLASH_WEAPON,
                 follow_local_muzzle: false,
             });

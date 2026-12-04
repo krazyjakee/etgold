@@ -55,8 +55,10 @@ import bevy_pbr::prepass::io::{VertexOutput, FragmentOutput};
 import bevy_pbr::deferred::functions::deferred_output;
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::{
+    clustered_forward as clustering,
     forward_io::{VertexOutput, FragmentOutput},
-    mesh_view_bindings::lights,
+    mesh_view_bindings::{clustered_lights, lights},
+    mesh_view_types::POINT_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
     view_transformations::{ndc_to_uv, uv_to_ndc, position_ndc_to_world},
@@ -1066,6 +1068,51 @@ fn q3_sdr_grade(in_rgb: vec3<f32>, apply_exposure: bool) -> vec3<f32> {
 // `main_pass_post_lighting_processing`; grade the straight colour and re-premultiply. Exact for
 // opaque, alpha-tested and multiply surfaces; additive / alpha blends are graded per fragment
 // (the HDR post pass graded the blended framebuffer).
+// Evaluates clustered dynamic PointLights (muzzle flashes, explosions, flamethrowers, dynamite,
+// scripted `CS_DLIGHTS`) for Classic (`Q3_FLAG_ET_GAMMA_LIGHT`) baked-light world surfaces, where
+// full PBR lighting is bypassed to keep stock gamma-space `texture * lightmap` fidelity.
+@if(!PREPASS_PIPELINE)
+fn q3_classic_point_lights(
+    world_pos: vec4<f32>,
+    world_normal: vec3<f32>,
+    frag_xy: vec2<f32>,
+    is_orthographic: bool,
+) -> vec3<f32> {
+    let view_z = dot(vec4<f32>(
+        view.view_from_world[0].z,
+        view.view_from_world[1].z,
+        view.view_from_world[2].z,
+        view.view_from_world[3].z,
+    ), world_pos);
+    let cluster_index = clustering::view_fragment_cluster_index(frag_xy, view_z, is_orthographic);
+    let ranges = clustering::unpack_clusterable_object_index_ranges(cluster_index);
+    let n = q3_safe_normalize(world_normal, vec3<f32>(0.0, 1.0, 0.0));
+    var total = vec3<f32>(0.0);
+    for (
+        var i: u32 = ranges.first_point_light_index_offset;
+        i < ranges.first_spot_light_index_offset;
+        i = i + 1u
+    ) {
+        let light_id = clustering::get_clusterable_object_id(i);
+        let light = clustered_lights.data[light_id];
+        if (light.flags & POINT_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT) == 0u {
+            continue;
+        }
+        let to_light = light.position_radius.xyz - world_pos.xyz;
+        let dist_sq = dot(to_light, to_light);
+        let range_factor = dist_sq * light.color_inverse_square_range.w;
+        if range_factor >= 1.0 {
+            continue;
+        }
+        let smooth_falloff = saturate(1.0 - range_factor * range_factor);
+        let atten = (smooth_falloff * smooth_falloff) / max(dist_sq, 0.0001);
+        let l_dir = to_light * inverseSqrt(max(dist_sq, 1e-6));
+        let ndotl = max(dot(n, l_dir), 0.0);
+        total += light.color_inverse_square_range.rgb * (atten * ndotl / Q3_PI);
+    }
+    return total * view.exposure;
+}
+
 fn q3_apply_sdr_grading(color: vec4<f32>, straight_alpha: f32, material_flags: u32) -> vec4<f32> {
     let mode = material_flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
     let multiply = mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY;
@@ -3709,8 +3756,25 @@ fn fragment(
             lit_g = q3_post_blend_gamma(lit_g, layer_srcs);
         }
 }
+        var lit_lin = q3_srgb_decode(clamp(lit_g, vec3<f32>(0.0), vec3<f32>(1.0)));
+@if(!PREPASS_PIPELINE) {
+        let dlight_lin = q3_classic_point_lights(
+            in.world_position,
+            pbr_input.world_normal,
+            in.position.xy,
+            pbr_input.is_orthographic,
+        );
+        if any(dlight_lin > vec3<f32>(0.0)) {
+            let albedo_lin = select(
+                pbr_input.material.base_color.rgb,
+                q3_srgb_decode(albedo_g),
+                base_is_gamma,
+            );
+            lit_lin += albedo_lin * dlight_lin;
+        }
+}
         pbr_input.material.base_color = vec4<f32>(
-            q3_srgb_decode(clamp(lit_g, vec3<f32>(0.0), vec3<f32>(1.0))),
+            lit_lin,
             pbr_input.material.base_color.a,
         );
     } else if ((*q3).flags & Q3_FLAG_FULLBRIGHT) != 0u {
@@ -3949,7 +4013,9 @@ fn fragment(
 }
     } else {
         out.color = pbr_input.material.base_color;
-        if !et_gamma_light && ((*q3).flags & Q3_FLAG_BASE_OPAQUE_ALPHA) == 0u {
+        let alpha_mode = pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+        let is_multiply = alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MULTIPLY;
+        if !et_gamma_light && !is_multiply {
             out.color = vec4<f32>(
                 out.color.rgb + pbr_input.material.emissive.rgb,
                 out.color.a,

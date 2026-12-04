@@ -24,16 +24,6 @@ impl VfxEffectPresets {
         }
     }
 
-    /// Selects the soft or classic hard-edge muzzle flash preset according to `quality`.
-    #[must_use]
-    pub fn muzzle_flash_for(&self, quality: VfxQuality) -> Handle<EffectAsset> {
-        if quality.soft_particles_enabled() {
-            self.muzzle_flash.clone()
-        } else {
-            self.muzzle_flash_classic.clone()
-        }
-    }
-
     /// Selects the soft or classic hard-edge flamethrower preset according to `quality`.
     #[must_use]
     pub fn flamethrower_for(&self, quality: VfxQuality) -> Handle<EffectAsset> {
@@ -112,8 +102,6 @@ pub fn init_vfx_presets(
     let explosion_fireball = fx(&EXPLOSION_FIREBALL);
     let explosion_fireball_classic = fx(&EXPLOSION_FIREBALL_CLASSIC);
     let explosion_embers = fx(&EXPLOSION_EMBERS);
-    let muzzle_flash = fx(&MUZZLE_FLASH);
-    let muzzle_flash_classic = fx(&MUZZLE_FLASH_CLASSIC);
     let impact_sparks = fx(&IMPACT_SPARKS);
     let tool_sparks = fx(&TOOL_SPARKS);
     let blood_puff = fx(&BLOOD_PUFF);
@@ -194,8 +182,6 @@ pub fn init_vfx_presets(
         explosion_fireball,
         explosion_fireball_classic,
         explosion_embers,
-        muzzle_flash,
-        muzzle_flash_classic,
         impact_sparks,
         tool_sparks,
         blood_puff,
@@ -296,38 +282,6 @@ const EXPLOSION_EMBERS: FxSpec = FxSpec {
     along_velocity: true,
     sprite: Some(VfxSpriteKind::Spark),
     ..DEFAULT_SPEC
-};
-
-/// Crisp, short-lived weapon muzzle flash along the emitter's local `+Z` axis (local space so a
-/// followed first-person flash moves with the muzzle).
-const MUZZLE_FLASH: FxSpec = FxSpec {
-    name: "et_muzzle_flash",
-    capacity: 64,
-    burst: 18.0,
-    colors: &[
-        (0.0, [3.8, 2.9, 1.2, 1.0]),
-        (0.5, [2.2, 1.0, 0.25, 0.7]),
-        (1.0, [0.5, 0.18, 0.05, 0.0]),
-    ],
-    size: Size::Gradient(&[(0.0, [5.5, 5.5, 5.5]), (1.0, [1.2, 1.2, 1.2])]),
-    pos_radius: 1.5,
-    velocity: Velocity::Box(Vec3::new(-18.0, -18.0, 65.0), Vec3::new(18.0, 18.0, 140.0)),
-    lifetime: (0.04, 0.075),
-    additive: true,
-    local_space: true,
-    edge: Edge::Round,
-    ..DEFAULT_SPEC
-};
-
-const MUZZLE_FLASH_CLASSIC: FxSpec = FxSpec {
-    name: "et_muzzle_flash_classic",
-    colors: &[
-        (0.0, [3.8, 2.9, 1.2, 1.0]),
-        (0.5, [2.2, 1.0, 0.25, 0.85]),
-        (1.0, [0.5, 0.18, 0.05, 0.0]),
-    ],
-    edge: Edge::Hard,
-    ..MUZZLE_FLASH
 };
 
 /// Directional bullet-impact spark spray along the emitter's local `+Y` axis.

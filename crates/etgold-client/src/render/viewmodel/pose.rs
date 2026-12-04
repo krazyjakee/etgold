@@ -642,6 +642,87 @@ pub fn flash_scale(scale: Option<f32>) -> f32 {
     }
 }
 
+/// `CG_AddPlayerWeapon` (`cg_weapons.c:2576-2594`): when `cg_muzzleFlashOld != 0`, ignore `.weap`
+/// `flashScale` and draw unscaled classic 2.60b muzzle flashes (`1.0`).
+#[must_use]
+pub fn flash_scale_with_old(scale: Option<f32>, muzzle_flash_old: i32) -> f32 {
+    if muzzle_flash_old != 0 {
+        1.0
+    } else {
+        flash_scale(scale)
+    }
+}
+
+/// `CG_AddPlayerWeapon` (`cg_weapons.c:2447-2481`): ET:Legacy hardcoded forward `tag_flash`
+/// offsets correcting stock first-person weapon muzzle positions.
+#[must_use]
+pub(super) fn first_person_flash_offset(weapon: i32, fov_y_deg: f32, anim_index: usize) -> f32 {
+    match weapon {
+        WP_KAR98 => 8.0,
+        WP_K43 | WP_K43_SCOPE | WP_GARAND | WP_GARAND_SCOPE | WP_CARBINE => 14.0,
+        WP_FLAMETHROWER => {
+            let mut offset = (((fov_y_deg / 73.739_784) - 1.0) * -3.0) - 0.4;
+            if anim_index == weap_anim::RAISE {
+                offset -= 0.5;
+            }
+            offset
+        }
+        _ => 0.0,
+    }
+}
+
+/// Offsets a `TagPose` forward along its local `+X` axis (ET forward).
+#[must_use]
+pub(super) fn offset_tag_forward(tag: TagPose, forward_offset: f32) -> TagPose {
+    if forward_offset == 0.0 {
+        tag
+    } else {
+        TagPose {
+            origin: tag.origin + tag.axis.x_axis * forward_offset,
+            axis: tag.axis,
+        }
+    }
+}
+
+/// Blends the muzzle flash dynamic light (`R_SetupEntityLighting`, `tr_light.c:458-473`) into a
+/// viewmodel's directional lightgrid sample `(ambient, directed, light_dir)` so the gun barrel
+/// and hands illuminate warmly from the muzzle on each shot.
+#[must_use]
+pub(super) fn apply_viewmodel_muzzle_dlight_dir(
+    (amb, directed, dir): (Vec3, Vec3, Vec3),
+    flash_linear_rgb: Vec3,
+    intensity_jitter: f32,
+    muzzle_dir_bevy: Vec3,
+) -> (Vec3, Vec3, Vec3) {
+    let scale = (intensity_jitter / 1.35).clamp(0.5, 1.5);
+    let flash_amb = flash_linear_rgb * (0.24 * scale);
+    let flash_dir = flash_linear_rgb * (1.25 * scale);
+    let old_weight = directed.length();
+    let new_weight = flash_dir.length();
+    let combined_dir = (dir * old_weight + muzzle_dir_bevy * new_weight)
+        .try_normalize()
+        .unwrap_or(muzzle_dir_bevy);
+    (amb + flash_amb, directed + flash_dir, combined_dir)
+}
+
+/// Applies the muzzle flash dynamic light tint to a flat-lightgrid viewmodel fallback color
+/// (maps without a BSP lightgrid).
+#[must_use]
+pub(super) fn apply_viewmodel_muzzle_dlight_flat(
+    tint: Color,
+    flash_linear_rgb: Vec3,
+    intensity_jitter: f32,
+) -> Color {
+    let scale = (intensity_jitter / 1.35).clamp(0.5, 1.5) * 0.55;
+    let lin = tint.to_linear();
+    Color::LinearRgba(LinearRgba::new(
+        (lin.red + flash_linear_rgb.x * scale).min(2.5),
+        (lin.green + flash_linear_rgb.y * scale).min(2.5),
+        (lin.blue + flash_linear_rgb.z * scale).min(2.5),
+        lin.alpha,
+    ))
+}
+
 /// Inputs of the `CG_AddViewWeapon` / `CG_AddPlayerWeapon` early-outs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct ViewModelHideInput {

@@ -85,7 +85,6 @@ pub(super) fn spawn_hanabi_warmup_proxies(
         let fx = &presets.fx;
         handles.extend([
             presets.explosion_embers.clone(),
-            presets.muzzle_flash_for(quality),
             presets.impact_sparks.clone(),
             presets.tool_sparks.clone(),
             presets.blood_puff_for(quality),

@@ -10,8 +10,16 @@ use crate::vfx::particles::VfxQuality;
 /// Smooth exponential decay constant (`exp(-4.60517) ≈ 0.01` at `elapsed == duration`).
 const EXP_DECAY_LAMBDA: f32 = 4.605_170_2;
 
-/// Default muzzle flash dynamic light lifetime in seconds.
+/// Default muzzle flash dynamic light lifetime in seconds (`MUZZLE_FLASH_TIME` 30 ms hold +
+/// crisp 30 ms tail so 60 Hz frames always catch the full flash).
 pub const MUZZLE_FLASH_DECAY_SEC: f32 = 0.06;
+
+/// Peak-brightness plateau duration (seconds) matching ET:Legacy's `MUZZLE_FLASH_TIME = 30` ms.
+pub const MUZZLE_FLASH_HOLD_SEC: f32 = 0.03;
+
+/// ET:Legacy muzzle flash dynamic light radius (`trap_R_AddLightToScene(..., 320, ...)`,
+/// `cg_weapons.c:2639`).
+pub const MUZZLE_FLASH_DLIGHT_RANGE: f32 = 320.0;
 
 /// Default explosion dynamic light lifetime in seconds.
 pub const EXPLOSION_DECAY_SEC: f32 = 0.45;
@@ -138,6 +146,32 @@ impl ActiveCombatLight {
         }
         let t = (elapsed_sec / duration_sec).clamp(0.0, 1.0);
         initial_intensity * (-EXP_DECAY_LAMBDA * t).exp()
+    }
+
+    /// Computes the decayed intensity for `kind` at `elapsed_sec`.
+    ///
+    /// Muzzle flashes hold full peak brightness across ET:Legacy's `MUZZLE_FLASH_TIME`
+    /// ([`MUZZLE_FLASH_HOLD_SEC`] = 30 ms) and then snap off exponentially over the remaining tail,
+    /// matching `trap_R_AddLightToScene` while remaining visible at 60 Hz.
+    #[must_use]
+    pub fn evaluate_intensity_for_kind(
+        kind: CombatLightKind,
+        initial_intensity: f32,
+        elapsed_sec: f32,
+        duration_sec: f32,
+    ) -> f32 {
+        if duration_sec <= 0.0 || elapsed_sec >= duration_sec {
+            return 0.0;
+        }
+        if kind == CombatLightKind::MuzzleFlash && duration_sec > MUZZLE_FLASH_HOLD_SEC {
+            if elapsed_sec <= MUZZLE_FLASH_HOLD_SEC {
+                return initial_intensity;
+            }
+            let tail = duration_sec - MUZZLE_FLASH_HOLD_SEC;
+            let t = ((elapsed_sec - MUZZLE_FLASH_HOLD_SEC) / tail).clamp(0.0, 1.0);
+            return initial_intensity * (-EXP_DECAY_LAMBDA * t).exp();
+        }
+        Self::evaluate_intensity(initial_intensity, elapsed_sec, duration_sec)
     }
 
     /// Computes distance- and intensity-weighted eviction priority relative to `viewer_pos`.
@@ -343,7 +377,8 @@ impl CombatLightPool {
         while i < self.active.len() {
             let light = &mut self.active[i];
             light.elapsed_sec += dt;
-            light.current_intensity = ActiveCombatLight::evaluate_intensity(
+            light.current_intensity = ActiveCombatLight::evaluate_intensity_for_kind(
+                light.kind,
                 light.initial_intensity,
                 light.elapsed_sec,
                 light.duration_sec,
@@ -666,18 +701,28 @@ mod tests {
             Vec3::ZERO,
         );
 
-        // Step halfway through muzzle flash (0.03s): intensity decays monotonically.
-        let expired_early = pool.tick(0.03);
-        assert!(expired_early.is_empty());
+        // Step through muzzle flash hold window (0.03s = MUZZLE_FLASH_TIME): holds peak intensity.
+        let expired_hold = pool.tick(0.03);
+        assert!(expired_hold.is_empty());
         let muzzle = pool
             .active_lights()
             .iter()
             .find(|l| l.kind == CombatLightKind::MuzzleFlash)
             .expect("muzzle flash still active at 0.03s");
-        assert!(muzzle.current_intensity > 0.0 && muzzle.current_intensity < 20_000.0);
+        assert!((muzzle.current_intensity - 100_000.0).abs() < 1e-2);
+
+        // Step into tail decay (total 0.045s): intensity decays monotonically.
+        let expired_tail = pool.tick(0.015);
+        assert!(expired_tail.is_empty());
+        let muzzle = pool
+            .active_lights()
+            .iter()
+            .find(|l| l.kind == CombatLightKind::MuzzleFlash)
+            .expect("muzzle flash still active at 0.045s");
+        assert!(muzzle.current_intensity > 0.0 && muzzle.current_intensity < 50_000.0);
 
         // Step past muzzle flash (total 0.07s): muzzle flash expires while explosion remains.
-        let expired_mid = pool.tick(0.04);
+        let expired_mid = pool.tick(0.025);
         assert_eq!(expired_mid.len(), 1);
         assert_eq!(expired_mid[0].kind, CombatLightKind::MuzzleFlash);
         assert_eq!(pool.active_count(), 1);

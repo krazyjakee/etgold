@@ -800,8 +800,11 @@ pub fn register_settings_cvars(reg: &mut CvarRegistry) {
         ("cg_gunY", "0", CvarFlags::TEMP),
         ("cg_gunZ", "0", CvarFlags::TEMP),
         ("cg_drawAirstrikePlanes", "1", CvarFlags::ARCHIVE),
-        // `cg_drawGun` (ET:Legacy `cg_cvars.c`; read by `render::viewmodel`).
+        // `cg_drawGun` and muzzle-flash cvars (ET:Legacy `cg_cvars.c`).
         ("cg_drawGun", "1", CvarFlags::ARCHIVE),
+        ("cg_muzzleFlash", "1", CvarFlags::ARCHIVE),
+        ("cg_muzzleFlashDlight", "0", CvarFlags::ARCHIVE),
+        ("cg_muzzleFlashOld", "0", CvarFlags::ARCHIVE),
         ("cg_customCrosshair", "0", CvarFlags::ARCHIVE),
         ("cg_customCrosshairCrossWidth", "2.0", CvarFlags::ARCHIVE),
         ("cg_customCrosshairCrossGap", "4.0", CvarFlags::ARCHIVE),

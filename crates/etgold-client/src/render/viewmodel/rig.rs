@@ -449,6 +449,7 @@ impl ViewModelRig {
             })
             .or_else(|| cache.model(vfs, "models/multiplayer/mg42/v_mg42_flash.md3"))
             .or_else(|| cache.model(vfs, "models/weapons2/mp40/f_mp40.md3"));
+        let has_flash_model = flash_model.is_some();
         if let Some(flash_model) = flash_model {
             let parts = md3_parts_q3(&flash_model, 0, None, ctx);
             spawn_parts(commands, flash_node, parts, ctx, None);
@@ -472,6 +473,7 @@ impl ViewModelRig {
             gun_node,
             flash_tag,
             flash_node,
+            has_flash_model,
             akimbo: None,
             hands_tag_brass: [None, None],
             mounted_brass,
@@ -482,6 +484,7 @@ impl ViewModelRig {
             lit_materials,
             last_lightgrid: None,
             last_heat_q: None,
+            last_muzzle_dlight_q: None,
         })
     }
 
@@ -561,6 +564,7 @@ impl ViewModelRig {
         let flash_model = weapon_draws_muzzle_flash_model(weapon)
             .then(|| fp.flash_model.as_deref().and_then(|p| cache.model(vfs, p)))
             .flatten();
+        let has_flash_model = flash_model.is_some();
         if let Some(flash_model) = &flash_model {
             let parts = md3_parts_q3(flash_model, 0, None, ctx);
             spawn_parts(commands, flash_node, parts, ctx, None);
@@ -750,6 +754,7 @@ impl ViewModelRig {
             gun_node,
             flash_tag,
             flash_node,
+            has_flash_model,
             akimbo,
             hands_tag_brass,
             mounted_brass: None,
@@ -760,6 +765,7 @@ impl ViewModelRig {
             lit_materials,
             last_lightgrid: None,
             last_heat_q: None,
+            last_muzzle_dlight_q: None,
         })
     }
 }

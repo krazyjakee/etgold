@@ -14,7 +14,7 @@ use super::water::{WaterDrips, emit_water_splash, spawn_water_drips};
 use super::*;
 use crate::bridge::ClientGameSession;
 use crate::render::bsp_loader::LoadedMapAssets;
-use crate::render::coords::bevy_to_et_pos;
+use crate::render::coords::{bevy_to_et_normal, bevy_to_et_pos, et_to_bevy_pos};
 use crate::render::fog::MapCollision;
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::visual_lab::VisualLabConfig;
@@ -22,7 +22,7 @@ use crate::vfx::effects::tint_value;
 use crate::vfx::gore::GoreSettings;
 use crate::vfx::lights::{
     CombatLightKind, EXPLOSION_DECAY_SEC, FLAMETHROWER_DECAY_SEC, MUZZLE_FLASH_DECAY_SEC,
-    SpawnCombatLightEvent,
+    MUZZLE_FLASH_DLIGHT_RANGE, SpawnCombatLightEvent,
 };
 use crate::vfx::particle_lighting::{LitParticleEmitter, LitParticleKind, PARTICLE_LIGHT_PROP};
 use crate::vfx::smoke::{ActiveSmokePlume, smoke_pvs_cluster, spawn_smoke_plume_with};
@@ -277,9 +277,45 @@ pub fn handle_spawn_vfx_events(
                     .as_deref()
                     .and_then(|c| c.0.get_i32("cg_muzzleFlashDlight"))
                     .unwrap_or(0);
+                let (spawn_pos, spawn_dir) = live_muzzle
+                    .filter(|_| *follow_local_muzzle)
+                    .unwrap_or((*pos, *dir));
+                let forward = spawn_dir.normalize_or(Vec3::Z);
+                let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
+                let muzzle_et = bevy_to_et_pos(spawn_pos);
+                let underwater = clip.is_some_and(|c| {
+                    c.point_contents(muzzle_et, 0) & etgold_physics::contents::MASK_WATER != 0
+                });
+
+                // ET:Legacy barrel smoke puffs (`cg_weapons.c:2519-2553`): Sten / MP34, deployed
+                // mortar, and Panzerfaust / Bazooka emit light muzzle smoke even when flashless.
+                if !underwater
+                    && should_draw_muzzle_flash(cg_muzzle_flash, *follow_local_muzzle)
+                    && let Some((alpha, radius, duration_sec)) =
+                        barrel_smoke_puff_spec(*weapon_id, *follow_local_muzzle)
+                {
+                    spawn_sorted_smoke_burst(
+                        &mut commands,
+                        &mut rings.tinted,
+                        SortedSmokeEmitter::smoke_puff_burst(
+                            2,
+                            tint_value(Color::srgba(0.62, 0.62, 0.62, alpha)),
+                            radius,
+                            Vec3::new(0.0, 14.0, 0.0),
+                            duration_sec,
+                        ),
+                        Transform::from_translation(spawn_pos),
+                        depth_material.is_some(),
+                        duration_sec * 1.25 + 0.1,
+                        LitParticleKind::DustOrDebris,
+                    );
+                }
+
                 // `CG_AddPlayerWeapon` (`cg_weapons.c:2557-2642`): weapons without `flashModel`
-                // (silenced / flashless weapons) emit neither flash sprites nor dlights, and
-                // missing / zero `flashDlightColor` never falls back to bright orange.
+                // (silenced / flashless weapons) emit neither flash models nor dlights, and
+                // missing / zero `flashDlightColor` never falls back to bright orange. The flame
+                // itself is rendered by the authentic 3D `*_flash.mdc` model in `render::viewmodel`,
+                // `render::weapons::held`, `bridge::world::mounted`, and `render::vehicles`.
                 let (has_flash_model, raw_dlight_color) = if *weapon_id == 0 {
                     // Mounted stationary / tank MG42 (`cg_weapons.c:1407, 1460`).
                     (true, Some([1.0, 0.6, 0.23]))
@@ -301,33 +337,6 @@ pub fn handle_spawn_vfx_events(
                 if !has_flash_model {
                     continue;
                 }
-                let (spawn_pos, spawn_dir) = live_muzzle
-                    .filter(|_| *follow_local_muzzle)
-                    .unwrap_or((*pos, *dir));
-                let forward = spawn_dir.normalize_or(Vec3::Z);
-                if should_draw_muzzle_flash(cg_muzzle_flash, *follow_local_muzzle) {
-                    bursts.emit_with(
-                        &mut commands,
-                        BurstArchetype::MuzzleFlash,
-                        presets.muzzle_flash_for(*quality),
-                        18.0,
-                        64,
-                        muzzle_transform(spawn_pos, spawn_dir),
-                        None,
-                        Some(LocalMuzzleFollow {
-                            active: *follow_local_muzzle,
-                            remaining_sec: if *follow_local_muzzle { 0.15 } else { 0.0 },
-                        }),
-                    );
-                }
-                let underwater = collision
-                    .as_deref()
-                    .and_then(|c| c.clip.as_deref())
-                    .is_some_and(|clip| {
-                        clip.point_contents(bevy_to_et_pos(spawn_pos), 0)
-                            & etgold_physics::contents::MASK_WATER
-                            != 0
-                    });
                 if let Some(flash_color) = muzzle_flash_dlight_color(
                     has_flash_model,
                     raw_dlight_color,
@@ -335,11 +344,21 @@ pub fn handle_spawn_vfx_events(
                     (cg_muzzle_flash, cg_muzzle_flash_dlight),
                     underwater,
                 ) {
+                    let dlight_et = resolve_muzzle_dlight_origin_et(
+                        clip,
+                        muzzle_et,
+                        bevy_to_et_normal(forward),
+                    );
+                    let now_ms = (bursts.now_secs * 1000.0) as i32;
+                    let jitter = crate::render::weapons::muzzle_flash_dlight_jitter(
+                        now_ms,
+                        i32::from(*weapon_id),
+                    );
                     light_writer.write(SpawnCombatLightEvent {
-                        pos: spawn_pos + forward * 8.0,
+                        pos: et_to_bevy_pos(dlight_et),
                         color: flash_color,
-                        intensity: 45_000.0,
-                        range: 140.0,
+                        intensity: 120_000.0 * (jitter / 1.35),
+                        range: MUZZLE_FLASH_DLIGHT_RANGE,
                         duration_sec: MUZZLE_FLASH_DECAY_SEC,
                         kind: CombatLightKind::MuzzleFlash,
                     });

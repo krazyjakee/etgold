@@ -501,8 +501,6 @@ pub struct VfxEffectPresets {
     pub explosion_fireball: Handle<EffectAsset>,
     pub explosion_fireball_classic: Handle<EffectAsset>,
     pub explosion_embers: Handle<EffectAsset>,
-    pub muzzle_flash: Handle<EffectAsset>,
-    pub muzzle_flash_classic: Handle<EffectAsset>,
     pub impact_sparks: Handle<EffectAsset>,
     pub tool_sparks: Handle<EffectAsset>,
     pub blood_puff: Handle<EffectAsset>,
@@ -725,6 +723,62 @@ pub fn muzzle_flash_dlight_color(
         return None;
     }
     flash_dlight_color.and_then(sanitize_flash_dlight_rgb)
+}
+
+/// `CG_AddPlayerWeapon` (`cg_weapons.c:2617-2629`): resolves the world Z-up muzzle dlight origin.
+/// When `muzzle_et` pokes into solid geometry (`start_solid`), pulls back `42` units along
+/// `-forward_et`, traces forward to `muzzle_et` with `MASK_SHOT | MASK_WATER`, and backs off
+/// slightly from the hit plane so the dynamic light never spawns embedded inside a wall.
+#[must_use]
+pub fn resolve_muzzle_dlight_origin_et(
+    clip: Option<&etgold_physics::ClipMap>,
+    muzzle_et: glam::Vec3,
+    forward_et: glam::Vec3,
+) -> glam::Vec3 {
+    let Some(clip) = clip else {
+        return muzzle_et;
+    };
+    let mask = etgold_physics::MASK_SHOT | etgold_physics::MASK_WATER;
+    let check = clip.box_trace(muzzle_et, muzzle_et, glam::Vec3::ZERO, glam::Vec3::ZERO, 0, mask);
+    if !check.start_solid {
+        return muzzle_et;
+    }
+    let dir = forward_et.normalize_or_zero();
+    if dir == glam::Vec3::ZERO {
+        return muzzle_et;
+    }
+    let backed = muzzle_et - dir * 42.0;
+    let trace = clip.box_trace(backed, muzzle_et, glam::Vec3::ZERO, glam::Vec3::ZERO, 0, mask);
+    if trace.fraction < 1.0 {
+        let normal = trace.plane_normal.normalize_or_zero();
+        if normal != glam::Vec3::ZERO {
+            trace.end_pos + normal * 2.0
+        } else {
+            trace.end_pos - dir * 2.0
+        }
+    } else {
+        trace.end_pos
+    }
+}
+
+/// `CG_AddPlayerWeapon` (`cg_weapons.c:2519-2553`): `(alpha, radius, duration_sec)` of the
+/// barrel smoke puff emitted on firing for weapons that produce muzzle smoke (Sten / MP34,
+/// deployed Mortar, Panzerfaust / Bazooka).
+#[must_use]
+pub const fn barrel_smoke_puff_spec(weapon_id: u16, is_first_person: bool) -> Option<(f32, f32, f32)> {
+    match weapon_id {
+        // `WP_STEN` (10) / `WP_MP34` (54): `500 ms`, alpha `0.13` (1P) / `0.11` (3P), size `7` / `5`.
+        10 | 54 => Some(if is_first_person {
+            (0.13, 7.0, 0.5)
+        } else {
+            (0.11, 5.0, 0.5)
+        }),
+        // `WP_MORTAR_SET` (43) / `WP_MORTAR2_SET` (52): `700 ms`, alpha `0.12`, size `4`.
+        43 | 52 => Some((0.12, 4.0, 0.7)),
+        // `WP_PANZERFAUST` (5) / `WP_BAZOOKA` (53): `1000 ms`, alpha `0.25`, size `8`.
+        5 | 53 => Some((0.25, 8.0, 1.0)),
+        _ => None,
+    }
 }
 
 /// The local first-person viewmodel `tag_flash` `(position, direction)` this frame, if any.
