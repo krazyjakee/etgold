@@ -181,6 +181,11 @@ fn identity_step_creates_first_profile() {
     assert_eq!(cvars.get_str("cl_profile"), Some("Rambo"));
     assert_eq!(cvars.get_str("name"), Some("^4Blue^7Fox"));
     assert!(cvars.get_f32("m_pitch").unwrap() < 0.0);
+    // Modern controls by default: the new profile's config rebinds crouch / map over stock.
+    assert_eq!(identity.control_scheme, ControlScheme::Modern);
+    let cfg = fs::read_to_string(home.join("etmain/profiles/Rambo/etconfig.cfg")).unwrap();
+    assert!(cfg.contains("bind CTRL \"+movedown\""), "{cfg}");
+    assert!(cfg.contains("bind m \"+mapexpand\""), "{cfg}");
     let _ = fs::remove_dir_all(&home);
 }
 

@@ -166,16 +166,18 @@ fn import_follows_exec_includes_and_reports_unresolved_ones() {
 
 #[test]
 fn keybind_categories_cover_every_default_bind_and_fix_broken_targets() {
-    let table = KeyBindTable::default_et();
     let all_cmds: Vec<&str> = KEYBIND_CATEGORIES
         .iter()
         .flat_map(|(_, actions)| actions.iter().map(|(_, c)| *c))
         .collect();
-    for (_, command) in table.sorted_entries() {
-        assert!(
-            all_cmds.iter().any(|c| c.eq_ignore_ascii_case(command)),
-            "default bind {command:?} has no remap row"
-        );
+    for scheme in crate::input::ControlScheme::ALL {
+        let table = KeyBindTable::default_for(scheme);
+        for (_, command) in table.sorted_entries() {
+            assert!(
+                all_cmds.iter().any(|c| c.eq_ignore_ascii_case(command)),
+                "{scheme:?} default bind {command:?} has no remap row"
+            );
+        }
     }
     assert!(
         !all_cmds.iter().any(|c| c.eq_ignore_ascii_case("spawnmenu")),

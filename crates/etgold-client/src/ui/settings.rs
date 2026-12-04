@@ -16,8 +16,8 @@ use crate::hardware_profile::{
     apply_recommendation_to_render_settings,
 };
 use crate::input::{
-    BindKeyInput, ControllerRumbleQueue, GamepadTelemetry, InputKey, InputSettings, KeyBindTable,
-    PadKeyInput,
+    BindKeyInput, ControlScheme, ControllerRumbleQueue, GamepadTelemetry, InputKey, InputSettings,
+    KeyBindTable, PadKeyInput,
 };
 use crate::render::image_quality::{
     TEXTURE_VRAM_BUDGET_OPTIONS_MB, sanitize_texture_vram_budget_mb,

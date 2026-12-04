@@ -183,24 +183,27 @@ pub fn ensure_profile(game_dir: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Creates a profile from the first-launch wizard with its player name and mouse settings.
+/// Creates a profile from the first-launch wizard with its player name and mouse settings;
+/// `extra_config` (e.g. control-scheme `bind` lines) is appended to its `etconfig.cfg`.
 pub fn create_profile_with_settings(
     game_dir: &Path,
     raw_name: &str,
     player_name: &str,
     sensitivity: f32,
     invert_mouse: bool,
+    extra_config: &str,
 ) -> Result<String, ProfileError> {
     let name = match create_profile(game_dir, raw_name) {
         Ok(name) | Err(ProfileError::Exists(name)) => name,
         Err(err) => return Err(err),
     };
     let pitch = if invert_mouse { -0.022 } else { 0.022 };
-    let config = format!(
+    let mut config = format!(
         "{}seta name \"{}\"\nseta sensitivity \"{sensitivity}\"\nseta m_pitch \"{pitch}\"\n",
         crate::cmd::CONFIG_HEADER,
         player_name.replace('"', "'"),
     );
+    config.push_str(extra_config);
     crate::cmd::write_file_in(game_dir, &profile_rel_path(&name, CONFIG_NAME), &config)?;
     if read_default_profile(game_dir).is_none() {
         write_default_profile(game_dir, &name)?;
@@ -495,7 +498,7 @@ mod tests {
     fn wizard_profile_gets_name_and_mouse_settings() {
         let game = temp_game_dir("wizard");
         let name =
-            create_profile_with_settings(&game, "^2Sniper", "^2Sni^7per", 3.5, true).unwrap();
+            create_profile_with_settings(&game, "^2Sniper", "^2Sni^7per", 3.5, true, "").unwrap();
         assert_eq!(name, "Sniper");
         let cfg = std::fs::read_to_string(profile_dir(&game, &name).join(CONFIG_NAME)).unwrap();
         assert!(cfg.contains("seta name \"^2Sni^7per\""));

@@ -160,13 +160,20 @@ pub(super) fn render_controls_tab(
 
     ui.add_space(6.0);
 
-    let mut reset_defaults = false;
+    let mut reset_defaults = None;
     et_subwindow_with_header(
         ui,
         "KEYBIND REMAPPER",
         |ui| {
-            if et_button(ui, "RESET W:ET DEFAULTS", egui::vec2(142.0, 16.0)).clicked() {
-                reset_defaults = true;
+            // Right-to-left: the last preset is drawn leftmost.
+            for scheme in ControlScheme::ALL.into_iter().rev() {
+                let label = format!("RESET {}", scheme.label().to_ascii_uppercase());
+                if et_button(ui, &label, egui::vec2(104.0, 16.0))
+                    .on_hover_text(scheme.summary())
+                    .clicked()
+                {
+                    reset_defaults = Some(scheme);
+                }
             }
         },
         |ui| {
@@ -236,14 +243,14 @@ pub(super) fn render_controls_tab(
             }
         },
     );
-    if reset_defaults {
-        *binds = KeyBindTable::default_et();
+    if let Some(scheme) = reset_defaults {
+        *binds = KeyBindTable::default_for(scheme);
         draft.listening_for_command = None;
     }
 }
 
 /// Categorised bindable actions (`etmain/ui/options_controls_*.menu`); covers every command
-/// bound by [`KeyBindTable::default_et`].
+/// bound by [`KeyBindTable::default_for`] for either [`ControlScheme`].
 pub const KEYBIND_CATEGORIES: &[(&str, &[(&str, &str)])] = &[
     (
         "Move",
@@ -340,6 +347,7 @@ pub const KEYBIND_CATEGORIES: &[(&str, &[(&str, &str)])] = &[
             ("Take Screenshot", "autoScreenshot"),
             ("Record Replay", "autoRecord"),
             ("Enemy Spawntimer Reset", "timerReset"),
+            ("Spectator Multiview", "mvactivate"),
             ("Console", "toggleconsole"),
         ],
     ),

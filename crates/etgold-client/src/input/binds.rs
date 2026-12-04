@@ -463,6 +463,74 @@ fn cfg_bind_argument(cmd: &str) -> String {
     format!("\"{}\"", cmd.replace('"', "'"))
 }
 
+/// Keyboard layout preset, chosen in the first-run wizard or the Controls settings page.
+///
+/// Both presets share the stock W:ET layout; [`Self::bind_overrides`] lists the keys that differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ControlScheme {
+    /// Modern-shooter muscle memory: CTRL crouches, X goes prone, M holds the map.
+    #[default]
+    Modern,
+    /// The original W:ET `etmain/default.cfg` layout.
+    Classic,
+}
+
+impl ControlScheme {
+    /// Both presets, in display order.
+    pub const ALL: [Self; 2] = [Self::Modern, Self::Classic];
+
+    /// Display name.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Modern => "Modern",
+            Self::Classic => "Classic",
+        }
+    }
+
+    /// One-line summary of the keys this preset sets.
+    #[must_use]
+    pub const fn summary(self) -> &'static str {
+        match self {
+            Self::Modern => "CTRL / C crouch, X prone, M map, N multiview, Right CTRL top shots",
+            Self::Classic => "Original W:ET keys: C crouch, X prone, G map, CTRL top shots",
+        }
+    }
+
+    /// `(Quake key name, command)` binds this preset applies on top of the stock W:ET layout.
+    #[must_use]
+    pub const fn bind_overrides(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Modern => &[
+                ("CTRL", "+movedown"),
+                ("c", "+movedown"),
+                ("x", "+prone"),
+                ("m", "+mapexpand"),
+                ("g", "+mapexpand"),
+                // Displaced from CTRL / M by the binds above.
+                ("RIGHTCTRL", "+topshots"),
+                ("n", "mvactivate"),
+            ],
+            Self::Classic => &[
+                ("c", "+movedown"),
+                ("x", "+prone"),
+                ("g", "+mapexpand"),
+                ("CTRL", "+topshots"),
+                ("m", "mvactivate"),
+            ],
+        }
+    }
+
+    /// [`Self::bind_overrides`] as `bind` lines for a config file.
+    #[must_use]
+    pub fn bind_cfg_lines(self) -> String {
+        self.bind_overrides()
+            .iter()
+            .map(|(key, cmd)| format!("bind {key} {}\n", cfg_bind_argument(cmd)))
+            .collect()
+    }
+}
+
 /// Maps physical inputs ([`InputKey`]) to arbitrary Quake / W:ET command strings.
 #[derive(Resource, Debug, Clone)]
 pub struct KeyBindTable {
@@ -575,6 +643,34 @@ impl KeyBindTable {
         );
 
         table
+    }
+
+    /// [`Self::default_et`] with `scheme`'s keys applied.
+    #[must_use]
+    pub fn default_for(scheme: ControlScheme) -> Self {
+        let mut table = Self::default_et();
+        table.apply_control_scheme(scheme);
+        table
+    }
+
+    /// Rebinds the keys `scheme` sets, and drops other keys left bound to a command that only
+    /// the other preset uses (Modern's `n` multiview / Right CTRL top shots), so switching back
+    /// and forth never leaves stale duplicates.
+    pub fn apply_control_scheme(&mut self, scheme: ControlScheme) {
+        for other in ControlScheme::ALL.into_iter().filter(|s| *s != scheme) {
+            for (key, cmd) in other.bind_overrides() {
+                let ours = scheme
+                    .bind_overrides()
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case(key));
+                if !ours && self.get_by_name(key) == Some(cmd) {
+                    self.unbind_name(key);
+                }
+            }
+        }
+        for (key, cmd) in scheme.bind_overrides() {
+            self.bind_name(key, *cmd);
+        }
     }
 
     /// Removes all gamepad (`PAD0_*`) bindings while keeping keyboard & mouse bindings intact.
@@ -830,6 +926,39 @@ mod tests {
         assert!(found.contains(&"PAD0_LEFTTRIGGER".to_owned()));
         assert!(complete_key_name("mouse1").contains(&"MOUSE1".to_owned()));
         assert!(complete_key_name("mouse1").contains(&"MOUSE16".to_owned()));
+    }
+
+    #[test]
+    fn control_schemes_switch_cleanly() {
+        let modern = KeyBindTable::default_for(ControlScheme::Modern);
+        assert_eq!(modern.get_by_name("CTRL"), Some("+movedown"));
+        assert_eq!(modern.get_by_name("c"), Some("+movedown"));
+        assert_eq!(modern.get_by_name("x"), Some("+prone"));
+        assert_eq!(modern.get_by_name("m"), Some("+mapexpand"));
+        assert_eq!(modern.get_by_name("n"), Some("mvactivate"));
+        assert_eq!(modern.get_by_name("RIGHTCTRL"), Some("+topshots"));
+
+        let mut classic = modern.clone();
+        classic.apply_control_scheme(ControlScheme::Classic);
+        assert_eq!(classic.get_by_name("CTRL"), Some("+topshots"));
+        assert_eq!(classic.get_by_name("m"), Some("mvactivate"));
+        assert_eq!(classic.get_by_name("g"), Some("+mapexpand"));
+        assert_eq!(classic.get_by_name("n"), None);
+        assert_eq!(classic.get_by_name("RIGHTCTRL"), None);
+
+        classic.apply_control_scheme(ControlScheme::Modern);
+        assert_eq!(classic, modern);
+
+        // Every override round-trips through the `bind` lines written into a new profile.
+        let mut from_cfg = KeyBindTable::empty();
+        for line in ControlScheme::Modern.bind_cfg_lines().lines() {
+            let parts: Vec<_> = line.splitn(3, ' ').collect();
+            assert_eq!(parts[0], "bind");
+            assert!(from_cfg.bind_name(parts[1], parts[2].trim_matches('"')));
+        }
+        for (key, cmd) in ControlScheme::Modern.bind_overrides() {
+            assert_eq!(from_cfg.get_by_name(key), Some(*cmd), "{key}");
+        }
     }
 
     #[test]

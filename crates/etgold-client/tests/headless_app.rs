@@ -444,6 +444,7 @@ fn scenario_1_cold_launch_config_and_profile_lifecycle() {
                             player_name: "^2Alpha".to_owned(),
                             sensitivity: 3.25,
                             invert_mouse: true,
+                            control_scheme: Default::default(),
                         }),
                         ..Default::default()
                     };
@@ -1424,6 +1425,7 @@ fn release_onboarding_eula_download_verify_and_brand_polish_end_to_end() {
                     player_name: "^3Soldier^7One".to_owned(),
                     sensitivity: 3.0,
                     invert_mouse: false,
+                    control_scheme: Default::default(),
                 }),
                 ..Default::default()
             };
