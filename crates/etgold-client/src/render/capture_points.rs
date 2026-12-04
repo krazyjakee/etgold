@@ -34,13 +34,14 @@ use crate::render::models::{
 /// Original W:ET capture-and-hold flagpole model (`pak0.pk3`).
 pub const STOCK_FLAGPOLE_MODEL: &str = "models/multiplayer/flagpole/flagpole.md3";
 
-/// Stock `flagpole.md3` animation frame ranges (matching `CG_Trap` `multi_flagpoleAnims`).
-const AXIS_RISE_FIRST: usize = 1;
-const AXIS_RISE_LAST: usize = 15;
+/// Stock `flagpole.md3` waving-loop frame ranges (matching `CG_Trap` `multi_flagpoleAnims`).
+///
+/// The stock "rising" frames (`0..=15` Axis, `490..=505` Allies) are a one-second eased throw
+/// that starts underground with the cloth furled, so scrubbing them by capture progress looks
+/// stiff and steppy. Instead the unfurled waving loop is played continuously and the whole flag
+/// is hoisted along the pole by capture progress (see [`stock_flag_hoist_offset`]).
 const AXIS_WAVE_FIRST: usize = 20;
 const AXIS_WAVE_COUNT: usize = 211;
-const ALLIES_RISE_FIRST: usize = 491;
-const ALLIES_RISE_LAST: usize = 505;
 const ALLIES_WAVE_FIRST: usize = 255;
 const ALLIES_WAVE_COUNT: usize = 211;
 /// Stock `multi_flagpoleAnims` playback rate (15 fps).
@@ -49,8 +50,15 @@ const FLAG_WAVE_FPS: f32 = 15.0;
 const FLAG_BACKLERP_STEPS: f32 = 6.0;
 /// Capture percentage threshold below which the flagpole displays bare metal (no flag raised).
 const FLAG_VISIBLE_MIN_PCT: f32 = 0.5;
-/// Capture percentage threshold at or above which the flag plays its full waving loop at the top.
-const FLAG_FULL_PCT: f32 = 99.5;
+/// Distance (Quake units) the stock waving flag is lowered at `0%` progress. The raised cloth
+/// spans roughly `z = 93..141` in `flagpole.md3`, so this parks it just above the pole base.
+const STOCK_FLAG_HOIST_DROP: f32 = 88.0;
+/// Exponential follow rate (1/s) of the displayed flag height toward the predicted progress;
+/// absorbs snapshot corrections to the client-side extrapolation instead of snapping.
+const FLAG_DISPLAY_FOLLOW_RATE: f32 = 6.0;
+/// Maximum displayed hoist speed (percent of pole per second), so large corrections and
+/// team handovers glide rather than jump.
+const FLAG_DISPLAY_MAX_RATE_PCT: f32 = 70.0;
 
 /// Total fallback flagpole height in Quake units (~3.65 m, grounded at capture-point origin).
 pub const POLE_HEIGHT: f32 = 144.0;
@@ -120,66 +128,104 @@ pub const fn capture_point_banner_team(
     }
 }
 
-/// Resolves `(old_frame, frame, backlerp)` for the stock `flagpole.md3` model given the active
-/// banner team, capture progress (`0.0..=100.0`), elapsed clock `now_secs`, and per-flag phase.
-///
-/// - `progress_pct <= 0.5` or neutral team: idle bare-pole frame `(0, 0, 0.0)`.
-/// - `0.5 < progress_pct < 99.5`: smoothly interpolates across the stock rising frames
-///   (`1..=15` Axis, `491..=505` Allies) so the flag climbs and lowers directly with capture
-///   progress.
-/// - `progress_pct >= 99.5`: loops smoothly across the stock raised waving frames
-///   (`20..=230` Axis, `255..=465` Allies) at 15 fps.
+/// Resolves `(old_frame, frame, backlerp)` for the stock `flagpole.md3` waving cloth loop
+/// (`20..=230` Axis, `255..=465` Allies) at 15 fps given the elapsed clock `now_secs` and a
+/// per-flag phase. Neutral teams resolve to the idle bare-pole frame `(0, 0, 0.0)`.
 #[must_use]
-pub fn flagpole_frame_for_state(
-    team: CgTeam,
-    progress_pct: f32,
-    now_secs: f32,
-    phase: f32,
-) -> (usize, usize, f32) {
-    let pct = if progress_pct.is_finite() {
-        progress_pct.clamp(0.0, 100.0)
-    } else {
-        0.0
-    };
-    if pct <= FLAG_VISIBLE_MIN_PCT || !matches!(team, CgTeam::Axis | CgTeam::Allies) {
-        return (0, 0, 0.0);
-    }
-
-    let (rise_first, rise_last, wave_first, wave_count) = match team {
-        CgTeam::Axis => (
-            AXIS_RISE_FIRST,
-            AXIS_RISE_LAST,
-            AXIS_WAVE_FIRST,
-            AXIS_WAVE_COUNT,
-        ),
-        CgTeam::Allies => (
-            ALLIES_RISE_FIRST,
-            ALLIES_RISE_LAST,
-            ALLIES_WAVE_FIRST,
-            ALLIES_WAVE_COUNT,
-        ),
+pub fn flagpole_wave_frame(team: CgTeam, now_secs: f32, phase: f32) -> (usize, usize, f32) {
+    let (wave_first, wave_count) = match team {
+        CgTeam::Axis => (AXIS_WAVE_FIRST, AXIS_WAVE_COUNT),
+        CgTeam::Allies => (ALLIES_WAVE_FIRST, ALLIES_WAVE_COUNT),
         _ => return (0, 0, 0.0),
     };
+    let clock = if now_secs.is_finite() {
+        now_secs.max(0.0)
+    } else {
+        0.0
+    };
+    let t = (clock * FLAG_WAVE_FPS + phase * 17.0).rem_euclid(wave_count as f32);
+    let idx = (t.floor() as usize) % wave_count;
+    let next = (idx + 1) % wave_count;
+    let backlerp = (1.0 - t.fract()).clamp(0.0, 1.0);
+    (wave_first + idx, wave_first + next, backlerp)
+}
 
-    if pct >= FLAG_FULL_PCT {
-        let t = (now_secs.max(0.0) * FLAG_WAVE_FPS + phase * 17.0).rem_euclid(wave_count as f32);
-        let idx = (t.floor() as usize) % wave_count;
-        let next = (idx + 1) % wave_count;
-        let backlerp = (1.0 - t.fract()).clamp(0.0, 1.0);
-        return (wave_first + idx, wave_first + next, backlerp);
+/// Local Bevy `+Y` offset applied to the stock waving flag so it is hoisted linearly from the
+/// pole base (`0%`) to the masthead (`100%`) with capture progress.
+#[must_use]
+pub fn stock_flag_hoist_offset(progress_pct: f32) -> f32 {
+    let frac = if progress_pct.is_finite() {
+        (progress_pct / 100.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    -STOCK_FLAG_HOIST_DROP * (1.0 - frac)
+}
+
+/// Smoothed on-screen flag state (team + hoist percentage) for one capture point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlagDisplayState {
+    /// Team whose flag is currently on the pole (`Free` = bare pole / neutral banner).
+    pub team: CgTeam,
+    /// Displayed hoist percentage (`0.0..=100.0`).
+    pub pct: f32,
+}
+
+impl FlagDisplayState {
+    /// Starts the display directly at the target state (no animation on first sight).
+    #[must_use]
+    pub fn new(team: CgTeam, pct: f32) -> Self {
+        Self {
+            team,
+            pct: if pct.is_finite() {
+                pct.clamp(0.0, 100.0)
+            } else {
+                0.0
+            },
+        }
     }
 
-    let span = (rise_last - rise_first) as f32;
-    let pos = (pct / 100.0) * span;
-    let offset = (pos.floor() as usize).min(rise_last - rise_first);
-    let f0 = rise_first + offset;
-    let f1 = (f0 + 1).min(rise_last);
-    let backlerp = if f0 == f1 {
-        0.0
-    } else {
-        (1.0 - pos.fract()).clamp(0.0, 1.0)
-    };
-    (f0, f1, backlerp)
+    /// Whether a team flag is visibly hoisted.
+    #[must_use]
+    pub fn flag_visible(&self) -> bool {
+        matches!(self.team, CgTeam::Axis | CgTeam::Allies) && self.pct > FLAG_VISIBLE_MIN_PCT
+    }
+
+    /// Advances the displayed flag toward `(target_team, target_pct)` over `dt` seconds.
+    ///
+    /// Height follows the target with a critically-damped-style exponential ease capped at
+    /// [`FLAG_DISPLAY_MAX_RATE_PCT`]. When the banner team changes while a flag is still up, the
+    /// old flag is lowered to the base first and only then swapped for the new team's flag.
+    pub fn step(&mut self, target_team: CgTeam, target_pct: f32, dt: f32) {
+        let target_pct = if target_pct.is_finite() {
+            target_pct.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        if !self.pct.is_finite() {
+            self.pct = 0.0;
+        }
+        if self.team != target_team && self.pct <= FLAG_VISIBLE_MIN_PCT {
+            self.team = target_team;
+        }
+        let goal = if self.team == target_team {
+            target_pct
+        } else {
+            0.0
+        };
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        let ease = 1.0 - (-FLAG_DISPLAY_FOLLOW_RATE * dt).exp();
+        let max_step = FLAG_DISPLAY_MAX_RATE_PCT * dt;
+        let delta = ((goal - self.pct) * ease).clamp(-max_step, max_step);
+        self.pct = (self.pct + delta).clamp(0.0, 100.0);
+        // Snap the last sliver so the flag fully settles and handovers complete.
+        if (goal - self.pct).abs() < 0.05 {
+            self.pct = goal;
+        }
+        if self.team != target_team && self.pct <= FLAG_VISIBLE_MIN_PCT {
+            self.team = target_team;
+        }
+    }
 }
 
 /// Trace straight down in ET Z-up space to find the ground elevation near `(x, y, ref_z)`.
@@ -433,6 +479,7 @@ pub struct SpawnedCapturePoint {
     radius: f32,
     using_stock: bool,
     grounded: bool,
+    display: FlagDisplayState,
     visual: SpawnedFlagVisual,
 }
 
@@ -521,6 +568,7 @@ pub fn sync_capture_point_flags_system(
     });
 
     let now_secs = time.as_deref().map_or(0.0, Time::elapsed_secs_f64) as f32;
+    let dt = time.as_deref().map_or(0.0, Time::delta_secs);
 
     for pt in points {
         if !pt.origin.is_finite() {
@@ -532,6 +580,8 @@ pub fn sync_capture_point_flags_system(
         let phase = (pt.region_index as f32 * 1.37) + (pt.point_index as f32 * 0.83);
 
         if let Some(entry) = spawned.get_mut(&key) {
+            entry.display.step(banner_team, pct, dt);
+            let display = entry.display;
             match &mut entry.visual {
                 SpawnedFlagVisual::Stock {
                     axis_entity,
@@ -539,26 +589,26 @@ pub fn sync_capture_point_flags_system(
                     last_key,
                 } => {
                     if let Some(stock) = cache.stock.as_ref() {
-                        let show_axis = banner_team == CgTeam::Axis && pct > FLAG_VISIBLE_MIN_PCT;
-                        let show_allies =
-                            banner_team == CgTeam::Allies && pct > FLAG_VISIBLE_MIN_PCT;
-                        if let Some((ent, _, _)) = axis_entity
-                            && let Ok(mut vis) = visibilities.get_mut(*ent)
+                        let visible = display.flag_visible();
+                        let show_axis = visible && display.team == CgTeam::Axis;
+                        let show_allies = visible && display.team == CgTeam::Allies;
+                        let hoist_y = stock_flag_hoist_offset(display.pct);
+                        for (flag, show) in
+                            [(&*axis_entity, show_axis), (&*allies_entity, show_allies)]
                         {
-                            *vis = if show_axis {
-                                Visibility::Inherited
-                            } else {
-                                Visibility::Hidden
+                            let Some((ent, _, _)) = flag else {
+                                continue;
                             };
-                        }
-                        if let Some((ent, _, _)) = allies_entity
-                            && let Ok(mut vis) = visibilities.get_mut(*ent)
-                        {
-                            *vis = if show_allies {
-                                Visibility::Inherited
-                            } else {
-                                Visibility::Hidden
-                            };
+                            if let Ok(mut vis) = visibilities.get_mut(*ent) {
+                                vis.set_if_neq(if show {
+                                    Visibility::Inherited
+                                } else {
+                                    Visibility::Hidden
+                                });
+                            }
+                            if show && let Ok(mut tf) = transforms.get_mut(*ent) {
+                                tf.translation.y = hoist_y;
+                            }
                         }
 
                         let active_surf = if show_axis {
@@ -570,12 +620,12 @@ pub fn sync_capture_point_flags_system(
                         };
                         if let Some((surf_idx, mesh_handle)) = active_surf {
                             let (f0, f1, backlerp) =
-                                flagpole_frame_for_state(banner_team, pct, now_secs, phase);
+                                flagpole_wave_frame(display.team, now_secs, phase);
                             let q = (backlerp * FLAG_BACKLERP_STEPS).round() as u16;
                             let anim_key = if f0 == f1 || q == 0 {
-                                (banner_team, f1, f1, 0)
+                                (display.team, f1, f1, 0)
                             } else {
-                                (banner_team, f0, f1, q)
+                                (display.team, f0, f1, q)
                             };
                             if *last_key != Some(anim_key) {
                                 *last_key = Some(anim_key);
@@ -613,7 +663,7 @@ pub fn sync_capture_point_flags_system(
                     banner,
                     banner_team: prev_team,
                 } => {
-                    let banner_y = banner_height_for_progress(pct);
+                    let banner_y = banner_height_for_progress(display.pct);
                     let flutter_yaw = (now_secs * 2.4 + phase).sin() * 0.085;
                     if let Ok(mut tf) = transforms.get_mut(*banner) {
                         let half_len = BANNER_LENGTH * 0.5 + 2.2;
@@ -624,10 +674,10 @@ pub fn sync_capture_point_flags_system(
                         );
                         tf.rotation = Quat::from_rotation_y(flutter_yaw);
                     }
-                    if *prev_team != banner_team {
-                        *prev_team = banner_team;
+                    if *prev_team != display.team {
+                        *prev_team = display.team;
                         if let Ok(mut mat) = mat_handles.get_mut(*banner) {
-                            mat.0 = fallback.banner_material(banner_team);
+                            mat.0 = fallback.banner_material(display.team);
                         }
                     }
                 }
@@ -646,6 +696,7 @@ pub fn sync_capture_point_flags_system(
             },
         );
         let world_pos = capture_point_world_pos(grounded_origin_et);
+        let display = FlagDisplayState::new(banner_team, pct);
         let root = commands
             .spawn((
                 CapturePointFlagRoot {
@@ -664,9 +715,10 @@ pub fn sync_capture_point_flags_system(
                 pole_mat.spawn_mesh(&mut commands, pole_mesh.clone(), Transform::IDENTITY, root);
             }
 
-            let show_axis = banner_team == CgTeam::Axis && pct > FLAG_VISIBLE_MIN_PCT;
-            let show_allies = banner_team == CgTeam::Allies && pct > FLAG_VISIBLE_MIN_PCT;
-            let (_, init_frame, _) = flagpole_frame_for_state(banner_team, pct, now_secs, phase);
+            let show_axis = display.flag_visible() && display.team == CgTeam::Axis;
+            let show_allies = display.flag_visible() && display.team == CgTeam::Allies;
+            let (_, init_frame, _) = flagpole_wave_frame(display.team, now_secs, phase);
+            let hoist = Transform::from_xyz(0.0, stock_flag_hoist_offset(display.pct), 0.0);
 
             let axis_entity = stock.axis_flag.as_ref().and_then(|(surf_idx, mat)| {
                 let mesh = stock.build_flag_mesh(
@@ -681,7 +733,7 @@ pub fn sync_capture_point_flags_system(
                     &model_assets.materials,
                     &model_assets.q3_materials,
                 )?;
-                let mut ec = mat.spawn_mesh(&mut commands, mesh.clone(), Transform::IDENTITY, root);
+                let mut ec = mat.spawn_mesh(&mut commands, mesh.clone(), hoist, root);
                 ec.insert((
                     CapturePointBanner {
                         region_index: pt.region_index,
@@ -711,7 +763,7 @@ pub fn sync_capture_point_flags_system(
                     &model_assets.materials,
                     &model_assets.q3_materials,
                 )?;
-                let mut ec = mat.spawn_mesh(&mut commands, mesh.clone(), Transform::IDENTITY, root);
+                let mut ec = mat.spawn_mesh(&mut commands, mesh.clone(), hoist, root);
                 ec.insert((
                     CapturePointBanner {
                         region_index: pt.region_index,
@@ -735,7 +787,7 @@ pub fn sync_capture_point_flags_system(
             }
         } else {
             // Graceful procedural fallback when stock `pak0.pk3` is absent.
-            let banner_y = banner_height_for_progress(pct);
+            let banner_y = banner_height_for_progress(display.pct);
             commands.spawn((
                 Mesh3d(fallback.base_mesh.clone()),
                 MeshMaterial3d(fallback.pole_mat.clone()),
@@ -761,14 +813,14 @@ pub fn sync_capture_point_flags_system(
                         point_index: pt.point_index,
                     },
                     Mesh3d(fallback.banner_mesh.clone()),
-                    MeshMaterial3d(fallback.banner_material(banner_team)),
+                    MeshMaterial3d(fallback.banner_material(display.team)),
                     Transform::from_xyz(BANNER_LENGTH * 0.5 + 2.2, banner_y, 0.0),
                     ChildOf(root),
                 ))
                 .id();
             SpawnedFlagVisual::Fallback {
                 banner,
-                banner_team,
+                banner_team: display.team,
             }
         };
 
@@ -791,6 +843,7 @@ pub fn sync_capture_point_flags_system(
                 radius: pt.radius,
                 using_stock: has_stock,
                 grounded: has_clip,
+                display,
                 visual,
             },
         );
@@ -822,34 +875,57 @@ mod tests {
     }
 
     #[test]
-    fn stock_flagpole_frames_cover_idle_rising_and_waving_loops() {
-        assert_eq!(
-            flagpole_frame_for_state(CgTeam::Free, 0.0, 0.0, 0.0),
-            (0, 0, 0.0)
-        );
-        assert_eq!(
-            flagpole_frame_for_state(CgTeam::Axis, 0.0, 1.0, 0.0),
-            (0, 0, 0.0)
-        );
+    fn stock_flag_waves_continuously_and_hoists_linearly() {
+        assert_eq!(flagpole_wave_frame(CgTeam::Free, 0.0, 0.0), (0, 0, 0.0));
 
-        // Axis partial capture interpolates across rising frames 1..=15.
-        let (a0, a1, _) = flagpole_frame_for_state(CgTeam::Axis, 50.0, 0.0, 0.0);
-        assert!((AXIS_RISE_FIRST..=AXIS_RISE_LAST).contains(&a0));
-        assert!((AXIS_RISE_FIRST..=AXIS_RISE_LAST).contains(&a1));
-
-        // Allies partial capture interpolates across rising frames 491..=505.
-        let (l0, l1, _) = flagpole_frame_for_state(CgTeam::Allies, 50.0, 0.0, 0.0);
-        assert!((ALLIES_RISE_FIRST..=ALLIES_RISE_LAST).contains(&l0));
-        assert!((ALLIES_RISE_FIRST..=ALLIES_RISE_LAST).contains(&l1));
-
-        // Fully captured flags loop inside the waving ranges.
-        let (aw0, aw1, _) = flagpole_frame_for_state(CgTeam::Axis, 100.0, 3.25, 0.5);
+        let (aw0, aw1, _) = flagpole_wave_frame(CgTeam::Axis, 3.25, 0.5);
         assert!((AXIS_WAVE_FIRST..(AXIS_WAVE_FIRST + AXIS_WAVE_COUNT)).contains(&aw0));
         assert!((AXIS_WAVE_FIRST..(AXIS_WAVE_FIRST + AXIS_WAVE_COUNT)).contains(&aw1));
 
-        let (lw0, lw1, _) = flagpole_frame_for_state(CgTeam::Allies, 100.0, 3.25, 0.5);
+        let (lw0, lw1, _) = flagpole_wave_frame(CgTeam::Allies, 3.25, 0.5);
         assert!((ALLIES_WAVE_FIRST..(ALLIES_WAVE_FIRST + ALLIES_WAVE_COUNT)).contains(&lw0));
         assert!((ALLIES_WAVE_FIRST..(ALLIES_WAVE_FIRST + ALLIES_WAVE_COUNT)).contains(&lw1));
+
+        assert!(stock_flag_hoist_offset(100.0).abs() < 1e-4);
+        assert!((stock_flag_hoist_offset(0.0) + STOCK_FLAG_HOIST_DROP).abs() < 1e-4);
+        assert!((stock_flag_hoist_offset(50.0) + STOCK_FLAG_HOIST_DROP * 0.5).abs() < 1e-4);
+        assert!((stock_flag_hoist_offset(f32::NAN) + STOCK_FLAG_HOIST_DROP).abs() < 1e-4);
+    }
+
+    #[test]
+    fn flag_display_eases_toward_target_without_jumping() {
+        let mut d = FlagDisplayState::new(CgTeam::Axis, 40.0);
+        // A 30% snapshot correction is absorbed over several frames, never in one step.
+        d.step(CgTeam::Axis, 70.0, 1.0 / 60.0);
+        assert!(d.pct > 40.0 && d.pct < 42.0);
+        for _ in 0..240 {
+            d.step(CgTeam::Axis, 70.0, 1.0 / 60.0);
+        }
+        assert!((d.pct - 70.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn flag_display_lowers_old_team_before_raising_new_team() {
+        let mut d = FlagDisplayState::new(CgTeam::Allies, 100.0);
+        d.step(CgTeam::Axis, 20.0, 1.0 / 60.0);
+        assert_eq!(d.team, CgTeam::Allies);
+        assert!(d.pct < 100.0);
+        let mut saw_handover = false;
+        for _ in 0..600 {
+            let prev = d;
+            d.step(CgTeam::Axis, 20.0, 1.0 / 60.0);
+            if prev.team == CgTeam::Allies && d.team == CgTeam::Axis {
+                assert!(prev.pct <= 1.0);
+                saw_handover = true;
+            }
+        }
+        assert!(saw_handover);
+        assert_eq!(d.team, CgTeam::Axis);
+        assert!((d.pct - 20.0).abs() < 1e-3);
+
+        let mut bad = FlagDisplayState::new(CgTeam::Axis, 50.0);
+        bad.step(CgTeam::Axis, f32::NAN, f32::INFINITY);
+        assert!(bad.pct.is_finite());
     }
 
     #[test]
