@@ -420,7 +420,11 @@ impl NativeVehicleGameHost {
             None => return,
         }
         // `Weapon_Engineer`: the build sound plays as a player event at most every 4 s (its length).
-        let next = self.objective_host.construct_sound_ms.entry(client_num).or_insert(0);
+        let next = self
+            .objective_host
+            .construct_sound_ms
+            .entry(client_num)
+            .or_insert(0);
         if *next == 0 || now_ms > *next {
             *next = now_ms.saturating_add(CONSTRUCT_SOUND_MS);
             if let Some(p) = self.players.get_mut(&client_num) {

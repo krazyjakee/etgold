@@ -616,10 +616,7 @@ pub(super) fn render_player_stats_card(
                     row(
                         ui,
                         "K / D (K/D):",
-                        format!(
-                            "{kills} / {deaths} ({})",
-                            format_kd_ratio(kills, deaths)
-                        ),
+                        format!("{kills} / {deaths} ({})", format_kd_ratio(kills, deaths)),
                     );
                     if debrief_rating_enabled(state, db) {
                         let (rating, delta) = debrief_client_rating(state, db, p.client_num);

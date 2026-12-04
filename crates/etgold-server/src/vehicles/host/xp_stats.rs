@@ -534,9 +534,10 @@ impl NativeVehicleGameHost {
 
         if !is_bot {
             let clean = sanitize_xp_reason(reason);
-            self.xp_stats
-                .pending_commands
-                .push((client_num, format!("xpgain {skill} {points:.6} \"{clean}\"")));
+            self.xp_stats.pending_commands.push((
+                client_num,
+                format!("xpgain {skill} {points:.6} \"{clean}\""),
+            ));
             for (promoted_skill, level) in promotions {
                 let sname = SKILL_DISPLAY_NAMES
                     .get(promoted_skill)
@@ -619,7 +620,9 @@ impl NativeVehicleGameHost {
                 v.stats.team_damage_received = v.stats.team_damage_received.saturating_add(damage);
             }
         } else {
-            if attacker != victim && let Some(a) = self.players.get_mut(&attacker) {
+            if attacker != victim
+                && let Some(a) = self.players.get_mut(&attacker)
+            {
                 a.stats.damage_given = a.stats.damage_given.saturating_add(damage);
             }
             if let Some(v) = self.players.get_mut(&victim) {

@@ -729,12 +729,7 @@ impl NativeVehicleGameHost {
                 self.mines_spotted_popup(client, mine_team, origin, level_time);
                 self.ordnance
                     .notify(client, "cp \"Landmine revealed\"".to_owned());
-                self.add_skill_points(
-                    client,
-                    SK_MILITARY_INTELLIGENCE,
-                    2.0,
-                    "spotting a landmine",
-                );
+                self.add_skill_points(client, SK_MILITARY_INTELLIGENCE, 2.0, "spotting a landmine");
             }
         }
     }
