@@ -1522,7 +1522,7 @@ pos = [0, 0, 0]
                 assert!(sizing.async_compute_threads >= 2);
             }
             if cores >= 8 {
-                assert!(sizing.compute_threads + sizing.async_compute_threads + 1 <= cores);
+                assert!(sizing.compute_threads + sizing.async_compute_threads < cores);
             }
             let opts = build_task_pool_options(cores);
             assert_eq!(opts.io.min_threads, expected_io);
