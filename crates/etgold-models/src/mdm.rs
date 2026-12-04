@@ -1151,10 +1151,8 @@ mod tests {
             Quat::from_rotation_x(-0.6),
             Vec3::new(-3.0, 12.0, 8.0),
         );
-        let m2 = Mat4::from_rotation_translation(
-            Quat::from_rotation_y(0.45),
-            Vec3::new(2.0, 5.0, -6.0),
-        );
+        let m2 =
+            Mat4::from_rotation_translation(Quat::from_rotation_y(0.45), Vec3::new(2.0, 5.0, -6.0));
         let pose = SkeletonPose {
             bone_matrices: vec![m0, m1, m2],
         };
@@ -1210,8 +1208,7 @@ mod tests {
 
         let mut cpu_pos = Vec::new();
         let mut cpu_nrm = Vec::new();
-        skin_surface_into(&surface, &pose, None, &mut cpu_pos, &mut cpu_nrm)
-            .expect("cpu skinning");
+        skin_surface_into(&surface, &pose, None, &mut cpu_pos, &mut cpu_nrm).expect("cpu skinning");
 
         assert!(surface_supports_gpu_skinning(&surface, MDM_MAX_GPU_BONES));
         assert!(!surface_supports_gpu_skinning(&surface, 2));

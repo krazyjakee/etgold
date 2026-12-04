@@ -208,7 +208,10 @@ impl EventContext<'_> {
         }
         (i32::from(MAX_CLIENTS)..i32::from(MAX_CLIENTS_NATIVE)).contains(&entity_num)
             && (self.players.contains_key(&entity_num)
-                || match self.entities.binary_search_by_key(&entity_num, |e| e.number) {
+                || match self
+                    .entities
+                    .binary_search_by_key(&entity_num, |e| e.number)
+                {
                     Ok(idx) => self.entities[idx].e_type == ET_PLAYER,
                     Err(_) => self
                         .entities

@@ -378,9 +378,8 @@ fn compute_bone_local_tangents(
         let b0 = usize::from(skin.bone_indices[0]).min(last_bone);
         let rows = &pose0_bevy[b0];
         // Orthogonal inverse `R^T * t0 = t0.x * r0 + t0.y * r1 + t0.z * r2`.
-        let t_local = rows[0].truncate() * t0[0]
-            + rows[1].truncate() * t0[1]
-            + rows[2].truncate() * t0[2];
+        let t_local =
+            rows[0].truncate() * t0[0] + rows[1].truncate() * t0[1] + rows[2].truncate() * t0[2];
         let unit = t_local.normalize_or(Vec3::X);
         local_tangents.push([unit.x, unit.y, unit.z, t0[3]]);
     }

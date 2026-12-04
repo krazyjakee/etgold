@@ -24,9 +24,7 @@ use etgold_vfs::Vfs;
 use tracing::{debug, warn};
 
 use super::material::LightgridVariantKey;
-use super::models::{
-    evaluated_cpu_skinned_mesh_to_bevy_mesh, evaluated_static_mesh_to_bevy_mesh,
-};
+use super::models::{evaluated_cpu_skinned_mesh_to_bevy_mesh, evaluated_static_mesh_to_bevy_mesh};
 use super::ragdoll::RagdollSlot;
 
 mod animate;
