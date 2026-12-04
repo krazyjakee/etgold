@@ -837,6 +837,7 @@ impl InterestResult {
             old_snap,
             max_entities,
             self.estimated_bytes_used,
+            Vec::new(),
         );
         assembled.relevant_entity_nums = self.relevant_entity_nums.clone();
         if let Some(state) = interest_state {
@@ -861,6 +862,7 @@ impl InterestResult {
 /// Merge fresh `updated_entities` (sorted ascending by `number`) with carried-forward `old_snap`
 /// entities that remain in `relevant_entity_nums` (sorted ascending), capping at `max_entities`
 /// while prioritizing fresh updates over carried-forward slots.
+#[allow(clippy::too_many_arguments)]
 fn merge_carry_forward_entities(
     updated_entities: &[EntityState],
     relevant_entity_nums: &[i32],
@@ -869,12 +871,14 @@ fn merge_carry_forward_entities(
     old_snap: Option<&Snapshot>,
     max_entities: usize,
     wire_bytes_used: usize,
+    mut entities: Vec<EntityState>,
 ) -> AssembledSnapshotEntities {
+    entities.clear();
     let fresh_limit = updated_entities.len().min(max_entities);
     let carry_budget = max_entities.saturating_sub(fresh_limit);
 
     let Some(old) = old_snap else {
-        let entities = updated_entities[..fresh_limit].to_vec();
+        entities.extend_from_slice(&updated_entities[..fresh_limit]);
         let mut visible_enemies = Vec::with_capacity(emitted_enemies.len());
         for &enemy_num in emitted_enemies {
             if entities
@@ -913,7 +917,9 @@ fn merge_carry_forward_entities(
     let cap = fresh_slice
         .len()
         .saturating_add(carry_budget.min(old_ents.len()));
-    let mut entities = Vec::with_capacity(cap);
+    if entities.capacity() < cap {
+        entities.reserve(cap);
+    }
     let mut visible_enemies = Vec::with_capacity(emitted_enemies.len() + deferred_enemies.len());
 
     let mut fresh_idx = 0usize;
@@ -1920,6 +1926,7 @@ fn evaluate_observer_with_dynamic_mtu_inner(
     budget: &DynamicMtuBudget<'_>,
     tick_ctx: Option<&TickContext<'_>>,
     scratch: &mut WorkerScratch,
+    recycled_entities: Vec<EntityState>,
 ) -> AssembledSnapshotEntities {
     evaluate_relevancy_and_priority(
         world,
@@ -2030,6 +2037,7 @@ fn evaluate_observer_with_dynamic_mtu_inner(
         budget.old_snap,
         budget.max_entities,
         wire_bytes_used,
+        recycled_entities,
     );
     assembled.relevant_entity_nums = scratch.relevant_nums.clone();
     interest_state.set_visible_enemies(&assembled.visible_enemies);
@@ -2116,6 +2124,7 @@ pub fn select_entities_with_dynamic_mtu(
         budget,
         None,
         &mut scratch,
+        Vec::new(),
     )
 }
 
@@ -2464,6 +2473,7 @@ unsafe fn run_batch_mtu_eval_job(ctx_ptr: *const (), scratch: &mut WorkerScratch
                         &mut *job.results_ptr.add(idx),
                     )
                 };
+                let recycled = std::mem::take(&mut result_slot.entities);
                 *result_slot = evaluate_observer_with_dynamic_mtu_inner(
                     job.world,
                     job.grid,
@@ -2474,6 +2484,7 @@ unsafe fn run_batch_mtu_eval_job(ctx_ptr: *const (), scratch: &mut WorkerScratch
                     &job.budgets[idx],
                     Some(job.tick_ctx),
                     scratch,
+                    recycled,
                 );
             }))
             .is_err();
@@ -2653,7 +2664,32 @@ impl InterestEngine {
         budgets: &[DynamicMtuBudget<'_>],
         states: &mut [ClientInterestState],
     ) -> Vec<AssembledSnapshotEntities> {
-        evaluate_batch_with_mtu_inner(
+        let count = observers.len().min(states.len()).min(budgets.len());
+        let mut results = vec![AssembledSnapshotEntities::default(); count];
+        self.evaluate_batch_with_mtu_into(
+            world,
+            entities,
+            observers,
+            budgets,
+            states,
+            &mut results,
+        );
+        results
+    }
+
+    /// Evaluate interest management AND exact dynamic Protocol 84 MTU carry-forward packing into
+    /// caller-provided `out` slots, reusing any pre-allocated `out[i].entities` capacity recycled
+    /// from the client snapshot ring (#78).
+    pub fn evaluate_batch_with_mtu_into(
+        &mut self,
+        world: &dyn CollisionWorld,
+        entities: &[TrackedEntity],
+        observers: &[ObserverView],
+        budgets: &[DynamicMtuBudget<'_>],
+        states: &mut [ClientInterestState],
+        out: &mut [AssembledSnapshotEntities],
+    ) {
+        evaluate_batch_with_mtu_into_inner(
             &mut self.pool,
             &mut self.precompute,
             world,
@@ -2662,7 +2698,8 @@ impl InterestEngine {
             observers,
             budgets,
             states,
-        )
+            out,
+        );
     }
 
     /// Evaluate dynamic-MTU carry-forward interest management against an externally supplied
@@ -2676,7 +2713,9 @@ impl InterestEngine {
         budgets: &[DynamicMtuBudget<'_>],
         states: &mut [ClientInterestState],
     ) -> Vec<AssembledSnapshotEntities> {
-        evaluate_batch_with_mtu_inner(
+        let count = observers.len().min(states.len()).min(budgets.len());
+        let mut results = vec![AssembledSnapshotEntities::default(); count];
+        evaluate_batch_with_mtu_into_inner(
             &mut self.pool,
             &mut self.precompute,
             world,
@@ -2685,7 +2724,9 @@ impl InterestEngine {
             observers,
             budgets,
             states,
-        )
+            &mut results,
+        );
+        results
     }
 }
 
@@ -2757,7 +2798,7 @@ fn evaluate_batch_inner(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn evaluate_batch_with_mtu_inner(
+fn evaluate_batch_with_mtu_into_inner(
     pool: &mut InterestWorkerPool,
     precompute: &mut TickPrecomputeBuffers,
     world: &dyn CollisionWorld,
@@ -2766,19 +2807,24 @@ fn evaluate_batch_with_mtu_inner(
     observers: &[ObserverView],
     budgets: &[DynamicMtuBudget<'_>],
     states: &mut [ClientInterestState],
-) -> Vec<AssembledSnapshotEntities> {
-    let count = observers.len().min(states.len()).min(budgets.len());
+    results: &mut [AssembledSnapshotEntities],
+) {
+    let count = observers
+        .len()
+        .min(states.len())
+        .min(budgets.len())
+        .min(results.len());
     if count == 0 {
-        return Vec::new();
+        return;
     }
 
     precompute.prepare(world, grid, entities, &observers[..count]);
     let tick_ctx = precompute.as_context();
-    let mut results = vec![AssembledSnapshotEntities::default(); count];
 
     if count <= PARALLEL_OBSERVER_THRESHOLD || pool.background_worker_count() == 0 {
         for idx in 0..count {
             let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let recycled = std::mem::take(&mut results[idx].entities);
                 results[idx] = evaluate_observer_with_dynamic_mtu_inner(
                     world,
                     grid,
@@ -2789,6 +2835,7 @@ fn evaluate_batch_with_mtu_inner(
                     &budgets[idx],
                     Some(&tick_ctx),
                     &mut pool.caller_scratch,
+                    recycled,
                 );
             }))
             .is_err();
@@ -2802,7 +2849,7 @@ fn evaluate_batch_with_mtu_inner(
                 states[idx].visible_enemies.clear();
             }
         }
-        return results;
+        return;
     }
 
     let job = BatchMtuEvalJob {
@@ -2823,8 +2870,6 @@ fn evaluate_batch_with_mtu_inner(
     unsafe {
         pool.dispatch((&raw const job).cast::<()>(), run_batch_mtu_eval_job);
     }
-
-    results
 }
 
 /// Process-global reusable persistent engine backing the stateless [`evaluate_interest_parallel`]
@@ -2902,8 +2947,8 @@ mod tests {
         BspNode, BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
     };
     use etgold_net::{
-        EntityState, FRAGMENT_SIZE, MsgReader, MsgWriter, PlayerState, ProtocolProfile, Snapshot,
-        parse_packet_entities, write_snapshot,
+        EntityState, FRAGMENT_SIZE, InlineAreaMask, MsgReader, MsgWriter, PlayerState,
+        ProtocolProfile, Snapshot, parse_packet_entities, write_snapshot,
     };
     use etgold_physics::{
         CONTENTS_SOLID, CONTENTS_TRANSLUCENT, CollisionWorld, IbspCollisionWorld, LinkedEntity,
@@ -3623,7 +3668,7 @@ mod tests {
             message_num: 10,
             delta_num: -1,
             snap_flags: 0,
-            area_mask: vec![0],
+            area_mask: InlineAreaMask::from_slice(&[0]),
             player_state: PlayerState::default(),
             entities: vec![old_10, old_20, old_30],
             server_command_num: 0,
@@ -3692,7 +3737,7 @@ mod tests {
             message_num: 11,
             delta_num: 10,
             snap_flags: 0,
-            area_mask: vec![0],
+            area_mask: InlineAreaMask::from_slice(&[0]),
             player_state: PlayerState::default(),
             entities: assembled.entities.clone(),
             server_command_num: 0,
@@ -4216,7 +4261,7 @@ mod tests {
             message_num: 1,
             delta_num: -1,
             snap_flags: 0,
-            area_mask: vec![0],
+            area_mask: InlineAreaMask::from_slice(&[0]),
             player_state: PlayerState::default(),
             entities: vec![ent_10.state, ent_20_old.state],
             server_command_num: 0,
@@ -4286,7 +4331,7 @@ mod tests {
             message_num: 2,
             delta_num: 1,
             snap_flags: 0,
-            area_mask: vec![0],
+            area_mask: InlineAreaMask::from_slice(&[0]),
             player_state: PlayerState::default(),
             entities: assembled.entities.clone(),
             server_command_num: 0,
@@ -4363,5 +4408,54 @@ mod tests {
         let hidden_sound = result.route_sound_origin(513, Vec3::new(195.0, -70.0, 63.0));
         assert!(!hidden_sound.in_line_of_sight);
         assert_eq!(hidden_sound.origin, Vec3::new(256.0, -128.0, 0.0));
+    }
+
+    #[test]
+    fn evaluate_batch_with_mtu_into_reuses_recycled_entity_vec_capacity() {
+        let world = IbspCollisionWorld::empty();
+        let baselines = BTreeMap::new();
+        let entities = vec![
+            make_entity(10, Vec3::new(100.0, 0.0, 0.0), EntityTeam::Allies, true, 32),
+            make_entity(20, Vec3::new(150.0, 0.0, 0.0), EntityTeam::Axis, true, 32),
+        ];
+        let mut engine = InterestEngine::new(DEFAULT_CELL_SIZE, 1);
+        engine.rebuild_grid(&entities);
+
+        let observers = vec![ObserverView {
+            client_num: 0,
+            eye_origin: Vec3::ZERO,
+            velocity: Vec3::ZERO,
+            team: EntityTeam::Allies,
+            view_distance: 2048.0,
+            byte_budget: DEFAULT_SNAPSHOT_MTU_BUDGET,
+        }];
+        let budgets = vec![DynamicMtuBudget {
+            old_snap: None,
+            baselines: &baselines,
+            profile: ProtocolProfile::EtGoldNative,
+            remaining_bytes: DEFAULT_MTU_PAYLOAD_LIMIT - DEFAULT_MTU_TRAILER_RESERVE,
+            max_entities: 256,
+        }];
+        let mut states = vec![ClientInterestState::new()];
+
+        let recycled = Vec::with_capacity(64);
+        let original_ptr = recycled.as_ptr();
+        let mut out = vec![super::AssembledSnapshotEntities {
+            entities: recycled,
+            ..super::AssembledSnapshotEntities::default()
+        }];
+
+        engine.evaluate_batch_with_mtu_into(
+            &world,
+            &entities,
+            &observers,
+            &budgets,
+            &mut states,
+            &mut out,
+        );
+
+        assert_eq!(out[0].entities.len(), 2);
+        assert_eq!(out[0].entities.as_ptr(), original_ptr);
+        assert!(out[0].entities.capacity() >= 64);
     }
 }

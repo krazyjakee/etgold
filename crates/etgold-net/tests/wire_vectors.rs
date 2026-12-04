@@ -32,9 +32,9 @@
 use std::collections::BTreeMap;
 
 use etgold_net::{
-    DownloadBlock, DownloadMessage, EntityState, Gamestate, MAX_STATS, MAX_WEAPONS, MsgReader,
-    MsgWriter, PlayerState, ProtocolProfile, ServerEvent, Snapshot, SnapshotHistory, SvcOp,
-    Trajectory, TrajectoryType, UserCmd, compress_slice, decompress_slice, msg_hash_key,
+    DownloadBlock, DownloadMessage, EntityState, Gamestate, InlineAreaMask, MAX_STATS, MAX_WEAPONS,
+    MsgReader, MsgWriter, PlayerState, ProtocolProfile, ServerEvent, Snapshot, SnapshotHistory,
+    SvcOp, Trajectory, TrajectoryType, UserCmd, compress_slice, decompress_slice, msg_hash_key,
     msg_huffman, netchan_decode, netchan_decode_from_header, netchan_encode,
     netchan_encode_from_header, parse_server_message, read_delta_entity, read_delta_playerstate,
     read_delta_usercmd_key, write_delta_entity, write_delta_playerstate, write_delta_usercmd_key,
@@ -246,7 +246,7 @@ fn reference_snapshot(message_num: i32) -> Snapshot {
         message_num,
         delta_num: -1,
         snap_flags: 0,
-        area_mask: vec![0xFF, 0x0F],
+        area_mask: InlineAreaMask::from_slice(&[0xFF, 0x0F]),
         player_state: PlayerState {
             command_time: 1000,
             origin: Vec3::new(64.0, 128.0, 24.0),

@@ -72,7 +72,7 @@ fn build_demo(
             } else {
                 -1
             },
-            area_mask: vec![0xff],
+            area_mask: etgold_net::InlineAreaMask::from_slice(&[0xff]),
             player_state: PlayerState {
                 command_time: time,
                 ..PlayerState::default()

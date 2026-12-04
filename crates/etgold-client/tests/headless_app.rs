@@ -1498,8 +1498,8 @@ fn entity_only_bsp(entities: &str) -> etgold_bsp::BspMap {
 /// A `.dm_84` of `oasis` with `count` 50 ms snapshots.
 fn oasis_demo(count: i32) -> Vec<u8> {
     use etgold_net::{
-        DemoWriter, Gamestate, MAX_MSGLEN, MsgWriter, PlayerState, ProtocolProfile, Snapshot,
-        SvcOp, write_snapshot,
+        DemoWriter, Gamestate, InlineAreaMask, MAX_MSGLEN, MsgWriter, PlayerState, ProtocolProfile,
+        Snapshot, SvcOp, write_snapshot,
     };
     const PROFILE: ProtocolProfile = ProtocolProfile::EtLegacy;
     let mut configstrings = std::collections::BTreeMap::new();
@@ -1520,7 +1520,7 @@ fn oasis_demo(count: i32) -> Vec<u8> {
             server_time: time,
             message_num: 100 + i,
             delta_num: -1,
-            area_mask: vec![0xff],
+            area_mask: InlineAreaMask::from_slice(&[0xff]),
             player_state: PlayerState {
                 command_time: time,
                 ..PlayerState::default()

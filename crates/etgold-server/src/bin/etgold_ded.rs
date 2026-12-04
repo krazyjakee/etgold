@@ -376,8 +376,7 @@ fn load_startup_map(
     map_name: &str,
     allow_empty_world: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let desc = server.map_descriptor(map_name);
-    match server.load_map_from_vfs(&desc) {
+    match server.load_map_by_name(map_name) {
         Ok(()) => Ok(()),
         Err(err) if allow_empty_world => {
             tracing::warn!(
@@ -385,6 +384,7 @@ fn load_startup_map(
                 map = map_name,
                 "could not load map from VFS; running with empty world (--allow-empty-world)"
             );
+            let desc = server.map_descriptor(map_name);
             server.load_map_with_world(
                 &desc,
                 Box::new(etgold_physics::IbspCollisionWorld::empty()),

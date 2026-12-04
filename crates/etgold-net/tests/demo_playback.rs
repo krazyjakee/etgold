@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 
 use etgold_net::{
-    ClientEvent, DemoReader, DemoWriter, EntityState, Gamestate, MAX_MSGLEN, MsgWriter,
-    PlayerState, ProtocolProfile, Snapshot, SvcOp, list_demos, read_demo_messages, write_snapshot,
+    ClientEvent, DemoReader, DemoWriter, EntityState, Gamestate, InlineAreaMask, MAX_MSGLEN,
+    MsgWriter, PlayerState, ProtocolProfile, Snapshot, SvcOp, list_demos, read_demo_messages,
+    write_snapshot,
 };
 
 const PROFILE: ProtocolProfile = ProtocolProfile::EtLegacy;
@@ -47,7 +48,7 @@ fn snapshot(i: i32) -> Snapshot {
         server_time: time,
         message_num: seq,
         delta_num: if i >= DELTA_LAG { seq - DELTA_LAG } else { -1 },
-        area_mask: vec![0xff],
+        area_mask: InlineAreaMask::from_slice(&[0xff]),
         player_state: PlayerState {
             command_time: time,
             client_num: 2,

@@ -249,7 +249,7 @@ pub(crate) fn resolve_systeminfo_profile(
 /// Stack-allocated inline portal visibility bitmask (`[u8; MAX_MAP_AREA_BYTES]` + `u8` length).
 ///
 /// Avoids a per-snapshot heap allocation for the `<= 32`-byte Protocol 84 `areamask`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct InlineAreaMask {
     bytes: [u8; MAX_MAP_AREA_BYTES],
     len: u8,
@@ -277,16 +277,39 @@ impl InlineAreaMask {
         }
     }
 
+    /// Zero a stack buffer, invoke `fill` to populate area-mask bytes, and clamp the active length
+    /// to [`MAX_MAP_AREA_BYTES`].
+    #[must_use]
+    pub fn from_writer(fill: impl FnOnce(&mut [u8; MAX_MAP_AREA_BYTES]) -> usize) -> Self {
+        let mut mask = Self::new();
+        mask.fill_with(fill);
+        mask
+    }
+
+    /// Zero the inline buffer, invoke `fill` to populate area-mask bytes, and clamp the active
+    /// length to [`MAX_MAP_AREA_BYTES`].
+    pub fn fill_with(&mut self, fill: impl FnOnce(&mut [u8; MAX_MAP_AREA_BYTES]) -> usize) {
+        self.bytes.fill(0);
+        let len = fill(&mut self.bytes).min(MAX_MAP_AREA_BYTES);
+        self.bytes[len..].fill(0);
+        self.len = len as u8;
+    }
+
     /// Borrow the active area-mask bytes.
     #[must_use]
     pub fn as_slice(&self) -> &[u8] {
-        &self.bytes[..usize::from(self.len)]
+        &self.bytes[..self.len()]
     }
 
     /// Active byte length (`0..=MAX_MAP_AREA_BYTES`).
     #[must_use]
     pub const fn len(&self) -> usize {
-        self.len as usize
+        let len = self.len as usize;
+        if len > MAX_MAP_AREA_BYTES {
+            MAX_MAP_AREA_BYTES
+        } else {
+            len
+        }
     }
 
     /// Returns `true` when the mask has zero bytes.
@@ -297,6 +320,7 @@ impl InlineAreaMask {
 
     /// Clear the area mask back to length 0.
     pub fn clear(&mut self) {
+        self.bytes.fill(0);
         self.len = 0;
     }
 
@@ -310,8 +334,23 @@ impl InlineAreaMask {
             )));
         }
         reader.read_data_into(&mut self.bytes[..len])?;
+        self.bytes[len..].fill(0);
         self.len = len as u8;
         Ok(())
+    }
+}
+
+impl PartialEq for InlineAreaMask {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for InlineAreaMask {}
+
+impl std::hash::Hash for InlineAreaMask {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
     }
 }
 
@@ -347,6 +386,18 @@ impl PartialEq<[u8]> for InlineAreaMask {
     }
 }
 
+impl PartialEq<&[u8]> for InlineAreaMask {
+    fn eq(&self, other: &&[u8]) -> bool {
+        self.as_slice() == *other
+    }
+}
+
+impl<const N: usize> PartialEq<[u8; N]> for InlineAreaMask {
+    fn eq(&self, other: &[u8; N]) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
 impl PartialEq<Vec<u8>> for InlineAreaMask {
     fn eq(&self, other: &Vec<u8>) -> bool {
         self.as_slice() == other.as_slice()
@@ -365,7 +416,7 @@ pub struct Snapshot {
     /// Snapshot flags (`SNAPFLAG_*`).
     pub snap_flags: u8,
     /// Portal area visibility bitmask (`areamask`).
-    pub area_mask: Vec<u8>,
+    pub area_mask: InlineAreaMask,
     /// Local player state.
     pub player_state: PlayerState,
     /// Visible entities sorted by ascending `number`.
@@ -565,12 +616,8 @@ impl SnapshotHistory {
             };
 
             let area_len = usize::from(reader.read_byte()?);
-            if area_len > MAX_MAP_AREA_BYTES {
-                return Err(NetError::Protocol(format!(
-                    "invalid snapshot area_mask length {area_len} (max {MAX_MAP_AREA_BYTES})"
-                )));
-            }
-            let area_mask = reader.read_data(area_len)?;
+            let mut area_mask = InlineAreaMask::new();
+            area_mask.read_from(reader, area_len)?;
 
             let player_state =
                 read_delta_playerstate(reader, old_snap.map(|s| &s.player_state), profile)?;
@@ -1248,7 +1295,7 @@ mod native_tests {
             message_num: 2,
             delta_num: -1,
             snap_flags: 0,
-            area_mask: vec![0xFF],
+            area_mask: InlineAreaMask::from_slice(&[0xFF]),
             player_state: PlayerState {
                 client_num: 127,
                 ground_entity_num: NATIVE_ENTITYNUM_NONE,
@@ -1282,7 +1329,7 @@ mod native_tests {
             message_num: 3,
             delta_num: 2,
             snap_flags: 0,
-            area_mask: vec![0xFF],
+            area_mask: InlineAreaMask::from_slice(&[0xFF]),
             player_state: snap1.player_state.clone(),
             entities: vec![ent_127, ent_5000_s2],
             server_command_num: 12,
@@ -1375,7 +1422,7 @@ mod native_tests {
             message_num: 1,
             delta_num: -1,
             snap_flags: 0,
-            area_mask: vec![0xFF],
+            area_mask: InlineAreaMask::from_slice(&[0xFF]),
             player_state: PlayerState {
                 client_num: 96,
                 ground_entity_num: NATIVE_ENTITYNUM_NONE,
@@ -1468,7 +1515,7 @@ mod native_tests {
             message_num: 4,
             delta_num: -1,
             snap_flags: 0,
-            area_mask: mask.as_slice().to_vec(),
+            area_mask: mask,
             player_state: PlayerState {
                 client_num: 7,
                 ..PlayerState::default()
@@ -1525,5 +1572,14 @@ mod native_tests {
             mask.read_from(&mut r_over, MAX_MAP_AREA_BYTES + 1),
             Err(NetError::Protocol(_))
         ));
+
+        let written = InlineAreaMask::from_writer(|buf| {
+            buf[0] = 0xAA;
+            buf[1] = 0x55;
+            buf[2] = 0xFF; // beyond returned len; must be cleared
+            2
+        });
+        assert_eq!(written, InlineAreaMask::from_slice(&[0xAA, 0x55]));
+        assert_eq!(written, [0xAA, 0x55]);
     }
 }

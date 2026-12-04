@@ -12,22 +12,21 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use etgold_bsp::{BspMap, EgwHeightfieldTileData, EgwManifest};
+use etgold_bsp::{EgwHeightfieldTileData, EgwManifest};
 use etgold_cvar::{BigInfoString, CmdArgs, Cvar, CvarFlags, CvarRegistry, InfoString};
 use etgold_net::{
-    CS_SYSTEMINFO, DownloadMessage, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY, EntityState,
-    EtGoldCapabilities, EtGoldServerMode, MAX_BATCH_SIZE, MAX_MSGLEN, MAX_PACKETLEN, MsgWriter,
-    OOB_HEADER, PROTOCOL_VERSION, PlayerState, ProtocolProfile, SNAPFLAG_NOT_ACTIVE,
-    SNAPFLAG_SERVERCOUNT, SV_ETGOLD_MAPS_KEY, SV_FOG_DIST_KEY, SV_MIN_VIEW_DIST_KEY,
-    ServerOobRequest, Snapshot, UdpTransport, UdpTransportConfig, UserCmd,
+    CS_SYSTEMINFO, ClientMessage, DownloadMessage, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY,
+    EntityState, EtGoldCapabilities, EtGoldServerMode, InlineAreaMask, MAX_BATCH_SIZE, MAX_MSGLEN,
+    MAX_PACKETLEN, MsgWriter, OOB_HEADER, PROTOCOL_VERSION, PlayerState, ProtocolProfile,
+    SNAPFLAG_NOT_ACTIVE, SNAPFLAG_SERVERCOUNT, SV_ETGOLD_MAPS_KEY, SV_FOG_DIST_KEY,
+    SV_MIN_VIEW_DIST_KEY, ServerOobRequest, Snapshot, UdpTransport, UdpTransportConfig, UserCmd,
     build_challenge_response, build_connect_response, build_oob_error_dialog,
-    build_oob_print_reply, format_systeminfo_maps, is_oob_packet, parse_client_message,
-    parse_server_oob_packet, parse_userinfo_etgold, satisfies_etgold_min, set_etgold_server_info,
-    short2angle,
+    build_oob_print_reply, is_oob_packet, parse_client_message_into, parse_server_oob_packet,
+    parse_userinfo_etgold, satisfies_etgold_min, set_etgold_server_info, short2angle,
 };
 use etgold_physics::{
     CollisionWorld, EgwCollisionWorld, EgwHeightfieldData, IbspCollisionWorld, LinkedEntity,
-    MAX_MAP_AREA_BYTES, PERS_TEAM, PmFlags, PmType, STAT_HEALTH, STAT_PLAYER_CLASS, TraceResult,
+    PERS_TEAM, PmFlags, PmType, STAT_HEALTH, STAT_PLAYER_CLASS, TraceResult,
 };
 use etgold_quicdl::{QuicDlServer, SYSTEMINFO_KEY as QUICDL_SYSTEMINFO_KEY};
 use etgold_vfs::{Vfs, VfsConfig, normalize_vfs_dir, normalize_vfs_path};
@@ -55,9 +54,12 @@ use crate::game_abi::{
     game_import, qagame_library_candidates,
 };
 use crate::interest::{
-    ClientInterestState, DEFAULT_CELL_SIZE, DEFAULT_MTU_PAYLOAD_LIMIT, DEFAULT_MTU_TRAILER_RESERVE,
-    DynamicMtuBudget, EntityTeam, FAR_ENTITY_DISTANCE, InterestEngine, ObserverView,
-    QuantizedSoundOrigin,
+    AssembledSnapshotEntities, ClientInterestState, DEFAULT_CELL_SIZE, DEFAULT_MTU_PAYLOAD_LIMIT,
+    DEFAULT_MTU_TRAILER_RESERVE, DynamicMtuBudget, EntityTeam, FAR_ENTITY_DISTANCE, InterestEngine,
+    ObserverView, QuantizedSoundOrigin,
+};
+use crate::map_load_cache::{
+    DiscoverableMapsCache, InfoBroadcastCoalescer, PreloadedMapPayload, load_map_payload_once,
 };
 use crate::master::{MasterManager, OobQueryLimiter, RconGuard, RconVerdict};
 use crate::pure::{
@@ -678,6 +680,8 @@ struct ServerState {
     sounds: Vec<RegisteredSound>,
     vm_cvar_handles: Vec<String>,
     vm_cvar_index: HashMap<String, i32>,
+    discoverable_maps_cache: DiscoverableMapsCache,
+    info_broadcast_coalescer: InfoBroadcastCoalescer,
     rcon_redirect: Option<String>,
     master_dirty: bool,
     fatal_game_error: Option<String>,
@@ -948,17 +952,7 @@ impl ServerState {
             let _ = info.set(QUICDL_SYSTEMINFO_KEY, offer);
         }
         if self.config.advertise_etgold_info {
-            let mut egw_maps = Vec::new();
-            let mut bsp_maps = Vec::new();
-            for path in self.vfs.list_discoverable_maps().unwrap_or_default() {
-                let rel = strip_dir_prefix(&path, "maps");
-                if let Some(stem) = rel.strip_suffix(".egw") {
-                    egw_maps.push(stem.to_owned());
-                } else if let Some(stem) = rel.strip_suffix(".bsp") {
-                    bsp_maps.push(stem.to_owned());
-                }
-            }
-            let advertised = format_systeminfo_maps(&egw_maps, &bsp_maps);
+            let advertised = self.discoverable_maps_cache.get_or_refresh(&self.vfs);
             if !advertised.is_empty() {
                 let _ = info.set(SV_ETGOLD_MAPS_KEY, &advertised);
             }
@@ -989,6 +983,11 @@ impl ServerState {
     }
 
     fn sync_and_broadcast_info_configstrings(&mut self, flags: CvarFlags) {
+        let to_sync = self.info_broadcast_coalescer.record_or_flush_now(flags);
+        self.flush_info_configstrings(to_sync);
+    }
+
+    fn flush_info_configstrings(&mut self, flags: CvarFlags) {
         if flags.contains(CvarFlags::SERVERINFO) {
             let serverinfo = self.build_serverinfo().to_wire_string();
             self.set_configstring(0, &serverinfo);
@@ -1159,6 +1158,13 @@ impl GameEngineBridge for ServerState {
             let i = default_value.parse::<i32>().unwrap_or(f as i32);
             (handle, 0, f, i, default_value.to_owned())
         }
+    }
+
+    fn cvar_modification_count(&self, handle: i32) -> Option<i32> {
+        let idx = usize::try_from(handle.checked_sub(1)?).ok()?;
+        let name = self.vm_cvar_handles.get(idx)?;
+        let cv = self.cvars.get(name)?;
+        Some(cv.modification_count() as i32)
     }
 
     fn cvar_update(&self, handle: i32) -> Option<(i32, f32, i32, String)> {
@@ -1950,6 +1956,8 @@ pub struct DedicatedServer {
     rx_batch_bufs: Vec<Vec<u8>>,
     rx_batch_meta: Vec<(usize, SocketAddr)>,
     reassembled_buf: Vec<u8>,
+    client_msg_scratch: ClientMessage,
+    client_new_commands_scratch: Vec<String>,
     demo_players_scratch: Vec<PlayerState>,
     visible_enemies_scratch: Vec<i32>,
     frame_count: u64,
@@ -2115,6 +2123,8 @@ impl DedicatedServer {
             sounds: Vec::new(),
             vm_cvar_handles: Vec::new(),
             vm_cvar_index: HashMap::new(),
+            discoverable_maps_cache: DiscoverableMapsCache::new(),
+            info_broadcast_coalescer: InfoBroadcastCoalescer::new(),
             rcon_redirect: None,
             master_dirty: false,
             fatal_game_error: None,
@@ -2169,6 +2179,8 @@ impl DedicatedServer {
                 .collect(),
             rx_batch_meta: Vec::with_capacity(MAX_BATCH_SIZE),
             reassembled_buf: Vec::with_capacity(MAX_MSGLEN),
+            client_msg_scratch: ClientMessage::default(),
+            client_new_commands_scratch: Vec::with_capacity(8),
             demo_players_scratch: Vec::with_capacity(max_slots),
             visible_enemies_scratch: Vec::with_capacity(64),
             frame_count: 0,
@@ -2348,15 +2360,12 @@ impl DedicatedServer {
             .map_or(&[], |c| c.routed_sounds.as_slice())
     }
 
-    /// Describe `name` for a map change (`map` command or startup `+map`), auto-detecting
-    /// ETGold World (`.egw`) maps and `vehicle_spawn` entities in both `.egw` and `.bsp` maps
-    /// (#50, #73).
-    ///
-    /// As in ET, the latched `sv_maxclients` and `g_gametype` take effect on the map change, so
-    /// `set sv_maxclients 128; map oasis` enters Native mode and a later `set sv_maxclients 32;
-    /// map oasis` returns to Classic. An ETGold World (`maps/<name>.egw`) or any map containing
-    /// `vehicle_spawn` entities is always Native.
-    pub fn map_descriptor(&mut self, name: &str) -> MapDescriptor {
+    fn build_map_descriptor(
+        &mut self,
+        name: &str,
+        is_egw_world: bool,
+        uses_vehicles: bool,
+    ) -> MapDescriptor {
         let cvars = &mut self.state.cvars;
         cvars.apply_latched_cvar("sv_maxclients");
         cvars.apply_latched_cvar("g_gametype");
@@ -2369,6 +2378,29 @@ impl DedicatedServer {
         let gametype = cvars
             .get("g_gametype")
             .map_or(self.state.config.gametype, |c| c.as_i32());
+        let mut desc = MapDescriptor {
+            name: name.to_owned(),
+            is_egw_world,
+            max_clients,
+            max_entities: CLASSIC_MAX_GENTITIES,
+            gametype,
+            uses_vehicles,
+        };
+        if desc.required_mode() == EtGoldServerMode::Native {
+            desc.max_entities = NATIVE_MAX_GENTITIES;
+        }
+        desc
+    }
+
+    /// Describe `name` for a map change (`map` command or startup `+map`), auto-detecting
+    /// ETGold World (`.egw`) maps and `vehicle_spawn` entities in both `.egw` and `.bsp` maps
+    /// (#50, #73).
+    ///
+    /// As in ET, the latched `sv_maxclients` and `g_gametype` take effect on the map change, so
+    /// `set sv_maxclients 128; map oasis` enters Native mode and a later `set sv_maxclients 32;
+    /// map oasis` returns to Classic. An ETGold World (`maps/<name>.egw`) or any map containing
+    /// `vehicle_spawn` entities is always Native.
+    pub fn map_descriptor(&mut self, name: &str) -> MapDescriptor {
         let egw_path = format!("maps/{name}.egw");
         let is_egw_world = self.state.vfs.exists_discoverable(&egw_path);
         let uses_vehicles = if is_egw_world {
@@ -2394,18 +2426,18 @@ impl DedicatedServer {
                 })
                 .unwrap_or(false)
         };
-        let mut desc = MapDescriptor {
-            name: name.to_owned(),
-            is_egw_world,
-            max_clients,
-            max_entities: CLASSIC_MAX_GENTITIES,
-            gametype,
-            uses_vehicles,
-        };
-        if desc.required_mode() == EtGoldServerMode::Native {
-            desc.max_entities = NATIVE_MAX_GENTITIES;
-        }
-        desc
+        self.build_map_descriptor(name, is_egw_world, uses_vehicles)
+    }
+
+    /// Load a map by name from VFS in a single pass (#134): reads and decompresses the `.egw` or
+    /// `.bsp` archive once via [`load_map_payload_once`], derives the [`MapDescriptor`] (applying
+    /// latched `sv_maxclients` / `g_gametype` and auto-detecting ETGold World / `vehicle_spawn`
+    /// entities), and initializes the collision world and game module.
+    pub fn load_map_by_name(&mut self, name: &str) -> Result<(), ServerError> {
+        self.state.vfs.clear_referenced_paks();
+        let payload = load_map_payload_once(&self.state.vfs, name)?;
+        let desc = self.build_map_descriptor(name, payload.is_egw_world(), payload.has_vehicles());
+        self.load_map_with_preloaded(&desc, payload)
     }
 
     /// Load a map from the VFS by [`MapDescriptor`] (resolving ETGold World `.egw` when
@@ -2414,56 +2446,61 @@ impl DedicatedServer {
     /// transitions (#50), and initialize the game module.
     pub fn load_map_from_vfs(&mut self, descriptor: &MapDescriptor) -> Result<(), ServerError> {
         let egw_path = format!("maps/{}.egw", descriptor.name);
-        if descriptor.is_egw_world || self.state.vfs.exists_discoverable(&egw_path) {
-            self.state.vfs.clear_referenced_paks();
-            let manifest_bytes = self
-                .state
-                .vfs
-                .read_bytes(&egw_path)
-                .or_else(|_| self.state.vfs.read_discoverable_bytes(&egw_path))
-                .map_err(|_| ServerError::MapNotFound(descriptor.name.clone()))?;
-            let manifest_text = etgold_vfs::decode_et_text(&manifest_bytes);
-            let manifest = EgwManifest::parse(&manifest_text)
-                .map_err(|err| ServerError::Config(err.to_string()))?;
-            let has_vehicles = !parse_vehicle_spawns(&manifest.entity_string).is_empty();
-            let mut tile_data = Vec::with_capacity(manifest.tiles.len());
-            for tile in &manifest.tiles {
-                let bytes = self
-                    .state
-                    .vfs
-                    .read_bytes(&tile.height_path)
-                    .or_else(|_| self.state.vfs.read_discoverable_bytes(&tile.height_path))?;
-                let decoded = EgwHeightfieldTileData::decode_ehf(&bytes)
-                    .map_err(|err| ServerError::Config(err.to_string()))?;
-                tile_data.push(EgwHeightfieldData::new(tile.clone(), decoded));
-            }
-            let world = EgwCollisionWorld::from_manifest(&manifest, tile_data);
-            let mut egw_desc = descriptor.clone();
-            egw_desc.is_egw_world = true;
-            egw_desc.uses_vehicles = egw_desc.uses_vehicles || has_vehicles;
-            egw_desc.max_entities = egw_desc.max_entities.max(NATIVE_MAX_GENTITIES);
-            return self.load_map_with_world_inner(&egw_desc, Box::new(world), Some(&manifest));
+        if descriptor.is_egw_world && !self.state.vfs.exists_discoverable(&egw_path) {
+            return Err(ServerError::MapNotFound(descriptor.name.clone()));
         }
-
         self.state.vfs.clear_referenced_paks();
-        let map_path = format!("maps/{}.bsp", descriptor.name);
-        let raw_bytes = self
-            .state
-            .vfs
-            .read_bytes(&map_path)
-            .or_else(|_| self.state.vfs.read_discoverable_bytes(&map_path))
-            .map_err(|_| ServerError::MapNotFound(descriptor.name.clone()))?;
-        let bsp = BspMap::parse(&raw_bytes)?;
-        let raw_entities = extract_raw_entity_lump(&raw_bytes, &bsp);
-        let has_vehicles = !parse_vehicle_spawns(&raw_entities).is_empty();
-        let world = IbspCollisionWorld::from_bsp(&bsp, raw_entities);
-        if has_vehicles && !descriptor.uses_vehicles {
-            let mut bsp_desc = descriptor.clone();
-            bsp_desc.uses_vehicles = true;
-            bsp_desc.max_entities = bsp_desc.max_entities.max(NATIVE_MAX_GENTITIES);
-            return self.load_map_with_world(&bsp_desc, Box::new(world));
+        let payload = load_map_payload_once(&self.state.vfs, &descriptor.name)?;
+        self.load_map_with_preloaded(descriptor, payload)
+    }
+
+    /// Initialize a map from an already-read [`PreloadedMapPayload`] without re-reading or
+    /// re-decompressing the map archive from VFS (#134).
+    pub fn load_map_with_preloaded(
+        &mut self,
+        descriptor: &MapDescriptor,
+        payload: PreloadedMapPayload,
+    ) -> Result<(), ServerError> {
+        match payload {
+            PreloadedMapPayload::Egw {
+                manifest,
+                has_vehicles,
+                ..
+            } => {
+                let mut tile_data = Vec::with_capacity(manifest.tiles.len());
+                for tile in &manifest.tiles {
+                    let bytes = self
+                        .state
+                        .vfs
+                        .read_bytes(&tile.height_path)
+                        .or_else(|_| self.state.vfs.read_discoverable_bytes(&tile.height_path))?;
+                    let decoded = EgwHeightfieldTileData::decode_ehf(&bytes)
+                        .map_err(|err| ServerError::Config(err.to_string()))?;
+                    tile_data.push(EgwHeightfieldData::new(tile.clone(), decoded));
+                }
+                let world = EgwCollisionWorld::from_manifest(&manifest, tile_data);
+                let mut egw_desc = descriptor.clone();
+                egw_desc.is_egw_world = true;
+                egw_desc.uses_vehicles = egw_desc.uses_vehicles || has_vehicles;
+                egw_desc.max_entities = egw_desc.max_entities.max(NATIVE_MAX_GENTITIES);
+                self.load_map_with_world_inner(&egw_desc, Box::new(world), Some(&manifest))
+            }
+            PreloadedMapPayload::Bsp {
+                bsp,
+                raw_entities,
+                has_vehicles,
+                ..
+            } => {
+                let world = IbspCollisionWorld::from_bsp(&bsp, raw_entities);
+                if has_vehicles && !descriptor.uses_vehicles {
+                    let mut bsp_desc = descriptor.clone();
+                    bsp_desc.uses_vehicles = true;
+                    bsp_desc.max_entities = bsp_desc.max_entities.max(NATIVE_MAX_GENTITIES);
+                    return self.load_map_with_world(&bsp_desc, Box::new(world));
+                }
+                self.load_map_with_world(descriptor, Box::new(world))
+            }
         }
-        self.load_map_with_world(descriptor, Box::new(world))
     }
 
     /// Load a map using an explicit [`CollisionWorld`] (useful for unit/integration tests and
@@ -2613,12 +2650,18 @@ impl DedicatedServer {
             }
         }
 
-        self.hosts.active_mut().init(
+        self.state.info_broadcast_coalescer.begin_batch();
+        let init_res = self.hosts.active_mut().init(
             self.state.level_time_ms,
             self.state.checksum_feed,
             false,
             &mut self.state,
-        )?;
+        );
+        let pending_info = self.state.info_broadcast_coalescer.end_batch();
+        if !pending_info.is_empty() {
+            self.state.flush_info_configstrings(pending_info);
+        }
+        init_res?;
         self.game_initialized = true;
         // Standard idTech3 / ET:Legacy `SV_SpawnServer` settle frames (+100 ms x 3) so deferred
         // map entity spawns (`FinishSpawningItem`, `G_FindTeams`, `func_constructible`) complete
@@ -3154,8 +3197,7 @@ impl DedicatedServer {
                 .cvars
                 .force_set("sv_cheats", if cheats { "1" } else { "0" });
             let map_name = args.argv(1).to_owned();
-            let desc = self.map_descriptor(&map_name);
-            return match self.load_map_from_vfs(&desc) {
+            return match self.load_map_by_name(&map_name) {
                 Ok(()) => format!("Loaded map {map_name}\n"),
                 Err(err) => format!("Failed to load map {map_name}: {err}\n"),
             };
@@ -3309,8 +3351,7 @@ impl DedicatedServer {
                     .position(|m| m.name.eq_ignore_ascii_case(current))
                     .map_or(0, |i| (i + 1) % self.state.config.map_rotation.len());
                 let next_name = self.state.config.map_rotation[next_idx].name.clone();
-                let desc = self.map_descriptor(&next_name);
-                return match self.load_map_from_vfs(&desc) {
+                return match self.load_map_by_name(&next_name) {
                     Ok(()) => format!("Loaded map {next_name}\n"),
                     Err(err) => format!("Failed to load map {next_name}: {err}\n"),
                 };
@@ -4164,54 +4205,54 @@ impl DedicatedServer {
             let Some(client) = self.state.clients[slot_idx].as_ref() else {
                 return;
             };
-            parse_client_message(
+            parse_client_message_into(
                 &mut self.reassembled_buf,
                 challenge,
                 self.state.checksum_feed,
                 profile,
                 |seq| client.server_command_bytes(seq),
+                &mut self.client_msg_scratch,
             )
         };
-        let msg = match parsed {
-            Ok(m) => m,
-            Err(err) => {
-                tracing::debug!(
-                    client_num = slot_idx,
-                    %from,
-                    %err,
-                    "ignored invalid client message"
-                );
-                return;
-            }
-        };
+        if let Err(err) = parsed {
+            tracing::debug!(
+                client_num = slot_idx,
+                %from,
+                %err,
+                "ignored invalid client message"
+            );
+            return;
+        }
 
-        let mut new_commands = Vec::new();
+        self.client_new_commands_scratch.clear();
+        let server_id = self.client_msg_scratch.server_id;
         let (command_jump_too_large, ping_update) = {
             let Some(client) = self.state.clients[slot_idx].as_mut() else {
                 return;
             };
-            if !client.update_reliable_acknowledge(msg.reliable_acknowledge) {
+            if !client.update_reliable_acknowledge(self.client_msg_scratch.reliable_acknowledge) {
                 tracing::debug!(
                     client_num = slot_idx,
                     %from,
-                    ack = msg.reliable_acknowledge,
+                    ack = self.client_msg_scratch.reliable_acknowledge,
                     seq = client.reliable_sequence,
                     "ignored client packet with out-of-range reliable_acknowledge"
                 );
                 return;
             }
-            let ping_update = client.update_ping_from_ack(msg.message_acknowledge, now);
-            client.force_no_delta = msg.explicit_no_delta;
-            if msg.explicit_no_delta {
+            let ping_update =
+                client.update_ping_from_ack(self.client_msg_scratch.message_acknowledge, now);
+            client.force_no_delta = self.client_msg_scratch.explicit_no_delta;
+            if self.client_msg_scratch.explicit_no_delta {
                 client.delta_message = -1;
-            } else if msg.delta_move {
-                client.delta_message = msg.message_acknowledge;
+            } else if self.client_msg_scratch.delta_move {
+                client.delta_message = self.client_msg_scratch.message_acknowledge;
             }
-            client.last_server_id = msg.server_id;
+            client.last_server_id = server_id;
 
             let mut jump_too_large = false;
-            let mut raw_iter = msg.reliable_command_bytes.into_iter();
-            for (seq, cmd) in msg.reliable_commands {
+            let mut raw_iter = self.client_msg_scratch.reliable_command_bytes.drain(..);
+            for (seq, cmd) in self.client_msg_scratch.reliable_commands.drain(..) {
                 let raw = raw_iter
                     .next()
                     .map(|(_, bytes)| bytes)
@@ -4221,7 +4262,7 @@ impl DedicatedServer {
                     break;
                 }
                 if client.record_client_command(seq, raw) {
-                    new_commands.push(cmd);
+                    self.client_new_commands_scratch.push(cmd);
                 }
             }
             (jump_too_large, ping_update)
@@ -4239,7 +4280,7 @@ impl DedicatedServer {
             return;
         }
 
-        let stale_server_id = msg.server_id != self.state.server_id;
+        let stale_server_id = server_id != self.state.server_id;
         // Send initial gamestate if not yet sent, or rate-limit resends on stale `server_id` (#66).
         if !gamestate_already_sent {
             self.send_gamestate_to_client(slot_idx, now);
@@ -4252,11 +4293,16 @@ impl DedicatedServer {
             }
         }
 
-        for cmd in new_commands {
-            if !self.is_client_slot_live_and_undropped(slot_idx) {
-                break;
+        if !self.client_new_commands_scratch.is_empty() {
+            let mut new_commands = std::mem::take(&mut self.client_new_commands_scratch);
+            for cmd in &new_commands {
+                if !self.is_client_slot_live_and_undropped(slot_idx) {
+                    break;
+                }
+                self.execute_client_command(slot_idx, cmd, stale_server_id, now);
             }
-            self.execute_client_command(slot_idx, &cmd, stale_server_id, now);
+            new_commands.clear();
+            self.client_new_commands_scratch = new_commands;
         }
 
         // Skip stale-map `usercmds` and stop processing if client disconnected / was dropped (#66).
@@ -4265,7 +4311,7 @@ impl DedicatedServer {
         }
 
         // Feed incoming usercmds into the game host (`GAME_CLIENT_THINK`).
-        if !msg.usercmds.is_empty() {
+        if !self.client_msg_scratch.usercmds.is_empty() {
             let is_active_or_primed = self.state.clients[slot_idx].as_ref().is_some_and(|c| {
                 matches!(c.state, ClientSlotState::Primed | ClientSlotState::Active)
                     && c.pure_verified
@@ -4297,9 +4343,15 @@ impl DedicatedServer {
                 // ET:Legacy `SV_UserMove`: skip cmds newer than the packet's last one (from
                 // before a map_restart) and cmds already executed (the `cl_packetdup` resends,
                 // and the `serverTime 0` cmds a client sends before its first snapshot).
-                let newest_time = msg.usercmds.last().map_or(0, |c| c.server_time);
+                let newest_time = self
+                    .client_msg_scratch
+                    .usercmds
+                    .last()
+                    .map_or(0, |c| c.server_time);
+                let usercmd_count = self.client_msg_scratch.usercmds.len();
                 let mut packet_cmd_elapsed_ms: i32 = 0;
-                for mut cmd in msg.usercmds {
+                for cmd_idx in 0..usercmd_count {
+                    let mut cmd = self.client_msg_scratch.usercmds[cmd_idx];
                     if !self.is_client_slot_live_and_undropped(slot_idx) {
                         break;
                     }
@@ -4842,12 +4894,18 @@ impl DedicatedServer {
             self.state.world.collision_mut().unlink_entity(ent_num);
         }
 
-        self.hosts.active_mut().init(
+        self.state.info_broadcast_coalescer.begin_batch();
+        let init_res = self.hosts.active_mut().init(
             self.state.level_time_ms,
             self.state.checksum_feed,
             true,
             &mut self.state,
-        )?;
+        );
+        let pending_info = self.state.info_broadcast_coalescer.end_batch();
+        if !pending_info.is_empty() {
+            self.state.flush_info_configstrings(pending_info);
+        }
+        init_res?;
         self.game_initialized = true;
 
         // Standard ET:Legacy 6-frame settle after `GAME_INIT(..., restart = qtrue)` so
@@ -5155,6 +5213,7 @@ impl DedicatedServer {
 
                 let mut observer_views = Vec::with_capacity(snap_ready_indices.len());
                 let mut observer_states = Vec::with_capacity(snap_ready_indices.len());
+                let mut assembled_list = Vec::with_capacity(snap_ready_indices.len());
                 let mut valid_indices = Vec::with_capacity(snap_ready_indices.len());
                 for &rc_idx in &snap_ready_indices {
                     let rc = &ready_clients[rc_idx];
@@ -5175,16 +5234,25 @@ impl DedicatedServer {
                         byte_budget: DEFAULT_MTU_PAYLOAD_LIMIT
                             .saturating_sub(DEFAULT_MTU_TRAILER_RESERVE),
                     });
-                    let interest_state = self.state.clients[rc.slot_idx]
+                    let (interest_state, recycled_ents) = self.state.clients[rc.slot_idx]
                         .as_mut()
-                        .map_or_else(ClientInterestState::new, |c| {
-                            std::mem::take(&mut c.interest_state)
-                        });
+                        .map_or_else(
+                            || (ClientInterestState::new(), Vec::new()),
+                            |c| {
+                                let state = std::mem::take(&mut c.interest_state);
+                                let (ents, _) = c.take_reusable_snapshot_buffers();
+                                (state, ents)
+                            },
+                        );
                     observer_states.push(interest_state);
+                    assembled_list.push(AssembledSnapshotEntities {
+                        entities: recycled_ents,
+                        ..AssembledSnapshotEntities::default()
+                    });
                     valid_indices.push(rc_idx);
                 }
 
-                let assembled_list = {
+                {
                     let baselines_map = self.state.world.baselines();
                     let budgets: Vec<DynamicMtuBudget<'_>> = valid_indices
                         .iter()
@@ -5212,14 +5280,15 @@ impl DedicatedServer {
                             }
                         })
                         .collect();
-                    self.interest_engine.evaluate_batch_with_mtu(
+                    self.interest_engine.evaluate_batch_with_mtu_into(
                         self.state.world.collision(),
                         &tracked,
                         &observer_views,
                         &budgets,
                         &mut observer_states,
-                    )
-                };
+                        &mut assembled_list,
+                    );
+                }
 
                 for ((rc_idx, assembled), state) in valid_indices
                     .into_iter()
@@ -5232,33 +5301,25 @@ impl DedicatedServer {
                         &assembled.visible_enemies,
                         self.state.level_time_ms,
                     );
-                    let mut area_mask =
-                        if let Some(client) = self.state.clients[rc.slot_idx].as_mut() {
-                            client.interest_state = state;
-                            client.routed_sounds.clear();
-                            for ev in &sound_events {
-                                client.routed_sounds.push(
-                                    assembled.route_sound_origin(ev.vehicle_entity_num, ev.origin),
-                                );
-                            }
-                            let (_recycled_ents, mask) = client.take_reusable_snapshot_buffers();
-                            mask
-                        } else {
-                            Vec::new()
-                        };
+                    if let Some(client) = self.state.clients[rc.slot_idx].as_mut() {
+                        client.interest_state = state;
+                        client.routed_sounds.clear();
+                        for ev in &sound_events {
+                            client.routed_sounds.push(
+                                assembled.route_sound_origin(ev.vehicle_entity_num, ev.origin),
+                            );
+                        }
+                    }
 
                     let Some(ps) = rc.ps.take() else {
                         continue;
                     };
-                    {
+                    let area_mask = {
                         let world = self.state.world.collision();
                         let leaf = world.point_leafnum(ps.origin);
                         let area = world.leaf_area(leaf);
-                        area_mask.resize(MAX_MAP_AREA_BYTES, 0);
-                        area_mask.fill(0);
-                        let mask_len = world.write_area_bits(area, &mut area_mask);
-                        area_mask.truncate(mask_len.max(1));
-                    }
+                        InlineAreaMask::from_writer(|buf| world.write_area_bits(area, buf).max(1))
+                    };
 
                     let mut snap_flags = self.state.snap_flag_server_bit;
                     if rc.client_state == ClientSlotState::Primed {
@@ -5295,21 +5356,20 @@ impl DedicatedServer {
                     };
                     let view_client_num = ps.client_num;
                     let obs_team = team_from_player_state(&ps);
-                    let (mut visible_entities, mut area_mask) =
+                    let (mut visible_entities, _) =
                         self.state.clients[rc.slot_idx].as_mut().map_or_else(
-                            || (Vec::new(), Vec::new()),
+                            || (Vec::new(), InlineAreaMask::new()),
                             ServerClient::take_reusable_snapshot_buffers,
                         );
-                    let (view_cluster, view_area) = {
+                    let (view_cluster, view_area, area_mask) = {
                         let world = self.state.world.collision();
                         let leaf = world.point_leafnum(ps.origin);
                         let cluster = world.leaf_cluster(leaf);
                         let area = world.leaf_area(leaf);
-                        area_mask.resize(MAX_MAP_AREA_BYTES, 0);
-                        area_mask.fill(0);
-                        let mask_len = world.write_area_bits(area, &mut area_mask);
-                        area_mask.truncate(mask_len.max(1));
-                        (cluster, area)
+                        let area_mask = InlineAreaMask::from_writer(|buf| {
+                            world.write_area_bits(area, buf).max(1)
+                        });
+                        (cluster, area, area_mask)
                     };
 
                     let classic_cap = matches!(
@@ -7762,17 +7822,6 @@ fn bsp_entity_lump_slice(raw_bytes: &[u8]) -> Option<&[u8]> {
     let len = usize::try_from(i32::from_le_bytes(raw_bytes[12..16].try_into().ok()?)).ok()?;
     let end = off.checked_add(len)?;
     raw_bytes.get(off..end)
-}
-
-fn extract_raw_entity_lump(raw_bytes: &[u8], bsp: &BspMap) -> String {
-    let entry = bsp.header.lumps[0];
-    if let (Ok(off), Ok(len)) = (usize::try_from(entry.offset), usize::try_from(entry.length))
-        && let Some(end) = off.checked_add(len)
-        && end <= raw_bytes.len()
-    {
-        return etgold_vfs::decode_et_text(&raw_bytes[off..end]).into_owned();
-    }
-    String::new()
 }
 
 #[cfg(test)]
@@ -10511,6 +10560,113 @@ mod tests {
         );
 
         server.shutdown(now);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn server_state_cvar_modification_count_tracks_mutations_for_fast_path() {
+        let mut server = DedicatedServer::bind(test_server_config()).expect("bind");
+        let (handle, mod0, _, _, _) = server
+            .state
+            .cvar_register("g_fastpath_test", "10", CvarFlags::ARCHIVE.bits());
+        assert_eq!(server.state.cvar_modification_count(handle), Some(mod0));
+        assert_eq!(server.state.cvar_modification_count(0), None);
+        assert_eq!(server.state.cvar_modification_count(-1), None);
+        assert_eq!(server.state.cvar_modification_count(handle + 99), None);
+
+        // Setting the same value does not bump modification_count.
+        server.state.cvar_set("g_fastpath_test", "10");
+        assert_eq!(server.state.cvar_modification_count(handle), Some(mod0));
+
+        // Mutating the value bumps modification_count in lockstep with cvar_update.
+        server.state.cvar_set("g_fastpath_test", "42");
+        let mod1 = server.state.cvar_modification_count(handle).unwrap();
+        assert_eq!(mod1, mod0 + 1);
+        let (updated_mod, _, ival, sval) = server.state.cvar_update(handle).unwrap();
+        assert_eq!(updated_mod, mod1);
+        assert_eq!(ival, 42);
+        assert_eq!(sval, "42");
+    }
+
+    #[test]
+    fn build_systeminfo_caches_discoverable_maps_and_coalesces_info_broadcasts() {
+        let root = std::env::temp_dir().join(format!(
+            "etgold-server-map-cache-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let maps_dir = root.join("etmain/maps");
+        fs::create_dir_all(&maps_dir).unwrap();
+        fs::write(maps_dir.join("oasis.bsp"), b"IBSP").unwrap();
+
+        let mut cfg = test_server_config();
+        cfg.fs_basepath = root.clone();
+        cfg.fs_homepath = root.clone();
+        cfg.advertise_etgold_info = true;
+        let mut server = DedicatedServer::bind(cfg).expect("bind");
+
+        let initial_recomps = server.state.discoverable_maps_cache.recomputations();
+        let sys1 = server.state.build_systeminfo();
+        let sys2 = server.state.build_systeminfo();
+        assert_eq!(sys1.get(SV_ETGOLD_MAPS_KEY), sys2.get(SV_ETGOLD_MAPS_KEY));
+        assert_eq!(
+            server.state.discoverable_maps_cache.recomputations(),
+            initial_recomps
+        );
+
+        // Coalescing defers repeated SERVERINFO/SYSTEMINFO broadcasts during GAME_INIT.
+        server.state.info_broadcast_coalescer.begin_batch();
+        let _ = server.state.cvar_register(
+            "g_batch_info_a",
+            "1",
+            (CvarFlags::SERVERINFO | CvarFlags::SYSTEMINFO).bits(),
+        );
+        let _ = server
+            .state
+            .cvar_register("g_batch_info_b", "2", CvarFlags::SERVERINFO.bits());
+        assert!(!server.state.get_configstring(0).contains("g_batch_info_a"));
+        let pending = server.state.info_broadcast_coalescer.end_batch();
+        assert_eq!(pending, CvarFlags::SERVERINFO | CvarFlags::SYSTEMINFO);
+        server.state.flush_info_configstrings(pending);
+        assert!(server.state.get_configstring(0).contains("g_batch_info_a"));
+        assert!(server.state.get_configstring(0).contains("g_batch_info_b"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_map_by_name_loads_bsp_with_vehicles_in_single_pass() {
+        let root = std::env::temp_dir().join(format!(
+            "etgold-server-single-pass-map-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let maps_dir = root.join("etmain/maps");
+        fs::create_dir_all(&maps_dir).unwrap();
+
+        let entity_text = concat!(
+            "{\n\"classname\" \"worldspawn\"\n}\n",
+            "{\n\"classname\" \"vehicle_spawn\"\n\"vehicle_type\" \"panzer\"\n",
+            "\"origin\" \"0 0 64\"\n}\n\0",
+        )
+        .as_bytes();
+        let mut bsp = vec![0u8; 144];
+        bsp[0..4].copy_from_slice(b"IBSP");
+        bsp[4..8].copy_from_slice(&47i32.to_le_bytes());
+        bsp[8..12].copy_from_slice(&(144i32).to_le_bytes());
+        bsp[12..16].copy_from_slice(&(entity_text.len() as i32).to_le_bytes());
+        bsp.extend_from_slice(entity_text);
+        fs::write(maps_dir.join("motor_pool.bsp"), &bsp).unwrap();
+
+        let mut cfg = test_server_config();
+        cfg.fs_basepath = root.clone();
+        cfg.fs_homepath = root.clone();
+        let mut server = DedicatedServer::bind(cfg).expect("bind");
+
+        server.load_map_by_name("motor_pool").expect("load_map_by_name");
+        assert_eq!(server.state.mode, EtGoldServerMode::Native);
+        assert_eq!(server.state.world.map_name, "motor_pool");
+
         let _ = fs::remove_dir_all(&root);
     }
 }
