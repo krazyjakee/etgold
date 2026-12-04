@@ -203,7 +203,7 @@ pub fn build_master_heartbeat(game_name: &str) -> Vec<u8> {
 }
 
 /// Decoded sequenced client-to-server message (`SV_ExecuteClientMessage`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClientMessage {
     /// Server map instance ID echoed by the client (`sv_serverid`).
     pub server_id: i32,
@@ -230,21 +230,39 @@ pub struct ClientMessage {
     pub explicit_no_delta: bool,
 }
 
-/// Descramble and decode a reassembled client-to-server Netchan payload
-/// (`SV_Netchan_Decode` + `SV_ExecuteClientMessage`).
+impl ClientMessage {
+    /// Reset scalar header fields and clear command/usercmd buffers while retaining their heap
+    /// capacities for reuse across packets (#80).
+    pub fn clear(&mut self) {
+        self.server_id = 0;
+        self.message_acknowledge = 0;
+        self.reliable_acknowledge = 0;
+        self.reliable_commands.clear();
+        self.reliable_command_bytes.clear();
+        self.usercmds.clear();
+        self.delta_move = false;
+        self.explicit_no_delta = false;
+    }
+}
+
+/// Descramble and decode a reassembled client-to-server Netchan payload into `out`, clearing and
+/// reusing `out`'s `reliable_commands`, `reliable_command_bytes`, and `usercmds` capacities across
+/// packets (`SV_Netchan_Decode` + `SV_ExecuteClientMessage`, #80).
 ///
 /// Matches `CL_WritePacket` (`crates/etgold-net/src/client/packet.rs`) bit-for-bit.
-pub fn parse_client_message<'a, S, F>(
+pub fn parse_client_message_into<'a, S, F>(
     payload: &mut [u8],
     challenge: i32,
     checksum_feed: i32,
     profile: ProtocolProfile,
     lookup_server_cmd: F,
-) -> Result<ClientMessage, NetError>
+    out: &mut ClientMessage,
+) -> Result<(), NetError>
 where
     S: AsRef<[u8]> + ?Sized + 'a,
     F: Fn(i32) -> &'a S,
 {
+    out.clear();
     let strip_high_ascii = profile.strip_high_ascii();
     netchan_encode_from_header(payload, challenge, strip_high_ascii, &lookup_server_cmd)?;
 
@@ -252,15 +270,9 @@ where
     reader.set_bitstream();
     reader.set_strip_high_ascii(strip_high_ascii);
 
-    let server_id = reader.read_long()?;
-    let message_acknowledge = reader.read_long()?;
-    let reliable_acknowledge = reader.read_long()?;
-
-    let mut reliable_commands = Vec::new();
-    let mut reliable_command_bytes = Vec::new();
-    let mut usercmds = Vec::new();
-    let mut delta_move = false;
-    let mut explicit_no_delta = false;
+    out.server_id = reader.read_long()?;
+    out.message_acknowledge = reader.read_long()?;
+    out.reliable_acknowledge = reader.read_long()?;
 
     loop {
         if reader.is_eof() {
@@ -276,7 +288,7 @@ where
             ClcOp::Eof => break,
             ClcOp::Nop => {}
             ClcOp::ClientCommand => {
-                if reliable_commands.len() >= MAX_CLIENT_RELIABLE_COMMANDS_PER_PACKET {
+                if out.reliable_commands.len() >= MAX_CLIENT_RELIABLE_COMMANDS_PER_PACKET {
                     return Err(NetError::Protocol(format!(
                         "client message exceeds maximum of {MAX_CLIENT_RELIABLE_COMMANDS_PER_PACKET} reliable commands"
                     )));
@@ -284,27 +296,27 @@ where
                 let seq = reader.read_long()?;
                 let raw = reader.read_string_bytes()?;
                 let cmd = etgold_vfs::decode_et_wire_text(&raw).into_owned();
-                reliable_commands.push((seq, cmd));
-                reliable_command_bytes.push((seq, raw));
+                out.reliable_commands.push((seq, cmd));
+                out.reliable_command_bytes.push((seq, raw));
             }
             ClcOp::Move | ClcOp::MoveNoDelta => {
-                delta_move = matches!(op, ClcOp::Move);
-                explicit_no_delta = matches!(op, ClcOp::MoveNoDelta);
+                out.delta_move = matches!(op, ClcOp::Move);
+                out.explicit_no_delta = matches!(op, ClcOp::MoveNoDelta);
                 let count = usize::from(reader.read_byte()?);
                 if count > MAX_PACKET_USERCMDS {
                     return Err(NetError::Protocol(format!(
                         "client message usercmd count {count} exceeds MAX_PACKET_USERCMDS ({MAX_PACKET_USERCMDS})"
                     )));
                 }
-                let server_cmd = lookup_server_cmd(reliable_acknowledge);
+                let server_cmd = lookup_server_cmd(out.reliable_acknowledge);
                 let key = checksum_feed
-                    ^ message_acknowledge
+                    ^ out.message_acknowledge
                     ^ msg_hash_key(server_cmd.as_ref(), 32, strip_high_ascii);
                 let mut prev = UserCmd::default();
-                usercmds.reserve(count);
+                out.usercmds.reserve(count);
                 for _ in 0..count {
                     let cmd = read_delta_usercmd_key(&mut reader, key, &prev)?;
-                    usercmds.push(cmd);
+                    out.usercmds.push(cmd);
                     prev = cmd;
                 }
                 break;
@@ -317,16 +329,34 @@ where
         }
     }
 
-    Ok(ClientMessage {
-        server_id,
-        message_acknowledge,
-        reliable_acknowledge,
-        reliable_commands,
-        reliable_command_bytes,
-        usercmds,
-        delta_move,
-        explicit_no_delta,
-    })
+    Ok(())
+}
+
+/// Descramble and decode a reassembled client-to-server Netchan payload
+/// (`SV_Netchan_Decode` + `SV_ExecuteClientMessage`).
+///
+/// Matches `CL_WritePacket` (`crates/etgold-net/src/client/packet.rs`) bit-for-bit.
+pub fn parse_client_message<'a, S, F>(
+    payload: &mut [u8],
+    challenge: i32,
+    checksum_feed: i32,
+    profile: ProtocolProfile,
+    lookup_server_cmd: F,
+) -> Result<ClientMessage, NetError>
+where
+    S: AsRef<[u8]> + ?Sized + 'a,
+    F: Fn(i32) -> &'a S,
+{
+    let mut out = ClientMessage::default();
+    parse_client_message_into(
+        payload,
+        challenge,
+        checksum_feed,
+        profile,
+        lookup_server_cmd,
+        &mut out,
+    )?;
+    Ok(out)
 }
 
 /// Write a reliable `svc_serverCommand` entry (including the leading `SvcOp::ServerCommand` byte).
@@ -1364,6 +1394,89 @@ mod tests {
             .unwrap();
 
             assert_eq!(actual, expected.as_slice(), "profile {profile:?}");
+        }
+    }
+
+    #[test]
+    fn parse_client_message_into_reuses_buffers_and_matches_parse_client_message() {
+        let challenge = 0x1357_9BDF;
+        let server_id = 23;
+        let checksum_feed = -98_765_432;
+        let server_cmd = b"cs 0 \"\\mapname\\iron_valley\"";
+        let usercmds = [
+            UserCmd {
+                server_time: 2000,
+                buttons: buttons::BUTTON_SPRINT,
+                forward_move: 127,
+                weapon: 3,
+                ..UserCmd::default()
+            },
+            UserCmd {
+                server_time: 2016,
+                buttons: buttons::BUTTON_ATTACK,
+                right_move: -64,
+                weapon: 8,
+                ..UserCmd::default()
+            },
+        ];
+
+        let mut scratch = ClientMessage::default();
+        scratch.reliable_commands.reserve(4);
+        scratch.reliable_command_bytes.reserve(4);
+        scratch.usercmds.reserve(4);
+        let cmd_ptr = scratch.reliable_commands.as_ptr();
+        let raw_ptr = scratch.reliable_command_bytes.as_ptr();
+        let uc_ptr = scratch.usercmds.as_ptr();
+
+        for (i, (profile, no_delta)) in [
+            (ProtocolProfile::EtLegacy, false),
+            (ProtocolProfile::EtLegacy, true),
+            (ProtocolProfile::Et260b, false),
+            (ProtocolProfile::EtGoldNative, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let msg_ack = 50 + i as i32;
+            let rel_ack = 10 + i as i32;
+            let cmds = if i % 2 == 0 {
+                &[(1, "team b 1 8"), (2, "say hello")][..]
+            } else {
+                &[][..]
+            };
+            let mut wire_ref = build_cl_write_packet(
+                challenge,
+                server_id,
+                msg_ack,
+                rel_ack,
+                checksum_feed,
+                server_cmd,
+                cmds,
+                &usercmds,
+                no_delta,
+                profile,
+            );
+            let mut wire_into = wire_ref.clone();
+
+            let expected =
+                parse_client_message(&mut wire_ref, challenge, checksum_feed, profile, |_| {
+                    server_cmd.as_slice()
+                })
+                .unwrap();
+            parse_client_message_into(
+                &mut wire_into,
+                challenge,
+                checksum_feed,
+                profile,
+                |_| server_cmd.as_slice(),
+                &mut scratch,
+            )
+            .unwrap();
+
+            assert_eq!(scratch, expected, "profile {profile:?}, no_delta={no_delta}");
+            assert_eq!(scratch.reliable_commands.as_ptr(), cmd_ptr);
+            assert_eq!(scratch.reliable_command_bytes.as_ptr(), raw_ptr);
+            assert_eq!(scratch.usercmds.as_ptr(), uc_ptr);
         }
     }
 }
