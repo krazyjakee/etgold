@@ -336,7 +336,9 @@ pub(super) fn sync_shared_uniforms(
         }
         for id in sync.scratch.drain(..) {
             if let Some(mut material) = materials.get_mut(id) {
-                let target = sync.shared.fog_volumes_active_for(material.extension.params.flags);
+                let target = sync
+                    .shared
+                    .fog_volumes_active_for(material.extension.params.flags);
                 material.extension.params.fog_volumes_active = target;
             }
         }
@@ -393,10 +395,14 @@ pub fn update_q3_materials_system(
         for id in scratch_ids.drain(..) {
             if let Some(m) = materials.get(id)
                 && m.extension.params.fog_volumes_active
-                    != shared.shared.fog_volumes_active_for(m.extension.params.flags)
+                    != shared
+                        .shared
+                        .fog_volumes_active_for(m.extension.params.flags)
                 && let Some(mut mat) = materials.get_mut(id)
             {
-                let target = shared.shared.fog_volumes_active_for(mat.extension.params.flags);
+                let target = shared
+                    .shared
+                    .fog_volumes_active_for(mat.extension.params.flags);
                 mat.extension.params.fog_volumes_active = target;
             }
         }

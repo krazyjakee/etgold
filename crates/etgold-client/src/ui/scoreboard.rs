@@ -869,10 +869,13 @@ fn render_team_column(
                     let _ = icon(ui, flag, egui::vec2(38.0, 19.0));
                 }
                 ui.label(
-                    egui::RichText::new(format!("{name} [{score}] ({} PLAYERS)", row_indices.len()))
-                        .strong()
-                        .size(13.5)
-                        .color(egui_colors::ET_TEXT_HOVER),
+                    egui::RichText::new(format!(
+                        "{name} [{score}] ({} PLAYERS)",
+                        row_indices.len()
+                    ))
+                    .strong()
+                    .size(13.5)
+                    .color(egui_colors::ET_TEXT_HOVER),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
