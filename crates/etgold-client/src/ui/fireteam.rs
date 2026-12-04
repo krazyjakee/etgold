@@ -66,9 +66,7 @@ pub const MAX_FIRETEAM_MEMBERS: usize = 8;
 
 /// `FT_LATCHED_CLASS`: show the class the member will respawn as.
 pub const FT_LATCHED_CLASS: i32 = 1;
-/// `FT_NO_HEADER`.
 pub const FT_NO_HEADER: i32 = 1 << 1;
-/// `FT_COLORLESS_NAME`.
 pub const FT_COLORLESS_NAME: i32 = 1 << 2;
 /// `FT_STATUS_COLOR_NAME`: name coloured by health status.
 pub const FT_STATUS_COLOR_NAME: i32 = 1 << 3;
@@ -78,9 +76,7 @@ pub const FT_STATUS_COLOR_ROW: i32 = 1 << 4;
 pub const FT_SPAWN_POINT: i32 = 1 << 5;
 /// `FT_SPAWN_POINT_LOC`: spawn point instead of the location.
 pub const FT_SPAWN_POINT_LOC: i32 = 1 << 6;
-/// `FT_HEALTH_TEXT`.
 pub const FT_HEALTH_TEXT: i32 = 1 << 8;
-/// `FT_MINI_HEALTH_BAR`.
 pub const FT_MINI_HEALTH_BAR: i32 = 1 << 9;
 
 /// One overlay row.
@@ -106,12 +102,9 @@ pub struct FireteamRow {
     pub is_local: bool,
 }
 
-/// `MAX_FIRETEAMS`.
 pub const MAX_FIRETEAMS: u16 = 12;
 
-/// `bg_fireteamNamesAllies`.
 pub const FIRETEAM_NAMES_ALLIES: [&str; 6] = ["Able", "Baker", "Charlie", "Dog", "Easy", "Fox"];
-/// `bg_fireteamNamesAxis`.
 pub const FIRETEAM_NAMES_AXIS: [&str; 6] = ["Anton", "Bruno", "Casar", "Dora", "Emil", "Fritz"];
 
 /// Parses one `CS_FIRETEAMS` (Classic `0..12`) or `CS_FIRETEAMS_EXT` (Native `12..32`) slot.

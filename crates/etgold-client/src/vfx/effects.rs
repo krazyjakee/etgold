@@ -1,7 +1,6 @@
 //! Shared `bevy_hanabi` effect library for surface-matched impacts, layered explosion stages,
-//! tinted smoke puffs / columns, projectile trails, fire and bubbles (ET:Legacy `cg_effects.c`,
-//! `cg_weapons.c` `CG_AddCommonImpact` / `CG_RocketTrail` / `CG_PyroSmokeTrail`,
-//! `cg_flamethrower.c`, `cg_localents.c`).
+//! fire and bubbles (ET:Legacy `cg_effects.c`, `cg_weapons.c`, `cg_flamethrower.c`,
+//! `cg_localents.c`).
 //!
 //! Bursts are authored in emitter-local space with `+Y` as the struck surface normal (or `+Z`
 //! as the jet direction for [`EffectLibrary::flame_stream`]); global simulation rotates and
@@ -158,28 +157,6 @@ const SHOCKWAVE: FxSpec = FxSpec {
     ..DEFAULT_SPEC
 };
 
-/// Lingering dark blast smoke rising after the fireball (warm ember core cooling into soot).
-const BLAST_SMOKE: FxSpec = FxSpec {
-    name: "et_explosion_smoke",
-    capacity: 64,
-    colors: &[
-        (0.0, [0.55, 0.28, 0.14, 0.0]),
-        (0.10, [0.24, 0.18, 0.15, 0.78]),
-        (0.38, [0.16, 0.15, 0.15, 0.64]),
-        (0.75, [0.22, 0.21, 0.20, 0.42]),
-        (1.0, [0.26, 0.25, 0.24, 0.0]),
-    ],
-    size: Size::Gradient(&[(0.0, [28.0, 28.0, 1.0]), (1.0, [126.0, 126.0, 1.0])]),
-    pos_radius: 22.0,
-    velocity: Velocity::Sphere(18.0, 72.0),
-    lifetime: (2.6, 4.6),
-    accel: Vec3::new(0.0, 44.0, 0.0),
-    drag: 0.8,
-    lit: true,
-    sprite: Some(VfxSpriteKind::SmokePuff),
-    ..DEFAULT_SPEC
-};
-
 /// Dirt / debris geyser thrown up by ground blasts.
 const BLAST_DIRT: FxSpec = FxSpec {
     name: "et_explosion_dirt",
@@ -199,106 +176,6 @@ const BLAST_DIRT: FxSpec = FxSpec {
     accel: Vec3::new(0.0, -720.0, 0.0),
     lit: true,
     sprite: Some(VfxSpriteKind::GroundSplash),
-    ..DEFAULT_SPEC
-};
-
-/// Tinted non-occluding smoke puff (`CG_SmokePuff`): overheat steam, dust, target smoke.
-const SMOKE_PUFF: FxSpec = FxSpec {
-    name: "et_smoke_puff",
-    capacity: 48,
-    colors: &[
-        (0.0, [1.0, 1.0, 1.0, 0.0]),
-        (0.15, [1.0, 1.0, 1.0, 1.0]),
-        (1.0, [1.0, 1.0, 1.0, 0.0]),
-    ],
-    size: Size::Property {
-        start: 0.45,
-        end: 1.6,
-    },
-    pos_radius: 3.0,
-    velocity: Velocity::Box(Vec3::new(-8.0, 4.0, -8.0), Vec3::new(8.0, 16.0, 8.0)),
-    lifetime: (0.8, 1.2),
-    accel: Vec3::new(0.0, 14.0, 0.0),
-    drag: 0.6,
-    tinted: true,
-    drift: true,
-    life_prop: true,
-    lit: true,
-    sprite: Some(VfxSpriteKind::SmokePuff),
-    ..DEFAULT_SPEC
-};
-
-/// Continuous tinted smoke column (`CG_PyroSmokeTrail`, `CG_Smoker`, `EF_SMOKING`).
-const SMOKE_COLUMN: FxSpec = FxSpec {
-    name: "et_smoke_column",
-    capacity: 384,
-    spawner_rate: Some(12.0),
-    colors: &[
-        (0.0, [1.0, 1.0, 1.0, 0.0]),
-        (0.1, [1.0, 1.0, 1.0, 1.0]),
-        (0.75, [1.0, 1.0, 1.0, 0.6]),
-        (1.0, [1.0, 1.0, 1.0, 0.0]),
-    ],
-    size: Size::Property {
-        start: 0.3,
-        end: 1.0,
-    },
-    pos_radius: 5.0,
-    velocity: Velocity::Box(Vec3::new(-8.0, 6.0, -8.0), Vec3::new(8.0, 18.0, 8.0)),
-    lifetime: (0.8, 1.3),
-    accel: Vec3::new(0.0, 6.0, 0.0),
-    drag: 0.25,
-    tinted: true,
-    drift: true,
-    life_prop: true,
-    lit: true,
-    sprite: Some(VfxSpriteKind::SmokePuff),
-    ..DEFAULT_SPEC
-};
-
-/// `target_smoke` puffs (`CG_Smoker` -> `CG_ParticleSmoke` `P_SMOKE`): every property comes
-/// from the entity (`size_range` diameters, `spread` / `drift` velocity, `life`, `fade`), the
-/// puff stays fully opaque until `startfade`, then fades out linearly while it rolls.
-const SMOKER: FxSpec = FxSpec {
-    name: "et_smoker",
-    capacity: 512,
-    spawner_rate: Some(10.0),
-    colors: &[(0.0, [1.0, 1.0, 1.0, 1.0]), (1.0, [1.0, 1.0, 1.0, 1.0])],
-    size: Size::Range,
-    pos_radius: 0.5,
-    velocity: Velocity::Box(Vec3::NEG_ONE, Vec3::ONE),
-    lifetime: (1.0, 1.0),
-    tinted: true,
-    drift: true,
-    life_prop: true,
-    spread_prop: true,
-    fade_prop: true,
-    spin: true,
-    lit: true,
-    sprite: Some(VfxSpriteKind::SmokePuff),
-    ..DEFAULT_SPEC
-};
-
-/// Rocket / mortar flight smoke trail (`CG_RocketTrail` `blacksmokeanim`), hot exhaust
-/// transitioning into dense expanding grey-black contrail smoke.
-const ROCKET_TRAIL: FxSpec = FxSpec {
-    name: "et_rocket_trail",
-    capacity: 256,
-    spawner_rate: Some(70.0),
-    colors: &[
-        (0.0, [0.85, 0.45, 0.18, 0.0]),
-        (0.06, [0.42, 0.28, 0.20, 0.70]),
-        (0.20, [0.22, 0.21, 0.20, 0.64]),
-        (1.0, [0.30, 0.29, 0.28, 0.0]),
-    ],
-    size: Size::Gradient(&[(0.0, [5.0, 5.0, 1.0]), (1.0, [32.0, 32.0, 1.0])]),
-    pos_radius: 2.0,
-    velocity: Velocity::Sphere(3.0, 12.0),
-    lifetime: (0.8, 2.3),
-    accel: Vec3::new(0.0, 10.0, 0.0),
-    drag: 0.5,
-    lit: true,
-    sprite: Some(VfxSpriteKind::SmokeWispy),
     ..DEFAULT_SPEC
 };
 
@@ -493,19 +370,7 @@ pub struct EffectLibrary {
     pub impact_glass: Handle<EffectAsset>,
     pub debris_tinted: Handle<EffectAsset>,
     pub shockwave: Handle<EffectAsset>,
-    pub blast_smoke: Handle<EffectAsset>,
-    pub blast_smoke_soft_depth: Handle<EffectAsset>,
     pub blast_dirt: Handle<EffectAsset>,
-    pub smoke_puff: Handle<EffectAsset>,
-    pub smoke_puff_soft_depth: Handle<EffectAsset>,
-    pub smoke_column: Handle<EffectAsset>,
-    pub smoke_column_soft_depth: Handle<EffectAsset>,
-    pub smoker: Handle<EffectAsset>,
-    pub smoker_soft_depth: Handle<EffectAsset>,
-    /// `CG_PyroSmokeTrail` marker / spotter plumes and smoke trails ([`crate::vfx::pyro_smoke`]).
-    pub pyro_smoke: Handle<EffectAsset>,
-    pub pyro_smoke_soft_depth: Handle<EffectAsset>,
-    pub rocket_trail: Handle<EffectAsset>,
     pub fire: Handle<EffectAsset>,
     pub fire_soft_depth: Handle<EffectAsset>,
     pub flame_stream: Handle<EffectAsset>,
@@ -535,20 +400,7 @@ impl EffectLibrary {
             impact_glass: add(effects, &IMPACT_GLASS),
             debris_tinted: add(effects, &DEBRIS_TINTED),
             shockwave: add(effects, &SHOCKWAVE),
-            blast_smoke: add(effects, &BLAST_SMOKE),
-            blast_smoke_soft_depth: add_soft(effects, &BLAST_SMOKE),
             blast_dirt: add(effects, &BLAST_DIRT),
-            smoke_puff: add(effects, &SMOKE_PUFF),
-            smoke_puff_soft_depth: add_soft(effects, &SMOKE_PUFF),
-            smoke_column: add(effects, &SMOKE_COLUMN),
-            smoke_column_soft_depth: add_soft(effects, &SMOKE_COLUMN),
-            smoker: add(effects, &SMOKER),
-            smoker_soft_depth: add_soft(effects, &SMOKER),
-            pyro_smoke: effects.add(crate::vfx::pyro_smoke::build_pyro_smoke_effect(None)),
-            pyro_smoke_soft_depth: effects.add(crate::vfx::pyro_smoke::build_pyro_smoke_effect(
-                Some(SoftDepthParams::FIRE),
-            )),
-            rocket_trail: add(effects, &ROCKET_TRAIL),
             fire: add(effects, &FIRE),
             fire_soft_depth: add_soft(effects, &FIRE),
             flame_stream: add(effects, &FLAME_STREAM),
@@ -584,12 +436,7 @@ mod tests {
             &IMPACT_GLASS,
             &DEBRIS_TINTED,
             &SHOCKWAVE,
-            &BLAST_SMOKE,
             &BLAST_DIRT,
-            &SMOKE_PUFF,
-            &SMOKE_COLUMN,
-            &SMOKER,
-            &ROCKET_TRAIL,
             &FIRE,
             &FLAME_STREAM,
             &BUBBLES,
@@ -624,13 +471,6 @@ mod tests {
                 "{}",
                 spec.name
             );
-            for (name, declared) in [
-                ("spread", spec.spread_prop),
-                ("fade", spec.fade_prop),
-                ("size_range", matches!(spec.size, Size::Range)),
-            ] {
-                assert_eq!(props.contains(&name.to_owned()), declared, "{}", spec.name);
-            }
             assert_eq!(
                 props.contains(&crate::vfx::particle_lighting::PARTICLE_LIGHT_PROP.to_owned()),
                 spec.lit,
@@ -651,15 +491,8 @@ mod tests {
             }
         }
 
-        // `#200` depth-soft variants bind the scene-depth slot while keeping their properties.
-        for spec in [
-            &BLAST_SMOKE,
-            &SMOKE_PUFF,
-            &SMOKE_COLUMN,
-            &SMOKER,
-            &FIRE,
-            &FLAME_STREAM,
-        ] {
+        // Depth-soft variants bind the scene-depth slot while keeping their properties.
+        for spec in [&FIRE, &FLAME_STREAM] {
             let asset = build_with_depth(spec, Some(SoftDepthParams::FIRE));
             assert!(asset.name.ends_with("_soft_depth"), "{}", asset.name);
             assert!(

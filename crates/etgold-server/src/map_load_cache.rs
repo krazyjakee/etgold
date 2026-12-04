@@ -1,5 +1,5 @@
 //! Map-load payload preloading, discoverable-map caching, and `GAME_INIT` info-broadcast
-//! coalescing helpers for `etgold-server` (#134).
+//! coalescing helpers for `etgold-server`.
 //!
 //! Eliminates three map-load bottlenecks identified during workspace profiling:
 //! 1. Double `.bsp` / `.egw` VFS reads & decompression across `map_descriptor` and
@@ -201,13 +201,6 @@ impl DiscoverableMapsCache {
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         guard.signature = None;
         guard.formatted.clear();
-    }
-
-    /// Currently cached VFS layer signature, if populated.
-    #[must_use]
-    pub fn cached_signature(&self) -> Option<u64> {
-        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.signature
     }
 
     /// Number of times this cache has scanned `Vfs` (diagnostic / test counter).

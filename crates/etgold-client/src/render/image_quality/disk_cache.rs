@@ -1,6 +1,6 @@
 //! Bounded, versioned, atomic on-disk cache of processed GPU texture mip chains (diffuse,
 //! procedural/sidecar normal, ORM, height, and occlusion maps — uncompressed or BCn `.dds`
-//! pass-through) under `<fs_homepath>/cache/textures/` (#112).
+//! pass-through) under `<fs_homepath>/cache/textures/`.
 //!
 //! Mirrors `render/deluxemap/cache.rs`:
 //! - Never falls back to `~/.etgold` when `fs_homepath` is empty (tests stay isolated).
@@ -15,15 +15,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{ImageSampler, ImageSamplerDescriptor};
+use bevy::image::{Image, ImageSampler, ImageSamplerDescriptor};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use sha2::{Digest, Sha256};
 
+use super::dds::bc_block_bytes;
+use super::mips::format_bytes_per_pixel;
 use super::*;
 
-/// Subdirectory under `fs_homepath` storing processed texture mip-chain disk caches (#112).
+/// Subdirectory under `fs_homepath` storing processed texture mip-chain disk caches.
 pub const TEXTURE_CACHE_SUBDIR: &str = "cache/textures";
-/// Binary magic header of versioned `.etx` processed-texture cache files (#112).
+/// Binary magic header of versioned `.etx` processed-texture cache files.
 pub const TEXTURE_CACHE_MAGIC: [u8; 8] = *b"ETGTX001";
 /// Binary format & processing version (bump whenever mip/PBR generation changes).
 pub const TEXTURE_CACHE_FORMAT_VERSION: u32 = 1;
@@ -44,7 +46,7 @@ pub const CACHED_TEX_FLAG_COSMETIC_SIDECAR: u32 = 1 << 3;
 /// Entry flag: `_orm` sidecar also populates indirect occlusion unless overridden by `_ao`.
 pub const CACHED_TEX_FLAG_ORM_OCCLUSION: u32 = 1 << 4;
 
-/// Processing role of a texture cached in `<fs_homepath>/cache/textures/` (#112).
+/// Processing role of a texture cached in `<fs_homepath>/cache/textures/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum CachedTextureKind {
@@ -60,7 +62,7 @@ pub enum CachedTextureKind {
     Occlusion = 4,
 }
 
-/// Complete deterministic cache key for one processed texture mip chain (#112).
+/// Complete deterministic cache key for one processed texture mip chain.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TextureDiskCacheKey {
     /// Source provenance hash: active VFS pak signature and/or sidecar pack/file signature.
@@ -119,8 +121,7 @@ impl TextureDiskCacheKey {
     }
 }
 
-/// Computes a deterministic 64-bit hash of PBR generation parameters for [`TextureDiskCacheKey`]
-/// (#112).
+/// Computes a deterministic 64-bit hash of PBR generation parameters for [`TextureDiskCacheKey`].
 #[must_use]
 pub fn hash_pbr_params(
     material_class_tag: u8,
@@ -270,7 +271,7 @@ fn expected_mip_chain_bytes(
     Some(total)
 }
 
-/// Validated processed texture mip chain loaded from or written to the on-disk cache (#112).
+/// Validated processed texture mip chain loaded from or written to the on-disk cache.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedTextureEntry {
     /// GPU texture format (`Rgba8UnormSrgb`, `Rgba8Unorm`, `R8Unorm`, `Bc5RgUnorm`, `Bc7*`, ...).
@@ -316,12 +317,6 @@ impl CachedTextureEntry {
     #[must_use]
     pub const fn is_cosmetic_sidecar(&self) -> bool {
         (self.flags & CACHED_TEX_FLAG_COSMETIC_SIDECAR) != 0
-    }
-
-    /// Whether the cached `_orm` sidecar also populates indirect occlusion.
-    #[must_use]
-    pub const fn has_orm_occlusion(&self) -> bool {
-        (self.flags & CACHED_TEX_FLAG_ORM_OCCLUSION) != 0
     }
 
     /// Converts this cached mip chain into a GPU-only Bevy [`Image`] without cloning its buffer.
@@ -574,7 +569,7 @@ pub fn save_cached_texture_slice(
 }
 
 /// Atomically writes a processed texture mip chain to `cache_dir` using a unique temp file +
-/// rename so concurrent map-prep and streaming workers never observe torn writes (#112).
+/// rename so concurrent map-prep and streaming workers never observe torn writes.
 pub fn save_cached_texture(
     cache_dir: &Path,
     key: &TextureDiskCacheKey,

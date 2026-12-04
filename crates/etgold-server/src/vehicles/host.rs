@@ -1,0 +1,565 @@
+mod game_host;
+mod infantry;
+mod interaction;
+mod weapons;
+
+use std::collections::HashMap;
+
+use etgold_net::{
+    EF_VEHICLE_SEATED, EntityState, PlayerVehicleSeat, WIRE_MAX_VEHICLE_SEATS,
+    encode_entity_vehicle_seat,
+};
+use etgold_physics::bg_classes;
+use etgold_physics::{
+    ChargeTimes, EntityFlags, PmoveConfig, STAND_MAXS, STAND_MINS, STAT_HEALTH, SeatRole,
+    VehicleDefRegistry, VehicleMoveState, VmoveConfig, vehicle_seat_world_transform_with_spec,
+    vehicle_world_bounds_with_spec, weapon_entry,
+};
+use glam::Vec3;
+
+use super::defs::LoadedVehicleDefs;
+use super::mg42;
+use super::objective_hooks;
+use super::ordnance::{self, OrdnanceState, PW_INVULNERABLE};
+use super::pads::VehiclePadSync;
+use super::player::{NativePlayer, clamp_i16, weapon_slot};
+use super::spawns::PlayerSpawnDef;
+use super::vehicle_state::{
+    ServerVehicle, VEHICLE_ENTITY_BASE, VehicleSoundEvent, aabb_overlaps, encode_box_solid,
+};
+use crate::game_abi::{GameEngineBridge, HostCombatEvent};
+use crate::interest::{EntityTeam, TrackedEntity};
+use crate::territory::TerritoryClientSync;
+use crate::timing::{clamp_antilag_rewind_ms, native_pmove_config};
+use crate::vote::CallVoteManager;
+
+pub(in crate::vehicles) const TERRITORY_HOST_EVENT_KEY: &str = "__etgold_territory_event";
+pub(in crate::vehicles) const TERRITORY_CLIENT_SYNC_PREFIX: &str = "etgold_territory_client:";
+const MAX_PENDING_COMBAT_EVENTS: usize = 1024;
+const SPAWN_SHIELD_MS: i32 = 3_000;
+pub(in crate::vehicles) const CS_CHARGETIMES: u16 = 38;
+
+const NATIVE_CHARGE_TIMES: ChargeTimes = ChargeTimes {
+    soldier: 20_000,
+    medic: 45_000,
+    engineer: 30_000,
+    fieldops: 40_000,
+    covertops: 30_000,
+};
+
+fn charge_times_configstring() -> String {
+    let t = NATIVE_CHARGE_TIMES;
+    let mut out = String::new();
+    for team in ['x', 'a'] {
+        for (idx, ms) in [t.soldier, t.medic, t.engineer, t.fieldops, t.covertops]
+            .into_iter()
+            .enumerate()
+        {
+            out.push_str(&format!("\\{team}{idx}\\{ms}"));
+        }
+    }
+    out
+}
+
+/// Pure-Rust Native game host with multi-crew drivable vehicles and Tank Arena support.
+#[derive(Debug)]
+pub struct NativeVehicleGameHost {
+    pub(in crate::vehicles) players: HashMap<i32, NativePlayer>,
+    pub(in crate::vehicles) vehicles: Vec<ServerVehicle>,
+    pub(in crate::vehicles) vehicle_defs: LoadedVehicleDefs,
+    player_spawns: Vec<PlayerSpawnDef>,
+    preferred_spawns: HashMap<i32, (Vec3, f32, bool)>,
+    supplied_clients: HashMap<i32, bool>,
+    territory_sync_scratch: Vec<(i32, TerritoryClientSync)>,
+    pub(in crate::vehicles) pending_territory_events: Vec<String>,
+    pub(in crate::vehicles) pmove_config: PmoveConfig,
+    vmove_config: VmoveConfig,
+    pub(in crate::vehicles) last_frame_time: i32,
+    sound_events: Vec<VehicleSoundEvent>,
+    combat_events: Vec<HostCombatEvent>,
+    votes: CallVoteManager,
+    rng_state: u32,
+    pub(in crate::vehicles) bullet_spread: bool,
+    pub(in crate::vehicles) ordnance: OrdnanceState,
+    pub(in crate::vehicles) spawn_shield_ms: i32,
+    pub(in crate::vehicles) next_regen_ms: i32,
+    /// `egw_objective` / cabinet state (S2).
+    pub(in crate::vehicles) objectives: crate::objectives::MapObjectives,
+    /// Host-side objective bookkeeping (linked colliders, cabinet / gate / radar timers) (S2).
+    pub(in crate::vehicles) objective_host: objective_hooks::ObjectiveHostState,
+    /// Territory-driven `vehicle_spawn` pad gating (S1).
+    pub(in crate::vehicles) vehicle_pads: VehiclePadSync,
+    /// `misc_mg42` emplacements (S3).
+    pub(in crate::vehicles) mg42: mg42::Mg42State,
+}
+
+impl Default for NativeVehicleGameHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NativeVehicleGameHost {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            players: HashMap::new(),
+            vehicles: Vec::new(),
+            vehicle_defs: LoadedVehicleDefs::with_builtins(),
+            player_spawns: Vec::new(),
+            preferred_spawns: HashMap::new(),
+            supplied_clients: HashMap::new(),
+            territory_sync_scratch: Vec::new(),
+            pending_territory_events: Vec::new(),
+            pmove_config: PmoveConfig {
+                charge_times: NATIVE_CHARGE_TIMES,
+                ..native_pmove_config()
+            },
+            vmove_config: VmoveConfig::default(),
+            last_frame_time: 0,
+            sound_events: Vec::new(),
+            combat_events: Vec::new(),
+            votes: CallVoteManager::default(),
+            rng_state: 0x9e37_79b9,
+            bullet_spread: true,
+            ordnance: OrdnanceState::default(),
+            spawn_shield_ms: SPAWN_SHIELD_MS,
+            next_regen_ms: 0,
+            objectives: crate::objectives::MapObjectives::default(),
+            objective_host: objective_hooks::ObjectiveHostState::default(),
+            vehicle_pads: VehiclePadSync::default(),
+            mg42: mg42::Mg42State::default(),
+        }
+    }
+
+    /// Borrow the map objective state (`egw_objective`, cabinets).
+    #[must_use]
+    pub fn objectives(&self) -> &crate::objectives::MapObjectives {
+        &self.objectives
+    }
+
+    /// `crandom()`: uniform in `[-1, 1)`.
+    pub(in crate::vehicles) fn crandom(&mut self) -> f32 {
+        let mut x = self.rng_state;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng_state = x;
+        (x >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+    }
+
+    #[must_use]
+    pub fn vehicles(&self) -> &[ServerVehicle] {
+        &self.vehicles
+    }
+
+    /// Borrow the active [`VehicleDefRegistry`] loaded for the current map.
+    #[must_use]
+    pub fn vehicle_defs(&self) -> &VehicleDefRegistry {
+        &self.vehicle_defs.registry
+    }
+
+    #[inline]
+    pub(in crate::vehicles) fn vehicle_index(&self, entity_num: i32) -> Option<usize> {
+        let idx = usize::try_from(entity_num.checked_sub(VEHICLE_ENTITY_BASE)?).ok()?;
+        self.vehicles
+            .get(idx)
+            .filter(|v| v.entity_num == entity_num)
+            .map(|_| idx)
+    }
+
+    #[must_use]
+    pub fn vehicle_by_entity(&self, entity_num: i32) -> Option<&ServerVehicle> {
+        let idx = self.vehicle_index(entity_num)?;
+        self.vehicles.get(idx)
+    }
+
+    #[inline]
+    fn vehicle_by_entity_mut(&mut self, entity_num: i32) -> Option<&mut ServerVehicle> {
+        let idx = self.vehicle_index(entity_num)?;
+        self.vehicles.get_mut(idx)
+    }
+
+    #[must_use]
+    pub fn player_seat(&self, client_num: i32) -> Option<PlayerVehicleSeat> {
+        self.players.get(&client_num).and_then(|p| p.seat)
+    }
+
+    #[must_use]
+    pub fn player_health(&self, client_num: i32) -> Option<i32> {
+        self.players.get(&client_num).map(|p| p.health)
+    }
+
+    pub fn set_player_class(&mut self, client_num: i32, player_class: i32) {
+        let now = self.last_frame_time;
+        if let Some(p) = self.players.get_mut(&client_num)
+            && !p.spectator
+        {
+            p.latched_class = bg_classes::sanitize_class(player_class);
+            p.apply_spawn_loadout(now);
+        }
+    }
+
+    #[must_use]
+    pub fn player_class(&self, client_num: i32) -> Option<i32> {
+        self.players.get(&client_num).map(|p| p.player_class)
+    }
+
+    pub fn set_preferred_spawn(
+        &mut self,
+        client_num: i32,
+        spawn: Option<(Vec3, f32)>,
+        is_rally: bool,
+    ) {
+        match spawn {
+            Some((pos, yaw)) => {
+                self.preferred_spawns
+                    .insert(client_num, (pos, yaw, is_rally));
+            }
+            None => {
+                self.preferred_spawns.remove(&client_num);
+            }
+        }
+    }
+
+    pub fn set_client_supplied(&mut self, client_num: i32, supplied: bool) {
+        self.supplied_clients.insert(client_num, supplied);
+    }
+
+    #[must_use]
+    pub fn client_supplied(&self, client_num: i32) -> bool {
+        self.supplied_clients
+            .get(&client_num)
+            .copied()
+            .unwrap_or(true)
+    }
+
+    pub fn resupply_player(&mut self, client_num: i32, health_gain: i32, ammo_gain: i32) -> bool {
+        if !self.client_supplied(client_num) {
+            return false;
+        }
+        let Some(p) = self.players.get_mut(&client_num) else {
+            return false;
+        };
+        if p.health <= 0 {
+            return false;
+        }
+        if health_gain > 0 {
+            p.health = (p.health + health_gain).min(p.max_health.max(p.health));
+            p.pm_ps.stats[STAT_HEALTH] = p.health;
+            p.wire_ps.stats[STAT_HEALTH] = clamp_i16(p.health);
+        }
+        if ammo_gain > 0 {
+            let weapon = if weapon_entry(p.pm_ps.weapon).use_ammo {
+                p.pm_ps.weapon
+            } else {
+                p.primary_weapon
+            };
+            let wd = weapon_entry(weapon);
+            if wd.use_ammo {
+                let slot = weapon_slot(wd.ammo_index);
+                let cur = p.pm_ps.ammo[slot];
+                let next = cur.saturating_add(ammo_gain).min(wd.max_ammo.max(cur));
+                p.pm_ps.ammo[slot] = next;
+                p.wire_ps.ammo[slot] = clamp_i16(next);
+            }
+        }
+        true
+    }
+
+    fn apply_territory_client_sync(&mut self, client_num: i32, sync: TerritoryClientSync) {
+        self.set_client_supplied(client_num, sync.supplied);
+        if let Some((origin, yaw_deg, is_rally)) = sync.preferred_spawn
+            && origin.x.is_finite()
+            && origin.y.is_finite()
+            && origin.z.is_finite()
+            && yaw_deg.is_finite()
+        {
+            self.set_preferred_spawn(client_num, Some((origin, yaw_deg)), is_rally);
+        } else {
+            self.set_preferred_spawn(client_num, None, false);
+        }
+    }
+
+    fn sync_territory_client_from_bridge(
+        &mut self,
+        client_num: i32,
+        engine: &dyn GameEngineBridge,
+    ) {
+        if let Some(sync) = engine.territory_client_sync(client_num) {
+            self.apply_territory_client_sync(client_num, sync);
+            return;
+        }
+        let Some(encoded) =
+            engine.vm_ext_get_value(&format!("{TERRITORY_CLIENT_SYNC_PREFIX}{client_num}"))
+        else {
+            return;
+        };
+        let mut parts = encoded.split('|');
+        let supplied = parts.next().is_some_and(|v| v != "0");
+        let has_spawn = parts.next().is_some_and(|v| v == "1");
+        let is_rally = parts.next().is_some_and(|v| v == "1");
+        let preferred_spawn = if has_spawn
+            && let (Some(x), Some(y), Some(z), Some(yaw)) = (
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+                parts.next().and_then(|s| s.parse::<f32>().ok()),
+            ) {
+            Some((Vec3::new(x, y, z), yaw, is_rally))
+        } else {
+            None
+        };
+        self.apply_territory_client_sync(
+            client_num,
+            TerritoryClientSync {
+                supplied,
+                preferred_spawn,
+            },
+        );
+    }
+
+    fn sync_all_territory_clients_from_bridge(&mut self, engine: &mut dyn GameEngineBridge) {
+        let mut dirty = std::mem::take(&mut self.territory_sync_scratch);
+        let supported = engine.take_dirty_territory_client_syncs(&mut dirty);
+        if supported {
+            for &(cid, sync) in &dirty {
+                if self.players.contains_key(&cid) {
+                    self.apply_territory_client_sync(cid, sync);
+                }
+            }
+            dirty.clear();
+            self.territory_sync_scratch = dirty;
+            return;
+        }
+        dirty.clear();
+        self.territory_sync_scratch = dirty;
+        let cids: Vec<i32> = self.players.keys().copied().collect();
+        for cid in cids {
+            self.sync_territory_client_from_bridge(cid, engine);
+        }
+    }
+
+    fn flush_territory_events(&mut self, engine: &mut dyn GameEngineBridge) {
+        for event in self.pending_territory_events.drain(..) {
+            engine.cvar_set_description(TERRITORY_HOST_EVENT_KEY, &event);
+        }
+        for (client, text) in self.ordnance.server_commands.drain(..) {
+            engine.send_server_command(client, &text);
+        }
+    }
+
+    pub(in crate::vehicles) fn push_combat_event(&mut self, event: HostCombatEvent) {
+        if self.combat_events.len() < MAX_PENDING_COMBAT_EVENTS {
+            self.combat_events.push(event);
+        }
+    }
+
+    fn shooter_antilag_target(&self, shooter_client: i32, now_ms: i32) -> (i32, i32) {
+        let Some(player) = self.players.get(&shooter_client) else {
+            return (0, now_ms);
+        };
+        let raw_rewind = if player.ping_ms > 0 {
+            player.ping_ms
+        } else {
+            now_ms.saturating_sub(player.last_cmd_time).max(0)
+        };
+        let rewind_ms = clamp_antilag_rewind_ms(raw_rewind);
+        (rewind_ms, now_ms.saturating_sub(rewind_ms))
+    }
+
+    pub(in crate::vehicles) fn is_friendly_vehicle(
+        &self,
+        vehicle_idx: usize,
+        shooter_team: EntityTeam,
+    ) -> bool {
+        if shooter_team == EntityTeam::Neutral {
+            return false;
+        }
+        let Some(v) = self.vehicles.get(vehicle_idx) else {
+            return false;
+        };
+        if v.team != EntityTeam::Neutral {
+            return v.team == shooter_team;
+        }
+        v.occupants
+            .iter()
+            .take(v.seat_count())
+            .flatten()
+            .any(|cid| {
+                self.players
+                    .get(cid)
+                    .is_some_and(|p| p.team == shooter_team)
+            })
+    }
+
+    fn is_vehicle_spawn_pad_clear(&self, vehicle_idx: usize, level_time: i32) -> bool {
+        let Some(v) = self.vehicles.get(vehicle_idx) else {
+            return false;
+        };
+        let prospective = VehicleMoveState::spawn(
+            v.spawn.vehicle_type,
+            v.spawn.origin,
+            v.spawn.yaw_deg,
+            level_time,
+        );
+        let (raw_mins, raw_maxs) = vehicle_world_bounds_with_spec(&prospective, &v.spec);
+        let pad_mins = raw_mins - Vec3::new(4.0, 4.0, 24.0);
+        let pad_maxs = raw_maxs + Vec3::new(4.0, 4.0, 4.0);
+
+        for player in self.players.values() {
+            if player.health <= 0 {
+                continue;
+            }
+            let p_mins = player.wire_ps.origin + STAND_MINS;
+            let p_maxs = player.wire_ps.origin + STAND_MAXS;
+            if aabb_overlaps(pad_mins, pad_maxs, p_mins, p_maxs) {
+                return false;
+            }
+        }
+
+        for (other_idx, other) in self.vehicles.iter().enumerate() {
+            if other_idx == vehicle_idx || other.dormant {
+                continue;
+            }
+            let (o_mins, o_maxs) = vehicle_world_bounds_with_spec(&other.move_state, &other.spec);
+            if aabb_overlaps(pad_mins, pad_maxs, o_mins, o_maxs) {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[must_use]
+    pub fn last_sound_events(&self) -> &[VehicleSoundEvent] {
+        &self.sound_events
+    }
+
+    #[must_use]
+    pub fn tracked_entities(&self, level_time: i32) -> Vec<TrackedEntity> {
+        let player_teams: HashMap<i32, EntityTeam> =
+            self.players.iter().map(|(&c, p)| (c, p.team)).collect();
+        let mut out = Vec::with_capacity(self.players.len() + self.vehicles.len());
+
+        for (&client_num, player) in &self.players {
+            if player.spectator {
+                continue;
+            }
+            let es = self.player_entity_state(client_num, player);
+            out.push(TrackedEntity::new(
+                es,
+                player.team,
+                true,
+                STAND_MINS,
+                STAND_MAXS,
+            ));
+        }
+
+        for vehicle in self.vehicles.iter().filter(|v| v.is_present()) {
+            let es = vehicle.to_entity_state(level_time);
+            let team = vehicle.effective_team(&player_teams);
+            let tracked = TrackedEntity::new(
+                es,
+                team,
+                false,
+                vehicle.spec.hull_mins,
+                vehicle.spec.hull_maxs,
+            )
+            .with_vehicle(vehicle.exposed_occupants());
+            out.push(tracked);
+        }
+
+        // Ordnance and temp events bypass LOS culling and remain distance/single-client filtered.
+        for (es, team, single_client) in self.ordnance_entities() {
+            let mut tracked = TrackedEntity::new(
+                es,
+                team,
+                false,
+                ordnance::GRENADE_MINS,
+                ordnance::GRENADE_MAXS,
+            );
+            if let Some(recipient) = single_client {
+                tracked = tracked.with_single_client(recipient);
+            }
+            out.push(tracked);
+        }
+        // `misc_mg42` guns and tripods (S3).
+        out.extend(self.mg42_tracked_entities());
+        // Map objective models and solid-box colliders (S2).
+        // Objective render models (non-zero `modelindex`) are broadcast so landmarks such as the
+        // radar dish or a blown bridge read from anywhere; collider boxes stay distance-culled.
+        out.extend(
+            self.objective_entities()
+                .into_iter()
+                .map(|(es, mins, maxs)| {
+                    let render = es.modelindex > 0;
+                    let tracked = TrackedEntity::new(es, EntityTeam::Neutral, false, mins, maxs);
+                    if render {
+                        tracked.with_broadcast()
+                    } else {
+                        tracked
+                    }
+                }),
+        );
+
+        out.sort_by_key(|t| t.state.number);
+        out
+    }
+
+    fn player_entity_state(&self, client_num: i32, player: &NativePlayer) -> EntityState {
+        let mut es = EntityState {
+            number: client_num,
+            e_type: 1, // ET_PLAYER
+            client_num,
+            team_num: i32::from(player.team.wire_id()),
+            solid: encode_box_solid(STAND_MINS, STAND_MAXS),
+            ..Default::default()
+        };
+        es.pos.tr_base = player.wire_ps.origin;
+        es.pos.tr_delta = player.wire_ps.velocity;
+        es.apos.tr_base = player.wire_ps.viewangles;
+        es.weapon = player.pm_ps.weapon;
+        es.e_flags = player.wire_ps.e_flags & !EF_VEHICLE_SEATED;
+        if player.health <= 0 {
+            es.e_flags |= EntityFlags::DEAD.bits() as i32;
+        }
+        if player.wire_ps.powerups[PW_INVULNERABLE] > self.last_frame_time {
+            es.powerups |= 1 << PW_INVULNERABLE;
+        }
+        es.event_sequence = player.es_event_sequence;
+        es.events = player.es_events;
+        es.event_parms = player.es_event_parms;
+        encode_entity_vehicle_seat(&mut es, player.seat);
+        es
+    }
+
+    pub(in crate::vehicles) fn sync_vehicle_occupants(&mut self, vehicle_idx: usize) {
+        let Some(vehicle) = self.vehicles.get(vehicle_idx) else {
+            return;
+        };
+        let seat_count = vehicle.spec.seats.len().min(WIRE_MAX_VEHICLE_SEATS);
+        let velocity = vehicle.move_state.velocity;
+        let top_mg_heat = vehicle.top_mg_heat.round() as i32;
+        for (seat_idx, seat_spec) in vehicle.spec.seats.iter().enumerate().take(seat_count) {
+            let Some(cid) = vehicle.occupants[seat_idx] else {
+                continue;
+            };
+            if let Some(pose) = vehicle_seat_world_transform_with_spec(
+                &vehicle.move_state,
+                &vehicle.spec,
+                seat_idx as u8,
+            ) && let Some(player) = self.players.get_mut(&cid)
+            {
+                player.pm_ps.origin = pose.origin;
+                player.pm_ps.velocity = velocity;
+                player.wire_ps.origin = pose.origin;
+                player.wire_ps.velocity = velocity;
+                player.wire_ps.cur_weap_heat = if seat_spec.role == SeatRole::Gunner {
+                    top_mg_heat
+                } else {
+                    0
+                };
+            }
+        }
+    }
+}

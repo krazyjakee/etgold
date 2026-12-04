@@ -1,4 +1,4 @@
-//! Shared dynamic-model material templates and quantized lightgrid variants (#206).
+//! Shared dynamic-model material templates and quantized lightgrid variants.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -21,7 +21,7 @@ pub fn q3_receives_lightgrid(material: &Q3EnhancedMaterial) -> bool {
 
 /// Returns `true` if a [`Q3EnhancedMaterial`] can receive per-instance directional lightgrid data
 /// via `MeshTag` -> [`ModelMaterialCache::LIGHTGRID_TABLE_TEXTURE_HANDLE`] (bound at
-/// `deluxemap_texture`, `@binding(108)`, #97). Excludes unlit/fullbright/emissive materials,
+/// `deluxemap_texture`, `@binding(108)`). Excludes unlit/fullbright/emissive materials,
 /// lightmapped/deluxemapped world surfaces, and shaders that use `MeshTag` for `rgbGen`/`alphaGen
 /// entity`.
 #[must_use]
@@ -70,12 +70,12 @@ pub fn standard_receives_lightgrid(material: &StandardMaterial) -> bool {
 }
 
 /// Quantized BSP lightgrid sample shared by every dynamic model instance standing in the same
-/// lightgrid bucket (#206), so identical models keep identical material handles and batch.
+/// lightgrid bucket, so identical models keep identical material handles and batch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LightgridVariantKey {
     /// Flat lightgrid tint: 5-bit sRGB per channel (`lighting::quantize_lightgrid_color`).
     Flat([u8; 3]),
-    /// Directional BSP lightgrid irradiance (#189, #12): ambient / directed linear colour in
+    /// Directional BSP lightgrid irradiance: ambient / directed linear colour in
     /// `1/20` steps, incoming Bevy-space direction in `1/8` steps, and optional 3D spatial
     /// irradiance gradient for smooth lighting across large dynamic model hulls.
     Directional {
@@ -235,7 +235,7 @@ impl LightgridVariantKey {
             params.exp_lg_grad = Vec4::new(grad.x, grad.y, grad.z, hull_radius);
         } else if let Some(tint) = self.flat_tint() {
             params.exp_info.x &= !Q3_EXP_DIR_LIGHTGRID;
-            // Flat tint as the local-brightness hint of the Visual Lab IBL weight (#188, read
+            // Flat tint as the local-brightness hint of the Visual Lab IBL weight (read
             // only behind `Q3_EXP_IBL`): `a = Q3_LG_FLAT_HINT` never enables directional shading.
             let lin = tint.to_linear();
             params.exp_lg_ambient = Vec4::new(lin.red, lin.green, lin.blue, Q3_LG_FLAT_HINT);
@@ -252,7 +252,7 @@ impl LightgridVariantKey {
     }
 }
 
-/// Shared dynamic-model material cache (#206).
+/// Shared dynamic-model material cache.
 ///
 /// - *Templates*: one material per model surface shader, shared across every model, LOD and
 ///   instance (`model_material_q3`, `md3_parts_q3`, `misc_gamemodel` LODs).
@@ -261,7 +261,7 @@ impl LightgridVariantKey {
 ///   material handles (GPU batching) and bucket changes swap handles instead of mutating and
 ///   re-uploading per-entity materials. Unlit / additive / fullbright / emissive templates are
 ///   returned as-is.
-/// - A single missing-model "ERROR" marker `(mesh, material)` (#27).
+/// - A single missing-model "ERROR" marker `(mesh, material)`.
 ///
 /// Call [`Self::clear`] on map change and [`Self::prune_unused_variants`] periodically.
 #[derive(Resource, Debug, Default)]
@@ -270,7 +270,7 @@ pub struct ModelMaterialCache {
     standard_templates: HashMap<String, Handle<StandardMaterial>>,
     q3_variants:
         HashMap<(AssetId<Q3EnhancedMaterial>, LightgridVariantKey), Handle<Q3EnhancedMaterial>>,
-    /// Single shared per-instance directional lightgrid variant per template (#97): cloned at
+    /// Single shared per-instance directional lightgrid variant per template: cloned at
     /// most once per shader template so moving `LightgridLit` entities share one immutable
     /// material handle and fetch per-instance irradiance via `MeshTag`.
     q3_instanced_variants: HashMap<AssetId<Q3EnhancedMaterial>, Handle<Q3EnhancedMaterial>>,
@@ -279,9 +279,9 @@ pub struct ModelMaterialCache {
     placeholder: Option<(Handle<Mesh>, Handle<StandardMaterial>)>,
     /// Reverse index of [`Self::q3_templates`] / [`Self::q3_variants`] /
     /// [`Self::q3_instanced_variants`]: the template key (shader name) and, for keyed variants,
-    /// the lightgrid key of every cached material (#286 `remapShader` on model surfaces).
+    /// the lightgrid key of every cached material (`remapShader` on model surfaces).
     q3_sources: HashMap<AssetId<Q3EnhancedMaterial>, (String, Option<LightgridVariantKey>)>,
-    /// Standalone [`Q3EnhancedMaterial`] templates (e.g. `.glb` PBR overrides, #36) registered
+    /// Standalone [`Q3EnhancedMaterial`] templates (e.g. `.glb` PBR overrides) registered
     /// for `remapShader` tracking without colliding with `.md3` shader names in
     /// [`Self::q3_templates`].
     remap_templates: Vec<Handle<Q3EnhancedMaterial>>,
@@ -305,10 +305,10 @@ pub struct ModelMaterialCache {
 }
 
 impl ModelMaterialCache {
-    /// Soft ceiling on cached lightgrid variants before an immediate prune is triggered (#344).
+    /// Soft ceiling on cached lightgrid variants before an immediate prune is triggered.
     pub const VARIANT_SOFT_LIMIT: usize = 512;
     /// Stable UUID handle of the shared `64×64` `Rgba16Float` per-instance lightgrid table
-    /// texture (#97). Bound at `Q3EnhancedExtension::deluxemap_texture` (`@binding(108)`) on
+    /// texture. Bound at `Q3EnhancedExtension::deluxemap_texture` (`@binding(108)`) on
     /// [`Self::q3_instanced_variant`] materials and indexed by each mesh's `MeshTag` slot.
     pub const LIGHTGRID_TABLE_TEXTURE_HANDLE: Handle<Image> =
         uuid_handle!("e7601d00-93a1-4b22-8f64-000000001107");
@@ -352,7 +352,7 @@ impl ModelMaterialCache {
         self.q3_templates.insert(key, handle);
     }
 
-    /// Registers `handle` as a template whose shader identity for `remapShader` (#63, #36) is
+    /// Registers `handle` as a template whose shader identity for `remapShader` is
     /// `shader_name`, without inserting it into [`Self::q3_templates`] (used by `.glb` PBR
     /// materials so they participate in `remapShader` and lightgrid variants without colliding
     /// with `.md3` shader templates when `cl_modelOverrides` is toggled).
@@ -428,7 +428,7 @@ impl ModelMaterialCache {
         handle
     }
 
-    /// Single shared per-instance directional lightgrid material for `template` (#97).
+    /// Single shared per-instance directional lightgrid material for `template`.
     ///
     /// Clones `template` at most once per shader template (never per entity or per lightgrid
     /// bucket): enables `Q3_EXP_DIR_LIGHTGRID`, binds [`Self::LIGHTGRID_TABLE_TEXTURE_HANDLE`]
@@ -481,7 +481,7 @@ impl ModelMaterialCache {
         self.lightgrid_entity_slots.len()
     }
 
-    /// Number of cached single-per-template instanced lightgrid materials (#97).
+    /// Number of cached single-per-template instanced lightgrid materials.
     #[must_use]
     pub fn instanced_variant_count(&self) -> usize {
         self.q3_instanced_variants.len()
@@ -513,7 +513,7 @@ impl ModelMaterialCache {
     }
 
     /// Writes `root`'s directional lightgrid irradiance into its slot in the shared `64×64`
-    /// `Rgba16Float` instance table, allocating a slot on first use (#97). Returns `None` only if
+    /// `Rgba16Float` instance table, allocating a slot on first use. Returns `None` only if
     /// all 1,023 slots are simultaneously live.
     pub fn upsert_lightgrid_slot(
         &mut self,
@@ -631,7 +631,7 @@ impl ModelMaterialCache {
         handle
     }
 
-    /// Shared "ERROR" billboard quad + material for models that failed to load (#27,
+    /// Shared "ERROR" billboard quad + material for models that failed to load (see
     /// [`crate::render::missing_model`]).
     pub fn placeholder(
         &mut self,

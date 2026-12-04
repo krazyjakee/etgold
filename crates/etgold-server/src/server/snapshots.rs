@@ -1,0 +1,786 @@
+use std::time::Instant;
+
+use etgold_net::{
+    DownloadMessage, EtGoldServerMode, InlineAreaMask, MAX_BATCH_SIZE, PlayerState,
+    ProtocolProfile, SNAPFLAG_NOT_ACTIVE, Snapshot,
+};
+use etgold_physics::{CollisionWorld, PERS_TEAM};
+use glam::Vec3;
+
+use super::engine_bridge::ServerState;
+use super::{DEFAULT_NATIVE_VIEW_DISTANCE, MAX_SNAPSHOT_ENTITIES};
+use crate::client::{ClientSlotState, ServerClient};
+use crate::config::NATIVE_MAX_CLIENTS;
+use crate::game_abi::{
+    SVF_BROADCAST, SVF_CLIENTMASK, SVF_NOCLIENT, SVF_NOTSINGLECLIENT, SVF_SINGLECLIENT,
+    SnapshotEntityEntry, cluster_areas_visible_in_pvs, collect_box_cluster_areas,
+};
+use crate::interest::{
+    AssembledSnapshotEntities, ClientInterestState, DEFAULT_MTU_PAYLOAD_LIMIT,
+    DEFAULT_MTU_TRAILER_RESERVE, DynamicMtuBudget, EntityTeam, ObserverView,
+};
+use crate::pure::{ClientDownload, MAX_DOWNLOAD_WINDOW};
+
+/// Per-tick precomputed BSP leaf `(cluster, area)` slice inside `DedicatedServer::pvs_leaves_scratch`
+/// so `send_client_messages_with_entries` computes `box_leafnums` once per entity instead of once
+/// per `(client, entity)`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct EntryPvsCache {
+    start: u32,
+    len: u32,
+    point_fallback: bool,
+}
+
+impl super::DedicatedServer {
+    pub(super) fn record_demo_frame(&mut self, snapshot_entries: &[SnapshotEntityEntry]) {
+        if !self.demo_buffer.is_enabled() || self.state.active_client_count() == 0 {
+            return;
+        }
+        self.demo_players_scratch.clear();
+        for client in self.state.clients.iter().flatten() {
+            if client.state == ClientSlotState::Active {
+                self.demo_players_scratch.push(
+                    self.hosts
+                        .active()
+                        .client_player_state(client.client_num as i32),
+                );
+            }
+        }
+        self.demo_buffer.record_snapshot_iter(
+            self.state.level_time_ms,
+            self.demo_players_scratch.iter(),
+            snapshot_entries.iter().map(|entry| &entry.entity),
+        );
+    }
+
+    #[cfg(test)]
+    pub(super) fn send_client_messages(&mut self, now: Instant) {
+        let has_snapshot_clients = self.state.clients.iter().flatten().any(|c| {
+            !c.is_bot
+                && matches!(c.state, ClientSlotState::Primed | ClientSlotState::Active)
+                && !c.has_unsent_fragments()
+        });
+        let snapshot_entries = if has_snapshot_clients {
+            self.hosts.active().snapshot_entities_with_meta()
+        } else {
+            Vec::new()
+        };
+        self.send_client_messages_with_entries(now, &snapshot_entries);
+    }
+
+    pub(super) fn send_client_messages_with_entries(
+        &mut self,
+        now: Instant,
+        snapshot_entries: &[SnapshotEntityEntry],
+    ) {
+        // Deferred `donedl` gamestates whose fragments drained last frame.
+        self.send_requested_gamestates(now);
+
+        // Drain staged paced Netchan fragments first per client rate budget.
+        let client_slots = self.state.clients.len();
+        for slot_idx in 0..client_slots {
+            let needs_poll = self.state.clients[slot_idx].as_ref().is_some_and(|c| {
+                !c.is_bot && ServerState::is_live_client_state(c.state) && c.has_unsent_fragments()
+            });
+            if !needs_poll {
+                continue;
+            }
+            let mut tx_dgram = self.pop_tx_buf();
+            let sent_addr = self.state.clients[slot_idx].as_mut().and_then(|client| {
+                client
+                    .poll_next_fragment_into(now, &mut tx_dgram)
+                    .then_some(client.addr)
+            });
+            if let Some(addr) = sent_addr {
+                self.tx_batch.push((tx_dgram, addr));
+                if self.tx_batch.len() >= MAX_BATCH_SIZE {
+                    self.flush_tx_batch();
+                }
+            } else {
+                self.recycle_tx_buf(tx_dgram);
+            }
+        }
+
+        // Poll active `.pk3` downloads and gather snapshot-eligible clients.
+        struct ReadyClient {
+            slot_idx: usize,
+            client_state: ClientSlotState,
+            profile: ProtocolProfile,
+            outgoing_seq: i32,
+            reliable_seq: i32,
+            dl_msg: Option<DownloadMessage>,
+            ps: Option<PlayerState>,
+        }
+
+        let mut ready_clients: Vec<ReadyClient> = Vec::with_capacity(client_slots);
+        let mut snap_ready_indices: Vec<usize> = Vec::new();
+        for slot_idx in 0..client_slots {
+            let Some((client_state, profile, outgoing_seq, reliable_seq, dl_msg, streaming)) =
+                self.state.clients[slot_idx].as_mut().and_then(|client| {
+                    // A deferred gamestate goes first: starting another (possibly fragmented)
+                    // message would keep `unsent_fragments` set and starve it.
+                    if client.is_bot
+                        || !matches!(
+                            client.state,
+                            ClientSlotState::Primed | ClientSlotState::Active
+                        )
+                        || client.has_unsent_fragments()
+                        || client.gamestate_requested
+                    {
+                        return None;
+                    }
+                    if client
+                        .download
+                        .as_ref()
+                        .is_some_and(ClientDownload::is_udp_complete)
+                    {
+                        client.download = None;
+                    }
+                    // UDP blocks are streamed by `pump_udp_downloads` (step 5); only one-shot
+                    // redirect / error messages go out here. A client receiving UDP blocks gets
+                    // no snapshots (`SV_SendClientMessages`).
+                    let streaming = client
+                        .download
+                        .as_ref()
+                        .is_some_and(ClientDownload::is_udp_streaming);
+                    let dl_msg = if streaming {
+                        None
+                    } else {
+                        client
+                            .download
+                            .as_mut()
+                            .and_then(|dl| dl.next_message_at(now))
+                    };
+                    Some((
+                        client.state,
+                        client.profile,
+                        client.netchan.outgoing_sequence,
+                        client.reliable_sequence,
+                        dl_msg,
+                        streaming,
+                    ))
+                })
+            else {
+                continue;
+            };
+
+            let ps = if dl_msg.is_none() && !streaming {
+                let ps = self.hosts.active().client_player_state(slot_idx as i32);
+                if let Some(client) = self.state.clients[slot_idx].as_mut() {
+                    // `PERS_SCORE = 0` in `persEnum_t`.
+                    client.score = i32::from(ps.persistant[0]);
+                }
+                snap_ready_indices.push(ready_clients.len());
+                Some(ps)
+            } else {
+                None
+            };
+
+            ready_clients.push(ReadyClient {
+                slot_idx,
+                client_state,
+                profile,
+                outgoing_seq,
+                reliable_seq,
+                dl_msg,
+                ps,
+            });
+        }
+
+        // Emit snapshots for BOTH `Active` and `Primed` clients when no download block is
+        // being streamed (`SNAPFLAG_NOT_ACTIVE` for `Primed`):
+        // - Native mode runs `InterestEngine` (spatial CSR grid, LOS enemy occlusion, dynamic
+        //   MTU byte packing, Protocol 84 carry-forward, and coarse sound routing).
+        // - Classic mode preserves exact `SVF_*` / bmodel AABB PVS / `snapshot_callback_ext` /
+        //   `MAX_SNAPSHOT_ENTITIES` (256) parity.
+        let mut snapshots: Vec<Option<Snapshot>> = (0..ready_clients.len()).map(|_| None).collect();
+
+        if !snap_ready_indices.is_empty() {
+            let tracked = if self.state.mode == EtGoldServerMode::Native {
+                self.hosts.active().tracked_entities()
+            } else {
+                Vec::new()
+            };
+            let use_interest_engine = self.state.mode == EtGoldServerMode::Native
+                && (!tracked.is_empty() || snapshot_entries.is_empty());
+
+            if use_interest_engine {
+                let sound_events = self.hosts.active().last_sound_events();
+                self.interest_engine.rebuild_grid(&tracked);
+
+                let mut observer_views = Vec::with_capacity(snap_ready_indices.len());
+                let mut observer_states = Vec::with_capacity(snap_ready_indices.len());
+                let mut assembled_list = Vec::with_capacity(snap_ready_indices.len());
+                let mut valid_indices = Vec::with_capacity(snap_ready_indices.len());
+                // Precompute each entity's BSP `box_leafnums` -> deduplicated `(cluster, area)` pairs
+                // once per tick into reusable scratch buffers before iterating clients.
+                self.pvs_entries_scratch.clear();
+                self.pvs_leaves_scratch.clear();
+                self.pvs_entries_scratch.reserve(snapshot_entries.len());
+                {
+                    let world = self.state.world.collision();
+                    for entry in snapshot_entries {
+                        if (entry.sv_flags & (SVF_NOCLIENT | SVF_BROADCAST)) != 0 {
+                            self.pvs_entries_scratch.push(EntryPvsCache {
+                                start: 0,
+                                len: 0,
+                                point_fallback: false,
+                            });
+                            continue;
+                        }
+                        let valid_aabb = entry.absmin.x < entry.absmax.x
+                            && entry.absmin.y < entry.absmax.y
+                            && entry.absmin.z < entry.absmax.z;
+                        if !valid_aabb {
+                            self.pvs_entries_scratch.push(EntryPvsCache {
+                                start: 0,
+                                len: 0,
+                                point_fallback: true,
+                            });
+                            continue;
+                        }
+                        let start = self.pvs_leaves_scratch.len();
+                        collect_box_cluster_areas(
+                            world,
+                            entry.absmin,
+                            entry.absmax,
+                            &mut self.pvs_leaves_scratch,
+                        );
+                        let len = self.pvs_leaves_scratch.len() - start;
+                        self.pvs_entries_scratch.push(EntryPvsCache {
+                            start: start as u32,
+                            len: len as u32,
+                            point_fallback: len == 0,
+                        });
+                    }
+                }
+
+                for &rc_idx in &snap_ready_indices {
+                    let rc = &ready_clients[rc_idx];
+                    let Some(ps) = rc.ps.as_ref() else {
+                        continue;
+                    };
+                    let eye_origin = ps.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32);
+                    let view_distance = self
+                        .state
+                        .config
+                        .effective_view_distance(DEFAULT_NATIVE_VIEW_DISTANCE);
+                    observer_views.push(ObserverView {
+                        client_num: ps.client_num,
+                        eye_origin,
+                        velocity: ps.velocity,
+                        team: team_from_player_state(ps),
+                        view_distance,
+                        byte_budget: DEFAULT_MTU_PAYLOAD_LIMIT
+                            .saturating_sub(DEFAULT_MTU_TRAILER_RESERVE),
+                    });
+                    let (interest_state, recycled_ents) =
+                        self.state.clients[rc.slot_idx].as_mut().map_or_else(
+                            || (ClientInterestState::new(), Vec::new()),
+                            |c| {
+                                let state = std::mem::take(&mut c.interest_state);
+                                let (ents, _) = c.take_reusable_snapshot_buffers();
+                                (state, ents)
+                            },
+                        );
+                    observer_states.push(interest_state);
+                    assembled_list.push(AssembledSnapshotEntities {
+                        entities: recycled_ents,
+                        ..AssembledSnapshotEntities::default()
+                    });
+                    valid_indices.push(rc_idx);
+                }
+
+                {
+                    let baselines_map = self.state.world.baselines();
+                    let budgets: Vec<DynamicMtuBudget<'_>> = valid_indices
+                        .iter()
+                        .map(|&rc_idx| {
+                            let rc = &ready_clients[rc_idx];
+                            let old_snap = self.state.clients[rc.slot_idx]
+                                .as_ref()
+                                .and_then(ServerClient::delta_reference_snapshot);
+                            let max_entities = if matches!(
+                                rc.profile,
+                                ProtocolProfile::Et260b | ProtocolProfile::EtLegacy
+                            ) {
+                                MAX_SNAPSHOT_ENTITIES
+                            } else {
+                                usize::MAX
+                            };
+                            DynamicMtuBudget {
+                                old_snap,
+                                baselines: baselines_map,
+                                profile: rc.profile,
+                                remaining_bytes: DEFAULT_MTU_PAYLOAD_LIMIT
+                                    .saturating_sub(DEFAULT_MTU_TRAILER_RESERVE)
+                                    .saturating_sub(128),
+                                max_entities,
+                            }
+                        })
+                        .collect();
+                    self.interest_engine.evaluate_batch_with_mtu_into(
+                        self.state.world.collision(),
+                        &tracked,
+                        &observer_views,
+                        &budgets,
+                        &mut observer_states,
+                        &mut assembled_list,
+                    );
+                }
+
+                for ((rc_idx, assembled), state) in valid_indices
+                    .into_iter()
+                    .zip(assembled_list)
+                    .zip(observer_states)
+                {
+                    let rc = &mut ready_clients[rc_idx];
+                    self.suspicion.update_visible_enemies(
+                        rc.slot_idx as i32,
+                        &assembled.visible_enemies,
+                        self.state.level_time_ms,
+                    );
+                    if let Some(client) = self.state.clients[rc.slot_idx].as_mut() {
+                        client.interest_state = state;
+                        client.routed_sounds.clear();
+                        for ev in &sound_events {
+                            client.routed_sounds.push(
+                                assembled.route_sound_origin(ev.vehicle_entity_num, ev.origin),
+                            );
+                        }
+                    }
+
+                    let Some(ps) = rc.ps.take() else {
+                        continue;
+                    };
+                    let area_mask = {
+                        let world = self.state.world.collision();
+                        let leaf = world.point_leafnum(ps.origin);
+                        let area = world.leaf_area(leaf);
+                        InlineAreaMask::from_writer(|buf| world.write_area_bits(area, buf).max(1))
+                    };
+
+                    let mut snap_flags = self.state.snap_flag_server_bit;
+                    if rc.client_state == ClientSlotState::Primed {
+                        snap_flags |= SNAPFLAG_NOT_ACTIVE;
+                    }
+                    snapshots[rc_idx] = Some(Snapshot {
+                        server_time: self.state.level_time_ms,
+                        message_num: rc.outgoing_seq,
+                        delta_num: -1,
+                        snap_flags,
+                        area_mask,
+                        player_state: ps,
+                        entities: assembled.entities,
+                        server_command_num: rc.reliable_seq,
+                        valid: true,
+                    });
+                }
+            } else {
+                let mut player_teams = [EntityTeam::Neutral; NATIVE_MAX_CLIENTS];
+                for slot_idx in 0..client_slots.min(NATIVE_MAX_CLIENTS) {
+                    if self.state.clients[slot_idx]
+                        .as_ref()
+                        .is_some_and(|c| c.state == ClientSlotState::Active)
+                    {
+                        let other_ps = self.hosts.active().client_player_state(slot_idx as i32);
+                        player_teams[slot_idx] = team_from_player_state(&other_ps);
+                    }
+                }
+
+                // Precompute each entity's BSP `box_leafnums` -> deduplicated `(cluster, area)` pairs
+                // once per tick into reusable scratch buffers before iterating clients.
+                self.pvs_entries_scratch.clear();
+                self.pvs_leaves_scratch.clear();
+                self.pvs_entries_scratch.reserve(snapshot_entries.len());
+                {
+                    let world = self.state.world.collision();
+                    for entry in snapshot_entries {
+                        if (entry.sv_flags & (SVF_NOCLIENT | SVF_BROADCAST)) != 0 {
+                            self.pvs_entries_scratch.push(EntryPvsCache {
+                                start: 0,
+                                len: 0,
+                                point_fallback: false,
+                            });
+                            continue;
+                        }
+                        let valid_aabb = entry.absmin.x < entry.absmax.x
+                            && entry.absmin.y < entry.absmax.y
+                            && entry.absmin.z < entry.absmax.z;
+                        if !valid_aabb {
+                            self.pvs_entries_scratch.push(EntryPvsCache {
+                                start: 0,
+                                len: 0,
+                                point_fallback: true,
+                            });
+                            continue;
+                        }
+                        let start = self.pvs_leaves_scratch.len();
+                        collect_box_cluster_areas(
+                            world,
+                            entry.absmin,
+                            entry.absmax,
+                            &mut self.pvs_leaves_scratch,
+                        );
+                        let len = self.pvs_leaves_scratch.len() - start;
+                        self.pvs_entries_scratch.push(EntryPvsCache {
+                            start: start as u32,
+                            len: len as u32,
+                            point_fallback: len == 0,
+                        });
+                    }
+                }
+
+                for &rc_idx in &snap_ready_indices {
+                    let rc = &mut ready_clients[rc_idx];
+                    let Some(ps) = rc.ps.take() else {
+                        continue;
+                    };
+                    let view_client_num = ps.client_num;
+                    let obs_team = team_from_player_state(&ps);
+                    let (mut visible_entities, _) =
+                        self.state.clients[rc.slot_idx].as_mut().map_or_else(
+                            || (Vec::new(), InlineAreaMask::new()),
+                            ServerClient::take_reusable_snapshot_buffers,
+                        );
+                    let (view_cluster, view_area, area_mask) = {
+                        let world = self.state.world.collision();
+                        let leaf = world.point_leafnum(ps.origin);
+                        let cluster = world.leaf_cluster(leaf);
+                        let area = world.leaf_area(leaf);
+                        let area_mask = InlineAreaMask::from_writer(|buf| {
+                            world.write_area_bits(area, buf).max(1)
+                        });
+                        (cluster, area, area_mask)
+                    };
+
+                    let classic_cap = matches!(
+                        rc.profile,
+                        ProtocolProfile::Et260b | ProtocolProfile::EtLegacy
+                    );
+                    let max_snap_entities = if classic_cap {
+                        MAX_SNAPSHOT_ENTITIES
+                    } else {
+                        usize::MAX
+                    };
+                    let desired_cap = snapshot_entries.len().min(MAX_SNAPSHOT_ENTITIES);
+                    if visible_entities.capacity() < desired_cap {
+                        visible_entities.reserve(desired_cap - visible_entities.len());
+                    }
+                    self.visible_enemies_scratch.clear();
+                    for (entry_idx, entry) in snapshot_entries.iter().enumerate() {
+                        if (entry.sv_flags & SVF_NOCLIENT) != 0 {
+                            continue;
+                        }
+                        if entry.entity.number == view_client_num {
+                            continue;
+                        }
+                        if (entry.sv_flags & SVF_SINGLECLIENT) != 0
+                            && entry.single_client != view_client_num
+                        {
+                            continue;
+                        }
+                        if (entry.sv_flags & SVF_NOTSINGLECLIENT) != 0
+                            && entry.single_client == view_client_num
+                        {
+                            continue;
+                        }
+                        if (entry.sv_flags & SVF_CLIENTMASK) != 0 {
+                            let mask = if entry.client_mask != 0 {
+                                entry.client_mask
+                            } else {
+                                u64::from(entry.single_client as u32)
+                            };
+                            if !(0..64).contains(&view_client_num)
+                                || (mask & (1u64 << view_client_num)) == 0
+                            {
+                                continue;
+                            }
+                        }
+                        if (entry.sv_flags & SVF_BROADCAST) == 0
+                            && !entry_visible_in_pvs(
+                                self.state.world.collision(),
+                                ps.origin,
+                                view_cluster,
+                                view_area,
+                                entry,
+                                self.pvs_entries_scratch[entry_idx],
+                                &self.pvs_leaves_scratch,
+                            )
+                        {
+                            continue;
+                        }
+                        if entry.snapshot_callback
+                            && !self.hosts.active_mut().snapshot_callback_ext(
+                                entry.entity.number,
+                                view_client_num,
+                                rc.slot_idx as i32,
+                                &mut self.state,
+                            )
+                        {
+                            continue;
+                        }
+                        if let Ok(ent_slot) = usize::try_from(entry.entity.number)
+                            && ent_slot < NATIVE_MAX_CLIENTS
+                            && obs_team.is_enemy_of(player_teams[ent_slot])
+                        {
+                            self.visible_enemies_scratch.push(entry.entity.number);
+                        }
+                        visible_entities.push(entry.entity);
+                        if visible_entities.len() >= max_snap_entities {
+                            break;
+                        }
+                    }
+
+                    self.suspicion.update_visible_enemies(
+                        rc.slot_idx as i32,
+                        &self.visible_enemies_scratch,
+                        self.state.level_time_ms,
+                    );
+
+                    let mut snap_flags = self.state.snap_flag_server_bit;
+                    if rc.client_state == ClientSlotState::Primed {
+                        snap_flags |= SNAPFLAG_NOT_ACTIVE;
+                    }
+                    snapshots[rc_idx] = Some(Snapshot {
+                        server_time: self.state.level_time_ms,
+                        message_num: rc.outgoing_seq,
+                        delta_num: -1,
+                        snap_flags,
+                        area_mask,
+                        player_state: ps,
+                        entities: visible_entities,
+                        server_command_num: rc.reliable_seq,
+                        valid: true,
+                    });
+                }
+            }
+        }
+
+        // Encode outbound messages reusing `self.msg_writer` and `self.state.flat_baselines`,
+        // sending datagrams via batched `UdpTransport::send_batch`.
+        for (rc, snap) in ready_clients.into_iter().zip(snapshots) {
+            let slot_idx = rc.slot_idx;
+            let should_send = self.state.clients[slot_idx].as_ref().is_some_and(|client| {
+                matches!(
+                    client.state,
+                    ClientSlotState::Primed | ClientSlotState::Active
+                ) && (rc.dl_msg.is_some()
+                    || snap.is_some()
+                    || client.reliable_sent != client.reliable_sequence)
+            });
+            if !should_send {
+                continue;
+            }
+
+            let mut tx_dgram = self.pop_tx_buf();
+            let send_outcome = self.state.clients[slot_idx].as_mut().map(|client| {
+                let addr = client.addr;
+                let debug_info = (self.frame_count.is_multiple_of(20)).then(|| {
+                    snap.as_ref().map(|s| {
+                        (
+                            s.player_state.command_time,
+                            s.player_state.pm_type,
+                            s.player_state.pm_flags,
+                            s.player_state.stats[0],
+                            s.player_state.persistant[3],
+                            s.player_state.origin,
+                            s.entities.len(),
+                            client.last_raw_usercmd_time,
+                            client.netchan.outgoing_sequence,
+                            client.delta_message,
+                            client.reliable_sequence,
+                            client.reliable_acknowledge,
+                        )
+                    })
+                });
+                let res = client.build_paced_outbound_datagram_into(
+                    &mut self.msg_writer,
+                    None,
+                    rc.dl_msg.as_ref(),
+                    snap,
+                    &self.state.flat_baselines,
+                    now,
+                    &mut tx_dgram,
+                );
+                let has_more_fragments = client.has_unsent_fragments();
+                (res, addr, debug_info, has_more_fragments)
+            });
+
+            match send_outcome {
+                Some((Ok(()), addr, debug_info, has_more_fragments)) => {
+                    if let Some(Some((
+                        cmd_time,
+                        pm_type,
+                        pm_flags,
+                        health,
+                        team,
+                        origin,
+                        ents,
+                        last_ucmd,
+                        out_seq,
+                        delta_msg,
+                        rel_seq,
+                        rel_ack,
+                    ))) = debug_info
+                    {
+                        tracing::debug!(
+                            client_num = slot_idx,
+                            level_time = self.state.level_time_ms,
+                            cmd_time,
+                            pm_type,
+                            pm_flags,
+                            health,
+                            team,
+                            origin = ?origin.to_array(),
+                            last_ucmd,
+                            out_seq,
+                            delta_msg,
+                            rel_seq,
+                            rel_ack,
+                            ents,
+                            fragmented = has_more_fragments,
+                            "snapshot heartbeat"
+                        );
+                    }
+                    self.tx_batch.push((tx_dgram, addr));
+                    if self.tx_batch.len() >= MAX_BATCH_SIZE {
+                        self.flush_tx_batch();
+                    }
+                }
+                Some((Err(err), addr, _, _)) => {
+                    self.recycle_tx_buf(tx_dgram);
+                    tracing::warn!(
+                        client_num = slot_idx,
+                        %addr,
+                        %err,
+                        "failed to build outbound snapshot datagram"
+                    );
+                }
+                None => {
+                    self.recycle_tx_buf(tx_dgram);
+                }
+            }
+        }
+
+        // 5. Stream UDP `.pk3` blocks.
+        self.pump_udp_downloads(now);
+
+        self.flush_tx_batch();
+    }
+
+    /// `SV_SendDownloadMessages` rounds: sends one UDP `.pk3` block per downloading client per
+    /// round, starting at a rotating slot, until every client's window
+    /// ([`MAX_DOWNLOAD_WINDOW`]) is full or the shared `sv_dlRate` budget for this frame is spent.
+    /// Each block travels in its own netchan message.
+    fn pump_udp_downloads(&mut self, now: Instant) {
+        self.download_rate.refill(now, self.state.config.sv_dl_rate);
+        let client_slots = self.state.clients.len();
+        if client_slots == 0 {
+            return;
+        }
+        let start = self.download_cursor % client_slots;
+        self.download_cursor = (start + 1) % client_slots;
+        'rounds: for _ in 0..MAX_DOWNLOAD_WINDOW {
+            let mut sent_any = false;
+            for offset in 0..client_slots {
+                if !self.download_rate.has_allowance() {
+                    break 'rounds;
+                }
+                let slot_idx = (start + offset) % client_slots;
+                let Some(msg) = self.state.clients[slot_idx].as_mut().and_then(|client| {
+                    if client.is_bot
+                        || !matches!(
+                            client.state,
+                            ClientSlotState::Primed | ClientSlotState::Active
+                        )
+                        || client.has_unsent_fragments()
+                    {
+                        return None;
+                    }
+                    client
+                        .download
+                        .as_mut()
+                        .filter(|dl| dl.is_udp_streaming())?
+                        .next_message_at(now)
+                }) else {
+                    continue;
+                };
+                let mut tx_dgram = self.pop_tx_buf();
+                let Some(client) = self.state.clients[slot_idx].as_mut() else {
+                    self.recycle_tx_buf(tx_dgram);
+                    continue;
+                };
+                let addr = client.addr;
+                match client.build_paced_outbound_datagram_into(
+                    &mut self.msg_writer,
+                    None,
+                    Some(&msg),
+                    None,
+                    &self.state.flat_baselines,
+                    now,
+                    &mut tx_dgram,
+                ) {
+                    Ok(()) => {
+                        self.download_rate.spend(tx_dgram.len());
+                        sent_any = true;
+                        self.tx_batch.push((tx_dgram, addr));
+                        if self.tx_batch.len() >= MAX_BATCH_SIZE {
+                            self.flush_tx_batch();
+                        }
+                    }
+                    Err(err) => {
+                        self.recycle_tx_buf(tx_dgram);
+                        tracing::warn!(
+                            client_num = slot_idx,
+                            %addr,
+                            %err,
+                            "failed to build outbound download datagram"
+                        );
+                    }
+                }
+            }
+            if !sent_any {
+                break;
+            }
+        }
+    }
+}
+/// Evaluate BSP leaf-cluster PVS and area-portal visibility across an entity's precomputed
+/// `(cluster, area)` pairs, falling back to `in_pvs(view_origin, entity.pos.tr_base)` for point
+/// entities or empty leaf lists.
+fn entry_visible_in_pvs(
+    world: &dyn CollisionWorld,
+    view_origin: Vec3,
+    view_cluster: i32,
+    view_area: i32,
+    entry: &SnapshotEntityEntry,
+    cached: EntryPvsCache,
+    leaves_scratch: &[(i32, i32)],
+) -> bool {
+    if cached.point_fallback {
+        if world.num_clusters() == 0 && view_area < 0 {
+            return true;
+        }
+        return world.in_pvs(view_origin, entry.entity.pos.tr_base);
+    }
+    let start = cached.start as usize;
+    let end = start + cached.len as usize;
+    let view_pvs = world.cluster_pvs(view_cluster);
+    cluster_areas_visible_in_pvs(
+        world,
+        view_origin,
+        view_area,
+        view_pvs,
+        entry.entity.pos.tr_base,
+        &leaves_scratch[start..end],
+    )
+}
+
+pub(super) fn team_from_player_state(ps: &PlayerState) -> EntityTeam {
+    match ps.persistant[PERS_TEAM] {
+        1 => EntityTeam::Axis,
+        2 => EntityTeam::Allies,
+        _ => EntityTeam::Neutral,
+    }
+}

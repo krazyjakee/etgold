@@ -11,9 +11,10 @@
 //! * a pulsing red vignette while at low health.
 
 use bevy::prelude::*;
+use etgold_cgame::HitEventKind;
 use etgold_cvar::CvarFlags;
 
-use crate::ui::state::{CvarStore, HitKind};
+use crate::ui::state::CvarStore;
 use crate::ui::virtual_screen::{HAnchor, ScreenRect, VAnchor, VRect, VirtualScreen};
 
 mod images;
@@ -24,33 +25,30 @@ use systems::{
     update_view_overlays_system,
 };
 
-/// `HITSOUNDS_ON`.
+// `cg_hitSounds` bitflags.
 pub const HITSOUNDS_ON: i32 = 1 << 0;
-/// `HITSOUNDS_NOBODYSHOT`.
 pub const HITSOUNDS_NOBODYSHOT: i32 = 1 << 1;
-/// `HITSOUNDS_NOHEADSHOT`.
 pub const HITSOUNDS_NOHEADSHOT: i32 = 1 << 2;
-/// `HITSOUNDS_NOTEAMSHOT`.
 pub const HITSOUNDS_NOTEAMSHOT: i32 = 1 << 3;
 
-/// `cgs.media.bodyShot`.
+// `cgs.media.{bodyShot,headShot,teamShot}`.
 pub const SOUND_BODYSHOT: &str = "sound/hitsounds/hit.wav";
-/// `cgs.media.headShot`.
 pub const SOUND_HEADSHOT: &str = "sound/hitsounds/hithead.wav";
-/// `cgs.media.teamShot`.
 pub const SOUND_TEAMSHOT: &str = "sound/hitsounds/hitteam.wav";
 
 /// `CG_PlayHitSound`: the sound for a hit under `cg_hitSounds` (`None` = silent). A filtered
 /// headshot falls back to the body shot sound.
 #[must_use]
-pub const fn hit_sound(kind: HitKind, bits: i32) -> Option<&'static str> {
+pub const fn hit_sound(kind: HitEventKind, bits: i32) -> Option<&'static str> {
     if bits & HITSOUNDS_ON == 0 {
         return None;
     }
     match kind {
-        HitKind::Team if bits & HITSOUNDS_NOTEAMSHOT == 0 => Some(SOUND_TEAMSHOT),
-        HitKind::Head if bits & HITSOUNDS_NOHEADSHOT == 0 => Some(SOUND_HEADSHOT),
-        HitKind::Head | HitKind::Body if bits & HITSOUNDS_NOBODYSHOT == 0 => Some(SOUND_BODYSHOT),
+        HitEventKind::Team if bits & HITSOUNDS_NOTEAMSHOT == 0 => Some(SOUND_TEAMSHOT),
+        HitEventKind::Head if bits & HITSOUNDS_NOHEADSHOT == 0 => Some(SOUND_HEADSHOT),
+        HitEventKind::Head | HitEventKind::Body if bits & HITSOUNDS_NOBODYSHOT == 0 => {
+            Some(SOUND_BODYSHOT)
+        }
         _ => None,
     }
 }
@@ -219,7 +217,6 @@ impl DamageSector {
     }
 }
 
-/// `MAX_VIEWDAMAGE`.
 pub const MAX_VIEWDAMAGE: usize = 8;
 
 /// `FIRE_FLASH_TIME` (ms).
@@ -350,7 +347,7 @@ pub struct DamageOverlayImages {
 #[derive(Resource, Debug, Default)]
 pub struct DamageFeedbackState {
     /// Last hit was a headshot / team hit (hitmarker colour).
-    pub last_hit: Option<HitKind>,
+    pub last_hit: Option<HitEventKind>,
     /// `cg.v_dmg_time` (ms, `Time` clock).
     pub flash_until_ms: f64,
     /// `cg.v_dmg_angle` (`None` = all borders).

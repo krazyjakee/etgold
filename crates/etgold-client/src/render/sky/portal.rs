@@ -24,7 +24,7 @@ pub(super) const SKY_PORTAL_TARGET_SCALE: f32 = 0.5;
 /// Largest classic portal render target (`1920×1080`, i.e. a 4K window renders at 1080p).
 pub(super) const SKY_PORTAL_TARGET_MAX: UVec2 = UVec2::new(1920, 1080);
 /// Largest scaled 3D skybox vista render target (`2560×1440`) so high-tier horizon silhouettes
-/// stay sharp without uncapped 4K+ memory cost (#147).
+/// stay sharp without uncapped 4K+ memory cost.
 pub const SKY_PORTAL_VISTA_TARGET_MAX: UVec2 = UVec2::new(2560, 1440);
 /// Default miniature near clip plane (Quake units) when a 3D skybox vista does not specify one.
 pub const DEFAULT_SKYBOX_3D_CLIP_NEAR: f32 = 1.0;
@@ -171,16 +171,16 @@ impl SkyPortalState {
 pub struct SkyPortalCamera;
 
 /// Marker of the unshadowed directional sun mirrored onto [`SKY_PORTAL_SCENE_LAYER`] for scaled
-/// 3D skybox vistas (#147).
+/// 3D skybox vistas.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct SkyPortalSunLight;
 
 /// Marker of visual-only miniature 3D skybox vista mesh entities rendered strictly on
-/// [`SKY_PORTAL_SCENE_LAYER`] (#147).
+/// [`SKY_PORTAL_SCENE_LAYER`].
 #[derive(Component, Debug, Clone, Copy)]
 pub struct SkyPortalVistaMesh;
 
-/// Runtime configuration for a scaled 3D skybox vista (`[world.skybox_3d]` / `sky_camera`, #147).
+/// Runtime configuration for a scaled 3D skybox vista (`[world.skybox_3d]` / `sky_camera`).
 ///
 /// All positions and angles are stored in native id Tech 3 **right-handed Z-up** space and
 /// converted to Bevy Y-up strictly via [`crate::render::coords`].
@@ -278,7 +278,7 @@ impl EgwSkybox3dVista {
     }
 
     /// Build a scaled 3D vista configuration from a parsed `.egwsky` companion ([`EgwSkybox3d`])
-    /// with directional sun and ambient lighting mirrored from [`EgwSunLight`] (#147).
+    /// with directional sun and ambient lighting mirrored from [`EgwSunLight`].
     #[must_use]
     pub fn from_egw_skybox(
         skybox: &EgwSkybox3d,
@@ -336,7 +336,7 @@ impl EgwSkybox3dVista {
     }
 }
 
-/// Active `.egw` / `sky_camera` scaled 3D skybox vista state (#147).
+/// Active `.egw` / `sky_camera` scaled 3D skybox vista state.
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct Skybox3dVistaState {
     /// Currently loaded 3D skybox vista, if any.
@@ -367,7 +367,7 @@ pub fn sanitize_portal_scale(scale: f32) -> f32 {
 }
 
 /// Compute the sky-portal camera position in native id Tech 3 Z-up space using exact Source-style
-/// parallax math (#147):
+/// parallax math:
 ///
 /// `portal_cam_et = portal_origin + (main_cam_et - world_origin) * scale`
 ///
@@ -389,7 +389,7 @@ pub fn compute_portal_camera_pos_et(
 }
 
 /// Compute the Bevy Y-up [`Transform`] for [`SkyPortalCamera`] from the main camera's transform,
-/// applying optional parallax translation and optional ET Euler `rotation_deg` offset (#147).
+/// applying optional parallax translation and optional ET Euler `rotation_deg` offset.
 #[must_use]
 pub fn compute_portal_camera_transform(
     portal_origin: Vec3,
@@ -409,7 +409,7 @@ pub fn compute_portal_camera_transform(
     Transform::from_translation(et_to_bevy_pos(portal_pos_et)).with_rotation(rotation)
 }
 
-/// Quality-scaled render target scale for [`SkyPortalCamera`] (#147).
+/// Quality-scaled render target scale for [`SkyPortalCamera`].
 ///
 /// Classic W:ET `props_skyportal` maps (`!has_3d_vista`) always use [`SKY_PORTAL_TARGET_SCALE`]
 /// (`0.5`). Scaled 3D skybox vistas step up resolution on higher presets (`0.5` Classic/Off ->
@@ -462,7 +462,7 @@ pub(super) fn portal_target_size(window: UVec2) -> UVec2 {
 }
 
 /// Clone `main_projection` and apply optional finite miniature clip-plane overrides (`clip_near`,
-/// `clip_far`) for a 3D skybox vista camera (#147).
+/// `clip_far`) for a 3D skybox vista camera.
 #[must_use]
 pub fn apply_portal_clip_overrides(
     main_projection: &Projection,
@@ -489,7 +489,7 @@ pub fn apply_portal_clip_overrides(
 
 /// Spawn or update an unshadowed directional sunlight on [`SKY_PORTAL_SCENE_LAYER`] matching the
 /// playable map's [`EgwSunLight`] so miniature 3D skybox vistas receive consistent illumination
-/// without touching layer 0 or allocating CSM shadow cascades (#147).
+/// without touching layer 0 or allocating CSM shadow cascades.
 pub fn spawn_or_sync_sky_portal_sun<F: bevy::ecs::query::QueryFilter>(
     commands: &mut Commands,
     existing: &mut Query<(Entity, &mut DirectionalLight, &mut Transform), F>,
@@ -536,7 +536,7 @@ pub fn spawn_or_sync_sky_portal_sun<F: bevy::ecs::query::QueryFilter>(
 
 /// Spawn one visual-only miniature 3D skybox vista mesh strictly on [`SKY_PORTAL_SCENE_LAYER`]
 /// with shadow casting/receiving disabled so it never interacts with playable terrain shadows or
-/// collision (#147).
+/// collision.
 pub fn spawn_sky_portal_vista_mesh(
     commands: &mut Commands,
     mesh: Handle<Mesh>,
@@ -860,170 +860,4 @@ pub(super) fn projections_equal(a: &Projection, b: &Projection) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::render::presets::GraphicsOverrides;
-
-    #[test]
-    fn classic_zero_scale_portal_has_zero_parallax() {
-        let portal_origin = Vec3::new(128.0, -256.0, 512.0);
-        let world_origin = Vec3::new(1000.0, 2000.0, 0.0);
-        let main_cam_et = Vec3::new(16_384.0, -8_192.0, 640.0);
-
-        let pos = compute_portal_camera_pos_et(portal_origin, world_origin, 0.0, main_cam_et);
-        assert_eq!(pos, portal_origin);
-
-        let main_tf = Transform::from_translation(et_to_bevy_pos(main_cam_et))
-            .with_rotation(Quat::from_rotation_y(0.75));
-        let portal_tf =
-            compute_portal_camera_transform(portal_origin, world_origin, 0.0, Vec3::ZERO, &main_tf);
-        assert_eq!(portal_tf.translation, et_to_bevy_pos(portal_origin));
-        assert_eq!(portal_tf.rotation, main_tf.rotation);
-    }
-
-    #[test]
-    fn scaled_3d_skybox_applies_source_parallax_and_zup_conversion() {
-        let portal_origin = Vec3::new(10.0, 20.0, 30.0);
-        let world_origin = Vec3::new(1600.0, -3200.0, 0.0);
-        let main_cam_et = Vec3::new(3200.0, -1600.0, 320.0);
-
-        // 1:16 scale (0.0625): delta (1600, 1600, 320) * 0.0625 = (100, 100, 20).
-        let pos_16 = compute_portal_camera_pos_et(portal_origin, world_origin, 0.0625, main_cam_et);
-        assert!((pos_16 - Vec3::new(110.0, 120.0, 50.0)).length() < 1e-4);
-
-        // 1:64 scale (0.015625): delta (1600, 1600, 320) * 0.015625 = (25, 25, 5).
-        let pos_64 =
-            compute_portal_camera_pos_et(portal_origin, world_origin, 0.015_625, main_cam_et);
-        assert!((pos_64 - Vec3::new(35.0, 45.0, 35.0)).length() < 1e-4);
-
-        // Verify round-trip Bevy Y-up transform matches ET Z-up parallax position.
-        let main_tf = Transform::from_translation(et_to_bevy_pos(main_cam_et));
-        let portal_tf = compute_portal_camera_transform(
-            portal_origin,
-            world_origin,
-            0.0625,
-            Vec3::ZERO,
-            &main_tf,
-        );
-        assert!((portal_tf.translation - et_to_bevy_pos(pos_16)).length() < 1e-4);
-
-        // Non-finite scale degrades safely to 0.0 (rotation-only).
-        assert_eq!(
-            compute_portal_camera_pos_et(portal_origin, world_origin, f32::NAN, main_cam_et),
-            portal_origin
-        );
-    }
-
-    #[test]
-    fn portal_clip_overrides_apply_only_valid_miniature_bounds() {
-        let base = Projection::Perspective(PerspectiveProjection {
-            near: 4.0,
-            far: 65_536.0,
-            ..default()
-        });
-
-        let overridden = apply_portal_clip_overrides(&base, Some(0.5), Some(8_192.0));
-        match overridden {
-            Projection::Perspective(p) => {
-                assert!((p.near - 0.5).abs() < 1e-6);
-                assert!((p.far - 8_192.0).abs() < 1e-6);
-            }
-            _ => panic!("expected perspective projection"),
-        }
-
-        // Invalid negative/inverted bounds are ignored gracefully.
-        let invalid = apply_portal_clip_overrides(&base, Some(-2.0), Some(2.0));
-        match invalid {
-            Projection::Perspective(p) => {
-                assert!((p.near - 4.0).abs() < 1e-6);
-                assert!((p.far - 65_536.0).abs() < 1e-6);
-            }
-            _ => panic!("expected perspective projection"),
-        }
-    }
-
-    #[test]
-    fn sky_portal_target_scale_scales_with_quality_for_3d_vista_only() {
-        let classic = RenderSettings {
-            preset: VisualPreset::Classic,
-            ..default()
-        };
-        let low = RenderSettings {
-            preset: VisualPreset::EtGold,
-            overrides: GraphicsOverrides {
-                shadow_quality: Some(1),
-                ..default()
-            },
-            ..default()
-        };
-        let high = RenderSettings::default();
-        let ultra = RenderSettings {
-            preset: VisualPreset::EtGold,
-            overrides: GraphicsOverrides {
-                shadow_quality: Some(3),
-                ..default()
-            },
-            ..default()
-        };
-
-        // Classic props_skyportal always remains at 0.5 regardless of preset.
-        assert_eq!(sky_portal_target_scale(Some(&ultra), false), 0.5);
-
-        // 3D skybox vistas step up resolution on higher quality tiers.
-        assert_eq!(sky_portal_target_scale(Some(&classic), true), 0.5);
-        assert_eq!(sky_portal_target_scale(Some(&low), true), 0.65);
-        assert_eq!(sky_portal_target_scale(Some(&high), true), 0.75);
-        assert_eq!(sky_portal_target_scale(Some(&ultra), true), 1.0);
-
-        let win = UVec2::new(1920, 1080);
-        assert_eq!(
-            portal_target_size_scaled(win, 1.0, SKY_PORTAL_VISTA_TARGET_MAX),
-            UVec2::new(1920, 1080)
-        );
-        assert_eq!(
-            portal_target_size_scaled(UVec2::new(3840, 2160), 1.0, SKY_PORTAL_VISTA_TARGET_MAX),
-            UVec2::new(2560, 1440)
-        );
-    }
-
-    #[test]
-    fn egw_skybox_3d_companion_populates_vista_and_sky_portal() {
-        let companion = EgwSkybox3d {
-            version: etgold_bsp::EGW_SKYBOX_3D_FORMAT_VERSION,
-            model: "models/valley/vista_ring.glb".to_owned(),
-            scale: 0.0625,
-            world_origin: [512.0, -256.0, 0.0],
-            portal_origin: [16.0, 32.0, 8.0],
-            rotation_deg: [0.0, 45.0, 0.0],
-            clip_near: Some(0.5),
-            clip_far: Some(12_000.0),
-            fog: Some(etgold_bsp::EgwSkybox3dFog {
-                color: [0.55, 0.65, 0.78],
-                near: 128.0,
-                far: 4_096.0,
-            }),
-        };
-        let sun = EgwSunLight {
-            direction: [0.0, 0.0, -1.0],
-            color: [1.0, 0.9, 0.8],
-            intensity: 2.0,
-            ambient: [0.2, 0.25, 0.35],
-        };
-        let vista = EgwSkybox3dVista::from_egw_skybox(&companion, &sun, 1.5, 900.0);
-        assert_eq!(vista.model_path, "models/valley/vista_ring.glb");
-        assert_eq!(vista.scale, 0.0625);
-        assert_eq!(vista.world_origin, Vec3::new(512.0, -256.0, 0.0));
-        assert_eq!(vista.portal_origin, Vec3::new(16.0, 32.0, 8.0));
-        assert_eq!(vista.rotation_deg, Vec3::new(0.0, 45.0, 0.0));
-        assert_eq!(vista.clip_near, Some(0.5));
-        assert_eq!(vista.clip_far, Some(12_000.0));
-        assert!((vista.sun_illuminance - 4_800.0).abs() < 1e-3);
-        assert_eq!(vista.ambient_brightness, 900.0);
-
-        let portal = vista.as_sky_portal();
-        assert_eq!(portal.origin, Vec3::new(16.0, 32.0, 8.0));
-        let fog = portal.fog.expect("portal fog preserved");
-        assert_eq!(fog.near, 128.0);
-        assert_eq!(fog.far, 4_096.0);
-    }
-}
+mod tests;

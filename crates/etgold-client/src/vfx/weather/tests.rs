@@ -1,13 +1,12 @@
 use super::atmosphere::{AtmosphereParams, atmospheric_effects_scale};
-use super::ceiling::{
-    CONTENTS_DETAIL_OR_TRANS, CONTENTS_SOLID, SURF_SKY, WEATHER_CEILING_TEX_SIZE, faces_down,
-};
+use super::ceiling::{CONTENTS_DETAIL_OR_TRANS, WEATHER_CEILING_TEX_SIZE, faces_down};
 use super::modifiers::*;
 use super::*;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageFilterMode, ImageSampler};
 use bevy::render::render_resource::TextureFormat;
 use etgold_bsp::{BspMap, FaceType};
+use etgold_physics::{CONTENTS_SOLID, SURF_SKY};
 use etgold_shader::ShaderLibrary;
 
 use crate::render::coords::et_to_bevy_pos;
@@ -94,11 +93,11 @@ fn minimal_bsp_with_roof_and_courtyard() -> BspMap {
             BspShader {
                 name: "textures/bunker/concrete".to_owned(),
                 surface_flags: 0,
-                content_flags: CONTENTS_SOLID,
+                content_flags: CONTENTS_SOLID as i32,
             },
             BspShader {
                 name: "textures/skies/sd_oasis".to_owned(),
-                surface_flags: SURF_SKY,
+                surface_flags: SURF_SKY as i32,
                 content_flags: 0,
             },
         ],

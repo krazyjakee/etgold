@@ -55,7 +55,7 @@ impl Q3StageAnimation {
 
     /// Returns `true` if this stage needs CPU work over time (`animMap` frame flips, `videoMap`
     /// streaming, or `noise` waves). Other waves run on the GPU (`Q3_GPU_WAVES`) and never
-    /// mutate the material asset (#203).
+    /// mutate the material asset.
     #[must_use]
     pub fn is_animated(&self) -> bool {
         self.has_cpu_wave() || self.has_anim_map() || self.video_map.is_some()
@@ -75,7 +75,7 @@ impl Q3StageAnimation {
         self.anim_frames.len() > 1 && self.anim_frequency.is_finite() && self.anim_frequency > 0.0
     }
 
-    /// Full-precision `f64` frame index at `time_sec` (drift-free over multi-hour matches, #376).
+    /// Full-precision `f64` frame index at `time_sec` (drift-free over multi-hour matches).
     #[must_use]
     pub fn frame_at_f64(&self, time_sec: f64) -> usize {
         anim_map_frame_f64(time_sec, self.anim_frequency, self.anim_frames.len())
@@ -104,7 +104,7 @@ impl Q3MaterialAnimation {
 }
 
 /// Registry of animated materials (waves / `animMap`) updated by [`update_q3_materials_system`],
-/// plus the `deformVertexes` state of shared model meshes (#283) evaluated by
+/// plus the `deformVertexes` state of shared model meshes evaluated by
 /// [`crate::render::bsp_loader::update_q3_deforms_system`].
 #[derive(Resource, Debug, Default)]
 pub struct Q3MaterialAnimations {

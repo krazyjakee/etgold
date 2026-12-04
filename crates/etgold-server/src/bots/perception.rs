@@ -1,5 +1,5 @@
 //! Sensory perception, line-of-sight & smoke occlusion, Covert Ops disguise detection,
-//! `PW_INVULNERABLE` shield awareness, and explosive/flamethrower hazard avoidance (#157).
+//! `PW_INVULNERABLE` shield awareness, and explosive/flamethrower hazard avoidance.
 //!
 //! Pure Rust (Bevy-free) in native id Tech 3 right-handed Z-up Quake units (`glam::Vec3`).
 
@@ -499,7 +499,6 @@ pub fn disguise_detection_probability(
 pub struct BotPerception {
     targets: HashMap<i32, PerceivedTarget>,
     blown_disguises: HashMap<i32, i32>,
-    last_alert_pos: Option<(Vec3, i32)>,
 }
 
 impl BotPerception {
@@ -513,14 +512,6 @@ impl BotPerception {
     pub fn reset(&mut self) {
         self.targets.clear();
         self.blown_disguises.clear();
-        self.last_alert_pos = None;
-    }
-
-    /// Most recent audible/damage alert direction if still fresh within [`TARGET_MEMORY_MS`].
-    #[must_use]
-    pub fn active_alert_origin(&self, server_time_ms: i32) -> Option<Vec3> {
-        let (pos, ts) = self.last_alert_pos?;
-        (server_time_ms.saturating_sub(ts) <= TARGET_MEMORY_MS).then_some(pos)
     }
 
     /// Update target memory and visibility against `candidates`, `smoke_clouds`, `events`, and
@@ -633,7 +624,6 @@ impl BotPerception {
             if dist > ev.kind.hearing_range() {
                 continue;
             }
-            self.last_alert_pos = Some((ev.origin, ev.server_time_ms));
             if let Some(src_id) = ev.source_id {
                 let entry = self
                     .targets

@@ -1,6 +1,20 @@
 //! Server command handling (`CG_ServerCommand` in `cg_servercmds.c`) and chat helpers.
 
-use super::*;
+use etgold_cvar::{CmdArgs, atof, atoi};
+use glam::Vec3;
+
+use super::{CGameState, PendingComplaint};
+use crate::classes::Team;
+use crate::engine_api::{
+    CGameChatMessage, CGameHudAlert, CGameOutput, CGamePrompt, CGameShaderRemap, CGameVoiceChat,
+    CGameXpGain, HudAlertChannel, PopupIcon, VoiceChatMode,
+};
+use crate::locations::LOC_TCHAT;
+use crate::objectives::{
+    CS_SHADERSTATE, GT_WOLF_LMS, GameStateKind, MAX_CLIENTS_NATIVE, ScoreEntry, chat_localized,
+    parse_map_entities, parse_team_chat, parse_team_info, parse_voice_chat,
+    strip_localization_markers,
+};
 
 /// HQ system messages for `vschat <client> <msg>` (`HQMessages` in `bg_misc.c`):
 /// `(voice script suffix, chat string)`; the script is prefixed with `axis` / `allies`.

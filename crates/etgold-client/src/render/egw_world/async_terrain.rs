@@ -21,8 +21,8 @@ use bevy::tasks::{AsyncComputeTaskPool, Task};
 use etgold_bsp::{EgwHeightfieldCutoutMask, EgwHeightfieldTile, EgwHeightfieldTileData};
 
 use super::MAX_CDLOD_LEVEL;
-use super::props::compact_indices;
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
+use crate::render::models::build_compact_indices;
 
 /// Maximum completed off-thread terrain tile meshes committed to `Assets<Mesh>` per frame (#118).
 pub const MAX_TERRAIN_COMMITS_PER_FRAME: usize = 2;
@@ -222,8 +222,7 @@ pub fn build_async_terrain_tile_mesh(
     )
 }
 
-/// [`build_async_terrain_tile_mesh`] with UV repeat scaling and an optional `ECM1` cutout mask
-/// (#118, #119, #154).
+/// [`build_async_terrain_tile_mesh`] with UV repeat scaling and an optional `ECM1` cutout mask.
 #[must_use]
 pub fn build_async_terrain_tile_mesh_styled(
     tile: &EgwHeightfieldTile,
@@ -233,6 +232,33 @@ pub fn build_async_terrain_tile_mesh_styled(
     include_vertex_colors: bool,
     uv_repeat: f32,
     cutout_mask: Option<&EgwHeightfieldCutoutMask>,
+) -> Mesh {
+    build_terrain_tile_mesh_shared(
+        tile,
+        data,
+        cdlod_level,
+        skirt_depth,
+        true,
+        include_vertex_colors,
+        uv_repeat,
+        cutout_mask,
+        |u, v| data.sample_normal_at_uv(u, v, tile.tile_size),
+    )
+}
+
+/// Shared heightfield tile mesh builder used by both off-thread CDLOD rebuilds (self-contained
+/// tile normals) and synchronous world-aware builds (cross-tile border normals).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_terrain_tile_mesh_shared(
+    tile: &EgwHeightfieldTile,
+    data: &EgwHeightfieldTileData,
+    cdlod_level: u32,
+    skirt_depth: f32,
+    include_tangents: bool,
+    include_vertex_colors: bool,
+    uv_repeat: f32,
+    cutout_mask: Option<&EgwHeightfieldCutoutMask>,
+    sample_normal: impl Fn(f32, f32) -> Vec3,
 ) -> Mesh {
     let stride = (1u32 << cdlod_level.min(MAX_CDLOD_LEVEL)).max(1);
     let w = data.width.max(2);
@@ -252,7 +278,11 @@ pub fn build_async_terrain_tile_mesh_styled(
         1.0
     };
 
-    let mut heights: Vec<f32> = Vec::with_capacity(grid_verts);
+    let mut heights: Vec<f32> = if include_tangents {
+        Vec::with_capacity(grid_verts)
+    } else {
+        Vec::new()
+    };
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(total_verts);
     let mut normals: Vec<[f32; 3]> = Vec::with_capacity(total_verts);
     let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(total_verts);
@@ -265,36 +295,28 @@ pub fn build_async_terrain_tile_mesh_styled(
             let u = ix as f32 / (w - 1) as f32;
             let wx = tile.origin_xy[0] + u * tile.tile_size;
             let wz = data.sample_height_at_uv(u, v);
-            heights.push(wz);
+            if include_tangents {
+                heights.push(wz);
+            }
             let et_pos = Vec3::new(wx, wy, wz);
-            let et_norm = data.sample_normal_at_uv(u, v, tile.tile_size);
+            let et_norm = sample_normal(u, v);
             positions.push(et_to_bevy_pos(et_pos).to_array());
             normals.push(et_to_bevy_normal(et_norm).to_array());
             uvs.push([u * safe_uv, v * safe_uv]);
         }
     }
 
-    let step_x = tile.tile_size / ((nx - 1).max(1) as f32);
-    let step_y = tile.tile_size / ((ny - 1).max(1) as f32);
-    let mut tangents = compute_analytic_heightfield_tangents(&heights, nx, ny, step_x, step_y);
+    let mut tangents = include_tangents.then(|| {
+        let step_x = tile.tile_size / ((nx - 1).max(1) as f32);
+        let step_y = tile.tile_size / ((ny - 1).max(1) as f32);
+        compute_analytic_heightfield_tangents(&heights, nx, ny, step_x, step_y)
+    });
     let mut colors =
         include_vertex_colors.then(|| compute_terrain_vertex_colors_slice(&positions, &normals));
 
     let quad_cutout = |r: usize, c: usize| -> bool {
-        cutout_mask.is_some_and(|m| {
-            let cx0 = cols[c];
-            let cx1 = cols[c + 1].max(cx0 + 1).min(m.cells_x());
-            let cy0 = rows[r];
-            let cy1 = rows[r + 1].max(cy0 + 1).min(m.cells_y());
-            for cy in cy0..cy1 {
-                for cx in cx0..cx1 {
-                    if m.is_cell_cutout(cx, cy) {
-                        return true;
-                    }
-                }
-            }
-            false
-        })
+        cutout_mask
+            .is_some_and(|m| is_terrain_quad_cutout(m, cols[c], cols[c + 1], rows[r], rows[r + 1]))
     };
 
     for r in 0..(ny - 1) {
@@ -311,38 +333,42 @@ pub fn build_async_terrain_tile_mesh_styled(
         }
     }
 
-    if cutout_mask.is_some() && skirt_depth > 0.0 {
-        let south_skip: Vec<bool> = (0..(nx - 1)).map(|c| quad_cutout(0, c)).collect();
-        let north_skip: Vec<bool> = (0..(nx - 1))
-            .rev()
-            .map(|c| quad_cutout(ny - 2, c))
-            .collect();
-        let west_skip: Vec<bool> = (0..(ny - 1)).rev().map(|r| quad_cutout(r, 0)).collect();
-        let east_skip: Vec<bool> = (0..(ny - 1)).map(|r| quad_cutout(r, nx - 2)).collect();
-        append_outward_terrain_skirts_masked(
-            nx,
-            ny,
-            skirt_depth,
-            Some([&south_skip, &north_skip, &west_skip, &east_skip]),
-            &mut positions,
-            &mut normals,
-            &mut uvs,
-            Some(&mut tangents),
-            colors.as_mut(),
-            &mut indices,
-        );
-    } else {
-        append_outward_terrain_skirts(
-            nx,
-            ny,
-            skirt_depth,
-            &mut positions,
-            &mut normals,
-            &mut uvs,
-            Some(&mut tangents),
-            colors.as_mut(),
-            &mut indices,
-        );
+    // Add outward-wound border skirt strips so adjacent tiles with different CDLOD levels never
+    // crack while keeping hardware backface culling enabled.
+    if skirt_depth > 0.0 {
+        if cutout_mask.is_some() {
+            let south_skip: Vec<bool> = (0..(nx - 1)).map(|c| quad_cutout(0, c)).collect();
+            let north_skip: Vec<bool> = (0..(nx - 1))
+                .rev()
+                .map(|c| quad_cutout(ny - 2, c))
+                .collect();
+            let west_skip: Vec<bool> = (0..(ny - 1)).rev().map(|r| quad_cutout(r, 0)).collect();
+            let east_skip: Vec<bool> = (0..(ny - 1)).map(|r| quad_cutout(r, nx - 2)).collect();
+            append_outward_terrain_skirts_masked(
+                nx,
+                ny,
+                skirt_depth,
+                Some([&south_skip, &north_skip, &west_skip, &east_skip]),
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                tangents.as_mut(),
+                colors.as_mut(),
+                &mut indices,
+            );
+        } else {
+            append_outward_terrain_skirts(
+                nx,
+                ny,
+                skirt_depth,
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                tangents.as_mut(),
+                colors.as_mut(),
+                &mut indices,
+            );
+        }
     }
 
     let vertex_count = positions.len();
@@ -353,12 +379,33 @@ pub fn build_async_terrain_tile_mesh_styled(
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+    if let Some(tangents) = tangents {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+    }
     if let Some(colors) = colors {
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     }
-    mesh.insert_indices(compact_indices(vertex_count, indices));
+    mesh.insert_indices(build_compact_indices(indices, vertex_count));
     mesh
+}
+
+fn is_terrain_quad_cutout(
+    mask: &EgwHeightfieldCutoutMask,
+    cx0: u32,
+    cx1: u32,
+    cy0: u32,
+    cy1: u32,
+) -> bool {
+    let x_end = cx1.max(cx0 + 1).min(mask.cells_x());
+    let y_end = cy1.max(cy0 + 1).min(mask.cells_y());
+    for cy in cy0..y_end {
+        for cx in cx0..x_end {
+            if mask.is_cell_cutout(cx, cy) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn grid_sample_indices(dim: u32, stride: u32) -> Vec<u32> {

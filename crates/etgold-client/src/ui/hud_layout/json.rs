@@ -1,6 +1,6 @@
 //! Minimal dependency-free JSON value, parser and writer (enough for cJSON-written HUD files).
 
-use bevy::prelude::*;
+use crate::screenshot::write_json_string;
 
 /// Minimal JSON value.
 #[derive(Debug, Clone, PartialEq)]
@@ -125,22 +125,6 @@ fn format_number(n: f64) -> String {
     } else {
         "0".to_owned()
     }
-}
-
-fn write_json_string(out: &mut String, s: &str) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
 }
 
 struct JsonParser<'a> {

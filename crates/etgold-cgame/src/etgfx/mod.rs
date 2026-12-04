@@ -1,4 +1,4 @@
-//! `.etgfx`: etgold-only, shader-style presentation scripts shipped by server pk3s (#30).
+//! `.etgfx`: etgold-only, shader-style presentation scripts shipped by server pk3s.
 //!
 //! Server packs put `scripts/*.etgfx` next to stock-compatible content. ET:Legacy ignores unknown
 //! files in pk3s, so stock clients keep working without the extras while etgold gets:
@@ -10,7 +10,7 @@
 //!   ([`AtmosphereDef`]).
 //!
 //! This module holds the tokenizer, parser, typed IR and the Bevy-free loader/merge. Running the
-//! effects, bindings and atmosphere is the client's job (#31, #32, #33). The full grammar
+//! effects, bindings and atmosphere is the client's job. The full grammar
 //! reference lives in `docs/modding/etgfx.md`.
 //!
 //! All content is untrusted: inputs are size-capped, every collection is bounded, numbers are

@@ -1,5 +1,5 @@
 //! Iron Valley terrain splat maps and the hill-shaded command map (original data), plus the
-//! stock `pak0.pk3` terrain layer textures they blend (#138).
+//! stock `pak0.pk3` terrain layer textures they blend.
 //!
 //! Splat channel order matches each tile's `material_layers`: `R` dirt, `G` grass, `B` rock,
 //! `A` gravel (roads, yards, river bed). Splat texel `(sx, sy)` covers world
@@ -21,7 +21,7 @@ use super::terrain::{
     gully_weight, river_beach_weight, river_carve_weight,
 };
 use crate::noise::{fbm, smoothstep};
-use crate::texture::encode_tga;
+use crate::texture::{encode_tga, mix_rgb as mix, rgb_to_rgba as to_rgba, scale_rgb as scale3};
 
 /// Terrain layers in splat channel order: `(material name, stock texture)`.
 pub(super) const LAYERS: [(&str, StockTex); 4] = [
@@ -36,24 +36,6 @@ pub(super) const SPLAT_SIZE: u32 = 512;
 pub(super) const GRASS_MAP_SIZE: u32 = 512;
 /// Side of the command map image.
 pub(super) const COMMAND_MAP_SIZE: u32 = 1024;
-
-fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    let t = t.clamp(0.0, 1.0);
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-    ]
-}
-
-fn scale3(a: [f32; 3], s: f32) -> [f32; 3] {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
-
-fn to_rgba(c: [f32; 3]) -> Rgba<u8> {
-    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Rgba([q(c[0]), q(c[1]), q(c[2]), 255])
-}
 
 fn field_weight(fields: &[&Field], p: Vec2) -> Option<(bool, f32)> {
     for f in fields {

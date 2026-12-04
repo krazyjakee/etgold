@@ -76,7 +76,7 @@ pub fn parse_vec3(raw: &str) -> Option<Vec3> {
     let x = parts.next()?.parse::<f32>().ok()?;
     let y = parts.next()?.parse::<f32>().ok()?;
     let z = parts.next()?.parse::<f32>().ok()?;
-    if parts.next().is_some() {
+    if parts.next().is_some() || !x.is_finite() || !y.is_finite() || !z.is_finite() {
         return None;
     }
     Some(Vec3::new(x, y, z))

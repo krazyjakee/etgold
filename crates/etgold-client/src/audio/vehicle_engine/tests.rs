@@ -1,6 +1,9 @@
 use super::*;
 use crate::audio::cache::SoundCache;
 use crate::audio::channels::SOUND_RANGE_DEFAULT;
+use crate::audio::scripts::AudioRng;
+use bevy::prelude::*;
+use bevy_seedling::prelude::SpatialListener3D;
 
 fn tick_steps(
     model: &mut EngineAudioModel,

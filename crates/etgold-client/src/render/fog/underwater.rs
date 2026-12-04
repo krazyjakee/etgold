@@ -99,10 +99,10 @@ pub fn map_has_liquid(bsp: &BspMap) -> bool {
 /// volume contains it.
 ///
 /// Like ET's `RDF_UNDERWATER`, this is independent of `waterfogvars`: maps without a water fog
-/// colour (e.g. *Battery*) still report submersion (Visual Lab underwater FX, `#196`), while
+/// colour (e.g. *Battery*) still report submersion (Visual Lab underwater FX), while
 /// [`GlobalFogState::effective`] only switches to water fog when the map defines one.
 ///
-/// Runs in `PostUpdate` after every camera writer and before transform propagation (#214), so
+/// Runs in `PostUpdate` after every camera writer and before transform propagation, so
 /// it reads the root camera's current-frame `Transform` rather than last frame's
 /// `GlobalTransform`.
 #[allow(clippy::type_complexity)]
@@ -150,7 +150,7 @@ pub fn update_underwater_system(
     } else {
         None
     };
-    // Small hysteresis avoids sub-unit float churn when writing the shared scene texture (#96).
+    // Small hysteresis avoids sub-unit float churn when writing the shared scene texture.
     let surface_y_changed = match (fog.water_surface_y, next_surface_y) {
         (None, None) => false,
         (Some(prev), Some(next)) => (next - prev).abs() > 1.0,

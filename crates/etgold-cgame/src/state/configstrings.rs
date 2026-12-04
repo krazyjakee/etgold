@@ -1,7 +1,18 @@
 //! Gamestate / configstring application (`CG_ConfigStringModified`, `CG_ParseServerinfo`,
 //! `CG_ParseFireteams` in `cg_servercmds.c`).
 
-use super::*;
+use etgold_net::{Gamestate, is_vehicle_def_configstring};
+use glam::Vec3;
+
+use super::CGameState;
+use crate::classes::Team;
+use crate::engine_api::CGameShaderRemap;
+use crate::objectives::{
+    ActiveVote, CS_CHARACTERS, CS_SKINS, CS_STRINGS, ConfigstringDecoder, DecodedConfigstring,
+    FireteamInfo, GameStateKind, MAX_CHARACTERS, MAX_CS_SKINS, MAX_CSSTRINGS, ObjectiveMarker,
+    ObjectiveState, VOTE_DURATION_MS, parse_shader_state,
+};
+use crate::profile::GameProfile;
 
 impl CGameState {
     /// Populate all configstrings and `local_client_num` from an initial [`Gamestate`].

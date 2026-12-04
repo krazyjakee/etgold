@@ -34,6 +34,7 @@ pub use sidecar::{
     ALLOWED_PBR_SIDECAR_SUFFIXES, CosmeticSidecarPacks, PBR_SIDECAR_SUBDIR,
     resolve_cosmetic_sidecar_image, resolve_cosmetic_sidecar_with_packs,
 };
+pub(crate) use sidecar::{MAX_SIDECAR_FILE_BYTES, SIDECAR_IMAGE_EXTS, safe_sidecar_base};
 use sky_probe::synthesize_sky_probe;
 pub use sky_probe::{
     IBL_CUBEMAP_FACE_SIZE, build_fallback_hemisphere_cubemap_hdr,

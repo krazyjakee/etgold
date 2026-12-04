@@ -1,4 +1,4 @@
-//! Reusable top-down hill-shaded command map (TGA) generator for ETGold Worlds (#145).
+//! Reusable top-down hill-shaded command map (TGA) generator for ETGold Worlds.
 //!
 //! Renders heightfield tiles north-up (`+Y` at row 0) so pixel `(0, 0)` maps to
 //! `(world_mins_xy[0], world_maxs_xy[1])`, matching `EgwCommandMap` and `MapCoords`.
@@ -6,9 +6,9 @@
 use etgold_bsp::{EgwCollisionBrush, EgwSunLight};
 use etgold_physics::CONTENTS_SOLID;
 use glam::Vec3;
-use image::{Rgba, RgbaImage};
+use image::RgbaImage;
 
-use crate::texture::encode_tga;
+use crate::texture::{encode_tga, mix_rgb as mix, rgb_to_rgba as to_rgba, scale_rgb as scale3};
 use crate::world::HeightfieldTileInput;
 
 /// Default side length (in pixels) of auto-generated command map TGAs.
@@ -70,11 +70,11 @@ pub fn generate_command_map_tga(
     let mut img = RgbaImage::from_fn(size, size, |px, py| {
         let wx = mins[0] + (px as f32 + 0.5) / size as f32 * span_x;
         let wy = maxs[1] - (py as f32 + 0.5) / size as f32 * span_y;
-        let Some((tile_idx, tile, u, v)) = find_tile(tiles, wx, wy) else {
+        let Some((tile_idx, tile, u, v)) = HeightfieldTileInput::find_in(tiles, wx, wy) else {
             return to_rgba([0.16, 0.18, 0.16]);
         };
-        let h = sample_height(tile, u, v);
-        let n = sample_normal(tile, u, v);
+        let h = tile.sample_height(u, v);
+        let n = tile.sample_normal(u, v);
 
         let splat_col = splats
             .get(tile_idx)
@@ -176,23 +176,6 @@ fn elevation_range(tiles: &[HeightfieldTileInput]) -> (f32, f32) {
     }
 }
 
-fn find_tile(
-    tiles: &[HeightfieldTileInput],
-    wx: f32,
-    wy: f32,
-) -> Option<(usize, &HeightfieldTileInput, f32, f32)> {
-    for (idx, tile) in tiles.iter().enumerate() {
-        let max_x = tile.origin_xy[0] + tile.tile_size;
-        let max_y = tile.origin_xy[1] + tile.tile_size;
-        if (tile.origin_xy[0]..=max_x).contains(&wx) && (tile.origin_xy[1]..=max_y).contains(&wy) {
-            let u = ((wx - tile.origin_xy[0]) / tile.tile_size).clamp(0.0, 1.0);
-            let v = ((wy - tile.origin_xy[1]) / tile.tile_size).clamp(0.0, 1.0);
-            return Some((idx, tile, u, v));
-        }
-    }
-    None
-}
-
 fn sample_splat_color(splat: &RgbaImage, u: f32, v: f32) -> Option<[f32; 3]> {
     let (w, h) = splat.dimensions();
     if w == 0 || h == 0 {
@@ -237,87 +220,6 @@ fn elevation_color(h: f32, normal_z: f32, z_min: f32, z_span: f32) -> [f32; 3] {
     };
     let slope = ((1.0 - normal_z) * 2.5).clamp(0.0, 1.0);
     mix(base, [0.48, 0.46, 0.43], slope * 0.7)
-}
-
-fn grid_height(tile: &HeightfieldTileInput, x: usize, y: usize) -> f32 {
-    let res = tile.resolution as usize;
-    if res == 0 || tile.samples.is_empty() {
-        return tile.min_z;
-    }
-    let cx = x.min(res - 1);
-    let cy = y.min(res - 1);
-    let Some(&raw) = tile.samples.get(cy * res + cx) else {
-        return tile.min_z;
-    };
-    tile.min_z + (f32::from(raw) / f32::from(u16::MAX)) * (tile.max_z - tile.min_z)
-}
-
-fn sample_height(tile: &HeightfieldTileInput, u: f32, v: f32) -> f32 {
-    let res = tile.resolution as usize;
-    if res < 2 || tile.samples.len() < res * res {
-        return tile.min_z;
-    }
-    let max_idx = res - 1;
-    let fx = u.clamp(0.0, 1.0) * max_idx as f32;
-    let fy = v.clamp(0.0, 1.0) * max_idx as f32;
-    let x0 = (fx.floor() as usize).min(max_idx);
-    let y0 = (fy.floor() as usize).min(max_idx);
-    let x1 = (x0 + 1).min(max_idx);
-    let y1 = (y0 + 1).min(max_idx);
-    let tx = (fx - x0 as f32).clamp(0.0, 1.0);
-    let ty = (fy - y0 as f32).clamp(0.0, 1.0);
-    let h00 = grid_height(tile, x0, y0);
-    let h10 = grid_height(tile, x1, y0);
-    let h01 = grid_height(tile, x0, y1);
-    let h11 = grid_height(tile, x1, y1);
-    let hx0 = h00 + (h10 - h00) * tx;
-    let hx1 = h01 + (h11 - h01) * tx;
-    hx0 + (hx1 - hx0) * ty
-}
-
-fn sample_normal(tile: &HeightfieldTileInput, u: f32, v: f32) -> Vec3 {
-    if tile.resolution < 2 || !tile.tile_size.is_finite() || tile.tile_size <= 0.0 {
-        return Vec3::Z;
-    }
-    let uc = u.clamp(0.0, 1.0);
-    let vc = v.clamp(0.0, 1.0);
-    let step = 1.0 / (tile.resolution - 1) as f32;
-    let u0 = (uc - step).max(0.0);
-    let u1 = (uc + step).min(1.0);
-    let v0 = (vc - step).max(0.0);
-    let v1 = (vc + step).min(1.0);
-    let dx = (u1 - u0) * tile.tile_size;
-    let dy = (v1 - v0) * tile.tile_size;
-    let dh_dx = if dx > 0.0 {
-        (sample_height(tile, u1, vc) - sample_height(tile, u0, vc)) / dx
-    } else {
-        0.0
-    };
-    let dh_dy = if dy > 0.0 {
-        (sample_height(tile, uc, v1) - sample_height(tile, uc, v0)) / dy
-    } else {
-        0.0
-    };
-    let n = Vec3::new(-dh_dx, -dh_dy, 1.0).normalize_or_zero();
-    if n == Vec3::ZERO { Vec3::Z } else { n }
-}
-
-fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    let t = t.clamp(0.0, 1.0);
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-    ]
-}
-
-fn scale3(a: [f32; 3], s: f32) -> [f32; 3] {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
-
-fn to_rgba(c: [f32; 3]) -> Rgba<u8> {
-    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Rgba([q(c[0]), q(c[1]), q(c[2]), 255])
 }
 
 #[cfg(test)]

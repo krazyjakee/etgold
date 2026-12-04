@@ -117,7 +117,7 @@ pub(super) fn initial_inline_brush_rotation(ent: &etgold_bsp::BspEntity) -> Quat
 }
 
 /// Inline brush classes the server never moves (only shows / hides), so their placed bounds
-/// give stable PVS clusters (#214).
+/// give stable PVS clusters.
 pub(super) fn is_static_brush_class(classname: &str) -> bool {
     const STATIC_CLASSES: [&str; 5] = [
         "func_static",
@@ -300,7 +300,7 @@ pub(super) fn prepare_inline_models(
                         take_deform(&mut work.builder, work.deform_vertexes);
                     let mut mesh = work.builder.build_mesh();
                     if deform.is_none() {
-                        // Deformed parts clone per placement on CPU; static ones never (#204).
+                        // Deformed parts clone per placement on CPU; static ones never.
                         mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
                     }
                     (
@@ -369,7 +369,7 @@ pub(super) fn inline_placements(
         let initially_visible = resolved.is_none_or(|r| r.visible);
         let transform = Transform::from_translation(origin_bevy).with_rotation(rot_bevy);
         // Static brush models (never moved by the server) get PVS clusters from their placed
-        // bounds (#214); movers keep being drawn from everywhere.
+        // bounds; movers keep being drawn from everywhere.
         let static_pvs = ent
             .classname()
             .filter(|c| is_static_brush_class(c))

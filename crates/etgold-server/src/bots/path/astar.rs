@@ -1,0 +1,620 @@
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BinaryHeap, HashMap};
+
+use etgold_bsp::{EgwNavMesh, NAV_AREA_WALKABLE, NavPoly, NavPolyRef, NavTile};
+use glam::Vec3;
+
+use super::filter::{DynamicNavState, NavPath, NavWaypoint, PathFilter};
+use super::funnel::{
+    CorridorStep, StepTransition, orient_portal_for_travel, smooth_corridor_with_funnel,
+};
+
+#[derive(Debug, Clone, Copy)]
+struct OffMeshEdge {
+    target: NavPolyRef,
+    link_idx: usize,
+    entry: Vec3,
+    exit: Vec3,
+    area_flags: u32,
+}
+
+/// Pre-indexed outgoing off-mesh link adjacency built once per navmesh load so A* queries never
+/// allocate or rebuild the index on every path request.
+#[derive(Debug, Clone, Default)]
+pub struct OffMeshAdjacencyIndex {
+    adj: HashMap<NavPolyRef, Vec<OffMeshEdge>>,
+}
+
+impl OffMeshAdjacencyIndex {
+    /// Build an outgoing off-mesh adjacency index for all linked endpoints in `nav`.
+    #[must_use]
+    pub fn build(nav: &EgwNavMesh) -> Self {
+        if nav.offmesh_links.is_empty() {
+            return Self::default();
+        }
+        let mut adj: HashMap<NavPolyRef, Vec<OffMeshEdge>> = HashMap::new();
+        for (link_idx, link) in nav.offmesh_links.iter().enumerate() {
+            if let (Some(sp), Some(ep)) = (link.start_poly, link.end_poly) {
+                adj.entry(sp).or_default().push(OffMeshEdge {
+                    target: ep,
+                    link_idx,
+                    entry: link.start,
+                    exit: link.end,
+                    area_flags: link.area_flags,
+                });
+                if link.bidirectional {
+                    adj.entry(ep).or_default().push(OffMeshEdge {
+                        target: sp,
+                        link_idx,
+                        entry: link.end,
+                        exit: link.start,
+                        area_flags: link.area_flags,
+                    });
+                }
+            }
+        }
+        Self { adj }
+    }
+
+    #[inline]
+    fn edges_from(&self, poly: NavPolyRef) -> Option<&[OffMeshEdge]> {
+        self.adj.get(&poly).map(Vec::as_slice)
+    }
+}
+
+/// Find a complete, funnel-smoothed path from `start` to `goal` over `nav`.
+///
+/// Returns `None` if `start`/`goal` are non-finite, `nav` is empty, no valid start/goal polygons
+/// exist within `filter.max_snap_distance`, or the goal is unreachable (or blocked by dynamic
+/// gates / budget limits).
+#[must_use]
+pub fn find_path(
+    nav: &EgwNavMesh,
+    start: Vec3,
+    goal: Vec3,
+    filter: &PathFilter,
+    dynamic: &DynamicNavState,
+) -> Option<NavPath> {
+    find_path_with_options(nav, None, start, goal, filter, dynamic, false)
+}
+
+/// Find a funnel-smoothed path from `start` to `goal`, falling back to a partial path (`partial =
+/// true`) toward the closest reachable polygon when the goal is unreachable or `max_expansions`
+/// is reached.
+#[must_use]
+pub fn find_path_allowing_partial(
+    nav: &EgwNavMesh,
+    start: Vec3,
+    goal: Vec3,
+    filter: &PathFilter,
+    dynamic: &DynamicNavState,
+) -> Option<NavPath> {
+    find_path_with_options(nav, None, start, goal, filter, dynamic, true)
+}
+
+/// Same as [`find_path_allowing_partial`], reusing a pre-built [`OffMeshAdjacencyIndex`] to
+/// eliminate per-query `HashMap` allocations.
+#[must_use]
+pub fn find_path_allowing_partial_with_index(
+    nav: &EgwNavMesh,
+    offmesh_index: &OffMeshAdjacencyIndex,
+    start: Vec3,
+    goal: Vec3,
+    filter: &PathFilter,
+    dynamic: &DynamicNavState,
+) -> Option<NavPath> {
+    find_path_with_options(nav, Some(offmesh_index), start, goal, filter, dynamic, true)
+}
+
+/// Locate the closest polygon on `nav` satisfying `filter` and `dynamic` within `max_dist`.
+#[must_use]
+pub fn find_nearest_passable_poly(
+    nav: &EgwNavMesh,
+    pos: Vec3,
+    max_dist: f32,
+    filter: &PathFilter,
+    dynamic: &DynamicNavState,
+) -> Option<(NavPolyRef, Vec3, f32)> {
+    if !pos.is_finite()
+        || !max_dist.is_finite()
+        || max_dist < 0.0
+        || !filter.min_clearance.is_finite()
+    {
+        return None;
+    }
+
+    let mut best_dist_sq = max_dist * max_dist;
+    let mut best: Option<(NavPolyRef, Vec3, f32)> = None;
+
+    for (tile_idx, tile) in nav.tiles.iter().enumerate() {
+        if tile.polys.is_empty() {
+            continue;
+        }
+        if aabb_distance_squared(pos, tile.mins, tile.maxs) > best_dist_sq {
+            continue;
+        }
+        let Ok(tile_u16) = u16::try_from(tile_idx) else {
+            break;
+        };
+        for (poly_idx, poly) in tile.polys.iter().enumerate() {
+            let Ok(poly_u16) = u16::try_from(poly_idx) else {
+                break;
+            };
+            let poly_ref = NavPolyRef::new(tile_u16, poly_u16);
+            if !filter.allows_poly(poly, poly_ref, dynamic) {
+                continue;
+            }
+            if aabb_distance_squared(pos, poly.mins, poly.maxs) > best_dist_sq {
+                continue;
+            }
+            let closest = closest_point_on_poly(tile, poly, pos);
+            if !closest.is_finite() {
+                continue;
+            }
+            let dist_sq = pos.distance_squared(closest);
+            if dist_sq <= best_dist_sq && (best.is_none() || dist_sq < best_dist_sq) {
+                best_dist_sq = dist_sq;
+                best = Some((poly_ref, closest, dist_sq.sqrt()));
+            }
+        }
+    }
+
+    best
+}
+
+/// Snap a path goal to the nearest polygon on `nav` within `max_dist`, returning `None` if the
+/// closest polygon is impassable under `filter` (so goals inside narrow alleys, roofs, or closed
+/// gates never silently snap backward onto an adjacent passable polygon).
+fn find_nearest_goal_poly(
+    nav: &EgwNavMesh,
+    pos: Vec3,
+    max_dist: f32,
+    filter: &PathFilter,
+    dynamic: &DynamicNavState,
+) -> Option<(NavPolyRef, Vec3, f32)> {
+    if !pos.is_finite()
+        || !max_dist.is_finite()
+        || max_dist < 0.0
+        || !filter.min_clearance.is_finite()
+    {
+        return None;
+    }
+
+    const TIE_EPS_SQ: f32 = 1e-4;
+    let max_dist_sq = max_dist * max_dist;
+    let mut best_dist_sq = max_dist_sq;
+    let mut best: Option<(NavPolyRef, Vec3, bool)> = None;
+
+    for (tile_idx, tile) in nav.tiles.iter().enumerate() {
+        if tile.polys.is_empty() {
+            continue;
+        }
+        if aabb_distance_squared(pos, tile.mins, tile.maxs) > best_dist_sq + TIE_EPS_SQ {
+            continue;
+        }
+        let Ok(tile_u16) = u16::try_from(tile_idx) else {
+            break;
+        };
+        for (poly_idx, poly) in tile.polys.iter().enumerate() {
+            let Ok(poly_u16) = u16::try_from(poly_idx) else {
+                break;
+            };
+            if aabb_distance_squared(pos, poly.mins, poly.maxs) > best_dist_sq + TIE_EPS_SQ {
+                continue;
+            }
+            let closest = closest_point_on_poly(tile, poly, pos);
+            if !closest.is_finite() {
+                continue;
+            }
+            let dist_sq = pos.distance_squared(closest);
+            if dist_sq > max_dist_sq {
+                continue;
+            }
+            let poly_ref = NavPolyRef::new(tile_u16, poly_u16);
+            let passable = filter.allows_poly(poly, poly_ref, dynamic);
+            let closer = dist_sq + TIE_EPS_SQ < best_dist_sq;
+            let tied = (dist_sq - best_dist_sq).abs() <= TIE_EPS_SQ;
+            let better = best.is_none_or(|(_, _, bp)| closer || (tied && passable && !bp));
+            if better {
+                best_dist_sq = dist_sq;
+                best = Some((poly_ref, closest, passable));
+            }
+        }
+    }
+
+    best.and_then(|(poly_ref, closest, passable)| {
+        passable.then_some((poly_ref, closest, best_dist_sq.sqrt()))
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OpenNode {
+    f_score: f32,
+    poly: NavPolyRef,
+}
+
+impl PartialEq for OpenNode {
+    fn eq(&self, other: &Self) -> bool {
+        self.f_score.to_bits() == other.f_score.to_bits() && self.poly == other.poly
+    }
+}
+
+impl Eq for OpenNode {}
+
+impl PartialOrd for OpenNode {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OpenNode {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.f_score
+            .total_cmp(&other.f_score)
+            .then_with(|| self.poly.cmp(&other.poly))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ParentEntry {
+    parent: NavPolyRef,
+    via: StepTransition,
+}
+
+fn find_path_with_options(
+    nav: &EgwNavMesh,
+    preindexed_offmesh: Option<&OffMeshAdjacencyIndex>,
+    start: Vec3,
+    goal: Vec3,
+    filter: &PathFilter,
+    dynamic: &DynamicNavState,
+    allow_partial: bool,
+) -> Option<NavPath> {
+    if !start.is_finite()
+        || !goal.is_finite()
+        || !filter.min_clearance.is_finite()
+        || !filter.max_snap_distance.is_finite()
+        || filter.max_snap_distance < 0.0
+        || filter.max_expansions == 0
+        || nav.tiles.is_empty()
+    {
+        return None;
+    }
+
+    let (start_ref, start_pos, _) =
+        find_nearest_passable_poly(nav, start, filter.max_snap_distance, filter, dynamic)?;
+    let goal_hit = find_nearest_goal_poly(nav, goal, filter.max_snap_distance, filter, dynamic);
+    let (goal_ref, goal_pos) = match goal_hit {
+        Some((gref, gpos, _)) => (Some(gref), gpos),
+        None if allow_partial => (None, goal),
+        None => return None,
+    };
+
+    let (_, start_poly) = nav.get_poly(start_ref)?;
+    if goal_ref == Some(start_ref) {
+        let mut waypoints = Vec::with_capacity(2);
+        waypoints.push(NavWaypoint {
+            pos: start_pos,
+            area_flags: start_poly.area_flags,
+            poly: Some(start_ref),
+            offmesh_link: None,
+            is_offmesh_exit: false,
+        });
+        if start_pos.distance_squared(goal_pos) > 1.0 {
+            waypoints.push(NavWaypoint {
+                pos: goal_pos,
+                area_flags: start_poly.area_flags,
+                poly: Some(start_ref),
+                offmesh_link: None,
+                is_offmesh_exit: false,
+            });
+        }
+        return Some(NavPath {
+            waypoints,
+            corridor: vec![start_ref],
+            total_cost: start_pos.distance(goal_pos)
+                * filter.costs.multiplier(start_poly.area_flags),
+            partial: false,
+            expansions: 1,
+            nav_generation: dynamic.generation(),
+        });
+    }
+
+    let owned_offmesh = if preindexed_offmesh.is_none() && !nav.offmesh_links.is_empty() {
+        Some(OffMeshAdjacencyIndex::build(nav))
+    } else {
+        None
+    };
+    let offmesh_index = preindexed_offmesh.or(owned_offmesh.as_ref());
+
+    let h_scale = filter.costs.min_admissible_scale();
+    let mut open: BinaryHeap<Reverse<OpenNode>> = BinaryHeap::new();
+    let mut g_scores: HashMap<NavPolyRef, f32> = HashMap::new();
+    let mut came_from: HashMap<NavPolyRef, ParentEntry> = HashMap::new();
+
+    let start_h = start_pos.distance(goal_pos) * h_scale;
+    g_scores.insert(start_ref, 0.0);
+    open.push(Reverse(OpenNode {
+        f_score: start_h,
+        poly: start_ref,
+    }));
+
+    let mut best_partial = start_ref;
+    let mut best_partial_h = start_h;
+    let mut expansions = 0usize;
+    let mut reached_goal = false;
+
+    while let Some(Reverse(current)) = open.pop() {
+        let cur_g = match g_scores.get(&current.poly) {
+            Some(&g) => g,
+            None => continue,
+        };
+        if current.f_score > cur_g + start_h + 1e7 {
+            continue;
+        }
+
+        if goal_ref == Some(current.poly) {
+            reached_goal = true;
+            break;
+        }
+
+        if expansions >= filter.max_expansions {
+            break;
+        }
+        expansions += 1;
+
+        let Some((_, cur_poly)) = nav.get_poly(current.poly) else {
+            continue;
+        };
+        let cur_pos = if current.poly == start_ref {
+            start_pos
+        } else {
+            cur_poly.center
+        };
+
+        // Expand intra-tile and cross-tile portal links.
+        for link in nav.poly_links(current.poly) {
+            let Some((_, next_poly)) = nav.get_poly(link.target) else {
+                continue;
+            };
+            if !filter.allows_poly(next_poly, link.target, dynamic) {
+                continue;
+            }
+            if !link.portal_left.is_finite() || !link.portal_right.is_finite() {
+                continue;
+            }
+            let next_pos = if goal_ref == Some(link.target) {
+                goal_pos
+            } else {
+                next_poly.center
+            };
+            let step_dist = cur_pos.distance(next_pos);
+            let step_cost = step_dist * filter.costs.multiplier(next_poly.area_flags);
+            let tentative_g = cur_g + step_cost;
+
+            if g_scores
+                .get(&link.target)
+                .is_none_or(|&prev_g| tentative_g + 1e-4 < prev_g)
+            {
+                let h = next_pos.distance(goal_pos) * h_scale;
+                if h < best_partial_h {
+                    best_partial_h = h;
+                    best_partial = link.target;
+                }
+                g_scores.insert(link.target, tentative_g);
+                let (portal_left, portal_right) = orient_portal_for_travel(
+                    cur_poly.center,
+                    next_poly.center,
+                    link.portal_left,
+                    link.portal_right,
+                );
+                came_from.insert(
+                    link.target,
+                    ParentEntry {
+                        parent: current.poly,
+                        via: StepTransition::Portal {
+                            left: portal_left,
+                            right: portal_right,
+                        },
+                    },
+                );
+                open.push(Reverse(OpenNode {
+                    f_score: tentative_g + h,
+                    poly: link.target,
+                }));
+            }
+        }
+
+        // Expand off-mesh traversal links (ladders, drops, jump pads, doors).
+        if let Some(edges) = offmesh_index.and_then(|idx| idx.edges_from(current.poly)) {
+            for &edge in edges {
+                let Some(link) = nav.offmesh_links.get(edge.link_idx) else {
+                    continue;
+                };
+                if !filter.allows_offmesh(link, edge.link_idx, dynamic) {
+                    continue;
+                }
+                let Some((_, next_poly)) = nav.get_poly(edge.target) else {
+                    continue;
+                };
+                if !filter.allows_poly(next_poly, edge.target, dynamic) {
+                    continue;
+                }
+                let next_pos = if goal_ref == Some(edge.target) {
+                    goal_pos
+                } else {
+                    next_poly.center
+                };
+                let entry_dist = cur_pos.distance(edge.entry);
+                let link_dist = edge.entry.distance(edge.exit);
+                let exit_dist = edge.exit.distance(next_pos);
+                let step_cost = entry_dist * filter.costs.multiplier(cur_poly.area_flags)
+                    + link_dist * filter.costs.multiplier(edge.area_flags)
+                    + exit_dist * filter.costs.multiplier(next_poly.area_flags);
+                let tentative_g = cur_g + step_cost;
+
+                if g_scores
+                    .get(&edge.target)
+                    .is_none_or(|&prev_g| tentative_g + 1e-4 < prev_g)
+                {
+                    let h = next_pos.distance(goal_pos) * h_scale;
+                    if h < best_partial_h {
+                        best_partial_h = h;
+                        best_partial = edge.target;
+                    }
+                    g_scores.insert(edge.target, tentative_g);
+                    came_from.insert(
+                        edge.target,
+                        ParentEntry {
+                            parent: current.poly,
+                            via: StepTransition::OffMesh {
+                                link_idx: edge.link_idx,
+                                entry: edge.entry,
+                                exit: edge.exit,
+                                area_flags: edge.area_flags,
+                            },
+                        },
+                    );
+                    open.push(Reverse(OpenNode {
+                        f_score: tentative_g + h,
+                        poly: edge.target,
+                    }));
+                }
+            }
+        }
+    }
+
+    if !reached_goal && !allow_partial {
+        return None;
+    }
+
+    let end_ref = if reached_goal {
+        goal_ref?
+    } else {
+        best_partial
+    };
+    let end_pos = if reached_goal {
+        goal_pos
+    } else {
+        nav.get_poly(end_ref)?.1.center
+    };
+    let total_cost = g_scores.get(&end_ref).copied().unwrap_or(0.0);
+
+    // Reconstruct corridor steps in start -> end order.
+    let mut steps_rev: Vec<CorridorStep> = Vec::new();
+    let mut cur = end_ref;
+    let mut guard = 0usize;
+    let max_steps = g_scores.len().saturating_add(1);
+    loop {
+        let area_flags = nav
+            .get_poly(cur)
+            .map_or(NAV_AREA_WALKABLE, |(_, p)| p.area_flags);
+        if let Some(&entry) = came_from.get(&cur) {
+            steps_rev.push(CorridorStep {
+                poly: cur,
+                area_flags,
+                via: entry.via,
+            });
+            cur = entry.parent;
+        } else {
+            steps_rev.push(CorridorStep {
+                poly: cur,
+                area_flags,
+                via: StepTransition::Start,
+            });
+            break;
+        }
+        guard += 1;
+        if guard > max_steps {
+            return None;
+        }
+    }
+    steps_rev.reverse();
+
+    let corridor: Vec<NavPolyRef> = steps_rev.iter().map(|s| s.poly).collect();
+    let waypoints = smooth_corridor_with_funnel(&steps_rev, start_pos, end_pos);
+
+    Some(NavPath {
+        waypoints,
+        corridor,
+        total_cost,
+        partial: !reached_goal,
+        expansions,
+        nav_generation: dynamic.generation(),
+    })
+}
+
+#[inline]
+fn aabb_distance_squared(p: Vec3, mins: Vec3, maxs: Vec3) -> f32 {
+    let clamped = p.clamp(mins, maxs);
+    p.distance_squared(clamped)
+}
+
+fn closest_point_on_poly(tile: &NavTile, poly: &NavPoly, point: Vec3) -> Vec3 {
+    if poly.verts.len() < 3 {
+        return poly.center;
+    }
+
+    let mut inside_xy = true;
+    for i in 0..poly.verts.len() {
+        let Some(&ia) = poly.verts.get(i) else {
+            return poly.center;
+        };
+        let Some(&ib) = poly.verts.get((i + 1) % poly.verts.len()) else {
+            return poly.center;
+        };
+        let (Some(&a), Some(&b)) = (
+            tile.verts.get(usize::from(ia)),
+            tile.verts.get(usize::from(ib)),
+        ) else {
+            return poly.center;
+        };
+        let edge_x = b.x - a.x;
+        let edge_y = b.y - a.y;
+        let rel_x = point.x - a.x;
+        let rel_y = point.y - a.y;
+        if edge_x * rel_y - edge_y * rel_x < -1e-4 {
+            inside_xy = false;
+            break;
+        }
+    }
+
+    if inside_xy && poly.normal.z.abs() > 1e-4 {
+        let dz = (poly.normal.x * (poly.center.x - point.x)
+            + poly.normal.y * (poly.center.y - point.y))
+            / poly.normal.z;
+        let z = (poly.center.z + dz).clamp(poly.mins.z, poly.maxs.z);
+        return Vec3::new(point.x, point.y, z);
+    }
+
+    let mut best = poly.center;
+    let mut best_d2 = f32::INFINITY;
+    for i in 0..poly.verts.len() {
+        let Some(&ia) = poly.verts.get(i) else {
+            continue;
+        };
+        let Some(&ib) = poly.verts.get((i + 1) % poly.verts.len()) else {
+            continue;
+        };
+        let (Some(&a), Some(&b)) = (
+            tile.verts.get(usize::from(ia)),
+            tile.verts.get(usize::from(ib)),
+        ) else {
+            continue;
+        };
+        let ab = b - a;
+        let ab_len_sq = ab.length_squared();
+        let t = if ab_len_sq > 1e-6 {
+            (point - a).dot(ab) / ab_len_sq
+        } else {
+            0.0
+        };
+        let candidate = a + ab * t.clamp(0.0, 1.0);
+        let d2 = point.distance_squared(candidate);
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best = candidate;
+        }
+    }
+    best
+}

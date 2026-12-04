@@ -4,71 +4,11 @@ use std::collections::HashMap;
 
 use super::*;
 use crate::error::ModelError;
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Tok<'a> {
-    pub(super) text: &'a str,
-    pub(super) newline_before: bool,
-    line: usize,
-}
+use crate::types::{ComToken as Tok, tokenize_com};
 
 /// `COM_ParseExt` tokenizer: whitespace separated, `//` / `/* */` comments, quoted strings.
 pub(super) fn tokenize(text: &str) -> Vec<Tok<'_>> {
-    let b = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    let mut line = 1;
-    let mut newline = true;
-    while i < b.len() {
-        let c = b[i];
-        if c == b'\n' {
-            line += 1;
-            newline = true;
-            i += 1;
-        } else if c <= b' ' {
-            i += 1;
-        } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
-            while i < b.len() && b[i] != b'\n' {
-                i += 1;
-            }
-        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
-            i += 2;
-            while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
-                if b[i] == b'\n' {
-                    line += 1;
-                }
-                i += 1;
-            }
-            i = (i + 2).min(b.len());
-        } else {
-            let start;
-            let end;
-            if c == b'"' {
-                start = i + 1;
-                i += 1;
-                while i < b.len() && b[i] != b'"' && b[i] != b'\n' {
-                    i += 1;
-                }
-                end = i;
-                if i < b.len() && b[i] == b'"' {
-                    i += 1;
-                }
-            } else {
-                start = i;
-                while i < b.len() && b[i] > b' ' {
-                    i += 1;
-                }
-                end = i;
-            }
-            out.push(Tok {
-                text: &text[start..end],
-                newline_before: newline,
-                line,
-            });
-            newline = false;
-        }
-    }
-    out
+    tokenize_com(text, false)
 }
 
 /// Token cursor with `COM_ParseExt(allowLineBreaks)`, `COM_RestoreParseSession` and

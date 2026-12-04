@@ -1,7 +1,12 @@
 //! `cg_autoswitch` weapon pickup switching (`CG_ItemPickup` / `CG_WeaponPickupAutoSwitch`).
 
-use super::*;
+use etgold_physics::weapon::{WEAPON_TYPE_RIFLE, WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPED};
+use etgold_physics::weapon_has_type;
+
 use crate::bg_public::{WEAPON_FIRING, WEAPON_RELOADING};
+use crate::events::EntityEvent;
+use crate::items::{ItemDef, ItemType};
+use crate::weapons::{WeaponId, WeaponSelectContext, WeaponSelection, weapon_bank_index};
 
 /// Evaluates `CG_ItemPickup` (`cg_event.c`): handles unconditional `selectedWeaponDropped`
 /// replacement even when `cg_autoswitch == 0`, then `cg_autoswitch` (`1` = Always, `2` = If new,

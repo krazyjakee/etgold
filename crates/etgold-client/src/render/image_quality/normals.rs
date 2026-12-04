@@ -1,13 +1,16 @@
-//! Tangent-space normal-map mip renormalization and Toksvig roughness folding into ORM maps (#18).
+//! Tangent-space normal-map mip renormalization and Toksvig roughness folding into ORM maps.
 
 use bevy::asset::RenderAssetUsages;
+use bevy::image::Image;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
+use super::mips::{
+    downsample_half_box, fallback_1x1_image, halve_to_max_texture_dim, mip_chain_total_bytes_bpp,
+};
 use super::*;
 
 /// Per-mip average unnormalized normal vector lengths (`|avg_n| ∈ [0, 1]`, quantized to `u8`)
-/// recorded during tangent-space normal mip generation for Toksvig roughness-variance folding
-/// (#18).
+/// recorded during tangent-space normal mip generation for Toksvig roughness-variance folding.
 #[derive(Debug, Clone, Default)]
 pub struct NormalMipLengths {
     /// Width of mip level 0.
@@ -45,7 +48,7 @@ impl NormalMipLengths {
 
 /// Converts a mip texel's average tangent-space normal vector length `|avg_n| ∈ (0, 1]` into
 /// Toksvig GGX roughness variance (`0.0` when normals are parallel, monotonically increasing as
-/// sub-pixel normal variance grows, #18).
+/// sub-pixel normal variance grows).
 #[must_use]
 pub fn toksvig_roughness_variance(avg_normal_length: f32) -> f32 {
     if !avg_normal_length.is_finite() || avg_normal_length >= 0.9999 {
@@ -56,7 +59,7 @@ pub fn toksvig_roughness_variance(avg_normal_length: f32) -> f32 {
 }
 
 /// Folds Toksvig normal variance from `avg_normal_length` into perceptual roughness
-/// (`r_mip = sqrt(r^2 + variance)`, #18).
+/// (`r_mip = sqrt(r^2 + variance)`).
 #[must_use]
 pub fn apply_toksvig_roughness(base_roughness: f32, avg_normal_length: f32) -> f32 {
     let r = if base_roughness.is_finite() {
@@ -83,7 +86,7 @@ fn unpack_tangent_normal(r: u8, g: u8, b: u8) -> [f32; 3] {
 
 /// Builds a linear `Rgba8Unorm` tangent-space normal map [`Image`] whose mip levels are generated
 /// by averaging unnormalized normal vectors, renormalizing each mip texel, and returning per-mip
-/// average vector lengths [`NormalMipLengths`] for Toksvig specular anti-aliasing (#18).
+/// average vector lengths [`NormalMipLengths`] for Toksvig specular anti-aliasing.
 #[must_use]
 pub fn build_normal_texture_image_from_raw(
     width: u32,
@@ -243,7 +246,7 @@ fn downsample_normal_vectors(
 /// Builds a linear `Rgba8Unorm` glTF ORM (`R = AO`, `G = roughness`, `B = metallic`, `A = 255`)
 /// [`Image`], folding Toksvig normal variance from `normal_lengths` into each mip level's `G`
 /// (roughness) channel (`r_mip = sqrt(r^2 + variance)`) so distant surfaces stay free of specular
-/// shimmer (#18).
+/// shimmer.
 #[must_use]
 pub fn build_orm_texture_image_from_raw(
     width: u32,

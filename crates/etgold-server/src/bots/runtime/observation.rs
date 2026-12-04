@@ -1,0 +1,359 @@
+use etgold_bsp::EgwNavMesh;
+use etgold_net::{PlayerState, PlayerVehicleSeat, UserCmd, short2angle};
+use etgold_physics::bg_classes::{
+    WP_AKIMBO_COLT, WP_AKIMBO_LUGER, WP_BAZOOKA, WP_CARBINE, WP_COLT, WP_FG42, WP_FG42_SCOPE,
+    WP_FLAMETHROWER, WP_GARAND, WP_GARAND_SCOPE, WP_GPG40, WP_GRENADE_LAUNCHER,
+    WP_GRENADE_PINEAPPLE, WP_K43, WP_K43_SCOPE, WP_KAR98, WP_KNIFE, WP_KNIFE_KABAR, WP_LUGER,
+    WP_M7, WP_MOBILE_BROWNING, WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42, WP_MOBILE_MG42_SET,
+    WP_MORTAR, WP_MORTAR_SET, WP_MORTAR2, WP_MORTAR2_SET, WP_MP34, WP_MP40, WP_PANZERFAUST,
+    WP_SILENCED_COLT, WP_SILENCER, WP_SMOKE_MARKER, WP_STEN, WP_THOMPSON,
+};
+use etgold_physics::weapon::{WP_BINOCULARS, WP_DYNAMITE, WP_SATCHEL};
+use etgold_physics::{
+    CollisionWorld, ENTITYNUM_NONE, EntityFlags, HOLDBREATHTIME, MASK_WATER, MAX_SPRINT_TIME,
+    PERS_TEAM, PW_ADRENALINE, PmFlags, PmType, STAT_AIRLEFT, STAT_HEALTH, STAT_PLAYER_CLASS,
+    STAT_SPRINTTIME, WeaponState, owns_weapon, weapon_entry,
+};
+use glam::Vec3;
+
+use crate::bots::classic_modes::ArmedDynamite;
+use crate::bots::combat::OwnedWeaponAmmo;
+use crate::bots::lifecycle::BotClass;
+use crate::bots::path::BotTeam;
+use crate::bots::perception::{BotPosture, SmokeCloud, WorldHazard};
+use crate::bots::squad::WorldPickup;
+use crate::bots::vehicles::BotVehicleSnapshot;
+
+/// `PW_INVULNERABLE` index in `PlayerState::powerups[]`.
+const PW_INVULNERABLE: usize = 1;
+
+/// Weapons checked when building a bot's [`OwnedWeaponAmmo`] inventory.
+const COMBAT_WEAPON_IDS: &[i32] = &[
+    WP_MP40,
+    WP_THOMPSON,
+    WP_STEN,
+    WP_MP34,
+    WP_FG42,
+    WP_FG42_SCOPE,
+    WP_KAR98,
+    WP_CARBINE,
+    WP_GARAND,
+    WP_GARAND_SCOPE,
+    WP_K43,
+    WP_K43_SCOPE,
+    WP_PANZERFAUST,
+    WP_BAZOOKA,
+    WP_FLAMETHROWER,
+    WP_MOBILE_MG42,
+    WP_MOBILE_MG42_SET,
+    WP_MOBILE_BROWNING,
+    WP_MOBILE_BROWNING_SET,
+    WP_MORTAR,
+    WP_MORTAR_SET,
+    WP_MORTAR2,
+    WP_MORTAR2_SET,
+    WP_GPG40,
+    WP_M7,
+    WP_GRENADE_LAUNCHER,
+    WP_GRENADE_PINEAPPLE,
+    WP_AKIMBO_LUGER,
+    WP_AKIMBO_COLT,
+    WP_LUGER,
+    WP_COLT,
+    WP_SILENCER,
+    WP_SILENCED_COLT,
+    WP_KNIFE,
+    WP_KNIFE_KABAR,
+];
+
+/// Quota fill strategy controlled by `bot_fill_mode`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum BotFillMode {
+    /// Automatic backfill disabled (manual `addbot` still works while `bot_enable 1`).
+    Off,
+    /// Maintain at least `bot_minplayers` total players across Axis + Allies (default).
+    #[default]
+    MinPlayers,
+    /// Maintain a fixed count of `bot_minplayers` bots regardless of human count (capped by
+    /// `bot_maxbots` and `sv_maxclients`).
+    Fixed,
+}
+
+impl BotFillMode {
+    /// Parse `bot_fill_mode` string values (`"minplayers"`, `"fixed"`, `"off"`, `"0"`, `"1"`).
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "none" | "manual" => Self::Off,
+            "fixed" | "2" => Self::Fixed,
+            _ => Self::MinPlayers,
+        }
+    }
+
+    /// Canonical string value for `bot_fill_mode`.
+    #[inline]
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::MinPlayers => "minplayers",
+            Self::Fixed => "fixed",
+        }
+    }
+}
+
+/// Lightweight per-client snapshot built once per server tick and shared across all bots.
+#[derive(Debug, Clone)]
+pub struct BotPlayerObservation {
+    pub slot_idx: usize,
+    pub is_bot: bool,
+    pub team: BotTeam,
+    pub class: BotClass,
+    pub origin: Vec3,
+    pub velocity: Vec3,
+    pub view_angles: Vec3,
+    pub delta_angles: Vec3,
+    pub health: i32,
+    pub max_health: i32,
+    pub alive: bool,
+    pub wounded: bool,
+    pub limbo: bool,
+    pub posture: BotPosture,
+    pub zoomed: bool,
+    pub on_ladder: bool,
+    pub reloading: bool,
+    pub deployed_heavy: bool,
+    pub invulnerable: bool,
+    pub disguised_covert: bool,
+    pub weapon: u8,
+    pub weapon_heat_frac: f32,
+    pub sprint_time_ms: i32,
+    pub air_left_ms: i32,
+    pub water_level: i32,
+    pub ammo_in_clip: i32,
+    pub ammo_reserve: i32,
+    pub ammo_fraction: f32,
+    pub adrenaline_active: bool,
+    pub seat: Option<PlayerVehicleSeat>,
+    pub ps: PlayerState,
+}
+
+impl BotPlayerObservation {
+    /// Derive a [`BotPlayerObservation`] from a live [`PlayerState`] and server slot metadata.
+    #[must_use]
+    pub fn from_player_state(
+        slot_idx: usize,
+        is_bot: bool,
+        ps: PlayerState,
+        seat: Option<PlayerVehicleSeat>,
+        world: &dyn CollisionWorld,
+    ) -> Self {
+        let pm_flags = PmFlags::from_bits_truncate(ps.pm_flags as u32);
+        let e_flags = EntityFlags::from_bits_truncate(ps.e_flags as u32);
+        let team = BotTeam::from_et_team(i32::from(ps.persistant[PERS_TEAM]));
+        let class = BotClass::from_et_class(i32::from(ps.stats[STAT_PLAYER_CLASS]));
+        let health = i32::from(ps.stats[STAT_HEALTH]);
+        let max_health = match class {
+            BotClass::Medic => 125,
+            _ => 100,
+        };
+        let limbo = pm_flags.contains(PmFlags::LIMBO);
+        let dead = ps.pm_type == PmType::Dead as i32 || health <= 0;
+        let alive = !dead && !limbo && ps.pm_type == PmType::Normal as i32;
+        let wounded = dead && !limbo && ps.pm_type == PmType::Dead as i32;
+        let posture = if e_flags.contains(EntityFlags::PRONE)
+            || e_flags.contains(EntityFlags::PRONE_MOVING)
+        {
+            BotPosture::Prone
+        } else if pm_flags.contains(PmFlags::DUCKED) {
+            BotPosture::Crouched
+        } else {
+            BotPosture::Standing
+        };
+        let weapon = ps.weapon.clamp(0, 255) as u8;
+        let wd = weapon_entry(ps.weapon);
+        let clip_slot = usize::try_from(wd.clip_index)
+            .ok()
+            .filter(|&i| i < ps.ammoclip.len())
+            .unwrap_or(0);
+        let ammo_slot = usize::try_from(wd.ammo_index)
+            .ok()
+            .filter(|&i| i < ps.ammo.len())
+            .unwrap_or(0);
+        let ammo_in_clip = i32::from(ps.ammoclip[clip_slot]);
+        let ammo_reserve = i32::from(ps.ammo[ammo_slot]);
+        let max_ammo = wd.max_ammo.max(wd.max_clip).max(1);
+        let ammo_fraction =
+            ((ammo_in_clip + ammo_reserve).max(0) as f32 / max_ammo as f32).clamp(0.0, 1.0);
+        let delta_angles = Vec3::new(
+            short2angle(ps.delta_angles[0] as i16),
+            short2angle(ps.delta_angles[1] as i16),
+            short2angle(ps.delta_angles[2] as i16),
+        );
+        let sprint_raw = i32::from(ps.stats[STAT_SPRINTTIME]);
+        let sprint_time_ms = if sprint_raw <= 0 && alive {
+            MAX_SPRINT_TIME
+        } else {
+            sprint_raw.clamp(0, MAX_SPRINT_TIME)
+        };
+        let air_raw = i32::from(ps.stats[STAT_AIRLEFT]);
+        let air_left_ms = if air_raw <= 0 {
+            HOLDBREATHTIME
+        } else {
+            air_raw.clamp(0, HOLDBREATHTIME)
+        };
+        let water_level = sample_water_level(world, ps.origin, posture);
+        let deployed_heavy = matches!(
+            ps.weapon,
+            WP_MOBILE_MG42_SET | WP_MOBILE_BROWNING_SET | WP_MORTAR_SET | WP_MORTAR2_SET
+        ) || e_flags.contains(EntityFlags::MG42_ACTIVE);
+        let zoomed = e_flags.contains(EntityFlags::ZOOMING)
+            || matches!(
+                ps.weapon,
+                WP_GARAND_SCOPE | WP_K43_SCOPE | WP_FG42_SCOPE | WP_BINOCULARS
+            );
+        let reloading = ps.weaponstate == WeaponState::Reloading as i32
+            || ps.weaponstate == WeaponState::DroppingToReload as i32
+            || ps.weaponstate == WeaponState::RaisingToReload as i32;
+        let invulnerable = ps.powerups.get(PW_INVULNERABLE).copied().unwrap_or(0) > 0;
+        let adrenaline_active = ps.powerups.get(PW_ADRENALINE).copied().unwrap_or(0) > 0;
+        // `PW_OPS_DISGUISED` is powerup index 7 in W:ET.
+        let disguised_covert =
+            class == BotClass::CovertOps && ps.powerups.get(7).copied().unwrap_or(0) > 0;
+
+        Self {
+            slot_idx,
+            is_bot,
+            team,
+            class,
+            origin: ps.origin,
+            velocity: ps.velocity,
+            view_angles: ps.viewangles,
+            delta_angles,
+            health,
+            max_health,
+            alive,
+            wounded,
+            limbo,
+            posture,
+            zoomed,
+            on_ladder: pm_flags.contains(PmFlags::LADDER),
+            reloading,
+            deployed_heavy,
+            invulnerable,
+            disguised_covert,
+            weapon,
+            weapon_heat_frac: (ps.cur_weap_heat as f32 / 255.0).clamp(0.0, 1.0),
+            sprint_time_ms,
+            air_left_ms,
+            water_level,
+            ammo_in_clip,
+            ammo_reserve,
+            ammo_fraction,
+            adrenaline_active,
+            seat,
+            ps,
+        }
+    }
+
+    pub(super) fn owned_weapons_ammo(&self) -> Vec<OwnedWeaponAmmo> {
+        let mut out = Vec::with_capacity(8);
+        for &wid in COMBAT_WEAPON_IDS {
+            if owns_weapon(self.ps.weapons, wid) {
+                let wd = weapon_entry(wid);
+                let clip_idx = usize::try_from(wd.clip_index)
+                    .ok()
+                    .filter(|&i| i < self.ps.ammoclip.len())
+                    .unwrap_or(0);
+                let ammo_idx = usize::try_from(wd.ammo_index)
+                    .ok()
+                    .filter(|&i| i < self.ps.ammo.len())
+                    .unwrap_or(0);
+                out.push(OwnedWeaponAmmo {
+                    weapon_id: wid as u8,
+                    clip: i32::from(self.ps.ammoclip[clip_idx]),
+                    reserve: i32::from(self.ps.ammo[ammo_idx]),
+                });
+            }
+        }
+        out
+    }
+
+    pub(super) fn owned_weapon_ids(&self) -> Vec<i32> {
+        let mut out = Vec::with_capacity(12);
+        for &wid in COMBAT_WEAPON_IDS {
+            if owns_weapon(self.ps.weapons, wid) {
+                out.push(wid);
+            }
+        }
+        for wid in [WP_DYNAMITE, WP_SATCHEL, WP_SMOKE_MARKER, WP_BINOCULARS] {
+            if owns_weapon(self.ps.weapons, wid) {
+                out.push(wid);
+            }
+        }
+        out
+    }
+
+    pub(super) fn has_weapon(&self, weapon: i32) -> bool {
+        owns_weapon(self.ps.weapons, weapon)
+    }
+}
+
+/// Shared world observations passed into [`super::BotRuntime::step_tick`].
+pub struct BotWorldContext<'a> {
+    pub tick: u64,
+    pub level_time_ms: i32,
+    pub dt_ms: u32,
+    pub sv_fps: u32,
+    pub human_count: usize,
+    pub friendly_fire: bool,
+    pub world: &'a dyn CollisionWorld,
+    pub navmesh: Option<&'a EgwNavMesh>,
+    pub players: &'a [BotPlayerObservation],
+    pub vehicles: &'a [BotVehicleSnapshot],
+    pub smoke_clouds: &'a [SmokeCloud],
+    pub hazards: &'a [WorldHazard],
+    pub pickups: &'a [WorldPickup],
+    pub armed_dynamite: &'a [ArmedDynamite],
+    pub team_landmines: (usize, usize),
+    /// `.egw` map objectives engineers can build or destroy (S2).
+    pub map_objectives: &'a [crate::objectives::BotMapObjective],
+}
+
+/// Per-bot action emitted by [`super::BotRuntime::step_tick`] for [`crate::DedicatedServer`] to
+/// apply.
+#[derive(Debug, Clone)]
+pub struct BotStepAction {
+    pub slot_idx: usize,
+    pub cmd: UserCmd,
+    pub client_commands: Vec<String>,
+}
+
+/// Output batch returned by [`super::BotRuntime::step_tick`].
+#[derive(Debug, Clone, Default)]
+pub struct BotTickBatch {
+    pub hibernating: bool,
+    pub actions: Vec<BotStepAction>,
+    pub fireteams_changed: bool,
+}
+
+fn sample_water_level(world: &dyn CollisionWorld, origin: Vec3, posture: BotPosture) -> i32 {
+    if !origin.is_finite() {
+        return 0;
+    }
+    let feet = world
+        .point_contents_world_and_entities(origin + Vec3::new(0.0, 0.0, -20.0), ENTITYNUM_NONE);
+    if (feet & MASK_WATER) == 0 {
+        return 0;
+    }
+    let waist =
+        world.point_contents_world_and_entities(origin + Vec3::new(0.0, 0.0, 4.0), ENTITYNUM_NONE);
+    if (waist & MASK_WATER) == 0 {
+        return 1;
+    }
+    let eye = world.point_contents_world_and_entities(
+        origin + Vec3::new(0.0, 0.0, posture.eye_height()),
+        ENTITYNUM_NONE,
+    );
+    if (eye & MASK_WATER) == 0 { 2 } else { 3 }
+}

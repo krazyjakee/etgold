@@ -1,5 +1,8 @@
 use bevy::asset::{AssetPlugin, RenderAssetUsages};
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::{
+    Indices, MeshVertexBufferLayouts, PrimitiveTopology, VertexAttributeValues, VertexFormat,
+};
+use bevy::prelude::*;
 use etgold_bsp::{
     BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspDrawVert, BspFace, BspHeader, BspLeaf,
     BspMap, BspModel, BspNode, BspPlane, BspShader, BspVisData, FaceType, LUMP_COUNT, LightGrid,
@@ -7,8 +10,13 @@ use etgold_bsp::{
 };
 use etgold_physics::{CONTENTS_SOLID, CONTENTS_WATER, ClipMap, MASK_WATER};
 
-use super::*;
-use crate::render::presets::VisualPreset;
+use super::eval::*;
+use super::subdivide::*;
+use super::system::*;
+use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::material::Q3_ENHANCED_SHADER_SOURCE;
+use crate::render::presets::{RenderSettings, VisualPreset};
+use crate::render::visual_lab::VisualLabConfig;
 
 fn make_quad(
     size: f32,
@@ -737,4 +745,152 @@ fn smooth_animations_lifts_near_water_throttle_while_preserving_far_and_paused_b
     let (d1, _) = evaluate_water_wave(128.0, 128.0, 100_000.0 + (1.0 / 360.0), 1.0, Vec3::Y);
     assert!(d0.is_finite() && d1.is_finite());
     assert!((d1 - d0).length() > 1e-4, "360 Hz step must remain smooth");
+}
+
+#[test]
+fn water_waves_gpu_shader_composes_and_extracts_damping_attribute() {
+    let composed = water_waves_shader_source(Q3_ENHANCED_SHADER_SOURCE)
+        .expect("water waves vertex shader must splice Q3 material structs");
+    assert!(composed.contains("struct Q3EnhancedUniform {"));
+    assert!(composed.contains("fn q3_water_wave_eval("));
+    assert!(composed.contains("Q3_EXP_WATER_WAVES"));
+    assert!(composed.contains("@location(8) wave_damping: f32"));
+
+    let mut layouts = MeshVertexBufferLayouts::default();
+    let plain = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32; 3]; 3]);
+    let plain_layout = plain.get_mesh_vertex_buffer_layout(&mut layouts);
+    assert!(water_waves_vertex_attribute(&plain_layout).is_none());
+
+    let with_damping = plain.with_inserted_attribute(ATTRIBUTE_WATER_WAVE_DAMPING, vec![0.5; 3]);
+    let damp_layout = with_damping.get_mesh_vertex_buffer_layout(&mut layouts);
+    let attr = water_waves_vertex_attribute(&damp_layout).expect("damping vertex attribute entry");
+    assert_eq!(attr.shader_location, WATER_WAVE_DAMPING_SHADER_LOCATION);
+    assert_eq!(attr.format, VertexFormat::Float32);
+}
+
+#[test]
+fn water_waves_gpu_reference_preserves_edge_damping_bounds_and_cpu_parity() {
+    // Pinned shoreline (`damping == 0.0`) has zero displacement and exact rest normal.
+    let (pin_disp, pin_nrm) = evaluate_water_wave_gpu_reference(128.0, 256.0, 12.5, 0.0, Vec3::Y);
+    assert_eq!(pin_disp, Vec3::ZERO);
+    assert_eq!(pin_nrm, Vec3::Y);
+
+    // Open ocean displacement matches CPU Gerstner math closely and stays within padded bounds.
+    let (cpu_disp, cpu_nrm) = evaluate_water_wave(128.0, -64.0, 1.25, 1.0, Vec3::Y);
+    let (gpu_disp, gpu_nrm) = evaluate_water_wave_gpu_reference(128.0, -64.0, 1.25, 1.0, Vec3::Y);
+    assert!(
+        (cpu_disp - gpu_disp).length() < 0.02,
+        "CPU/GPU displacement parity drifted: cpu={cpu_disp:?}, gpu={gpu_disp:?}"
+    );
+    assert!(
+        cpu_nrm.dot(gpu_nrm) > 0.9999,
+        "CPU/GPU normal parity drifted: cpu={cpu_nrm:?}, gpu={gpu_nrm:?}"
+    );
+    assert!(gpu_disp.abs().max_element() < WATER_WAVES_MAX_OFFSET);
+
+    // Seamless across Bevy's 3600-second `globals.time` clock wrap.
+    let (d_start, n_start) = evaluate_water_wave_gpu_reference(64.0, 96.0, 0.0, 0.8, Vec3::Y);
+    let (d_wrap, n_wrap) = evaluate_water_wave_gpu_reference(64.0, 96.0, 3600.0, 0.8, Vec3::Y);
+    assert!((d_start - d_wrap).length() < 1e-4);
+    assert!(n_start.dot(n_wrap) > 0.99999);
+}
+
+#[test]
+fn gpu_damping_attribute_skips_cpu_mesh_uploads_in_update_system() {
+    use bevy::ecs::message::MessageReader;
+
+    #[derive(Resource, Default)]
+    struct GpuWaterMeshModCount(usize);
+
+    fn count_mods(
+        mut events: MessageReader<AssetEvent<Mesh>>,
+        mut count: ResMut<GpuWaterMeshModCount>,
+    ) {
+        count.0 += events
+            .read()
+            .filter(|e| matches!(e, AssetEvent::Modified { .. }))
+            .count();
+    }
+
+    let mut p = vec![
+        [0.0_f32, 0.0, 0.0],
+        [512.0, 0.0, 0.0],
+        [512.0, 0.0, 512.0],
+        [0.0, 0.0, 512.0],
+    ];
+    let mut n = vec![[0.0_f32, 1.0, 0.0]; 4];
+    let mut uv0 = vec![[0.0_f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let mut uv1 = uv0.clone();
+    let mut c = vec![[1.0_f32; 4]; 4];
+    let mut t = vec![[0.0_f32; 4]; 4];
+    let mut idx = vec![0u32, 2, 1, 0, 3, 2];
+    let mut budget = MAX_ADAPTIVE_WATER_VERTICES;
+    subdivide_horizontal_water_mesh(
+        &mut WaterSubdivGeometry {
+            positions: &mut p,
+            normals: &mut n,
+            uv0s: &mut uv0,
+            uv1s: &mut uv1,
+            colors: &mut c,
+            tangents: &mut t,
+            indices: &mut idx,
+        },
+        1,
+        &mut budget,
+    );
+    let waves = VisualLabWaterWaves::from_geometry(&p, &n, &idx).expect("ocean waves");
+    let rest_pos = waves.rest_positions.clone();
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, p)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, n);
+    mesh.insert_indices(Indices::U32(idx));
+    assert!(waves.insert_gpu_damping_attribute(&mut mesh));
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Mesh>()
+        .insert_resource(RenderSettings::with_preset(VisualPreset::EtGold))
+        .init_resource::<LoadedMapAssets>()
+        .insert_resource(VisualLabConfig {
+            enabled: true,
+            water_waves: true,
+            smooth_animations: true,
+            ..Default::default()
+        })
+        .init_resource::<GpuWaterMeshModCount>()
+        .add_systems(Update, update_water_waves_system)
+        .add_systems(Last, count_mods);
+
+    let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+    app.world_mut().spawn((waves, Mesh3d(handle.clone())));
+
+    for _ in 0..4 {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(100));
+        app.update();
+    }
+    assert_eq!(
+        app.world().resource::<GpuWaterMeshModCount>().0,
+        0,
+        "GPU-attributed water mesh must never trigger CPU Mesh re-uploads"
+    );
+    let VertexAttributeValues::Float32x3(cur_pos) = app
+        .world()
+        .resource::<Assets<Mesh>>()
+        .get(&handle)
+        .unwrap()
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .unwrap()
+    else {
+        panic!("expected Float32x3");
+    };
+    assert_eq!(cur_pos, &rest_pos);
 }

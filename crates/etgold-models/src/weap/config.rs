@@ -96,7 +96,7 @@ pub fn parse_weapon_config(text: &str) -> Result<Vec<WeaponAnimation>, ModelErro
     while anims.len() < MAX_WP_ANIMATIONS && idx + fields <= toks.len() {
         let mut v = [0.0_f32; 7];
         for (slot, tok) in v.iter_mut().zip(&toks[idx..idx + fields]) {
-            *slot = num(&tok.text, tok.line)?;
+            *slot = num(tok.text, tok.line)?;
         }
         idx += fields;
         let num_frames = v[1].max(0.0) as usize;

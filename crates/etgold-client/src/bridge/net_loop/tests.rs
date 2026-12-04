@@ -26,7 +26,6 @@ use std::time::{Duration, Instant};
 use etgold_net::oob::build_oob_print;
 
 use super::*;
-use crate::input::InputSettings;
 use crate::net_features::sysinfo::SystemInfoState;
 use crate::vfx::routing::{cgame_vfx_allowed, impact_surface_from_flags};
 use crate::vfx::{DecalKind, ImpactSurface};
@@ -314,7 +313,6 @@ fn www_download_change_is_sent_to_the_server_as_userinfo() {
         .init_state::<UiScreen>()
         .init_resource::<Time<Real>>()
         .init_resource::<CvarStore>()
-        .init_resource::<InputSettings>()
         .init_resource::<ClientGameSession>()
         .init_resource::<HudViewModel>()
         .init_resource::<NetGraphHistory>()
@@ -328,14 +326,7 @@ fn www_download_change_is_sent_to_the_server_as_userinfo() {
         .add_message::<crate::audio::ClearLoopingSoundsEvent>()
         .add_message::<crate::ui::stats::UiServerCommand>()
         .add_systems(PreUpdate, net_receive_system)
-        .add_systems(
-            Update,
-            (
-                apply_pending_cvar,
-                crate::bridge::sync_cvars_to_input_system,
-            )
-                .chain(),
-        );
+        .add_systems(Update, apply_pending_cvar);
     crate::bridge::register_cgame_cvars(&mut app.world_mut().resource_mut::<CvarStore>().0);
     let (net, _server) = connected_client(&app.world().resource::<CvarStore>().0);
     app.world_mut().resource_mut::<ClientGameSession>().net = Some(net);

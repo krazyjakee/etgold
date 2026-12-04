@@ -84,11 +84,9 @@ pub fn pm_slide_move<W: PmoveWorld + ?Sized>(
     let mut extra_bumps = 0;
     let mut bump_count = 0;
     while bump_count < num_bumps {
-        // Calculate position we are trying to move to.
         let start = ps.origin;
         let end = start + ps.velocity * time_left;
 
-        // See if we can make it there.
         let trace = pm_trace_all(ps, world, start, end, trace_mask);
         dbg(2, || {
             // Reference format plus the hit entity / plane (client-side extras).
@@ -115,7 +113,6 @@ pub fn pm_slide_move<W: PmoveWorld + ?Sized>(
         }
 
         if trace.fraction > 0.0 {
-            // Actually covered some distance.
             ps.origin = trace.end_pos;
         }
 
@@ -123,14 +120,13 @@ pub fn pm_slide_move<W: PmoveWorld + ?Sized>(
             dbg(2, || {
                 format!("moved the entire distance at bump {bump_count}")
             });
-            break; // Moved the entire distance.
+            break;
         }
         crate::pm_debug::touch(trace.entity_num);
 
         time_left -= time_left * trace.fraction;
 
         if num_planes >= MAX_CLIP_PLANES {
-            // This shouldn't really happen.
             dbg(1, || {
                 "MAX_CLIP_PLANES reached (this shouldn't really happen)".to_owned()
             });
@@ -168,27 +164,23 @@ pub fn pm_slide_move<W: PmoveWorld + ?Sized>(
         for (i, &plane_i) in active.iter().enumerate() {
             let into = ps.velocity.dot(plane_i);
             if into >= 0.1 {
-                continue; // Move doesn't interact with the plane.
+                continue;
             }
 
-            // Slide along the plane.
             let mut clip_velocity = pm_clip_velocity(ps.velocity, plane_i, OVERCLIP);
             let mut end_clip_velocity = pm_clip_velocity(end_velocity, plane_i, OVERCLIP);
 
-            // See if there is a second plane that the new move enters.
             for (j, &plane_j) in active.iter().enumerate() {
                 if j == i {
                     continue;
                 }
                 if clip_velocity.dot(plane_j) >= 0.1 {
-                    continue; // Move doesn't interact with the plane.
+                    continue;
                 }
 
-                // Try clipping the move to the plane.
                 clip_velocity = pm_clip_velocity(clip_velocity, plane_j, OVERCLIP);
                 end_clip_velocity = pm_clip_velocity(end_clip_velocity, plane_j, OVERCLIP);
 
-                // See if it goes back into the first clip plane.
                 if clip_velocity.dot(plane_i) >= 0.0 {
                     continue;
                 }
@@ -198,7 +190,6 @@ pub fn pm_slide_move<W: PmoveWorld + ?Sized>(
                 clip_velocity = dir * dir.dot(ps.velocity);
                 end_clip_velocity = dir * dir.dot(end_velocity);
 
-                // See if there is a third plane the new move enters.
                 let dead_corner = active
                     .iter()
                     .enumerate()
@@ -211,7 +202,6 @@ pub fn pm_slide_move<W: PmoveWorld + ?Sized>(
                 }
             }
 
-            // If we have fixed all interactions, try another move.
             ps.velocity = clip_velocity;
             end_velocity = end_clip_velocity;
             break;
@@ -279,15 +269,13 @@ pub fn pm_step_slide_move<W: PmoveWorld + ?Sized>(
     let down_o = ps.origin;
     let down_v = ps.velocity;
 
-    // Test the player position if they were a stepheight higher.
     let up = Vec3::new(start_o.x, start_o.y, start_o.z + step);
     let trace = pm_trace_all(ps, world, up, up, trace_mask);
     if trace.all_solid {
         dbg(1, || "bend can't step".to_owned());
-        return; // Can't step up.
+        return;
     }
 
-    // Try slidemove from this position.
     ps.origin = up;
     ps.velocity = start_v;
     pm_slide_move(
@@ -300,7 +288,6 @@ pub fn pm_step_slide_move<W: PmoveWorld + ?Sized>(
         apply_gravity,
     );
 
-    // Push down the final amount.
     let here = ps.origin;
     let down = Vec3::new(here.x, here.y, here.z - step);
 
@@ -340,7 +327,6 @@ pub fn pm_step_slide_move<W: PmoveWorld + ?Sized>(
         ps.velocity = pm_clip_velocity(ps.velocity, trace.plane_normal, OVERCLIP);
     }
 
-    // Use the step move.
     let delta = ps.origin.z - start_o.z;
     if delta > 2.0 {
         let event = if delta < 7.0 {

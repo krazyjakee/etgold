@@ -1631,7 +1631,7 @@ fn pre_mask_and_envmap_additive_stages_are_not_emissive_while_lamps_and_lava_sta
     );
     assert_eq!(shaders.len(), 8);
 
-    // Non-emissive pre-mask / envmap specular shaders (#2).
+    // Non-emissive pre-mask / envmap specular shaders.
     assert!(!shaders[0].pbr_hint.is_emissive, "road_bigpuddle");
     assert!(!shaders[0].pbr_hint.is_water, "road_bigpuddle");
     assert_eq!(shaders[0].pbr_hint.metallic, 0.0);
@@ -1736,7 +1736,7 @@ fn path_token_matching_and_surfaceparms_prevent_railgun_and_folder_false_metal()
         ",
     );
 
-    // Railgun terrain must NEVER classify as metal (#3).
+    // Railgun terrain must NEVER classify as metal.
     let rg0 = lib.get("textures/mp_railgun/lmterrain_0").unwrap().pbr_hint;
     assert_eq!(rg0.material_class, MaterialClass::Snow);
     assert_eq!(rg0.metallic, 0.0);

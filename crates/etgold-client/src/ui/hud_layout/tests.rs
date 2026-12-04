@@ -1,6 +1,7 @@
-use super::huds_file::{color_to_hex, hex_to_color};
+use super::huds_file::color_to_hex;
 use super::plugin::hud_file_rel_path;
 use super::*;
+use crate::ui::crosshair::parse_et_color;
 
 fn approx(a: VRect, b: VRect) -> bool {
     (a.x - b.x).abs() < 1e-3
@@ -156,8 +157,8 @@ fn json_strings_and_numbers_round_trip() {
     assert_eq!(Json::parse(&v.pretty()).unwrap(), v);
     assert_eq!(Json::parse("\"\\u0041\"").unwrap(), Json::Str("A".into()));
     assert_eq!(color_to_hex([1.0, 0.5, 0.0, 1.0]), "ff7f00ff");
-    assert_eq!(hex_to_color("#00ff00"), Some([0.0, 1.0, 0.0, 1.0]));
-    assert_eq!(hex_to_color("zz"), None);
+    assert_eq!(parse_et_color("#00ff00"), Some([0.0, 1.0, 0.0, 1.0]));
+    assert_eq!(parse_et_color("zz"), None);
 }
 
 #[test]

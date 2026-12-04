@@ -5,7 +5,7 @@
 use bevy::prelude::*;
 use etgold_cgame::bg_public::{
     EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, PM_DEAD, PM_INTERMISSION,
-    WEAPON_FIRING, WEAPON_RELOADING,
+    PW_OPS_DISGUISED, WEAPON_FIRING, WEAPON_RELOADING,
 };
 use etgold_cgame::weapons::WeaponId;
 use etgold_models::weap::weap_anim;
@@ -20,9 +20,9 @@ use etgold_physics::{PmFlags, TEAM_SPECTATOR, WeaponState, weapon_entry};
 use crate::render::characters::EF_DEAD;
 use crate::render::weapons::{EjectBrassFunc, WP_FLAMETHROWER};
 
-use super::{
-    PMF_FOLLOW, PW_OPS_DISGUISED, TEAM_ALLIES, TEAM_AXIS, WEAPON_RAISING, WP_CARBINE, WP_GARAND,
-    WP_GARAND_SCOPE, WP_GPG40, WP_KAR98, WP_M7, WP_PANZERFAUST,
+use super::assets::{
+    PMF_FOLLOW, TEAM_ALLIES, TEAM_AXIS, WEAPON_RAISING, WP_CARBINE, WP_GARAND, WP_GARAND_SCOPE,
+    WP_GPG40, WP_KAR98, WP_M7, WP_PANZERFAUST,
 };
 
 pub(super) const PMF_RESPAWNED: i32 = PmFlags::RESPAWNED.bits() as i32;

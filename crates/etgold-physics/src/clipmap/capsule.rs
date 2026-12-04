@@ -463,7 +463,6 @@ fn trace_through_sphere(
 ) {
     let r2 = radius * radius;
 
-    // If inside the sphere.
     if (start - origin).length_squared() < r2 {
         trace.fraction = 0.0;
         trace.start_solid = true;
@@ -478,7 +477,6 @@ fn trace_through_sphere(
 
     let l1 = distance_from_line_squared(origin, start, end, dir);
     let l2 = (end - origin).length_squared();
-    // No intersection with the sphere and the end point is at least an epsilon away.
     let re = radius + SURFACE_CLIP_EPSILON;
     if l1 >= r2 && l2 > re * re {
         return;
@@ -528,17 +526,16 @@ fn trace_through_vertical_cylinder(
     let end2d = Vec3::new(end.x, end.y, 0.0);
     let org2d = Vec3::new(origin.x, origin.y, 0.0);
 
-    // If between lower and upper cylinder bounds.
-    if start.z <= origin.z + half_height && start.z >= origin.z - half_height {
-        // If inside the cylinder.
-        if (start2d - org2d).length_squared() < r2 {
-            trace.fraction = 0.0;
-            trace.start_solid = true;
-            if (end2d - org2d).length_squared() < r2 {
-                trace.all_solid = true;
-            }
-            return;
+    if start.z <= origin.z + half_height
+        && start.z >= origin.z - half_height
+        && (start2d - org2d).length_squared() < r2
+    {
+        trace.fraction = 0.0;
+        trace.start_solid = true;
+        if (end2d - org2d).length_squared() < r2 {
+            trace.all_solid = true;
         }
+        return;
     }
 
     let mut dir = end2d - start2d;
@@ -567,7 +564,6 @@ fn trace_through_vertical_cylinder(
         }
         if fraction < trace.fraction {
             let mut intersection = start + (end - start) * fraction;
-            // If the intersection is between the cylinder lower and upper bound.
             if intersection.z <= origin.z + half_height && intersection.z >= origin.z - half_height
             {
                 trace.fraction = fraction;
@@ -612,7 +608,6 @@ fn trace_capsule_through_capsule(
     trace: &mut TraceResult,
 ) {
     let (lo, hi) = bounds;
-    // Test trace bounds vs. capsule bounds.
     if lo.x > maxs.x + RADIUS_EPSILON
         || lo.y > maxs.y + RADIUS_EPSILON
         || lo.z > maxs.z + RADIUS_EPSILON
@@ -623,22 +618,18 @@ fn trace_capsule_through_capsule(
         return;
     }
 
-    // Top and bottom origin of each sphere at start and end of the trace.
     let starttop = start + sphere.offset;
     let startbottom = start - sphere.offset;
     let endtop = end + sphere.offset;
     let endbottom = end - sphere.offset;
 
-    // Top and bottom of the capsule spheres to collide with.
     let (offset, model_radius, half_height, offs) = capsule_model_shape(mins, maxs);
     let mut top = offset;
     top.z += offs;
     let mut bottom = offset;
     bottom.z -= offs;
-    // Expand radius of spheres.
     let radius = model_radius + sphere.radius;
 
-    // If there is horizontal movement.
     if start.x != end.x || start.y != end.y {
         // Height of the expanded cylinder is the height of both cylinders minus the radius of
         // both spheres.
@@ -647,7 +638,6 @@ fn trace_capsule_through_capsule(
             trace_through_vertical_cylinder(trace, model_origin, offset, radius, h, start, end);
         }
     }
-    // Test for collision between the spheres.
     trace_through_sphere(trace, model_origin, top, radius, startbottom, endbottom);
     trace_through_sphere(trace, model_origin, bottom, radius, starttop, endtop);
 }
@@ -668,7 +658,6 @@ fn test_capsule_in_capsule(
     let r = sum * sum;
     let mut solid = false;
 
-    // Check if any of the spheres overlap.
     let mut p1 = offset;
     p1.z += offs;
     if (p1 - top).length_squared() < r {
@@ -687,10 +676,8 @@ fn test_capsule_in_capsule(
     }
     // If between cylinder up and lower bounds (reference condition kept verbatim).
     if (top.z >= p1.z && top.z <= p2.z) || (bottom.z >= p1.z && bottom.z <= p2.z) {
-        // 2d coordinates
         top.z = 0.0;
         p1.z = 0.0;
-        // If the cylinders overlap.
         if (top - p1).length_squared() < r {
             solid = true;
         }
