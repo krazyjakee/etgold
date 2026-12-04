@@ -590,7 +590,7 @@ fn compile_builtin_world_if_matching(pack_dir: &Path) -> Option<Result<CompiledW
     }
     match name {
         "tank_arena" => Some(crate::world::compile_tank_arena()),
-        "iron_valley" => Some(crate::showcase::compile_iron_valley_from(Some(pack_dir))),
+        "iron_valley" => Some(crate::showcase::compile_iron_valley()),
         _ => None,
     }
 }
