@@ -133,12 +133,31 @@ fn extincted_sun_color(sun_color_linear: Vec3, sin_elev: f32) -> Vec3 {
     )
 }
 
+/// Minimum ray distance (Bevy units) treated as sky by `sun_effects.wgsl` (`is_sky` /
+/// `ray_depth_key`):
+///
+/// - Stock IBSP maps keep [`SUN_SKY_MIN_DISTANCE`] (`20_000`), safely below `SKY_FACE_RADIUS`
+///   (`22_800`) and `SKY_CUBE_HALF_EXTENT` (`24_000`).
+/// - Large `.egw` worlds scale their sky cube out via [`super::sky::sky_cube_half_extent`]
+///   (`>= 140_000` on Iron Valley); placing the threshold just inside that cube keeps distant
+///   mountains and ridges from being misclassified as sky and leaking glare/shafts through solid
+///   terrain.
+#[must_use]
+fn sun_sky_min_distance(loaded_map: Option<&LoadedMapAssets>, camera_far: Option<f32>) -> f32 {
+    if loaded_map.is_some_and(|m| m.egw.is_some()) {
+        (super::sky::sky_cube_half_extent(loaded_map, camera_far) * 0.92).max(SUN_SKY_MIN_DISTANCE)
+    } else {
+        SUN_SKY_MIN_DISTANCE
+    }
+}
+
 /// Builds the uniform for a camera at `cam` with `projection` and a sun toward `sun_dir_bevy`
 /// (Bevy Y-up world space).
 #[must_use]
 fn build_sun_effects_post(
     strength: f32,
     shaft_scale: f32,
+    sky_min_distance: f32,
     cam: &GlobalTransform,
     projection: &Projection,
     sun_dir_bevy: Vec3,
@@ -166,11 +185,16 @@ fn build_sun_effects_post(
     } else {
         0.0
     };
+    let sky_min_distance = if sky_min_distance.is_finite() && sky_min_distance > 0.0 {
+        sky_min_distance
+    } else {
+        SUN_SKY_MIN_DISTANCE
+    };
     SunEffectsPost {
         sun_view: view_dir.extend(strength),
         // ET Z-up elevation == Bevy Y-up `y`.
         sun_color: extincted_sun_color(sun_color_linear, world_dir.y).extend(SUN_DISC_RADIANCE),
-        proj: Vec4::new(tan_x, tan_y, near, SUN_SKY_MIN_DISTANCE),
+        proj: Vec4::new(tan_x, tan_y, near, sky_min_distance),
         params: Vec4::new(
             SUN_SHAFT_STRENGTH * shaft_scale.clamp(0.0, 4.0),
             SUN_GLARE_STRENGTH,
@@ -300,7 +324,17 @@ fn sync_sun_effects_post_system(
             }
             continue;
         }
-        let next = build_sun_effects_post(strength, shaft_scale, cam, projection, sun_dir, sun_col);
+        let cam_far = super::freecam::perspective_far(projection);
+        let sky_min_dist = sun_sky_min_distance(Some(&loaded_map), cam_far);
+        let next = build_sun_effects_post(
+            strength,
+            shaft_scale,
+            sky_min_dist,
+            cam,
+            projection,
+            sun_dir,
+            sun_col,
+        );
         match current {
             Some(mut cur) => {
                 if *cur != next {

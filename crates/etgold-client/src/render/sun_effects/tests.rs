@@ -26,7 +26,15 @@ fn sun_ahead_of_camera_maps_to_negative_view_z() {
         near: 0.1,
         ..default()
     });
-    let post = build_sun_effects_post(1.0, 1.0, &cam, &projection, Vec3::X, Vec3::ONE);
+    let post = build_sun_effects_post(
+        1.0,
+        1.0,
+        SUN_SKY_MIN_DISTANCE,
+        &cam,
+        &projection,
+        Vec3::X,
+        Vec3::ONE,
+    );
     assert!(post.sun_view.z < -0.99);
     assert_eq!(post.sun_view.w, 1.0);
     assert!(sun_effects_is_active(&post));
@@ -45,7 +53,15 @@ fn cpu_early_out_skips_behind_and_far_offscreen_sun() {
     });
 
     // Behind the camera (+Z in view space): skipped.
-    let behind = build_sun_effects_post(1.0, 1.0, &cam, &projection, Vec3::Z, Vec3::ONE);
+    let behind = build_sun_effects_post(
+        1.0,
+        1.0,
+        SUN_SKY_MIN_DISTANCE,
+        &cam,
+        &projection,
+        Vec3::Z,
+        Vec3::ONE,
+    );
     assert!(!sun_effects_is_active(&behind));
 
     // Nearly perpendicular (sun_view.z = -0.04 > -0.05): skipped.
@@ -57,6 +73,7 @@ fn cpu_early_out_skips_behind_and_far_offscreen_sun() {
     let inside_margin = build_sun_effects_post(
         1.0,
         1.0,
+        SUN_SKY_MIN_DISTANCE,
         &cam,
         &projection,
         Vec3::new(1.60, 0.0, -1.0),
@@ -69,6 +86,7 @@ fn cpu_early_out_skips_behind_and_far_offscreen_sun() {
     let outside_x = build_sun_effects_post(
         1.0,
         1.0,
+        SUN_SKY_MIN_DISTANCE,
         &cam,
         &projection,
         Vec3::new(1.80, 0.0, -1.0),
@@ -80,6 +98,7 @@ fn cpu_early_out_skips_behind_and_far_offscreen_sun() {
     let outside_y = build_sun_effects_post(
         1.0,
         1.0,
+        SUN_SKY_MIN_DISTANCE,
         &cam,
         &projection,
         Vec3::new(0.0, -1.80, -1.0),
@@ -88,7 +107,15 @@ fn cpu_early_out_skips_behind_and_far_offscreen_sun() {
     assert!(!sun_effects_is_active(&outside_y));
 
     // Zero strength: skipped even when centred.
-    let zero = build_sun_effects_post(0.0, 1.0, &cam, &projection, Vec3::NEG_Z, Vec3::ONE);
+    let zero = build_sun_effects_post(
+        0.0,
+        1.0,
+        SUN_SKY_MIN_DISTANCE,
+        &cam,
+        &projection,
+        Vec3::NEG_Z,
+        Vec3::ONE,
+    );
     assert!(!sun_effects_is_active(&zero));
 }
 
@@ -117,4 +144,51 @@ fn half_res_extent_rounds_up_and_clamps_to_one() {
     });
     assert_eq!((tiny.width, tiny.height), (1, 1));
     assert_eq!(tiny.depth_or_array_layers, 1);
+}
+
+#[test]
+fn sun_sky_min_distance_scales_past_egw_world_geometry() {
+    let bsp_loaded = LoadedMapAssets::default();
+    assert_eq!(
+        sun_sky_min_distance(Some(&bsp_loaded), None),
+        SUN_SKY_MIN_DISTANCE
+    );
+
+    let egw = crate::render::egw_world::EgwWorldAssets {
+        manifest: etgold_bsp::EgwManifest {
+            version: etgold_bsp::EGW_FORMAT_VERSION,
+            name: "iron_valley".to_owned(),
+            world_mins: [-24_576.0, -24_576.0, -512.0],
+            world_maxs: [24_576.0, 24_576.0, 3_584.0],
+            navmesh_path: None,
+            grass_mask_path: None,
+            entity_string: String::new(),
+            territory_links: Vec::new(),
+            interior_lightmaps: Vec::new(),
+            sun: etgold_bsp::EgwSunLight::default(),
+            probe_volume: None,
+            command_map: None,
+            tiles: Vec::new(),
+            instances: Vec::new(),
+            collision_brushes: Vec::new(),
+            inline_models: Vec::new(),
+            portal_areas: Vec::new(),
+            bsp_prefabs: Vec::new(),
+            territories: Vec::new(),
+            materials: Vec::new(),
+            grass_layers: Vec::new(),
+        },
+        tiles: Vec::new(),
+    };
+    let egw_loaded = LoadedMapAssets {
+        map_name: Some("iron_valley".to_owned()),
+        egw: Some(std::sync::Arc::new(egw)),
+        ..default()
+    };
+    let cube_half = super::super::sky::sky_cube_half_extent(Some(&egw_loaded), None);
+    let min_dist = sun_sky_min_distance(Some(&egw_loaded), None);
+    // Must exceed Iron Valley's ~70k diagonal so distant mountains occlude the sun, while
+    // staying strictly below the sky cube's nearest face (`cube_half`).
+    assert!(min_dist > 80_000.0, "expected > 80_000, got {min_dist}");
+    assert!(min_dist < cube_half, "expected < {cube_half}, got {min_dist}");
 }

@@ -791,3 +791,82 @@ fn interior_probe_radiance_tracks_sheltered_bunker_lightgrid_palette() {
         DEFAULT_INTERIOR_PROBE_RADIANCE
     );
 }
+
+#[test]
+fn egw_world_resolves_worldspawn_sky_and_manifest_sun() {
+    let mut app = app(sky_vfs("egw_sun"));
+    set_ibl(&mut app, true);
+    let manifest = etgold_bsp::EgwManifest {
+        version: etgold_bsp::EGW_FORMAT_VERSION,
+        name: "iron_valley".to_owned(),
+        world_mins: [-24_576.0, -24_576.0, -512.0],
+        world_maxs: [24_576.0, 24_576.0, 3_584.0],
+        navmesh_path: None,
+        grass_mask_path: None,
+        entity_string: "{\n\"classname\" \"worldspawn\"\n\"sky\" \"textures/skies/test_clouds\"\n}\n"
+            .to_owned(),
+        territory_links: Vec::new(),
+        interior_lightmaps: Vec::new(),
+        sun: etgold_bsp::EgwSunLight {
+            direction: [0.765, 0.441, -0.469],
+            color: [1.0, 0.95, 0.9],
+            intensity: 4.2,
+            ambient: [0.46, 0.5, 0.57],
+        },
+        probe_volume: None,
+        command_map: None,
+        tiles: Vec::new(),
+        instances: Vec::new(),
+        collision_brushes: Vec::new(),
+        inline_models: Vec::new(),
+        portal_areas: Vec::new(),
+        bsp_prefabs: Vec::new(),
+        territories: Vec::new(),
+        materials: Vec::new(),
+        grass_layers: Vec::new(),
+    };
+    let bsp = BspMap::from_egw_manifest(&manifest);
+    let egw = crate::render::egw_world::EgwWorldAssets {
+        manifest,
+        tiles: Vec::new(),
+    };
+    {
+        let mut loaded = app.world_mut().resource_mut::<LoadedMapAssets>();
+        loaded.map_name = Some("iron_valley".to_owned());
+        loaded.bsp = Some(Arc::new(bsp));
+        loaded.egw = Some(Arc::new(egw));
+    }
+    app.update();
+
+    let rt = runtime(&app);
+    assert!(rt.has_sun, "Iron Valley EGW sun must populate has_sun");
+    assert!(!rt.sun_is_moon, "afternoon sun must not be classified as moon");
+    let expected_et = Vec3::new(-0.765, -0.441, 0.469).normalize();
+    assert!(
+        (rt.sun_dir_et - expected_et).length() < 1e-4,
+        "sun_dir_et should point toward the sun (-manifest.sun.direction), got {:?}",
+        rt.sun_dir_et
+    );
+    let expected_bevy = et_to_bevy_normal(expected_et).normalize();
+    assert!(
+        (rt.sun_dir_bevy - expected_bevy).length() < 1e-4,
+        "sun_dir_bevy mismatch: {:?}",
+        rt.sun_dir_bevy
+    );
+    assert!((rt.sun_color_linear - Vec3::new(1.0, 0.95, 0.9)).length() < 1e-4);
+    assert!(rt.sun_intensity > 200.0);
+    assert_eq!(rt.ibl_mode, IblProbeMode::FallbackHemisphere);
+    assert_cubemap(&app, &rt);
+    let diag = app.world().resource::<VisualLabDiagnostics>().clone();
+    assert!(diag.has_sky_shader && diag.has_sun);
+
+    // Zero-intensity EGW sun disables the sky sun cleanly.
+    let (has_sun, _, _, _, _) = resolve_egw_sun_params(
+        &etgold_bsp::EgwSunLight {
+            intensity: 0.0,
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(!has_sun);
+}
