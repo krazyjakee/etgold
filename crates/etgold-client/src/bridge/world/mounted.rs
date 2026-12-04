@@ -899,7 +899,7 @@ mod tests {
             origin: glam::Vec3::new(100.0, 0.0, 0.0),
             angles_deg: glam::Vec3::ZERO,
             inline_model: None,
-            model_path: Some(tag_rel.to_owned()),
+            model_path: Some(tag_rel.into()),
             weapon: None,
             e_type: ET_MOVER,
         }];

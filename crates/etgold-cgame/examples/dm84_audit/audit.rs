@@ -1033,7 +1033,7 @@ impl Auditor<'_> {
                     ..
                 }
                 | CGameRenderEvent::ViewModelUpdate { model_path: p, .. } => {
-                    self.asset_refs.insert(("model", p.clone()));
+                    self.asset_refs.insert(("model", p.to_string()));
                 }
                 _ => {}
             }
@@ -1050,7 +1050,7 @@ impl Auditor<'_> {
                 | CGameAudioEvent::ChannelSound { sound_path, .. }
                     if !sound_path.is_empty() =>
                 {
-                    self.asset_refs.insert(("sound", sound_path.clone()));
+                    self.asset_refs.insert(("sound", sound_path.to_string()));
                 }
                 _ => {}
             }

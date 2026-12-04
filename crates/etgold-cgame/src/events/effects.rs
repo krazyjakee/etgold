@@ -363,7 +363,7 @@ impl EventDispatcher {
                 };
                 if audible && let Some(path) = ctx.game_sound(parm) {
                     out.audio.push(CGameAudioEvent::Global {
-                        sound_path: path.to_owned(),
+                        sound_path: path.into(),
                         volume: 1.0,
                     });
                 }
@@ -553,7 +553,7 @@ impl EventDispatcher {
                     duration_ms: 140,
                 });
                 out.audio.push(CGameAudioEvent::Spatial {
-                    sound_path: "sound/weapons/flamethrower/flame_burn.wav".to_owned(),
+                    sound_path: "sound/weapons/flamethrower/flame_burn.wav".into(),
                     origin,
                     entity_num: Some(ent.number),
                     volume: 0.75,
@@ -835,7 +835,7 @@ impl EventDispatcher {
                     duration_ms: 700,
                 });
                 out.audio.push(CGameAudioEvent::Spatial {
-                    sound_path: "sound/world/debris1.wav".to_owned(),
+                    sound_path: "sound/world/debris1.wav".into(),
                     origin,
                     entity_num: Some(ent.number),
                     volume: 0.9,
@@ -852,7 +852,7 @@ impl EventDispatcher {
                     duration_ms: 550,
                 });
                 out.audio.push(CGameAudioEvent::Spatial {
-                    sound_path: "sound/world/debris2.wav".to_owned(),
+                    sound_path: "sound/world/debris2.wav".into(),
                     origin,
                     entity_num: Some(ent.number),
                     volume: 0.85,
@@ -874,7 +874,7 @@ impl EventDispatcher {
                     duration_ms: 400,
                 });
                 out.audio.push(CGameAudioEvent::Spatial {
-                    sound_path: sound_path.to_owned(),
+                    sound_path: sound_path.into(),
                     origin,
                     entity_num: Some(ent.number),
                     volume: 0.85,
@@ -891,7 +891,7 @@ impl EventDispatcher {
                     duration_ms: 450,
                 });
                 out.audio.push(CGameAudioEvent::Spatial {
-                    sound_path: "sound/world/debris3.wav".to_owned(),
+                    sound_path: "sound/world/debris3.wav".into(),
                     origin,
                     entity_num: Some(ent.number),
                     volume: 0.8,

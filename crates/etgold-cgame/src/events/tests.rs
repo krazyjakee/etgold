@@ -435,9 +435,9 @@ fn sounds(out: &CGameOutput) -> Vec<(String, i32)> {
                 sound_path,
                 channel,
                 ..
-            } => Some((sound_path.clone(), *channel)),
+            } => Some((sound_path.to_string(), *channel)),
             CGameAudioEvent::Spatial { sound_path, .. }
-            | CGameAudioEvent::Global { sound_path, .. } => Some((sound_path.clone(), -1)),
+            | CGameAudioEvent::Global { sound_path, .. } => Some((sound_path.to_string(), -1)),
             _ => None,
         })
         .collect()
@@ -695,4 +695,79 @@ fn authoritative_pliers_build_sound_survives_prediction_eviction_and_u8_wrap() {
         &ev[..len],
         &[(255, 39, 0), (256, 50, GAMESOUND_WORLD_BUILD)]
     );
+}
+
+#[test]
+fn native_entity_slots_grow_lazily_and_retain_in_o1() {
+    let ctx = EventContext::default();
+    let mut dispatcher = EventDispatcher::new();
+    assert_eq!(dispatcher.entity_seen.len(), MAX_GENTITIES);
+    assert_eq!(dispatcher.last_single_event.slots.len(), MAX_GENTITIES);
+
+    let fire_ent = |number: i32| EntityState {
+        number,
+        weapon: WeaponId::Mp40.as_i32(),
+        event: EntityEvent::FireWeapon.as_raw(),
+        ..EntityState::default()
+    };
+
+    // Classic entity (< 1024) keeps dense storage compact at MAX_GENTITIES.
+    dispatcher.begin_entity_frame(1000);
+    let out = fire(&mut dispatcher, &ctx, &fire_ent(100));
+    assert!(!out.audio.is_empty());
+    dispatcher.end_entity_frame();
+    assert_eq!(dispatcher.entity_seen.len(), MAX_GENTITIES);
+    assert_eq!(dispatcher.last_single_event.slots.len(), MAX_GENTITIES);
+
+    // Native entities >= 1024 grow dense slots lazily to NATIVE_MAX_GENTITIES without using extra.
+    dispatcher.begin_entity_frame(1050);
+    for num in [1024, 4096, 8191] {
+        let out = fire(&mut dispatcher, &ctx, &fire_ent(num));
+        assert!(!out.audio.is_empty(), "entity {num} should fire");
+    }
+    dispatcher.end_entity_frame();
+    assert_eq!(dispatcher.entity_seen.len(), NATIVE_MAX_GENTITIES);
+    assert_eq!(
+        dispatcher.last_single_event.slots.len(),
+        NATIVE_MAX_GENTITIES
+    );
+    assert!(dispatcher.last_single_event.extra.is_empty());
+    assert!(dispatcher.extra_seen.is_empty());
+
+    // Repeated frame with same Native entities deduplicates cleanly.
+    dispatcher.begin_entity_frame(1100);
+    for num in [1024, 4096, 8191] {
+        let out = fire(&mut dispatcher, &ctx, &fire_ent(num));
+        assert!(out.audio.is_empty(), "entity {num} must deduplicate");
+    }
+    dispatcher.end_entity_frame();
+
+    // Omitting entity 4096 for one frame resets its slot so it fires again on re-entry.
+    dispatcher.begin_entity_frame(1150);
+    let _ = fire(&mut dispatcher, &ctx, &fire_ent(1024));
+    let _ = fire(&mut dispatcher, &ctx, &fire_ent(8191));
+    dispatcher.end_entity_frame();
+
+    dispatcher.begin_entity_frame(1200);
+    assert!(
+        !fire(&mut dispatcher, &ctx, &fire_ent(4096))
+            .audio
+            .is_empty(),
+        "re-entering native entity must fire again after slot reset"
+    );
+    dispatcher.end_entity_frame();
+
+    // Out-of-range entity numbers use the HashSet-backed extra map and retain/evict in O(1).
+    dispatcher.begin_entity_frame(1250);
+    let _ = fire(&mut dispatcher, &ctx, &fire_ent(-5));
+    let _ = fire(&mut dispatcher, &ctx, &fire_ent(9000));
+    dispatcher.end_entity_frame();
+    assert!(dispatcher.last_single_event.extra.contains_key(&-5));
+    assert!(dispatcher.last_single_event.extra.contains_key(&9000));
+
+    dispatcher.begin_entity_frame(1300);
+    let _ = fire(&mut dispatcher, &ctx, &fire_ent(-5));
+    dispatcher.end_entity_frame();
+    assert!(dispatcher.last_single_event.extra.contains_key(&-5));
+    assert!(!dispatcher.last_single_event.extra.contains_key(&9000));
 }

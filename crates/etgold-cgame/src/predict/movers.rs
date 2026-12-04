@@ -56,7 +56,7 @@ impl PredictionState {
         );
         if self.cached_movers_key != Some(key) {
             self.cached_movers.clear();
-            self.cached_mover_mask = [0; 16];
+            self.cached_mover_mask.fill(0);
             self.cached_mover_has_extra = false;
             for m in entities {
                 if m.solid == SOLID_BMODEL
@@ -74,7 +74,7 @@ impl PredictionState {
                         angles_deg,
                     });
                     if let Ok(u) = usize::try_from(m.number)
-                        && u < 1024
+                        && u < NATIVE_MAX_GENTITIES
                     {
                         self.cached_mover_mask[u >> 6] |= 1u64 << (u & 63);
                     } else {

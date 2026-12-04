@@ -2,7 +2,7 @@
 //! and [`CGameRuntime`] implementing [`CGameModule`] across interpolation, prediction, weapons,
 //! events, and objectives.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use etgold_cvar::{CmdArgs, atof, atoi};
@@ -29,7 +29,9 @@ use crate::engine_api::{
     CGameVoiceChat, CGameXpGain, CHAN_ITEM, CHAN_WEAPON, ClientEngineApi, HudAlertChannel,
     PopupIcon, SOUND_RANGE_DEFAULT, VoiceChatMode,
 };
-use crate::events::{EntityEvent, EventContext, EventDispatcher, et_events_base, game_sound};
+use crate::events::{
+    EntityEvent, EventContext, EventDispatcher, et_events_base, game_sound, game_sound_arc,
+};
 use crate::interp::{
     InterpolatedEntity, SOLID_BMODEL, SnapshotInterpolator, carry_point_with_mover,
 };
@@ -109,8 +111,14 @@ pub struct CGameState {
     pub spawn_points: BTreeMap<u8, SpawnPointInfo>,
     /// Networked model table (`CS_MODELS`, index `0..255` -> VFS path).
     pub models: Vec<Option<String>>,
+    /// Cached `Arc<str>` mirror of [`Self::models`] for zero-allocation per-frame `EntitySync`.
+    #[serde(skip)]
+    model_arcs: Vec<Option<Arc<str>>>,
     /// Networked sound table (`CS_SOUNDS`, index `0..255` -> VFS path).
     pub sounds: Vec<Option<String>>,
+    /// Cached `Arc<str>` mirror of [`Self::sounds`] for zero-allocation per-frame audio events.
+    #[serde(skip)]
+    sound_arcs: Vec<Option<Arc<str>>>,
     /// Currently open vote, if any.
     pub active_vote: Option<ActiveVote>,
     /// Rolling killfeed history.
@@ -249,14 +257,30 @@ impl CGameState {
         self.models.get(index).and_then(Option::as_deref)
     }
 
+    /// Look up a cached `Arc<str>` `CS_MODELS` path by model index in O(1) without allocating.
+    #[must_use]
+    pub fn model_path_arc(&self, index: usize) -> Option<Arc<str>> {
+        let expected = self.models.get(index).and_then(Option::as_deref)?;
+        if let Some(cached) = self.model_arcs.get(index).and_then(Option::as_ref)
+            && cached.as_ref() == expected
+        {
+            return Some(Arc::clone(cached));
+        }
+        Some(Arc::from(expected))
+    }
+
     /// Store or clear a `CS_MODELS` entry.
     pub fn set_model_path(&mut self, index: usize, path: Option<String>) {
+        let arc = path.as_deref().map(Arc::from);
         set_dense_slot(&mut self.models, index, path);
+        set_dense_slot(&mut self.model_arcs, index, arc);
     }
 
     /// Store or clear a `CS_SOUNDS` entry.
     pub fn set_sound_path(&mut self, index: usize, path: Option<String>) {
+        let arc = path.as_deref().map(Arc::from);
         set_dense_slot(&mut self.sounds, index, path);
+        set_dense_slot(&mut self.sound_arcs, index, arc);
     }
 
     /// `CG_GetGameSound(index)` for this server's dialect ([`game_sound`]): ET:Legacy sound
@@ -264,6 +288,17 @@ impl CGameState {
     #[must_use]
     pub fn game_sound(&self, index: i32) -> Option<&str> {
         game_sound(&self.sounds, self.game_profile.is_legacy(), index)
+    }
+
+    /// Zero-allocation [`Self::game_sound`] variant returning a cached `Arc<str>`.
+    #[must_use]
+    pub fn game_sound_arc(&self, index: i32) -> Option<Arc<str>> {
+        game_sound_arc(
+            &self.sounds,
+            &self.sound_arcs,
+            self.game_profile.is_legacy(),
+            index,
+        )
     }
 
     /// Borrow the local player's [`PlayerInfo`], if present in `CS_PLAYERS`.
@@ -371,6 +406,13 @@ pub struct CGameRuntime {
     frame_looping: Vec<i32>,
     /// Reusable per-frame scratch buffer for [`SnapshotInterpolator::build_dynamic_colliders_into`].
     dynamic_colliders_scratch: Vec<DynamicEntityCollider>,
+    /// Reusable per-frame scratch buffer for tank hull entity numbers (`density & 4`).
+    tank_hulls_scratch: Vec<i32>,
+    /// Reusable per-frame cache of decoded `ET_VEHICLE` poses keyed by entity number so multi-crew
+    /// vehicles decode `VehicleNetState` at most once per frame.
+    frame_vehicle_moves_scratch: Vec<(i32, Option<etgold_physics::VehicleMoveState>)>,
+    /// Interned `Arc<str>` paths for viewmodels and looping/static sounds emitted every frame.
+    frame_path_interner: HashSet<Arc<str>>,
     /// `cg_autoswitch` mode: `0` = Off, `1` = Always, `2` = If new, `3` = If better,
     /// `4` = New or better.
     pub auto_switch: i32,
@@ -477,6 +519,9 @@ impl CGameRuntime {
             active_looping_entities: Vec::new(),
             frame_looping: Vec::new(),
             dynamic_colliders_scratch: Vec::new(),
+            tank_hulls_scratch: Vec::new(),
+            frame_vehicle_moves_scratch: Vec::new(),
+            frame_path_interner: HashSet::new(),
             auto_switch: 1,
             prev_weapons: [0; 2],
             light_styles: LightStyles::default(),
@@ -700,7 +745,7 @@ impl CGameRuntime {
                 entity_num: snap_ps.client_num,
                 channel: CHAN_WEAPON,
                 flags: 0,
-                sound_path: sound_path.to_owned(),
+                sound_path: Arc::from(sound_path),
                 origin: None,
                 volume: 1.0,
                 max_distance: SOUND_RANGE_DEFAULT,
@@ -736,6 +781,9 @@ impl CGameRuntime {
         self.crouch_eye_in_water = false;
         self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
+        self.tank_hulls_scratch.clear();
+        self.frame_vehicle_moves_scratch.clear();
+        self.frame_path_interner.clear();
         self.speaker_next_ms.clear();
         self.tank_engine.clear();
         self.prev_weapons = [0; 2];
@@ -811,6 +859,9 @@ impl CGameModule for CGameRuntime {
         self.crouch_eye_in_water = false;
         self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
+        self.tank_hulls_scratch.clear();
+        self.frame_vehicle_moves_scratch.clear();
+        self.frame_path_interner.clear();
         self.speaker_next_ms.clear();
         self.tank_engine.clear();
         self.prev_weapons = [0; 2];
@@ -847,6 +898,9 @@ impl CGameModule for CGameRuntime {
         self.crouch_eye_in_water = false;
         self.grenade_last_time = 0;
         self.dynamic_colliders_scratch.clear();
+        self.tank_hulls_scratch.clear();
+        self.frame_vehicle_moves_scratch.clear();
+        self.frame_path_interner.clear();
         self.speaker_next_ms.clear();
         self.tank_engine.clear();
         self.prev_weapons = [0; 2];

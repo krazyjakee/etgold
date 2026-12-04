@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use etgold_physics::{
     SURF_CARPET, SURF_GLASS, SURF_GRASS, SURF_GRAVEL, SURF_METAL, SURF_NOSTEPS, SURF_ROOF,
     SURF_SNOW, SURF_SPLASH, SURF_WOOD,
@@ -38,7 +40,7 @@ pub(super) fn start_sound(
         entity_num,
         channel,
         flags,
-        sound_path: sound_path.to_owned(),
+        sound_path: Arc::from(sound_path),
         origin: Some(origin),
         volume,
         max_distance: SOUND_RANGE_DEFAULT,
@@ -56,7 +58,7 @@ pub(super) fn start_fixed_sound(
         return;
     }
     out.audio.push(CGameAudioEvent::Spatial {
-        sound_path: sound_path.to_owned(),
+        sound_path: Arc::from(sound_path),
         origin,
         entity_num: None,
         volume,
@@ -69,7 +71,7 @@ pub(super) fn start_fixed_sound(
 pub(super) fn play_local_script(out: &mut CGameOutput, script: &str, buffered: bool) {
     if buffered {
         out.audio.push(CGameAudioEvent::Global {
-            sound_path: script.to_owned(),
+            sound_path: Arc::from(script),
             volume: 1.0,
         });
     } else {
@@ -77,7 +79,7 @@ pub(super) fn play_local_script(out: &mut CGameOutput, script: &str, buffered: b
             entity_num: -1,
             channel: CHAN_AUTO,
             flags: 0,
-            sound_path: script.to_owned(),
+            sound_path: Arc::from(script),
             origin: None,
             volume: 1.0,
             max_distance: SOUND_RANGE_DEFAULT,

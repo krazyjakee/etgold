@@ -156,7 +156,7 @@ pub(super) fn push_target_effect(
             duration_ms: 350,
         });
         out.audio.push(CGameAudioEvent::Spatial {
-            sound_path: "sound/weapons/dynamite/dynamite_expl.wav".to_owned(),
+            sound_path: "sound/weapons/dynamite/dynamite_expl.wav".into(),
             origin,
             entity_num: None,
             volume: 1.0,
@@ -197,7 +197,7 @@ pub(super) fn push_target_effect(
             duration_ms: 300,
         });
         out.audio.push(CGameAudioEvent::Spatial {
-            sound_path: "sound/weapons/rocket/rocket_expl.wav".to_owned(),
+            sound_path: "sound/weapons/rocket/rocket_expl.wav".into(),
             origin,
             entity_num: None,
             volume: 1.0,
@@ -230,7 +230,7 @@ pub(super) fn push_target_effect(
         });
         // `dl_intensity = 0`: no explosion sound, only the pieces' material bounce sounds.
         out.audio.push(CGameAudioEvent::Spatial {
-            sound_path: material.sound().to_owned(),
+            sound_path: material.sound().into(),
             origin,
             entity_num: None,
             volume: 0.6,

@@ -143,7 +143,7 @@ pub fn play_sound_from_cgame(ev: &CGameAudioEvent) -> Option<PlaySoundEvent> {
             max_distance,
             ..
         } => Some(PlaySoundEvent::Spatial {
-            path: sound_path.clone(),
+            path: sound_path.to_string(),
             pos: et_to_bevy_pos(*origin),
             volume: *volume,
             max_distance: *max_distance,
@@ -152,7 +152,7 @@ pub fn play_sound_from_cgame(ev: &CGameAudioEvent) -> Option<PlaySoundEvent> {
         CGameAudioEvent::Global {
             sound_path, volume, ..
         } => Some(PlaySoundEvent::Global {
-            path: sound_path.clone(),
+            path: sound_path.to_string(),
             volume: *volume,
             bus: AudioBus::Effects,
         }),
@@ -181,7 +181,7 @@ pub fn play_sound_from_cgame(ev: &CGameAudioEvent) -> Option<PlaySoundEvent> {
             range,
         } => Some(PlaySoundEvent::LoopingEntity {
             entity_num: u16::try_from(*entity_num).unwrap_or(u16::MAX),
-            path: sound_path.clone(),
+            path: sound_path.to_string(),
             pos: et_to_bevy_pos(*origin),
             volume: *volume,
             range: *range,

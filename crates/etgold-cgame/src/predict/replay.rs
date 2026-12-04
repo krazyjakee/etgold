@@ -321,7 +321,7 @@ impl PredictionState {
                     | DynamicEntityCollider::OrientedBox { entity_num, .. } => entity_num,
                 };
                 let shadowed = if let Ok(u) = usize::try_from(num)
-                    && u < 1024
+                    && u < NATIVE_MAX_GENTITIES
                 {
                     (self.cached_mover_mask[u >> 6] & (1u64 << (u & 63))) != 0
                 } else if self.cached_mover_has_extra {

@@ -13,9 +13,11 @@
 //! [`crate::normalize_snapshot`] converts a vanilla server's events to it on ingest, so the
 //! [`EventDispatcher`] the cgame runs only ever sees internal numbers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use etgold_net::{EntityState, MAX_GENTITIES, MAX_PS_EVENTS, PlayerState, ProtocolProfile};
+use etgold_net::{
+    EntityState, MAX_GENTITIES, MAX_PS_EVENTS, NATIVE_MAX_GENTITIES, PlayerState, ProtocolProfile,
+};
 use glam::Vec3;
 
 use crate::engine_api::CGameOutput;
@@ -34,6 +36,7 @@ mod tests;
 mod weapon_fx;
 
 pub use bytedirs::decode_byte_dir;
+pub(crate) use context::game_sound_arc;
 pub use context::{EventContext, GAMESOUND_MAX, game_sound};
 use predictable::{MAX_PREDICTED_EVENTS, is_client_predictable_event, unwrap_ps_event_sequence};
 pub use predictable::{PlayerEventWindow, check_playerstate_events};
@@ -56,46 +59,56 @@ struct FiredTempEvent {
 /// even if the snapshots that showed the slot empty were lost.
 const TEMP_EVENT_REUSE_MS: i32 = 1000;
 
-fn boxed_array<T: Copy, const N: usize>(value: T) -> Box<[T; N]> {
-    vec![value; N]
-        .into_boxed_slice()
-        .try_into()
-        .ok()
-        .expect("boxed array length matches N")
-}
-
-/// `number` as an index into the `MAX_GENTITIES` entity arrays.
+/// `number` as an index into the dense entity tracking arrays (`0..NATIVE_MAX_GENTITIES`).
 #[inline]
 fn entity_slot(number: i32) -> Option<usize> {
-    usize::try_from(number).ok().filter(|&i| i < MAX_GENTITIES)
+    usize::try_from(number)
+        .ok()
+        .filter(|&i| i < NATIVE_MAX_GENTITIES)
 }
 
-/// Per-entity tracking state: a boxed array for valid entity numbers plus a map for the
+/// Per-entity tracking state: a dense table starting at `MAX_GENTITIES` (`1024`) and lazily grown
+/// to [`NATIVE_MAX_GENTITIES`] (`8192`) on the first Native entity `>= 1024`, plus a map for
 /// out-of-range numbers an untrusted server may still send.
 #[derive(Debug, Clone)]
 struct EntitySlots<T> {
-    slots: Box<[Option<T>; MAX_GENTITIES]>,
+    slots: Vec<Option<T>>,
     extra: HashMap<i32, T>,
 }
 
 impl<T: Copy> EntitySlots<T> {
     fn new() -> Self {
         Self {
-            slots: boxed_array(None),
+            slots: vec![None; MAX_GENTITIES],
             extra: HashMap::new(),
+        }
+    }
+
+    #[inline]
+    fn ensure_capacity(&mut self, idx: usize) {
+        if idx >= self.slots.len() {
+            self.slots.resize(NATIVE_MAX_GENTITIES, None);
         }
     }
 
     fn get(&self, number: i32) -> Option<T> {
         match entity_slot(number) {
-            Some(idx) => self.slots[idx],
+            Some(idx) => self.slots.get(idx).copied().flatten(),
             None => self.extra.get(&number).copied(),
         }
     }
 
     fn set(&mut self, number: i32, value: Option<T>) {
         match (entity_slot(number), value) {
-            (Some(idx), value) => self.slots[idx] = value,
+            (Some(idx), Some(value)) => {
+                self.ensure_capacity(idx);
+                self.slots[idx] = Some(value);
+            }
+            (Some(idx), None) => {
+                if let Some(slot) = self.slots.get_mut(idx) {
+                    *slot = None;
+                }
+            }
             (None, Some(value)) => {
                 self.extra.insert(number, value);
             }
@@ -131,14 +144,15 @@ pub struct EventDispatcher {
     last_event_sequence: EntitySlots<i32>,
     /// Last temp event fired per entity slot.
     last_temp_event: EntitySlots<FiredTempEvent>,
-    /// Entity slots dispatched since the last [`EventDispatcher::end_entity_frame`].
-    entity_seen: Box<[bool; MAX_GENTITIES]>,
+    /// Entity slots dispatched since the last [`EventDispatcher::end_entity_frame`] (starts at
+    /// `MAX_GENTITIES` and grows lazily to `NATIVE_MAX_GENTITIES` on Native entities `>= 1024`).
+    entity_seen: Vec<bool>,
     /// Entity slots that were active on the previous frame (cleared selectively in O(active)).
     active_slots: Vec<u16>,
     /// Entity slots seen during the current frame (swapped into `active_slots` on frame end).
     next_active_slots: Vec<u16>,
     /// Out-of-range entity numbers dispatched since the last [`EventDispatcher::end_entity_frame`].
-    extra_seen: Vec<i32>,
+    extra_seen: HashSet<i32>,
     /// Server time of the snapshot being dispatched ([`EventDispatcher::begin_entity_frame`]).
     snapshot_time: i32,
     /// Previous local playerstate event window (`ops` in `CG_CheckPlayerstateEvents`).
@@ -181,10 +195,10 @@ impl Default for EventDispatcher {
             last_single_event: EntitySlots::new(),
             last_event_sequence: EntitySlots::new(),
             last_temp_event: EntitySlots::new(),
-            entity_seen: boxed_array(false),
+            entity_seen: vec![false; MAX_GENTITIES],
             active_slots: Vec::new(),
             next_active_slots: Vec::new(),
-            extra_seen: Vec::new(),
+            extra_seen: HashSet::new(),
             snapshot_time: 0,
             last_ps: None,
             last_auth_ps_seq: None,
@@ -327,9 +341,15 @@ impl EventDispatcher {
         for &slot in &self.active_slots {
             let idx = usize::from(slot);
             if !self.entity_seen[idx] {
-                self.last_temp_event.slots[idx] = None;
-                self.last_single_event.slots[idx] = None;
-                self.last_event_sequence.slots[idx] = None;
+                if let Some(entry) = self.last_temp_event.slots.get_mut(idx) {
+                    *entry = None;
+                }
+                if let Some(entry) = self.last_single_event.slots.get_mut(idx) {
+                    *entry = None;
+                }
+                if let Some(entry) = self.last_event_sequence.slots.get_mut(idx) {
+                    *entry = None;
+                }
             }
         }
         for &slot in &self.next_active_slots {
@@ -337,12 +357,17 @@ impl EventDispatcher {
         }
         std::mem::swap(&mut self.active_slots, &mut self.next_active_slots);
         self.next_active_slots.clear();
-        let seen = &self.extra_seen;
-        self.last_single_event.extra.retain(|n, _| seen.contains(n));
-        self.last_event_sequence
-            .extra
-            .retain(|n, _| seen.contains(n));
-        self.last_temp_event.extra.retain(|n, _| seen.contains(n));
+        if !self.last_single_event.extra.is_empty()
+            || !self.last_event_sequence.extra.is_empty()
+            || !self.last_temp_event.extra.is_empty()
+        {
+            let seen = &self.extra_seen;
+            self.last_single_event.extra.retain(|n, _| seen.contains(n));
+            self.last_event_sequence
+                .extra
+                .retain(|n, _| seen.contains(n));
+            self.last_temp_event.extra.retain(|n, _| seen.contains(n));
+        }
         self.extra_seen.clear();
     }
 
@@ -356,12 +381,17 @@ impl EventDispatcher {
     ) {
         match entity_slot(ent.number) {
             Some(idx) => {
+                if idx >= self.entity_seen.len() {
+                    self.entity_seen.resize(NATIVE_MAX_GENTITIES, false);
+                }
                 if !self.entity_seen[idx] {
                     self.entity_seen[idx] = true;
                     self.next_active_slots.push(idx as u16);
                 }
             }
-            None => self.extra_seen.push(ent.number),
+            None => {
+                self.extra_seen.insert(ent.number);
+            }
         }
 
         // Event-only temp entities (`G_TempEntity`): `eType = ET_EVENTS + event`, fired once

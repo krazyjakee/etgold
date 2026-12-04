@@ -747,7 +747,7 @@ fn auto_triggering_speakers_play_on_chan_item_with_a_random_wait() {
             .expect("frame");
         plays.push(out.audio.iter().any(|a| {
             matches!(a, CGameAudioEvent::ChannelSound { channel: CHAN_ITEM, entity_num: 40, sound_path, .. }
-                if sound_path == "sound/world/bird.wav")
+                if sound_path.as_ref() == "sound/world/bird.wav")
         }));
     }
     // Plays at once, waits 5000 +- 200 ms, then plays again.
