@@ -1,4 +1,4 @@
-//! Server-authoritative Native drivable multi-crew vehicles & Tank Arena game host.
+//! Server-authoritative Native drivable multi-crew vehicles game host.
 
 mod combat;
 mod defs;

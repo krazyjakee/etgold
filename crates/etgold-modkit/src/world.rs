@@ -1,4 +1,4 @@
-//! ETGold World (`.egw`) map compiler and **Tank Arena** test map generator.
+//! ETGold World (`.egw`) map compiler.
 //!
 //! Compiles TrenchBroom `.map` files (brushes, `col_*` hulls, inline `*N` models, entities),
 //! 16-bit heightfield tiles (`EHF1`), and glTF prop placements into a validated `.egw` manifest,
@@ -14,7 +14,6 @@
 
 mod compiler;
 mod entities;
-mod tank_arena;
 #[cfg(test)]
 mod tests;
 
@@ -24,4 +23,3 @@ pub use compiler::{
     compile_world, write_compiled_world_pk3,
 };
 pub(crate) use entities::{MapInspection, WorldspawnMetadata, inspect_trenchbroom_map};
-pub use tank_arena::{compile_tank_arena, tank_arena_height};

@@ -10,8 +10,33 @@ use etgold_physics::{
 };
 use glam::Vec3;
 
-use super::tank_arena::push_axis_box_brush;
-use super::{WorldCompileInput, build_builtin_world, compile_tank_arena, compile_world};
+use super::{HeightfieldTileInput, WorldCompileInput, build_builtin_world, compile_world};
+
+fn push_axis_box_brush(out: &mut String, mins: [f32; 3], maxs: [f32; 3], shader: &str) {
+    let [x0, y0, z0] = mins;
+    let [x1, y1, z1] = maxs;
+    out.push_str("{\n");
+    // Outward normal convention `(p2 - p0).cross(p1 - p0)`.
+    out.push_str(&format!(
+        "( {x1} {y0} {z0} ) ( {x1} {y0} {z1} ) ( {x1} {y1} {z0} ) {shader} 0 0 0 1 1\n"
+    ));
+    out.push_str(&format!(
+        "( {x0} {y0} {z0} ) ( {x0} {y1} {z0} ) ( {x0} {y0} {z1} ) {shader} 0 0 0 1 1\n"
+    ));
+    out.push_str(&format!(
+        "( {x0} {y1} {z0} ) ( {x1} {y1} {z0} ) ( {x0} {y1} {z1} ) {shader} 0 0 0 1 1\n"
+    ));
+    out.push_str(&format!(
+        "( {x0} {y0} {z0} ) ( {x0} {y0} {z1} ) ( {x1} {y0} {z0} ) {shader} 0 0 0 1 1\n"
+    ));
+    out.push_str(&format!(
+        "( {x0} {y0} {z1} ) ( {x0} {y1} {z1} ) ( {x1} {y0} {z1} ) {shader} 0 0 0 1 1\n"
+    ));
+    out.push_str(&format!(
+        "( {x0} {y0} {z0} ) ( {x1} {y0} {z0} ) ( {x0} {y1} {z0} ) {shader} 0 0 0 1 1\n"
+    ));
+    out.push_str("}\n");
+}
 
 #[test]
 fn builtin_world_dirs_compile_to_a_named_pk3_and_others_are_left_to_packs() {
@@ -19,17 +44,17 @@ fn builtin_world_dirs_compile_to_a_named_pk3_and_others_are_left_to_packs() {
         "etgold-modkit-builtin-world-{}",
         std::process::id()
     ));
-    let report = build_builtin_world(Path::new("maps/tank_arena"), &out)
-        .expect("tank_arena is built in")
+    let report = build_builtin_world(Path::new("maps/iron_valley"), &out)
+        .expect("iron_valley is built in")
         .expect("compiles");
-    assert_eq!(report.pk3, out.join("tank_arena.pk3"));
+    assert_eq!(report.pk3, out.join("iron_valley.pk3"));
     assert!(report.pk3.is_file());
-    assert!(report.entries.iter().any(|e| e == "maps/tank_arena.egw"));
+    assert!(report.entries.iter().any(|e| e == "maps/iron_valley.egw"));
     assert!(
         report
             .entries
             .iter()
-            .any(|e| e == "scripts/tank_arena.arena")
+            .any(|e| e == "scripts/iron_valley.arena")
     );
     assert!(
         report
@@ -37,16 +62,75 @@ fn builtin_world_dirs_compile_to_a_named_pk3_and_others_are_left_to_packs() {
             .iter()
             .any(|e| e == "models/vehicles/tank_lod0.glb")
     );
+    assert!(build_builtin_world(Path::new("maps/tank_arena"), &out).is_none());
     assert!(build_builtin_world(Path::new("mods/xmas"), &out).is_none());
     let _ = std::fs::remove_dir_all(&out);
 }
 
 #[test]
-fn tank_arena_compiles_validates_and_matches_server_client_pmove_parity() {
-    let compiled = compile_tank_arena().expect("compile Tank Arena");
-    assert_eq!(compiled.manifest.name, "tank_arena");
+fn compiled_world_validates_and_matches_server_client_pmove_and_vmove_parity() {
+    const RES: u32 = 33;
+    const HALF: f32 = 4_096.0;
+    const TILE_SIZE: f32 = HALF * 2.0;
+    const MIN_Z: f32 = -64.0;
+    const MAX_Z: f32 = 256.0;
+
+    let mut samples = Vec::with_capacity((RES * RES) as usize);
+    for iy in 0..RES {
+        let v = iy as f32 / (RES - 1) as f32;
+        let wy = -HALF + v * TILE_SIZE;
+        for ix in 0..RES {
+            let u = ix as f32 / (RES - 1) as f32;
+            let wx = -HALF + u * TILE_SIZE;
+            let z = if wx > 0.0 {
+                ((wx / HALF) * 96.0 + (wy / HALF).abs() * 32.0).clamp(MIN_Z, MAX_Z)
+            } else {
+                0.0
+            };
+            let norm = ((z - MIN_Z) / (MAX_Z - MIN_Z)).clamp(0.0, 1.0);
+            samples.push((norm * f32::from(u16::MAX)).round() as u16);
+        }
+    }
+
+    let mut map_source =
+        String::from("{\n\"classname\" \"worldspawn\"\n\"message\" \"Parity Test\"\n");
+    push_axis_box_brush(
+        &mut map_source,
+        [-512.0, 512.0, -32.0],
+        [512.0, 640.0, 128.0],
+        "textures/common/col_concrete",
+    );
+    map_source.push_str("}\n");
+
+    let input = WorldCompileInput {
+        name: "parity_test".to_owned(),
+        trenchbroom_map: Some(map_source),
+        heightfields: vec![HeightfieldTileInput {
+            origin_xy: [-HALF, -HALF],
+            tile_size: TILE_SIZE,
+            min_z: MIN_Z,
+            max_z: MAX_Z,
+            resolution: RES,
+            samples,
+            surface_flags: 0,
+            splat_path: None,
+            material_layers: Vec::new(),
+        }],
+        instances: Vec::new(),
+        sun: EgwSunLight::default(),
+        command_map: None,
+        materials: Vec::new(),
+        grass_mask_path: None,
+        grass_layers: Vec::new(),
+        generate_preview_glb: true,
+        model_sources: BTreeMap::new(),
+        model_search_dirs: Vec::new(),
+    };
+
+    let compiled = compile_world(&input).expect("compile parity test world");
+    assert_eq!(compiled.manifest.name, "parity_test");
     assert_eq!(compiled.manifest.tiles.len(), 1);
-    assert_eq!(compiled.manifest.collision_brushes.len(), 4);
+    assert_eq!(compiled.manifest.collision_brushes.len(), 1);
     assert!(!compiled.manifest.exceeds_recommended_bounds());
 
     // Preview GLB must be a valid glTF 2.0 binary with POSITION min/max.
@@ -71,9 +155,9 @@ fn tank_arena_compiles_validates_and_matches_server_client_pmove_parity() {
         vec![EgwHeightfieldData::new(tile_meta, tile_data)],
     );
 
-    // Simulate walking across the flat motor pool toward the central ramp on both worlds.
+    // Server authority and client prediction must stay bit-identical on compiled EGW terrain.
     let mut server_ps = PmovePlayerState {
-        origin: Vec3::new(-9_600.0, 0.0, 48.0),
+        origin: Vec3::new(-1_024.0, 0.0, 48.0),
         command_time: 0,
         ..Default::default()
     };
@@ -94,63 +178,21 @@ fn tank_arena_compiles_validates_and_matches_server_client_pmove_parity() {
         pmove(&mut client_ps, &input, &client_world, &cfg);
     }
 
-    // Server authority and client prediction must stay bit-identical on Tank Arena terrain.
     assert_eq!(server_ps.origin, client_ps.origin);
     assert_eq!(server_ps.velocity, client_ps.velocity);
     assert!(
-        server_ps.origin.x > -9_500.0,
-        "player should walk forward across Tank Arena motor pool, got {:?}",
+        server_ps.origin.x > -900.0,
+        "player should walk forward across terrain, got {:?}",
         server_ps.origin
     );
     assert!(
         server_ps.origin.z > 10.0 && server_ps.origin.z < 64.0,
-        "player should stand on Tank Arena ground, got z={}",
+        "player should stand on ground, got z={}",
         server_ps.origin.z
-    );
-}
-
-#[test]
-fn tank_arena_bundles_vehicle_glbs_and_matches_vmove_parity() {
-    let compiled = compile_tank_arena().expect("compile Tank Arena");
-    let arena_files: Vec<_> = compiled
-        .extra_files
-        .iter()
-        .filter(|(path, _)| path == "scripts/tank_arena.arena")
-        .collect();
-    assert_eq!(arena_files.len(), 1);
-    let arena_text = std::str::from_utf8(&arena_files[0].1).expect("utf8 arena script");
-    assert!(arena_text.contains("\"tank_arena\""));
-
-    let glb_files: Vec<_> = compiled
-        .extra_files
-        .iter()
-        .filter(|(path, _)| path.ends_with(".glb"))
-        .collect();
-    assert_eq!(glb_files.len(), 4);
-    assert_eq!(compiled.extra_files.len(), 5);
-    for (path, bytes) in glb_files {
-        let scene = GlbScene::from_bytes(bytes, &GlbLimits::runtime_prop())
-            .unwrap_or_else(|e| panic!("invalid vehicle GLB {path}: {e}"));
-        assert!(!scene.primitives.is_empty());
-    }
-
-    let tile_meta = compiled.manifest.tiles[0].clone();
-    let tile_data =
-        EgwHeightfieldTileData::decode_ehf(&compiled.heightfield_files[0].1).expect("decode EHF1");
-    let server_world = EgwCollisionWorld::from_manifest(
-        &compiled.manifest,
-        vec![EgwHeightfieldData::new(
-            tile_meta.clone(),
-            tile_data.clone(),
-        )],
-    );
-    let client_world = EgwCollisionWorld::from_manifest(
-        &compiled.manifest,
-        vec![EgwHeightfieldData::new(tile_meta, tile_data)],
     );
 
     let mut server_tank =
-        VehicleMoveState::spawn(VehicleType::Tank, Vec3::new(-9_200.0, -800.0, 24.0), 0.0, 0);
+        VehicleMoveState::spawn(VehicleType::Tank, Vec3::new(-1_024.0, -512.0, 24.0), 0.0, 0);
     let mut client_tank = server_tank.clone();
     let vcfg = VmoveConfig::default();
 
@@ -170,8 +212,8 @@ fn tank_arena_bundles_vehicle_glbs_and_matches_vmove_parity() {
 
     assert_eq!(server_tank, client_tank);
     assert!(
-        server_tank.origin.x > -9_100.0 && server_tank.velocity.x > 100.0,
-        "tank should drive forward out of the motor pool, got {:?} / {:?}",
+        server_tank.origin.x > -900.0 && server_tank.velocity.x > 100.0,
+        "tank should drive forward across terrain, got {:?} / {:?}",
         server_tank.origin,
         server_tank.velocity
     );

@@ -471,7 +471,7 @@ mod tests {
         for (name, bytes) in [
             ("maps/oasis.bsp", b"IBSP".as_slice()),
             ("maps/goldrush.bsp", b"IBSP".as_slice()),
-            ("maps/tank_arena.egw", b"version = 1\n".as_slice()),
+            ("maps/valley_west.egw", b"version = 1\n".as_slice()),
             ("maps/goldrush.txt", b"readme".as_slice()),
             ("maps/sub/skip.egw", b"version = 1\n".as_slice()),
         ] {
@@ -488,7 +488,7 @@ mod tests {
                 "maps/goldrush.bsp",
                 "maps/iron_valley.egw",
                 "maps/oasis.bsp",
-                "maps/tank_arena.egw",
+                "maps/valley_west.egw",
             ]
         );
     }

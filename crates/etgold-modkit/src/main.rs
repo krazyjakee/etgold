@@ -18,7 +18,7 @@ USAGE:
 ARGS:
     <PACK_DIR>...       Pack directories, each holding a pack.toml and a src/ tree (classic
                         [[model]] or [world] packs), or a built-in ETGold World directory
-                        (maps/tank_arena, maps/iron_valley)
+                        (maps/iron_valley)
 
 OPTIONS:
     -o, --out <PATH>    Output directory (for 'build'), .glb (for 'terrain-preview'), or .egwnav
@@ -558,11 +558,11 @@ mod tests {
                 out: PathBuf::from("iron_valley.egwnav"),
             })
         );
-        let short = os_args(&["bake-nav", "-o", "out.egwnav", "maps/tank_arena"]);
+        let short = os_args(&["bake-nav", "-o", "out.egwnav", "maps/my_world"]);
         assert_eq!(
             parse_args(short).expect("bake-nav short"),
             Some(Command::BakeNav {
-                pack: PathBuf::from("maps/tank_arena"),
+                pack: PathBuf::from("maps/my_world"),
                 out: PathBuf::from("out.egwnav"),
             })
         );

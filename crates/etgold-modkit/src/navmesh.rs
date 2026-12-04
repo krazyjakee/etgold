@@ -360,7 +360,6 @@ fn load_world_inputs(
         .filter(|name| crate::world::BUILTIN_WORLDS.contains(name))
     {
         let compiled = match name {
-            "tank_arena" => crate::world::compile_tank_arena().map_err(ModkitError::Content)?,
             "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_or_egw))
                 .map_err(ModkitError::Content)?,
             _ => unreachable!(),

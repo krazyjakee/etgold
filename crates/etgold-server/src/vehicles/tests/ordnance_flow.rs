@@ -17,8 +17,8 @@ use super::super::ordnance::{
 };
 use super::super::support::TAPOUT_RESPAWN_MS;
 use super::{
-    NativeVehicleGameHost, TestBridge, UserCmd, custom_test_world, duel_test_world,
-    tank_arena_test_world, test_host, think,
+    NativeVehicleGameHost, TestBridge, UserCmd, custom_test_world, duel_test_world, test_host,
+    think, vehicle_test_world,
 };
 use crate::game_abi::{GameEngineBridge, GameHost};
 use crate::interest::EntityTeam;
@@ -220,7 +220,7 @@ fn rocket_is_a_linear_et_missile_that_hits_the_enemy_and_grenades_arc_bounce_and
 
 #[test]
 fn explosive_splash_reaches_vehicle_hulls_respecting_teams_and_armour() {
-    let mut bridge = TestBridge::new(tank_arena_test_world());
+    let mut bridge = TestBridge::new(vehicle_test_world());
     let mut host = test_host();
     host.init(0, 1, false, &mut bridge).expect("init");
     host.client_begin(0, &mut bridge).expect("axis");
@@ -434,7 +434,7 @@ fn ammo_pack_refills_and_spawn_protection_blocks_damage_until_fired_or_expired()
 
 #[test]
 fn vehicle_board_and_repair_reach_is_measured_from_the_oriented_hull() {
-    let mut bridge = TestBridge::new(tank_arena_test_world());
+    let mut bridge = TestBridge::new(vehicle_test_world());
     let mut host = test_host();
     host.init(0, 1, false, &mut bridge).expect("init");
     host.client_begin(0, &mut bridge).expect("axis");

@@ -623,7 +623,6 @@ fn compile_builtin_world_if_matching(pack_dir: &Path) -> Option<Result<CompiledW
         return None;
     }
     let compiled = match name {
-        "tank_arena" => crate::world::compile_tank_arena(),
         "iron_valley" => crate::showcase::compile_iron_valley(),
         _ => return None,
     };

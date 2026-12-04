@@ -61,7 +61,7 @@ fn charge_times_configstring() -> String {
     out
 }
 
-/// Pure-Rust Native game host with multi-crew drivable vehicles and Tank Arena support.
+/// Pure-Rust Native game host with multi-crew drivable vehicles.
 #[derive(Debug)]
 pub struct NativeVehicleGameHost {
     pub(in crate::vehicles) players: HashMap<i32, NativePlayer>,

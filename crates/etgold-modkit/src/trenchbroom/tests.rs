@@ -10,7 +10,7 @@ const SYNTHETIC_MAP: &str = r#"
 // Format: Quake3
 {
 "classname" "worldspawn"
-"message" "Tank Arena"
+"message" "Test World"
 // brush 0: 64x64x64 convex collision hull at (0..64, 0..64, 0..64)
 {
 ( 0 0 0 ) ( 0 64 0 ) ( 0 0 64 ) col_concrete 0 0 0 1 1 0 0 0
@@ -68,7 +68,7 @@ fn parses_synthetic_map_with_collision_hull_and_inline_door() {
     );
     assert_eq!(
         world.properties.get("message").map(String::as_str),
-        Some("Tank Arena")
+        Some("Test World")
     );
     assert_eq!(world.brushes.len(), 1);
     let hull = &world.brushes[0];

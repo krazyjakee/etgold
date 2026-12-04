@@ -669,7 +669,7 @@ fn native_128_client_egw_swarm_mtu_cs_players_ext_and_los_occlusion() {
 }
 
 #[test]
-fn native_tank_arena_multi_crew_vehicle_combat_over_loopback_udp() {
+fn native_multi_crew_vehicle_combat_over_loopback_udp() {
     let root = temp_test_dir("tank_crew");
     let entities = concat!(
         "{\n\"classname\" \"worldspawn\"\n}\n",
@@ -678,12 +678,12 @@ fn native_tank_arena_multi_crew_vehicle_combat_over_loopback_udp() {
         "{\n\"classname\" \"vehicle_spawn\"\n\"vehicle_type\" \"tank\"\n\"team\" \"axis\"\n",
         "\"origin\" \"-520 0 16\"\n\"angle\" \"0\"\n\"respawn_time\" \"2\"\n}\n",
     );
-    write_egw_map(&root, "tank_arena", entities, Vec::new());
+    write_egw_map(&root, "iron_valley", entities, Vec::new());
 
     let mut server = DedicatedServer::bind(swarm_server_config(root.clone(), NATIVE_MAX_CLIENTS))
-        .expect("bind tank_arena server");
-    let desc = server.map_descriptor("tank_arena");
-    server.load_map_from_vfs(&desc).expect("load tank_arena");
+        .expect("bind iron_valley server");
+    let desc = server.map_descriptor("iron_valley");
+    server.load_map_from_vfs(&desc).expect("load iron_valley");
 
     let mut now = Instant::now();
     let mut level_time_ms = 300;

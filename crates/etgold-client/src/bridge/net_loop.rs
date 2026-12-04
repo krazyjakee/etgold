@@ -204,7 +204,7 @@ impl ClientEngineApi for CvarEngine<'_> {
     fn submit_output(&mut self, _output: CGameOutput) {}
 }
 
-/// Bare lowercase map name (`maps/Oasis.bsp` -> `oasis`, `maps/tank_arena.egw` -> `tank_arena`).
+/// Bare lowercase map name (`maps/Oasis.bsp` -> `oasis`, `maps/iron_valley.egw` -> `iron_valley`).
 /// Only a leading `maps/` is removed, so other directories stay part of the name (unlike
 /// [`raw_map_name`]).
 #[must_use]

@@ -311,7 +311,7 @@ pub fn local_vehicle_view(
     let mut angles = view_angles_deg;
     let (pitch_min, pitch_max) = match mode {
         VehicleCameraMode::FirstPerson => (seat.pitch_min_deg, seat.pitch_max_deg),
-        // Chase camera allows looking further down into the Tank Arena bowl from ridges.
+        // Chase camera allows looking further down into terrain valleys from ridges.
         VehicleCameraMode::ThirdPerson => {
             (seat.pitch_min_deg.min(-25.0), seat.pitch_max_deg.max(24.0))
         }

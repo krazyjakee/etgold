@@ -319,15 +319,15 @@ fn systeminfo_view_limits_parsing_bounds_and_sanitization() {
 #[test]
 fn systeminfo_maps_format_and_parse_prioritize_egw_and_sanitize() {
     let formatted = format_systeminfo_maps(
-        &["Iron_Valley", "tank_arena", "../evil"],
+        &["Iron_Valley", "valley_east", "../evil"],
         &["oasis", "goldrush", "iron_valley"],
     );
-    assert_eq!(formatted, "goldrush iron_valley oasis tank_arena");
+    assert_eq!(formatted, "goldrush iron_valley oasis valley_east");
 
     let info = InfoString::parse(&format!(r"\{SV_ETGOLD_MAPS_KEY}\{formatted} ../bad;cmd"));
     assert_eq!(
         parse_systeminfo_maps(&info),
-        vec!["goldrush", "iron_valley", "oasis", "tank_arena"]
+        vec!["goldrush", "iron_valley", "oasis", "valley_east"]
     );
 
     let many_bsp: Vec<String> = (0..160).map(|i| format!("custom_bsp_{i:03}")).collect();
