@@ -128,11 +128,34 @@ pub struct LocalSeatedVehicle {
     pub presentation: VehiclePresentation,
 }
 
+/// `true` when seat `seat_index` of `spec` has something to aim (so a crosshair is useful),
+/// mirroring the server's seated fire routing: a driver-gunner's main cannon, a gunner's mounted
+/// MG, or a passenger seat with `can_fire_personal_weapon`. Pure drivers never fire.
+#[must_use]
+pub fn seat_can_aim(spec: &DynamicVehicleSpec, seat_index: u8) -> bool {
+    let Some(seat) = spec.seats.get(usize::from(seat_index)) else {
+        return false;
+    };
+    let mounted = seat.weapon_slot.is_some();
+    match seat.role {
+        SeatRole::Driver => false,
+        SeatRole::DriverGunner => mounted || spec.main_cannon_damage > 0,
+        SeatRole::Gunner => mounted || spec.top_mg_damage > 0,
+        SeatRole::Passenger => seat.can_fire_personal_weapon,
+    }
+}
+
 impl LocalSeatedVehicle {
     /// World pose of the local player's seat.
     #[must_use]
     pub fn seat_pose(&self) -> Option<SeatWorldPose> {
         vehicle_seat_world_transform_with_spec(&self.state, &self.spec, self.seat_index)
+    }
+
+    /// `true` when the local seat has something to aim; see [`seat_can_aim`].
+    #[must_use]
+    pub fn seat_can_aim(&self) -> bool {
+        seat_can_aim(&self.spec, self.seat_index)
     }
 
     /// Unsprung chassis pose and sprung-body offset to draw at render time `time_ms + sub_ms`.
