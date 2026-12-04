@@ -31,6 +31,7 @@ use crate::bridge::world::LiveEntity;
 use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::render::MapVfsResource;
 use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::coords::et_to_bevy_pos;
 use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial};
 use crate::render::models::Q3ModelAssetParams;
 use crate::render::multiview::MultiviewCamera;
@@ -63,6 +64,8 @@ pub struct VehicleSyncScratch {
     pub(in crate::render::vehicles) rider_entities: HashMap<i32, Option<Entity>>,
     /// Reusable list of rider entity numbers missing from [`Self::rider_entities`] this frame.
     unresolved_riders: Vec<i32>,
+    /// Seat index of each rider in [`Self::riders`] this frame.
+    rider_seats: HashMap<i32, u8>,
 }
 
 /// Hull poses used to move seated crew onto the drawn hull.
@@ -76,6 +79,20 @@ struct CrewAnchor {
     drawn: Transform,
     /// World yaw (ET degrees) of the drawn hull, used to extract pitch/roll tilt for seated crew.
     drawn_yaw_deg: f32,
+    /// Hull-space (Bevy) shift carrying turret-attached crew onto a drawn turret whose pivot
+    /// (stock `.md3` `tag_turret`) differs horizontally from the spec's `turret_pivot_local`:
+    /// the seat pose rotates about the spec pivot, the drawn turret about its tag, which differ
+    /// by exactly this constant in hull space at every turret yaw.
+    turret_seat_shift: Vec3,
+    /// Bit `i` set when seat `i` is `attached_to_turret`.
+    turret_seat_mask: u64,
+}
+
+/// Horizontal hull-space (Bevy) offset from the spec turret pivot to the drawn one.
+fn turret_seat_shift(drawn_pivot_bevy: Vec3, spec_pivot_et: glam::Vec3) -> Vec3 {
+    let delta = drawn_pivot_bevy - et_to_bevy_pos(spec_pivot_et);
+    let shift = Vec3::new(delta.x, 0.0, delta.z);
+    if shift.is_finite() { shift } else { Vec3::ZERO }
 }
 
 /// Pitch/roll tilt component of a vehicle hull rotation (`R_hull * R_yaw^-1`) so a seated
@@ -365,6 +382,19 @@ pub fn sync_vehicle_entities_system(
         }
 
         let xforms = vehicle_part_transforms_for_spec(&net, spec);
+        let turret_shift = stock_model
+            .as_deref()
+            .filter(|m| !m.turret_parts.is_empty())
+            .map_or(Vec3::ZERO, |m| {
+                turret_seat_shift(m.turret_pivot_bevy, spec.turret_pivot_local)
+            });
+        let turret_seat_mask = spec
+            .seats
+            .iter()
+            .enumerate()
+            .take(64)
+            .filter(|(_, seat)| seat.attached_to_turret)
+            .fold(0u64, |mask, (idx, _)| mask | (1u64 << idx));
         scratch.anchors.insert(
             net.entity_num,
             CrewAnchor {
@@ -372,6 +402,8 @@ pub fn sync_vehicle_entities_system(
                 local: local.map(|l| hull_transform(l.state.origin, l.state.hull_angles)),
                 drawn: xforms.hull,
                 drawn_yaw_deg: net.hull_angles.y,
+                turret_seat_shift: turret_shift,
+                turret_seat_mask,
             },
         );
         // Wheels hang from the unsprung chassis: their pose in the (sprung) hull's space.
@@ -682,6 +714,7 @@ pub fn sync_vehicle_entities_system(
         return;
     }
     scratch.riders.clear();
+    scratch.rider_seats.clear();
     for ent in interpolated {
         if ent.e_type == ET_PLAYER
             && let Some(seat) = decode_entity_vehicle_seat(&ent.state)
@@ -689,6 +722,7 @@ pub fn sync_vehicle_entities_system(
             scratch
                 .riders
                 .insert(ent.number, (seat.vehicle_entity_num, false));
+            scratch.rider_seats.insert(ent.number, seat.seat_index);
         }
     }
     if let Some(local) = seated {
@@ -696,6 +730,7 @@ pub fn sync_vehicle_entities_system(
         scratch
             .riders
             .insert(local_client, (local.vehicle_entity_num, true));
+        scratch.rider_seats.insert(local_client, local.seat_index);
     }
     if scratch.riders.is_empty() {
         scratch.rider_entities.clear();
@@ -718,6 +753,13 @@ pub fn sync_vehicle_entities_system(
             let mut next = *tf;
             if from != anchor.drawn {
                 reanchor(&mut next, &from, &anchor.drawn);
+            }
+            let on_turret = scratch
+                .rider_seats
+                .get(&rider_num)
+                .is_some_and(|&seat| seat < 64 && anchor.turret_seat_mask & (1u64 << seat) != 0);
+            if on_turret && anchor.turret_seat_shift != Vec3::ZERO {
+                next.translation += anchor.drawn.rotation * anchor.turret_seat_shift;
             }
             // Apply the hull's terrain + suspension pitch/roll tilt while letting `rig.pivot`
             // own horizontal yaw (prevents clipping through roof/doors on hills or bumps).

@@ -445,6 +445,9 @@ pub struct CharacterAnimState {
     /// Locked hull-forward body yaw (ET degrees) for seated drivers / non-turret cockpit crew so
     /// orbiting a chase camera turns only the head rather than twisting the body backwards.
     pub vehicle_body_yaw: Option<f32>,
+    /// Mans a vehicle's mounted MG (`SeatRole::Gunner`, e.g. the tank cupola MG): drawn standing
+    /// in the W:ET `mounted mg42` stance (`stand_mg42` / `firing_mg42`) instead of crouched.
+    pub vehicle_mounted_mg: bool,
     /// Ragdoll of a wounded body thrown through the air (`cg_ragdoll`).
     ragdoll: RagdollSlot,
     /// Output / state: smoothed lean offset (`pe.leanDirection`, units, `+` = right).
@@ -487,6 +490,7 @@ impl CharacterAnimState {
             vehicle_seated: false,
             vehicle_hide_weapon: false,
             vehicle_body_yaw: None,
+            vehicle_mounted_mg: false,
             ragdoll: RagdollSlot::default(),
             lean: 0.0,
             smoothed_velocity: glam::Vec3::ZERO,
