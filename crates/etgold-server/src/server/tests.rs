@@ -3242,7 +3242,10 @@ fn bots_sleep_when_empty_and_tick_usercmds_on_native_objective_map() {
         .classic_goals
         .as_ref()
         .expect("objective goals discovered on non-territory Native map");
-    assert!(!goals.goals.is_empty(), "expected discovered objective goals");
+    assert!(
+        !goals.goals.is_empty(),
+        "expected discovered objective goals"
+    );
 
     let mut now = Instant::now();
     let _ = server.execute_console_command("addbot axis soldier", now);
@@ -3368,7 +3371,9 @@ fn classic_maps_disable_native_bots_and_delegate_to_omnibot() {
     // `G_BOT_FREE_CLIENT`, and OOB/status report them accurately without waking `bot_runtime`.
     let omni_slot = server.state.bot_allocate_client(-1);
     assert!(omni_slot >= 0, "expected free Omni-Bot slot");
-    server.state.set_userinfo(omni_slot, r"\name\^2OmniBot\team\r");
+    server
+        .state
+        .set_userinfo(omni_slot, r"\name\^2OmniBot\team\r");
     assert_eq!(server.bot_count(), 1);
     assert_eq!(server.bot_runtime().manager.bot_count(), 0);
     let info = server.state.build_info_response_info(Some("chal"));

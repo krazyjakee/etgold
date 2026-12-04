@@ -510,7 +510,9 @@ impl NativeVehicleGameHost {
             let feeds = &mut self.team_feeds;
             feeds.enter_ms.retain(|cid, _| players.contains_key(cid));
             feeds.entnfo_live.retain(|cid| players.contains_key(cid));
-            feeds.last_spot_ms.retain(|cid, _| players.contains_key(cid));
+            feeds
+                .last_spot_ms
+                .retain(|cid, _| players.contains_key(cid));
             for &cid in players.keys() {
                 feeds.enter_ms.entry(cid).or_insert(level_time);
             }
@@ -655,8 +657,8 @@ impl NativeVehicleGameHost {
             MASK_SHOT,
             false,
         );
-        let max_dist = (world_tr.fraction.clamp(0.0, 1.0) * SPOT_MAX_RANGE + 32.0)
-            .min(SPOT_MAX_RANGE);
+        let max_dist =
+            (world_tr.fraction.clamp(0.0, 1.0) * SPOT_MAX_RANGE + 32.0).min(SPOT_MAX_RANGE);
 
         let mut best: Option<(f32, SpottedTarget, &'static str)> = None;
 
@@ -757,9 +759,7 @@ impl NativeVehicleGameHost {
         let mut mates: Vec<i32> = self
             .players
             .iter()
-            .filter(|&(&cid, p)| {
-                !p.spectator && p.team == team && !self.votes.is_bot_client(cid)
-            })
+            .filter(|&(&cid, p)| !p.spectator && p.team == team && !self.votes.is_bot_client(cid))
             .map(|(&cid, _)| cid)
             .collect();
         mates.sort_unstable();
@@ -953,8 +953,7 @@ impl NativeVehicleGameHost {
                 visible_contacts.clear();
                 for c in &contacts[slot] {
                     if c.actively_spotted
-                        || c.sighting
-                            .is_some_and(|s| s.seen_by_other_teammate(cid))
+                        || c.sighting.is_some_and(|s| s.seen_by_other_teammate(cid))
                     {
                         visible_contacts.push(c.entity);
                     }

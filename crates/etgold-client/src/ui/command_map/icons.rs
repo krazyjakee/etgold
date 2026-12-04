@@ -482,31 +482,32 @@ pub fn collect_map_icons_into(
         if !include_objectives
             && out[..n].iter().any(|existing| {
                 matches!(
-                    existing.kind,
-                    MapIconKind::SpottedEnemy => {
-                if let Some((origin, yaw)) = live.players.get(&e.data) {
-                    icon.world = origin.truncate();
-                    icon.yaw = yaw.or(icon.yaw);
+                        existing.kind,
+                        MapIconKind::SpottedEnemy => {
+                    if let Some((origin, yaw)) = live.players.get(&e.data) {
+                        icon.world = origin.truncate();
+                        icon.yaw = yaw.or(icon.yaw);
+                    }
+                    if e.kind == map_entity_type::NATIVE_SPOTTED_ENEMY {
+                        icon.priority = MapIconPriority::Urgent;
+                    }
                 }
-                if e.kind == map_entity_type::NATIVE_SPOTTED_ENEMY {
-                    icon.priority = MapIconPriority::Urgent;
+                MapIconKind::EnemyVehicle => {
+                    if let Some(&(origin, yaw)) = live.vehicles.get(&e.data) {
+                        icon.world = origin.truncate();
+                        icon.yaw = Some(yaw);
+                    }
+                    if e.kind == map_entity_type::NATIVE_SPOTTED_VEHICLE {
+                        icon.priority = MapIconPriority::Urgent;
+                    }
                 }
-            }
-            MapIconKind::EnemyVehicle => {
-                if let Some(&(origin, yaw)) = live.vehicles.get(&e.data) {
-                    icon.world = origin.truncate();
-                    icon.yaw = Some(yaw);
-                }
-                if e.kind == map_entity_type::NATIVE_SPOTTED_VEHICLE {
-                    icon.priority = MapIconPriority::Urgent;
-                }
-            }
-            MapIconKind::Construct
-                        | MapIconKind::Destruct
-                        | MapIconKind::Tank
-                        | MapIconKind::Marker
-                        | MapIconKind::Objective
-                ) && existing.world.distance_squared(world) <= 160.0 * 160.0
+                MapIconKind::Construct
+                            | MapIconKind::Destruct
+                            | MapIconKind::Tank
+                            | MapIconKind::Marker
+                            | MapIconKind::Objective
+                    )
+                    && existing.world.distance_squared(world) <= 160.0 * 160.0
             })
         {
             continue;
