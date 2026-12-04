@@ -20,11 +20,11 @@ pub const DEFAULT_TACTICAL_HZ: f32 = 4.0;
 /// Default perception scan cadence in Hz (5–10 Hz).
 pub const DEFAULT_PERCEPTION_HZ: f32 = 10.0;
 /// Default hard cap on total A* polygon expansions across all bots per server tick.
-pub const DEFAULT_MAX_ASTAR_EXPANSIONS_PER_TICK: usize = 2_048;
+pub const DEFAULT_MAX_ASTAR_EXPANSIONS_PER_TICK: usize = 8_192;
 /// Default hard cap on A* path queries started per server tick.
 pub const DEFAULT_MAX_PATH_QUERIES_PER_TICK: usize = 8;
 /// Default per-query expansion cap so a single complex path never exhausts the tick budget.
-pub const DEFAULT_MAX_EXPANSIONS_PER_QUERY: usize = 512;
+pub const DEFAULT_MAX_EXPANSIONS_PER_QUERY: usize = 2_048;
 /// Default hard cap on `CollisionWorld` LOS raycasts across all bots per server tick.
 pub const DEFAULT_MAX_LOS_TRACES_PER_TICK: usize = 64;
 /// Default capacity of the stuck-position telemetry ring buffer.

@@ -7,8 +7,9 @@ pub const ENAV_MAGIC: [u8; 4] = *b"ENAV";
 /// Supported `ENAV` binary navigation mesh format version.
 pub const ENAV_FORMAT_VERSION: u32 = 1;
 
-/// Hard upper bound on an encoded `.egwnav` payload in bytes (32 MiB).
-pub const MAX_NAV_BYTES: usize = 32 * 1024 * 1024;
+/// Hard upper bound on an encoded `.egwnav` payload in bytes (128 MiB; a 64-unit-cell bake of a
+/// ~49k-unit terrain world encodes to ~45 MB).
+pub const MAX_NAV_BYTES: usize = 128 * 1024 * 1024;
 
 /// Maximum number of tiles accepted in a single [`EgwNavMesh`].
 pub const MAX_NAV_TILES: usize = 256;
@@ -26,7 +27,7 @@ pub const MAX_NAV_VERTS_PER_POLY: usize = 8;
 pub const MAX_NAV_LINKS_PER_TILE: usize = 65_536;
 
 /// Maximum number of off-mesh traversal links accepted in a single [`EgwNavMesh`].
-pub const MAX_NAV_OFFMESH_LINKS: usize = 4_096;
+pub const MAX_NAV_OFFMESH_LINKS: usize = 16_384;
 
 /// Standard walkable ground/floor polygon.
 pub const NAV_AREA_WALKABLE: u32 = 1 << 0;

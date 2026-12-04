@@ -12,7 +12,7 @@ use crate::interest::EntityTeam;
 
 /// Default maximum A* polygon expansions per path query so huge/adversarial navmeshes never stall
 /// a 20 Hz server tick.
-pub const DEFAULT_MAX_PATH_EXPANSIONS: usize = 4_096;
+pub const DEFAULT_MAX_PATH_EXPANSIONS: usize = 16_384;
 
 /// Default maximum snap distance (Quake units) when locating start/goal polygons on the navmesh.
 pub const DEFAULT_NAV_SNAP_DISTANCE: f32 = 512.0;
