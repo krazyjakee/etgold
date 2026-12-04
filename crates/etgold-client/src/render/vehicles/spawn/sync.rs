@@ -2,12 +2,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use etgold_cgame::{CGameModule, CGameRenderEvent};
 use etgold_cgame::bg_public::ET_PLAYER;
 use etgold_cgame::vehicles::{
     SuspensionOffset, decode_vehicle_def_id, fallback_vehicle_type_for_spec,
     net_state_to_vehicle_move_with_spec, suspension_tuning_for_spec,
 };
+use etgold_cgame::{CGameModule, CGameRenderEvent};
 use etgold_net::{ET_VEHICLE, VehicleNetState, decode_entity_vehicle_seat};
 use etgold_physics::{SeatRole, VehicleDefId, VehicleType, shortest_deg_delta};
 

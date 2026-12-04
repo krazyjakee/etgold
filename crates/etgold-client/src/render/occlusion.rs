@@ -863,8 +863,10 @@ mod tests {
         let (mut app, cams) = app_with_cameras();
         app.insert_resource(RenderSettings::with_preset(VisualPreset::Classic));
         // Live match frame so offline map explorer egui overlay does not trigger.
-        let mut live = crate::bridge::net_loop::LiveFrame::default();
-        live.active = true;
+        let live = crate::bridge::net_loop::LiveFrame {
+            active: true,
+            ..Default::default()
+        };
         app.insert_resource(live);
 
         // On MainMenu, UiOverlayCamera owns IsDefaultUiCamera and stays active.

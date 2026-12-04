@@ -170,7 +170,11 @@ pub fn sync_viewmodel_system(
                 .cgame
                 .interpolator
                 .snap()
-                .and_then(|snap| snap.entities.iter().find(|es| es.number == s.vehicle_entity_num))
+                .and_then(|snap| {
+                    snap.entities
+                        .iter()
+                        .find(|es| es.number == s.vehicle_entity_num)
+                })
                 .and_then(etgold_net::VehicleNetState::from_entity_state)
         });
     let effective_weapon = if has_snap {
