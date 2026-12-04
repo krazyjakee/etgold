@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
 
 use bevy::camera::visibility::NoAutoAabb;
 use bevy::ecs::system::SystemParam;
@@ -11,7 +10,7 @@ use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::light::{DirectionalLightShadowMap, NotShadowCaster};
 use bevy::pbr::Lightmap;
 use bevy::prelude::*;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
+use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, Task};
 use etgold_cvar::CvarRegistry;
 use etgold_shader::ShaderLibrary;
 
@@ -165,9 +164,6 @@ pub fn handle_vid_restart_system(
 pub struct MapLoadState {
     task: Option<Task<Option<PreparedMap>>>,
     map_name: Option<String>,
-    /// Published by `prepare_map` immediately after parsing the BSP (~15 ms in):
-    /// `0` = pending, `1` = map has no global distance fog, `2` = map has global distance fog.
-    fog_hint: Arc<AtomicU8>,
 }
 
 impl MapLoadState {
@@ -183,18 +179,6 @@ impl MapLoadState {
         self.map_name.as_deref()
     }
 
-    /// Early global-fog hint published once the background task parses the BSP: `None` while
-    /// still parsing, `Some(true)` when the map's camera carries `DistanceFog` (global fog, or an
-    /// inert fog kept on maps with liquids), `Some(false)` otherwise.
-    #[must_use]
-    pub fn loading_map_has_fog(&self) -> Option<bool> {
-        match self.fog_hint.load(Ordering::Acquire) {
-            1 => Some(false),
-            2 => Some(true),
-            _ => None,
-        }
-    }
-
     /// Cancels the running background load (disconnect / unload); its staged assets are
     /// dropped without ever being uploaded.
     pub fn cancel(&mut self) {
@@ -202,8 +186,88 @@ impl MapLoadState {
             tracing::debug!(map = ?self.map_name, "cancelled background map load");
         }
         self.map_name = None;
-        self.fog_hint.store(0, Ordering::Release);
     }
+}
+
+/// Background startup prewarm for stock characters and held weapons so the first map load hits
+/// warm CPU model caches instead of parsing every stock `.char`/`.mdm`/`.mdx`/`.weap`/`.md3` on
+/// demand.
+#[derive(Resource, Default)]
+pub struct StartupModelPrewarmState {
+    task: Option<Task<(CharacterCache, WeaponAssetCache)>>,
+    last_vfs_sig: u64,
+}
+
+/// `Update`: once [`MapVfsResource`] mounts on the front-end menus, pre-parses stock characters
+/// and weapons on [`AsyncComputeTaskPool`] and absorbs them into [`CharacterCache`] /
+/// [`WeaponAssetCache`] when finished.
+pub fn prewarm_stock_models_on_startup_system(
+    vfs_res: Option<Res<MapVfsResource>>,
+    map_load: Res<MapLoadState>,
+    loaded_map: Res<LoadedMapAssets>,
+    mut state: ResMut<StartupModelPrewarmState>,
+    mut characters: Option<ResMut<CharacterCache>>,
+    mut weapons: Option<ResMut<WeaponAssetCache>>,
+) {
+    if let Some(task) = state.task.as_mut() {
+        let Some((staged_chars, staged_weapons)) = bevy::tasks::futures::check_ready(task) else {
+            return;
+        };
+        state.task = None;
+        if let Some(cache) = characters.as_deref_mut() {
+            cache.absorb_staged(staged_chars);
+        }
+        if let Some(cache) = weapons.as_deref_mut() {
+            cache.absorb_staged(staged_weapons);
+        }
+        tracing::debug!("absorbed startup prewarmed stock character and weapon models");
+        return;
+    }
+    if map_load.is_loading() || loaded_map.bsp.is_some() {
+        return;
+    }
+    let Some(vfs_res) = vfs_res.as_deref() else {
+        return;
+    };
+    let Some(pool) = AsyncComputeTaskPool::try_get() else {
+        return;
+    };
+    let sig = super::vfs_content_signature(&vfs_res.vfs);
+    if state.last_vfs_sig == sig {
+        return;
+    }
+    state.last_vfs_sig = sig;
+    let staged_chars = if let Some(cache) = characters.as_deref_mut() {
+        cache.sync_vfs(&vfs_res.vfs);
+        cache.staging_copy()
+    } else {
+        return;
+    };
+    let staged_weapons = if let Some(cache) = weapons.as_deref_mut() {
+        cache.sync_vfs(&vfs_res.vfs);
+        cache.staging_copy()
+    } else {
+        return;
+    };
+    let vfs = Arc::clone(&vfs_res.vfs);
+    state.task = Some(pool.spawn(async move {
+        let mut chars = staged_chars;
+        let mut weaps = staged_weapons;
+        if let Some(compute) = ComputeTaskPool::try_get().filter(|p| p.thread_num() > 1) {
+            compute.scope(|scope| {
+                scope.spawn(async {
+                    chars.prewarm_stock(&vfs);
+                });
+                scope.spawn(async {
+                    let _ = weaps.prewarm_stock(&vfs);
+                });
+            });
+        } else {
+            chars.prewarm_stock(&vfs);
+            let _ = weaps.prewarm_stock(&vfs);
+        }
+        (chars, weaps)
+    }));
 }
 
 /// System listening for [`LoadMapRequest`] messages to load or switch IBSP v47 maps live.
@@ -228,7 +292,6 @@ pub fn handle_load_map_requests_system(
     };
     params.map_load.task = None;
     params.map_load.map_name = None;
-    params.map_load.fog_hint.store(0, Ordering::Release);
     if let Some(prepared) = result {
         commit_prepared_map(prepared, &mut params);
     }
@@ -319,8 +382,12 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
     }
     texture_cache.begin_map_generation();
 
-    let fog_hint = Arc::new(AtomicU8::new(0));
-    params.map_load.fog_hint = Arc::clone(&fog_hint);
+    if let Some(characters) = params.characters.as_deref_mut() {
+        characters.sync_vfs(&vfs);
+    }
+    if let Some(weapons) = params.weapons.as_deref_mut() {
+        weapons.sync_vfs(&vfs);
+    }
 
     let job = MapLoadJob {
         map_name: map_name.to_owned(),
@@ -345,7 +412,6 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
             .weapons
             .as_deref()
             .map(WeaponAssetCache::staging_copy),
-        fog_hint,
     };
     params.map_load.map_name = Some(map_name.to_owned());
     if let Some(pool) = AsyncComputeTaskPool::try_get() {

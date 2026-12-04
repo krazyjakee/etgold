@@ -426,12 +426,8 @@ fn toggling_visual_lab_off_restores_preset_camera_and_metallic() {
     let wall = add_material(&mut app, baked_metal_material());
     // A camera as the Enhanced preset leaves it (no SSAO prepass in this test).
     let cam = app.world_mut().spawn(Camera3d::default()).id();
-    let ssao = app
-        .world()
-        .resource::<RenderSettings>()
-        .profile()
-        .ssao_quality
-        .is_some();
+    let profile = app.world().resource::<RenderSettings>().profile();
+    let preset_depth = profile.ssao_quality.is_some() || profile.water_quality >= 0.9;
     app.update();
 
     // SSR + TAA + IBL on.
@@ -475,7 +471,7 @@ fn toggling_visual_lab_off_restores_preset_camera_and_metallic() {
         let w = app.world();
         assert!(w.get::<ScreenSpaceReflections>(cam).is_none());
         assert!(w.get::<DeferredPrepass>(cam).is_none());
-        assert_eq!(w.get::<DepthPrepass>(cam).is_some(), ssao);
+        assert_eq!(w.get::<DepthPrepass>(cam).is_some(), preset_depth);
     }
 
     // Back to Classic: Visual Lab's HDR goes (Classic is SDR) and the metallic boost is undone.

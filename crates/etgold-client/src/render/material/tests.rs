@@ -1870,12 +1870,13 @@ fn wgsl_mirrors_new_flags_and_uniform_tail() {
         .find("fog_info: vec4<u32>,")
         .expect("fog_info");
     assert!(ext < info);
-    // The material is its own prepass shader (LT128 / tcMod cutouts in depth and shadows).
+    // The material uses its dedicated minimal prepass shader (LT128 / tcMod cutouts in depth and
+    // shadows without recompiling the full 4k-line `q3_enhanced.wgsl`).
     assert!(matches!(
         <Q3EnhancedExtension as MaterialExtension>::prepass_fragment_shader(),
-        ShaderRef::Handle(h) if h == Q3_ENHANCED_SHADER_HANDLE
+        ShaderRef::Handle(h) if h == Q3_PREPASS_SHADER_HANDLE
     ));
-    assert!(Q3_ENHANCED_SHADER_SOURCE.contains("fn q3_prepass_alpha_discard("));
+    assert!(Q3_PREPASS_SHADER_BODY.contains("fn q3_prepass_alpha_discard("));
     assert!(!Q3_ENHANCED_SHADER_SOURCE.contains("wave_params"));
     assert!(!Q3_ENHANCED_SHADER_SOURCE.contains("sort_key"));
 }

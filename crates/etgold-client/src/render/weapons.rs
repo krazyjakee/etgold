@@ -207,6 +207,7 @@ impl WeaponAssets {
 #[derive(Resource, Default)]
 pub struct WeaponAssetCache {
     vfs_id: usize,
+    vfs_sig: u64,
     /// `(map_ptr, texture_epoch, preset)` that GPU [`Self::parts`] handles were built against:
     /// any change flushes GPU handles while preserving CPU `.weap`/`.md3`/`.skin` caches.
     gpu_state: Option<(usize, u64, VisualPreset)>,
@@ -217,14 +218,23 @@ pub struct WeaponAssetCache {
 }
 
 impl WeaponAssetCache {
-    /// Drop everything when the mounted VFS changes.
+    /// Drops cached weapons when the mounted VFS's active pak set changes, while preserving CPU
+    /// weapon/model/skin caches across VFS rebuilds with identical active paks.
     pub fn sync_vfs(&mut self, vfs: &Arc<Vfs>) {
         let id = Arc::as_ptr(vfs) as usize;
-        if id != self.vfs_id {
+        if id == self.vfs_id {
+            return;
+        }
+        let sig = super::bsp_loader::vfs_content_signature(vfs);
+        if self.vfs_sig != 0 && self.vfs_sig != sig {
             *self = Self {
                 vfs_id: id,
+                vfs_sig: sig,
                 ..Self::default()
             };
+        } else {
+            self.vfs_id = id;
+            self.vfs_sig = sig;
         }
     }
 
@@ -244,6 +254,7 @@ impl WeaponAssetCache {
     pub fn staging_copy(&self) -> Self {
         Self {
             vfs_id: self.vfs_id,
+            vfs_sig: self.vfs_sig,
             gpu_state: None,
             weapons: self.weapons.clone(),
             models: self.models.clone(),
@@ -287,7 +298,7 @@ impl WeaponAssetCache {
 
     /// Adopts what a background map load pre-warmed in its [`Self::staging_copy`].
     pub fn absorb_staged(&mut self, staged: Self) {
-        if staged.vfs_id != self.vfs_id {
+        if staged.vfs_id != self.vfs_id && (self.vfs_sig == 0 || staged.vfs_sig != self.vfs_sig) {
             return;
         }
         for (key, value) in staged.weapons {

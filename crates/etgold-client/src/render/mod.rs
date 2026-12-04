@@ -52,8 +52,8 @@ use bsp_loader::{
     evict_stale_map_textures_system, handle_vid_restart_system, update_crosshair_shader_system,
 };
 use material::{
-    LightmapDebugState, Q3_ENHANCED_SHADER_HANDLE, sync_lightmap_debug_system,
-    update_q3_materials_system,
+    LightmapDebugState, Q3_ENHANCED_SHADER_HANDLE, Q3_PREPASS_SHADER_BODY,
+    Q3_PREPASS_SHADER_HANDLE, sync_lightmap_debug_system, update_q3_materials_system,
 };
 use presets::sync_render_scale_system;
 
@@ -134,6 +134,20 @@ pub(crate) fn register_core_render_shaders(app: &mut App) {
         shader_reload::ShaderKind::Wesl,
         Q3_ENHANCED_SHADER_SOURCE,
     );
+    // Dedicated minimal prepass fragment shader, sharing `q3_enhanced.wgsl`'s uniform structs.
+    shader_reload::register_composed_shader(
+        app,
+        &Q3_PREPASS_SHADER_HANDLE,
+        shader_reload::ComposedShaderSpec {
+            primary_file_name: "q3_prepass.wgsl",
+            dependency_file_name: "q3_enhanced.wgsl",
+            embedded_path: "embedded://etgold_client/q3_prepass.wesl",
+            kind: shader_reload::ShaderKind::Wesl,
+            embedded_primary: Q3_PREPASS_SHADER_BODY,
+            embedded_dependency: Q3_ENHANCED_SHADER_SOURCE,
+            compose: visual_lab::foliage_sway_shader_source_with_body,
+        },
+    );
     // Foliage sway vertex stage (#195), sharing `q3_enhanced.wgsl`'s uniform structs.
     shader_reload::register_composed_shader(
         app,
@@ -213,6 +227,7 @@ impl Plugin for EtRenderPlugin {
             .init_resource::<SkyRenderState>()
             .init_resource::<CharacterCache>()
             .init_resource::<MapLoadState>()
+            .init_resource::<bsp_loader::StartupModelPrewarmState>()
             .init_resource::<ModelMaterialCache>()
             .init_resource::<ModelLodSettings>()
             .init_resource::<VisualLabConfig>()
@@ -293,6 +308,9 @@ impl Plugin for EtRenderPlugin {
                     shader_remap::apply_shader_remaps_system.after(handle_load_map_requests_system),
                     evict_stale_map_textures_system.after(handle_load_map_requests_system),
                     characters::sync_character_cache_vfs_system
+                        .before(handle_load_map_requests_system),
+                    bsp_loader::prewarm_stock_models_on_startup_system
+                        .after(characters::sync_character_cache_vfs_system)
                         .before(handle_load_map_requests_system),
                 ),
             )

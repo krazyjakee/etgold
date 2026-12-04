@@ -452,7 +452,9 @@ pub fn ensure_camera_sky_layers_system(
 /// black-sky flash when stepping out of an indoor cluster.
 pub fn sync_sky_visibility_and_portal_system(
     state: Res<SkyRenderState>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
     occlusion: Option<Res<super::occlusion::WorldViewOcclusion>>,
+    warmup: Option<Res<super::pipeline_warmup::PipelineWarmupState>>,
     mut skies: Query<(&SkySurface, &mut Visibility), Without<Camera3d>>,
     mut portal_cameras: Query<&mut Camera, (With<SkyPortalCamera>, With<Camera3d>)>,
 ) {
@@ -468,7 +470,14 @@ pub fn sync_sky_visibility_and_portal_system(
     }
 
     let occluded = occlusion.as_deref().is_some_and(|o| o.is_occluded());
-    let wanted_active = !state.sky_pvs_culled && !occluded;
+    let bsp_ptr = loaded_map
+        .as_deref()
+        .and_then(|m| m.bsp.as_ref())
+        .map(|b| std::sync::Arc::as_ptr(b) as usize);
+    let portal_warmup = warmup
+        .as_deref()
+        .is_some_and(|w| w.needs_sky_portal_camera(bsp_ptr));
+    let wanted_active = portal_warmup || (!state.sky_pvs_culled && !occluded);
     if let Some(entity) = state.portal_camera
         && let Ok(mut camera) = portal_cameras.get_mut(entity)
         && camera.is_active != wanted_active

@@ -26,7 +26,9 @@ use super::{
 use crate::render::bsp_loader::{LoadedMapAssets, MapLoadState};
 use crate::render::fog::{FogSpec, GlobalFogState};
 use crate::render::lighting::{MapEntity, MapSunLight};
-use crate::render::pipeline_warmup::{RenderPipelinesReady, WarmupPlaceholderIbl};
+use crate::render::pipeline_warmup::{
+    PipelineWarmupState, RenderPipelinesReady, WarmupPlaceholderIbl,
+};
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::sky::SkyPortalCamera;
 
@@ -205,8 +207,9 @@ pub fn apply_visual_lab_camera_system(
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
     cached_eff: Option<Res<CachedEffectiveVisualLab>>,
-    (map_load, pipelines_ready, time): (
+    (map_load, warmup, pipelines_ready, time): (
         Option<Res<MapLoadState>>,
+        Option<Res<PipelineWarmupState>>,
         Option<Res<RenderPipelinesReady>>,
         Option<Res<Time>>,
     ),
@@ -256,7 +259,6 @@ pub fn apply_visual_lab_camera_system(
             bool,
             bool,
             Option<AssetId<Image>>,
-            bool,
         )>,
     >,
     mut ibl_bake: Local<IblBakeState>,
@@ -348,14 +350,12 @@ pub fn apply_visual_lab_camera_system(
         false
     };
 
-    let has_water = runtime.water_surface_batches > 0;
     let state_key = (
         eff,
         settings.preset,
         runtime.has_sun,
         has_local_volumetric,
         ibl_id,
-        has_water,
     );
     let has_new_camera = cameras.iter().any(|((_, cam, ..), ..)| cam.is_added());
     // The volume is a `MapEntity`: a map change despawns it (and spawns a new sun).
@@ -500,6 +500,9 @@ pub fn apply_visual_lab_camera_system(
     // components (especially `TemporalAntiAliasing` history and pipeline-specializing prepasses)
     // are never re-inserted unnecessarily.
     let map_loading = map_load.as_deref().is_some_and(MapLoadState::is_loading);
+    let startup_warming = warmup
+        .as_deref()
+        .is_some_and(PipelineWarmupState::is_startup_warming);
     let new_cubemap = ibl_id.is_some() && ibl_bake.cubemap_id != ibl_id;
     let mut ibl_cubemap_applied = false;
     let mut any_camera_needs_bake = false;
@@ -572,9 +575,10 @@ pub fn apply_visual_lab_camera_system(
             } else if has_gen_env {
                 ec.remove::<GeneratedEnvironmentMapLight>();
             }
-        } else if eff.ibl && has_placeholder_ibl && map_loading {
-            // Keep the zero-intensity pre-allocated `EnvironmentMapLight` while the background map
-            // load is still running so prewarmed pipelines keep `ENVIRONMENT_MAP` enabled.
+        } else if eff.ibl && has_placeholder_ibl && (map_loading || startup_warming) {
+            // Keep the zero-intensity pre-allocated `EnvironmentMapLight` while startup warmup or
+            // a background map load is running so prewarmed pipelines keep `ENVIRONMENT_MAP`
+            // enabled.
             if has_gen_env {
                 ec.remove::<GeneratedEnvironmentMapLight>();
             }
@@ -628,10 +632,11 @@ pub fn apply_visual_lab_camera_system(
             ec.remove::<(ScreenSpaceReflections, DeferredPrepass)>();
         }
 
-        // DepthPrepass for depth-aware water, soft particles, motion
-        // blur, contact shadows, and kept for SSR / TAA (which require it), high-quality water
-        // (`r_waterQuality 2` when the map actually has water), and the preset's SSAO.
-        let water_needs_depth = profile.water_quality >= 0.9 && has_water;
+        // DepthPrepass for depth-aware water, soft particles, motion blur, contact shadows, and
+        // kept invariant for SSR / TAA (which require it), high-quality water (`r_waterQuality 2`,
+        // kept across both dry and wet maps so `MeshPipelineKey::DEPTH_PREPASS` never flips at
+        // map commit), and the preset's SSAO.
+        let water_needs_depth = profile.water_quality >= 0.9;
         if eff.water_depth
             || eff.soft_particles
             || eff.ssr

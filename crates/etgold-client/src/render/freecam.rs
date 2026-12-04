@@ -146,6 +146,7 @@ pub fn spawn_freecam_camera(
     // clustering (`gpu_clustering: None`) avoids Vulkan clustering buffer churn while still
     // culling point lights per screen tile so wall pixels only loop over nearby lights.
     entity_commands.insert((
+        super::fog::inert_distance_fog(),
         bevy::render::view::ColorGrading::default(),
         bevy::render::view::NoIndirectDrawing,
         bevy::light::cluster::ClusterConfig::FixedZ {

@@ -75,7 +75,8 @@ fn abort_cleans_up_placeholder_ibl_and_inactive_camera_does_not_finish_warmup() 
         .init_resource::<Assets<Q3EnhancedMaterial>>()
         .add_systems(Update, spawn_map_pipeline_warmup_system);
 
-    // Abort path removes both placeholder fog and placeholder IBL (#348).
+    // Abort path removes placeholder markers and placeholder IBL while keeping invariant
+    // `DistanceFog` so `MeshPipelineKey::DISTANCE_FOG` never flips (#348).
     let cam = app
         .world_mut()
         .spawn((
@@ -92,7 +93,7 @@ fn abort_cleans_up_placeholder_ibl_and_inactive_camera_does_not_finish_warmup() 
         .id();
     app.update();
     assert!(app.world().get::<WarmupPlaceholderFog>(cam).is_none());
-    assert!(app.world().get::<DistanceFog>(cam).is_none());
+    assert!(app.world().get::<DistanceFog>(cam).is_some());
     assert!(app.world().get::<WarmupPlaceholderIbl>(cam).is_none());
     assert!(app.world().get::<EnvironmentMapLight>(cam).is_none());
 

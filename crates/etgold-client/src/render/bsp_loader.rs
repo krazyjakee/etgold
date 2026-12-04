@@ -42,8 +42,9 @@ use mesh_builder::{
     face_lightmap_key, is_sky_face, should_skip_face,
 };
 pub use pipeline::{
-    MapLoadState, evict_stale_map_textures_system, handle_load_map_requests_system,
-    handle_vid_restart_system,
+    MapLoadState, StartupModelPrewarmState, evict_stale_map_textures_system,
+    handle_load_map_requests_system, handle_vid_restart_system,
+    prewarm_stock_models_on_startup_system,
 };
 use prepare::PreparedMap;
 pub(crate) use prepare::should_skip_shadow_caster;
@@ -58,6 +59,7 @@ pub use shader_material::{
     build_model_shader_material, build_shader_material, load_shader_textures,
 };
 pub use texture_cache::TextureCache;
+pub(crate) use texture_cache::vfs_content_signature;
 use texture_cache::only_cache_holds;
 
 use super::deluxemap::MapDeluxemaps;

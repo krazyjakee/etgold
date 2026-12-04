@@ -245,11 +245,15 @@ fn sync_map_fog_never_clobbers_sky_portal_camera() {
         .expect("sky portal camera keeps its independent fog");
     assert_eq!(portal_after.color, portal_fog.color);
 
-    // Clearing MapFogSettings removes fog from main camera without touching SkyPortalCamera.
+    // Clearing MapFogSettings restores inert fog on main camera without touching SkyPortalCamera.
     app.world_mut().resource_mut::<MapFogSettings>().fog = None;
     app.update();
 
-    assert!(app.world().get::<DistanceFog>(main_cam).is_none());
+    let main_inert = app
+        .world()
+        .get::<DistanceFog>(main_cam)
+        .expect("main camera keeps inert DistanceFog to avoid pipeline recompiles");
+    assert_eq!(main_inert.color.alpha(), 0.0);
     let portal_still = app
         .world()
         .get::<DistanceFog>(portal_cam)
@@ -293,12 +297,17 @@ fn liquid_maps_keep_an_inert_fog_so_diving_never_recompiles_pipelines() {
         0.0
     );
 
-    // Switching to a map without liquids drops the fog pipeline again.
+    // Switching to a map without liquids still keeps inert fog so map transitions never
+    // invalidate `MeshPipelineKey::DISTANCE_FOG`.
     app.world_mut()
         .resource_mut::<crate::render::fog::GlobalFogState>()
         .has_liquid = false;
     app.update();
-    assert!(app.world().get::<DistanceFog>(cam).is_none());
+    let dry_inert = app
+        .world()
+        .get::<DistanceFog>(cam)
+        .expect("dry maps keep inert DistanceFog");
+    assert_eq!(dry_inert.color.alpha(), 0.0);
 }
 
 #[test]
