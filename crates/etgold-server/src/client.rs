@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use etgold_cvar::InfoString;
 use etgold_net::{
     DownloadMessage, EntityState, EtGoldCapabilities, EtGoldServerMode, EtGoldUserInfo, Gamestate,
-    MAX_MSGLEN, MAX_RELIABLE_COMMANDS, MsgWriter, NATIVE_MAX_GENTITIES, NetError, NetSource,
-    Netchan, PACKET_BACKUP, PACKET_MASK, ProtocolProfile, SemVer, Snapshot, UserCmd,
+    InlineAreaMask, MAX_MSGLEN, MAX_RELIABLE_COMMANDS, MsgWriter, NATIVE_MAX_GENTITIES, NetError,
+    NetSource, Netchan, PACKET_BACKUP, PACKET_MASK, ProtocolProfile, SemVer, Snapshot, UserCmd,
     build_server_message_into, parse_userinfo_etgold, satisfies_etgold_min,
 };
 
@@ -486,11 +486,11 @@ impl ServerClient {
         )
     }
 
-    /// Recycle the `entities` and `area_mask` buffers from the `snapshot_ring` slot about to be
-    /// overwritten by `self.netchan.outgoing_sequence` (which is at least `PACKET_BACKUP` ticks
-    /// old and can never be referenced by [`Self::delta_reference_snapshot`]), preserving heap
-    /// capacity across ticks (#78).
-    pub fn take_reusable_snapshot_buffers(&mut self) -> (Vec<EntityState>, Vec<u8>) {
+    /// Recycle the `entities` buffer from the `snapshot_ring` slot about to be overwritten by
+    /// `self.netchan.outgoing_sequence` (which is at least `PACKET_BACKUP` ticks old and can never
+    /// be referenced by [`Self::delta_reference_snapshot`]), preserving heap capacity across ticks
+    /// (#78, #129).
+    pub fn take_reusable_snapshot_buffers(&mut self) -> (Vec<EntityState>, InlineAreaMask) {
         let idx = (self.netchan.outgoing_sequence as usize) & PACKET_MASK;
         match self.snapshot_ring[idx].take() {
             Some(mut old) => {
@@ -498,7 +498,7 @@ impl ServerClient {
                 old.area_mask.clear();
                 (old.entities, old.area_mask)
             }
-            None => (Vec::new(), Vec::new()),
+            None => (Vec::new(), InlineAreaMask::new()),
         }
     }
 
@@ -1037,21 +1037,20 @@ mod tests {
         let mut tx_buf = Vec::with_capacity(1400);
         let flat_baselines = vec![EntityState::default(); 16];
 
-        // Emit PACKET_BACKUP + 2 snapshots so the ring wraps and recycles entity/area_mask Vecs.
+        // Emit PACKET_BACKUP + 2 snapshots so the ring wraps and recycles entity Vec capacity.
         for tick in 1..=(PACKET_BACKUP as i32 + 2) {
-            let (mut ents, mut area_mask) = client.take_reusable_snapshot_buffers();
+            let (mut ents, _) = client.take_reusable_snapshot_buffers();
             ents.push(EntityState {
                 number: 5,
                 modelindex: tick,
                 ..EntityState::default()
             });
-            area_mask.push(0xFF);
             let snap = Snapshot {
                 server_time: tick * 50,
                 message_num: client.netchan.outgoing_sequence,
                 delta_num: -1,
                 snap_flags: 0,
-                area_mask,
+                area_mask: InlineAreaMask::from_slice(&[0xFF]),
                 player_state: etgold_net::PlayerState::default(),
                 entities: ents,
                 server_command_num: client.reliable_sequence,

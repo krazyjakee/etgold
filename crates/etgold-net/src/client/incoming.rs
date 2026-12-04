@@ -391,7 +391,7 @@ mod profile_tests {
     use crate::netchan::{NetSource, Netchan};
     use crate::protocol::{EntityState, NATIVE_ENTITYNUM_NONE, PlayerState, ProtocolProfile};
     use crate::server_msg::build_server_message;
-    use crate::snapshot::Gamestate;
+    use crate::snapshot::{Gamestate, InlineAreaMask};
 
     #[test]
     fn netclient_switches_profile_on_gamestate_and_systeminfo_updates() {
@@ -462,7 +462,7 @@ mod profile_tests {
             message_num: server_nc.outgoing_sequence,
             delta_num: -1,
             snap_flags: 0,
-            area_mask: vec![0xFF],
+            area_mask: InlineAreaMask::from_slice(&[0xFF]),
             player_state: PlayerState {
                 client_num: 100,
                 ground_entity_num: NATIVE_ENTITYNUM_NONE,

@@ -269,7 +269,7 @@ fn snapshot_area_mask_is_bounded_by_max_map_area_bytes() {
     let snap = Snapshot {
         server_time: 1000,
         message_num: 1,
-        area_mask: vec![0xA5; MAX_MAP_AREA_BYTES],
+        area_mask: InlineAreaMask::from_slice(&[0xA5; MAX_MAP_AREA_BYTES]),
         valid: true,
         ..Snapshot::default()
     };

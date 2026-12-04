@@ -366,7 +366,8 @@ mod tests {
     use crate::msg::MsgReader;
     use crate::protocol::EntityState;
     use crate::snapshot::{
-        ServerEvent, Snapshot, SnapshotHistory, parse_server_message, write_snapshot,
+        InlineAreaMask, ServerEvent, Snapshot, SnapshotHistory, parse_server_message,
+        write_snapshot,
     };
 
     fn sample_gamestate() -> Gamestate {
@@ -414,7 +415,7 @@ mod tests {
             server_time: 5000,
             message_num: 101,
             delta_num: -1,
-            area_mask: vec![0xff],
+            area_mask: InlineAreaMask::from_slice(&[0xff]),
             entities: vec![EntityState {
                 number: 12,
                 e_type: 3,

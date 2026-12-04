@@ -569,8 +569,8 @@ mod tests {
     };
     use crate::protocol::{PlayerState, buttons, write_delta_usercmd_key};
     use crate::snapshot::{
-        DL_FLAG_DISCON, DL_FLAG_URL, DownloadBlock, ServerEvent, ServerMessage, SnapshotHistory,
-        parse_server_message,
+        DL_FLAG_DISCON, DL_FLAG_URL, DownloadBlock, InlineAreaMask, ServerEvent, ServerMessage,
+        SnapshotHistory, parse_server_message,
     };
 
     #[test]
@@ -1092,7 +1092,7 @@ mod tests {
                 message_num: seq2,
                 delta_num: -1,
                 snap_flags: 0,
-                area_mask: vec![0xFF, 0x0F],
+                area_mask: InlineAreaMask::from_slice(&[0xFF, 0x0F]),
                 player_state: PlayerState {
                     command_time: 1950,
                     origin: Vec3::new(100.0, -200.5, 48.0),
@@ -1154,7 +1154,7 @@ mod tests {
                 message_num: seq3,
                 delta_num: seq2,
                 snap_flags: 0,
-                area_mask: vec![0xFF, 0x0F],
+                area_mask: InlineAreaMask::from_slice(&[0xFF, 0x0F]),
                 player_state: PlayerState {
                     command_time: 2000,
                     origin: Vec3::new(110.0, -200.5, 48.0),
@@ -1356,7 +1356,7 @@ mod tests {
                 message_num: seq,
                 delta_num: -1,
                 snap_flags: 0,
-                area_mask: vec![0xFF, 0x0F],
+                area_mask: InlineAreaMask::from_slice(&[0xFF, 0x0F]),
                 player_state: PlayerState {
                     client_num: 2,
                     ..PlayerState::default()
