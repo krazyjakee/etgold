@@ -667,9 +667,9 @@ impl BotFireteamState {
         };
 
         let leader_still_active = manager.get(ft_id).is_some_and(|ft| {
-            let tracked_ok = self.human_leader_client_num.is_some_and(|leader| {
-                ft.members.contains(&leader) && is_human_connected(leader)
-            });
+            let tracked_ok = self
+                .human_leader_client_num
+                .is_some_and(|leader| ft.members.contains(&leader) && is_human_connected(leader));
             tracked_ok || is_human_connected(ft.leader_client_num)
         });
 
@@ -845,8 +845,7 @@ mod tests {
         assert_eq!(cmd, Some("vsay_team Medic"));
 
         // Another bot on the same team is throttled under 64-bot scaling (team_cd = 40_000 ms).
-        let blocked =
-            limiter.try_emit(2, BotTeam::Allies, 64, VoiceMacro::CoverMe, 25_000, false);
+        let blocked = limiter.try_emit(2, BotTeam::Allies, 64, VoiceMacro::CoverMe, 25_000, false);
         assert!(blocked.is_none());
 
         // Urgent dynamite warning breaks through once half the team cooldown elapses (20_000 ms).

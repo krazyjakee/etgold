@@ -214,9 +214,7 @@ pub enum ClassicGoalKind {
         paired_dropoff_id: Option<u64>,
     },
     /// `trigger_flagonly_multiple` objective delivery dropoff zone.
-    FlagDropoff {
-        delivery_team: GoalTeamMask,
-    },
+    FlagDropoff { delivery_team: GoalTeamMask },
     /// `misc_mg42` / `misc_aagun` static emplacement.
     StaticEmplacement {
         kind: EmplacementKind,
@@ -500,7 +498,9 @@ fn parse_toml_string(val: &str, line_no: usize) -> Result<String, String> {
     } else if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
         Ok(trimmed[1..trimmed.len() - 1].to_owned())
     } else {
-        Err(format!("line {line_no}: expected quoted string, got '{val}'"))
+        Err(format!(
+            "line {line_no}: expected quoted string, got '{val}'"
+        ))
     }
 }
 
@@ -1952,10 +1952,12 @@ mod tests {
                 ..
             }
         )));
-        assert!(map_goals.goals.iter().any(|g| matches!(
-            g.kind,
-            ClassicGoalKind::InteractiveSwitch { .. }
-        )));
+        assert!(
+            map_goals
+                .goals
+                .iter()
+                .any(|g| matches!(g.kind, ClassicGoalKind::InteractiveSwitch { .. }))
+        );
 
         // Optimal spawn selector picks Forward Bunker over distant Allied Base.
         let spawn = map_goals

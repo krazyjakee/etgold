@@ -386,7 +386,11 @@ fn bot_sleep_when_empty_hibernates_and_wakes_cleanly() {
     assert!(sleep_plan.tactical_bots.is_empty());
     assert!(sleep_plan.perception_bots.is_empty());
     assert!(sleep_plan.steering_bots.is_empty());
-    assert!(scheduler.process_path_queue(&nav, &dynamic, None).is_empty());
+    assert!(
+        scheduler
+            .process_path_queue(&nav, &dynamic, None)
+            .is_empty()
+    );
     assert!(!scheduler.consume_los_trace());
     assert_eq!(scheduler.telemetry().total_hibernated_ticks, 1);
 
