@@ -287,8 +287,7 @@ fn build_starter_heightmap_png() -> Result<Vec<u8>, ModkitError> {
             };
             let hills = if r > 0.35 {
                 let blend = ((r - 0.35) / 0.25).clamp(0.0, 1.0);
-                let wave =
-                    (nx * std::f32::consts::TAU).sin() * (ny * std::f32::consts::PI).cos();
+                let wave = (nx * std::f32::consts::TAU).sin() * (ny * std::f32::consts::PI).cos();
                 blend * 24.0 * wave
             } else {
                 0.0
@@ -359,10 +358,8 @@ mod tests {
 
     impl Scratch {
         fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "etgold-init-world-{tag}-{}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("etgold-init-world-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).expect("scratch dir");
             Self(dir)
@@ -388,7 +385,11 @@ mod tests {
         assert!(pack_dir.join("maps/my_first_map.map").is_file());
         assert!(pack_dir.join("terrain/heightmap.png").is_file());
         assert!(pack_dir.join("terrain/splat.png").is_file());
-        assert!(pack_dir.join("src/models/props/starter_crate.glb").is_file());
+        assert!(
+            pack_dir
+                .join("src/models/props/starter_crate.glb")
+                .is_file()
+        );
         assert!(pack_dir.join("CREDITS.md").is_file());
 
         // Refuses to overwrite non-empty directory unless --force is passed.
