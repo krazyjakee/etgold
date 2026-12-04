@@ -171,12 +171,62 @@ pub fn gibs_path(mesh_path: &str) -> String {
     format!("{}.gibs", strip_extension(mesh_path))
 }
 
-/// Parsed `.mdx` skeletons shared between every [`LoadedCharacter`] loaded through it, keyed by
-/// lower-cased VFS path (`None` = failed to load, not retried), so the stock classes reuse one
-/// copy of each `human_base` skeleton instead of re-reading and re-parsing it per `.char`.
+/// Normalizes a VFS asset path to lowercase forward-slash form for cache deduplication.
+fn normalize_asset_path(path: &str) -> String {
+    path.replace('\\', "/").to_ascii_lowercase()
+}
+
+/// Cached parsed `.anim` group + `.script` bundle shared across characters that reference the
+/// same animation group and script (`human_base.anim` + `human_base.script`), avoiding redundant
+/// parsing across all stock classes (#122).
+#[derive(Debug, Clone)]
+struct CachedAnimBundle {
+    animations: CharacterAnimations,
+    script: Option<AnimScript>,
+}
+
+/// Cache key for precomputed `calc_move_speeds()` results: identical `(group, script)` pairs
+/// with matching `tag_footleft`/`tag_footright` bone indices and offsets yield identical speeds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct MoveSpeedCacheKey {
+    group_key: String,
+    script_key: String,
+    foot_l_bone: usize,
+    foot_l_offset: [u32; 3],
+    foot_r_bone: usize,
+    foot_r_offset: [u32; 3],
+}
+
+fn move_speed_cache_key(
+    group_key: &str,
+    script_key: &str,
+    mesh: &MdmModel,
+) -> Option<MoveSpeedCacheKey> {
+    let foot_l_idx = mesh.find_tag_index("tag_footleft")?;
+    let foot_r_idx = mesh.find_tag_index("tag_footright")?;
+    let foot_l = &mesh.tags[foot_l_idx];
+    let foot_r = &mesh.tags[foot_r_idx];
+    Some(MoveSpeedCacheKey {
+        group_key: group_key.to_owned(),
+        script_key: script_key.to_owned(),
+        foot_l_bone: foot_l.bone_index as usize,
+        foot_l_offset: foot_l.offset.to_array().map(f32::to_bits),
+        foot_r_bone: foot_r.bone_index as usize,
+        foot_r_offset: foot_r.offset.to_array().map(f32::to_bits),
+    })
+}
+
+/// Shared CPU asset cache for [`LoadedCharacter::load_from_vfs_with_skeletons`]: deduplicates
+/// `.mdx` skeletons, `.mdm` bodies, `.md3`/`.mdc` heads & accessories, `.skin` files, parsed
+/// `.anim`/`.script` bundles, and `calc_move_speeds()` results by normalized VFS path (#122).
 #[derive(Debug, Clone, Default)]
 pub struct SkeletonCache {
     skeletons: HashMap<String, Option<Arc<MdxSkeleton>>>,
+    mdms: HashMap<String, Option<Arc<MdmModel>>>,
+    md3s: HashMap<String, Option<Arc<Md3Model>>>,
+    skins: HashMap<String, Option<Arc<SkinMapping>>>,
+    anim_bundles: HashMap<(String, String), Arc<CachedAnimBundle>>,
+    move_speeds: HashMap<MoveSpeedCacheKey, Arc<[i32]>>,
 }
 
 impl SkeletonCache {
@@ -189,7 +239,7 @@ impl SkeletonCache {
         warnings: &mut Vec<String>,
     ) -> Option<Arc<MdxSkeleton>> {
         self.skeletons
-            .entry(path.to_ascii_lowercase())
+            .entry(normalize_asset_path(path))
             .or_insert_with(|| {
                 MdxSkeleton::load_from_vfs(vfs, path)
                     .map(Arc::new)
@@ -199,126 +249,93 @@ impl SkeletonCache {
             .clone()
     }
 
-    /// Number of cached skeleton paths (including failed loads).
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.skeletons.len()
-    }
-
-    /// `true` when no skeleton path has been looked up yet.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.skeletons.is_empty()
-    }
-
-    /// Forget every cached skeleton (e.g. after a VFS / mod change).
-    pub fn clear(&mut self) {
-        self.skeletons.clear();
-    }
-
-    /// Adopts every path of `other` this cache does not hold yet (merging a copy that loaded
-    /// characters on another thread, so the shared `Arc`s stay unique per path).
-    pub fn absorb(&mut self, other: Self) {
-        for (path, skeleton) in other.skeletons {
-            self.skeletons.entry(path).or_insert(skeleton);
+    fn get_or_load_mdm_required(&mut self, vfs: &Vfs, path: &str) -> Result<MdmModel, ModelError> {
+        let key = normalize_asset_path(path);
+        if let Some(Some(cached)) = self.mdms.get(&key) {
+            return Ok((**cached).clone());
         }
-    }
-}
-
-impl LoadedCharacter {
-    /// Load a character the way `CG_RegisterCharacter` + `CG_ParseAnimationFiles` do.
-    /// Only the `.char`, `.mdm` and `.anim` are mandatory; everything else degrades gracefully.
-    pub fn load_from_vfs(vfs: &Vfs, char_path: &str) -> Result<Self, ModelError> {
-        Self::load_from_vfs_with_skeletons(vfs, char_path, &mut SkeletonCache::default())
+        let loaded = MdmModel::load_from_vfs(vfs, path)?;
+        self.mdms.insert(key, Some(Arc::new(loaded.clone())));
+        Ok(loaded)
     }
 
-    /// [`Self::load_from_vfs`] resolving `.mdx` skeletons through a shared [`SkeletonCache`], so
-    /// characters sharing an animation group share one parsed skeleton per `.mdx` (`Arc`).
-    pub fn load_from_vfs_with_skeletons(
+    fn get_or_load_mdm_optional(
+        &mut self,
         vfs: &Vfs,
-        char_path: &str,
-        skeleton_cache: &mut SkeletonCache,
-    ) -> Result<Self, ModelError> {
-        let def = CharacterDef::load_from_vfs(vfs, char_path)?;
-        let mut warnings = Vec::new();
-        let mesh_path = def.mesh.clone().ok_or_else(|| ModelError::ParseText {
-            format: "char",
-            line: 0,
-            message: format!("{char_path}: missing 'mesh'"),
-        })?;
-        let mesh = MdmModel::load_from_vfs(vfs, &mesh_path)?;
-        let skin_name = def.skin.clone().unwrap_or_default();
-        let skin_path = format!("{}_{skin_name}.skin", strip_extension(&mesh_path));
-        let skin = SkinMapping::load_from_vfs(vfs, &skin_path)
-            .map_err(|e| warnings.push(format!("{skin_path}: {e}")))
-            .ok();
+        path: &str,
+        warnings: &mut Vec<String>,
+    ) -> Option<MdmModel> {
+        let key = normalize_asset_path(path);
+        self.mdms
+            .entry(key)
+            .or_insert_with(|| {
+                MdmModel::load_from_vfs(vfs, path)
+                    .map(Arc::new)
+                    .map_err(|e| warnings.push(format!("{path}: {e}")))
+                    .ok()
+            })
+            .as_deref()
+            .cloned()
+    }
 
-        let mut accessories = Vec::new();
-        if let Some(skin) = &skin {
-            for (kind, key) in AccessoryKind::ALL {
-                let Some(model_path) = skin.get(key) else {
-                    continue;
-                };
-                match Md3Model::load_from_vfs(vfs, model_path) {
-                    Ok(model) => {
-                        let acc_skin = format!("{}_{skin_name}.skin", strip_extension(model_path));
-                        accessories.push(CharacterAccessory {
-                            kind,
-                            model_path: model_path.to_owned(),
-                            model,
-                            skin: SkinMapping::load_from_vfs(vfs, &acc_skin).ok(),
-                        });
+    fn get_or_load_md3(
+        &mut self,
+        vfs: &Vfs,
+        path: &str,
+        warnings: &mut Vec<String>,
+    ) -> Option<Md3Model> {
+        let key = normalize_asset_path(path);
+        self.md3s
+            .entry(key)
+            .or_insert_with(|| {
+                Md3Model::load_from_vfs(vfs, path)
+                    .map(Arc::new)
+                    .map_err(|e| warnings.push(format!("{path}: {e}")))
+                    .ok()
+            })
+            .as_deref()
+            .cloned()
+    }
+
+    fn get_or_load_skin(
+        &mut self,
+        vfs: &Vfs,
+        path: &str,
+        warnings: Option<&mut Vec<String>>,
+    ) -> Option<SkinMapping> {
+        let key = normalize_asset_path(path);
+        self.skins
+            .entry(key)
+            .or_insert_with(|| match SkinMapping::load_from_vfs(vfs, path) {
+                Ok(skin) => Some(Arc::new(skin)),
+                Err(e) => {
+                    if let Some(warnings) = warnings {
+                        warnings.push(format!("{path}: {e}"));
                     }
-                    Err(e) => warnings.push(format!("{model_path}: {e}")),
+                    None
                 }
-            }
+            })
+            .as_deref()
+            .cloned()
+    }
+
+    fn get_or_load_anim_bundle(
+        &mut self,
+        vfs: &Vfs,
+        group_path: &str,
+        script_path: Option<&str>,
+        warnings: &mut Vec<String>,
+    ) -> Result<Arc<CachedAnimBundle>, ModelError> {
+        let key = (
+            normalize_asset_path(group_path),
+            script_path.map(normalize_asset_path).unwrap_or_default(),
+        );
+        if let Some(cached) = self.anim_bundles.get(&key) {
+            return Ok(Arc::clone(cached));
         }
-
-        let head = def.hud_head.as_deref().and_then(|path| {
-            Md3Model::load_from_vfs(vfs, path)
-                .map_err(|e| warnings.push(format!("{path}: {e}")))
-                .ok()
-                .map(|model| {
-                    let skin = def
-                        .hud_head_skin
-                        .as_deref()
-                        .and_then(|s| SkinMapping::load_from_vfs(vfs, s).ok());
-                    (model, skin)
-                })
-        });
-
-        // `CG_RegisterCharacter`: `<undressedCorpseModel>_<undressedCorpseSkin>.skin`.
-        let undressed_corpse = def.undressed_corpse_model.as_deref().and_then(|path| {
-            MdmModel::load_from_vfs(vfs, path)
-                .map_err(|e| warnings.push(format!("{path}: {e}")))
-                .ok()
-                .map(|model| {
-                    let skin_path = format!(
-                        "{}_{}.skin",
-                        strip_extension(path),
-                        def.undressed_corpse_skin.as_deref().unwrap_or_default()
-                    );
-                    (model, SkinMapping::load_from_vfs(vfs, &skin_path).ok())
-                })
-        });
-
-        let group_path = def
-            .animation_group
-            .clone()
-            .ok_or_else(|| ModelError::ParseText {
-                format: "char",
-                line: 0,
-                message: format!("{char_path}: missing 'animationgroup'"),
-            })?;
-        let group = AnimGroup::load_from_vfs(vfs, &group_path)?;
+        let group = AnimGroup::load_from_vfs(vfs, group_path)?;
         let mut animations = CharacterAnimations::from_group(&group);
-        let skeletons: Vec<Option<Arc<MdxSkeleton>>> = animations
-            .mdx_paths
-            .iter()
-            .map(|path| skeleton_cache.get_or_load(vfs, path, &mut warnings))
-            .collect();
-
-        let script = match def.animation_script.as_deref() {
+        let script = match script_path {
             Some(path) => match vfs.read_bytes(path) {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
@@ -340,6 +357,150 @@ impl LoadedCharacter {
             },
             None => None,
         };
+        let bundle = Arc::new(CachedAnimBundle { animations, script });
+        self.anim_bundles.insert(key, Arc::clone(&bundle));
+        Ok(bundle)
+    }
+
+    /// Number of cached skeleton paths (including failed loads).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.skeletons.len()
+    }
+
+    /// `true` when no skeleton path has been looked up yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.skeletons.is_empty()
+    }
+
+    /// Forget every cached skeleton, model, skin, and animation bundle (e.g. after a VFS change).
+    pub fn clear(&mut self) {
+        self.skeletons.clear();
+        self.mdms.clear();
+        self.md3s.clear();
+        self.skins.clear();
+        self.anim_bundles.clear();
+        self.move_speeds.clear();
+    }
+
+    /// Adopts every path of `other` this cache does not hold yet (merging a copy that loaded
+    /// characters on another thread, so the shared `Arc`s stay unique per path).
+    pub fn absorb(&mut self, other: Self) {
+        for (path, skeleton) in other.skeletons {
+            self.skeletons.entry(path).or_insert(skeleton);
+        }
+        for (path, mdm) in other.mdms {
+            self.mdms.entry(path).or_insert(mdm);
+        }
+        for (path, md3) in other.md3s {
+            self.md3s.entry(path).or_insert(md3);
+        }
+        for (path, skin) in other.skins {
+            self.skins.entry(path).or_insert(skin);
+        }
+        for (key, bundle) in other.anim_bundles {
+            self.anim_bundles.entry(key).or_insert(bundle);
+        }
+        for (key, speeds) in other.move_speeds {
+            self.move_speeds.entry(key).or_insert(speeds);
+        }
+    }
+}
+
+impl LoadedCharacter {
+    /// Load a character the way `CG_RegisterCharacter` + `CG_ParseAnimationFiles` do.
+    /// Only the `.char`, `.mdm` and `.anim` are mandatory; everything else degrades gracefully.
+    pub fn load_from_vfs(vfs: &Vfs, char_path: &str) -> Result<Self, ModelError> {
+        Self::load_from_vfs_with_skeletons(vfs, char_path, &mut SkeletonCache::default())
+    }
+
+    /// [`Self::load_from_vfs`] resolving `.mdx` skeletons, `.mdm`/`.md3` models, `.skin` files,
+    /// `.anim`/`.script` bundles, and `calc_move_speeds()` through a shared [`SkeletonCache`] so
+    /// characters sharing assets parse them once per normalized VFS path (#122).
+    pub fn load_from_vfs_with_skeletons(
+        vfs: &Vfs,
+        char_path: &str,
+        skeleton_cache: &mut SkeletonCache,
+    ) -> Result<Self, ModelError> {
+        let def = CharacterDef::load_from_vfs(vfs, char_path)?;
+        let mut warnings = Vec::new();
+        let mesh_path = def.mesh.clone().ok_or_else(|| ModelError::ParseText {
+            format: "char",
+            line: 0,
+            message: format!("{char_path}: missing 'mesh'"),
+        })?;
+        let mesh = skeleton_cache.get_or_load_mdm_required(vfs, &mesh_path)?;
+        let skin_name = def.skin.clone().unwrap_or_default();
+        let skin_path = format!("{}_{skin_name}.skin", strip_extension(&mesh_path));
+        let skin = skeleton_cache.get_or_load_skin(vfs, &skin_path, Some(&mut warnings));
+
+        let mut accessories = Vec::new();
+        if let Some(skin) = &skin {
+            for (kind, key) in AccessoryKind::ALL {
+                let Some(model_path) = skin.get(key) else {
+                    continue;
+                };
+                if let Some(model) = skeleton_cache.get_or_load_md3(vfs, model_path, &mut warnings)
+                {
+                    let acc_skin = format!("{}_{skin_name}.skin", strip_extension(model_path));
+                    accessories.push(CharacterAccessory {
+                        kind,
+                        model_path: model_path.to_owned(),
+                        model,
+                        skin: skeleton_cache.get_or_load_skin(vfs, &acc_skin, None),
+                    });
+                }
+            }
+        }
+
+        let head = def.hud_head.as_deref().and_then(|path| {
+            skeleton_cache
+                .get_or_load_md3(vfs, path, &mut warnings)
+                .map(|model| {
+                    let skin = def
+                        .hud_head_skin
+                        .as_deref()
+                        .and_then(|s| skeleton_cache.get_or_load_skin(vfs, s, None));
+                    (model, skin)
+                })
+        });
+
+        // `CG_RegisterCharacter`: `<undressedCorpseModel>_<undressedCorpseSkin>.skin`.
+        let undressed_corpse = def.undressed_corpse_model.as_deref().and_then(|path| {
+            skeleton_cache
+                .get_or_load_mdm_optional(vfs, path, &mut warnings)
+                .map(|model| {
+                    let skin_path = format!(
+                        "{}_{}.skin",
+                        strip_extension(path),
+                        def.undressed_corpse_skin.as_deref().unwrap_or_default()
+                    );
+                    (model, skeleton_cache.get_or_load_skin(vfs, &skin_path, None))
+                })
+        });
+
+        let group_path = def
+            .animation_group
+            .clone()
+            .ok_or_else(|| ModelError::ParseText {
+                format: "char",
+                line: 0,
+                message: format!("{char_path}: missing 'animationgroup'"),
+            })?;
+        let bundle = skeleton_cache.get_or_load_anim_bundle(
+            vfs,
+            &group_path,
+            def.animation_script.as_deref(),
+            &mut warnings,
+        )?;
+        let animations = bundle.animations.clone();
+        let script = bundle.script.clone();
+        let skeletons: Vec<Option<Arc<MdxSkeleton>>> = animations
+            .mdx_paths
+            .iter()
+            .map(|path| skeleton_cache.get_or_load(vfs, path, &mut warnings))
+            .collect();
 
         // `CG_ParseGibModels(<mesh>)`: optional; models are resolved when a gib is launched.
         let gib_models = vfs
@@ -347,6 +508,13 @@ impl LoadedCharacter {
             .map(|bytes| parse_gib_models(&String::from_utf8_lossy(&bytes)))
             .unwrap_or_default();
 
+        let group_key = normalize_asset_path(&group_path);
+        let script_key = def
+            .animation_script
+            .as_deref()
+            .map(normalize_asset_path)
+            .unwrap_or_default();
+        let speed_key = move_speed_cache_key(&group_key, &script_key, &mesh);
         let mut character = Self {
             char_path: char_path.to_owned(),
             def,
@@ -361,7 +529,31 @@ impl LoadedCharacter {
             gib_models,
             warnings,
         };
-        character.calc_move_speeds();
+        if let Some(key) = speed_key {
+            if let Some(cached_speeds) = skeleton_cache.move_speeds.get(&key)
+                && cached_speeds.len() == character.animations.animations.len()
+            {
+                for (anim, &speed) in character
+                    .animations
+                    .animations
+                    .iter_mut()
+                    .zip(cached_speeds.iter())
+                {
+                    anim.move_speed = speed;
+                }
+            } else {
+                character.calc_move_speeds();
+                let speeds: Arc<[i32]> = character
+                    .animations
+                    .animations
+                    .iter()
+                    .map(|a| a.move_speed)
+                    .collect();
+                skeleton_cache.move_speeds.insert(key, speeds);
+            }
+        } else {
+            character.calc_move_speeds();
+        }
         Ok(character)
     }
 

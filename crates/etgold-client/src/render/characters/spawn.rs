@@ -30,8 +30,8 @@ pub fn rank_badge_shader(rank: u8) -> Option<String> {
 }
 
 /// Spawns an attachment node under `pivot` with shared template materials; lit parts follow
-/// the lightgrid sampled once at the character root. Only the head casts shadows: rank
-/// badges and `md3_*` accessories are too small to matter in the shadow cascades.
+/// the lightgrid sampled once at the character root. Heads, rank badges, and `md3_*`
+/// accessories omit shadow casting (`NotShadowCaster`) to keep CSM cascade passes lean (#122).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_attachment(
     commands: &mut Commands,
@@ -57,6 +57,7 @@ pub(super) fn spawn_attachment(
 }
 
 /// [`spawn_attachment`] with every part placed at `local` inside the attachment node.
+/// Single-part attachments collapse their wrapper entity and mount directly under `pivot` (#122).
 #[allow(clippy::too_many_arguments)]
 fn spawn_attachment_at(
     commands: &mut Commands,
@@ -70,6 +71,20 @@ fn spawn_attachment_at(
     out: &mut Vec<RigAttachment>,
 ) {
     if parts.is_empty() {
+        return;
+    }
+    if parts.len() == 1 && local == Transform::IDENTITY {
+        let Some((mesh, material)) = parts.into_iter().next() else {
+            return;
+        };
+        let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
+        let entity =
+            material.spawn_lightgrid_child(commands, mesh, local, pivot, shadow_caster, lit);
+        out.push(RigAttachment {
+            entity,
+            kind,
+            headshot_hides,
+        });
         return;
     }
     let entity = commands
@@ -189,25 +204,39 @@ pub(super) fn character_surface_material(
     Some(material)
 }
 
-/// Pair shared frame-0 MD3 meshes from `cache` with shared template materials: each surface's
-/// `skin` shader, or `shader_override` on every surface (`AccessoryKind::Rank` badges).
+/// Pair shared frame-0 MD3 meshes from `cache` (deduplicated by normalized VFS `model_path`)
+/// with shared template materials: each surface's `skin` shader, or `shader_override` on every
+/// surface (`AccessoryKind::Rank` badges) (#122).
 pub(super) fn cached_md3_parts(
+    model_path: &str,
     model: &etgold_models::Md3Model,
     skin: Option<&etgold_models::SkinMapping>,
     shader_override: Option<&str>,
     cache: &mut CharacterCache,
     ctx: &mut Q3ModelAssetCtx<'_>,
 ) -> Vec<(Handle<Mesh>, ModelMaterial)> {
-    let shared_meshes = cache.static_md3_meshes(model, ctx.meshes);
-    let mut parts = Vec::with_capacity(shared_meshes.len());
-    for (idx, mesh) in shared_meshes {
+    let mut materials: Vec<(usize, ModelMaterial)> = Vec::with_capacity(model.surfaces.len());
+    for idx in 0..model.surfaces.len() {
         let Some(material) = shader_override
-            .or_else(|| model.resolve_shader(*idx, skin))
+            .or_else(|| model.resolve_shader(idx, skin))
             .and_then(|shader| character_surface_material(ctx, shader))
         else {
             continue;
         };
-        parts.push((mesh.clone(), material));
+        materials.push((idx, material));
+    }
+    if materials.is_empty() {
+        return Vec::new();
+    }
+    let needs_tangents = materials
+        .iter()
+        .any(|(_, mat)| mat.needs_tangents(ctx.materials, ctx.q3_materials));
+    let shared_meshes = cache.static_md3_meshes(model_path, model, needs_tangents, ctx.meshes);
+    let mut parts = Vec::with_capacity(materials.len());
+    for (idx, material) in materials {
+        if let Some((_, mesh)) = shared_meshes.iter().find(|(s_idx, _)| *s_idx == idx) {
+            parts.push((mesh.clone(), material));
+        }
     }
     parts
 }
@@ -299,13 +328,18 @@ pub fn spawn_player_character(
     let mut head_mouth = None;
     if let Some((head, head_skin)) = &character.head {
         head_mouth = head.interpolate_tag_pose("tag_mouth", 0, 0, 0.0);
-        let parts = cached_md3_parts(head, head_skin.as_ref(), None, cache, ctx);
+        let head_path = character
+            .def
+            .hud_head
+            .as_deref()
+            .unwrap_or(head.name.as_str());
+        let parts = cached_md3_parts(head_path, head, head_skin.as_ref(), None, cache, ctx);
         spawn_attachment(
             commands,
             pivot,
             parts,
             AttachKind::Head,
-            true,
+            false,
             false,
             ctx,
             &mut attachments,
@@ -328,7 +362,14 @@ pub fn spawn_player_character(
             } else {
                 AttachKind::Head
             };
-            let parts = cached_md3_parts(&acc.model, None, Some(&shader), cache, ctx);
+            let parts = cached_md3_parts(
+                &acc.model_path,
+                &acc.model,
+                None,
+                Some(&shader),
+                cache,
+                ctx,
+            );
             spawn_attachment(
                 commands,
                 pivot,
@@ -352,7 +393,14 @@ pub fn spawn_player_character(
             };
             AttachKind::Body(tag_idx)
         };
-        let parts = cached_md3_parts(&acc.model, acc.skin.as_ref(), None, cache, ctx);
+        let parts = cached_md3_parts(
+            &acc.model_path,
+            &acc.model,
+            acc.skin.as_ref(),
+            None,
+            cache,
+            ctx,
+        );
         spawn_attachment(
             commands,
             pivot,
@@ -395,6 +443,7 @@ pub fn spawn_player_character(
             surfaces,
             attachments,
             last_headshot: None,
+            shadow_disabled: false,
             head_mouth,
             head_tag_idx: template.head_tag_idx,
             weapon_tag_idx: template.weapon_tag_idx,

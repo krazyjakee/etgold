@@ -35,6 +35,7 @@ mod impact;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use etgold_cgame::CGameModule;
 use etgold_cgame::bg_public::ET_PLAYER;
@@ -54,13 +55,15 @@ use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::bridge::world::LiveEntity;
 use crate::hardware_profile::{HardwareProfileState, HardwareTier};
+use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::coords::et_to_bevy_pos;
 use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial};
 use crate::render::models::{
-    ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, evaluated_mesh_to_bevy_mesh,
-    md3_parts_q3_custom, model_material_q3,
+    ModelMaterial, Q3ModelAssetCtx, Q3ModelAssetParams, evaluated_static_mesh_to_bevy_mesh,
+    glb_primitive_to_bevy_mesh_with_tangents, md3_parts_q3_custom, model_material_q3,
 };
 use crate::render::multiview::MultiviewCamera;
+use crate::render::presets::VisualPreset;
 use crate::render::sky::SkyPortalCamera;
 
 // Original W:ET tank & truck `.md3` asset paths (`pak0.pk3`).
@@ -531,6 +534,8 @@ struct StockSurfacePart {
     material: ModelMaterial,
     /// Optional animated track/cogwheel state `(left_side, forward_mat, backward_mat)`.
     track_anim: Option<(bool, ModelMaterial, ModelMaterial)>,
+    /// Whether this hull surface casts CSM shadows (`false` for small cogwheels, #122).
+    casts_shadow: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -569,13 +574,45 @@ pub struct VehicleVisualAssets {
     /// Original W:ET `.md3` vehicle rigs from `pak0.pk3`, keyed by archetype / team / wreck state.
     stock_md3: HashMap<StockModelKey, Option<Arc<StockMd3VehicleModel>>>,
     /// Fallback glTF vehicle models (`*_lod0.glb` / `*_lod1.glb`) per archetype & LOD, read
-    /// from the VFS of [`Self::vfs_key`] when `pak0.pk3` is absent.
+    /// from the VFS of [`Self::gpu_state`] when `pak0.pk3` is absent.
     glb: HashMap<(VehicleType, VehicleGlbLod), Option<Arc<VehicleGlbModel>>>,
-    vfs_key: usize,
+    /// `(vfs_key, map_ptr, texture_epoch, preset)` that cached GPU vehicle materials/meshes were
+    /// built against; any change clears caches and respawns active rigs (#122).
+    gpu_state: Option<(usize, usize, u64, VisualPreset)>,
     /// Presentation motion per networked vehicle (survives rig respawns / LOD swaps).
     motion: HashMap<i32, RenderedVehicleMotion>,
     /// cgame render time (ms, with sub-ms fraction) of the previous synced frame.
     last_render_time_ms: Option<f64>,
+}
+
+impl VehicleVisualAssets {
+    /// Invalidates cached GPU vehicle materials/meshes whenever the VFS, loaded map,
+    /// `TextureCache::epoch()` (`vid_restart`), or [`VisualPreset`] changes, returning any
+    /// spawned vehicle root entities that must be despawned so they rebuild cleanly (#122).
+    pub fn sync_gpu_state(
+        &mut self,
+        vfs_key: usize,
+        map_ptr: usize,
+        texture_epoch: u64,
+        preset: VisualPreset,
+    ) -> Vec<Entity> {
+        let next = (vfs_key, map_ptr, texture_epoch, preset);
+        let Some(prev) = self.gpu_state else {
+            self.gpu_state = Some(next);
+            return Vec::new();
+        };
+        if prev == next {
+            return Vec::new();
+        }
+        self.gpu_state = Some(next);
+        self.stock_md3.clear();
+        self.glb.clear();
+        if prev.0 != vfs_key || prev.1 != map_ptr {
+            self.motion.clear();
+            self.last_render_time_ms = None;
+        }
+        self.spawned.drain().map(|(_, rig)| rig.root).collect()
+    }
 }
 
 /// Articulation group a glTF vehicle primitive belongs to (by its node name).
@@ -672,10 +709,12 @@ impl StockMd3VehicleModel {
             } else {
                 None
             };
+            let casts_shadow = !sname.contains("cogwheels");
             hull_parts.push(StockSurfacePart {
                 mesh,
                 material,
                 track_anim,
+                casts_shadow,
             });
         }
         if hull_parts.is_empty() {
@@ -814,6 +853,7 @@ impl StockMd3VehicleModel {
                 mesh,
                 material,
                 track_anim: None,
+                casts_shadow: true,
             })
             .collect();
         if hull_parts.is_empty() {
@@ -919,7 +959,9 @@ fn load_split_wheel_axle(
                 for p in &mut eval.positions {
                     *p -= center;
                 }
-                (ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval)), mat)
+                let needs_tangents = mat.needs_tangents(ctx.materials, ctx.q3_materials);
+                let mesh = evaluated_static_mesh_to_bevy_mesh(&eval, needs_tangents);
+                (ctx.meshes.add(mesh), mat)
             })
             .collect();
         Some(StockWheelPart {
@@ -990,7 +1032,7 @@ impl VehicleGlbModel {
     ) -> Option<Self> {
         let path = vehicle_glb_path(vtype, lod);
         let scene = crate::render::egw_world::read_glb_scene(vfs, path)?;
-        let mats: Vec<(Handle<StandardMaterial>, bool)> = scene
+        let mats: Vec<(Handle<StandardMaterial>, bool, bool)> = scene
             .materials
             .iter()
             .map(|m| {
@@ -998,9 +1040,11 @@ impl VehicleGlbModel {
                     .name
                     .as_deref()
                     .is_some_and(|n| n.ends_with("_armor") || n.ends_with("_body"));
+                let has_normal = m.normal_texture.is_some();
                 (
                     materials.add(crate::render::egw_world::glb_standard_material(m)),
                     body,
+                    has_normal,
                 )
             })
             .collect();
@@ -1037,13 +1081,14 @@ impl VehicleGlbModel {
             for p in &mut local.positions {
                 *p -= pivot;
             }
-            let (material, body) = prim
+            let (material, body, has_normal) = prim
                 .material
                 .and_then(|i| mats.get(i).cloned())
-                .unwrap_or_else(|| (default_mat.clone(), false));
+                .unwrap_or_else(|| (default_mat.clone(), false, false));
+            let mesh = meshes.add(glb_primitive_to_bevy_mesh_with_tangents(&local, has_normal));
             model.parts.push(GlbRigPart {
                 group,
-                mesh: meshes.add(crate::render::models::glb_primitive_to_bevy_mesh(&local)),
+                mesh,
                 material,
                 body,
             });
@@ -1201,6 +1246,7 @@ pub fn sync_vehicle_entities_system(
     mut commands: Commands,
     session: Option<Res<ClientGameSession>>,
     vfs_res: Option<Res<crate::render::MapVfsResource>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
     hw_profile: Option<Res<HardwareProfileState>>,
     time: Res<Time>,
     live_frame: Option<Res<LiveFrame>>,
@@ -1232,13 +1278,14 @@ pub fn sync_vehicle_entities_system(
     let vfs_key = vfs_res
         .as_deref()
         .map_or(0, |v| Arc::as_ptr(&v.vfs) as usize);
-    if vfs_key != assets.vfs_key {
-        assets.vfs_key = vfs_key;
-        assets.stock_md3.clear();
-        assets.glb.clear();
-        for (_, rig) in assets.spawned.drain() {
-            commands.entity(rig.root).despawn();
-        }
+    let map_ptr = loaded_map
+        .as_deref()
+        .and_then(|m| m.bsp.as_ref())
+        .map_or(0, |b| Arc::as_ptr(b) as usize);
+    let texture_epoch = u64::from(model_assets.textures.epoch());
+    let preset = model_assets.settings.preset;
+    for root in assets.sync_gpu_state(vfs_key, map_ptr, texture_epoch, preset) {
+        commands.entity(root).try_despawn();
     }
 
     // The cgame's render time this frame (what the camera was computed for).
@@ -1914,9 +1961,14 @@ fn spawn_stock_md3_vehicle_rig(
     let hull_local = Transform::from_translation(model.hull_offset_bevy);
     let mut track_surfaces = Vec::new();
     for part in &model.hull_parts {
-        let child =
-            part.material
-                .spawn_child(commands, part.mesh.clone(), hull_local, root, true, None);
+        let child = part.material.spawn_child(
+            commands,
+            part.mesh.clone(),
+            hull_local,
+            root,
+            part.casts_shadow,
+            None,
+        );
         if let Some((left_side, ref fwd, ref back)) = part.track_anim {
             track_surfaces.push(AnimatedTrackSurface {
                 entity: child,
@@ -1951,11 +2003,11 @@ fn spawn_stock_md3_vehicle_rig(
                 None,
             );
         }
-        // Stationary MG42 nest base attached to turret `tag_player`.
+        // Stationary MG42 nest base attached to turret `tag_player` (too small for CSM shadows).
         if !model.mg_base_parts.is_empty() {
             let base_tf = Transform::from_translation(model.mg_base_offset_bevy);
             for (mesh, mat) in &model.mg_base_parts {
-                mat.spawn_child(commands, mesh.clone(), base_tf, turret_ent, true, None);
+                mat.spawn_child(commands, mesh.clone(), base_tf, turret_ent, false, None);
             }
         }
         turret_ent
@@ -1984,7 +2036,7 @@ fn spawn_stock_md3_vehicle_rig(
                 mesh.clone(),
                 Transform::IDENTITY,
                 nest_ent,
-                true,
+                false,
                 None,
             );
         }
@@ -2006,7 +2058,7 @@ fn spawn_stock_md3_vehicle_rig(
                     mesh.clone(),
                     Transform::IDENTITY,
                     gun_ent,
-                    true,
+                    false,
                     None,
                 );
             }
@@ -2139,9 +2191,12 @@ fn spawn_glb_lod_branch(
         } else {
             part.material.clone()
         };
-        let child = commands
-            .spawn((Mesh3d(part.mesh.clone()), MeshMaterial3d(material)))
-            .id();
+        let mut ec = commands.spawn((Mesh3d(part.mesh.clone()), MeshMaterial3d(material)));
+        // Thin cannon barrels and top MGs skip CSM shadow passes (#122).
+        if matches!(part.group, RigGroup::Barrel | RigGroup::TopMg) {
+            ec.insert(NotShadowCaster);
+        }
+        let child = ec.id();
         if part.body {
             hull_mesh_entities.push(child);
         }
@@ -2280,6 +2335,7 @@ fn spawn_vehicle_rig(
                         Mesh3d(assets.tank_barrel_mesh.clone()),
                         MeshMaterial3d(assets.mat_dark.clone()),
                         Transform::from_translation(Vec3::new(78.0, 10.0, 0.0)),
+                        NotShadowCaster,
                     ));
                 })
                 .id();
@@ -2291,6 +2347,7 @@ fn spawn_vehicle_rig(
                         Mesh3d(assets.tank_mg_mesh.clone()),
                         MeshMaterial3d(assets.mat_dark.clone()),
                         Transform::from_translation(Vec3::new(14.0, 2.0, 0.0)),
+                        NotShadowCaster,
                     ));
                 })
                 .id();
@@ -2680,5 +2737,197 @@ mod tests {
         }
         app.update();
         assert!(!app.world().resource::<RiderTestState>().scanned);
+    }
+
+    #[test]
+    fn vehicle_visual_assets_invalidates_on_map_epoch_and_preset_change() {
+        let mut world = World::new();
+        let r1 = world.spawn_empty().id();
+        let r2 = world.spawn_empty().id();
+        let r3 = world.spawn_empty().id();
+
+        let make_rig = |root: Entity| SpawnedVehicleRig {
+            root,
+            vehicle_type: VehicleType::Tank,
+            is_stock_md3: false,
+            glb_lods: None,
+            turret: None,
+            turret_pivot_bevy: Vec3::ZERO,
+            barrel: None,
+            top_mg: None,
+            top_mg_gun: None,
+            wheels: [None; 4],
+            wheel_pivots: [Vec3::ZERO; 4],
+            hull_mesh_entities: Vec::new(),
+            track_surfaces: Vec::new(),
+            last_hull_yaw: 0.0,
+            destroyed: false,
+            team_num: 1,
+        };
+
+        let mut assets = VehicleVisualAssets::default();
+        assert!(
+            assets
+                .sync_gpu_state(0x100, 0x200, 1, VisualPreset::EtGold)
+                .is_empty()
+        );
+        let stock_key = StockModelKey {
+            vehicle_type: VehicleType::Tank,
+            is_axis: true,
+            destroyed: false,
+        };
+        let glb_key = (VehicleType::Tank, VehicleGlbLod::Lod0);
+        assets.stock_md3.insert(stock_key, None);
+        assets.glb.insert(glb_key, None);
+        assets.spawned.insert(10, make_rig(r1));
+        assets.motion.insert(10, RenderedVehicleMotion::default());
+
+        // Identical state keeps caches and spawned rigs untouched.
+        assert!(
+            assets
+                .sync_gpu_state(0x100, 0x200, 1, VisualPreset::EtGold)
+                .is_empty()
+        );
+        assert_eq!(assets.stock_md3.len(), 1);
+        assert_eq!(assets.glb.len(), 1);
+        assert_eq!(assets.spawned.len(), 1);
+
+        // `vid_restart` (texture_epoch change) clears GPU caches and returns spawned roots while
+        // preserving motion smoothing on the same map.
+        let despawned = assets.sync_gpu_state(0x100, 0x200, 2, VisualPreset::EtGold);
+        assert_eq!(despawned, vec![r1]);
+        assert!(assets.stock_md3.is_empty());
+        assert!(assets.glb.is_empty());
+        assert_eq!(assets.motion.len(), 1);
+
+        // Preset switch invalidates GPU caches and respawns active rigs.
+        assets.stock_md3.insert(stock_key, None);
+        assets.spawned.insert(10, make_rig(r2));
+        let despawned = assets.sync_gpu_state(0x100, 0x200, 2, VisualPreset::Classic);
+        assert_eq!(despawned, vec![r2]);
+        assert!(assets.stock_md3.is_empty());
+
+        // Map change invalidates GPU caches, despawns rigs, and clears motion state.
+        assets.glb.insert(glb_key, None);
+        assets.spawned.insert(10, make_rig(r3));
+        let despawned = assets.sync_gpu_state(0x100, 0x300, 2, VisualPreset::Classic);
+        assert_eq!(despawned, vec![r3]);
+        assert!(assets.glb.is_empty());
+        assert!(assets.motion.is_empty());
+    }
+
+    #[test]
+    fn small_vehicle_subparts_carry_not_shadow_caster() {
+        use bevy::ecs::world::CommandQueue;
+
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut assets = VehicleVisualAssets::default();
+        assets.ensure_initialized(&mut meshes, &mut materials);
+
+        let net = VehicleNetState {
+            entity_num: 42,
+            vehicle_type: VehicleType::Tank,
+            team_num: 1,
+            ..Default::default()
+        };
+        let xforms = vehicle_part_transforms(&net);
+
+        // 1) Fallback cuboid tank: barrel and top_mg children omit shadow casting.
+        let mut queue = CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, &world);
+        let rig = spawn_vehicle_rig(&mut commands, &assets, &net, VehicleType::Tank, &xforms);
+        queue.apply(&mut world);
+        let barrel = rig.barrel.expect("barrel pivot");
+        let top_mg = rig.top_mg.expect("top_mg pivot");
+        let barrel_children: Vec<Entity> = world
+            .get::<Children>(barrel)
+            .expect("barrel children")
+            .iter()
+            .collect();
+        let mg_children: Vec<Entity> = world
+            .get::<Children>(top_mg)
+            .expect("top_mg children")
+            .iter()
+            .collect();
+        assert!(
+            barrel_children
+                .iter()
+                .all(|&e| world.get::<NotShadowCaster>(e).is_some())
+        );
+        assert!(
+            mg_children
+                .iter()
+                .all(|&e| world.get::<NotShadowCaster>(e).is_some())
+        );
+        assert!(
+            rig.hull_mesh_entities
+                .iter()
+                .all(|&e| world.get::<NotShadowCaster>(e).is_none())
+        );
+
+        // 2) Stock MD3 vehicle: cogwheels and top MG parts carry NotShadowCaster; hull casts.
+        let mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+        let mat = ModelMaterial::Standard(materials.add(StandardMaterial::default()));
+        let stock = StockMd3VehicleModel {
+            hull_parts: vec![
+                StockSurfacePart {
+                    mesh: mesh.clone(),
+                    material: mat.clone(),
+                    track_anim: None,
+                    casts_shadow: true,
+                },
+                StockSurfacePart {
+                    mesh: mesh.clone(),
+                    material: mat.clone(),
+                    track_anim: None,
+                    casts_shadow: false,
+                },
+            ],
+            hull_offset_bevy: Vec3::ZERO,
+            turret_parts: vec![(mesh.clone(), mat.clone())],
+            turret_pivot_bevy: Vec3::ZERO,
+            mg_base_parts: vec![(mesh.clone(), mat.clone())],
+            mg_base_offset_bevy: Vec3::ZERO,
+            mg_nest_parts: vec![(mesh.clone(), mat.clone())],
+            mg_nest_pivot_bevy: Vec3::ZERO,
+            mg_gun_parts: vec![(mesh, mat)],
+            mg_gun_pivot_bevy: Vec3::ZERO,
+            wheels: [None, None, None, None],
+        };
+        let mut queue = CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, &world);
+        let md3_rig =
+            spawn_stock_md3_vehicle_rig(&mut commands, &stock, &net, VehicleType::Tank, &xforms);
+        queue.apply(&mut world);
+        let mg_nest = md3_rig.top_mg.expect("mg nest");
+        let mg_gun = md3_rig.top_mg_gun.expect("mg gun");
+        for node in [mg_nest, mg_gun] {
+            let children: Vec<Entity> = world
+                .get::<Children>(node)
+                .expect("mg children")
+                .iter()
+                .collect();
+            assert!(
+                children
+                    .iter()
+                    .filter(|&&e| world.get::<Mesh3d>(e).is_some())
+                    .all(|&e| world.get::<NotShadowCaster>(e).is_some())
+            );
+        }
+        // Exactly 1 hull surface (hull armor) casts shadows; cogwheels has NotShadowCaster.
+        let root_meshes: Vec<Entity> = world
+            .get::<Children>(md3_rig.root)
+            .expect("root children")
+            .iter()
+            .filter(|&e| world.get::<Mesh3d>(e).is_some())
+            .collect();
+        assert_eq!(root_meshes.len(), 2);
+        let non_casters = root_meshes
+            .iter()
+            .filter(|&&e| world.get::<NotShadowCaster>(e).is_some())
+            .count();
+        assert_eq!(non_casters, 1);
     }
 }

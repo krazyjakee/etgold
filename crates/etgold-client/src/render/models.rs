@@ -121,6 +121,26 @@ impl ModelMaterial {
         }
     }
 
+    /// Returns `true` when this material samples a tangent-space normal map or height/POM map
+    /// and therefore needs [`Mesh::ATTRIBUTE_TANGENT`] on its mesh (#122).
+    #[must_use]
+    pub fn needs_tangents(
+        &self,
+        std_mats: &Assets<StandardMaterial>,
+        q3_mats: &Assets<Q3EnhancedMaterial>,
+    ) -> bool {
+        match self {
+            Self::Standard(h) => std_mats
+                .get(h)
+                .is_some_and(|m| m.normal_map_texture.is_some()),
+            Self::Enhanced(h) => q3_mats.get(h).is_some_and(|m| {
+                m.base.normal_map_texture.is_some()
+                    || m.extension.height_texture.is_some()
+                    || (m.extension.params.exp_info.z & super::material::Q3_META_ALLOW_POM) != 0
+            }),
+        }
+    }
+
     /// Returns the material's current `base_color` (`Color::WHITE` if missing).
     #[must_use]
     pub fn base_color(
@@ -518,7 +538,22 @@ pub fn md3_parts_q3_custom(
         let Some(material) = model_material_q3(ctx, shader) else {
             continue;
         };
-        let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
+        let has_deform = ctx
+            .shaders
+            .and_then(|lib| lib.get(shader))
+            .is_some_and(|def| !def.deform_vertexes.is_empty());
+        let usage = if has_deform {
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD
+        } else {
+            RenderAssetUsages::RENDER_WORLD
+        };
+        let needs_tangents = material.needs_tangents(ctx.materials, ctx.q3_materials);
+        let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh_with_options(
+            &eval,
+            usage,
+            true,
+            needs_tangents,
+        ));
         register_model_deform(ctx, Some(shader), &mesh, &eval);
         parts.push((idx, mesh, material));
     }
@@ -705,13 +740,29 @@ pub(crate) fn ensure_valid_mesh_tangents(mesh: &mut Mesh) {
     mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, fallback);
 }
 
-/// Convert a Z-up [`EvaluatedMesh`] from `etgold-models` into a Bevy Y-up [`Mesh`].
+/// Pack triangle indices as [`Indices::U16`] whenever `vertex_count <= u16::MAX` (halving
+/// index buffer memory), falling back to [`Indices::U32`] for larger meshes (#122).
 #[must_use]
-pub fn evaluated_mesh_to_bevy_mesh(eval: &EvaluatedMesh) -> Mesh {
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-    );
+pub(crate) fn build_compact_indices(indices: Vec<u32>, vertex_count: usize) -> Indices {
+    let max_u16 = u32::from(u16::MAX);
+    if vertex_count <= usize::from(u16::MAX) && indices.iter().all(|&i| i <= max_u16) {
+        Indices::U16(indices.into_iter().map(|i| i as u16).collect())
+    } else {
+        Indices::U32(indices)
+    }
+}
+
+/// Convert a Z-up [`EvaluatedMesh`] from `etgold-models` into a Bevy Y-up [`Mesh`] with explicit
+/// asset usage (`RENDER_WORLD` for static props vs `MAIN_WORLD | RENDER_WORLD` for CPU-mutated
+/// meshes), optional compact `Indices::U16`, and optional MikkTSpace tangent generation (#122).
+#[must_use]
+pub fn evaluated_mesh_to_bevy_mesh_with_options(
+    eval: &EvaluatedMesh,
+    usage: RenderAssetUsages,
+    compact_indices: bool,
+    needs_tangents: bool,
+) -> Mesh {
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
 
     let positions: Vec<[f32; 3]> = eval
         .positions
@@ -727,17 +778,51 @@ pub fn evaluated_mesh_to_bevy_mesh(eval: &EvaluatedMesh) -> Mesh {
     let mut indices = eval.indices.clone();
     flip_q3_triangle_winding(&mut indices);
 
-    let colors = vec![[1.0_f32; 4]; positions.len()];
+    let vert_count = positions.len();
+    let colors = vec![[1.0_f32; 4]; vert_count];
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     // Unified `VERTEX_COLORS` attribute shares `q3_enhanced.wgsl` pipelines with world batches.
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    mesh.insert_indices(Indices::U32(indices));
-    // Generate MikkTSpace tangents (with orthogonal fallback for degenerate UVs) so MD3/MDC/MDS
-    // props and weapons support tangent-space normal maps.
-    ensure_valid_mesh_tangents(&mut mesh);
+    let mesh_indices = if compact_indices {
+        build_compact_indices(indices, vert_count)
+    } else {
+        Indices::U32(indices)
+    };
+    mesh.insert_indices(mesh_indices);
+    if needs_tangents {
+        // Generate MikkTSpace tangents (with orthogonal fallback for degenerate UVs) when the
+        // surface's material actually samples a normal or height/POM map.
+        ensure_valid_mesh_tangents(&mut mesh);
+    }
     mesh
+}
+
+/// Convert a static Z-up [`EvaluatedMesh`] into a GPU-only (`RENDER_WORLD`) Bevy Y-up [`Mesh`]
+/// with compact [`Indices::U16`] when `verts <= 65535` and normal-map-gated MikkTSpace tangents
+/// (#122).
+#[must_use]
+pub fn evaluated_static_mesh_to_bevy_mesh(eval: &EvaluatedMesh, needs_tangents: bool) -> Mesh {
+    evaluated_mesh_to_bevy_mesh_with_options(
+        eval,
+        RenderAssetUsages::RENDER_WORLD,
+        true,
+        needs_tangents,
+    )
+}
+
+/// Convert a Z-up [`EvaluatedMesh`] from `etgold-models` into a CPU-retained Bevy Y-up [`Mesh`]
+/// (`MAIN_WORLD | RENDER_WORLD`, `Indices::U32`, with tangents) for CPU-skinned or dynamically
+/// mutated models.
+#[must_use]
+pub fn evaluated_mesh_to_bevy_mesh(eval: &EvaluatedMesh) -> Mesh {
+    evaluated_mesh_to_bevy_mesh_with_options(
+        eval,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        false,
+        true,
+    )
 }
 
 /// Update an existing Bevy [`Mesh`]'s `ATTRIBUTE_POSITION` and `ATTRIBUTE_NORMAL` vertex buffers
@@ -873,8 +958,107 @@ pub fn tag_transform_to_bevy(tag: &TagTransform) -> Transform {
 
 mod glb_override;
 pub use glb_override::{
-    ResolvedStaticModel, glb_parts_q3, glb_primitive_to_bevy_mesh, load_static_model_parts,
+    ResolvedStaticModel, glb_parts_q3, glb_primitive_to_bevy_mesh,
+    glb_primitive_to_bevy_mesh_with_tangents, load_static_model_parts,
 };
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod static_mesh_tests {
+    use super::*;
+
+    fn sample_eval_triangle() -> EvaluatedMesh {
+        EvaluatedMesh {
+            positions: vec![
+                glam::Vec3::new(0.0, 0.0, 0.0),
+                glam::Vec3::new(10.0, 0.0, 0.0),
+                glam::Vec3::new(0.0, -10.0, 0.0),
+            ],
+            normals: vec![glam::Vec3::Z; 3],
+            uvs: vec![
+                glam::Vec2::new(0.0, 0.0),
+                glam::Vec2::new(1.0, 0.0),
+                glam::Vec2::new(0.0, 1.0),
+            ],
+            indices: vec![0, 1, 2],
+        }
+    }
+
+    #[test]
+    fn static_mesh_uses_render_world_u16_indices_and_gates_tangents() {
+        let eval = sample_eval_triangle();
+        let plain = evaluated_static_mesh_to_bevy_mesh(&eval, false);
+        assert_eq!(plain.asset_usage, RenderAssetUsages::RENDER_WORLD);
+        let Some(Indices::U16(plain_idx)) = plain.indices() else {
+            panic!("expected U16 indices for plain static mesh");
+        };
+        assert_eq!(plain_idx, &[0, 2, 1]);
+        assert!(plain.attribute(Mesh::ATTRIBUTE_TANGENT).is_none());
+
+        let normal_mapped = evaluated_static_mesh_to_bevy_mesh(&eval, true);
+        assert_eq!(normal_mapped.asset_usage, RenderAssetUsages::RENDER_WORLD);
+        assert!(matches!(normal_mapped.indices(), Some(Indices::U16(_))));
+        assert!(normal_mapped.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
+
+        // Meshes exceeding u16::MAX vertices fall back cleanly to Indices::U32.
+        let large_indices = build_compact_indices(vec![0, 1, 70_000], 70_001);
+        let Indices::U32(large_idx) = large_indices else {
+            panic!("expected U32 indices when vertex_count exceeds u16::MAX");
+        };
+        assert_eq!(large_idx, vec![0, 1, 70_000]);
+
+        // GLB primitive conversion also defaults to RENDER_WORLD + U16 + optional tangents.
+        let prim = etgold_models::GlbPrimitive {
+            node_name: None,
+            mesh_name: None,
+            material: None,
+            positions: eval.positions.clone(),
+            normals: eval.normals.clone(),
+            uvs: eval.uvs.clone(),
+            colors: None,
+            indices: vec![0, 1, 2],
+        };
+        let glb_plain = glb_primitive_to_bevy_mesh_with_tangents(&prim, false);
+        assert_eq!(glb_plain.asset_usage, RenderAssetUsages::RENDER_WORLD);
+        let Some(Indices::U16(glb_idx)) = glb_plain.indices() else {
+            panic!("expected U16 indices for GLB primitive");
+        };
+        assert_eq!(glb_idx, &[0, 1, 2]);
+        assert!(glb_plain.attribute(Mesh::ATTRIBUTE_TANGENT).is_none());
+
+        let glb_normal = glb_primitive_to_bevy_mesh_with_tangents(&prim, true);
+        assert!(glb_normal.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
+    }
+
+    #[test]
+    fn model_material_needs_tangents_only_for_normal_or_pom_maps() {
+        let mut std_mats = Assets::<StandardMaterial>::default();
+        let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let dummy_img = images.add(Image::default());
+
+        let std_plain = ModelMaterial::Standard(std_mats.add(StandardMaterial::default()));
+        let std_norm = ModelMaterial::Standard(std_mats.add(StandardMaterial {
+            normal_map_texture: Some(dummy_img.clone()),
+            ..default()
+        }));
+        assert!(!std_plain.needs_tangents(&std_mats, &q3_mats));
+        assert!(std_norm.needs_tangents(&std_mats, &q3_mats));
+
+        let settings = RenderSettings::default();
+        let q3_plain_mat = plain_q3_material(StandardMaterial::default(), &settings);
+        let q3_plain = ModelMaterial::Enhanced(q3_mats.add(q3_plain_mat));
+        let q3_norm_mat = plain_q3_material(
+            StandardMaterial {
+                normal_map_texture: Some(dummy_img),
+                ..default()
+            },
+            &settings,
+        );
+        let q3_norm = ModelMaterial::Enhanced(q3_mats.add(q3_norm_mat));
+        assert!(!q3_plain.needs_tangents(&std_mats, &q3_mats));
+        assert!(q3_norm.needs_tangents(&std_mats, &q3_mats));
+    }
+}

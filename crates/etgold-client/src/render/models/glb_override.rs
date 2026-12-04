@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
 use bevy::render::render_resource::Face;
 use etgold_models::{
@@ -37,8 +37,8 @@ use etgold_models::{
 use tracing::{debug, warn};
 
 use super::{
-    ModelMaterial, Q3ModelAssetCtx, ensure_valid_mesh_tangents, md3_parts_q3_or_custom,
-    model_material_q3,
+    ModelMaterial, Q3ModelAssetCtx, build_compact_indices, ensure_valid_mesh_tangents,
+    md3_parts_q3_or_custom, model_material_q3,
 };
 use crate::render::bsp_loader::decode_rgba;
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
@@ -99,16 +99,17 @@ fn glb_primitive_sway_weights(prim: &GlbPrimitive) -> Option<Vec<f32>> {
 }
 
 /// Converts a single id Tech 3 Z-up [`GlbPrimitive`] (already transformed by
-/// [`GlbScene::convert_to_id_tech_axes`]) into a Bevy Y-up [`Mesh`].
+/// [`GlbScene::convert_to_id_tech_axes`]) into a GPU-only (`RENDER_WORLD`) Bevy Y-up [`Mesh`]
+/// with compact `Indices::U16` when `verts <= 65535` and optional MikkTSpace tangents (#122).
 ///
 /// Unlike `.md3`/`.mdc` models (which are clockwise), glTF triangles are already counter-clockwise,
 /// and both `gltf_to_id_tech` and [`et_to_bevy_pos`] have determinant `+1`, so indices are kept in
 /// their original winding order.
 #[must_use]
-pub fn glb_primitive_to_bevy_mesh(prim: &GlbPrimitive) -> Mesh {
+pub fn glb_primitive_to_bevy_mesh_with_tangents(prim: &GlbPrimitive, with_tangents: bool) -> Mesh {
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
-        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        RenderAssetUsages::RENDER_WORLD,
     );
 
     let positions: Vec<[f32; 3]> = prim
@@ -122,7 +123,8 @@ pub fn glb_primitive_to_bevy_mesh(prim: &GlbPrimitive) -> Mesh {
         .map(|&n| et_to_bevy_normal(n).to_array())
         .collect();
     let uvs: Vec<[f32; 2]> = prim.uvs.iter().map(|&uv| [uv.x, uv.y]).collect();
-    let colors = vec![[1.0_f32; 4]; positions.len()];
+    let vert_count = positions.len();
+    let colors = vec![[1.0_f32; 4]; vert_count];
 
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
@@ -133,9 +135,20 @@ pub fn glb_primitive_to_bevy_mesh(prim: &GlbPrimitive) -> Mesh {
     if let Some(weights) = glb_primitive_sway_weights(prim) {
         mesh.insert_attribute(ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, weights);
     }
-    mesh.insert_indices(Indices::U32(prim.indices.clone()));
-    ensure_valid_mesh_tangents(&mut mesh);
+    let indices = build_compact_indices(prim.indices.clone(), vert_count);
+    mesh.insert_indices(indices);
+    if with_tangents {
+        ensure_valid_mesh_tangents(&mut mesh);
+    }
     mesh
+}
+
+/// Converts a single id Tech 3 Z-up [`GlbPrimitive`] into a GPU-only (`RENDER_WORLD`) Bevy Y-up
+/// [`Mesh`] with tangents generated (use [`glb_primitive_to_bevy_mesh_with_tangents`] when the
+/// caller knows whether the material uses a normal/POM map).
+#[must_use]
+pub fn glb_primitive_to_bevy_mesh(prim: &GlbPrimitive) -> Mesh {
+    glb_primitive_to_bevy_mesh_with_tangents(prim, true)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -339,7 +352,9 @@ pub fn glb_parts_q3(
             q3_mat.extension.params.exp_info.z |= Q3_META_ALLOW_FOLIAGE_SWAY;
         }
 
-        let mesh = ctx.meshes.add(glb_primitive_to_bevy_mesh(prim));
+        let needs_tangents = material.needs_tangents(ctx.materials, ctx.q3_materials);
+        let bevy_mesh = glb_primitive_to_bevy_mesh_with_tangents(prim, needs_tangents);
+        let mesh = ctx.meshes.add(bevy_mesh);
         parts.push((mesh, material));
     }
     parts

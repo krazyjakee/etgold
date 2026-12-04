@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use etgold_cgame::Team as CgTeam;
-use etgold_models::{GlbLimits, GlbScene, Md3Model, MdsModel, TagFile};
+use etgold_models::{
+    GlbLimits, GlbScene, Md3Model, MdsModel, TagFile, glb_override_path, mesh_path_candidates,
+};
 use etgold_net::EntityState;
 use tracing::{debug, warn};
 
@@ -624,8 +626,29 @@ pub enum EntityRenderModel<'a> {
     External(&'a str),
 }
 
+/// Returns `true` when `path` (`.md3`/`.mdc`) has a priority-eligible sibling `.glb` override
+/// in `vfs`, using O(1) VFS priority metadata without reading or parsing the `.glb` bytes (#122).
+#[must_use]
+pub(super) fn glb_override_available_in_vfs(vfs: &etgold_vfs::Vfs, path: &str) -> bool {
+    let Some(glb_path) = glb_override_path(path) else {
+        return false;
+    };
+    let Some([md3_path, mdc_path]) = mesh_path_candidates(path) else {
+        return false;
+    };
+    let Some(override_prio) = vfs.priority(&glb_path) else {
+        return false;
+    };
+    let highest_base = [md3_path.as_str(), mdc_path.as_str()]
+        .into_iter()
+        .filter_map(|p| vfs.priority(p))
+        .min_by_key(|p| p.rank());
+    !highest_base.is_some_and(|base| !override_prio.is_at_least(base))
+}
+
 /// Whether `path` resolves to a loadable `.md3` / `.mdc` / `.mds` model with at least one
-/// drawable surface, cached per VFS in [`LiveAssets::model_available`] (#382).
+/// drawable surface (or an active sibling `.glb` override in VFS), cached per VFS in
+/// [`LiveAssets::model_available`] (#382, #122).
 pub(super) fn external_model_available(
     assets: &mut LiveAssets,
     weapons: &mut WeaponAssetCache,
@@ -646,11 +669,7 @@ pub(super) fn external_model_available(
         weapons
             .model(vfs, path)
             .is_some_and(|m| !m.surfaces.is_empty())
-            || (assets.model_overrides_enabled()
-                && GlbScene::load_override_from_vfs(vfs, path, &GlbLimits::runtime_prop())
-                    .ok()
-                    .flatten()
-                    .is_some_and(|scene| !scene.primitives.is_empty()))
+            || (assets.model_overrides_enabled() && glb_override_available_in_vfs(vfs, path))
     } else {
         false
     };
@@ -697,4 +716,53 @@ pub fn resolve_entity_render_model<'a>(
         return EntityRenderModel::External(path);
     }
     EntityRenderModel::None
+}
+
+#[cfg(test)]
+mod glb_availability_tests {
+    use super::*;
+
+    #[test]
+    fn external_model_available_checks_vfs_override_without_parsing_glb() {
+        let dir_name = format!("etgold_ext_model_avail_{}", std::process::id());
+        let root = std::env::temp_dir().join(dir_name);
+        let _ = std::fs::remove_dir_all(&root);
+        let prop_dir = root.join("etmain/models/props");
+        std::fs::create_dir_all(&prop_dir).expect("create prop dir");
+        // Write placeholder bytes that would fail `GlbScene::from_bytes` if parsed synchronously:
+        // proving `external_model_available` uses O(1) VFS priority lookup instead of parsing.
+        std::fs::write(prop_dir.join("crate.glb"), b"not-a-parsed-glb").expect("write glb");
+
+        let vfs =
+            etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, "", "etmain")).expect("vfs");
+        let mut assets = LiveAssets::default();
+        let mut weapons = WeaponAssetCache::default();
+
+        let crate_avail = external_model_available(
+            &mut assets,
+            &mut weapons,
+            Some(&vfs),
+            "models/props/crate.md3",
+        );
+        assert!(crate_avail);
+        let missing_avail = external_model_available(
+            &mut assets,
+            &mut weapons,
+            Some(&vfs),
+            "models/props/missing.md3",
+        );
+        assert!(!missing_avail);
+
+        // Disabling model overrides clears availability for GLB-only models.
+        assets.sync_model_overrides(false);
+        let disabled_avail = external_model_available(
+            &mut assets,
+            &mut weapons,
+            Some(&vfs),
+            "models/props/crate.md3",
+        );
+        assert!(!disabled_avail);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

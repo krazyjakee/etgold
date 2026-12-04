@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::camera::primitives::Frustum;
+use bevy::light::NotShadowCaster;
 use bevy::mesh::Indices;
 use bevy::prelude::*;
 use etgold_models::animscript::{ANIMFL_FIRINGANIM, cond, movetype};
@@ -63,6 +64,13 @@ pub(super) fn resolve_native_tier_settings(
         Some(settings) => settings.native_tier_settings(tier),
         None => NativeTierSettings::for_tier(tier),
     }
+}
+
+/// Returns `true` when a skeletal character rig's body surfaces should carry [`NotShadowCaster`]
+/// so distant frozen silhouettes skip CSM shadow cascade passes (#122).
+#[must_use]
+pub(super) const fn should_disable_rig_shadows(anim_lod: CharacterAnimLod, preview: bool) -> bool {
+    !preview && matches!(anim_lod, CharacterAnimLod::Frozen)
 }
 
 /// Returns `true` when a character should swap its heavy skeletal child hierarchy for a
@@ -498,6 +506,7 @@ pub fn animate_characters_system(
                             MeshMaterial3d(team_mat),
                             impostor_tf,
                             Visibility::Inherited,
+                            NotShadowCaster,
                             ChildOf(entity),
                         ))
                         .id();
@@ -525,6 +534,19 @@ pub fn animate_characters_system(
         let rig = &mut *rig;
         let ch = &*rig.character;
         let anims = &ch.animations;
+
+        // Distant frozen character rigs skip CSM shadow cascade draws (#122).
+        let disable_shadows = should_disable_rig_shadows(anim_lod, preview);
+        if rig.shadow_disabled != disable_shadows {
+            for surface in &rig.surfaces {
+                if disable_shadows {
+                    commands.entity(surface.entity).insert(NotShadowCaster);
+                } else {
+                    commands.entity(surface.entity).remove::<NotShadowCaster>();
+                }
+            }
+            rig.shadow_disabled = disable_shadows;
+        }
 
         // `CG_Player`: `ACC_HAT` / `ACC_RANK` are not drawn after a head shot.
         let headshot = state.e_flags & EF_HEADSHOT != 0;

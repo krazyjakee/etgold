@@ -263,9 +263,43 @@ impl WeaponAssetCache {
         }
     }
 
-    /// Loads the definition, third-person model and skin of every stock weapon not cached yet
-    /// (worker side) and returns their surface shaders, so the first held weapon of each
-    /// kind does not parse models / decode textures on the main thread mid-combat.
+    fn prewarm_model_with_skins(
+        &mut self,
+        vfs: &Vfs,
+        model_path: &str,
+        skin_paths: &[Option<&str>],
+        shaders: &mut Vec<String>,
+    ) {
+        let Some(model) = self.model(vfs, model_path) else {
+            return;
+        };
+        let mut loaded_skins: Vec<Arc<SkinMapping>> = Vec::new();
+        for path in skin_paths.iter().flatten() {
+            if let Some(skin) = self.skin(vfs, path) {
+                loaded_skins.push(skin);
+            }
+        }
+        if loaded_skins.is_empty() {
+            for idx in 0..model.surfaces.len() {
+                if let Some(shader) = model.resolve_shader(idx, None) {
+                    shaders.push(shader.to_owned());
+                }
+            }
+            return;
+        }
+        for skin in &loaded_skins {
+            for idx in 0..model.surfaces.len() {
+                if let Some(shader) = model.resolve_shader(idx, Some(skin)) {
+                    shaders.push(shader.to_owned());
+                }
+            }
+        }
+    }
+
+    /// Loads the definitions, third-person/first-person models, team skins, muzzle flashes,
+    /// missiles, `modModels`, and hands models of every stock weapon not cached yet (worker side)
+    /// and returns their surface shaders so mid-match weapon switches and shots do not stall the
+    /// main thread (#122).
     pub fn prewarm_stock(&mut self, vfs: &Vfs) -> Vec<String> {
         let mut shaders = Vec::new();
         for weapon in 1..64 {
@@ -273,22 +307,67 @@ impl WeaponAssetCache {
                 continue;
             }
             let assets = self.weapon(vfs, weapon);
-            let Some(model_path) = assets.third_person_model().map(str::to_owned) else {
-                continue;
-            };
-            let skin = assets
-                .file
-                .third_person
-                .skin
-                .as_deref()
-                .and_then(|path| self.skin(vfs, path));
-            let Some(model) = self.model(vfs, &model_path) else {
-                continue;
-            };
-            for idx in 0..model.surfaces.len() {
-                if let Some(shader) = model.resolve_shader(idx, skin.as_deref()) {
-                    shaders.push(shader.to_owned());
+            let file = &assets.file;
+
+            let tp = &file.third_person;
+            let tp_skins = [
+                tp.skin.as_deref(),
+                tp.axis_skin.as_deref(),
+                tp.allied_skin.as_deref(),
+            ];
+            if let Some(model_path) = assets.third_person_model() {
+                self.prewarm_model_with_skins(vfs, model_path, &tp_skins, &mut shaders);
+            }
+            if let Some(pickup) = file.pickup_model.as_deref()
+                && tp.model.as_deref() != Some(pickup)
+            {
+                self.prewarm_model_with_skins(vfs, pickup, &tp_skins, &mut shaders);
+            }
+            if let Some(flash) = tp.flash_model.as_deref() {
+                self.prewarm_model_with_skins(vfs, flash, &[], &mut shaders);
+            }
+
+            if let Some(missile) = file.missile_model.as_deref() {
+                let missile_skins = [
+                    file.missile_axis_skin.as_deref(),
+                    file.missile_allied_skin.as_deref(),
+                ];
+                self.prewarm_model_with_skins(vfs, missile, &missile_skins, &mut shaders);
+            }
+            if let Some(stand) = file.stand_model.as_deref() {
+                self.prewarm_model_with_skins(vfs, stand, &[], &mut shaders);
+            }
+            for mod_entry in file.mod_models.iter().flatten() {
+                let lower = mod_entry.to_ascii_lowercase();
+                if lower.ends_with(".md3") || lower.ends_with(".mdc") {
+                    self.prewarm_model_with_skins(vfs, mod_entry, &[], &mut shaders);
+                } else if !mod_entry.trim().is_empty() {
+                    shaders.push(mod_entry.clone());
                 }
+            }
+
+            if let Some(hands) = file.hands_model.as_deref() {
+                self.prewarm_model_with_skins(vfs, hands, &[], &mut shaders);
+            }
+            let fp = &file.first_person;
+            let fp_skins = [
+                fp.skin.as_deref(),
+                fp.axis_skin.as_deref(),
+                fp.allied_skin.as_deref(),
+            ];
+            if let Some(fp_model) = fp.model.as_deref() {
+                self.prewarm_model_with_skins(vfs, fp_model, &fp_skins, &mut shaders);
+            }
+            if let Some(fp_flash) = fp.flash_model.as_deref() {
+                self.prewarm_model_with_skins(vfs, fp_flash, &[], &mut shaders);
+            }
+            for part in &fp.parts {
+                let part_skins = [
+                    part.skin.as_deref(),
+                    part.axis_skin.as_deref(),
+                    part.allied_skin.as_deref(),
+                ];
+                self.prewarm_model_with_skins(vfs, &part.model, &part_skins, &mut shaders);
             }
         }
         shaders.sort_unstable();
