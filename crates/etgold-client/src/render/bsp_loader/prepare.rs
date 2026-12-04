@@ -28,6 +28,10 @@ use crate::render::material::{
     Q3LightingModel, is_fog_only_shader, lighting_model, map_alpha_mode, material_is_unlit,
 };
 use crate::render::presets::RenderSettings;
+use crate::render::shader_remap::{
+    PrewarmRemapTarget, resolve_script_remap_targets, scan_map_script_remaps,
+    stash_prepared_map_remaps,
+};
 use crate::render::sky::PrefetchedSkyFarbox;
 use crate::render::visual_lab::alpha_shadows::AlphaCutoutShadowBatch;
 use crate::render::visual_lab::tinted_glass::{
@@ -424,14 +428,14 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     } else {
         1.0
     };
-    // Overlap BSP mesh/inline-model batching, map-script initial state evaluation, and
-    // character/weapon/gamemodel prefetching across `ComputeTaskPool` so model parsing runs in
-    // parallel with world geometry generation.
+    // Overlap BSP mesh/inline-model batching, map-script initial state evaluation (plus
+    // `remapshader` target discovery, #98), and character/weapon/gamemodel prefetching across
+    // `ComputeTaskPool` so model parsing runs in parallel with world geometry generation.
     let (
         world,
         material_keys,
         inline_parts,
-        script_initial_state,
+        (script_initial_state, script_remaps),
         (model_shader_names, prefetched_gamemodels),
     ) = if let Some(pool) = ComputeTaskPool::try_get().filter(|p| p.thread_num() > 1) {
         let mut world_out = None;
@@ -446,13 +450,13 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 world_out = Some((world, material_keys, inline_parts));
             });
             scope.spawn(async {
-                script_out = Some(Arc::new(
-                    crate::render::map_script::evaluate_map_initial_state(
-                        &bsp,
-                        &map_name,
-                        Some(&vfs),
-                    ),
+                let initial = Arc::new(crate::render::map_script::evaluate_map_initial_state(
+                    &bsp,
+                    &map_name,
+                    Some(&vfs),
                 ));
+                let remaps = scan_map_script_remaps(&vfs, &map_name);
+                script_out = Some((initial, remaps));
             });
             scope.spawn(async {
                 models_out = Some(prefetch_models(
@@ -464,15 +468,9 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             });
         });
         let (world, material_keys, inline_parts) = world_out.expect("world task");
-        let script_initial_state = script_out.expect("script task");
+        let script = script_out.expect("script task");
         let models = models_out.expect("models task");
-        (
-            world,
-            material_keys,
-            inline_parts,
-            script_initial_state,
-            models,
-        )
+        (world, material_keys, inline_parts, script, models)
     } else {
         let mut world = prepare_world(&ctx, &face_clusters, foliage_scale, water_tessellation_tier);
         let mut material_keys = std::mem::take(&mut world.material_keys);
@@ -482,16 +480,24 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             &map_name,
             Some(&vfs),
         ));
+        let script_remaps = scan_map_script_remaps(&vfs, &map_name);
         let models = prefetch_models(&bsp, &vfs, characters.as_mut(), weapons.as_mut());
         (
             world,
             material_keys,
             inline_parts,
-            script_initial_state,
+            (script_initial_state, script_remaps),
             models,
         )
     };
     let placements = inline_placements(&bsp, &script_initial_state, &inline_parts);
+    let prewarm_remaps = resolve_script_remap_targets(
+        &script_remaps,
+        &shaders,
+        &bsp,
+        &material_keys,
+        &model_shader_names,
+    );
     let t_models = t_start.elapsed().as_millis();
     let sky_farbox = decode_map_textures(
         &MapTextureSources {
@@ -503,6 +509,7 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             material_keys: &material_keys,
         },
         model_shader_names,
+        &prewarm_remaps.targets,
         &mut textures,
         &mut images,
     );
@@ -516,12 +523,16 @@ pub(super) fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
     );
     drop(shader_defs);
 
+    let prewarm_remap_count = prewarm_remaps.targets.len();
+    stash_prepared_map_remaps(Arc::as_ptr(&bsp) as usize, prewarm_remaps);
+
     tracing::debug!(
         map = %map_name,
         preprocess_ms = t_pre,
         meshes_and_models_ms = t_models.saturating_sub(t_pre),
         textures_ms = t_start.elapsed().as_millis().saturating_sub(t_models),
         total_ms = t_start.elapsed().as_millis(),
+        remap_targets = prewarm_remap_count,
         "prepared IBSP map off-thread"
     );
 
@@ -754,6 +765,30 @@ impl MapTextureSources<'_> {
             images,
         );
     }
+
+    /// Loads every texture of a `.script` `remapshader` target (`#98`).
+    fn load_remap_shader(
+        &self,
+        name: &str,
+        has_lightmap: bool,
+        is_model: bool,
+        textures: &mut TextureCache,
+        images: &mut StagedImages,
+    ) {
+        let def = self.shaders.get_or_default_cow(name);
+        if def.is_nodraw() || def.is_sky() {
+            return;
+        }
+        load_shader_textures(
+            &def,
+            has_lightmap,
+            is_model,
+            self.vfs,
+            self.settings,
+            textures,
+            images,
+        );
+    }
 }
 
 /// Texture work of one map-load worker shard.
@@ -763,13 +798,20 @@ enum TextureWorkItem {
         has_lightmap: bool,
     },
     ModelShader(String),
+    RemapShader {
+        shader: String,
+        has_lightmap: bool,
+        is_model: bool,
+    },
 }
 
-/// Decodes / generates every map & model texture (diffuse, `animMap` frames, stage layers,
-/// procedural PBR maps) plus the sky farbox, in parallel across `ComputeTaskPool`.
+/// Decodes / generates every map, model, and `.script` remap-target texture (diffuse, `animMap`
+/// frames, stage layers, procedural PBR maps) plus the sky farbox, in parallel across
+/// `ComputeTaskPool`.
 fn decode_map_textures(
     src: &MapTextureSources,
     model_shader_names: BTreeSet<String>,
+    remap_targets: &[PrewarmRemapTarget],
     textures: &mut TextureCache,
     images: &mut StagedImages,
 ) -> Option<PrefetchedSkyFarbox> {
@@ -784,6 +826,15 @@ fn decode_map_textures(
         }
         for model_shader in &model_shader_names {
             src.load_model_shader(model_shader, textures, images);
+        }
+        for target in remap_targets {
+            src.load_remap_shader(
+                &target.shader,
+                target.has_lightmap,
+                target.is_model,
+                textures,
+                images,
+            );
         }
         return crate::render::sky::prefetch_sky_farbox(
             src.bsp,
@@ -819,6 +870,17 @@ fn decode_map_textures(
     for model_shader in model_shader_names {
         let def = src.shaders.get_or_default_cow(&model_shader);
         assign(Some(&def), TextureWorkItem::ModelShader(model_shader));
+    }
+    for target in remap_targets {
+        let def = src.shaders.get_or_default_cow(&target.shader);
+        assign(
+            Some(&def),
+            TextureWorkItem::RemapShader {
+                shader: target.shader.clone(),
+                has_lightmap: target.has_lightmap,
+                is_model: target.is_model,
+            },
+        );
     }
 
     let base_sidecar_hits = textures.sidecar_hits;
@@ -857,6 +919,19 @@ fn decode_map_textures(
                         }
                         TextureWorkItem::ModelShader(name) => {
                             src.load_model_shader(&name, &mut local_tex, &mut local_img);
+                        }
+                        TextureWorkItem::RemapShader {
+                            shader,
+                            has_lightmap,
+                            is_model,
+                        } => {
+                            src.load_remap_shader(
+                                &shader,
+                                has_lightmap,
+                                is_model,
+                                &mut local_tex,
+                                &mut local_img,
+                            );
                         }
                     }
                 }
