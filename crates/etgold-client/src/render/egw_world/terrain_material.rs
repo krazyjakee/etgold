@@ -398,7 +398,7 @@ mod tests {
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains(&start), "{start}");
         assert!(EGW_TERRAIN_SHADER_SOURCE.contains(&end), "{end}");
         const {
-            const { assert!(EGW_TERRAIN_COARSE_RAMP_START < EGW_TERRAIN_COARSE_RAMP_END) };
+            assert!(EGW_TERRAIN_COARSE_RAMP_START < EGW_TERRAIN_COARSE_RAMP_END);
         }
     }
 
