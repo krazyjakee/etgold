@@ -74,18 +74,27 @@ def _add_lathe_drum(
 
     Each profile point is `(radius, z, uv_region, sharp_before)` where:
       - `uv_region` is one of `"bot_cap"`, `"side"`, `"top_cap"`
-      - `sharp_before` splits smoothing on the ring edge (via separate ring verts)
-        so crisp mechanical edges (chimes, lid recess) export exact split normals.
+      - `sharp_before` marks the ring as a sharp crease (`edge.smooth = False`)
+        so crisp mechanical edges (chimes, lid recess) export exact split normals
+        while keeping the revolved shell a single watertight manifold.
     """
-    # Build ring vertices; duplicate a ring when `sharp_before` transitions so
-    # smooth cylindrical normals never bleed across crisp mechanical creases.
+    # Build ring vertices; reuse the previous ring when consecutive profile points
+    # share `(r, z)` so the shell remains a single closed manifold (preventing
+    # `recalc_face_normals` from flipping isolated strips like the inner chime rim
+    # or recessed bottom lid).
     rings: list[tuple[list[bmesh.types.BMVert], float, float, str, bool]] = []
+    sharp_rings: list[list[bmesh.types.BMVert]] = []
     for r, z, region, is_sharp in profile:
-        ring_verts = []
-        for i in range(segments):
-            ang = angle_offset + (2.0 * math.pi * i) / segments
-            v = bm.verts.new((r * math.cos(ang), r * math.sin(ang), z))
-            ring_verts.append(v)
+        if rings and abs(r - rings[-1][1]) < 1e-5 and abs(z - rings[-1][2]) < 1e-5:
+            ring_verts = rings[-1][0]
+        else:
+            ring_verts = []
+            for i in range(segments):
+                ang = angle_offset + (2.0 * math.pi * i) / segments
+                v = bm.verts.new((r * math.cos(ang), r * math.sin(ang), z))
+                ring_verts.append(v)
+        if is_sharp:
+            sharp_rings.append(ring_verts)
         rings.append((ring_verts, r, z, region, is_sharp))
 
     # Connect adjacent profile rings with quads.
@@ -160,6 +169,15 @@ def _add_lathe_drum(
         for loop in face.loops:
             co = loop.vert.co
             loop[uv_layer].uv = cap_uv(co.x, co.y, top_uv_center, top_uv_radius)
+
+    # Mark hard crease rings as sharp edges so glTF exports split normals cleanly
+    # along the chime lip and recessed lid seams without breaking manifold topology.
+    for ring_verts in sharp_rings:
+        for i in range(segments):
+            j = (i + 1) % segments
+            edge = bm.edges.get((ring_verts[i], ring_verts[j]))
+            if edge is not None:
+                edge.smooth = False
 
 
 def _add_revolved_fitting(
