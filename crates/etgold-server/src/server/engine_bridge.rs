@@ -394,13 +394,10 @@ impl GameEngineBridge for ServerState {
 
     fn cvar_set(&mut self, name: &str, value: &str) {
         let prev_val = self.cvars.get_str(name).map(str::to_owned);
-        // `trap_Cvar_Set` is the engine's forced `Cvar_Set`: a game module may write its own
-        // `CVAR_ROM` cvars (qagame registers `gamestate` read-only and still drives it).
-        let read_only = self
-            .cvars
-            .get(name)
-            .is_some_and(|cv| cv.flags().contains(CvarFlags::ROM));
-        let result = if read_only {
+        // qagame registers `gamestate` `CVAR_ROM` and still drives it with `trap_Cvar_Set` (the
+        // engine's forced `Cvar_Set`), as does the Native host's round flow; every other
+        // read-only cvar stays protected from game modules.
+        let result = if name.eq_ignore_ascii_case("gamestate") {
             self.cvars.force_set(name, value)
         } else {
             self.cvars.set(name, value)
