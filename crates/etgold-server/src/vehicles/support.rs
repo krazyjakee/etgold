@@ -12,8 +12,8 @@ use etgold_physics::{
 use glam::Vec3;
 
 use super::ordnance::{
-    self, AIRSTRIKE_BOMB, ARTILLERY_SHELL, DroppedPack, EV_ITEM_PICKUP, EV_PLAYER_REVIVE, ITEM_MAXS,
-    ITEM_MINS, Launch, LiveOrdnance, MAX_PACKS_PER_CLIENT, MAX_PENDING_STRIKES, Motion,
+    self, AIRSTRIKE_BOMB, ARTILLERY_SHELL, DroppedPack, EV_ITEM_PICKUP, EV_PLAYER_REVIVE,
+    ITEM_MAXS, ITEM_MINS, Launch, LiveOrdnance, MAX_PACKS_PER_CLIENT, MAX_PENDING_STRIKES, Motion,
     OrdnanceKind, OrdnanceSpec, PW_INVULNERABLE, PackKind, Path, PendingStrike,
     means_of_death::MOD_ARTY, temp_event_state,
 };
@@ -389,7 +389,9 @@ impl NativeVehicleGameHost {
                     .map(|(&cid, _)| cid)
                     .collect();
                 takers.sort_unstable();
-                used = takers.into_iter().any(|cid| self.apply_pack(cid, pack.kind));
+                used = takers
+                    .into_iter()
+                    .any(|cid| self.apply_pack(cid, pack.kind));
             }
             if used {
                 self.ordnance.pool.free(pack.entity_num, now);
@@ -434,7 +436,10 @@ impl NativeVehicleGameHost {
             }
             // The body lies at the death spot (`DEAD` box, slightly generous).
             let o = p.wire_ps.origin;
-            let (bmin, bmax) = (o + Vec3::new(-24.0, -24.0, -32.0), o + Vec3::new(24.0, 24.0, 8.0));
+            let (bmin, bmax) = (
+                o + Vec3::new(-24.0, -24.0, -32.0),
+                o + Vec3::new(24.0, 24.0, 8.0),
+            );
             let Some(t) = ray_aabb_distance(eye, forward, bmin, bmax, SYRINGE_RANGE) else {
                 continue;
             };
@@ -548,7 +553,8 @@ impl NativeVehicleGameHost {
                 spec: AIRSTRIKE_BOMB,
             });
         }
-        self.ordnance.notify(owner, "cpm \"Airstrike inbound!\"".to_owned());
+        self.ordnance
+            .notify(owner, "cpm \"Airstrike inbound!\"".to_owned());
     }
 
     /// `Weapon_Artillery`: a field ops with a full charge bar designates the spot their
@@ -592,7 +598,8 @@ impl NativeVehicleGameHost {
             false,
         );
         if tr.start_solid || tr.fraction >= 1.0 {
-            self.ordnance.notify(owner, "cp \"Invalid artillery target.\"".to_owned());
+            self.ordnance
+                .notify(owner, "cp \"Invalid artillery target.\"".to_owned());
             return;
         }
         let target = tr.end_pos + tr.plane_normal * 2.0;
@@ -643,7 +650,8 @@ impl NativeVehicleGameHost {
                 spec: ARTILLERY_SHELL,
             });
         }
-        self.ordnance.notify(owner, "cpm \"Fire mission called!\"".to_owned());
+        self.ordnance
+            .notify(owner, "cpm \"Fire mission called!\"".to_owned());
     }
 }
 

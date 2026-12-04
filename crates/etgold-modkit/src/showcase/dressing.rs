@@ -162,7 +162,7 @@ pub(super) fn stock_dressing(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<EgwIn
         let facing = if face > 0.0 { 0.0 } else { 180.0 };
         for (i, side) in [-1.0f32, 1.0].into_iter().enumerate() {
             for k in 0..3 {
-                let m = if (k + i) % 2 == 0 {
+                let m = if (k + i).is_multiple_of(2) {
                     stock::STAND_AMMO
                 } else {
                     stock::STAND_HEALTH

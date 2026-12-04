@@ -817,8 +817,6 @@ pub(super) enum Motion {
         pos: Vec3,
         /// Surface normal at the impact.
         normal: Vec3,
-        /// Entity hit (`ENTITYNUM_WORLD`, a vehicle slot or a client slot).
-        entity: i32,
     },
     /// Left the world or hit the sky: removed without exploding.
     Lost,
@@ -871,29 +869,24 @@ pub(super) fn step_body(
         } else {
             seg_len * tr.fraction
         };
-        let mut best: Option<(i32, f32)> = None;
+        let mut best: Option<f32> = None;
         for body in bodies {
             if body.client == ignore_client {
                 continue;
             }
-            if let Some(t) = super::ray_aabb_distance(
-                *origin,
-                dir,
-                body.mins - maxs,
-                body.maxs - mins,
-                max_t,
-            ) && best.is_none_or(|(_, b)| t < b)
+            if let Some(t) =
+                super::ray_aabb_distance(*origin, dir, body.mins - maxs, body.maxs - mins, max_t)
+                && best.is_none_or(|b| t < b)
             {
-                best = Some((body.client, t));
+                best = Some(t);
             }
         }
-        if let Some((client, t)) = best {
+        if let Some(t) = best {
             let pos = *origin + dir * t;
             *origin = pos;
             return Motion::Impact {
                 pos,
                 normal: -dir,
-                entity: client,
             };
         }
     }
@@ -903,7 +896,6 @@ pub(super) fn step_body(
             return Motion::Impact {
                 pos: *origin,
                 normal: -dir,
-                entity: ENTITYNUM_WORLD,
             };
         }
         *path = Path::stationary(*origin, now);
@@ -930,7 +922,6 @@ pub(super) fn step_body(
         return Motion::Impact {
             pos: tr.end_pos,
             normal: tr.plane_normal,
-            entity: tr.entity_num,
         };
     };
 
@@ -1151,7 +1142,11 @@ mod tests {
 
     #[test]
     fn trajectories_match_bg_evaluate_trajectory() {
-        let p = Path::gravity(Vec3::new(0.0, 0.0, 100.0), Vec3::new(100.0, 0.0, 400.0), 1_000);
+        let p = Path::gravity(
+            Vec3::new(0.0, 0.0, 100.0),
+            Vec3::new(100.0, 0.0, 400.0),
+            1_000,
+        );
         assert_eq!(p.position(1_000), Vec3::new(0.0, 0.0, 100.0));
         let at = p.position(1_500);
         assert!((at.x - 50.0).abs() < 1e-3);

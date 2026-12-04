@@ -1965,7 +1965,7 @@ pub fn spawn_egw_world_system(
     vfs_res: Option<Res<crate::render::MapVfsResource>>,
     hw_profile: Option<Res<HardwareProfileState>>,
     render_settings: Option<Res<RenderSettings>>,
-    mut assets: EgwSpawnAssets,
+    assets: EgwSpawnAssets,
     mut state: ResMut<EgwWorldRenderState>,
     mut clear_color: Option<ResMut<ClearColor>>,
     mut ambient: Option<ResMut<GlobalAmbientLight>>,
@@ -4058,6 +4058,7 @@ mod tests {
         app.init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<impostor::EgwImpostorMaterial>>()
             .init_resource::<EgwWorldRenderState>()
             .init_resource::<ClearColor>()
             .init_resource::<GlobalAmbientLight>()
@@ -4156,6 +4157,7 @@ mod tests {
         app.init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<impostor::EgwImpostorMaterial>>()
             .init_resource::<EgwWorldRenderState>()
             .init_resource::<ClearColor>()
             .insert_resource(crate::render::MapVfsResource {
@@ -4247,6 +4249,7 @@ mod tests {
         app.init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<impostor::EgwImpostorMaterial>>()
             .init_resource::<EgwWorldRenderState>()
             .init_resource::<ClearColor>()
             .insert_resource(crate::render::MapVfsResource {

@@ -580,7 +580,12 @@ mod tests {
         let mut active = Vec::new();
 
         // Far camera: entire tile collapses to 1 coarse root patch.
-        qt.select_visible(Vec3::new(40_000.0, 40_000.0, 500.0), None, &budget, &mut active);
+        qt.select_visible(
+            Vec3::new(40_000.0, 40_000.0, 500.0),
+            None,
+            &budget,
+            &mut active,
+        );
         let far_count = active.iter().filter(|&&v| v).count();
         assert_eq!(far_count, 1);
         assert!(active[0]);
@@ -588,7 +593,10 @@ mod tests {
         // Near camera inside tile corner: subdivides down to fine depth-3 leaves.
         qt.select_visible(Vec3::new(500.0, 500.0, 300.0), None, &budget, &mut active);
         let near_count = active.iter().filter(|&&v| v).count();
-        assert!(near_count > 10, "expected subdivided patches, got {near_count}");
+        assert!(
+            near_count > 10,
+            "expected subdivided patches, got {near_count}"
+        );
         assert!(!active[0]);
         assert!(
             active

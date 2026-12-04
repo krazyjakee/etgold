@@ -43,21 +43,21 @@ use etgold_net::{
 use etgold_physics::bg_classes::{
     self, PC_COVERTOPS, PC_FIELDOPS, PC_MEDIC, SK_NUM_SKILLS, TEAM_ALLIES, TEAM_AXIS,
     WP_AKIMBO_COLT, WP_AKIMBO_LUGER, WP_AKIMBO_SILENCEDCOLT, WP_AKIMBO_SILENCEDLUGER, WP_AMMO,
-    WP_CARBINE, WP_COLT, WP_FG42, WP_FG42_SCOPE, WP_GARAND, WP_GARAND_SCOPE, WP_K43,
-    WP_K43_SCOPE, WP_KAR98, WP_KNIFE, WP_KNIFE_KABAR, WP_LUGER, WP_MEDIC_SYRINGE, WP_MEDKIT,
-    WP_MOBILE_BROWNING, WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42, WP_MOBILE_MG42_SET, WP_MP34,
-    WP_MP40, WP_SATCHEL_DET, WP_SILENCED_COLT, WP_SILENCER, WP_STEN, WP_THOMPSON,
+    WP_CARBINE, WP_COLT, WP_FG42, WP_FG42_SCOPE, WP_GARAND, WP_GARAND_SCOPE, WP_K43, WP_K43_SCOPE,
+    WP_KAR98, WP_KNIFE, WP_KNIFE_KABAR, WP_LUGER, WP_MEDIC_SYRINGE, WP_MEDKIT, WP_MOBILE_BROWNING,
+    WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42, WP_MOBILE_MG42_SET, WP_MP34, WP_MP40, WP_SATCHEL_DET,
+    WP_SILENCED_COLT, WP_SILENCER, WP_STEN, WP_THOMPSON,
 };
 use etgold_physics::{
     Buttons, CONTENTS_SOLID, ChargeTimes, CollisionWorld, ENTITYNUM_NONE, ENTITYNUM_WORLD,
     EV_FIRE_WEAPON, EV_FIRE_WEAPON_LASTSHOT, EV_FIRE_WEAPONB, EntityFlags, LinkedEntity,
-    MASK_PLAYERSOLID, MASK_SHOT, MASK_SOLID, OrientedBox, PERS_TEAM, PmFlags, PmType,
-    PmoveConfig, PmoveInput, PmovePlayerState, PmoveWorld, STAND_MAXS, STAND_MINS,
-    STAND_VIEWHEIGHT, STAT_HEALTH, SeatRole, TEAM_SPECTATOR, TraceResult, VehicleMoveInput,
-    VehicleMoveState, VehicleType, VmoveConfig, WButtons, WP_NUM_WEAPONS, WeaponState,
-    angle_vectors, approach_angle_deg, find_clear_exit_origin, pmove, shortest_deg_delta,
-    tank_cannon_muzzle, tank_top_mg_muzzle, vehicle_seat_world_transform, vehicle_spec,
-    vehicle_world_bounds, vmove, weapon_entry,
+    MASK_PLAYERSOLID, MASK_SHOT, MASK_SOLID, OrientedBox, PERS_TEAM, PmFlags, PmType, PmoveConfig,
+    PmoveInput, PmovePlayerState, PmoveWorld, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT,
+    STAT_HEALTH, SeatRole, TEAM_SPECTATOR, TraceResult, VehicleMoveInput, VehicleMoveState,
+    VehicleType, VmoveConfig, WButtons, WP_NUM_WEAPONS, WeaponState, angle_vectors,
+    approach_angle_deg, find_clear_exit_origin, pmove, shortest_deg_delta, tank_cannon_muzzle,
+    tank_top_mg_muzzle, vehicle_seat_world_transform, vehicle_spec, vehicle_world_bounds, vmove,
+    weapon_entry,
 };
 use glam::Vec3;
 
@@ -2088,7 +2088,13 @@ impl NativeVehicleGameHost {
         level_time: i32,
         world: &dyn CollisionWorld,
     ) -> bool {
-        self.damage_vehicle_by(ENTITYNUM_WORLD, vehicle_entity_num, damage, level_time, world)
+        self.damage_vehicle_by(
+            ENTITYNUM_WORLD,
+            vehicle_entity_num,
+            damage,
+            level_time,
+            world,
+        )
     }
 
     /// [`Self::damage_vehicle`] crediting `attacker` (a client slot, or `ENTITYNUM_WORLD`) with
@@ -2628,8 +2634,8 @@ impl NativeVehicleGameHost {
                 p.pm_ps.ammoclip[clip] = take;
                 p.wire_ps.ammo[reserve] = clamp_i16(p.pm_ps.ammo[reserve]);
                 p.wire_ps.ammoclip[clip] = clamp_i16(take);
-                p.next_personal_fire_ms = server_time
-                    .saturating_add(wd.reload_time.max(PASSENGER_WEAPON_INTERVAL_MS));
+                p.next_personal_fire_ms =
+                    server_time.saturating_add(wd.reload_time.max(PASSENGER_WEAPON_INTERVAL_MS));
                 return;
             }
             p.pm_ps.ammoclip[clip] -= 1;
@@ -3683,7 +3689,7 @@ impl GameHost for NativeVehicleGameHost {
             // breaks spawn protection).
             let attacked = shots
                 .iter()
-                .any(|s| !(s.event == EV_FIRE_WEAPON && s.parm == 1) && s.weapon != WP_BINOCULARS);
+                .any(|s| (s.event != EV_FIRE_WEAPON || s.parm != 1) && s.weapon != WP_BINOCULARS);
             if attacked {
                 player.fired_since_spawn = true;
                 player.wire_ps.powerups[PW_INVULNERABLE] = 0;

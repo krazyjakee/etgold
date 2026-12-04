@@ -7,9 +7,9 @@ use etgold_net::EntityState;
 use etgold_physics::bg_classes::{
     WP_AKIMBO_COLT, WP_AKIMBO_LUGER, WP_AKIMBO_SILENCEDCOLT, WP_AKIMBO_SILENCEDLUGER, WP_CARBINE,
     WP_COLT, WP_FG42, WP_FG42_SCOPE, WP_GARAND, WP_GARAND_SCOPE, WP_K43, WP_K43_SCOPE, WP_KAR98,
-    WP_KNIFE, WP_KNIFE_KABAR, WP_LUGER, WP_MOBILE_BROWNING, WP_MOBILE_BROWNING_SET,
-    WP_MOBILE_MG42, WP_MOBILE_MG42_SET, WP_MP34, WP_MP40, WP_SATCHEL, WP_SATCHEL_DET,
-    WP_SILENCED_COLT, WP_SILENCER, WP_STEN, WP_THOMPSON,
+    WP_KNIFE, WP_KNIFE_KABAR, WP_LUGER, WP_MOBILE_BROWNING, WP_MOBILE_BROWNING_SET, WP_MOBILE_MG42,
+    WP_MOBILE_MG42_SET, WP_MP34, WP_MP40, WP_SATCHEL, WP_SATCHEL_DET, WP_SILENCED_COLT,
+    WP_SILENCER, WP_STEN, WP_THOMPSON,
 };
 use etgold_physics::{
     CollisionWorld, ENTITYNUM_NONE, ENTITYNUM_WORLD, MASK_SOLID, STAND_MAXS, STAND_MINS,
@@ -429,7 +429,10 @@ impl NativeVehicleGameHost {
         es.weapon = spec.weapon;
         es.client_num = owner;
         if self.ordnance.spawn_temp_event(es, level_time).is_none() {
-            tracing::debug!(weapon = spec.weapon, "no free entity slot for an explosion event");
+            tracing::debug!(
+                weapon = spec.weapon,
+                "no free entity slot for an explosion event"
+            );
         }
         self.pending_territory_events.push(format!(
             "explosion:{owner}:{:.2}:{:.2}:{:.2}:{:.1}:{}",
@@ -505,7 +508,11 @@ impl NativeVehicleGameHost {
         o.thrower_origin = origin;
         let (fuse, expire) = match spec.kind {
             OrdnanceKind::Grenade => {
-                let fuse = if fuse_ms > 0 { fuse_ms.min(4_000) } else { 2_500 };
+                let fuse = if fuse_ms > 0 {
+                    fuse_ms.min(4_000)
+                } else {
+                    2_500
+                };
                 (Some(fuse), fuse + 1_000)
             }
             OrdnanceKind::RifleGrenade => (Some(4_000), 5_000),
@@ -616,7 +623,7 @@ impl NativeVehicleGameHost {
                 o.owner,
             );
             match motion {
-                Motion::Impact { pos, normal, .. } => {
+                Motion::Impact { pos, normal } => {
                     detonations.push((o.spec, o.owner, o.team, pos, normal));
                     remove = true;
                 }
@@ -656,8 +663,7 @@ impl NativeVehicleGameHost {
                         }
                     }
                     OrdnanceKind::Landmine => {
-                        if o.armed && !o.triggered && self.landmine_stepped_on(o.origin, o.team)
-                        {
+                        if o.armed && !o.triggered && self.landmine_stepped_on(o.origin, o.team) {
                             o.triggered = true;
                             o.fuse_at_ms =
                                 Some(level_time.saturating_add(LANDMINE_TRIGGER_DELAY_MS));
@@ -838,7 +844,8 @@ impl NativeVehicleGameHost {
             } else {
                 o.expire_at_ms = level_time.saturating_add(600_000);
             }
-            self.ordnance.notify(engineer, format!("cp \"{name} armed!\""));
+            self.ordnance
+                .notify(engineer, format!("cp \"{name} armed!\""));
             if name == "Dynamite" {
                 let msg = "cpm \"Dynamite planted: 30 seconds to detonation!\"".to_owned();
                 let mates: Vec<i32> = self
@@ -858,7 +865,8 @@ impl NativeVehicleGameHost {
             }
             let removed = self.ordnance.live.remove(idx);
             self.ordnance.pool.free(removed.entity_num, level_time);
-            self.ordnance.notify(engineer, format!("cp \"{name} defused!\""));
+            self.ordnance
+                .notify(engineer, format!("cp \"{name} defused!\""));
         }
     }
 
