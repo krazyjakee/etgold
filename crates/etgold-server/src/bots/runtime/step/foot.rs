@@ -6,7 +6,7 @@ use etgold_physics::weapon::WP_SATCHEL_DET;
 use etgold_physics::{EntityFlags, SeatRole, WeaponState};
 use glam::Vec3;
 
-use super::detour::{HullFootprint, find_vehicle_detour, find_wall_detour};
+use super::detour::{HullFootprint, direct_walk_clear, find_vehicle_detour, find_wall_detour};
 use crate::bots::BotTickInput;
 use crate::bots::classes::ClassAction;
 use crate::bots::classic_modes::{ClassicActionKind, EmplacementStepInput};
@@ -264,10 +264,20 @@ impl BotRuntime {
                 foot_owned_goal = true;
                 urgent = true;
             } else if let Some(board) = board_decision {
-                goal_override = Some(board.approach_pos);
                 target_vehicle_ent = Some(board.vehicle_entity);
                 urgent = true;
-                let close = obs.origin.distance(board.approach_pos) <= 320.0;
+                let veh_origin = ctx
+                    .vehicles
+                    .iter()
+                    .find(|v| v.entity_num == board.vehicle_entity)
+                    .map_or(board.approach_pos, |v| v.move_state.origin);
+                let close = obs.origin.distance(board.approach_pos) <= 320.0
+                    && direct_walk_clear(ctx.world, obs.origin, board.approach_pos);
+                goal_override = Some(if close {
+                    board.approach_pos
+                } else {
+                    veh_origin
+                });
                 if close || board.role == SeatRole::Gunner {
                     foot_owned_goal = true;
                     direct_goal = close;
@@ -276,11 +286,21 @@ impl BotRuntime {
                     class_activate = true;
                 }
             } else if let Some(ride) = waiting_ride {
-                goal_override = Some(ride.approach_pos);
                 target_vehicle_ent = Some(ride.vehicle_entity);
                 foot_owned_goal = true;
-                direct_goal = true;
                 urgent = true;
+                let clear = direct_walk_clear(ctx.world, obs.origin, ride.approach_pos);
+                let veh_origin = ctx
+                    .vehicles
+                    .iter()
+                    .find(|v| v.entity_num == ride.vehicle_entity)
+                    .map_or(ride.approach_pos, |v| v.move_state.origin);
+                goal_override = Some(if clear {
+                    ride.approach_pos
+                } else {
+                    veh_origin
+                });
+                direct_goal = clear;
                 if ride.in_enter_reach && activate_pulse {
                     class_activate = true;
                 }
@@ -349,7 +369,10 @@ impl BotRuntime {
                         .take_partial_continuation(ctx.level_time_ms);
                 if goal_moved || path_stale {
                     agent.goal = Some(goal);
-                    if direct_goal || obs.origin.distance(goal) <= FOOT_DIRECT_PATH_DIST {
+                    if direct_goal
+                        || (obs.origin.distance(goal) <= FOOT_DIRECT_PATH_DIST
+                            && direct_walk_clear(ctx.world, obs.origin, goal))
+                    {
                         agent
                             .locomotion
                             .set_path(direct_fallback_path(obs.origin, goal, dyn_gen));

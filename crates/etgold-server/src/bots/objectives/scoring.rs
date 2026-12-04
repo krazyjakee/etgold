@@ -375,6 +375,16 @@ pub fn compute_offense_ratio(
     let hq_threatened = regions.iter().any(|r| {
         r.hq_team == Some(team) && (r.contested || engine.can_team_capture_region(enemy, r.index))
     });
+    let enemy_hq_attackable = regions
+        .iter()
+        .any(|r| r.hq_team == Some(enemy) && engine.can_team_capture_region(team, r.index));
+    let enemy_hq_capping = regions.iter().any(|r| {
+        if r.hq_team != Some(enemy) || !engine.can_team_capture_region(team, r.index) {
+            return false;
+        }
+        let (cap_team, pct) = r.summary_progress();
+        r.contested || (cap_team == team && pct > 0)
+    });
 
     if hq_threatened {
         ratio -= 0.25;
@@ -384,10 +394,18 @@ pub fn compute_offense_ratio(
         ratio -= 0.10;
     }
 
-    // Holding a commanding majority shifts extra bots to stabilize the perimeter / dominance hold.
+    // Holding a commanding majority normally shifts extra bots to stabilize the perimeter,
+    // except when the enemy HQ itself is open to capture (especially once a teammate is actively
+    // capturing it — press the final assault rather than pulling back).
     let owned_frac = owned as f32 / total_non_hq as f32;
     let dominance_frac = engine.config().dominance_hold_fraction;
-    if dominance_frac > 0.0 && owned_frac >= dominance_frac && enemy_owned < owned {
+    if enemy_hq_capping && !hq_threatened {
+        ratio += 0.25;
+    } else if enemy_hq_attackable && !hq_threatened {
+        if enemy_owned == 0 {
+            ratio += 0.15;
+        }
+    } else if dominance_frac > 0.0 && owned_frac >= dominance_frac && enemy_owned < owned {
         ratio -= 0.15;
     } else if owned < enemy_owned {
         ratio += 0.12;
@@ -404,7 +422,12 @@ pub fn compute_offense_ratio(
         }
     }
 
-    ratio.clamp(0.25, 0.80)
+    let max_ratio = if enemy_hq_capping && !hq_threatened {
+        0.90
+    } else {
+        0.80
+    };
+    ratio.clamp(0.25, max_ratio)
 }
 
 /// Evaluates and ranks attack and defense sector priorities purely from `engine`'s live graph.

@@ -79,7 +79,6 @@ impl TerritoryStrategicDirector {
 
         let mut assigned: BTreeMap<i32, BotObjectiveAssignment> = BTreeMap::new();
         let mut used_assets: HashSet<usize> = HashSet::new();
-        let mut capture_slot_counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
         let mut defend_slot_counts: BTreeMap<usize, usize> = BTreeMap::new();
 
         // Hostile forward spawns / squad rallies -> sabotage with Engineer or Covert Ops.
@@ -298,8 +297,21 @@ impl TerritoryStrategicDirector {
                 .clamp(1, remaining.len().saturating_sub(1).max(1))
         };
 
+        let enemy_hq_priority = attack_sectors.first().copied().filter(|s| {
+            engine
+                .region(s.region_index)
+                .is_some_and(|r| r.hq_team == Some(enemy_team))
+        });
+        let enemy_hq_capping = enemy_hq_priority.is_some_and(|s| {
+            engine.region(s.region_index).is_some_and(|r| {
+                let (cap_team, pct) = r.summary_progress();
+                r.contested || (cap_team == entity_team && pct > 0)
+            })
+        });
+
         let mut attackers_assigned = 0usize;
         let mut atk_cursor = 0usize;
+        let mut side_atk_cursor = 0usize;
         let mut def_cursor = 0usize;
 
         for bot in remaining {
@@ -307,16 +319,24 @@ impl TerritoryStrategicDirector {
                 && (defend_sectors.is_empty() || attackers_assigned < target_attackers);
 
             if choose_attack {
-                let sector = attack_sectors[atk_cursor % attack_sectors.len()];
+                let sector = if let Some(hq_sector) = enemy_hq_priority {
+                    if enemy_hq_capping || attack_sectors.len() == 1 || !atk_cursor.is_multiple_of(4)
+                    {
+                        hq_sector
+                    } else {
+                        let side_len = attack_sectors.len() - 1;
+                        let picked = attack_sectors[1 + (side_atk_cursor % side_len)];
+                        side_atk_cursor += 1;
+                        picked
+                    }
+                } else {
+                    attack_sectors[atk_cursor % attack_sectors.len()]
+                };
                 atk_cursor += 1;
                 attackers_assigned += 1;
                 let region = &engine.regions()[sector.region_index];
-                let (pt_idx, stand_pos) = pick_attack_capture_slot(
-                    region,
-                    entity_team,
-                    bot.origin,
-                    &mut capture_slot_counts,
-                );
+                let (pt_idx, stand_pos) =
+                    pick_attack_capture_slot(region, entity_team, bot.client_num, bot.origin);
                 assigned.insert(
                     bot.client_num,
                     BotObjectiveAssignment {
@@ -442,8 +462,8 @@ fn pick_squad_rally_spot(
 fn pick_attack_capture_slot(
     region: &TerritoryRegionState,
     team: EntityTeam,
+    client_num: i32,
     bot_origin: Vec3,
-    slot_counts: &mut BTreeMap<(usize, usize), usize>,
 ) -> (usize, Vec3) {
     let chosen = region
         .capture_points
@@ -458,12 +478,10 @@ fn pick_attack_capture_slot(
 
     match chosen {
         Some(pt) => {
-            let slot = slot_counts
-                .entry((region.index, pt.point_index))
-                .or_insert(0);
-            let idx = *slot;
-            *slot += 1;
-            let pos = compute_capture_spread_slot(pt, bot_origin, idx);
+            let idx = usize::try_from(client_num.max(0)).unwrap_or(0);
+            // Anchor the spread ring to a fixed reference rather than the bot's live origin so
+            // `stand_pos` stays stable across strategic ticks and doesn't re-queue A* en route.
+            let pos = compute_capture_spread_slot(pt, pt.origin + Vec3::X, idx);
             (pt.point_index, pos)
         }
         None => (0, region.center()),

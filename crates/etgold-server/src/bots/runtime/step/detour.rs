@@ -82,6 +82,23 @@ fn walk_far_with_drop(
     Some(p)
 }
 
+/// Returns `true` when a grounded bot at `origin` can walk straight to `target` without hitting
+/// static world geometry (walls, revetments, buildings) or stepping off a ledge.
+///
+/// Stops slightly short of `target` so destinations sitting right beside a wall or prop still
+/// pass while any intervening wall blocks the sweep.
+pub(super) fn direct_walk_clear(world: &dyn CollisionWorld, origin: Vec3, target: Vec3) -> bool {
+    if !origin.is_finite() || !target.is_finite() {
+        return false;
+    }
+    let to = Vec2::new(target.x - origin.x, target.y - origin.y);
+    let dist = to.length();
+    if dist <= 18.0 {
+        return (target.z - origin.z).abs() <= MAX_DROP;
+    }
+    walk_far(world, origin, to / dist, (dist - 12.0).max(8.0)).is_some()
+}
+
 /// Find waypoints that take a bot at `origin` around the obstacle blocking its way to `target`.
 ///
 /// Returns `None` when the way ahead is not blocked by world geometry (the bot is stuck for

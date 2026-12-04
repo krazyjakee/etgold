@@ -88,7 +88,7 @@ pub(in crate::render::vehicles) fn spawn_stock_md3_vehicle_rig(
             );
         }
         // Stationary MG42 nest base attached to turret `tag_player` (too small for CSM shadows).
-        if !model.mg_base_parts.is_empty() {
+        if !model.mg_on_hull && !model.mg_base_parts.is_empty() {
             let base_tf = Transform::from_translation(model.mg_base_offset_bevy);
             for (mesh, mat) in &model.mg_base_parts {
                 mat.spawn_child(commands, mesh.clone(), base_tf, turret_ent, false, None);
@@ -97,12 +97,25 @@ pub(in crate::render::vehicles) fn spawn_stock_md3_vehicle_rig(
         turret_ent
     });
 
+    if model.mg_on_hull && !model.mg_base_parts.is_empty() {
+        let base_tf = Transform::from_translation(model.mg_base_offset_bevy);
+        for (mesh, mat) in &model.mg_base_parts {
+            mat.spawn_child(commands, mesh.clone(), base_tf, root, false, None);
+        }
+    }
+
     let mut top_mg = None;
     let mut top_mg_gun = None;
-    if let Some(turret_ent) = turret
+    let mg_parent = if model.mg_on_hull { Some(root) } else { turret };
+    if let Some(mg_parent_ent) = mg_parent
         && (!model.mg_nest_parts.is_empty() || !model.mg_gun_parts.is_empty())
     {
-        let rel_mg_yaw = shortest_deg_delta(net.turret_yaw, net.top_mg_yaw);
+        let mg_base_yaw = if model.mg_on_hull {
+            net.hull_angles.y
+        } else {
+            net.turret_yaw
+        };
+        let rel_mg_yaw = shortest_deg_delta(mg_base_yaw, net.top_mg_yaw);
         let nest_ent = commands
             .spawn((
                 Transform {
@@ -111,7 +124,7 @@ pub(in crate::render::vehicles) fn spawn_stock_md3_vehicle_rig(
                     scale: Vec3::ONE,
                 },
                 Visibility::default(),
-                ChildOf(turret_ent),
+                ChildOf(mg_parent_ent),
             ))
             .id();
         for (mesh, mat) in &model.mg_nest_parts {
@@ -200,6 +213,7 @@ pub(in crate::render::vehicles) fn spawn_stock_md3_vehicle_rig(
         turret_pivot_bevy: model.turret_pivot_bevy,
         barrel: None,
         top_mg,
+        top_mg_on_hull: model.mg_on_hull,
         top_mg_gun,
         wheels,
         hull_mesh_entities: Vec::new(),
@@ -374,6 +388,7 @@ pub(super) fn spawn_glb_vehicle_rig(
         turret_pivot_bevy: xforms.turret_local.translation,
         barrel: None,
         top_mg: None,
+        top_mg_on_hull: false,
         top_mg_gun: None,
         wheels: Vec::new(),
         hull_mesh_entities: Vec::new(),
@@ -484,6 +499,7 @@ pub(in crate::render::vehicles) fn spawn_vehicle_rig(
                 turret_pivot_bevy: xforms.turret_local.translation,
                 barrel: Some(barrel),
                 top_mg: Some(top_mg),
+                top_mg_on_hull: false,
                 top_mg_gun: None,
                 wheels: Vec::new(),
                 hull_mesh_entities,
@@ -558,6 +574,7 @@ pub(in crate::render::vehicles) fn spawn_vehicle_rig(
                 turret_pivot_bevy: Vec3::ZERO,
                 barrel: None,
                 top_mg: None,
+                top_mg_on_hull: false,
                 top_mg_gun: None,
                 wheels,
                 hull_mesh_entities,
@@ -637,6 +654,11 @@ pub(super) fn spawn_custom_vehicle_rig(
         commands.entity(t_ent).add_child(ent);
         ent
     });
+    let mg_on_hull = spec
+        .seats
+        .iter()
+        .find(|s| s.role == etgold_physics::SeatRole::Gunner)
+        .is_some_and(|s| !s.attached_to_turret);
     let top_mg = (spec.top_mg_damage > 0).then(|| {
         let ent = commands
             .spawn((xforms.top_mg_local, Visibility::default()))
@@ -649,7 +671,9 @@ pub(super) fn spawn_custom_vehicle_rig(
                 ));
             })
             .id();
-        if let Some(t_ent) = turret {
+        if let Some(t_ent) = turret
+            && !mg_on_hull
+        {
             commands.entity(t_ent).add_child(ent);
         } else {
             commands.entity(root).add_child(ent);
@@ -698,6 +722,7 @@ pub(super) fn spawn_custom_vehicle_rig(
         turret_pivot_bevy: xforms.turret_local.translation,
         barrel,
         top_mg,
+        top_mg_on_hull: mg_on_hull || turret.is_none(),
         top_mg_gun: None,
         wheels,
         hull_mesh_entities,
