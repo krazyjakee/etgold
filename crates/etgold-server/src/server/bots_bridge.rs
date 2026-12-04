@@ -257,6 +257,7 @@ impl super::DedicatedServer {
         let pickups = self.hosts.active().bot_world_pickups();
         let armed_dynamite = self.hosts.active().bot_armed_dynamite();
         let map_objectives = self.hosts.active().bot_map_objectives();
+        let mg42_emplacements = self.hosts.active().bot_mg42_emplacements();
         let team_landmines = (
             self.hosts
                 .active()
@@ -287,6 +288,7 @@ impl super::DedicatedServer {
                 armed_dynamite: &armed_dynamite,
                 team_landmines,
                 map_objectives: &map_objectives,
+                mg42_emplacements: &mg42_emplacements,
             };
             self.bot_runtime
                 .step_tick(&ctx, self.territory_engine.as_mut())

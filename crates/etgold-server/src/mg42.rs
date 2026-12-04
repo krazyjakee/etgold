@@ -569,6 +569,38 @@ impl NativeVehicleGameHost {
         self.mg42.index_of_gunner(client_num).is_some()
     }
 
+    /// Every emplacement as seen by the bot AI: pose, arc, team lock, damage, gunner, and the
+    /// spot behind the gun a bot walks to before `+activate` (a little further back than
+    /// `clamp_playerbehindgun`, at standing-origin height).
+    pub(super) fn mg42_bot_emplacements(&self) -> Vec<crate::bots::mg42::BotMg42Emplacement> {
+        self.mg42
+            .guns
+            .iter()
+            .map(|g| {
+                let center_angles = g.centerangles();
+                let yaw = center_angles.y.to_radians();
+                let back = Vec3::new(yaw.cos(), yaw.sin(), 0.0) * (GUNNER_BACK_OFFSET + 8.0);
+                crate::bots::mg42::BotMg42Emplacement {
+                    entity_num: g.gun_entity,
+                    origin: g.origin,
+                    center_angles,
+                    harc: g.harc,
+                    varc: g.varc,
+                    team: g.team,
+                    health: if g.destroyed { 0 } else { g.health.max(0) },
+                    max_health: g.max_health,
+                    destroyed: g.destroyed,
+                    gunner: g.gunner,
+                    mount_pos: Vec3::new(
+                        g.origin.x - back.x,
+                        g.origin.y - back.y,
+                        g.origin.z - 24.0,
+                    ),
+                }
+            })
+            .collect()
+    }
+
     /// The emplacement whose gun box the player's view ray enters first within `max_dist` of
     /// the eye, unobstructed by world or other solid entities (`Cmd_Activate_f` trace).
     fn mg42_aim_target(

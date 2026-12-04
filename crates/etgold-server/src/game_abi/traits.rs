@@ -425,6 +425,11 @@ pub trait GameHost {
     fn bot_map_objectives(&self) -> Vec<crate::objectives::BotMapObjective> {
         Vec::new()
     }
+    /// Export Native `misc_mg42` emplacements (pose, arc, team lock, damage, gunner) for bot
+    /// gunners (R4).
+    fn bot_mg42_emplacements(&self) -> Vec<crate::bots::mg42::BotMg42Emplacement> {
+        Vec::new()
+    }
 }
 
 /// Platform filename for the native ET / ET:Legacy `qagame` shared library.
