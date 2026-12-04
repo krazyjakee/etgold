@@ -5,7 +5,9 @@ use etgold_net::{UserCmd, angle2short};
 use etgold_physics::bg_classes::{PC_ENGINEER, PC_MEDIC, PC_SOLDIER, WP_MEDIC_SYRINGE, WP_PLIERS};
 use etgold_physics::{PERS_TEAM, PmFlags, PmType, TEAM_SPECTATOR, owns_weapon};
 
-use super::{NativeVehicleGameHost, TestBridge, duel_test_world, run_to_next_wave, test_host, think};
+use super::{
+    NativeVehicleGameHost, TestBridge, duel_test_world, run_to_next_wave, test_host, think,
+};
 use crate::game_abi::{GameEngineBridge, GameHost};
 use crate::interest::EntityTeam;
 use crate::vehicles::player::REEQUIP_SPAWN_RADIUS;
