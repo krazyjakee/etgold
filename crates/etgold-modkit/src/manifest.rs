@@ -13,6 +13,10 @@ use crate::ModkitError;
 
 /// Default LOD1 view distance (in Quake units) when `lod1_model` omits `lod1_distance`.
 pub const DEFAULT_WORLD_LOD1_DISTANCE: f32 = 4096.0;
+/// Default return-to-battlefield grace period (seconds) for `[world.bounds]` out-of-bounds mode.
+pub const DEFAULT_WORLD_BOUNDS_RETURN_TIMEOUT_SECS: f32 = 10.0;
+/// Upper bound on `[world.bounds]` `return_timeout_secs` (seconds).
+pub const MAX_WORLD_BOUNDS_RETURN_TIMEOUT_SECS: f32 = 120.0;
 
 /// Maximum length of a `[world]` map stem (keeps `maps/<stem>/tile_255.ehf` under `MAX_QPATH`).
 const MAX_WORLD_MAP_STEM_LEN: usize = 48;
@@ -195,6 +199,10 @@ fn default_scatter_random_yaw() -> bool {
     true
 }
 
+fn default_bounds_return_timeout_secs() -> f32 {
+    DEFAULT_WORLD_BOUNDS_RETURN_TIMEOUT_SECS
+}
+
 /// `[world]` table: data-driven ETGold World (`.egw`) compilation and packaging spec.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -273,12 +281,71 @@ pub struct WorldSpec {
     /// Declarative foliage and prop scatter rules (`[[world.scatter]]`).
     #[serde(default)]
     pub scatter: Vec<WorldScatterSpec>,
+    /// Optional playable-area boundary enforcement (`[world.bounds]`, #150).
+    #[serde(default)]
+    pub bounds: Option<WorldBoundsConfig>,
     /// Optional strategic territory regions (`[[world.territories]]`).
     #[serde(default)]
     pub territories: Vec<WorldTerritorySpec>,
     /// Optional undirected strategic territory links (`[["axis_hq", "bridge"], ...]`).
     #[serde(default)]
     pub territory_links: Vec<[String; 2]>,
+}
+
+/// Enforcement strategy for `[world.bounds]` playable-area boundaries (#150).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldBoundsMode {
+    /// Emit 4 invisible perimeter `CONTENTS_SOLID | CONTENTS_PLAYERCLIP` clip walls enclosing the
+    /// inset playable XY rectangle so players and vehicles stop cleanly at the boundary.
+    #[default]
+    ClipWall,
+    /// Enforce a soft return-to-battlefield countdown on `etgold-server` when crossing the inset
+    /// playable XY rectangle (plus outer safety clip walls at the raw terrain edge when `inset > 0`
+    /// so no entity can fall into the void during the countdown).
+    OutOfBounds,
+    /// Combine both: soft out-of-bounds return timer at the inset playable XY rectangle and hard
+    /// perimeter clip walls at the outer terrain / playable boundary.
+    Both,
+}
+
+impl WorldBoundsMode {
+    /// Canonical lowercase identifier written to `worldspawn.egw_bounds_mode`.
+    #[must_use]
+    pub const fn as_worldspawn_str(self) -> &'static str {
+        match self {
+            Self::ClipWall => "clip_wall",
+            Self::OutOfBounds => "out_of_bounds",
+            Self::Both => "both",
+        }
+    }
+}
+
+/// `[world.bounds]` playable-area boundary configuration for open `.egw` worlds (#150).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldBoundsConfig {
+    /// Boundary enforcement mode (`"clip_wall"`, `"out_of_bounds"`, or `"both"`).
+    #[serde(default)]
+    pub mode: WorldBoundsMode,
+    /// Horizontal inward inset margin (Quake units, `>= 0.0`) from the terrain / explicit XY edge.
+    #[serde(default)]
+    pub inset: f32,
+    /// Return-to-battlefield countdown duration in seconds (`(0.0, 120.0]`, defaults to `10.0`).
+    #[serde(default = "default_bounds_return_timeout_secs")]
+    pub return_timeout_secs: f32,
+    /// Optional explicit outer XY minimum bound (`[min_x, min_y]`); must be paired with `maxs_xy`.
+    #[serde(default)]
+    pub mins_xy: Option<[f32; 2]>,
+    /// Optional explicit outer XY maximum bound (`[max_x, max_y]`); must be paired with `mins_xy`.
+    #[serde(default)]
+    pub maxs_xy: Option<[f32; 2]>,
+    /// Optional explicit bottom Z coordinate for generated perimeter clip walls.
+    #[serde(default)]
+    pub wall_height_min: Option<f32>,
+    /// Optional explicit top Z coordinate for generated perimeter clip walls.
+    #[serde(default)]
+    pub wall_height_max: Option<f32>,
 }
 
 /// `[world.heightmap]` single-image heightmap & optional splat mask auto-sliced into an `N × N`
@@ -804,6 +871,9 @@ fn validate_world(world: &WorldSpec) -> Result<(), String> {
         validate_world_heightmap(hm)?;
     }
     validate_world_tiles(&world.tiles)?;
+    if let Some(bounds) = &world.bounds {
+        validate_world_bounds(world, bounds)?;
+    }
     validate_world_materials(&world.materials)?;
     validate_world_instances(&world.instances)?;
     validate_world_scatter(&world.scatter)?;
@@ -1039,6 +1109,95 @@ fn validate_world_heightmap(hm: &WorldHeightmapSpec) -> Result<(), String> {
             )));
         }
     }
+    Ok(())
+}
+
+fn validate_world_bounds(world: &WorldSpec, bounds: &WorldBoundsConfig) -> Result<(), String> {
+    let at = |msg: String| format!("[world.bounds] {msg}");
+    if !bounds.inset.is_finite() || bounds.inset < 0.0 || bounds.inset > EGW_HARD_COORD_BOUND {
+        return Err(at(format!(
+            "inset must be finite and in 0.0..={EGW_HARD_COORD_BOUND}, got {}",
+            bounds.inset
+        )));
+    }
+    if !bounds.return_timeout_secs.is_finite()
+        || bounds.return_timeout_secs <= 0.0
+        || bounds.return_timeout_secs > MAX_WORLD_BOUNDS_RETURN_TIMEOUT_SECS
+    {
+        return Err(at(format!(
+            "return_timeout_secs must be finite and in (0.0, \
+             {MAX_WORLD_BOUNDS_RETURN_TIMEOUT_SECS}], got {}",
+            bounds.return_timeout_secs
+        )));
+    }
+
+    let resolved_xy = match (bounds.mins_xy, bounds.maxs_xy) {
+        (Some(mins), Some(maxs)) => {
+            check_bounds2("[world.bounds]", mins, maxs)?;
+            Some((mins, maxs))
+        }
+        (None, None) => {
+            if let Some(hm) = &world.heightmap {
+                let (_, world_size) = hm.resolved_sizes();
+                Some((
+                    hm.origin_xy,
+                    [hm.origin_xy[0] + world_size, hm.origin_xy[1] + world_size],
+                ))
+            } else if !world.tiles.is_empty() {
+                let mut mins = [f32::INFINITY; 2];
+                let mut maxs = [f32::NEG_INFINITY; 2];
+                for tile in &world.tiles {
+                    mins[0] = mins[0].min(tile.origin_xy[0]);
+                    mins[1] = mins[1].min(tile.origin_xy[1]);
+                    maxs[0] = maxs[0].max(tile.origin_xy[0] + tile.tile_size);
+                    maxs[1] = maxs[1].max(tile.origin_xy[1] + tile.tile_size);
+                }
+                Some((mins, maxs))
+            } else {
+                None
+            }
+        }
+        _ => {
+            return Err(at("mins_xy and maxs_xy must both be set".to_owned()));
+        }
+    };
+
+    if let Some((mins, maxs)) = resolved_xy {
+        for axis in 0..2 {
+            let play_min = mins[axis] + bounds.inset;
+            let play_max = maxs[axis] - bounds.inset;
+            if play_min >= play_max {
+                return Err(at(format!(
+                    "inset ({}) collapses playable extent on axis {axis}: \
+                     [{}, {}] -> [{play_min}, {play_max}]",
+                    bounds.inset, mins[axis], maxs[axis]
+                )));
+            }
+        }
+    }
+
+    if let Some(min_z) = bounds.wall_height_min
+        && !is_valid_coord(min_z)
+    {
+        return Err(at(format!(
+            "wall_height_min ({min_z}) must be finite and within ±{EGW_HARD_COORD_BOUND}"
+        )));
+    }
+    if let Some(max_z) = bounds.wall_height_max
+        && !is_valid_coord(max_z)
+    {
+        return Err(at(format!(
+            "wall_height_max ({max_z}) must be finite and within ±{EGW_HARD_COORD_BOUND}"
+        )));
+    }
+    if let (Some(min_z), Some(max_z)) = (bounds.wall_height_min, bounds.wall_height_max)
+        && min_z >= max_z
+    {
+        return Err(at(format!(
+            "wall_height_min ({min_z}) must be strictly less than wall_height_max ({max_z})"
+        )));
+    }
+
     Ok(())
 }
 
@@ -1957,6 +2116,115 @@ weight = 1.0
             "[world]\nmap = \"ok\"\n[[world.scatter]]\nmin_slope_deg = 40.0\n\
              max_slope_deg = 20.0\n[[world.scatter.props]]\nmodel = \"models/t.glb\"",
             "slope bounds",
+        );
+    }
+
+    #[test]
+    fn world_bounds_parsing_and_validation() {
+        let clip_text = r#"
+[pack]
+name = "bounds_pack"
+version = 1
+
+[world]
+map = "open_valley"
+
+[world.heightmap]
+image = "terrain/h.png"
+origin_xy = [-4096.0, -4096.0]
+world_size = 8192.0
+min_z = -128.0
+max_z = 1024.0
+
+[world.bounds]
+mode = "clip_wall"
+inset = 256.0
+wall_height_min = -512.0
+wall_height_max = 4096.0
+"#;
+        let parsed = Manifest::parse(clip_text, Path::new("pack.toml")).expect("parse clip_wall");
+        let bounds = parsed
+            .world
+            .as_ref()
+            .and_then(|w| w.bounds.as_ref())
+            .expect("bounds");
+        assert_eq!(bounds.mode, WorldBoundsMode::ClipWall);
+        assert_eq!(bounds.inset, 256.0);
+        assert_eq!(
+            bounds.return_timeout_secs,
+            DEFAULT_WORLD_BOUNDS_RETURN_TIMEOUT_SECS
+        );
+        assert_eq!(bounds.wall_height_min, Some(-512.0));
+        assert_eq!(bounds.wall_height_max, Some(4096.0));
+
+        let oob_text = r#"
+[pack]
+name = "bounds_oob"
+version = 1
+
+[world]
+map = "open_valley"
+
+[world.bounds]
+mode = "out_of_bounds"
+inset = 512.0
+return_timeout_secs = 8.0
+mins_xy = [-8192.0, -8192.0]
+maxs_xy = [8192.0, 8192.0]
+"#;
+        let oob = Manifest::parse(oob_text, Path::new("pack.toml")).expect("parse out_of_bounds");
+        let oob_b = oob
+            .world
+            .as_ref()
+            .and_then(|w| w.bounds.as_ref())
+            .expect("bounds");
+        assert_eq!(oob_b.mode, WorldBoundsMode::OutOfBounds);
+        assert_eq!(oob_b.return_timeout_secs, 8.0);
+
+        let check_err = |body: &str, needle: &str| {
+            let full = format!("[pack]\nname = \"b\"\nversion = 1\n{body}\n");
+            let Err(err) = Manifest::parse(&full, Path::new("pack.toml")) else {
+                panic!("expected error containing '{needle}' for:\n{body}");
+            };
+            assert!(
+                err.to_string().contains(needle),
+                "expected '{needle}' in '{err}'"
+            );
+        };
+
+        // Negative inset rejected.
+        check_err(
+            "[world]\nmap = \"ok\"\n[world.bounds]\nmode = \"clip_wall\"\ninset = -16.0",
+            "inset must be finite",
+        );
+        // Inset collapsing playable interior rejected.
+        check_err(
+            "[world]\nmap = \"ok\"\n[world.bounds]\nmode = \"clip_wall\"\n\
+             mins_xy = [-512.0, -512.0]\nmaxs_xy = [512.0, 512.0]\ninset = 512.0",
+            "collapses playable extent",
+        );
+        // Inverted mins_xy / maxs_xy rejected.
+        check_err(
+            "[world]\nmap = \"ok\"\n[world.bounds]\nmode = \"both\"\n\
+             mins_xy = [1024.0, -512.0]\nmaxs_xy = [-1024.0, 512.0]",
+            "inverted 2D bounds",
+        );
+        // Unpaired mins_xy rejected.
+        check_err(
+            "[world]\nmap = \"ok\"\n[world.bounds]\nmins_xy = [-512.0, -512.0]",
+            "must both be set",
+        );
+        // Non-positive return_timeout_secs rejected.
+        check_err(
+            "[world]\nmap = \"ok\"\n[world.bounds]\nmode = \"out_of_bounds\"\n\
+             return_timeout_secs = 0.0",
+            "return_timeout_secs",
+        );
+        // Inverted wall_height_min >= wall_height_max rejected.
+        check_err(
+            "[world]\nmap = \"ok\"\n[world.bounds]\nwall_height_min = 500.0\n\
+             wall_height_max = 500.0",
+            "strictly less than wall_height_max",
         );
     }
 }

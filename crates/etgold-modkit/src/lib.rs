@@ -9,8 +9,10 @@
 //!
 //! See `mods/README.md` for the manifest reference.
 
+pub mod bounds;
 pub mod command_map;
 pub mod convert;
+pub mod cutout;
 pub(crate) mod glb;
 pub mod init_world;
 pub mod loose;
@@ -18,6 +20,7 @@ pub mod manifest;
 pub mod navmesh;
 pub mod noise;
 pub mod pbr;
+pub mod probes;
 pub mod prop_collision;
 pub mod scatter;
 pub mod showcase;
@@ -37,13 +40,24 @@ use etgold_models::{GlbLimits, GlbScene, Md3Limits};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipWriter};
 
+pub use bounds::{
+    PERIMETER_CLIP_CONTENTS, PERIMETER_CLIP_SURFACE_FLAGS, ResolvedWorldBounds,
+    WORLDSPAWN_BOUNDS_MAXS_KEY, WORLDSPAWN_BOUNDS_MINS_KEY, WORLDSPAWN_BOUNDS_MODE_KEY,
+    WORLDSPAWN_BOUNDS_RETURN_SECS_KEY, apply_world_bounds, build_perimeter_clip_brushes,
+    inject_worldspawn_bounds_keys, resolve_world_bounds,
+};
+pub use cutout::{HeightfieldCutoutMask, triangulate_tile_with_cutout};
 pub use init_world::{InitWorldReport, init_world};
 pub use loose::{
     LooseBuildReport, ValidationReport, WorldBudgetReport, build_pack_loose, validate_pack_report,
     watch_packs_loose,
 };
-pub use manifest::{Manifest, PackManifest, WorldSpec};
+pub use manifest::{Manifest, PackManifest, WorldBoundsConfig, WorldBoundsMode, WorldSpec};
 pub use navmesh::{NavBakeConfig, NavBakeReport, bake_nav_for_pack, bake_navmesh};
+pub use probes::{
+    ProbeBakeConfig, ProbeGrid, bake_probe_grid, extract_portal_areas_and_prefabs,
+    sample_probe_grid,
+};
 pub use world_pack::build_terrain_preview_for_pack;
 
 /// Manifest file name inside a pack directory.
