@@ -11,20 +11,22 @@ Authentic WWII wooden military guard watchtower (Radar Hill, Rail Depot, and HQs
   on all 4 sides below the deck, reinforced with forged iron corner gusset plates and
   carriage bolts (`textures/metals_sd/detail_b`)
 - Elevated overhanging planked guard deck at Z = 244..256u (`textures/wood/wood_m02`, ±88u)
-  supported on under-deck joists and corbel brackets, framing an open ladder hatch
-  (x = -32..+32, y = -64..-8) with recessed timber curb trim
+  supported on under-deck joists and corbel brackets
 - Waist-high horizontal timber plank parapet walls (Z = 256..300u) with corner posts,
-  mid-wall vertical studs, and overhanging chamfered top ledge rails
-- Climbable vertical timber ladder on the -Y side (x = -22..+22, y = -64..-58, Z = 0..304u)
-  with chamfered side rails, 18 evenly spaced rungs every 16u, and iron standoff tie brackets
+  mid-wall vertical studs, overhanging chamfered top ledge rails, and a 60u-wide entry
+  opening (x = -30..+30) on the -Y side at the top of the exterior ladder
+- Climbable exterior vertical timber ladder mounted outside the -Y face
+  (x = -22..+22, y = -94..-88, Z = -16..256u) with side rails, 15 evenly spaced rungs
+  every 16u, and timber standoff struts with forged iron tie straps back to the -Y ledgers
 - Overhanging 4-sided pyramidal shingled roof (`textures/town_roof/roof_c03a`, base ±100u at
   Z = 376u, apex at Z = 446u) with slope-aligned shingle UVs, raised hip ridge battens,
   iron apex finial, exposed sloped rafter tails, and interior plank roof sheathing
-- Collision (LOD0 only, 14 convex pieces):
+- Collision (LOD0 only, 16 convex pieces):
   - 4 `col_wood_leg_*` hulls
-  - 4 `col_wood_deck_*` boxes framing the open hatch
-  - 4 `col_wood_parapet_*` boxes
-  - 1 `col_ladder_climb` box (x = -24..+24, y = -66..-58, Z = 0..304u)
+  - 4 `col_wood_brace_*` tapered wall hulls across the lower X-bracing bays
+  - 1 solid `col_wood_deck` box
+  - 5 `col_wood_parapet_*` boxes (split on -Y around the x = -30..+30 doorway)
+  - 1 exterior `col_ladder_climb` box (x = -24..+24, y = -94..-88, Z = -20..256u)
   - 1 `col_roof_pyramid` hull (9 verts)
 - LOD1: simplified watchtower silhouette (~25-30% of LOD0 tris, zero `col_*`)
 - 100% VFS-referenced stock/HD materials (zero embedded images in exported GLBs)
@@ -507,9 +509,10 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         p_deck_t = _leg_center_at_z(sx, sy, z_deck_top)
         p_top = _leg_center_at_z(sx, sy, z_roof_base)
 
-        # 1a. Continuous corner post: tapered Z=-20..256, vertical Z=256..376
+        # 1a. Continuous corner post: tapered Z=-19.5..256 (bottom seated inside footing block), vertical Z=256..376
+        p_sink_post = _leg_center_at_z(sx, sy, z_sink + 0.5)
         post_rings = [
-            (p_sink.x, p_sink.y, z_sink, post_w_bot, post_w_bot),
+            (p_sink_post.x, p_sink_post.y, z_sink + 0.5, post_w_bot, post_w_bot),
             (p_deck_b.x, p_deck_b.y, z_deck_bot, post_w_deck, post_w_deck),
             (p_deck_t.x, p_deck_t.y, z_deck_top, post_w_top, post_w_top),
             (p_top.x, p_top.y, z_roof_base, post_w_top, post_w_top),
@@ -552,10 +555,11 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
                 v_offset=0.4 + c_idx * 0.17,
             )
             # Heavy iron base anchor collar strapping the corner post to its footing block
+            # Terminates at Z = 12.6, cleanly below the lower sill gusset plate (Z = 12.8..25.2)
             collar_faces = _append_box(
                 bm_iron,
-                center=(p_ground.x, p_ground.y, z_foot_top + 1.5),
-                size=(16.6, 16.6, 3.2),
+                center=(p_ground.x, p_ground.y, z_foot_top + 1.2),
+                size=(16.6, 16.6, 2.8),
             )
             _apply_metal_box_uv(bm_iron, collar_faces, units_u=24.0, units_v=48.0)
         else:
@@ -587,11 +591,12 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
     ]
 
     # Horizontal ledgers at 3 below-deck levels + 1 roof wall-plate ring beam
+    # Top of roof wall-plate sits 0.6u below corner post top (376.0) to prevent coplanar overlap
     ledger_specs = [
         (z_sill, 10.0, 9.0, True),     # Lower sill ledger (Z = 14..24)
         (z_mid, 12.0, 10.0, True),     # Mid-tier ledger (Z = 124..136)
         (z_girder, 12.0, 11.0, True),  # Under-deck girder (Z = 232..244)
-        (371.0, 10.0, 11.0, False),    # Roof wall-plate header beam (Z = 366..376)
+        (370.5, 9.8, 11.0, False),     # Roof wall-plate header beam (Z = 365.6..375.4)
     ]
 
     for l_idx, (lz, l_height, l_thick, add_gussets) in enumerate(ledger_specs):
@@ -601,9 +606,10 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
             pa = _leg_center_at_z(sa[0], sa[1], lz)
             pb = _leg_center_at_z(sb[0], sb[1], lz)
             span_dir = (pb - pa).normalized()
-            # Inset slightly into post centers so beam ends seat cleanly inside posts
-            p0 = pa + span_dir * 4.0
-            p1 = pb - span_dir * 4.0
+            # Inset 6.5u from post centers (> l_thick/2 = 5.5u) so perpendicular ledgers never overlap
+            # while still embedding cleanly inside the 14.5..15.0u corner posts
+            p0 = pa + span_dir * 6.5
+            p1 = pb - span_dir * 6.5
             faces, orig, axis, length = _append_beam_between(
                 bm_timber,
                 p0,
@@ -771,8 +777,7 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
             )
 
     # =========================================================================
-    # 3. ELEVATED PLANKED GUARD DECK (Z = 244..256u, ±88u) WITH OPEN HATCH
-    #    Open hatch: x = -32..+32, y = -64..-8
+    # 3. ELEVATED SOLID PLANKED GUARD DECK (Z = 244..256u, ±88u)
     # =========================================================================
     # 3a. Heavy exterior deck rim fascia beams framing the ±88u platform edge (wood_m06a)
     fascia_h = 12.0  # Z = 244..256
@@ -798,18 +803,20 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
             v_offset=0.22 * r_idx,
         )
 
-    # 3b. Under-deck structural joists & hatch framing headers (Z = 244..251u, wood_m06a)
+    # 3b. Under-deck structural joists (Z = 244..250.5u, wood_m06a)
+    # Transverse joists are split cleanly at longitudinal joists so zero faces overlap.
     if not lod1:
         joist_specs = [
-            # Longitudinal joists running Y along hatch edges (x = -34.5 and x = +34.5)
-            ((-34.5, 0.0, 247.5), (5.0, 165.0, 7.0), Vector((0.0, 1.0, 0.0))),
-            ((34.5, 0.0, 247.5), (5.0, 165.0, 7.0), Vector((0.0, 1.0, 0.0))),
-            # Transverse hatch header joists at y = -66.5 and y = -5.5
-            ((0.0, -66.5, 247.5), (165.0, 5.0, 7.0), Vector((1.0, 0.0, 0.0))),
-            ((0.0, -5.5, 247.5), (165.0, 5.0, 7.0), Vector((1.0, 0.0, 0.0))),
-            # Rear deck floor joist at y = +38.0
-            ((0.0, 38.0, 247.5), (165.0, 5.5, 7.0), Vector((1.0, 0.0, 0.0))),
+            # Longitudinal joists running Y across the deck span
+            ((-42.0, 0.0, 247.25), (5.0, 165.0, 6.5), Vector((0.0, 1.0, 0.0))),
+            ((0.0, 0.0, 247.25), (5.0, 165.0, 6.5), Vector((0.0, 1.0, 0.0))),
+            ((42.0, 0.0, 247.25), (5.0, 165.0, 6.5), Vector((0.0, 1.0, 0.0))),
         ]
+        for jy in (-42.0, 0.0, 42.0):
+            for x0, x1 in ((-82.5, -44.5), (-39.5, -2.5), (2.5, 39.5), (44.5, 82.5)):
+                joist_specs.append(
+                    (((x0 + x1) * 0.5, jy, 247.25), (x1 - x0, 5.0, 6.5), Vector((1.0, 0.0, 0.0)))
+                )
         for j_idx, (jc, js, jax) in enumerate(joist_specs):
             jf = _append_box(bm_timber, center=jc, size=js, bevel_width=0.0)
             _apply_timber_uv_axis(
@@ -823,32 +830,9 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
                 v_offset=0.13 * j_idx,
             )
 
-        # Raised subtle hatch curb trim framing x=-32..+32, y=-64..-8 on top edge (Z=251..256.4)
-        curb_specs = [
-            ((0.0, -65.25, 253.7), (69.0, 2.5, 5.4), Vector((1.0, 0.0, 0.0))),
-            ((0.0, -6.75, 253.7), (69.0, 2.5, 5.4), Vector((1.0, 0.0, 0.0))),
-            ((-33.25, -36.0, 253.7), (2.5, 56.0, 5.4), Vector((0.0, 1.0, 0.0))),
-            ((33.25, -36.0, 253.7), (2.5, 56.0, 5.4), Vector((0.0, 1.0, 0.0))),
-        ]
-        for cc, cs, cax in curb_specs:
-            cf = _append_box(bm_timber, center=cc, size=cs, bevel_width=0.0)
-            _apply_timber_uv_axis(
-                bm_timber,
-                cf,
-                axis=cax,
-                origin=Vector(cc) - cax * (max(cs) * 0.5),
-                length=max(cs),
-                u_range=(0.04, 0.43),
-                v_scale=28.0,
-            )
-
-    # 3c. Deck floorboards (`textures/wood/wood_m02`) framing exact open hatch (x=-32..+32, y=-64..-8)
+    # 3c. Solid deck floorboards (`textures/wood/wood_m02`) spanning ±82.5 inside the rim fascia
     deck_slabs = [
-        # (x0, x1, y0, y1)
-        (-82.5, 82.5, -82.5, -64.0),  # Front deck strip (-Y of hatch)
-        (-82.5, 82.5, -8.0, 82.5),    # Main rear deck (+Y of hatch)
-        (-82.5, -32.0, -64.0, -8.0),  # Left side of hatch
-        (32.0, 82.5, -64.0, -8.0),    # Right side of hatch
+        (-82.5, 82.5, -82.5, 82.5),
     ]
     plank_z_bot = 250.5 if not lod1 else z_deck_bot
     plank_z_top = z_deck_top
@@ -899,107 +883,133 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
     parapet_z1 = z_parapet_top - 4.5  # Top ledge cap sits at Z = 295.5..300.0
 
     parapet_sides = [
-        # (axis_is_x, sign_offset)
-        (True, -1.0),   # Front (-Y)
-        (True, 1.0),    # Back (+Y)
-        (False, -1.0),  # Left (-X)
-        (False, 1.0),   # Right (+X)
+        # (axis_is_x, sign_offset, spans) — front (-Y) has a 60u-wide doorway at x = -30..+30
+        (True, -1.0, [(-64.75, -30.0), (30.0, 64.75)]),   # Front (-Y) with ladder entry opening
+        (True, 1.0, [(-64.75, 64.75)]),                   # Back (+Y)
+        (False, -1.0, [(-64.75, 64.75)]),                 # Left (-X)
+        (False, 1.0, [(-64.75, 64.75)]),                  # Right (+X)
     ]
 
-    for p_idx, (axis_is_x, sgn) in enumerate(parapet_sides):
-        # 4a. Horizontal plank infill (4 crisp individual plank courses in LOD0, 1 slab in LOD1)
-        if not lod1:
-            n_courses = 4
-            ch = (parapet_z1 - parapet_z0 - 2.0) / n_courses
-            for ci in range(n_courses):
-                cz = parapet_z0 + 1.0 + (ci + 0.5) * ch
-                # Subtle clapboard/plank depth variation for crisp directional shadows
-                r_off = parapet_mid_r + (0.28 if (ci % 2 == 0) else -0.18) * sgn
+    for p_idx, (axis_is_x, sgn, spans) in enumerate(parapet_sides):
+        for seg_idx, (t0, t1) in enumerate(spans):
+            seg_c = (t0 + t1) * 0.5
+            seg_len = t1 - t0
+            # 4a. Horizontal plank infill (4 crisp individual plank courses in LOD0 above kick-rail, 1 slab in LOD1)
+            if not lod1:
+                kick_h = 4.0
+                plank_z0 = parapet_z0 + kick_h
+                n_courses = 4
+                ch = (parapet_z1 - plank_z0 - 1.0) / n_courses
+                # On split doorway wall, trim plank ends back 6.0u to cleanly abut the ±30..±36 doorway jamb posts
+                p_seg_len = seg_len - (6.0 if len(spans) > 1 else 0.0)
+                p_seg_c = seg_c + ((-3.0 if seg_idx == 0 else 3.0) if len(spans) > 1 else 0.0)
+                for ci in range(n_courses):
+                    cz = plank_z0 + 0.5 + (ci + 0.5) * ch
+                    # Subtle clapboard/plank depth variation for crisp directional shadows
+                    r_off = parapet_mid_r + (0.28 if (ci % 2 == 0) else -0.18) * sgn
+                    if axis_is_x:
+                        pc = (p_seg_c, sgn * r_off, cz)
+                        ps = (p_seg_len, parapet_thick, ch - 0.30)
+                    else:
+                        pc = (sgn * r_off, p_seg_c, cz)
+                        ps = (parapet_thick, p_seg_len, ch - 0.30)
+                    pf = _append_box(bm_planks, center=pc, size=ps, bevel_width=0.0)
+                    _apply_plank_uv_horiz(
+                        bm_planks,
+                        pf,
+                        units_u=192.0,
+                        units_v=96.0,
+                        uv_offset=((p_idx * 0.23 + seg_idx * 0.11 + ci * 0.19) % 1.0, (ci * 0.14) % 1.0),
+                    )
+
+                # Bottom kick-rail (`wood_m06a`) along each parapet segment
                 if axis_is_x:
-                    pc = (0.0, sgn * r_off, cz)
-                    ps = (parapet_span, parapet_thick, ch - 0.30)
+                    kc = (seg_c, sgn * (parapet_mid_r + 0.4), parapet_z0 + kick_h * 0.5)
+                    ks = (seg_len, parapet_thick + 1.4, kick_h)
+                    kax = Vector((1.0, 0.0, 0.0))
                 else:
-                    pc = (sgn * r_off, 0.0, cz)
-                    ps = (parapet_thick, parapet_span, ch - 0.30)
-                pf = _append_box(bm_planks, center=pc, size=ps, bevel_width=0.0)
-                _apply_plank_uv_horiz(
-                    bm_planks,
-                    pf,
-                    units_u=192.0,
-                    units_v=96.0,
-                    uv_offset=((p_idx * 0.23 + ci * 0.19) % 1.0, (ci * 0.14) % 1.0),
+                    kc = (sgn * (parapet_mid_r + 0.4), seg_c, parapet_z0 + kick_h * 0.5)
+                    ks = (parapet_thick + 1.4, seg_len, kick_h)
+                    kax = Vector((0.0, 1.0, 0.0))
+                kf = _append_box(bm_timber, center=kc, size=ks, bevel_width=0.0)
+                _apply_timber_uv_axis(
+                    bm_timber, kf, axis=kax, origin=Vector(kc) - kax * (seg_len * 0.5),
+                    length=seg_len, u_range=(0.57, 0.96), v_scale=28.0,
                 )
 
-            # Single bold center vertical stud + bottom kick-rail (`wood_m06a`, matches reference.png)
-            stud_h = parapet_z1 - parapet_z0
-            stud_z = (parapet_z0 + parapet_z1) * 0.5
-            if axis_is_x:
-                sc = (0.0, sgn * parapet_mid_r, stud_z)
-                ss = (7.0, parapet_thick + 2.4, stud_h)
-                kc = (0.0, sgn * (parapet_mid_r + 0.4), parapet_z0 + 2.0)
-                ks = (parapet_span, parapet_thick + 1.4, 4.0)
-                kax = Vector((1.0, 0.0, 0.0))
+                # Vertical stud: center stud on full walls, or doorway jamb post at the ±30 opening edge
+                stud_h = parapet_z1 - plank_z0
+                stud_z = (plank_z0 + parapet_z1) * 0.5
+                if len(spans) == 1:
+                    stud_t = 0.0
+                    stud_w = 7.0
+                else:
+                    # Doorway jamb framing post on the opening edge (±33.0)
+                    stud_t = -33.0 if seg_idx == 0 else 33.0
+                    stud_w = 6.0
+                if axis_is_x:
+                    sc = (stud_t, sgn * parapet_mid_r, stud_z)
+                    ss = (stud_w, parapet_thick + 2.6, stud_h)
+                else:
+                    sc = (sgn * parapet_mid_r, stud_t, stud_z)
+                    ss = (parapet_thick + 2.6, stud_w, stud_h)
+                sf = _append_box(bm_timber, center=sc, size=ss, bevel_width=0.0)
+                _apply_timber_uv_axis(
+                    bm_timber, sf, axis=Vector((0.0, 0.0, 1.0)), origin=Vector((sc[0], sc[1], plank_z0)),
+                    length=stud_h, u_range=(0.04, 0.43), v_scale=28.0,
+                )
             else:
-                sc = (sgn * parapet_mid_r, 0.0, stud_z)
-                ss = (parapet_thick + 2.4, 7.0, stud_h)
-                kc = (sgn * (parapet_mid_r + 0.4), 0.0, parapet_z0 + 2.0)
-                ks = (parapet_thick + 1.4, parapet_span, 4.0)
-                kax = Vector((0.0, 1.0, 0.0))
+                cz = (parapet_z0 + parapet_z1) * 0.5
+                ch = parapet_z1 - parapet_z0
+                if axis_is_x:
+                    pc, ps = (seg_c, sgn * parapet_mid_r, cz), (seg_len, parapet_thick, ch)
+                else:
+                    pc, ps = (sgn * parapet_mid_r, seg_c, cz), (parapet_thick, seg_len, ch)
+                pf = _append_box(bm_planks, center=pc, size=ps, bevel_width=0.0)
+                _apply_plank_uv_horiz(bm_planks, pf, units_u=192.0, units_v=96.0)
 
-            sf = _append_box(bm_timber, center=sc, size=ss, bevel_width=0.0)
-            _apply_timber_uv_axis(
-                bm_timber, sf, axis=Vector((0.0, 0.0, 1.0)), origin=Vector((sc[0], sc[1], parapet_z0)),
-                length=stud_h, u_range=(0.04, 0.43), v_scale=28.0,
-            )
-            kf = _append_box(bm_timber, center=kc, size=ks, bevel_width=0.0)
-            _apply_timber_uv_axis(
-                bm_timber, kf, axis=kax, origin=Vector(kc) - kax * (parapet_span * 0.5),
-                length=parapet_span, u_range=(0.57, 0.96), v_scale=28.0,
-            )
-        else:
-            cz = (parapet_z0 + parapet_z1) * 0.5
-            ch = parapet_z1 - parapet_z0
+            # 4b. Overhanging chamfered top parapet ledge rail (Z = 295.5..300.0, wood_m06a)
+            rail_h = 4.5
+            rail_w = 10.5  # Overhangs both inside & outside cleanly (±72.0 .. ±82.5)
+            rail_r = 77.25
+            rail_z = z_parapet_top - rail_h * 0.5
+            rail_len = seg_len + (2.0 if len(spans) == 1 else 1.5)
+            rail_c = seg_c
+            if len(spans) > 1:
+                # Keep the doorway edge clean at ±30.0 while extending 1.5u into the corner post
+                rail_c = seg_c + (-0.75 if seg_idx == 0 else 0.75)
             if axis_is_x:
-                pc, ps = (0.0, sgn * parapet_mid_r, cz), (parapet_span, parapet_thick, ch)
+                rc = (rail_c, sgn * rail_r, rail_z)
+                rs = (rail_len, rail_w, rail_h)
+                rax = Vector((1.0, 0.0, 0.0))
             else:
-                pc, ps = (sgn * parapet_mid_r, 0.0, cz), (parapet_thick, parapet_span, ch)
-            pf = _append_box(bm_planks, center=pc, size=ps, bevel_width=0.0)
-            _apply_plank_uv_horiz(bm_planks, pf, units_u=192.0, units_v=96.0)
-
-        # 4b. Overhanging chamfered top parapet ledge rail (Z = 295.5..300.0, wood_m06a)
-        rail_h = 4.5
-        rail_w = 10.5  # Overhangs both inside & outside cleanly (±72.0 .. ±82.5)
-        rail_r = 77.25
-        rail_z = z_parapet_top - rail_h * 0.5
-        if axis_is_x:
-            rc = (0.0, sgn * rail_r, rail_z)
-            rs = (parapet_span + 2.0, rail_w, rail_h)
-            rax = Vector((1.0, 0.0, 0.0))
-        else:
-            rc = (sgn * rail_r, 0.0, rail_z)
-            rs = (rail_w, parapet_span + 2.0, rail_h)
-            rax = Vector((0.0, 1.0, 0.0))
-        rf = _append_box(bm_timber, center=rc, size=rs, bevel_width=0.0 if lod1 else 0.45)
-        _apply_timber_uv_axis(
-            bm_timber,
-            rf,
-            axis=rax,
-            origin=Vector(rc) - rax * (parapet_span * 0.5),
-            length=parapet_span + 2.0,
-            u_range=(0.04, 0.43) if (p_idx % 2 == 0) else (0.57, 0.96),
-            v_scale=30.0,
-            v_offset=0.17 * p_idx,
-        )
+                rc = (sgn * rail_r, rail_c, rail_z)
+                rs = (rail_w, rail_len, rail_h)
+                rax = Vector((0.0, 1.0, 0.0))
+            rf = _append_box(bm_timber, center=rc, size=rs, bevel_width=0.0 if lod1 else 0.45)
+            _apply_timber_uv_axis(
+                bm_timber,
+                rf,
+                axis=rax,
+                origin=Vector(rc) - rax * (rail_len * 0.5),
+                length=rail_len,
+                u_range=(0.04, 0.43) if ((p_idx + seg_idx) % 2 == 0) else (0.57, 0.96),
+                v_scale=30.0,
+                v_offset=0.17 * (p_idx + seg_idx),
+            )
 
     # =========================================================================
-    # 5. CLIMBABLE VERTICAL TIMBER LADDER ON -Y SIDE
-    #    Exact bounds: x = -22..+22, y = -64..-58, Z = 0..304u, rungs every 16u
+    # 5. CLIMBABLE EXTERIOR VERTICAL TIMBER LADDER ON -Y FACE
+    #    Mounted cleanly outside the -Y face (y = -94..-88, flush with deck rim fascia)
+    #    rising straight into the 60u-wide -Y parapet doorway (x = -30..+30) at Z = 256u.
+    #    Visual rails sunk to Z = -16.0 so ladder never floats on sloped terrain;
+    #    col_ladder_climb spans x = -24..+24, y = -94..-88, Z = -20..256u.
     # =========================================================================
-    ladder_z0 = 0.0
-    ladder_z1 = 304.0
-    ladder_y0 = -64.0
-    ladder_y1 = -58.0
-    ladder_yc = (ladder_y0 + ladder_y1) * 0.5  # -61.0
+    ladder_z0 = -16.0
+    ladder_z1 = z_deck_top  # 256.0u — terminates flush with guard deck for snag-free step-off
+    ladder_y0 = -94.0
+    ladder_y1 = -88.0
+    ladder_yc = (ladder_y0 + ladder_y1) * 0.5  # -91.0
 
     # 5a. Two vertical timber side rails (x = -22..-18 and x = +18..+22)
     for r_idx, rx in enumerate((-20.0, 20.0)):
@@ -1013,19 +1023,19 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
             bm_timber,
             rail_f,
             axis=Vector((0.0, 0.0, 1.0)),
-            origin=Vector((rx, ladder_yc, 0.0)),
-            length=ladder_z1,
+            origin=Vector((rx, ladder_yc, ladder_z0)),
+            length=ladder_z1 - ladder_z0,
             u_range=(0.04, 0.43) if r_idx == 0 else (0.57, 0.96),
             v_scale=24.0,
             tile_u=True,
             u_units=150.0,
         )
 
-    # 5b. Evenly spaced timber rungs every 16u (Z = 16, 32, ..., 288 -> 18 rungs in LOD0; every 32u in LOD1)
+    # 5b. Evenly spaced timber rungs every 16u (Z = 16, 32, ..., 240 -> 15 rungs in LOD0; every 32u in LOD1)
     rung_step = 32.0 if lod1 else 16.0
     rz = 16.0
     rung_idx = 0
-    while rz <= 292.0:
+    while rz <= 244.0:
         rf = _append_box(
             bm_timber,
             center=(0.0, ladder_yc, rz + 1.5),
@@ -1056,13 +1066,13 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         rz += rung_step
         rung_idx += 1
 
-    # 5c. Structural timber standoff struts + iron tie straps anchoring ladder rails to -Y ledgers (LOD0)
+    # 5c. Structural timber standoff struts + iron tie straps anchoring exterior ladder back to -Y ledgers (LOD0)
     if not lod1:
         for tie_z in (z_sill, z_mid, z_girder):
             # Front ledger Y centerline at height tie_z
             ledger_y = _leg_center_at_z(-1.0, -1.0, tie_z).y
-            y_front_end = ledger_y + 2.0
-            y_back_end = ladder_y0  # -64.0 (strictly on -Y side, clear of +Y climbing path)
+            y_front_end = ladder_y1  # -88.0 (inner back face of exterior ladder)
+            y_back_end = ledger_y - 2.0  # anchors cleanly into the -Y horizontal ledger
             if y_back_end - y_front_end > 2.0:
                 strut_len = y_back_end - y_front_end
                 strut_yc = (y_front_end + y_back_end) * 0.5
@@ -1085,10 +1095,19 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
                     # Iron U-strap wrapping rail to standoff
                     strap = _append_box(
                         bm_iron,
-                        center=(rx, ladder_y0 - 0.5, tie_z),
+                        center=(rx, ladder_y1 + 0.5, tie_z),
                         size=(5.2, 3.6, 3.4),
                     )
                     _apply_metal_box_uv(bm_iron, strap, units_u=24.0, units_v=48.0)
+
+        # Top deck-rim iron mounting brackets fastening ladder rails to the -Y deck fascia (Z = 250u)
+        for rx in (-20.0, 20.0):
+            top_strap = _append_box(
+                bm_iron,
+                center=(rx, ladder_y1, 250.0),
+                size=(5.4, 3.2, 6.0),
+            )
+            _apply_metal_box_uv(bm_iron, top_strap, units_u=24.0, units_v=48.0)
 
     # =========================================================================
     # 6. OVERHANGING 4-SIDED PYRAMIDAL SHINGLED ROOF (Z = 376..446u, ±100u)
@@ -1166,12 +1185,14 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         p_start = c_pt + Vector((0.0, 0.0, 0.4))
         p_end = Vector((0.0, 0.0, z_roof_apex - 1.5))
         # Pull start slightly inward so total bounding box stays exact ±100.0u
+        # Pull top end back 4.5u from apex so opposite hip battens never cross/overlap inside cap
         h_dir = (p_end - p_start).normalized()
         p_start_in = p_start + h_dir * 3.8
+        p_end_in = p_end - h_dir * 4.5
         hf, horig, hax, hlen = _append_beam_between(
             bm_timber,
             p_start_in,
-            p_end,
+            p_end_in,
             width_a=5.2,
             width_b=3.2,
             up_hint=(0.0, 0.0, 1.0),
@@ -1185,8 +1206,11 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         for i in range(4):
             c_pt = roof_corners_top[i]
             # Diagonal corner hip rafter clearly visible underneath the eaves
+            # Pull top end back from apex so opposite hip rafters never cross/overlap
             hr_bot = Vector((c_pt.x * 0.96, c_pt.y * 0.96, z_eave_bot - 4.0))
-            hr_top = Vector((0.0, 0.0, z_roof_apex - 10.5))
+            hr_apex = Vector((0.0, 0.0, z_roof_apex - 10.5))
+            hr_dir = (hr_apex - hr_bot).normalized()
+            hr_top = hr_apex - hr_dir * 4.5
             hrf, hrorig, hrax, hrlen = _append_beam_between(
                 bm_timber,
                 hr_bot,
@@ -1202,7 +1226,7 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
 
         # Exposed common rafter tails boldly projecting below the eaves on all 4 sides (5 per side = 20 rafters)
         rafter_offsets = (-60.0, -30.0, 0.0, 30.0, 60.0)
-        for s_idx, (axis_is_x, sgn) in enumerate(parapet_sides):
+        for s_idx, (axis_is_x, sgn, _) in enumerate(parapet_sides):
             for r_off in rafter_offsets:
                 # Slope matches roof pyramid: dz/dr = 0.688; positioned so rafter tails show crisply under eave line
                 r_out = 97.5
@@ -1243,11 +1267,11 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         cap_faces = _append_tapered_post(bm_iron, cap_rings, chamfer=0.25)
         _apply_metal_box_uv(bm_iron, cap_faces, units_u=24.0, units_v=48.0)
     else:
-        # LOD1: ensure exact Z = 446.0 peak with minimal apex cap
+        # LOD1: ensure exact Z = 446.0 peak with minimal apex cap covering pulled-back hip battens
         cap_faces = _append_box(
             bm_roof,
-            center=(0.0, 0.0, z_roof_apex - 1.0),
-            size=(4.0, 4.0, 2.0),
+            center=(0.0, 0.0, z_roof_apex - 1.5),
+            size=(7.5, 7.5, 3.0),
         )
         _apply_roof_slope_uv(
             bm_roof,
@@ -1271,7 +1295,7 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         bm_iron.free()
 
     # =========================================================================
-    # 8. CONVEX COLLISION HULLS (LOD0 ONLY — 14 NON-OVERLAPPING CONVEX PIECES)
+    # 8. CONVEX COLLISION HULLS (LOD0 ONLY — 16 NON-OVERLAPPING CONVEX PIECES)
     # =========================================================================
     if not lod1:
         # 8a. 4 `col_wood_leg_*` convex hulls (8 verts each: tapered prism Z=-20..376)
@@ -1298,19 +1322,52 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
             ]
             prop_lib.add_col_hull(label, pts, surface="wood")
 
-        # 8b. 4 `col_wood_deck_*` boxes framing exact open ladder hatch (x=-32..+32, y=-64..-8)
-        deck_col_specs = [
-            ("deck_front", (0.0, -76.0, 250.0), (176.0, 24.0, 12.0)),   # x=-88..+88, y=-88..-64
-            ("deck_back", (0.0, 40.0, 250.0), (176.0, 96.0, 12.0)),     # x=-88..+88, y=-8..+88
-            ("deck_left", (-60.0, -36.0, 250.0), (56.0, 56.0, 12.0)),   # x=-88..-32, y=-64..-8
-            ("deck_right", (60.0, -36.0, 250.0), (56.0, 56.0, 12.0)),   # x=+32..+88, y=-64..-8
+        # 8b. 4 `col_wood_brace_*` tapered wall hulls across the lower X-bracing bays (Z=-20..244)
+        # Prevents players from walking straight through the solid diagonal timber bracing.
+        brace_wall_specs = [
+            ("brace_front", True, -1.0),
+            ("brace_back", True, 1.0),
+            ("brace_left", False, -1.0),
+            ("brace_right", False, 1.0),
         ]
-        for label, c, s in deck_col_specs:
-            prop_lib.add_col_box(label, center=c, size=s, surface="wood")
+        for label, axis_is_x, sgn in brace_wall_specs:
+            cb = abs(_leg_center_at_z(1.0, 1.0, z_sink).y)
+            ct = abs(_leg_center_at_z(1.0, 1.0, z_deck_bot).y)
+            half_t = 4.5
+            span_b = cb - 7.5
+            span_t = ct - 7.5
+            if axis_is_x:
+                yb0, yb1 = sgn * cb - half_t, sgn * cb + half_t
+                yt0, yt1 = sgn * ct - half_t, sgn * ct + half_t
+                pts = [
+                    (-span_b, yb0, z_sink), (span_b, yb0, z_sink),
+                    (span_b, yb1, z_sink), (-span_b, yb1, z_sink),
+                    (-span_t, yt0, z_deck_bot), (span_t, yt0, z_deck_bot),
+                    (span_t, yt1, z_deck_bot), (-span_t, yt1, z_deck_bot),
+                ]
+            else:
+                xb0, xb1 = sgn * cb - half_t, sgn * cb + half_t
+                xt0, xt1 = sgn * ct - half_t, sgn * ct + half_t
+                pts = [
+                    (xb0, -span_b, z_sink), (xb1, -span_b, z_sink),
+                    (xb1, span_b, z_sink), (xb0, span_b, z_sink),
+                    (xt0, -span_t, z_deck_bot), (xt1, -span_t, z_deck_bot),
+                    (xt1, span_t, z_deck_bot), (xt0, span_t, z_deck_bot),
+                ]
+            prop_lib.add_col_hull(label, pts, surface="wood")
 
-        # 8c. 4 `col_wood_parapet_*` boxes (Z=256..300u, spanning cleanly between corner posts)
+        # 8c. 1 solid `col_wood_deck` box (x=-88..+88, y=-88..+88, Z=244..256u)
+        prop_lib.add_col_box(
+            "deck",
+            center=(0.0, 0.0, 250.0),
+            size=(176.0, 176.0, 12.0),
+            surface="wood",
+        )
+
+        # 8d. 5 `col_wood_parapet_*` boxes (Z=256..300u, with 60u-wide -Y ladder doorway at x=-30..+30)
         parapet_col_specs = [
-            ("parapet_front", (0.0, -77.5, 278.0), (130.0, 7.0, 44.0)),
+            ("parapet_front_l", (-47.5, -77.5, 278.0), (35.0, 7.0, 44.0)),
+            ("parapet_front_r", (47.5, -77.5, 278.0), (35.0, 7.0, 44.0)),
             ("parapet_back", (0.0, 77.5, 278.0), (130.0, 7.0, 44.0)),
             ("parapet_left", (-77.5, 0.0, 278.0), (7.0, 130.0, 44.0)),
             ("parapet_right", (77.5, 0.0, 278.0), (7.0, 130.0, 44.0)),
@@ -1318,15 +1375,15 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         for label, c, s in parapet_col_specs:
             prop_lib.add_col_box(label, center=c, size=s, surface="wood")
 
-        # 8d. 1 climbable `col_ladder_climb` box (exact x=-24..+24, y=-66..-58, Z=0..304u)
+        # 8e. 1 climbable exterior `col_ladder_climb` box (x=-24..+24, y=-94..-88, Z=-20..256u)
         prop_lib.add_col_box(
             "climb",
-            center=(0.0, -62.0, 152.0),
-            size=(48.0, 8.0, 304.0),
+            center=(0.0, -91.0, 118.0),
+            size=(48.0, 6.0, 276.0),
             surface="ladder",
         )
 
-        # 8e. 1 `col_roof_pyramid` convex hull (9 unique verts <= 16)
+        # 8f. 1 `col_roof_pyramid` convex hull (9 unique verts <= 16)
         roof_hull_pts = [
             (-100.0, -100.0, z_eave_bot),
             (100.0, -100.0, z_eave_bot),

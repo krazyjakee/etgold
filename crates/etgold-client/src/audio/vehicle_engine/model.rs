@@ -15,9 +15,9 @@ pub const SOUND_TANK_IDLE: &str = "sound/vehicles/tank/tank_idle.wav";
 pub const SOUND_TANK_MOVE: &str = "sound/vehicles/tank/tank_move.wav";
 pub const SOUND_TANK_REVUP: &str = "sound/vehicles/tank/tank_revup.wav";
 pub const SOUND_TANK_REVDOWN: &str = "sound/vehicles/tank/tank_revdown.wav";
-pub const SOUND_TANK_TURRET_START: &str = "sound/vehicles/tank/tank_turret_start.wav";
-pub const SOUND_TANK_TURRET_SPIN: &str = "sound/vehicles/tank/tank_turret_spin.wav";
-pub const SOUND_TANK_TURRET_STOP: &str = "sound/vehicles/tank/tank_turret_stop.wav";
+pub const SOUND_TANK_TURRET_START: &str = "sound/vehicles/tank/turret_end.wav";
+pub const SOUND_TANK_TURRET_SPIN: &str = "sound/vehicles/tank/turret_spin.wav";
+pub const SOUND_TANK_TURRET_STOP: &str = "sound/vehicles/tank/turret_end.wav";
 
 pub const SOUND_TRUCK_IDLE: &str = "sound/vehicles/truck/truck_idle.wav";
 pub const SOUND_TRUCK_MOVE: &str = "sound/vehicles/truck/truck_move.wav";
@@ -133,10 +133,10 @@ pub const TANK_ENGINE_TUNING: EngineTuning = EngineTuning {
     idle_speed_max: 1.16,
     move_speed_min: 0.78,
     move_speed_max: 1.28,
-    cutoff_idle_hz: 1_950.0,
-    cutoff_load_hz: 13_500.0,
-    cabin_cutoff_hz: 3_100.0,
-    base_gain: 0.88,
+    cutoff_idle_hz: 4_500.0,
+    cutoff_load_hz: 16_000.0,
+    cabin_cutoff_hz: 4_800.0,
+    base_gain: 0.96,
     has_gears: false,
 };
 
@@ -154,10 +154,10 @@ pub const TRUCK_ENGINE_TUNING: EngineTuning = EngineTuning {
     idle_speed_max: 1.18,
     move_speed_min: 0.76,
     move_speed_max: 1.34,
-    cutoff_idle_hz: 2_100.0,
-    cutoff_load_hz: 15_500.0,
-    cabin_cutoff_hz: 4_800.0,
-    base_gain: 0.82,
+    cutoff_idle_hz: 4_200.0,
+    cutoff_load_hz: 16_500.0,
+    cabin_cutoff_hz: 5_400.0,
+    base_gain: 0.90,
     has_gears: true,
 };
 
@@ -447,8 +447,6 @@ pub struct EngineAudioModel {
     script_rev_nudge: f32,
     /// Previous frame's effective running state for transition cue edge detection.
     was_running: bool,
-    /// Previous frame's rolling state for launch / decel cue detection.
-    was_moving: bool,
 }
 
 impl EngineAudioModel {
@@ -482,7 +480,6 @@ impl EngineAudioModel {
             rev_cooldown_secs: 0.0,
             script_rev_nudge: 0.0,
             was_running: false,
-            was_moving: false,
         }
     }
 
@@ -740,15 +737,15 @@ impl EngineAudioModel {
             1.0
         };
         let perspective_gain = if input.enclosed_first_person {
-            0.78
+            0.92
         } else {
             1.0
         };
         let master = self.envelope * tuning.base_gain * vol_scale * perspective_gain * lope_gain;
 
-        let idle_gain = (master * idle_weight * 0.72).clamp(0.0, 1.0);
+        let idle_gain = (master * idle_weight * 0.88).clamp(0.0, 1.0);
         let move_gain = (master * move_weight).clamp(0.0, 1.0);
-        let single_gain = (master * (0.68 + 0.32 * self.drive_mix.max(self.load))).clamp(0.0, 1.0);
+        let single_gain = (master * (0.76 + 0.24 * self.drive_mix.max(self.load))).clamp(0.0, 1.0);
 
         // Log-frequency lowpass sweep with RPM/load, capped warmer inside enclosed 1P cabins.
         let brightness = (self.rpm * 0.55 + self.load * 0.45).clamp(0.0, 1.0);
@@ -765,14 +762,14 @@ impl EngineAudioModel {
         };
 
         // Synthesized transition cues for Native vehicles only (classic scripts play their own).
-        let now_moving = speed_clamped > 0.14 || pivot_norm > 0.25;
+        // `tank_revup.wav` / `truck_revup.wav` are engine startup cues — only fire on genuine
+        // cold start from off, never repeatedly on stop-and-go driving while already running.
         let mut trigger_revup = false;
         let mut trigger_revdown = false;
         if !self.is_classic && !input.destroyed && self.rev_cooldown_secs <= 0.0 {
             let cold_start = engine_powered && !self.was_running && prev_envelope < 0.08;
-            let hard_launch = engine_powered && now_moving && !self.was_moving && accel_norm > 0.22;
             let shutting_down = !engine_powered && self.was_running && prev_envelope > 0.45;
-            if cold_start || hard_launch {
+            if cold_start {
                 trigger_revup = true;
                 self.rev_cooldown_secs = REV_CUE_COOLDOWN_SECS;
             } else if shutting_down {
@@ -781,7 +778,6 @@ impl EngineAudioModel {
             }
         }
         self.was_running = engine_powered;
-        self.was_moving = now_moving;
 
         let is_silent = !engine_powered && self.envelope <= 0.001;
 

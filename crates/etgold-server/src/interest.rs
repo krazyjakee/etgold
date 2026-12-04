@@ -168,6 +168,9 @@ pub struct TrackedEntity {
     pub maxs: Vec3,
     /// Estimated delta-encoded byte size on the wire (defaults to ~32 bytes).
     pub estimated_wire_bytes: usize,
+    /// When `Some(client_num)`, replicate this entity only to `client_num` (`SVF_SINGLECLIENT`,
+    /// e.g. HQ voice-over events `EV_ARTYMESSAGE` / `EV_AIRSTRIKEMESSAGE`).
+    pub single_client: Option<i32>,
 }
 
 impl TrackedEntity {
@@ -189,7 +192,15 @@ impl TrackedEntity {
             mins,
             maxs,
             estimated_wire_bytes: DEFAULT_ENTITY_WIRE_BYTES,
+            single_client: None,
         }
+    }
+
+    /// Restrict replication of this entity to `client_num` (`SVF_SINGLECLIENT`).
+    #[must_use]
+    pub const fn with_single_client(mut self, client_num: i32) -> Self {
+        self.single_client = Some(client_num);
+        self
     }
 
     /// Mark this entity as a drivable vehicle with the list of currently exposed occupant client
@@ -1666,6 +1677,12 @@ fn evaluate_relevancy_and_priority(
         if entity.state.number == observer.client_num {
             continue;
         }
+        if entity
+            .single_client
+            .is_some_and(|only| only != observer.client_num)
+        {
+            continue;
+        }
         let origin = entity.world_origin();
         if !origin.is_finite() {
             continue;
@@ -2989,6 +3006,7 @@ mod tests {
             estimated_wire_bytes: wire_bytes,
             is_vehicle: false,
             vehicle_exposed_occupants: Vec::new(),
+            single_client: None,
         }
     }
 

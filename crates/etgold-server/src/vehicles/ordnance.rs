@@ -29,6 +29,8 @@ use crate::interest::EntityTeam;
 pub(super) const ET_ITEM: i32 = 2;
 /// `ET_MISSILE`.
 pub(super) const ET_MISSILE: i32 = 3;
+/// ET:Legacy `ET_AIRSTRIKE_PLANE` (bomber flying over an airstrike run).
+pub(super) const ET_AIRSTRIKE_PLANE: i32 = 61;
 /// ET:Legacy `ET_EVENTS` (temp entities are `ET_EVENTS + event`).
 pub(super) const ET_EVENTS: i32 = 62;
 
@@ -36,12 +38,25 @@ pub(super) const ET_EVENTS: i32 = 62;
 pub(super) const EV_ITEM_PICKUP: i32 = 28;
 /// `EV_GRENADE_BOUNCE` (`eventParm` = footstep surface).
 pub(super) const EV_GRENADE_BOUNCE: i32 = 49;
+/// `EV_GENERAL_SOUND` (`eventParm` = ET:Legacy cached game-sound index).
+pub(super) const EV_GENERAL_SOUND: i32 = 50;
 /// `EV_MISSILE_MISS` (`eventParm` = `DirToByte` normal).
 pub(super) const EV_MISSILE_MISS: i32 = 59;
 /// `EV_OBITUARY` (`otherEntityNum` victim, `otherEntityNum2` attacker, `eventParm` MOD).
 pub(super) const EV_OBITUARY: i32 = 68;
+/// `EV_MISSILE_MISS_SMALL` (light impact burst, e.g. artillery spotter flare).
+pub(super) const EV_MISSILE_MISS_SMALL: i32 = 87;
+/// `EV_ARTYMESSAGE` (`density`: 0 denied, 1 abort, 2 firing; `SVF_SINGLECLIENT`).
+pub(super) const EV_ARTYMESSAGE: i32 = 125;
+/// `EV_AIRSTRIKEMESSAGE` (`density`: 0 denied, 1 abort, 2 firing; `SVF_SINGLECLIENT`).
+pub(super) const EV_AIRSTRIKEMESSAGE: i32 = 126;
+/// `EV_MISSILE_FALLING` (incoming artillery / mortar shell whistle).
+pub(super) const EV_MISSILE_FALLING: i32 = 131;
 /// `EV_PLAYER_REVIVE` (`clientNum` = reviver).
 pub(super) const EV_PLAYER_REVIVE: i32 = 133;
+
+/// ET:Legacy `GAMESOUND_WPN_AIRSTRIKE_PLANE` (`sound/weapons/airstrike/airstrike_plane.wav`).
+pub(super) const GAMESOUND_WPN_AIRSTRIKE_PLANE: i32 = 4;
 
 /// `ITEM_HEALTH` (`item_health`, the medic pack) in the ET:Legacy `bg_itemlist`.
 pub(super) const ITEM_HEALTH: i32 = 2;
@@ -155,13 +170,25 @@ const WORLD_FLOOR_Z: f32 = -65_536.0;
 /// buckets entities by `pos.trBase`) follows long mortar / rocket flights.
 const REBASE_INTERVAL_MS: i32 = 500;
 
-/// Bounce speed below which a body on a walkable-ish plane comes to rest (`G_BounceMissile`).
-const STOP_SPEED: f32 = 40.0;
+/// Reflected normal speed below which a body on a walkable plane stops bouncing vertically and
+/// rolls / settles instead of micro-hopping.
+const MIN_BOUNCE_NORMAL_SPEED: f32 = 45.0;
+
+/// Surface restitution, tangential friction, and settling threshold for a bouncing body.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct BounceProfile {
+    /// Normal velocity fraction preserved on impact (`0..1`).
+    pub restitution: f32,
+    /// Tangential velocity fraction preserved on impact (`0..1`).
+    pub friction: f32,
+    /// Tangential speed below which a body with zero vertical bounce comes cleanly to rest.
+    pub stop_speed: f32,
+}
 
 /// How a piece of ordnance moves, arms and detonates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OrdnanceKind {
-    /// Hand grenade: thrown, bounces (`EF_BOUNCE_HALF`), explodes on its (cooked) fuse.
+    /// Hand grenade: thrown, bounces naturally, explodes on its (cooked) fuse.
     Grenade,
     /// GPG40 / M7 rifle grenade: launched on an arc, explodes on contact.
     RifleGrenade,
@@ -181,30 +208,57 @@ pub(super) enum OrdnanceKind {
     SmokeBomb,
     /// Artillery spotter smoke at a fire-mission target (harmless, stationary).
     Spotter,
+    /// Incoming falling artillery spotter round (`WP_ARTY`, spawns [`Self::Spotter`] on impact).
+    SpotterShell,
+    /// Incoming falling artillery barrage shell (`WP_ARTY`, explodes on impact).
+    ArtilleryShell,
+    /// Tank main cannon high-velocity ballistic shell (`TR_GRAVITY`, explodes on impact).
+    TankShell,
 }
 
+/// Muzzle speed (Quake units/sec) of a Native Tank main cannon projectile (`~100 m/s`).
+pub(super) const TANK_SHELL_SPEED: f32 = 3_200.0;
+
 impl OrdnanceKind {
-    /// Bounce factor for bouncing bodies, `None` for impact-fused projectiles.
-    pub(super) const fn bounce(self) -> Option<f32> {
+    /// Bounce / settling profile for bouncing bodies, `None` for impact-fused projectiles.
+    pub(super) const fn bounce(self) -> Option<BounceProfile> {
         match self {
-            // `EF_BOUNCE_HALF`.
-            Self::Grenade => Some(0.65),
-            // `EF_BOUNCE | EF_BOUNCE_HALF`: charges and canisters barely roll.
+            // Natural diminishing grenade bounces, then brief roll to rest.
+            Self::Grenade => Some(BounceProfile {
+                restitution: 0.45,
+                friction: 0.65,
+                stop_speed: 48.0,
+            }),
+            // Heavy charges and smoke canisters: one low thud and settle right where thrown.
             Self::Dynamite
             | Self::Satchel
             | Self::Landmine
             | Self::SmokeMarker
-            | Self::SmokeBomb => Some(0.35),
-            Self::RifleGrenade | Self::Rocket | Self::MortarShell | Self::Spotter => None,
+            | Self::SmokeBomb => Some(BounceProfile {
+                restitution: 0.22,
+                friction: 0.38,
+                stop_speed: 55.0,
+            }),
+            Self::RifleGrenade
+            | Self::Rocket
+            | Self::MortarShell
+            | Self::Spotter
+            | Self::SpotterShell
+            | Self::ArtilleryShell
+            | Self::TankShell => None,
         }
     }
 
     /// Collision box of the body.
     pub(super) const fn bounds(self) -> (Vec3, Vec3) {
         match self {
-            Self::Rocket | Self::RifleGrenade | Self::MortarShell | Self::Spotter => {
-                (Vec3::ZERO, Vec3::ZERO)
-            }
+            Self::Rocket
+            | Self::RifleGrenade
+            | Self::MortarShell
+            | Self::Spotter
+            | Self::SpotterShell
+            | Self::ArtilleryShell
+            | Self::TankShell => (Vec3::ZERO, Vec3::ZERO),
             _ => (GRENADE_MINS, GRENADE_MAXS),
         }
     }
@@ -279,7 +333,12 @@ pub(super) const AIRSTRIKE_BOMB: OrdnanceSpec = spec(
 
 /// One artillery shell (`artillerySpotterThink` shells): 400 splash over 400 units.
 pub(super) const ARTILLERY_SHELL: OrdnanceSpec =
-    spec(OrdnanceKind::Spotter, WP_ARTY, 400, 400.0, MOD_ARTY);
+    spec(OrdnanceKind::ArtilleryShell, WP_ARTY, 400, 400.0, MOD_ARTY);
+
+/// Incoming artillery spotter round (`artillerySpotterThink` first flare): non-lethal, spawns the
+/// stationary team-colored spotter smoke marker on impact.
+pub(super) const ARTILLERY_SPOTTER_SHELL: OrdnanceSpec =
+    spec(OrdnanceKind::SpotterShell, WP_ARTY, 0, 0.0, MOD_ARTY);
 
 /// Armoured hulls (the tank) take this share of infantry explosive splash; soft-skinned trucks
 /// take it in full.
@@ -489,10 +548,12 @@ pub(super) fn launch(
                 path: Path::gravity(start, delta, t0),
             }
         }
-        OrdnanceKind::Spotter => Launch {
-            start: eye,
-            path: Path::stationary(eye, now),
-        },
+        OrdnanceKind::Spotter | OrdnanceKind::SpotterShell | OrdnanceKind::ArtilleryShell => {
+            Launch {
+                start: eye,
+                path: Path::stationary(eye, now),
+            }
+        }
         _ => {
             // Underhand / overhand toss (`weapon_grenadelauncher_fire`).
             let pitch_deg = normalize180(view_angles.x);
@@ -540,6 +601,8 @@ pub(super) struct LiveOrdnance {
     pub owner: i32,
     /// Owner's team at launch.
     pub team: EntityTeam,
+    /// Optional linked entity ignored during flight traces (e.g., the firing tank hull).
+    pub pass_entity: i32,
     /// Networked motion.
     pub path: Path,
     /// Simulated position at [`Self::last_step_ms`].
@@ -566,6 +629,8 @@ pub(super) struct LiveOrdnance {
     pub thrower_origin: Vec3,
     /// Smoke bomb: when it started smoking.
     pub smoke_since_ms: Option<i32>,
+    /// Spotter shell: expiration timestamp for the stationary smoke marker spawned on impact.
+    pub spotter_expire_at_ms: i32,
     /// Last time a bounce event was raised (throttles `EV_GRENADE_BOUNCE`).
     pub last_bounce_event_ms: i32,
     /// Entity event ring (`events[]` / `eventParms[]` / 8-bit `eventSequence`).
@@ -591,6 +656,7 @@ impl LiveOrdnance {
             spec,
             owner,
             team,
+            pass_entity: ENTITYNUM_NONE,
             path: launch.path,
             origin: launch.start,
             last_step_ms: now,
@@ -604,6 +670,7 @@ impl LiveOrdnance {
             strike_called: false,
             thrower_origin: launch.start,
             smoke_since_ms: None,
+            spotter_expire_at_ms: 0,
             last_bounce_event_ms: i32::MIN / 2,
             event_sequence: 0,
             events: [0; 4],
@@ -652,12 +719,14 @@ impl LiveOrdnance {
         };
         es.pos = self.path.to_wire();
         es.origin = self.origin;
-        if self.spec.kind == OrdnanceKind::Rocket {
-            // `fire_rocket`: the model faces along its flight.
-            let d = self.path.delta;
-            let yaw = d.y.atan2(d.x).to_degrees();
-            let pitch = -d.z.atan2(d.x.hypot(d.y)).to_degrees();
-            es.apos.tr_base = Vec3::new(pitch, yaw, 0.0);
+        if matches!(self.spec.kind, OrdnanceKind::Rocket | OrdnanceKind::TankShell) {
+            // `fire_rocket`: the model faces along its current flight velocity.
+            let d = self.path.velocity(now);
+            if d.length_squared() > 1e-4 {
+                let yaw = d.y.atan2(d.x).to_degrees();
+                let pitch = -d.z.atan2(d.x.hypot(d.y)).to_degrees();
+                es.apos.tr_base = Vec3::new(pitch, yaw, 0.0);
+            }
         }
         es.time = self.spawned_ms;
         match self.spec.kind {
@@ -758,6 +827,51 @@ pub(super) struct TempEvent {
     pub state: EntityState,
     /// Freed after this time.
     pub expire_at_ms: i32,
+    /// Optional `SVF_SINGLECLIENT` recipient (`EV_AIRSTRIKEMESSAGE` / `EV_ARTYMESSAGE`).
+    pub single_client: Option<i32>,
+}
+
+/// An active airstrike bomber (`ET_AIRSTRIKE_PLANE`, `TR_LINEAR` bombing run).
+#[derive(Debug, Clone)]
+pub(super) struct AirstrikePlane {
+    /// Networked slot.
+    pub entity_num: i32,
+    /// Calling field ops.
+    pub owner: i32,
+    /// Team (`Axis` Ju-88 / `Allies` B-25).
+    pub team: EntityTeam,
+    /// Constant-velocity flight trajectory.
+    pub path: Path,
+    /// Heading yaw in degrees.
+    pub yaw_deg: f32,
+    /// First time the plane is replicated (pre-roll before the first bomb).
+    pub spawn_ms: i32,
+    /// Time the first bomb drops (`es.time` transitions from `-1` pre-roll to `>= 0`).
+    pub first_bomb_ms: i32,
+    /// Freed after this time (client fly-out continues the climb away).
+    pub expire_at_ms: i32,
+}
+
+impl AirstrikePlane {
+    /// Networked `ET_AIRSTRIKE_PLANE` state at `now`.
+    pub(super) fn entity_state(&self, team_wire: i32, now: i32) -> EntityState {
+        let mut es = EntityState {
+            number: self.entity_num,
+            e_type: ET_AIRSTRIKE_PLANE,
+            client_num: self.owner,
+            team_num: team_wire,
+            time: if now < self.first_bomb_ms {
+                -1
+            } else {
+                now.saturating_sub(self.first_bomb_ms)
+            },
+            ..Default::default()
+        };
+        es.pos = self.path.to_wire();
+        es.origin = self.path.position(now);
+        es.apos.tr_base = Vec3::new(0.0, self.yaw_deg, 0.0);
+        es
+    }
 }
 
 /// `G_TempEntity` state for `event` at `origin` in slot `number`.
@@ -773,12 +887,26 @@ pub(super) fn temp_event_state(number: i32, origin: Vec3, event: i32, parm: i32)
     es
 }
 
-/// A queued airstrike bomb / artillery shell impact.
+/// What happens when a [`PendingStrike`] becomes due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StrikeKind {
+    /// Airstrike bomb detonating beneath the passing bomber at `at_ms`.
+    AirstrikeBomb,
+    /// Artillery spotter round launching from the sky at `at_ms` (spawns smoke marker on impact).
+    ArtillerySpotter {
+        /// Expiration timestamp for the ground spotter smoke marker.
+        spotter_expire_at_ms: i32,
+    },
+    /// Artillery barrage shell launching from the sky at `at_ms` (`WP_ARTY` falling missile).
+    ArtilleryShell,
+}
+
+/// A queued airstrike bomb detonation or artillery shell launch.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct PendingStrike {
-    /// Impact time.
+    /// Trigger time (detonation time for airstrike bombs; sky-launch time for artillery shells).
     pub at_ms: i32,
-    /// Impact point.
+    /// Ground target / impact point.
     pub origin: Vec3,
     /// Field ops who called it.
     pub owner: i32,
@@ -786,6 +914,8 @@ pub(super) struct PendingStrike {
     pub team: EntityTeam,
     /// Blast parameters.
     pub spec: OrdnanceSpec,
+    /// How this pending strike executes.
+    pub kind: StrikeKind,
 }
 
 /// A player hit volume for impact-fused projectiles.
@@ -802,29 +932,39 @@ pub(super) struct PlayerBody {
 /// Result of advancing a body for one frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Motion {
-    /// Still flying (or resting).
+    /// Still flying (or rolling / resting smoothly).
     Moving,
-    /// Bounced off a surface (`surface_flags` for the bounce sound).
+    /// Bounced off a surface (`surface_flags` and normal `impact_speed` for bounce sound gating).
     Bounced {
         /// `surfaceFlags` of the bounce surface.
         surface_flags: u32,
+        /// Normal impact speed into the surface (Quake units/sec).
+        impact_speed: f32,
     },
-    /// Came to rest.
-    Stopped,
+    /// Came to rest (carrying the landing impact speed in case it stopped on a hard drop).
+    Stopped {
+        /// `surfaceFlags` of the resting surface.
+        surface_flags: u32,
+        /// Normal impact speed into the surface (`0.0` when already settled).
+        impact_speed: f32,
+    },
     /// An impact-fused projectile hit something.
     Impact {
         /// Impact point.
         pos: Vec3,
         /// Surface normal at the impact.
         normal: Vec3,
+        /// Directly struck entity (`ENTITYNUM_WORLD` for world geometry).
+        hit_entity: i32,
     },
     /// Left the world or hit the sky: removed without exploding.
     Lost,
 }
 
 /// `G_RunMissile` / `G_RunItem` for one body from `*last_ms` to `now`: sweep from `*origin` to
-/// the trajectory's position at `now`, then bounce (`bounce = Some(factor)`, coming to rest on
-/// floors) or report an impact (`bounce = None`, also against `bodies` except `ignore_client`).
+/// the trajectory's position at `now`, then bounce (`bounce = Some(profile)`, coming cleanly to
+/// rest on floors without energy-injecting micro-hops) or report an impact (`bounce = None`, also
+/// against `bodies` except `ignore_client`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn step_body(
     path: &mut Path,
@@ -832,10 +972,11 @@ pub(super) fn step_body(
     last_ms: &mut i32,
     now: i32,
     (mins, maxs): (Vec3, Vec3),
-    bounce: Option<f32>,
+    bounce: Option<BounceProfile>,
     world: &dyn CollisionWorld,
     bodies: &[PlayerBody],
     ignore_client: i32,
+    pass_entity: i32,
 ) -> Motion {
     let prev_ms = *last_ms;
     *last_ms = now;
@@ -851,7 +992,7 @@ pub(super) fn step_body(
         target,
         mins,
         maxs,
-        ENTITYNUM_NONE,
+        pass_entity,
         MASK_MISSILESHOT,
         false,
     );
@@ -869,22 +1010,26 @@ pub(super) fn step_body(
         } else {
             seg_len * tr.fraction
         };
-        let mut best: Option<f32> = None;
+        let mut best: Option<(f32, i32)> = None;
         for body in bodies {
             if body.client == ignore_client {
                 continue;
             }
             if let Some(t) =
                 super::ray_aabb_distance(*origin, dir, body.mins - maxs, body.maxs - mins, max_t)
-                && best.is_none_or(|b| t < b)
+                && best.is_none_or(|(b, _)| t < b)
             {
-                best = Some(t);
+                best = Some((t, body.client));
             }
         }
-        if let Some(t) = best {
+        if let Some((t, client)) = best {
             let pos = *origin + dir * t;
             *origin = pos;
-            return Motion::Impact { pos, normal: -dir };
+            return Motion::Impact {
+                pos,
+                normal: -dir,
+                hit_entity: client,
+            };
         }
     }
 
@@ -893,10 +1038,14 @@ pub(super) fn step_body(
             return Motion::Impact {
                 pos: *origin,
                 normal: -dir,
+                hit_entity: tr.entity_num,
             };
         }
         *path = Path::stationary(*origin, now);
-        return Motion::Stopped;
+        return Motion::Stopped {
+            surface_flags: tr.surface_flags,
+            impact_speed: 0.0,
+        };
     }
     if tr.fraction >= 1.0 {
         *origin = target;
@@ -914,34 +1063,66 @@ pub(super) fn step_body(
     if tr.surface_flags & SURF_NOIMPACT != 0 {
         return Motion::Lost;
     }
-    let Some(factor) = bounce else {
+    let Some(profile) = bounce else {
         *origin = tr.end_pos;
         return Motion::Impact {
             pos: tr.end_pos,
             normal: tr.plane_normal,
+            hit_entity: tr.entity_num,
         };
     };
 
-    // `G_BounceMissile`: reflect the velocity at the hit time and lose energy.
+    // Decompose velocity at hit time into normal and tangential components so restitution and
+    // surface friction damp independently, and never teleport `+n` off the surface (which would
+    // inject gravity energy on every tick and cause endless micro-bouncing).
     let hit_ms = prev_ms + ((now - prev_ms) as f32 * tr.fraction) as i32;
-    let n = tr.plane_normal;
+    let n = if tr.plane_normal.is_finite() && tr.plane_normal.length_squared() > 1e-6 {
+        tr.plane_normal.normalize()
+    } else {
+        Vec3::Z
+    };
     let vel = path.velocity(hit_ms);
-    let reflected = (vel - n * (2.0 * vel.dot(n))) * factor;
+    let vn = vel.dot(n);
+    let impact_speed = (-vn).max(0.0);
+    let vt = vel - n * vn;
+    let mut out_n = impact_speed * profile.restitution;
+    let mut out_t = vt * profile.friction;
+
+    if n.z > 0.2 && out_n < MIN_BOUNCE_NORMAL_SPEED {
+        out_n = 0.0;
+        out_t *= 0.6;
+        let rest_threshold = if n.z > 0.5 {
+            profile.stop_speed * 1.4
+        } else {
+            profile.stop_speed
+        };
+        if out_t.length_squared() < rest_threshold * rest_threshold {
+            *origin = tr.end_pos;
+            *path = Path::stationary(tr.end_pos, now);
+            return Motion::Stopped {
+                surface_flags: tr.surface_flags,
+                impact_speed,
+            };
+        }
+    }
+
+    let reflected = out_t + n * out_n;
     if !reflected.is_finite() {
         return Motion::Lost;
     }
-    if n.z > 0.2 && reflected.length_squared() < STOP_SPEED * STOP_SPEED {
-        *origin = tr.end_pos;
-        *path = Path::stationary(tr.end_pos, now);
-        return Motion::Stopped;
-    }
-    let base = tr.end_pos + n;
+    let base = tr.end_pos;
     *origin = base;
     let mut delta = reflected;
     snap_vector(&mut delta);
     *path = Path::gravity(base, delta, now);
-    Motion::Bounced {
-        surface_flags: tr.surface_flags,
+    if out_n <= 0.0 {
+        // Rolling / sliding along the ground without bouncing: stay silent.
+        Motion::Moving
+    } else {
+        Motion::Bounced {
+            surface_flags: tr.surface_flags,
+            impact_speed,
+        }
     }
 }
 
@@ -979,6 +1160,34 @@ pub(super) fn open_sky_above(world: &dyn CollisionWorld, point: Vec3) -> bool {
         false,
     );
     !tr.start_solid && (tr.fraction >= 1.0 || tr.surface_flags & SURF_NOIMPACT != 0)
+}
+
+/// Safe sky altitude above `point` for falling artillery shells and bombing-run aircraft.
+/// Returns `point.z + default_height` under open sky (such as `.egw` terrain worlds), or just
+/// underneath the sky brush when enclosed.
+pub(super) fn sky_altitude_above(
+    world: &dyn CollisionWorld,
+    point: Vec3,
+    default_height: f32,
+) -> f32 {
+    if !point.is_finite() {
+        return default_height;
+    }
+    let start = point + Vec3::new(0.0, 0.0, 8.0);
+    let tr = world.trace_world_and_entities(
+        start,
+        start + Vec3::new(0.0, 0.0, 4096.0),
+        Vec3::ZERO,
+        Vec3::ZERO,
+        ENTITYNUM_NONE,
+        MASK_SHOT,
+        false,
+    );
+    if tr.start_solid || tr.fraction >= 1.0 {
+        point.z + default_height
+    } else {
+        (tr.end_pos.z - 32.0).max(point.z + 256.0)
+    }
 }
 
 /// Where a bomb / shell dropped over `(x, y)` near height `z` lands, if anywhere.
@@ -1061,7 +1270,7 @@ impl EntityPool {
     }
 }
 
-/// All live ordnance, packs, temp events and queued strikes of the Native host.
+/// All live ordnance, packs, planes, temp events and queued strikes of the Native host.
 #[derive(Debug, Clone, Default)]
 pub(super) struct OrdnanceState {
     /// Slot allocator.
@@ -1070,7 +1279,9 @@ pub(super) struct OrdnanceState {
     pub live: Vec<LiveOrdnance>,
     /// Health / ammo packs.
     pub packs: Vec<DroppedPack>,
-    /// Explosion / obituary / revive event entities.
+    /// Active airstrike bombers (`ET_AIRSTRIKE_PLANE`).
+    pub planes: Vec<AirstrikePlane>,
+    /// Explosion / obituary / revive / fire-support event entities.
     pub temp_events: Vec<TempEvent>,
     /// Queued airstrike bombs and artillery shells.
     pub strikes: Vec<PendingStrike>,
@@ -1103,6 +1314,24 @@ impl OrdnanceState {
         self.temp_events.push(TempEvent {
             state,
             expire_at_ms: now.saturating_add(TEMP_EVENT_LIFETIME_MS),
+            single_client: None,
+        });
+        Some(number)
+    }
+
+    /// Spawn a `SVF_SINGLECLIENT` temp event delivered only to `recipient`.
+    pub(super) fn spawn_single_client_event(
+        &mut self,
+        mut state: EntityState,
+        recipient: i32,
+        now: i32,
+    ) -> Option<i32> {
+        let number = self.pool.alloc(now)?;
+        state.number = number;
+        self.temp_events.push(TempEvent {
+            state,
+            expire_at_ms: now.saturating_add(TEMP_EVENT_LIFETIME_MS),
+            single_client: Some(recipient),
         });
         Some(number)
     }
@@ -1123,6 +1352,13 @@ impl OrdnanceState {
             keep
         });
         self.packs.retain(|p| {
+            let keep = p.owner != client;
+            if !keep {
+                pool.free(p.entity_num, now);
+            }
+            keep
+        });
+        self.planes.retain(|p| {
             let keep = p.owner != client;
             if !keep {
                 pool.free(p.entity_num, now);
@@ -1185,7 +1421,10 @@ mod tests {
         for w in [0, 1, 3, 8, 11, 12, 19, 20, 21, 55, -4, 9999] {
             assert!(ordnance_spec(w).is_none(), "{w}");
         }
-        assert_eq!(OrdnanceKind::Grenade.bounce(), Some(0.65));
+        assert_eq!(
+            OrdnanceKind::Grenade.bounce().map(|b| b.restitution),
+            Some(0.45)
+        );
         assert!(OrdnanceKind::Rocket.bounce().is_none());
     }
 
