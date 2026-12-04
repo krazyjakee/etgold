@@ -45,8 +45,8 @@ use crate::config::{
 use crate::error::ServerError;
 use crate::fingerprint::{
     DEFAULT_MAX_FINGERPRINT_RECORDS, DEFAULT_RETENTION_DAYS, FingerprintAction, FingerprintMatcher,
-    FingerprintStore, HandshakeSignal, IdentityHints, NetworkSignal, PRIVACY_DISCLOSURE_NOTICE,
-    PlayerFingerprint, SECS_PER_DAY, SharedBanEntry,
+    FingerprintPersistWorker, FingerprintStore, HandshakeSignal, IdentityHints, NetworkSignal,
+    PRIVACY_DISCLOSURE_NOTICE, PlayerFingerprint, SECS_PER_DAY, SharedBanEntry,
 };
 use crate::game_abi::{
     BuiltinClassicGameHost, GameEngineBridge, GameHost, NativeGameHost, SVF_BROADCAST,
@@ -68,14 +68,18 @@ use crate::pure::{
 };
 use crate::quicdl::{QuicDlPlayer, ServerQuicDlPolicy};
 use crate::territory::{
-    MAX_NATIVE_FIRETEAMS_PER_TEAM, MatchOutcome, NATIVE_FIRETEAM_NAMES_ALLIES,
-    NATIVE_FIRETEAM_NAMES_AXIS, PlayerPresence, SpawnOptionKind, TerritoryConfig, TerritoryEngine,
-    TerritoryEvent, TerritoryMode, WinReason,
+    DEFAULT_TERRITORY_SMOOTH_CONFIGSTRING_INTERVAL_MS, MAX_NATIVE_FIRETEAMS_PER_TEAM, MatchOutcome,
+    NATIVE_FIRETEAM_NAMES_ALLIES, NATIVE_FIRETEAM_NAMES_AXIS, PlayerPresence, SpawnOptionKind,
+    TerritoryClientSync, TerritoryConfig, TerritoryEngine, TerritoryEvent, TerritoryMode,
+    TerritorySpawnChoice, WinReason,
 };
 use crate::timing::{CommandTimingVerdict, NATIVE_PMOVE_MSEC, NATIVE_SV_FPS};
 use crate::vehicles::{NativeVehicleGameHost, PC_ENGINEER, parse_vehicle_spawns};
 use crate::vote::CallVoteManager;
 use crate::world::ServerWorld;
+use crate::world_bounds::{
+    BoundsPlayerObservation, WorldBoundsEvent, WorldBoundsPolicy, WorldBoundsTracker,
+};
 
 /// Upper bound on UDP datagrams processed per [`DedicatedServer::poll_network`] call so a flood
 /// cannot starve simulation frames (scaled up dynamically with `max_clients`, #80).
@@ -108,6 +112,9 @@ const ASYNC_APPEND_CHANNEL_CAPACITY: usize = 4096;
 const DEFAULT_EVIDENCE_CLIP_WINDOW_MS: i32 = 30_000;
 /// Interval between periodic passive fingerprint evaluations per active client (#82).
 const FINGERPRINT_EVAL_INTERVAL: Duration = Duration::from_secs(30);
+/// Maximum number of active clients evaluated per tick by `periodic_fingerprint_maintenance` so
+/// bursts never stall the simulation loop (#133).
+const MAX_FINGERPRINT_EVALS_PER_TICK: usize = 2;
 /// Interval between periodic expired-record purges on [`FingerprintStore`] (#82).
 const FINGERPRINT_PURGE_INTERVAL: Duration = Duration::from_secs(300);
 /// Default fingerprint ban duration in days when omitted from `fp_ban` (#82).
@@ -136,36 +143,6 @@ const FORWARD_SPAWN_COMMAND_STEP_PCT: f32 = 25.0;
 const TERRITORY_HOST_EVENT_KEY: &str = "__etgold_territory_event";
 /// Internal bridge query prefix for syncing per-client territory spawn/supply state.
 const TERRITORY_CLIENT_SYNC_PREFIX: &str = "etgold_territory_client:";
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct TerritoryClientSync {
-    supplied: bool,
-    preferred_spawn: Option<(Vec3, f32, bool)>,
-}
-
-impl TerritoryClientSync {
-    fn encode(self) -> String {
-        match self.preferred_spawn {
-            Some((pos, yaw, is_rally)) => format!(
-                "{}|1|{}|{:.3}|{:.3}|{:.3}|{:.3}",
-                u8::from(self.supplied),
-                u8::from(is_rally),
-                pos.x,
-                pos.y,
-                pos.z,
-                yaw
-            ),
-            None => format!("{}|0|0|0|0|0|0", u8::from(self.supplied)),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TerritorySpawnChoice {
-    Region(usize),
-    ForwardSpawn(u32),
-    SquadRally,
-}
 
 /// Command dispatched to the background `FS_APPEND_SYNC` file-append worker thread (#80).
 enum AsyncAppendCmd {
@@ -686,6 +663,7 @@ struct ServerState {
     master_dirty: bool,
     fatal_game_error: Option<String>,
     territory_client_sync: HashMap<i32, TerritoryClientSync>,
+    territory_client_sync_dirty: Vec<i32>,
     pending_territory_host_events: Vec<String>,
     /// `etgold_quicdl` systeminfo value while QuicDL runs on the game port.
     quicdl_offer: Option<String>,
@@ -701,6 +679,26 @@ impl ServerState {
 
     fn invalidate_oob_cache(&mut self) {
         self.oob_cache.dirty = true;
+    }
+
+    fn set_territory_client_sync(&mut self, cid: i32, sync: TerritoryClientSync) {
+        if self.territory_client_sync.get(&cid) == Some(&sync) {
+            return;
+        }
+        self.territory_client_sync.insert(cid, sync);
+        if !self.territory_client_sync_dirty.contains(&cid) {
+            self.territory_client_sync_dirty.push(cid);
+        }
+    }
+
+    fn remove_territory_client_sync(&mut self, cid: i32) {
+        self.territory_client_sync.remove(&cid);
+        self.territory_client_sync_dirty.retain(|&id| id != cid);
+    }
+
+    fn clear_territory_client_syncs(&mut self) {
+        self.territory_client_sync.clear();
+        self.territory_client_sync_dirty.clear();
     }
 
     fn rebuild_flat_baselines(&mut self) {
@@ -1902,6 +1900,23 @@ impl GameEngineBridge for ServerState {
         }
     }
 
+    fn territory_client_sync(&self, client_num: i32) -> Option<TerritoryClientSync> {
+        self.territory_client_sync.get(&client_num).copied()
+    }
+
+    fn take_dirty_territory_client_syncs(
+        &mut self,
+        out: &mut Vec<(i32, TerritoryClientSync)>,
+    ) -> bool {
+        out.clear();
+        for cid in self.territory_client_sync_dirty.drain(..) {
+            if let Some(&sync) = self.territory_client_sync.get(&cid) {
+                out.push((cid, sync));
+            }
+        }
+        true
+    }
+
     fn collision_world(&self) -> &dyn CollisionWorld {
         self.world.collision()
     }
@@ -1927,12 +1942,16 @@ pub struct DedicatedServer {
     territory_selected_spawns: HashMap<usize, TerritorySpawnChoice>,
     territory_intermission: bool,
     territory_players_scratch: Vec<PlayerPresence>,
+    world_bounds: WorldBoundsTracker,
+    world_bounds_players_scratch: Vec<BoundsPlayerObservation>,
     suspicion: SuspicionTracker,
     demo_buffer: RollingDemoBuffer,
     admin_review: AdminReviewState,
     fingerprints: FingerprintStore,
     fingerprint_matcher: FingerprintMatcher,
     fingerprint_store_path: Option<PathBuf>,
+    fingerprint_persist_worker: Option<FingerprintPersistWorker>,
+    fingerprint_eval_cursor: usize,
     last_fingerprint_purge_at: Instant,
     hosts: GameHostPair,
     game_initialized: bool,
@@ -2129,6 +2148,7 @@ impl DedicatedServer {
             master_dirty: false,
             fatal_game_error: None,
             territory_client_sync: HashMap::new(),
+            territory_client_sync_dirty: Vec::new(),
             pending_territory_host_events: Vec::new(),
             quicdl_offer: quicdl.as_ref().map(QuicDlServer::offer),
         };
@@ -2149,12 +2169,16 @@ impl DedicatedServer {
             territory_selected_spawns: HashMap::new(),
             territory_intermission: false,
             territory_players_scratch: Vec::with_capacity(max_slots),
+            world_bounds: WorldBoundsTracker::default(),
+            world_bounds_players_scratch: Vec::with_capacity(max_slots),
             suspicion: SuspicionTracker::default(),
             demo_buffer,
             admin_review: AdminReviewState::new(),
             fingerprints,
             fingerprint_matcher,
             fingerprint_store_path,
+            fingerprint_persist_worker: None,
+            fingerprint_eval_cursor: 0,
             last_fingerprint_purge_at: now,
             hosts: GameHostPair {
                 classic: classic_game,
@@ -2253,6 +2277,12 @@ impl DedicatedServer {
     #[must_use]
     pub fn map_name(&self) -> &str {
         &self.state.world.map_name
+    }
+
+    /// Active playable-area boundary enforcement tracker for the current map (#150).
+    #[must_use]
+    pub const fn world_bounds(&self) -> &WorldBoundsTracker {
+        &self.world_bounds
     }
 
     /// Number of connected/primed/active clients (`O(1)` incremental count, #80).
@@ -2469,11 +2499,10 @@ impl DedicatedServer {
             } => {
                 let mut tile_data = Vec::with_capacity(manifest.tiles.len());
                 for tile in &manifest.tiles {
-                    let bytes = self
-                        .state
-                        .vfs
-                        .read_bytes(&tile.height_path)
-                        .or_else(|_| self.state.vfs.read_discoverable_bytes(&tile.height_path))?;
+                    let bytes =
+                        self.state.vfs.read_bytes(&tile.height_path).or_else(|_| {
+                            self.state.vfs.read_discoverable_bytes(&tile.height_path)
+                        })?;
                     let decoded = EgwHeightfieldTileData::decode_ehf(&bytes)
                         .map_err(|err| ServerError::Config(err.to_string()))?;
                     tile_data.push(EgwHeightfieldData::new(tile.clone(), decoded));
@@ -2544,8 +2573,9 @@ impl DedicatedServer {
         self.territory_last_input.clear();
         self.territory_selected_spawns.clear();
         self.territory_intermission = false;
-        self.state.territory_client_sync.clear();
+        self.state.clear_territory_client_syncs();
         self.state.pending_territory_host_events.clear();
+        self.world_bounds.set_policy(None);
 
         // Classic -> Native transition (#50, #70, plan §3.4): disconnect every connected legacy or
         // Native-incompatible client with a reliable `disconnect "<message>"` command BEFORE
@@ -2595,6 +2625,11 @@ impl DedicatedServer {
         self.state.sounds.clear();
         self.state.flat_baselines.clear();
         self.state.world.replace_map(&descriptor.name, collision);
+        let bounds_entity_string = egw_manifest
+            .map(|m| m.entity_string.as_str())
+            .unwrap_or_else(|| self.state.world.collision().entity_string());
+        self.world_bounds
+            .set_policy(WorldBoundsPolicy::from_entity_string(bounds_entity_string));
 
         // Resize client table for the new map's max_clients. When transitioning from a larger
         // Native slot table to a smaller Classic table, disconnect and truncate slots >= target
@@ -2751,6 +2786,7 @@ impl DedicatedServer {
             .run_frame(self.state.level_time_ms, &mut self.state)?;
         self.drain_and_evaluate_combat_events();
         self.tick_territory(dt_ms);
+        self.tick_world_bounds(dt_ms);
         if self.callvote.is_active() {
             let active = self.state.active_client_count();
             self.callvote
@@ -2886,7 +2922,8 @@ impl DedicatedServer {
             .mark_client_zombie_in_index(slot_idx, addr, qport, true);
         self.territory_last_input.remove(&slot_idx);
         self.territory_selected_spawns.remove(&slot_idx);
-        self.state.territory_client_sync.remove(&(slot_idx as i32));
+        self.state.remove_territory_client_sync(slot_idx as i32);
+        self.world_bounds.forget_player(slot_idx as i32);
         if let Some(engine) = self.territory_engine.as_mut() {
             let _ = engine.fireteams.leave_fireteam(slot_idx as i32);
             self.publish_fireteam_configstrings();
@@ -3610,6 +3647,7 @@ impl DedicatedServer {
         }
         self.callvote.clear_local();
         self.persist_fingerprints();
+        self.flush_fingerprint_persistence();
         if self.game_initialized {
             self.hosts.active_mut().shutdown(false, &mut self.state);
             self.game_initialized = false;
@@ -4923,8 +4961,9 @@ impl DedicatedServer {
         self.territory_last_input.clear();
         self.territory_selected_spawns.clear();
         self.territory_intermission = false;
-        self.state.territory_client_sync.clear();
+        self.state.clear_territory_client_syncs();
         self.state.pending_territory_host_events.clear();
+        self.world_bounds.reset();
         if let Some(manifest) = self.territory_manifest.clone() {
             let map_name = self.state.world.map_name.clone();
             self.territory_engine = None;
@@ -5234,9 +5273,8 @@ impl DedicatedServer {
                         byte_budget: DEFAULT_MTU_PAYLOAD_LIMIT
                             .saturating_sub(DEFAULT_MTU_TRAILER_RESERVE),
                     });
-                    let (interest_state, recycled_ents) = self.state.clients[rc.slot_idx]
-                        .as_mut()
-                        .map_or_else(
+                    let (interest_state, recycled_ents) =
+                        self.state.clients[rc.slot_idx].as_mut().map_or_else(
                             || (ClientInterestState::new(), Vec::new()),
                             |c| {
                                 let state = std::mem::take(&mut c.interest_state);
@@ -5677,11 +5715,11 @@ impl DedicatedServer {
         let mode = TerritoryMode::from_gametype(self.state.config.gametype)
             .unwrap_or(TerritoryMode::Territory);
         match TerritoryEngine::from_egw_manifest(manifest, mode, TerritoryConfig::default()) {
-            Ok(engine) => {
+            Ok(mut engine) => {
                 let level_time_ms = self.state.level_time_ms;
                 self.territory_intermission = false;
                 self.territory_selected_spawns.clear();
-                self.state.territory_client_sync.clear();
+                self.state.clear_territory_client_syncs();
                 self.state.pending_territory_host_events.clear();
                 self.state.set_configstring(CS_INTERMISSION, "0");
                 self.state.set_configstring(CS_MULTI_MAPWINNER, r"\w\-1");
@@ -5689,6 +5727,7 @@ impl DedicatedServer {
                 for (idx, val) in engine.encode_configstrings(level_time_ms) {
                     self.state.set_configstring(idx, &val);
                 }
+                engine.mark_configstrings_encoded(level_time_ms);
                 tracing::info!(
                     map = map_name,
                     mode = mode.display_name(),
@@ -5749,40 +5788,22 @@ impl DedicatedServer {
         if let Some(engine) = self.territory_engine.as_mut() {
             engine.tick(level_time_ms, dt_ms, &self.territory_players_scratch);
         }
-        self.flush_territory_events_and_configstrings();
+        self.flush_territory_events_and_configstrings_inner(true);
     }
 
-    fn seed_initial_territory_sync_for_client(&mut self, slot_idx: usize) {
-        let Some(engine) = self.territory_engine.as_ref() else {
+    fn tick_world_bounds(&mut self, dt_ms: i32) {
+        if !self
+            .world_bounds
+            .policy()
+            .is_some_and(|p| p.mode.enforces_out_of_bounds())
+            || dt_ms <= 0
+        {
             return;
-        };
-        let team = if slot_idx.is_multiple_of(2) {
-            EntityTeam::Axis
-        } else {
-            EntityTeam::Allies
-        };
-        let first_spawn = engine
-            .available_spawns_for_player(slot_idx as i32, team, self.state.level_time_ms)
-            .into_iter()
-            .next()
-            .map(|opt| {
-                let is_rally = matches!(opt.kind, SpawnOptionKind::SquadRally { .. });
-                (opt.origin, opt.yaw_deg, is_rally)
-            });
-        self.state.territory_client_sync.insert(
-            slot_idx as i32,
-            TerritoryClientSync {
-                supplied: true,
-                preferred_spawn: first_spawn,
-            },
-        );
-    }
+        }
+        let intermission = self.territory_intermission
+            || self.state.get_configstring(CS_INTERMISSION).trim() == "1";
 
-    fn sync_territory_clients_state(&mut self) {
-        let Some(engine) = self.territory_engine.as_ref() else {
-            return;
-        };
-        let level_time_ms = self.state.level_time_ms;
+        self.world_bounds_players_scratch.clear();
         for (slot_idx, slot) in self.state.clients.iter().enumerate() {
             let Some(client) = slot.as_ref() else {
                 continue;
@@ -5792,63 +5813,143 @@ impl DedicatedServer {
             }
             let cid = slot_idx as i32;
             let ps = self.hosts.active().client_player_state(cid);
-            let team = team_from_player_state(&ps);
-            let supplied = if team == EntityTeam::Neutral {
-                false
-            } else if let Some(r_idx) = engine.region_at_position(ps.origin) {
-                let region = &engine.regions()[r_idx];
-                region.owner == team && region.supplied
-            } else {
-                true
-            };
-            let available = engine.available_spawns_for_player(cid, team, level_time_ms);
-            let preferred_opt = match self.territory_selected_spawns.get(&slot_idx).copied() {
-                Some(TerritorySpawnChoice::Region(r_idx)) => available
-                    .iter()
-                    .find(|opt| {
-                        matches!(
-                            opt.kind,
-                            SpawnOptionKind::RegionSpawn { region_idx } if region_idx == r_idx
-                        )
-                    })
-                    .or_else(|| available.first()),
-                Some(TerritorySpawnChoice::ForwardSpawn(fs_id)) => available
-                    .iter()
-                    .find(|opt| {
-                        matches!(
-                            opt.kind,
-                            SpawnOptionKind::ForwardSpawn {
-                                forward_spawn_id, ..
-                            } if forward_spawn_id == fs_id
-                        )
-                    })
-                    .or_else(|| available.first()),
-                Some(TerritorySpawnChoice::SquadRally) => available
-                    .iter()
-                    .find(|opt| matches!(opt.kind, SpawnOptionKind::SquadRally { .. }))
-                    .or_else(|| available.first()),
-                None => available.first(),
-            };
-            let preferred_spawn = preferred_opt.map(|opt| {
-                let is_rally = matches!(opt.kind, SpawnOptionKind::SquadRally { .. });
-                (opt.origin, opt.yaw_deg, is_rally)
-            });
-            self.state.territory_client_sync.insert(
-                cid,
-                TerritoryClientSync {
-                    supplied,
-                    preferred_spawn,
-                },
-            );
+            let spectator = is_player_spectator(&ps);
+            let alive = !spectator && is_player_alive_for_territory(&ps);
+            self.world_bounds_players_scratch
+                .push(BoundsPlayerObservation {
+                    client_num: cid,
+                    origin: ps.origin,
+                    alive,
+                    spectator,
+                });
+        }
+        let vehicles = self.hosts.active().bounds_vehicle_observations();
+        let events = self.world_bounds.tick(
+            dt_ms,
+            intermission,
+            &self.world_bounds_players_scratch,
+            &vehicles,
+        );
+        let level_time_ms = self.state.level_time_ms;
+        for event in events {
+            match event {
+                WorldBoundsEvent::WarnPlayer {
+                    client_num,
+                    centerprint_cmd,
+                    ..
+                }
+                | WorldBoundsEvent::ClearPlayerWarning {
+                    client_num,
+                    centerprint_cmd,
+                } => {
+                    self.state.send_server_command(client_num, &centerprint_cmd);
+                }
+                WorldBoundsEvent::KillPlayer { client_num, reason } => {
+                    self.state
+                        .send_server_command(client_num, &format!("cp \"^1Killed: {reason}\""));
+                    let killed = self.hosts.active_mut().enforce_out_of_bounds_kill(
+                        client_num,
+                        level_time_ms,
+                        &mut self.state,
+                    );
+                    if !killed {
+                        self.state.cmd_args = CmdArgs::tokenize("kill");
+                        let _ = self
+                            .hosts
+                            .active_mut()
+                            .client_command(client_num, &mut self.state);
+                    }
+                }
+                WorldBoundsEvent::EjectAndDestroyVehicle {
+                    vehicle_id,
+                    occupant_clients,
+                    reason,
+                } => {
+                    for occ in occupant_clients {
+                        self.state.send_server_command(
+                            occ,
+                            &format!("cp \"^1Vehicle destroyed: {reason}\""),
+                        );
+                    }
+                    let _ = self.hosts.active_mut().enforce_out_of_bounds_vehicle(
+                        vehicle_id,
+                        level_time_ms,
+                        &mut self.state,
+                    );
+                }
+            }
         }
     }
 
+    fn seed_initial_territory_sync_for_client(&mut self, slot_idx: usize) {
+        let Some(engine) = self.territory_engine.as_mut() else {
+            return;
+        };
+        let team = if slot_idx.is_multiple_of(2) {
+            EntityTeam::Axis
+        } else {
+            EntityTeam::Allies
+        };
+        let level_time_ms = self.state.level_time_ms;
+        let rally_opt = engine.active_rally_spawn_for_player(slot_idx as i32, team, level_time_ms);
+        let first_spawn = engine
+            .team_base_spawns(team)
+            .first()
+            .copied()
+            .or(rally_opt)
+            .map(|opt| {
+                let is_rally = matches!(opt.kind, SpawnOptionKind::SquadRally { .. });
+                (opt.origin, opt.yaw_deg, is_rally)
+            });
+        self.state.set_territory_client_sync(
+            slot_idx as i32,
+            TerritoryClientSync {
+                supplied: true,
+                preferred_spawn: first_spawn,
+            },
+        );
+    }
+
+    fn sync_territory_clients_from_scratch(&mut self) {
+        let Some(engine) = self.territory_engine.as_mut() else {
+            return;
+        };
+        let level_time_ms = self.state.level_time_ms;
+        for player in &self.territory_players_scratch {
+            let slot_idx = player.client_num as usize;
+            let selected = self.territory_selected_spawns.get(&slot_idx).copied();
+            let sync = engine.resolve_client_sync_cached(
+                player.client_num,
+                player.team,
+                player.origin,
+                level_time_ms,
+                selected,
+            );
+            self.state.set_territory_client_sync(player.client_num, sync);
+        }
+    }
+
+    fn sync_territory_clients_state(&mut self) {
+        if self.territory_engine.is_none() {
+            return;
+        }
+        self.populate_territory_players_scratch();
+        self.sync_territory_clients_from_scratch();
+    }
+
     fn flush_territory_events_and_configstrings(&mut self) {
+        self.flush_territory_events_and_configstrings_inner(false);
+    }
+
+    fn flush_territory_events_and_configstrings_inner(&mut self, use_scratch: bool) {
         let level_time_ms = self.state.level_time_ms;
         let (events, encoded) = if let Some(engine) = self.territory_engine.as_mut() {
             (
                 engine.drain_events(),
-                engine.encode_configstrings(level_time_ms),
+                engine.encode_configstrings_if_dirty(
+                    level_time_ms,
+                    DEFAULT_TERRITORY_SMOOTH_CONFIGSTRING_INTERVAL_MS,
+                ),
             )
         } else {
             return;
@@ -5856,10 +5957,16 @@ impl DedicatedServer {
         for event in &events {
             self.broadcast_territory_event(event);
         }
-        for (idx, val) in encoded {
-            self.state.set_configstring(idx, &val);
+        if let Some(encoded) = encoded {
+            for (idx, val) in encoded {
+                self.state.set_configstring(idx, &val);
+            }
         }
-        self.sync_territory_clients_state();
+        if use_scratch {
+            self.sync_territory_clients_from_scratch();
+        } else {
+            self.sync_territory_clients_state();
+        }
     }
 
     fn broadcast_territory_event(&mut self, event: &TerritoryEvent) {
@@ -6987,18 +7094,32 @@ impl DedicatedServer {
             }
         }
 
-        let mut due_slots = Vec::new();
-        for (slot_idx, slot) in self.state.clients.iter_mut().enumerate() {
-            if let Some(client) = slot.as_mut()
+        let slot_count = self.state.clients.len();
+        if slot_count == 0 {
+            return;
+        }
+        let start = self.fingerprint_eval_cursor % slot_count;
+        let mut due_slots = [0usize; MAX_FINGERPRINT_EVALS_PER_TICK];
+        let mut due_count = 0usize;
+        let mut scanned = 0usize;
+        for offset in 0..slot_count {
+            scanned = offset + 1;
+            let slot_idx = (start + offset) % slot_count;
+            if let Some(client) = self.state.clients[slot_idx].as_mut()
                 && client.state == ClientSlotState::Active
                 && now.saturating_duration_since(client.last_fingerprint_eval_at)
                     >= FINGERPRINT_EVAL_INTERVAL
             {
                 client.last_fingerprint_eval_at = now;
-                due_slots.push(slot_idx);
+                due_slots[due_count] = slot_idx;
+                due_count += 1;
+                if due_count >= MAX_FINGERPRINT_EVALS_PER_TICK {
+                    break;
+                }
             }
         }
-        for slot_idx in due_slots {
+        self.fingerprint_eval_cursor = (start + scanned) % slot_count;
+        for &slot_idx in &due_slots[..due_count] {
             self.update_client_fingerprint(slot_idx, now_epoch, true);
         }
     }
@@ -7129,12 +7250,19 @@ impl DedicatedServer {
         }
     }
 
-    fn persist_fingerprints(&self) {
+    fn persist_fingerprints(&mut self) {
         let Some(ref path) = self.fingerprint_store_path else {
             return;
         };
-        if let Err(err) = self.fingerprints.save_to_path(path) {
-            tracing::warn!(path = %path.display(), %err, "failed to persist fingerprint store");
+        let worker = self
+            .fingerprint_persist_worker
+            .get_or_insert_with(FingerprintPersistWorker::spawn);
+        worker.enqueue(path.clone(), &self.fingerprints);
+    }
+
+    pub(crate) fn flush_fingerprint_persistence(&self) {
+        if let Some(worker) = self.fingerprint_persist_worker.as_ref() {
+            worker.flush();
         }
     }
 
@@ -7713,6 +7841,13 @@ fn is_player_alive_for_territory(ps: &PlayerState) -> bool {
     ps.stats[STAT_HEALTH] > 0
         && ps.pm_type == PmType::Normal as i32
         && !pm_flags.contains(PmFlags::LIMBO)
+}
+
+fn is_player_spectator(ps: &PlayerState) -> bool {
+    let pm_flags = PmFlags::from_bits_truncate(ps.pm_flags as u32);
+    team_from_player_state(ps) == EntityTeam::Neutral
+        || ps.pm_type == PmType::Spectator as i32
+        || pm_flags.contains(PmFlags::FOLLOW)
 }
 
 const fn territory_team_label(team: EntityTeam) -> &'static str {
@@ -9745,6 +9880,7 @@ mod tests {
         assert!(!export_out.contains("127.0.0.1"));
 
         let store_path = FingerprintStore::default_store_path(&root);
+        server.flush_fingerprint_persistence();
         assert!(store_path.is_file(), "fp_ban must persist store to disk");
         server.shutdown(now);
         // Drain any Netchan disconnect datagram sent by `server.shutdown` before reusing `sock`.
@@ -10566,9 +10702,10 @@ mod tests {
     #[test]
     fn server_state_cvar_modification_count_tracks_mutations_for_fast_path() {
         let mut server = DedicatedServer::bind(test_server_config()).expect("bind");
-        let (handle, mod0, _, _, _) = server
-            .state
-            .cvar_register("g_fastpath_test", "10", CvarFlags::ARCHIVE.bits());
+        let (handle, mod0, _, _, _) =
+            server
+                .state
+                .cvar_register("g_fastpath_test", "10", CvarFlags::ARCHIVE.bits());
         assert_eq!(server.state.cvar_modification_count(handle), Some(mod0));
         assert_eq!(server.state.cvar_modification_count(0), None);
         assert_eq!(server.state.cvar_modification_count(-1), None);
@@ -10663,9 +10800,260 @@ mod tests {
         cfg.fs_homepath = root.clone();
         let mut server = DedicatedServer::bind(cfg).expect("bind");
 
-        server.load_map_by_name("motor_pool").expect("load_map_by_name");
+        server
+            .load_map_by_name("motor_pool")
+            .expect("load_map_by_name");
         assert_eq!(server.state.mode, EtGoldServerMode::Native);
         assert_eq!(server.state.world.map_name, "motor_pool");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fingerprint_maintenance_staggers_connects_and_caps_per_tick_with_cursor() {
+        let mut cfg = test_server_config();
+        cfg.max_clients = 8;
+        let mut server = DedicatedServer::bind(cfg).expect("bind");
+        let now = Instant::now();
+
+        for slot in 0..5usize {
+            let client = make_active_native_client(
+                slot,
+                &format!("P{slot}"),
+                47000 + slot as u16,
+                now,
+            );
+            let expected_eval = now + crate::client::FINGERPRINT_EVAL_STAGGER_STEP * (slot as u32);
+            assert_eq!(client.last_fingerprint_eval_at, expected_eval);
+            server.state.set_client_slot(slot, client);
+        }
+
+        // Advance well past 30s so all 5 slots are due simultaneously.
+        let due_now = now + FINGERPRINT_EVAL_INTERVAL + Duration::from_secs(5);
+        server.periodic_fingerprint_maintenance(due_now);
+        let updated_t1 = (0..5usize)
+            .filter(|&s| {
+                server.state.clients[s]
+                    .as_ref()
+                    .is_some_and(|c| c.last_fingerprint_eval_at == due_now)
+            })
+            .count();
+        assert_eq!(updated_t1, MAX_FINGERPRINT_EVALS_PER_TICK);
+
+        // Next two ticks rotate the cursor across the remaining due clients.
+        server.periodic_fingerprint_maintenance(due_now);
+        let updated_t2 = (0..5usize)
+            .filter(|&s| {
+                server.state.clients[s]
+                    .as_ref()
+                    .is_some_and(|c| c.last_fingerprint_eval_at == due_now)
+            })
+            .count();
+        assert_eq!(updated_t2, MAX_FINGERPRINT_EVALS_PER_TICK * 2);
+
+        server.periodic_fingerprint_maintenance(due_now);
+        let updated_t3 = (0..5usize)
+            .filter(|&s| {
+                server.state.clients[s]
+                    .as_ref()
+                    .is_some_and(|c| c.last_fingerprint_eval_at == due_now)
+            })
+            .count();
+        assert_eq!(updated_t3, 5);
+    }
+
+    #[test]
+    fn territory_typed_bridge_sync_drains_dirty_only_and_gates_idle_configstrings() {
+        use etgold_bsp::{EGW_FORMAT_VERSION, EgwTerritoryRegion};
+
+        let root = std::env::temp_dir().join(format!(
+            "etgold-server-territory-perf-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let maps_dir = root.join("etmain/maps");
+        fs::create_dir_all(&maps_dir).unwrap();
+
+        let entity_lump = concat!(
+            "{\n\"classname\" \"worldspawn\"\n}\n",
+            "{\n\"classname\" \"team_CTF_redspawn\"\n\"origin\" \"-1000 0 48\"\n}\n",
+            "{\n\"classname\" \"team_CTF_bluespawn\"\n\"origin\" \"1000 0 48\"\n}\n",
+        );
+        let manifest = EgwManifest {
+            version: EGW_FORMAT_VERSION,
+            name: "rev_gate_valley".to_owned(),
+            world_mins: [-2048.0, -2048.0, -64.0],
+            world_maxs: [2048.0, 2048.0, 512.0],
+            navmesh_path: None,
+            grass_mask_path: None,
+            entity_string: entity_lump.to_owned(),
+            territory_links: vec![("axis_hq".to_owned(), "allies_hq".to_owned())],
+            interior_lightmaps: Vec::new(),
+            sun: Default::default(),
+            probe_volume: None,
+            command_map: None,
+            tiles: Vec::new(),
+            instances: Vec::new(),
+            collision_brushes: Vec::new(),
+            inline_models: Vec::new(),
+            portal_areas: Vec::new(),
+            bsp_prefabs: Vec::new(),
+            territories: vec![
+                EgwTerritoryRegion {
+                    id: "axis_hq".to_owned(),
+                    name: "Axis HQ".to_owned(),
+                    mins: [-1500.0, -512.0, -64.0],
+                    maxs: [-500.0, 512.0, 512.0],
+                    is_hq_team: Some("axis".to_owned()),
+                },
+                EgwTerritoryRegion {
+                    id: "allies_hq".to_owned(),
+                    name: "Allies HQ".to_owned(),
+                    mins: [500.0, -512.0, -64.0],
+                    maxs: [1500.0, 512.0, 512.0],
+                    is_hq_team: Some("allies".to_owned()),
+                },
+            ],
+            materials: Vec::new(),
+            grass_layers: Vec::new(),
+        };
+        fs::write(
+            maps_dir.join("rev_gate_valley.egw"),
+            manifest.to_manifest_string().unwrap(),
+        )
+        .unwrap();
+
+        let mut cfg = test_server_config();
+        cfg.fs_basepath = root.clone();
+        cfg.fs_homepath = root.clone();
+        cfg.gametype = GT_WOLF_TERRITORY;
+        let mut server = DedicatedServer::bind_with_hosts(
+            cfg,
+            Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+            Box::new(NativeVehicleGameHost::new()),
+        )
+        .expect("bind");
+        server.load_map_by_name("rev_gate_valley").expect("load territory map");
+
+        let now = Instant::now();
+        let c0 = make_active_native_client(0, "AxisScout", 47100, now);
+        server.state.set_client_slot(0, c0);
+        server.seed_initial_territory_sync_for_client(0);
+        server
+            .hosts
+            .active_mut()
+            .client_begin(0, &mut server.state)
+            .expect("client_begin");
+
+        // Typed direct lookup works without string encoding.
+        let sync0 = server.state.territory_client_sync(0).expect("typed sync");
+        assert!(sync0.supplied);
+        assert!(sync0.preferred_spawn.is_some());
+
+        // First dirty drain delivers slot 0; unchanged ticks yield an empty dirty list.
+        let mut dirty = Vec::new();
+        assert!(server.state.take_dirty_territory_client_syncs(&mut dirty));
+        assert_eq!(dirty, vec![(0, sync0)]);
+
+        let rev_before = server.territory_engine().unwrap().revision();
+        server.tick_territory(50);
+        assert_eq!(server.territory_engine().unwrap().revision(), rev_before);
+        assert!(server.state.take_dirty_territory_client_syncs(&mut dirty));
+        assert!(dirty.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn world_bounds_tracker_warns_and_kills_oob_player_in_dedicated_server() {
+        use etgold_bsp::EGW_FORMAT_VERSION;
+
+        let root = std::env::temp_dir().join(format!(
+            "etgold-server-world-bounds-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let maps_dir = root.join("etmain/maps");
+        fs::create_dir_all(&maps_dir).unwrap();
+
+        // Spawn point intentionally outside `[-512, 512]` playable XY bounds to trigger OOB timer.
+        let entity_lump = concat!(
+            "{\n\"classname\" \"worldspawn\"\n",
+            "\"egw_bounds_mode\" \"out_of_bounds\"\n",
+            "\"egw_bounds_mins\" \"-512 -512\"\n",
+            "\"egw_bounds_maxs\" \"512 512\"\n",
+            "\"egw_bounds_return_secs\" \"2\"\n}\n",
+            "{\n\"classname\" \"team_CTF_redspawn\"\n\"origin\" \"900 0 64\"\n}\n",
+        );
+        let manifest = EgwManifest {
+            version: EGW_FORMAT_VERSION,
+            name: "bounded_valley".to_owned(),
+            world_mins: [-2048.0, -2048.0, -64.0],
+            world_maxs: [2048.0, 2048.0, 512.0],
+            navmesh_path: None,
+            grass_mask_path: None,
+            entity_string: entity_lump.to_owned(),
+            territory_links: Vec::new(),
+            interior_lightmaps: Vec::new(),
+            sun: Default::default(),
+            probe_volume: None,
+            command_map: None,
+            tiles: Vec::new(),
+            instances: Vec::new(),
+            collision_brushes: Vec::new(),
+            inline_models: Vec::new(),
+            portal_areas: Vec::new(),
+            bsp_prefabs: Vec::new(),
+            territories: Vec::new(),
+            materials: Vec::new(),
+            grass_layers: Vec::new(),
+        };
+        fs::write(
+            maps_dir.join("bounded_valley.egw"),
+            manifest.to_manifest_string().unwrap(),
+        )
+        .unwrap();
+
+        let mut cfg = test_server_config();
+        cfg.fs_basepath = root.clone();
+        cfg.fs_homepath = root.clone();
+        let mut server = DedicatedServer::bind_with_hosts(
+            cfg,
+            Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+            Box::new(NativeVehicleGameHost::new()),
+        )
+        .expect("bind");
+        server.load_map_by_name("bounded_valley").expect("load bounded map");
+
+        let policy = server.world_bounds().policy().expect("parsed bounds policy");
+        assert_eq!(policy.return_timeout_ms, 2_000);
+
+        let now = Instant::now();
+        let c0 = make_active_native_client(0, "BoundaryRunner", 47200, now);
+        server.state.set_client_slot(0, c0);
+        server
+            .hosts
+            .active_mut()
+            .client_begin(0, &mut server.state)
+            .expect("client_begin");
+        assert!(server.hosts.active().client_player_state(0).stats[STAT_HEALTH] > 0);
+
+        // First OOB tick emits a countdown warning.
+        server.tick_world_bounds(500);
+        assert!(
+            client_queued_commands(server.state.clients[0].as_ref().unwrap())
+                .iter()
+                .any(|c| c.contains("Leaving playable area!"))
+        );
+
+        // Exceeding the 2s grace period kills the out-of-bounds player.
+        server.tick_world_bounds(1_600);
+        assert_eq!(server.hosts.active().client_player_state(0).stats[STAT_HEALTH], 0);
+        assert!(
+            client_queued_commands(server.state.clients[0].as_ref().unwrap())
+                .iter()
+                .any(|c| c.contains("Killed: out of playable area"))
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

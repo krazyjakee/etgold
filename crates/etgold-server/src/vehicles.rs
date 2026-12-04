@@ -68,9 +68,11 @@ use self::ordnance::{
 use crate::error::ServerError;
 use crate::game_abi::{GameEngineBridge, GameHost, HostCombatEvent, sanitized_player_name};
 use crate::interest::{EntityTeam, TrackedEntity, quantize_out_of_sight_sound_origin};
+use crate::territory::TerritoryClientSync;
 use crate::timing::{MAX_ANTILAG_REWIND_MS, clamp_antilag_rewind_ms, native_pmove_config};
 use crate::vote::CallVoteManager;
 use crate::world::tokenize_entity_string;
+use crate::world_bounds::BoundsVehicleObservation;
 
 /// First entity slot reserved for Native drivable vehicles (leaves `0..128` for clients and
 /// `128..512` for map triggers/inline models).
@@ -1449,6 +1451,7 @@ pub struct NativeVehicleGameHost {
     player_spawns: Vec<PlayerSpawnDef>,
     preferred_spawns: HashMap<i32, (Vec3, f32, bool)>,
     supplied_clients: HashMap<i32, bool>,
+    territory_sync_scratch: Vec<(i32, TerritoryClientSync)>,
     pending_territory_events: Vec<String>,
     pmove_config: PmoveConfig,
     vmove_config: VmoveConfig,
@@ -1518,6 +1521,7 @@ impl NativeVehicleGameHost {
             player_spawns: Vec::new(),
             preferred_spawns: HashMap::new(),
             supplied_clients: HashMap::new(),
+            territory_sync_scratch: Vec::new(),
             pending_territory_events: Vec::new(),
             pmove_config: PmoveConfig {
                 charge_times: NATIVE_CHARGE_TIMES,
@@ -1698,11 +1702,29 @@ impl NativeVehicleGameHost {
         true
     }
 
+    fn apply_territory_client_sync(&mut self, client_num: i32, sync: TerritoryClientSync) {
+        self.set_client_supplied(client_num, sync.supplied);
+        if let Some((origin, yaw_deg, is_rally)) = sync.preferred_spawn
+            && origin.x.is_finite()
+            && origin.y.is_finite()
+            && origin.z.is_finite()
+            && yaw_deg.is_finite()
+        {
+            self.set_preferred_spawn(client_num, Some((origin, yaw_deg)), is_rally);
+        } else {
+            self.set_preferred_spawn(client_num, None, false);
+        }
+    }
+
     fn sync_territory_client_from_bridge(
         &mut self,
         client_num: i32,
         engine: &dyn GameEngineBridge,
     ) {
+        if let Some(sync) = engine.territory_client_sync(client_num) {
+            self.apply_territory_client_sync(client_num, sync);
+            return;
+        }
         let Some(encoded) =
             engine.vm_ext_get_value(&format!("{TERRITORY_CLIENT_SYNC_PREFIX}{client_num}"))
         else {
@@ -1712,26 +1734,42 @@ impl NativeVehicleGameHost {
         let supplied = parts.next().is_some_and(|v| v != "0");
         let has_spawn = parts.next().is_some_and(|v| v == "1");
         let is_rally = parts.next().is_some_and(|v| v == "1");
-        self.set_client_supplied(client_num, supplied);
-        if has_spawn
+        let preferred_spawn = if has_spawn
             && let (Some(x), Some(y), Some(z), Some(yaw)) = (
                 parts.next().and_then(|s| s.parse::<f32>().ok()),
                 parts.next().and_then(|s| s.parse::<f32>().ok()),
                 parts.next().and_then(|s| s.parse::<f32>().ok()),
                 parts.next().and_then(|s| s.parse::<f32>().ok()),
             )
-            && x.is_finite()
-            && y.is_finite()
-            && z.is_finite()
-            && yaw.is_finite()
         {
-            self.set_preferred_spawn(client_num, Some((Vec3::new(x, y, z), yaw)), is_rally);
+            Some((Vec3::new(x, y, z), yaw, is_rally))
         } else {
-            self.set_preferred_spawn(client_num, None, false);
-        }
+            None
+        };
+        self.apply_territory_client_sync(
+            client_num,
+            TerritoryClientSync {
+                supplied,
+                preferred_spawn,
+            },
+        );
     }
 
-    fn sync_all_territory_clients_from_bridge(&mut self, engine: &dyn GameEngineBridge) {
+    fn sync_all_territory_clients_from_bridge(&mut self, engine: &mut dyn GameEngineBridge) {
+        let mut dirty = std::mem::take(&mut self.territory_sync_scratch);
+        let supported = engine.take_dirty_territory_client_syncs(&mut dirty);
+        if supported {
+            for &(cid, sync) in &dirty {
+                if self.players.contains_key(&cid) {
+                    self.apply_territory_client_sync(cid, sync);
+                }
+            }
+            dirty.clear();
+            self.territory_sync_scratch = dirty;
+            return;
+        }
+        dirty.clear();
+        self.territory_sync_scratch = dirty;
         let cids: Vec<i32> = self.players.keys().copied().collect();
         for cid in cids {
             self.sync_territory_client_from_bridge(cid, engine);
@@ -3170,6 +3208,7 @@ impl GameHost for NativeVehicleGameHost {
         self.players.clear();
         self.preferred_spawns.clear();
         self.supplied_clients.clear();
+        self.territory_sync_scratch.clear();
         self.pending_territory_events.clear();
         self.sound_events.clear();
         self.combat_events.clear();
@@ -3205,6 +3244,7 @@ impl GameHost for NativeVehicleGameHost {
         self.players.clear();
         self.preferred_spawns.clear();
         self.supplied_clients.clear();
+        self.territory_sync_scratch.clear();
         self.pending_territory_events.clear();
         self.sound_events.clear();
         self.combat_events.clear();
@@ -3893,6 +3933,55 @@ impl GameHost for NativeVehicleGameHost {
 
     fn drain_combat_events(&mut self) -> Vec<HostCombatEvent> {
         std::mem::take(&mut self.combat_events)
+    }
+
+    fn bounds_vehicle_observations(&self) -> Vec<BoundsVehicleObservation> {
+        self.vehicles
+            .iter()
+            .map(|v| BoundsVehicleObservation {
+                vehicle_id: v.entity_num,
+                origin: v.move_state.origin,
+                active: !v.is_destroyed(),
+                occupant_clients: v.occupants.iter().flatten().copied().collect(),
+            })
+            .collect()
+    }
+
+    fn enforce_out_of_bounds_kill(
+        &mut self,
+        client_num: i32,
+        level_time: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        if !self.players.contains_key(&client_num) {
+            return false;
+        }
+        self.kill_player(client_num, level_time, engine.collision_world());
+        self.flush_territory_events(engine);
+        true
+    }
+
+    fn enforce_out_of_bounds_vehicle(
+        &mut self,
+        vehicle_id: i32,
+        level_time: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        let Some(v_idx) = self.vehicle_index(vehicle_id) else {
+            return false;
+        };
+        if self.vehicles[v_idx].is_destroyed() {
+            return false;
+        }
+        let lethal_damage = self.vehicles[v_idx].health.max(1);
+        let destroyed = self.damage_vehicle(
+            vehicle_id,
+            lethal_damage,
+            level_time,
+            engine.collision_world(),
+        );
+        self.flush_territory_events(engine);
+        destroyed
     }
 }
 
