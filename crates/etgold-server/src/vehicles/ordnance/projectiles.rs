@@ -476,6 +476,9 @@ pub(in crate::vehicles) struct LiveOrdnance {
     pub armed_at_ms: i32,
     pub progress: i32,
     pub triggered: bool,
+    /// Landmine: the planter has been off the armed mine at least once, so stepping back on
+    /// sets it off (arming while standing on it must not blow the engineer up instantly).
+    pub owner_clear: bool,
     pub strike_called: bool,
     pub thrower_origin: Vec3,
     pub smoke_since_ms: Option<i32>,
@@ -511,6 +514,7 @@ impl LiveOrdnance {
             armed_at_ms: 0,
             progress: 0,
             triggered: false,
+            owner_clear: false,
             strike_called: false,
             thrower_origin: launch.start,
             smoke_since_ms: None,

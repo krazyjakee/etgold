@@ -674,6 +674,7 @@ impl NativeVehicleGameHost {
         {
             let world = engine.collision_world();
             self.update_player_cursor_hint(client_num, world);
+            self.ordnance_cursor_hint(client_num);
             self.apply_objective_cursor_hint(client_num);
             self.mg42_cursor_hint(client_num, world);
         }

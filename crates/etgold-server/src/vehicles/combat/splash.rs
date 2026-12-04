@@ -12,12 +12,15 @@ use super::super::ordnance::{
     OrdnanceSpec, Path, PlayerBody, StrikeKind, dir_to_byte, means_of_death as mod_,
     temp_event_state,
 };
+use super::super::player::{PC_ENGINEER, WP_PLIERS};
 use super::super::{NativeVehicleGameHost, ServerVehicle, hull_closest_point, weapon_slot};
 use super::damage::DamageCause;
 use crate::game_abi::HostCombatEvent;
 use crate::interest::EntityTeam;
 
 const PLIERS_CHARGE_RANGE: f32 = 80.0;
+/// `HINT_DISARM` (`hintType_t` = 39): engineer pliers on a charge, with arm/defuse progress.
+const HINT_DISARM: i32 = 39;
 const PLIERS_CHARGE_RADIUS: f32 = 24.0;
 const ARM_PROGRESS_PER_HIT: i32 = 7;
 const DEFUSE_PROGRESS_PER_HIT: i32 = 3;
@@ -433,17 +436,23 @@ impl NativeVehicleGameHost {
         bodies
     }
 
+    /// True when `p`'s feet are inside the trigger box of the mine at `mine`.
+    fn standing_on_landmine(p: &super::super::player::NativePlayer, mine: Vec3) -> bool {
+        if p.spectator || p.health <= 0 || p.seat.is_some() {
+            return false;
+        }
+        let feet = p.wire_ps.origin + Vec3::new(0.0, 0.0, p.pm_ps.mins.z.min(0.0));
+        (feet.x - mine.x).abs() <= 24.0
+            && (feet.y - mine.y).abs() <= 24.0
+            && feet.z >= mine.z - 16.0
+            && feet.z <= mine.z + 32.0
+    }
+
     fn landmine_stepped_on(&self, mine: Vec3, team: EntityTeam) -> bool {
-        let enemy_player = self.players.values().any(|p| {
-            if p.spectator || p.health <= 0 || p.seat.is_some() || p.team == team {
-                return false;
-            }
-            let feet = p.wire_ps.origin + Vec3::new(0.0, 0.0, p.pm_ps.mins.z.min(0.0));
-            (feet.x - mine.x).abs() <= 24.0
-                && (feet.y - mine.y).abs() <= 24.0
-                && feet.z >= mine.z - 16.0
-                && feet.z <= mine.z + 32.0
-        });
+        let enemy_player = self
+            .players
+            .values()
+            .any(|p| p.team != team && Self::standing_on_landmine(p, mine));
         if enemy_player {
             return true;
         }
@@ -580,7 +589,21 @@ impl NativeVehicleGameHost {
                         }
                     }
                     OrdnanceKind::Landmine => {
-                        if o.armed && !o.triggered && self.landmine_stepped_on(o.origin, o.team) {
+                        // `G_LandmineThink`: the planter sets off their own mine too (teammates
+                        // never do; native servers run without friendly fire).
+                        let owner_on = o.armed
+                            && self
+                                .players
+                                .get(&o.owner)
+                                .is_some_and(|p| Self::standing_on_landmine(p, o.origin));
+                        if o.armed && !owner_on {
+                            o.owner_clear = true;
+                        }
+                        if o.armed
+                            && !o.triggered
+                            && ((owner_on && o.owner_clear)
+                                || self.landmine_stepped_on(o.origin, o.team))
+                        {
                             o.triggered = true;
                             o.fuse_at_ms =
                                 Some(level_time.saturating_add(LANDMINE_TRIGGER_DELAY_MS));
@@ -770,8 +793,9 @@ impl NativeVehicleGameHost {
         }
     }
 
-    pub(in crate::vehicles) fn pliers_charge_work(&mut self, engineer: i32, level_time: i32) {
-        let Some((eye, forward, team)) = self
+    /// Dynamite / landmine under `engineer`'s pliers (closest along the view ray), with their team.
+    fn pliers_charge_target(&self, engineer: i32) -> Option<(usize, EntityTeam)> {
+        let (eye, forward, team) = self
             .players
             .get(&engineer)
             .filter(|p| !p.spectator && p.health > 0 && p.seat.is_none())
@@ -782,16 +806,12 @@ impl NativeVehicleGameHost {
                     forward.normalize_or_zero(),
                     p.team,
                 )
-            })
-        else {
-            return;
-        };
+            })?;
         if forward == Vec3::ZERO || !eye.is_finite() {
-            return;
+            return None;
         }
         let end = eye + forward * PLIERS_CHARGE_RANGE;
-        let target = self
-            .ordnance
+        self.ordnance
             .live
             .iter()
             .enumerate()
@@ -805,8 +825,40 @@ impl NativeVehicleGameHost {
                 (dist <= PLIERS_CHARGE_RADIUS).then_some((idx, t))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(idx, _)| idx);
-        let Some(idx) = target else {
+            .map(|(idx, _)| (idx, team))
+    }
+
+    /// `G_CheckForCursorHints` (`ET_MISSILE`): `HINT_DISARM` with the arm / defuse progress
+    /// (`traceEnt->health`) so the client draws the progress bar for an engineer with pliers.
+    pub(in crate::vehicles) fn ordnance_cursor_hint(&mut self, client_num: i32) {
+        let holds_pliers = self.players.get(&client_num).is_some_and(|p| {
+            p.player_class == PC_ENGINEER && p.wire_ps.weapon == WP_PLIERS && p.seat.is_none()
+        });
+        if !holds_pliers {
+            return;
+        }
+        let Some((idx, team)) = self.pliers_charge_target(client_num) else {
+            return;
+        };
+        let o = &self.ordnance.live[idx];
+        let actionable = if o.armed {
+            o.team != team
+        } else {
+            o.team == team
+        };
+        if !actionable {
+            return;
+        }
+        let val = o.progress.clamp(0, 255);
+        if let Some(p) = self.players.get_mut(&client_num) {
+            p.wire_ps.server_cursor_hint = HINT_DISARM;
+            p.wire_ps.server_cursor_hint_val = val;
+        }
+    }
+
+    pub(in crate::vehicles) fn pliers_charge_work(&mut self, engineer: i32, level_time: i32) {
+        let target = self.pliers_charge_target(engineer);
+        let Some((idx, team)) = target else {
             return;
         };
         // Map objectives (S2): no dynamite at friendly objectives; announce planted / defused.
