@@ -12,8 +12,8 @@ use etgold_physics::bg_classes::{
 };
 use etgold_physics::{
     EV_FIRE_WEAPON, EV_FIRE_WEAPON_LASTSHOT, EV_FIRE_WEAPONB, EntityFlags, HOLDBREATHTIME,
-    MAX_SPRINT_TIME, PERS_TEAM, PmFlags, PmType, PmovePlayerState, STAT_AIRLEFT, STAT_HEALTH,
-    STAT_SPRINTTIME, TEAM_SPECTATOR, WP_NUM_WEAPONS,
+    MAX_SPRINT_TIME, PERS_TEAM, PmFlags, PmType, PmovePlayerState, STAND_MAXS, STAT_AIRLEFT,
+    STAT_HEALTH, STAT_SPRINTTIME, TEAM_SPECTATOR, WP_NUM_WEAPONS,
 };
 use glam::Vec3;
 
@@ -49,12 +49,11 @@ pub(in crate::vehicles) const HINT_BUILD: i32 = 38;
 /// Floor (ms) on a seated truck-bed passenger's fire interval.
 pub(in crate::vehicles) const PASSENGER_WEAPON_INTERVAL_MS: i32 = 50;
 
-/// Minimum cooldown (ms) between voluntary `team` switches to prevent instant-heal spamming.
-pub(in crate::vehicles) const TEAM_SWITCH_COOLDOWN_MS: i32 = 5_000;
-
-/// Wounded/revivable window (ms) before automatic respawn; tapping out shortens it to
-/// [`super::support::TAPOUT_RESPAWN_MS`].
-pub(in crate::vehicles) const PLAYER_RESPAWN_DELAY_MS: i32 = 10_000;
+/// g_combat.c:player_die `respawnTime = level.timeCurrent + 800`: no tap out to limbo until the
+/// death animation is done. There is no respawn timer: a wounded player waits for a medic until
+/// tapping out (or `g_forcerespawn`), and limbo players respawn with their team's reinforcement
+/// wave (`host/reinforce.rs`).
+pub(in crate::vehicles) const DEATH_RESPAWN_LOCK_MS: i32 = 800;
 
 pub(in crate::vehicles) fn parse_player_class(raw: &str) -> Option<i32> {
     let c = raw.trim();
@@ -342,8 +341,13 @@ pub(in crate::vehicles) struct NativePlayer {
     pub last_aim_angles: Vec3,
     pub last_raw_cmd_angles: [i32; 3],
     pub last_cmd_time: i32,
-    pub last_team_switch_ms: Option<i32>,
+    /// `client->respawnTime`: level time after which a dead player may tap out to limbo
+    /// (death + [`DEATH_RESPAWN_LOCK_MS`]); `0` while alive or spectating, so `> 0` also marks a
+    /// downed body. It never respawns anyone: limbo players wait for their team's wave.
     pub respawn_at_ms: i32,
+    /// `pers.lastReinforceTime`: the team wave phase seen on the previous limbo frame
+    /// (`SpectatorClientEndFrame` respawns when it wraps); reset to `0` on a team change.
+    pub last_reinforce_ms: i32,
     pub spectator: bool,
     /// Provisional auto-balanced loadout can re-equip immediately until the client picks a team/class.
     pub has_chosen_team: bool,
@@ -356,7 +360,7 @@ pub(in crate::vehicles) struct NativePlayer {
     pub es_event_parms: [i32; MAX_PS_EVENTS],
     /// `CG_GetPlayerMaxHealth`: `100 + 10` per team medic (capped at `125`), medics `x1.12`.
     pub max_health: i32,
-    /// Level time of the last death (`0` while alive), for the tap-out window.
+    /// Level time of the last death (`0` while alive).
     pub died_at_ms: i32,
     /// Server-side `legsAnim` / `torsoAnim` state (`bg_animation.c`), see `host/anim.rs`.
     pub anim: PlayerAnimator,
@@ -364,6 +368,10 @@ pub(in crate::vehicles) struct NativePlayer {
     pub pain_debounce_ms: i32,
     /// `clientMarkers` for hitscan antilag (`G_StoreClientPosition`).
     pub antilag: super::hitbox::PlayerAntilag,
+    /// `airOutTime`: level time the breath runs out while under water (`P_WorldEffects`).
+    pub air_out_ms: i32,
+    /// `ent->damage`: the current drowning damage step (`UNDERWATER_DAMAGE` up to 15).
+    pub drown_damage: i32,
 }
 
 impl NativePlayer {
@@ -387,8 +395,8 @@ impl NativePlayer {
             last_aim_angles: aim,
             last_raw_cmd_angles: [0; 3],
             last_cmd_time: now,
-            last_team_switch_ms: None,
             respawn_at_ms: 0,
+            last_reinforce_ms: 0,
             spectator: false,
             has_chosen_team: false,
             latched_class: PC_SOLDIER,
@@ -403,6 +411,8 @@ impl NativePlayer {
             anim: PlayerAnimator::default(),
             pain_debounce_ms: 0,
             antilag: super::hitbox::PlayerAntilag::default(),
+            air_out_ms: now.saturating_add(HOLDBREATHTIME),
+            drown_damage: super::host::UNDERWATER_DAMAGE,
         }
     }
 
@@ -531,6 +541,13 @@ impl NativePlayer {
         self.pm_ps.ext.air_left = HOLDBREATHTIME;
         self.wire_ps.stats[STAT_SPRINTTIME] = clamp_i16(MAX_SPRINT_TIME);
         self.wire_ps.stats[STAT_AIRLEFT] = clamp_i16(HOLDBREATHTIME);
+        // `ps.maxs = playerMaxs` undoes `player_die`'s `DEAD_BODYHEIGHT_BBOX`; the water level is
+        // recomputed by the next pmove (`ClientSpawn` runs one `ClientThink`), so a stale lava or
+        // underwater reading from the death spot never hurts the fresh life.
+        self.pm_ps.stand_maxs_z = STAND_MAXS.z;
+        self.pm_ps.maxs.z = STAND_MAXS.z;
+        self.pm_ps.water_level = 0;
+        self.pm_ps.water_type = 0;
     }
 
     /// Become a free-flying spectator; caller must have already vacated any vehicle seat.
@@ -539,6 +556,7 @@ impl NativePlayer {
         self.team = EntityTeam::Neutral;
         self.health = 0;
         self.respawn_at_ms = 0;
+        self.last_reinforce_ms = 0;
         self.seat = None;
         self.pm_ps.pm_type = PmType::Spectator;
         self.pm_ps.pm_flags = PmFlags::empty();

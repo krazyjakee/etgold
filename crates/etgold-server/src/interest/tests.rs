@@ -51,6 +51,7 @@ fn make_entity(
         vehicle_exposed_occupants: Vec::new(),
         single_client: None,
         broadcast: false,
+        enemy_reveal: None,
     }
 }
 
@@ -495,6 +496,36 @@ fn priority_accumulator_emits_near_every_tick_and_throttles_far() {
 
     assert_eq!(near_count, 20);
     assert!((2..=5).contains(&far_count), "far_count was {far_count}");
+}
+
+#[test]
+fn enemy_secret_entities_reach_own_team_spectators_and_listed_enemies_only() {
+    let world = IbspCollisionWorld::empty();
+    // An unspotted Axis landmine (`G_LandmineSnapshotCallback`) revealed to client 7 only.
+    let entities = vec![
+        make_entity(700, Vec3::new(64.0, 0.0, 0.0), EntityTeam::Axis, false, 32)
+            .with_enemy_secret(vec![7]),
+    ];
+    let mut grid = SpatialGrid::default();
+    grid.rebuild(&entities);
+    let sees = |client_num: i32, team: EntityTeam| {
+        let observer = ObserverView {
+            client_num,
+            eye_origin: Vec3::ZERO,
+            velocity: Vec3::ZERO,
+            team,
+            view_distance: 5000.0,
+            byte_budget: DEFAULT_SNAPSHOT_MTU_BUDGET,
+        };
+        let mut state = ClientInterestState::new();
+        let (selected, _) =
+            select_entities_for_observer(&world, &grid, &entities, &observer, &mut state);
+        selected.iter().any(|e| e.number == 700)
+    };
+    assert!(sees(1, EntityTeam::Axis), "own team");
+    assert!(sees(2, EntityTeam::Neutral), "spectator");
+    assert!(!sees(3, EntityTeam::Allies), "unspotted enemy");
+    assert!(sees(7, EntityTeam::Allies), "revealed enemy");
 }
 
 #[test]

@@ -84,6 +84,8 @@ impl GameHost for NativeVehicleGameHost {
         self.ordnance = OrdnanceState::new(VEHICLE_ENTITY_BASE, self.vehicles.len());
         self.next_regen_ms = level_time.saturating_add(1_000);
         engine.set_configstring(CS_CHARGETIMES, &charge_times_configstring());
+        // Reinforcement waves: limbo-time cvars, `CS_LEVEL_START_TIME`, `CS_REINFSEEDS`.
+        self.reinforce_init(level_time, random_seed, engine);
         // `misc_mg42` emplacements (S3).
         self.mg42_init(&ent_str, level_time, engine);
         // `egw_objective` / cabinets (S2).
@@ -188,6 +190,8 @@ impl GameHost for NativeVehicleGameHost {
         let world = engine.collision_world();
         self.exit_vehicle(client_num, world);
         self.players.remove(&client_num);
+        // `ClientDisconnect`: only landmines and satchels fade; planted dynamite, grenades,
+        // fire-support strikes and packs outlive their owner.
         self.ordnance.remove_owned(client_num, self.last_frame_time);
         self.preferred_spawns.remove(&client_num);
         self.supplied_clients.remove(&client_num);
@@ -230,19 +234,8 @@ impl GameHost for NativeVehicleGameHost {
         self.sync_all_territory_clients_from_bridge(engine);
         self.sync_vehicle_pads(level_time, engine);
 
-        let to_respawn: Vec<i32> = self
-            .players
-            .iter()
-            .filter(|(_, p)| p.health <= 0 && p.respawn_at_ms > 0 && level_time >= p.respawn_at_ms)
-            .map(|(&cid, _)| cid)
-            .collect();
-        for cid in to_respawn {
-            self.respawn_player(cid, level_time);
-            // The latched class/weapons are now live (`ClientSpawn` -> `ClientUserinfoChanged`).
-            if let Some(p) = self.players.get(&cid) {
-                publish_player_info(engine, cid, p);
-            }
-        }
+        // Limbo players respawn with their team's reinforcement wave (`SpectatorClientEndFrame`).
+        self.reinforce_frame(level_time, engine);
 
         for idx in 0..self.vehicles.len() {
             // Client think (`fire_tank_cannon` / `fire_tank_top_mg`) runs before `run_frame`
@@ -354,6 +347,8 @@ impl GameHost for NativeVehicleGameHost {
         self.run_ordnance(level_time, engine.collision_world());
         self.mg42_run_frame(level_time, dt_ms, engine.collision_world());
         self.tick_player_upkeep(level_time);
+        // `ClientEndFrame` -> `P_WorldEffects` (drowning, slime, lava).
+        self.player_world_effects(level_time, engine.collision_world());
         // `ClientEndFrame` -> `G_StoreClientPosition` (hitscan antilag markers).
         self.infantry_antilag = engine.cvar_string("g_antilag").trim() != "0";
         self.record_player_antilag(level_time);

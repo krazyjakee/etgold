@@ -425,6 +425,11 @@ fn evaluate_relevancy_and_priority(
         {
             continue;
         }
+        if entity.enemy_reveal.as_ref().is_some_and(|reveal| {
+            observer.team.is_enemy_of(entity.team) && !reveal.contains(&observer.client_num)
+        }) {
+            continue;
+        }
         let origin = entity.world_origin();
         if !origin.is_finite() {
             continue;

@@ -15,7 +15,7 @@ use glam::Vec3;
 use super::NativeVehicleGameHost;
 use crate::game_abi::HostCombatEvent;
 use crate::interest::EntityTeam;
-use crate::vehicles::combat::{DamageCause, FiredShot, GIB_HEALTH};
+use crate::vehicles::combat::{DamageCause, FiredShot, GIB_HEALTH, Knockback};
 use crate::vehicles::hitbox::{
     EV_BULLET, EV_LOSE_HAT, EV_MISSILE_HIT, EV_PLAYER_HIT, HIT_BODYSHOT, HIT_HEADSHOT, HIT_NONE,
     HitPose, PlayerTrace, mod_is_melee, mod_weapon_icon, snap_vector_towards,
@@ -558,12 +558,25 @@ impl NativeVehicleGameHost {
             headshot,
             ..shot.cause
         };
-        let _ = self.damage_player(
+        // `G_DamageExt` knockback: bullets push along the shot (`Bullet_Fire_Extended` passes
+        // `forward`); `Weapon_Knife` passes `vec3_origin`, which only sets `PMF_TIME_KNOCKBACK`.
+        // The push scales with the falloff damage before the head-shot bonus.
+        let knockback = Knockback {
+            dir: if mod_is_melee(shot.cause.mod_id) {
+                Vec3::ZERO
+            } else {
+                dir
+            },
+            take: hitscan_player_damage(shot, tr.distance, false, first_headshot),
+            half: false,
+        };
+        let _ = self.damage_player_ext(
             victim,
             shooter_client,
             damage,
             cause,
             Some(origin),
+            Some(knockback),
             level_time,
             world,
         );
@@ -724,7 +737,7 @@ impl NativeVehicleGameHost {
             WP_SATCHEL_DET => return self.detonate_satchels(client_num, level_time, world),
             // Emplaced guns first, like `Weapon_Engineer` (S3).
             WP_PLIERS if self.mg42_try_repair(client_num, level_time, world) => return,
-            WP_PLIERS => return self.pliers_charge_work(client_num, level_time),
+            WP_PLIERS => return self.pliers_charge_work(client_num, level_time, world),
             WP_BINOCULARS => return,
             _ => {}
         }

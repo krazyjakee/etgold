@@ -27,8 +27,8 @@ use super::combat::{DamageCause, GIB_HEALTH};
 use super::host::{NativeVehicleGameHost, TERRITORY_CLIENT_SYNC_PREFIX, TERRITORY_HOST_EVENT_KEY};
 use super::ordnance::ordnance_spec;
 use super::player::{
-    BULLET_RANGE, HitscanShot, PERS_SPAWN_COUNT, PLAYER_RESPAWN_DELAY_MS, TEAM_SWITCH_COOLDOWN_MS,
-    TeamChoice, bullet_weapon_params, hitscan_player_damage, parse_team_command, parse_weapon_arg,
+    BULLET_RANGE, HitscanShot, PERS_SPAWN_COUNT, TeamChoice, bullet_weapon_params,
+    hitscan_player_damage, parse_team_command, parse_weapon_arg,
 };
 use super::vehicle_state::{VEHICLE_ENTITY_BASE, VehicleSoundKind, ceiling_checked_exit_fallback};
 use crate::game_abi::{GameEngineBridge, GameHost};
@@ -38,7 +38,10 @@ use crate::interest::{
 };
 
 mod anim_flow;
+mod engineer_flow;
 mod ordnance_flow;
+mod reinforce_flow;
+mod world_effects;
 
 struct TestBridge {
     world: Box<dyn CollisionWorld>,
@@ -875,7 +878,7 @@ fn top_mg_steps_without_driver_packets_clock_reconciles_and_cooldowns_use_server
 }
 
 #[test]
-fn enter_repair_los_engineer_ceiling_exit_wreck_lethality_pad_chat_and_team_cooldown() {
+fn enter_repair_los_engineer_ceiling_exit_wreck_lethality_pad_chat_and_team_switch_limbo() {
     let ents = r#"
 { "classname" "team_CTF_redspawn" "origin" "-520 160 32" "angle" "0" }
 { "classname" "team_CTF_bluespawn" "origin" "660 0 32" "angle" "180" }
@@ -1030,26 +1033,25 @@ fn enter_repair_los_engineer_ceiling_exit_wreck_lethality_pad_chat_and_team_cool
     host.client_command(0, &mut bridge).expect("same team");
     assert_eq!(host.player_health(0), Some(50));
 
+    // `SetTeam`: switching while alive is a `MOD_SWITCHTEAM` death straight into limbo on the
+    // new team (no corpse, no free heal or respawn) until that team's reinforcement wave.
     host.last_frame_time = 2050;
     bridge.set_argv(&["team", "allies"]);
     host.client_command(0, &mut bridge).expect("switch allies");
+    let in_limbo = |host: &NativeVehicleGameHost| {
+        let p = host.players.get(&0).expect("p0");
+        p.health <= 0 && p.pm_ps.pm_flags.contains(etgold_physics::PmFlags::LIMBO)
+    };
     assert_eq!(host.players.get(&0).expect("p0").team, EntityTeam::Allies);
+    assert!(in_limbo(&host), "team switch kills into limbo");
+    assert!(!host.snapshot_entities().iter().any(|e| e.number == 0));
 
+    // ET has no team-switch cooldown: switching back right away is allowed, still in limbo.
     host.last_frame_time = 3000;
     bridge.set_argv(&["team", "axis"]);
-    host.client_command(0, &mut bridge)
-        .expect("cooldown blocked");
-    assert_eq!(
-        host.players.get(&0).expect("p0").team,
-        EntityTeam::Allies,
-        "team switch must be rate-limited by cooldown"
-    );
-
-    host.last_frame_time = 2050 + TEAM_SWITCH_COOLDOWN_MS;
-    bridge.set_argv(&["team", "axis"]);
-    host.client_command(0, &mut bridge)
-        .expect("cooldown elapsed");
+    host.client_command(0, &mut bridge).expect("switch back");
     assert_eq!(host.players.get(&0).expect("p0").team, EntityTeam::Axis);
+    assert!(in_limbo(&host));
 }
 
 #[test]
@@ -1122,8 +1124,9 @@ fn territory_preferred_spawn_rally_consumption_and_cutoff_resupply_blocking() {
     let rally_origin = Vec3::new(128.0, -256.0, 40.0);
     host.set_preferred_spawn(0, Some((rally_origin, 90.0)), true);
     host.kill_player(0, 100, bridge.collision_world());
-    host.run_frame(100 + PLAYER_RESPAWN_DELAY_MS, &mut bridge)
-        .expect("respawn at rally");
+    host.force_limbo(0, 100);
+    // Limbo players respawn (at the rally) with their team's next reinforcement wave.
+    let wave = run_to_next_wave(&mut host, &mut bridge, 0, 100);
     let ps = host.client_player_state(0);
     assert_eq!(ps.origin, rally_origin);
     assert_eq!(ps.viewangles.y, 90.0);
@@ -1179,9 +1182,10 @@ fn territory_preferred_spawn_rally_consumption_and_cutoff_resupply_blocking() {
         ),
     );
     bridge.territory_events.clear();
-    host.kill_player(0, 5000, bridge.collision_world());
-    host.run_frame(5000 + PLAYER_RESPAWN_DELAY_MS, &mut bridge)
-        .expect("respawn at forward");
+    let died = wave + 1_000;
+    host.kill_player(0, died, bridge.collision_world());
+    host.force_limbo(0, died);
+    run_to_next_wave(&mut host, &mut bridge, 0, died);
     assert_eq!(host.client_player_state(0).origin, forward_origin);
     assert!(!host.client_supplied(0));
     assert!(
@@ -1204,6 +1208,23 @@ fn duel_test_world() -> EgwCollisionWorld {
 fn think(host: &mut NativeVehicleGameHost, bridge: &mut TestBridge, cid: i32, cmd: UserCmd) {
     bridge.cmds.insert(cid, cmd);
     host.client_think(cid, bridge).expect("client_think");
+}
+
+/// Run the two frames around `cid`'s next reinforcement wave after `from` (the frame just before
+/// it, then the wave frame on which `SpectatorClientEndFrame`'s phase wraps) and return the wave
+/// time. A limbo player respawns on the second frame.
+fn run_to_next_wave(
+    host: &mut NativeVehicleGameHost,
+    bridge: &mut TestBridge,
+    cid: i32,
+    from: i32,
+) -> i32 {
+    let team = host.players[&cid].team;
+    let wave = host.next_reinforce_ms(team, from).expect("team wave");
+    host.run_frame(wave - 1, bridge)
+        .expect("frame before the wave");
+    host.run_frame(wave, bridge).expect("wave frame");
+    wave
 }
 
 #[test]
@@ -1313,6 +1334,15 @@ fn pmove_fire_events_drive_hitscan_damage_ammo_and_entity_events() {
     );
     think(&mut host, &mut bridge, 0, attack(50));
     assert_eq!(host.player_health(1), Some(100 - 18), "MP40 body shot");
+    // `G_DamageExt` knockback along the shot: `18 * g_knockback / 200` u/s plus
+    // `PMF_TIME_KNOCKBACK`.
+    let victim = host.client_player_state(1);
+    assert!(
+        (victim.velocity.length() - 18.0 * 1000.0 / 200.0).abs() < 0.5 && victim.velocity.x > 85.0,
+        "{:?}",
+        victim.velocity
+    );
+    assert!(victim.pm_flags & etgold_physics::PmFlags::TIME_KNOCKBACK.bits() as i32 != 0);
     let ps = host.client_player_state(0);
     assert_eq!(ps.ammoclip[3], 29, "the shot comes out of the clip");
     assert!(ps.events.contains(&EV_FIRE_WEAPON));
@@ -1417,8 +1447,8 @@ fn limbo_team_and_class_commands_latch_join_and_spectate() {
         WP_MEDIC_SYRINGE
     ));
     host.kill_player(0, 10_000, bridge.collision_world());
-    host.run_frame(10_000 + PLAYER_RESPAWN_DELAY_MS, &mut bridge)
-        .expect("respawn");
+    host.force_limbo(0, 10_000);
+    let wave = run_to_next_wave(&mut host, &mut bridge, 0, 10_000);
     assert_eq!(host.player_class(0), Some(PC_COVERTOPS));
     let ps = host.client_player_state(0);
     assert_eq!(ps.weapon, WP_K43);
@@ -1426,7 +1456,7 @@ fn limbo_team_and_class_commands_latch_join_and_spectate() {
         assert!(owns_weapon(ps.weapons, w), "covert ops missing {w}");
     }
 
-    let now = 10_000 + PLAYER_RESPAWN_DELAY_MS + 10_000;
+    let now = wave + 10_000;
     host.last_frame_time = now;
     bridge.set_argv(&["team", "r", "99", "-7", "4096"]);
     host.client_command(0, &mut bridge).expect("garbage");
@@ -1443,7 +1473,9 @@ fn limbo_team_and_class_commands_latch_join_and_spectate() {
     assert!(!host.snapshot_entities().iter().any(|e| e.number == 0));
     assert!(bridge.get_configstring(689).contains("\\t\\3"));
 
-    host.last_frame_time = now + TEAM_SWITCH_COOLDOWN_MS;
+    // Joining a team mid-match starts in limbo (`ClientBegin`), deployed by the next wave.
+    let joined = now + 1_000;
+    host.last_frame_time = joined;
     bridge.set_argv(&["team", "b", "2", &WP_CARBINE.to_string(), "0"]);
     host.client_command(0, &mut bridge).expect("join allies");
     assert_eq!(
@@ -1451,6 +1483,14 @@ fn limbo_team_and_class_commands_latch_join_and_spectate() {
         Some(EntityTeam::Allies)
     );
     assert_eq!(host.player_class(0), Some(PC_ENGINEER));
+    let ps = host.client_player_state(0);
+    assert_eq!(i32::from(ps.persistant[PERS_TEAM]), 2);
+    assert_ne!(
+        ps.pm_flags & etgold_physics::PmFlags::LIMBO.bits() as i32,
+        0
+    );
+    assert!(!host.snapshot_entities().iter().any(|e| e.number == 0));
+    run_to_next_wave(&mut host, &mut bridge, 0, joined);
     let ps = host.client_player_state(0);
     assert_eq!(ps.weapon, WP_CARBINE);
     assert_eq!(ps.pm_type, PmType::Normal as i32);

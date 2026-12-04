@@ -55,6 +55,12 @@ pub const DEFAULT_OBJECTIVE_RADIUS: f32 = 160.0;
 pub const DEFAULT_BUILD_TIME_MS: i32 = 15_000;
 /// Default cabinet radius.
 pub const DEFAULT_CABINET_RADIUS: f32 = 96.0;
+/// `constructible_chargebarreq` default (g_mover.c:SP_func_constructible): one full engineer
+/// charge bar per complete build.
+pub const DEFAULT_CHARGE_BAR_REQ: f32 = 1.0;
+/// g_mover.c `CONSTRUCT_PREDECAY_TIME`: a partly built objective nobody worked on for this long
+/// decays to nothing (`func_constructible_underconstructionthink`).
+pub const CONSTRUCT_PREDECAY_TIME_MS: i32 = 30_000;
 
 /// `entityState_t.density` marker on `ET_GENERAL` + `EF_FAKEBMODEL` collider entities: the box
 /// `origin2..angles2` is rotated by the entity yaw (oriented box), for client prediction.
@@ -136,6 +142,8 @@ pub struct ObjectiveDef {
     pub radius: f32,
     /// Single-engineer build time.
     pub build_time_ms: i32,
+    /// `chargebarreq`: engineer charge bars one complete build costs (`ReadyToConstruct`).
+    pub charge_bar_req: f32,
     /// Model drawn while built / intact.
     pub model_built: String,
     /// Model drawn while unbuilt.
@@ -271,8 +279,6 @@ pub struct Objective {
     pub last_work_ms: i32,
     /// Last "engineers are building" broadcast.
     pub last_build_notice_ms: i32,
-    /// Last "construction blocked" notice.
-    pub last_blocked_notice_ms: i32,
 }
 
 impl Objective {
@@ -497,15 +503,23 @@ pub enum ObjectiveEvent {
         /// Building team.
         team: EntityTeam,
     },
+    /// A partial construction nobody worked on for [`CONSTRUCT_PREDECAY_TIME_MS`] decayed.
+    Decayed {
+        /// Objective index.
+        index: usize,
+        /// Team that was building it.
+        team: EntityTeam,
+    },
 }
 
 /// Result of an engineer's pliers work on an objective.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BuildOutcome {
-    /// Progress added (new progress `0..=1`).
+    /// Progress added (new progress `0..1`).
     Progress(f32),
-    /// Completion blocked by players standing inside the structure.
-    Blocked,
+    /// Construction finished: the objective is built (players inside the footprint get crushed,
+    /// `HandleEntsThatBlockConstructible`).
+    Completed,
 }
 
 /// Runtime state of every `egw_objective` and cabinet on the current map.
@@ -719,6 +733,12 @@ fn parse_objective(ent: &HashMap<String, String>) -> Option<ObjectiveDef> {
         .and_then(|s| s.trim().parse::<i32>().ok())
         .filter(|t| (250..=600_000).contains(t))
         .unwrap_or(DEFAULT_BUILD_TIME_MS);
+    let charge_bar_req = ent
+        .get("chargebarreq")
+        .or_else(|| ent.get("constructible_chargebarreq"))
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite() && (0.0..=10.0).contains(v))
+        .unwrap_or(DEFAULT_CHARGE_BAR_REQ);
     let effect = match ent
         .get("effect")
         .map(|s| s.trim().to_ascii_lowercase())
@@ -755,6 +775,7 @@ fn parse_objective(ent: &HashMap<String, String>) -> Option<ObjectiveDef> {
         region_id,
         radius,
         build_time_ms,
+        charge_bar_req,
         effect,
     })
 }
@@ -839,7 +860,6 @@ impl MapObjectives {
                     model_indices: [0; 3],
                     last_work_ms: i32::MIN / 2,
                     last_build_notice_ms: i32::MIN / 2,
-                    last_blocked_notice_ms: i32::MIN / 2,
                 });
             } else if classname.eq_ignore_ascii_case("misc_cabinet_health")
                 || classname.eq_ignore_ascii_case("misc_cabinet_supply")
@@ -1030,15 +1050,26 @@ impl MapObjectives {
             .map(|(i, _)| i)
     }
 
-    /// Add `dt_ms` of one engineer's work by `team` on objective `index`. `blocked` reports
-    /// whether a living player overlaps the structure (completion waits for them to leave).
+    /// Engineer charge (ms of `classWeaponTime`) that `dt_ms` of one engineer's work on
+    /// objective `index` costs: `ReadyToConstruct` charges `chargebarreq * engineerChargeTime /
+    /// (duration / FRAMETIME)` per 50 ms build tick, i.e. `chargebarreq` full bars per build.
+    #[must_use]
+    pub fn build_charge_cost_ms(&self, index: usize, charge_time_ms: i32, dt_ms: i32) -> f32 {
+        self.objectives.get(index).map_or(0.0, |o| {
+            o.def.charge_bar_req * charge_time_ms.max(0) as f32 * dt_ms.max(0) as f32
+                / o.def.build_time_ms.max(1) as f32
+        })
+    }
+
+    /// Add `dt_ms` of one engineer's work by `team` on objective `index` (`TryConstructing`).
+    /// Players standing in the footprint never stall it: the host crushes them on
+    /// [`BuildOutcome::Completed`].
     pub fn contribute_build(
         &mut self,
         index: usize,
         team: EntityTeam,
         dt_ms: i32,
         now_ms: i32,
-        blocked: bool,
     ) -> Option<BuildOutcome> {
         if !self.can_build(index, team) || dt_ms <= 0 {
             return None;
@@ -1055,10 +1086,6 @@ impl MapObjectives {
         }
         let o = &mut self.objectives[index];
         if next >= 1.0 {
-            if blocked {
-                o.progress = 0.999;
-                return Some(BuildOutcome::Blocked);
-            }
             let rebuilt = o.state == ObjectiveState::Destroyed;
             o.state = ObjectiveState::Built;
             o.progress = 0.0;
@@ -1070,7 +1097,7 @@ impl MapObjectives {
                 team,
                 rebuilt,
             });
-            return Some(BuildOutcome::Progress(1.0));
+            return Some(BuildOutcome::Completed);
         }
         if started {
             // The blueprint appears.
@@ -1080,17 +1107,25 @@ impl MapObjectives {
         Some(BuildOutcome::Progress(next))
     }
 
-    /// Rate-limit the "construction blocked" notice of objective `index`: `true` when one should
-    /// be sent now.
-    pub fn note_blocked(&mut self, index: usize, now_ms: i32) -> bool {
-        let Some(o) = self.objectives.get_mut(index) else {
-            return false;
-        };
-        if now_ms.saturating_sub(o.last_blocked_notice_ms) < 2_000 {
-            return false;
+    /// `func_constructible_underconstructionthink`: every partly built objective nobody worked
+    /// on for [`CONSTRUCT_PREDECAY_TIME_MS`] insta-decays to nothing (the blueprint goes away).
+    /// Returns the decayed objectives (the host plays `EV_BUILDDECAYED_SOUND` there).
+    pub fn decay_stale(&mut self, now_ms: i32) -> Vec<usize> {
+        let mut decayed = Vec::new();
+        for index in 0..self.objectives.len() {
+            let o = &self.objectives[index];
+            if !o.under_construction()
+                || now_ms.saturating_sub(o.last_work_ms) < CONSTRUCT_PREDECAY_TIME_MS
+            {
+                continue;
+            }
+            let team = self.builder_team(index);
+            self.objectives[index].progress = 0.0;
+            self.collision_dirty = true;
+            self.events.push(ObjectiveEvent::Decayed { index, team });
+            decayed.push(index);
         }
-        o.last_blocked_notice_ms = now_ms;
-        true
+        decayed
     }
 
     /// Destroy objective `index` (explosives by `by`).
@@ -1394,15 +1429,15 @@ mod tests {
         assert!(dish.distance_to(Vec3::new(100.0 - 19.0, 0.0, 10.0)) < 1e-3);
         assert!(dish.overlaps_aabb(Vec3::new(75.0, -5.0, 0.0), Vec3::new(85.0, 5.0, 10.0)));
         assert!(!dish.overlaps_aabb(Vec3::new(100.0, 15.0, 0.0), Vec3::new(110.0, 25.0, 10.0)));
-        assert!(
-            m.contribute_build(1, EntityTeam::Axis, 500, 0, false)
-                .is_none()
-        );
+        assert!(m.contribute_build(1, EntityTeam::Axis, 500, 0).is_none());
         assert_eq!(
-            m.contribute_build(1, EntityTeam::Allies, 600, 0, false),
+            m.contribute_build(1, EntityTeam::Allies, 600, 0),
             Some(BuildOutcome::Progress(0.6))
         );
-        m.contribute_build(1, EntityTeam::Allies, 600, 10, false);
+        assert_eq!(
+            m.contribute_build(1, EntityTeam::Allies, 600, 10),
+            Some(BuildOutcome::Completed)
+        );
         assert!(m.is_operational("cp"));
         assert_eq!(m.command_post_gates(), vec![("mill".to_owned(), false)]);
         assert_eq!(
@@ -1414,5 +1449,60 @@ mod tests {
             vec![1]
         );
         assert!(!m.is_operational("cp"));
+    }
+
+    #[test]
+    fn construction_charge_cost_follows_chargebarreq() {
+        let ents = r#"
+{ "classname" "egw_objective" "objective_id" "a" "kind" "constructible" "team" "allies"
+  "origin" "0 0 0" "build_time_ms" "10000" }
+{ "classname" "egw_objective" "objective_id" "b" "kind" "constructible" "team" "allies"
+  "origin" "500 0 0" "build_time_ms" "10000" "chargebarreq" "0.5" }
+{ "classname" "egw_objective" "objective_id" "c" "kind" "constructible" "team" "allies"
+  "origin" "900 0 0" "chargebarreq" "nan" }
+"#;
+        let m = MapObjectives::from_entity_string(ents);
+        assert_eq!(m.objectives()[0].def.charge_bar_req, DEFAULT_CHARGE_BAR_REQ);
+        assert_eq!(m.objectives()[1].def.charge_bar_req, 0.5);
+        assert_eq!(m.objectives()[2].def.charge_bar_req, DEFAULT_CHARGE_BAR_REQ);
+        // A full build (10 s) costs `chargebarreq` whole 30 s engineer bars, per tick.
+        assert!((m.build_charge_cost_ms(0, 30_000, 10_000) - 30_000.0).abs() < 1e-2);
+        assert!((m.build_charge_cost_ms(0, 30_000, 50) - 150.0).abs() < 1e-3);
+        assert!((m.build_charge_cost_ms(1, 30_000, 50) - 75.0).abs() < 1e-3);
+        assert_eq!(m.build_charge_cost_ms(99, 30_000, 50), 0.0);
+    }
+
+    #[test]
+    fn idle_partial_construction_decays_after_30_seconds() {
+        let mut m = MapObjectives::from_entity_string(ENTS);
+        let _ = m.drain_events();
+        assert_eq!(
+            m.contribute_build(1, EntityTeam::Allies, 400, 1_000),
+            Some(BuildOutcome::Progress(0.4))
+        );
+        assert!(m.objectives()[1].under_construction());
+        // Still within CONSTRUCT_PREDECAY_TIME of the last work.
+        assert!(
+            m.decay_stale(1_000 + CONSTRUCT_PREDECAY_TIME_MS - 1)
+                .is_empty()
+        );
+        assert!(m.objectives()[1].under_construction());
+        // Work resets the decay clock.
+        m.contribute_build(1, EntityTeam::Allies, 100, 20_000);
+        assert!(m.decay_stale(1_000 + CONSTRUCT_PREDECAY_TIME_MS).is_empty());
+        let _ = m.drain_events();
+        assert_eq!(m.decay_stale(20_000 + CONSTRUCT_PREDECAY_TIME_MS), vec![1]);
+        assert_eq!(m.objectives()[1].progress, 0.0);
+        assert!(!m.objectives()[1].under_construction());
+        assert!(!m.objectives()[1].is_built());
+        assert_eq!(
+            m.drain_events(),
+            vec![ObjectiveEvent::Decayed {
+                index: 1,
+                team: EntityTeam::Allies
+            }]
+        );
+        // Nothing left to decay.
+        assert!(m.decay_stale(200_000).is_empty());
     }
 }

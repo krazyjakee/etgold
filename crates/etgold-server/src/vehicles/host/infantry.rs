@@ -13,16 +13,20 @@ use super::{NativeVehicleGameHost, anim};
 use crate::error::ServerError;
 use crate::game_abi::{GameEngineBridge, sanitized_player_name};
 use crate::interest::EntityTeam;
-use crate::vehicles::combat::{FiredShot, HullPose};
+use crate::vehicles::combat::{DamageCause, FiredShot, HullPose, MOD_SWITCHTEAM};
 use crate::vehicles::ordnance::PW_INVULNERABLE;
 use crate::vehicles::player::{
-    HINT_NONE, PC_ENGINEER, PLAYER_RESPAWN_DELAY_MS, TEAM_SWITCH_COOLDOWN_MS, TeamChoice,
-    WP_BINOCULARS, WP_PLIERS, compute_delta_angles, is_fire_event, latched_weapons,
-    parse_player_class, parse_team_command, parse_weapon_arg, publish_player_info, sanitize_weapon,
-    sync_pmove_weapon_state,
+    DEATH_RESPAWN_LOCK_MS, HINT_NONE, PC_ENGINEER, TeamChoice, WP_BINOCULARS, WP_PLIERS,
+    compute_delta_angles, is_fire_event, latched_weapons, parse_player_class, parse_team_command,
+    parse_weapon_arg, publish_player_info, sanitize_weapon, sync_pmove_weapon_state,
 };
 use crate::vehicles::spawns::PlayerSpawnDef;
 use crate::vehicles::vehicle_state::step_top_mg_aim;
+
+use super::world_effects::is_fall_damage_event;
+
+/// `DEAD_BODYHEIGHT_BBOX`: `player_die` sets `ps.maxs[2]` to this for the `PM_DEAD` box.
+const DEAD_BODYHEIGHT_BBOX: f32 = 0.0;
 
 impl NativeVehicleGameHost {
     pub(super) fn pick_spawn_for(&self, client_num: i32, team: EntityTeam) -> (Vec3, f32) {
@@ -63,8 +67,9 @@ impl NativeVehicleGameHost {
             p.wire_ps.stats[STAT_HEALTH] = crate::vehicles::clamp_i16(p.health);
             p.pm_ps.pm_type = PmType::Dead;
             p.wire_ps.pm_type = PmType::Dead as i32;
-            p.pm_ps.velocity = Vec3::ZERO;
-            p.wire_ps.velocity = Vec3::ZERO;
+            // `player_die` keeps the velocity (the body falls and slides on under `PM_DEAD`) and
+            // shrinks the box to `DEAD_BODYHEIGHT_BBOX` "so bodies don't clip into world".
+            p.pm_ps.stand_maxs_z = DEAD_BODYHEIGHT_BBOX;
             p.pm_ps
                 .eflags
                 .remove(EntityFlags::FIRING | EntityFlags::ZOOMING);
@@ -72,12 +77,14 @@ impl NativeVehicleGameHost {
             p.wire_ps.e_flags = (p.wire_ps.e_flags
                 & !((EntityFlags::FIRING | EntityFlags::ZOOMING).bits() as i32))
                 | EntityFlags::DEAD.bits() as i32;
-            // Wounded (revivable) until tapping out (`PMF_LIMBO`) or respawn timer expires.
+            // Wounded (revivable) until revived, gibbed or tapping out to limbo (`PMF_LIMBO`);
+            // limbo players then respawn with their team's reinforcement wave.
             p.pm_ps.pm_flags.remove(PmFlags::LIMBO);
             p.wire_ps.pm_flags &= !(PmFlags::LIMBO.bits() as i32);
             p.wire_ps.powerups[PW_INVULNERABLE] = 0;
             p.died_at_ms = level_time;
-            p.respawn_at_ms = level_time.saturating_add(PLAYER_RESPAWN_DELAY_MS);
+            // `player_die`: `respawnTime = level.timeCurrent + 800` (tap-out lock).
+            p.respawn_at_ms = level_time.saturating_add(DEATH_RESPAWN_LOCK_MS);
             // `player_die`: `ANIM_ET_DEATH`.
             anim::animate_death(self.player_anims.as_deref(), p);
             self.pending_territory_events
@@ -165,6 +172,12 @@ impl NativeVehicleGameHost {
         publish_player_info(engine, client_num, p);
     }
 
+    /// `Cmd_Team_f` -> `SetTeam` -> `ClientBegin`. Leaving a team while alive is a
+    /// `MOD_SWITCHTEAM` death (its obituary prints nothing in cgame, and it costs no Conquest
+    /// ticket); the player loses their vehicle seat, their landmines and satchels fade (planted
+    /// dynamite, grenades, strikes and packs stay) and, on a new team mid-match, waits in limbo
+    /// without a corpse for that team's next reinforcement wave. ET has no team-switch cooldown:
+    /// switching can no longer heal or skip a wave, so there is nothing to rate-limit.
     fn handle_team_command(&mut self, client_num: i32, engine: &mut dyn GameEngineBridge) {
         let Some(choice) = parse_team_command(&engine.argv(1)) else {
             return;
@@ -172,13 +185,13 @@ impl NativeVehicleGameHost {
         let requested_class = parse_player_class(&engine.argv(2));
         let weapon1 = parse_weapon_arg(&engine.argv(3));
         let weapon2 = parse_weapon_arg(&engine.argv(4));
-        let Some((cur_team, spectator, has_chosen, last_switch, raw_angles)) =
+        let Some((cur_team, spectator, has_chosen, health, raw_angles)) =
             self.players.get(&client_num).map(|p| {
                 (
                     p.team,
                     p.spectator,
                     p.has_chosen_team,
-                    p.last_team_switch_ms,
+                    p.health,
                     p.last_raw_cmd_angles,
                 )
             })
@@ -186,6 +199,10 @@ impl NativeVehicleGameHost {
             return;
         };
         let now = self.last_frame_time;
+        // `SetTeam`: `player_die(MOD_SWITCHTEAM)` unless already a spectator or in limbo. A
+        // wounded body is already dead; the provisional connect loadout stands in for ET's
+        // spectator start, so its first pick is a plain join.
+        let alive = !spectator && health > 0;
 
         let new_team = match choice {
             TeamChoice::Spectator => {
@@ -193,10 +210,13 @@ impl NativeVehicleGameHost {
                     let world = engine.collision_world();
                     self.exit_vehicle(client_num, world);
                     self.ordnance.remove_owned(client_num, now);
+                    if alive && has_chosen {
+                        let cause = DamageCause::new(MOD_SWITCHTEAM, 0);
+                        self.spawn_obituary(client_num, client_num, cause, now);
+                    }
                     if let Some(p) = self.players.get_mut(&client_num) {
                         p.become_spectator();
                         p.has_chosen_team = true;
-                        p.last_team_switch_ms = Some(now);
                         publish_player_info(engine, client_num, p);
                     }
                 }
@@ -211,15 +231,20 @@ impl NativeVehicleGameHost {
             return;
         }
 
-        if has_chosen
-            && let Some(last) = last_switch
-            && now.saturating_sub(last) < TEAM_SWITCH_COOLDOWN_MS
-        {
-            engine.send_server_command(client_num, "cp \"Wait before switching teams again.\"");
-            return;
-        }
         let world = engine.collision_world();
         self.exit_vehicle(client_num, world);
+        if alive {
+            self.kill_player(client_num, now, world);
+            // A team change is not a combat death: no Conquest ticket for either team.
+            let died = format!("player_died:{client_num}");
+            if self.pending_territory_events.last() == Some(&died) {
+                self.pending_territory_events.pop();
+            }
+            if has_chosen {
+                let cause = DamageCause::new(MOD_SWITCHTEAM, 0);
+                self.spawn_obituary(client_num, client_num, cause, now);
+            }
+        }
         self.ordnance.remove_owned(client_num, now);
         // A territory preferred spawn was resolved for the previous team (or a slot-parity guess
         // at connect); joining a team must never spawn the player in the other team's base.
@@ -235,11 +260,13 @@ impl NativeVehicleGameHost {
             p.primary_weapon = primary;
             p.secondary_weapon = secondary;
             p.has_chosen_team = true;
-            p.last_team_switch_ms = Some(now);
+            // `ClientBegin` -> `ClientSpawn` on the new team, then straight to limbo.
             p.spawn_at(origin, target_angles, delta_wire, delta_deg);
+        }
+        self.limbo_after_team_join(client_num, now);
+        if let Some(p) = self.players.get(&client_num) {
             publish_player_info(engine, client_num, p);
         }
-        self.finish_spawn(client_num, now);
     }
 
     /// ET's `numVotingClients` (g_main.c:CalculateRanks): connected, non-spectator, non-bot
@@ -450,12 +477,66 @@ impl NativeVehicleGameHost {
         }
 
         if !alive {
+            // `ClientThink_real`: a dead client keeps running `Pmove` as `PM_DEAD` (no movement
+            // input, the `player_die` death box, `MASK_PLAYERSOLID & ~CONTENTS_BODY`), so a body
+            // killed mid-air falls and one killed on the run slides to a stop. The Native host
+            // keeps showing the body through limbo until the respawn, so limbo bodies keep
+            // falling too, but only wounded bodies run `ClientEvents` (limbo is
+            // `SpectatorThink` in ET).
+            let mut falls: Vec<i32> = Vec::new();
             if let Some(p) = self.players.get_mut(&client_num) {
-                p.pm_ps.command_time = cmd.server_time;
-                p.wire_ps.command_time = cmd.server_time;
+                let limbo = p.pm_ps.pm_flags.contains(PmFlags::LIMBO);
                 p.last_cmd_time = cmd.server_time;
+                p.pm_ps.pm_type = PmType::Dead;
+                p.pm_ps.stats[STAT_HEALTH] = p.health;
+                let input = PmoveInput {
+                    server_time: cmd.server_time,
+                    angles: Vec3::new(
+                        short2angle(cmd.angles[0] as i16),
+                        short2angle(cmd.angles[1] as i16),
+                        short2angle(cmd.angles[2] as i16),
+                    ),
+                    buttons: Buttons::from_bits_truncate(u32::from(cmd.buttons)),
+                    wbuttons: WButtons::from_bits_truncate(u32::from(cmd.wbuttons)),
+                    forward_move: 0,
+                    right_move: 0,
+                    up_move: 0,
+                    double_tap: 0,
+                    weapon: sanitize_weapon(i32::from(cmd.weapon)),
+                };
+                let old_event_sequence = p.pm_ps.event_sequence;
+                let world_adapter =
+                    CollisionWorldPmoveAdapter::new(engine.collision_world(), ENTITYNUM_NONE);
+                pmove(&mut p.pm_ps, &input, &world_adapter, &self.pmove_config);
+                p.wire_ps.command_time = p.pm_ps.command_time;
+                p.wire_ps.origin = p.pm_ps.origin;
+                p.wire_ps.velocity = p.pm_ps.velocity;
+                p.wire_ps.viewheight = p.pm_ps.view_height;
+                p.wire_ps.ground_entity_num = p.pm_ps.ground_entity_num;
+                p.wire_ps.pm_flags = p.pm_ps.pm_flags.bits() as i32;
+                p.wire_ps.pm_time = p.pm_ps.pm_time;
+                p.wire_ps.e_flags = p.pm_ps.eflags.bits() as i32 & !EF_VEHICLE_SEATED;
+                sync_pmove_weapon_state(&p.pm_ps, &mut p.wire_ps, p.health);
+                let new_events = p
+                    .pm_ps
+                    .event_sequence
+                    .wrapping_sub(old_event_sequence)
+                    .clamp(0, MAX_PS_EVENTS as i32);
+                for back in (1..=new_events).rev() {
+                    let seq = p.pm_ps.event_sequence.wrapping_sub(back);
+                    let slot = (seq as u32 as usize) & (MAX_PS_EVENTS - 1);
+                    let (event, parm) = (p.pm_ps.events[slot], p.pm_ps.event_parms[slot]);
+                    p.push_entity_event(event, parm);
+                    if !limbo && is_fall_damage_event(event) {
+                        falls.push(event);
+                    }
+                }
                 let msec = (cmd.server_time - prev_cmd_time).clamp(0, 200);
                 anim::animate_dead(self.player_anims.as_deref(), p, client_num, msec);
+            }
+            for event in falls {
+                let world = engine.collision_world();
+                self.apply_fall_damage(client_num, event, self.last_frame_time, world);
             }
             if cmd.up_move > 0 || activate_pressed {
                 self.tap_out(client_num, self.last_frame_time);
@@ -602,6 +683,7 @@ impl NativeVehicleGameHost {
         }
 
         let mut shots: Vec<FiredShot> = Vec::new();
+        let mut falls: Vec<i32> = Vec::new();
         let mut pliers_active = false;
         // Mounted `misc_mg42` gunners: gun arcs into `pmext` before pmove (S3).
         self.mg42_prepare_pmove(client_num, engine.collision_world());
@@ -675,6 +757,9 @@ impl NativeVehicleGameHost {
                 let slot = (seq as u32 as usize) & (MAX_PS_EVENTS - 1);
                 let (event, parm) = (player.pm_ps.events[slot], player.pm_ps.event_parms[slot]);
                 player.push_entity_event(event, parm);
+                if is_fall_damage_event(event) {
+                    falls.push(event);
+                }
                 if is_fire_event(event) {
                     shots.push(FiredShot {
                         weapon: player.pm_ps.weapon,
@@ -703,15 +788,26 @@ impl NativeVehicleGameHost {
                 && (weaponstate == WeaponState::Ready as i32
                     || weaponstate == WeaponState::Firing as i32);
         }
+        // `ClientEvents`: `G_FallDamage` for the landing events (they precede this command's
+        // weapon events in the ring, which `PM_Weapon` raises after `PM_CrashLand`).
+        for event in falls {
+            let world = engine.collision_world();
+            self.apply_fall_damage(client_num, event, server_time, world);
+        }
         // Mounted `misc_mg42`: stay behind the gun and fire its rounds (S3).
         self.mg42_after_pmove(client_num, server_time, engine.collision_world());
 
         if pliers_active && dt_ms > 0 {
             let dt_secs = (dt_ms as f32) * 0.001;
             let world = engine.collision_world();
-            let _ = self.repair_nearest_vehicle(client_num, dt_secs, server_time, world);
-            // Construct / rebuild map objectives (S2).
-            self.objectives_pliers(client_num, dt_ms, server_time);
+            // `Weapon_Engineer` works on one target per pliers use: a hull being repaired is
+            // not also paid for as construction. Construct / rebuild map objectives (S2).
+            if self
+                .repair_nearest_vehicle(client_num, dt_secs, server_time, world)
+                .is_none()
+            {
+                self.objectives_pliers(client_num, dt_ms, server_time, world);
+            }
             if self
                 .players
                 .get(&client_num)
@@ -729,7 +825,7 @@ impl NativeVehicleGameHost {
         {
             let world = engine.collision_world();
             self.update_player_cursor_hint(client_num, world);
-            self.ordnance_cursor_hint(client_num);
+            self.ordnance_cursor_hint(client_num, world);
             self.apply_objective_cursor_hint(client_num);
             self.mg42_cursor_hint(client_num, world);
         }

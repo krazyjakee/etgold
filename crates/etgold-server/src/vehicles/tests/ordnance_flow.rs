@@ -5,26 +5,27 @@ use etgold_physics::bg_classes::{
     PC_COVERTOPS, PC_ENGINEER as BG_PC_ENGINEER, PC_FIELDOPS, PC_MEDIC, WP_CARBINE, WP_DYNAMITE,
     WP_GRENADE_LAUNCHER, WP_MP40, WP_PANZERFAUST, WP_SATCHEL, WP_SATCHEL_DET, WP_SMOKE_MARKER,
 };
-use etgold_physics::{PmType, weapon_entry};
+use etgold_physics::{PmFlags, PmType, weapon_entry};
 use glam::Vec3;
 
 use super::super::combat::{
-    DamageCause, EV_GIB_PLAYER, EV_MEDIC_CALL, EV_PAIN, GIB_HEALTH, MOD_SUICIDE,
+    DamageCause, EV_GIB_PLAYER, EV_MEDIC_CALL, EV_PAIN, EXPLOSIVE_KNOCKBACK_MAX_XY,
+    EXPLOSIVE_KNOCKBACK_MAX_Z, G_KNOCKBACK, GIB_HEALTH, MOD_SUICIDE,
 };
+use super::super::hitbox::{EV_PLAYER_HIT, HIT_BODYSHOT};
 use super::super::ordnance::{
     self, ET_AIRSTRIKE_PLANE, ET_EVENTS, ET_ITEM, ET_MISSILE, EV_AIRSTRIKEMESSAGE, EV_ARTYMESSAGE,
     EV_GENERAL_SOUND, EV_MISSILE_FALLING, EV_MISSILE_MISS, EV_OBITUARY, EV_PLAYER_REVIVE,
     ITEM_HEALTH, MISSILE_PRESTEP_TIME_MS, PW_INVULNERABLE, TEMP_EVENT_LIFETIME_MS,
     means_of_death as mods, ordnance_spec,
 };
-use super::super::support::TAPOUT_RESPAWN_MS;
 use super::{
-    NativeVehicleGameHost, TestBridge, UserCmd, custom_test_world, duel_test_world, test_host,
-    think, vehicle_test_world,
+    NativeVehicleGameHost, TestBridge, UserCmd, custom_test_world, duel_test_world,
+    run_to_next_wave, test_host, think, vehicle_test_world,
 };
 use crate::game_abi::{GameEngineBridge, GameHost};
 use crate::interest::EntityTeam;
-use crate::vehicles::{CS_CHARGETIMES, PLAYER_RESPAWN_DELAY_MS, VEHICLE_ENTER_RADIUS, weapon_slot};
+use crate::vehicles::{CS_CHARGETIMES, DEATH_RESPAWN_LOCK_MS, VEHICLE_ENTER_RADIUS, weapon_slot};
 
 fn place(host: &mut NativeVehicleGameHost, cid: i32, origin: Vec3) {
     if let Some(p) = host.players.get_mut(&cid) {
@@ -180,6 +181,115 @@ fn grenade_splash_hurts_enemies_and_self_not_teammates_with_obituary_and_feedbac
             .iter()
             .any(|e| e.e_type >= ET_EVENTS)
     );
+}
+
+#[test]
+fn splash_knockback_pushes_enemies_halves_for_satchels_and_allows_explosive_jumps() {
+    let mut bridge = TestBridge::new(duel_test_world());
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    host.client_begin(0, &mut bridge).expect("axis");
+    host.client_begin(1, &mut bridge).expect("allies");
+    place(&mut host, 0, Vec3::new(-600.0, 0.0, 24.0));
+    place(&mut host, 1, Vec3::new(200.0, 0.0, 24.0));
+    if let Some(p) = host.players.get_mut(&1) {
+        p.pm_ps.weapon = WP_MP40;
+    }
+    let reset_motion = |host: &mut NativeVehicleGameHost, cid: i32| {
+        if let Some(p) = host.players.get_mut(&cid) {
+            p.pm_ps.velocity = Vec3::ZERO;
+            p.wire_ps.velocity = Vec3::ZERO;
+            p.pm_ps.pm_time = 0;
+            p.wire_ps.pm_time = 0;
+            p.pm_ps.pm_flags.remove(PmFlags::TIME_KNOCKBACK);
+            p.wire_ps.pm_flags &= !(PmFlags::TIME_KNOCKBACK.bits() as i32);
+        }
+    };
+    let knock = |host: &NativeVehicleGameHost, cid: i32| {
+        let ps = host.client_player_state(cid);
+        assert_eq!(
+            ps.velocity, host.players[&cid].pm_ps.velocity,
+            "wire and pmove agree"
+        );
+        (
+            ps.velocity,
+            ps.pm_time,
+            ps.pm_flags & PmFlags::TIME_KNOCKBACK.bits() as i32 != 0,
+        )
+    };
+    host.last_frame_time = 1_000;
+    let world = bridge.collision_world();
+
+    // Enemy grenade 150 u to the side: 98 points, pushed away from the blast and up
+    // (`dir[2] += 24`) at `98 * g_knockback / 200` u/s, `pm_time = 2 * 98`.
+    let grenade = ordnance_spec(WP_GRENADE_LAUNCHER).expect("grenade");
+    let side = Vec3::new(200.0, 150.0, 0.0);
+    host.detonate(grenade, 0, EntityTeam::Axis, side, Vec3::Z, 1_000, world);
+    assert_eq!(host.player_health(1), Some(2));
+    let away = Vec3::new(0.0, -150.0, 22.0 + 24.0).normalize();
+    let (v, pm_time, timed) = knock(&host, 1);
+    assert!(
+        (v - away * (98.0 * G_KNOCKBACK / 200.0)).length() < 0.5,
+        "{v:?}"
+    );
+    assert!(v.y < 0.0 && v.z > 0.0);
+    assert_eq!((pm_time, timed), (196, true));
+    // The thrower hears the hit: `EV_PLAYER_HIT` with `HIT_BODYSHOT` (no head shots on splash).
+    let thrower = host.client_player_state(0);
+    assert!(
+        thrower
+            .events
+            .iter()
+            .zip(thrower.event_parms.iter())
+            .any(|(&e, &parm)| e == EV_PLAYER_HIT && parm == HIT_BODYSHOT),
+        "{:?}",
+        thrower.events
+    );
+
+    // Satchels (and landmines) knock back half as hard: 98 / 2 = 49.
+    health_set(&mut host, 1, 100);
+    reset_motion(&mut host, 1);
+    let satchel = ordnance_spec(WP_SATCHEL).expect("satchel");
+    host.detonate(satchel, 0, EntityTeam::Axis, side, Vec3::Z, 1_100, world);
+    let (v, pm_time, timed) = knock(&host, 1);
+    assert!(
+        (v - away * (49.0 * G_KNOCKBACK / 200.0)).length() < 0.5,
+        "{v:?}"
+    );
+    assert_eq!((pm_time, timed), (98, true));
+
+    // Rocket jump: your own panzerfaust 160 u behind your feet (184 points) throws you forward
+    // and up, clamped to the explosive 480 u/s horizontal envelope; no vertical damping.
+    health_set(&mut host, 0, 300);
+    if let Some(p) = host.players.get_mut(&0) {
+        p.pm_ps.weapon = WP_PANZERFAUST;
+    }
+    reset_motion(&mut host, 0);
+    let behind = Vec3::new(-760.0, 0.0, 0.0);
+    let panzer = ordnance_spec(WP_PANZERFAUST).expect("panzer");
+    host.detonate(panzer, 0, EntityTeam::Axis, behind, Vec3::Z, 1_200, world);
+    assert_eq!(host.player_health(0), Some(300 - 184));
+    let push = Vec3::new(160.0, 0.0, 22.0 + 24.0).normalize();
+    let (v, pm_time, timed) = knock(&host, 0);
+    assert_eq!(v.x, EXPLOSIVE_KNOCKBACK_MAX_XY, "{v:?}");
+    assert!(v.y.abs() < 1e-3);
+    assert!(
+        (v.z - push.z * (184.0 * G_KNOCKBACK / 200.0)).abs() < 0.5,
+        "{v:?}"
+    );
+    assert!(v.z > 0.0 && v.z <= EXPLOSIVE_KNOCKBACK_MAX_Z);
+    assert_eq!((pm_time, timed), (200, true));
+
+    // Grenade jump: your own grenade lifts you only a quarter as much (88 points).
+    health_set(&mut host, 0, 100);
+    reset_motion(&mut host, 0);
+    host.detonate(grenade, 0, EntityTeam::Axis, behind, Vec3::Z, 1_300, world);
+    assert_eq!(host.player_health(0), Some(100 - 88));
+    let full = push * (88.0 * G_KNOCKBACK / 200.0);
+    let (v, _, timed) = knock(&host, 0);
+    assert!((v.x - full.x).abs() < 0.5, "{v:?}");
+    assert!((v.z - full.z * 0.25).abs() < 0.5, "{v:?}");
+    assert!(timed);
 }
 
 #[test]
@@ -374,23 +484,32 @@ fn medic_packs_revive_regen_and_team_max_health_with_tap_out() {
         .expect("revive event");
     assert_eq!(revive.client_num, 0);
 
-    // Enemies are not revived; tapping out ends the wounded window.
+    // Enemies are not revived; tapping out (after the 800 ms `respawnTime` lock) ends the
+    // wounded window, and the next reinforcement wave respawns the player.
+    let in_limbo = |host: &NativeVehicleGameHost, cid: i32| {
+        host.players[&cid]
+            .pm_ps
+            .pm_flags
+            .contains(etgold_physics::PmFlags::LIMBO)
+    };
     place(&mut host, 1, Vec3::new(200.0, 0.0, 24.0));
     host.kill_player(1, 5_600, bridge.collision_world());
     host.syringe_revive(0, 5_650, bridge.collision_world());
     assert_eq!(host.player_health(1), Some(0));
     host.kill_player(2, 5_700, bridge.collision_world());
-    host.tap_out(2, 5_900);
     assert_eq!(
         host.players[&2].respawn_at_ms,
-        5_700 + PLAYER_RESPAWN_DELAY_MS
+        5_700 + DEATH_RESPAWN_LOCK_MS
     );
+    host.tap_out(2, 5_700 + DEATH_RESPAWN_LOCK_MS);
+    assert!(!in_limbo(&host, 2), "no tap out during the death animation");
     host.tap_out(2, 6_800);
-    assert_eq!(host.players[&2].respawn_at_ms, 5_700 + TAPOUT_RESPAWN_MS);
+    assert!(in_limbo(&host, 2));
     host.syringe_revive(0, 6_850, bridge.collision_world());
     assert_eq!(host.player_health(2), Some(0), "tapped out: no revive");
-    host.run_frame(5_700 + TAPOUT_RESPAWN_MS, &mut bridge)
-        .expect("respawn");
+    host.run_frame(6_900, &mut bridge).expect("limbo frame");
+    assert_eq!(host.player_health(2), Some(0), "waits for the wave");
+    run_to_next_wave(&mut host, &mut bridge, 2, 6_900);
     assert_eq!(
         host.player_health(2),
         Some(110),
@@ -587,7 +706,7 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
         Vec3::new(pitch, to.y.atan2(to.x).to_degrees(), 0.0),
     );
     for _ in 0..36 {
-        host.pliers_charge_work(2, 6_000);
+        host.pliers_charge_work(2, 6_000, bridge.collision_world());
     }
     let armed = host
         .ordnance
@@ -806,7 +925,10 @@ fn wounded_bodies_take_damage_until_limbo_or_gib_and_kill_goes_to_limbo() {
         (suicide.other_entity_num2, suicide.event_parm),
         (2, MOD_SUICIDE)
     );
-    assert_eq!(host.players[&2].respawn_at_ms, 2_000 + TAPOUT_RESPAWN_MS);
+    assert_eq!(
+        host.players[&2].respawn_at_ms,
+        2_000 + DEATH_RESPAWN_LOCK_MS
+    );
 
     // `/kill` while wounded only taps out: no second death, timer reset or obituary.
     assert_eq!(
@@ -824,6 +946,208 @@ fn wounded_bodies_take_damage_until_limbo_or_gib_and_kill_goes_to_limbo() {
     host.cmd_kill(0, 2_200, world);
     assert!(in_limbo(&host, 0));
     assert_eq!(host.players[&0].died_at_ms, 2_100);
-    assert_eq!(host.players[&0].respawn_at_ms, 2_100 + TAPOUT_RESPAWN_MS);
+    assert_eq!(
+        host.players[&0].respawn_at_ms,
+        2_100 + DEATH_RESPAWN_LOCK_MS
+    );
     assert_eq!(obituaries(&host), before);
+}
+
+/// Aim `cid`, standing at its current origin, at `target`.
+fn aim_at(host: &mut NativeVehicleGameHost, cid: i32, target: Vec3) {
+    let p = &host.players[&cid];
+    let eye = p.pm_ps.origin + Vec3::new(0.0, 0.0, p.pm_ps.view_height as f32);
+    let to = target - eye;
+    let pitch = -to.z.atan2(to.x.hypot(to.y)).to_degrees();
+    aim(
+        host,
+        cid,
+        Vec3::new(pitch, to.y.atan2(to.x).to_degrees(), 0.0),
+    );
+}
+
+/// Throw a landmine from `from`, let it settle, and return its slot and resting origin.
+fn settled_landmine(
+    host: &mut NativeVehicleGameHost,
+    bridge: &mut TestBridge,
+    cid: i32,
+    from: Vec3,
+    now: i32,
+) -> (i32, Vec3) {
+    use etgold_physics::bg_classes::WP_LANDMINE;
+    place(host, cid, from);
+    aim(host, cid, Vec3::ZERO);
+    let spec = ordnance_spec(WP_LANDMINE).expect("landmine");
+    host.launch_ordnance(cid, spec, 0, now, bridge.collision_world());
+    let entity_num = host
+        .ordnance
+        .live
+        .iter()
+        .filter(|o| o.spec.weapon == WP_LANDMINE)
+        .map(|o| o.entity_num)
+        .max()
+        .expect("landmine thrown");
+    frames(host, bridge, now, now + 2_000);
+    let mine = host
+        .ordnance
+        .live
+        .iter()
+        .find(|o| o.entity_num == entity_num)
+        .expect("landmine resting");
+    assert!(!mine.path.is_moving() && !mine.armed);
+    (entity_num, mine.origin)
+}
+
+fn landmine(host: &NativeVehicleGameHost, entity_num: i32) -> Option<&ordnance::LiveOrdnance> {
+    host.ordnance
+        .live
+        .iter()
+        .find(|o| o.entity_num == entity_num)
+}
+
+fn arm_landmine(host: &mut NativeVehicleGameHost, entity_num: i32, now: i32) {
+    let o = host
+        .ordnance
+        .live
+        .iter_mut()
+        .find(|o| o.entity_num == entity_num)
+        .expect("landmine");
+    o.armed = true;
+    o.armed_at_ms = now;
+    o.progress = 5;
+}
+
+#[test]
+fn landmine_primes_after_2s_triggers_on_enemies_and_planter_and_blows_after_step_off() {
+    use etgold_physics::EntityFlags;
+    use etgold_physics::bg_classes::{WP_LANDMINE, WP_PLIERS};
+
+    let mut bridge = TestBridge::new(duel_test_world());
+    let mut host = test_host();
+    host.init(0, 1, false, &mut bridge).expect("init");
+    // 0 and 2 are Axis, 1, 3 and 5 Allies.
+    for cid in [0, 1, 2, 3, 5] {
+        host.client_begin(cid, &mut bridge).expect("begin");
+    }
+    host.last_frame_time = 1_000;
+    let far = |x: f32, y: f32| Vec3::new(x, y, 24.0);
+    place(&mut host, 0, far(-1_500.0, -1_500.0));
+    place(&mut host, 1, far(1_500.0, -1_500.0));
+    place(&mut host, 3, far(1_500.0, 1_500.0));
+    place(&mut host, 5, far(1_500.0, 0.0));
+    host.set_player_class(2, BG_PC_ENGINEER);
+    let (a, m) = settled_landmine(&mut host, &mut bridge, 2, far(-200.0, 100.0), 1_000);
+
+    // The planter arms it standing 40 units away, inside the 64-unit trigger sphere: the 2 s
+    // prime delay (`G_LandminePrime`) lets them walk off without setting it off.
+    arm_landmine(&mut host, a, 3_000);
+    place(&mut host, 2, m + Vec3::new(-40.0, 0.0, 24.0));
+    frames(&mut host, &mut bridge, 3_000, 4_500);
+    assert!(!landmine(&host, a).expect("mine").triggered, "not live yet");
+    place(&mut host, 2, far(-1_500.0, 1_500.0));
+    frames(&mut host, &mut bridge, 4_500, 5_500);
+    assert!(!landmine(&host, a).expect("mine").triggered);
+
+    // Friendly fire is off: a teammate standing on it never sets it off.
+    place(&mut host, 0, m + Vec3::new(0.0, 0.0, 24.0));
+    frames(&mut host, &mut bridge, 5_500, 6_000);
+    assert!(!landmine(&host, a).expect("mine").triggered, "teammate");
+    place(&mut host, 0, far(-1_500.0, -1_500.0));
+
+    // `G_LandmineSnapshotCallback`: the armed mine is kept off enemy snapshots...
+    assert_eq!(host.landmine_enemy_reveal(a), Some(Vec::new()));
+    let tracked = host.tracked_entities(6_000);
+    let entry = tracked
+        .iter()
+        .find(|t| t.state.number == a)
+        .expect("tracked mine");
+    assert_eq!(entry.enemy_reveal, Some(Vec::new()));
+    // ...except for an enemy covert ops looking through binoculars, who spots it in 2.5 s.
+    host.set_player_class(3, PC_COVERTOPS);
+    place(&mut host, 3, m + Vec3::new(-200.0, 0.0, 24.0));
+    aim_at(&mut host, 3, m + Vec3::new(0.0, 0.0, 4.0));
+    if let Some(p) = host.players.get_mut(&3) {
+        p.pm_ps.eflags.insert(EntityFlags::ZOOMING);
+    }
+    assert_eq!(host.landmine_enemy_reveal(a), Some(vec![3]));
+    frames(&mut host, &mut bridge, 6_000, 9_000);
+    let mine = landmine(&host, a).expect("mine");
+    assert!(mine.spotted && !mine.triggered, "landmine revealed");
+    assert_eq!(
+        host.landmine_enemy_reveal(a),
+        None,
+        "spotted mines go to everyone"
+    );
+    let es = host
+        .snapshot_entities()
+        .into_iter()
+        .find(|e| e.number == a)
+        .expect("mine entity");
+    assert_eq!((es.effect1_time, es.modelindex2), (1, 1));
+    let (at_ms, progress) = host.ordnance.mine_spot_hints[&3];
+    assert_eq!(progress, 250);
+    host.last_frame_time = at_ms;
+    host.ordnance_cursor_hint(3, bridge.collision_world());
+    assert_eq!(
+        host.client_player_state(3).server_cursor_hint,
+        44,
+        "HINT_LANDMINE"
+    );
+    host.last_frame_time = 9_000;
+    place(&mut host, 3, far(1_500.0, 1_500.0));
+
+    // An enemy anywhere in the 64-unit sphere (|dz| < 45) triggers it, and it holds while they
+    // stay on it...
+    place(&mut host, 1, m + Vec3::new(40.0, 0.0, 24.0));
+    frames(&mut host, &mut bridge, 9_000, 9_050);
+    let mine = landmine(&host, a).expect("mine");
+    assert!(mine.triggered && mine.fuse_at_ms.is_none());
+    let es = host
+        .snapshot_entities()
+        .into_iter()
+        .find(|e| e.number == a)
+        .expect("mine entity");
+    assert_eq!((es.effect1_time, es.time), (2, 9_050));
+    frames(&mut host, &mut bridge, 9_050, 10_050);
+    assert!(landmine(&host, a).is_some_and(|o| o.fuse_at_ms.is_none()));
+    assert_eq!(host.player_health(1), Some(100));
+    // ...then blows 300 ms after the last player steps off (`LandMinePostTrigger`).
+    place(&mut host, 1, far(1_500.0, -1_500.0));
+    frames(&mut host, &mut bridge, 10_050, 10_300);
+    assert_eq!(landmine(&host, a).and_then(|o| o.fuse_at_ms), Some(10_400));
+    frames(&mut host, &mut bridge, 10_300, 10_450);
+    assert!(landmine(&host, a).is_none());
+    assert!(has_event(&host, EV_MISSILE_MISS, WP_LANDMINE));
+
+    // The planter sets off their own mine once it is live, and an engineer can still defuse a
+    // triggered mine while someone stands on it ("don't move, engineer!").
+    let (b, m) = settled_landmine(&mut host, &mut bridge, 2, far(-200.0, -600.0), 10_450);
+    arm_landmine(&mut host, b, 12_450);
+    place(&mut host, 2, far(-1_500.0, 1_500.0));
+    frames(&mut host, &mut bridge, 12_450, 14_500);
+    place(&mut host, 2, m + Vec3::new(0.0, 0.0, 24.0));
+    frames(&mut host, &mut bridge, 14_500, 14_550);
+    assert!(
+        landmine(&host, b).is_some_and(|o| o.triggered),
+        "planter triggers"
+    );
+    host.set_player_class(5, BG_PC_ENGINEER);
+    place(&mut host, 5, m + Vec3::new(-32.0, 0.0, 24.0));
+    aim_at(&mut host, 5, m + Vec3::new(0.0, 0.0, 8.0));
+    if let Some(p) = host.players.get_mut(&5) {
+        p.pm_ps.weapon = WP_PLIERS;
+        p.wire_ps.weapon = WP_PLIERS;
+    }
+    for _ in 0..300 {
+        if landmine(&host, b).is_none() {
+            break;
+        }
+        host.pliers_charge_work(5, 14_550, bridge.collision_world());
+    }
+    assert!(landmine(&host, b).is_none(), "triggered mine defused");
+    place(&mut host, 2, far(-1_500.0, 1_500.0));
+    place(&mut host, 5, far(1_500.0, 0.0));
+    frames(&mut host, &mut bridge, 14_550, 15_200);
+    assert!(!has_event(&host, EV_MISSILE_MISS, WP_LANDMINE));
+    assert_eq!(host.player_health(2), Some(100));
 }

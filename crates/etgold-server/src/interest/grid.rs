@@ -86,6 +86,10 @@ pub struct TrackedEntity {
     /// landmark models of map objectives (a radar dish seen across the valley). Enemy LOS
     /// filtering still applies to players and vehicles; this only bypasses the view radius.
     pub broadcast: bool,
+    /// `r.snapshotCallback` team secret (e.g. an unspotted armed landmine,
+    /// `G_LandmineSnapshotCallback`): when `Some`, observers on the opposing team receive this
+    /// entity only if their client number is listed.
+    pub enemy_reveal: Option<Vec<i32>>,
 }
 
 impl TrackedEntity {
@@ -109,6 +113,7 @@ impl TrackedEntity {
             estimated_wire_bytes: DEFAULT_ENTITY_WIRE_BYTES,
             single_client: None,
             broadcast: false,
+            enemy_reveal: None,
         }
     }
 
@@ -123,6 +128,14 @@ impl TrackedEntity {
     #[must_use]
     pub const fn with_single_client(mut self, client_num: i32) -> Self {
         self.single_client = Some(client_num);
+        self
+    }
+
+    /// Hide this entity from the opposing team except for the `reveal_to` client numbers
+    /// (`G_LandmineSnapshotCallback`).
+    #[must_use]
+    pub fn with_enemy_secret(mut self, reveal_to: Vec<i32>) -> Self {
+        self.enemy_reveal = Some(reveal_to);
         self
     }
 

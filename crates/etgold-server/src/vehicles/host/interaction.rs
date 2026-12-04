@@ -15,6 +15,9 @@ use crate::vehicles::vehicle_state::{
     hull_closest_point, hull_point_visible,
 };
 
+/// `constructibleStats.chargebarreq` of the hull repair: the `func_constructible` default (1).
+const VEHICLE_REPAIR_CHARGE_BAR_REQ: f32 = 1.0;
+
 impl NativeVehicleGameHost {
     pub fn try_enter_nearest_vehicle(
         &mut self,
@@ -326,9 +329,21 @@ impl NativeVehicleGameHost {
         }
 
         let idx = best_idx?;
+        // ET repairs a disabled tank through a `func_constructible` (`TryConstructing`), paid
+        // from the engineer charge bar by `ReadyToConstruct`. The hull repair is charged the
+        // same way: a full 0 -> max_health repair costs `chargebarreq` (stock default 1) bars,
+        // and an empty bar stops the repair.
+        let repair_hp = VEHICLE_REPAIR_HP_PER_SEC * dt_secs;
+        let max_hp = self.vehicles[idx].spec.max_health.max(1);
+        let cost_ms = VEHICLE_REPAIR_CHARGE_BAR_REQ
+            * self.pmove_config.charge_times.engineer as f32
+            * repair_hp
+            / max_hp as f32;
+        if !self.ready_to_construct(client_num, cost_ms, level_time) {
+            return None;
+        }
         let v = &mut self.vehicles[idx];
-        let max_hp = v.spec.max_health;
-        v.repair_remainder += VEHICLE_REPAIR_HP_PER_SEC * dt_secs;
+        v.repair_remainder += repair_hp;
         let whole = v.repair_remainder.floor() as i32;
         if whole > 0 {
             v.repair_remainder -= whole as f32;
