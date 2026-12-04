@@ -8,6 +8,7 @@ pub mod capture_markers;
 pub mod chat;
 pub mod command_map;
 pub mod compass;
+pub(crate) mod compass_material;
 pub mod connection;
 pub mod console;
 pub mod controller_ui;
@@ -51,9 +52,14 @@ pub mod vote_menu;
 pub mod wizard;
 
 use bevy::camera::CameraUpdateSystems;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use bevy_egui::{EguiContexts, EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass};
+use bevy_egui::{
+    EguiContexts, EguiInput, EguiPlugin, EguiPostUpdateSet, EguiPreUpdateSet,
+    EguiPrimaryContextPass, EguiRenderOutput, EguiWantsInput,
+};
+use etgold_physics::pmove::{PERS_TEAM, PmFlags, STAT_HEALTH, TEAM_SPECTATOR};
 
 use crate::cmd::{CmdSystems, LocalCommandEvent};
 use crate::input::InputState;
@@ -80,14 +86,33 @@ impl Plugin for EtUiPlugin {
         if !app.is_plugin_added::<EguiPlugin>() {
             app.add_plugins(EguiPlugin::default());
         }
+        // Gate the entire `bevy_egui` pass behind `any_egui_overlay_visible` so pure gameplay
+        // (with native `bevy_ui` HUD, compass, and compact fireteam overlay) executes zero egui
+        // systems, layout, tessellation, or GPU uploads (#126).
+        app.configure_sets(
+            PreUpdate,
+            (
+                EguiPreUpdateSet::ProcessInput,
+                EguiPreUpdateSet::BeginPass,
+            )
+                .run_if(any_egui_overlay_visible),
+        );
         // Run egui passes after transform propagation and camera updates so world-projected
-        // overlays (fireteam sprites, spectator nameplates, shoutcaster trails) use the current
+        // overlays (spectator nameplates, shoutcaster trails, capture markers) use the current
         // frame's camera `GlobalTransform` and projection matrix.
         app.configure_sets(
             PostUpdate,
-            EguiPostUpdateSet::EndPass
-                .after(TransformSystems::Propagate)
-                .after(CameraUpdateSystems),
+            (
+                EguiPostUpdateSet::EndPass
+                    .after(TransformSystems::Propagate)
+                    .after(CameraUpdateSystems),
+                EguiPostUpdateSet::ProcessOutput,
+            )
+                .run_if(any_egui_overlay_visible),
+        );
+        app.add_systems(
+            PostUpdate,
+            clear_egui_when_hidden_system.run_if(not(any_egui_overlay_visible)),
         );
         // The systems of the egui pass all borrow the primary egui context (`EguiContexts`), so
         // they can never overlap: the multi-threaded executor only adds a task hand-off for each
@@ -201,7 +226,8 @@ impl Plugin for EtUiPlugin {
                     settings::render_settings_window_system,
                     console::render_console_and_devtools_system,
                 )
-                    .chain(),
+                    .chain()
+                    .run_if(any_egui_overlay_visible),
             );
         // HUD crosshair, popups, chat, timers and hit / damage feedback.
         app.add_plugins((
@@ -296,6 +322,202 @@ fn is_offline_map_explorer_screen(
 ) -> bool {
     *screen.get() == UiScreen::InGame
         && hud::is_offline_map_explorer(session.as_deref(), frame.as_deref())
+}
+
+/// Core UI/gameplay resources inspected by [`any_egui_overlay_visible`].
+#[derive(SystemParam)]
+struct CoreEguiGateParams<'w> {
+    screen: Option<Res<'w, State<UiScreen>>>,
+    overlays: Option<Res<'w, UiOverlays>>,
+    hud: Option<Res<'w, HudViewModel>>,
+    session: Option<Res<'w, crate::bridge::ClientGameSession>>,
+    frame: Option<Res<'w, crate::bridge::net_loop::LiveFrame>>,
+    cvars: Option<Res<'w, CvarStore>>,
+    automap: Option<Res<'w, command_map::AutomapState>>,
+    fireteam_ui: Option<Res<'w, fireteam::FireteamUiState>>,
+    hud_layout: Option<Res<'w, hud_layout::HudLayout>>,
+    ingame_menu: Option<Res<'w, ingame_menu::IngameMenuState>>,
+    debriefing: Option<Res<'w, debriefing::DebriefingState>>,
+    stats: Option<Res<'w, stats::StatsState>>,
+}
+
+/// Secondary modal/overlay resources inspected by [`any_egui_overlay_visible`].
+#[derive(SystemParam)]
+struct AuxEguiGateParams<'w> {
+    quickmessage: Option<Res<'w, quickmessage::QuickMessageMenu>>,
+    prompts: Option<Res<'w, server_prompts::ServerPromptState>>,
+    connection: Option<Res<'w, connection::ConnectionUiState>>,
+    video: Option<Res<'w, video::VideoState>>,
+    credits: Option<Res<'w, credits::CreditsUiState>>,
+    vehicle_hud: Option<Res<'w, vehicle_hud::VehicleHudResource>>,
+    multiview: Option<Res<'w, crate::render::multiview::MultiviewViews>>,
+    profiles: Option<Res<'w, crate::profile::ProfileManagerState>>,
+    demos: Option<Res<'w, crate::demo_play::DemoUiState>>,
+    demo_playback: Option<Res<'w, crate::demo_play::DemoPlayback>>,
+    cinematic: Option<Res<'w, crate::roq::CinematicPlayerState>>,
+    map_explorer: Option<Res<'w, MapExplorerState>>,
+}
+
+/// Combined [`SystemParam`] for [`any_egui_overlay_visible`].
+#[derive(SystemParam)]
+pub struct EguiOverlayGateParams<'w> {
+    core: CoreEguiGateParams<'w>,
+    aux: AuxEguiGateParams<'w>,
+}
+
+/// Returns `true` iff any `bevy_egui` screen, modal, menu, console, scoreboard, expanded automap,
+/// or rare gameplay egui overlay is currently visible.
+///
+/// Returns `false` during pure gameplay (including with the native `bevy_ui` HUD, compass minimap,
+/// compact fireteam box, and overhead fireteam sprites all active) so `EguiPrimaryContextPass`
+/// executes zero systems (#126).
+#[must_use]
+pub fn any_egui_overlay_visible(params: EguiOverlayGateParams<'_>) -> bool {
+    let core = &params.core;
+    let aux = &params.aux;
+
+    // Non-gameplay screens (MainMenu, FirstLaunchWizard, ServerBrowser, Connecting, Downloading).
+    if core
+        .screen
+        .as_deref()
+        .is_some_and(|s| *s.get() != UiScreen::InGame)
+    {
+        return true;
+    }
+
+    // Standard egui overlay flags (note: chat input is native `bevy_ui`).
+    if core.overlays.as_deref().is_some_and(|o| {
+        o.show_limbo
+            || o.show_join_flow
+            || o.show_scoreboard
+            || o.show_console
+            || o.show_settings
+            || o.show_netgraph
+            || o.show_dev_tools
+    }) {
+        return true;
+    }
+
+    // Offline Map Explorer overlay (suppressed during synthetic HUD previews).
+    let preview_playing = core.hud.as_deref().is_some_and(|h| h.feedback.playing);
+    if !preview_playing
+        && hud::is_offline_map_explorer(core.session.as_deref(), core.frame.as_deref())
+    {
+        return true;
+    }
+
+    // On-demand in-game egui windows & modals.
+    if core.automap.as_deref().is_some_and(|a| a.expanded)
+        || core
+            .fireteam_ui
+            .as_deref()
+            .is_some_and(|f| f.show_menu || f.prompt.is_some() || f.status.is_some())
+        || core.hud_layout.as_deref().is_some_and(|l| l.editing)
+        || core.ingame_menu.as_deref().is_some_and(|m| m.open)
+        || core.debriefing.as_deref().is_some_and(|d| d.show)
+        || core
+            .stats
+            .as_deref()
+            .is_some_and(|s| s.show_stats || s.show_topshots || s.show_objectives)
+        || aux.quickmessage.as_deref().is_some_and(|q| q.open.is_some())
+        || aux.prompts.as_deref().is_some_and(|p| p.active.is_some())
+        || aux
+            .connection
+            .as_deref()
+            .is_some_and(|c| c.dialog.is_some() || c.stage.is_some())
+        || aux.video.as_deref().is_some_and(|v| v.pending.is_some())
+        || aux
+            .credits
+            .as_deref()
+            .is_some_and(|c| c.show_credits || c.show_changelog)
+        || aux
+            .vehicle_hud
+            .as_deref()
+            .is_some_and(|v| v.state.is_some() || v.nearby.is_some())
+        || aux
+            .multiview
+            .as_deref()
+            .is_some_and(|m| m.state.is_active() || m.state.total_clients() > 0)
+        || aux.profiles.as_deref().is_some_and(|p| p.open)
+        || aux.demos.as_deref().is_some_and(|d| d.show_browser)
+        || aux
+            .demo_playback
+            .as_deref()
+            .is_some_and(crate::demo_play::DemoPlayback::active)
+        || aux
+            .cinematic
+            .as_deref()
+            .is_some_and(crate::roq::CinematicPlayerState::is_playing)
+        || aux.map_explorer.as_deref().is_some_and(|m| m.open)
+    {
+        return true;
+    }
+
+    // Live match state that still draws specialized egui overlays (Territory mode HUD / capture
+    // markers, shoutcaster overlay, cheat grenade trails, or spectator / wounded / limbo banner).
+    if core.frame.as_deref().is_some_and(|f| f.active)
+        && let Some(session) = core.session.as_deref()
+    {
+        let state = &session.cgame.state;
+        if state.territory.is_active() || state.active_capture_zone.is_some() {
+            return true;
+        }
+        if state.cast.is_shoutcaster(state.local_client_num) {
+            return true;
+        }
+        if core.cvars.as_deref().is_some_and(|c| {
+            c.0.cheats_enabled() && c.0.get_i32("cg_shoutcastGrenadeTrail").unwrap_or(0) != 0
+        }) {
+            return true;
+        }
+        if !session.in_intermission()
+            && let Some(snap) = session.cgame.interpolator.snap()
+        {
+            let ps = &snap.player_state;
+            let health = ps.stats.get(STAT_HEALTH).copied().map_or(0, i32::from);
+            let ps_team = ps.persistant.get(PERS_TEAM).copied().map_or(0, i32::from);
+            let pm_flags = PmFlags::from_bits_truncate(ps.pm_flags as u32);
+            let local_team = state
+                .players
+                .get(&state.local_client_num)
+                .map_or(etgold_cgame::Team::Spectator, |p| p.team);
+            let spectator_or_wounded = health <= 0
+                || ps_team == TEAM_SPECTATOR
+                || pm_flags.contains(PmFlags::LIMBO)
+                || pm_flags.contains(PmFlags::FOLLOW)
+                || (session.is_connected() && local_team == etgold_cgame::Team::Spectator);
+            if spectator_or_wounded {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Clears residual egui input/wants-input/paint state whenever [`any_egui_overlay_visible`] is
+/// `false`, ensuring keys pressed during gameplay never replay when a menu opens later and no
+/// stale paint jobs remain queued.
+fn clear_egui_when_hidden_system(
+    mut inputs: Query<&mut EguiInput>,
+    mut outputs: Query<&mut EguiRenderOutput>,
+    mut wants_input: Option<ResMut<EguiWantsInput>>,
+) {
+    if let Some(mut wants) = wants_input
+        && wants.wants_any_input()
+    {
+        *wants = EguiWantsInput::default();
+    }
+    for mut input in &mut inputs {
+        if !input.events.is_empty() {
+            input.events.clear();
+        }
+    }
+    for mut output in &mut outputs {
+        if !output.paint_jobs.is_empty() {
+            output.paint_jobs.clear();
+        }
+    }
 }
 
 fn apply_et_theme_once_system(mut contexts: EguiContexts, mut initialized: Local<bool>) {
@@ -593,5 +815,207 @@ mod ui_scale_tests {
         assert!((effective_ui_scale(Some(1.25), 1920.0, 1080.0) - 1.25).abs() < 1e-4);
         assert!((effective_ui_scale(Some(0.2), 1920.0, 1080.0) - UI_SCALE_MIN).abs() < 1e-4);
         assert!((effective_ui_scale(Some(5.0), 1920.0, 1080.0) - UI_SCALE_MAX).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod egui_gate_tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    #[derive(Resource, Default)]
+    struct EguiPassCounter(u32);
+
+    fn count_egui_pass_system(mut counter: ResMut<EguiPassCounter>) {
+        counter.0 += 1;
+    }
+
+    fn pure_gameplay_app() -> App {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<UiOverlays>()
+            .init_resource::<CvarStore>()
+            .init_resource::<HudViewModel>()
+            .init_resource::<crate::bridge::ClientGameSession>()
+            .init_resource::<crate::bridge::net_loop::LiveFrame>()
+            .init_resource::<command_map::AutomapState>()
+            .init_resource::<fireteam::FireteamUiState>()
+            .init_resource::<fireteam::FireteamTable>()
+            .init_resource::<FireteamViewModel>()
+            .init_resource::<hud_layout::HudLayout>()
+            .init_resource::<ingame_menu::IngameMenuState>()
+            .init_resource::<debriefing::DebriefingState>()
+            .init_resource::<stats::StatsState>()
+            .init_resource::<quickmessage::QuickMessageMenu>()
+            .init_resource::<server_prompts::ServerPromptState>()
+            .init_resource::<credits::CreditsUiState>()
+            .init_resource::<EguiPassCounter>()
+            .add_systems(
+                Update,
+                count_egui_pass_system.run_if(any_egui_overlay_visible),
+            );
+
+        // Transition into active live gameplay with compass + compact fireteam active.
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::InGame);
+        {
+            let mut frame = app
+                .world_mut()
+                .resource_mut::<crate::bridge::net_loop::LiveFrame>();
+            frame.active = true;
+            frame.synthetic = false;
+        }
+        {
+            let mut ft_vm = app.world_mut().resource_mut::<FireteamViewModel>();
+            ft_vm.fireteam_name = "Able".to_owned();
+            ft_vm.members.push(FireteamMember {
+                name: "Alice".to_owned(),
+                class: PlayerClass::Medic,
+                health: 100,
+                location: "Old City".to_owned(),
+                is_leader: true,
+            });
+        }
+        // Apply state transition (`UiScreen::InGame`).
+        app.update();
+        app.world_mut().resource_mut::<EguiPassCounter>().0 = 0;
+        app
+    }
+
+    fn gate_visible(app: &mut App) -> bool {
+        app.world_mut()
+            .run_system_once(any_egui_overlay_visible)
+            .expect("run any_egui_overlay_visible")
+    }
+
+    #[test]
+    fn pure_gameplay_with_compass_and_fireteam_executes_zero_egui_passes() {
+        let mut app = pure_gameplay_app();
+        // Compass visible (`AutomapState::default().visible == true`), fireteam active, and
+        // native `bevy_ui` chat input active -> still zero egui work.
+        assert!(app.world().resource::<command_map::AutomapState>().visible);
+        app.world_mut().resource_mut::<UiOverlays>().show_chat_input = true;
+        assert!(!gate_visible(&mut app));
+
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<EguiPassCounter>().0, 0);
+    }
+
+    #[test]
+    fn egui_gate_activates_for_menus_modals_expanded_map_and_fireteam_menu() {
+        let mut app = pure_gameplay_app();
+        assert!(!gate_visible(&mut app));
+
+        // Limbo menu.
+        app.world_mut().resource_mut::<UiOverlays>().show_limbo = true;
+        assert!(gate_visible(&mut app));
+        app.update();
+        assert_eq!(app.world().resource::<EguiPassCounter>().0, 1);
+        app.world_mut().resource_mut::<UiOverlays>().show_limbo = false;
+        assert!(!gate_visible(&mut app));
+
+        // Expanded automap (`+mapexpand`).
+        app.world_mut()
+            .resource_mut::<command_map::AutomapState>()
+            .expanded = true;
+        assert!(gate_visible(&mut app));
+        app.world_mut()
+            .resource_mut::<command_map::AutomapState>()
+            .expanded = false;
+        assert!(!gate_visible(&mut app));
+
+        // Fireteam interactive menu & transient status banner.
+        app.world_mut()
+            .resource_mut::<fireteam::FireteamUiState>()
+            .show_menu = true;
+        assert!(gate_visible(&mut app));
+        app.world_mut()
+            .resource_mut::<fireteam::FireteamUiState>()
+            .show_menu = false;
+        app.world_mut()
+            .resource_mut::<fireteam::FireteamUiState>()
+            .status = Some(("Response Sent".to_owned(), 10.0));
+        assert!(gate_visible(&mut app));
+        app.world_mut()
+            .resource_mut::<fireteam::FireteamUiState>()
+            .status = None;
+        assert!(!gate_visible(&mut app));
+
+        // Scoreboard, console, settings, HUD editor, ingame menu, debriefing, stats, quickmessage.
+        app.world_mut().resource_mut::<UiOverlays>().show_scoreboard = true;
+        assert!(gate_visible(&mut app));
+        app.world_mut().resource_mut::<UiOverlays>().show_scoreboard = false;
+
+        app.world_mut().resource_mut::<UiOverlays>().show_console = true;
+        assert!(gate_visible(&mut app));
+        app.world_mut().resource_mut::<UiOverlays>().show_console = false;
+
+        app.world_mut()
+            .resource_mut::<hud_layout::HudLayout>()
+            .editing = true;
+        assert!(gate_visible(&mut app));
+        app.world_mut()
+            .resource_mut::<hud_layout::HudLayout>()
+            .editing = false;
+
+        app.world_mut()
+            .resource_mut::<ingame_menu::IngameMenuState>()
+            .open = true;
+        assert!(gate_visible(&mut app));
+        app.world_mut()
+            .resource_mut::<ingame_menu::IngameMenuState>()
+            .open = false;
+
+        app.world_mut()
+            .resource_mut::<debriefing::DebriefingState>()
+            .show = true;
+        assert!(gate_visible(&mut app));
+        app.world_mut()
+            .resource_mut::<debriefing::DebriefingState>()
+            .show = false;
+
+        app.world_mut()
+            .resource_mut::<stats::StatsState>()
+            .show_stats = true;
+        assert!(gate_visible(&mut app));
+        app.world_mut()
+            .resource_mut::<stats::StatsState>()
+            .show_stats = false;
+
+        app.world_mut()
+            .resource_mut::<quickmessage::QuickMessageMenu>()
+            .open = Some("wm_quickmessage".to_owned());
+        assert!(gate_visible(&mut app));
+        app.world_mut()
+            .resource_mut::<quickmessage::QuickMessageMenu>()
+            .open = None;
+
+        // Territory match active enables Territory egui overlays.
+        app.world_mut()
+            .resource_mut::<crate::bridge::ClientGameSession>()
+            .cgame
+            .state
+            .territory
+            .apply_configstring(
+                etgold_cgame::territory::CS_TERRITORY_META,
+                "v=1;m=0;rc=1;lc=0;at=0;lt=0;as=0;ls=0;af=-1;w=0;wh=0:0",
+                1000,
+            );
+        assert!(gate_visible(&mut app));
+    }
+
+    #[test]
+    fn non_gameplay_screens_always_enable_egui_pass() {
+        let mut app = pure_gameplay_app();
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::MainMenu);
+        app.update();
+        assert!(gate_visible(&mut app));
     }
 }
