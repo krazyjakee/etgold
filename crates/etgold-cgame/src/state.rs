@@ -19,10 +19,13 @@ use crate::engine_api::{
 use crate::events::EventDispatcher;
 use crate::interp::{InterpolatedEntity, SnapshotInterpolator};
 use crate::lightstyles::{LightStyles, ScreenFadeState};
+use crate::objectives::GameStateKind;
 use crate::predict::PredictionState;
 use crate::profile::{GameProfile, normalize_snapshot};
 use crate::splines::SplinePaths;
-use crate::territory::{TerritoryAnnouncementKind, is_territory_configstring};
+use crate::territory::{
+    TerritoryAnnouncementKind, TerritoryCueClock, TerritoryVoice, is_territory_configstring,
+};
 use crate::view::ViewState;
 use crate::weapons::{
     DEFAULT_NO_AMMO_SOUND, ViewModelState, WeaponAssetTable, WeaponId, WeaponSelectContext,
@@ -502,10 +505,21 @@ impl CGameRuntime {
             .map_or(Team::Spectator, |p| p.team);
         let time_ms = self.state.server_time_ms;
         self.state.update_territory_hud(ps.origin, team, time_ms);
+        // HQ voice lines this frame, deduplicated so a sector loss that also starts the enemy's
+        // dominance countdown says "objective lost" once.
+        let mut voices: Vec<TerritoryVoice> = Vec::new();
         for ann in self.state.territory.drain_announcements() {
             let ann_team = match &ann.kind {
-                TerritoryAnnouncementKind::RegionCaptured { by_team, .. } => Some(*by_team),
-                TerritoryAnnouncementKind::RegionLost { to_team, .. } => Some(*to_team),
+                TerritoryAnnouncementKind::RegionCaptured { by_team, .. } => {
+                    if *by_team == team {
+                        voices.push(TerritoryVoice::ObjectiveCaptured);
+                    }
+                    Some(*by_team)
+                }
+                TerritoryAnnouncementKind::RegionLost { to_team, .. } => {
+                    voices.push(TerritoryVoice::ObjectiveLost);
+                    Some(*to_team)
+                }
                 TerritoryAnnouncementKind::RegionCutOff { team, .. }
                 | TerritoryAnnouncementKind::RegionReconnected { team, .. } => Some(*team),
                 TerritoryAnnouncementKind::MatchWon { winner } => Some(*winner),
@@ -517,6 +531,49 @@ impl CGameRuntime {
                 duration_ms: 4000,
                 icon: None,
             });
+        }
+
+        // Match-deciding cues (dominance countdown, time limit, HQ under attack), pushed after
+        // the capture banners so their centre-print wins this frame.
+        let mi = &self.state.match_info;
+        let time_left_ms = (mi.time_limit_min > 0.0).then(|| {
+            let limit_ms = (f64::from(mi.time_limit_min) * 60_000.0).round() as i64;
+            let elapsed_ms = i64::from(time_ms) - i64::from(mi.level_start_time_ms);
+            (limit_ms - elapsed_ms).clamp(0, i64::from(i32::MAX)) as i32
+        });
+        let clock = TerritoryCueClock {
+            now_ms: time_ms,
+            playing: mi.game_state == GameStateKind::Playing,
+            time_left_ms,
+        };
+        for cue in self.state.territory.step_cues(clock) {
+            if let Some(voice) = cue.voice {
+                voices.push(voice);
+            }
+            if let Some(message) = cue.text {
+                out.alerts.push(CGameHudAlert {
+                    channel: HudAlertChannel::CenterPrint,
+                    message,
+                    team: cue.team,
+                    duration_ms: cue.duration_ms,
+                    icon: None,
+                });
+            }
+        }
+
+        let mut played: Vec<TerritoryVoice> = Vec::with_capacity(voices.len());
+        for voice in voices {
+            if played.contains(&voice) {
+                continue;
+            }
+            played.push(voice);
+            // `.sounds` script names are queued as buffered HQ announcements by the client.
+            if let Some(script) = voice.script(team) {
+                out.audio.push(CGameAudioEvent::Global {
+                    sound_path: script.into(),
+                    volume: 1.0,
+                });
+            }
         }
     }
 }

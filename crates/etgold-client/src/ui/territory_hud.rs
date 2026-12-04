@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
-use etgold_cgame::territory::TerritoryMapOverlayRef;
+use etgold_cgame::territory::{DOMINANCE_FINAL_WARNING_MS, TerritoryMapOverlayRef};
 use etgold_cgame::{GameStateKind, Team as CgTeam, TerritoryPreset};
 
 use crate::bridge::ClientGameSession;
@@ -79,6 +79,9 @@ pub struct TerritoryStatusCounts {
     pub hold_team: Option<CgTeam>,
     /// Dominance hold countdown progress (`0..=100`).
     pub hold_progress_pct: u8,
+    /// Milliseconds left on the dominance hold (`None` when no hold is running or the server
+    /// does not advertise the hold duration).
+    pub hold_remaining_ms: Option<i32>,
 }
 
 impl TerritoryStatusCounts {
@@ -158,6 +161,7 @@ pub fn build_territory_status_into(
         allies_score: overlay.allies_score,
         hold_team: overlay.hold_team,
         hold_progress_pct: overlay.hold_progress_pct.min(100),
+        hold_remaining_ms: None,
     }
 }
 
@@ -241,14 +245,22 @@ pub fn format_side_counter(counts: TerritoryStatusCounts, team: CgTeam) -> Strin
     }
 }
 
-/// Formats the restrained dominance-hold countdown label underneath the status strip.
+/// Formats the dominance-hold countdown label underneath the status strip: a `m:ss` countdown
+/// to the holder's victory when the server advertises the hold duration, else the hold progress.
 #[must_use]
-pub fn format_dominance_hold_label(team: CgTeam, progress_pct: u8) -> String {
-    format!(
-        "{} DOMINANCE HOLD · {}%",
-        team.display_name().to_ascii_uppercase(),
-        progress_pct.min(100)
-    )
+pub fn format_dominance_hold_label(
+    team: CgTeam,
+    progress_pct: u8,
+    remaining_ms: Option<i32>,
+) -> String {
+    let team_name = team.display_name().to_ascii_uppercase();
+    match remaining_ms {
+        Some(ms) => {
+            let secs = (ms.max(0) + 999) / 1000;
+            format!("{team_name} WIN IN {}:{:02} · DOMINANCE", secs / 60, secs % 60)
+        }
+        None => format!("{team_name} DOMINANCE HOLD · {}%", progress_pct.min(100)),
+    }
 }
 
 /// Screen-space rectangle of the main `"territory_status"` HUD strip (`None` when hidden or
@@ -277,7 +289,7 @@ pub fn territory_status_strip_rect(
 #[must_use]
 pub fn dominance_hold_bar_rect(strip_rect: egui::Rect, vs: &VirtualScreen) -> egui::Rect {
     let gap = vs.px(2.0).max(2.0);
-    let h = vs.px(11.0).max(12.0);
+    let h = vs.px(13.0).max(14.0);
     egui::Rect::from_min_size(
         egui::pos2(strip_rect.left(), strip_rect.bottom() + gap),
         egui::vec2(strip_rect.width(), h),
@@ -549,7 +561,14 @@ pub fn paint_territory_status_strip(
         && let Some(hold_team) = counts.hold_team
     {
         let bar_rect = dominance_hold_bar_rect(strip_rect, vs);
-        paint_dominance_hold_bar(painter, bar_rect, hold_team, counts.hold_progress_pct);
+        paint_dominance_hold_bar(
+            painter,
+            bar_rect,
+            hold_team,
+            counts.hold_progress_pct,
+            counts.hold_remaining_ms,
+            now_secs,
+        );
     }
 }
 
@@ -659,7 +678,11 @@ fn paint_dominance_hold_bar(
     rect: egui::Rect,
     hold_team: CgTeam,
     progress_pct: u8,
+    remaining_ms: Option<i32>,
+    now_secs: f64,
 ) {
+    // Last 30 s before a dominance victory: pulse the frame in the holder's colour.
+    let urgent = remaining_ms.is_some_and(|ms| ms <= DOMINANCE_FINAL_WARNING_MS);
     painter.rect_filled(
         rect,
         egui::CornerRadius::ZERO,
@@ -683,11 +706,26 @@ fn paint_dominance_hold_bar(
         egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD),
         egui::StrokeKind::Inside,
     );
+    if urgent {
+        let alpha = objective_breathe_alpha(now_secs, true);
+        let pulse = egui::Color32::from_rgba_unmultiplied(
+            team_tint.r(),
+            team_tint.g(),
+            team_tint.b(),
+            (alpha * 255.0).round() as u8,
+        );
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::ZERO,
+            egui::Stroke::new(2.0, pulse),
+            egui::StrokeKind::Outside,
+        );
+    }
     painter.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
-        format_dominance_hold_label(hold_team, progress_pct),
-        egui::FontId::monospace((rect.height() * 0.68).clamp(8.0, 11.0)),
+        format_dominance_hold_label(hold_team, progress_pct, remaining_ms),
+        egui::FontId::monospace((rect.height() * 0.72).clamp(9.0, 12.0)),
         egui_colors::TEXT_PARCHMENT,
     );
 }
@@ -737,7 +775,9 @@ pub fn render_territory_status_system(
     let Some(strip_rect) = territory_status_strip_rect(content, &vs, &layout) else {
         return;
     };
-    let counts = build_territory_status_into(state.territory.map_overlay_ref(), &mut cache.pips);
+    let mut counts =
+        build_territory_status_into(state.territory.map_overlay_ref(), &mut cache.pips);
+    counts.hold_remaining_ms = state.territory.dominance_hold_remaining_ms();
     let now_secs = time.as_deref().map_or(0.0, Time::elapsed_secs_f64);
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Background,
@@ -891,8 +931,12 @@ mod tests {
         assert_eq!(format_side_counter(ter, CgTeam::Axis), "2");
         assert_eq!(format_side_counter(ter, CgTeam::Allies), "1");
         assert_eq!(
-            format_dominance_hold_label(CgTeam::Axis, 65),
+            format_dominance_hold_label(CgTeam::Axis, 65, None),
             "AXIS DOMINANCE HOLD · 65%"
+        );
+        assert_eq!(
+            format_dominance_hold_label(CgTeam::Allies, 30, Some(41_200)),
+            "ALLIES WIN IN 0:42 · DOMINANCE"
         );
 
         // Frontline mode: pips follow chain order from Axis HQ with active_front highlighted.

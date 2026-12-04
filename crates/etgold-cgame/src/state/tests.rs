@@ -1006,6 +1006,15 @@ fn gamestate_and_configstrings_populate_territory_overlay_capture_zone_and_annou
         out.alerts
     );
     assert!(
+        out.audio.iter().any(|a| matches!(
+            a,
+            CGameAudioEvent::Global { sound_path, .. }
+                if &**sound_path == "allies_hq_objective_lost"
+        )),
+        "expected the Allied HQ 'objective lost' voice line, got {:?}",
+        out.audio
+    );
+    assert!(
         out.alerts
             .iter()
             .any(|a| a.message.contains("Allies Base") && a.message.contains("cut off")),
