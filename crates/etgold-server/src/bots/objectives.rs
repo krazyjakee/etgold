@@ -367,7 +367,11 @@ pub fn compute_offense_ratio(
         .iter()
         .filter(|r| r.hq_team.is_none() && r.owner == enemy)
         .count();
-    let total_non_hq = regions.iter().filter(|r| r.hq_team.is_none()).count().max(1);
+    let total_non_hq = regions
+        .iter()
+        .filter(|r| r.hq_team.is_none())
+        .count()
+        .max(1);
 
     let contested_friendly = regions
         .iter()
@@ -426,8 +430,11 @@ pub fn score_team_sectors(
     };
 
     let chokes = detect_supply_choke_sectors(engine, team);
-    let choke_map: BTreeMap<usize, SupplyChokeInfo> =
-        chokes.iter().copied().map(|c| (c.region_index, c)).collect();
+    let choke_map: BTreeMap<usize, SupplyChokeInfo> = chokes
+        .iter()
+        .copied()
+        .map(|c| (c.region_index, c))
+        .collect();
     let reconnect = detect_supply_reconnection_targets(engine, team);
     let active_front = engine.active_front_index();
     let regions = engine.regions();
@@ -637,8 +644,7 @@ impl TerritoryStrategicDirector {
         };
         let enemy_team = enemy_bot_team.to_entity_team();
 
-        let team_bots: Vec<&BotStrategicProfile> =
-            bots.iter().filter(|b| b.team == team).collect();
+        let team_bots: Vec<&BotStrategicProfile> = bots.iter().filter(|b| b.team == team).collect();
         if team_bots.is_empty() || engine.regions().is_empty() {
             return Vec::new();
         }
@@ -1224,13 +1230,7 @@ mod tests {
     fn spawn_selector_prefers_forward_spawn_and_falls_back_to_hq_when_cut_off() {
         let mut engine = five_sector_territory(TerritoryMode::Territory);
         let fs_id = engine
-            .start_forward_spawn(
-                EntityTeam::Axis,
-                2,
-                Vec3::new(80.0, 0.0, 24.0),
-                0.0,
-                true,
-            )
+            .start_forward_spawn(EntityTeam::Axis, 2, Vec3::new(80.0, 0.0, 24.0), 0.0, true)
             .expect("start forward spawn");
         assert!(
             engine

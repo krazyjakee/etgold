@@ -3141,7 +3141,12 @@ fn shader_library_cache_reuses_arc_across_rescoped_vfs_and_misses_on_shader_pak_
     with_shaders.set_local_map_scope(Some("with_shaders"));
     let res_with_shaders = MapVfsResource::new(with_shaders);
     assert!(!Arc::ptr_eq(&res_oasis.shaders, &res_with_shaders.shaders));
-    assert!(res_with_shaders.shaders.get("textures/custom/trim").is_some());
+    assert!(
+        res_with_shaders
+            .shaders
+            .get("textures/custom/trim")
+            .is_some()
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }
