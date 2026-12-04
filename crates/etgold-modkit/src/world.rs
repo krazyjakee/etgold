@@ -21,10 +21,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use etgold_bsp::{
-    EGW_FORMAT_VERSION, EGW_SURFACE_FORMAT_VERSION, EgwBrushFace, EgwBrushPlane, EgwCollisionBrush,
-    EgwCommandMap, EgwHeightfieldTile, EgwHeightfieldTileData, EgwInlineModel, EgwInstance,
-    EgwManifest, EgwMaterialRef, EgwProbeVolume, EgwSunLight, EgwSurfaceTable, EgwTerritoryRegion,
-    MAX_EGW_BRUSHES, MAX_EGW_PLANES_PER_BRUSH, MAX_EGW_TERRITORIES,
+    EGW_FORMAT_VERSION, EGW_HARD_COORD_BOUND, EGW_SURFACE_FORMAT_VERSION, EgwBrushFace,
+    EgwBrushPlane, EgwCollisionBrush, EgwCommandMap, EgwHeightfieldTile, EgwHeightfieldTileData,
+    EgwInlineModel, EgwInstance, EgwLodEntry, EgwManifest, EgwMaterialRef, EgwProbeVolume,
+    EgwSunLight, EgwSurfaceTable, EgwTerritoryRegion, MAX_EGW_BRUSHES, MAX_EGW_INSTANCES,
+    MAX_EGW_PLANES_PER_BRUSH, MAX_EGW_TERRITORIES,
 };
 use etgold_physics::{CONTENTS_SOLID, CONTENTS_WATER, SURF_GRASS, SURF_GRAVEL};
 use glam::Vec3;
@@ -98,9 +99,69 @@ pub struct CompiledWorld {
     pub preview_glb: Option<Vec<u8>>,
 }
 
+/// Default `misc_gltf_prop` LOD1 switch distance in Quake units (matches `ETGold.fgd`).
+const DEFAULT_MISC_GLTF_LOD1_DIST: f32 = 2048.0;
+
+/// Metadata parsed from the `worldspawn` entity of a TrenchBroom `.map` file (#142, #148).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct WorldspawnMetadata {
+    /// Human-readable map title from `worldspawn.message`.
+    pub message: Option<String>,
+    /// Directional sunlight vector in Z-up space from `worldspawn.sun_direction`.
+    pub sun_direction: Option<[f32; 3]>,
+    /// Linear/sRGB `0..1` sunlight color from `worldspawn.sun_color`.
+    pub sun_color: Option<[f32; 3]>,
+    /// Sunlight intensity multiplier from `worldspawn.sun_intensity`.
+    pub sun_intensity: Option<f32>,
+    /// Linear/sRGB `0..1` ambient color from `worldspawn.ambient_color`.
+    pub ambient_color: Option<[f32; 3]>,
+    /// Command map VFS path (or `"auto"`) from `worldspawn.egw_command_map`.
+    pub egw_command_map: Option<String>,
+}
+
+impl WorldspawnMetadata {
+    /// Overrides fields on `base` with any lighting values present in `worldspawn`.
+    #[must_use]
+    pub(crate) fn apply_sun_defaults(&self, base: &EgwSunLight) -> EgwSunLight {
+        EgwSunLight {
+            direction: self.sun_direction.unwrap_or(base.direction),
+            color: self.sun_color.unwrap_or(base.color),
+            intensity: self.sun_intensity.unwrap_or(base.intensity),
+            ambient: self.ambient_color.unwrap_or(base.ambient),
+        }
+    }
+}
+
+/// Parses `worldspawn` metadata and `misc_gltf_prop` instances from a TrenchBroom `.map`.
+pub(crate) fn inspect_trenchbroom_map(
+    map_text: &str,
+) -> Result<(WorldspawnMetadata, Vec<EgwInstance>), String> {
+    let entities = parse_trenchbroom_map(map_text)?;
+    let mut meta = WorldspawnMetadata::default();
+    let mut instances = Vec::new();
+    for (idx, ent) in entities.iter().enumerate() {
+        let classname = ent
+            .properties
+            .get("classname")
+            .map(String::as_str)
+            .unwrap_or("");
+        if classname.eq_ignore_ascii_case("worldspawn") || idx == 0 {
+            meta = parse_worldspawn_metadata(ent)?;
+        } else if classname.eq_ignore_ascii_case("misc_gltf_prop") {
+            if instances.len() >= MAX_EGW_INSTANCES {
+                return Err(format!(
+                    "misc_gltf_prop count exceeds MAX_EGW_INSTANCES ({MAX_EGW_INSTANCES})"
+                ));
+            }
+            instances.push(parse_misc_gltf_prop_entity(ent)?);
+        }
+    }
+    Ok((meta, instances))
+}
+
 /// Compile a [`WorldCompileInput`] into a validated [`CompiledWorld`].
 pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String> {
-    compile_world_with_territories(input, &[], &[])
+    compile_world_with_territories(input, &[], &[], true)
 }
 
 /// Compile a [`WorldCompileInput`] with optional manifest-defined territory regions and links.
@@ -108,6 +169,7 @@ pub(crate) fn compile_world_with_territories(
     input: &WorldCompileInput,
     extra_territories: &[EgwTerritoryRegion],
     extra_territory_links: &[(String, String)],
+    apply_worldspawn_sun: bool,
 ) -> Result<CompiledWorld, String> {
     let map_name = input.name.trim();
     if map_name.is_empty()
@@ -123,6 +185,8 @@ pub(crate) fn compile_world_with_territories(
     let mut inline_models = Vec::new();
     let mut entity_blocks = Vec::new();
     let mut territories = Vec::new();
+    let mut instances = input.instances.clone();
+    let mut ws_meta = WorldspawnMetadata::default();
     let mut region_index_by_id: BTreeMap<String, usize> = BTreeMap::new();
     let mut raw_links: Vec<(String, String)> = Vec::new();
     let mut raw_capture_points: Vec<String> = Vec::new();
@@ -142,6 +206,7 @@ pub(crate) fn compile_world_with_territories(
             let is_worldspawn = classname.eq_ignore_ascii_case("worldspawn") || ent_idx == 0;
 
             if is_worldspawn {
+                ws_meta = parse_worldspawn_metadata(ent)?;
                 for brush in &ent.brushes {
                     let compiled = map_brush_to_egw(brush);
                     world_mins = world_mins.min(Vec3::from_array(compiled.mins));
@@ -152,6 +217,16 @@ pub(crate) fn compile_world_with_territories(
                     collision_brushes.push(compiled);
                 }
                 entity_blocks.push(format_entity_block(ent, None));
+            } else if classname.eq_ignore_ascii_case("misc_gltf_prop") {
+                if instances.len() >= MAX_EGW_INSTANCES {
+                    return Err(format!(
+                        "instance count exceeds MAX_EGW_INSTANCES ({MAX_EGW_INSTANCES})"
+                    ));
+                }
+                let inst = parse_misc_gltf_prop_entity(ent)?;
+                world_mins = world_mins.min(Vec3::from_array(inst.origin));
+                world_maxs = world_maxs.max(Vec3::from_array(inst.origin));
+                instances.push(inst);
             } else if classname.eq_ignore_ascii_case("territory_region") {
                 let region = parse_territory_region_entity(ent)?;
                 if region_index_by_id.contains_key(&region.id) {
@@ -240,14 +315,14 @@ pub(crate) fn compile_world_with_territories(
     let inline_brushes: usize = inline_models.iter().map(|m| m.brushes.len()).sum();
     let budget = MAX_EGW_BRUSHES.saturating_sub(collision_brushes.len() + inline_brushes);
     let prop = crate::prop_collision::compile_instance_collision(
-        &input.instances,
+        &instances,
         &input.model_sources,
         &input.model_search_dirs,
         budget,
     );
     let proxy_budget = budget.saturating_sub(prop.brushes.len());
     let proxy_prop =
-        compile_proxy_instance_collision(&input.instances, &input.model_sources, proxy_budget);
+        compile_proxy_instance_collision(&instances, &input.model_sources, proxy_budget);
     let prop_brushes = prop.brushes.len() + proxy_prop.brushes.len();
     let prop_skipped = prop.skipped_pieces + proxy_prop.skipped_pieces;
     if prop_brushes > 0 || prop_skipped > 0 {
@@ -334,6 +409,24 @@ pub(crate) fn compile_world_with_territories(
         probe_data_path: None,
     });
 
+    let sun = if apply_worldspawn_sun && input.sun == EgwSunLight::default() {
+        ws_meta.apply_sun_defaults(&input.sun)
+    } else {
+        input.sun.clone()
+    };
+    let command_map = match &input.command_map {
+        Some(cm) => Some(cm.clone()),
+        None => ws_meta
+            .egw_command_map
+            .as_deref()
+            .filter(|p| !p.eq_ignore_ascii_case("auto"))
+            .map(|image_path| EgwCommandMap {
+                image_path: image_path.to_owned(),
+                world_mins_xy: [world_mins.x, world_mins.y],
+                world_maxs_xy: [world_maxs.x, world_maxs.y],
+            }),
+    };
+
     let manifest = EgwManifest {
         version: EGW_FORMAT_VERSION,
         name: map_name.to_owned(),
@@ -343,11 +436,11 @@ pub(crate) fn compile_world_with_territories(
         entity_string: entity_blocks.join("\n"),
         territory_links,
         interior_lightmaps: Vec::new(),
-        sun: input.sun.clone(),
+        sun,
         probe_volume,
-        command_map: input.command_map.clone(),
+        command_map,
         tiles,
-        instances: input.instances.clone(),
+        instances,
         collision_brushes,
         inline_models,
         portal_areas: Vec::new(),
@@ -541,7 +634,7 @@ pub fn build_builtin_world(
     }
     let compiled = match name {
         "tank_arena" => compile_tank_arena(),
-        "iron_valley" => crate::showcase::compile_iron_valley(),
+        "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_dir)),
         _ => return None,
     };
     Some(
@@ -892,6 +985,204 @@ fn parse_vec3_prop(raw: &str) -> Option<Vec3> {
         return None;
     }
     Some(Vec3::new(x, y, z))
+}
+
+fn parse_rgb_color_prop(raw: &str, key: &str) -> Result<[f32; 3], String> {
+    let v = parse_vec3_prop(raw)
+        .ok_or_else(|| format!("worldspawn.{key}: invalid RGB vector '{raw}'"))?;
+    if v.x < 0.0 || v.y < 0.0 || v.z < 0.0 {
+        return Err(format!(
+            "worldspawn.{key}: RGB components must be non-negative, got '{raw}'"
+        ));
+    }
+    if v.x > 1.0 || v.y > 1.0 || v.z > 1.0 {
+        if v.x > 255.0 || v.y > 255.0 || v.z > 255.0 {
+            return Err(format!(
+                "worldspawn.{key}: color255 components must be in 0..=255, got '{raw}'"
+            ));
+        }
+        Ok([v.x / 255.0, v.y / 255.0, v.z / 255.0])
+    } else {
+        Ok(v.to_array())
+    }
+}
+
+fn parse_worldspawn_metadata(ent: &MapEntity) -> Result<WorldspawnMetadata, String> {
+    let get = |key: &str| {
+        ent.properties
+            .get(key)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+    };
+    let message = get("message").map(str::to_owned);
+    let sun_direction = match get("sun_direction") {
+        Some(raw) => {
+            let v = parse_vec3_prop(raw)
+                .ok_or_else(|| format!("worldspawn.sun_direction: invalid vector '{raw}'"))?;
+            if v.length_squared() <= 1e-12 {
+                return Err("worldspawn.sun_direction must be non-zero".to_owned());
+            }
+            Some(v.to_array())
+        }
+        None => None,
+    };
+    let sun_color = match get("sun_color") {
+        Some(raw) => Some(parse_rgb_color_prop(raw, "sun_color")?),
+        None => None,
+    };
+    let sun_intensity = match get("sun_intensity") {
+        Some(raw) => {
+            let v = raw
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .ok_or_else(|| {
+                    format!("worldspawn.sun_intensity: expected non-negative number, got '{raw}'")
+                })?;
+            Some(v)
+        }
+        None => None,
+    };
+    let ambient_color = match get("ambient_color") {
+        Some(raw) => Some(parse_rgb_color_prop(raw, "ambient_color")?),
+        None => None,
+    };
+    let egw_command_map = match get("egw_command_map") {
+        Some(raw) if raw.eq_ignore_ascii_case("auto") => Some("auto".to_owned()),
+        Some(raw) => {
+            crate::manifest::check_pk3_path(raw)
+                .map_err(|m| format!("worldspawn.egw_command_map: {m}"))?;
+            Some(raw.to_owned())
+        }
+        None => None,
+    };
+    Ok(WorldspawnMetadata {
+        message,
+        sun_direction,
+        sun_color,
+        sun_intensity,
+        ambient_color,
+        egw_command_map,
+    })
+}
+
+fn parse_hlod_cluster(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(n) = trimmed.parse::<u32>() {
+        return Some(n);
+    }
+    // Deterministic FNV-1a 32-bit hash for named HLOD clusters from TrenchBroom FGD.
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in trimmed.as_bytes() {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    Some(hash)
+}
+
+fn parse_bool_prop(raw: &str, context: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "0" | "false" | "no" => Ok(false),
+        "1" | "true" | "yes" => Ok(true),
+        other => Err(format!(
+            "{context}: invalid boolean '{other}' (expected 0/1 or false/true)"
+        )),
+    }
+}
+
+fn parse_misc_gltf_prop_entity(ent: &MapEntity) -> Result<EgwInstance, String> {
+    let get = |key: &str| {
+        ent.properties
+            .get(key)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+    };
+    let model_path = get("model")
+        .ok_or_else(|| "misc_gltf_prop missing required 'model' property".to_owned())?;
+    crate::manifest::check_pk3_path(model_path)
+        .map_err(|m| format!("misc_gltf_prop.model: {m}"))?;
+
+    let origin_raw = get("origin")
+        .ok_or_else(|| format!("misc_gltf_prop '{model_path}' missing required 'origin'"))?;
+    let origin = parse_vec3_prop(origin_raw)
+        .ok_or_else(|| format!("misc_gltf_prop '{model_path}': invalid origin '{origin_raw}'"))?;
+    if origin
+        .to_array()
+        .iter()
+        .any(|c| !(-EGW_HARD_COORD_BOUND..=EGW_HARD_COORD_BOUND).contains(c))
+    {
+        return Err(format!(
+            "misc_gltf_prop '{model_path}': origin {origin:?} exceeds ±{EGW_HARD_COORD_BOUND}"
+        ));
+    }
+
+    let angles_deg = if let Some(raw) = get("angles") {
+        parse_vec3_prop(raw)
+            .ok_or_else(|| format!("misc_gltf_prop '{model_path}': invalid angles '{raw}'"))?
+            .to_array()
+    } else if let Some(raw) = get("angle") {
+        let yaw = raw
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| format!("misc_gltf_prop '{model_path}': invalid angle '{raw}'"))?;
+        [0.0, yaw, 0.0]
+    } else {
+        [0.0, 0.0, 0.0]
+    };
+
+    let scale = match get("scale") {
+        Some(raw) => raw
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .ok_or_else(|| {
+                format!("misc_gltf_prop '{model_path}': scale must be positive, got '{raw}'")
+            })?,
+        None => 1.0,
+    };
+
+    let mut lod_models = Vec::new();
+    if let Some(lod1) = get("lod1_model") {
+        crate::manifest::check_pk3_path(lod1)
+            .map_err(|m| format!("misc_gltf_prop '{model_path}'.lod1_model: {m}"))?;
+        let dist = match get("lod1_dist") {
+            Some(raw) => raw
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .ok_or_else(|| {
+                    format!(
+                        "misc_gltf_prop '{model_path}': lod1_dist must be positive, got '{raw}'"
+                    )
+                })?,
+            None => DEFAULT_MISC_GLTF_LOD1_DIST,
+        };
+        lod_models.push(EgwLodEntry {
+            max_distance: dist,
+            model_path: lod1.to_owned(),
+        });
+    }
+
+    let hlod_cluster = get("hlod_cluster").and_then(parse_hlod_cluster);
+    let gameplay_occluder = match get("gameplay_occluder") {
+        Some(raw) => parse_bool_prop(raw, &format!("misc_gltf_prop '{model_path}'"))?,
+        None => false,
+    };
+
+    Ok(EgwInstance {
+        model_path: model_path.to_owned(),
+        origin: origin.to_array(),
+        angles_deg,
+        scale,
+        hlod_cluster,
+        gameplay_occluder,
+        portal_area: -1,
+        lod_models,
+    })
 }
 
 fn normalize_hq_team(raw: &str, context: &str) -> Result<String, String> {
@@ -1652,5 +1943,88 @@ mod tests {
             world.point_contents(Vec3::new(128.0, 0.0, 32.0), 0) & CONTENTS_SOLID,
             0
         );
+    }
+
+    #[test]
+    fn misc_gltf_prop_and_worldspawn_metadata_compile_into_egw() {
+        let map = r#"
+{
+"classname" "worldspawn"
+"message" "Bridgehead"
+"sun_direction" "-0.5 -0.25 -0.82"
+"sun_color" "255 204 153"
+"sun_intensity" "2.75"
+"ambient_color" "51 76.5 102"
+"egw_command_map" "levelshots/bridgehead_cc.tga"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/crate.glb"
+"origin" "320 64 0"
+"angles" "0 90 0"
+"scale" "1.5"
+"lod1_model" "models/crate_lod1.glb"
+"lod1_dist" "3000"
+"hlod_cluster" "7"
+"gameplay_occluder" "1"
+}
+{
+"classname" "misc_gltf_prop"
+"model" "models/crate.glb"
+"origin" "-320 0 0"
+"angle" "45"
+"hlod_cluster" "village_east"
+}
+{
+"classname" "info_player_deathmatch"
+"origin" "0 0 32"
+}
+"#;
+        let mut input = territory_compile_input(map.to_owned());
+        input
+            .model_sources
+            .insert("models/crate.glb".to_owned(), col_prop_glb());
+
+        let compiled = compile_world(&input).expect("compile");
+        let egw = &compiled.manifest;
+
+        // misc_gltf_prop extracted into instances and stripped from entity_string.
+        assert_eq!(egw.instances.len(), 2);
+        assert!(!egw.entity_string.contains("misc_gltf_prop"));
+        assert!(egw.entity_string.contains("info_player_deathmatch"));
+
+        assert_eq!(egw.instances[0].model_path, "models/crate.glb");
+        assert_eq!(egw.instances[0].origin, [320.0, 64.0, 0.0]);
+        assert_eq!(egw.instances[0].angles_deg, [0.0, 90.0, 0.0]);
+        assert_eq!(egw.instances[0].scale, 1.5);
+        assert_eq!(egw.instances[0].hlod_cluster, Some(7));
+        assert!(egw.instances[0].gameplay_occluder);
+        assert_eq!(egw.instances[0].lod_models.len(), 1);
+        assert_eq!(egw.instances[0].lod_models[0].max_distance, 3000.0);
+
+        assert_eq!(egw.instances[1].angles_deg, [0.0, 45.0, 0.0]);
+        assert!(egw.instances[1].hlod_cluster.is_some());
+
+        // col_* collision compiled for both .map-placed props.
+        assert_eq!(egw.collision_brushes.len(), 2);
+        let world = EgwCollisionWorld::from_manifest(egw, Vec::new());
+        use etgold_physics::CollisionWorld;
+        assert_ne!(
+            world.point_contents(Vec3::new(320.0, 64.0, 48.0), 0) & CONTENTS_SOLID,
+            0
+        );
+
+        // worldspawn lighting & command map defaults applied (color255 normalized to 0..1).
+        assert_eq!(egw.sun.direction, [-0.5, -0.25, -0.82]);
+        assert!((egw.sun.color[0] - 1.0).abs() < 1e-4);
+        assert!((egw.sun.color[1] - 0.8).abs() < 1e-4);
+        assert!((egw.sun.color[2] - 0.6).abs() < 1e-4);
+        assert_eq!(egw.sun.intensity, 2.75);
+        assert!((egw.sun.ambient[0] - 0.2).abs() < 1e-4);
+        assert!((egw.sun.ambient[1] - 0.3).abs() < 1e-4);
+        assert!((egw.sun.ambient[2] - 0.4).abs() < 1e-4);
+
+        let cm = egw.command_map.as_ref().expect("worldspawn command map");
+        assert_eq!(cm.image_path, "levelshots/bridgehead_cc.tga");
     }
 }

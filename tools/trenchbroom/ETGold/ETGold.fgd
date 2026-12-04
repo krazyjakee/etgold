@@ -22,8 +22,11 @@
     message(string) : "Map Title" : "" : "Display name shown on the loading screen and scoreboard"
     sun_direction(string) : "Sun Direction" : "-0.4 -0.3 -0.86" : "Normalized directional sun vector in id Tech 3 Z-up space"
     sun_color(color255) : "Sun Color" : "255 245 225" : "Directional sunlight RGB color"
+    sun_intensity(float) : "Sun Intensity" : "1.0" : "Directional sunlight intensity multiplier (non-negative)"
+    ambient_color(color255) : "Ambient Color" : "51 56 66" : "Ambient sky fill RGB color"
+    sky_shader(string) : "Sky Shader" : "" : "Q3 sky shader name (e.g. textures/skies/sd_batterysky)"
     egw_terrain(string) : "ETGold Terrain Path" : "" : "Relative path to the 16-bit heightfield source or tile manifest"
-    egw_command_map(string) : "Command Map Texture" : "" : "Relative path to the overhead command map image"
+    egw_command_map(string) : "Command Map Texture" : "" : "Relative path to the overhead command map image (or 'auto')"
 ]
 
 // -----------------------------------------------------------------------------
@@ -59,11 +62,12 @@
 @PointClass base(Targetname) color(180 140 255) size(-16 -16 -16, 16 16 16) model({ "path": model }) = misc_gltf_prop : "Static glTF 2.0 World Prop Instance"
 [
     model(string) : "glTF / GLB Model" : "" : "Path to the LOD0 .glb asset relative to the search path"
+    angle(float) : "Yaw Angle" : 0 : "Horizontal yaw angle in degrees (used when angles is unset)"
     angles(string) : "Pitch Yaw Roll" : "0 0 0" : "Orientation in degrees (pitch yaw roll)"
     scale(float) : "Uniform Scale" : "1.0" : "Uniform model scale factor"
     lod1_model(string) : "LOD1 Model" : "" : "Optional lower-detail .glb asset used beyond lod1_dist"
     lod1_dist(float) : "LOD1 Switch Distance" : "2048.0" : "Distance in id units where LOD1 replaces LOD0"
-    hlod_cluster(string) : "HLOD Cluster ID" : "" : "Optional HLOD cluster name for distant merged geometry"
+    hlod_cluster(string) : "HLOD Cluster ID" : "" : "Optional HLOD cluster name or numeric ID for distant merged geometry"
     gameplay_occluder(choices) : "Gameplay Occluder" : 0 : "Keep rendered across all hardware tiers for sightline fairness" =
     [
         0 : "No (Cosmetic)"
