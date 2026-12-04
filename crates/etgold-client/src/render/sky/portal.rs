@@ -593,7 +593,7 @@ pub fn update_sky_portal_camera_system(
         .filter(|_| cvars.sky_portal && !cvars.fast_sky && state.main_material.is_some());
     let Some(portal) = portal else {
         if let Some(entity) = state.portal_camera.take() {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
         // Release the (up to 64 MiB) portal render target when leaving a sky-portal map or
         // disabling the portal; it is recreated on demand.
@@ -675,7 +675,7 @@ pub fn update_sky_portal_camera_system(
         state.portal_target_hdr = hdr;
         state.portal_resize_pending = None;
         if let Some(entity) = state.portal_camera.take() {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
     }
     if state.portal_target.is_none() {

@@ -194,7 +194,7 @@ pub fn sync_capture_point_flags_system(
     let (Some(live_frame), Some(territory)) = (active_frame, active_ter) else {
         if !spawned.is_empty() {
             for (_, entry) in spawned.drain() {
-                commands.entity(entry.root).despawn();
+                commands.entity(entry.root).try_despawn();
             }
         }
         return;
@@ -204,7 +204,7 @@ pub fn sync_capture_point_flags_system(
     if points.is_empty() {
         if !spawned.is_empty() {
             for (_, entry) in spawned.drain() {
-                commands.entity(entry.root).despawn();
+                commands.entity(entry.root).try_despawn();
             }
         }
         return;
@@ -222,7 +222,7 @@ pub fn sync_capture_point_flags_system(
                 && (pt.radius - entry.radius).abs() < 1.0
         });
         if !still_matches {
-            commands.entity(entry.root).despawn();
+            commands.entity(entry.root).try_despawn();
         }
         still_matches
     });

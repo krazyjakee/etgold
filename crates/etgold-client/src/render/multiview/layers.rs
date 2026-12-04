@@ -277,7 +277,7 @@ pub(super) fn sync_secondary_view_sun_system(
     let sun = suns.iter().next().filter(|_| has_secondary);
     let Some((sun_light, sun_transform)) = sun else {
         for (entity, ..) in &mirrors {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
         return;
     };
@@ -298,7 +298,7 @@ pub(super) fn sync_secondary_view_sun_system(
             *transform = *sun_transform;
         }
         for (extra, ..) in existing {
-            commands.entity(extra).despawn();
+            commands.entity(extra).try_despawn();
         }
         return;
     }

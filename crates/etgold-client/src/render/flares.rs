@@ -724,7 +724,7 @@ fn step_flare(
     // despawn as soon as the tracked parent disappears, even when `cg_coronas 0`.
     if let Some(follows) = follows {
         let Ok(parent_tf) = parents.get(follows.0) else {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
             return;
         };
         let translation = parent_tf.translation();
@@ -1022,7 +1022,7 @@ pub fn update_flares_system(
             if let Some(follows) = follows
                 && parents.get(follows.0).is_err()
             {
-                commands.entity(entity).despawn();
+                commands.entity(entity).try_despawn();
             }
         }
         return;

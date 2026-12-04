@@ -613,7 +613,7 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
     let tinted_glass_surfaces = tinted_glass.surface_count;
     // Despawn all entities belonging to the previously loaded map.
     for entity in &params.existing_map_entities {
-        params.commands.entity(entity).despawn();
+        params.commands.entity(entity).try_despawn();
     }
     params.commands.insert_resource(crate::vfx::WeatherConfig {
         kind: weather,

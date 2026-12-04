@@ -285,10 +285,10 @@ impl ViewModelRig {
     /// Despawns every built viewmodel (active and cached) and drops their models / materials.
     pub(super) fn despawn_content(&mut self, commands: &mut Commands) {
         if let Some(content) = self.content.take() {
-            commands.entity(content.entity).despawn();
+            commands.entity(content.entity).try_despawn();
         }
         for (_, content) in self.cached.drain() {
-            commands.entity(content.entity).despawn();
+            commands.entity(content.entity).try_despawn();
         }
         self.key = None;
     }
@@ -312,7 +312,7 @@ impl ViewModelRig {
         commands.entity(old.entity).remove::<ChildOf>();
         if self.cached.len() >= MAX_CACHED_VIEWMODELS {
             for (_, content) in self.cached.drain() {
-                commands.entity(content.entity).despawn();
+                commands.entity(content.entity).try_despawn();
             }
         }
         self.cached.insert(old_key, old);
