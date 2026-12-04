@@ -491,10 +491,14 @@ impl SwarmClient {
         let _ = base
             .userinfo
             .set("name", &format!("SwarmBot{:03}", index + 1));
+        // Classic bots model a pre-Native ETGold client and omit `NATIVE_PROTOCOL`.
         let caps = if config.etgold_native {
-            EtGoldCapabilities::CLIENT_CAPABILITIES | EtGoldCapabilities::NATIVE_PROTOCOL
-        } else {
             EtGoldCapabilities::CLIENT_CAPABILITIES
+        } else {
+            EtGoldCapabilities::from_bits_retain(
+                EtGoldCapabilities::CLIENT_CAPABILITIES.bits()
+                    & !EtGoldCapabilities::NATIVE_PROTOCOL.bits(),
+            )
         };
         let _ = base.userinfo.set(
             ETGOLD_USERINFO_KEY,

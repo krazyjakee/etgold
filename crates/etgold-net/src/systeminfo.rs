@@ -86,7 +86,10 @@ impl EtGoldCapabilities {
     );
 
     /// Capabilities implemented and advertised by this client build.
-    pub const CLIENT_CAPABILITIES: Self = Self::ETGFX;
+    ///
+    /// Includes [`Self::NATIVE_PROTOCOL`]: Native-mode `etgold-ded` servers reject clients without
+    /// it, and Classic-mode servers keep every ETGold client on the classic wire profile anyway.
+    pub const CLIENT_CAPABILITIES: Self = Self(Self::ETGFX.0 | Self::NATIVE_PROTOCOL.0);
 
     /// Empty capability set (`0`).
     #[must_use]
