@@ -393,10 +393,17 @@ pub fn spawn_map_pipeline_warmup_system(
             let Some(mat) = q3_materials.get(&mat3d.0) else {
                 continue;
             };
-            let has_uv1 = mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_some();
-            let has_color = mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_some();
-            let has_tangent = mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some();
-            let has_sway = mesh.attribute(ATTRIBUTE_FOLIAGE_SWAY_WEIGHT).is_some();
+            // GPU-only (`RENDER_WORLD`) meshes, e.g. `.glb` game models, drop their CPU vertex
+            // data once extracted (`Mesh::attribute` would panic); their layout is unknown here,
+            // so they skip warm-up and compile on first draw.
+            let (Ok(has_uv1), Ok(has_color), Ok(has_tangent), Ok(has_sway)) = (
+                mesh.try_contains_attribute(Mesh::ATTRIBUTE_UV_1),
+                mesh.try_contains_attribute(Mesh::ATTRIBUTE_COLOR),
+                mesh.try_contains_attribute(Mesh::ATTRIBUTE_TANGENT),
+                mesh.try_contains_attribute(ATTRIBUTE_FOLIAGE_SWAY_WEIGHT),
+            ) else {
+                continue;
+            };
             if spawn_unique_map_warmup_proxy(
                 &mut commands,
                 &mut state,
