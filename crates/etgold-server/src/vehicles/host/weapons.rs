@@ -119,10 +119,11 @@ impl NativeVehicleGameHost {
         };
         let mut delta = dir * shell_speed;
         snap_vector(&mut delta);
-        // Flat `TR_LINEAR` flight: a dropping arc made the crosshair useless beyond close range.
+        // Ballistic `TR_GRAVITY` flight (cgame evaluates the same arc from the wire trajectory):
+        // the shell leaves along the barrel and drops, so gunners must elevate at range.
         let launch = Launch {
             start: muzzle,
-            path: Path::linear(muzzle, delta, level_time),
+            path: Path::gravity(muzzle, delta, level_time),
         };
         let mut shell = LiveOrdnance::new(
             entity_num,
