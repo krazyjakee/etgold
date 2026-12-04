@@ -26,7 +26,7 @@ fn far_gain_is_flat_near_then_rolls_off_to_silence_at_range() {
 fn far_sounds_get_duller_with_distance_and_occlusion() {
     let near = far_cutoff_hz(3_500.0, 3_000.0, 16_000.0, false);
     let far = far_cutoff_hz(15_000.0, 3_000.0, 16_000.0, false);
-    assert!(near > 4_000.0 && far < 800.0 && far >= 120.0);
+    assert!(near > 4_000.0 && (120.0..800.0).contains(&far));
     assert!(near < NO_MUFFLE_CUTOFF_HZ);
     let hidden = far_cutoff_hz(500.0, 3_000.0, 16_000.0, true);
     assert!(hidden <= OCCLUDED_CUTOFF_HZ);

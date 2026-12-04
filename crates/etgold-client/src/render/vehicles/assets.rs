@@ -686,9 +686,11 @@ impl StockMd3VehicleModel {
         };
         // A turret-mounted top MG gets the stock W:ET MG42 / Browning nest, its yaw pivot on the
         // definition's `[weapons.top_mg] pivot_offset` (turret space), e.g. the Jagdpanther (#172).
-        let mg = (!turret_parts.is_empty() && spec.top_mg_damage > 0)
-            .then(|| StockMgNest::load(vfs, is_axis, ctx))
-            .unwrap_or_default();
+        let mg = if !turret_parts.is_empty() && spec.top_mg_damage > 0 {
+            StockMgNest::load(vfs, is_axis, ctx)
+        } else {
+            StockMgNest::default()
+        };
         let mg_pivot_et = spec.top_mg_pivot_offset;
         tracing::info!(
             %hull_path,
