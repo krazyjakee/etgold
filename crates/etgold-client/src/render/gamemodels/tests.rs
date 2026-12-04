@@ -1,9 +1,15 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use bevy::prelude::*;
+use etgold_bsp::{BspEntity, BspMap};
+use etgold_models::Md3LodSet;
+
 use super::*;
 use crate::render::TextureCache;
-use crate::render::material::Q3MaterialAnimations;
+use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::image_quality::RenderCvarState;
+use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
 use crate::render::presets::RenderSettings;
 
 fn ent(pairs: &[(&str, &str)]) -> BspEntity {

@@ -17,159 +17,94 @@ pub use crate::weapon::{
     WP_AMMO, WP_BINOCULARS, WP_DYNAMITE, WP_MEDKIT, WP_SATCHEL, WP_SATCHEL_DET,
 };
 
-/// `PC_SOLDIER`.
 pub const PC_SOLDIER: i32 = 0;
-/// `PC_MEDIC`.
 pub const PC_MEDIC: i32 = 1;
-/// `PC_ENGINEER`.
 pub const PC_ENGINEER: i32 = 2;
-/// `PC_FIELDOPS`.
 pub const PC_FIELDOPS: i32 = 3;
-/// `PC_COVERTOPS`.
 pub const PC_COVERTOPS: i32 = 4;
-/// `NUM_PLAYER_CLASSES`.
 pub const NUM_PLAYER_CLASSES: usize = 5;
 
-/// `TEAM_AXIS`.
 pub const TEAM_AXIS: i32 = 1;
-/// `TEAM_ALLIES`.
 pub const TEAM_ALLIES: i32 = 2;
 
-/// `SK_BATTLE_SENSE`.
 pub const SK_BATTLE_SENSE: usize = 0;
-/// `SK_EXPLOSIVES_AND_CONSTRUCTION`.
 pub const SK_EXPLOSIVES_AND_CONSTRUCTION: usize = 1;
-/// `SK_FIRST_AID`.
 pub const SK_FIRST_AID: usize = 2;
-/// `SK_SIGNALS`.
 pub const SK_SIGNALS: usize = 3;
-/// `SK_LIGHT_WEAPONS`.
 pub const SK_LIGHT_WEAPONS: usize = 4;
-/// `SK_HEAVY_WEAPONS`.
 pub const SK_HEAVY_WEAPONS: usize = 5;
-/// `SK_MILITARY_INTELLIGENCE_AND_SCOPED_WEAPONS`.
 pub const SK_MILITARY_INTELLIGENCE_AND_SCOPED_WEAPONS: usize = 6;
-/// `SK_NUM_SKILLS`.
 pub const SK_NUM_SKILLS: usize = 7;
 
-/// `SK_BATTLE_SENSE_BINOCULAR`.
 const SK_BATTLE_SENSE_BINOCULAR: i32 = 1;
-/// `SK_SOLDIER_SMG`.
 const SK_SOLDIER_SMG: i32 = 4;
-/// `SK_MEDIC_EXTRA_AMMO`.
 const SK_MEDIC_EXTRA_AMMO: i32 = 1;
-/// `SK_MEDIC_RESOURCES`.
 const SK_MEDIC_RESOURCES: i32 = 2;
-/// `SK_MEDIC_ADRENALINE`.
 const SK_MEDIC_ADRENALINE: i32 = 4;
-/// `SK_ENGINEER_EXTRA_GRENADE`.
 const SK_ENGINEER_EXTRA_GRENADE: i32 = 1;
-/// `SK_LIGHT_WEAPONS_EXTRA_AMMO`.
 const SK_LIGHT_WEAPONS_EXTRA_AMMO: i32 = 1;
-/// `SK_LIGHT_WEAPONS_AKIMBO`.
 const SK_LIGHT_WEAPONS_AKIMBO: i32 = 4;
 
-/// `WP_NONE`.
 pub const WP_NONE: i32 = 0;
-/// `WP_KNIFE`.
 pub const WP_KNIFE: i32 = 1;
-/// `WP_LUGER`.
 pub const WP_LUGER: i32 = 2;
-/// `WP_MP40`.
 pub const WP_MP40: i32 = 3;
-/// `WP_GRENADE_LAUNCHER` (Axis grenade).
+/// Axis grenade.
 pub const WP_GRENADE_LAUNCHER: i32 = 4;
-/// `WP_PANZERFAUST`.
 pub const WP_PANZERFAUST: i32 = 5;
-/// `WP_FLAMETHROWER`.
 pub const WP_FLAMETHROWER: i32 = 6;
-/// `WP_COLT`.
 pub const WP_COLT: i32 = 7;
-/// `WP_THOMPSON`.
 pub const WP_THOMPSON: i32 = 8;
-/// `WP_GRENADE_PINEAPPLE` (Allied grenade).
+/// Allied grenade.
 pub const WP_GRENADE_PINEAPPLE: i32 = 9;
-/// `WP_STEN`.
 pub const WP_STEN: i32 = 10;
-/// `WP_MEDIC_SYRINGE`.
 pub const WP_MEDIC_SYRINGE: i32 = 11;
-/// `WP_SILENCER` (silenced Luger).
+/// Silenced Luger.
 pub const WP_SILENCER: i32 = 14;
-/// `WP_PLIERS` (the same number in W:ET 2.60b and ET:Legacy).
+/// Same weapon number in W:ET 2.60b and ET:Legacy.
 pub const WP_PLIERS: i32 = 21;
-/// `WP_SMOKE_MARKER` (Field Ops airstrike canister).
+/// Field Ops airstrike canister.
 pub const WP_SMOKE_MARKER: i32 = 22;
-/// `WP_KAR98`.
 pub const WP_KAR98: i32 = 23;
-/// `WP_CARBINE`.
 pub const WP_CARBINE: i32 = 24;
-/// `WP_GARAND`.
 pub const WP_GARAND: i32 = 25;
-/// `WP_LANDMINE`.
 pub const WP_LANDMINE: i32 = 26;
-/// `WP_SMOKE_BOMB`.
 pub const WP_SMOKE_BOMB: i32 = 29;
-/// `WP_MOBILE_MG42`.
 pub const WP_MOBILE_MG42: i32 = 30;
-/// `WP_K43`.
 pub const WP_K43: i32 = 31;
-/// `WP_FG42`.
 pub const WP_FG42: i32 = 32;
-/// `WP_MORTAR`.
 pub const WP_MORTAR: i32 = 34;
-/// `WP_AKIMBO_COLT`.
 pub const WP_AKIMBO_COLT: i32 = 35;
-/// `WP_AKIMBO_LUGER`.
 pub const WP_AKIMBO_LUGER: i32 = 36;
-/// `WP_GPG40` (Axis rifle grenade).
+/// Axis rifle grenade.
 pub const WP_GPG40: i32 = 37;
-/// `WP_M7` (Allied rifle grenade).
+/// Allied rifle grenade.
 pub const WP_M7: i32 = 38;
-/// `WP_SILENCED_COLT`.
 pub const WP_SILENCED_COLT: i32 = 39;
-/// `WP_GARAND_SCOPE`.
 pub const WP_GARAND_SCOPE: i32 = 40;
-/// `WP_K43_SCOPE`.
 pub const WP_K43_SCOPE: i32 = 41;
-/// `WP_FG42_SCOPE`.
 pub const WP_FG42_SCOPE: i32 = 42;
-/// `WP_MORTAR_SET`.
 pub const WP_MORTAR_SET: i32 = 43;
-/// `WP_MEDIC_ADRENALINE`.
 pub const WP_MEDIC_ADRENALINE: i32 = 44;
-/// `WP_AKIMBO_SILENCEDCOLT`.
 pub const WP_AKIMBO_SILENCEDCOLT: i32 = 45;
-/// `WP_AKIMBO_SILENCEDLUGER`.
 pub const WP_AKIMBO_SILENCEDLUGER: i32 = 46;
-/// `WP_MOBILE_MG42_SET`.
 pub const WP_MOBILE_MG42_SET: i32 = 47;
-/// `WP_KNIFE_KABAR`.
 pub const WP_KNIFE_KABAR: i32 = 48;
-/// `WP_MOBILE_BROWNING`.
 pub const WP_MOBILE_BROWNING: i32 = 49;
-/// `WP_MOBILE_BROWNING_SET`.
 pub const WP_MOBILE_BROWNING_SET: i32 = 50;
-/// `WP_MORTAR2` (Axis Granatwerfer).
+/// Axis Granatwerfer.
 pub const WP_MORTAR2: i32 = 51;
-/// `WP_MORTAR2_SET`.
 pub const WP_MORTAR2_SET: i32 = 52;
-/// `WP_BAZOOKA`.
 pub const WP_BAZOOKA: i32 = 53;
-/// `WP_MP34`.
 pub const WP_MP34: i32 = 54;
 
 /// One `bg_weaponclass_t` entry: a class weapon with its skill gate and spawn ammo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClassWeapon {
-    /// `weapon`.
     pub weapon: i32,
-    /// `skill` (`skillType_t`).
     pub skill: usize,
-    /// `minSkillLevel`.
     pub min_skill_level: i32,
-    /// `startingAmmo` (reserve).
     pub starting_ammo: i32,
-    /// `startingClip`.
     pub starting_clip: i32,
 }
 
@@ -429,16 +364,6 @@ pub fn player_class_def(team: i32, class: i32) -> &'static PlayerClassDef {
 /// (or missing levels) treated as level 0.
 fn skill_ok(skills: &[i32], w: &ClassWeapon) -> bool {
     w.min_skill_level <= 0 || skills.get(w.skill).is_some_and(|&l| l >= w.min_skill_level)
-}
-
-/// `BG_ClassHasWeapon`: `weapon` is one of `team` / `class`'s primary weapons.
-#[must_use]
-pub fn class_has_primary(team: i32, class: i32, weapon: i32) -> bool {
-    weapon != WP_NONE
-        && player_class_def(team, class)
-            .primary
-            .iter()
-            .any(|w| w.weapon == weapon)
 }
 
 /// The primary weapon `SetWolfSpawnWeapons` gives for a requested `weapon` (the class default

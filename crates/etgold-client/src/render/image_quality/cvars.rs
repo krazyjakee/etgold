@@ -1,0 +1,631 @@
+//! Renderer cvar defaults, texture quality/filtering modes, brightness grading, and live sync
+//! systems.
+
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::prelude::*;
+use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
+use etgold_cvar::{CvarFlags, CvarRegistry};
+use etgold_shader::ShaderDef;
+
+use super::downsample::sanitize_texture_vram_budget_mb;
+use super::{
+    DEFAULT_GAMMA, DEFAULT_MAP_OVERBRIGHT_BITS, DEFAULT_TEXTURE_STREAMING,
+    DEFAULT_TEXTURE_VRAM_BUDGET_MB, MAX_ANISOTROPY,
+};
+use crate::render::RenderSettings;
+use crate::render::bsp_loader::{LoadMapRequest, LoadedMapAssets, TextureCache};
+use crate::render::lighting::DEFAULT_LIGHTMAP_OVERBRIGHT;
+use crate::ui::CvarStore;
+
+/// Renderer cvars registered by [`register_render_cvars_system`] (`name`, default), archived.
+///
+/// Names in [`LATCHED_RENDER_CVARS`] are additionally [`CvarFlags::LATCH`]: console changes
+/// stay pending until `vid_restart` applies them (then `apply_latched_render_cvars` rebuilds
+/// textures / lightmaps).
+pub const RENDER_CVAR_DEFAULTS: &[(&str, &str)] = &[
+    // Image quality & brightness
+    ("r_picmip", "0"),
+    ("r_textureMode", "GL_LINEAR_MIPMAP_LINEAR"),
+    ("r_ext_texture_filter_anisotropic", "1"),
+    ("r_ext_max_anisotropy", "8"),
+    ("r_gamma", "1.3"),
+    ("r_intensity", "1"),
+    ("r_mapOverBrightBits", "2"),
+    ("r_overBrightBits", "0"),
+    // Distance-based HD texture LOD / mip streaming & VRAM budget
+    ("r_textureStreaming", "1"),
+    ("r_textureVramBudgetMb", "0"),
+    // Dynamic lights (`R_AddLightToScene` drops every dlight at `0`)
+    ("r_dynamiclight", "1"),
+    // BSP brush fog volumes (`RB_FogPass` is skipped at `0`)
+    ("r_wolffog", "1"),
+    // Sky, foliage, flares & coronas
+    ("r_fastsky", "0"),
+    ("cg_skybox", "1"),
+    ("r_drawfoliage", "1"),
+    ("r_flares", "1"),
+    ("r_flareFade", "7"),
+    ("r_flareSize", "40"),
+    ("cg_coronas", "1"),
+    ("cg_coronafardist", "1536"),
+    // `.md3` / `.mdm` level of detail
+    ("r_lodbias", "0"),
+    ("r_lodscale", "5"),
+    // "ERROR" marker on models that fail to load
+    ("r_showMissingModels", "1"),
+    // Optional etgold-only `.glb` overrides beside `.md3`/`.mdc` static props
+    ("cl_modelOverrides", "1"),
+];
+
+/// [`RENDER_CVAR_DEFAULTS`] entries registered with [`CvarFlags::LATCH`] (`vid_restart`).
+pub const LATCHED_RENDER_CVARS: &[&str] = &[
+    "r_picmip",
+    "r_mapOverBrightBits",
+    "r_overBrightBits",
+    "r_textureMode",
+    "r_ext_max_anisotropy",
+];
+
+/// GL texture filter modes accepted by `r_textureMode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
+pub enum TextureFilterMode {
+    /// `GL_NEAREST` (no mipmaps).
+    Nearest,
+    /// `GL_LINEAR` (no mipmaps).
+    Linear,
+    /// `GL_NEAREST_MIPMAP_NEAREST`.
+    NearestMipmapNearest,
+    /// `GL_LINEAR_MIPMAP_NEAREST` (bilinear).
+    LinearMipmapNearest,
+    /// `GL_NEAREST_MIPMAP_LINEAR`.
+    NearestMipmapLinear,
+    /// `GL_LINEAR_MIPMAP_LINEAR` (trilinear, default).
+    #[default]
+    LinearMipmapLinear,
+}
+
+impl TextureFilterMode {
+    /// Parses an `r_textureMode` value (case-insensitive, with or without the `GL_` prefix).
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        let upper = value.trim().to_ascii_uppercase();
+        let name = upper.strip_prefix("GL_").unwrap_or(&upper);
+        Some(match name {
+            "NEAREST" => Self::Nearest,
+            "LINEAR" => Self::Linear,
+            "NEAREST_MIPMAP_NEAREST" => Self::NearestMipmapNearest,
+            "LINEAR_MIPMAP_NEAREST" => Self::LinearMipmapNearest,
+            "NEAREST_MIPMAP_LINEAR" => Self::NearestMipmapLinear,
+            "LINEAR_MIPMAP_LINEAR" => Self::LinearMipmapLinear,
+            _ => return None,
+        })
+    }
+
+    /// `(mag, min, mipmap)` filters.
+    #[must_use]
+    pub const fn filters(self) -> (ImageFilterMode, ImageFilterMode, ImageFilterMode) {
+        use ImageFilterMode::{Linear, Nearest};
+        match self {
+            Self::Nearest => (Nearest, Nearest, Nearest),
+            Self::Linear => (Linear, Linear, Nearest),
+            Self::NearestMipmapNearest => (Nearest, Nearest, Nearest),
+            Self::LinearMipmapNearest => (Linear, Linear, Nearest),
+            Self::NearestMipmapLinear => (Nearest, Nearest, Linear),
+            Self::LinearMipmapLinear => (Linear, Linear, Linear),
+        }
+    }
+
+    /// Whether the mode samples mip levels at all.
+    #[must_use]
+    pub const fn uses_mipmaps(self) -> bool {
+        !matches!(self, Self::Nearest | Self::Linear)
+    }
+}
+
+/// Texture sampling quality derived from `r_picmip`, `r_textureMode` and anisotropy cvars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Reflect)]
+pub struct TextureQuality {
+    /// `r_picmip`: number of halvings applied to picmip-eligible textures (`0..=3`).
+    pub picmip: u32,
+    /// `r_textureMode` filtering.
+    pub filter: TextureFilterMode,
+    /// Requested anisotropy clamp (`1` = off, up to [`MAX_ANISOTROPY`]).
+    pub anisotropy: u16,
+}
+
+impl Default for TextureQuality {
+    fn default() -> Self {
+        Self {
+            picmip: 0,
+            filter: TextureFilterMode::LinearMipmapLinear,
+            anisotropy: 8,
+        }
+    }
+}
+
+impl TextureQuality {
+    /// Anisotropy clamp actually used for a sampler: wgpu requires every filter to be linear
+    /// for `anisotropy_clamp > 1`, and only powers of two up to 16 are portable.
+    #[must_use]
+    pub fn effective_anisotropy(&self, has_mips: bool) -> u16 {
+        let all_linear = matches!(self.filter, TextureFilterMode::LinearMipmapLinear) && has_mips;
+        if !all_linear || self.anisotropy <= 1 {
+            return 1;
+        }
+        let clamped = self.anisotropy.min(MAX_ANISOTROPY);
+        1 << (15 - clamped.leading_zeros())
+    }
+
+    /// Sampler descriptor for a texture with or without a mip chain.
+    ///
+    /// Descriptors are canonical (no per-texture label): every texture with the same address
+    /// mode / mip presence / quality yields an identical descriptor, so the backend's sampler
+    /// cache (wgpu-hal Vulkan / DX12) shares one sampler object between them instead of
+    /// approaching `maxSamplerAllocationCount` across a multi-map campaign.
+    #[must_use]
+    pub fn sampler_descriptor(&self, clamped: bool, has_mips: bool) -> ImageSamplerDescriptor {
+        let address = if clamped {
+            ImageAddressMode::ClampToEdge
+        } else {
+            ImageAddressMode::Repeat
+        };
+        let (mag, min, mip) = self.filter.filters();
+        // Textures without mips (`nomipmaps`) always sample level 0.
+        let mipmap_filter = if has_mips {
+            mip
+        } else {
+            ImageFilterMode::Nearest
+        };
+        let allow_mips = has_mips && self.filter.uses_mipmaps();
+        ImageSamplerDescriptor {
+            label: None,
+            address_mode_u: address,
+            address_mode_v: address,
+            address_mode_w: address,
+            mag_filter: mag,
+            min_filter: min,
+            mipmap_filter,
+            lod_max_clamp: if allow_mips { 32.0 } else { 0.0 },
+            anisotropy_clamp: self.effective_anisotropy(has_mips),
+            ..Default::default()
+        }
+    }
+
+    /// Re-applies filtering/anisotropy to an already-created image, keeping its address mode.
+    ///
+    /// Returns `false` when the image's pixels already moved to the GPU
+    /// (`RenderAssetUsages::RENDER_WORLD`): such an image cannot be re-extracted with a new sampler
+    /// and must be decoded again instead.
+    pub fn retune_image_sampler(&self, image: &mut Image) -> bool {
+        if image.data.is_none() {
+            return false;
+        }
+        let has_mips = image.texture_descriptor.mip_level_count > 1;
+        let clamped = matches!(
+            &image.sampler,
+            ImageSampler::Descriptor(desc) if desc.address_mode_u == ImageAddressMode::ClampToEdge
+        );
+        image.sampler = ImageSampler::Descriptor(self.sampler_descriptor(clamped, has_mips));
+        true
+    }
+}
+
+/// Mipmap generation filter quality.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
+pub enum MipFilterMode {
+    /// Stock ET:Legacy `R_MipMap` 2×2 sRGB-byte box filter (preserved for `VisualPreset::Classic`).
+    ClassicBox,
+    /// Linear-light separable 4-tap Mitchell-Netravali pre-filtered downsampler with
+    /// alpha-weighted premultiplication.
+    #[default]
+    LinearHighQuality,
+}
+
+/// Per-texture mip policy from the referencing shader (`nopicmip`, `nomipmaps`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TextureLoadFlags {
+    /// Whether `r_picmip` may downscale the texture (`false` for `nopicmip`).
+    pub allow_picmip: bool,
+    /// Whether a mip chain is generated (`false` for `nomipmaps`).
+    pub mipmaps: bool,
+}
+
+impl Default for TextureLoadFlags {
+    fn default() -> Self {
+        Self {
+            allow_picmip: true,
+            mipmaps: true,
+        }
+    }
+}
+
+impl TextureLoadFlags {
+    /// Flags for textures referenced by `shader` (ET: `nomipmaps` implies `nopicmip`).
+    #[must_use]
+    pub fn for_shader(shader: &ShaderDef) -> Self {
+        Self {
+            allow_picmip: !shader.no_picmip && !shader.no_mipmaps,
+            mipmaps: !shader.no_mipmaps,
+        }
+    }
+
+    /// Flags for UI / HUD style images that are never picmipped and need no mips.
+    #[must_use]
+    pub const fn ui() -> Self {
+        Self {
+            allow_picmip: false,
+            mipmaps: false,
+        }
+    }
+
+    /// Number of picmip halvings to apply for `quality`.
+    #[must_use]
+    pub fn picmip_levels(&self, quality: &TextureQuality) -> u32 {
+        if self.allow_picmip {
+            quality.picmip.min(3)
+        } else {
+            0
+        }
+    }
+}
+
+/// Brightness settings from `r_gamma`, `r_intensity`, `r_mapOverBrightBits` and
+/// `r_overBrightBits`.
+#[derive(Debug, Clone, Copy, PartialEq, Reflect)]
+pub struct BrightnessSettings {
+    /// `r_gamma` (`0.5..=3.0`, `1.0` = neutral).
+    pub gamma: f32,
+    /// `r_intensity` (`>= 1.0` in ET; `1.0` = neutral).
+    pub intensity: f32,
+    /// `r_mapOverBrightBits` (`0..=4`, default 2).
+    pub map_overbright_bits: i32,
+    /// `r_overBrightBits` (`tr.overbrightBits`, `0..=2`, default 0).
+    pub overbright_bits: i32,
+}
+
+impl Default for BrightnessSettings {
+    fn default() -> Self {
+        Self {
+            gamma: DEFAULT_GAMMA,
+            intensity: 1.0,
+            map_overbright_bits: DEFAULT_MAP_OVERBRIGHT_BITS,
+            overbright_bits: 0,
+        }
+    }
+}
+
+impl BrightnessSettings {
+    /// Sanitised copy (ET clamps gamma to `0.5..=3.0`).
+    #[must_use]
+    pub fn clamped(self) -> Self {
+        Self {
+            gamma: if self.gamma.is_finite() {
+                self.gamma.clamp(0.5, 3.0)
+            } else {
+                1.0
+            },
+            intensity: if self.intensity.is_finite() {
+                self.intensity.clamp(0.25, 4.0)
+            } else {
+                1.0
+            },
+            map_overbright_bits: self.map_overbright_bits.clamp(0, 4),
+            overbright_bits: self.overbright_bits.clamp(0, 2),
+        }
+    }
+
+    /// Lightmap shift `r_mapOverBrightBits - r_overBrightBits` (`R_ColorShiftLightingBytes`,
+    /// clamped to `0..=4`).
+    #[must_use]
+    pub fn effective_lightmap_bits(&self) -> i32 {
+        let c = self.clamped();
+        (c.map_overbright_bits - c.overbright_bits).clamp(0, 4)
+    }
+
+    /// Whether gamma / intensity leave the image untouched.
+    #[must_use]
+    pub fn is_neutral_grading(&self) -> bool {
+        let c = self.clamped();
+        (c.gamma - 1.0).abs() < 1e-3 && (c.intensity - 1.0).abs() < 1e-3
+    }
+
+    /// Lightmap overbright scale for the active `r_mapOverBrightBits - r_overBrightBits` (see
+    /// [`lightmap_overbright_from_bits`]).
+    #[must_use]
+    pub fn lightmap_overbright(&self) -> f32 {
+        lightmap_overbright_from_bits(self.effective_lightmap_bits())
+    }
+
+    /// Post-tonemap-input colour grading reproducing ET's gamma table on linear HDR colour:
+    /// display-space `x^(1/gamma)` equals linear-space `x^(1/gamma)`, and `r_intensity` is an
+    /// exposure offset of `log2(intensity)` stops.
+    ///
+    /// Bevy's sectional grading follows ASC CDL and applies `pow(x, 1 / section.gamma)`, so the
+    /// section gamma is `r_gamma` itself (passing `1 / r_gamma` darkened the image instead).
+    #[must_use]
+    pub fn color_grading(&self) -> ColorGrading {
+        let c = self.clamped();
+        let section = ColorGradingSection {
+            gamma: c.gamma,
+            ..default()
+        };
+        ColorGrading {
+            global: ColorGradingGlobal {
+                exposure: c.intensity.log2(),
+                ..default()
+            },
+            shadows: section,
+            midtones: section,
+            highlights: section,
+        }
+    }
+}
+
+/// `r_mapOverBrightBits` → linear lightmap scale.
+///
+/// ET shifts lightmap and vertex-light bytes left by `r_mapOverBrightBits - r_overBrightBits`
+/// (stock `2 - 0`) in gamma space, normalising overflow by colour
+/// (`lighting::lightmap_texel_to_linear_hdr`). The stock value `2` gives
+/// [`DEFAULT_LIGHTMAP_OVERBRIGHT`] (`x4`); every bit doubles / halves it.
+#[must_use]
+pub fn lightmap_overbright_from_bits(bits: i32) -> f32 {
+    let bits = bits.clamp(0, 4);
+    DEFAULT_LIGHTMAP_OVERBRIGHT * 2.0_f32.powi(bits - DEFAULT_MAP_OVERBRIGHT_BITS)
+}
+
+/// Snapshot of the renderer cvars, mirrored from [`CvarStore`] each frame.
+#[derive(Resource, Debug, Clone, PartialEq, Reflect)]
+#[reflect(Resource)]
+pub struct RenderCvarState {
+    /// `r_picmip` / `r_textureMode` / anisotropy.
+    pub texture: TextureQuality,
+    /// `r_gamma` / `r_intensity` / `r_mapOverBrightBits`.
+    pub brightness: BrightnessSettings,
+    /// `r_fastsky`: draw a flat sky colour instead of the skybox / clouds.
+    pub fast_sky: bool,
+    /// `cg_skybox`: render sky portals (`CS_SKYBOXORG`).
+    pub sky_portal: bool,
+    /// `r_drawfoliage`: foliage height scale (`0` disables foliage; clamped to `0..=2`).
+    pub draw_foliage: f32,
+    /// `r_flares`: BSP flare surfaces.
+    pub flares: bool,
+    /// `r_flareFade`: fade rate (per second).
+    pub flare_fade: f32,
+    /// `r_flareSize`: flare size in 640-wide virtual pixels.
+    pub flare_size: f32,
+    /// `cg_coronas`: `0` off, `1` on (traced within `cg_coronafardist`), `2` trace everything.
+    pub coronas: i32,
+    /// `cg_coronafardist`: corona trace distance.
+    pub corona_far_dist: f32,
+    /// `r_lodbias`: added to every computed model LOD (clamped to `-2..=2`).
+    pub lod_bias: i32,
+    /// `r_lodscale`: projected-radius LOD scale (`R_ComputeLOD` caps it at 20).
+    pub lod_scale: f32,
+    /// `r_dynamiclight`: `0` drops every dynamic light (`R_AddLightToScene`).
+    pub dynamic_lights: bool,
+    /// `r_wolffog`: `0` skips the brush fog volume pass (`RB_FogPass`).
+    pub wolf_fog: bool,
+    /// `r_textureStreaming`: distance-based HD texture LOD / mip streaming.
+    pub texture_streaming: bool,
+    /// `r_textureVramBudgetMb`: VRAM budget in MiB for streamed HD textures (`0` = auto from
+    /// detected `HardwareTier`).
+    pub texture_vram_budget_mb: u32,
+    /// `r_showMissingModels`: draw the "ERROR" marker on models that fail to load.
+    pub show_missing_models: bool,
+    /// `cl_modelOverrides`: render optional `.glb` overrides beside static `.md3`/`.mdc` props;
+    /// set to `0` to fall back to the `.md3`/`.mdc` for comparison.
+    pub model_overrides: bool,
+}
+
+impl Default for RenderCvarState {
+    fn default() -> Self {
+        Self {
+            texture: TextureQuality::default(),
+            brightness: BrightnessSettings::default(),
+            fast_sky: false,
+            sky_portal: true,
+            draw_foliage: 1.0,
+            flares: true,
+            flare_fade: 7.0,
+            flare_size: 40.0,
+            coronas: 1,
+            corona_far_dist: 1536.0,
+            lod_bias: 0,
+            lod_scale: etgold_models::lod::DEFAULT_LOD_SCALE,
+            dynamic_lights: true,
+            wolf_fog: true,
+            texture_streaming: DEFAULT_TEXTURE_STREAMING,
+            texture_vram_budget_mb: DEFAULT_TEXTURE_VRAM_BUDGET_MB,
+            show_missing_models: true,
+            model_overrides: true,
+        }
+    }
+}
+
+impl RenderCvarState {
+    /// Reads every renderer cvar from `reg`, keeping defaults for missing / malformed values.
+    #[must_use]
+    pub fn from_registry(reg: &CvarRegistry) -> Self {
+        let d = Self::default();
+        let f = |name: &str, default: f32| {
+            reg.get_str(name)
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(default)
+        };
+        let i = |name: &str, default: i32| {
+            reg.get_str(name)
+                .and_then(|v| {
+                    let v = v.trim();
+                    v.parse::<i32>()
+                        .ok()
+                        .or_else(|| v.parse::<f32>().ok().map(|f| f as i32))
+                })
+                .unwrap_or(default)
+        };
+        let anisotropic = i("r_ext_texture_filter_anisotropic", 1) != 0;
+        let max_aniso = i("r_ext_max_anisotropy", 8).clamp(1, i32::from(MAX_ANISOTROPY)) as u16;
+        Self {
+            texture: TextureQuality {
+                picmip: i("r_picmip", 0).clamp(0, 3) as u32,
+                filter: reg
+                    .get_str("r_textureMode")
+                    .and_then(TextureFilterMode::parse)
+                    .unwrap_or(d.texture.filter),
+                anisotropy: if anisotropic { max_aniso } else { 1 },
+            },
+            brightness: BrightnessSettings {
+                gamma: f("r_gamma", DEFAULT_GAMMA),
+                intensity: f("r_intensity", 1.0),
+                map_overbright_bits: i("r_mapOverBrightBits", DEFAULT_MAP_OVERBRIGHT_BITS),
+                overbright_bits: i("r_overBrightBits", 0),
+            }
+            .clamped(),
+            fast_sky: i("r_fastsky", 0) != 0,
+            sky_portal: i("cg_skybox", 1) != 0,
+            draw_foliage: f("r_drawfoliage", 1.0).clamp(0.0, 2.0),
+            flares: i("r_flares", 1) != 0,
+            flare_fade: f("r_flareFade", 7.0).max(0.1),
+            flare_size: f("r_flareSize", 40.0).max(0.0),
+            coronas: i("cg_coronas", 1).clamp(0, 2),
+            corona_far_dist: f("cg_coronafardist", 1536.0).max(0.0),
+            lod_bias: i("r_lodbias", 0).clamp(-2, 2),
+            lod_scale: f("r_lodscale", d.lod_scale).clamp(0.0, 20.0),
+            dynamic_lights: i("r_dynamiclight", 1) != 0,
+            wolf_fog: i("r_wolffog", 1) != 0,
+            texture_streaming: i("r_textureStreaming", 1) != 0,
+            texture_vram_budget_mb: sanitize_texture_vram_budget_mb(i(
+                "r_textureVramBudgetMb",
+                DEFAULT_TEXTURE_VRAM_BUDGET_MB as i32,
+            )),
+            show_missing_models: i("r_showMissingModels", 1) != 0,
+            model_overrides: i("cl_modelOverrides", 1) != 0,
+        }
+    }
+}
+
+/// Registers [`RENDER_CVAR_DEFAULTS`] into `reg` (archived, [`LATCHED_RENDER_CVARS`] latched;
+/// existing values are kept).
+pub fn register_render_cvars(reg: &mut CvarRegistry) {
+    for (name, default) in RENDER_CVAR_DEFAULTS {
+        let flags = if LATCHED_RENDER_CVARS.contains(name) {
+            CvarFlags::ARCHIVE | CvarFlags::LATCH
+        } else {
+            CvarFlags::ARCHIVE
+        };
+        if let Err(err) = reg.register(name, default, flags) {
+            tracing::warn!(cvar = name, error = %err, "failed to register renderer cvar");
+        }
+    }
+}
+
+/// Startup system registering renderer cvar defaults into [`CvarStore`] (if present).
+pub fn register_render_cvars_system(cvars: Option<ResMut<CvarStore>>) {
+    if let Some(mut cvars) = cvars {
+        register_render_cvars(&mut cvars.0);
+    }
+}
+
+/// Applies pending [`LATCHED_RENDER_CVARS`] once the startup configs are loaded: `exec`
+/// `etconfig.cfg` runs after the renderer registered them, and ET's renderer reads them at
+/// `R_Init` after the configs (later changes wait for `vid_restart`).
+pub fn apply_startup_render_latches_system(
+    cvars: Option<ResMut<CvarStore>>,
+    config: Option<Res<crate::config::ConfigState>>,
+    mut done: Local<bool>,
+) {
+    if *done || config.is_some_and(|c| !c.is_loaded()) {
+        return;
+    }
+    let Some(mut cvars) = cvars else {
+        return;
+    };
+    *done = true;
+    let pending = LATCHED_RENDER_CVARS.iter().any(|n| {
+        cvars
+            .bypass_change_detection()
+            .0
+            .get(n)
+            .is_some_and(|c| c.latched_value().is_some())
+    });
+    if pending {
+        let _ = cvars.0.apply_latched_matching(|n| {
+            LATCHED_RENDER_CVARS
+                .iter()
+                .any(|l| l.eq_ignore_ascii_case(n))
+        });
+    }
+}
+
+/// Mirrors renderer cvars from [`CvarStore`] into [`RenderCvarState`] (only touching the
+/// resource when a value actually changed, so change detection drives the consumers).
+pub fn sync_render_cvars_system(
+    cvars: Option<Res<CvarStore>>,
+    mut state: ResMut<RenderCvarState>,
+    mut initialized: Local<bool>,
+) {
+    let Some(cvars) = cvars else {
+        return;
+    };
+    if *initialized && !cvars.is_changed() {
+        return;
+    }
+    *initialized = true;
+    let next = RenderCvarState::from_registry(&cvars.0);
+    if *state != next {
+        *state = next;
+    }
+}
+
+/// Propagates `r_mapOverBrightBits - r_overBrightBits` into
+/// [`RenderSettings::lightmap_overbright`]
+/// (latched: lightmaps are decoded with it at the next map load) and whether `r_gamma` /
+/// `r_intensity` are non-neutral into [`RenderSettings::brightness_graded`]. Live gamma /
+/// intensity grading is applied to cameras by [`crate::render::presets::apply_render_settings_system`]
+/// (HDR presets) or in-shader for SDR presets.
+pub fn apply_brightness_system(state: Res<RenderCvarState>, mut settings: ResMut<RenderSettings>) {
+    if !state.is_changed() {
+        return;
+    }
+    let overbright = state.brightness.lightmap_overbright();
+    if (settings.lightmap_overbright - overbright).abs() > 1e-4 {
+        // Latched: lightmaps are decoded with this scale on the next map load.
+        settings.lightmap_overbright = overbright;
+    }
+    let graded = !state.brightness.is_neutral_grading();
+    if settings.brightness_graded != graded {
+        settings.brightness_graded = graded;
+    }
+}
+
+/// Applies live `r_textureMode` / anisotropy changes to cached textures; `r_picmip` stays
+/// latched until the next map load (see [`TextureCache::set_quality`]).
+///
+/// Textures whose pixels already live only on the GPU cannot take a new sampler in place: the
+/// cache is dropped and the active map reloaded in the background (like `vid_restart`), so every
+/// map texture is decoded again with the new filtering.
+pub fn apply_texture_filter_system(
+    state: Res<RenderCvarState>,
+    mut cache: ResMut<TextureCache>,
+    mut images: ResMut<Assets<Image>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
+    mut load_map: MessageWriter<LoadMapRequest>,
+) {
+    if !state.is_changed() {
+        return;
+    }
+    let quality = TextureQuality {
+        picmip: cache.quality().picmip,
+        ..state.texture
+    };
+    if quality != cache.quality() && !cache.set_quality(quality, &mut images) {
+        cache.clear();
+        if let Some(map_name) = loaded_map.as_deref().and_then(|m| m.map_name.as_deref()) {
+            tracing::info!(
+                map = map_name,
+                "texture filtering changed for GPU-resident textures; reloading map textures"
+            );
+            load_map.write(LoadMapRequest::new(map_name));
+        }
+    }
+}

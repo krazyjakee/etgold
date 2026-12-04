@@ -1,5 +1,5 @@
 //! CPU `deformVertexes` (`wave`/`move`/`bulge`/`normal`/`autosprite`/`autosprite2`) of world
-//! batches and dynamic `.md3` model surfaces (#65).
+//! batches and dynamic `.md3` model surfaces.
 
 use std::collections::HashMap;
 
@@ -18,7 +18,7 @@ use crate::render::coords::{bevy_to_et_normal, bevy_to_et_pos, et_to_bevy_normal
 use crate::render::models::HasModelDeform;
 use crate::render::sky::SkyPortalCamera;
 
-/// CPU `deformVertexes` state attached to deformed world batches (#65): flags, curtains and
+/// CPU `deformVertexes` state attached to deformed world batches: flags, curtains and
 /// foliage (`wave`/`move`/`bulge`) and camera-facing sprites (`autosprite`/`autosprite2`).
 #[derive(Component, Debug, Clone)]
 pub struct Q3DeformedSurface {
@@ -34,7 +34,7 @@ pub struct Q3DeformedSurface {
     pub quads: Vec<u32>,
 }
 
-/// Per-axis Euclidean tolerance for comparing [`EtViewAxes`] on autosprite batches (#95).
+/// Per-axis Euclidean tolerance for comparing [`EtViewAxes`] on autosprite batches.
 /// `1e-3` (~0.057°) is visually imperceptible on billboarded quads while suppressing per-frame
 /// mesh rebuilds from micro mouse jitter or floating-point drift.
 pub const AUTOSPRITE_VIEW_AXIS_EPSILON: f32 = 1e-3;
@@ -83,7 +83,7 @@ impl EtViewAxes {
     }
 
     /// Returns `true` when all three view axes agree within `epsilon` (per-axis Euclidean
-    /// distance), suppressing redundant autosprite mesh rebuilds on sub-pixel camera jitter (#95).
+    /// distance), suppressing redundant autosprite mesh rebuilds on sub-pixel camera jitter.
     #[inline]
     #[must_use]
     pub fn approx_eq(self, other: Self, epsilon: f32) -> bool {
@@ -219,7 +219,7 @@ fn quantized_time_bucket(time_sec: f32, cadence_hz: f32, time_varying: bool) -> 
 }
 
 /// Computes a compact 64-bit FNV-1a digest of a `Float32x3` vertex position buffer without
-/// allocating or cloning the slice (#95).
+/// allocating or cloning the slice.
 #[inline]
 fn position_slice_digest(buf: &[[f32; 3]]) -> u64 {
     let mut hash = 0xCBF2_9CE4_8422_2325_u64;
@@ -423,7 +423,7 @@ impl Q3DeformedSurface {
     }
 }
 
-/// CPU deform state of one shared `.md3` / `.mdc` model mesh (#283), registered by
+/// CPU deform state of one shared `.md3` / `.mdc` model mesh, registered by
 /// `render::models::md3_parts_q3` in [`crate::render::material::Q3MaterialAnimations::model_deforms`]
 /// and evaluated by [`update_q3_deforms_system`]. Every instance of the model shares the mesh;
 /// the deforms only depend on model-space vertices and time, so all instances wave alike (as in
@@ -432,12 +432,12 @@ impl Q3DeformedSurface {
 pub struct Q3ModelDeform {
     /// Undeformed model-space source and the shader deforms.
     pub surface: Q3DeformedSurface,
-    /// Quantized `(time_bucket, deform_signature)` of the last mesh write (#95).
+    /// Quantized `(time_bucket, deform_signature)` of the last mesh write.
     last_dirty_key: Option<DeformDirtyKey>,
     /// Compact 64-bit FNV-1a digest of the Bevy `Float32x3` positions written last time. A
     /// mismatch against the mesh's current position slice means another system re-posed the mesh
     /// (vertex animation / skinning); the undeformed source is then re-captured so the deform
-    /// composes with the animation without storing or cloning a full `Vec<[f32; 3]>` copy (#95).
+    /// composes with the animation without storing or cloning a full `Vec<[f32; 3]>` copy.
     last_written_digest: Option<u64>,
 }
 
@@ -485,7 +485,7 @@ impl Q3ModelDeform {
     }
 
     /// Deforms `mesh` in-place at `time_sec` / `cadence_hz` using reusable scratch buffers,
-    /// returning `true` if vertex buffers were written and `false` if skipped as clean (#95).
+    /// returning `true` if vertex buffers were written and `false` if skipped as clean.
     pub fn apply_if_dirty(
         &mut self,
         mesh: &mut Mesh,
@@ -574,11 +574,11 @@ impl Q3ModelDeform {
 
 /// Wrap period (seconds) for CPU `deformVertexes` clocks (`1 hour`, matching Bevy's
 /// `elapsed_secs_wrapped` so common rational shader frequencies wrap seamlessly while preserving
-/// sub-millisecond `f32` precision on long matches, #376).
+/// sub-millisecond `f32` precision on long matches).
 const DEFORM_CLOCK_WRAP_SECS: f64 = 3600.0;
 
 /// Converts an `f64` elapsed render clock into a finite, precision-preserving `f32` clock for
-/// CPU `deformVertexes` evaluation (`#376`).
+/// CPU `deformVertexes` evaluation.
 #[inline]
 #[must_use]
 pub fn deform_clock_secs(elapsed_sec: f64) -> f32 {
@@ -716,7 +716,7 @@ pub fn update_q3_deforms_system(
             ..
         } = &mut *scratch;
         // Check immutably whether any entry needs pruning so steady frames do not mark
-        // `ResMut<Q3MaterialAnimations>` changed via `retain` (#373).
+        // `ResMut<Q3MaterialAnimations>` changed via `retain`.
         let needs_prune = registry
             .model_deforms
             .keys()
@@ -875,248 +875,4 @@ pub fn update_q3_deforms_system(
 }
 
 #[cfg(test)]
-mod tests {
-    use bevy::asset::RenderAssetUsages;
-    use bevy::mesh::PrimitiveTopology;
-
-    use super::*;
-
-    fn make_autosprite_quad() -> (Q3DeformedSurface, Mesh) {
-        let quad = vec![
-            glam::Vec3::new(0.0, -16.0, 16.0),
-            glam::Vec3::new(0.0, 16.0, 16.0),
-            glam::Vec3::new(0.0, 16.0, -16.0),
-            glam::Vec3::new(0.0, -16.0, -16.0),
-        ];
-        let bevy_pos: Vec<[f32; 3]> = quad.iter().map(|&p| et_to_bevy_pos(p).to_array()).collect();
-        let mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, bevy_pos)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[1.0_f32, 0.0, 0.0]; 4]);
-        let surface = Q3DeformedSurface {
-            deforms: vec![DeformVertexes::AutoSprite],
-            et_positions: quad,
-            et_normals: vec![glam::Vec3::X; 4],
-            uvs: vec![
-                glam::Vec2::new(0.0, 0.0),
-                glam::Vec2::new(1.0, 0.0),
-                glam::Vec2::new(1.0, 1.0),
-                glam::Vec2::new(0.0, 1.0),
-            ],
-            quads: vec![0],
-        };
-        (surface, mesh)
-    }
-
-    #[test]
-    fn autosprite_view_epsilon_suppresses_sub_epsilon_jitter_and_rebuilds_on_real_turn() {
-        let mut app = App::new();
-        app.init_resource::<Time>()
-            .init_resource::<Assets<Mesh>>()
-            .add_systems(Update, update_q3_deforms_system);
-
-        let (surface, mesh) = make_autosprite_quad();
-        let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
-        app.world_mut()
-            .spawn((surface, Mesh3d(handle.clone()), ViewVisibility::VISIBLE));
-        let cam = app
-            .world_mut()
-            .spawn((Camera3d::default(), GlobalTransform::IDENTITY))
-            .id();
-
-        // First update writes the initial camera-facing stamp.
-        app.update();
-        let ticks_initial = app
-            .world()
-            .get_resource_change_ticks::<Assets<Mesh>>()
-            .expect("ticks")
-            .changed;
-
-        // Sub-epsilon yaw jitter (0.0002 rad < AUTOSPRITE_VIEW_AXIS_EPSILON = 1e-3) must NOT
-        // mutate `Assets<Mesh>` or trigger a GPU vertex re-upload.
-        app.world_mut()
-            .entity_mut(cam)
-            .insert(GlobalTransform::from(Transform::from_rotation(
-                Quat::from_rotation_y(0.0002),
-            )));
-        app.update();
-        let ticks_after_jitter = app
-            .world()
-            .get_resource_change_ticks::<Assets<Mesh>>()
-            .expect("ticks")
-            .changed;
-        assert_eq!(
-            ticks_initial, ticks_after_jitter,
-            "sub-epsilon camera jitter must not rebuild autosprite mesh"
-        );
-
-        // Genuine camera turn (0.25 rad >> epsilon) must rebuild and mutate `Assets<Mesh>`.
-        app.world_mut()
-            .entity_mut(cam)
-            .insert(GlobalTransform::from(Transform::from_rotation(
-                Quat::from_rotation_y(0.25),
-            )));
-        app.update();
-        let ticks_after_turn = app
-            .world()
-            .get_resource_change_ticks::<Assets<Mesh>>()
-            .expect("ticks")
-            .changed;
-        assert_ne!(
-            ticks_after_jitter, ticks_after_turn,
-            "real camera turn must rebuild autosprite mesh"
-        );
-    }
-
-    #[test]
-    fn model_deform_skips_redundant_writes_within_same_time_bucket_and_tracks_reposing() {
-        let deforms = [DeformVertexes::Wave {
-            div: 100.0,
-            wave: WaveForm {
-                func: WaveFunc::Sin,
-                base: 0.0,
-                amplitude: 4.0,
-                phase: 0.0,
-                freq: 1.0,
-            },
-        }];
-        let rest = [
-            glam::Vec3::new(0.0, 0.0, 0.0),
-            glam::Vec3::new(32.0, 0.0, 0.0),
-        ];
-        let surface = Q3DeformedSurface::for_model(
-            &deforms,
-            &rest,
-            &[glam::Vec3::Z; 2],
-            &[glam::Vec2::ZERO; 2],
-        )
-        .expect("wave deform animates");
-
-        let mut mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        )
-        .with_inserted_attribute(
-            Mesh::ATTRIBUTE_POSITION,
-            rest.iter()
-                .map(|&p| et_to_bevy_pos(p).to_array())
-                .collect::<Vec<_>>(),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0_f32, 1.0, 0.0]; 2]);
-
-        let mut model_deform = Q3ModelDeform::new(surface);
-        let mut pos_scratch = Vec::new();
-        let mut nrm_scratch = Vec::new();
-
-        // First write at t = 0.100 s populates the mesh and dirty key.
-        assert!(model_deform.needs_update(&mesh, 0.100, DEFORM_NEAR_HZ));
-        assert!(model_deform.apply_if_dirty(
-            &mut mesh,
-            0.100,
-            DEFORM_NEAR_HZ,
-            &mut pos_scratch,
-            &mut nrm_scratch,
-        ));
-
-        // Sub-bucket step (+2 ms, still inside 60 Hz bucket 6) skips without rewriting.
-        assert!(!model_deform.needs_update(&mesh, 0.102, DEFORM_NEAR_HZ));
-        assert!(!model_deform.apply_if_dirty(
-            &mut mesh,
-            0.102,
-            DEFORM_NEAR_HZ,
-            &mut pos_scratch,
-            &mut nrm_scratch,
-        ));
-
-        // Advancing into the next quantized bucket (+20 ms -> bucket 7) re-evaluates in-place.
-        assert!(model_deform.needs_update(&mesh, 0.120, DEFORM_NEAR_HZ));
-        assert!(model_deform.apply_if_dirty(
-            &mut mesh,
-            0.120,
-            DEFORM_NEAR_HZ,
-            &mut pos_scratch,
-            &mut nrm_scratch,
-        ));
-
-        // External re-posing within the exact same time bucket is detected via position digest.
-        if let Some(VertexAttributeValues::Float32x3(buf)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
-        {
-            buf[0] = [10.0, 20.0, 30.0];
-        }
-        assert!(model_deform.needs_update(&mesh, 0.120, DEFORM_NEAR_HZ));
-        assert!(model_deform.apply_if_dirty(
-            &mut mesh,
-            0.120,
-            DEFORM_NEAR_HZ,
-            &mut pos_scratch,
-            &mut nrm_scratch,
-        ));
-    }
-
-    #[test]
-    fn world_deform_gates_by_distance_cadence_and_visibility_without_mutating_mesh() {
-        assert_eq!(deform_cadence_for_dist_sq(0.0), Some(DEFORM_NEAR_HZ));
-        assert_eq!(
-            deform_cadence_for_dist_sq(2000.0 * 2000.0),
-            Some(DEFORM_FAR_HZ)
-        );
-        assert_eq!(deform_cadence_for_dist_sq(5000.0 * 5000.0), None);
-
-        let mut app = App::new();
-        app.init_resource::<Time>()
-            .init_resource::<Assets<Mesh>>()
-            .add_systems(Update, update_q3_deforms_system);
-
-        let mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32, 0.0, 0.0]]);
-        let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
-        let surface = Q3DeformedSurface {
-            deforms: vec![DeformVertexes::Move {
-                offset: glam::Vec3::new(0.0, 0.0, 8.0),
-                wave: WaveForm {
-                    func: WaveFunc::Sin,
-                    base: 0.0,
-                    amplitude: 1.0,
-                    phase: 0.0,
-                    freq: 1.0,
-                },
-            }],
-            et_positions: vec![glam::Vec3::ZERO],
-            et_normals: vec![glam::Vec3::Z],
-            uvs: vec![glam::Vec2::ZERO],
-            quads: Vec::new(),
-        };
-
-        // Spawn camera at origin and deformed batch beyond DEFORM_MAX_DISTANCE_SQ (5000 units).
-        app.world_mut()
-            .spawn((Camera3d::default(), GlobalTransform::IDENTITY));
-        app.world_mut().spawn((
-            surface,
-            Mesh3d(handle),
-            GlobalTransform::from(Transform::from_xyz(5000.0, 0.0, 0.0)),
-            ViewVisibility::VISIBLE,
-        ));
-
-        let ticks_before = app
-            .world()
-            .get_resource_change_ticks::<Assets<Mesh>>()
-            .expect("ticks")
-            .changed;
-        app.update();
-        let ticks_after = app
-            .world()
-            .get_resource_change_ticks::<Assets<Mesh>>()
-            .expect("ticks")
-            .changed;
-        assert_eq!(
-            ticks_before, ticks_after,
-            "out-of-range deformed batch must never call Assets<Mesh>::get_mut"
-        );
-    }
-}
+mod tests;

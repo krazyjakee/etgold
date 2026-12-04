@@ -4,9 +4,9 @@ use bevy::prelude::*;
 use bevy_hanabi::{
     AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
     ColorOverLifetimeModifier, EffectAsset, ExprWriter, Gradient, LinearDragModifier, OrientMode,
-    OrientModifier, RoundModifier, SetAttributeModifier, SetPositionCircleModifier,
-    SetPositionSphereModifier, SetVelocityCircleModifier, SetVelocitySphereModifier,
-    ShapeDimension, SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings, WriterExpr,
+    OrientModifier, SetAttributeModifier, SetPositionCircleModifier, SetPositionSphereModifier,
+    SetVelocityCircleModifier, SetVelocitySphereModifier, ShapeDimension, SimulationSpace,
+    SizeOverLifetimeModifier, SpawnerSettings, WriterExpr,
 };
 
 use crate::vfx::soft_particles::{AlphaDiscardModifier, SoftDepthParams};
@@ -26,13 +26,11 @@ pub(crate) enum Velocity {
     Crown { out: (f32, f32), up: (f32, f32) },
 }
 
-/// Size model: a fixed gradient, `size` property scaled `start..end` over the lifetime, or a
-/// per-emitter `size_range` (`Vec2` start / end diameter) property lerped over the lifetime.
+/// Size model: a fixed gradient or a `size` property scaled `start..end` over the lifetime.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Size {
     Gradient(&'static [(f32, [f32; 3])]),
     Property { start: f32, end: f32 },
-    Range,
 }
 
 /// Edge treatment of untextured particles.
@@ -40,9 +38,6 @@ pub(crate) enum Size {
 pub(crate) enum Edge {
     /// Hard-edged quads.
     Hard,
-    /// Fully rounded discs (`RoundModifier`).
-    #[allow(dead_code)]
-    Round,
     /// Feathered `smokePuff`-like falloff starting at the given inner radius fraction.
     SoftPuff(f32),
 }
@@ -70,8 +65,6 @@ pub(crate) struct FxSpec {
     pub(crate) drag_first: bool,
     pub(crate) additive: bool,
     pub(crate) along_velocity: bool,
-    /// Simulate in emitter-local space (particles move with the emitter).
-    pub(crate) local_space: bool,
     /// Edge of untextured particles (ignored when [`Self::sprite`] is set).
     pub(crate) edge: Edge,
     /// Cut out near-transparent texels of alpha-blended sprites.
@@ -84,16 +77,7 @@ pub(crate) struct FxSpec {
     pub(crate) speed_prop: bool,
     /// `life` (`f32`) property multiplying the lifetime range.
     pub(crate) life_prop: bool,
-    /// `spread` (`Vec3`) property scaling the [`Velocity::Box`] sample before `drift` is added
-    /// (per-emitter velocity jitter).
-    pub(crate) spread_prop: bool,
-    /// `fade` (`f32`, lifetime fraction) property: full alpha until `fade`, then linear to `0`
-    /// at death (`CG_ParticleSmoke` `startfade`).
-    pub(crate) fade_prop: bool,
-    /// Random in-plane orientation that starts rolling (4-12 * 12.5 deg/s) once the particle
-    /// begins fading (`P_SMOKE` `accumroll`); requires [`Self::fade_prop`].
-    pub(crate) spin: bool,
-    /// `#307`: `etgold_particle_light` (`Vec4`) RGB-only lighting multiplier.
+    /// `etgold_particle_light` (`Vec4`) RGB-only lighting multiplier.
     pub(crate) lit: bool,
     /// Bind a stock W:ET particle sprite texture via [`crate::vfx::sprites::attach_sprite_slot`].
     pub(crate) sprite: Option<VfxSpriteKind>,
@@ -115,16 +99,12 @@ pub(crate) const DEFAULT_SPEC: FxSpec = FxSpec {
     drag_first: false,
     additive: false,
     along_velocity: false,
-    local_space: false,
     edge: Edge::SoftPuff(0.3),
     alpha_discard: true,
     tinted: false,
     drift: false,
     speed_prop: false,
     life_prop: false,
-    spread_prop: false,
-    fade_prop: false,
-    spin: false,
     lit: false,
     sprite: None,
 };
@@ -148,14 +128,6 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
         .then(|| crate::vfx::particle_lighting::add_particle_light_property(&writer));
     let size_prop = matches!(spec.size, Size::Property { .. })
         .then(|| writer.add_property("size", 1.0_f32.into()));
-    let size_range = matches!(spec.size, Size::Range)
-        .then(|| writer.add_property("size_range", Vec2::ONE.into()));
-    let spread = spec
-        .spread_prop
-        .then(|| writer.add_property("spread", Vec3::ONE.into()));
-    let fade = spec
-        .fade_prop
-        .then(|| writer.add_property("fade", 0.0_f32.into()));
     let drift = spec
         .drift
         .then(|| writer.add_property("drift", Vec3::ZERO.into()));
@@ -185,9 +157,6 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
     let (vel_box, vel_sphere, vel_ring) = match spec.velocity {
         Velocity::Box(min, max) => {
             let mut v = writer.lit(min).uniform(writer.lit(max));
-            if let Some(s) = spread {
-                v = v * writer.prop(s);
-            }
             if let Some(d) = drift {
                 v = v + writer.prop(d);
             }
@@ -239,13 +208,6 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
         lifetime = lifetime * writer.prop(l);
     }
     let init_lifetime = SetAttributeModifier::new(Attribute::LIFETIME, lifetime.expr());
-    // `CG_ParticleSmoke` `startfade`: alpha 1 until `fade` of the lifetime, then linear to 0.
-    let fade_alpha = fade.map(|f| {
-        let t = writer.attr(Attribute::AGE) / writer.attr(Attribute::LIFETIME);
-        let a = ((writer.lit(1.0) - t) / (writer.lit(1.0) - writer.prop(f)).max(writer.lit(1e-3)))
-            .clamp(writer.lit(0.0), writer.lit(1.0));
-        writer.lit(Vec4::new(1.0, 1.0, 1.0, 0.0)) + writer.lit(Vec4::new(0.0, 0.0, 0.0, 1.0)) * a
-    });
     let color = match (tint, light) {
         (_, Some(l)) => {
             Some(crate::vfx::particle_lighting::particle_light_color_writer_expr(&writer, l, tint))
@@ -253,13 +215,7 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
         (Some(t), None) => Some(writer.prop(t)),
         (None, None) => None,
     };
-    // Lighting and the fade change every frame; a bare tint is only seeded at spawn.
-    let animated_color = light.is_some() || fade_alpha.is_some();
-    let color = match (color, fade_alpha) {
-        (Some(c), Some(a)) => Some(c * a),
-        (None, Some(a)) => Some(a),
-        (c, None) => c,
-    };
+    let animated_color = light.is_some();
     let (init_color, update_color) = match color.map(WriterExpr::expr) {
         Some(expr) => (
             Some(SetAttributeModifier::new(Attribute::HDR_COLOR, expr)),
@@ -267,72 +223,29 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
         ),
         None => (None, None),
     };
-    // Random starting roll plus a per-particle roll rate (`P_SMOKE` `roll = 8 + crandom() * 4`,
-    // `accumroll += roll * frametime / 8`, `ROLL += accumroll * 0.1` degrees) that only turns
-    // once fading starts (the pre-fade branch cancels the increment).
-    let spin_init = (spec.spin && fade.is_some()).then(|| {
-        SetAttributeModifier::new(
-            Attribute::F32_0,
-            writer
-                .lit(4.0_f32 * 12.5_f32.to_radians())
-                .uniform(writer.lit(12.0_f32 * 12.5_f32.to_radians()))
-                .expr(),
-        )
-    });
-    let spin_phase = (spec.spin && fade.is_some()).then(|| {
-        SetAttributeModifier::new(
-            Attribute::F32_1,
+    let flipbook = spec
+        .sprite
+        .and_then(|kind| crate::vfx::sprites::build_flipbook_animation(&writer, kind));
+    // Give volumetric flipbook puffs (explosions, fire) a random initial roll and gentle spin
+    // unless the effect aligns along velocity.
+    let (puff_roll_init, puff_spin_init, rotation) = if flipbook.is_some() && !spec.along_velocity {
+        let roll = SetAttributeModifier::new(
+            Attribute::F32_5,
             writer
                 .lit(0.0)
                 .uniform(writer.lit(std::f32::consts::TAU))
                 .expr(),
-        )
-    });
-    // Age (seconds) at which fading starts. Snapshotted at spawn because the roll feeds the
-    // render-stage `OrientModifier`, and hanabi's render shader has no property binding.
-    let spin_fade_start = match (spec.spin, fade) {
-        (true, Some(f)) => Some(SetAttributeModifier::new(
-            Attribute::F32_2,
-            (writer.prop(f) * writer.attr(Attribute::LIFETIME)).expr(),
-        )),
-        _ => None,
-    };
-    let rotation = match (spec.spin, fade) {
-        (true, Some(_)) => {
-            let fading_secs =
-                (writer.attr(Attribute::AGE) - writer.attr(Attribute::F32_2)).max(writer.lit(0.0));
-            Some(
-                (writer.attr(Attribute::F32_1) + writer.attr(Attribute::F32_0) * fading_secs)
-                    .expr(),
-            )
-        }
-        _ => None,
-    };
-    let flipbook = spec
-        .sprite
-        .and_then(|kind| crate::vfx::sprites::build_flipbook_animation(&writer, kind));
-    // Give volumetric flipbook puffs (smoke, explosions, fire) a random initial roll and gentle
-    // spin unless the effect already runs `P_SMOKE` spin or aligns along velocity.
-    let (puff_roll_init, puff_spin_init, rotation) = match rotation {
-        Some(r) => (None, None, Some(r)),
-        None if flipbook.is_some() && !spec.along_velocity => {
-            let roll = SetAttributeModifier::new(
-                Attribute::F32_5,
-                writer
-                    .lit(0.0)
-                    .uniform(writer.lit(std::f32::consts::TAU))
-                    .expr(),
-            );
-            let spin = SetAttributeModifier::new(
-                Attribute::F32_6,
-                writer.lit(-0.35).uniform(writer.lit(0.35)).expr(),
-            );
-            let rot = (writer.attr(Attribute::F32_5)
-                + writer.attr(Attribute::F32_6) * writer.attr(Attribute::AGE))
-            .expr();
-            (Some(roll), Some(spin), Some(rot))
-        }
-        None => (None, None, None),
+        );
+        let spin = SetAttributeModifier::new(
+            Attribute::F32_6,
+            writer.lit(-0.35).uniform(writer.lit(0.35)).expr(),
+        );
+        let rot = (writer.attr(Attribute::F32_5)
+            + writer.attr(Attribute::F32_6) * writer.attr(Attribute::AGE))
+        .expr();
+        (Some(roll), Some(spin), Some(rot))
+    } else {
+        (None, None, None)
     };
     let update_size = match (spec.size, size_prop) {
         (Size::Property { start, end }, Some(s)) => {
@@ -343,12 +256,6 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
                 (writer.prop(s) * scale).expr(),
             ))
         }
-        (Size::Range, _) => size_range.map(|r| {
-            let t = writer.attr(Attribute::AGE) / writer.attr(Attribute::LIFETIME);
-            let start = writer.prop(r).x();
-            let end = writer.prop(r).y();
-            SetAttributeModifier::new(Attribute::SIZE, (start.clone() + t * (end - start)).expr())
-        }),
         _ => None,
     };
     let accel =
@@ -359,7 +266,6 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
         || SpawnerSettings::once(spec.burst.into()),
         |r| SpawnerSettings::rate(r.into()),
     );
-    let roundness = matches!(spec.edge, Edge::Round).then(|| writer.lit(1.0).expr());
     let mut module = writer.finish();
     let depth_fade = depth.map(|d| d.attach(&mut module, spec.additive));
     let sprite_tex = spec
@@ -372,11 +278,7 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
     };
     let mut asset = EffectAsset::new(spec.capacity, spawner, module)
         .with_name(name)
-        .with_simulation_space(if spec.local_space {
-            SimulationSpace::Local
-        } else {
-            SimulationSpace::Global
-        })
+        .with_simulation_space(SimulationSpace::Global)
         .with_alpha_mode(if spec.additive {
             HanabiAlphaMode::Add
         } else {
@@ -399,16 +301,6 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
     }
     asset = asset.init(init_age).init(init_lifetime);
     if let Some(m) = init_color {
-        asset = asset.init(m);
-    }
-    if let Some(m) = spin_init {
-        asset = asset.init(m);
-    }
-    if let Some(m) = spin_phase {
-        asset = asset.init(m);
-    }
-    // After `init_lifetime`, which it reads.
-    if let Some(m) = spin_fade_start {
         asset = asset.init(m);
     }
     if let Some(m) = puff_roll_init {
@@ -483,11 +375,6 @@ pub(crate) fn build_with_depth(spec: &FxSpec, depth: Option<SoftDepthParams>) ->
     } else {
         match spec.edge {
             Edge::Hard => {}
-            Edge::Round => {
-                if let Some(roundness) = roundness {
-                    asset = asset.render(RoundModifier { roundness });
-                }
-            }
             Edge::SoftPuff(inner) => {
                 asset = asset.render(crate::vfx::soft_particles::SoftPuffModifier {
                     inner,

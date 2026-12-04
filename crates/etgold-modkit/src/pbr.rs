@@ -1,4 +1,4 @@
-//! Offline cosmetic PBR sidecar validator and deterministic `.pk3` packager (#16).
+//! Offline cosmetic PBR sidecar validator and deterministic `.pk3` packager.
 //!
 //! Validates directories of authored PBR sidecars (`_n`, `_r`, `_m`, `_h`, `_ao`, `_orm`) against
 //! ETGold's `sv_pure 1`-safe cosmetic rules, normal-map tangent-Z sanity, power-of-two /
@@ -15,7 +15,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipWriter};
 
 use crate::manifest::check_pk3_path;
-use crate::{BuildReport, ModkitError};
+use crate::{BuildReport, ModkitError, io_err};
 
 /// Allowed cosmetic-only PBR sidecar suffixes (matching `etgold-client`'s sidecar loader).
 pub const PBR_SIDECAR_SUFFIXES: [&str; 6] = ["_n", "_r", "_m", "_h", "_ao", "_orm"];
@@ -423,13 +423,6 @@ pub fn build_pbr_sidecar_pk3(
         },
         validation,
     })
-}
-
-fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> ModkitError + '_ {
-    move |source| ModkitError::Io {
-        path: path.to_owned(),
-        source,
-    }
 }
 
 fn collect_files_bounded(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), ModkitError> {

@@ -9,25 +9,28 @@ use super::*;
 
 #[test]
 fn hit_sounds_follow_cg_hitsounds_bits() {
-    assert_eq!(hit_sound(HitKind::Body, 1), Some(SOUND_BODYSHOT));
-    assert_eq!(hit_sound(HitKind::Head, 1), Some(SOUND_HEADSHOT));
-    assert_eq!(hit_sound(HitKind::Team, 1), Some(SOUND_TEAMSHOT));
-    assert_eq!(hit_sound(HitKind::Body, 0), None);
-    assert_eq!(hit_sound(HitKind::Head, 0), None);
+    assert_eq!(hit_sound(HitEventKind::Body, 1), Some(SOUND_BODYSHOT));
+    assert_eq!(hit_sound(HitEventKind::Head, 1), Some(SOUND_HEADSHOT));
+    assert_eq!(hit_sound(HitEventKind::Team, 1), Some(SOUND_TEAMSHOT));
+    assert_eq!(hit_sound(HitEventKind::Body, 0), None);
+    assert_eq!(hit_sound(HitEventKind::Head, 0), None);
     assert_eq!(
-        hit_sound(HitKind::Head, 1 | HITSOUNDS_NOHEADSHOT),
+        hit_sound(HitEventKind::Head, 1 | HITSOUNDS_NOHEADSHOT),
         Some(SOUND_BODYSHOT)
     );
     assert_eq!(
         hit_sound(
-            HitKind::Head,
+            HitEventKind::Head,
             1 | HITSOUNDS_NOHEADSHOT | HITSOUNDS_NOBODYSHOT
         ),
         None
     );
-    assert_eq!(hit_sound(HitKind::Team, 1 | HITSOUNDS_NOTEAMSHOT), None);
-    assert_eq!(HitKind::from_event_parm(2), Some(HitKind::Head));
-    assert_eq!(HitKind::from_event_parm(0), None);
+    assert_eq!(
+        hit_sound(HitEventKind::Team, 1 | HITSOUNDS_NOTEAMSHOT),
+        None
+    );
+    assert_eq!(HitEventKind::from_wire(2), Some(HitEventKind::Head));
+    assert_eq!(HitEventKind::from_wire(0), None);
 }
 
 fn yaw_byte(deg: f32) -> i32 {

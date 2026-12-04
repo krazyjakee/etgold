@@ -11,6 +11,8 @@
 //! incompatible with Bevy's `OcclusionCulling`, or running on `HardwareTier::Software`) cleanly
 //! restores `NoIndirectDrawing` and removes only the components added here.
 
+use std::sync::OnceLock;
+
 use bevy::core_pipeline::prepass::{DeferredPrepass, DepthPrepass};
 use bevy::prelude::*;
 use bevy::render::occlusion_culling::OcclusionCulling;
@@ -71,6 +73,9 @@ pub struct EgwIndirectTransitionPending {
     pub remaining_frames: u8,
 }
 
+/// Cached value of [`EGW_GPU_OCCLUSION_ENV`] read once on first use.
+static EGW_GPU_OCCLUSION_VALUE: OnceLock<Option<String>> = OnceLock::new();
+
 /// Whether `.egw` GPU indirect drawing and Hi-Z occlusion culling should be enabled on `tier`
 /// given [`EGW_GPU_OCCLUSION_ENV`] (`"0"` / `"false"` / `"off"` disable it).
 #[must_use]
@@ -110,8 +115,10 @@ pub fn sync_egw_gpu_occlusion_system(
     mut meshes: Query<&mut Mesh3d, Without<Camera3d>>,
 ) {
     let tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
-    let env_val = std::env::var(EGW_GPU_OCCLUSION_ENV).ok();
-    let want_egw_gpu = loaded.egw.is_some() && gpu_occlusion_supported(tier, env_val.as_deref());
+    let env_val = EGW_GPU_OCCLUSION_VALUE
+        .get_or_init(|| std::env::var(EGW_GPU_OCCLUSION_ENV).ok())
+        .as_deref();
+    let want_egw_gpu = loaded.egw.is_some() && gpu_occlusion_supported(tier, env_val);
 
     let mut any_enabled = false;
     let mut entering_indirect = false;

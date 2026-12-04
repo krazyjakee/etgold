@@ -1,0 +1,430 @@
+use std::cmp::Ordering;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use tracing::warn;
+
+use crate::codec::MirrorEncoding;
+use crate::download::validate_http_url;
+use crate::error::VfsError;
+use crate::path::sanitize_download_path;
+use crate::vfs::cmp_ascii_ci;
+
+/// First line of every mirror index.
+pub const MIRROR_INDEX_HEADER: &str = "# etgold-mirror-index v1";
+
+/// Plain-text index file name.
+pub const MIRROR_INDEX_TSV: &str = "index.tsv";
+
+/// Gzip-compressed index file name (preferred by clients).
+pub const MIRROR_INDEX_GZ: &str = "index.tsv.gz";
+
+/// Maximum (decompressed) index size accepted by clients (16 MiB).
+pub const MAX_MIRROR_INDEX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Default `cl_mirrorURLs`: the ETGold community mirror.
+pub const DEFAULT_MIRROR_URLS: &str = "https://mirror.etgold.app/pk3";
+
+/// File names of the stock W:ET archives that are never mirrored or fetched from a mirror.
+pub const STOCK_PAK_FILES: [&str; 4] = ["pak0.pk3", "pak1.pk3", "pak2.pk3", "mp_bin.pk3"];
+
+/// Returns `true` when the last path segment of `name` (with or without `.pk3`) is a stock
+/// W:ET archive (`pak0`..`pak2`, `mp_bin`), in any folder and any letter case.
+#[must_use]
+pub fn is_stock_pak(name: &str) -> bool {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let lower = file.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".pk3").unwrap_or(&lower);
+    STOCK_PAK_FILES
+        .iter()
+        .any(|stock| stock.strip_suffix(".pk3") == Some(stem))
+}
+
+/// Returns `true` for a 64-character hexadecimal SHA-256 digest.
+#[must_use]
+pub fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// One mirrored `.pk3`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MirrorEntry {
+    /// Unkeyed id Tech 3 pak checksum (`sv_referencedPaks` value).
+    pub checksum: i32,
+    /// Lowercase hex SHA-256 of the whole (decompressed) file; also its object name on the
+    /// mirror.
+    pub sha256: String,
+    /// Size of the (decompressed) `.pk3` in bytes.
+    pub size: u64,
+    /// `<mod>/<file>.pk3` the pak is known as.
+    pub canonical_name: String,
+    /// How the object is stored on the mirror ([`MirrorEncoding::Identity`] for v1 records).
+    pub encoding: MirrorEncoding,
+    /// Size of a compressed object in bytes, when the index lists it (always `None` for
+    /// identity objects, whose `Content-Length` is not checked up front so that a mirror
+    /// serving compressed bytes under the plain name is still caught by magic-byte sniffing).
+    pub transfer_size: Option<u64>,
+}
+
+impl MirrorEntry {
+    /// Checksum as 8 lowercase hex digits (two's complement of the `i32`).
+    #[must_use]
+    pub fn checksum_hex(&self) -> String {
+        format!("{:08x}", self.checksum as u32)
+    }
+
+    /// Object name on the mirror (`<sha256>.pk3`, plus `.gz` / `.zst` / `.zip` for compressed
+    /// objects).
+    #[must_use]
+    pub fn object_name(&self) -> String {
+        format!("{}.pk3{}", self.sha256, self.encoding.object_suffix())
+    }
+
+    /// Full object URL below `base_url` (the only place mirror object URLs are built).
+    #[must_use]
+    pub fn object_url(&self, base_url: &str) -> String {
+        format!(
+            "{}/{}",
+            base_url.trim().trim_end_matches('/'),
+            self.object_name()
+        )
+    }
+
+    fn cmp_index_order(&self, other: &Self) -> Ordering {
+        (self.checksum as u32)
+            .cmp(&(other.checksum as u32))
+            .then_with(|| cmp_ascii_ci(&self.canonical_name, &other.canonical_name))
+            .then_with(|| self.canonical_name.cmp(&other.canonical_name))
+            .then_with(|| self.sha256.cmp(&other.sha256))
+            .then_with(|| self.size.cmp(&other.size))
+            .then_with(|| self.encoding.cmp(&other.encoding))
+            .then_with(|| self.transfer_size.cmp(&other.transfer_size))
+    }
+
+    fn name_matches(&self, name: &str) -> bool {
+        self.canonical_name.eq_ignore_ascii_case(name)
+    }
+}
+
+/// Parsed mirror index: entries sorted by checksum, then canonical name, then SHA-256.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MirrorIndex {
+    entries: Vec<MirrorEntry>,
+}
+
+impl MirrorIndex {
+    /// Builds an index from arbitrary entries (sorted and de-duplicated).
+    #[must_use]
+    pub fn from_entries(entries: impl IntoIterator<Item = MirrorEntry>) -> Self {
+        let mut entries: Vec<MirrorEntry> = entries.into_iter().collect();
+        entries.sort_by(MirrorEntry::cmp_index_order);
+        entries.dedup_by(|a, b| {
+            a.checksum == b.checksum
+                && a.sha256 == b.sha256
+                && a.canonical_name.eq_ignore_ascii_case(&b.canonical_name)
+        });
+        Self { entries }
+    }
+
+    /// Parses `index.tsv` or `index.tsv.gz` bytes (gzip is detected by its magic number).
+    /// Decompressed data is limited to [`MAX_MIRROR_INDEX_BYTES`].
+    pub fn parse(bytes: &[u8]) -> Result<Self, VfsError> {
+        let mut decompressed = Vec::new();
+        let text = if bytes.starts_with(&[0x1f, 0x8b]) {
+            GzDecoder::new(bytes)
+                .take(MAX_MIRROR_INDEX_BYTES + 1)
+                .read_to_end(&mut decompressed)
+                .map_err(|err| VfsError::MirrorIndex(format!("gzip error: {err}")))?;
+            decompressed.as_slice()
+        } else {
+            bytes
+        };
+        if text.len() as u64 > MAX_MIRROR_INDEX_BYTES {
+            return Err(VfsError::MirrorIndex(format!(
+                "index exceeds {MAX_MIRROR_INDEX_BYTES} bytes"
+            )));
+        }
+        let text = std::str::from_utf8(text)
+            .map_err(|_| VfsError::MirrorIndex("index is not valid UTF-8".to_owned()))?;
+        Self::parse_tsv(text)
+    }
+
+    /// Parses the TSV text form. Malformed records and stock paks are skipped with a warning;
+    /// a missing or unknown header is an error. The optional fifth (`encoding`) and sixth
+    /// (`transfer_size`) columns are read; further columns are ignored.
+    pub fn parse_tsv(text: &str) -> Result<Self, VfsError> {
+        let mut lines = text.lines();
+        let header = lines.next().unwrap_or_default().trim_end_matches('\r');
+        if header.trim() != MIRROR_INDEX_HEADER {
+            return Err(VfsError::MirrorIndex(format!(
+                "expected header '{MIRROR_INDEX_HEADER}'"
+            )));
+        }
+        let mut entries = Vec::new();
+        let mut skipped = 0usize;
+        for line in lines {
+            let line = line.trim_end_matches('\r');
+            if line.trim().is_empty() || line.starts_with('#') {
+                continue;
+            }
+            match parse_record(line) {
+                Some(entry) => entries.push(entry),
+                None => skipped += 1,
+            }
+        }
+        if skipped > 0 {
+            warn!(skipped, "ignored malformed or stock mirror index records");
+        }
+        Ok(Self::from_entries(entries))
+    }
+
+    /// All entries in index order.
+    #[must_use]
+    pub fn entries(&self) -> &[MirrorEntry] {
+        &self.entries
+    }
+
+    /// Number of entries.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the index has no entries.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Entries with pak checksum `checksum`, in index order.
+    #[must_use]
+    pub fn by_checksum(&self, checksum: i32) -> &[MirrorEntry] {
+        let key = checksum as u32;
+        let start = self.entries.partition_point(|e| (e.checksum as u32) < key);
+        let end = self.entries.partition_point(|e| (e.checksum as u32) <= key);
+        &self.entries[start..end]
+    }
+
+    /// Mirror objects for the pak a server references as `(checksum, name)`, best first.
+    ///
+    /// `name` is `<mod>/<file>` with or without `.pk3` (case-insensitive). Resolution is
+    /// deterministic:
+    /// 1. entries with this checksum **and** name, ordered by SHA-256;
+    /// 2. otherwise, if every entry with this checksum is the same file (one SHA-256), that file
+    ///    (the pak was renamed);
+    /// 3. otherwise nothing: a 32-bit collision that the name cannot resolve is a miss.
+    ///
+    /// Stock paks never resolve.
+    #[must_use]
+    pub fn lookup(&self, checksum: i32, name: &str) -> Vec<&MirrorEntry> {
+        if is_stock_pak(name) {
+            return Vec::new();
+        }
+        let name = if name.to_ascii_lowercase().ends_with(".pk3") {
+            name.to_owned()
+        } else {
+            format!("{name}.pk3")
+        };
+        let candidates = self.by_checksum(checksum);
+        let mut named: Vec<&MirrorEntry> = candidates
+            .iter()
+            .filter(|e| e.name_matches(&name))
+            .collect();
+        if !named.is_empty() {
+            named.sort_by(|a, b| a.sha256.cmp(&b.sha256));
+            named.dedup_by(|a, b| a.sha256 == b.sha256);
+            return named;
+        }
+        match candidates.first() {
+            Some(first) if candidates.iter().all(|e| e.sha256 == first.sha256) => vec![first],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Checksums shared by more than one distinct file (32-bit `Com_BlockChecksum`
+    /// collisions), with the colliding entries.
+    #[must_use]
+    pub fn collisions(&self) -> Vec<(i32, Vec<&MirrorEntry>)> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.entries.len() {
+            let group = self.by_checksum(self.entries[i].checksum);
+            let first = &group[0];
+            if group.iter().any(|e| e.sha256 != first.sha256) {
+                out.push((first.checksum, group.iter().collect()));
+            }
+            i += group.len();
+        }
+        out
+    }
+
+    /// Serializes the index as `index.tsv` text (header plus one line per entry).
+    #[must_use]
+    pub fn to_tsv(&self) -> String {
+        let mut out = String::with_capacity(32 + self.entries.len() * 128);
+        out.push_str(MIRROR_INDEX_HEADER);
+        out.push('\n');
+        for e in &self.entries {
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}",
+                e.checksum_hex(),
+                e.sha256,
+                e.size,
+                e.canonical_name
+            ));
+            // Identity records stay byte-identical to v1 indexes.
+            if e.encoding != MirrorEncoding::Identity {
+                out.push('\t');
+                out.push_str(e.encoding.token());
+                if let Some(transfer) = e.transfer_size {
+                    out.push_str(&format!("\t{transfer}"));
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Serializes the index as deterministic `index.tsv.gz` bytes (no file name, zero mtime).
+    pub fn to_tsv_gz(&self) -> io::Result<Vec<u8>> {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(self.to_tsv().as_bytes())?;
+        encoder.finish()
+    }
+}
+
+fn parse_record(line: &str) -> Option<MirrorEntry> {
+    let mut fields = line.split('\t');
+    let checksum = fields.next()?;
+    let sha256 = fields.next()?;
+    let size = fields.next()?;
+    let name = fields.next()?;
+    // Optional compressed-object columns; anything after them is reserved for later revisions.
+    let encoding = match fields.next() {
+        Some(token) => MirrorEncoding::from_token(token)?,
+        None => MirrorEncoding::Identity,
+    };
+    let transfer = fields.next().map(str::trim).filter(|raw| !raw.is_empty());
+    let transfer_size = match (&encoding, transfer) {
+        (MirrorEncoding::Identity | MirrorEncoding::Other(_), _) | (_, None) => None,
+        (_, Some(raw)) => Some(raw.parse::<u64>().ok().filter(|&s| s > 0)?),
+    };
+    if checksum.len() != 8 || !checksum.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let checksum = u32::from_str_radix(checksum, 16).ok()? as i32;
+    if !is_sha256_hex(sha256) {
+        return None;
+    }
+    let size = size.parse::<u64>().ok().filter(|&s| s > 0)?;
+    sanitize_download_path(name).ok()?;
+    if is_stock_pak(name) {
+        return None;
+    }
+    Some(MirrorEntry {
+        checksum,
+        sha256: sha256.to_ascii_lowercase(),
+        size,
+        canonical_name: name.to_owned(),
+        encoding,
+        transfer_size,
+    })
+}
+
+/// Parses `cl_mirrorURLs`: space- and/or comma-separated `http(s)://` base URLs. Invalid URLs
+/// are dropped with a warning, trailing slashes removed and duplicates collapsed (first wins).
+#[must_use]
+pub fn parse_mirror_urls(value: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in value.split(|c: char| c == ',' || c.is_ascii_whitespace()) {
+        let url = raw.trim().trim_end_matches('/');
+        if url.is_empty() {
+            continue;
+        }
+        if let Err(err) = validate_http_url(url) {
+            warn!(%err, "ignoring invalid mirror URL");
+            continue;
+        }
+        if !out.iter().any(|known| known.eq_ignore_ascii_case(url)) {
+            out.push(url.to_owned());
+        }
+    }
+    out
+}
+
+/// Directory under `fs_homepath` holding cached mirror indices (outside every mod folder, so
+/// it is never mounted).
+#[must_use]
+pub fn mirror_cache_dir(home_path: &Path) -> PathBuf {
+    home_path.join("etgold-cache").join("mirrors")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(checksum: i32, sha_byte: char, name: &str) -> MirrorEntry {
+        MirrorEntry {
+            checksum,
+            sha256: sha_byte.to_string().repeat(64),
+            size: 100,
+            canonical_name: name.to_owned(),
+            encoding: MirrorEncoding::Identity,
+            transfer_size: None,
+        }
+    }
+
+    #[test]
+    fn stock_paks_match_by_file_name_only() {
+        for stock in [
+            "etmain/pak0",
+            "etmain/PAK1.pk3",
+            "legacy/mp_bin.PK3",
+            "pak2.pk3",
+        ] {
+            assert!(is_stock_pak(stock), "{stock}");
+        }
+        for custom in ["etmain/pak3.pk3", "etmain/mp_bin2", "etmain/pak0x.pk3"] {
+            assert!(!is_stock_pak(custom), "{custom}");
+        }
+    }
+
+    #[test]
+    fn object_urls_are_content_addressed() {
+        let e = entry(1, 'a', "etmain/x.pk3");
+        assert_eq!(
+            e.object_url("https://m.example.net/pk3/"),
+            format!("https://m.example.net/pk3/{}.pk3", "a".repeat(64))
+        );
+    }
+
+    #[test]
+    fn mirror_url_lists_split_validate_and_dedupe() {
+        let raw = " https://a.example/x/, http://b.example  ftp://c https://A.example/x";
+        assert_eq!(
+            parse_mirror_urls(raw),
+            vec![
+                "https://a.example/x".to_owned(),
+                "http://b.example".to_owned()
+            ]
+        );
+        assert!(parse_mirror_urls("").is_empty());
+    }
+
+    #[test]
+    fn lookup_prefers_name_then_unique_checksum() {
+        let index = MirrorIndex::from_entries([
+            entry(-5, 'b', "etmain/one.pk3"),
+            entry(-5, 'c', "etmain/two.pk3"),
+            entry(7, 'd', "etmain/renamed.pk3"),
+            entry(7, 'd', "legacy/renamed.pk3"),
+        ]);
+        assert_eq!(index.lookup(-5, "etmain/TWO")[0].sha256, "c".repeat(64));
+        assert_eq!(index.lookup(7, "etmain/other").len(), 1);
+        assert!(index.lookup(-5, "etmain/three").is_empty());
+        assert_eq!(index.collisions().len(), 1);
+    }
+}

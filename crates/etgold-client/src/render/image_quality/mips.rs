@@ -4,6 +4,7 @@
 use std::sync::LazyLock;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::image::Image;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use image::RgbaImage;
 
@@ -103,7 +104,7 @@ pub(crate) fn mip_chain_total_bytes(width: u32, height: u32) -> usize {
     mip_chain_total_bytes_bpp(width, height, 4)
 }
 
-/// Fast 256-entry IEC 61966-2-1 sRGB `u8` -> linear `f32` lookup table (#18).
+/// Fast 256-entry IEC 61966-2-1 sRGB `u8` -> linear `f32` lookup table.
 static SRGB_TO_LINEAR_LUT: LazyLock<[f32; 256]> = LazyLock::new(|| {
     std::array::from_fn(|i| {
         let c = i as f32 / 255.0;
@@ -115,7 +116,7 @@ static SRGB_TO_LINEAR_LUT: LazyLock<[f32; 256]> = LazyLock::new(|| {
     })
 });
 
-/// Fast 4096-entry linear `[0.0, 1.0]` -> sRGB `u8` lookup table (sub-0.5-LSB accuracy, #18).
+/// Fast 4096-entry linear `[0.0, 1.0]` -> sRGB `u8` lookup table (sub-0.5-LSB accuracy).
 static LINEAR_TO_SRGB_LUT: LazyLock<[u8; 4096]> =
     LazyLock::new(|| std::array::from_fn(|i| linear_to_srgb_u8_exact(i as f32 / 4095.0)));
 
@@ -154,7 +155,7 @@ pub fn linear_to_srgb_u8(v: f32) -> u8 {
 
 /// Normalized positive-weight 4-tap Mitchell-Netravali (`B = 1/3, C = 1/3`) 2× downsampling
 /// kernel evaluated at offsets `{-1.5, -0.5, +0.5, +1.5}` (`t = 0.75, 0.25`). Strictly positive
-/// weights guarantee zero ringing overshoot and safe alpha-weighted premultiplication (#18).
+/// weights guarantee zero ringing overshoot and safe alpha-weighted premultiplication.
 const HQ_MIP_W_INNER: f32 = 0.376_672_24;
 const HQ_MIP_W_OUTER: f32 = 0.123_327_76;
 /// Floor on the per-texel RGB weight in the alpha-weighted HQ mip filter, so fully transparent
@@ -186,8 +187,7 @@ fn sample_axis_index(coord: isize, len: usize, clamped: bool) -> usize {
 
 /// Downsamples an `Rgba8UnormSrgb` slice `(w × h)` by 2× into `dst` (sized `nw * nh * 4`) in
 /// linear light using a separable 4-tap Mitchell-Netravali pre-filtered kernel with wrap/clamp
-/// awareness and alpha-weighted premultiplication so cutout foliage never gets dark halo fringes
-/// (#18).
+/// awareness and alpha-weighted premultiplication so cutout foliage never gets dark halo fringes.
 pub(super) fn downsample_half_srgb_linear_hq(
     src: &[u8],
     w: usize,
@@ -328,7 +328,7 @@ pub(super) fn downsample_half_srgb_linear_hq(
 }
 
 /// Halves a `bpp`-byte-per-pixel slice into `dst`: box filter for `R8Unorm` and classic RGBA,
-/// the linear-light HQ filter when `srgb_linear_hq` (#18).
+/// the linear-light HQ filter when `srgb_linear_hq`.
 fn downsample_half_into(
     src: &[u8],
     w: usize,
@@ -347,7 +347,7 @@ fn downsample_half_into(
     }
 }
 
-/// Halves a validated `width × height` buffer until both sides fit [`MAX_TEXTURE_DIM`] (#362).
+/// Halves a validated `width × height` buffer until both sides fit [`MAX_TEXTURE_DIM`].
 pub(super) fn halve_to_max_texture_dim(
     width: u32,
     height: u32,
@@ -548,8 +548,7 @@ pub fn build_texture_image(rgba: &RgbaImage, format: TextureFormat, mipmaps: boo
     build_texture_image_with_filter(rgba, format, mipmaps, false, MipFilterMode::ClassicBox)
 }
 
-/// Builds a 2D [`Image`] from `rgba` using the requested [`MipFilterMode`] and `clamped` edge mode
-/// (#18).
+/// Builds a 2D [`Image`] from `rgba` using the requested [`MipFilterMode`] and `clamped` edge mode.
 #[must_use]
 pub fn build_texture_image_with_filter(
     rgba: &RgbaImage,

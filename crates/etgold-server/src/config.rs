@@ -1,4 +1,4 @@
-//! Dedicated server configuration, Classic/Native mode selection (#50), and
+//! Dedicated server configuration, Classic/Native mode selection, and
 //! `sv_etgoldRequiredMessage` validation.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -269,7 +269,7 @@ pub struct ServerConfig {
     /// 5-slot `sv_master1..5` hostname/address entries (`None` = cleared slot).
     pub sv_masters: [Option<String>; 5],
     /// Initial CLI cvars `(name, value, CvarFlags::bits())` applied to `CvarRegistry` before
-    /// `GAME_INIT` (#67).
+    /// `GAME_INIT`.
     pub initial_cvars: Vec<(String, String, u32)>,
     /// Optional operator override for `sv_etgoldRequiredMessage`.
     pub etgold_required_message_override: Option<String>,
@@ -445,13 +445,6 @@ impl ServerConfig {
     #[must_use]
     pub fn resolved_etgold_required_message(&self) -> (String, Option<String>) {
         validate_etgold_required_message(self.etgold_required_message_override.as_deref())
-    }
-
-    /// Return the frame interval corresponding to [`Self::sv_fps`] (clamped to `1..=125` Hz).
-    #[must_use]
-    pub fn frame_duration(&self) -> Duration {
-        let fps = self.sv_fps.clamp(1, 125);
-        Duration::from_millis((1000 / u64::from(fps)).max(1))
     }
 
     /// Return the clamped server-enforced minimum view distance (`sv_minViewDist`), if active.

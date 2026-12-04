@@ -37,24 +37,15 @@ pub const DEFAULT_HUD_NAME: &str = "ETmain";
 /// ET:Legacy `anchorPoint_t`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum AnchorPoint {
-    /// `TOP_LEFT`.
     #[default]
     TopLeft = 0,
-    /// `TOP_MIDDLE`.
     TopMiddle = 1,
-    /// `TOP_RIGHT`.
     TopRight = 2,
-    /// `MIDDLE_RIGHT`.
     MiddleRight = 3,
-    /// `BOTTOM_RIGHT`.
     BottomRight = 4,
-    /// `BOTTOM_MIDDLE`.
     BottomMiddle = 5,
-    /// `BOTTOM_LEFT`.
     BottomLeft = 6,
-    /// `MIDDLE_LEFT`.
     MiddleLeft = 7,
-    /// `CENTER`.
     Center = 8,
 }
 
@@ -170,7 +161,6 @@ pub struct HudComponent {
     pub parent_anchor: AnchorPoint,
     /// Parent component name (`parentAnchor.parent`); `None` = the screen.
     pub parent: Option<String>,
-    /// `visible`.
     pub visible: bool,
     /// Component-specific style bits.
     pub style: i32,
@@ -180,11 +170,9 @@ pub struct HudComponent {
     pub main_color: [f32; 4],
     /// `colorSecondary` RGBA.
     pub secondary_color: [f32; 4],
-    /// `showBackGround`.
     pub show_background: bool,
     /// `colorBackground` RGBA.
     pub background_color: [f32; 4],
-    /// `showBorder`.
     pub show_border: bool,
     /// `colorBorder` RGBA.
     pub border_color: [f32; 4],
@@ -196,9 +184,7 @@ pub struct HudComponent {
     pub auto_adjust: i32,
 }
 
-/// `HUD_Background`.
 pub const HUD_BACKGROUND: [f32; 4] = [0.16, 0.2, 0.17, 0.5];
-/// `HUD_Border`.
 pub const HUD_BORDER: [f32; 4] = [0.5, 0.5, 0.5, 0.5];
 
 impl HudComponent {
@@ -329,7 +315,7 @@ pub const STOCK_COMPONENTS: &[(&str, VRect, bool)] = &[
     ("vsay", VRect::new(4.0, 104.0, 220.0, 94.0), true),
     // Field Ops binocular "fire for effect" prompt.
     ("artilleryhint", VRect::new(170.0, 352.0, 300.0, 30.0), true),
-    // Territory / Frontline / Conquest top-of-HUD status strip (#163).
+    // Territory / Frontline / Conquest top-of-HUD status strip.
     (
         "territory_status",
         VRect::new(224.0, 4.0, 192.0, 24.0),

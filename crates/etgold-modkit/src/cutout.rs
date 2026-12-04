@@ -1,5 +1,5 @@
 //! Heightfield cutout / hole mask codec (`ECM1`), PNG & TrenchBroom cutout authoring, and
-//! terrain triangulation skipping for underground bunkers and tunnel entrances (#154).
+//! terrain triangulation skipping for underground bunkers and tunnel entrances.
 //!
 //! Pure Rust (Bevy-free), native id Tech 3 right-handed Z-up (`glam::Vec3`):
 //! - [`HeightfieldCutoutMask`]: compact, validated, bit-packed per-tile cell mask (`1` = punched
@@ -133,7 +133,7 @@ impl HeightfieldCutoutMask {
 
     /// Sample the sub-rectangle of a world-aligned grayscale cutout image covering `tile` within
     /// combined terrain bounds `(world_mins_xy, world_maxs_xy)`, punching cells where
-    /// `luma < CUTOUT_LUMA_THRESHOLD` (#154).
+    /// `luma < CUTOUT_LUMA_THRESHOLD`.
     pub fn from_world_luma8_region(
         gray: &image::GrayImage,
         tile: &EgwHeightfieldTile,
@@ -388,7 +388,7 @@ pub fn extract_cutout_volumes(entities: &[BspEntity]) -> Vec<CutoutVolume> {
 }
 
 /// Emit CCW triangle vertex indices (`[i0, i1, i2]` in `0..resolution*resolution`) for a square
-/// terrain tile while skipping every cell marked punched in `cutout` (#154).
+/// terrain tile while skipping every cell marked punched in `cutout`.
 ///
 /// Both the terrain quadtree renderer and heightfield collision tracer use the same `(cx, cy)`
 /// cell indexing so bunker/tunnel entrances never leave invisible terrain walls or visual cracks.

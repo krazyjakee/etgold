@@ -1,0 +1,219 @@
+use etgold_net::{PlayerVehicleSeat, UserCmd, buttons};
+use etgold_physics::SeatRole;
+use glam::Vec3;
+
+use crate::bots::runtime::BotRuntime;
+use crate::bots::runtime::observation::{BotPlayerObservation, BotStepAction, BotWorldContext};
+use crate::bots::runtime::vfs_load::directive_target_pos;
+use crate::bots::vehicles::{
+    BotVehicleSnapshot, TRUCK_DISMOUNT_DIST, compute_tank_cannon_aim, compute_tank_top_mg_aim,
+    should_bail_out, step_vehicle_driver,
+};
+
+impl BotRuntime {
+    pub(super) fn step_seated_vehicle_bot(
+        &mut self,
+        slot: usize,
+        obs: &BotPlayerObservation,
+        seat: PlayerVehicleSeat,
+        vehicle: &BotVehicleSnapshot,
+        ctx: &BotWorldContext<'_>,
+    ) -> BotStepAction {
+        let difficulty = self.manager.config.difficulty;
+        let spec = &vehicle.spec;
+        let seat_spec = spec.seats.get(usize::from(seat.seat_index));
+        let role = seat_spec.map(|s| s.role);
+
+        let (best_target, bailout_reason) = {
+            let brain = self.brains.entry(slot).or_default();
+            let veh_pos = vehicle.move_state.origin;
+            if let Some(prev) = brain.prev_vehicle_pos {
+                if prev.distance_squared(veh_pos) < 4.0 {
+                    brain.immobilized_ms = brain.immobilized_ms.saturating_add(ctx.dt_ms);
+                } else {
+                    brain.immobilized_ms = 0;
+                    brain.prev_vehicle_pos = Some(veh_pos);
+                }
+            } else {
+                brain.prev_vehicle_pos = Some(veh_pos);
+            }
+            let target = brain.perception.best_target();
+            let bail = should_bail_out(vehicle, brain.immobilized_ms);
+            (target, bail)
+        };
+
+        if bailout_reason.is_some() {
+            let mut cmd = UserCmd {
+                server_time: ctx.level_time_ms,
+                weapon: obs.weapon,
+                ..UserCmd::default()
+            };
+            cmd.buttons |= buttons::BUTTON_ACTIVATE;
+            cmd.set_view_angles(
+                obs.view_angles.x - obs.delta_angles.x,
+                obs.view_angles.y - obs.delta_angles.y,
+                -obs.delta_angles.z,
+            );
+            return BotStepAction {
+                slot_idx: slot,
+                cmd,
+                client_commands: Vec::new(),
+            };
+        }
+
+        let final_goal = self
+            .brains
+            .get(&slot)
+            .and_then(|b| {
+                b.territory_assignment
+                    .as_ref()
+                    .map(|a| directive_target_pos(&a.directive))
+                    .or_else(|| b.classic_decision.map(|d| d.target_pos))
+            })
+            .or_else(|| self.manager.agent(slot).and_then(|a| a.goal))
+            .unwrap_or(vehicle.move_state.origin);
+
+        match role {
+            Some(SeatRole::Driver | SeatRole::DriverGunner) => {
+                let next_wp = self
+                    .manager
+                    .agent(slot)
+                    .and_then(|a| a.locomotion.current_waypoint())
+                    .map_or(final_goal, |wp| wp.pos);
+                let nearby_allies: Vec<Vec3> = ctx
+                    .players
+                    .iter()
+                    .filter(|p| {
+                        p.slot_idx != slot && p.alive && p.team == obs.team && p.seat.is_none()
+                    })
+                    .map(|p| p.origin)
+                    .collect();
+
+                let (desired_aim, fire_cannon) = if role == Some(SeatRole::DriverGunner)
+                    && let Some(target) = best_target.filter(|t| t.currently_visible)
+                {
+                    let sol = compute_tank_cannon_aim(
+                        vehicle,
+                        target.last_known_pos + Vec3::new(0.0, 0.0, 24.0),
+                        target.velocity,
+                        target.is_vehicle,
+                        difficulty,
+                    );
+                    (sol.aim_angles_deg, sol.should_fire)
+                } else {
+                    (Vec3::new(0.0, vehicle.move_state.hull_angles.y, 0.0), false)
+                };
+
+                let brain = self.brains.entry(slot).or_default();
+                let mut drive = step_vehicle_driver(
+                    &mut brain.vehicle_driver,
+                    vehicle,
+                    ctx.level_time_ms,
+                    ctx.dt_ms,
+                    next_wp,
+                    final_goal,
+                    best_target.is_some_and(|t| t.currently_visible),
+                    &nearby_allies,
+                    desired_aim,
+                    fire_cannon,
+                );
+                drive.cmd.set_view_angles(
+                    desired_aim.x - obs.delta_angles.x,
+                    desired_aim.y - obs.delta_angles.y,
+                    -obs.delta_angles.z,
+                );
+                BotStepAction {
+                    slot_idx: slot,
+                    cmd: drive.cmd,
+                    client_commands: Vec::new(),
+                }
+            }
+            Some(SeatRole::Gunner) => {
+                let mut cmd = UserCmd {
+                    server_time: ctx.level_time_ms,
+                    weapon: obs.weapon,
+                    ..UserCmd::default()
+                };
+                if let Some(target) = best_target.filter(|t| t.currently_visible) {
+                    let brain = self.brains.entry(slot).or_default();
+                    let sol = compute_tank_top_mg_aim(
+                        vehicle,
+                        target.last_known_pos + Vec3::new(0.0, 0.0, target.posture.torso_height()),
+                        target.velocity,
+                        &mut brain.top_mg_cooling,
+                    );
+                    cmd.set_view_angles(
+                        sol.aim_angles_deg.x - obs.delta_angles.x,
+                        sol.aim_angles_deg.y - obs.delta_angles.y,
+                        -obs.delta_angles.z,
+                    );
+                    if sol.should_fire {
+                        cmd.buttons |= buttons::BUTTON_ATTACK;
+                    }
+                } else {
+                    let idle_yaw = if spec.turret_slew_deg_per_sec > 0.0 {
+                        vehicle.move_state.turret_yaw
+                    } else {
+                        vehicle.move_state.hull_angles.y
+                    };
+                    cmd.set_view_angles(
+                        -obs.delta_angles.x,
+                        idle_yaw - obs.delta_angles.y,
+                        -obs.delta_angles.z,
+                    );
+                }
+                BotStepAction {
+                    slot_idx: slot,
+                    cmd,
+                    client_commands: Vec::new(),
+                }
+            }
+            Some(SeatRole::Passenger) | None => {
+                let mut cmd = UserCmd {
+                    server_time: ctx.level_time_ms,
+                    weapon: obs.weapon,
+                    ..UserCmd::default()
+                };
+                let can_fire_personal = seat_spec.is_some_and(|s| s.can_fire_personal_weapon);
+                let dist_to_goal = vehicle.move_state.origin.distance(final_goal);
+                if dist_to_goal <= TRUCK_DISMOUNT_DIST
+                    && vehicle.move_state.velocity.length() < 80.0
+                {
+                    cmd.buttons |= buttons::BUTTON_ACTIVATE;
+                } else if can_fire_personal
+                    && let Some(target) = best_target.filter(|t| t.currently_visible)
+                {
+                    let eye = obs.origin + Vec3::new(0.0, 0.0, obs.posture.eye_height());
+                    let brain = self.brains.entry(slot).or_default();
+                    let aim = brain.aim.update(
+                        ctx.level_time_ms,
+                        ctx.dt_ms,
+                        eye,
+                        obs.view_angles,
+                        obs.delta_angles,
+                        obs.weapon,
+                        obs.weapon_heat_frac,
+                        obs.water_level,
+                        &target,
+                        difficulty,
+                        &[],
+                        ctx.friendly_fire,
+                    );
+                    cmd.angles = aim.quantized_cmd_angles;
+                    cmd.buttons |= aim.buttons;
+                } else {
+                    cmd.set_view_angles(
+                        obs.view_angles.x - obs.delta_angles.x,
+                        obs.view_angles.y - obs.delta_angles.y,
+                        -obs.delta_angles.z,
+                    );
+                }
+                BotStepAction {
+                    slot_idx: slot,
+                    cmd,
+                    client_commands: Vec::new(),
+                }
+            }
+        }
+    }
+}

@@ -121,33 +121,20 @@ impl SoundSurface {
     }
 }
 
-/// `weapAnimNumber_t`.
+/// Weapon animation slot indices (`weapAnimNumber_t`).
 pub mod weap_anim {
-    /// `WEAP_IDLE1`.
     pub const IDLE1: usize = 0;
-    /// `WEAP_IDLE2`.
     pub const IDLE2: usize = 1;
-    /// `WEAP_ATTACK1`.
     pub const ATTACK1: usize = 2;
-    /// `WEAP_ATTACK2`.
     pub const ATTACK2: usize = 3;
-    /// `WEAP_ATTACK_LASTSHOT`.
     pub const ATTACK_LASTSHOT: usize = 4;
-    /// `WEAP_DROP`.
     pub const DROP: usize = 5;
-    /// `WEAP_RAISE`.
     pub const RAISE: usize = 6;
-    /// `WEAP_RELOAD1`.
     pub const RELOAD1: usize = 7;
-    /// `WEAP_RELOAD2`.
     pub const RELOAD2: usize = 8;
-    /// `WEAP_RELOAD3`.
     pub const RELOAD3: usize = 9;
-    /// `WEAP_ALTSWITCHFROM`.
     pub const ALTSWITCHFROM: usize = 10;
-    /// `WEAP_ALTSWITCHTO`.
     pub const ALTSWITCHTO: usize = 11;
-    /// `WEAP_DROP2`.
     pub const DROP2: usize = 12;
 }
 
@@ -181,7 +168,6 @@ pub struct WeaponViewModel {
     pub allied_skin: Option<String>,
     /// Muzzle flash model, attached on `tag_flash`.
     pub flash_model: Option<String>,
-    /// `flashScale`.
     pub flash_scale: Option<f32>,
     /// `ejectBrassOffset` (`forward left up` from `tag_brass`).
     pub eject_brass_offset: Option<[f32; 3]>,
@@ -196,7 +182,6 @@ pub struct WeaponViewModel {
 /// Sound paths declared in a `.weap` `client { ... }` block (`weaponInfo_t` sound handles).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WeaponSounds {
-    /// `pickupSound`.
     pub pickup: Option<String>,
     /// `flashSound` entries (primary fire; supports repeated lines or counted prefixes, up to
     /// [`MAX_WEAPON_SOUNDS`] variants).
@@ -209,17 +194,12 @@ pub struct WeaponSounds {
     pub ready: Option<String>,
     /// `firingSound` (looping firing hum).
     pub firing: Option<String>,
-    /// `overheatSound`.
     pub overheat: Option<String>,
-    /// `reloadSound`.
     pub reload: Option<String>,
     /// `reloadFastSound` (skill-accelerated reload).
     pub reload_fast: Option<String>,
-    /// `spinupSound`.
     pub spinup: Option<String>,
-    /// `spindownSound`.
     pub spindown: Option<String>,
-    /// `switchSound`.
     pub switch: Option<String>,
     /// `noAmmoSound` (dry-fire click).
     pub no_ammo: Option<String>,
@@ -248,17 +228,13 @@ impl WeaponSounds {
 /// HUD and limbo icon shaders / scales declared in a `.weap` `client { ... }` block.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WeaponIcons {
-    /// `weaponIcon`.
     pub icon: Option<String>,
     /// `weaponIconScale` (`1` or `2` in stock data).
     pub icon_scale: Option<f32>,
-    /// `weaponSelectedIcon`.
     pub selected_icon: Option<String>,
-    /// `weaponSimpleIcon`.
     pub simple_icon: Option<String>,
     /// `weaponSimpleIconScale` (`[w, h]`).
     pub simple_icon_scale: Option<[f32; 2]>,
-    /// `weaponCardIcon`.
     pub card_icon: Option<String>,
     /// `weaponCardScale` (`[w, h]`).
     pub card_scale: Option<[f32; 2]>,
@@ -291,7 +267,6 @@ pub struct WeaponFile {
     pub missile_dlight: Option<f32>,
     /// `missileDlightColor` (projectile dynamic light RGB `[0.0..=1.0]`).
     pub missile_dlight_color: Option<[f32; 3]>,
-    /// `flashDlightColor`.
     pub flash_dlight_color: Option<[f32; 3]>,
     /// `droppedAnglesHack` (roll dropped weapons onto their side).
     pub dropped_angles_hack: bool,
@@ -345,7 +320,7 @@ fn extend_sounds_capped(dest: &mut Vec<String>, incoming: Vec<String>) {
 
 /// `CG_RW_ParseSoundSurface`: parses `missileBouncingSound { ... }` and `impactSound { ... }`.
 fn parse_sound_surface(
-    t: &mut Tokens,
+    t: &mut Tokens<'_>,
     block_name: &str,
     block_line: usize,
     dest: &mut [Vec<String>; W_MAX_SND_SURF],
@@ -361,9 +336,9 @@ fn parse_sound_surface(
             break;
         }
         let key_line = tok.line;
-        let key = tok.text.clone();
-        if let Some(surface) = SoundSurface::from_name(&key) {
-            let sounds = t.parse_weapon_sounds(&key, key_line);
+        let key = tok.text;
+        if let Some(surface) = SoundSurface::from_name(key) {
+            let sounds = t.parse_weapon_sounds(key, key_line);
             if !sounds.is_empty() {
                 let slot = &mut dest[surface.as_index()];
                 slot.clear();
@@ -377,7 +352,7 @@ fn parse_sound_surface(
     Ok(())
 }
 
-fn parse_part(t: &mut Tokens, part_line: usize) -> Result<Option<WeaponPart>, ModelError> {
+fn parse_part(t: &mut Tokens<'_>, part_line: usize) -> Result<Option<WeaponPart>, ModelError> {
     let Some(index_tok) = t.opt_string("part", part_line) else {
         if t.peek().is_some_and(Token::is_open) {
             t.skip_braced_block()?;
@@ -450,7 +425,7 @@ fn parse_part(t: &mut Tokens, part_line: usize) -> Result<Option<WeaponPart>, Mo
 }
 
 fn parse_view(
-    t: &mut Tokens,
+    t: &mut Tokens<'_>,
     block_name: &str,
     block_line: usize,
     view: &mut WeaponViewModel,
@@ -546,7 +521,7 @@ fn parse_view(
     Ok(())
 }
 
-fn parse_client(t: &mut Tokens, weap: &mut WeaponFile) -> Result<(), ModelError> {
+fn parse_client(t: &mut Tokens<'_>, weap: &mut WeaponFile) -> Result<(), ModelError> {
     t.expect_open()?;
     loop {
         let Some(tok) = t.next() else {

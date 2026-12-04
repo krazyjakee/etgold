@@ -40,95 +40,57 @@ pub use table::{
     weapon_has_all_types, weapon_has_type,
 };
 
-/// `WP_NONE`.
 pub const WP_NONE: i32 = 0;
-/// `WP_AMMO` (Field Ops ammo pack).
+/// Field Ops ammo pack.
 pub const WP_AMMO: i32 = 12;
-/// `WP_DYNAMITE`.
 pub const WP_DYNAMITE: i32 = 15;
-/// `WP_MEDKIT`.
 pub const WP_MEDKIT: i32 = 19;
-/// `WP_BINOCULARS`.
 pub const WP_BINOCULARS: i32 = 20;
-/// `WP_SATCHEL`.
 pub const WP_SATCHEL: i32 = 27;
-/// `WP_SATCHEL_DET`.
 pub const WP_SATCHEL_DET: i32 = 28;
-/// `WP_GRENADE_LAUNCHER` (Axis grenade).
+/// Axis grenade.
 const WP_GRENADE_LAUNCHER: i32 = 4;
-/// `WP_PANZERFAUST`.
 const WP_PANZERFAUST: i32 = 5;
-/// `WP_GRENADE_PINEAPPLE` (Allied grenade).
+/// Allied grenade.
 const WP_GRENADE_PINEAPPLE: i32 = 9;
-/// `WP_SMOKE_MARKER` (airstrike canister).
+/// Airstrike canister.
 const WP_SMOKE_MARKER: i32 = 22;
-/// `WP_LANDMINE`.
 const WP_LANDMINE: i32 = 26;
-/// `WP_SMOKE_BOMB`.
 const WP_SMOKE_BOMB: i32 = 29;
-/// `WP_DUMMY_MG42`: heat storage for mounted MG42s.
+/// Heat storage for mounted MG42s.
 pub const WP_DUMMY_MG42: i32 = 33;
-/// `WP_FG42_SCOPE`.
 pub const WP_FG42_SCOPE: i32 = 42;
-/// `WP_NUM_WEAPONS`.
 pub const WP_NUM_WEAPONS: usize = 56;
 
-/// `WEAPON_TYPE_MELEE`.
 pub const WEAPON_TYPE_MELEE: i32 = 1;
-/// `WEAPON_TYPE_PISTOL`.
 pub const WEAPON_TYPE_PISTOL: i32 = 1 << 1;
-/// `WEAPON_TYPE_SMG`.
 pub const WEAPON_TYPE_SMG: i32 = 1 << 2;
-/// `WEAPON_TYPE_RIFLE`.
 pub const WEAPON_TYPE_RIFLE: i32 = 1 << 3;
-/// `WEAPON_TYPE_GRENADE`.
 pub const WEAPON_TYPE_GRENADE: i32 = 1 << 4;
-/// `WEAPON_TYPE_RIFLENADE`.
 pub const WEAPON_TYPE_RIFLENADE: i32 = 1 << 5;
-/// `WEAPON_TYPE_MORTAR`.
 pub const WEAPON_TYPE_MORTAR: i32 = 1 << 6;
-/// `WEAPON_TYPE_MG`.
 pub const WEAPON_TYPE_MG: i32 = 1 << 7;
-/// `WEAPON_TYPE_PANZER`.
 pub const WEAPON_TYPE_PANZER: i32 = 1 << 8;
-/// `WEAPON_TYPE_SYRINGUE`.
 pub const WEAPON_TYPE_SYRINGUE: i32 = 1 << 9;
-/// `WEAPON_TYPE_SCOPABLE`.
 pub const WEAPON_TYPE_SCOPABLE: i32 = 1 << 10;
-/// `WEAPON_TYPE_SCOPED`.
 pub const WEAPON_TYPE_SCOPED: i32 = 1 << 11;
-/// `WEAPON_TYPE_SETTABLE`.
 pub const WEAPON_TYPE_SETTABLE: i32 = 1 << 12;
-/// `WEAPON_TYPE_SET`.
 pub const WEAPON_TYPE_SET: i32 = 1 << 13;
-/// `WEAPON_TYPE_BEAM`.
 pub const WEAPON_TYPE_BEAM: i32 = 1 << 14;
 
-/// `WEAPON_FIRING_MODE_THROWABLE`.
 pub const FIRING_MODE_THROWABLE: i32 = 1;
-/// `WEAPON_FIRING_MODE_ONE_SHOT`.
 pub const FIRING_MODE_ONE_SHOT: i32 = 1 << 1;
-/// `WEAPON_FIRING_MODE_MANUAL`.
 pub const FIRING_MODE_MANUAL: i32 = 1 << 2;
-/// `WEAPON_FIRING_MODE_SEMI_AUTOMATIC`.
 pub const FIRING_MODE_SEMI_AUTOMATIC: i32 = 1 << 3;
-/// `WEAPON_FIRING_MODE_AUTOMATIC`.
 pub const FIRING_MODE_AUTOMATIC: i32 = 1 << 4;
 
-/// `WEAPON_ATTRIBUT_SILENCED`.
 pub const ATTRIBUT_SILENCED: i32 = 1;
-/// `WEAPON_ATTRIBUT_FAST_RELOAD`.
 pub const ATTRIBUT_FAST_RELOAD: i32 = 1 << 1;
-/// `WEAPON_ATTRIBUT_AKIMBO`.
 pub const ATTRIBUT_AKIMBO: i32 = 1 << 2;
-/// `WEAPON_ATTRIBUT_FIRE_UNDERWATER`.
 pub const ATTRIBUT_FIRE_UNDERWATER: i32 = 1 << 3;
-/// `WEAPON_ATTRIBUT_CHARGE_TIME`.
 pub const ATTRIBUT_CHARGE_TIME: i32 = 1 << 7;
 
-/// `AIMSPREAD_MAXSPREAD`.
 pub const AIMSPREAD_MAXSPREAD: i32 = 255;
-/// `MAX_AIMSPREAD_TIME`.
 pub const MAX_AIMSPREAD_TIME: i32 = 1000;
 const AIMSPREAD_DECREASE_RATE: f32 = 200.0;
 const AIMSPREAD_INCREASE_RATE: f32 = 800.0;
@@ -137,56 +99,33 @@ const AIMSPREAD_VIEWRATE_RANGE: f32 = 120.0;
 const AAGUN_RATE_OF_FIRE: i32 = 100;
 const FPS_RECOIL_FACTOR: f32 = 83.0;
 
-/// `VIEWLOCK_NONE`.
 pub const VIEWLOCK_NONE: i32 = 0;
-/// `VIEWLOCK_JITTER`.
 pub const VIEWLOCK_JITTER: i32 = 2;
 
-/// `ANIM_TOGGLEBIT` (`1 << (ANIM_BITS - 1)`, `ANIM_BITS = 10`).
+/// `1 << (ANIM_BITS - 1)`, `ANIM_BITS = 10`.
 pub const ANIM_TOGGLEBIT: i32 = 1 << 9;
-/// `WEAP_IDLE1`.
 pub const WEAP_IDLE1: i32 = 0;
-/// `WEAP_IDLE2`.
 pub const WEAP_IDLE2: i32 = 1;
-/// `WEAP_ATTACK1`.
 pub const WEAP_ATTACK1: i32 = 2;
-/// `WEAP_ATTACK2`.
 pub const WEAP_ATTACK2: i32 = 3;
-/// `WEAP_ATTACK_LASTSHOT`.
 pub const WEAP_ATTACK_LASTSHOT: i32 = 4;
-/// `WEAP_DROP`.
 pub const WEAP_DROP: i32 = 5;
-/// `WEAP_RAISE`.
 pub const WEAP_RAISE: i32 = 6;
-/// `WEAP_RELOAD1`.
 pub const WEAP_RELOAD1: i32 = 7;
-/// `WEAP_RELOAD2`.
 pub const WEAP_RELOAD2: i32 = 8;
-/// `WEAP_ALTSWITCHFROM`.
 pub const WEAP_ALTSWITCHFROM: i32 = 10;
-/// `WEAP_ALTSWITCHTO`.
 pub const WEAP_ALTSWITCHTO: i32 = 11;
 
-/// `PC_SOLDIER`.
 const PC_SOLDIER: i32 = 0;
-/// `PC_FIELDOPS`.
 const PC_FIELDOPS: i32 = 3;
-/// `PC_COVERTOPS`.
 const PC_COVERTOPS: i32 = 4;
 
-/// `SK_LIGHT_WEAPONS`.
 const SK_LIGHT_WEAPONS: i32 = 4;
-/// `SK_HEAVY_WEAPONS`.
 pub(crate) const SK_HEAVY_WEAPONS: i32 = 5;
-/// `SK_MILITARY_INTELLIGENCE_AND_SCOPED_WEAPONS`.
 const SK_MILITARY_INTELLIGENCE_AND_SCOPED_WEAPONS: i32 = 6;
-/// `SK_LIGHT_WEAPONS_FASTER_RELOAD`.
 const SK_LIGHT_WEAPONS_FASTER_RELOAD: i32 = 2;
-/// `SK_LIGHT_WEAPONS_HANDLING`.
 const SK_LIGHT_WEAPONS_HANDLING: i32 = 3;
-/// `SK_SOLDIER_OVERHEATING_COOLDOWN`.
 const SK_SOLDIER_OVERHEATING_COOLDOWN: i32 = 2;
-/// `SK_COVERTOPS_BREATH_CONTROL`.
 const SK_COVERTOPS_BREATH_CONTROL: i32 = 3;
 
 /// `BG_IsSkillAvailable(pm->skill, skill, level)` (assumes the level is enabled in the server's
@@ -211,25 +150,18 @@ fn fast_reload(config: &PmoveConfig, weapon: i32) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum WeaponState {
-    /// `WEAPON_READY`.
     Ready = 0,
-    /// `WEAPON_RAISING`.
     Raising = 1,
-    /// `WEAPON_RAISING_TORELOAD`.
     RaisingToReload = 2,
-    /// `WEAPON_DROPPING`.
     Dropping = 3,
-    /// `WEAPON_DROPPING_TORELOAD`.
     DroppingToReload = 4,
-    /// `WEAPON_READYING` (unused).
+    /// Unused in W:ET.
     Readying = 5,
-    /// `WEAPON_RELAXING` (unused).
+    /// Unused in W:ET.
     Relaxing = 6,
-    /// `WEAPON_FIRING`.
     Firing = 7,
-    /// `WEAPON_FIRINGALT` (unused).
+    /// Unused in W:ET.
     FiringAlt = 8,
-    /// `WEAPON_RELOADING`.
     Reloading = 9,
 }
 

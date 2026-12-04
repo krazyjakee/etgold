@@ -209,7 +209,7 @@ impl PredictionState {
             return &self.predicted_ps;
         }
 
-        // Native drivable vehicles (#58): a seated player does not run `bg_pmove`; the server
+        // Native drivable vehicles: a seated player does not run `bg_pmove`; the server
         // pins them to the seat of a vehicle stepped by `bg_vmove`. Drivers replay their
         // unacknowledged commands through `vmove`, other seats ride the interpolated hull.
         if etgold_net::decode_player_vehicle_seat(authoritative_ps).is_some() {

@@ -6,7 +6,7 @@ use super::panels::*;
 use etgold_cgame::bg_public::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, PW_OPS_DISGUISED};
 use etgold_physics::weapon_entry;
 
-use crate::ui::state::{BigPopupKind, HitKind, PopupKind, PopupRequest};
+use crate::ui::state::{BigPopupKind, PopupKind, PopupRequest};
 use crate::ui::{
     ChatEntry, FireteamViewModel, HudViewModel, PlayerClass, ScoreboardViewModel, Team,
 };
@@ -15,9 +15,9 @@ use etgold_cgame::{
     CGameChatMessage, CGameHudAlert, CGameKillFeedEntry, CS_PLAYERS, CS_SERVERINFO,
 };
 use etgold_cgame::{
-    CGameHitEvent, CGameOutput, CGameRenderEvent, CGameState, GameStateKind, HudAlertChannel,
-    InterpolatedEntity, MeansOfDeath, PlayerClass as CgClass, PopupIcon, SkillCategory,
-    SkillLevelTable, Team as CgTeam, TeamLandmineSupply, WeaponId, rank_title,
+    CGameHitEvent, CGameOutput, CGameRenderEvent, CGameState, GameStateKind, HitEventKind,
+    HudAlertChannel, InterpolatedEntity, MeansOfDeath, PlayerClass as CgClass, PopupIcon,
+    SkillCategory, SkillLevelTable, Team as CgTeam, TeamLandmineSupply, WeaponId, rank_title,
 };
 use etgold_net::EntityState;
 use etgold_net::{PlayerState, Snapshot};
@@ -424,13 +424,13 @@ fn filter_viewed_hits_matches_cg_play_hit_sound_rules() {
     ];
     // Own hit plays.
     let own: Vec<_> = filter_viewed_hits(&hits, 3, 3, CgTeam::Axis, 0).collect();
-    assert_eq!(own, vec![HitKind::Head]);
+    assert_eq!(own, vec![HitEventKind::Head]);
     // Following another player as a spectator plays the followed player's hits.
     let spec: Vec<_> = filter_viewed_hits(&hits, 3, 1, CgTeam::Spectator, 0).collect();
-    assert_eq!(spec, vec![HitKind::Head]);
+    assert_eq!(spec, vec![HitEventKind::Head]);
     // Following a teammate while in limbo also plays their hits (`PMF_LIMBO`).
     let limbo: Vec<_> = filter_viewed_hits(&hits, 3, 1, CgTeam::Axis, PMF_LIMBO).collect();
-    assert_eq!(limbo, vec![HitKind::Head]);
+    assert_eq!(limbo, vec![HitEventKind::Head]);
     // Following someone else while neither spectator nor in limbo suppresses hits.
     let non_limbo: Vec<_> = filter_viewed_hits(&hits, 3, 1, CgTeam::Axis, 0).collect();
     assert!(non_limbo.is_empty());

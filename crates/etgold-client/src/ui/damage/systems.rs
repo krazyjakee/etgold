@@ -8,7 +8,7 @@ use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::window::PrimaryWindow;
-use etgold_cgame::CGameRenderEvent;
+use etgold_cgame::{CGameRenderEvent, HitEventKind};
 
 use crate::audio::{AudioBus, PlaySoundEvent};
 use crate::bridge::ClientGameSession;
@@ -16,7 +16,7 @@ use crate::bridge::net_loop::LiveFrame;
 use crate::bridge::viewmodels::PMF_LIMBO;
 use crate::render::MapVfsResource;
 use crate::ui::hud::{HudHitmarker, HudRoot, visible_if};
-use crate::ui::state::{CvarStore, HitKind, HudViewModel, Team, UiScreen};
+use crate::ui::state::{CvarStore, HudViewModel, Team, UiScreen};
 use crate::ui::virtual_screen::VirtualScreen;
 
 use super::images::{
@@ -254,8 +254,8 @@ pub(super) fn update_damage_feedback_system(
     // Hitmarker (alpha decays in `update_hud_metrics_system`).
     let alpha = hud.crosshair.hitmarker_alpha;
     let rgb = match state.last_hit {
-        Some(HitKind::Head) => (1.0, 0.85, 0.1),
-        Some(HitKind::Team) => (0.3, 0.55, 1.0),
+        Some(HitEventKind::Head) => (1.0, 0.85, 0.1),
+        Some(HitEventKind::Team) => (0.3, 0.55, 1.0),
         _ => (0.95, 0.22, 0.18),
     };
     let hit_px = vs.as_ref().map_or(1.0, |v| v.scale) * hud.hud_scale.clamp(0.5, 2.0) * inv;

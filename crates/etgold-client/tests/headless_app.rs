@@ -73,7 +73,7 @@ use etgold_client::ui::hud::update_hud_metrics_system;
 use etgold_client::ui::ingame_menu::{
     IngameMenuPlugin, IngameMenuState, ingame_menu_escape_system, release_gameplay_input_system,
 };
-use etgold_client::ui::settings::{AntiAliasingMode, SettingsDraft, import_etconfig_cfg};
+use etgold_client::ui::settings::{SettingsDraft, import_etconfig_cfg};
 use etgold_client::ui::stats::UiServerCommand;
 use etgold_client::ui::video::VideoSettingsPlugin;
 use etgold_client::ui::wizard::{
@@ -998,7 +998,7 @@ seta cg_hudScale "1.45"
         assert_eq!(draft.shadow_quality, 3);
         assert!(!draft.ssao_enabled);
         assert!((draft.bloom_intensity - 0.65).abs() < 1e-3);
-        assert_eq!(draft.anti_aliasing, AntiAliasingMode::Fxaa);
+        assert_eq!(draft.anti_aliasing, RenderAntiAliasing::Fxaa);
         assert_eq!(draft.water_quality, 0);
         assert_eq!(draft.particle_quality, 3);
         assert!((draft.master_volume - 0.40).abs() < 1e-2);

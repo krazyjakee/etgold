@@ -20,15 +20,15 @@ use crate::render::weapons::{
     weapon_draws_muzzle_flash_model,
 };
 
+use super::assets::{
+    AkimboFlashes, AnimatedModel, MOUNTED_TANK_BROWNING_KEY, MOUNTED_TANK_MG42_KEY, PartRig,
+    SatchelDetParts, ViewModelContent, ViewModelKey, ViewModelRig, WP_GARAND, WP_GARAND_SCOPE,
+    WP_MEDIC_SYRINGE,
+};
 use super::pose::{
     adjusted_mod_tag, carries_rifle_grenade_mod, carries_scope_mods, first_person_hand_tags,
     is_set_mortar, mod_model_attachments, mounted_tank_mg_brass, mounted_tank_mg_model_candidates,
     mounted_tank_weapon,
-};
-use super::{
-    AkimboFlashes, AnimatedModel, MOUNTED_TANK_BROWNING_KEY, MOUNTED_TANK_MG42_KEY, PartRig,
-    SatchelDetParts, ViewModelContent, ViewModelKey, ViewModelRig, WP_GARAND, WP_GARAND_SCOPE,
-    WP_MEDIC_SYRINGE,
 };
 
 /// Fallback muzzle pose (ET model space) when a mounted MG model has no `tag_flash`

@@ -1,0 +1,288 @@
+use etgold_physics::bg_classes::{WP_MEDIC_ADRENALINE, WP_SMOKE_BOMB};
+use etgold_physics::weapon::WP_BINOCULARS;
+use glam::Vec3;
+
+use crate::bots::classes::{
+    AmmoAllyInfo, ClassAction, CovertOpsTickInput, EnemyDynamiteInfo, EngineerTickInput,
+    FieldOpsTickInput, FireSupportTarget, MedicAllyInfo, MedicTickInput, PlantObjectiveInfo,
+    RepairTargetInfo, SoldierTickInput,
+};
+use crate::bots::lifecycle::BotClass;
+use crate::bots::objectives::ObjectiveDirectiveKind;
+use crate::bots::path::BotTeam;
+use crate::bots::perception::PerceivedTarget;
+use crate::bots::runtime::BotRuntime;
+use crate::bots::runtime::observation::{BotPlayerObservation, BotWorldContext};
+use crate::bots::runtime::vfs_load::has_open_sky_above;
+use crate::bots::vehicles::find_vehicle_repair_directive;
+
+/// `team_maxLandmines` default limit per team.
+const TEAM_MAX_LANDMINES: usize = 10;
+
+/// Engineer bots take on `.egw` map objectives within this squared distance (S2).
+const BOT_OBJECTIVE_RANGE_SQ: f32 = 2_000.0 * 2_000.0;
+
+impl BotRuntime {
+    pub(super) fn evaluate_class_brain(
+        &mut self,
+        slot: usize,
+        obs: &BotPlayerObservation,
+        team: BotTeam,
+        class: BotClass,
+        best_target: Option<&PerceivedTarget>,
+        ctx: &BotWorldContext<'_>,
+    ) -> ClassAction {
+        let enemy_nearby = best_target.is_some_and(|t| t.currently_visible && t.distance <= 800.0);
+        match class {
+            BotClass::Medic => {
+                let allies: Vec<MedicAllyInfo> = ctx
+                    .players
+                    .iter()
+                    .filter(|p| p.slot_idx != slot && p.team == team && (p.alive || p.wounded))
+                    .map(|p| MedicAllyInfo {
+                        entity_id: p.slot_idx as i32,
+                        pos: p.origin,
+                        health: p.health,
+                        max_health: p.max_health,
+                        is_downed: p.wounded,
+                    })
+                    .collect();
+                let input = MedicTickInput {
+                    origin: obs.origin,
+                    health: obs.health,
+                    max_health: obs.max_health,
+                    has_adrenaline_unlock: obs.has_weapon(WP_MEDIC_ADRENALINE),
+                    adrenaline_active: obs.adrenaline_active,
+                    under_heavy_fire_or_push: enemy_nearby && obs.health < obs.max_health,
+                    enemy_nearby,
+                    allies: &allies,
+                };
+                self.brains.entry(slot).or_default().medic.step(&input)
+            }
+            BotClass::FieldOps => {
+                let allies: Vec<AmmoAllyInfo> = ctx
+                    .players
+                    .iter()
+                    .filter(|p| p.slot_idx != slot && p.alive && p.team == team)
+                    .map(|p| AmmoAllyInfo {
+                        entity_id: p.slot_idx as i32,
+                        pos: p.origin,
+                        needs_ammo: p.ammo_fraction < 0.35,
+                        requested_ammo: false,
+                    })
+                    .collect();
+                let friendly_positions: Vec<Vec3> = allies.iter().map(|a| a.pos).collect();
+                let fire_support_target = self
+                    .brains
+                    .get(&slot)
+                    .and_then(|b| b.territory_assignment.as_ref())
+                    .and_then(|a| match a.directive {
+                        ObjectiveDirectiveKind::FireSupportStrike {
+                            target_pos, weapon, ..
+                        } => Some(FireSupportTarget {
+                            pos: target_pos,
+                            has_sky_clearance: has_open_sky_above(ctx.world, target_pos),
+                            prefer_artillery: weapon == WP_BINOCULARS,
+                        }),
+                        _ => None,
+                    });
+                let input = FieldOpsTickInput {
+                    origin: obs.origin,
+                    self_ammo_low: obs.ammo_fraction < 0.25,
+                    charge_ready: obs.ps.class_weapon_time <= ctx.level_time_ms,
+                    allies: &allies,
+                    friendly_positions: &friendly_positions,
+                    fire_support_target,
+                };
+                self.brains.entry(slot).or_default().field_ops.step(&input)
+            }
+            BotClass::Engineer => {
+                let enemy_dynamite = ctx
+                    .armed_dynamite
+                    .iter()
+                    .filter(|d| d.planter_team != team)
+                    .min_by(|a, b| {
+                        a.pos
+                            .distance_squared(obs.origin)
+                            .total_cmp(&b.pos.distance_squared(obs.origin))
+                    })
+                    .map(|d| EnemyDynamiteInfo {
+                        pos: d.pos,
+                        fuse_remaining_ms: d.fuse_remaining_ms,
+                    });
+                let repair_target = find_vehicle_repair_directive(
+                    obs.origin,
+                    team,
+                    class,
+                    best_target.map(|t| t.last_known_pos),
+                    ctx.vehicles,
+                    1_200.0,
+                )
+                .map(|rep| RepairTargetInfo {
+                    pos: rep.stand_pos,
+                    is_vehicle_hull: true,
+                })
+                .or_else(|| {
+                    self.brains
+                        .get(&slot)
+                        .and_then(|b| b.territory_assignment.as_ref())
+                        .and_then(|a| match a.directive {
+                            ObjectiveDirectiveKind::BuildOrRepairForwardSpawn {
+                                position, ..
+                            } => Some(RepairTargetInfo {
+                                pos: position,
+                                is_vehicle_hull: false,
+                            }),
+                            _ => None,
+                        })
+                })
+                .or_else(|| {
+                    // Build / rebuild the team's `.egw` map objectives (S2).
+                    let my_team = team.to_entity_team();
+                    ctx.map_objectives
+                        .iter()
+                        .filter(|o| o.buildable_by == my_team)
+                        .map(|o| o.pos)
+                        .filter(|p| p.distance_squared(obs.origin) <= BOT_OBJECTIVE_RANGE_SQ)
+                        .min_by(|a, b| {
+                            a.distance_squared(obs.origin)
+                                .total_cmp(&b.distance_squared(obs.origin))
+                        })
+                        .map(|pos| RepairTargetInfo {
+                            pos,
+                            is_vehicle_hull: false,
+                        })
+                });
+                let plant_objective = self
+                    .brains
+                    .get(&slot)
+                    .and_then(|b| b.territory_assignment.as_ref())
+                    .and_then(|a| match a.directive {
+                        ObjectiveDirectiveKind::DestroyHostileSpawn { position, .. } => {
+                            Some(PlantObjectiveInfo {
+                                pos: position,
+                                unarmed_charge_pos: None,
+                                armed_charge_pos: None,
+                            })
+                        }
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        // Dynamite enemy `.egw` map objectives (S2).
+                        let slot_idx = match team {
+                            BotTeam::Axis => 0,
+                            BotTeam::Allies => 1,
+                            BotTeam::Spectator => return None,
+                        };
+                        ctx.map_objectives
+                            .iter()
+                            .filter(|o| o.destroyable_by[slot_idx])
+                            .map(|o| o.pos)
+                            .filter(|p| p.distance_squared(obs.origin) <= BOT_OBJECTIVE_RANGE_SQ)
+                            .min_by(|a, b| {
+                                a.distance_squared(obs.origin)
+                                    .total_cmp(&b.distance_squared(obs.origin))
+                            })
+                            .map(|pos| PlantObjectiveInfo {
+                                pos,
+                                unarmed_charge_pos: None,
+                                armed_charge_pos: None,
+                            })
+                    });
+                let team_active_mines = match team {
+                    BotTeam::Axis => ctx.team_landmines.0,
+                    BotTeam::Allies => ctx.team_landmines.1,
+                    BotTeam::Spectator => 0,
+                };
+                let input = EngineerTickInput {
+                    origin: obs.origin,
+                    charge_ready: obs.ps.class_weapon_time <= ctx.level_time_ms,
+                    team_active_mines,
+                    team_max_landmines: TEAM_MAX_LANDMINES,
+                    enemy_dynamite,
+                    plant_objective,
+                    repair_target,
+                    landmine: None,
+                };
+                self.brains.entry(slot).or_default().engineer.step(&input)
+            }
+            BotClass::Soldier => {
+                let (dmg_yaw, mortar_target) = {
+                    let brain = self.brains.get(&slot);
+                    let dyaw = brain.and_then(|b| {
+                        (ctx.level_time_ms.saturating_sub(b.last_damage_ms) <= 1_000)
+                            .then_some(b.last_damage_yaw)
+                            .flatten()
+                    });
+                    let mtarget = brain
+                        .and_then(|b| b.territory_assignment.as_ref())
+                        .and_then(|a| match a.directive {
+                            ObjectiveDirectiveKind::FireSupportStrike { target_pos, .. } => {
+                                Some(target_pos)
+                            }
+                            _ => None,
+                        });
+                    (dyaw, mtarget)
+                };
+                let enemy_vehicle_pos = best_target
+                    .filter(|t| t.currently_visible && t.is_vehicle)
+                    .map(|t| t.last_known_pos);
+                let close_enemy_pos = best_target
+                    .filter(|t| t.currently_visible && !t.is_vehicle && t.distance < 500.0)
+                    .map(|t| t.last_known_pos);
+                let input = SoldierTickInput {
+                    team,
+                    origin: obs.origin,
+                    view_yaw_deg: obs.view_angles.y,
+                    water_level: obs.water_level,
+                    primary_weapon: obs.weapon,
+                    primary_ammo: obs.ammo_in_clip + obs.ammo_reserve,
+                    is_deployed: obs.deployed_heavy,
+                    has_sky_clearance: has_open_sky_above(ctx.world, obs.origin),
+                    nearest_enemy_dist: best_target
+                        .filter(|t| t.currently_visible)
+                        .map(|t| t.distance),
+                    damage_source_yaw: dmg_yaw,
+                    enemy_vehicle_pos,
+                    overwatch_pos: None,
+                    overwatch_aim: None,
+                    mortar_target_pos: mortar_target,
+                    close_enemy_pos,
+                };
+                self.brains.entry(slot).or_default().soldier.step(&input)
+            }
+            BotClass::CovertOps => {
+                let took_damage_recently = self
+                    .brains
+                    .get(&slot)
+                    .is_some_and(|b| ctx.level_time_ms.saturating_sub(b.last_damage_ms) <= 1_500);
+                let satchel_target_pos = self
+                    .brains
+                    .get(&slot)
+                    .and_then(|b| b.territory_assignment.as_ref())
+                    .and_then(|a| match a.directive {
+                        ObjectiveDirectiveKind::DestroyHostileSpawn { position, .. } => {
+                            Some(position)
+                        }
+                        _ => None,
+                    });
+                let input = CovertOpsTickInput {
+                    team,
+                    origin: obs.origin,
+                    is_disguised: obs.disguised_covert,
+                    took_damage_recently,
+                    enemy_watching_close: best_target
+                        .is_some_and(|t| t.currently_visible && t.distance <= 450.0),
+                    smoke_charge_ready: obs.has_weapon(WP_SMOKE_BOMB)
+                        && obs.ps.class_weapon_time <= ctx.level_time_ms,
+                    enemy_corpse: None,
+                    satchel_target_pos,
+                    active_satchel_pos: None,
+                    smoke_screen_pos: None,
+                    mine_scan_pos: None,
+                };
+                self.brains.entry(slot).or_default().covert_ops.step(&input)
+            }
+        }
+    }
+}

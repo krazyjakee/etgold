@@ -3,7 +3,7 @@ use super::mirror::*;
 use std::io::Write;
 use std::path::Path;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use etgold_cvar::CvarRegistry;
 use etgold_net::DownloadBlock;

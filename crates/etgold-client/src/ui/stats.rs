@@ -13,7 +13,7 @@
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use etgold_cgame::{CGameState, ObjectiveState, rank_title};
-use etgold_cvar::{CmdArgs, atoi};
+use etgold_cvar::{CmdArgs, atof, atoi};
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
@@ -106,7 +106,6 @@ pub const SKILL_NAMES: [&str; 7] = [
     "Covert Ops",
 ];
 
-/// C-style decimal prefix parsing on a stats token.
 /// `hits / shots` as a percentage (`0` without shots).
 fn hit_percent(hits: i32, shots: i32) -> f32 {
     if shots > 0 {
@@ -114,15 +113,6 @@ fn hit_percent(hits: i32, shots: i32) -> f32 {
     } else {
         0.0
     }
-}
-
-fn atof(s: &str) -> f32 {
-    let t = s.trim();
-    let end = t
-        .char_indices()
-        .find(|&(i, c)| !(c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && i == 0)))
-        .map_or(t.len(), |(i, _)| i);
-    t[..end].parse().unwrap_or(0.0)
 }
 
 /// Sequential `CG_Argv(iArg++)` reader.
@@ -148,15 +138,10 @@ impl Tokens<'_> {
 pub struct WeaponStatRow {
     /// `WS_*` index into [`WEAPON_STATS_INFO`].
     pub weapon: usize,
-    /// Hits.
     pub hits: i32,
-    /// Shots (attempts).
     pub shots: i32,
-    /// Kills.
     pub kills: i32,
-    /// Deaths.
     pub deaths: i32,
-    /// Headshots.
     pub headshots: i32,
     /// `weapon` indexes the vanilla `etmain` table ([`WEAPON_STATS_INFO_ETMAIN`]).
     pub etmain: bool,
@@ -204,25 +189,15 @@ impl WeaponStatRow {
 /// Damage / kill extras sent after the weapon rows.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct StatsExtra {
-    /// Damage given.
     pub damage_given: i32,
-    /// Damage received.
     pub damage_received: i32,
-    /// Team damage given.
     pub team_damage_given: i32,
-    /// Team damage received.
     pub team_damage_received: i32,
-    /// Gibs.
     pub gibs: i32,
-    /// Kill assists.
     pub assists: i32,
-    /// Self kills.
     pub self_kills: i32,
-    /// Team kills.
     pub team_kills: i32,
-    /// Team gibs.
     pub team_gibs: i32,
-    /// Playtime percentage.
     pub playtime_pct: f32,
 }
 
@@ -466,15 +441,10 @@ pub struct TopShot {
     pub weapon: usize,
     /// Client slot.
     pub client: i32,
-    /// Hits.
     pub hits: i32,
-    /// Shots.
     pub shots: i32,
-    /// Kills.
     pub kills: i32,
-    /// Deaths.
     pub deaths: i32,
-    /// Headshots.
     pub headshots: i32,
 }
 

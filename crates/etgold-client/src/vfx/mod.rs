@@ -38,9 +38,7 @@ use crate::ui::CvarStore;
 
 pub use decals::{DecalKind, DecalPool, SpawnDecalEvent};
 pub use gore::GoreSettings;
-pub use lights::{
-    AllocationOutcome, CombatLightKind, CombatLightPool, CombatLightRequest, SpawnCombatLightEvent,
-};
+pub use lights::{AllocationOutcome, CombatLightKind, CombatLightPool, SpawnCombatLightEvent};
 pub use particles::{ImpactSurface, SmokeKind, SpawnVfxEvent, VfxQuality};
 pub use smoke::{ActiveSmokePlume, COVERT_SMOKE_CORE_OPACITY, COVERT_SMOKE_DEFAULT_RADIUS};
 pub use weather::{
@@ -591,7 +589,7 @@ mod tests {
             let mut total_spawns = 0u32;
             let mut light_pool = CombatLightPool::new(4);
             let _ = light_pool.try_allocate(
-                CombatLightRequest {
+                SpawnCombatLightEvent {
                     pos: Vec3::ZERO,
                     color: Color::WHITE,
                     intensity: 100_000.0,
