@@ -220,6 +220,8 @@ struct VehicleSeatAnim {
     seated: bool,
     hide_personal_weapon: bool,
     locked_body_yaw: Option<f32>,
+    /// Hull yaw of the vehicle (legs of sitting riders face roughly hull-forward).
+    hull_yaw: Option<f32>,
     /// Mans a mounted MG (`SeatRole::Gunner`): stands at the gun like a W:ET tank gunner.
     mounted_mg: bool,
 }
@@ -233,6 +235,7 @@ impl VehicleSeatAnim {
             seated: true,
             hide_personal_weapon: seat.is_some_and(|s| !s.can_fire_personal_weapon),
             locked_body_yaw: lock_body.then_some(hull_yaw),
+            hull_yaw: Some(hull_yaw),
             mounted_mg: seat.is_some_and(|s| s.role == SeatRole::Gunner),
         }
     }
@@ -241,6 +244,7 @@ impl VehicleSeatAnim {
         anim.vehicle_seated = self.seated;
         anim.vehicle_hide_weapon = self.hide_personal_weapon;
         anim.vehicle_body_yaw = self.locked_body_yaw;
+        anim.vehicle_hull_yaw = self.hull_yaw;
         anim.vehicle_mounted_mg = self.mounted_mg;
     }
 }

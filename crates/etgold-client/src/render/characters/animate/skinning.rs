@@ -26,6 +26,7 @@ use crate::render::characters::budget::{
     select_nearest_entities,
 };
 use crate::render::characters::gpu_skin::{MdmBonePaletteAtlas, MdmSkinnedMaterial};
+use crate::render::characters::seated_pose::seated_legs_anim;
 use crate::render::characters::{
     CharacterAnimState, CharacterPreview, CharacterRig, DEFAULT_SWING_SPEED, EF_DEAD, EF_HEADSHOT,
     RigSurfaceMode, rig_mesh,
@@ -562,6 +563,7 @@ pub fn animate_characters_system(
                 legs: state.legs.clone(),
                 torso: state.torso.clone(),
                 torso_offset,
+                seated: seated_legs_anim(state, anims).is_some(),
                 lod_fraction,
                 pose_key,
                 cadence_tier,

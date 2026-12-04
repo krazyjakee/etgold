@@ -1213,6 +1213,7 @@ fn parallel_pose_eval_matches_serial_pose_eval() {
             legs: frame.clone(),
             torso: frame.clone(),
             torso_offset: glam::Vec3::new(0.0, (i as f32) * 5.0, 0.0),
+            seated: false,
             lod_fraction: 1.0,
             pose_key,
             cadence_tier: SkinCadenceTier::Full,

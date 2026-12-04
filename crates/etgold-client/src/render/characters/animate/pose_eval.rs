@@ -5,6 +5,7 @@ use etgold_models::{LerpFrame, LoadedCharacter, SkeletonPose, skin_surface_into}
 
 use crate::render::characters::budget::{CharacterPoseKey, SkinCadenceTier};
 use crate::render::characters::rig_mesh;
+use crate::render::characters::seated_pose::apply_seated_pose;
 use crate::render::ragdoll::RagdollQuality;
 
 /// Minimum dirty rigs in one frame before fanning out `.mdx` pose evaluation and CPU-fallback
@@ -32,6 +33,8 @@ pub(in crate::render::characters) struct PoseEvalJob {
     pub(in crate::render::characters) legs: LerpFrame,
     pub(in crate::render::characters) torso: LerpFrame,
     pub(in crate::render::characters) torso_offset: glam::Vec3,
+    /// Bend the evaluated legs into the vehicle seated pose (`seated_pose`).
+    pub(in crate::render::characters) seated: bool,
     pub(in crate::render::characters) lod_fraction: f32,
     pub(in crate::render::characters) pose_key: CharacterPoseKey,
     pub(in crate::render::characters) cadence_tier: SkinCadenceTier,
@@ -62,6 +65,12 @@ fn run_pose_eval_job(job: &mut PoseEvalJob) {
             &mut job.bone_matrices,
         )
         .is_ok();
+    if job.ok
+        && job.seated
+        && let Some(skeleton) = job.character.reference_skeleton()
+    {
+        apply_seated_pose(&skeleton.bones, &mut job.bone_matrices);
+    }
     job.cpu_surfaces.clear();
     if !job.ok || job.cpu_surface_indices.is_empty() {
         return;
