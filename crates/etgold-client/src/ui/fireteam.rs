@@ -46,6 +46,7 @@ mod overlay;
 
 pub use commands::FireteamUiState;
 use commands::{handle_fireteam_system, register_fireteam_system};
+pub use overlay::{format_rally_status_row, viewport_to_egui_pos};
 use overlay::render_fireteam_system;
 
 /// Compact `fireteam` HUD component rectangle (640x480 virtual; auto-fits active members).

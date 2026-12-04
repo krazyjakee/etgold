@@ -4,6 +4,7 @@
 pub mod asset_downloader;
 pub mod brand;
 pub mod browser;
+pub mod capture_markers;
 pub mod chat;
 pub mod command_map;
 pub mod compass;
@@ -215,6 +216,7 @@ impl Plugin for EtUiPlugin {
             command_map::CommandMapPlugin,
             compass::CompassPlugin,
             territory_hud::TerritoryHudPlugin,
+            capture_markers::CaptureMarkersPlugin,
             fireteam::FireteamPlugin,
             stats::StatsPlugin,
             debriefing::DebriefingPlugin,

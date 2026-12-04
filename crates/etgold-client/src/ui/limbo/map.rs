@@ -17,6 +17,31 @@ const TERRITORY_FORWARD_SPAWN_ID_BASE: u32 = 65;
 /// Spawn ID offset reserved for squad rally points (`129..=192`, fits in `u8`).
 const TERRITORY_RALLY_SPAWN_ID_BASE: u32 = 129;
 
+/// Formats the server `setspawnpt` command for a territory spawn ID (`0` = auto, `1..=64` =
+/// region id/index, `65..=128` = `forward`, `129..=192` = `rally`) (#167).
+#[must_use]
+pub(super) fn format_territory_setspawnpt_command(
+    regions: &[TerritoryRegionView],
+    spawn_id: u32,
+) -> String {
+    if spawn_id == 0 {
+        return "setspawnpt 0".to_owned();
+    }
+    if spawn_id >= TERRITORY_RALLY_SPAWN_ID_BASE {
+        return "setspawnpt rally".to_owned();
+    }
+    if spawn_id >= TERRITORY_FORWARD_SPAWN_ID_BASE {
+        return "setspawnpt forward".to_owned();
+    }
+    let idx = (spawn_id - 1) as usize;
+    if let Some(region) = regions.iter().find(|r| r.index == idx)
+        && !region.id.trim().is_empty()
+    {
+        return format!("setspawnpt {}", region.id.trim());
+    }
+    format!("setspawnpt {spawn_id}")
+}
+
 /// Category of a territory-mode spawn chip shown in the Limbo spawn selector (#53).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TerritorySpawnKind {

@@ -10,6 +10,7 @@
 //! - Runtime shader remaps (`shader_remap`, #63)
 
 pub mod bsp_loader;
+pub mod capture_points;
 pub mod characters;
 pub mod clock;
 pub mod coords;
@@ -221,6 +222,7 @@ impl Plugin for EtRenderPlugin {
             egw_world::terrain_material::EgwTerrainMaterialPlugin,
             egw_world::impostor::EgwImpostorMaterialPlugin,
         ));
+        app.add_plugins(capture_points::CapturePointsRenderPlugin);
         if !app.is_plugin_added::<WireframePlugin>() {
             app.add_plugins(WireframePlugin::default());
         }

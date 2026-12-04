@@ -399,6 +399,15 @@ pub fn fireteam_admin_menus(
                     vec![QmAction::Open(sub("admin"))],
                 ));
             }
+            if state.territory.is_active() {
+                items.push(ft_item(
+                    alt,
+                    7,
+                    'R',
+                    "Deploy rally point",
+                    exec_and_close("rally".to_owned()),
+                ));
+            }
         }
     }
     items.push(ft_item(
@@ -501,6 +510,9 @@ pub(super) fn fireteam_menu(
                                 "fireteam privacy".to_owned(),
                                 sends,
                             );
+                            if state.territory.is_active() {
+                                button(ui, "DEPLOY RALLY", "rally".to_owned(), sends);
+                            }
                         }
                     });
                 },
