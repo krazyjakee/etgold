@@ -32,9 +32,6 @@ pub(in crate::vehicles) const PERS_SPAWN_COUNT: usize = 4;
 
 const NATIVE_SKILLS: [i32; SK_NUM_SKILLS] = [0; SK_NUM_SKILLS];
 
-/// Class / weapon change selected within this window (before firing) re-equips in place.
-const SPAWN_LOADOUT_GRACE_MS: i32 = 3_000;
-
 pub(in crate::vehicles) const BULLET_RANGE: f32 = 8192.0;
 const KNIFE_RANGE: f32 = 48.0;
 
@@ -124,11 +121,14 @@ pub(in crate::vehicles) const fn sanitize_weapon(weapon: i32) -> i32 {
 
 /// Publish `client_num`'s player-info configstring using [`player_configstring_index`] so slots
 /// `0..64` write to `CS_PLAYERS` and Native slots `64..128` write to `CS_PLAYERS_EXT`.
+///
+/// Like ET:Legacy `ClientUserinfoChanged` it carries the live class (`c`) and the latched class
+/// / primary weapon (`lc` / `lw`) the player respawns with, so cgame's limbo menu and fireteam
+/// overlay show a pending class change.
 pub(in crate::vehicles) fn publish_player_info(
     engine: &mut dyn GameEngineBridge,
     client_num: i32,
-    team_wire: i32,
-    player_class: i32,
+    player: &NativePlayer,
 ) {
     let Some(cs_idx) = usize::try_from(client_num)
         .ok()
@@ -137,8 +137,22 @@ pub(in crate::vehicles) fn publish_player_info(
         return;
     };
     let name = sanitized_player_name(engine, client_num);
-    let value = format!("n\\{name}\\t\\{team_wire}\\c\\{player_class}");
+    let value = player_info_string(&name, player);
     engine.set_configstring(cs_idx, &value);
+}
+
+/// `CS_PLAYERS` infostring body for `player` (`n\..\t\..\c\..\lc\..[\lw\..]`).
+pub(in crate::vehicles) fn player_info_string(name: &str, player: &NativePlayer) -> String {
+    let (team, class, latched) = (
+        player.wire_team(),
+        player.player_class,
+        player.latched_class,
+    );
+    let latched_weapon = match player.primary_weapon {
+        0 => String::new(),
+        w => format!("\\lw\\{w}"),
+    };
+    format!("n\\{name}\\t\\{team}\\c\\{class}\\lc\\{latched}{latched_weapon}")
 }
 
 #[inline]
@@ -311,7 +325,6 @@ pub(in crate::vehicles) struct NativePlayer {
     pub latched_class: i32,
     pub primary_weapon: i32,
     pub secondary_weapon: i32,
-    pub spawn_time_ms: i32,
     pub fired_since_spawn: bool,
     pub es_event_sequence: i32,
     pub es_events: [i32; MAX_PS_EVENTS],
@@ -350,7 +363,6 @@ impl NativePlayer {
             latched_class: PC_SOLDIER,
             primary_weapon: 0,
             secondary_weapon: 0,
-            spawn_time_ms: now,
             fired_since_spawn: false,
             es_event_sequence: 0,
             es_events: [0; MAX_PS_EVENTS],
@@ -368,13 +380,16 @@ impl NativePlayer {
         }
     }
 
-    pub(in crate::vehicles) const fn can_reequip_in_place(&self, now: i32) -> bool {
+    /// Only the provisional auto-assigned loadout from `client_begin` may be swapped in place
+    /// (the join flow's first pick, standing in for ET's spectator -> team spawn). Once the
+    /// player has picked a team/class or fired, `Cmd_Team_f` semantics apply: the class and
+    /// weapons only latch (`sess.latchPlayerType`) and take effect at the next spawn.
+    pub(in crate::vehicles) const fn can_reequip_in_place(&self) -> bool {
         !self.spectator
             && self.health > 0
             && self.seat.is_none()
-            && (!self.has_chosen_team
-                || (!self.fired_since_spawn
-                    && now.saturating_sub(self.spawn_time_ms) <= SPAWN_LOADOUT_GRACE_MS))
+            && !self.has_chosen_team
+            && !self.fired_since_spawn
     }
 
     pub(in crate::vehicles) fn push_entity_event(&mut self, event: i32, parm: i32) {
@@ -385,7 +400,7 @@ impl NativePlayer {
     }
 
     /// `SetWolfSpawnWeapons` with the latched class/weapons and bump `PERS_SPAWN_COUNT`.
-    pub(in crate::vehicles) fn apply_spawn_loadout(&mut self, now: i32) {
+    pub(in crate::vehicles) fn apply_spawn_loadout(&mut self) {
         let team = if self.team == EntityTeam::Allies {
             TEAM_ALLIES
         } else {
@@ -403,7 +418,6 @@ impl NativePlayer {
         self.latched_class = loadout.class;
         self.primary_weapon = loadout.primary;
         self.secondary_weapon = loadout.secondary;
-        self.spawn_time_ms = now;
         self.fired_since_spawn = false;
         self.pm_ps.persistant[PERS_TEAM] = self.wire_team();
         self.pm_ps.stats[STAT_HEALTH] = self.health;
@@ -422,7 +436,6 @@ impl NativePlayer {
         angles: Vec3,
         delta_wire: [i32; 3],
         delta_deg: Vec3,
-        now: i32,
     ) {
         self.spectator = false;
         self.health = 100;
@@ -448,7 +461,7 @@ impl NativePlayer {
         self.wire_ps.persistant[PERS_TEAM] = i16::from(self.team.wire_id());
         self.last_aim_angles = angles;
         encode_player_vehicle_seat(&mut self.wire_ps, None);
-        self.apply_spawn_loadout(now);
+        self.apply_spawn_loadout();
     }
 
     /// Become a free-flying spectator; caller must have already vacated any vehicle seat.

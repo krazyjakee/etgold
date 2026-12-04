@@ -191,12 +191,11 @@ impl NativeVehicleGameHost {
     }
 
     pub fn set_player_class(&mut self, client_num: i32, player_class: i32) {
-        let now = self.last_frame_time;
         if let Some(p) = self.players.get_mut(&client_num)
             && !p.spectator
         {
             p.latched_class = bg_classes::sanitize_class(player_class);
-            p.apply_spawn_loadout(now);
+            p.apply_spawn_loadout();
         }
     }
 

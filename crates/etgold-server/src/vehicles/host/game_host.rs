@@ -158,11 +158,10 @@ impl GameHost for NativeVehicleGameHost {
         wire_ps.persistant[7] = -1;
 
         let mut player = NativePlayer::new(pm_ps, wire_ps, team, now, target_angles);
-        player.spawn_at(spawn_origin, target_angles, delta_wire, delta_deg, now);
-        let (team_wire, player_class) = (player.wire_team(), player.player_class);
+        player.spawn_at(spawn_origin, target_angles, delta_wire, delta_deg);
+        publish_player_info(engine, client_num, &player);
         self.players.insert(client_num, player);
         self.finish_spawn(client_num, now);
-        publish_player_info(engine, client_num, team_wire, player_class);
         Ok(())
     }
 
@@ -171,12 +170,8 @@ impl GameHost for NativeVehicleGameHost {
         client_num: i32,
         engine: &mut dyn GameEngineBridge,
     ) -> Result<(), ServerError> {
-        if let Some((team_wire, player_class)) = self
-            .players
-            .get(&client_num)
-            .map(|p| (p.wire_team(), p.player_class))
-        {
-            publish_player_info(engine, client_num, team_wire, player_class);
+        if let Some(p) = self.players.get(&client_num) {
+            publish_player_info(engine, client_num, p);
         }
         Ok(())
     }
@@ -239,6 +234,10 @@ impl GameHost for NativeVehicleGameHost {
             .collect();
         for cid in to_respawn {
             self.respawn_player(cid, level_time);
+            // The latched class/weapons are now live (`ClientSpawn` -> `ClientUserinfoChanged`).
+            if let Some(p) = self.players.get(&cid) {
+                publish_player_info(engine, cid, p);
+            }
         }
 
         for idx in 0..self.vehicles.len() {
