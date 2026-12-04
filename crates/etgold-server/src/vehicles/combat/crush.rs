@@ -167,7 +167,10 @@ impl NativeVehicleGameHost {
             v.move_state.hull_angles = before.angles;
             v.move_state.velocity.x = 0.0;
             v.move_state.velocity.y = 0.0;
-            tracing::debug!(vehicle = vehicle_ent, "vehicle blocked by a player it cannot crush");
+            tracing::debug!(
+                vehicle = vehicle_ent,
+                "vehicle blocked by a player it cannot crush"
+            );
         }
         blocked
     }
