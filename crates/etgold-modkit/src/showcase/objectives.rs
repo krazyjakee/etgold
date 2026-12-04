@@ -65,16 +65,6 @@ const COMMAND_POST_UNBUILT_BOXES: [([f32; 3], [f32; 3]); 3] = [
 /// Smallest angle (radians) between two forward groups of one capture site.
 const GROUP_SEPARATION: f32 = 1.2;
 
-/// Minimum player count for the optional outer flank sectors (small-population layout).
-pub(super) const FLANK_MIN_PLAYERS: &str = "20";
-/// Regions only active on big servers.
-pub(super) const FLANK_REGIONS: [&str; 2] = ["radar_hill", "rail_depot"];
-
-/// Whether `region_id` is an optional outer flank sector.
-pub(super) fn is_flank_region(region_id: &str) -> bool {
-    FLANK_REGIONS.contains(&region_id)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CabinetKind {
     Health,
@@ -1053,9 +1043,6 @@ pub(super) fn emit_entities(t: &Terrain, plan: &GameplayPlan, out: &mut String) 
             ),
             ("effect", o.effect.to_owned()),
         ];
-        if is_flank_region(o.region) {
-            props.push(("min_players", FLANK_MIN_PLAYERS.to_owned()));
-        }
         push_entity(out, &props);
     }
     for m in &plan.mg42s {

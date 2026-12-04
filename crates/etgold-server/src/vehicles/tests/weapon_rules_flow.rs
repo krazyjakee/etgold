@@ -2,8 +2,11 @@
 //! #170): knife backstab and covert ops damage, the flamethrower's chunks, burning and
 //! afterburn, syringe refunds and the revive lock.
 
-use etgold_net::UserCmd;
-use etgold_physics::bg_classes::{PC_COVERTOPS, PC_MEDIC, WP_KNIFE, WP_MEDIC_SYRINGE};
+use etgold_net::{UserCmd, angle2short, buttons};
+use etgold_physics::bg_classes::{
+    PC_COVERTOPS, PC_MEDIC, WP_FG42, WP_FG42_SCOPE, WP_GARAND, WP_GARAND_SCOPE, WP_K43,
+    WP_K43_SCOPE, WP_KNIFE, WP_MEDIC_SYRINGE,
+};
 use etgold_physics::{PmFlags, weapon_entry};
 use glam::Vec3;
 
@@ -239,4 +242,80 @@ fn missed_syringes_are_refunded_and_revives_lock_the_player() {
     }
     let moved = (host.players[&2].pm_ps.origin - start).truncate().length();
     assert!(moved < 1.0, "moved {moved} while locked");
+}
+
+#[test]
+fn settled_scoped_shots_use_pre_fire_aim_spread_and_hit_at_long_range() {
+    // At quarter yaw period (`t = 2_083 ms`), `sin(yaw_phase) ≈ 1.0`:
+    // settled (`aim_spread = 0`) sways by +0.20° yaw, while post-fire (`aim_spread = 255`)
+    // would sway by +0.70° yaw — an extra 0.50° error (~26 u at 3000 u, completely missing a
+    // 36 u wide target). Aiming to compensate the settled +0.20° sway must score a direct hit.
+    let quarter_ms = 2_083;
+    let target_dist = 3_000.0;
+    let pitch_phase = f64::from(quarter_ms) / 1000.0 * 0.24 * std::f64::consts::TAU;
+    let yaw_phase = f64::from(quarter_ms) / 1000.0 * 0.12 * std::f64::consts::TAU;
+    let settled_pitch = 0.1 * pitch_phase.sin() as f32;
+    let settled_yaw = 0.2 * yaw_phase.sin() as f32;
+
+    for (base_weapon, scoped_weapon, expected_damage) in [
+        (WP_K43, WP_K43_SCOPE, 50),
+        (WP_GARAND, WP_GARAND_SCOPE, 50),
+        (WP_FG42, WP_FG42_SCOPE, 30),
+    ] {
+        let (mut host, mut bridge) = duel();
+        host.set_player_class(0, PC_COVERTOPS);
+        if let Some(p) = host.players.get_mut(&0) {
+            p.pm_ps.weapons[(base_weapon >> 5) as usize] |= 1 << (base_weapon & 31);
+            p.pm_ps.weapons[(scoped_weapon >> 5) as usize] |= 1 << (scoped_weapon & 31);
+            let wd = weapon_entry(scoped_weapon);
+            p.pm_ps.ammoclip[weapon_slot(wd.clip_index)] = 10;
+            p.pm_ps.ammo[weapon_slot(wd.ammo_index)] = 20;
+            p.pm_ps.weapon = scoped_weapon;
+            p.wire_ps.weapon = scoped_weapon;
+            p.pm_ps.pm_flags.remove(PmFlags::RESPAWNED);
+            p.wire_ps.pm_flags = p.pm_ps.pm_flags.bits() as i32;
+            p.pm_ps.aim_spread_scale = 0;
+            p.pm_ps.aim_spread_scale_float = 0.0;
+            p.pm_ps.delta_angles = Vec3::ZERO;
+            p.wire_ps.delta_angles = [0; 3];
+            p.pm_ps.command_time = quarter_ms - 8;
+            p.last_cmd_time = quarter_ms - 8;
+            p.pm_ps.old_cmd = Some((quarter_ms - 8, Vec3::new(-settled_pitch, -settled_yaw, 0.0)));
+        }
+        if let Some(target) = host.players.get_mut(&1) {
+            target.wire_ps.powerups[PW_INVULNERABLE] = 0;
+        }
+        place(&mut host, 0, Vec3::new(0.0, 0.0, 24.0));
+        // Place target 16 u higher so the level eye ray (z = 64) hits torso, not headbox (z >= 76).
+        place(&mut host, 1, Vec3::new(target_dist, 0.0, 40.0));
+        host.last_frame_time = quarter_ms;
+
+        let cmd = UserCmd {
+            server_time: quarter_ms,
+            angles: [
+                i32::from(angle2short(-settled_pitch)),
+                i32::from(angle2short(-settled_yaw)),
+                0,
+            ],
+            buttons: buttons::BUTTON_ATTACK,
+            weapon: scoped_weapon as u8,
+            ..Default::default()
+        };
+        think(&mut host, &mut bridge, 0, cmd);
+
+        // Post-fire `pm_ps.aim_spread_scale` spikes to 255 for the next shot's kick,
+        // while this shot used the pre-fire settled spread (0) and landed dead-on.
+        assert_eq!(host.players[&0].pm_ps.aim_spread_scale, 255);
+        assert_eq!(
+            host.players[&0].pm_ps.ext.fire_aim_spread_scale, 0,
+            "scoped weapon {scoped_weapon} must snapshot pre-fire spread"
+        );
+        let hp = host.player_health(1).expect("target health");
+        assert_eq!(
+            hp,
+            100 - expected_damage,
+            "settled scoped weapon {scoped_weapon} at {target_dist} u must deal \
+             {expected_damage} damage, left hp={hp}"
+        );
+    }
 }

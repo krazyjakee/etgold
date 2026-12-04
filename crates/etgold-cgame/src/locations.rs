@@ -305,6 +305,16 @@ impl MapLocations {
             return s;
         }
         let loc_msg = self.location_msg(origin);
+        if loc_msg.eq_ignore_ascii_case("Unknown") {
+            if self.mode & LOC_SHOWCOORDS != 0 && self.coords.is_some() {
+                let mut s = String::with_capacity(12);
+                s.push_str("^3(");
+                self.grid.write_cell(&mut s, origin.x, origin.y);
+                s.push(')');
+                return s;
+            }
+            return String::new();
+        }
         let extra = if self.mode & LOC_SHOWCOORDS != 0 {
             12
         } else {
@@ -313,17 +323,7 @@ impl MapLocations {
         let mut s = String::with_capacity(2 + loc_msg.len() + extra);
         s.push_str("^3");
         s.push_str(loc_msg);
-        let mut valid = true;
-        // C compares the `^3`-prefixed string with "Unknown" (`Q_stricmp`), so the grid
-        // fallback never triggers; kept for parity.
-        if self.mode & LOC_KEEPUNKNOWN == 0 && s.eq_ignore_ascii_case("Unknown") {
-            s.clear();
-            s.push_str("^3(");
-            self.grid.write_cell(&mut s, origin.x, origin.y);
-            s.push(')');
-            valid = false;
-        }
-        if self.mode & LOC_SHOWCOORDS != 0 && valid {
+        if self.mode & LOC_SHOWCOORDS != 0 {
             s.push_str(" ^3(");
             self.grid.write_cell(&mut s, origin.x, origin.y);
             s.push(')');
@@ -418,12 +418,14 @@ mod tests {
             locs.build_location_string(3, near, LOC_TCHAT, local),
             "^3D,3"
         );
-        // No named locations: "Unknown" (ET:Legacy never falls back to the grid here).
+        // No named locations: omit the tag rather than printing "Unknown".
         locs.mode = DEFAULT_LOCATIONS_MODE;
         locs.locations.clear();
+        assert_eq!(locs.build_location_string(3, near, LOC_TCHAT, local), "");
+        locs.mode = LOC_TCHAT | LOC_SHOWCOORDS;
         assert_eq!(
             locs.build_location_string(3, near, LOC_TCHAT, local),
-            "^3Unknown"
+            "^3(D,3)"
         );
         locs.mode = LOC_TCHAT | LOC_SHOWDISTANCE;
         assert_eq!(

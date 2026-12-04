@@ -208,20 +208,30 @@ impl LocationTable {
         if loc_flags & LOC_FTEAM == 0 {
             return self.grid_cell(origin);
         }
-        let mut valid = true;
-        let mut text = self
+        let Some(named) = self
             .nearest(origin)
             .filter(|l| l.name.chars().count() > 1)
-            .map_or_else(|| "Unknown".to_owned(), |l| l.name.clone());
-        if text == "Unknown" && loc_flags & LOC_KEEPUNKNOWN == 0 {
-            text = format!("({})", self.grid_cell(origin));
-            valid = false;
-        }
+            .map(|l| l.name.clone())
+        else {
+            if loc_flags & LOC_KEEPUNKNOWN != 0 {
+                return String::new();
+            }
+            let cell = self.grid_cell(origin);
+            return if cell.is_empty() {
+                String::new()
+            } else {
+                format!("({cell})")
+            };
+        };
+        let mut text = named;
         if max_chars > 0 && text.chars().count() > max_chars {
             text = text.chars().take(max_chars).collect();
         }
-        if loc_flags & LOC_SHOWCOORDS != 0 && valid {
-            text.push_str(&format!(" ({})", self.grid_cell(origin)));
+        if loc_flags & LOC_SHOWCOORDS != 0 {
+            let cell = self.grid_cell(origin);
+            if !cell.is_empty() {
+                text.push_str(&format!(" ({cell})"));
+            }
         }
         text
     }

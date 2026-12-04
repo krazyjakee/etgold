@@ -194,37 +194,27 @@ pub(super) fn build_map_source(t: &Terrain, layout: &mut Layout) {
         if let Some(team) = hq {
             props.push(("is_hq_team", team.to_owned()));
         }
-        // Small-population layout: the outer flank sectors only join big matches.
-        if objectives::is_flank_region(id) {
-            props.push(("min_players", objectives::FLANK_MIN_PLAYERS.to_owned()));
-        }
         push_entity(out, &props);
     }
     for (a, b) in TERRITORY_LINKS {
-        let mut props = vec![
+        let props = vec![
             ("classname", "territory_link".to_owned()),
             ("from_region", a.to_owned()),
             ("to_region", b.to_owned()),
         ];
-        if objectives::is_flank_region(a) || objectives::is_flank_region(b) {
-            props.push(("min_players", objectives::FLANK_MIN_PLAYERS.to_owned()));
-        }
         push_entity(out, &props);
     }
     for (region, site_id, _, point, radius) in CAPTURE_SITES {
         // Capture zones sit in their compound's inner ring (churchyard, courtyard, yard).
         let c = compounds::capture_point(t, site_id);
         let z = t.height.sample(c.x, c.y);
-        let mut props = vec![
+        let props = vec![
             ("classname", "territory_capture_point".to_owned()),
             ("region_id", region.to_owned()),
             ("point_name", point.to_owned()),
             ("origin", origin_str(c.extend(z))),
             ("radius", format!("{}", radius.round())),
         ];
-        if objectives::is_flank_region(region) {
-            props.push(("min_players", objectives::FLANK_MIN_PLAYERS.to_owned()));
-        }
         push_entity(out, &props);
         layout.keep_out.push((c, radius + 80.0));
     }

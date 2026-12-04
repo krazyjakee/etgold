@@ -272,18 +272,19 @@ impl VoiceChatEvent {
         // `CG_VoiceChatLocal`: `if (mode != SAY_ALL) loc = CG_BuildLocationString(clientNum,
         // origin, LOC_VCHAT)`, using the origin the server sent with the chat.
         let team_mode = matches!(chat.mode, VoiceChatMode::Team | VoiceChatMode::Fireteam);
-        let sender_location = chat.origin.filter(|_| team_mode).map(|origin| {
+        let sender_location = chat.origin.filter(|_| team_mode).and_then(|origin| {
             let local_num = state.local_client_num;
             let local_origin = state
                 .team_info
                 .get(&local_num)
                 .map_or(glam::Vec3::ZERO, |t| t.location);
-            state.map_locations.build_location_string(
+            let loc = state.map_locations.build_location_string(
                 chat.client_num,
                 origin,
                 LOC_VCHAT,
                 (local_num, local_origin),
-            )
+            );
+            (!loc.is_empty()).then_some(loc)
         });
         Self {
             chat: chat.clone(),
@@ -367,11 +368,11 @@ pub fn resolve_voice_chat(
         chat.custom_message.as_str()
     };
     let name = &ev.sender_name;
-    let loc = ev
-        .sender_location
-        .as_deref()
-        .filter(|l| !l.is_empty())
-        .unwrap_or(" ");
+    let loc = ev.sender_location.as_deref().filter(|l| {
+        let stripped = etgold_cvar::strip_colors(l);
+        let trimmed = stripped.trim();
+        !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("unknown")
+    });
     let line = match chat.mode {
         VoiceChatMode::Team => {
             let (class, latched) = ev.sender_class;
@@ -380,9 +381,15 @@ pub fn resolve_voice_chat(
             } else {
                 String::new()
             };
-            format!("^7({name}^7)^3({loc}^3): ^5{text}{next}")
+            match loc {
+                Some(loc) => format!("^7({name}^7)^3({loc}^3): ^5{text}{next}"),
+                None => format!("^7({name}^7): ^5{text}{next}"),
+            }
         }
-        VoiceChatMode::Fireteam => format!("^7({name}^7)^3({loc}^3): ^3{text}"),
+        VoiceChatMode::Fireteam => match loc {
+            Some(loc) => format!("^7({name}^7)^3({loc}^3): ^3{text}"),
+            None => format!("^7({name}^7): ^3{text}"),
+        },
         _ => format!("^7{name}^3: ^2{text}"),
     };
     let sprite = variant.sprite.to_ascii_lowercase();
@@ -674,7 +681,7 @@ Medic
             .text
             .unwrap();
         assert_eq!(line, "^7(^7)^3(^3Water Pump^3): ^3Need a medic!");
-        // SAY_ALL never shows a location; without an origin the location stays blank.
+        // SAY_ALL never shows a location; without an origin or named location, omit the tag.
         let global = VoiceChatEvent::from_cgame(&chat(VoiceChatMode::All), &state);
         assert!(global.sender_location.is_none());
         let mut no_origin = chat(VoiceChatMode::Team);
@@ -684,7 +691,16 @@ Medic
             .unwrap()
             .text
             .unwrap();
-        assert!(line.starts_with("^7(^7)^3( ^3): "), "{line}");
+        assert_eq!(line, "^7(^7): ^5Need a medic!");
+        // Maps with no named locations omit the location tag instead of printing "(Unknown)".
+        state.map_locations.locations.clear();
+        let unknown_ev = VoiceChatEvent::from_cgame(&chat(VoiceChatMode::Team), &state);
+        assert!(unknown_ev.sender_location.is_none());
+        let line = resolve_voice_chat(&unknown_ev, &lists, VoiceCvars::default())
+            .unwrap()
+            .text
+            .unwrap();
+        assert_eq!(line, "^7(^7): ^5Need a medic!");
     }
 
     #[test]

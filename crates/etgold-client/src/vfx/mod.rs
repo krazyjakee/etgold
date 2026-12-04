@@ -426,7 +426,9 @@ impl Plugin for EtVfxPlugin {
                     sprites::sync_vfx_sprite_textures_system
                         .before(particles::handle_spawn_vfx_events),
                     particles::handle_spawn_vfx_events,
-                    entity_fx::sync_entity_fx_system.before(lights::handle_combat_light_events),
+                    entity_fx::sync_entity_fx_system
+                        .before(lights::handle_combat_light_events)
+                        .before(smoke::tick_smoke_plumes),
                     arty_flight::update_arty_flights_system
                         .before(entity_fx::sync_entity_fx_system),
                     particles::tick_tracers,

@@ -249,9 +249,11 @@ pub fn animate_characters_system(
                 continue;
             };
             let center = root.translation() + et_to_bevy_pos(local_origin);
-            let dist_sq = (center - cam.position).length_squared();
-            if dist_sq <= smooth_max_dist * smooth_max_dist && cam.in_frustum(center, radius) {
-                scratch.smooth_candidates.push((entity, dist_sq));
+            let world_dist = (center - cam.position).length();
+            let eff_dist = cam.effective_distance(world_dist);
+            let eff_dist_sq = eff_dist * eff_dist;
+            if eff_dist_sq <= smooth_max_dist * smooth_max_dist && cam.in_frustum(center, radius) {
+                scratch.smooth_candidates.push((entity, eff_dist_sq));
             }
         }
         select_nearest_entities(
@@ -338,17 +340,21 @@ pub fn animate_characters_system(
         let is_impostor_active = scratch.impostor_active.contains(&entity);
         let dead = state.e_flags & EF_DEAD != 0;
 
-        // Distance-based animation LOD cutoff: beyond `freeze_distance`, freeze skeletal
-        // evaluation — and on `HardwareTier::Low` / `Software`, swap the heavy skeletal child
-        // hierarchy for a lightweight team-colored upright billboard quad at the exact networked
-        // player origin (never culled for fairness).
-        let cam_dist = match (&camera, root_transform) {
-            (Some(cam), Some(root)) => Some((root.translation() - cam.position).length()),
-            _ => None,
+        // Distance-based animation LOD cutoff (compensated for optical zoom so scoped targets
+        // animate cleanly): beyond `freeze_distance`, freeze idle/impostor skeletal evaluation —
+        // and on `HardwareTier::Low` / `Software`, swap the heavy skeletal child hierarchy for a
+        // lightweight team-colored upright billboard quad at the exact networked player origin
+        // (never culled for fairness).
+        let (cam_dist, eff_dist) = match (&camera, root_transform) {
+            (Some(cam), Some(root)) => {
+                let d = (root.translation() - cam.position).length();
+                (Some(d), Some(cam.effective_distance(d)))
+            }
+            _ => (None, None),
         };
         let anim_lod = if preview || smooth_animations {
             CharacterAnimLod::Full
-        } else if let Some(dist) = cam_dist {
+        } else if let Some(dist) = eff_dist {
             anim_budget.classify_distance(dist)
         } else {
             CharacterAnimLod::Full
@@ -433,8 +439,20 @@ pub fn animate_characters_system(
         let legs_def = anims.get(state.legs_anim);
         let idle_bits = (1 << movetype::IDLE) | (1 << movetype::IDLECR);
         let idle = legs_def.is_none_or(|a| a.movetype & idle_bits != 0);
+        // Never freeze moving living skeletal rigs into gliding statues: keep them at the
+        // lightweight 10 Hz throttled cadence while still skipping distant shadow cascades via
+        // `anim_lod` above.
+        let pose_anim_lod = if anim_lod == CharacterAnimLod::Frozen
+            && !anim_budget.impostor_silhouette
+            && !idle
+            && !dead
+        {
+            CharacterAnimLod::Throttled
+        } else {
+            anim_lod
+        };
 
-        if anim_lod == CharacterAnimLod::Frozen && !state.ragdoll.owns_pose() {
+        if pose_anim_lod == CharacterAnimLod::Frozen && !state.ragdoll.owns_pose() {
             let body_mesh = rig_mesh(ch, rig.undressed);
             let frozen_view = match (&camera, root_transform, ch.frame_bounds(&state.legs)) {
                 (Some(cam), Some(root), Some((local_origin, radius))) => cam.rig_view(
@@ -496,14 +514,14 @@ pub fn animate_characters_system(
         let smooth_rig = preview
             || (view.in_main_view
                 && (smooth_animations || scratch.smooth_selected.contains(&entity)));
-        let cadence_tier = view.cadence_tier(smooth_rig, anim_lod);
+        let cadence_tier = view.cadence_tier(smooth_rig, pose_anim_lod);
         let pose_key = character_pose_key_for_lod(
             &state.legs,
             &state.torso,
             torso_offset,
             view,
             smooth_rig,
-            anim_lod,
+            pose_anim_lod,
             dead,
             anim_budget.impostor_silhouette,
         );
@@ -534,7 +552,7 @@ pub fn animate_characters_system(
         let ragdoll_dirty = state.ragdoll.needs_reskin();
         let key_changed = !ragdoll_owns && rig.last_pose != Some(pose_key);
         let cadence_ready = rig.last_pose.is_none()
-            || anim_lod == CharacterAnimLod::Frozen
+            || pose_anim_lod == CharacterAnimLod::Frozen
             || cadence_allows_reskin(
                 rig.last_skin_cadence,
                 now_ms_f64,
