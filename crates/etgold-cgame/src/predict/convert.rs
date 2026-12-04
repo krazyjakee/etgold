@@ -226,6 +226,7 @@ const PITCH_LIMIT_SHORT: i32 = 16000;
 /// on the limit. Without the rebase, mouse pitch keeps adding up past the limit until
 /// `cmd + delta` wraps through `±180°` as an `i16`, and the view flips between looking straight
 /// down and straight up.
+#[cfg(test)]
 pub(super) fn seated_view_angles(cmd_angles: [i32; 3], delta_angles: &mut [i32; 3]) -> Vec3 {
     seated_view_angles_clamped(cmd_angles, delta_angles, -89.0, 89.0)
 }
