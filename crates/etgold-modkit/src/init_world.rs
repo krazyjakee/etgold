@@ -432,7 +432,9 @@ mod tests {
 
         let egw_text =
             fs::read_to_string(loose_dir.join("maps/my_first_map.egw")).expect("read egw");
-        let egw = EgwManifest::parse(&egw_text).expect("valid egw");
+        let egw_bin = fs::read(loose_dir.join("maps/my_first_map.egwbin")).ok();
+        let egw =
+            EgwManifest::parse_with_sidecar(&egw_text, egw_bin.as_deref()).expect("valid egw");
         assert_eq!(egw.instances.len(), 1);
         // 1 worldspawn cover wall brush + 1 col_wood_crate brush from starter_crate.glb.
         assert_eq!(egw.collision_brushes.len(), 2);

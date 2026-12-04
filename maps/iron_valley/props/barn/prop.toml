@@ -11,7 +11,7 @@ has_lod1 = true
 # sunk stone plinth Z=-24u up to ridge cap Z=+421u -> 445u total height.
 dimensions_et = [688.0, 496.0, 445.0]
 forward_axis = "-Y"
-description = "Large WWII European timber-and-stone agricultural barn with sunk dark fieldstone plinth (Z=-24..48u), weathered vertical timber planking, heavy dark timber post-and-beam framing with diagonal knee braces and gable trusswork, wide 192x208u drive-through openings on both -X and +X gable ends with Z-braced hinged open barn doors folded back, -Y personnel door and high hayloft windows, interior plank floor and exposed king-post roof trusses, and 40-degree pitched weathered shingle roof."
+description = "Large WWII European timber-and-stone agricultural barn with sunk light ashlar stone plinth (Z=-24..48u), weathered light vertical timber planking, heavy dark timber post-and-beam framing with diagonal knee braces and gable trusswork, wide 192x208u drive-through openings on both -X and +X gable ends with Z-braced hinged open barn doors folded back, -Y personnel door and high hayloft windows, interior plank floor, two hay lofts (deck Z=120u, |y| 104..208u) flanking the clear X drive-through lane with plank parapets, an 8-step stair (north) and a ladder (south), chest-high stall partitions and straw-bale cover, exposed king-post roof trusses, and 40-degree pitched weathered shingle roof."
 
 [reference]
 backend = "image-generator"
@@ -20,8 +20,8 @@ file = "reference.png"
 [[material]]
 slot = "wall_planks"
 source = "vfs"
-vfs_path = "textures/wood/wood_c01"
-fallback_srgb = [0.2200, 0.2109, 0.1958]
+vfs_path = "textures/egypt_wood_sd/wood1a"
+fallback_srgb = [0.3199, 0.2523, 0.1900]
 roughness = 0.88
 metallic = 0.0
 
@@ -44,8 +44,8 @@ metallic = 0.0
 [[material]]
 slot = "stone_plinth"
 source = "vfs"
-vfs_path = "textures/town_wall/town_c91"
-fallback_srgb = [0.1686, 0.1636, 0.1542]
+vfs_path = "textures/castle_wall/castle_c17"
+fallback_srgb = [0.3147, 0.3199, 0.3047]
 roughness = 0.92
 metallic = 0.0
 
@@ -53,6 +53,14 @@ metallic = 0.0
 slot = "roof_shingle"
 source = "vfs"
 vfs_path = "textures/town_roof/roof_c03a"
-fallback_srgb = [0.0997, 0.0750, 0.0823]
+fallback_srgb = [0.1009, 0.0781, 0.0837]
 roughness = 0.89
+metallic = 0.0
+
+[[material]]
+slot = "hay_bales"
+source = "vfs"
+vfs_path = "textures/props/hay"
+fallback_srgb = [0.19, 0.17, 0.11]
+roughness = 0.95
 metallic = 0.0

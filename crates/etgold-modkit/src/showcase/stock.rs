@@ -36,9 +36,12 @@ pub(super) const TERRAIN_DIRT: StockTex = tex("textures/temperate_sd/dirt3", [0.
 /// Meadows, pastures and forest floor.
 pub(super) const TERRAIN_GRASS: StockTex =
     tex("textures/temperate_sd/grass_dense1", [0.123, 0.133, 0.045]);
-/// Craggy grey-tan cliffs (Radar Hill, HQ bluffs, Westbrook ridge, mountain rim).
-pub(super) const TERRAIN_ROCK: StockTex =
-    tex("textures/temperate_sd/rock_grayvar", [0.322, 0.259, 0.203]);
+/// Lichen-grey Alpine cliffs (Radar Hill, bluffs, mountain wall): the stock temperate boulder
+/// skin, which tiles seamlessly and reads grey instead of the tan `temperate_sd/rock_grayvar`.
+pub(super) const TERRAIN_ROCK: StockTex = tex(
+    "models/mapobjects/rocks_sd/rock_temperate2_big",
+    [0.251, 0.235, 0.192],
+);
 /// Pale grey-tan gravel for roads, town squares, HQ / depot yards and river shingle.
 pub(super) const TERRAIN_GRAVEL: StockTex = tex(
     "textures/temperate_sd/rock_graynoise",
@@ -47,8 +50,11 @@ pub(super) const TERRAIN_GRAVEL: StockTex = tex(
 
 // --- Sky & Water ------------------------------------------------------------------------------
 
-/// Daytime temperate sky (Battery's cloud dome over the Würzburg farbox).
-pub(super) const SKY_SHADER: &str = "textures/skies/sd_batterysky";
+/// Daytime temperate sky: Fuel Dump's broken grey-white cloud dome
+/// (`textures/skies/fueldump_clouds`, `q3map_sun 1 .95 .9 200 210 28`). Battery's
+/// `sd_batterysky` is a flat grey overcast (an 8×8 grey farbox under a uniformly grey cloud
+/// layer and a 0.4 grey zenith mask) whose 8°-elevation sun never matched a lit afternoon.
+pub(super) const SKY_SHADER: &str = "textures/fueldump/fueldumpsky";
 /// Animated river water surface shader (`surfaceparm water`, `nonsolid`, `trans`).
 pub(super) const WATER_SHADER: &str = "textures/liquids_sd/siwa_water";
 
@@ -200,6 +206,61 @@ pub(super) const MODELS: [StockModel; 14] = [
     TRUCK_WRECK,
 ];
 
+// --- Compound interiors & yards (M2, `showcase/compounds`) -------------------------------------
+
+/// Wooden side chair (frame 0 of the breakable chair model; seat faces local `+X`).
+pub(super) const CHAIR_SIDE: StockModel = model(
+    "models/furniture/chair/sidechair3.mdc",
+    [-15.9, -11.9, -0.1],
+    [4.8, 12.2, 39.9],
+    0.0,
+    Some("wood"),
+);
+/// High-backed wooden chair.
+pub(super) const CHAIR_HIBACK: StockModel = model(
+    "models/furniture/chair/hiback5.mdc",
+    [-14.6, -8.4, -0.1],
+    [8.9, 14.6, 47.7],
+    0.0,
+    Some("wood"),
+);
+/// Desk lamp (stands on tables; non-solid).
+pub(super) const DESK_LAMP: StockModel = model(
+    "models/mapobjects/light/bel_lamp_2k_gm.md3",
+    [-9.1, -9.4, 0.1],
+    [9.3, 9.3, 34.8],
+    0.0,
+    None,
+);
+/// Broken clay vase (non-solid).
+pub(super) const VASE: StockModel = model(
+    "models/mapobjects/props_sd/vase_broken_1.md3",
+    [-15.5, -16.5, 0.2],
+    [17.0, 15.8, 49.4],
+    0.0,
+    None,
+);
+/// Wicker basket of sand (low, non-solid).
+pub(super) const BASKET: StockModel = model(
+    "models/mapobjects/props_sd/basketsand_empty.md3",
+    [-30.9, -23.4, -4.8],
+    [30.5, 23.2, 11.5],
+    4.8,
+    None,
+);
+/// Books and papers (personal effects debris; non-solid).
+pub(super) const BOOKS: StockModel = model(
+    "models/mapobjects/debris/personal1.mdc",
+    [-5.6, -9.2, 0.0],
+    [9.7, 10.0, 6.5],
+    0.0,
+    None,
+);
+
+/// Stock models placed by the capture-site compounds.
+pub(super) const COMPOUND_MODELS: [StockModel; 6] =
+    [CHAIR_SIDE, CHAIR_HIBACK, DESK_LAMP, VASE, BASKET, BOOKS];
+
 /// Collision hull of a stock model, in model space: a box over the measured bounds, trimmed to
 /// the solid body for models whose bounds include thin parts (the PaK 75 trail and barrel, the
 /// radar mast, wire coils).
@@ -225,7 +286,7 @@ fn hull_box(m: &StockModel) -> Option<(Vec3, Vec3)> {
 /// only exist during the build; they are never packaged.
 pub(super) fn collision_sources() -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::new();
-    for m in MODELS {
+    for m in MODELS.into_iter().chain(COMPOUND_MODELS) {
         let (Some((lo, hi)), Some(tag)) = (hull_box(&m), m.collision) else {
             continue;
         };
@@ -253,7 +314,11 @@ mod tests {
         let sources = collision_sources().expect("collision sources");
         assert!(sources.len() >= 8);
         for (path, bytes) in sources {
-            let m = MODELS.iter().find(|m| m.path == path).expect("known model");
+            let m = MODELS
+                .iter()
+                .chain(COMPOUND_MODELS.iter())
+                .find(|m| m.path == path)
+                .expect("known model");
             let hulls = collision_hulls_from_glb(&bytes).expect("parse hull glb");
             assert_eq!(hulls.len(), 1, "{path}");
             let (lo, hi) = (Vec3::from_array(m.bounds.0), Vec3::from_array(m.bounds.1));
@@ -273,6 +338,7 @@ mod tests {
             .into_iter()
             .chain([SKY_SHADER, WATER_SHADER])
             .chain(MODELS.map(|m| m.path))
+            .chain(COMPOUND_MODELS.map(|m| m.path))
         {
             assert!(name.len() < 64 && !name.starts_with('/') && !name.contains(".."));
         }

@@ -17,13 +17,17 @@
 //! - Stock `.md3` / `.mdc` set dressing (sandbags, dragon's teeth, supply stands, wire, PaK 75,
 //!   radar, debris, barrels, spools, lorry wrecks) with compile-time hull collision.
 //! - Stock temperate terrain layers blended by original per-tile RGBA splat maps, textured world
-//!   brushes (`.egwsurf`), the `sd_batterysky` sky and a hill-shaded command map.
+//!   brushes (`.egwsurf`), the stock `fueldumpsky` cloud sky and a hill-shaded command map.
 //!
 //! ETGold clients always mount `pak0.pk3`: stock assets are referenced by VFS path only, never
 //! copied into the pack, and the build never reads them (see `showcase/stock.rs`).
 
+mod compounds;
 mod dressing;
+mod fieldcraft;
+mod objectives;
 mod props;
+mod river;
 mod scatter;
 mod stock;
 mod terrain;
@@ -43,8 +47,8 @@ use glam::{Vec2, Vec3};
 use self::props::PropKind;
 use self::scatter::Scattered;
 use self::terrain::{
-    FLOODPLAIN_Z, GRID_N, HQ_X, Obb, RIVER_BED_Z, RIVER_CLEARANCE, RIVER_END_Y, RIVER_WATER_END_Y,
-    RIVER_WATER_Z, Terrain, river_carve_weight, river_x, site,
+    FLOODPLAIN_Z, GRID_N, HQ_X, Obb, RIVER_BED_Z, RIVER_END_Y, RIVER_WATER_END_Y,
+    RIVER_WATER_Z, Terrain, river_x, site,
 };
 use crate::ModkitError;
 use crate::vehicles::build_all_vehicle_glbs;
@@ -135,7 +139,8 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
     let mut instances = build_instances(t, &scattered);
     // Authored site dressing (rail depot, cargo, palisades, signposts, farm fences) + stock pak0
     // set dressing (sandbag walls, supply stands, wire, debris, wrecks, ...).
-    instances.extend(dressing::stock_dressing(t, &layout.keep_out));
+    instances.extend(dressing::stock_dressing(t, &layout.keep_out, &layout.gameplay));
+    instances.extend(river::bridge_cover_instances(t));
     tracing::info!(
         plots = t.plots.len(),
         scattered = scattered.len(),
@@ -150,6 +155,11 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
     // `.glb`s keyed by their pak0 path (never packaged).
     let mut model_sources: BTreeMap<String, Vec<u8>> = prop_glbs.iter().cloned().collect();
     model_sources.extend(stock::collision_sources()?);
+    // Capture-site compound cover pieces + furnished interiors (generated `cmp_*` models).
+    let compound_glbs = compounds::generated_glbs()?;
+    model_sources.extend(compound_glbs.iter().cloned());
+    instances.extend(compounds::compound_instances(t, &prop_glbs));
+    clear_clutter_around_mg42s(&mut instances, &layout.gameplay);
 
     let layer_names: Vec<String> = textures::LAYERS
         .iter()
@@ -215,13 +225,13 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
         trenchbroom_map: Some(layout.map_source),
         heightfields: tiles,
         instances,
-        // Crisp European afternoon sun under `sd_batterysky`, lifted to match Iron Valley's
-        // concept art daylight.
+        // Afternoon sun matching the sky shader's `q3map_sun 1 .95 .9 200 210 28` (sun in the
+        // south-south-west, 28° up) breaking through the clouds, with a cool sky ambient.
         sun: EgwSunLight {
-            direction: [0.55, -0.48, -0.68],
-            color: [1.0, 0.96, 0.88],
-            intensity: 4.3,
-            ambient: [0.46, 0.49, 0.54],
+            direction: [0.765, 0.441, -0.469],
+            color: [1.0, 0.95, 0.9],
+            intensity: 4.2,
+            ambient: [0.46, 0.5, 0.57],
         },
         command_map: Some(EgwCommandMap {
             image_path: COMMAND_MAP_PATH.to_owned(),
@@ -237,6 +247,31 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
     };
 
     let mut compiled = compile_world(&input)?;
+    // Play-area bounds (`egw_bounds_*` worldspawn keys, mode `both`): a 10 s
+    // return-to-battlefield timer outside the playable rectangle inside the mountain rim, and
+    // hard clip walls 1,024u further out, so nobody walks the rim crest to the world edge.
+    let (play_lo, play_hi) = objectives::play_area();
+    let wall_lim = Vec2::splat(IRON_VALLEY_HALF_EXTENT - 256.0);
+    let mut resolved = crate::bounds::apply_world_bounds(
+        &mut compiled.manifest,
+        &crate::manifest::WorldBoundsConfig {
+            mode: crate::manifest::WorldBoundsMode::ClipWall,
+            inset: 0.0,
+            return_timeout_secs: 10.0,
+            mins_xy: Some((play_lo - 1_024.0).max(-wall_lim).to_array()),
+            maxs_xy: Some((play_hi + 1_024.0).min(wall_lim).to_array()),
+            wall_height_min: None,
+            wall_height_max: None,
+        },
+    )?;
+    resolved.mode = crate::manifest::WorldBoundsMode::Both;
+    resolved.playable_mins_xy = play_lo.to_array();
+    resolved.playable_maxs_xy = play_hi.to_array();
+    compiled.manifest.entity_string =
+        crate::bounds::inject_worldspawn_bounds_keys(&compiled.manifest.entity_string, &resolved);
+    compiled
+        .refresh_manifest_toml()
+        .map_err(|e| format!("re-serialize Iron Valley manifest: {e}"))?;
     compiled.extra_files.push((
         "scripts/iron_valley.arena".to_owned(),
         IRON_VALLEY_ARENA_SCRIPT.as_bytes().to_vec(),
@@ -253,7 +288,13 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
             .extra_files
             .push((bundle.lod1_path, bundle.lod1_bytes));
     }
+    // Pack-shipped custom vehicles (`vehicles/light_car.vehicle.toml` + its `.glb` LODs).
+    compiled
+        .extra_files
+        .extend(crate::vehicles::iron_valley_vehicle_files(pack_dir)?);
     compiled.extra_files.extend(prop_glbs);
+    compiled.extra_files.extend(compound_glbs);
+    compiled.extra_files.extend(river::bridge_objective_glbs(t)?);
     compiled.extra_files.extend(splats);
     compiled
         .extra_files
@@ -263,6 +304,39 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
         textures::build_command_map(t, &scattered),
     ));
     Ok(compiled)
+}
+
+/// Drop loose clutter (crates, drums, barrels, cargo, generated compound pieces) that the
+/// independent dressing passes dropped onto an MG42 emplacement: the gun and its gunner need a
+/// clear tripod footprint, and a muzzle buried in a crate's hull would stop every round.
+fn clear_clutter_around_mg42s(instances: &mut Vec<EgwInstance>, plan: &objectives::GameplayPlan) {
+    const CLEAR_RADIUS: f32 = 64.0;
+    const CLUTTER: [&str; 8] = [
+        "supply_crate",
+        "fuel_drum",
+        "barrel_a",
+        "tarp_cargo_stack",
+        "timber_log_pile",
+        "spool",
+        "haystack",
+        "/cmp_",
+    ];
+    let before = instances.len();
+    instances.retain(|inst| {
+        let path = inst.model_path.as_str();
+        if !CLUTTER.iter().any(|c| path.contains(c)) {
+            return true;
+        }
+        let p = Vec2::new(inst.origin[0], inst.origin[1]);
+        !plan
+            .mg42s
+            .iter()
+            .any(|m| (m.pos - p).length() < CLEAR_RADIUS)
+    });
+    let removed = before - instances.len();
+    if removed > 0 {
+        tracing::debug!(removed, "iron_valley: cleared clutter from MG42 emplacements");
+    }
 }
 
 /// Iron Valley ground cover, authored as `[[world.grass]]` data (not code) in
@@ -344,6 +418,9 @@ struct Layout {
     map_source: String,
     /// Scatter keep-out circles (spawns, vehicle pads, capture points, cover walls).
     keep_out: Vec<(Vec2, f32)>,
+    /// Gameplay entities (spawns, objectives, MG42s, cabinets, vehicle pads) and the cover
+    /// dressing that belongs to them.
+    gameplay: objectives::GameplayPlan,
 }
 
 /// Territory region: `(id, display name, mins_xy, maxs_xy, hq team)`.
@@ -359,85 +436,83 @@ const TERRITORIES: [TerritoryDef; 9] = [
     (
         "axis_hq",
         "Axis Headquarters",
-        [-24_576.0, -6_000.0],
-        [-15_500.0, 6_000.0],
+        [-24_576.0, -5_200.0],
+        [-15_600.0, 5_200.0],
         Some("axis"),
     ),
     (
         "westbrook",
         "Westbrook Village",
-        [-15_500.0, 4_200.0],
-        [-5_200.0, 15_000.0],
+        [-15_600.0, 2_200.0],
+        [-4_400.0, 14_000.0],
         None,
     ),
     (
         "kesselfeld",
         "Kesselfeld Farm",
-        [-15_500.0, -15_000.0],
-        [-5_800.0, -4_200.0],
+        [-15_600.0, -13_000.0],
+        [-5_000.0, -2_200.0],
         None,
     ),
     (
         "radar_hill",
         "Radar Hill",
-        [-3_500.0, 10_500.0],
-        [7_500.0, 22_000.0],
+        [-2_400.0, 12_800.0],
+        [8_600.0, 21_200.0],
         None,
     ),
     (
         "millford",
         "Millford Crossing",
-        [-5_200.0, -4_200.0],
-        [5_200.0, 4_200.0],
+        [-4_400.0, -3_200.0],
+        [4_800.0, 3_200.0],
         None,
     ),
     (
         "rail_depot",
         "Rail Depot",
-        [-7_500.0, -22_000.0],
-        [3_500.0, -10_500.0],
+        [-9_400.0, -21_200.0],
+        [2_800.0, -13_000.0],
         None,
     ),
     (
         "hollow_farm",
         "Hollow Farm",
-        [5_200.0, 4_200.0],
-        [15_500.0, 15_000.0],
+        [4_800.0, 2_200.0],
+        [15_600.0, 12_800.0],
         None,
     ),
     (
         "eastvale",
         "Eastvale Village",
-        [5_200.0, -15_000.0],
-        [15_500.0, -4_200.0],
+        [4_400.0, -14_000.0],
+        [15_600.0, -2_200.0],
         None,
     ),
     (
         "allies_hq",
         "Allied Headquarters",
-        [15_500.0, -6_000.0],
-        [24_576.0, 6_000.0],
+        [15_600.0, -5_200.0],
+        [24_576.0, 5_200.0],
         Some("allies"),
     ),
 ];
 
-const TERRITORY_LINKS: [(&str, &str); 16] = [
+/// Territory lattice: Millford is reached only through the villages and farms, while Radar Hill
+/// and the Rail Depot form optional outer flank chains.
+const TERRITORY_LINKS: [(&str, &str); 12] = [
     ("axis_hq", "westbrook"),
     ("axis_hq", "kesselfeld"),
-    ("axis_hq", "millford"),
     ("westbrook", "radar_hill"),
     ("westbrook", "millford"),
     ("kesselfeld", "rail_depot"),
     ("kesselfeld", "millford"),
-    ("radar_hill", "millford"),
-    ("rail_depot", "millford"),
     ("radar_hill", "hollow_farm"),
     ("rail_depot", "eastvale"),
     ("millford", "hollow_farm"),
     ("millford", "eastvale"),
     ("hollow_farm", "allies_hq"),
     ("eastvale", "allies_hq"),
-    ("millford", "allies_hq"),
 ];
 
 /// Contested capture site: `(territory, site, road, point name, capture radius)`.
@@ -559,18 +634,6 @@ fn push_entity(out: &mut String, props: &[(&str, String)]) {
 
 fn origin_str(p: Vec3) -> String {
     format!("{} {} {}", p.x.round(), p.y.round(), p.z.round())
-}
-
-fn push_spawn(out: &mut String, classname: &str, p: Vec2, z_off: f32, angle: f32) {
-    let z = iron_valley_terrain().height.sample(p.x, p.y) + z_off;
-    push_entity(
-        out,
-        &[
-            ("classname", classname.to_owned()),
-            ("origin", origin_str(p.extend(z))),
-            ("angle", format!("{}", angle.round())),
-        ],
-    );
 }
 
 /// Emit a single convex trapezoidal `CONTENTS_WATER` river segment spanning `y0..y1`, with
@@ -785,205 +848,19 @@ fn territory_bounds(region_id: &str) -> ([f32; 2], [f32; 2]) {
         .unwrap_or(([-IRON_VALLEY_HALF_EXTENT; 2], [IRON_VALLEY_HALF_EXTENT; 2]))
 }
 
-/// Place tactical off-road forward spawn clusters (`info_player_deathmatch`) around a contested
-/// capture site, strictly inside the owning territory AABB, clear of roads, buildings, obstacles,
-/// and the river, and facing toward the objective.
-fn place_sector_spawns(
-    t: &Terrain,
-    out: &mut String,
-    keep_out: &mut Vec<(Vec2, f32)>,
-    region_id: &str,
-    site_id: &str,
-    road_name: &str,
-) {
-    let c = site(site_id).center;
-    let (lo, hi) = territory_bounds(region_id);
-    let in_region = |p: Vec2| {
-        p.x > lo[0] + 120.0 && p.x < hi[0] - 120.0 && p.y > lo[1] + 120.0 && p.y < hi[1] - 120.0
-    };
-    let valid_spot = |p: Vec2, placed: &[Vec2], min_road_clear: f32| -> bool {
-        if !in_region(p) {
-            return false;
-        }
-        if t.road_clear.sample(p.x, p.y) < min_road_clear {
-            return false;
-        }
-        if river_carve_weight(p.x, p.y) > 0.01 || (p.x - river_x(p.y)).abs() < RIVER_CLEARANCE {
-            return false;
-        }
-        if t.height.sample(p.x, p.y) < RIVER_WATER_Z + 40.0 || t.height.normal(p.x, p.y).z < 0.88 {
-            return false;
-        }
-        if t.plots.iter().any(|pl| pl.obb().contains(p, 56.0))
-            || t.obstacles.iter().any(|o| o.contains(p, 56.0))
-        {
-            return false;
-        }
-        !placed.iter().any(|q| (*q - p).length() < 96.0)
-    };
-
-    let mut candidates: Vec<(Vec2, f32)> = Vec::new();
-    match site_id {
-        // Radar Hill: covered rear compound positions behind the two bunkers and rim sandbags.
-        "radar_hill" => {
-            for &(dx, dy) in &[
-                (-380.0f32, 340.0),
-                (-240.0, 380.0),
-                (-100.0, 480.0),
-                (120.0, 480.0),
-                (260.0, 380.0),
-                (400.0, 340.0),
-                (-540.0, 60.0),
-                (-540.0, -80.0),
-                (540.0, 60.0),
-                (540.0, -80.0),
-                (-300.0, -520.0),
-                (300.0, -520.0),
-                (-480.0, 440.0),
-                (480.0, 440.0),
-                (-340.0, 560.0),
-                (340.0, 560.0),
-                (-160.0, -500.0),
-                (160.0, -500.0),
-                (-560.0, 360.0),
-                (560.0, 360.0),
-            ] {
-                let p = c + Vec2::new(dx, dy);
-                let face = (c - p).try_normalize().unwrap_or(Vec2::NEG_Y);
-                candidates.push((p, face.y.atan2(face.x).to_degrees()));
-            }
-        }
-        // Rail Depot: covered yard aprons in front of warehouses and behind the western perimeter.
-        "rail_depot" => {
-            for &(dx, dy) in &[
-                (-480.0f32, -520.0),
-                (-480.0, -380.0),
-                (-480.0, -240.0),
-                (-480.0, 260.0),
-                (-480.0, 400.0),
-                (-480.0, 540.0),
-                (-140.0, 460.0),
-                (40.0, 460.0),
-                (200.0, 460.0),
-                (-160.0, -680.0),
-                (20.0, -680.0),
-                (-340.0, -680.0),
-                (-920.0, 240.0),
-                (-920.0, -220.0),
-                (-300.0, -820.0),
-                (-120.0, -820.0),
-                (60.0, -820.0),
-                (-1_180.0, 360.0),
-                (-1_180.0, -360.0),
-                (-660.0, 880.0),
-            ] {
-                let p = c + Vec2::new(dx, dy);
-                let face = (c - p).try_normalize().unwrap_or(Vec2::X);
-                candidates.push((p, face.y.atan2(face.x).to_degrees()));
-            }
-        }
-        // Villages, farms & Millford crossing: flanking off-road courtyards, alleys and backyards
-        // on both sides of the road so players spawn in cover instead of in front of oncoming tanks.
-        _ => {
-            let road = t.road(road_name);
-            let k0 = road.closest(c);
-            let tangent = road.tangent(k0);
-            let across = tangent.perp();
-            let base = road.points[k0];
-            for dist in [
-                road.half_width + 140.0,
-                road.half_width + 260.0,
-                road.half_width + 420.0,
-                road.half_width + 580.0,
-                road.half_width + 740.0,
-            ] {
-                for side in [-1.0f32, 1.0] {
-                    for along in [
-                        -420.0f32, 420.0, -580.0, 580.0, -740.0, 740.0, -240.0, 240.0, -920.0,
-                        920.0, -1_100.0, 1_100.0,
-                    ] {
-                        let p = base + tangent * along + across * (side * dist);
-                        let to_obj = (c - p).try_normalize().unwrap_or(tangent);
-                        candidates.push((p, to_obj.y.atan2(to_obj.x).to_degrees()));
-                    }
-                }
-            }
-        }
-    }
-
-    let mut placed: Vec<Vec2> = Vec::new();
-    const TARGET_PER_SITE: usize = 12;
-    for &(p, angle) in &candidates {
-        if placed.len() >= TARGET_PER_SITE {
-            break;
-        }
-        if valid_spot(p, &placed, 72.0) {
-            push_spawn(out, "info_player_deathmatch", p, 32.0, angle);
-            keep_out.push((p, 84.0));
-            placed.push(p);
-        }
-    }
-    // Relax road-verge margin slightly if tight village geometry left fewer than 8 spawns.
-    if placed.len() < 8 {
-        for &(p, angle) in &candidates {
-            if placed.len() >= 8 {
-                break;
-            }
-            if valid_spot(p, &placed, 16.0) {
-                push_spawn(out, "info_player_deathmatch", p, 32.0, angle);
-                keep_out.push((p, 84.0));
-                placed.push(p);
-            }
-        }
-    }
-}
-
 fn build_map_source(t: &Terrain, layout: &mut Layout) {
     let out = &mut layout.map_source;
     out.push_str("// Original ETGold Iron Valley 128p showcase geometry (#56, #85)\n{\n");
-    out.push_str(
-        "\"classname\" \"worldspawn\"\n\"message\" \"Iron Valley\"\n\"egw_no_fog\" \"1\"\n",
-    );
+    // No `egw_no_fog`: the client's aerial haze turns distant ridges blue-grey so the valley's
+    // scale reads (`egw_bounds_*` keys are added after compilation, see `apply_world_bounds`).
+    out.push_str("\"classname\" \"worldspawn\"\n\"message\" \"Iron Valley\"\n");
     // Stock sky shader drawn by the client's Q3 sky renderer (#138).
     let _ = writeln!(out, "\"sky\" \"{}\"", stock::SKY_SHADER);
 
-    // Bridges: deck, parapets and a centre pier over the river bed.
-    for b in &t.bridges {
-        let dir = (b.b - b.a).normalize_or_zero();
-        let yaw = dir.y.atan2(dir.x);
-        let len = (b.b - b.a).length();
-        let mid = (b.a + b.b) * 0.5;
-        let across = dir.perp();
-        push_obb_brush(
-            out,
-            mid.extend(b.deck_top - 20.0),
-            Vec3::new(len * 0.5, b.half_width, 20.0),
-            yaw,
-            BRIDGE_DECK,
-        );
-        for side in [-1.0f32, 1.0] {
-            push_obb_brush(
-                out,
-                (mid + across * side * (b.half_width + 12.0)).extend(b.deck_top + 4.0),
-                Vec3::new(len * 0.5, 12.0, 44.0),
-                yaw,
-                BRIDGE_STONE,
-            );
-        }
-        let pier_top = b.deck_top - 40.0;
-        let pier_bottom = b.bed_z - 48.0;
-        if pier_top > pier_bottom + 16.0 {
-            let along = (b.pier - b.a).dot(dir);
-            let c = b.a + dir * along;
-            push_obb_brush(
-                out,
-                c.extend((pier_top + pier_bottom) * 0.5),
-                Vec3::new(40.0, b.half_width - 32.0, (pier_top - pier_bottom) * 0.5),
-                yaw,
-                BRIDGE_STONE,
-            );
-        }
-    }
+    // Road bridges (the Millford span's middle is the `egw_objective`), towpath ledges, and
+    // footbridges / weir / wrecked rail bridge at the river crossings (M4, `river.rs`).
+    river::push_road_bridges(t, out);
+    river::push_river_structures(t, out);
     // HQ vehicle revetments and Rail Depot loading platform + access ramps (twin rail tracks are
     // placed as modular `rail_track.glb` instances by `dressing::stock_dressing`).
     for obb in terrain::hq_revetments() {
@@ -1005,34 +882,14 @@ fn build_map_source(t: &Terrain, layout: &mut Layout) {
     push_river_water_brushes(out);
     push_river_end_barriers(out);
 
-    // Waist-high cover walls flanking each contested square.
-    for (_, site_id, road_name, _, _) in CAPTURE_SITES {
-        let s = site(site_id);
-        let road = t.road(road_name);
-        let k0 = road.closest(s.center);
-        let tangent = road.tangent(k0);
-        let yaw = tangent.y.atan2(tangent.x);
-        for (along, side) in [
-            (-420.0f32, 1.0f32),
-            (380.0, -1.0),
-            (520.0, 1.0),
-            (-560.0, -1.0),
-        ] {
-            let p = road.points[k0]
-                + tangent * along
-                + tangent.perp() * side * (road.half_width + 150.0);
-            let obb = Obb::new(p, Vec2::new(128.0, 14.0), yaw);
-            let blocked = t.plots.iter().any(|pl| pl.obb().overlaps(&obb, 48.0))
-                || t.obstacles.iter().any(|o| o.overlaps(&obb, 48.0))
-                || t.road_clear.sample(p.x, p.y) < 60.0
-                || river_carve_weight(p.x, p.y) > 0.01;
-            if !blocked {
-                push_ground_wall(t, out, &obb, 56.0, FIELD_WALL);
-                layout.keep_out.push((p, 160.0));
-            }
-        }
-    }
+    // Capture-site compounds: churchyard / estate / yard walls, garden walls and gate pillars
+    // (M2, `showcase/compounds.rs`).
+    compounds::emit_brushes(t, out, &mut layout.keep_out);
+    // Fieldcraft: dry-stone field walls breaking the valley into rooms (M4).
+    fieldcraft::push_field_walls(t, out);
     out.push_str("}\n");
+    river::push_bridge_objective(t, out);
+    river::push_assault_bridges(t, out);
 
     // Territories, links and capture points.
     for (id, name, lo, hi, hq) in TERRITORIES {
@@ -1046,76 +903,46 @@ fn build_map_source(t: &Terrain, layout: &mut Layout) {
         if let Some(team) = hq {
             props.push(("is_hq_team", team.to_owned()));
         }
+        // Small-population layout: the outer flank sectors only join big matches.
+        if objectives::is_flank_region(id) {
+            props.push(("min_players", objectives::FLANK_MIN_PLAYERS.to_owned()));
+        }
         push_entity(out, &props);
     }
     for (a, b) in TERRITORY_LINKS {
-        push_entity(
-            out,
-            &[
-                ("classname", "territory_link".to_owned()),
-                ("from_region", a.to_owned()),
-                ("to_region", b.to_owned()),
-            ],
-        );
+        let mut props = vec![
+            ("classname", "territory_link".to_owned()),
+            ("from_region", a.to_owned()),
+            ("to_region", b.to_owned()),
+        ];
+        if objectives::is_flank_region(a) || objectives::is_flank_region(b) {
+            props.push(("min_players", objectives::FLANK_MIN_PLAYERS.to_owned()));
+        }
+        push_entity(out, &props);
     }
-    for (region, site_id, road_name, point, radius) in CAPTURE_SITES {
-        let c = site(site_id).center;
+    for (region, site_id, _, point, radius) in CAPTURE_SITES {
+        // Capture zones sit in their compound's inner ring (churchyard, courtyard, yard).
+        let c = compounds::capture_point(t, site_id);
         let z = t.height.sample(c.x, c.y);
-        push_entity(
-            out,
-            &[
-                ("classname", "territory_capture_point".to_owned()),
-                ("region_id", region.to_owned()),
-                ("point_name", point.to_owned()),
-                ("origin", origin_str(c.extend(z))),
-                ("radius", format!("{}", radius.round())),
-            ],
-        );
+        let mut props = vec![
+            ("classname", "territory_capture_point".to_owned()),
+            ("region_id", region.to_owned()),
+            ("point_name", point.to_owned()),
+            ("origin", origin_str(c.extend(z))),
+            ("radius", format!("{}", radius.round())),
+        ];
+        if objectives::is_flank_region(region) {
+            props.push(("min_players", objectives::FLANK_MIN_PLAYERS.to_owned()));
+        }
+        push_entity(out, &props);
         layout.keep_out.push((c, radius + 80.0));
-        // Tactical covered forward spawn clusters flanking the capture zone (off the main road).
-        place_sector_spawns(t, out, &mut layout.keep_out, region, site_id, road_name);
     }
 
-    // HQ spawns (8 x 8 per team) and vehicle pads (3 tanks + 3 trucks per team).
-    for (team, class, sign) in [
-        ("axis", "team_CTF_redspawn", -1.0f32),
-        ("allies", "team_CTF_bluespawn", 1.0),
-    ] {
-        let cx = sign * HQ_X;
-        let face = -sign;
-        let angle = if face > 0.0 { 0.0 } else { 180.0 };
-        for row in 0..8 {
-            for col in 0..8 {
-                let p = Vec2::new(
-                    cx + face * (-1_240.0 + col as f32 * 120.0),
-                    -420.0 + row as f32 * 120.0,
-                );
-                push_spawn(out, class, p, 32.0, angle);
-                layout.keep_out.push((p, 80.0));
-            }
-        }
-        for (vtype, ys) in [
-            ("tank", [-1_350.0f32, -1_750.0, -2_150.0]),
-            ("transport_truck", [1_350.0, 1_750.0, 2_150.0]),
-        ] {
-            for y in ys {
-                let p = Vec2::new(cx + face * 300.0, y);
-                let z = t.height.sample(p.x, p.y) + 8.0;
-                push_entity(
-                    out,
-                    &[
-                        ("classname", "vehicle_spawn".to_owned()),
-                        ("vehicle_type", vtype.to_owned()),
-                        ("team", team.to_owned()),
-                        ("respawn_time", "30".to_owned()),
-                        ("origin", origin_str(p.extend(z))),
-                        ("angle", format!("{angle}")),
-                    ],
-                );
-                layout.keep_out.push((p, 300.0));
-            }
-        }
-    }
+    // Gameplay entities: HQ and forward spawn groups, objectives, MG42s, cabinets, vehicle pads
+    // (see `showcase/objectives.rs`).
+    layout.gameplay = objectives::plan(t, &layout.keep_out);
+    objectives::emit_entities(t, &layout.gameplay, out);
+    layout.keep_out.extend(layout.gameplay.keep_out.iter().copied());
 
     // Intermission camera overlooking Millford Crossing, the river water, church and bridge.
     let cam = Vec2::new(river_x(-2_200.0) - 2_000.0, -2_200.0);
@@ -1234,7 +1061,7 @@ fn build_speaker_script(t: &Terrain, scattered: &[Scattered]) -> String {
 
     // 3. Flapping canvas flags at every contested capture flagpole.
     for (_, site_id, _, _, _) in CAPTURE_SITES {
-        let c = site(site_id).center;
+        let c = compounds::capture_point(t, site_id);
         let z = t.height.sample(c.x, c.y) + 120.0;
         push_loop(
             &mut out,
@@ -1465,7 +1292,12 @@ fn build_speaker_script(t: &Terrain, scattered: &[Scattered]) -> String {
 
 fn build_instances(t: &Terrain, scattered: &[Scattered]) -> Vec<EgwInstance> {
     let mut out = Vec::with_capacity(t.plots.len() + scattered.len());
-    for plot in t.plots.iter().filter(|p| p.kind.stock_model().is_none()) {
+    // The Radar Hill dish is drawn by its `egw_objective` (intact / destroyed models).
+    for plot in t
+        .plots
+        .iter()
+        .filter(|p| p.kind.stock_model().is_none() && p.kind != PropKind::RadarDishLarge)
+    {
         let occluder = plot.kind.is_building();
         out.push(EgwInstance {
             model_path: plot.kind.path(),
@@ -1498,7 +1330,9 @@ fn build_instances(t: &Terrain, scattered: &[Scattered]) -> Vec<EgwInstance> {
             angles_deg: s.angles,
             scale: s.scale,
             hlod_cluster: None,
-            gameplay_occluder: rock && s.scale >= 1.35,
+            // Hedgerows are opaque sight blockers (M4 fieldcraft).
+            gameplay_occluder: (rock && s.scale >= 1.35)
+                || matches!(s.kind, PropKind::Hedgerow | PropKind::HedgerowGap),
             portal_area: -1,
             lod_models: lods(s.kind, near_lod_dist),
         });
@@ -1590,7 +1424,7 @@ mod tests {
 
         // 9 linked territories (2 HQs + 7 contested sectors).
         assert_eq!(compiled.manifest.territories.len(), 9);
-        assert_eq!(compiled.manifest.territory_links.len(), 16);
+        assert_eq!(compiled.manifest.territory_links.len(), 12);
         let territory_ids: HashSet<&str> = compiled
             .manifest
             .territories
@@ -1609,9 +1443,13 @@ mod tests {
         assert!(count("\"team_CTF_bluespawn\"") >= 64);
         assert!(count("\"info_player_deathmatch\"") >= 32);
         assert_eq!(count("\"territory_capture_point\""), 8);
-        assert_eq!(count("\"vehicle_spawn\""), 12);
-        assert_eq!(count("\"tank\""), 6);
+        // HQs: 3 tanks + 3 trucks + 3 light cars each; the depot's fuel-gated tank + light car;
+        // a region-owned light car in every other sector (one per Millford bank).
+        assert_eq!(count("\"tank\""), 7);
         assert_eq!(count("\"transport_truck\""), 6);
+        assert!(count("\"light_car\"") >= 6 + 7);
+        assert!(count("\"egw_objective\"") >= 8);
+        assert!(count("\"misc_mg42\"") >= 4 && count("\"misc_mg42\"") <= 48);
 
         // Bridge / cover brushes plus compiled col_* prop collision.
         assert!(compiled.manifest.collision_brushes.len() > 3_000);
@@ -1667,14 +1505,16 @@ mod tests {
                 .unwrap_or_else(|e| panic!("invalid bundled GLB {path}: {e}"));
             assert!(!scene.primitives.is_empty());
         }
-        // Every authored Iron Valley prop must be placed at least once on the map.
+        // Every authored Iron Valley prop must be placed at least once on the map (objective
+        // models are drawn through their `egw_objective` entity instead).
         for kind in PropKind::ALL
             .into_iter()
             .filter(|k| k.stock_model().is_none())
         {
             let expected = kind.path();
             assert!(
-                instances.iter().any(|i| i.model_path == expected),
+                instances.iter().any(|i| i.model_path == expected)
+                    || compiled.manifest.entity_string.contains(&expected),
                 "authored prop not placed: {expected}"
             );
         }
@@ -1763,7 +1603,7 @@ mod tests {
         let egw_text = std::str::from_utf8(&entries["maps/iron_valley.egw"]).expect("utf8 egw");
         let parsed = EgwManifest::parse(egw_text).expect("valid egw inside pk3");
         assert_eq!(parsed.territories.len(), 9);
-        assert_eq!(parsed.territory_links.len(), 16);
+        assert_eq!(parsed.territory_links.len(), 12);
         assert_eq!(parsed.tiles.len(), 16);
 
         let _ = fs::remove_dir_all(&out_dir);

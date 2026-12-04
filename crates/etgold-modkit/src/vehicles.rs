@@ -699,6 +699,171 @@ pub fn build_truck_glb(lod1: bool) -> Result<Vec<u8>, String> {
     b.finish(vec![hull_node])
 }
 
+/// Iron Valley's pack-shipped light car definition (`maps/iron_valley/vehicles/`).
+pub const LIGHT_CAR_VEHICLE_TOML: &str =
+    include_str!("../../../maps/iron_valley/vehicles/light_car.vehicle.toml");
+
+/// Parse and validate a light car definition (`light_car.vehicle.toml`) for model generation.
+fn light_car_definition(toml_text: &str) -> Result<VehicleDefinition, String> {
+    VehicleDefinition::parse_toml(toml_text).map_err(|e| format!("light_car.vehicle.toml: {e}"))
+}
+
+/// Generate original LOD0 and LOD1 `.glb` models for the `light_car` definition `def`
+/// (paths from `def.render`, seat tags from `def.seats`).
+pub fn build_light_car_glbs(def: &VehicleDefinition) -> Result<VehicleGlbBundle, String> {
+    let lod1_path = def
+        .render
+        .model_lod1
+        .clone()
+        .unwrap_or_else(|| "models/vehicles/light_car_lod1.glb".to_owned());
+    Ok(VehicleGlbBundle {
+        vehicle_type: VehicleType::TransportTruck,
+        lod0_path: def.render.model_lod0.clone(),
+        lod0_bytes: build_light_car_glb(def, false)?,
+        lod1_path,
+        lod1_bytes: build_light_car_glb(def, true)?,
+    })
+}
+
+/// Build an original open-top light field car `.glb` (`lod1 == true` emits a simplified mesh).
+///
+/// Wheel meshes sit directly on the `wheel_fl/fr/rl/rr` nodes (the client classifies parts by
+/// their own node name) and the hull material ends in `_body` so destroyed cars darken.
+pub fn build_light_car_glb(def: &VehicleDefinition, lod1: bool) -> Result<Vec<u8>, String> {
+    let mut b = GlbBuilder::new();
+
+    let mat_body = b.add_material("light_car_body", [0.36, 0.38, 0.27, 1.0], 0.25, 0.72);
+    let mat_trim = b.add_material("light_car_trim", [0.16, 0.15, 0.13, 1.0], 0.10, 0.85);
+    let mat_tire = b.add_material("light_car_tire", [0.11, 0.11, 0.12, 1.0], 0.05, 0.93);
+
+    // 1. Body: open tub, engine bonnet, windscreen frame, fenders and bumpers.
+    let mut hull_geo = GeoAccum::default();
+    // Floor pan + lower tub sides.
+    hull_geo.push_box(Vec3::new(-74.0, -32.0, 16.0), Vec3::new(36.0, 32.0, 22.0));
+    hull_geo.push_box(Vec3::new(-74.0, 28.0, 22.0), Vec3::new(36.0, 32.0, 40.0));
+    hull_geo.push_box(Vec3::new(-74.0, -32.0, 22.0), Vec3::new(36.0, -28.0, 40.0));
+    hull_geo.push_box(Vec3::new(-78.0, -32.0, 16.0), Vec3::new(-74.0, 32.0, 40.0));
+    // Bonnet / engine block.
+    hull_geo.push_box(Vec3::new(36.0, -28.0, 16.0), Vec3::new(76.0, 28.0, 44.0));
+    if !lod1 {
+        // Sloped bonnet top and radiator grille.
+        hull_geo.push_box(Vec3::new(40.0, -24.0, 44.0), Vec3::new(72.0, 24.0, 47.0));
+        hull_geo.push_box(Vec3::new(76.0, -22.0, 20.0), Vec3::new(78.0, 22.0, 42.0));
+        // Four fenders over the wheels.
+        for (x0, x1) in [(36.0, 68.0), (-66.0, -34.0)] {
+            hull_geo.push_box(Vec3::new(x0, 28.0, 30.0), Vec3::new(x1, 36.0, 34.0));
+            hull_geo.push_box(Vec3::new(x0, -36.0, 30.0), Vec3::new(x1, -28.0, 34.0));
+        }
+        // Running boards between the wheel arches.
+        hull_geo.push_box(Vec3::new(-34.0, 32.0, 16.0), Vec3::new(36.0, 36.0, 19.0));
+        hull_geo.push_box(Vec3::new(-34.0, -36.0, 16.0), Vec3::new(36.0, -32.0, 19.0));
+    }
+    let hull_mesh = b.add_mesh("light_car_hull_mesh", &hull_geo, mat_body)?;
+
+    // 2. Trim: windscreen frame, seats, bumpers, spare wheel.
+    let mut trim_geo = GeoAccum::default();
+    // Fold-down windscreen frame (two posts + top rail).
+    trim_geo.push_box(Vec3::new(32.0, 28.0, 40.0), Vec3::new(35.0, 31.0, 60.0));
+    trim_geo.push_box(Vec3::new(32.0, -31.0, 40.0), Vec3::new(35.0, -28.0, 60.0));
+    trim_geo.push_box(Vec3::new(32.0, -31.0, 57.0), Vec3::new(35.0, 31.0, 60.0));
+    // Bench seat bases.
+    trim_geo.push_box(Vec3::new(-6.0, -28.0, 22.0), Vec3::new(16.0, 28.0, 28.0));
+    trim_geo.push_box(Vec3::new(-50.0, -28.0, 22.0), Vec3::new(-24.0, 28.0, 30.0));
+    if !lod1 {
+        // Seat backs.
+        trim_geo.push_box(Vec3::new(-8.0, -28.0, 28.0), Vec3::new(-4.0, 28.0, 44.0));
+        trim_geo.push_box(Vec3::new(-52.0, -28.0, 30.0), Vec3::new(-48.0, 28.0, 46.0));
+        // Steering column + wheel rim on the driver's side.
+        trim_geo.push_box(Vec3::new(18.0, 13.0, 30.0), Vec3::new(28.0, 17.0, 40.0));
+        trim_geo.push_box(Vec3::new(16.0, 7.0, 40.0), Vec3::new(19.0, 23.0, 43.0));
+        // Bumpers.
+        trim_geo.push_box(Vec3::new(76.0, -34.0, 14.0), Vec3::new(80.0, 34.0, 20.0));
+        trim_geo.push_box(Vec3::new(-80.0, -34.0, 14.0), Vec3::new(-76.0, 34.0, 20.0));
+        // Rear-mounted spare wheel.
+        trim_geo.push_box(Vec3::new(-84.0, -13.0, 22.0), Vec3::new(-78.0, 13.0, 46.0));
+    }
+    let trim_mesh = b.add_mesh("light_car_trim_mesh", &trim_geo, mat_trim)?;
+
+    // 3. Wheels (shared mesh on four named wheel nodes).
+    let r = def.handling.wheel_radius;
+    let mut wheel_geo = GeoAccum::default();
+    if lod1 {
+        wheel_geo.push_box(Vec3::new(-r, -5.0, -r), Vec3::new(r, 5.0, r));
+    } else {
+        wheel_geo.push_box(Vec3::new(-r, -5.5, -r * 0.72), Vec3::new(r, 5.5, r * 0.72));
+        wheel_geo.push_box(Vec3::new(-r * 0.72, -5.5, -r), Vec3::new(r * 0.72, 5.5, r));
+    }
+    let wheel_mesh = b.add_mesh("light_car_wheel_mesh", &wheel_geo, mat_tire)?;
+
+    let mut hull_children = Vec::new();
+    let wheel_names = ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"];
+    let wheel_pos = [(51.0, 30.0), (51.0, -30.0), (-50.0, 30.0), (-50.0, -30.0)];
+    for (name, (x, y)) in wheel_names.into_iter().zip(wheel_pos) {
+        hull_children.push(b.add_node(name, Some(wheel_mesh), Vec3::new(x, y, r), Vec::new()));
+    }
+    hull_children.push(b.add_node("trim", Some(trim_mesh), Vec3::ZERO, Vec::new()));
+    for seat in &def.seats {
+        let tag = b.add_node(
+            &seat.attach_tag,
+            None,
+            Vec3::from_array(seat.local_offset),
+            Vec::new(),
+        );
+        hull_children.push(tag);
+    }
+    let hull_node = b.add_node("hull", Some(hull_mesh), Vec3::ZERO, hull_children);
+    b.finish(vec![hull_node])
+}
+
+/// Iron Valley's pack-shipped custom vehicles: `(vfs_path, bytes)` for every
+/// `vehicles/*.vehicle.toml` definition plus its generated LOD0/LOD1 `.glb` models.
+///
+/// Prefers `<pack_dir>/vehicles/light_car.vehicle.toml` over the embedded copy so the map
+/// directory stays the source of truth.
+pub fn iron_valley_vehicle_files(
+    pack_dir: Option<&Path>,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let override_path = pack_dir
+        .map(|dir| dir.join(VEHICLE_DEFS_DIR).join("light_car.vehicle.toml"))
+        .filter(|p| p.is_file());
+    let text = match &override_path {
+        Some(path) => {
+            fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?
+        }
+        None => LIGHT_CAR_VEHICLE_TOML.to_owned(),
+    };
+    if text.len() > MAX_VEHICLE_DEF_BYTES {
+        return Err(format!(
+            "light_car.vehicle.toml is {} bytes, over the {MAX_VEHICLE_DEF_BYTES}-byte limit",
+            text.len()
+        ));
+    }
+    let def = light_car_definition(&text)?;
+    if def.name != "light_car" {
+        return Err(format!(
+            "light_car.vehicle.toml declares name '{}', expected 'light_car'",
+            def.name
+        ));
+    }
+    validate_vehicle_collision_and_probes(&def, Path::new("light_car.vehicle.toml"))
+        .map_err(|e| e.to_string())?;
+    let bundle = build_light_car_glbs(&def)?;
+    for (path, bytes) in [
+        (&bundle.lod0_path, &bundle.lod0_bytes),
+        (&bundle.lod1_path, &bundle.lod1_bytes),
+    ] {
+        validate_packaged_vehicle_glb(path, bytes, &def).map_err(|e| e.to_string())?;
+    }
+    Ok(vec![
+        (
+            format!("{VEHICLE_DEFS_DIR}/light_car{VEHICLE_DEF_SUFFIX}"),
+            text.into_bytes(),
+        ),
+        (bundle.lod0_path, bundle.lod0_bytes),
+        (bundle.lod1_path, bundle.lod1_bytes),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

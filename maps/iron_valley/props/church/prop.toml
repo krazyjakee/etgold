@@ -10,7 +10,7 @@ has_lod1 = true
 # X: -496..+336 (+overhangs/buttresses ~840u), Y: -208..+208 (416u), Z: -24..+940..+964u (spire + finial)
 dimensions_et = [840.0, 416.0, 964.0]
 forward_axis = "-Y"
-description = "WWII Central European stone village church with enterable nave, stepped stone buttresses, tall recessed lancet windows, -Y entry door, west square stone bell tower with string-courses, west portal/clock-face detail, louvered belfry, and 4-sided pyramidal slate spire with iron finial cross."
+description = "WWII Central European stone village church with enterable light grey ashlar nave (darker dressed-stone quoins/buttresses), west organ gallery (deck Z=136u) reached by a 9-step stair along the west wall, two pew blocks around a 120u centre aisle, raised chancel step with stone altar and altar rails, stepped stone buttresses, tall recessed lancet windows, -Y entry door, west square stone bell tower with string-courses, west portal/clock-face detail, louvered belfry, and 4-sided pyramidal slate spire with iron finial cross."
 
 [reference]
 backend = "image-generator"
@@ -19,16 +19,16 @@ file = "reference.png"
 [[material]]
 slot = "wall_stone"
 source = "vfs"
-vfs_path = "textures/town_wall/church_c01dm"
-fallback_srgb = [0.1654, 0.1621, 0.148]
+vfs_path = "textures/castle_wall/castle_c17"
+fallback_srgb = [0.3147, 0.3199, 0.3047]
 roughness = 0.92
 metallic = 0.0
 
 [[material]]
 slot = "trim_stone"
 source = "vfs"
-vfs_path = "textures/castle_wall/castle_c17"
-fallback_srgb = [0.3113, 0.3117, 0.2991]
+vfs_path = "textures/cathedrale_wall/cathedrale_c09"
+fallback_srgb = [0.2128, 0.2191, 0.2125]
 roughness = 0.90
 metallic = 0.0
 

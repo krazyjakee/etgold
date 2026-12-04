@@ -104,6 +104,25 @@ SPIRE_KNEE_HALF = 72.0
 SPIRE_TOP_Z = 940.0
 FINIAL_TOP_Z = 968.0
 
+# Fightable interior: west organ gallery (reached by a stair along the west wall), pew blocks
+# either side of a 120u centre aisle, and a raised chancel step with a solid stone altar.
+GALLERY_TOP_Z = 136.0      # Gallery walking surface (window openings 70..230 span it)
+GALLERY_T = 8.0
+GALLERY_X0, GALLERY_X1 = NAVE_IX0, -160.0
+GSTAIR_X0, GSTAIR_X1 = NAVE_IX0, -240.0   # 56u wide flight against the west wall
+GSTAIR_Y0 = NAVE_IY0 + 8.0                # bottom tread edge (-160); rises toward +Y
+GSTAIR_STEPS = 9
+GSTAIR_RUN = 24.0
+GSTAIR_Y1 = GSTAIR_Y0 + GSTAIR_STEPS * GSTAIR_RUN   # +56
+GSTAIR_RISE = (GALLERY_TOP_Z - FLOOR_Z) / GSTAIR_STEPS  # 14.67u
+PEW_XS = (-120.0, -64.0, -8.0, 48.0, 104.0)  # 56u row pitch -> 36u kneeling gaps
+PEW_Y_SPANS = ((-132.0, -60.0), (60.0, 132.0))
+PEW_COVER_Z = FLOOR_Z + 40.0
+CHANCEL_X0 = 216.0
+CHANCEL_HALF_Y = 104.0
+CHANCEL_Z = FLOOR_Z + 16.0
+ALTAR = (256.0, 284.0, -48.0, 48.0, CHANCEL_Z, CHANCEL_Z + 44.0)
+
 
 def parse_args() -> argparse.Namespace:
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
@@ -429,16 +448,18 @@ class MaterialMeshAccumulator:
 
 def build_materials(preview_manifest: dict[str, dict]) -> dict[str, bpy.types.Material]:
     return {
+        # Light grey ashlar nave/tower walls (concept art 01 / 09)
         "wall": prop_lib.make_vfs_material(
-            "textures/town_wall/church_c01dm",
-            fallback_srgb=(0.1654, 0.1621, 0.148),
+            "textures/castle_wall/castle_c17",
+            fallback_srgb=(0.3147, 0.3199, 0.3047),
             roughness=0.92,
             metallic=0.0,
             preview_manifest=preview_manifest,
         ),
+        # Darker dressed block stone for quoins, buttresses, plinth and window surrounds
         "trim": prop_lib.make_vfs_material(
-            "textures/castle_wall/castle_c17",
-            fallback_srgb=(0.3113, 0.3117, 0.2991),
+            "textures/cathedrale_wall/cathedrale_c09",
+            fallback_srgb=(0.2128, 0.2191, 0.2125),
             roughness=0.90,
             metallic=0.0,
             preview_manifest=preview_manifest,
@@ -797,11 +818,7 @@ def add_nave_interior_trusses(
     for sy in (-1.0, 1.0):
         wood.add_box(NAVE_IX0 + 0.5, NAVE_IX1 - 0.5, sy * 92.0 - 5.0, sy * 92.0 + 5.0, 404.0, 414.0, units_per_tile=96.0)
 
-    # Decorative blind oak vestry door set into interior west nave wall (x = -296, framed cleanly)
-    trim.add_box(NAVE_IX0, NAVE_IX0 + 4.0, -40.0, -32.0, FLOOR_Z, 112.0, units_per_tile=96.0)
-    trim.add_box(NAVE_IX0, NAVE_IX0 + 4.0, 32.0, 40.0, FLOOR_Z, 112.0, units_per_tile=96.0)
-    trim.add_box(NAVE_IX0, NAVE_IX0 + 4.0, -40.0, 40.0, 112.0, 120.0, units_per_tile=96.0)
-    wood.add_box(NAVE_IX0, NAVE_IX0 + 2.5, -32.0, 32.0, FLOOR_Z, 112.0, units_per_tile=64.0)
+    # (The west wall now carries the gallery stair instead of a blind vestry door.)
 
 
 def add_nave_roof(
@@ -1243,6 +1260,99 @@ def add_nave_lod0(accs: dict[str, MaterialMeshAccumulator]) -> None:
 
     add_nave_interior_trusses(wood, trim)
     add_nave_roof(accs["roof"], wall, trim, wood, dark, lod1=False)
+    add_church_furnishings(accs)
+
+
+def church_interior_layout() -> dict[str, list]:
+    """Boxes (x0, x1, y0, y1, z0, z1) shared by the interior render meshes and col_* hulls."""
+    gd = GALLERY_TOP_Z - GALLERY_T
+    gz = GALLERY_TOP_Z
+    decks = [
+        (GSTAIR_X1, GALLERY_X1, NAVE_IY0, NAVE_IY1, gd, gz),
+        (GALLERY_X0, GSTAIR_X1, GSTAIR_Y1, NAVE_IY1, gd, gz),
+    ]
+    ph = 40.0
+    rails = [
+        # Gallery front parapet (overlooks the nave)
+        (GALLERY_X1 - 6.0, GALLERY_X1, NAVE_IY0, NAVE_IY1, gz, gz + ph),
+        # Stairwell rail on the deck edge, open beside the top two treads
+        (GSTAIR_X1, GSTAIR_X1 + 4.0, NAVE_IY0, GSTAIR_Y1 - 2.0 * GSTAIR_RUN, gz, gz + ph),
+    ]
+    posts = [(GALLERY_X1 - 10.0, GALLERY_X1, y - 5.0, y + 5.0, FLOOR_Z, gd) for y in (-120.0, -64.0, 64.0, 120.0)]
+    pews = [
+        (px - 12.0, px + 8.0, y0, y1, FLOOR_Z, PEW_COVER_Z) for px in PEW_XS for (y0, y1) in PEW_Y_SPANS
+    ]
+    chancel = [
+        (CHANCEL_X0, NAVE_IX1, -CHANCEL_HALF_Y, CHANCEL_HALF_Y, FLOOR_Z, CHANCEL_Z),
+        ALTAR,
+    ]
+    return {"decks": decks, "rails": rails, "posts": posts, "pews": pews, "chancel": chancel}
+
+
+def add_church_furnishings(accs: dict[str, MaterialMeshAccumulator]) -> None:
+    """West organ gallery + stair, pews, chancel step and altar (LOD0 only)."""
+    wood = accs["wood"]
+    floor = accs["floor"]
+    trim = accs["trim"]
+    wall = accs["wall"]
+    lay = church_interior_layout()
+    for x0, x1, y0, y1, z0, z1 in lay["decks"]:
+        wood.add_box(x0, x1, y0, y1, z0, z1, units_per_tile=128.0)
+    gd = GALLERY_TOP_Z - GALLERY_T
+    # Gallery edge beam + joists
+    wood.add_box(GALLERY_X1 - 10.0, GALLERY_X1, NAVE_IY0, NAVE_IY1, gd - 12.0, gd - 0.5, units_per_tile=96.0)
+    for jy in range(-150, 168, 48):
+        wood.add_box(GSTAIR_X1 + 0.5, GALLERY_X1 - 10.5, jy - 3.0, jy + 3.0, gd - 8.0, gd - 0.5, units_per_tile=96.0)
+    for x0, x1, y0, y1, z0, z1 in lay["posts"]:
+        wood.add_box(x0, x1, y0, y1, z0, z1 - 12.0, units_per_tile=96.0)
+    # Front parapet: panelled timber with a moulded top rail; stairwell rail as posts + handrail
+    x0, x1, y0, y1, z0, z1 = lay["rails"][0]
+    wood.add_box(x0 + 1.0, x1 - 1.0, y0, y1, z0, z1 - 5.0, units_per_tile=64.0)
+    wood.add_box(x0 - 1.0, x1 + 1.0, y0, y1, z1 - 5.0, z1, units_per_tile=96.0)
+    x0, x1, y0, y1, z0, z1 = lay["rails"][1]
+    wood.add_box(x0, x1, y0, y1, z1 - 5.0, z1, units_per_tile=96.0)
+    ry = y0
+    while ry < y1 - 4.0:
+        wood.add_box(x0 + 0.5, x1 - 0.5, ry, ry + 4.0, z0, z1 - 5.0, units_per_tile=64.0)
+        ry += 24.0
+    # Stair: solid stone-faced steps against the west wall
+    for i in range(GSTAIR_STEPS):
+        ya = GSTAIR_Y0 + GSTAIR_RUN * i
+        floor.add_box(GSTAIR_X0, GSTAIR_X1, ya, ya + GSTAIR_RUN, FLOOR_Z, FLOOR_Z + GSTAIR_RISE * (i + 1), units_per_tile=64.0)
+    # Pews: seat, backrest, end panels and kneeler; facing east (+X) toward the altar
+    for px in PEW_XS:
+        for y0, y1 in PEW_Y_SPANS:
+            wood.add_box(px - 8.0, px + 8.0, y0 + 3.0, y1 - 3.0, FLOOR_Z + 18.0, FLOOR_Z + 22.0, units_per_tile=64.0)
+            wood.add_box(px - 12.0, px - 8.0, y0 + 3.0, y1 - 3.0, FLOOR_Z + 6.0, PEW_COVER_Z, units_per_tile=64.0)
+            for ya, yb in ((y0, y0 + 3.0), (y1 - 3.0, y1)):
+                wood.add_box(px - 12.0, px + 8.0, ya, yb, FLOOR_Z, PEW_COVER_Z + 2.0, units_per_tile=64.0)
+            wood.add_box(px + 2.0, px + 8.0, y0 + 3.0, y1 - 3.0, FLOOR_Z, FLOOR_Z + 6.0, units_per_tile=64.0)
+    # Chancel: stone step, altar block with a slab top, and a timber altar rail stub either side
+    x0, x1, y0, y1, z0, z1 = lay["chancel"][0]
+    trim.add_box(x0, x1, y0, y1, z0, z1, units_per_tile=96.0)
+    x0, x1, y0, y1, z0, z1 = lay["chancel"][1]
+    wall.add_box(x0 + 2.0, x1 - 2.0, y0 + 2.0, y1 - 2.0, z0, z1 - 4.0, units_per_tile=64.0)
+    trim.add_box(x0, x1, y0, y1, z1 - 4.0, z1, units_per_tile=64.0)
+    for sy in (-1.0, 1.0):
+        wood.add_box(CHANCEL_X0 - 2.0, CHANCEL_X0 + 4.0, sy * 40.0 if sy > 0 else -CHANCEL_HALF_Y,
+                     CHANCEL_HALF_Y if sy > 0 else -40.0, CHANCEL_Z, CHANCEL_Z + 32.0, units_per_tile=64.0)
+
+
+def add_church_interior_collision() -> None:
+    lay = church_interior_layout()
+    for key, surface in (("decks", "wood"), ("rails", "wood"), ("posts", "wood"), ("pews", "wood"), ("chancel", "")):
+        for i, (x0, x1, y0, y1, z0, z1) in enumerate(lay[key]):
+            add_col_slab(f"{key}_{i}", x0, x1, y0, y1, z0, z1, surface=surface)
+    for i, sy in enumerate((-1.0, 1.0)):
+        y0, y1 = (-CHANCEL_HALF_Y, -40.0) if sy < 0 else (40.0, CHANCEL_HALF_Y)
+        add_col_slab(f"altar_rail_{i}", CHANCEL_X0 - 2.0, CHANCEL_X0 + 4.0, y0, y1, CHANCEL_Z, CHANCEL_Z + 32.0, surface="wood")
+    # Walkable stair ramp under the tread nosings
+    y_foot = GSTAIR_Y0 - 8.0
+    y_top = GSTAIR_Y1 - GSTAIR_RUN
+    pts = []
+    for x in (GSTAIR_X0, GSTAIR_X1):
+        pts += [(x, y_foot, FLOOR_Z), (x, GSTAIR_Y1, FLOOR_Z), (x, GSTAIR_Y1, GALLERY_TOP_Z), (x, y_top, GALLERY_TOP_Z)]
+    prop_lib.add_col_hull("stair_ramp", pts, surface="")
 
 
 def add_nave_lod1(accs: dict[str, MaterialMeshAccumulator]) -> None:
@@ -1360,6 +1470,9 @@ def build_collision() -> None:
         (TOWER_CX, 0.0, SPIRE_TOP_Z),
     ]
     prop_lib.add_col_hull("spire", spire_pts, surface="roof")
+
+    # 9. Gallery, stair ramp, pews, chancel step, altar and altar rails
+    add_church_interior_collision()
 
 
 def render_west_qa(out_png: str | Path) -> None:

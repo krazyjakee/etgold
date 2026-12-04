@@ -94,6 +94,25 @@ REAR_OPENINGS = [
 LEFT_OPENINGS = [
     (-80.0, 80.0, FLOOR_Z, FLOOR_Z + 176.0, "bay"),           # y=0, 160w x 176h
 ]
+# Fightable interior: rear-west office mezzanine (open deck over a ground-floor office with a
+# doorway), a straight stair (16u risers) down toward +X, timber balustrades, crate-stack cover
+# and a low concrete loading divider. Both freight lanes (front bay x -64..192 and the -X bay
+# y -80..80) stay clear.
+MEZZ_X0, MEZZ_X1 = -INNER_X, -216.0
+MEZZ_Y0, MEZZ_Y1 = 88.0, INNER_Y
+MEZZ_TOP_Z = FLOOR_Z + 128.0          # 136: rear window x -336..-240 sill is 48u above the deck
+MEZZ_T = 8.0
+MSTAIR_Y0, MSTAIR_Y1 = MEZZ_Y0, MEZZ_Y0 + 56.0
+MSTAIR_STEPS = 8
+MSTAIR_RUN = 20.0
+MSTAIR_RISE = (MEZZ_TOP_Z - FLOOR_Z) / MSTAIR_STEPS   # 16u risers
+MSTAIR_X_TOP = MEZZ_X1
+MSTAIR_X_FOOT = MEZZ_X1 + MSTAIR_STEPS * MSTAIR_RUN    # -56
+OFFICE_DOOR_X = (-336.0, -256.0)       # 80w x 112h doorway in the office front partition (y = 88)
+OFFICE_WIN_X = (-408.0, -360.0)        # interior window opening in the same partition
+PART_T = 8.0
+RAIL_H = 40.0
+
 RIGHT_OPENINGS = [
     (-128.0, -32.0, FLOOR_Z + 176.0, FLOOR_Z + 232.0, "window"),   # y=-80, 96w
     (80.0, 160.0, FLOOR_Z, FLOOR_Z + 112.0, "door"),         # y=+120, 80w x 112h
@@ -381,14 +400,19 @@ class MaterialMeshAccumulator:
 # ---------------------------------------------------------------------------
 # Material setup
 # ---------------------------------------------------------------------------
-def build_materials(manifest: dict[str, dict]) -> dict[str, bpy.types.Material]:
-    return {
-        "brick": prop_lib.make_vfs_material(
-            "textures/egypt_walls_sd/roughbrick01",
-            fallback_srgb=(0.4203, 0.3403, 0.2444),
-            roughness=0.90,
+SHARED_TEX = PROP_DIR.parent / "_shared" / "textures"
+
+
+def build_materials(manifest: dict[str, dict], *, lod1: bool = False) -> dict[str, bpy.types.Material]:
+    mats = {
+        # pak0 has no red brick: shared 100% original procedural brick (concept art 01 depots).
+        # LOD1 embeds the albedo only.
+        "brick": prop_lib.make_original_material(
+            "iv_brick_red",
+            SHARED_TEX / "brick_red_albedo.jpg",
+            normal_path=None if lod1 else SHARED_TEX / "brick_red_n.jpg",
+            roughness=0.88,
             metallic=0.0,
-            preview_manifest=manifest,
         ),
         "concrete": prop_lib.make_vfs_material(
             "textures/miltary_wall/concrete_c05",
@@ -402,13 +426,6 @@ def build_materials(manifest: dict[str, dict]) -> dict[str, bpy.types.Material]:
             fallback_srgb=(0.1141, 0.1036, 0.1043),
             roughness=0.68,
             metallic=0.45,
-            preview_manifest=manifest,
-        ),
-        "plinth": prop_lib.make_vfs_material(
-            "textures/town_wall/town_c91",
-            fallback_srgb=(0.1686, 0.1636, 0.1542),
-            roughness=0.92,
-            metallic=0.0,
             preview_manifest=manifest,
         ),
         "floor": prop_lib.make_vfs_material(
@@ -432,7 +449,17 @@ def build_materials(manifest: dict[str, dict]) -> dict[str, bpy.types.Material]:
             metallic=0.82,
             preview_manifest=manifest,
         ),
+        "crate": prop_lib.make_vfs_material(
+            "textures/props/box_m04a",
+            fallback_srgb=(0.2678, 0.2144, 0.1548),
+            roughness=0.85,
+            metallic=0.0,
+            preview_manifest=manifest,
+        ),
     }
+    # Concrete plinth + coping share the concrete lintel material (one VFS name, one material).
+    mats["plinth"] = mats["concrete"]
+    return mats
 
 
 def wall_minmax(along_x: bool, u0: float, u1: float, t0: float, t1: float, z0: float, z1: float):
@@ -1142,6 +1169,128 @@ def add_roof_and_trusses(
         )
 
 
+def warehouse_interior_layout() -> dict[str, list]:
+    """(lo, hi) boxes shared by the interior render meshes and their convex col_* hulls."""
+    d = MEZZ_TOP_Z - MEZZ_T
+    z = MEZZ_TOP_Z
+    t = PART_T
+    deck = [((MEZZ_X0, MEZZ_Y0, d), (MEZZ_X1, MEZZ_Y1, z))]
+    # Ground-floor office partitions under the deck (front wall y = 88 with doorway + window,
+    # east wall x = -216 solid; the stair runs alongside it)
+    fy0, fy1 = MEZZ_Y0, MEZZ_Y0 + t
+    win_z0, win_z1 = FLOOR_Z + 48.0, FLOOR_Z + 92.0
+    door_top = FLOOR_Z + 112.0
+    partitions = [
+        ((MEZZ_X0, fy0, FLOOR_Z), (OFFICE_WIN_X[0], fy1, d)),
+        ((OFFICE_WIN_X[0], fy0, FLOOR_Z), (OFFICE_WIN_X[1], fy1, win_z0)),
+        ((OFFICE_WIN_X[0], fy0, win_z1), (OFFICE_WIN_X[1], fy1, d)),
+        ((OFFICE_WIN_X[1], fy0, FLOOR_Z), (OFFICE_DOOR_X[0], fy1, d)),
+        ((OFFICE_DOOR_X[0], fy0, door_top), (OFFICE_DOOR_X[1], fy1, d)),
+        ((OFFICE_DOOR_X[1], fy0, FLOOR_Z), (MEZZ_X1, fy1, d)),
+        ((MEZZ_X1 - t, fy1, FLOOR_Z), (MEZZ_X1, MEZZ_Y1, d)),
+    ]
+    rails = [
+        # Deck front edge (y = 88) and the east edge beyond the stair landing
+        ((MEZZ_X0, MEZZ_Y0, z), (MEZZ_X1, MEZZ_Y0 + 4.0, z + RAIL_H)),
+        ((MEZZ_X1 - 4.0, MSTAIR_Y1, z), (MEZZ_X1, MEZZ_Y1, z + RAIL_H)),
+        # Stair handrail on its open (-Y) side
+    ]
+    crates = [
+        # Mezzanine crate stack (cover by the rear window)
+        ((-412.0, 176.0, z), (-364.0, 224.0, z + 48.0)),
+        # Hall stacks, clear of both freight lanes and every doorway
+        ((232.0, -208.0, FLOOR_Z), (328.0, -160.0, FLOOR_Z + 48.0)),
+        ((248.0, -208.0, FLOOR_Z + 48.0), (296.0, -160.0, FLOOR_Z + 96.0)),
+        ((-176.0, -200.0, FLOOR_Z), (-112.0, -152.0, FLOOR_Z + 48.0)),
+        ((-168.0, -200.0, FLOOR_Z + 48.0), (-120.0, -152.0, FLOOR_Z + 96.0)),
+        ((312.0, -8.0, FLOOR_Z), (392.0, 40.0, FLOOR_Z + 48.0)),
+        ((-392.0, -216.0, FLOOR_Z), (-344.0, -168.0, FLOOR_Z + 48.0)),
+    ]
+    dividers = [
+        # Low concrete loading-bay divider (chest-high cover in the rear hall)
+        ((88.0, 104.0, FLOOR_Z), (232.0, 120.0, FLOOR_Z + 64.0)),
+    ]
+    return {"deck": deck, "partitions": partitions, "rails": rails, "crates": crates, "dividers": dividers}
+
+
+def add_warehouse_interior(acc: dict[str, "MaterialMeshAccumulator"]) -> None:
+    lay = warehouse_interior_layout()
+    d = MEZZ_TOP_Z - MEZZ_T
+    for lo, hi in lay["deck"]:
+        acc["wood"].add_box_minmax(lo, hi, units_per_tile=128.0)
+    # Steel deck edge girders and timber joists
+    acc["metal"].add_box_minmax((MEZZ_X0, MEZZ_Y0 - 0.5, d - 14.0), (MEZZ_X1 + 0.5, MEZZ_Y0 + 10.0, d - 0.5), units_per_tile=64.0)
+    acc["metal"].add_box_minmax((MEZZ_X1 - 10.0, MEZZ_Y0 + 10.0, d - 14.0), (MEZZ_X1 + 0.5, MEZZ_Y1, d - 0.5), units_per_tile=64.0)
+    for jx in range(-400, -216, 48):
+        acc["wood"].add_box_minmax((jx - 3.0, MEZZ_Y0 + 10.5, d - 9.0), (jx + 3.0, MEZZ_Y1, d - 0.5), units_per_tile=96.0)
+    # Office partitions: brick-faced lower walls (same original brick), timber door/window frames
+    for lo, hi in lay["partitions"]:
+        acc["brick"].add_box_minmax(lo, hi, units_per_tile=112.0)
+    fy0, fy1 = MEZZ_Y0 - 1.0, MEZZ_Y0 + PART_T + 1.0
+    for x in OFFICE_DOOR_X:
+        acc["wood"].add_box_minmax((x - 4.0 if x < -300 else x, fy0, FLOOR_Z), (x if x < -300 else x + 4.0, fy1, FLOOR_Z + 116.0), units_per_tile=64.0)
+    acc["wood"].add_box_minmax((OFFICE_DOOR_X[0] - 4.0, fy0, FLOOR_Z + 112.0), (OFFICE_DOOR_X[1] + 4.0, fy1, FLOOR_Z + 118.0), units_per_tile=64.0)
+    acc["wood"].add_box_minmax((OFFICE_WIN_X[0] - 3.0, fy0 - 2.0, FLOOR_Z + 44.0), (OFFICE_WIN_X[1] + 3.0, fy1 + 2.0, FLOOR_Z + 48.0), units_per_tile=64.0)
+    # Timber balustrades: solid plank lower half, posts and a top rail
+    for lo, hi in lay["rails"]:
+        acc["wood"].add_box_minmax(lo, (hi[0], hi[1], hi[2] - 6.0), units_per_tile=64.0)
+        acc["metal"].add_box_minmax((lo[0] - 0.5, lo[1] - 0.5, hi[2] - 6.0), (hi[0] + 0.5, hi[1] + 0.5, hi[2]), units_per_tile=64.0)
+    # Stair: 8 timber treads on steel stringers, rising toward -X onto the deck
+    for i in range(MSTAIR_STEPS):
+        xa = MSTAIR_X_FOOT - MSTAIR_RUN * (i + 1)
+        acc["wood"].add_box_minmax(
+            (xa, MSTAIR_Y0 + 2.0, FLOOR_Z + MSTAIR_RISE * (i + 1) - 4.0),
+            (xa + MSTAIR_RUN, MSTAIR_Y1 - 2.0, FLOOR_Z + MSTAIR_RISE * (i + 1)),
+            units_per_tile=64.0,
+        )
+    for sy in (MSTAIR_Y0, MSTAIR_Y1 - 3.0):
+        acc["metal"].add_beam(
+            (MSTAIR_X_FOOT + 6.0, sy + 1.5, FLOOR_Z + 2.0),
+            (MSTAIR_X_TOP, sy + 1.5, MEZZ_TOP_Z - 6.0),
+            3.0,
+            12.0,
+        )
+    # Handrail on the open stair side
+    acc["metal"].add_beam(
+        (MSTAIR_X_FOOT, MSTAIR_Y0 + 1.5, FLOOR_Z + 36.0),
+        (MSTAIR_X_TOP, MSTAIR_Y0 + 1.5, MEZZ_TOP_Z + 36.0),
+        3.0,
+        3.0,
+    )
+    for i in (0, 4, 8):
+        sx = MSTAIR_X_FOOT - MSTAIR_RUN * i
+        sz = FLOOR_Z + MSTAIR_RISE * i
+        acc["metal"].add_box_minmax((sx - 1.5, MSTAIR_Y0, sz), (sx + 1.5, MSTAIR_Y0 + 3.0, sz + 36.0), units_per_tile=64.0)
+    # Crates and concrete divider
+    for lo, hi in lay["crates"]:
+        acc["crate"].add_box_minmax((lo[0] + 0.5, lo[1] + 0.5, lo[2]), (hi[0] - 0.5, hi[1] - 0.5, hi[2] - 0.5), units_per_tile=48.0)
+    for lo, hi in lay["dividers"]:
+        acc["concrete"].add_box_minmax(lo, hi, bevel_width=1.5, units_per_tile=128.0)
+
+    # Convex collision hulls
+    def col(label: str, surface: str, lo, hi) -> None:
+        prop_lib.add_col_box(
+            label,
+            (0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])),
+            (abs(hi[0] - lo[0]), abs(hi[1] - lo[1]), abs(hi[2] - lo[2])),
+            surface=surface,
+        )
+
+    for key, surface in (("deck", "wood"), ("partitions", ""), ("rails", "wood"), ("crates", "wood"), ("dividers", "")):
+        for i, (lo, hi) in enumerate(lay[key]):
+            col(f"{key}_{i}", surface, lo, hi)
+    # Walkable stair ramp under the tread nosings (38.7-degree slope)
+    pts = []
+    for y in (MSTAIR_Y0 + 2.0, MSTAIR_Y1 - 2.0):
+        pts += [
+            (MSTAIR_X_FOOT + 8.0, y, FLOOR_Z),
+            (MSTAIR_X_TOP, y, FLOOR_Z),
+            (MSTAIR_X_TOP, y, MEZZ_TOP_Z),
+            (MSTAIR_X_TOP + MSTAIR_RUN, y, MEZZ_TOP_Z),
+        ]
+    prop_lib.add_col_hull("stair_ramp", pts, surface="metal")
+
+
 def build_lod0(manifest: dict[str, dict]) -> None:
     prop_lib.reset_scene()
     mats = build_materials(manifest)
@@ -1287,7 +1436,10 @@ def build_lod0(manifest: dict[str, dict]) -> None:
     # 6. Pitched Corrugated Metal Roof, Gable Ends, Gutters/Downspouts & Interior Timber/Steel Trusses
     add_roof_and_trusses(acc, lod1=False, add_collision=True)
 
-    # Finalize one render mesh object per material (7 render primitives total!)
+    # 7. Office mezzanine, stair, balustrades, crate stacks and loading divider
+    add_warehouse_interior(acc)
+
+    # Finalize one render mesh object per material
     for a in acc.values():
         a.finalize()
 
@@ -1295,7 +1447,7 @@ def build_lod0(manifest: dict[str, dict]) -> None:
 def build_lod1(manifest: dict[str, dict]) -> None:
     """Simplified closed exterior brick shell + pitched corrugated metal roof (~20-35% tris, ZERO col_*)."""
     prop_lib.reset_scene()
-    mats = build_materials(manifest)
+    mats = build_materials(manifest, lod1=True)
     acc = {k: MaterialMeshAccumulator(f"warehouse_lod1_{k}", m) for k, m in mats.items()}
 
     # Closed stone plinth + concrete coping ledge

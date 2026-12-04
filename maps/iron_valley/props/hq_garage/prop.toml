@@ -9,7 +9,7 @@ has_lod1 = true
 # Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
 dimensions_et = [512.0, 288.0, 176.0]
 forward_axis = "-Y"
-description = "Roofed flat-concrete 3-bay WWII HQ motor-pool vehicle shelter / garage with sunk concrete apron slab, reinforced concrete walls and exterior buttress pilasters, three wide drive-in vehicle bays with bevelled columns and knee-haunches, heavy front lintel header beam, recessed parapet corrugated metal roof deck, interior wheel-stop curbs, and high rear louvered ventilation slits."
+description = "Roofed flat-concrete 3-bay WWII HQ motor-pool vehicle shelter / garage with sunk concrete apron slab, reinforced concrete walls and exterior buttress pilasters, three wide drive-in vehicle bays with bevelled columns and knee-haunches, heavy front lintel header beam, recessed parapet corrugated metal roof deck, interior wheel-stop curbs, high rear louvered ventilation slits, light board-formed concrete walls with a dark header beam, plinth boots and water table, and fightable interior cover: free-standing columns on both bay divider lines, plank workbenches with vises and notice boards against the rear wall, steel tool lockers and a centre-bay inspection pit cover (all three bays stay 150u wide and clear forward of Y = 100)."
 
 [reference]
 backend = "image-generator"
@@ -18,9 +18,17 @@ file = "reference.png"
 [[material]]
 slot = "concrete_wall"
 source = "vfs"
-vfs_path = "textures/miltary_wall/concrete_m01"
-fallback_srgb = [0.1904, 0.1924, 0.2054]
+vfs_path = "textures/seawall_wall/wall03_mid"
+fallback_srgb = [0.3334, 0.3221, 0.2959]
 roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "concrete_band"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_m01"
+fallback_srgb = [0.1887, 0.1935, 0.2058]
+roughness = 0.92
 metallic = 0.0
 
 [[material]]
@@ -45,4 +53,44 @@ source = "vfs"
 vfs_path = "textures/town_floor/floor_d01"
 fallback_srgb = [0.2012, 0.2014, 0.1947]
 roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "pit_cover_plate"
+source = "vfs"
+vfs_path = "textures/metal_misc/diamond_c_01b"
+fallback_srgb = [0.1147, 0.1179, 0.1293]
+roughness = 0.55
+metallic = 0.7
+
+[[material]]
+slot = "workbench_wood"
+source = "vfs"
+vfs_path = "textures/wood/wood_m02"
+fallback_srgb = [0.194, 0.159, 0.1256]
+roughness = 0.86
+metallic = 0.0
+
+[[material]]
+slot = "iron_detail"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+fallback_srgb = [0.1321, 0.1358, 0.1059]
+roughness = 0.52
+metallic = 0.7
+
+[[material]]
+slot = "tool_lockers"
+source = "vfs"
+vfs_path = "textures/props/lockers_c02"
+fallback_srgb = [0.1534, 0.1502, 0.1289]
+roughness = 0.6
+metallic = 0.5
+
+[[material]]
+slot = "notice_board"
+source = "vfs"
+vfs_path = "textures/props/board_c03"
+fallback_srgb = [0.2608, 0.2139, 0.1763]
+roughness = 0.85
 metallic = 0.0
