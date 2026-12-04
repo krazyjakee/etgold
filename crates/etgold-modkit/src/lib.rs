@@ -16,7 +16,9 @@ pub mod manifest;
 pub mod noise;
 pub mod pbr;
 pub mod prop_collision;
+pub mod scatter;
 pub mod showcase;
+pub mod terrain_import;
 pub mod texture;
 pub mod trenchbroom;
 pub mod vehicles;
@@ -33,6 +35,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipWriter};
 
 pub use manifest::{Manifest, PackManifest, WorldSpec};
+pub use world_pack::build_terrain_preview_for_pack;
 
 /// Manifest file name inside a pack directory.
 pub const MANIFEST_FILE: &str = "pack.toml";

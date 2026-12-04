@@ -10,6 +10,7 @@ etgold-modkit - build and validate ETGold mod packs and world packs
 USAGE:
     etgold-modkit build [OPTIONS] --out <DIR> <PACK_DIR>...
     etgold-modkit validate <PACK_DIR>...
+    etgold-modkit terrain-preview [OPTIONS] --out <PATH.GLB> <PACK_DIR>
 
 ARGS:
     <PACK_DIR>...       Pack directories, each holding a pack.toml and a src/ tree (classic
@@ -17,18 +18,25 @@ ARGS:
                         (maps/tank_arena, maps/iron_valley)
 
 OPTIONS:
-    -o, --out <DIR>     Output directory; each pack becomes <DIR>/<name>_v<version>.pk3
+    -o, --out <PATH>    Output directory (for 'build') or output .glb file (for 'terrain-preview')
+    -r, --resolution <N>
+                        Max vertices per tile axis for 'terrain-preview' (default 129, 2..=1025)
     -h, --help          Print this help
     -V, --version       Print the version
 
-Diagnostics go to stderr (RUST_LOG controls verbosity); written pk3 / validated paths go to stdout.
-See mods/README.md for the pack.toml reference.";
+Diagnostics go to stderr (RUST_LOG controls verbosity); written pk3 / preview / validated paths go
+to stdout. See mods/README.md for the pack.toml reference.";
 
 /// Parsed CLI command.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Build { packs: Vec<PathBuf>, out: PathBuf },
     Validate { packs: Vec<PathBuf> },
+    TerrainPreview {
+        pack: PathBuf,
+        out: PathBuf,
+        resolution: Option<u32>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -85,8 +93,37 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Command::TerrainPreview {
+            pack,
+            out,
+            resolution,
+        } => match etgold_modkit::build_terrain_preview_for_pack(&pack, &out, resolution) {
+            Ok(written) => println!("{}", written.display()),
+            Err(err) => {
+                tracing::error!(pack = %pack.display(), "{err}");
+                return ExitCode::FAILURE;
+            }
+        },
     }
     ExitCode::SUCCESS
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Subcommand {
+    Build,
+    Validate,
+    TerrainPreview,
+}
+
+fn parse_resolution(raw: &str) -> Result<u32, String> {
+    let val: u32 = raw
+        .parse()
+        .map_err(|_| format!("invalid --resolution '{raw}' (expected integer 2..=1025)"))?;
+    let max_res = etgold_modkit::trenchbroom::MAX_PREVIEW_RESOLUTION;
+    if !(2..=max_res).contains(&val) {
+        return Err(format!("--resolution {val} must be in 2..={max_res}"));
+    }
+    Ok(val)
 }
 
 /// Parses the command line; `Ok(None)` means help or version was printed.
@@ -94,10 +131,11 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
     let mut args = args.into_iter();
     let command = args
         .next()
-        .ok_or("missing command (expected 'build' or 'validate')")?;
-    let is_validate = match command.to_string_lossy().as_ref() {
-        "build" => false,
-        "validate" => true,
+        .ok_or("missing command (expected 'build', 'validate', or 'terrain-preview')")?;
+    let subcommand = match command.to_string_lossy().as_ref() {
+        "build" => Subcommand::Build,
+        "validate" => Subcommand::Validate,
+        "terrain-preview" => Subcommand::TerrainPreview,
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             return Ok(None);
@@ -108,12 +146,15 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
         }
         other => {
             return Err(format!(
-                "unknown command '{other}' (expected 'build' or 'validate')"
+                "unknown command '{other}' (expected 'build', 'validate', or 'terrain-preview')"
             ));
         }
     };
+    let allows_out = subcommand != Subcommand::Validate;
+    let allows_res = subcommand == Subcommand::TerrainPreview;
     let mut packs = Vec::new();
     let mut out = None;
+    let mut resolution = None;
     let mut only_packs = false;
     while let Some(arg) = args.next() {
         let text = arg.to_string_lossy().into_owned();
@@ -122,11 +163,22 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
             continue;
         }
         match text.split_once('=') {
-            Some(("--out", value)) if !is_validate => out = Some(PathBuf::from(value)),
+            Some(("--out", value)) if allows_out => out = Some(PathBuf::from(value)),
+            Some(("--resolution", value)) if allows_res => {
+                resolution = Some(parse_resolution(value)?);
+            }
             _ => match text.as_str() {
                 "--" => only_packs = true,
-                "-o" | "--out" if !is_validate => {
+                "-o" | "--out" if allows_out => {
                     out = Some(PathBuf::from(args.next().ok_or("--out needs a value")?));
+                }
+                "-r" | "--resolution" if allows_res => {
+                    let raw = args
+                        .next()
+                        .ok_or("--resolution needs a value")?
+                        .to_string_lossy()
+                        .into_owned();
+                    resolution = Some(parse_resolution(&raw)?);
                 }
                 "-h" | "--help" => {
                     println!("{USAGE}");
@@ -139,11 +191,24 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<Command>, String> {
     if packs.is_empty() {
         return Err("no pack directory given".to_owned());
     }
-    if is_validate {
-        Ok(Some(Command::Validate { packs }))
-    } else {
-        let out = out.ok_or("missing --out <DIR>")?;
-        Ok(Some(Command::Build { packs, out }))
+    match subcommand {
+        Subcommand::Validate => Ok(Some(Command::Validate { packs })),
+        Subcommand::Build => {
+            let out = out.ok_or("missing --out <DIR>")?;
+            Ok(Some(Command::Build { packs, out }))
+        }
+        Subcommand::TerrainPreview => {
+            if packs.len() != 1 {
+                return Err("terrain-preview takes exactly one pack directory".to_owned());
+            }
+            let out = out.ok_or("missing --out <PATH.GLB>")?;
+            let pack = packs.into_iter().next().ok_or("no pack directory given")?;
+            Ok(Some(Command::TerrainPreview {
+                pack,
+                out,
+                resolution,
+            }))
+        }
     }
 }
 
@@ -173,5 +238,62 @@ mod tests {
         assert!(parse_args(os_args(&["validate", "--out", "dist", "maps/my_world"])).is_err());
         assert!(parse_args(os_args(&["validate"])).is_err());
         assert!(parse_args(os_args(&["build", "maps/my_world"])).is_err());
+    }
+
+    #[test]
+    fn parses_terrain_preview_command_and_options() {
+        let basic = os_args(&["terrain-preview", "maps/my_world", "--out", "preview.glb"]);
+        assert_eq!(
+            parse_args(basic).expect("terrain-preview"),
+            Some(Command::TerrainPreview {
+                pack: PathBuf::from("maps/my_world"),
+                out: PathBuf::from("preview.glb"),
+                resolution: None,
+            })
+        );
+        let with_eq = os_args(&[
+            "terrain-preview",
+            "--out=out/terrain.glb",
+            "--resolution=65",
+            "maps/my_world",
+        ]);
+        assert_eq!(
+            parse_args(with_eq).expect("terrain-preview with resolution"),
+            Some(Command::TerrainPreview {
+                pack: PathBuf::from("maps/my_world"),
+                out: PathBuf::from("out/terrain.glb"),
+                resolution: Some(65),
+            })
+        );
+        let short = os_args(&[
+            "terrain-preview",
+            "-o",
+            "out.glb",
+            "-r",
+            "129",
+            "maps/my_world",
+        ]);
+        assert_eq!(
+            parse_args(short).expect("short flags"),
+            Some(Command::TerrainPreview {
+                pack: PathBuf::from("maps/my_world"),
+                out: PathBuf::from("out.glb"),
+                resolution: Some(129),
+            })
+        );
+        assert!(parse_args(os_args(&["terrain-preview", "maps/my_world"])).is_err());
+        let two_packs = os_args(&["terrain-preview", "--out", "p.glb", "maps/a", "maps/b"]);
+        assert!(parse_args(two_packs).is_err());
+        let bad_res = os_args(&[
+            "terrain-preview",
+            "--out",
+            "p.glb",
+            "--resolution",
+            "1",
+            "maps/a",
+        ]);
+        assert!(parse_args(bad_res).is_err());
+        let build_res = os_args(&["build", "--out", "dist", "--resolution", "65", "maps/a"]);
+        assert!(parse_args(build_res).is_err());
     }
 }

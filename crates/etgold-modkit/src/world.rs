@@ -30,7 +30,11 @@ use etgold_bsp::{
 use etgold_physics::{CONTENTS_SOLID, CONTENTS_WATER, SURF_GRASS, SURF_GRAVEL};
 use glam::Vec3;
 
-use crate::trenchbroom::{MapBrush, MapEntity, build_terrain_preview_glb, parse_trenchbroom_map};
+use crate::scatter::ScatterExclusions;
+use crate::trenchbroom::{
+    DEFAULT_PREVIEW_RESOLUTION, MapBrush, MapEntity, TerrainPreviewTile,
+    build_multi_tile_terrain_preview_glb, parse_trenchbroom_map,
+};
 use crate::vehicles::build_all_vehicle_glbs;
 use crate::{BuildReport, EntrySource, ModkitError, write_pk3};
 
@@ -74,7 +78,7 @@ pub struct WorldCompileInput {
     pub command_map: Option<EgwCommandMap>,
     /// Material references (KTX2 BC7/BC5 + TGA/PNG/JPG fallback).
     pub materials: Vec<EgwMaterialRef>,
-    /// Whether to emit a TrenchBroom terrain preview `.glb` for the first heightfield tile.
+    /// Whether to emit a TrenchBroom terrain preview `.glb` covering all heightfield tiles.
     pub generate_preview_glb: bool,
     /// Prop `.glb` bytes available at compile time, keyed by VFS path (e.g. generated models
     /// that are packaged alongside the world). Their `col_*` nodes become instance collision.
@@ -132,13 +136,36 @@ impl WorldspawnMetadata {
     }
 }
 
-/// Parses `worldspawn` metadata and `misc_gltf_prop` instances from a TrenchBroom `.map`.
-pub(crate) fn inspect_trenchbroom_map(
-    map_text: &str,
-) -> Result<(WorldspawnMetadata, Vec<EgwInstance>), String> {
+/// Metadata, `misc_gltf_prop` instances, and scatter exclusions parsed from a TrenchBroom `.map`.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct MapInspection {
+    /// Lighting, title, and command-map defaults from `worldspawn`.
+    pub(crate) meta: WorldspawnMetadata,
+    /// `misc_gltf_prop` instances placed in the `.map`.
+    pub(crate) instances: Vec<EgwInstance>,
+    /// Worldspawn/inline brush footprints and spawn/vehicle origins for `[[world.scatter]]`.
+    pub(crate) exclusions: ScatterExclusions,
+}
+
+fn is_scatter_exclusion_entity(classname: &str) -> bool {
+    let lower = classname.to_ascii_lowercase();
+    lower.starts_with("info_player_")
+        || lower.starts_with("team_ctf_")
+        || lower == "vehicle_spawn"
+}
+
+fn is_non_solid_brush_entity(classname: &str) -> bool {
+    let lower = classname.to_ascii_lowercase();
+    lower == "territory_region"
+        || lower == "territory_capture_point"
+        || lower.starts_with("trigger_")
+}
+
+/// Parses `worldspawn` metadata, `misc_gltf_prop` instances, and scatter exclusions from a
+/// TrenchBroom `.map`.
+pub(crate) fn inspect_trenchbroom_map(map_text: &str) -> Result<MapInspection, String> {
     let entities = parse_trenchbroom_map(map_text)?;
-    let mut meta = WorldspawnMetadata::default();
-    let mut instances = Vec::new();
+    let mut inspection = MapInspection::default();
     for (idx, ent) in entities.iter().enumerate() {
         let classname = ent
             .properties
@@ -146,17 +173,49 @@ pub(crate) fn inspect_trenchbroom_map(
             .map(String::as_str)
             .unwrap_or("");
         if classname.eq_ignore_ascii_case("worldspawn") || idx == 0 {
-            meta = parse_worldspawn_metadata(ent)?;
+            inspection.meta = parse_worldspawn_metadata(ent)?;
+            for brush in &ent.brushes {
+                if brush.mins.is_finite() && brush.maxs.is_finite() {
+                    inspection.exclusions.brush_aabbs.push((
+                        [brush.mins.x, brush.mins.y],
+                        [brush.maxs.x, brush.maxs.y],
+                    ));
+                }
+            }
         } else if classname.eq_ignore_ascii_case("misc_gltf_prop") {
-            if instances.len() >= MAX_EGW_INSTANCES {
+            if inspection.instances.len() >= MAX_EGW_INSTANCES {
                 return Err(format!(
                     "misc_gltf_prop count exceeds MAX_EGW_INSTANCES ({MAX_EGW_INSTANCES})"
                 ));
             }
-            instances.push(parse_misc_gltf_prop_entity(ent)?);
+            let inst = parse_misc_gltf_prop_entity(ent)?;
+            inspection
+                .exclusions
+                .points
+                .push([inst.origin[0], inst.origin[1]]);
+            inspection.instances.push(inst);
+        } else {
+            if !ent.brushes.is_empty() && !is_non_solid_brush_entity(classname) {
+                for brush in &ent.brushes {
+                    if brush.mins.is_finite() && brush.maxs.is_finite() {
+                        inspection.exclusions.brush_aabbs.push((
+                            [brush.mins.x, brush.mins.y],
+                            [brush.maxs.x, brush.maxs.y],
+                        ));
+                    }
+                }
+            }
+            if is_scatter_exclusion_entity(classname)
+                && let Some(origin) = ent
+                    .properties
+                    .get("origin")
+                    .and_then(|raw| parse_vec3_prop(raw))
+            {
+                inspection.exclusions.points.push([origin.x, origin.y]);
+            }
         }
     }
-    Ok((meta, instances))
+    Ok(inspection)
 }
 
 /// Compile a [`WorldCompileInput`] into a validated [`CompiledWorld`].
@@ -342,7 +401,6 @@ pub(crate) fn compile_world_with_territories(
 
     let mut tiles = Vec::with_capacity(input.heightfields.len());
     let mut heightfield_files = Vec::with_capacity(input.heightfields.len());
-    let mut preview_glb = None;
 
     for (idx, hf) in input.heightfields.iter().enumerate() {
         let expected_samples = (hf.resolution as usize)
@@ -372,18 +430,6 @@ pub(crate) fn compile_world_with_territories(
             hf.max_z + 1024.0,
         ));
 
-        if input.generate_preview_glb && preview_glb.is_none() {
-            preview_glb = Some(build_terrain_preview_glb(
-                hf.resolution,
-                hf.resolution,
-                hf.min_z,
-                hf.max_z,
-                &hf.samples,
-                hf.origin_xy,
-                hf.tile_size,
-            )?);
-        }
-
         tiles.push(EgwHeightfieldTile {
             origin_xy: hf.origin_xy,
             tile_size: hf.tile_size,
@@ -396,6 +442,28 @@ pub(crate) fn compile_world_with_territories(
             material_layers: hf.material_layers.clone(),
         });
     }
+
+    let preview_glb = if input.generate_preview_glb && !input.heightfields.is_empty() {
+        let preview_tiles: Vec<TerrainPreviewTile<'_>> = input
+            .heightfields
+            .iter()
+            .map(|hf| TerrainPreviewTile {
+                width: hf.resolution,
+                height: hf.resolution,
+                min_z: hf.min_z,
+                max_z: hf.max_z,
+                samples: &hf.samples,
+                origin_xy: hf.origin_xy,
+                tile_size: hf.tile_size,
+            })
+            .collect();
+        Some(build_multi_tile_terrain_preview_glb(
+            &preview_tiles,
+            DEFAULT_PREVIEW_RESOLUTION,
+        )?)
+    } else {
+        None
+    };
 
     if !world_mins.is_finite() || !world_maxs.is_finite() {
         world_mins = Vec3::new(-1024.0, -1024.0, -256.0);
@@ -634,7 +702,7 @@ pub fn build_builtin_world(
     }
     let compiled = match name {
         "tank_arena" => compile_tank_arena(),
-        "iron_valley" => crate::showcase::compile_iron_valley(),
+        "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_dir)),
         _ => return None,
     };
     Some(
