@@ -227,6 +227,9 @@ pub fn render_capture_markers_system(
         }
 
         let region = regions.iter().find(|r| r.index == pt.region_index);
+        if region.is_some_and(|r| r.inactive) {
+            continue;
+        }
         let contested = region.is_some_and(|r| r.contested);
         let cut_off = region.is_some_and(|r| r.cut_off);
         let pct = pt.predicted_progress_pct(frame.cg_time_ms);

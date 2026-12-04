@@ -460,6 +460,7 @@ fn sample_region(
         points_axis: u8::from(owner == CgTeam::Axis),
         points_allies: u8::from(owner == CgTeam::Allies),
         points_total: 1,
+        inactive: false,
     }
 }
 

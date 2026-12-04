@@ -576,6 +576,9 @@ still loading after a map change. The lattice never changes mid-round. If the co
 Clients see inactive regions without links or capture points. The region record in
 `CS_TERRITORY_REGIONS_BASE` also carries an optional 16th field, `ext_flags`, where bit 0
 (`REGION_EXT_FLAG_INACTIVE`) marks the region as inactive. Older decoders ignore the extra field.
+The ETGold client draws inactive regions hatched and labelled "(inactive)" on the command map, and
+leaves them out of links, deploy targets, spawn chips, the next-objective hint and the sector counts
+on the HUD, scoreboard and debriefing.
 
 Iron Valley sets `min_players "40"` on `radar_hill` and `rail_depot` and on their links, so small
 servers fight over the 7-region core.

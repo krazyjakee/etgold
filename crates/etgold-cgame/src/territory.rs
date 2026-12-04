@@ -70,6 +70,9 @@ pub const REGION_FLAG_RALLY_POINT: u8 = 1 << 5;
 pub const REGION_FLAG_ATTACKABLE_AXIS: u8 = 1 << 6;
 /// Wire flag bit: Allies may currently attack/capture this region.
 pub const REGION_FLAG_ATTACKABLE_ALLIES: u8 = 1 << 7;
+/// Extended wire flag bit (optional 16th region field): region is disabled for this round by the
+/// small-population layout (`min_players`). Older servers omit the field, which decodes as active.
+pub const REGION_EXT_FLAG_INACTIVE: u8 = 1 << 0;
 
 /// Hard upper bound on decoded regions to protect the client against untrusted server payloads.
 const MAX_DECODED_REGIONS: usize = 128;
@@ -187,6 +190,10 @@ pub struct TerritoryRegionView {
     pub points_allies: u8,
     /// Total capture points inside this region.
     pub points_total: u8,
+    /// `true` when the server disabled this region for the round (small-population layout):
+    /// forced neutral, uncapturable, unlinked and without spawns.
+    #[serde(default)]
+    pub inactive: bool,
 }
 
 /// Decoded undirected adjacency edge between two regions (`from < to`).
@@ -682,6 +689,14 @@ impl TerritoryHudState {
             if !pt.contains_point(player_origin) {
                 continue;
             }
+            // Never surface a capture bar for a region disabled this round.
+            if self
+                .regions
+                .iter()
+                .any(|r| r.index == pt.region_index && r.inactive)
+            {
+                continue;
+            }
             let dist_sq = pt.origin.distance_squared(player_origin);
             if best.is_none_or(|(_, best_sq)| dist_sq < best_sq) {
                 best = Some((pt, dist_sq));
@@ -1007,6 +1022,12 @@ fn parse_region_record(record: &str) -> Option<TerritoryRegionView> {
     let points_axis: u8 = parts.next()?.parse().ok()?;
     let points_allies: u8 = parts.next()?.parse().ok()?;
     let points_total: u8 = parts.next()?.parse().ok()?;
+    // Optional 16th field (extended flags); absent or malformed on older servers -> active.
+    let ext_flags: u8 = parts
+        .next()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let inactive = ext_flags & REGION_EXT_FLAG_INACTIVE != 0;
 
     let is_hq_team = if flags & REGION_FLAG_HQ_AXIS != 0 {
         Some(Team::Axis)
@@ -1024,17 +1045,18 @@ fn parse_region_record(record: &str) -> Option<TerritoryRegionView> {
         capturing_team,
         progress_pct,
         is_hq_team,
-        cut_off: flags & REGION_FLAG_CUT_OFF != 0,
-        contested: flags & REGION_FLAG_CONTESTED != 0,
-        has_forward_spawn: flags & REGION_FLAG_FORWARD_SPAWN != 0,
-        has_rally_point: flags & REGION_FLAG_RALLY_POINT != 0,
-        attackable_by_axis: flags & REGION_FLAG_ATTACKABLE_AXIS != 0,
-        attackable_by_allies: flags & REGION_FLAG_ATTACKABLE_ALLIES != 0,
+        cut_off: !inactive && flags & REGION_FLAG_CUT_OFF != 0,
+        contested: !inactive && flags & REGION_FLAG_CONTESTED != 0,
+        has_forward_spawn: !inactive && flags & REGION_FLAG_FORWARD_SPAWN != 0,
+        has_rally_point: !inactive && flags & REGION_FLAG_RALLY_POINT != 0,
+        attackable_by_axis: !inactive && flags & REGION_FLAG_ATTACKABLE_AXIS != 0,
+        attackable_by_allies: !inactive && flags & REGION_FLAG_ATTACKABLE_ALLIES != 0,
         center: Vec3::new(cx as f32, cy as f32, cz as f32),
         half_extents_xy: [rx.max(0) as f32, ry.max(0) as f32],
         points_axis,
         points_allies,
         points_total,
+        inactive,
     })
 }
 
@@ -1187,6 +1209,31 @@ mod tests {
             hud.active_capture_zone(Vec3::new(2000.0, 0.0, 64.0), 12_000)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn decodes_optional_inactive_ext_flag_and_defaults_to_active() {
+        let mut hud = TerritoryHudState::new();
+        hud.apply_configstring(
+            CS_TERRITORY_META,
+            "v=1;m=0;rc=3;lc=0;at=0;lt=0;as=0;ls=0;af=-1;w=0;wh=0:0",
+            1000,
+        );
+        // Legacy 15-field record, explicit active (0), and inactive (1) with stray flag bits set.
+        let mixed = REGION_FLAG_ATTACKABLE_AXIS | REGION_FLAG_FORWARD_SPAWN | REGION_FLAG_CUT_OFF;
+        let payload = format!(
+            "0,old,Old Server,0,0,0,{mixed},0,0,0,512,512,0,0,1|\
+             1,live,Live Region,0,0,0,{mixed},0,0,0,512,512,0,0,1,0|\
+             2,radar,Radar Hill,0,0,0,{mixed},0,0,0,512,512,0,0,1,{REGION_EXT_FLAG_INACTIVE}"
+        );
+        assert!(hud.apply_configstring(CS_TERRITORY_REGIONS_BASE, &payload, 1000));
+        let regions = hud.regions();
+        assert_eq!(regions.len(), 3);
+        assert!(!regions[0].inactive && regions[0].attackable_by_axis);
+        assert!(!regions[1].inactive && regions[1].has_forward_spawn);
+        assert!(regions[2].inactive);
+        assert!(!regions[2].attackable_by_axis && !regions[2].has_forward_spawn);
+        assert!(!regions[2].cut_off);
     }
 
     #[test]
