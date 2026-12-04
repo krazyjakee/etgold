@@ -2512,7 +2512,12 @@ mod clip_tests {
         assert_eq!(stats.regions_painted, 2);
         assert_eq!(stats.inactive_regions, 1);
         assert_eq!(stats.links_painted, 0);
-        assert!(scratch.territory_targets.iter().all(|t| t.region_index != 3));
+        assert!(
+            scratch
+                .territory_targets
+                .iter()
+                .all(|t| t.region_index != 3)
+        );
     }
 
     #[test]
