@@ -1,4 +1,4 @@
-//! Starter ETGold World (`.egw`) project scaffolder (`etgold-modkit init-world <dir>`, #146).
+//! Starter ETGold World (`.egw`) project scaffolder (`etgold-modkit init-world <dir>`).
 //!
 //! Creates a minimal, immediately buildable `[world]` pack containing `pack.toml`, a 16-bit PNG
 //! heightmap, an RGBA splat mask, a TrenchBroom `.map` with spawns, a vehicle pad, cover
@@ -36,7 +36,7 @@ pub struct InitWorldReport {
     pub created: Vec<String>,
 }
 
-/// Scaffolds a minimal, immediately buildable `.egw` world pack in `dir` (#146).
+/// Scaffolds a minimal, immediately buildable `.egw` world pack in `dir`.
 ///
 /// Refuses to write into an existing non-empty directory unless `force` is `true`.
 ///
@@ -129,7 +129,7 @@ fn derive_map_stem(dir: &Path) -> String {
     }
 }
 
-fn title_case_stem(stem: &str) -> String {
+pub(crate) fn title_case_stem(stem: &str) -> String {
     stem.split(['_', '-'])
         .filter(|part| !part.is_empty())
         .map(|word| {

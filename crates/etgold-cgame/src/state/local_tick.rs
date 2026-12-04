@@ -1,6 +1,12 @@
 //! Sub-tick interpolation of the locally predicted player between fixed physics steps.
 
-use super::*;
+use etgold_net::PlayerState;
+use etgold_physics::EntityFlags;
+use glam::Vec3;
+
+use crate::bg_public::EF_TELEPORT_BIT;
+use crate::interp::carry_point_with_mover;
+use crate::predict::MoverPose;
 
 /// Previous/current tick origins of the local predicted player for smooth sub-tick interpolation
 /// between fixed `com_maxfps` physics steps (mouse look is applied instantaneously, never lerped).
@@ -13,7 +19,7 @@ pub(super) struct LocalTickInterp {
     last_eflags: i32,
     last_client_num: i32,
     /// Last emitted `"You are near <objective>"` trigger `(objective_index, name_hash, time_ms)`
-    /// so steady render frames inside a trigger skip redundant `format!` + alert churn (#104).
+    /// so steady render frames inside a trigger skip redundant `format!` + alert churn.
     near_objective: Option<(u8, u64, i32)>,
 }
 
@@ -24,7 +30,7 @@ impl LocalTickInterp {
 
     /// Returns `true` when an objective proximity print should be emitted this frame: immediately
     /// on entering a trigger or switching to a different objective/name, or once every `refresh_ms`
-    /// while remaining inside the same trigger so the 250 ms HUD fade timer stays alive (#104).
+    /// while remaining inside the same trigger so the 250 ms HUD fade timer stays alive.
     pub(super) fn should_emit_near_objective(
         &mut self,
         index: u8,
@@ -46,7 +52,7 @@ impl LocalTickInterp {
         should_emit
     }
 
-    /// Forgets the last emitted proximity objective when the player leaves all triggers (#104).
+    /// Forgets the last emitted proximity objective when the player leaves all triggers.
     pub(super) fn clear_near_objective(&mut self) {
         self.near_objective = None;
     }

@@ -1,15 +1,25 @@
-use etgold_net::{EntityState, Trajectory, TrajectoryType};
+use std::sync::Arc;
+
+use etgold_net::{EntityState, Gamestate, PlayerState, Snapshot, Trajectory, TrajectoryType};
+use etgold_physics::{ClipMap, EntityFlags, PERS_TEAM, PmType, STAT_HEALTH};
+use glam::Vec3;
 
 use super::autoswitch::handle_pickup_autoswitch;
 use super::frame::{allow_free_look, sync_prediction_inputs};
 use super::*;
-use crate::bg_public::WEAPON_RELOADING;
-use crate::engine_api::RecordingEngineApi;
-use crate::events::EntityEvent;
-use crate::objectives::{
-    CS_FIRETEAMS, CS_LEVEL_START_TIME, CS_MODELS, CS_OID_TRIGGERS, CS_PLAYERS, CS_SERVERINFO,
-    CS_SOUNDS, CS_VOTE_NO, CS_VOTE_STRING, CS_VOTE_TIME, CS_VOTE_YES, CS_WOLFINFO,
+use crate::bg_public::{EF_FAKEBMODEL, ET_MISSILE, ET_OID_TRIGGER, ET_PLAYER, WEAPON_RELOADING};
+use crate::classes::Team;
+use crate::engine_api::{
+    CGameAudioEvent, CGameFrameInput, CGameModule, CGameOutput, CGameRenderEvent, CHAN_ITEM,
+    HudAlertChannel, PopupIcon, RecordingEngineApi,
 };
+use crate::events::{EntityEvent, et_events_base};
+use crate::objectives::{
+    CS_CHARACTERS, CS_FIRETEAMS, CS_LEVEL_START_TIME, CS_MODELS, CS_OID_TRIGGERS, CS_PLAYERS,
+    CS_SERVERINFO, CS_SKINS, CS_SOUNDS, CS_STRINGS, CS_VOTE_NO, CS_VOTE_STRING, CS_VOTE_TIME,
+    CS_VOTE_YES, CS_WOLFINFO,
+};
+use crate::weapons::{WeaponId, WeaponSelectContext};
 
 mod autoswitch;
 mod frame;
@@ -366,7 +376,7 @@ fn game_profile_follows_the_server_and_converts_snapshots_and_usercmds() {
     assert_eq!(rt.game_profile(), GameProfile::Etmain);
 
     // An ETGold Native server's own game module speaks the internal numbering whatever its
-    // `gamename` / `fs_game` (#89), including after later serverinfo updates.
+    // `gamename` / `fs_game`, including after later serverinfo updates.
     rt.on_gamestate(&gamestate(&[
         (CS_SERVERINFO, "\\mapname\\iron_valley\\gamename\\etmain"),
         (CS_SYSTEMINFO, "\\fs_game\\etmain\\etgold_profile\\native"),
@@ -915,4 +925,96 @@ fn on_snapshot_shares_arc_on_legacy_and_copy_on_writes_only_on_etmain() {
         !Arc::ptr_eq(&shared_etmain, stored_etmain),
         "vanilla etmain must copy-on-write so SnapshotHistory retains wire values"
     );
+}
+
+#[test]
+fn gamestate_and_configstrings_populate_territory_overlay_capture_zone_and_announcements() {
+    use crate::objectives::CS_PLAYERS;
+    use crate::territory::{
+        CS_TERRITORY_CAPPOINTS_BASE, CS_TERRITORY_LINKS_BASE, CS_TERRITORY_META,
+        CS_TERRITORY_REGIONS_BASE, REGION_FLAG_CONTESTED, REGION_FLAG_CUT_OFF,
+        REGION_FLAG_HQ_ALLIES, REGION_FLAG_HQ_AXIS, TerritoryPreset,
+    };
+
+    let mut runtime = CGameRuntime::default();
+    let mut gs = Gamestate {
+        client_num: 1,
+        ..Gamestate::default()
+    };
+    gs.configstrings
+        .insert(CS_PLAYERS + 1, r"\n\AlliedLead\t\2\c\0".to_owned());
+    gs.configstrings.insert(
+        CS_TERRITORY_META,
+        "v=1;m=0;rc=3;lc=2;at=0;lt=0;as=10;ls=20;af=-1;w=0;wh=0:0".to_owned(),
+    );
+    let initial_regions = format!(
+        "0,axis_hq,Axis Base,1,1,100,{REGION_FLAG_HQ_AXIS},-2000,0,64,512,512,1,0,1|\
+         1,mid,Central Bridge,2,2,100,{REGION_FLAG_CONTESTED},0,0,64,512,512,0,1,1|\
+         2,allies_hq,Allies Base,2,2,100,{REGION_FLAG_HQ_ALLIES},2000,0,64,512,512,0,1,1"
+    );
+    gs.configstrings
+        .insert(CS_TERRITORY_REGIONS_BASE, initial_regions);
+    gs.configstrings
+        .insert(CS_TERRITORY_LINKS_BASE, "0-1,1-2".to_owned());
+    gs.configstrings.insert(
+        CS_TERRITORY_CAPPOINTS_BASE,
+        "1,0,A,2,1,30,100,1000,0,0,64,256".to_owned(),
+    );
+
+    runtime.on_gamestate(&gs).expect("apply gamestate");
+    assert!(runtime.state.territory.is_active());
+    let overlay = runtime.state.territory.map_overlay();
+    assert_eq!(overlay.mode, TerritoryPreset::Territory);
+    assert_eq!(overlay.regions.len(), 3);
+    assert_eq!(overlay.links.len(), 2);
+    assert_eq!(overlay.capture_points.len(), 1);
+    assert_eq!(overlay.axis_score, 10);
+    assert_eq!(overlay.allies_score, 20);
+
+    // Local player inside capture point A at t=3000ms (2s after stamp 1000ms @ +10%/s).
+    let zone = runtime
+        .state
+        .update_territory_hud(Vec3::new(32.0, 0.0, 64.0), Team::Allies, 3000)
+        .expect("local player inside capture zone")
+        .clone();
+    assert_eq!(zone.region_name, "Central Bridge");
+    assert_eq!(zone.point_name, "A");
+    assert_eq!(zone.progress_pct, 50);
+    assert!(zone.contested);
+    assert_eq!(runtime.state.active_capture_zone.as_ref(), Some(&zone));
+
+    // Incremental `cs` server command flips Central Bridge to Axis and marks Allies HQ cut-off.
+    runtime.state.server_time_ms = 5000;
+    let flipped_regions = format!(
+        "0,axis_hq,Axis Base,1,1,100,{REGION_FLAG_HQ_AXIS},-2000,0,64,512,512,1,0,1|\
+         1,mid,Central Bridge,1,1,100,0,0,0,64,512,512,1,0,1|\
+         2,allies_hq,Allies Base,2,2,100,{},2000,0,64,512,512,0,1,1",
+        REGION_FLAG_HQ_ALLIES | REGION_FLAG_CUT_OFF
+    );
+    let cmd = format!("cs {CS_TERRITORY_REGIONS_BASE} \"{flipped_regions}\"");
+    let _ = runtime
+        .on_server_command(&cmd)
+        .expect("apply cs territory update");
+
+    let mut out = CGameOutput::new();
+    runtime.update_territory_after_frame(&mut out);
+    assert!(
+        out.alerts
+            .iter()
+            .any(|a| a.message.contains("Central Bridge") && a.message.contains("lost")),
+        "expected RegionLost alert for local Allied player, got {:?}",
+        out.alerts
+    );
+    assert!(
+        out.alerts
+            .iter()
+            .any(|a| a.message.contains("Allies Base") && a.message.contains("cut off")),
+        "expected RegionCutOff alert, got {:?}",
+        out.alerts
+    );
+
+    // Reset clears territory state and active capture zone cleanly.
+    runtime.state.reset();
+    assert!(!runtime.state.territory.is_active());
+    assert!(runtime.state.active_capture_zone.is_none());
 }

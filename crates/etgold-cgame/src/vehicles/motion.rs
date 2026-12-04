@@ -1,4 +1,4 @@
-//! Presentation-only vehicle motion (#86): sub-tick pose blending, velocity feed-forward pose
+//! Presentation-only vehicle motion: sub-tick pose blending, velocity feed-forward pose
 //! smoothing for interpolated hulls, and a client-only cosmetic sprung-body (spring-damper)
 //! suspension. Nothing here feeds back into `bg_vmove` prediction or the wire.
 //!
@@ -266,7 +266,7 @@ pub fn exp_blend(dt: f32, tau: f32) -> f32 {
     1.0 - (-dt / tau).exp()
 }
 
-/// Client-only cosmetic spring-damper on a vehicle's rendered hull (#86).
+/// Client-only cosmetic spring-damper on a vehicle's rendered hull.
 ///
 /// The chassis pose (physics / prediction / interpolation) is treated as the wheel contact frame
 /// and the body as a sprung mass on it: longitudinal acceleration squats / dives the nose,
@@ -508,11 +508,7 @@ impl VehiclePoseSmoother {
             return self.snap(target_origin, target_angles);
         }
         let angles = predicted_angles + angle_error * exp_blend(dt, POSE_SMOOTH_ANGLE_SEC);
-        let angles = Vec3::new(
-            wrap_deg_180(angles.x),
-            wrap_deg_180(angles.y),
-            wrap_deg_180(angles.z),
-        );
+        let angles = angle_delta_deg(Vec3::ZERO, angles);
         self.pose = Some((origin, angles));
         (origin, angles)
     }
@@ -523,11 +519,6 @@ impl VehiclePoseSmoother {
         self.angular_rate = Vec3::ZERO;
         (origin, angles)
     }
-}
-
-/// Wrap degrees into `(-180, 180]` (keeps accumulated smoothed angles bounded).
-fn wrap_deg_180(deg: f32) -> f32 {
-    shortest_deg_delta(0.0, deg)
 }
 
 #[cfg(test)]

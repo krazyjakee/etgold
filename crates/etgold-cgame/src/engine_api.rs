@@ -262,7 +262,7 @@ pub trait CGameModule {
     fn on_server_command(&mut self, command: &str) -> Result<CGameOutput, CGameError>;
 
     /// Ingest a newly decoded world snapshot (`svc_snapshot`), shared via [`Arc`] to avoid
-    /// per-snapshot deep copies on ET:Legacy / Native profiles (#129).
+    /// per-snapshot deep copies on ET:Legacy / Native profiles.
     fn on_snapshot(&mut self, snapshot: Arc<Snapshot>) -> Result<(), CGameError>;
 
     /// Record a newly sampled local `UserCmd` into the prediction ring buffer.

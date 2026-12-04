@@ -25,21 +25,12 @@ pub(crate) struct GeoAccum {
     pub(crate) normals: Vec<[f32; 3]>,
     pub(crate) uvs: Vec<[f32; 2]>,
     pub(crate) indices: Vec<u32>,
-    /// World-aligned box-projected UVs: Quake units per texture repeat along `(u, v)` (#138).
+    /// World-aligned box-projected UVs: Quake units per texture repeat along `(u, v)`.
     /// `None` keeps the legacy per-face / planar UVs.
     pub(crate) uv_scale: Option<Vec2>,
 }
 
 impl GeoAccum {
-    /// Accumulator whose UVs are box-projected at `units` Quake units per texture repeat.
-    #[allow(dead_code)]
-    pub(crate) fn with_uv_scale(units: Vec2) -> Self {
-        Self {
-            uv_scale: Some(units.max(Vec2::splat(1.0))),
-            ..Self::default()
-        }
-    }
-
     /// UV of id Tech 3 point `p` on a surface with normal `n`: box projection along the
     /// dominant normal axis when [`Self::uv_scale`] is set (walls: `u` horizontal, `v` down;
     /// floors / roofs: `u` along X, `v` along Y), else the legacy planar mapping.
@@ -55,26 +46,6 @@ impl GeoAccum {
         } else {
             [-p.x * n.y.signum() / s.x, -p.z / s.y]
         }
-    }
-
-    /// Append one quad (id Tech 3 corners, counter-clockwise seen from the front) with explicit
-    /// UVs and per-corner normals.
-    #[allow(dead_code)]
-    pub(crate) fn push_quad_uv(
-        &mut self,
-        corners_et: [Vec3; 4],
-        uvs: [[f32; 2]; 4],
-        normals_et: [Vec3; 4],
-    ) {
-        let base = self.positions.len() as u32;
-        for ((p, uv), n) in corners_et.iter().zip(uvs).zip(normals_et) {
-            self.positions.push(et_to_gltf(*p));
-            self.normals
-                .push(et_to_gltf(n.try_normalize().unwrap_or(Vec3::Z)));
-            self.uvs.push(uv);
-        }
-        self.indices
-            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
     /// Append an axis-aligned box authored in id Tech 3 Z-up (`mins..maxs`), converted to glTF
@@ -143,159 +114,10 @@ impl GeoAccum {
                 .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
     }
-
-    /// Append flat-shaded triangles (`tris` index `verts`, counter-clockwise seen from outside in
-    /// id Tech 3 space). Every triangle gets its own vertices and face normal.
-    #[allow(dead_code)]
-    pub(crate) fn push_flat(&mut self, verts_et: &[Vec3], tris: &[[u32; 3]]) {
-        for tri in tris {
-            let (Some(&a), Some(&b), Some(&c)) = (
-                verts_et.get(tri[0] as usize),
-                verts_et.get(tri[1] as usize),
-                verts_et.get(tri[2] as usize),
-            ) else {
-                continue;
-            };
-            let n = (b - a).cross(c - a);
-            if n.length_squared() <= 1e-12 {
-                continue;
-            }
-            let n_et = n.normalize();
-            let n = et_to_gltf(n_et);
-            let base = self.positions.len() as u32;
-            for p in [a, b, c] {
-                self.positions.push(et_to_gltf(p));
-                self.normals.push(n);
-                self.uvs.push(self.uv_at(p, n_et));
-            }
-            self.indices.extend_from_slice(&[base, base + 1, base + 2]);
-        }
-    }
-
-    /// Append smooth-shaded triangles sharing `verts` (area-weighted averaged vertex normals).
-    #[allow(dead_code)]
-    pub(crate) fn push_smooth(&mut self, verts_et: &[Vec3], tris: &[[u32; 3]]) {
-        let mut acc = vec![Vec3::ZERO; verts_et.len()];
-        for tri in tris {
-            let idx = tri.map(|i| i as usize);
-            if idx.iter().any(|&i| i >= verts_et.len()) {
-                continue;
-            }
-            let [a, b, c] = idx.map(|i| verts_et[i]);
-            let n = (b - a).cross(c - a);
-            for i in idx {
-                acc[i] += n;
-            }
-        }
-        let base = self.positions.len() as u32;
-        for (p, n) in verts_et.iter().zip(&acc) {
-            let n = n.try_normalize().unwrap_or(Vec3::Z);
-            self.positions.push(et_to_gltf(*p));
-            self.normals.push(et_to_gltf(n));
-            self.uvs.push(self.uv_at(*p, n));
-        }
-        for tri in tris {
-            if tri.iter().all(|&i| (i as usize) < verts_et.len()) {
-                self.indices
-                    .extend_from_slice(&[base + tri[0], base + tri[1], base + tri[2]]);
-            }
-        }
-    }
-
-    /// Append an oriented box: `center` plus `half.x * axes[0]`, `half.y * axes[1]`,
-    /// `half.z * axes[2]` (a right-handed orthonormal basis).
-    #[allow(dead_code)]
-    pub(crate) fn push_oriented_box(&mut self, center: Vec3, axes: [Vec3; 3], half: Vec3) {
-        let (verts, tris) = oriented_box_mesh(center, axes, half);
-        self.push_flat(&verts, &tris);
-    }
-
-    /// Append a flat-sided frustum (cylinder / cone) around the vertical axis through `base`.
-    #[allow(dead_code)]
-    pub(crate) fn push_frustum(&mut self, spec: Frustum) {
-        let (verts, tris) = frustum_mesh(spec);
-        if spec.smooth {
-            self.push_smooth(&verts, &tris);
-        } else {
-            self.push_flat(&verts, &tris);
-        }
-    }
 }
 
 fn planar_uv(p: Vec3) -> [f32; 2] {
     [(p.x + p.y) / 128.0, -p.z / 128.0]
-}
-
-/// Vertical frustum (cylinder, cone or truncated cone) description in id Tech 3 space.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Frustum {
-    /// Centre of the bottom ring.
-    pub base: Vec3,
-    /// Bottom ring radius.
-    pub r0: f32,
-    /// Top ring radius (`0` = cone apex).
-    pub r1: f32,
-    /// Height above `base`.
-    pub height: f32,
-    /// Ring segment count (clamped to `3..=64`).
-    pub segments: u32,
-    /// Ring rotation in radians.
-    pub phase: f32,
-    /// Emit the bottom cap.
-    pub cap_bottom: bool,
-    /// Emit the top cap (ignored for cones).
-    pub cap_top: bool,
-    /// Smooth (shared) normals instead of flat facets.
-    pub smooth: bool,
-}
-
-/// Vertices and counter-clockwise triangles of a [`Frustum`].
-#[allow(dead_code)]
-pub(crate) fn frustum_mesh(f: Frustum) -> (Vec<Vec3>, Vec<[u32; 3]>) {
-    let seg = f.segments.clamp(3, 64);
-    let mut verts = Vec::with_capacity(seg as usize * 2 + 2);
-    let mut tris = Vec::new();
-    let ring = |r: f32, z: f32, verts: &mut Vec<Vec3>| {
-        for i in 0..seg {
-            let a = f.phase + i as f32 / seg as f32 * std::f32::consts::TAU;
-            verts.push(f.base + Vec3::new(a.cos() * r, a.sin() * r, z));
-        }
-    };
-    ring(f.r0, 0.0, &mut verts);
-    let cone = f.r1 <= 1e-3;
-    if cone {
-        verts.push(f.base + Vec3::new(0.0, 0.0, f.height));
-        let apex = seg;
-        for i in 0..seg {
-            let j = (i + 1) % seg;
-            tris.push([i, j, apex]);
-        }
-    } else {
-        ring(f.r1, f.height, &mut verts);
-        for i in 0..seg {
-            let j = (i + 1) % seg;
-            tris.push([i, j, seg + j]);
-            tris.push([i, seg + j, seg + i]);
-        }
-        if f.cap_top {
-            let c = verts.len() as u32;
-            verts.push(f.base + Vec3::new(0.0, 0.0, f.height));
-            for i in 0..seg {
-                let j = (i + 1) % seg;
-                tris.push([seg + i, seg + j, c]);
-            }
-        }
-    }
-    if f.cap_bottom {
-        let c = verts.len() as u32;
-        verts.push(f.base);
-        for i in 0..seg {
-            let j = (i + 1) % seg;
-            tris.push([j, i, c]);
-        }
-    }
-    (verts, tris)
 }
 
 /// Vertices (8) and counter-clockwise triangles (12) of an oriented box.
@@ -326,81 +148,6 @@ pub(crate) fn oriented_box_mesh(
     for q in quads {
         tris.push([q[0], q[1], q[2]]);
         tris.push([q[0], q[2], q[3]]);
-    }
-    (verts, tris)
-}
-
-/// Unit icosphere (`subdiv` midpoint subdivisions of an icosahedron), counter-clockwise outward.
-#[allow(dead_code)]
-pub(crate) fn icosphere(subdiv: u32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
-    let t = (1.0 + 5.0f32.sqrt()) * 0.5;
-    let mut verts: Vec<Vec3> = [
-        [-1.0, t, 0.0],
-        [1.0, t, 0.0],
-        [-1.0, -t, 0.0],
-        [1.0, -t, 0.0],
-        [0.0, -1.0, t],
-        [0.0, 1.0, t],
-        [0.0, -1.0, -t],
-        [0.0, 1.0, -t],
-        [t, 0.0, -1.0],
-        [t, 0.0, 1.0],
-        [-t, 0.0, -1.0],
-        [-t, 0.0, 1.0],
-    ]
-    .into_iter()
-    .map(|v| Vec3::from_array(v).normalize())
-    .collect();
-    let mut tris: Vec<[u32; 3]> = vec![
-        [0, 11, 5],
-        [0, 5, 1],
-        [0, 1, 7],
-        [0, 7, 10],
-        [0, 10, 11],
-        [1, 5, 9],
-        [5, 11, 4],
-        [11, 10, 2],
-        [10, 7, 6],
-        [7, 1, 8],
-        [3, 9, 4],
-        [3, 4, 2],
-        [3, 2, 6],
-        [3, 6, 8],
-        [3, 8, 9],
-        [4, 9, 5],
-        [2, 4, 11],
-        [6, 2, 10],
-        [8, 6, 7],
-        [9, 8, 1],
-    ];
-    // Ensure outward winding regardless of the table's handedness.
-    for tri in &mut tris {
-        let [a, b, c] = tri.map(|i| verts[i as usize]);
-        if (b - a).cross(c - a).dot(a + b + c) < 0.0 {
-            tri.swap(1, 2);
-        }
-    }
-    for _ in 0..subdiv.min(4) {
-        let mut cache = std::collections::HashMap::<(u32, u32), u32>::new();
-        let mut next = Vec::with_capacity(tris.len() * 4);
-        let mut mid = |a: u32, b: u32, verts: &mut Vec<Vec3>| -> u32 {
-            let key = (a.min(b), a.max(b));
-            *cache.entry(key).or_insert_with(|| {
-                let m = ((verts[a as usize] + verts[b as usize]) * 0.5).normalize();
-                verts.push(m);
-                (verts.len() - 1) as u32
-            })
-        };
-        for [a, b, c] in tris {
-            let ab = mid(a, b, &mut verts);
-            let bc = mid(b, c, &mut verts);
-            let ca = mid(c, a, &mut verts);
-            next.push([a, ab, ca]);
-            next.push([b, bc, ab]);
-            next.push([c, ca, bc]);
-            next.push([ab, bc, ca]);
-        }
-        tris = next;
     }
     (verts, tris)
 }

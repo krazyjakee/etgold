@@ -766,10 +766,15 @@ impl CGameOutput {
 
     /// Append all events from `other` into `self`.
     ///
-    /// When a destination buffer in `self` is empty and `other`'s buffer is non-empty, swaps the
-    /// `Vec` headers in `O(1)` instead of copying elements; when `other`'s buffer is empty, leaves
-    /// `self`'s retained heap capacity intact (#104).
+    /// Swaps empty destination buffers in `O(1)` and retains `self`'s heap capacity when `other`
+    /// is empty.
     pub fn extend(&mut self, mut other: Self) {
+        self.append_from(&mut other);
+    }
+
+    /// Drain all buffered events from `other` into `self`, leaving `other` empty with its
+    /// capacities preserved.
+    pub fn append_from(&mut self, other: &mut Self) {
         extend_vec(&mut self.render, &mut other.render);
         extend_vec(&mut self.audio, &mut other.audio);
         extend_vec(&mut self.vfx, &mut other.vfx);

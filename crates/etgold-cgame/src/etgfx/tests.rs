@@ -521,7 +521,7 @@ fn loads_from_vfs_in_search_order() {
     assert!(set.effect("from_base_same").is_none());
 }
 
-/// The shipped Christmas pack script (#34) parses cleanly and binds what its README promises.
+/// The shipped Christmas pack script parses cleanly and binds what its README promises.
 #[test]
 fn christmas_pack_script_parses_cleanly() {
     let text = include_str!("../../../../mods/xmas/src/scripts/xmas.etgfx");

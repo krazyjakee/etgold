@@ -67,7 +67,7 @@ pub fn build_tank_glb(lod1: bool) -> Result<Vec<u8>, String> {
     let mat_track = b.add_material("tank_tracks", [0.14, 0.14, 0.15, 1.0], 0.25, 0.88);
     let mat_gun = b.add_material("tank_gunmetal", [0.20, 0.22, 0.23, 1.0], 0.65, 0.45);
 
-    // 1. Hull mesh (lower tub + upper sloped glacis + engine deck).
+    // Hull mesh (lower tub + upper sloped glacis + engine deck).
     let mut hull_geo = GeoAccum::default();
     hull_geo.push_box(Vec3::new(-94.0, -38.0, 12.0), Vec3::new(92.0, 38.0, 56.0));
     if !lod1 {
@@ -80,7 +80,7 @@ pub fn build_tank_glb(lod1: bool) -> Result<Vec<u8>, String> {
     }
     let hull_mesh = b.add_mesh("tank_hull_mesh", &hull_geo, mat_armor)?;
 
-    // 2. Left & right track assemblies.
+    // Left & right track assemblies.
     let mut left_tread = GeoAccum::default();
     left_tread.push_box(Vec3::new(-92.0, 38.0, 0.0), Vec3::new(92.0, 56.0, 38.0));
     let left_tread_mesh = b.add_mesh("tank_tread_left_mesh", &left_tread, mat_track)?;
@@ -89,7 +89,7 @@ pub fn build_tank_glb(lod1: bool) -> Result<Vec<u8>, String> {
     right_tread.push_box(Vec3::new(-92.0, -56.0, 0.0), Vec3::new(92.0, -38.0, 38.0));
     let right_tread_mesh = b.add_mesh("tank_tread_right_mesh", &right_tread, mat_track)?;
 
-    // 3. Main turret mesh (authored relative to `TANK_SPEC.turret_pivot_local`).
+    // Main turret mesh (authored relative to `TANK_SPEC.turret_pivot_local`).
     let mut turret_geo = GeoAccum::default();
     turret_geo.push_box(Vec3::new(-44.0, -34.0, 0.0), Vec3::new(38.0, 34.0, 30.0));
     if !lod1 {
@@ -99,7 +99,7 @@ pub fn build_tank_glb(lod1: bool) -> Result<Vec<u8>, String> {
     }
     let turret_mesh = b.add_mesh("tank_turret_mesh", &turret_geo, mat_armor)?;
 
-    // 4. Main cannon barrel (relative to turret pivot).
+    // Main cannon barrel (relative to turret pivot).
     let mut barrel_geo = GeoAccum::default();
     barrel_geo.push_box(Vec3::new(28.0, -10.0, 2.0), Vec3::new(46.0, 10.0, 18.0));
     barrel_geo.push_box(Vec3::new(46.0, -4.5, 5.5), Vec3::new(124.0, 4.5, 14.5));
@@ -109,7 +109,7 @@ pub fn build_tank_glb(lod1: bool) -> Result<Vec<u8>, String> {
     }
     let barrel_mesh = b.add_mesh("tank_barrel_mesh", &barrel_geo, mat_gun)?;
 
-    // 5. Top-mounted MG cradle & barrel (relative to `top_mg_pivot_offset`).
+    // Top-mounted MG cradle & barrel (relative to `top_mg_pivot_offset`).
     let mut mg_geo = GeoAccum::default();
     mg_geo.push_box(Vec3::new(-12.0, -4.0, -4.0), Vec3::new(14.0, 4.0, 6.0));
     mg_geo.push_box(Vec3::new(14.0, -2.0, -1.0), Vec3::new(38.0, 2.0, 3.0));
@@ -184,7 +184,7 @@ pub fn build_truck_glb(lod1: bool) -> Result<Vec<u8>, String> {
     let mat_wood = b.add_material("truck_bed_wood", [0.42, 0.32, 0.21, 1.0], 0.05, 0.90);
     let mat_tire = b.add_material("truck_tire", [0.12, 0.12, 0.13, 1.0], 0.08, 0.92);
 
-    // 1. Chassis + cab + engine hood.
+    // Chassis + cab + engine hood.
     let mut hull_geo = GeoAccum::default();
     // Main chassis frame rails.
     hull_geo.push_box(Vec3::new(-106.0, -34.0, 14.0), Vec3::new(104.0, 34.0, 28.0));
@@ -203,7 +203,7 @@ pub fn build_truck_glb(lod1: bool) -> Result<Vec<u8>, String> {
     }
     let hull_mesh = b.add_mesh("truck_hull_mesh", &hull_geo, mat_body)?;
 
-    // 2. Open rear troop-transport cargo bed (floor, side walls, tailgate, passenger benches).
+    // Open rear troop-transport cargo bed (floor, side walls, tailgate, passenger benches).
     let mut bed_geo = GeoAccum::default();
     bed_geo.push_box(Vec3::new(-106.0, -42.0, 28.0), Vec3::new(18.0, 42.0, 34.0));
     // Left & right side walls.
@@ -221,7 +221,7 @@ pub fn build_truck_glb(lod1: bool) -> Result<Vec<u8>, String> {
     }
     let bed_mesh = b.add_mesh("truck_bed_mesh", &bed_geo, mat_wood)?;
 
-    // 3. Wheel mesh (shared across 4 named wheel nodes: wheel_fl, wheel_fr, wheel_rl, wheel_rr).
+    // Wheel mesh (shared across 4 named wheel nodes: wheel_fl, wheel_fr, wheel_rl, wheel_rr).
     let mut wheel_geo = GeoAccum::default();
     let r = TRANSPORT_TRUCK_SPEC.wheel_radius;
     if lod1 {

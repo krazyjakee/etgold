@@ -1,0 +1,759 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use etgold_bsp::{
+    EGW_FORMAT_VERSION, EGW_SURFACE_FORMAT_VERSION, EgwBrushFace, EgwBrushPlane, EgwCollisionBrush,
+    EgwCommandMap, EgwGrassLayer, EgwHeightfieldTile, EgwHeightfieldTileData, EgwInlineModel,
+    EgwInstance, EgwManifest, EgwMaterialRef, EgwProbeVolume, EgwSunLight, EgwSurfaceTable,
+    EgwTerritoryRegion, MAX_EGW_BRUSHES, MAX_EGW_INSTANCES, MAX_EGW_PLANES_PER_BRUSH,
+};
+use etgold_physics::{CONTENTS_SOLID, CONTENTS_WATER, SURF_NODRAW};
+use glam::Vec3;
+
+use super::entities::{
+    WorldspawnMetadata, compute_entity_brush_bounds, finalize_territory_graph,
+    format_capture_point_entity_block, format_entity_block, format_volume_marker_entity_block,
+    is_volume_marker_entity, parse_misc_gltf_prop_entity, parse_team_hq_entity,
+    parse_territory_capture_point_entity, parse_territory_link_entity,
+    parse_territory_region_entity, parse_worldspawn_metadata,
+};
+use super::tank_arena::compile_tank_arena;
+use crate::trenchbroom::{
+    DEFAULT_PREVIEW_RESOLUTION, MapBrush, TerrainPreviewTile, build_multi_tile_terrain_preview_glb,
+    parse_trenchbroom_map,
+};
+use crate::{BuildReport, EntrySource, ModkitError, write_pk3};
+
+/// Source heightfield input for [`compile_world`].
+#[derive(Debug, Clone)]
+pub struct HeightfieldTileInput {
+    /// World-space XY origin (`[x, y]`) in Z-up Quake units.
+    pub origin_xy: [f32; 2],
+    /// Side length of this square tile in Quake units.
+    pub tile_size: f32,
+    /// Minimum Z elevation mapped to `0`.
+    pub min_z: f32,
+    /// Maximum Z elevation mapped to `u16::MAX`.
+    pub max_z: f32,
+    /// Sample grid resolution along X and Y (`resolution * resolution` samples).
+    pub resolution: u32,
+    /// 16-bit height samples in row-major order.
+    pub samples: Vec<u16>,
+    /// Combined `SURF_*` flags reported on terrain hits.
+    pub surface_flags: u32,
+    /// Optional splat mask VFS path.
+    pub splat_path: Option<String>,
+    /// Ordered terrain splat material layers.
+    pub material_layers: Vec<String>,
+}
+
+impl HeightfieldTileInput {
+    /// Locate the first tile covering `(wx, wy)` and return `(tile_index, tile, u, v)`.
+    pub(crate) fn find_in(tiles: &[Self], wx: f32, wy: f32) -> Option<(usize, &Self, f32, f32)> {
+        for (idx, tile) in tiles.iter().enumerate() {
+            let max_x = tile.origin_xy[0] + tile.tile_size;
+            let max_y = tile.origin_xy[1] + tile.tile_size;
+            if (tile.origin_xy[0]..=max_x).contains(&wx)
+                && (tile.origin_xy[1]..=max_y).contains(&wy)
+            {
+                let u = ((wx - tile.origin_xy[0]) / tile.tile_size).clamp(0.0, 1.0);
+                let v = ((wy - tile.origin_xy[1]) / tile.tile_size).clamp(0.0, 1.0);
+                return Some((idx, tile, u, v));
+            }
+        }
+        None
+    }
+
+    fn grid_height(&self, x: usize, y: usize) -> f32 {
+        let res = self.resolution as usize;
+        if res == 0 || self.samples.is_empty() {
+            return self.min_z;
+        }
+        let cx = x.min(res - 1);
+        let cy = y.min(res - 1);
+        let Some(&raw) = self.samples.get(cy * res + cx) else {
+            return self.min_z;
+        };
+        self.min_z + (f32::from(raw) / f32::from(u16::MAX)) * (self.max_z - self.min_z)
+    }
+
+    /// Bilinearly sample world-space Z elevation at normalized tile coordinates `(u, v)`.
+    pub(crate) fn sample_height(&self, u: f32, v: f32) -> f32 {
+        let res = self.resolution as usize;
+        if res < 2 || self.samples.len() < res * res {
+            return self.min_z;
+        }
+        let max_idx = res - 1;
+        let fx = u.clamp(0.0, 1.0) * max_idx as f32;
+        let fy = v.clamp(0.0, 1.0) * max_idx as f32;
+        let x0 = (fx.floor() as usize).min(max_idx);
+        let y0 = (fy.floor() as usize).min(max_idx);
+        let x1 = (x0 + 1).min(max_idx);
+        let y1 = (y0 + 1).min(max_idx);
+        let tx = (fx - x0 as f32).clamp(0.0, 1.0);
+        let ty = (fy - y0 as f32).clamp(0.0, 1.0);
+        let h00 = self.grid_height(x0, y0);
+        let h10 = self.grid_height(x1, y0);
+        let h01 = self.grid_height(x0, y1);
+        let h11 = self.grid_height(x1, y1);
+        let hx0 = h00 + (h10 - h00) * tx;
+        let hx1 = h01 + (h11 - h01) * tx;
+        hx0 + (hx1 - hx0) * ty
+    }
+
+    /// Estimate the upward-facing unit surface normal in right-handed Z-up space at `(u, v)`.
+    pub(crate) fn sample_normal(&self, u: f32, v: f32) -> Vec3 {
+        if self.resolution < 2 || !self.tile_size.is_finite() || self.tile_size <= 0.0 {
+            return Vec3::Z;
+        }
+        let uc = u.clamp(0.0, 1.0);
+        let vc = v.clamp(0.0, 1.0);
+        let step = 1.0 / (self.resolution - 1) as f32;
+        let u0 = (uc - step).max(0.0);
+        let u1 = (uc + step).min(1.0);
+        let v0 = (vc - step).max(0.0);
+        let v1 = (vc + step).min(1.0);
+        let dx = (u1 - u0) * self.tile_size;
+        let dy = (v1 - v0) * self.tile_size;
+        let dh_dx = if dx > 0.0 {
+            (self.sample_height(u1, vc) - self.sample_height(u0, vc)) / dx
+        } else {
+            0.0
+        };
+        let dh_dy = if dy > 0.0 {
+            (self.sample_height(uc, v1) - self.sample_height(uc, v0)) / dy
+        } else {
+            0.0
+        };
+        let n = Vec3::new(-dh_dx, -dh_dy, 1.0).normalize_or_zero();
+        if n == Vec3::ZERO { Vec3::Z } else { n }
+    }
+}
+
+/// Complete compilation inputs for [`compile_world`].
+#[derive(Debug, Clone)]
+pub struct WorldCompileInput {
+    /// Map stem (e.g. `"tank_arena"`).
+    pub name: String,
+    /// Optional TrenchBroom `.map` source text (for `col_*` hulls, inline `*N` models, entities).
+    pub trenchbroom_map: Option<String>,
+    /// Heightfield terrain tiles to encode as `EHF1`.
+    pub heightfields: Vec<HeightfieldTileInput>,
+    /// Static glTF 2.0 prop instances.
+    pub instances: Vec<EgwInstance>,
+    /// Directional sun light parameters.
+    pub sun: EgwSunLight,
+    /// Optional command map projection.
+    pub command_map: Option<EgwCommandMap>,
+    /// Material references (KTX2 BC7/BC5 + TGA/PNG/JPG fallback).
+    pub materials: Vec<EgwMaterialRef>,
+    /// Optional VFS path to world-aligned RGBA grass mask (`R`=growth, `G`=edge, `B`=moisture).
+    pub grass_mask_path: Option<String>,
+    /// Procedural GPU grass layers rendered over heightfield tiles.
+    pub grass_layers: Vec<EgwGrassLayer>,
+    /// Whether to emit a TrenchBroom terrain preview `.glb` covering all heightfield tiles.
+    pub generate_preview_glb: bool,
+    /// Prop `.glb` bytes available at compile time, keyed by VFS path.
+    pub model_sources: BTreeMap<String, Vec<u8>>,
+    /// Directories searched as `<dir>/<model_path>` for instance `.glb` files missing from
+    /// [`Self::model_sources`] (e.g. the `src/` tree of a pack being built).
+    pub model_search_dirs: Vec<PathBuf>,
+}
+
+/// Compiled `.egw` world output ready to write to disk or package into a `.pk3`.
+#[derive(Debug, Clone)]
+pub struct CompiledWorld {
+    /// Validated `.egw` manifest.
+    pub manifest: EgwManifest,
+    /// Canonical TOML serialization of `maps/<name>.egw`.
+    pub manifest_toml: String,
+    /// Encoded `EHF1` binary heightfield files `(vfs_path, bytes)`.
+    pub heightfield_files: Vec<(String, Vec<u8>)>,
+    /// Additional original VFS assets packaged with the world (e.g. vehicle `.glb` models).
+    pub extra_files: Vec<(String, Vec<u8>)>,
+    /// Optional TrenchBroom terrain preview `.glb` bytes.
+    pub preview_glb: Option<Vec<u8>>,
+}
+
+/// Compile a [`WorldCompileInput`] into a validated [`CompiledWorld`].
+pub fn compile_world(input: &WorldCompileInput) -> Result<CompiledWorld, String> {
+    compile_world_with_territories(input, &[], &[], true)
+}
+
+/// Compile a [`WorldCompileInput`] with optional manifest-defined territory regions and links.
+pub(crate) fn compile_world_with_territories(
+    input: &WorldCompileInput,
+    extra_territories: &[EgwTerritoryRegion],
+    extra_territory_links: &[(String, String)],
+    apply_worldspawn_sun: bool,
+) -> Result<CompiledWorld, String> {
+    let map_name = input.name.trim();
+    if map_name.is_empty()
+        || map_name.contains('/')
+        || map_name.contains('\\')
+        || map_name.contains("..")
+    {
+        return Err(format!("invalid map name '{map_name}'"));
+    }
+
+    let mut collision_brushes = Vec::new();
+    let mut surface_faces: Vec<EgwBrushFace> = Vec::new();
+    let mut inline_models = Vec::new();
+    let mut entity_blocks = Vec::new();
+    let mut territories = Vec::new();
+    let mut instances = input.instances.clone();
+    let mut ws_meta = WorldspawnMetadata::default();
+    let mut region_index_by_id: BTreeMap<String, usize> = BTreeMap::new();
+    let mut raw_links: Vec<(String, String)> = Vec::new();
+    let mut raw_capture_points: Vec<String> = Vec::new();
+    let mut raw_team_hqs: Vec<(String, String)> = Vec::new();
+    let mut world_mins = Vec3::splat(f32::INFINITY);
+    let mut world_maxs = Vec3::splat(f32::NEG_INFINITY);
+
+    if let Some(ref map_text) = input.trenchbroom_map {
+        let entities = parse_trenchbroom_map(map_text)?;
+
+        for (ent_idx, ent) in entities.iter().enumerate() {
+            let classname = ent
+                .properties
+                .get("classname")
+                .map(String::as_str)
+                .unwrap_or("");
+            let is_worldspawn = classname.eq_ignore_ascii_case("worldspawn") || ent_idx == 0;
+
+            if is_worldspawn {
+                ws_meta = parse_worldspawn_metadata(ent)?;
+                for brush in &ent.brushes {
+                    let compiled = map_brush_to_egw(brush);
+                    world_mins = world_mins.min(Vec3::from_array(compiled.mins));
+                    world_maxs = world_maxs.max(Vec3::from_array(compiled.maxs));
+                    if let Ok(index) = u32::try_from(collision_brushes.len()) {
+                        surface_faces.extend(textured_brush_faces(index, brush));
+                    }
+                    collision_brushes.push(compiled);
+                }
+                entity_blocks.push(format_entity_block(ent, None));
+            } else if classname.eq_ignore_ascii_case("misc_gltf_prop") {
+                if instances.len() >= MAX_EGW_INSTANCES {
+                    return Err(format!(
+                        "instance count exceeds MAX_EGW_INSTANCES ({MAX_EGW_INSTANCES})"
+                    ));
+                }
+                let inst = parse_misc_gltf_prop_entity(ent)?;
+                world_mins = world_mins.min(Vec3::from_array(inst.origin));
+                world_maxs = world_maxs.max(Vec3::from_array(inst.origin));
+                instances.push(inst);
+            } else if classname.eq_ignore_ascii_case("territory_region") {
+                let region = parse_territory_region_entity(ent)?;
+                if region_index_by_id.contains_key(&region.id) {
+                    return Err(format!("duplicate territory_region id '{}'", region.id));
+                }
+                world_mins = world_mins.min(Vec3::from_array(region.mins));
+                world_maxs = world_maxs.max(Vec3::from_array(region.maxs));
+                let idx = territories.len();
+                region_index_by_id.insert(region.id.clone(), idx);
+                territories.push(region);
+                entity_blocks.push(format_entity_block(ent, None));
+            } else if classname.eq_ignore_ascii_case("territory_link") {
+                let link = parse_territory_link_entity(ent)?;
+                raw_links.push(link);
+                entity_blocks.push(format_entity_block(ent, None));
+            } else if classname.eq_ignore_ascii_case("territory_capture_point") {
+                let (region_id, bounds) = parse_territory_capture_point_entity(ent)?;
+                if let Some((b_mins, b_maxs)) = bounds {
+                    world_mins = world_mins.min(b_mins);
+                    world_maxs = world_maxs.max(b_maxs);
+                }
+                raw_capture_points.push(region_id);
+                entity_blocks.push(format_capture_point_entity_block(ent, bounds));
+            } else if classname.eq_ignore_ascii_case("team_hq") {
+                let hq = parse_team_hq_entity(ent)?;
+                raw_team_hqs.push(hq);
+                entity_blocks.push(format_entity_block(ent, None));
+            } else if is_volume_marker_entity(classname) {
+                let bounds = compute_entity_brush_bounds(&ent.brushes);
+                entity_blocks.push(format_volume_marker_entity_block(ent, bounds));
+            } else if !ent.brushes.is_empty() {
+                let model_idx = inline_models.len() + 1;
+                let mut m_mins = Vec3::splat(f32::INFINITY);
+                let mut m_maxs = Vec3::splat(f32::NEG_INFINITY);
+                let mut brushes = Vec::with_capacity(ent.brushes.len());
+                for brush in &ent.brushes {
+                    let compiled = map_brush_to_egw(brush);
+                    m_mins = m_mins.min(Vec3::from_array(compiled.mins));
+                    m_maxs = m_maxs.max(Vec3::from_array(compiled.maxs));
+                    brushes.push(compiled);
+                }
+                if !m_mins.is_finite() || !m_maxs.is_finite() {
+                    m_mins = Vec3::ZERO;
+                    m_maxs = Vec3::ZERO;
+                }
+                world_mins = world_mins.min(m_mins);
+                world_maxs = world_maxs.max(m_maxs);
+                inline_models.push(EgwInlineModel {
+                    mins: m_mins.to_array(),
+                    maxs: m_maxs.to_array(),
+                    brushes,
+                });
+                entity_blocks.push(format_entity_block(ent, Some(model_idx)));
+            } else {
+                entity_blocks.push(format_entity_block(ent, None));
+            }
+        }
+    }
+
+    for region in extra_territories {
+        if region_index_by_id.contains_key(&region.id) {
+            return Err(format!("duplicate territory_region id '{}'", region.id));
+        }
+        world_mins = world_mins.min(Vec3::from_array(region.mins));
+        world_maxs = world_maxs.max(Vec3::from_array(region.maxs));
+        let idx = territories.len();
+        region_index_by_id.insert(region.id.clone(), idx);
+        territories.push(region.clone());
+    }
+    raw_links.extend(extra_territory_links.iter().cloned());
+
+    let territory_links = if !territories.is_empty()
+        || !raw_links.is_empty()
+        || !raw_capture_points.is_empty()
+        || !raw_team_hqs.is_empty()
+    {
+        finalize_territory_graph(
+            &mut territories,
+            &region_index_by_id,
+            &raw_links,
+            &raw_capture_points,
+            &raw_team_hqs,
+        )?
+    } else {
+        Vec::new()
+    };
+
+    let inline_brushes: usize = inline_models.iter().map(|m| m.brushes.len()).sum();
+    let budget = MAX_EGW_BRUSHES.saturating_sub(collision_brushes.len() + inline_brushes);
+    let prop = crate::prop_collision::compile_instance_collision(
+        &instances,
+        &input.model_sources,
+        &input.model_search_dirs,
+        budget,
+    );
+    let proxy_budget = budget.saturating_sub(prop.brushes.len());
+    let proxy_prop =
+        compile_proxy_instance_collision(&instances, &input.model_sources, proxy_budget);
+    let prop_brushes = prop.brushes.len() + proxy_prop.brushes.len();
+    let prop_skipped = prop.skipped_pieces + proxy_prop.skipped_pieces;
+    if prop_brushes > 0 || prop_skipped > 0 {
+        tracing::info!(
+            brushes = prop_brushes,
+            models = prop.models_with_collision + proxy_prop.models_with_collision,
+            instances = prop.instances_with_collision + proxy_prop.instances_with_collision,
+            skipped = prop_skipped,
+            "compiled col_* prop collision"
+        );
+    }
+    for brush in prop.brushes.into_iter().chain(proxy_prop.brushes) {
+        world_mins = world_mins.min(Vec3::from_array(brush.mins));
+        world_maxs = world_maxs.max(Vec3::from_array(brush.maxs));
+        collision_brushes.push(brush);
+    }
+
+    let mut tiles = Vec::with_capacity(input.heightfields.len());
+    let mut heightfield_files = Vec::with_capacity(input.heightfields.len());
+
+    for (idx, hf) in input.heightfields.iter().enumerate() {
+        let expected_samples = (hf.resolution as usize)
+            .checked_mul(hf.resolution as usize)
+            .ok_or_else(|| "heightfield sample count overflow".to_owned())?;
+        if hf.samples.len() != expected_samples {
+            return Err(format!(
+                "heightfield tile {idx} expected {expected_samples} samples, got {}",
+                hf.samples.len()
+            ));
+        }
+        let tile_data = EgwHeightfieldTileData {
+            width: hf.resolution,
+            height: hf.resolution,
+            min_z: hf.min_z,
+            max_z: hf.max_z,
+            samples: hf.samples.clone(),
+        };
+        let encoded = tile_data.encode_ehf();
+        let height_path = format!("maps/{map_name}/tile_{idx}.ehf");
+        heightfield_files.push((height_path.clone(), encoded));
+
+        world_mins = world_mins.min(Vec3::new(hf.origin_xy[0], hf.origin_xy[1], hf.min_z));
+        world_maxs = world_maxs.max(Vec3::new(
+            hf.origin_xy[0] + hf.tile_size,
+            hf.origin_xy[1] + hf.tile_size,
+            hf.max_z + 1024.0,
+        ));
+
+        tiles.push(EgwHeightfieldTile {
+            origin_xy: hf.origin_xy,
+            tile_size: hf.tile_size,
+            resolution: hf.resolution,
+            min_z: hf.min_z,
+            max_z: hf.max_z,
+            height_path,
+            splat_path: hf.splat_path.clone(),
+            surface_flags: hf.surface_flags,
+            material_layers: hf.material_layers.clone(),
+            layer_surface_flags: Vec::new(),
+        });
+    }
+
+    let preview_glb = if input.generate_preview_glb && !input.heightfields.is_empty() {
+        let preview_tiles: Vec<TerrainPreviewTile<'_>> = input
+            .heightfields
+            .iter()
+            .map(|hf| TerrainPreviewTile {
+                width: hf.resolution,
+                height: hf.resolution,
+                min_z: hf.min_z,
+                max_z: hf.max_z,
+                samples: &hf.samples,
+                origin_xy: hf.origin_xy,
+                tile_size: hf.tile_size,
+            })
+            .collect();
+        Some(build_multi_tile_terrain_preview_glb(
+            &preview_tiles,
+            DEFAULT_PREVIEW_RESOLUTION,
+        )?)
+    } else {
+        None
+    };
+
+    if !world_mins.is_finite() || !world_maxs.is_finite() {
+        world_mins = Vec3::new(-1024.0, -1024.0, -256.0);
+        world_maxs = Vec3::new(1024.0, 1024.0, 1024.0);
+    }
+
+    let probe_volume = Some(EgwProbeVolume {
+        mins: world_mins.to_array(),
+        maxs: world_maxs.to_array(),
+        cell_size: [1024.0, 1024.0, 512.0],
+        probe_data_path: None,
+    });
+
+    let sun = if apply_worldspawn_sun && input.sun == EgwSunLight::default() {
+        ws_meta.apply_sun_defaults(&input.sun)
+    } else {
+        input.sun.clone()
+    };
+    let command_map = match &input.command_map {
+        Some(cm) => Some(cm.clone()),
+        None => ws_meta
+            .egw_command_map
+            .as_deref()
+            .filter(|p| !p.eq_ignore_ascii_case("auto"))
+            .map(|image_path| EgwCommandMap {
+                image_path: image_path.to_owned(),
+                world_mins_xy: [world_mins.x, world_mins.y],
+                world_maxs_xy: [world_maxs.x, world_maxs.y],
+            }),
+    };
+
+    let entity_string = entity_blocks.join("\n");
+    let parsed_entities = etgold_bsp::parse_entities(&entity_string).unwrap_or_default();
+    let (portal_areas, bsp_prefabs) =
+        crate::probes::extract_portal_areas_and_prefabs(&parsed_entities);
+
+    let manifest = EgwManifest {
+        version: EGW_FORMAT_VERSION,
+        name: map_name.to_owned(),
+        world_mins: world_mins.to_array(),
+        world_maxs: world_maxs.to_array(),
+        navmesh_path: None,
+        grass_mask_path: input.grass_mask_path.clone(),
+        entity_string,
+        territory_links,
+        interior_lightmaps: Vec::new(),
+        sun,
+        probe_volume,
+        command_map,
+        tiles,
+        instances,
+        collision_brushes,
+        inline_models,
+        portal_areas,
+        bsp_prefabs,
+        territories,
+        materials: input.materials.clone(),
+        grass_layers: input.grass_layers.clone(),
+    };
+
+    let manifest_toml = manifest
+        .to_manifest_string()
+        .map_err(|e| format!("failed to serialize .egw manifest: {e}"))?;
+    // Re-parse through the bounded runtime parser to guarantee every cap & coordinate bound holds.
+    let validated = EgwManifest::parse(&manifest_toml)
+        .map_err(|e| format!("compiled .egw manifest failed validation: {e}"))?;
+
+    let mut extra_files = Vec::new();
+    if !surface_faces.is_empty() {
+        let table = EgwSurfaceTable {
+            version: EGW_SURFACE_FORMAT_VERSION,
+            faces: surface_faces,
+        };
+        let text = table
+            .to_toml_string()
+            .map_err(|e| format!("failed to serialize brush surfaces: {e}"))?;
+        EgwSurfaceTable::parse(&text)
+            .map_err(|e| format!("compiled brush surfaces failed validation: {e}"))?;
+        extra_files.push((EgwSurfaceTable::vfs_path(map_name), text.into_bytes()));
+    }
+
+    Ok(CompiledWorld {
+        manifest: validated,
+        manifest_toml,
+        heightfield_files,
+        extra_files,
+        preview_glb,
+    })
+}
+
+fn is_textured_face_shader(shader: &str) -> bool {
+    let lower = shader.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower.len() > etgold_bsp::MAX_EGW_SHADER_NAME_LEN {
+        return false;
+    }
+    let tool = lower.starts_with("common/")
+        || lower.starts_with("textures/common/")
+        || lower.starts_with("col_")
+        || lower == "noshader"
+        || [
+            "caulk", "nodraw", "clip", "trigger", "hint", "skip", "origin",
+        ]
+        .iter()
+        .any(|k| {
+            lower
+                .rsplit('/')
+                .next()
+                .is_some_and(|leaf| leaf.contains(k))
+        });
+    let path_ok = !lower.starts_with('/')
+        && !lower.contains('\\')
+        && !lower.contains("..")
+        && !lower.ends_with('/')
+        && !lower.contains(char::is_whitespace);
+    !tool && path_ok
+}
+
+fn textured_brush_faces(index: u32, brush: &MapBrush) -> Vec<EgwBrushFace> {
+    brush
+        .planes
+        .iter()
+        .enumerate()
+        .filter_map(|(plane, p)| {
+            let tex = p.tex?;
+            if !is_textured_face_shader(&p.shader) {
+                return None;
+            }
+            Some(EgwBrushFace {
+                brush: index,
+                plane: u32::try_from(plane).ok()?,
+                shader: p.shader.trim().to_owned(),
+                s: tex.s,
+                t: tex.t,
+            })
+        })
+        .collect()
+}
+
+fn compile_proxy_instance_collision(
+    instances: &[EgwInstance],
+    sources: &BTreeMap<String, Vec<u8>>,
+    max_brushes: usize,
+) -> crate::prop_collision::InstanceCollision {
+    let mut cache: BTreeMap<&str, Vec<crate::prop_collision::CollisionHull>> = BTreeMap::new();
+    let mut result = crate::prop_collision::InstanceCollision::default();
+    for inst in instances {
+        let path = inst.model_path.as_str();
+        if path.to_ascii_lowercase().ends_with(".glb") {
+            continue;
+        }
+        let hulls = cache.entry(path).or_insert_with(|| {
+            let bytes = sources.get(path).or_else(|| {
+                sources
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(path))
+                    .map(|(_, v)| v)
+            });
+            let hulls = match bytes {
+                Some(bytes) => crate::prop_collision::collision_hulls_from_glb(bytes)
+                    .unwrap_or_else(|err| {
+                        tracing::warn!(model = path, %err, "cannot read proxy prop collision");
+                        Vec::new()
+                    }),
+                None => Vec::new(),
+            };
+            if !hulls.is_empty() {
+                result.models_with_collision += 1;
+            }
+            hulls
+        });
+        if hulls.is_empty() {
+            continue;
+        }
+        let (brushes, skipped) = crate::prop_collision::instance_brushes(hulls, inst);
+        result.skipped_pieces += skipped;
+        let room = max_brushes.saturating_sub(result.brushes.len());
+        if brushes.len() > room {
+            result.skipped_pieces += brushes.len() - room;
+            tracing::warn!(
+                model = path,
+                max_brushes,
+                "proxy prop collision brush budget exhausted; remaining pieces skipped"
+            );
+        }
+        if room > 0 && !brushes.is_empty() {
+            result.instances_with_collision += 1;
+        }
+        result.brushes.extend(brushes.into_iter().take(room));
+    }
+    result
+}
+
+fn is_water_shader(shader: &str) -> bool {
+    let lower = shader.trim().to_ascii_lowercase();
+    lower.starts_with("textures/liquids/")
+        || lower.starts_with("textures/liquids_sd/")
+        || lower.starts_with("liquids/")
+        || lower.starts_with("liquids_sd/")
+        || lower == "common/water"
+        || lower == "textures/common/water"
+}
+
+fn is_nodraw_brush_shader(shader: &str) -> bool {
+    let lower = shader.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower == "noshader" || lower.starts_with("col_") {
+        return true;
+    }
+    if lower.starts_with("common/") || lower.starts_with("textures/common/") {
+        return !is_water_shader(&lower);
+    }
+    [
+        "caulk", "nodraw", "clip", "trigger", "hint", "skip", "origin",
+    ]
+    .iter()
+    .any(|k| {
+        lower
+            .rsplit('/')
+            .next()
+            .is_some_and(|leaf| leaf.contains(k))
+    })
+}
+
+fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {
+    let mut planes: Vec<EgwBrushPlane> = brush
+        .planes
+        .iter()
+        .map(|p| EgwBrushPlane {
+            normal: p.normal.to_array(),
+            dist: p.dist,
+            surface_flags: if is_nodraw_brush_shader(&p.shader) {
+                SURF_NODRAW
+            } else {
+                0
+            },
+        })
+        .collect();
+    let all_nodraw = !brush.planes.is_empty()
+        && brush
+            .planes
+            .iter()
+            .all(|p| is_nodraw_brush_shader(&p.shader));
+    let contents = if brush.planes.iter().any(|p| is_water_shader(&p.shader)) {
+        CONTENTS_WATER
+    } else {
+        CONTENTS_SOLID
+    };
+    // Axial bevels (q3map `AddBrushBevels`): tangent planes at the exact vertex bounds so box
+    // traces do not snag beyond the corners of rotated / sloped brushes.
+    if brush.mins.is_finite() && brush.maxs.is_finite() {
+        for (axis, dist) in [
+            (Vec3::X, brush.maxs.x),
+            (Vec3::NEG_X, -brush.mins.x),
+            (Vec3::Y, brush.maxs.y),
+            (Vec3::NEG_Y, -brush.mins.y),
+            (Vec3::Z, brush.maxs.z),
+            (Vec3::NEG_Z, -brush.mins.z),
+        ] {
+            let present = brush.planes.iter().any(|p| p.normal.dot(axis) >= 0.99999);
+            if !present && planes.len() < MAX_EGW_PLANES_PER_BRUSH {
+                planes.push(EgwBrushPlane {
+                    normal: axis.to_array(),
+                    dist,
+                    surface_flags: if all_nodraw { SURF_NODRAW } else { 0 },
+                });
+            }
+        }
+    }
+    EgwCollisionBrush {
+        mins: brush.mins.to_array(),
+        maxs: brush.maxs.to_array(),
+        contents,
+        planes,
+    }
+}
+
+/// Package a [`CompiledWorld`] into a deterministic `.pk3` archive (`maps/<name>.egw`, `EHF1`
+/// heightfields, and any bundled original assets such as vehicle `.glb` models).
+pub fn write_compiled_world_pk3(
+    world: &CompiledWorld,
+    out_pk3: &Path,
+) -> Result<BuildReport, ModkitError> {
+    let mut files = BTreeMap::new();
+    files.insert(
+        format!("maps/{}.egw", world.manifest.name),
+        EntrySource::Bytes(world.manifest_toml.as_bytes().to_vec()),
+    );
+    for (path, bytes) in &world.heightfield_files {
+        files.insert(path.clone(), EntrySource::Bytes(bytes.clone()));
+    }
+    for (path, bytes) in &world.extra_files {
+        files.insert(path.clone(), EntrySource::Bytes(bytes.clone()));
+    }
+    if let Some(parent) = out_pk3.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|source| ModkitError::Io {
+            path: parent.to_owned(),
+            source,
+        })?;
+    }
+    write_pk3(out_pk3, &files)?;
+    Ok(BuildReport {
+        pk3: out_pk3.to_owned(),
+        entries: files.into_keys().collect(),
+    })
+}
+
+/// Built-in procedurally generated ETGold Worlds that `etgold-modkit build` compiles from a
+/// map directory without a `pack.toml` (e.g. `maps/tank_arena`).
+pub const BUILTIN_WORLDS: &[&str] = &["tank_arena", "iron_valley"];
+
+/// Compile the built-in world named by `pack_dir`'s last path component into
+/// `<out_dir>/<name>.pk3`; `None` when `pack_dir` does not name a built-in world.
+pub fn build_builtin_world(
+    pack_dir: &Path,
+    out_dir: &Path,
+) -> Option<Result<BuildReport, ModkitError>> {
+    let name = pack_dir.file_name()?.to_str()?;
+    if !BUILTIN_WORLDS.contains(&name) {
+        return None;
+    }
+    let compiled = match name {
+        "tank_arena" => compile_tank_arena(),
+        "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_dir)),
+        _ => return None,
+    };
+    Some(
+        compiled.map_err(ModkitError::Content).and_then(|world| {
+            write_compiled_world_pk3(&world, &out_dir.join(format!("{name}.pk3")))
+        }),
+    )
+}

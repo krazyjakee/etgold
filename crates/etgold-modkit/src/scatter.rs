@@ -1,4 +1,4 @@
-//! Declarative foliage and prop scatter compiler (`[[world.scatter]]`, issue #144).
+//! Declarative foliage and prop scatter compiler (`[[world.scatter]]`).
 //!
 //! Deterministically populates trees, bushes, rocks, and other static props across `.egw` terrain
 //! tiles using grayscale density masks and/or biome splat channels, honoring terrain elevation,
@@ -13,7 +13,7 @@ use std::io::Cursor;
 use std::path::Path;
 
 use etgold_bsp::{EGW_HARD_COORD_BOUND, EgwInstance, EgwLodEntry};
-use glam::{Vec2, Vec3};
+use glam::Vec2;
 use image::{GrayImage, ImageFormat, ImageReader, RgbaImage};
 
 use crate::ModkitError;
@@ -185,11 +185,13 @@ pub fn scatter_rule_instances(
             if wx > maxs_xy[0] || wy > maxs_xy[1] {
                 continue;
             }
-            let Some((tile_idx, tile, u_tile, v_tile)) = find_tile(heightfields, wx, wy) else {
+            let Some((tile_idx, tile, u_tile, v_tile)) =
+                HeightfieldTileInput::find_in(heightfields, wx, wy)
+            else {
                 continue;
             };
 
-            let z = sample_height(tile, u_tile, v_tile);
+            let z = tile.sample_height(u_tile, v_tile);
             if let Some(min_z) = rule.min_z
                 && z < min_z
             {
@@ -207,7 +209,7 @@ pub fn scatter_rule_instances(
                 continue;
             }
 
-            let normal = sample_normal(tile, u_tile, v_tile);
+            let normal = tile.sample_normal(u_tile, v_tile);
             let slope_deg = normal.z.clamp(-1.0, 1.0).acos().to_degrees();
             if slope_deg < rule.min_slope_deg || slope_deg > rule.max_slope_deg {
                 continue;
@@ -421,86 +423,6 @@ fn build_scatter_instance(
         portal_area: -1,
         lod_models,
     }
-}
-
-fn find_tile(
-    tiles: &[HeightfieldTileInput],
-    wx: f32,
-    wy: f32,
-) -> Option<(usize, &HeightfieldTileInput, f32, f32)> {
-    for (idx, tile) in tiles.iter().enumerate() {
-        let max_x = tile.origin_xy[0] + tile.tile_size;
-        let max_y = tile.origin_xy[1] + tile.tile_size;
-        if (tile.origin_xy[0]..=max_x).contains(&wx) && (tile.origin_xy[1]..=max_y).contains(&wy) {
-            let u = ((wx - tile.origin_xy[0]) / tile.tile_size).clamp(0.0, 1.0);
-            let v = ((wy - tile.origin_xy[1]) / tile.tile_size).clamp(0.0, 1.0);
-            return Some((idx, tile, u, v));
-        }
-    }
-    None
-}
-
-fn grid_height(tile: &HeightfieldTileInput, x: usize, y: usize) -> f32 {
-    let res = tile.resolution as usize;
-    if res == 0 || tile.samples.is_empty() {
-        return tile.min_z;
-    }
-    let cx = x.min(res - 1);
-    let cy = y.min(res - 1);
-    let Some(&raw) = tile.samples.get(cy * res + cx) else {
-        return tile.min_z;
-    };
-    tile.min_z + (f32::from(raw) / f32::from(u16::MAX)) * (tile.max_z - tile.min_z)
-}
-
-fn sample_height(tile: &HeightfieldTileInput, u: f32, v: f32) -> f32 {
-    let res = tile.resolution as usize;
-    if res < 2 || tile.samples.len() < res * res {
-        return tile.min_z;
-    }
-    let max_idx = res - 1;
-    let fx = u.clamp(0.0, 1.0) * max_idx as f32;
-    let fy = v.clamp(0.0, 1.0) * max_idx as f32;
-    let x0 = (fx.floor() as usize).min(max_idx);
-    let y0 = (fy.floor() as usize).min(max_idx);
-    let x1 = (x0 + 1).min(max_idx);
-    let y1 = (y0 + 1).min(max_idx);
-    let tx = (fx - x0 as f32).clamp(0.0, 1.0);
-    let ty = (fy - y0 as f32).clamp(0.0, 1.0);
-    let h00 = grid_height(tile, x0, y0);
-    let h10 = grid_height(tile, x1, y0);
-    let h01 = grid_height(tile, x0, y1);
-    let h11 = grid_height(tile, x1, y1);
-    let hx0 = h00 + (h10 - h00) * tx;
-    let hx1 = h01 + (h11 - h01) * tx;
-    hx0 + (hx1 - hx0) * ty
-}
-
-fn sample_normal(tile: &HeightfieldTileInput, u: f32, v: f32) -> Vec3 {
-    if tile.resolution < 2 || !tile.tile_size.is_finite() || tile.tile_size <= 0.0 {
-        return Vec3::Z;
-    }
-    let uc = u.clamp(0.0, 1.0);
-    let vc = v.clamp(0.0, 1.0);
-    let step = 1.0 / (tile.resolution - 1) as f32;
-    let u0 = (uc - step).max(0.0);
-    let u1 = (uc + step).min(1.0);
-    let v0 = (vc - step).max(0.0);
-    let v1 = (vc + step).min(1.0);
-    let dx = (u1 - u0) * tile.tile_size;
-    let dy = (v1 - v0) * tile.tile_size;
-    let dh_dx = if dx > 0.0 {
-        (sample_height(tile, u1, vc) - sample_height(tile, u0, vc)) / dx
-    } else {
-        0.0
-    };
-    let dh_dy = if dy > 0.0 {
-        (sample_height(tile, uc, v1) - sample_height(tile, uc, v0)) / dy
-    } else {
-        0.0
-    };
-    let n = Vec3::new(-dh_dx, -dh_dy, 1.0).normalize_or_zero();
-    if n == Vec3::ZERO { Vec3::Z } else { n }
 }
 
 fn sample_gray(mask: &GrayImage, u: f32, v: f32) -> f32 {

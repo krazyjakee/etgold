@@ -1,4 +1,4 @@
-//! Stock W:ET (`pak0.pk3`) assets referenced by Iron Valley (#138).
+//! Stock W:ET (`pak0.pk3`) assets referenced by Iron Valley.
 //!
 //! ETGold clients always mount `pak0.pk3`, so the world references stock textures, shaders,
 //! models and the sky **by path only**: nothing here is copied into the pack, and the build never

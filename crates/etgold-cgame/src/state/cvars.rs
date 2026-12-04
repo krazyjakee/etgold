@@ -1,6 +1,7 @@
 //! `CG_UpdateCvars`: view, weapon-switching and prediction cvars.
 
-use super::*;
+use super::CGameRuntime;
+use crate::engine_api::ClientEngineApi;
 
 impl CGameRuntime {
     /// `CG_UpdateCvars`: read the view, weapon-switching and prediction cvars through `get` and

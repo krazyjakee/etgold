@@ -93,6 +93,29 @@ pub fn vehicle_hull_collider(ent: &InterpolatedEntity) -> Option<DynamicEntityCo
 /// Highest regular entity number (`ENTITYNUM_MAX_NORMAL = MAX_GENTITIES - 2`).
 pub const ENTITYNUM_MAX_NORMAL: i32 = 1022;
 
+/// Look up an entity by `number` using `binary_search_by_key` on snapshot-sorted slices, with a
+/// linear fallback if a synthetic caller passed an unsorted slice.
+#[inline]
+pub(crate) fn find_entity_by_num(entities: &[EntityState], number: i32) -> Option<&EntityState> {
+    match entities.binary_search_by_key(&number, |e| e.number) {
+        Ok(idx) => Some(&entities[idx]),
+        Err(_) => entities.iter().find(|e| e.number == number),
+    }
+}
+
+/// Look up an interpolated entity by `number` using `binary_search_by_key` on snapshot-sorted
+/// slices, with a linear fallback if a synthetic caller passed an unsorted slice.
+#[inline]
+pub(crate) fn find_interpolated_by_num(
+    entities: &[InterpolatedEntity],
+    number: i32,
+) -> Option<&InterpolatedEntity> {
+    match entities.binary_search_by_key(&number, |e| e.number) {
+        Ok(idx) => Some(&entities[idx]),
+        Err(_) => entities.iter().find(|e| e.number == number),
+    }
+}
+
 /// Classic client entity slots (`MAX_CLIENTS`): get `TR_LINEAR_STOP` snapshot lerp.
 const MAX_CLIENT_ENTITIES: i32 = 64;
 /// ETGold Native client entity slots (`MAX_CLIENTS_NATIVE`): `ET_PLAYER` slots `64..128` also get
