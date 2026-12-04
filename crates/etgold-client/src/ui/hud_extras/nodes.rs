@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use etgold_cvar::{EtColor, parse_color_spans};
 
 use crate::input::KeyBindTable;
 use crate::render::MapVfsResource;
@@ -10,6 +11,7 @@ use crate::ui::crosshair::fade_alpha;
 use crate::ui::hud::{HudAnchor, HudVitalsGroup, layout, rgba, spawn_quake_text, visible_if};
 use crate::ui::hud_layout::{HudComponentTag, HudLayout};
 use crate::ui::state::{CvarStore, UiScreen};
+use crate::ui::theme;
 use crate::ui::vfs_assets::{UiVfsImages, VfsImageSlot, ensure_ui_image, vfs_image_bundle};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
 
@@ -423,9 +425,73 @@ pub(super) fn update_hud_extras_nodes_system(
     }
 }
 
+/// Updates existing Quake-coloured text lines and spans in place (including fade alpha),
+/// returning `false` when the line/span structure changed so the caller can fall back to respawn.
+#[allow(clippy::type_complexity)]
+fn try_update_quake_lines_in_place(
+    root: Entity,
+    text: &str,
+    alpha: f32,
+    children_q: &Query<&Children>,
+    line_styles_q: &mut Query<(&mut TextColor, &mut TextShadow), Without<TextSpan>>,
+    spans_q: &mut Query<(&mut TextSpan, &mut TextColor), Without<TextShadow>>,
+) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let Ok(line_children) = children_q.get(root) else {
+        return false;
+    };
+    let line_entities: &[Entity] = line_children;
+    if text.split('\n').count() != line_entities.len() {
+        return false;
+    }
+    let a = alpha.clamp(0.0, 1.0);
+    let line_color = theme::TEXT_PARCHMENT.with_alpha(a);
+    let shadow_color = Color::srgba(0.0, 0.0, 0.0, 0.8 * a);
+    for (line, &line_ent) in text.split('\n').zip(line_entities) {
+        let Ok(span_children) = children_q.get(line_ent) else {
+            return false;
+        };
+        let span_entities: &[Entity] = span_children;
+        let parsed = parse_color_spans(line);
+        if span_entities.len() != parsed.len()
+            || !line_styles_q.contains(line_ent)
+            || !span_entities.iter().all(|e| spans_q.contains(*e))
+        {
+            return false;
+        }
+        if let Ok((mut root_color, mut shadow)) = line_styles_q.get_mut(line_ent) {
+            if root_color.0 != line_color {
+                root_color.0 = line_color;
+            }
+            if shadow.color != shadow_color {
+                shadow.color = shadow_color;
+            }
+        }
+        for (&span_ent, span) in span_entities.iter().zip(parsed) {
+            if let Ok((mut text_span, mut text_color)) = spans_q.get_mut(span_ent) {
+                if text_span.0 != span.text {
+                    text_span.0 = span.text;
+                }
+                let base = if span.color == EtColor::WHITE {
+                    theme::TEXT_PARCHMENT
+                } else {
+                    theme::et_color_to_bevy(span.color)
+                };
+                let color = base.with_alpha(base.alpha() * a);
+                if text_color.0 != color {
+                    text_color.0 = color;
+                }
+            }
+        }
+    }
+    true
+}
+
 /// Text components (`banner`, `ranktext`, `cursorhintstext`, `sprinttext`, `breathtext`,
 /// `weaponchargetext`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn update_extra_texts_system(
     mut commands: Commands,
     time: Res<Time>,
@@ -435,8 +501,11 @@ pub(super) fn update_extra_texts_system(
     cvars: Res<CvarStore>,
     binds: Option<Res<KeyBindTable>>,
     mut banner: ResMut<BannerPrint>,
+    mut banner_cvar: Local<(Option<u64>, f64)>,
     mut texts: Query<(Entity, &ExtraText, &mut ExtraTextCache, &mut Node)>,
     children_q: Query<&Children>,
+    mut line_styles_q: Query<(&mut TextColor, &mut TextShadow), Without<TextSpan>>,
+    mut spans_q: Query<(&mut TextSpan, &mut TextColor), Without<TextShadow>>,
 ) {
     if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
         return;
@@ -450,7 +519,12 @@ pub(super) fn update_extra_texts_system(
         .map(|h| artillery_hint_text(h, binds.as_deref()))
         .unwrap_or_default();
     let now = time.elapsed_secs_f64() * 1000.0;
-    let banner_ms = f64::from(cvars.0.get_i32("cg_bannerTime").unwrap_or(10_000));
+    let cvar_gen = cvars.0.generation();
+    if banner_cvar.0 != Some(cvar_gen) {
+        banner_cvar.0 = Some(cvar_gen);
+        banner_cvar.1 = f64::from(cvars.0.get_i32("cg_bannerTime").unwrap_or(10_000));
+    }
+    let banner_ms = banner_cvar.1;
     let banner_alpha = banner
         .start_ms
         .and_then(|start| fade_alpha(now - start, banner_ms));
@@ -477,13 +551,24 @@ pub(super) fn update_extra_texts_system(
             node.display = d;
         }
         let text = if shown { text } else { "" };
-        // Alpha quantized to 16 steps: the fade respawns the line a handful of times only.
+        // Alpha quantized to 16 steps: fade updates happen in place without entity churn.
         let alpha_step = (alpha.clamp(0.0, 1.0) * 15.0).round() as u8;
         if cache.0 == text && cache.1 == alpha_step {
             continue;
         }
         text.clone_into(&mut cache.0);
         cache.1 = alpha_step;
+        let a = f32::from(alpha_step) / 15.0;
+        if try_update_quake_lines_in_place(
+            entity,
+            text,
+            a,
+            &children_q,
+            &mut line_styles_q,
+            &mut spans_q,
+        ) {
+            continue;
+        }
         if children_q.get(entity).is_ok() {
             commands.entity(entity).despawn_related::<Children>();
         }
@@ -491,7 +576,6 @@ pub(super) fn update_extra_texts_system(
             continue;
         }
         let px = et_textscale_to_virtual_px(kind.textscale());
-        let a = f32::from(alpha_step) / 15.0;
         commands.entity(entity).with_children(|p| {
             for line in text.split('\n') {
                 spawn_quake_text(p, line, px, a);

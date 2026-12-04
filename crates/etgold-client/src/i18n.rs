@@ -9,10 +9,13 @@
 //!   parameters. Plural entries (`msgid_plural`) parse, but only their `msgstr[0]` is used.
 //! - Changing `cl_lang` reloads the catalog on the next frame: menu labels switch live.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::ops::Deref;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
 use bevy::prelude::*;
 use etgold_cvar::{CvarFlags, CvarRegistry};
@@ -70,7 +73,7 @@ pub struct Catalog {
     /// Language the catalog was loaded for.
     pub language: String,
     /// `msgid` (prefixed by `msgctxt` + `\u{4}` when present) to its first `msgstr`.
-    entries: HashMap<String, String>,
+    entries: HashMap<String, Arc<str>>,
 }
 
 #[derive(Debug, Default)]
@@ -261,7 +264,7 @@ impl Catalog {
             Some(ctx) => format!("{ctx}\u{4}{id}"),
             None => id,
         };
-        self.entries.insert(key, first);
+        self.entries.insert(key, Arc::from(first));
     }
 
     /// Number of translated entries.
@@ -279,7 +282,13 @@ impl Catalog {
     /// Translation of `msgid`, if any.
     #[must_use]
     pub fn translate(&self, msgid: &str) -> Option<&str> {
-        self.entries.get(msgid).map(String::as_str)
+        self.entries.get(msgid).map(Arc::as_ref)
+    }
+
+    /// Shared `Arc<str>` translation of `msgid`, if any (zero heap allocation on hit).
+    #[must_use]
+    pub fn translate_arc(&self, msgid: &str) -> Option<Arc<str>> {
+        self.entries.get(msgid).map(Arc::clone)
     }
 }
 
@@ -343,11 +352,25 @@ pub fn load_catalog(lang: &str, read: impl Fn(&str) -> Option<String>) -> Option
 }
 
 static ACTIVE: RwLock<Option<Catalog>> = RwLock::new(None);
+/// Lock-free fast-path flag: `true` while a non-English [`Catalog`] is installed.
+static HAS_ACTIVE_CATALOG: AtomicBool = AtomicBool::new(false);
+/// Monotonically incremented whenever [`set_catalog`] installs or clears a catalog.
+static CATALOG_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic generation counter bumped on every [`set_catalog`] call so UI panels can cache
+/// translated labels and invalidate them in O(1).
+#[must_use]
+pub fn catalog_generation() -> u64 {
+    CATALOG_GENERATION.load(Ordering::Acquire)
+}
 
 /// Installs `catalog` as the active translation table (`None` = English).
 pub fn set_catalog(catalog: Option<Catalog>) {
     if let Ok(mut active) = ACTIVE.write() {
+        let has_catalog = catalog.is_some();
         *active = catalog;
+        HAS_ACTIVE_CATALOG.store(has_catalog, Ordering::Release);
+        CATALOG_GENERATION.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -437,27 +460,140 @@ pub fn missing_translation_log_path(cvars: &CvarRegistry, lang: &str) -> Option<
     crate::cmd::home_game_dir(cvars).map(|dir| dir.join(format!("missing_translations_{lang}.txt")))
 }
 
-/// Translates a UI string (`I18N_Translate`, `__()`), falling back to `msgid`.
-#[must_use]
-pub fn tr(msgid: &str) -> String {
+/// Borrowed or reference-counted translation result that avoids heap allocation on both
+/// English fallbacks (`Borrowed`) and active-catalog hits (`Shared`).
+#[derive(Debug, Clone)]
+pub enum TrStr<'a> {
+    /// Original `msgid` (English or untranslated fallback; zero heap allocation).
+    Borrowed(&'a str),
+    /// Shared translation from the active [`Catalog`] (refcount bump only; zero heap allocation).
+    Shared(Arc<str>),
+}
+
+impl TrStr<'_> {
+    /// Borrows the translated string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Borrowed(s) => s,
+            Self::Shared(s) => s,
+        }
+    }
+}
+
+impl Deref for TrStr<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for TrStr<'_> {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for TrStr<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl PartialEq for TrStr<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for TrStr<'_> {}
+
+impl PartialEq<str> for TrStr<'_> {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for TrStr<'_> {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+/// Invokes `f` with the translated string for `msgid` without heap allocation on English,
+/// active-catalog hits, or misses.
+pub fn with_tr<R>(msgid: &str, f: impl FnOnce(&str) -> R) -> R {
+    if !HAS_ACTIVE_CATALOG.load(Ordering::Acquire) {
+        return f(msgid);
+    }
     let Ok(active) = ACTIVE.read() else {
-        return msgid.to_owned();
+        return f(msgid);
     };
     let Some(catalog) = active.as_ref() else {
-        return msgid.to_owned();
+        drop(active);
+        return f(msgid);
     };
     if let Some(text) = catalog.translate(msgid) {
-        return text.to_owned();
+        return f(text);
     }
     drop(active);
     record_missing(msgid);
-    msgid.to_owned()
+    f(msgid)
+}
+
+/// Translates `msgid` without heap allocation in English or on missing entries (returns
+/// `Cow::Borrowed(msgid)`, inferred as `Cow<'static, str>` for string literals).
+#[must_use]
+pub fn tr_cow(msgid: &str) -> Cow<'_, str> {
+    if !HAS_ACTIVE_CATALOG.load(Ordering::Acquire) {
+        return Cow::Borrowed(msgid);
+    }
+    let Ok(active) = ACTIVE.read() else {
+        return Cow::Borrowed(msgid);
+    };
+    let Some(catalog) = active.as_ref() else {
+        return Cow::Borrowed(msgid);
+    };
+    if let Some(text) = catalog.translate(msgid) {
+        return Cow::Owned(text.to_owned());
+    }
+    drop(active);
+    record_missing(msgid);
+    Cow::Borrowed(msgid)
+}
+
+/// Translates `msgid` without heap allocation in English, on catalog hits (returns a shared
+/// `Arc<str>` from the catalog), or on misses.
+#[must_use]
+pub fn tr_shared(msgid: &str) -> TrStr<'_> {
+    if !HAS_ACTIVE_CATALOG.load(Ordering::Acquire) {
+        return TrStr::Borrowed(msgid);
+    }
+    let Ok(active) = ACTIVE.read() else {
+        return TrStr::Borrowed(msgid);
+    };
+    let Some(catalog) = active.as_ref() else {
+        return TrStr::Borrowed(msgid);
+    };
+    if let Some(shared) = catalog.translate_arc(msgid) {
+        return TrStr::Shared(shared);
+    }
+    drop(active);
+    record_missing(msgid);
+    TrStr::Borrowed(msgid)
+}
+
+/// Translates a UI string (`I18N_Translate`, `__()`), falling back to `msgid`.
+#[must_use]
+pub fn tr(msgid: &str) -> String {
+    with_tr(msgid, str::to_owned)
 }
 
 /// [`tr`] then substitutes each `%s` in order with `args`.
 #[must_use]
 pub fn tr_fmt(msgid: &str, args: &[&str]) -> String {
-    substitute(&tr(msgid), args)
+    with_tr(msgid, |template| substitute(template, args))
 }
 
 /// Replaces successive `%s` markers in `template` with `args` (extra markers are kept).
@@ -652,7 +788,7 @@ msgstr[1] "%d Spielerinnen"
             None,
             "context entries need the context"
         );
-        let back = c.entries.get("menu\u{4}Back").map(String::as_str);
+        let back = c.entries.get("menu\u{4}Back").map(Arc::as_ref);
         assert_eq!(back, Some("Zurück"), "pgettext key");
         assert_eq!(c.len(), 4);
         assert_eq!(unescape_po(r"a\101\\b\x"), "aA\\bx");
@@ -704,7 +840,45 @@ msgstr[1] "%d Spielerinnen"
         // A msgid no other test uses, so parallel tests can't interfere.
         let key = "i18n-global-test-msgid";
         assert_eq!(tr(key), key);
+        assert!(matches!(tr_cow(key), Cow::Borrowed(s) if s == key));
+        assert!(matches!(tr_shared(key), TrStr::Borrowed(s) if s == key));
         assert_eq!(substitute("%s of %s (%s)", &["1", "%s"]), "1 of %s (%s)");
+    }
+
+    #[test]
+    fn tr_cow_tr_shared_and_catalog_generation_track_active_catalog() {
+        struct ResetCatalogGuard;
+        impl Drop for ResetCatalogGuard {
+            fn drop(&mut self) {
+                set_catalog(None);
+            }
+        }
+
+        let key = "i18n-fast-path-unique-key";
+        let miss = "i18n-fast-path-unique-miss";
+        let _guard = ResetCatalogGuard;
+        set_catalog(None);
+
+        let gen0 = catalog_generation();
+        assert!(matches!(tr_cow(key), Cow::Borrowed(s) if s == key));
+        assert!(matches!(tr_shared(key), TrStr::Borrowed(s) if s == key));
+        assert_eq!(with_tr(key, str::len), key.len());
+
+        let po = format!("msgid \"{key}\"\nmsgstr \"Schnellpfad %s\"\n");
+        let cat = Catalog::parse("de", &po).unwrap();
+        set_catalog(Some(cat));
+
+        let gen1 = catalog_generation();
+        assert!(gen1 > gen0);
+        assert!(matches!(tr_cow(key), Cow::Owned(ref s) if s == "Schnellpfad %s"));
+        assert!(matches!(tr_cow(miss), Cow::Borrowed(s) if s == miss));
+        assert!(matches!(tr_shared(key), TrStr::Shared(ref s) if &**s == "Schnellpfad %s"));
+        assert!(matches!(tr_shared(miss), TrStr::Borrowed(s) if s == miss));
+        assert_eq!(tr_fmt(key, &["42"]), "Schnellpfad 42");
+
+        set_catalog(None);
+        assert!(catalog_generation() > gen1);
+        assert!(matches!(tr_cow(key), Cow::Borrowed(s) if s == key));
     }
 
     #[test]

@@ -6,9 +6,8 @@ use std::sync::LazyLock;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
-use etgold_cgame::{
-    ActiveCaptureZoneHud, Team as CgTeam, TerritoryMapOverlay, TerritoryRegionView,
-};
+use etgold_cgame::territory::TerritoryMapOverlayRef;
+use etgold_cgame::{ActiveCaptureZoneHud, Team as CgTeam, TerritoryRegionView};
 use glam::Vec2;
 
 use crate::ui::theme::egui_colors;
@@ -97,15 +96,49 @@ static UNIT_CIRCLE: LazyLock<[(f32, f32); CIRCLE_SEGMENTS]> = LazyLock::new(|| {
     })
 });
 
-/// Reusable per-view buffers for [`paint_map_background`] / [`paint_map_icons`].
+/// Reusable per-view buffers for [`paint_map_background`], [`paint_map_icons`] and
+/// [`paint_territory_overlay`].
 #[derive(Debug, Default)]
 pub struct MapPaintScratch {
     uv_poly: Vec<(Vec2, Vec2)>,
     clipped: Vec<(Vec2, Vec2)>,
     clip_tmp: Vec<(Vec2, Vec2)>,
     order: Vec<u32>,
+    territory_region_slots: Vec<Option<usize>>,
+    territory_clipped: Vec<Vec2>,
+    territory_clip_tmp: Vec<Vec2>,
+    territory_outline_run: Vec<egui::Pos2>,
     /// Spawn flag screen positions of the last [`paint_map_icons`] call.
     pub flags: Vec<(u8, Vec2)>,
+}
+
+/// Dense lookup ceiling for region indices in [`paint_territory_overlay`] (matches cgame's
+/// `MAX_DECODED_REGIONS = 128` with headroom; larger test indices fall back to a scan).
+const MAX_TERRITORY_INDEX_SLOTS: usize = 256;
+
+impl MapPaintScratch {
+    /// Paints the Territory / Frontline / Conquest overlay onto a command map or automap view
+    /// (#53), reusing this scratch buffer's dense region lookup table and polygon clip buffers
+    /// across frames.
+    pub fn paint_territory_overlay(
+        &mut self,
+        painter: &egui::Painter,
+        shape: MapShape,
+        proj: &MapProjection,
+        overlay: impl Into<TerritoryMapOverlayRef<'_>>,
+        now_secs: f64,
+        show_labels: bool,
+    ) -> TerritoryOverlayPaintStats {
+        paint_territory_overlay_into(
+            painter,
+            shape,
+            proj,
+            overlay.into(),
+            now_secs,
+            show_labels,
+            self,
+        )
+    }
 }
 
 /// Clip shape of a map view.
@@ -854,9 +887,22 @@ pub fn paint_territory_overlay(
     painter: &egui::Painter,
     shape: MapShape,
     proj: &MapProjection,
-    overlay: &TerritoryMapOverlay,
+    overlay: impl Into<TerritoryMapOverlayRef<'_>>,
     now_secs: f64,
     show_labels: bool,
+) -> TerritoryOverlayPaintStats {
+    let mut scratch = MapPaintScratch::default();
+    scratch.paint_territory_overlay(painter, shape, proj, overlay, now_secs, show_labels)
+}
+
+fn paint_territory_overlay_into(
+    painter: &egui::Painter,
+    shape: MapShape,
+    proj: &MapProjection,
+    overlay: TerritoryMapOverlayRef<'_>,
+    now_secs: f64,
+    show_labels: bool,
+    scratch: &mut MapPaintScratch,
 ) -> TerritoryOverlayPaintStats {
     let mut stats = TerritoryOverlayPaintStats::default();
     if overlay.regions.is_empty() {
@@ -871,15 +917,8 @@ pub fn paint_territory_overlay(
     };
     let painter = &painter.with_clip_rect(shape.bounds());
 
-    let region_by_idx: HashMap<usize, &TerritoryRegionView> = overlay
-        .regions
-        .iter()
-        .map(|region| (region.index, region))
-        .collect();
-
     // Pass 1: subtle translucent territory zone footprints, clipped to the view.
-    let (mut clipped, mut clip_tmp) = (Vec::new(), Vec::new());
-    for region in &overlay.regions {
+    for region in overlay.regions {
         let center_w = region.center.truncate();
         let [hx, hy] = region.half_extents_xy;
         if !center_w.is_finite() || !hx.is_finite() || !hy.is_finite() || hx <= 0.0 || hy <= 0.0 {
@@ -893,8 +932,12 @@ pub fn paint_territory_overlay(
         ];
         let corners = corners_world.map(|w| proj.world_to_screen(w));
         // Clipping (not a centre / corner test) also keeps a region that covers the whole view.
-        clip.clip_polygon_into(&corners, &mut clipped, &mut clip_tmp);
-        if clipped.len() < 3 {
+        clip.clip_polygon_into(
+            &corners,
+            &mut scratch.territory_clipped,
+            &mut scratch.territory_clip_tmp,
+        );
+        if scratch.territory_clipped.len() < 3 {
             continue;
         }
         let is_active_front = overlay.active_front_index == Some(region.index);
@@ -925,39 +968,72 @@ pub fn paint_territory_overlay(
         } else {
             // Cut by the view: fill the visible part and stroke only the real region edges, never
             // the clip seam along the rim.
-            let poly = clipped.iter().copied().map(pos).collect();
+            let poly = scratch.territory_clipped.iter().copied().map(pos).collect();
             painter.add(egui::Shape::convex_polygon(poly, fill, egui::Stroke::NONE));
-            paint_clipped_outline(painter, &clip, &corners, stroke);
+            paint_clipped_outline(
+                painter,
+                &clip,
+                &corners,
+                stroke,
+                &mut scratch.territory_outline_run,
+            );
         }
     }
 
     // Pass 2: adjacency link lines between connected regions, clipped to the view.
-    for link in &overlay.links {
-        let (Some(&a), Some(&b)) = (region_by_idx.get(&link.from), region_by_idx.get(&link.to))
-        else {
-            continue;
-        };
-        let pa = proj.world_to_screen(a.center.truncate());
-        let pb = proj.world_to_screen(b.center.truncate());
-        // Non-finite ends are rejected; links crossing the view between two off-view regions
-        // still draw their visible part.
-        let Some((t0, t1)) = clip.clip_segment(pa, pb) else {
-            continue;
-        };
-        let style = classify_territory_link(a, b);
-        let stroke = territory_link_stroke(style);
-        if style == TerritoryLinkStyle::CutOff {
-            paint_dashed_segment(painter, pa, pb, (t0, t1), stroke);
-        } else {
-            painter.line_segment([pos(pa.lerp(pb, t0)), pos(pa.lerp(pb, t1))], stroke);
+    if !overlay.links.is_empty() {
+        let slots = &mut scratch.territory_region_slots;
+        slots.clear();
+        if let Some(max_idx) = overlay
+            .regions
+            .iter()
+            .filter(|r| r.index < MAX_TERRITORY_INDEX_SLOTS)
+            .map(|r| r.index)
+            .max()
+        {
+            slots.resize(max_idx + 1, None);
+            for (region_pos, region) in overlay.regions.iter().enumerate() {
+                if let Some(slot) = slots.get_mut(region.index) {
+                    *slot = Some(region_pos);
+                }
+            }
         }
-        stats.links_painted += 1;
+        let lookup_region = |idx: usize| -> Option<&TerritoryRegionView> {
+            if let Some(&Some(region_pos)) = slots.get(idx) {
+                overlay.regions.get(region_pos)
+            } else if idx >= slots.len() {
+                overlay.regions.iter().find(|r| r.index == idx)
+            } else {
+                None
+            }
+        };
+
+        for link in overlay.links {
+            let (Some(a), Some(b)) = (lookup_region(link.from), lookup_region(link.to)) else {
+                continue;
+            };
+            let pa = proj.world_to_screen(a.center.truncate());
+            let pb = proj.world_to_screen(b.center.truncate());
+            // Non-finite ends are rejected; links crossing the view between two off-view regions
+            // still draw their visible part.
+            let Some((t0, t1)) = clip.clip_segment(pa, pb) else {
+                continue;
+            };
+            let style = classify_territory_link(a, b);
+            let stroke = territory_link_stroke(style);
+            if style == TerritoryLinkStyle::CutOff {
+                paint_dashed_segment(painter, pa, pb, (t0, t1), stroke);
+            } else {
+                painter.line_segment([pos(pa.lerp(pb, t0)), pos(pa.lerp(pb, t1))], stroke);
+            }
+            stats.links_painted += 1;
+        }
     }
 
     // Pass 3: per-region ownership markers, contested pulses, cut-off badges, and progress bars.
     // Each decoration is culled by its centre plus its reach (stroke included) on round views.
     let fits = |c: egui::Pos2, r: f32| disc_fits_unscissored(shape, c, r);
-    for region in &overlay.regions {
+    for region in overlay.regions {
         let p = pos(proj.world_to_screen(region.center.truncate()));
         if !p.x.is_finite() || !p.y.is_finite() || !shape.contains(p) {
             continue;
@@ -1092,6 +1168,7 @@ fn paint_clipped_outline(
     clip: &ConvexClip,
     corners: &[Vec2],
     stroke: egui::Stroke,
+    run: &mut Vec<egui::Pos2>,
 ) {
     let n = corners.len();
     // Start on a corner outside the view so no visible run wraps around the end of the loop.
@@ -1100,31 +1177,31 @@ fn paint_clipped_outline(
         painter.add(egui::Shape::closed_line(points, stroke));
         return;
     };
-    let mut run: Vec<egui::Pos2> = Vec::with_capacity(n + 1);
+    run.clear();
     for k in 0..n {
         let a = corners[(start + k) % n];
         let b = corners[(start + k + 1) % n];
         let Some((t0, t1)) = clip.clip_segment(a, b) else {
-            flush_outline_run(painter, &mut run, stroke);
+            flush_outline_run(painter, run, stroke);
             continue;
         };
         // A run only continues through an unclipped (inside) corner.
         if run.is_empty() || t0 > 0.0 {
-            flush_outline_run(painter, &mut run, stroke);
+            flush_outline_run(painter, run, stroke);
             run.push(pos(a.lerp(b, t0)));
         }
         run.push(pos(a.lerp(b, t1)));
         if t1 < 1.0 {
-            flush_outline_run(painter, &mut run, stroke);
+            flush_outline_run(painter, run, stroke);
         }
     }
-    flush_outline_run(painter, &mut run, stroke);
+    flush_outline_run(painter, run, stroke);
 }
 
 /// Paints and clears one open outline run of [`paint_clipped_outline`].
 fn flush_outline_run(painter: &egui::Painter, run: &mut Vec<egui::Pos2>, stroke: egui::Stroke) {
     if run.len() >= 2 {
-        painter.add(egui::Shape::line(std::mem::take(run), stroke));
+        painter.add(egui::Shape::line(run.clone(), stroke));
     }
     run.clear();
 }
@@ -1231,11 +1308,24 @@ fn paint_territory_region_label(
     top_center: egui::Pos2,
     region: &TerritoryRegionView,
 ) {
-    let stripped = etgold_cvar::strip_colors(&region.name);
-    let text = stripped.trim();
-    if text.is_empty() {
-        return;
-    }
+    let label = if region.name.contains('^') {
+        let stripped = etgold_cvar::strip_colors(&region.name);
+        let trimmed = stripped.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if trimmed.len() == stripped.len() {
+            stripped
+        } else {
+            trimmed.to_owned()
+        }
+    } else {
+        let trimmed = region.name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        trimmed.to_owned()
+    };
     let fg = if region.cut_off {
         egui::Color32::from_rgb(0xe8, 0x5c, 0x3f)
     } else if region.contested {
@@ -1243,7 +1333,7 @@ fn paint_territory_region_label(
     } else {
         egui_colors::TEXT_PARCHMENT
     };
-    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(9.5), fg);
+    let galley = painter.layout_no_wrap(label, egui::FontId::proportional(9.5), fg);
     let pad = egui::vec2(3.5, 1.0);
     let sz = galley.size() + pad * 2.0;
     let desired = egui::pos2(top_center.x, top_center.y + sz.y * 0.5);
@@ -1403,7 +1493,8 @@ pub fn limbo_command_map(
     )
 }
 
-/// Limbo command map with optional [`TerritoryMapOverlay`] and [`ActiveCaptureZoneHud`] bar (#53).
+/// Limbo command map with optional [`TerritoryMapOverlayRef`] and [`ActiveCaptureZoneHud`] bar
+/// (#53).
 #[allow(clippy::too_many_arguments)]
 pub fn limbo_command_map_with_territory(
     ui: &mut egui::Ui,
@@ -1411,7 +1502,7 @@ pub fn limbo_command_map_with_territory(
     coords: Option<&MapCoords>,
     textures: &MapTextures,
     icons: &[MapIcon],
-    territory: Option<&TerritoryMapOverlay>,
+    territory: Option<TerritoryMapOverlayRef<'_>>,
     active_zone: Option<&ActiveCaptureZoneHud>,
     now_secs: f64,
     scratch: &mut MapPaintScratch,
@@ -1437,7 +1528,7 @@ pub fn limbo_command_map_with_territory(
     if let Some(overlay) = territory
         && !overlay.regions.is_empty()
     {
-        let _ = paint_territory_overlay(&painter, shape, &proj, overlay, now_secs, true);
+        let _ = scratch.paint_territory_overlay(&painter, shape, &proj, overlay, now_secs, true);
     }
     let icon_px = (rect.width() / 352.0 * 6.0 * 2.0).max(8.0);
     paint_map_icons(
@@ -1529,7 +1620,7 @@ pub fn limbo_command_map_with_territory(
 #[cfg(test)]
 mod clip_tests {
     use super::*;
-    use etgold_cgame::{TerritoryLinkView, TerritoryPreset};
+    use etgold_cgame::{TerritoryLinkView, TerritoryMapOverlay, TerritoryPreset};
 
     /// Compass map radius in pixels (~99 px minimap).
     const COMPASS_R: f32 = 49.5;
@@ -1758,5 +1849,39 @@ mod clip_tests {
             assert!(painted > 0, "no region markers painted on {shape:?}");
         }
         assert!(fills > 0, "no region footprints painted");
+    }
+
+    #[test]
+    fn territory_overlay_scratch_reuses_buffers_and_handles_sparse_indices() {
+        let mut overlay = iron_valley_overlay();
+        // Add a region above `MAX_TERRITORY_INDEX_SLOTS` and link to it to verify the safe
+        // fallback path never panics or OOMs on untrusted / sparse indices.
+        overlay.regions.push(region(500, Vec2::new(0.0, 0.0), 1500.0));
+        overlay.links.push(link(12, 500));
+
+        let ctx = egui::Context::default();
+        let shape = compass_shapes()[0];
+        let proj = compass_projection(shape, Vec2::ZERO, 0.0);
+        let mut scratch = MapPaintScratch::default();
+
+        for frame in 0..2 {
+            let mut stats = TerritoryOverlayPaintStats::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let painter = ui.ctx().layer_painter(egui::LayerId::background());
+                stats = scratch.paint_territory_overlay(
+                    &painter,
+                    shape,
+                    &proj,
+                    overlay.as_overlay_ref(),
+                    0.5 + f64::from(frame) * 0.1,
+                    true,
+                );
+            });
+            output.textures_delta.clear();
+            assert!(stats.regions_painted > 0);
+            assert!(stats.links_painted > 0);
+        }
+        assert!(scratch.territory_region_slots.len() <= MAX_TERRITORY_INDEX_SLOTS);
+        assert!(scratch.territory_clipped.capacity() >= 3);
     }
 }

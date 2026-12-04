@@ -9,7 +9,9 @@
 //! Holding `+scores` asks the server for fresh `sc0` / `sc1` with `score`
 //! ([`request_scores_system`]).
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
@@ -180,6 +182,58 @@ pub fn format_scoreboard_map_bias(map_prob: f32, team: CgTeam) -> (String, egui:
     }
 }
 
+/// Revision signature of all inputs read by [`build_score_rows`], so holding `Tab` does not
+/// rebuild rows, clone names, or re-format pings every frame.
+#[must_use]
+pub fn scoreboard_signature(state: &CGameState, fireteams: &BTreeMap<u8, FireteamInfo>) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    state.local_client_num.hash(&mut h);
+    state.scores.len().hash(&mut h);
+    for s in &state.scores {
+        s.client_num.hash(&mut h);
+        s.score.hash(&mut h);
+        s.ping.hash(&mut h);
+        s.time_min.hash(&mut h);
+        s.score_flags.hash(&mut h);
+        s.respawns_left.hash(&mut h);
+    }
+    state.players.len().hash(&mut h);
+    for (&client, p) in &state.players {
+        client.hash(&mut h);
+        p.name.hash(&mut h);
+        p.team.hash(&mut h);
+        p.class.hash(&mut h);
+        p.rank.hash(&mut h);
+        p.score.hash(&mut h);
+        p.ping.hash(&mut h);
+    }
+    fireteams.len().hash(&mut h);
+    for (&id, ft) in fireteams {
+        id.hash(&mut h);
+        ft.name.hash(&mut h);
+        ft.members.hash(&mut h);
+    }
+    state.skill_rating.enabled.hash(&mut h);
+    if state.skill_rating.is_enabled() {
+        state.skill_rating.client_ratings.len().hash(&mut h);
+        for (&client, &rating) in &state.skill_rating.client_ratings {
+            client.hash(&mut h);
+            rating.to_bits().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+fn awards_player_names_signature(state: &CGameState) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    state.players.len().hash(&mut h);
+    for (&client, p) in &state.players {
+        client.hash(&mut h);
+        p.name.hash(&mut h);
+    }
+    h.finish()
+}
+
 /// Builds the rows in server score order (`cg.scores`), appending players the last `sc0` /
 /// `sc1` did not cover. Fireteam initials are shown for the viewer's team only.
 #[must_use]
@@ -188,16 +242,25 @@ pub fn build_score_rows(
     fireteams: &BTreeMap<u8, FireteamInfo>,
 ) -> Vec<ScoreRow> {
     let viewer_team = state.local_player().map_or(CgTeam::Spectator, |p| p.team);
-    let mut seen = Vec::new();
-    let mut rows = Vec::new();
+    let mut fireteam_initials: HashMap<i32, char> = HashMap::new();
+    if !fireteams.is_empty() {
+        for ft in fireteams.values() {
+            if let Some(initial) = ft.name.chars().next() {
+                for &member in &ft.members {
+                    fireteam_initials.entry(member).or_insert(initial);
+                }
+            }
+        }
+    }
+    let mut seen: HashSet<i32> = HashSet::with_capacity(state.players.len());
+    let mut rows = Vec::with_capacity(state.players.len());
     let push = |rows: &mut Vec<ScoreRow>, client: i32, score: Option<&etgold_cgame::ScoreEntry>| {
         let Some(p) = state.players.get(&client) else {
             return;
         };
         let fireteam = (viewer_team == CgTeam::Spectator || p.team == viewer_team)
-            .then(|| fireteams.values().find(|f| f.members.contains(&client)))
-            .flatten()
-            .and_then(|f| f.name.chars().next());
+            .then(|| fireteam_initials.get(&client).copied())
+            .flatten();
         let (ping, ping_ms) = match score {
             Some(s) if s.score_flags & 2 != 0 => ("BOT".to_owned(), 0),
             Some(s) if s.ping < 0 => ("CONN".to_owned(), 0),
@@ -222,17 +285,97 @@ pub fn build_score_rows(
         });
     };
     for s in &state.scores {
-        if !seen.contains(&s.client_num) {
-            seen.push(s.client_num);
+        if seen.insert(s.client_num) {
             push(&mut rows, s.client_num, Some(s));
         }
     }
-    for p in state.scoreboard_sorted() {
-        if !seen.contains(&p.client_num) {
-            push(&mut rows, p.client_num, None);
+    if state.players.keys().any(|client| !seen.contains(client)) {
+        for p in state.scoreboard_sorted() {
+            if seen.insert(p.client_num) {
+                push(&mut rows, p.client_num, None);
+            }
         }
     }
     rows
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CachedRowsKey {
+    Live(u64),
+    Offline,
+}
+
+/// Per-frame scoreboard cache so holding `Tab` (or viewing intermission) reuses built rows,
+/// header metadata and parsed endgame awards until their underlying inputs change.
+#[derive(Debug, Default)]
+pub(crate) struct ScoreboardCache {
+    rows_key: Option<CachedRowsKey>,
+    rows: Vec<ScoreRow>,
+    header_key: Option<(i32, CgTeam, String)>,
+    header: (String, String),
+    awards_key: Option<(String, u64)>,
+    awards: Vec<(String, String, String)>,
+    #[cfg(test)]
+    rows_rebuilds: u64,
+    #[cfg(test)]
+    awards_rebuilds: u64,
+}
+
+impl ScoreboardCache {
+    fn refresh_live_rows(&mut self, state: &CGameState, fireteams: &BTreeMap<u8, FireteamInfo>) {
+        let sig = scoreboard_signature(state, fireteams);
+        if self.rows_key != Some(CachedRowsKey::Live(sig)) {
+            self.rows = build_score_rows(state, fireteams);
+            self.rows_key = Some(CachedRowsKey::Live(sig));
+            #[cfg(test)]
+            {
+                self.rows_rebuilds += 1;
+            }
+        }
+    }
+
+    fn refresh_offline_rows(&mut self, sb: &ScoreboardViewModel) {
+        if self.rows_key != Some(CachedRowsKey::Offline) {
+            self.rows = offline_rows(sb);
+            self.rows_key = Some(CachedRowsKey::Offline);
+            #[cfg(test)]
+            {
+                self.rows_rebuilds += 1;
+            }
+        }
+    }
+
+    fn refresh_live_header(&mut self, state: &CGameState, serverinfo: &str) {
+        let gametype = state.match_info.gametype;
+        let defender = state.match_info.defender_team;
+        let valid = self
+            .header_key
+            .as_ref()
+            .is_some_and(|(g, d, s)| *g == gametype && *d == defender && s == serverinfo);
+        if !valid {
+            self.header = live_header(state, serverinfo);
+            self.header_key = Some((gametype, defender, serverinfo.to_owned()));
+        }
+    }
+
+    fn refresh_awards(&mut self, endgame: &str, state: &CGameState) {
+        let names_sig = awards_player_names_signature(state);
+        let valid = self
+            .awards_key
+            .as_ref()
+            .is_some_and(|(raw, sig)| *sig == names_sig && raw == endgame);
+        if !valid {
+            self.awards = select_awards(&parse_endgame_awards(endgame), state)
+                .into_iter()
+                .map(|a| (a.title.to_owned(), a.winner, a.detail))
+                .collect();
+            self.awards_key = Some((endgame.to_owned(), names_sig));
+            #[cfg(test)]
+            {
+                self.awards_rebuilds += 1;
+            }
+        }
+    }
 }
 
 /// egui textures (with natural dimensions) for stock VFS art used by the scoreboard.
@@ -313,21 +456,31 @@ pub fn render_scoreboard_and_fireteam_system(
     fireteams: Res<FireteamTable>,
     debriefing: Res<DebriefingState>,
     mut icons_cache: Local<Option<SbIcons>>,
+    mut sb_cache: Local<ScoreboardCache>,
 ) {
     // Re-register only when the VFS art changes (checked before the early-out so a remount
     // while the scoreboard is closed is not missed).
     if ui_images.is_changed() {
         *icons_cache = None;
     }
+    if scoreboard.is_changed() && sb_cache.rows_key == Some(CachedRowsKey::Offline) {
+        sb_cache.rows_key = None;
+    }
     if *screen.get() != UiScreen::InGame || !overlays.show_scoreboard {
         return;
     }
     let state = &session.cgame.state;
-    let rows: Vec<ScoreRow> = if frame.active {
-        build_score_rows(state, &fireteams.fireteams(state))
+    let cache = &mut *sb_cache;
+    if frame.active {
+        let fts = fireteams.fireteams(state);
+        cache.refresh_live_rows(state, &fts);
+        cache.refresh_live_header(state, &debriefing.serverinfo);
+        if debriefing.intermission {
+            cache.refresh_awards(&debriefing.endgame, state);
+        }
     } else {
-        offline_rows(&scoreboard)
-    };
+        cache.refresh_offline_rows(&scoreboard);
+    }
 
     let icons = match *icons_cache {
         Some(icons) => icons,
@@ -341,26 +494,20 @@ pub fn render_scoreboard_and_fireteam_system(
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
-    let awards = if frame.active && debriefing.intermission {
-        select_awards(&parse_endgame_awards(&debriefing.endgame), state)
-            .into_iter()
-            .map(|a| (a.title.to_owned(), a.winner, a.detail))
-            .collect()
+    let awards: &[(String, String, String)] = if frame.active && debriefing.intermission {
+        &cache.awards
     } else {
-        Vec::new()
+        &[]
     };
     let (axis_score, allies_score) = if frame.active {
         (state.team_scores[0], state.team_scores[1])
     } else {
         (scoreboard.axis_score, scoreboard.allies_score)
     };
-    let header = if frame.active {
-        live_header(state, &debriefing.serverinfo)
+    let header: (&str, &str) = if frame.active {
+        (&cache.header.0, &cache.header.1)
     } else {
-        (
-            scoreboard.campaign_name.clone(),
-            scoreboard.gametype.clone(),
-        )
+        (&scoreboard.campaign_name, &scoreboard.gametype)
     };
     let local_client = frame.active.then_some(state.local_client_num);
     let rating_info = if frame.active && state.skill_rating.is_enabled() {
@@ -376,12 +523,12 @@ pub fn render_scoreboard_and_fireteam_system(
     render_scoreboard_window(
         ctx,
         &scoreboard,
-        &header,
-        &rows,
+        header,
+        &cache.rows,
         local_client,
         (axis_score, allies_score),
         rating_info,
-        &awards,
+        awards,
         &icons,
     );
 }
@@ -478,7 +625,7 @@ pub fn live_header(state: &CGameState, serverinfo: &str) -> (String, String) {
 fn render_scoreboard_window(
     ctx: &egui::Context,
     sb: &ScoreboardViewModel,
-    (campaign, gametype): &(String, String),
+    (campaign, gametype): (&str, &str),
     rows: &[ScoreRow],
     local_client: Option<i32>,
     scores: (i32, i32),
@@ -777,10 +924,10 @@ fn render_team_column(
                                 .monospace()
                                 .color(egui_colors::ET_TEXT_HOVER),
                             );
-                            let name = if r.dead {
-                                format!("^9{}", etgold_cvar::strip_colors(&r.name))
+                            let name: Cow<'_, str> = if r.dead {
+                                Cow::Owned(format!("^9{}", etgold_cvar::strip_colors(&r.name)))
                             } else {
-                                r.name.clone()
+                                Cow::Borrowed(&r.name)
                             };
                             ui.allocate_ui_with_layout(
                                 egui::vec2(player_col_w, 16.0),
@@ -1032,5 +1179,53 @@ mod tests {
         let (even_txt, even_col) = format_scoreboard_map_bias(0.50, CgTeam::Axis);
         assert_eq!(even_txt, "0.0%");
         assert_eq!(even_col, egui_colors::ACCENT_GOLD);
+    }
+
+    #[test]
+    fn scoreboard_cache_reuses_rows_and_awards_until_inputs_change() {
+        let mut s = CGameState::new();
+        let mut out = CGameOutput::new();
+        s.local_client_num = 1;
+        s.apply_configstring(CS_PLAYERS + 1, r"\n\^2Hero\t\2\c\1");
+        s.apply_configstring(CS_PLAYERS + 2, r"\n\^1Foe\t\1\c\0");
+        s.apply_server_command("sc0 0 1 2 1 120 45 10 0 0 -1 2 80 60 10 0 0 -1", &mut out);
+        let fts = BTreeMap::new();
+        let mut cache = ScoreboardCache::default();
+
+        cache.refresh_live_rows(&s, &fts);
+        assert_eq!(cache.rows_rebuilds, 1);
+        assert_eq!(cache.rows.len(), 2);
+
+        // Unchanged inputs hit the cache without rebuilding.
+        cache.refresh_live_rows(&s, &fts);
+        assert_eq!(cache.rows_rebuilds, 1);
+
+        // Score update invalidates the row cache.
+        s.apply_server_command("sc0 0 2 2 1 150 40 11 0 0 -1 2 80 60 11 0 0 -1", &mut out);
+        cache.refresh_live_rows(&s, &fts);
+        assert_eq!(cache.rows_rebuilds, 2);
+        assert_eq!(cache.rows.iter().find(|r| r.client == 1).unwrap().xp, 150);
+
+        // Endgame awards cache hits while configstring + player names are unchanged.
+        let endgame_v1 = "1 20 2 -1 0 0";
+        cache.refresh_awards(endgame_v1, &s);
+        assert_eq!(cache.awards_rebuilds, 1);
+        assert_eq!(cache.awards.len(), 1);
+        assert_eq!(cache.awards[0].1, "^2Hero");
+
+        cache.refresh_awards(endgame_v1, &s);
+        assert_eq!(cache.awards_rebuilds, 1);
+
+        // New endgame configstring invalidates awards cache.
+        let endgame_v2 = "2 35 1 -1 0 0";
+        cache.refresh_awards(endgame_v2, &s);
+        assert_eq!(cache.awards_rebuilds, 2);
+        assert_eq!(cache.awards[0].1, "^1Foe");
+
+        // Player rename invalidates awards cache even if raw endgame text is unchanged.
+        s.apply_configstring(CS_PLAYERS + 2, r"\n\^1RenamedFoe\t\1\c\0");
+        cache.refresh_awards(endgame_v2, &s);
+        assert_eq!(cache.awards_rebuilds, 3);
+        assert_eq!(cache.awards[0].1, "^1RenamedFoe");
     }
 }

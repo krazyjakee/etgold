@@ -20,7 +20,7 @@ use crate::ui::command_map::{
     AUTOMAP_ZOOM_DEFAULT, AutomapState, CommandMapData, LiveMapView, MapIcon, MapIconKind,
     MapIconPriority, MapPaintOptions, MapPaintScratch, MapProjection, MapShape, MapTextures,
     PrimaryObjectiveSummary, collect_map_icons_into, format_map_distance, objective_breathe_alpha,
-    paint_active_capture_zone_bar, paint_map_background, paint_map_icons, paint_territory_overlay,
+    paint_active_capture_zone_bar, paint_map_background, paint_map_icons,
     primary_objective_summary, priority_accent_color,
 };
 use crate::ui::fireteam::{FireteamTable, fireteam_of};
@@ -82,13 +82,7 @@ fn egui_pos(v: Vec2) -> egui::Pos2 {
     egui::pos2(v.x, v.y)
 }
 
-/// Resolves the active HUD scale (`cg_hudScale` cvar / [`HudViewModel::hud_scale`]) so the
-/// compass stays aligned with `hud_editor` when `cg_hudScale != 1.0`.
-#[must_use]
-pub fn compass_hud_scale(cvars: &etgold_cvar::CvarRegistry, hud: Option<&HudViewModel>) -> f32 {
-    let cvar = cvars
-        .get_f32("cg_hudScale")
-        .filter(|s| s.is_finite() && *s > 0.0);
+fn resolve_hud_scale(cvar: Option<f32>, hud: Option<&HudViewModel>) -> f32 {
     let vm = hud
         .map(|h| h.hud_scale)
         .filter(|s| s.is_finite() && *s > 0.0);
@@ -101,6 +95,55 @@ pub fn compass_hud_scale(cvars: &etgold_cvar::CvarRegistry, hud: Option<&HudView
     }
 }
 
+/// Resolves the active HUD scale (`cg_hudScale` cvar / [`HudViewModel::hud_scale`]) so the
+/// compass stays aligned with `hud_editor` when `cg_hudScale != 1.0`.
+#[must_use]
+pub fn compass_hud_scale(cvars: &etgold_cvar::CvarRegistry, hud: Option<&HudViewModel>) -> f32 {
+    let cvar = cvars
+        .get_f32("cg_hudScale")
+        .filter(|s| s.is_finite() && *s > 0.0);
+    resolve_hud_scale(cvar, hud)
+}
+
+/// Generation-keyed compass cvar cache so steady-state frames skip `BTreeMap` name lookups.
+#[derive(Default)]
+struct CompassCvarCache {
+    generation: Option<u64>,
+    draw_2d: bool,
+    draw_compass: bool,
+    hud_scale: Option<f32>,
+    draw_unit: i32,
+    style: i32,
+    zoom: f32,
+    spawns: bool,
+    edge_scale: f32,
+}
+
+impl CompassCvarCache {
+    fn refresh(&mut self, reg: &etgold_cvar::CvarRegistry) {
+        let generation = reg.generation();
+        if self.generation == Some(generation) {
+            return;
+        }
+        self.generation = Some(generation);
+        self.draw_2d = reg.get_i32("cg_draw2D").unwrap_or(1) != 0;
+        self.draw_compass = reg.get_i32("cg_drawCompass").unwrap_or(1) != 0;
+        self.hud_scale = reg
+            .get_f32("cg_hudScale")
+            .filter(|s| s.is_finite() && *s > 0.0);
+        self.draw_unit = reg.get_i32("cg_drawUnit").unwrap_or(0);
+        self.style = reg
+            .get_i32("cg_compassStyle")
+            .unwrap_or(COMPASS_DECOR | COMPASS_CARDINAL_POINTS);
+        self.zoom = reg
+            .get_f32("cg_automapZoom")
+            .filter(|z| z.is_finite() && *z > 0.0)
+            .unwrap_or(AUTOMAP_ZOOM_DEFAULT);
+        self.spawns = reg.get_i32("cg_drawSpawnpoints").unwrap_or(1) != 0;
+        self.edge_scale = reg.get_f32("cg_compassIconsEdgeScale").unwrap_or(0.75);
+    }
+}
+
 /// Per-frame state reused by [`render_compass_system`] (egui texture ids synced only when the
 /// command map art changes, plus scratch buffers so steady-state frames do not allocate).
 #[derive(Default)]
@@ -109,6 +152,7 @@ pub struct CompassCache {
     live: LiveMapView,
     icons: Vec<MapIcon>,
     scratch: MapPaintScratch,
+    cvars: CompassCvarCache,
 }
 
 /// Truncates a map caption cleanly to at most `max_chars` characters, appending an ellipsis when
@@ -337,11 +381,10 @@ pub fn render_compass_system(
     }
     // Placement comes from the HUD layout registry (`edithud`); `None` when hidden or `cg_draw2D 0`.
     let placement = layout.place("compass", layout::COMPASS);
-    let draw_2d = cvars.0.get_i32("cg_draw2D").unwrap_or(1) != 0;
-    let draw_compass_cvar = cvars.0.get_i32("cg_drawCompass").unwrap_or(1) != 0;
+    cache.cvars.refresh(&cvars.0);
     let (draw_compass, draw_expanded, draw_capture_bar) = compass_pass_flags(
-        draw_2d,
-        draw_compass_cvar,
+        cache.cvars.draw_2d,
+        cache.cvars.draw_compass,
         automap.visible,
         automap.expanded,
         placement.is_some(),
@@ -355,6 +398,7 @@ pub fn render_compass_system(
         live,
         icons,
         scratch,
+        cvars: cvar_cache,
     } = &mut *cache;
     if (draw_compass || draw_expanded) && (data.is_changed() || textures.synced.is_none()) {
         textures.sync(&mut contexts, &data);
@@ -364,7 +408,7 @@ pub fn render_compass_system(
         return;
     };
     let content = ctx.content_rect();
-    let hud_scale = compass_hud_scale(&cvars.0, hud.as_deref());
+    let hud_scale = resolve_hud_scale(cvar_cache.hud_scale, hud.as_deref());
     let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let now_secs = time.as_deref().map_or(0.0, Time::elapsed_secs_f64);
     let painter = ctx.layer_painter(egui::LayerId::new(
@@ -380,21 +424,14 @@ pub fn render_compass_system(
     if !draw_compass && !draw_expanded {
         return;
     }
-    let draw_unit = cvars.0.get_i32("cg_drawUnit").unwrap_or(0);
+    let draw_unit = cvar_cache.draw_unit;
     live.refresh(&session);
     let live = &*live;
     let coords = data.effective_coords(state);
-    let style = cvars
-        .0
-        .get_i32("cg_compassStyle")
-        .unwrap_or(COMPASS_DECOR | COMPASS_CARDINAL_POINTS);
-    let zoom = cvars
-        .0
-        .get_f32("cg_automapZoom")
-        .filter(|z| z.is_finite() && *z > 0.0)
-        .unwrap_or(AUTOMAP_ZOOM_DEFAULT);
-    let spawns = cvars.0.get_i32("cg_drawSpawnpoints").unwrap_or(1) != 0;
-    let edge_scale = cvars.0.get_f32("cg_compassIconsEdgeScale").unwrap_or(0.75);
+    let style = cvar_cache.style;
+    let zoom = cvar_cache.zoom;
+    let spawns = cvar_cache.spawns;
+    let edge_scale = cvar_cache.edge_scale;
     let fireteams = fireteams.fireteams(state);
     let fireteam =
         fireteam_of(&fireteams, live.local_client).map_or(&[][..], |f| f.members.as_slice());
@@ -479,8 +516,14 @@ pub fn render_compass_system(
         if let (Some(c), Some(proj)) = (coords.as_ref(), proj.as_ref()) {
             paint_map_background(&map, shape, proj, Some(c), textures, 1.0, scratch);
             if state.territory.is_active() {
-                let overlay = state.territory.map_overlay();
-                paint_territory_overlay(&map, shape, proj, &overlay, now_secs, false);
+                scratch.paint_territory_overlay(
+                    &map,
+                    shape,
+                    proj,
+                    state.territory.map_overlay_ref(),
+                    now_secs,
+                    false,
+                );
             }
             paint_map_icons(
                 &map,
@@ -656,8 +699,14 @@ pub fn render_compass_system(
         let shape = MapShape::Rect(map_rect);
         paint_map_background(&map_painter, shape, &proj, Some(c), textures, 0.86, scratch);
         if state.territory.is_active() {
-            let overlay = state.territory.map_overlay();
-            paint_territory_overlay(&map_painter, shape, &proj, &overlay, now_secs, true);
+            scratch.paint_territory_overlay(
+                &map_painter,
+                shape,
+                &proj,
+                state.territory.map_overlay_ref(),
+                now_secs,
+                true,
+            );
         }
         paint_map_icons(
             &map_painter,

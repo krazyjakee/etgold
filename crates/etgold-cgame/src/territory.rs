@@ -354,6 +354,68 @@ pub struct TerritoryMapOverlay {
     pub hold_progress_pct: u8,
 }
 
+/// Borrowed, zero-clone territory overlay view for per-frame command map rendering.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerritoryMapOverlayRef<'a> {
+    /// Active territory mode preset.
+    pub mode: TerritoryPreset,
+    /// Ordered territory regions with ownership, progress, and cut-off/contested flags.
+    pub regions: &'a [TerritoryRegionView],
+    /// Undirected adjacency lattice links between region indices.
+    pub links: &'a [TerritoryLinkView],
+    /// Time-based capture points for map markers and local HUD interpolation.
+    pub capture_points: &'a [CapturePointView],
+    /// Active Frontline sector index, if applicable.
+    pub active_front_index: Option<usize>,
+    /// Axis Conquest tickets (`0` outside Conquest).
+    pub axis_tickets: u32,
+    /// Allies Conquest tickets (`0` outside Conquest).
+    pub allies_tickets: u32,
+    /// Axis match score.
+    pub axis_score: u32,
+    /// Allies match score.
+    pub allies_score: u32,
+    /// Winning team once the match ends.
+    pub winner: Option<Team>,
+    /// Team currently ticking down a dominance hold victory, if any.
+    pub hold_team: Option<Team>,
+    /// Dominance hold progress (`0..=100`).
+    pub hold_progress_pct: u8,
+}
+
+impl TerritoryMapOverlay {
+    /// Borrow this owned overlay snapshot as a zero-clone [`TerritoryMapOverlayRef`].
+    #[must_use]
+    pub fn as_overlay_ref(&self) -> TerritoryMapOverlayRef<'_> {
+        TerritoryMapOverlayRef {
+            mode: self.mode,
+            regions: &self.regions,
+            links: &self.links,
+            capture_points: &self.capture_points,
+            active_front_index: self.active_front_index,
+            axis_tickets: self.axis_tickets,
+            allies_tickets: self.allies_tickets,
+            axis_score: self.axis_score,
+            allies_score: self.allies_score,
+            winner: self.winner,
+            hold_team: self.hold_team,
+            hold_progress_pct: self.hold_progress_pct,
+        }
+    }
+}
+
+impl<'a> From<&'a TerritoryMapOverlay> for TerritoryMapOverlayRef<'a> {
+    fn from(overlay: &'a TerritoryMapOverlay) -> Self {
+        overlay.as_overlay_ref()
+    }
+}
+
+impl<'a> From<&'a TerritoryHudState> for TerritoryMapOverlayRef<'a> {
+    fn from(state: &'a TerritoryHudState) -> Self {
+        state.map_overlay_ref()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PrevRegionSnapshot {
     owner: Team,
@@ -519,6 +581,25 @@ impl TerritoryHudState {
             regions: self.regions.clone(),
             links: self.links.clone(),
             capture_points: self.capture_points.clone(),
+            active_front_index: self.active_front_index,
+            axis_tickets: self.axis_tickets,
+            allies_tickets: self.allies_tickets,
+            axis_score: self.axis_score,
+            allies_score: self.allies_score,
+            winner: self.winner,
+            hold_team: self.hold_team,
+            hold_progress_pct: self.hold_progress_pct,
+        }
+    }
+
+    /// Borrow a zero-clone [`TerritoryMapOverlayRef`] view for per-frame command map rendering.
+    #[must_use]
+    pub fn map_overlay_ref(&self) -> TerritoryMapOverlayRef<'_> {
+        TerritoryMapOverlayRef {
+            mode: self.mode,
+            regions: &self.regions,
+            links: &self.links,
+            capture_points: &self.capture_points,
             active_front_index: self.active_front_index,
             axis_tickets: self.axis_tickets,
             allies_tickets: self.allies_tickets,
@@ -1143,5 +1224,48 @@ mod tests {
             0
         ));
         assert!(hud.capture_points().is_empty());
+    }
+
+    #[test]
+    fn map_overlay_ref_borrows_state_without_cloning() {
+        let mut hud = TerritoryHudState::new();
+        assert!(hud.apply_configstring(
+            CS_TERRITORY_META,
+            "v=1;m=1;rc=2;lc=1;at=120;lt=95;as=30;ls=25;af=1;w=0;wh=2:60",
+            5000,
+        ));
+        assert!(hud.apply_configstring(
+            CS_TERRITORY_REGIONS_BASE,
+            "0,hq_a,Axis HQ,1,1,100,1,-1000,0,0,500,500,1,0,1|\
+             1,mid,Bridge,2,1,50,8,0,0,0,500,500,0,1,1",
+            5000,
+        ));
+        assert!(hud.apply_configstring(CS_TERRITORY_LINKS_BASE, "0-1", 5000));
+        assert!(hud.apply_configstring(
+            CS_TERRITORY_CAPPOINTS_BASE,
+            "1,0,A,2,1,50,100,5000,0,0,0,256",
+            5000,
+        ));
+
+        let borrowed = hud.map_overlay_ref();
+        assert_eq!(borrowed.regions.as_ptr(), hud.regions().as_ptr());
+        assert_eq!(borrowed.links.as_ptr(), hud.links().as_ptr());
+        assert_eq!(
+            borrowed.capture_points.as_ptr(),
+            hud.capture_points().as_ptr()
+        );
+        assert_eq!(borrowed.mode, TerritoryPreset::Frontline);
+        assert_eq!(borrowed.active_front_index, Some(1));
+        assert_eq!(borrowed.axis_tickets, 120);
+        assert_eq!(borrowed.allies_tickets, 95);
+        assert_eq!(borrowed.axis_score, 30);
+        assert_eq!(borrowed.allies_score, 25);
+        assert_eq!(borrowed.hold_team, Some(Team::Allies));
+        assert_eq!(borrowed.hold_progress_pct, 60);
+
+        let owned = hud.map_overlay();
+        assert_eq!(borrowed, owned.as_overlay_ref());
+        assert_eq!(borrowed, TerritoryMapOverlayRef::from(&owned));
+        assert_eq!(borrowed, TerritoryMapOverlayRef::from(&hud));
     }
 }
