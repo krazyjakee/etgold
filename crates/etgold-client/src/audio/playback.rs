@@ -33,8 +33,8 @@ use crate::audio::buses::{
 };
 use crate::audio::cache::{is_menu_sound_path, normalize_sound_path, normalize_sound_path_cow};
 use crate::audio::channels::{
-    ChannelSlots, LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags,
-    audible_cutoff_distance, et_distance_attenuation, rear_shadow_cutoff_hz,
+    ChannelSlots, LOCAL_SOUND_ENTITY, NO_MUFFLE_CUTOFF_HZ, SOUND_RANGE_DEFAULT, SoundChannel,
+    SoundFlags, audible_cutoff_distance, et_distance_attenuation, rear_shadow_cutoff_hz,
 };
 use crate::audio::scripts::{AudioRng, SoundScripts, has_sound_extension};
 use crate::audio::voice::VoiceChatLists;
@@ -245,7 +245,20 @@ pub fn resolve_vsay_sound_path(voice_id: &str) -> String {
     }
 }
 
-/// Cheap front/back cue: lowpasses spatial emitters behind the listener (head shadow). The
+/// Optional per-emitter lowpass cutoff (Hz) combined with rear head shadow in
+/// [`update_rear_head_shadow`]. Used by vehicle engines for throttle-load brightness and enclosed
+/// cabin muffling without adding extra Firewheel DSP nodes.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct EmitterMuffleCutoff(pub f32);
+
+impl Default for EmitterMuffleCutoff {
+    fn default() -> Self {
+        Self(NO_MUFFLE_CUTOFF_HZ)
+    }
+}
+
+/// Cheap front/back cue: lowpasses spatial emitters behind the listener (head shadow), combining
+/// with any [`EmitterMuffleCutoff`] on the emitter entity (taking the lower cutoff). The
 /// listener-relative direction is computed here (not read from seedling's `offset`) so a sound's
 /// first frame, which carries the most localizable transient, is already filtered; the node's
 /// parameter smoothing keeps camera turns click-free.
@@ -259,7 +272,7 @@ pub fn update_rear_head_shadow(
         ),
     >,
     mut emitters: Query<(&mut SpatialBasicNode, &EffectOf)>,
-    transforms: Query<&GlobalTransform>,
+    transforms: Query<(&GlobalTransform, Option<&EmitterMuffleCutoff>)>,
 ) {
     let Some(listener) = listeners.iter().next() else {
         return;
@@ -267,11 +280,18 @@ pub fn update_rear_head_shadow(
     let (_, rotation, translation) = listener.to_scale_rotation_translation();
     let inverse = rotation.inverse();
     for (mut node, effect_of) in &mut emitters {
-        let Ok(emitter) = transforms.get(effect_of.0) else {
+        let Ok((emitter, custom_muffle)) = transforms.get(effect_of.0) else {
             continue;
         };
         let local = inverse * (emitter.translation() - translation);
-        let cutoff = rear_shadow_cutoff_hz(local.to_array());
+        let rear_cutoff = rear_shadow_cutoff_hz(local.to_array());
+        let custom_cutoff = custom_muffle
+            .map(|m| m.0)
+            .filter(|hz| hz.is_finite())
+            .unwrap_or(NO_MUFFLE_CUTOFF_HZ);
+        let cutoff = rear_cutoff
+            .min(custom_cutoff)
+            .clamp(120.0, NO_MUFFLE_CUTOFF_HZ);
         if (node.muffle_cutoff_hz - cutoff).abs() > 1.0 {
             node.muffle_cutoff_hz = cutoff;
         }
@@ -308,23 +328,36 @@ pub fn attach_spatial_listener_to_camera(
     }
 }
 
-/// Handles [`ClearLoopingSoundsEvent`] by despawning every looping and channel sound.
+/// Handles [`ClearLoopingSoundsEvent`] by despawning every looping, vehicle-engine, and channel
+/// sound.
 pub fn handle_clear_looping_sounds(
     mut commands: Commands,
     mut events: MessageReader<ClearLoopingSoundsEvent>,
     mut loops: ResMut<LoopingEntitySounds>,
     mut channels: ResMut<ChannelSounds>,
     mut buffered: ResMut<BufferedSoundScripts>,
+    mut vehicle_engines: Option<ResMut<crate::audio::vehicle_engine::VehicleEngineAudio>>,
+    mut vehicle_feed: Option<ResMut<crate::audio::vehicle_engine::VehicleEngineFeed>>,
 ) {
     if !events.is_empty() {
         events.clear();
         buffered.clear();
         let cleared = loops.despawn_all(&mut commands);
+        let cleared_vehicles = vehicle_engines
+            .as_deref_mut()
+            .map_or(0, |ve| ve.despawn_all(&mut commands));
+        if let Some(feed) = vehicle_feed.as_deref_mut() {
+            feed.clear();
+        }
         for e in channels.0.drain() {
             despawn_sound(&mut commands, e);
         }
-        if cleared > 0 {
-            tracing::debug!(cleared, "cleared active looping entity sounds");
+        if cleared > 0 || cleared_vehicles > 0 {
+            tracing::debug!(
+                cleared,
+                cleared_vehicles,
+                "cleared active looping and vehicle engine sounds"
+            );
         }
     }
 }

@@ -324,6 +324,52 @@ pub fn et_spatial_node(range: f32, volume: f32) -> SpatialBasicNode {
     node
 }
 
+/// Mild air-absorption muffling factor applied to spatial vehicle engine emitters so distant
+/// tanks and trucks roll off high-frequency buzz into a deeper low-end rumble.
+pub const VEHICLE_DISTANCE_MUFFLE_FACTOR: f32 = 0.35;
+
+/// Firewheel distance attenuation for vehicle engines: matches ET linear falloff while gently
+/// low-passing distant engines.
+#[must_use]
+pub fn et_vehicle_distance_attenuation(range: f32) -> DistanceAttenuation {
+    DistanceAttenuation {
+        distance_muffle_factor: VEHICLE_DISTANCE_MUFFLE_FACTOR,
+        ..et_distance_attenuation(range)
+    }
+}
+
+/// Spatial node configured for continuous vehicle engine/mechanical emitters with custom
+/// `panning_threshold` (narrowed for enclosed interior seats) and distance air-absorption.
+#[must_use]
+pub fn et_vehicle_spatial_node(
+    range: f32,
+    volume: f32,
+    panning_threshold: f32,
+    cutoff_hz: f32,
+) -> SpatialBasicNode {
+    let mut node = SpatialBasicNode {
+        distance_attenuation: et_vehicle_distance_attenuation(range),
+        panning_threshold: if panning_threshold.is_finite() {
+            panning_threshold.clamp(0.0, 1.0)
+        } else {
+            1.0
+        },
+        muffle_cutoff_hz: if cutoff_hz.is_finite() {
+            cutoff_hz.clamp(120.0, NO_MUFFLE_CUTOFF_HZ)
+        } else {
+            NO_MUFFLE_CUTOFF_HZ
+        },
+        ..SpatialBasicNode::default()
+    };
+    let clamped = if volume.is_finite() {
+        volume.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    node.set_volume_linear(clamped);
+    node
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

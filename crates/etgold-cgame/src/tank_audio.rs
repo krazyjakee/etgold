@@ -1,10 +1,11 @@
-//! Client-side tank engine loop while a tank mover is moving.
+//! Client-side vehicle engine loop while a scripted tank or truck mover is moving.
 //!
-//! Tank map scripts start the move loop late: stock-style scripts play a one-shot `tank_revup`
-//! and only `playsound tank_move.wav looping` seconds later (`UJE_goldrush` waits 3.4 s), while
-//! `followspline` already drives the hull. The client fills that gap. When a tank's origin moves
-//! and the server has no loop (or only its idle loop) on it, the tank's move loop plays. The
-//! server's own move loop takes over under the same `(entity, path)` key without restarting.
+//! Classic W:ET map scripts start the move loop late: stock-style scripts play a one-shot
+//! `tank_revup` / `truck_revup` and only `playsound tank_move.wav looping` / `truck_move.wav`
+//! seconds later (`UJE_goldrush` waits 3.4 s), while `followspline` already drives the hull.
+//! The client fills that gap. When a tracked tank or truck mover's origin moves and the server
+//! has no loop (or only its idle loop) on it, its move loop plays. The server's own move loop
+//! takes over under the same `(entity, path)` key without restarting.
 
 use std::collections::HashMap;
 
@@ -12,41 +13,73 @@ use glam::Vec3;
 
 /// Stock W:ET tank sound folder (`sound/vehicles/tank/*.wav`).
 const TANK_SOUND_PREFIX: &str = "sound/vehicles/tank/";
-/// Stock move loop used until the server plays its own while the tank moves.
+/// Stock W:ET truck sound folder (`sound/vehicles/truck/*.wav`).
+const TRUCK_SOUND_PREFIX: &str = "sound/vehicles/truck/";
+/// Stock move loop used until the server plays its own while a tank moves.
 pub const DEFAULT_TANK_MOVE_LOOP: &str = "sound/vehicles/tank/tank_move.wav";
+/// Stock move loop used until the server plays its own while a truck moves.
+pub const DEFAULT_TRUCK_MOVE_LOOP: &str = "sound/vehicles/truck/truck_move.wav";
 /// Per-frame origin change (Quake units) that counts as moving.
 const MOVE_EPSILON: f32 = 0.05;
-/// The tank counts as moving this long after its last origin change. This covers frames where
+/// The vehicle counts as moving this long after its last origin change. This covers frames where
 /// the interpolated origin holds still between snapshots.
 const MOVE_HOLD_MS: i32 = 300;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MoverVehicleKind {
+    Tank,
+    Truck,
+}
+
+impl MoverVehicleKind {
+    const fn default_move_loop(self) -> &'static str {
+        match self {
+            Self::Tank => DEFAULT_TANK_MOVE_LOOP,
+            Self::Truck => DEFAULT_TRUCK_MOVE_LOOP,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct TankEngine {
+    kind: MoverVehicleKind,
     origin: Vec3,
     moved_ms: Option<i32>,
-    /// Last non-idle loop the server played while this tank moved, with its volume.
+    /// Last non-idle loop the server played while this vehicle moved, with its volume.
     move_loop: Option<(String, f32)>,
 }
 
-/// Tanks seen this map and their motion, keyed by entity number.
+/// Scripted vehicles (`ET_MOVER`) seen this map and their motion, keyed by entity number.
 #[derive(Debug, Clone, Default)]
 pub struct TankEngineAudio {
     tanks: HashMap<i32, TankEngine>,
 }
 
-/// Whether `path` is a stock tank sound.
-fn is_tank_sound(path: &str) -> bool {
-    path.get(..TANK_SOUND_PREFIX.len())
+/// Identifies a stock tank or truck sound folder from `path`.
+fn classify_vehicle_sound(path: &str) -> Option<MoverVehicleKind> {
+    if path
+        .get(..TANK_SOUND_PREFIX.len())
         .is_some_and(|p| p.eq_ignore_ascii_case(TANK_SOUND_PREFIX))
+    {
+        Some(MoverVehicleKind::Tank)
+    } else if path
+        .get(..TRUCK_SOUND_PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(TRUCK_SOUND_PREFIX))
+    {
+        Some(MoverVehicleKind::Truck)
+    } else {
+        None
+    }
 }
 
-/// Whether `path` is an idle engine loop (`tank_idle.wav`), which the move loop replaces.
+/// Whether `path` is an idle engine loop (`tank_idle.wav`, `truck_idle.wav`), which the move loop
+/// replaces while moving.
 fn is_idle_loop(path: &str) -> bool {
     path.to_ascii_lowercase().contains("idle")
 }
 
 impl TankEngineAudio {
-    /// Forgets every tank (map change / restart).
+    /// Forgets every tracked vehicle (map change / restart).
     pub fn clear(&mut self) {
         self.tanks.clear();
     }
@@ -54,8 +87,8 @@ impl TankEngineAudio {
     /// Tracks the `ET_MOVER` `entity_num` this frame and returns the loop to play in place of
     /// `server_loop` (`(path, volume)`), or `None` to keep the server's loop.
     ///
-    /// A mover counts as a tank once it plays a tank sound, or when `tank_hint` is set (a
-    /// mounted-MG `script_mover` names it as its tank, `density & 4` -> `effect3Time`).
+    /// A mover counts as a vehicle once it plays a stock tank or truck sound, or when `tank_hint`
+    /// is set (a mounted-MG `script_mover` names it as its tank, `density & 4` -> `effect3Time`).
     pub fn observe(
         &mut self,
         entity_num: i32,
@@ -67,15 +100,22 @@ impl TankEngineAudio {
         if !origin.is_finite() {
             return None;
         }
-        let tank_loop = server_loop.is_some_and(|(p, _)| is_tank_sound(p));
-        if !tank_hint && !tank_loop && !self.tanks.contains_key(&entity_num) {
+        let detected_kind = server_loop
+            .and_then(|(p, _)| classify_vehicle_sound(p))
+            .or_else(|| tank_hint.then_some(MoverVehicleKind::Tank));
+        let Some(kind) = detected_kind.or_else(|| self.tanks.get(&entity_num).map(|t| t.kind))
+        else {
             return None;
-        }
+        };
         let tank = self.tanks.entry(entity_num).or_insert(TankEngine {
+            kind,
             origin,
             moved_ms: None,
             move_loop: None,
         });
+        if let Some(new_kind) = detected_kind {
+            tank.kind = new_kind;
+        }
         if tank.origin.distance_squared(origin) > MOVE_EPSILON * MOVE_EPSILON {
             tank.moved_ms = Some(time_ms);
         }
@@ -92,11 +132,10 @@ impl TankEngineAudio {
                 tank.move_loop = Some((path.to_owned(), volume));
                 None
             }
-            _ => Some(
-                tank.move_loop
-                    .as_ref()
-                    .map_or((DEFAULT_TANK_MOVE_LOOP, 1.0), |(p, v)| (p.as_str(), *v)),
-            ),
+            _ => Some(tank.move_loop.as_ref().map_or(
+                (tank.kind.default_move_loop(), 1.0),
+                |(p, v)| (p.as_str(), *v),
+            )),
         }
     }
 }
@@ -107,6 +146,8 @@ mod tests {
 
     const IDLE: &str = "sound/vehicles/tank/tank_idle.wav";
     const MOVE: &str = "sound/vehicles/tank/tank_move.wav";
+    const TRUCK_IDLE: &str = "sound/vehicles/truck/truck_idle.wav";
+    const TRUCK_MOVE: &str = "sound/vehicles/truck/truck_move.wav";
 
     #[test]
     fn plays_move_loop_while_tank_moves_before_the_script_does() {
@@ -137,6 +178,29 @@ mod tests {
         );
         // Stopped past the hold window: nothing.
         assert_eq!(audio.observe(7, false, at(8.0), None, 600), None);
+    }
+
+    #[test]
+    fn plays_move_loop_while_classic_truck_moves_before_the_script_does() {
+        let mut audio = TankEngineAudio::default();
+        let at = |x: f32| Vec3::new(x, 0.0, 0.0);
+        assert_eq!(
+            audio.observe(9, false, at(0.0), Some((TRUCK_IDLE, 0.9)), 0),
+            None
+        );
+        assert_eq!(audio.observe(9, false, at(0.0), None, 50), None);
+        assert_eq!(
+            audio.observe(9, false, at(3.0), None, 100),
+            Some((TRUCK_MOVE, 1.0))
+        );
+        assert_eq!(
+            audio.observe(9, false, at(6.0), Some((TRUCK_MOVE, 0.75)), 150),
+            None
+        );
+        assert_eq!(
+            audio.observe(9, false, at(9.0), None, 200),
+            Some((TRUCK_MOVE, 0.75))
+        );
     }
 
     #[test]
