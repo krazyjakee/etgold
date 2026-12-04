@@ -66,6 +66,14 @@ const MAX_INITIAL_CLOCK_SKEW_MS: i64 = 5_000;
 /// before treating the timestamp as an impossible protocol violation.
 const MAX_BACKWARD_CMD_MS: i64 = 2_000;
 
+/// Real time (milliseconds since calibration) during which a late-joining / post-load client
+/// that is still converging from behind `level_time_ms` re-anchors instead of being judged
+/// against its stale pre-load timestamps (a 23 MB pack download plus map load can take well over
+/// 10 s, more on slow links, before the client's command clock settles). The anchor only moves
+/// forward while the client is still behind `level_time_ms`, so the most a client can ever be
+/// forgiven is its own initial lag; antiwarp keeps movement bounded by real time throughout.
+const LATE_JOIN_RESYNC_WINDOW_MS: i64 = 120_000;
+
 /// Maximum legal 16-bit wire angle magnitude in `usercmd_t.angles` (accepting both signed
 /// `-32768..=32767` and unsigned `0..=65535` encodings).
 const MAX_ANGLE_MAGNITUDE: i32 = 65_536;
@@ -407,12 +415,22 @@ impl ClientTimingGuard {
         let measured_offset_ms = i64::from(cmd.server_time.wrapping_sub(server_time_ms));
         let measured_offset_ns = measured_offset_ms.saturating_mul(NS_PER_MS);
 
-        // One-time bounded re-anchor when a joining or post-load client whose initial commands
-        // arrived behind `level_time_ms` receives its snapshot and aligns with `level_time_ms`.
-        if self.awaiting_late_join_resync
-            && measured_offset_ms.abs() <= i64::from(SPEEDHACK_DRIFT_LIMIT_MS)
-        {
-            self.awaiting_late_join_resync = false;
+        // Bounded re-anchor when a joining or post-load client whose initial commands arrived
+        // behind `level_time_ms` receives its snapshots and aligns with `level_time_ms`. A client
+        // that just finished a long download / map load often converges gradually (still a few
+        // hundred ms to seconds behind for a while), so during the settling window the anchor
+        // follows it forward while it is still *behind* the server clock; it never forgives a
+        // client running ahead of `level_time_ms`, and antiwarp still caps movement to real time.
+        let in_resync_window = self.accumulated_real_time_ms <= LATE_JOIN_RESYNC_WINDOW_MS;
+        let still_behind = measured_offset_ms < 0;
+        let within_limit = measured_offset_ms.abs() <= i64::from(SPEEDHACK_DRIFT_LIMIT_MS);
+        let catching_up = in_resync_window && still_behind && measured_offset_ns > clock_offset_ns;
+        if self.awaiting_late_join_resync && (catching_up || within_limit) {
+            // Keep following the client until it reaches the server clock (or the window ends),
+            // so a client that settles from -480 ms to 0 is not then judged 480 ms "ahead".
+            if !(in_resync_window && still_behind) {
+                self.awaiting_late_join_resync = false;
+            }
             self.set_clock_offset_ns(measured_offset_ns);
             let max_allowed = self.antiwarp_budget_ms.min(i64::from(MAX_SINGLE_CMD_MSEC));
             let clamped_delta = real_delta_ms.min(max_allowed).max(0);
@@ -436,7 +454,16 @@ impl ClientTimingGuard {
                 "speedhack detected: command clock ahead by {clock_lead_ms} ms \
                  (limit {SPEEDHACK_DRIFT_LIMIT_MS} ms)"
             );
-            tracing::warn!(%reason, server_time_ms, "dropping client for speedhack");
+            tracing::warn!(
+                %reason,
+                server_time_ms,
+                cmd_server_time = cmd.server_time,
+                measured_offset_ms,
+                calibrated_offset_ms = clock_offset_ns / NS_PER_MS,
+                awaiting_resync = self.awaiting_late_join_resync,
+                real_ms_since_calibration = self.accumulated_real_time_ms,
+                "dropping client for speedhack"
+            );
             return CommandTimingVerdict::DropViolation(reason);
         }
 
@@ -802,6 +829,54 @@ mod tests {
         future_guard.calibrate(60_000);
         assert!(matches!(
             future_guard.validate_usercmd(&cmd_at(80_000), 60_000),
+            CommandTimingVerdict::DropViolation(_)
+        ));
+    }
+
+    #[test]
+    fn post_load_client_converging_from_behind_is_not_kicked() {
+        // Replays a real drop (2026-12-04): the client received the gamestate 25.6 s into the
+        // map, then spent ~14 s downloading the pack and loading. Its primed usercmds carry the
+        // frozen gamestate time, so the guard calibrates ~13.65 s behind at level time 39,250.
+        let mut guard = ClientTimingGuard::new(0);
+        guard.reset_for_active(39_250);
+        assert!(matches!(
+            guard.validate_usercmd(&cmd_at(25_600), 39_250),
+            CommandTimingVerdict::Accept { .. }
+        ));
+
+        // 700 ms later its first active snapshot is still ~7 s stale: measured -6,950 ms, which
+        // the old one-shot resync (needs |offset| <= 500) judged "6,700 ms ahead" and kicked.
+        let v = guard.validate_usercmd(&cmd_at(33_000), 39_950);
+        assert!(
+            matches!(v, CommandTimingVerdict::Accept { .. }),
+            "stale-but-converging post-load client kicked: {v:?}"
+        );
+
+        // The next snapshots reset its clock to ~600 ms behind, then it converges.
+        let mut t_server = 40_000;
+        let mut lag = 600;
+        while lag > 40 {
+            let v = guard.validate_usercmd(&cmd_at(t_server - lag), t_server);
+            assert!(
+                !matches!(v, CommandTimingVerdict::DropViolation(_)),
+                "converging post-load client kicked at lag {lag}: {v:?}"
+            );
+            t_server += 16;
+            lag -= 20;
+        }
+        for i in 1..=50_i32 {
+            let t = t_server + i * 8;
+            assert!(!matches!(
+                guard.validate_usercmd(&cmd_at(t - 40), t),
+                CommandTimingVerdict::DropViolation(_)
+            ));
+        }
+
+        // A settled client that then runs far ahead of the server clock is still caught.
+        let t = t_server + 1_000;
+        assert!(matches!(
+            guard.validate_usercmd(&cmd_at(t + 2_000), t),
             CommandTimingVerdict::DropViolation(_)
         ));
     }
