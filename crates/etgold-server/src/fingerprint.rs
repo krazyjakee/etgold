@@ -1599,7 +1599,7 @@ fn persist_worker_loop(shared: Arc<(Mutex<PersistQueueState>, Condvar)>) {
         records.sort_by(|a, b| {
             a.1.last_touch
                 .cmp(&b.1.last_touch)
-                .then_with(|| a.0.cmp(b.0))
+                .then_with(|| a.0.cmp(&b.0))
         });
         let payload =
             serialize_records_payload(records.iter().map(|(k, v)| (k.as_str(), v)), records.len());

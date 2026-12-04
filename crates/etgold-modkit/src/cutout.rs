@@ -356,7 +356,7 @@ pub fn triangulate_tile_with_cutout(
     resolution: u32,
     cutout: Option<&HeightfieldCutoutMask>,
 ) -> Vec<[u32; 3]> {
-    if resolution < 2 || resolution > MAX_EGW_TILE_RESOLUTION {
+    if !(2..=MAX_EGW_TILE_RESOLUTION).contains(&resolution) {
         return Vec::new();
     }
     let cells = resolution - 1;

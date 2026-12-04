@@ -515,7 +515,7 @@ pub fn step_vehicle_driver(
                     let steer_scale = if on_steep_slope { 65.0 } else { 40.0 };
                     let steer = (-yaw_err / steer_scale).clamp(-1.0, 1.0);
                     right_move = (steer * 127.0).round().clamp(-127.0, 127.0) as i8;
-                    let throttle = if on_steep_slope {
+                    let throttle: f32 = if on_steep_slope {
                         1.0
                     } else if abs_err > 45.0 {
                         0.55

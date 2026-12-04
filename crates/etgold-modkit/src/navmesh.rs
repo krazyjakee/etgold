@@ -1056,15 +1056,13 @@ fn connect_span_neighbors(
                 );
 
                 let a_count = columns[idx_a].len();
-                let b_count = columns[idx_b].len();
                 let opp = DIR_OPPOSITE[dir];
 
                 for sa in 0..a_count {
                     let span_a = &columns[idx_a][sa];
                     let mut best_sb: Option<(usize, f32)> = None;
-                    for sb in 0..b_count {
-                        let span_b = &columns[idx_b][sb];
-                        if columns[idx_b][sb].neighbors[opp].is_some() {
+                    for (sb, span_b) in columns[idx_b].iter().enumerate() {
+                        if span_b.neighbors[opp].is_some() {
                             continue;
                         }
                         if !spans_vertically_connectable(

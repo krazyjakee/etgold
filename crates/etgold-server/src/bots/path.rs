@@ -44,7 +44,7 @@ const SPECIAL_TRAVERSAL_AREAS: u32 =
     NAV_AREA_CROUCH | NAV_AREA_WATER | NAV_AREA_LADDER | NAV_AREA_DOORWAY;
 
 /// Team affiliation used for bot slot balancing and dynamic navmesh gate checks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BotTeam {
     Axis,
     Allies,
@@ -1142,7 +1142,6 @@ fn funnel_string_pull(
     let mut portal_apex = start;
     let mut portal_left = start;
     let mut portal_right = start;
-    let mut apex_index = 0usize;
     let mut left_index = 0usize;
     let mut right_index = 0usize;
 
@@ -1169,7 +1168,7 @@ fn funnel_string_pull(
                     corner_meta.poly,
                 ));
                 portal_apex = portal_left;
-                apex_index = left_index;
+                let apex_index = left_index;
                 portal_left = portal_apex;
                 portal_right = portal_apex;
                 left_index = apex_index;
@@ -1197,7 +1196,7 @@ fn funnel_string_pull(
                     corner_meta.poly,
                 ));
                 portal_apex = portal_right;
-                apex_index = right_index;
+                let apex_index = right_index;
                 portal_left = portal_apex;
                 portal_right = portal_apex;
                 left_index = apex_index;
