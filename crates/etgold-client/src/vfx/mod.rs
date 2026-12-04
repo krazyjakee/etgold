@@ -106,23 +106,29 @@ pub fn advance_spawn_accumulator(
     spawned
 }
 
-/// Detects level teardown for transient VFX pools: a BSP swap/unload (map change) or a
+/// Detects level teardown for transient VFX pools: a BSP / EGW swap/unload (map change) or a
 /// connected -> disconnected session transition.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct VfxResetWatch {
     last_bsp: Option<usize>,
+    last_egw: Option<usize>,
     was_connected: bool,
 }
 
 impl VfxResetWatch {
-    /// Returns `true` once per map change (previous BSP replaced or unloaded) or disconnect.
+    /// Returns `true` once per map change (previous BSP/EGW replaced or unloaded) or disconnect.
     /// The very first map load does not count as a reset.
     pub fn poll(&mut self, loaded_map: Option<&LoadedMapAssets>, connected: bool) -> bool {
         let bsp = loaded_map
             .and_then(|m| m.bsp.as_ref())
             .map(|b| Arc::as_ptr(b) as usize);
-        let map_changed = self.last_bsp.is_some() && bsp != self.last_bsp;
+        let egw = loaded_map
+            .and_then(|m| m.egw.as_ref())
+            .map(|e| Arc::as_ptr(e) as usize);
+        let map_changed = (self.last_bsp.is_some() && bsp != self.last_bsp)
+            || (self.last_egw.is_some() && egw != self.last_egw);
         self.last_bsp = bsp;
+        self.last_egw = egw;
         let disconnected = self.was_connected && !connected;
         self.was_connected = connected;
         map_changed || disconnected

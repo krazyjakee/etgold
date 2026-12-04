@@ -27,7 +27,7 @@ use etgold_bsp::{
     EgwProbeVolume, EgwSunLight, EgwSurfaceTable, EgwTerritoryRegion, MAX_EGW_BRUSHES,
     MAX_EGW_INSTANCES, MAX_EGW_PLANES_PER_BRUSH, MAX_EGW_TERRITORIES,
 };
-use etgold_physics::{CONTENTS_SOLID, CONTENTS_WATER, SURF_GRASS, SURF_GRAVEL};
+use etgold_physics::{CONTENTS_SOLID, CONTENTS_WATER, SURF_GRASS, SURF_GRAVEL, SURF_NODRAW};
 use glam::Vec3;
 
 use crate::scatter::ScatterExclusions;
@@ -1006,6 +1006,24 @@ fn is_water_shader(shader: &str) -> bool {
         || lower == "textures/common/water"
 }
 
+fn is_nodraw_brush_shader(shader: &str) -> bool {
+    let lower = shader.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower == "noshader" || lower.starts_with("col_") {
+        return true;
+    }
+    if lower.starts_with("common/") || lower.starts_with("textures/common/") {
+        return !is_water_shader(&lower);
+    }
+    ["caulk", "nodraw", "clip", "trigger", "hint", "skip", "origin"]
+        .iter()
+        .any(|k| {
+            lower
+                .rsplit('/')
+                .next()
+                .is_some_and(|leaf| leaf.contains(k))
+        })
+}
+
 fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {
     let mut planes: Vec<EgwBrushPlane> = brush
         .planes
@@ -1013,9 +1031,18 @@ fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {
         .map(|p| EgwBrushPlane {
             normal: p.normal.to_array(),
             dist: p.dist,
-            surface_flags: 0,
+            surface_flags: if is_nodraw_brush_shader(&p.shader) {
+                SURF_NODRAW
+            } else {
+                0
+            },
         })
         .collect();
+    let all_nodraw = !brush.planes.is_empty()
+        && brush
+            .planes
+            .iter()
+            .all(|p| is_nodraw_brush_shader(&p.shader));
     let contents = if brush.planes.iter().any(|p| is_water_shader(&p.shader)) {
         CONTENTS_WATER
     } else {
@@ -1037,7 +1064,7 @@ fn map_brush_to_egw(brush: &MapBrush) -> EgwCollisionBrush {
                 planes.push(EgwBrushPlane {
                     normal: axis.to_array(),
                     dist,
-                    surface_flags: 0,
+                    surface_flags: if all_nodraw { SURF_NODRAW } else { 0 },
                 });
             }
         }

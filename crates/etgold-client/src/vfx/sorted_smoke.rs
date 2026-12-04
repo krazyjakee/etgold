@@ -22,7 +22,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
-use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
@@ -1365,6 +1366,8 @@ pub fn init_sorted_smoke_renderer_system(
                 MeshMaterial3d(material.clone()),
                 Transform::IDENTITY,
                 Visibility::Hidden,
+                Aabb::default(),
+                NoAutoAabb,
                 NoFrustumCulling,
                 NotShadowCaster,
                 NotShadowReceiver,
@@ -1570,7 +1573,7 @@ pub fn build_sorted_smoke_meshes_system(
             Without<MultiviewCamera>,
         ),
     >,
-    mut vis_query: Query<&mut Visibility>,
+    mut vis_query: Query<(&mut Visibility, Option<&mut Aabb>)>,
 ) {
     if meshes.is_none() || materials.is_none() {
         return;
@@ -1630,7 +1633,7 @@ pub fn build_sorted_smoke_meshes_system(
         if entries.is_empty() {
             if bucket.visible {
                 bucket.visible = false;
-                if let Ok(mut vis) = vis_query.get_mut(bucket.entity) {
+                if let Ok((mut vis, _)) = vis_query.get_mut(bucket.entity) {
                     vis.set_if_neq(Visibility::Hidden);
                 }
             }
@@ -1648,6 +1651,8 @@ pub fn build_sorted_smoke_meshes_system(
         pool.gpu_particles.push([0.0; 4]);
 
         let mut active_count = 0usize;
+        let mut bounds_min = Vec3::splat(f32::INFINITY);
+        let mut bounds_max = Vec3::splat(f32::NEG_INFINITY);
         for &(_, _, p_idx) in entries.iter().take(count) {
             let p = &pool.particles[p_idx];
             let half = p.current_size() * 0.5;
@@ -1658,6 +1663,9 @@ pub fn build_sorted_smoke_meshes_system(
             if color[3] < 0.004 {
                 continue;
             }
+            let half_vec = Vec3::splat(half);
+            bounds_min = bounds_min.min(p.pos - half_vec);
+            bounds_max = bounds_max.max(p.pos + half_vec);
             let center = p.pos.to_array();
             pool.gpu_particles
                 .push([center[0], center[1], center[2], half]);
@@ -1670,7 +1678,7 @@ pub fn build_sorted_smoke_meshes_system(
         if active_count == 0 {
             if bucket.visible {
                 bucket.visible = false;
-                if let Ok(mut vis) = vis_query.get_mut(bucket.entity) {
+                if let Ok((mut vis, _)) = vis_query.get_mut(bucket.entity) {
                     vis.set_if_neq(Visibility::Hidden);
                 }
             }
@@ -1693,11 +1701,21 @@ pub fn build_sorted_smoke_meshes_system(
             upload_sorted_smoke_particles(&mut buf, &pool.gpu_particles, bucket.gpu_capacity_bytes);
         }
 
-        if !bucket.visible {
-            bucket.visible = true;
-            if let Ok(mut vis) = vis_query.get_mut(bucket.entity) {
+        // Keep the world-space `Aabb` tightly enclosing all active puffs so GPU Hi-Z occlusion
+        // culling (`.egw` worlds) tests the live smoke volume instead of the dummy static quad
+        // mesh bounds at the world origin (`mesh_preprocess.wesl` runs `OCCLUSION_CULLING` even
+        // when `NoFrustumCulling` is set).
+        let live_aabb = Aabb::from_min_max(bounds_min, bounds_max);
+        if let Ok((mut vis, aabb)) = vis_query.get_mut(bucket.entity) {
+            if let Some(mut aabb) = aabb {
+                aabb.set_if_neq(live_aabb);
+            }
+            if !bucket.visible {
+                bucket.visible = true;
                 vis.set_if_neq(Visibility::Inherited);
             }
+        } else if !bucket.visible {
+            bucket.visible = true;
         }
     }
 }

@@ -17,7 +17,8 @@ use super::props::PropKind;
 use super::scatter::{Scattered, forest_mask};
 use super::stock::{self, StockTex};
 use super::terrain::{
-    Crater, Field, RIVER_WATER_Z, Terrain, depot_rail_tracks, gully_weight, river_carve_weight,
+    Crater, Field, RIVER_WATER_Z, Terrain, depot_rail_tracks, gully_weight, river_beach_weight,
+    river_carve_weight,
 };
 use crate::noise::{fbm, smoothstep};
 use crate::texture::encode_tga;
@@ -99,15 +100,17 @@ pub(super) fn splat_weights(
     grass *= 1.0 - core;
     rock *= 1.0 - 0.85 * core;
 
-    // Riverbanks: pale pebbly shingle along the waterline & bed, earthy bank above it.
+    // Riverbanks: pale pebbly shingle along the waterline & bed, earthy bank above it, and bright
+    // gravel/shingle beaches on walkable off-ramps so swimmers spot exits immediately.
     let cw = river_carve_weight(x, y);
+    let bw = river_beach_weight(x, y);
     if cw > 0.01 {
         let shingle = smoothstep(0.28, 0.70, cw);
         let bank_earth = smoothstep(0.02, 0.24, cw) * (1.0 - smoothstep(0.42, 0.72, cw));
-        gravel += shingle * 3.6;
-        rock += cw * 0.45;
-        dirt += bank_earth * 1.85;
-        grass *= 1.0 - smoothstep(0.08, 0.45, cw);
+        gravel += shingle * 3.6 + bw * smoothstep(0.04, 0.65, cw) * 2.8;
+        rock += cw * 0.45 * (1.0 - 0.55 * bw);
+        dirt += bank_earth * (1.85 - 0.65 * bw);
+        grass *= 1.0 - (smoothstep(0.08, 0.45, cw) * (1.0 + 0.35 * bw)).min(1.0);
     }
 
     // Drainage swales: damp earthy floor with washed gravel in the trough.
@@ -214,14 +217,16 @@ pub(super) fn build_grass_map(t: &Terrain) -> Vec<u8> {
         let rc = t.road_clear.sample(x, y);
         let pad = t.pad.sample(x, y);
         let cw = river_carve_weight(x, y);
+        let bw = river_beach_weight(x, y);
         let gw = gully_weight(x, y);
         let forest = forest_mask(x, y);
 
         let mut growth = 1.0_f32;
-        // Keep roads, paved/gravel HQ & depot pads, river water/shingle, buildings, and bridges clear.
+        // Keep roads, paved/gravel HQ & depot pads, river water/shingle, beaches, buildings, and bridges clear.
         growth *= smoothstep(28.0, 88.0, rc);
         growth *= 1.0 - smoothstep(0.18, 0.45, pad);
         growth *= 1.0 - smoothstep(0.08, 0.34, cw);
+        growth *= 1.0 - smoothstep(0.25, 0.75, bw) * smoothstep(0.04, 0.28, cw);
         growth *= smoothstep(RIVER_WATER_Z + 8.0, RIVER_WATER_Z + 34.0, h);
         if t.plots.iter().any(|pl| pl.obb().contains(p, 28.0))
             || t.obstacles.iter().any(|o| o.contains(p, 24.0))

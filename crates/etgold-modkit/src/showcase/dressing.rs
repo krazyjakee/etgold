@@ -13,8 +13,8 @@ use glam::Vec2;
 use super::props::PropKind;
 use super::stock::{self, StockModel};
 use super::terrain::{
-    HQ_X, Plot, RIVER_WATER_Z, Terrain, channel_depth, depot_platform, depot_rail_tracks,
-    river_carve_weight, site,
+    HQ_X, Plot, RIVER_END_Y, RIVER_WATER_Z, Terrain, channel_depth, depot_platform,
+    depot_rail_tracks, river_carve_weight, river_x, site,
 };
 use crate::noise::{SplitMix64, hash_u32};
 
@@ -1143,5 +1143,135 @@ pub(super) fn stock_dressing(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<EgwIn
         let rub_p = cr.center - Vec2::new(ang.cos(), ang.sin()) * (cr.radius * 0.88);
         d.place(stock::RUBBLE_LARGE, rub_p, yaw + 35.0, 2.2, 48.0);
     }
+
+    // Fortified wartime river blockades at the north and south ends of the valley: bank-to-bank
+    // waterline barbed-wire fences, timber boom pilings, dragon's teeth, and bank sandbag nests.
+    dress_river_end_barriers(&mut d);
     d.out
+}
+
+/// Place visual river-end blockades at `y = ±RIVER_END_Y`: double rows of barbed wire strung
+/// across the water surface and climbing both gorge banks, timber boom pilings rising out of the
+/// river, dragon's teeth along the shallow flanks, and sandbagged bank overlooks.
+fn dress_river_end_barriers(d: &mut Dresser<'_>) {
+    let t = d.t;
+    for sign in [-1.0_f32, 1.0] {
+        let y_bar = sign * RIVER_END_Y;
+        let rx = river_x(y_bar);
+        let dx_dy = (river_x(y_bar + 128.0) - river_x(y_bar - 128.0)) / 256.0;
+        let out_dir = Vec2::new(sign * dx_dy, sign).normalize();
+        let across = out_dir.perp();
+        let base = Vec2::new(rx, y_bar);
+        let yaw_across = across.y.atan2(across.x).to_degrees();
+        let yaw_inward = (-out_dir).y.atan2((-out_dir).x).to_degrees();
+
+        // 1. Double row of barbed wire across the water surface and climbing up both banks.
+        for (row_idx, &along_out) in [-18.0_f32, 42.0].iter().enumerate() {
+            let start_u = if row_idx == 0 { -960.0_f32 } else { -760.0 };
+            let end_u = if row_idx == 0 { 760.0_f32 } else { 580.0 };
+            let mut u = start_u;
+            while u <= end_u {
+                let p = base + across * u + out_dir * along_out;
+                let p_mid = p + across * 130.0;
+                let h = t.height.sample(p_mid.x, p_mid.y);
+                let z = if h < RIVER_WATER_Z + 4.0 {
+                    // Half-submerged waterline barbed wire across the channel.
+                    RIVER_WATER_Z + 2.0 + if row_idx == 1 { 10.0 } else { 0.0 }
+                } else {
+                    h + stock::BARBWIRE.ground_offset - 2.0
+                };
+                d.out.push(EgwInstance {
+                    model_path: stock::BARBWIRE.path.to_owned(),
+                    origin: [round1(p.x), round1(p.y), round1(z)],
+                    angles_deg: [0.0, round1(yaw_across.rem_euclid(360.0)), 0.0],
+                    scale: 1.0,
+                    hlod_cluster: None,
+                    gameplay_occluder: false,
+                    portal_area: -1,
+                    lod_models: Vec::new(),
+                });
+                u += 220.0;
+            }
+        }
+
+        // 2. Heavy timber palisade boom sections framing the river channel and climbing the banks.
+        for &(u, along_out, yaw_off) in &[
+            (-780.0_f32, -24.0_f32, 0.0_f32),
+            (-540.0, -26.0, 0.0),
+            (-280.0, -32.0, 8.0),
+            (0.0, -36.0, 0.0),
+            (280.0, -32.0, -8.0),
+            (540.0, -26.0, 0.0),
+            (780.0, -24.0, 0.0),
+        ] {
+            let p = base + across * u + out_dir * along_out;
+            let h = t.height.sample(p.x, p.y);
+            let z = if h < RIVER_WATER_Z + 6.0 {
+                // Anchor timber posts underwater so weathered tops protrude above the surface.
+                RIVER_WATER_Z - 46.0
+            } else {
+                h - 8.0
+            };
+            d.push_authored_exact(
+                PropKind::TimberPalisade,
+                p,
+                z,
+                yaw_across + yaw_off,
+                1.0,
+                None,
+                true,
+                Some(96.0),
+            );
+        }
+
+        // 3. Concrete dragon's teeth obstacles guarding the shallow water and stony banks.
+        for &(u, along_out) in &[
+            (-640.0_f32, -78.0_f32),
+            (-540.0, -90.0),
+            (-420.0, -76.0),
+            (-320.0, -68.0),
+            (320.0, -68.0),
+            (420.0, -76.0),
+            (540.0, -90.0),
+            (640.0, -78.0),
+        ] {
+            let p = base + across * u + out_dir * along_out;
+            let h = t.height.sample(p.x, p.y);
+            let z = h.max(RIVER_WATER_Z - 26.0) + stock::DRAGON_TEETH.ground_offset;
+            d.out.push(EgwInstance {
+                model_path: stock::DRAGON_TEETH.path.to_owned(),
+                origin: [round1(p.x), round1(p.y), round1(z)],
+                angles_deg: [0.0, round1(yaw_across.rem_euclid(360.0)), 0.0],
+                scale: 1.0,
+                hlod_cluster: None,
+                gameplay_occluder: false,
+                portal_area: -1,
+                lod_models: Vec::new(),
+            });
+            d.taken.push((p, 56.0));
+        }
+
+        // 4. Sandbagged bank guard positions overlooking both sides of the river boom.
+        for &u in &[-620.0_f32, -520.0, 520.0, 620.0] {
+            let p = base + across * u + out_dir * -145.0;
+            let h = t.height.sample(p.x, p.y);
+            if h >= RIVER_WATER_Z + 18.0 {
+                d.out.push(EgwInstance {
+                    model_path: stock::SANDBAGS.path.to_owned(),
+                    origin: [
+                        round1(p.x),
+                        round1(p.y),
+                        round1(h + stock::SANDBAGS.ground_offset),
+                    ],
+                    angles_deg: [0.0, round1((yaw_inward + 90.0).rem_euclid(360.0)), 0.0],
+                    scale: 1.0,
+                    hlod_cluster: None,
+                    gameplay_occluder: false,
+                    portal_area: -1,
+                    lod_models: Vec::new(),
+                });
+                d.taken.push((p, 64.0));
+            }
+        }
+    }
 }
