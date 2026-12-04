@@ -5,7 +5,9 @@
 //! [`UserCmd`] inputs feed directly into standard `etgold_physics::pmove` — never teleporting or
 //! bypassing collision.
 
-use etgold_bsp::{NAV_AREA_CROUCH, NAV_AREA_DOORWAY, NAV_AREA_LADDER, NAV_AREA_WATER};
+use etgold_bsp::{
+    NAV_AREA_CROUCH, NAV_AREA_DOORWAY, NAV_AREA_LADDER, NAV_AREA_WALKABLE, NAV_AREA_WATER,
+};
 use etgold_net::{UserCmd, buttons};
 use etgold_physics::weapon::ATTRIBUT_FIRE_UNDERWATER;
 use etgold_physics::{HOLDBREATHTIME, MAX_SPRINT_TIME, shortest_deg_delta, weapon_entry};
@@ -373,6 +375,56 @@ impl BotLocomotionState {
     pub fn current_waypoint(&self) -> Option<NavWaypoint> {
         let path = self.path.as_ref()?;
         path.waypoints.get(self.waypoint_index).copied()
+    }
+
+    /// Splice `points` into the active path ahead of the current waypoint (e.g. a local detour
+    /// around a wall the navmesh path runs through) and restart stuck detection.
+    pub fn insert_detour(&mut self, points: &[Vec3]) {
+        let Some(path) = self.path.as_mut() else {
+            return;
+        };
+        let idx = self.waypoint_index.min(path.waypoints.len());
+        let template = path
+            .waypoints
+            .get(idx)
+            .copied()
+            .or_else(|| path.waypoints.last().copied());
+        let Some(template) = template else {
+            return;
+        };
+        let inserted = points.iter().map(|&pos| NavWaypoint {
+            pos,
+            area_flags: NAV_AREA_WALKABLE,
+            poly: template.poly,
+            offmesh_link: None,
+            is_offmesh_exit: false,
+        });
+        path.waypoints.splice(idx..idx, inserted);
+        self.waypoint_index = idx;
+        self.stuck.reset();
+    }
+
+    /// Advance the active path past every waypoint within `reach_radius` (horizontal) of a
+    /// driven vehicle at `origin`. Returns `true` once the final waypoint is reached.
+    ///
+    /// Seated drivers never run [`Self::step`], so without this the vehicle kept steering at the
+    /// path's first waypoint (and the driver's 16u arrival test is far tighter than a hull).
+    pub fn advance_vehicle_waypoints(&mut self, origin: Vec3, reach_radius: f32) -> bool {
+        let Some(path) = self.path.as_ref() else {
+            return false;
+        };
+        let reach_sq = reach_radius * reach_radius;
+        while let Some(wp) = path.waypoints.get(self.waypoint_index) {
+            let horiz_sq = (wp.pos.x - origin.x).powi(2) + (wp.pos.y - origin.y).powi(2);
+            if horiz_sq > reach_sq {
+                return false;
+            }
+            if self.waypoint_index + 1 >= path.waypoints.len() {
+                return true;
+            }
+            self.waypoint_index += 1;
+        }
+        false
     }
 
     /// Synthesize one physics-true [`UserCmd`] steering the bot along its active [`NavPath`],

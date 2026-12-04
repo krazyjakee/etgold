@@ -75,11 +75,17 @@ impl BotRuntime {
 
         match role {
             Some(SeatRole::Driver | SeatRole::DriverGunner) => {
-                let next_wp = self
-                    .manager
-                    .agent(slot)
-                    .and_then(|a| a.locomotion.current_waypoint())
-                    .map_or(final_goal, |wp| wp.pos);
+                // Advance along the navmesh path with a hull-sized reach radius; once the path
+                // end is reached, hold position (the driver brakes when `next_wp` is on top of it).
+                let veh_origin = vehicle.move_state.origin;
+                let reach = ((spec.hull_maxs.x - spec.hull_mins.x) * 0.5).clamp(64.0, 192.0);
+                let next_wp = self.manager.agent_mut(slot).map_or(final_goal, |a| {
+                    if a.locomotion.advance_vehicle_waypoints(veh_origin, reach) {
+                        veh_origin
+                    } else {
+                        a.locomotion.current_waypoint().map_or(final_goal, |wp| wp.pos)
+                    }
+                });
                 let nearby_allies: Vec<Vec3> = ctx
                     .players
                     .iter()
