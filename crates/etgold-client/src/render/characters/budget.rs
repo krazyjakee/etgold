@@ -307,7 +307,10 @@ impl RigView {
     /// eligibility, and distance-based [`CharacterAnimLod`] (#92).
     #[must_use]
     pub(super) fn cadence_tier(self, smooth: bool, anim_lod: CharacterAnimLod) -> SkinCadenceTier {
-        if matches!(anim_lod, CharacterAnimLod::Throttled | CharacterAnimLod::Frozen) {
+        if matches!(
+            anim_lod,
+            CharacterAnimLod::Throttled | CharacterAnimLod::Frozen
+        ) {
             return SkinCadenceTier::Throttled;
         }
         if !self.in_main_view {
@@ -596,13 +599,9 @@ pub(super) fn character_pose_key_for_lod(
         CharacterAnimLod::Full => {
             character_pose_key_with_smooth(legs, torso, torso_offset, view, smooth)
         }
-        CharacterAnimLod::Throttled => character_pose_key_for_tier(
-            legs,
-            torso,
-            torso_offset,
-            view,
-            SkinCadenceTier::Throttled,
-        ),
+        CharacterAnimLod::Throttled => {
+            character_pose_key_for_tier(legs, torso, torso_offset, view, SkinCadenceTier::Throttled)
+        }
         CharacterAnimLod::Frozen => frozen_silhouette_pose_key(view, dead, impostor_silhouette),
     }
 }

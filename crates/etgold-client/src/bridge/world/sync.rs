@@ -444,10 +444,10 @@ pub fn sync_live_entities_system(
     for stale in scratch.rig_pool.sync_context(pool_ctx) {
         commands.entity(stale).try_despawn();
     }
-    let now_secs = char_rigs
-        .time
-        .as_deref()
-        .map_or_else(|| f64::from(frame.cg_time_ms) * 0.001, Time::elapsed_secs_f64);
+    let now_secs = char_rigs.time.as_deref().map_or_else(
+        || f64::from(frame.cg_time_ms) * 0.001,
+        Time::elapsed_secs_f64,
+    );
     let model_overrides = model_assets
         .render_cvars
         .as_deref()
