@@ -277,9 +277,11 @@ pub fn tick_shell_casings(
                                     spawner.active = false;
                                     // Despawn the idle blood-trail emitter shortly after landing so
                                     // resting gibs do not retain zombie GPU emitters for 15–25s.
+                                    // `try_insert`: the global `GibBloodTrail` ring cap may have
+                                    // evicted and despawned `kid` earlier on the same frame.
                                     commands
                                         .entity(kid)
-                                        .insert(EphemeralVfx { remaining_sec: 0.6 });
+                                        .try_insert(EphemeralVfx { remaining_sec: 0.6 });
                                 }
                             }
                         }

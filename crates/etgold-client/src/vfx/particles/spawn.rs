@@ -55,16 +55,17 @@ pub fn handle_spawn_vfx_events(
     ),
     session: Option<Res<ClientGameSession>>,
     (mut state, mut last_clock_epoch): (Local<VfxSpawnState>, Local<u64>),
-    (mut weapons, vfs, brass_cache, anchors, collision, cvars): (
+    (mut weapons, vfs, brass_cache, gib_cache, anchors, collision, cvars): (
         Option<ResMut<crate::render::weapons::WeaponAssetCache>>,
         Option<Res<crate::render::bsp_loader::MapVfsResource>>,
         Option<Res<crate::vfx::fragments::BrassModelCache>>,
+        Option<Res<crate::vfx::fragments::GibModelCache>>,
         Option<Res<crate::render::weapons::MuzzleAnchors>>,
         Option<Res<MapCollision>>,
         Option<Res<crate::ui::CvarStore>>,
     ),
     existing_debris: Query<(), (With<ExpCombatDebris>, Without<PooledShellCasing>)>,
-    alive: Query<(), Or<(With<EphemeralVfx>, With<ActiveSmokePlume>)>>,
+    alive: Query<(), Or<(With<EphemeralVfx>, With<ActiveSmokePlume>, With<GibBloodTrail>)>>,
     gib_rigs: Query<(&crate::render::characters::CharacterRig, &GlobalTransform)>,
     mut pooled: PooledBurstQuery<'_, '_>,
     (mut pooled_tracers, mut pooled_shells): (TracerPoolQuery<'_, '_>, ShellPoolQuery<'_, '_>),
@@ -143,6 +144,7 @@ pub fn handle_spawn_vfx_events(
         0
     };
     let brass_cache = brass_cache.as_deref();
+    let gib_cache = gib_cache.as_deref();
     let brass_vfs_id = brass_cache.map_or(0, crate::vfx::fragments::BrassModelCache::vfs_id);
     let live_muzzle = live_first_person_muzzle(anchors.as_deref());
     let mut bursts = BurstEmitter {
@@ -503,7 +505,15 @@ pub fn handle_spawn_vfx_events(
                 }
                 let models = nearest_gib_models(&gib_rigs, *pos);
                 for chunk in launch_gib_burst_chunks(models, *pos, up) {
-                    spawn_gib_chunk(&mut commands, presets, rings, &chunk, false, bleeds);
+                    spawn_gib_chunk(
+                        &mut commands,
+                        presets,
+                        rings,
+                        gib_cache,
+                        &chunk,
+                        false,
+                        bleeds,
+                    );
                 }
             }
             SpawnVfxEvent::PlayerGibs { chunks, on_fire } => {
@@ -524,7 +534,15 @@ pub fn handle_spawn_vfx_events(
                     emit_gore_spray(&mut commands, &mut bursts, presets, tf);
                 }
                 for chunk in chunks {
-                    spawn_gib_chunk(&mut commands, presets, rings, chunk, *on_fire, bleeds);
+                    spawn_gib_chunk(
+                        &mut commands,
+                        presets,
+                        rings,
+                        gib_cache,
+                        chunk,
+                        *on_fire,
+                        bleeds,
+                    );
                 }
             }
             SpawnVfxEvent::FlamethrowerJet {

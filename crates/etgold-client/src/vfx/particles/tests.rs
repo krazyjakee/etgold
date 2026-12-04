@@ -1952,3 +1952,93 @@ fn gib_chunk_settles_on_floor_with_single_blood_mark_and_bounces_off_walls() {
         "gib hitting CONTENTS_NODROP must despawn"
     );
 }
+
+#[test]
+fn gib_blood_trails_are_globally_capped_and_skipped_on_scraps() {
+    let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+    let make_chunk = |i: usize, is_main_chunk: bool| PlayerGibChunk {
+        model: "models/gibs/skull.md3".to_owned(),
+        pos: Vec3::new(i as f32, 20.0, 0.0),
+        rotation: Quat::IDENTITY,
+        velocity: Vec3::new(0.0, 120.0, 0.0),
+        angular_velocity: Vec3::ZERO,
+        lifetime_sec: 15.0,
+        scale: 1.0,
+        is_main_chunk,
+    };
+
+    // Shredded scraps never attach `GibBloodTrail` GPU emitters.
+    let scraps: Vec<_> = (0..10).map(|i| make_chunk(i, false)).collect();
+    app.world_mut()
+        .resource_mut::<Messages<SpawnVfxEvent>>()
+        .write(SpawnVfxEvent::PlayerGibs {
+            chunks: scraps,
+            on_fire: false,
+        });
+    app.update();
+    assert_eq!(count_with::<GibChunk>(&mut app), 10);
+    assert_eq!(count_with::<GibBloodTrail>(&mut app), 0);
+
+    // Main body chunks attach blood trails up to the global `MAX_GIB_BLOOD_TRAILS` cap.
+    let mains: Vec<_> = (0..(MAX_GIB_BLOOD_TRAILS + 12))
+        .map(|i| make_chunk(100 + i, true))
+        .collect();
+    app.world_mut()
+        .resource_mut::<Messages<SpawnVfxEvent>>()
+        .write(SpawnVfxEvent::PlayerGibs {
+            chunks: mains,
+            on_fire: false,
+        });
+    app.update();
+    app.update();
+    assert_eq!(count_with::<GibBloodTrail>(&mut app), MAX_GIB_BLOOD_TRAILS);
+}
+
+#[test]
+fn precached_gib_models_attach_directly_without_fragment_model_migration() {
+    let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+    let cached_mesh = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::new(2.0, 2.0, 2.0));
+    let cached_mat = app
+        .world_mut()
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial::default());
+    let parts = std::sync::Arc::new(vec![(
+        cached_mesh,
+        crate::render::models::ModelMaterial::Standard(cached_mat.clone()),
+    )]);
+    let mut gib_cache = crate::vfx::fragments::GibModelCache::default();
+    gib_cache.insert("models/gibs/skull.md3", Some(parts));
+    app.insert_resource(gib_cache);
+
+    app.world_mut()
+        .resource_mut::<Messages<SpawnVfxEvent>>()
+        .write(SpawnVfxEvent::PlayerGibs {
+            chunks: vec![PlayerGibChunk {
+                model: "models/gibs/skull.md3".to_owned(),
+                pos: Vec3::new(0.0, 20.0, 0.0),
+                rotation: Quat::IDENTITY,
+                velocity: Vec3::Y * 100.0,
+                angular_velocity: Vec3::ZERO,
+                lifetime_sec: 15.0,
+                scale: 1.5,
+                is_main_chunk: true,
+            }],
+            on_fire: false,
+        });
+    app.update();
+
+    assert_eq!(count_with::<GibChunk>(&mut app), 1);
+    assert_eq!(
+        count_with::<crate::vfx::fragments::FragmentModel>(&mut app),
+        0,
+        "pre-cached gib chunks must not spawn a pending FragmentModel"
+    );
+    let mut q = app
+        .world_mut()
+        .query_filtered::<&MeshMaterial3d<StandardMaterial>, With<GibChunk>>();
+    let mat = q.single(app.world()).expect("single gib chunk with mesh");
+    assert_eq!(mat.0, cached_mat);
+}

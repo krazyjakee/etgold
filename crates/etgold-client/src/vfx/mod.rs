@@ -385,6 +385,8 @@ impl Plugin for EtVfxPlugin {
             .init_resource::<CombatLightPool>()
             .init_resource::<DecalPool>()
             .init_resource::<fragments::BrassModelCache>()
+            .init_resource::<fragments::GibModelCache>()
+            .init_resource::<fragments::LostHatRing>()
             .init_resource::<GoreSettings>()
             .init_resource::<WeatherConfig>()
             .init_resource::<SkyCeilingMap>()

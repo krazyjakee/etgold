@@ -165,10 +165,14 @@ impl BurstEffectPool {
 /// `MAX_LOCAL_ENTITIES = 768` pool and frees the oldest when full).
 pub const MAX_SHELL_CASINGS: usize = 128;
 
-/// Concurrent ballistic gib chunk cap (`CG_AllocLocalEntity` shares `MAX_LOCAL_ENTITIES` =
-/// 512–768 in W:ET / ET:Legacy; 384 chunks holds ~10 simultaneous gibbed players, each
-/// throwing its body-tag chunks plus shredded scraps, across 15–25 s lifetimes).
-pub const MAX_GIB_CHUNKS: usize = 384;
+/// Concurrent ballistic gib chunk cap (`CG_AllocLocalEntity` shares `MAX_LOCAL_ENTITIES` in
+/// W:ET / ET:Legacy; 80 chunks holds ~2 full gibbed players with shredded scraps without letting
+/// multi-kill airstrikes flood the ECS or GPU with hundreds of persistent gib fragments, #124).
+pub const MAX_GIB_CHUNKS: usize = 80;
+
+/// Global concurrent cap on active [`GibBloodTrail`] `bevy_hanabi` GPU emitters (attached only to
+/// main body-tag gib chunks; 18 holds 2 full players' 9 body chunks, #124).
+pub const MAX_GIB_BLOOD_TRAILS: usize = 18;
 
 /// Concurrent tracer streak cap.
 pub const MAX_TRACERS: usize = 64;
@@ -232,11 +236,13 @@ impl VfxEntityRing {
     }
 }
 
-/// Fixed-cap rings for unpooled transient combat VFX entity kinds (gibs, smoke plumes, tinted
-/// bursts). Tracers and shell casings use dedicated in-place pools instead.
+/// Fixed-cap rings for unpooled transient combat VFX entity kinds (gibs, gib blood-trail GPU
+/// emitters, smoke plumes, tinted bursts). Tracers and shell casings use dedicated in-place pools
+/// instead.
 #[derive(Debug, Clone)]
 pub struct TransientVfxRings {
     pub gib_chunks: VfxEntityRing,
+    pub gib_blood_trails: VfxEntityRing,
     pub smoke_plumes: VfxEntityRing,
     pub tinted: VfxEntityRing,
 }
@@ -245,6 +251,7 @@ impl Default for TransientVfxRings {
     fn default() -> Self {
         Self {
             gib_chunks: VfxEntityRing::new(MAX_GIB_CHUNKS),
+            gib_blood_trails: VfxEntityRing::new(MAX_GIB_BLOOD_TRAILS),
             smoke_plumes: VfxEntityRing::new(MAX_ACTIVE_SMOKE_PLUMES),
             tinted: VfxEntityRing::new(MAX_TINTED_BURSTS),
         }
@@ -254,12 +261,14 @@ impl Default for TransientVfxRings {
 impl TransientVfxRings {
     pub(super) fn retain_alive(&mut self, mut alive: impl FnMut(Entity) -> bool) {
         self.gib_chunks.retain_alive(&mut alive);
+        self.gib_blood_trails.retain_alive(&mut alive);
         self.smoke_plumes.retain_alive(&mut alive);
         self.tinted.retain_alive(&mut alive);
     }
 
     pub(super) fn drain_all(&mut self) -> Vec<Entity> {
         let mut all = self.gib_chunks.drain();
+        all.extend(self.gib_blood_trails.drain());
         all.extend(self.smoke_plumes.drain());
         all.extend(self.tinted.drain());
         all

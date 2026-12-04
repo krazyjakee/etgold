@@ -21,7 +21,7 @@
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
-use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
+use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues};
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
@@ -742,10 +742,60 @@ impl SmokeRng {
     }
 }
 
+/// Sentinel index representing an empty link in [`SortedSmokePool`]'s O(1) FIFO lists.
+const FIFO_NONE: usize = usize::MAX;
+
+/// Doubly-linked FIFO pointers kept in 1-to-1 lockstep with `SortedSmokePool::particles` so
+/// both cap eviction and `swap_remove` expiry run in strict O(1) time (#124).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ParticleLink {
+    prev: usize,
+    next: usize,
+}
+
+impl ParticleLink {
+    const EMPTY: Self = Self {
+        prev: FIFO_NONE,
+        next: FIFO_NONE,
+    };
+}
+
+impl Default for ParticleLink {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+/// Head/tail cursor pair for an O(1) intrusive FIFO queue over `SortedSmokePool::particles`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ParticleFifo {
+    head: usize,
+    tail: usize,
+}
+
+impl ParticleFifo {
+    const EMPTY: Self = Self {
+        head: FIFO_NONE,
+        tail: FIFO_NONE,
+    };
+}
+
+impl Default for ParticleFifo {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
 /// Global bounded pool of simulated smoke particles shared across all sorted smoke emitters.
 #[derive(Resource, Debug, Default)]
 pub struct SortedSmokePool {
     particles: Vec<SmokeParticle>,
+    /// Intrusive FIFO links parallel to `particles` (`links.len() == particles.len()`).
+    links: Vec<ParticleLink>,
+    /// Oldest-to-newest O(1) FIFO of decorative (`!is_tactical()`) particle indices.
+    deco_fifo: ParticleFifo,
+    /// Oldest-to-newest O(1) FIFO of tactical (`CovertSmoke`) particle indices.
+    tactical_fifo: ParticleFifo,
     rng: SmokeRng,
     next_spawn_id: u64,
     reset: VfxResetWatch,
@@ -782,41 +832,106 @@ impl SortedSmokePool {
     /// Drops every active smoke particle (level teardown, disconnect, or capture epoch reset).
     pub fn clear(&mut self) {
         self.particles.clear();
+        self.links.clear();
+        self.deco_fifo = ParticleFifo::EMPTY;
+        self.tactical_fifo = ParticleFifo::EMPTY;
     }
 
-    /// Pushes a newly spawned particle, enforcing [`MAX_SORTED_SMOKE_PARTICLES`] while keeping
-    /// tactical [`SortedSmokeEmitterKind::CovertSmoke`] puffs prioritized over decorative smoke.
+    #[inline]
+    fn fifo_mut(&mut self, tactical: bool) -> &mut ParticleFifo {
+        if tactical {
+            &mut self.tactical_fifo
+        } else {
+            &mut self.deco_fifo
+        }
+    }
+
+    #[inline]
+    fn fifo_push_back(&mut self, tactical: bool, idx: usize) {
+        let prev_tail = self.fifo_mut(tactical).tail;
+        self.links[idx] = ParticleLink {
+            prev: prev_tail,
+            next: FIFO_NONE,
+        };
+        if prev_tail != FIFO_NONE {
+            self.links[prev_tail].next = idx;
+        } else {
+            self.fifo_mut(tactical).head = idx;
+        }
+        self.fifo_mut(tactical).tail = idx;
+    }
+
+    #[inline]
+    fn fifo_unlink(&mut self, tactical: bool, idx: usize) {
+        let link = self.links[idx];
+        if link.prev != FIFO_NONE {
+            self.links[link.prev].next = link.next;
+        } else {
+            self.fifo_mut(tactical).head = link.next;
+        }
+        if link.next != FIFO_NONE {
+            self.links[link.next].prev = link.prev;
+        } else {
+            self.fifo_mut(tactical).tail = link.prev;
+        }
+        self.links[idx] = ParticleLink::EMPTY;
+    }
+
+    #[inline]
+    fn fifo_pop_front(&mut self, tactical: bool) -> Option<usize> {
+        let head = self.fifo_mut(tactical).head;
+        if head == FIFO_NONE {
+            return None;
+        }
+        self.fifo_unlink(tactical, head);
+        Some(head)
+    }
+
+    /// Removes expired particle `idx` in O(1) while keeping both FIFO queues intact.
+    fn swap_remove_particle(&mut self, idx: usize) {
+        let tactical = self.particles[idx].kind.is_tactical();
+        self.fifo_unlink(tactical, idx);
+        let last = self.particles.len() - 1;
+        self.particles.swap_remove(idx);
+        self.links.swap_remove(idx);
+        if idx != last {
+            let moved_tactical = self.particles[idx].kind.is_tactical();
+            let moved_link = self.links[idx];
+            if moved_link.prev != FIFO_NONE {
+                self.links[moved_link.prev].next = idx;
+            } else {
+                self.fifo_mut(moved_tactical).head = idx;
+            }
+            if moved_link.next != FIFO_NONE {
+                self.links[moved_link.next].prev = idx;
+            } else {
+                self.fifo_mut(moved_tactical).tail = idx;
+            }
+        }
+    }
+
+    /// Pushes a newly spawned particle in O(1), enforcing [`MAX_SORTED_SMOKE_PARTICLES`] while
+    /// keeping tactical [`SortedSmokeEmitterKind::CovertSmoke`] puffs prioritized over decorative
+    /// smoke (#124).
     fn push_particle(&mut self, particle: SmokeParticle) {
+        let tactical = particle.kind.is_tactical();
         if self.particles.len() < MAX_SORTED_SMOKE_PARTICLES {
+            let idx = self.particles.len();
             self.particles.push(particle);
+            self.links.push(ParticleLink::EMPTY);
+            self.fifo_push_back(tactical, idx);
             return;
         }
-        if particle.kind.is_tactical() {
-            // Evict the oldest non-tactical puff first, else the oldest puff overall.
-            let victim = self
-                .particles
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| !p.kind.is_tactical())
-                .min_by_key(|(_, p)| p.spawn_id)
-                .or_else(|| {
-                    self.particles
-                        .iter()
-                        .enumerate()
-                        .min_by_key(|(_, p)| p.spawn_id)
-                })
-                .map(|(i, _)| i);
+        if tactical {
+            // Evict the oldest decorative puff first, else the oldest tactical puff.
+            let victim = self.fifo_pop_front(false).or_else(|| self.fifo_pop_front(true));
             if let Some(idx) = victim {
                 self.particles[idx] = particle;
+                self.fifo_push_back(true, idx);
             }
-        } else if let Some((idx, _)) = self
-            .particles
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| !p.kind.is_tactical())
-            .min_by_key(|(_, p)| p.spawn_id)
-        {
+        } else if let Some(idx) = self.fifo_pop_front(false) {
             self.particles[idx] = particle;
+            self.fifo_push_back(false, idx);
         }
     }
 
@@ -1227,7 +1342,7 @@ pub fn simulate_sorted_smoke_system(
             let p = &mut pool.particles[i];
             p.age += dt;
             if p.age >= p.lifetime {
-                pool.particles.swap_remove(i);
+                pool.swap_remove_particle(i);
                 continue;
             }
             if p.drag_first {
@@ -1454,12 +1569,15 @@ pub fn build_sorted_smoke_meshes_system(
         }
 
         if let Some(mut mesh) = meshes.get_mut(&bucket.mesh) {
-            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pool.positions.clone());
-            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, pool.normals.clone());
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, pool.uvs_a.clone());
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, pool.uvs_b.clone());
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, pool.colors.clone());
-            mesh.insert_indices(Indices::U32(pool.indices.clone()));
+            swap_sorted_smoke_mesh_buffers(
+                &mut mesh,
+                &mut pool.positions,
+                &mut pool.normals,
+                &mut pool.uvs_a,
+                &mut pool.uvs_b,
+                &mut pool.colors,
+                &mut pool.indices,
+            );
         }
 
         if !bucket.visible {
@@ -1468,6 +1586,53 @@ pub fn build_sorted_smoke_meshes_system(
                 vis.set_if_neq(Visibility::Inherited);
             }
         }
+    }
+}
+
+/// Transfers populated scratch vertex/index buffers into `mesh` in place via O(1) `Vec` swaps,
+/// eliminating per-frame heap clones (~1 MiB/frame) while preserving buffer capacities (#124).
+fn swap_sorted_smoke_mesh_buffers(
+    mesh: &mut Mesh,
+    positions: &mut Vec<[f32; 3]>,
+    normals: &mut Vec<[f32; 3]>,
+    uvs_a: &mut Vec<[f32; 2]>,
+    uvs_b: &mut Vec<[f32; 2]>,
+    colors: &mut Vec<[f32; 4]>,
+    indices: &mut Vec<u32>,
+) {
+    if let Some(VertexAttributeValues::Float32x3(dst)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    {
+        std::mem::swap(dst, positions);
+    } else {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, std::mem::take(positions));
+    }
+    if let Some(VertexAttributeValues::Float32x3(dst)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+    {
+        std::mem::swap(dst, normals);
+    } else {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, std::mem::take(normals));
+    }
+    if let Some(VertexAttributeValues::Float32x2(dst)) = mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0) {
+        std::mem::swap(dst, uvs_a);
+    } else {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, std::mem::take(uvs_a));
+    }
+    if let Some(VertexAttributeValues::Float32x2(dst)) = mesh.attribute_mut(Mesh::ATTRIBUTE_UV_1) {
+        std::mem::swap(dst, uvs_b);
+    } else {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, std::mem::take(uvs_b));
+    }
+    if let Some(VertexAttributeValues::Float32x4(dst)) = mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR) {
+        std::mem::swap(dst, colors);
+    } else {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, std::mem::take(colors));
+    }
+    if let Some(Indices::U32(dst)) = mesh.indices_mut() {
+        std::mem::swap(dst, indices);
+    } else {
+        mesh.insert_indices(Indices::U32(std::mem::take(indices)));
     }
 }
 
@@ -1631,5 +1796,156 @@ mod tests {
         let b = run();
         assert!(!a.is_empty());
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn fifo_eviction_preserves_oldest_first_and_tactical_priority_across_expiry() {
+        let make = |id: u64, kind: SortedSmokeEmitterKind| SmokeParticle {
+            spawn_id: id,
+            atlas: kind.atlas(),
+            kind,
+            emitter: None,
+            pos: Vec3::ZERO,
+            vel: Vec3::ZERO,
+            accel: Vec3::ZERO,
+            drag: 0.0,
+            drag_first: false,
+            age: 0.0,
+            lifetime: 5.0,
+            start_size: 20.0,
+            end_size: 40.0,
+            scale: 1.0,
+            roll_phase: 0.0,
+            spin_rate: 0.0,
+            spin_start_age: 0.0,
+            frame_offset: 0.0,
+            base_color: Vec4::ONE,
+            light_rgb: Vec3::ONE,
+            fade_start: 0.0,
+            soft_fade_dist: 24.0,
+        };
+        let covert = SortedSmokeEmitterKind::CovertSmoke {
+            soft_edge_fade: true,
+            particle_size: 64.0,
+            core_opacity: 0.9,
+        };
+
+        let mut pool = SortedSmokePool::default();
+        for id in 0..MAX_SORTED_SMOKE_PARTICLES as u64 {
+            pool.push_particle(make(id, SortedSmokeEmitterKind::PyroSmoke));
+        }
+        // Expire two mid-array entries via O(1) swap-remove, then refill and overflow by 2.
+        pool.swap_remove_particle(0);
+        pool.swap_remove_particle(5);
+        assert_eq!(pool.len(), MAX_SORTED_SMOKE_PARTICLES - 2);
+        let base = MAX_SORTED_SMOKE_PARTICLES as u64;
+        for id in base..(base + 4) {
+            pool.push_particle(make(id, SortedSmokeEmitterKind::PyroSmoke));
+        }
+        assert_eq!(pool.len(), MAX_SORTED_SMOKE_PARTICLES);
+        // Oldest surviving decorative IDs after removing 0 and 5 were 1 and 2; overflowing by 2
+        // must evict exactly 1 and 2.
+        assert!(!pool.particles().iter().any(|p| p.spawn_id == 1));
+        assert!(!pool.particles().iter().any(|p| p.spawn_id == 2));
+        assert!(pool.particles().iter().any(|p| p.spawn_id == 3));
+
+        // Fill the entire pool with tactical smoke: decorative pushes are dropped, while a new
+        // tactical push evicts only the oldest tactical particle.
+        pool.clear();
+        for id in 0..MAX_SORTED_SMOKE_PARTICLES as u64 {
+            pool.push_particle(make(id, covert));
+        }
+        pool.push_particle(make(99_999, SortedSmokeEmitterKind::PyroSmoke));
+        assert!(pool.particles().iter().all(|p| p.kind.is_tactical()));
+        assert!(!pool.particles().iter().any(|p| p.spawn_id == 99_999));
+
+        pool.push_particle(make(100_000, covert));
+        assert!(!pool.particles().iter().any(|p| p.spawn_id == 0));
+        assert!(pool.particles().iter().any(|p| p.spawn_id == 1));
+        assert!(pool.particles().iter().any(|p| p.spawn_id == 100_000));
+    }
+
+    #[test]
+    fn swap_sorted_smoke_mesh_buffers_reuses_allocations_in_place() {
+        let mut mesh = build_placeholder_mesh();
+        let mut positions = Vec::with_capacity(16);
+        let mut normals = Vec::with_capacity(16);
+        let mut uvs_a = Vec::with_capacity(16);
+        let mut uvs_b = Vec::with_capacity(16);
+        let mut colors = Vec::with_capacity(16);
+        let mut indices = Vec::with_capacity(24);
+
+        let fill = |n_quads: usize,
+                    positions: &mut Vec<[f32; 3]>,
+                    normals: &mut Vec<[f32; 3]>,
+                    uvs_a: &mut Vec<[f32; 2]>,
+                    uvs_b: &mut Vec<[f32; 2]>,
+                    colors: &mut Vec<[f32; 4]>,
+                    indices: &mut Vec<u32>| {
+            positions.clear();
+            normals.clear();
+            uvs_a.clear();
+            uvs_b.clear();
+            colors.clear();
+            indices.clear();
+            for q in 0..n_quads {
+                let base = (q * 4) as u32;
+                positions.extend_from_slice(&[[q as f32, 0.0, 0.0]; 4]);
+                normals.extend_from_slice(&[[1.0, 1.0, 0.0]; 4]);
+                uvs_a.extend_from_slice(&[[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
+                uvs_b.extend_from_slice(&[[0.0, 24.0]; 4]);
+                colors.extend_from_slice(&[[1.0; 4]; 4]);
+                indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+        };
+
+        // Warm both the mesh and scratch buffers to 4 quads (16 verts / 24 indices).
+        for _ in 0..2 {
+            fill(
+                4,
+                &mut positions,
+                &mut normals,
+                &mut uvs_a,
+                &mut uvs_b,
+                &mut colors,
+                &mut indices,
+            );
+            swap_sorted_smoke_mesh_buffers(
+                &mut mesh,
+                &mut positions,
+                &mut normals,
+                &mut uvs_a,
+                &mut uvs_b,
+                &mut colors,
+                &mut indices,
+            );
+        }
+
+        let scratch_pos_ptr = positions.as_ptr();
+        let scratch_idx_ptr = indices.as_ptr();
+
+        // Steady-state update with 2 quads reuses the warmed buffer pointer with zero allocation.
+        fill(2, &mut positions, &mut normals, &mut uvs_a, &mut uvs_b, &mut colors, &mut indices);
+        swap_sorted_smoke_mesh_buffers(
+            &mut mesh,
+            &mut positions,
+            &mut normals,
+            &mut uvs_a,
+            &mut uvs_b,
+            &mut colors,
+            &mut indices,
+        );
+        assert_eq!(mesh.count_vertices(), 8);
+        assert_eq!(mesh.indices().unwrap().len(), 12);
+        let Some(VertexAttributeValues::Float32x3(mesh_pos)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("missing Float32x3 positions");
+        };
+        assert_eq!(mesh_pos.as_ptr(), scratch_pos_ptr);
+        let Some(Indices::U32(mesh_idx)) = mesh.indices() else {
+            panic!("missing U32 indices");
+        };
+        assert_eq!(mesh_idx.as_ptr(), scratch_idx_ptr);
     }
 }
