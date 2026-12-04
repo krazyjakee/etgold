@@ -38,13 +38,17 @@ pub(super) fn prepare_world(
     build_world_batches(ctx, faces, water_tessellation_tier)
 }
 
+/// Coarse spatial cell of static opaque and alpha-masked world batches (and their merged
+/// `SunShadowCasterBatch`es, #101). Keeps draw-call count compact while ensuring PVS culling,
+/// view frustum culling, and CSM directional shadow cascades reject distant or occluded rooms.
+const OPAQUE_WORLD_CELL_SIZE: f32 = 2048.0;
 /// Spatial cell of foliage, transparent/blended, water and CPU-deformed world batches.
 const WORLD_BATCH_CELL_SIZE: f32 = 4096.0;
 /// Localized spatial cells per shader for distance/PVS HD texture streaming (#18).
 const STREAM_BOUND_CELL_SIZE: f32 = 1024.0;
 
-/// [`WORLD_BATCH_CELL_SIZE`] cell of `face`'s bounds centre (foliage: of its instance origins).
-fn face_spatial_cell(bsp: &BspMap, face: &BspFace) -> [i32; 3] {
+/// Quantized `cell_size`-unit cell of `face`'s bounds centre (foliage: of its instance origins).
+fn face_spatial_cell(bsp: &BspMap, face: &BspFace, cell_size: f32) -> [i32; 3] {
     let center = if let Some(verts) = bsp.face_vertices(face)
         && !verts.is_empty()
     {
@@ -82,9 +86,9 @@ fn face_spatial_cell(bsp: &BspMap, face: &BspFace) -> [i32; 3] {
         return [0, 0, 0];
     }
     [
-        (center.x / WORLD_BATCH_CELL_SIZE).floor() as i32,
-        (center.y / WORLD_BATCH_CELL_SIZE).floor() as i32,
-        (center.z / WORLD_BATCH_CELL_SIZE).floor() as i32,
+        (center.x / cell_size).floor() as i32,
+        (center.y / cell_size).floor() as i32,
+        (center.z / cell_size).floor() as i32,
     ]
 }
 
@@ -147,11 +151,12 @@ struct WorldFaces {
 /// leaves' PVS clusters per batch so draw-call / entity count drops substantially while retaining
 /// spatial frustum & PVS bounds.
 ///
-/// Static opaque and alpha-masked non-deformed non-foliage geometry coalesces map-wide into
-/// `[0, 0, 0]` (ET BSPs are ~30k–100k triangles total, so halving draw calls and shadow casters
-/// beats cell splitting on both CPU submission and GPU preprocessing). Foliage,
-/// transparent/blended, water, and CPU-deformed faces keep [`WORLD_BATCH_CELL_SIZE`] spatial
-/// cells for back-to-front sorting, frustum culling, and localized vertex updates.
+/// Static opaque and alpha-masked non-deformed non-foliage geometry splits into coarse
+/// [`OPAQUE_WORLD_CELL_SIZE`] (2048u) cells so view frustum culling, BSP PVS culling, and CSM
+/// directional shadow cascades reject distant or occluded rooms while keeping draw-call count
+/// compact (#101). Foliage, transparent/blended, water, and CPU-deformed faces keep
+/// [`WORLD_BATCH_CELL_SIZE`] spatial cells for back-to-front sorting, frustum culling, and
+/// localized vertex updates.
 ///
 /// Faces referenced by no clustered leaf get their own always-visible batch instead of poisoning
 /// a clustered batch with `-1` (which `BspVisData` treats as visible from everywhere, #214).
@@ -190,18 +195,19 @@ fn batch_worldspawn(
             clusters_for_face,
         );
         let foliage = face.face_type == FaceType::Foliage;
-        let needs_spatial_cell = foliage
+        let uses_dynamic_cell = foliage
             || !shader_def.deform_vertexes.is_empty()
             || shader_def.pbr_hint.is_water
             || !matches!(
                 map_alpha_mode(shader_def),
                 AlphaMode::Opaque | AlphaMode::Mask(_)
             );
-        let cell = if needs_spatial_cell {
-            face_spatial_cell(bsp, face)
+        let cell_size = if uses_dynamic_cell {
+            WORLD_BATCH_CELL_SIZE
         } else {
-            [0, 0, 0]
+            OPAQUE_WORLD_CELL_SIZE
         };
+        let cell = face_spatial_cell(bsp, face, cell_size);
         let (lm_key, lm_tile) = face_lightmap_key(ctx.lightmaps, face, shader_def);
         let unclustered = clusters_for_face.is_empty();
         let batch = out
@@ -456,5 +462,224 @@ fn build_world_batch(mut work: WorldBatchWork) -> PreparedBatch {
         casts_shadows: work.casts_shadows,
         shadow_caster_group: work.shadow_caster_group,
         foliage: work.foliage,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use etgold_bsp::{
+        BSP_MAGIC, BSP_VERSION, BspDrawVert, BspHeader, BspModel, BspShader, BspVisData,
+        LUMP_COUNT, LightGrid, LumpDirEntry,
+    };
+    use etgold_shader::{ShaderDef, ShaderLibrary};
+
+    use super::*;
+    use crate::render::lighting::MapLightmaps;
+
+    fn minimal_bsp(shaders: Vec<BspShader>, face_specs: &[(i32, glam::Vec3)]) -> BspMap {
+        let mut draw_verts = Vec::with_capacity(face_specs.len() * 3);
+        let mut draw_indexes = Vec::with_capacity(face_specs.len() * 3);
+        let mut faces = Vec::with_capacity(face_specs.len());
+
+        for (idx, &(shader_num, origin)) in face_specs.iter().enumerate() {
+            let tri = [
+                origin,
+                origin + glam::Vec3::new(64.0, 0.0, 0.0),
+                origin + glam::Vec3::new(64.0, 64.0, 0.0),
+            ];
+            for position in tri {
+                draw_verts.push(BspDrawVert {
+                    position,
+                    uv0: glam::Vec2::ZERO,
+                    uv1: glam::Vec2::ZERO,
+                    normal: glam::Vec3::Z,
+                    color: [255; 4],
+                });
+            }
+            draw_indexes.extend_from_slice(&[0, 1, 2]);
+            let base = (idx * 3) as i32;
+            faces.push(BspFace {
+                shader_num,
+                fog_num: -1,
+                face_type: FaceType::Planar,
+                first_vert: base,
+                num_verts: 3,
+                first_index: base,
+                num_indexes: 3,
+                lightmap_num: -1,
+                lightmap_x: 0,
+                lightmap_y: 0,
+                lightmap_width: 0,
+                lightmap_height: 0,
+                lightmap_origin: glam::Vec3::ZERO,
+                lightmap_vecs: [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z],
+                patch_width: 0,
+                patch_height: 0,
+            });
+        }
+
+        let num_faces = faces.len() as i32;
+        BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders,
+            planes: Vec::new(),
+            nodes: Vec::new(),
+            leaves: Vec::new(),
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: vec![BspModel {
+                mins: glam::Vec3::splat(-8192.0),
+                maxs: glam::Vec3::splat(8192.0),
+                first_face: 0,
+                num_faces,
+                first_brush: 0,
+                num_brushes: 0,
+            }],
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts,
+            draw_indexes,
+            fogs: Vec::new(),
+            faces,
+            lightmaps: Vec::new(),
+            light_grid: LightGrid {
+                origin: glam::Vec3::ZERO,
+                cell_size: glam::Vec3::new(64.0, 64.0, 128.0),
+                bounds: [0, 0, 0],
+                cells: Vec::new(),
+            },
+            vis_data: BspVisData::default(),
+        }
+    }
+
+    #[test]
+    fn opaque_world_batches_split_into_coarse_2048u_cells_with_tight_pvs_and_shadow_casters() {
+        let shaders = vec![BspShader {
+            name: "textures/test/brick_wall".to_owned(),
+            surface_flags: 0,
+            content_flags: 0,
+        }];
+        // Two faces inside cell [0, 0, 0] (clusters 1 & 2) and one distant face > 2048u away
+        // in cell [2, 0, 0] (cluster 9).
+        let far_x = OPAQUE_WORLD_CELL_SIZE * 2.0 + 128.0;
+        let bsp = minimal_bsp(
+            shaders,
+            &[
+                (0, glam::Vec3::new(64.0, 64.0, 0.0)),
+                (0, glam::Vec3::new(512.0, 128.0, 0.0)),
+                (0, glam::Vec3::new(far_x, 64.0, 0.0)),
+            ],
+        );
+        let library = ShaderLibrary::new();
+        let shader_defs: Vec<Cow<'_, ShaderDef>> = bsp
+            .shaders
+            .iter()
+            .map(|s| library.get_or_default_cow(&s.name))
+            .collect();
+        let lightmaps = MapLightmaps::default();
+        let ctx = BatchContext {
+            bsp: &bsp,
+            shader_defs: &shader_defs,
+            lightmaps: &lightmaps,
+            overbright: 1.0,
+            patch_subdivisions: 4,
+            want_tangents: false,
+            parallel_workers: 1,
+        };
+        let face_clusters = vec![
+            BTreeSet::from([1]),
+            BTreeSet::from([2]),
+            BTreeSet::from([9]),
+        ];
+
+        let world = prepare_world(&ctx, &face_clusters, 1.0, 0);
+        assert_eq!(world.batches.len(), 2);
+
+        let near = world
+            .batches
+            .iter()
+            .find(|b| b.name.starts_with("WorldBatch_0_0_0_"))
+            .expect("near cell [0, 0, 0] batch");
+        let far = world
+            .batches
+            .iter()
+            .find(|b| b.name.starts_with("WorldBatch_2_0_0_"))
+            .expect("far cell [2, 0, 0] batch");
+
+        // Nearby faces in the same 2048u cell coalesce; distant room keeps its own tight PVS set.
+        assert_eq!(near.pvs.clusters, vec![1, 2]);
+        assert_eq!(far.pvs.clusters, vec![9]);
+
+        // Merged static opaque sun shadow casters also split per 2048u cell.
+        assert_eq!(world.shadow_casters.len(), 2);
+        let caster_names: BTreeSet<&str> = world
+            .shadow_casters
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert!(caster_names.contains("SunShadowCasterBatch_0_0_0"));
+        assert!(caster_names.contains("SunShadowCasterBatch_2_0_0"));
+        assert_ne!(near.shadow_caster_group, far.shadow_caster_group);
+    }
+
+    #[test]
+    fn transparent_world_batches_keep_4096u_spatial_cells() {
+        let shaders = vec![BspShader {
+            name: "textures/test/glass_pane".to_owned(),
+            surface_flags: 0,
+            content_flags: 0,
+        }];
+        // Separated by 2500u: distinct under OPAQUE_WORLD_CELL_SIZE (2048u) but still within a
+        // single WORLD_BATCH_CELL_SIZE (4096u) cell for blended surfaces.
+        let bsp = minimal_bsp(
+            shaders,
+            &[
+                (0, glam::Vec3::new(64.0, 0.0, 0.0)),
+                (0, glam::Vec3::new(2564.0, 0.0, 0.0)),
+            ],
+        );
+        let mut library = ShaderLibrary::new();
+        library.add_script(
+            r#"
+            textures/test/glass_pane
+            {
+                {
+                    map textures/test/glass_pane.tga
+                    blendFunc blend
+                }
+            }
+            "#,
+        );
+        let shader_defs: Vec<Cow<'_, ShaderDef>> = bsp
+            .shaders
+            .iter()
+            .map(|s| library.get_or_default_cow(&s.name))
+            .collect();
+        let lightmaps = MapLightmaps::default();
+        let ctx = BatchContext {
+            bsp: &bsp,
+            shader_defs: &shader_defs,
+            lightmaps: &lightmaps,
+            overbright: 1.0,
+            patch_subdivisions: 4,
+            want_tangents: false,
+            parallel_workers: 1,
+        };
+        let face_clusters = vec![BTreeSet::from([3]), BTreeSet::from([4])];
+
+        let world = prepare_world(&ctx, &face_clusters, 1.0, 0);
+        assert_eq!(world.batches.len(), 1);
+        assert!(world.batches[0].name.starts_with("WorldBatch_0_0_0_"));
+        assert_eq!(world.batches[0].pvs.clusters, vec![3, 4]);
     }
 }

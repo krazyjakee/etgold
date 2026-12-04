@@ -23,13 +23,14 @@ use super::{
     CachedEffectiveVisualLab, EffectiveVisualLab, IblProbeMode, VisualLabAaMode, VisualLabConfig,
     VisualLabDiagnostics, VisualLabRuntimeAssets, VisualLabShadowFilter,
 };
+use crate::hardware_profile::{HardwareProfileState, HardwareTier};
 use crate::render::bsp_loader::{LoadedMapAssets, MapLoadState};
 use crate::render::fog::{FogSpec, GlobalFogState};
 use crate::render::lighting::{MapEntity, MapSunLight};
 use crate::render::pipeline_warmup::{
     PipelineWarmupState, RenderPipelinesReady, WarmupPlaceholderIbl,
 };
-use crate::render::presets::{RenderSettings, VisualPreset};
+use crate::render::presets::{PresetProfile, RenderSettings, VisualPreset};
 use crate::render::sky::SkyPortalCamera;
 
 mod motion;
@@ -166,6 +167,65 @@ const fn resolved_shadow_filter(
     }
 }
 
+/// Minimum BSP PVS cluster count at which an interior-heavy map enables the early-Z
+/// [`DepthPrepass`] under [`VisualPreset::EtGold`] when hardware probing has not classified the
+/// GPU tier yet (#101).
+pub(crate) const INTERIOR_DEPTH_PREPASS_MIN_CLUSTERS: usize = 256;
+
+/// Policy for enabling the early-Z [`DepthPrepass`] on dry maps to reject occluded
+/// `q3_enhanced.wgsl` fragments (#101).
+///
+/// - [`VisualPreset::Classic`]: always `false` (lightweight SDR fast path).
+/// - [`HardwareTier::Low`] / [`HardwareTier::Software`]: always `false` so 2012 iGPUs and
+///   software rasterizers skip the extra full-scene geometry pass on dry maps (depth-dependent
+///   features like SSAO, SSR, TAA, motion blur, soft particles, contact shadows, or
+///   `r_waterQuality 2` still enable `DepthPrepass` independently).
+/// - [`VisualPreset::EtGold`] on [`HardwareTier::Mid`] / [`HardwareTier::High`]: `true` across
+///   both dry and wet maps so `q3_enhanced.wgsl` avoids interior overdraw without flipping
+///   `MeshPipelineKey::DEPTH_PREPASS` at map commit.
+/// - [`VisualPreset::EtGold`] with no probed hardware tier (`None`): `true` on interior-heavy
+///   BSP maps (`bsp_clusters >= INTERIOR_DEPTH_PREPASS_MIN_CLUSTERS`).
+#[must_use]
+pub(crate) const fn early_z_depth_prepass_enabled(
+    preset: VisualPreset,
+    tier: Option<HardwareTier>,
+    bsp_clusters: usize,
+) -> bool {
+    if !matches!(preset, VisualPreset::EtGold) {
+        return false;
+    }
+    match tier {
+        Some(HardwareTier::High | HardwareTier::Mid) => true,
+        Some(HardwareTier::Low | HardwareTier::Software) => false,
+        None => bsp_clusters >= INTERIOR_DEPTH_PREPASS_MIN_CLUSTERS,
+    }
+}
+
+/// Returns `true` when the primary 3D camera requires [`DepthPrepass`] for either an active
+/// depth-sampling effect or the ET Gold early-Z overdraw policy (#101).
+#[must_use]
+pub(crate) fn camera_needs_depth_prepass(
+    eff: &EffectiveVisualLab,
+    preset: VisualPreset,
+    profile: &PresetProfile,
+    tier: Option<HardwareTier>,
+    bsp_clusters: usize,
+    contact_shadows_on: bool,
+) -> bool {
+    let taa = eff.aa_mode == VisualLabAaMode::Taa;
+    let motion_blur_on = eff.motion_blur.is_finite() && eff.motion_blur > 0.001;
+    let water_needs_depth = profile.water_quality >= 0.9;
+    let early_z = early_z_depth_prepass_enabled(preset, tier, bsp_clusters);
+    eff.water_depth
+        || eff.soft_particles
+        || eff.ssr
+        || taa
+        || motion_blur_on
+        || contact_shadows_on
+        || water_needs_depth
+        || early_z
+}
+
 /// Returns `true` when `cur` already matches the desired [`VolumetricFog`] parameters.
 fn volumetric_fog_matches(cur: &VolumetricFog, want: &VolumetricFog) -> bool {
     cur.ambient_color == want.ambient_color
@@ -207,11 +267,12 @@ pub fn apply_visual_lab_camera_system(
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
     cached_eff: Option<Res<CachedEffectiveVisualLab>>,
-    (map_load, warmup, pipelines_ready, time): (
+    (map_load, warmup, pipelines_ready, time, hw_profile): (
         Option<Res<MapLoadState>>,
         Option<Res<PipelineWarmupState>>,
         Option<Res<RenderPipelinesReady>>,
         Option<Res<Time>>,
+        Option<Res<HardwareProfileState>>,
     ),
     fog_state: Res<GlobalFogState>,
     mut runtime: ResMut<VisualLabRuntimeAssets>,
@@ -259,6 +320,7 @@ pub fn apply_visual_lab_camera_system(
             bool,
             bool,
             Option<AssetId<Image>>,
+            bool,
         )>,
     >,
     mut ibl_bake: Local<IblBakeState>,
@@ -350,12 +412,21 @@ pub fn apply_visual_lab_camera_system(
         false
     };
 
+    let hw_tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
+    let bsp_clusters = loaded_map
+        .bsp
+        .as_deref()
+        .map_or(0, |b| usize::try_from(b.vis_data.num_vecs).unwrap_or(0));
+    let early_z_depth_prepass =
+        early_z_depth_prepass_enabled(settings.preset, hw_tier, bsp_clusters);
+
     let state_key = (
         eff,
         settings.preset,
         runtime.has_sun,
         has_local_volumetric,
         ibl_id,
+        early_z_depth_prepass,
     );
     let has_new_camera = cameras.iter().any(|((_, cam, ..), ..)| cam.is_added());
     // The volume is a `MapEntity`: a map change despawns it (and spawns a new sun).
@@ -370,6 +441,7 @@ pub fn apply_visual_lab_camera_system(
         || volume_lost
         || settings.is_changed()
         || loaded_map.is_changed()
+        || hw_profile.as_ref().is_some_and(|hp| hp.is_changed())
         || (eff.active && fog_state.is_changed());
     if !needs_apply {
         return;
@@ -632,19 +704,17 @@ pub fn apply_visual_lab_camera_system(
             ec.remove::<(ScreenSpaceReflections, DeferredPrepass)>();
         }
 
-        // DepthPrepass for depth-aware water, soft particles, motion blur, contact shadows, and
-        // kept invariant for SSR / TAA (which require it), high-quality water (`r_waterQuality 2`,
-        // kept across both dry and wet maps so `MeshPipelineKey::DEPTH_PREPASS` never flips at
-        // map commit), and the preset's SSAO.
-        let water_needs_depth = profile.water_quality >= 0.9;
-        if eff.water_depth
-            || eff.soft_particles
-            || eff.ssr
-            || taa
-            || motion_blur_on
-            || contact_shadows_on
-            || water_needs_depth
-        {
+        // DepthPrepass for depth-aware water, soft particles, motion blur, contact shadows,
+        // SSR / TAA (which require it), high-quality water (`r_waterQuality 2`), the preset's
+        // SSAO, and the ET Gold early-Z overdraw policy on Mid+ GPUs / interior-heavy maps (#101).
+        if camera_needs_depth_prepass(
+            &eff,
+            settings.preset,
+            &profile,
+            hw_tier,
+            bsp_clusters,
+            contact_shadows_on,
+        ) {
             if !depth_inserted {
                 ec.insert(DepthPrepass);
             }
@@ -819,5 +889,186 @@ fn remove_taa_components(ec: &mut EntityCommands<'_>, keep_motion_vectors: bool)
     ec.remove::<(TemporalAntiAliasing, TemporalJitter)>();
     if !keep_motion_vectors {
         ec.remove::<MotionVectorPrepass>();
+    }
+}
+
+#[cfg(test)]
+mod depth_prepass_tests {
+    use std::sync::Arc;
+
+    use bevy::light::DirectionalLightShadowMap;
+    use etgold_bsp::{
+        BSP_MAGIC, BSP_VERSION, BspHeader, BspMap, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
+    };
+
+    use super::*;
+    use crate::render::presets::apply_render_settings_system;
+
+    fn profile_for(tier: HardwareTier) -> HardwareProfileState {
+        let mut state = HardwareProfileState::default();
+        state.recommendation.tier = tier;
+        state
+    }
+
+    fn bsp_with_clusters(num_clusters: i32) -> Arc<BspMap> {
+        Arc::new(BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: Vec::new(),
+            planes: Vec::new(),
+            nodes: Vec::new(),
+            leaves: Vec::new(),
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: Vec::new(),
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid {
+                origin: glam::Vec3::ZERO,
+                cell_size: glam::Vec3::new(64.0, 64.0, 128.0),
+                bounds: [0, 0, 0],
+                cells: Vec::new(),
+            },
+            vis_data: BspVisData {
+                num_vecs: num_clusters,
+                vec_size: 1,
+                vecs: Vec::new(),
+            },
+        })
+    }
+
+    fn depth_policy_app(preset: VisualPreset) -> App {
+        let mut app = App::new();
+        app.insert_resource(RenderSettings::with_preset(preset))
+            .init_resource::<GlobalAmbientLight>()
+            .init_resource::<DirectionalLightShadowMap>()
+            .init_resource::<LoadedMapAssets>()
+            .init_resource::<GlobalFogState>()
+            .init_resource::<VisualLabConfig>()
+            .init_resource::<VisualLabDiagnostics>()
+            .init_resource::<VisualLabRuntimeAssets>()
+            .add_systems(
+                Update,
+                (
+                    apply_render_settings_system,
+                    apply_visual_lab_camera_system.after(apply_render_settings_system),
+                ),
+            );
+        app
+    }
+
+    #[test]
+    fn early_z_policy_respects_preset_hardware_tier_and_interior_cluster_threshold() {
+        let early_z = early_z_depth_prepass_enabled;
+        let below = INTERIOR_DEPTH_PREPASS_MIN_CLUSTERS - 1;
+        let at_threshold = INTERIOR_DEPTH_PREPASS_MIN_CLUSTERS;
+
+        // ET Gold keeps early-Z active on Mid+ GPUs even on dry / empty scenes.
+        assert!(early_z(VisualPreset::EtGold, Some(HardwareTier::High), 0));
+        assert!(early_z(VisualPreset::EtGold, Some(HardwareTier::Mid), 0));
+
+        // Low / Software tiers intentionally skip early-Z on dry maps (2012 iGPU budget).
+        assert!(!early_z(VisualPreset::EtGold, Some(HardwareTier::Low), 1024));
+        assert!(!early_z(VisualPreset::EtGold, Some(HardwareTier::Software), 1024));
+
+        // Unprobed hardware falls back to the interior-heavy BSP cluster threshold.
+        assert!(!early_z(VisualPreset::EtGold, None, below));
+        assert!(early_z(VisualPreset::EtGold, None, at_threshold));
+
+        // Classic never forces early-Z regardless of hardware tier or map complexity.
+        for tier in [
+            None,
+            Some(HardwareTier::High),
+            Some(HardwareTier::Mid),
+            Some(HardwareTier::Low),
+            Some(HardwareTier::Software),
+        ] {
+            assert!(!early_z(VisualPreset::Classic, tier, 1024));
+        }
+    }
+
+    #[test]
+    fn camera_depth_prepass_tracks_mid_high_low_tiers_and_classic_on_dry_maps() {
+        let mut app = depth_policy_app(VisualPreset::EtGold);
+        {
+            let mut s = app.world_mut().resource_mut::<RenderSettings>();
+            s.overrides.ssao = Some(false);
+            // Mid-tier default reflective water (`r_waterQuality 1`): previously stripped
+            // DepthPrepass on dry maps.
+            s.overrides.water_quality = Some(1);
+        }
+        app.insert_resource(profile_for(HardwareTier::Mid));
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(cam).is_some());
+
+        // Switching to Low tier + Classic water on a dry map removes DepthPrepass for 2012 iGPUs.
+        app.world_mut()
+            .resource_mut::<HardwareProfileState>()
+            .recommendation
+            .tier = HardwareTier::Low;
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .water_quality = Some(0);
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(cam).is_none());
+
+        // Explicitly enabling high-quality water (`r_waterQuality 2`) still enables DepthPrepass
+        // even on Low tier because water depth sampling requires it.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .water_quality = Some(2);
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(cam).is_some());
+
+        // Classic strips DepthPrepass even on High tier.
+        app.world_mut()
+            .resource_mut::<HardwareProfileState>()
+            .recommendation
+            .tier = HardwareTier::High;
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .set_preset(VisualPreset::Classic);
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(cam).is_none());
+    }
+
+    #[test]
+    fn unprobed_interior_heavy_bsp_enables_depth_prepass_under_et_gold_only() {
+        let mut app = depth_policy_app(VisualPreset::EtGold);
+        {
+            let mut s = app.world_mut().resource_mut::<RenderSettings>();
+            s.overrides.ssao = Some(false);
+            s.overrides.water_quality = Some(0);
+        }
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(cam).is_none());
+
+        // Loading an interior-heavy BSP (>= 256 PVS clusters) activates early-Z DepthPrepass.
+        app.world_mut().resource_mut::<LoadedMapAssets>().bsp = Some(bsp_with_clusters(512));
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(cam).is_some());
+
+        // Switching to Classic disables DepthPrepass cleanly on the same map.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .set_preset(VisualPreset::Classic);
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(cam).is_none());
     }
 }

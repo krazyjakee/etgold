@@ -15,11 +15,13 @@ use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
 use bevy::prelude::*;
 
 use super::{PresetProfile, RenderSettings, VisualPreset};
+use crate::hardware_profile::HardwareProfileState;
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::image_quality::{BrightnessSettings, RenderCvarState};
 use crate::render::lighting::{MapPointLight, MapSunLight};
 use crate::render::night::{self, NightLighting};
 use crate::render::sky::SkyPortalCamera;
+use crate::render::visual_lab::camera::early_z_depth_prepass_enabled;
 use crate::render::visual_lab::mood::{
     apply_mood_to_sun_color, compose_color_grading, compose_etgold_hdr_color_grading, mood_params,
 };
@@ -78,6 +80,17 @@ pub fn make_bloom(intensity: f32) -> Bloom {
 
 /// Apply a [`PresetProfile`] directly to a camera entity via [`EntityCommands`].
 pub fn apply_preset_to_camera(entity_commands: &mut EntityCommands<'_>, profile: &PresetProfile) {
+    apply_preset_to_camera_with_depth(entity_commands, profile, false);
+}
+
+/// Applies [`PresetProfile`] camera components with an optional ET Gold early-Z [`DepthPrepass`]
+/// override (#101) so `apply_render_settings_system` never removes a prepass that
+/// `apply_visual_lab_camera_system` would immediately re-insert.
+fn apply_preset_to_camera_with_depth(
+    entity_commands: &mut EntityCommands<'_>,
+    profile: &PresetProfile,
+    early_z_depth_prepass: bool,
+) {
     entity_commands.insert((profile.tonemapping, profile.deband_dither, profile.msaa));
 
     if profile.hdr_enabled {
@@ -125,8 +138,11 @@ pub fn apply_preset_to_camera(entity_commands: &mut EntityCommands<'_>, profile:
     }
 
     // `r_waterQuality 2` (Ultra / High water) enables `DepthPrepass` for exact water depth,
-    // foreground-safe refraction, above-water caustics, shoreline foam, and water SSR.
-    if profile.water_quality >= 0.9 {
+    // foreground-safe refraction, above-water caustics, shoreline foam, and water SSR. Under
+    // `VisualPreset::EtGold` on Mid+ GPUs or interior-heavy BSP maps (#101),
+    // `early_z_depth_prepass` keeps `DepthPrepass` active on dry maps so hardware early-Z rejects
+    // occluded walls.
+    if profile.water_quality >= 0.9 || early_z_depth_prepass {
         entity_commands.insert(DepthPrepass);
     } else if profile.ssao_quality.is_none() {
         entity_commands.remove::<DepthPrepass>();
@@ -134,7 +150,7 @@ pub fn apply_preset_to_camera(entity_commands: &mut EntityCommands<'_>, profile:
 }
 
 /// The camera-facing subset of a [`PresetProfile`]: the exact inputs of
-/// [`apply_preset_to_camera`]. Cached by
+/// [`apply_preset_to_camera_with_depth`]. Cached by
 /// [`apply_render_settings_system`] so unrelated `RenderSettings` / `RenderCvarState` writes
 /// (`r_fastsky`, `r_flares`, a preset switch's follow-up cvar mirror, ...) never re-insert or
 /// remove camera components.
@@ -148,13 +164,13 @@ struct CameraPresetKey {
     msaa: Msaa,
     fxaa_enabled: bool,
     water_transmission: bool,
-    water_depth_prepass: bool,
+    depth_prepass: bool,
 }
 
 impl CameraPresetKey {
-    /// Camera-facing fields of `profile`.
+    /// Camera-facing fields of `profile` plus the ET Gold early-Z prepass decision.
     #[must_use]
-    pub const fn from_profile(profile: &PresetProfile) -> Self {
+    pub const fn from_profile(profile: &PresetProfile, early_z_depth_prepass: bool) -> Self {
         Self {
             hdr_enabled: profile.hdr_enabled,
             bloom_intensity: profile.bloom_intensity,
@@ -164,7 +180,7 @@ impl CameraPresetKey {
             msaa: profile.msaa,
             fxaa_enabled: profile.fxaa_enabled,
             water_transmission: profile.water_quality > 0.05,
-            water_depth_prepass: profile.water_quality >= 0.9,
+            depth_prepass: profile.water_quality >= 0.9 || early_z_depth_prepass,
         }
     }
 }
@@ -200,6 +216,7 @@ pub fn apply_render_settings_system(
     cvars: Option<Res<RenderCvarState>>,
     visual_lab: Option<Res<VisualLabConfig>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
+    hw_profile: Option<Res<HardwareProfileState>>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut shadow_map: ResMut<DirectionalLightShadowMap>,
     cameras: Query<
@@ -224,6 +241,7 @@ pub fn apply_render_settings_system(
     let brightness_changed = cvars.as_ref().is_some_and(|c| c.is_changed());
     let mood_inputs_changed = visual_lab.as_ref().is_some_and(|v| v.is_changed())
         || loaded_map.as_ref().is_some_and(|m| m.is_changed());
+    let hw_changed = hw_profile.as_ref().is_some_and(|hp| hp.is_changed());
     let night_changed = night.as_ref().is_some_and(|n| n.is_changed());
     let night_amount = night
         .as_deref()
@@ -236,6 +254,7 @@ pub fn apply_render_settings_system(
         && !has_new_camera
         && !brightness_changed
         && !mood_inputs_changed
+        && !hw_changed
         && !has_new_sun
         && !night_changed
     {
@@ -269,7 +288,14 @@ pub fn apply_render_settings_system(
                 .map_or(night_bloom, |user| user.max(night_bloom)),
         );
     }
-    let camera_key = CameraPresetKey::from_profile(&profile);
+    let hw_tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
+    let bsp_clusters = loaded_map
+        .as_deref()
+        .and_then(|m| m.bsp.as_deref())
+        .map_or(0, |b| usize::try_from(b.vis_data.num_vecs).unwrap_or(0));
+    let early_z_depth_prepass =
+        early_z_depth_prepass_enabled(settings.preset, hw_tier, bsp_clusters);
+    let camera_key = CameraPresetKey::from_profile(&profile, early_z_depth_prepass);
     let preset_dirty = applied.camera != Some(camera_key);
     let brightness_dirty = applied.brightness != Some(brightness);
     let mood_dirty = applied.mood != Some(mood);
@@ -312,7 +338,7 @@ pub fn apply_render_settings_system(
         }
         let mut ec = commands.entity(cam_entity);
         if is_new || preset_dirty || tonemap_dirty || ao_dirty {
-            apply_preset_to_camera(&mut ec, &profile);
+            apply_preset_to_camera_with_depth(&mut ec, &profile, early_z_depth_prepass);
             if eff_vl.lightmap_ao > 0.001
                 && let Some(quality_level) = profile.ssao_quality
             {
