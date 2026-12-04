@@ -28,6 +28,36 @@ pub(super) struct LoadedEgwMaterial {
     pub(super) diffuse_tex: Option<Handle<Image>>,
     pub(super) normal_tex: Option<Handle<Image>>,
     pub(super) orm_tex: Option<Handle<Image>>,
+    /// World units per texture repeat on terrain ([`EgwMaterialRef::uv_world_size`]); `None`
+    /// uses [`default_tile_uv_repeat`].
+    pub(super) uv_world_size: Option<f32>,
+}
+
+/// Sanitised [`EgwMaterialRef::uv_world_size`]: out-of-range values (only possible when a
+/// manifest skipped validation) are clamped with a warning, non-finite ones are dropped.
+fn material_uv_world_size(mat_ref: &EgwMaterialRef) -> Option<f32> {
+    use etgold_bsp::egw::{MAX_EGW_MATERIAL_UV_WORLD_SIZE, MIN_EGW_MATERIAL_UV_WORLD_SIZE};
+    let size = mat_ref.uv_world_size?;
+    if !size.is_finite() {
+        tracing::warn!(
+            material = %mat_ref.name,
+            "ignoring non-finite .egw material uv_world_size"
+        );
+        return None;
+    }
+    let clamped = size.clamp(
+        MIN_EGW_MATERIAL_UV_WORLD_SIZE,
+        MAX_EGW_MATERIAL_UV_WORLD_SIZE,
+    );
+    if clamped != size {
+        tracing::warn!(
+            material = %mat_ref.name,
+            size,
+            clamped,
+            "clamping out-of-range .egw material uv_world_size"
+        );
+    }
+    Some(clamped)
 }
 
 /// Material bound to an `.egw` terrain tile.
@@ -308,6 +338,7 @@ pub(super) fn load_egw_materials(
                 diffuse_tex,
                 normal_tex,
                 orm_tex,
+                uv_world_size: material_uv_world_size(mat_ref),
             },
         );
     }
@@ -355,11 +386,12 @@ fn sample_splat_bilinear(splat: &image::RgbaImage, u: f32, v: f32) -> [f32; 4] {
 }
 
 /// CPU fallback: bake one albedo per tile (up to `max_dim`²) blending the splat channels' layer
-/// textures (`None` channels use [`EGW_BIOME_TINTS`]), tiled `tile_repeat` times across the tile.
+/// textures (`None` channels use [`EGW_BIOME_TINTS`]), channel `i` tiled `layer_repeats[i]` times
+/// across the tile.
 fn composite_splat_albedo(
     splat: &image::RgbaImage,
     layers: &[Option<&image::RgbaImage>],
-    tile_repeat: f32,
+    layer_repeats: [f32; 4],
     max_dim: u32,
 ) -> image::RgbaImage {
     let max_dim = max_dim.max(64);
@@ -367,9 +399,12 @@ fn composite_splat_albedo(
     let out_h = splat.height().clamp(64, max_dim);
     let mut out = image::RgbaImage::new(out_w, out_h);
     let layer_count = layers.len().clamp(1, 4);
-    let channel_rgb = |i: usize, tu: f32, tv: f32| -> [f32; 3] {
+    let channel_rgb = |i: usize, u: f32, v: f32| -> [f32; 3] {
         match layers.get(i).copied().flatten() {
-            Some(layer) => sample_rgba_tiled(layer, tu, tv),
+            Some(layer) => {
+                let repeat = layer_repeats[i.min(3)];
+                sample_rgba_tiled(layer, u * repeat, v * repeat)
+            }
             None => EGW_BIOME_TINTS[i.min(3)],
         }
     };
@@ -380,7 +415,6 @@ fn composite_splat_albedo(
             let u = (ox as f32 + 0.5) / out_w as f32;
             let raw_weights = sample_splat_bilinear(splat, u, v);
             let sum: f32 = raw_weights[..layer_count].iter().sum();
-            let (tu, tv) = (u * tile_repeat, v * tile_repeat);
             let mut rgb = [0.0_f32; 3];
             if sum > 1e-4 {
                 for (i, &w) in raw_weights[..layer_count].iter().enumerate() {
@@ -388,13 +422,13 @@ fn composite_splat_albedo(
                         continue;
                     }
                     let weight = w / sum;
-                    let sample = channel_rgb(i, tu, tv);
+                    let sample = channel_rgb(i, u, v);
                     rgb[0] += sample[0] * weight;
                     rgb[1] += sample[1] * weight;
                     rgb[2] += sample[2] * weight;
                 }
             } else {
-                rgb = channel_rgb(0, tu, tv);
+                rgb = channel_rgb(0, u, v);
             }
             out.put_pixel(
                 ox,
@@ -493,6 +527,30 @@ pub(super) fn resolve_tile_material(
             .map(|name| loaded_materials.get(name))
             .collect()
     };
+    // World units per texture repeat of each splat channel: the material's own
+    // `uv_world_size`, else the tile default.
+    let default_units = tile.tile_size / default_repeat;
+    let default_units = if default_units.is_finite() && default_units > 1.0 {
+        default_units
+    } else {
+        384.0
+    };
+    let layer_units: [f32; 4] = std::array::from_fn(|i| {
+        channel_layers
+            .get(i)
+            .copied()
+            .flatten()
+            .and_then(|m| m.uv_world_size)
+            .unwrap_or(default_units)
+    });
+    let layer_repeats: [f32; 4] = std::array::from_fn(|i| {
+        let repeat = tile.tile_size / layer_units[i];
+        if repeat.is_finite() && repeat > 0.0 {
+            repeat
+        } else {
+            default_repeat
+        }
+    });
 
     let splat_rgba = preloaded_splat.or_else(|| {
         vfs.and_then(|v| {
@@ -566,12 +624,6 @@ pub(super) fn resolve_tile_material(
                 has_layer_orm,
                 gpu.pbr_maps,
             );
-            let layer_units = tile.tile_size / default_repeat;
-            let layer_units = if layer_units.is_finite() && layer_units > 1.0 {
-                layer_units
-            } else {
-                384.0
-            };
             let [layer0, layer1, layer2, layer3] = layers;
             let [normal0, normal1, normal2, normal3] = normals;
             let [orm0, orm1, orm2, orm3] = orms;
@@ -609,7 +661,7 @@ pub(super) fn resolve_tile_material(
                 },
                 extension: terrain_material::EgwTerrainExtension {
                     params: terrain_material::EgwTerrainUniform {
-                        layer_scale: Vec4::splat(layer_units),
+                        layer_scale: Vec4::from_array(layer_units),
                         layer_tint: tints,
                         info: Vec4::new(
                             channels.len().max(1) as f32,
@@ -651,7 +703,7 @@ pub(super) fn resolve_tile_material(
         let albedo_rgba = if layer_diffuses.iter().all(Option::is_none) {
             composite_splat_detail(&splat)
         } else {
-            composite_splat_albedo(&splat, &layer_diffuses, default_repeat, bake_max_dim)
+            composite_splat_albedo(&splat, &layer_diffuses, layer_repeats, bake_max_dim)
         };
         let albedo_handle = images.add(build_egw_image(
             albedo_rgba,
@@ -688,8 +740,12 @@ pub(super) fn resolve_tile_material(
             cull_mode: Some(bevy::render::render_resource::Face::Back),
             ..default()
         });
+        let primary_index = channel_layers.iter().position(Option::is_some).unwrap_or(0);
         let style = TerrainTileStyle {
-            uv_repeat: default_repeat,
+            uv_repeat: layer_repeats
+                .get(primary_index)
+                .copied()
+                .unwrap_or(default_repeat),
             tangents: has_normal,
             biome_tint: primary.diffuse_tex.is_none(),
         };

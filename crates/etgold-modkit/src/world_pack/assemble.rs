@@ -386,6 +386,7 @@ pub(crate) fn assemble_world_pack(
             orm_ktx2_path: None,
             orm_fallback_path: None,
             surface_flags: 0,
+            uv_world_size: m.uv_world_size,
         })
         .collect();
     let extra_territories: Vec<EgwTerritoryRegion> = world

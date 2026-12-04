@@ -7,8 +7,9 @@ use super::manifest::{
     EGW_HARD_COORD_BOUND, EgwCollisionBrush, EgwError, EgwGrassLayer, EgwHeightfieldTile,
     EgwInstance, EgwMaterialRef, EgwPortalArea, EgwProbeVolume, EgwSunLight, MAX_EGW_GRASS_CARDS,
     MAX_EGW_GRASS_MATERIAL_WEIGHTS, MAX_EGW_LODS_PER_INSTANCE, MAX_EGW_MATERIAL_LAYERS_PER_TILE,
-    MAX_EGW_PLANES_PER_BRUSH, MAX_EGW_PORTAL_AREAS, MAX_EGW_PROBE_CELLS, MAX_EGW_TILE_RESOLUTION,
-    MIN_EGW_GRASS_ALPHA_CUTOFF,
+    MAX_EGW_MATERIAL_UV_WORLD_SIZE, MAX_EGW_PLANES_PER_BRUSH, MAX_EGW_PORTAL_AREAS,
+    MAX_EGW_PROBE_CELLS, MAX_EGW_TILE_RESOLUTION, MIN_EGW_GRASS_ALPHA_CUTOFF,
+    MIN_EGW_MATERIAL_UV_WORLD_SIZE,
 };
 
 /// Zero-allocation structured label formatting `"{name}[{idx}]"` on error paths only.
@@ -326,6 +327,14 @@ pub(super) fn validate_material(idx: usize, mat: &EgwMaterialRef) -> Result<(), 
     }
     if let Some(p) = &mat.orm_fallback_path {
         validate_vfs_path(Field(base, "orm_fallback_path"), p)?;
+    }
+    if let Some(size) = mat.uv_world_size
+        && !(MIN_EGW_MATERIAL_UV_WORLD_SIZE..=MAX_EGW_MATERIAL_UV_WORLD_SIZE).contains(&size)
+    {
+        return Err(EgwError::OutOfBounds(format!(
+            "materials[{idx}].uv_world_size must be finite in \
+             [{MIN_EGW_MATERIAL_UV_WORLD_SIZE}, {MAX_EGW_MATERIAL_UV_WORLD_SIZE}], got {size}"
+        )));
     }
     Ok(())
 }

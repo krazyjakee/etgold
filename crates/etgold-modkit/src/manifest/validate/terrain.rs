@@ -387,6 +387,17 @@ pub(super) fn validate_world_materials(materials: &[WorldMaterialSpec]) -> Resul
                 check_pk3_path(path).map_err(|m| at(format!("{field}: {m}")))?;
             }
         }
+        if let Some(size) = mat.uv_world_size {
+            let range = etgold_bsp::egw::MIN_EGW_MATERIAL_UV_WORLD_SIZE
+                ..=etgold_bsp::egw::MAX_EGW_MATERIAL_UV_WORLD_SIZE;
+            if !range.contains(&size) {
+                return Err(at(format!(
+                    "uv_world_size {size} must be in [{}, {}] units",
+                    range.start(),
+                    range.end()
+                )));
+            }
+        }
     }
     Ok(())
 }

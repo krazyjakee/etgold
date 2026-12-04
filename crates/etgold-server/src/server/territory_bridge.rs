@@ -55,6 +55,7 @@ impl super::DedicatedServer {
         }
         match TerritoryEngine::from_egw_manifest(manifest, mode, territory_cfg) {
             Ok(mut engine) => {
+                engine.ground_synthesized_capture_points(self.state.world.collision());
                 let level_time_ms = self.state.level_time_ms;
                 self.territory_intermission = false;
                 self.territory_match_started = false;

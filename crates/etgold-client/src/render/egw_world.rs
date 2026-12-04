@@ -417,6 +417,10 @@ pub struct EgwWorldRenderState {
     quadtree_active: HashMap<usize, Vec<bool>>,
     /// Camera position (id Tech 3 Z-up) at which terrain quadtree splits were last evaluated.
     quadtree_camera: Option<Vec3>,
+    /// [`terrain_quadtree::quadtree_split_scale`] baked into this world's terrain materials at
+    /// spawn. Patch selection must keep using it (not the live budget) so CPU splits stay inside
+    /// the shader's geomorph band when the quality tier changes mid-map.
+    quadtree_split_scale: f32,
 }
 
 impl EgwWorldRenderState {
@@ -857,6 +861,7 @@ pub struct EgwInstanceEntity {
     /// When `true`, Bevy's native [`bevy::camera::visibility::VisibilityRange`] dithers between
     /// `lod_levels` on the GPU so [`update_egw_world_instance_lod_system`] keeps all mesh LOD
     /// groups inherited while in [`InstanceLodChoice::Mesh`] instead of hard-swapping them.
+    /// Set for every spawned prop that has at least one loadable LOD model.
     pub dithered_lods: bool,
     /// When `true`, this instance's far impostor is rendered by a shared spatially chunked
     /// [`EgwImpostorChunkEntity`] rather than a per-instance child quad.

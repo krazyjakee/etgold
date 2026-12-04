@@ -404,7 +404,18 @@ pub struct EgwMaterialRef {
     /// Optional id Tech 3 `SURF_*` flags applied when this material is sampled as a terrain layer.
     #[serde(default)]
     pub surface_flags: u32,
+    /// Optional world size (Quake units) of one texture repeat when this material tiles across
+    /// terrain. `None` keeps the renderer default (about 384 units). Must lie in
+    /// [`MIN_EGW_MATERIAL_UV_WORLD_SIZE`]`..=`[`MAX_EGW_MATERIAL_UV_WORLD_SIZE`]; a 512² texture at
+    /// 256 units matches stock ET's 2 texels per unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv_world_size: Option<f32>,
 }
+
+/// Smallest accepted [`EgwMaterialRef::uv_world_size`] (Quake units per texture repeat).
+pub const MIN_EGW_MATERIAL_UV_WORLD_SIZE: f32 = 32.0;
+/// Largest accepted [`EgwMaterialRef::uv_world_size`] (Quake units per texture repeat).
+pub const MAX_EGW_MATERIAL_UV_WORLD_SIZE: f32 = 4096.0;
 
 /// Maximum `material_weights` entries per grass layer.
 pub const MAX_EGW_GRASS_MATERIAL_WEIGHTS: usize = 64;

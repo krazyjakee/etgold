@@ -255,6 +255,9 @@ pub struct CapturePointState {
     pub allies_present: u16,
     /// Small-population threshold copied from [`CapturePointDef::min_players`].
     pub min_players: u16,
+    /// `true` when this point was auto-synthesized for a capturable region that omitted explicit
+    /// `territory_capture_point` entities (e.g. HQ fallback capture points).
+    pub synthesized: bool,
 }
 
 impl CapturePointState {

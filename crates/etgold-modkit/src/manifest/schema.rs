@@ -481,6 +481,10 @@ pub struct WorldMaterialSpec {
     /// Optional VFS path to TGA/PNG/JPG fallback normal map texture.
     #[serde(default)]
     pub normal_fallback_path: Option<String>,
+    /// Optional world size (Quake units) of one texture repeat on terrain
+    /// ([`etgold_bsp::EgwMaterialRef::uv_world_size`]; renderer default about 384).
+    #[serde(default)]
+    pub uv_world_size: Option<f32>,
 }
 
 /// `[[world.instances]]` static prop placement in native Z-up Quake units.

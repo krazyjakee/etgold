@@ -310,6 +310,7 @@ fn scoreboard_territory_formatting_covers_all_presets_and_cutoffs() {
             points_axis: u8::from(owner == CgTeam::Axis),
             points_allies: u8::from(owner == CgTeam::Allies),
             points_total: 1,
+            inactive: false,
         }
     };
 

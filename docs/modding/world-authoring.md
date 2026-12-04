@@ -157,6 +157,23 @@ splat_path = "maps/my_map/splat_0.tga"
 material_layers = ["terrain/dirt", "terrain/grass", "terrain/rock", "terrain/gravel"]
 ```
 
+### Terrain Materials & Texture Tiling (`[[world.materials]]`)
+
+Each name in `material_layers` refers to a `[[world.materials]]` entry. The renderer tiles the material's texture across the ground in world space:
+
+```toml
+[[world.materials]]
+name = "terrain/gravel"
+fallback_path = "textures/temperate_sd/rock_graynoise"   # image path, stock texture or Q3 shader
+normal_fallback_path = "textures/terrain/gravel_n.png"   # optional
+uv_world_size = 224.0                                     # optional: units per texture repeat
+```
+
+- **`uv_world_size`** is how many Quake units one copy of the texture covers. If you leave it out, the renderer uses about `384`, which looks soft at eye level for a 512² texture (about 1.3 texels per unit). For stock ET sharpness, use about 2 texels per unit: `256` for a 512² texture, `512` for a 1024² texture. Smaller values are sharper but shrink the texture's features and make the repeat easier to spot from the air. Iron Valley uses `256` for dirt, grass and rock, and `224` for road gravel.
+- Valid range: `32` to `4096`. `etgold-modkit validate` rejects other values.
+- Each splat layer has its own size, so layers with different scales can blend on the same tile.
+- Up close the terrain shows only the sharp texture. From about `200` units away, a larger rotated copy of the texture fades in (fully in by about `2,000` units) to hide repeats in the distance.
+
 ### TrenchBroom Terrain Preview `.glb`
 
 Generate a combined multi-tile glTF 2.0 proxy mesh aligned with id Tech 3 / TrenchBroom coordinates:
@@ -559,6 +576,9 @@ still loading after a map change. The lattice never changes mid-round. If the co
 Clients see inactive regions without links or capture points. The region record in
 `CS_TERRITORY_REGIONS_BASE` also carries an optional 16th field, `ext_flags`, where bit 0
 (`REGION_EXT_FLAG_INACTIVE`) marks the region as inactive. Older decoders ignore the extra field.
+The ETGold client draws inactive regions hatched and labelled "(inactive)" on the command map, and
+leaves them out of links, deploy targets, spawn chips, the next-objective hint and the sector counts
+on the HUD, scoreboard and debriefing.
 
 Iron Valley sets `min_players "40"` on `radar_hill` and `rail_depot` and on their links, so small
 servers fight over the 7-region core.

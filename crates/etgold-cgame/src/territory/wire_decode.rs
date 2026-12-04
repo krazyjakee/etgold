@@ -2,9 +2,9 @@ use glam::Vec3;
 
 use super::types::{CapturePointView, FireteamRallyStatus, TerritoryLinkView, TerritoryRegionView};
 use super::{
-    REGION_FLAG_ATTACKABLE_ALLIES, REGION_FLAG_ATTACKABLE_AXIS, REGION_FLAG_CONTESTED,
-    REGION_FLAG_CUT_OFF, REGION_FLAG_FORWARD_SPAWN, REGION_FLAG_HQ_ALLIES, REGION_FLAG_HQ_AXIS,
-    REGION_FLAG_RALLY_POINT, TERRITORY_WIRE_VERSION, TerritoryPreset,
+    REGION_EXT_FLAG_INACTIVE, REGION_FLAG_ATTACKABLE_ALLIES, REGION_FLAG_ATTACKABLE_AXIS,
+    REGION_FLAG_CONTESTED, REGION_FLAG_CUT_OFF, REGION_FLAG_FORWARD_SPAWN, REGION_FLAG_HQ_ALLIES,
+    REGION_FLAG_HQ_AXIS, REGION_FLAG_RALLY_POINT, TERRITORY_WIRE_VERSION, TerritoryPreset,
 };
 use crate::classes::Team;
 
@@ -188,6 +188,12 @@ fn parse_region_record(record: &str) -> Option<TerritoryRegionView> {
     let points_axis: u8 = parts.next()?.parse().ok()?;
     let points_allies: u8 = parts.next()?.parse().ok()?;
     let points_total: u8 = parts.next()?.parse().ok()?;
+    // Optional 16th field (extended flags); absent or malformed on older servers -> active.
+    let ext_flags: u8 = parts
+        .next()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let inactive = ext_flags & REGION_EXT_FLAG_INACTIVE != 0;
 
     let is_hq_team = if flags & REGION_FLAG_HQ_AXIS != 0 {
         Some(Team::Axis)
@@ -205,17 +211,18 @@ fn parse_region_record(record: &str) -> Option<TerritoryRegionView> {
         capturing_team,
         progress_pct,
         is_hq_team,
-        cut_off: flags & REGION_FLAG_CUT_OFF != 0,
-        contested: flags & REGION_FLAG_CONTESTED != 0,
-        has_forward_spawn: flags & REGION_FLAG_FORWARD_SPAWN != 0,
-        has_rally_point: flags & REGION_FLAG_RALLY_POINT != 0,
-        attackable_by_axis: flags & REGION_FLAG_ATTACKABLE_AXIS != 0,
-        attackable_by_allies: flags & REGION_FLAG_ATTACKABLE_ALLIES != 0,
+        cut_off: !inactive && flags & REGION_FLAG_CUT_OFF != 0,
+        contested: !inactive && flags & REGION_FLAG_CONTESTED != 0,
+        has_forward_spawn: !inactive && flags & REGION_FLAG_FORWARD_SPAWN != 0,
+        has_rally_point: !inactive && flags & REGION_FLAG_RALLY_POINT != 0,
+        attackable_by_axis: !inactive && flags & REGION_FLAG_ATTACKABLE_AXIS != 0,
+        attackable_by_allies: !inactive && flags & REGION_FLAG_ATTACKABLE_ALLIES != 0,
         center: Vec3::new(cx as f32, cy as f32, cz as f32),
         half_extents_xy: [rx.max(0) as f32, ry.max(0) as f32],
         points_axis,
         points_allies,
         points_total,
+        inactive,
     })
 }
 

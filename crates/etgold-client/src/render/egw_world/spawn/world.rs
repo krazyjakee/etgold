@@ -385,7 +385,8 @@ pub(super) fn spawn_terrain_tiles(
     };
     let mut splat_tiles = 0usize;
     let mut unit_patch_mesh: Option<Handle<Mesh>> = None;
-    let quadtree_split_scale = (state.budget.cdlod_base_distance / 2048.0).clamp(0.45, 2.0);
+    let quadtree_split_scale = terrain_quadtree::quadtree_split_scale(&state.budget);
+    state.quadtree_split_scale = quadtree_split_scale;
 
     // Share `Arc<EgwHeightfieldTileData>` across the renderer & async CDLOD rebuild queue so
     // streaming never clones heightfield samples.

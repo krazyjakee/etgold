@@ -265,6 +265,14 @@ impl TerritoryHudState {
             if !pt.contains_point(player_origin) {
                 continue;
             }
+            // Never surface a capture bar for a region disabled this round.
+            if self
+                .regions
+                .iter()
+                .any(|r| r.index == pt.region_index && r.inactive)
+            {
+                continue;
+            }
             let dist_sq = pt.origin.distance_squared(player_origin);
             if best.is_none_or(|(_, best_sq)| dist_sq < best_sq) {
                 best = Some((pt, dist_sq));

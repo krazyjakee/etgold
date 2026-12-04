@@ -97,14 +97,18 @@ pub fn build_territory_status_into(
     pips_out: &mut Vec<SectorPipView>,
 ) -> TerritoryStatusCounts {
     pips_out.clear();
-    let has_non_hq = overlay.regions.iter().any(|r| r.is_hq_team.is_none());
+    let has_non_hq = overlay
+        .regions
+        .iter()
+        .any(|r| r.is_hq_team.is_none() && !r.inactive);
 
     let mut axis_sectors = 0usize;
     let mut allies_sectors = 0usize;
     let mut neutral_sectors = 0usize;
 
     let mut push_region = |r: &etgold_cgame::TerritoryRegionView| {
-        if has_non_hq && r.is_hq_team.is_some() {
+        // Inactive regions (small-population layout) are out of play: no pip, not counted.
+        if r.inactive || (has_non_hq && r.is_hq_team.is_some()) {
             return;
         }
         match r.owner {
@@ -796,6 +800,7 @@ mod tests {
             points_axis: u8::from(owner == CgTeam::Axis),
             points_allies: u8::from(owner == CgTeam::Allies),
             points_total: 1,
+            inactive: false,
         }
     }
 

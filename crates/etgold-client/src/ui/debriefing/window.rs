@@ -152,12 +152,16 @@ pub fn territory_debrief_summary(
         _ => format!("DRAW — {}", reason.label()),
     };
 
-    let has_non_hq = overlay.regions.iter().any(|r| r.is_hq_team.is_none());
+    let has_non_hq = overlay
+        .regions
+        .iter()
+        .any(|r| r.is_hq_team.is_none() && !r.inactive);
     let mut axis_sectors = 0usize;
     let mut allies_sectors = 0usize;
     let mut total_sectors = 0usize;
     for r in overlay.regions {
-        if has_non_hq && r.is_hq_team.is_some() {
+        // Inactive regions (small-population layout) are out of play this round.
+        if r.inactive || (has_non_hq && r.is_hq_team.is_some()) {
             continue;
         }
         total_sectors += 1;

@@ -307,6 +307,9 @@ pub struct TerritoryObjectiveTarget {
 }
 
 const fn is_attackable_by(region: &TerritoryRegionView, team: CgTeam) -> bool {
+    if region.inactive {
+        return false;
+    }
     match team {
         CgTeam::Axis => region.attackable_by_axis,
         CgTeam::Allies => region.attackable_by_allies,
@@ -419,6 +422,7 @@ pub fn resolve_territory_objective(
             && let Some(front_idx) = overlay.active_front_index
             && let Some(region) = overlay.regions.iter().find(|r| r.index == front_idx)
             && region.owner != viewer_team
+            && !region.inactive
         {
             let (world, label) = target_point_in_region(overlay, region, viewer_team, viewer_pos);
             let team = if matches!(region.owner, CgTeam::Axis | CgTeam::Allies) {
@@ -497,6 +501,7 @@ pub fn resolve_territory_objective(
     if overlay.mode == TerritoryPreset::Frontline
         && let Some(front_idx) = overlay.active_front_index
         && let Some(region) = overlay.regions.iter().find(|r| r.index == front_idx)
+        && !region.inactive
     {
         let (world, label) = target_point_in_region(overlay, region, viewer_team, viewer_pos);
         return Some(TerritoryObjectiveTarget {

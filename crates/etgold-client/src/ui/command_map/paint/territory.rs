@@ -72,6 +72,8 @@ pub struct TerritoryOverlayPaintStats {
     pub contested_pulses: usize,
     /// Number of per-region capture progress bars painted.
     pub progress_bars: usize,
+    /// Number of inactive (small-population layout) region markers painted.
+    pub inactive_regions: usize,
 }
 
 /// Colour for a territory region node based on owning team (Axis crimson, Allies blue, Neutral
@@ -368,6 +370,24 @@ fn paint_territory_overlay_into(
         if scratch.territory_clipped.len() < 3 {
             continue;
         }
+        if region.inactive {
+            // Disabled for this round (small-population layout): grey hatched footprint with a
+            // dashed outline, so it never reads as a neutral, capturable sector.
+            let muted = egui_colors::TEXT_MUTED;
+            let poly = scratch.territory_clipped.iter().copied().map(pos).collect();
+            let fill = color_with_alpha(muted, 0.06);
+            painter.add(egui::Shape::convex_polygon(poly, fill, egui::Stroke::NONE));
+            let hatch = egui::Stroke::new(1.0, color_with_alpha(muted, 0.22));
+            paint_hatch(painter, &scratch.territory_clipped, hatch);
+            let edge = egui::Stroke::new(1.0, color_with_alpha(muted, 0.55));
+            for i in 0..corners.len() {
+                let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+                if let Some(range) = clip.clip_segment(a, b) {
+                    paint_dashed_segment(painter, a, b, range, edge);
+                }
+            }
+            continue;
+        }
         let is_active_front = overlay.active_front_index == Some(region.index);
         let owner_col = territory_owner_color(region.owner);
         let fill_alpha = if is_active_front {
@@ -440,6 +460,9 @@ fn paint_territory_overlay_into(
             let (Some(a), Some(b)) = (lookup_region(link.from), lookup_region(link.to)) else {
                 continue;
             };
+            if a.inactive || b.inactive {
+                continue;
+            }
             let pa = proj.world_to_screen(a.center.truncate());
             let pb = proj.world_to_screen(b.center.truncate());
             // Non-finite ends are rejected; links crossing the view between two off-view regions
@@ -471,6 +494,35 @@ fn paint_territory_overlay_into(
         let node_r = if is_hq { 9.0 } else { 7.0 };
         // The marker itself: backing disc (`node_r + 1.6`) plus anti-aliasing.
         if !fits(p, node_r + 2.2) {
+            continue;
+        }
+
+        if region.inactive {
+            // Inactive: muted hollow marker, no hit target (never deployable or capturable), no
+            // spawn pips, badges or progress bar.
+            let inactive_r = node_r - 1.5;
+            painter.circle_filled(
+                p,
+                inactive_r + 1.6,
+                egui::Color32::from_rgba_unmultiplied(10, 14, 10, 170),
+            );
+            painter.circle_filled(p, inactive_r, egui::Color32::from_gray(58));
+            painter.circle_stroke(
+                p,
+                inactive_r,
+                egui::Stroke::new(1.0, color_with_alpha(egui_colors::TEXT_MUTED, 0.8)),
+            );
+            let d = inactive_r * 0.5;
+            painter.line_segment(
+                [p + egui::vec2(-d, d), p + egui::vec2(d, -d)],
+                egui::Stroke::new(1.2, egui_colors::TEXT_MUTED),
+            );
+            if show_labels && !region.name.is_empty() {
+                let top = egui::pos2(p.x, p.y + inactive_r + 3.0);
+                paint_territory_region_label(painter, shape, top, region);
+            }
+            stats.inactive_regions += 1;
+            stats.regions_painted += 1;
             continue;
         }
 
@@ -683,6 +735,41 @@ fn paint_fitted_node_text(
     }
 }
 
+/// Paints 45° screen-space hatching across the convex screen polygon `poly` (inactive territory
+/// regions). Bounded per call so a region covering a 4K view stays cheap.
+fn paint_hatch(painter: &egui::Painter, poly: &[Vec2], stroke: egui::Stroke) {
+    const SPACING_PX: f32 = 8.0;
+    const MAX_LINES: usize = 1024;
+    if poly.len() < 3 {
+        return;
+    }
+    let centroid = poly.iter().copied().sum::<Vec2>() / poly.len() as f32;
+    let Some(hatch_clip) = ConvexClip::from_convex_polygon(poly, centroid) else {
+        return;
+    };
+    let (lo, hi) = poly.iter().fold(
+        (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
+        |(lo, hi), &p| (lo.min(p), hi.max(p)),
+    );
+    // Lines `x - y = c`, swept across the bounding box.
+    let (c0, c1) = (lo.x - hi.y, hi.x - lo.y);
+    if !c0.is_finite() || !c1.is_finite() {
+        return;
+    }
+    let mut c = (c0 / SPACING_PX).ceil() * SPACING_PX;
+    for _ in 0..MAX_LINES {
+        if c > c1 {
+            break;
+        }
+        let a = Vec2::new(lo.y + c, lo.y);
+        let b = Vec2::new(hi.y + c, hi.y);
+        if let Some((t0, t1)) = hatch_clip.clip_segment(a, b) {
+            painter.line_segment([pos(a.lerp(b, t0)), pos(a.lerp(b, t1))], stroke);
+        }
+        c += SPACING_PX;
+    }
+}
+
 /// Dashed `a → b` drawn only over the visible parameter `range` (from
 /// [`ConvexClip::clip_segment`]). The dash phase stays anchored at `a`, so dashes do not crawl as
 /// the clip window moves with the player.
@@ -787,7 +874,14 @@ fn paint_territory_region_label(
         }
         trimmed.to_owned()
     };
-    let fg = if region.cut_off {
+    let label = if region.inactive {
+        format!("{label} (inactive)")
+    } else {
+        label
+    };
+    let fg = if region.inactive {
+        egui_colors::TEXT_MUTED
+    } else if region.cut_off {
         egui::Color32::from_rgb(0xe8, 0x5c, 0x3f)
     } else if region.contested {
         egui_colors::ACCENT_GOLD

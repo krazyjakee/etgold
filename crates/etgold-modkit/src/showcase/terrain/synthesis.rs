@@ -13,7 +13,7 @@ use super::settlements::{
 
 /// Fully synthesised Iron Valley terrain and layout.
 pub(in crate::showcase) struct Terrain {
-    /// Minor fortified positions on the long hops (4–6).
+    /// Minor fortified positions splitting the long hops (see `STRONGPOINT_SPECS`).
     pub(in crate::showcase) strongpoints: Vec<Strongpoint>,
     /// Every non-bridge river crossing / bank exit.
     pub(in crate::showcase) crossings: Vec<Crossing>,

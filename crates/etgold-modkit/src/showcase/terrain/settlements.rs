@@ -169,97 +169,185 @@ pub(in crate::showcase) struct Strongpoint {
     pub(in crate::showcase) region_id: &'static str,
 }
 
-/// Designed minor strongpoints on the longest hops between capture sites:
-/// `(id, name, link site a, link site b, fraction along a -> b)`. Each is pushed off the road and
-/// the river onto the nearest flat ground and gets its own flattened pad.
-const STRONGPOINT_SPECS: [(&str, &str, &str, &str, f32); 6] = [
+/// Designed minor strongpoints: `(id, name, owning region, nominal XY, threat site)`.
+///
+/// The design goal is that no on-foot hop between fighting positions (capture sites, HQ exits and
+/// strongpoints) takes more than ~20 s at 320 u/s, so every territory link is split into legs of
+/// at most ~6,400u of walking: one strongpoint on the shorter links, two in a chain on the
+/// longest ones (Westbrook - Radar Hill, Kesselfeld - Millford, Rail Depot - Eastvale, Millford -
+/// Hollow Farm, Radar Hill - Hollow Farm). Nominal points were picked on walkable-grid travel times
+/// and are mirrored roughly point-symmetrically between the two halves of the valley. Each is then
+/// nudged onto the nearest flat ground strictly inside its region's territory box, clear of roads,
+/// the river and capture sites, and faces the threat site (the far end of its link).
+const STRONGPOINT_SPECS: [(&str, &str, &str, [f32; 2], &str); 17] = [
+    // Axis HQ - Westbrook / Kesselfeld exits.
+    (
+        "sp_schaeferkopf",
+        "Schäferkopf Post",
+        "westbrook",
+        [-14_500.0, 4_950.0],
+        "axis_hq",
+    ),
+    (
+        "sp_ziegelei",
+        "Ziegelei Trench",
+        "kesselfeld",
+        [-15_000.0, -2_750.0],
+        "axis_hq",
+    ),
+    // Westbrook - Radar Hill (two).
+    (
+        "sp_kraehenwald",
+        "Krähenwald Picket",
+        "westbrook",
+        [-6_500.0, 12_750.0],
+        "radar_hill",
+    ),
+    (
+        "sp_north_bridgehead",
+        "North Bridgehead",
+        "radar_hill",
+        [-1_750.0, 13_750.0],
+        "westbrook",
+    ),
+    // Westbrook - Millford.
     (
         "sp_lindenhoehe",
         "Lindenhöhe Outpost",
         "westbrook",
+        [-5_500.0, 5_750.0],
         "millford_w",
-        0.5,
     ),
+    // Kesselfeld - Rail Depot.
+    (
+        "sp_schotterhang",
+        "Schotterhang Nest",
+        "kesselfeld",
+        [-8_750.0, -10_500.0],
+        "rail_depot",
+    ),
+    // Kesselfeld - Millford (two).
     (
         "sp_feldkreuz",
         "Feldkreuz Strongpoint",
         "kesselfeld",
+        [-8_500.0, -4_750.0],
         "millford_w",
-        0.5,
+    ),
+    (
+        "sp_muehlgraben",
+        "Mühlgraben Post",
+        "millford",
+        [-3_750.0, -2_500.0],
+        "kesselfeld",
+    ),
+    // Allied HQ - Hollow Farm / Eastvale exits.
+    (
+        "sp_hasenheide",
+        "Hasenheide Redoubt",
+        "hollow_farm",
+        [15_000.0, 4_000.0],
+        "allies_hq",
+    ),
+    (
+        "sp_pappelreihe",
+        "Pappelreihe Post",
+        "eastvale",
+        [14_000.0, -3_500.0],
+        "allies_hq",
+    ),
+    // Rail Depot - Eastvale (two).
+    (
+        "sp_rail_cutting",
+        "Rail Cutting",
+        "rail_depot",
+        [1_250.0, -13_750.0],
+        "eastvale",
+    ),
+    (
+        "sp_rebenhang",
+        "Rebenhang Post",
+        "eastvale",
+        [6_500.0, -11_500.0],
+        "rail_depot",
+    ),
+    // Millford - Eastvale.
+    (
+        "sp_eastvale_knoll",
+        "Eastvale Knoll",
+        "eastvale",
+        [6_500.0, -3_500.0],
+        "millford_e",
+    ),
+    // Radar Hill - Hollow Farm (two: the climb to the summit makes the uphill leg slow).
+    (
+        "sp_funkerhoehe",
+        "Funkerhöhe Lookout",
+        "radar_hill",
+        [6_500.0, 14_500.0],
+        "hollow_farm",
+    ),
+    (
+        "sp_birkenschlag",
+        "Birkenschlag Post",
+        "hollow_farm",
+        [11_500.0, 12_000.0],
+        "radar_hill",
+    ),
+    // Millford - Hollow Farm (two).
+    (
+        "sp_schleusenwacht",
+        "Schleusenwacht",
+        "hollow_farm",
+        [5_500.0, 2_750.0],
+        "millford_e",
     ),
     (
         "sp_hohlweg",
         "Hohlweg Bunker",
         "hollow_farm",
+        [9_250.0, 6_250.0],
         "millford_e",
-        0.5,
-    ),
-    (
-        "sp_eastvale_knoll",
-        "Eastvale Knoll",
-        "eastvale",
-        "millford_e",
-        0.5,
-    ),
-    (
-        "sp_north_bridgehead",
-        "North Bridgehead",
-        "westbrook",
-        "radar_hill",
-        0.53,
-    ),
-    (
-        "sp_rail_cutting",
-        "Rail Cutting",
-        "rail_depot",
-        "eastvale",
-        0.48,
     ),
 ];
 /// Half extents of a strongpoint's flat pad (local X along its facing).
 pub(in crate::showcase) const STRONGPOINT_HALF: Vec2 = Vec2::new(380.0, 300.0);
-
-/// Territory region that owns a site (`millford_w` / `millford_e` belong to `millford`).
-fn site_region(site_id: &str) -> &'static str {
-    match site_id {
-        "millford_w" | "millford_e" => "millford",
-        id => super::super::TERRITORIES
-            .iter()
-            .find(|(rid, ..)| *rid == id)
-            .map_or("millford", |(rid, ..)| *rid),
-    }
-}
-
-/// Territory region whose AABB contains `p`.
-fn region_at(p: Vec2) -> Option<&'static str> {
-    super::super::TERRITORIES
-        .iter()
-        .find(|(_, _, lo, hi, _)| p.x >= lo[0] && p.x <= hi[0] && p.y >= lo[1] && p.y <= hi[1])
-        .map(|(id, ..)| *id)
-}
+/// How far a strongpoint may be nudged from its nominal point to find flat, clear ground.
+const STRONGPOINT_SEARCH: f32 = 1_200.0;
+/// Minimum spacing between two strongpoints.
+const STRONGPOINT_SPACING: f32 = 2_000.0;
 
 pub(super) fn place_strongpoints(height: &Grid, road_clear: &Grid) -> Vec<Strongpoint> {
     let all_sites = sites();
     let mut out: Vec<Strongpoint> = Vec::new();
-    for (id, name, a, b, frac) in STRONGPOINT_SPECS {
-        let (pa, pb) = (site(a).center, site(b).center);
-        let nominal = pa + (pb - pa) * frac;
-        let link_yaw = {
-            let d = (pb - pa).normalize_or(Vec2::X);
+    for (id, name, region_id, nominal, threat_site) in STRONGPOINT_SPECS {
+        let nominal = Vec2::from(nominal);
+        let threat = site(threat_site).center;
+        let facing = |c: Vec2| {
+            let d = (threat - c).normalize_or(Vec2::X);
             d.y.atan2(d.x)
         };
+        // The whole pad (plus a margin) stays strictly inside the owning territory box, so the
+        // strongpoint's cabinets belong to the sector the pad visibly sits in.
+        let (lo_box, hi_box) = super::super::territory_bounds(region_id);
         let lim = PLAYABLE_HALF - 1_400.0;
+        let inside = |p: Vec2| {
+            p.x > lo_box[0].max(-lim)
+                && p.x < hi_box[0].min(lim)
+                && p.y > lo_box[1].max(-lim)
+                && p.y < hi_box[1].min(lim)
+        };
         let mut best: Option<(f32, Vec2)> = None;
-        for ring in 0..10usize {
+        let rings = (STRONGPOINT_SEARCH / 150.0) as usize;
+        for ring in 0..=rings {
             let count = (ring * 6).max(1);
             for k in 0..count {
                 let ang = k as f32 / count as f32 * std::f32::consts::TAU + ring as f32 * 0.37;
-                let c = nominal + Vec2::new(ang.cos(), ang.sin()) * (ring as f32 * 180.0);
-                let obb = Obb::new(c, STRONGPOINT_HALF + Vec2::splat(90.0), link_yaw);
+                let c = nominal + Vec2::new(ang.cos(), ang.sin()) * (ring as f32 * 150.0);
+                let obb = Obb::new(c, STRONGPOINT_HALF + Vec2::splat(90.0), facing(c));
                 let samples = obb.samples();
                 if samples.iter().any(|p| {
-                    p.x.abs() > lim
-                        || p.y.abs() > lim
+                    !inside(*p)
                         || road_clear.sample(p.x, p.y) < 240.0
                         || (p.x - river_x(p.y)).abs() < 1_500.0
                 }) {
@@ -268,7 +356,9 @@ pub(super) fn place_strongpoints(height: &Grid, road_clear: &Grid) -> Vec<Strong
                 if all_sites
                     .iter()
                     .any(|s| (s.center - c).length() < s.half.length() + s.falloff + 700.0)
-                    || out.iter().any(|o| (o.center - c).length() < 2_000.0)
+                    || out
+                        .iter()
+                        .any(|o| (o.center - c).length() < STRONGPOINT_SPACING)
                 {
                     continue;
                 }
@@ -279,7 +369,7 @@ pub(super) fn place_strongpoints(height: &Grid, road_clear: &Grid) -> Vec<Strong
                 if hi - lo > 220.0 {
                     continue;
                 }
-                let score = ring as f32 * 180.0 + (hi - lo) * 5.0;
+                let score = ring as f32 * 150.0 + (hi - lo) * 5.0;
                 if best.is_none_or(|(s, _)| score < s) {
                     best = Some((score, c));
                 }
@@ -288,19 +378,12 @@ pub(super) fn place_strongpoints(height: &Grid, road_clear: &Grid) -> Vec<Strong
         let Some((_, center)) = best else {
             tracing::warn!(
                 strongpoint = id,
+                region = region_id,
                 "iron_valley: no flat ground for strongpoint"
             );
             continue;
         };
-        let region_id = region_at(center).unwrap_or_else(|| {
-            if (center - pa).length() <= (center - pb).length() {
-                site_region(a)
-            } else {
-                site_region(b)
-            }
-        });
-        // Face the link end held by the other side of this region (the expected threat axis).
-        let threat = if site_region(a) == region_id { pb } else { pa };
+        // Face the far end of the link (the expected threat axis).
         let to = (threat - center).normalize_or(Vec2::X);
         tracing::debug!(
             strongpoint = id,
@@ -419,6 +502,10 @@ pub(super) fn place_fields(t: &Terrain) -> Vec<Field> {
             if t.plots.iter().any(|p| p.obb().overlaps(&obb, 110.0))
                 || t.obstacles.iter().any(|o| o.overlaps(&obb, 110.0))
                 || out.iter().any(|f: &Field| f.obb.overlaps(&obb, 70.0))
+                // Field fences / haystacks must not crowd a strongpoint's sandbagged pad.
+                || t.strongpoints.iter().any(|s| {
+                    Obb::new(s.center, STRONGPOINT_HALF, s.yaw).overlaps(&obb, 160.0)
+                })
             {
                 return;
             }

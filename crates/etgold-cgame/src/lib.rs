@@ -119,11 +119,12 @@ pub use territory::{
     ActiveCaptureZoneHud, CS_TERRITORY_CAPPOINTS_BASE, CS_TERRITORY_END, CS_TERRITORY_LINKS_BASE,
     CS_TERRITORY_META, CS_TERRITORY_REGIONS_BASE, CapturePointView, GT_WOLF_CONQUEST,
     GT_WOLF_FRONTLINE, GT_WOLF_TERRITORY, MAX_TERRITORY_CAPPOINT_SLOTS, MAX_TERRITORY_LINK_SLOTS,
-    MAX_TERRITORY_REGION_SLOTS, REGION_FLAG_ATTACKABLE_ALLIES, REGION_FLAG_ATTACKABLE_AXIS,
-    REGION_FLAG_CONTESTED, REGION_FLAG_CUT_OFF, REGION_FLAG_FORWARD_SPAWN, REGION_FLAG_HQ_ALLIES,
-    REGION_FLAG_HQ_AXIS, REGION_FLAG_RALLY_POINT, TERRITORY_WIRE_VERSION, TerritoryAnnouncement,
-    TerritoryAnnouncementKind, TerritoryHudState, TerritoryLinkView, TerritoryMapOverlay,
-    TerritoryPreset, TerritoryRegionView, is_territory_configstring,
+    MAX_TERRITORY_REGION_SLOTS, REGION_EXT_FLAG_INACTIVE, REGION_FLAG_ATTACKABLE_ALLIES,
+    REGION_FLAG_ATTACKABLE_AXIS, REGION_FLAG_CONTESTED, REGION_FLAG_CUT_OFF,
+    REGION_FLAG_FORWARD_SPAWN, REGION_FLAG_HQ_ALLIES, REGION_FLAG_HQ_AXIS, REGION_FLAG_RALLY_POINT,
+    TERRITORY_WIRE_VERSION, TerritoryAnnouncement, TerritoryAnnouncementKind, TerritoryHudState,
+    TerritoryLinkView, TerritoryMapOverlay, TerritoryPreset, TerritoryRegionView,
+    is_territory_configstring,
 };
 pub use vehicles::{
     ClientVehiclePredictor, LocalSeatedVehicle, VehicleCameraMode, VehicleCameraPose,

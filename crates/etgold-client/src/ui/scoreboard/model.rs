@@ -529,7 +529,10 @@ pub fn scoreboard_territory_info(
     overlay: TerritoryMapOverlayRef<'_>,
     viewer_team: CgTeam,
 ) -> ScoreboardTerritoryInfo {
-    let has_non_hq = overlay.regions.iter().any(|r| r.is_hq_team.is_none());
+    let has_non_hq = overlay
+        .regions
+        .iter()
+        .any(|r| r.is_hq_team.is_none() && !r.inactive);
     let active_team = matches!(viewer_team, CgTeam::Axis | CgTeam::Allies);
     let mut axis_sectors = 0usize;
     let mut allies_sectors = 0usize;
@@ -537,7 +540,8 @@ pub fn scoreboard_territory_info(
     let mut cut_off_names: Vec<&str> = Vec::new();
 
     for r in overlay.regions {
-        if has_non_hq && r.is_hq_team.is_some() {
+        // Inactive regions (small-population layout) are out of play this round.
+        if r.inactive || (has_non_hq && r.is_hq_team.is_some()) {
             continue;
         }
         total_sectors += 1;

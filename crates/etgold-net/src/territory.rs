@@ -66,6 +66,9 @@ pub const REGION_FLAG_RALLY_POINT: u8 = 1 << 5;
 pub const REGION_FLAG_ATTACKABLE_AXIS: u8 = 1 << 6;
 /// Wire flag bit: Allies may currently attack/capture this region.
 pub const REGION_FLAG_ATTACKABLE_ALLIES: u8 = 1 << 7;
+/// Extended wire flag bit (optional 16th region field): region is disabled for this round by the
+/// small-population layout (`min_players`). Older servers omit the field, which decodes as active.
+pub const REGION_EXT_FLAG_INACTIVE: u8 = 1 << 0;
 
 /// Maximum expanded fireteams per team in Native 128-player mode (`16` Axis + `16` Allies).
 pub const MAX_NATIVE_FIRETEAMS_PER_TEAM: usize = 16;

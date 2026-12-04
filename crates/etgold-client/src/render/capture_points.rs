@@ -189,17 +189,34 @@ fn ground_z_at(clip: Option<&ClipMap>, x: f32, y: f32, ref_z: f32) -> f32 {
         return ref_z;
     };
     let start = glam::Vec3::new(x, y, ref_z + 192.0);
-    let end = glam::Vec3::new(x, y, ref_z - 512.0);
+    let mid = glam::Vec3::new(x, y, ref_z - 512.0);
     let tr = clip.box_trace(
         start,
-        end,
+        mid,
         glam::Vec3::ZERO,
         glam::Vec3::ZERO,
         0,
         MASK_SOLID,
     );
     if !tr.start_solid && tr.fraction < 1.0 && tr.end_pos.z.is_finite() {
-        tr.end_pos.z
+        return tr.end_pos.z;
+    }
+    if tr.start_solid {
+        return ref_z;
+    }
+    // Wider downward fallback so elevated capture-point origins (e.g. from older servers)
+    // still snap cleanly onto terrain instead of floating in the sky.
+    let deep_end = glam::Vec3::new(x, y, ref_z - 4096.0);
+    let deep = clip.box_trace(
+        mid,
+        deep_end,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        0,
+        MASK_SOLID,
+    );
+    if !deep.start_solid && deep.fraction < 1.0 && deep.end_pos.z.is_finite() {
+        deep.end_pos.z
     } else {
         ref_z
     }

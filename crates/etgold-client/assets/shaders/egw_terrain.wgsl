@@ -14,6 +14,8 @@
 //   so inactive layers cost zero texture bandwidth.
 // - Smoothly fades out the fine high-frequency layer tap beyond `detail_params.x..y` so distant
 //   terrain only samples the coarse anti-tiling tap (no far shimmer, half texture bandwidth).
+// - Ramps the coarse anti-tiling tap in with distance (`EGW_COARSE_RAMP_*`) so ground at eye
+//   level samples only the sharp fine tap.
 // - Applies precomputed sun horizon self-shadowing (`detail_params.z..w`) beyond CSM range so
 //   distant ridges retain crisp relief all the way across a 49k fog-free valley.
 
@@ -53,6 +55,11 @@ struct EgwTerrainUniform {
     // x = detail fade start, y = detail fade end, z = horizon shadow start, w = horizon strength.
     detail_params: vec4<f32>,
 }
+
+// Camera distance (world units) over which the coarse anti-tiling mix (`info.y`) ramps in from 0.
+// Mirrors `EGW_TERRAIN_COARSE_RAMP_START` / `_END` in `terrain_material.rs` (change both).
+const EGW_COARSE_RAMP_START: f32 = 192.0;
+const EGW_COARSE_RAMP_END: f32 = 2048.0;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> egw_terrain: EgwTerrainUniform;
@@ -136,15 +143,28 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     if tile_size > 1.0 {
         let patch_size = max(length(world_from_local[0].xyz), 1.0);
         let grid_quads = max(egw_terrain.tile_bounds.w, 2.0);
-        let split_scale = max(egw_terrain.info.z, 0.45);
-        let morph_end = patch_size * 1.85 * split_scale;
-        let morph_start = morph_end * 0.65;
+        // Geomorph band: mirrors `terrain_quadtree::geomorph_band` (change both together).
+        // `split_dist` (R) is where the CPU replaces this patch with its four children, so the
+        // patch is only ever drawn between R and its parent's merge distance 2R:
+        // - by `morph_end` (just inside 2R) it sits exactly on the parent's grid, so swapping it
+        //   for the parent moves no vertex;
+        // - up to `morph_start` (R plus the patch diagonal) it is unmorphed, which covers every
+        //   edge it can share with finer patches and the moment its own children replace it.
+        let split_scale = max(egw_terrain.info.z, 1.0);
+        let split_dist = patch_size * 1.85 * split_scale;
+        let morph_margin = min(64.0, patch_size * 0.04);
+        let morph_end = 2.0 * split_dist - morph_margin;
+        let morph_start = min(split_dist + patch_size * 1.4143 + morph_margin, morph_end - 1.0);
 
         // Continuous CDLOD vertex geomorphing in local patch UV space: odd vertices slide onto
-        // their parent even vertices as distance approaches `morph_end`. Using
+        // their parent even vertices as the horizontal distance approaches `morph_end`. Using
         // `view.lod_view_world_position` keeps shadow cascades morphed identically to the camera.
         let rough_dist = length(view.lod_view_world_position.xz - world_pos.xz);
-        let morph = clamp((rough_dist - morph_start) / max(morph_end - morph_start, 1.0), 0.0, 1.0);
+        var morph = clamp((rough_dist - morph_start) / max(morph_end - morph_start, 1.0), 0.0, 1.0);
+        // Whole-tile root patches have no parent to merge into.
+        if patch_size >= tile_size * 0.999 {
+            morph = 0.0;
+        }
         let grid_pos = out_uv * grid_quads;
         let frac_odd = fract(grid_pos * 0.5) * 2.0;
         let morphed_uv = clamp((grid_pos - frac_odd * morph) / grid_quads, vec2<f32>(0.0), vec2<f32>(1.0));
@@ -335,9 +355,14 @@ fn fragment(
     let dx_xy = dpdx(et_xy);
     let dy_xy = dpdy(et_xy);
 
-    let coarse_mix = clamp(egw_terrain.info.y, 0.0, 1.0);
+    // The rotated coarse anti-tiling tap is ~5x larger than the fine one, so mixing it in right at
+    // the camera only smears the ground at eye level. Ramp it in from 0 near the camera to the full
+    // `info.y` by `EGW_COARSE_RAMP_END`, where repeats start to be visible as a pattern.
+    let frag_dist = length(view.world_position - in.world_position.xyz);
+    let coarse_mix = clamp(egw_terrain.info.y, 0.0, 1.0)
+        * smoothstep(EGW_COARSE_RAMP_START, EGW_COARSE_RAMP_END, frag_dist);
     var horizon_factor = 1.0;
-    var cam_dist = length(view.world_position - in.world_position.xyz);
+    var cam_dist = frag_dist;
 @if(VERTEX_UVS_B) {
     horizon_factor = clamp(in.uv_b.x, 0.25, 1.0);
     cam_dist = max(in.uv_b.y, 0.0);

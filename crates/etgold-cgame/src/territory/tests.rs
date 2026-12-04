@@ -266,3 +266,28 @@ fn decodes_optional_rally_status_and_finds_region_containing_xy() {
             .is_none()
     );
 }
+
+#[test]
+fn decodes_optional_inactive_ext_flag_and_defaults_to_active() {
+    let mut hud = TerritoryHudState::new();
+    hud.apply_configstring(
+        CS_TERRITORY_META,
+        "v=1;m=0;rc=3;lc=0;at=0;lt=0;as=0;ls=0;af=-1;w=0;wh=0:0",
+        1000,
+    );
+    // Legacy 15-field record, explicit active (0), and inactive (1) with stray flag bits set.
+    let mixed = REGION_FLAG_ATTACKABLE_AXIS | REGION_FLAG_FORWARD_SPAWN | REGION_FLAG_CUT_OFF;
+    let payload = format!(
+        "0,old,Old Server,0,0,0,{mixed},0,0,0,512,512,0,0,1|\
+         1,live,Live Region,0,0,0,{mixed},0,0,0,512,512,0,0,1,0|\
+         2,radar,Radar Hill,0,0,0,{mixed},0,0,0,512,512,0,0,1,{REGION_EXT_FLAG_INACTIVE}"
+    );
+    assert!(hud.apply_configstring(CS_TERRITORY_REGIONS_BASE, &payload, 1000));
+    let regions = hud.regions();
+    assert_eq!(regions.len(), 3);
+    assert!(!regions[0].inactive && regions[0].attackable_by_axis);
+    assert!(!regions[1].inactive && regions[1].has_forward_spawn);
+    assert!(regions[2].inactive);
+    assert!(!regions[2].attackable_by_axis && !regions[2].has_forward_spawn);
+    assert!(!regions[2].cut_off);
+}

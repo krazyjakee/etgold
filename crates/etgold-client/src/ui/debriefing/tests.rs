@@ -551,6 +551,7 @@ fn debriefing_territory_summary_covers_all_presets_and_win_reasons() {
         points_axis: u8::from(owner == CgTeam::Axis),
         points_allies: u8::from(owner == CgTeam::Allies),
         points_total: 1,
+        inactive: false,
     };
 
     // 1. Territory — Enemy HQ Captured (Axis takes Allies HQ).

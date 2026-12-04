@@ -4,7 +4,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use bevy::camera::primitives::Frustum;
 use bevy::prelude::*;
 use etgold_bsp::EgwManifest;
 use etgold_cvar::InfoString;
@@ -13,9 +12,9 @@ use etgold_net::systeminfo::{ServerViewLimits, parse_systeminfo_view_limits};
 
 use super::terrain_mesh::{TerrainTileStyle, empty_placeholder_mesh};
 use super::{
-    DEFAULT_TERRAIN_SKIRT_DEPTH, EgwFrustumPlanes, EgwHlodClusterEntity, EgwImpostorQuad,
-    EgwInstanceEntity, EgwInstanceLodTable, EgwLodMeshPart, EgwTerrainTileEntity,
-    EgwWorldRenderState, InstanceLodChoice, async_terrain, atmosphere, terrain_quadtree,
+    DEFAULT_TERRAIN_SKIRT_DEPTH, EgwHlodClusterEntity, EgwImpostorQuad, EgwInstanceEntity,
+    EgwInstanceLodTable, EgwLodMeshPart, EgwTerrainTileEntity, EgwWorldRenderState,
+    InstanceLodChoice, async_terrain, atmosphere, terrain_quadtree,
 };
 use crate::hardware_profile::HardwareProfileState;
 use crate::render::coords::bevy_to_et_pos;
@@ -159,7 +158,7 @@ pub fn update_egw_world_streaming_system(
     mut state: ResMut<EgwWorldRenderState>,
     mut meshes: ResMut<Assets<Mesh>>,
     cameras: Query<
-        (&GlobalTransform, Option<&Frustum>),
+        &GlobalTransform,
         (
             With<Camera3d>,
             Without<crate::render::sky::SkyPortalCamera>,
@@ -233,16 +232,12 @@ pub fn update_egw_world_streaming_system(
         }
     }
     state.camera_far_applied = true;
-    let (camera_et, camera_forward_et, frustum_et) = match cameras.iter().next() {
-        Some((cam_gt, cam_frustum)) => {
-            let fwd_et = bevy_to_et_pos(cam_gt.forward().as_vec3());
-            (
-                Some(bevy_to_et_pos(cam_gt.translation())),
-                fwd_et,
-                cam_frustum.and_then(EgwFrustumPlanes::from_bevy_frustum),
-            )
-        }
-        None => (None, Vec3::X, None),
+    let (camera_et, camera_forward_et) = match cameras.iter().next() {
+        Some(cam_gt) => (
+            Some(bevy_to_et_pos(cam_gt.translation())),
+            bevy_to_et_pos(cam_gt.forward().as_vec3()),
+        ),
+        None => (None, Vec3::X),
     };
     if let Some(fog) = fog_state.as_mut() {
         let haze = atmosphere::egw_atmosphere_fog_for_world(
@@ -376,19 +371,25 @@ pub fn update_egw_world_streaming_system(
         }
     }
 
-    // Update GPU-displaced sub-tile CDLOD quadtree patch visibility gated on movement / rotation
-    // so stationary cameras skip per-frame quadtree traversal.
+    // Update GPU-displaced sub-tile CDLOD quadtree patch splits (#139) gated on movement so
+    // stationary cameras skip per-frame quadtree traversal (#118). Splits depend on the camera
+    // position only: Bevy frustum-culls each patch per view, so turning never needs a re-select
+    // and off-screen patches keep casting sun shadows into the view.
+    let refresh_sq =
+        terrain_quadtree::QUADTREE_REFRESH_DISTANCE * terrain_quadtree::QUADTREE_REFRESH_DISTANCE;
     if !state.terrain_quadtrees.is_empty()
         && (streaming_updated
             || state
                 .quadtree_camera
-                .is_none_or(|prev| prev.distance_squared(camera_et) > 32.0 * 32.0))
+                .is_none_or(|prev| prev.distance_squared(camera_et) > refresh_sq))
     {
         state.quadtree_camera = Some(camera_et);
+        let split_scale = state.quadtree_split_scale;
+        let min_cdlod_level = state.budget.min_cdlod_level;
         for (&tile_idx, qt) in &state.terrain_quadtrees {
             let active = state.quadtree_active.entry(tile_idx).or_default();
             if state.resident_tiles.contains_key(&tile_idx) {
-                qt.select_visible(camera_et, frustum_et.as_ref(), &state.budget, active);
+                qt.select_visible(camera_et, split_scale, min_cdlod_level, active);
             } else {
                 active.clear();
                 active.resize(qt.nodes.len(), false);
@@ -443,7 +444,12 @@ fn orient_impostor(
 }
 
 /// Per-frame `.egw` static prop LOD, HLOD cluster, impostor billboard, and conservative
-/// frustum/portal/occluder visibility culling system.
+/// portal/occluder visibility culling system.
+///
+/// Representation choices depend on camera *position* only. Frustum culling is left to Bevy,
+/// which tests every prop per view: culling against the main camera here hid the sun-shadow
+/// casters standing beside or behind the player, and (because this pass is gated on a few degrees
+/// of turn) left props missing at the screen edge until the next re-evaluation.
 ///
 /// Choices come from [`EgwInstanceLodTable::evaluate`] (one flat float pass over reused buffers,
 /// no strings or allocations); ECS writes only happen for instances whose choice changed, plus
@@ -454,7 +460,7 @@ pub fn update_egw_world_instance_lod_system(
     area_mask: Option<Res<crate::render::AreaMask>>,
     mut state: ResMut<EgwWorldRenderState>,
     cameras: Query<
-        (&GlobalTransform, Option<&Frustum>),
+        &GlobalTransform,
         (
             With<Camera3d>,
             Without<crate::render::sky::SkyPortalCamera>,
@@ -493,13 +499,12 @@ pub fn update_egw_world_instance_lod_system(
         }
         return;
     }
-    let Some((cam_gt, cam_frustum)) = cameras.iter().next() else {
+    let Some(cam_gt) = cameras.iter().next() else {
         return;
     };
     let camera_bevy = cam_gt.translation();
     let camera_et = bevy_to_et_pos(camera_bevy);
     let camera_forward_et = bevy_to_et_pos(cam_gt.forward().as_vec3());
-    let frustum_et = cam_frustum.and_then(EgwFrustumPlanes::from_bevy_frustum);
 
     let state = &mut *state;
     let Some(manifest) = state.manifest.as_ref() else {
@@ -535,7 +540,7 @@ pub fn update_egw_world_instance_lod_system(
     table.evaluate(
         &manifest.instances,
         camera_et,
-        frustum_et.as_ref(),
+        None,
         use_portals.then_some(&state.portal_scratch),
         &state.budget,
         &mut state.instance_frame,

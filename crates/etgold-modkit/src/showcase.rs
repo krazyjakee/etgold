@@ -171,6 +171,11 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
     }
     debug_assert_eq!(GRID_N, IRON_VALLEY_TILES_PER_AXIS * per + 1);
 
+    // Terrain layers are stock temperate textures, referenced by name (resolved from pak0).
+    // Every one is 512², so a 256-unit repeat gives stock ET's 2 texels per unit at eye level
+    // (the renderer default of ~384 units reads blurry). Gravel (roads, yards) is walked on most
+    // and gets a little more density. Denser repeats (~160-192) shrink the stock pebbles and
+    // cracks below their original ET scale and make mid-distance ground look like noise.
     let materials = textures::LAYERS
         .iter()
         .map(|(name, tex)| EgwMaterialRef {
@@ -182,6 +187,11 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
             orm_ktx2_path: None,
             orm_fallback_path: None,
             surface_flags: 0,
+            uv_world_size: Some(if *name == "iron_valley/gravel" {
+                224.0
+            } else {
+                256.0
+            }),
         })
         .collect();
 

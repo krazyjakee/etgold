@@ -50,6 +50,10 @@ pub struct TerritoryRegionView {
     pub points_allies: u8,
     /// Total capture points inside this region.
     pub points_total: u8,
+    /// `true` when the server disabled this region for the round (small-population layout):
+    /// forced neutral, uncapturable, unlinked and without spawns.
+    #[serde(default)]
+    pub inactive: bool,
 }
 
 /// Decoded undirected adjacency edge between two regions (`from < to`).

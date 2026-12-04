@@ -97,6 +97,7 @@ fn region(index: usize, center: Vec2, half: f32) -> TerritoryRegionView {
         points_axis: 1,
         points_allies: 1,
         points_total: 3,
+        inactive: false,
     }
 }
 
@@ -332,6 +333,50 @@ fn compass_circle_outline_and_mesh_cache_reuse_across_frames() {
 }
 
 #[test]
+fn inactive_regions_paint_muted_without_links_or_hit_targets() {
+    let mut live = region(1, Vec2::new(-1000.0, 0.0), 500.0);
+    live.owner = CgTeam::Axis;
+    live.cut_off = false;
+    let mut radar = region(3, Vec2::new(1000.0, 0.0), 500.0);
+    radar.inactive = true;
+    let overlay = TerritoryMapOverlay {
+        mode: TerritoryPreset::Territory,
+        regions: vec![live, radar],
+        links: vec![link(1, 3)],
+        ..Default::default()
+    };
+
+    let ctx = egui::Context::default();
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(352.0, 352.0));
+    let coords = MapCoords::from_worldspawn(Some("-4096 4096"), Some("4096 -4096")).unwrap();
+    let proj = MapProjection::full_map(&coords, Vec2::ZERO, Vec2::splat(352.0));
+    let mut scratch = MapPaintScratch::default();
+    let mut stats = TerritoryOverlayPaintStats::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let painter = ui.ctx().layer_painter(egui::LayerId::background());
+        stats = scratch.paint_territory_overlay(
+            &painter,
+            MapShape::Rect(rect),
+            &proj,
+            overlay.as_overlay_ref(),
+            0.5,
+            true,
+        );
+    });
+    output.textures_delta.clear();
+
+    assert_eq!(stats.regions_painted, 2);
+    assert_eq!(stats.inactive_regions, 1);
+    assert_eq!(stats.links_painted, 0);
+    assert!(
+        scratch
+            .territory_targets
+            .iter()
+            .all(|t| t.region_index != 3)
+    );
+}
+
+#[test]
 fn limbo_territory_node_and_pip_hit_testing_rejects_cutoff_and_formats_tooltip() {
     use etgold_cgame::CapturePointView;
     use glam::Vec3;
@@ -358,6 +403,7 @@ fn limbo_territory_node_and_pip_hit_testing_rejects_cutoff_and_formats_tooltip()
                 points_axis: 1,
                 points_allies: 1,
                 points_total: 2,
+                inactive: false,
             },
             TerritoryRegionView {
                 index: 1,
@@ -378,6 +424,7 @@ fn limbo_territory_node_and_pip_hit_testing_rejects_cutoff_and_formats_tooltip()
                 points_axis: 1,
                 points_allies: 0,
                 points_total: 1,
+                inactive: false,
             },
         ],
         capture_points: vec![

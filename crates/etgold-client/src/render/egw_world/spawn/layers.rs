@@ -675,27 +675,44 @@ pub(super) fn spawn_instances_and_layers(
                 .clone()
         });
 
-        let dithered_lods = chunked_impostor && !inst.lod_models.is_empty();
-        let lod0_cutoff = inst
-            .lod_models
-            .first()
-            .map_or(imp_fade_end, |l| l.max_distance.min(imp_fade_end));
-        let lod0_range = dithered_lods.then(|| bevy::camera::visibility::VisibilityRange {
-            start_margin: 0.0..0.0,
-            end_margin: (lod0_cutoff - lod_fade_half).max(0.0)..(lod0_cutoff + lod_fade_half),
-            use_aabb: false,
-        });
-        let lod1_range = dithered_lods.then(|| {
-            let start_lo = (lod0_cutoff - lod_fade_half).max(0.0);
-            let start_hi = (lod0_cutoff + lod_fade_half).min(imp_fade_end);
-            let end_lo = imp_fade_start.max(start_hi);
-            let end_hi = (imp_fade_end + 64.0).max(end_lo);
-            bevy::camera::visibility::VisibilityRange {
-                start_margin: start_lo..start_hi,
-                end_margin: end_lo..end_hi,
-                use_aabb: false,
+        // Native GPU `VisibilityRange` dithered cross-fade along the whole LOD chain
+        // (`LOD0 <-> LOD1 <-> ... <-> Impostor`) for every prop that has LOD models, so no mesh
+        // swap is a single-frame pop on fog-free worlds (#139). Props without a baked impostor
+        // (occluders, HLOD cluster members, tiers without octahedral impostors) keep their
+        // coarsest model until the CPU pass hides the root.
+        //
+        // `lod_chain` holds the prop's distinct drawable models, finest first.
+        // `lod_models[j].max_distance` is hand-over `j` under both manifest conventions:
+        // `[primary @ near, lod1 @ far]` and the `lod1_model` shorthand `[lod1 @ switch]`.
+        let mut lod_chain: Vec<&str> = vec![inst.model_path.as_str()];
+        for lod in &inst.lod_models {
+            let path = lod.model_path.as_str();
+            if !lod_chain.contains(&path) && models.get(path).is_some_and(|m| !m.parts.is_empty()) {
+                lod_chain.push(path);
             }
-        });
+        }
+        let dithered_lods = lod_chain.len() > 1;
+        let lod_ranges = if dithered_lods {
+            let boundaries: Vec<f32> = inst
+                .lod_models
+                .iter()
+                .take(lod_chain.len() - 1)
+                .map(|lod| lod.max_distance)
+                .collect();
+            dithered_lod_chain_ranges(
+                &boundaries,
+                lod_fade_half,
+                chunked_impostor.then_some((imp_fade_start, imp_fade_end)),
+            )
+        } else {
+            Vec::new()
+        };
+        let lod_range_for = |path: &str| {
+            lod_chain
+                .iter()
+                .position(|p| *p == path)
+                .and_then(|level| lod_ranges.get(level))
+        };
 
         prop_count += 1;
 
@@ -758,7 +775,7 @@ pub(super) fn spawn_instances_and_layers(
                     meshes,
                     Visibility::Inherited,
                     primary_casts_shadows,
-                    lod0_range.as_ref(),
+                    lod_range_for(inst.model_path.as_str()),
                     probe_lit,
                 );
                 lod_levels.push(primary_root);
@@ -787,7 +804,7 @@ pub(super) fn spawn_instances_and_layers(
                             meshes,
                             vis,
                             lod_casts_shadows,
-                            lod1_range.as_ref(),
+                            lod_range_for(path),
                             probe_lit,
                         );
                         spawned.push((path, e));
@@ -866,4 +883,54 @@ pub(super) fn spawn_instances_and_layers(
         prop_count,
         prefabs,
     }
+}
+
+/// Far end (Quake units) of a dithered LOD range that the GPU never closes: the prop stays drawn
+/// until [`super::super::update_egw_world_instance_lod_system`] hides its root (cull or HLOD
+/// hand-over).
+const LOD_RANGE_NO_END: f32 = 1.0e9;
+
+/// Dithered [`bevy::camera::visibility::VisibilityRange`] for each distinct model of one prop's
+/// LOD chain, finest first (`boundaries.len() + 1` ranges).
+///
+/// `boundaries[j]` is the camera distance at which model `j` hands over to model `j + 1`; the two
+/// cross-dither over `fade_half` either side of it, so a LOD swap is never a single-frame pop.
+/// `far_fade` is the `(start, end)` band over which the coarsest model dithers out into the prop's
+/// baked impostor (`None`: it has no impostor and is drawn until the CPU pass hides the prop).
+/// Out-of-order boundaries are clamped so the ranges always stay ordered and gap-free.
+fn dithered_lod_chain_ranges(
+    boundaries: &[f32],
+    fade_half: f32,
+    far_fade: Option<(f32, f32)>,
+) -> Vec<bevy::camera::visibility::VisibilityRange> {
+    let far_limit = far_fade.map_or(LOD_RANGE_NO_END, |(_, end)| end.max(0.0));
+    let mut ranges = Vec::with_capacity(boundaries.len() + 1);
+    let mut start = 0.0_f32..0.0_f32;
+    let mut previous = 0.0_f32;
+    for &boundary in boundaries {
+        // `f32::max` / `f32::min` ignore NaN, so a bad distance degrades to the previous one.
+        let boundary = boundary.max(previous).min(far_limit);
+        let lo = (boundary - fade_half).max(start.end);
+        let hi = (boundary + fade_half).min(far_limit).max(lo);
+        ranges.push(bevy::camera::visibility::VisibilityRange {
+            start_margin: start,
+            end_margin: lo..hi,
+            use_aabb: false,
+        });
+        start = lo..hi;
+        previous = boundary;
+    }
+    let end_margin = match far_fade {
+        Some((fade_start, fade_end)) => {
+            let lo = fade_start.max(start.end);
+            lo..(fade_end + 64.0).max(lo)
+        }
+        None => LOD_RANGE_NO_END..LOD_RANGE_NO_END,
+    };
+    ranges.push(bevy::camera::visibility::VisibilityRange {
+        start_margin: start,
+        end_margin,
+        use_aabb: false,
+    });
+    ranges
 }

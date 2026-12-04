@@ -1005,6 +1005,7 @@ fn spawn_egw_world_loads_terrain_splat_and_materials_with_fallback() {
         orm_ktx2_path: None,
         orm_fallback_path: None,
         surface_flags: 0,
+        uv_world_size: None,
     }];
     let egw_assets = std::sync::Arc::new(EgwWorldAssets {
         manifest,
@@ -1215,6 +1216,7 @@ fn egw_world_wires_per_layer_surface_flags_and_terrain_pbr_maps() {
             orm_ktx2_path: None,
             orm_fallback_path: None,
             surface_flags: SURF_GRASS,
+            uv_world_size: None,
         },
         EgwMaterialRef {
             name: "snow".to_owned(),
@@ -1225,6 +1227,7 @@ fn egw_world_wires_per_layer_surface_flags_and_terrain_pbr_maps() {
             orm_ktx2_path: None,
             orm_fallback_path: None,
             surface_flags: SURF_SNOW,
+            uv_world_size: None,
         },
     ];
     std::fs::write(
