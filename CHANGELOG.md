@@ -17,6 +17,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - Models always try `.md3` before `.mdc`, matching ET:Legacy, so a pk3's `.md3` overrides a stock `.mdc`.
 - `etgold-ded` UDP map downloads are much faster. The server used to send one 1 KiB block per frame (about 20 KiB/s at `sv_fps 20`). It now keeps up to 48 blocks in flight, as ET:Legacy does, which allows about 1 MiB/s per client at low ping. The new `sv_dlRate` cvar caps the total (KB/s shared by all downloaders, default `10240`, `0` = unlimited). Clients get no snapshots while a UDP download runs.
 
+### Fixed
+
+- Iron Valley props no longer hide enemies or catch bullets in midair. Collision hulls that wrapped see-through props in one solid box (tank traps, railings, ladders, lattice masts, X-braces, supply stands, chairs, tables, carts) now block only movement. Thin solid hulls on the visible beams, rails and legs stop shots and line of sight. Prop GLBs can mark movement-only hulls with `col_clip_*`, and `common/clip` brushes now compile as player clip (`CONTENTS_PLAYERCLIP`) instead of solid. The prop validator rejects solid hulls that are more than 35% air.
+
 ### Removed
 
 - The built-in client Christmas mode (`cg_seasonal`, the `etgold_season` server key, embedded Santa hat and props). Servers install `zz_etgold_xmas` instead.

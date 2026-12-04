@@ -1342,7 +1342,16 @@ def add_church_interior_collision() -> None:
     lay = church_interior_layout()
     for key, surface in (("decks", "wood"), ("rails", "wood"), ("posts", "wood"), ("pews", "wood"), ("chancel", "")):
         for i, (x0, x1, y0, y1, z0, z1) in enumerate(lay[key]):
-            add_col_slab(f"{key}_{i}", x0, x1, y0, y1, z0, z1, surface=surface)
+            # The stairwell rail (rails_1) is open balusters: its full volume only blocks movement
+            # (col_clip_*); the handrail and balusters get thin solid boxes for bullets / sight.
+            add_col_slab(f"{key}_{i}", x0, x1, y0, y1, z0, z1, surface=surface, clip=(key, i) == ("rails", 1))
+    x0, x1, y0, y1, z0, z1 = lay["rails"][1]
+    add_col_slab("rails_1_handrail", x0, x1, y0, y1, z1 - 5.0, z1, surface="wood")
+    ry, n = y0, 0
+    while ry < y1 - 4.0:  # mirrors the baluster loop in add_church_furnishings
+        add_col_slab(f"rails_1_baluster{n}", x0 + 0.5, x1 - 0.5, ry, ry + 4.0, z0, z1 - 5.0, surface="wood")
+        ry += 24.0
+        n += 1
     for i, sy in enumerate((-1.0, 1.0)):
         y0, y1 = (-CHANCEL_HALF_Y, -40.0) if sy < 0 else (40.0, CHANCEL_HALF_Y)
         add_col_slab(f"altar_rail_{i}", CHANCEL_X0 - 2.0, CHANCEL_X0 + 4.0, y0, y1, CHANCEL_Z, CHANCEL_Z + 32.0, surface="wood")
@@ -1394,12 +1403,15 @@ def add_nave_lod1(accs: dict[str, MaterialMeshAccumulator]) -> None:
 # ---------------------------------------------------------------------------
 # Convex Collision Hulls (LOD0 ONLY)
 # ---------------------------------------------------------------------------
-def add_col_slab(label: str, x0: float, x1: float, y0: float, y1: float, z0: float, z1: float, *, surface: str = "") -> None:
+def add_col_slab(
+    label: str, x0: float, x1: float, y0: float, y1: float, z0: float, z1: float, *, surface: str = "", clip: bool = False
+) -> None:
     prop_lib.add_col_box(
         label,
         center=(0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1)),
         size=(abs(x1 - x0), abs(y1 - y0), abs(z1 - z0)),
         surface=surface,
+        clip=clip,
     )
 
 

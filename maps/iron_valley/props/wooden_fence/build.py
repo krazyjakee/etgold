@@ -484,12 +484,37 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
 
     _link_bm("fence_wire_lod1" if lod1 else "fence_wire_hardware", bm_metal, m_metal_wire)
 
-    # 4. Convex collision box (LOD0 only: 1 slim convex col_wood_fence 192x10x62u)
+    # 4. Collision (LOD0 only): the slim 192x10x62u fence volume is movement-only clip (shots and
+    #    sight pass through the open bays and wire); the posts, top rail and brace stay solid.
     if not lod1:
         prop_lib.add_col_box(
             "fence",
             center=(0.0, 0.0, 31.0),
             size=(FENCE_LEN_X, 10.0, 62.0),
+            surface="wood",
+            clip=True,
+        )
+        for i, px in enumerate(POST_POS_X):
+            prop_lib.add_col_box(
+                f"post_{i}",
+                center=(px, 0.0, POST_HEIGHT_Z * 0.5),
+                size=(POST_SIZE_XY, POST_SIZE_XY, POST_HEIGHT_Z),
+                surface="wood",
+            )
+        prop_lib.add_col_box(
+            "rail",
+            center=(0.0, 0.0, RAIL_Z_CENTER),
+            size=(INTERNAL_HALF_SPAN_X * 2.0, RAIL_THICK_Y, RAIL_HEIGHT_Z),
+            surface="wood",
+        )
+        brace_a = Vector((1.5, 0.0, 7.2))
+        brace_b = Vector((90.5, 0.0, RAIL_Z_CENTER - 1.8))
+        brace_d = brace_b - brace_a
+        prop_lib.add_col_box(
+            "brace",
+            center=tuple((brace_a + brace_b) * 0.5),
+            size=(brace_d.length, 4.0, 5.0),
+            rotation_deg=(0.0, -math.degrees(math.atan2(brace_d.z, brace_d.x)), 0.0),
             surface="wood",
         )
 

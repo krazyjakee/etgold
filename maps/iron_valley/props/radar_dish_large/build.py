@@ -853,6 +853,65 @@ def add_parabolic_dish(
 # ---------------------------------------------------------------------------
 
 
+def prism_hull_pts(p0: Vector, p1: Vector, width: float, depth: float | None = None) -> list[tuple[float, float, float]]:
+    """The 8 corners `bm_add_prism_between` builds for a strut from p0 to p1 (same frame)."""
+    if depth is None:
+        depth = width
+    z_axis = (p1 - p0).normalized()
+    ref = Vector((0.0, 0.0, 1.0))
+    if abs(z_axis.dot(ref)) > 0.96:
+        ref = Vector((1.0, 0.0, 0.0))
+    x_axis = ref.cross(z_axis).normalized()
+    y_axis = z_axis.cross(x_axis).normalized()
+    return [
+        tuple(p + x_axis * sx * width * 0.5 + y_axis * sy * depth * 0.5)
+        for p in (p0, p1)
+        for sx in (-1.0, 1.0)
+        for sy in (-1.0, 1.0)
+    ]
+
+
+def pedestal_leg_hulls(z_top: float = TOWER_Z1) -> list[tuple[str, list[tuple[float, float, float]]]]:
+    """Solid hulls on the 4 tapered pedestal corner legs (LOD0 leg width), cut at `z_top`."""
+    out = []
+    for i, (sx, sy) in enumerate(((-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0))):
+        p0 = tower_corner(TOWER_Z0 + 2.0, sx, sy)
+        p1 = tower_corner(TOWER_Z1, sx, sy)
+        top = p0.lerp(p1, (z_top - p0.z) / (p1.z - p0.z))
+        out.append((f"pedestal_leg_{i}", prism_hull_pts(p0, top, 6.4)))
+    return out
+
+
+def dish_shell_hulls(*, front: float = 1.0, back: float = 5.5) -> list[tuple[str, list[Vector]]]:
+    """Convex pieces hugging the concave parabolic reflector (dish-local pose, world coords).
+
+    A single hull of the bowl would fill its concave front with solid "air"; instead the hub and
+    8 sectors x 2 radial bands of a thin shell `front` in front of / `back` behind the paraboloid
+    cover the wire mesh, ribs and hoops (sampled every 22.5 deg / 18u so the chord sag stays ~2u).
+    """
+    pieces: list[tuple[str, list[Vector]]] = []
+    k8 = 1.0 / math.cos(math.pi / 8.0)
+    hub = []
+    for i in range(8):
+        a = math.pi / 8.0 + i * math.pi / 4.0
+        ca, sa = math.cos(a), math.sin(a)
+        hub.append(dish_point(dish_u(34.0) + front, 34.0 * k8 * ca, 34.0 * k8 * sa))
+        hub.append(dish_point(0.0, 28.0 * k8 * ca, 28.0 * k8 * sa))
+    pieces.append(("dish_hub", hub))
+    bands = ((34.0, 52.0, 70.0), (70.0, 88.0, DISH_RADIUS + 2.5))
+    for bi, radii in enumerate(bands):
+        for si in range(8):
+            pts = []
+            for r in radii:
+                u_r = dish_u(min(r, DISH_RADIUS))
+                for k in range(3):
+                    a = (si * 2 + k) * math.pi / 8.0
+                    for du in (front, -back):
+                        pts.append(dish_point(u_r + du, r * math.cos(a), r * math.sin(a)))
+            pieces.append((f"dish_{bi}_{si}", pts))
+    return pieces
+
+
 def add_collision_hulls() -> None:
     # 1. col_plinth: octagonal convex concrete base (16 verts)
     r_oct = PLINTH_FLAT_W / (2.0 * math.cos(math.pi / 8.0))
@@ -863,13 +922,17 @@ def add_collision_hulls() -> None:
             plinth_pts.append((r_oct * math.cos(a), r_oct * math.sin(a), z))
     prop_lib.add_col_hull("plinth", plinth_pts, surface="")
 
-    # 2. col_metal_pedestal: tapered 4-leg pedestal core frustum (8 verts)
+    # 2. col_clip_metal_pedestal: tapered 4-leg pedestal core frustum (8 verts). The pedestal is an
+    #    open X-braced lattice, so the frustum is movement-only; the legs and top deck are solid.
     ped_pts = []
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
             ped_pts.append((sx * (TOWER_HALF_BOT + 3.0), sy * (TOWER_HALF_BOT + 3.0), PLINTH_H))
             ped_pts.append((sx * (TOWER_HALF_TOP + 3.0), sy * (TOWER_HALF_TOP + 3.0), TURNTABLE_Z0))
-    prop_lib.add_col_hull("pedestal", ped_pts, surface="metal")
+    prop_lib.add_col_hull("pedestal", ped_pts, surface="metal", clip=True)
+    for label, pts in pedestal_leg_hulls():
+        prop_lib.add_col_hull(label, pts, surface="metal")
+    prop_lib.add_col_box("pedestal_deck", center=(0.0, 0.0, TOWER_Z1 + 1.5), size=(58.0, 58.0, 5.0), surface="metal")
 
     # 3. col_metal_cabin: turntable + operator cabin + yoke cradle (8 verts)
     prop_lib.add_col_box(
@@ -879,15 +942,9 @@ def add_collision_hulls() -> None:
         surface="metal",
     )
 
-    # 4. col_metal_dish: simplified tilted 12-sided dish-backing slab (24 verts <= 64)
-    # Kept cleanly in front of cabin & counterweight (u = 24 .. 66u)
-    dish_col_pts = []
-    for u_val in (24.0, 66.0):
-        for i in range(12):
-            ang = 2.0 * math.pi * i / 12.0
-            p = dish_point(u_val, DISH_RADIUS * math.cos(ang), DISH_RADIUS * math.sin(ang))
-            dish_col_pts.append((p.x, p.y, p.z))
-    prop_lib.add_col_hull("dish", dish_col_pts, surface="metal")
+    # 4. col_metal_dish_*: thin convex shell pieces following the tilted parabolic reflector
+    for label, pts in dish_shell_hulls():
+        prop_lib.add_col_hull(label, [tuple(p) for p in pts], surface="metal")
 
     # 5. col_metal_counterweight: tilted rear counterweight block (8 verts)
     cw_pts = []

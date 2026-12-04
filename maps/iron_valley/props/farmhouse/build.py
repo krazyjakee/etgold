@@ -881,12 +881,13 @@ def add_interior_floors_and_stairs(acc: dict[str, MaterialMeshAccumulator]) -> N
     # 5. Upper-floor stairwell timber guard balustrade (south & west open edges)
     rail_h = 36.0
     # Corner & intermediate newel posts
-    for px, py in (
+    newels = (
         (WELL_X0, WELL_Y0),
         (WELL_X1, WELL_Y0),
         (0.5 * (WELL_X0 + WELL_X1), WELL_Y0),
         (WELL_X0, IY1 - 3.0),
-    ):
+    )
+    for px, py in newels:
         acc["timber_frame"].add_box(
             px - 3.0, px + 3.0, py - 3.0, py + 3.0, FLOOR1_Z, FLOOR1_Z + rail_h + 3.0,
             units_per_tile=96.0
@@ -909,19 +910,37 @@ def add_interior_floors_and_stairs(acc: dict[str, MaterialMeshAccumulator]) -> N
         WELL_X0 - 1.5, WELL_X0 + 1.5, WELL_Y0 + 3.0, IY1 - 6.0, FLOOR1_Z + 16.0, FLOOR1_Z + 20.0,
         units_per_tile=96.0, rot90=True
     )
-    # Balustrade collision guards (prevent walking sideways into stairwell drop)
+    # Balustrade collision guards (prevent walking sideways into stairwell drop). The open
+    # balustrade is mostly air, so the full-height guards only block movement (col_clip_*);
+    # thin solid boxes hug the newel posts, handrails and mid-rails for bullets / sight.
     prop_lib.add_col_box(
         "rail_south",
         (0.5 * (WELL_X0 + WELL_X1), WELL_Y0, FLOOR1_Z + rail_h * 0.5),
         (WELL_X1 - WELL_X0, 5.0, rail_h),
         surface="wood",
+        clip=True,
     )
     prop_lib.add_col_box(
         "rail_west",
         (WELL_X0, 0.5 * (WELL_Y0 + IY1), FLOOR1_Z + rail_h * 0.5),
         (5.0, IY1 - WELL_Y0, rail_h),
         surface="wood",
+        clip=True,
     )
+
+    def col_minmax(label: str, x0: float, x1: float, y0: float, y1: float, z0: float, z1: float) -> None:
+        prop_lib.add_col_box(
+            label, (0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1)), (x1 - x0, y1 - y0, z1 - z0), surface="wood"
+        )
+
+    for i, (px, py) in enumerate(newels):
+        col_minmax(f"rail_newel{i}", px - 3.0, px + 3.0, py - 3.0, py + 3.0, FLOOR1_Z, FLOOR1_Z + rail_h + 3.0)
+    hz0, hz1 = FLOOR1_Z + rail_h - 3.0, FLOOR1_Z + rail_h + 1.0
+    mz0, mz1 = FLOOR1_Z + 16.0, FLOOR1_Z + 20.0
+    col_minmax("rail_south_hand", WELL_X0 + 3.0, WELL_X1 - 3.0, WELL_Y0 - 2.5, WELL_Y0 + 2.5, hz0, hz1)
+    col_minmax("rail_south_mid", WELL_X0 + 3.0, WELL_X1 - 3.0, WELL_Y0 - 1.5, WELL_Y0 + 1.5, mz0, mz1)
+    col_minmax("rail_west_hand", WELL_X0 - 2.5, WELL_X0 + 2.5, WELL_Y0 + 3.0, IY1 - 6.0, hz0, hz1)
+    col_minmax("rail_west_mid", WELL_X0 - 1.5, WELL_X0 + 1.5, WELL_Y0 + 3.0, IY1 - 6.0, mz0, mz1)
 
 
 def _roof_tile_uv_fn(side: float, units_per_tile: float = 96.0):

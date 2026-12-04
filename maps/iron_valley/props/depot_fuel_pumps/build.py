@@ -181,6 +181,31 @@ def wreck_xform() -> Matrix:
     return Matrix.Translation((6.0, TANK_Y + 8.0, TANK_Z - 6.0)) @ kit.rot_deg(14.0, -14.0, 8.0)
 
 
+def wrecked_pump_xforms() -> tuple[Matrix, Matrix]:
+    """Pump poses of the destroyed variant: pump 1 toppled onto the plinth, pump 2 bent over."""
+    return (
+        Matrix.Translation((PUMP_XS[0] - 10.0, PUMP_Y - 24.0, PL_TOP + 12.0)) @ kit.rot_deg(-82.0, 0.0, 25.0),
+        Matrix.Translation((PUMP_XS[1], PUMP_Y, PL_TOP + 4.0)) @ kit.rot_deg(-24.0, 10.0, -12.0),
+    )
+
+
+def add_pump_collision(label: str, xform: Matrix) -> None:
+    """Solid hulls on the visible pump parts (local frame of `add_pump`) plus a movement-only
+    clip hull over the whole pump incl. nozzle and hose loop, all following the pump pose."""
+
+    def box(lo, hi):
+        return [tuple(xform @ Vector((x, y, z))) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+
+    prop_lib.add_col_hull(f"{label}_cabinet", box((-11.0, -8.0, 0.0), (11.0, 8.0, 64.0)), surface="metal")
+    prop_lib.add_col_hull(f"{label}_head", box((-13.0, -9.0, 64.0), (13.0, 9.0, 86.0)), surface="metal")
+    globe = [xform @ Vector((0.0, 0.0, 95.0 + sz * 8.0)) for sz in (-1.0, 1.0)]
+    for el in (-45.0, 0.0, 45.0):
+        r, z = 8.0 * math.cos(math.radians(el)), 95.0 + 8.0 * math.sin(math.radians(el))
+        globe += [xform @ Vector((r * math.cos(k * math.pi / 4), r * math.sin(k * math.pi / 4), z)) for k in range(8)]
+    prop_lib.add_col_hull(f"{label}_globe", [tuple(p) for p in globe], surface="glass")
+    prop_lib.add_col_hull(label, box((-13.0, -17.5, 0.0), (17.5, 9.0, 103.0)), surface="metal", clip=True)
+
+
 def build_destroyed(accs: dict, *, lod1: bool) -> None:
     seg = 12 if lod1 else 16
     add_plinth(accs["concrete"], lod1=lod1, cracked=True)
@@ -201,8 +226,8 @@ def build_destroyed(accs: dict, *, lod1: bool) -> None:
         # blown-off end cap lying on the ground
         accs["tank"].cyl((-118.0, 74.0, 2.0), (-112.0, 70.0, 26.0), 26.0, 22.0, seg=10)
     # Pump 1 toppled onto the plinth; pump 2 bent over
-    add_pump(accs["pump"], accs["dial"], accs["pipe"], accs["hose"], Matrix.Translation((PUMP_XS[0] - 10.0, PUMP_Y - 24.0, PL_TOP + 12.0)) @ kit.rot_deg(-82.0, 0.0, 25.0), lod1=lod1)
-    add_pump(accs["pump"], accs["dial"], accs["pipe"], accs["hose"], Matrix.Translation((PUMP_XS[1], PUMP_Y, PL_TOP + 4.0)) @ kit.rot_deg(-24.0, 10.0, -12.0), lod1=lod1)
+    for pump_x in wrecked_pump_xforms():
+        add_pump(accs["pump"], accs["dial"], accs["pipe"], accs["hose"], pump_x, lod1=lod1)
     if not lod1:
         # twisted pipe stubs and concrete rubble
         accs["pipe"].prism((-20.0, PUMP_Y + 14.0, PL_TOP + 3.0), (-60.0, PUMP_Y + 2.0, PL_TOP + 30.0), 5.0)
@@ -236,8 +261,9 @@ def add_collision(*, destroyed: bool) -> None:
                 a = 2 * math.pi * i / 12
                 pts.append(tuple(tank_x @ Vector((x, TANK_R * math.cos(a), TANK_R * math.sin(a)))))
         prop_lib.add_col_hull("tank_wreck", pts, surface="metal")
-        kit.col_box_minmax("pump_toppled", (PUMP_XS[0] - 34.0, PUMP_Y - 50.0, PL_TOP), (PUMP_XS[0] + 30.0, PUMP_Y - 6.0, PL_TOP + 26.0), surface="metal")
-        kit.col_box_minmax("pump_bent", (PUMP_XS[1] - 14.0, PUMP_Y - 44.0, PL_TOP), (PUMP_XS[1] + 18.0, PUMP_Y + 12.0, PL_TOP + 80.0), surface="metal")
+        toppled_x, bent_x = wrecked_pump_xforms()
+        add_pump_collision("pump_toppled", toppled_x)
+        add_pump_collision("pump_bent", bent_x)
 
 
 def build(manifest: dict, *, lod1: bool, destroyed: bool) -> None:

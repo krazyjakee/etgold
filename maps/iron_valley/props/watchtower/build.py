@@ -21,12 +21,14 @@ Authentic WWII wooden military guard watchtower (Radar Hill, Rail Depot, and HQs
 - Overhanging 4-sided pyramidal shingled roof (`textures/town_roof/roof_c03a`, base ±100u at
   Z = 376u, apex at Z = 446u) with slope-aligned shingle UVs, raised hip ridge battens,
   iron apex finial, exposed sloped rafter tails, and interior plank roof sheathing
-- Collision (LOD0 only, 16 convex pieces):
+- Collision (LOD0 only, 61 convex pieces):
   - 4 `col_wood_leg_*` hulls
-  - 4 `col_wood_brace_*` tapered wall hulls across the lower X-bracing bays
+  - 4 movement-only `col_clip_wood_brace_*` tapered wall hulls across the lower X-bracing bays,
+    plus 28 thin solid `col_wood_brace_<side>_{ledger,diag}*` hulls on the visible beams
   - 1 solid `col_wood_deck` box
   - 5 `col_wood_parapet_*` boxes (split on -Y around the x = -30..+30 doorway)
-  - 1 exterior `col_ladder_climb` box (x = -24..+24, y = -94..-88, Z = -20..256u)
+  - 1 movement-only exterior `col_clip_ladder_climb` box (x = -24..+24, y = -94..-88,
+    Z = -20..256u) plus solid `col_ladder_stile_*` / `col_ladder_rung_*` boxes
   - 1 `col_roof_pyramid` hull (9 verts)
 - LOD1: simplified watchtower silhouette (~25-30% of LOD0 tris, zero `col_*`)
 - 100% VFS-referenced stock/HD materials (zero embedded images in exported GLBs)
@@ -599,6 +601,10 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         (370.5, 9.8, 11.0, False),     # Roof wall-plate header beam (Z = 365.6..375.4)
     ]
 
+    # Ledger / X-brace beams inside the below-deck bracing bays: (side_idx, label, p0, p1,
+    # width_a, width_b, up_hint). Section 8b turns each into a thin solid col_* beam.
+    bay_beams: list[tuple[int, str, Vector, Vector, float, float, Vector]] = []
+
     for l_idx, (lz, l_height, l_thick, add_gussets) in enumerate(ledger_specs):
         for s_idx, (ia, ib, out_n) in enumerate(sides):
             sa = corners[ia]
@@ -610,6 +616,8 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
             # while still embedding cleanly inside the 14.5..15.0u corner posts
             p0 = pa + span_dir * 6.5
             p1 = pb - span_dir * 6.5
+            if l_idx < 3:  # below-deck ledgers (the roof wall-plate is outside the bracing bays)
+                bay_beams.append((s_idx, f"ledger{l_idx}", p0, p1, l_thick, l_height, Vector((0.0, 0.0, 1.0))))
             faces, orig, axis, length = _append_beam_between(
                 bm_timber,
                 p0,
@@ -709,6 +717,7 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
                 ddir = (d1 - d0).normalized()
                 q0 = d0 + ddir * 5.0
                 q1 = d1 - ddir * 5.0
+                bay_beams.append((s_idx, f"diag{t_idx}{d_idx}", q0, q1, brace_w, brace_thick, out_n))
                 faces, orig, axis, length = _append_beam_between(
                     bm_timber,
                     q0,
@@ -1295,7 +1304,7 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         bm_iron.free()
 
     # =========================================================================
-    # 8. CONVEX COLLISION HULLS (LOD0 ONLY — 16 NON-OVERLAPPING CONVEX PIECES)
+    # 8. CONVEX COLLISION HULLS (LOD0 ONLY — 61 CONVEX PIECES, 5 OF THEM MOVEMENT-ONLY col_clip_*)
     # =========================================================================
     if not lod1:
         # 8a. 4 `col_wood_leg_*` convex hulls (8 verts each: tapered prism Z=-20..376)
@@ -1322,8 +1331,10 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
             ]
             prop_lib.add_col_hull(label, pts, surface="wood")
 
-        # 8b. 4 `col_wood_brace_*` tapered wall hulls across the lower X-bracing bays (Z=-20..244)
-        # Prevents players from walking straight through the solid diagonal timber bracing.
+        # 8b. 4 `col_clip_wood_brace_*` tapered wall hulls across the lower X-bracing bays (Z=-20..244)
+        # Prevents players from walking straight through the diagonal timber bracing. The bays are
+        # mostly air, so these walls are movement-only (col_clip_*); every ledger and X-brace beam
+        # gets a thin solid hull of its own so bullets / sight pass through the open triangles.
         brace_wall_specs = [
             ("brace_front", True, -1.0),
             ("brace_back", True, 1.0),
@@ -1354,7 +1365,21 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
                     (xt0, -span_t, z_deck_bot), (xt1, -span_t, z_deck_bot),
                     (xt1, span_t, z_deck_bot), (xt0, span_t, z_deck_bot),
                 ]
-            prop_lib.add_col_hull(label, pts, surface="wood")
+            prop_lib.add_col_hull(label, pts, surface="wood", clip=True)
+
+        side_names = ("front", "right", "back", "left")
+        for s_idx, beam_label, b0, b1, wa, wb, hint in bay_beams:
+            # Same frame as _append_beam_between (bevels only shave the corners).
+            t_dir = (b1 - b0).normalized()
+            side_a = t_dir.cross(Vector(hint).normalized()).normalized()
+            side_b = side_a.cross(t_dir).normalized()
+            pts = [
+                end + side_a * (sa_ * wa * 0.5) + side_b * (sb_ * wb * 0.5)
+                for end in (b0, b1)
+                for sa_ in (-1.0, 1.0)
+                for sb_ in (-1.0, 1.0)
+            ]
+            prop_lib.add_col_hull(f"brace_{side_names[s_idx]}_{beam_label}", pts, surface="wood")
 
         # 8c. 1 solid `col_wood_deck` box (x=-88..+88, y=-88..+88, Z=244..256u)
         prop_lib.add_col_box(
@@ -1375,13 +1400,31 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
         for label, c, s in parapet_col_specs:
             prop_lib.add_col_box(label, center=c, size=s, surface="wood")
 
-        # 8e. 1 climbable exterior `col_ladder_climb` box (x=-24..+24, y=-94..-88, Z=-20..256u)
+        # 8e. 1 climbable exterior `col_clip_ladder_climb` box (x=-24..+24, y=-94..-88, Z=-20..256u).
+        # Mostly air between the rungs, so it is movement-only (keeps SURF_LADDER for climbing);
+        # the side rails and rungs from section 5 get thin solid boxes that keep the `ladder`
+        # surface too, because ladder detection reads whichever surface the player's trace hits.
         prop_lib.add_col_box(
             "climb",
             center=(0.0, -91.0, 118.0),
             size=(48.0, 6.0, 276.0),
             surface="ladder",
+            clip=True,
         )
+        for side, rx in (("l", -20.0), ("r", 20.0)):
+            prop_lib.add_col_box(
+                f"stile_{side}",
+                center=(rx, ladder_yc, (ladder_z0 + ladder_z1) * 0.5),
+                size=(4.0, 6.0, ladder_z1 - ladder_z0),
+                surface="ladder",
+            )
+        rz, rung_idx = 16.0, 0
+        while rz <= 244.0:  # LOD0 rungs every 16u (section 5b)
+            prop_lib.add_col_box(
+                f"rung_{rung_idx}", center=(0.0, ladder_yc, rz + 1.5), size=(38.0, 3.6, 3.0), surface="ladder"
+            )
+            rz += 16.0
+            rung_idx += 1
 
         # 8f. 1 `col_roof_pyramid` convex hull (9 unique verts <= 16)
         roof_hull_pts = [

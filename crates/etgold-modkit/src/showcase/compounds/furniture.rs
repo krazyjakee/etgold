@@ -3,7 +3,9 @@
 //!
 //! Every generated model is a small original `.glb` built from boxes whose materials reference
 //! stock W:ET textures by VFS name (resolved from `pak0.pk3` by the client, never copied), with
-//! convex `col_*` hulls so each placed instance collides like any authored prop. Models face
+//! convex `col_*` hulls so each placed instance collides like any authored prop: solid hulls hug
+//! the visible boards, legs and wheels (bullets, marks and line of sight pass the gaps under
+//! tables, benches and carts) and a `col_clip_*` box keeps the old movement volume. Models face
 //! local `-Y` (their back sits at `+Y`, against a wall) and stand on `Z = 0`.
 //!
 //! Interiors are furnished from the building models' own `col_*` hulls: floors (`col_*floor*`)
@@ -169,7 +171,11 @@ impl Gen {
                 for (x, y) in [(-34.0, -20.0), (34.0, -20.0), (-34.0, 20.0), (34.0, 20.0)] {
                     m.bx(WOOD, [x - 1.5, y - 1.5, 0.0], [x + 1.5, y + 1.5, 27.0]);
                 }
-                m.col("wood", [-36.0, -22.0, 0.0], [36.0, 22.0, 30.0]);
+                m.clip("wood", [-36.0, -22.0, 0.0], [36.0, 22.0, 30.0]);
+                m.col("wood", [-36.0, -22.0, 27.0], [36.0, 22.0, 30.0]);
+                for (x, y) in [(-34.0, -20.0), (34.0, -20.0), (-34.0, 20.0), (34.0, 20.0)] {
+                    m.col("wood", [x - 1.5, y - 1.5, 0.0], [x + 1.5, y + 1.5, 27.0]);
+                }
             }
             Self::Bed => {
                 m.bx(WOOD, [-22.0, -42.0, 0.0], [22.0, 42.0, 14.0]);
@@ -217,15 +223,21 @@ impl Gen {
                 m.bx(WOOD, [-36.0, -8.0, 15.0], [36.0, 8.0, 18.0]);
                 m.bx(WOOD, [-32.0, -7.0, 0.0], [-29.0, 7.0, 15.0]);
                 m.bx(WOOD, [29.0, -7.0, 0.0], [32.0, 7.0, 15.0]);
-                m.col("wood", [-36.0, -8.0, 0.0], [36.0, 8.0, 18.0]);
+                m.clip("wood", [-36.0, -8.0, 0.0], [36.0, 8.0, 18.0]);
+                m.col("wood", [-36.0, -8.0, 15.0], [36.0, 8.0, 18.0]);
+                m.col("wood", [-32.0, -7.0, 0.0], [-29.0, 7.0, 15.0]);
+                m.col("wood", [29.0, -7.0, 0.0], [32.0, 7.0, 15.0]);
             }
             Self::Pew => {
                 m.bx(WOOD, [-72.0, -12.0, 16.0], [72.0, 10.0, 19.0]);
                 m.bx(WOOD, [-72.0, 10.0, 8.0], [72.0, 13.0, 38.0]);
                 m.bx(DESK, [-72.0, -12.0, 0.0], [-69.0, 13.0, 40.0]);
                 m.bx(DESK, [69.0, -12.0, 0.0], [72.0, 13.0, 40.0]);
-                m.col("wood", [-72.0, -12.0, 0.0], [72.0, 13.0, 19.0]);
-                m.col("wood", [-72.0, 10.0, 19.0], [72.0, 13.0, 38.0]);
+                m.clip("wood", [-72.0, -12.0, 0.0], [72.0, 13.0, 19.0]);
+                m.col("wood", [-72.0, -12.0, 16.0], [72.0, 10.0, 19.0]);
+                m.col("wood", [-72.0, 10.0, 8.0], [72.0, 13.0, 38.0]);
+                m.col("wood", [-72.0, -12.0, 0.0], [-69.0, 13.0, 40.0]);
+                m.col("wood", [69.0, -12.0, 0.0], [72.0, 13.0, 40.0]);
             }
             Self::Altar => {
                 m.bx(CHURCH, [-48.0, -20.0, 0.0], [48.0, 20.0, 40.0]);
@@ -241,7 +253,14 @@ impl Gen {
                 m.bx(PLANK, [-44.0, -15.0, 8.0], [44.0, 15.0, 10.0]);
                 m.bx(METAL, [36.0, -18.0, 36.0], [44.0, -10.0, 42.0]);
                 m.bx(CRATE, [-40.0, 0.0, 36.0], [-20.0, 14.0, 46.0]);
-                m.col("wood", [-48.0, -18.0, 0.0], [48.0, 18.0, 36.0]);
+                m.clip("wood", [-48.0, -18.0, 0.0], [48.0, 18.0, 36.0]);
+                m.col("wood", [-48.0, -18.0, 32.0], [48.0, 18.0, 36.0]);
+                for (x, y) in [(-45.0, -15.0), (45.0, -15.0), (-45.0, 15.0), (45.0, 15.0)] {
+                    m.col("wood", [x - 2.0, y - 2.0, 0.0], [x + 2.0, y + 2.0, 32.0]);
+                }
+                m.col("wood", [-44.0, -15.0, 8.0], [44.0, 15.0, 10.0]);
+                m.col("metal", [36.0, -18.0, 36.0], [44.0, -10.0, 42.0]);
+                m.col("wood", [-40.0, 0.0, 36.0], [-20.0, 14.0, 46.0]);
             }
             Self::Rack => {
                 for (x, y) in [(-46.5, -18.5), (46.5, -18.5), (-46.5, 18.5), (46.5, 18.5)] {
@@ -254,7 +273,17 @@ impl Gen {
                     m.bx(CRATE, [-44.0, -16.0, z], [-6.0, 16.0, z + 24.0]);
                     m.bx(CRATE, [4.0, -14.0, z], [42.0, 16.0, z + 20.0]);
                 }
-                m.col("metal", [-48.0, -20.0, 0.0], [48.0, 20.0, 97.0]);
+                m.clip("metal", [-48.0, -20.0, 0.0], [48.0, 20.0, 97.0]);
+                for (x, y) in [(-46.5, -18.5), (46.5, -18.5), (-46.5, 18.5), (46.5, 18.5)] {
+                    m.col("metal", [x - 1.5, y - 1.5, 0.0], [x + 1.5, y + 1.5, 97.0]);
+                }
+                for z in [2.0f32, 32.0, 64.0, 94.0] {
+                    m.col("wood", [-48.0, -20.0, z], [48.0, 20.0, z + 3.0]);
+                }
+                for z in [5.0f32, 35.0, 67.0] {
+                    m.col("wood", [-44.0, -16.0, z], [-6.0, 16.0, z + 24.0]);
+                    m.col("wood", [4.0, -14.0, z], [42.0, 16.0, z + 20.0]);
+                }
             }
             Self::Cart => {
                 // Farm cart, long axis +X, origin centred on the footprint (-88..88).
@@ -281,7 +310,14 @@ impl Gen {
                     m.bx(WOOD, [48.0 + o, y - 2.0, 30.0], [120.0 + o, y + 2.0, 34.0]);
                 }
                 m.bx(WOOD, [116.0 + o, -22.0, 0.0], [120.0 + o, 22.0, 30.0]);
-                m.col("wood", [-56.0 + o, -38.0, 0.0], [48.0 + o, 38.0, 60.0]);
+                m.clip("wood", [-56.0 + o, -38.0, 0.0], [48.0 + o, 38.0, 60.0]);
+                // Bed, sides and hay load; wheels; axle. The open space under the bed and
+                // between the spokes stays shootable.
+                m.col("wood", [-56.0 + o, -30.0, 30.0], [48.0 + o, 30.0, 60.0]);
+                for y in [-34.0f32, 34.0] {
+                    m.col("wood", [o - 24.0, y - 3.0, 1.0], [o + 24.0, y + 3.0, 49.0]);
+                }
+                m.col("wood", [-4.0 + o, -38.0, 22.0], [4.0 + o, 38.0, 28.0]);
             }
             Self::Well => {
                 m.bx(STONE, [-44.0, -44.0, 0.0], [44.0, -32.0, 40.0]);
@@ -349,8 +385,14 @@ impl Gen {
                     let y = Vec3::new(-sy, cy, 0.0);
                     let z = x.cross(y);
                     m.obox(mat, Vec3::from_array(c), [x, y, z], Vec3::from_array(h));
+                    m.ocol(
+                        "rubble",
+                        Vec3::from_array(c),
+                        [x, y, z],
+                        Vec3::from_array(h),
+                    );
                 }
-                m.col("rubble", [-50.0, -34.0, 0.0], [50.0, 34.0, 30.0]);
+                m.clip("rubble", [-50.0, -34.0, 0.0], [50.0, 34.0, 30.0]);
             }
             Self::Stall => {
                 m.bx(PLANK, [-56.0, -28.0, 0.0], [56.0, -12.0, 40.0]);
@@ -383,11 +425,20 @@ impl Gen {
     }
 }
 
+/// One convex collision box of a [`Model`]: surface keyword, oriented box, movement-only flag.
+struct ColBox {
+    keyword: &'static str,
+    center: Vec3,
+    axes: [Vec3; 3],
+    half: Vec3,
+    clip: bool,
+}
+
 /// Box-built model under construction: geometry per stock material plus collision boxes.
 #[derive(Default)]
 struct Model {
     parts: BTreeMap<&'static str, GeoAccum>,
-    cols: Vec<(&'static str, Vec3, Vec3)>,
+    cols: Vec<ColBox>,
 }
 
 impl Model {
@@ -406,9 +457,36 @@ impl Model {
         self.geo(mat).push_oriented_box(center, axes, half);
     }
 
+    /// Solid (`CONTENTS_SOLID`) box on visible geometry: stops movement, shots and sight.
     fn col(&mut self, keyword: &'static str, lo: [f32; 3], hi: [f32; 3]) {
-        self.cols
-            .push((keyword, Vec3::from_array(lo), Vec3::from_array(hi)));
+        self.push_col(keyword, lo, hi, false);
+    }
+
+    /// Movement-only (`col_clip_*`) box over a see-through part (legs, wheels, rubble gaps).
+    fn clip(&mut self, keyword: &'static str, lo: [f32; 3], hi: [f32; 3]) {
+        self.push_col(keyword, lo, hi, true);
+    }
+
+    fn push_col(&mut self, keyword: &'static str, lo: [f32; 3], hi: [f32; 3], clip: bool) {
+        let (lo, hi) = (Vec3::from_array(lo), Vec3::from_array(hi));
+        self.cols.push(ColBox {
+            keyword,
+            center: (lo + hi) * 0.5,
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            half: (hi - lo) * 0.5,
+            clip,
+        });
+    }
+
+    /// Solid oriented box (tilted rubble blocks).
+    fn ocol(&mut self, keyword: &'static str, center: Vec3, axes: [Vec3; 3], half: Vec3) {
+        self.cols.push(ColBox {
+            keyword,
+            center,
+            axes,
+            half,
+            clip: false,
+        });
     }
 
     fn finish(self, stem: &str) -> Result<Vec<u8>, String> {
@@ -419,16 +497,13 @@ impl Model {
             let mesh = b.add_mesh(&format!("{stem}_{i}"), geo, m)?;
             nodes.push(b.add_node(&format!("{stem}_{i}"), Some(mesh), Vec3::ZERO, Vec::new()));
         }
-        for (i, (kw, lo, hi)) in self.cols.iter().enumerate() {
-            let (v, t) = oriented_box_mesh(
-                (*lo + *hi) * 0.5,
-                [Vec3::X, Vec3::Y, Vec3::Z],
-                (*hi - *lo) * 0.5,
-            );
-            let name = if kw.is_empty() {
-                format!("col_{stem}_{i}")
+        for (i, c) in self.cols.iter().enumerate() {
+            let (v, t) = oriented_box_mesh(c.center, c.axes, c.half);
+            let prefix = if c.clip { "col_clip_" } else { "col_" };
+            let name = if c.keyword.is_empty() {
+                format!("{prefix}{stem}_{i}")
             } else {
-                format!("col_{kw}_{stem}_{i}")
+                format!("{prefix}{}_{stem}_{i}", c.keyword)
             };
             let mesh = b.add_collision_mesh(&name, &v, &t)?;
             nodes.push(b.add_node(&name, Some(mesh), Vec3::ZERO, Vec::new()));
@@ -1110,5 +1185,47 @@ fn world_instance(plot: &Plot, placed: &Placed) -> EgwInstance {
             }
             inst
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use etgold_physics::{CONTENTS_PLAYERCLIP, CONTENTS_SOLID};
+
+    use super::*;
+
+    fn inside(h: &crate::prop_collision::CollisionHull, p: Vec3) -> bool {
+        h.faces.iter().all(|f| f.normal.dot(p) <= f.dist)
+    }
+
+    #[test]
+    fn see_through_furniture_keeps_movement_clip_and_shootable_gaps() {
+        for g in Gen::ALL {
+            let hulls = collision_hulls_from_glb(&g.build().expect("glb")).expect("hulls");
+            assert!(
+                hulls.iter().any(|h| h.contents == CONTENTS_SOLID),
+                "{}: every model keeps solid pieces",
+                g.stem()
+            );
+        }
+        // Under a table top: blocked for walking, open for bullets and sight.
+        let table = collision_hulls_from_glb(&Gen::Table.build().expect("glb")).expect("hulls");
+        let under = Vec3::new(0.0, 0.0, 12.0);
+        assert!(
+            table
+                .iter()
+                .any(|h| h.contents == CONTENTS_PLAYERCLIP && inside(h, under))
+        );
+        assert!(
+            !table
+                .iter()
+                .any(|h| h.contents == CONTENTS_SOLID && inside(h, under))
+        );
+        let top = Vec3::new(0.0, 0.0, 28.5);
+        assert!(
+            table
+                .iter()
+                .any(|h| h.contents == CONTENTS_SOLID && inside(h, top))
+        );
     }
 }

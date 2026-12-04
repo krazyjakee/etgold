@@ -1232,19 +1232,44 @@ def build_geometry(preview_manifest: dict[str, dict], *, lod1: bool = False) -> 
             size=(BODY_LEN + 4.0, BODY_WIDTH, 12.0),
             surface="metal",
         )
-        # Front & rear wheelset/bogie blocks touching Z = 0 (non-overlapping below underframe)
-        prop_lib.add_col_box(
-            "axle_front",
-            center=(AXLE_X, 0.0, 12.0),
-            size=(32.0, 76.0, 24.0),
-            surface="metal",
-        )
-        prop_lib.add_col_box(
-            "axle_rear",
-            center=(-AXLE_X, 0.0, 12.0),
-            size=(32.0, 76.0, 24.0),
-            surface="metal",
-        )
+        # Front & rear wheelset blocks touching Z = 0 (non-overlapping below underframe) are
+        # movement-only clip: shots and line of sight pass under the car between the wheels.
+        # The wheels, axle shafts and journal boxes themselves stay solid.
+        for label, ax in (("axle_front", AXLE_X), ("axle_rear", -AXLE_X)):
+            prop_lib.add_col_box(
+                label,
+                center=(ax, 0.0, 12.0),
+                size=(32.0, 76.0, 24.0),
+                surface="metal",
+                clip=True,
+            )
+            prop_lib.add_col_box(
+                f"{label}_shaft",
+                center=(ax, 0.0, WHEEL_CENTER_Z),
+                size=(5.4, 74.0, 5.4),
+                surface="metal",
+            )
+            for side, sy in (("l", 1.0), ("r", -1.0)):
+                # Flanged wheel: flange (r 15, inner face) + tread (r 14) as one 12-sided hull
+                wheel_pts = []
+                for r, y in (
+                    (WHEEL_FLANGE_R, sy * (WHEEL_GAUGE_Y - 2.8)),
+                    (WHEEL_FLANGE_R, sy * (WHEEL_GAUGE_Y - 1.6)),
+                    (WHEEL_TREAD_R, sy * (WHEEL_GAUGE_Y + 2.2)),
+                ):
+                    for k in range(12):
+                        a = k * math.tau / 12.0
+                        wheel_pts.append(
+                            (ax + r * math.cos(a), y, WHEEL_CENTER_Z + r * math.sin(a))
+                        )
+                prop_lib.add_col_hull(f"{label}_wheel_{side}", wheel_pts, surface="metal")
+                # Journal box + front cover outside the wheel
+                prop_lib.add_col_box(
+                    f"{label}_journal_{side}",
+                    center=(ax, sy * 36.0, WHEEL_CENTER_Z),
+                    size=(9.0, 9.0, 9.6),
+                    surface="metal",
+                )
         # Main enclosed wooden boxcar body (Z = 36..132, includes sliding door projection)
         prop_lib.add_col_box(
             "body",

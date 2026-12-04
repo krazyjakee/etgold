@@ -247,18 +247,23 @@ def ngon(cx: float, cy: float, r: float, n: int, phase: float = 0.0) -> list[tup
 _col_counter = [0]
 
 
-def col_box(label: str, x0, x1, y0, y1, z0, z1, surface: str = "") -> None:
+def col_box(label: str, x0, x1, y0, y1, z0, z1, surface: str = "", *, clip: bool = False, numbered: bool = True) -> None:
+    """`clip=True` emits a movement-only `col_clip_*` box; `numbered=False` keeps `label` as-is
+    (sub-pieces of an already numbered hull, so the running counter / later names stay stable)."""
     xa, xb = sorted((x0, x1))
     ya, yb = sorted((y0, y1))
     za, zb = sorted((z0, z1))
     if xb - xa < 0.5 or yb - ya < 0.5 or zb - za < 0.5:
         return
-    _col_counter[0] += 1
+    if numbered:
+        _col_counter[0] += 1
+        label = f"{label}_{_col_counter[0]:03d}"
     prop_lib.add_col_box(
-        f"{label}_{_col_counter[0]:03d}",
+        label,
         ((xa + xb) * 0.5, (ya + yb) * 0.5, (za + zb) * 0.5),
         (xb - xa, yb - ya, zb - za),
         surface=surface,
+        clip=clip,
     )
 
 
@@ -612,13 +617,19 @@ def build_floors_and_stairs(p: Parts, *, collision: bool) -> None:
         p["darkwood"].box(x0, x1, y0, y1, rail_z1 - 6, rail_z1, upt=64.0)
         # balusters
         if x1 - x0 < y1 - y0:
-            for y in range(int(y0) + 8, int(y1), 20):
-                p["darkwood"].box(x0 + 2, x1 - 2, y - 2, y + 2, rail_z0, rail_z1 - 6, upt=64.0)
+            balusters = [(x0 + 2, x1 - 2, y - 2, y + 2) for y in range(int(y0) + 8, int(y1), 20)]
         else:
-            for x in range(int(x0) + 8, int(x1), 20):
-                p["darkwood"].box(x - 2, x + 2, y0 + 2, y1 - 2, rail_z0, rail_z1 - 6, upt=64.0)
+            balusters = [(x - 2, x + 2, y0 + 2, y1 - 2) for x in range(int(x0) + 8, int(x1), 20)]
+        for bx0, bx1, by0, by1 in balusters:
+            p["darkwood"].box(bx0, bx1, by0, by1, rail_z0, rail_z1 - 6, upt=64.0)
         if collision:
-            col_box("rail", x0, x1, y0, y1, rail_z0, rail_z1, surface="wood")
+            # Open balustrade: the full volume only blocks movement (col_clip_*); the handrail
+            # and balusters get thin solid boxes so bullets / sight pass between them.
+            col_box("rail", x0, x1, y0, y1, rail_z0, rail_z1, surface="wood", clip=True)
+            base = f"rail_{_col_counter[0]:03d}"
+            col_box(f"{base}_top", x0, x1, y0, y1, rail_z1 - 6, rail_z1, surface="wood", numbered=False)
+            for i, (bx0, bx1, by0, by1) in enumerate(balusters):
+                col_box(f"{base}_bal{i}", bx0, bx1, by0, by1, rail_z0, rail_z1 - 6, surface="wood", numbered=False)
 
 
 def build_partition(p: Parts, *, collision: bool) -> None:
