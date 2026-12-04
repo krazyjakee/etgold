@@ -1002,8 +1002,7 @@ fn two_segment_prefix<'a>(
 ) -> Option<&'a str> {
     let trimmed = path.trim_start_matches(['/', '\\']).as_bytes();
     let mut slashes = 0u8;
-    let mut len = 0usize;
-    for &b in trimmed {
+    for (len, &b) in trimmed.iter().enumerate() {
         if len >= buf.len() || !b.is_ascii() {
             return None;
         }
@@ -1013,11 +1012,10 @@ fn two_segment_prefix<'a>(
             b.to_ascii_lowercase()
         };
         buf[len] = norm;
-        len += 1;
         if norm == b'/' {
             slashes += 1;
             if slashes == 2 {
-                return std::str::from_utf8(&buf[..len]).ok();
+                return std::str::from_utf8(&buf[..=len]).ok();
             }
         }
     }
