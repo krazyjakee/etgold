@@ -4,11 +4,16 @@
 //! No client-side probing and no login requirement: every signal is observed passively from
 //! packets the server already receives.
 
-use std::collections::{HashMap, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use etgold_cvar::InfoString;
 use etgold_vfs::sha256_hex;
@@ -31,6 +36,14 @@ pub const CLOCK_SKEW_MIN_WINDOW_US: i64 = 30_000_000;
 pub const CLOCK_SKEW_MAX_WINDOW_US: i64 = 120_000_000;
 /// Lower-hull aggregation bin duration (5 s in microseconds) filtering one-sided UDP jitter (#82).
 pub const CLOCK_SKEW_BIN_US: i64 = 5_000_000;
+const FINGERPRINT_EVAL_STAGGER_STEP_MS: u64 = 250;
+/// Per-slot connect stagger applied to periodic fingerprint evaluations so mass connects at map
+/// start do not synchronize into a 30-second thundering-herd spike (#133).
+pub const FINGERPRINT_EVAL_STAGGER_STEP: Duration =
+    Duration::from_millis(FINGERPRINT_EVAL_STAGGER_STEP_MS);
+/// Maximum number of client fingerprint evaluations run per server tick during periodic
+/// maintenance (#133).
+pub const MAX_FINGERPRINT_EVALS_PER_TICK: usize = 2;
 /// Standard disclosure text surfaced in server info / operator docs (§10.5.2).
 pub const PRIVACY_DISCLOSURE_NOTICE: &str = "This server records passive connection and input \
     fingerprints (network prefix, handshake metadata, clock drift, and input step signature) for \
@@ -48,6 +61,15 @@ const STORE_VERSION: u32 = 1;
 const MAX_PERSISTED_RECORDS: usize = 1_000_000;
 const MAX_PERSISTED_NAMES: usize = 64;
 const MAX_PERSISTED_STR_LEN: usize = 1024;
+
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Compute the initial fingerprint evaluation stagger offset for `slot_idx`
+/// (`slot_idx * 250 ms`, #133).
+#[must_use]
+pub const fn staggered_fingerprint_eval_delay(slot_idx: usize) -> Duration {
+    Duration::from_millis((slot_idx as u64).saturating_mul(FINGERPRINT_EVAL_STAGGER_STEP_MS))
+}
 
 /// Network prefix extracted from a client's IP (`/24` for IPv4, `/48` for IPv6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -406,24 +428,8 @@ impl InputSignatureEstimator {
             return None;
         }
         // Find the largest candidate step `g` in `2..=256` that cleanly divides >= 85% of observed
-        // deltas (robust to occasional outliers while refusing to hallucinate a step on smoothed
-        // or accelerated continuous mouse input).
-        let total = self.nonzero_angle_deltas.len() as f32;
-        let mut best_step = 1u16;
-        let mut best_fit = 0.0f32;
-        for candidate in (2u16..=256).rev() {
-            let matching = self
-                .nonzero_angle_deltas
-                .iter()
-                .filter(|&&d| d.is_multiple_of(candidate))
-                .count() as f32;
-            let fit = matching / total;
-            if fit >= 0.85 {
-                best_step = candidate;
-                best_fit = fit;
-                break;
-            }
-        }
+        // deltas using histogram multiple accumulation instead of an O(255 * N) modulo scan (#133).
+        let (best_step, best_fit) = find_angle_step_divisor(&self.nonzero_angle_deltas);
 
         // If no step >= 2 fits >= 85% of deltas (e.g. heavy mouse acceleration or smoothing),
         // divisor confidence drops to ~0 so it never causes false matches.
@@ -433,13 +439,7 @@ impl InputSignatureEstimator {
             0.0
         };
 
-        let median_interval_ms = if self.cmd_intervals_ms.is_empty() {
-            8
-        } else {
-            let mut iv = self.cmd_intervals_ms.clone();
-            iv.sort_unstable();
-            iv[iv.len() / 2]
-        };
+        let median_interval_ms = median_cmd_interval(&self.cmd_intervals_ms);
 
         Some(InputSignatureSignal {
             angle_step_divisor: best_step,
@@ -447,6 +447,67 @@ impl InputSignatureEstimator {
             median_cmd_interval_ms: median_interval_ms,
         })
     }
+}
+
+fn find_angle_step_divisor(deltas: &[u16]) -> (u16, f32) {
+    let max_delta = deltas.iter().copied().max().unwrap_or(0);
+    if max_delta < 2 {
+        return (1, 0.0);
+    }
+    let total = deltas.len() as f32;
+    if max_delta < 256 {
+        let mut hist = [0u16; 256];
+        for &d in deltas {
+            hist[usize::from(d)] += 1;
+        }
+        scan_divisor_histogram(&hist, usize::from(max_delta), total)
+    } else {
+        let limit = usize::from(max_delta);
+        let mut hist = vec![0u16; limit + 1];
+        for &d in deltas {
+            hist[usize::from(d)] += 1;
+        }
+        scan_divisor_histogram(&hist, limit, total)
+    }
+}
+
+fn scan_divisor_histogram(hist: &[u16], max_delta: usize, total: f32) -> (u16, f32) {
+    // Only candidates `<= max_delta` can divide any positive delta present in `hist`.
+    let upper = max_delta.min(256);
+    for candidate in (2..=upper).rev() {
+        let mut matching = 0u32;
+        let mut multiple = candidate;
+        while multiple <= max_delta {
+            matching += u32::from(hist[multiple]);
+            multiple += candidate;
+        }
+        let fit = matching as f32 / total;
+        if fit >= 0.85 {
+            return (candidate as u16, fit);
+        }
+    }
+    (1, 0.0)
+}
+
+fn median_cmd_interval(intervals: &[u16]) -> u16 {
+    if intervals.is_empty() {
+        return 8;
+    }
+    // `record_usercmd` bounds recorded intervals to `1..=250`, so a stack `[u16; 256]` counting
+    // histogram computes the exact `sorted[len / 2]` median with zero allocations (#133).
+    let mut hist = [0u16; 256];
+    for &iv in intervals {
+        hist[usize::from(iv.min(255))] += 1;
+    }
+    let target = intervals.len() / 2;
+    let mut seen = 0usize;
+    for (val, &count) in hist.iter().enumerate() {
+        seen += usize::from(count);
+        if seen > target {
+            return val as u16;
+        }
+    }
+    8
 }
 
 /// Measured input-signature hard signal.
@@ -683,30 +744,38 @@ pub struct SharedBanEntry {
     pub expires_epoch_secs: u64,
 }
 
-impl SharedBanEntry {
-    /// Export `fp` into a privacy-preserving [`SharedBanEntry`] keyed with `shared_secret` using
-    /// standard RFC 2104 HMAC-SHA256 and dual-shifted overlapping buckets (#82).
+/// Precomputed RFC 2104 HMAC-SHA256 bucket digests for a single candidate [`PlayerFingerprint`]
+/// under a community `shared_secret` (#133).
+///
+/// Computing this once before scanning a slice of [`SharedBanEntry`] avoids recomputing 4–6
+/// HMAC-SHA256 digests per entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrecomputedCandidateHmac {
+    pub subnet_hash: String,
+    pub handshake_hash: String,
+    pub clock_skew_hashes: Option<[String; 2]>,
+    pub input_step_hashes: Option<[String; 2]>,
+}
+
+impl PrecomputedCandidateHmac {
+    /// Compute all keyed bucket hashes for `candidate` under `shared_secret` once (#133).
     #[must_use]
-    pub fn from_fingerprint(
-        fp: &PlayerFingerprint,
-        shared_secret: &[u8],
-        reason: impl Into<String>,
-        expires_epoch_secs: u64,
-    ) -> Self {
+    pub fn new(candidate: &PlayerFingerprint, shared_secret: &[u8]) -> Self {
         let subnet_hash = keyed_bucket_hash(
             shared_secret,
             "subnet",
-            &fp.network.subnet.to_bucket_string(),
+            &candidate.network.subnet.to_bucket_string(),
         );
-        let handshake_hash = keyed_bucket_hash(shared_secret, "handshake", &fp.handshake.ja3_hash);
-        let clock_skew_hashes = fp.clock_skew.filter(|c| c.confidence >= 0.4).map(|c| {
-            let [b0, b1] = c.quantised_buckets();
-            [
-                keyed_bucket_hash(shared_secret, "clock_ppm_a", &b0.to_string()),
-                keyed_bucket_hash(shared_secret, "clock_ppm_b", &b1.to_string()),
-            ]
-        });
-        let input_step_hashes = fp
+        let handshake_hash =
+            keyed_bucket_hash(shared_secret, "handshake", &candidate.handshake.ja3_hash);
+        let clock_skew_hashes = candidate.clock_skew.filter(|c| c.confidence >= 0.4).map(|c| {
+                let [b0, b1] = c.quantised_buckets();
+                [
+                    keyed_bucket_hash(shared_secret, "clock_ppm_a", &b0.to_string()),
+                    keyed_bucket_hash(shared_secret, "clock_ppm_b", &b1.to_string()),
+                ]
+            });
+        let input_step_hashes = candidate
             .input_signature
             .filter(|i| i.angle_step_divisor >= 2 && i.divisor_confidence >= 0.5)
             .map(|i| {
@@ -730,21 +799,36 @@ impl SharedBanEntry {
             handshake_hash,
             clock_skew_hashes,
             input_step_hashes,
+        }
+    }
+}
+
+impl SharedBanEntry {
+    /// Export `fp` into a privacy-preserving [`SharedBanEntry`] keyed with `shared_secret` using
+    /// standard RFC 2104 HMAC-SHA256 and dual-shifted overlapping buckets (#82).
+    #[must_use]
+    pub fn from_fingerprint(
+        fp: &PlayerFingerprint,
+        shared_secret: &[u8],
+        reason: impl Into<String>,
+        expires_epoch_secs: u64,
+    ) -> Self {
+        let hashes = PrecomputedCandidateHmac::new(fp, shared_secret);
+        Self {
+            subnet_hash: hashes.subnet_hash,
+            handshake_hash: hashes.handshake_hash,
+            clock_skew_hashes: hashes.clock_skew_hashes,
+            input_step_hashes: hashes.input_step_hashes,
             evidence_clip_id: fp.evidence_clip_id,
             reason: reason.into(),
             expires_epoch_secs,
         }
     }
 
-    /// Match a local `candidate` fingerprint against this imported shared ban entry using
-    /// `shared_secret`, enforcing the same hard-signal requirement for [`MatchConfidence::High`].
+    /// Match a precomputed candidate digest against this imported shared ban entry without
+    /// recomputing HMAC-SHA256 digests (#133).
     #[must_use]
-    pub fn match_candidate(
-        &self,
-        candidate: &PlayerFingerprint,
-        shared_secret: &[u8],
-    ) -> MatchConfidence {
-        let cand = Self::from_fingerprint(candidate, shared_secret, "", 0);
+    pub fn match_precomputed(&self, cand: &PrecomputedCandidateHmac) -> MatchConfidence {
         let mut hard_matches = 0u32;
         if let (Some(a), Some(b)) = (&cand.clock_skew_hashes, &self.clock_skew_hashes)
             && (a[0] == b[0] || a[1] == b[1])
@@ -767,7 +851,54 @@ impl SharedBanEntry {
             MatchConfidence::None
         }
     }
+
+    /// Match a local `candidate` fingerprint against this imported shared ban entry using
+    /// `shared_secret`, enforcing the same hard-signal requirement for [`MatchConfidence::High`].
+    #[must_use]
+    pub fn match_candidate(
+        &self,
+        candidate: &PlayerFingerprint,
+        shared_secret: &[u8],
+    ) -> MatchConfidence {
+        let cand = PrecomputedCandidateHmac::new(candidate, shared_secret);
+        self.match_precomputed(&cand)
+    }
 }
+
+/// Scan `entries` against `candidate` using a single [`PrecomputedCandidateHmac`] pass, skipping
+/// expired entries (`expires_epoch_secs <= now_epoch_secs`) and returning the highest-confidence
+/// match (short-circuiting on the first [`MatchConfidence::High`], #133).
+#[must_use]
+pub fn find_best_shared_ban_match<'a>(
+    entries: &'a [SharedBanEntry],
+    candidate: &PlayerFingerprint,
+    shared_secret: &[u8],
+    now_epoch_secs: u64,
+) -> Option<(&'a SharedBanEntry, MatchConfidence)> {
+    if entries.is_empty() {
+        return None;
+    }
+    let precomputed = PrecomputedCandidateHmac::new(candidate, shared_secret);
+    let mut best: Option<(&'a SharedBanEntry, MatchConfidence)> = None;
+    for entry in entries {
+        if entry.expires_epoch_secs <= now_epoch_secs {
+            continue;
+        }
+        let confidence = entry.match_precomputed(&precomputed);
+        if confidence == MatchConfidence::None {
+            continue;
+        }
+        if best.is_none_or(|(_, prev)| confidence > prev) {
+            best = Some((entry, confidence));
+            if confidence == MatchConfidence::High {
+                break;
+            }
+        }
+    }
+    best
+}
+
+type LruHeapKey = Reverse<(u64, u64, String)>;
 
 #[derive(Debug, Clone)]
 struct StoredFingerprint {
@@ -784,6 +915,16 @@ pub struct FingerprintStore {
     max_records: usize,
     access_counter: u64,
     records: HashMap<String, StoredFingerprint>,
+    /// Secondary index of record IDs whose `ban_expires_epoch_secs.is_some()` so
+    /// [`Self::find_best_match`] and [`Self::active_bans`] scan `O(B)` banned records instead of
+    /// `O(N)` total records (#133).
+    banned_ids: HashSet<String>,
+    /// Lazy min-heap of `(last_seen_epoch_secs, last_touch, record_id)` for unbanned records
+    /// (#133).
+    unbanned_lru: BinaryHeap<LruHeapKey>,
+    /// Lazy min-heap of `(last_seen_epoch_secs, last_touch, record_id)` for banned records, used
+    /// only as a fallback when every slot holds a ban (#133).
+    banned_lru: BinaryHeap<LruHeapKey>,
 }
 
 impl Default for FingerprintStore {
@@ -809,6 +950,9 @@ impl FingerprintStore {
             max_records: max_records.max(1),
             access_counter: 0,
             records: HashMap::new(),
+            banned_ids: HashSet::new(),
+            unbanned_lru: BinaryHeap::new(),
+            banned_lru: BinaryHeap::new(),
         }
     }
 
@@ -825,6 +969,70 @@ impl FingerprintStore {
         self.max_records
     }
 
+    fn push_lru_entry(&mut self, key: String, last_seen: u64, touch: u64, is_banned: bool) {
+        let heap_key = Reverse((last_seen, touch, key));
+        if is_banned {
+            self.banned_lru.push(heap_key);
+        } else {
+            self.unbanned_lru.push(heap_key);
+        }
+    }
+
+    fn pop_live_lru_victim(&mut self, want_banned: bool) -> Option<String> {
+        let heap = if want_banned {
+            &mut self.banned_lru
+        } else {
+            &mut self.unbanned_lru
+        };
+        while let Some(Reverse((last_seen, touch, key))) = heap.pop() {
+            let Some(entry) = self.records.get(&key) else {
+                continue;
+            };
+            if entry.last_touch != touch
+                || entry.fp.last_seen_epoch_secs != last_seen
+                || entry.fp.ban_expires_epoch_secs.is_some() != want_banned
+            {
+                continue;
+            }
+            return Some(key);
+        }
+        None
+    }
+
+    fn rebuild_lru_heaps(&mut self) {
+        let mut unbanned =
+            Vec::with_capacity(self.records.len().saturating_sub(self.banned_ids.len()));
+        let mut banned = Vec::with_capacity(self.banned_ids.len());
+        for (id, entry) in &self.records {
+            let heap_key = Reverse((entry.fp.last_seen_epoch_secs, entry.last_touch, id.clone()));
+            if entry.fp.ban_expires_epoch_secs.is_some() {
+                banned.push(heap_key);
+            } else {
+                unbanned.push(heap_key);
+            }
+        }
+        self.unbanned_lru = BinaryHeap::from(unbanned);
+        self.banned_lru = BinaryHeap::from(banned);
+    }
+
+    fn rebuild_indexes(&mut self) {
+        self.banned_ids.clear();
+        for (id, entry) in &self.records {
+            if entry.fp.ban_expires_epoch_secs.is_some() {
+                self.banned_ids.insert(id.clone());
+            }
+        }
+        self.rebuild_lru_heaps();
+    }
+
+    fn maybe_compact_lru_heaps(&mut self) {
+        let total_heap_entries = self.unbanned_lru.len() + self.banned_lru.len();
+        let limit = self.records.len().max(16).saturating_mul(4);
+        if total_heap_entries > limit {
+            self.rebuild_lru_heaps();
+        }
+    }
+
     /// Insert or update a player fingerprint record under a server-local record ID.
     ///
     /// When at `max_records`, evicts the oldest-seen / least-recently-used **non-banned** record
@@ -834,10 +1042,19 @@ impl FingerprintStore {
         let key = record_id.into();
         self.access_counter = self.access_counter.wrapping_add(1);
         let touch = self.access_counter;
+        let last_seen = fp.last_seen_epoch_secs;
+        let is_banned = fp.ban_expires_epoch_secs.is_some();
 
         if let Some(existing) = self.records.get_mut(&key) {
             existing.fp = fp;
             existing.last_touch = touch;
+            if is_banned {
+                self.banned_ids.insert(key.clone());
+            } else {
+                self.banned_ids.remove(&key);
+            }
+            self.push_lru_entry(key, last_seen, touch, is_banned);
+            self.maybe_compact_lru_heaps();
             return;
         }
 
@@ -847,6 +1064,10 @@ impl FingerprintStore {
             }
         }
 
+        if is_banned {
+            self.banned_ids.insert(key.clone());
+        }
+        self.push_lru_entry(key.clone(), last_seen, touch, is_banned);
         self.records.insert(
             key,
             StoredFingerprint {
@@ -854,26 +1075,28 @@ impl FingerprintStore {
                 last_touch: touch,
             },
         );
+        self.maybe_compact_lru_heaps();
     }
 
     fn evict_one_lru(&mut self) -> bool {
-        // Prefer evicting the oldest-seen / least-recently-used unbanned record.
-        let unbanned_victim = self
-            .records
-            .iter()
-            .filter(|(_, entry)| entry.fp.ban_expires_epoch_secs.is_none())
-            .min_by_key(|(_, entry)| (entry.fp.last_seen_epoch_secs, entry.last_touch))
-            .map(|(k, _)| k.clone());
-
-        let victim = unbanned_victim.or_else(|| {
-            self.records
-                .iter()
-                .min_by_key(|(_, entry)| (entry.fp.last_seen_epoch_secs, entry.last_touch))
-                .map(|(k, _)| k.clone())
-        });
+        // Prefer evicting the oldest-seen / least-recently-used unbanned record in O(log N) (#133).
+        let victim = self
+            .pop_live_lru_victim(false)
+            .or_else(|| self.pop_live_lru_victim(true))
+            .or_else(|| {
+                if self.records.is_empty() {
+                    return None;
+                }
+                // Fallback if a caller mutated `last_seen_epoch_secs` or `ban_expires_epoch_secs`
+                // directly through `get_mut`.
+                self.rebuild_indexes();
+                self.pop_live_lru_victim(false)
+                    .or_else(|| self.pop_live_lru_victim(true))
+            });
 
         if let Some(key) = victim {
             self.records.remove(&key);
+            self.banned_ids.remove(&key);
             true
         } else {
             false
@@ -887,12 +1110,26 @@ impl FingerprintStore {
     }
 
     /// Mutably look up a stored fingerprint and refresh its LRU recency.
+    ///
+    /// Callers modifying ban state should prefer [`Self::set_ban`] or [`Self::clear_ban`] so the
+    /// active-ban secondary index stays synchronized.
     pub fn get_mut(&mut self, record_id: &str) -> Option<&mut PlayerFingerprint> {
+        if !self.records.contains_key(record_id) {
+            return None;
+        }
         self.access_counter = self.access_counter.wrapping_add(1);
         let touch = self.access_counter;
-        let entry = self.records.get_mut(record_id)?;
-        entry.last_touch = touch;
-        Some(&mut entry.fp)
+        let (last_seen, is_banned) = {
+            let entry = self.records.get_mut(record_id)?;
+            entry.last_touch = touch;
+            (
+                entry.fp.last_seen_epoch_secs,
+                entry.fp.ban_expires_epoch_secs.is_some(),
+            )
+        };
+        self.push_lru_entry(record_id.to_owned(), last_seen, touch, is_banned);
+        self.maybe_compact_lru_heaps();
+        self.records.get_mut(record_id).map(|entry| &mut entry.fp)
     }
 
     /// Mark an existing record as banned (or clear its ban with `None`) and optionally link an
@@ -903,14 +1140,31 @@ impl FingerprintStore {
         expires_epoch_secs: Option<u64>,
         evidence_clip_id: Option<u64>,
     ) -> bool {
-        let Some(fp) = self.get_mut(record_id) else {
+        let Some(entry) = self.records.get_mut(record_id) else {
             return false;
         };
-        fp.ban_expires_epoch_secs = expires_epoch_secs;
+        self.access_counter = self.access_counter.wrapping_add(1);
+        let touch = self.access_counter;
+        entry.last_touch = touch;
+        entry.fp.ban_expires_epoch_secs = expires_epoch_secs;
         if evidence_clip_id.is_some() {
-            fp.evidence_clip_id = evidence_clip_id;
+            entry.fp.evidence_clip_id = evidence_clip_id;
         }
+        let last_seen = entry.fp.last_seen_epoch_secs;
+        let is_banned = expires_epoch_secs.is_some();
+        if is_banned {
+            self.banned_ids.insert(record_id.to_owned());
+        } else {
+            self.banned_ids.remove(record_id);
+        }
+        self.push_lru_entry(record_id.to_owned(), last_seen, touch, is_banned);
+        self.maybe_compact_lru_heaps();
         true
+    }
+
+    /// Clear any active ban on `record_id`. Returns `true` if `record_id` existed.
+    pub fn clear_ban(&mut self, record_id: &str) -> bool {
+        self.set_ban(record_id, None, None)
     }
 
     /// Compare `candidate` against all active (unexpired) banned records and return the highest
@@ -923,7 +1177,10 @@ impl FingerprintStore {
         now_epoch_secs: u64,
     ) -> Option<(&str, MatchBreakdown)> {
         let mut best: Option<(&str, MatchBreakdown)> = None;
-        for (id, entry) in &self.records {
+        for id in &self.banned_ids {
+            let Some(entry) = self.records.get(id) else {
+                continue;
+            };
             if !entry
                 .fp
                 .ban_expires_epoch_secs
@@ -957,21 +1214,28 @@ impl FingerprintStore {
             }
             now_epoch_secs.saturating_sub(entry.fp.last_seen_epoch_secs) < retention
         });
+        self.banned_ids.retain(|id| {
+            self.records
+                .get(id)
+                .is_some_and(|entry| entry.fp.ban_expires_epoch_secs.is_some())
+        });
+        self.maybe_compact_lru_heaps();
         before.saturating_sub(self.records.len())
     }
 
     /// Return all active banned records.
     #[must_use]
     pub fn active_bans(&self, now_epoch_secs: u64) -> Vec<(&str, &PlayerFingerprint)> {
-        self.records
+        self.banned_ids
             .iter()
-            .filter(|(_, entry)| {
+            .filter_map(|id| {
+                let entry = self.records.get(id)?;
                 entry
                     .fp
                     .ban_expires_epoch_secs
                     .is_some_and(|exp| exp > now_epoch_secs)
+                    .then_some((id.as_str(), &entry.fp))
             })
-            .map(|(k, entry)| (k.as_str(), &entry.fp))
             .collect()
     }
 
@@ -987,15 +1251,19 @@ impl FingerprintStore {
         self.records.is_empty()
     }
 
+    #[cfg(test)]
+    fn banned_index_len(&self) -> usize {
+        self.banned_ids.len()
+    }
+
+    #[cfg(test)]
+    fn lru_heap_len(&self) -> usize {
+        self.unbanned_lru.len() + self.banned_lru.len()
+    }
+
     /// Atomically persist all stored fingerprint records to `path` using a compact, checksummed
     /// binary format (`temp file -> sync_all -> rename`, zero external serializer deps, #82).
     pub fn save_to_path(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)?;
-        }
-
         // Write in deterministic order (oldest touch first) so reloads preserve LRU recency.
         let mut ordered: Vec<(&str, &StoredFingerprint)> =
             self.records.iter().map(|(k, v)| (k.as_str(), v)).collect();
@@ -1005,91 +1273,8 @@ impl FingerprintStore {
                 .then_with(|| a.0.cmp(b.0))
         });
 
-        let mut payload = Vec::with_capacity(64 + ordered.len() * 128);
-        payload.extend_from_slice(STORE_MAGIC);
-        payload.extend_from_slice(&STORE_VERSION.to_le_bytes());
-        payload.extend_from_slice(&(ordered.len() as u32).to_le_bytes());
-
-        for (id, entry) in ordered {
-            let fp = &entry.fp;
-            write_str(&mut payload, id);
-            match fp.network.ip {
-                IpAddr::V4(v4) => {
-                    payload.push(4);
-                    payload.extend_from_slice(&v4.octets());
-                }
-                IpAddr::V6(v6) => {
-                    payload.push(6);
-                    payload.extend_from_slice(&v6.octets());
-                }
-            }
-            match fp.network.asn {
-                Some(asn) => {
-                    payload.push(1);
-                    payload.extend_from_slice(&asn.to_le_bytes());
-                }
-                None => payload.push(0),
-            }
-            payload.push(u8::from(fp.network.vpn_or_hosting_asn));
-            write_str(&mut payload, &fp.handshake.ja3_hash);
-            write_opt_str(&mut payload, fp.handshake.etgold_key.as_deref());
-            match fp.clock_skew {
-                Some(cs) => {
-                    payload.push(1);
-                    payload.extend_from_slice(&cs.drift_ppm.to_le_bytes());
-                    payload.extend_from_slice(&cs.sample_count.to_le_bytes());
-                    payload.extend_from_slice(&cs.confidence.to_le_bytes());
-                }
-                None => payload.push(0),
-            }
-            match fp.input_signature {
-                Some(sig) => {
-                    payload.push(1);
-                    payload.extend_from_slice(&sig.angle_step_divisor.to_le_bytes());
-                    payload.extend_from_slice(&sig.divisor_confidence.to_le_bytes());
-                    payload.extend_from_slice(&sig.median_cmd_interval_ms.to_le_bytes());
-                }
-                None => payload.push(0),
-            }
-            write_opt_str(&mut payload, fp.identity.et_guid.as_deref());
-            let name_count = fp.identity.names.len().min(MAX_PERSISTED_NAMES);
-            payload.extend_from_slice(&(name_count as u16).to_le_bytes());
-            for name in fp.identity.names.iter().take(name_count) {
-                write_str(&mut payload, name);
-            }
-            write_opt_str(&mut payload, fp.identity.auth_account.as_deref());
-            payload.extend_from_slice(&fp.last_seen_epoch_secs.to_le_bytes());
-            match fp.ban_expires_epoch_secs {
-                Some(exp) => {
-                    payload.push(1);
-                    payload.extend_from_slice(&exp.to_le_bytes());
-                }
-                None => payload.push(0),
-            }
-            match fp.evidence_clip_id {
-                Some(clip_id) => {
-                    payload.push(1);
-                    payload.extend_from_slice(&clip_id.to_le_bytes());
-                }
-                None => payload.push(0),
-            }
-        }
-
-        let checksum = sha256_bytes(&payload);
-        payload.extend_from_slice(&checksum);
-
-        let tmp_path = temp_sibling_path(path);
-        let write_result = (|| -> io::Result<()> {
-            let mut file = fs::File::create(&tmp_path)?;
-            file.write_all(&payload)?;
-            file.sync_all()?;
-            fs::rename(&tmp_path, path)?;
-            Ok(())
-        })();
-        if write_result.is_err() {
-            let _ = fs::remove_file(&tmp_path);
-        }
-        write_result
+        let payload = serialize_records_payload(ordered.iter().copied(), ordered.len());
+        write_payload_atomic(path, &payload)
     }
 
     /// Load a persisted [`FingerprintStore`] from `path`, verifying the file magic, version,
@@ -1251,6 +1436,289 @@ impl FingerprintStore {
     }
 }
 
+/// Snapshot queued for background atomic persistence by [`FingerprintPersistWorker`] (#133).
+struct PersistSnapshot {
+    path: PathBuf,
+    records: Vec<(String, StoredFingerprint)>,
+}
+
+struct PersistQueueState {
+    pending: Option<PersistSnapshot>,
+    submitted_gen: u64,
+    completed_gen: u64,
+    writes_completed: u64,
+    shutdown: bool,
+}
+
+/// Bounded single-thread background persistence worker for [`FingerprintStore`] (#133).
+///
+/// Rapid dirty updates overwrite the single pending slot so snapshots coalesce automatically
+/// without unbounded queue growth. Sorting, serialization, SHA-256 checksumming, `sync_all`, and
+/// atomic temp-file rename all execute off the server tick thread. Dropping the worker flushes
+/// the latest pending snapshot and joins the thread cleanly.
+pub struct FingerprintPersistWorker {
+    shared: Arc<(Mutex<PersistQueueState>, Condvar)>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for FingerprintPersistWorker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FingerprintPersistWorker")
+            .field("active", &self.handle.is_some())
+            .finish()
+    }
+}
+
+impl FingerprintPersistWorker {
+    /// Spawn the background persistence thread. If thread spawning fails, [`Self::enqueue`] falls
+    /// back to synchronous [`FingerprintStore::save_to_path`] so updates are never lost.
+    #[must_use]
+    pub fn spawn() -> Self {
+        let shared = Arc::new((
+            Mutex::new(PersistQueueState {
+                pending: None,
+                submitted_gen: 0,
+                completed_gen: 0,
+                writes_completed: 0,
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_shared = Arc::clone(&shared);
+        let handle = match thread::Builder::new()
+            .name("etgold-fp-persist".to_owned())
+            .spawn(move || persist_worker_loop(worker_shared))
+        {
+            Ok(handle) => Some(handle),
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    "failed to spawn fingerprint persistence thread; falling back to sync saves"
+                );
+                None
+            }
+        };
+        Self { shared, handle }
+    }
+
+    /// Snapshot `store` and queue it for background atomic persistence at `path`, coalescing with
+    /// any not-yet-started snapshot so rapid dirty updates never pile up (#133).
+    pub fn enqueue(&self, path: PathBuf, store: &FingerprintStore) {
+        if self.handle.is_none() {
+            if let Err(err) = store.save_to_path(&path) {
+                tracing::warn!(
+                    path = %path.display(),
+                    %err,
+                    "synchronous fallback fingerprint store persistence failed"
+                );
+            }
+            return;
+        }
+
+        let records: Vec<(String, StoredFingerprint)> = store
+            .records
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let (lock, cvar) = &*self.shared;
+        let mut state = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.pending = Some(PersistSnapshot { path, records });
+        state.submitted_gen = state.submitted_gen.saturating_add(1);
+        cvar.notify_all();
+    }
+
+    /// Block until all previously enqueued snapshots have finished persisting to disk.
+    pub fn flush(&self) {
+        if self.handle.is_none() {
+            return;
+        }
+        let (lock, cvar) = &*self.shared;
+        let mut state = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let target_gen = state.submitted_gen;
+        while state.completed_gen < target_gen && !state.shutdown {
+            state = cvar
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    #[cfg(test)]
+    fn completed_writes(&self) -> u64 {
+        let (lock, _) = &*self.shared;
+        lock.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .writes_completed
+    }
+}
+
+impl Drop for FingerprintPersistWorker {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.shared;
+        {
+            let mut state = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.shutdown = true;
+            cvar.notify_all();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn persist_worker_loop(shared: Arc<(Mutex<PersistQueueState>, Condvar)>) {
+    let (lock, cvar) = &*shared;
+    loop {
+        let (snapshot, batch_gen) = {
+            let mut state = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            loop {
+                if let Some(snapshot) = state.pending.take() {
+                    let snapshot_gen = state.submitted_gen;
+                    break (snapshot, snapshot_gen);
+                }
+                if state.shutdown {
+                    return;
+                }
+                state = cvar
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        };
+
+        let PersistSnapshot { path, mut records } = snapshot;
+        records.sort_by(|a, b| {
+            a.1.last_touch
+                .cmp(&b.1.last_touch)
+                .then_with(|| a.0.cmp(b.0))
+        });
+        let payload = serialize_records_payload(
+            records.iter().map(|(k, v)| (k.as_str(), v)),
+            records.len(),
+        );
+        if let Err(err) = write_payload_atomic(&path, &payload) {
+            tracing::warn!(
+                path = %path.display(),
+                %err,
+                "background fingerprint store persistence failed"
+            );
+        }
+
+        let mut state = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.completed_gen = state.completed_gen.max(batch_gen);
+        state.writes_completed = state.writes_completed.saturating_add(1);
+        cvar.notify_all();
+    }
+}
+
+fn serialize_records_payload<'a, I>(ordered: I, count: usize) -> Vec<u8>
+where
+    I: IntoIterator<Item = (&'a str, &'a StoredFingerprint)>,
+{
+    let mut payload = Vec::with_capacity(64 + count.saturating_mul(128));
+    payload.extend_from_slice(STORE_MAGIC);
+    payload.extend_from_slice(&STORE_VERSION.to_le_bytes());
+    payload.extend_from_slice(&(count as u32).to_le_bytes());
+
+    for (id, entry) in ordered {
+        let fp = &entry.fp;
+        write_str(&mut payload, id);
+        match fp.network.ip {
+            IpAddr::V4(v4) => {
+                payload.push(4);
+                payload.extend_from_slice(&v4.octets());
+            }
+            IpAddr::V6(v6) => {
+                payload.push(6);
+                payload.extend_from_slice(&v6.octets());
+            }
+        }
+        match fp.network.asn {
+            Some(asn) => {
+                payload.push(1);
+                payload.extend_from_slice(&asn.to_le_bytes());
+            }
+            None => payload.push(0),
+        }
+        payload.push(u8::from(fp.network.vpn_or_hosting_asn));
+        write_str(&mut payload, &fp.handshake.ja3_hash);
+        write_opt_str(&mut payload, fp.handshake.etgold_key.as_deref());
+        match fp.clock_skew {
+            Some(cs) => {
+                payload.push(1);
+                payload.extend_from_slice(&cs.drift_ppm.to_le_bytes());
+                payload.extend_from_slice(&cs.sample_count.to_le_bytes());
+                payload.extend_from_slice(&cs.confidence.to_le_bytes());
+            }
+            None => payload.push(0),
+        }
+        match fp.input_signature {
+            Some(sig) => {
+                payload.push(1);
+                payload.extend_from_slice(&sig.angle_step_divisor.to_le_bytes());
+                payload.extend_from_slice(&sig.divisor_confidence.to_le_bytes());
+                payload.extend_from_slice(&sig.median_cmd_interval_ms.to_le_bytes());
+            }
+            None => payload.push(0),
+        }
+        write_opt_str(&mut payload, fp.identity.et_guid.as_deref());
+        let name_count = fp.identity.names.len().min(MAX_PERSISTED_NAMES);
+        payload.extend_from_slice(&(name_count as u16).to_le_bytes());
+        for name in fp.identity.names.iter().take(name_count) {
+            write_str(&mut payload, name);
+        }
+        write_opt_str(&mut payload, fp.identity.auth_account.as_deref());
+        payload.extend_from_slice(&fp.last_seen_epoch_secs.to_le_bytes());
+        match fp.ban_expires_epoch_secs {
+            Some(exp) => {
+                payload.push(1);
+                payload.extend_from_slice(&exp.to_le_bytes());
+            }
+            None => payload.push(0),
+        }
+        match fp.evidence_clip_id {
+            Some(clip_id) => {
+                payload.push(1);
+                payload.extend_from_slice(&clip_id.to_le_bytes());
+            }
+            None => payload.push(0),
+        }
+    }
+
+    let checksum = sha256_bytes(&payload);
+    payload.extend_from_slice(&checksum);
+    payload
+}
+
+fn write_payload_atomic(path: &Path, payload: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+
+    let tmp_path = temp_sibling_path(path);
+    let write_result = (|| -> io::Result<()> {
+        let mut file = fs::File::create(&tmp_path)?;
+        file.write_all(payload)?;
+        file.sync_all()?;
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_result
+}
+
 /// Standard RFC 2104 HMAC-SHA256 returning the lowercase 64-character hex digest (#82).
 #[must_use]
 pub fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
@@ -1335,7 +1803,8 @@ fn temp_sibling_path(path: &Path) -> PathBuf {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "fingerprints".to_owned());
     let pid = std::process::id();
-    path.with_file_name(format!("{file_name}.tmp.{pid}"))
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!("{file_name}.tmp.{pid}.{seq}"))
 }
 
 struct ByteCursor<'a> {
@@ -1809,5 +2278,304 @@ mod tests {
         assert!(recovered.is_empty());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn active_bans_index_stays_synced_across_upsert_ban_clear_purge_evict_and_reload() {
+        let mut store = FingerprintStore::with_capacity(DEFAULT_RETENTION_DAYS, 4);
+        let now = 1_700_000_000_u64;
+        let matcher = FingerprintMatcher::default();
+
+        // Populate unbanned and banned records via upsert.
+        store.upsert("u1", sample_fingerprint(1, now, None));
+        store.upsert("b1", sample_fingerprint(2, now, Some(now + 10_000)));
+        assert_eq!(store.banned_index_len(), 1);
+        assert_eq!(store.active_bans(now).len(), 1);
+
+        // `set_ban` adds to index; `clear_ban` removes from index.
+        assert!(store.set_ban("u1", Some(now + 20_000), Some(99)));
+        assert_eq!(store.banned_index_len(), 2);
+        assert_eq!(store.active_bans(now).len(), 2);
+        assert!(store.clear_ban("u1"));
+        assert_eq!(store.banned_index_len(), 1);
+        assert_eq!(store.active_bans(now).len(), 1);
+
+        // Updating an existing banned key to unbanned via upsert removes it from `banned_ids`.
+        store.upsert("b1", sample_fingerprint(2, now + 10, None));
+        assert_eq!(store.banned_index_len(), 0);
+        assert!(
+            store
+                .find_best_match(&sample_fingerprint(2, now + 20, None), &matcher, now)
+                .is_none()
+        );
+
+        // Re-ban `b1` (soon expiring) and add `b2` (active) and verify `purge_expired`.
+        assert!(store.set_ban("b1", Some(now + 50), None));
+        store.upsert("b2", sample_fingerprint(3, now + 10, Some(now + 50_000)));
+        assert_eq!(store.banned_index_len(), 2);
+        let purged = store.purge_expired(now + 100);
+        assert_eq!(purged, 1);
+        assert_eq!(store.banned_index_len(), 1);
+        assert!(store.get("b1").is_none());
+        let (matched_id, breakdown) = store
+            .find_best_match(&sample_fingerprint(3, now + 120, None), &matcher, now + 100)
+            .expect("active ban b2 should match");
+        assert_eq!(matched_id, "b2");
+        assert_eq!(breakdown.confidence, MatchConfidence::High);
+
+        // Save and reload preserves the active-ban secondary index.
+        let base = std::env::temp_dir().join(format!(
+            "etgold_fp_ban_idx_{}_{}",
+            std::process::id(),
+            1_700_000_456_u64
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let path = FingerprintStore::default_store_path(&base);
+        store.save_to_path(&path).expect("save store");
+        let reloaded = FingerprintStore::load_from_path(&path, DEFAULT_RETENTION_DAYS, 4)
+            .expect("load store");
+        assert_eq!(reloaded.banned_index_len(), 1);
+        assert_eq!(reloaded.active_bans(now + 100).len(), 1);
+        assert!(
+            reloaded
+                .find_best_match(&sample_fingerprint(3, now + 120, None), &matcher, now + 100)
+                .is_some()
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn lru_eviction_heap_evicts_oldest_unbanned_then_banned_and_compacts_stale_entries() {
+        let mut store = FingerprintStore::with_capacity(DEFAULT_RETENTION_DAYS, 3);
+        store.upsert("u_old", sample_fingerprint(1, 1_000, None));
+        store.upsert("u_mid", sample_fingerprint(2, 1_000, None));
+        store.upsert("ban_oldest", sample_fingerprint(3, 500, Some(9_999_999)));
+
+        // Refreshing `u_old` bumps its touch counter above `u_mid` (same last_seen = 1_000).
+        assert!(store.get_mut("u_old").is_some());
+
+        // Inserting a 4th record must evict `u_mid` (oldest unbanned by `(last_seen, touch)`),
+        // keeping both `u_old` and `ban_oldest`.
+        store.upsert("u_new", sample_fingerprint(4, 2_000, None));
+        assert_eq!(store.len(), 3);
+        assert!(store.get("u_mid").is_none());
+        assert!(store.get("u_old").is_some());
+        assert!(store.get("ban_oldest").is_some());
+
+        // When every slot holds a ban, eviction falls back to the oldest banned record and keeps
+        // `banned_ids` synchronized.
+        let mut all_banned = FingerprintStore::with_capacity(DEFAULT_RETENTION_DAYS, 2);
+        all_banned.upsert("b_old", sample_fingerprint(10, 1_000, Some(9_999_999)));
+        all_banned.upsert("b_new", sample_fingerprint(11, 2_000, Some(9_999_999)));
+        all_banned.upsert("b_newest", sample_fingerprint(12, 3_000, Some(9_999_999)));
+        assert_eq!(all_banned.len(), 2);
+        assert_eq!(all_banned.banned_index_len(), 2);
+        assert!(all_banned.get("b_old").is_none());
+        assert!(all_banned.get("b_new").is_some());
+        assert!(all_banned.get("b_newest").is_some());
+
+        // Repeated updates on existing keys trigger heap compaction so stale entries stay bounded.
+        for i in 0..200_u64 {
+            store.upsert("u_old", sample_fingerprint(1, 2_000 + i, None));
+        }
+        assert!(store.lru_heap_len() <= store.len().max(16) * 4);
+    }
+
+    #[test]
+    fn input_signature_histogram_matches_reference_modulo_scan_across_small_and_large_deltas() {
+        fn reference_divisor(deltas: &[u16]) -> (u16, f32) {
+            let total = deltas.len() as f32;
+            for candidate in (2u16..=256).rev() {
+                let matching = deltas
+                    .iter()
+                    .filter(|&&d| d.is_multiple_of(candidate))
+                    .count() as f32;
+                let fit = matching / total;
+                if fit >= 0.85 {
+                    return (candidate, fit);
+                }
+            }
+            (1, 0.0)
+        }
+
+        // Case 1: small deltas (< 256, stack `[u16; 256]` fast path).
+        let small: Vec<u16> = (0..120).map(|i| 14 * ((i % 15) + 1) as u16).collect();
+        assert_eq!(find_angle_step_divisor(&small), reference_divisor(&small));
+        assert_eq!(find_angle_step_divisor(&small).0, 14);
+
+        // Case 2: large deltas (>= 256 up to < 8192) where `% 256` folding would be wrong
+        // (e.g. `300 % 15 == 0` whereas `(300 % 256) % 15 == 14 != 0`).
+        let mut large: Vec<u16> = (1..=100).map(|i| 15 * ((i * 5) % 520 + 1) as u16).collect();
+        large.extend([300, 510, 4080, 7905]);
+        assert_eq!(find_angle_step_divisor(&large), reference_divisor(&large));
+        assert_eq!(find_angle_step_divisor(&large).0, 15);
+
+        // Case 3: large divisor 256 with 10% outliers (still >= 85% fit).
+        let mut with_outliers: Vec<u16> = (1..=90).map(|i| 256 * ((i % 30) + 1) as u16).collect();
+        with_outliers.extend([13, 17, 19, 23, 29, 31, 37, 41, 43, 47]);
+        assert_eq!(
+            find_angle_step_divisor(&with_outliers),
+            reference_divisor(&with_outliers)
+        );
+        assert_eq!(find_angle_step_divisor(&with_outliers).0, 256);
+
+        // Case 4: unquantised prime/noisy deltas -> no divisor >= 2.
+        let noisy: Vec<u16> = (0..128).map(|i| (i * 37 + 11) as u16 % 4000 + 1).collect();
+        assert_eq!(find_angle_step_divisor(&noisy), reference_divisor(&noisy));
+        assert_eq!(find_angle_step_divisor(&noisy).0, 1);
+
+        // Counting histogram median matches exact `sorted[len / 2]`.
+        assert_eq!(median_cmd_interval(&[]), 8);
+        for case in [
+            vec![8],
+            vec![4, 12],
+            vec![16, 4, 8],
+            vec![12, 8, 8, 4],
+            vec![250, 1, 16, 16, 8, 20, 4, 12, 8],
+        ] {
+            let mut sorted = case.clone();
+            sorted.sort_unstable();
+            assert_eq!(median_cmd_interval(&case), sorted[sorted.len() / 2]);
+        }
+    }
+
+    #[test]
+    fn precomputed_candidate_hmac_and_batch_scan_match_single_entry_matching() {
+        let secret = b"community-shared-ban-key";
+        let now = 1_700_000_000_u64;
+        let banned = sample_fingerprint(10, now, Some(now + 5_000));
+        let mut possible_only = sample_fingerprint(10, now, Some(now + 5_000));
+        possible_only.clock_skew = Some(ClockSkewSignal {
+            drift_ppm: -500.0,
+            sample_count: 30,
+            confidence: 0.95,
+        });
+        possible_only.input_signature = Some(InputSignatureSignal {
+            angle_step_divisor: 9,
+            divisor_confidence: 0.95,
+            median_cmd_interval_ms: 16,
+        });
+        let mut unrelated = sample_fingerprint(99, now, Some(now + 5_000));
+        unrelated.network =
+            NetworkSignal::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9)), None, true);
+        unrelated.handshake.ja3_hash = "completely_different".to_owned();
+        unrelated.clock_skew = Some(ClockSkewSignal {
+            drift_ppm: -800.0,
+            sample_count: 30,
+            confidence: 0.95,
+        });
+        unrelated.input_signature = Some(InputSignatureSignal {
+            angle_step_divisor: 5,
+            divisor_confidence: 0.95,
+            median_cmd_interval_ms: 20,
+        });
+
+        let expired_high = SharedBanEntry::from_fingerprint(&banned, secret, "expired", now);
+        let active_unrelated =
+            SharedBanEntry::from_fingerprint(&unrelated, secret, "unrelated", now + 1000);
+        let active_possible =
+            SharedBanEntry::from_fingerprint(&possible_only, secret, "possible", now + 1000);
+        let active_high = SharedBanEntry::from_fingerprint(&banned, secret, "high", now + 1000);
+
+        let precomputed = PrecomputedCandidateHmac::new(&banned, secret);
+        for entry in [
+            &expired_high,
+            &active_unrelated,
+            &active_possible,
+            &active_high,
+        ] {
+            assert_eq!(
+                entry.match_precomputed(&precomputed),
+                entry.match_candidate(&banned, secret)
+            );
+        }
+
+        // Empty list returns None.
+        assert!(find_best_shared_ban_match(&[], &banned, secret, now).is_none());
+
+        // Expired High entry is skipped; Possible entry is returned.
+        let list_possible = [
+            expired_high.clone(),
+            active_unrelated.clone(),
+            active_possible.clone(),
+        ];
+        let (matched, conf) = find_best_shared_ban_match(&list_possible, &banned, secret, now)
+            .expect("possible match");
+        assert_eq!(matched.reason, "possible");
+        assert_eq!(conf, MatchConfidence::Possible);
+
+        // When a High entry follows a Possible entry, batch scan upgrades to High.
+        let list_high = [
+            expired_high,
+            active_unrelated,
+            active_possible,
+            active_high,
+        ];
+        let (matched, conf) = find_best_shared_ban_match(&list_high, &banned, secret, now)
+            .expect("high match");
+        assert_eq!(matched.reason, "high");
+        assert_eq!(conf, MatchConfidence::High);
+
+        // Wrong secret never matches.
+        assert!(find_best_shared_ban_match(&list_high, &banned, b"wrong-key", now).is_none());
+    }
+
+    #[test]
+    fn persist_worker_writes_atomically_off_thread_coalesces_snapshots_and_flushes_on_drop() {
+        let base = std::env::temp_dir().join(format!(
+            "etgold_fp_worker_{}_{}",
+            std::process::id(),
+            1_700_000_789_u64
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let path = FingerprintStore::default_store_path(&base);
+
+        let mut store = FingerprintStore::with_capacity(DEFAULT_RETENTION_DAYS, 64);
+        {
+            let worker = FingerprintPersistWorker::spawn();
+            for i in 1..=12_u8 {
+                store.upsert(
+                    format!("rec_{i}"),
+                    sample_fingerprint(i, 1_700_000_000 + u64::from(i), None),
+                );
+                worker.enqueue(path.clone(), &store);
+            }
+            worker.flush();
+            let writes = worker.completed_writes();
+            assert!((1..=12).contains(&writes));
+
+            let mid = FingerprintStore::load_from_path(&path, DEFAULT_RETENTION_DAYS, 64)
+                .expect("reload after flush");
+            assert_eq!(mid.len(), 12);
+            assert!(mid.get("rec_12").is_some());
+
+            // Enqueue one final update and drop the worker without calling `flush()`.
+            let final_fp = sample_fingerprint(99, 1_700_009_999, Some(1_800_000_000));
+            store.upsert("rec_final", final_fp);
+            worker.enqueue(path.clone(), &store);
+        }
+
+        // Dropping the worker must have flushed the final snapshot before joining.
+        let reloaded = FingerprintStore::load_from_path(&path, DEFAULT_RETENTION_DAYS, 64)
+            .expect("reload after worker drop");
+        assert_eq!(reloaded.len(), 13);
+        assert!(reloaded.get("rec_final").is_some());
+        assert_eq!(reloaded.active_bans(1_750_000_000).len(), 1);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn staggered_eval_delay_spreads_client_slots_linearly() {
+        assert_eq!(staggered_fingerprint_eval_delay(0), Duration::ZERO);
+        assert_eq!(
+            staggered_fingerprint_eval_delay(1),
+            FINGERPRINT_EVAL_STAGGER_STEP
+        );
+        assert_eq!(
+            staggered_fingerprint_eval_delay(63),
+            Duration::from_millis(63 * 250)
+        );
+        assert_eq!(MAX_FINGERPRINT_EVALS_PER_TICK, 2);
     }
 }
