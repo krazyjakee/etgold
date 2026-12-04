@@ -1,0 +1,750 @@
+//! Physics-true [`UserCmd`] synthesis, posture/medium traversal, local obstacle avoidance, and
+//! tiered stuck recovery for native `etgold-server` bots (#156).
+//!
+//! All coordinates are native id Tech 3 **right-handed Z-up** (`glam::Vec3`), and all produced
+//! [`UserCmd`] inputs feed directly into standard `etgold_physics::pmove` — never teleporting or
+//! bypassing collision.
+
+use etgold_bsp::{NAV_AREA_CROUCH, NAV_AREA_DOORWAY, NAV_AREA_LADDER, NAV_AREA_WATER};
+use etgold_net::{UserCmd, buttons};
+use etgold_physics::weapon::ATTRIBUT_FIRE_UNDERWATER;
+use etgold_physics::{HOLDBREATHTIME, MAX_SPRINT_TIME, shortest_deg_delta, weapon_entry};
+use glam::{Vec2, Vec3};
+
+use super::path::{NavPath, NavWaypoint};
+
+/// Waypoint arrival radius in XY (Quake units) for normal ground waypoints.
+pub const WAYPOINT_REACH_RADIUS: f32 = 28.0;
+
+/// Waypoint arrival radius in 3D (Quake units) for vertical / off-mesh transitions (ladders/drops).
+pub const OFFMESH_REACH_RADIUS: f32 = 34.0;
+
+/// Minimum stamina (`STAT_SPRINTTIME` ms) reserved for combat before pausing non-urgent sprinting.
+pub const SPRINT_STOP_STAMINA_MS: i32 = 4_000;
+
+/// Stamina threshold (`STAT_SPRINTTIME` ms) at which open-ground sprinting resumes (hysteresis).
+pub const SPRINT_RESUME_STAMINA_MS: i32 = 8_000;
+
+/// Remaining breath (`STAT_AIRLEFT` ms) below which a submerged bot prioritizes surfacing.
+pub const WATER_SURFACE_AIR_THRESHOLD_MS: i32 = 5_000;
+
+/// Maximum reach distance (Quake units) to pulse `+activate` on a doorway / `func_door`.
+pub const DOOR_ACTIVATE_RADIUS: f32 = 96.0;
+
+/// Horizontal displacement (Quake units) considered meaningful forward progress by stuck detection.
+const STUCK_PROGRESS_EPS: f32 = 12.0;
+
+/// Elapsed stalled time (ms) before entering Tier-1 jump/strafe unblock recovery.
+pub const STUCK_TIER1_MS: u32 = 700;
+
+/// Elapsed stalled time (ms) before entering Tier-2 repath recovery.
+pub const STUCK_TIER2_MS: u32 = 1_800;
+
+/// Elapsed stalled time (ms) before entering Tier-3 `/kill` fallback (when enabled).
+pub const STUCK_TIER3_KILL_MS: u32 = 6_000;
+
+/// Difficulty tier (`bot_difficulty`, `0..=4`) controlling steering turn speed and responsiveness.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BotDifficulty {
+    Easy = 0,
+    Normal = 1,
+    #[default]
+    Hard = 2,
+    Expert = 3,
+    Insane = 4,
+}
+
+impl BotDifficulty {
+    /// Clamp an integer cvar value (`0..=4`) into a [`BotDifficulty`].
+    #[inline]
+    #[must_use]
+    pub const fn from_i32(value: i32) -> Self {
+        match value {
+            ..=0 => Self::Easy,
+            1 => Self::Normal,
+            2 => Self::Hard,
+            3 => Self::Expert,
+            4.. => Self::Insane,
+        }
+    }
+
+    /// Numeric cvar representation (`0..=4`).
+    #[inline]
+    #[must_use]
+    pub const fn as_i32(self) -> i32 {
+        self as i32
+    }
+
+    /// Maximum view-angle turn rate (degrees/second) for smooth, human-like steering.
+    #[inline]
+    #[must_use]
+    pub const fn max_turn_deg_per_sec(self) -> f32 {
+        match self {
+            Self::Easy => 220.0,
+            Self::Normal => 300.0,
+            Self::Hard => 380.0,
+            Self::Expert => 460.0,
+            Self::Insane => 560.0,
+        }
+    }
+
+    /// Minimum open-ground distance (Quake units) before this difficulty triggers sprint.
+    #[inline]
+    #[must_use]
+    pub const fn sprint_min_distance(self) -> f32 {
+        match self {
+            Self::Easy => 320.0,
+            Self::Normal => 240.0,
+            Self::Hard => 180.0,
+            Self::Expert | Self::Insane => 128.0,
+        }
+    }
+}
+
+/// Returns `true` if W:ET weapon `weapon_id` can fire while fully submerged (`water_level == 3`),
+/// matching `etgold_physics::weapon::ATTRIBUT_FIRE_UNDERWATER`.
+#[inline]
+#[must_use]
+pub fn weapon_can_fire_underwater(weapon_id: u8) -> bool {
+    (weapon_entry(i32::from(weapon_id)).attributes & ATTRIBUT_FIRE_UNDERWATER) != 0
+}
+
+/// Local dynamic obstacle detected near a bot during locomotion steering.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LocalObstacle {
+    /// A proned player blocking the path forward: bot jumps cleanly over them.
+    PronePlayer { pos: Vec3, radius: f32 },
+    /// A standing/crouched teammate blocking the corridor: bot sidesteps laterally.
+    BlockingTeammate { pos: Vec3, radius: f32 },
+    /// A breakable `func_explosive` barrier blocking progress: bot aims and fires at `aim_point`.
+    BreakableBarrier { pos: Vec3, aim_point: Vec3 },
+    /// A closed `func_door` / `func_door_rotating` within reach: bot pulses `+activate`.
+    ClosedDoor { pos: Vec3 },
+}
+
+/// Current physics & match observation supplied to [`BotLocomotionState::step`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BotLocomotionObservation {
+    /// Current server simulation timestamp in milliseconds (copied into `UserCmd::server_time`).
+    pub server_time_ms: i32,
+    /// Delta duration of this bot step in milliseconds (e.g. `50` at 20 Hz).
+    pub dt_ms: u32,
+    /// Bot world origin in id Tech 3 Z-up Quake units.
+    pub origin: Vec3,
+    /// Bot linear velocity in Z-up Quake units/sec.
+    pub velocity: Vec3,
+    /// Current view angles `[pitch, yaw, roll]` in degrees.
+    pub view_angles: Vec3,
+    /// `ps.delta_angles` (`[pitch, yaw, roll]` degrees) subtracted before `angle2short`.
+    pub delta_angles: Vec3,
+    /// Water submersion level (`0 = dry`, `1 = feet`, `2 = waist`, `3 = head submerged`).
+    pub water_level: i32,
+    /// Remaining breath underwater in ms (`0..=HOLDBREATHTIME`).
+    pub air_left_ms: i32,
+    /// Current sprint stamina (`STAT_SPRINTTIME`, `0..=MAX_SPRINT_TIME`).
+    pub sprint_time_ms: i32,
+    /// `true` when attached to a `SURF_LADDER` volume (`PmFlags::LADDER`).
+    pub on_ladder: bool,
+    /// `true` when currently crouched.
+    pub is_crouched: bool,
+    /// `true` when currently prone.
+    pub is_prone: bool,
+    /// Currently equipped W:ET weapon ID (`WP_*`).
+    pub weapon: u8,
+    /// Rounds left in current clip (`0` triggers reload when reserve > 0 and safe).
+    pub ammo_in_clip: i32,
+    /// Reserve ammunition for the current weapon.
+    pub ammo_reserve: i32,
+    /// `true` while engaged in combat (conserves stamina below threshold).
+    pub in_combat: bool,
+    /// `true` when rushing a revive, defuse, objective, or escaping hazard (overrides stamina
+    /// conservation).
+    pub urgent: bool,
+    /// Remaining post-revive stand-up immobility grace window in ms (pauses stuck detection).
+    pub post_revive_grace_ms: u32,
+    /// `true` during active match play (`false` during warmup/intermission pauses stuck recovery).
+    pub match_active: bool,
+}
+
+impl Default for BotLocomotionObservation {
+    fn default() -> Self {
+        Self {
+            server_time_ms: 0,
+            dt_ms: 50,
+            origin: Vec3::ZERO,
+            velocity: Vec3::ZERO,
+            view_angles: Vec3::ZERO,
+            delta_angles: Vec3::ZERO,
+            water_level: 0,
+            air_left_ms: HOLDBREATHTIME,
+            sprint_time_ms: MAX_SPRINT_TIME,
+            on_ladder: false,
+            is_crouched: false,
+            is_prone: false,
+            weapon: 3, // WP_MP40
+            ammo_in_clip: 32,
+            ammo_reserve: 64,
+            in_combat: false,
+            urgent: false,
+            post_revive_grace_ms: 0,
+            match_active: true,
+        }
+    }
+}
+
+/// Escalating recovery action emitted by [`BotStuckDetector`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StuckRecoveryAction {
+    #[default]
+    None,
+    /// Tier 1: jump and strafe laterally (`-1` = left, `+1` = right) to clear geometry snags.
+    JumpAndStrafe { strafe_sign: i8 },
+    /// Tier 2: request a fresh navmesh repath from the current position.
+    Repath,
+    /// Tier 3: prolonged unrecoverable stuck -> issue `/kill` fallback (when enabled).
+    KillFallback,
+}
+
+/// Progress-based stuck detector with tiered recovery and automatic pause outside active play or
+/// during post-revive stand-up grace windows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BotStuckDetector {
+    anchor_pos: Option<Vec3>,
+    stalled_ms: u32,
+    repath_emitted: bool,
+    kill_emitted: bool,
+}
+
+impl Default for BotStuckDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BotStuckDetector {
+    /// Create a fresh stuck detector.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            anchor_pos: None,
+            stalled_ms: 0,
+            repath_emitted: false,
+            kill_emitted: false,
+        }
+    }
+
+    /// Clear stalled timers (on respawn, map change, or new path assignment).
+    pub fn reset(&mut self) {
+        self.anchor_pos = None;
+        self.stalled_ms = 0;
+        self.repath_emitted = false;
+        self.kill_emitted = false;
+    }
+
+    /// Current accumulated stalled duration in milliseconds.
+    #[inline]
+    #[must_use]
+    pub const fn stalled_ms(&self) -> u32 {
+        self.stalled_ms
+    }
+
+    /// Advance stuck detection by `dt_ms` and return any active recovery action.
+    pub fn update(
+        &mut self,
+        origin: Vec3,
+        dt_ms: u32,
+        wants_to_move: bool,
+        paused: bool,
+        allow_kill_fallback: bool,
+    ) -> StuckRecoveryAction {
+        if paused || !wants_to_move || !origin.is_finite() {
+            self.reset();
+            return StuckRecoveryAction::None;
+        }
+
+        let anchor = match self.anchor_pos {
+            Some(a) => a,
+            None => {
+                self.anchor_pos = Some(origin);
+                self.stalled_ms = 0;
+                return StuckRecoveryAction::None;
+            }
+        };
+
+        // Measure 3D progress (including vertical progress on ladders/water).
+        if origin.distance_squared(anchor) >= STUCK_PROGRESS_EPS * STUCK_PROGRESS_EPS {
+            self.anchor_pos = Some(origin);
+            self.stalled_ms = 0;
+            self.repath_emitted = false;
+            self.kill_emitted = false;
+            return StuckRecoveryAction::None;
+        }
+
+        self.stalled_ms = self.stalled_ms.saturating_add(dt_ms);
+
+        if allow_kill_fallback && self.stalled_ms >= STUCK_TIER3_KILL_MS && !self.kill_emitted {
+            self.kill_emitted = true;
+            return StuckRecoveryAction::KillFallback;
+        }
+        if self.stalled_ms >= STUCK_TIER2_MS && !self.repath_emitted {
+            self.repath_emitted = true;
+            return StuckRecoveryAction::Repath;
+        }
+        if self.stalled_ms >= STUCK_TIER1_MS {
+            let phase = (self.stalled_ms / 400) & 1;
+            let strafe_sign = if phase == 0 { 1 } else { -1 };
+            return StuckRecoveryAction::JumpAndStrafe { strafe_sign };
+        }
+        StuckRecoveryAction::None
+    }
+}
+
+/// Output of one locomotion synthesis tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocomotionStepResult {
+    /// Synthesized Protocol 84 [`UserCmd`] ready for `bg_pmove`.
+    pub cmd: UserCmd,
+    /// Active stuck-recovery action for this tick.
+    pub stuck_action: StuckRecoveryAction,
+    /// `true` when the caller should re-run A* pathfinding.
+    pub repath_requested: bool,
+    /// `true` when the bot reached the final waypoint of its current path.
+    pub reached_goal: bool,
+}
+
+/// Per-bot locomotion, path-following, sprint-hysteresis, and stuck-recovery state.
+#[derive(Debug, Clone)]
+pub struct BotLocomotionState {
+    path: Option<NavPath>,
+    waypoint_index: usize,
+    smoothed_angles: Vec3,
+    angles_initialized: bool,
+    sprinting: bool,
+    door_pulse_toggle: bool,
+    stuck: BotStuckDetector,
+}
+
+impl Default for BotLocomotionState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BotLocomotionState {
+    /// Create an idle locomotion controller with no active path.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            path: None,
+            waypoint_index: 0,
+            smoothed_angles: Vec3::ZERO,
+            angles_initialized: false,
+            sprinting: false,
+            door_pulse_toggle: false,
+            stuck: BotStuckDetector::new(),
+        }
+    }
+
+    /// Assign a newly planned [`NavPath`] and reset waypoint index & stuck anchor.
+    pub fn set_path(&mut self, path: NavPath) {
+        self.waypoint_index = if path.waypoints.len() > 1 { 1 } else { 0 };
+        self.path = Some(path);
+        self.stuck.reset();
+    }
+
+    /// Clear the active path and reset stuck state (e.g. on death, limbo, or map change).
+    pub fn clear_path(&mut self) {
+        self.path = None;
+        self.waypoint_index = 0;
+        self.sprinting = false;
+        self.stuck.reset();
+    }
+
+    /// Currently assigned path, if any.
+    #[inline]
+    #[must_use]
+    pub fn path(&self) -> Option<&NavPath> {
+        self.path.as_ref()
+    }
+
+    /// Active target waypoint along [`Self::path`], if any.
+    #[inline]
+    #[must_use]
+    pub fn current_waypoint(&self) -> Option<NavWaypoint> {
+        let path = self.path.as_ref()?;
+        path.waypoints.get(self.waypoint_index).copied()
+    }
+
+    /// Current stuck detector (for diagnostics/tests).
+    #[inline]
+    #[must_use]
+    pub const fn stuck_detector(&self) -> &BotStuckDetector {
+        &self.stuck
+    }
+
+    /// Synthesize one physics-true [`UserCmd`] steering the bot along its active [`NavPath`],
+    /// handling crouch/prone/ladder/water/door traversal, local obstacle avoidance, stamina
+    /// conservation, and tiered stuck recovery.
+    pub fn step(
+        &mut self,
+        obs: &BotLocomotionObservation,
+        difficulty: BotDifficulty,
+        obstacles: &[LocalObstacle],
+        allow_kill_fallback: bool,
+    ) -> LocomotionStepResult {
+        if !self.angles_initialized {
+            self.smoothed_angles = if obs.view_angles.is_finite() {
+                obs.view_angles
+            } else {
+                Vec3::ZERO
+            };
+            self.angles_initialized = true;
+        }
+
+        // Advance past waypoints already reached.
+        let mut reached_goal = false;
+        while let Some(wp) = self.current_waypoint() {
+            let delta = wp.pos - obs.origin;
+            let reached = if wp.offmesh_link.is_some()
+                || (wp.area_flags & (NAV_AREA_LADDER | NAV_AREA_WATER)) != 0
+            {
+                delta.length_squared() <= OFFMESH_REACH_RADIUS * OFFMESH_REACH_RADIUS
+            } else {
+                let horiz_sq = delta.x * delta.x + delta.y * delta.y;
+                horiz_sq <= WAYPOINT_REACH_RADIUS * WAYPOINT_REACH_RADIUS && delta.z.abs() <= 72.0
+            };
+            if !reached {
+                break;
+            }
+            if let Some(path) = &self.path {
+                if self.waypoint_index + 1 < path.waypoints.len() {
+                    self.waypoint_index += 1;
+                } else {
+                    reached_goal = true;
+                    break;
+                }
+            }
+        }
+
+        let target_wp = if reached_goal {
+            None
+        } else {
+            self.current_waypoint()
+        };
+        let wants_to_move = target_wp.is_some();
+
+        let stuck_paused = !obs.match_active || obs.post_revive_grace_ms > 0;
+        let stuck_action = self.stuck.update(
+            obs.origin,
+            obs.dt_ms,
+            wants_to_move,
+            stuck_paused,
+            allow_kill_fallback,
+        );
+        let repath_requested = matches!(stuck_action, StuckRecoveryAction::Repath);
+
+        let mut cmd = UserCmd {
+            server_time: obs.server_time_ms,
+            weapon: obs.weapon,
+            ..UserCmd::default()
+        };
+
+        // Determine local obstacle responses ahead of the bot.
+        let mut jump_over_prone = false;
+        let mut sidestep_sign: f32 = 0.0;
+        let mut breakable_aim: Option<Vec3> = None;
+        let mut near_closed_door = false;
+
+        let travel_dir_xy = target_wp
+            .map(|wp| Vec2::new(wp.pos.x - obs.origin.x, wp.pos.y - obs.origin.y))
+            .filter(|v| v.length_squared() > 1e-4)
+            .map(Vec2::normalize);
+
+        for &obstacle in obstacles {
+            match obstacle {
+                LocalObstacle::PronePlayer { pos, radius } => {
+                    let rel = pos - obs.origin;
+                    let horiz_d = Vec2::new(rel.x, rel.y).length();
+                    let threshold = radius.max(24.0) + 42.0;
+                    if horiz_d <= threshold
+                        && rel.z.abs() <= 40.0
+                        && travel_dir_xy.is_none_or(|dir| {
+                            Vec2::new(rel.x, rel.y).normalize_or_zero().dot(dir) > 0.35
+                        })
+                    {
+                        jump_over_prone = true;
+                    }
+                }
+                LocalObstacle::BlockingTeammate { pos, radius } => {
+                    let rel = pos - obs.origin;
+                    let rel_xy = Vec2::new(rel.x, rel.y);
+                    let horiz_d = rel_xy.length();
+                    let threshold = radius.max(18.0) + 36.0;
+                    if horiz_d > 1e-3 && horiz_d <= threshold && rel.z.abs() <= 64.0 {
+                        if let Some(dir) = travel_dir_xy {
+                            let fwd_dot = (rel_xy / horiz_d).dot(dir);
+                            if fwd_dot > 0.4 {
+                                // Positive cross product: teammate on left -> strafe right (+1).
+                                let cross = dir.x * rel_xy.y - dir.y * rel_xy.x;
+                                sidestep_sign = if cross >= 0.0 { 1.0 } else { -1.0 };
+                            }
+                        } else {
+                            sidestep_sign = 1.0;
+                        }
+                    }
+                }
+                LocalObstacle::BreakableBarrier { pos, aim_point } => {
+                    if pos.distance_squared(obs.origin) <= 192.0 * 192.0 {
+                        breakable_aim = Some(aim_point);
+                    }
+                }
+                LocalObstacle::ClosedDoor { pos } => {
+                    let door_r2 = DOOR_ACTIVATE_RADIUS * DOOR_ACTIVATE_RADIUS;
+                    if pos.distance_squared(obs.origin) <= door_r2 {
+                        near_closed_door = true;
+                    }
+                }
+            }
+        }
+
+        // Compute desired look angles (pitch, yaw) in id Tech 3 Z-up space.
+        let mut desired_pitch = 0.0_f32;
+        let mut desired_yaw = self.smoothed_angles.y;
+
+        let on_ladder_mode =
+            obs.on_ladder || target_wp.is_some_and(|wp| (wp.area_flags & NAV_AREA_LADDER) != 0);
+        let in_water_mode = obs.water_level >= 2
+            || target_wp.is_some_and(|wp| (wp.area_flags & NAV_AREA_WATER) != 0);
+        let needs_surface = obs.water_level >= 3
+            && (obs.air_left_ms <= WATER_SURFACE_AIR_THRESHOLD_MS
+                || target_wp.is_some_and(|wp| wp.pos.z > obs.origin.z + 12.0));
+        let crouch_area = target_wp.is_some_and(|wp| (wp.area_flags & NAV_AREA_CROUCH) != 0);
+        let door_r2 = DOOR_ACTIVATE_RADIUS * DOOR_ACTIVATE_RADIUS;
+        let doorway_area = target_wp.is_some_and(|wp| {
+            (wp.area_flags & NAV_AREA_DOORWAY) != 0
+                && wp.pos.distance_squared(obs.origin) <= door_r2
+        });
+
+        if let Some(aim_pt) = breakable_aim {
+            let (p, y) = look_angles_to(obs.origin, aim_pt);
+            desired_pitch = p;
+            desired_yaw = y;
+        } else if let Some(wp) = target_wp {
+            let (p, y) = look_angles_to(obs.origin, wp.pos);
+            desired_yaw = y;
+            if on_ladder_mode {
+                desired_pitch = if wp.pos.z >= obs.origin.z - 4.0 {
+                    -45.0
+                } else {
+                    45.0
+                };
+            } else if needs_surface {
+                desired_pitch = -35.0;
+            } else if in_water_mode {
+                desired_pitch = p.clamp(-55.0, 55.0);
+            } else {
+                desired_pitch = p.clamp(-25.0, 25.0);
+            }
+        } else if needs_surface {
+            desired_pitch = -35.0;
+        }
+
+        // Smoothly slew view angles according to difficulty turn rate.
+        let dt_sec = (obs.dt_ms as f32) * 0.001;
+        let max_step = (difficulty.max_turn_deg_per_sec() * dt_sec).max(0.0);
+        let next_pitch = approach_angle_clamped(self.smoothed_angles.x, desired_pitch, max_step);
+        self.smoothed_angles.x = next_pitch.clamp(-89.0, 89.0);
+        self.smoothed_angles.y =
+            approach_angle_wrapped(self.smoothed_angles.y, desired_yaw, max_step);
+        self.smoothed_angles.z = 0.0;
+
+        // Quantize `(desired_view_angles - delta_angles)` into Protocol 84 `UserCmd::angles`.
+        cmd.set_view_angles(
+            self.smoothed_angles.x - obs.delta_angles.x,
+            self.smoothed_angles.y - obs.delta_angles.y,
+            -obs.delta_angles.z,
+        );
+
+        // Synthesize movement axes (`forward_move`, `right_move`, `up_move`).
+        if let Some(wp) = target_wp {
+            let to_wp = wp.pos - obs.origin;
+            let horiz = Vec2::new(to_wp.x, to_wp.y);
+            let horiz_len = horiz.length();
+
+            if on_ladder_mode {
+                cmd.forward_move = 127;
+                if to_wp.z > 8.0 && horiz_len < 48.0 {
+                    cmd.up_move = 127;
+                }
+            } else if horiz_len > 1e-3 {
+                let wish_xy = horiz / horiz_len;
+                let yaw_rad = self.smoothed_angles.y.to_radians();
+                let fwd = Vec2::new(yaw_rad.cos(), yaw_rad.sin());
+                // Right-handed Z-up: `right = forward × +Z = (sin(yaw), -cos(yaw))`.
+                let right = Vec2::new(yaw_rad.sin(), -yaw_rad.cos());
+
+                let mut f_val = wish_xy.dot(fwd);
+                let mut r_val = wish_xy.dot(right);
+                if sidestep_sign != 0.0 {
+                    r_val = (r_val + sidestep_sign * 0.95).clamp(-1.0, 1.0);
+                }
+                if breakable_aim.is_some() && horiz_len < 64.0 {
+                    f_val *= 0.25;
+                }
+                cmd.forward_move = (f_val * 127.0).round().clamp(-127.0, 127.0) as i8;
+                cmd.right_move = (r_val * 127.0).round().clamp(-127.0, 127.0) as i8;
+            }
+
+            // Posture & medium vertical control (`up_move`).
+            if crouch_area && !in_water_mode && !on_ladder_mode {
+                cmd.up_move = -127;
+                // Stand up from prone if needed before crouch-walking.
+                if obs.is_prone {
+                    cmd.wbuttons |= buttons::WBUTTON_PRONE;
+                }
+            } else if needs_surface {
+                cmd.up_move = 127;
+            } else if in_water_mode {
+                if to_wp.z > 12.0 {
+                    cmd.up_move = 127;
+                } else if to_wp.z < -20.0 && obs.air_left_ms > WATER_SURFACE_AIR_THRESHOLD_MS {
+                    cmd.up_move = -127;
+                }
+            } else if jump_over_prone {
+                cmd.up_move = 127;
+            }
+
+            // Stand up from prone on normal ground before running.
+            if obs.is_prone && !crouch_area {
+                cmd.wbuttons |= buttons::WBUTTON_PRONE;
+            }
+
+            // Sprint / stamina management with hysteresis.
+            let remaining_dist = self.remaining_path_distance(obs.origin);
+            let sprint_allowed = !crouch_area
+                && !on_ladder_mode
+                && obs.water_level < 2
+                && !obs.is_prone
+                && cmd.forward_move > 64
+                && (obs.urgent
+                    || (!obs.in_combat && remaining_dist >= difficulty.sprint_min_distance()));
+
+            if sprint_allowed {
+                if obs.urgent && obs.sprint_time_ms > 500 {
+                    self.sprinting = true;
+                } else if self.sprinting {
+                    if obs.sprint_time_ms <= SPRINT_STOP_STAMINA_MS {
+                        self.sprinting = false;
+                    }
+                } else if obs.sprint_time_ms >= SPRINT_RESUME_STAMINA_MS {
+                    self.sprinting = true;
+                }
+            } else {
+                self.sprinting = false;
+            }
+
+            if self.sprinting {
+                cmd.buttons |= buttons::BUTTON_SPRINT;
+            }
+        } else if needs_surface {
+            // Even without a waypoint, never drown while submerged.
+            cmd.up_move = 127;
+        }
+
+        // Door activation (`+activate` pulsed every other tick so edge-triggered doors respond).
+        if near_closed_door || doorway_area {
+            self.door_pulse_toggle = !self.door_pulse_toggle;
+            if self.door_pulse_toggle {
+                cmd.buttons |= buttons::BUTTON_ACTIVATE;
+            }
+        } else {
+            self.door_pulse_toggle = false;
+        }
+
+        // Shoot blocking breakables (`func_explosive`), strictly suppressing non-waterproof fire
+        // while fully submerged (`water_level == 3`).
+        if breakable_aim.is_some()
+            && (obs.water_level < 3 || weapon_can_fire_underwater(obs.weapon))
+        {
+            cmd.buttons |= buttons::BUTTON_ATTACK;
+        } else if obs.ammo_in_clip <= 0 && obs.ammo_reserve > 0 && !obs.in_combat {
+            cmd.wbuttons |= buttons::WBUTTON_RELOAD;
+        }
+
+        // Apply Tier-1 jump + strafe stuck unblock recovery.
+        if let StuckRecoveryAction::JumpAndStrafe { strafe_sign } = stuck_action {
+            cmd.right_move = strafe_sign.saturating_mul(127);
+            if !crouch_area {
+                cmd.up_move = 127;
+            }
+            cmd.buttons &= !buttons::BUTTON_SPRINT;
+        }
+
+        // Final underwater waterproof safety guard.
+        if obs.water_level >= 3 && !weapon_can_fire_underwater(obs.weapon) {
+            cmd.buttons &= !buttons::BUTTON_ATTACK;
+        }
+
+        LocomotionStepResult {
+            cmd,
+            stuck_action,
+            repath_requested,
+            reached_goal,
+        }
+    }
+
+    fn remaining_path_distance(&self, origin: Vec3) -> f32 {
+        let Some(path) = &self.path else {
+            return 0.0;
+        };
+        let Some(first) = path.waypoints.get(self.waypoint_index) else {
+            return 0.0;
+        };
+        let mut total = origin.distance(first.pos);
+        for win in path.waypoints[self.waypoint_index..].windows(2) {
+            total += win[0].pos.distance(win[1].pos);
+        }
+        total
+    }
+}
+
+/// Computes id Tech 3 Z-up `(pitch_deg, yaw_deg)` looking from `from` toward `to`.
+///
+/// In id Tech 3, negative pitch looks upward (`+Z`) and positive pitch looks downward (`-Z`).
+#[inline]
+#[must_use]
+pub fn look_angles_to(from: Vec3, to: Vec3) -> (f32, f32) {
+    let d = to - from;
+    let horiz = (d.x * d.x + d.y * d.y).sqrt();
+    let yaw = if horiz > 1e-4 {
+        d.y.atan2(d.x).to_degrees()
+    } else {
+        0.0
+    };
+    let pitch = if horiz > 1e-4 || d.z.abs() > 1e-4 {
+        (-d.z.atan2(horiz).to_degrees()).clamp(-89.0, 89.0)
+    } else {
+        0.0
+    };
+    (pitch, yaw)
+}
+
+#[inline]
+fn approach_angle_wrapped(current: f32, target: f32, max_step: f32) -> f32 {
+    let delta = shortest_deg_delta(current, target);
+    if delta.abs() <= max_step {
+        target
+    } else {
+        current + delta.signum() * max_step
+    }
+}
+
+#[inline]
+fn approach_angle_clamped(current: f32, target: f32, max_step: f32) -> f32 {
+    let delta = target - current;
+    if delta.abs() <= max_step {
+        target
+    } else {
+        current + delta.signum() * max_step
+    }
+}
