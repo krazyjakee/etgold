@@ -12,10 +12,14 @@
 //!   balancing, human-join slot yielding, warmup auto-ready, and the authentic W:ET Wounded /
 //!   Limbo / Reinforce-Wave state machine.
 
+pub mod classes;
+pub mod combat;
 pub mod lifecycle;
 pub mod locomotion;
 pub mod objectives;
 pub mod path;
+pub mod perception;
+pub mod squad;
 pub mod vehicles;
 
 #[cfg(test)]
@@ -28,6 +32,21 @@ use etgold_cvar::InfoString;
 use etgold_net::UserCmd;
 use glam::Vec3;
 
+pub use classes::{
+    ActiveHeavyCounts, BotLoadoutSelection, ClassAction, CovertOpsBrain, CovertOpsTickInput,
+    DynamitePhase, EnemyCorpseInfo, EnemyDynamiteInfo, EngineerBrain, EngineerTickInput,
+    FieldOpsBrain, FieldOpsTickInput, FireSupportTarget, LandmineOpportunity, MedicAllyInfo,
+    MedicBrain, MedicTickInput, PlantObjectiveInfo, RepairTargetInfo, SatchelPhase, SoldierBrain,
+    SoldierTickInput, TeamRosterCounts, TeamWeaponLimits, choose_balanced_class,
+    select_bot_loadout,
+};
+pub use combat::{
+    AimStepOutput, BotAimController, CombatMovementOutput, CombatMovementSuppress,
+    DEFAULT_SPLASH_SAFETY_RADIUS, DifficultyCombatProfile, ET_GRAVITY, HEAT_FEATHER_HIGH,
+    HEAT_FEATHER_LOW, OwnedWeaponAmmo, WeaponCategory, WeaponCombatSpec, WeaponSelectContext,
+    compute_ballistic_aim_point, compute_combat_movement, friendly_in_line_of_fire,
+    select_best_weapon, weapon_combat_spec,
+};
 pub use lifecycle::{
     BOT_STATUS_PING_MS, BOT_USERINFO_FLAG_KEY, BotClass, BotCommand, BotConfig, BotMatchPhase,
     BotQuotaPlan, BotVitalDecision, BotVitalInput, BotVitalState, DEFAULT_BOT_DIFFICULTY,
@@ -54,6 +73,24 @@ pub use path::{
     DEFAULT_NAV_SNAP_DISTANCE, DEFAULT_VEHICLE_CLEARANCE, DynamicGateKind, DynamicNavState,
     NavPath, NavWaypoint, PathFilter, find_nearest_passable_poly, find_path,
     find_path_allowing_partial,
+};
+pub use perception::{
+    BLOWN_DISGUISE_MEMORY_MS, BotPerception, BotPosture, CollisionWorldLos, DEFAULT_FOV_DEG,
+    DEFAULT_VIEW_RANGE, DISGUISE_MAX_DETECT_DIST, EYE_HEIGHT_CROUCHED, EYE_HEIGHT_PRONE,
+    EYE_HEIGHT_STANDING, HazardAvoidance, HazardKind, LosChecker, OBJECTIVE_AUTO_DETECT_RADIUS,
+    PerceivedTarget, PerceptionObserver, SensoryEvent, SensoryEventKind, SmokeCloud,
+    TARGET_MEMORY_MS, VisibleCandidate, WorldHazard, ZOOMED_FOV_DEG, ZOOMED_VIEW_RANGE,
+    blocked_by_smoke, disguise_detection_probability, evaluate_hazard_avoidance,
+    segment_intersects_sphere,
+};
+pub use squad::{
+    BASE_BOT_VOICE_COOLDOWN_MS, BASE_SAME_MACRO_COOLDOWN_MS, BASE_TEAM_VOICE_COOLDOWN_MS,
+    BotFireteamState, CABINET_DETOUR_RADIUS, DEFAULT_FIRETEAM_ORDER_DURATION_MS,
+    FireteamInviteDecision, FireteamMovementDirective, FireteamOrder, FireteamSyncStatus,
+    HUMAN_SUPPORT_RESPONSE_RANGE, HumanRequestAction, HumanSquadRequest, PICKUP_DETOUR_RADIUS,
+    PickupKind, PickupSelection, SustainNeed, VoiceChatLimiter, VoiceMacro, WorldPickup,
+    evaluate_human_request_response, formation_follow_pos, parse_human_chat_request,
+    parse_human_voice_macro, select_sustain_pickup,
 };
 pub use vehicles::{
     AntiArmorDecision, BailoutReason, BotVehicleSnapshot, TANK_NAV_CLEARANCE, TANK_STANDOFF_MAX,
