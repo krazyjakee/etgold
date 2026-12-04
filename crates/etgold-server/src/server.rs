@@ -2825,12 +2825,18 @@ impl DedicatedServer {
         // hashes, and `sv_pure` referenced paks (#168).
         if next_mode == EtGoldServerMode::Native {
             let loaded_defs = LoadedVehicleDefs::load_from_vfs(&self.state.vfs);
-            let vehicle_ent_str = egw_manifest
-                .map(|m| m.entity_string.as_str())
-                .unwrap_or_else(|| self.state.world.collision().entity_string());
-            loaded_defs.publish_configstrings(vehicle_ent_str, |idx, val| {
-                self.state.world.set_configstring(idx, val);
-            });
+            let mut cs_updates = Vec::new();
+            {
+                let vehicle_ent_str = egw_manifest
+                    .map(|m| m.entity_string.as_str())
+                    .unwrap_or_else(|| self.state.world.collision().entity_string());
+                loaded_defs.publish_configstrings(vehicle_ent_str, |idx, val| {
+                    cs_updates.push((idx, val.to_owned()));
+                });
+            }
+            for (idx, val) in cs_updates {
+                self.state.world.set_configstring(idx, &val);
+            }
             self.state.vehicle_defs = loaded_defs;
         } else {
             self.state.vehicle_defs = LoadedVehicleDefs::with_builtins();
@@ -5308,14 +5314,22 @@ impl DedicatedServer {
         // Discover and publish active data-driven vehicle definitions from VFS for Native maps
         // before `GAME_INIT` so `NativeVehicleGameHost` and clients receive identical IDs, paths,
         // hashes, and `sv_pure` referenced paks (#168).
-        if next_mode == EtGoldServerMode::Native {
+        if self.state.mode == EtGoldServerMode::Native {
             let loaded_defs = LoadedVehicleDefs::load_from_vfs(&self.state.vfs);
-            let vehicle_ent_str = egw_manifest
-                .map(|m| m.entity_string.as_str())
-                .unwrap_or_else(|| self.state.world.collision().entity_string());
-            loaded_defs.publish_configstrings(vehicle_ent_str, |idx, val| {
-                self.state.world.set_configstring(idx, val);
-            });
+            let mut cs_updates = Vec::new();
+            {
+                let vehicle_ent_str = self
+                    .territory_manifest
+                    .as_ref()
+                    .map(|m| m.entity_string.as_str())
+                    .unwrap_or_else(|| self.state.world.collision().entity_string());
+                loaded_defs.publish_configstrings(vehicle_ent_str, |idx, val| {
+                    cs_updates.push((idx, val.to_owned()));
+                });
+            }
+            for (idx, val) in cs_updates {
+                self.state.world.set_configstring(idx, &val);
+            }
             self.state.vehicle_defs = loaded_defs;
         } else {
             self.state.vehicle_defs = LoadedVehicleDefs::with_builtins();
@@ -6249,18 +6263,6 @@ impl DedicatedServer {
         }
         if !self.territory_match_started {
             self.territory_match_started = true;
-            // Small-population layout (`min_players`): evaluated once per round, counting every
-            // connected human and bot (players still loading after a map change included).
-            let population = self
-                .state
-                .clients
-                .iter()
-                .flatten()
-                .filter(|c| ServerState::is_live_client_state(c.state))
-                .count();
-            if let Some(engine) = self.territory_engine.as_mut() {
-                engine.apply_min_players(population);
-            }
             self.state
                 .set_configstring(CS_LEVEL_START_TIME, &level_time_ms.to_string());
             self.state.set_configstring(CS_WOLFINFO, r"\gamestate\0");
