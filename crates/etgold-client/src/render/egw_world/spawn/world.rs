@@ -36,9 +36,11 @@ pub(super) fn apply_egw_sun_light(
         Without<crate::render::sky::SkyPortalSunLight>,
     >,
 ) {
-    let profile = render_settings
-        .map(RenderSettings::profile)
-        .unwrap_or_else(|| RenderSettings::default().profile());
+    // Large-world sun: longer 4-cascade CSM on High / Ultra shadows (#183).
+    let profile = render_settings.map_or_else(
+        || RenderSettings::default().profile_for_world(true),
+        |settings| settings.profile_for_world(true),
+    );
 
     let incoming_raw = Vec3::from_array(sun.direction);
     let toward_sun_et = if incoming_raw.is_finite() && incoming_raw.length_squared() > 1e-12 {

@@ -453,6 +453,9 @@ pub(super) fn spawn_instances_and_layers(
     let fade_half = impostor::IMPOSTOR_FADE_HALF_WIDTH;
     let imp_fade_start = (imp_fade_end - fade_half).max(0.0);
     let lod_fade_half = 384.0_f32;
+    // `r_lodDistanceScale` applied to the manifest's own per-prop LOD hand-over distances, so the
+    // GPU dither bands stay aligned with the CPU pass (`EgwRenderBudget::prop_lod_distance`).
+    let lod_scale = state.budget.effective_lod_distance_scale();
     let max_prop_cull = state
         .budget
         .cosmetic_cull_distance
@@ -615,7 +618,8 @@ pub(super) fn spawn_instances_and_layers(
             } else {
                 state.budget.cosmetic_cull_distance
             };
-            let lod0_cutoff = lod1_spec.map_or(far_cutoff, |(_, d)| d.min(far_cutoff));
+            let lod1_cutoff = lod1_spec.map(|(_, d)| d * lod_scale);
+            let lod0_cutoff = lod1_cutoff.map_or(far_cutoff, |d| d.min(far_cutoff));
             let (s_lod0_range, s_lod1_range) = scatter_chunk_visibility_ranges(
                 lod1_model.is_some(),
                 lod0_cutoff,
@@ -719,7 +723,7 @@ pub(super) fn spawn_instances_and_layers(
                 .lod_models
                 .iter()
                 .take(lod_chain.len() - 1)
-                .map(|lod| lod.max_distance)
+                .map(|lod| lod.max_distance * lod_scale)
                 .collect();
             dithered_lod_chain_ranges(
                 &boundaries,

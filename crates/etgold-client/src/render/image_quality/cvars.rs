@@ -51,6 +51,10 @@ pub const RENDER_CVAR_DEFAULTS: &[(&str, &str)] = &[
     // `.md3` / `.mdm` level of detail
     ("r_lodbias", "0"),
     ("r_lodscale", "5"),
+    // Sun CSM far bound override (`0` = automatic per `r_shadowQuality` / world size) and the
+    // `.egw` LOD / HLOD / impostor switch distance multiplier (`RenderSettings`, #183)
+    ("r_shadowDistance", "0"),
+    ("r_lodDistanceScale", "1"),
     // "ERROR" marker on models that fail to load
     ("r_showMissingModels", "1"),
     // Optional etgold-only `.glb` overrides beside `.md3`/`.mdc` static props

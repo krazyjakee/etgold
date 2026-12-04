@@ -68,6 +68,21 @@ pub const MAX_CDLOD_LEVEL: u32 = 4;
 /// Default terrain edge skirt drop (Quake units) added along tile borders to hide T-junction
 /// cracks between adjacent tiles at different CDLOD levels.
 pub const DEFAULT_TERRAIN_SKIRT_DEPTH: f32 = 32.0;
+/// Smallest accepted `r_lodDistanceScale`.
+pub const MIN_LOD_DISTANCE_SCALE: f32 = 0.25;
+/// Largest accepted `r_lodDistanceScale`.
+pub const MAX_LOD_DISTANCE_SCALE: f32 = 4.0;
+
+/// `r_lodDistanceScale` clamped to [`MIN_LOD_DISTANCE_SCALE`]`..=`[`MAX_LOD_DISTANCE_SCALE`]
+/// (`1.0` when non-finite or not positive).
+#[must_use]
+pub fn sanitize_lod_distance_scale(value: f32) -> f32 {
+    if value.is_finite() && value > 0.0 {
+        value.clamp(MIN_LOD_DISTANCE_SCALE, MAX_LOD_DISTANCE_SCALE)
+    } else {
+        1.0
+    }
+}
 
 /// Per-tier CDLOD and instance LOD configuration.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,6 +116,10 @@ pub struct EgwRenderBudget {
     /// Use baked GPU hemi-octahedral impostors (and spatially chunked impostor batches) beyond
     /// `impostor_switch_distance` even for props that have `lod_models`.
     pub octahedral_impostors: bool,
+    /// Multiplier already folded into the switch distances above and applied to each prop's own
+    /// `.egw` `lod_models` hand-over distances (`r_lodDistanceScale`, see
+    /// [`Self::with_lod_distance_scale`]).
+    pub lod_distance_scale: f32,
 }
 
 impl Default for EgwRenderBudget {
@@ -117,13 +136,16 @@ impl Default for EgwRenderBudget {
             min_prop_view_angle: 0.0,
             aerial_haze: false,
             octahedral_impostors: true,
+            lod_distance_scale: 1.0,
         }
     }
 }
 
 impl EgwRenderBudget {
     /// Per-tier ETGold World render budget calibrated for 2012 `Low` through modern `High`
-    /// hardware.
+    /// hardware. `High` / `Mid` keep full meshes out to 14 000 / 10 000 units before impostors
+    /// (#183); every switch is softened by the `lod` hysteresis deadbands and the GPU
+    /// `VisibilityRange` LOD / impostor dither.
     ///
     /// Fairness rule: `min_occluder_distance` is identical across every tier so low settings
     /// never reveal more than high settings.
@@ -133,28 +155,30 @@ impl EgwRenderBudget {
             HardwareTier::High => Self {
                 max_resident_tiles: 64,
                 min_cdlod_level: 0,
-                cdlod_base_distance: 2560.0,
-                hlod_switch_distance: 10_240.0,
-                impostor_switch_distance: 10_000.0,
+                cdlod_base_distance: 3072.0,
+                hlod_switch_distance: 14_336.0,
+                impostor_switch_distance: 14_000.0,
                 cosmetic_cull_distance: 28_000.0,
                 min_occluder_distance: 16_000.0,
                 lod_prop_cull_distance: 96_000.0,
                 min_prop_view_angle: 0.0012,
                 aerial_haze: true,
                 octahedral_impostors: true,
+                lod_distance_scale: 1.0,
             },
             HardwareTier::Mid => Self {
                 max_resident_tiles: 32,
                 min_cdlod_level: 0,
-                cdlod_base_distance: 2048.0,
-                hlod_switch_distance: 8192.0,
-                impostor_switch_distance: 8_000.0,
+                cdlod_base_distance: 2560.0,
+                hlod_switch_distance: 10_240.0,
+                impostor_switch_distance: 10_000.0,
                 cosmetic_cull_distance: 20_000.0,
                 min_occluder_distance: 16_000.0,
                 lod_prop_cull_distance: 72_000.0,
                 min_prop_view_angle: 0.002,
                 aerial_haze: true,
                 octahedral_impostors: true,
+                lod_distance_scale: 1.0,
             },
             HardwareTier::Low => Self {
                 // 2012 reference class (GTX 650 / HD 7750 1 GB VRAM, Core i3-3220, 4 GB RAM).
@@ -169,6 +193,7 @@ impl EgwRenderBudget {
                 min_prop_view_angle: 0.003,
                 aerial_haze: false,
                 octahedral_impostors: true,
+                lod_distance_scale: 1.0,
             },
             HardwareTier::Software => Self {
                 max_resident_tiles: 9,
@@ -182,8 +207,38 @@ impl EgwRenderBudget {
                 min_prop_view_angle: 0.004,
                 aerial_haze: false,
                 octahedral_impostors: false,
+                lod_distance_scale: 1.0,
             },
         }
+    }
+
+    /// Scale the CDLOD, HLOD and impostor switch distances (and, through
+    /// [`Self::lod_distance_scale`], every prop's own LOD hand-overs) by `scale`
+    /// (`r_lodDistanceScale`, sanitized by [`sanitize_lod_distance_scale`]).
+    ///
+    /// Draw / cull distances and the fairness-bound `min_occluder_distance` are untouched, so a
+    /// low scale never hides more gameplay geometry than another client's.
+    #[must_use]
+    pub fn with_lod_distance_scale(mut self, scale: f32) -> Self {
+        let scale = sanitize_lod_distance_scale(scale);
+        self.cdlod_base_distance *= scale;
+        self.hlod_switch_distance *= scale;
+        self.impostor_switch_distance *= scale;
+        self.lod_distance_scale = sanitize_lod_distance_scale(self.lod_distance_scale * scale);
+        self
+    }
+
+    /// [`Self::lod_distance_scale`], sanitized (`1.0` when corrupt).
+    #[must_use]
+    pub fn effective_lod_distance_scale(&self) -> f32 {
+        sanitize_lod_distance_scale(self.lod_distance_scale)
+    }
+
+    /// Camera `distance` mapped into the unscaled space of a prop's `.egw` `lod_models`
+    /// hand-over distances (`distance / lod_distance_scale`).
+    #[must_use]
+    pub fn prop_lod_distance(&self, distance: f32) -> f32 {
+        distance / self.effective_lod_distance_scale()
     }
 
     /// Enforce server-mandated view distance and fog bounds from `CS_SYSTEMINFO`
@@ -375,6 +430,8 @@ pub struct EgwWorldRenderState {
     synced_tier: Option<HardwareTier>,
     /// Last visual preset synced into `base_budget` via [`RenderSettings::native_tier_settings`].
     synced_preset: Option<VisualPreset>,
+    /// Last `r_lodDistanceScale` synced into `base_budget`.
+    synced_lod_scale: Option<f32>,
     /// Shared empty placeholder mesh handle assigned to evicted terrain tiles so VRAM frees
     /// cleanly.
     evicted_tile_mesh: Option<Handle<Mesh>>,
@@ -455,18 +512,27 @@ impl EgwWorldRenderState {
         limits: ServerViewLimits,
     ) {
         let preset = render_settings.map(|s| s.preset);
+        let lod_scale = render_settings.map(|s| s.lod_distance_scale);
         let prev_budget = self.budget;
         if let Some(tier) = tier {
-            if self.synced_tier != Some(tier)
+            let same_tier = self.synced_tier == Some(tier);
+            if !same_tier
                 || self.synced_preset != preset
+                || self.synced_lod_scale != lod_scale
                 || self.server_view_limits != limits
             {
                 self.synced_tier = Some(tier);
                 self.synced_preset = preset;
+                self.synced_lod_scale = lod_scale;
+                // Spawn may have disabled octahedral impostors for this adapter / tier (none
+                // were baked); a preset or LOD-scale re-sync on the same tier must not re-enable
+                // them.
+                let keep_octahedral = !same_tier || self.base_budget.octahedral_impostors;
                 self.base_budget = render_settings.map_or_else(
                     || EgwRenderBudget::for_tier(tier),
                     |settings| settings.native_tier_settings(tier).egw,
                 );
+                self.base_budget.octahedral_impostors &= keep_octahedral;
                 self.server_view_limits = limits;
                 self.budget = self.base_budget.with_server_view_limits(limits);
             }

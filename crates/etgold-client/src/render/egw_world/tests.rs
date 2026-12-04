@@ -944,6 +944,86 @@ fn spawn_egw_world_applies_manifest_sun_light_and_tier_budget() {
 }
 
 #[test]
+fn spawn_egw_world_stretches_sun_shadows_and_applies_lod_distance_scale() {
+    let egw_assets = std::sync::Arc::new(EgwWorldAssets {
+        manifest: test_manifest(Vec::new(), Vec::new()),
+        tiles: Vec::new(),
+    });
+    let settings = RenderSettings {
+        lod_distance_scale: 2.0,
+        ..RenderSettings::default()
+    };
+    let default_hp = HardwareProfileState::default();
+    let high_hp = HardwareProfileState {
+        recommendation: crate::hardware_profile::HardwareRecommendation {
+            tier: HardwareTier::High,
+            ..default_hp.recommendation
+        },
+        ..default_hp
+    };
+
+    let mut app = App::new();
+    app.init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<Assets<impostor::EgwImpostorMaterial>>()
+        .init_resource::<EgwWorldRenderState>()
+        .init_resource::<ClearColor>()
+        .init_resource::<GlobalAmbientLight>()
+        .insert_resource(settings)
+        .insert_resource(high_hp)
+        .insert_resource(crate::render::LoadedMapAssets {
+            egw: Some(egw_assets),
+            ..Default::default()
+        })
+        .add_systems(Update, spawn_egw_world_system);
+    app.update();
+
+    // `r_lodDistanceScale 2` doubles the switch distances, never the fairness-bound occluder
+    // distance or the cosmetic cull distance.
+    let high = EgwRenderBudget::for_tier(HardwareTier::High);
+    let state = app.world().resource::<EgwWorldRenderState>();
+    assert_eq!(
+        state.budget.impostor_switch_distance,
+        high.impostor_switch_distance * 2.0
+    );
+    assert_eq!(
+        state.budget.hlod_switch_distance,
+        high.hlod_switch_distance * 2.0
+    );
+    assert_eq!(state.budget.lod_distance_scale, 2.0);
+    assert_eq!(
+        state.budget.min_occluder_distance,
+        high.min_occluder_distance
+    );
+    assert_eq!(
+        state.budget.cosmetic_cull_distance,
+        high.cosmetic_cull_distance
+    );
+
+    // ET Gold (Ultra shadows) on a large world: 4 cascades out to 10 240 units, with the same
+    // close-up first cascade as stock maps.
+    let mut sun_q = app
+        .world_mut()
+        .query::<(&DirectionalLight, &bevy::light::CascadeShadowConfig)>();
+    let (dl, cascades) = sun_q
+        .iter(app.world())
+        .next()
+        .expect("directional sun spawned");
+    assert!(dl.shadow_maps_enabled);
+    assert_eq!(
+        cascades.bounds.len(),
+        crate::render::presets::LARGE_WORLD_SHADOW_CASCADES
+    );
+    assert!((cascades.bounds[0] - 384.0).abs() < 1e-3);
+    let far = cascades.bounds.last().copied().unwrap_or_default();
+    assert!(
+        (far - crate::render::presets::LARGE_WORLD_ULTRA_SHADOW_MAX_DISTANCE).abs() < 1.0,
+        "{far}"
+    );
+}
+
+#[test]
 fn spawn_egw_world_loads_terrain_splat_and_materials_with_fallback() {
     let root = temp_vfs_dir("terrain_splat");
     let etmain = root.join("etmain");

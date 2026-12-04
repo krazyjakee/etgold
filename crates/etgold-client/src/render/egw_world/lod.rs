@@ -366,7 +366,9 @@ fn choose(
         }
         _ => distance,
     };
-    InstanceLodChoice::Mesh(select_mesh_level(instance, effective_dist, coarsest))
+    // Manifest hand-over distances scale with `r_lodDistanceScale`.
+    let lod_dist = budget.prop_lod_distance(effective_dist);
+    InstanceLodChoice::Mesh(select_mesh_level(instance, lod_dist, coarsest))
 }
 
 /// Choice for a single instance at `distance` (its own HLOD cluster decided by that distance
@@ -644,6 +646,57 @@ mod tests {
         assert_eq!(
             select_instance_lod_choice(&bush, 8000.0, &fallback),
             InstanceLodChoice::Impostor
+        );
+    }
+
+    #[test]
+    fn lod_distance_scale_stretches_switches_but_never_cull_or_occluder_distances() {
+        let mut tree = inst("models/tree.glb", 0.0, false);
+        tree.lod_models = vec![
+            EgwLodEntry {
+                max_distance: 2500.0,
+                model_path: "models/tree.glb".to_owned(),
+            },
+            EgwLodEntry {
+                max_distance: 5000.0,
+                model_path: "models/tree_lod1.glb".to_owned(),
+            },
+        ];
+        let base = EgwRenderBudget {
+            octahedral_impostors: true,
+            ..budget()
+        };
+        let far = base.with_lod_distance_scale(1.5);
+        assert_eq!(far.hlod_switch_distance, 6000.0);
+        assert_eq!(far.impostor_switch_distance, 9000.0);
+        assert_eq!(far.cosmetic_cull_distance, base.cosmetic_cull_distance);
+        assert_eq!(far.min_occluder_distance, base.min_occluder_distance);
+
+        // The prop's own LOD0 -> LOD1 hand-over moves from 2500 to 3750 units.
+        assert_eq!(
+            select_instance_lod_choice(&tree, 3000.0, &base),
+            InstanceLodChoice::Mesh(2)
+        );
+        assert_eq!(
+            select_instance_lod_choice(&tree, 3000.0, &far),
+            InstanceLodChoice::Mesh(1)
+        );
+        // The impostor switch moves from 6000 to 9000 units.
+        assert_eq!(
+            select_instance_lod_choice(&tree, 8000.0, &base),
+            InstanceLodChoice::Impostor
+        );
+        assert_eq!(
+            select_instance_lod_choice(&tree, 8000.0, &far),
+            InstanceLodChoice::Mesh(2)
+        );
+
+        // Corrupt values are neutral; extreme ones clamp.
+        assert_eq!(base.with_lod_distance_scale(f32::NAN), base);
+        assert_eq!(base.with_lod_distance_scale(-2.0), base);
+        assert_eq!(
+            base.with_lod_distance_scale(100.0).impostor_switch_distance,
+            6000.0 * crate::render::egw_world::MAX_LOD_DISTANCE_SCALE
         );
     }
 
