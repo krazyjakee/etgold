@@ -98,12 +98,12 @@ impl GoalTeamMask {
     #[inline]
     #[must_use]
     pub const fn includes(self, team: BotTeam) -> bool {
-        match (self, team) {
+        matches!(
+            (self, team),
             (Self::AxisOnly, BotTeam::Axis)
-            | (Self::AlliesOnly, BotTeam::Allies)
-            | (Self::Both, BotTeam::Axis | BotTeam::Allies) => true,
-            _ => false,
-        }
+                | (Self::AlliesOnly, BotTeam::Allies)
+                | (Self::Both, BotTeam::Axis | BotTeam::Allies)
+        )
     }
 
     /// Convert a [`BotTeam`] to a single-team mask (`Spectator` maps to `Both`).
@@ -493,9 +493,10 @@ fn strip_toml_comment(line: &str) -> &str {
 
 fn parse_toml_string(val: &str, line_no: usize) -> Result<String, String> {
     let trimmed = val.trim();
-    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        Ok(trimmed[1..trimmed.len() - 1].to_owned())
-    } else if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
         Ok(trimmed[1..trimmed.len() - 1].to_owned())
     } else {
         Err(format!(
