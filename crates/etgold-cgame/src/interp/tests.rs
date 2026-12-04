@@ -1073,3 +1073,129 @@ fn vehicles_predict_as_oriented_hulls_not_packed_squares() {
         }]
     ));
 }
+
+/// Remote `ET_PLAYER` at `x` running along +X at `vx` (`TR_INTERPOLATE`, `trDelta` = velocity).
+fn remote_player(number: i32, x: f32, vx: f32) -> EntityState {
+    EntityState {
+        number,
+        e_type: ET_PLAYER,
+        pos: make_tr(
+            TrajectoryType::Interpolate,
+            0,
+            0,
+            Vec3::new(x, 0.0, 0.0),
+            Vec3::new(vx, 0.0, 0.0),
+        ),
+        ..EntityState::default()
+    }
+}
+
+/// A player body in a Native-only client slot (`64..128`): marks the stream as Native.
+fn native_marker() -> EntityState {
+    EntityState {
+        number: 70,
+        e_type: ET_PLAYER,
+        ..EntityState::default()
+    }
+}
+
+/// 20 Hz snapshots of a player running at 320 u/s that the server refreshes only every third
+/// snapshot (carried forward unchanged in between).
+fn throttled_runner_snapshots(native: bool) -> Vec<Snapshot> {
+    let mut fresh = remote_player(3, 0.0, 320.0);
+    (0..12)
+        .map(|i| {
+            let t = 1000 + i * 50;
+            if i % 3 == 0 {
+                fresh = remote_player(3, 0.32 * (t - 1000) as f32, 320.0);
+            }
+            let mut snap = ps_snapshot(t, 0, 0.0, 0);
+            snap.entities = if native {
+                vec![fresh, native_marker()]
+            } else {
+                vec![fresh]
+            };
+            snap
+        })
+        .collect()
+}
+
+fn entity_x(interp: &SnapshotInterpolator, number: i32) -> f32 {
+    interp
+        .interpolate_entities()
+        .iter()
+        .find(|e| e.number == number)
+        .expect("entity")
+        .origin
+        .x
+}
+
+#[test]
+fn stock_streams_keep_snapshot_pair_lerp_for_carried_players() {
+    let mut interp = SnapshotInterpolator::new();
+    for snap in throttled_runner_snapshots(false) {
+        interp.push_snapshot(snap);
+    }
+    // Between two snapshots holding the same state the classic lerp holds still.
+    interp.advance_time(1075);
+    assert!(entity_x(&interp, 3).abs() < 1e-6);
+}
+
+#[test]
+fn native_throttled_players_move_smoothly_between_their_updates() {
+    let mut interp = SnapshotInterpolator::new();
+    for snap in throttled_runner_snapshots(true) {
+        interp.push_snapshot(snap);
+    }
+    let mut prev = None;
+    for t in (1200..=1500).step_by(10) {
+        interp.advance_time(t);
+        let x = entity_x(&interp, 3);
+        if let Some(prev) = prev {
+            let step = x - prev;
+            assert!(
+                (2.0..4.5).contains(&step),
+                "t={t}: step {step} ({prev} -> {x})"
+            );
+        }
+        prev = Some(x);
+    }
+}
+
+#[test]
+fn native_tracks_ease_into_a_stop_without_snapping() {
+    let mut interp = SnapshotInterpolator::new();
+    // Refreshed every 150 ms; runs at 320 u/s until server time 1600, then stands still.
+    let state_at = |t: i32| {
+        let x = 0.32 * (t.min(1600) - 1000) as f32;
+        remote_player(3, x, if t < 1600 { 320.0 } else { 0.0 })
+    };
+    let mut fresh = state_at(1000);
+    let mut next_snap_time = 1000;
+    let mut last_x = None;
+    let mut max_step = 0.0f32;
+    for frame in 0..150 {
+        let t = 1000 + frame * 10;
+        // Each snapshot arrives 40 ms before the client renders its time.
+        while next_snap_time <= t + 40 {
+            if (next_snap_time - 1000) % 150 == 0 {
+                fresh = state_at(next_snap_time);
+            }
+            let mut snap = ps_snapshot(next_snap_time, 0, 0.0, 0);
+            snap.entities = vec![fresh, native_marker()];
+            interp.push_snapshot(snap);
+            next_snap_time += 50;
+        }
+        interp.advance_time(t);
+        let x = entity_x(&interp, 3);
+        if let Some(prev) = last_x {
+            let step: f32 = x - prev;
+            max_step = max_step.max(step.abs());
+            assert!(step > -0.5, "t={t}: moved backwards {prev} -> {x}");
+        }
+        last_x = Some(x);
+    }
+    assert!(max_step < 8.0, "largest per-frame jump {max_step}");
+    let settled = last_x.expect("frames ran");
+    assert!((settled - 192.0).abs() < 0.5, "settled at {settled}");
+}

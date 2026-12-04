@@ -1515,3 +1515,111 @@ fn carried_moving_player_state_extrapolates_once_and_then_stays_identical() {
     idle.pos.tr_delta = Vec3::ZERO;
     assert!(extrapolated_carry_state(&idle, 1000).is_none());
 }
+
+#[test]
+fn throttled_entity_carries_latest_sent_state_instead_of_older_acked_base() {
+    let world = IbspCollisionWorld::empty();
+    let baselines = BTreeMap::new();
+    let observer = ObserverView {
+        client_num: 0,
+        eye_origin: Vec3::ZERO,
+        velocity: Vec3::ZERO,
+        team: EntityTeam::Allies,
+        view_distance: 2048.0,
+        byte_budget: DEFAULT_SNAPSHOT_MTU_BUDGET,
+    };
+    let acked = make_entity(
+        10,
+        Vec3::new(100.0, 0.0, 0.0),
+        EntityTeam::Neutral,
+        false,
+        32,
+    );
+    // The client's delta base still predates the last update it was sent (one round trip).
+    let old_snap = Snapshot {
+        server_time: 1000,
+        message_num: 1,
+        delta_num: -1,
+        snap_flags: 0,
+        area_mask: InlineAreaMask::from_slice(&[0]),
+        player_state: PlayerState::default(),
+        entities: vec![acked.state],
+        server_command_num: 0,
+        valid: true,
+    };
+    let roomy = DynamicMtuBudget {
+        old_snap: Some(&old_snap),
+        baselines: &baselines,
+        profile: ProtocolProfile::EtGoldNative,
+        remaining_bytes: 1000,
+        max_entities: 256,
+    };
+    let mut state = ClientInterestState::new();
+
+    let sent = make_entity(
+        10,
+        Vec3::new(150.0, 0.0, 0.0),
+        EntityTeam::Neutral,
+        false,
+        32,
+    );
+    let mut grid = SpatialGrid::default();
+    grid.rebuild(std::slice::from_ref(&sent));
+    let first = select_entities_with_dynamic_mtu(
+        &world,
+        &grid,
+        std::slice::from_ref(&sent),
+        &observer,
+        &mut state,
+        &roomy,
+    );
+    assert_eq!(first.entities, vec![sent.state]);
+
+    // No room for a fresh update: the entity must keep the state it was last sent rather than
+    // roll back to the acknowledged one.
+    let moved = make_entity(
+        10,
+        Vec3::new(200.0, 0.0, 0.0),
+        EntityTeam::Neutral,
+        false,
+        32,
+    );
+    grid.rebuild(std::slice::from_ref(&moved));
+    let starved = DynamicMtuBudget {
+        remaining_bytes: 0,
+        ..roomy
+    };
+    let second = select_entities_with_dynamic_mtu(
+        &world,
+        &grid,
+        std::slice::from_ref(&moved),
+        &observer,
+        &mut state,
+        &starved,
+    );
+    assert_eq!(second.entities, vec![sent.state]);
+    assert_eq!(second.updated_count, 1);
+
+    // Once acknowledged, the same state is a plain 0-bit carry again.
+    let acked_snap = Snapshot {
+        server_time: 1050,
+        message_num: 2,
+        entities: vec![sent.state],
+        ..old_snap.clone()
+    };
+    let caught_up = DynamicMtuBudget {
+        old_snap: Some(&acked_snap),
+        ..starved
+    };
+    let third = select_entities_with_dynamic_mtu(
+        &world,
+        &grid,
+        std::slice::from_ref(&moved),
+        &observer,
+        &mut state,
+        &caught_up,
+    );
+    assert_eq!(third.entities, vec![sent.state]);
+    assert_eq!(third.updated_count, 0);
+    assert_eq!(third.carried_forward_count, 1);
+}

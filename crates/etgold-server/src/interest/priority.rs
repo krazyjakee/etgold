@@ -85,6 +85,10 @@ pub struct ClientInterestState {
     pub visible_enemies: Vec<i32>,
     tick_counter: u64,
     occluded_los_cache: HashMap<i32, OccludedLosCacheEntry>,
+    /// Entities (sorted ascending) of the latest snapshot assembled for this client: what it
+    /// holds, or will hold once in-flight snapshots arrive, newer than its acknowledged delta
+    /// base. Throttled entities are carried forward from here so they never roll back.
+    last_sent_entities: Vec<EntityState>,
 }
 
 impl ClientInterestState {
@@ -124,6 +128,7 @@ impl ClientInterestState {
         self.priority_accumulator.clear();
         self.visible_enemies.clear();
         self.occluded_los_cache.clear();
+        self.last_sent_entities.clear();
         self.tick_counter = 0;
     }
 
@@ -251,6 +256,20 @@ impl InterestResult {
     ) -> QuantizedSoundOrigin {
         route_sound_origin_for_observer(source_entity_num, raw_origin, &self.relevant_entity_nums)
     }
+}
+
+/// Starting accumulator value for an entity that just became relevant: a deterministic
+/// per-entity phase in `[0.0, 0.9)` (golden-ratio sequence over entity numbers).
+///
+/// Throttled entities that turn relevant together (spawn waves, a teleporting observer) would
+/// otherwise all reach [`PRIORITY_SEND_THRESHOLD`] on the same tick and keep firing in lockstep:
+/// periodic bursts that overflow the MTU budget, get partly deferred and turn a steady cadence
+/// into irregular gaps. Staggered phases spread them evenly over their cadence; since the
+/// accumulator resets to `0.0` on every send, each entity then keeps a steady interval.
+#[inline]
+fn initial_priority_phase(entity_num: i32) -> f32 {
+    const GOLDEN_RATIO_FRAC: f32 = 0.618_034;
+    ((entity_num.unsigned_abs() % 4096) as f32 * GOLDEN_RATIO_FRAC).fract() * 0.9
 }
 
 #[inline]
@@ -534,7 +553,14 @@ fn evaluate_relevancy_and_priority(
         let acc = interest_state
             .priority_accumulator
             .entry(entity.state.number)
-            .or_insert(0.0);
+            .or_insert_with(|| {
+                // Throttled entities start at a staggered phase; per-tick ones need none.
+                if inc < PRIORITY_SEND_THRESHOLD {
+                    initial_priority_phase(entity.state.number)
+                } else {
+                    0.0
+                }
+            });
         *acc = (*acc + inc).min(MAX_ACCUMULATED_PRIORITY);
         let score = *acc;
 
@@ -768,51 +794,76 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
 
     updated_entities.sort_by_key(|e| e.number);
 
-    // Relevant moving players not refreshed this tick would be carried forward byte-identical
-    // from `old_snap` and freeze on clients until their next throttled update, then jump (distant
-    // players visibly stutter). Re-time each such carry once as a bounded `TR_LINEAR_STOP`
-    // extrapolation; the change is measured against the MTU budget like any other delta, and later
-    // carries of the converted state stay identical (0 bits).
+    // Relevant entities not refreshed this tick are carried forward from the latest snapshot
+    // assembled for this client, not from its acknowledged delta base `old_snap`: with any latency
+    // the delta base lags a round trip behind, so carrying it verbatim rolls a throttled entity
+    // back to an older state (distant players and vehicles jump back and forth between their
+    // throttled updates) and drops entities first sent in a not-yet-acknowledged snapshot (they
+    // blink out). Such consistency carries cost delta bits against `old_snap` and are always
+    // sent; once the client acknowledges them they stay byte-identical (0 bits).
+    //
+    // A moving player whose latest state the client has acknowledged would freeze until its next
+    // throttled update, then jump: it is re-timed once as a bounded `TR_LINEAR_STOP`
+    // extrapolation when that fits the MTU budget.
     if let (Some(old), Some(old_ents)) = (budget.old_snap, old_ents_opt) {
         let fresh_count = updated_entities.len();
-        for old_state in old_ents {
-            let num = old_state.number;
+        let last_sent = std::mem::take(&mut interest_state.last_sent_entities);
+        let last_sent_sorted = last_sent.windows(2).all(|w| w[0].number < w[1].number);
+        for &num in &scratch.relevant_nums {
             if updated_entities.len() >= budget.max_entities {
                 break;
             }
-            if scratch.relevant_nums.binary_search(&num).is_err()
-                || updated_entities[..fresh_count]
-                    .binary_search_by_key(&num, |e| e.number)
-                    .is_ok()
+            if updated_entities[..fresh_count]
+                .binary_search_by_key(&num, |e| e.number)
+                .is_ok()
             {
                 continue;
             }
+            let old_state = find_entity_state(old_ents, num, old_is_sorted);
+            let Some(base) = find_entity_state(&last_sent, num, last_sent_sorted).or(old_state)
+            else {
+                continue;
+            };
+            let acked = old_state == Some(base);
             let is_player = grid
                 .entity_index(num)
                 .and_then(|idx| entities.get(idx))
                 .is_some_and(|e| e.state.number == num && e.is_player);
-            if !is_player {
-                continue;
-            }
-            let Some(extrapolated) = extrapolated_carry_state(old_state, old.server_time) else {
-                continue;
+            let carry = if acked && is_player {
+                extrapolated_carry_state(base, old.server_time).unwrap_or(*base)
+            } else {
+                *base
+            };
+            let (from_state, force) = match old_state {
+                // Byte-identical carry: `merge_carry_forward_entities` keeps it at 0 bits.
+                Some(prev) if *prev == carry => continue,
+                Some(prev) => (prev, false),
+                None => (
+                    u16::try_from(num)
+                        .ok()
+                        .and_then(|k| budget.baselines.get(&k))
+                        .unwrap_or(&default_baseline),
+                    true,
+                ),
             };
             let Some(delta_bits) = measure_delta_entity_bits(
                 &mut scratch.delta_writer,
-                old_state,
-                &extrapolated,
-                false,
+                from_state,
+                &carry,
+                force,
                 budget.profile,
             ) else {
                 continue;
             };
-            if delta_bits > available_bits {
+            if acked && delta_bits > available_bits {
+                // Optional extrapolation does not fit: plain 0-bit carry instead.
                 continue;
             }
-            available_bits -= delta_bits;
+            available_bits = available_bits.saturating_sub(delta_bits);
             used_delta_bits += delta_bits;
-            updated_entities.push(extrapolated);
+            updated_entities.push(carry);
         }
+        interest_state.last_sent_entities = last_sent;
         if updated_entities.len() > fresh_count {
             updated_entities.sort_by_key(|e| e.number);
         }
@@ -844,7 +895,24 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     );
     assembled.relevant_entity_nums = scratch.relevant_nums.clone();
     interest_state.set_visible_enemies(&assembled.visible_enemies);
+    interest_state.last_sent_entities.clear();
+    interest_state
+        .last_sent_entities
+        .extend_from_slice(&assembled.entities);
     assembled
+}
+
+/// Look up `num` in `states`, by binary search when they are sorted by `number`.
+#[inline]
+fn find_entity_state(states: &[EntityState], num: i32, sorted: bool) -> Option<&EntityState> {
+    if sorted {
+        states
+            .binary_search_by_key(&num, |e| e.number)
+            .ok()
+            .map(|idx| &states[idx])
+    } else {
+        states.iter().find(|e| e.number == num)
+    }
 }
 
 /// Select relevant, visible entities for `observer` in descending priority order up to

@@ -26,6 +26,7 @@ use crate::bg_public::{
 use crate::splines::SplinePaths;
 
 mod movers;
+mod remote;
 mod trajectory;
 
 pub(crate) use movers::carry_point_with_mover;
@@ -291,6 +292,8 @@ pub struct SnapshotInterpolator {
     skipped_snaps: Vec<Arc<Snapshot>>,
     splines: Arc<SplinePaths>,
     vehicle_defs: Arc<VehicleDefRegistry>,
+    /// Per-entity received-state tracks smoothing sparsely updated Native players and vehicles.
+    remote: remote::RemoteMotionTracks,
 }
 
 impl Default for SnapshotInterpolator {
@@ -314,6 +317,7 @@ impl SnapshotInterpolator {
             skipped_snaps: Vec::new(),
             splines: Arc::default(),
             vehicle_defs: Arc::clone(crate::vehicles::builtin_vehicle_registry()),
+            remote: remote::RemoteMotionTracks::default(),
         }
     }
 
@@ -345,6 +349,7 @@ impl SnapshotInterpolator {
         self.frame_interpolation = 0.0;
         self.this_frame_teleport = false;
         self.skipped_snaps.clear();
+        self.remote.clear();
     }
 
     /// Current client interpolation timestamp (`cg.time`, server milliseconds).
@@ -439,12 +444,19 @@ impl SnapshotInterpolator {
             .or(self.next_snap.as_ref())
             .or(self.snap.as_ref())
             && server_count_changed(latest, &snap)
-            && snap.server_time <= latest.server_time
         {
-            self.snap = None;
-            self.next_snap = None;
-            self.queue.clear();
+            // A server restart invalidates every entity's received-state history.
+            self.remote.restart();
+            if snap.server_time <= latest.server_time {
+                self.snap = None;
+                self.next_snap = None;
+                self.queue.clear();
+            }
         }
+        self.remote.ingest(
+            &snap,
+            f64::from(self.cg_time) + f64::from(self.cg_time_sub_ms),
+        );
 
         if self.snap.is_none() {
             self.cg_time = snap.server_time;
@@ -586,6 +598,11 @@ impl SnapshotInterpolator {
             .next_snap
             .as_ref()
             .is_some_and(|ns| server_count_changed(snap, ns));
+        // Native servers update distant players and vehicles at a reduced, irregular rate and
+        // carry them forward unchanged in between: their per-entity received-state tracks replace
+        // the snapshot-pair lerp (#184). Inactive on stock servers.
+        let remote_tracks = self.remote.enabled() && !restarted;
+        let render_ms = f64::from(cg_time) + f64::from(cg_sub_ms);
 
         // Network snapshots are always sorted by ascending `number`, enabling an O(N)
         // zero-allocation two-pointer merge and O(log N) miss-fast `find_entity_sorted` lookups;
@@ -715,6 +732,27 @@ impl SnapshotInterpolator {
                 )
             };
 
+            let mut state = *ent;
+            let (mut origin, mut velocity, mut angles) = (origin, velocity, angles);
+            if remote_tracks
+                && !teleported
+                && linked.is_none()
+                && (ent.e_type == ET_PLAYER || ent.e_type == ET_VEHICLE)
+                && ent.number != snap.player_state.client_num
+                && let Some(pose) = self.remote.pose(ent.number, render_ms)
+            {
+                origin = pose.origin;
+                velocity = pose.velocity;
+                angles = pose.angles;
+                if ent.e_type == ET_VEHICLE {
+                    // Turret, steering and top MG follow the hull's timeline (wheel spin is an
+                    // accumulated phase and stays on the snapshot value).
+                    state.angles = pose.turret;
+                    state.angles2.x = pose.top_mg_pitch_yaw.0;
+                    state.angles2.y = pose.top_mg_pitch_yaw.1;
+                }
+            }
+
             let inline_model_index = if ent.solid == SOLID_BMODEL && ent.modelindex > 0 {
                 Some(ent.modelindex as usize)
             } else {
@@ -734,7 +772,7 @@ impl SnapshotInterpolator {
                 client_num: ent.client_num,
                 team_num: ent.team_num,
                 teleported,
-                state: *ent,
+                state,
             });
         }
     }

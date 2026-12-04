@@ -664,3 +664,36 @@ destruction = "effects/sdkfz_boom.etgfx"
         ("sdkfz_exhaust", "effects/sdkfz_exhaust.etgfx")
     );
 }
+
+#[test]
+fn seated_crew_sit_on_the_drawn_hull_seat_whatever_their_own_origin() {
+    let registry = VehicleDefRegistry::with_builtins();
+    let spec = registry
+        .get_spec(VehicleDefId::TRANSPORT_TRUCK)
+        .expect("builtin truck");
+    let (seat_index, seat) = spec
+        .seats
+        .iter()
+        .enumerate()
+        .find(|(_, seat)| !seat.attached_to_turret)
+        .expect("hull-mounted seat");
+    let seat_index = u8::try_from(seat_index).expect("seat index");
+    let mut drawn = etgold_physics::VehicleMoveState::spawn(
+        VehicleType::TransportTruck,
+        glam::Vec3::new(512.0, -64.0, 32.0),
+        135.0,
+        0,
+    );
+    // Sprung body pitched and rolled on rough ground.
+    drawn.hull_angles = glam::Vec3::new(4.0, 135.0, -3.0);
+
+    let on_hull = seat_translation_on_hull(&drawn, spec, seat_index);
+    let on_hull = on_hull.expect("seat pose");
+    let expected = hull_transform(drawn.origin, drawn.hull_angles)
+        .transform_point(et_to_bevy_pos(seat.local_offset));
+    assert!(
+        (on_hull - expected).length() < 1e-2,
+        "{on_hull} vs {expected}"
+    );
+    assert!(seat_translation_on_hull(&drawn, spec, 200).is_none());
+}
