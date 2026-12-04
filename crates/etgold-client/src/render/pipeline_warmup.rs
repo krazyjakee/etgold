@@ -18,7 +18,7 @@
 //!
 //! Proxies despawn automatically once [`RenderPipelinesReady`] reports no pipelines waiting.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -47,6 +47,7 @@ use super::material::{
 };
 use super::occlusion::WorldViewOcclusion;
 use super::presets::{RenderSettings, VisualPreset};
+use super::shader_remap::ShaderRemapState;
 use super::sky::{SKY_MAIN_LAYER, SkyMaterial, SkyPortalCamera};
 use super::visual_lab::underwater::UnderwaterLensRipple;
 use super::visual_lab::{ATTRIBUTE_FOLIAGE_SWAY_WEIGHT, IBL_CUBEMAP_FACE_SIZE, VisualLabConfig};
@@ -835,11 +836,97 @@ pub struct PostPassWarmupInputs<'w> {
     occlusion: Option<Res<'w, WorldViewOcclusion>>,
 }
 
+/// Optional shader-remap and image resources for warming pre-built `.script` remap targets (#98).
+#[derive(SystemParam)]
+pub struct RemapWarmupInputs<'w> {
+    shader_remaps: Option<Res<'w, ShaderRemapState>>,
+    images: Option<ResMut<'w, Assets<Image>>>,
+}
+
+/// Vertex layout and optional lightmap sampled from a scene mesh whose shader is targeted by a
+/// `.script` `remapshader` command (#98).
+#[derive(Clone)]
+struct RemapSourceLayout {
+    has_uv1: bool,
+    has_color: bool,
+    has_tangent: bool,
+    has_sway: bool,
+    lightmap: Option<Lightmap>,
+}
+
+impl RemapSourceLayout {
+    fn key(&self) -> (bool, bool, bool, bool, bool) {
+        (
+            self.has_uv1,
+            self.has_color,
+            self.has_tangent,
+            self.has_sway,
+            self.lightmap.is_some(),
+        )
+    }
+}
+
+/// Spawns one zero-area warmup proxy if `sig` has not yet been seen, returning `true` when a new
+/// proxy was spawned.
+#[allow(clippy::too_many_arguments)]
+fn spawn_unique_map_warmup_proxy(
+    commands: &mut Commands,
+    state: &mut PipelineWarmupState,
+    meshes: &mut Assets<Mesh>,
+    seen: &mut HashSet<MapPipelineSignature>,
+    mat_handle: &Handle<Q3EnhancedMaterial>,
+    mat: &Q3EnhancedMaterial,
+    has_uv1: bool,
+    has_color: bool,
+    has_tangent: bool,
+    has_sway: bool,
+    lightmap: Option<&Lightmap>,
+    not_shadow_caster: bool,
+) -> bool {
+    let mut standard_key = StandardMaterialKey::from(&mat.base);
+    if !has_tangent {
+        standard_key.remove(StandardMaterialKey::NORMAL_MAP);
+    }
+    let sig = MapPipelineSignature {
+        has_uv1,
+        has_color,
+        has_tangent,
+        has_sway,
+        has_lightmap: lightmap.is_some(),
+        casts_shadows: !not_shadow_caster,
+        alpha_mode: alpha_mode_discriminant(mat.base.alpha_mode),
+        standard_key,
+        q3_key: Q3EnhancedKey::from(&mat.extension),
+    };
+    if !seen.insert(sig) {
+        return false;
+    }
+    let proxy_mesh = state.degenerate_mesh(meshes, has_uv1, has_color, has_tangent, has_sway);
+    let mut ec = commands.spawn((
+        Name::new("PipelineWarmupMap"),
+        PipelineWarmupProxy,
+        Mesh3d(proxy_mesh),
+        MeshMaterial3d(mat_handle.clone()),
+        Transform::IDENTITY,
+        Visibility::Inherited,
+        NoFrustumCulling,
+        RenderLayers::layer(0),
+    ));
+    if not_shadow_caster {
+        ec.insert(NotShadowCaster);
+    }
+    if let Some(lm) = lightmap {
+        ec.insert(lm.clone());
+    }
+    true
+}
+
 /// Phase 2 (`PostUpdate`, before visibility propagation): on the frame a new BSP commits, spawn
-/// one zero-area degenerate proxy per unique [`MapPipelineSignature`] across the entire map plus
-/// any un-warmed `bevy_hanabi` VFX proxies so out-of-frustum / combat pipelines compile during the
-/// loading screen instead of popping in or hitching mid-combat (#320, #348). Also retires startup
-/// front-end warmup proxies once the render world reports idle.
+/// one zero-area degenerate proxy per unique [`MapPipelineSignature`] across the entire map (plus
+/// pre-built `.script` `remapshader` target materials, #98) and any un-warmed `bevy_hanabi` VFX
+/// proxies so out-of-frustum / objective / combat pipelines compile during the loading screen
+/// instead of popping in or hitching mid-combat (#320, #348). Also retires startup front-end
+/// warmup proxies once the render world reports idle.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn spawn_map_pipeline_warmup_system(
     mut commands: Commands,
@@ -853,6 +940,7 @@ pub fn spawn_map_pipeline_warmup_system(
     cameras: MapWarmupCameras,
     hanabi: HanabiWarmupAssets,
     post_pass: PostPassWarmupInputs,
+    mut remap_inputs: RemapWarmupInputs,
     scene_meshes: Query<
         (
             &Mesh3d,
@@ -952,6 +1040,19 @@ pub fn spawn_map_pipeline_warmup_system(
 
         let mut seen: HashSet<MapPipelineSignature> = HashSet::new();
         let mut spawned = 0usize;
+        let remap_state = remap_inputs.shader_remaps.as_deref();
+        let remap_entries = match remap_state {
+            Some(remaps) => remaps.prewarmed_warmup_entries(),
+            None => &[],
+        };
+        let mut tracked_sources: HashMap<(&str, bool), Vec<RemapSourceLayout>> = HashMap::new();
+        for entry in remap_entries {
+            for src in &entry.source_shaders {
+                tracked_sources
+                    .entry((src.as_str(), entry.has_lightmap))
+                    .or_default();
+            }
+        }
         for (mesh3d, mat3d, lightmap, not_shadow_caster) in &scene_meshes {
             let Some(mesh) = meshes.get(&mesh3d.0) else {
                 continue;
@@ -963,43 +1064,115 @@ pub fn spawn_map_pipeline_warmup_system(
             let has_color = mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_some();
             let has_tangent = mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some();
             let has_sway = mesh.attribute(ATTRIBUTE_FOLIAGE_SWAY_WEIGHT).is_some();
-            let mut standard_key = StandardMaterialKey::from(&mat.base);
-            if !has_tangent {
-                standard_key.remove(StandardMaterialKey::NORMAL_MAP);
-            }
-            let sig = MapPipelineSignature {
+            if spawn_unique_map_warmup_proxy(
+                &mut commands,
+                &mut state,
+                &mut meshes,
+                &mut seen,
+                &mat3d.0,
+                mat,
                 has_uv1,
                 has_color,
                 has_tangent,
                 has_sway,
-                has_lightmap: lightmap.is_some(),
-                casts_shadows: !not_shadow_caster,
-                alpha_mode: alpha_mode_discriminant(mat.base.alpha_mode),
-                standard_key,
-                q3_key: Q3EnhancedKey::from(&mat.extension),
-            };
-            if !seen.insert(sig) {
+                lightmap,
+                not_shadow_caster,
+            ) {
+                spawned += 1;
+            }
+            if !tracked_sources.is_empty()
+                && let Some((src_shader, src_lm)) =
+                    remap_state.and_then(|r| r.material_shader(mat3d.0.id()))
+                && let Some(layouts) = tracked_sources.get_mut(&(src_shader, src_lm))
+            {
+                let layout = RemapSourceLayout {
+                    has_uv1,
+                    has_color,
+                    has_tangent,
+                    has_sway,
+                    lightmap: lightmap.cloned(),
+                };
+                if !layouts.iter().any(|existing| existing.key() == layout.key()) {
+                    layouts.push(layout);
+                }
+            }
+        }
+
+        // Include pre-built `.script` `remapshader` target materials so objective-driven remaps
+        // never stall mid-match on an uncompiled pipeline key (#98).
+        let mut remap_spawned = 0usize;
+        for entry in remap_entries {
+            let Some(mat) = q3_materials.get(&entry.material) else {
                 continue;
+            };
+            let not_shadow_caster = !entry.casts_shadows;
+            let mut matched_source = false;
+            for src in &entry.source_shaders {
+                if let Some(layouts) = tracked_sources.get(&(src.as_str(), entry.has_lightmap)) {
+                    for layout in layouts {
+                        matched_source = true;
+                        if spawn_unique_map_warmup_proxy(
+                            &mut commands,
+                            &mut state,
+                            &mut meshes,
+                            &mut seen,
+                            &entry.material,
+                            mat,
+                            layout.has_uv1,
+                            layout.has_color,
+                            layout.has_tangent,
+                            layout.has_sway,
+                            layout.lightmap.as_ref(),
+                            not_shadow_caster,
+                        ) {
+                            spawned += 1;
+                            remap_spawned += 1;
+                        }
+                    }
+                }
             }
-            let proxy_mesh =
-                state.degenerate_mesh(&mut meshes, has_uv1, has_color, has_tangent, has_sway);
-            let mut ec = commands.spawn((
-                Name::new("PipelineWarmupMap"),
-                PipelineWarmupProxy,
-                Mesh3d(proxy_mesh),
-                MeshMaterial3d(mat3d.0.clone()),
-                Transform::IDENTITY,
-                Visibility::Inherited,
-                NoFrustumCulling,
-                RenderLayers::layer(0),
-            ));
-            if not_shadow_caster {
-                ec.insert(NotShadowCaster);
+            if !matched_source {
+                let fallback_lm = if entry.has_lightmap {
+                    loaded_map
+                        .lightmaps
+                        .pages
+                        .first()
+                        .cloned()
+                        .or_else(|| state.white_srgb.clone())
+                        .or_else(|| {
+                            remap_inputs.images.as_deref_mut().map(|imgs| {
+                                cached_pixel_image(
+                                    &mut state.white_srgb,
+                                    imgs,
+                                    [255; 4],
+                                    TextureFormat::Rgba8UnormSrgb,
+                                )
+                            })
+                        })
+                        .map(|image| Lightmap { image, ..default() })
+                } else {
+                    None
+                };
+                let has_uv1 = fallback_lm.is_some();
+                let has_tangent = mat.base.normal_map_texture.is_some();
+                if spawn_unique_map_warmup_proxy(
+                    &mut commands,
+                    &mut state,
+                    &mut meshes,
+                    &mut seen,
+                    &entry.material,
+                    mat,
+                    has_uv1,
+                    true,
+                    has_tangent,
+                    false,
+                    fallback_lm.as_ref(),
+                    not_shadow_caster,
+                ) {
+                    spawned += 1;
+                    remap_spawned += 1;
+                }
             }
-            if let Some(lm) = lightmap {
-                ec.insert(lm.clone());
-            }
-            spawned += 1;
         }
 
         let combat_key = hanabi_combat_key(&hanabi);
@@ -1038,6 +1211,7 @@ pub fn spawn_map_pipeline_warmup_system(
         state.last_counted_render_frame = pipelines_ready.frames_rendered();
         tracing::debug!(
             unique_pipelines = spawned,
+            remap_target_pipelines = remap_spawned,
             hanabi_proxies = vfx_spawned,
             "spawned map-wide pipeline warmup proxies"
         );
