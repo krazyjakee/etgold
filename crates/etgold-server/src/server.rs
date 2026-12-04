@@ -12,7 +12,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use etgold_bsp::{EgwHeightfieldTileData, EgwManifest};
+use etgold_bsp::{EgwHeightfieldTileData, EgwManifest, EgwNavMesh};
 use etgold_cvar::{BigInfoString, CmdArgs, Cvar, CvarFlags, CvarRegistry, InfoString};
 use etgold_net::{
     CS_SYSTEMINFO, ClientMessage, DownloadMessage, ETGOLD_CLIENT_VERSION, ETGOLD_PROFILE_KEY,
@@ -34,6 +34,11 @@ use glam::Vec3;
 
 use crate::anticheat::{
     AdminReviewState, DEFAULT_DEMO_BUFFER_MAX_BYTES, RollingDemoBuffer, SuspicionTracker,
+};
+use crate::bots::{
+    BOT_STATUS_PING_MS, BotCommand, BotDebugConfig, BotFillMode, BotMatchPhase,
+    BotPlayerObservation, BotRuntime, BotTeam, BotWorldContext, SensoryEvent, SensoryEventKind,
+    SpawnedBotSlot, build_bot_userinfo, load_navmesh_from_vfs, parse_bot_command,
 };
 use crate::challenge::ChallengeTable;
 use crate::client::{ClientSlotState, ServerClient};
@@ -625,6 +630,8 @@ struct ServerState {
     client_index: HashMap<(SocketAddr, u16), usize>,
     /// Incremental count of `Connected | Primed | Active` client slots (#80).
     active_client_count: usize,
+    /// Incremental count of live server-hosted bot slots (#156).
+    active_bot_count: usize,
     /// Flat `entity_num`-indexed baseline table for zero-clone `write_snapshot_with_slice` (#78).
     flat_baselines: Vec<EntityState>,
     /// Cached formatted `getinfo`/`getstatus` OOB replies (#80).
@@ -639,6 +646,8 @@ struct ServerState {
     /// Set when `sv_demoRecord` or `sv_demoMaxMiB` changes so `DedicatedServer` syncs
     /// `demo_buffer`.
     demo_cvars_dirty: bool,
+    /// Set when any `bot_*` cvar changes so `DedicatedServer` syncs `bot_runtime` (#156).
+    bot_cvars_dirty: bool,
     pure_manifest: PureManifest,
     mode: EtGoldServerMode,
     effective_etgold_message: String,
@@ -721,15 +730,25 @@ impl ServerState {
         if let Some(prev) = self.clients[slot_idx].take()
             && Self::is_live_client_state(prev.state)
         {
-            if self.client_index.get(&(prev.addr, prev.netchan.qport)) == Some(&slot_idx) {
+            if !prev.is_bot
+                && self.client_index.get(&(prev.addr, prev.netchan.qport)) == Some(&slot_idx)
+            {
                 self.client_index.remove(&(prev.addr, prev.netchan.qport));
             }
             self.active_client_count = self.active_client_count.saturating_sub(1);
+            if prev.is_bot {
+                self.active_bot_count = self.active_bot_count.saturating_sub(1);
+            }
         }
         if Self::is_live_client_state(client.state) {
-            self.client_index
-                .insert((client.addr, client.netchan.qport), slot_idx);
+            if !client.is_bot {
+                self.client_index
+                    .insert((client.addr, client.netchan.qport), slot_idx);
+            }
             self.active_client_count = self.active_client_count.saturating_add(1);
+            if client.is_bot {
+                self.active_bot_count = self.active_bot_count.saturating_add(1);
+            }
         }
         self.clients[slot_idx] = Some(client);
         self.invalidate_oob_cache();
@@ -739,10 +758,15 @@ impl ServerState {
         if let Some(prev) = self.clients[slot_idx].take()
             && Self::is_live_client_state(prev.state)
         {
-            if self.client_index.get(&(prev.addr, prev.netchan.qport)) == Some(&slot_idx) {
+            if !prev.is_bot
+                && self.client_index.get(&(prev.addr, prev.netchan.qport)) == Some(&slot_idx)
+            {
                 self.client_index.remove(&(prev.addr, prev.netchan.qport));
             }
             self.active_client_count = self.active_client_count.saturating_sub(1);
+            if prev.is_bot {
+                self.active_bot_count = self.active_bot_count.saturating_sub(1);
+            }
             self.invalidate_oob_cache();
         }
     }
@@ -848,6 +872,15 @@ impl ServerState {
 
     const fn active_client_count(&self) -> usize {
         self.active_client_count
+    }
+
+    const fn active_bot_count(&self) -> usize {
+        self.active_bot_count
+    }
+
+    const fn human_client_count(&self) -> usize {
+        self.active_client_count
+            .saturating_sub(self.active_bot_count)
     }
 
     fn effective_max_clients(&self) -> usize {
@@ -1035,6 +1068,13 @@ impl ServerState {
             self.sync_and_broadcast_info_configstrings(CvarFlags::SERVERINFO);
         } else if name.eq_ignore_ascii_case("sv_fingerprintAutoKick") {
             self.fingerprint_auto_kick = value.trim() != "0";
+        } else if name.len() >= 4 && name[..4].eq_ignore_ascii_case("bot_") {
+            self.bot_cvars_dirty = true;
+            if name.eq_ignore_ascii_case("bot_skill") {
+                let _ = self.cvars.force_set("bot_difficulty", value);
+            } else if name.eq_ignore_ascii_case("bot_difficulty") {
+                let _ = self.cvars.force_set("bot_skill", value);
+            }
         }
     }
 
@@ -1044,11 +1084,14 @@ impl ServerState {
             let _ = info.set("challenge", ch);
         }
         let active_clients = self.active_client_count();
+        let human_clients = self.human_client_count();
+        let bot_clients = self.active_bot_count();
         let _ = info.set("protocol", &PROTOCOL_VERSION.to_string());
         let _ = info.set("hostname", &self.config.hostname);
         let _ = info.set("mapname", &self.world.map_name);
         let _ = info.set("clients", &active_clients.to_string());
-        let _ = info.set("g_humanplayers", &active_clients.to_string());
+        let _ = info.set("g_humanplayers", &human_clients.to_string());
+        let _ = info.set("bots", &bot_clients.to_string());
         let _ = info.set("sv_maxclients", &self.effective_max_clients().to_string());
         let _ = info.set(
             "sv_privateClients",
@@ -1235,6 +1278,7 @@ impl GameEngineBridge for ServerState {
         if client_num < 0 {
             for (slot_idx, slot) in self.clients.iter_mut().enumerate() {
                 if let Some(client) = slot.as_mut()
+                    && !client.is_bot
                     && matches!(
                         client.state,
                         ClientSlotState::Connected
@@ -1253,6 +1297,7 @@ impl GameEngineBridge for ServerState {
             }
         } else if let Ok(slot_idx) = usize::try_from(client_num)
             && let Some(Some(client)) = self.clients.get_mut(slot_idx)
+            && !client.is_bot
             && matches!(
                 client.state,
                 ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
@@ -1272,6 +1317,7 @@ impl GameEngineBridge for ServerState {
         fn send_cs(state: &mut ServerState, text: &str) {
             for (slot_idx, slot) in state.clients.iter_mut().enumerate() {
                 if let Some(client) = slot.as_mut()
+                    && !client.is_bot
                     && client.gamestate_sent
                     && matches!(
                         client.state,
@@ -1944,6 +1990,7 @@ pub struct DedicatedServer {
     territory_players_scratch: Vec<PlayerPresence>,
     world_bounds: WorldBoundsTracker,
     world_bounds_players_scratch: Vec<BoundsPlayerObservation>,
+    bot_runtime: BotRuntime,
     suspicion: SuspicionTracker,
     demo_buffer: RollingDemoBuffer,
     admin_review: AdminReviewState,
@@ -2034,6 +2081,8 @@ impl DedicatedServer {
 
         let mut cvars = CvarRegistry::new();
         register_server_cvars(&mut cvars, &config, &effective_etgold_message);
+        let mut bot_runtime = BotRuntime::new();
+        bot_runtime.register_cvars(&mut cvars);
 
         // Apply all CLI `+set*` cvars into `CvarRegistry` before `GAME_INIT` and sync `ServerConfig`
         // so arbitrary mod cvars and engine settings take effect immediately (#67).
@@ -2056,6 +2105,7 @@ impl DedicatedServer {
                 effective_etgold_message = msg;
             }
         }
+        bot_runtime.sync_from_cvars(&cvars);
         let _ = cvars.force_set(
             "g_needpass",
             if config.g_password.is_empty() {
@@ -2115,6 +2165,7 @@ impl DedicatedServer {
             clients,
             client_index: HashMap::with_capacity(max_slots),
             active_client_count: 0,
+            active_bot_count: 0,
             flat_baselines: Vec::new(),
             oob_cache: OobReplyCache {
                 dirty: true,
@@ -2124,6 +2175,7 @@ impl DedicatedServer {
             fingerprint_enabled,
             fingerprint_auto_kick,
             demo_cvars_dirty: false,
+            bot_cvars_dirty: false,
             pure_manifest,
             mode: initial_mode,
             effective_etgold_message,
@@ -2171,6 +2223,7 @@ impl DedicatedServer {
             territory_players_scratch: Vec::with_capacity(max_slots),
             world_bounds: WorldBoundsTracker::default(),
             world_bounds_players_scratch: Vec::with_capacity(max_slots),
+            bot_runtime,
             suspicion: SuspicionTracker::default(),
             demo_buffer,
             admin_review: AdminReviewState::new(),
@@ -2289,6 +2342,42 @@ impl DedicatedServer {
     #[must_use]
     pub const fn active_client_count(&self) -> usize {
         self.state.active_client_count()
+    }
+
+    /// Number of active server-hosted bots (#156).
+    #[must_use]
+    pub const fn bot_count(&self) -> usize {
+        self.state.active_bot_count()
+    }
+
+    /// Number of active human (non-bot) clients (#156).
+    #[must_use]
+    pub const fn human_client_count(&self) -> usize {
+        self.state.human_client_count()
+    }
+
+    /// Read-only access to the server's native Bot AI runtime coordinator (#156–#162).
+    #[must_use]
+    pub const fn bot_runtime(&self) -> &BotRuntime {
+        &self.bot_runtime
+    }
+
+    /// Mutable access to the server's native Bot AI runtime coordinator (#156–#162).
+    #[must_use]
+    pub fn bot_runtime_mut(&mut self) -> &mut BotRuntime {
+        &mut self.bot_runtime
+    }
+
+    /// Active `ENAV1` navigation mesh for the current map, if loaded (#156).
+    #[must_use]
+    pub fn navmesh(&self) -> Option<&EgwNavMesh> {
+        self.state.world.navmesh()
+    }
+
+    /// Override or inject an `ENAV1` navigation mesh for the current map (#156).
+    pub fn set_navmesh(&mut self, navmesh: Option<EgwNavMesh>) {
+        self.state.world.set_navmesh(navmesh);
+        self.bot_runtime.sector_cache.clear();
     }
 
     /// Active server cvar registry.
@@ -2505,7 +2594,18 @@ impl DedicatedServer {
                         })?;
                     let decoded = EgwHeightfieldTileData::decode_ehf(&bytes)
                         .map_err(|err| ServerError::Config(err.to_string()))?;
-                    tile_data.push(EgwHeightfieldData::new(tile.clone(), decoded));
+                    let mut hf_data = EgwHeightfieldData::new(tile.clone(), decoded);
+                    let cutout_path =
+                        etgold_bsp::EgwHeightfieldCutoutMask::vfs_path_for_tile(&tile.height_path);
+                    if let Ok(cutout_bytes) = self
+                        .state
+                        .vfs
+                        .read_bytes(&cutout_path)
+                        .or_else(|_| self.state.vfs.read_discoverable_bytes(&cutout_path))
+                    {
+                        hf_data = hf_data.with_ecm1_cutout(&cutout_bytes);
+                    }
+                    tile_data.push(hf_data);
                 }
                 let world = EgwCollisionWorld::from_manifest(&manifest, tile_data);
                 let mut egw_desc = descriptor.clone();
@@ -2590,8 +2690,10 @@ impl DedicatedServer {
                 .enumerate()
                 .filter_map(|(idx, slot)| {
                     let c = slot.as_ref()?;
-                    (ServerState::is_live_client_state(c.state) && !c.is_native_compatible(min_ver))
-                        .then_some(idx)
+                    (!c.is_bot
+                        && ServerState::is_live_client_state(c.state)
+                        && !c.is_native_compatible(min_ver))
+                    .then_some(idx)
                 })
                 .collect();
             for slot_idx in to_drop {
@@ -2678,10 +2780,18 @@ impl DedicatedServer {
             if let Some(client) = slot.as_mut()
                 && ServerState::is_live_client_state(client.state)
             {
+                let is_bot = client.is_bot;
                 client.reset_for_map_change();
                 client.update_profile_for_mode(next_mode);
-                client.pure_verified = !self.state.config.sv_pure;
-                surviving_slots.push(slot_idx);
+                if is_bot {
+                    client.state = ClientSlotState::Active;
+                    client.gamestate_sent = true;
+                    client.pure_verified = true;
+                    client.ping_ms = BOT_STATUS_PING_MS;
+                } else {
+                    client.pure_verified = !self.state.config.sv_pure;
+                }
+                surviving_slots.push((slot_idx, is_bot));
             }
         }
 
@@ -2716,23 +2826,52 @@ impl DedicatedServer {
             .refresh_referenced_from_vfs(&self.state.vfs);
         self.state.sync_info_configstrings();
         self.init_territory_engine_if_applicable(egw_manifest, &descriptor.name);
+        let navmesh = load_navmesh_from_vfs(&self.state.vfs, &descriptor.name);
+        if let Some(ref nav) = navmesh {
+            tracing::info!(
+                map = %descriptor.name,
+                polys = nav.total_polys(),
+                offmesh = nav.offmesh_links.len(),
+                "loaded ENAV1 navmesh for native bot AI"
+            );
+        }
+        self.state.world.set_navmesh(navmesh);
+        let bot_entity_string = egw_manifest
+            .map(|m| m.entity_string.as_str())
+            .unwrap_or_else(|| self.state.world.collision().entity_string());
+        self.bot_runtime.on_map_change(
+            &descriptor.name,
+            bot_entity_string,
+            descriptor.gametype,
+            self.territory_engine.is_some(),
+            &self.state.vfs,
+        );
 
         // Re-register surviving clients with the newly initialized game host (matching
         // `SV_SpawnServer` `GAME_CLIENT_CONNECT(..., firstTime = false)`), calibrate their timing
         // guards to the settled `level_time_ms` (#72), and send the new map's gamestate (#66).
         let settled_time_ms = self.state.level_time_ms;
-        for slot_idx in surviving_slots {
+        for (slot_idx, is_bot) in surviving_slots {
             if let Some(client) = self.state.clients[slot_idx].as_mut() {
                 client.timing_guard.reset_for_active(settled_time_ms);
             }
             match self.hosts.active_mut().client_connect(
                 slot_idx as i32,
                 false,
-                false,
+                is_bot,
                 &mut self.state,
             ) {
                 Ok(None) => {
-                    self.send_gamestate_to_client(slot_idx, now);
+                    if is_bot {
+                        self.seed_initial_territory_sync_for_client(slot_idx);
+                        let _ = self
+                            .hosts
+                            .active_mut()
+                            .client_begin(slot_idx as i32, &mut self.state);
+                        self.sync_bot_team_and_class(slot_idx, now);
+                    } else {
+                        self.send_gamestate_to_client(slot_idx, now);
+                    }
                 }
                 Ok(Some(reason)) => {
                     let _ = self.drop_client_slot(slot_idx, &reason, now);
@@ -2781,6 +2920,7 @@ impl DedicatedServer {
             self.restart_time_ms = None;
             self.perform_map_restart(now)?;
         }
+        self.tick_bots(dt_ms, now);
         self.hosts
             .active_mut()
             .run_frame(self.state.level_time_ms, &mut self.state)?;
@@ -2806,7 +2946,8 @@ impl DedicatedServer {
         // Fetch `snapshot_entities_with_meta()` ONCE per tick and share it between
         // `record_demo_frame` and `send_client_messages_with_entries` (#77).
         let has_snapshot_clients = self.state.clients.iter().flatten().any(|c| {
-            matches!(c.state, ClientSlotState::Primed | ClientSlotState::Active)
+            !c.is_bot
+                && matches!(c.state, ClientSlotState::Primed | ClientSlotState::Active)
                 && !c.has_unsent_fragments()
         });
         let need_demo = self.demo_buffer.is_enabled() && self.state.active_client_count() > 0;
@@ -2857,6 +2998,10 @@ impl DedicatedServer {
 
     fn sync_runtime_cvars_if_dirty(&mut self) {
         self.fingerprint_matcher.auto_kick_high_confidence = self.state.fingerprint_auto_kick;
+        if self.state.bot_cvars_dirty {
+            self.state.bot_cvars_dirty = false;
+            self.bot_runtime.sync_from_cvars(&self.state.cvars);
+        }
         if !self.state.demo_cvars_dirty {
             return;
         }
@@ -2891,18 +3036,19 @@ impl DedicatedServer {
     /// `disconnect "<reason>"` datagrams, updating the `O(1)` lookup index / active count (#80),
     /// and cleaning up suspicion, admin review, and active kick vote state (#81).
     fn drop_client_slot(&mut self, slot_idx: usize, reason: &str, now: Instant) -> bool {
-        let Some((addr, qport)) = self
+        let Some((addr, qport, is_bot)) = self
             .state
             .clients
             .get(slot_idx)
             .and_then(Option::as_ref)
             .and_then(|c| {
-                ServerState::is_live_client_state(c.state).then_some((c.addr, c.netchan.qport))
+                ServerState::is_live_client_state(c.state)
+                    .then_some((c.addr, c.netchan.qport, c.is_bot))
             })
         else {
             return false;
         };
-        if self.state.fingerprint_enabled {
+        if !is_bot && self.state.fingerprint_enabled {
             self.update_client_fingerprint(slot_idx, current_unix_epoch_secs(), false);
         }
         if self.game_initialized {
@@ -2911,15 +3057,21 @@ impl DedicatedServer {
                 .active_mut()
                 .client_disconnect(slot_idx as i32, &mut self.state);
         }
-        if let Some(Some(client)) = self.state.clients.get_mut(slot_idx) {
-            let dgrams = client.drop_with_reason(reason, now);
-            for d in dgrams {
-                let _ = self.transport.send_to(&d, addr);
+        if is_bot {
+            self.bot_runtime.on_bot_removed(slot_idx);
+            self.state.remove_client_slot(slot_idx);
+        } else {
+            if let Some(Some(client)) = self.state.clients.get_mut(slot_idx) {
+                let dgrams = client.drop_with_reason(reason, now);
+                for d in dgrams {
+                    let _ = self.transport.send_to(&d, addr);
+                }
+                client.download = None;
             }
-            client.download = None;
+            self.state
+                .mark_client_zombie_in_index(slot_idx, addr, qport, true);
+            self.bot_runtime.quota_dirty = true;
         }
-        self.state
-            .mark_client_zombie_in_index(slot_idx, addr, qport, true);
         self.territory_last_input.remove(&slot_idx);
         self.territory_selected_spawns.remove(&slot_idx);
         self.state.remove_territory_client_sync(slot_idx as i32);
@@ -3016,13 +3168,18 @@ impl DedicatedServer {
                     client.state,
                     ClientSlotState::Connected | ClientSlotState::Primed | ClientSlotState::Active
                 ) {
+                    let addr_display = if client.is_bot {
+                        "BOT".to_owned()
+                    } else {
+                        client.addr.to_string()
+                    };
                     out.push_str(&format!(
                         "{:<3} {:<5} {:<4} {} {}\n",
                         client.client_num,
                         client.score,
                         client.ping_ms,
                         client.name(),
-                        client.addr
+                        addr_display
                     ));
                 }
             }
@@ -3608,6 +3765,95 @@ impl DedicatedServer {
             return format!("Purged {purged} expired fingerprint record(s).\n");
         }
 
+        if cmd.eq_ignore_ascii_case("addbot") || cmd.eq_ignore_ascii_case("kickbots") {
+            let parsed = match parse_bot_command(trimmed) {
+                Ok(c) => c,
+                Err(err) => return format!("{err}\n"),
+            };
+            let max_clients = self.state.effective_max_clients();
+            let occupied: Vec<bool> = (0..max_clients)
+                .map(|i| {
+                    self.state
+                        .clients
+                        .get(i)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|c| c.state != ClientSlotState::Free)
+                })
+                .collect();
+            let (human_axis, human_allies) = self.count_human_teams();
+            let is_add = matches!(parsed, BotCommand::AddBot { .. });
+            match self.bot_runtime.manager.execute_command(
+                parsed,
+                max_clients,
+                human_axis,
+                human_allies,
+                &occupied,
+            ) {
+                Ok(res) => {
+                    if is_add {
+                        let mut lines = String::new();
+                        for spawned in res.added {
+                            let name = spawned.name.clone();
+                            let slot = spawned.client_num;
+                            let team = spawned.team;
+                            let class = spawned.class;
+                            match self.spawn_bot_slot(spawned, now) {
+                                Ok(()) => {
+                                    let _ = writeln!(
+                                        lines,
+                                        "Added bot '{name}' in slot {slot} ({team:?}/{class:?})."
+                                    );
+                                }
+                                Err(err) => {
+                                    let _ = writeln!(lines, "Failed to add bot '{name}': {err}");
+                                }
+                            }
+                        }
+                        return lines;
+                    }
+                    let mut count = 0usize;
+                    for slot in res.kicked {
+                        if self.drop_client_slot(slot, "Bot kicked", now) {
+                            count += 1;
+                        }
+                    }
+                    return format!("Kicked {count} bot(s).\n");
+                }
+                Err(err) => return format!("{err}\n"),
+            }
+        }
+        if cmd.eq_ignore_ascii_case("bot_status") {
+            return self.format_bot_status();
+        }
+        if cmd.eq_ignore_ascii_case("bot_debug") {
+            if args.argc() >= 2 {
+                let raw = args.args_from(1);
+                match BotDebugConfig::parse_command_arg(&raw) {
+                    Ok(cfg) => {
+                        self.bot_runtime.scheduler.config.debug = cfg;
+                        let _ = self.state.cvars.force_set("bot_debug", &cfg.mask.to_string());
+                        return format!(
+                            "bot_debug set to 0x{:x} ({})\n",
+                            cfg.mask,
+                            self.bot_runtime.scheduler.telemetry().summary_line()
+                        );
+                    }
+                    Err(err) => return format!("{err}\n"),
+                }
+            }
+            let mask = self.bot_runtime.scheduler.config.debug.mask;
+            let telem = self.bot_runtime.scheduler.telemetry();
+            let mut out = format!("bot_debug mask=0x{mask:x}\n{}\n", telem.summary_line());
+            for ev in telem.stuck_events().iter().rev().take(8) {
+                let _ = writeln!(
+                    out,
+                    "  stuck tick={} slot={} tier={} pos=({:.0},{:.0},{:.0})",
+                    ev.tick, ev.client_num, ev.recovery_tier, ev.pos.x, ev.pos.y, ev.pos.z
+                );
+            }
+            return out;
+        }
+
         // Delegate to game host console command handler.
         self.state.cmd_args = args;
         match self.hosts.active_mut().console_command(&mut self.state) {
@@ -3750,7 +3996,7 @@ impl DedicatedServer {
             .filter_map(|(slot, client)| {
                 let client = client
                     .as_ref()
-                    .filter(|c| ServerState::is_live_client_state(c.state))?;
+                    .filter(|c| !c.is_bot && ServerState::is_live_client_state(c.state))?;
                 Some((
                     u16::try_from(slot).ok()?,
                     client.addr.ip(),
@@ -4106,7 +4352,9 @@ impl DedicatedServer {
                 .take(max_clients)
                 .filter(|slot| {
                     slot.as_ref().is_some_and(|c| {
-                        c.addr.ip() == from.ip() && ServerState::is_live_client_state(c.state)
+                        !c.is_bot
+                            && c.addr.ip() == from.ip()
+                            && ServerState::is_live_client_state(c.state)
                     })
                 })
                 .count();
@@ -4149,7 +4397,48 @@ impl DedicatedServer {
                             .is_none_or(|c| c.state == ClientSlotState::Free)
                             .then_some(idx)
                     });
-                match found {
+                let slot_or_yielded = if found.is_some() {
+                    found
+                } else {
+                    let preferred_team = {
+                        let (ax, al) = self.bot_runtime.manager.team_counts();
+                        if ax >= al {
+                            Some(BotTeam::Axis)
+                        } else {
+                            Some(BotTeam::Allies)
+                        }
+                    };
+                    let candidate = self
+                        .bot_runtime
+                        .manager
+                        .pick_yield_candidate(preferred_team)
+                        .filter(|&idx| {
+                            idx >= start_slot
+                                && idx < max_clients
+                                && self.state.clients[idx]
+                                    .as_ref()
+                                    .is_some_and(|c| c.is_bot)
+                        })
+                        .or_else(|| {
+                            self.state
+                                .clients
+                                .iter()
+                                .enumerate()
+                                .take(max_clients)
+                                .skip(start_slot)
+                                .rev()
+                                .find_map(|(idx, slot)| {
+                                    slot.as_ref().is_some_and(|c| c.is_bot).then_some(idx)
+                                })
+                        });
+                    if let Some(bot_slot) = candidate {
+                        let _ = self.drop_client_slot(bot_slot, "Made room for human player", now);
+                        Some(bot_slot)
+                    } else {
+                        None
+                    }
+                };
+                match slot_or_yielded {
                     Some(idx) => idx,
                     None => {
                         let reply = build_oob_print_reply("Server is full.\n");
@@ -4197,6 +4486,7 @@ impl DedicatedServer {
                     );
                 }
                 let _ = self.transport.send_to(&build_connect_response(), from);
+                self.bot_runtime.quota_dirty = true;
                 tracing::info!(client_num = slot_idx, %from, "client connected");
             }
             Ok(Some(reject_reason)) => {
@@ -4505,6 +4795,9 @@ impl DedicatedServer {
         let Some(client) = self.state.clients[slot_idx].as_mut() else {
             return;
         };
+        if client.is_bot {
+            return;
+        }
         let outgoing_seq = client.netchan.outgoing_sequence;
         let gs = self.state.world.build_gamestate(
             slot_idx as i32,
@@ -4539,7 +4832,8 @@ impl DedicatedServer {
             let Some(client) = self.state.clients[slot_idx].as_mut() else {
                 continue;
             };
-            if !client.gamestate_requested
+            if client.is_bot
+                || !client.gamestate_requested
                 || !ServerState::is_live_client_state(client.state)
                 || client.has_unsent_fragments()
                 || !client.can_resend_gamestate(now, GAMESTATE_RESEND_INTERVAL)
@@ -4879,6 +5173,33 @@ impl DedicatedServer {
             }
         }
 
+        let is_bot_sender = self
+            .state
+            .clients
+            .get(slot_idx)
+            .and_then(Option::as_ref)
+            .is_some_and(|c| c.is_bot);
+        if !is_bot_sender
+            && (cmd.eq_ignore_ascii_case("vsay_team") || cmd.eq_ignore_ascii_case("say_team"))
+            && args.argc() >= 2
+            && self.bot_runtime.manager.bot_count() > 0
+        {
+            let ps = self.hosts.active().client_player_state(slot_idx as i32);
+            let sender_team = BotTeam::from_et_team(i32::from(ps.persistant[PERS_TEAM]));
+            if matches!(sender_team, BotTeam::Axis | BotTeam::Allies) {
+                let text = args.args_from(1);
+                self.bot_runtime.on_human_team_message(
+                    cmd.eq_ignore_ascii_case("vsay_team"),
+                    slot_idx,
+                    sender_team,
+                    ps.origin,
+                    &text,
+                    self.state.level_time_ms,
+                    self.territory_engine.as_ref(),
+                );
+            }
+        }
+
         let is_team_cmd = cmd.eq_ignore_ascii_case("team");
 
         // Forward game-level client command to `GAME_CLIENT_COMMAND`.
@@ -4969,6 +5290,7 @@ impl DedicatedServer {
             self.territory_engine = None;
             self.init_territory_engine_if_applicable(Some(&manifest), &map_name);
         }
+        self.bot_runtime.on_map_restart();
 
         self.state.send_server_command(-1, "map_restart");
 
@@ -4979,30 +5301,34 @@ impl DedicatedServer {
                 && ServerState::is_live_client_state(client.state)
             {
                 let was_active = client.state == ClientSlotState::Active;
+                let is_bot = client.is_bot;
                 client.delta_message = -1;
                 client.force_no_delta = true;
                 client.last_raw_usercmd_time = 0;
                 client.timing_guard.reset_for_active(settled_time_ms);
                 client.interest_state.clear();
                 client.routed_sounds.clear();
-                reattach.push((slot_idx, was_active));
+                reattach.push((slot_idx, was_active, is_bot));
             }
         }
 
-        for (slot_idx, was_active) in reattach {
+        for (slot_idx, was_active, is_bot) in reattach {
             match self.hosts.active_mut().client_connect(
                 slot_idx as i32,
                 false,
-                false,
+                is_bot,
                 &mut self.state,
             ) {
                 Ok(None) => {
-                    if was_active {
+                    if was_active || is_bot {
                         self.seed_initial_territory_sync_for_client(slot_idx);
                         let _ = self
                             .hosts
                             .active_mut()
                             .client_begin(slot_idx as i32, &mut self.state);
+                        if is_bot {
+                            self.sync_bot_team_and_class(slot_idx, now);
+                        }
                     }
                 }
                 Ok(Some(reason)) => {
@@ -5051,6 +5377,9 @@ impl DedicatedServer {
             let Some(client) = slot.as_mut() else {
                 continue;
             };
+            if client.is_bot {
+                continue;
+            }
             match client.state {
                 ClientSlotState::Zombie => {
                     if client
@@ -5101,7 +5430,8 @@ impl DedicatedServer {
     #[cfg(test)]
     fn send_client_messages(&mut self, now: Instant) {
         let has_snapshot_clients = self.state.clients.iter().flatten().any(|c| {
-            matches!(c.state, ClientSlotState::Primed | ClientSlotState::Active)
+            !c.is_bot
+                && matches!(c.state, ClientSlotState::Primed | ClientSlotState::Active)
                 && !c.has_unsent_fragments()
         });
         let snapshot_entries = if has_snapshot_clients {
@@ -5124,7 +5454,9 @@ impl DedicatedServer {
         let client_slots = self.state.clients.len();
         for slot_idx in 0..client_slots {
             let needs_poll = self.state.clients[slot_idx].as_ref().is_some_and(|c| {
-                ServerState::is_live_client_state(c.state) && c.has_unsent_fragments()
+                !c.is_bot
+                    && ServerState::is_live_client_state(c.state)
+                    && c.has_unsent_fragments()
             });
             if !needs_poll {
                 continue;
@@ -5163,10 +5495,12 @@ impl DedicatedServer {
                 self.state.clients[slot_idx].as_mut().and_then(|client| {
                     // A deferred gamestate goes first: starting another (possibly fragmented)
                     // message would keep `unsent_fragments` set and starve it.
-                    if !matches!(
-                        client.state,
-                        ClientSlotState::Primed | ClientSlotState::Active
-                    ) || client.has_unsent_fragments()
+                    if client.is_bot
+                        || !matches!(
+                            client.state,
+                            ClientSlotState::Primed | ClientSlotState::Active
+                        )
+                        || client.has_unsent_fragments()
                         || client.gamestate_requested
                     {
                         return None;
@@ -5643,10 +5977,12 @@ impl DedicatedServer {
                 }
                 let slot_idx = (start + offset) % client_slots;
                 let Some(msg) = self.state.clients[slot_idx].as_mut().and_then(|client| {
-                    if !matches!(
-                        client.state,
-                        ClientSlotState::Primed | ClientSlotState::Active
-                    ) || client.has_unsent_fragments()
+                    if client.is_bot
+                        || !matches!(
+                            client.state,
+                            ClientSlotState::Primed | ClientSlotState::Active
+                        )
+                        || client.has_unsent_fragments()
                     {
                         return None;
                     }
@@ -6707,6 +7043,20 @@ impl DedicatedServer {
             let ft_name = ft.name.clone();
             match engine.fireteams.join_fireteam(ft_id, target_cid, team) {
                 Ok(()) => {
+                    if self
+                        .state
+                        .clients
+                        .get(target_slot)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|c| c.is_bot)
+                    {
+                        self.bot_runtime.on_bot_joined_fireteam(
+                            target_slot,
+                            ft_id,
+                            cid,
+                            self.state.level_time_ms,
+                        );
+                    }
                     self.publish_fireteam_configstrings();
                     self.sync_territory_clients_state();
                     let safe_name = sanitize_territory_text(&target_name);
@@ -7009,7 +7359,24 @@ impl DedicatedServer {
 
     fn drain_and_evaluate_combat_events(&mut self) {
         let events = self.hosts.active_mut().drain_combat_events();
+        let track_bot_senses = self.bot_runtime.manager.bot_count() > 0;
         for event in events {
+            if track_bot_senses {
+                let attacker_ps = self.hosts.active().client_player_state(event.attacker);
+                let kind = if event.indirect {
+                    SensoryEventKind::Explosion
+                } else if event.hit && event.damage > 0 {
+                    SensoryEventKind::IncomingDamage
+                } else {
+                    SensoryEventKind::Gunfire
+                };
+                self.bot_runtime.record_sensory_event(SensoryEvent {
+                    server_time_ms: event.time_ms,
+                    source_id: Some(event.attacker),
+                    origin: attacker_ps.origin,
+                    kind,
+                });
+            }
             let attacker_slot = usize::try_from(event.attacker).ok();
             let aimed_at_hidden = if event.hit
                 && event.victim >= 0
@@ -7106,6 +7473,7 @@ impl DedicatedServer {
             scanned = offset + 1;
             let slot_idx = (start + offset) % slot_count;
             if let Some(client) = self.state.clients[slot_idx].as_mut()
+                && !client.is_bot
                 && client.state == ClientSlotState::Active
                 && now.saturating_duration_since(client.last_fingerprint_eval_at)
                     >= FINGERPRINT_EVAL_INTERVAL
@@ -7316,6 +7684,371 @@ impl DedicatedServer {
                 self.tx_pool.push(buf);
             }
         }
+    }
+
+    fn count_human_teams(&self) -> (usize, usize) {
+        if !self.game_initialized {
+            return (0, 0);
+        }
+        let mut axis = 0usize;
+        let mut allies = 0usize;
+        for (slot_idx, slot) in self.state.clients.iter().enumerate() {
+            let Some(client) = slot.as_ref() else {
+                continue;
+            };
+            if client.is_bot || !ServerState::is_live_client_state(client.state) {
+                continue;
+            }
+            let ps = self.hosts.active().client_player_state(slot_idx as i32);
+            match team_from_player_state(&ps) {
+                EntityTeam::Axis => axis += 1,
+                EntityTeam::Allies => allies += 1,
+                EntityTeam::Neutral => {}
+            }
+        }
+        (axis, allies)
+    }
+
+    fn spawn_bot_slot(&mut self, spawned: SpawnedBotSlot, now: Instant) -> Result<(), String> {
+        let slot_idx = spawned.client_num;
+        if slot_idx >= self.state.clients.len() {
+            self.bot_runtime.on_bot_removed(slot_idx);
+            return Err(format!("bot slot {slot_idx} out of range"));
+        }
+        let mut client = ServerClient::new_bot(slot_idx, spawned.userinfo, now);
+        client.update_profile_for_mode(self.state.mode);
+        client
+            .timing_guard
+            .reset_for_active(self.state.level_time_ms);
+        self.state.set_client_slot(slot_idx, client);
+        self.bot_runtime.on_bot_added(slot_idx);
+
+        if self.game_initialized {
+            match self.hosts.active_mut().client_connect(
+                slot_idx as i32,
+                true,
+                true,
+                &mut self.state,
+            ) {
+                Ok(None) => {
+                    self.seed_initial_territory_sync_for_client(slot_idx);
+                    let _ = self
+                        .hosts
+                        .active_mut()
+                        .client_begin(slot_idx as i32, &mut self.state);
+                    self.sync_bot_team_and_class(slot_idx, now);
+                }
+                Ok(Some(reason)) => {
+                    self.bot_runtime.on_bot_removed(slot_idx);
+                    self.state.remove_client_slot(slot_idx);
+                    return Err(reason);
+                }
+                Err(err) => {
+                    self.bot_runtime.on_bot_removed(slot_idx);
+                    self.state.remove_client_slot(slot_idx);
+                    return Err(err.to_string());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn sync_bot_team_and_class(&mut self, slot_idx: usize, now: Instant) {
+        let Some((team, class)) = self
+            .bot_runtime
+            .manager
+            .agent_mut(slot_idx)
+            .map(|agent| {
+                agent.team_class_synced = true;
+                (agent.team, agent.class)
+            })
+        else {
+            return;
+        };
+        let team_cmd = format!("team {}", team.et_team_cmd_arg());
+        let class_cmd = format!("class {}", class.et_class_cmd_arg());
+        self.execute_client_command(slot_idx, &team_cmd, false, now);
+        self.execute_client_command(slot_idx, &class_cmd, false, now);
+    }
+
+    fn collect_bot_player_observations(&mut self) -> Vec<BotPlayerObservation> {
+        let mut out = Vec::with_capacity(self.state.active_client_count());
+        let mut score_changed = false;
+        for slot_idx in 0..self.state.clients.len() {
+            let Some(is_bot) = self.state.clients[slot_idx].as_ref().and_then(|c| {
+                ServerState::is_live_client_state(c.state).then_some(c.is_bot)
+            }) else {
+                continue;
+            };
+            let cid = slot_idx as i32;
+            let ps = self.hosts.active().client_player_state(cid);
+            if is_bot && let Some(client) = self.state.clients[slot_idx].as_mut() {
+                let score = i32::from(ps.persistant[0]);
+                if client.score != score {
+                    client.score = score;
+                    score_changed = true;
+                }
+            }
+            let seat = self.hosts.active().bot_player_seat(cid);
+            out.push(BotPlayerObservation::from_player_state(
+                slot_idx,
+                is_bot,
+                ps,
+                seat,
+                self.state.world.collision(),
+            ));
+        }
+        if score_changed {
+            self.state.invalidate_oob_cache();
+        }
+        out
+    }
+
+    fn reconcile_bot_quota(&mut self, now: Instant) {
+        let enabled = self.bot_runtime.manager.config.enable;
+        let fill_mode = self.bot_runtime.fill_mode;
+        let configured_min = self.bot_runtime.manager.config.min_players;
+        if enabled && (fill_mode == BotFillMode::Off || configured_min == 0) {
+            return;
+        }
+        let max_clients = self.state.effective_max_clients();
+        let occupied: Vec<bool> = (0..max_clients)
+            .map(|i| {
+                self.state
+                    .clients
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|c| c.state != ClientSlotState::Free)
+            })
+            .collect();
+        let (human_axis, human_allies) = self.count_human_teams();
+        let total_humans = self.state.human_client_count();
+
+        if enabled && fill_mode == BotFillMode::Fixed {
+            self.bot_runtime.manager.config.min_players =
+                total_humans.saturating_add(configured_min);
+        }
+        let res = self.bot_runtime.manager.reconcile_quota(
+            max_clients,
+            human_axis,
+            human_allies,
+            &occupied,
+            false,
+        );
+        self.bot_runtime.manager.config.min_players = configured_min;
+
+        for slot in res.kicked {
+            let _ = self.drop_client_slot(slot, "Bot quota rebalance", now);
+        }
+        for (slot, _) in res.team_changed {
+            self.sync_bot_team_and_class(slot, now);
+        }
+        if !res.added.is_empty() {
+            let mut players = self.collect_bot_player_observations();
+            let has_vehicles = !self.hosts.active().bot_vehicle_snapshots(&|_| false).is_empty();
+            for mut spawned in res.added {
+                let (balanced_class, _, _) = self.bot_runtime.select_balanced_class_and_loadout(
+                    spawned.team,
+                    &players,
+                    has_vehicles,
+                );
+                if let Some(agent) = self.bot_runtime.manager.agent_mut(spawned.client_num) {
+                    agent.class = balanced_class;
+                }
+                spawned.class = balanced_class;
+                spawned.userinfo =
+                    build_bot_userinfo(&spawned.name, spawned.team, balanced_class);
+                let slot_idx = spawned.client_num;
+                if self.spawn_bot_slot(spawned, now).is_ok() {
+                    let ps = self.hosts.active().client_player_state(slot_idx as i32);
+                    let seat = self.hosts.active().bot_player_seat(slot_idx as i32);
+                    players.push(BotPlayerObservation::from_player_state(
+                        slot_idx,
+                        true,
+                        ps,
+                        seat,
+                        self.state.world.collision(),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn tick_bots(&mut self, dt_ms: i32, now: Instant) {
+        if !self.game_initialized {
+            return;
+        }
+        let intermission = self.territory_intermission
+            || self
+                .state
+                .world
+                .configstring(CS_INTERMISSION)
+                .is_some_and(|v| !v.is_empty() && v != "0");
+        let gamestate = self.state.cvars.get_i32("gamestate").unwrap_or(0);
+        let phase = if intermission {
+            BotMatchPhase::Intermission
+        } else if gamestate == 2 || gamestate == 3 {
+            BotMatchPhase::Warmup
+        } else {
+            BotMatchPhase::Active
+        };
+        self.bot_runtime.manager.set_match_phase(phase);
+
+        let due_quota = self.bot_runtime.quota_dirty
+            || self
+                .state
+                .level_time_ms
+                .saturating_sub(self.bot_runtime.last_quota_check_ms)
+                >= 1_000;
+        if due_quota {
+            self.bot_runtime.last_quota_check_ms = self.state.level_time_ms;
+            self.bot_runtime.quota_dirty = false;
+            self.reconcile_bot_quota(now);
+        }
+
+        if self.bot_runtime.manager.bot_count() == 0 {
+            return;
+        }
+
+        let players = self.collect_bot_player_observations();
+        let vehicles = {
+            let clients = &self.state.clients;
+            self.hosts.active().bot_vehicle_snapshots(&|cid| {
+                usize::try_from(cid)
+                    .ok()
+                    .and_then(|s| clients.get(s))
+                    .and_then(Option::as_ref)
+                    .is_some_and(|c| !c.is_bot && ServerState::is_live_client_state(c.state))
+            })
+        };
+        let smoke_clouds = self.hosts.active().bot_smoke_clouds();
+        let hazards = self.hosts.active().bot_world_hazards();
+        let pickups = self.hosts.active().bot_world_pickups();
+        let armed_dynamite = self.hosts.active().bot_armed_dynamite();
+        let team_landmines = (
+            self.hosts
+                .active()
+                .bot_team_active_landmines(EntityTeam::Axis),
+            self.hosts
+                .active()
+                .bot_team_active_landmines(EntityTeam::Allies),
+        );
+        let friendly_fire = self.state.cvars.get_i32("g_friendlyFire").unwrap_or(1) != 0;
+        let sv_fps = self.state.config.sv_fps.max(1);
+        let human_count = self.state.human_client_count();
+
+        let batch = {
+            let ctx = BotWorldContext {
+                tick: self.frame_count,
+                level_time_ms: self.state.level_time_ms,
+                dt_ms: dt_ms.max(1) as u32,
+                sv_fps,
+                human_count,
+                friendly_fire,
+                world: self.state.world.collision(),
+                navmesh: self.state.world.navmesh(),
+                players: &players,
+                vehicles: &vehicles,
+                smoke_clouds: &smoke_clouds,
+                hazards: &hazards,
+                pickups: &pickups,
+                armed_dynamite: &armed_dynamite,
+                team_landmines,
+            };
+            self.bot_runtime
+                .step_tick(&ctx, self.territory_engine.as_mut())
+        };
+
+        if batch.fireteams_changed {
+            self.publish_fireteam_configstrings();
+        }
+
+        for action in batch.actions {
+            let slot_idx = action.slot_idx;
+            let is_live_bot = self
+                .state
+                .clients
+                .get(slot_idx)
+                .and_then(Option::as_ref)
+                .is_some_and(|c| c.is_bot && ServerState::is_live_client_state(c.state));
+            if !is_live_bot {
+                continue;
+            }
+            for cmd_str in &action.client_commands {
+                self.execute_client_command(slot_idx, cmd_str, false, now);
+            }
+            let still_live_bot = self
+                .state
+                .clients
+                .get_mut(slot_idx)
+                .and_then(Option::as_mut)
+                .is_some_and(|client| {
+                    if !client.is_bot || !ServerState::is_live_client_state(client.state) {
+                        return false;
+                    }
+                    client.last_usercmd = action.cmd;
+                    client.last_raw_usercmd_time = action.cmd.server_time;
+                    true
+                });
+            if !still_live_bot {
+                continue;
+            }
+            if self.territory_engine.is_some() {
+                self.territory_last_input
+                    .insert(slot_idx, (action.cmd.server_time, action.cmd.angles));
+            }
+            let _ = self
+                .hosts
+                .active_mut()
+                .client_think(slot_idx as i32, &mut self.state);
+        }
+    }
+
+    fn format_bot_status(&self) -> String {
+        let cfg = &self.bot_runtime.manager.config;
+        let (bot_ax, bot_al) = self.bot_runtime.manager.team_counts();
+        let nav_str = self.state.world.navmesh().map_or_else(
+            || "none".to_owned(),
+            |nav| format!("{} polys", nav.total_polys()),
+        );
+        let mode_str = if self.territory_engine.is_some() {
+            "territory".to_owned()
+        } else if let Some(goals) = self.bot_runtime.classic_goals.as_ref() {
+            format!(
+                "classic({:?}, {} goals)",
+                self.bot_runtime.classic_mode,
+                goals.goals.len()
+            )
+        } else {
+            "none".to_owned()
+        };
+        let mut out = format!(
+            "bots: total={} (axis={} allies={}) humans={} enable={} fill={} min={} max={} \
+             skill={} sleep_when_empty={} nav={} ai_mode={}\n{}\n",
+            self.bot_runtime.manager.bot_count(),
+            bot_ax,
+            bot_al,
+            self.state.human_client_count(),
+            u8::from(cfg.enable),
+            self.bot_runtime.fill_mode.as_str(),
+            cfg.min_players,
+            cfg.max_bots,
+            cfg.difficulty.as_i32(),
+            u8::from(self.bot_runtime.scheduler.config.sleep_when_empty),
+            nav_str,
+            mode_str,
+            self.bot_runtime.scheduler.telemetry().summary_line(),
+        );
+        for agent in self.bot_runtime.manager.agents() {
+            let team_label = format!("{:?}", agent.team);
+            let class_label = format!("{:?}", agent.class);
+            let _ = writeln!(
+                out,
+                "  slot={:<3} {:<18} team={:<6} class={:<9} vital={:?}",
+                agent.client_num, agent.name, team_label, class_label, agent.vital
+            );
+        }
+        out
     }
 }
 
@@ -11054,6 +11787,340 @@ mod tests {
                 .iter()
                 .any(|c| c.contains("Killed: out of playable area"))
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bots_addbot_kickbots_status_debug_and_oob_reporting() {
+        let mut server = DedicatedServer::bind(test_server_config()).expect("bind server");
+        let desc = MapDescriptor::classic("bot_oasis");
+        server
+            .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
+            .expect("load map");
+
+        // All core bot_* cvars are registered on startup.
+        for name in [
+            "bot_enable",
+            "bot_minplayers",
+            "bot_maxbots",
+            "bot_difficulty",
+            "bot_skill",
+            "bot_fill_mode",
+            "bot_sleep_when_empty",
+            "bot_debug",
+        ] {
+            assert!(
+                server.cvars().get(name).is_some(),
+                "expected cvar '{name}' to be registered"
+            );
+        }
+
+        let now = Instant::now();
+        let add1 = server.execute_console_command("addbot axis medic Hans", now);
+        assert!(add1.contains("Added bot 'Hans'"), "unexpected add1: {add1}");
+        let add2 = server.execute_console_command("addbot allies engineer", now);
+        assert!(add2.contains("Added bot"), "unexpected add2: {add2}");
+
+        assert_eq!(server.bot_count(), 2);
+        assert_eq!(server.human_client_count(), 0);
+        assert_eq!(server.active_client_count(), 2);
+
+        // OOB getinfo distinguishes total clients, humans (0), and bots (2).
+        let info = server.state.build_info_response_info(Some("chal123"));
+        assert_eq!(info.get("clients"), Some("2"));
+        assert_eq!(info.get("g_humanplayers"), Some("0"));
+        assert_eq!(info.get("bots"), Some("2"));
+
+        // Console `status`, `bot_status`, and `bot_debug` report bots with ping 0 / BOT address.
+        let status_out = server.execute_console_command("status", now);
+        assert!(status_out.contains("Hans"));
+        assert!(status_out.contains("BOT"));
+
+        let bot_status = server.execute_console_command("bot_status", now);
+        assert!(bot_status.contains("total=2"));
+        assert!(bot_status.contains("Hans"));
+
+        let debug_out = server.execute_console_command("bot_debug budgets|goals", now);
+        assert!(debug_out.contains("bot_debug set to 0x3"));
+
+        // Team-scoped and global `kickbots` cleanly remove bot slots.
+        let kick_axis = server.execute_console_command("kickbots axis", now);
+        assert!(kick_axis.contains("Kicked 1 bot(s)"));
+        assert_eq!(server.bot_count(), 1);
+        let kick_rest = server.execute_console_command("kickbots", now);
+        assert!(kick_rest.contains("Kicked 1 bot(s)"));
+        assert_eq!(server.bot_count(), 0);
+        assert_eq!(server.active_client_count(), 0);
+    }
+
+    #[test]
+    fn bots_sleep_when_empty_and_tick_usercmds_on_classic_map() {
+        use etgold_bsp::EGW_FORMAT_VERSION;
+
+        let entity_lump = concat!(
+            "{\n\"classname\" \"worldspawn\"\n}\n",
+            "{\n\"classname\" \"team_CTF_redspawn\"\n\"origin\" \"-512 0 64\"\n}\n",
+            "{\n\"classname\" \"team_CTF_bluespawn\"\n\"origin\" \"512 0 64\"\n}\n",
+            "{\n\"classname\" \"team_WOLF_checkpoint\"\n\"targetname\" \"flag_mid\"\n",
+            "\"origin\" \"0 0 64\"\n}\n",
+        );
+        let manifest = EgwManifest {
+            version: EGW_FORMAT_VERSION,
+            name: "classic_bot_arena".to_owned(),
+            world_mins: [-2048.0, -2048.0, -64.0],
+            world_maxs: [2048.0, 2048.0, 512.0],
+            navmesh_path: None,
+            grass_mask_path: None,
+            entity_string: entity_lump.to_owned(),
+            territory_links: Vec::new(),
+            interior_lightmaps: Vec::new(),
+            sun: Default::default(),
+            probe_volume: None,
+            command_map: None,
+            tiles: Vec::new(),
+            instances: Vec::new(),
+            collision_brushes: Vec::new(),
+            inline_models: Vec::new(),
+            portal_areas: Vec::new(),
+            bsp_prefabs: Vec::new(),
+            territories: Vec::new(),
+            materials: Vec::new(),
+            grass_layers: Vec::new(),
+        };
+        let world = EgwCollisionWorld::from_manifest(&manifest, Vec::new());
+
+        let mut server = DedicatedServer::bind(test_server_config()).expect("bind server");
+        let desc = MapDescriptor::classic("classic_bot_arena");
+        server
+            .load_map_with_world(&desc, Box::new(world))
+            .expect("load classic map");
+
+        // Classic W:ET goal auto-discovery hooks into non-Territory map load (#162).
+        let goals = server
+            .bot_runtime()
+            .classic_goals
+            .as_ref()
+            .expect("classic goals discovered on classic map");
+        assert!(!goals.goals.is_empty(), "expected discovered classic goals");
+
+        let mut now = Instant::now();
+        let _ = server.execute_console_command("addbot axis soldier", now);
+        let _ = server.execute_console_command("addbot allies medic", now);
+        assert_eq!(server.bot_count(), 2);
+
+        // Default `bot_sleep_when_empty 1` idles cleanly with 0 humans connected (#161).
+        now += Duration::from_millis(50);
+        server.tick(50, now).expect("hibernating tick");
+        assert!(server.bot_runtime().scheduler.telemetry().hibernating);
+        assert!(server.bot_runtime().scheduler.telemetry().total_hibernated_ticks >= 1);
+
+        // Disabling `bot_sleep_when_empty` wakes bots and feeds synthesized UserCmds into pmove.
+        let _ = server.execute_console_command("bot_sleep_when_empty 0", now);
+        let initial_origin = server.hosts.active().client_player_state(0).origin;
+        for _ in 0..20 {
+            now += Duration::from_millis(50);
+            server.tick(50, now).expect("active bot tick");
+        }
+        assert!(!server.bot_runtime().scheduler.telemetry().hibernating);
+        let bot0 = server.state.clients[0].as_ref().expect("bot 0 slot");
+        assert!(bot0.is_bot);
+        assert!(bot0.last_raw_usercmd_time > 0, "bot UserCmd should tick");
+        let final_origin = server.hosts.active().client_player_state(0).origin;
+        assert!(
+            final_origin.distance(initial_origin) > 1.0,
+            "bot should move via bg_pmove (start={initial_origin:?}, end={final_origin:?})"
+        );
+    }
+
+    #[test]
+    fn bots_yield_slot_for_joining_human_when_server_is_full() {
+        let mut cfg = test_server_config();
+        cfg.max_clients = 2;
+        let mut server = DedicatedServer::bind(cfg).expect("bind server");
+        let mut desc = MapDescriptor::classic("full_bot_yield");
+        desc.max_clients = 2;
+        server
+            .load_map_with_world(&desc, Box::new(IbspCollisionWorld::empty()))
+            .expect("load map");
+
+        let mut now = Instant::now();
+        let _ = server.execute_console_command("addbot axis", now);
+        let _ = server.execute_console_command("addbot allies", now);
+        assert_eq!(server.bot_count(), 2);
+        assert_eq!(server.active_client_count(), 2);
+
+        // Connecting human on a full bot server evicts a bot instead of being rejected (#156).
+        let mut client_cfg = NetClientConfig::default();
+        client_cfg.userinfo.set("name", "HumanHero").unwrap();
+        let mut client = NetClient::bind_ephemeral(client_cfg).expect("client");
+        client.connect(server.local_addr()).expect("connect");
+
+        for _ in 0..25 {
+            now += Duration::from_millis(50);
+            server.tick(50, now).expect("server tick");
+            let _ = client.poll().expect("client poll");
+            if server.human_client_count() == 1 {
+                break;
+            }
+        }
+        assert_eq!(server.human_client_count(), 1);
+        assert_eq!(server.bot_count(), 1);
+        assert_eq!(server.active_client_count(), 2);
+    }
+
+    #[test]
+    fn bots_territory_director_navmesh_loading_and_vehicle_ai_hook() {
+        use etgold_bsp::{
+            EGW_FORMAT_VERSION, ENAV_FORMAT_VERSION, EgwTerritoryRegion, NAV_AREA_WALKABLE,
+            NavPoly, NavTile,
+        };
+
+        let root = std::env::temp_dir().join(format!(
+            "etgold-server-bots-territory-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let maps_dir = root.join("etmain/maps");
+        fs::create_dir_all(&maps_dir).unwrap();
+
+        let entity_lump = concat!(
+            "{\n\"classname\" \"worldspawn\"\n}\n",
+            "{\n\"classname\" \"team_CTF_redspawn\"\n\"origin\" \"-1800 0 64\"\n}\n",
+            "{\n\"classname\" \"team_CTF_bluespawn\"\n\"origin\" \"1800 0 64\"\n}\n",
+            "{\n\"classname\" \"territory_capture_point\"\n\"region_id\" \"mid\"\n",
+            "\"point_name\" \"Bridge\"\n\"origin\" \"0 0 64\"\n\"radius\" \"256\"\n}\n",
+            "{\n\"classname\" \"vehicle_spawn\"\n\"vehicle_type\" \"tank\"\n\"team\" \"axis\"\n",
+            "\"origin\" \"-1600 0 32\"\n\"angle\" \"0\"\n}\n",
+        );
+        let manifest = EgwManifest {
+            version: EGW_FORMAT_VERSION,
+            name: "bot_territory_valley".to_owned(),
+            world_mins: [-4096.0, -4096.0, -256.0],
+            world_maxs: [4096.0, 4096.0, 1024.0],
+            navmesh_path: Some("maps/bot_territory_valley.egwnav".to_owned()),
+            grass_mask_path: None,
+            entity_string: entity_lump.to_owned(),
+            territory_links: vec![
+                ("axis_hq".to_owned(), "mid".to_owned()),
+                ("mid".to_owned(), "allies_hq".to_owned()),
+            ],
+            interior_lightmaps: Vec::new(),
+            sun: Default::default(),
+            probe_volume: None,
+            command_map: None,
+            tiles: Vec::new(),
+            instances: Vec::new(),
+            collision_brushes: Vec::new(),
+            inline_models: Vec::new(),
+            portal_areas: Vec::new(),
+            bsp_prefabs: Vec::new(),
+            territories: vec![
+                EgwTerritoryRegion {
+                    id: "axis_hq".to_owned(),
+                    name: "Axis HQ".to_owned(),
+                    mins: [-3000.0, -512.0, -64.0],
+                    maxs: [-1200.0, 512.0, 512.0],
+                    is_hq_team: Some("axis".to_owned()),
+                },
+                EgwTerritoryRegion {
+                    id: "mid".to_owned(),
+                    name: "Mid Bridge".to_owned(),
+                    mins: [-512.0, -512.0, -64.0],
+                    maxs: [512.0, 512.0, 512.0],
+                    is_hq_team: None,
+                },
+                EgwTerritoryRegion {
+                    id: "allies_hq".to_owned(),
+                    name: "Allies HQ".to_owned(),
+                    mins: [1200.0, -512.0, -64.0],
+                    maxs: [3000.0, 512.0, 512.0],
+                    is_hq_team: Some("allies".to_owned()),
+                },
+            ],
+            materials: Vec::new(),
+            grass_layers: Vec::new(),
+        };
+        fs::write(
+            maps_dir.join("bot_territory_valley.egw"),
+            manifest.to_manifest_string().expect("serialize egw"),
+        )
+        .unwrap();
+
+        let nav = EgwNavMesh {
+            version: ENAV_FORMAT_VERSION,
+            origin_xy: [-4096.0, -4096.0],
+            tile_size: 8192.0,
+            grid_dims: [1, 1],
+            agent_radius: 18.0,
+            agent_height: 72.0,
+            agent_crouch_height: 48.0,
+            max_step_height: 18.0,
+            world_mins: Vec3::new(-4096.0, -4096.0, -64.0),
+            world_maxs: Vec3::new(4096.0, 4096.0, 512.0),
+            tiles: vec![NavTile {
+                tx: 0,
+                ty: 0,
+                mins: Vec3::new(-2500.0, -512.0, 0.0),
+                maxs: Vec3::new(2500.0, 512.0, 64.0),
+                verts: vec![
+                    Vec3::new(-2500.0, -512.0, 0.0),
+                    Vec3::new(2500.0, -512.0, 0.0),
+                    Vec3::new(2500.0, 512.0, 0.0),
+                    Vec3::new(-2500.0, 512.0, 0.0),
+                ],
+                polys: vec![NavPoly {
+                    verts: vec![0, 1, 2, 3],
+                    mins: Vec3::new(-2500.0, -512.0, 0.0),
+                    maxs: Vec3::new(2500.0, 512.0, 0.0),
+                    center: Vec3::ZERO,
+                    normal: Vec3::Z,
+                    area_flags: NAV_AREA_WALKABLE,
+                    clearance_radius: 128.0,
+                    first_link: 0,
+                    link_count: 0,
+                }],
+                links: Vec::new(),
+            }],
+            offmesh_links: Vec::new(),
+        };
+        fs::write(
+            maps_dir.join("bot_territory_valley.egwnav"),
+            nav.encode().expect("encode ENAV1"),
+        )
+        .unwrap();
+
+        let mut cfg = test_server_config();
+        cfg.fs_basepath = root.clone();
+        cfg.fs_homepath = root.clone();
+        let mut server = DedicatedServer::bind_with_hosts(
+            cfg,
+            Box::new(BuiltinClassicGameHost::new(Vec3::ZERO)),
+            Box::new(NativeVehicleGameHost::new()),
+        )
+        .expect("bind server");
+        server
+            .load_map_by_name("bot_territory_valley")
+            .expect("load territory map");
+
+        // Territory engine, ENAV1 navmesh, and NativeVehicleGameHost tank snapshot all wired.
+        assert!(server.territory_engine.is_some());
+        assert!(server.bot_runtime().classic_goals.is_none());
+        assert_eq!(server.navmesh().map(EgwNavMesh::total_polys), Some(1));
+        assert_eq!(server.hosts.active().bot_vehicle_snapshots(&|_| false).len(), 1);
+
+        let mut now = Instant::now();
+        let _ = server.execute_console_command("bot_sleep_when_empty 0", now);
+        let _ = server.execute_console_command("addbot axis engineer", now);
+        let _ = server.execute_console_command("addbot allies medic", now);
+
+        for _ in 0..25 {
+            now += Duration::from_millis(50);
+            server.tick(50, now).expect("territory bot tick");
+        }
+        assert!(server.bot_runtime().scheduler.telemetry().total_ticks >= 25);
+        assert!(server.state.clients[0].as_ref().unwrap().last_raw_usercmd_time > 0);
+        assert!(server.state.clients[1].as_ref().unwrap().last_raw_usercmd_time > 0);
 
         let _ = fs::remove_dir_all(&root);
     }

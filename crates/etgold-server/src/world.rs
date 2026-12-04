@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use etgold_bsp::EgwNavMesh;
 use etgold_net::{EntityState, Gamestate, MAX_CONFIGSTRINGS};
 use etgold_physics::{CollisionWorld, IbspCollisionWorld};
 
@@ -12,6 +13,8 @@ pub struct ServerWorld {
     pub map_name: String,
     /// Abstract collision world (IBSP v47 or ETGold World).
     collision: Box<dyn CollisionWorld>,
+    /// Optional baked `ENAV1` tiled navigation mesh loaded from VFS for server bots (#156).
+    navmesh: Option<EgwNavMesh>,
     /// Active configstrings (`0..MAX_CONFIGSTRINGS`).
     configstrings: BTreeMap<u16, String>,
     /// Entity baselines sent inside `svc_gamestate`.
@@ -36,6 +39,7 @@ impl ServerWorld {
         Self {
             map_name: map_name.into(),
             collision,
+            navmesh: None,
             configstrings: BTreeMap::new(),
             baselines: BTreeMap::new(),
             entity_tokens,
@@ -43,14 +47,27 @@ impl ServerWorld {
         }
     }
 
-    /// Replace the active map collision world, clearing configstrings, baselines, and entity tokens.
+    /// Replace the active map collision world, clearing navmesh, configstrings, baselines, and
+    /// entity tokens.
     pub fn replace_map(&mut self, map_name: impl Into<String>, collision: Box<dyn CollisionWorld>) {
         self.map_name = map_name.into();
         self.entity_tokens = tokenize_entity_string(collision.entity_string());
         self.entity_token_cursor = 0;
         self.collision = collision;
+        self.navmesh = None;
         self.configstrings.clear();
         self.baselines.clear();
+    }
+
+    /// Optional active `ENAV1` tiled navigation mesh for server-hosted bots (#156).
+    #[must_use]
+    pub fn navmesh(&self) -> Option<&EgwNavMesh> {
+        self.navmesh.as_ref()
+    }
+
+    /// Install or clear the active `ENAV1` tiled navigation mesh for the loaded map (#156).
+    pub fn set_navmesh(&mut self, navmesh: Option<EgwNavMesh>) {
+        self.navmesh = navmesh;
     }
 
     /// Immutable reference to the active [`CollisionWorld`].
