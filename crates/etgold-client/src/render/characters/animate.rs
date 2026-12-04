@@ -222,13 +222,13 @@ impl CharacterSkinScratch {
 /// Advance animations, skin meshes and place attachments for every visible [`CharacterRig`].
 ///
 /// Pose evaluation, CPU skinning and the mesh re-upload only run when the rig's
-/// [`CharacterPoseKey`] changes; the key's `backlerp` resolution and the skinned continuous-LOD
-/// vertex prefix come from the main camera (shadow-cascade-only rigs update at reduced rate).
-/// By default, up to [`MAX_SMOOTH_ANIM_CHARACTERS`] closest visible near-field characters within
+/// [`CharacterPoseKey`] changes **and** its phase-staggered time-based cadence window has elapsed
+/// (~60 / 30 / 15 / 10 Hz by distance/visibility tier, #92). By default, up to
+/// [`MAX_SMOOTH_ANIM_CHARACTERS`] closest visible near-field characters within
 /// [`SMOOTH_ANIM_MAX_DIST`] use continuous sub-frame `backlerp` interpolation
-/// ([`SMOOTH_BACKLERP_STEPS`]), while distant visible rigs use smooth high-cadence buckets and
-/// off-screen shadow casters stay on the reduced shadow cadence. Enabling Visual Lab
-/// `r_expSmoothAnimations` lifts the distance and count cap for all visible main-view rigs.
+/// ([`SMOOTH_BACKLERP_STEPS`]), while non-smooth rigs use time-gated staggered intervals and
+/// coarser torso/leg quantization. Enabling Visual Lab `r_expSmoothAnimations` lifts the distance
+/// and count cap for all visible main-view rigs.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_characters_system(
     (time, clock): (Res<Time>, Option<Res<crate::render::PresentationClock>>),
@@ -742,6 +742,7 @@ pub fn animate_characters_system(
         let smooth_rig = preview
             || (view.in_main_view
                 && (smooth_animations || scratch.smooth_selected.contains(&entity)));
+        let cadence_tier = view.cadence_tier(smooth_rig, anim_lod);
         let pose_key = character_pose_key_for_lod(
             &state.legs,
             &state.torso,
@@ -755,9 +756,9 @@ pub fn animate_characters_system(
 
         // `AnglesToAxis(legsAngles, legs)`: the whole body hangs under the legs axis.
         let legs_angles_q = [
-            quantize_angle_fine(legs_angles.x),
-            quantize_angle_fine(legs_angles.y),
-            quantize_angle_fine(legs_angles.z),
+            quantize_transform_angle(legs_angles.x, cadence_tier),
+            quantize_transform_angle(legs_angles.y, cadence_tier),
+            quantize_transform_angle(legs_angles.z, cadence_tier),
         ];
         if rig.last_legs_angles_q != Some(legs_angles_q)
             && let Ok(mut pivot) = transforms.get_mut(rig.pivot)
@@ -770,9 +771,25 @@ pub fn animate_characters_system(
 
         // A ragdoll moves the bones outside the pose key, throttled to ~30 Hz when distant or
         // settling so it does not force full GPU mesh re-skins every high-FPS frame (#94, #123).
+        let now_ms_f64 = f64::from(now_ms) + f64::from(now_sub_ms);
+        let stagger_slot = if state.client_num >= 0 {
+            state.client_num as u32
+        } else {
+            entity.index_u32()
+        };
         let ragdoll_owns = state.ragdoll.owns_pose();
         let ragdoll_dirty = state.ragdoll.needs_reskin();
-        let pose_changed = ragdoll_dirty || (!ragdoll_owns && rig.last_pose != Some(pose_key));
+        let key_changed = !ragdoll_owns && rig.last_pose != Some(pose_key);
+        let cadence_ready = rig.last_pose.is_none()
+            || anim_lod == CharacterAnimLod::Frozen
+            || cadence_allows_reskin(
+                rig.last_skin_cadence,
+                now_ms_f64,
+                cadence_tier,
+                stagger_slot,
+                dead,
+            );
+        let pose_changed = ragdoll_dirty || (key_changed && cadence_ready);
         if pose_changed {
             if ch
                 .evaluate_pose_into(
@@ -877,6 +894,15 @@ pub fn animate_characters_system(
             // While ragdolling, forget the key so the next frame re-skins (and so does the first
             // frame after the ragdoll lets go).
             rig.last_pose = (!ragdoll_live).then_some(pose_key);
+            rig.last_skin_cadence = (!ragdoll_live).then(|| {
+                let last_bucket = staggered_cadence_bucket(now_ms_f64, cadence_tier, stagger_slot);
+                SkinCadenceRecord {
+                    last_time_ms: now_ms_f64,
+                    last_bucket,
+                    tier: cadence_tier,
+                    dead,
+                }
+            });
         }
 
         // Head: `CG_PositionRotatedEntityOnTag(head, body, "tag_head")` with head angles
@@ -887,9 +913,9 @@ pub fn animate_characters_system(
             angle_subtract(head_angles.z, torso_angles.z),
         );
         let head_rel_q = [
-            quantize_angle_fine(head_rel.x),
-            quantize_angle_fine(head_rel.y),
-            quantize_angle_fine(head_rel.z),
+            quantize_transform_angle(head_rel.x, cadence_tier),
+            quantize_transform_angle(head_rel.y, cadence_tier),
+            quantize_transform_angle(head_rel.z, cadence_tier),
         ];
         if pose_changed || rig.last_head_rel_q != Some(head_rel_q) {
             rig.last_head_rel = head_rel;

@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 use etgold_models::animscript::{cond, movetype};
-use etgold_models::{AccessoryKind, AnimConditions, BodyPart, LoadedCharacter, skin_surface};
+use etgold_models::{AccessoryKind, AnimConditions, BodyPart, LoadedCharacter};
 
 use crate::render::lighting::LightgridLit;
 use crate::render::material::{
@@ -12,15 +12,14 @@ use crate::render::material::{
     Q3_META_IS_DYNAMIC_MODEL, Q3EnhancedMaterial,
 };
 use crate::render::models::{
-    ModelMaterial, Q3ModelAssetCtx, evaluated_mesh_to_bevy_mesh, model_material_q3,
-    plain_model_material,
+    ModelMaterial, Q3ModelAssetCtx, model_material_q3, plain_model_material,
 };
 use crate::render::presets::VisualPreset;
 use crate::ui::vfs_assets::rank_icon_path;
 
 use super::{
-    AttachKind, CharacterAnimState, CharacterCache, CharacterPreview, CharacterRig, GIB_TAG_NAMES,
-    LeanInput, RigAttachment, RigSurface,
+    AttachKind, CharacterAnimState, CharacterCache, CharacterPreview, CharacterRig, LeanInput,
+    RigAttachment, RigSurface,
 };
 
 /// Shader path for a player's 3D rank badge accessory (`AccessoryKind::Rank`, `rankicons[rank]`).
@@ -236,10 +235,8 @@ pub fn spawn_player_character(
     let Some(character) = cache.get_or_load(vfs, char_path) else {
         return false;
     };
-    let Some(skeleton) = character.reference_skeleton() else {
-        return false;
-    };
-    let Ok(pose) = skeleton.evaluate_pose(0, 0, 0.0, 0, 0, 0.0, glam::Vec3::ZERO) else {
+    let undressed = undressed && character.undressed_corpse.is_some();
+    let Some(template) = cache.get_or_build_body_template(char_path, &character, undressed) else {
         return false;
     };
 
@@ -252,23 +249,22 @@ pub fn spawn_player_character(
         ))
         .id();
 
-    let undressed = undressed && character.undressed_corpse.is_some();
     let (body_mesh, body_skin) = match &character.undressed_corpse {
         Some((mesh, skin)) if undressed => (mesh, skin.as_ref()),
         _ => (&character.mesh, character.skin.as_ref()),
     };
-    let mut surfaces = Vec::new();
-    for (idx, surface) in body_mesh.surfaces.iter().enumerate() {
+    let mut surfaces = Vec::with_capacity(template.surfaces.len());
+    for (idx, template_mesh) in &template.surfaces {
+        let Some(surface) = body_mesh.surfaces.get(*idx) else {
+            continue;
+        };
         let shader = body_skin
             .and_then(|s| s.get(&surface.name))
             .unwrap_or(surface.shader.as_str());
         let Some(material) = character_surface_material(ctx, shader) else {
             continue;
         };
-        let Ok(eval) = skin_surface(surface, &pose) else {
-            continue;
-        };
-        let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
+        let mesh = ctx.meshes.add(template_mesh.clone());
         let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
         let surface_entity = material.spawn_lightgrid_child(
             commands,
@@ -288,7 +284,7 @@ pub fn spawn_player_character(
             bevy::camera::visibility::NoAutoAabb,
         ));
         surfaces.push(RigSurface {
-            index: idx,
+            index: *idx,
             entity: surface_entity,
             mesh,
             lod_verts: surface.vertices.len(),
@@ -386,15 +382,6 @@ pub fn spawn_player_character(
         ))
         .id();
 
-    let head_tag_idx = body_mesh.find_tag_index("tag_head");
-    let weapon_tag_idx = body_mesh.find_tag_index("tag_weapon");
-    let weapon_tag2_idx = body_mesh.find_tag_index("tag_weapon2");
-    let gib_tag_indices = GIB_TAG_NAMES.map(|name| body_mesh.find_tag_index(name));
-    let last_gib_tags =
-        gib_tag_indices.map(|idx| idx.and_then(|i| body_mesh.evaluate_tag_pose_by_index(i, &pose)));
-    let last_head_tag_base =
-        head_tag_idx.and_then(|idx| body_mesh.evaluate_tag_pose_by_index(idx, &pose));
-
     commands.entity(root).insert((
         // One lightgrid sample per character, shared by every lit surface and attachment.
         LightgridLit::new(),
@@ -409,13 +396,14 @@ pub fn spawn_player_character(
             attachments,
             last_headshot: None,
             head_mouth,
-            head_tag_idx,
-            weapon_tag_idx,
-            weapon_tag2_idx,
-            gib_tag_indices,
+            head_tag_idx: template.head_tag_idx,
+            weapon_tag_idx: template.weapon_tag_idx,
+            weapon_tag2_idx: template.weapon_tag2_idx,
+            gib_tag_indices: template.gib_tag_indices,
             last_pose: None,
-            last_head_tag_base,
-            last_gib_tags,
+            last_skin_cadence: None,
+            last_head_tag_base: template.head_tag_base,
+            last_gib_tags: template.gib_tags,
             last_legs_axis: glam::Mat3::IDENTITY,
             last_legs_angles_q: None,
             last_head_rel: glam::Vec3::ZERO,

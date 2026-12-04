@@ -50,10 +50,12 @@ use super::{
 use crate::audio::ClearLoopingSoundsEvent;
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
-use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster};
+use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster, PvsCullByLayers};
+use crate::render::characters::CharacterRig;
 use crate::render::material::ModelMaterialCache;
 use crate::render::model_fade::ModelFade;
 use crate::render::models::Q3ModelAssetParams;
+use crate::render::presets::VisualPreset;
 use crate::render::weapons::{EF_NODRAW, WeaponAssetCache};
 use crate::render::{CharacterAnimState, CharacterCache, MapVfsResource, et_to_bevy_pos};
 use crate::ui::CvarStore;
@@ -63,6 +65,177 @@ use etgold_cgame::InterpolatedEntity;
 use etgold_net::EntityState;
 use etgold_net::PlayerState;
 use etgold_vfs::Vfs;
+
+/// Grace window (seconds) a character rig stays hidden in place after leaving the snapshot so
+/// PVS/snapshot flicker re-shows the existing rig in O(1) without despawning or respawning (#93).
+pub(super) const PVS_DESPAWN_GRACE_SECS: f64 = 1.0;
+
+/// Maximum number of hidden pooled character rigs retained per `(char_path, rank, undressed)` key
+/// once their PVS grace period expires (#93).
+pub(super) const MAX_POOLED_RIGS_PER_KEY: usize = 6;
+
+/// Sentinel client / entity number written onto parked pooled rigs so gib/hat/weapon queries
+/// never match an inactive pooled rig (#93).
+const POOLED_CLIENT_NUM: i32 = i32::MIN;
+
+/// Pool key for reusable character rigs: every baked child attachment (`body` / `undressed`,
+/// `head`, `md3_*` accessories, `rank` badge) is uniquely determined by these three fields.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RigPoolKey {
+    path: String,
+    rank: u8,
+    undressed: bool,
+}
+
+/// A character rig temporarily hidden after leaving the snapshot, awaiting either PVS re-entry
+/// (re-shown in O(1)) or expiry into the bounded rig pool (#93).
+struct GraceHiddenRig {
+    entity: Entity,
+    visual: LiveVisual,
+    hidden_since_secs: f64,
+}
+
+/// Map / VFS / render-preset context under which pooled and grace-hidden rigs remain valid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PoolContext {
+    map_ptr: usize,
+    vfs_id: usize,
+    texture_epoch: u64,
+    preset: VisualPreset,
+}
+
+/// Manages PVS-grace hidden character rigs and the bounded per-`.char` rig reuse pool (#93).
+#[derive(Default)]
+struct CharacterRigPool {
+    /// Entities recently absent from the snapshot, keyed by server entity number.
+    grace_hidden: HashMap<i32, GraceHiddenRig>,
+    /// Rigs retired by a visual mismatch mid-frame, parked at end of frame so held-weapon
+    /// cleanup runs before the rig can be popped for another entity.
+    pending_pool: Vec<(Entity, LiveVisual)>,
+    /// Bounded pool of hidden, disarmed character rigs ready to re-arm in O(1).
+    pooled: HashMap<RigPoolKey, Vec<Entity>>,
+    /// Map/VFS/material context that owns the currently retained rigs.
+    context: Option<PoolContext>,
+}
+
+impl CharacterRigPool {
+    /// Clears and returns all retained rigs if the map, VFS, texture epoch, or visual preset
+    /// changed so stale rigs never leak across maps or material reloads (#93).
+    fn sync_context(&mut self, ctx: PoolContext) -> Vec<Entity> {
+        let stale = if self.context.is_some_and(|prev| prev != ctx) {
+            self.drain_all()
+        } else {
+            Vec::new()
+        };
+        self.context = Some(ctx);
+        stale
+    }
+
+    /// Moves a character rig into the PVS grace map; returns any displaced entity for despawn.
+    fn hide_for_grace(
+        &mut self,
+        entity_num: i32,
+        entity: Entity,
+        visual: LiveVisual,
+        now_secs: f64,
+    ) -> Option<Entity> {
+        self.grace_hidden
+            .insert(
+                entity_num,
+                GraceHiddenRig {
+                    entity,
+                    visual,
+                    hidden_since_secs: now_secs,
+                },
+            )
+            .map(|old| old.entity)
+    }
+
+    /// Takes a grace-hidden character rig back when `entity_num` re-enters the snapshot.
+    fn take_grace(&mut self, entity_num: i32) -> Option<GraceHiddenRig> {
+        self.grace_hidden.remove(&entity_num)
+    }
+
+    /// Queues a mismatched character rig to be parked in the pool at the end of the frame.
+    fn push_pending_pool(&mut self, entity: Entity, visual: LiveVisual) {
+        self.pending_pool.push((entity, visual));
+    }
+
+    /// Drains any pending mid-frame retired rigs into `out`.
+    fn drain_pending_into(&mut self, out: &mut Vec<(Entity, LiveVisual)>) {
+        out.append(&mut self.pending_pool);
+    }
+
+    /// Extracts all grace-hidden rigs whose [`PVS_DESPAWN_GRACE_SECS`] window has elapsed.
+    fn collect_expired_grace(&mut self, now_secs: f64, out: &mut Vec<(Entity, LiveVisual)>) {
+        if self.grace_hidden.is_empty() {
+            return;
+        }
+        let expired_nums: Vec<i32> = self
+            .grace_hidden
+            .iter()
+            .filter_map(|(&num, entry)| {
+                let expired = !now_secs.is_finite()
+                    || !entry.hidden_since_secs.is_finite()
+                    || now_secs < entry.hidden_since_secs
+                    || now_secs - entry.hidden_since_secs >= PVS_DESPAWN_GRACE_SECS;
+                expired.then_some(num)
+            })
+            .collect();
+        for num in expired_nums {
+            if let Some(entry) = self.grace_hidden.remove(&num) {
+                out.push((entry.entity, entry.visual));
+            }
+        }
+    }
+
+    /// Parks `entity` in the bounded pool for `key`; returns `false` when the bucket is full.
+    fn try_park_in_pool(&mut self, entity: Entity, key: RigPoolKey) -> bool {
+        let bucket = self.pooled.entry(key).or_default();
+        if bucket.len() >= MAX_POOLED_RIGS_PER_KEY {
+            return false;
+        }
+        bucket.push(entity);
+        true
+    }
+
+    /// Pops a hidden pooled rig matching `(path, rank, undressed)` for O(1) re-arming.
+    fn pop_pooled(&mut self, path: &str, rank: u8, undressed: bool) -> Option<Entity> {
+        if self.pooled.is_empty() {
+            return None;
+        }
+        let key = RigPoolKey {
+            path: path.to_owned(),
+            rank,
+            undressed,
+        };
+        let bucket = self.pooled.get_mut(&key)?;
+        let entity = bucket.pop();
+        if bucket.is_empty() {
+            self.pooled.remove(&key);
+        }
+        entity
+    }
+
+    /// Drains every grace-hidden, pending, and pooled rig entity (used on disconnect / map
+    /// unload so no character rigs leak across maps, #93).
+    fn drain_all(&mut self) -> Vec<Entity> {
+        let mut entities = Vec::with_capacity(
+            self.grace_hidden.len() + self.pending_pool.len() + self.pooled.len(),
+        );
+        for (_, entry) in self.grace_hidden.drain() {
+            entities.push(entry.entity);
+        }
+        for (entity, _) in self.pending_pool.drain(..) {
+            entities.push(entity);
+        }
+        for (_, mut bucket) in self.pooled.drain() {
+            entities.append(&mut bucket);
+        }
+        self.context = None;
+        entities
+    }
+}
 
 /// Reusable per-frame scratch buffers for [`sync_live_entities_system`].
 #[derive(Default)]
@@ -91,6 +264,22 @@ pub struct LiveSyncScratch {
     seen_riflenades: HashSet<i32>,
     /// Tank-top MG nests resolved this frame.
     tank_bits: Vec<TankBitsFrame>,
+    /// Scratch buffer of entity numbers absent from this frame's snapshot.
+    missing_entities: Vec<i32>,
+    /// Scratch buffer of grace-expired / retired character rigs processed at end of frame.
+    expired_rigs: Vec<(Entity, LiveVisual)>,
+    /// PVS grace hidden rigs and bounded per-`.char` character rig reuse pool (#93).
+    rig_pool: CharacterRigPool,
+}
+
+/// Character rig and visibility queries bundled so [`sync_live_entities_system`] stays within
+/// Bevy's 16-parameter system tuple limit while managing PVS grace hiding and rig pooling (#93).
+#[derive(SystemParam)]
+pub struct LiveCharacterRigQueries<'w, 's> {
+    anim_states: Query<'w, 's, &'static mut CharacterAnimState>,
+    rigs: Query<'w, 's, &'static mut CharacterRig>,
+    visibilities: Query<'w, 's, &'static mut Visibility, With<LiveEntity>>,
+    time: Option<Res<'w, Time>>,
 }
 
 /// Bundled asset resources for [`sync_live_entities_system`].
@@ -202,7 +391,7 @@ pub fn sync_live_entities_system(
     mut model_assets: WorldModelAssets,
     mut characters: ResMut<CharacterCache>,
     mut weapons: ResMut<WeaponAssetCache>,
-    mut anim_states: Query<&mut CharacterAnimState>,
+    mut char_rigs: LiveCharacterRigQueries<'_, '_>,
     mut instances: LiveModelInstances,
     mut transforms: Query<(&mut Transform, &mut PvsCluster), With<LiveEntity>>,
     mut brushes: LiveBrushQueries<'_, '_>,
@@ -211,9 +400,10 @@ pub fn sync_live_entities_system(
     (mut scratch, arty): (Local<LiveSyncScratch>, Option<Res<ArtyFlights>>),
 ) {
     let world = &mut *world;
+    let scratch = &mut *scratch;
     if !frame.active {
         if world.was_active {
-            despawn_live_world(&mut commands, world, &mut brushes);
+            despawn_live_world(&mut commands, world, &mut brushes, &mut scratch.rig_pool);
             // Release match-scoped GPU model/material caches on disconnect to menus (#372).
             weapons.sync_gpu_state(
                 0,
@@ -221,6 +411,10 @@ pub fn sync_live_entities_system(
                 model_assets.assets.settings.preset,
             );
             clear_loops.write(ClearLoopingSoundsEvent);
+        } else {
+            for entity in scratch.rig_pool.drain_all() {
+                commands.entity(entity).try_despawn();
+            }
         }
         return;
     }
@@ -235,10 +429,25 @@ pub fn sync_live_entities_system(
         .as_deref()
         .and_then(|m| m.bsp.as_ref());
     let map_ptr = map_bsp.map_or(0, |b| Arc::as_ptr(b) as usize);
+    let vfs_id = vfs.as_deref().map_or(0, |v| Arc::as_ptr(&v.vfs) as usize);
     let texture_epoch = u64::from(model_assets.assets.textures.epoch());
-    weapons.sync_gpu_state(map_ptr, texture_epoch, model_assets.assets.settings.preset);
+    let preset = model_assets.assets.settings.preset;
+    weapons.sync_gpu_state(map_ptr, texture_epoch, preset);
     world.assets.sync_map(map_bsp);
     world.assets.sync_texture_epoch(texture_epoch);
+    let pool_ctx = PoolContext {
+        map_ptr,
+        vfs_id,
+        texture_epoch,
+        preset,
+    };
+    for stale in scratch.rig_pool.sync_context(pool_ctx) {
+        commands.entity(stale).try_despawn();
+    }
+    let now_secs = char_rigs
+        .time
+        .as_deref()
+        .map_or_else(|| f64::from(frame.cg_time_ms) * 0.001, Time::elapsed_secs_f64);
     let model_overrides = model_assets
         .render_cvars
         .as_deref()
@@ -271,7 +480,6 @@ pub fn sync_live_entities_system(
         .loaded_map
         .as_ref()
         .and_then(|m| m.bsp.as_deref());
-    let scratch = &mut *scratch;
     let interp_slice = session.cgame.interpolated_entities();
     scratch.interpolated.clear();
     for (idx, e) in interp_slice.iter().enumerate() {
@@ -626,8 +834,9 @@ pub fn sync_live_entities_system(
                     .unwrap_or((glam::Vec3::splat(-8.0), glam::Vec3::splat(8.0)));
                 Some((p_origin, p_bounds))
             });
-        let needs_spawn = match world.spawned.get(&e.num) {
-            Some((entity, existing)) if existing.matches(&visual) => {
+        let mut needs_spawn = true;
+        if let Some((entity, existing)) = world.spawned.get(&e.num) {
+            if existing.matches(&visual) {
                 if let Ok((mut t, mut pvs)) = transforms.get_mut(*entity) {
                     t.set_if_neq(transform);
                     if let (Some(bsp), Some((mins, maxs))) = (bsp, pvs_bounds) {
@@ -642,14 +851,49 @@ pub fn sync_live_entities_system(
                         );
                     }
                 }
-                false
+                needs_spawn = false;
+            } else if let Some((old_entity, old_visual)) = world.spawned.remove(&e.num) {
+                if matches!(old_visual, LiveVisual::Character { .. }) {
+                    hide_live_character_entity(
+                        &mut commands,
+                        &mut char_rigs.visibilities,
+                        old_entity,
+                    );
+                    scratch.rig_pool.push_pending_pool(old_entity, old_visual);
+                } else {
+                    commands.entity(old_entity).despawn();
+                }
             }
-            Some((entity, _)) => {
-                commands.entity(*entity).despawn();
-                true
+        } else if let Some(grace) = scratch.rig_pool.take_grace(e.num) {
+            if grace.visual.matches(&visual) {
+                // Entity flickered out and returned within `PVS_DESPAWN_GRACE_SECS`: re-show the
+                // existing character rig in O(1) without rebuilding meshes or child entities (#93).
+                world.pvs_anchors.insert(e.num, e.origin);
+                let pvs = match (bsp, pvs_bounds) {
+                    (Some(bsp), Some(bounds)) => {
+                        live_pvs_with_parent(bsp, e.origin, bounds, parent_pvs_box)
+                    }
+                    _ => PvsCluster::from_clusters(Vec::new()),
+                };
+                show_live_character_entity(
+                    &mut commands,
+                    &mut char_rigs.visibilities,
+                    grace.entity,
+                );
+                if let Ok((mut t, mut pvs_c)) = transforms.get_mut(grace.entity) {
+                    t.set_if_neq(transform);
+                    *pvs_c = pvs;
+                } else {
+                    commands.entity(grace.entity).insert((transform, pvs));
+                }
+                world.spawned.insert(e.num, (grace.entity, grace.visual));
+                needs_spawn = false;
+            } else {
+                scratch
+                    .rig_pool
+                    .push_pending_pool(grace.entity, grace.visual);
             }
-            None => true,
-        };
+        }
         if needs_spawn {
             let owned_visual = visual.into_owned();
             world.pvs_anchors.insert(e.num, e.origin);
@@ -659,21 +903,57 @@ pub fn sync_live_entities_system(
                 }
                 _ => PvsCluster::from_clusters(Vec::new()),
             };
-            // Projectiles, landmines and pickups are too small for the shadow cascades (#213).
-            let shadow_caster = !matches!(kind, EntityVisualKind::Missile | EntityVisualKind::Item);
-            let entity = spawn_visual(
-                &mut commands,
-                &mut world.assets,
-                &mut ctx,
-                &mut characters,
-                &mut weapons,
-                &owned_visual,
-                e.num,
-                transform,
-                pvs,
-                shadow_caster,
-            );
-            debug!(entity_num = e.num, e_type = e.e_type, visual = ?owned_visual, "spawned live entity");
+            let reused = match &owned_visual {
+                LiveVisual::Character {
+                    path,
+                    rank,
+                    undressed,
+                } => try_rearm_pooled_character(
+                    &mut commands,
+                    &mut scratch.rig_pool,
+                    &mut char_rigs,
+                    &mut transforms,
+                    path,
+                    *rank,
+                    *undressed,
+                    e.num,
+                    transform,
+                    pvs.clone(),
+                ),
+                _ => None,
+            };
+            let entity = if let Some(pooled) = reused {
+                debug!(
+                    entity_num = e.num,
+                    e_type = e.e_type,
+                    visual = ?owned_visual,
+                    "re-armed pooled character rig"
+                );
+                pooled
+            } else {
+                // Projectiles, landmines and pickups are too small for the shadow cascades (#213).
+                let shadow_caster =
+                    !matches!(kind, EntityVisualKind::Missile | EntityVisualKind::Item);
+                let entity = spawn_visual(
+                    &mut commands,
+                    &mut world.assets,
+                    &mut ctx,
+                    &mut characters,
+                    &mut weapons,
+                    &owned_visual,
+                    e.num,
+                    transform,
+                    pvs,
+                    shadow_caster,
+                );
+                debug!(
+                    entity_num = e.num,
+                    e_type = e.e_type,
+                    visual = ?owned_visual,
+                    "spawned live entity"
+                );
+                entity
+            };
             world.spawned.insert(e.num, (entity, owned_visual));
         }
         let spawned = world.spawned.get(&e.num);
@@ -686,7 +966,7 @@ pub fn sync_live_entities_system(
             // Networked animation state for the character rig (inserted on spawn, so it is
             // available from the next frame).
             Some((entity, LiveVisual::Character { .. })) => {
-                if let Ok(mut anim) = anim_states.get_mut(*entity) {
+                if let Ok(mut anim) = char_rigs.anim_states.get_mut(*entity) {
                     let team = x.character_team.unwrap_or_default();
                     update_character_anim(&mut anim, &view, &e, team);
                 }
@@ -740,24 +1020,58 @@ pub fn sync_live_entities_system(
     std::mem::swap(&mut world.model_frames, &mut scratch.model_frames);
     scratch.model_frames.clear();
 
-    world.spawned.retain(|num, (entity, _)| {
-        let keep = scratch.seen.contains(num);
-        if !keep {
-            // A plane the server freed (gone from the snapshot, not merely undrawn) flies on.
-            match world.airstrike_planes.remove(num) {
-                Some(flight)
-                    if view.draw_airstrike_planes && !scratch.interpolated.contains_key(num) =>
-                {
-                    world.airstrike_flyouts.push(AirstrikeFlyout {
-                        entity: *entity,
-                        flight,
-                    });
-                }
-                _ => commands.entity(*entity).despawn(),
-            }
+    scratch.missing_entities.clear();
+    for &num in world.spawned.keys() {
+        if !scratch.seen.contains(&num) {
+            scratch.missing_entities.push(num);
         }
-        keep
-    });
+    }
+    for num in scratch.missing_entities.drain(..) {
+        let Some((entity, visual)) = world.spawned.remove(&num) else {
+            continue;
+        };
+        if matches!(visual, LiveVisual::Character { .. }) {
+            // Delay despawning character rigs for `PVS_DESPAWN_GRACE_SECS` (hiding them via
+            // `Visibility::Hidden` + `PvsCullByLayers`) so PVS/snapshot flicker re-shows the
+            // existing rig in O(1) (#93).
+            hide_live_character_entity(&mut commands, &mut char_rigs.visibilities, entity);
+            let replaced = scratch
+                .rig_pool
+                .hide_for_grace(num, entity, visual, now_secs);
+            if let Some(replaced) = replaced {
+                commands.entity(replaced).try_despawn();
+            }
+            continue;
+        }
+        // A plane the server freed (gone from the snapshot, not merely undrawn) flies on.
+        match world.airstrike_planes.remove(&num) {
+            Some(flight)
+                if view.draw_airstrike_planes && !scratch.interpolated.contains_key(&num) =>
+            {
+                world
+                    .airstrike_flyouts
+                    .push(AirstrikeFlyout { entity, flight });
+            }
+            _ => commands.entity(entity).despawn(),
+        }
+    }
+    scratch.expired_rigs.clear();
+    scratch
+        .rig_pool
+        .collect_expired_grace(now_secs, &mut scratch.expired_rigs);
+    scratch
+        .rig_pool
+        .drain_pending_into(&mut scratch.expired_rigs);
+    for (entity, visual) in scratch.expired_rigs.drain(..) {
+        park_or_despawn_character_rig(
+            &mut commands,
+            &mut scratch.rig_pool,
+            &mut char_rigs,
+            &mut transforms,
+            entity,
+            visual,
+        );
+    }
     let spawned = &world.spawned;
     world
         .airstrike_planes
@@ -766,9 +1080,13 @@ pub fn sync_live_entities_system(
     world
         .item_spin_angles
         .retain(|num, _| spawned.contains_key(num));
-    world
-        .mounted_flashes
-        .retain(|num, _| spawned.contains_key(num));
+    world.mounted_flashes.retain(|num, state| {
+        let keep = spawned.contains_key(num);
+        if !keep {
+            commands.entity(state.node).try_despawn();
+        }
+        keep
+    });
     world
         .rifle_grenade_dirs
         .retain(|num, _| scratch.seen_riflenades.contains(num));
@@ -820,15 +1138,143 @@ pub fn sync_live_entities_system(
     }
 }
 
-/// Despawns everything [`LiveWorld`] spawned and re-shows the BSP-placed brushes once the
-/// cgame stops (disconnect, map change).
+/// Hides a character root while in PVS grace or the rig pool and inserts [`PvsCullByLayers`] so
+/// `pvs_visibility_system` cannot unhide it on cluster transitions (#93).
+fn hide_live_character_entity(
+    commands: &mut Commands,
+    visibilities: &mut Query<&mut Visibility, With<LiveEntity>>,
+    entity: Entity,
+) {
+    if let Ok(mut vis) = visibilities.get_mut(entity) {
+        vis.set_if_neq(Visibility::Hidden);
+    } else {
+        commands.entity(entity).insert(Visibility::Hidden);
+    }
+    commands.entity(entity).insert(PvsCullByLayers);
+}
+
+/// Restores a character root's visibility when re-entering from PVS grace or the rig pool (#93).
+fn show_live_character_entity(
+    commands: &mut Commands,
+    visibilities: &mut Query<&mut Visibility, With<LiveEntity>>,
+    entity: Entity,
+) {
+    if let Ok(mut vis) = visibilities.get_mut(entity) {
+        vis.set_if_neq(Visibility::Inherited);
+    } else {
+        commands.entity(entity).insert(Visibility::Inherited);
+    }
+    commands.entity(entity).remove::<PvsCullByLayers>();
+}
+
+/// Re-arms a hidden pooled character rig matching `(path, rank, undressed)` in O(1), resetting
+/// its animation state, rig cadence/pose keys, transform, PVS cluster, and entity number (#93).
+#[allow(clippy::too_many_arguments)]
+fn try_rearm_pooled_character(
+    commands: &mut Commands,
+    rig_pool: &mut CharacterRigPool,
+    char_rigs: &mut LiveCharacterRigQueries<'_, '_>,
+    transforms: &mut Query<(&mut Transform, &mut PvsCluster), With<LiveEntity>>,
+    path: &str,
+    rank: u8,
+    undressed: bool,
+    entity_num: i32,
+    transform: Transform,
+    pvs: PvsCluster,
+) -> Option<Entity> {
+    while let Some(pooled) = rig_pool.pop_pooled(path, rank, undressed) {
+        let Ok(mut anim) = char_rigs.anim_states.get_mut(pooled) else {
+            commands.entity(pooled).try_despawn();
+            continue;
+        };
+        *anim = CharacterAnimState::new(path, entity_num);
+        if let Ok(mut rig) = char_rigs.rigs.get_mut(pooled) {
+            rig.reset_for_rearm();
+        }
+        show_live_character_entity(commands, &mut char_rigs.visibilities, pooled);
+        if let Ok((mut t, mut pvs_c)) = transforms.get_mut(pooled) {
+            *t = transform;
+            *pvs_c = pvs;
+        } else {
+            commands.entity(pooled).insert((transform, pvs));
+        }
+        commands
+            .entity(pooled)
+            .insert(LiveEntity { entity_num })
+            .remove::<ModelFade>();
+        return Some(pooled);
+    }
+    None
+}
+
+/// Parks an expired or mismatched skeletal character rig into the bounded per-`.char` pool (or
+/// despawns it when the bucket is full or the entity was a non-skeletal fallback capsule, #93).
+fn park_or_despawn_character_rig(
+    commands: &mut Commands,
+    rig_pool: &mut CharacterRigPool,
+    char_rigs: &mut LiveCharacterRigQueries<'_, '_>,
+    transforms: &mut Query<(&mut Transform, &mut PvsCluster), With<LiveEntity>>,
+    entity: Entity,
+    visual: LiveVisual,
+) {
+    let LiveVisual::Character {
+        path,
+        rank,
+        undressed,
+    } = visual
+    else {
+        commands.entity(entity).try_despawn();
+        return;
+    };
+    let Ok(mut anim) = char_rigs.anim_states.get_mut(entity) else {
+        commands.entity(entity).try_despawn();
+        return;
+    };
+    let Ok(mut rig) = char_rigs.rigs.get_mut(entity) else {
+        commands.entity(entity).try_despawn();
+        return;
+    };
+    let key = RigPoolKey {
+        path: path.clone(),
+        rank,
+        undressed,
+    };
+    if !rig_pool.try_park_in_pool(entity, key) {
+        commands.entity(entity).try_despawn();
+        return;
+    }
+    // Disarm the pooled rig so held-weapon cleanup despawns old holders (`weapon = 0`),
+    // gib/hat queries ignore it (`client_num = POOLED_CLIENT_NUM`, parked far off-map),
+    // and PVS cannot unhide it (`Visibility::Hidden` + `PvsCullByLayers`).
+    *anim = CharacterAnimState::new(&path, POOLED_CLIENT_NUM);
+    rig.reset_for_rearm();
+    hide_live_character_entity(commands, &mut char_rigs.visibilities, entity);
+    let parked_tf = Transform::from_translation(Vec3::new(0.0, -100_000.0, 0.0));
+    if let Ok((mut t, mut pvs)) = transforms.get_mut(entity) {
+        *t = parked_tf;
+        *pvs = PvsCluster::from_clusters(Vec::new());
+    }
+    commands
+        .entity(entity)
+        .insert(LiveEntity {
+            entity_num: POOLED_CLIENT_NUM,
+        })
+        .remove::<ModelFade>();
+}
+
+/// Despawns everything [`LiveWorld`] spawned (plus any PVS-grace or pooled character rigs) and
+/// re-shows the BSP-placed brushes once the cgame stops (disconnect, map change).
 fn despawn_live_world(
     commands: &mut Commands,
     world: &mut LiveWorld,
     brushes: &mut LiveBrushQueries<'_, '_>,
+    rig_pool: &mut CharacterRigPool,
 ) {
     for (_, (entity, _)) in world.spawned.drain() {
         commands.entity(entity).despawn();
+    }
+    for entity in rig_pool.drain_all() {
+        commands.entity(entity).try_despawn();
     }
     world.pvs_anchors.clear();
     for (_, entity) in world.dlights.drain() {
@@ -909,4 +1355,145 @@ fn model_visual<'a>(
         }
     };
     (visual, model_rotation(angles))
+}
+
+#[cfg(test)]
+mod pvs_pool_tests {
+    use bevy::ecs::system::SystemState;
+
+    use super::*;
+
+    fn char_visual(path: &str, rank: u8, undressed: bool) -> LiveVisual {
+        LiveVisual::Character {
+            path: path.to_owned(),
+            rank,
+            undressed,
+        }
+    }
+
+    #[test]
+    fn pvs_grace_hides_and_reuses_rig_within_window_then_expires_to_bounded_pool() {
+        let mut world = World::new();
+        let e1 = world
+            .spawn((
+                LiveEntity { entity_num: 3 },
+                Visibility::Inherited,
+                PvsCluster::from_clusters(Vec::new()),
+            ))
+            .id();
+
+        let mut pool = CharacterRigPool::default();
+        let path = "characters/temperate/axis/soldier.char";
+        let vis = char_visual(path, 2, false);
+
+        // Hiding for PVS grace immediately hides visibility and guards against PVS un-hiding.
+        {
+            let mut state: SystemState<(Commands, Query<&mut Visibility, With<LiveEntity>>)> =
+                SystemState::new(&mut world);
+            let (mut commands, mut visibilities) = state.get_mut(&mut world);
+            hide_live_character_entity(&mut commands, &mut visibilities, e1);
+            state.apply(&mut world);
+        }
+        assert_eq!(world.get::<Visibility>(e1), Some(&Visibility::Hidden));
+        assert!(world.get::<PvsCullByLayers>(e1).is_some());
+
+        assert!(pool.hide_for_grace(3, e1, vis.clone(), 10.0).is_none());
+
+        // Within the 1.0 s grace window, the rig does not expire and PVS re-entry reclaims it.
+        let mut expired = Vec::new();
+        pool.collect_expired_grace(10.0 + PVS_DESPAWN_GRACE_SECS * 0.5, &mut expired);
+        assert!(expired.is_empty());
+
+        let reclaimed = pool
+            .take_grace(3)
+            .expect("re-entering within grace window must reclaim existing rig");
+        assert_eq!(reclaimed.entity, e1);
+        assert_eq!(reclaimed.visual, vis);
+
+        {
+            let mut state: SystemState<(Commands, Query<&mut Visibility, With<LiveEntity>>)> =
+                SystemState::new(&mut world);
+            let (mut commands, mut visibilities) = state.get_mut(&mut world);
+            show_live_character_entity(&mut commands, &mut visibilities, e1);
+            state.apply(&mut world);
+        }
+        assert_eq!(world.get::<Visibility>(e1), Some(&Visibility::Inherited));
+        assert!(world.get::<PvsCullByLayers>(e1).is_none());
+
+        // Leaving again and exceeding PVS_DESPAWN_GRACE_SECS expires the rig into the bounded pool.
+        assert!(pool.hide_for_grace(3, e1, vis, 12.0).is_none());
+        pool.collect_expired_grace(12.0 + PVS_DESPAWN_GRACE_SECS, &mut expired);
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].0, e1);
+
+        let key = RigPoolKey {
+            path: path.to_owned(),
+            rank: 2,
+            undressed: false,
+        };
+        assert!(pool.try_park_in_pool(e1, key.clone()));
+        // Mismatched rank / undressed must not pop this rig.
+        assert_eq!(pool.pop_pooled(path, 0, false), None);
+        assert_eq!(pool.pop_pooled(path, 2, true), None);
+        // Exact key pops the pooled rig in O(1).
+        assert_eq!(pool.pop_pooled(path, 2, false), Some(e1));
+        assert_eq!(pool.pop_pooled(path, 2, false), None);
+
+        // Pool stays strictly bounded at MAX_POOLED_RIGS_PER_KEY per key.
+        for _ in 0..MAX_POOLED_RIGS_PER_KEY {
+            let e = world.spawn_empty().id();
+            assert!(pool.try_park_in_pool(e, key.clone()));
+        }
+        let overflow = world.spawn_empty().id();
+        assert!(!pool.try_park_in_pool(overflow, key));
+    }
+
+    #[test]
+    fn rig_pool_drains_cleanly_on_map_reset_and_context_change() {
+        let mut world = World::new();
+        let e_grace = world.spawn_empty().id();
+        let e_pending = world.spawn_empty().id();
+        let e_pooled = world.spawn_empty().id();
+
+        let path = "characters/temperate/allied/medic.char";
+        let ctx_map_a = PoolContext {
+            map_ptr: 0x1000,
+            vfs_id: 0x2000,
+            texture_epoch: 1,
+            preset: VisualPreset::EtGold,
+        };
+        let ctx_map_b = PoolContext {
+            map_ptr: 0x3000,
+            ..ctx_map_a
+        };
+
+        let mut pool = CharacterRigPool::default();
+        assert!(pool.sync_context(ctx_map_a).is_empty());
+        pool.hide_for_grace(1, e_grace, char_visual(path, 0, false), 5.0);
+        pool.push_pending_pool(e_pending, char_visual(path, 0, false));
+        let pool_key = RigPoolKey {
+            path: path.to_owned(),
+            rank: 0,
+            undressed: false,
+        };
+        assert!(pool.try_park_in_pool(e_pooled, pool_key));
+
+        // Unchanged map/VFS/preset retains all rigs.
+        assert!(pool.sync_context(ctx_map_a).is_empty());
+
+        // Map change drains every grace-hidden, pending, and pooled rig so nothing leaks.
+        let drained = pool.sync_context(ctx_map_b);
+        assert_eq!(drained.len(), 3);
+        assert!(drained.contains(&e_grace));
+        assert!(drained.contains(&e_pending));
+        assert!(drained.contains(&e_pooled));
+        assert!(pool.take_grace(1).is_none());
+        assert_eq!(pool.pop_pooled(path, 0, false), None);
+
+        // Disconnect (`drain_all`) also clears everything cleanly.
+        let e_after = world.spawn_empty().id();
+        pool.hide_for_grace(4, e_after, char_visual(path, 1, true), 9.0);
+        assert_eq!(pool.drain_all(), vec![e_after]);
+        assert!(pool.drain_all().is_empty());
+    }
 }

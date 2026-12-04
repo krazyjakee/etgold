@@ -31,7 +31,7 @@ mod budget;
 mod spawn;
 
 pub use animate::animate_characters_system;
-use budget::CharacterPoseKey;
+use budget::{CharacterPoseKey, SkinCadenceRecord};
 pub use spawn::{
     PREVIEW_CLIENT_NUM, player_capsule_material, rank_badge_shader, spawn_character_preview,
     spawn_player_character,
@@ -74,9 +74,24 @@ const STOCK_CHARACTERS: [&str; 10] = [
     "characters/temperate/allied/cvops.char",
 ];
 
+/// Pre-skinned frame-0 body template meshes (with MikkTSpace tangents already generated) and
+/// frame-0 tag poses cached per `(lowercased .char path, undressed)` so spawning a new rig
+/// clones the template meshes instead of re-running skinning and tangent generation (#93).
+#[derive(Clone)]
+pub(super) struct BodyMeshTemplate {
+    pub(super) surfaces: Vec<(usize, Mesh)>,
+    pub(super) head_tag_idx: Option<usize>,
+    pub(super) weapon_tag_idx: Option<usize>,
+    pub(super) weapon_tag2_idx: Option<usize>,
+    pub(super) gib_tag_indices: [Option<usize>; 9],
+    pub(super) head_tag_base: Option<TagPose>,
+    pub(super) gib_tags: [Option<TagPose>; 9],
+}
+
 /// Loaded characters keyed by lower-cased `.char` path (`None` = failed, don't retry), the
-/// `.mdx` skeletons they share (one parsed copy per path across every class), plus shared
-/// frame-0 GPU mesh buffers for static MD3 heads/helmets/backpacks/rank badges.
+/// `.mdx` skeletons they share (one parsed copy per path across every class), pre-built frame-0
+/// body template meshes per `(char path, undressed)` (#93), plus shared frame-0 GPU mesh buffers
+/// for static MD3 heads/helmets/backpacks/rank badges.
 ///
 /// `static_md3_meshes` is keyed by the address of an accessory model owned by a cached
 /// character: entries are only ever dropped together with the characters ([`Self::clear`]),
@@ -86,6 +101,7 @@ pub struct CharacterCache {
     characters: HashMap<String, Option<Arc<LoadedCharacter>>>,
     skeletons: SkeletonCache,
     static_md3_meshes: HashMap<usize, Vec<(usize, Handle<Mesh>)>>,
+    body_templates: HashMap<(String, bool), Arc<BodyMeshTemplate>>,
     /// Address of the VFS the cached characters were loaded from (`0` = none yet).
     vfs_id: usize,
     /// Active-pak content signature of the synced VFS (`0` = none yet).
@@ -116,6 +132,7 @@ impl CharacterCache {
             characters: self.characters.clone(),
             skeletons: self.skeletons.clone(),
             static_md3_meshes: HashMap::new(),
+            body_templates: HashMap::new(),
             vfs_id: self.vfs_id,
             vfs_sig: self.vfs_sig,
         }
@@ -223,11 +240,58 @@ impl CharacterCache {
         })
     }
 
-    /// Forget every cached character and static accessory mesh (e.g. after a VFS / mod change).
+    /// Returns (building once) pre-skinned frame-0 body template meshes (with MikkTSpace tangents
+    /// already computed) and tag poses for `(char_path, undressed)` (#93).
+    pub(super) fn get_or_build_body_template(
+        &mut self,
+        char_path: &str,
+        character: &LoadedCharacter,
+        undressed: bool,
+    ) -> Option<Arc<BodyMeshTemplate>> {
+        let undressed = undressed && character.undressed_corpse.is_some();
+        let key = (char_path.to_ascii_lowercase(), undressed);
+        if let Some(cached) = self.body_templates.get(&key) {
+            return Some(Arc::clone(cached));
+        }
+        let skeleton = character.reference_skeleton()?;
+        let pose = skeleton
+            .evaluate_pose(0, 0, 0.0, 0, 0, 0.0, glam::Vec3::ZERO)
+            .ok()?;
+        let body_mesh = rig_mesh(character, undressed);
+        let mut surfaces = Vec::with_capacity(body_mesh.surfaces.len());
+        for (idx, surface) in body_mesh.surfaces.iter().enumerate() {
+            if let Ok(eval) = etgold_models::skin_surface(surface, &pose) {
+                surfaces.push((idx, evaluated_mesh_to_bevy_mesh(&eval)));
+            }
+        }
+        let head_tag_idx = body_mesh.find_tag_index("tag_head");
+        let weapon_tag_idx = body_mesh.find_tag_index("tag_weapon");
+        let weapon_tag2_idx = body_mesh.find_tag_index("tag_weapon2");
+        let gib_tag_indices = GIB_TAG_NAMES.map(|name| body_mesh.find_tag_index(name));
+        let gib_tags = gib_tag_indices
+            .map(|idx| idx.and_then(|i| body_mesh.evaluate_tag_pose_by_index(i, &pose)));
+        let head_tag_base =
+            head_tag_idx.and_then(|idx| body_mesh.evaluate_tag_pose_by_index(idx, &pose));
+        let template = Arc::new(BodyMeshTemplate {
+            surfaces,
+            head_tag_idx,
+            weapon_tag_idx,
+            weapon_tag2_idx,
+            gib_tag_indices,
+            head_tag_base,
+            gib_tags,
+        });
+        self.body_templates.insert(key, Arc::clone(&template));
+        Some(template)
+    }
+
+    /// Forget every cached character, body mesh template, and static accessory mesh (e.g. after a
+    /// VFS / mod change).
     pub fn clear(&mut self) {
         self.characters.clear();
         self.skeletons.clear();
         self.static_md3_meshes.clear();
+        self.body_templates.clear();
     }
 }
 
@@ -550,6 +614,7 @@ pub struct CharacterRig {
     /// Pre-resolved `.mdm` tag indices for [`GIB_TAG_NAMES`].
     gib_tag_indices: [Option<usize>; 9],
     last_pose: Option<CharacterPoseKey>,
+    last_skin_cadence: Option<SkinCadenceRecord>,
     last_head_tag_base: Option<TagPose>,
     /// Last evaluated body-local poses of [`GIB_TAG_NAMES`] (ET Z-up).
     last_gib_tags: [Option<TagPose>; 9],
@@ -570,6 +635,15 @@ impl CharacterRig {
                 .surfaces
                 .iter()
                 .all(|surface| view_vis.get(surface.entity).is_ok_and(|v| !v.get()))
+    }
+
+    /// Clears cached pose, cadence, and rotation keys when a pooled rig is re-armed for a new
+    /// entity so the first visible frame immediately re-skins and updates transforms (#92, #93).
+    pub fn reset_for_rearm(&mut self) {
+        self.last_pose = None;
+        self.last_skin_cadence = None;
+        self.last_legs_angles_q = None;
+        self.last_head_rel_q = None;
     }
 
     /// The body mesh this rig skins (`undressedCorpseModel` for a stripped corpse).
