@@ -739,7 +739,14 @@ pub fn resolve_muzzle_dlight_origin_et(
         return muzzle_et;
     };
     let mask = etgold_physics::MASK_SHOT | etgold_physics::MASK_WATER;
-    let check = clip.box_trace(muzzle_et, muzzle_et, glam::Vec3::ZERO, glam::Vec3::ZERO, 0, mask);
+    let check = clip.box_trace(
+        muzzle_et,
+        muzzle_et,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        0,
+        mask,
+    );
     if !check.start_solid {
         return muzzle_et;
     }
@@ -748,7 +755,14 @@ pub fn resolve_muzzle_dlight_origin_et(
         return muzzle_et;
     }
     let backed = muzzle_et - dir * 42.0;
-    let trace = clip.box_trace(backed, muzzle_et, glam::Vec3::ZERO, glam::Vec3::ZERO, 0, mask);
+    let trace = clip.box_trace(
+        backed,
+        muzzle_et,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        0,
+        mask,
+    );
     if trace.fraction < 1.0 {
         let normal = trace.plane_normal.normalize_or_zero();
         if normal != glam::Vec3::ZERO {
@@ -765,7 +779,10 @@ pub fn resolve_muzzle_dlight_origin_et(
 /// barrel smoke puff emitted on firing for weapons that produce muzzle smoke (Sten / MP34,
 /// deployed Mortar, Panzerfaust / Bazooka).
 #[must_use]
-pub const fn barrel_smoke_puff_spec(weapon_id: u16, is_first_person: bool) -> Option<(f32, f32, f32)> {
+pub const fn barrel_smoke_puff_spec(
+    weapon_id: u16,
+    is_first_person: bool,
+) -> Option<(f32, f32, f32)> {
     match weapon_id {
         // `WP_STEN` (10) / `WP_MP34` (54): `500 ms`, alpha `0.13` (1P) / `0.11` (3P), size `7` / `5`.
         10 | 54 => Some(if is_first_person {

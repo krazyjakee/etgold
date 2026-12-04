@@ -1725,7 +1725,8 @@ fn spawn_vehicle_flash_model(
         return;
     };
     let forward = dir_bevy.normalize_or(Vec3::X);
-    let rot = Quat::from_rotation_arc(Vec3::X, forward) * Quat::from_rotation_x(roll_deg.to_radians());
+    let rot =
+        Quat::from_rotation_arc(Vec3::X, forward) * Quat::from_rotation_x(roll_deg.to_radians());
     let tf = Transform {
         translation: muzzle_bevy,
         rotation: rot,

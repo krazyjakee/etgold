@@ -448,9 +448,8 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
     while y_rk <= RIVER_END_Y - 350.0 {
         let rx = river_x(y_rk);
         for side in [-1.0_f32, 1.0] {
-            let h = hash_u32(
-                rk_idx.wrapping_mul(0x9e37_79b9) ^ if side > 0.0 { 0x301 } else { 0x602 },
-            );
+            let h =
+                hash_u32(rk_idx.wrapping_mul(0x9e37_79b9) ^ if side > 0.0 { 0x301 } else { 0x602 });
             // Probe outward from the river channel to find the water's edge and lower bank.
             let mut shore_off = None;
             for step in 0..16 {
@@ -481,8 +480,8 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
                 if unit(hash_u32(h ^ 0x4c)) < 0.45 {
                     let h2 = hash_u32(h ^ 0x5d5d);
                     let ang = unit(h2) * std::f32::consts::TAU;
-                    let sat = base_p
-                        + Vec2::new(ang.cos(), ang.sin()) * (65.0 + 65.0 * unit(h2 ^ 7));
+                    let sat =
+                        base_p + Vec2::new(ang.cos(), ang.sin()) * (65.0 + 65.0 * unit(h2 ^ 7));
                     let s_scale = (0.45 + 0.35 * unit(h2 ^ 13)) * scale;
                     push_river_rock(&mut river_rocks, sat, h2, s_scale, false);
                 }
@@ -503,10 +502,7 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
             let rx = river_x(y);
             for col in -5..=5i32 {
                 let h = hash_u32(
-                    ((ei as u32) * 1_009)
-                        ^ (row * 97)
-                        ^ (((col + 16) as u32) * 31)
-                        ^ 0x6046_e001,
+                    ((ei as u32) * 1_009) ^ (row * 97) ^ (((col + 16) as u32) * 31) ^ 0x6046_e001,
                 );
                 let x = rx + col as f32 * 220.0 + (unit(h) - 0.5) * 110.0;
                 let p = Vec2::new(x, y + (unit(h ^ 0x17) - 0.5) * 120.0);
@@ -522,10 +518,7 @@ pub(super) fn scatter(t: &Terrain, keep_out: &[(Vec2, f32)]) -> Vec<Scattered> {
             let rx = river_x(y);
             for col in -6..=6i32 {
                 let h = hash_u32(
-                    ((ei as u32) * 2_017)
-                        ^ (row * 131)
-                        ^ (((col + 20) as u32) * 43)
-                        ^ 0x71ee_6046,
+                    ((ei as u32) * 2_017) ^ (row * 131) ^ (((col + 20) as u32) * 43) ^ 0x71ee_6046,
                 );
                 let x = rx + col as f32 * 340.0 + (unit(h) - 0.5) * 150.0;
                 let p = Vec2::new(x, y + (unit(h ^ 0x39) - 0.5) * 150.0);

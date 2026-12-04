@@ -587,7 +587,10 @@ fn satchel_detonator_dynamite_arming_and_fire_support() {
         shell_seen |= has_event(&host, EV_MISSILE_MISS, ordnance::WP_ARTY);
     }
     assert!(spotter_seen, "spotter round should plant stationary smoke");
-    assert!(falling_seen, "barrage shells should fall with EV_MISSILE_FALLING");
+    assert!(
+        falling_seen,
+        "barrage shells should fall with EV_MISSILE_FALLING"
+    );
     assert!(shell_seen && host.ordnance.strikes.is_empty());
 
     // A thrown smoke marker confirms at 1.5 s, plays HQ + jet sound, spawns an ET_AIRSTRIKE_PLANE
