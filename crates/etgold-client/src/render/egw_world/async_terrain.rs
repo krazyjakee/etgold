@@ -328,8 +328,9 @@ pub(super) fn build_terrain_tile_mesh_shared(
             let i10 = i00 + 1;
             let i01 = ((r + 1) * nx + c) as u32;
             let i11 = i01 + 1;
-            // CCW seen from above (+Y in Bevy).
-            indices.extend_from_slice(&[i00, i10, i01, i10, i11, i01]);
+            // CCW seen from above (+Y in Bevy), matching `EgwHeightfieldCollider`'s `v00 -> v11`
+            // quad diagonal split.
+            indices.extend_from_slice(&[i00, i10, i11, i00, i11, i01]);
         }
     }
 

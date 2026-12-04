@@ -489,7 +489,9 @@ pub fn build_cdlod_unit_patch_mesh(quads: u32) -> Mesh {
             let i10 = i00 + 1;
             let i01 = ((r + 1) * verts_per_side + c) as u32;
             let i11 = i01 + 1;
-            indices.extend_from_slice(&[i00, i10, i01, i10, i11, i01]);
+            // CCW seen from above (+Y in Bevy), matching `EgwHeightfieldCollider`'s `v00 -> v11`
+            // quad diagonal split.
+            indices.extend_from_slice(&[i00, i10, i11, i00, i11, i01]);
         }
     }
 

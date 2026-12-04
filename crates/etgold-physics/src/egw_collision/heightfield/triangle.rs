@@ -14,6 +14,77 @@ enum TriHitKind {
     Edge,
 }
 
+/// Compute the strictly supporting slanted edge bevel planes (`cross(edge, ±X)` and
+/// `cross(edge, ±Y)` with `normal.z > 0`) for an upward-facing heightfield triangle prism
+/// `(a, b, c)`.
+///
+/// For any right-triangular heightfield cell prism, at most one X-Z bevel and one Y-Z bevel
+/// strictly support the prism, completing the exact Minkowski sum `Prism(a, b, c) ⊕ AABB` so
+/// sloped diagonal and axial ridges cannot project phantom solid wedges above adjacent triangles.
+#[inline]
+fn triangle_edge_bevels(a: Vec3, b: Vec3, c: Vec3) -> ([ClipPlane; 2], usize) {
+    let dummy = ClipPlane {
+        normal: Vec3::Z,
+        dist: 0.0,
+        plane_type: 2,
+        signbits: 0,
+    };
+    let mut out = [dummy, dummy];
+    let mut count = 0_usize;
+    let mut has_xz = false;
+    let mut has_yz = false;
+
+    for (p0, p1, p2) in [(a, b, c), (b, c, a), (c, a, b)] {
+        let e = p1 - p0;
+        if e.z.abs() <= 1e-4 {
+            continue;
+        }
+        // Cross edge with ±X -> Y-Z plane `(0, ny, nz)` with `nz > 0`.
+        if !has_yz && e.y.abs() > 1e-4 {
+            let ny_raw = if e.y > 0.0 { -e.z } else { e.z };
+            let nz_raw = e.y.abs();
+            let len = ny_raw.hypot(nz_raw);
+            if len > 1e-6 && len.is_finite() {
+                let inv = 1.0 / len;
+                let ny = ny_raw * inv;
+                let nz = nz_raw * inv;
+                let behind = ny * (p2.y - p0.y) + nz * (p2.z - p0.z);
+                if behind < -1e-4 {
+                    let n = Vec3::new(0.0, ny, nz);
+                    let dist = (ny * p0.y + nz * p0.z).max(ny * p1.y + nz * p1.z);
+                    out[count] = ClipPlane::new(n, dist);
+                    count += 1;
+                    has_yz = true;
+                }
+            }
+        }
+        // Cross edge with ±Y -> X-Z plane `(nx, 0, nz)` with `nz > 0`.
+        if !has_xz && e.x.abs() > 1e-4 {
+            let nx_raw = if e.x > 0.0 { -e.z } else { e.z };
+            let nz_raw = e.x.abs();
+            let len = nx_raw.hypot(nz_raw);
+            if len > 1e-6 && len.is_finite() {
+                let inv = 1.0 / len;
+                let nx = nx_raw * inv;
+                let nz = nz_raw * inv;
+                let behind = nx * (p2.x - p0.x) + nz * (p2.z - p0.z);
+                if behind < -1e-4 {
+                    let n = Vec3::new(nx, 0.0, nz);
+                    let dist = (nx * p0.x + nz * p0.z).max(nx * p1.x + nz * p1.z);
+                    out[count] = ClipPlane::new(n, dist);
+                    count += 1;
+                    has_xz = true;
+                }
+            }
+        }
+        if count == 2 {
+            break;
+        }
+    }
+
+    (out, count)
+}
+
 /// Position test (`start == end`) for an axial box or capsule inside a heightfield triangle prism.
 pub(super) fn position_test_heightfield_triangle(
     a: Vec3,
@@ -47,6 +118,14 @@ pub(super) fn position_test_heightfield_triangle(
         if b_start.z - b_dist > 0.0 {
             return;
         }
+
+        let (edge_bevels, num_bevels) = triangle_edge_bevels(a, b, c);
+        for bevel in &edge_bevels[..num_bevels] {
+            let (e_dist, e_start, _) = tw.clip_plane(bevel);
+            if e_start.dot(bevel.normal) - e_dist > 0.0 {
+                return;
+            }
+        }
     }
 
     let bottom_plane = ClipPlane {
@@ -75,11 +154,12 @@ pub(super) fn position_test_heightfield_triangle(
 
 /// Swept box/capsule/ray trace against one upward-facing Z-up heightfield triangle `(a, b, c)`.
 ///
-/// Uses the triangle's upward surface plane, an axial `+Z` ridge-crest bevel (`tri_max_z`), a
-/// solid bottom bound (`bottom_z`), and the 5 unique vertical XY domain/bevel planes (`-X`, `+X`,
-/// `-Y`, `+Y`, and the precomputed quad diagonal). Vertical seam edges clip the triangle's XY
-/// footprint without emitting phantom wall normals during smooth horizontal or uphill movement
-/// across adjacent triangles and tiles.
+/// Uses the triangle's upward surface plane, an axial `+Z` ridge-crest bevel (`tri_max_z`),
+/// strictly supporting slanted X-Z / Y-Z edge bevels for sloped top edges, a solid bottom bound
+/// (`bottom_z`), and the 5 unique vertical XY domain/bevel planes (`-X`, `+X`, `-Y`, `+Y`, and
+/// the precomputed quad diagonal). Vertical seam edges clip the triangle's XY footprint without
+/// emitting phantom wall normals during smooth horizontal or uphill movement across adjacent
+/// triangles and tiles.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn trace_through_heightfield_triangle(
     a: Vec3,
@@ -111,6 +191,8 @@ pub(super) fn trace_through_heightfield_triangle(
 
     let mut startout = d1_top > 0.0;
     let mut getout = d2_top > 0.0;
+    let mut max_upward_d1 = d1_top;
+    let mut max_upward_d2 = d2_top;
     let mut enter_exact = -1.0_f32;
     let mut enter_clip = -1.0_f32;
     let mut leave_frac = 1.0_f32;
@@ -127,7 +209,8 @@ pub(super) fn trace_through_heightfield_triangle(
         leave_frac = leave_frac.min(f);
     }
 
-    // Axial `+Z` top bevel eliminates phantom spikes over convex hilltops/ridges.
+    // Axial `+Z` top bevel and slanted edge bevels eliminate phantom solid wedges over convex
+    // hilltops, spikes, and sloped diagonal/axial ridges.
     if n_top.z < 0.9999 {
         let tri_max_z = a.z.max(b.z).max(c.z);
         let bevel_plane = ClipPlane {
@@ -139,6 +222,8 @@ pub(super) fn trace_through_heightfield_triangle(
         let (b_dist, b_start, b_end) = tw.clip_plane(&bevel_plane);
         let d1 = b_start.z - b_dist;
         let d2 = b_end.z - b_dist;
+        max_upward_d1 = max_upward_d1.max(d1);
+        max_upward_d2 = max_upward_d2.max(d2);
 
         if d2 > 0.0 {
             getout = true;
@@ -171,6 +256,41 @@ pub(super) fn trace_through_heightfield_triangle(
         } else if d1 <= 0.0 && d2 > 0.0 {
             let f = ((d1 + SURFACE_CLIP_EPSILON) / (d1 - d2)).min(1.0);
             leave_frac = leave_frac.min(f);
+        }
+
+        let (edge_bevels, num_bevels) = triangle_edge_bevels(a, b, c);
+        for &bevel in &edge_bevels[..num_bevels] {
+            let (b_dist, b_start, b_end) = tw.clip_plane(&bevel);
+            let d1 = b_start.dot(bevel.normal) - b_dist;
+            let d2 = b_end.dot(bevel.normal) - b_dist;
+            max_upward_d1 = max_upward_d1.max(d1);
+            max_upward_d2 = max_upward_d2.max(d2);
+
+            if d2 > 0.0 {
+                getout = true;
+            }
+            if d1 > 0.0 {
+                startout = true;
+            }
+            if d1 > 0.0 && (d2 >= SURFACE_CLIP_EPSILON || d2 >= d1) {
+                return;
+            }
+            if d1 >= SURFACE_CLIP_EPSILON - 1e-4 && d2 >= SURFACE_CLIP_EPSILON - 1e-4 {
+                return;
+            }
+            if d1 > 0.0 && d2 < d1 {
+                top_entered = true;
+                let f_exact = (d1 / (d1 - d2)).max(0.0);
+                let f_clip = ((d1 - SURFACE_CLIP_EPSILON) / (d1 - d2)).max(0.0);
+                if f_exact > enter_exact {
+                    enter_exact = f_exact;
+                    enter_clip = f_clip;
+                    hit_kind = TriHitKind::Surface(bevel);
+                }
+            } else if d1 <= 0.0 && d2 > 0.0 {
+                let f = ((d1 + SURFACE_CLIP_EPSILON) / (d1 - d2)).min(1.0);
+                leave_frac = leave_frac.min(f);
+            }
         }
     }
 
@@ -231,6 +351,11 @@ pub(super) fn trace_through_heightfield_triangle(
                 enter_exact = f_exact;
                 if top_entered {
                     enter_clip = enter_clip.max(f_clip_edge);
+                } else if max_upward_d1 < -1.0 && max_upward_d2 < -1.0 {
+                    // Strictly below the triangle's top surface and bevels (e.g. a cutout wall or
+                    // tile edge): clip against the vertical wall so traces cannot hit `all_solid`.
+                    enter_clip = f_clip_edge;
+                    hit_kind = TriHitKind::Surface(*edge_plane);
                 } else {
                     enter_clip = f_exact;
                     hit_kind = TriHitKind::Edge;

@@ -1276,3 +1276,113 @@ fn heightfield_cutout_mask_lets_traces_pass_through_hole_while_neighbors_stay_so
         0
     );
 }
+
+#[test]
+fn pmove_heightfield_sharp_spike_has_no_phantom_solid_trap() {
+    // 17x17 heightfield over [-512, 512]^2 (64u cell spacing, matching Iron Valley) with a
+    // sharp single-vertex pyramid spike at (64, 64, 80) rising out of flat z = 0 ground.
+    let res = 17_u32;
+    let min_z = 0.0_f32;
+    let max_z = 128.0_f32;
+    let mut samples = vec![0_u16; (res * res) as usize];
+    let spike_gx = 9_usize; // -512 + 9 * 64 = +64
+    let spike_gy = 9_usize;
+    let spike_z = 80.0_f32;
+    samples[spike_gy * res as usize + spike_gx] =
+        ((spike_z - min_z) / (max_z - min_z) * f32::from(u16::MAX)).round() as u16;
+
+    let tile = EgwHeightfieldTile {
+        origin_xy: [-512.0, -512.0],
+        tile_size: 1024.0,
+        resolution: res,
+        min_z,
+        max_z,
+        height_path: "maps/test/spike.ehf".to_owned(),
+        splat_path: None,
+        surface_flags: SURF_GRASS,
+        material_layers: vec!["grass".to_owned()],
+        layer_surface_flags: Vec::new(),
+    };
+    let data = EgwHeightfieldTileData {
+        width: res,
+        height: res,
+        min_z,
+        max_z,
+        samples,
+    };
+    let mut manifest = base_manifest();
+    manifest.tiles.push(tile.clone());
+    let world = EgwCollisionWorld::from_manifest(
+        &manifest,
+        vec![EgwHeightfieldData::new(tile, data)],
+    );
+
+    // Standing boxes on the lower slopes next to sloped diagonal and axial ridge edges must NOT
+    // be falsely flagged as `start_solid` / `all_solid` by adjacent unbeveled triangle prisms.
+    for pos in [
+        Vec3::new(10.0, 20.0, 24.0 + 35.1),
+        Vec3::new(110.0, 80.0, 24.0 + 45.1),
+        Vec3::new(80.0, 110.0, 24.0 + 45.1),
+        Vec3::new(110.0, 18.0, 24.0 + 25.1),
+    ] {
+        let tr = world.box_trace(pos, pos, STAND_MINS, STAND_MAXS, 0, MASK_PLAYERSOLID);
+        assert!(
+            !tr.start_solid && !tr.all_solid,
+            "phantom solid trap at {pos:?}: start_solid={} all_solid={}",
+            tr.start_solid,
+            tr.all_solid
+        );
+    }
+
+    // Walk straight into the spike from all four cardinal/diagonal directions, then back away
+    // without jumping: the player must never get trapped in solid terrain.
+    let config = PmoveConfig {
+        pmove_fixed: true,
+        pmove_msec: 8,
+        ..PmoveConfig::default()
+    };
+    let approaches = [
+        (Vec3::new(-40.0, 20.0, 25.0), 0.0_f32),    // +X into west flank
+        (Vec3::new(168.0, 80.0, 25.0), 180.0_f32), // -X into east flank
+        (Vec3::new(40.0, -40.0, 25.0), 90.0_f32),  // +Y into south flank
+        (Vec3::new(80.0, 168.0, 25.0), -90.0_f32), // -Y into north flank
+        (Vec3::new(-30.0, -30.0, 25.0), 45.0_f32), // diagonal into SW crest
+    ];
+    for (start, yaw) in approaches {
+        let mut ps = PmovePlayerState {
+            origin: start,
+            ..PmovePlayerState::default()
+        };
+        let mut t = 0_i32;
+        // Push into the spike for 120 ticks (~1s).
+        for _ in 0..120 {
+            t += 8;
+            let input = PmoveInput {
+                server_time: t,
+                forward_move: 127,
+                angles: Vec3::new(0.0, yaw, 0.0),
+                ..PmoveInput::default()
+            };
+            pmove(&mut ps, &input, &world, &config);
+        }
+        let near_spike = ps.origin;
+        // Now back straight out with no jumping: must move freely away from the spike.
+        for _ in 0..120 {
+            t += 8;
+            let input = PmoveInput {
+                server_time: t,
+                forward_move: -127,
+                angles: Vec3::new(0.0, yaw, 0.0),
+                ..PmoveInput::default()
+            };
+            pmove(&mut ps, &input, &world, &config);
+        }
+        let retreated = (ps.origin - near_spike).truncate().length();
+        assert!(
+            retreated > 100.0,
+            "player trapped near spike from {start:?} (yaw {yaw}): stuck at {near_spike:?} -> {:?} \
+             (moved {retreated:.1}u)",
+            ps.origin
+        );
+    }
+}
