@@ -360,19 +360,31 @@ mod tests {
 
     #[test]
     fn marker_gates_suppress_on_cg_draw2d_zero_and_cvar_zero() {
-        assert!(should_draw_capture_markers(true, true, false, false, false, true, true, true));
+        assert!(should_draw_capture_markers(
+            true, true, false, false, false, true, true, true
+        ));
         // `cg_draw2D 0` suppresses badges.
-        assert!(!should_draw_capture_markers(true, true, false, false, false, true, false, true));
+        assert!(!should_draw_capture_markers(
+            true, true, false, false, false, true, false, true
+        ));
         // `cg_drawObjectiveMarkers 0` suppresses badges.
-        assert!(!should_draw_capture_markers(true, true, false, false, false, true, true, false));
+        assert!(!should_draw_capture_markers(
+            true, true, false, false, false, true, true, false
+        ));
         // Distance attenuation clamps past CAPTURE_MARKER_MAX_DIST_UNITS.
         assert_eq!(distance_fade_alpha(512.0), 1.0);
         assert!(distance_fade_alpha(CAPTURE_MARKER_MAX_DIST_UNITS * 0.9) > 0.0);
         assert!(distance_fade_alpha(CAPTURE_MARKER_MAX_DIST_UNITS * 0.9) < 1.0);
-        assert_eq!(distance_fade_alpha(CAPTURE_MARKER_MAX_DIST_UNITS + 10.0), 0.0);
+        assert_eq!(
+            distance_fade_alpha(CAPTURE_MARKER_MAX_DIST_UNITS + 10.0),
+            0.0
+        );
 
         // Z-up -> Bevy Y-up mapping elevates marker above the flagpole.
         let world = capture_marker_world_pos(glam::Vec3::new(100.0, -250.0, 40.0));
-        assert_eq!(world, Vec3::new(100.0, 40.0 + CAPTURE_MARKER_Z_OFFSET, 250.0));
+        assert_eq!(
+            world,
+            Vec3::new(100.0, 40.0 + CAPTURE_MARKER_Z_OFFSET, 250.0)
+        );
     }
 }

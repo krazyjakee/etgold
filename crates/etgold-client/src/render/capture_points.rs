@@ -210,8 +210,8 @@ pub fn sync_capture_point_flags_system(
         return;
     }
 
-    let vis = assets
-        .get_or_insert_with(|| CapturePointVisualAssets::create(&mut meshes, &mut materials));
+    let vis =
+        assets.get_or_insert_with(|| CapturePointVisualAssets::create(&mut meshes, &mut materials));
 
     // Despawn capture points that disappeared or moved/resized (e.g. map change).
     spawned.retain(|&(r_idx, p_idx), entry| {

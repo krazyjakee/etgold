@@ -437,7 +437,10 @@ fn fireteam_rally_status_formatting_and_leader_deploy_action() {
     };
     assert_eq!(
         format_rally_status_row(Some(active), false),
-        Some(("RALLY: 9/12 · 1:24".to_owned(), egui_colors::ACCENT_COMPATIBLE))
+        Some((
+            "RALLY: 9/12 · 1:24".to_owned(),
+            egui_colors::ACCENT_COMPATIBLE
+        ))
     );
 
     let blocked = FireteamRallyStatus {
