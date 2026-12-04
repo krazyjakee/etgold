@@ -110,8 +110,8 @@ pub fn write_preset_graphics_cvars(cvars: &mut CvarRegistry, preset: VisualPrese
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
 pub enum VisualPreset {
     /// ET Gold (default): HDR, TonyMcMapface tonemapping, Bloom, SSAO (`Msaa::Off` required by
-    /// Bevy SSAO), tight 3 x 2048px CSM directional shadows (3072 units), dual-octave reflective
-    /// water, full point-light pool.
+    /// Bevy SSAO), tight 3 x 2048px CSM directional shadows (3072 units; 4 cascades over 10 240
+    /// units on large `.egw` worlds), dual-octave reflective water, full point-light pool.
     #[default]
     EtGold,
     /// Faithful Wolfenstein: Enemy Territory look: SDR, no bloom/SSAO/dynamic sun shadows,
@@ -277,6 +277,12 @@ pub struct RenderSettings {
     /// Whether `r_gamma` / `r_intensity` are non-neutral (mirrored from
     /// [`BrightnessSettings::is_neutral_grading`] by `image_quality::apply_brightness_system`).
     pub brightness_graded: bool,
+    /// `r_shadowDistance`: sun CSM far bound override in Quake units (`0` = automatic from the
+    /// shadow quality and world size, see [`Self::profile_for_world`]). Survives preset switches.
+    pub shadow_distance: f32,
+    /// `r_lodDistanceScale`: multiplier on `.egw` LOD / HLOD / impostor / CDLOD switch distances
+    /// (`1.0` = tier defaults; never touches the fairness-bound occluder distance).
+    pub lod_distance_scale: f32,
 }
 
 impl Default for RenderSettings {
@@ -288,6 +294,8 @@ impl Default for RenderSettings {
             pvs_culling_enabled: true,
             render_scale: 1.0,
             brightness_graded: !BrightnessSettings::default().is_neutral_grading(),
+            shadow_distance: 0.0,
+            lod_distance_scale: 1.0,
         }
     }
 }
@@ -302,9 +310,22 @@ impl RenderSettings {
         }
     }
 
-    /// Return the active [`PresetProfile`] with any granular [`Self::overrides`] applied.
+    /// Return the active [`PresetProfile`] with any granular [`Self::overrides`] applied, for a
+    /// stock BSP map (see [`Self::profile_for_world`]).
     #[must_use]
     pub fn profile(&self) -> PresetProfile {
+        self.profile_for_world(false)
+    }
+
+    /// Return the active [`PresetProfile`] with any granular [`Self::overrides`] applied.
+    ///
+    /// `large_world` (an ETGold World `.egw` map is loaded) stretches High / Ultra sun shadows
+    /// to [`LARGE_WORLD_SHADOW_CASCADES`] cascades over [`LARGE_WORLD_HIGH_SHADOW_MAX_DISTANCE`]
+    /// / [`LARGE_WORLD_ULTRA_SHADOW_MAX_DISTANCE`] units; Low shadows keep their 2012-hardware
+    /// budget (#54). A positive [`Self::shadow_distance`] (`r_shadowDistance`) then overrides the
+    /// far bound on every map.
+    #[must_use]
+    pub fn profile_for_world(&self, large_world: bool) -> PresetProfile {
         let mut profile = self.preset.profile();
 
         if let Some(sq) = self.overrides.shadow_quality {
@@ -334,6 +355,20 @@ impl RenderSettings {
                     profile.shadow_max_distance = ULTRA_SHADOW_MAX_DISTANCE;
                 }
             }
+        }
+
+        if large_world && profile.directional_shadows {
+            // No override: the preset's own shadows (`ET Gold` = Ultra).
+            let quality = self.overrides.shadow_quality.unwrap_or(3);
+            if let Some((cascades, distance)) = large_world_shadow_cascades(quality) {
+                profile.cascade_count = profile.cascade_count.max(cascades);
+                profile.shadow_max_distance = profile.shadow_max_distance.max(distance);
+            }
+        }
+        if profile.directional_shadows
+            && let Some(distance) = sanitize_shadow_distance(self.shadow_distance)
+        {
+            profile.shadow_max_distance = distance;
         }
 
         if let Some(ssao) = self.overrides.ssao {
@@ -437,6 +472,7 @@ impl RenderSettings {
         tier: crate::hardware_profile::HardwareTier,
     ) -> NativeTierSettings {
         let mut settings = NativeTierSettings::for_tier(tier);
+        settings.egw = settings.egw.with_lod_distance_scale(self.lod_distance_scale);
         if self.preset == VisualPreset::Classic {
             settings.max_smooth_anim_characters = settings.max_smooth_anim_characters.min(8);
         }
@@ -497,6 +533,40 @@ const DEFAULT_SHADOW_MAX_DISTANCE: f32 = 4096.0;
 /// Far bound of the last CSM cascade for Ultra / `r_shadowQuality 3`.
 pub const ULTRA_SHADOW_MAX_DISTANCE: f32 = 3072.0;
 
+/// Sun CSM cascade count for High / Ultra shadows on large ETGold Worlds (`.egw`, #183).
+pub const LARGE_WORLD_SHADOW_CASCADES: usize = 4;
+/// Far bound of the last CSM cascade for `r_shadowQuality 2` (High) on large ETGold Worlds.
+pub const LARGE_WORLD_HIGH_SHADOW_MAX_DISTANCE: f32 = 8192.0;
+/// Far bound of the last CSM cascade for `r_shadowQuality 3` (Ultra) on large ETGold Worlds.
+pub const LARGE_WORLD_ULTRA_SHADOW_MAX_DISTANCE: f32 = 10_240.0;
+/// Smallest accepted `r_shadowDistance` override (Quake units).
+pub const MIN_SHADOW_DISTANCE: f32 = 1024.0;
+/// Largest accepted `r_shadowDistance` override (Quake units).
+pub const MAX_SHADOW_DISTANCE: f32 = 32_768.0;
+
+/// `(cascades, far bound)` large-world sun shadows for `r_shadowQuality` `quality`, or `None`
+/// to keep the stock-map profile (`0` = off, `1` = Low stays within its 2012-hardware budget).
+#[must_use]
+pub const fn large_world_shadow_cascades(quality: u8) -> Option<(usize, f32)> {
+    let distance = match quality {
+        0 | 1 => return None,
+        2 => LARGE_WORLD_HIGH_SHADOW_MAX_DISTANCE,
+        _ => LARGE_WORLD_ULTRA_SHADOW_MAX_DISTANCE,
+    };
+    Some((LARGE_WORLD_SHADOW_CASCADES, distance))
+}
+
+/// `r_shadowDistance` as a far-bound override: `None` for `0` / negative / non-finite
+/// (automatic), otherwise clamped to [`MIN_SHADOW_DISTANCE`]`..=`[`MAX_SHADOW_DISTANCE`].
+#[must_use]
+pub fn sanitize_shadow_distance(value: f32) -> Option<f32> {
+    if value.is_finite() && value > 0.0 {
+        Some(value.clamp(MIN_SHADOW_DISTANCE, MAX_SHADOW_DISTANCE))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod native_tier_tests {
     use super::*;
@@ -527,5 +597,109 @@ mod native_tier_tests {
             classic_high.egw.min_occluder_distance,
             high.egw.min_occluder_distance
         );
+    }
+
+    #[test]
+    fn large_world_profile_stretches_high_and_ultra_shadows_only() {
+        let with_quality = |quality: Option<u8>| RenderSettings {
+            overrides: GraphicsOverrides {
+                shadow_quality: quality,
+                ..GraphicsOverrides::default()
+            },
+            ..RenderSettings::default()
+        };
+
+        // Stock BSP maps keep their current shadows.
+        let stock = RenderSettings::default().profile();
+        assert_eq!(stock.cascade_count, 3);
+        assert_eq!(stock.shadow_max_distance, ULTRA_SHADOW_MAX_DISTANCE);
+        assert_eq!(RenderSettings::default().profile_for_world(false), stock);
+
+        // ET Gold default (Ultra) and `r_shadowQuality 3`: 4 cascades over 10 240 units.
+        for settings in [RenderSettings::default(), with_quality(Some(3))] {
+            let ultra = settings.profile_for_world(true);
+            assert_eq!(ultra.cascade_count, LARGE_WORLD_SHADOW_CASCADES);
+            assert_eq!(
+                ultra.shadow_max_distance,
+                LARGE_WORLD_ULTRA_SHADOW_MAX_DISTANCE
+            );
+            assert_eq!(ultra.shadow_map_size, stock.shadow_map_size);
+            let cfg = sun_cascade_config(&ultra);
+            assert_eq!(cfg.bounds.len(), LARGE_WORLD_SHADOW_CASCADES);
+            assert_eq!(cfg.bounds[0], sun_cascade_config(&stock).bounds[0]);
+        }
+
+        let high = with_quality(Some(2)).profile_for_world(true);
+        assert_eq!(high.cascade_count, LARGE_WORLD_SHADOW_CASCADES);
+        assert_eq!(
+            high.shadow_max_distance,
+            LARGE_WORLD_HIGH_SHADOW_MAX_DISTANCE
+        );
+
+        // Low shadows keep the 2012-hardware budget (#54); Off and Classic stay off.
+        let low = with_quality(Some(1));
+        assert_eq!(low.profile_for_world(true), low.profile());
+        let off = with_quality(Some(0)).profile_for_world(true);
+        assert!(!off.directional_shadows);
+        let classic = RenderSettings::with_preset(VisualPreset::Classic);
+        assert_eq!(classic.profile_for_world(true), classic.profile());
+    }
+
+    #[test]
+    fn shadow_distance_cvar_overrides_reach_on_every_map() {
+        let settings = RenderSettings {
+            shadow_distance: 6000.0,
+            ..RenderSettings::default()
+        };
+        assert_eq!(settings.profile().shadow_max_distance, 6000.0);
+        let large = settings.profile_for_world(true);
+        assert_eq!(large.shadow_max_distance, 6000.0);
+        assert_eq!(large.cascade_count, LARGE_WORLD_SHADOW_CASCADES);
+
+        assert_eq!(sanitize_shadow_distance(0.0), None);
+        assert_eq!(sanitize_shadow_distance(-5.0), None);
+        assert_eq!(sanitize_shadow_distance(f32::NAN), None);
+        assert_eq!(sanitize_shadow_distance(10.0), Some(MIN_SHADOW_DISTANCE));
+        assert_eq!(sanitize_shadow_distance(1.0e9), Some(MAX_SHADOW_DISTANCE));
+
+        // Bevy's cascade builder asserts never trip on the clamped extremes.
+        for distance in [MIN_SHADOW_DISTANCE, MAX_SHADOW_DISTANCE] {
+            let profile = RenderSettings {
+                shadow_distance: distance,
+                ..RenderSettings::default()
+            }
+            .profile_for_world(true);
+            let cfg = sun_cascade_config(&profile);
+            assert!((cfg.bounds[cfg.bounds.len() - 1] - distance).abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn lod_distance_scale_pushes_native_switches_and_keeps_fairness() {
+        let base = NativeTierSettings::for_tier(HardwareTier::High).egw;
+        let settings = RenderSettings {
+            lod_distance_scale: 1.5,
+            ..RenderSettings::default()
+        };
+        let scaled = settings.native_tier_settings(HardwareTier::High).egw;
+        assert_eq!(
+            scaled.impostor_switch_distance,
+            base.impostor_switch_distance * 1.5
+        );
+        assert_eq!(scaled.min_occluder_distance, base.min_occluder_distance);
+        let defaults = RenderSettings::default();
+        let unscaled = defaults.native_tier_settings(HardwareTier::High).egw;
+        assert_eq!(unscaled, base);
+
+        // High / Mid push switches out further than Low, which keeps its 2012 budget (#54).
+        let mid = NativeTierSettings::for_tier(HardwareTier::Mid).egw;
+        let low = NativeTierSettings::for_tier(HardwareTier::Low).egw;
+        assert!(base.impostor_switch_distance > mid.impostor_switch_distance);
+        assert!(mid.impostor_switch_distance > low.impostor_switch_distance);
+        assert!(base.hlod_switch_distance > mid.hlod_switch_distance);
+        assert!(mid.hlod_switch_distance > low.hlod_switch_distance);
+        assert_eq!(low.cdlod_base_distance, 1024.0);
+        assert_eq!(low.hlod_switch_distance, 4096.0);
+        assert_eq!(low.impostor_switch_distance, 5_120.0);
     }
 }

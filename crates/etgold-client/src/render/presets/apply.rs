@@ -27,18 +27,44 @@ use crate::render::visual_lab::mood::{
 };
 use crate::render::visual_lab::{VisualLabConfig, VisualLabMoodPreset, VisualLabTonemap};
 
+/// Far bound (Quake units) of the first sun CSM cascade. Kept identical for stock maps and the
+/// longer 4-cascade `.egw` setups so close-up shadow texel density never drops (#183): with
+/// Bevy's geometric split, Ultra's second cascade only grows from ~1086 to ~1148 units.
+const SUN_FIRST_CASCADE_FAR_BOUND: f32 = 384.0;
+
+/// Near bound (Quake units) of the first sun CSM cascade.
+const SUN_CASCADE_MIN_DISTANCE: f32 = 4.0;
+
 /// Map sun [`CascadeShadowConfig`] for `profile` (cascade count and far bound), tuned for
-/// Quake-unit world scale.
+/// Quake-unit world scale. Cascades blend over [`CascadeShadowConfig::overlap_proportion`]; Bevy
+/// 0.20 has no fade-out past the last cascade, so the far bound stays a hard edge.
 #[must_use]
 pub fn sun_cascade_config(profile: &PresetProfile) -> CascadeShadowConfig {
+    // Never violate Bevy's builder asserts (`minimum < first < maximum`) on odd profiles.
+    let far = profile.shadow_max_distance;
+    let maximum_distance = if far.is_finite() {
+        far.max(SUN_FIRST_CASCADE_FAR_BOUND * 2.0)
+    } else {
+        super::ULTRA_SHADOW_MAX_DISTANCE
+    };
     CascadeShadowConfigBuilder {
-        num_cascades: profile.cascade_count.max(1),
-        minimum_distance: 4.0,
-        first_cascade_far_bound: 384.0,
-        maximum_distance: profile.shadow_max_distance,
+        num_cascades: profile.cascade_count.clamp(1, 4),
+        minimum_distance: SUN_CASCADE_MIN_DISTANCE,
+        first_cascade_far_bound: SUN_FIRST_CASCADE_FAR_BOUND,
+        maximum_distance,
         overlap_proportion: 0.2,
     }
     .build()
+}
+
+/// Whether `current` differs from `wanted` by more than a unit anywhere (cascade count, bounds).
+fn cascade_config_differs(current: &CascadeShadowConfig, wanted: &CascadeShadowConfig) -> bool {
+    current.bounds.len() != wanted.bounds.len()
+        || current
+            .bounds
+            .iter()
+            .zip(&wanted.bounds)
+            .any(|(a, b)| (a - b).abs() > 1.0)
 }
 
 /// Scale mapping user-facing `r_bloomIntensity` (default `0.18`) to Bevy's additive [`Bloom`]
@@ -199,6 +225,8 @@ pub struct AppliedRenderSettings {
     night_factor_bits: u32,
     night_amount_bits: u32,
     sun_base_colors: HashMap<Entity, Color>,
+    /// Whether the last applied profile was resolved for a large `.egw` world.
+    large_world: Option<bool>,
 }
 
 /// Live-apply system synchronizing [`RenderSettings`] changes to cameras, shadows,
@@ -236,7 +264,9 @@ pub fn apply_render_settings_system(
     night: Option<Res<NightLighting>>,
     mut applied: Local<AppliedRenderSettings>,
 ) {
-    let mut profile = settings.profile();
+    // Large ETGold Worlds stretch sun shadows much farther than stock BSP maps (#183).
+    let large_world = loaded_map.as_deref().is_some_and(|m| m.egw.is_some());
+    let mut profile = settings.profile_for_world(large_world);
     let settings_changed = settings.is_changed();
     let brightness_changed = cvars.as_ref().is_some_and(|c| c.is_changed());
     let mood_inputs_changed = visual_lab.as_ref().is_some_and(|v| v.is_changed())
@@ -250,7 +280,9 @@ pub fn apply_render_settings_system(
     let has_new_sun = sun_lights
         .iter()
         .any(|(entity, ..)| !applied.sun_base_colors.contains_key(&entity));
+    let large_world_dirty = applied.large_world != Some(large_world);
     if !settings_changed
+        && !large_world_dirty
         && !has_new_camera
         && !brightness_changed
         && !mood_inputs_changed
@@ -323,6 +355,7 @@ pub fn apply_render_settings_system(
     applied.saturation_delta_bits = eff_vl.saturation_delta.to_bits();
     applied.night_factor_bits = night_factor.to_bits();
     applied.night_amount_bits = night_amount.to_bits();
+    applied.large_world = Some(large_world);
 
     for (cam_entity, cam_ref) in &cameras {
         let is_new = cam_ref.is_added();
@@ -370,13 +403,15 @@ pub fn apply_render_settings_system(
         ec.insert(grading);
     }
 
-    if settings_changed || mood_dirty || hybrid_sun_dirty || has_new_sun {
+    if settings_changed || mood_dirty || hybrid_sun_dirty || has_new_sun || large_world_dirty {
         if has_new_sun {
             applied
                 .sun_base_colors
                 .retain(|entity, _| sun_lights.contains(*entity));
         }
         let mood_sun_scale = mood_params(mood).map_or(1.0, |p| p.sun_illuminance_scale);
+        let cascades_dirty = settings_changed || has_new_sun || large_world_dirty;
+        let wanted_cascades = cascades_dirty.then(|| sun_cascade_config(&profile));
         for (sun_entity, mut dir_light, sun_meta, cascade_cfg) in &mut sun_lights {
             let base_color = *applied
                 .sun_base_colors
@@ -408,13 +443,11 @@ pub fn apply_render_settings_system(
                 dir_light.color = color;
                 dir_light.affects_lightmapped_mesh_diffuse = hybrid_on;
             }
-            if settings_changed && let Some(mut cfg) = cascade_cfg {
-                let far = cfg.bounds.last().copied().unwrap_or(0.0);
-                if cfg.bounds.len() != profile.cascade_count.max(1)
-                    || (far - profile.shadow_max_distance).abs() > 1.0
-                {
-                    *cfg = sun_cascade_config(&profile);
-                }
+            if let Some(wanted) = wanted_cascades.as_ref()
+                && let Some(mut cfg) = cascade_cfg
+                && cascade_config_differs(&cfg, wanted)
+            {
+                *cfg = wanted.clone();
             }
         }
     }

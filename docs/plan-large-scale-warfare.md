@@ -338,13 +338,21 @@ robustness rule) on hardware below the baseline:
   - **HLOD clusters** for distant buildings and impostor billboards for distant props and trees.
   - GPU occlusion culling where the adapter supports it, with a fallback to portal-area and
     frustum culling on CPU.
+  - Switch distances (CDLOD base / HLOD / impostor): `High` 3072 / 14 336 / 14 000, `Mid`
+    2560 / 10 240 / 10 000, `Low` 1024 / 4096 / 5120 units. Every switch has a hysteresis
+    deadband and LOD / impostor hand-overs dither on the GPU (`VisibilityRange`).
+    `r_lodDistanceScale` (`0.25`–`4`, default `1`) multiplies the switch distances and each
+    prop's own `lod_models` distances (GPU dither bands pick it up on the next map load); it
+    never changes cull or occluder distances.
 - **Characters:**
   - MDM LOD (already supported).
   - Animation LOD: fewer skeletal updates with distance, frozen poses beyond a cutoff.
   - Far-player impostors on `Low`.
 - **Lighting and shadows:**
   - `Low`: probe-volume lighting plus one shadow cascade or blob shadows.
-  - `High`: cascaded sun shadows and the full effect stack.
+  - `High`: cascaded sun shadows and the full effect stack. On `.egw` worlds High / Ultra
+    shadow quality uses 4 cascades over 8192 / 10 240 units (stock BSP maps keep 3 cascades
+    over 4096 / 3072 units); `r_shadowDistance` overrides the reach (`0` = automatic).
 - **Textures:** KTX2 with mipmaps, a VRAM budget per tier, and a mip bias for distant terrain
   tiles.
 - **Effects:** particle and decal budgets per tier (`bevy_hanabi`, `.etgfx`).

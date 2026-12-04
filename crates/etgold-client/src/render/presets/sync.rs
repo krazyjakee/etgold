@@ -5,16 +5,19 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use super::{RenderAntiAliasing, RenderSettings, write_preset_graphics_cvars};
+use crate::render::egw_world::sanitize_lod_distance_scale;
 use crate::ui::video::scale_factor_override_for;
 use crate::ui::{CvarStore, UiOverlays};
 
 /// Live-sync system mirroring the 5 granular renderer cvars (`r_shadowQuality`, `r_ssao`,
 /// `r_bloomIntensity`, `r_antialiasing`, `r_waterQuality`) into [`RenderSettings::overrides`]
-/// whenever an individual cvar changes, without being clobbered by `r_visualPreset`.
+/// whenever an individual cvar changes, without being clobbered by `r_visualPreset`, plus the
+/// preset-independent tuning cvars `r_shadowDistance` ([`RenderSettings::shadow_distance`]) and
+/// `r_lodDistanceScale` ([`RenderSettings::lod_distance_scale`]).
 pub fn sync_graphics_cvars_system(
     cvars: Option<Res<CvarStore>>,
     mut settings: ResMut<RenderSettings>,
-    mut last_counts: Local<Option<[u64; 5]>>,
+    mut last_counts: Local<Option<[u64; 7]>>,
 ) {
     let Some(cvars) = cvars else {
         return;
@@ -23,12 +26,14 @@ pub fn sync_graphics_cvars_system(
         return;
     }
 
-    const NAMES: [&str; 5] = [
+    const NAMES: [&str; 7] = [
         "r_shadowQuality",
         "r_ssao",
         "r_bloomIntensity",
         "r_antialiasing",
         "r_waterQuality",
+        "r_shadowDistance",
+        "r_lodDistanceScale",
     ];
     let reg = &cvars.0;
     let counts = NAMES.map(|n| reg.get(n).map_or(0, |c| c.modification_count()));
@@ -82,6 +87,25 @@ pub fn sync_graphics_cvars_system(
         settings.bypass_change_detection().overrides = next;
         if settings.profile() != before {
             settings.set_changed();
+        }
+    }
+
+    if should_read(5) {
+        // `0` / malformed = automatic (per shadow quality and world size).
+        let distance = reg
+            .get_f32("r_shadowDistance")
+            .filter(|v| v.is_finite())
+            .map_or(0.0, |v| v.max(0.0));
+        if settings.shadow_distance != distance {
+            settings.shadow_distance = distance;
+        }
+    }
+    if should_read(6) {
+        let scale = reg
+            .get_f32("r_lodDistanceScale")
+            .map_or(1.0, sanitize_lod_distance_scale);
+        if settings.lod_distance_scale != scale {
+            settings.lod_distance_scale = scale;
         }
     }
 }
