@@ -291,10 +291,18 @@ impl super::DedicatedServer {
         let Some(engine) = self.territory_engine.as_mut() else {
             return;
         };
-        let team = if slot_idx.is_multiple_of(2) {
-            EntityTeam::Axis
-        } else {
-            EntityTeam::Allies
+        // Bots already know their team: seeding them by slot parity sent half of each bot team
+        // to the enemy HQ (the bot's immediate `team` command spawns at this preferred spawn).
+        let bot_team = self
+            .bot_runtime
+            .manager
+            .agent(slot_idx)
+            .map(|a| a.team.to_entity_team())
+            .filter(|t| *t != EntityTeam::Neutral);
+        let team = match bot_team {
+            Some(team) => team,
+            None if slot_idx.is_multiple_of(2) => EntityTeam::Axis,
+            None => EntityTeam::Allies,
         };
         let level_time_ms = self.state.level_time_ms;
         let rally_opt = engine.active_rally_spawn_for_player(slot_idx as i32, team, level_time_ms);

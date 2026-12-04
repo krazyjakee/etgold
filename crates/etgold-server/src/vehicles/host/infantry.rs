@@ -216,6 +216,9 @@ impl NativeVehicleGameHost {
         let world = engine.collision_world();
         self.exit_vehicle(client_num, world);
         self.ordnance.remove_owned(client_num, now);
+        // A territory preferred spawn was resolved for the previous team (or a slot-parity guess
+        // at connect); joining a team must never spawn the player in the other team's base.
+        self.preferred_spawns.remove(&client_num);
         let (origin, yaw) = self.pick_spawn_for(client_num, new_team);
         let target_angles = Vec3::new(0.0, yaw, 0.0);
         let (delta_wire, delta_deg) = compute_delta_angles(target_angles, raw_angles);
