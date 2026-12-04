@@ -8,7 +8,7 @@ use std::sync::Arc;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::TextureFormat;
 use etgold_shader::{MaterialClass, normalize_shader_name};
 use etgold_vfs::Vfs;
 use image::RgbaImage;
@@ -17,11 +17,11 @@ use super::{
     ImageSink, create_missing_texture_image, decode_rgba_from_vfs, read_vfs_texture_bytes,
 };
 use crate::render::image_quality::{
-    MAX_TEXTURE_DIM, MipFilterMode, PendingStreamRegistration, StreamedMipTail, TextureLoadFlags,
-    TextureQuality, apply_picmip, build_normal_texture_image_from_raw,
-    build_orm_texture_image_from_raw, build_texture_image_with_filter,
-    build_texture_image_with_options, parse_compressed_dds, slice_uncompressed_mip_chain,
-    streaming_base_mip_skip,
+    MAX_TEXTURE_DIM, MipFilterMode, NormalMipLengths, PendingStreamRegistration, StreamedMipTail,
+    TextureLoadFlags, TextureQuality, apply_picmip, build_downsampled_rgba_mip_image,
+    build_normal_texture_image_from_raw, build_orm_texture_image_from_raw,
+    build_texture_image_with_filter, build_texture_image_with_options, estimate_texture_vram_bytes,
+    max_dim_cap_skips, parse_compressed_dds, streaming_base_mip_skip,
 };
 use crate::render::material::Q3EnhancedMaterial;
 use crate::render::visual_lab::assets::CosmeticSidecarPacks;
@@ -56,6 +56,17 @@ pub(crate) fn vfs_content_signature(vfs: &Vfs) -> u64 {
     hasher.finish() | 1
 }
 
+/// Estimates GPU VRAM bytes occupied by a finalized [`Image`] (`#120`).
+pub(super) fn image_vram_bytes(image: &Image) -> u64 {
+    estimate_texture_vram_bytes(
+        image.texture_descriptor.size.width,
+        image.texture_descriptor.size.height,
+        image.texture_descriptor.format,
+        image.texture_descriptor.mip_level_count > 1,
+        0,
+    )
+}
+
 /// `true` when the cache's own clone is the last strong reference to `handle`.
 pub(super) fn only_cache_holds(handle: &Handle<Image>) -> bool {
     if let Handle::Strong(strong) = handle {
@@ -88,25 +99,37 @@ fn rgba_has_alpha(rgba: &RgbaImage) -> bool {
 
 #[derive(Clone)]
 pub(super) struct CachedImage {
-    handle: Handle<Image>,
+    pub(super) handle: Handle<Image>,
     /// [`TextureCache::generation`] of the last lookup.
-    generation: u32,
+    pub(super) generation: u32,
+    /// Estimated non-streamed GPU VRAM bytes (`0` when tracked by `TextureStreamingState`, #120).
+    pub(super) vram_bytes: u64,
+    /// Streaming metadata retained so map switches re-register HD PBR sidecars (#120).
+    pub(super) stream_reg: Option<PendingStreamRegistration>,
 }
 
 #[derive(Clone)]
 pub(super) struct CachedRoughness {
-    handle: Handle<Image>,
+    pub(super) handle: Handle<Image>,
     /// `true` when an authored `_m` or `_orm` sidecar supplied the metallic channel (`#14`).
-    has_authored_metallic: bool,
+    pub(super) has_authored_metallic: bool,
     /// [`TextureCache::generation`] of the last lookup.
-    generation: u32,
+    pub(super) generation: u32,
+    /// Estimated non-streamed GPU VRAM bytes (`0` when tracked by `TextureStreamingState`, #120).
+    pub(super) vram_bytes: u64,
+    /// Streaming metadata retained so map switches re-register HD PBR sidecars (#120).
+    pub(super) stream_reg: Option<PendingStreamRegistration>,
 }
 
 #[derive(Clone)]
-struct CachedOptionalImage {
-    handle: Option<Handle<Image>>,
+pub(super) struct CachedOptionalImage {
+    pub(super) handle: Option<Handle<Image>>,
     /// [`TextureCache::generation`] of the last lookup.
-    generation: u32,
+    pub(super) generation: u32,
+    /// Estimated non-streamed GPU VRAM bytes (`0` when absent, streamed, or shared with ORM, #120).
+    pub(super) vram_bytes: u64,
+    /// Streaming metadata retained so map switches re-register HD PBR sidecars (#120).
+    pub(super) stream_reg: Option<PendingStreamRegistration>,
 }
 
 /// Cache of decoded VFS diffuse textures, drop-in/procedural normal maps, roughness maps,
@@ -159,6 +182,12 @@ pub struct TextureCache {
     sidecar_packs_sig: Vec<(std::path::PathBuf, u64)>,
     /// Visual Lab (`#202`): count of cosmetic sidecar textures resolved on the current map.
     pub(super) sidecar_hits: usize,
+    /// Cached sum of non-streamed PBR VRAM bytes (`normals`, `roughness`, `heights`, `occlusions`)
+    /// synced into [`TextureStreamingState`] against `r_textureVramBudgetMb` (#120).
+    pub(super) fixed_pbr_vram_bytes: u64,
+    /// Transient single-entry handoff of [`NormalMipLengths`] from `load_or_generate_normal` into
+    /// the immediately following `load_or_generate_roughness` call for Toksvig AA (#18, #120).
+    pub(super) last_normal_lengths: Option<(String, NormalMipLengths)>,
     /// Visual Lab (`#193`): whether POM is effectively enabled, i.e. whether POM-eligible
     /// materials get a height map at build time (never with Visual Lab / POM off).
     pom_heights: bool,
@@ -188,7 +217,33 @@ impl TextureCache {
         self.occlusions.clear();
         self.missing_paths.clear();
         self.pending_stream_entries.clear();
+        self.fixed_pbr_vram_bytes = 0;
+        self.last_normal_lengths = None;
         self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    /// Total estimated GPU VRAM bytes occupied by non-streamed PBR maps (procedural normal, ORM,
+    /// height, and sub-threshold sidecars) currently cached (#120).
+    #[must_use]
+    pub const fn fixed_pbr_vram_bytes(&self) -> u64 {
+        self.fixed_pbr_vram_bytes
+    }
+
+    pub(super) fn recompute_fixed_pbr_vram_bytes(&mut self) {
+        let mut total = 0u64;
+        for c in self.normals.values() {
+            total = total.saturating_add(c.vram_bytes);
+        }
+        for c in self.roughness.values() {
+            total = total.saturating_add(c.vram_bytes);
+        }
+        for c in self.heights.values() {
+            total = total.saturating_add(c.vram_bytes);
+        }
+        for c in self.occlusions.values() {
+            total = total.saturating_add(c.vram_bytes);
+        }
+        self.fixed_pbr_vram_bytes = total;
     }
 
     /// Clears cached handles whenever the mounted [`Vfs`]'s active pak set changes (mod switch,
@@ -240,6 +295,7 @@ impl TextureCache {
         self.generation = self.generation.wrapping_add(1);
         self.missing_paths.clear();
         self.pom_height_sources.clear();
+        self.last_normal_lengths = None;
     }
 
     /// Schedules [`Self::evict_unreferenced`] a few frames from now.
@@ -279,6 +335,7 @@ impl TextureCache {
         self.occlusions.retain(|_, c| {
             c.generation == generation || c.handle.as_ref().is_some_and(|h| !only_cache_holds(h))
         });
+        self.recompute_fixed_pbr_vram_bytes();
         before - self.len()
     }
 
@@ -292,6 +349,7 @@ impl TextureCache {
         // Workers decode textures only; materials (and their lazy POM sources) are main-thread.
         copy.pom_height_sources = Vec::new();
         copy.pending_stream_entries = Vec::new();
+        copy.last_normal_lengths = None;
         copy
     }
 
@@ -358,6 +416,7 @@ impl TextureCache {
             self.missing_fallback = missing_fallback;
         }
         self.sidecar_hits = self.sidecar_hits.max(sidecar_hits);
+        self.recompute_fixed_pbr_vram_bytes();
         for reg in pending_stream_entries {
             if !self
                 .pending_stream_entries
@@ -370,7 +429,7 @@ impl TextureCache {
     }
 
     /// Configures mipmap filter mode (`ClassicBox` vs `LinearHighQuality`), HD texture mip
-    /// streaming, and GPU BCn compression pass-through for the next map load (`#18`).
+    /// streaming, and GPU BCn compression pass-through for the next map load (`#18`, `#120`).
     pub fn configure_mip_and_streaming(
         &mut self,
         mip_filter: MipFilterMode,
@@ -378,15 +437,25 @@ impl TextureCache {
         streaming_base_dim: u32,
         supports_bc_compression: bool,
     ) {
+        let next_base_dim = streaming_base_dim.max(256);
+        let pbr_dim_changed = self.streaming_base_dim != 0
+            && self.streaming_base_dim.clamp(256, 512) != next_base_dim.clamp(256, 512);
         if self.mip_filter != mip_filter
             || self.streaming_enabled != streaming_enabled
             || self.supports_bc_compression != supports_bc_compression
         {
             self.clear();
+        } else if pbr_dim_changed {
+            self.normals.clear();
+            self.roughness.clear();
+            self.heights.clear();
+            self.occlusions.clear();
+            self.fixed_pbr_vram_bytes = 0;
+            self.last_normal_lengths = None;
         }
         self.mip_filter = mip_filter;
         self.streaming_enabled = streaming_enabled;
-        self.streaming_base_dim = streaming_base_dim.max(256);
+        self.streaming_base_dim = next_base_dim;
         self.supports_bc_compression = supports_bc_compression;
     }
 
@@ -501,22 +570,42 @@ impl TextureCache {
         self.finish_image(image, clamped)
     }
 
-    /// Builds a GPU-only linear tangent-space normal map, renormalizing mip vectors in `ET Gold`
-    /// (`#18`).
-    fn make_normal_image_from_raw(&self, width: u32, height: u32, raw: Vec<u8>) -> Image {
+    /// Builds a GPU-only linear tangent-space normal map, renormalizing mip vectors and returning
+    /// [`NormalMipLengths`] in `ET Gold` for Toksvig roughness folding (`#18`, `#120`).
+    pub(super) fn make_normal_image_with_lengths(
+        &self,
+        width: u32,
+        height: u32,
+        raw: Vec<u8>,
+    ) -> (Image, Option<NormalMipLengths>) {
         if self.mip_filter == MipFilterMode::LinearHighQuality {
-            let (image, _lengths) = build_normal_texture_image_from_raw(width, height, raw, true);
-            self.finish_image(image, false)
+            let (image, lengths) = build_normal_texture_image_from_raw(width, height, raw, true);
+            (self.finish_image(image, false), Some(lengths))
         } else {
             let flags = TextureLoadFlags::default();
-            self.make_image_from_raw(width, height, raw, TextureFormat::Rgba8Unorm, false, flags)
+            let image = self.make_image_from_raw(
+                width,
+                height,
+                raw,
+                TextureFormat::Rgba8Unorm,
+                false,
+                flags,
+            );
+            (image, None)
         }
     }
 
-    /// Builds a GPU-only linear glTF ORM map (`#18`).
-    fn make_orm_image_from_raw(&self, width: u32, height: u32, raw: Vec<u8>) -> Image {
+    /// Builds a GPU-only linear glTF ORM map, optionally folding Toksvig normal variance from
+    /// `normal_lengths` into each mip level's roughness channel (`#18`, `#120`).
+    pub(super) fn make_orm_image_with_lengths(
+        &self,
+        width: u32,
+        height: u32,
+        raw: Vec<u8>,
+        normal_lengths: Option<&NormalMipLengths>,
+    ) -> Image {
         if self.mip_filter == MipFilterMode::LinearHighQuality {
-            let image = build_orm_texture_image_from_raw(width, height, raw, true, None);
+            let image = build_orm_texture_image_from_raw(width, height, raw, true, normal_lengths);
             self.finish_image(image, false)
         } else {
             let flags = TextureLoadFlags::default();
@@ -558,7 +647,7 @@ impl TextureCache {
     ) -> Handle<Image> {
         let rgba = self.picmip(rgba);
         let (width, height) = rgba.dimensions();
-        let image = self.make_normal_image_from_raw(width, height, rgba.into_raw());
+        let (image, _) = self.make_normal_image_with_lengths(width, height, rgba.into_raw());
         images.add(image)
     }
 
@@ -571,7 +660,7 @@ impl TextureCache {
     ) -> Handle<Image> {
         let rgba = self.picmip(rgba);
         let (width, height) = rgba.dimensions();
-        let image = self.make_orm_image_from_raw(width, height, rgba.into_raw());
+        let image = self.make_orm_image_with_lengths(width, height, rgba.into_raw(), None);
         images.add(image)
     }
 
@@ -712,6 +801,7 @@ impl TextureCache {
                         current_mip_skip: base_skip,
                         base_mip_skip: base_skip,
                         demoted_tail: tail,
+                        reload_source: None,
                     });
                     if let Some(ref reg) = stream_reg {
                         self.pending_stream_entries.push(reg.clone());
@@ -737,64 +827,39 @@ impl TextureCache {
                 let dims = Some(rgba.dimensions());
                 let has_alpha = rgba_has_alpha(&rgba);
                 let rgba = apply_picmip(rgba, flags.picmip_levels(&self.quality));
+                let (full_w, full_h, _) = max_dim_cap_skips(rgba.width(), rgba.height());
                 let base_skip = if self.streaming_enabled
                     && allow_streaming
                     && flags.mipmaps
                     && flags.allow_picmip
                 {
-                    streaming_base_mip_skip(
-                        rgba.width(),
-                        rgba.height(),
-                        self.streaming_base_dim.max(256),
-                    )
+                    streaming_base_mip_skip(full_w, full_h, self.streaming_base_dim.max(256))
                 } else {
                     0
                 };
                 let (image, stream_reg_tail) = if base_skip > 0 {
-                    let full_img = build_texture_image_with_filter(
-                        &rgba,
-                        TextureFormat::Rgba8UnormSrgb,
-                        true,
-                        clamped,
-                        self.mip_filter,
-                    );
-                    let full_w = full_img.texture_descriptor.size.width;
-                    let full_h = full_img.texture_descriptor.size.height;
-                    if let Some(full_data) = full_img.data.as_deref()
-                        && let Some((sw, sh, smips, sdata)) =
-                            slice_uncompressed_mip_chain(full_w, full_h, 4, full_data, base_skip)
-                    {
-                        let shared_tail = Arc::new(sdata.clone());
-                        let mut sliced_img = Image::new_uninit(
-                            Extent3d {
-                                width: sw,
-                                height: sh,
-                                depth_or_array_layers: 1,
-                            },
-                            TextureDimension::D2,
+                    // Downsample directly to `base_dim` before generating mips instead of
+                    // computing and discarding mips `0..base_skip-1` (#120).
+                    let reduced = self.finish_image(
+                        build_downsampled_rgba_mip_image(
+                            &rgba,
                             TextureFormat::Rgba8UnormSrgb,
-                            RenderAssetUsages::RENDER_WORLD,
-                        );
-                        sliced_img.texture_descriptor.mip_level_count = smips;
-                        sliced_img.sampler = ImageSampler::Descriptor(
-                            self.quality.sampler_descriptor(clamped, smips > 1),
-                        );
-                        sliced_img.data = Some(sdata);
-                        let tail = StreamedMipTail {
-                            width: sw,
-                            height: sh,
-                            mip_level_count: smips,
-                            format: TextureFormat::Rgba8UnormSrgb,
-                            mip_skip: base_skip,
-                            data: shared_tail,
-                        };
-                        (sliced_img, Some((full_w, full_h, tail)))
-                    } else {
-                        (
-                            self.make_image(&rgba, TextureFormat::Rgba8UnormSrgb, clamped, flags),
-                            None,
-                        )
-                    }
+                            true,
+                            clamped,
+                            self.mip_filter,
+                            base_skip,
+                        ),
+                        clamped,
+                    );
+                    let tail = reduced.data.as_ref().map(|d| StreamedMipTail {
+                        width: reduced.texture_descriptor.size.width,
+                        height: reduced.texture_descriptor.size.height,
+                        mip_level_count: reduced.texture_descriptor.mip_level_count,
+                        format: TextureFormat::Rgba8UnormSrgb,
+                        mip_skip: base_skip,
+                        data: Arc::new(d.clone()),
+                    });
+                    (reduced, tail.map(|t| (full_w, full_h, t)))
                 } else {
                     (
                         self.make_image(&rgba, TextureFormat::Rgba8UnormSrgb, clamped, flags),
@@ -817,6 +882,7 @@ impl TextureCache {
                         current_mip_skip: base_skip,
                         base_mip_skip: base_skip,
                         demoted_tail: Some(tail),
+                        reload_source: None,
                     });
                 if let Some(ref reg) = stream_reg {
                     self.pending_stream_entries.push(reg.clone());
@@ -909,5 +975,285 @@ impl TextureCache {
         let found_handle = entry.found.then(|| entry.handle.clone());
         self.diffuse.insert(key, entry);
         found_handle
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use etgold_shader::MaterialClass;
+    use etgold_vfs::VfsConfig;
+    use image::{ImageFormat, Rgba, RgbaImage};
+
+    use super::*;
+    use crate::render::image_quality::{
+        SidecarMapKind, StreamReloadSource, procedural_pbr_max_dim_for_budget_mb,
+        streaming_base_dim_for_budget_mb,
+    };
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "etgold_texcache_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn write_png(path: &std::path::Path, img: &RgbaImage) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent dirs");
+        }
+        img.save_with_format(path, ImageFormat::Png)
+            .expect("save png");
+    }
+
+    fn make_bc_dds(width: u32, height: u32, mips: u32, dxgi_format: u32) -> Vec<u8> {
+        let mut total_bytes = 0usize;
+        let (mut w, mut h) = (width, height);
+        for _ in 0..mips {
+            total_bytes += (w.max(1).div_ceil(4) as usize) * (h.max(1).div_ceil(4) as usize) * 16;
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+        let mut dds = vec![0u8; 148 + total_bytes];
+        dds[0..4].copy_from_slice(b"DDS ");
+        dds[4..8].copy_from_slice(&124u32.to_le_bytes());
+        dds[12..16].copy_from_slice(&height.to_le_bytes());
+        dds[16..20].copy_from_slice(&width.to_le_bytes());
+        dds[28..32].copy_from_slice(&mips.to_le_bytes());
+        dds[80..84].copy_from_slice(&0x4u32.to_le_bytes()); // DDPF_FOURCC
+        dds[84..88].copy_from_slice(b"DX10");
+        dds[128..132].copy_from_slice(&dxgi_format.to_le_bytes());
+        dds[132..136].copy_from_slice(&3u32.to_le_bytes()); // TEXTURE2D
+        dds[140..144].copy_from_slice(&1u32.to_le_bytes()); // arraySize = 1
+        dds
+    }
+
+    fn empty_vfs(dir: &std::path::Path) -> Vfs {
+        Vfs::mount(VfsConfig::new(dir, dir, "etmain")).expect("mount vfs")
+    }
+
+    #[test]
+    fn uncompressed_streamed_diffuse_downsamples_directly_to_base_dim_on_load() {
+        let dir = temp_dir("direct_base_dim");
+        let tex_path = dir.join("etmain/textures/test/hd_wall.png");
+        let hd = RgbaImage::from_fn(1024, 1024, |x, y| {
+            if (x + y).is_multiple_of(2) {
+                Rgba([255, 255, 255, 255])
+            } else {
+                Rgba([0, 0, 0, 255])
+            }
+        });
+        write_png(&tex_path, &hd);
+        let vfs = empty_vfs(&dir);
+        let mut images = Assets::<Image>::default();
+        let mut cache = TextureCache::default();
+        cache.configure_mip_and_streaming(MipFilterMode::LinearHighQuality, true, 256, false);
+
+        let (handle, transient) =
+            cache.load_diffuse(&vfs, &mut images, "textures/test/hd_wall", false);
+        assert!(transient.is_some());
+
+        // 1024x1024 with base_dim=256 skips 2 top mips directly -> 256x256 with 9 mip levels.
+        let uploaded = images.get(&handle).expect("uploaded diffuse");
+        assert_eq!(uploaded.texture_descriptor.size.width, 256);
+        assert_eq!(uploaded.texture_descriptor.size.height, 256);
+        assert_eq!(uploaded.texture_descriptor.mip_level_count, 9);
+        // Linear-light direct downsample preserves 50% physical energy (~188 sRGB).
+        let r0 = uploaded.data.as_ref().unwrap()[0];
+        assert!((185..=190).contains(&r0), "expected linear ~188, got {r0}");
+
+        let pending = cache.take_pending_stream_entries();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].full_width, 1024);
+        assert_eq!(pending[0].full_height, 1024);
+        assert_eq!(pending[0].current_mip_skip, 2);
+        assert_eq!(pending[0].base_mip_skip, 2);
+        assert!(pending[0].demoted_tail.is_some());
+        assert!(pending[0].reload_source.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn procedural_pbr_scales_max_dim_on_low_budget_and_tracks_vram_and_toksvig() {
+        let dir = temp_dir("pbr_budget");
+        let vfs = empty_vfs(&dir);
+        let mut images = Assets::<Image>::default();
+        let noisy = RgbaImage::from_fn(512, 512, |x, y| {
+            let v = if (x + y).is_multiple_of(2) { 240 } else { 20 };
+            Rgba([v, v, v, 255])
+        });
+
+        // High budget (512 MiB) -> procedural PBR keeps 512px max dim.
+        assert_eq!(procedural_pbr_max_dim_for_budget_mb(512), 512);
+        assert_eq!(procedural_pbr_max_dim_for_budget_mb(256), 256);
+
+        let mut low_cache = TextureCache::default();
+        low_cache.configure_mip_and_streaming(
+            MipFilterMode::LinearHighQuality,
+            true,
+            streaming_base_dim_for_budget_mb(256),
+            false,
+        );
+        assert_eq!(low_cache.procedural_pbr_max_dim(), 256);
+
+        // Even when a caller supplies a 512px MultiscaleLuma, low-budget TextureCache scales
+        // procedural PBR maps down to 256px (4x less VRAM) and accounts them in
+        // `fixed_pbr_vram_bytes`.
+        let big_pyramid = crate::render::material::MultiscaleLuma::from_diffuse(&noisy);
+        let n_handle = low_cache
+            .load_or_generate_normal(
+                &vfs,
+                &mut images,
+                "textures/test/metal",
+                Some(&big_pyramid),
+                MaterialClass::BareMetal,
+                false,
+            )
+            .expect("procedural normal");
+        let n_img = images.get(&n_handle).expect("normal image");
+        assert_eq!(n_img.texture_descriptor.size.width, 256);
+        assert_eq!(n_img.texture_descriptor.size.height, 256);
+        let after_n = low_cache.fixed_pbr_vram_bytes();
+        assert!(after_n > 0);
+        // Transient `last_normal_lengths` was populated for the paired roughness call.
+        assert!(low_cache.last_normal_lengths.is_some());
+
+        let (r_handle, _) = low_cache
+            .load_or_generate_roughness(
+                &vfs,
+                &mut images,
+                "textures/test/metal",
+                Some(&big_pyramid),
+                0.30,
+                0.9,
+                MaterialClass::BareMetal,
+            )
+            .expect("procedural orm");
+        let r_img = images.get(&r_handle).expect("orm image");
+        assert_eq!(r_img.texture_descriptor.size.width, 256);
+        assert_eq!(r_img.texture_descriptor.size.height, 256);
+        // Transient `last_normal_lengths` was consumed by `load_or_generate_roughness`.
+        assert!(low_cache.last_normal_lengths.is_none());
+        assert!(low_cache.fixed_pbr_vram_bytes() > after_n);
+
+        // High budget (512px) produces 512x512 procedural PBR maps (~4x larger VRAM footprint).
+        let mut high_cache = TextureCache::default();
+        high_cache.configure_mip_and_streaming(
+            MipFilterMode::LinearHighQuality,
+            true,
+            streaming_base_dim_for_budget_mb(1024),
+            false,
+        );
+        let high_n = high_cache
+            .load_or_generate_normal(
+                &vfs,
+                &mut images,
+                "textures/test/metal",
+                Some(&big_pyramid),
+                MaterialClass::BareMetal,
+                false,
+            )
+            .expect("high normal");
+        assert_eq!(images.get(&high_n).unwrap().texture_descriptor.size.width, 512);
+        assert!(high_cache.fixed_pbr_vram_bytes() >= after_n * 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bc5_and_bc7_dds_pbr_sidecars_load_compressed_and_register_for_lockstep_streaming() {
+        let dir = temp_dir("dds_sidecar");
+        let sidecar_root = dir.join("etgold_pbr");
+        std::fs::create_dir_all(sidecar_root.join("textures/stone")).expect("mkdir");
+        // 1024x1024 BC5 normal sidecar (`DXGI_FORMAT_BC5_UNORM = 83`) + 1024x1024 BC7 ORM sidecar
+        // (`DXGI_FORMAT_BC7_UNORM = 98`).
+        std::fs::write(
+            sidecar_root.join("textures/stone/wall_n.dds"),
+            make_bc_dds(1024, 1024, 3, 83),
+        )
+        .expect("write bc5");
+        std::fs::write(
+            sidecar_root.join("textures/stone/wall_orm.dds"),
+            make_bc_dds(1024, 1024, 3, 98),
+        )
+        .expect("write bc7");
+
+        let vfs = empty_vfs(&dir);
+        let mut images = Assets::<Image>::default();
+        let mut cache = TextureCache::default();
+        cache.configure_visual_lab(true, Some(sidecar_root));
+        cache.configure_mip_and_streaming(MipFilterMode::LinearHighQuality, true, 512, true);
+
+        let n_handle = cache
+            .load_or_generate_normal(
+                &vfs,
+                &mut images,
+                "textures/stone/wall",
+                None,
+                MaterialClass::RoughStone,
+                false,
+            )
+            .expect("bc5 normal");
+        let n_img = images.get(&n_handle).expect("n img");
+        assert_eq!(n_img.texture_descriptor.format, TextureFormat::Bc5RgUnorm);
+        // Streamed from 1024 -> base_dim 512 (`base_skip = 1`).
+        assert_eq!(n_img.texture_descriptor.size.width, 512);
+        assert_eq!(n_img.texture_descriptor.size.height, 512);
+
+        let (orm_handle, has_m) = cache
+            .load_or_generate_roughness(
+                &vfs,
+                &mut images,
+                "textures/stone/wall",
+                None,
+                0.8,
+                0.0,
+                MaterialClass::RoughStone,
+            )
+            .expect("bc7 orm");
+        assert!(has_m);
+        let orm_img = images.get(&orm_handle).expect("orm img");
+        assert_eq!(orm_img.texture_descriptor.format, TextureFormat::Bc7RgbaUnorm);
+        assert_eq!(orm_img.texture_descriptor.size.width, 512);
+
+        // Both streamed sidecars are registered under `textures/stone/wall` (lockstep with
+        // diffuse) and are NOT double-counted in `fixed_pbr_vram_bytes`.
+        assert_eq!(cache.fixed_pbr_vram_bytes(), 0);
+        assert_eq!(cache.sidecar_hits(), 2);
+        let pending = cache.take_pending_stream_entries();
+        assert_eq!(pending.len(), 2);
+        assert!(
+            pending
+                .iter()
+                .all(|r| r.normalized_key == "textures/stone/wall")
+        );
+        assert!(
+            pending
+                .iter()
+                .all(|r| r.compressed_dds && r.base_mip_skip == 1)
+        );
+        assert!(matches!(
+            pending[0].reload_source,
+            Some(StreamReloadSource::SidecarFile {
+                kind: SidecarMapKind::Normal,
+                ..
+            })
+        ));
+        assert!(matches!(
+            pending[1].reload_source,
+            Some(StreamReloadSource::SidecarFile {
+                kind: SidecarMapKind::Orm,
+                ..
+            })
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

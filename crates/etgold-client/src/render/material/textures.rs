@@ -9,6 +9,9 @@ use etgold_shader::MaterialClass;
 
 use crate::render::image_quality::mip_chain_total_bytes;
 
+/// Default maximum side length (px) for procedural multi-scale PBR maps (`_n`, `_orm`, `_h`).
+pub(crate) const DEFAULT_PROCEDURAL_PBR_MAX_DIM: u32 = 512;
+
 /// Precomputed multi-scale luminance pyramid (fine, medium, broad) used to derive tangent-space
 /// normal maps, normalized height maps, local-contrast roughness maps, and cavity AO without
 /// repeating the blur passes.
@@ -22,10 +25,16 @@ pub(crate) struct MultiscaleLuma {
 
 impl MultiscaleLuma {
     pub(crate) fn from_diffuse(diffuse: &image::RgbaImage) -> Self {
-        const MAX_DIM: u32 = 512;
+        Self::from_diffuse_capped(diffuse, DEFAULT_PROCEDURAL_PBR_MAX_DIM)
+    }
+
+    /// Builds a luminance pyramid from `diffuse`, downscaling so neither axis exceeds `max_dim`
+    /// (allowing tight VRAM budgets to scale procedural PBR maps down cleanly, #120).
+    pub(crate) fn from_diffuse_capped(diffuse: &image::RgbaImage, max_dim: u32) -> Self {
+        let cap = max_dim.max(64);
         let resized;
-        let src = if diffuse.width() > MAX_DIM || diffuse.height() > MAX_DIM {
-            let scale = (MAX_DIM as f32 / diffuse.width().max(diffuse.height()) as f32).min(1.0);
+        let src = if diffuse.width() > cap || diffuse.height() > cap {
+            let scale = (cap as f32 / diffuse.width().max(diffuse.height()) as f32).min(1.0);
             let nw = ((diffuse.width() as f32 * scale).round() as u32).max(1);
             let nh = ((diffuse.height() as f32 * scale).round() as u32).max(1);
             resized =
@@ -43,6 +52,55 @@ impl MultiscaleLuma {
         Self {
             width,
             height,
+            luma,
+            med,
+            broad,
+        }
+    }
+
+    /// Longest side length (px) of this luminance pyramid.
+    #[must_use]
+    pub(crate) const fn max_side(&self) -> u32 {
+        if self.width >= self.height {
+            self.width
+        } else {
+            self.height
+        }
+    }
+
+    /// Returns a downscaled copy of this luminance pyramid capped to `max_dim` on its longest axis
+    /// (used when a tight VRAM budget scales procedural PBR maps down to `256px`, #120).
+    #[must_use]
+    pub(crate) fn downscaled_to(&self, max_dim: u32) -> Self {
+        let cap = max_dim.max(64);
+        let mut w = self.width as usize;
+        let mut h = self.height as usize;
+        let mut luma = self.luma.clone();
+        while (w as u32) > cap || (h as u32) > cap {
+            let nw = (w / 2).max(1);
+            let nh = (h / 2).max(1);
+            let mut next = vec![0.0_f32; nw * nh];
+            let max_x = w.saturating_sub(1);
+            let max_y = h.saturating_sub(1);
+            for y in 0..nh {
+                let y0 = (y * 2).min(max_y) * w;
+                let y1 = (y * 2 + 1).min(max_y) * w;
+                for x in 0..nw {
+                    let x0 = (x * 2).min(max_x);
+                    let x1 = (x * 2 + 1).min(max_x);
+                    next[y * nw + x] =
+                        (luma[y0 + x0] + luma[y0 + x1] + luma[y1 + x0] + luma[y1 + x1]) * 0.25;
+                }
+            }
+            luma = next;
+            w = nw;
+            h = nh;
+        }
+        let med = box_blur_wrap(&luma, w, h, 1);
+        let broad = box_blur_wrap(&med, w, h, 3);
+        Self {
+            width: w as u32,
+            height: h as u32,
             luma,
             med,
             broad,

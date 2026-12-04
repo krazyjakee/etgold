@@ -1,15 +1,44 @@
 //! The per-frame streaming system: polls background mip decodes, applies the planner's
-//! promote / demote decisions to `Assets<Image>` and rebinds the affected materials (#18).
+//! promote / demote decisions to `Assets<Image>` and rebinds only affected materials via the O(1)
+//! reverse index (#18, #99, #120).
 
 use super::*;
 
-/// Decodes `vfs_path` from `vfs` at `target_skip` mip levels for
+fn finish_streamed_image(mut image: Image, quality: TextureQuality, clamped: bool) -> Image {
+    let has_mips = image.texture_descriptor.mip_level_count > 1;
+    image.sampler = ImageSampler::Descriptor(quality.sampler_descriptor(clamped, has_mips));
+    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    image
+}
+
+fn build_streamed_pbr_rgba_image(
+    rgba: &image::RgbaImage,
+    kind: SidecarMapKind,
+    quality: TextureQuality,
+    mip_filter: MipFilterMode,
+    target_skip: u32,
+) -> Image {
+    let image = match kind {
+        SidecarMapKind::Normal => {
+            let (img, _) = build_downsampled_normal_mip_image(rgba, mip_filter, target_skip);
+            img
+        }
+        SidecarMapKind::Orm => {
+            build_downsampled_orm_mip_image(rgba, mip_filter, target_skip, None)
+        }
+        SidecarMapKind::SingleChannelR8 => build_downsampled_r8_mip_image(rgba, target_skip),
+    };
+    finish_streamed_image(image, quality, false)
+}
+
+/// Decodes `vfs_path` (or a PBR sidecar [`StreamReloadSource`]) at `target_skip` mip levels for
 /// [`update_texture_streaming_system`] (runs off-thread on [`AsyncComputeTaskPool`] whenever
-/// available, `#18`).
+/// available, #18, #120).
 #[allow(clippy::too_many_arguments)]
 fn build_streamed_mip_image(
-    vfs: &etgold_vfs::Vfs,
+    vfs: Option<&etgold_vfs::Vfs>,
     vfs_path: &str,
+    reload_source: Option<&StreamReloadSource>,
     quality: TextureQuality,
     flags: TextureLoadFlags,
     clamped: bool,
@@ -18,6 +47,86 @@ fn build_streamed_mip_image(
     target_skip: u32,
 ) -> Option<Image> {
     let picmip = flags.picmip_levels(&quality);
+    match reload_source {
+        Some(StreamReloadSource::SidecarFile { path, kind }) => {
+            let meta = std::fs::metadata(path).ok()?;
+            if !meta.is_file() || meta.len() == 0 || meta.len() as usize > MAX_COMPRESSED_DDS_BYTES
+            {
+                return None;
+            }
+            let bytes = std::fs::read(path).ok()?;
+            if compressed_dds
+                && let Some(dds) = parse_compressed_dds(&bytes, false, MAX_TEXTURE_DIM)
+            {
+                let total_skip = picmip.saturating_add(target_skip);
+                let has_mips = dds.mip_level_count.saturating_sub(total_skip) > 1;
+                let sampler = quality.sampler_descriptor(false, has_mips);
+                if let Some(img) =
+                    dds.to_bevy_image(total_skip, sampler, RenderAssetUsages::RENDER_WORLD)
+                {
+                    return Some(img);
+                }
+            }
+            let path_hint = path.to_string_lossy();
+            let rgba = decode_rgba(&bytes, &path_hint)?;
+            let rgba = apply_picmip(rgba, picmip);
+            return Some(build_streamed_pbr_rgba_image(
+                &rgba,
+                *kind,
+                quality,
+                mip_filter,
+                target_skip,
+            ));
+        }
+        Some(StreamReloadSource::SidecarPack {
+            packs,
+            base_key,
+            suffix,
+            kind,
+        }) => {
+            let rgba = packs.resolve(base_key, suffix)?;
+            let rgba = apply_picmip(rgba, picmip);
+            return Some(build_streamed_pbr_rgba_image(
+                &rgba,
+                *kind,
+                quality,
+                mip_filter,
+                target_skip,
+            ));
+        }
+        Some(StreamReloadSource::VfsPbr {
+            vfs_path: pbr_path,
+            kind,
+        }) => {
+            let vfs = vfs?;
+            if compressed_dds
+                && let Some((resolved, bytes)) = read_vfs_texture_bytes(vfs, pbr_path)
+                && resolved.to_ascii_lowercase().ends_with(".dds")
+                && let Some(dds) = parse_compressed_dds(&bytes, false, MAX_TEXTURE_DIM)
+            {
+                let total_skip = picmip.saturating_add(target_skip);
+                let has_mips = dds.mip_level_count.saturating_sub(total_skip) > 1;
+                let sampler = quality.sampler_descriptor(false, has_mips);
+                if let Some(img) =
+                    dds.to_bevy_image(total_skip, sampler, RenderAssetUsages::RENDER_WORLD)
+                {
+                    return Some(img);
+                }
+            }
+            let rgba = decode_rgba_from_vfs(vfs, pbr_path)?;
+            let rgba = apply_picmip(rgba, picmip);
+            return Some(build_streamed_pbr_rgba_image(
+                &rgba,
+                *kind,
+                quality,
+                mip_filter,
+                target_skip,
+            ));
+        }
+        None => {}
+    }
+
+    let vfs = vfs?;
     if compressed_dds
         && let Some((resolved, bytes)) = read_vfs_texture_bytes(vfs, vfs_path)
         && resolved.to_ascii_lowercase().ends_with(".dds")
@@ -33,102 +142,27 @@ fn build_streamed_mip_image(
 
     let rgba = decode_rgba_from_vfs(vfs, vfs_path)?;
     let rgba = apply_picmip(rgba, picmip);
-    let full_img = build_texture_image_with_filter(
+    let image = build_downsampled_rgba_mip_image(
         &rgba,
         TextureFormat::Rgba8UnormSrgb,
         flags.mipmaps,
         clamped,
         mip_filter,
+        target_skip,
     );
-    let full_w = full_img.texture_descriptor.size.width;
-    let full_h = full_img.texture_descriptor.size.height;
-    let full_data = full_img.data?;
-    let (w, h, mip_count, sliced) = if target_skip == 0 {
-        (
-            full_w,
-            full_h,
-            full_img.texture_descriptor.mip_level_count,
-            full_data,
-        )
-    } else {
-        slice_uncompressed_mip_chain(full_w, full_h, 4, &full_data, target_skip)?
-    };
-    let mut image = Image::new_uninit(
-        Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.texture_descriptor.mip_level_count = mip_count;
-    image.sampler = ImageSampler::Descriptor(quality.sampler_descriptor(clamped, mip_count > 1));
-    image.data = Some(sliced);
-    Some(image)
+    Some(finish_streamed_image(image, quality, clamped))
 }
 
-/// Marks every [`Q3EnhancedMaterial`] and [`StandardMaterial`] referencing an
-/// image in `mutated_images` as modified so Bevy 0.20 rebuilds its GPU bind group with the
-/// promoted/demoted `wgpu::TextureView` (#18).
-///
-/// Bevy's `PreparedMaterial` only re-prepares material bind groups on `AssetEvent::Modified` for
-/// the material itself (not `AssetEvent<Image>`), so mutating `Assets<Image>` alone leaves world
-/// surfaces pinned to the initial reduced base-mip texture view.
-fn rebind_materials_for_images(
-    mutated_images: &HashSet<AssetId<Image>>,
-    q3_materials: Option<&mut Assets<Q3EnhancedMaterial>>,
-    std_materials: Option<&mut Assets<StandardMaterial>>,
-) {
-    if mutated_images.is_empty() {
-        return;
-    }
-    if let Some(q3_mats) = q3_materials {
-        let dirty: Vec<AssetId<Q3EnhancedMaterial>> = q3_mats
-            .iter()
-            .filter_map(|(id, mat)| {
-                let hits = [
-                    mat.base.base_color_texture.as_ref(),
-                    mat.extension.layer0_texture.as_ref(),
-                    mat.extension.layer1_texture.as_ref(),
-                    mat.extension.layer2_texture.as_ref(),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|h| mutated_images.contains(&h.id()));
-                hits.then_some(id)
-            })
-            .collect();
-        for id in dirty {
-            let _ = q3_mats.get_mut(id);
-        }
-    }
-    if let Some(std_mats) = std_materials {
-        let dirty: Vec<AssetId<StandardMaterial>> = std_mats
-            .iter()
-            .filter_map(|(id, mat)| {
-                mat.base_color_texture
-                    .as_ref()
-                    .is_some_and(|h| mutated_images.contains(&h.id()))
-                    .then_some(id)
-            })
-            .collect();
-        for id in dirty {
-            let _ = std_mats.get_mut(id);
-        }
-    }
-}
-
-/// Per-frame distance-based HD texture mip streaming system (#18).
+/// Per-frame distance-based HD texture mip streaming system (#18, #99, #120).
 ///
 /// Runs in `PostUpdate` after `TransformSystems::Propagate`:
+/// - Incrementally updates the O(1) image→material reverse index from `AssetEvent`s and executes
+///   a single deferred rebind pass for images mutated on the previous frame (after
+///   `prepare_assets::<GpuImage>` has installed the new GPU texture view and sampler).
 /// - Polls completed background mip decode tasks and swaps promoted/demoted textures into
 ///   `Assets<Image>`.
-/// - Evaluates camera distance & BSP PVS visibility to promote close HD textures within the
-///   hardware-tier/user VRAM budget (`r_textureVramBudgetMb`) and demote distant/off-PVS textures.
-/// - Re-marks referencing materials as modified whenever an image or its sampler changes so Bevy
-///   rebinds the updated GPU texture view and sampler.
+/// - Throttles residency planning (~10 Hz cadence, or immediately on camera cluster change, >64u
+///   camera move, or budget/settings change) with per-cell PVS visibility cached by camera cluster.
 /// - Completely bypassed in `VisualPreset::Classic` (and never touches `nomipmaps`/`nopicmip`).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_texture_streaming_system(
@@ -151,26 +185,50 @@ pub fn update_texture_streaming_system(
     mut images: ResMut<Assets<Image>>,
     mut q3_materials: Option<ResMut<Assets<Q3EnhancedMaterial>>>,
     mut std_materials: Option<ResMut<Assets<StandardMaterial>>>,
+    (image_events, q3_events, std_events): (
+        Option<Res<Messages<AssetEvent<Image>>>>,
+        Option<Res<Messages<AssetEvent<Q3EnhancedMaterial>>>>,
+        Option<Res<Messages<AssetEvent<StandardMaterial>>>>,
+    ),
+    (mut image_cursor, mut q3_cursor, mut std_cursor): (
+        Local<MessageCursor<AssetEvent<Image>>>,
+        Local<MessageCursor<AssetEvent<Q3EnhancedMaterial>>>,
+        Local<MessageCursor<AssetEvent<StandardMaterial>>>,
+    ),
 ) {
     let streaming = &mut *streaming;
 
-    // 0. Drain any late-loaded world/shader HD textures registered after initial map commit so
-    // they can never stay orphaned at their reduced base mip.
+    // 0a. Keep the O(1) image->material reverse index incrementally synced every frame so
+    // double-buffered `AssetEvent` messages are never missed (#99, #120).
+    if let Some(q3_mats) = q3_materials.as_deref() {
+        streaming
+            .material_index
+            .sync_q3(q3_mats, q3_events.as_deref(), &mut q3_cursor);
+    }
+    if let Some(std_mats) = std_materials.as_deref() {
+        streaming
+            .material_index
+            .sync_std(std_mats, std_events.as_deref(), &mut std_cursor);
+    }
+
+    // 0b. Drain any late-loaded world/shader HD textures and sync non-streamed PBR VRAM usage
+    // against `r_textureVramBudgetMb` (#18, #120).
     if let Some(cache) = texture_cache.as_deref_mut() {
         let late = cache.take_pending_stream_entries();
         if !late.is_empty() {
             let empty_bounds = HashMap::new();
             streaming.register_pending(late, &empty_bounds);
         }
+        streaming.set_fixed_pbr_vram_bytes(cache.fixed_pbr_vram_bytes());
     }
 
-    // Rebind materials for images mutated on the previous frame now that Bevy's
+    // 0c. Single deferred rebind pass for images mutated on the previous frame now that Bevy's
     // `prepare_assets::<GpuImage>` is guaranteed to have installed the new `wgpu::TextureView`
     // and sampler (`ErasedRenderAssetPlugin::<MeshMaterial3d<M>>` has no PrepareAssets ordering
-    // dependency on `GpuImage`, so same-frame material re-prepares can race it).
+    // dependency on `GpuImage`, so same-frame rebinds raced and caused double re-preparation).
     let prev_rebinds = std::mem::take(&mut streaming.pending_rebind_images);
     if !prev_rebinds.is_empty() {
-        rebind_materials_for_images(
+        streaming.material_index.rebind_for_images(
             &prev_rebinds,
             q3_materials.as_deref_mut(),
             std_materials.as_deref_mut(),
@@ -178,57 +236,80 @@ pub fn update_texture_streaming_system(
     }
 
     if streaming.entries.is_empty() && streaming.in_flight.is_empty() {
+        if let Some(ev_msgs) = image_events.as_deref() {
+            let _ = image_cursor.read(ev_msgs).count();
+        }
         return;
     }
 
     let mut mutated_images: HashSet<AssetId<Image>> = HashSet::new();
 
     // 1. Poll completed background decode tasks.
-    let mut still_running = Vec::with_capacity(streaming.in_flight.len());
-    let tasks = std::mem::take(&mut streaming.in_flight);
-    for mut task in tasks {
-        if let Some(done) = bevy::tasks::futures::check_ready(&mut task) {
-            let handle = streaming
-                .entries
-                .get(&done.asset_id)
-                .map(|e| e.handle.clone());
-            if let Some(new_image) = done.image
-                && let Some(handle) = handle
-                && let Some(mut slot) = images.get_mut(&handle)
-            {
-                *slot = new_image;
-                mutated_images.insert(done.asset_id);
-                streaming.mark_transition_complete(done.asset_id, done.target_skip);
-            } else if let Some(entry) = streaming.entries.get_mut(&done.asset_id) {
-                entry.in_flight_target_skip = None;
+    if !streaming.in_flight.is_empty() {
+        let mut still_running = Vec::with_capacity(streaming.in_flight.len());
+        let tasks = std::mem::take(&mut streaming.in_flight);
+        for mut task in tasks {
+            if let Some(done) = bevy::tasks::futures::check_ready(&mut task) {
+                let handle = streaming
+                    .entries
+                    .get(&done.asset_id)
+                    .map(|e| e.handle.clone());
+                if let Some(new_image) = done.image
+                    && let Some(handle) = handle
+                    && let Some(mut slot) = images.get_mut(&handle)
+                {
+                    *slot = new_image;
+                    mutated_images.insert(done.asset_id);
+                    streaming.mark_transition_complete(done.asset_id, done.target_skip);
+                } else if let Some(entry) = streaming.entries.get_mut(&done.asset_id) {
+                    entry.in_flight_target_skip = None;
+                }
+            } else {
+                still_running.push(task);
             }
-        } else {
-            still_running.push(task);
+        }
+        streaming.in_flight = still_running;
+    }
+
+    // 2. Prune entries whose image assets were evicted (event-driven O(evicted) when `AssetEvent`
+    // messages are available, avoiding an O(N) `entries.retain` walk every frame, #99).
+    let mut pruned_any = false;
+    if let Some(ev_msgs) = image_events.as_deref() {
+        for ev in image_cursor.read(ev_msgs) {
+            if let AssetEvent::Removed { id } | AssetEvent::Unused { id } = *ev
+                && streaming.remove_entry(id)
+            {
+                pruned_any = true;
+            }
+        }
+    } else {
+        let mut removed_tail_bytes = 0usize;
+        let entries = &mut streaming.entries;
+        let reload_sources = &mut streaming.reload_sources;
+        let cell_pvs_cache = &mut streaming.cell_pvs_cache;
+        entries.retain(|id, entry| {
+            let alive = images.get(&entry.handle).is_some();
+            if !alive {
+                if let Some(ref tail) = entry.demoted_tail {
+                    removed_tail_bytes = removed_tail_bytes.saturating_add(tail.data.len());
+                }
+                reload_sources.remove(id);
+                cell_pvs_cache.remove(id);
+                pruned_any = true;
+            }
+            alive
+        });
+        streaming.cold_tail_bytes = streaming.cold_tail_bytes.saturating_sub(removed_tail_bytes);
+        if pruned_any {
+            streaming.plan_dirty = true;
         }
     }
-    streaming.in_flight = still_running;
-
-    // 2. Prune entries whose image assets were evicted on map switch / unload.
-    let mut removed_tail_bytes = 0usize;
-    streaming.entries.retain(|_, entry| {
-        let alive = images.get(&entry.handle).is_some();
-        if !alive && let Some(ref tail) = entry.demoted_tail {
-            removed_tail_bytes = removed_tail_bytes.saturating_add(tail.data.len());
-        }
-        alive
-    });
-    streaming.cold_tail_bytes = streaming.cold_tail_bytes.saturating_sub(removed_tail_bytes);
     if streaming.entries.is_empty() {
-        let budget_bytes = streaming.stats.budget_bytes;
-        streaming.refresh_stats(budget_bytes);
-        if !mutated_images.is_empty() {
-            rebind_materials_for_images(
-                &mutated_images,
-                q3_materials.as_deref_mut(),
-                std_materials.as_deref_mut(),
-            );
-            streaming.pending_rebind_images.extend(mutated_images);
+        if pruned_any {
+            let budget_bytes = streaming.stats.budget_bytes;
+            streaming.refresh_stats(budget_bytes);
         }
+        streaming.pending_rebind_images.extend(mutated_images);
         return;
     }
 
@@ -265,7 +346,14 @@ pub fn update_texture_streaming_system(
                 .any(|&c| bsp.is_cluster_visible(cam_cluster, c))
         };
 
-        let actions = streaming.plan_frame_actions(cam_pos, dt, budget_bytes, enabled, pvs_check);
+        let actions = streaming.plan_frame_actions_throttled(
+            cam_pos,
+            cam_cluster,
+            dt,
+            budget_bytes,
+            enabled,
+            pvs_check,
+        );
         if !actions.is_empty() {
             let vfs = vfs_res.as_deref().map(|r| Arc::clone(&r.vfs));
             for action in actions {
@@ -296,9 +384,14 @@ pub fn update_texture_streaming_system(
                         continue;
                     }
                 }
-                let Some(ref vfs_arc) = vfs else {
+                let reload_source = streaming.reload_sources.get(&asset_id).cloned();
+                let needs_vfs = matches!(
+                    reload_source,
+                    None | Some(StreamReloadSource::VfsPbr { .. })
+                );
+                if needs_vfs && vfs.is_none() {
                     continue;
-                };
+                }
                 let (vfs_path, flags, clamped, mip_filter, compressed_dds) = {
                     let Some(entry) = streaming.entries.get_mut(&asset_id) else {
                         continue;
@@ -312,11 +405,12 @@ pub fn update_texture_streaming_system(
                         entry.compressed_dds,
                     )
                 };
-                let vfs_clone = Arc::clone(vfs_arc);
+                let vfs_clone = vfs.clone();
                 let decode = move || {
                     build_streamed_mip_image(
-                        &vfs_clone,
+                        vfs_clone.as_deref(),
                         &vfs_path,
+                        reload_source.as_ref(),
                         quality,
                         flags,
                         clamped,
@@ -348,12 +442,7 @@ pub fn update_texture_streaming_system(
         }
     }
 
-    if !mutated_images.is_empty() {
-        rebind_materials_for_images(
-            &mutated_images,
-            q3_materials.as_deref_mut(),
-            std_materials.as_deref_mut(),
-        );
-        streaming.pending_rebind_images.extend(mutated_images);
-    }
+    // Queue mutated images for the single deferred rebind pass on the next frame (after
+    // `prepare_assets::<GpuImage>` finishes installing the updated GPU texture views).
+    streaming.pending_rebind_images.extend(mutated_images);
 }
