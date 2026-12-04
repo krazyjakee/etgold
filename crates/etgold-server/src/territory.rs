@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use etgold_bsp::{EgwManifest, EgwTerritoryRegion, MAX_EGW_TERRITORIES};
 use etgold_net::{CS_PLAYERS_EXT, MAX_CONFIGSTRINGS, MAX_STRING_CHARS, NATIVE_MAX_CLIENTS};
+use etgold_physics::{CollisionWorld, MASK_SOLID};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -437,6 +438,9 @@ pub struct CapturePointState {
     pub allies_present: u16,
     /// Small-population threshold copied from [`CapturePointDef::min_players`].
     pub min_players: u16,
+    /// `true` when this point was auto-synthesized for a capturable region that omitted explicit
+    /// `territory_capture_point` entities (e.g. HQ fallback capture points).
+    pub synthesized: bool,
 }
 
 impl CapturePointState {
@@ -1151,12 +1155,23 @@ impl TerritoryEngine {
                     axis_present: 0,
                     allies_present: 0,
                     min_players: pt.min_players,
+                    synthesized: false,
                 });
             }
             // Ensure capturable regions have at least one capture point at their center.
             let hq_capturable = mode != TerritoryMode::Conquest && config.allow_hq_capture;
             if capture_points.is_empty() && (def.hq_team.is_none() || hq_capturable) {
-                let center = (def.mins + def.maxs) * 0.5;
+                let mut center = (def.mins + def.maxs) * 0.5;
+                // Region AABBs commonly span full skybox height (e.g. -1024..4096), so anchor
+                // synthesized fallback points near the region's spawns when available rather than
+                // floating in mid-air until world collision grounding runs.
+                if !def.spawns.is_empty() {
+                    let sum_z: f32 = def.spawns.iter().map(|sp| sp.origin.z).sum();
+                    let avg_z = sum_z / def.spawns.len() as f32;
+                    if avg_z.is_finite() {
+                        center.z = avg_z;
+                    }
+                }
                 let initial_progress = if owner == EntityTeam::Neutral {
                     0.0
                 } else {
@@ -1178,6 +1193,7 @@ impl TerritoryEngine {
                     axis_present: 0,
                     allies_present: 0,
                     min_players: 0,
+                    synthesized: true,
                 });
             }
 
@@ -1425,6 +1441,39 @@ impl TerritoryEngine {
         let mut engine = Self::new(mode, config, region_defs, manifest.territory_links.clone())?;
         engine.set_min_players_thresholds(&region_min_players, &link_min_players);
         Ok(engine)
+    }
+
+    /// Snap auto-synthesized capture points (regions without explicit `territory_capture_point`
+    /// entities, such as capturable HQs) down onto solid world geometry so their flagpoles,
+    /// perimeter stakes, HUD markers, and capture checks sit on the ground rather than mid-air.
+    pub fn ground_synthesized_capture_points(&mut self, world: &dyn CollisionWorld) {
+        for region in &mut self.regions {
+            let min_z = region.mins.z;
+            let top_z = (region.maxs.z - 16.0).max(min_z + 1.0);
+            for pt in &mut region.capture_points {
+                if !pt.synthesized || !pt.origin.is_finite() {
+                    continue;
+                }
+                let x = pt.origin.x;
+                let y = pt.origin.y;
+                let end = Vec3::new(x, y, min_z);
+                // First trace from just above the initial Z estimate (spawn elevation when known)
+                // to avoid landing on high overhangs or roofs above an open courtyard.
+                let near_start = Vec3::new(x, y, (pt.origin.z + 192.0).min(top_z));
+                let tr = world.box_trace(near_start, end, Vec3::ZERO, Vec3::ZERO, 0, MASK_SOLID);
+                if !tr.start_solid && tr.fraction < 1.0 && tr.end_pos.z.is_finite() {
+                    pt.origin.z = tr.end_pos.z;
+                    continue;
+                }
+                // Fall back to a full-column downward sweep from the top of the region volume.
+                let sky_start = Vec3::new(x, y, top_z);
+                let sky_tr =
+                    world.box_trace(sky_start, end, Vec3::ZERO, Vec3::ZERO, 0, MASK_SOLID);
+                if !sky_tr.start_solid && sky_tr.fraction < 1.0 && sky_tr.end_pos.z.is_finite() {
+                    pt.origin.z = sky_tr.end_pos.z;
+                }
+            }
+        }
     }
 
     /// Install small-population `min_players` thresholds for regions (by id) and links (by
