@@ -697,6 +697,59 @@ pub fn finish_loading_system(
     session.link.phase_started_secs = time.elapsed_secs_f64();
 }
 
+#[inline]
+fn move_vec<T>(dst: &mut Vec<T>, src: &mut Vec<T>) {
+    if src.is_empty() {
+        return;
+    }
+    if dst.is_empty() {
+        std::mem::swap(dst, src);
+    } else {
+        dst.append(src);
+    }
+}
+
+/// Moves every event from `src` onto the end of `dst` while keeping both buffers' heap capacities
+/// reusable across frames (#104).
+fn move_cgame_output(dst: &mut CGameOutput, src: &mut CGameOutput) {
+    let CGameOutput {
+        render,
+        audio,
+        vfx,
+        decals,
+        lights,
+        shots,
+        hits,
+        gibs,
+        kill_feed,
+        alerts,
+        chat,
+        client_commands,
+        voice_chat,
+        shader_remaps,
+        xp_gains,
+        prompts,
+        console_commands,
+    } = dst;
+    move_vec(render, &mut src.render);
+    move_vec(audio, &mut src.audio);
+    move_vec(vfx, &mut src.vfx);
+    move_vec(decals, &mut src.decals);
+    move_vec(lights, &mut src.lights);
+    move_vec(shots, &mut src.shots);
+    move_vec(hits, &mut src.hits);
+    move_vec(gibs, &mut src.gibs);
+    move_vec(kill_feed, &mut src.kill_feed);
+    move_vec(alerts, &mut src.alerts);
+    move_vec(chat, &mut src.chat);
+    move_vec(client_commands, &mut src.client_commands);
+    move_vec(voice_chat, &mut src.voice_chat);
+    move_vec(shader_remaps, &mut src.shader_remaps);
+    move_vec(xp_gains, &mut src.xp_gains);
+    move_vec(prompts, &mut src.prompts);
+    move_vec(console_commands, &mut src.console_commands);
+}
+
 /// `PostUpdate`: server clock, usercmd, packet pacing and the cgame frame.
 #[allow(clippy::too_many_arguments)]
 pub fn net_frame_system(
@@ -709,6 +762,7 @@ pub fn net_frame_system(
     mut cbuf: MessageWriter<ConsoleCommandEvent>,
     mut frame: ResMut<LiveFrame>,
     hud: Res<HudViewModel>,
+    mut frame_scratch: Local<CGameOutput>,
 ) {
     if frame.active || frame.synthetic || frame.interrupted || !frame.output.is_empty() {
         frame.active = false;
@@ -751,9 +805,8 @@ pub fn net_frame_system(
 
     // CL_SetCGameTime (decoupled from render FPS: `com_maxfps` sets the fixed usercmd/tick cadence
     // while `elapsed_ms_f64` supplies sub-millisecond interpolation precision for high-FPS renders).
-    let tick_msec =
-        crate::input::pacing::tick_interval_msec(cvars.0.get_i32("com_maxfps").unwrap_or(125))
-            as i32;
+    let max_fps = cvars.0.get_i32("com_maxfps").unwrap_or(125);
+    let tick_msec = crate::input::pacing::tick_interval_msec(max_fps) as i32;
     // `cls.realtime`: never older than the snapshots just parsed (see `LinkState::net_realtime`).
     let sampled = session.link.net_realtime.take().unwrap_or_else(Instant::now);
     let origin = time.first_update().unwrap_or_else(|| time.startup());
@@ -863,10 +916,18 @@ pub fn net_frame_system(
         }
     }
 
-    let mut out = std::mem::take(&mut session.link.pending_output);
-    match session.cgame.tick_frame(&clipmap, frame_input) {
-        Ok(frame_out) => out.extend(frame_out),
-        Err(err) => debug!(%err, "cgame frame failed"),
+    let out = &mut frame.output;
+    if session.link.pending_output.is_empty() {
+        if let Err(err) = session.cgame.tick_frame_into(&clipmap, frame_input, out) {
+            debug!(%err, "cgame frame failed");
+        }
+    } else {
+        move_cgame_output(out, &mut session.link.pending_output);
+        let scratch = &mut *frame_scratch;
+        match session.cgame.tick_frame_into(&clipmap, frame_input, scratch) {
+            Ok(()) => move_cgame_output(out, scratch),
+            Err(err) => debug!(%err, "cgame frame failed"),
+        }
     }
     for command in out.client_commands.drain(..) {
         if let Err(err) = net.queue_reliable_command(command) {
@@ -887,7 +948,6 @@ pub fn net_frame_system(
     // `ps.commandTime` freezes and the usercmd-ack check would always trip.
     frame.interrupted =
         !super::cgame_in_intermission(&session.cgame) && net.connection_interrupted(cg_time);
-    frame.output = out;
 }
 
 /// Maps a cgame [`CGameAudioEvent::AlertSpeaker`] into a Bevy [`ScriptSpeakerCommand`].
@@ -1088,4 +1148,56 @@ pub fn route_cgame_output_system(
     vfx.write_batch(routed.vfx);
     decals.write_batch(routed.decals);
     splashes.write_batch(routed.splashes);
+}
+
+#[cfg(test)]
+mod frame_reuse_tests {
+    use etgold_cgame::{CGameHudAlert, CGameRenderEvent, HudAlertChannel};
+
+    use super::*;
+
+    #[test]
+    fn move_cgame_output_preserves_order_and_retains_capacities() {
+        let mut frame_out = CGameOutput::new();
+        frame_out.render.reserve(32);
+        frame_out.alerts.reserve(8);
+        let initial_render_cap = frame_out.render.capacity();
+
+        let mut pending = CGameOutput::new();
+        pending.alerts.push(CGameHudAlert {
+            channel: HudAlertChannel::CenterPrint,
+            message: "pending".to_owned(),
+            team: None,
+            duration_ms: 1000,
+            icon: None,
+        });
+
+        let mut scratch = CGameOutput::new();
+        scratch.render.reserve(64);
+        let fade = CGameRenderEvent::ScreenFade { alpha: 0.5 };
+        scratch.render.push(fade);
+        let scratch_render_ptr = scratch.render.as_ptr();
+        scratch.alerts.push(CGameHudAlert {
+            channel: HudAlertChannel::ObjectivePrint,
+            message: "frame".to_owned(),
+            team: None,
+            duration_ms: 250,
+            icon: None,
+        });
+
+        move_cgame_output(&mut frame_out, &mut pending);
+        assert!(pending.is_empty());
+        assert!(pending.alerts.capacity() >= 8);
+        assert_eq!(frame_out.render.capacity(), initial_render_cap);
+
+        move_cgame_output(&mut frame_out, &mut scratch);
+        assert!(scratch.is_empty());
+        // Empty `frame_out.render` swapped headers with `scratch.render` (zero copy),
+        // handing `initial_render_cap` back to `scratch.render` for the next frame.
+        assert_eq!(frame_out.render.as_ptr(), scratch_render_ptr);
+        assert_eq!(scratch.render.capacity(), initial_render_cap);
+        assert_eq!(frame_out.alerts.len(), 2);
+        assert_eq!(frame_out.alerts[0].message, "pending");
+        assert_eq!(frame_out.alerts[1].message, "frame");
+    }
 }

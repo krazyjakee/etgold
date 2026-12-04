@@ -551,6 +551,10 @@ impl CGameRuntime {
 
             // Emit spatial looping audio for non-temp entities with `loopSound > 0`
             // (temp-event entities reuse `loopSound` as event metadata, e.g. headshot).
+            // Per-frame emission matches id Tech 3 `S_AddLoopingSound` keepalive semantics
+            // required by client `LoopingEntitySounds::prune_stale`, audible-range re-entry,
+            // and `VehicleEngineAudio`; paths are shared via cached `Arc<str>` with zero
+            // per-frame heap allocation (#104).
             let (volume, range) = loop_sound_volume_range(ent);
             let server_loop = (ent.e_type < et_events && ent.state.loop_sound > 0)
                 .then(|| self.state.game_sound_arc(ent.state.loop_sound))
@@ -1285,5 +1289,121 @@ mod near_objective_tests {
             .expect("reentered frame");
         let reentered_prints = objective_prints(&reentered);
         assert_eq!(reentered_prints, ["You are near the North Radar"]);
+    }
+
+    #[test]
+    fn tick_frame_into_reuses_output_buffers_and_keeps_looping_sounds_zero_alloc() {
+        use crate::events::GAMESOUND_MAX;
+        use crate::objectives::CS_SOUNDS;
+
+        let mut rt = CGameRuntime::default();
+        let mut gs = Gamestate {
+            client_num: 0,
+            ..Gamestate::default()
+        };
+        gs.configstrings
+            .insert(CS_SOUNDS + 1, "sound/world/hum.wav".to_owned());
+        rt.on_gamestate(&gs).expect("gamestate");
+
+        let make_snap = |message_num: i32, server_time: i32, loop_sound: i32| Snapshot {
+            server_time,
+            message_num,
+            valid: true,
+            player_state: PlayerState {
+                command_time: server_time,
+                ..PlayerState::default()
+            },
+            entities: vec![EntityState {
+                number: 90,
+                e_type: ET_SPEAKER,
+                loop_sound,
+                pos: Trajectory {
+                    tr_type: TrajectoryType::Stationary,
+                    tr_base: Vec3::new(100.0, 200.0, 32.0),
+                    ..Trajectory::default()
+                },
+                ..EntityState::default()
+            }],
+            ..Snapshot::default()
+        };
+
+        let clipmap = ClipMap::empty();
+        rt.on_snapshot(Arc::new(make_snap(1, 1000, GAMESOUND_MAX + 1)))
+            .expect("snap 1");
+
+        let mut out = CGameOutput::new();
+        out.render.reserve(16);
+        out.audio.reserve(16);
+        let render_ptr = out.render.as_ptr();
+        let audio_ptr = out.audio.as_ptr();
+
+        rt.tick_frame_into(
+            &clipmap,
+            CGameFrameInput {
+                cg_time_ms: 1000,
+                ..CGameFrameInput::default()
+            },
+            &mut out,
+        )
+        .expect("frame 1");
+        assert_eq!(out.render.as_ptr(), render_ptr);
+        assert_eq!(out.audio.as_ptr(), audio_ptr);
+        let first_loop_path = out
+            .audio
+            .iter()
+            .find_map(|ev| match ev {
+                CGameAudioEvent::Looping {
+                    entity_num: 90,
+                    sound_path,
+                    ..
+                } => Some(Arc::clone(sound_path)),
+                _ => None,
+            })
+            .expect("frame 1 emits Looping");
+        assert_eq!(first_loop_path.as_ref(), "sound/world/hum.wav");
+
+        // Second steady frame keeps emitting for client keepalive while reusing buffers and Arc.
+        rt.tick_frame_into(
+            &clipmap,
+            CGameFrameInput {
+                cg_time_ms: 1016,
+                ..CGameFrameInput::default()
+            },
+            &mut out,
+        )
+        .expect("frame 2");
+        assert_eq!(out.render.as_ptr(), render_ptr);
+        assert_eq!(out.audio.as_ptr(), audio_ptr);
+        let second_loop_path = out
+            .audio
+            .iter()
+            .find_map(|ev| match ev {
+                CGameAudioEvent::Looping {
+                    entity_num: 90,
+                    sound_path,
+                    ..
+                } => Some(Arc::clone(sound_path)),
+                _ => None,
+            })
+            .expect("frame 2 keeps emitting Looping for keepalive");
+        assert!(Arc::ptr_eq(&first_loop_path, &second_loop_path));
+
+        // Dropping `loop_sound` emits `StopEntity`.
+        rt.on_snapshot(Arc::new(make_snap(2, 1050, 0)))
+            .expect("snap 2");
+        rt.tick_frame_into(
+            &clipmap,
+            CGameFrameInput {
+                cg_time_ms: 1050,
+                ..CGameFrameInput::default()
+            },
+            &mut out,
+        )
+        .expect("frame 3");
+        assert!(
+            out.audio
+                .iter()
+                .any(|ev| matches!(ev, CGameAudioEvent::StopEntity { entity_num: 90 }))
+        );
     }
 }
