@@ -202,12 +202,12 @@ impl HullFootprint {
         })
     }
 
-    fn to_local(&self, p: Vec2) -> Vec2 {
+    fn to_local(self, p: Vec2) -> Vec2 {
         let d = p - self.center;
         Vec2::new(d.dot(self.fwd), d.dot(self.left))
     }
 
-    fn to_world(&self, l: Vec2) -> Vec2 {
+    fn to_world(self, l: Vec2) -> Vec2 {
         self.center + self.fwd * l.x + self.left * l.y
     }
 
