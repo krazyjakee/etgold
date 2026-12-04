@@ -71,8 +71,9 @@ pub use coords::{
     bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_normal, et_to_bevy_pos,
 };
 pub use egw_world::{
-    EgwBspPrefabEntity, EgwHlodClusterEntity, EgwImpostorQuad, EgwInstanceEntity, EgwRenderBudget,
-    EgwTerrainTileEntity, EgwVisibleBatches, EgwWorldRenderState,
+    EgwBspPrefabEntity, EgwHlodClusterEntity, EgwImpostorQuad, EgwInstanceEntity,
+    EgwProbeGridState, EgwProbeLit, EgwRenderBudget, EgwTerrainTileEntity, EgwVisibleBatches,
+    EgwWaterState, EgwWaterSurface, EgwWorldRenderState,
 };
 pub use fog::{GlobalFogState, MapCollision};
 pub use freecam::{
@@ -93,7 +94,10 @@ pub use presets::{
     write_preset_graphics_cvars,
 };
 pub use shader_remap::{ShaderRemapEvent, ShaderRemapState};
-pub use sky::{SkyMaterial, SkyPortalCamera, SkyPortalState, SkyRenderState};
+pub use sky::{
+    EgwSkybox3dVista, SkyMaterial, SkyPortalCamera, SkyPortalState, SkyRenderState,
+    Skybox3dVistaState,
+};
 pub use vehicles::{
     VehicleArticulationTransforms, VehicleRenderPlugin, VehicleVisualAssets, VehicleVisualRoot,
     et_model_angles_to_bevy_quat, vehicle_part_transforms,
@@ -243,8 +247,11 @@ impl Plugin for EtRenderPlugin {
             .init_resource::<GlobalFogState>()
             .init_resource::<MapCollision>()
             .init_resource::<EgwWorldRenderState>()
+            .init_resource::<EgwWaterState>()
+            .init_resource::<EgwProbeGridState>()
             .init_resource::<egw_world::stock::EgwStockAssets>()
             .init_resource::<SkyPortalState>()
+            .init_resource::<Skybox3dVistaState>()
             .init_resource::<SkyRenderState>()
             .init_resource::<CharacterCache>()
             .init_resource::<MapLoadState>()
@@ -321,7 +328,11 @@ impl Plugin for EtRenderPlugin {
                         .after(update_q3_materials_system)
                         .after(handle_load_map_requests_system),
                     update_q3_deforms_system.after(handle_load_map_requests_system),
-                    egw_world::spawn_egw_world_system.after(handle_load_map_requests_system),
+                    egw_world::spawn_egw_world_system
+                        .after(handle_load_map_requests_system)
+                        .after(sky::spawn_map_sky_system),
+                    egw_world::water::upgrade_egw_water_brush_entities_system
+                        .after(egw_world::spawn_egw_world_system),
                     freecam_movement_system,
                     update_crosshair_shader_system
                         .after(freecam_movement_system)
@@ -414,7 +425,11 @@ impl Plugin for EtRenderPlugin {
                 PostUpdate,
                 (
                     fog::update_underwater_system,
+                    egw_world::water::update_egw_underwater_fog_system
+                        .after(fog::update_underwater_system)
+                        .before(fog::sync_global_fog_system),
                     fog::sync_global_fog_system.after(fog::update_underwater_system),
+                    egw_world::probes::update_egw_camera_interior_probe_system,
                     sky::update_sky_portal_camera_system
                         .after(fog::sync_global_fog_system)
                         .before(occlusion::update_world_view_occlusion_system),
@@ -464,7 +479,8 @@ impl Plugin for EtRenderPlugin {
                         .before(visual_lab::crt::sync_crt_monitor_system)
                         .before(TransformSystems::Propagate),
                     visual_lab::sync_visual_lab_materials_system
-                        .after(fog::update_underwater_system),
+                        .after(fog::update_underwater_system)
+                        .after(egw_world::water::update_egw_underwater_fog_system),
                     pipeline_warmup::spawn_map_pipeline_warmup_system
                         .after(visual_lab::sync_visual_lab_materials_system)
                         .after(visual_lab::underwater::sync_underwater_lens_ripple_system)
@@ -483,8 +499,11 @@ impl Plugin for EtRenderPlugin {
                         .after(crate::bridge::world::sync_live_entities_system)
                         .before(TransformSystems::Propagate),
                     update_dynamic_lightgrid_system.after(TransformSystems::Propagate),
+                    egw_world::probes::update_egw_dynamic_probes_system
+                        .after(update_dynamic_lightgrid_system),
                     model_fade::apply_model_fade_system
                         .after(update_dynamic_lightgrid_system)
+                        .after(egw_world::probes::update_egw_dynamic_probes_system)
                         .after(crate::bridge::world::sync_live_entities_system),
                     visual_lab::camera::sync_camera_motion_history_system
                         .after(TransformSystems::Propagate)

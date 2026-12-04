@@ -510,12 +510,32 @@ pub fn apply_egw_underwater_to_fog(
     }
 }
 
-/// `Update`: tracks camera submersion inside loaded `.egw` water volumes and syncs
-/// [`GlobalFogState`] for underwater tint and Snell's window surface height (#152).
+/// Clears `.egw` water volumes on map unload / classic BSP switch and exits underwater fog if
+/// active (#152).
+pub fn reset_egw_water_state(water: &mut EgwWaterState, fog: Option<&mut GlobalFogState>) {
+    let had_water = !water.volumes.is_empty() || water.last_sample.is_some();
+    water.volumes.clear();
+    water.last_sample = None;
+    if had_water && let Some(fog) = fog {
+        apply_egw_underwater_to_fog(fog, None, false);
+    }
+}
+
+/// `PostUpdate` (after `fog::update_underwater_system`, before `fog::sync_global_fog_system` and
+/// `TransformSystems::Propagate`): tracks camera submersion inside loaded `.egw` water volumes
+/// and syncs [`GlobalFogState`] for underwater tint and Snell's window surface height (#152).
+#[allow(clippy::type_complexity)]
 pub fn update_egw_underwater_fog_system(
     mut water: ResMut<EgwWaterState>,
     mut fog: ResMut<GlobalFogState>,
-    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    cameras: Query<
+        &Transform,
+        (
+            With<Camera3d>,
+            Without<crate::render::sky::SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
 ) {
     if water.volumes.is_empty() {
         return;
@@ -523,11 +543,67 @@ pub fn update_egw_underwater_fog_system(
     let Some(cam_tf) = cameras.iter().next() else {
         return;
     };
-    let cam_et = bevy_to_et_pos(cam_tf.translation());
+    let cam_et = bevy_to_et_pos(cam_tf.translation);
     let sample = sample_egw_underwater_state(cam_et, &water.volumes);
-    if sample != water.last_sample {
+    // `fog::update_underwater_system` runs earlier against the stand-in BSP `ClipMap` (which has
+    // no `.egw` water brushes) and resets `fog.underwater` to `false` each frame; re-apply while
+    // submerged without mutating `GlobalFogState` on steady dry frames.
+    let needs_apply = sample != water.last_sample
+        || !fog.has_liquid
+        || sample.is_some_and(|s| {
+            !fog.underwater
+                || fog.submersion_medium != s.medium
+                || fog
+                    .water_surface_y
+                    .is_none_or(|y| (y - s.water_surface_y).abs() > 1.0)
+        });
+    if needs_apply {
         water.last_sample = sample;
         apply_egw_underwater_to_fog(&mut fog, sample, true);
+    }
+}
+
+/// `Update` (after `spawn_egw_world_system`): ensures newly spawned `.egwsurf` water brush batches
+/// (from `egw_world::stock`) carry [`EgwWaterSurface`], [`NotShadowCaster`], translucent
+/// [`AlphaMode::Blend`], [`Q3_FLAG_IS_WATER`], and [`Q3_GLOBAL_SCENE_TEXTURE_HANDLE`] (#152).
+#[allow(clippy::type_complexity)]
+pub fn upgrade_egw_water_brush_entities_system(
+    mut commands: Commands,
+    vfs_res: Option<Res<crate::render::MapVfsResource>>,
+    mut q3_materials: Option<ResMut<Assets<Q3EnhancedMaterial>>>,
+    added_brushes: Query<
+        (Entity, &Name, &MeshMaterial3d<Q3EnhancedMaterial>),
+        (Added<EgwWorldEntity>, Without<EgwWaterSurface>),
+    >,
+) {
+    let shaders = vfs_res.as_deref().map(|v| v.shaders.as_ref());
+    for (entity, name, mat_handle) in &added_brushes {
+        let Some(rest) = name.as_str().strip_prefix("egw_brushes ") else {
+            continue;
+        };
+        let shader = rest.rsplit_once(" [").map_or(rest, |(s, _)| s).trim();
+        let def = shaders.and_then(|lib| lib.get(shader));
+        if !is_egw_water_shader(shader, def) {
+            continue;
+        }
+        commands
+            .entity(entity)
+            .insert((EgwWaterSurface, NotShadowCaster));
+        if let Some(mats) = q3_materials.as_deref_mut()
+            && let Some(mat) = mats.get_mut(&mat_handle.0)
+        {
+            mat.base.alpha_mode = AlphaMode::Blend;
+            mat.base.double_sided = true;
+            mat.base.cull_mode = None;
+            if mat.base.base_color.alpha() >= 0.99 {
+                mat.base.base_color = mat.base.base_color.with_alpha(0.78);
+            }
+            mat.extension.params.flags |= Q3_FLAG_IS_WATER | Q3_FLAG_GLOBAL_FOG;
+            if def.is_none() {
+                mat.extension.params.flags |= Q3_FLAG_HAS_TC_TURB;
+            }
+            mat.extension.global_scene_texture = Some(Q3_GLOBAL_SCENE_TEXTURE_HANDLE);
+        }
     }
 }
 
@@ -725,5 +801,110 @@ mod tests {
         assert!(!fog.underwater);
         assert_eq!(fog.submersion_medium, SubmersionMedium::None);
         assert_eq!(fog.water_surface_y, None);
+    }
+
+    #[test]
+    fn underwater_system_survives_bsp_reset_and_clears_on_surface() {
+        let vol = EgwWaterVolume::from_collision_brush(
+            &water_brush([-512.0, -512.0, -128.0], [512.0, 512.0, 64.0]),
+            DEFAULT_EGW_WATER_SHADER,
+            DEFAULT_EGW_WATER_FOG_COLOR,
+            0.003,
+        )
+        .expect("water volume");
+
+        let mut app = App::new();
+        app.insert_resource(EgwWaterState {
+            volumes: vec![vol],
+            last_sample: None,
+        })
+        .init_resource::<GlobalFogState>()
+        .add_systems(Update, update_egw_underwater_fog_system);
+
+        let cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                Transform::from_translation(et_to_bevy_pos(glam::Vec3::new(0.0, 0.0, 32.0))),
+            ))
+            .id();
+
+        app.update();
+        assert!(app.world().resource::<GlobalFogState>().underwater);
+        assert_eq!(
+            app.world().resource::<GlobalFogState>().water_surface_y,
+            Some(64.0)
+        );
+
+        // Simulate BSP `fog::update_underwater_system` resetting `underwater` on frame 2 while
+        // the camera remains submerged in the `.egw` volume.
+        app.world_mut().resource_mut::<GlobalFogState>().underwater = false;
+        app.update();
+        assert!(
+            app.world().resource::<GlobalFogState>().underwater,
+            "egw underwater system must restore underwater state while still submerged"
+        );
+
+        // Move camera above water_z=64 -> clears underwater state.
+        app.world_mut()
+            .get_mut::<Transform>(cam)
+            .unwrap()
+            .translation = et_to_bevy_pos(glam::Vec3::new(0.0, 0.0, 96.0));
+        app.update();
+        assert!(!app.world().resource::<GlobalFogState>().underwater);
+        assert_eq!(
+            app.world().resource::<GlobalFogState>().water_surface_y,
+            None
+        );
+    }
+
+    #[test]
+    fn upgrade_egw_water_brush_entities_upgrades_only_water_shaders() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Q3EnhancedMaterial>>()
+            .add_systems(Update, upgrade_egw_water_brush_entities_system);
+
+        let water_mat = app
+            .world_mut()
+            .resource_mut::<Assets<Q3EnhancedMaterial>>()
+            .add(Q3EnhancedMaterial::default());
+        let stone_mat = app
+            .world_mut()
+            .resource_mut::<Assets<Q3EnhancedMaterial>>()
+            .add(Q3EnhancedMaterial::default());
+
+        let water_ent = app
+            .world_mut()
+            .spawn((
+                Name::new("egw_brushes textures/liquids_sd/siwa_water [0,0]"),
+                EgwWorldEntity,
+                MeshMaterial3d(water_mat.clone()),
+            ))
+            .id();
+        let stone_ent = app
+            .world_mut()
+            .spawn((
+                Name::new("egw_brushes textures/stone/wall_a [0,0]"),
+                EgwWorldEntity,
+                MeshMaterial3d(stone_mat.clone()),
+            ))
+            .id();
+
+        app.update();
+
+        assert!(app.world().get::<EgwWaterSurface>(water_ent).is_some());
+        assert!(app.world().get::<NotShadowCaster>(water_ent).is_some());
+        assert!(app.world().get::<EgwWaterSurface>(stone_ent).is_none());
+
+        let mats = app.world().resource::<Assets<Q3EnhancedMaterial>>();
+        let upgraded = mats.get(&water_mat).expect("water material");
+        assert_eq!(upgraded.base.alpha_mode, AlphaMode::Blend);
+        assert_ne!(upgraded.extension.params.flags & Q3_FLAG_IS_WATER, 0);
+        assert_eq!(
+            upgraded.extension.global_scene_texture,
+            Some(Q3_GLOBAL_SCENE_TEXTURE_HANDLE)
+        );
+        let untouched = mats.get(&stone_mat).expect("stone material");
+        assert_eq!(untouched.extension.params.flags & Q3_FLAG_IS_WATER, 0);
     }
 }

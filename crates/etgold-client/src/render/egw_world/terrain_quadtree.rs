@@ -18,7 +18,9 @@ use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerD
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use etgold_bsp::{EgwHeightfieldTile, EgwHeightfieldTileData, EgwSunLight};
+use etgold_bsp::{
+    EgwHeightfieldCutoutMask, EgwHeightfieldTile, EgwHeightfieldTileData, EgwSunLight,
+};
 
 use super::terrain_normals::{sample_world_height, world_terrain_normal};
 use super::{EgwFrustumPlanes, EgwRenderBudget};
@@ -57,6 +59,9 @@ pub struct TerrainQuadNode {
     pub max_z: f32,
     /// Indices of the 4 child nodes (`None` on leaf nodes).
     pub children: Option<[usize; 4]>,
+    /// `true` when every heightfield cell inside this node is punched out by an `ECM1` cutout
+    /// mask (`select_visible` skips this node completely, #154).
+    pub fully_cutout: bool,
 }
 
 impl TerrainQuadNode {
@@ -131,12 +136,26 @@ impl TerrainTileQuadtree {
         data: &EgwHeightfieldTileData,
         max_depth: u32,
     ) -> Self {
+        Self::build_with_cutout(tile_index, tile, data, max_depth, None)
+    }
+
+    /// [`Self::build`] with an optional `ECM1` heightfield cutout mask so nodes whose cells are
+    /// completely punched out are marked [`TerrainQuadNode::fully_cutout`] and never drawn (#154).
+    #[must_use]
+    pub fn build_with_cutout(
+        tile_index: usize,
+        tile: &EgwHeightfieldTile,
+        data: &EgwHeightfieldTileData,
+        max_depth: u32,
+        cutout_mask: Option<&EgwHeightfieldCutoutMask>,
+    ) -> Self {
         let max_depth = max_depth.min(QUADTREE_MAX_DEPTH);
         let mut nodes = Vec::with_capacity(85);
         build_node(
             &mut nodes,
             tile,
             data,
+            cutout_mask,
             0,
             max_depth,
             tile.origin_xy,
@@ -189,6 +208,7 @@ fn build_node(
     nodes: &mut Vec<TerrainQuadNode>,
     tile: &EgwHeightfieldTile,
     data: &EgwHeightfieldTileData,
+    cutout_mask: Option<&EgwHeightfieldCutoutMask>,
     depth: u32,
     max_depth: u32,
     origin_xy: [f32; 2],
@@ -200,6 +220,7 @@ fn build_node(
 ) -> usize {
     let idx = nodes.len();
     let (min_z, max_z) = sample_region_z_bounds(data, tile, u0, v0, u1, v1);
+    let leaf_cutout = cutout_mask.is_some_and(|m| region_is_fully_cutout(m, u0, v0, u1, v1));
     nodes.push(TerrainQuadNode {
         node_index: idx,
         depth,
@@ -208,6 +229,7 @@ fn build_node(
         min_z,
         max_z,
         children: None,
+        fully_cutout: leaf_cutout,
     });
 
     if depth < max_depth {
@@ -218,6 +240,7 @@ fn build_node(
             nodes,
             tile,
             data,
+            cutout_mask,
             depth + 1,
             max_depth,
             [origin_xy[0], origin_xy[1]],
@@ -231,6 +254,7 @@ fn build_node(
             nodes,
             tile,
             data,
+            cutout_mask,
             depth + 1,
             max_depth,
             [origin_xy[0] + half, origin_xy[1]],
@@ -244,6 +268,7 @@ fn build_node(
             nodes,
             tile,
             data,
+            cutout_mask,
             depth + 1,
             max_depth,
             [origin_xy[0], origin_xy[1] + half],
@@ -257,6 +282,7 @@ fn build_node(
             nodes,
             tile,
             data,
+            cutout_mask,
             depth + 1,
             max_depth,
             [origin_xy[0] + half, origin_xy[1] + half],
@@ -279,9 +305,39 @@ fn build_node(
             .max(nodes[c11].max_z);
         nodes[idx].min_z = child_min;
         nodes[idx].max_z = child_max;
+        nodes[idx].fully_cutout = nodes[c00].fully_cutout
+            && nodes[c10].fully_cutout
+            && nodes[c01].fully_cutout
+            && nodes[c11].fully_cutout;
     }
 
     idx
+}
+
+fn region_is_fully_cutout(
+    mask: &EgwHeightfieldCutoutMask,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+) -> bool {
+    let cells_x = mask.cells_x();
+    let cells_y = mask.cells_y();
+    if cells_x == 0 || cells_y == 0 {
+        return false;
+    }
+    let cx0 = ((u0 * cells_x as f32).floor() as u32).min(cells_x - 1);
+    let cx1 = ((u1 * cells_x as f32).ceil() as u32).clamp(cx0 + 1, cells_x);
+    let cy0 = ((v0 * cells_y as f32).floor() as u32).min(cells_y - 1);
+    let cy1 = ((v1 * cells_y as f32).ceil() as u32).clamp(cy0 + 1, cells_y);
+    for cy in cy0..cy1 {
+        for cx in cx0..cx1 {
+            if !mask.is_cell_cutout(cx, cy) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn sample_region_z_bounds(
@@ -327,6 +383,9 @@ fn select_recursive(
     active: &mut [bool],
 ) {
     let node = nodes[idx];
+    if node.fully_cutout {
+        return;
+    }
     if let Some(f) = frustum {
         let (center, radius) = node.bounding_sphere_et();
         if !f.intersects_sphere(center, radius + 32.0) {
@@ -644,5 +703,28 @@ mod tests {
             "west foot behind ridge should be horizon-shadowed: {}",
             west_foot[3]
         );
+    }
+
+    #[test]
+    fn quadtree_skips_fully_cutout_nodes() {
+        let (tile, data) = test_tile([0.0, 0.0], 1024.0, 9);
+        let mut mask = EgwHeightfieldCutoutMask::new(8, 8).expect("8x8 cutout mask");
+        // Punch out the entire lower-left quadrant (cells 0..4, 0..4).
+        for cy in 0..4 {
+            for cx in 0..4 {
+                mask.set_cell_cutout(cx, cy, true);
+            }
+        }
+        let qt = TerrainTileQuadtree::build_with_cutout(0, &tile, &data, 1, Some(&mask));
+        assert!(!qt.nodes[0].fully_cutout);
+        let children = qt.nodes[0].children.expect("depth-1 children");
+        assert!(qt.nodes[children[0]].fully_cutout);
+        assert!(!qt.nodes[children[1]].fully_cutout);
+
+        let budget = EgwRenderBudget::for_tier(crate::hardware_profile::HardwareTier::High);
+        let mut active = Vec::new();
+        qt.select_visible(Vec3::new(128.0, 128.0, 64.0), None, &budget, &mut active);
+        assert!(!active[children[0]], "fully cutout quadrant must stay hidden");
+        assert!(active[children[1]]);
     }
 }

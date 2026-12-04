@@ -14,9 +14,11 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_bsp::{
-    BspMap, DEFAULT_PATCH_SUBDIVISIONS, EgwHeightfieldTile, EgwHeightfieldTileData, EgwInstance,
-    EgwManifest, EgwMaterialRef, EgwSunLight, FaceType, tessellate_patch,
+    BspMap, DEFAULT_PATCH_SUBDIVISIONS, EgwHeightfieldCutoutMask, EgwHeightfieldTile,
+    EgwHeightfieldTileData, EgwInstance, EgwManifest, EgwMaterialRef, EgwSkybox3d, EgwSunLight,
+    EgwSurfaceTable, FaceType, tessellate_patch,
 };
+use etgold_cvar::InfoString;
 use etgold_net::ConnectionState;
 use etgold_net::systeminfo::{ServerViewLimits, parse_systeminfo_view_limits};
 
@@ -38,16 +40,20 @@ pub mod gpu_culling;
 pub mod grass;
 pub mod impostor;
 pub mod lod;
+pub mod probes;
 pub mod props;
 pub mod stock;
 pub mod terrain_material;
 pub mod terrain_normals;
 pub mod terrain_quadtree;
+pub mod water;
 
 pub use lod::{
     EgwInstanceLodFrame, EgwInstanceLodStats, EgwInstanceLodTable, InstanceLodChoice,
     select_instance_lod_choice,
 };
+pub use probes::{EgwProbeGridState, EgwProbeLit};
+pub use water::{EgwWaterState, EgwWaterSurface};
 
 /// Maximum CDLOD subdivision steps (stride `1 << level`: `1, 2, 4, 8, 16`).
 pub const MAX_CDLOD_LEVEL: u32 = 4;
@@ -246,6 +252,21 @@ pub fn build_terrain_tile_mesh_in_world(
     skirt_depth: f32,
     world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
 ) -> Mesh {
+    build_terrain_tile_mesh_with_cutout(tile, data, cdlod_level, skirt_depth, world_tiles, None)
+}
+
+/// [`build_terrain_tile_mesh_in_world`] with an optional `ECM1` heightfield cutout mask so
+/// punched underground bunker and tunnel entrance cells emit zero terrain triangles or skirt
+/// curtains (#154).
+#[must_use]
+pub fn build_terrain_tile_mesh_with_cutout(
+    tile: &EgwHeightfieldTile,
+    data: &EgwHeightfieldTileData,
+    cdlod_level: u32,
+    skirt_depth: f32,
+    world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    cutout_mask: Option<&EgwHeightfieldCutoutMask>,
+) -> Mesh {
     let stride = (1u32 << cdlod_level.min(MAX_CDLOD_LEVEL)).max(1);
     let w = data.width.max(2);
     let h = data.height.max(2);
@@ -275,8 +296,17 @@ pub fn build_terrain_tile_mesh_in_world(
         }
     }
 
+    let quad_cutout = |r: usize, c: usize| -> bool {
+        cutout_mask.is_some_and(|m| {
+            is_terrain_quad_cutout(m, cols[c], cols[c + 1], rows[r], rows[r + 1])
+        })
+    };
+
     for r in 0..(ny - 1) {
         for c in 0..(nx - 1) {
+            if quad_cutout(r, c) {
+                continue;
+            }
             let i00 = (r * nx + c) as u32;
             let i10 = i00 + 1;
             let i01 = ((r + 1) * nx + c) as u32;
@@ -290,6 +320,7 @@ pub fn build_terrain_tile_mesh_in_world(
     if skirt_depth > 0.0 {
         let drop = Vec3::new(0.0, -skirt_depth, 0.0);
         let add_skirt = |edge: &[u32],
+                         skip_seg: &[bool],
                          positions: &mut Vec<[f32; 3]>,
                          normals: &mut Vec<[f32; 3]>,
                          uvs: &mut Vec<[f32; 2]>,
@@ -303,6 +334,9 @@ pub fn build_terrain_tile_mesh_in_world(
                 uvs.push(uvs[s]);
             }
             for k in 0..(edge.len() - 1) {
+                if skip_seg.get(k).copied().unwrap_or(false) {
+                    continue;
+                }
                 let top0 = edge[k];
                 let top1 = edge[k + 1];
                 let bot0 = base + k as u32;
@@ -312,11 +346,27 @@ pub fn build_terrain_tile_mesh_in_world(
         };
 
         let bottom: Vec<u32> = (0..nx).map(|c| c as u32).collect();
+        let bottom_skip: Vec<bool> = (0..(nx - 1)).map(|c| quad_cutout(0, c)).collect();
         let top: Vec<u32> = (0..nx).map(|c| ((ny - 1) * nx + c) as u32).collect();
+        let top_skip: Vec<bool> = (0..(nx - 1)).map(|c| quad_cutout(ny - 2, c)).collect();
         let left: Vec<u32> = (0..ny).map(|r| (r * nx) as u32).collect();
+        let left_skip: Vec<bool> = (0..(ny - 1)).map(|r| quad_cutout(r, 0)).collect();
         let right: Vec<u32> = (0..ny).map(|r| (r * nx + (nx - 1)) as u32).collect();
-        for edge in [&bottom, &top, &left, &right] {
-            add_skirt(edge, &mut positions, &mut normals, &mut uvs, &mut indices);
+        let right_skip: Vec<bool> = (0..(ny - 1)).map(|r| quad_cutout(r, nx - 2)).collect();
+        for (edge, skip) in [
+            (&bottom, &bottom_skip),
+            (&top, &top_skip),
+            (&left, &left_skip),
+            (&right, &right_skip),
+        ] {
+            add_skirt(
+                edge,
+                skip,
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+            );
         }
     }
 
@@ -329,6 +379,25 @@ pub fn build_terrain_tile_mesh_in_world(
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_indices(Indices::U32(indices));
     mesh
+}
+
+fn is_terrain_quad_cutout(
+    mask: &EgwHeightfieldCutoutMask,
+    cx0: u32,
+    cx1: u32,
+    cy0: u32,
+    cy1: u32,
+) -> bool {
+    let x_end = cx1.max(cx0 + 1).min(mask.cells_x());
+    let y_end = cy1.max(cy0 + 1).min(mask.cells_y());
+    for cy in cy0..y_end {
+        for cx in cx0..x_end {
+            if mask.is_cell_cutout(cx, cy) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn grid_indices(dim: u32, stride: u32) -> Vec<u32> {
@@ -489,6 +558,42 @@ pub fn cull_and_batch_instances(
     out
 }
 
+/// Cached parsed [`ServerViewLimits`] keyed on the raw `CS_SYSTEMINFO` string so `.egw`
+/// streaming never calls `InfoString::parse` every render frame (#104).
+#[derive(Debug, Default)]
+struct EgwServerViewLimitsCache {
+    last_raw: Option<String>,
+    limits: ServerViewLimits,
+    #[cfg(test)]
+    parse_count: usize,
+}
+
+impl EgwServerViewLimitsCache {
+    fn resolve(&mut self, raw_systeminfo: &str) -> ServerViewLimits {
+        if self.last_raw.as_deref() == Some(raw_systeminfo) {
+            return self.limits;
+        }
+        let info = InfoString::parse(raw_systeminfo);
+        let limits = parse_systeminfo_view_limits(&info);
+        match &mut self.last_raw {
+            Some(buf) => raw_systeminfo.clone_into(buf),
+            None => self.last_raw = Some(raw_systeminfo.to_owned()),
+        }
+        self.limits = limits;
+        #[cfg(test)]
+        {
+            self.parse_count += 1;
+        }
+        limits
+    }
+
+    fn clear(&mut self) -> bool {
+        let was_synced = self.last_raw.take().is_some();
+        self.limits = ServerViewLimits::default();
+        was_synced
+    }
+}
+
 /// Bevy [`Resource`] managing the active ETGold World (`.egw`) streaming state, CDLOD tile cache,
 /// and GPU-occlusion / CPU portal-frustum culling mode.
 #[derive(Resource, Debug, Default)]
@@ -520,6 +625,10 @@ pub struct EgwWorldRenderState {
     evicted_tile_mesh: Option<Handle<Mesh>>,
     /// Per-tile mesh styling (UV repeat, tangents, biome tint) preserved across CDLOD rebuilds.
     tile_styles: HashMap<usize, TerrainTileStyle>,
+    /// Per-tile `ECM1` heightfield cutout masks preserved across CDLOD rebuilds (#154).
+    tile_cutouts: HashMap<usize, EgwHeightfieldCutoutMask>,
+    /// Revision-gated `CS_SYSTEMINFO` parse cache used when `GlobalFogState` is absent (#104).
+    systeminfo_limits_cache: EgwServerViewLimitsCache,
     /// Reused visible portal-area set (CPU portal-culling fallback) so the per-frame pass never
     /// allocates.
     portal_scratch: HashSet<i32>,
@@ -580,6 +689,7 @@ impl EgwWorldRenderState {
     fn reset_world_state(&mut self) {
         self.resident_tiles.clear();
         self.tile_styles.clear();
+        self.tile_cutouts.clear();
         self.instance_table = None;
         self.instance_frame = EgwInstanceLodFrame::default();
         self.impostor_camera = None;
@@ -699,6 +809,41 @@ pub struct EgwWorldAssets {
     pub tiles: Vec<(EgwHeightfieldTile, EgwHeightfieldTileData)>,
 }
 
+/// Load and validate the optional per-tile `ECM1` cutout mask sidecar for `tile` (#154).
+fn load_tile_cutout_mask(
+    vfs: &etgold_vfs::Vfs,
+    map_name: &str,
+    tile: &EgwHeightfieldTile,
+    data: &EgwHeightfieldTileData,
+) -> Option<EgwHeightfieldCutoutMask> {
+    match EgwHeightfieldCutoutMask::load_for_tile_from_vfs(vfs, tile)? {
+        Ok(mask) => {
+            let expected_x = data.width.saturating_sub(1);
+            let expected_y = data.height.saturating_sub(1);
+            if mask.cells_x() != expected_x || mask.cells_y() != expected_y {
+                tracing::warn!(
+                    map = %map_name,
+                    tile = %tile.height_path,
+                    mask_dims = ?(mask.cells_x(), mask.cells_y()),
+                    expected = ?(expected_x, expected_y),
+                    "ignoring ECM1 cutout mask with mismatched cell dimensions"
+                );
+                return None;
+            }
+            (!mask.is_empty()).then_some(mask)
+        }
+        Err(err) => {
+            tracing::warn!(
+                map = %map_name,
+                tile = %tile.height_path,
+                %err,
+                "ignoring invalid ECM1 cutout mask"
+            );
+            None
+        }
+    }
+}
+
 /// Load `maps/<map_name>.egw` and its heightfield tiles from `vfs`, returning the render inputs
 /// and the [`etgold_physics::EgwCollisionWorld`] the Native server steps on the same data.
 ///
@@ -731,6 +876,9 @@ pub fn load_egw_world(
         match decoded {
             Ok(data) => {
                 let mut entry = etgold_physics::EgwHeightfieldData::new(tile.clone(), data.clone());
+                if let Some(cutout_mask) = load_tile_cutout_mask(vfs, map_name, tile, &data) {
+                    entry = entry.with_cutout_mask(cutout_mask);
+                }
                 let layer_flags = manifest.resolve_tile_layer_surface_flags(tile);
                 if !layer_flags.is_empty()
                     && let Some(splat_path) = tile.splat_path.as_deref()
@@ -897,7 +1045,7 @@ pub struct EgwImpostorQuad;
 pub struct EgwImpostorChunkEntity;
 
 /// Build a UV-tiled (and, for the procedural material, slope-tinted) Bevy Y-up terrain tile
-/// [`Mesh`] at `cdlod_level` (`0..=4`).
+/// [`Mesh`] at `cdlod_level` (`0..=4`), omitting cells marked in `cutout_mask` (#154).
 #[must_use]
 fn build_styled_terrain_tile_mesh(
     tile: &EgwHeightfieldTile,
@@ -905,13 +1053,15 @@ fn build_styled_terrain_tile_mesh(
     cdlod_level: u32,
     style: TerrainTileStyle,
     world_tiles: &[(EgwHeightfieldTile, EgwHeightfieldTileData)],
+    cutout_mask: Option<&EgwHeightfieldCutoutMask>,
 ) -> Mesh {
-    let mut mesh = build_terrain_tile_mesh_in_world(
+    let mut mesh = build_terrain_tile_mesh_with_cutout(
         tile,
         data,
         cdlod_level,
         DEFAULT_TERRAIN_SKIRT_DEPTH,
         world_tiles,
+        cutout_mask,
     );
     let uv_repeat = style.uv_repeat;
     if uv_repeat.is_finite()
@@ -1559,6 +1709,7 @@ fn resolve_tile_material(
     gpu: Option<&mut TerrainGpuContext<'_>>,
     bake_max_dim: u32,
     quadtree_split_scale: f32,
+    has_cutout: bool,
 ) -> (TileMaterial, TerrainTileStyle) {
     let default_repeat = default_tile_uv_repeat(tile);
 
@@ -1660,6 +1811,29 @@ fn resolve_tile_material(
                 &manifest.sun,
                 world_tiles,
             ));
+            let (double_sided, cull_mode, tile_bounds) = if has_cutout {
+                // Cutout tiles render CPU-meshed geometry with omitted hole triangles and skirts,
+                // disabling unit-patch displacement (`tile_bounds.z = 0.0`) while keeping full
+                // GPU 4-layer splat + PBR normal/ORM shading (#154).
+                (
+                    true,
+                    None,
+                    Vec4::new(tile.origin_xy[0], tile.origin_xy[1], 0.0, 0.0),
+                )
+            } else {
+                // GPU-displaced CDLOD patches wind CCW upward (+Y) with no skirts, so hardware
+                // backface culling cuts terrain rasterization overhead in half (#139).
+                (
+                    false,
+                    Some(bevy::render::render_resource::Face::Back),
+                    Vec4::new(
+                        tile.origin_xy[0],
+                        tile.origin_xy[1],
+                        tile.tile_size,
+                        terrain_quadtree::PATCH_GRID_QUADS as f32,
+                    ),
+                )
+            };
             let mat = gpu.materials.add(terrain_material::EgwTerrainMaterial {
                 base: StandardMaterial {
                     base_color: Color::WHITE,
@@ -1667,10 +1841,8 @@ fn resolve_tile_material(
                     normal_map_texture: None,
                     perceptual_roughness: terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
                     reflectance: 0.18,
-                    // GPU-displaced CDLOD patches wind CCW upward (+Y) with no skirts, so hardware
-                    // backface culling cuts terrain rasterization overhead in half (#139).
-                    double_sided: false,
-                    cull_mode: Some(bevy::render::render_resource::Face::Back),
+                    double_sided,
+                    cull_mode,
                     ..default()
                 },
                 extension: terrain_material::EgwTerrainExtension {
@@ -1683,12 +1855,7 @@ fn resolve_tile_material(
                             quadtree_split_scale,
                             pbr_flags,
                         ),
-                        tile_bounds: Vec4::new(
-                            tile.origin_xy[0],
-                            tile.origin_xy[1],
-                            tile.tile_size,
-                            terrain_quadtree::PATCH_GRID_QUADS as f32,
-                        ),
+                        tile_bounds,
                         detail_params: Vec4::new(
                             terrain_material::EGW_TERRAIN_DETAIL_FADE_START,
                             terrain_material::EGW_TERRAIN_DETAIL_FADE_END,
@@ -1791,7 +1958,10 @@ fn apply_egw_sun_light(
     sun: &EgwSunLight,
     render_settings: Option<&RenderSettings>,
     ambient: Option<&mut GlobalAmbientLight>,
-    existing_suns: &mut Query<(&mut DirectionalLight, &mut Transform, &mut MapSunLight)>,
+    existing_suns: &mut Query<
+        (&mut DirectionalLight, &mut Transform, &mut MapSunLight),
+        Without<crate::render::sky::SkyPortalSunLight>,
+    >,
 ) {
     let profile = render_settings
         .map(RenderSettings::profile)
@@ -2073,13 +2243,174 @@ pub struct EgwSpawnAssets<'w> {
     images: ResMut<'w, Assets<Image>>,
     terrain_materials: Option<ResMut<'w, Assets<terrain_material::EgwTerrainMaterial>>>,
     impostor_materials: Option<ResMut<'w, Assets<impostor::EgwImpostorMaterial>>>,
+    q3_materials: Option<ResMut<'w, Assets<crate::render::material::Q3EnhancedMaterial>>>,
 }
 
-/// Spawn the ETGold World scene (terrain tiles, convex cover brushes, HLOD cluster proxies,
-/// static glTF props + LOD chains + baked hemi-octahedral impostor chunks, directional sun, and
-/// IBSP prefabs) when a new `.egw` map becomes current. The entities carry `MapEntity` so the next
-/// map load despawns them with the rest of the map.
-#[allow(clippy::too_many_arguments)]
+/// Optional companion subsystem state wired by [`spawn_egw_world_system`] (scaled 3D skybox
+/// vistas #147, translucent water volumes #152, and `EPV1` interior lighting probes #154).
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct EgwSpawnCompanionState<'w, 's> {
+    vista_state: Option<ResMut<'w, crate::render::sky::Skybox3dVistaState>>,
+    portal_state: Option<ResMut<'w, crate::render::sky::SkyPortalState>>,
+    portal_suns: Query<
+        'w,
+        's,
+        (Entity, &'static mut DirectionalLight, &'static mut Transform),
+        (
+            With<crate::render::sky::SkyPortalSunLight>,
+            Without<MapSunLight>,
+        ),
+    >,
+    water_state: Option<ResMut<'w, water::EgwWaterState>>,
+    fog_state: Option<ResMut<'w, crate::render::fog::GlobalFogState>>,
+    probe_state: Option<ResMut<'w, probes::EgwProbeGridState>>,
+}
+
+fn glb_embedded_mime_hint(mime_type: &str) -> &'static str {
+    let lower = mime_type.trim();
+    if lower.eq_ignore_ascii_case("image/png") {
+        "embedded.png"
+    } else if lower.eq_ignore_ascii_case("image/jpeg") || lower.eq_ignore_ascii_case("image/jpg") {
+        "embedded.jpg"
+    } else if lower.eq_ignore_ascii_case("image/webp") {
+        "embedded.webp"
+    } else {
+        "embedded"
+    }
+}
+
+/// Load a `.glb` from `vfs` with embedded PBR textures (`baseColor`, `normal`,
+/// `metallicRoughness`, `occlusion`, `emissive`) and `col_*` collision primitives stripped,
+/// suitable for visual-only scaled 3D skybox vista meshes (#147).
+fn load_glb_textured_parts(
+    vfs: &etgold_vfs::Vfs,
+    path: &str,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>)> {
+    let Some(scene) = read_glb_scene(vfs, path) else {
+        return Vec::new();
+    };
+    if scene.primitives.is_empty() {
+        return Vec::new();
+    }
+    let mut decoded: HashMap<(usize, bool), Option<Handle<Image>>> = HashMap::new();
+    let mut decode_tex =
+        |tex: Option<etgold_models::GlbTextureRef>, srgb: bool| -> Option<Handle<Image>> {
+            let idx = tex?.image;
+            decoded
+                .entry((idx, srgb))
+                .or_insert_with(|| {
+                    let img = scene.images.get(idx)?;
+                    let rgba = decode_rgba(&img.bytes, glb_embedded_mime_hint(&img.mime_type))?;
+                    let fmt = if srgb {
+                        TextureFormat::Rgba8UnormSrgb
+                    } else {
+                        TextureFormat::Rgba8Unorm
+                    };
+                    Some(images.add(build_egw_image(rgba, fmt, true)))
+                })
+                .clone()
+        };
+
+    let mats: Vec<(Handle<StandardMaterial>, bool)> = scene
+        .materials
+        .iter()
+        .map(|m| {
+            let base_color_texture = decode_tex(m.base_color_texture, true);
+            let metallic_roughness_texture = decode_tex(m.metallic_roughness_texture, false);
+            let normal_map_texture = decode_tex(m.normal_texture, false);
+            let occlusion_texture = decode_tex(m.occlusion_texture, false);
+            let emissive_texture = decode_tex(m.emissive_texture, true);
+            let has_normal = normal_map_texture.is_some();
+            let [r, g, b, a] = m.base_color_factor;
+            let [er, eg, eb] = m.emissive_factor;
+            let alpha_mode = match m.alpha_mode {
+                etgold_models::GlbAlphaMode::Opaque => AlphaMode::Opaque,
+                etgold_models::GlbAlphaMode::Mask => AlphaMode::Mask(m.alpha_cutoff),
+                etgold_models::GlbAlphaMode::Blend => AlphaMode::Blend,
+            };
+            let handle = materials.add(StandardMaterial {
+                base_color: Color::linear_rgba(r, g, b, a),
+                base_color_texture,
+                metallic: m.metallic_factor,
+                perceptual_roughness: m.roughness_factor,
+                metallic_roughness_texture,
+                normal_map_texture,
+                occlusion_texture,
+                emissive: LinearRgba::rgb(er, eg, eb),
+                emissive_texture,
+                alpha_mode,
+                double_sided: m.double_sided,
+                cull_mode: (!m.double_sided).then_some(bevy::render::render_resource::Face::Back),
+                ..default()
+            });
+            (handle, has_normal)
+        })
+        .collect();
+    let default_mat = materials.add(StandardMaterial::default());
+    scene
+        .primitives
+        .iter()
+        .map(|prim| {
+            let (mat, has_normal) = prim
+                .material
+                .and_then(|i| mats.get(i))
+                .map_or_else(|| (default_mat.clone(), false), |(h, n)| (h.clone(), *n));
+            let mesh = crate::render::models::glb_primitive_to_bevy_mesh_with_tangents(
+                prim, has_normal,
+            );
+            (meshes.add(mesh), mat)
+        })
+        .collect()
+}
+
+/// Resolve diffuse + optional `_n` normal textures for an `.egw` water shader, degrading cleanly
+/// to a 1×1 translucent-tinted fallback image when the referenced texture is absent (#152).
+fn resolve_water_textures(
+    vfs_res: Option<&crate::render::MapVfsResource>,
+    shader_name: &str,
+    fog_color: Vec3,
+    images: &mut Assets<Image>,
+) -> (Handle<Image>, Option<Handle<Image>>) {
+    let mut normal_tex = None;
+    if let Some(vfs_res) = vfs_res {
+        let vfs = vfs_res.vfs.as_ref();
+        let shader_img = stock::shader_image_path(&vfs_res.shaders, shader_name);
+        let diffuse_rgba = shader_img
+            .as_deref()
+            .and_then(|p| load_egw_rgba_image(vfs, p))
+            .or_else(|| load_egw_rgba_image(vfs, shader_name));
+        let mut sidecar_bases = Vec::with_capacity(2);
+        sidecar_bases.push(shader_name);
+        if let Some(p) = shader_img.as_deref() {
+            sidecar_bases.push(p);
+        }
+        normal_tex = load_egw_sidecar_rgba(vfs, &sidecar_bases, "_n")
+            .map(|rgba| images.add(build_egw_image(rgba, TextureFormat::Rgba8Unorm, true)));
+        if let Some(rgba) = diffuse_rgba {
+            let diffuse = images.add(build_egw_image(rgba, TextureFormat::Rgba8UnormSrgb, true));
+            return (diffuse, normal_tex);
+        }
+    }
+    let r = (fog_color.x.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (fog_color.y.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (fog_color.z.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let fallback = images.add(build_egw_image(
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([r, g, b, 210])),
+        TextureFormat::Rgba8UnormSrgb,
+        true,
+    ));
+    (fallback, normal_tex)
+}
+
+/// Spawn the ETGold World scene (terrain tiles, convex cover brushes, translucent water volumes,
+/// scaled 3D skybox vista, HLOD cluster proxies, static glTF props + LOD chains + baked
+/// hemi-octahedral impostor chunks, directional sun, `EPV1` interior probes, and IBSP prefabs)
+/// when a new `.egw` map becomes current. The entities carry `MapEntity` so the next map load
+/// despawns them with the rest of the map.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn spawn_egw_world_system(
     mut commands: Commands,
     loaded: Res<crate::render::LoadedMapAssets>,
@@ -2087,10 +2418,14 @@ pub fn spawn_egw_world_system(
     hw_profile: Option<Res<HardwareProfileState>>,
     render_settings: Option<Res<RenderSettings>>,
     assets: EgwSpawnAssets,
+    mut companion: EgwSpawnCompanionState,
     mut state: ResMut<EgwWorldRenderState>,
     mut clear_color: Option<ResMut<ClearColor>>,
     mut ambient: Option<ResMut<GlobalAmbientLight>>,
-    mut existing_suns: Query<(&mut DirectionalLight, &mut Transform, &mut MapSunLight)>,
+    mut existing_suns: Query<
+        (&mut DirectionalLight, &mut Transform, &mut MapSunLight),
+        Without<crate::render::sky::SkyPortalSunLight>,
+    >,
     mut stock_assets: Option<ResMut<stock::EgwStockAssets>>,
     mut last: Local<Option<usize>>,
     mut saved_clear: Local<Option<Color>>,
@@ -2101,6 +2436,7 @@ pub fn spawn_egw_world_system(
         mut images,
         mut terrain_materials,
         mut impostor_materials,
+        mut q3_materials,
     } = assets;
     if !loaded.is_changed() {
         return;
@@ -2108,6 +2444,15 @@ pub fn spawn_egw_world_system(
     let Some(egw) = loaded.egw.as_ref() else {
         state.manifest = None;
         state.reset_world_state();
+        if let Some(vs) = companion.vista_state.as_deref_mut() {
+            vs.clear();
+        }
+        if let Some(ws) = companion.water_state.as_deref_mut() {
+            water::reset_egw_water_state(ws, companion.fog_state.as_deref_mut());
+        }
+        if let Some(ps) = companion.probe_state.as_deref_mut() {
+            ps.clear();
+        }
         *last = None;
         if let (Some(previous), Some(cc)) = (saved_clear.take(), clear_color.as_deref_mut()) {
             cc.0 = previous;
@@ -2134,6 +2479,25 @@ pub fn spawn_egw_world_system(
     state.manifest = Some(egw.manifest.clone());
     state.reset_world_state();
 
+    if let Some(vs) = companion.vista_state.as_deref_mut() {
+        vs.clear();
+    }
+    if let Some(ws) = companion.water_state.as_deref_mut() {
+        water::reset_egw_water_state(ws, companion.fog_state.as_deref_mut());
+    }
+    if let Some(ps) = companion.probe_state.as_deref_mut() {
+        ps.clear();
+    }
+
+    let profile = render_settings
+        .as_deref()
+        .map(RenderSettings::profile)
+        .unwrap_or_else(|| RenderSettings::default().profile());
+    let map_name = loaded
+        .map_name
+        .as_deref()
+        .unwrap_or(egw.manifest.name.as_str());
+
     apply_egw_sun_light(
         &mut commands,
         &egw.manifest.sun,
@@ -2141,6 +2505,76 @@ pub fn spawn_egw_world_system(
         ambient.as_deref_mut(),
         &mut existing_suns,
     );
+
+    // #147: optional `.egwsky` scaled 3D skybox vista companion (visual-only on
+    // `SKY_PORTAL_SCENE_LAYER` with mirrored unshadowed sun and camera parallax).
+    let mut vista_parts_spawned = 0usize;
+    if let Some(vfs) = vfs_res.as_deref()
+        && let Some(skybox_res) = EgwSkybox3d::load_from_vfs(&vfs.vfs, map_name)
+    {
+        match skybox_res {
+            Ok(skybox) => {
+                let vista = crate::render::sky::EgwSkybox3dVista::from_egw_skybox(
+                    &skybox,
+                    &egw.manifest.sun,
+                    profile.sun_illuminance_scale,
+                    profile.ambient_brightness,
+                );
+                if !vista.model_path.is_empty() {
+                    let parts = load_glb_textured_parts(
+                        &vfs.vfs,
+                        &vista.model_path,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    );
+                    for (mesh, mat) in parts {
+                        let entity = crate::render::sky::spawn_sky_portal_vista_mesh(
+                            &mut commands,
+                            mesh,
+                            mat,
+                            Transform::IDENTITY,
+                        );
+                        commands.entity(entity).insert(EgwWorldEntity);
+                        vista_parts_spawned += 1;
+                    }
+                }
+                if let Some(sun_dir) = vista.sun_direction_et {
+                    crate::render::sky::spawn_or_sync_sky_portal_sun(
+                        &mut commands,
+                        &mut companion.portal_suns,
+                        sun_dir,
+                        vista.sun_color,
+                        vista.sun_illuminance,
+                    );
+                }
+                if let Some(ps) = companion.portal_state.as_deref_mut() {
+                    ps.map = Some(vista.as_sky_portal());
+                }
+                if let Some(vs) = companion.vista_state.as_deref_mut() {
+                    vs.set(vista);
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    map = %map_name,
+                    %err,
+                    "invalid .egwsky scaled 3D skybox companion; skipping"
+                );
+            }
+        }
+    }
+
+    // #154: optional `EPV1` interior lighting probe grid (`maps/<map>/probes.epv1`).
+    let loaded_probe_grid = vfs_res
+        .as_deref()
+        .and_then(|vfs| probes::load_egw_probe_grid(&vfs.vfs, &egw.manifest, map_name));
+    if let (Some(grid), Some(ps)) = (
+        loaded_probe_grid.as_ref(),
+        companion.probe_state.as_deref_mut(),
+    ) {
+        ps.set(grid.clone(), &egw.manifest.sun, profile.ambient_brightness);
+    }
 
     let initial_lod = state.budget.min_cdlod_level.min(MAX_CDLOD_LEVEL);
     let terrain_detail = images.add(build_egw_detail_texture(128, false));
@@ -2192,7 +2626,15 @@ pub fn spawn_egw_world_system(
     let mut unit_patch_mesh: Option<Handle<Mesh>> = None;
     let quadtree_split_scale = (state.budget.cdlod_base_distance / 2048.0).clamp(0.45, 2.0);
 
+    let state = &mut *state;
     for (idx, (tile, data)) in egw.tiles.iter().enumerate() {
+        let cutout_mask = vfs_res
+            .as_deref()
+            .and_then(|vfs| load_tile_cutout_mask(&vfs.vfs, map_name, tile, data));
+        let has_cutout = cutout_mask.is_some();
+        if let Some(mask) = cutout_mask {
+            state.tile_cutouts.insert(idx, mask);
+        }
         let (tile_mat, style) = resolve_tile_material(
             tile,
             data,
@@ -2207,13 +2649,21 @@ pub fn spawn_egw_world_system(
             gpu_ctx.as_mut(),
             bake_max_dim,
             quadtree_split_scale,
+            has_cutout,
         );
         state.tile_styles.insert(idx, style);
         state.resident_tiles.insert(idx, initial_lod);
+        let tile_cutout = state.tile_cutouts.get(&idx);
         match tile_mat {
             TileMaterial::Standard(mat) => {
-                let mesh =
-                    build_styled_terrain_tile_mesh(tile, data, initial_lod, style, &egw.tiles);
+                let mesh = build_styled_terrain_tile_mesh(
+                    tile,
+                    data,
+                    initial_lod,
+                    style,
+                    &egw.tiles,
+                    tile_cutout,
+                );
                 commands.spawn((
                     Mesh3d(meshes.add(mesh)),
                     MeshMaterial3d(mat),
@@ -2230,41 +2680,160 @@ pub fn spawn_egw_world_system(
             }
             TileMaterial::Splat(mat) => {
                 splat_tiles += 1;
-                let patch_mesh = unit_patch_mesh
-                    .get_or_insert_with(|| {
-                        meshes.add(terrain_quadtree::build_cdlod_unit_patch_mesh(
-                            terrain_quadtree::PATCH_GRID_QUADS,
-                        ))
-                    })
-                    .clone();
-                let qt = terrain_quadtree::TerrainTileQuadtree::build(
-                    idx,
-                    tile,
-                    data,
-                    terrain_quadtree::QUADTREE_MAX_DEPTH,
-                );
-                for node in &qt.nodes {
+                if let Some(cutout) = tile_cutout {
+                    let mesh = build_styled_terrain_tile_mesh(
+                        tile,
+                        data,
+                        initial_lod,
+                        style,
+                        &egw.tiles,
+                        Some(cutout),
+                    );
                     commands.spawn((
-                        Mesh3d(patch_mesh.clone()),
-                        MeshMaterial3d(mat.clone()),
-                        node.patch_transform(),
-                        node.local_aabb(),
-                        bevy::camera::visibility::NoAutoAabb,
-                        if node.node_index == 0 {
-                            Visibility::Inherited
-                        } else {
-                            Visibility::Hidden
-                        },
-                        terrain_quadtree::EgwTerrainPatchEntity {
+                        Mesh3d(meshes.add(mesh)),
+                        MeshMaterial3d(mat),
+                        Transform::IDENTITY,
+                        Visibility::Inherited,
+                        EgwTerrainTileEntity {
                             tile_index: idx,
-                            node_index: node.node_index,
+                            current_lod: initial_lod,
                         },
                         MapEntity,
                         EgwWorldEntity,
+                        Name::new(format!("egw_terrain_{idx}")),
                     ));
+                } else {
+                    let patch_mesh = unit_patch_mesh
+                        .get_or_insert_with(|| {
+                            meshes.add(terrain_quadtree::build_cdlod_unit_patch_mesh(
+                                terrain_quadtree::PATCH_GRID_QUADS,
+                            ))
+                        })
+                        .clone();
+                    let qt = terrain_quadtree::TerrainTileQuadtree::build(
+                        idx,
+                        tile,
+                        data,
+                        terrain_quadtree::QUADTREE_MAX_DEPTH,
+                    );
+                    for node in &qt.nodes {
+                        commands.spawn((
+                            Mesh3d(patch_mesh.clone()),
+                            MeshMaterial3d(mat.clone()),
+                            node.patch_transform(),
+                            node.local_aabb(),
+                            bevy::camera::visibility::NoAutoAabb,
+                            if node.node_index == 0 {
+                                Visibility::Inherited
+                            } else {
+                                Visibility::Hidden
+                            },
+                            terrain_quadtree::EgwTerrainPatchEntity {
+                                tile_index: idx,
+                                node_index: node.node_index,
+                            },
+                            MapEntity,
+                            EgwWorldEntity,
+                        ));
+                    }
+                    state.terrain_quadtrees.insert(idx, qt);
                 }
-                state.terrain_quadtrees.insert(idx, qt);
             }
+        }
+    }
+
+    // #152: extract water volumes (both turnkey `[[world.water]]` planes and TrenchBroom
+    // `CONTENTS_WATER` brushes) into `EgwWaterState` and spawn translucent `EgwWaterSurface`
+    // meshes for every water volume not already spawned by `egw_world::stock`.
+    let surface_table = vfs_res
+        .as_deref()
+        .and_then(|vfs| EgwSurfaceTable::load_from_vfs(&vfs.vfs, map_name))
+        .and_then(Result::ok);
+    let mut egwsurf_water_shaders: HashMap<usize, String> = HashMap::new();
+    if let Some(table) = surface_table.as_ref() {
+        let default_shaders = etgold_shader::ShaderLibrary::default();
+        let shader_lib = vfs_res
+            .as_deref()
+            .map_or(&default_shaders, |v| v.shaders.as_ref());
+        let (_opaque_faces, water_faces) =
+            water::partition_egw_brush_faces(&table.faces, shader_lib);
+        for face in water_faces {
+            egwsurf_water_shaders
+                .entry(face.brush as usize)
+                .or_insert_with(|| face.shader.clone());
+        }
+    }
+    let water_volumes = water::collect_egw_water_volumes(&egw.manifest, surface_table.as_ref());
+    if let Some(ws) = companion.water_state.as_deref_mut() {
+        ws.volumes.clone_from(&water_volumes);
+        ws.last_sample = None;
+    }
+    if !water_volumes.is_empty()
+        && let Some(fog) = companion.fog_state.as_deref_mut()
+    {
+        fog.has_liquid = true;
+    }
+    let mut water_surfaces = 0usize;
+    if let Some(q3_mats) = q3_materials.as_deref_mut() {
+        let default_settings = RenderSettings::default();
+        let active_settings = render_settings.as_deref().unwrap_or(&default_settings);
+        let mut vol_iter = water_volumes.iter();
+        for (brush_index, brush) in egw.manifest.collision_brushes.iter().enumerate() {
+            if water::EgwWaterVolume::from_collision_brush(
+                brush,
+                water::DEFAULT_EGW_WATER_SHADER,
+                water::DEFAULT_EGW_WATER_FOG_COLOR,
+                water::DEFAULT_EGW_WATER_FOG_DENSITY,
+            )
+            .is_none()
+            {
+                continue;
+            }
+            let Some(vol) = vol_iter.next() else {
+                break;
+            };
+            if stock_assets
+                .as_deref()
+                .is_some_and(|s| s.is_textured_brush(brush_index))
+            {
+                // `egw_world::stock` already built the `.egwsurf` face geometry; its material
+                // is upgraded to `EgwWaterSurface` by `upgrade_egw_water_brush_entities_system`.
+                continue;
+            }
+            let shader_name = egwsurf_water_shaders
+                .get(&brush_index)
+                .map_or(vol.shader.as_str(), String::as_str);
+            let shader_def = vfs_res
+                .as_deref()
+                .and_then(|v| v.shaders.get(shader_name));
+            let (diffuse_tex, normal_tex) = resolve_water_textures(
+                vfs_res.as_deref(),
+                shader_name,
+                vol.fog_color,
+                &mut images,
+            );
+            let water_mat = water::build_egw_water_material(
+                shader_name,
+                shader_def,
+                diffuse_tex,
+                normal_tex,
+                active_settings,
+                Some(vol.fog_color),
+            );
+            let water_mesh = water::build_egw_water_mesh(
+                [vol.mins.x, vol.mins.y],
+                [vol.maxs.x, vol.maxs.y],
+                vol.water_z,
+                512.0,
+                1.0,
+            );
+            let _ = water::spawn_egw_water_surface(
+                &mut commands,
+                meshes.add(water_mesh),
+                q3_mats.add(water_mat),
+                format!("egw_water_{brush_index}"),
+            );
+            water_surfaces += 1;
         }
     }
 
@@ -2529,6 +3098,12 @@ pub fn spawn_egw_world_system(
         });
 
         props += 1;
+        let probe_lit = loaded_probe_grid.as_ref().is_some_and(|grid| {
+            probes::is_position_sheltered_or_lit(
+                grid,
+                Vec3::from_array(inst.origin) + Vec3::new(0.0, 0.0, 32.0),
+            )
+        });
         let mut lod_levels: Vec<Entity> = Vec::with_capacity(1 + inst.lod_models.len());
         let mut impostor_entity = None;
         let root_entity = commands
@@ -2546,6 +3121,7 @@ pub fn spawn_egw_world_system(
                     Visibility::Inherited,
                     primary_casts_shadows,
                     lod0_range.as_ref(),
+                    probe_lit,
                 );
                 lod_levels.push(primary_root);
                 let mut spawned: Vec<(&str, Entity)> =
@@ -2568,6 +3144,7 @@ pub fn spawn_egw_world_system(
                             vis,
                             lod_casts_shadows,
                             lod1_range.as_ref(),
+                            probe_lit,
                         );
                         spawned.push((path, e));
                         e
@@ -2595,7 +3172,11 @@ pub fn spawn_egw_world_system(
         let mut ent = EgwInstanceEntity::new(idx, lod_levels, impostor_entity);
         ent.dithered_lods = dithered_lods;
         ent.chunked_impostor = chunked_impostor;
-        commands.entity(root_entity).insert(ent);
+        let mut root_cmd = commands.entity(root_entity);
+        root_cmd.insert(ent);
+        if probe_lit {
+            root_cmd.insert(probes::EgwProbeLit);
+        }
     }
 
     let mut impostor_chunk_entities = 0usize;
@@ -2676,7 +3257,12 @@ pub fn spawn_egw_world_system(
     tracing::info!(
         tiles = egw.tiles.len(),
         splat_tiles,
+        cutout_tiles = state.tile_cutouts.len(),
         brushes,
+        water_volumes = water_volumes.len(),
+        water_surfaces,
+        vista_parts = vista_parts_spawned,
+        has_probes = loaded_probe_grid.is_some(),
         hlod_clusters,
         impostor_chunks = impostor_chunk_entities,
         props,
@@ -2688,13 +3274,15 @@ pub fn spawn_egw_world_system(
 /// Resolve server-enforced [`ServerViewLimits`] (`sv_minViewDist`, `sv_fogDist`).
 ///
 /// [`GlobalFogState`] mirrors the live `CS_SYSTEMINFO` every frame (`sync_global_fog_system`, which
-/// runs earlier in `PostUpdate`), so it is preferred over re-parsing the gamestate's info string
-/// each frame; without it the primed gamestate is parsed directly.
+/// runs earlier in `PostUpdate`), so it is preferred over parsing the gamestate's info string.
+/// When `GlobalFogState` is absent, `cache` gates `InfoString::parse` on raw `CS_SYSTEMINFO`
+/// changes so streaming never allocates every frame (#104).
 ///
 /// [`GlobalFogState`]: crate::render::fog::GlobalFogState
 fn resolve_server_view_limits(
     fog_state: Option<&crate::render::fog::GlobalFogState>,
     session: Option<&crate::bridge::ClientGameSession>,
+    cache: &mut EgwServerViewLimitsCache,
     fallback: ServerViewLimits,
 ) -> ServerViewLimits {
     if let Some(fog) = fog_state {
@@ -2705,8 +3293,13 @@ fn resolve_server_view_limits(
         .filter(|n| n.state() >= ConnectionState::Primed)
         .and_then(|n| n.gamestate())
     {
-        return parse_systeminfo_view_limits(&gs.system_info());
+        let raw = gs
+            .configstrings
+            .get(&etgold_net::CS_SYSTEMINFO)
+            .map_or("", String::as_str);
+        return cache.resolve(raw);
     }
+    let _ = cache.clear();
     fallback
 }
 
@@ -2828,6 +3421,7 @@ pub fn update_egw_world_streaming_system(
     let limits = resolve_server_view_limits(
         fog_state.as_deref(),
         session.as_deref(),
+        &mut state.systeminfo_limits_cache,
         state.server_view_limits,
     );
     state.sync_budget_for_settings_tier_and_limits(render_settings.as_deref(), tier, limits);
@@ -2895,8 +3489,15 @@ pub fn update_egw_world_streaming_system(
                     .get(&tile_ent.tile_index)
                     .copied()
                     .unwrap_or_else(|| TerrainTileStyle::procedural(tile));
-                let new_mesh =
-                    build_styled_terrain_tile_mesh(tile, data, target_lod, style, &egw.tiles);
+                let cutout_mask = state.tile_cutouts.get(&tile_ent.tile_index);
+                let new_mesh = build_styled_terrain_tile_mesh(
+                    tile,
+                    data,
+                    target_lod,
+                    style,
+                    &egw.tiles,
+                    cutout_mask,
+                );
                 let old_handle = std::mem::replace(&mut mesh_3d.0, meshes.add(new_mesh));
                 if old_handle != evicted_placeholder {
                     let _ = meshes.remove(old_handle.id());
@@ -3180,7 +3781,9 @@ fn spawn_lod_group(
     visibility: Visibility,
     cast_shadows: bool,
     visibility_range: Option<&bevy::camera::visibility::VisibilityRange>,
+    probe_lit: bool,
 ) -> Entity {
+    use crate::render::lighting::LightgridTemplate;
     use crate::render::visual_lab::VisualLabFoliageSway;
 
     if let [(mesh, mat)] = parts {
@@ -3206,6 +3809,9 @@ fn spawn_lod_group(
         if let Some(range) = visibility_range {
             ec.insert(range.clone());
         }
+        if probe_lit {
+            ec.insert(LightgridTemplate(mat.clone()));
+        }
         if let Some(sway) = meshes.get(mesh).and_then(VisualLabFoliageSway::from_mesh) {
             ec.insert((
                 sway.padded_aabb(),
@@ -3220,14 +3826,39 @@ fn spawn_lod_group(
         .with_children(|group| {
             for (mesh, mat) in parts {
                 let sway = meshes.get(mesh).and_then(VisualLabFoliageSway::from_mesh);
-                stock::spawn_part_with_options(
-                    group,
-                    mesh,
-                    mat,
-                    cast_shadows,
-                    visibility_range,
-                    sway,
-                );
+                if probe_lit {
+                    let mut ec = match mat {
+                        crate::render::models::ModelMaterial::Standard(h) => {
+                            group.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(h.clone())))
+                        }
+                        crate::render::models::ModelMaterial::Enhanced(h) => {
+                            group.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(h.clone())))
+                        }
+                    };
+                    ec.insert(LightgridTemplate(mat.clone()));
+                    if !cast_shadows {
+                        ec.insert(bevy::light::NotShadowCaster);
+                    }
+                    if let Some(range) = visibility_range {
+                        ec.insert(range.clone());
+                    }
+                    if let Some(sway) = sway {
+                        ec.insert((
+                            sway.padded_aabb(),
+                            bevy::camera::visibility::NoAutoAabb,
+                            sway,
+                        ));
+                    }
+                } else {
+                    stock::spawn_part_with_options(
+                        group,
+                        mesh,
+                        mat,
+                        cast_shadows,
+                        visibility_range,
+                        sway,
+                    );
+                }
             }
         })
         .id()
@@ -4604,6 +5235,299 @@ mod tests {
         let low_mat = spawn_for_tier(HardwareTier::Low);
         assert!(low_mat.base.normal_map_texture.is_none());
         assert_eq!(low_mat.extension.params.info.w, 0.0);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn egw_systeminfo_view_limits_cache_reuses_parsed_limits_until_changed() {
+        let mut cache = EgwServerViewLimitsCache::default();
+        let sys_a = r"\sv_pure\1\sv_minViewDist\6000\sv_fogDist\10000";
+        let sys_b = r"\sv_pure\1\sv_minViewDist\6000\sv_fogDist\14000";
+
+        let first = cache.resolve(sys_a);
+        assert_eq!(first.min_view_dist, Some(6_000.0));
+        assert_eq!(first.fog_dist, Some(10_000.0));
+        assert_eq!(cache.parse_count, 1);
+
+        // Unchanged raw CS_SYSTEMINFO hits cache without invoking InfoString::parse.
+        assert_eq!(cache.resolve(sys_a), first);
+        assert_eq!(cache.parse_count, 1);
+
+        // Updated CS_SYSTEMINFO invalidates cache and parses once.
+        let second = cache.resolve(sys_b);
+        assert_eq!(second.fog_dist, Some(14_000.0));
+        assert_eq!(cache.parse_count, 2);
+
+        // Disconnect clears cached limits; reconnect parses cleanly.
+        assert!(cache.clear());
+        assert!(!cache.clear());
+        assert_eq!(cache.resolve(sys_b), second);
+        assert_eq!(cache.parse_count, 3);
+    }
+
+    #[test]
+    fn egw_world_loads_ecm1_cutout_for_collision_and_omits_cutout_mesh_triangles() {
+        use etgold_physics::{CollisionWorld, MASK_SOLID};
+
+        let root = temp_vfs_dir("ecm1_cutout");
+        let etmain = root.join("etmain");
+        std::fs::create_dir_all(etmain.join("maps/bunker_map")).expect("create map dir");
+
+        let tile = EgwHeightfieldTile {
+            origin_xy: [0.0, 0.0],
+            tile_size: 1024.0,
+            resolution: 9,
+            min_z: 0.0,
+            max_z: 128.0,
+            height_path: "maps/bunker_map/tile_0.ehf".to_owned(),
+            splat_path: None,
+            surface_flags: 0,
+            material_layers: Vec::new(),
+            layer_surface_flags: Vec::new(),
+        };
+        let data = EgwHeightfieldTileData {
+            width: 9,
+            height: 9,
+            min_z: 0.0,
+            max_z: 128.0,
+            samples: vec![u16::MAX / 2; 81],
+        };
+        std::fs::write(etmain.join(&tile.height_path), data.encode_ehf()).expect("write ehf");
+
+        // Punch a 2x2 bunker entrance at cells (3..=4, 3..=4) -> XY in [384..640, 384..640].
+        let mut mask = EgwHeightfieldCutoutMask::new(8, 8).expect("8x8 cutout");
+        for cy in 3..=4 {
+            for cx in 3..=4 {
+                mask.set_cell_cutout(cx, cy, true);
+            }
+        }
+        let cutout_path = EgwHeightfieldCutoutMask::vfs_path_for_tile(&tile.height_path);
+        std::fs::write(etmain.join(&cutout_path), mask.encode_ecm1()).expect("write ecm1");
+
+        let manifest = test_manifest(vec![tile.clone()], Vec::new());
+        std::fs::write(
+            etmain.join("maps/bunker_map.egw"),
+            manifest.to_manifest_string().expect("serialize egw"),
+        )
+        .expect("write egw");
+        let vfs = std::sync::Arc::new(
+            etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, &root, "etmain"))
+                .expect("mount vfs"),
+        );
+
+        // 1. Client `load_egw_world` attaches ECM1 cutout so collision passes through the hole.
+        let (egw_assets, world) = load_egw_world(&vfs, "bunker_map").expect("load_egw_world");
+        let hole_trace = world.box_trace(
+            Vec3::new(512.0, 512.0, 128.0),
+            Vec3::new(512.0, 512.0, -64.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0,
+            MASK_SOLID,
+        );
+        assert!(
+            (hole_trace.fraction - 1.0).abs() < 1e-5,
+            "trace through ECM1 cutout hole must not hit terrain: fraction={}",
+            hole_trace.fraction
+        );
+        let solid_trace = world.box_trace(
+            Vec3::new(128.0, 128.0, 128.0),
+            Vec3::new(128.0, 128.0, -64.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0,
+            MASK_SOLID,
+        );
+        assert!(solid_trace.fraction < 1.0, "solid cell must hit terrain");
+
+        // 2. Terrain meshing omits the 4 punched cells (64 -> 60 quads = 120 triangles).
+        let mesh = build_terrain_tile_mesh_with_cutout(&tile, &data, 0, 0.0, &[], Some(&mask));
+        let tris = triangles(&mesh);
+        assert_eq!(tris.len(), (8 * 8 - 4) * 2);
+        for [a, b, c] in tris {
+            let centroid = bevy_to_et_pos((a + b + c) / 3.0);
+            let in_hole = centroid.x > 384.5
+                && centroid.x < 639.5
+                && centroid.y > 384.5
+                && centroid.y < 639.5;
+            assert!(!in_hole, "triangle centroid leaked into cutout: {centroid}");
+        }
+
+        // 3. `spawn_egw_world_system` caches cutout masks on `EgwWorldRenderState`.
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<impostor::EgwImpostorMaterial>>()
+            .init_resource::<EgwWorldRenderState>()
+            .init_resource::<ClearColor>()
+            .insert_resource(crate::render::MapVfsResource {
+                vfs,
+                shaders: std::sync::Arc::new(etgold_shader::ShaderLibrary::default()),
+            })
+            .insert_resource(crate::render::LoadedMapAssets {
+                egw: Some(std::sync::Arc::new(egw_assets)),
+                map_name: Some("bunker_map".to_owned()),
+                ..Default::default()
+            })
+            .add_systems(Update, spawn_egw_world_system);
+        app.update();
+        assert!(
+            app.world()
+                .resource::<EgwWorldRenderState>()
+                .tile_cutouts
+                .contains_key(&0)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn spawn_egw_world_wires_skybox_3d_water_and_epv1_probes_with_unload_cleanup() {
+        let root = temp_vfs_dir("companions");
+        let etmain = root.join("etmain");
+        std::fs::create_dir_all(etmain.join("maps/fjord")).expect("create map dir");
+
+        // Write `.egwsky` companion (brush/camera-only vista with parallax & fog).
+        let skybox = EgwSkybox3d {
+            version: etgold_bsp::EGW_SKYBOX_3D_FORMAT_VERSION,
+            model: String::new(),
+            scale: 0.0625,
+            world_origin: [0.0, 0.0, 0.0],
+            portal_origin: [32.0, -16.0, 8.0],
+            rotation_deg: [0.0, 15.0, 0.0],
+            clip_near: Some(0.5),
+            clip_far: Some(8_192.0),
+            fog: Some(etgold_bsp::EgwSkybox3dFog {
+                color: [0.5, 0.6, 0.72],
+                near: 64.0,
+                far: 2_048.0,
+            }),
+        };
+        std::fs::write(
+            etmain.join(EgwSkybox3d::vfs_path("fjord")),
+            skybox.to_toml_string().expect("serialize egwsky"),
+        )
+        .expect("write egwsky");
+
+        // Write `EPV1` probe grid.
+        let probe_grid = etgold_bsp::EgwProbeGrid {
+            mins: [-128.0, -128.0, 0.0],
+            maxs: [128.0, 128.0, 128.0],
+            cell_size: [128.0, 128.0, 128.0],
+            dims: [2, 2, 1],
+            cells: vec![
+                etgold_bsp::EgwProbeCell {
+                    sky_visibility: 0.1,
+                    irradiance: [0.4, 0.25, 0.1],
+                };
+                4
+            ],
+        };
+        let probe_path = etgold_bsp::EgwProbeGrid::vfs_path("fjord");
+        std::fs::write(
+            etmain.join(&probe_path),
+            probe_grid.encode_epv1().expect("encode epv1"),
+        )
+        .expect("write epv1");
+
+        // Build manifest with one CONTENTS_WATER volume and probe_volume reference.
+        let mut manifest = test_manifest(Vec::new(), Vec::new());
+        manifest.name = "fjord".to_owned();
+        manifest.probe_volume = Some(etgold_bsp::EgwProbeVolume {
+            mins: probe_grid.mins,
+            maxs: probe_grid.maxs,
+            cell_size: probe_grid.cell_size,
+            probe_data_path: Some(probe_path),
+        });
+        manifest.collision_brushes.push(etgold_bsp::EgwCollisionBrush {
+            mins: [-512.0, -512.0, -128.0],
+            maxs: [512.0, 512.0, 48.0],
+            contents: etgold_physics::CONTENTS_WATER,
+            planes: Vec::new(),
+        });
+
+        let vfs = std::sync::Arc::new(
+            etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, &root, "etmain"))
+                .expect("mount vfs"),
+        );
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<impostor::EgwImpostorMaterial>>()
+            .init_resource::<Assets<crate::render::material::Q3EnhancedMaterial>>()
+            .init_resource::<EgwWorldRenderState>()
+            .init_resource::<crate::render::sky::Skybox3dVistaState>()
+            .init_resource::<crate::render::sky::SkyPortalState>()
+            .init_resource::<EgwWaterState>()
+            .init_resource::<crate::render::fog::GlobalFogState>()
+            .init_resource::<EgwProbeGridState>()
+            .init_resource::<ClearColor>()
+            .insert_resource(crate::render::MapVfsResource {
+                vfs,
+                shaders: std::sync::Arc::new(etgold_shader::ShaderLibrary::default()),
+            })
+            .insert_resource(crate::render::LoadedMapAssets {
+                egw: Some(std::sync::Arc::new(EgwWorldAssets {
+                    manifest,
+                    tiles: Vec::new(),
+                })),
+                map_name: Some("fjord".to_owned()),
+                ..Default::default()
+            })
+            .add_systems(Update, spawn_egw_world_system);
+
+        app.update();
+
+        // 1. `.egwsky` populated `Skybox3dVistaState`, `SkyPortalState::map`, and portal sun.
+        let vista = app
+            .world()
+            .resource::<crate::render::sky::Skybox3dVistaState>()
+            .active
+            .as_ref()
+            .expect("3D skybox vista loaded");
+        assert_eq!(vista.scale, 0.0625);
+        assert_eq!(vista.portal_origin, Vec3::new(32.0, -16.0, 8.0));
+        assert!(
+            app.world()
+                .resource::<crate::render::sky::SkyPortalState>()
+                .map
+                .is_some()
+        );
+        let mut portal_sun_q = app
+            .world_mut()
+            .query_filtered::<Entity, With<crate::render::sky::SkyPortalSunLight>>();
+        assert_eq!(portal_sun_q.iter(app.world()).count(), 1);
+
+        // 2. Water volume populated `EgwWaterState` and spawned an `EgwWaterSurface`.
+        assert_eq!(app.world().resource::<EgwWaterState>().volumes.len(), 1);
+        assert!(app.world().resource::<crate::render::fog::GlobalFogState>().has_liquid);
+        let mut water_q = app
+            .world_mut()
+            .query_filtered::<Entity, With<EgwWaterSurface>>();
+        assert_eq!(water_q.iter(app.world()).count(), 1);
+
+        // 3. `EPV1` probe grid loaded into `EgwProbeGridState`.
+        let probes = app.world().resource::<EgwProbeGridState>();
+        let sample = probes
+            .sample_et(Vec3::new(0.0, 0.0, 64.0))
+            .expect("loaded probe grid");
+        assert!((sample.sky_visibility - 0.1).abs() < 1e-4);
+
+        // 4. Unloading the `.egw` map clears all three companion states cleanly.
+        app.world_mut().resource_mut::<crate::render::LoadedMapAssets>().egw = None;
+        app.update();
+        assert!(
+            app.world()
+                .resource::<crate::render::sky::Skybox3dVistaState>()
+                .active
+                .is_none()
+        );
+        assert!(app.world().resource::<EgwWaterState>().volumes.is_empty());
+        assert!(app.world().resource::<EgwProbeGridState>().grid.is_none());
 
         let _ = std::fs::remove_dir_all(&root);
     }
