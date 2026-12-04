@@ -29,6 +29,7 @@ use crate::territory::TerritoryClientSync;
 use crate::vehicles::VehicleSoundEvent;
 use crate::vote::CallVoteManager;
 use crate::world::tokenize_entity_string;
+use crate::world_bounds::BoundsVehicleObservation;
 
 /// Server entity visibility flag: never send entity to clients (`SVF_NOCLIENT`).
 pub const SVF_NOCLIENT: i32 = 0x0000_0001;
@@ -1096,6 +1097,32 @@ pub trait GameHost {
     /// [`crate::DedicatedServer`] can feed [`crate::SuspicionTracker`] (#81).
     fn drain_combat_events(&mut self) -> Vec<HostCombatEvent> {
         Vec::new()
+    }
+    /// Export active drivable vehicle positions and seated client slots for server-side
+    /// [`crate::world_bounds::WorldBoundsTracker`] enforcement (#150).
+    fn bounds_vehicle_observations(&self) -> Vec<BoundsVehicleObservation> {
+        Vec::new()
+    }
+    /// Enforce an out-of-bounds lethal kill on `client_num` (#150).
+    ///
+    /// Returns `true` when the host handled the kill directly; `false` instructs
+    /// [`crate::DedicatedServer`] to issue a `kill` client command (for C `qagame`).
+    fn enforce_out_of_bounds_kill(
+        &mut self,
+        _client_num: i32,
+        _level_time: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        false
+    }
+    /// Eject occupants and destroy/respawn an out-of-bounds drivable vehicle (#150).
+    fn enforce_out_of_bounds_vehicle(
+        &mut self,
+        _vehicle_id: i32,
+        _level_time: i32,
+        _engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        false
     }
 }
 
@@ -4772,6 +4799,35 @@ impl GameHost for BuiltinClassicGameHost {
             .collect();
         out.sort_by_key(|t| t.state.number);
         out
+    }
+
+    fn enforce_out_of_bounds_kill(
+        &mut self,
+        client_num: i32,
+        _level_time: i32,
+        engine: &mut dyn GameEngineBridge,
+    ) -> bool {
+        let Some((spawn_origin, yaw_deg)) = self
+            .players
+            .get(&client_num)
+            .map(|p| self.pick_spawn_for(client_num, p.team))
+        else {
+            return false;
+        };
+        if let Some(p) = self.players.get_mut(&client_num) {
+            p.pm_ps.origin = spawn_origin;
+            p.pm_ps.velocity = Vec3::ZERO;
+            p.wire_ps.origin = spawn_origin;
+            p.wire_ps.velocity = Vec3::ZERO;
+            p.wire_ps.stats[STAT_HEALTH] = 100;
+            p.wire_ps.viewangles = Vec3::new(0.0, yaw_deg, 0.0);
+        }
+        engine.link_entity(build_classic_player_linked_entity(
+            client_num,
+            spawn_origin,
+            STAND_VIEWHEIGHT,
+        ));
+        true
     }
 }
 

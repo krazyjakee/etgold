@@ -29,6 +29,10 @@ pub const DEFAULT_CLIENT_RATE_BPS: u32 = 25_000;
 pub const MAX_UNBOUNDED_CLIENT_RATE_BPS: u32 = 90_000;
 /// Minimum interval between retransmitting full `svc_gamestate` payloads to the same client (#66).
 pub const GAMESTATE_RESEND_MIN_INTERVAL: Duration = Duration::from_secs(2);
+/// Per-slot initial stagger step for periodic fingerprint evaluations (`slot % 120 * 250ms` spans
+/// the 30 s evaluation window cleanly to prevent synchronized map-change spikes, #133).
+pub const FINGERPRINT_EVAL_STAGGER_STEP: Duration = Duration::from_millis(250);
+const FINGERPRINT_EVAL_STAGGER_BUCKETS: u32 = 120;
 
 /// Lifecycle state of a server client slot (`clientState_t`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +164,8 @@ impl ServerClient {
         let etgold_info = parse_userinfo_etgold(&userinfo);
         let profile = detect_client_profile(&userinfo);
         let rate_bps = parse_client_rate(&userinfo, 0);
+        let fp_stagger = FINGERPRINT_EVAL_STAGGER_STEP
+            .saturating_mul((client_num as u32) % FINGERPRINT_EVAL_STAGGER_BUCKETS);
         Self {
             client_num,
             state: ClientSlotState::Connected,
@@ -201,7 +207,7 @@ impl ServerClient {
             input_signature: InputSignatureEstimator::default(),
             fingerprint_id: None,
             handshake_signal: None,
-            last_fingerprint_eval_at: now,
+            last_fingerprint_eval_at: now + fp_stagger,
             last_report_at: None,
             score: 0,
             ping_ms: 0,
