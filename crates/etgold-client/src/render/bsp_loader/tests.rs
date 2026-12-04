@@ -3065,3 +3065,83 @@ fn static_bsp_and_inline_meshes_use_render_world_while_deforming_retain_main_wor
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD
     );
 }
+
+#[test]
+fn shader_library_cache_reuses_arc_across_rescoped_vfs_and_misses_on_shader_pak_change() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let pid = std::process::id();
+    let root = std::env::temp_dir().join(format!("etgold-shader-cache-{pid}"));
+    let _ = std::fs::remove_dir_all(&root);
+    let etmain = root.join("etmain");
+    std::fs::create_dir_all(&etmain).unwrap();
+
+    let write_pk3 = |name: &str, entries: &[(&str, &[u8])]| {
+        let file = std::fs::File::create(etmain.join(name)).unwrap();
+        let mut writer = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for &(entry, bytes) in entries {
+            writer.start_file(entry, opts).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    };
+
+    write_pk3(
+        "pak0.pk3",
+        &[
+            ("maps/oasis.bsp", b"oasis"),
+            ("maps/goldrush.bsp", b"goldrush"),
+            (
+                "scripts/base.shader",
+                b"textures/base/wall { { map textures/base/wall.tga } }\n",
+            ),
+        ],
+    );
+    write_pk3(
+        "map_no_shaders.pk3",
+        &[("maps/no_shaders.bsp", b"no_shaders")],
+    );
+    write_pk3(
+        "map_with_shaders.pk3",
+        &[
+            ("maps/with_shaders.bsp", b"with_shaders"),
+            (
+                "scripts/custom.shader",
+                b"textures/custom/trim { { map textures/custom/trim.tga } }\n",
+            ),
+        ],
+    );
+
+    let base_vfs = Vfs::mount(VfsConfig::new(&root, "", "etmain")).unwrap();
+
+    let mut oasis = base_vfs.rescoped();
+    oasis.set_local_map_scope(Some("oasis"));
+    let res_oasis = MapVfsResource::new(oasis);
+
+    let mut goldrush = base_vfs.rescoped();
+    goldrush.set_local_map_scope(Some("goldrush"));
+    let res_goldrush = MapVfsResource::new(goldrush);
+
+    // Same shader-pak set across rescoped stock maps hits the cached Arc<ShaderLibrary>.
+    assert!(Arc::ptr_eq(&res_oasis.shaders, &res_goldrush.shaders));
+    assert!(res_oasis.shaders.get("textures/base/wall").is_some());
+    assert!(res_oasis.shaders.get("textures/custom/trim").is_none());
+
+    // Activating a custom map pak with NO scripts/*.shader still hits the ShaderLibrary cache.
+    let mut no_shaders = base_vfs.rescoped();
+    no_shaders.set_local_map_scope(Some("no_shaders"));
+    let res_no_shaders = MapVfsResource::new(no_shaders);
+    assert!(Arc::ptr_eq(&res_oasis.shaders, &res_no_shaders.shaders));
+
+    // Activating a custom map pak WITH scripts/custom.shader misses and parses the new shader.
+    let mut with_shaders = base_vfs.rescoped();
+    with_shaders.set_local_map_scope(Some("with_shaders"));
+    let res_with_shaders = MapVfsResource::new(with_shaders);
+    assert!(!Arc::ptr_eq(&res_oasis.shaders, &res_with_shaders.shaders));
+    assert!(res_with_shaders.shaders.get("textures/custom/trim").is_some());
+
+    let _ = std::fs::remove_dir_all(&root);
+}

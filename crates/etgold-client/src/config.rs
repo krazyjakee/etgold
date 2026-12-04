@@ -27,7 +27,6 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use etgold_cvar::{CvarFlags, CvarRegistry};
-use etgold_shader::ShaderLibrary;
 use etgold_vfs::{Vfs, VfsConfig, VfsError};
 
 use crate::audio::AudioVfs;
@@ -125,6 +124,11 @@ pub fn mark_crash_unsafe_cvars(cvars: &mut CvarRegistry) {
 /// Frames to wait for a data mount before loading configs without one (wizard skipped).
 const NO_DATA_GRACE_FRAMES: u32 = 3;
 
+/// Returns the currently enabled client-managed texture-pack `.pk3` paths for `home_path`.
+pub(crate) fn enabled_managed_paks(home_path: &Path) -> Vec<PathBuf> {
+    crate::ui::hd_textures::enabled_paks(home_path).unwrap_or_default()
+}
+
 /// Builds a client VFS with any enabled managed texture pack.
 pub(crate) fn build_vfs(config: VfsConfig) -> Result<Vfs, VfsError> {
     match crate::ui::hd_textures::enabled_paks(&config.home_path) {
@@ -157,13 +161,10 @@ pub fn mount_vfs(
                 ?hd_textures,
                 "Mounted VFS"
             );
-            let shaders = Arc::new(ShaderLibrary::load_from_vfs(&vfs));
-            let shared = Arc::new(vfs);
+            let resource = MapVfsResource::new(vfs);
+            let shared = Arc::clone(&resource.vfs);
             session.vfs = Some(Arc::clone(&shared));
-            commands.insert_resource(MapVfsResource {
-                vfs: Arc::clone(&shared),
-                shaders,
-            });
+            commands.insert_resource(resource);
             commands.insert_resource(AudioVfs(shared));
             true
         }

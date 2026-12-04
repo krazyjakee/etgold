@@ -312,6 +312,8 @@ impl<'a> LiveVisualRef<'a> {
 #[derive(Default)]
 pub(super) struct LiveAssets {
     vfs_id: usize,
+    /// Active-layer content signature of the synced [`Vfs`] (`0` until first sync, #108).
+    vfs_sig: u64,
     /// Address of the loaded map's `BspMap` (0 = none); a change drops map-scoped models (#204).
     pub(super) map_id: usize,
     /// Last observed [`TextureCache::epoch`] (`vid_restart` GPU handle invalidation, #372).
@@ -365,8 +367,11 @@ pub(super) struct LiveModelParts {
 impl LiveAssets {
     pub(super) fn sync_vfs(&mut self, vfs: &Arc<etgold_vfs::Vfs>) {
         let id = Arc::as_ptr(vfs) as usize;
-        if id != self.vfs_id {
-            self.vfs_id = id;
+        if id == self.vfs_id {
+            return;
+        }
+        let sig = vfs.active_layer_signature();
+        if self.vfs_sig != 0 && self.vfs_sig != sig {
             self.mds_models.clear();
             self.tag_models.clear();
             self.glb_tag_scenes.clear();
@@ -381,6 +386,8 @@ impl LiveAssets {
             self.spotlight_materials.clear();
             self.tank_bits_tags = [None, None];
         }
+        self.vfs_id = id;
+        self.vfs_sig = sig;
     }
 
     /// Drops cached map-scoped models and effect materials when the map changes or unloads, so
@@ -779,6 +786,71 @@ mod glb_availability_tests {
             "models/props/crate.md3",
         );
         assert!(!disabled_avail);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn live_assets_retains_caches_across_rescoped_vfs_and_clears_on_layer_change() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let pid = std::process::id();
+        let root = std::env::temp_dir().join(format!("etgold-live-assets-rescope-{pid}"));
+        let _ = std::fs::remove_dir_all(&root);
+        let etmain = root.join("etmain");
+        std::fs::create_dir_all(&etmain).unwrap();
+
+        let write_pk3 = |name: &str, entries: &[(&str, &[u8])]| {
+            let file = std::fs::File::create(etmain.join(name)).unwrap();
+            let mut writer = ZipWriter::new(file);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            for &(entry, bytes) in entries {
+                writer.start_file(entry, opts).unwrap();
+                writer.write_all(bytes).unwrap();
+            }
+            writer.finish().unwrap();
+        };
+        write_pk3(
+            "pak0.pk3",
+            &[
+                ("maps/oasis.bsp", b"oasis"),
+                ("maps/goldrush.bsp", b"goldrush"),
+            ],
+        );
+        write_pk3("custom_map.pk3", &[("maps/custom.bsp", b"custom")]);
+
+        let base =
+            etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, "", "etmain")).unwrap();
+        let mut oasis = base.rescoped();
+        oasis.set_local_map_scope(Some("oasis"));
+        let vfs_oasis = Arc::new(oasis);
+
+        let mut goldrush = base.rescoped();
+        goldrush.set_local_map_scope(Some("goldrush"));
+        let vfs_goldrush = Arc::new(goldrush);
+
+        let mut custom = base.rescoped();
+        custom.set_local_map_scope(Some("custom"));
+        let vfs_custom = Arc::new(custom);
+
+        let mut assets = LiveAssets::default();
+        assets.sync_vfs(&vfs_oasis);
+        assets
+            .model_available
+            .insert("models/props/crate.md3".to_owned(), true);
+        assets.tag_files.insert("models/tank.tag".to_owned(), None);
+
+        // Rescoped VFS with identical active layers keeps LiveAssets warm.
+        assets.sync_vfs(&vfs_goldrush);
+        assert_eq!(assets.model_available.len(), 1);
+        assert_eq!(assets.tag_files.len(), 1);
+
+        // Changing active layers (custom_map.pk3 activated) clears LiveAssets.
+        assets.sync_vfs(&vfs_custom);
+        assert!(assets.model_available.is_empty());
+        assert!(assets.tag_files.is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
     }

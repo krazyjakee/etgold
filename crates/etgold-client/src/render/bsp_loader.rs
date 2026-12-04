@@ -21,7 +21,7 @@ mod tests;
 mod world_parity_tests;
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::RenderLayers;
@@ -67,6 +67,42 @@ use super::image_quality::RenderCvarState;
 use super::lighting::{MapLightmaps, SUN_SHADOW_CASTER_LAYER};
 use super::material::Q3EnhancedMaterial;
 
+/// Maximum number of parsed [`ShaderLibrary`] instances cached across VFS rescopes and mod
+/// switches so map changes sharing the same ordered shader-bearing paks skip re-parsing all
+/// `scripts/*.shader` files (#108).
+const SHADER_LIBRARY_CACHE_CAPACITY: usize = 8;
+
+static SHADER_LIBRARY_CACHE: LazyLock<Mutex<Vec<(u64, Arc<ShaderLibrary>)>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// Returns a cached [`ShaderLibrary`] for `vfs` keyed on [`Vfs::shader_pak_signature`], parsing
+/// `scripts/*.shader` only on a cache miss (#108).
+#[must_use]
+pub fn load_or_cached_shader_library(vfs: &Vfs) -> Arc<ShaderLibrary> {
+    let sig = vfs.shader_pak_signature();
+    if let Ok(mut cache) = SHADER_LIBRARY_CACHE.lock()
+        && let Some(pos) = cache.iter().position(|&(k, _)| k == sig)
+    {
+        let entry = cache.remove(pos);
+        let shaders = Arc::clone(&entry.1);
+        cache.insert(0, entry);
+        return shaders;
+    }
+
+    let built = Arc::new(ShaderLibrary::load_from_vfs(vfs));
+    if let Ok(mut cache) = SHADER_LIBRARY_CACHE.lock() {
+        if let Some(pos) = cache.iter().position(|&(k, _)| k == sig) {
+            let entry = cache.remove(pos);
+            let shaders = Arc::clone(&entry.1);
+            cache.insert(0, entry);
+            return shaders;
+        }
+        cache.insert(0, (sig, Arc::clone(&built)));
+        cache.truncate(SHADER_LIBRARY_CACHE_CAPACITY);
+    }
+    built
+}
+
 /// Resource holding the mounted [`Vfs`] and parsed [`ShaderLibrary`] used for loading BSP maps
 /// and textures on demand.
 #[derive(Resource, Clone)]
@@ -76,13 +112,14 @@ pub struct MapVfsResource {
 }
 
 impl MapVfsResource {
-    /// Wrap an already-mounted [`Vfs`] and load all `scripts/*.shader` scripts from it.
+    /// Wrap an already-mounted [`Vfs`], reusing a cached [`ShaderLibrary`] whenever the ordered
+    /// active shader-pak signature matches (#108).
     #[must_use]
     pub fn new(vfs: Vfs) -> Self {
-        let shaders = ShaderLibrary::load_from_vfs(&vfs);
+        let shaders = load_or_cached_shader_library(&vfs);
         Self {
             vfs: Arc::new(vfs),
-            shaders: Arc::new(shaders),
+            shaders,
         }
     }
 }

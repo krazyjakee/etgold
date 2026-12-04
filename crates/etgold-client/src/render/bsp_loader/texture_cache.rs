@@ -36,28 +36,16 @@ mod pbr;
 /// the despawned map's materials to be dropped and release their image handles.
 pub(super) const TEXTURE_EVICTION_DELAY_FRAMES: u8 = 3;
 
-/// Stable content signature for a mounted [`Vfs`] based on its paths, `fs_game`, `sv_pure` mode,
-/// and active `.pk3` list `(path, checksum)`.
+/// Stable content signature for a mounted [`Vfs`] based on its paths, `fs_game`, `fs_basegame`,
+/// `sv_pure` mode, and ordered active layers ([`Vfs::active_layer_signature`], #108).
 ///
 /// Using this alongside the `Arc::as_ptr` fast path lets [`TextureCache`], [`CharacterCache`], and
-/// [`WeaponAssetCache`] survive VFS rebuilds whose active pak set is unchanged (e.g. reconnects,
-/// server map changes with identical paks, or returning to stock maps), while still invalidating
-/// immediately whenever a mod, `sv_pure` manifest, or custom map `.pk3` changes.
+/// [`WeaponAssetCache`] survive [`Vfs::rescoped`] map changes whose active layer stack is
+/// unchanged, while still invalidating immediately whenever a mod, `sv_pure` manifest, or custom
+/// map `.pk3` changes.
 #[must_use]
 pub(crate) fn vfs_content_signature(vfs: &Vfs) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let cfg = vfs.config();
-    cfg.base_path.hash(&mut hasher);
-    cfg.home_path.hash(&mut hasher);
-    cfg.fs_game.hash(&mut hasher);
-    vfs.is_pure().hash(&mut hasher);
-    for (pak, active) in vfs.pak_statuses() {
-        if active {
-            pak.path.hash(&mut hasher);
-            pak.checksum.hash(&mut hasher);
-        }
-    }
-    hasher.finish() | 1
+    vfs.active_layer_signature()
 }
 
 /// Estimates GPU VRAM bytes occupied by a finalized [`Image`] (`#120`).
@@ -1802,6 +1790,81 @@ mod tests {
             TextureFormat::Bc7RgbaUnormSrgb
         );
         assert_eq!(cache.vfs_texture_reads, 4);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn texture_cache_retains_entries_across_rescoped_vfs_and_clears_on_layer_change() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let dir = temp_dir("rescope_retain");
+        let etmain = dir.join("etmain");
+        std::fs::create_dir_all(&etmain).unwrap();
+        let png = {
+            let img = RgbaImage::from_pixel(8, 8, Rgba([180, 120, 60, 255]));
+            let mut cursor = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut cursor, image::ImageFormat::Png).unwrap();
+            cursor.into_inner()
+        };
+        let write_pk3 = |name: &str, entries: &[(&str, &[u8])]| {
+            let file = std::fs::File::create(etmain.join(name)).unwrap();
+            let mut writer = ZipWriter::new(file);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            for &(entry, bytes) in entries {
+                writer.start_file(entry, opts).unwrap();
+                writer.write_all(bytes).unwrap();
+            }
+            writer.finish().unwrap();
+        };
+        write_pk3(
+            "pak0.pk3",
+            &[
+                ("maps/oasis.bsp", b"oasis"),
+                ("maps/goldrush.bsp", b"goldrush"),
+                ("textures/test/brick.png", &png),
+            ],
+        );
+        write_pk3(
+            "custom_map.pk3",
+            &[
+                ("maps/custom.bsp", b"custom"),
+                ("textures/test/custom.png", &png),
+            ],
+        );
+
+        let base = Vfs::mount(VfsConfig::new(&dir, "", "etmain")).unwrap();
+        let mut oasis = base.rescoped();
+        oasis.set_local_map_scope(Some("oasis"));
+        let vfs_oasis = Arc::new(oasis);
+
+        let mut goldrush = base.rescoped();
+        goldrush.set_local_map_scope(Some("goldrush"));
+        let vfs_goldrush = Arc::new(goldrush);
+
+        let mut custom = base.rescoped();
+        custom.set_local_map_scope(Some("custom"));
+        let vfs_custom = Arc::new(custom);
+
+        let mut cache = TextureCache::default();
+        cache.set_disk_cache_dir(None);
+        let mut images = Assets::<Image>::default();
+        cache.sync_vfs(&vfs_oasis);
+        let (h1, _) = cache.load_diffuse(&vfs_oasis, &mut images, "textures/test/brick", false);
+        assert_eq!(cache.vfs_texture_reads, 1);
+
+        // Rescoped VFS with identical active layers retains cached diffuse handle.
+        cache.sync_vfs(&vfs_goldrush);
+        assert!(!cache.is_empty());
+        let (h2, _) = cache.load_diffuse(&vfs_goldrush, &mut images, "textures/test/brick", false);
+        assert_eq!(h1, h2);
+        assert_eq!(cache.vfs_texture_reads, 1);
+
+        // Changing active layers (custom_map.pk3 activated) clears cache cleanly.
+        cache.sync_vfs(&vfs_custom);
+        assert!(cache.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
