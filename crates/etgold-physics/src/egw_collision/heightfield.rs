@@ -522,10 +522,8 @@ impl EgwHeightfieldCollider {
                 if tri_max_z < mins.z || tri_min_z > maxs.z {
                     continue;
                 }
-                let flags = self.surface_flags_at_xy(
-                    v00.x + 0.5 * self.cell_dx,
-                    v00.y + 0.5 * self.cell_dy,
-                );
+                let flags = self
+                    .surface_flags_at_xy(v00.x + 0.5 * self.cell_dx, v00.y + 0.5 * self.cell_dy);
                 // Matches `triangle_height_at` and terrain quadtree `v00 -> v11` split.
                 visit([v00, v10, v11], flags);
                 visit([v00, v11, v01], flags);
