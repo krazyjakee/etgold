@@ -595,24 +595,12 @@ mod tests {
         let rule = base_rule(1337);
         let excl = ScatterExclusions::default();
 
-        let first = scatter_rule_instances(
-            &rule,
-            std::slice::from_ref(&tile),
-            &[],
-            &masks,
-            &excl,
-            4096,
-        )
-        .expect("first scatter");
-        let second = scatter_rule_instances(
-            &rule,
-            std::slice::from_ref(&tile),
-            &[],
-            &masks,
-            &excl,
-            4096,
-        )
-        .expect("second scatter");
+        let first =
+            scatter_rule_instances(&rule, std::slice::from_ref(&tile), &[], &masks, &excl, 4096)
+                .expect("first scatter");
+        let second =
+            scatter_rule_instances(&rule, std::slice::from_ref(&tile), &[], &masks, &excl, 4096)
+                .expect("second scatter");
         assert_eq!(first, second, "same seed must yield identical instances");
         assert!(!first.is_empty());
 

@@ -149,9 +149,7 @@ pub(crate) struct MapInspection {
 
 fn is_scatter_exclusion_entity(classname: &str) -> bool {
     let lower = classname.to_ascii_lowercase();
-    lower.starts_with("info_player_")
-        || lower.starts_with("team_ctf_")
-        || lower == "vehicle_spawn"
+    lower.starts_with("info_player_") || lower.starts_with("team_ctf_") || lower == "vehicle_spawn"
 }
 
 fn is_non_solid_brush_entity(classname: &str) -> bool {
@@ -176,10 +174,10 @@ pub(crate) fn inspect_trenchbroom_map(map_text: &str) -> Result<MapInspection, S
             inspection.meta = parse_worldspawn_metadata(ent)?;
             for brush in &ent.brushes {
                 if brush.mins.is_finite() && brush.maxs.is_finite() {
-                    inspection.exclusions.brush_aabbs.push((
-                        [brush.mins.x, brush.mins.y],
-                        [brush.maxs.x, brush.maxs.y],
-                    ));
+                    inspection
+                        .exclusions
+                        .brush_aabbs
+                        .push(([brush.mins.x, brush.mins.y], [brush.maxs.x, brush.maxs.y]));
                 }
             }
         } else if classname.eq_ignore_ascii_case("misc_gltf_prop") {
@@ -198,10 +196,10 @@ pub(crate) fn inspect_trenchbroom_map(map_text: &str) -> Result<MapInspection, S
             if !ent.brushes.is_empty() && !is_non_solid_brush_entity(classname) {
                 for brush in &ent.brushes {
                     if brush.mins.is_finite() && brush.maxs.is_finite() {
-                        inspection.exclusions.brush_aabbs.push((
-                            [brush.mins.x, brush.mins.y],
-                            [brush.maxs.x, brush.maxs.y],
-                        ));
+                        inspection
+                            .exclusions
+                            .brush_aabbs
+                            .push(([brush.mins.x, brush.mins.y], [brush.maxs.x, brush.maxs.y]));
                     }
                 }
             }
@@ -702,7 +700,7 @@ pub fn build_builtin_world(
     }
     let compiled = match name {
         "tank_arena" => compile_tank_arena(),
-        "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_dir)),
+        "iron_valley" => crate::showcase::compile_iron_valley(),
         _ => return None,
     };
     Some(

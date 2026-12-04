@@ -30,8 +30,13 @@ to stdout. See mods/README.md for the pack.toml reference.";
 /// Parsed CLI command.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
-    Build { packs: Vec<PathBuf>, out: PathBuf },
-    Validate { packs: Vec<PathBuf> },
+    Build {
+        packs: Vec<PathBuf>,
+        out: PathBuf,
+    },
+    Validate {
+        packs: Vec<PathBuf>,
+    },
     TerrainPreview {
         pack: PathBuf,
         out: PathBuf,

@@ -111,9 +111,7 @@ pub fn decode_heightmap_r16(bytes: &[u8]) -> Result<DecodedHeightmap, String> {
         ));
     }
     if side < 2 {
-        return Err(format!(
-            "raw .r16 heightmap side {side} must be at least 2"
-        ));
+        return Err(format!("raw .r16 heightmap side {side} must be at least 2"));
     }
     if side > MAX_HEIGHTMAP_IMAGE_DIM as usize {
         return Err(format!(
@@ -226,13 +224,7 @@ pub fn resample_u16_grid(
     Ok(out)
 }
 
-fn sample_u16_bilinear(
-    src: &DecodedHeightmap,
-    gx: u32,
-    gy: u32,
-    grid_w: u32,
-    grid_h: u32,
-) -> u16 {
+fn sample_u16_bilinear(src: &DecodedHeightmap, gx: u32, gy: u32, grid_w: u32, grid_h: u32) -> u16 {
     let sw = src.width as usize;
     let sh = src.height as usize;
     let u = f64::from(gx) / f64::from(grid_w - 1);
@@ -439,10 +431,10 @@ pub fn slice_splat_image(src: &RgbaImage, tiles_per_side: u32) -> Result<Vec<Rgb
                 RgbaImage::from_fn(tw, th, |px, py| {
                     let u = (tx as f32 + (px as f32 + 0.5) / tw as f32) / n as f32;
                     let v = (ty as f32 + (py as f32 + 0.5) / th as f32) / n as f32;
-                    let sx = ((u.clamp(0.0, 1.0) * (src_w - 1) as f32).round() as u32)
-                        .min(src_w - 1);
-                    let sy = ((v.clamp(0.0, 1.0) * (src_h - 1) as f32).round() as u32)
-                        .min(src_h - 1);
+                    let sx =
+                        ((u.clamp(0.0, 1.0) * (src_w - 1) as f32).round() as u32).min(src_w - 1);
+                    let sy =
+                        ((v.clamp(0.0, 1.0) * (src_h - 1) as f32).round() as u32).min(src_h - 1);
                     *src.get_pixel(sx, sy)
                 })
             };
