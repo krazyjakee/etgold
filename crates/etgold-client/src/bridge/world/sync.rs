@@ -828,12 +828,13 @@ pub fn sync_live_entities_system(
                     .flatten()
                     .map(|(o, _)| o)
                     .or_else(|| {
-                        scratch.syncs.get(parent).and_then(|idx| {
-                            match &frame.output.render[idx] {
+                        scratch
+                            .syncs
+                            .get(parent)
+                            .and_then(|idx| match &frame.output.render[idx] {
                                 CGameRenderEvent::EntitySync { origin, .. } => Some(*origin),
                                 _ => None,
-                            }
-                        })
+                            })
                     })?;
                 let p_bounds = scratch
                     .interpolated

@@ -437,7 +437,10 @@ mod checked_feeds_tests {
         app.update();
         assert_eq!(app.world().resource::<HudChangedCount>().0, baseline + 1);
         assert_eq!(
-            app.world().resource::<HudViewModel>().center_print.as_deref(),
+            app.world()
+                .resource::<HudViewModel>()
+                .center_print
+                .as_deref(),
             Some("You are near the Old City Wall")
         );
 
