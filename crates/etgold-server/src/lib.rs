@@ -24,6 +24,7 @@ pub mod error;
 pub mod fingerprint;
 pub mod game_abi;
 pub mod interest;
+pub mod map_load_cache;
 pub mod master;
 pub mod pure;
 mod quicdl;
@@ -97,6 +98,10 @@ pub use interest::{
     evaluate_observer_interest, is_enemy_visible, measure_delta_entity_bits,
     quantize_out_of_sight_sound_origin, remaining_mtu_budget, route_sound_origin_for_observer,
     select_entities_for_observer, select_entities_with_dynamic_mtu,
+};
+pub use map_load_cache::{
+    DiscoverableMapsCache, InfoBroadcastCoalescer, PreloadedMapPayload, format_discoverable_maps,
+    load_map_payload_once,
 };
 pub use master::{
     MASTER_DNS_REFRESH_INTERVAL, MASTER_DNS_RETRY_INTERVAL, MASTER_HEARTBEAT_INTERVAL,
