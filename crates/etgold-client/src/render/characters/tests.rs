@@ -801,13 +801,15 @@ fn body_template_cache_reuses_skinned_meshes_and_clears_on_reset() {
         .expect("case-insensitive cache hit");
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(first.surfaces.len(), 1);
-    // Template mesh already has tangents computed once (MikkTSpace skipped on clone).
-    assert!(
-        first.surfaces[0]
-            .1
-            .attribute(Mesh::ATTRIBUTE_TANGENT)
-            .is_some()
-    );
+    // Compact CPU-skinned fallback template uses Indices::U16 and drops constant-white
+    // ATTRIBUTE_COLOR + stale frame-0 ATTRIBUTE_TANGENT (#91, #121).
+    let cpu_mesh = &first.surfaces[0].1;
+    assert!(matches!(
+        cpu_mesh.indices(),
+        Some(bevy::mesh::Indices::U16(_))
+    ));
+    assert!(cpu_mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
+    assert!(cpu_mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_none());
 
     // Undressed corpse body is cached under a distinct key.
     let undressed = cache
@@ -962,4 +964,279 @@ fn static_md3_mesh_cache_deduplicates_by_normalized_vfs_path() {
     assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
     assert!(matches!(mesh.indices(), Some(Indices::U16(_))));
     assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_none());
+}
+
+#[test]
+fn gpu_skinning_bevy_matrix_conversion_matches_cpu_skinning_exactly() {
+    use super::gpu_skin::skin_gpu_vertex_bevy_cpu_ref;
+    use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
+    use etgold_models::mdm::pack_vertex_gpu_skin;
+
+    let m0 = glam::Mat4::from_rotation_translation(
+        glam::Quat::from_rotation_z(0.9),
+        glam::Vec3::new(12.0, -7.0, 18.0),
+    );
+    let m1 = glam::Mat4::from_rotation_translation(
+        glam::Quat::from_rotation_x(-0.55),
+        glam::Vec3::new(-5.0, 9.0, 4.0),
+    );
+    let pose = etgold_models::SkeletonPose {
+        bone_matrices: vec![m0, m1],
+    };
+    let bones_bevy = [et_bone_mat4_to_bevy_3x4(m0), et_bone_mat4_to_bevy_3x4(m1)];
+
+    let surface = etgold_models::MdmSurface {
+        name: "body".to_owned(),
+        shader: String::new(),
+        shader_index: 0,
+        min_lod: 1,
+        vertices: vec![etgold_models::MdmVertex {
+            normal: glam::Vec3::new(0.0, 1.0, 0.0),
+            uv: [0.5, 0.5],
+            first_weight: 0,
+            num_weights: 2,
+        }],
+        weights: vec![
+            etgold_models::MdmWeight {
+                bone_index: 0,
+                weight: 0.35,
+                offset: glam::Vec3::new(3.0, -2.0, 6.0),
+            },
+            etgold_models::MdmWeight {
+                bone_index: 1,
+                weight: 0.65,
+                offset: glam::Vec3::new(-4.0, 5.0, 2.0),
+            },
+        ],
+        triangles: Vec::new(),
+        collapse_map: vec![0],
+        bone_references: vec![0, 1],
+        max_bone_index: Some(1),
+    };
+
+    let mut cpu_pos = Vec::new();
+    let mut cpu_nrm = Vec::new();
+    etgold_models::skin_surface_into(&surface, &pose, None, &mut cpu_pos, &mut cpu_nrm)
+        .expect("cpu skin");
+    let expected_pos = et_to_bevy_pos(cpu_pos[0]);
+    let expected_nrm = et_to_bevy_normal(cpu_nrm[0]);
+
+    let skin = pack_vertex_gpu_skin(surface.vertex_weights(&surface.vertices[0]));
+    // Tangent orthogonal to bone-0 local normal `(0, 1, 0)_et -> (0, 0, -1)_bevy`.
+    let local_tangent = Vec4::new(1.0, 0.0, 0.0, 1.0);
+    let (gpu_pos, gpu_nrm, gpu_tan) = skin_gpu_vertex_bevy_cpu_ref(
+        &skin,
+        surface.vertices[0].normal,
+        Some(local_tangent),
+        &bones_bevy,
+    );
+    assert!(
+        (gpu_pos - expected_pos).length() < 1e-4,
+        "{gpu_pos:?} vs {expected_pos:?}"
+    );
+    assert!(
+        (gpu_nrm - expected_nrm).length() < 1e-4,
+        "{gpu_nrm:?} vs {expected_nrm:?}"
+    );
+    let tan = gpu_tan.expect("rotated tangent");
+    assert!((tan.truncate().length() - 1.0).abs() < 1e-4);
+    assert!(tan.truncate().dot(gpu_nrm).abs() < 1e-4);
+    assert_eq!(tan.w, 1.0);
+    assert_eq!(pack_mdm_bone_indices([0, 1, 127, 42]), 0x2A7F_0100);
+}
+
+#[test]
+fn gpu_body_mesh_shares_render_world_lods_u16_indices_and_drops_color_attribute() {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::Indices;
+
+    let skeleton = Arc::new(synthetic_one_bone_mdx());
+    let character = LoadedCharacter {
+        char_path: "characters/temperate/axis/soldier.char".to_owned(),
+        def: etgold_models::CharacterDef::default(),
+        mesh: synthetic_skinned_mdm("body.mdm"),
+        skin: None,
+        accessories: Vec::new(),
+        head: None,
+        undressed_corpse: None,
+        animations: etgold_models::CharacterAnimations::default(),
+        skeletons: vec![Some(skeleton)],
+        script: None,
+        gib_models: Vec::new(),
+        warnings: Vec::new(),
+    };
+
+    let mut cache = CharacterCache::default();
+    cache.set_gpu_skinning_enabled(true);
+    let mut meshes = Assets::<Mesh>::default();
+    let path = "characters/temperate/axis/soldier.char";
+
+    let plain_a = cache
+        .get_or_build_gpu_body_surfaces(path, &character, false, false, &mut meshes)
+        .expect("gpu body set");
+    let plain_b = cache
+        .get_or_build_gpu_body_surfaces(
+            "CHARACTERS/TEMPERATE/AXIS/SOLDIER.CHAR",
+            &character,
+            false,
+            false,
+            &mut meshes,
+        )
+        .expect("cached gpu body set");
+    assert!(Arc::ptr_eq(&plain_a, &plain_b));
+    assert_eq!(plain_a.surfaces.len(), 1);
+    let surf = &plain_a.surfaces[0];
+    assert!(!surf.lod_meshes.is_empty());
+    let gpu_mesh = meshes.get(&surf.lod_meshes[0]).expect("gpu mesh asset");
+    assert_eq!(gpu_mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
+    assert!(matches!(gpu_mesh.indices(), Some(Indices::U16(_))));
+    assert!(gpu_mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
+    assert!(gpu_mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_none());
+    assert!(gpu_mesh.attribute(ATTRIBUTE_MDM_BONE_INDICES).is_some());
+    assert!(gpu_mesh.attribute(ATTRIBUTE_MDM_BONE_WEIGHTS).is_some());
+    assert!(gpu_mesh.attribute(ATTRIBUTE_MDM_OFFSET_0).is_some());
+    assert!(gpu_mesh.attribute(ATTRIBUTE_MDM_OFFSET_3).is_some());
+
+    // Normal-mapped body meshes carry bone-local tangents for live GPU rotation.
+    let norm_set = cache
+        .get_or_build_gpu_body_surfaces(path, &character, false, true, &mut meshes)
+        .expect("normal-mapped gpu body set");
+    let norm_mesh = meshes
+        .get(&norm_set.surfaces[0].lod_meshes[0])
+        .expect("normal-mapped gpu mesh");
+    assert!(norm_mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
+    assert!(norm_mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
+
+    cache.clear();
+    assert!(cache.gpu_skinning_enabled());
+    assert!(cache.gpu_body_surfaces.is_empty());
+}
+
+#[test]
+fn bone_palette_atlas_allocates_writes_flushes_and_reclaims_slots() {
+    use super::gpu_skin::{MDM_LIGHT_TEXEL_BASE, MDM_PALETTE_TEX_HEIGHT, MDM_PALETTE_TEX_WIDTH};
+
+    let mut world = World::new();
+    let e1 = world.spawn_empty().id();
+    let e2 = world.spawn_empty().id();
+    let e3 = world.spawn_empty().id();
+
+    let mut atlas = MdmBonePaletteAtlas::default();
+    let s1 = atlas.alloc_slot(e1).expect("slot 1");
+    let s2 = atlas.alloc_slot(e2).expect("slot 2");
+    assert_eq!(s1, 1);
+    assert_eq!(s2, 2);
+    assert_eq!(atlas.alloc_slot(e1), Some(s1));
+
+    let bone_m = glam::Mat4::from_translation(glam::Vec3::new(10.0, 20.0, 30.0));
+    atlas.write_rig_pose(s1, &[bone_m]);
+    let expected = et_bone_mat4_to_bevy_3x4(bone_m);
+    assert_eq!(atlas.read_texel(s1 as usize, 0), expected[0]);
+    assert_eq!(atlas.read_texel(s1 as usize, 1), expected[1]);
+    assert_eq!(atlas.read_texel(s1 as usize, 2), expected[2]);
+    // Row 0 stays identity fallback.
+    assert_eq!(atlas.read_texel(0, 0), Vec4::new(1.0, 0.0, 0.0, 0.0));
+
+    let dir_key = LightgridVariantKey::directional(
+        Vec3::new(0.2, 0.25, 0.3),
+        Vec3::new(0.6, 0.5, 0.4),
+        Vec3::Y,
+    );
+    atlas.write_rig_lightgrid(s1, Some((dir_key, dir_key)), 1.1, false);
+    let lg0 = atlas.read_texel(s1 as usize, MDM_LIGHT_TEXEL_BASE);
+    let lg1 = atlas.read_texel(s1 as usize, MDM_LIGHT_TEXEL_BASE + 1);
+    assert_eq!(lg0.w, 1.0);
+    assert!((lg1.w - 1.1).abs() < 1e-5);
+
+    let mut images = Assets::<Image>::default();
+    atlas.flush_to_image(&mut images);
+    let img = images
+        .get(&MDM_BONE_PALETTE_TEXTURE_HANDLE)
+        .expect("flushed bone palette texture");
+    assert_eq!(img.texture_descriptor.size.width, MDM_PALETTE_TEX_WIDTH);
+    assert_eq!(img.texture_descriptor.size.height, MDM_PALETTE_TEX_HEIGHT);
+
+    // Dead rig slot reclamation recycles slot 1 for e3.
+    atlas.reclaim_dead_slots(|e| e != e1);
+    assert_eq!(atlas.slot_for(e1), None);
+    assert_eq!(atlas.alloc_slot(e3), Some(s1));
+
+    // Shared MdmSkinnedMaterial deduplicates by shader+textures and invalidates on epoch change.
+    let mut mdm_mats = Assets::<MdmSkinnedMaterial>::default();
+    let base = StandardMaterial::default();
+    let h1 = atlas.get_or_insert_material("models/players/body", &base, false, 1, &mut mdm_mats);
+    let h2 = atlas.get_or_insert_material("MODELS/PLAYERS/BODY", &base, false, 1, &mut mdm_mats);
+    assert_eq!(h1, h2);
+    let h3 = atlas.get_or_insert_material("models/players/body", &base, false, 2, &mut mdm_mats);
+    assert_ne!(h1, h3);
+
+    assert!(mdm_gpu_skinning_enabled(None));
+    assert!(!mdm_gpu_skinning_enabled(Some("0")));
+    assert!(!mdm_gpu_skinning_enabled(Some("off")));
+}
+
+#[test]
+fn parallel_pose_eval_matches_serial_pose_eval() {
+    use super::animate::{PoseEvalJob, evaluate_pose_jobs};
+    use crate::render::ragdoll::RagdollQuality;
+
+    let skeleton = Arc::new(synthetic_one_bone_mdx());
+    let character = Arc::new(LoadedCharacter {
+        char_path: "characters/temperate/axis/soldier.char".to_owned(),
+        def: etgold_models::CharacterDef::default(),
+        mesh: synthetic_skinned_mdm("body.mdm"),
+        skin: None,
+        accessories: Vec::new(),
+        head: None,
+        undressed_corpse: None,
+        animations: etgold_models::CharacterAnimations::default(),
+        skeletons: vec![Some(skeleton)],
+        script: None,
+        gib_models: Vec::new(),
+        warnings: Vec::new(),
+    });
+
+    let mut world = World::new();
+    let frame = LerpFrame::default();
+    let pose_key = character_pose_key_for_tier(
+        &frame,
+        &frame,
+        glam::Vec3::ZERO,
+        RigView::FULL,
+        SkinCadenceTier::Full,
+    );
+    let mut jobs: Vec<PoseEvalJob> = (0..6)
+        .map(|i| PoseEvalJob {
+            entity: world.spawn_empty().id(),
+            character: Arc::clone(&character),
+            undressed: false,
+            legs: frame.clone(),
+            torso: frame.clone(),
+            torso_offset: glam::Vec3::new(0.0, (i as f32) * 5.0, 0.0),
+            lod_fraction: 1.0,
+            pose_key,
+            cadence_tier: SkinCadenceTier::Full,
+            stagger_slot: i,
+            dead: false,
+            ragdoll_owns: false,
+            ragdoll_quality: RagdollQuality::Full,
+            body_origin: None,
+            head_angles: glam::Vec3::ZERO,
+            torso_angles: glam::Vec3::ZERO,
+            cpu_surface_indices: vec![0],
+            bone_matrices: Vec::new(),
+            cpu_surfaces: Vec::new(),
+            ok: false,
+        })
+        .collect();
+
+    evaluate_pose_jobs(&mut jobs);
+    let mut expected = Vec::new();
+    for job in &jobs {
+        assert!(job.ok);
+        character
+            .evaluate_pose_into(&job.legs, &job.torso, job.torso_offset, &mut expected)
+            .expect("serial eval");
+        assert_eq!(job.bone_matrices, expected);
+    }
 }

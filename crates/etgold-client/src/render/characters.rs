@@ -23,15 +23,28 @@ use etgold_physics::EntityFlags;
 use etgold_vfs::Vfs;
 use tracing::{debug, warn};
 
-use super::models::{evaluated_mesh_to_bevy_mesh, evaluated_static_mesh_to_bevy_mesh};
+use super::material::LightgridVariantKey;
+use super::models::{
+    evaluated_cpu_skinned_mesh_to_bevy_mesh, evaluated_static_mesh_to_bevy_mesh,
+};
 use super::ragdoll::RagdollSlot;
 
 mod animate;
 mod budget;
+mod gpu_skin;
 mod spawn;
 
 pub use animate::animate_characters_system;
 use budget::{CharacterPoseKey, SkinCadenceRecord};
+pub use gpu_skin::{
+    ATTRIBUTE_MDM_BONE_INDICES, ATTRIBUTE_MDM_BONE_WEIGHTS, ATTRIBUTE_MDM_OFFSET_0,
+    ATTRIBUTE_MDM_OFFSET_1, ATTRIBUTE_MDM_OFFSET_2, ATTRIBUTE_MDM_OFFSET_3,
+    MDM_BONE_PALETTE_TEXTURE_HANDLE, MDM_GPU_SKIN_ENV, MDM_SKINNED_SHADER_HANDLE,
+    MDM_SKINNED_SHADER_SOURCE, MdmBonePaletteAtlas, MdmGpuSkinningPlugin, MdmSkinnedMaterial,
+    MdmSkinningExtension, et_bone_mat4_to_bevy_3x4, mdm_gpu_skinning_enabled,
+    pack_mdm_bone_indices, sync_mdm_skinned_lightgrid_system,
+};
+use gpu_skin::{GpuBodySurfaceSet, PendingGpuSurfaceMaterial, build_gpu_body_surface_set};
 pub use spawn::{
     PREVIEW_CLIENT_NUM, player_capsule_material, rank_badge_shader, spawn_character_preview,
     spawn_player_character,
@@ -118,15 +131,19 @@ pub(super) struct BodyMeshTemplate {
 }
 
 /// Loaded characters keyed by lower-cased `.char` path (`None` = failed, don't retry), the
-/// `.mdx`/`.mdm`/`.md3`/`.anim`/`.script` assets they share, pre-built frame-0 body template
-/// meshes per `(char path, undressed)` (#93), plus shared GPU-only frame-0 mesh handles for
-/// static MD3 heads/helmets/backpacks/rank badges keyed by normalized VFS path (#122).
+/// `.mdx`/`.mdm`/`.md3`/`.anim`/`.script` assets they share, shared immutable `RENDER_WORLD`
+/// GPU-skinned discrete-LOD body meshes (#91, #121), compact CPU-skinned fallback templates
+/// (#93), plus shared GPU-only frame-0 mesh handles for static MD3 heads/helmets/backpacks/rank
+/// badges keyed by normalized VFS path (#122).
 #[derive(Resource, Default)]
 pub struct CharacterCache {
     characters: HashMap<String, Option<Arc<LoadedCharacter>>>,
     skeletons: SkeletonCache,
     static_md3_meshes: HashMap<(String, bool), Vec<(usize, Handle<Mesh>)>>,
     body_templates: HashMap<(String, bool), Arc<BodyMeshTemplate>>,
+    gpu_body_surfaces: HashMap<(String, bool, bool), Arc<GpuBodySurfaceSet>>,
+    /// Enabled by [`MdmGpuSkinningPlugin`] when GPU `.mdm` skinning is active (#91, #121).
+    gpu_skinning_enabled: bool,
     /// Address of the VFS the cached characters were loaded from (`0` = none yet).
     vfs_id: usize,
     /// Active-pak content signature of the synced VFS (`0` = none yet).
@@ -150,6 +167,17 @@ impl CharacterCache {
         self.vfs_sig = sig;
     }
 
+    /// Enables or disables the GPU `.mdm` skinning path for newly spawned character rigs (#91).
+    pub fn set_gpu_skinning_enabled(&mut self, enabled: bool) {
+        self.gpu_skinning_enabled = enabled;
+    }
+
+    /// Whether newly spawned character rigs use shared GPU-skinned `RENDER_WORLD` meshes.
+    #[must_use]
+    pub const fn gpu_skinning_enabled(&self) -> bool {
+        self.gpu_skinning_enabled
+    }
+
     /// CPU-only copy (characters + skeletons, no GPU meshes) for a background map load.
     #[must_use]
     pub fn staging_copy(&self) -> Self {
@@ -158,6 +186,8 @@ impl CharacterCache {
             skeletons: self.skeletons.clone(),
             static_md3_meshes: HashMap::new(),
             body_templates: HashMap::new(),
+            gpu_body_surfaces: HashMap::new(),
+            gpu_skinning_enabled: self.gpu_skinning_enabled,
             vfs_id: self.vfs_id,
             vfs_sig: self.vfs_sig,
         }
@@ -275,8 +305,34 @@ impl CharacterCache {
         })
     }
 
-    /// Returns (building once) pre-skinned frame-0 body template meshes (with MikkTSpace tangents
-    /// already computed) and tag poses for `(char_path, undressed)` (#93).
+    /// Returns (building once) shared immutable `RENDER_WORLD` GPU-skinned discrete-LOD body
+    /// meshes and frame-0 tag poses for `(char_path, undressed, needs_tangents)` (#91, #121).
+    pub(super) fn get_or_build_gpu_body_surfaces(
+        &mut self,
+        char_path: &str,
+        character: &LoadedCharacter,
+        undressed: bool,
+        needs_tangents: bool,
+        meshes: &mut Assets<Mesh>,
+    ) -> Option<Arc<GpuBodySurfaceSet>> {
+        let undressed = undressed && character.undressed_corpse.is_some();
+        let key = (char_path.to_ascii_lowercase(), undressed, needs_tangents);
+        if let Some(cached) = self.gpu_body_surfaces.get(&key) {
+            return Some(Arc::clone(cached));
+        }
+        let built = Arc::new(build_gpu_body_surface_set(
+            character,
+            undressed,
+            needs_tangents,
+            meshes,
+        )?);
+        self.gpu_body_surfaces.insert(key, Arc::clone(&built));
+        Some(built)
+    }
+
+    /// Returns (building once) compact CPU-skinned fallback frame-0 body template meshes
+    /// (`Indices::U16`, no constant `ATTRIBUTE_COLOR` or stale `ATTRIBUTE_TANGENT`) and tag poses
+    /// for `(char_path, undressed)` (#91, #93, #121).
     pub(super) fn get_or_build_body_template(
         &mut self,
         char_path: &str,
@@ -296,7 +352,7 @@ impl CharacterCache {
         let mut surfaces = Vec::with_capacity(body_mesh.surfaces.len());
         for (idx, surface) in body_mesh.surfaces.iter().enumerate() {
             if let Ok(eval) = etgold_models::skin_surface(surface, &pose) {
-                surfaces.push((idx, evaluated_mesh_to_bevy_mesh(&eval)));
+                surfaces.push((idx, evaluated_cpu_skinned_mesh_to_bevy_mesh(&eval)));
             }
         }
         let head_tag_idx = body_mesh.find_tag_index("tag_head");
@@ -320,13 +376,14 @@ impl CharacterCache {
         Some(template)
     }
 
-    /// Forget every cached character, body mesh template, and static accessory mesh (e.g. after a
-    /// VFS / mod change).
+    /// Forget every cached character, body mesh template, GPU body mesh, and static accessory mesh
+    /// (e.g. after a VFS / mod change).
     pub fn clear(&mut self) {
         self.characters.clear();
         self.skeletons.clear();
         self.static_md3_meshes.clear();
         self.body_templates.clear();
+        self.gpu_body_surfaces.clear();
     }
 }
 
@@ -599,17 +656,34 @@ struct RigAttachment {
     headshot_hides: bool,
 }
 
-/// One CPU-skinned `.mdm` surface of a rig.
+/// Skinning backend of one `.mdm` surface on a [`CharacterRig`] (#91, #121).
 #[derive(Debug, Clone)]
-struct RigSurface {
+pub(super) enum RigSurfaceMode {
+    /// GPU vertex-shader skinning: shares immutable `RENDER_WORLD` discrete-LOD meshes and reads
+    /// live bone matrices from [`MdmBonePaletteAtlas`] via `MeshTag`.
+    Gpu {
+        lod_vert_counts: Vec<usize>,
+        lod_meshes: Vec<Handle<Mesh>>,
+        lod_tier: usize,
+        pending_material: Option<PendingGpuSurfaceMaterial>,
+    },
+    /// Compact CPU fallback (`Indices::U16`, no `ATTRIBUTE_COLOR` or stale `ATTRIBUTE_TANGENT`)
+    /// used when GPU skinning is disabled or a model exceeds `MDM_MAX_GPU_BONES`.
+    Cpu {
+        mesh: Handle<Mesh>,
+        lod_verts: usize,
+    },
+}
+
+/// One `.mdm` body surface of a rig.
+#[derive(Debug, Clone)]
+pub(super) struct RigSurface {
     /// Surface index in the character `.mdm`.
-    index: usize,
+    pub(super) index: usize,
     /// Spawned mesh entity.
-    entity: Entity,
-    /// Per-rig skinned mesh.
-    mesh: Handle<Mesh>,
-    /// Continuous-LOD vertex count currently encoded in the mesh's index buffer.
-    lod_verts: usize,
+    pub(super) entity: Entity,
+    /// GPU-skinned discrete-LOD meshes or CPU-skinned fallback mesh.
+    pub(super) mode: RigSurfaceMode,
 }
 
 /// `CG_GibPlayer` `gibTags[]` in exact `.gibs` index order (`cg_effects.c`).
@@ -645,6 +719,11 @@ pub struct CharacterRig {
     /// Whether `NotShadowCaster` is currently attached to [`Self::surfaces`] (distant/frozen
     /// rigs skip CSM shadow passes, #122).
     shadow_disabled: bool,
+    /// Allocated row (`1..=255`) in [`MdmBonePaletteAtlas`] for GPU-skinned rigs (`None` before
+    /// first animate tick or on CPU-skinned fallback rigs, #91, #121).
+    pub(super) gpu_slot: Option<u32>,
+    /// Last lightgrid keys written into [`MdmBonePaletteAtlas`] for this rig.
+    pub(super) last_lightgrid_keys: Option<(LightgridVariantKey, LightgridVariantKey)>,
     head_mouth: Option<TagPose>,
     head_tag_idx: Option<usize>,
     weapon_tag_idx: Option<usize>,
@@ -682,6 +761,15 @@ impl CharacterRig {
         self.last_skin_cadence = None;
         self.last_legs_angles_q = None;
         self.last_head_rel_q = None;
+        self.last_lightgrid_keys = None;
+    }
+
+    /// Returns `true` if any surface of this rig uses the GPU bone-palette skinning path.
+    #[must_use]
+    pub(super) fn uses_gpu_skinning(&self) -> bool {
+        self.surfaces
+            .iter()
+            .any(|s| matches!(s.mode, RigSurfaceMode::Gpu { .. }))
     }
 
     /// The body mesh this rig skins (`undressedCorpseModel` for a stripped corpse).

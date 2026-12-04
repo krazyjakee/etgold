@@ -17,9 +17,10 @@ use crate::render::models::{
 use crate::render::presets::VisualPreset;
 use crate::ui::vfs_assets::rank_icon_path;
 
+use super::gpu_skin::PendingGpuSurfaceMaterial;
 use super::{
     AttachKind, CharacterAnimState, CharacterCache, CharacterPreview, CharacterRig, LeanInput,
-    RigAttachment, RigSurface,
+    RigAttachment, RigSurface, RigSurfaceMode,
 };
 
 /// Shader path for a player's 3D rank badge accessory (`AccessoryKind::Rank`, `rankicons[rank]`).
@@ -241,6 +242,27 @@ pub(super) fn cached_md3_parts(
     parts
 }
 
+/// Extracts the [`StandardMaterial`] base of a character surface material for GPU `.mdm`
+/// skinning when the surface is a single-stage non-animated PBR material (true for all stock
+/// W:ET character skins). Multi-stage / animated Q3 shaders return `None` so they retain their
+/// full `Q3EnhancedMaterial` on the CPU fallback path.
+fn extract_gpu_skin_base_material(
+    material: &ModelMaterial,
+    std_mats: &Assets<StandardMaterial>,
+    q3_mats: &Assets<Q3EnhancedMaterial>,
+) -> Option<StandardMaterial> {
+    match material {
+        ModelMaterial::Standard(h) => std_mats.get(h).cloned(),
+        ModelMaterial::Enhanced(h) => {
+            let mat = q3_mats.get(h)?;
+            if mat.extension.params.light_params.y > 0.5 || mat.extension.params.is_animated() {
+                return None;
+            }
+            Some(mat.base.clone())
+        }
+    }
+}
+
 /// Spawn a skeletal character for `char_path` under `root` and insert [`CharacterAnimState`] +
 /// [`CharacterRig`] on `root`. Returns `false` (spawning nothing) when the character cannot be
 /// loaded, so the caller can keep its placeholder.
@@ -265,9 +287,51 @@ pub fn spawn_player_character(
         return false;
     };
     let undressed = undressed && character.undressed_corpse.is_some();
-    let Some(template) = cache.get_or_build_body_template(char_path, &character, undressed) else {
-        return false;
+
+    let (body_mesh, body_skin) = match &character.undressed_corpse {
+        Some((mesh, skin)) if undressed => (mesh, skin.as_ref()),
+        _ => (&character.mesh, character.skin.as_ref()),
     };
+    let mut resolved_materials: Vec<(usize, String, ModelMaterial)> =
+        Vec::with_capacity(body_mesh.surfaces.len());
+    for (idx, surface) in body_mesh.surfaces.iter().enumerate() {
+        let shader = body_skin
+            .and_then(|s| s.get(&surface.name))
+            .unwrap_or(surface.shader.as_str());
+        if let Some(material) = character_surface_material(ctx, shader) {
+            resolved_materials.push((idx, shader.to_owned(), material));
+        }
+    }
+    if resolved_materials.is_empty() {
+        return false;
+    }
+
+    let classic = ctx.settings.preset == VisualPreset::Classic;
+    let texture_epoch = u64::from(ctx.textures.epoch());
+    let gpu_base_materials: Option<Vec<(usize, String, StandardMaterial)>> =
+        if cache.gpu_skinning_enabled() {
+            resolved_materials
+                .iter()
+                .map(|(idx, shader, mat)| {
+                    extract_gpu_skin_base_material(mat, ctx.materials, ctx.q3_materials)
+                        .map(|base| (*idx, shader.clone(), base))
+                })
+                .collect()
+        } else {
+            None
+        };
+    let needs_tangents = resolved_materials
+        .iter()
+        .any(|(_, _, mat)| mat.needs_tangents(ctx.materials, ctx.q3_materials));
+    let gpu_set = gpu_base_materials.as_ref().and_then(|_| {
+        cache.get_or_build_gpu_body_surfaces(
+            char_path,
+            &character,
+            undressed,
+            needs_tangents,
+            ctx.meshes,
+        )
+    });
 
     let pivot = commands
         .spawn((
@@ -278,47 +342,101 @@ pub fn spawn_player_character(
         ))
         .id();
 
-    let (body_mesh, body_skin) = match &character.undressed_corpse {
-        Some((mesh, skin)) if undressed => (mesh, skin.as_ref()),
-        _ => (&character.mesh, character.skin.as_ref()),
-    };
-    let mut surfaces = Vec::with_capacity(template.surfaces.len());
-    for (idx, template_mesh) in &template.surfaces {
-        let Some(surface) = body_mesh.surfaces.get(*idx) else {
-            continue;
+    let body_aabb = bevy::camera::primitives::Aabb::from_min_max(
+        Vec3::new(-48.0, -48.0, -48.0),
+        Vec3::new(48.0, 64.0, 48.0),
+    );
+    let mut surfaces = Vec::with_capacity(resolved_materials.len());
+    let (head_tag_idx, weapon_tag_idx, weapon_tag2_idx, gib_tag_indices, head_tag_base, gib_tags) =
+        if let (Some(gpu_set), Some(gpu_mats)) = (gpu_set, gpu_base_materials) {
+            for (idx, shader_key, base_material) in gpu_mats {
+                let Some(gpu_surf) = gpu_set.surfaces.iter().find(|s| s.index == idx) else {
+                    continue;
+                };
+                let Some(initial_mesh) = gpu_surf.lod_meshes.first() else {
+                    continue;
+                };
+                let surface_entity = commands
+                    .spawn((
+                        Mesh3d(initial_mesh.clone()),
+                        Transform::IDENTITY,
+                        Visibility::Inherited,
+                        ChildOf(pivot),
+                        body_aabb,
+                        bevy::camera::visibility::NoAutoAabb,
+                    ))
+                    .id();
+                surfaces.push(RigSurface {
+                    index: idx,
+                    entity: surface_entity,
+                    mode: RigSurfaceMode::Gpu {
+                        lod_vert_counts: gpu_surf.lod_vert_counts.clone(),
+                        lod_meshes: gpu_surf.lod_meshes.clone(),
+                        lod_tier: 0,
+                        pending_material: Some(PendingGpuSurfaceMaterial {
+                            shader_key,
+                            base_material,
+                            classic,
+                            texture_epoch,
+                        }),
+                    },
+                });
+            }
+            (
+                gpu_set.head_tag_idx,
+                gpu_set.weapon_tag_idx,
+                gpu_set.weapon_tag2_idx,
+                gpu_set.gib_tag_indices,
+                gpu_set.head_tag_base,
+                gpu_set.gib_tags,
+            )
+        } else {
+            let Some(template) = cache.get_or_build_body_template(char_path, &character, undressed)
+            else {
+                commands.entity(pivot).despawn();
+                return false;
+            };
+            for (idx, template_mesh) in &template.surfaces {
+                let Some(surface) = body_mesh.surfaces.get(*idx) else {
+                    continue;
+                };
+                let Some((_, _, material)) = resolved_materials.iter().find(|(i, _, _)| i == idx)
+                else {
+                    continue;
+                };
+                let mesh = ctx.meshes.add(template_mesh.clone());
+                let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
+                let surface_entity = material.spawn_lightgrid_child(
+                    commands,
+                    mesh.clone(),
+                    Transform::IDENTITY,
+                    pivot,
+                    true,
+                    lit,
+                );
+                // Skinned MDM surfaces mutate in place every animated pose; attach a generous
+                // static bounding box + `NoAutoAabb` so Bevy doesn't recompute AABBs on upload.
+                commands
+                    .entity(surface_entity)
+                    .insert((body_aabb, bevy::camera::visibility::NoAutoAabb));
+                surfaces.push(RigSurface {
+                    index: *idx,
+                    entity: surface_entity,
+                    mode: RigSurfaceMode::Cpu {
+                        mesh,
+                        lod_verts: surface.vertices.len(),
+                    },
+                });
+            }
+            (
+                template.head_tag_idx,
+                template.weapon_tag_idx,
+                template.weapon_tag2_idx,
+                template.gib_tag_indices,
+                template.head_tag_base,
+                template.gib_tags,
+            )
         };
-        let shader = body_skin
-            .and_then(|s| s.get(&surface.name))
-            .unwrap_or(surface.shader.as_str());
-        let Some(material) = character_surface_material(ctx, shader) else {
-            continue;
-        };
-        let mesh = ctx.meshes.add(template_mesh.clone());
-        let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
-        let surface_entity = material.spawn_lightgrid_child(
-            commands,
-            mesh.clone(),
-            Transform::IDENTITY,
-            pivot,
-            true,
-            lit,
-        );
-        // Skinned MDM surfaces mutate in place every animated pose; attach a generous static
-        // bounding box + `NoAutoAabb` so Bevy doesn't recompute AABBs on every skinning upload.
-        commands.entity(surface_entity).insert((
-            bevy::camera::primitives::Aabb::from_min_max(
-                Vec3::new(-48.0, -48.0, -48.0),
-                Vec3::new(48.0, 64.0, 48.0),
-            ),
-            bevy::camera::visibility::NoAutoAabb,
-        ));
-        surfaces.push(RigSurface {
-            index: *idx,
-            entity: surface_entity,
-            mesh,
-            lod_verts: surface.vertices.len(),
-        });
-    }
     if surfaces.is_empty() {
         commands.entity(pivot).despawn();
         return false;
@@ -438,15 +556,17 @@ pub fn spawn_player_character(
             attachments,
             last_headshot: None,
             shadow_disabled: false,
+            gpu_slot: None,
+            last_lightgrid_keys: None,
             head_mouth,
-            head_tag_idx: template.head_tag_idx,
-            weapon_tag_idx: template.weapon_tag_idx,
-            weapon_tag2_idx: template.weapon_tag2_idx,
-            gib_tag_indices: template.gib_tag_indices,
+            head_tag_idx,
+            weapon_tag_idx,
+            weapon_tag2_idx,
+            gib_tag_indices,
             last_pose: None,
             last_skin_cadence: None,
-            last_head_tag_base: template.head_tag_base,
-            last_gib_tags: template.gib_tags,
+            last_head_tag_base: head_tag_base,
+            last_gib_tags: gib_tags,
             last_legs_axis: glam::Mat3::IDENTITY,
             last_legs_angles_q: None,
             last_head_rel: glam::Vec3::ZERO,
