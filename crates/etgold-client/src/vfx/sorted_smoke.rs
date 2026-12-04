@@ -18,15 +18,19 @@
 //! - live Visual Lab `#307` BSP lightgrid + sun + combat-light illumination,
 //! - deterministic `PresentationClock` + `--seed` PRNG and epoch resets.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
-use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues};
+use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
 };
+use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
 use crate::bridge::ClientGameSession;
@@ -56,8 +60,37 @@ pub const SORTED_SMOKE_SHADER_SOURCE: &str = include_str!("../../assets/shaders/
 /// never cause unbounded memory growth or OOM.
 pub const MAX_SORTED_SMOKE_PARTICLES: usize = 4096;
 
+/// Initial static quad capacity per smoke atlas bucket (doubles on demand up to
+/// [`MAX_SORTED_SMOKE_PARTICLES`], so steady frames never touch `Assets<Mesh>`).
+const INITIAL_SMOKE_QUAD_CAPACITY: usize = 64;
+
+/// Number of `vec4<f32>` words per packed [`SortedSmokeParticle`] record (`48` bytes).
+const SORTED_SMOKE_PARTICLE_VEC4S: usize = 3;
+
+/// Header byte size (`meta: vec4<f32>`) preceding the particle array in
+/// `SortedSmokeParticleBuffer`.
+const SORTED_SMOKE_HEADER_BYTES: u64 = 16;
+
+/// Stride in bytes of one packed `SortedSmokeParticle` record (`3 * 16 = 48` bytes).
+const SORTED_SMOKE_PARTICLE_STRIDE_BYTES: u64 = 48;
+
 /// Maximum particles a single continuous emitter can emit in one frame (guards dt spikes).
 const MAX_EMIT_PER_FRAME: u32 = 32;
+
+#[inline]
+const fn smoke_buffer_capacity_bytes(quad_capacity: usize) -> u64 {
+    SORTED_SMOKE_HEADER_BYTES + (quad_capacity as u64) * SORTED_SMOKE_PARTICLE_STRIDE_BYTES
+}
+
+#[inline]
+fn next_smoke_quad_capacity(current: usize, needed: usize) -> usize {
+    let target = needed.min(MAX_SORTED_SMOKE_PARTICLES);
+    let mut cap = current.max(INITIAL_SMOKE_QUAD_CAPACITY);
+    while cap < target {
+        cap = cap.saturating_mul(2).min(MAX_SORTED_SMOKE_PARTICLES);
+    }
+    cap
+}
 
 /// Registers the embedded `sorted_smoke.wgsl` shader under [`SORTED_SMOKE_SHADER_HANDLE`].
 pub(crate) fn register_sorted_smoke_shader(app: &mut App) {
@@ -417,6 +450,8 @@ pub struct SortedSmokeMaterial {
     pub atlas: Option<Handle<Image>>,
     #[texture(3)]
     pub scene_depth: Option<Handle<Image>>,
+    #[storage(4, read_only)]
+    pub particles: Handle<ShaderBuffer>,
 }
 
 impl Material for SortedSmokeMaterial {
@@ -801,13 +836,12 @@ pub struct SortedSmokePool {
     reset: VfxResetWatch,
     /// Scratch sort indices per atlas bucket (reused every frame to avoid allocations).
     sort_scratch: [Vec<(f32, u64, usize)>; 2],
-    /// Scratch vertex buffers reused across frames.
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    uvs_a: Vec<[f32; 2]>,
-    uvs_b: Vec<[f32; 2]>,
-    colors: Vec<[f32; 4]>,
-    indices: Vec<u32>,
+    /// Scratch GPU particle buffer (`1` header `vec4<f32>` + `3` `vec4<f32>` per active puff).
+    gpu_particles: Vec<[f32; 4]>,
+    /// Last observed per-emitter `light_rgb` so steady frames skip per-particle light sync (#95).
+    emitter_light_cache: HashMap<Entity, Vec3>,
+    /// Emitters whose `light_rgb` changed this frame (reused scratch map).
+    changed_emitter_lights: HashMap<Entity, Vec3>,
 }
 
 impl SortedSmokePool {
@@ -835,6 +869,8 @@ impl SortedSmokePool {
         self.links.clear();
         self.deco_fifo = ParticleFifo::EMPTY;
         self.tactical_fifo = ParticleFifo::EMPTY;
+        self.emitter_light_cache.clear();
+        self.changed_emitter_lights.clear();
     }
 
     #[inline]
@@ -1216,12 +1252,16 @@ impl SortedSmokePool {
     }
 }
 
-/// Persistent mesh + material + entity handle for one [`SmokeAtlas`] draw batch.
+/// Persistent static mesh + storage buffer + material + entity handle for one [`SmokeAtlas`] draw
+/// batch (#95).
 #[derive(Debug, Clone)]
 struct AtlasRenderBucket {
     entity: Entity,
     mesh: Handle<Mesh>,
+    buffer: Handle<ShaderBuffer>,
     material: Handle<SortedSmokeMaterial>,
+    quad_capacity: usize,
+    gpu_capacity_bytes: u64,
     visible: bool,
 }
 
@@ -1231,20 +1271,58 @@ pub struct SortedSmokeRenderer {
     buckets: [Option<AtlasRenderBucket>; 2],
 }
 
-/// Builds a valid empty-quad placeholder mesh carrying all 5 vertex attributes expected by
-/// `sorted_smoke.wgsl` so the GPU pipeline layout stays invariant from startup.
-fn build_placeholder_mesh() -> Mesh {
+/// Builds a static GPU-only quad mesh for up to `quad_capacity` depth-sorted smoke billboards.
+/// Each vertex packs `(particle_idx, corner_x, corner_y)` in `ATTRIBUTE_POSITION` with static
+/// `Indices::U16` (`MAX_SORTED_SMOKE_PARTICLES * 4 = 16384 <= 65535`), so `sorted_smoke.wgsl`
+/// pulls compact 48-byte per-particle records from `SortedSmokeMaterial::particles` and steady
+/// frames never touch `Assets<Mesh>` (#95).
+fn build_static_quad_mesh(quad_capacity: usize) -> Mesh {
+    let cap = quad_capacity.clamp(1, MAX_SORTED_SMOKE_PARTICLES);
+    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(cap * 4);
+    let mut indices: Vec<u16> = Vec::with_capacity(cap * 6);
+    for q in 0..cap {
+        let p_idx = q as f32;
+        let base = (q * 4) as u16;
+        // CCW camera-facing quad: BL, BR, TR, TL.
+        positions.extend_from_slice(&[
+            [p_idx, -1.0, -1.0],
+            [p_idx, 1.0, -1.0],
+            [p_idx, 1.0, 1.0],
+            [p_idx, -1.0, 1.0],
+        ]);
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_indices(Indices::U16(indices));
+    mesh
+}
+
+/// Allocates the per-atlas GPU particle storage buffer sized for `quad_capacity` records.
+fn build_smoke_storage_buffer(quad_capacity: usize) -> ShaderBuffer {
+    let cap = quad_capacity.clamp(1, MAX_SORTED_SMOKE_PARTICLES);
+    let mut buf = ShaderBuffer::new(
+        vec![[0.0_f32; 4]; 1 + cap * SORTED_SMOKE_PARTICLE_VEC4S],
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32; 3]; 4]);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0_f32; 3]; 4]);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0_f32; 2]; 4]);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0_f32; 2]; 4]);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.0_f32; 4]; 4]);
-    mesh.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
-    mesh
+    buf.label = Cow::Borrowed("sorted_smoke_particles");
+    buf
+}
+
+/// Writes active packed particle records into `buffer` while keeping its GPU `buffer_size` fixed
+/// at `gpu_capacity_bytes` so Bevy's `GpuShaderBuffer` updates the GPU buffer in place via
+/// `queue.write_buffer` with zero GPU reallocation and zero bind-group invalidation (#95).
+fn upload_sorted_smoke_particles(
+    buffer: &mut ShaderBuffer,
+    records: &[[f32; 4]],
+    gpu_capacity_bytes: u64,
+) {
+    buffer.clear();
+    buffer.extend_from_slice(records);
+    buffer.resize_buffer(gpu_capacity_bytes);
 }
 
 /// `Startup` (after `init_vfx_presets`): spawns the persistent per-atlas billboard mesh entities.
@@ -1252,20 +1330,25 @@ pub fn init_sorted_smoke_renderer_system(
     mut commands: Commands,
     presets: Option<Res<VfxEffectPresets>>,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
+    mut buffers: Option<ResMut<Assets<ShaderBuffer>>>,
     mut materials: Option<ResMut<Assets<SortedSmokeMaterial>>>,
     mut renderer: ResMut<SortedSmokeRenderer>,
 ) {
-    let (Some(presets), Some(meshes), Some(materials)) = (
+    let (Some(presets), Some(meshes), Some(buffers), Some(materials)) = (
         presets.as_deref(),
         meshes.as_deref_mut(),
+        buffers.as_deref_mut(),
         materials.as_deref_mut(),
     ) else {
         return;
     };
 
+    let initial_cap = INITIAL_SMOKE_QUAD_CAPACITY;
+    let initial_bytes = smoke_buffer_capacity_bytes(initial_cap);
     for atlas in SmokeAtlas::ALL {
         let grid = atlas.grid();
-        let mesh = meshes.add(build_placeholder_mesh());
+        let mesh = meshes.add(build_static_quad_mesh(initial_cap));
+        let buffer = buffers.add(build_smoke_storage_buffer(initial_cap));
         let material = materials.add(SortedSmokeMaterial {
             params: SortedSmokeUniform {
                 grid: Vec4::new(grid.x as f32, grid.y as f32, atlas.frame_count(), 1.0),
@@ -1273,6 +1356,7 @@ pub fn init_sorted_smoke_renderer_system(
             },
             atlas: Some(presets.sprites.handle(atlas.sprite_kind()).clone()),
             scene_depth: None,
+            particles: buffer.clone(),
         });
         let entity = commands
             .spawn((
@@ -1289,7 +1373,10 @@ pub fn init_sorted_smoke_renderer_system(
         renderer.buckets[atlas.index()] = Some(AtlasRenderBucket {
             entity,
             mesh,
+            buffer,
             material,
+            quad_capacity: initial_cap,
+            gpu_capacity_bytes: initial_bytes,
             visible: false,
         });
     }
@@ -1297,7 +1384,7 @@ pub fn init_sorted_smoke_renderer_system(
 
 /// `Update` (after `entity_fx`, `handle_spawn_vfx_events`, `tick_smoke_plumes`, and
 /// `update_particle_lighting_system`): integrates alive smoke particles, spawns new puffs from
-/// active [`SortedSmokeEmitter`]s, and syncs live per-emitter lighting.
+/// active [`SortedSmokeEmitter`]s, and syncs live per-emitter lighting in O(E) per frame.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn simulate_sorted_smoke_system(
     (time, clock): (Res<Time>, Option<Res<PresentationClock>>),
@@ -1337,16 +1424,40 @@ pub fn simulate_sorted_smoke_system(
         &time,
     ));
 
-    // 1. Advance existing particles, pull updated emitter lighting, and reap expired puffs.
+    // 1. Refresh per-emitter lighting once per frame in O(E) so the particle loop performs zero
+    //    ECS `emitters.get(...)` lookups (#95).
+    let pool = &mut *pool;
+    pool.changed_emitter_lights.clear();
+    if !pool.particles.is_empty() {
+        let mut emitter_count = 0usize;
+        for (entity, em, _, _, _) in &emitters {
+            emitter_count += 1;
+            let changed = pool
+                .emitter_light_cache
+                .get(&entity)
+                .is_none_or(|&prev| prev != em.light_rgb);
+            if changed {
+                pool.emitter_light_cache.insert(entity, em.light_rgb);
+                pool.changed_emitter_lights.insert(entity, em.light_rgb);
+            }
+        }
+        if pool.emitter_light_cache.len() > emitter_count.saturating_mul(2) + 16 {
+            pool.emitter_light_cache
+                .retain(|entity, _| emitters.contains(*entity));
+        }
+    }
+
+    // 2. Advance existing particles, apply any changed emitter lighting, and reap expired puffs.
+    let has_light_updates = !pool.changed_emitter_lights.is_empty();
     if dt > 0.0 {
         let mut i = 0;
         while i < pool.particles.len() {
-            let p = &mut pool.particles[i];
-            p.age += dt;
-            if p.age >= p.lifetime {
+            if pool.particles[i].age + dt >= pool.particles[i].lifetime {
                 pool.swap_remove_particle(i);
                 continue;
             }
+            let p = &mut pool.particles[i];
+            p.age += dt;
             if p.drag_first {
                 if p.drag > 0.0 {
                     p.vel *= (1.0 - p.drag * dt).max(0.0);
@@ -1359,24 +1470,25 @@ pub fn simulate_sorted_smoke_system(
                 }
             }
             p.pos += p.vel * dt;
-            if let Some(emitter_ent) = p.emitter
-                && let Ok((_, em, _, _, _)) = emitters.get(emitter_ent)
+            if has_light_updates
+                && let Some(emitter_ent) = p.emitter
+                && let Some(&rgb) = pool.changed_emitter_lights.get(&emitter_ent)
             {
-                p.light_rgb = em.light_rgb;
+                p.light_rgb = rgb;
             }
             i += 1;
         }
-    } else {
+    } else if has_light_updates {
         for p in &mut pool.particles {
             if let Some(emitter_ent) = p.emitter
-                && let Ok((_, em, _, _, _)) = emitters.get(emitter_ent)
+                && let Some(&rgb) = pool.changed_emitter_lights.get(&emitter_ent)
             {
-                p.light_rgb = em.light_rgb;
+                p.light_rgb = rgb;
             }
         }
     }
 
-    // 2. Spawn new particles from active emitters in deterministic order when seeded.
+    // 3. Spawn new particles from active emitters in deterministic order when seeded.
     let mut spawn_list: Vec<(Entity, GlobalTransform, u32)> = Vec::new();
     for (entity, mut em, gtf, tf, inh_vis) in &mut emitters {
         let hidden = inh_vis.is_some_and(|v| !v.get());
@@ -1429,6 +1541,8 @@ pub fn simulate_sorted_smoke_system(
     for (entity, world_gtf, count) in spawn_list {
         if let Ok((_, em, _, _, _)) = emitters.get(entity) {
             let em_snapshot = em.clone();
+            pool.emitter_light_cache
+                .insert(entity, em_snapshot.light_rgb);
             for _ in 0..count {
                 pool.spawn_from_emitter(entity, &em_snapshot, &world_gtf);
             }
@@ -1437,13 +1551,15 @@ pub fn simulate_sorted_smoke_system(
 }
 
 /// `PostUpdate` (after camera transform propagation and `sync_soft_particle_depth_system`):
-/// sorts all active smoke particles back-to-front along the main camera's view-Z axis, rebuilds
-/// the per-atlas billboard mesh vertex buffers, and synchronizes `SoftParticleDepth::image`.
-#[allow(clippy::type_complexity)]
+/// sorts all active smoke particles back-to-front along the main camera's view-Z axis, uploads
+/// compact 48-byte particle records into each atlas's GPU storage buffer without touching the
+/// static quad mesh on steady frames, and synchronizes `SoftParticleDepth::image`.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn build_sorted_smoke_meshes_system(
     mut pool: ResMut<SortedSmokePool>,
     mut renderer: ResMut<SortedSmokeRenderer>,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
+    mut buffers: Option<ResMut<Assets<ShaderBuffer>>>,
     mut materials: Option<ResMut<Assets<SortedSmokeMaterial>>>,
     soft_depth: Option<Res<SoftParticleDepth>>,
     cameras: Query<
@@ -1456,7 +1572,11 @@ pub fn build_sorted_smoke_meshes_system(
     >,
     mut vis_query: Query<&mut Visibility>,
 ) {
-    let (Some(meshes), Some(materials)) = (meshes.as_deref_mut(), materials.as_deref_mut()) else {
+    let (Some(meshes), Some(buffers), Some(materials)) = (
+        meshes.as_deref_mut(),
+        buffers.as_deref_mut(),
+        materials.as_deref_mut(),
+    ) else {
         return;
     };
 
@@ -1515,21 +1635,14 @@ pub fn build_sorted_smoke_meshes_system(
         // ties).
         entries.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
 
-        let count = entries.len();
-        pool.positions.clear();
-        pool.normals.clear();
-        pool.uvs_a.clear();
-        pool.uvs_b.clear();
-        pool.colors.clear();
-        pool.indices.clear();
-        pool.positions.reserve(count * 4);
-        pool.normals.reserve(count * 4);
-        pool.uvs_a.reserve(count * 4);
-        pool.uvs_b.reserve(count * 4);
-        pool.colors.reserve(count * 4);
-        pool.indices.reserve(count * 6);
+        let count = entries.len().min(MAX_SORTED_SMOKE_PARTICLES);
+        pool.gpu_particles.clear();
+        pool.gpu_particles
+            .reserve(1 + count * SORTED_SMOKE_PARTICLE_VEC4S);
+        pool.gpu_particles.push([0.0; 4]);
 
-        for &(_, _, p_idx) in entries.iter() {
+        let mut active_count = 0usize;
+        for &(_, _, p_idx) in entries.iter().take(count) {
             let p = &pool.particles[p_idx];
             let half = p.current_size() * 0.5;
             if !half.is_finite() || half <= 1e-4 {
@@ -1540,27 +1653,19 @@ pub fn build_sorted_smoke_meshes_system(
                 continue;
             }
             let center = p.pos.to_array();
-            let roll = p.current_roll();
-            let uv_b = [p.current_frame(), p.soft_fade_dist];
-            let base = pool.positions.len() as u32;
-
-            // CCW camera-facing quad: BL, BR, TR, TL.
-            pool.positions.extend_from_slice(&[center; 4]);
-            pool.normals.extend_from_slice(&[
-                [-half, -half, roll],
-                [half, -half, roll],
-                [half, half, roll],
-                [-half, half, roll],
+            pool.gpu_particles
+                .push([center[0], center[1], center[2], half]);
+            pool.gpu_particles.push([
+                p.current_roll(),
+                p.current_frame(),
+                p.soft_fade_dist,
+                0.0,
             ]);
-            pool.uvs_a
-                .extend_from_slice(&[[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
-            pool.uvs_b.extend_from_slice(&[uv_b; 4]);
-            pool.colors.extend_from_slice(&[color; 4]);
-            pool.indices
-                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            pool.gpu_particles.push(color);
+            active_count += 1;
         }
 
-        if pool.indices.is_empty() {
+        if active_count == 0 {
             if bucket.visible {
                 bucket.visible = false;
                 if let Ok(mut vis) = vis_query.get_mut(bucket.entity) {
@@ -1570,16 +1675,18 @@ pub fn build_sorted_smoke_meshes_system(
             continue;
         }
 
-        if let Some(mut mesh) = meshes.get_mut(&bucket.mesh) {
-            swap_sorted_smoke_mesh_buffers(
-                &mut mesh,
-                &mut pool.positions,
-                &mut pool.normals,
-                &mut pool.uvs_a,
-                &mut pool.uvs_b,
-                &mut pool.colors,
-                &mut pool.indices,
-            );
+        pool.gpu_particles[0][0] = active_count as f32;
+
+        // Grow the static quad mesh and storage buffer high-water mark only on capacity increases
+        // (at most 6 doublings from 64 -> 4096 over a session); steady frames never touch `Mesh`.
+        if active_count > bucket.quad_capacity {
+            bucket.quad_capacity = next_smoke_quad_capacity(bucket.quad_capacity, active_count);
+            bucket.gpu_capacity_bytes = smoke_buffer_capacity_bytes(bucket.quad_capacity);
+            let _ = meshes.insert(&bucket.mesh, build_static_quad_mesh(bucket.quad_capacity));
+        }
+
+        if let Some(mut buf) = buffers.get_mut(&bucket.buffer) {
+            upload_sorted_smoke_particles(&mut buf, &pool.gpu_particles, bucket.gpu_capacity_bytes);
         }
 
         if !bucket.visible {
@@ -1588,52 +1695,6 @@ pub fn build_sorted_smoke_meshes_system(
                 vis.set_if_neq(Visibility::Inherited);
             }
         }
-    }
-}
-
-/// Transfers populated scratch vertex/index buffers into `mesh` in place via O(1) `Vec` swaps,
-/// eliminating per-frame heap clones (~1 MiB/frame) while preserving buffer capacities (#124).
-fn swap_sorted_smoke_mesh_buffers(
-    mesh: &mut Mesh,
-    positions: &mut Vec<[f32; 3]>,
-    normals: &mut Vec<[f32; 3]>,
-    uvs_a: &mut Vec<[f32; 2]>,
-    uvs_b: &mut Vec<[f32; 2]>,
-    colors: &mut Vec<[f32; 4]>,
-    indices: &mut Vec<u32>,
-) {
-    if let Some(VertexAttributeValues::Float32x3(dst)) =
-        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
-    {
-        std::mem::swap(dst, positions);
-    } else {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, std::mem::take(positions));
-    }
-    if let Some(VertexAttributeValues::Float32x3(dst)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
-    {
-        std::mem::swap(dst, normals);
-    } else {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, std::mem::take(normals));
-    }
-    if let Some(VertexAttributeValues::Float32x2(dst)) = mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0) {
-        std::mem::swap(dst, uvs_a);
-    } else {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, std::mem::take(uvs_a));
-    }
-    if let Some(VertexAttributeValues::Float32x2(dst)) = mesh.attribute_mut(Mesh::ATTRIBUTE_UV_1) {
-        std::mem::swap(dst, uvs_b);
-    } else {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, std::mem::take(uvs_b));
-    }
-    if let Some(VertexAttributeValues::Float32x4(dst)) = mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR) {
-        std::mem::swap(dst, colors);
-    } else {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, std::mem::take(colors));
-    }
-    if let Some(Indices::U32(dst)) = mesh.indices_mut() {
-        std::mem::swap(dst, indices);
-    } else {
-        mesh.insert_indices(Indices::U32(std::mem::take(indices)));
     }
 }
 
@@ -1867,94 +1928,213 @@ mod tests {
     }
 
     #[test]
-    fn swap_sorted_smoke_mesh_buffers_reuses_allocations_in_place() {
-        let mut mesh = build_placeholder_mesh();
-        let mut positions = Vec::with_capacity(16);
-        let mut normals = Vec::with_capacity(16);
-        let mut uvs_a = Vec::with_capacity(16);
-        let mut uvs_b = Vec::with_capacity(16);
-        let mut colors = Vec::with_capacity(16);
-        let mut indices = Vec::with_capacity(24);
+    fn static_quad_mesh_and_storage_buffer_avoid_per_frame_mesh_reuploads() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<ShaderBuffer>>()
+            .init_resource::<Assets<SortedSmokeMaterial>>()
+            .init_resource::<SortedSmokePool>()
+            .init_resource::<SortedSmokeRenderer>()
+            .add_systems(Update, build_sorted_smoke_meshes_system);
 
-        let fill = |n_quads: usize,
-                    positions: &mut Vec<[f32; 3]>,
-                    normals: &mut Vec<[f32; 3]>,
-                    uvs_a: &mut Vec<[f32; 2]>,
-                    uvs_b: &mut Vec<[f32; 2]>,
-                    colors: &mut Vec<[f32; 4]>,
-                    indices: &mut Vec<u32>| {
-            positions.clear();
-            normals.clear();
-            uvs_a.clear();
-            uvs_b.clear();
-            colors.clear();
-            indices.clear();
-            for q in 0..n_quads {
-                let base = (q * 4) as u32;
-                positions.extend_from_slice(&[[q as f32, 0.0, 0.0]; 4]);
-                normals.extend_from_slice(&[[1.0, 1.0, 0.0]; 4]);
-                uvs_a.extend_from_slice(&[[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
-                uvs_b.extend_from_slice(&[[0.0, 24.0]; 4]);
-                colors.extend_from_slice(&[[1.0; 4]; 4]);
-                indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-            }
+        let initial_cap = INITIAL_SMOKE_QUAD_CAPACITY;
+        let initial_bytes = smoke_buffer_capacity_bytes(initial_cap);
+        let mesh_handle = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(build_static_quad_mesh(initial_cap));
+        let buf_handle = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .add(build_smoke_storage_buffer(initial_cap));
+        let mat_handle = app
+            .world_mut()
+            .resource_mut::<Assets<SortedSmokeMaterial>>()
+            .add(SortedSmokeMaterial {
+                params: SortedSmokeUniform {
+                    grid: Vec4::new(8.0, 8.0, 64.0, 1.0),
+                    soft: Vec4::new(0.0, SOFT_DEPTH_SCALE, 0.0, 0.0),
+                },
+                atlas: None,
+                scene_depth: None,
+                particles: buf_handle.clone(),
+            });
+        let bucket_ent = app.world_mut().spawn(Visibility::Hidden).id();
+        app.world_mut()
+            .resource_mut::<SortedSmokeRenderer>()
+            .buckets[SmokeAtlas::Cloud.index()] = Some(AtlasRenderBucket {
+            entity: bucket_ent,
+            mesh: mesh_handle.clone(),
+            buffer: buf_handle.clone(),
+            material: mat_handle.clone(),
+            quad_capacity: initial_cap,
+            gpu_capacity_bytes: initial_bytes,
+            visible: false,
+        });
+
+        let make_puff = |id: u64, z: f32| SmokeParticle {
+            spawn_id: id,
+            atlas: SmokeAtlas::Cloud,
+            kind: SortedSmokeEmitterKind::PyroSmoke,
+            emitter: None,
+            pos: Vec3::new(0.0, 0.0, z),
+            vel: Vec3::ZERO,
+            accel: Vec3::ZERO,
+            drag: 0.0,
+            drag_first: false,
+            age: 1.0,
+            lifetime: 5.0,
+            start_size: 20.0,
+            end_size: 40.0,
+            scale: 1.0,
+            roll_phase: 0.25,
+            spin_rate: 0.0,
+            spin_start_age: 0.0,
+            frame_offset: 0.0,
+            base_color: Vec4::ONE,
+            light_rgb: Vec3::ONE,
+            fade_start: 0.0,
+            soft_fade_dist: 24.0,
         };
+        {
+            let mut pool = app.world_mut().resource_mut::<SortedSmokePool>();
+            pool.push_particle(make_puff(1, -50.0));
+            pool.push_particle(make_puff(2, -250.0));
+        }
 
-        // Warm both the mesh and scratch buffers to 4 quads (16 verts / 24 indices).
-        for _ in 0..2 {
-            fill(
-                4,
-                &mut positions,
-                &mut normals,
-                &mut uvs_a,
-                &mut uvs_b,
-                &mut colors,
-                &mut indices,
-            );
-            swap_sorted_smoke_mesh_buffers(
-                &mut mesh,
-                &mut positions,
-                &mut normals,
-                &mut uvs_a,
-                &mut uvs_b,
-                &mut colors,
-                &mut indices,
+        let mesh_ticks_before = app
+            .world()
+            .get_resource_change_ticks::<Assets<Mesh>>()
+            .expect("mesh ticks")
+            .changed;
+        let mat_ticks_before = app
+            .world()
+            .get_resource_change_ticks::<Assets<SortedSmokeMaterial>>()
+            .expect("mat ticks")
+            .changed;
+
+        // Steady-state update within initial capacity must NOT mutate Mesh or Material assets.
+        app.update();
+        let mesh_ticks_after = app
+            .world()
+            .get_resource_change_ticks::<Assets<Mesh>>()
+            .expect("mesh ticks")
+            .changed;
+        let mat_ticks_after = app
+            .world()
+            .get_resource_change_ticks::<Assets<SortedSmokeMaterial>>()
+            .expect("mat ticks")
+            .changed;
+        assert_eq!(
+            mesh_ticks_before, mesh_ticks_after,
+            "steady smoke frames must never mutate the static quad mesh"
+        );
+        assert_eq!(
+            mat_ticks_before, mat_ticks_after,
+            "steady smoke frames must never mutate the material bind group"
+        );
+
+        let buf = app
+            .world()
+            .resource::<Assets<ShaderBuffer>>()
+            .get(&buf_handle)
+            .expect("storage buffer");
+        assert_eq!(buf.buffer_size(), initial_bytes);
+        let packed = buf.cast_slice::<[f32; 4]>().expect("packed vec4 slice");
+        // Header + 2 particles * 3 vec4s = 7 vec4s (112 bytes uploaded, not full capacity).
+        assert_eq!(packed.len(), 1 + 2 * SORTED_SMOKE_PARTICLE_VEC4S);
+        assert_eq!(packed[0][0], 2.0);
+        // Back-to-front order: z = -250 (farther) precedes z = -50 (nearer).
+        assert_eq!(packed[1][2], -250.0);
+        assert_eq!(packed[4][2], -50.0);
+
+        // Static mesh uses compact U16 indices.
+        let mesh = app
+            .world()
+            .resource::<Assets<Mesh>>()
+            .get(&mesh_handle)
+            .expect("static mesh");
+        assert!(matches!(mesh.indices(), Some(Indices::U16(idx)) if idx.len() == initial_cap * 6));
+
+        // Exceeding initial_cap grows the static mesh & storage buffer once to the next power of 2.
+        {
+            let mut pool = app.world_mut().resource_mut::<SortedSmokePool>();
+            for id in 3..=(initial_cap as u64 + 5) {
+                pool.push_particle(make_puff(id, -100.0 - id as f32));
+            }
+        }
+        app.update();
+        let grown_cap = initial_cap * 2;
+        let mesh_grown = app
+            .world()
+            .resource::<Assets<Mesh>>()
+            .get(&mesh_handle)
+            .expect("grown static mesh");
+        assert_eq!(mesh_grown.count_vertices(), grown_cap * 4);
+        let buf_grown = app
+            .world()
+            .resource::<Assets<ShaderBuffer>>()
+            .get(&buf_handle)
+            .expect("grown storage buffer");
+        assert_eq!(buf_grown.buffer_size(), smoke_buffer_capacity_bytes(grown_cap));
+    }
+
+    #[test]
+    fn emitter_light_rgb_updates_are_batched_per_emitter_and_propagate_on_change() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<SortedSmokePool>()
+            .insert_resource(PresentationClock::fixed_step(0, 16, Some(7)))
+            .add_systems(Update, simulate_sorted_smoke_system);
+
+        let mut em = SortedSmokeEmitter::smoke_puff_burst(4, Vec4::ONE, 24.0, Vec3::Y * 10.0, 2.0);
+        em.light_rgb = Vec3::new(0.4, 0.5, 0.6);
+        let emitter_ent = app
+            .world_mut()
+            .spawn((em, Transform::IDENTITY, GlobalTransform::IDENTITY))
+            .id();
+
+        // Frame 1 spawns 4 puffs carrying the emitter's initial light_rgb.
+        app.world_mut()
+            .resource_mut::<PresentationClock>()
+            .tick_frame();
+        app.update();
+        {
+            let pool = app.world().resource::<SortedSmokePool>();
+            assert_eq!(pool.len(), 4);
+            assert!(
+                pool.particles()
+                    .iter()
+                    .all(|p| p.light_rgb == Vec3::new(0.4, 0.5, 0.6))
             );
         }
 
-        let scratch_pos_ptr = positions.as_ptr();
-        let scratch_idx_ptr = indices.as_ptr();
+        // Frame 2 with unchanged light_rgb leaves `changed_emitter_lights` empty (zero per-particle
+        // light sync lookups).
+        app.world_mut()
+            .resource_mut::<PresentationClock>()
+            .tick_frame();
+        app.update();
+        assert!(
+            app.world()
+                .resource::<SortedSmokePool>()
+                .changed_emitter_lights
+                .is_empty()
+        );
 
-        // Steady-state update with 2 quads reuses the warmed buffer pointer with zero allocation.
-        fill(
-            2,
-            &mut positions,
-            &mut normals,
-            &mut uvs_a,
-            &mut uvs_b,
-            &mut colors,
-            &mut indices,
-        );
-        swap_sorted_smoke_mesh_buffers(
-            &mut mesh,
-            &mut positions,
-            &mut normals,
-            &mut uvs_a,
-            &mut uvs_b,
-            &mut colors,
-            &mut indices,
-        );
-        assert_eq!(mesh.count_vertices(), 8);
-        assert_eq!(mesh.indices().unwrap().len(), 12);
-        let Some(VertexAttributeValues::Float32x3(mesh_pos)) =
-            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-        else {
-            panic!("missing Float32x3 positions");
-        };
-        assert_eq!(mesh_pos.as_ptr(), scratch_pos_ptr);
-        let Some(Indices::U32(mesh_idx)) = mesh.indices() else {
-            panic!("missing U32 indices");
-        };
-        assert_eq!(mesh_idx.as_ptr(), scratch_idx_ptr);
+        // Frame 3 mutates emitter light_rgb (e.g. nearby combat flash) and verifies propagation.
+        let flash = Vec3::new(1.5, 0.9, 0.3);
+        app.world_mut()
+            .entity_mut(emitter_ent)
+            .get_mut::<SortedSmokeEmitter>()
+            .expect("emitter")
+            .light_rgb = flash;
+        app.world_mut()
+            .resource_mut::<PresentationClock>()
+            .tick_frame();
+        app.update();
+        let pool = app.world().resource::<SortedSmokePool>();
+        assert_eq!(pool.changed_emitter_lights.len(), 1);
+        assert!(pool.particles().iter().all(|p| p.light_rgb == flash));
     }
 }

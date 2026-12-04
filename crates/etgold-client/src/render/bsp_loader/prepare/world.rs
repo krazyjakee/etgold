@@ -431,8 +431,13 @@ fn build_world_batch(mut work: WorldBatchWork) -> PreparedBatch {
             sway
         })
     });
-    if deform.is_none() && water_waves.is_none() {
-        // Static geometry is never touched on the CPU again: GPU-only after upload (#204).
+    // Visual Lab water waves run in the vertex stage (`Q3_WATER_WAVES_SHADER_HANDLE`), selected by
+    // the damping attribute: the mesh itself stays static GPU-only (#95).
+    if let Some(waves) = &water_waves {
+        waves.insert_gpu_damping_attribute(&mut mesh);
+    }
+    if deform.is_none() {
+        // Static geometry is never touched on the CPU again: GPU-only after upload (#204, #95).
         mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
     }
     PreparedBatch {

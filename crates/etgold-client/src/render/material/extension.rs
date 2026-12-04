@@ -15,7 +15,10 @@ use bevy::render::render_resource::{
 use bevy::shader::{ShaderDefVal, ShaderRef};
 
 use crate::render::fog::FogVolume;
-use crate::render::visual_lab::{Q3_FOLIAGE_SWAY_SHADER_HANDLE, foliage_sway_vertex_attribute};
+use crate::render::visual_lab::{
+    Q3_FOLIAGE_SWAY_SHADER_HANDLE, Q3_WATER_WAVES_SHADER_HANDLE, foliage_sway_vertex_attribute,
+    water_waves_vertex_attribute,
+};
 
 /// Stable UUID handle for the embedded `q3_enhanced.wgsl` WESL/WGSL material extension shader.
 pub const Q3_ENHANCED_SHADER_HANDLE: Handle<Shader> =
@@ -733,13 +736,19 @@ impl MaterialExtension for Q3EnhancedExtension {
     ) -> Result<(), SpecializedMeshPipelineError> {
         let mesh_key = key.mesh_key;
         let key = key.bind_group_data;
-        // Foliage / banner batches with a sway weight attribute (#195) swap Bevy's mesh vertex
-        // stage (forward, prepass and shadow passes) for the wind sway one.
+        // Foliage / banner batches with a sway weight attribute (#195) or GPU water-wave meshes
+        // with a shoreline damping attribute (#95) swap Bevy's mesh vertex stage (forward, prepass
+        // and shadow passes) for the corresponding vertex shader.
         if let Some(sway_weight) = foliage_sway_vertex_attribute(layout)
             && let Some(buffer) = descriptor.vertex.buffers.first_mut()
         {
             buffer.attributes.push(sway_weight);
             descriptor.vertex.shader = Q3_FOLIAGE_SWAY_SHADER_HANDLE;
+        } else if let Some(wave_damping) = water_waves_vertex_attribute(layout)
+            && let Some(buffer) = descriptor.vertex.buffers.first_mut()
+        {
+            buffer.attributes.push(wave_damping);
+            descriptor.vertex.shader = Q3_WATER_WAVES_SHADER_HANDLE;
         }
         let has_def = |defs: &[ShaderDefVal], name: &str| {
             defs.iter()
