@@ -834,10 +834,7 @@ fn compute_observer_area_mask(
                     if merged_len > extra_len {
                         extra_buf[extra_len..merged_len].fill(0);
                     }
-                    for (dst, &src) in buf[..merged_len]
-                        .iter_mut()
-                        .zip(&extra_buf[..merged_len])
-                    {
+                    for (dst, &src) in buf[..merged_len].iter_mut().zip(&extra_buf[..merged_len]) {
                         *dst &= src;
                     }
                     len = merged_len;

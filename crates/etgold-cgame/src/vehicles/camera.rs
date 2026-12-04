@@ -1,7 +1,7 @@
 use etgold_physics::{
-    ClipMap, CollisionWorld, DynamicVehicleSpec, MASK_SOLID, SeatRole,
-    VEHICLE_CHASE_CAM_BACK_DIST, VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT, VEHICLE_CHASE_CAM_UP_OFFSET,
-    VehicleDefId, VehicleMoveState, angle_vectors, vehicle_chase_arm_direction,
+    ClipMap, CollisionWorld, DynamicVehicleSpec, MASK_SOLID, SeatRole, VEHICLE_CHASE_CAM_BACK_DIST,
+    VEHICLE_CHASE_CAM_TRACE_HALF_EXTENT, VEHICLE_CHASE_CAM_UP_OFFSET, VehicleDefId,
+    VehicleMoveState, angle_vectors, vehicle_chase_arm_direction,
     vehicle_seat_world_transform_with_spec,
 };
 use glam::Vec3;

@@ -1978,7 +1978,9 @@ fn client_observer_eyes_returns_chase_camera_for_tank_driver_only() {
         eye0
     );
     assert!(
-        chase0.pivot_origin.is_some_and(|p| p.z > tank.move_state.origin.z + 100.0),
+        chase0
+            .pivot_origin
+            .is_some_and(|p| p.z > tank.move_state.origin.z + 100.0),
         "tank chase pivot should be elevated above hull: {:?}",
         chase0.pivot_origin
     );
@@ -1995,12 +1997,9 @@ fn client_observer_eyes_returns_chase_camera_for_tank_driver_only() {
     let truck = host
         .vehicle_by_entity(t1.vehicle_entity_num)
         .expect("truck");
-    let truck_pose = etgold_physics::vehicle_seat_world_transform_with_spec(
-        &truck.move_state,
-        &truck.spec,
-        0,
-    )
-    .expect("truck driver seat pose");
+    let truck_pose =
+        etgold_physics::vehicle_seat_world_transform_with_spec(&truck.move_state, &truck.spec, 0)
+            .expect("truck driver seat pose");
     assert!(
         (eye1 - truck_pose.eye_origin).length() < 1e-3,
         "truck driver primary eye must match seat eye"
@@ -2012,6 +2011,9 @@ fn client_observer_eyes_returns_chase_camera_for_tank_driver_only() {
 
     let ps4 = host.client_player_state(4);
     let (eye4, chase4) = host.client_observer_eyes(&ps4, world);
-    assert_eq!(eye4, ps4.origin + Vec3::new(0.0, 0.0, ps4.viewheight as f32));
+    assert_eq!(
+        eye4,
+        ps4.origin + Vec3::new(0.0, 0.0, ps4.viewheight as f32)
+    );
     assert!(chase4.is_none(), "on-foot player has no chase camera");
 }

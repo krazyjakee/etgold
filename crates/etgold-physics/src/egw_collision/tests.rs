@@ -1312,10 +1312,8 @@ fn pmove_heightfield_sharp_spike_has_no_phantom_solid_trap() {
     };
     let mut manifest = base_manifest();
     manifest.tiles.push(tile.clone());
-    let world = EgwCollisionWorld::from_manifest(
-        &manifest,
-        vec![EgwHeightfieldData::new(tile, data)],
-    );
+    let world =
+        EgwCollisionWorld::from_manifest(&manifest, vec![EgwHeightfieldData::new(tile, data)]);
 
     // Standing boxes on the lower slopes next to sloped diagonal and axial ridge edges must NOT
     // be falsely flagged as `start_solid` / `all_solid` by adjacent unbeveled triangle prisms.
@@ -1342,9 +1340,9 @@ fn pmove_heightfield_sharp_spike_has_no_phantom_solid_trap() {
         ..PmoveConfig::default()
     };
     let approaches = [
-        (Vec3::new(-40.0, 20.0, 25.0), 0.0_f32),    // +X into west flank
+        (Vec3::new(-40.0, 20.0, 25.0), 0.0_f32), // +X into west flank
         (Vec3::new(168.0, 80.0, 25.0), 180.0_f32), // -X into east flank
-        (Vec3::new(40.0, -40.0, 25.0), 90.0_f32),  // +Y into south flank
+        (Vec3::new(40.0, -40.0, 25.0), 90.0_f32), // +Y into south flank
         (Vec3::new(80.0, 168.0, 25.0), -90.0_f32), // -Y into north flank
         (Vec3::new(-30.0, -30.0, 25.0), 45.0_f32), // diagonal into SW crest
     ];
