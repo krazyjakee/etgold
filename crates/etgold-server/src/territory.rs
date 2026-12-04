@@ -51,6 +51,10 @@ const _: () = assert!(
 /// Wire schema version carried in [`CS_TERRITORY_META`].
 pub const TERRITORY_WIRE_VERSION: u8 = 1;
 
+/// Default minimum interval (ms) between smooth capture-progress / ticket-bleed configstring
+/// flushes (~4 Hz) when no discrete territory event occurred (#132).
+pub const DEFAULT_TERRITORY_SMOOTH_CONFIGSTRING_INTERVAL_MS: i32 = 250;
+
 /// Reserved configstring slot (`943`) for mode metadata, tickets, scores, active front, and winner.
 pub const CS_TERRITORY_META: u16 = 943;
 /// First reserved configstring slot (`944..954`) for chunked region state records.
@@ -686,6 +690,48 @@ pub struct SpawnOption {
     pub yaw_deg: f32,
 }
 
+/// Player's explicit territory spawn point preference (`setspawnpt`), resolved against cached
+/// per-team base spawns and the player's own active fireteam rally point (#132).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TerritorySpawnChoice {
+    /// Permanent spawn owned by region index.
+    Region(usize),
+    /// Engineer-constructed forward spawn ID.
+    ForwardSpawn(u32),
+    /// Active, unblocked rally point belonging to the player's fireteam.
+    SquadRally,
+}
+
+/// Per-client territory HQ-supply and preferred-spawn sync payload passed directly across
+/// [`crate::game_abi::GameEngineBridge`] without string encoding/parsing (#132).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerritoryClientSync {
+    /// `true` when the player is inside an HQ-supplied friendly region (or outside all regions).
+    /// Cut-off regions set this to `false` to disable resupply.
+    pub supplied: bool,
+    /// Resolved respawn override `(origin, yaw_deg, is_squad_rally)` in native Z-up Quake units.
+    pub preferred_spawn: Option<(Vec3, f32, bool)>,
+}
+
+impl TerritoryClientSync {
+    /// Legacy pipe-delimited string representation retained for `vm_ext_get_value` compatibility.
+    #[must_use]
+    pub fn encode(self) -> String {
+        match self.preferred_spawn {
+            Some((pos, yaw, is_rally)) => format!(
+                "{}|1|{}|{:.3}|{:.3}|{:.3}|{:.3}",
+                u8::from(self.supplied),
+                u8::from(is_rally),
+                pos.x,
+                pos.y,
+                pos.z,
+                yaw
+            ),
+            None => format!("{}|0|0|0|0|0|0", u8::from(self.supplied)),
+        }
+    }
+}
+
 /// Single expanded fireteam supporting Native 128-player battles (`16` per team × `8` members).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeFireteam {
@@ -995,6 +1041,22 @@ pub struct TerritoryEngine {
     pub fireteams: ExpandedFireteamManager,
     /// Pending events emitted since the last [`Self::drain_events`].
     events: Vec<TerritoryEvent>,
+    /// Monotonic revision bumped whenever wire-visible or spawn-visible territory state changes
+    /// (#132).
+    revision: u64,
+    /// Last [`Self::revision`] emitted via [`Self::encode_configstrings_if_dirty`].
+    last_encoded_revision: u64,
+    /// Server timestamp (ms) of the last configstring emission.
+    last_encoded_ms: Option<i32>,
+    /// `true` when a discrete state change requires an immediate configstring flush.
+    discrete_dirty: bool,
+    /// `true` when smooth progress/ticket/dominance updates await a throttled flush.
+    smooth_dirty: bool,
+    /// Cached per-team base spawn lists (`[Axis, Allies]`: permanent region spawns + constructed
+    /// forward spawns) keyed against [`Self::revision`] (#132).
+    cached_base_spawns: [Vec<SpawnOption>; 2],
+    /// Revision stamp of each entry in [`Self::cached_base_spawns`].
+    cached_base_spawns_rev: [u64; 2],
 }
 
 impl TerritoryEngine {
@@ -1186,8 +1248,15 @@ impl TerritoryEngine {
             rally_points: BTreeMap::new(),
             fireteams: ExpandedFireteamManager::new(),
             events: Vec::new(),
+            revision: 1,
+            last_encoded_revision: 0,
+            last_encoded_ms: None,
+            discrete_dirty: true,
+            smooth_dirty: false,
+            cached_base_spawns: [Vec::new(), Vec::new()],
+            cached_base_spawns_rev: [0, 0],
         };
-        engine.recompute_supply(false);
+        let _ = engine.recompute_supply(false);
         Ok(engine)
     }
 
@@ -1377,6 +1446,54 @@ impl TerritoryEngine {
         &self.rally_points
     }
 
+    /// Current monotonic state revision bumped whenever wire-visible or spawn-visible territory
+    /// state changes (#132).
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Mark the current [`Self::revision`] as already encoded at `server_time_ms` (e.g. after an
+    /// explicit map-load call to [`Self::encode_configstrings`]).
+    pub fn mark_configstrings_encoded(&mut self, server_time_ms: i32) {
+        self.last_encoded_revision = self.revision;
+        self.last_encoded_ms = Some(server_time_ms);
+        self.discrete_dirty = false;
+        self.smooth_dirty = false;
+    }
+
+    /// Encode territory configstrings only when territory state changed since the previous encode
+    /// (#132):
+    /// - Discrete transitions (ownership flips, contested/supply/forward-spawn/rally/win changes,
+    ///   capture-rate changes) flush **immediately**.
+    /// - Smooth ticks (capture progress percentage, Conquest ticket bleed, dominance hold %) are
+    ///   throttled to `min_smooth_interval_ms` (e.g.
+    ///   [`DEFAULT_TERRITORY_SMOOTH_CONFIGSTRING_INTERVAL_MS`] = 250 ms / 4 Hz).
+    /// - Steady idle ticks return `None` with zero `String` allocations.
+    #[must_use]
+    pub fn encode_configstrings_if_dirty(
+        &mut self,
+        server_time_ms: i32,
+        min_smooth_interval_ms: i32,
+    ) -> Option<Vec<(u16, String)>> {
+        if self.last_encoded_revision == self.revision && !self.discrete_dirty && !self.smooth_dirty
+        {
+            return None;
+        }
+        let force_immediate = self.last_encoded_revision == 0 || self.discrete_dirty;
+        if !force_immediate {
+            let min_interval = min_smooth_interval_ms.max(0);
+            if let Some(prev_ms) = self.last_encoded_ms
+                && server_time_ms.saturating_sub(prev_ms) < min_interval
+            {
+                return None;
+            }
+        }
+        let encoded = self.encode_configstrings(server_time_ms);
+        self.mark_configstrings_encoded(server_time_ms);
+        Some(encoded)
+    }
+
     /// Drain all semantic events accumulated since the previous drain.
     pub fn drain_events(&mut self) -> Vec<TerritoryEvent> {
         std::mem::take(&mut self.events)
@@ -1400,17 +1517,33 @@ impl TerritoryEngine {
         } else {
             100.0
         };
+        let mut pt_changed = false;
         for pt in &mut region.capture_points {
+            if pt.owner != owner
+                || pt.capturing_team != owner
+                || (pt.progress - pct).abs() > f32::EPSILON
+                || pt.rate_pct_per_sec != 0.0
+                || pt.contested
+            {
+                pt_changed = true;
+            }
             pt.owner = owner;
             pt.capturing_team = owner;
             pt.progress = pct;
             pt.rate_pct_per_sec = 0.0;
             pt.contested = false;
         }
+        if region.contested {
+            region.contested = false;
+            pt_changed = true;
+        }
         if old_owner != owner {
             self.destroy_forward_spawns_in_region_not_owned_by(region_idx, owner);
         }
-        self.recompute_supply(true);
+        let supply_changed = self.recompute_supply(true);
+        if old_owner != owner || pt_changed || supply_changed {
+            self.mark_discrete_dirty();
+        }
         Ok(())
     }
 
@@ -1521,13 +1654,18 @@ impl TerritoryEngine {
         {
             return;
         }
+        let prev_axis = self.axis_tickets();
+        let prev_allies = self.allies_tickets();
         let loss = self.config.conquest_ticket_loss_per_death as f32;
         match victim_team {
             EntityTeam::Axis => self.axis_tickets = (self.axis_tickets - loss).max(0.0),
             EntityTeam::Allies => self.allies_tickets = (self.allies_tickets - loss).max(0.0),
             EntityTeam::Neutral => return,
         }
-        self.check_ticket_victory();
+        let won = self.check_ticket_victory();
+        if !won && (self.axis_tickets() != prev_axis || self.allies_tickets() != prev_allies) {
+            self.mark_discrete_dirty();
+        }
     }
 
     /// Advance the territory simulation by `dt_ms` milliseconds at `server_time_ms` given the
@@ -1539,9 +1677,13 @@ impl TerritoryEngine {
 
         let dt_sec = (dt_ms as f32) * 0.001;
         self.elapsed_match_ms = self.elapsed_match_ms.saturating_add(dt_ms);
+        let mut discrete_changed = false;
+        let mut smooth_changed = false;
 
         // 1. Update squad rally points (expiry, enemy proximity block, enemy overrun).
-        self.update_rally_points(server_time_ms, players);
+        if self.update_rally_points(server_time_ms, players) {
+            discrete_changed = true;
+        }
 
         // 2. Step every capture point in every region.
         let region_count = self.regions.len();
@@ -1552,6 +1694,7 @@ impl TerritoryEngine {
             let axis_can_attack = self.can_team_capture_region(EntityTeam::Axis, r_idx);
             let allies_can_attack = self.can_team_capture_region(EntityTeam::Allies, r_idx);
             let current_region_owner = self.regions[r_idx].owner;
+            let old_region_contested = self.regions[r_idx].contested;
 
             let mut region_contested = false;
             let point_count = self.regions[r_idx].capture_points.len();
@@ -1566,7 +1709,16 @@ impl TerritoryEngine {
                     )
                 };
 
-                let old_pt_owner = self.regions[r_idx].capture_points[p_idx].owner;
+                let (old_pt_owner, old_cap_team, old_pct, old_rate10, old_contested) = {
+                    let pt = &self.regions[r_idx].capture_points[p_idx];
+                    (
+                        pt.owner,
+                        pt.capturing_team,
+                        pt.progress_pct(),
+                        encode_rate10(pt.rate_pct_per_sec),
+                        pt.contested,
+                    )
+                };
                 let step = step_capture_point(
                     &mut self.regions[r_idx].capture_points[p_idx],
                     &self.config,
@@ -1581,6 +1733,24 @@ impl TerritoryEngine {
                         server_time_ms,
                     },
                 );
+                let (new_cap_team, new_pct, new_rate10, new_contested) = {
+                    let pt = &self.regions[r_idx].capture_points[p_idx];
+                    (
+                        pt.capturing_team,
+                        pt.progress_pct(),
+                        encode_rate10(pt.rate_pct_per_sec),
+                        pt.contested,
+                    )
+                };
+                if step.new_owner != old_pt_owner
+                    || new_cap_team != old_cap_team
+                    || new_rate10 != old_rate10
+                    || new_contested != old_contested
+                {
+                    discrete_changed = true;
+                } else if new_pct != old_pct {
+                    smooth_changed = true;
+                }
                 if step.contested {
                     region_contested = true;
                 }
@@ -1595,6 +1765,9 @@ impl TerritoryEngine {
             }
 
             self.regions[r_idx].contested = region_contested;
+            if region_contested != old_region_contested {
+                discrete_changed = true;
+            }
 
             // Check multi-point / single-point region ownership rule.
             if let Some(new_owner) = evaluate_region_owner(
@@ -1606,6 +1779,7 @@ impl TerritoryEngine {
             {
                 self.regions[r_idx].owner = new_owner;
                 any_region_flipped = true;
+                discrete_changed = true;
                 self.destroy_forward_spawns_in_region_not_owned_by(r_idx, new_owner);
                 self.events.push(TerritoryEvent::RegionOwnerChanged {
                     region_idx: r_idx,
@@ -1630,7 +1804,8 @@ impl TerritoryEngine {
 
         // 3. Recompute HQ supply-line BFS whenever ownership changes.
         if any_region_flipped {
-            self.recompute_supply(true);
+            let _ = self.recompute_supply(true);
+            discrete_changed = true;
         }
 
         // 4. Check immediate enemy HQ capture victory.
@@ -1645,6 +1820,8 @@ impl TerritoryEngine {
         // 5. Conquest ticket bleed & regional score accumulation.
         let (axis_non_hq, allies_non_hq, total_non_hq) = self.count_non_hq_regions();
         if self.mode == TerritoryMode::Conquest {
+            let prev_axis_tickets = self.axis_tickets();
+            let prev_allies_tickets = self.allies_tickets();
             if axis_non_hq > allies_non_hq {
                 let diff = (axis_non_hq - allies_non_hq) as f32;
                 let bleed = diff * self.config.conquest_bleed_per_region_per_sec * dt_sec;
@@ -1653,6 +1830,11 @@ impl TerritoryEngine {
                 let diff = (allies_non_hq - axis_non_hq) as f32;
                 let bleed = diff * self.config.conquest_bleed_per_region_per_sec * dt_sec;
                 self.axis_tickets = (self.axis_tickets - bleed).max(0.0);
+            }
+            if self.axis_tickets() != prev_axis_tickets
+                || self.allies_tickets() != prev_allies_tickets
+            {
+                smooth_changed = true;
             }
             if self.check_ticket_victory() {
                 return;
@@ -1664,6 +1846,8 @@ impl TerritoryEngine {
             && self.config.dominance_hold_duration_ms > 0
             && total_non_hq > 0
         {
+            let prev_dom_team = self.dominance_hold_team;
+            let prev_dom_pct = self.dominance_hold_pct();
             let threshold =
                 ((total_non_hq as f32) * self.config.dominance_hold_fraction).ceil() as usize;
             let threshold = threshold.max(1);
@@ -1686,6 +1870,12 @@ impl TerritoryEngine {
                 };
             }
 
+            if self.dominance_hold_team != prev_dom_team {
+                discrete_changed = true;
+            } else if self.dominance_hold_pct() != prev_dom_pct {
+                smooth_changed = true;
+            }
+
             if self.dominance_hold_team != EntityTeam::Neutral
                 && self.dominance_hold_ms >= self.config.dominance_hold_duration_ms
             {
@@ -1704,6 +1894,13 @@ impl TerritoryEngine {
                 winner,
                 reason: WinReason::TimeLimit,
             });
+            return;
+        }
+
+        if discrete_changed {
+            self.mark_discrete_dirty();
+        } else if smooth_changed {
+            self.mark_smooth_dirty();
         }
     }
 
@@ -1766,6 +1963,7 @@ impl TerritoryEngine {
                 constructed: false,
             },
         );
+        self.mark_discrete_dirty();
         Ok(id)
     }
 
@@ -1829,6 +2027,7 @@ impl TerritoryEngine {
                 region_idx,
                 team,
             });
+            self.mark_discrete_dirty();
         }
         Ok(now_built)
     }
@@ -1867,6 +2066,7 @@ impl TerritoryEngine {
                     region_idx: removed.region_idx,
                     team: removed.team,
                 });
+                self.mark_discrete_dirty();
             }
             return true;
         }
@@ -1944,6 +2144,7 @@ impl TerritoryEngine {
         );
         self.events
             .push(TerritoryEvent::RallyPointPlaced { fireteam_id, team });
+        self.mark_discrete_dirty();
         Ok(fireteam_id)
     }
 
@@ -1975,6 +2176,7 @@ impl TerritoryEngine {
                 fireteam_id: ft_id,
                 team,
             });
+            self.mark_discrete_dirty();
         }
         Some(option)
     }
@@ -2001,9 +2203,122 @@ impl TerritoryEngine {
             self.rally_points.remove(&fireteam_id);
             self.events
                 .push(TerritoryEvent::RallyPointRemoved { fireteam_id, team });
+            self.mark_discrete_dirty();
             return true;
         }
         false
+    }
+
+    /// Return cached per-team base spawn options (permanent spawns in friendly supplied regions +
+    /// constructed forward spawns in friendly supplied regions), recomputed at most once per
+    /// `(revision, team)` (#132).
+    #[must_use]
+    pub fn team_base_spawns(&mut self, team: EntityTeam) -> &[SpawnOption] {
+        let slot = match team {
+            EntityTeam::Axis => 0,
+            EntityTeam::Allies => 1,
+            EntityTeam::Neutral => return &[],
+        };
+        if self.cached_base_spawns_rev[slot] != self.revision {
+            collect_team_base_spawns_into(
+                &self.regions,
+                &self.forward_spawns,
+                team,
+                &mut self.cached_base_spawns[slot],
+            );
+            self.cached_base_spawns_rev[slot] = self.revision;
+        }
+        &self.cached_base_spawns[slot]
+    }
+
+    /// Zero-allocation `O(1)` lookup of `client_num`'s active, unblocked fireteam rally spawn at
+    /// `server_time_ms` (#132).
+    #[must_use]
+    pub fn active_rally_spawn_for_player(
+        &self,
+        client_num: i32,
+        team: EntityTeam,
+        server_time_ms: i32,
+    ) -> Option<SpawnOption> {
+        if team == EntityTeam::Neutral {
+            return None;
+        }
+        let ft = self.fireteams.fireteam_of(client_num)?;
+        if ft.team != team {
+            return None;
+        }
+        let rally = self.rally_points.get(&ft.id)?;
+        if rally.enemy_blocked
+            || rally.remaining_spawns == 0
+            || server_time_ms >= rally.expires_at_ms
+        {
+            return None;
+        }
+        Some(SpawnOption {
+            kind: SpawnOptionKind::SquadRally { fireteam_id: ft.id },
+            origin: rally.origin,
+            yaw_deg: rally.yaw_deg,
+        })
+    }
+
+    /// Resolve a client's [`TerritoryClientSync`] (HQ supply status + preferred respawn override)
+    /// using the per-revision cached [`Self::team_base_spawns`] slice and `O(1)` rally lookup —
+    /// zero heap allocations per player (#132).
+    #[must_use]
+    pub fn resolve_client_sync_cached(
+        &mut self,
+        client_num: i32,
+        team: EntityTeam,
+        origin: Vec3,
+        server_time_ms: i32,
+        selected_spawn: Option<TerritorySpawnChoice>,
+    ) -> TerritoryClientSync {
+        let supplied = if team == EntityTeam::Neutral {
+            false
+        } else if let Some(r_idx) = self.region_at_position(origin) {
+            let region = &self.regions[r_idx];
+            region.owner == team && region.supplied
+        } else {
+            true
+        };
+        let rally_opt = self.active_rally_spawn_for_player(client_num, team, server_time_ms);
+        let base = self.team_base_spawns(team);
+        let preferred_opt = match selected_spawn {
+            Some(TerritorySpawnChoice::Region(r_idx)) => base
+                .iter()
+                .copied()
+                .find(|opt| {
+                    matches!(
+                        opt.kind,
+                        SpawnOptionKind::RegionSpawn { region_idx } if region_idx == r_idx
+                    )
+                })
+                .or_else(|| base.first().copied())
+                .or(rally_opt),
+            Some(TerritorySpawnChoice::ForwardSpawn(fs_id)) => base
+                .iter()
+                .copied()
+                .find(|opt| {
+                    matches!(
+                        opt.kind,
+                        SpawnOptionKind::ForwardSpawn {
+                            forward_spawn_id, ..
+                        } if forward_spawn_id == fs_id
+                    )
+                })
+                .or_else(|| base.first().copied())
+                .or(rally_opt),
+            Some(TerritorySpawnChoice::SquadRally) => rally_opt.or_else(|| base.first().copied()),
+            None => base.first().copied().or(rally_opt),
+        };
+        let preferred_spawn = preferred_opt.map(|opt| {
+            let is_rally = matches!(opt.kind, SpawnOptionKind::SquadRally { .. });
+            (opt.origin, opt.yaw_deg, is_rally)
+        });
+        TerritoryClientSync {
+            supplied,
+            preferred_spawn,
+        }
     }
 
     /// List all currently valid spawn options for `client_num` on `team` at `server_time_ms`:
@@ -2021,51 +2336,10 @@ impl TerritoryEngine {
             return Vec::new();
         }
         let mut out = Vec::new();
-
-        for region in &self.regions {
-            if region.owner != team || !region.supplied {
-                continue;
-            }
-            for sp in &region.spawns {
-                if sp.preferred_team == EntityTeam::Neutral || sp.preferred_team == team {
-                    out.push(SpawnOption {
-                        kind: SpawnOptionKind::RegionSpawn {
-                            region_idx: region.index,
-                        },
-                        origin: sp.origin,
-                        yaw_deg: sp.yaw_deg,
-                    });
-                }
-            }
+        collect_team_base_spawns_into(&self.regions, &self.forward_spawns, team, &mut out);
+        if let Some(rally) = self.active_rally_spawn_for_player(client_num, team, server_time_ms) {
+            out.push(rally);
         }
-
-        for fs in self.forward_spawns.values() {
-            if fs.constructed && fs.team == team && self.can_spawn_in_region(team, fs.region_idx) {
-                out.push(SpawnOption {
-                    kind: SpawnOptionKind::ForwardSpawn {
-                        forward_spawn_id: fs.id,
-                        region_idx: fs.region_idx,
-                    },
-                    origin: fs.origin,
-                    yaw_deg: fs.yaw_deg,
-                });
-            }
-        }
-
-        if let Some(ft) = self.fireteams.fireteam_of(client_num)
-            && ft.team == team
-            && let Some(rally) = self.rally_points.get(&ft.id)
-            && !rally.enemy_blocked
-            && rally.remaining_spawns > 0
-            && server_time_ms < rally.expires_at_ms
-        {
-            out.push(SpawnOption {
-                kind: SpawnOptionKind::SquadRally { fireteam_id: ft.id },
-                origin: rally.origin,
-                yaw_deg: rally.yaw_deg,
-            });
-        }
-
         out
     }
 
@@ -2091,16 +2365,7 @@ impl TerritoryEngine {
             .and_then(|o| o.winner)
             .map(team_to_wire)
             .unwrap_or(0);
-        let hold_pct = if self.dominance_hold_team != EntityTeam::Neutral
-            && self.config.dominance_hold_duration_ms > 0
-        {
-            ((self.dominance_hold_ms as f32 / self.config.dominance_hold_duration_ms as f32)
-                * 100.0)
-                .round()
-                .clamp(0.0, 100.0) as u8
-        } else {
-            0
-        };
+        let hold_pct = self.dominance_hold_pct();
 
         let meta = format!(
             "v={};m={};rc={};lc={};at={};lt={};as={};ls={};af={};w={};wh={}:{}",
@@ -2155,10 +2420,7 @@ impl TerritoryEngine {
         let mut cap_records = Vec::new();
         for region in &self.regions {
             for pt in &region.capture_points {
-                let rate10 = (pt.rate_pct_per_sec * 10.0)
-                    .round()
-                    .clamp(f32::from(i16::MIN), f32::from(i16::MAX))
-                    as i16;
+                let rate10 = encode_rate10(pt.rate_pct_per_sec);
                 let stamp = if pt.last_update_ms != 0 {
                     pt.last_update_ms
                 } else {
@@ -2255,15 +2517,21 @@ impl TerritoryEngine {
     }
 
     /// Recompute `supplied` on every region using BFS rooted at each team's HQ region(s).
-    fn recompute_supply(&mut self, emit_events: bool) {
+    /// Returns `true` if any region's `supplied` flag changed.
+    fn recompute_supply(&mut self, emit_events: bool) -> bool {
         let prev_supplied: Vec<(EntityTeam, bool)> =
             self.regions.iter().map(|r| (r.owner, r.supplied)).collect();
 
         if self.mode == TerritoryMode::Conquest {
+            let mut any_changed = false;
             for region in &mut self.regions {
-                region.supplied = region.owner != EntityTeam::Neutral;
+                let new_sup = region.owner != EntityTeam::Neutral;
+                if region.supplied != new_sup {
+                    any_changed = true;
+                }
+                region.supplied = new_sup;
             }
-            return;
+            return any_changed;
         }
 
         let mut supplied = vec![false; self.regions.len()];
@@ -2285,8 +2553,12 @@ impl TerritoryEngine {
             }
         }
 
+        let mut any_changed = false;
         for (idx, region) in self.regions.iter_mut().enumerate() {
             let new_sup = region.owner != EntityTeam::Neutral && supplied[idx];
+            if region.supplied != new_sup {
+                any_changed = true;
+            }
             region.supplied = new_sup;
             if emit_events {
                 let (prev_owner, prev_sup) = prev_supplied[idx];
@@ -2305,6 +2577,7 @@ impl TerritoryEngine {
                 }
             }
         }
+        any_changed
     }
 
     fn is_frontline_attackable(&self, team: EntityTeam, region_idx: usize) -> bool {
@@ -2348,8 +2621,9 @@ impl TerritoryEngine {
         }
     }
 
-    fn update_rally_points(&mut self, server_time_ms: i32, players: &[PlayerPresence]) {
+    fn update_rally_points(&mut self, server_time_ms: i32, players: &[PlayerPresence]) -> bool {
         let mut to_remove = Vec::new();
+        let mut any_changed = false;
         for (&ft_id, rally) in &mut self.rally_points {
             if server_time_ms >= rally.expires_at_ms || rally.remaining_spawns == 0 {
                 to_remove.push((ft_id, rally.team));
@@ -2364,12 +2638,16 @@ impl TerritoryEngine {
                 to_remove.push((ft_id, rally.team));
                 continue;
             }
-            rally.enemy_blocked = has_living_enemy_within(
+            let blocked = has_living_enemy_within(
                 rally.origin,
                 rally.team,
                 self.config.rally_enemy_block_radius,
                 players,
             );
+            if rally.enemy_blocked != blocked {
+                rally.enemy_blocked = blocked;
+                any_changed = true;
+            }
         }
         for (ft_id, team) in to_remove {
             self.rally_points.remove(&ft_id);
@@ -2377,7 +2655,9 @@ impl TerritoryEngine {
                 fireteam_id: ft_id,
                 team,
             });
+            any_changed = true;
         }
+        any_changed
     }
 
     fn destroy_forward_spawns_in_region_not_owned_by(
@@ -2495,10 +2775,89 @@ impl TerritoryEngine {
         None
     }
 
+    #[inline]
+    fn mark_discrete_dirty(&mut self) {
+        self.revision = self.revision.saturating_add(1);
+        self.discrete_dirty = true;
+    }
+
+    #[inline]
+    fn mark_smooth_dirty(&mut self) {
+        self.revision = self.revision.saturating_add(1);
+        self.smooth_dirty = true;
+    }
+
+    fn dominance_hold_pct(&self) -> u8 {
+        if self.dominance_hold_team != EntityTeam::Neutral
+            && self.config.dominance_hold_duration_ms > 0
+        {
+            ((self.dominance_hold_ms as f32 / self.config.dominance_hold_duration_ms as f32)
+                * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u8
+        } else {
+            0
+        }
+    }
+
     fn finish_match(&mut self, outcome: MatchOutcome) {
         if self.outcome.is_none() {
             self.outcome = Some(outcome);
             self.events.push(TerritoryEvent::MatchEnded(outcome));
+            self.mark_discrete_dirty();
+        }
+    }
+}
+
+#[inline]
+fn encode_rate10(rate_pct_per_sec: f32) -> i16 {
+    (rate_pct_per_sec * 10.0)
+        .round()
+        .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
+}
+
+fn collect_team_base_spawns_into(
+    regions: &[TerritoryRegionState],
+    forward_spawns: &BTreeMap<u32, ForwardSpawnState>,
+    team: EntityTeam,
+    out: &mut Vec<SpawnOption>,
+) {
+    out.clear();
+    if team == EntityTeam::Neutral {
+        return;
+    }
+    for region in regions {
+        if region.owner != team || !region.supplied {
+            continue;
+        }
+        for sp in &region.spawns {
+            if sp.preferred_team == EntityTeam::Neutral || sp.preferred_team == team {
+                out.push(SpawnOption {
+                    kind: SpawnOptionKind::RegionSpawn {
+                        region_idx: region.index,
+                    },
+                    origin: sp.origin,
+                    yaw_deg: sp.yaw_deg,
+                });
+            }
+        }
+    }
+
+    for fs in forward_spawns.values() {
+        if fs.constructed
+            && fs.team == team
+            && regions
+                .get(fs.region_idx)
+                .is_some_and(|r| r.owner == team && r.supplied)
+        {
+            out.push(SpawnOption {
+                kind: SpawnOptionKind::ForwardSpawn {
+                    forward_spawn_id: fs.id,
+                    region_idx: fs.region_idx,
+                },
+                origin: fs.origin,
+                yaw_deg: fs.yaw_deg,
+            });
         }
     }
 }
@@ -3873,5 +4232,383 @@ mod tests {
                 reason: WinReason::TimeLimit,
             })
         );
+    }
+
+    #[test]
+    fn revision_and_dirty_configstrings_skip_idle_ticks_and_throttle_smooth_capture() {
+        let regions = vec![
+            make_region(
+                "axis_hq",
+                "Axis HQ",
+                -2000.0,
+                0.0,
+                Some(EntityTeam::Axis),
+                EntityTeam::Axis,
+                &["HQ"],
+            ),
+            make_region(
+                "mid",
+                "Town Square",
+                0.0,
+                0.0,
+                None,
+                EntityTeam::Neutral,
+                &["A"],
+            ),
+            make_region(
+                "allies_hq",
+                "Allies HQ",
+                2000.0,
+                0.0,
+                Some(EntityTeam::Allies),
+                EntityTeam::Allies,
+                &["HQ"],
+            ),
+        ];
+        let links = vec![
+            ("axis_hq".to_owned(), "mid".to_owned()),
+            ("mid".to_owned(), "allies_hq".to_owned()),
+        ];
+        let cfg = TerritoryConfig {
+            base_capture_rate_pct_per_sec: 20.0,
+            max_capture_rate_pct_per_sec: 20.0,
+            dominance_hold_fraction: 0.0,
+            time_limit_ms: 0,
+            ..Default::default()
+        };
+        let mut engine =
+            TerritoryEngine::new(TerritoryMode::Territory, cfg, regions, links).expect("init");
+
+        let rev0 = engine.revision();
+        assert!(engine.encode_configstrings_if_dirty(0, 250).is_some());
+
+        // Steady idle ticks must not bump revision or rebuild configstrings.
+        for step in 1..=5 {
+            let t = step * 50;
+            engine.tick(t, 50, &[]);
+            assert_eq!(engine.revision(), rev0);
+            assert!(engine.encode_configstrings_if_dirty(t, 250).is_none());
+        }
+
+        // First capture tick changes rate & capturing_team -> discrete immediate flush.
+        let cap_player = [player(
+            0,
+            EntityTeam::Axis,
+            Vec3::new(0.0, 0.0, 32.0),
+            true,
+            300,
+        )];
+        engine.tick(300, 50, &cap_player);
+        assert!(engine.revision() > rev0);
+        assert!(engine.encode_configstrings_if_dirty(300, 250).is_some());
+
+        // Subsequent smooth progress ticks (< 250 ms) bump revision but stay throttled.
+        for t in [350, 400, 450, 500] {
+            let before = engine.revision();
+            engine.tick(t, 50, &cap_player);
+            assert!(engine.revision() > before);
+            assert!(engine.encode_configstrings_if_dirty(t, 250).is_none());
+        }
+
+        // Reaching min_smooth_interval_ms (550 - 300 == 250 ms) flushes smooth updates.
+        engine.tick(550, 50, &cap_player);
+        assert!(engine.encode_configstrings_if_dirty(550, 250).is_some());
+    }
+
+    #[test]
+    fn discrete_territory_changes_flush_configstrings_immediately() {
+        let regions = vec![
+            make_region(
+                "axis_hq",
+                "Axis HQ",
+                -3000.0,
+                0.0,
+                Some(EntityTeam::Axis),
+                EntityTeam::Axis,
+                &["HQ"],
+            ),
+            make_region(
+                "bridge",
+                "Bridge",
+                -1000.0,
+                0.0,
+                None,
+                EntityTeam::Axis,
+                &["A"],
+            ),
+            make_region(
+                "outpost",
+                "Outpost",
+                1000.0,
+                0.0,
+                None,
+                EntityTeam::Axis,
+                &["A"],
+            ),
+            make_region(
+                "allies_hq",
+                "Allies HQ",
+                3000.0,
+                0.0,
+                Some(EntityTeam::Allies),
+                EntityTeam::Allies,
+                &["HQ"],
+            ),
+        ];
+        let links = vec![
+            ("axis_hq".to_owned(), "bridge".to_owned()),
+            ("bridge".to_owned(), "outpost".to_owned()),
+            ("outpost".to_owned(), "allies_hq".to_owned()),
+        ];
+        let mut engine = TerritoryEngine::new(
+            TerritoryMode::Territory,
+            TerritoryConfig::default(),
+            regions,
+            links,
+        )
+        .expect("init");
+        assert!(engine.encode_configstrings_if_dirty(1000, 250).is_some());
+
+        // Forward spawn construction flushes immediately (< 250 ms).
+        let fs_id = engine
+            .start_forward_spawn(
+                EntityTeam::Axis,
+                2,
+                Vec3::new(1000.0, 0.0, 32.0),
+                0.0,
+                true,
+            )
+            .expect("start fs");
+        assert!(
+            engine
+                .contribute_forward_spawn_build(fs_id, EntityTeam::Axis, true, 100.0)
+                .unwrap()
+        );
+        assert!(engine.encode_configstrings_if_dirty(1050, 250).is_some());
+
+        // Squad rally placement flushes immediately (< 250 ms).
+        let _ = engine
+            .fireteams
+            .create_fireteam(EntityTeam::Axis, 0, false)
+            .expect("create fireteam");
+        engine
+            .place_squad_rally_point(0, Vec3::new(-1000.0, 0.0, 32.0), 0.0, 1100, &[])
+            .expect("place rally");
+        assert!(engine.encode_configstrings_if_dirty(1100, 250).is_some());
+
+        // Ownership flip + HQ supply cut-off flushes immediately (< 250 ms).
+        engine
+            .set_region_owner(1, EntityTeam::Allies)
+            .expect("flip bridge");
+        assert!(engine.encode_configstrings_if_dirty(1150, 250).is_some());
+        assert!(engine.encode_configstrings_if_dirty(1200, 250).is_none());
+    }
+
+    #[test]
+    fn team_base_spawns_cache_matches_available_spawns_and_invalidates_on_revision() {
+        let regions = vec![
+            make_region(
+                "axis_hq",
+                "Axis HQ",
+                -3000.0,
+                0.0,
+                Some(EntityTeam::Axis),
+                EntityTeam::Axis,
+                &["HQ"],
+            ),
+            make_region(
+                "bridge",
+                "Bridge",
+                -1000.0,
+                0.0,
+                None,
+                EntityTeam::Axis,
+                &["A"],
+            ),
+            make_region(
+                "outpost",
+                "Outpost",
+                1000.0,
+                0.0,
+                None,
+                EntityTeam::Axis,
+                &["A"],
+            ),
+            make_region(
+                "allies_hq",
+                "Allies HQ",
+                3000.0,
+                0.0,
+                Some(EntityTeam::Allies),
+                EntityTeam::Allies,
+                &["HQ"],
+            ),
+        ];
+        let links = vec![
+            ("axis_hq".to_owned(), "bridge".to_owned()),
+            ("bridge".to_owned(), "outpost".to_owned()),
+            ("outpost".to_owned(), "allies_hq".to_owned()),
+        ];
+        let mut engine = TerritoryEngine::new(
+            TerritoryMode::Territory,
+            TerritoryConfig::default(),
+            regions,
+            links,
+        )
+        .expect("init");
+
+        assert!(engine.team_base_spawns(EntityTeam::Neutral).is_empty());
+        let expected0 = engine.available_spawns_for_player(0, EntityTeam::Axis, 1000);
+        assert_eq!(engine.team_base_spawns(EntityTeam::Axis), expected0.as_slice());
+
+        // Construct forward spawn -> revision bumps -> cache invalidates and matches live query.
+        let rev_before = engine.revision();
+        let fs_id = engine
+            .start_forward_spawn(
+                EntityTeam::Axis,
+                2,
+                Vec3::new(1040.0, 0.0, 32.0),
+                90.0,
+                true,
+            )
+            .expect("start fs");
+        assert!(
+            engine
+                .contribute_forward_spawn_build(fs_id, EntityTeam::Axis, true, 100.0)
+                .unwrap()
+        );
+        assert!(engine.revision() > rev_before);
+        let expected1 = engine.available_spawns_for_player(0, EntityTeam::Axis, 1100);
+        assert_eq!(engine.team_base_spawns(EntityTeam::Axis), expected1.as_slice());
+        assert_eq!(expected1.len(), 4);
+
+        // Cut off outpost by flipping bridge -> cache drops bridge, outpost, and forward spawn.
+        engine
+            .set_region_owner(1, EntityTeam::Allies)
+            .expect("flip bridge");
+        let expected2 = engine.available_spawns_for_player(0, EntityTeam::Axis, 1200);
+        assert_eq!(engine.team_base_spawns(EntityTeam::Axis), expected2.as_slice());
+        assert_eq!(expected2.len(), 1);
+    }
+
+    #[test]
+    fn resolve_client_sync_cached_matches_selection_fallback_and_supply_rules() {
+        let regions = vec![
+            make_region(
+                "axis_hq",
+                "Axis HQ",
+                -3000.0,
+                0.0,
+                Some(EntityTeam::Axis),
+                EntityTeam::Axis,
+                &["HQ"],
+            ),
+            make_region(
+                "bridge",
+                "Bridge",
+                -1000.0,
+                0.0,
+                None,
+                EntityTeam::Axis,
+                &["A"],
+            ),
+            make_region(
+                "outpost",
+                "Outpost",
+                1000.0,
+                0.0,
+                None,
+                EntityTeam::Axis,
+                &["A"],
+            ),
+            make_region(
+                "allies_hq",
+                "Allies HQ",
+                3000.0,
+                0.0,
+                Some(EntityTeam::Allies),
+                EntityTeam::Allies,
+                &["HQ"],
+            ),
+        ];
+        let links = vec![
+            ("axis_hq".to_owned(), "bridge".to_owned()),
+            ("bridge".to_owned(), "outpost".to_owned()),
+            ("outpost".to_owned(), "allies_hq".to_owned()),
+        ];
+        let mut engine = TerritoryEngine::new(
+            TerritoryMode::Territory,
+            TerritoryConfig::default(),
+            regions,
+            links,
+        )
+        .expect("init");
+
+        let fs_pos = Vec3::new(1040.0, 0.0, 32.0);
+        let fs_id = engine
+            .start_forward_spawn(EntityTeam::Axis, 2, fs_pos, 45.0, true)
+            .expect("start fs");
+        assert!(
+            engine
+                .contribute_forward_spawn_build(fs_id, EntityTeam::Axis, true, 100.0)
+                .unwrap()
+        );
+
+        let rally_pos = Vec3::new(-960.0, 0.0, 32.0);
+        let _ = engine
+            .fireteams
+            .create_fireteam(EntityTeam::Axis, 0, false)
+            .expect("create fireteam");
+        engine
+            .place_squad_rally_point(0, rally_pos, 180.0, 1000, &[])
+            .expect("place rally");
+
+        let fs_sync = engine.resolve_client_sync_cached(
+            0,
+            EntityTeam::Axis,
+            Vec3::new(1000.0, 0.0, 32.0),
+            1050,
+            Some(TerritorySpawnChoice::ForwardSpawn(fs_id)),
+        );
+        assert!(fs_sync.supplied);
+        assert_eq!(fs_sync.preferred_spawn, Some((fs_pos, 45.0, false)));
+
+        let rally_sync = engine.resolve_client_sync_cached(
+            0,
+            EntityTeam::Axis,
+            Vec3::new(-1000.0, 0.0, 32.0),
+            1050,
+            Some(TerritorySpawnChoice::SquadRally),
+        );
+        assert!(rally_sync.supplied);
+        assert_eq!(rally_sync.preferred_spawn, Some((rally_pos, 180.0, true)));
+
+        // Cut off outpost -> standing inside outpost is unsupplied and forward spawn falls back to
+        // Axis HQ.
+        engine
+            .set_region_owner(1, EntityTeam::Allies)
+            .expect("cut off outpost");
+        let cutoff_sync = engine.resolve_client_sync_cached(
+            0,
+            EntityTeam::Axis,
+            Vec3::new(1000.0, 0.0, 32.0),
+            1100,
+            Some(TerritorySpawnChoice::ForwardSpawn(fs_id)),
+        );
+        assert!(!cutoff_sync.supplied);
+        assert_eq!(
+            cutoff_sync.preferred_spawn,
+            Some((Vec3::new(-3000.0, -256.0, 32.0), 0.0, false))
+        );
+
+        let spec_sync = engine.resolve_client_sync_cached(
+            1,
+            EntityTeam::Neutral,
+            Vec3::ZERO,
+            1100,
+            None,
+        );
+        assert!(!spec_sync.supplied);
+        assert_eq!(spec_sync.preferred_spawn, None);
     }
 }
