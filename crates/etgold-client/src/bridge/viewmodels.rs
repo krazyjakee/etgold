@@ -297,6 +297,29 @@ pub fn sync_view_models_system(
     }
 }
 
+/// Extracts [`TeamLandmineSupply`] from `entities` only while holding `WeaponId::Landmine`,
+/// caching the result in `cache` keyed by `server_time` so repeated render frames and
+/// `hud_extras` never re-scan `snap.entities` between network snapshots.
+#[must_use]
+pub fn resolve_landmine_supply(
+    cache: &mut Option<(i32, Option<TeamLandmineSupply>)>,
+    weapon: i32,
+    server_time: i32,
+    entities: &[etgold_net::EntityState],
+) -> Option<TeamLandmineSupply> {
+    if weapon != etgold_cgame::WeaponId::Landmine.as_i32() {
+        return None;
+    }
+    if let Some((cached_time, supply)) = *cache
+        && cached_time == server_time
+    {
+        return supply;
+    }
+    let supply = TeamLandmineSupply::from_entities(entities);
+    *cache = Some((server_time, supply));
+    supply
+}
+
 /// Per-frame HUD writes of [`sync_view_models_system`] (vitals, feedback, timers, feeds).
 fn sync_hud(
     hud: &mut HudViewModel,
@@ -324,7 +347,12 @@ fn sync_hud(
                     .map(|e| e.state.density)
             })
             .flatten();
-        let landmines = TeamLandmineSupply::from_entities(&snap.entities);
+        let landmines = resolve_landmine_supply(
+            &mut hud.feedback.landmine_supply,
+            snap.player_state.weapon,
+            snap.server_time,
+            &snap.entities,
+        );
         apply_player_state_with_context(
             hud,
             &snap.player_state,
@@ -358,6 +386,7 @@ fn sync_hud(
     } else {
         hud.feedback.lag_frame_offset_ms = None;
         hud.feedback.crosshair_target = None;
+        hud.feedback.landmine_supply = None;
         tracker.last_target_scan_ms = None;
     }
     hud.feedback.ping_ms = session.net.as_ref().and_then(|n| n.estimated_ping_ms());
@@ -494,4 +523,59 @@ fn hud_signature(hud: &HudViewModel) -> u64 {
     )
         .hash(&mut h);
     h.finish()
+}
+
+#[cfg(test)]
+mod landmine_cache_tests {
+    use etgold_cgame::{ET_GAMEMANAGER, WeaponId};
+    use etgold_net::EntityState;
+
+    use super::*;
+
+    fn game_manager(axis: i32, allies: i32) -> EntityState {
+        EntityState {
+            number: 100,
+            e_type: ET_GAMEMANAGER,
+            other_entity_num: axis,
+            other_entity_num2: allies,
+            ..EntityState::default()
+        }
+    }
+
+    #[test]
+    fn landmine_supply_cache_skips_non_landmine_and_reuses_same_snapshot() {
+        let mut cache = None;
+        let gm1 = [game_manager(7, 4)];
+        let gm2 = [game_manager(2, 9)];
+
+        // Non-landmine weapon skips scanning and leaves cache untouched.
+        assert_eq!(
+            resolve_landmine_supply(&mut cache, WeaponId::Mp40.as_i32(), 1000, &gm1),
+            None
+        );
+        assert_eq!(cache, None);
+
+        // Landmine weapon scans once for server_time=1000 and caches the result.
+        let landmine = WeaponId::Landmine.as_i32();
+        let expected1 = Some(TeamLandmineSupply { axis: 7, allies: 4 });
+        assert_eq!(
+            resolve_landmine_supply(&mut cache, landmine, 1000, &gm1),
+            expected1
+        );
+        assert_eq!(cache, Some((1000, expected1)));
+
+        // Same server_time returns cached supply without re-scanning entities.
+        assert_eq!(
+            resolve_landmine_supply(&mut cache, landmine, 1000, &gm2),
+            expected1
+        );
+
+        // New server_time invalidates cache and picks up the new counts.
+        let expected2 = Some(TeamLandmineSupply { axis: 2, allies: 9 });
+        assert_eq!(
+            resolve_landmine_supply(&mut cache, landmine, 1050, &gm2),
+            expected2
+        );
+        assert_eq!(cache, Some((1050, expected2)));
+    }
 }

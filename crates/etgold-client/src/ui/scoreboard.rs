@@ -311,6 +311,11 @@ enum CachedRowsKey {
 pub(crate) struct ScoreboardCache {
     rows_key: Option<CachedRowsKey>,
     rows: Vec<ScoreRow>,
+    axis_indices: Vec<usize>,
+    allies_indices: Vec<usize>,
+    spectator_indices: Vec<usize>,
+    axis_avg_ping: i32,
+    allies_avg_ping: i32,
     header_key: Option<(i32, CgTeam, String)>,
     header: (String, String),
     awards_key: Option<(String, u64)>,
@@ -322,10 +327,46 @@ pub(crate) struct ScoreboardCache {
 }
 
 impl ScoreboardCache {
+    fn rebuild_partitions(&mut self) {
+        self.axis_indices.clear();
+        self.allies_indices.clear();
+        self.spectator_indices.clear();
+        let (mut axis_sum, mut axis_cnt) = (0i32, 0i32);
+        let (mut allies_sum, mut allies_cnt) = (0i32, 0i32);
+        for (idx, row) in self.rows.iter().enumerate() {
+            match row.team {
+                CgTeam::Axis => {
+                    self.axis_indices.push(idx);
+                    if row.ping_ms > 0 {
+                        axis_sum += row.ping_ms;
+                        axis_cnt += 1;
+                    }
+                }
+                CgTeam::Allies => {
+                    self.allies_indices.push(idx);
+                    if row.ping_ms > 0 {
+                        allies_sum += row.ping_ms;
+                        allies_cnt += 1;
+                    }
+                }
+                CgTeam::Spectator | CgTeam::Free => {
+                    self.spectator_indices.push(idx);
+                }
+            }
+        }
+        self.axis_avg_ping = if axis_cnt > 0 { axis_sum / axis_cnt } else { 0 };
+        self.allies_avg_ping = if allies_cnt > 0 {
+            allies_sum / allies_cnt
+        } else {
+            0
+        };
+    }
+
     fn refresh_live_rows(&mut self, state: &CGameState, fireteams: &BTreeMap<u8, FireteamInfo>) {
         let sig = scoreboard_signature(state, fireteams);
         if self.rows_key != Some(CachedRowsKey::Live(sig)) {
             self.rows = build_score_rows(state, fireteams);
+            self.rebuild_partitions();
             self.rows_key = Some(CachedRowsKey::Live(sig));
             #[cfg(test)]
             {
@@ -337,6 +378,7 @@ impl ScoreboardCache {
     fn refresh_offline_rows(&mut self, sb: &ScoreboardViewModel) {
         if self.rows_key != Some(CachedRowsKey::Offline) {
             self.rows = offline_rows(sb);
+            self.rebuild_partitions();
             self.rows_key = Some(CachedRowsKey::Offline);
             #[cfg(test)]
             {
@@ -524,7 +566,7 @@ pub fn render_scoreboard_and_fireteam_system(
         ctx,
         &scoreboard,
         header,
-        &cache.rows,
+        cache,
         local_client,
         (axis_score, allies_score),
         rating_info,
@@ -626,7 +668,7 @@ fn render_scoreboard_window(
     ctx: &egui::Context,
     sb: &ScoreboardViewModel,
     (campaign, gametype): (&str, &str),
-    rows: &[ScoreRow],
+    cache: &ScoreboardCache,
     local_client: Option<i32>,
     scores: (i32, i32),
     rating_info: Option<ScoreboardRating>,
@@ -706,39 +748,51 @@ fn render_scoreboard_window(
             ui.add_space(6.0);
 
             ui.columns(2, |cols| {
-                for (col, team, name, score, grid) in [
-                    (0, CgTeam::Axis, "AXIS", scores.0, "sb_axis_grid"),
-                    (1, CgTeam::Allies, "ALLIES", scores.1, "sb_allies_grid"),
+                for (col, team, name, score, avg_ping, indices, grid) in [
+                    (
+                        0,
+                        CgTeam::Axis,
+                        "AXIS",
+                        scores.0,
+                        cache.axis_avg_ping,
+                        cache.axis_indices.as_slice(),
+                        "sb_axis_grid",
+                    ),
+                    (
+                        1,
+                        CgTeam::Allies,
+                        "ALLIES",
+                        scores.1,
+                        cache.allies_avg_ping,
+                        cache.allies_indices.as_slice(),
+                        "sb_allies_grid",
+                    ),
                 ] {
-                    let team_rows: Vec<&ScoreRow> =
-                        rows.iter().filter(|r| r.team == team).collect();
                     render_team_column(
                         &mut cols[col],
                         team,
                         name,
                         score,
+                        avg_ping,
                         rating_info,
                         local_client,
-                        &team_rows,
+                        &cache.rows,
+                        indices,
                         grid,
                         icons,
                     );
                 }
             });
 
-            let spectators: Vec<&ScoreRow> = rows
-                .iter()
-                .filter(|r| matches!(r.team, CgTeam::Spectator | CgTeam::Free))
-                .collect();
-            if !spectators.is_empty() {
+            if !cache.spectator_indices.is_empty() {
                 ui.add_space(6.0);
                 et_subwindow(ui, "SPECTATORS", |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        for (idx, spec) in spectators.iter().enumerate() {
+                        for (idx, &row_idx) in cache.spectator_indices.iter().enumerate() {
                             if idx > 0 {
                                 ui.label(egui::RichText::new("•").color(egui_colors::TEXT_MUTED));
                             }
-                            label_quake_colored(ui, &spec.name);
+                            label_quake_colored(ui, &cache.rows[row_idx].name);
                         }
                     });
                 });
@@ -772,30 +826,36 @@ fn render_scoreboard_window(
         });
 }
 
-#[allow(clippy::too_many_arguments)]
+fn paint_scoreboard_cell(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    clip: egui::Rect,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let mut cell = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    cell.set_clip_rect(rect.intersect(clip));
+    add_contents(&mut cell);
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn render_team_column(
     ui: &mut egui::Ui,
     team: CgTeam,
     name: &str,
     score: i32,
+    avg_ping: i32,
     rating_info: Option<ScoreboardRating>,
     local_client: Option<i32>,
-    rows: &[&ScoreRow],
+    all_rows: &[ScoreRow],
+    row_indices: &[usize],
     grid_id: &str,
     icons: &SbIcons,
 ) {
     // Muted sage team header strip (`#545b56`) matching `15_tab_scoreboard.png`.
-    let avg_ping = {
-        let mut sum = 0i32;
-        let mut cnt = 0i32;
-        for r in rows {
-            if r.ping_ms > 0 {
-                sum += r.ping_ms;
-                cnt += 1;
-            }
-        }
-        if cnt > 0 { sum / cnt } else { 0 }
-    };
     egui::Frame::new()
         .fill(egui_colors::ET_SCOREBOARD_TEAM_HDR)
         .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
@@ -809,7 +869,7 @@ fn render_team_column(
                     let _ = icon(ui, flag, egui::vec2(38.0, 19.0));
                 }
                 ui.label(
-                    egui::RichText::new(format!("{name} [{score}] ({} PLAYERS)", rows.len()))
+                    egui::RichText::new(format!("{name} [{score}] ({} PLAYERS)", row_indices.len()))
                         .strong()
                         .size(13.5)
                         .color(egui_colors::ET_TEXT_HOVER),
@@ -847,7 +907,7 @@ fn render_team_column(
         });
 
     ui.add_space(2.0);
-    let header = |ui: &mut egui::Ui, text: &str| {
+    let header_label = |ui: &mut egui::Ui, text: &str| {
         ui.label(
             egui::RichText::new(text)
                 .monospace()
@@ -863,138 +923,204 @@ fn render_team_column(
         // column expands to fill the team panel.
         let show_rating = rating_info.is_some();
         const COL_SPACING_X: f32 = 6.0;
-        const FIXED_COLS_W: f32 = 18.0 + 24.0 + 24.0 + 34.0 + 32.0 + 24.0 + 36.0 + 22.0;
-        const SR_COL_W: f32 = 40.0;
-        let fixed_w = FIXED_COLS_W + if show_rating { SR_COL_W } else { 0.0 };
+        const W_FT: f32 = 18.0;
+        const W_CLASS: f32 = 24.0;
+        const W_RANK: f32 = 24.0;
+        const W_XP: f32 = 34.0;
+        const W_SR: f32 = 40.0;
+        const W_TIME: f32 = 32.0;
+        const W_LIVES: f32 = 24.0;
+        const W_PING: f32 = 36.0;
+        const W_RDY: f32 = 22.0;
+        const FIXED_COLS_W: f32 =
+            W_FT + W_CLASS + W_RANK + W_XP + W_TIME + W_LIVES + W_PING + W_RDY;
+        const ROW_H: f32 = 19.0;
+        let fixed_w = FIXED_COLS_W + if show_rating { W_SR } else { 0.0 };
         let num_cols = if show_rating { 10 } else { 9 };
         let player_col_w =
             (avail_w - fixed_w - COL_SPACING_X * (num_cols - 1) as f32 - 8.0).max(80.0);
-        let local_row_idx = local_client
-            .filter(|&c| c >= 0)
-            .and_then(|c| rows.iter().position(|r| r.client == c));
+        let local_row_idx = local_client.filter(|&c| c >= 0).and_then(|c| {
+            row_indices
+                .iter()
+                .position(|&idx| all_rows[idx].client == c)
+        });
+
+        // Pinned column header strip above the virtualized scroll viewport.
+        let (hdr_rect, _) =
+            ui.allocate_exact_size(egui::vec2(avail_w, ROW_H), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(hdr_rect, egui::CornerRadius::ZERO, egui_colors::ET_ROW_DARK);
+        let hdr_clip = ui.clip_rect();
+        let mut hx = hdr_rect.left() + 4.0;
+        let mut draw_hdr = |title: &str, width: f32| {
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(hx, hdr_rect.top()),
+                egui::pos2(hx + width, hdr_rect.bottom()),
+            );
+            paint_scoreboard_cell(ui, rect, hdr_clip, |ui| header_label(ui, title));
+            hx += width + COL_SPACING_X;
+        };
+        draw_hdr("FT", W_FT);
+        draw_hdr("Name", player_col_w);
+        draw_hdr("C", W_CLASS);
+        draw_hdr("R", W_RANK);
+        draw_hdr("XP", W_XP);
+        if show_rating {
+            draw_hdr("SR", W_SR);
+        }
+        draw_hdr("Time", W_TIME);
+        draw_hdr("Liv", W_LIVES);
+        draw_hdr("Ping", W_PING);
+        draw_hdr("Rdy", W_RDY);
+
         egui::ScrollArea::vertical()
             .id_salt(grid_id)
             .max_height(320.0)
-            .show(ui, |ui| {
-                ui.set_width(avail_w);
-                egui::Grid::new(grid_id)
-                    .num_columns(num_cols)
-                    .striped(false)
-                    .min_col_width(18.0)
-                    .spacing([COL_SPACING_X, 3.0])
-                    .with_row_color(move |idx, _| {
-                        if idx == 0 {
-                            return Some(egui_colors::ET_ROW_DARK);
-                        }
-                        let row_idx = idx - 1;
-                        if local_row_idx == Some(row_idx) {
-                            return Some(egui_colors::ET_SCOREBOARD_SELF_ROW);
-                        }
-                        Some(if row_idx % 2 == 1 {
-                            egui_colors::ET_ROW_ALT
-                        } else {
-                            egui_colors::ET_ROW_DARK
-                        })
-                    })
-                    .show(ui, |ui| {
-                        header(ui, "FT");
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(player_col_w, 15.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                header(ui, "Name");
-                            },
-                        );
-                        for h in ["C", "R", "XP"] {
-                            header(ui, h);
-                        }
-                        if show_rating {
-                            header(ui, "SR");
-                        }
-                        for h in ["Time", "Liv", "Ping", "Rdy"] {
-                            header(ui, h);
-                        }
-                        ui.end_row();
+            .auto_shrink([false, true])
+            .show_rows(ui, ROW_H, row_indices.len(), |ui, row_range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let scroll_clip = ui.clip_rect();
+                for row_idx in row_range {
+                    let r = &all_rows[row_indices[row_idx]];
+                    let (row_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(avail_w, ROW_H), egui::Sense::hover());
+                    let bg = if local_row_idx == Some(row_idx) {
+                        egui_colors::ET_SCOREBOARD_SELF_ROW
+                    } else if row_idx % 2 == 1 {
+                        egui_colors::ET_ROW_ALT
+                    } else {
+                        egui_colors::ET_ROW_DARK
+                    };
+                    ui.painter()
+                        .rect_filled(row_rect, egui::CornerRadius::ZERO, bg);
 
-                        for r in rows {
+                    let mut x = row_rect.left() + 4.0;
+                    let cell_rect = |left: f32, width: f32| {
+                        egui::Rect::from_min_max(
+                            egui::pos2(left, row_rect.top()),
+                            egui::pos2(left + width, row_rect.bottom()),
+                        )
+                    };
+
+                    // FT
+                    if let Some(ft) = r.fireteam {
+                        let mut buf = [0u8; 4];
+                        let s = ft.encode_utf8(&mut buf);
+                        paint_scoreboard_cell(ui, cell_rect(x, W_FT), scroll_clip, |ui| {
                             ui.label(
-                                egui::RichText::new(
-                                    r.fireteam.map(String::from).unwrap_or_default(),
-                                )
-                                .monospace()
-                                .color(egui_colors::ET_TEXT_HOVER),
+                                egui::RichText::new(s)
+                                    .monospace()
+                                    .color(egui_colors::ET_TEXT_HOVER),
                             );
-                            let name: Cow<'_, str> = if r.dead {
-                                Cow::Owned(format!("^9{}", etgold_cvar::strip_colors(&r.name)))
-                            } else {
-                                Cow::Borrowed(&r.name)
-                            };
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(player_col_w, 16.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.set_max_width(player_col_w);
-                                    ui.label(quake_colored_layout_job(
-                                        &name,
-                                        egui::FontId::monospace(12.0),
-                                        egui_colors::ET_TEXT_HOVER,
-                                    ));
-                                },
-                            );
-                            if let Some(tex) = icons.class(r.class) {
-                                let _ = icon(ui, tex, egui::vec2(16.0, 16.0));
-                            } else {
-                                ui.label(
-                                    egui::RichText::new(r.class.short_code())
-                                        .monospace()
-                                        .color(egui_colors::ET_TEXT_BUTTON),
-                                );
-                            }
-                            if let Some(tex) = icons.rank(r.rank) {
-                                icon(ui, tex, egui::vec2(16.0, 16.0))
-                                    .on_hover_text(rank_title(r.team, r.rank));
-                            } else {
-                                ui.label(
-                                    egui::RichText::new(rank_short(r.team, r.rank))
-                                        .monospace()
-                                        .size(11.0),
-                                );
-                            }
-                            ui.label(egui::RichText::new(r.xp.to_string()).monospace());
-                            if show_rating {
-                                ui.label(
-                                    egui::RichText::new(format_skill_rating(r.rating))
-                                        .monospace()
-                                        .color(egui_colors::ET_TEXT_HOVER),
-                                );
-                            }
-                            ui.label(egui::RichText::new(r.time_min.to_string()).monospace());
+                        });
+                    }
+                    x += W_FT + COL_SPACING_X;
+
+                    // Name
+                    let name: Cow<'_, str> = if r.dead {
+                        Cow::Owned(format!("^9{}", etgold_cvar::strip_colors(&r.name)))
+                    } else {
+                        Cow::Borrowed(&r.name)
+                    };
+                    paint_scoreboard_cell(ui, cell_rect(x, player_col_w), scroll_clip, |ui| {
+                        ui.label(quake_colored_layout_job(
+                            &name,
+                            egui::FontId::monospace(12.0),
+                            egui_colors::ET_TEXT_HOVER,
+                        ));
+                    });
+                    x += player_col_w + COL_SPACING_X;
+
+                    // Class
+                    paint_scoreboard_cell(ui, cell_rect(x, W_CLASS), scroll_clip, |ui| {
+                        if let Some(tex) = icons.class(r.class) {
+                            let _ = icon(ui, tex, egui::vec2(16.0, 16.0));
+                        } else {
                             ui.label(
-                                egui::RichText::new(
-                                    r.lives.map_or_else(|| "-".to_owned(), |l| l.to_string()),
-                                )
-                                .monospace(),
+                                egui::RichText::new(r.class.short_code())
+                                    .monospace()
+                                    .color(egui_colors::ET_TEXT_BUTTON),
                             );
-                            let ping_color = if r.ping_ms <= 0 {
-                                egui_colors::TEXT_MUTED
-                            } else if r.ping_ms < 60 {
-                                egui_colors::ACCENT_COMPATIBLE
-                            } else if r.ping_ms < 130 {
-                                egui_colors::ACCENT_GOLD
-                            } else {
-                                egui_colors::ACCENT_CRIMSON
-                            };
-                            ui.label(egui::RichText::new(&r.ping).monospace().color(ping_color));
-                            ui.label(egui::RichText::new(if r.ready { "✔" } else { "·" }).color(
-                                if r.ready {
-                                    egui_colors::ACCENT_COMPATIBLE
-                                } else {
-                                    egui_colors::TEXT_MUTED
-                                },
-                            ));
-                            ui.end_row();
                         }
                     });
+                    x += W_CLASS + COL_SPACING_X;
+
+                    // Rank
+                    paint_scoreboard_cell(ui, cell_rect(x, W_RANK), scroll_clip, |ui| {
+                        if let Some(tex) = icons.rank(r.rank) {
+                            icon(ui, tex, egui::vec2(16.0, 16.0))
+                                .on_hover_text(rank_title(r.team, r.rank));
+                        } else {
+                            ui.label(
+                                egui::RichText::new(rank_short(r.team, r.rank))
+                                    .monospace()
+                                    .size(11.0),
+                            );
+                        }
+                    });
+                    x += W_RANK + COL_SPACING_X;
+
+                    // XP
+                    paint_scoreboard_cell(ui, cell_rect(x, W_XP), scroll_clip, |ui| {
+                        ui.label(egui::RichText::new(r.xp.to_string()).monospace());
+                    });
+                    x += W_XP + COL_SPACING_X;
+
+                    // SR (optional)
+                    if show_rating {
+                        paint_scoreboard_cell(ui, cell_rect(x, W_SR), scroll_clip, |ui| {
+                            ui.label(
+                                egui::RichText::new(format_skill_rating(r.rating))
+                                    .monospace()
+                                    .color(egui_colors::ET_TEXT_HOVER),
+                            );
+                        });
+                        x += W_SR + COL_SPACING_X;
+                    }
+
+                    // Time
+                    paint_scoreboard_cell(ui, cell_rect(x, W_TIME), scroll_clip, |ui| {
+                        ui.label(egui::RichText::new(r.time_min.to_string()).monospace());
+                    });
+                    x += W_TIME + COL_SPACING_X;
+
+                    // Lives
+                    paint_scoreboard_cell(ui, cell_rect(x, W_LIVES), scroll_clip, |ui| {
+                        ui.label(
+                            egui::RichText::new(
+                                r.lives.map_or_else(|| "-".to_owned(), |l| l.to_string()),
+                            )
+                            .monospace(),
+                        );
+                    });
+                    x += W_LIVES + COL_SPACING_X;
+
+                    // Ping
+                    let ping_color = if r.ping_ms <= 0 {
+                        egui_colors::TEXT_MUTED
+                    } else if r.ping_ms < 60 {
+                        egui_colors::ACCENT_COMPATIBLE
+                    } else if r.ping_ms < 130 {
+                        egui_colors::ACCENT_GOLD
+                    } else {
+                        egui_colors::ACCENT_CRIMSON
+                    };
+                    paint_scoreboard_cell(ui, cell_rect(x, W_PING), scroll_clip, |ui| {
+                        ui.label(egui::RichText::new(&r.ping).monospace().color(ping_color));
+                    });
+                    x += W_PING + COL_SPACING_X;
+
+                    // Ready
+                    paint_scoreboard_cell(ui, cell_rect(x, W_RDY), scroll_clip, |ui| {
+                        ui.label(egui::RichText::new(if r.ready { "✔" } else { "·" }).color(
+                            if r.ready {
+                                egui_colors::ACCENT_COMPATIBLE
+                            } else {
+                                egui_colors::TEXT_MUTED
+                            },
+                        ));
+                    });
+                }
             });
     });
 }
@@ -1227,5 +1353,60 @@ mod tests {
         cache.refresh_awards(endgame_v2, &s);
         assert_eq!(cache.awards_rebuilds, 3);
         assert_eq!(cache.awards[0].1, "^1RenamedFoe");
+    }
+
+    #[test]
+    fn scoreboard_cache_partitions_128_players_and_renders_virtualized_rows() {
+        let mut sb = ScoreboardViewModel {
+            server_name: "^3Large Scale Test".to_owned(),
+            map_name: "iron_valley".to_owned(),
+            gametype: "Territory".to_owned(),
+            ..Default::default()
+        };
+        for i in 0..64 {
+            sb.axis_players.push(crate::ui::state::ScoreboardPlayer {
+                name: format!("Axis{i}"),
+                class: PlayerClass::Soldier,
+                xp: 100 + i,
+                ping_ms: 40,
+                is_bot: false,
+                ready: true,
+            });
+            sb.allies_players.push(crate::ui::state::ScoreboardPlayer {
+                name: format!("Allies{i}"),
+                class: PlayerClass::Medic,
+                xp: 90 + i,
+                ping_ms: 80,
+                is_bot: false,
+                ready: false,
+            });
+        }
+        sb.spectators.push("Spec0".to_owned());
+
+        let mut cache = ScoreboardCache::default();
+        cache.refresh_offline_rows(&sb);
+        assert_eq!(cache.axis_indices.len(), 64);
+        assert_eq!(cache.allies_indices.len(), 64);
+        assert_eq!(cache.spectator_indices.len(), 1);
+        assert_eq!(cache.axis_avg_ping, 40);
+        assert_eq!(cache.allies_avg_ping, 80);
+
+        let ctx = egui::Context::default();
+        let icons = SbIcons::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            render_scoreboard_window(
+                ui.ctx(),
+                &sb,
+                ("", "Territory"),
+                &cache,
+                None,
+                (10, 12),
+                None,
+                &[],
+                &icons,
+            );
+        });
+        output.textures_delta.clear();
+        assert!(!output.shapes.is_empty());
     }
 }
