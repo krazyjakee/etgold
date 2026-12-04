@@ -377,10 +377,46 @@ impl super::DedicatedServer {
         for agent in self.bot_runtime.manager.agents() {
             let team_label = format!("{:?}", agent.team);
             let class_label = format!("{:?}", agent.class);
+            let cid = agent.client_num as i32;
+            let ps = self.hosts.active().client_player_state(cid);
+            let pos = ps.origin;
+            let seat = self
+                .hosts
+                .active()
+                .bot_player_seat(cid)
+                .map_or_else(String::new, |s| {
+                    format!(" seat={}:{}", s.vehicle_entity_num, s.seat_index)
+                });
+            let path = agent.locomotion.path().map_or_else(
+                || "none".to_owned(),
+                |p| {
+                    let wp = agent
+                        .locomotion
+                        .current_waypoint()
+                        .map_or(-1.0, |w| w.pos.distance(pos));
+                    format!(
+                        "{}wp{} next={wp:.0}",
+                        if p.partial { "partial:" } else { "" },
+                        p.waypoints.len()
+                    )
+                },
+            );
+            let goal = agent.goal.map_or(-1.0, |g| g.distance(pos));
             let _ = writeln!(
                 out,
-                "  slot={:<3} {:<18} team={:<6} class={:<9} vital={:?}",
-                agent.client_num, agent.name, team_label, class_label, agent.vital
+                "  slot={:<3} {:<18} team={:<6} class={:<9} vital={:?} hp={} score={} \
+                 pos=({:.0},{:.0},{:.0}){seat} job={} goal_dist={goal:.0} path={path}",
+                agent.client_num,
+                agent.name,
+                team_label,
+                class_label,
+                agent.vital,
+                ps.stats[0],
+                ps.persistant[0],
+                pos.x,
+                pos.y,
+                pos.z,
+                self.bot_runtime.debug_job_label(agent.client_num),
             );
         }
         out

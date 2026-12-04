@@ -138,6 +138,14 @@ impl NativeVehicleGameHost {
         cause: DamageCause,
         level_time: i32,
     ) {
+        tracing::info!(
+            victim,
+            attacker,
+            mod_id = cause.mod_id,
+            weapon = cause.weapon,
+            headshot = cause.headshot,
+            "obituary"
+        );
         let victim_origin = self
             .players
             .get(&victim)
