@@ -1414,7 +1414,7 @@ mod pvs_pool_tests {
         {
             let mut state: SystemState<(Commands, Query<&mut Visibility, With<LiveEntity>>)> =
                 SystemState::new(&mut world);
-            let (mut commands, mut visibilities) = state.get_mut(&mut world);
+            let (mut commands, mut visibilities) = state.get_mut(&mut world).unwrap();
             hide_live_character_entity(&mut commands, &mut visibilities, e1);
             state.apply(&mut world);
         }
@@ -1437,7 +1437,7 @@ mod pvs_pool_tests {
         {
             let mut state: SystemState<(Commands, Query<&mut Visibility, With<LiveEntity>>)> =
                 SystemState::new(&mut world);
-            let (mut commands, mut visibilities) = state.get_mut(&mut world);
+            let (mut commands, mut visibilities) = state.get_mut(&mut world).unwrap();
             show_live_character_entity(&mut commands, &mut visibilities, e1);
             state.apply(&mut world);
         }

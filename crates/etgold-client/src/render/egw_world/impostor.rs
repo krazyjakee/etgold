@@ -449,10 +449,10 @@ fn dilate_cell_border(
                     }
                 }
             }
-            if n > 0 {
+            if let Some(ar_avg) = ar.checked_div(n) {
                 writes.push((
                     dst,
-                    [(ar / n) as u8, (ag / n) as u8, (ab / n) as u8],
+                    [ar_avg as u8, (ag / n) as u8, (ab / n) as u8],
                     [(nr / n) as u8, (ng / n) as u8, (nb / n) as u8],
                 ));
             }

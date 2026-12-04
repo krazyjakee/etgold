@@ -1217,12 +1217,12 @@ impl MapTextureSources<'_> {
 
 /// Texture work of one map-load worker shard.
 enum TextureWorkItem {
-    MapShader {
+    Map {
         shader_idx: usize,
         has_lightmap: bool,
     },
-    ModelShader(String),
-    RemapShader {
+    Model(String),
+    Remap {
         shader: String,
         has_lightmap: bool,
         is_model: bool,
@@ -1485,7 +1485,7 @@ fn decode_map_textures(
     for &(shader_idx, has_lightmap) in src.material_keys {
         assign(
             src.shader_defs.get(shader_idx).map(|d| Cow::Borrowed(&**d)),
-            TextureWorkItem::MapShader {
+            TextureWorkItem::Map {
                 shader_idx,
                 has_lightmap,
             },
@@ -1494,13 +1494,13 @@ fn decode_map_textures(
     }
     for model_shader in model_shader_names {
         let def = src.shaders.get_or_default_cow(&model_shader);
-        assign(Some(def), TextureWorkItem::ModelShader(model_shader), false);
+        assign(Some(def), TextureWorkItem::Model(model_shader), false);
     }
     for target in remap_targets {
         let def = src.shaders.get_or_default_cow(&target.shader);
         assign(
             Some(def),
-            TextureWorkItem::RemapShader {
+            TextureWorkItem::Remap {
                 shader: target.shader.clone(),
                 has_lightmap: target.has_lightmap,
                 is_model: target.is_model,
@@ -1547,7 +1547,7 @@ fn decode_map_textures(
                 };
                 for item in items {
                     match item {
-                        TextureWorkItem::MapShader {
+                        TextureWorkItem::Map {
                             shader_idx,
                             has_lightmap,
                         } => {
@@ -1557,10 +1557,10 @@ fn decode_map_textures(
                                 local_glass.push(glass);
                             }
                         }
-                        TextureWorkItem::ModelShader(name) => {
+                        TextureWorkItem::Model(name) => {
                             src.load_model_shader(&name, local_tex, local_img);
                         }
-                        TextureWorkItem::RemapShader {
+                        TextureWorkItem::Remap {
                             shader,
                             has_lightmap,
                             is_model,

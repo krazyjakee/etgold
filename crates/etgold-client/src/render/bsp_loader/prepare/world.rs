@@ -226,11 +226,11 @@ fn batch_worldspawn(
 }
 
 /// Worldspawn batches, merged sun shadow casters and their load statistics.
-pub(super) struct WorldBatches {
-    pub(super) batches: Vec<PreparedBatch>,
+pub(in crate::render::bsp_loader) struct WorldBatches {
+    pub(in crate::render::bsp_loader) batches: Vec<PreparedBatch>,
     pub(super) shadow_casters: Vec<PreparedShadowCaster>,
     /// Every `(shader, has_lightmap)` material the batches need.
-    pub(super) material_keys: BTreeSet<(usize, bool)>,
+    pub(in crate::render::bsp_loader) material_keys: BTreeSet<(usize, bool)>,
     pub(super) sky_clusters: Vec<i32>,
     pub(super) stream_cells: StreamCells,
     pub(super) foliage_instances: usize,

@@ -2345,7 +2345,7 @@ mod clip_tests {
         };
         let mut scratch = MapPaintScratch::default();
 
-        let mut paint = |proj: &MapProjection, s: MapShape| {
+        let paint = |scratch: &mut MapPaintScratch, proj: &MapProjection, s: MapShape| {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let painter = ui.ctx().layer_painter(egui::LayerId::background());
                 paint_map_background(
@@ -2355,7 +2355,7 @@ mod clip_tests {
                     Some(&coords),
                     &textures,
                     1.0,
-                    &mut scratch,
+                    scratch,
                 );
             });
             output.textures_delta.clear();
@@ -2363,19 +2363,19 @@ mod clip_tests {
         };
 
         // Frame 1 builds the 64-vertex circle outline and levelshot mesh once.
-        assert_eq!(paint(&proj0, shape), 2);
+        assert_eq!(paint(&mut scratch, &proj0, shape), 2);
         assert_eq!(scratch.bg_outline_rebuilds, 1);
         assert_eq!(scratch.bg_tex_mesh_rebuilds, 1);
         assert_eq!(scratch.bg_outline.len(), CIRCLE_SEGMENTS);
 
         // Frame 2 with identical pose reuses both cached meshes without rebuilding.
-        assert_eq!(paint(&proj0, shape), 2);
+        assert_eq!(paint(&mut scratch, &proj0, shape), 2);
         assert_eq!(scratch.bg_outline_rebuilds, 1);
         assert_eq!(scratch.bg_tex_mesh_rebuilds, 1);
 
         // Frame 3 rotating the compass keeps the 64-vertex circle outline cached and only updates
         // the textured mesh in place.
-        assert_eq!(paint(&proj1, shape), 2);
+        assert_eq!(paint(&mut scratch, &proj1, shape), 2);
         assert_eq!(scratch.bg_outline_rebuilds, 1);
         assert_eq!(scratch.bg_tex_mesh_rebuilds, 2);
 
@@ -2384,7 +2384,7 @@ mod clip_tests {
             center: shape.center(),
             radius: COMPASS_R + 10.0,
         };
-        assert_eq!(paint(&proj1, bigger), 2);
+        assert_eq!(paint(&mut scratch, &proj1, bigger), 2);
         assert_eq!(scratch.bg_outline_rebuilds, 2);
         assert_eq!(scratch.bg_tex_mesh_rebuilds, 3);
     }

@@ -310,7 +310,7 @@ pub(super) struct GpuBodySurface {
 /// Cached GPU-skinned body surfaces and pre-evaluated frame-0 tag metadata for one
 /// `(char_path, undressed, needs_tangents)` key.
 #[derive(Debug, Clone)]
-pub(super) struct GpuBodySurfaceSet {
+pub(in crate::render) struct GpuBodySurfaceSet {
     pub(super) surfaces: Vec<GpuBodySurface>,
     pub(super) head_tag_idx: Option<usize>,
     pub(super) weapon_tag_idx: Option<usize>,
@@ -323,7 +323,7 @@ pub(super) struct GpuBodySurfaceSet {
 /// Deferred material spec attached to a newly spawned GPU-skinned surface until
 /// `animate_characters_system` resolves the shared [`MdmSkinnedMaterial`] handle and `MeshTag`.
 #[derive(Debug, Clone)]
-pub(super) struct PendingGpuSurfaceMaterial {
+pub(in crate::render) struct PendingGpuSurfaceMaterial {
     pub(super) shader_key: String,
     pub(super) base_material: StandardMaterial,
     pub(super) classic: bool,

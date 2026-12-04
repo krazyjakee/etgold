@@ -112,6 +112,7 @@ impl SoundLoader<'_> {
 
 /// Wraps PCM WAV bytes in a [`StreamedWav`] resampled to `out_rate`, advertising that exact
 /// output rate so Firewheel plays it at native pitch and tempo without resampling again.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn streamed_wav_sample(bytes: Arc<[u8]>, out_rate: NonZeroU32) -> Option<AudioSample> {
     let res = StreamedWav::new(bytes, out_rate)?;

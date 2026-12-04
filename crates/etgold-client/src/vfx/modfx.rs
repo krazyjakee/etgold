@@ -859,7 +859,7 @@ pub fn spawn_mod_fx_system(
     let now = modfx.now;
     state.spawned_this_run.clear();
     for occ in events.read().filter_map(occurrence_stack) {
-        let filters = occ.filter.as_ref().map_or(&[][..], std::slice::from_ref);
+        let filters = occ.filter.as_slice();
         for binding in set.matching_bindings(occ.event, filters) {
             let suppress_mask = StockEffectMask::from_slice(&binding.suppress);
             if !suppress_mask.is_empty() {

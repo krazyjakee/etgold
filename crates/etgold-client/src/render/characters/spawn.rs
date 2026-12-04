@@ -373,12 +373,12 @@ pub fn spawn_player_character(
                         lod_vert_counts: gpu_surf.lod_vert_counts.clone(),
                         lod_meshes: gpu_surf.lod_meshes.clone(),
                         lod_tier: 0,
-                        pending_material: Some(PendingGpuSurfaceMaterial {
+                        pending_material: Some(Box::new(PendingGpuSurfaceMaterial {
                             shader_key,
                             base_material,
                             classic,
                             texture_epoch,
-                        }),
+                        })),
                     },
                 });
             }

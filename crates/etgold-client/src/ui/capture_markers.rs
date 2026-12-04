@@ -82,6 +82,7 @@ pub fn distance_fade_alpha(dist_units: f32) -> f32 {
 }
 
 /// Gate deciding whether 2D projected capture-point badges should render on this frame.
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub const fn should_draw_capture_markers(
     in_game: bool,
@@ -104,7 +105,7 @@ pub const fn should_draw_capture_markers(
 }
 
 #[derive(Default)]
-struct CaptureMarkerCvarCache {
+pub struct CaptureMarkerCvarCache {
     generation: Option<u64>,
     draw_2d: bool,
     draw_markers: bool,

@@ -311,7 +311,7 @@ enum CachedRowsKey {
 /// Per-frame scoreboard cache so holding `Tab` (or viewing intermission) reuses built rows,
 /// header metadata and parsed endgame awards until their underlying inputs change.
 #[derive(Debug, Default)]
-pub(crate) struct ScoreboardCache {
+pub struct ScoreboardCache {
     rows_key: Option<CachedRowsKey>,
     rows: Vec<ScoreRow>,
     axis_indices: Vec<usize>,

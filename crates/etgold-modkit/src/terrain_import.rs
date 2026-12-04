@@ -752,7 +752,7 @@ mod tests {
         let mut samples = Vec::with_capacity((side * side) as usize);
         for y in 0..side {
             for x in 0..side {
-                samples.push(((y * 7000 + x * 1000) as u16).min(u16::MAX));
+                samples.push((y * 7000 + x * 1000) as u16);
             }
         }
         let png = encode_luma16_png(side, side, samples);

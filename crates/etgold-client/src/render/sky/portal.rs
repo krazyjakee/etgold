@@ -415,6 +415,7 @@ pub fn portal_target_size_scaled(window: UVec2, target_scale: f32, max_size: UVe
 
 /// Physical size of the sky-portal render target for a `window` of physical size `window`:
 /// [`SKY_PORTAL_TARGET_SCALE`] of it, aspect-preserving, capped at [`SKY_PORTAL_TARGET_MAX`].
+#[cfg(test)]
 #[must_use]
 pub(super) fn portal_target_size(window: UVec2) -> UVec2 {
     portal_target_size_scaled(window, SKY_PORTAL_TARGET_SCALE, SKY_PORTAL_TARGET_MAX)

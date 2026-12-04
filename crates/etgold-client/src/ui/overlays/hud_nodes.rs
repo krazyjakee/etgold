@@ -245,7 +245,7 @@ pub(super) fn ps_view(session: &ClientGameSession) -> Option<PsView> {
 /// Generation-keyed cvar cache and ~30 Hz local cursor-hint trace cache for
 /// [`resolve_cursor_hint_system`].
 #[derive(Default)]
-struct CursorHintScanCache {
+pub(super) struct CursorHintScanCache {
     cvar_gen: Option<u64>,
     hints_enabled: bool,
     fade_ms: i32,

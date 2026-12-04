@@ -879,9 +879,9 @@ mod instanced_tests {
             "only template + 1 shared instanced material"
         );
 
-        let tag_a = *app.world().get::<MeshTag>(child_a).expect("tag_a");
-        let tag_b = *app.world().get::<MeshTag>(child_b).expect("tag_b");
-        assert!(tag_a.0 > 0 && tag_b.0 > 0 && tag_a != tag_b);
+        let tag_a = app.world().get::<MeshTag>(child_a).expect("tag_a").clone();
+        let tag_b = app.world().get::<MeshTag>(child_b).expect("tag_b").clone();
+        assert!(tag_a.value > 0 && tag_b.value > 0 && tag_a != tag_b);
 
         let slot_slice = |app: &App, slot: u32| -> Vec<u8> {
             let img = app
@@ -892,8 +892,8 @@ mod instanced_tests {
             let off = (slot as usize) * 32;
             img.data.as_ref().unwrap()[off..off + 32].to_vec()
         };
-        let bytes_cell0 = slot_slice(&app, tag_a.0);
-        assert_ne!(bytes_cell0, slot_slice(&app, tag_b.0));
+        let bytes_cell0 = slot_slice(&app, tag_a.value);
+        assert_ne!(bytes_cell0, slot_slice(&app, tag_b.value));
 
         // Moving root_a across all cells never clones new materials or swaps MeshMaterial3d/MeshTag.
         for x in [64.0_f32, 128.0, 192.0] {
@@ -910,7 +910,7 @@ mod instanced_tests {
                     .0,
                 mat_a
             );
-            assert_eq!(*app.world().get::<MeshTag>(child_a).unwrap(), tag_a);
+            assert_eq!(app.world().get::<MeshTag>(child_a).unwrap(), &tag_a);
         }
         assert_eq!(
             app.world().resource::<Assets<Q3EnhancedMaterial>>().len(),
@@ -921,7 +921,7 @@ mod instanced_tests {
             0
         );
         assert_ne!(
-            slot_slice(&app, tag_a.0),
+            slot_slice(&app, tag_a.value),
             bytes_cell0,
             "table bytes for root_a must reflect the new lightgrid cell"
         );
@@ -943,6 +943,6 @@ mod instanced_tests {
                 .0,
             mat_a
         );
-        assert_eq!(*app.world().get::<MeshTag>(late).unwrap(), tag_a);
+        assert_eq!(app.world().get::<MeshTag>(late).unwrap(), &tag_a);
     }
 }

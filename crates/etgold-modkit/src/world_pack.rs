@@ -1429,7 +1429,7 @@ samples = [0, 16384, 32768, 8192, 32768, 49152, 16384, 49152, 65535]
         let mut hm_samples = Vec::with_capacity((side * side) as usize);
         for y in 0..side {
             for x in 0..side {
-                hm_samples.push(((y * 2048 + x * 512) as u16).min(u16::MAX));
+                hm_samples.push((y * 2048 + x * 512) as u16);
             }
         }
         let mut hm_png = Vec::new();

@@ -474,18 +474,20 @@ fn chat_log_trim_keeps_buffer_when_under_cap_and_drops_oldest_over_it() {
 #[test]
 fn hud_signature_ignores_per_frame_readouts() {
     let mut hud = HudViewModel::default();
-    let base = hud_signature(&hud);
+    let mut tracker = FeedbackTracker::default();
+    let out = CGameOutput::default();
+    let base = hud_signature(&hud, &mut tracker, &out);
     hud.yaw_deg = 123.0;
     hud.feedback.lag_frame_offset_ms = Some(12);
     hud.feedback.speed_ups = 300.0;
     hud.feedback.ping_ms = Some(40);
     hud.center_print_ttl = 2.5;
-    assert_eq!(hud_signature(&hud), base);
+    assert_eq!(hud_signature(&hud, &mut tracker, &out), base);
     hud.health = 42;
-    assert_ne!(hud_signature(&hud), base);
-    let changed = hud_signature(&hud);
+    assert_ne!(hud_signature(&hud, &mut tracker, &out), base);
+    let changed = hud_signature(&hud, &mut tracker, &out);
     hud.chat_log.push(chat("hi"));
-    assert_ne!(hud_signature(&hud), changed);
+    assert_ne!(hud_signature(&hud, &mut tracker, &out), changed);
 }
 
 #[test]
