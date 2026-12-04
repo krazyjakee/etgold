@@ -504,7 +504,11 @@ fn analyze(bytes: &[u8]) -> Vec<Room> {
         .filter(|h| !h.vertices.is_empty())
         .map(|h| {
             let lo = h.vertices.iter().copied().fold(Vec3::INFINITY, Vec3::min);
-            let hi = h.vertices.iter().copied().fold(Vec3::NEG_INFINITY, Vec3::max);
+            let hi = h
+                .vertices
+                .iter()
+                .copied()
+                .fold(Vec3::NEG_INFINITY, Vec3::max);
             let name = h.name.to_ascii_lowercase();
             (
                 name.clone(),
@@ -632,10 +636,7 @@ impl Fit {
             Self::Prop(k) => k.half_footprint(),
             Self::Stock(m) => {
                 let (lo, hi) = m.bounds;
-                Vec2::new(
-                    lo[0].abs().max(hi[0].abs()),
-                    lo[1].abs().max(hi[1].abs()),
-                )
+                Vec2::new(lo[0].abs().max(hi[0].abs()), lo[1].abs().max(hi[1].abs()))
             }
         }
     }
@@ -680,7 +681,10 @@ impl RoomFiller<'_> {
             lo: room.inner.lo + Vec2::splat(2.0),
             hi: room.inner.hi - Vec2::splat(2.0),
         };
-        if r.lo.x < shrunk.lo.x || r.lo.y < shrunk.lo.y || r.hi.x > shrunk.hi.x || r.hi.y > shrunk.hi.y
+        if r.lo.x < shrunk.lo.x
+            || r.lo.y < shrunk.lo.y
+            || r.hi.x > shrunk.hi.x
+            || r.hi.y > shrunk.hi.y
         {
             return false;
         }
@@ -715,8 +719,18 @@ impl RoomFiller<'_> {
         // the partition walls standing inside it.
         let mut faces: Vec<(Vec2, Vec2, f32, Vec2)> = vec![
             (inner.lo, Vec2::X, inner.size().x, Vec2::Y),
-            (Vec2::new(inner.hi.x, inner.lo.y), Vec2::Y, inner.size().y, Vec2::NEG_X),
-            (Vec2::new(inner.lo.x, inner.hi.y), Vec2::X, inner.size().x, Vec2::NEG_Y),
+            (
+                Vec2::new(inner.hi.x, inner.lo.y),
+                Vec2::Y,
+                inner.size().y,
+                Vec2::NEG_X,
+            ),
+            (
+                Vec2::new(inner.lo.x, inner.hi.y),
+                Vec2::X,
+                inner.size().x,
+                Vec2::NEG_Y,
+            ),
             (inner.lo, Vec2::Y, inner.size().y, Vec2::X),
         ];
         for w in &self.room.walls {
@@ -773,7 +787,11 @@ impl RoomFiller<'_> {
                 cands.push(c + Vec2::new(ix as f32 * 24.0, iy as f32 * 24.0));
             }
         }
-        cands.sort_by(|a, b| (*a - c).length_squared().total_cmp(&(*b - c).length_squared()));
+        cands.sort_by(|a, b| {
+            (*a - c)
+                .length_squared()
+                .total_cmp(&(*b - c).length_squared())
+        });
         for p in cands {
             let r = aabb(p, fit.half() + Vec2::splat(22.0), yaw_deg);
             if self.free(&r, 40.0) {
@@ -939,7 +957,15 @@ fn furnish_room(kind: PropKind, room: &Room, rng: &mut SplitMix64) -> Vec<Placed
         }
         PropKind::Cottage => {
             f.table_set(rng);
-            f.wall_items(&[G(Gen::Stove), G(Gen::Bed), G(Gen::Dresser), S(stock::BARREL)], rng);
+            f.wall_items(
+                &[
+                    G(Gen::Stove),
+                    G(Gen::Bed),
+                    G(Gen::Dresser),
+                    S(stock::BARREL),
+                ],
+                rng,
+            );
         }
         PropKind::House | PropKind::Farmhouse => {
             f.table_set(rng);

@@ -967,12 +967,36 @@ const SUNKEN_LANES: [(&str, Vec2, Vec2, f32); 5] = [
 const SUNKEN_EXIT_SPACING: f32 = 2_400.0;
 /// Roadside drainage ditches: `(road, from, to)`, a ~34u deep V either side of the carriageway.
 const ROAD_DITCHES: [(&str, Vec2, Vec2); 6] = [
-    ("highway", Vec2::new(-15_200.0, -100.0), Vec2::new(-6_200.0, -200.0)),
-    ("highway", Vec2::new(5_200.0, -500.0), Vec2::new(14_200.0, 420.0)),
-    ("kesselfeld_lane", Vec2::new(-11_800.0, -5_000.0), Vec2::new(-4_200.0, -1_800.0)),
-    ("eastvale_lane", Vec2::new(10_000.0, -6_600.0), Vec2::new(8_600.0, -5_500.0)),
-    ("south_road", Vec2::new(-12_400.0, -5_800.0), Vec2::new(-7_000.0, -9_500.0)),
-    ("north_road", Vec2::new(8_000.0, 10_200.0), Vec2::new(14_600.0, 6_600.0)),
+    (
+        "highway",
+        Vec2::new(-15_200.0, -100.0),
+        Vec2::new(-6_200.0, -200.0),
+    ),
+    (
+        "highway",
+        Vec2::new(5_200.0, -500.0),
+        Vec2::new(14_200.0, 420.0),
+    ),
+    (
+        "kesselfeld_lane",
+        Vec2::new(-11_800.0, -5_000.0),
+        Vec2::new(-4_200.0, -1_800.0),
+    ),
+    (
+        "eastvale_lane",
+        Vec2::new(10_000.0, -6_600.0),
+        Vec2::new(8_600.0, -5_500.0),
+    ),
+    (
+        "south_road",
+        Vec2::new(-12_400.0, -5_800.0),
+        Vec2::new(-7_000.0, -9_500.0),
+    ),
+    (
+        "north_road",
+        Vec2::new(8_000.0, 10_200.0),
+        Vec2::new(14_600.0, 6_600.0),
+    ),
 ];
 /// Depth of a roadside ditch.
 const DITCH_DEPTH: f32 = 34.0;
@@ -984,7 +1008,11 @@ fn road_profiles(name: &str, points: &[Vec2]) -> (Vec<f32>, Vec<f32>, Vec<f32>) 
         points
             .iter()
             .enumerate()
-            .min_by(|a, b| (*a.1 - p).length_squared().total_cmp(&(*b.1 - p).length_squared()))
+            .min_by(|a, b| {
+                (*a.1 - p)
+                    .length_squared()
+                    .total_cmp(&(*b.1 - p).length_squared())
+            })
             .map_or(0, |(i, _)| i)
     };
     let mut cut = vec![0.0f32; n];
@@ -1412,12 +1440,48 @@ fn box_blur(h: &mut [f32], radius: usize) {
 /// `(id, name, link site a, link site b, fraction along a -> b)`. Each is pushed off the road and
 /// the river onto the nearest flat ground and gets its own flattened pad.
 const STRONGPOINT_SPECS: [(&str, &str, &str, &str, f32); 6] = [
-    ("sp_lindenhoehe", "Lindenhöhe Outpost", "westbrook", "millford_w", 0.5),
-    ("sp_feldkreuz", "Feldkreuz Strongpoint", "kesselfeld", "millford_w", 0.5),
-    ("sp_hohlweg", "Hohlweg Bunker", "hollow_farm", "millford_e", 0.5),
-    ("sp_eastvale_knoll", "Eastvale Knoll", "eastvale", "millford_e", 0.5),
-    ("sp_north_bridgehead", "North Bridgehead", "westbrook", "radar_hill", 0.53),
-    ("sp_rail_cutting", "Rail Cutting", "rail_depot", "eastvale", 0.48),
+    (
+        "sp_lindenhoehe",
+        "Lindenhöhe Outpost",
+        "westbrook",
+        "millford_w",
+        0.5,
+    ),
+    (
+        "sp_feldkreuz",
+        "Feldkreuz Strongpoint",
+        "kesselfeld",
+        "millford_w",
+        0.5,
+    ),
+    (
+        "sp_hohlweg",
+        "Hohlweg Bunker",
+        "hollow_farm",
+        "millford_e",
+        0.5,
+    ),
+    (
+        "sp_eastvale_knoll",
+        "Eastvale Knoll",
+        "eastvale",
+        "millford_e",
+        0.5,
+    ),
+    (
+        "sp_north_bridgehead",
+        "North Bridgehead",
+        "westbrook",
+        "radar_hill",
+        0.53,
+    ),
+    (
+        "sp_rail_cutting",
+        "Rail Cutting",
+        "rail_depot",
+        "eastvale",
+        0.48,
+    ),
 ];
 /// Half extents of a strongpoint's flat pad (local X along its facing).
 pub(super) const STRONGPOINT_HALF: Vec2 = Vec2::new(380.0, 300.0);
@@ -1489,7 +1553,10 @@ fn place_strongpoints(height: &Grid, road_clear: &Grid) -> Vec<Strongpoint> {
             }
         }
         let Some((_, center)) = best else {
-            tracing::warn!(strongpoint = id, "iron_valley: no flat ground for strongpoint");
+            tracing::warn!(
+                strongpoint = id,
+                "iron_valley: no flat ground for strongpoint"
+            );
             continue;
         };
         let region_id = region_at(center).unwrap_or_else(|| {
@@ -1682,7 +1749,12 @@ pub(super) fn build_terrain() -> Terrain {
     for (road, shoulder) in roads.iter().zip(&shoulders) {
         let hw = road.half_width;
         let reach = hw + 48.0 + ROAD_SHOULDER + CELL;
-        for (k, (pts, hts)) in road.points.windows(2).zip(road.heights.windows(2)).enumerate() {
+        for (k, (pts, hts)) in road
+            .points
+            .windows(2)
+            .zip(road.heights.windows(2))
+            .enumerate()
+        {
             let (a, b) = (pts[0], pts[1]);
             let (ha, hb) = (hts[0], hts[1]);
             let (sa, sb) = (shoulder[k], shoulder[k + 1]);

@@ -1473,9 +1473,10 @@ impl TerritoryEngine {
     #[must_use]
     pub fn has_min_players_layout(&self) -> bool {
         !self.link_min_players.is_empty()
-            || self.regions.iter().any(|r| {
-                r.min_players > 0 || r.capture_points.iter().any(|p| p.min_players > 0)
-            })
+            || self
+                .regions
+                .iter()
+                .any(|r| r.min_players > 0 || r.capture_points.iter().any(|p| p.min_players > 0))
     }
 
     /// Evaluate the small-population layout once at match / round start (never mid-match).

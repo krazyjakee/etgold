@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use etgold_bsp::MAX_EGWBIN_BYTES;
 use etgold_bsp::navmesh::{
     ENAV_FORMAT_VERSION, EgwNavMesh, MAX_NAV_LINKS_PER_TILE, MAX_NAV_OFFMESH_LINKS,
     MAX_NAV_POLYS_PER_TILE, MAX_NAV_TILES, MAX_NAV_VERTS_PER_TILE, NAV_AREA_CROUCH,
@@ -22,7 +23,6 @@ use etgold_bsp::{
     EGW_HARD_COORD_BOUND, EgwCollisionBrush, EgwHeightfieldTileData, EgwManifest,
     MAX_EGW_MANIFEST_BYTES, parse_entities,
 };
-use etgold_bsp::MAX_EGWBIN_BYTES;
 use etgold_physics::{
     CONTENTS_DONOTENTER, CONTENTS_LAVA, CONTENTS_PLAYERCLIP, CONTENTS_SLIME, CONTENTS_SOLID,
     CONTENTS_WATER, CROUCH_MAXS, CROUCH_MINS, CollisionWorld, EgwCollisionWorld,
@@ -503,7 +503,9 @@ fn load_world_inputs(
         // Binary instance/brush sidecar beside the manifest (`maps/<map>.egwbin`).
         let sidecar_path = pack_or_egw.with_extension("egwbin");
         let sidecar = if sidecar_path.is_file() {
-            let len = fs::metadata(&sidecar_path).map_err(io_err(&sidecar_path))?.len();
+            let len = fs::metadata(&sidecar_path)
+                .map_err(io_err(&sidecar_path))?
+                .len();
             if len > MAX_EGWBIN_BYTES as u64 {
                 return Err(ModkitError::Content(format!(
                     "'{}' exceeds MAX_EGWBIN_BYTES ({MAX_EGWBIN_BYTES})",

@@ -953,7 +953,10 @@ pub(super) fn stock_dressing(
                 }
             }
             for k in 0..4 {
-                let p = at(-930.0 + (k % 2) as f32 * 30.0, 840.0 + (k / 2) as f32 * 30.0);
+                let p = at(
+                    -930.0 + (k % 2) as f32 * 30.0,
+                    840.0 + (k / 2) as f32 * 30.0,
+                );
                 d.place_authored(PropKind::FuelDrum, p, rng.range(0.0, 360.0), 1.0, 24.0);
             }
         }
@@ -1207,7 +1210,13 @@ fn dress_gameplay(d: &mut Dresser<'_>, plan: &GameplayPlan) {
         if s.stacked {
             // Second course offset half a bag so the joints interlock.
             let along = Vec2::from_angle(s.yaw_deg.to_radians());
-            push_stock_exact(d, stock::SANDBAGS, s.pos + along * 6.0, z + 28.0, s.yaw_deg + 180.0);
+            push_stock_exact(
+                d,
+                stock::SANDBAGS,
+                s.pos + along * 6.0,
+                z + 28.0,
+                s.yaw_deg + 180.0,
+            );
         }
         d.taken.push((s.pos, 64.0));
     }
