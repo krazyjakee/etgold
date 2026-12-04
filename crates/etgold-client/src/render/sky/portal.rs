@@ -11,7 +11,7 @@ use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::window::PrimaryWindow;
-use etgold_bsp::{BspEntity, EgwSunLight};
+use etgold_bsp::{BspEntity, EgwSkybox3d, EgwSunLight};
 
 use super::{SKY_PORTAL_LAYER, SKY_PORTAL_SCENE_LAYER, SkyRenderState};
 use crate::render::coords::{bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_pos};
@@ -27,10 +27,8 @@ pub(super) const SKY_PORTAL_TARGET_MAX: UVec2 = UVec2::new(1920, 1080);
 /// stay sharp without uncapped 4K+ memory cost (#147).
 pub const SKY_PORTAL_VISTA_TARGET_MAX: UVec2 = UVec2::new(2560, 1440);
 /// Default miniature near clip plane (Quake units) when a 3D skybox vista does not specify one.
-#[allow(dead_code)]
 pub const DEFAULT_SKYBOX_3D_CLIP_NEAR: f32 = 1.0;
 /// Default miniature far clip plane (Quake units) when a 3D skybox vista does not specify one.
-#[allow(dead_code)]
 pub const DEFAULT_SKYBOX_3D_CLIP_FAR: f32 = 16_384.0;
 
 /// Settle delay (seconds) before recreating the sky-portal render target after a window resize
@@ -174,13 +172,11 @@ pub struct SkyPortalCamera;
 
 /// Marker of the unshadowed directional sun mirrored onto [`SKY_PORTAL_SCENE_LAYER`] for scaled
 /// 3D skybox vistas (#147).
-#[allow(dead_code)]
 #[derive(Component, Debug, Clone, Copy)]
 pub struct SkyPortalSunLight;
 
 /// Marker of visual-only miniature 3D skybox vista mesh entities rendered strictly on
 /// [`SKY_PORTAL_SCENE_LAYER`] (#147).
-#[allow(dead_code)]
 #[derive(Component, Debug, Clone, Copy)]
 pub struct SkyPortalVistaMesh;
 
@@ -221,7 +217,6 @@ pub struct EgwSkybox3dVista {
 
 impl EgwSkybox3dVista {
     /// Build a scaled 3D vista configuration with lighting mirrored from [`EgwSunLight`].
-    #[allow(dead_code)]
     #[must_use]
     pub fn from_sun(
         model_path: impl Into<String>,
@@ -282,6 +277,53 @@ impl EgwSkybox3dVista {
         }
     }
 
+    /// Build a scaled 3D vista configuration from a parsed `.egwsky` companion ([`EgwSkybox3d`])
+    /// with directional sun and ambient lighting mirrored from [`EgwSunLight`] (#147).
+    #[must_use]
+    pub fn from_egw_skybox(
+        skybox: &EgwSkybox3d,
+        sun: &EgwSunLight,
+        profile_sun_scale: f32,
+        profile_ambient_brightness: f32,
+    ) -> Self {
+        let mut vista = Self::from_sun(
+            skybox.model.trim(),
+            Vec3::from_array(skybox.portal_origin),
+            Vec3::from_array(skybox.world_origin),
+            skybox.scale,
+            sun,
+            profile_sun_scale,
+            profile_ambient_brightness,
+        );
+        let rot = Vec3::from_array(skybox.rotation_deg);
+        if rot.is_finite() {
+            vista.rotation_deg = rot;
+        }
+        if let Some(near) = skybox.clip_near.filter(|v| v.is_finite() && *v > 0.0) {
+            vista.clip_near = Some(near);
+        }
+        if let Some(far) = skybox
+            .clip_far
+            .filter(|v| v.is_finite() && *v > vista.clip_near.unwrap_or(0.0))
+        {
+            vista.clip_far = Some(far);
+        }
+        vista.fog = skybox.fog.and_then(|f| {
+            let color = Vec3::from_array(f.color);
+            (color.is_finite()
+                && f.near.is_finite()
+                && f.far.is_finite()
+                && f.near >= 0.0
+                && f.far > f.near)
+                .then(|| SkyPortalFog {
+                    color: color.clamp(Vec3::ZERO, Vec3::ONE),
+                    near: f.near,
+                    far: f.far,
+                })
+        });
+        vista
+    }
+
     /// Convert to a classic [`SkyPortal`] descriptor so [`SkyPortalState::map`] activates the
     /// sky-portal shader path cleanly.
     #[must_use]
@@ -303,13 +345,11 @@ pub struct Skybox3dVistaState {
 
 impl Skybox3dVistaState {
     /// Activate a scaled 3D skybox vista for the current map.
-    #[allow(dead_code)]
     pub fn set(&mut self, vista: EgwSkybox3dVista) {
         self.active = Some(vista);
     }
 
     /// Clear the active 3D skybox vista (map unload / classic BSP load).
-    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.active = None;
     }
@@ -450,10 +490,9 @@ pub fn apply_portal_clip_overrides(
 /// Spawn or update an unshadowed directional sunlight on [`SKY_PORTAL_SCENE_LAYER`] matching the
 /// playable map's [`EgwSunLight`] so miniature 3D skybox vistas receive consistent illumination
 /// without touching layer 0 or allocating CSM shadow cascades (#147).
-#[allow(dead_code)]
-pub fn spawn_or_sync_sky_portal_sun(
+pub fn spawn_or_sync_sky_portal_sun<F: bevy::ecs::query::QueryFilter>(
     commands: &mut Commands,
-    existing: &mut Query<(Entity, &mut DirectionalLight, &mut Transform), With<SkyPortalSunLight>>,
+    existing: &mut Query<(Entity, &mut DirectionalLight, &mut Transform), F>,
     sun_direction_et: Vec3,
     sun_color: Color,
     illuminance: f32,
@@ -498,7 +537,6 @@ pub fn spawn_or_sync_sky_portal_sun(
 /// Spawn one visual-only miniature 3D skybox vista mesh strictly on [`SKY_PORTAL_SCENE_LAYER`]
 /// with shadow casting/receiving disabled so it never interacts with playable terrain shadows or
 /// collision (#147).
-#[allow(dead_code)]
 pub fn spawn_sky_portal_vista_mesh(
     commands: &mut Commands,
     mesh: Handle<Mesh>,
@@ -740,6 +778,20 @@ pub fn update_sky_portal_camera_system(
             }
             state.portal_fog_applied = Some(portal.fog);
         }
+        if vista_state.as_ref().is_some_and(|v| v.is_changed()) {
+            match active_vista {
+                Some(v) => {
+                    commands.entity(entity).insert(AmbientLight {
+                        color: v.ambient_color,
+                        brightness: v.ambient_brightness,
+                        affects_lightmapped_meshes: false,
+                    });
+                }
+                None => {
+                    commands.entity(entity).remove::<AmbientLight>();
+                }
+            }
+        }
         return;
     }
 
@@ -932,5 +984,46 @@ mod tests {
             portal_target_size_scaled(UVec2::new(3840, 2160), 1.0, SKY_PORTAL_VISTA_TARGET_MAX),
             UVec2::new(2560, 1440)
         );
+    }
+
+    #[test]
+    fn egw_skybox_3d_companion_populates_vista_and_sky_portal() {
+        let companion = EgwSkybox3d {
+            version: etgold_bsp::EGW_SKYBOX_3D_FORMAT_VERSION,
+            model: "models/valley/vista_ring.glb".to_owned(),
+            scale: 0.0625,
+            world_origin: [512.0, -256.0, 0.0],
+            portal_origin: [16.0, 32.0, 8.0],
+            rotation_deg: [0.0, 45.0, 0.0],
+            clip_near: Some(0.5),
+            clip_far: Some(12_000.0),
+            fog: Some(etgold_bsp::EgwSkybox3dFog {
+                color: [0.55, 0.65, 0.78],
+                near: 128.0,
+                far: 4_096.0,
+            }),
+        };
+        let sun = EgwSunLight {
+            direction: [0.0, 0.0, -1.0],
+            color: [1.0, 0.9, 0.8],
+            intensity: 2.0,
+            ambient: [0.2, 0.25, 0.35],
+        };
+        let vista = EgwSkybox3dVista::from_egw_skybox(&companion, &sun, 1.5, 900.0);
+        assert_eq!(vista.model_path, "models/valley/vista_ring.glb");
+        assert_eq!(vista.scale, 0.0625);
+        assert_eq!(vista.world_origin, Vec3::new(512.0, -256.0, 0.0));
+        assert_eq!(vista.portal_origin, Vec3::new(16.0, 32.0, 8.0));
+        assert_eq!(vista.rotation_deg, Vec3::new(0.0, 45.0, 0.0));
+        assert_eq!(vista.clip_near, Some(0.5));
+        assert_eq!(vista.clip_far, Some(12_000.0));
+        assert!((vista.sun_illuminance - 4_800.0).abs() < 1e-3);
+        assert_eq!(vista.ambient_brightness, 900.0);
+
+        let portal = vista.as_sky_portal();
+        assert_eq!(portal.origin, Vec3::new(16.0, 32.0, 8.0));
+        let fog = portal.fog.expect("portal fog preserved");
+        assert_eq!(fog.near, 128.0);
+        assert_eq!(fog.far, 4_096.0);
     }
 }
