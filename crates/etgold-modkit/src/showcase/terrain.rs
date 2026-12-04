@@ -1136,7 +1136,12 @@ pub(super) fn build_terrain() -> Terrain {
     for plot in &plots {
         let half = plot.kind.half_footprint() + Vec2::splat(24.0);
         let yaw = plot.yaw_deg.to_radians();
-        let target = mean_height_in(&terrain.height, plot.center, plot.kind.half_footprint(), yaw);
+        let target = mean_height_in(
+            &terrain.height,
+            plot.center,
+            plot.kind.half_footprint(),
+            yaw,
+        );
         let pad = Pad {
             center: plot.center,
             half,

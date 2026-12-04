@@ -2470,8 +2470,8 @@ impl NativeVehicleGameHost {
             {
                 let v = &self.vehicles[v_idx];
                 let spec = vehicle_spec(v.move_state.vehicle_type);
-                let hull_dist = hull_closest_point(v, origin)
-                    .map_or(f32::INFINITY, |p| p.distance(origin));
+                let hull_dist =
+                    hull_closest_point(v, origin).map_or(f32::INFINITY, |p| p.distance(origin));
                 let center_dist = origin.distance(v.move_state.origin);
                 let within_repair =
                     hull_dist <= VEHICLE_REPAIR_REACH || center_dist <= VEHICLE_REPAIR_RADIUS;
