@@ -2,6 +2,33 @@ use etgold_physics::bg_classes::{WP_MEDIC_SYRINGE, WP_MEDKIT};
 use glam::Vec3;
 
 use super::balancer::ClassAction;
+use crate::bots::locomotion::WAYPOINT_REACH_RADIUS;
+
+/// Centre-to-centre gap a reviving medic keeps from the body: a player box is 30 units wide
+/// (`STAND_MINS`/`STAND_MAXS` ±15), plus a margin so the revived player doesn't stand up inside
+/// the medic.
+pub const MEDIC_REVIVE_STANDOFF: f32 = 40.0;
+
+/// Centre-to-centre gap a medic keeps from a living teammate it hands health packs to: one
+/// player width plus a margin, so the bot stops beside the patient instead of walking into them.
+pub const MEDIC_HEAL_STANDOFF: f32 = 48.0;
+
+/// Syringe trigger distance. Path following stops within [`WAYPOINT_REACH_RADIUS`] of the
+/// standoff point, so the medic may halt up to that much farther out; the native syringe still
+/// reaches the body from there (72 units from the eye to a ±24 body box).
+const REVIVE_ATTACK_DIST: f32 = MEDIC_REVIVE_STANDOFF + WAYPOINT_REACH_RADIUS + 4.0;
+
+/// Approach point `standoff` units from `patient` on the medic's side (horizontal only, at the
+/// patient's height), so the medic stops beside the patient and faces them instead of pathing
+/// onto their origin and clipping into them. A medic directly above or below the patient picks
+/// an arbitrary side.
+#[must_use]
+pub fn medic_standoff_point(medic: Vec3, patient: Vec3, standoff: f32) -> Vec3 {
+    let mut away = medic - patient;
+    away.z = 0.0;
+    let dir = away.try_normalize().unwrap_or(Vec3::X);
+    patient + dir * standoff
+}
 
 /// Nearby downed or wounded teammate observed by a Medic.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -69,11 +96,11 @@ impl MedicBrain {
             self.active_revive_target = Some(downed.entity_id);
             let dist = downed.pos.distance(input.origin);
             return ClassAction::MoveAndUse {
-                target_pos: downed.pos,
+                target_pos: medic_standoff_point(input.origin, downed.pos, MEDIC_REVIVE_STANDOFF),
                 weapon_id: WP_MEDIC_SYRINGE as u8,
                 crouch: dist <= 96.0,
                 prone: false,
-                attack: dist <= 64.0,
+                attack: dist <= REVIVE_ATTACK_DIST,
                 activate: false,
                 aim_override: Some(downed.pos + Vec3::new(0.0, 0.0, 12.0)),
                 disable_rifle_nade: false,
@@ -106,7 +133,11 @@ impl MedicBrain {
                         self.post_revive_heal_target = Some((ally_id, remaining - 1));
                     }
                     return ClassAction::MoveAndUse {
-                        target_pos: ally.pos,
+                        target_pos: medic_standoff_point(
+                            input.origin,
+                            ally.pos,
+                            MEDIC_HEAL_STANDOFF,
+                        ),
                         weapon_id: WP_MEDKIT as u8,
                         crouch: false,
                         prone: false,
@@ -146,7 +177,7 @@ impl MedicBrain {
             && hurt.pos.distance(input.origin) <= 384.0
         {
             return ClassAction::MoveAndUse {
-                target_pos: hurt.pos,
+                target_pos: medic_standoff_point(input.origin, hurt.pos, MEDIC_HEAL_STANDOFF),
                 weapon_id: WP_MEDKIT as u8,
                 crouch: false,
                 prone: false,
@@ -166,7 +197,7 @@ impl MedicBrain {
         {
             self.spawn_dispense_packs -= 1;
             return ClassAction::MoveAndUse {
-                target_pos: near_ally.pos,
+                target_pos: medic_standoff_point(input.origin, near_ally.pos, MEDIC_HEAL_STANDOFF),
                 weapon_id: WP_MEDKIT as u8,
                 crouch: false,
                 prone: false,

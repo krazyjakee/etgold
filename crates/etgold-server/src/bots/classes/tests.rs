@@ -8,6 +8,8 @@ use super::*;
 use crate::bots::lifecycle::BotClass;
 use crate::bots::path::BotTeam;
 
+use super::medic::{MEDIC_HEAL_STANDOFF, MEDIC_REVIVE_STANDOFF, medic_standoff_point};
+
 #[test]
 fn team_class_and_heavy_weapon_balancer_respects_humans_caps_and_lv4_unlocks() {
     let mut roster = TeamRosterCounts::default();
@@ -132,6 +134,112 @@ fn medic_preempts_for_closer_downed_ally_and_heals_after_revive() {
             ..
         } if weapon_id == WP_MEDKIT as u8
     ));
+}
+
+/// #176: a medic paths to a standoff point beside the patient (one player width plus a margin,
+/// on its own side), never onto the patient's origin, and still aims at the patient.
+#[test]
+fn medic_approaches_a_standoff_point_beside_the_patient() {
+    // Player boxes are 30 units wide: closer centres than this overlap.
+    const PLAYER_WIDTH: f32 = 30.0;
+    let medic_origin = Vec3::new(-400.0, 300.0, 0.0);
+    let horizontal = |a: Vec3, b: Vec3| (a - b).truncate().length();
+
+    let downed = MedicAllyInfo {
+        entity_id: 5,
+        pos: Vec3::new(0.0, 0.0, -8.0),
+        health: 0,
+        max_health: 100,
+        is_downed: true,
+    };
+    let mut medic = MedicBrain::new();
+    let act = medic.step(&MedicTickInput {
+        origin: medic_origin,
+        health: 100,
+        max_health: 100,
+        has_adrenaline_unlock: false,
+        adrenaline_active: false,
+        under_heavy_fire_or_push: false,
+        enemy_nearby: false,
+        allies: &[downed],
+    });
+    let ClassAction::MoveAndUse {
+        target_pos,
+        weapon_id,
+        attack,
+        aim_override,
+        ..
+    } = act
+    else {
+        panic!("medic must go for the downed teammate, got {act:?}");
+    };
+    assert_eq!(weapon_id, WP_MEDIC_SYRINGE as u8);
+    assert!(!attack, "too far away to revive yet");
+    let gap = horizontal(target_pos, downed.pos);
+    assert!(
+        (gap - MEDIC_REVIVE_STANDOFF).abs() < 0.01 && gap > PLAYER_WIDTH,
+        "revive approach point must stand off the body, gap={gap}"
+    );
+    // On the medic's side of the patient, so the bot never walks over or through them.
+    assert!(horizontal(target_pos, medic_origin) < horizontal(downed.pos, medic_origin));
+    assert_eq!(target_pos.z, downed.pos.z);
+    assert!(aim_override.is_some_and(|aim| horizontal(aim, downed.pos) < 0.01));
+
+    // Once stopped at the standoff (plus the path arrival slack) it revives from there.
+    let standing_off = medic_standoff_point(medic_origin, downed.pos, MEDIC_REVIVE_STANDOFF)
+        + (medic_origin - downed.pos).truncate().normalize().extend(0.0) * 20.0;
+    let act = medic.step(&MedicTickInput {
+        origin: standing_off,
+        health: 100,
+        max_health: 100,
+        has_adrenaline_unlock: false,
+        adrenaline_active: false,
+        under_heavy_fire_or_push: false,
+        enemy_nearby: false,
+        allies: &[downed],
+    });
+    assert!(matches!(
+        act,
+        ClassAction::MoveAndUse {
+            attack: true,
+            crouch: true,
+            ..
+        }
+    ));
+
+    // Healing a hurt (living) teammate stands off a little farther, still on the medic's side.
+    let hurt = MedicAllyInfo {
+        entity_id: 6,
+        pos: Vec3::new(100.0, 0.0, 0.0),
+        health: 40,
+        max_health: 100,
+        is_downed: false,
+    };
+    let mut medic = MedicBrain::new();
+    let act = medic.step(&MedicTickInput {
+        origin: Vec3::new(300.0, 0.0, 0.0),
+        health: 100,
+        max_health: 100,
+        has_adrenaline_unlock: false,
+        adrenaline_active: false,
+        under_heavy_fire_or_push: false,
+        enemy_nearby: false,
+        allies: &[hurt],
+    });
+    let ClassAction::MoveAndUse {
+        target_pos,
+        weapon_id,
+        ..
+    } = act
+    else {
+        panic!("medic must go heal the hurt teammate, got {act:?}");
+    };
+    assert_eq!(weapon_id, WP_MEDKIT as u8);
+    assert!((target_pos - Vec3::new(100.0 + MEDIC_HEAL_STANDOFF, 0.0, 0.0)).length() < 0.01);
+
+    // A medic standing right on top of the patient still gets a point a body-width away.
+    let stacked = medic_standoff_point(hurt.pos, hurt.pos, MEDIC_HEAL_STANDOFF);
+    assert!((horizontal(stacked, hurt.pos) - MEDIC_HEAL_STANDOFF).abs() < 0.01);
 }
 
 #[test]
