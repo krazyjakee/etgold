@@ -103,10 +103,7 @@ impl TankEngineAudio {
         let detected_kind = server_loop
             .and_then(|(p, _)| classify_vehicle_sound(p))
             .or_else(|| tank_hint.then_some(MoverVehicleKind::Tank));
-        let Some(kind) = detected_kind.or_else(|| self.tanks.get(&entity_num).map(|t| t.kind))
-        else {
-            return None;
-        };
+        let kind = detected_kind.or_else(|| self.tanks.get(&entity_num).map(|t| t.kind))?;
         let tank = self.tanks.entry(entity_num).or_insert(TankEngine {
             kind,
             origin,
