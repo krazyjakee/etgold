@@ -257,7 +257,11 @@ pub fn format_dominance_hold_label(
     match remaining_ms {
         Some(ms) => {
             let secs = (ms.max(0) + 999) / 1000;
-            format!("{team_name} WIN IN {}:{:02} · DOMINANCE", secs / 60, secs % 60)
+            format!(
+                "{team_name} WIN IN {}:{:02} · DOMINANCE",
+                secs / 60,
+                secs % 60
+            )
         }
         None => format!("{team_name} DOMINANCE HOLD · {}%", progress_pct.min(100)),
     }

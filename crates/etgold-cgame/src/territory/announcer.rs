@@ -17,9 +17,21 @@ pub const HQ_ATTACK_REALERT_MS: i32 = 30_000;
 
 /// Match time-limit warnings: time left (ms), voice line, centre-print.
 const TIME_WARNINGS: [(i32, TerritoryVoice, &str); 3] = [
-    (5 * 60_000, TerritoryVoice::FiveMinutes, "5 minutes remaining!"),
-    (2 * 60_000, TerritoryVoice::TwoMinutes, "2 minutes remaining!"),
-    (30_000, TerritoryVoice::ThirtySeconds, "30 seconds remaining!"),
+    (
+        5 * 60_000,
+        TerritoryVoice::FiveMinutes,
+        "5 minutes remaining!",
+    ),
+    (
+        2 * 60_000,
+        TerritoryVoice::TwoMinutes,
+        "2 minutes remaining!",
+    ),
+    (
+        30_000,
+        TerritoryVoice::ThirtySeconds,
+        "30 seconds remaining!",
+    ),
 ];
 
 /// A generic HQ voice line from the stock `vo_<team>.sounds` scripts.
@@ -127,7 +139,7 @@ const fn is_side(team: Team) -> bool {
 }
 
 /// Whole seconds left, rounded up (`10_000` → 10, `9_001` → 10, `9_000` → 9).
-const fn ceil_secs(ms: i32) -> i32 {
+fn ceil_secs(ms: i32) -> i32 {
     (ms.max(0) + 999) / 1000
 }
 
@@ -321,11 +333,15 @@ mod tests {
     #[test]
     fn voice_scripts_match_stock_sound_scripts() {
         assert_eq!(
-            TerritoryVoice::ObjectiveSecured.script(Team::Axis).as_deref(),
+            TerritoryVoice::ObjectiveSecured
+                .script(Team::Axis)
+                .as_deref(),
             Some("axis_hq_objective_secure")
         );
         assert_eq!(
-            TerritoryVoice::ThirtySeconds.script(Team::Allies).as_deref(),
+            TerritoryVoice::ThirtySeconds
+                .script(Team::Allies)
+                .as_deref(),
             Some("allies_hq_30seconds")
         );
         assert_eq!(TerritoryVoice::FiveMinutes.script(Team::Spectator), None);
@@ -393,7 +409,13 @@ mod tests {
         i.hold_remaining_ms = None;
         let cues = t.step(&i);
         assert!(voices(&cues).is_empty());
-        assert!(cues[0].text.as_deref().unwrap_or_default().contains("Dominance lost"));
+        assert!(
+            cues[0]
+                .text
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Dominance lost")
+        );
 
         let mut t = TerritoryCueTracker::default();
         let mut i = input(Team::Allies);
