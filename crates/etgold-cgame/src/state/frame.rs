@@ -62,18 +62,23 @@ fn intern_arc_str(cache: &mut HashSet<Arc<str>>, path: &str) -> Arc<str> {
     }
 }
 
-/// Look up and cache the decoded [`etgold_physics::VehicleMoveState`] for `vehicle_num` so
+/// Look up and cache the decoded `(VehicleDefId, VehicleMoveState)` for `vehicle_num` so
 /// multi-crew vehicles decode `VehicleNetState` at most once per frame.
 fn lookup_vehicle_move<'a>(
-    cache: &'a mut Vec<(i32, Option<etgold_physics::VehicleMoveState>)>,
+    cache: &'a mut Vec<(
+        i32,
+        Option<(VehicleDefId, etgold_physics::VehicleMoveState)>,
+    )>,
     rendered: &[InterpolatedEntity],
+    registry: &VehicleDefRegistry,
     vehicle_num: i32,
-) -> Option<&'a etgold_physics::VehicleMoveState> {
+) -> Option<&'a (VehicleDefId, etgold_physics::VehicleMoveState)> {
     let idx = match cache.binary_search_by_key(&vehicle_num, |&(num, _)| num) {
         Ok(idx) => idx,
         Err(insert_at) => {
-            let mv = find_interpolated_by_num(rendered, vehicle_num)
-                .and_then(crate::vehicles::interpolated_vehicle_move);
+            let mv = find_interpolated_by_num(rendered, vehicle_num).and_then(|ent| {
+                crate::vehicles::interpolated_vehicle_move_with_registry(ent, registry)
+            });
             cache.insert(insert_at, (vehicle_num, mv));
             insert_at
         }
@@ -934,13 +939,17 @@ impl CGameRuntime {
         } else {
             self.vehicle_driver_first_person = false;
         }
-        // Only passengers in an open truck bed use their personal weapon from the seat.
-        let seat_hides_weapon = seated
-            .as_ref()
-            .is_some_and(|s| s.role != etgold_physics::SeatRole::Passenger);
-        // Crew inside an armoured hull (Tank driver) are not visible from outside.
+        // Only seats with `can_fire_personal_weapon = true` (e.g. open truck bed passengers) use
+        // their personal weapon from the seat.
+        let seat_hides_weapon = seated.as_ref().is_some_and(|s| {
+            s.spec
+                .seats
+                .get(usize::from(s.seat_index))
+                .is_none_or(|seat| !seat.can_fire_personal_weapon)
+        });
+        // Crew inside an armoured hull (e.g. Tank driver) are not visible from outside.
         let seat_hides_body = seated.as_ref().is_some_and(|s| {
-            etgold_physics::vehicle_spec(s.state.vehicle_type)
+            s.spec
                 .seats
                 .get(usize::from(s.seat_index))
                 .is_some_and(|seat| !seat.exposed)
@@ -1048,19 +1057,23 @@ impl CGameRuntime {
             let mut origin = ent.origin;
             if ent.e_type == ET_PLAYER
                 && let Some(binding) = etgold_net::decode_entity_vehicle_seat(&ent.state)
-                && let Some(vehicle) = lookup_vehicle_move(
+                && let Some((def_id, vehicle)) = lookup_vehicle_move(
                     &mut self.frame_vehicle_moves_scratch,
                     &interpolated,
+                    &self.state.vehicle_defs,
                     binding.vehicle_entity_num,
                 )
-                && let Some(seat) = etgold_physics::vehicle_spec(vehicle.vehicle_type)
-                    .seats
-                    .get(usize::from(binding.seat_index))
+                && let Some(spec) = self.state.vehicle_defs.get_spec(*def_id)
+                && let Some(seat) = spec.seats.get(usize::from(binding.seat_index))
             {
                 if !seat.exposed {
                     continue;
                 }
-                match etgold_physics::vehicle_seat_world_transform(vehicle, binding.seat_index) {
+                match etgold_physics::vehicle_seat_world_transform_with_spec(
+                    vehicle,
+                    spec,
+                    binding.seat_index,
+                ) {
                     Some(pose) => origin = pose.origin,
                     None => continue,
                 }

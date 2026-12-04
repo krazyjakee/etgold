@@ -5,7 +5,10 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use etgold_physics::{TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleType};
+use etgold_physics::{
+    DynamicVehicleSpec, TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleAudioProfile, VehicleDefinition,
+    VehicleType,
+};
 
 use crate::audio::cache::normalize_sound_path_cow;
 use crate::audio::channels::NO_MUFFLE_CUTOFF_HZ;
@@ -80,6 +83,15 @@ impl VehicleAudioArchetype {
         match vtype {
             VehicleType::Tank => Self::Tank,
             VehicleType::TransportTruck => Self::Truck,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_audio_profile(profile: VehicleAudioProfile) -> Self {
+        match profile {
+            VehicleAudioProfile::Tank => Self::Tank,
+            VehicleAudioProfile::Truck => Self::Truck,
+            VehicleAudioProfile::Generic => Self::Generic,
         }
     }
 
@@ -182,20 +194,54 @@ pub const GENERIC_ENGINE_TUNING: EngineTuning = EngineTuning {
     has_gears: false,
 };
 
-/// Resolved idle / move loop pair and archetype for a vehicle engine.
+impl EngineTuning {
+    /// Derive engine synthesis tuning from any data-driven [`VehicleDefinition`] +
+    /// [`DynamicVehicleSpec`]. Built-in `tank` and `transport_truck` match [`TANK_ENGINE_TUNING`]
+    /// and [`TRUCK_ENGINE_TUNING`] exactly; custom definitions calibrate RPM/speed reference,
+    /// tracked neutral-steer load, and simulated gearbox from their handling & `[audio]` fields.
+    #[must_use]
+    pub fn for_definition(def: &VehicleDefinition, spec: &DynamicVehicleSpec) -> Self {
+        let profile = def.effective_audio_profile();
+        let mut tuning = VehicleAudioArchetype::from_audio_profile(profile).tuning();
+        if spec.max_forward_speed.is_finite() && spec.max_forward_speed > 0.0 {
+            tuning.native_ref_speed = spec.max_forward_speed;
+        }
+        tuning.pivot_yaw_ref_deg_per_sec = if spec.tracked {
+            spec.turn_rate_deg_per_sec.max(1.0)
+        } else {
+            0.0
+        };
+        tuning.has_gears = def.audio.has_gears.unwrap_or(match profile {
+            VehicleAudioProfile::Truck => true,
+            VehicleAudioProfile::Tank => false,
+            VehicleAudioProfile::Generic => !spec.tracked,
+        });
+        tuning
+    }
+}
+
+/// Resolved idle / move / track-or-tyre loop set and mechanical cues for a vehicle engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VehicleLoopSpec {
     pub archetype: VehicleAudioArchetype,
     pub idle_path: String,
     pub move_path: Option<String>,
-    pub revup_path: Option<&'static str>,
-    pub revdown_path: Option<&'static str>,
+    pub revup_path: Option<String>,
+    pub revdown_path: Option<String>,
+    /// Optional continuous track clatter or tyre roll loop layer (`[audio] track_or_tyre_loop`).
+    pub track_or_tyre_path: Option<String>,
+    /// Optional turret traverse spin loop (`[audio] turret_spin`).
+    pub turret_spin_path: Option<String>,
+    /// Optional turret traverse stop cue (`[audio] turret_stop`).
+    pub turret_stop_path: Option<String>,
+    /// Optional suspension landing impact cue (`[audio] suspension_thump`).
+    pub suspension_thump_path: Option<String>,
     /// `true` when the incoming classic loop path explicitly named a move/drive loop.
     pub is_move_hint: bool,
 }
 
 impl VehicleLoopSpec {
-    /// Canonical loop spec for a Native drivable vehicle archetype.
+    /// Canonical loop spec for a built-in Native drivable vehicle archetype.
     #[must_use]
     pub fn for_native(vtype: VehicleType) -> Self {
         match vtype {
@@ -203,18 +249,106 @@ impl VehicleLoopSpec {
                 archetype: VehicleAudioArchetype::Tank,
                 idle_path: SOUND_TANK_IDLE.to_owned(),
                 move_path: Some(SOUND_TANK_MOVE.to_owned()),
-                revup_path: Some(SOUND_TANK_REVUP),
-                revdown_path: Some(SOUND_TANK_REVDOWN),
+                revup_path: Some(SOUND_TANK_REVUP.to_owned()),
+                revdown_path: Some(SOUND_TANK_REVDOWN.to_owned()),
+                track_or_tyre_path: None,
+                turret_spin_path: Some(SOUND_TANK_TURRET_SPIN.to_owned()),
+                turret_stop_path: Some(SOUND_TANK_TURRET_STOP.to_owned()),
+                suspension_thump_path: Some(SOUND_VEHICLE_SUSPENSION_THUMP.to_owned()),
                 is_move_hint: false,
             },
             VehicleType::TransportTruck => Self {
                 archetype: VehicleAudioArchetype::Truck,
                 idle_path: SOUND_TRUCK_IDLE.to_owned(),
                 move_path: Some(SOUND_TRUCK_MOVE.to_owned()),
-                revup_path: Some(SOUND_TRUCK_REVUP),
-                revdown_path: Some(SOUND_TRUCK_REVDOWN),
+                revup_path: Some(SOUND_TRUCK_REVUP.to_owned()),
+                revdown_path: Some(SOUND_TRUCK_REVDOWN.to_owned()),
+                track_or_tyre_path: None,
+                turret_spin_path: None,
+                turret_stop_path: None,
+                suspension_thump_path: Some(SOUND_VEHICLE_SUSPENSION_THUMP.to_owned()),
                 is_move_hint: false,
             },
+        }
+    }
+
+    /// Resolve looping and mechanical sound layers from any data-driven [`VehicleDefinition`] +
+    /// [`DynamicVehicleSpec`], falling back cleanly to tracked/wheeled defaults when `[audio]`
+    /// paths are omitted.
+    #[must_use]
+    pub fn for_definition(def: &VehicleDefinition, spec: &DynamicVehicleSpec) -> Self {
+        let profile = def.effective_audio_profile();
+        let archetype = VehicleAudioArchetype::from_audio_profile(profile);
+        let use_tank_defaults = match profile {
+            VehicleAudioProfile::Tank => true,
+            VehicleAudioProfile::Truck => false,
+            VehicleAudioProfile::Generic => spec.tracked,
+        };
+        let (default_idle, default_move, default_revup, default_revdown) = if use_tank_defaults {
+            (
+                SOUND_TANK_IDLE,
+                SOUND_TANK_MOVE,
+                SOUND_TANK_REVUP,
+                SOUND_TANK_REVDOWN,
+            )
+        } else {
+            (
+                SOUND_TRUCK_IDLE,
+                SOUND_TRUCK_MOVE,
+                SOUND_TRUCK_REVUP,
+                SOUND_TRUCK_REVDOWN,
+            )
+        };
+
+        let custom_idle = def.audio.idle_loop.is_some();
+        let idle_path = def
+            .audio
+            .idle_loop
+            .clone()
+            .unwrap_or_else(|| default_idle.to_owned());
+        let move_path = def
+            .audio
+            .move_loop
+            .clone()
+            .or_else(|| (!custom_idle).then(|| default_move.to_owned()));
+        let revup_path = def
+            .audio
+            .rev_up
+            .clone()
+            .or_else(|| (!custom_idle).then(|| default_revup.to_owned()));
+        let revdown_path = def
+            .audio
+            .rev_down
+            .clone()
+            .or_else(|| (!custom_idle).then(|| default_revdown.to_owned()));
+        let has_turret = spec.turret_slew_deg_per_sec > 0.0;
+        let turret_spin_path = def
+            .audio
+            .turret_spin
+            .clone()
+            .or_else(|| has_turret.then(|| SOUND_TANK_TURRET_SPIN.to_owned()));
+        let turret_stop_path = def
+            .audio
+            .turret_stop
+            .clone()
+            .or_else(|| has_turret.then(|| SOUND_TANK_TURRET_STOP.to_owned()));
+        let suspension_thump_path = def
+            .audio
+            .suspension_thump
+            .clone()
+            .or_else(|| Some(SOUND_VEHICLE_SUSPENSION_THUMP.to_owned()));
+
+        Self {
+            archetype,
+            idle_path,
+            move_path,
+            revup_path,
+            revdown_path,
+            track_or_tyre_path: def.audio.track_or_tyre_loop.clone(),
+            turret_spin_path,
+            turret_stop_path,
+            suspension_thump_path,
+            is_move_hint: false,
         }
     }
 }
@@ -269,14 +403,14 @@ pub fn classify_vehicle_engine_loop(path: &str) -> Option<VehicleLoopSpec> {
     let (archetype, revup_path, revdown_path) = if p.starts_with("sound/vehicles/tank/") {
         (
             VehicleAudioArchetype::Tank,
-            Some(SOUND_TANK_REVUP),
-            Some(SOUND_TANK_REVDOWN),
+            Some(SOUND_TANK_REVUP.to_owned()),
+            Some(SOUND_TANK_REVDOWN.to_owned()),
         )
     } else if p.starts_with("sound/vehicles/truck/") {
         (
             VehicleAudioArchetype::Truck,
-            Some(SOUND_TRUCK_REVUP),
-            Some(SOUND_TRUCK_REVDOWN),
+            Some(SOUND_TRUCK_REVUP.to_owned()),
+            Some(SOUND_TRUCK_REVDOWN.to_owned()),
         )
     } else {
         (VehicleAudioArchetype::Generic, None, None)
@@ -290,6 +424,10 @@ pub fn classify_vehicle_engine_loop(path: &str) -> Option<VehicleLoopSpec> {
             move_path,
             revup_path,
             revdown_path,
+            track_or_tyre_path: None,
+            turret_spin_path: None,
+            turret_stop_path: None,
+            suspension_thump_path: None,
             is_move_hint: false,
         })
     } else if file.contains("move") {
@@ -305,6 +443,10 @@ pub fn classify_vehicle_engine_loop(path: &str) -> Option<VehicleLoopSpec> {
             move_path,
             revup_path,
             revdown_path,
+            track_or_tyre_path: None,
+            turret_spin_path: None,
+            turret_stop_path: None,
+            suspension_thump_path: None,
             is_move_hint: true,
         })
     } else {
@@ -315,6 +457,10 @@ pub fn classify_vehicle_engine_loop(path: &str) -> Option<VehicleLoopSpec> {
             move_path: None,
             revup_path,
             revdown_path,
+            track_or_tyre_path: None,
+            turret_spin_path: None,
+            turret_stop_path: None,
+            suspension_thump_path: None,
             is_move_hint: false,
         })
     }
@@ -375,10 +521,14 @@ pub struct EngineMixOutput {
     pub move_gain: f32,
     /// Linear gain when operating in single-layer mode (no companion move WAV available).
     pub single_gain: f32,
+    /// Linear gain for the optional continuous track-clatter / tyre-roll loop layer (`0..=1`).
+    pub surface_roll_gain: f32,
     /// Playback speed/pitch factor for the idle loop layer.
     pub idle_speed: f64,
     /// Playback speed/pitch factor for the move/load loop layer.
     pub move_speed: f64,
+    /// Playback speed/pitch factor for the optional continuous track/tyre roll layer.
+    pub surface_roll_speed: f64,
     /// Target lowpass cutoff (Hz) combining throttle brightness and enclosed cabin warmth.
     pub muffle_cutoff_hz: f32,
     /// Spatial stereo panning threshold (`0.25` enclosed 1P cabin, `1.0` exterior).
@@ -416,6 +566,7 @@ fn smooth_asym(current: f32, target: f32, rise_rate: f32, fall_rate: f32, dt: f3
 #[derive(Debug, Clone)]
 pub struct EngineAudioModel {
     archetype: VehicleAudioArchetype,
+    tuning: EngineTuning,
     is_classic: bool,
     /// Adaptive reference speed for classic `ET_MOVER` vehicles whose top speed is map-defined.
     ref_speed: f32,
@@ -453,7 +604,18 @@ impl EngineAudioModel {
     /// Creates a new engine model seeded by `entity_num` so nearby vehicles never lope in unison.
     #[must_use]
     pub fn new(archetype: VehicleAudioArchetype, is_classic: bool, entity_num: i32) -> Self {
-        let tuning = archetype.tuning();
+        Self::with_tuning(archetype, archetype.tuning(), is_classic, entity_num)
+    }
+
+    /// Creates a new engine model with an explicit [`EngineTuning`] derived from a
+    /// [`VehicleDefinition`] (#168).
+    #[must_use]
+    pub fn with_tuning(
+        archetype: VehicleAudioArchetype,
+        tuning: EngineTuning,
+        is_classic: bool,
+        entity_num: i32,
+    ) -> Self {
         let ref_speed = if is_classic {
             tuning.classic_ref_speed
         } else {
@@ -464,6 +626,7 @@ impl EngineAudioModel {
         let lope_seed = (hash as f32 / u32::MAX as f32) * TAU;
         Self {
             archetype,
+            tuning,
             is_classic,
             ref_speed,
             envelope: 0.0,
@@ -486,14 +649,28 @@ impl EngineAudioModel {
     /// Updates the archetype if a classic mover upgrades from generic to Tank/Truck.
     pub fn set_archetype(&mut self, archetype: VehicleAudioArchetype) {
         if self.archetype != archetype {
+            self.set_tuning(archetype, archetype.tuning());
+        }
+    }
+
+    /// Updates both archetype and explicit [`EngineTuning`] (used when a Native vehicle definition
+    /// changes or custom tuning is applied).
+    pub fn set_tuning(&mut self, archetype: VehicleAudioArchetype, tuning: EngineTuning) {
+        if self.archetype != archetype || self.tuning != tuning {
             self.archetype = archetype;
-            let tuning = archetype.tuning();
+            self.tuning = tuning;
             self.ref_speed = if self.is_classic {
                 self.ref_speed.max(tuning.classic_ref_speed)
             } else {
                 tuning.native_ref_speed
             };
         }
+    }
+
+    /// Active [`EngineTuning`] curves for this engine.
+    #[must_use]
+    pub const fn tuning(&self) -> EngineTuning {
+        self.tuning
     }
 
     /// Nudges RPM/load when a classic map script plays `revup` or `revdown`.
@@ -539,7 +716,7 @@ impl EngineAudioModel {
         } else {
             0.0
         };
-        let tuning = self.archetype.tuning();
+        let tuning = self.tuning;
         let raw_speed = if input.speed_qu.is_finite() {
             input.speed_qu.abs()
         } else {
@@ -746,6 +923,13 @@ impl EngineAudioModel {
         let idle_gain = (master * idle_weight * 0.88).clamp(0.0, 1.0);
         let move_gain = (master * move_weight).clamp(0.0, 1.0);
         let single_gain = (master * (0.76 + 0.24 * self.drive_mix.max(self.load))).clamp(0.0, 1.0);
+        // Track clatter / tyre rolling loop scales with linear speed (plus neutral-steer pivot for
+        // tracked vehicles), remaining silent when parked.
+        let surface_motion = smoothstep(0.04, 0.40, speed_clamped.max(pivot_norm * 0.75));
+        let surface_roll_gain = (master * surface_motion * 0.58).clamp(0.0, 1.0);
+        let surface_roll_speed = f64::from(
+            (lerp(0.76, 1.32, speed_clamped.max(pivot_norm * 0.7)) * doppler).clamp(0.55, 1.75),
+        );
 
         // Log-frequency lowpass sweep with RPM/load, capped warmer inside enclosed 1P cabins.
         let brightness = (self.rpm * 0.55 + self.load * 0.45).clamp(0.0, 1.0);
@@ -785,8 +969,10 @@ impl EngineAudioModel {
             idle_gain,
             move_gain,
             single_gain,
+            surface_roll_gain,
             idle_speed,
             move_speed,
+            surface_roll_speed,
             muffle_cutoff_hz,
             panning_threshold,
             trigger_revup,

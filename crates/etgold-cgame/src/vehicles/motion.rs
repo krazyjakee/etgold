@@ -4,7 +4,9 @@
 //!
 //! Strictly pure Rust (Bevy-free) in native id Tech 3 **Z-up `f32`** Quake units / degrees.
 
-use etgold_physics::{VehicleMoveState, VehicleType, angle_vectors, shortest_deg_delta};
+use etgold_physics::{
+    DynamicVehicleSpec, VehicleMoveState, VehicleType, angle_vectors, shortest_deg_delta,
+};
 use glam::{Vec2, Vec3};
 
 /// Fixed integration step (s) of [`VehicleSuspensionFx`] (`pmove_msec 8`), so the sprung body
@@ -127,6 +129,37 @@ pub const fn suspension_tuning(vehicle_type: VehicleType) -> &'static Suspension
     }
 }
 
+/// Sprung-body tuning derived from any data-driven [`DynamicVehicleSpec`].
+///
+/// Built-in `tank` and `transport_truck` specifications return [`TANK_SUSPENSION`] and
+/// [`TRUCK_SUSPENSION`] bit-for-bit; custom definitions derive proportional spring rates and pivot
+/// height from their drivetrain class, suspension travel/damping, and hull clearance.
+#[must_use]
+pub fn suspension_tuning_for_spec(spec: &DynamicVehicleSpec) -> SuspensionTuning {
+    if let Some(legacy) = spec.legacy_vehicle_type {
+        return *suspension_tuning(legacy);
+    }
+    let mut tuning = if spec.tracked {
+        TANK_SUSPENSION
+    } else {
+        TRUCK_SUSPENSION
+    };
+    if spec.suspension_travel.is_finite() && spec.suspension_travel > 0.0 {
+        tuning.max_heave = (spec.suspension_travel * 0.55).clamp(3.0, 14.0);
+    }
+    if spec.suspension_damping.is_finite() && spec.suspension_damping > 0.0 {
+        let damp = spec.suspension_damping.clamp(0.18, 0.85);
+        tuning.heave_damping = damp;
+        tuning.pitch_damping = (damp * 0.88).clamp(0.18, 0.80);
+        tuning.roll_damping = damp;
+    }
+    let hull_pivot = spec.hull_mins.z + spec.ground_clearance + 10.0;
+    if hull_pivot.is_finite() {
+        tuning.pivot_height = hull_pivot.clamp(16.0, 48.0);
+    }
+    tuning
+}
+
 /// Cosmetic sprung-body offset relative to the (unsprung) chassis pose.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SuspensionOffset {
@@ -159,16 +192,39 @@ impl SuspensionOffset {
     /// along the tilted up axis. Non-finite offsets return the chassis unchanged.
     #[must_use]
     pub fn apply(self, chassis: &VehicleMoveState) -> VehicleMoveState {
+        let pivot = suspension_tuning(chassis.vehicle_type).pivot_height;
+        self.apply_with_pivot(chassis, pivot)
+    }
+
+    /// Sprung-body pose of `chassis` using any data-driven [`DynamicVehicleSpec`]'s pivot height.
+    #[must_use]
+    pub fn apply_for_spec(
+        self,
+        chassis: &VehicleMoveState,
+        spec: &DynamicVehicleSpec,
+    ) -> VehicleMoveState {
+        let pivot = suspension_tuning_for_spec(spec).pivot_height;
+        self.apply_with_pivot(chassis, pivot)
+    }
+
+    /// Sprung-body pose of `chassis` about an explicit `pivot_height` (Quake units above hull
+    /// origin). Non-finite offsets or pivots return the chassis unchanged.
+    #[must_use]
+    pub fn apply_with_pivot(
+        self,
+        chassis: &VehicleMoveState,
+        pivot_height: f32,
+    ) -> VehicleMoveState {
         let mut body = chassis.clone();
-        if !self.is_finite() || self == Self::default() {
+        if !self.is_finite() || !pivot_height.is_finite() || self == Self::default() {
             return body;
         }
-        let pivot = suspension_tuning(chassis.vehicle_type).pivot_height;
         let (_, _, up_before) = angle_vectors(chassis.hull_angles);
         body.hull_angles.x += self.pitch_deg;
         body.hull_angles.z += self.roll_deg;
         let (_, _, up_after) = angle_vectors(body.hull_angles);
-        body.origin = chassis.origin + up_before * pivot - up_after * pivot + up_after * self.heave;
+        body.origin = chassis.origin + up_before * pivot_height - up_after * pivot_height
+            + up_after * self.heave;
         body
     }
 }

@@ -113,7 +113,7 @@ pub use skill_rating::{SkillRatingState, map_bias_percent, parse_imsr_pairs};
 pub use splines::{SplinePath, SplinePaths};
 pub use state::{
     CGameRuntime, CGameState, HQ_MESSAGES, LimboState, MAX_KILL_FEED_ENTRIES, PendingComplaint,
-    UserCmdValue, unescape_unicode,
+    UserCmdValue, VehicleDefLoadReport, unescape_unicode,
 };
 pub use territory::{
     ActiveCaptureZoneHud, CS_TERRITORY_CAPPOINTS_BASE, CS_TERRITORY_END, CS_TERRITORY_LINKS_BASE,
@@ -127,9 +127,13 @@ pub use territory::{
 };
 pub use vehicles::{
     ClientVehiclePredictor, LocalSeatedVehicle, VehicleCameraMode, VehicleCameraPose,
-    VehicleHudSeat, VehicleHudState, build_vehicle_hud, compute_vehicle_camera,
-    interpolated_vehicle_move, local_vehicle_view, net_state_to_vehicle_move,
-    resolve_seated_entity_pose,
+    VehicleHudSeat, VehicleHudState, build_vehicle_hud, build_vehicle_hud_with_registry,
+    builtin_vehicle_registry, compute_vehicle_camera, compute_vehicle_camera_with_spec,
+    decode_vehicle_def_id, fallback_vehicle_type_for_spec, interpolated_vehicle_move,
+    interpolated_vehicle_move_with_registry, local_vehicle_view, net_state_to_vehicle_move,
+    net_state_to_vehicle_move_with_registry, net_state_to_vehicle_move_with_spec,
+    resolve_seated_entity_pose, resolve_seated_entity_pose_with_registry, seated_crew_pose,
+    seated_crew_pose_with_registry, suspension_tuning_for_spec,
 };
 pub use view::{
     DUCK_TIME, PRONE_TIME, ViewHeightEvent, ViewInput, ViewOutput, ViewSettings, ViewState,

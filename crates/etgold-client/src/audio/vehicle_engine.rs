@@ -27,9 +27,9 @@ use bevy_seedling::prelude::{
     SpatialBasicNode, SpatialListener3D, SpatialScale, Volume as SeedlingVolume,
 };
 use bevy_seedling::sample_effects;
-use etgold_cgame::CGameModule;
+use etgold_cgame::{CGameModule, decode_vehicle_def_id};
 use etgold_net::{ET_VEHICLE, VehicleNetState};
-use etgold_physics::{VehicleType, shortest_deg_delta, vehicle_spec};
+use etgold_physics::shortest_deg_delta;
 
 pub use model::{
     EngineAudioModel, EngineMixOutput, EngineTickInput, EngineTuning, NATIVE_VEHICLE_ENGINE_RANGE,
@@ -136,13 +136,16 @@ struct VehicleEmitterHandles {
     /// `true` once we tried loading `move_path` and confirmed it is missing in the VFS, so we
     /// operate cleanly in single-layer mode without retrying every frame.
     move_missing: bool,
+    /// Optional continuous track clatter or tyre roll loop emitter (`[audio] track_or_tyre_loop`).
+    track_or_tyre: Option<Entity>,
+    track_or_tyre_missing: bool,
     turret_spin: Option<Entity>,
     turret_missing: bool,
 }
 
 impl VehicleEmitterHandles {
     fn has_engine_emitters(&self) -> bool {
-        self.idle.is_some() || self.move_layer.is_some()
+        self.idle.is_some() || self.move_layer.is_some() || self.track_or_tyre.is_some()
     }
 
     fn despawn_engine(&mut self, commands: &mut Commands) {
@@ -150,6 +153,9 @@ impl VehicleEmitterHandles {
             despawn_sound(commands, e);
         }
         if let Some(e) = self.move_layer.take() {
+            despawn_sound(commands, e);
+        }
+        if let Some(e) = self.track_or_tyre.take() {
             despawn_sound(commands, e);
         }
     }
@@ -185,13 +191,14 @@ pub struct ActiveVehicleEngine {
 impl ActiveVehicleEngine {
     fn new(
         spec: VehicleLoopSpec,
+        tuning: EngineTuning,
         is_classic: bool,
         entity_num: i32,
         origin_et: glam::Vec3,
         range: f32,
         volume_scale: f32,
     ) -> Self {
-        let model = EngineAudioModel::new(spec.archetype, is_classic, entity_num);
+        let model = EngineAudioModel::with_tuning(spec.archetype, tuning, is_classic, entity_num);
         Self {
             spec,
             model,
@@ -217,6 +224,12 @@ impl ActiveVehicleEngine {
     #[must_use]
     pub const fn move_entity(&self) -> Option<Entity> {
         self.handles.move_layer
+    }
+
+    /// Active track/tyre roll loop ECS entity, if spawned.
+    #[must_use]
+    pub const fn track_or_tyre_entity(&self) -> Option<Entity> {
+        self.handles.track_or_tyre
     }
 
     /// Active turret traverse loop ECS entity, if spawned.
@@ -277,6 +290,8 @@ struct FrameVehicleSample {
     key: VehicleAudioKey,
     is_classic: bool,
     spec: VehicleLoopSpec,
+    tuning: EngineTuning,
+    has_turret: bool,
     origin_et: glam::Vec3,
     vel_et: glam::Vec3,
     speed_qu: f32,
@@ -471,6 +486,7 @@ pub fn update_vehicle_engine_audio(
     mut commands: Commands,
     time: Option<Res<Time>>,
     session: Option<Res<ClientGameSession>>,
+    client_defs: Option<Res<crate::render::vehicles::ClientVehicleDefs>>,
     live_frame: Option<Res<LiveFrame>>,
     mut feed: ResMut<VehicleEngineFeed>,
     mut audio: ResMut<VehicleEngineAudio>,
@@ -539,6 +555,9 @@ pub fn update_vehicle_engine_audio(
     if let Some(session) = session.as_deref()
         && session.cgame.interpolator.snap().is_some()
     {
+        let registry = client_defs
+            .as_deref()
+            .map_or(&session.cgame.state.vehicle_defs, |d| &d.registry);
         let seated = session.cgame.prediction.seated_vehicle();
         let chase = match seated {
             Some(s) if s.role.is_driver() => {
@@ -559,7 +578,13 @@ pub fn update_vehicle_engine_audio(
             let Some(net) = VehicleNetState::from_entity_state(&ent.state) else {
                 continue;
             };
-            let Some(vtype) = VehicleType::from_wire_u8(net.vehicle_type_id) else {
+            let Some(def_id) = decode_vehicle_def_id(&net) else {
+                continue;
+            };
+            let Some(def) = registry.get(def_id) else {
+                continue;
+            };
+            let Some(veh_spec) = registry.get_spec(def_id) else {
                 continue;
             };
 
@@ -581,7 +606,7 @@ pub fn update_vehicle_engine_audio(
                         local.presentation.suspension_to,
                     ),
                 };
-                let seat_enclosed = vehicle_spec(vtype)
+                let seat_enclosed = veh_spec
                     .seats
                     .get(usize::from(local.seat_index))
                     .is_some_and(|seat| !seat.exposed);
@@ -631,16 +656,20 @@ pub fn update_vehicle_engine_audio(
             }
 
             let active_demand = !destroyed && (net.occupied_count() > 0 || speed_qu > 8.0);
-            let spec = VehicleLoopSpec::for_native(vtype);
+            let spec = VehicleLoopSpec::for_definition(def, veh_spec);
+            let tuning = EngineTuning::for_definition(def, veh_spec);
+            let has_turret = veh_spec.turret_slew_deg_per_sec > 0.0;
             samples.push(FrameVehicleSample {
                 key: VehicleAudioKey::Native(net.entity_num),
                 is_classic: false,
                 spec,
+                tuning,
+                has_turret,
                 origin_et,
                 vel_et,
                 speed_qu,
                 hull_yaw: Some(hull_yaw),
-                turret_yaw: (vtype == VehicleType::Tank).then_some(turret_yaw),
+                turret_yaw: has_turret.then_some(turret_yaw),
                 vel_z: Some(vel_et.z),
                 active_demand,
                 destroyed,
@@ -670,10 +699,13 @@ pub fn update_vehicle_engine_audio(
         let hull_yaw = interp.map(|e| e.angles.y).filter(|y| y.is_finite());
 
         let is_move_hint = obs.spec.is_move_hint;
+        let tuning = obs.spec.archetype.tuning();
         samples.push(FrameVehicleSample {
             key: VehicleAudioKey::Classic(ent_num),
             is_classic: true,
             spec: obs.spec,
+            tuning,
+            has_turret: false,
             origin_et,
             vel_et: glam::Vec3::ZERO,
             speed_qu: 0.0,
@@ -711,6 +743,7 @@ pub fn update_vehicle_engine_audio(
         let entry = vehicles.entry(sample.key).or_insert_with(|| {
             ActiveVehicleEngine::new(
                 sample.spec.clone(),
+                sample.tuning,
                 sample.is_classic,
                 sample.key.entity_num(),
                 sample.origin_et,
@@ -719,18 +752,30 @@ pub fn update_vehicle_engine_audio(
             )
         });
 
-        // Keep spec & archetype updated if a classic mover transitions from idle to move or
-        // switches to a different loop file.
-        if entry.spec.archetype != sample.spec.archetype {
-            entry.model.set_archetype(sample.spec.archetype);
-        }
-        if entry.spec.idle_path != sample.spec.idle_path
+        // Keep spec, tuning, and looping layer paths updated when definitions or classic loops
+        // change.
+        entry.model.set_tuning(sample.spec.archetype, sample.tuning);
+        let engine_layers_changed = entry.spec.idle_path != sample.spec.idle_path
             || entry.spec.move_path != sample.spec.move_path
-        {
+            || entry.spec.track_or_tyre_path != sample.spec.track_or_tyre_path;
+        let turret_layer_changed = entry.spec.turret_spin_path != sample.spec.turret_spin_path;
+        if engine_layers_changed || turret_layer_changed {
             entry.spec = sample.spec;
-            entry.handles.idle_missing = false;
-            entry.handles.move_missing = false;
-            entry.handles.despawn_engine(&mut commands);
+            if engine_layers_changed {
+                entry.handles.idle_missing = false;
+                entry.handles.move_missing = false;
+                entry.handles.track_or_tyre_missing = false;
+                entry.handles.despawn_engine(&mut commands);
+            }
+            if turret_layer_changed {
+                entry.handles.turret_missing = false;
+                entry.handles.despawn_turret(&mut commands);
+            }
+        } else {
+            entry.spec.revup_path = sample.spec.revup_path;
+            entry.spec.revdown_path = sample.spec.revdown_path;
+            entry.spec.turret_stop_path = sample.spec.turret_stop_path;
+            entry.spec.suspension_thump_path = sample.spec.suspension_thump_path;
         }
         entry.last_range = sample.range;
         entry.last_volume_scale = sample.volume_scale;
@@ -826,7 +871,7 @@ pub fn update_vehicle_engine_audio(
             mix.panning_threshold
         };
         if mix.trigger_revup
-            && let Some(path) = entry.spec.revup_path
+            && let Some(path) = entry.spec.revup_path.as_deref()
         {
             spawn_vehicle_oneshot(
                 &mut commands,
@@ -842,7 +887,7 @@ pub fn update_vehicle_engine_audio(
                 sample.is_local_vehicle,
             );
         } else if mix.trigger_revdown
-            && let Some(path) = entry.spec.revdown_path
+            && let Some(path) = entry.spec.revdown_path.as_deref()
         {
             spawn_vehicle_oneshot(
                 &mut commands,
@@ -859,8 +904,8 @@ pub fn update_vehicle_engine_audio(
             );
         }
 
-        // Tank turret hydraulic traverse audio (Native Tank).
-        if !sample.is_classic && entry.spec.archetype == VehicleAudioArchetype::Tank {
+        // Turret traverse audio for any Native vehicle mounting a slewing main turret.
+        if !sample.is_classic && sample.has_turret && entry.spec.turret_spin_path.is_some() {
             let turret_out = entry.turret.tick(
                 dt,
                 turret_yaw_rate,
@@ -894,10 +939,15 @@ pub fn update_vehicle_engine_audio(
                     .thump
                     .tick(dt, vel_z, !sample.destroyed && !teleported)
         {
+            let thump_path = entry
+                .spec
+                .suspension_thump_path
+                .as_deref()
+                .unwrap_or(SOUND_VEHICLE_SUSPENSION_THUMP);
             spawn_vehicle_oneshot(
                 &mut commands,
                 &mut loader,
-                SOUND_VEHICLE_SUSPENSION_THUMP,
+                thump_path,
                 pos_bevy,
                 thump_gain,
                 SUSPENSION_THUMP_RANGE,
@@ -1144,6 +1194,49 @@ fn sync_engine_emitters(
             }
         }
     }
+
+    // Ensure optional continuous track-clatter / tyre-roll loop emitter is alive when declared in
+    // `[audio] track_or_tyre_loop` (#168).
+    if let Some(roll_path) = entry.spec.track_or_tyre_path.as_deref()
+        && !entry.handles.track_or_tyre_missing
+    {
+        if let Some(roll_ent) = entry.handles.track_or_tyre
+            && !update_emitter_params(
+                roll_ent,
+                pos_bevy,
+                mix.surface_roll_gain,
+                mix.surface_roll_speed,
+                range,
+                effective_pan,
+                mix.muffle_cutoff_hz,
+                is_local_vehicle,
+                emitters,
+                spatial_nodes,
+            )
+        {
+            entry.handles.track_or_tyre = None;
+        }
+        if entry.handles.track_or_tyre.is_none() && mix.surface_roll_gain > GAIN_UPDATE_EPS {
+            if let Some(handle) = loader.load(roll_path) {
+                let phase = random_loop_phase_secs(loader, rng, roll_path);
+                let ent = spawn_vehicle_loop_emitter(
+                    commands,
+                    handle,
+                    pos_bevy,
+                    range,
+                    effective_pan,
+                    mix.muffle_cutoff_hz,
+                    mix.surface_roll_speed,
+                    phase,
+                    priority,
+                    is_local_vehicle,
+                );
+                entry.handles.track_or_tyre = Some(ent);
+            } else {
+                entry.handles.track_or_tyre_missing = true;
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1170,10 +1263,15 @@ fn sync_turret_emitters(
     spatial_nodes: &mut Query<&mut SpatialBasicNode>,
 ) {
     if turret_out.trigger_stop {
+        let stop_path = entry
+            .spec
+            .turret_stop_path
+            .as_deref()
+            .unwrap_or(SOUND_TANK_TURRET_STOP);
         spawn_vehicle_oneshot(
             commands,
             loader,
-            SOUND_TANK_TURRET_STOP,
+            stop_path,
             pos_bevy,
             0.35,
             TURRET_AUDIO_RANGE,
@@ -1220,8 +1318,13 @@ fn sync_turret_emitters(
         entry.handles.turret_spin = None;
     }
     if entry.handles.turret_spin.is_none() && !entry.handles.turret_missing {
-        if let Some(handle) = loader.load(SOUND_TANK_TURRET_SPIN) {
-            let phase = random_loop_phase_secs(loader, rng, SOUND_TANK_TURRET_SPIN);
+        let spin_path = entry
+            .spec
+            .turret_spin_path
+            .as_deref()
+            .unwrap_or(SOUND_TANK_TURRET_SPIN);
+        if let Some(handle) = loader.load(spin_path) {
+            let phase = random_loop_phase_secs(loader, rng, spin_path);
             let priority = if is_local_vehicle {
                 SamplePriority(95)
             } else {

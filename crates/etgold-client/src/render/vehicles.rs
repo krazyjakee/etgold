@@ -40,13 +40,17 @@ use bevy::prelude::*;
 use etgold_cgame::CGameModule;
 use etgold_cgame::bg_public::ET_PLAYER;
 use etgold_cgame::vehicles::{
-    SuspensionOffset, VehiclePoseSmoother, VehicleSuspensionFx, suspension_tuning,
+    SuspensionOffset, VehiclePoseSmoother, VehicleSuspensionFx, builtin_vehicle_registry,
+    decode_vehicle_def_id, fallback_vehicle_type_for_spec, net_state_to_vehicle_move_with_spec,
+    suspension_tuning_for_spec,
 };
 use etgold_models::{EvaluatedMesh, Md3Model};
 use etgold_net::{ET_VEHICLE, VehicleNetState, decode_entity_vehicle_seat};
 use etgold_physics::{
-    TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleMoveState, VehicleType, angle_vectors,
-    shortest_deg_delta,
+    DynamicVehicleSpec, TANK_SPEC, TRANSPORT_TRUCK_SPEC, VehicleDefId, VehicleDefRegistry,
+    VehicleDefinition, VehicleMoveState, VehicleRenderDef, VehicleType, angle_vectors,
+    shortest_deg_delta, vehicle_cannon_muzzle_with_spec, vehicle_local_to_world,
+    vehicle_top_mg_muzzle_with_spec,
 };
 
 use self::impact::ShotHitKind;
@@ -126,24 +130,124 @@ pub fn et_model_angles_to_bevy_quat(angles_deg: glam::Vec3) -> Quat {
     Quat::from_mat3(&Mat3::from_cols(bevy_fwd, bevy_up, bevy_right)).normalize()
 }
 
+/// Client-side active [`VehicleDefRegistry`] synchronized from server configstrings
+/// (`CS_VEHICLE_DEFS_BASE..CS_VEHICLE_DEFS_END`) and verified against the `sv_pure`-enforced
+/// [`etgold_vfs::Vfs`] (#168).
+#[derive(Resource, Debug, Clone)]
+pub struct ClientVehicleDefs {
+    /// Active validated vehicle definition registry (`0 = tank`, `1 = transport_truck`,
+    /// `2+ = custom`).
+    pub registry: Arc<VehicleDefRegistry>,
+    /// Monotonic revision bumped whenever [`Self::registry`] is updated.
+    pub revision: u64,
+    /// Last `(cgame_vehicle_defs_revision, vfs_ptr)` synchronized from `CGameRuntime`.
+    synced_key: Option<(u64, usize)>,
+}
+
+impl Default for ClientVehicleDefs {
+    fn default() -> Self {
+        Self {
+            registry: Arc::clone(builtin_vehicle_registry()),
+            revision: 0,
+            synced_key: None,
+        }
+    }
+}
+
+impl ClientVehicleDefs {
+    /// Reset back to built-in `tank` and `transport_truck` definitions (e.g. on disconnect).
+    pub fn reset_to_builtins(&mut self) {
+        self.registry = Arc::clone(builtin_vehicle_registry());
+        self.revision = self.revision.wrapping_add(1);
+        self.synced_key = None;
+    }
+
+    /// Synchronize vehicle definitions from `cgame` and `vfs` whenever the server's
+    /// `CS_VEHICLE_DEFS_*` table or mounted VFS changes.
+    ///
+    /// Reads each referenced `vehicles/<name>.vehicle.toml` through the active `sv_pure`-enforced
+    /// `vfs`, verifying its `canonical_vehicle_def_hash` against the server configstring entry.
+    /// Returns `true` when the active registry changed.
+    pub fn sync_from_cgame(
+        &mut self,
+        cgame: &mut etgold_cgame::CGameRuntime,
+        vfs: Option<&etgold_vfs::Vfs>,
+    ) -> bool {
+        let vfs_ptr = vfs.map_or(0, |v| std::ptr::from_ref(v) as usize);
+        let key = (cgame.state.vehicle_defs_revision, vfs_ptr);
+        if self.synced_key == Some(key) {
+            return false;
+        }
+        if !cgame.state.vehicle_def_wire_entries.is_empty()
+            && let Some(vfs) = vfs
+        {
+            let report = cgame.load_vehicle_defs(true, |path| vfs.read_text(path).ok());
+            tracing::info!(
+                loaded = report.loaded,
+                skipped = report.skipped,
+                total = cgame.state.vehicle_defs.len(),
+                "synchronized data-driven vehicle definitions from VFS"
+            );
+        }
+        self.registry = Arc::clone(&cgame.state.vehicle_defs);
+        self.revision = self.revision.wrapping_add(1);
+        self.synced_key = Some((cgame.state.vehicle_defs_revision, vfs_ptr));
+        true
+    }
+}
+
 /// Pure articulated Bevy transforms derived from a [`VehicleNetState`] snapshot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VehicleArticulationTransforms {
     /// World transform of the vehicle hull root in Bevy Y-up space.
     pub hull: Transform,
-    /// Local transform of the Tank main turret relative to the hull root.
+    /// Local transform of the main turret relative to the hull root.
     pub turret_local: Transform,
-    /// Local transform of the Tank main cannon barrel relative to the turret.
+    /// Local transform of the main cannon barrel relative to the turret.
     pub barrel_local: Transform,
-    /// Local transform of the Tank top-mounted MG relative to the turret.
+    /// Local transform of the top-mounted MG relative to the turret (or hull when turretless).
     pub top_mg_local: Transform,
     /// Local wheel rotations `[FL, FR, RL, RR]` in Bevy Y-up space (steer + spin).
     pub wheel_rotations: [Quat; 4],
+    /// Pure wheel spin rotation (non-steerable axles).
+    pub wheel_spin: Quat,
+    /// Combined steer * spin rotation (steerable axles).
+    pub wheel_steer_spin: Quat,
 }
 
-/// Compute exact Bevy Y-up transforms for every articulated part of `net`.
+/// Compute exact Bevy Y-up transforms for every articulated part of `net` using built-in
+/// `TANK_SPEC` pivots (see [`vehicle_part_transforms_for_spec`] for any data-driven vehicle).
 #[must_use]
 pub fn vehicle_part_transforms(net: &VehicleNetState) -> VehicleArticulationTransforms {
+    vehicle_part_transforms_inner(
+        net,
+        TANK_SPEC.turret_pivot_local,
+        TANK_SPEC.top_mg_pivot_offset,
+        true,
+    )
+}
+
+/// Compute exact Bevy Y-up transforms for every articulated part of `net` using any data-driven
+/// [`DynamicVehicleSpec`].
+#[must_use]
+pub fn vehicle_part_transforms_for_spec(
+    net: &VehicleNetState,
+    spec: &DynamicVehicleSpec,
+) -> VehicleArticulationTransforms {
+    vehicle_part_transforms_inner(
+        net,
+        spec.turret_pivot_local,
+        spec.top_mg_pivot_offset,
+        spec.turret_slew_deg_per_sec > 0.0,
+    )
+}
+
+fn vehicle_part_transforms_inner(
+    net: &VehicleNetState,
+    turret_pivot_local: glam::Vec3,
+    top_mg_pivot_offset: glam::Vec3,
+    has_turret: bool,
+) -> VehicleArticulationTransforms {
     let hull = Transform {
         translation: et_to_bevy_pos(net.origin),
         rotation: et_model_angles_to_bevy_quat(net.hull_angles),
@@ -152,7 +256,7 @@ pub fn vehicle_part_transforms(net: &VehicleNetState) -> VehicleArticulationTran
 
     let rel_turret_yaw = shortest_deg_delta(net.hull_angles.y, net.turret_yaw);
     let turret_local = Transform {
-        translation: et_to_bevy_pos(TANK_SPEC.turret_pivot_local),
+        translation: et_to_bevy_pos(turret_pivot_local),
         rotation: Quat::from_rotation_y(rel_turret_yaw.to_radians()),
         scale: Vec3::ONE,
     };
@@ -165,9 +269,14 @@ pub fn vehicle_part_transforms(net: &VehicleNetState) -> VehicleArticulationTran
         scale: Vec3::ONE,
     };
 
-    let rel_mg_yaw = shortest_deg_delta(net.turret_yaw, net.top_mg_yaw);
+    let mg_base_yaw = if has_turret {
+        net.turret_yaw
+    } else {
+        net.hull_angles.y
+    };
+    let rel_mg_yaw = shortest_deg_delta(mg_base_yaw, net.top_mg_yaw);
     let top_mg_local = Transform {
-        translation: et_to_bevy_pos(TANK_SPEC.top_mg_pivot_offset),
+        translation: et_to_bevy_pos(top_mg_pivot_offset),
         rotation: Quat::from_rotation_y(rel_mg_yaw.to_radians())
             * Quat::from_rotation_z((-net.top_mg_pitch).to_radians()),
         scale: Vec3::ONE,
@@ -184,6 +293,8 @@ pub fn vehicle_part_transforms(net: &VehicleNetState) -> VehicleArticulationTran
         barrel_local,
         top_mg_local,
         wheel_rotations,
+        wheel_spin: spin,
+        wheel_steer_spin: front_rot,
     }
 }
 
@@ -192,7 +303,9 @@ pub fn vehicle_part_transforms(net: &VehicleNetState) -> VehicleArticulationTran
 pub struct VehicleVisualRoot {
     /// Networked entity index (`EntityState::number`).
     pub entity_num: i32,
-    /// Archetype used when building this visual hierarchy.
+    /// Data-driven vehicle definition ID (`0 = tank`, `1 = transport_truck`, `2+ = custom`).
+    pub def_id: VehicleDefId,
+    /// Legacy/fallback archetype used when building this visual hierarchy.
     pub vehicle_type: VehicleType,
     /// Last synced destroyed/wreck state (triggers material or wreck-model swap on change).
     pub destroyed: bool,
@@ -232,6 +345,176 @@ pub enum VehicleGlbLod {
 
 /// Hysteresis band (Quake units) preventing rapid LOD0 <-> LOD1 flicker at the switch boundary.
 pub const VEHICLE_LOD1_HYSTERESIS: f32 = 128.0;
+
+/// Resolved model asset selection for one `(VehicleDefinition, team_num, destroyed)` state (#168).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedVehicleRenderPaths {
+    /// Built-in stock Churchill / Opel Blitz multi-`.md3` pipeline when rendering `tank` or
+    /// `transport_truck`.
+    pub legacy_stock_type: Option<VehicleType>,
+    /// Explicit `.md3` hull path for custom `.md3` vehicles or `.md3` damaged wreck models.
+    pub custom_md3_hull: Option<String>,
+    /// Optional `.md3` turret path paired with [`Self::custom_md3_hull`].
+    pub custom_md3_turret: Option<String>,
+    /// Primary `.glb` LOD0 path (or damaged `.glb` path when `destroyed`).
+    pub glb_lod0: Option<String>,
+    /// Optional distant `.glb` LOD1 path (`None` when omitted or when showing a distinct
+    /// `damaged_model`).
+    pub glb_lod1: Option<String>,
+    /// `true` when switching between intact and destroyed changes model files (requiring a rig
+    /// respawn rather than a body-material tint swap).
+    pub distinct_damaged_model: bool,
+    /// `true` when team 1 vs team 2 uses distinct model files.
+    pub distinct_team_models: bool,
+}
+
+fn is_md3_path(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".md3")
+}
+
+fn is_glb_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".glb") || lower.ends_with(".gltf")
+}
+
+/// Resolve the `.md3` / `.glb` render asset paths for any [`VehicleDefinition`], team, and
+/// intact/destroyed state.
+#[must_use]
+pub fn resolve_vehicle_render_paths(
+    def: &VehicleDefinition,
+    team_num: i32,
+    destroyed: bool,
+) -> ResolvedVehicleRenderPaths {
+    let is_axis = team_num == 1;
+    let legacy_stock_type = match def.name.as_str() {
+        "tank" => Some(VehicleType::Tank),
+        "transport_truck" => Some(VehicleType::TransportTruck),
+        _ => None,
+    };
+    let r = &def.render;
+    let distinct_damaged_model = r.damaged_model.is_some() || r.stock_damaged_axis.is_some();
+    let distinct_team_models = (r.stock_hull_axis.is_some()
+        && r.stock_hull_axis != r.stock_hull_allies)
+        || (r.stock_turret_axis.is_some() && r.stock_turret_axis != r.stock_turret_allies)
+        || (r.stock_damaged_axis.is_some() && r.stock_damaged_axis != r.damaged_model);
+
+    if legacy_stock_type.is_some() {
+        let glb_lod0 = is_glb_path(&r.model_lod0).then(|| r.model_lod0.clone());
+        let glb_lod1 = r
+            .model_lod1
+            .as_ref()
+            .filter(|p| is_glb_path(p) && *p != &r.model_lod0)
+            .cloned();
+        return ResolvedVehicleRenderPaths {
+            legacy_stock_type,
+            custom_md3_hull: None,
+            custom_md3_turret: None,
+            glb_lod0,
+            glb_lod1,
+            distinct_damaged_model,
+            distinct_team_models,
+        };
+    }
+
+    if destroyed {
+        let dmg_path = if is_axis {
+            r.stock_damaged_axis
+                .as_deref()
+                .or(r.damaged_model.as_deref())
+        } else {
+            r.damaged_model.as_deref()
+        };
+        if let Some(dmg) = dmg_path {
+            if is_md3_path(dmg) {
+                return ResolvedVehicleRenderPaths {
+                    legacy_stock_type: None,
+                    custom_md3_hull: Some(dmg.to_owned()),
+                    custom_md3_turret: None,
+                    glb_lod0: is_glb_path(&r.model_lod0).then(|| r.model_lod0.clone()),
+                    glb_lod1: None,
+                    distinct_damaged_model,
+                    distinct_team_models,
+                };
+            }
+            if is_glb_path(dmg) {
+                return ResolvedVehicleRenderPaths {
+                    legacy_stock_type: None,
+                    custom_md3_hull: None,
+                    custom_md3_turret: None,
+                    glb_lod0: Some(dmg.to_owned()),
+                    glb_lod1: None,
+                    distinct_damaged_model,
+                    distinct_team_models,
+                };
+            }
+        }
+    }
+
+    let team_hull = if is_axis {
+        r.stock_hull_axis
+            .as_deref()
+            .or(r.stock_hull_allies.as_deref())
+    } else {
+        r.stock_hull_allies.as_deref()
+    };
+    let team_turret = if is_axis {
+        r.stock_turret_axis
+            .as_deref()
+            .or(r.stock_turret_allies.as_deref())
+    } else {
+        r.stock_turret_allies.as_deref()
+    };
+
+    let custom_md3_hull = team_hull
+        .filter(|p| is_md3_path(p))
+        .or_else(|| is_md3_path(&r.model_lod0).then_some(r.model_lod0.as_str()))
+        .map(str::to_owned);
+    let custom_md3_turret = custom_md3_hull
+        .as_ref()
+        .and_then(|_| team_turret.filter(|p| is_md3_path(p)).map(str::to_owned));
+    let glb_lod0 = is_glb_path(&r.model_lod0).then(|| r.model_lod0.clone());
+    let glb_lod1 = r
+        .model_lod1
+        .as_ref()
+        .filter(|p| is_glb_path(p) && *p != &r.model_lod0)
+        .cloned();
+
+    ResolvedVehicleRenderPaths {
+        legacy_stock_type: None,
+        custom_md3_hull,
+        custom_md3_turret,
+        glb_lod0,
+        glb_lod1,
+        distinct_damaged_model,
+        distinct_team_models,
+    }
+}
+
+/// Resolve the `.glb` VFS path for `def` at `lod` and intact/destroyed state.
+#[must_use]
+pub fn vehicle_glb_path_for_def(
+    def: &VehicleDefinition,
+    lod: VehicleGlbLod,
+    destroyed: bool,
+) -> Option<&str> {
+    if destroyed
+        && let Some(dmg) = def.render.damaged_model.as_deref()
+        && is_glb_path(dmg)
+    {
+        return Some(dmg);
+    }
+    match lod {
+        VehicleGlbLod::Lod0 => {
+            is_glb_path(&def.render.model_lod0).then_some(&def.render.model_lod0)
+        }
+        VehicleGlbLod::Lod1 => def
+            .render
+            .model_lod1
+            .as_deref()
+            .filter(|p| is_glb_path(p))
+            .or_else(|| is_glb_path(&def.render.model_lod0).then_some(&def.render.model_lod0)),
+    }
+}
 
 /// Resolve the VFS path for `vtype` at `lod` from [`TANK_SPEC`] / [`TRANSPORT_TRUCK_SPEC`].
 #[must_use]
@@ -295,20 +578,27 @@ pub fn select_vehicle_glb_lod(
     }
 }
 
-/// Articulated child subtree for one fallback `.glb` vehicle LOD level under
-/// [`SpawnedVehicleRig::root`], toggled via [`Visibility`] instead of despawning/respawning (#123).
+/// One spawned wheel node on a vehicle rig (supporting arbitrary axle counts and steering).
+#[derive(Debug, Clone, Copy)]
+struct SpawnedWheelNode {
+    entity: Entity,
+    pivot_bevy: Vec3,
+    steerable: bool,
+}
+
+/// Articulated child subtree for one `.glb` vehicle LOD level under [`SpawnedVehicleRig::root`],
+/// toggled via [`Visibility`] instead of despawning/respawning (#123).
 #[derive(Debug, Clone)]
 struct GlbLodBranch {
     container: Entity,
     turret: Option<Entity>,
     barrel: Option<Entity>,
     top_mg: Option<Entity>,
-    wheels: [Option<Entity>; 4],
-    wheel_pivots: [Vec3; 4],
+    wheels: Vec<SpawnedWheelNode>,
     hull_mesh_entities: Vec<Entity>,
 }
 
-/// Lazily attached LOD0 / LOD1 fallback `.glb` subtrees for one vehicle rig (#123).
+/// Lazily attached LOD0 / LOD1 `.glb` subtrees for one vehicle rig (#123).
 #[derive(Debug, Clone)]
 struct GlbRigLods {
     active: VehicleGlbLod,
@@ -332,24 +622,26 @@ impl GlbRigLods {
 #[derive(Debug, Clone)]
 struct SpawnedVehicleRig {
     root: Entity,
+    def_id: VehicleDefId,
     vehicle_type: VehicleType,
-    /// `true` when spawned from original W:ET `.md3` assets (wreck/team changes respawn the rig
-    /// so broken hull models and team camo swap cleanly).
+    /// `true` when spawned from `.md3` assets (wreck/team changes respawn the rig so broken hull
+    /// models and team camo swap cleanly).
     is_stock_md3: bool,
-    /// Fallback `.glb` LOD branches toggled via [`Visibility`] (`None` for stock `.md3` or cuboid).
+    /// `true` when intact vs destroyed swaps model files (e.g. `damaged_model`).
+    respawn_on_damage: bool,
+    /// `true` when team changes swap model files.
+    respawn_on_team: bool,
+    /// `.glb` LOD branches toggled via [`Visibility`] (`None` for `.md3` or cuboid).
     glb_lods: Option<GlbRigLods>,
     turret: Option<Entity>,
     /// Pivot offset of the turret in Bevy Y-up hull space (stock Churchill vs GLB/primitive).
     turret_pivot_bevy: Vec3,
     barrel: Option<Entity>,
-    /// Top-MG rotating yaw node (nested under turret).
+    /// Top-MG rotating yaw node (nested under turret, or directly under hull when turretless).
     top_mg: Option<Entity>,
     /// Optional separate pitch node for the stock MG42 / Browning gun mounted on `mg42nest`.
     top_mg_gun: Option<Entity>,
-    wheels: [Option<Entity>; 4],
-    /// Hub positions of [`Self::wheels`] in Bevy Y-up hull space (kept planted on the unsprung
-    /// chassis while the body bounces).
-    wheel_pivots: [Vec3; 4],
+    wheels: Vec<SpawnedWheelNode>,
     hull_mesh_entities: Vec<Entity>,
     track_surfaces: Vec<AnimatedTrackSurface>,
     last_hull_yaw: f32,
@@ -544,15 +836,34 @@ struct StockWheelPart {
     surfaces: Vec<(Handle<Mesh>, ModelMaterial)>,
 }
 
-/// Cache key for original W:ET `.md3` vehicle models.
+/// Cache key for `.md3` vehicle models (built-in Churchill / Opel Blitz or custom `.md3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct StockModelKey {
-    vehicle_type: VehicleType,
+    def_id: VehicleDefId,
     is_axis: bool,
     destroyed: bool,
 }
 
-/// Cached vehicle visuals (original W:ET `.md3`, fallback `.glb`, and fallback primitive cuboids).
+/// Cache key for `.glb` vehicle models per definition, LOD, and intact/wreck state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct GlbModelKey {
+    def_id: VehicleDefId,
+    lod: VehicleGlbLod,
+    destroyed: bool,
+}
+
+/// Proportional fallback cuboid meshes generated lazily from a custom [`DynamicVehicleSpec`]'s
+/// hull bounds when its declared `.glb`/`.md3` asset is absent from the VFS.
+#[derive(Debug, Clone)]
+struct CustomCuboidMeshes {
+    hull: Handle<Mesh>,
+    hull_center_bevy: Vec3,
+    wheel: Handle<Mesh>,
+    turret: Option<Handle<Mesh>>,
+    barrel: Option<Handle<Mesh>>,
+}
+
+/// Cached vehicle visuals (original W:ET `.md3`, custom `.md3`/`.glb`, and fallback cuboids).
 #[derive(Resource, Default)]
 pub struct VehicleVisualAssets {
     initialized: bool,
@@ -570,15 +881,17 @@ pub struct VehicleVisualAssets {
     truck_cab_mesh: Handle<Mesh>,
     truck_bed_mesh: Handle<Mesh>,
     truck_wheel_mesh: Handle<Mesh>,
+    custom_cuboids: HashMap<VehicleDefId, CustomCuboidMeshes>,
     spawned: HashMap<i32, SpawnedVehicleRig>,
-    /// Original W:ET `.md3` vehicle rigs from `pak0.pk3`, keyed by archetype / team / wreck state.
+    /// Stock or custom `.md3` vehicle rigs from VFS, keyed by `(def_id, is_axis, destroyed)`.
     stock_md3: HashMap<StockModelKey, Option<Arc<StockMd3VehicleModel>>>,
-    /// Fallback glTF vehicle models (`*_lod0.glb` / `*_lod1.glb`) per archetype & LOD, read
-    /// from the VFS of [`Self::gpu_state`] when `pak0.pk3` is absent.
-    glb: HashMap<(VehicleType, VehicleGlbLod), Option<Arc<VehicleGlbModel>>>,
-    /// `(vfs_key, map_ptr, texture_epoch, preset)` that cached GPU vehicle materials/meshes were
-    /// built against; any change clears caches and respawns active rigs (#122).
-    gpu_state: Option<(usize, usize, u64, VisualPreset)>,
+    /// glTF vehicle models (`*_lod0.glb` / `*_lod1.glb` / `damaged_model`) per `(def_id, lod,
+    /// destroyed)`, read from the VFS of [`Self::gpu_state`].
+    glb: HashMap<GlbModelKey, Option<Arc<VehicleGlbModel>>>,
+    /// `(vfs_key, map_ptr, texture_epoch, preset, defs_ptr)` that cached GPU vehicle
+    /// materials/meshes were built against; any change clears caches and respawns active rigs
+    /// (#122, #168).
+    gpu_state: Option<(usize, usize, u64, VisualPreset, usize)>,
     /// Presentation motion per networked vehicle (survives rig respawns / LOD swaps).
     motion: HashMap<i32, RenderedVehicleMotion>,
     /// cgame render time (ms, with sub-ms fraction) of the previous synced frame.
@@ -596,7 +909,20 @@ impl VehicleVisualAssets {
         texture_epoch: u64,
         preset: VisualPreset,
     ) -> Vec<Entity> {
-        let next = (vfs_key, map_ptr, texture_epoch, preset);
+        self.sync_gpu_state_with_defs(vfs_key, map_ptr, texture_epoch, preset, 0)
+    }
+
+    /// [`Self::sync_gpu_state`] additionally keyed on the active [`VehicleDefRegistry`] pointer so
+    /// newly loaded server vehicle definitions cleanly rebuild vehicle rigs (#168).
+    pub fn sync_gpu_state_with_defs(
+        &mut self,
+        vfs_key: usize,
+        map_ptr: usize,
+        texture_epoch: u64,
+        preset: VisualPreset,
+        defs_ptr: usize,
+    ) -> Vec<Entity> {
+        let next = (vfs_key, map_ptr, texture_epoch, preset, defs_ptr);
         let Some(prev) = self.gpu_state else {
             self.gpu_state = Some(next);
             return Vec::new();
@@ -607,6 +933,7 @@ impl VehicleVisualAssets {
         self.gpu_state = Some(next);
         self.stock_md3.clear();
         self.glb.clear();
+        self.custom_cuboids.clear();
         if prev.0 != vfs_key || prev.1 != map_ptr {
             self.motion.clear();
             self.last_render_time_ms = None;
@@ -622,7 +949,81 @@ enum RigGroup {
     Turret,
     Barrel,
     TopMg,
-    Wheel(usize),
+    TrackLeft,
+    TrackRight,
+    Wheel { index: usize, steerable: bool },
+}
+
+/// Classify a glTF node name against a [`VehicleRenderDef`]'s declared articulation node names
+/// (falling back to canonical `"turret"`, `"barrel"`, `"top_mg_mount"`, `"wheel_fl/fr/rl/rr"`).
+fn classify_glb_node(node_name: &str, render: &VehicleRenderDef) -> RigGroup {
+    let turret_name = render.turret_node.as_deref().unwrap_or("turret");
+    if node_name.eq_ignore_ascii_case(turret_name) {
+        return RigGroup::Turret;
+    }
+    let barrel_name = render.barrel_node.as_deref().unwrap_or("barrel");
+    if node_name.eq_ignore_ascii_case(barrel_name) {
+        return RigGroup::Barrel;
+    }
+    let top_mg_name = render.top_mg_node.as_deref().unwrap_or("top_mg_mount");
+    if node_name.eq_ignore_ascii_case(top_mg_name) {
+        return RigGroup::TopMg;
+    }
+    if !render.wheel_nodes.is_empty() {
+        if let Some(index) = render
+            .wheel_nodes
+            .iter()
+            .position(|w| w.eq_ignore_ascii_case(node_name))
+        {
+            let steerable = render
+                .steerable_wheel_nodes
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(node_name));
+            return RigGroup::Wheel { index, steerable };
+        }
+    } else {
+        match node_name.to_ascii_lowercase().as_str() {
+            "wheel_fl" => {
+                return RigGroup::Wheel {
+                    index: 0,
+                    steerable: true,
+                };
+            }
+            "wheel_fr" => {
+                return RigGroup::Wheel {
+                    index: 1,
+                    steerable: true,
+                };
+            }
+            "wheel_rl" => {
+                return RigGroup::Wheel {
+                    index: 2,
+                    steerable: false,
+                };
+            }
+            "wheel_rr" => {
+                return RigGroup::Wheel {
+                    index: 3,
+                    steerable: false,
+                };
+            }
+            _ => {}
+        }
+    }
+    if render
+        .track_nodes
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(node_name))
+    {
+        let lower = node_name.to_ascii_lowercase();
+        let left_side = lower.contains("left") || lower.ends_with("_l") || lower.ends_with("-l");
+        return if left_side {
+            RigGroup::TrackLeft
+        } else {
+            RigGroup::TrackRight
+        };
+    }
+    RigGroup::Hull
 }
 
 /// One mesh of a glTF vehicle model, re-centred on its articulation pivot.
@@ -635,21 +1036,104 @@ struct GlbRigPart {
     body: bool,
 }
 
+/// One articulated wheel hub extracted from a glTF vehicle model.
+#[derive(Debug, Clone, Copy, Default)]
+struct GlbWheelPivot {
+    pivot_bevy: Option<Vec3>,
+    steerable: bool,
+}
+
 /// A glTF vehicle model split into articulated parts.
 #[derive(Debug, Clone, Default)]
 struct VehicleGlbModel {
     parts: Vec<GlbRigPart>,
-    /// Wheel pivots (Bevy Y-up, model space) for `wheel_fl, wheel_fr, wheel_rl, wheel_rr`.
-    wheel_pivots: [Option<Vec3>; 4],
+    /// Wheel pivots (Bevy Y-up, model space) indexed by `RigGroup::Wheel { index, .. }`.
+    wheel_pivots: Vec<GlbWheelPivot>,
 }
 
 impl StockMd3VehicleModel {
-    fn load(key: StockModelKey, ctx: &mut Q3ModelAssetCtx<'_>) -> Option<Self> {
+    fn load_for_paths(
+        paths: &ResolvedVehicleRenderPaths,
+        spec: &DynamicVehicleSpec,
+        is_axis: bool,
+        destroyed: bool,
+        ctx: &mut Q3ModelAssetCtx<'_>,
+    ) -> Option<Self> {
         let vfs = ctx.vfs?;
-        match key.vehicle_type {
-            VehicleType::Tank => Self::load_churchill(vfs, key.is_axis, key.destroyed, ctx),
-            VehicleType::TransportTruck => Self::load_blitz(vfs, key.destroyed, ctx),
+        if let Some(legacy) = paths.legacy_stock_type {
+            return match legacy {
+                VehicleType::Tank => Self::load_churchill(vfs, is_axis, destroyed, ctx),
+                VehicleType::TransportTruck => Self::load_blitz(vfs, destroyed, ctx),
+            };
         }
+        let hull_path = paths.custom_md3_hull.as_deref()?;
+        Self::load_custom_md3(
+            vfs,
+            hull_path,
+            paths.custom_md3_turret.as_deref(),
+            spec,
+            destroyed,
+            ctx,
+        )
+    }
+
+    fn load_custom_md3(
+        vfs: &etgold_vfs::Vfs,
+        hull_path: &str,
+        turret_path: Option<&str>,
+        spec: &DynamicVehicleSpec,
+        destroyed: bool,
+        ctx: &mut Q3ModelAssetCtx<'_>,
+    ) -> Option<Self> {
+        let hull_md3 = Md3Model::load_from_vfs(vfs, hull_path).ok()?;
+        let hull_parts: Vec<StockSurfacePart> = md3_parts_q3_custom(&hull_md3, 0, None, None, ctx)
+            .into_iter()
+            .map(|(_, mesh, material)| StockSurfacePart {
+                mesh,
+                material,
+                track_anim: None,
+                casts_shadow: true,
+            })
+            .collect();
+        if hull_parts.is_empty() {
+            return None;
+        }
+        let tag_turret = hull_md3
+            .tag("tag_turret", 0)
+            .map_or(spec.turret_pivot_local, |t| t.origin);
+        let turret_pivot_bevy = et_to_bevy_pos(tag_turret);
+        let turret_parts: Vec<(Handle<Mesh>, ModelMaterial)> = if !destroyed {
+            turret_path
+                .and_then(|tp| Md3Model::load_from_vfs(vfs, tp).ok())
+                .map(|m| {
+                    md3_parts_q3_custom(&m, 0, None, None, ctx)
+                        .into_iter()
+                        .map(|(_, mesh, mat)| (mesh, mat))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        tracing::info!(
+            %hull_path,
+            hull_surfs = hull_parts.len(),
+            turret_surfs = turret_parts.len(),
+            "loaded custom .md3 vehicle model"
+        );
+        Some(Self {
+            hull_parts,
+            hull_offset_bevy: Vec3::ZERO,
+            turret_parts,
+            turret_pivot_bevy,
+            mg_base_parts: Vec::new(),
+            mg_base_offset_bevy: Vec3::ZERO,
+            mg_nest_parts: Vec::new(),
+            mg_nest_pivot_bevy: Vec3::ZERO,
+            mg_gun_parts: Vec::new(),
+            mg_gun_pivot_bevy: Vec3::ZERO,
+            wheels: [None, None, None, None],
+        })
     }
 
     fn load_churchill(
@@ -1023,14 +1507,15 @@ fn split_evaluated_mesh_by_y(eval: &EvaluatedMesh) -> (EvaluatedMesh, EvaluatedM
 }
 
 impl VehicleGlbModel {
-    fn load(
+    fn load_for_def(
         vfs: &etgold_vfs::Vfs,
-        vtype: VehicleType,
+        path: &str,
+        def: &VehicleDefinition,
+        spec: &DynamicVehicleSpec,
         lod: VehicleGlbLod,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
     ) -> Option<Self> {
-        let path = vehicle_glb_path(vtype, lod);
         let scene = crate::render::egw_world::read_glb_scene(vfs, path)?;
         let mats: Vec<(Handle<StandardMaterial>, bool, bool)> = scene
             .materials
@@ -1049,31 +1534,39 @@ impl VehicleGlbModel {
             })
             .collect();
         let default_mat = materials.add(StandardMaterial::default());
-        let turret_pivot = TANK_SPEC.turret_pivot_local;
-        let mg_pivot = turret_pivot + TANK_SPEC.top_mg_pivot_offset;
+        let has_turret = spec.turret_slew_deg_per_sec > 0.0;
+        let turret_pivot = spec.turret_pivot_local;
+        let mg_pivot = if has_turret {
+            turret_pivot + spec.top_mg_pivot_offset
+        } else {
+            spec.top_mg_pivot_offset
+        };
         let mut model = Self::default();
         for prim in &scene.primitives {
-            let group = match prim.node_name.as_deref().unwrap_or("") {
-                "turret" => RigGroup::Turret,
-                "barrel" => RigGroup::Barrel,
-                "top_mg_mount" => RigGroup::TopMg,
-                "wheel_fl" => RigGroup::Wheel(0),
-                "wheel_fr" => RigGroup::Wheel(1),
-                "wheel_rl" => RigGroup::Wheel(2),
-                "wheel_rr" => RigGroup::Wheel(3),
-                _ => RigGroup::Hull,
-            };
+            let group = classify_glb_node(prim.node_name.as_deref().unwrap_or(""), &def.render);
             let pivot = match group {
-                RigGroup::Hull => glam::Vec3::ZERO,
+                RigGroup::Hull | RigGroup::TrackLeft | RigGroup::TrackRight => glam::Vec3::ZERO,
                 RigGroup::Turret | RigGroup::Barrel => turret_pivot,
                 RigGroup::TopMg => mg_pivot,
-                RigGroup::Wheel(i) => {
+                RigGroup::Wheel { index, steerable } => {
                     let (lo, hi) = prim.positions.iter().fold(
                         (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN)),
                         |(lo, hi), p| (lo.min(*p), hi.max(*p)),
                     );
-                    let center = (lo + hi) * 0.5;
-                    model.wheel_pivots[i] = Some(et_to_bevy_pos(center));
+                    let center = if lo.is_finite() && hi.is_finite() {
+                        (lo + hi) * 0.5
+                    } else {
+                        glam::Vec3::ZERO
+                    };
+                    if model.wheel_pivots.len() <= index {
+                        model
+                            .wheel_pivots
+                            .resize(index + 1, GlbWheelPivot::default());
+                    }
+                    model.wheel_pivots[index] = GlbWheelPivot {
+                        pivot_bevy: Some(et_to_bevy_pos(center)),
+                        steerable,
+                    };
                     center
                 }
             };
@@ -1095,9 +1588,11 @@ impl VehicleGlbModel {
         }
         tracing::info!(
             %path,
+            vehicle = %def.name,
             ?lod,
             parts = model.parts.len(),
-            "loaded fallback glTF vehicle model"
+            wheels = model.wheel_pivots.len(),
+            "loaded glTF vehicle model"
         );
         (!model.parts.is_empty()).then_some(model)
     }
@@ -1174,6 +1669,49 @@ impl VehicleVisualAssets {
             }
         }
     }
+
+    fn custom_cuboid_meshes(
+        &mut self,
+        def_id: VehicleDefId,
+        spec: &DynamicVehicleSpec,
+        meshes: &mut Assets<Mesh>,
+    ) -> CustomCuboidMeshes {
+        self.custom_cuboids
+            .entry(def_id)
+            .or_insert_with(|| {
+                let ext = (spec.hull_maxs - spec.hull_mins).max(glam::Vec3::splat(16.0));
+                let hull_h = (spec.deck_height - spec.ground_clearance)
+                    .clamp(14.0, ext.z)
+                    .max(14.0);
+                let hull_center_et = glam::Vec3::new(
+                    (spec.hull_mins.x + spec.hull_maxs.x) * 0.5,
+                    (spec.hull_mins.y + spec.hull_maxs.y) * 0.5,
+                    spec.ground_clearance + hull_h * 0.5,
+                );
+                // Bevy Y-up: +X length, +Y height, +Z width.
+                let hull = meshes.add(Cuboid::new(ext.x, hull_h, ext.y));
+                let r = spec.wheel_radius.clamp(6.0, 48.0);
+                let wheel = meshes.add(Cuboid::new(r * 2.0, r * 2.0, (r * 0.75).clamp(6.0, 20.0)));
+                let turret = (spec.turret_slew_deg_per_sec > 0.0).then(|| {
+                    let t_len = (spec.superstructure_half_length * 1.4).clamp(32.0, ext.x * 0.6);
+                    let t_w = (ext.y * 0.55).clamp(24.0, ext.y);
+                    let t_h = (spec.hull_maxs.z - spec.deck_height).clamp(16.0, 48.0);
+                    meshes.add(Cuboid::new(t_len, t_h, t_w))
+                });
+                let barrel = (spec.main_cannon_damage > 0).then(|| {
+                    let b_len = spec.cannon_muzzle_offset.x.abs().clamp(36.0, 140.0);
+                    meshes.add(Cuboid::new(b_len, 8.0, 8.0))
+                });
+                CustomCuboidMeshes {
+                    hull,
+                    hull_center_bevy: et_to_bevy_pos(hull_center_et),
+                    wheel,
+                    turret,
+                    barrel,
+                }
+            })
+            .clone()
+    }
 }
 
 /// Overwrite `net`'s pose and articulation with a predicted / interpolated vehicle state.
@@ -1245,7 +1783,10 @@ fn apply_model_material(
 pub fn sync_vehicle_entities_system(
     mut commands: Commands,
     session: Option<Res<ClientGameSession>>,
-    vfs_res: Option<Res<crate::render::MapVfsResource>>,
+    (vfs_res, client_defs): (
+        Option<Res<crate::render::MapVfsResource>>,
+        Option<Res<ClientVehicleDefs>>,
+    ),
     loaded_map: Option<Res<LoadedMapAssets>>,
     hw_profile: Option<Res<HardwareProfileState>>,
     time: Res<Time>,
@@ -1275,6 +1816,10 @@ pub fn sync_vehicle_entities_system(
     let Some(session) = session else {
         return;
     };
+    let registry = client_defs
+        .as_deref()
+        .map_or(&session.cgame.state.vehicle_defs, |d| &d.registry);
+    let defs_ptr = Arc::as_ptr(registry) as usize;
     let vfs_key = vfs_res
         .as_deref()
         .map_or(0, |v| Arc::as_ptr(&v.vfs) as usize);
@@ -1284,7 +1829,7 @@ pub fn sync_vehicle_entities_system(
         .map_or(0, |b| Arc::as_ptr(b) as usize);
     let texture_epoch = u64::from(model_assets.textures.epoch());
     let preset = model_assets.settings.preset;
-    for root in assets.sync_gpu_state(vfs_key, map_ptr, texture_epoch, preset) {
+    for root in assets.sync_gpu_state_with_defs(vfs_key, map_ptr, texture_epoch, preset, defs_ptr) {
         commands.entity(root).try_despawn();
     }
 
@@ -1330,17 +1875,22 @@ pub fn sync_vehicle_entities_system(
         let Some(mut net) = VehicleNetState::from_entity_state(&ent.state) else {
             continue;
         };
-        let Some(vtype) = VehicleType::from_wire_u8(net.vehicle_type_id) else {
+        let Some(def_id) = decode_vehicle_def_id(&net) else {
             continue;
         };
+        let Some(def) = registry.get(def_id) else {
+            continue;
+        };
+        let Some(spec) = registry.get_spec(def_id) else {
+            continue;
+        };
+        let vtype = fallback_vehicle_type_for_spec(spec);
         if ent.origin.is_finite() && ent.angles.is_finite() {
             net.origin = ent.origin;
             net.hull_angles = ent.angles;
         }
         let interpolated_hull = hull_transform(net.origin, net.hull_angles);
-        let Some(mut chassis) = etgold_cgame::net_state_to_vehicle_move(&net, 0) else {
-            continue;
-        };
+        let mut chassis = net_state_to_vehicle_move_with_spec(&net, spec, 0);
         // Keep the smoother and sprung body of every vehicle warm (also the one the local
         // player sits in, so leaving it hands over without a jolt).
         let motion = assets.motion.entry(net.entity_num).or_default();
@@ -1352,9 +1902,8 @@ pub fn sync_vehicle_entities_system(
             motion
                 .smoother
                 .update(chassis.origin, chassis.hull_angles, chassis.velocity, dt);
-        motion
-            .suspension
-            .advance(suspension_tuning(vtype), origin, hull_angles, dt);
+        let tuning = suspension_tuning_for_spec(spec);
+        motion.suspension.advance(&tuning, origin, hull_angles, dt);
         let remote_suspension = motion.suspension.offset();
         let local = seated.filter(|s| s.vehicle_entity_num == net.entity_num);
         let suspension = if let Some(local) = local {
@@ -1377,32 +1926,59 @@ pub fn sync_vehicle_entities_system(
         } else {
             SuspensionOffset::default()
         };
-        apply_move_state(&mut net, &suspension.apply(&chassis));
+        apply_move_state(&mut net, &suspension.apply_for_spec(&chassis, spec));
         let chassis_hull = hull_transform(chassis.origin, chassis.hull_angles);
         scratch.seen.insert(net.entity_num);
         assets.ensure_initialized(&mut model_assets.meshes, &mut model_assets.materials);
 
+        let render_paths = resolve_vehicle_render_paths(def, net.team_num, net.destroyed);
         let stock_key = StockModelKey {
-            vehicle_type: vtype,
+            def_id,
             is_axis: net.team_num == 1,
             destroyed: net.destroyed,
         };
-        let stock_model = assets
-            .stock_md3
-            .entry(stock_key)
-            .or_insert_with(|| {
-                let mut ctx = model_assets.ctx(vfs_res.as_deref(), mat_cache.as_deref_mut());
-                StockMd3VehicleModel::load(stock_key, &mut ctx).map(Arc::new)
-            })
-            .clone();
+        let stock_model = if render_paths.legacy_stock_type.is_some()
+            || render_paths.custom_md3_hull.is_some()
+        {
+            assets
+                .stock_md3
+                .entry(stock_key)
+                .or_insert_with(|| {
+                    let mut ctx = model_assets.ctx(vfs_res.as_deref(), mat_cache.as_deref_mut());
+                    StockMd3VehicleModel::load_for_paths(
+                        &render_paths,
+                        spec,
+                        stock_key.is_axis,
+                        stock_key.destroyed,
+                        &mut ctx,
+                    )
+                    .map(Arc::new)
+                })
+                .clone()
+        } else {
+            None
+        };
         if stock_model.is_none() {
-            for lod in [VehicleGlbLod::Lod0, VehicleGlbLod::Lod1] {
-                let entry = assets.glb.entry((vtype, lod));
-                entry.or_insert_with(|| {
+            let glb_candidates = [
+                (VehicleGlbLod::Lod0, render_paths.glb_lod0.as_deref()),
+                (VehicleGlbLod::Lod1, render_paths.glb_lod1.as_deref()),
+            ];
+            for (lod, path_opt) in glb_candidates {
+                let Some(path) = path_opt else {
+                    continue;
+                };
+                let key = GlbModelKey {
+                    def_id,
+                    lod,
+                    destroyed: net.destroyed,
+                };
+                assets.glb.entry(key).or_insert_with(|| {
                     let model = vfs_res.as_deref().and_then(|v| {
-                        VehicleGlbModel::load(
+                        VehicleGlbModel::load_for_def(
                             &v.vfs,
-                            vtype,
+                            path,
+                            def,
+                            spec,
                             lod,
                             &mut model_assets.meshes,
                             &mut model_assets.materials,
@@ -1413,7 +1989,7 @@ pub fn sync_vehicle_entities_system(
             }
         }
 
-        let xforms = vehicle_part_transforms(&net);
+        let xforms = vehicle_part_transforms_for_spec(&net, spec);
         scratch.anchors.insert(
             net.entity_num,
             CrewAnchor {
@@ -1424,10 +2000,15 @@ pub fn sync_vehicle_entities_system(
         );
         // Wheels hang from the unsprung chassis: their pose in the (sprung) hull's space.
         let (wheel_rot, wheel_shift) = chassis_in_body_space(&xforms.hull, &chassis_hull);
-        let has_lod1 = assets
-            .glb
-            .get(&(vtype, VehicleGlbLod::Lod1))
-            .is_some_and(Option::is_some);
+        let has_lod1 = render_paths.glb_lod1.is_some()
+            && assets
+                .glb
+                .get(&GlbModelKey {
+                    def_id,
+                    lod: VehicleGlbLod::Lod1,
+                    destroyed: net.destroyed,
+                })
+                .is_some_and(Option::is_some);
         let current_lod = assets
             .spawned
             .get(&net.entity_num)
@@ -1437,13 +2018,15 @@ pub fn sync_vehicle_entities_system(
         let desired_lod =
             select_vehicle_glb_lod(distance_qu, lod1_switch_dist, current_lod, has_lod1);
 
-        // Respawn when the archetype changes or when a stock MD3 rig switches intact/wreck or team
-        // camo (Churchill temperate vs oasis, or intact vs broken hull). Fallback `.glb` vehicles
-        // toggle `Visibility` between lazily attached LOD0 / LOD1 subtrees instead of respawning.
+        // Respawn when the definition changes, when intact/destroyed swaps model files (e.g.
+        // `damaged_model`), or when team camo swaps `.md3` assets. `.glb` LOD0 <-> LOD1 still
+        // toggles `Visibility` on lazily attached subtrees without respawning.
         let needs_respawn = assets.spawned.get(&net.entity_num).is_some_and(|rig| {
-            let state_changed = rig.destroyed != net.destroyed || rig.team_num != net.team_num;
-            rig.vehicle_type != vtype
-                || (rig.is_stock_md3 && state_changed)
+            let dmg_changed = rig.destroyed != net.destroyed;
+            let team_changed = rig.team_num != net.team_num;
+            rig.def_id != def_id
+                || (dmg_changed && (rig.is_stock_md3 || rig.respawn_on_damage))
+                || (team_changed && (rig.is_stock_md3 || rig.respawn_on_team))
                 || (!rig.is_stock_md3 && stock_model.is_some())
         });
         if needs_respawn && let Some(old) = assets.spawned.remove(&net.entity_num) {
@@ -1453,7 +2036,34 @@ pub fn sync_vehicle_entities_system(
         let body_mat = assets.body_material(net.team_num, net.destroyed);
         let desired_glb = stock_model
             .is_none()
-            .then(|| assets.glb.get(&(vtype, desired_lod)).cloned().flatten())
+            .then(|| {
+                assets
+                    .glb
+                    .get(&GlbModelKey {
+                        def_id,
+                        lod: desired_lod,
+                        destroyed: net.destroyed,
+                    })
+                    .cloned()
+                    .flatten()
+                    .or_else(|| {
+                        // Fall back to intact LOD0 `.glb` if a declared damaged `.glb` failed to
+                        // load.
+                        net.destroyed
+                            .then(|| {
+                                assets
+                                    .glb
+                                    .get(&GlbModelKey {
+                                        def_id,
+                                        lod: VehicleGlbLod::Lod0,
+                                        destroyed: false,
+                                    })
+                                    .cloned()
+                                    .flatten()
+                            })
+                            .flatten()
+                    })
+            })
             .flatten();
         if let Some(rig) = assets.spawned.get_mut(&net.entity_num) {
             if let Some(glb_lods) = &mut rig.glb_lods
@@ -1488,26 +2098,29 @@ pub fn sync_vehicle_entities_system(
                 }
             }
 
-            let (turret, barrel, top_mg, top_mg_gun, wheels, wheel_pivots) =
-                if let Some(branch) = rig.glb_lods.as_ref().and_then(GlbRigLods::active_branch) {
-                    (
-                        branch.turret,
-                        branch.barrel,
-                        branch.top_mg,
-                        None,
-                        branch.wheels,
-                        branch.wheel_pivots,
-                    )
-                } else {
-                    (
-                        rig.turret,
-                        rig.barrel,
-                        rig.top_mg,
-                        rig.top_mg_gun,
-                        rig.wheels,
-                        rig.wheel_pivots,
-                    )
-                };
+            let (turret, barrel, top_mg, top_mg_gun, wheels): (
+                Option<Entity>,
+                Option<Entity>,
+                Option<Entity>,
+                Option<Entity>,
+                &[SpawnedWheelNode],
+            ) = if let Some(branch) = rig.glb_lods.as_ref().and_then(GlbRigLods::active_branch) {
+                (
+                    branch.turret,
+                    branch.barrel,
+                    branch.top_mg,
+                    None,
+                    &branch.wheels,
+                )
+            } else {
+                (
+                    rig.turret,
+                    rig.barrel,
+                    rig.top_mg,
+                    rig.top_mg_gun,
+                    &rig.wheels,
+                )
+            };
 
             if let Ok(tf) = transforms.get_mut(rig.root) {
                 set_transform_if_changed(tf, xforms.hull);
@@ -1551,21 +2164,24 @@ pub fn sync_vehicle_entities_system(
                 };
                 set_transform_if_changed(tf, next);
             }
-            for (i, wheel_opt) in wheels.iter().enumerate() {
-                if let Some(wheel) = wheel_opt
-                    && let Ok(tf) = transforms.get_mut(*wheel)
-                {
-                    let translation = wheel_shift + wheel_rot * wheel_pivots[i];
+            for wheel in wheels {
+                if let Ok(tf) = transforms.get_mut(wheel.entity) {
+                    let local_rot = if wheel.steerable {
+                        xforms.wheel_steer_spin
+                    } else {
+                        xforms.wheel_spin
+                    };
+                    let translation = wheel_shift + wheel_rot * wheel.pivot_bevy;
                     let next = if translation.is_finite() {
                         Transform {
                             translation,
-                            rotation: wheel_rot * xforms.wheel_rotations[i],
+                            rotation: wheel_rot * local_rot,
                             scale: tf.scale,
                         }
                     } else {
                         Transform {
-                            translation: wheel_pivots[i],
-                            rotation: xforms.wheel_rotations[i],
+                            translation: wheel.pivot_bevy,
+                            rotation: local_rot,
                             scale: tf.scale,
                         }
                     };
@@ -1611,20 +2227,56 @@ pub fn sync_vehicle_entities_system(
             }
         } else {
             let rig = if let Some(stock) = stock_model {
-                spawn_stock_md3_vehicle_rig(&mut commands, &stock, &net, vtype, &xforms)
+                spawn_stock_md3_vehicle_rig(
+                    &mut commands,
+                    &stock,
+                    &net,
+                    def_id,
+                    vtype,
+                    &xforms,
+                    render_paths.distinct_damaged_model,
+                    render_paths.distinct_team_models,
+                )
             } else if let Some((chosen_lod, glb)) =
                 desired_glb.map(|m| (desired_lod, m)).or_else(|| {
                     assets
                         .glb
-                        .get(&(vtype, VehicleGlbLod::Lod0))
+                        .get(&GlbModelKey {
+                            def_id,
+                            lod: VehicleGlbLod::Lod0,
+                            destroyed: net.destroyed,
+                        })
                         .cloned()
                         .flatten()
                         .map(|m| (VehicleGlbLod::Lod0, m))
                 })
             {
-                spawn_glb_vehicle_rig(&mut commands, &assets, &glb, &net, vtype, chosen_lod)
-            } else {
+                spawn_glb_vehicle_rig(
+                    &mut commands,
+                    &assets,
+                    &glb,
+                    &net,
+                    def_id,
+                    vtype,
+                    spec,
+                    chosen_lod,
+                    render_paths.distinct_damaged_model,
+                    render_paths.distinct_team_models,
+                )
+            } else if spec.legacy_vehicle_type.is_some() {
                 spawn_vehicle_rig(&mut commands, &assets, &net, vtype, &xforms)
+            } else {
+                let cuboid = assets.custom_cuboid_meshes(def_id, spec, &mut model_assets.meshes);
+                spawn_custom_vehicle_rig(
+                    &mut commands,
+                    &assets,
+                    &cuboid,
+                    &net,
+                    def_id,
+                    vtype,
+                    spec,
+                    &xforms,
+                )
             };
             assets.spawned.insert(net.entity_num, rig);
         }
@@ -1757,6 +2409,53 @@ fn spawn_vehicle_flash_model(
     }
 }
 
+/// Interval (ms) between periodic ambient `.etgfx` exhaust / damage-smoke / fire bursts per
+/// vehicle so continuous vehicle hooks stay budget-friendly at 20 Hz snapshot rates.
+const VEHICLE_AMBIENT_ETGFX_INTERVAL_MS: i32 = 250;
+
+/// Derive `(stem, full_path)` candidate `.etgfx` effect names for a `[effects]` VFS path (e.g.
+/// `"effects/jeep_exhaust.etgfx"` -> `("jeep_exhaust", "effects/jeep_exhaust.etgfx")`).
+#[must_use]
+pub fn etgfx_effect_name_candidates(path: &str) -> (&str, &str) {
+    let trimmed = path.trim();
+    let file = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    let stem = file
+        .strip_suffix(".etgfx")
+        .or_else(|| file.strip_suffix(".ETGFX"))
+        .unwrap_or(file);
+    (stem, trimmed)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_vehicle_etgfx_hook(
+    commands: &mut Commands,
+    mod_fx: Option<&crate::vfx::ModFx>,
+    path: Option<&str>,
+    pos_bevy: Vec3,
+    dir_bevy: Vec3,
+    power: f32,
+    quality: crate::vfx::VfxQuality,
+    seed: &mut u32,
+) -> bool {
+    let Some(mod_fx) = mod_fx else {
+        return false;
+    };
+    let Some(raw) = path else {
+        return false;
+    };
+    let (stem, full) = etgfx_effect_name_candidates(raw);
+    if mod_fx
+        .spawn_named_effect(commands, stem, pos_bevy, dir_bevy, power, quality, seed)
+        .is_some()
+    {
+        return true;
+    }
+    full != stem
+        && mod_fx
+            .spawn_named_effect(commands, full, pos_bevy, dir_bevy, power, quality, seed)
+            .is_some()
+}
+
 /// Per-vehicle state of the last snapshot handled by [`vehicle_weapon_fx_system`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VehicleFxState {
@@ -1764,6 +2463,7 @@ pub struct VehicleFxState {
     destroyed: bool,
     mg_overheated: bool,
     snapshot_time: i32,
+    next_ambient_fx_ms: i32,
 }
 
 /// Reusable scratch storage for [`vehicle_weapon_fx_system`] (#123).
@@ -1773,18 +2473,23 @@ pub struct VehicleFxScratch {
     alive: HashSet<i32>,
     shot_targets: Vec<impact::FrameShotTarget>,
     last_snapshot_time: Option<i32>,
+    etgfx_seed: u32,
 }
 
-/// Cannon / top-MG / wreck VFX and original W:ET vehicle weapon audio (cannon blast,
-/// MG42/Browning gunfire, overheat steam, destruction explosion) driven by server snapshots.
+/// Cannon / top-MG / wreck VFX, `.etgfx` exhaust/damage/destruction hooks, and vehicle weapon
+/// audio (cannon blast, MG42/Browning/custom gunfire, overheat steam, destruction explosion)
+/// driven by server snapshots and the active [`VehicleDefRegistry`].
 /// Continuous engine, turret traverse, and suspension audio run per frame in
 /// [`crate::audio::vehicle_engine::update_vehicle_engine_audio`].
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub fn vehicle_weapon_fx_system(
     mut commands: Commands,
     session: Option<Res<ClientGameSession>>,
+    client_defs: Option<Res<ClientVehicleDefs>>,
     cvars: Option<Res<crate::ui::CvarStore>>,
     vfs: Option<Res<crate::render::bsp_loader::MapVfsResource>>,
+    mod_fx: Option<Res<crate::vfx::ModFx>>,
+    vfx_quality: Option<Res<crate::vfx::VfxQuality>>,
     mut weapons: Option<ResMut<crate::render::weapons::WeaponAssetCache>>,
     mut material_cache: Option<ResMut<crate::render::material::ModelMaterialCache>>,
     mut asset_params: crate::render::models::Q3ModelAssetParams,
@@ -1813,6 +2518,13 @@ pub fn vehicle_weapon_fx_system(
         return;
     }
 
+    let registry = client_defs
+        .as_deref()
+        .map_or(&session.cgame.state.vehicle_defs, |d| &d.registry);
+    let quality = vfx_quality
+        .as_deref()
+        .copied()
+        .unwrap_or(crate::vfx::VfxQuality::Medium);
     let clip = session.link.clipmap.as_deref();
     let seated = session.cgame.prediction.seated_vehicle();
     let allow_vehicle_flash = cvars
@@ -1837,7 +2549,8 @@ pub fn vehicle_weapon_fx_system(
         if !targets_ready {
             impact::collect_frame_shot_targets_into(
                 session.cgame.interpolated_entities(),
-                seated.map(|s| (s.vehicle_entity_num, &s.presentation.to)),
+                registry,
+                seated.map(|s| (s.vehicle_entity_num, s.spec.as_ref(), &s.presentation.to)),
                 Some(session.cgame.prediction.predicted_player_state()),
                 targets,
             );
@@ -1860,11 +2573,22 @@ pub fn vehicle_weapon_fx_system(
         let Some(net) = VehicleNetState::from_entity_state(es) else {
             continue;
         };
-        let Some(state) = etgold_cgame::net_state_to_vehicle_move(&net, snap.server_time) else {
+        let Some(def_id) = decode_vehicle_def_id(&net) else {
             continue;
         };
+        let Some(def) = registry.get(def_id) else {
+            continue;
+        };
+        let Some(spec) = registry.get_spec(def_id) else {
+            continue;
+        };
+        let state = net_state_to_vehicle_move_with_spec(&net, spec, snap.server_time);
         scratch.alive.insert(net.entity_num);
 
+        let prev_next_ambient = scratch
+            .seen
+            .get(&net.entity_num)
+            .map_or(snap.server_time, |s| s.next_ambient_fx_ms);
         let prev = scratch.seen.insert(
             net.entity_num,
             VehicleFxState {
@@ -1872,6 +2596,7 @@ pub fn vehicle_weapon_fx_system(
                 destroyed: net.destroyed,
                 mg_overheated: net.mg_overheated,
                 snapshot_time: snap.server_time,
+                next_ambient_fx_ms: prev_next_ambient,
             },
         );
         let Some(prev) = prev else {
@@ -1882,14 +2607,29 @@ pub fn vehicle_weapon_fx_system(
         }
         if net.destroyed && !prev.destroyed {
             let boom_pos = et_to_bevy_pos(net.origin + glam::Vec3::new(0.0, 0.0, 48.0));
+            let _ = spawn_vehicle_etgfx_hook(
+                &mut commands,
+                mod_fx.as_deref(),
+                def.effects.destruction.as_deref(),
+                boom_pos,
+                Vec3::Y,
+                1.0,
+                quality,
+                &mut scratch.etgfx_seed,
+            );
             vfx.write(SpawnVfxEvent::Explosion {
                 pos: boom_pos,
                 radius: 420.0,
                 kind: crate::vfx::particles::ExplosionKind::Artillery,
             });
             if let Some(sounds) = sound_writer.as_deref_mut() {
+                let explode_path = def
+                    .audio
+                    .destruction
+                    .as_deref()
+                    .unwrap_or(SOUND_VEHICLE_EXPLODE);
                 sounds.write(PlaySoundEvent::Spatial {
-                    path: SOUND_VEHICLE_EXPLODE.to_owned(),
+                    path: explode_path.to_owned(),
                     pos: boom_pos,
                     volume: 1.0,
                     max_distance: 3200.0,
@@ -1897,16 +2637,92 @@ pub fn vehicle_weapon_fx_system(
                 });
             }
         }
+        // Periodic `.etgfx` exhaust, damaged smoke, and critical fire hooks.
+        if !net.destroyed
+            && (def.effects.exhaust.is_some()
+                || def.effects.damaged_smoke.is_some()
+                || def.effects.critical_fire.is_some())
+            && snap.server_time >= prev_next_ambient
+        {
+            if let Some(fx_state) = scratch.seen.get_mut(&net.entity_num) {
+                fx_state.next_ambient_fx_ms = snap
+                    .server_time
+                    .saturating_add(VEHICLE_AMBIENT_ETGFX_INTERVAL_MS);
+            }
+            if def.effects.exhaust.is_some()
+                && (net.occupied_count() > 0 || net.forward_speed.abs() > 8.0)
+            {
+                let exhaust_local =
+                    glam::Vec3::new(spec.hull_mins.x, 0.0, spec.ground_clearance + 16.0);
+                let exhaust_pos = et_to_bevy_pos(vehicle_local_to_world(
+                    net.origin,
+                    net.hull_angles,
+                    exhaust_local,
+                ));
+                let (fwd, _, _) = angle_vectors(net.hull_angles);
+                let exhaust_dir = et_to_bevy_pos(-fwd).normalize_or(Vec3::Y);
+                let _ = spawn_vehicle_etgfx_hook(
+                    &mut commands,
+                    mod_fx.as_deref(),
+                    def.effects.exhaust.as_deref(),
+                    exhaust_pos,
+                    exhaust_dir,
+                    1.0,
+                    quality,
+                    &mut scratch.etgfx_seed,
+                );
+            }
+            let max_hp = net.max_health.max(spec.max_health).max(1) as f32;
+            let hp_frac = (net.health.max(0) as f32 / max_hp).clamp(0.0, 1.0);
+            let dmg_hook = if hp_frac <= 0.25 {
+                def.effects
+                    .critical_fire
+                    .as_deref()
+                    .or(def.effects.damaged_smoke.as_deref())
+            } else if hp_frac <= 0.50 {
+                def.effects.damaged_smoke.as_deref()
+            } else {
+                None
+            };
+            if dmg_hook.is_some() {
+                let deck_local = glam::Vec3::new(spec.hull_mins.x * 0.4, 0.0, spec.deck_height);
+                let deck_pos = et_to_bevy_pos(vehicle_local_to_world(
+                    net.origin,
+                    net.hull_angles,
+                    deck_local,
+                ));
+                let _ = spawn_vehicle_etgfx_hook(
+                    &mut commands,
+                    mod_fx.as_deref(),
+                    dmg_hook,
+                    deck_pos,
+                    Vec3::Y,
+                    1.0,
+                    quality,
+                    &mut scratch.etgfx_seed,
+                );
+            }
+        }
         // The local crew's own vehicle is drawn at its presentation pose: fire from there.
         let muzzle_state = seated
             .filter(|s| s.vehicle_entity_num == net.entity_num)
             .map_or(&state, |s| &s.presentation.to);
         if net.cannon_ready_time > prev.cannon_ready_time
-            && let Some((muzzle, dir)) = etgold_physics::tank_cannon_muzzle(muzzle_state)
+            && let Some((muzzle, dir)) = vehicle_cannon_muzzle_with_spec(muzzle_state, spec)
         {
             tracing::debug!(vehicle = net.entity_num, ?muzzle, "vehicle cannon fired");
             let muzzle_bevy = et_to_bevy_pos(muzzle);
             let dir_bevy = et_to_bevy_pos(dir);
+            let _ = spawn_vehicle_etgfx_hook(
+                &mut commands,
+                mod_fx.as_deref(),
+                def.effects.main_muzzle.as_deref(),
+                muzzle_bevy,
+                dir_bevy,
+                1.0,
+                quality,
+                &mut scratch.etgfx_seed,
+            );
             if allow_vehicle_flash
                 && let (Some(weapons), Some(ctx)) = (weapons.as_deref_mut(), flash_ctx.as_mut())
             {
@@ -1930,8 +2746,13 @@ pub fn vehicle_weapon_fx_system(
                 follow_local_muzzle: false,
             });
             if let Some(sounds) = sound_writer.as_deref_mut() {
+                let fire_path = def
+                    .audio
+                    .main_weapon_fire
+                    .as_deref()
+                    .unwrap_or(SOUND_TANK_FIRE);
                 sounds.write(PlaySoundEvent::Spatial {
-                    path: SOUND_TANK_FIRE.to_owned(),
+                    path: fire_path.to_owned(),
                     pos: muzzle_bevy,
                     volume: 1.0,
                     max_distance: 3200.0,
@@ -1940,11 +2761,21 @@ pub fn vehicle_weapon_fx_system(
             }
         }
         if net.mg_firing
-            && let Some((muzzle, dir)) = etgold_physics::tank_top_mg_muzzle(muzzle_state)
+            && let Some((muzzle, dir)) = vehicle_top_mg_muzzle_with_spec(muzzle_state, spec)
         {
             let (impact, hit) = shot_impact(net.entity_num, muzzle, dir, &mut scratch.shot_targets);
             let muzzle_bevy = et_to_bevy_pos(muzzle);
             let dir_bevy = et_to_bevy_pos(dir);
+            let _ = spawn_vehicle_etgfx_hook(
+                &mut commands,
+                mod_fx.as_deref(),
+                def.effects.mg_muzzle.as_deref(),
+                muzzle_bevy,
+                dir_bevy,
+                1.0,
+                quality,
+                &mut scratch.etgfx_seed,
+            );
             if allow_vehicle_flash
                 && let (Some(weapons), Some(ctx)) = (weapons.as_deref_mut(), flash_ctx.as_mut())
             {
@@ -1984,10 +2815,21 @@ pub fn vehicle_weapon_fx_system(
                 },
             });
             if let Some(sounds) = sound_writer.as_deref_mut() {
-                let fire_path = if net.team_num == 1 {
-                    SOUND_MG42_FIRE
+                let fire_path = if def.name == "tank" {
+                    if net.team_num == 1 {
+                        SOUND_MG42_FIRE
+                    } else {
+                        SOUND_BROWNING_FIRE
+                    }
                 } else {
-                    SOUND_BROWNING_FIRE
+                    def.audio
+                        .mg_fire
+                        .as_deref()
+                        .unwrap_or(if net.team_num == 1 {
+                            SOUND_MG42_FIRE
+                        } else {
+                            SOUND_BROWNING_FIRE
+                        })
                 };
                 sounds.write(PlaySoundEvent::Spatial {
                     path: fire_path.to_owned(),
@@ -2002,10 +2844,21 @@ pub fn vehicle_weapon_fx_system(
             && !prev.mg_overheated
             && let Some(sounds) = sound_writer.as_deref_mut()
         {
-            let heat_path = if net.team_num == 1 {
-                SOUND_MG42_HEAT
+            let heat_path = if def.name == "tank" {
+                if net.team_num == 1 {
+                    SOUND_MG42_HEAT
+                } else {
+                    SOUND_BROWNING_HEAT
+                }
             } else {
-                SOUND_BROWNING_HEAT
+                def.audio
+                    .mg_overheat
+                    .as_deref()
+                    .unwrap_or(if net.team_num == 1 {
+                        SOUND_MG42_HEAT
+                    } else {
+                        SOUND_BROWNING_HEAT
+                    })
             };
             sounds.write(PlaySoundEvent::Spatial {
                 path: heat_path.to_owned(),
@@ -2019,13 +2872,17 @@ pub fn vehicle_weapon_fx_system(
     scratch.seen.retain(|num, _| scratch.alive.contains(num));
 }
 
-/// Spawn an articulated rig from the original W:ET `.md3` vehicle models (`pak0.pk3`).
+/// Spawn an articulated rig from `.md3` vehicle models (stock Churchill/Blitz or custom `.md3`).
+#[allow(clippy::too_many_arguments)]
 fn spawn_stock_md3_vehicle_rig(
     commands: &mut Commands,
     model: &StockMd3VehicleModel,
     net: &VehicleNetState,
+    def_id: VehicleDefId,
     vtype: VehicleType,
     xforms: &VehicleArticulationTransforms,
+    respawn_on_damage: bool,
+    respawn_on_team: bool,
 ) -> SpawnedVehicleRig {
     let root = commands
         .spawn((
@@ -2033,6 +2890,7 @@ fn spawn_stock_md3_vehicle_rig(
             Visibility::default(),
             VehicleVisualRoot {
                 entity_num: net.entity_num,
+                def_id,
                 vehicle_type: vtype,
                 destroyed: net.destroyed,
                 team_num: net.team_num,
@@ -2149,18 +3007,21 @@ fn spawn_stock_md3_vehicle_rig(
         top_mg = Some(nest_ent);
     }
 
-    let mut wheels = [None; 4];
-    let mut wheel_pivots = [Vec3::ZERO; 4];
+    let mut wheels = Vec::new();
     for (i, wheel_def) in model.wheels.iter().enumerate() {
         let Some(wheel) = wheel_def else {
             continue;
         };
-        wheel_pivots[i] = wheel.pivot_bevy;
+        let steerable = i < 2;
         let wheel_ent = commands
             .spawn((
                 Transform {
                     translation: wheel.pivot_bevy,
-                    rotation: xforms.wheel_rotations[i],
+                    rotation: if steerable {
+                        xforms.wheel_steer_spin
+                    } else {
+                        xforms.wheel_spin
+                    },
                     scale: Vec3::ONE,
                 },
                 Visibility::default(),
@@ -2177,13 +3038,20 @@ fn spawn_stock_md3_vehicle_rig(
                 None,
             );
         }
-        wheels[i] = Some(wheel_ent);
+        wheels.push(SpawnedWheelNode {
+            entity: wheel_ent,
+            pivot_bevy: wheel.pivot_bevy,
+            steerable,
+        });
     }
 
     SpawnedVehicleRig {
         root,
+        def_id,
         vehicle_type: vtype,
         is_stock_md3: true,
+        respawn_on_damage,
+        respawn_on_team,
         glb_lods: None,
         turret,
         turret_pivot_bevy: model.turret_pivot_bevy,
@@ -2191,7 +3059,6 @@ fn spawn_stock_md3_vehicle_rig(
         top_mg,
         top_mg_gun,
         wheels,
-        wheel_pivots,
         hull_mesh_entities: Vec::new(),
         track_surfaces,
         last_hull_yaw: net.hull_angles.y,
@@ -2200,8 +3067,8 @@ fn spawn_stock_md3_vehicle_rig(
     }
 }
 
-/// Spawn one articulated LOD branch (`LOD0` or `LOD1`) of a fallback glTF vehicle model under
-/// `root`, so crossing `lod1_switch_dist` toggles `Visibility` instead of respawning (#123).
+/// Spawn one articulated LOD branch (`LOD0` or `LOD1`) of a glTF vehicle model under `root`, so
+/// crossing `lod1_switch_dist` toggles `Visibility` instead of respawning (#123).
 fn spawn_glb_lod_branch(
     commands: &mut Commands,
     body_mat: &Handle<StandardMaterial>,
@@ -2222,48 +3089,57 @@ fn spawn_glb_lod_branch(
         ))
         .id();
     let has = |g: RigGroup| model.parts.iter().any(|p| p.group == g);
-    let turret =
-        (has(RigGroup::Turret) || has(RigGroup::Barrel) || has(RigGroup::TopMg)).then(|| {
-            commands
-                .spawn((xforms.turret_local, Visibility::default()))
-                .id()
-        });
+    let turret = (has(RigGroup::Turret) || has(RigGroup::Barrel)).then(|| {
+        commands
+            .spawn((xforms.turret_local, Visibility::default()))
+            .id()
+    });
     let barrel = turret.filter(|_| has(RigGroup::Barrel)).map(|_| {
         commands
             .spawn((xforms.barrel_local, Visibility::default()))
             .id()
     });
-    let top_mg = turret.filter(|_| has(RigGroup::TopMg)).map(|_| {
+    let top_mg = has(RigGroup::TopMg).then(|| {
         commands
             .spawn((xforms.top_mg_local, Visibility::default()))
             .id()
     });
-    let mut wheels = [None; 4];
-    let wheel_pivots = model.wheel_pivots.map(Option::unwrap_or_default);
-    for (i, slot) in wheels.iter_mut().enumerate() {
-        if let Some(pivot) = model.wheel_pivots[i] {
-            *slot = Some(
-                commands
-                    .spawn((
-                        Transform {
-                            translation: pivot,
-                            rotation: xforms.wheel_rotations[i],
-                            scale: Vec3::ONE,
-                        },
-                        Visibility::default(),
-                    ))
-                    .id(),
-            );
-        }
+    let mut wheel_slots: Vec<Option<Entity>> = vec![None; model.wheel_pivots.len()];
+    let mut wheels = Vec::new();
+    for (i, wdef) in model.wheel_pivots.iter().enumerate() {
+        let Some(pivot) = wdef.pivot_bevy else {
+            continue;
+        };
+        let rot = if wdef.steerable {
+            xforms.wheel_steer_spin
+        } else {
+            xforms.wheel_spin
+        };
+        let ent = commands
+            .spawn((
+                Transform {
+                    translation: pivot,
+                    rotation: rot,
+                    scale: Vec3::ONE,
+                },
+                Visibility::default(),
+            ))
+            .id();
+        wheel_slots[i] = Some(ent);
+        wheels.push(SpawnedWheelNode {
+            entity: ent,
+            pivot_bevy: pivot,
+            steerable: wdef.steerable,
+        });
     }
     let mut hull_mesh_entities = Vec::new();
     for part in &model.parts {
         let parent = match part.group {
-            RigGroup::Hull => Some(container),
+            RigGroup::Hull | RigGroup::TrackLeft | RigGroup::TrackRight => Some(container),
             RigGroup::Turret => turret,
             RigGroup::Barrel => barrel,
             RigGroup::TopMg => top_mg,
-            RigGroup::Wheel(i) => wheels[i],
+            RigGroup::Wheel { index, .. } => wheel_slots.get(index).copied().flatten(),
         };
         let Some(parent) = parent else {
             continue;
@@ -2285,13 +3161,19 @@ fn spawn_glb_lod_branch(
         commands.entity(parent).add_child(child);
     }
     if let Some(turret) = turret {
-        for child in [barrel, top_mg].into_iter().flatten() {
-            commands.entity(turret).add_child(child);
+        if let Some(barrel) = barrel {
+            commands.entity(turret).add_child(barrel);
+        }
+        if let Some(top_mg) = top_mg {
+            commands.entity(turret).add_child(top_mg);
         }
         commands.entity(container).add_child(turret);
+    } else if let Some(top_mg) = top_mg {
+        // Turretless vehicle with pedestal MG (e.g. armed scout jeep): attach directly to hull.
+        commands.entity(container).add_child(top_mg);
     }
-    for wheel in wheels.iter().flatten() {
-        commands.entity(container).add_child(*wheel);
+    for wheel in &wheels {
+        commands.entity(container).add_child(wheel.entity);
     }
     GlbLodBranch {
         container,
@@ -2299,21 +3181,25 @@ fn spawn_glb_lod_branch(
         barrel,
         top_mg,
         wheels,
-        wheel_pivots,
         hull_mesh_entities,
     }
 }
 
-/// Spawn an articulated rig from the fallback glTF vehicle model.
+/// Spawn an articulated rig from a glTF vehicle model.
+#[allow(clippy::too_many_arguments)]
 fn spawn_glb_vehicle_rig(
     commands: &mut Commands,
     assets: &VehicleVisualAssets,
     model: &VehicleGlbModel,
     net: &VehicleNetState,
+    def_id: VehicleDefId,
     vtype: VehicleType,
+    spec: &DynamicVehicleSpec,
     lod: VehicleGlbLod,
+    respawn_on_damage: bool,
+    respawn_on_team: bool,
 ) -> SpawnedVehicleRig {
-    let xforms = vehicle_part_transforms(net);
+    let xforms = vehicle_part_transforms_for_spec(net, spec);
     let body_mat = assets.body_material(net.team_num, net.destroyed);
     let root = commands
         .spawn((
@@ -2321,6 +3207,7 @@ fn spawn_glb_vehicle_rig(
             Visibility::default(),
             VehicleVisualRoot {
                 entity_num: net.entity_num,
+                def_id,
                 vehicle_type: vtype,
                 destroyed: net.destroyed,
                 team_num: net.team_num,
@@ -2332,8 +3219,11 @@ fn spawn_glb_vehicle_rig(
     branches[GlbRigLods::slot(lod)] = Some(branch);
     SpawnedVehicleRig {
         root,
+        def_id,
         vehicle_type: vtype,
         is_stock_md3: false,
+        respawn_on_damage,
+        respawn_on_team,
         glb_lods: Some(GlbRigLods {
             active: lod,
             branches,
@@ -2343,8 +3233,7 @@ fn spawn_glb_vehicle_rig(
         barrel: None,
         top_mg: None,
         top_mg_gun: None,
-        wheels: [None; 4],
-        wheel_pivots: [Vec3::ZERO; 4],
+        wheels: Vec::new(),
         hull_mesh_entities: Vec::new(),
         track_surfaces: Vec::new(),
         last_hull_yaw: net.hull_angles.y,
@@ -2360,6 +3249,7 @@ fn spawn_vehicle_rig(
     vtype: VehicleType,
     xforms: &VehicleArticulationTransforms,
 ) -> SpawnedVehicleRig {
+    let def_id = VehicleDefId::from_vehicle_type(vtype);
     let body_mat = assets.body_material(net.team_num, net.destroyed);
     let root = commands
         .spawn((
@@ -2367,6 +3257,7 @@ fn spawn_vehicle_rig(
             Visibility::default(),
             VehicleVisualRoot {
                 entity_num: net.entity_num,
+                def_id,
                 vehicle_type: vtype,
                 destroyed: net.destroyed,
                 team_num: net.team_num,
@@ -2442,16 +3333,18 @@ fn spawn_vehicle_rig(
 
             SpawnedVehicleRig {
                 root,
+                def_id,
                 vehicle_type: vtype,
                 is_stock_md3: false,
+                respawn_on_damage: false,
+                respawn_on_team: false,
                 glb_lods: None,
                 turret: Some(turret),
                 turret_pivot_bevy: xforms.turret_local.translation,
                 barrel: Some(barrel),
                 top_mg: Some(top_mg),
                 top_mg_gun: None,
-                wheels: [None; 4],
-                wheel_pivots: [Vec3::ZERO; 4],
+                wheels: Vec::new(),
                 hull_mesh_entities,
                 track_surfaces: Vec::new(),
                 last_hull_yaw: net.hull_angles.y,
@@ -2479,26 +3372,34 @@ fn spawn_vehicle_rig(
 
             let r = TRANSPORT_TRUCK_SPEC.wheel_radius;
             let wheel_offsets = [
-                et_to_bevy_pos(glam::Vec3::new(72.0, 38.0, r)),
-                et_to_bevy_pos(glam::Vec3::new(72.0, -38.0, r)),
-                et_to_bevy_pos(glam::Vec3::new(-64.0, 38.0, r)),
-                et_to_bevy_pos(glam::Vec3::new(-64.0, -38.0, r)),
+                (et_to_bevy_pos(glam::Vec3::new(72.0, 38.0, r)), true),
+                (et_to_bevy_pos(glam::Vec3::new(72.0, -38.0, r)), true),
+                (et_to_bevy_pos(glam::Vec3::new(-64.0, 38.0, r)), false),
+                (et_to_bevy_pos(glam::Vec3::new(-64.0, -38.0, r)), false),
             ];
-            let mut wheels = [None; 4];
+            let mut wheels = Vec::with_capacity(4);
             let mut children = vec![cab, bed];
-            for (i, pos) in wheel_offsets.into_iter().enumerate() {
+            for (pos, steerable) in wheel_offsets {
                 let w = commands
                     .spawn((
                         Mesh3d(assets.truck_wheel_mesh.clone()),
                         MeshMaterial3d(assets.mat_dark.clone()),
                         Transform {
                             translation: pos,
-                            rotation: xforms.wheel_rotations[i],
+                            rotation: if steerable {
+                                xforms.wheel_steer_spin
+                            } else {
+                                xforms.wheel_spin
+                            },
                             scale: Vec3::ONE,
                         },
                     ))
                     .id();
-                wheels[i] = Some(w);
+                wheels.push(SpawnedWheelNode {
+                    entity: w,
+                    pivot_bevy: pos,
+                    steerable,
+                });
                 children.push(w);
             }
             for child in children {
@@ -2507,8 +3408,11 @@ fn spawn_vehicle_rig(
 
             SpawnedVehicleRig {
                 root,
+                def_id,
                 vehicle_type: vtype,
                 is_stock_md3: false,
+                respawn_on_damage: false,
+                respawn_on_team: false,
                 glb_lods: None,
                 turret: None,
                 turret_pivot_bevy: Vec3::ZERO,
@@ -2516,7 +3420,6 @@ fn spawn_vehicle_rig(
                 top_mg: None,
                 top_mg_gun: None,
                 wheels,
-                wheel_pivots: wheel_offsets,
                 hull_mesh_entities,
                 track_surfaces: Vec::new(),
                 last_hull_yaw: net.hull_angles.y,
@@ -2527,13 +3430,153 @@ fn spawn_vehicle_rig(
     }
 }
 
+/// Spawn a proportional primitive cuboid fallback rig for any custom [`DynamicVehicleSpec`] whose
+/// `.glb` / `.md3` assets are missing from the VFS (graceful degradation without panicking).
+#[allow(clippy::too_many_arguments)]
+fn spawn_custom_vehicle_rig(
+    commands: &mut Commands,
+    assets: &VehicleVisualAssets,
+    cuboid: &CustomCuboidMeshes,
+    net: &VehicleNetState,
+    def_id: VehicleDefId,
+    vtype: VehicleType,
+    spec: &DynamicVehicleSpec,
+    xforms: &VehicleArticulationTransforms,
+) -> SpawnedVehicleRig {
+    let body_mat = assets.body_material(net.team_num, net.destroyed);
+    let root = commands
+        .spawn((
+            xforms.hull,
+            Visibility::default(),
+            VehicleVisualRoot {
+                entity_num: net.entity_num,
+                def_id,
+                vehicle_type: vtype,
+                destroyed: net.destroyed,
+                team_num: net.team_num,
+            },
+        ))
+        .id();
+
+    let mut hull_mesh_entities = Vec::new();
+    let hull_body = commands
+        .spawn((
+            Mesh3d(cuboid.hull.clone()),
+            MeshMaterial3d(body_mat.clone()),
+            Transform::from_translation(cuboid.hull_center_bevy),
+        ))
+        .id();
+    hull_mesh_entities.push(hull_body);
+    commands.entity(root).add_child(hull_body);
+
+    let turret = cuboid.turret.as_ref().map(|t_mesh| {
+        let ent = commands
+            .spawn((
+                Mesh3d(t_mesh.clone()),
+                MeshMaterial3d(body_mat.clone()),
+                xforms.turret_local,
+            ))
+            .id();
+        hull_mesh_entities.push(ent);
+        commands.entity(root).add_child(ent);
+        ent
+    });
+    let barrel = turret.zip(cuboid.barrel.as_ref()).map(|(t_ent, b_mesh)| {
+        let half_len = (spec.cannon_muzzle_offset.x.abs() * 0.5).clamp(18.0, 70.0);
+        let ent = commands
+            .spawn((xforms.barrel_local, Visibility::default()))
+            .with_children(|parent| {
+                parent.spawn((
+                    Mesh3d(b_mesh.clone()),
+                    MeshMaterial3d(assets.mat_dark.clone()),
+                    Transform::from_translation(Vec3::new(half_len, 4.0, 0.0)),
+                    NotShadowCaster,
+                ));
+            })
+            .id();
+        commands.entity(t_ent).add_child(ent);
+        ent
+    });
+    let top_mg = (spec.top_mg_damage > 0).then(|| {
+        let ent = commands
+            .spawn((xforms.top_mg_local, Visibility::default()))
+            .with_children(|parent| {
+                parent.spawn((
+                    Mesh3d(assets.tank_mg_mesh.clone()),
+                    MeshMaterial3d(assets.mat_dark.clone()),
+                    Transform::from_translation(Vec3::new(12.0, 2.0, 0.0)),
+                    NotShadowCaster,
+                ));
+            })
+            .id();
+        if let Some(t_ent) = turret {
+            commands.entity(t_ent).add_child(ent);
+        } else {
+            commands.entity(root).add_child(ent);
+        }
+        ent
+    });
+
+    let mut wheels = Vec::new();
+    if !spec.tracked {
+        let r = spec.wheel_radius.clamp(6.0, 48.0);
+        for probe in &spec.suspension_probes {
+            let steerable = probe.x > 0.0 && spec.max_steer_angle_deg > 0.0;
+            let pos = et_to_bevy_pos(glam::Vec3::new(probe.x, probe.y, r));
+            let w = commands
+                .spawn((
+                    Mesh3d(cuboid.wheel.clone()),
+                    MeshMaterial3d(assets.mat_dark.clone()),
+                    Transform {
+                        translation: pos,
+                        rotation: if steerable {
+                            xforms.wheel_steer_spin
+                        } else {
+                            xforms.wheel_spin
+                        },
+                        scale: Vec3::ONE,
+                    },
+                ))
+                .id();
+            commands.entity(root).add_child(w);
+            wheels.push(SpawnedWheelNode {
+                entity: w,
+                pivot_bevy: pos,
+                steerable,
+            });
+        }
+    }
+
+    SpawnedVehicleRig {
+        root,
+        def_id,
+        vehicle_type: vtype,
+        is_stock_md3: false,
+        respawn_on_damage: false,
+        respawn_on_team: false,
+        glb_lods: None,
+        turret,
+        turret_pivot_bevy: xforms.turret_local.translation,
+        barrel,
+        top_mg,
+        top_mg_gun: None,
+        wheels,
+        hull_mesh_entities,
+        track_surfaces: Vec::new(),
+        last_hull_yaw: net.hull_angles.y,
+        destroyed: net.destroyed,
+        team_num: net.team_num,
+    }
+}
+
 /// Bevy plugin wiring Native drivable vehicle rendering into `EtRenderPlugin`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct VehicleRenderPlugin;
 
 impl Plugin for VehicleRenderPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<VehicleVisualAssets>()
+        app.init_resource::<ClientVehicleDefs>()
+            .init_resource::<VehicleVisualAssets>()
             .add_systems(Update, vehicle_weapon_fx_system)
             // #86: pose hulls from this frame's prediction (the cgame frame and the camera run
             // in `PostUpdate`), after live entities so seated crew can be re-anchored, and
@@ -2830,16 +3873,18 @@ mod tests {
 
         let make_rig = |root: Entity| SpawnedVehicleRig {
             root,
+            def_id: VehicleDefId::TANK,
             vehicle_type: VehicleType::Tank,
             is_stock_md3: false,
+            respawn_on_damage: false,
+            respawn_on_team: false,
             glb_lods: None,
             turret: None,
             turret_pivot_bevy: Vec3::ZERO,
             barrel: None,
             top_mg: None,
             top_mg_gun: None,
-            wheels: [None; 4],
-            wheel_pivots: [Vec3::ZERO; 4],
+            wheels: Vec::new(),
             hull_mesh_entities: Vec::new(),
             track_surfaces: Vec::new(),
             last_hull_yaw: 0.0,
@@ -2854,11 +3899,15 @@ mod tests {
                 .is_empty()
         );
         let stock_key = StockModelKey {
-            vehicle_type: VehicleType::Tank,
+            def_id: VehicleDefId::TANK,
             is_axis: true,
             destroyed: false,
         };
-        let glb_key = (VehicleType::Tank, VehicleGlbLod::Lod0);
+        let glb_key = GlbModelKey {
+            def_id: VehicleDefId::TANK,
+            lod: VehicleGlbLod::Lod0,
+            destroyed: false,
+        };
         assets.stock_md3.insert(stock_key, None);
         assets.glb.insert(glb_key, None);
         assets.spawned.insert(10, make_rig(r1));
@@ -2980,8 +4029,16 @@ mod tests {
         };
         let mut queue = CommandQueue::default();
         let mut commands = Commands::new(&mut queue, &world);
-        let md3_rig =
-            spawn_stock_md3_vehicle_rig(&mut commands, &stock, &net, VehicleType::Tank, &xforms);
+        let md3_rig = spawn_stock_md3_vehicle_rig(
+            &mut commands,
+            &stock,
+            &net,
+            VehicleDefId::TANK,
+            VehicleType::Tank,
+            &xforms,
+            true,
+            true,
+        );
         queue.apply(&mut world);
         let mg_nest = md3_rig.top_mg.expect("mg nest");
         let mg_gun = md3_rig.top_mg_gun.expect("mg gun");
@@ -3011,5 +4068,181 @@ mod tests {
             .filter(|&&e| world.get::<NotShadowCaster>(e).is_some())
             .count();
         assert_eq!(non_casters, 1);
+    }
+
+    #[test]
+    fn custom_vehicle_render_paths_nodes_and_etgfx_hooks_resolve_data_driven() {
+        const CUSTOM_ARMORED_CAR_TOML: &str = r#"
+schema_version = 1
+name = "sdkfz_222"
+display_name = "Sd.Kfz. 222"
+class = "wheeled"
+
+[hull]
+mins = [-84.0, -38.0, 0.0]
+maxs = [84.0, 38.0, 74.0]
+ground_clearance = 16.0
+
+[handling]
+max_forward_speed = 460.0
+max_reverse_speed = 140.0
+acceleration = 300.0
+brake_decel = 420.0
+rolling_drag = 1.25
+lateral_grip = 8.5
+turn_rate_deg_per_sec = 76.0
+max_steer_angle_deg = 32.0
+wheel_radius = 18.0
+step_height = 22.0
+max_climb_deg = 30.0
+
+[suspension]
+probes = [[60.0, 30.0], [60.0, -30.0], [-60.0, 30.0], [-60.0, -30.0]]
+sag = 7.0
+travel = 11.0
+droop = 10.0
+damping = 0.42
+tilt_rate = 10.0
+
+[health]
+max_health = 240
+
+[[seats]]
+label = "Driver"
+role = "driver"
+attach_tag = "tag_seat_driver"
+local_offset = [18.0, 0.0, 34.0]
+eye_offset = [0.0, 0.0, 22.0]
+exposed = false
+pitch_min_deg = -25.0
+pitch_max_deg = 25.0
+exit_local_offset = [18.0, 68.0, 0.0]
+
+[[seats]]
+label = "Pedestal MG"
+role = "gunner"
+attach_tag = "tag_seat_top_mg"
+local_offset = [-12.0, 0.0, 56.0]
+eye_offset = [0.0, 0.0, 20.0]
+exposed = true
+weapon_slot = "top_mg"
+pitch_min_deg = -55.0
+pitch_max_deg = 15.0
+exit_local_offset = [-12.0, -68.0, 0.0]
+
+[weapons.top_mg]
+pivot_offset = [-8.0, 0.0, 66.0]
+fire_interval_ms = 85
+damage = 22
+heat_per_shot = 10
+cool_per_sec = 65.0
+
+[render]
+model_lod0 = "models/vehicles/sdkfz_222_lod0.glb"
+model_lod1 = "models/vehicles/sdkfz_222_lod1.glb"
+damaged_model = "models/vehicles/sdkfz_222_wreck.glb"
+hull_node = "car_hull"
+turret_node = "car_turret"
+barrel_node = "car_20mm"
+top_mg_node = "car_mg_mount"
+track_nodes = ["side_track_left", "side_track_right"]
+wheel_nodes = ["hub_fl", "hub_fr", "hub_ml", "hub_mr", "hub_rl", "hub_rr"]
+steerable_wheel_nodes = ["hub_fl", "hub_fr"]
+
+[effects]
+exhaust = "effects/sdkfz_exhaust.etgfx"
+damaged_smoke = "effects/sdkfz_smoke.etgfx"
+destruction = "effects/sdkfz_boom.etgfx"
+"#;
+
+        let def = VehicleDefinition::parse_toml(CUSTOM_ARMORED_CAR_TOML).expect("valid custom def");
+        let spec = def.to_vehicle_spec();
+
+        let intact = resolve_vehicle_render_paths(&def, 1, false);
+        assert_eq!(intact.legacy_stock_type, None);
+        assert_eq!(intact.custom_md3_hull, None);
+        assert_eq!(
+            intact.glb_lod0.as_deref(),
+            Some("models/vehicles/sdkfz_222_lod0.glb")
+        );
+        assert_eq!(
+            intact.glb_lod1.as_deref(),
+            Some("models/vehicles/sdkfz_222_lod1.glb")
+        );
+        assert!(intact.distinct_damaged_model);
+
+        let wreck = resolve_vehicle_render_paths(&def, 1, true);
+        assert_eq!(
+            wreck.glb_lod0.as_deref(),
+            Some("models/vehicles/sdkfz_222_wreck.glb")
+        );
+        assert_eq!(wreck.glb_lod1, None);
+        assert_eq!(
+            vehicle_glb_path_for_def(&def, VehicleGlbLod::Lod1, false),
+            Some("models/vehicles/sdkfz_222_lod1.glb")
+        );
+        assert_eq!(
+            vehicle_glb_path_for_def(&def, VehicleGlbLod::Lod0, true),
+            Some("models/vehicles/sdkfz_222_wreck.glb")
+        );
+
+        // Custom glTF node classification supports custom turret/barrel/MG, 6 wheels, and tracks.
+        assert_eq!(
+            classify_glb_node("car_turret", &def.render),
+            RigGroup::Turret
+        );
+        assert_eq!(classify_glb_node("car_20mm", &def.render), RigGroup::Barrel);
+        assert_eq!(
+            classify_glb_node("car_mg_mount", &def.render),
+            RigGroup::TopMg
+        );
+        assert_eq!(
+            classify_glb_node("hub_fl", &def.render),
+            RigGroup::Wheel {
+                index: 0,
+                steerable: true
+            }
+        );
+        assert_eq!(
+            classify_glb_node("hub_rr", &def.render),
+            RigGroup::Wheel {
+                index: 5,
+                steerable: false
+            }
+        );
+        assert_eq!(
+            classify_glb_node("side_track_left", &def.render),
+            RigGroup::TrackLeft
+        );
+        assert_eq!(
+            classify_glb_node("side_track_right", &def.render),
+            RigGroup::TrackRight
+        );
+
+        // Turretless pedestal MG uses hull yaw as base and the spec's `top_mg_pivot_offset`.
+        let net = VehicleNetState {
+            entity_num: 900,
+            vehicle_type_id: 3,
+            hull_angles: glam::Vec3::new(0.0, 90.0, 0.0),
+            top_mg_yaw: 180.0,
+            top_mg_pitch: -10.0,
+            ..Default::default()
+        };
+        let xforms = vehicle_part_transforms_for_spec(&net, &spec);
+        assert_eq!(
+            xforms.top_mg_local.translation,
+            et_to_bevy_pos(spec.top_mg_pivot_offset)
+        );
+        // Built-in Tank keeps legacy Churchill stock MD3 path selection untouched.
+        let reg = VehicleDefRegistry::with_builtins();
+        let tank_def = reg.get(VehicleDefId::TANK).expect("tank def");
+        let tank_paths = resolve_vehicle_render_paths(tank_def, 2, false);
+        assert_eq!(tank_paths.legacy_stock_type, Some(VehicleType::Tank));
+
+        // `.etgfx` effect path stem extraction works cleanly.
+        assert_eq!(
+            etgfx_effect_name_candidates("effects/sdkfz_exhaust.etgfx"),
+            ("sdkfz_exhaust", "effects/sdkfz_exhaust.etgfx")
+        );
     }
 }
