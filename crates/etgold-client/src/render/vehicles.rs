@@ -354,13 +354,18 @@ struct SpawnedVehicleRig {
     team_num: i32,
 }
 
-/// Reusable per-frame scratch maps/sets for [`sync_vehicle_entities_system`] (#123).
+/// Reusable per-frame scratch maps/sets for [`sync_vehicle_entities_system`] (#123, #115).
 #[derive(Default)]
 pub struct VehicleSyncScratch {
     anchors: HashMap<i32, CrewAnchor>,
     seen: HashSet<i32>,
     stale: Vec<i32>,
     riders: HashMap<i32, (i32, bool)>,
+    /// Cached `entity_num -> Bevy Entity` lookup for seated vehicle riders so steady-state
+    /// re-anchoring visits only seated riders instead of scanning every [`LiveEntity`].
+    rider_entities: HashMap<i32, Option<Entity>>,
+    /// Reusable list of rider entity numbers missing from [`Self::rider_entities`] this frame.
+    unresolved_riders: Vec<i32>,
 }
 
 /// Presentation-only motion of one rendered vehicle (#86): velocity feed-forward smoothing of
@@ -399,6 +404,97 @@ fn chassis_in_body_space(body: &Transform, chassis: &Transform) -> (Quat, Vec3) 
         (body_inv * chassis.rotation).normalize(),
         body_inv * (chassis.translation - body.translation),
     )
+}
+
+/// Squared position / scale tolerance (Quake units²) and quaternion component-delta² tolerance
+/// (~0.001°) for [`set_transform_if_changed`], keeping parked vehicles from triggering Bevy
+/// change detection and subtree transform propagation from sub-ulp smoother/suspension decay or
+/// `±q` sign flips (#115).
+const VEHICLE_TRANSFORM_POS_EPS_SQ: f32 = 1e-8;
+const VEHICLE_TRANSFORM_ROT_EPS_SQ: f32 = 1e-10;
+const VEHICLE_TRANSFORM_SCALE_EPS_SQ: f32 = 1e-8;
+
+/// Epsilon-aware [`Transform`] comparison treating `q` and `-q` as identical rotations.
+#[inline]
+fn transform_approx_eq(a: &Transform, b: &Transform) -> bool {
+    let aq = Vec4::from_array(a.rotation.to_array());
+    let bq = Vec4::from_array(b.rotation.to_array());
+    let q_diff = if a.rotation.dot(b.rotation) >= 0.0 {
+        aq - bq
+    } else {
+        aq + bq
+    };
+    a.translation.distance_squared(b.translation) <= VEHICLE_TRANSFORM_POS_EPS_SQ
+        && q_diff.length_squared() <= VEHICLE_TRANSFORM_ROT_EPS_SQ
+        && a.scale.distance_squared(b.scale) <= VEHICLE_TRANSFORM_SCALE_EPS_SQ
+}
+
+/// Updates `tf` only when `next` differs beyond [`transform_approx_eq`], avoiding redundant Bevy
+/// `Changed<Transform>` marks and hierarchy propagation on parked vehicles (#115).
+#[inline]
+fn set_transform_if_changed(mut tf: Mut<'_, Transform>, next: Transform) -> bool {
+    if transform_approx_eq(&tf, &next) {
+        return false;
+    }
+    tf.set_if_neq(next);
+    true
+}
+
+/// Keeps `scratch.rider_entities` synchronized with currently seated `scratch.riders` in O(riders)
+/// on steady frames via `Added<LiveEntity>` + direct entity validation, falling back to a single
+/// `live_entities` scan only when a rider newly enters a vehicle or its cached `Entity` despawns.
+/// Returns `true` when the fallback scan ran.
+fn resolve_rider_entities(
+    scratch: &mut VehicleSyncScratch,
+    live_entities: &Query<(Entity, &LiveEntity)>,
+    added_live_entities: &Query<(Entity, &LiveEntity), Added<LiveEntity>>,
+) -> bool {
+    scratch
+        .rider_entities
+        .retain(|num, _| scratch.riders.contains_key(num));
+    for (entity, live) in added_live_entities {
+        if scratch.riders.contains_key(&live.entity_num) {
+            scratch.rider_entities.insert(live.entity_num, Some(entity));
+        }
+    }
+
+    scratch.unresolved_riders.clear();
+    for &rider_num in scratch.riders.keys() {
+        match scratch.rider_entities.get(&rider_num) {
+            Some(Some(entity)) => {
+                let valid = live_entities
+                    .get(*entity)
+                    .is_ok_and(|(_, live)| live.entity_num == rider_num);
+                if !valid {
+                    scratch.unresolved_riders.push(rider_num);
+                }
+            }
+            Some(None) => {}
+            None => {
+                scratch.unresolved_riders.push(rider_num);
+            }
+        }
+    }
+    if scratch.unresolved_riders.is_empty() {
+        return false;
+    }
+
+    for &rider_num in &scratch.unresolved_riders {
+        scratch.rider_entities.insert(rider_num, None);
+    }
+    let mut remaining = scratch.unresolved_riders.len();
+    for (entity, live) in live_entities {
+        if let Some(slot) = scratch.rider_entities.get_mut(&live.entity_num)
+            && slot.is_none()
+        {
+            *slot = Some(entity);
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
+        }
+    }
+    true
 }
 
 /// Carry `tf` rigidly from hull pose `from` to hull pose `to` (scale untouched).
@@ -1119,7 +1215,10 @@ pub fn sync_vehicle_entities_system(
             Without<MultiviewCamera>,
         ),
     >,
-    live_entities: Query<(Entity, &LiveEntity)>,
+    (live_entities, added_live_entities): (
+        Query<(Entity, &LiveEntity)>,
+        Query<(Entity, &LiveEntity), Added<LiveEntity>>,
+    ),
     (mut transforms, mut visibilities): (Query<&mut Transform>, Query<&mut Visibility>),
     (mut std_mats, mut q3_mats): (
         Query<&mut MeshMaterial3d<StandardMaterial>>,
@@ -1155,6 +1254,7 @@ pub fn sync_vehicle_entities_system(
         && assets.motion.is_empty()
     {
         assets.last_render_time_ms = now_ms;
+        scratch.rider_entities.clear();
         return;
     }
 
@@ -1362,26 +1462,26 @@ pub fn sync_vehicle_entities_system(
                     )
                 };
 
-            if let Ok(mut tf) = transforms.get_mut(rig.root) {
-                tf.set_if_neq(xforms.hull);
+            if let Ok(tf) = transforms.get_mut(rig.root) {
+                set_transform_if_changed(tf, xforms.hull);
             }
             if let Some(turret) = turret
-                && let Ok(mut tf) = transforms.get_mut(turret)
+                && let Ok(tf) = transforms.get_mut(turret)
             {
                 let next = Transform {
                     translation: rig.turret_pivot_bevy,
                     rotation: xforms.turret_local.rotation,
                     scale: tf.scale,
                 };
-                tf.set_if_neq(next);
+                set_transform_if_changed(tf, next);
             }
             if let Some(barrel) = barrel
-                && let Ok(mut tf) = transforms.get_mut(barrel)
+                && let Ok(tf) = transforms.get_mut(barrel)
             {
-                tf.set_if_neq(xforms.barrel_local);
+                set_transform_if_changed(tf, xforms.barrel_local);
             }
             if let Some(top_mg) = top_mg
-                && let Ok(mut tf) = transforms.get_mut(top_mg)
+                && let Ok(tf) = transforms.get_mut(top_mg)
             {
                 if top_mg_gun.is_some() {
                     // Stock `mg42nest` yaws independently while the gun child pitches.
@@ -1390,23 +1490,23 @@ pub fn sync_vehicle_entities_system(
                         rotation: Quat::from_rotation_y(rel_mg_yaw.to_radians()),
                         ..*tf
                     };
-                    tf.set_if_neq(next);
+                    set_transform_if_changed(tf, next);
                 } else {
-                    tf.set_if_neq(xforms.top_mg_local);
+                    set_transform_if_changed(tf, xforms.top_mg_local);
                 }
             }
             if let Some(top_mg_gun) = top_mg_gun
-                && let Ok(mut tf) = transforms.get_mut(top_mg_gun)
+                && let Ok(tf) = transforms.get_mut(top_mg_gun)
             {
                 let next = Transform {
                     rotation: Quat::from_rotation_z((-net.top_mg_pitch).to_radians()),
                     ..*tf
                 };
-                tf.set_if_neq(next);
+                set_transform_if_changed(tf, next);
             }
             for (i, wheel_opt) in wheels.iter().enumerate() {
                 if let Some(wheel) = wheel_opt
-                    && let Ok(mut tf) = transforms.get_mut(*wheel)
+                    && let Ok(tf) = transforms.get_mut(*wheel)
                 {
                     let translation = wheel_shift + wheel_rot * wheel_pivots[i];
                     let next = if translation.is_finite() {
@@ -1422,7 +1522,7 @@ pub fn sync_vehicle_entities_system(
                             scale: tf.scale,
                         }
                     };
-                    tf.set_if_neq(next);
+                    set_transform_if_changed(tf, next);
                 }
             }
             // Animate Churchill tracks & cogwheels based on speed / neutral steer.
@@ -1503,6 +1603,7 @@ pub fn sync_vehicle_entities_system(
     // player on the predicted one; carry both rigidly onto the hull drawn this frame
     // (smoothed, sub-tick blended, sprung) so nobody floats off a bouncing or predicted hull.
     if scratch.anchors.is_empty() {
+        scratch.rider_entities.clear();
         return;
     }
     scratch.riders.clear();
@@ -1522,10 +1623,12 @@ pub fn sync_vehicle_entities_system(
             .insert(local_client, (local.vehicle_entity_num, true));
     }
     if scratch.riders.is_empty() {
+        scratch.rider_entities.clear();
         return;
     }
-    for (entity, live) in &live_entities {
-        let Some(&(vehicle, is_local)) = scratch.riders.get(&live.entity_num) else {
+    let _ = resolve_rider_entities(scratch, &live_entities, &added_live_entities);
+    for (&rider_num, &(vehicle, is_local)) in &scratch.riders {
+        let Some(Some(entity)) = scratch.rider_entities.get(&rider_num).copied() else {
             continue;
         };
         let Some(anchor) = scratch.anchors.get(&vehicle) else {
@@ -1536,10 +1639,13 @@ pub fn sync_vehicle_entities_system(
         } else {
             anchor.interpolated
         };
-        if let Ok(mut tf) = transforms.get_mut(entity) {
+        if from == anchor.drawn {
+            continue;
+        }
+        if let Ok(tf) = transforms.get_mut(entity) {
             let mut next = *tf;
             reanchor(&mut next, &from, &anchor.drawn);
-            tf.set_if_neq(next);
+            set_transform_if_changed(tf, next);
         }
     }
 }
@@ -2444,5 +2550,135 @@ mod tests {
             select_vehicle_glb_lod(f32::NAN, low, VehicleGlbLod::Lod1, true),
             VehicleGlbLod::Lod0
         );
+    }
+
+    #[test]
+    fn parked_vehicle_transform_guard_suppresses_sub_epsilon_jitter_and_quat_sign_flip() {
+        #[derive(Resource, Default)]
+        struct NextTransform(Option<Transform>);
+
+        #[derive(Resource, Default)]
+        struct ChangedCount(usize);
+
+        fn apply_next(next: Res<NextTransform>, mut q: Query<&mut Transform>) {
+            if let Some(target) = next.0 {
+                for tf in &mut q {
+                    set_transform_if_changed(tf, target);
+                }
+            }
+        }
+
+        fn count_changed(q: Query<(), Changed<Transform>>, mut count: ResMut<ChangedCount>) {
+            count.0 = q.iter().count();
+        }
+
+        let mut app = App::new();
+        app.init_resource::<NextTransform>()
+            .init_resource::<ChangedCount>()
+            .add_systems(Update, (apply_next, count_changed).chain());
+
+        let base = Transform {
+            translation: Vec3::new(128.0, 20.0, -64.0),
+            rotation: Quat::from_rotation_y(0.75_f32).normalize(),
+            scale: Vec3::ONE,
+        };
+        let ent = app.world_mut().spawn(base).id();
+        // Initial spawn counts as changed on the first tick.
+        app.update();
+        assert_eq!(app.world().resource::<ChangedCount>().0, 1);
+
+        // Identical transform, sub-epsilon position jitter, and negated identical quaternion (-q)
+        // must not trigger Bevy change detection.
+        let jittered_flipped = Transform {
+            translation: base.translation + Vec3::new(1e-5, -1e-5, 1e-5),
+            rotation: -base.rotation,
+            scale: Vec3::ONE,
+        };
+        app.world_mut().resource_mut::<NextTransform>().0 = Some(jittered_flipped);
+        app.update();
+        assert_eq!(app.world().resource::<ChangedCount>().0, 0);
+
+        // Real motion updates the transform and triggers change detection.
+        let moved = Transform {
+            translation: base.translation + Vec3::new(2.0, 0.0, 0.0),
+            rotation: Quat::from_rotation_y(0.80_f32).normalize(),
+            scale: Vec3::ONE,
+        };
+        app.world_mut().resource_mut::<NextTransform>().0 = Some(moved);
+        app.update();
+        assert_eq!(app.world().resource::<ChangedCount>().0, 1);
+        assert_eq!(*app.world().get::<Transform>(ent).unwrap(), moved);
+    }
+
+    #[test]
+    fn rider_entity_cache_resolves_seated_riders_without_full_scan_on_steady_frames() {
+        #[derive(Resource, Default)]
+        struct RiderTestState {
+            scratch: VehicleSyncScratch,
+            scanned: bool,
+        }
+
+        fn resolve_system(
+            mut state: ResMut<RiderTestState>,
+            live: Query<(Entity, &LiveEntity)>,
+            added: Query<(Entity, &LiveEntity), Added<LiveEntity>>,
+        ) {
+            state.scanned = resolve_rider_entities(&mut state.scratch, &live, &added);
+        }
+
+        let mut app = App::new();
+        app.init_resource::<RiderTestState>()
+            .add_systems(Update, resolve_system);
+
+        // Populate many unrelated non-rider LiveEntities alongside one remote rider (client 7),
+        // then advance a tick so `Added<LiveEntity>` is no longer set when the riders enter.
+        for num in 20..120 {
+            app.world_mut().spawn(LiveEntity { entity_num: num });
+        }
+        let remote_rider = app.world_mut().spawn(LiveEntity { entity_num: 7 }).id();
+        app.update();
+        assert!(!app.world().resource::<RiderTestState>().scanned);
+
+        // Seat remote rider (7) and first-person local driver (0, currently has no LiveEntity).
+        {
+            let mut state = app.world_mut().resource_mut::<RiderTestState>();
+            state.scratch.riders.insert(7, (512, false));
+            state.scratch.riders.insert(0, (512, true));
+        }
+
+        // Frame 1: initial cold lookup scans once to populate both entries.
+        app.update();
+        {
+            let state = app.world().resource::<RiderTestState>();
+            let entities = &state.scratch.rider_entities;
+            assert!(state.scanned);
+            assert_eq!(entities.get(&7), Some(&Some(remote_rider)));
+            assert_eq!(entities.get(&0), Some(&None));
+        }
+
+        // Frame 2: steady state skips scanning `live_entities` even with an unspawned 1P rider.
+        app.update();
+        assert!(!app.world().resource::<RiderTestState>().scanned);
+
+        // Frame 3: local driver switches to 3P -> `Added<LiveEntity>` updates cache without scan.
+        let local_rider = app.world_mut().spawn(LiveEntity { entity_num: 0 }).id();
+        app.update();
+        {
+            let state = app.world().resource::<RiderTestState>();
+            let entities = &state.scratch.rider_entities;
+            assert!(!state.scanned);
+            assert_eq!(entities.get(&0), Some(&Some(local_rider)));
+        }
+
+        // Frame 4: remote rider despawns -> invalid handle detected once, then steady again.
+        app.world_mut().entity_mut(remote_rider).despawn();
+        app.update();
+        {
+            let state = app.world().resource::<RiderTestState>();
+            assert!(state.scanned);
+            assert_eq!(state.scratch.rider_entities.get(&7), Some(&None));
+        }
+        app.update();
+        assert!(!app.world().resource::<RiderTestState>().scanned);
     }
 }
