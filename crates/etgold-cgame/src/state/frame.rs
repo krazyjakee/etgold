@@ -539,7 +539,10 @@ impl CGameRuntime {
                 })
                 .flatten();
             let loop_entry = if let Some((tank_path, vol)) = tank_loop {
-                Some((intern_arc_str(&mut self.frame_path_interner, tank_path), vol))
+                Some((
+                    intern_arc_str(&mut self.frame_path_interner, tank_path),
+                    vol,
+                ))
             } else {
                 server_loop.map(|p| (p, volume))
             };
