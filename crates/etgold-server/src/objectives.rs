@@ -1377,7 +1377,10 @@ mod tests {
             m.apply_blast(Vec3::new(1000.0, 0.0, 0.0), EntityTeam::Axis, true),
             Vec::<usize>::new()
         );
-        assert_eq!(m.apply_blast(Vec3::new(1000.0, 0.0, 0.0), EntityTeam::Axis, false), vec![1]);
+        assert_eq!(
+            m.apply_blast(Vec3::new(1000.0, 0.0, 0.0), EntityTeam::Axis, false),
+            vec![1]
+        );
         assert!(!m.is_operational("cp"));
     }
 }

@@ -561,7 +561,13 @@ fn build_plan(t: &Terrain) -> FieldPlan {
         let corners = [o.c - ex - ey, o.c + ex - ey, o.c + ex + ey, o.c - ex + ey];
         for k in 0..4 {
             let arc = Arc::new(vec![corners[k], corners[(k + 1) % 4]]);
-            b.lay(&arc, kind, h ^ (k as u32 + 1).wrapping_mul(0x3c6e_f372), 140.0, None);
+            b.lay(
+                &arc,
+                kind,
+                h ^ (k as u32 + 1).wrapping_mul(0x3c6e_f372),
+                140.0,
+                None,
+            );
         }
     }
 
