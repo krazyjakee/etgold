@@ -263,6 +263,14 @@ pub fn et_distance_gain(distance: f32, range: f32) -> f32 {
     }
 }
 
+/// Audible cutoff distance (world units) at which [`et_distance_gain`] reaches silence
+/// (`effective_range(range) * (1.0 + FULL_VOLUME_RANGE_FRACTION)`).
+#[inline]
+#[must_use]
+pub fn audible_cutoff_distance(range: f32) -> f32 {
+    effective_range(range) * (1.0 + FULL_VOLUME_RANGE_FRACTION)
+}
+
 /// Firewheel distance attenuation reproducing [`et_distance_gain`] exactly (world units, so the
 /// emitter must use a unit `SpatialScale`).
 #[must_use]
@@ -272,7 +280,7 @@ pub fn et_distance_attenuation(range: f32) -> DistanceAttenuation {
         distance_model: DistanceModel::Linear,
         distance_gain_factor: 1.0,
         reference_distance: range * FULL_VOLUME_RANGE_FRACTION,
-        max_distance: range * (1.0 + FULL_VOLUME_RANGE_FRACTION),
+        max_distance: audible_cutoff_distance(range),
         distance_muffle_factor: 0.0,
         ..DistanceAttenuation::default()
     }
@@ -307,7 +315,12 @@ pub fn et_spatial_node(range: f32, volume: f32) -> SpatialBasicNode {
         panning_threshold: 1.0,
         ..SpatialBasicNode::default()
     };
-    node.set_volume_linear(volume.clamp(0.0, 1.0));
+    let clamped = if volume.is_finite() {
+        volume.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    node.set_volume_linear(clamped);
     node
 }
 

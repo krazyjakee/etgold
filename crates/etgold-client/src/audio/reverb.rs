@@ -200,8 +200,14 @@ pub fn reverb_send_gain(source_enclosed: f32, distance_gain: f32, volume: f32, a
     if g.is_finite() { g } else { 0.0 }
 }
 
+/// Distance gain at or below which a spatial voice is inaudible and skips reverb raycasts.
+const REVERB_AUDIBILITY_THRESHOLD: f32 = 1e-4;
+
 /// `DistanceModel::Linear` gain of a spatial node (ET's `S_SpatializeOrigin` falloff).
 fn linear_distance_gain(distance: f32, att: &DistanceAttenuation) -> f32 {
+    if !distance.is_finite() {
+        return 0.0;
+    }
     let span = att.max_distance - att.reference_distance;
     if distance <= att.reference_distance || span <= 0.0 {
         return 1.0;
@@ -433,13 +439,19 @@ pub fn update_environmental_reverb(
         let Some(node) = effects.iter().find_map(|e| spatial.get(e).ok()) else {
             continue;
         };
+        let distance_gain =
+            linear_distance_gain(pos.distance(listener_pos), &node.distance_attenuation);
+        if !distance_gain.is_finite() || distance_gain <= REVERB_AUDIBILITY_THRESHOLD {
+            if send.send_volume != SeedlingVolume::SILENT {
+                send.send_volume = SeedlingVolume::SILENT;
+            }
+            continue;
+        }
         let enclosed = match cache.lookup(&clip, bevy_to_et_pos(pos), &mut budget) {
             Some(Some(enc)) => enc.enclosed,
             // Buried origin or probe budget spent: assume the listener's surroundings.
             Some(None) | None => state.listener.enclosed,
         };
-        let distance_gain =
-            linear_distance_gain(pos.distance(listener_pos), &node.distance_attenuation);
         let gain = reverb_send_gain(enclosed, distance_gain, node.volume.amp(), amount);
         let current = send.send_volume.amp();
         if (current - gain).abs() > 1e-4 {
@@ -537,6 +549,72 @@ mod tests {
         assert_eq!(
             cell_of(glam::Vec3::new(128.0, -128.0, 0.0)),
             IVec3::new(1, -1, 0)
+        );
+    }
+
+    #[test]
+    fn reverb_skips_enclosure_raycasts_for_inaudible_emitters() {
+        use bevy_seedling::sample_effects;
+
+        use crate::audio::channels::et_spatial_node;
+
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<EnclosureCache>()
+            .init_resource::<ReverbState>()
+            .insert_resource(MapCollision {
+                clip: Some(Arc::new(ClipMap::empty())),
+            })
+            .add_systems(Update, update_environmental_reverb);
+
+        // Listener at origin.
+        app.world_mut().spawn((
+            SpatialListener3D,
+            GlobalTransform::from_translation(Vec3::ZERO),
+        ));
+
+        // Far emitter well outside its 1000-unit range (`distance_gain == 0.0`) with a non-silent
+        // stale send that must be silenced without probing its cell.
+        let far_pos = Vec3::new(5000.0, 0.0, 0.0);
+        let far_player = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from_translation(far_pos),
+                sample_effects![
+                    SendNode::new(SeedlingVolume::Linear(0.2), ReverbBusNode),
+                    et_spatial_node(1000.0, 1.0),
+                ],
+            ))
+            .id();
+
+        // Near emitter well inside its 1000-unit range (`distance_gain > 1e-4`) must be probed.
+        let near_pos = Vec3::new(256.0, 0.0, 0.0);
+        app.world_mut().spawn((
+            GlobalTransform::from_translation(near_pos),
+            sample_effects![reverb_send(), et_spatial_node(1000.0, 1.0)],
+        ));
+
+        app.update();
+
+        let cache = app.world().resource::<EnclosureCache>();
+        assert!(
+            !cache.cells.contains_key(&cell_of(bevy_to_et_pos(far_pos))),
+            "inaudible far emitter must not trigger enclosure raycast probes"
+        );
+        assert!(
+            cache.cells.contains_key(&cell_of(bevy_to_et_pos(near_pos))),
+            "audible near emitter must probe its enclosure cell"
+        );
+
+        let effects = app.world().get::<SampleEffects>(far_player).unwrap();
+        let far_send = effects
+            .iter()
+            .find_map(|e| app.world().get::<SendNode>(e))
+            .expect("far player should have a SendNode effect");
+        assert_eq!(
+            far_send.send_volume,
+            SeedlingVolume::SILENT,
+            "inaudible emitter's stale reverb send must be silenced"
         );
     }
 }

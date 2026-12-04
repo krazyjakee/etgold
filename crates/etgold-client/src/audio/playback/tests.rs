@@ -622,3 +622,359 @@ fn streamed_wav_audio_sample_matches_output_sample_rate() {
         assert_eq!(resource.len_frames(), 441 * u64::from(raw_rate) / 22_050);
     }
 }
+
+#[test]
+fn distance_culls_spatial_entity_and_looping_before_vfs_or_spawn() {
+    let mut app = playback_test_app("amb_global { sound sound/world/wind.wav global looping }");
+    {
+        let mut cache = app.world_mut().resource_mut::<SoundCache>();
+        cache.insert_preloaded("sound/near/shot.wav", Handle::default());
+        cache.insert_preloaded("sound/global/flag.wav", Handle::default());
+        cache.insert_preloaded("sound/world/wind.wav", Handle::default());
+    }
+    app.world_mut().spawn((
+        SpatialListener3D,
+        GlobalTransform::from_translation(Vec3::ZERO),
+    ));
+
+    // Three out-of-range uncached sounds must be culled before touching SoundCache or spawning.
+    app.world_mut().write_message(PlaySoundEvent::Spatial {
+        path: "sound/far/spatial.wav".to_owned(),
+        pos: Vec3::new(2000.0, 0.0, 0.0),
+        volume: 1.0,
+        max_distance: SOUND_RANGE_DEFAULT,
+        bus: AudioBus::Effects,
+    });
+    app.world_mut().write_message(PlaySoundEvent::Entity {
+        entity_num: 11,
+        channel: SoundChannel::Weapon,
+        flags: SoundFlags::NONE,
+        path: "sound/far/entity.wav".to_owned(),
+        origin: Some(Vec3::new(0.0, 0.0, -2500.0)),
+        volume: 1.0,
+        range: SOUND_RANGE_DEFAULT,
+        bus: AudioBus::Effects,
+    });
+    app.world_mut()
+        .write_message(PlaySoundEvent::LoopingEntity {
+            entity_num: 12,
+            path: "sound/far/loop.wav".to_owned(),
+            pos: Vec3::new(3000.0, 0.0, 0.0),
+            volume: 1.0,
+            range: SOUND_RANGE_DEFAULT,
+            active: true,
+        });
+
+    // In-range spatial, NO_ATTENUATION entity, and global script loop must all still play.
+    app.world_mut().write_message(PlaySoundEvent::Spatial {
+        path: "sound/near/shot.wav".to_owned(),
+        pos: Vec3::new(300.0, 0.0, 0.0),
+        volume: 1.0,
+        max_distance: SOUND_RANGE_DEFAULT,
+        bus: AudioBus::Effects,
+    });
+    app.world_mut().write_message(PlaySoundEvent::Entity {
+        entity_num: 13,
+        channel: SoundChannel::Auto,
+        flags: SoundFlags::NO_ATTENUATION,
+        path: "sound/global/flag.wav".to_owned(),
+        origin: Some(Vec3::new(5000.0, 0.0, 0.0)),
+        volume: 1.0,
+        range: SOUND_RANGE_DEFAULT,
+        bus: AudioBus::Effects,
+    });
+    app.world_mut()
+        .write_message(PlaySoundEvent::LoopingEntity {
+            entity_num: 14,
+            path: "amb_global".to_owned(),
+            pos: Vec3::new(9000.0, 0.0, 0.0),
+            volume: 0.5,
+            range: SOUND_RANGE_DEFAULT,
+            active: true,
+        });
+
+    app.update();
+
+    let cache = app.world().resource::<SoundCache>();
+    assert_eq!(
+        cache.missing_count(),
+        0,
+        "distance-culled sounds must not trigger VFS/cache lookups"
+    );
+    assert!(
+        app.world()
+            .resource::<LoopingEntitySounds>()
+            .get(12)
+            .is_none()
+    );
+    assert!(
+        app.world()
+            .resource::<LoopingEntitySounds>()
+            .get(14)
+            .is_some()
+    );
+    let spawned = app
+        .world_mut()
+        .query::<&SamplePlayer>()
+        .iter(app.world())
+        .count();
+    assert_eq!(spawned, 3);
+}
+
+#[test]
+fn spatial_spawn_budget_prioritizes_closest_sounds_per_frame() {
+    let mut app = playback_test_app("");
+    app.world_mut()
+        .resource_mut::<SoundCache>()
+        .insert_preloaded("sound/weapons/mp40/mp40_fire.wav", Handle::default());
+    app.world_mut().spawn((
+        SpatialListener3D,
+        GlobalTransform::from_translation(Vec3::ZERO),
+    ));
+
+    // Enqueue 32 in-range spatial shots from farthest to closest.
+    for i in (1..=32u32).rev() {
+        app.world_mut().write_message(PlaySoundEvent::Spatial {
+            path: "sound/weapons/mp40/mp40_fire.wav".to_owned(),
+            pos: Vec3::new(i as f32 * 30.0, 0.0, 0.0),
+            volume: 1.0,
+            max_distance: SOUND_RANGE_DEFAULT,
+            bus: AudioBus::Effects,
+        });
+    }
+
+    app.update();
+
+    let mut spawned: Vec<(f32, SamplePriority)> = app
+        .world_mut()
+        .query::<(&Transform, &SamplePriority, &SamplePlayer)>()
+        .iter(app.world())
+        .map(|(tf, prio, _)| (tf.translation.x, *prio))
+        .collect();
+    assert_eq!(spawned.len(), MAX_SPATIAL_SPAWNS_PER_FRAME);
+    spawned.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let expected_max_dist = MAX_SPATIAL_SPAWNS_PER_FRAME as f32 * 30.0;
+    assert!(
+        spawned.last().unwrap().0 <= expected_max_dist + 1e-3,
+        "only the closest {MAX_SPATIAL_SPAWNS_PER_FRAME} spatial spawns should survive: {spawned:?}"
+    );
+    assert!(
+        spawned.first().unwrap().1 > spawned.last().unwrap().1,
+        "closer spatial spawns must carry higher SamplePriority"
+    );
+}
+
+#[test]
+fn looping_entity_updates_spatial_and_global_params_in_place_without_respawning() {
+    let mut app = playback_test_app("amb_global { sound sound/world/wind.wav global looping }");
+    {
+        let mut cache = app.world_mut().resource_mut::<SoundCache>();
+        cache.insert_preloaded("sound/world/wind.wav", Handle::default());
+        cache.insert_preloaded("sound/world/gen.wav", Handle::default());
+    }
+
+    // Frame 1: initial spawn.
+    app.world_mut()
+        .write_message(PlaySoundEvent::LoopingEntity {
+            entity_num: 7,
+            path: "amb_global".to_owned(),
+            pos: Vec3::new(100.0, 0.0, 0.0),
+            volume: 0.5,
+            range: 2000.0,
+            active: true,
+        });
+    app.world_mut()
+        .write_message(PlaySoundEvent::LoopingEntity {
+            entity_num: 8,
+            path: "sound/world/gen.wav".to_owned(),
+            pos: Vec3::new(10.0, 0.0, 0.0),
+            volume: 0.25,
+            range: 600.0,
+            active: true,
+        });
+    app.update();
+
+    let (global_ent, spatial_ent) = {
+        let loops = app.world().resource::<LoopingEntitySounds>();
+        (loops.get(7).unwrap().entity, loops.get(8).unwrap().entity)
+    };
+
+    // Frame 2: change volume, range, and position on both loops.
+    app.world_mut()
+        .write_message(PlaySoundEvent::LoopingEntity {
+            entity_num: 7,
+            path: "amb_global".to_owned(),
+            pos: Vec3::new(100.0, 0.0, 0.0),
+            volume: 0.9,
+            range: 2000.0,
+            active: true,
+        });
+    app.world_mut()
+        .write_message(PlaySoundEvent::LoopingEntity {
+            entity_num: 8,
+            path: "sound/world/gen.wav".to_owned(),
+            pos: Vec3::new(25.0, 0.0, 0.0),
+            volume: 0.8,
+            range: 1600.0,
+            active: true,
+        });
+    app.update();
+
+    let loops = app.world().resource::<LoopingEntitySounds>();
+    let updated_global = loops.get(7).unwrap();
+    let updated_spatial = loops.get(8).unwrap();
+    assert_eq!(
+        updated_global.entity, global_ent,
+        "global looping entity must update in place without respawning"
+    );
+    assert_eq!(
+        updated_spatial.entity, spatial_ent,
+        "spatial looping entity must update in place without respawning"
+    );
+    assert_eq!(updated_global.volume, 0.9);
+    assert_eq!((updated_spatial.volume, updated_spatial.range), (0.8, 1600.0));
+
+    let spatial_tf = app.world().get::<Transform>(spatial_ent).unwrap();
+    assert_eq!(spatial_tf.translation, Vec3::new(25.0, 0.0, 0.0));
+
+    let spatial_effects = app.world().get::<SampleEffects>(spatial_ent).unwrap();
+    let spatial_node = spatial_effects
+        .iter()
+        .find_map(|e| app.world().get::<SpatialBasicNode>(e))
+        .expect("spatial looping entity must own a SpatialBasicNode effect");
+    assert_eq!(spatial_node.volume, linear_to_seedling_volume(0.8));
+    assert_eq!(
+        spatial_node.distance_attenuation,
+        et_distance_attenuation(1600.0)
+    );
+
+    let global_effects = app.world().get::<SampleEffects>(global_ent).unwrap();
+    let global_vol = global_effects
+        .iter()
+        .find_map(|e| app.world().get::<VolumeNode>(e))
+        .expect("global looping entity must own a VolumeNode effect");
+    assert_eq!(global_vol.volume, linear_to_seedling_volume(0.9));
+}
+
+#[test]
+fn active_spatial_looping_entity_uses_hysteresis_then_stops_when_far() {
+    let mut app = playback_test_app("");
+    app.world_mut()
+        .resource_mut::<SoundCache>()
+        .insert_preloaded("sound/vehicles/tank/idle.wav", Handle::default());
+    app.world_mut().spawn((
+        SpatialListener3D,
+        GlobalTransform::from_translation(Vec3::ZERO),
+    ));
+
+    // Frame 1: in range (`500 <= 1000 * 1.064`).
+    app.world_mut()
+        .write_message(PlaySoundEvent::LoopingEntity {
+            entity_num: 10,
+            path: "sound/vehicles/tank/idle.wav".to_owned(),
+            pos: Vec3::new(500.0, 0.0, 0.0),
+            volume: 1.0,
+            range: 1000.0,
+            active: true,
+        });
+    app.update();
+    let ent = app
+        .world()
+        .resource::<LoopingEntitySounds>()
+        .get(10)
+        .expect("in-range loop should spawn")
+        .entity;
+
+    // Frame 2: just past base cutoff (1064) but inside hysteresis (1064 * 1.12 = 1191.68).
+    app.world_mut()
+        .write_message(PlaySoundEvent::LoopingEntity {
+            entity_num: 10,
+            path: "sound/vehicles/tank/idle.wav".to_owned(),
+            pos: Vec3::new(1100.0, 0.0, 0.0),
+            volume: 1.0,
+            range: 1000.0,
+            active: true,
+        });
+    app.update();
+    assert_eq!(
+        app.world()
+            .resource::<LoopingEntitySounds>()
+            .get(10)
+            .map(|e| e.entity),
+        Some(ent),
+        "active loop inside hysteresis band must stay alive"
+    );
+
+    // Frame 3: beyond hysteresis cutoff -> despawned cleanly.
+    app.world_mut()
+        .write_message(PlaySoundEvent::LoopingEntity {
+            entity_num: 10,
+            path: "sound/vehicles/tank/idle.wav".to_owned(),
+            pos: Vec3::new(1300.0, 0.0, 0.0),
+            volume: 1.0,
+            range: 1000.0,
+            active: true,
+        });
+    app.update();
+    assert!(
+        app.world()
+            .resource::<LoopingEntitySounds>()
+            .get(10)
+            .is_none()
+    );
+    assert!(app.world().get_entity(ent).is_err());
+}
+
+#[test]
+fn streaming_sound_script_reuses_cached_streamed_wav_handle() {
+    use bevy_seedling::context::SampleRate;
+    use bevy_seedling::prelude::AudioSample;
+    use etgold_vfs::{Vfs, VfsConfig};
+
+    use crate::audio::cache::AudioVfs;
+
+    let dir = std::env::temp_dir().join(format!(
+        "etgold-playback-stream-cache-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let base = dir.join("base");
+    let home = dir.join("home");
+    std::fs::create_dir_all(base.join("etmain/sound/vo")).unwrap();
+    std::fs::create_dir_all(home.join("etmain")).unwrap();
+    std::fs::write(
+        base.join("etmain/sound/vo/news.wav"),
+        test_pcm_wav(1, 22_050, &[0i16; 2205]),
+    )
+    .unwrap();
+    let vfs = Arc::new(Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap());
+
+    let mut app = playback_test_app("news_stream { sound sound/vo/news.wav voice streaming }");
+    app.init_resource::<Assets<AudioSample>>()
+        .insert_resource(SampleRate::new(NonZeroU32::new(48_000).unwrap()))
+        .insert_resource(AudioVfs::new(vfs));
+
+    for _ in 0..2 {
+        app.world_mut().write_message(PlaySoundEvent::Spatial {
+            path: "news_stream".to_owned(),
+            pos: Vec3::ZERO,
+            volume: 1.0,
+            max_distance: SOUND_RANGE_DEFAULT,
+            bus: AudioBus::Effects,
+        });
+        app.update();
+    }
+
+    assert_eq!(app.world().resource::<Assets<AudioSample>>().len(), 1);
+    assert_eq!(app.world().resource::<SoundCache>().streamed_count(), 1);
+    let handles: Vec<_> = app
+        .world_mut()
+        .query::<&SamplePlayer>()
+        .iter(app.world())
+        .map(|p| p.sample.id())
+        .collect();
+    assert_eq!(handles.len(), 2);
+    assert_eq!(handles[0], handles[1]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

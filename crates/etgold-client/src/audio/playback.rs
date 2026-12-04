@@ -12,7 +12,10 @@ mod tests;
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use bevy_seedling::prelude::{EffectOf, SamplePlayer, SpatialBasicNode, SpatialListener3D};
+use bevy_seedling::prelude::{
+    EffectOf, EffectsQuery, SampleEffects, SamplePlayer, SamplePriority, SpatialBasicNode,
+    SpatialListener3D, VolumeNode,
+};
 use etgold_cgame::{CGameAudioEvent, CGameRenderEvent};
 
 pub use buffered::{BufferedSoundScripts, play_buffered_sound_scripts};
@@ -25,17 +28,19 @@ pub(crate) use spawn::{
 pub use spawn::{SampleStreamer, SoundLoader};
 use spawn::{apply_pitch_variation, load_resolved};
 
-use crate::audio::buses::AudioBus;
+use crate::audio::buses::{
+    AudioBus, MAX_SPATIAL_SPAWNS_PER_FRAME, linear_to_seedling_volume, spatial_sample_priority,
+};
 use crate::audio::cache::{is_menu_sound_path, normalize_sound_path, normalize_sound_path_cow};
 use crate::audio::channels::{
     ChannelSlots, LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags,
-    rear_shadow_cutoff_hz,
+    audible_cutoff_distance, et_distance_attenuation, rear_shadow_cutoff_hz,
 };
 use crate::audio::scripts::{AudioRng, SoundScripts, has_sound_extension};
 use crate::audio::voice::VoiceChatLists;
 use crate::bridge::net_loop::LiveFrame;
 use crate::render::SkyPortalCamera;
-use crate::render::coords::et_to_bevy_pos;
+use crate::render::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use crate::render::multiview::MultiviewCamera;
 
 /// Legacy Firewheel spatial scale (`1 / 48`), kept for the plugin's `DefaultSpatialScale`.
@@ -44,6 +49,11 @@ pub const DEFAULT_ET_SPATIAL_SCALE: f32 = 1.0 / 48.0;
 
 /// Default audible range (world units) for positional voice lines.
 pub const DEFAULT_VSAY_MAX_DISTANCE: f32 = SOUND_RANGE_DEFAULT;
+
+/// Hysteresis multiplier applied to already-playing spatial `LoopingEntity` emitters so walking
+/// across an audible range boundary does not rapidly stop and restart them (matches
+/// `audio/speakers.rs`).
+const LOOP_STOP_HYSTERESIS: f32 = 1.12;
 
 /// Buffered Bevy message requesting audio playback through Firewheel (`bevy_seedling`).
 #[derive(Message, Debug, Clone)]
@@ -406,28 +416,171 @@ pub fn resolve_sound(scripts: &SoundScripts, path: &str, random: u32) -> Resolve
     }
 }
 
+/// Returns `true` when `path` names a `global` (unattenuated) `.sounds` script.
+fn is_global_script(scripts: &SoundScripts, path: &str) -> bool {
+    !has_sound_extension(path) && scripts.get(path).is_some_and(|s| !s.attenuate)
+}
+
+/// Computes the Euclidean distance in ET Z-up world units between `listener_et` and a Bevy Y-up
+/// sound position (`None` if either position or the resulting distance is non-finite).
+fn spatial_distance_et(listener_et: glam::Vec3, pos_bevy: Vec3) -> Option<f32> {
+    if !pos_bevy.is_finite() {
+        return None;
+    }
+    let dist = listener_et.distance(bevy_to_et_pos(pos_bevy));
+    dist.is_finite().then_some(dist)
+}
+
 /// Consumes [`PlaySoundEvent`] messages and dispatches playback.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+///
+/// Spatial `Spatial`, `Entity`, and new `LoopingEntity` spawns are distance-culled against the
+/// active [`SpatialListener3D`] before resolving scripts, reading from the VFS, or spawning ECS
+/// entities, then prioritized by proximity and capped at [`MAX_SPATIAL_SPAWNS_PER_FRAME`] so
+/// large firefights do not saturate `EffectsSpatialPool`. Already-active `LoopingEntity` emitters
+/// update their transform, volume, and attenuation range in place without despawning.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::type_complexity
+)]
 pub fn handle_play_sound_events(
     mut commands: Commands,
     mut events: MessageReader<PlaySoundEvent>,
     mut loader: SoundLoader<'_>,
-    mut streamer: SampleStreamer<'_>,
     mut loops: ResMut<LoopingEntitySounds>,
     mut channels: ResMut<ChannelSounds>,
     mut buffered: ResMut<BufferedSoundScripts>,
     scripts: Res<SoundScripts>,
     voices: Res<VoiceChatLists>,
     mut rng: ResMut<AudioRng>,
-    mut frame: Local<u64>,
-    mut transforms: Query<&mut Transform>,
+    mut state: Local<(u64, Vec<bool>, Vec<(usize, f32)>)>,
+    listeners: Query<
+        &GlobalTransform,
+        (
+            With<SpatialListener3D>,
+            Without<SkyPortalCamera>,
+            Without<MultiviewCamera>,
+        ),
+    >,
+    mut loop_players: Query<(Option<&mut Transform>, Option<&SampleEffects>), With<SamplePlayer>>,
+    mut spatial_nodes: Query<&mut SpatialBasicNode>,
+    mut volume_nodes: Query<&mut VolumeNode>,
 ) {
-    *frame += 1;
-    let frame = *frame;
+    let (frame_counter, allowed, spatial_candidates) = &mut *state;
+    *frame_counter += 1;
+    let frame = *frame_counter;
     if events.is_empty() && loops.is_empty() {
         return;
     }
-    for event in events.read() {
+
+    let listener_et = listeners
+        .iter()
+        .next()
+        .map(|tf| bevy_to_et_pos(tf.translation()))
+        .filter(|p| p.is_finite());
+
+    let batch: Vec<&PlaySoundEvent> = events.read().collect();
+    allowed.clear();
+    allowed.resize(batch.len(), true);
+    spatial_candidates.clear();
+
+    // Phase 1: distance-cull out-of-range spatial spawns before script resolution, VFS reads,
+    // or ECS spawns, and collect surviving new spatial spawns for proximity budgeting.
+    for (idx, event) in batch.iter().enumerate() {
+        match event {
+            PlaySoundEvent::Spatial {
+                path,
+                pos,
+                max_distance,
+                ..
+            } => {
+                if is_global_script(&scripts, path) {
+                    continue;
+                }
+                if let Some(l_et) = listener_et {
+                    let cutoff = audible_cutoff_distance(*max_distance);
+                    match spatial_distance_et(l_et, *pos) {
+                        Some(dist) if dist <= cutoff => spatial_candidates.push((idx, dist)),
+                        _ => allowed[idx] = false,
+                    }
+                } else {
+                    spatial_candidates.push((idx, 0.0));
+                }
+            }
+            PlaySoundEvent::Entity {
+                flags,
+                path,
+                origin: Some(pos),
+                range,
+                ..
+            } => {
+                if path.is_empty()
+                    || flags.contains(SoundFlags::NO_ATTENUATION)
+                    || is_global_script(&scripts, path)
+                {
+                    continue;
+                }
+                if let Some(l_et) = listener_et {
+                    let cutoff = audible_cutoff_distance(*range);
+                    match spatial_distance_et(l_et, *pos) {
+                        Some(dist) if dist <= cutoff => spatial_candidates.push((idx, dist)),
+                        _ => allowed[idx] = false,
+                    }
+                } else {
+                    spatial_candidates.push((idx, 0.0));
+                }
+            }
+            PlaySoundEvent::LoopingEntity {
+                entity_num,
+                path,
+                pos,
+                range,
+                active: true,
+                ..
+            } => {
+                if is_global_script(&scripts, path) {
+                    continue;
+                }
+                // Already-active loops update (or stop via hysteresis) in place and do not
+                // consume the per-frame new-spawn budget.
+                let normalized = normalize_sound_path_cow(path);
+                let already_active = loops
+                    .active
+                    .get(entity_num)
+                    .is_some_and(|v| v.iter().any(|e| e.path == normalized.as_ref()));
+                if already_active {
+                    continue;
+                }
+                if let Some(l_et) = listener_et {
+                    let cutoff = audible_cutoff_distance(*range);
+                    match spatial_distance_et(l_et, *pos) {
+                        Some(dist) if dist <= cutoff => spatial_candidates.push((idx, dist)),
+                        _ => allowed[idx] = false,
+                    }
+                } else {
+                    spatial_candidates.push((idx, 0.0));
+                }
+            }
+            PlaySoundEvent::Global { .. }
+            | PlaySoundEvent::Vsay { .. }
+            | PlaySoundEvent::Entity { origin: None, .. }
+            | PlaySoundEvent::StopEntity { .. }
+            | PlaySoundEvent::LoopingEntity { active: false, .. } => {}
+        }
+    }
+
+    if spatial_candidates.len() > MAX_SPATIAL_SPAWNS_PER_FRAME {
+        spatial_candidates.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        for &(idx, _) in &spatial_candidates[MAX_SPATIAL_SPAWNS_PER_FRAME..] {
+            allowed[idx] = false;
+        }
+    }
+
+    // Phase 2: dispatch surviving events in original arrival order.
+    for (idx, event) in batch.into_iter().enumerate() {
+        if !allowed[idx] {
+            continue;
+        }
         match event {
             PlaySoundEvent::Spatial {
                 path,
@@ -437,11 +590,15 @@ pub fn handle_play_sound_events(
                 bus,
             } => {
                 let r = resolve_sound(&scripts, path, rng.next_u32());
-                let Some(handle) = load_resolved(&mut loader, &mut streamer, &r) else {
+                let Some(handle) = load_resolved(&mut loader, &r) else {
                     continue;
                 };
                 let bus = bus_for(r.channel.unwrap_or_default(), &r.file, *bus);
                 let entity = if r.attenuate {
+                    let priority = listener_et
+                        .and_then(|l_et| spatial_distance_et(l_et, *pos))
+                        .map(|dist| spatial_sample_priority(dist, *max_distance, *volume))
+                        .unwrap_or_default();
                     spawn_spatial_player(
                         &mut commands,
                         handle,
@@ -450,6 +607,7 @@ pub fn handle_play_sound_events(
                         *max_distance,
                         bus,
                         r.looping,
+                        priority,
                     )
                 } else {
                     spawn_global_player(&mut commands, handle, *volume, bus, r.looping)
@@ -480,10 +638,7 @@ pub fn handle_play_sound_events(
                     resolve_sound(&scripts, path, rng.next_u32())
                 };
                 let channel = r.channel.unwrap_or_default();
-                let handle = r
-                    .streaming
-                    .then(|| streamer.load(loader.vfs(), &r.file))
-                    .flatten();
+                let handle = r.streaming.then(|| loader.load_streamed(&r.file)).flatten();
                 start_channel_sound(
                     &mut commands,
                     &mut channels.0,
@@ -501,6 +656,7 @@ pub fn handle_play_sound_events(
                         frame,
                         handle,
                         listener_reverb: false,
+                        priority: SamplePriority::default(),
                     },
                 );
             }
@@ -515,6 +671,15 @@ pub fn handle_play_sound_events(
                     .lookup(voice_id, random, -1)
                     .map_or_else(|| resolve_vsay_sound_path(voice_id), |v| v.sound.clone());
                 let origin = if *team_only { None } else { *sender_pos };
+                let priority = origin
+                    .and_then(|pos| {
+                        listener_et
+                            .and_then(|l_et| spatial_distance_et(l_et, pos))
+                            .map(|dist| {
+                                spatial_sample_priority(dist, DEFAULT_VSAY_MAX_DISTANCE, 1.0)
+                            })
+                    })
+                    .unwrap_or_default();
                 start_channel_sound(
                     &mut commands,
                     &mut channels.0,
@@ -532,6 +697,7 @@ pub fn handle_play_sound_events(
                         frame,
                         handle: None,
                         listener_reverb: false,
+                        priority,
                     },
                 );
             }
@@ -547,11 +713,16 @@ pub fn handle_play_sound_events(
             } => {
                 let r = resolve_sound(&scripts, path, rng.next_u32());
                 let channel = r.channel.unwrap_or(*channel);
-                let handle = r
-                    .streaming
-                    .then(|| streamer.load(loader.vfs(), &r.file))
-                    .flatten();
+                let handle = r.streaming.then(|| loader.load_streamed(&r.file)).flatten();
                 let attenuate = r.attenuate && !flags.contains(SoundFlags::NO_ATTENUATION);
+                let effective_origin = if attenuate { *origin } else { None };
+                let priority = effective_origin
+                    .and_then(|pos| {
+                        listener_et
+                            .and_then(|l_et| spatial_distance_et(l_et, pos))
+                            .map(|dist| spatial_sample_priority(dist, *range, *volume))
+                    })
+                    .unwrap_or_default();
                 start_channel_sound(
                     &mut commands,
                     &mut channels.0,
@@ -561,7 +732,7 @@ pub fn handle_play_sound_events(
                         channel,
                         flags: *flags,
                         file: &r.file,
-                        origin: if attenuate { *origin } else { None },
+                        origin: effective_origin,
                         volume: *volume,
                         range: *range,
                         bus: bus_for(channel, &r.file, *bus),
@@ -571,6 +742,7 @@ pub fn handle_play_sound_events(
                         // The view entity's sounds arrive head-locked (`origin: None`, see
                         // `play_sound_from_cgame_for_listener`); world sounds always carry one.
                         listener_reverb: *entity_num >= 0 && origin.is_none(),
+                        priority,
                     },
                 );
             }
@@ -600,33 +772,106 @@ pub fn handle_play_sound_events(
                 }
 
                 let normalized = normalize_sound_path_cow(path);
-                if let Some(existing) = loops
+                let existing_idx = loops
                     .active
-                    .get_mut(entity_num)
-                    .and_then(|v| v.iter_mut().find(|e| e.path == normalized.as_ref()))
-                {
-                    if existing.volume == *volume && existing.range == *range {
-                        existing.pos = *pos;
-                        existing.last_seen_frame = frame;
-                        if let Ok(mut tf) = transforms.get_mut(existing.entity)
-                            && tf.translation != *pos
+                    .get(entity_num)
+                    .and_then(|v| v.iter().position(|e| e.path == normalized.as_ref()));
+                if let Some(entry_idx) = existing_idx {
+                    let (entity, last_seen_frame, prev_volume, prev_range) = {
+                        let e = &loops.active[entity_num][entry_idx];
+                        (e.entity, e.last_seen_frame, e.volume, e.range)
+                    };
+                    if last_seen_frame == frame {
+                        continue;
+                    }
+                    let mut out_of_range = false;
+                    let mut alive = false;
+                    if let Ok((tf, effects)) = loop_players.get_mut(entity) {
+                        alive = true;
+                        if tf.is_some()
+                            && let Some(l_et) = listener_et
                         {
-                            tf.translation = *pos;
+                            let cutoff = audible_cutoff_distance(*range) * LOOP_STOP_HYSTERESIS;
+                            if !spatial_distance_et(l_et, *pos).is_some_and(|d| d <= cutoff) {
+                                out_of_range = true;
+                            }
+                        }
+                        if !out_of_range {
+                            if let Some(mut tf) = tf
+                                && tf.translation != *pos
+                            {
+                                tf.translation = *pos;
+                            }
+                            if (prev_volume != *volume || prev_range != *range)
+                                && let Some(effects) = effects
+                            {
+                                if let Ok(mut spatial_node) = spatial_nodes.get_effect_mut(effects)
+                                {
+                                    spatial_node.volume = linear_to_seedling_volume(*volume);
+                                    spatial_node.distance_attenuation =
+                                        et_distance_attenuation(*range);
+                                } else if let Ok(mut vol_node) =
+                                    volume_nodes.get_effect_mut(effects)
+                                {
+                                    vol_node.volume = linear_to_seedling_volume(*volume);
+                                }
+                            }
+                        }
+                    }
+                    if out_of_range {
+                        if let Some(old) = loops.take(*entity_num, &normalized) {
+                            despawn_sound(&mut commands, old.entity);
                         }
                         continue;
                     }
+                    if alive {
+                        if let Some(existing) = loops
+                            .active
+                            .get_mut(entity_num)
+                            .and_then(|v| v.get_mut(entry_idx))
+                        {
+                            existing.pos = *pos;
+                            existing.volume = *volume;
+                            existing.range = *range;
+                            existing.last_seen_frame = frame;
+                        }
+                        continue;
+                    }
+                    // Tracked entity is no longer alive: drop the stale record and respawn below
+                    // if still audible.
                     if let Some(old) = loops.take(*entity_num, &normalized) {
                         despawn_sound(&mut commands, old.entity);
+                    }
+                    if !is_global_script(&scripts, &normalized)
+                        && let Some(l_et) = listener_et
+                    {
+                        let cutoff = audible_cutoff_distance(*range);
+                        if !spatial_distance_et(l_et, *pos).is_some_and(|d| d <= cutoff) {
+                            continue;
+                        }
                     }
                 }
 
                 let r = resolve_sound(&scripts, &normalized, rng.next_u32());
-                let Some(handle) = load_resolved(&mut loader, &mut streamer, &r) else {
+                let Some(handle) = load_resolved(&mut loader, &r) else {
                     continue;
                 };
                 let bus = bus_for(r.channel.unwrap_or_default(), &r.file, AudioBus::Effects);
                 let entity = if r.attenuate {
-                    spawn_spatial_player(&mut commands, handle, *pos, *volume, *range, bus, true)
+                    let priority = listener_et
+                        .and_then(|l_et| spatial_distance_et(l_et, *pos))
+                        .map(|dist| spatial_sample_priority(dist, *range, *volume))
+                        .unwrap_or_default();
+                    spawn_spatial_player(
+                        &mut commands,
+                        handle,
+                        *pos,
+                        *volume,
+                        *range,
+                        bus,
+                        true,
+                        priority,
+                    )
                 } else {
                     // `global` script: `attenuation 0`.
                     spawn_global_player(&mut commands, handle, *volume, bus, true)

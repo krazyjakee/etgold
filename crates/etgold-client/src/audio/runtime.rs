@@ -8,8 +8,9 @@ mod ui_audio;
 
 use std::sync::Arc;
 
+use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::prelude::*;
-use bevy_seedling::prelude::{SamplePlayer, SpatialListener3D};
+use bevy_seedling::prelude::{SamplePlayer, SamplePriority, SpatialListener3D};
 use etgold_cgame::{Team, VoiceChatMode};
 
 use energy_tap::AudioEnergyTap;
@@ -20,7 +21,7 @@ pub use ui_audio::{
 };
 
 use crate::audio::announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerInput, AnnouncerState};
-use crate::audio::buses::AudioBus;
+use crate::audio::buses::{AudioBus, spatial_sample_priority};
 use crate::audio::cache::{AudioVfs, SoundCache};
 use crate::audio::channels::{LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags};
 use crate::audio::playback::{
@@ -51,13 +52,22 @@ use crate::ui::{ChatChannel, ChatEntry, CvarStore, HudViewModel};
 /// Seconds a voice chat line stays in the HUD chat.
 const VOICE_CHAT_TTL_SECS: f32 = 10.0;
 
-/// Clears [`SoundCache`] whenever [`AudioVfs`] is mounted or remounted so sounds requested before
-/// VFS initialization or `.pk3` downloads are never permanently tombstoned.
-pub fn clear_sound_cache_on_vfs_change(vfs: Option<Res<AudioVfs>>, mut cache: ResMut<SoundCache>) {
+/// Reaps finished temporary [`EmbeddedAssetRegistry`] staging buffers and clears [`SoundCache`]
+/// whenever [`AudioVfs`] is mounted or remounted so sounds requested before VFS initialization
+/// or `.pk3` downloads are never permanently tombstoned or leaked across server switches.
+pub fn clear_sound_cache_on_vfs_change(
+    vfs: Option<Res<AudioVfs>>,
+    mut cache: ResMut<SoundCache>,
+    embedded: Option<Res<EmbeddedAssetRegistry>>,
+    asset_server: Option<Res<AssetServer>>,
+) {
+    if let (Some(embedded), Some(asset_server)) = (embedded.as_deref(), asset_server.as_deref()) {
+        cache.reap_loaded_embedded(embedded, asset_server);
+    }
     if let Some(vfs) = vfs
         && vfs.is_changed()
     {
-        cache.clear();
+        cache.clear_with_embedded(embedded.as_deref());
     }
 }
 
@@ -206,6 +216,15 @@ pub fn tick_script_speakers(
                         range,
                     )
                 } else {
+                    let priority = listener
+                        .map(|l| {
+                            spatial_sample_priority(
+                                l.origin_et.distance(def.origin),
+                                range,
+                                def.gain(),
+                            )
+                        })
+                        .unwrap_or_default();
                     spawn_spatial_player(
                         &mut commands,
                         handle,
@@ -214,6 +233,7 @@ pub fn tick_script_speakers(
                         range,
                         AudioBus::Effects,
                         false,
+                        priority,
                     )
                 };
                 if looping {
@@ -310,6 +330,7 @@ pub fn handle_voice_chats(
                     frame: *frame,
                     handle: None,
                     listener_reverb: false,
+                    priority: SamplePriority::default(),
                 },
             );
         }

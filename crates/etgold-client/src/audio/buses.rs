@@ -6,8 +6,8 @@ mod underwater;
 
 use bevy::prelude::*;
 use bevy_seedling::prelude::{
-    Connect, ItdNode, MainBus, NodeLabel, PoolLabel, PoolSize, SamplerPool, SpatialBasicNode,
-    Volume as SeedlingVolume, VolumeNode,
+    Connect, ItdNode, MainBus, NodeLabel, PoolLabel, PoolSize, SamplePriority, SamplerPool,
+    SpatialBasicNode, Volume as SeedlingVolume, VolumeNode,
 };
 use bevy_seedling::sample_effects;
 
@@ -17,10 +17,34 @@ pub use underwater::{
     sync_underwater_audio_filter, underwater_filter_cutoffs,
 };
 
+use crate::audio::channels::et_distance_gain;
 use crate::audio::reverb::{reverb_send, spawn_reverb_bus};
 
 /// Threshold below which linear gain is treated as digital silence.
 const SILENCE_EPSILON: f32 = 1e-6;
+
+/// Minimum pre-allocated voices for [`EffectsSpatialPool`].
+pub const EFFECTS_SPATIAL_POOL_MIN_VOICES: usize = 8;
+
+/// Maximum simultaneous voices for [`EffectsSpatialPool`] (one-shot and entity combat SFX).
+pub const EFFECTS_SPATIAL_POOL_MAX_VOICES: usize = 64;
+
+/// Maximum new spatial combat/entity sound spawns accepted in a single frame before more distant
+/// spawns are dropped so 64–128 player firefights cannot saturate [`EffectsSpatialPool`] and evict
+/// close combat audio.
+pub const MAX_SPATIAL_SPAWNS_PER_FRAME: usize = 16;
+
+/// Priority assigned to a spatial emitter (`0..=100`) from its ET distance attenuation and linear
+/// gain so closer, louder combat audio is never evicted by distant sounds when a spatial pool is
+/// saturated.
+#[must_use]
+pub fn spatial_sample_priority(distance: f32, range: f32, volume: f32) -> SamplePriority {
+    if !distance.is_finite() || !volume.is_finite() {
+        return SamplePriority(0);
+    }
+    let gain = et_distance_gain(distance, range) * volume.clamp(0.0, 1.0);
+    SamplePriority((gain * 100.0).round().clamp(0.0, 100.0) as i32)
+}
 
 /// Logical audio mixing buses matching Wolfenstein: Enemy Territory user settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -245,14 +269,14 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
         .spawn((
             SamplerPool(EffectsBusPool),
             PoolSize(4..=32),
-            sample_effects![reverb_send()],
+            sample_effects![VolumeNode::default(), reverb_send()],
         ))
         .connect(EffectsBusNode);
 
     commands
         .spawn((
             SamplerPool(EffectsSpatialPool),
-            PoolSize(8..=64),
+            PoolSize(EFFECTS_SPATIAL_POOL_MIN_VOICES..=EFFECTS_SPATIAL_POOL_MAX_VOICES),
             sample_effects![
                 reverb_send(),
                 SpatialBasicNode::default(),
@@ -277,7 +301,7 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
         .spawn((
             SamplerPool(VoiceBusPool),
             PoolSize(4..=32),
-            sample_effects![reverb_send()],
+            sample_effects![VolumeNode::default(), reverb_send()],
         ))
         .connect(VoiceBusNode);
 
@@ -383,5 +407,27 @@ mod tests {
         assert_eq!(gains.master_factor(), 0.5);
         gains.muted = true;
         assert_eq!(gains.master_factor(), 0.0);
+    }
+
+    #[test]
+    fn spatial_sample_priority_orders_closer_louder_sounds_above_distant_ones() {
+        let close = spatial_sample_priority(50.0, 1250.0, 1.0);
+        let mid = spatial_sample_priority(625.0, 1250.0, 1.0);
+        let far = spatial_sample_priority(1200.0, 1250.0, 1.0);
+        let silent = spatial_sample_priority(5000.0, 1250.0, 1.0);
+        let quiet_close = spatial_sample_priority(50.0, 1250.0, 0.25);
+
+        assert_eq!(close, SamplePriority(100));
+        assert!(close > mid && mid > far && far > silent);
+        assert_eq!(silent, SamplePriority(0));
+        assert!(close > quiet_close);
+        assert_eq!(
+            spatial_sample_priority(f32::NAN, 1250.0, 1.0),
+            SamplePriority(0)
+        );
+        assert_eq!(
+            spatial_sample_priority(10.0, 1250.0, f32::NAN),
+            SamplePriority(0)
+        );
     }
 }
