@@ -10,7 +10,10 @@
 //! tile shares ONE [`super::terrain_material::EgwTerrainMaterial`], so Bevy's GPU indirect drawing
 //! batches all visible patches of a tile into a single instanced draw call while frustum and Hi-Z
 //! occlusion culling operate at `1,536`-unit granularity using each patch's tight height bounds.
-//! Vertex geomorphing in `egw_terrain.wgsl` eliminates both cracks and LOD popping without fog.
+//! Vertex geomorphing in `egw_terrain.wgsl` eliminates both cracks and LOD popping without fog:
+//! [`geomorph_band`] is the single definition of where a patch morphs, and it is derived from the
+//! same split distance [`TerrainTileQuadtree::select_visible`] uses, so a patch is always fully
+//! morphed onto its parent's grid before it merges and unmorphed wherever it meets finer patches.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
@@ -22,8 +25,8 @@ use etgold_bsp::{
     EgwHeightfieldCutoutMask, EgwHeightfieldTile, EgwHeightfieldTileData, EgwSunLight,
 };
 
+use super::EgwRenderBudget;
 use super::terrain_normals::{sample_world_height, world_terrain_normal};
-use super::{EgwFrustumPlanes, EgwRenderBudget};
 
 /// Grid quads per axis of the shared CDLOD unit patch mesh (`33 × 33` vertices, `2,048` tris).
 /// Must be even so odd vertices morph cleanly onto their parent even vertices.
@@ -33,8 +36,62 @@ pub const PATCH_GRID_QUADS: u32 = 32;
 /// `12,288 / 8 = 1,536`-unit patches on Iron Valley).
 pub const QUADTREE_MAX_DEPTH: u32 = 3;
 
-/// Ratio of split distance to patch side length (matches `egw_terrain.wgsl` morph range).
+/// Ratio of split distance to patch side length: a patch of side `S` is replaced by its four
+/// children while the camera is horizontally within `S * QUADTREE_SPLIT_RATIO * split_scale` of
+/// its footprint (`egw_terrain.wgsl` hardcodes the same ratio, see [`geomorph_band`]).
 pub const QUADTREE_SPLIT_RATIO: f32 = 1.85;
+
+/// Smallest per-tier split scale. Below `~0.8` a patch's far corner is further away than its
+/// parent's merge distance, so no geomorph band can keep neighbouring patches crack-free; `1.0`
+/// leaves a band `~0.36` patch sides wide. Low tiers save triangles through
+/// [`EgwRenderBudget::min_cdlod_level`] (the depth cap) instead.
+pub const QUADTREE_MIN_SPLIT_SCALE: f32 = 1.0;
+
+/// Largest per-tier split scale.
+pub const QUADTREE_MAX_SPLIT_SCALE: f32 = 2.0;
+
+/// Slack (Quake units) at both ends of the geomorph band, covering the camera travel between two
+/// CPU quadtree evaluations ([`QUADTREE_REFRESH_DISTANCE`]). Capped at 4% of the patch side.
+pub const GEOMORPH_MARGIN: f32 = 64.0;
+
+/// Camera travel (Quake units) after which patch splits are re-evaluated on the CPU. Must stay
+/// well below [`GEOMORPH_MARGIN`]: the shader morphs against the live camera every frame.
+pub const QUADTREE_REFRESH_DISTANCE: f32 = 16.0;
+
+/// Per-tier quadtree split scale for `budget` (`cdlod_base_distance / 2048`, clamped). The value
+/// baked into a world's terrain materials at spawn must also drive its CPU patch selection.
+#[must_use]
+pub fn quadtree_split_scale(budget: &EgwRenderBudget) -> f32 {
+    let scale = budget.cdlod_base_distance / 2048.0;
+    if scale.is_finite() {
+        scale.clamp(QUADTREE_MIN_SPLIT_SCALE, QUADTREE_MAX_SPLIT_SCALE)
+    } else {
+        QUADTREE_MIN_SPLIT_SCALE
+    }
+}
+
+/// Horizontal camera distances `(start, end)` between which a patch of side `patch_size` slides
+/// its odd vertices onto its parent's grid, or `None` for whole-tile root patches (they have no
+/// parent to merge into). **`egw_terrain.wgsl` mirrors this formula; change both together.**
+///
+/// With `R = patch_size * QUADTREE_SPLIT_RATIO * split_scale` (this patch's own split distance):
+/// - `end = 2R - margin`: the parent merges back once the camera is `2R` from the parent's
+///   footprint, and every vertex of this patch is at least that far away by then, so the patch
+///   already matches the parent's unmorphed grid when it is swapped out.
+/// - `start = R + sqrt(2) * patch_size + margin`: while this patch (or a same-sized neighbour) is
+///   split, none of its vertices can be further away than that, so the patch is unmorphed along
+///   every edge shared with finer patches and at the instant its own children replace it.
+#[must_use]
+pub fn geomorph_band(patch_size: f32, tile_size: f32, split_scale: f32) -> Option<(f32, f32)> {
+    if patch_size >= tile_size * 0.999 {
+        return None;
+    }
+    let split_dist = patch_size * QUADTREE_SPLIT_RATIO * split_scale.max(QUADTREE_MIN_SPLIT_SCALE);
+    let margin = GEOMORPH_MARGIN.min(patch_size * 0.04);
+    let end = 2.0 * split_dist - margin;
+    let start = (split_dist + patch_size * 1.4143 + margin).min(end - 1.0);
+    Some((start, end))
+}
 
 /// Number of raymarch steps used when precomputing each texel's sun horizon self-shadow factor.
 const HORIZON_TRACE_STEPS: usize = 12;
@@ -89,32 +146,18 @@ impl TerrainQuadNode {
         Aabb::from_min_max(lo, hi)
     }
 
-    /// Distance from Z-up `point` to this node's 3D axial bounding box.
+    /// Horizontal (id Tech 3 XY) distance from Z-up `point` to this node's square footprint.
+    ///
+    /// Deliberately ignores height: `egw_terrain.wgsl` morphs on the horizontal camera distance of
+    /// each vertex, and split selection has to use the same metric to stay inside
+    /// [`geomorph_band`].
     #[must_use]
-    pub fn distance_to(&self, point: Vec3) -> f32 {
-        let lo = Vec3::new(self.origin_xy[0], self.origin_xy[1], self.min_z);
-        let hi = Vec3::new(
-            self.origin_xy[0] + self.size,
-            self.origin_xy[1] + self.size,
-            self.max_z,
-        );
-        let nearest = point.clamp(lo, hi);
-        let d = point.distance(nearest);
+    pub fn horizontal_distance_to(&self, point: Vec3) -> f32 {
+        let lo = Vec2::new(self.origin_xy[0], self.origin_xy[1]);
+        let hi = lo + Vec2::splat(self.size);
+        let p = Vec2::new(point.x, point.y);
+        let d = p.distance(p.clamp(lo, hi));
         if d.is_finite() { d } else { f32::MAX }
-    }
-
-    /// Conservative bounding sphere `(center_et, radius)` in id Tech 3 Z-up space.
-    #[must_use]
-    pub fn bounding_sphere_et(&self) -> (Vec3, f32) {
-        let lo = Vec3::new(self.origin_xy[0], self.origin_xy[1], self.min_z);
-        let hi = Vec3::new(
-            self.origin_xy[0] + self.size,
-            self.origin_xy[1] + self.size,
-            self.max_z,
-        );
-        let center = (lo + hi) * 0.5;
-        let radius = ((hi - lo) * 0.5).length();
-        (center, radius)
     }
 }
 
@@ -172,14 +215,20 @@ impl TerrainTileQuadtree {
         }
     }
 
-    /// Select visible patch node indices for `camera_et` and write `true`/`false` into `active`
-    /// (resized to `self.nodes.len()`). `depth_cap` lets `Low` / `Mid` tiers clamp maximum
-    /// subdivision cleanly.
+    /// Select the patch nodes drawn for `camera_et` and write `true`/`false` into `active`
+    /// (resized to `self.nodes.len()`).
+    ///
+    /// `split_scale` must be the [`quadtree_split_scale`] baked into this world's terrain
+    /// materials. `min_cdlod_level` lets `Low` / `Minimal` tiers cap the subdivision depth.
+    ///
+    /// Selection is purely distance based: Bevy frustum-culls every patch per view from its
+    /// [`Aabb`], so patches outside the main camera still cast sun shadows into it and nothing has
+    /// to be re-selected (or can be missing at the screen edge) when the camera only turns.
     pub fn select_visible(
         &self,
         camera_et: Vec3,
-        frustum: Option<&EgwFrustumPlanes>,
-        budget: &EgwRenderBudget,
+        split_scale: f32,
+        min_cdlod_level: u32,
         active: &mut Vec<bool>,
     ) {
         active.clear();
@@ -189,17 +238,13 @@ impl TerrainTileQuadtree {
         }
         let max_depth = self
             .max_depth
-            .saturating_sub(budget.min_cdlod_level.min(self.max_depth));
-        let dist_scale = (budget.cdlod_base_distance / 2048.0).clamp(0.45, 2.0);
-        select_recursive(
-            &self.nodes,
-            0,
-            camera_et,
-            frustum,
-            max_depth,
-            dist_scale,
-            active,
-        );
+            .saturating_sub(min_cdlod_level.min(self.max_depth));
+        let dist_scale = if split_scale.is_finite() {
+            split_scale.clamp(QUADTREE_MIN_SPLIT_SCALE, QUADTREE_MAX_SPLIT_SCALE)
+        } else {
+            QUADTREE_MIN_SPLIT_SCALE
+        };
+        select_recursive(&self.nodes, 0, camera_et, max_depth, dist_scale, active);
     }
 }
 
@@ -377,7 +422,6 @@ fn select_recursive(
     nodes: &[TerrainQuadNode],
     idx: usize,
     camera_et: Vec3,
-    frustum: Option<&EgwFrustumPlanes>,
     max_depth: u32,
     dist_scale: f32,
     active: &mut [bool],
@@ -386,21 +430,13 @@ fn select_recursive(
     if node.fully_cutout {
         return;
     }
-    if let Some(f) = frustum {
-        let (center, radius) = node.bounding_sphere_et();
-        if !f.intersects_sphere(center, radius + 32.0) {
-            return;
-        }
-    }
     let split_dist = node.size * QUADTREE_SPLIT_RATIO * dist_scale;
     if node.depth < max_depth
         && let Some(children) = node.children
-        && node.distance_to(camera_et) < split_dist
+        && node.horizontal_distance_to(camera_et) < split_dist
     {
         for child in children {
-            select_recursive(
-                nodes, child, camera_et, frustum, max_depth, dist_scale, active,
-            );
+            select_recursive(nodes, child, camera_et, max_depth, dist_scale, active);
         }
     } else {
         active[idx] = true;
@@ -640,10 +676,11 @@ mod tests {
         let mut active = Vec::new();
 
         // Far camera: entire tile collapses to 1 coarse root patch.
+        let scale = quadtree_split_scale(&budget);
         qt.select_visible(
             Vec3::new(40_000.0, 40_000.0, 500.0),
-            None,
-            &budget,
+            scale,
+            budget.min_cdlod_level,
             &mut active,
         );
         let far_count = active.iter().filter(|&&v| v).count();
@@ -651,7 +688,12 @@ mod tests {
         assert!(active[0]);
 
         // Near camera inside tile corner: subdivides down to fine depth-3 leaves.
-        qt.select_visible(Vec3::new(500.0, 500.0, 300.0), None, &budget, &mut active);
+        qt.select_visible(
+            Vec3::new(500.0, 500.0, 300.0),
+            scale,
+            budget.min_cdlod_level,
+            &mut active,
+        );
         let near_count = active.iter().filter(|&&v| v).count();
         assert!(
             near_count > 10,
@@ -664,6 +706,111 @@ mod tests {
                 .enumerate()
                 .any(|(i, &on)| on && qt.nodes[i].depth == QUADTREE_MAX_DEPTH)
         );
+    }
+
+    /// Morph factor `egw_terrain.wgsl` applies to a vertex of a `patch_size` patch at horizontal
+    /// camera distance `dist`.
+    fn shader_morph(patch_size: f32, tile_size: f32, split_scale: f32, dist: f32) -> f32 {
+        geomorph_band(patch_size, tile_size, split_scale).map_or(0.0, |(start, end)| {
+            ((dist - start) / (end - start).max(1.0)).clamp(0.0, 1.0)
+        })
+    }
+
+    #[test]
+    fn geomorph_band_is_ordered_and_roots_never_morph() {
+        for split_scale in [0.3_f32, 1.0, 1.25, 2.0] {
+            assert_eq!(geomorph_band(12_288.0, 12_288.0, split_scale), None);
+            for size in [1536.0_f32, 3072.0, 6144.0] {
+                let (start, end) = geomorph_band(size, 12_288.0, split_scale).expect("band");
+                let split = size * QUADTREE_SPLIT_RATIO * split_scale.max(QUADTREE_MIN_SPLIT_SCALE);
+                // Unmorphed across its own split, fully morphed before the parent merges at `2R`.
+                assert!(start > split + size * std::f32::consts::SQRT_2);
+                assert!(start < end && end < 2.0 * split);
+            }
+        }
+    }
+
+    #[test]
+    fn geomorph_band_keeps_patch_edges_crack_free_at_every_split_scale() {
+        const TILE: f32 = 12_288.0;
+        let tiles: Vec<_> = (0..4)
+            .map(|i| test_tile([(i % 2) as f32 * TILE, (i / 2) as f32 * TILE], TILE, 33))
+            .collect();
+        let trees: Vec<_> = tiles
+            .iter()
+            .enumerate()
+            .map(|(i, (tile, data))| TerrainTileQuadtree::build(i, tile, data, QUADTREE_MAX_DEPTH))
+            .collect();
+        let mut active = Vec::new();
+        let mut mixed_edges = 0usize;
+        for split_scale in [1.0_f32, 1.25, 2.0] {
+            for step in 0..24 {
+                // Deterministic sweep across and around the 2 x 2 tile block.
+                let t = step as f32;
+                let camera = Vec3::new(
+                    -5000.0 + t * 1523.0,
+                    9000.0 + (t * 0.7).sin() * 11_000.0,
+                    400.0,
+                );
+                // The shader morphs against the live camera, which may have travelled up to
+                // `QUADTREE_REFRESH_DISTANCE` since the CPU last selected patches.
+                let gpu_camera = Vec2::new(camera.x + 11.0, camera.y - 11.0);
+                let mut patches: Vec<TerrainQuadNode> = Vec::new();
+                for qt in &trees {
+                    qt.select_visible(camera, split_scale, 0, &mut active);
+                    patches.extend(
+                        qt.nodes
+                            .iter()
+                            .zip(&active)
+                            .filter(|(_, on)| **on)
+                            .map(|(node, _)| *node),
+                    );
+                }
+                for fine in &patches {
+                    let f_lo = Vec2::from_array(fine.origin_xy);
+                    let f_hi = f_lo + Vec2::splat(fine.size);
+                    for coarse in patches.iter().filter(|c| c.size > fine.size) {
+                        let c_lo = Vec2::from_array(coarse.origin_xy);
+                        let c_hi = c_lo + Vec2::splat(coarse.size);
+                        if f_hi.x < c_lo.x || f_lo.x > c_hi.x || f_hi.y < c_lo.y || f_lo.y > c_hi.y
+                        {
+                            continue;
+                        }
+                        assert!(
+                            coarse.size <= fine.size * 2.0,
+                            "touching patches may differ by one level only"
+                        );
+                        mixed_edges += 1;
+                        let quad = fine.size / PATCH_GRID_QUADS as f32;
+                        for i in 0..=PATCH_GRID_QUADS {
+                            let along = i as f32 * quad;
+                            for vertex in [
+                                Vec2::new(f_lo.x + along, f_lo.y),
+                                Vec2::new(f_lo.x + along, f_hi.y),
+                                Vec2::new(f_lo.x, f_lo.y + along),
+                                Vec2::new(f_hi.x, f_lo.y + along),
+                            ] {
+                                if vertex.cmplt(c_lo).any() || vertex.cmpgt(c_hi).any() {
+                                    continue;
+                                }
+                                // A shared vertex: the fine patch must already sit on the coarse
+                                // patch's grid, and the coarse patch must not have left its own.
+                                let dist = vertex.distance(gpu_camera);
+                                assert!(
+                                    shader_morph(fine.size, TILE, split_scale, dist) >= 1.0,
+                                    "fine patch not fully morphed at a coarser neighbour"
+                                );
+                                assert!(
+                                    shader_morph(coarse.size, TILE, split_scale, dist) <= 0.0,
+                                    "coarse patch morphed at a finer neighbour"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(mixed_edges > 0, "sweep never produced a LOD boundary");
     }
 
     #[test]
@@ -723,7 +870,12 @@ mod tests {
 
         let budget = EgwRenderBudget::for_tier(crate::hardware_profile::HardwareTier::High);
         let mut active = Vec::new();
-        qt.select_visible(Vec3::new(128.0, 128.0, 64.0), None, &budget, &mut active);
+        qt.select_visible(
+            Vec3::new(128.0, 128.0, 64.0),
+            quadtree_split_scale(&budget),
+            budget.min_cdlod_level,
+            &mut active,
+        );
         assert!(
             !active[children[0]],
             "fully cutout quadrant must stay hidden"
