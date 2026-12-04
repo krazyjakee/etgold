@@ -5,8 +5,9 @@
 //! embedded player walk back out (#87). Like the stock W:ET tank (`G_Damage(other, ent, ent,
 //! NULL, NULL, 9999, 0, MOD_CRUSH)`), a hull that moves into a player on foot crushes them.
 //! Without friendly fire (Native servers), teammates and spawn-shielded players are pushed along
-//! with the hull instead (`G_TryPushingEntity`), or left where they are when the world blocks
-//! the push.
+//! with the hull instead (`G_TryPushingEntity`). When the world blocks that push the hull is
+//! blocked like a stock mover (`G_MoverPush` failing): it returns to its pre-move pose and stops,
+//! so it never clips through a pinned teammate.
 
 use etgold_physics::{
     CollisionWorld, ENTITYNUM_WORLD, MASK_PLAYERSOLID, OrientedBox, PmFlags, STAND_MAXS,
@@ -59,18 +60,23 @@ fn penetrates(hull: &OrientedBox, origin: Vec3, mins: Vec3, maxs: Vec3) -> bool 
 impl NativeVehicleGameHost {
     /// Crush (or push aside) players on foot the hull of `vehicle_idx` moved into while stepping
     /// from `before` to its current pose. Call after the hull's `vmove` + `link_entity`.
+    ///
+    /// Returns `true` when a player the hull may not crush could not be pushed: the hull has then
+    /// been put back at `before` with its horizontal velocity cleared, and the caller must re-link
+    /// it (and re-sync occupants).
+    #[must_use]
     pub(in crate::vehicles) fn crush_players_under_vehicle(
         &mut self,
         vehicle_idx: usize,
         before: HullPose,
         level_time: i32,
         world: &dyn CollisionWorld,
-    ) {
+    ) -> bool {
         let Some(v) = self.vehicles.get(vehicle_idx) else {
-            return;
+            return false;
         };
         if !v.is_present() || v.is_destroyed() {
-            return;
+            return false;
         }
         let after = HullPose {
             origin: v.move_state.origin,
@@ -82,14 +88,14 @@ impl NativeVehicleGameHost {
             || !travel.is_finite()
             || !turn.is_finite()
         {
-            return;
+            return false;
         }
         let (mins, maxs) = (v.spec.hull_mins, v.spec.hull_maxs);
         let (Some(hull_before), Some(hull_after)) = (
             OrientedBox::new(before.origin, before.angles, mins, maxs),
             OrientedBox::new(after.origin, after.angles, mins, maxs),
         ) else {
-            return;
+            return false;
         };
         let vehicle_ent = v.entity_num;
         // `script_mover_blocked` credits the mover; credit the driver behind the controls.
@@ -127,6 +133,7 @@ impl NativeVehicleGameHost {
         // Deterministic order regardless of `HashMap` iteration.
         hits.sort_unstable_by_key(|&(cid, _)| cid);
 
+        let mut blocked = false;
         for (cid, origin) in hits {
             let Some(team) = self.players.get(&cid).map(|p| p.team) else {
                 continue;
@@ -151,8 +158,18 @@ impl NativeVehicleGameHost {
                 );
                 continue;
             }
-            self.push_player_with_hull(cid, origin, before, after, vehicle_ent, world);
+            if !self.push_player_with_hull(cid, origin, before, after, vehicle_ent, world) {
+                blocked = true;
+            }
         }
+        if blocked && let Some(v) = self.vehicles.get_mut(vehicle_idx) {
+            v.move_state.origin = before.origin;
+            v.move_state.hull_angles = before.angles;
+            v.move_state.velocity.x = 0.0;
+            v.move_state.velocity.y = 0.0;
+            tracing::debug!(vehicle = vehicle_ent, "vehicle blocked by a player it cannot crush");
+        }
+        blocked
     }
 
     /// A crushed body is past `GIB_HEALTH`: no revive, straight to limbo (as when tapping out).
@@ -171,8 +188,8 @@ impl NativeVehicleGameHost {
         }
     }
 
-    /// `G_TryPushingEntity`: move a player the hull may not crush along with the hull's motion,
-    /// leaving them in place when the world blocks the push.
+    /// `G_TryPushingEntity`: move a player the hull may not crush along with the hull's motion.
+    /// Returns `false` (player left in place) when the world blocks the push.
     fn push_player_with_hull(
         &mut self,
         client: i32,
@@ -181,15 +198,15 @@ impl NativeVehicleGameHost {
         after: HullPose,
         vehicle_ent: i32,
         world: &dyn CollisionWorld,
-    ) {
+    ) -> bool {
         let Some(p) = self.players.get_mut(&client) else {
-            return;
+            return true;
         };
         let carried = carry_point(before, after, origin);
         // Keep the player's height: the hull pushes sideways, it does not lift or bury anyone.
         let target = Vec3::new(carried.x, carried.y, origin.z);
         if !target.is_finite() {
-            return;
+            return false;
         }
         let (mins, maxs) = if p.pm_ps.maxs.z > p.pm_ps.mins.z {
             (p.pm_ps.mins, p.pm_ps.maxs)
@@ -206,10 +223,11 @@ impl NativeVehicleGameHost {
             false,
         );
         if tr.start_solid || tr.all_solid || tr.fraction < 1.0 {
-            return;
+            return false;
         }
         p.pm_ps.origin = target;
         p.wire_ps.origin = target;
+        true
     }
 }
 

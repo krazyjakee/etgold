@@ -34,7 +34,7 @@ Several gaps showed up in more than one area. Each workstream below is sized to 
 5. **Max health on the wire** (C4, E3): **quick win.** Write `STAT_MAX_HEALTH` (stats[3]); the HUD health bar is currently wrong. Spawn medics at max/1.12.
 6. **World effects and dead-body physics** (A6, C2, C3, E4). Turn fall events into `MOD_FALLING` damage, add drowning and slime/lava (`P_WorldEffects`), and keep running pmove (`PM_DEAD`) on dead bodies so they don't hang in mid-air.
 7. **Knockback** (A8, B3, E6). Port the `G_Damage` knockback impulse and `PMF_TIME_KNOCKBACK` for bullets and explosions (this also enables explosive jumps).
-8. **Respawn model and reinforcement timer** (C5, D-respawn, E7). Native respawns each player 10 s after death while the HUD counts down ET's 30 s waves. Either adopt `g_redlimbotime`/`g_bluelimbotime` waves or publish the real respawn deadline. **Decision needed.**
+8. **Respawn model and reinforcement timer** (C5, D-respawn, E7). Native respawns each player 10 s after death while the HUD counts down ET's 30 s waves. **Decided: adopt `g_redlimbotime`/`g_bluelimbotime` reinforcement waves.**
 9. **Vote rules** (D1): **quick win.** A timeout must fail the vote (unopposed map or restart votes currently pass), only human non-spectators should count as voters, and `vote_limit` is missing.
 10. **Engineer economy** (B5, B8, D2, D3, D4). Construction and vehicle repair should cost the charge bar, half-built objectives should decay after 30 s idle, players standing in a build should be warned and then gibbed instead of blocking it forever, and pliers need a world line-of-sight trace. Mine arm rate should be 12, teams should be able to defuse their own charges, and satchels should be disarmable.
 11. **Landmine model** (B2). Use ET's 64 u sphere with |dz| < 45, a 2 s prime delay after arming, and the triggered → wait for step-off → 300 ms detonation flow, with triggered mines still defusable. Splash radius should be 250. Don't send enemy mines to clients that haven't spotted them (snapshot filter, E-#57).
@@ -42,7 +42,7 @@ Several gaps showed up in more than one area. Each workstream below is sized to 
 13. **HUD data feeds** (E5, E8, E9). Add command map and compass teammates via `G_SendMapEntityInfo`, the scoreboard (`sc0`/`sc1`), team overlay (`tinfo`), `identifyClient`, and the Legacy chat/voice-chat formats (team chat is currently attributed to slot 0). Broadcast obituaries instead of distance-culling them.
 14. **Round flow** (D5, D6, D10). Warmup, countdown and ready-up; new players start as spectators with team balance enforced; intermission freezes play; then `vstr nextmap`. `.egw` maps without territories also need a timelimit and an end.
 15. **Weapon rule details** (A5, A7, A9). Port the flamethrower (it currently does 0 damage). Headshots should be blocked for the knife and MGs, and need the long-range falloff and the 0.8 first-headshot helmet factor. Add backstab (`MOD_BACKSTAB`), fixed rifle spread and scope sway.
-16. **XP, skills, ranks and covert disguise** (C8, C9, B6). This is entirely missing, so every skill-gated ability and cost is at level 0. **Decision needed:** port it or keep it out of EGW by design.
+16. **XP, skills, ranks and covert disguise** (C8, C9, B6). This is entirely missing, so every skill-gated ability and cost is at level 0. **Decided: port it.**
 17. **Lifecycle hygiene** (C6, C10, A10). Switching team should mean `MOD_SWITCHTEAM` plus limbo, not a free heal and respawn, and must not delete planted dynamite. `/kill` should give a `MOD_SUICIDE` obituary and go straight to limbo. Spawn should reset stamina and breath and set `PMF_RESPAWNED` and `EF_TELEPORT_BIT`. The damage direction sign is reversed (and a test locks it in). Add medic revive fidelity: refund missed syringes, the 2.1 s revive lock, invulnerability that firing doesn't cancel, and `HINT_REVIVE`.
 18. **Authored world entities** (D9, D10). Support `trigger_hurt`, `target_speaker` and `func_door` (the init template and the navmesh already assume them), and make vehicles carry players standing on their decks.
 19. **Objective feedback** (D8). Add popups, team voice lines, `CS_OID_TRIGGERS`/`CS_OID_DATA` and the indicator entities so objectives appear on the command map. Building a command post should grant its charge-time bonus.
@@ -50,11 +50,28 @@ Several gaps showed up in more than one area. Each workstream below is sized to 
 ### Quick wins (each a few lines)
 `STAT_MAX_HEALTH` (#5) · vote timeout fails (#9) · broadcast `EV_OBITUARY` · `EF_TELEPORT_BIT` on spawn and revive · damage direction sign (and its test) · mine arm rate 12 and splash radius 250 · health cabinet 20 HP/s · reset stamina and breath on spawn · smoke canister impact damage.
 
-### Decisions needed from the project owner
-1. **Respawn:** ET reinforcement waves, or per-player respawn with a correct HUD timer?
-2. **XP, skills and ranks** on native worlds: port them, or leave them out by design?
-3. **Friendly fire on native servers.** It is currently always off. That changes ET's tank-crushes-teammates and teammate-sets-off-mine behaviour, and some team-damage rules.
-4. **Unsupported `.egw` entities:** which ET entity classes should EGW support (`trigger_hurt`, `func_door`, `target_speaker` at minimum)?
+### Decisions (project owner, 2026-12-04)
+1. **Respawn: ET reinforcement waves.** Port `g_redlimbotime`/`g_bluelimbotime` wave respawns (limbo → reinforce) and publish them so the cgame timer is correct (workstream 8).
+2. **XP, skills and ranks: port them** on native worlds (workstream 16), including the skill-gated abilities and costs, `STAT_XP`, and `r`/`s` in `CS_PLAYERS`.
+3. **Friendly fire stays off on native servers**, with two rules:
+   - The **planter can trigger their own landmines** (already done; keep this when the landmine model is reworked in workstream 11). Teammates still never trigger them.
+   - **Tanks never crush teammates, but they must not clip through them either.** Teammates are pushed along with the hull, and if the push is blocked (e.g. pinned against a wall), the vehicle is blocked and stops, like a stock mover whose `G_MoverPush` fails. Implemented 2026-12-04 in `vehicles/combat/crush.rs`.
+4. **`.egw` entity support:** no decision yet; the suggested tiers below are open for review.
+
+#### Suggested `.egw` entity support
+- **Tier 1 (do first: cheap, already assumed by tooling, high value):**
+  - `trigger_hurt` for death pits, deep water and minefields (the init template already writes it).
+  - `target_speaker` for ambient and looped sounds (also written by the template).
+  - `func_door` / `func_door_rotating`, which the bot navmesh already treats as doorways. Include team-locked and keyed variants.
+  - `target_location` for location names in team chat and `tinfo` (pairs with workstream 13).
+- **Tier 2 (simple map logic without porting `g_script`):**
+  - `trigger_multiple` / `trigger_once` with `target_relay` / `target_delay` to fire doors, speakers and hurt zones.
+  - `trigger_push` for jump pads.
+  - `func_explosive` for generic destructible walls not tied to an `egw_objective`.
+  - `misc_commandmap_marker` for command map labels.
+- **Skip:**
+  - ET's `script_mover` / `g_script` scripting. `egw_objective`, territories and native vehicles cover these use cases with ETGold's own model.
+  - `alarm_box`, `props_*` furniture physics, `trigger_flagonly*`, `misc_gamemodel` (EGW has its own props), and the single-player AI entities.
 
 ---
 
