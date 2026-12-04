@@ -11,7 +11,7 @@ use super::vfs_load::{
     build_enemy_clusters, direct_fallback_path, directive_target_pos, ensure_cached_offmesh_index,
     find_squad_anchor,
 };
-use super::{BotRuntime, HUMAN_ASSIST_DURATION_MS};
+use super::{BotRuntime, FOOT_GOAL_HOLD_MS, HUMAN_ASSIST_DURATION_MS};
 use crate::bots::classic_modes::ClassicBotContext;
 use crate::bots::locomotion::LocalObstacle;
 use crate::bots::objectives::{BotStrategicProfile, SectorDefenseAsset};
@@ -137,6 +137,8 @@ impl BotRuntime {
                 continue;
             };
             let enemy_clusters = build_enemy_clusters(engine, enemy_team, ctx.players);
+            // MG42 emplacements are crewed by `mg42.plan_team` below (feeding them here too would
+            // double-assign gunners); maps carry no overwatch / mine-approach data yet.
             let defense_assets: [SectorDefenseAsset; 0] = [];
             let mut assignments = self.territory_director.plan_team(
                 engine,
@@ -595,7 +597,14 @@ impl BotRuntime {
                 }
             }
 
-            if let Some((goal_pos, goal_id)) = desired_goal {
+            // The foot step is steering toward its own short-term destination (revive, build,
+            // pickup, ...) and routes it itself; don't yank the path back to the tactical goal.
+            let foot_goal_active = self.brains.get(&slot).is_some_and(|b| {
+                ctx.level_time_ms.saturating_sub(b.foot_goal_ms) < FOOT_GOAL_HOLD_MS
+            });
+            if !foot_goal_active
+                && let Some((goal_pos, goal_id)) = desired_goal
+            {
                 let goal_moved =
                     prev_goal.is_none_or(|g| g.distance_squared(goal_pos) > 32.0 * 32.0);
                 if current_path_stale || goal_moved {

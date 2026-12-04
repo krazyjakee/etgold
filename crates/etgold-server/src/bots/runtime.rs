@@ -52,6 +52,14 @@ const MAX_SENSORY_EVENTS: usize = 128;
 /// Duration (ms) a bot prioritizes answering a human squad support request.
 const HUMAN_ASSIST_DURATION_MS: i32 = 8_000;
 
+/// How long (ms) after the foot step last owned the bot's destination the tactical pass keeps
+/// off `agent.goal` (a few steering ticks of slack for scheduler round-robin gaps).
+const FOOT_GOAL_HOLD_MS: i32 = 600;
+
+/// Foot destinations at most this far away (Quake units) walk a direct path immediately instead
+/// of waiting on the budgeted A* queue (final approach to a revive / build / pickup spot).
+const FOOT_DIRECT_PATH_DIST: f32 = 192.0;
+
 /// Per-bot stateful AI brains covering perception, aiming, class state machines, fireteams,
 /// vehicles, emplacements, and active objective assignments.
 #[derive(Debug, Clone)]
@@ -80,6 +88,10 @@ struct BotBrainState {
     last_damage_yaw: Option<f32>,
     last_damage_ms: i32,
     last_territory_cmd_ms: i32,
+    /// Level time (ms) the foot step last drove the bot toward its own short-term destination
+    /// (revive, build/plant, pickup, hazard escape, fireteam follow, human assist). While recent,
+    /// the tactical pass leaves `agent.goal` / the navmesh path to the foot step.
+    foot_goal_ms: i32,
 }
 
 impl Default for BotBrainState {
@@ -109,6 +121,7 @@ impl Default for BotBrainState {
             last_damage_yaw: None,
             last_damage_ms: i32::MIN / 2,
             last_territory_cmd_ms: i32::MIN / 2,
+            foot_goal_ms: i32::MIN / 2,
         }
     }
 }

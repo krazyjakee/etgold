@@ -19,8 +19,10 @@ use crate::bots::vehicles::find_vehicle_repair_directive;
 /// `team_maxLandmines` default limit per team.
 const TEAM_MAX_LANDMINES: usize = 10;
 
-/// Engineer bots take on `.egw` map objectives within this squared distance (S2).
-const BOT_OBJECTIVE_RANGE_SQ: f32 = 2_000.0 * 2_000.0;
+/// Engineer bots take on `.egw` map objectives within this squared distance (S2). Sized for large
+/// open maps (Iron Valley is ~49k units across): objectives are reached over the navmesh, so a
+/// short radius meant engineers spawning a sector away never went for them.
+const BOT_OBJECTIVE_RANGE_SQ: f32 = 6_000.0 * 6_000.0;
 
 impl BotRuntime {
     pub(super) fn evaluate_class_brain(
