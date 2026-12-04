@@ -40,8 +40,23 @@ pub struct StreamSurfaceBound {
     pub clusters: Vec<i32>,
 }
 
-/// Compact pre-sliced reduced base-mip buffer retained (within [`STREAMING_COLD_TAIL_BUDGET_BYTES`])
-/// so demoting a texture back down to its distant base mip is instant and requires zero VFS I/O.
+/// Backing storage for a compact reduced base-mip tail used for fast demotion (#18, #112).
+#[derive(Debug, Clone)]
+pub enum StreamedMipTailData {
+    /// Single flat shared byte buffer (`Arc<[u8]>`), avoiding `Arc<Vec<u8>>` double-indirection
+    /// and spare capacity while sharing one allocation across cache and streaming entries.
+    Shared(Arc<[u8]>),
+    /// Pre-built `.etx` file already persisted in the on-disk texture cache: zero extra RAM copy
+    /// at map load; demotion reads the verified mip chain directly from disk (#112).
+    DiskCached {
+        path: PathBuf,
+        key_digest: [u8; 16],
+    },
+}
+
+/// Compact reduced base-mip tail retained (within [`STREAMING_COLD_TAIL_BUDGET_BYTES`], or backed
+/// by an on-disk `.etx` cache file) so demoting a texture back down to its distant base mip needs
+/// zero VFS decoding or mip generation (#18, #112).
 #[derive(Debug, Clone)]
 pub struct StreamedMipTail {
     /// Width of the reduced base mip level.
@@ -54,14 +69,88 @@ pub struct StreamedMipTail {
     pub format: TextureFormat,
     /// Top mip levels skipped relative to full resolution.
     pub mip_skip: u32,
-    /// Contiguous GPU mip chain bytes from `mip_skip` down to `1×1`.
-    pub data: Arc<Vec<u8>>,
+    /// Shared byte slice or on-disk `.etx` reference.
+    pub data: StreamedMipTailData,
 }
 
 impl StreamedMipTail {
-    /// Builds a GPU-only Bevy [`Image`] from this reduced mip tail.
+    /// Wraps an already-shared flat byte slice (`Arc<[u8]>`) without cloning its bytes (#112).
     #[must_use]
-    pub fn to_bevy_image(&self, sampler: ImageSamplerDescriptor) -> Image {
+    pub const fn from_shared_bytes(
+        width: u32,
+        height: u32,
+        mip_level_count: u32,
+        format: TextureFormat,
+        mip_skip: u32,
+        data: Arc<[u8]>,
+    ) -> Self {
+        Self {
+            width,
+            height,
+            mip_level_count,
+            format,
+            mip_skip,
+            data: StreamedMipTailData::Shared(data),
+        }
+    }
+
+    /// Creates a zero-RAM-copy tail backed by an already-persisted `.etx` cache file (#112).
+    #[must_use]
+    pub const fn from_disk_cache(
+        width: u32,
+        height: u32,
+        mip_level_count: u32,
+        format: TextureFormat,
+        mip_skip: u32,
+        path: PathBuf,
+        key_digest: [u8; 16],
+    ) -> Self {
+        Self {
+            width,
+            height,
+            mip_level_count,
+            format,
+            mip_skip,
+            data: StreamedMipTailData::DiskCached { path, key_digest },
+        }
+    }
+
+    /// Resident CPU RAM bytes retained by this tail (`0` for [`StreamedMipTailData::DiskCached`]).
+    #[must_use]
+    pub fn memory_bytes(&self) -> usize {
+        match &self.data {
+            StreamedMipTailData::Shared(bytes) => bytes.len(),
+            StreamedMipTailData::DiskCached { .. } => 0,
+        }
+    }
+
+    /// Returns the shared byte slice when this tail is RAM-backed (`None` when disk-cached).
+    #[must_use]
+    pub fn shared_bytes(&self) -> Option<&Arc<[u8]>> {
+        match &self.data {
+            StreamedMipTailData::Shared(bytes) => Some(bytes),
+            StreamedMipTailData::DiskCached { .. } => None,
+        }
+    }
+
+    /// Builds a GPU-only Bevy [`Image`] from this reduced mip tail (returns `None` when a
+    /// disk-cached `.etx` file was removed or corrupted externally so callers fall back to VFS).
+    #[must_use]
+    pub fn to_bevy_image(&self, sampler: ImageSamplerDescriptor) -> Option<Image> {
+        let bytes = match &self.data {
+            StreamedMipTailData::Shared(shared) => shared.to_vec(),
+            StreamedMipTailData::DiskCached { path, key_digest } => {
+                let cached = load_cached_texture_at_path(path, *key_digest)?;
+                if cached.width != self.width
+                    || cached.height != self.height
+                    || cached.mip_level_count != self.mip_level_count
+                    || cached.format != self.format
+                {
+                    return None;
+                }
+                cached.data
+            }
+        };
         let mut image = Image::new_uninit(
             Extent3d {
                 width: self.width,
@@ -74,8 +163,8 @@ impl StreamedMipTail {
         );
         image.texture_descriptor.mip_level_count = self.mip_level_count;
         image.sampler = ImageSampler::Descriptor(sampler);
-        image.data = Some((*self.data).clone());
-        image
+        image.data = Some(bytes);
+        Some(image)
     }
 }
 
@@ -750,7 +839,7 @@ impl TextureStreamingState {
             return false;
         };
         if let Some(ref tail) = old.demoted_tail {
-            self.cold_tail_bytes = self.cold_tail_bytes.saturating_sub(tail.data.len());
+            self.cold_tail_bytes = self.cold_tail_bytes.saturating_sub(tail.memory_bytes());
         }
         self.reload_sources.remove(&id);
         self.cell_pvs_cache.remove(&id);
@@ -765,7 +854,7 @@ impl TextureStreamingState {
             return;
         }
         if let Some(ref tail) = entry.demoted_tail {
-            let tail_len = tail.data.len();
+            let tail_len = tail.memory_bytes();
             if self.cold_tail_bytes.saturating_add(tail_len) <= STREAMING_COLD_TAIL_BUDGET_BYTES {
                 self.cold_tail_bytes = self.cold_tail_bytes.saturating_add(tail_len);
             } else {
@@ -776,7 +865,7 @@ impl TextureStreamingState {
         if let Some(old) = self.entries.insert(id, entry)
             && let Some(old_tail) = old.demoted_tail
         {
-            self.cold_tail_bytes = self.cold_tail_bytes.saturating_sub(old_tail.data.len());
+            self.cold_tail_bytes = self.cold_tail_bytes.saturating_sub(old_tail.memory_bytes());
         }
         self.cell_pvs_cache.remove(&id);
         self.base_dim_dirty = true;
@@ -1505,14 +1594,14 @@ mod tests {
 
         // Register `img_target` as currently promoted (`current_mip_skip = 0`) with a cached
         // reduced demotion tail so fast zero-I/O demotion triggers immediately at distance 5000u.
-        let tail = StreamedMipTail {
-            width: 4,
-            height: 4,
-            mip_level_count: 1,
-            format: TextureFormat::Rgba8UnormSrgb,
-            mip_skip: 2,
-            data: Arc::new(vec![128; 64]),
-        };
+        let tail = StreamedMipTail::from_shared_bytes(
+            4,
+            4,
+            1,
+            TextureFormat::Rgba8UnormSrgb,
+            2,
+            Arc::from(vec![128; 64]),
+        );
         let mut entry = make_entry(
             img_target.clone(),
             "textures/test/demote_me",
@@ -1644,5 +1733,31 @@ mod tests {
         assert_eq!(r8_img.texture_descriptor.size.height, 8);
         assert_eq!(r8_img.texture_descriptor.mip_level_count, 4);
         assert_eq!(r8_img.data.as_ref().unwrap()[0], 200);
+    }
+
+    #[test]
+    fn shared_mip_tail_reuses_single_arc_without_cloning_bytes() {
+        let backing: Arc<[u8]> = Arc::from(vec![42u8; 64]);
+        let tail = StreamedMipTail::from_shared_bytes(
+            4,
+            4,
+            1,
+            TextureFormat::Rgba8UnormSrgb,
+            2,
+            Arc::clone(&backing),
+        );
+        let tail_clone = tail.clone();
+        assert_eq!(tail.memory_bytes(), 64);
+        assert!(Arc::ptr_eq(
+            tail.shared_bytes().expect("shared"),
+            tail_clone.shared_bytes().expect("shared clone"),
+        ));
+        assert!(Arc::ptr_eq(&backing, tail.shared_bytes().expect("shared")));
+        assert_eq!(Arc::strong_count(&backing), 3);
+
+        let img = tail
+            .to_bevy_image(TextureQuality::default().sampler_descriptor(false, false))
+            .expect("image from shared tail");
+        assert_eq!(img.data.as_deref(), Some(backing.as_ref()));
     }
 }

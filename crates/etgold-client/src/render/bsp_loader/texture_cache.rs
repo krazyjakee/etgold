@@ -17,11 +17,14 @@ use super::{
     ImageSink, create_missing_texture_image, decode_rgba_from_vfs, read_vfs_texture_bytes,
 };
 use crate::render::image_quality::{
-    MAX_TEXTURE_DIM, MipFilterMode, NormalMipLengths, PendingStreamRegistration, StreamedMipTail,
-    TextureLoadFlags, TextureQuality, apply_picmip, build_downsampled_rgba_mip_image,
-    build_normal_texture_image_from_raw, build_orm_texture_image_from_raw,
-    build_texture_image_with_filter, build_texture_image_with_options, estimate_texture_vram_bytes,
-    max_dim_cap_skips, parse_compressed_dds, streaming_base_mip_skip,
+    CACHED_TEX_FLAG_COMPRESSED_DDS, CACHED_TEX_FLAG_HAS_ALPHA, CachedTextureKind, MAX_TEXTURE_DIM,
+    MipFilterMode, NormalMipLengths, PendingStreamRegistration, STREAMING_COLD_TAIL_BUDGET_BYTES,
+    StreamedMipTail, TextureDiskCacheKey, TextureLoadFlags, TextureQuality, apply_picmip,
+    build_downsampled_rgba_mip_image, build_normal_texture_image_from_raw,
+    build_orm_texture_image_from_raw, build_texture_image_with_filter,
+    build_texture_image_with_options, estimate_texture_vram_bytes, load_cached_texture,
+    max_dim_cap_skips, parse_compressed_dds, save_cached_texture_slice, streaming_base_mip_skip,
+    texture_disk_cache_dir, texture_disk_cache_path,
 };
 use crate::render::material::Q3EnhancedMaterial;
 use crate::render::visual_lab::assets::CosmeticSidecarPacks;
@@ -205,9 +208,127 @@ pub struct TextureCache {
     epoch: u32,
     /// Frames left until the scheduled eviction sweep.
     evict_in: Option<u8>,
+    /// Optional persistent on-disk processed-texture cache directory (`<fs_homepath>/cache/textures`
+    /// #112). Populated automatically from `vfs.config().home_path` in [`Self::sync_vfs`] unless
+    /// explicitly overridden via [`Self::set_disk_cache_dir`].
+    pub(super) disk_cache_dir: Option<std::path::PathBuf>,
+    /// `true` when [`Self::set_disk_cache_dir`] explicitly configured or disabled the disk cache.
+    disk_cache_override: bool,
+    /// Cumulative in-memory cold-tail bytes allocated for streamed textures (bounded by
+    /// [`STREAMING_COLD_TAIL_BUDGET_BYTES`] so workers never allocate throwaway clones, #112).
+    pub(super) cold_tail_bytes: usize,
 }
 
 impl TextureCache {
+    /// Explicitly configures (or disables with `None`) the persistent on-disk processed-texture
+    /// cache directory (`<fs_homepath>/cache/textures`, #112).
+    pub fn set_disk_cache_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        self.disk_cache_dir = dir;
+        self.disk_cache_override = true;
+    }
+
+    /// Active persistent on-disk processed-texture cache directory, if configured (#112).
+    #[must_use]
+    pub fn disk_cache_dir(&self) -> Option<&std::path::Path> {
+        self.disk_cache_dir.as_deref()
+    }
+
+    /// Stable VFS content signature (`self.vfs_sig` when synced, else computed from `vfs`).
+    #[must_use]
+    pub(crate) fn effective_vfs_sig(&self, vfs: &Vfs) -> u64 {
+        if self.vfs_sig != 0 {
+            self.vfs_sig
+        } else {
+            vfs_content_signature(vfs)
+        }
+    }
+
+    /// Deterministic 64-bit hash of discovered cosmetic PBR `.pk3` sidecar packs (`0` when none).
+    #[must_use]
+    pub(crate) fn sidecar_packs_hash(&self) -> u64 {
+        if self.sidecar_packs_sig.is_empty() {
+            return 0;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.sidecar_packs_sig.hash(&mut hasher);
+        hasher.finish() | 1
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn persist_image_to_disk_cache(
+        &self,
+        key: Option<&TextureDiskCacheKey>,
+        image: &Image,
+        full_width: u32,
+        full_height: u32,
+        mip_skip: u32,
+        flags: u32,
+    ) -> Option<(std::path::PathBuf, [u8; 16])> {
+        let cache_dir = self.disk_cache_dir.as_deref()?;
+        let key = key?;
+        let data = image.data.as_deref()?;
+        match save_cached_texture_slice(
+            cache_dir,
+            key,
+            image.texture_descriptor.format,
+            image.texture_descriptor.size.width,
+            image.texture_descriptor.size.height,
+            image.texture_descriptor.mip_level_count,
+            full_width,
+            full_height,
+            mip_skip,
+            flags,
+            data,
+        ) {
+            Ok(path) => Some((path, key.digest_128())),
+            Err(err) => {
+                tracing::debug!(
+                    texture = %key.entry_path,
+                    %err,
+                    "failed to persist processed texture disk cache"
+                );
+                None
+            }
+        }
+    }
+
+    /// Creates a streamed demotion tail: zero-RAM-copy [`StreamedMipTail::from_disk_cache`] when
+    /// `disk_tail` was persisted, else a single flat shared `Arc<[u8]>` within
+    /// [`STREAMING_COLD_TAIL_BUDGET_BYTES`] (#112).
+    pub(super) fn build_mip_tail(
+        &mut self,
+        image: &Image,
+        base_skip: u32,
+        disk_tail: Option<(std::path::PathBuf, [u8; 16])>,
+    ) -> Option<StreamedMipTail> {
+        if base_skip == 0 {
+            return None;
+        }
+        let w = image.texture_descriptor.size.width;
+        let h = image.texture_descriptor.size.height;
+        let mips = image.texture_descriptor.mip_level_count;
+        let fmt = image.texture_descriptor.format;
+        if let Some((path, key_digest)) = disk_tail {
+            return Some(StreamedMipTail::from_disk_cache(
+                w, h, mips, fmt, base_skip, path, key_digest,
+            ));
+        }
+        let data = image.data.as_deref()?;
+        if self.cold_tail_bytes.saturating_add(data.len()) <= STREAMING_COLD_TAIL_BUDGET_BYTES {
+            self.cold_tail_bytes = self.cold_tail_bytes.saturating_add(data.len());
+            Some(StreamedMipTail::from_shared_bytes(
+                w,
+                h,
+                mips,
+                fmt,
+                base_skip,
+                Arc::from(data),
+            ))
+        } else {
+            None
+        }
+    }
+
     /// Clear cached handles (picmip change, `vid_restart`, mod directory switch).
     pub fn clear(&mut self) {
         self.diffuse.clear();
@@ -219,6 +340,7 @@ impl TextureCache {
         self.pending_stream_entries.clear();
         self.fixed_pbr_vram_bytes = 0;
         self.last_normal_lengths = None;
+        self.cold_tail_bytes = 0;
         self.epoch = self.epoch.wrapping_add(1);
     }
 
@@ -250,6 +372,9 @@ impl TextureCache {
     /// `sv_pure` manifest change, or a custom map `.pk3` activating/deactivating), while preserving
     /// decoded textures across VFS rebuilds with identical active paks.
     pub fn sync_vfs(&mut self, vfs: &Arc<Vfs>) {
+        if !self.disk_cache_override {
+            self.disk_cache_dir = texture_disk_cache_dir(&vfs.config().home_path);
+        }
         let id = Arc::as_ptr(vfs) as usize;
         if self.vfs_id == id {
             return;
@@ -387,6 +512,7 @@ impl TextureCache {
             missing_fallback,
             sidecar_hits,
             pending_stream_entries,
+            cold_tail_bytes,
             ..
         } = staged;
         merge(
@@ -416,6 +542,7 @@ impl TextureCache {
             self.missing_fallback = missing_fallback;
         }
         self.sidecar_hits = self.sidecar_hits.max(sidecar_hits);
+        self.cold_tail_bytes = self.cold_tail_bytes.max(cold_tail_bytes);
         self.recompute_fixed_pbr_vram_bytes();
         for reg in pending_stream_entries {
             if !self
@@ -747,6 +874,91 @@ impl TextureCache {
             return (handle, None);
         }
 
+        let stream_base_dim = if self.streaming_enabled
+            && allow_streaming
+            && flags.mipmaps
+            && flags.allow_picmip
+        {
+            self.streaming_base_dim.max(256)
+        } else {
+            0
+        };
+        let diffuse_cache_key = self.disk_cache_dir.as_ref().map(|_| TextureDiskCacheKey {
+            source_checksum: self.effective_vfs_sig(vfs),
+            entry_path: normalized_key.clone(),
+            kind: CachedTextureKind::Diffuse,
+            picmip: flags.picmip_levels(&self.quality),
+            mip_filter: self.mip_filter,
+            mipmaps: flags.mipmaps,
+            clamped,
+            base_dim: stream_base_dim,
+            target_skip: 0,
+            supports_bc: self.supports_bc_compression,
+            pbr_params_hash: 0,
+        });
+
+        // Fast persistent on-disk processed-texture cache hit: bypasses VFS zip/PNG/JPG/TGA
+        // decoding and HQ mip generation completely (#112).
+        if let (Some(cache_dir), Some(cache_key)) =
+            (self.disk_cache_dir.as_deref(), diffuse_cache_key.as_ref())
+            && let Some(cached_tex) = load_cached_texture(cache_dir, cache_key)
+        {
+            let has_alpha = cached_tex.has_alpha();
+            let compressed_dds = cached_tex.compressed_dds();
+            let full_w = cached_tex.full_width;
+            let full_h = cached_tex.full_height;
+            let base_skip = cached_tex.mip_skip;
+            let fmt = cached_tex.format;
+            let w = cached_tex.width;
+            let h = cached_tex.height;
+            let mips = cached_tex.mip_level_count;
+            let sampler = self.quality.sampler_descriptor(clamped, mips > 1);
+            let image = cached_tex.into_bevy_image(sampler);
+            let handle = images.add_image(image);
+            let stream_reg = (base_skip > 0 && stream_base_dim > 0).then(|| {
+                let tail = StreamedMipTail::from_disk_cache(
+                    w,
+                    h,
+                    mips,
+                    fmt,
+                    base_skip,
+                    texture_disk_cache_path(cache_dir, cache_key),
+                    cache_key.digest_128(),
+                );
+                PendingStreamRegistration {
+                    handle: handle.clone(),
+                    vfs_path: texture_path.to_owned(),
+                    normalized_key: normalized_key.clone(),
+                    full_width: full_w,
+                    full_height: full_h,
+                    format: fmt,
+                    clamped,
+                    flags,
+                    mip_filter: self.mip_filter,
+                    compressed_dds,
+                    current_mip_skip: base_skip,
+                    base_mip_skip: base_skip,
+                    demoted_tail: Some(tail),
+                    reload_source: None,
+                }
+            });
+            if let Some(ref reg) = stream_reg {
+                self.pending_stream_entries.push(reg.clone());
+            }
+            self.diffuse.insert(
+                key,
+                CachedDiffuse {
+                    handle: handle.clone(),
+                    found: true,
+                    has_alpha,
+                    dims: Some((full_w, full_h)),
+                    generation,
+                    stream_reg,
+                },
+            );
+            return (handle, None);
+        }
+
         // Fast GPU block-compressed `.dds` (BC7 / BC3 / BC1 / BC5) pass-through (~4× lower VRAM,
         // #18) when supported by the active device. Falls back transparently to RGBA8 decode.
         if self.supports_bc_compression
@@ -757,13 +969,8 @@ impl TextureCache {
         {
             let picmip = flags.picmip_levels(&self.quality);
             if let Some((full_w, full_h, full_mips, _)) = dds.slice_from_mip(picmip) {
-                let base_skip = if self.streaming_enabled
-                    && allow_streaming
-                    && flags.mipmaps
-                    && flags.allow_picmip
-                    && full_mips > 1
-                {
-                    streaming_base_mip_skip(full_w, full_h, self.streaming_base_dim.max(256))
+                let base_skip = if stream_base_dim > 0 && full_mips > 1 {
+                    streaming_base_mip_skip(full_w, full_h, stream_base_dim)
                 } else {
                     0
                 };
@@ -773,18 +980,21 @@ impl TextureCache {
                 if let Some(image) =
                     dds.to_bevy_image(total_skip, sampler, RenderAssetUsages::RENDER_WORLD)
                 {
-                    let tail = if base_skip > 0 {
-                        image.data.as_ref().map(|d| StreamedMipTail {
-                            width: image.texture_descriptor.size.width,
-                            height: image.texture_descriptor.size.height,
-                            mip_level_count: image.texture_descriptor.mip_level_count,
-                            format: image.texture_descriptor.format,
-                            mip_skip: base_skip,
-                            data: Arc::new(d.clone()),
-                        })
-                    } else {
-                        None
-                    };
+                    let cache_flags = CACHED_TEX_FLAG_COMPRESSED_DDS
+                        | if dds.has_alpha {
+                            CACHED_TEX_FLAG_HAS_ALPHA
+                        } else {
+                            0
+                        };
+                    let disk_tail = self.persist_image_to_disk_cache(
+                        diffuse_cache_key.as_ref(),
+                        &image,
+                        full_w,
+                        full_h,
+                        base_skip,
+                        cache_flags,
+                    );
+                    let tail = self.build_mip_tail(&image, base_skip, disk_tail);
                     let fmt = image.texture_descriptor.format;
                     let handle = images.add_image(image);
                     let stream_reg = (base_skip > 0).then(|| PendingStreamRegistration {
@@ -828,19 +1038,15 @@ impl TextureCache {
                 let has_alpha = rgba_has_alpha(&rgba);
                 let rgba = apply_picmip(rgba, flags.picmip_levels(&self.quality));
                 let (full_w, full_h, _) = max_dim_cap_skips(rgba.width(), rgba.height());
-                let base_skip = if self.streaming_enabled
-                    && allow_streaming
-                    && flags.mipmaps
-                    && flags.allow_picmip
-                {
-                    streaming_base_mip_skip(full_w, full_h, self.streaming_base_dim.max(256))
+                let base_skip = if stream_base_dim > 0 {
+                    streaming_base_mip_skip(full_w, full_h, stream_base_dim)
                 } else {
                     0
                 };
-                let (image, stream_reg_tail) = if base_skip > 0 {
+                let image = if base_skip > 0 {
                     // Downsample directly to `base_dim` before generating mips instead of
-                    // computing and discarding mips `0..base_skip-1` (#120).
-                    let reduced = self.finish_image(
+                    // computing and discarding mips `0..base_skip-1` (#112, #120).
+                    self.finish_image(
                         build_downsampled_rgba_mip_image(
                             &rgba,
                             TextureFormat::Rgba8UnormSrgb,
@@ -850,40 +1056,41 @@ impl TextureCache {
                             base_skip,
                         ),
                         clamped,
-                    );
-                    let tail = reduced.data.as_ref().map(|d| StreamedMipTail {
-                        width: reduced.texture_descriptor.size.width,
-                        height: reduced.texture_descriptor.size.height,
-                        mip_level_count: reduced.texture_descriptor.mip_level_count,
-                        format: TextureFormat::Rgba8UnormSrgb,
-                        mip_skip: base_skip,
-                        data: Arc::new(d.clone()),
-                    });
-                    (reduced, tail.map(|t| (full_w, full_h, t)))
-                } else {
-                    (
-                        self.make_image(&rgba, TextureFormat::Rgba8UnormSrgb, clamped, flags),
-                        None,
                     )
+                } else {
+                    self.make_image(&rgba, TextureFormat::Rgba8UnormSrgb, clamped, flags)
                 };
+                let cache_flags = if has_alpha {
+                    CACHED_TEX_FLAG_HAS_ALPHA
+                } else {
+                    0
+                };
+                let disk_tail = self.persist_image_to_disk_cache(
+                    diffuse_cache_key.as_ref(),
+                    &image,
+                    full_w,
+                    full_h,
+                    base_skip,
+                    cache_flags,
+                );
+                let tail = self.build_mip_tail(&image, base_skip, disk_tail);
                 let handle = images.add_image(image);
-                let stream_reg =
-                    stream_reg_tail.map(|(full_w, full_h, tail)| PendingStreamRegistration {
-                        handle: handle.clone(),
-                        vfs_path: texture_path.to_owned(),
-                        normalized_key,
-                        full_width: full_w,
-                        full_height: full_h,
-                        format: TextureFormat::Rgba8UnormSrgb,
-                        clamped,
-                        flags,
-                        mip_filter: self.mip_filter,
-                        compressed_dds: false,
-                        current_mip_skip: base_skip,
-                        base_mip_skip: base_skip,
-                        demoted_tail: Some(tail),
-                        reload_source: None,
-                    });
+                let stream_reg = (base_skip > 0).then(|| PendingStreamRegistration {
+                    handle: handle.clone(),
+                    vfs_path: texture_path.to_owned(),
+                    normalized_key,
+                    full_width: full_w,
+                    full_height: full_h,
+                    format: TextureFormat::Rgba8UnormSrgb,
+                    clamped,
+                    flags,
+                    mip_filter: self.mip_filter,
+                    compressed_dds: false,
+                    current_mip_skip: base_skip,
+                    base_mip_skip: base_skip,
+                    demoted_tail: tail,
+                    reload_source: None,
+                });
                 if let Some(ref reg) = stream_reg {
                     self.pending_stream_entries.push(reg.clone());
                 }
@@ -1258,6 +1465,180 @@ mod tests {
                 kind: SidecarMapKind::Orm,
                 ..
             })
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_cache_roundtrip_serves_diffuse_and_pbr_byte_identically_without_source_redecode() {
+        let dir = temp_dir("disk_cache_e2e");
+        let tex_path = dir.join("etmain/textures/test/cached_metal.png");
+        let hd = RgbaImage::from_fn(1024, 1024, |x, y| {
+            let v = if ((x / 4) + (y / 4)).is_multiple_of(2) {
+                220
+            } else {
+                40
+            };
+            Rgba([v, v.saturating_sub(20), v.saturating_sub(40), 255])
+        });
+        write_png(&tex_path, &hd);
+        let vfs = Arc::new(empty_vfs(&dir));
+
+        let mut cold_images = Assets::<Image>::default();
+        let mut cold = TextureCache::default();
+        cold.sync_vfs(&vfs);
+        let expected_cache = dir.join("cache/textures");
+        assert_eq!(cold.disk_cache_dir(), Some(expected_cache.as_path()));
+        cold.configure_visual_lab(true, None);
+        cold.configure_mip_and_streaming(MipFilterMode::LinearHighQuality, true, 256, false);
+
+        let (cold_d, transient) =
+            cold.load_diffuse(&vfs, &mut cold_images, "textures/test/cached_metal", false);
+        let rgba = transient.expect("cold decode returns transient rgba");
+        let pyramid = crate::render::material::MultiscaleLuma::from_diffuse_capped(
+            &rgba,
+            cold.procedural_pbr_max_dim(),
+        );
+        let cold_n = cold
+            .load_or_generate_normal(
+                &vfs,
+                &mut cold_images,
+                "textures/test/cached_metal",
+                Some(&pyramid),
+                MaterialClass::BareMetal,
+                true,
+            )
+            .expect("cold normal");
+        let (cold_r, cold_has_m) = cold
+            .load_or_generate_roughness(
+                &vfs,
+                &mut cold_images,
+                "textures/test/cached_metal",
+                Some(&pyramid),
+                0.30,
+                0.9,
+                MaterialClass::BareMetal,
+            )
+            .expect("cold orm");
+        let cold_h = cold
+            .load_or_generate_height(
+                &vfs,
+                &mut cold_images,
+                "textures/test/cached_metal",
+                Some(&pyramid),
+            )
+            .expect("cold height");
+
+        // Persisted streamed diffuse tail uses zero extra RAM (`DiskCached`) and rebuilds cleanly.
+        let cold_pending = cold.take_pending_stream_entries();
+        assert_eq!(cold_pending.len(), 1);
+        let tail = cold_pending[0].demoted_tail.as_ref().expect("disk tail");
+        assert_eq!(tail.memory_bytes(), 0);
+        assert!(tail.shared_bytes().is_none());
+        let tail_img = tail
+            .to_bevy_image(cold.quality().sampler_descriptor(false, true))
+            .expect("demoted image from disk cache");
+        assert_eq!(tail_img.data, cold_images.get(&cold_d).unwrap().data);
+
+        // Remove the source PNG so any warm-cache miss cannot re-decode from VFS.
+        std::fs::remove_file(&tex_path).expect("remove source png");
+
+        let mut warm_images = Assets::<Image>::default();
+        let mut warm = TextureCache::default();
+        warm.sync_vfs(&vfs);
+        warm.configure_visual_lab(true, None);
+        warm.configure_mip_and_streaming(MipFilterMode::LinearHighQuality, true, 256, false);
+        assert!(!warm.pbr_maps_missing(
+            "textures/test/cached_metal",
+            0.30,
+            0.9,
+            MaterialClass::BareMetal,
+            true,
+        ));
+
+        let (warm_d, warm_transient) =
+            warm.load_diffuse(&vfs, &mut warm_images, "textures/test/cached_metal", false);
+        assert!(warm_transient.is_none());
+        let warm_n = warm
+            .load_or_generate_normal(
+                &vfs,
+                &mut warm_images,
+                "textures/test/cached_metal",
+                None,
+                MaterialClass::BareMetal,
+                true,
+            )
+            .expect("warm normal from disk cache");
+        let (warm_r, warm_has_m) = warm
+            .load_or_generate_roughness(
+                &vfs,
+                &mut warm_images,
+                "textures/test/cached_metal",
+                None,
+                0.30,
+                0.9,
+                MaterialClass::BareMetal,
+            )
+            .expect("warm orm from disk cache");
+        let warm_h = warm
+            .load_or_generate_height(&vfs, &mut warm_images, "textures/test/cached_metal", None)
+            .expect("warm height from disk cache");
+        assert_eq!(warm_has_m, cold_has_m);
+
+        for (cold_handle, warm_handle) in [
+            (&cold_d, &warm_d),
+            (&cold_n, &warm_n),
+            (&cold_r, &warm_r),
+            (&cold_h, &warm_h),
+        ] {
+            let a = cold_images.get(cold_handle).expect("cold image");
+            let b = warm_images.get(warm_handle).expect("warm image");
+            assert_eq!(a.texture_descriptor.size, b.texture_descriptor.size);
+            assert_eq!(
+                a.texture_descriptor.mip_level_count,
+                b.texture_descriptor.mip_level_count
+            );
+            assert_eq!(a.texture_descriptor.format, b.texture_descriptor.format);
+            assert_eq!(a.data, b.data);
+        }
+
+        // Changing mip filter invalidates the disk cache key cleanly.
+        warm.configure_mip_and_streaming(MipFilterMode::ClassicBox, true, 256, false);
+        assert!(warm.pbr_maps_missing(
+            "textures/test/cached_metal",
+            0.30,
+            0.9,
+            MaterialClass::BareMetal,
+            true,
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streamed_tail_shares_single_arc_without_disk_cache() {
+        let dir = temp_dir("shared_tail");
+        let tex_path = dir.join("etmain/textures/test/hd_shared.png");
+        let hd = RgbaImage::from_pixel(1024, 1024, Rgba([180, 120, 60, 255]));
+        write_png(&tex_path, &hd);
+        let vfs = empty_vfs(&dir);
+        let mut images = Assets::<Image>::default();
+        let mut cache = TextureCache::default();
+        cache.set_disk_cache_dir(None);
+        cache.configure_mip_and_streaming(MipFilterMode::LinearHighQuality, true, 256, false);
+
+        let _ = cache.load_diffuse(&vfs, &mut images, "textures/test/hd_shared", false);
+        let _ = cache.load_diffuse(&vfs, &mut images, "textures/test/hd_shared", false);
+
+        let pending = cache.take_pending_stream_entries();
+        assert_eq!(pending.len(), 2);
+        let tail0 = pending[0].demoted_tail.as_ref().expect("tail0");
+        let tail1 = pending[1].demoted_tail.as_ref().expect("tail1");
+        assert!(tail0.memory_bytes() > 0);
+        assert!(Arc::ptr_eq(
+            tail0.shared_bytes().expect("shared0"),
+            tail1.shared_bytes().expect("shared1"),
         ));
 
         let _ = std::fs::remove_dir_all(&dir);
