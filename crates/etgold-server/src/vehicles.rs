@@ -3896,7 +3896,7 @@ impl GameHost for NativeVehicleGameHost {
         for vehicle in &self.vehicles {
             ents.push(vehicle.to_entity_state(self.last_frame_time));
         }
-        ents.extend(self.ordnance_entities().into_iter().map(|(es, _)| es));
+        ents.extend(self.ordnance_entities().into_iter().map(|(es, _, _)| es));
         ents.sort_by_key(|e| e.number);
         ents
     }
@@ -4008,7 +4008,7 @@ impl GameHost for NativeVehicleGameHost {
                     entity_num: v.entity_num,
                     vehicle_type: v.move_state.vehicle_type,
                     team: v.effective_team(&player_teams),
-                    move_state: v.move_state,
+                    move_state: v.move_state.clone(),
                     health: v.health,
                     max_health: spec.max_health,
                     seats,

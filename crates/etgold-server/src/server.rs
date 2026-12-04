@@ -7985,7 +7985,8 @@ impl DedicatedServer {
             || self
                 .state
                 .world
-                .configstring(CS_INTERMISSION)
+                .configstrings()
+                .get(&CS_INTERMISSION)
                 .is_some_and(|v| !v.is_empty() && v != "0");
         let gamestate = self.state.cvars.get_i32("gamestate").unwrap_or(0);
         let phase = if intermission {
