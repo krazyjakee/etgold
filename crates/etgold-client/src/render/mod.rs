@@ -380,6 +380,7 @@ impl Plugin for EtRenderPlugin {
                         .after(fog::refresh_map_fog_system)
                         .after(sky::spawn_map_sky_system),
                     visual_lab::update_visual_lab_lights_system
+                        .run_if(should_run_modern_visual_systems)
                         .after(apply_render_settings_system)
                         .after(night::night_lamp_budget_system)
                         .after(freecam_movement_system)
@@ -393,11 +394,13 @@ impl Plugin for EtRenderPlugin {
                         .after(apply_render_settings_system)
                         .after(visual_lab::apply_visual_lab_camera_system),
                     visual_lab::update_tinted_glass_shadows_system
+                        .run_if(should_run_modern_visual_systems)
                         .after(visual_lab::refresh_visual_lab_map_assets_system)
                         .before(visual_lab::update_visual_lab_diagnostics_system),
                     visual_lab::sync_ray_tracing_capability_system
                         .before(visual_lab::update_visual_lab_diagnostics_system),
                     visual_lab::update_visual_lab_diagnostics_system
+                        .run_if(should_run_modern_visual_systems)
                         .after(visual_lab::apply_visual_lab_camera_system),
                 ),
             )
@@ -487,8 +490,12 @@ impl Plugin for EtRenderPlugin {
                         .after(visual_lab::underwater::sync_underwater_lens_ripple_system)
                         .after(occlusion::update_world_view_occlusion_system)
                         .before(VisibilitySystems::VisibilityPropagate),
-                    visual_lab::update_water_waves_system.after(pvs_visibility_system),
-                    visual_lab::update_alpha_shadows_system.after(pvs_visibility_system),
+                    visual_lab::update_water_waves_system
+                        .run_if(should_run_modern_visual_systems)
+                        .after(pvs_visibility_system),
+                    visual_lab::update_alpha_shadows_system
+                        .run_if(should_run_modern_visual_systems)
+                        .after(pvs_visibility_system),
                 ),
             )
             .add_systems(
@@ -507,9 +514,11 @@ impl Plugin for EtRenderPlugin {
                         .after(egw_world::probes::update_egw_dynamic_probes_system)
                         .after(crate::bridge::world::sync_live_entities_system),
                     visual_lab::camera::sync_camera_motion_history_system
+                        .run_if(should_run_modern_visual_systems)
                         .after(TransformSystems::Propagate)
                         .after(bevy::camera::CameraUpdateSystems),
                     crate::bridge::world::sync_dynamic_motion_vectors_system
+                        .run_if(should_run_modern_visual_systems)
                         .after(TransformSystems::Propagate)
                         .after(visual_lab::camera::sync_camera_motion_history_system),
                     crate::bridge::world::draw_entity_bboxes_system
@@ -534,6 +543,20 @@ impl Plugin for EtRenderPlugin {
             cluster_settings.gpu_clustering = None;
         }
     }
+}
+
+/// Run condition gating ET Gold / Visual Lab per-frame systems so steady-state
+/// [`VisualPreset::Classic`] frames skip them completely while still allowing one cleanup/restore
+/// frame whenever settings, Visual Lab config, or the active map change.
+fn should_run_modern_visual_systems(
+    settings: Res<RenderSettings>,
+    loaded_map: Res<LoadedMapAssets>,
+    visual_lab: Option<Res<VisualLabConfig>>,
+) -> bool {
+    settings.preset != VisualPreset::Classic
+        || settings.is_changed()
+        || loaded_map.is_changed()
+        || visual_lab.is_some_and(|v| v.is_changed())
 }
 
 /// Applies `r_wireframe` and `r_showtris` flags to Bevy's [`WireframeConfig`].

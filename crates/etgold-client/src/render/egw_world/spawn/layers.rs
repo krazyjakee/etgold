@@ -43,6 +43,29 @@ struct ScatterBatchAccum {
     casts_shadows: bool,
 }
 
+/// Resolves the optional single LOD1 `(model_path, lod0_cutoff_distance)` for scatter batching.
+///
+/// Accepts both `.egw` manifest conventions:
+/// - `[]` or `[primary @ near]` -> `Ok(None)` (single distinct model)
+/// - `[lod1 @ switch]` -> `Ok(Some((lod1, switch)))` (shorthand `lod1_model`)
+/// - `[primary @ near, lod1 @ far]` -> `Ok(Some((lod1, near)))` (explicit two-tier `lod_models`,
+///   e.g. `showcase::prop_lods`)
+///
+/// Returns `Err(())` when the instance defines 2+ distinct LOD models beyond `inst.model_path`.
+fn scatter_lod1_spec(inst: &EgwInstance) -> Result<Option<(&str, f32)>, ()> {
+    match inst.lod_models.as_slice() {
+        [] => Ok(None),
+        [only] if only.model_path == inst.model_path => Ok(None),
+        [lod1] => Ok(Some((lod1.model_path.as_str(), lod1.max_distance))),
+        [near, lod1]
+            if near.model_path == inst.model_path && lod1.model_path != inst.model_path =>
+        {
+            Ok(Some((lod1.model_path.as_str(), near.max_distance)))
+        }
+        _ => Err(()),
+    }
+}
+
 fn scatter_chunk_visibility_ranges(
     has_lod1: bool,
     lod0_cutoff: f32,
@@ -448,20 +471,22 @@ pub(super) fn spawn_instances_and_layers(
         if inst.gameplay_occluder
             || inst.hlod_cluster.is_some()
             || inst.portal_area >= 0
-            || inst.lod_models.len() > 1
             || stock::is_q3_model_path(&inst.model_path)
             || props::instance_transform(inst).is_none()
         {
             continue;
         }
+        let Ok(lod1_spec) = scatter_lod1_spec(inst) else {
+            continue;
+        };
         let Some(primary) = models.get(&inst.model_path).filter(|m| !m.parts.is_empty()) else {
             continue;
         };
         if !primary.parts.iter().all(|(h, _)| meshes.get(h).is_some()) {
             continue;
         }
-        if let Some(lod1) = inst.lod_models.first()
-            && let Some(m1) = models.get(&lod1.model_path).filter(|m| !m.parts.is_empty())
+        if let Some((lod1_path, _)) = lod1_spec
+            && let Some(m1) = models.get(lod1_path).filter(|m| !m.parts.is_empty())
             && !m1.parts.iter().all(|(h, _)| meshes.get(h).is_some())
         {
             continue;
@@ -566,10 +591,11 @@ pub(super) fn spawn_instances_and_layers(
         });
 
         let scatter_chunk = props::scatter_chunk_key([inst.origin[0], inst.origin[1]]);
+        let scatter_lod1 = scatter_lod1_spec(inst);
         let qualifies_scatter = !inst.gameplay_occluder
             && inst.hlod_cluster.is_none()
             && inst.portal_area < 0
-            && inst.lod_models.len() <= 1
+            && scatter_lod1.is_ok()
             && !stock_md3
             && !probe_lit
             && scatter_chunk_counts
@@ -578,10 +604,9 @@ pub(super) fn spawn_instances_and_layers(
                 .unwrap_or(0)
                 >= props::SCATTER_BATCH_MIN_INSTANCES;
         if qualifies_scatter {
-            let lod1_model = inst
-                .lod_models
-                .first()
-                .and_then(|l| models.get(&l.model_path))
+            let lod1_spec = scatter_lod1.ok().flatten();
+            let lod1_model = lod1_spec
+                .and_then(|(path, _)| models.get(path))
                 .filter(|m| !m.parts.is_empty());
             let far_cutoff = if chunked_impostor {
                 imp_fade_end
@@ -590,10 +615,7 @@ pub(super) fn spawn_instances_and_layers(
             } else {
                 state.budget.cosmetic_cull_distance
             };
-            let lod0_cutoff = inst
-                .lod_models
-                .first()
-                .map_or(far_cutoff, |l| l.max_distance.min(far_cutoff));
+            let lod0_cutoff = lod1_spec.map_or(far_cutoff, |(_, d)| d.min(far_cutoff));
             let (s_lod0_range, s_lod1_range) = scatter_chunk_visibility_ranges(
                 lod1_model.is_some(),
                 lod0_cutoff,
@@ -933,4 +955,68 @@ fn dithered_lod_chain_ranges(
         use_aabb: false,
     });
     ranges
+}
+
+#[cfg(test)]
+mod tests {
+    use etgold_bsp::EgwLodEntry;
+
+    use super::*;
+
+    fn instance_with_lods(model: &str, lods: &[(&str, f32)]) -> EgwInstance {
+        EgwInstance {
+            model_path: model.to_owned(),
+            origin: [0.0, 0.0, 0.0],
+            angles_deg: [0.0, 0.0, 0.0],
+            scale: 1.0,
+            portal_area: -1,
+            hlod_cluster: None,
+            gameplay_occluder: false,
+            lod_models: lods
+                .iter()
+                .map(|&(p, d)| EgwLodEntry {
+                    model_path: p.to_owned(),
+                    max_distance: d,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn scatter_lod1_spec_accepts_both_single_and_explicit_two_tier_conventions() {
+        let single = instance_with_lods("props/tree.glb", &[]);
+        assert_eq!(scatter_lod1_spec(&single), Ok(None));
+
+        let same_only = instance_with_lods("props/tree.glb", &[("props/tree.glb", 2000.0)]);
+        assert_eq!(scatter_lod1_spec(&same_only), Ok(None));
+
+        let shorthand = instance_with_lods("props/tree.glb", &[("props/tree_lod1.glb", 2500.0)]);
+        assert_eq!(
+            scatter_lod1_spec(&shorthand),
+            Ok(Some(("props/tree_lod1.glb", 2500.0)))
+        );
+
+        // `showcase::prop_lods` convention: `[primary @ near, lod1 @ far]`.
+        let explicit_two_tier = instance_with_lods(
+            "props/tree.glb",
+            &[
+                ("props/tree.glb", 1800.0),
+                ("props/tree_lod1.glb", 40_000.0),
+            ],
+        );
+        assert_eq!(
+            scatter_lod1_spec(&explicit_two_tier),
+            Ok(Some(("props/tree_lod1.glb", 1800.0)))
+        );
+
+        let three_tier = instance_with_lods(
+            "props/tree.glb",
+            &[
+                ("props/tree.glb", 1000.0),
+                ("props/tree_lod1.glb", 2500.0),
+                ("props/tree_lod2.glb", 40_000.0),
+            ],
+        );
+        assert_eq!(scatter_lod1_spec(&three_tier), Err(()));
+    }
 }

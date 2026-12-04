@@ -1036,7 +1036,16 @@ fn specialization_key_selects_lean_permutations() {
         classic_wall.extension.params.flags & (Q3_FLAG_ET_GAMMA_LIGHT | Q3_FLAG_SDR_GRADING),
         0
     );
-    assert_eq!(key_of(&classic_wall), Q3EnhancedKey::default());
+    assert_eq!(
+        key_of(&classic_wall),
+        Q3EnhancedKey {
+            bits: Q3EnhancedKey::CLASSIC,
+        }
+    );
+    assert_eq!(
+        key_of(&classic_wall).shader_defs().collect::<Vec<_>>(),
+        ["Q3_CLASSIC"]
+    );
 
     // Alpha-tested fences and `AlphaMode::Mask` distanceCull grass already get Bevy's
     // `MAY_DISCARD`, so neither needs `Q3_DISTANCE_CULL`; only a non-masked `distanceCull`
@@ -1719,7 +1728,12 @@ fn fog_pass_and_per_stage_fog_follow_et_shader_rules() {
     let wall = build_test_material(get("textures/test/wall"), true, &settings);
     assert_ne!(wall.extension.params.flags & Q3_FLAG_FOG_PASS, 0);
     assert_eq!(wall.extension.params.fog_volumes_active, 0);
-    assert_eq!(key_of(&wall), Q3EnhancedKey::default());
+    assert_eq!(
+        key_of(&wall),
+        Q3EnhancedKey {
+            bits: Q3EnhancedKey::CLASSIC,
+        }
+    );
 
     // Global (distance) fog: `nofog` shaders are fogged only through `fog on` stages,
     // routed through `Q3_FLAG_GLOBAL_FOG` with Bevy's `fog_enabled` disabled (#1).
@@ -1819,7 +1833,7 @@ fn shared_uniforms_sync_fog_volumes_and_overbright_into_materials() {
     assert_eq!(
         key_of(w),
         Q3EnhancedKey {
-            bits: Q3EnhancedKey::FOG_VOLUMES,
+            bits: Q3EnhancedKey::FOG_VOLUMES | Q3EnhancedKey::CLASSIC,
         }
     );
     let g = materials.get(glow.id()).unwrap();
@@ -1895,7 +1909,12 @@ fn shared_uniforms_sync_fog_volumes_and_overbright_into_materials() {
     assert_eq!(decode_col(&images, 0), Vec4::ZERO);
     let w = materials.get(wall.id()).unwrap();
     assert_eq!(w.extension.params.fog_volumes_active, 0);
-    assert_eq!(key_of(w), Q3EnhancedKey::default());
+    assert_eq!(
+        key_of(w),
+        Q3EnhancedKey {
+            bits: Q3EnhancedKey::CLASSIC,
+        }
+    );
 }
 
 #[test]

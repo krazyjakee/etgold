@@ -858,9 +858,49 @@ fn main() {
     capture::configure(&mut app);
     // `CL_Shutdown`: quit and window close disconnect from the server.
     app.add_systems(Last, crate::bridge::net_loop::disconnect_on_exit_system);
+    configure_low_contention_executors(&mut app);
 
     if let AppExit::Error(code) = app.run() {
         std::process::exit(i32::from(code.get()));
+    }
+}
+
+/// Switches micro-system schedules in Main and `RenderApp` to [`SingleThreadedExecutor`] to avoid
+/// per-frame `ComputeTaskPool` condvar wakeup/park thrashing and cross-schedule contention between
+/// pipelined `Main` and `Render` threads. Heavy data-parallel passes (`check_visibility`, terrain
+/// decode, etc.) still fan out across `ComputeTaskPool` / `AsyncComputeTaskPool` explicitly.
+fn configure_low_contention_executors(app: &mut App) {
+    use bevy::core_pipeline::schedule::{Core2d, Core3d};
+    use bevy::ecs::schedule::{ScheduleLabel, Schedules, SingleThreadedExecutor};
+    use bevy::render::RenderApp;
+    use bevy::render::renderer::RenderGraph;
+
+    fn set_single_threaded(world: &mut World, label: impl ScheduleLabel) {
+        if let Some(mut schedules) = world.get_resource_mut::<Schedules>()
+            && let Some(schedule) = schedules.get_mut(label)
+        {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        }
+    }
+
+    let main_world = app.world_mut();
+    set_single_threaded(main_world, First);
+    set_single_threaded(main_world, PreUpdate);
+    set_single_threaded(main_world, Update);
+    set_single_threaded(main_world, PostUpdate);
+    set_single_threaded(main_world, Last);
+
+    if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+        let render_world = render_app.world_mut();
+        // On macOS/iOS `bevy_render::view::window::create_surfaces` uses `NonSendMarker` and relies
+        // on `MultiThreadedExecutor` dispatching it through `PipelinedRenderingPlugin`'s
+        // `MainThreadExecutor` onto the OS main thread (`NSView` requirement). Keep `Render` on its
+        // default executor there while still running `RenderGraph` / `Core3d` / `Core2d` single-threaded.
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        set_single_threaded(render_world, bevy::render::Render);
+        set_single_threaded(render_world, RenderGraph);
+        set_single_threaded(render_world, Core3d);
+        set_single_threaded(render_world, Core2d);
     }
 }
 

@@ -2804,6 +2804,7 @@ fn fragment(
     // Decoded baked lightmap texel luminance (linear, `1.0` = stock overbright ceiling), taken
     // before preset scaling, overbright, deluxemap and AO modulate `lightmap_light`. Bevy returns
     // `texel * lightmap_exposure`, and `light_params.x` mirrors that exposure.
+@if(!Q3_CLASSIC)
     let baked_texel_lum = dot(
         max(pbr_input.lightmap_light, vec3<f32>(0.0)),
         vec3<f32>(0.2126, 0.7152, 0.0722),
@@ -2891,6 +2892,7 @@ fn fragment(
         post_blend = q3_has_post_blend();
     }
 }
+@if(!Q3_CLASSIC) {
     // Night lighting (`r_expNightLighting`): push additive glow layers (lit windows, lamp glass,
     // signs) and emissive surfaces into HDR (> 1.0) so the night-only, high-threshold bloom picks
     // them up, with per-window variation on static vertical glow surfaces. Environment-mapped
@@ -2920,6 +2922,7 @@ fn fragment(
             );
         }
     }
+}
 
     // The surface coverage is the base stage alpha (layer blends update the emulated
     // framebuffer alpha only), except on additive-base + alpha-blended overlay shaders
@@ -2971,15 +2974,23 @@ fn fragment(
 }
 
     // #188 Local IBL weight (1 = full sky probe) from this fragment's baked light.
+@if(!Q3_CLASSIC)
     let is_pbr_lit = (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u
         && !et_gamma_light;
+@if(!Q3_CLASSIC)
     var ibl_w = 1.0;
+@if(!Q3_CLASSIC)
     var cached_shelter = -1.0;
+@if(!Q3_CLASSIC)
     var cached_hybrid_outdoor = -1.0;
+@if(!Q3_CLASSIC)
     var cached_ceiling_loaded = false;
+@if(!Q3_CLASSIC)
     var cached_ceiling_taps = Q3CeilingTaps(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), 32.0);
     // Perceptual roughness the rain film took off this surface (0 when dry).
+@if(!Q3_CLASSIC)
     var rain_roughness_drop = 0.0;
+@if(!Q3_CLASSIC) {
     if exp_flags != 0u {
         // #192 / #18 Smooth triplanar world-space micro-detail: screen-space derivative AA +
         // multi-octave distance rolloff keep point-blank bark/rock/wall/snow surfaces crisp
@@ -3265,6 +3276,7 @@ fn fragment(
             pbr_input.material.emissive.a,
         );
     }
+}
 
     // High-quality animated reflective & refractive water (`surfaceparm water`).
     // Always suppress Bevy's generic solid-glass transmission math on water; when
@@ -3526,6 +3538,7 @@ fn fragment(
         }
     }
 }
+@if(!Q3_CLASSIC) {
     if ((*q3).flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) == Q3_FLAG_IS_GLASS {
         let n_dot_v = clamp(dot(pbr_input.N, pbr_input.V), 0.0, 1.0);
         let fresnel = pow(1.0 - n_dot_v, 4.0);
@@ -3536,7 +3549,7 @@ fn fragment(
     // Night lighting (`r_expNightLighting`): night dew / damp ground. Up-facing stone, dirt and
     // pavement get a patchy lower roughness so the nearest lamps (specular-only on baked walls)
     // and the moon draw real glints and sheen across cobbles; baked diffuse is untouched.
-    if night > 0.0
+    if scene_night > 0.0
         && is_pbr_lit
         && ((*q3).flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT | Q3_FLAG_VERTEX_LIGHT)) == 0u
     {
@@ -3548,7 +3561,7 @@ fn fragment(
         let up = smoothstep(0.62, 0.90, pbr_input.N.y);
         if damp_cat && up > 0.01 {
             let breakup = smoothstep(0.30, 0.75, q3_noise2(in.world_position.xz * 0.009));
-            let damp = up * night * mix(0.45, 0.85, breakup);
+            let damp = up * scene_night * mix(0.45, 0.85, breakup);
             let rough = pbr_input.material.perceptual_roughness;
             pbr_input.material.perceptual_roughness = mix(rough, min(rough, 0.40), damp);
             pbr_input.material.reflectance = mix(
@@ -3558,12 +3571,19 @@ fn fragment(
             );
         }
     }
+}
 
+@if(!Q3_CLASSIC)
     var use_lg_irradiance = false;
+@if(!Q3_CLASSIC)
     var lg_irradiance = vec3<f32>(0.0);
+@if(!Q3_CLASSIC)
     var lg_local_baked = vec3<f32>(-1.0);
+@if(!Q3_CLASSIC)
     let base_spec_occ = pbr_input.specular_occlusion;
+@if(!Q3_CLASSIC)
     var interior_ibl_spec = vec3<f32>(0.0);
+@if(!Q3_CLASSIC) {
     if exp_flags != 0u {
         // Unified directional BSP lightgrid irradiance-volume shading for characters, vehicles,
         // weapons & dynamic props (#189, #12): `LUMP_LIGHTGRID` is baked by `q3map2` in the same
@@ -3716,6 +3736,7 @@ fn fragment(
             pbr_input.specular_occlusion = base_spec_occ * clamp(lg_lum * 1.4, 0.10, 1.0);
         }
     }
+}
 
     let et_unit_light = (*q3).light_params.x * view.exposure;
     // `r_overBrightBits` (#285): ET shifts baked light down by `tr.overbrightBits` and scales the
@@ -3777,43 +3798,50 @@ fn fragment(
             lit_lin,
             pbr_input.material.base_color.a,
         );
-    } else if ((*q3).flags & Q3_FLAG_FULLBRIGHT) != 0u {
-        var lit = pbr_input.material.base_color.rgb;
-@if(Q3_MULTI_LAYER) {
-        lit += post_light;
-        if post_blend {
-            lit = q3_post_blend_linear(lit, 1.0, layer_srcs);
-        }
-}
-        pbr_input.material.base_color = vec4<f32>(lit, pbr_input.material.base_color.a);
-    } else if ((*q3).flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
-        var lit_base = pbr_input.material.base_color.rgb * vcol.rgb * overbright_lin;
-@if(Q3_MULTI_LAYER) {
-        lit_base += post_light;
-}
-        var lit = lit_base * et_unit_light;
-@if(Q3_MULTI_LAYER) {
-        if post_blend {
-            lit = q3_post_blend_linear(lit, et_unit_light, layer_srcs);
-        }
-}
-        pbr_input.material.base_color = vec4<f32>(lit, pbr_input.material.base_color.a);
-    } else {
-        if ((*q3).flags & Q3_FLAG_HAS_LIGHTMAP) != 0u {
-            pbr_input.lightmap_light *= overbright_lin;
-        }
-@if(Q3_MULTI_LAYER) {
-        pbr_input.material.emissive = vec4<f32>(
-            pbr_input.material.emissive.rgb + post_light * et_unit_light,
-            pbr_input.material.emissive.a,
-        );
-}
     }
+@if(!Q3_CLASSIC) {
+    if !et_gamma_light {
+        if ((*q3).flags & Q3_FLAG_FULLBRIGHT) != 0u {
+            var lit = pbr_input.material.base_color.rgb;
+@if(Q3_MULTI_LAYER) {
+            lit += post_light;
+            if post_blend {
+                lit = q3_post_blend_linear(lit, 1.0, layer_srcs);
+            }
+}
+            pbr_input.material.base_color = vec4<f32>(lit, pbr_input.material.base_color.a);
+        } else if ((*q3).flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
+            var lit_base = pbr_input.material.base_color.rgb * vcol.rgb * overbright_lin;
+@if(Q3_MULTI_LAYER) {
+            lit_base += post_light;
+}
+            var lit = lit_base * et_unit_light;
+@if(Q3_MULTI_LAYER) {
+            if post_blend {
+                lit = q3_post_blend_linear(lit, et_unit_light, layer_srcs);
+            }
+}
+            pbr_input.material.base_color = vec4<f32>(lit, pbr_input.material.base_color.a);
+        } else {
+            if ((*q3).flags & Q3_FLAG_HAS_LIGHTMAP) != 0u {
+                pbr_input.lightmap_light *= overbright_lin;
+            }
+@if(Q3_MULTI_LAYER) {
+            pbr_input.material.emissive = vec4<f32>(
+                pbr_input.material.emissive.rgb + post_light * et_unit_light,
+                pbr_input.material.emissive.a,
+            );
+}
+        }
+    }
+}
 
     // #9 Directional BSP deluxemap: zero-flat-shift normal-difference diffuse modulation and
     // baked-light GGX specular on lightmapped world geometry (100% bypassed in Classic preset
     // where `is_pbr_lit == false`).
+@if(!Q3_CLASSIC)
     var deluxe_spec = vec3<f32>(0.0);
+@if(!Q3_CLASSIC) {
 @if(LIGHTMAP) {
     if is_pbr_lit
         && ((*q3).flags & (Q3_FLAG_HAS_LIGHTMAP | Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT | Q3_FLAG_VERTEX_LIGHT)) == Q3_FLAG_HAS_LIGHTMAP
@@ -3929,6 +3957,7 @@ fn fragment(
         let sky_shadow_tint = mix(vec3<f32>(1.0), vec3<f32>(0.88, 0.94, 1.10), h * 0.55);
         pbr_input.lightmap_light *= gi_retain * sky_shadow_tint;
     }
+}
 
     if ((*q3).flags & Q3_FLAG_BASE_INVERT_FILTER) != 0u {
         let src_gamma = clamp(q3_srgb_encode(pbr_input.material.base_color.rgb), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -3953,7 +3982,7 @@ fn fragment(
 
     apply_decals(&pbr_input);
 
-@if(PREPASS_PIPELINE) {
+@if(!Q3_CLASSIC && PREPASS_PIPELINE) {
     var deferred_extra = vec3<f32>(0.0);
     if any(deluxe_spec > vec3<f32>(0.0)) {
         deferred_extra += deluxe_spec * view.exposure;
@@ -3977,7 +4006,10 @@ fn fragment(
     let out = deferred_output(in, pbr_input);
 @if(!PREPASS_PIPELINE)
     var out: FragmentOutput;
-@if(!PREPASS_PIPELINE)
+@if(!PREPASS_PIPELINE && Q3_CLASSIC) {
+    out.color = pbr_input.material.base_color;
+}
+@if(!PREPASS_PIPELINE && !Q3_CLASSIC) {
     if is_pbr_lit {
         out.color = apply_pbr_lighting(pbr_input);
         if any(deluxe_spec > vec3<f32>(0.0)) {
@@ -4022,6 +4054,7 @@ fn fragment(
             );
         }
     }
+}
 @if(Q3_WATER && !PREPASS_PIPELINE && VIEW_TRANSMISSION_TEXTURE) {
     if water_hq_active {
         let pbr_spec = select(vec3<f32>(0.0), out.color.rgb, is_pbr_lit);
@@ -4266,7 +4299,7 @@ fn fragment(
         }
     }
 }
-@if(!PREPASS_PIPELINE) {
+@if(!PREPASS_PIPELINE && !Q3_CLASSIC) {
     // Opt-in Physical Aerial Perspective Depth Haze (`r_expAerialPerspective`): smooth distance &
     // altitude-attenuated atmospheric scattering + warm Mie forward-scattering toward the sun for
     // clear outdoor maps, separating foreground, mid-ground bunkers, and distant mountains.

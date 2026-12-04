@@ -239,7 +239,7 @@ pub fn update_egw_world_streaming_system(
         ),
         None => (None, Vec3::X),
     };
-    if let Some(fog) = fog_state.as_mut() {
+    if let Some(fog) = fog_state.as_deref() {
         let haze = atmosphere::egw_atmosphere_fog_for_world(
             &egw.manifest,
             &state.budget,
@@ -248,16 +248,21 @@ pub fn update_egw_world_streaming_system(
         );
         match haze {
             Some(spec) => {
-                if fog.map != Some(spec) {
-                    fog.map = Some(spec);
+                if fog.map != Some(spec)
+                    && let Some(fog_mut) = fog_state.as_deref_mut()
+                {
+                    fog_mut.map = Some(spec);
                 }
-                state.applied_haze = Some(spec);
+                if state.applied_haze != Some(spec) {
+                    state.applied_haze = Some(spec);
+                }
             }
             None => {
                 if let Some(prev) = state.applied_haze.take()
                     && fog.map == Some(prev)
+                    && let Some(fog_mut) = fog_state.as_deref_mut()
                 {
-                    fog.map = None;
+                    fog_mut.map = None;
                 }
             }
         }

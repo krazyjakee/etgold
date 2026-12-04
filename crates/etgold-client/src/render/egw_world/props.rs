@@ -26,7 +26,11 @@ pub const DEFAULT_COVER_BRUSH_CHUNK_SIZE: f32 = 2048.0;
 
 /// Spatial chunk width (Quake units) for merging static scattered props (trees, rocks, bushes)
 /// into GPU-culled, `VisibilityRange`-switched chunk batches (#139).
-pub const SCATTER_CHUNK_SIZE: f32 = 2048.0;
+///
+/// Sized at 6144 units (~192 m) so large `.egw` worlds merge dozens of same-archetype props per
+/// chunk draw call instead of fragmenting into thousands of tiny unique-mesh chunks that defeat
+/// instancing (`StaticScatterBatchBuilder` still splits automatically at `MAX_SCATTER_CHUNK_VERTICES`).
+pub const SCATTER_CHUNK_SIZE: f32 = 6144.0;
 
 /// Minimum qualifying scatter instances sharing an archetype and spatial chunk required to merge
 /// into a GPU-culled scatter batch instead of individual flat prop entities (#139).

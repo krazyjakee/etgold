@@ -78,8 +78,10 @@ pub(super) struct TerrainGpuContext<'a> {
     pub(super) flat_normal: Handle<Image>,
     /// 1×1 repeating default ORM fallback for layers without `_r` / `_orm` sidecars.
     pub(super) default_orm: Handle<Image>,
-    /// Whether per-layer normal and ORM maps are active on the current hardware tier.
+    /// Whether per-layer normal and ORM maps are active on the current hardware tier / preset.
     pub(super) pbr_maps: bool,
+    /// Coarse anti-tiling blend weight (`0.0` in Classic mode for single-tap layer sampling).
+    pub(super) coarse_mix: f32,
 }
 
 pub(super) fn load_egw_rgba_image(vfs: &etgold_vfs::Vfs, path: &str) -> Option<image::RgbaImage> {
@@ -665,7 +667,7 @@ pub(super) fn resolve_tile_material(
                         layer_tint: tints,
                         info: Vec4::new(
                             channels.len().max(1) as f32,
-                            terrain_material::EGW_TERRAIN_COARSE_MIX,
+                            gpu.coarse_mix,
                             quadtree_split_scale,
                             pbr_flags,
                         ),

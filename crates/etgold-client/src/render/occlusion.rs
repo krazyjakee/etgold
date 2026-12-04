@@ -105,6 +105,11 @@ pub fn world_view_occluded(screen: Option<UiScreen>, cinematic_playing: bool) ->
 pub struct WorldViewOcclusion {
     occluded: bool,
     suspended: Vec<Entity>,
+    /// Primary SDR `Camera3d` temporarily hosting [`IsDefaultUiCamera`] during Classic gameplay so
+    /// the dedicated [`UiOverlayCamera`] pass and full-screen alpha composite can be skipped.
+    ui_fast_path_camera: Option<Entity>,
+    /// `Camera::is_active` state of [`UiOverlayCamera`] right before entering the SDR fast path.
+    ui_camera_was_active: bool,
 }
 
 impl WorldViewOcclusion {
@@ -114,6 +119,13 @@ impl WorldViewOcclusion {
         self.occluded
     }
 
+    /// `true` while [`IsDefaultUiCamera`] is routed directly to the primary SDR `Camera3d` and
+    /// [`UiOverlayCamera`] is suspended.
+    #[must_use]
+    pub const fn is_ui_fast_path(&self) -> bool {
+        self.ui_fast_path_camera.is_some()
+    }
+
     /// Test constructor with a fixed occlusion state.
     #[cfg(test)]
     #[must_use]
@@ -121,6 +133,8 @@ impl WorldViewOcclusion {
         Self {
             occluded,
             suspended: Vec::new(),
+            ui_fast_path_camera: None,
+            ui_camera_was_active: false,
         }
     }
 }
@@ -423,6 +437,88 @@ pub fn unload_world_on_menu_return_system(
     }
 }
 
+/// `PostUpdate` (after [`update_world_view_occlusion_system`]): in pure Classic SDR gameplay with
+/// no visible `bevy_egui` overlays, routes [`IsDefaultUiCamera`] directly to the active primary
+/// SDR [`Camera3d`] and suspends [`UiOverlayCamera`], avoiding a second full-screen render target
+/// clear, `Core2d` pass, and premultiplied-alpha compositing blit every frame.
+///
+/// The moment an egui overlay opens (console, Esc menu, scoreboard, limbo, settings, map explorer),
+/// a non-gameplay screen or cinematic starts, or the preset leaves pure SDR (`Hdr`, `Msaa`,
+/// `Tonemapping`, `Fxaa`, or `Bloom`), [`IsDefaultUiCamera`] and [`UiOverlayCamera`] are restored.
+#[allow(clippy::type_complexity)]
+pub fn sync_classic_sdr_ui_camera_system(
+    mut commands: Commands,
+    render_settings: Option<Res<super::presets::RenderSettings>>,
+    egui_gate: crate::ui::EguiOverlayGateParams,
+    mut occlusion: ResMut<WorldViewOcclusion>,
+    primary_cameras: Query<
+        (Entity, &Camera),
+        (
+            With<Camera3d>,
+            Without<super::sky::SkyPortalCamera>,
+            Without<super::multiview::MultiviewCamera>,
+            Without<UiOverlayCamera>,
+        ),
+    >,
+    mut ui_cameras: Query<(Entity, &mut Camera), With<UiOverlayCamera>>,
+) {
+    let classic_sdr = render_settings.as_deref().is_some_and(|rs| {
+        if rs.preset != super::presets::VisualPreset::Classic {
+            return false;
+        }
+        let p = rs.profile();
+        !p.hdr_enabled
+            && p.msaa == Msaa::Off
+            && p.tonemapping == Tonemapping::None
+            && !p.fxaa_enabled
+            && p.bloom_intensity.is_none()
+    });
+    let active_primary = primary_cameras
+        .iter()
+        .find_map(|(entity, cam)| cam.is_active.then_some(entity));
+    let want_fast_path = !occlusion.is_occluded()
+        && classic_sdr
+        && active_primary.is_some()
+        && !crate::ui::any_egui_overlay_visible(egui_gate);
+
+    if want_fast_path {
+        let Some(target_cam) = active_primary else {
+            return;
+        };
+        if occlusion.ui_fast_path_camera == Some(target_cam) {
+            return;
+        }
+        if let Some(prev) = occlusion.ui_fast_path_camera.take() {
+            commands.entity(prev).try_remove::<IsDefaultUiCamera>();
+        }
+        let mut any_ui = false;
+        let mut was_active = false;
+        for (ui_ent, mut ui_cam) in &mut ui_cameras {
+            any_ui = true;
+            was_active |= ui_cam.is_active;
+            if ui_cam.is_active {
+                ui_cam.is_active = false;
+            }
+            commands.entity(ui_ent).try_remove::<IsDefaultUiCamera>();
+        }
+        if any_ui {
+            commands.entity(target_cam).insert(IsDefaultUiCamera);
+            occlusion.ui_fast_path_camera = Some(target_cam);
+            occlusion.ui_camera_was_active = was_active;
+        }
+    } else if let Some(prev) = occlusion.ui_fast_path_camera.take() {
+        commands.entity(prev).try_remove::<IsDefaultUiCamera>();
+        let restore_active = occlusion.ui_camera_was_active;
+        occlusion.ui_camera_was_active = false;
+        for (ui_ent, mut ui_cam) in &mut ui_cameras {
+            commands.entity(ui_ent).insert(IsDefaultUiCamera);
+            if restore_active && !ui_cam.is_active {
+                ui_cam.is_active = true;
+            }
+        }
+    }
+}
+
 /// Registers [`WorldViewOcclusion`] and the occlusion / unload systems.
 pub struct WorldOcclusionPlugin;
 
@@ -433,6 +529,7 @@ impl Plugin for WorldOcclusionPlugin {
             (
                 unload_world_on_menu_return_system,
                 update_world_view_occlusion_system,
+                sync_classic_sdr_ui_camera_system,
             )
                 .chain()
                 .before(TransformSystems::Propagate),
@@ -757,5 +854,74 @@ mod tests {
             .set_startup_active_for_test(false);
         app.update();
         assert!(!active(&app, cams.main));
+    }
+
+    #[test]
+    fn classic_sdr_gameplay_routes_ui_to_primary_camera_and_restores_on_overlay_or_preset() {
+        use crate::render::presets::{RenderSettings, VisualPreset};
+
+        let (mut app, cams) = app_with_cameras();
+        app.insert_resource(RenderSettings::with_preset(VisualPreset::Classic));
+        // Live match frame so offline map explorer egui overlay does not trigger.
+        let mut live = crate::bridge::net_loop::LiveFrame::default();
+        live.active = true;
+        app.insert_resource(live);
+
+        // On MainMenu, UiOverlayCamera owns IsDefaultUiCamera and stays active.
+        app.update();
+        assert!(
+            !app.world()
+                .resource::<WorldViewOcclusion>()
+                .is_ui_fast_path()
+        );
+        assert!(active(&app, cams.ui));
+        assert!(app.world().get::<IsDefaultUiCamera>(cams.ui).is_some());
+        assert!(app.world().get::<IsDefaultUiCamera>(cams.main).is_none());
+
+        // Enter Classic SDR gameplay with no egui overlay: primary Camera3d hosts IsDefaultUiCamera
+        // and UiOverlayCamera is suspended to eliminate the second full-screen pass.
+        set_screen(&mut app, UiScreen::InGame);
+        assert!(
+            app.world()
+                .resource::<WorldViewOcclusion>()
+                .is_ui_fast_path()
+        );
+        assert!(active(&app, cams.main));
+        assert!(!active(&app, cams.ui));
+        assert!(app.world().get::<IsDefaultUiCamera>(cams.main).is_some());
+        assert!(app.world().get::<IsDefaultUiCamera>(cams.ui).is_none());
+
+        // Opening an egui overlay (console) immediately restores UiOverlayCamera.
+        app.world_mut().resource_mut::<UiOverlays>().show_console = true;
+        app.update();
+        assert!(
+            !app.world()
+                .resource::<WorldViewOcclusion>()
+                .is_ui_fast_path()
+        );
+        assert!(active(&app, cams.ui));
+        assert!(app.world().get::<IsDefaultUiCamera>(cams.ui).is_some());
+        assert!(app.world().get::<IsDefaultUiCamera>(cams.main).is_none());
+
+        // Closing the console re-enters the fast path.
+        app.world_mut().resource_mut::<UiOverlays>().show_console = false;
+        app.update();
+        assert!(
+            app.world()
+                .resource::<WorldViewOcclusion>()
+                .is_ui_fast_path()
+        );
+        assert!(!active(&app, cams.ui));
+
+        // Switching to ET Gold (HDR) restores UiOverlayCamera so HUD stays un-tonemapped.
+        app.world_mut().resource_mut::<RenderSettings>().preset = VisualPreset::EtGold;
+        app.update();
+        assert!(
+            !app.world()
+                .resource::<WorldViewOcclusion>()
+                .is_ui_fast_path()
+        );
+        assert!(active(&app, cams.ui));
+        assert!(app.world().get::<IsDefaultUiCamera>(cams.ui).is_some());
     }
 }

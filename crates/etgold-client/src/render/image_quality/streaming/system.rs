@@ -337,6 +337,41 @@ pub fn update_texture_streaming_system(
         Local<MessageCursor<AssetEvent<StandardMaterial>>>,
     ),
 ) {
+    // Fast path when no textures are registered for streaming (e.g. Classic mode or stock-only
+    // maps without HD pack): avoid deref-muting `ResMut<TextureStreamingState>` every frame while
+    // keeping asset-event cursors drained so events never pile up.
+    let has_late_entries = texture_cache
+        .as_deref()
+        .is_some_and(|c| c.has_pending_stream_entries());
+    if streaming.entries.is_empty()
+        && streaming.in_flight.is_empty()
+        && streaming.pending_rebind_images.is_empty()
+        && !has_late_entries
+    {
+        if let Some(ev_msgs) = image_events.as_deref() {
+            let _ = image_cursor.read(ev_msgs).count();
+        }
+        if let Some(q3_mats) = q3_materials.as_deref()
+            && q3_events
+                .as_deref()
+                .is_some_and(|evs| !q3_cursor.is_empty(evs))
+        {
+            streaming
+                .material_index
+                .sync_q3(q3_mats, q3_events.as_deref(), &mut q3_cursor);
+        }
+        if let Some(std_mats) = std_materials.as_deref()
+            && std_events
+                .as_deref()
+                .is_some_and(|evs| !std_cursor.is_empty(evs))
+        {
+            streaming
+                .material_index
+                .sync_std(std_mats, std_events.as_deref(), &mut std_cursor);
+        }
+        return;
+    }
+
     let streaming = &mut *streaming;
 
     // 0a. Keep the O(1) image->material reverse index incrementally synced every frame so

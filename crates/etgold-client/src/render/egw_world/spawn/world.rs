@@ -324,6 +324,7 @@ pub(super) fn spawn_terrain_tiles(
     egw: &EgwWorldAssets,
     map_name: &str,
     tier: Option<HardwareTier>,
+    is_classic: bool,
     mut prepared: Option<&mut PreparedEgwAssets>,
     vfs_res: Option<&crate::render::MapVfsResource>,
     state: &mut EgwWorldRenderState,
@@ -361,7 +362,12 @@ pub(super) fn spawn_terrain_tiles(
             .ok()
             .as_deref(),
     );
-    let pbr_maps = terrain_material::terrain_pbr_maps_enabled(tier);
+    let pbr_maps = !is_classic && terrain_material::terrain_pbr_maps_enabled(tier);
+    let coarse_mix = if is_classic {
+        0.0
+    } else {
+        terrain_material::EGW_TERRAIN_COARSE_MIX
+    };
     let mut gpu_ctx =
         terrain_materials
             .filter(|_| gpu_terrain)
@@ -377,6 +383,7 @@ pub(super) fn spawn_terrain_tiles(
                     terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
                 )),
                 pbr_maps,
+                coarse_mix,
             });
     let bake_max_dim = if tier == Some(HardwareTier::Software) {
         512
