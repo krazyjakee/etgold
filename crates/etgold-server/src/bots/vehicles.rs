@@ -1664,6 +1664,6 @@ steerable_wheel_nodes = ["wheel_fl", "wheel_fr"]
         assert!(rep.crouch);
         assert!(rep.in_repair_reach);
         let filter = vehicle_path_filter_for_spec(BotTeam::Allies, &damaged_jeep.spec);
-        assert!(filter.min_clearance >= 48.0 && filter.min_clearance < TANK_NAV_CLEARANCE);
+        assert!((48.0..TANK_NAV_CLEARANCE).contains(&filter.min_clearance));
     }
 }
