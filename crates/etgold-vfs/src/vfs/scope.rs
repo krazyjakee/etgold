@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::loose::resolve_loose_file;
@@ -53,6 +54,7 @@ impl Vfs {
         self.active_map_bsp = active_map.and_then(normalize_map_bsp_path);
         self.rebuild_active_pk3_indices();
         self.rebuild_pure_pk3_indices();
+        self.evict_inactive_quarantined_handles();
     }
 
     /// Configure `sv_pure 0` server or demo scoping from `sv_referencedPaks` and `active_map`.
@@ -71,6 +73,7 @@ impl Vfs {
         self.active_map_bsp = active_map.and_then(normalize_map_bsp_path);
         self.server_scoped = true;
         self.rebuild_active_pk3_indices();
+        self.evict_inactive_quarantined_handles();
     }
 
     /// Scope an offline (unpure) VFS to a specific map (e.g. `/map radar` or Map Explorer), or
@@ -87,6 +90,7 @@ impl Vfs {
         self.server_scoped = false;
         self.active_map_bsp = map_name.and_then(normalize_map_bsp_path);
         self.rebuild_active_pk3_indices();
+        self.evict_inactive_quarantined_handles();
     }
 
     /// Disable `sv_pure 1` enforcement and clear server/map scoping and tracked referenced paks.
@@ -96,6 +100,7 @@ impl Vfs {
         self.server_referenced_paks.clear();
         self.active_map_bsp = None;
         self.rebuild_active_pk3_indices();
+        self.evict_inactive_quarantined_handles();
     }
 
     /// Recomputes `pure_checksum` on every mounted `.pk3` using `checksum_feed` for a dedicated
@@ -124,6 +129,7 @@ impl Vfs {
         self.active_map_bsp = None;
         self.rebuild_active_pk3_indices();
         self.rebuild_pure_pk3_indices();
+        self.evict_inactive_quarantined_handles();
     }
 
     /// Clears all tracked pak read references without modifying `sv_pure` mode or `checksum_feed`
@@ -370,10 +376,23 @@ impl Vfs {
     }
 
     pub(super) fn rebuild_active_pk3_indices(&mut self) {
-        self.active_pk3_mask = self.compute_unpure_active_mask(
+        if self.is_pure {
+            // Skip building the unused unpure overlay index while `sv_pure 1` is active; mark it
+            // dirty so switching back to unpure mode rebuilds it lazily.
+            self.active_pk3_mask.clear();
+            self.active_pk3_indices.clear();
+            self.pk3_index = HashMap::new();
+            self.pk3_index_dirty = true;
+            return;
+        }
+        let next_mask = self.compute_unpure_active_mask(
             &self.server_referenced_paks,
             self.active_map_bsp.as_deref(),
         );
+        if !self.pk3_index_dirty && next_mask == self.active_pk3_mask {
+            return;
+        }
+        self.active_pk3_mask = next_mask;
         self.active_pk3_indices.clear();
         for (idx, &active) in self.active_pk3_mask.iter().enumerate() {
             if active {
@@ -381,13 +400,15 @@ impl Vfs {
             }
         }
         self.pk3_index = overlay_index(&self.pk3_layers, &self.active_pk3_indices);
+        self.pk3_index_dirty = false;
     }
 
     pub(super) fn rebuild_pure_pk3_indices(&mut self) {
         self.pure_pk3_indices.clear();
+        self.pure_pk3_ranks.clear();
         self.pure_all_pk3_indices.clear();
         self.pure_pk3_mask.clear();
-        self.pure_pk3_index.clear();
+        self.pure_pk3_index = HashMap::new();
         if !self.is_pure {
             return;
         }
@@ -446,7 +467,21 @@ impl Vfs {
         }
         self.pure_pk3_indices
             .splice(overlay_at..overlay_at, overlays);
+        self.pure_pk3_ranks
+            .resize(self.pk3_layers.len(), usize::MAX);
+        for (rank, &pk3_idx) in self.pure_pk3_indices.iter().enumerate() {
+            self.pure_pk3_ranks[pk3_idx] = rank;
+        }
         self.pure_pk3_index = overlay_index(&self.pk3_layers, &self.pure_pk3_indices);
+    }
+
+    /// Closes open archive handles for quarantined `dlcache` paks that are no longer active.
+    pub(super) fn evict_inactive_quarantined_handles(&self) {
+        for (idx, pk3) in self.pk3_layers.iter().enumerate() {
+            if pk3.quarantined && !self.is_layer_active(idx) {
+                self.archive_pool.remove(pk3.id);
+            }
+        }
     }
 }
 
@@ -469,13 +504,15 @@ fn normalize_map_bsp_path(map_name: &str) -> Option<String> {
 
 /// Merged path -> `(pk3_idx, zip_index)` index over `order`, the first (highest-precedence)
 /// archive shipping a path winning.
-fn overlay_index(layers: &[Pk3Layer], order: &[usize]) -> HashMap<String, (usize, usize)> {
-    let max_entries = order.iter().map(|&idx| layers[idx].entries.len()).max();
-    let mut index = HashMap::with_capacity(max_entries.unwrap_or(0));
+fn overlay_index(layers: &[Pk3Layer], order: &[usize]) -> HashMap<Arc<str>, (usize, usize)> {
+    let total_entries = order
+        .iter()
+        .fold(0usize, |acc, &idx| acc.saturating_add(layers[idx].entries.len()));
+    let mut index = HashMap::with_capacity(total_entries);
     for &pk3_idx in order {
         for (path, &zip_index) in &layers[pk3_idx].entries {
             if !index.contains_key(path) {
-                index.insert(path.clone(), (pk3_idx, zip_index));
+                index.insert(Arc::clone(path), (pk3_idx, zip_index));
             }
         }
     }

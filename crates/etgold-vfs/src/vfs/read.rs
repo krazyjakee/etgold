@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use super::loose::resolve_loose_file;
@@ -43,7 +43,7 @@ impl Vfs {
     /// after the pure paks `FS_ReorderPurePaks` moved to the front). Directory layers keep their
     /// usual precedence: `fs_homepath/<fs_game>`, `fs_basepath/<fs_game>`, then the `etmain`
     /// folders.
-    fn pure_exempt_loose_file(&self, normalized: &str) -> Option<(usize, PathBuf)> {
+    fn pure_exempt_loose_file(&self, normalized: &str) -> Option<(usize, Cow<'_, Path>)> {
         if !normalized.ends_with(".cfg") {
             return None;
         }
@@ -55,25 +55,25 @@ impl Vfs {
 
     #[inline]
     fn ordered_dir_rank(&self, dir_idx: usize) -> usize {
-        self.ordered_layers
-            .iter()
-            .position(|layer| matches!(layer, LayerIndex::Dir(idx) if *idx == dir_idx))
+        self.ordered_dir_ranks
+            .get(dir_idx)
+            .copied()
             .unwrap_or(usize::MAX)
     }
 
     #[inline]
     fn ordered_pk3_rank(&self, pk3_idx: usize) -> usize {
-        self.ordered_layers
-            .iter()
-            .position(|layer| matches!(layer, LayerIndex::Pk3(idx) if *idx == pk3_idx))
+        self.ordered_pk3_ranks
+            .get(pk3_idx)
+            .copied()
             .unwrap_or(usize::MAX)
     }
 
     #[inline]
     fn pure_pk3_rank(&self, pk3_idx: usize) -> usize {
-        self.pure_pk3_indices
-            .iter()
-            .position(|&idx| idx == pk3_idx)
+        self.pure_pk3_ranks
+            .get(pk3_idx)
+            .copied()
             .unwrap_or(usize::MAX)
     }
 
@@ -103,7 +103,7 @@ impl Vfs {
         if self.is_pure {
             if let Some(&(idx, zip_index)) = self.pure_pk3_index.get(key) {
                 let pk3 = &self.pk3_layers[idx];
-                let bytes = read_pk3_entry(pk3, zip_index)?;
+                let bytes = read_pk3_entry(&self.archive_pool, pk3, zip_index)?;
                 self.record_pk3_referenced(pk3, key);
                 return Ok((
                     bytes,
@@ -115,7 +115,7 @@ impl Vfs {
 
             if let Some((dir_idx, disk_path)) = self.pure_exempt_loose_file(key) {
                 return Ok((
-                    fs::read(disk_path)?,
+                    fs::read(disk_path.as_ref())?,
                     LayerPriority {
                         rank: self.pure_pk3_indices.len() + dir_idx,
                     },
@@ -137,7 +137,7 @@ impl Vfs {
             }
             if let Some(disk_path) = resolve_loose_file(dir, key) {
                 return Ok((
-                    fs::read(disk_path)?,
+                    fs::read(disk_path.as_ref())?,
                     LayerPriority {
                         rank: self.ordered_dir_rank(dir_idx),
                     },
@@ -146,7 +146,7 @@ impl Vfs {
         }
         if let Some((pk3_idx, zip_index)) = pk3_hit {
             let pk3 = &self.pk3_layers[pk3_idx];
-            let bytes = read_pk3_entry(pk3, zip_index)?;
+            let bytes = read_pk3_entry(&self.archive_pool, pk3, zip_index)?;
             self.record_pk3_referenced(pk3, key);
             return Ok((
                 bytes,
@@ -235,19 +235,39 @@ impl Vfs {
         let normalized = normalize_candidates(candidates)?;
 
         if self.is_pure {
-            for &pk3_idx in &self.pure_pk3_indices {
-                let pk3 = &self.pk3_layers[pk3_idx];
-                for &(orig_idx, ref key) in &normalized {
-                    if let Some(&zip_index) = pk3.entries.get(key.as_ref()) {
-                        let bytes = read_pk3_entry(pk3, zip_index)?;
-                        self.record_pk3_referenced(pk3, key.as_ref());
-                        return Ok((candidates[orig_idx].as_ref(), bytes));
+            // Query the merged pure index once per candidate (`O(C)`) and pick the minimum
+            // `pure_pk3_rank`, breaking ties by earliest candidate order.
+            let mut best_pk3: Option<(usize, usize, usize, usize)> = None;
+            for (norm_idx, &(_, ref key)) in normalized.iter().enumerate() {
+                if let Some(&(pk3_idx, zip_index)) = self.pure_pk3_index.get(key.as_ref()) {
+                    let rank = self.pure_pk3_rank(pk3_idx);
+                    if best_pk3.is_none_or(|(best_rank, _, _, _)| rank < best_rank) {
+                        best_pk3 = Some((rank, norm_idx, pk3_idx, zip_index));
+                        if rank == 0 {
+                            break;
+                        }
                     }
                 }
             }
-            for &(orig_idx, ref key) in &normalized {
-                if let Some((_, disk_path)) = self.pure_exempt_loose_file(key.as_ref()) {
-                    return Ok((candidates[orig_idx].as_ref(), fs::read(disk_path)?));
+            if let Some((_, norm_idx, pk3_idx, zip_index)) = best_pk3 {
+                let (orig_idx, ref key) = normalized[norm_idx];
+                let pk3 = &self.pk3_layers[pk3_idx];
+                let bytes = read_pk3_entry(&self.archive_pool, pk3, zip_index)?;
+                self.record_pk3_referenced(pk3, key.as_ref());
+                return Ok((candidates[orig_idx].as_ref(), bytes));
+            }
+            if normalized.iter().any(|(_, key)| key.ends_with(".cfg")) {
+                for dir in &self.dir_layers {
+                    for &(orig_idx, ref key) in &normalized {
+                        if key.ends_with(".cfg")
+                            && let Some(disk_path) = resolve_loose_file(dir, key.as_ref())
+                        {
+                            return Ok((
+                                candidates[orig_idx].as_ref(),
+                                fs::read(disk_path.as_ref())?,
+                            ));
+                        }
+                    }
                 }
             }
             if let Some((_, key)) = normalized
@@ -259,30 +279,37 @@ impl Vfs {
             return Err(VfsError::NotFound(normalized[0].1.as_ref().to_owned()));
         }
 
-        for &layer in &self.ordered_layers {
-            match layer {
-                LayerIndex::Dir(idx) => {
-                    let dir = &self.dir_layers[idx];
-                    for &(orig_idx, ref key) in &normalized {
-                        if let Some(disk_path) = resolve_loose_file(dir, key.as_ref()) {
-                            return Ok((candidates[orig_idx].as_ref(), fs::read(disk_path)?));
-                        }
-                    }
-                }
-                LayerIndex::Pk3(idx) => {
-                    if !self.active_pk3_mask.get(idx).copied().unwrap_or(false) {
-                        continue;
-                    }
-                    let pk3 = &self.pk3_layers[idx];
-                    for &(orig_idx, ref key) in &normalized {
-                        if let Some(&zip_index) = pk3.entries.get(key.as_ref()) {
-                            let bytes = read_pk3_entry(pk3, zip_index)?;
-                            self.record_pk3_referenced(pk3, key.as_ref());
-                            return Ok((candidates[orig_idx].as_ref(), bytes));
-                        }
-                    }
+        // Unpure mode: query the merged active PK3 index once per candidate (`O(C)`) to find the
+        // highest-precedence active PK3 hit, then check only loose directory layers that outrank
+        // that PK3 hit.
+        let mut best_pk3: Option<(usize, usize, usize, usize)> = None;
+        for (norm_idx, &(_, ref key)) in normalized.iter().enumerate() {
+            if let Some(&(pk3_idx, zip_index)) = self.pk3_index.get(key.as_ref()) {
+                let rank = self.ordered_pk3_rank(pk3_idx);
+                if best_pk3.is_none_or(|(best_rank, _, _, _)| rank < best_rank) {
+                    best_pk3 = Some((rank, norm_idx, pk3_idx, zip_index));
                 }
             }
+        }
+
+        let pk3_rank_limit = best_pk3.map_or(usize::MAX, |(rank, _, _, _)| rank);
+        for (dir_idx, dir) in self.dir_layers.iter().enumerate() {
+            if self.ordered_dir_rank(dir_idx) >= pk3_rank_limit {
+                break;
+            }
+            for &(orig_idx, ref key) in &normalized {
+                if let Some(disk_path) = resolve_loose_file(dir, key.as_ref()) {
+                    return Ok((candidates[orig_idx].as_ref(), fs::read(disk_path.as_ref())?));
+                }
+            }
+        }
+
+        if let Some((_, norm_idx, pk3_idx, zip_index)) = best_pk3 {
+            let (orig_idx, ref key) = normalized[norm_idx];
+            let pk3 = &self.pk3_layers[pk3_idx];
+            let bytes = read_pk3_entry(&self.archive_pool, pk3, zip_index)?;
+            self.record_pk3_referenced(pk3, key.as_ref());
+            return Ok((candidates[orig_idx].as_ref(), bytes));
         }
 
         Err(VfsError::NotFound(normalized[0].1.as_ref().to_owned()))
@@ -325,19 +352,18 @@ impl Vfs {
         };
         let key: &str = &normalized;
         if self.is_pure {
-            return self
-                .pure_all_pk3_indices
-                .iter()
-                .any(|&idx| self.pk3_layers[idx].entries.contains_key(key))
+            return self.pure_pk3_index.contains_key(key)
+                || self
+                    .pure_all_pk3_indices
+                    .iter()
+                    .any(|&idx| self.pk3_layers[idx].entries.contains_key(key))
                 || self.pure_exempt_loose_file(key).is_some();
         }
-        self.dir_layers
-            .iter()
-            .any(|dir| resolve_loose_file(dir, key).is_some())
+        self.all_pk3_paths.contains(key)
             || self
-                .pk3_layers
+                .dir_layers
                 .iter()
-                .any(|pk3| pk3.entries.contains_key(key))
+                .any(|dir| resolve_loose_file(dir, key).is_some())
     }
 
     /// Read a file's raw bytes looking past active map-pak scoping (e.g. `scripts/<map>.arena` or
@@ -353,11 +379,11 @@ impl Vfs {
             for &idx in &self.pure_all_pk3_indices {
                 let pk3 = &self.pk3_layers[idx];
                 if let Some(&zip_index) = pk3.entries.get(key) {
-                    return read_pk3_entry(pk3, zip_index);
+                    return read_pk3_entry(&self.archive_pool, pk3, zip_index);
                 }
             }
             if let Some((_, disk_path)) = self.pure_exempt_loose_file(key) {
-                return Ok(fs::read(disk_path)?);
+                return Ok(fs::read(disk_path.as_ref())?);
             }
             return Err(VfsError::NotFound(normalized.into_owned()));
         }
@@ -366,7 +392,7 @@ impl Vfs {
             match layer {
                 LayerIndex::Dir(idx) => {
                     if let Some(disk_path) = resolve_loose_file(&self.dir_layers[idx], key) {
-                        return Ok(fs::read(disk_path)?);
+                        return Ok(fs::read(disk_path.as_ref())?);
                     }
                 }
                 LayerIndex::Pk3(idx) => {
@@ -374,7 +400,7 @@ impl Vfs {
                     if !pk3.quarantined
                         && let Some(&zip_index) = pk3.entries.get(key)
                     {
-                        return read_pk3_entry(pk3, zip_index);
+                        return read_pk3_entry(&self.archive_pool, pk3, zip_index);
                     }
                 }
             }
@@ -383,7 +409,7 @@ impl Vfs {
             if pk3.quarantined
                 && let Some(&zip_index) = pk3.entries.get(key)
             {
-                return read_pk3_entry(pk3, zip_index);
+                return read_pk3_entry(&self.archive_pool, pk3, zip_index);
             }
         }
         Err(VfsError::NotFound(normalized.into_owned()))
@@ -415,7 +441,7 @@ impl Vfs {
                         continue;
                     }
                     if let Some(disk_path) = resolve_loose_file(dir, key) {
-                        return Ok(fs::read(disk_path)?);
+                        return Ok(fs::read(disk_path.as_ref())?);
                     }
                 }
                 LayerIndex::Pk3(idx) => {
@@ -424,7 +450,7 @@ impl Vfs {
                         continue;
                     }
                     if let Some(&zip_index) = pk3.entries.get(key) {
-                        return read_pk3_entry(pk3, zip_index);
+                        return read_pk3_entry(&self.archive_pool, pk3, zip_index);
                     }
                 }
             }
@@ -467,7 +493,10 @@ impl Vfs {
                     }
                     for &(orig_idx, ref key) in &normalized {
                         if let Some(disk_path) = resolve_loose_file(dir, key.as_ref()) {
-                            return Ok((candidates[orig_idx].as_ref(), fs::read(disk_path)?));
+                            return Ok((
+                                candidates[orig_idx].as_ref(),
+                                fs::read(disk_path.as_ref())?,
+                            ));
                         }
                     }
                 }
@@ -478,7 +507,7 @@ impl Vfs {
                     }
                     for &(orig_idx, ref key) in &normalized {
                         if let Some(&zip_index) = pk3.entries.get(key.as_ref()) {
-                            let bytes = read_pk3_entry(pk3, zip_index)?;
+                            let bytes = read_pk3_entry(&self.archive_pool, pk3, zip_index)?;
                             return Ok((candidates[orig_idx].as_ref(), bytes));
                         }
                     }
@@ -513,9 +542,7 @@ impl Vfs {
     }
 
     fn exists_in_any_unfiltered_layer(&self, normalized: &str) -> bool {
-        self.pk3_layers
-            .iter()
-            .any(|pk3| pk3.entries.contains_key(normalized))
+        self.all_pk3_paths.contains(normalized)
             || self
                 .dir_layers
                 .iter()
