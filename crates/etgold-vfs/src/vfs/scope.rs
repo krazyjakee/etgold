@@ -112,14 +112,19 @@ impl Vfs {
     pub fn rekey_server_paks(&mut self, checksum_feed: i32) {
         let feed = checksum_feed as u32;
         let prev_referenced = self.referenced_paks();
-        for pak in &mut self.pk3_layers {
-            pak.info.pure_checksum = com_block_checksum_key(&pak.crc_bytes, feed) as i32;
+        for (idx, pak) in self.pk3_layers.iter().enumerate() {
+            self.pk3_pure_checksums[idx] = com_block_checksum_key(&pak.crc_bytes, feed) as i32;
         }
         if let Ok(mut pure) = self.pure.write() {
             pure.set_pure_server_with_referenced(feed, &[], &[], &[]);
             for &checksum in &prev_referenced {
-                if let Some(pak) = self.pk3_layers.iter().find(|p| p.info.checksum == checksum) {
-                    pure.record_referenced_pak(pak.info.checksum, pak.info.pure_checksum);
+                if let Some((idx, pak)) = self
+                    .pk3_layers
+                    .iter()
+                    .enumerate()
+                    .find(|(_, p)| p.info.checksum == checksum)
+                {
+                    pure.record_referenced_pak(pak.info.checksum, self.pk3_pure_checksums[idx]);
                 }
             }
         }
@@ -141,12 +146,12 @@ impl Vfs {
             let sv_pak_names = pure.sv_pak_names().to_vec();
             let sv_referenced = pure.sv_referenced_paks().to_vec();
             pure.set_pure_server_with_referenced(feed, &sv_paks, &sv_pak_names, &sv_referenced);
-            for pak in &self.pk3_layers {
-                pak.referenced.store(false, Ordering::Release);
+            for referenced in &self.pk3_referenced {
+                referenced.store(false, Ordering::Release);
             }
         } else {
-            for pak in &self.pk3_layers {
-                pak.referenced.store(false, Ordering::Release);
+            for referenced in &self.pk3_referenced {
+                referenced.store(false, Ordering::Release);
             }
         }
     }
@@ -193,17 +198,17 @@ impl Vfs {
     /// `dlcache` archives so checksum checks recognize already-downloaded paks).
     #[must_use]
     pub fn paks(&self) -> Vec<PakInfo> {
-        self.pk3_layers.iter().map(|p| p.info.clone()).collect()
+        (0..self.pk3_layers.len())
+            .map(|idx| self.pak_info_at(idx))
+            .collect()
     }
 
     /// Snapshot of all indexed `.pk3` archives in precedence order paired with whether each pak is
     /// currently active under the current `sv_pure`, `dlcache`, and map-scope state.
     #[must_use]
     pub fn pak_statuses(&self) -> Vec<(PakInfo, bool)> {
-        self.pk3_layers
-            .iter()
-            .enumerate()
-            .map(|(idx, p)| (p.info.clone(), self.is_layer_active(idx)))
+        (0..self.pk3_layers.len())
+            .map(|idx| (self.pak_info_at(idx), self.is_layer_active(idx)))
             .collect()
     }
 
@@ -248,13 +253,14 @@ impl Vfs {
         let mut seen = HashSet::new();
         self.pk3_layers
             .iter()
-            .filter(|p| {
+            .enumerate()
+            .filter(|&(idx, p)| {
                 !p.quarantined
                     && !p.is_client_managed
-                    && p.referenced.load(Ordering::Acquire)
+                    && self.pk3_referenced[idx].load(Ordering::Acquire)
                     && seen.insert(p.info.checksum)
             })
-            .map(|p| p.info.clone())
+            .map(|(idx, _)| self.pak_info_at(idx))
             .collect()
     }
 
@@ -292,13 +298,14 @@ impl Vfs {
     fn pure_module_pak_checksum(&self, prefixes: &[&str]) -> Option<i32> {
         self.pure_pk3_indices
             .iter()
-            .map(|&idx| &self.pk3_layers[idx])
-            .find(|pk3| {
-                pk3.entries
+            .copied()
+            .find(|&idx| {
+                self.pk3_layers[idx]
+                    .entries
                     .keys()
                     .any(|k| !k.contains('/') && prefixes.iter().any(|p| k.starts_with(p)))
             })
-            .map(|pk3| pk3.info.pure_checksum)
+            .and_then(|idx| self.pk3_pure_checksums.get(idx).copied())
     }
 
     /// Format the client `cp` pure-checksum command from referenced paks, including `cgame` and
@@ -315,9 +322,10 @@ impl Vfs {
 
     /// Re-keys every pak's `pure_checksum` with `checksum_feed` and forgets read references.
     fn rekey_paks(&mut self, checksum_feed: u32) {
-        for pak in &mut self.pk3_layers {
-            pak.info.pure_checksum = com_block_checksum_key(&pak.crc_bytes, checksum_feed) as i32;
-            *pak.referenced.get_mut() = false;
+        for (idx, pak) in self.pk3_layers.iter().enumerate() {
+            self.pk3_pure_checksums[idx] =
+                com_block_checksum_key(&pak.crc_bytes, checksum_feed) as i32;
+            *self.pk3_referenced[idx].get_mut() = false;
         }
     }
 
@@ -504,7 +512,7 @@ fn normalize_map_bsp_path(map_name: &str) -> Option<String> {
 
 /// Merged path -> `(pk3_idx, zip_index)` index over `order`, the first (highest-precedence)
 /// archive shipping a path winning.
-fn overlay_index(layers: &[Pk3Layer], order: &[usize]) -> HashMap<Arc<str>, (usize, usize)> {
+fn overlay_index(layers: &[Arc<Pk3Layer>], order: &[usize]) -> HashMap<Arc<str>, (usize, usize)> {
     let total_entries = order.iter().fold(0usize, |acc, &idx| {
         acc.saturating_add(layers[idx].entries.len())
     });

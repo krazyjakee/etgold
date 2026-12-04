@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use zip::ZipArchive;
@@ -179,12 +179,12 @@ pub(super) struct Pk3Layer {
     /// indexed (see [`is_overlay_image_entry`]), which is what lets them stay active as a
     /// cosmetic overlay on `sv_pure 1` servers.
     pub(super) is_client_managed: bool,
+    /// `true` when this archive ships at least one `scripts/*.shader` script file.
+    pub(super) has_shader_scripts: bool,
     /// Contiguous little-endian CRC32 bytes of all non-empty file entries in archive order.
     pub(super) crc_bytes: Vec<u8>,
     /// Case-insensitive normalized VFS path (interned as `Arc<str>`) -> archive entry index.
     pub(super) entries: HashMap<Arc<str>, usize>,
-    /// Tracks whether this pak has already been recorded in `PureState::referenced_paks`.
-    pub(super) referenced: AtomicBool,
 }
 
 impl Pk3Layer {
@@ -255,6 +255,14 @@ fn is_root_module_entry(normalized_entry: &str) -> bool {
             || normalized_entry.starts_with("ui_mp_")
             || normalized_entry.starts_with("qagame.mp.")
             || normalized_entry.starts_with("qagame_mp_"))
+}
+
+/// Returns `true` if `normalized_entry` is a direct `scripts/*.shader` shader script file.
+#[inline]
+fn is_shader_script_entry(normalized_entry: &str) -> bool {
+    normalized_entry
+        .strip_prefix("scripts/")
+        .is_some_and(|rest| !rest.is_empty() && !rest.contains('/') && rest.ends_with(".shader"))
 }
 
 /// Returns `true` if `normalized_entry` is an image a client-managed texture pack may supply.
@@ -461,6 +469,7 @@ pub(super) fn index_pk3(
     let mut entry_count = 0usize;
     let mut has_map_bsp = false;
     let mut has_root_module = false;
+    let mut has_shader_scripts = false;
 
     for i in 0..archive.len() {
         let entry = archive.by_index_data(i).map_err(|source| VfsError::Zip {
@@ -507,6 +516,9 @@ pub(super) fn index_pk3(
                 if is_root_module_entry(&normalized) {
                     has_root_module = true;
                 }
+                if is_shader_script_entry(&normalized) {
+                    has_shader_scripts = true;
+                }
                 entries.insert(intern_path(existing_paths, normalized), i);
             }
             Err(err) => {
@@ -552,9 +564,9 @@ pub(super) fn index_pk3(
         is_custom_map_pak,
         is_stock_base_pak,
         is_client_managed,
+        has_shader_scripts,
         crc_bytes,
         entries,
-        referenced: AtomicBool::new(false),
     };
     // Drop the OS file handle immediately for quarantined `dlcache` archives so hundreds of
     // cached downloads consume zero file descriptors until explicitly read.

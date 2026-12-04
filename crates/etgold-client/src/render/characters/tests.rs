@@ -1240,3 +1240,63 @@ fn parallel_pose_eval_matches_serial_pose_eval() {
         assert_eq!(job.bone_matrices, expected);
     }
 }
+
+#[test]
+fn character_cache_retains_entries_across_rescoped_vfs_and_clears_on_layer_change() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let pid = std::process::id();
+    let root = std::env::temp_dir().join(format!("etgold-char-cache-rescope-{pid}"));
+    let _ = std::fs::remove_dir_all(&root);
+    let etmain = root.join("etmain");
+    std::fs::create_dir_all(&etmain).unwrap();
+
+    let write_pk3 = |name: &str, entries: &[(&str, &[u8])]| {
+        let file = std::fs::File::create(etmain.join(name)).unwrap();
+        let mut writer = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for &(entry, bytes) in entries {
+            writer.start_file(entry, opts).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    };
+    write_pk3(
+        "pak0.pk3",
+        &[
+            ("maps/oasis.bsp", b"oasis"),
+            ("maps/goldrush.bsp", b"goldrush"),
+        ],
+    );
+    write_pk3("custom_map.pk3", &[("maps/custom.bsp", b"custom")]);
+
+    let base = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, "", "etmain")).unwrap();
+    let mut oasis = base.rescoped();
+    oasis.set_local_map_scope(Some("oasis"));
+    let vfs_oasis = Arc::new(oasis);
+
+    let mut goldrush = base.rescoped();
+    goldrush.set_local_map_scope(Some("goldrush"));
+    let vfs_goldrush = Arc::new(goldrush);
+
+    let mut custom = base.rescoped();
+    custom.set_local_map_scope(Some("custom"));
+    let vfs_custom = Arc::new(custom);
+
+    let mut cache = CharacterCache::default();
+    cache.sync_vfs(&vfs_oasis);
+    let _ = cache.get_or_load(&vfs_oasis, "characters/temperate/axis/soldier.char");
+    assert_eq!(cache.characters.len(), 1);
+
+    // Rescoped VFS with identical active layers keeps cached character entries.
+    cache.sync_vfs(&vfs_goldrush);
+    assert_eq!(cache.characters.len(), 1);
+
+    // Activating custom_map.pk3 changes active layers and clears cached characters.
+    cache.sync_vfs(&vfs_custom);
+    assert!(cache.characters.is_empty());
+
+    let _ = std::fs::remove_dir_all(&root);
+}

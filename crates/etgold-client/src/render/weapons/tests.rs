@@ -414,3 +414,65 @@ fn frame_shooters(out: &CGameOutput) -> HashSet<i32> {
     collect_frame_shooters_into(out, &mut shooters, &mut spatial_origins);
     shooters
 }
+
+#[test]
+fn weapon_cache_retains_entries_across_rescoped_vfs_and_clears_on_layer_change() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let pid = std::process::id();
+    let root = std::env::temp_dir().join(format!("etgold-weapon-cache-rescope-{pid}"));
+    let _ = std::fs::remove_dir_all(&root);
+    let etmain = root.join("etmain");
+    std::fs::create_dir_all(&etmain).unwrap();
+
+    let write_pk3 = |name: &str, entries: &[(&str, &[u8])]| {
+        let file = std::fs::File::create(etmain.join(name)).unwrap();
+        let mut writer = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for &(entry, bytes) in entries {
+            writer.start_file(entry, opts).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    };
+    write_pk3(
+        "pak0.pk3",
+        &[
+            ("maps/oasis.bsp", b"oasis"),
+            ("maps/goldrush.bsp", b"goldrush"),
+        ],
+    );
+    write_pk3("custom_map.pk3", &[("maps/custom.bsp", b"custom")]);
+
+    let base = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, "", "etmain")).unwrap();
+    let mut oasis = base.rescoped();
+    oasis.set_local_map_scope(Some("oasis"));
+    let vfs_oasis = Arc::new(oasis);
+
+    let mut goldrush = base.rescoped();
+    goldrush.set_local_map_scope(Some("goldrush"));
+    let vfs_goldrush = Arc::new(goldrush);
+
+    let mut custom = base.rescoped();
+    custom.set_local_map_scope(Some("custom"));
+    let vfs_custom = Arc::new(custom);
+
+    let mut cache = WeaponAssetCache::default();
+    cache.sync_vfs(&vfs_oasis);
+    let w1 = cache.weapon(&vfs_oasis, 3);
+    assert_eq!(cache.weapons.len(), 1);
+
+    // Rescoped VFS with identical active layers keeps cached weapons intact.
+    cache.sync_vfs(&vfs_goldrush);
+    assert_eq!(cache.weapons.len(), 1);
+    let w2 = cache.weapon(&vfs_goldrush, 3);
+    assert!(Arc::ptr_eq(&w1, &w2));
+
+    // Activating custom_map.pk3 changes active layers and clears cached weapons.
+    cache.sync_vfs(&vfs_custom);
+    assert!(cache.weapons.is_empty());
+
+    let _ = std::fs::remove_dir_all(&root);
+}

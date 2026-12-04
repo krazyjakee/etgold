@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use super::loose::resolve_loose_file;
-use super::pk3::{Pk3Layer, read_pk3_entry};
+use super::pk3::read_pk3_entry;
 use super::{LayerIndex, Vfs};
 use crate::error::VfsError;
 use crate::path::normalize_vfs_path_cow;
@@ -104,7 +104,7 @@ impl Vfs {
             if let Some(&(idx, zip_index)) = self.pure_pk3_index.get(key) {
                 let pk3 = &self.pk3_layers[idx];
                 let bytes = read_pk3_entry(&self.archive_pool, pk3, zip_index)?;
-                self.record_pk3_referenced(pk3, key);
+                self.record_pk3_referenced(idx, key);
                 return Ok((
                     bytes,
                     LayerPriority {
@@ -147,7 +147,7 @@ impl Vfs {
         if let Some((pk3_idx, zip_index)) = pk3_hit {
             let pk3 = &self.pk3_layers[pk3_idx];
             let bytes = read_pk3_entry(&self.archive_pool, pk3, zip_index)?;
-            self.record_pk3_referenced(pk3, key);
+            self.record_pk3_referenced(pk3_idx, key);
             return Ok((
                 bytes,
                 LayerPriority {
@@ -253,7 +253,7 @@ impl Vfs {
                 let (orig_idx, ref key) = normalized[norm_idx];
                 let pk3 = &self.pk3_layers[pk3_idx];
                 let bytes = read_pk3_entry(&self.archive_pool, pk3, zip_index)?;
-                self.record_pk3_referenced(pk3, key.as_ref());
+                self.record_pk3_referenced(pk3_idx, key.as_ref());
                 return Ok((candidates[orig_idx].as_ref(), bytes));
             }
             if normalized.iter().any(|(_, key)| key.ends_with(".cfg")) {
@@ -308,7 +308,7 @@ impl Vfs {
             let (orig_idx, ref key) = normalized[norm_idx];
             let pk3 = &self.pk3_layers[pk3_idx];
             let bytes = read_pk3_entry(&self.archive_pool, pk3, zip_index)?;
-            self.record_pk3_referenced(pk3, key.as_ref());
+            self.record_pk3_referenced(pk3_idx, key.as_ref());
             return Ok((candidates[orig_idx].as_ref(), bytes));
         }
 
@@ -316,16 +316,17 @@ impl Vfs {
     }
 
     #[inline]
-    fn record_pk3_referenced(&self, pk3: &Pk3Layer, normalized: &str) {
+    fn record_pk3_referenced(&self, pk3_idx: usize, normalized: &str) {
+        let pk3 = &self.pk3_layers[pk3_idx];
         // Client-managed texture packs are unknown to servers: reporting them in `cp` would get
         // the client kicked as unpure.
         if !pk3.is_client_managed
             && read_references_pak(normalized)
-            && !pk3.referenced.load(Ordering::Acquire)
-            && !pk3.referenced.swap(true, Ordering::AcqRel)
+            && !self.pk3_referenced[pk3_idx].load(Ordering::Acquire)
+            && !self.pk3_referenced[pk3_idx].swap(true, Ordering::AcqRel)
             && let Ok(mut pure) = self.pure.write()
         {
-            pure.record_referenced_pak(pk3.info.checksum, pk3.info.pure_checksum);
+            pure.record_referenced_pak(pk3.info.checksum, self.pk3_pure_checksums[pk3_idx]);
         }
     }
 

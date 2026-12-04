@@ -51,4 +51,6 @@ pub use text::{
     decode_et_text, decode_et_text_owned, decode_et_wire_text, decode_et_wire_text_owned,
     windows_1252_char,
 };
-pub use vfs::{LayerPriority, MAX_PK3_ENTRY_BYTES, Vfs, VfsConfig, pk3_file_checksum};
+pub use vfs::{
+    LayerPriority, MAX_PK3_ENTRY_BYTES, Vfs, VfsConfig, disk_pak_fingerprint, pk3_file_checksum,
+};

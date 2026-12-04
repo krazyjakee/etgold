@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use etgold_cvar::{CvarRegistry, SvCvarEnforcer};
 use etgold_net::{
     CS_SVCVAR, CS_SYSTEMINFO, ConnectionState, SystemInfoChange, apply_system_info, client_uinfo,
@@ -69,6 +70,25 @@ fn vfs_manifest_for_gamestate(gamestate: &etgold_net::Gamestate) -> Option<VfsMa
     }
 }
 
+/// Background full VFS rebuild spawned on [`AsyncComputeTaskPool`] when `fs_game` or the on-disk
+/// `.pk3` set actually changed (#108).
+struct PendingVfsRemount {
+    fs_game: String,
+    pure: bool,
+    manifest: Option<VfsManifest>,
+    task: Task<Result<MapVfsResource, String>>,
+}
+
+impl std::fmt::Debug for PendingVfsRemount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingVfsRemount")
+            .field("fs_game", &self.fs_game)
+            .field("pure", &self.pure)
+            .field("manifest", &self.manifest)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Per-connection systeminfo / `sv_cvar` state.
 #[derive(Resource, Debug, Default)]
 pub struct SystemInfoState {
@@ -76,6 +96,11 @@ pub struct SystemInfoState {
     last_systeminfo: Option<String>,
     /// Server manifest the mounted VFS was last set up for (`None` while disconnected/unscoped).
     vfs_manifest: Option<VfsManifest>,
+    /// Forces a full [`crate::config::build_vfs`] re-index on the next mount/systeminfo pass
+    /// (e.g. immediately after autodownloads complete, #108).
+    force_rebuild: bool,
+    /// In-flight background full VFS rebuild when `AsyncComputeTaskPool` is active (#108).
+    pending_remount: Option<PendingVfsRemount>,
     /// `sv_cvar` rules and the user's backed-up values.
     pub sv_cvars: SvCvarEnforcer,
     /// Monotonically incremented whenever `sv_cvars` rules change or are restored.
@@ -83,14 +108,17 @@ pub struct SystemInfoState {
 }
 
 impl SystemInfoState {
-    /// Forgets which systeminfo / VFS manifest the mounted VFS was set up for.
+    /// Forgets which systeminfo / VFS manifest the mounted VFS was set up for and marks the next
+    /// mount for a full re-index.
     ///
-    /// Call after mounting a fresh (unpure) VFS outside this module, e.g. once autodownloads
-    /// finish: the next systeminfo pass or (re)sent gamestate then remounts with `sv_pure 1`
-    /// and the current checksum feed instead of assuming the old mount is still in place.
+    /// Call after autodownloads complete or after mounting a fresh (unpure) VFS outside this
+    /// module: the next systeminfo pass or (re)sent gamestate then re-indexes newly downloaded
+    /// `.pk3`s and applies `sv_pure 1` and the current checksum feed without a double remount.
     pub fn invalidate_vfs_mount(&mut self) {
         self.last_systeminfo = None;
         self.vfs_manifest = None;
+        self.force_rebuild = true;
+        self.pending_remount = None;
     }
 }
 
@@ -115,15 +143,47 @@ pub fn reset_unset_server_game(cvars: &mut CvarRegistry, change: &SystemInfoChan
     cvars.force_set("fs_game", BASE_GAME).is_ok()
 }
 
-/// Remounts the VFS for `fs_game` with the gamestate's pure manifest and publishes it to the
-/// session, renderer and audio (`FS_ConditionalRestart` + `FS_PureServerSetLoadedPaks`).
+/// Reuses `current` via [`Vfs::rescoped`] whenever `fs_game` and the on-disk `.pk3` metadata
+/// fingerprint are unchanged and `force_rebuild` is `false`; otherwise performs a full
+/// [`crate::config::build_vfs`] mount (#108). Returns `(vfs, was_full_rebuild)`.
+fn rescope_or_build_vfs(
+    current: &Vfs,
+    fs_game: &str,
+    force_rebuild: bool,
+) -> Result<(Vfs, bool), String> {
+    let mut config = current.config().clone();
+    fs_game.clone_into(&mut config.fs_game);
+    let managed_paks = crate::config::enabled_managed_paks(&config.home_path);
+    if !force_rebuild && current.can_rescope_for(&config, &managed_paks) {
+        Ok((current.rescoped(), false))
+    } else {
+        crate::config::build_vfs(config)
+            .map(|vfs| (vfs, true))
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn needs_full_vfs_rebuild(current: &Vfs, fs_game: &str, force_rebuild: bool) -> bool {
+    if force_rebuild {
+        return true;
+    }
+    let mut config = current.config().clone();
+    fs_game.clone_into(&mut config.fs_game);
+    let managed_paks = crate::config::enabled_managed_paks(&config.home_path);
+    !current.can_rescope_for(&config, &managed_paks)
+}
+
+/// Remounts (or rescopes) the VFS for `fs_game` with the gamestate's pure/map manifest and
+/// publishes it to the session, renderer and audio (`FS_ConditionalRestart` +
+/// `FS_PureServerSetLoadedPaks`).
 fn remount_vfs(
     commands: &mut Commands,
     session: &mut ClientGameSession,
     fs_game: &str,
     gamestate: &etgold_net::Gamestate,
-) -> Result<(), String> {
-    remount_vfs_slot(commands, &mut session.vfs, fs_game, gamestate)
+    force_rebuild: bool,
+) -> Result<bool, String> {
+    remount_vfs_slot(commands, &mut session.vfs, fs_game, gamestate, force_rebuild)
 }
 
 fn remount_vfs_slot(
@@ -131,19 +191,18 @@ fn remount_vfs_slot(
     vfs_slot: &mut Option<Arc<Vfs>>,
     fs_game: &str,
     gamestate: &etgold_net::Gamestate,
-) -> Result<(), String> {
+    force_rebuild: bool,
+) -> Result<bool, String> {
     let Some(current) = vfs_slot.as_deref() else {
-        return Ok(());
+        return Ok(false);
     };
-    let mut config = current.config().clone();
-    fs_game.clone_into(&mut config.fs_game);
-    let mut vfs = crate::config::build_vfs(config).map_err(|e| e.to_string())?;
+    let (mut vfs, rebuilt) = rescope_or_build_vfs(current, fs_game, force_rebuild)?;
     gamestate.apply_to_vfs(&mut vfs);
     let resource = MapVfsResource::new(vfs);
     *vfs_slot = Some(Arc::clone(&resource.vfs));
     commands.insert_resource(AudioVfs(Arc::clone(&resource.vfs)));
     commands.insert_resource(resource);
-    Ok(())
+    Ok(rebuilt)
 }
 
 fn publish_vfs(
@@ -184,10 +243,8 @@ pub(crate) fn mount_for_demo_gamestate(
         .filter(|g| !g.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| current.config().fs_game.clone());
-    let mut config = current.config().clone();
-    config.fs_game.clone_from(&game);
-    match crate::config::build_vfs(config) {
-        Ok(mut vfs) => {
+    match rescope_or_build_vfs(current, &game, false) {
+        Ok((mut vfs, rebuilt)) => {
             gamestate.apply_demo_to_vfs(&mut vfs);
             publish_vfs(
                 commands,
@@ -199,6 +256,7 @@ pub(crate) fn mount_for_demo_gamestate(
             info!(
                 fs_game = %game,
                 map = ?gamestate.map_name(),
+                rebuilt,
                 "mounted VFS for demo gamestate"
             );
         }
@@ -206,9 +264,9 @@ pub(crate) fn mount_for_demo_gamestate(
     }
 }
 
-/// Remounts a clean unscoped VFS (re-quarantining `dlcache` archives and clearing any server,
-/// demo, or local map scope) when returning to the main menu or switching from server play into
-/// a local map.
+/// Rescopes (or remounts) a clean unscoped VFS (re-quarantining `dlcache` archives and clearing
+/// any server, demo, or local map scope) when returning to the main menu or switching from server
+/// play into a local map.
 pub(crate) fn reset_vfs_to_unscoped(
     commands: &mut Commands,
     vfs_slot: &mut Option<Arc<Vfs>>,
@@ -221,9 +279,9 @@ pub(crate) fn reset_vfs_to_unscoped(
     if !current.is_server_scoped() && current.active_map_scope().is_none() {
         return;
     }
-    let config = current.config().clone();
-    match crate::config::build_vfs(config) {
-        Ok(vfs) => {
+    let game = current.config().fs_game.clone();
+    match rescope_or_build_vfs(current, &game, false) {
+        Ok((vfs, _)) => {
             publish_vfs(
                 commands,
                 vfs_slot,
@@ -236,10 +294,10 @@ pub(crate) fn reset_vfs_to_unscoped(
     }
 }
 
-/// Mounts the server's `fs_game` and pure/referenced manifest as soon as a gamestate arrives,
-/// before the referenced-pak comparison (`CL_SystemInfoChanged` + `FS_ConditionalRestart` run
-/// before `Com_InitDownloads` in ET). Without this the download check runs against the previously
-/// mounted game folder and fetches paks the install already has.
+/// Mounts (or rescopes) the server's `fs_game` and pure/referenced manifest as soon as a gamestate
+/// arrives, before the referenced-pak comparison (`CL_SystemInfoChanged` +
+/// `FS_ConditionalRestart` run before `Com_InitDownloads` in ET). Without this the download check
+/// runs against the previously mounted game folder and fetches paks the install already has.
 pub(crate) fn mount_for_gamestate(
     commands: &mut Commands,
     vfs_slot: &mut Option<Arc<Vfs>>,
@@ -253,11 +311,16 @@ pub(crate) fn mount_for_gamestate(
     let game_changed = vfs_slot
         .as_deref()
         .is_some_and(|v| !v.config().fs_game.eq_ignore_ascii_case(game));
-    if game_changed || manifest != state.vfs_manifest {
-        match remount_vfs_slot(commands, vfs_slot, game, gamestate) {
-            Ok(()) => {
-                info!(fs_game = game, pure, "mounted VFS for server gamestate");
+    if game_changed || manifest != state.vfs_manifest || state.force_rebuild {
+        state.pending_remount = None;
+        match remount_vfs_slot(commands, vfs_slot, game, gamestate, state.force_rebuild) {
+            Ok(rebuilt) => {
+                info!(
+                    fs_game = game,
+                    pure, rebuilt, "mounted VFS for server gamestate"
+                );
                 state.vfs_manifest = manifest;
+                state.force_rebuild = false;
             }
             // Keep the old manifest so the next gamestate retries the mount.
             Err(err) => warn!(%err, fs_game = game, "VFS mount for server gamestate failed"),
@@ -301,6 +364,7 @@ pub fn systeminfo_system(
 
     if !connected {
         *last_svcvar_check = None;
+        state.pending_remount = None;
         // `vfs_manifest` alone is enough: a drop right after the gamestate mounted a scoped/pure
         // VFS (before systeminfo was applied) must still restore the clean unscoped filesystem.
         if state.last_systeminfo.is_some()
@@ -316,6 +380,7 @@ pub fn systeminfo_system(
                 }
             }
             state.last_systeminfo = None;
+            state.force_rebuild = false;
             // Leaving a server unrestricts the filesystem and re-quarantines `dlcache`.
             if state.vfs_manifest.take().is_some() {
                 let game = session
@@ -324,12 +389,42 @@ pub fn systeminfo_system(
                     .map(|v| v.config().fs_game.clone())
                     .unwrap_or_else(|| BASE_GAME.to_owned());
                 let unpure = etgold_net::Gamestate::default();
-                if let Err(err) = remount_vfs(&mut commands, &mut session, &game, &unpure) {
+                if let Err(err) = remount_vfs(&mut commands, &mut session, &game, &unpure, false) {
                     warn!(%err, "VFS remount after disconnect failed");
                 }
             }
         }
     } else {
+        if let Some(mut pending) = state.pending_remount.take() {
+            if let Some(result) = bevy::tasks::futures::check_ready(&mut pending.task) {
+                match result {
+                    Ok(resource) => {
+                        let shared = Arc::clone(&resource.vfs);
+                        session.vfs = Some(Arc::clone(&shared));
+                        commands.insert_resource(AudioVfs(shared));
+                        commands.insert_resource(resource);
+                        state.vfs_manifest = pending.manifest;
+                        state.force_rebuild = false;
+                        info!(
+                            fs_game = %pending.fs_game,
+                            pure = pending.pure,
+                            "completed background VFS remount for server"
+                        );
+                    }
+                    Err(err) => {
+                        state.force_rebuild = false;
+                        warn!(
+                            %err,
+                            fs_game = %pending.fs_game,
+                            "background VFS remount for server failed"
+                        );
+                    }
+                }
+            } else {
+                state.pending_remount = Some(pending);
+            }
+        }
+
         let Some(gs) = session.net.as_ref().and_then(|n| n.gamestate()) else {
             return;
         };
@@ -345,7 +440,9 @@ pub fn systeminfo_system(
             .get(&CS_SYSTEMINFO)
             .map_or("", String::as_str);
         let next_manifest = vfs_manifest_for_gamestate(gs);
-        if state.last_systeminfo.as_deref() != Some(sysinfo) || next_manifest != state.vfs_manifest
+        if state.last_systeminfo.as_deref() != Some(sysinfo)
+            || next_manifest != state.vfs_manifest
+            || state.force_rebuild
         {
             let sysinfo = sysinfo.to_owned();
             let change = apply_system_info(&mut cvars.0, &sysinfo);
@@ -362,19 +459,67 @@ pub fn systeminfo_system(
                 .as_deref()
                 .is_some_and(|m| !m.eq_ignore_ascii_case(game));
             let manifest_changed = next_manifest != state.vfs_manifest;
-            if game_changed || manifest_changed {
-                let gs = session.net.as_ref().and_then(|n| n.gamestate()).cloned();
-                let gs = gs.unwrap_or_default();
-                match remount_vfs(&mut commands, &mut session, game, &gs) {
-                    Ok(()) => {
-                        info!(
-                            fs_game = game,
-                            pure = change.pure,
-                            "remounted VFS for server"
-                        );
-                        state.vfs_manifest = next_manifest;
+            if game_changed || manifest_changed || state.force_rebuild {
+                let already_pending = state.pending_remount.as_ref().is_some_and(|p| {
+                    p.fs_game.eq_ignore_ascii_case(game) && p.manifest == next_manifest
+                });
+                if !already_pending {
+                    let gs = session
+                        .net
+                        .as_ref()
+                        .and_then(|n| n.gamestate())
+                        .cloned()
+                        .unwrap_or_default();
+                    let async_rebuild = session
+                        .vfs
+                        .as_deref()
+                        .filter(|v| needs_full_vfs_rebuild(v, game, state.force_rebuild))
+                        .and_then(|v| {
+                            let pool = AsyncComputeTaskPool::try_get()?;
+                            let mut config = v.config().clone();
+                            game.clone_into(&mut config.fs_game);
+                            Some((pool, config))
+                        });
+                    if let Some((pool, config)) = async_rebuild {
+                        let fs_game = game.to_owned();
+                        let pure = change.pure;
+                        let task = pool.spawn(async move {
+                            let mut vfs =
+                                crate::config::build_vfs(config).map_err(|e| e.to_string())?;
+                            gs.apply_to_vfs(&mut vfs);
+                            Ok(MapVfsResource::new(vfs))
+                        });
+                        state.pending_remount = Some(PendingVfsRemount {
+                            fs_game,
+                            pure,
+                            manifest: next_manifest,
+                            task,
+                        });
+                    } else {
+                        state.pending_remount = None;
+                        match remount_vfs(
+                            &mut commands,
+                            &mut session,
+                            game,
+                            &gs,
+                            state.force_rebuild,
+                        ) {
+                            Ok(rebuilt) => {
+                                info!(
+                                    fs_game = game,
+                                    pure = change.pure,
+                                    rebuilt,
+                                    "remounted VFS for server"
+                                );
+                                state.vfs_manifest = next_manifest;
+                                state.force_rebuild = false;
+                            }
+                            Err(err) => {
+                                state.force_rebuild = false;
+                                warn!(%err, fs_game = game, "VFS remount for server failed");
+                            }
+                        }
                     }
-                    Err(err) => warn!(%err, fs_game = game, "VFS remount for server failed"),
                 }
             }
             state.last_systeminfo = Some(sysinfo);
@@ -551,5 +696,67 @@ mod tests {
 
         state.sv_cvars.restore(&mut cvars);
         assert_eq!(cvars.get_str("cl_maxpackets"), Some("100"));
+    }
+
+    #[test]
+    fn rescope_or_build_vfs_reuses_layers_until_game_or_disk_paks_change() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let pid = std::process::id();
+        let root = std::env::temp_dir().join(format!("etgold-sysinfo-rescope-{pid}"));
+        let _ = std::fs::remove_dir_all(&root);
+        let base = root.join("base");
+        let home = root.join("home");
+        std::fs::create_dir_all(base.join("etmain")).unwrap();
+        std::fs::create_dir_all(base.join("legacy")).unwrap();
+        std::fs::create_dir_all(home.join("etmain/dlcache")).unwrap();
+
+        let write_pk3 = |path: &std::path::Path, entry: &str, bytes: &[u8]| {
+            let file = std::fs::File::create(path).unwrap();
+            let mut writer = ZipWriter::new(file);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            writer.start_file(entry, opts).unwrap();
+            writer.write_all(bytes).unwrap();
+            writer.finish().unwrap();
+        };
+        write_pk3(&base.join("etmain/pak0.pk3"), "maps/oasis.bsp", b"oasis");
+
+        let vfs = etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&base, &home, "etmain"))
+            .expect("mount");
+
+        // Same fs_game and unchanged disk paks -> fast rescope (no full rebuild).
+        assert!(!needs_full_vfs_rebuild(&vfs, "etmain", false));
+        let (rescoped, rebuilt) = rescope_or_build_vfs(&vfs, "etmain", false).unwrap();
+        assert!(!rebuilt);
+        assert_eq!(
+            vfs.active_layer_signature(),
+            rescoped.active_layer_signature()
+        );
+
+        // `force_rebuild` (e.g. after `invalidate_vfs_mount`) forces a full rebuild.
+        assert!(needs_full_vfs_rebuild(&vfs, "etmain", true));
+        let (_, rebuilt_forced) = rescope_or_build_vfs(&vfs, "etmain", true).unwrap();
+        assert!(rebuilt_forced);
+
+        // Changing `fs_game` forces a full rebuild.
+        assert!(needs_full_vfs_rebuild(&vfs, "legacy", false));
+        let (legacy_vfs, rebuilt_mod) = rescope_or_build_vfs(&vfs, "legacy", false).unwrap();
+        assert!(rebuilt_mod);
+        assert_eq!(legacy_vfs.config().fs_game, "legacy");
+
+        // Adding a downloaded `.pk3` into `dlcache/` triggers a full rebuild even for same fs_game.
+        write_pk3(
+            &home.join("etmain/dlcache/new_dl.pk3"),
+            "maps/new_dl.bsp",
+            b"dl",
+        );
+        assert!(needs_full_vfs_rebuild(&vfs, "etmain", false));
+        let (reindexed, rebuilt_dl) = rescope_or_build_vfs(&vfs, "etmain", false).unwrap();
+        assert!(rebuilt_dl);
+        assert!(reindexed.exists_discoverable("maps/new_dl.bsp"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

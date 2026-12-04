@@ -421,7 +421,13 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
     };
     if vfs_ref.vfs.needs_local_map_scope(map_name) {
         let config = vfs_ref.vfs.config().clone();
-        match crate::config::build_vfs(config) {
+        let managed_paks = crate::config::enabled_managed_paks(&config.home_path);
+        let scoped = if vfs_ref.vfs.can_rescope_for(&config, &managed_paks) {
+            Ok(vfs_ref.vfs.rescoped())
+        } else {
+            crate::config::build_vfs(config)
+        };
+        match scoped {
             Ok(mut scoped) => {
                 scoped.set_local_map_scope(Some(map_name));
                 let next = MapVfsResource::new(scoped);

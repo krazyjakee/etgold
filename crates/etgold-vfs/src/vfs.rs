@@ -1,10 +1,13 @@
 //! Layered `.pk3` and loose-directory virtual filesystem matching W:ET search precedence.
 
 use std::cmp::Ordering as CmpOrdering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
+use std::time::UNIX_EPOCH;
 
 use crate::error::VfsError;
 use crate::path::{DLCACHE_DIR, validate_game_dir};
@@ -127,6 +130,9 @@ struct DirLayer {
     /// Normalized lowercase parent VFS dir (`""` for root) -> sorted immediate lowercase subdir
     /// names, indexed at mount time.
     subdirs: HashMap<String, Vec<String>>,
+    /// Sorted direct `scripts/*.shader` loose files discovered at mount time, used to compute
+    /// [`Vfs::shader_pak_signature`] without re-walking read-only base directories.
+    shader_files: Vec<(String, PathBuf)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -142,10 +148,17 @@ enum LayerIndex {
 #[derive(Debug)]
 pub struct Vfs {
     config: VfsConfig,
-    /// Unpacked directory layers sorted by [`LayerTier`].
-    dir_layers: Vec<DirLayer>,
-    /// Mounted `.pk3` archive layers sorted by `(tier, reverse lexicographical filename)`.
-    pk3_layers: Vec<Pk3Layer>,
+    /// Unpacked directory layers sorted by [`LayerTier`], shared across [`Vfs::rescoped`] views.
+    dir_layers: Vec<Arc<DirLayer>>,
+    /// Mounted `.pk3` archive layers sorted by `(tier, reverse lexicographical filename)`, shared
+    /// across [`Vfs::rescoped`] views.
+    pk3_layers: Vec<Arc<Pk3Layer>>,
+    /// Per-instance keyed `pure_checksum` values parallel to `pk3_layers` (mutated by
+    /// `rekey_paks` / `rekey_server_paks` without mutating shared `Arc<Pk3Layer>`s).
+    pk3_pure_checksums: Vec<i32>,
+    /// Per-instance referenced-pak flags parallel to `pk3_layers` (mutated atomically on reads
+    /// without racing with other [`Vfs::rescoped`] instances).
+    pk3_referenced: Vec<AtomicBool>,
     /// Precomputed unified precedence order indexing into `dir_layers` and `pk3_layers`.
     ordered_layers: Vec<LayerIndex>,
     /// O(1) lookup of each `dir_layers` entry's rank in `ordered_layers` (`usize::MAX` if absent).
@@ -154,10 +167,10 @@ pub struct Vfs {
     ordered_pk3_ranks: Vec<usize>,
     /// Interned set of all normalized VFS paths across all mounted `.pk3` archives (shares
     /// `Arc<str>` allocations across archives and powers O(1) unfiltered existence checks).
-    all_pk3_paths: HashSet<Arc<str>>,
+    all_pk3_paths: Arc<HashSet<Arc<str>>>,
     /// Bounded LRU pool of open `.pk3` archive handles (keeps quarantined `dlcache` archives
-    /// closed until read and caps open OS file descriptors).
-    archive_pool: ArchivePool,
+    /// closed until read and caps open OS file descriptors), shared across [`Vfs::rescoped`].
+    archive_pool: Arc<ArchivePool>,
     /// Precomputed indices into `pk3_layers` that are active in unpure mode (excludes quarantined
     /// `dlcache` archives and unrelated custom map paks when a map/server scope is active).
     active_pk3_indices: Vec<usize>,
@@ -193,6 +206,11 @@ pub struct Vfs {
     is_pure: bool,
     /// `sv_pure 1` enforcement and referenced pak state.
     pure: RwLock<PureState>,
+    /// On-disk `.pk3` metadata fingerprint `(path, size, mtime)` captured at mount time so callers
+    /// can check whether [`Self::rescoped`] is valid without re-indexing archives (#108).
+    disk_pak_fingerprint: u64,
+    /// Client-managed texture-pack `.pk3` paths passed to [`Self::mount_with_home_etmain_paks`].
+    client_managed_paks: Arc<[PathBuf]>,
 }
 
 impl Vfs {
@@ -227,10 +245,12 @@ impl Vfs {
 
         let has_distinct_mod = !game_dir.eq_ignore_ascii_case("etmain");
 
-        let mut dir_layers = Vec::new();
-        let mut pk3_layers = Vec::new();
+        let mut dir_layers: Vec<Arc<DirLayer>> = Vec::new();
+        let mut pk3_layers: Vec<Arc<Pk3Layer>> = Vec::new();
+        let mut pk3_pure_checksums: Vec<i32> = Vec::new();
+        let mut pk3_referenced: Vec<AtomicBool> = Vec::new();
         let mut all_pk3_paths: HashSet<Arc<str>> = HashSet::new();
-        let archive_pool = ArchivePool::new(MAX_OPEN_PK3_HANDLES);
+        let archive_pool = Arc::new(ArchivePool::new(MAX_OPEN_PK3_HANDLES));
         let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
         let mut seen_paks: HashSet<PathBuf> = HashSet::new();
 
@@ -252,12 +272,22 @@ impl Vfs {
             }
 
             let loose_index = loose::index_loose_dir(&game_path)?;
-            dir_layers.push(DirLayer {
+            let mut shader_files: Vec<(String, PathBuf)> = loose_index
+                .files
+                .iter()
+                .filter(|(vfs_path, _)| {
+                    list::matches_dir_and_ext(vfs_path, "scripts", Some(".shader"), false)
+                })
+                .map(|(vfs_path, disk_path)| (vfs_path.clone(), disk_path.clone()))
+                .collect();
+            shader_files.sort_by(|a, b| a.0.cmp(&b.0));
+            dir_layers.push(Arc::new(DirLayer {
                 tier: dir_tier,
                 root: game_path.clone(),
                 files: loose_index.files,
                 subdirs: loose_index.subdirs,
-            });
+                shader_files,
+            }));
 
             let mut index_paks = |mut paths: Vec<PathBuf>, quarantined: bool| {
                 // Reverse lexicographical order (case-insensitive, matching W:ET Q_stricmp).
@@ -280,7 +310,9 @@ impl Vfs {
                             if let Some(archive) = open_archive {
                                 archive_pool.insert_if_room(layer.id, archive);
                             }
-                            pk3_layers.push(layer);
+                            pk3_pure_checksums.push(layer.info.pure_checksum);
+                            pk3_referenced.push(AtomicBool::new(false));
+                            pk3_layers.push(Arc::new(layer));
                         }
                         Err(err) => tracing::warn!(
                             path = %pk3_path.display(),
@@ -385,21 +417,28 @@ impl Vfs {
                         if let Some(archive) = open_archive {
                             archive_pool.insert_if_room(layer.id, archive);
                         }
-                        pk3_layers.push(layer);
+                        pk3_pure_checksums.push(layer.info.pure_checksum);
+                        pk3_referenced.push(AtomicBool::new(false));
+                        pk3_layers.push(Arc::new(layer));
                     }
                 }
                 Err(err) => tracing::warn!(%err, "skipping unreadable client-managed PK3 group"),
             }
         }
 
+        let fingerprint = disk_pak_fingerprint(&config, paths);
+        let client_managed_paks: Arc<[PathBuf]> = Arc::from(paths);
+
         let mut vfs = Self {
             config,
             dir_layers,
             pk3_layers,
+            pk3_pure_checksums,
+            pk3_referenced,
             ordered_layers: Vec::new(),
             ordered_dir_ranks: Vec::new(),
             ordered_pk3_ranks: Vec::new(),
-            all_pk3_paths,
+            all_pk3_paths: Arc::new(all_pk3_paths),
             archive_pool,
             active_pk3_indices: Vec::new(),
             active_pk3_mask: Vec::new(),
@@ -415,9 +454,195 @@ impl Vfs {
             server_scoped: false,
             is_pure: false,
             pure: RwLock::new(PureState::new()),
+            disk_pak_fingerprint: fingerprint,
+            client_managed_paks,
         };
         vfs.sort_layers();
         Ok(vfs)
+    }
+
+    /// Creates a lightweight unscoped view sharing every indexed loose-directory layer, `.pk3`
+    /// central-directory index, interned path set, and open-handle pool via `Arc` without opening
+    /// any archive or scanning the filesystem (#108).
+    ///
+    /// The returned [`Vfs`] starts unscoped (`sv_pure 0`, no server/map scope, fresh per-instance
+    /// `referenced_paks` and feed-0 `pure_checksum` state) and is ready for
+    /// [`Self::set_local_map_scope`], [`Self::set_unpure_server_scope`], or
+    /// [`Self::set_pure_server_with_referenced`]. Mutating scope or pure state on the returned
+    /// instance never affects `self` or concurrent readers holding an older `Arc<Vfs>`.
+    #[must_use]
+    pub fn rescoped(&self) -> Self {
+        let pk3_pure_checksums = self
+            .pk3_layers
+            .iter()
+            .map(|pk3| pk3.info.pure_checksum)
+            .collect();
+        let pk3_referenced = (0..self.pk3_layers.len())
+            .map(|_| AtomicBool::new(false))
+            .collect();
+        let mut vfs = Self {
+            config: self.config.clone(),
+            dir_layers: self.dir_layers.clone(),
+            pk3_layers: self.pk3_layers.clone(),
+            pk3_pure_checksums,
+            pk3_referenced,
+            ordered_layers: self.ordered_layers.clone(),
+            ordered_dir_ranks: self.ordered_dir_ranks.clone(),
+            ordered_pk3_ranks: self.ordered_pk3_ranks.clone(),
+            all_pk3_paths: Arc::clone(&self.all_pk3_paths),
+            archive_pool: Arc::clone(&self.archive_pool),
+            active_pk3_indices: Vec::new(),
+            active_pk3_mask: Vec::new(),
+            pk3_index: HashMap::new(),
+            pk3_index_dirty: true,
+            pure_pk3_indices: Vec::new(),
+            pure_pk3_ranks: Vec::new(),
+            pure_pk3_mask: Vec::new(),
+            pure_all_pk3_indices: Vec::new(),
+            pure_pk3_index: HashMap::new(),
+            server_referenced_paks: Vec::new(),
+            active_map_bsp: None,
+            server_scoped: false,
+            is_pure: false,
+            pure: RwLock::new(PureState::new()),
+            disk_pak_fingerprint: self.disk_pak_fingerprint,
+            client_managed_paks: Arc::clone(&self.client_managed_paks),
+        };
+        vfs.rebuild_active_pk3_indices();
+        vfs
+    }
+
+    /// Stable non-zero content signature over the mounted roots, game dirs, `sv_pure` mode, and
+    /// active layers (in precedence order) (#108).
+    ///
+    /// Asset caches key invalidation on this signature instead of `Arc::as_ptr` so
+    /// [`Self::rescoped`] map changes that keep the same active layer stack preserve cached
+    /// textures, characters, weapons, models, and sounds across map switches while still
+    /// invalidating whenever a mod, `sv_pure` manifest, or custom map `.pk3` changes.
+    #[must_use]
+    pub fn active_layer_signature(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.config.base_path.hash(&mut hasher);
+        self.config.home_path.hash(&mut hasher);
+        self.config.fs_game.to_ascii_lowercase().hash(&mut hasher);
+        self.config
+            .fs_basegame
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .hash(&mut hasher);
+        self.is_pure.hash(&mut hasher);
+        if self.is_pure {
+            for &idx in &self.pure_pk3_indices {
+                let pk3 = &self.pk3_layers[idx];
+                b'P'.hash(&mut hasher);
+                pk3.info.path.hash(&mut hasher);
+                pk3.info.checksum.hash(&mut hasher);
+            }
+        } else {
+            for &layer in &self.ordered_layers {
+                match layer {
+                    LayerIndex::Dir(idx) => {
+                        let dir = &self.dir_layers[idx];
+                        b'D'.hash(&mut hasher);
+                        dir.root.hash(&mut hasher);
+                        dir.files.len().hash(&mut hasher);
+                    }
+                    LayerIndex::Pk3(idx) => {
+                        if self.active_pk3_mask.get(idx).copied().unwrap_or(false) {
+                            let pk3 = &self.pk3_layers[idx];
+                            b'P'.hash(&mut hasher);
+                            pk3.info.path.hash(&mut hasher);
+                            pk3.info.checksum.hash(&mut hasher);
+                        }
+                    }
+                }
+            }
+        }
+        hasher.finish() | 1
+    }
+
+    /// Stable non-zero content signature over the ordered active layers that contribute
+    /// `scripts/*.shader` files (#108).
+    ///
+    /// Used to cache parsed `ShaderLibrary` instances across map switches and [`Self::rescoped`]
+    /// transitions whenever the ordered shader-bearing pak set (and any loose `scripts/*.shader`
+    /// files in unpure mode) is unchanged.
+    #[must_use]
+    pub fn shader_pak_signature(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.is_pure.hash(&mut hasher);
+        if self.is_pure {
+            for &idx in &self.pure_pk3_indices {
+                let pk3 = &self.pk3_layers[idx];
+                if pk3.has_shader_scripts {
+                    b'P'.hash(&mut hasher);
+                    pk3.info.path.hash(&mut hasher);
+                    pk3.info.checksum.hash(&mut hasher);
+                }
+            }
+        } else {
+            for &layer in &self.ordered_layers {
+                match layer {
+                    LayerIndex::Dir(idx) => {
+                        hash_loose_shader_files(&self.dir_layers[idx], &mut hasher);
+                    }
+                    LayerIndex::Pk3(idx) => {
+                        if self.active_pk3_mask.get(idx).copied().unwrap_or(false) {
+                            let pk3 = &self.pk3_layers[idx];
+                            if pk3.has_shader_scripts {
+                                b'P'.hash(&mut hasher);
+                                pk3.info.path.hash(&mut hasher);
+                                pk3.info.checksum.hash(&mut hasher);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        hasher.finish() | 1
+    }
+
+    /// On-disk `.pk3` metadata fingerprint `(path, size, mtime)` recorded when this VFS was
+    /// mounted (or last hot-mounted via [`Self::mount_pk3`]).
+    #[must_use]
+    pub const fn disk_pak_fingerprint(&self) -> u64 {
+        self.disk_pak_fingerprint
+    }
+
+    /// Returns `true` when `target_config` and `extra_paks` match this VFS's roots, game dirs, and
+    /// on-disk `.pk3` metadata fingerprint `(path, size, mtime)`, so [`Self::rescoped`] can be
+    /// used instead of re-opening and re-indexing every `.pk3` archive (#108).
+    #[must_use]
+    pub fn can_rescope_for(&self, target_config: &VfsConfig, extra_paks: &[PathBuf]) -> bool {
+        if self.config.base_path != target_config.base_path
+            || self.config.home_path != target_config.home_path
+            || !self
+                .config
+                .fs_game
+                .eq_ignore_ascii_case(&target_config.fs_game)
+        {
+            return false;
+        }
+        let target_base = normalized_base_game(target_config);
+        let current_base = self
+            .config
+            .fs_basegame
+            .as_deref()
+            .map(str::to_ascii_lowercase);
+        if current_base != target_base {
+            return false;
+        }
+        self.disk_pak_fingerprint != 0
+            && self.disk_pak_fingerprint == disk_pak_fingerprint(target_config, extra_paks)
+    }
+
+    #[inline]
+    pub(super) fn pak_info_at(&self, idx: usize) -> PakInfo {
+        let mut info = self.pk3_layers[idx].info.clone();
+        if let Some(&pure_checksum) = self.pk3_pure_checksums.get(idx) {
+            info.pure_checksum = pure_checksum;
+        }
+        info
     }
 
     /// Returns the configuration this VFS was mounted with.
@@ -453,27 +678,43 @@ impl Vfs {
 
         let target_canon = canonical_or_owned(path);
         let mut replaced = false;
-        self.pk3_layers.retain(|existing| {
-            let keep = canonical_or_owned(&existing.info.path) != target_canon;
-            if !keep {
+        let mut next_layers = Vec::with_capacity(self.pk3_layers.len() + 1);
+        let mut next_pure_checksums = Vec::with_capacity(self.pk3_pure_checksums.len() + 1);
+        let mut next_referenced = Vec::with_capacity(self.pk3_referenced.len() + 1);
+        for ((existing, pure_crc), referenced) in self
+            .pk3_layers
+            .drain(..)
+            .zip(self.pk3_pure_checksums.drain(..))
+            .zip(self.pk3_referenced.drain(..))
+        {
+            if canonical_or_owned(&existing.info.path) == target_canon {
                 replaced = true;
                 self.archive_pool.remove(existing.id);
+            } else {
+                next_layers.push(existing);
+                next_pure_checksums.push(pure_crc);
+                next_referenced.push(referenced);
             }
-            keep
-        });
+        }
+        self.pk3_layers = next_layers;
+        self.pk3_pure_checksums = next_pure_checksums;
+        self.pk3_referenced = next_referenced;
         if let Some(archive) = open_archive {
             self.archive_pool.insert_if_room(layer.id, archive);
         }
         if !replaced {
-            register_pk3_paths(&mut self.all_pk3_paths, &layer);
+            register_pk3_paths(Arc::make_mut(&mut self.all_pk3_paths), &layer);
         }
-        self.pk3_layers.push(layer);
+        self.pk3_pure_checksums.push(layer.info.pure_checksum);
+        self.pk3_referenced.push(AtomicBool::new(false));
+        self.pk3_layers.push(Arc::new(layer));
         if replaced {
             self.rebuild_all_pk3_paths();
         }
         self.sort_layers();
         self.rebuild_pure_pk3_indices();
         self.evict_inactive_quarantined_handles();
+        self.disk_pak_fingerprint = disk_pak_fingerprint(&self.config, &self.client_managed_paks);
 
         Ok(info)
     }
@@ -487,18 +728,30 @@ impl Vfs {
         for pk3 in &self.pk3_layers {
             register_pk3_paths(&mut paths, pk3);
         }
-        self.all_pk3_paths = paths;
+        self.all_pk3_paths = Arc::new(paths);
     }
 
     fn sort_layers(&mut self) {
         self.dir_layers.sort_by_key(|d| d.tier);
-        self.pk3_layers.sort_by(|a, b| {
+        let mut combined: Vec<(Arc<Pk3Layer>, i32, bool)> = self
+            .pk3_layers
+            .drain(..)
+            .zip(self.pk3_pure_checksums.drain(..))
+            .zip(self.pk3_referenced.drain(..))
+            .map(|((layer, pure_crc), referenced)| (layer, pure_crc, referenced.into_inner()))
+            .collect();
+        combined.sort_by(|(a, _, _), (b, _, _)| {
             a.tier
                 .cmp(&b.tier)
                 .then_with(|| b.sort_name.cmp(&a.sort_name))
                 .then_with(|| b.info.name.cmp(&a.info.name))
                 .then_with(|| a.quarantined.cmp(&b.quarantined))
         });
+        for (layer, pure_crc, referenced) in combined {
+            self.pk3_layers.push(layer);
+            self.pk3_pure_checksums.push(pure_crc);
+            self.pk3_referenced.push(AtomicBool::new(referenced));
+        }
 
         let mut layers: Vec<(LayerTier, LayerIndex)> =
             Vec::with_capacity(self.dir_layers.len() + self.pk3_layers.len());
@@ -596,6 +849,132 @@ impl Vfs {
             LayerTier::HomeGamePk3
         };
         (inferred_game, tier, is_dlcache)
+    }
+}
+
+/// Computes a lightweight metadata fingerprint `(path, byte_len, mtime_nanos)` over all `.pk3`
+/// archives visible to `config` (including `<fs_game>`, `<fs_basegame>`, `etmain`, their home
+/// `dlcache/` folders, and client-managed `extra_paks`) using only directory listings and `stat`
+/// metadata — never opening or parsing any `.pk3` archive (#108).
+#[must_use]
+pub fn disk_pak_fingerprint(config: &VfsConfig, extra_paks: &[PathBuf]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let game_lower = config.fs_game.trim().to_ascii_lowercase();
+    let base_game = normalized_base_game(config);
+    config.base_path.hash(&mut hasher);
+    config.home_path.hash(&mut hasher);
+    game_lower.hash(&mut hasher);
+    base_game.hash(&mut hasher);
+
+    let mut entries: Vec<(PathBuf, u64, u128)> = Vec::new();
+    let mut scan_dir = |dir: &Path| {
+        let Ok(read_dir) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            if !is_pk3_file(&path) {
+                continue;
+            }
+            if let Some((len, mtime)) = file_meta_stamp(&path) {
+                entries.push((canonical_or_owned(&path), len, mtime));
+            }
+        }
+    };
+    let mut scan_game = |root: &Path, game: &str, check_dlcache: bool| {
+        if root.as_os_str().is_empty() {
+            return;
+        }
+        let game_path = root.join(game);
+        if !game_path.is_dir() {
+            return;
+        }
+        scan_dir(&game_path);
+        if check_dlcache {
+            let dlcache = game_path.join(DLCACHE_DIR);
+            if dlcache.is_dir() {
+                scan_dir(&dlcache);
+            }
+        }
+    };
+
+    if game_lower != "etmain" && !game_lower.is_empty() {
+        scan_game(&config.home_path, config.fs_game.trim(), true);
+        scan_game(&config.base_path, config.fs_game.trim(), false);
+    }
+    if let Some(bg) = config
+        .fs_basegame
+        .as_deref()
+        .map(str::trim)
+        .filter(|_| base_game.is_some())
+    {
+        scan_game(&config.home_path, bg, true);
+        scan_game(&config.base_path, bg, false);
+    }
+    scan_game(&config.home_path, "etmain", true);
+    scan_game(&config.base_path, "etmain", false);
+
+    for extra in extra_paks {
+        if let Some((len, mtime)) = file_meta_stamp(extra) {
+            entries.push((canonical_or_owned(extra), len, mtime));
+        }
+    }
+
+    entries.sort();
+    entries.dedup();
+    entries.hash(&mut hasher);
+    hasher.finish() | 1
+}
+
+fn normalized_base_game(config: &VfsConfig) -> Option<String> {
+    let raw = config.fs_basegame.as_deref()?.trim();
+    if raw.is_empty()
+        || raw.eq_ignore_ascii_case("etmain")
+        || raw.eq_ignore_ascii_case(config.fs_game.trim())
+    {
+        return None;
+    }
+    Some(raw.to_ascii_lowercase())
+}
+
+fn file_meta_stamp(path: &Path) -> Option<(u64, u128)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some((meta.len(), mtime))
+}
+
+fn hash_loose_shader_files(
+    dir: &DirLayer,
+    hasher: &mut std::collections::hash_map::DefaultHasher,
+) {
+    if !dir.tier.is_home_dir() {
+        if dir.shader_files.is_empty() {
+            return;
+        }
+        b'L'.hash(hasher);
+        dir.root.hash(hasher);
+        for (vfs_path, disk_path) in &dir.shader_files {
+            vfs_path.hash(hasher);
+            file_meta_stamp(disk_path).hash(hasher);
+        }
+        return;
+    }
+    let mut files = BTreeSet::new();
+    loose::collect_loose_dir_files(dir, "scripts", Some(".shader"), false, &mut files);
+    if files.is_empty() {
+        return;
+    }
+    b'L'.hash(hasher);
+    dir.root.hash(hasher);
+    for vfs_path in files {
+        vfs_path.hash(hasher);
+        let stamp = loose::resolve_loose_file(dir, &vfs_path)
+            .and_then(|disk_path| file_meta_stamp(disk_path.as_ref()));
+        stamp.hash(hasher);
     }
 }
 

@@ -91,12 +91,20 @@ pub struct SoundPrecacheParams<'w> {
     map_load: Option<Res<'w, MapLoadState>>,
 }
 
-/// Loads the team `.voice` lists whenever the VFS is (re)mounted.
-pub fn load_voice_lists(vfs: Option<Res<AudioVfs>>, mut lists: ResMut<VoiceChatLists>) {
+/// Loads the team `.voice` lists whenever the active VFS layer set changes (#108).
+pub fn load_voice_lists(
+    vfs: Option<Res<AudioVfs>>,
+    mut lists: ResMut<VoiceChatLists>,
+    mut last_vfs_sig: Local<u64>,
+) {
     if let Some(vfs) = vfs
         && vfs.is_changed()
     {
-        lists.load(&vfs.0);
+        let sig = vfs.0.active_layer_signature();
+        if *last_vfs_sig != sig {
+            lists.load(&vfs.0);
+            *last_vfs_sig = sig;
+        }
     }
 }
 

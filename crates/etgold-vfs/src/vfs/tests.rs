@@ -806,3 +806,130 @@ fn parallel_pk3_reads_share_single_fd_without_serializing_and_preserve_dlcache_c
     });
     assert_eq!(vfs.archive_pool.open_count(), 2);
 }
+
+#[test]
+fn rescoped_shares_arc_layers_isolates_pure_state_and_tracks_signatures() {
+    let dir = TempVfsDir::new("rescoped-layers");
+    let base = dir.0.join("base");
+    let home = dir.0.join("home");
+    fs::create_dir_all(base.join("etmain")).unwrap();
+    fs::create_dir_all(home.join("etmain/dlcache")).unwrap();
+    fs::write(base.join("etmain/loose.txt"), b"loose").unwrap();
+
+    let pak0_crc = dir.write_pk3(
+        "base/etmain/pak0.pk3",
+        &[
+            ("maps/oasis.bsp", b"oasis-bsp"),
+            ("maps/goldrush.bsp", b"goldrush-bsp"),
+            ("scripts/common.shader", b"common/caulk { }\n"),
+            ("textures/stock.tga", b"stock"),
+        ],
+    );
+    let custom_a_crc = dir.write_pk3(
+        "base/etmain/custom_a.pk3",
+        &[
+            ("maps/custom_a.bsp", b"custom-a-bsp"),
+            ("scripts/custom_a.shader", b"custom_a/wall { }\n"),
+            ("textures/a.tga", b"a"),
+        ],
+    );
+    let _custom_b_crc = dir.write_pk3(
+        "base/etmain/custom_b.pk3",
+        &[
+            ("maps/custom_b.bsp", b"custom-b-bsp"),
+            ("textures/b.tga", b"b"),
+        ],
+    );
+
+    let cfg = VfsConfig::new(&base, &home, "etmain");
+    let vfs = Vfs::mount(cfg.clone()).unwrap();
+    assert!(vfs.can_rescope_for(&cfg, &[]));
+    assert!(!vfs.can_rescope_for(&VfsConfig::new(&base, &home, "legacy"), &[]));
+
+    // Rescoped views share every Arc layer, path set, and archive handle pool.
+    let mut oasis = vfs.rescoped();
+    oasis.set_local_map_scope(Some("oasis"));
+    let mut goldrush = vfs.rescoped();
+    goldrush.set_local_map_scope(Some("goldrush"));
+    let mut scoped_a = vfs.rescoped();
+    scoped_a.set_local_map_scope(Some("custom_a"));
+    let mut scoped_b = vfs.rescoped();
+    scoped_b.set_local_map_scope(Some("custom_b"));
+
+    assert_eq!(vfs.pk3_layers.len(), oasis.pk3_layers.len());
+    for (orig, copy) in vfs.pk3_layers.iter().zip(&oasis.pk3_layers) {
+        assert!(Arc::ptr_eq(orig, copy));
+    }
+    assert_eq!(vfs.dir_layers.len(), oasis.dir_layers.len());
+    for (orig, copy) in vfs.dir_layers.iter().zip(&oasis.dir_layers) {
+        assert!(Arc::ptr_eq(orig, copy));
+    }
+    assert!(Arc::ptr_eq(&vfs.archive_pool, &oasis.archive_pool));
+    assert!(Arc::ptr_eq(&vfs.all_pk3_paths, &oasis.all_pk3_paths));
+
+    // Scope isolation works without mutating the original Vfs.
+    assert!(scoped_a.exists("maps/custom_a.bsp"));
+    assert!(!scoped_a.exists("maps/custom_b.bsp"));
+    assert!(scoped_b.exists("maps/custom_b.bsp"));
+    assert!(!scoped_b.exists("maps/custom_a.bsp"));
+
+    // Stock-only map switches keep identical active-layer and shader-pak signatures.
+    assert_eq!(
+        oasis.active_layer_signature(),
+        goldrush.active_layer_signature()
+    );
+    assert_eq!(
+        oasis.shader_pak_signature(),
+        goldrush.shader_pak_signature()
+    );
+
+    // Activating custom_b (no scripts/*.shader) changes active_layer_signature, NOT shader sig.
+    assert_ne!(
+        oasis.active_layer_signature(),
+        scoped_b.active_layer_signature()
+    );
+    assert_eq!(
+        oasis.shader_pak_signature(),
+        scoped_b.shader_pak_signature()
+    );
+
+    // Activating custom_a (has scripts/custom_a.shader) changes BOTH signatures.
+    assert_ne!(
+        oasis.shader_pak_signature(),
+        scoped_a.shader_pak_signature()
+    );
+
+    // Pure checksums and referenced_paks are isolated per Vfs instance.
+    let mut pure_view = vfs.rescoped();
+    pure_view.set_pure_server_with_referenced(
+        98_765,
+        &[pak0_crc, custom_a_crc],
+        &[],
+        &[pak0_crc],
+        Some("oasis"),
+    );
+    let stock = pure_view.read_bytes("textures/stock.tga").unwrap();
+    assert_eq!(stock, b"stock");
+    assert_eq!(pure_view.referenced_paks(), vec![pak0_crc]);
+    assert!(vfs.referenced_paks().is_empty());
+    let orig_pure_crc = vfs
+        .paks()
+        .into_iter()
+        .find(|p| p.checksum == pak0_crc)
+        .unwrap()
+        .pure_checksum;
+    let keyed_pure_crc = pure_view
+        .paks()
+        .into_iter()
+        .find(|p| p.checksum == pak0_crc)
+        .unwrap()
+        .pure_checksum;
+    assert_ne!(orig_pure_crc, keyed_pure_crc);
+
+    // Adding a newly downloaded `.pk3` invalidates `can_rescope_for`.
+    dir.write_pk3(
+        "home/etmain/dlcache/downloaded_map.pk3",
+        &[("maps/downloaded.bsp", b"dl")],
+    );
+    assert!(!vfs.can_rescope_for(&cfg, &[]));
+}

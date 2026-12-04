@@ -282,6 +282,8 @@ pub enum PrefetchedSoundPayload {
 pub struct PrefetchedSounds {
     /// Pointer identity of the [`Vfs`] this batch was read from.
     pub vfs_ptr: usize,
+    /// Active-layer content signature of the [`Vfs`] this batch was read from (#108).
+    pub vfs_sig: u64,
     /// Normalized lookup key -> pre-read payload.
     pub entries: Vec<(String, PrefetchedSoundPayload)>,
     /// Normalized lookup keys confirmed absent in the VFS.
@@ -370,9 +372,11 @@ pub fn collect_map_precache_sound_paths(
 #[must_use]
 pub fn prefetch_sounds_from_vfs(vfs: &Arc<Vfs>, raw_paths: &[String]) -> PrefetchedSounds {
     let vfs_ptr = Arc::as_ptr(vfs) as usize;
+    let vfs_sig = vfs.active_layer_signature();
     if raw_paths.is_empty() {
         return PrefetchedSounds {
             vfs_ptr,
+            vfs_sig,
             ..PrefetchedSounds::default()
         };
     }
@@ -443,6 +447,7 @@ pub fn prefetch_sounds_from_vfs(vfs: &Arc<Vfs>, raw_paths: &[String]) -> Prefetc
 
     PrefetchedSounds {
         vfs_ptr,
+        vfs_sig,
         entries,
         missing,
     }
@@ -480,6 +485,10 @@ pub struct SoundCache {
     /// Pointer identity of the [`Vfs`] currently synced into this cache so map-commit installation
     /// and `clear_sound_cache_on_vfs_change` do not double-clear on the same mounted VFS.
     synced_vfs_ptr: Option<usize>,
+    /// Active-layer content signature of the [`Vfs`] currently synced into this cache (`0` until
+    /// first sync) so [`Vfs::rescoped`] map changes with identical active layers preserve cached
+    /// sounds (#108).
+    synced_vfs_sig: u64,
     /// Temporary `EmbeddedAssetRegistry` paths staged for non-PCM decoding; removed once loaded
     /// or failed, or on [`Self::clear_with_embedded`].
     pending_embedded: Vec<(PathBuf, AssetId<AudioSample>)>,
@@ -557,18 +566,28 @@ impl SoundCache {
         }
     }
 
-    /// Clears cached entries whenever `AudioVfs` changes to a different mounted [`Vfs`] instance.
+    /// Invalidates cached sounds whenever `AudioVfs`'s active-layer content signature changes
+    /// (mod switch, `sv_pure` manifest change, custom map pak change), while preserving cached
+    /// handles across [`Vfs::rescoped`] transitions with identical active layers (#108). Missing
+    /// tombstones are always cleared on a new VFS instance so newly added files are retried.
     pub fn on_vfs_changed(&mut self, vfs: &Arc<Vfs>, embedded: Option<&EmbeddedAssetRegistry>) {
         let ptr = Arc::as_ptr(vfs) as usize;
-        if self.synced_vfs_ptr != Some(ptr) {
-            self.clear_with_embedded(embedded);
-            self.synced_vfs_ptr = Some(ptr);
+        if self.synced_vfs_ptr == Some(ptr) {
+            return;
         }
+        let sig = vfs.active_layer_signature();
+        if self.synced_vfs_sig != 0 && self.synced_vfs_sig != sig {
+            self.clear_with_embedded(embedded);
+        } else {
+            self.missing.clear();
+        }
+        self.synced_vfs_ptr = Some(ptr);
+        self.synced_vfs_sig = sig;
     }
 
     /// Installs a background-prefetched sound batch produced by [`prefetch_sounds_from_vfs`]
-    /// for `vfs`, clearing stale entries first if the cache previously tracked a different VFS
-    /// instance (#111).
+    /// for `vfs`, invalidating stale entries first only if the active layer stack changed
+    /// (#108, #111).
     pub fn install_prefetched_for_vfs(
         &mut self,
         vfs: &Arc<Vfs>,
@@ -578,11 +597,7 @@ impl SoundCache {
         embedded: Option<&EmbeddedAssetRegistry>,
         asset_server: Option<&AssetServer>,
     ) -> usize {
-        let ptr = Arc::as_ptr(vfs) as usize;
-        if self.synced_vfs_ptr.is_some_and(|prev| prev != ptr) {
-            self.clear_with_embedded(embedded);
-        }
-        self.synced_vfs_ptr = Some(ptr);
+        self.on_vfs_changed(vfs, embedded);
         self.install_prefetched(prefetched, assets, out_rate, embedded, asset_server)
     }
 
@@ -597,10 +612,13 @@ impl SoundCache {
         embedded: Option<&EmbeddedAssetRegistry>,
         asset_server: Option<&AssetServer>,
     ) -> usize {
-        if self
-            .synced_vfs_ptr
-            .is_some_and(|ptr| ptr != prefetched.vfs_ptr)
-        {
+        let matches_synced = self.synced_vfs_ptr.is_none_or(|ptr| {
+            ptr == prefetched.vfs_ptr
+                || (self.synced_vfs_sig != 0
+                    && prefetched.vfs_sig != 0
+                    && self.synced_vfs_sig == prefetched.vfs_sig)
+        });
+        if !matches_synced {
             return 0;
         }
         if let (Some(embedded), Some(asset_server)) = (embedded, asset_server) {
@@ -742,6 +760,7 @@ impl SoundCache {
         self.wav_bytes.clear();
         self.prefetched_encoded.clear();
         self.synced_vfs_ptr = None;
+        self.synced_vfs_sig = 0;
         self.embedded_generation = self.embedded_generation.wrapping_add(1);
         if let Some(embedded) = embedded {
             for (rel_path, _) in self.pending_embedded.drain(..) {
@@ -1274,6 +1293,102 @@ mod tests {
             )
             .expect("playback after duration probe must not re-read VFS");
         assert!(assets.get(handle.id()).is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sound_cache_retains_loaded_audio_across_rescoped_vfs_and_clears_on_layer_change() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let (dir, _) = temp_cache_vfs("rescope-retain");
+        let base = dir.join("base");
+        let etmain = base.join("etmain");
+        let wav_bytes = std::fs::read(etmain.join("sound/vo/news.wav")).unwrap();
+
+        let write_pk3 = |name: &str, entries: &[(&str, &[u8])]| {
+            let file = std::fs::File::create(etmain.join(name)).unwrap();
+            let mut writer = ZipWriter::new(file);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            for &(entry, bytes) in entries {
+                writer.start_file(entry, opts).unwrap();
+                writer.write_all(bytes).unwrap();
+            }
+            writer.finish().unwrap();
+        };
+        write_pk3(
+            "pak0.pk3",
+            &[
+                ("maps/oasis.bsp", b"oasis"),
+                ("maps/goldrush.bsp", b"goldrush"),
+                ("sound/vo/news.wav", &wav_bytes),
+            ],
+        );
+        write_pk3("custom_map.pk3", &[("maps/custom.bsp", b"custom")]);
+
+        let vfs_base = Vfs::mount(VfsConfig::new(&base, dir.join("home"), "etmain")).unwrap();
+        let mut oasis = vfs_base.rescoped();
+        oasis.set_local_map_scope(Some("oasis"));
+        let vfs_oasis = Arc::new(oasis);
+
+        let mut goldrush = vfs_base.rescoped();
+        goldrush.set_local_map_scope(Some("goldrush"));
+        let vfs_goldrush = Arc::new(goldrush);
+
+        let mut custom = vfs_base.rescoped();
+        custom.set_local_map_scope(Some("custom"));
+        let vfs_custom = Arc::new(custom);
+
+        let mut cache = SoundCache::new();
+        let mut assets = Assets::<AudioSample>::default();
+        let rate = NonZeroU32::new(48_000).unwrap();
+
+        cache.on_vfs_changed(&vfs_oasis, None);
+        let h1 = cache
+            .load_or_get(
+                "sound/vo/news.wav",
+                Some(&vfs_oasis),
+                Some(&mut assets),
+                Some(rate),
+                None,
+                None,
+            )
+            .expect("initial load");
+        let _ = cache.load_or_get(
+            "sound/absent.wav",
+            Some(&vfs_oasis),
+            Some(&mut assets),
+            Some(rate),
+            None,
+            None,
+        );
+        assert_eq!(cache.loaded_count(), 1);
+        assert_eq!(cache.missing_count(), 1);
+
+        // Rescoped VFS with identical active layers retains loaded sound + WAV bytes while
+        // clearing missing tombstones.
+        cache.on_vfs_changed(&vfs_goldrush, None);
+        assert_eq!(cache.loaded_count(), 1);
+        assert_eq!(cache.cached_wav_bytes_count(), 1);
+        assert_eq!(cache.missing_count(), 0);
+        let h2 = cache
+            .load_or_get(
+                "sound/vo/news.wav",
+                None,
+                Some(&mut assets),
+                Some(rate),
+                None,
+                None,
+            )
+            .expect("cached sound survives rescoped VFS without re-reading");
+        assert_eq!(h1, h2);
+
+        // Changing active layers (custom_map.pk3 activated) clears all cached sounds.
+        cache.on_vfs_changed(&vfs_custom, None);
+        assert_eq!(cache.loaded_count(), 0);
+        assert_eq!(cache.cached_wav_bytes_count(), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
