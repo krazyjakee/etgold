@@ -90,6 +90,7 @@ pub fn ray_target_distance(start: Vec3, dir: Vec3, target: &ShotTarget, max_t: f
 
 /// Nearest target hit along the ray within `max_t`.
 #[must_use]
+#[allow(dead_code)]
 pub fn nearest_target_hit(
     start: Vec3,
     dir: Vec3,
@@ -129,31 +130,37 @@ fn player_box(es: &EntityState) -> (Vec3, Vec3) {
     (STAND_MINS, STAND_MAXS)
 }
 
-/// Collect the vehicles and live players a weapon fired by vehicle `shooter` may hit, at the
-/// poses drawn this frame. `local_vehicle` overrides the interpolated pose of the vehicle the
-/// local player drives (drawn at its predicted pose); `local_ps` adds the local player's own
-/// body when on foot.
-#[must_use]
-pub fn collect_shot_targets(
-    shooter: i32,
+/// Cached shot target for a frame, tagged with the vehicle that must ignore it (the vehicle's own
+/// hull or a crew member seated inside it) so multiple shots reuse a single entity scan (#123).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameShotTarget {
+    /// Oriented world-space bounding box.
+    pub target: ShotTarget,
+    /// Vehicle entity number that cannot hit this target (self or own crew).
+    pub owner_vehicle: Option<i32>,
+}
+
+/// Collect all vehicle and live player targets for this frame into reusable `out` storage,
+/// clearing `out` first so multiple vehicle shots share one scan without per-shot allocations.
+pub fn collect_frame_shot_targets_into(
     rendered: &[InterpolatedEntity],
     local_vehicle: Option<(i32, &VehicleMoveState)>,
     local_ps: Option<&PlayerState>,
-) -> Vec<ShotTarget> {
-    let mut targets = Vec::new();
+    out: &mut Vec<FrameShotTarget>,
+) {
+    out.clear();
     for ent in rendered {
-        if ent.number == shooter || !ent.origin.is_finite() || !ent.angles.is_finite() {
+        if !ent.origin.is_finite() || !ent.angles.is_finite() {
             continue;
         }
         if ent.e_type == ET_VEHICLE {
             if let Some((num, state)) = local_vehicle
                 && num == ent.number
             {
-                targets.push(vehicle_target(
-                    state.vehicle_type,
-                    state.origin,
-                    state.hull_angles,
-                ));
+                out.push(FrameShotTarget {
+                    target: vehicle_target(state.vehicle_type, state.origin, state.hull_angles),
+                    owner_vehicle: Some(ent.number),
+                });
                 continue;
             }
             let Some(vtype) = VehicleNetState::from_entity_state(&ent.state)
@@ -161,22 +168,28 @@ pub fn collect_shot_targets(
             else {
                 continue;
             };
-            targets.push(vehicle_target(vtype, ent.origin, ent.angles));
+            out.push(FrameShotTarget {
+                target: vehicle_target(vtype, ent.origin, ent.angles),
+                owner_vehicle: Some(ent.number),
+            });
         } else if ent.e_type == ET_PLAYER {
             let dead =
                 EntityFlags::from_bits_truncate(ent.e_flags as u32).contains(EntityFlags::DEAD);
-            let shooter_crew = decode_entity_vehicle_seat(&ent.state)
-                .is_some_and(|seat| seat.vehicle_entity_num == shooter);
-            if dead || shooter_crew {
+            if dead {
                 continue;
             }
+            let owner_vehicle =
+                decode_entity_vehicle_seat(&ent.state).map(|seat| seat.vehicle_entity_num);
             let (mins, maxs) = player_box(&ent.state);
-            targets.push(ShotTarget {
-                origin: ent.origin,
-                angles: Vec3::ZERO,
-                mins,
-                maxs,
-                kind: ShotHitKind::Player,
+            out.push(FrameShotTarget {
+                target: ShotTarget {
+                    origin: ent.origin,
+                    angles: Vec3::ZERO,
+                    mins,
+                    maxs,
+                    kind: ShotHitKind::Player,
+                },
+                owner_vehicle,
             });
         }
     }
@@ -186,20 +199,78 @@ pub fn collect_shot_targets(
         && ps.stats[STAT_HEALTH] > 0
         && ps.origin.is_finite()
     {
-        targets.push(ShotTarget {
-            origin: ps.origin,
-            angles: Vec3::ZERO,
-            mins: STAND_MINS,
-            maxs: STAND_MAXS,
-            kind: ShotHitKind::Player,
+        out.push(FrameShotTarget {
+            target: ShotTarget {
+                origin: ps.origin,
+                angles: Vec3::ZERO,
+                mins: STAND_MINS,
+                maxs: STAND_MAXS,
+                kind: ShotHitKind::Player,
+            },
+            owner_vehicle: None,
         });
     }
-    targets
+}
+
+/// Collect the vehicles and live players a weapon fired by vehicle `shooter` may hit, at the
+/// poses drawn this frame. `local_vehicle` overrides the interpolated pose of the vehicle the
+/// local player drives (drawn at its predicted pose); `local_ps` adds the local player's own
+/// body when on foot.
+#[must_use]
+#[allow(dead_code)]
+pub fn collect_shot_targets(
+    shooter: i32,
+    rendered: &[InterpolatedEntity],
+    local_vehicle: Option<(i32, &VehicleMoveState)>,
+    local_ps: Option<&PlayerState>,
+) -> Vec<ShotTarget> {
+    let mut frame_targets = Vec::new();
+    collect_frame_shot_targets_into(rendered, local_vehicle, local_ps, &mut frame_targets);
+    frame_targets
+        .into_iter()
+        .filter(|entry| entry.owner_vehicle != Some(shooter))
+        .map(|entry| entry.target)
+        .collect()
+}
+
+/// Impact point of a vehicle weapon ray fired by `shooter`: the nearest of the static world
+/// (`MASK_SHOT`) and `targets` (ignoring targets owned by `shooter`), out to `range`.
+#[must_use]
+pub fn vehicle_shot_impact_from_frame(
+    clip: Option<&ClipMap>,
+    shooter: i32,
+    start: Vec3,
+    dir: Vec3,
+    range: f32,
+    targets: &[FrameShotTarget],
+) -> (Vec3, ShotHitKind) {
+    let dir = dir.normalize_or_zero();
+    let end = start + dir * range;
+    let world_t = clip.map_or(range, |c| {
+        let tr = c.box_trace(start, end, Vec3::ZERO, Vec3::ZERO, 0, MASK_SHOT);
+        if tr.end_pos.is_finite() {
+            start.distance(tr.end_pos).min(range)
+        } else {
+            range
+        }
+    });
+    let hit = targets
+        .iter()
+        .filter(|entry| entry.owner_vehicle != Some(shooter))
+        .filter_map(|entry| {
+            ray_target_distance(start, dir, &entry.target, world_t).map(|d| (d, entry.target.kind))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    match hit {
+        Some((t, kind)) => (start + dir * t, kind),
+        None => (start + dir * world_t, ShotHitKind::World),
+    }
 }
 
 /// Impact point of a vehicle weapon ray: the nearest of the static world (`MASK_SHOT`) and the
 /// collected `targets`, out to `range`.
 #[must_use]
+#[allow(dead_code)]
 pub fn vehicle_shot_impact(
     clip: Option<&ClipMap>,
     start: Vec3,
@@ -308,5 +379,51 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(player_box(&bmodel), (STAND_MINS, STAND_MAXS));
+    }
+
+    #[test]
+    fn frame_shot_targets_ignore_shooter_and_own_crew_while_reusing_buffer() {
+        let targets = vec![
+            FrameShotTarget {
+                target: vehicle_target(VehicleType::Tank, Vec3::ZERO, Vec3::ZERO),
+                owner_vehicle: Some(10),
+            },
+            FrameShotTarget {
+                target: ShotTarget {
+                    origin: Vec3::new(200.0, 0.0, 24.0),
+                    angles: Vec3::ZERO,
+                    mins: STAND_MINS,
+                    maxs: STAND_MAXS,
+                    kind: ShotHitKind::Player,
+                },
+                owner_vehicle: Some(10),
+            },
+            FrameShotTarget {
+                target: vehicle_target(VehicleType::Tank, Vec3::new(800.0, 0.0, 0.0), Vec3::ZERO),
+                owner_vehicle: Some(11),
+            },
+        ];
+        // Shooter 10 ignores its own hull and seated crew, striking vehicle 11 instead.
+        let (impact, kind) = vehicle_shot_impact_from_frame(
+            None,
+            10,
+            Vec3::new(0.0, 0.0, 30.0),
+            Vec3::X,
+            5000.0,
+            &targets,
+        );
+        assert_eq!(kind, ShotHitKind::Vehicle);
+        assert!(impact.x > 500.0 && impact.x < 800.0, "{impact:?}");
+
+        // Shooter 11 firing from the origin strikes vehicle 10's hull (at 0) / crew (at 200).
+        let (_, kind_other) = vehicle_shot_impact_from_frame(
+            None,
+            11,
+            Vec3::new(150.0, 0.0, 30.0),
+            Vec3::X,
+            5000.0,
+            &targets,
+        );
+        assert_eq!(kind_other, ShotHitKind::Player);
     }
 }

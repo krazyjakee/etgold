@@ -11,6 +11,7 @@ use etgold_net::EntityState;
 use tracing::{debug, warn};
 
 use super::configstrings::cs_model_ref;
+use super::mounted::TankBitsTags;
 use super::{
     ET_ALARMBOX, ET_CONSTRUCTIBLE_MARKER, ET_EXPLOSIVE, ET_GAMEMODEL, ET_MOVER, SOLID_BMODEL,
 };
@@ -340,6 +341,8 @@ pub(super) struct LiveAssets {
     model_available: HashMap<String, bool>,
     /// Last observed `cl_modelOverrides` setting (`None` = default enabled, #36).
     model_overrides: Option<bool>,
+    /// Cached frame-0 tank-top MG nest tag poses indexed by `usize::from(browning)` (#123).
+    pub(super) tank_bits_tags: [Option<TankBitsTags>; 2],
 }
 
 /// Frame-0 meshes and shared template materials of a vertex model and its `_1` / `_2` LODs.
@@ -370,6 +373,7 @@ impl LiveAssets {
             self.beam_materials.clear();
             self.beam_tinted_materials.clear();
             self.spotlight_materials.clear();
+            self.tank_bits_tags = [None, None];
         }
     }
 
@@ -385,6 +389,7 @@ impl LiveAssets {
             self.beam_tinted_materials.clear();
             self.spotlight_materials.clear();
             self.corona_materials.clear();
+            self.tank_bits_tags = [None, None];
         }
     }
 
@@ -418,6 +423,7 @@ impl LiveAssets {
         self.static_models.clear();
         self.model_available.clear();
         self.glb_tag_scenes.clear();
+        self.tank_bits_tags = [None, None];
         changed
     }
 
