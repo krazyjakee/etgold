@@ -35,7 +35,7 @@ struct SortedSmokeParticle {
 
 struct SortedSmokeParticleBuffer {
     // x = active_count, y/z/w = reserved
-    meta: vec4<f32>,
+    params: vec4<f32>,
     particles: array<SortedSmokeParticle>,
 };
 
@@ -70,7 +70,7 @@ fn vertex(vertex_in: Vertex) -> SmokeVertexOutput {
     // (`corner` in `{-1, +1}^2`, CCW: BL, BR, TR, TL).
     let particle_idx = u32(max(round(vertex.position.x), 0.0));
     let active_count = min(
-        u32(max(round(smoke_buffer.meta.x), 0.0)),
+        u32(max(round(smoke_buffer.params.x), 0.0)),
         arrayLength(&smoke_buffer.particles),
     );
     if particle_idx >= active_count {
