@@ -517,11 +517,37 @@ pub fn md3_parts_q3_or_custom(
 /// [`md3_parts_q3`] with an optional `customShader` replacing every surface shader (e.g. the
 /// `textures/sfx/construction` blueprint stage), returning each part's surface index too.
 /// Custom-shader surfaces carry no `deformVertexes` of their own model shader.
+///
+/// Meshes are GPU-only (`RENDER_WORLD`) unless their shader deforms vertexes; use
+/// [`md3_parts_q3_animated`] for surfaces re-posed on the CPU every frame.
 pub fn md3_parts_q3_custom(
     model: &Md3Model,
     frame: usize,
     skin: Option<&SkinMapping>,
     custom_shader: Option<&str>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> Vec<(usize, Handle<Mesh>, ModelMaterial)> {
+    md3_parts_q3_inner(model, frame, skin, custom_shader, false, ctx)
+}
+
+/// [`md3_parts_q3_custom`] for vertex-animated surfaces: every mesh keeps its `MAIN_WORLD` copy so
+/// [`update_bevy_mesh_in_place`] can rewrite positions/normals after render-world extraction.
+pub fn md3_parts_q3_animated(
+    model: &Md3Model,
+    frame: usize,
+    skin: Option<&SkinMapping>,
+    custom_shader: Option<&str>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> Vec<(usize, Handle<Mesh>, ModelMaterial)> {
+    md3_parts_q3_inner(model, frame, skin, custom_shader, true, ctx)
+}
+
+fn md3_parts_q3_inner(
+    model: &Md3Model,
+    frame: usize,
+    skin: Option<&SkinMapping>,
+    custom_shader: Option<&str>,
+    cpu_mutable: bool,
     ctx: &mut Q3ModelAssetCtx<'_>,
 ) -> Vec<(usize, Handle<Mesh>, ModelMaterial)> {
     let mut parts = Vec::new();
@@ -542,7 +568,7 @@ pub fn md3_parts_q3_custom(
             .shaders
             .and_then(|lib| lib.get(shader))
             .is_some_and(|def| !def.deform_vertexes.is_empty());
-        let usage = if has_deform {
+        let usage = if has_deform || cpu_mutable {
             RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD
         } else {
             RenderAssetUsages::RENDER_WORLD
