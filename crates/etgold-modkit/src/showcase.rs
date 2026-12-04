@@ -200,12 +200,13 @@ pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld
         trenchbroom_map: Some(layout.map_source),
         heightfields: tiles,
         instances,
-        // Calibrated afternoon sun matching the sky shader's `q3map_sun 1 .95 .9 200 210 28`
-        // (sun in the south-south-west, 28° up): warm direct sunlight (~4,000 lux base) paired
-        // with cool sky shadow fill so textures keep their authored colour saturation without
-        // clipping into TonyMcMapface's highlight desaturation shoulder.
+        // Side-lit afternoon sun strictly perpendicular to the East-West Axis <-> Allies battle
+        // axis (sun due South at 30° elevation: `toward_sun_et = [0.0, -0.866, 0.5]`, light
+        // travelling North and down `[0.0, 0.866, -0.5]`): neither Axis pushing East (+X) nor
+        // Allies pushing West (-X) face into the sun, while cross-valley relief shadows stay
+        // crisp for both teams.
         sun: EgwSunLight {
-            direction: [0.765, 0.441, -0.469],
+            direction: [0.0, 0.866, -0.5],
             color: [1.0, 0.94, 0.86],
             intensity: 2.5,
             ambient: [0.28, 0.34, 0.44],

@@ -191,6 +191,22 @@ fn icon_selection_follows_cg_drawmap_filters() {
         Some(MapIconKind::Tank)
     );
     assert_eq!(
+        classify_map_entity(&ent(me::NATIVE_RADAR_CONTACT, CgTeam::Axis, 7), a, 0),
+        Some(MapIconKind::SpottedEnemy)
+    );
+    assert_eq!(
+        classify_map_entity(&ent(me::NATIVE_SPOTTED_ENEMY, CgTeam::Axis, 7), a, 0),
+        Some(MapIconKind::SpottedEnemy)
+    );
+    assert_eq!(
+        classify_map_entity(&ent(me::NATIVE_ENEMY_VEHICLE, CgTeam::Axis, 600), a, 0),
+        Some(MapIconKind::EnemyVehicle)
+    );
+    assert_eq!(
+        classify_map_entity(&ent(me::NATIVE_SPOTTED_VEHICLE, CgTeam::Axis, 600), a, 0),
+        Some(MapIconKind::EnemyVehicle)
+    );
+    assert_eq!(
         MapIconKind::SpawnFlag.art_path(CgTeam::Axis),
         Some("gfx/limbo/cm_flagaxis")
     );

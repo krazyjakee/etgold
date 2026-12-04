@@ -141,11 +141,12 @@ slots, never from fixed world coordinates (keys: `docs/modding/world-authoring.m
   `CONTENTS_PLAYERCLIP` walls stand 1,024u further out, so nobody walks the rim crest to the
   world edge.
 - **Sky:** worldspawn `"sky" "textures/fueldump/fueldumpsky"`, Fuel Dump's broken grey-white
-  cloud dome from pak0, drawn by the client's Q3 sky renderer. The sun matches the shader's
-  `q3map_sun 1 .95 .9 200 210 28` (south-south-west, 28° up) with a cool sky ambient. (Battery's
-  `sd_batterysky`, used before, is a flat grey overcast by design: an 8×8 grey farbox under a
-  uniformly grey cloud layer with a 0.4 grey zenith mask and an 8° sun, so it could not match a
-  lit afternoon.)
+  cloud dome from pak0, drawn by the client's Q3 sky renderer. The sun sits strictly to the
+  south (`direction = [0.0, 0.866, -0.5]`, 30° up, perpendicular to the east–west Axis ↔ Allies
+  battle axis) with a cool sky ambient so neither team looks into sun glare while advancing.
+  (Battery's `sd_batterysky`, used before, is a flat grey overcast by design: an 8×8 grey farbox
+  under a uniformly grey cloud layer with a 0.4 grey zenith mask and an 8° sun, so it could not
+  match a lit afternoon.)
 - **Haze:** no `egw_no_fog`, so the client's aerial-perspective haze
   (`render/egw_world/atmosphere.rs`) fades distant ridges to blue-grey and the valley's scale
   reads; a server `sv_fogDist` still overrides it.

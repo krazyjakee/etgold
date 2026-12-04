@@ -2,8 +2,9 @@
 //! answer to `score` (g_cmds.c:G_SendScore), the periodic `tinfo` team overlay
 //! (g_team.c:CheckTeamStatus / TeamplayInfoMessage) and the `entnfo` command map / compass feed
 //! (g_teammapdata.c:G_UpdateTeamMapData / G_SendMapEntityInfo) with `ME_PLAYER`,
-//! `ME_PLAYER_REVIVE`, `ME_PLAYER_OBJECTIVE`, `ME_LANDMINE`, enemies spotted by covert ops and
-//! the native `radar_intel` contacts, all in one message per client.
+//! `ME_PLAYER_REVIVE`, `ME_PLAYER_OBJECTIVE`, `ME_LANDMINE`, enemies & enemy vehicles currently
+//! seen by another teammate, and targets actively spotted with `+activate` / `spot`, all in one
+//! message per client.
 //!
 //! Formats follow the ET:Legacy game module the client profile parses
 //! (`etgold-cgame` `parse_scores` / `parse_team_info` / `parse_map_entities`).
@@ -11,16 +12,18 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use etgold_physics::bg_classes::PC_COVERTOPS;
-use etgold_physics::{CollisionWorld, MASK_SHOT, PmFlags, angle_vectors};
+use etgold_physics::{
+    CollisionWorld, MASK_SHOT, PmFlags, STAND_MAXS, STAND_MINS, VehicleType, angle_vectors,
+    vehicle_world_bounds_with_spec,
+};
 use glam::Vec3;
 
 use super::NativeVehicleGameHost;
 use crate::game_abi::GameEngineBridge;
 use crate::interest::EntityTeam;
-use crate::vehicles::OrdnanceKind;
 use crate::vehicles::combat::GIB_HEALTH;
 use crate::vehicles::player::NativePlayer;
+use crate::vehicles::{OrdnanceKind, ray_aabb_distance};
 
 /// `PERS_SCORE`: total XP (`G_AddSkillPoints` adds to it).
 const PERS_SCORE: usize = 0;
@@ -45,8 +48,14 @@ const TINFO_BUFFER: usize = 1024 - 10;
 /// `entnfo` body limit: `SV_SendServerCommand` drops commands over 1022 bytes, so entries past
 /// this are left out instead of losing the whole message.
 const MAX_ENTNFO_BODY: usize = 1_000;
-/// `G_SetupFrustum`: `2 * atan(0.75 * tan(90 / 2) * 16 / 9)`, the covert ops spotting view.
-const COVERT_FRUSTUM_DEG: f32 = 106.27;
+/// `G_SetupFrustum`: `2 * atan(0.75 * tan(90 / 2) * 16 / 9)`, the teammate LOS spotting frustum.
+const TEAM_LOS_FRUSTUM_DEG: f32 = 106.27;
+/// Maximum crosshair spotting range when pressing `+activate` (`F`) or `spot` (Quake units).
+const SPOT_MAX_RANGE: f32 = 8_192.0;
+/// How long an actively spotted enemy or vehicle stays highlighted on the team's minimap (ms).
+const SPOT_DURATION_MS: i32 = 8_000;
+/// Minimum interval between active spot callouts per player (ms).
+const SPOT_COOLDOWN_MS: i32 = 1_000;
 /// `level.ccLayers`: native maps have no command map layers (no `z` per entity).
 const CC_LAYERS: bool = false;
 
@@ -61,9 +70,31 @@ const ME_LANDMINE: i32 = 7;
 const ME_TANK: i32 = 8;
 const ME_TANK_DEAD: i32 = 9;
 const ME_COMMANDMAP_MARKER: i32 = 10;
-/// ETGold Native: an enemy revealed by a `radar_intel` objective
+/// ETGold Native: an enemy player currently seen by another teammate
 /// (`map_entity_type::NATIVE_RADAR_CONTACT`, `kind x y yaw client`).
 const ME_RADAR_CONTACT: i32 = 64;
+/// ETGold Native: an enemy player actively spotted via `+activate` / `spot`
+/// (`map_entity_type::NATIVE_SPOTTED_ENEMY`, `kind x y yaw client`).
+const ME_SPOTTED_ENEMY: i32 = 65;
+/// ETGold Native: an enemy vehicle currently seen by another teammate
+/// (`map_entity_type::NATIVE_ENEMY_VEHICLE`, `kind x y yaw entity_num`).
+const ME_ENEMY_VEHICLE: i32 = 66;
+/// ETGold Native: an enemy vehicle actively spotted via `+activate` / `spot`
+/// (`map_entity_type::NATIVE_SPOTTED_VEHICLE`, `kind x y yaw entity_num`).
+const ME_SPOTTED_VEHICLE: i32 = 67;
+
+/// Target actively spotted by a teammate for the team minimap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::vehicles) enum SpottedTarget {
+    Player(i32),
+    Vehicle(i32),
+}
+
+/// Active timed spot record for one team.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ActiveSpot {
+    expires_at_ms: i32,
+}
 
 /// Per-level feed bookkeeping.
 #[derive(Debug, Clone, Default)]
@@ -79,6 +110,12 @@ pub(in crate::vehicles) struct TeamFeedsState {
     entnfo_live: HashSet<i32>,
     /// `pers.enterTime` per client.
     enter_ms: HashMap<i32, i32>,
+    /// `[Axis, Allies]` actively spotted enemy players / vehicles (`expires_at_ms`).
+    active_spots: [HashMap<SpottedTarget, ActiveSpot>; 2],
+    /// Last successful active spot time per spotter client (anti-spam cooldown).
+    last_spot_ms: HashMap<i32, i32>,
+    /// Set when a fresh active spot lands so `entnfo` pushes immediately next frame.
+    force_entnfo_update: bool,
 }
 
 /// One `G_SendScore_Add` row.
@@ -266,8 +303,45 @@ fn entnfo_command(
     })
 }
 
-/// `[Axis, Allies]` command map lists and `[Axis, Allies]` radar contacts.
-type TeamMapLists = ([Vec<MapEntity>; 2], [Vec<MapEntity>; 2]);
+/// Sightings of one enemy target by members of a viewing team.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TeamSighting {
+    first_viewer: i32,
+    viewer_count: u16,
+}
+
+impl TeamSighting {
+    fn record(map: &mut HashMap<i32, Self>, target_id: i32, viewer: i32) {
+        map.entry(target_id)
+            .and_modify(|s| {
+                if s.first_viewer != viewer {
+                    s.viewer_count = s.viewer_count.saturating_add(1);
+                }
+            })
+            .or_insert(Self {
+                first_viewer: viewer,
+                viewer_count: 1,
+            });
+    }
+
+    /// `true` when at least one teammate *other than* `recipient` sees this target.
+    const fn seen_by_other_teammate(self, recipient: i32) -> bool {
+        self.viewer_count >= 2 || (self.viewer_count == 1 && self.first_viewer != recipient)
+    }
+}
+
+/// One candidate enemy contact for a viewing team.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EnemyContact {
+    entity: MapEntity,
+    /// Actively spotted via `+activate` / `spot`: visible to the whole team (including spotter).
+    actively_spotted: bool,
+    /// Teammate LOS record when not actively spotted.
+    sighting: Option<TeamSighting>,
+}
+
+/// `[Axis, Allies]` own-team map lists and `[Axis, Allies]` enemy contacts.
+type TeamMapLists = ([Vec<MapEntity>; 2], [Vec<EnemyContact>; 2]);
 
 /// `mapEntityData[0]` (Axis) / `[1]` (Allies).
 const fn team_slot(team: EntityTeam) -> Option<usize> {
@@ -364,21 +438,27 @@ impl NativeVehicleGameHost {
         self.player_entity_state(client_num, p).powerups
     }
 
-    /// Client command hook: `score` (g_cmds.c:Cmd_Score_f, answered by `G_SendScore`). Returns
-    /// `false` for any other command.
+    /// Client command hook: `score` (g_cmds.c:Cmd_Score_f, answered by `G_SendScore`) and
+    /// `spot` (crosshair target spotting for the team minimap). Returns `false` for any other
+    /// command.
     pub(super) fn handle_team_feeds_command(
         &mut self,
         client_num: i32,
         cmd: &str,
         engine: &mut dyn GameEngineBridge,
     ) -> bool {
-        if !cmd.eq_ignore_ascii_case("score") {
-            return false;
+        if cmd.eq_ignore_ascii_case("score") {
+            for line in self.scoreboard_commands() {
+                engine.send_server_command(client_num, &line);
+            }
+            return true;
         }
-        for line in self.scoreboard_commands() {
-            engine.send_server_command(client_num, &line);
+        if cmd.eq_ignore_ascii_case("spot") {
+            let world = engine.collision_world();
+            self.try_spot_target(client_num, self.last_frame_time, world);
+            return true;
         }
-        true
+        false
     }
 
     /// g_cmds.c:G_SendScore_Add for every client. Native servers have no `level.teamScores`
@@ -430,8 +510,12 @@ impl NativeVehicleGameHost {
             let feeds = &mut self.team_feeds;
             feeds.enter_ms.retain(|cid, _| players.contains_key(cid));
             feeds.entnfo_live.retain(|cid| players.contains_key(cid));
+            feeds.last_spot_ms.retain(|cid, _| players.contains_key(cid));
             for &cid in players.keys() {
                 feeds.enter_ms.entry(cid).or_insert(level_time);
+            }
+            for team_spots in &mut feeds.active_spots {
+                team_spots.retain(|_, spot| level_time < spot.expires_at_ms);
             }
         }
         if level_time.saturating_sub(self.team_feeds.last_team_location_ms) > TEAM_INFO_UPDATE_MS {
@@ -439,7 +523,10 @@ impl NativeVehicleGameHost {
             self.send_team_info(EntityTeam::Axis, engine);
             self.send_team_info(EntityTeam::Allies, engine);
         }
-        if level_time.saturating_sub(self.team_feeds.last_map_update_ms) >= MAP_ENTITY_UPDATE_MS {
+        if self.team_feeds.force_entnfo_update
+            || level_time.saturating_sub(self.team_feeds.last_map_update_ms) >= MAP_ENTITY_UPDATE_MS
+        {
+            self.team_feeds.force_entnfo_update = false;
             self.team_feeds.last_map_update_ms = level_time;
             self.send_map_entity_info(engine);
         }
@@ -486,40 +573,216 @@ impl NativeVehicleGameHost {
         }
     }
 
+    /// Whether vehicle `idx` is an intact, non-dormant enemy vehicle for `viewer_team` (owned by
+    /// the opposing team, or neutral and occupied by an opposing player).
+    fn is_enemy_vehicle(&self, idx: usize, viewer_team: EntityTeam) -> bool {
+        let Some(v) = self.vehicles.get(idx) else {
+            return false;
+        };
+        if v.dormant || v.is_destroyed() {
+            return false;
+        }
+        if v.team.is_enemy_of(viewer_team) {
+            return true;
+        }
+        v.team == EntityTeam::Neutral
+            && v.occupants
+                .iter()
+                .take(v.seat_count())
+                .flatten()
+                .any(|cid| {
+                    self.players
+                        .get(cid)
+                        .is_some_and(|p| p.team.is_enemy_of(viewer_team))
+                })
+    }
+
+    /// Eye origin and view angles of living player `p` for LOS / spotting checks.
+    fn viewer_eye_and_angles(p: &NativePlayer) -> (Vec3, Vec3) {
+        let eye = p.pm_ps.origin + Vec3::new(0.0, 0.0, p.pm_ps.view_height as f32);
+        let angles = if p.seat.is_some() {
+            p.wire_ps.viewangles
+        } else {
+            p.pm_ps.view_angles
+        };
+        (eye, angles)
+    }
+
+    /// Crosshair spotting (`+activate` / `F` fallback or `spot` command): if the spotter's
+    /// crosshair lies on an unobstructed enemy player or enemy vehicle within [`SPOT_MAX_RANGE`],
+    /// mark that target on the team's minimap for [`SPOT_DURATION_MS`] and notify the team.
+    pub(in crate::vehicles) fn try_spot_target(
+        &mut self,
+        spotter: i32,
+        now: i32,
+        world: &dyn CollisionWorld,
+    ) -> bool {
+        let Some((eye, angles, team, slot)) = self
+            .players
+            .get(&spotter)
+            .filter(|p| !p.spectator && !in_limbo(p) && p.health > 0)
+            .and_then(|p| {
+                let slot = team_slot(p.team)?;
+                let (eye, angles) = Self::viewer_eye_and_angles(p);
+                Some((eye, angles, p.team, slot))
+            })
+        else {
+            return false;
+        };
+        if !eye.is_finite() || !angles.is_finite() {
+            return false;
+        }
+        if self
+            .team_feeds
+            .last_spot_ms
+            .get(&spotter)
+            .is_some_and(|&prev| now.saturating_sub(prev) < SPOT_COOLDOWN_MS)
+        {
+            return false;
+        }
+        let (forward, _, _) = angle_vectors(angles);
+        let forward = forward.normalize_or_zero();
+        if forward == Vec3::ZERO {
+            return false;
+        }
+        let end = eye + forward * SPOT_MAX_RANGE;
+        let world_tr = world.trace_world_and_entities(
+            eye,
+            end,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            spotter,
+            MASK_SHOT,
+            false,
+        );
+        let max_dist = (world_tr.fraction.clamp(0.0, 1.0) * SPOT_MAX_RANGE + 32.0)
+            .min(SPOT_MAX_RANGE);
+
+        let mut best: Option<(f32, SpottedTarget, &'static str)> = None;
+
+        // 1. Check enemy players under the crosshair.
+        let mut cids: Vec<i32> = self.players.keys().copied().collect();
+        cids.sort_unstable();
+        for cid in cids {
+            if cid == spotter {
+                continue;
+            }
+            let Some(t) = self.players.get(&cid) else {
+                continue;
+            };
+            if t.spectator || in_limbo(t) || t.health <= 0 || !t.team.is_enemy_of(team) {
+                continue;
+            }
+            let (mins, maxs) = if t.pm_ps.maxs.z > t.pm_ps.mins.z {
+                (t.pm_ps.mins, t.pm_ps.maxs)
+            } else {
+                (STAND_MINS, STAND_MAXS)
+            };
+            let approx_dist = eye.distance(t.pm_ps.origin);
+            let pad = (16.0 + approx_dist * 0.015).min(48.0);
+            let bmin = t.pm_ps.origin + mins - Vec3::splat(pad);
+            let bmax = t.pm_ps.origin + maxs + Vec3::splat(pad);
+            let Some(hit_dist) = ray_aabb_distance(eye, forward, bmin, bmax, max_dist) else {
+                continue;
+            };
+            if best.is_some_and(|(d, _, _)| hit_dist >= d) {
+                continue;
+            }
+            let o = t.pm_ps.origin;
+            let los = [
+                o + Vec3::new(0.0, 0.0, maxs.z * 0.8),
+                o,
+                o + Vec3::new(0.0, 0.0, mins.z + 8.0),
+            ]
+            .into_iter()
+            .any(|pt| pt.is_finite() && visible_point(world, spotter, cid, eye, pt));
+            if los {
+                best = Some((hit_dist, SpottedTarget::Player(cid), "Enemy spotted!"));
+            }
+        }
+
+        // 2. Check enemy vehicles under the crosshair.
+        for (idx, v) in self.vehicles.iter().enumerate() {
+            if !self.is_enemy_vehicle(idx, team) {
+                continue;
+            }
+            let (vmin, vmax) = vehicle_world_bounds_with_spec(&v.move_state, &v.spec);
+            let center = (vmin + vmax) * 0.5;
+            let approx_dist = eye.distance(center);
+            let hit_dist = if world_tr.entity_num == v.entity_num && world_tr.fraction < 1.0 {
+                world_tr.fraction * SPOT_MAX_RANGE
+            } else {
+                let pad = (20.0 + approx_dist * 0.015).min(56.0);
+                let Some(d) = ray_aabb_distance(
+                    eye,
+                    forward,
+                    vmin - Vec3::splat(pad),
+                    vmax + Vec3::splat(pad),
+                    max_dist,
+                ) else {
+                    continue;
+                };
+                d
+            };
+            if best.is_some_and(|(d, _, _)| hit_dist >= d) {
+                continue;
+            }
+            let roof = Vec3::new(center.x, center.y, vmax.z);
+            let los = world_tr.entity_num == v.entity_num
+                || [center, roof].into_iter().any(|pt| {
+                    pt.is_finite() && visible_point(world, spotter, v.entity_num, eye, pt)
+                });
+            if los {
+                let label = if v.spec.legacy_vehicle_type == Some(VehicleType::Tank) {
+                    "Enemy tank spotted!"
+                } else {
+                    "Enemy vehicle spotted!"
+                };
+                best = Some((hit_dist, SpottedTarget::Vehicle(v.entity_num), label));
+            }
+        }
+
+        let Some((_, target, label)) = best else {
+            return false;
+        };
+        self.team_feeds.last_spot_ms.insert(spotter, now);
+        self.team_feeds.active_spots[slot].insert(
+            target,
+            ActiveSpot {
+                expires_at_ms: now.saturating_add(SPOT_DURATION_MS),
+            },
+        );
+        self.team_feeds.force_entnfo_update = true;
+        let msg = format!("cpm \"{label}\"");
+        let mut mates: Vec<i32> = self
+            .players
+            .iter()
+            .filter(|&(&cid, p)| {
+                !p.spectator && p.team == team && !self.votes.is_bot_client(cid)
+            })
+            .map(|(&cid, _)| cid)
+            .collect();
+        mates.sort_unstable();
+        for mate in mates {
+            self.ordnance.notify(mate, msg.clone());
+        }
+        true
+    }
+
     /// g_teammapdata.c:G_UpdateTeamMapData: rebuild the Axis / Allies command map lists.
     ///
     /// * players (not in limbo) on their own team's list, wounded ones as `ME_PLAYER_REVIVE`;
     /// * armed landmines on their team's list and, once spotted, on the enemy's
     ///   (`G_UpdateTeamMapData_LandMine`);
-    /// * enemies a living covert ops sees (`G_SetupFrustum` + `G_VisibleFromBinoculars` on the
-    ///   feet, origin and head) on the covert's team list.
-    ///
-    /// Returns `(lists, contacts)`: the per-team lists and, separately, the native
-    /// `radar_intel` contacts each team sees (sent in the enemy block of its `entnfo`).
-    ///
-    /// Field ops binocular spotting of disguised covert ops (`ME_PLAYER_DISGUISED`) needs the
-    /// signals skill (`SK_FIELDOPS_ENEMY_RECOGNITION`), which native servers do not have yet.
-    fn team_map_entities(&self, world: &dyn CollisionWorld) -> TeamMapLists {
+    /// * enemy players and enemy vehicles only when actively spotted via `+activate` / `spot`
+    ///   (visible to the whole team) or currently within another teammate's view frustum + LOS
+    ///   (visible to teammates other than the sole observer).
+    fn team_map_entities(&self, now: i32, world: &dyn CollisionWorld) -> TeamMapLists {
         let mut lists: [Vec<MapEntity>; 2] = [Vec::new(), Vec::new()];
-        let mut contacts: [Vec<MapEntity>; 2] = [Vec::new(), Vec::new()];
+        let mut contacts: [Vec<EnemyContact>; 2] = [Vec::new(), Vec::new()];
         let mut cids: Vec<i32> = self.players.keys().copied().collect();
         cids.sort_unstable();
         let on_map = |p: &NativePlayer| !p.spectator && !in_limbo(p) && p.health > GIB_HEALTH;
-
-        for (slot, team) in [(0usize, EntityTeam::Axis), (1usize, EntityTeam::Allies)] {
-            for cid in self.radar_contact_clients(team) {
-                let Some(t) = self.players.get(&cid) else {
-                    continue;
-                };
-                contacts[slot].push(MapEntity {
-                    ent_num: cid,
-                    kind: ME_RADAR_CONTACT,
-                    org: t.pm_ps.origin,
-                    yaw: t.pm_ps.view_angles.y as i32,
-                    data: cid,
-                });
-            }
-        }
 
         for &cid in &cids {
             let p = &self.players[&cid];
@@ -550,29 +813,25 @@ impl NativeVehicleGameHost {
             lists[own].push(mine);
         }
 
+        // Gather live teammate LOS sightings for enemy players and enemy vehicles.
+        let mut player_sightings: [HashMap<i32, TeamSighting>; 2] = Default::default();
+        let mut vehicle_sightings: [HashMap<i32, TeamSighting>; 2] = Default::default();
+
         for &cid in &cids {
             let p = &self.players[&cid];
             let Some(slot) = team_slot(p.team) else {
                 continue;
             };
-            if !on_map(p) || p.health <= 0 || p.seat.is_some() || p.player_class != PC_COVERTOPS {
+            if !on_map(p) || p.health <= 0 {
                 continue;
             }
-            let eye = p.pm_ps.origin + Vec3::new(0.0, 0.0, p.pm_ps.view_height as f32);
-            if !eye.is_finite() {
+            let (eye, angles) = Self::viewer_eye_and_angles(p);
+            if !eye.is_finite() || !angles.is_finite() {
                 continue;
             }
             for &other in &cids {
                 let t = &self.players[&other];
                 if other == cid || !on_map(t) || t.health <= 0 || !t.team.is_enemy_of(p.team) {
-                    continue;
-                }
-                // Already listed, or already drawn as a radar contact in the enemy's color.
-                if lists[slot]
-                    .iter()
-                    .chain(&contacts[slot])
-                    .any(|e| e.ent_num == other)
-                {
                     continue;
                 }
                 let o = t.pm_ps.origin;
@@ -584,12 +843,87 @@ impl NativeVehicleGameHost {
                 .into_iter()
                 .any(|pt| {
                     pt.is_finite()
-                        && in_view_frustum(eye, p.pm_ps.view_angles, COVERT_FRUSTUM_DEG, pt)
+                        && in_view_frustum(eye, angles, TEAM_LOS_FRUSTUM_DEG, pt)
                         && visible_point(world, cid, other, eye, pt)
                 });
                 if seen {
-                    lists[slot].push(player_map_entity(other, t));
+                    TeamSighting::record(&mut player_sightings[slot], other, cid);
                 }
+            }
+            for (idx, v) in self.vehicles.iter().enumerate() {
+                if !self.is_enemy_vehicle(idx, p.team) {
+                    continue;
+                }
+                let (vmin, vmax) = vehicle_world_bounds_with_spec(&v.move_state, &v.spec);
+                let center = (vmin + vmax) * 0.5;
+                let roof = Vec3::new(center.x, center.y, vmax.z);
+                let seen = [center, roof].into_iter().any(|pt| {
+                    pt.is_finite()
+                        && in_view_frustum(eye, angles, TEAM_LOS_FRUSTUM_DEG, pt)
+                        && visible_point(world, cid, v.entity_num, eye, pt)
+                });
+                if seen {
+                    TeamSighting::record(&mut vehicle_sightings[slot], v.entity_num, cid);
+                }
+            }
+        }
+
+        for (slot, team) in [(0usize, EntityTeam::Axis), (1usize, EntityTeam::Allies)] {
+            let spots = &self.team_feeds.active_spots[slot];
+            for &cid in &cids {
+                let t = &self.players[&cid];
+                if !on_map(t) || t.health <= 0 || !t.team.is_enemy_of(team) {
+                    continue;
+                }
+                let actively_spotted = spots
+                    .get(&SpottedTarget::Player(cid))
+                    .is_some_and(|s| now < s.expires_at_ms);
+                let sighting = player_sightings[slot].get(&cid).copied();
+                if !actively_spotted && sighting.is_none() {
+                    continue;
+                }
+                contacts[slot].push(EnemyContact {
+                    entity: MapEntity {
+                        ent_num: cid,
+                        kind: if actively_spotted {
+                            ME_SPOTTED_ENEMY
+                        } else {
+                            ME_RADAR_CONTACT
+                        },
+                        org: t.pm_ps.origin,
+                        yaw: t.pm_ps.view_angles.y as i32,
+                        data: cid,
+                    },
+                    actively_spotted,
+                    sighting,
+                });
+            }
+            for (idx, v) in self.vehicles.iter().enumerate() {
+                if !self.is_enemy_vehicle(idx, team) {
+                    continue;
+                }
+                let actively_spotted = spots
+                    .get(&SpottedTarget::Vehicle(v.entity_num))
+                    .is_some_and(|s| now < s.expires_at_ms);
+                let sighting = vehicle_sightings[slot].get(&v.entity_num).copied();
+                if !actively_spotted && sighting.is_none() {
+                    continue;
+                }
+                contacts[slot].push(EnemyContact {
+                    entity: MapEntity {
+                        ent_num: v.entity_num,
+                        kind: if actively_spotted {
+                            ME_SPOTTED_VEHICLE
+                        } else {
+                            ME_ENEMY_VEHICLE
+                        },
+                        org: v.move_state.origin,
+                        yaw: v.move_state.hull_angles.y as i32,
+                        data: v.entity_num,
+                    },
+                    actively_spotted,
+                    sighting,
+                });
             }
         }
 
@@ -599,15 +933,13 @@ impl NativeVehicleGameHost {
     /// g_teammapdata.c:G_SendMapEntityInfo to every human client. Spectators get nothing (ET
     /// only sends them constructibles, tanks and markers, which native maps publish through
     /// their objective configstrings). A client whose list emptied gets one `entnfo 0 0` so
-    /// stale icons (and radar contacts) clear.
+    /// stale icons clear.
     fn send_map_entity_info(&mut self, engine: &mut dyn GameEngineBridge) {
-        let (lists, contacts) = self.team_map_entities(engine.collision_world());
-        let cmds = [
-            entnfo_command(EntityTeam::Axis, &lists[0], &contacts[0], CC_LAYERS),
-            entnfo_command(EntityTeam::Allies, &lists[1], &contacts[1], CC_LAYERS),
-        ];
+        let now = self.team_feeds.last_frame_ms;
+        let (lists, contacts) = self.team_map_entities(now, engine.collision_world());
         let mut cids: Vec<i32> = self.players.keys().copied().collect();
         cids.sort_unstable();
+        let mut visible_contacts = Vec::new();
         for cid in cids {
             if self.votes.is_bot_client(cid) {
                 continue;
@@ -617,13 +949,24 @@ impl NativeVehicleGameHost {
             };
             let cmd = if p.spectator {
                 None
+            } else if let Some(slot) = team_slot(p.team) {
+                visible_contacts.clear();
+                for c in &contacts[slot] {
+                    if c.actively_spotted
+                        || c.sighting
+                            .is_some_and(|s| s.seen_by_other_teammate(cid))
+                    {
+                        visible_contacts.push(c.entity);
+                    }
+                }
+                entnfo_command(p.team, &lists[slot], &visible_contacts, CC_LAYERS)
             } else {
-                team_slot(p.team).and_then(|slot| cmds[slot].as_deref())
+                None
             };
             match cmd {
                 Some(cmd) => {
                     self.team_feeds.entnfo_live.insert(cid);
-                    engine.send_server_command(cid, cmd);
+                    engine.send_server_command(cid, &cmd);
                 }
                 None => {
                     if self.team_feeds.entnfo_live.remove(&cid) {
@@ -862,29 +1205,51 @@ mod tests {
         assert!(in_view_frustum(
             eye,
             ahead,
-            COVERT_FRUSTUM_DEG,
+            TEAM_LOS_FRUSTUM_DEG,
             Vec3::new(500.0, 0.0, 40.0)
         ));
         // 45 degrees off-axis is inside the 106.27 degree view, 60 degrees is not.
         assert!(in_view_frustum(
             eye,
             ahead,
-            COVERT_FRUSTUM_DEG,
+            TEAM_LOS_FRUSTUM_DEG,
             Vec3::new(500.0, 500.0, 40.0)
         ));
         assert!(!in_view_frustum(
             eye,
             ahead,
-            COVERT_FRUSTUM_DEG,
+            TEAM_LOS_FRUSTUM_DEG,
             Vec3::new(500.0, 866.0, 40.0)
         ));
         assert!(!in_view_frustum(
             eye,
             ahead,
-            COVERT_FRUSTUM_DEG,
+            TEAM_LOS_FRUSTUM_DEG,
             Vec3::new(-500.0, 0.0, 40.0)
         ));
         // Radius 0: a point on the eye itself is culled (`dist <= radius`).
-        assert!(!in_view_frustum(eye, ahead, COVERT_FRUSTUM_DEG, eye));
+        assert!(!in_view_frustum(eye, ahead, TEAM_LOS_FRUSTUM_DEG, eye));
+    }
+
+    #[test]
+    fn team_sighting_requires_another_teammate_for_passive_minimap_visibility() {
+        let mut sightings = HashMap::new();
+        TeamSighting::record(&mut sightings, 10, 1);
+        let s = sightings[&10];
+        assert!(
+            !s.seen_by_other_teammate(1),
+            "sole observer does not get a passive minimap reveal from their own sight"
+        );
+        assert!(
+            s.seen_by_other_teammate(2),
+            "another teammate sees the enemy sighted by client 1"
+        );
+        // Same viewer recorded again does not double-count.
+        TeamSighting::record(&mut sightings, 10, 1);
+        assert!(!sightings[&10].seen_by_other_teammate(1));
+        // Once a second teammate also sees the enemy, both teammates see them.
+        TeamSighting::record(&mut sightings, 10, 2);
+        assert!(sightings[&10].seen_by_other_teammate(1));
+        assert!(sightings[&10].seen_by_other_teammate(2));
     }
 }

@@ -26,10 +26,10 @@ pub(in crate::vehicles) use packs::{
 pub(in crate::vehicles) use packs::{ET_ITEM, ITEM_HEALTH};
 pub(in crate::vehicles) use projectiles::{
     ARMORED_HULL_EXPLOSIVE_SCALE, BounceProfile, EV_GRENADE_BOUNCE, EV_MISSILE_MISS,
-    EV_MISSILE_MISS_SMALL, EV_OBITUARY, GRENADE_MAXS, GRENADE_MINS, Launch, LiveOrdnance,
-    MASK_MISSILESHOT, MAX_LANDMINES_PER_TEAM, MAX_ORDNANCE_PER_CLIENT, Motion, OrdnanceKind,
-    OrdnanceSpec, PW_INVULNERABLE, Path, PlayerBody, TANK_SHELL_SPEED, dir_to_byte, launch,
-    means_of_death, ordnance_spec, step_body, unsupported,
+    EV_MISSILE_MISS_LARGE, EV_MISSILE_MISS_SMALL, EV_OBITUARY, GRENADE_MAXS, GRENADE_MINS, Launch,
+    LiveOrdnance, MASK_MISSILESHOT, MAX_LANDMINES_PER_TEAM, MAX_ORDNANCE_PER_CLIENT, Motion,
+    OrdnanceKind, OrdnanceSpec, PW_INVULNERABLE, Path, PlayerBody, TANK_SHELL_SPEED, dir_to_byte,
+    launch, means_of_death, ordnance_spec, step_body, unsupported,
 };
 #[cfg(test)]
 pub(in crate::vehicles) use projectiles::{ET_MISSILE, MISSILE_PRESTEP_TIME_MS};
@@ -116,9 +116,13 @@ mod tests {
     fn dir_bytes_and_pool_reuse_delay() {
         assert_eq!(dir_to_byte(Vec3::Z), 5);
         assert_eq!(dir_to_byte(Vec3::NEG_Z), 84);
-        assert_eq!(dir_to_byte(Vec3::new(0.9, 0.1, 0.2)), 52);
-        assert_eq!(dir_to_byte(Vec3::new(-0.9, 0.1, 0.2)), 143);
-        assert_eq!(dir_to_byte(Vec3::new(0.1, -0.9, 0.2)), 104);
+        assert_eq!(dir_to_byte(Vec3::X), 52);
+        assert_eq!(dir_to_byte(Vec3::NEG_X), 143);
+        assert_eq!(dir_to_byte(Vec3::Y), 32);
+        assert_eq!(dir_to_byte(Vec3::NEG_Y), 104);
+        // Sloped terrain normal encodes to a non-axial entry rather than snapping flat up (+Z = 5).
+        let slope_byte = dir_to_byte(Vec3::new(0.5, 0.0, 0.866).normalize());
+        assert_ne!(slope_byte, 5);
         assert_eq!(dir_to_byte(Vec3::splat(f32::NAN)), 5);
 
         let mut pool = EntityPool::new(1000, 1003);

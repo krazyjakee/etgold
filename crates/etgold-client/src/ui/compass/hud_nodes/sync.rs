@@ -436,6 +436,7 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
                 | MapIconKind::Teammate
                 | MapIconKind::FireteamMate
                 | MapIconKind::Disguised
+                | MapIconKind::SpottedEnemy
         ) && icon.yaw.is_some();
 
         if let Some(img_asset) = vfs_art {
@@ -445,6 +446,8 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
             );
             let tint = if icon.kind == MapIconKind::MortarImpactOutOfMap {
                 Color::srgba(1.0, 1.0, 1.0, 0.5)
+            } else if icon.kind == MapIconKind::EnemyVehicle {
+                base_color
             } else {
                 Color::WHITE
             };
@@ -513,6 +516,7 @@ pub(in crate::ui::compass) fn update_compass_hud_system(
                     | MapIconKind::Teammate
                     | MapIconKind::FireteamMate
                     | MapIconKind::Disguised
+                    | MapIconKind::SpottedEnemy
             );
             let diameter = if is_player_dot { size } else { size * 0.9 } * inv;
             let fill = if is_player_dot {

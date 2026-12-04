@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use etgold_cgame::CGameState;
-use etgold_cgame::bg_public::{ET_MISSILE, ET_PLAYER};
+use etgold_cgame::bg_public::{ET_MISSILE, ET_PLAYER, ET_VEHICLE};
 pub use etgold_cgame::locations::{
     LOC_FTEAM, LOC_KEEPUNKNOWN, LOC_SHOWCOORDS, LocationGrid, MapLocation, parse_location_file,
 };

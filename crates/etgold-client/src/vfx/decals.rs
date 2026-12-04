@@ -20,7 +20,7 @@ use crate::render::coords::et_to_bevy_pos;
 use crate::render::{LoadMapRequest, LoadedMapAssets, MapVfsResource, PvsCluster, bevy_to_et_pos};
 use crate::vfx::gore::GoreSettings;
 use crate::vfx::mark_fragments::{
-    MarkFragments, MarkProjector, PatchCache, flat_mark, project_mark,
+    MarkFragments, MarkProjector, PatchCache, flat_mark, project_egw_mark, project_mark,
 };
 
 /// Default ring-buffer capacity for persistent world decals.
@@ -389,6 +389,7 @@ pub fn handle_spawn_decal_events(
     let gore = gore.map(|g| *g).unwrap_or_default();
     let now = crate::render::PresentationClock::resolve_elapsed_secs_f64(clock.as_deref(), &time);
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
+    let clip = loaded_map.as_deref().and_then(|m| m.clip.as_deref());
     // Decals spawned during this run: their spawn commands are still deferred, so the query
     // cannot see them yet; same-frame reuse overwrites their (identical) components instead.
     let mut spawned_this_run: Vec<Entity> = Vec::new();
@@ -418,7 +419,7 @@ pub fn handle_spawn_decal_events(
         // unit quad when no mesh storage exists (headless tests without `Assets<Mesh>`).
         let (transform, mesh, aabb) = match meshes.as_deref_mut() {
             Some(meshes) => {
-                let fragments = project_decal(bsp, &mut patches, event, slot_index);
+                let fragments = project_decal(bsp, clip, &mut patches, event, slot_index);
                 let (decal_mesh, aabb) = build_decal_mesh_with_aabb(&fragments, slot_index);
                 (
                     Transform::IDENTITY,
@@ -602,9 +603,47 @@ impl MeshSlot<'_> {
     }
 }
 
-/// Projects `event` onto the BSP (`R_ProjectDecal`), falling back to a flat quad.
+/// Refines a decal's `(origin, normal)` in ET Z-up space against the map's collision geometry so
+/// explosions or quantized wire normals align cleanly to the actual slope underneath.
+fn refine_decal_surface(
+    clip: Option<&etgold_physics::ClipMap>,
+    origin: Vec3,
+    normal: Vec3,
+) -> (Vec3, Vec3) {
+    let Some(clip) = clip else {
+        return (origin, normal);
+    };
+    let n = normal.normalize_or(Vec3::Z);
+    let mask = etgold_physics::contents::CONTENTS_SOLID;
+    let probe = |start: Vec3, end: Vec3| {
+        let tr = clip.box_trace(start, end, Vec3::ZERO, Vec3::ZERO, 0, mask);
+        (!tr.start_solid
+            && !tr.all_solid
+            && tr.fraction < 1.0
+            && tr.plane_normal.length_squared() > 0.25)
+            .then(|| (tr.end_pos, tr.plane_normal.normalize()))
+    };
+    // First probe inward along the reported normal; if that misses (e.g. a blast hovering just
+    // above a hillside with a quantized `+Z` normal), probe straight down onto the ground below.
+    if let Some(hit) = probe(origin + n * 8.0, origin - n * 24.0) {
+        return hit;
+    }
+    if n.z > 0.25
+        && let Some(hit) = probe(
+            origin + Vec3::new(0.0, 0.0, 12.0),
+            origin - Vec3::new(0.0, 0.0, 32.0),
+        )
+    {
+        return hit;
+    }
+    (origin, n)
+}
+
+/// Projects `event` onto `.egw` terrain or `.bsp` world faces (`R_ProjectDecal`), falling back to
+/// a surface-aligned flat quad when no triangles are hit.
 fn project_decal(
     bsp: Option<&etgold_bsp::BspMap>,
+    clip: Option<&etgold_physics::ClipMap>,
     patches: &mut PatchCache,
     event: &SpawnDecalEvent,
     slot_index: usize,
@@ -613,14 +652,20 @@ fn project_decal(
     let rotation = event
         .rotation
         .unwrap_or(((slot_index as f32) * 2.399_963_1) % std::f32::consts::TAU);
-    let Some(projector) = MarkProjector::new(
+    let (origin, normal) = refine_decal_surface(
+        clip,
         bevy_to_et_pos(event.pos),
         bevy_to_et_pos(event.normal),
-        event.radius,
-        rotation,
-    ) else {
+    );
+    let Some(projector) = MarkProjector::new(origin, normal, event.radius, rotation) else {
         return MarkFragments::default();
     };
+    if let Some(egw) = clip.and_then(|c| c.egw_world()) {
+        let fragments = project_egw_mark(egw, &projector);
+        if !fragments.is_empty() {
+            return fragments;
+        }
+    }
     bsp.map(|map| project_mark(map, patches, &projector))
         .filter(|f| !f.is_empty())
         .unwrap_or_else(|| flat_mark(&projector))

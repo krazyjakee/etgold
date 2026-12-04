@@ -494,8 +494,11 @@ impl NativeVehicleGameHost {
                 self.exit_vehicle(client_num, world);
             } else if self.activate_weapon_drop(client_num, self.last_frame_time, world) {
                 // Picked up / swapped a dropped weapon (`Do_Activate_f` on an `ET_ITEM`).
+            } else if self.try_enter_nearest_vehicle(client_num, world).is_some() {
+                // Entered a nearby friendly / neutral vehicle.
             } else {
-                let _ = self.try_enter_nearest_vehicle(client_num, world);
+                // No close-range interaction applied: spot the enemy or vehicle under crosshair.
+                self.try_spot_target(client_num, self.last_frame_time, world);
             }
         }
 

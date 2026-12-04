@@ -220,7 +220,13 @@ pub fn primary_objective_summary(
 ) -> Option<PrimaryObjectiveSummary> {
     let best = icons
         .iter()
-        .filter(|icon| icon.priority >= MapIconPriority::Primary)
+        .filter(|icon| {
+            icon.priority >= MapIconPriority::Primary
+                && !matches!(
+                    icon.kind,
+                    MapIconKind::SpottedEnemy | MapIconKind::EnemyVehicle
+                )
+        })
         .min_by(|a, b| {
             // Higher priority first, then nearer to the viewer.
             b.priority.cmp(&a.priority).then_with(|| {

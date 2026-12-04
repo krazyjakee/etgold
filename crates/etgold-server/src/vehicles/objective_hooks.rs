@@ -724,40 +724,6 @@ impl NativeVehicleGameHost {
         self.objective_host.last_gates = gates;
         self.objective_host.next_gate_send_ms = level_time.saturating_add(SPAWN_GATE_RESEND_MS);
     }
-
-    /// `radar_intel`: the enemy players `team` sees through an operational radar (those inside
-    /// regions adjacent to its own), by client number. `host/team_feeds.rs` lists them in the
-    /// team's `entnfo` next to its players and mines, so the command map keeps one entity list.
-    pub(super) fn radar_contact_clients(&self, team: EntityTeam) -> Vec<i32> {
-        if !self
-            .objectives
-            .objectives()
-            .iter()
-            .any(|o| o.def.effect == ObjectiveEffect::RadarIntel)
-        {
-            return Vec::new();
-        }
-        let regions = self.objectives.radar_regions(team);
-        if regions.is_empty() {
-            return Vec::new();
-        }
-        let view = self.objectives.regions();
-        let mut out: Vec<i32> = self
-            .players
-            .iter()
-            .filter(|(_, p)| {
-                !p.spectator
-                    && p.health > 0
-                    && p.team.is_enemy_of(team)
-                    && view
-                        .region_at(p.pm_ps.origin)
-                        .is_some_and(|r| regions.contains(&r))
-            })
-            .map(|(&cid, _)| cid)
-            .collect();
-        out.sort_unstable();
-        out
-    }
 }
 
 /// `G_ModelIndex`: the `CS_MODELS` slot holding `path`, registering it in the first free slot.

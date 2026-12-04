@@ -100,7 +100,9 @@ pub fn paint_map_icons(
         MapIconKind::Teammate
         | MapIconKind::FireteamMate
         | MapIconKind::Disguised
-        | MapIconKind::Revive => 3,
+        | MapIconKind::Revive
+        | MapIconKind::SpottedEnemy
+        | MapIconKind::EnemyVehicle => 3,
         _ if icon.priority >= MapIconPriority::Primary => 2,
         MapIconKind::SpawnFlag => 1,
         _ => 0,
@@ -409,11 +411,16 @@ fn paint_icon(
             painter.add(egui::Shape::mesh(mesh));
             return;
         }
+        let img_tint = if icon.kind == MapIconKind::EnemyVehicle {
+            color
+        } else {
+            egui::Color32::WHITE
+        };
         painter.image(
             *tex,
             rect,
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            egui::Color32::WHITE,
+            img_tint,
         );
         return;
     }
@@ -421,7 +428,8 @@ fn paint_icon(
         MapIconKind::LocalPlayer
         | MapIconKind::Teammate
         | MapIconKind::FireteamMate
-        | MapIconKind::Disguised => {
+        | MapIconKind::Disguised
+        | MapIconKind::SpottedEnemy => {
             if let Some(yaw) = icon.yaw {
                 let dir = proj
                     .world_dir_to_screen(Vec2::new(yaw.to_radians().cos(), yaw.to_radians().sin()));
