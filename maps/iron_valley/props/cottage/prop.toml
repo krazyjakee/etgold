@@ -1,0 +1,56 @@
+# ETGold prop manifest for Iron Valley: cottage
+
+[prop]
+map = "iron_valley"
+name = "cottage"
+category = "building"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m; above-ground height 315u, plinth sunk to -24u)
+dimensions_et = [432.0, 368.0, 315.0]
+forward_axis = "-Y"
+description = "Authentic WWII 1-storey European stone-and-timber village cottage with sunk dark stone plinth, weathered rubble stone walls, alternating dressed corner quoins, enterable front (-Y) and side (+X) doorways with heavy timber lintels and stone doorsteps, three open windows with timber frames, stone sills and rustic Z-braced plank shutters, timber-framed gable ends, steep 42-degree pitched dark shingle roof with exposed rafter tails, bargeboards and ridge beam, corbeled stone chimney, and enterable plank-floored interior with exposed ceiling joists."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "wall_rubble"
+source = "vfs"
+vfs_path = "textures/town_wall/town_c38a"
+fallback_srgb = [0.224, 0.2132, 0.1927]
+roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "stone_trim"
+source = "vfs"
+vfs_path = "textures/town_wall/town_c91"
+fallback_srgb = [0.1686, 0.1636, 0.1542]
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "roof_shingle"
+source = "vfs"
+vfs_path = "textures/town_roof/roof_c03a"
+fallback_srgb = [0.0997, 0.075, 0.0823]
+roughness = 0.88
+metallic = 0.0
+
+[[material]]
+slot = "timber_dark"
+source = "vfs"
+vfs_path = "textures/wood/wood_m06a"
+fallback_srgb = [0.1479, 0.101, 0.0719]
+roughness = 0.86
+metallic = 0.0
+
+[[material]]
+slot = "wood_planks"
+source = "vfs"
+vfs_path = "textures/wood/wood_m02"
+fallback_srgb = [0.1927, 0.1549, 0.1237]
+roughness = 0.85
+metallic = 0.0

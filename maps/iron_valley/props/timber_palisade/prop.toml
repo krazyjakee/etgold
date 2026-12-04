@@ -1,0 +1,40 @@
+# ETGold prop manifest — maps/iron_valley/props/timber_palisade/prop.toml
+
+[prop]
+map = "iron_valley"
+name = "timber_palisade"
+category = "fortification"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [192.0, 20.0, 112.0]
+forward_axis = "+X"
+description = "Tall vertical-plank WWII wooden Rail Depot perimeter palisade wall segment (192u seamlessly tileable along X, 20u thick, 112u tall) with 16 varied chamfered vertical weathered timber planks, 3 heavy rear square timber support posts with angled rear buttress braces, 2 continuous horizontal rear stringer rails, and bolted iron bracket hardware."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "vertical_planks"
+source = "vfs"
+vfs_path = "textures/wood/wood_c01"
+fallback_srgb = [0.22, 0.2109, 0.1958]
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "posts_rails_braces"
+source = "vfs"
+vfs_path = "textures/wood/wood_m06a"
+fallback_srgb = [0.1479, 0.101, 0.0719]
+roughness = 0.88
+metallic = 0.0
+
+[[material]]
+slot = "iron_brackets_bolts"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+fallback_srgb = [0.1316, 0.1345, 0.1054]
+roughness = 0.52
+metallic = 0.48

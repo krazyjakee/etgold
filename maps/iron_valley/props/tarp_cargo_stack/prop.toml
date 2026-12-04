@@ -1,0 +1,62 @@
+# ETGold prop manifest for iron_valley/props/tarp_cargo_stack
+
+[prop]
+map = "iron_valley"
+name = "tarp_cargo_stack"
+category = "military_prop"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [96.0, 72.0, 52.0]
+forward_axis = "+X"
+description = "WWII military cargo pallet with stacked wooden supply crates covered by a heavy olive-drab weathered canvas tarpaulin, corner pleats, oxidized grommets, and hemp lashing ropes."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "tarp_canvas"
+name = "iron_valley_tarp_canvas"
+source = "original"
+albedo = "textures/tarp_canvas_albedo.png"
+normal = "textures/tarp_canvas_n.png"
+orm = "textures/tarp_canvas_orm.png"
+roughness = 0.90
+metallic = 0.0
+license = "Original / ETGold"
+
+[[material]]
+slot = "hemp_rope"
+name = "iron_valley_hemp_rope"
+source = "original"
+albedo = "textures/hemp_rope_albedo.png"
+normal = "textures/hemp_rope_n.png"
+orm = "textures/hemp_rope_orm.png"
+roughness = 0.94
+metallic = 0.0
+license = "Original / ETGold"
+
+[[material]]
+slot = "pallet_wood"
+source = "vfs"
+vfs_path = "textures/wood/wood_m02"
+fallback_srgb = [0.1927, 0.1549, 0.1237]
+roughness = 0.88
+metallic = 0.0
+
+[[material]]
+slot = "crate_wood"
+source = "vfs"
+vfs_path = "textures/props/box_m01"
+fallback_srgb = [0.1033, 0.0879, 0.0604]
+roughness = 0.86
+metallic = 0.0
+
+[[material]]
+slot = "metal_hardware"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+fallback_srgb = [0.1316, 0.1345, 0.1054]
+roughness = 0.52
+metallic = 0.80

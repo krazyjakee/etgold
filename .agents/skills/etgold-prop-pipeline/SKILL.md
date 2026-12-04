@@ -41,11 +41,16 @@ needed.
    - Standard props face `+X` forward; Iron Valley enterable buildings face
      `-Y` front door with roof ridge along `X` (see
      [Iron Valley Props Reference](./references/iron-valley-props.md)).
-4. **Collision & LOD:**
+4. **Collision, LOD & Wind Sway:**
    - Solid props must include convex `col_*` (or `col_<surface>_*`) mesh nodes
      in LOD0 (max 64 unique vertices / 40 faces per piece; concave parts split
      into multiple convex pieces).
-   - `_lod1.glb` must contain **zero** `col_*` nodes.
+   - `_lod1.glb` must contain **zero** `col_*` nodes and **zero** wind-sway
+     vertex weights.
+   - **Never author glTF keyframe `animations` or `skins` on static props.**
+     Trees, bushes, and draped canopies/banners animate via ETGold's GPU vertex
+     shader (`q3_foliage_sway.wgsl`), opted into per prop with `wind_sway = true`
+     in `prop.toml` and per-vertex weights baked into `COLOR_0` on LOD0 only.
 5. **Isolated paths:** Never write to `~/.etgold`. Read `pak0.pk3` and
    `z_etgold_hd_v1.pk3` strictly read-only.
 
@@ -171,17 +176,30 @@ Write `maps/<map_name>/props/<prop_name>/build.py` importing
    the proper surface keyword (`col_wood_*`, `col_metal_*`, `col_roof_*`,
    `col_ladder_*`, etc.). Keep doorways `>= 80 x 112` units and stairs `<= 16`
    unit risers.
-5. Assign materials:
+5. **Optional wind sway (trees, bushes, draped netting/banners only):**
+   - Set `wind_sway = true` in `prop.toml` only for props that should move in
+     weather wind (leave omitted/`false` for buildings, rocks, crates, railcars).
+   - In `build.py` on **LOD0 movable meshes only** (never trunks, poles,
+     collision meshes, or LOD1), bake per-vertex weights into `ETGOLD_SWAY`
+     (exported automatically as glTF `COLOR_0`, where `R` = sway weight `0..1`,
+     `G` = optional flutter phase `0..1`, `B = 0`, `A = 1`):
+     - Trees / bushes: `prop_lib.apply_foliage_sway_weights(canopy_obj, z_min=..., z_max=..., radius_min=..., radius_max=...)`
+     - Draped netting / tarps / banners: `prop_lib.apply_canopy_sway_weights(net_obj, anchor_points=[...])`
+     - Custom curves: `prop_lib.apply_sway_weights(obj, weight_fn, phase_fn=...)`
+   - Rigid mechanical motion (e.g. a rotating radar head) is separate from wind
+     sway: place the rotating assembly under a distinct named glTF child node
+     (never glTF keyframe animations) so the client can drive its `Transform`.
+6. Assign materials:
    - Stock/HD textures: `make_vfs_material(vfs_path, fallback_srgb=..., preview_image_path=...)`
      (loads `/tmp` preview texture for Blender rendering, automatically strips it
      before GLB export).
    - Original textures: `make_original_material(name, albedo_path, normal_path, orm_path, ...)`
      (embeds original PBR textures inside the `.glb`).
-6. Render the 2×2 verification sheet (`preview.png`) **while preview textures are
+7. Render the 2×2 verification sheet (`preview.png`) **while preview textures are
    attached**, then call `export_glb(lod0_path, include_collision=True)` (which
    strips preview-only stock images before writing the committed `.glb`).
-7. Build and export `<prop_name>_lod1.glb` (`include_collision=False`, simplified
-   silhouette, ~20–40% of LOD0 triangles, zero `col_*` nodes).
+8. Build and export `<prop_name>_lod1.glb` (`include_collision=False`, simplified
+   silhouette, ~20–40% of LOD0 triangles, zero `col_*` nodes, zero sway weights).
 
 Run Blender headless:
 ```bash

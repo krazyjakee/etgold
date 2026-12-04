@@ -1,0 +1,49 @@
+# ETGold prop manifest for Iron Valley: bunker
+
+[prop]
+map = "iron_valley"
+name = "bunker"
+category = "fortification"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+# X: -208..+208 (416u with roof overhang), Y: -176..+264 (440u front overhang to rear blast wall), Z: -24..+128 (152u)
+dimensions_et = [416.0, 440.0, 152.0]
+forward_axis = "-Y"
+description = "Reinforced WWII German concrete pillbox bunker with chamfered outer vertical corners, heavy bevelled overhanging concrete roof slab, twin front and single side stepped firing slit embrasures, rear entrance doorway shielded by an L-shaped reinforced concrete blast wall, sunk concrete plinth, form-tie dimples, roof vent cowl and drainage scuppers, and interior weapon shelf."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+[[material]]
+slot = "concrete_wall"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_m01"
+fallback_srgb = [0.1904, 0.1924, 0.2054]
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "concrete_trim"
+source = "vfs"
+vfs_path = "textures/miltary_wall/concrete_c05"
+fallback_srgb = [0.2537, 0.2587, 0.2487]
+roughness = 0.88
+metallic = 0.0
+
+[[material]]
+slot = "floor_stone"
+source = "vfs"
+vfs_path = "textures/town_floor/floor_d01"
+fallback_srgb = [0.2012, 0.2014, 0.1947]
+roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "metal_detail"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+fallback_srgb = [0.1316, 0.1345, 0.1054]
+roughness = 0.52
+metallic = 0.78

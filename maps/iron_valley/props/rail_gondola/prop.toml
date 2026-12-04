@@ -1,0 +1,49 @@
+# ETGold prop manifest for Iron Valley: rail_gondola
+
+[prop]
+map = "iron_valley"
+name = "rail_gondola"
+category = "military_prop"
+solid = true
+has_lod1 = true
+# Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
+dimensions_et = [360.0, 112.0, 92.0]
+forward_axis = "+X"
+description = "WWII European open-top timber-sided railway freight gondola wagon (DRB Omm/Om style) with steel I-beam underframe chassis, four flanged steel wheels with leaf-spring axle boxes and brake shoes, twin end buffers and central hook-and-screw couplers, planked wooden interior deck at Z=38u, waist-high timber side/end walls with exterior steel stanchions, diagonal corner braces, and hinged center double drop-doors. Hollow playable interior bed for infantry cover."
+
+[reference]
+backend = "image-generator"
+file = "reference.png"
+
+# Material slots (100% stock/HD VFS-referenced; zero embedded copyrighted textures)
+[[material]]
+slot = "wood_walls"
+source = "vfs"
+vfs_path = "textures/wood/wood_m02"
+fallback_srgb = [0.1927, 0.1549, 0.1237]
+roughness = 0.88
+metallic = 0.0
+
+[[material]]
+slot = "wood_deck_doors"
+source = "vfs"
+vfs_path = "textures/wood/wood_m06a"
+fallback_srgb = [0.1479, 0.1010, 0.0719]
+roughness = 0.90
+metallic = 0.0
+
+[[material]]
+slot = "steel_frame"
+source = "vfs"
+vfs_path = "textures/factory_sd/metal_wall1"
+fallback_srgb = [0.1570, 0.1573, 0.1757]
+roughness = 0.62
+metallic = 0.35
+
+[[material]]
+slot = "steel_hardware"
+source = "vfs"
+vfs_path = "textures/metals_sd/detail_b"
+fallback_srgb = [0.1316, 0.1345, 0.1054]
+roughness = 0.45
+metallic = 0.65

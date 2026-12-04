@@ -6,6 +6,7 @@ name = "example_crate"
 category = "military_prop"     # military_prop | building | fortification | tree | rock | foliage | clutter
 solid = true                   # false only for non-solid bushes/canopy cards
 has_lod1 = true
+wind_sway = false              # true only for foliage/canopy props with LOD0 COLOR_0 sway weights
 # Target bounding dimensions in id Tech 3 Z-up units (32 units = 1 m)
 dimensions_et = [48.0, 32.0, 32.0]
 forward_axis = "+X"            # "+X" for props, "-Y" for Iron Valley enterable buildings
