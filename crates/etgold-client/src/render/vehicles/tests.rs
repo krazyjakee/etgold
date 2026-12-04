@@ -302,6 +302,7 @@ fn vehicle_visual_assets_invalidates_on_map_epoch_and_preset_change() {
         turret_pivot_bevy: Vec3::ZERO,
         barrel: None,
         top_mg: None,
+        top_mg_on_hull: false,
         top_mg_gun: None,
         wheels: Vec::new(),
         hull_mesh_entities: Vec::new(),
@@ -444,6 +445,7 @@ fn small_vehicle_subparts_carry_not_shadow_caster() {
         mg_nest_pivot_bevy: Vec3::ZERO,
         mg_gun_parts: vec![(mesh, mat)],
         mg_gun_pivot_bevy: Vec3::ZERO,
+        mg_on_hull: false,
         wheels: [None, None, None, None],
     };
     let mut queue = CommandQueue::default();

@@ -229,7 +229,10 @@ struct VehicleSeatAnim {
 impl VehicleSeatAnim {
     fn for_seat(seat: Option<&etgold_physics::DynamicSeatSpec>, hull_yaw: f32) -> Self {
         let lock_body = seat.is_some_and(|s| {
-            s.role == SeatRole::Driver || (!s.can_fire_personal_weapon && !s.attached_to_turret)
+            s.role == SeatRole::Driver
+                || (s.role != SeatRole::Gunner
+                    && !s.can_fire_personal_weapon
+                    && !s.attached_to_turret)
         });
         Self {
             seated: true,

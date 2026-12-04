@@ -1,6 +1,6 @@
 # Stock Axis tank (#172): the stock W:ET Jagdpanther (Gold Rush), with the built-in `tank` armour,
 # weapons and handling on a hull sized to the model. Its cannon mount turns on `tag_turret` like the
-# Gold Rush tank, and the MG42 rides on a pintle above the mount, clear of the casemate roof.
+# Gold Rush tank, while the cupola MG42 sits on the casemate roof's hull `tag_player` hatch.
 # `vehicle_spawn` pads with `vehicle_role "tank"` spawn it for the Axis.
 schema_version = 1
 name = "axis_tank"
@@ -80,10 +80,10 @@ exit_local_offset = [0.0, -120.0, 0.0]
 label = "Top MG"
 role = "gunner"
 attach_tag = "tag_seat_top_mg"
-local_offset = [72.0, -1.75, 126.0]
+local_offset = [17.0, -25.75, 117.0]
 eye_offset = [10.0, 1.75, 25.25]
 exposed = true
-attached_to_turret = true
+attached_to_turret = false
 can_fire_personal_weapon = false
 weapon_slot = "top_mg"
 pitch_min_deg = -55.0
@@ -103,7 +103,7 @@ projectile_speed = 2400.0
 
 [weapons.top_mg]
 weapon_ref = "mg42"
-pivot_offset = [0.0, 0.0, 27.25]
+pivot_offset = [17.1, -25.7, 135.8]
 muzzle_tag = "tag_muzzle_top_mg"
 fire_interval_ms = 95
 damage = 20

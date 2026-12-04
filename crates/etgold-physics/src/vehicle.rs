@@ -977,10 +977,16 @@ pub fn vehicle_top_mg_muzzle_with_spec(
     state: &VehicleMoveState,
     spec: &DynamicVehicleSpec,
 ) -> Option<(Vec3, Vec3)> {
+    let mg_on_turret = spec.turret_slew_deg_per_sec > 0.0
+        && spec
+            .seats
+            .iter()
+            .find(|s| s.role == SeatRole::Gunner)
+            .is_none_or(|s| s.attached_to_turret);
     top_mg_muzzle_inner(
         state,
         spec.top_mg_damage,
-        spec.turret_slew_deg_per_sec > 0.0,
+        mg_on_turret,
         spec.turret_pivot_local,
         spec.top_mg_pivot_offset,
     )

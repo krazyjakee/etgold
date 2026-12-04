@@ -609,10 +609,9 @@ def build_hull(m: Mats, *, lod1=False) -> Part:
     glass = [(base_x, -27.8, base_z + 0.8), (base_x, 27.8, base_z + 0.8), (top_x + 0.3, 27.8, top_z - 1.3), (top_x + 0.3, -27.8, top_z - 1.3)]
     p.face(glass, m.glass, [(0, 0), (1, 0), (1, 1), (0, 1)])
     if detail:
-        # Windscreen hinge knuckles + single wiper.
+        # Windscreen hinge knuckles.
         for y in (1, -1):
             p.cyl((base_x, y * 30.6, base_z), (base_x, y * 27.0, base_z), 1.0, m.dark, seg=6, box_uv=16.0)
-        p.prism((top_x + 0.5, 19.0, top_z - 1.5), (top_x + 2.4, 12.5, top_z - 9.5), 0.45, 0.35, m.black, up=(1, 0, 0))
 
     # ---- Dashboard, gauges, steering ----
     p.box((29.0, -28.4, 31.0), (34.0, 28.4, 45.0), m.paint)

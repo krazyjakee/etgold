@@ -188,8 +188,12 @@ pub(super) struct SpawnedVehicleRig {
     /// Pivot offset of the turret in Bevy Y-up hull space (stock Churchill vs GLB/primitive).
     pub(super) turret_pivot_bevy: Vec3,
     pub(super) barrel: Option<Entity>,
-    /// Top-MG rotating yaw node (nested under turret, or directly under hull when turretless).
+    /// Top-MG rotating yaw node (nested under turret, or directly under hull when hull-mounted /
+    /// turretless).
     pub(super) top_mg: Option<Entity>,
+    /// `true` when [`Self::top_mg`] is parented directly to [`Self::root`] (hull space) instead of
+    /// [`Self::turret`] (e.g. casemate Jagdpanther whose cupola sits on the hull `tag_player`).
+    pub(super) top_mg_on_hull: bool,
     /// Optional separate pitch node for the stock MG42 / Browning gun mounted on `mg42nest`.
     pub(super) top_mg_gun: Option<Entity>,
     pub(super) wheels: Vec<SpawnedWheelNode>,
@@ -221,6 +225,9 @@ pub(super) struct StockMd3VehicleModel {
     pub(super) mg_nest_pivot_bevy: Vec3,
     pub(super) mg_gun_parts: Vec<(Handle<Mesh>, ModelMaterial)>,
     pub(super) mg_gun_pivot_bevy: Vec3,
+    /// `true` when the MG base and nest attach directly to the hull root rather than the turret
+    /// (e.g. Jagdpanther casemate whose `tag_player` is on the hull roof hatch).
+    pub(super) mg_on_hull: bool,
     /// `[FL, FR, RL, RR]` split wheel meshes & pivots (Opel Blitz).
     pub(super) wheels: [Option<StockWheelPart>; 4],
 }
@@ -671,32 +678,55 @@ impl StockMd3VehicleModel {
             .tag("tag_turret", 0)
             .map_or(spec.turret_pivot_local, |t| t.origin);
         let turret_pivot_bevy = et_to_bevy_pos(tag_turret);
-        let turret_parts: Vec<(Handle<Mesh>, ModelMaterial)> = if !destroyed {
-            turret_path
-                .and_then(|tp| Md3Model::load_from_vfs(vfs, tp).ok())
-                .map(|m| {
-                    md3_parts_q3_custom(&m, 0, None, None, ctx)
-                        .into_iter()
-                        .map(|(_, mesh, mat)| (mesh, mat))
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        // A turret-mounted top MG gets the stock W:ET MG42 / Browning nest, its yaw pivot on the
-        // definition's `[weapons.top_mg] pivot_offset` (turret space), e.g. the Jagdpanther (#172).
-        let mg = if !turret_parts.is_empty() && spec.top_mg_damage > 0 {
+        let turret_md3 = (!destroyed)
+            .then(|| turret_path.and_then(|tp| Md3Model::load_from_vfs(vfs, tp).ok()))
+            .flatten();
+        let turret_parts: Vec<(Handle<Mesh>, ModelMaterial)> = turret_md3
+            .as_ref()
+            .map(|m| {
+                md3_parts_q3_custom(m, 0, None, None, ctx)
+                    .into_iter()
+                    .map(|(_, mesh, mat)| (mesh, mat))
+                    .collect()
+            })
+            .unwrap_or_default();
+        // Top MG nest (`mg42nestbase` + `mg42nest` + `mg42` / `browning`): prefer `tag_player` on
+        // the turret when present, else `tag_player` on the hull (casemate tank destroyer like the
+        // stock W:ET Jagdpanther whose cupola sits on the roof hatch instead of the front gun
+        // mantlet), falling back to `[weapons.top_mg] pivot_offset`.
+        let mg = if !destroyed && spec.top_mg_damage > 0 {
             StockMgNest::load(vfs, is_axis, ctx)
         } else {
             StockMgNest::default()
         };
-        let mg_pivot_et = spec.top_mg_pivot_offset;
+        let turret_tag_player = turret_md3
+            .as_ref()
+            .and_then(|m| m.tag("tag_player", 0))
+            .map(|t| t.origin);
+        let hull_tag_player = hull_md3.tag("tag_player", 0).map(|t| t.origin);
+        let spec_mg_on_hull = spec
+            .seats
+            .iter()
+            .find(|s| s.role == etgold_physics::SeatRole::Gunner)
+            .is_some_and(|s| !s.attached_to_turret);
+        let (mg_on_hull, mg_base_et, mg_nest_pivot_et) = if let Some(tp) = turret_tag_player {
+            (false, tp, tp + mg.nest_tag)
+        } else if let Some(tp) = hull_tag_player {
+            (true, tp, tp + mg.nest_tag)
+        } else {
+            let pivot = spec.top_mg_pivot_offset;
+            (
+                spec_mg_on_hull || turret_parts.is_empty(),
+                pivot - mg.nest_tag,
+                pivot,
+            )
+        };
         tracing::info!(
             %hull_path,
             hull_surfs = hull_parts.len(),
             turret_surfs = turret_parts.len(),
             mg_surfs = mg.gun_parts.len(),
+            mg_on_hull,
             "loaded custom .md3 vehicle model"
         );
         Some(Self {
@@ -705,11 +735,12 @@ impl StockMd3VehicleModel {
             turret_parts,
             turret_pivot_bevy,
             mg_base_parts: mg.base_parts,
-            mg_base_offset_bevy: et_to_bevy_pos(mg_pivot_et - mg.nest_tag),
+            mg_base_offset_bevy: et_to_bevy_pos(mg_base_et),
             mg_nest_parts: mg.nest_parts,
-            mg_nest_pivot_bevy: et_to_bevy_pos(mg_pivot_et),
+            mg_nest_pivot_bevy: et_to_bevy_pos(mg_nest_pivot_et),
             mg_gun_parts: mg.gun_parts,
             mg_gun_pivot_bevy: et_to_bevy_pos(mg.gun_tag),
+            mg_on_hull,
             wheels: [None, None, None, None],
         })
     }
@@ -801,6 +832,7 @@ impl StockMd3VehicleModel {
                 mg_nest_pivot_bevy: Vec3::ZERO,
                 mg_gun_parts: Vec::new(),
                 mg_gun_pivot_bevy: Vec3::ZERO,
+                mg_on_hull: false,
                 wheels: [None, None, None, None],
             });
         }
@@ -849,6 +881,7 @@ impl StockMd3VehicleModel {
             mg_nest_pivot_bevy: et_to_bevy_pos(tag_player + mg.nest_tag),
             mg_gun_parts: mg.gun_parts,
             mg_gun_pivot_bevy: et_to_bevy_pos(mg.gun_tag),
+            mg_on_hull: false,
             wheels: [None, None, None, None],
         })
     }
@@ -972,6 +1005,7 @@ impl StockMd3VehicleModel {
             mg_nest_pivot_bevy: Vec3::ZERO,
             mg_gun_parts: Vec::new(),
             mg_gun_pivot_bevy: Vec3::ZERO,
+            mg_on_hull: false,
             wheels: [fl, fr, rl, rr],
         })
     }
@@ -1218,9 +1252,14 @@ impl VehicleGlbModel {
             mats.push((ctx.materials.add(std_mat), false, has_normal));
         }
         let default_mat = ctx.materials.add(StandardMaterial::default());
-        let has_turret = spec.turret_slew_deg_per_sec > 0.0;
+        let mg_on_turret = spec.turret_slew_deg_per_sec > 0.0
+            && spec
+                .seats
+                .iter()
+                .find(|s| s.role == etgold_physics::SeatRole::Gunner)
+                .is_none_or(|s| s.attached_to_turret);
         let turret_pivot = spec.turret_pivot_local;
-        let mg_pivot = if has_turret {
+        let mg_pivot = if mg_on_turret {
             turret_pivot + spec.top_mg_pivot_offset
         } else {
             spec.top_mg_pivot_offset
