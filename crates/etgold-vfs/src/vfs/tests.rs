@@ -434,3 +434,233 @@ fn list_dirs_and_get_file_list_strip_prefix_and_support_slash_ext() {
     // Root listing skips quarantined `dlcache`.
     assert_eq!(vfs.list_dirs("").unwrap(), vec!["models", "scripts"]);
 }
+
+#[test]
+fn loose_index_serves_base_from_index_and_home_falls_back_for_runtime_writes() {
+    let dir = TempVfsDir::new("loose-index");
+    let base = dir.0.join("base");
+    let home = dir.0.join("home");
+    fs::create_dir_all(base.join("etmain/Textures/Snow")).unwrap();
+    fs::write(base.join("etmain/Textures/Snow/Ice.TGA"), b"base-ice").unwrap();
+    fs::create_dir_all(home.join("etmain")).unwrap();
+
+    let vfs = Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap();
+
+    // Base loose file indexed at mount is readable case-insensitively and listed consistently.
+    assert!(vfs.exists("textures/snow/ice.tga"));
+    assert_eq!(
+        vfs.read_bytes("textures/snow/ice.tga").unwrap(),
+        b"base-ice"
+    );
+    assert_eq!(
+        vfs.list_files("textures/snow", Some(".tga")).unwrap(),
+        vec!["textures/snow/ice.tga"]
+    );
+
+    // Non-home base_path misses rely solely on the mount-time index (no live fs::read_dir).
+    fs::write(
+        base.join("etmain/Textures/Snow/PostMount.TGA"),
+        b"late-base",
+    )
+    .unwrap();
+    assert!(!vfs.exists("textures/snow/postmount.tga"));
+    assert_eq!(
+        vfs.list_files("textures/snow", Some(".tga")).unwrap(),
+        vec!["textures/snow/ice.tga"]
+    );
+
+    // Home directory falls back to live filesystem lookups for runtime-written `.cfg` / files.
+    fs::write(home.join("etmain/runtime.cfg"), b"seta r_gamma 1.5").unwrap();
+    fs::create_dir_all(home.join("etmain/Profiles/Player")).unwrap();
+    fs::write(
+        home.join("etmain/Profiles/Player/EtConfig.CFG"),
+        b"seta name Player",
+    )
+    .unwrap();
+    assert!(vfs.exists("runtime.cfg"));
+    assert_eq!(vfs.read_string("runtime.cfg").unwrap(), "seta r_gamma 1.5");
+    assert!(vfs.exists("profiles/player/etconfig.cfg"));
+    assert_eq!(
+        vfs.read_string("profiles/player/etconfig.cfg").unwrap(),
+        "seta name Player"
+    );
+}
+
+#[test]
+fn rank_tables_and_read_first_by_layer_precedence_match_exact_et_order() {
+    let dir = TempVfsDir::new("rank-precedence");
+    let base = dir.0.join("base");
+    let home = dir.0.join("home");
+
+    let pak0_crc = dir.write_pk3(
+        "base/etmain/pak0.pk3",
+        &[
+            ("textures/wall.tga", b"pak0-tga"),
+            ("textures/tie.tga", b"pak0-tie-tga"),
+            ("textures/tie.jpg", b"pak0-tie-jpg"),
+        ],
+    );
+    let mod_crc = dir.write_pk3(
+        "base/etmain/zzz_mod.pk3",
+        &[
+            ("textures/wall.jpg", b"mod-jpg"),
+            ("textures/only_unpure.tga", b"unpure-only"),
+        ],
+    );
+    fs::create_dir_all(home.join("etmain/textures")).unwrap();
+    fs::write(home.join("etmain/textures/loose.jpg"), b"home-loose-jpg").unwrap();
+    dir.write_pk3(
+        "base/etmain/pak1.pk3",
+        &[("textures/loose.tga", b"pak1-tga")],
+    );
+
+    let mut vfs = Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap();
+
+    // Precomputed O(1) rank tables match exact positions in `ordered_layers`.
+    for (rank, &layer) in vfs.ordered_layers.iter().enumerate() {
+        match layer {
+            LayerIndex::Dir(idx) => assert_eq!(vfs.ordered_dir_ranks[idx], rank),
+            LayerIndex::Pk3(idx) => assert_eq!(vfs.ordered_pk3_ranks[idx], rank),
+        }
+    }
+
+    // Higher-precedence pak's second candidate beats lower-precedence pak's first candidate.
+    let (chosen, bytes) = vfs
+        .read_first_by_layer_precedence(&["textures/wall.tga", "textures/wall.jpg"])
+        .unwrap();
+    assert_eq!(chosen, "textures/wall.jpg");
+    assert_eq!(bytes, b"mod-jpg");
+
+    // Ties within the same pak break by candidate order.
+    let (chosen, bytes) = vfs
+        .read_first_by_layer_precedence(&["textures/tie.tga", "textures/tie.jpg"])
+        .unwrap();
+    assert_eq!(chosen, "textures/tie.tga");
+    assert_eq!(bytes, b"pak0-tie-tga");
+
+    // Higher-precedence loose dir beats lower-precedence pk3.
+    let (chosen, bytes) = vfs
+        .read_first_by_layer_precedence(&["textures/loose.tga", "textures/loose.jpg"])
+        .unwrap();
+    assert_eq!(chosen, "textures/loose.jpg");
+    assert_eq!(bytes, b"home-loose-jpg");
+
+    // Pure server flips precedence to [pak0, zzz_mod]: pak0's .tga now wins over zzz_mod's .jpg.
+    vfs.set_pure_server_with_referenced(
+        99,
+        &[pak0_crc, mod_crc],
+        &["etmain/pak0".to_owned(), "etmain/zzz_mod".to_owned()],
+        &[],
+        None,
+    );
+    for (rank, &pk3_idx) in vfs.pure_pk3_indices.iter().enumerate() {
+        assert_eq!(vfs.pure_pk3_ranks[pk3_idx], rank);
+    }
+    let (chosen, bytes) = vfs
+        .read_first_by_layer_precedence(&["textures/wall.jpg", "textures/wall.tga"])
+        .unwrap();
+    assert_eq!(chosen, "textures/wall.tga");
+    assert_eq!(bytes, b"pak0-tga");
+
+    // Unpure pk3_index rebuild is skipped while `is_pure == true` and lazily rebuilt on clear.
+    assert!(vfs.pk3_index.is_empty());
+    assert!(vfs.pk3_index_dirty);
+
+    // Pure server with only pak0 reports PureViolation for asset in unpure zzz_mod.
+    vfs.set_pure_server(99, &[pak0_crc], &["etmain/pak0".to_owned()]);
+    assert!(matches!(
+        vfs.read_first_by_layer_precedence(&["textures/only_unpure.tga", "textures/missing.jpg"]),
+        Err(VfsError::PureViolation(_))
+    ));
+    assert!(matches!(
+        vfs.read_first_by_layer_precedence(&["textures/nope.tga", "textures/nope.jpg"]),
+        Err(VfsError::NotFound(_))
+    ));
+
+    // Leaving pure mode lazily rebuilds `pk3_index`.
+    vfs.clear_pure_server();
+    assert!(!vfs.pk3_index_dirty);
+    assert_eq!(
+        vfs.read_bytes("textures/only_unpure.tga").unwrap(),
+        b"unpure-only"
+    );
+}
+
+#[test]
+fn pk3_entry_paths_are_interned_across_layers_and_overlay_indices() {
+    let dir = TempVfsDir::new("arc-intern");
+    let shared = "textures/common/caulk.tga";
+    let pak0_crc = dir.write_pk3("etmain/pak0.pk3", &[(shared, b"stock")]);
+    let pak1_crc = dir.write_pk3("etmain/pak1.pk3", &[(shared, b"override")]);
+
+    let mut vfs = Vfs::mount(VfsConfig::new(&dir.0, "", "etmain")).unwrap();
+    let k0 = vfs.pk3_layers[0].entries.get_key_value(shared).unwrap().0;
+    let k1 = vfs.pk3_layers[1].entries.get_key_value(shared).unwrap().0;
+    let k_idx = vfs.pk3_index.get_key_value(shared).unwrap().0;
+    let k_all = vfs.all_pk3_paths.get(shared).unwrap();
+    assert!(Arc::ptr_eq(k0, k1));
+    assert!(Arc::ptr_eq(k0, k_idx));
+    assert!(Arc::ptr_eq(k0, k_all));
+
+    vfs.set_pure_server(
+        7,
+        &[pak1_crc, pak0_crc],
+        &["etmain/pak1".to_owned(), "etmain/pak0".to_owned()],
+    );
+    let k_pure = vfs.pure_pk3_index.get_key_value(shared).unwrap().0;
+    assert!(Arc::ptr_eq(
+        vfs.pk3_layers[0].entries.get_key_value(shared).unwrap().0,
+        k_pure
+    ));
+}
+
+#[test]
+fn dlcache_paks_stay_closed_at_mount_and_respect_lru_fd_cap() {
+    let dir = TempVfsDir::new("dlcache-lru");
+    let base = dir.0.join("base");
+    let home = dir.0.join("home");
+
+    dir.write_pk3("base/etmain/pak0.pk3", &[("maps/oasis.bsp", b"oasis")]);
+    let dlcache_count = MAX_OPEN_PK3_HANDLES + 8;
+    for i in 0..dlcache_count {
+        let rel = format!("home/etmain/dlcache/map_{i:03}.pk3");
+        let entry = format!("maps/dlmap_{i:03}.bsp");
+        let payload = format!("payload-{i:03}");
+        dir.write_pk3(&rel, &[(&entry, payload.as_bytes())]);
+    }
+
+    let mut vfs = Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap();
+
+    // Only the 1 non-quarantined base pak holds an open handle; all quarantined dlcache paks
+    // dropped their OS file handles after central-directory indexing.
+    assert_eq!(vfs.archive_pool.open_count(), 1);
+
+    // Lazily reading every quarantined dlcache pak succeeds and never exceeds MAX_OPEN_PK3_HANDLES.
+    for i in 0..dlcache_count {
+        let entry = format!("maps/dlmap_{i:03}.bsp");
+        let expected = format!("payload-{i:03}");
+        assert_eq!(
+            vfs.read_discoverable_bytes(&entry).unwrap(),
+            expected.as_bytes()
+        );
+        assert!(vfs.archive_pool.open_count() <= MAX_OPEN_PK3_HANDLES);
+    }
+    assert_eq!(vfs.archive_pool.open_count(), MAX_OPEN_PK3_HANDLES);
+
+    // Activating one dlcache map then clearing scope evicts inactive quarantined handles.
+    vfs.set_local_map_scope(Some("dlmap_000"));
+    assert_eq!(
+        vfs.read_bytes("maps/dlmap_000.bsp").unwrap(),
+        b"payload-000"
+    );
+    let dl0_id = vfs
+        .pk3_layers
+        .iter()
+        .find(|p| p.info.name == "map_000")
+        .unwrap()
+        .id;
+    assert!(vfs.archive_pool.contains(dl0_id));
+
+    vfs.clear_pure_server();
+    assert!(!vfs.archive_pool.contains(dl0_id));
+}

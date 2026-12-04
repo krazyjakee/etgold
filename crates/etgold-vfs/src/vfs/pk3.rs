@@ -1,11 +1,11 @@
 //! PK3 central directory indexing, bounded entry reads, and id Tech 3 archive checksums.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use zip::ZipArchive;
 
@@ -25,7 +25,19 @@ pub const MAX_PK3_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 /// Initial buffer reservation cap for a `.pk3` entry read; larger entries grow on demand.
 const PK3_ENTRY_INITIAL_CAPACITY: u64 = 1024 * 1024;
 
+/// Maximum number of open `.pk3` archive handles retained simultaneously in [`ArchivePool`].
+///
+/// Kept well below macOS's default 256-FD soft limit so hundreds of quarantined `dlcache`
+/// archives (or large manual pak collections) never exhaust process file descriptors.
+pub(super) const MAX_OPEN_PK3_HANDLES: usize = 64;
+
+static NEXT_PK3_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(super) type Pk3ZipArchive = ZipArchive<BufReader<File>>;
+
 pub(super) struct Pk3Layer {
+    /// Unique monotonic identifier used as key in [`ArchivePool`] (stable across layer sorts).
+    pub(super) id: u64,
     pub(super) tier: LayerTier,
     pub(super) sort_name: String,
     pub(super) info: PakInfo,
@@ -49,10 +61,8 @@ pub(super) struct Pk3Layer {
     pub(super) is_client_managed: bool,
     /// Contiguous little-endian CRC32 bytes of all non-empty file entries in archive order.
     pub(super) crc_bytes: Vec<u8>,
-    /// Case-insensitive normalized VFS path -> archive entry index.
-    pub(super) entries: HashMap<String, usize>,
-    /// Open archive handle for lazy on-demand decompression.
-    archive: Mutex<ZipArchive<BufReader<File>>>,
+    /// Case-insensitive normalized VFS path (interned as `Arc<str>`) -> archive entry index.
+    pub(super) entries: HashMap<Arc<str>, usize>,
     /// Tracks whether this pak has already been recorded in `PureState::referenced_paks`.
     pub(super) referenced: AtomicBool,
 }
@@ -67,7 +77,7 @@ impl Pk3Layer {
         }
         if let Some(prefix) = norm_map_bsp.strip_suffix(".bsp") {
             let egw = format!("{prefix}.egw");
-            return self.entries.contains_key(&egw);
+            return self.entries.contains_key(egw.as_str());
         }
         false
     }
@@ -137,6 +147,170 @@ fn is_overlay_image_entry(normalized_entry: &str) -> bool {
         })
 }
 
+struct OpenArchive {
+    archive: Arc<Mutex<Pk3ZipArchive>>,
+    last_used: u64,
+}
+
+struct ArchivePoolInner {
+    capacity: usize,
+    entries: HashMap<u64, OpenArchive>,
+    tick: u64,
+}
+
+/// Bounded LRU pool of open `.pk3` [`ZipArchive`] file handles.
+///
+/// Quarantined `dlcache` archives drop their OS file descriptor immediately after central-directory
+/// indexing and reopen lazily on demand; when the pool reaches `capacity`, the least-recently-used
+/// handle is evicted so hundreds of cached downloads never exhaust OS FD limits.
+pub(super) struct ArchivePool {
+    inner: Mutex<ArchivePoolInner>,
+}
+
+impl std::fmt::Debug for ArchivePool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (open, capacity) = self
+            .inner
+            .lock()
+            .map(|guard| (guard.entries.len(), guard.capacity))
+            .unwrap_or((0, 0));
+        f.debug_struct("ArchivePool")
+            .field("open_handles", &open)
+            .field("capacity", &capacity)
+            .finish()
+    }
+}
+
+impl ArchivePool {
+    pub(super) fn new(capacity: usize) -> Self {
+        Self {
+            inner: Mutex::new(ArchivePoolInner {
+                capacity: capacity.max(1),
+                entries: HashMap::new(),
+                tick: 0,
+            }),
+        }
+    }
+
+    /// Inserts an already-open archive handle if the pool has spare capacity (dropping it if full
+    /// so mount-time indexing never exceeds the FD cap or evicts higher-precedence archives).
+    pub(super) fn insert_if_room(&self, id: u64, archive: Pk3ZipArchive) {
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        if inner.entries.len() >= inner.capacity && !inner.entries.contains_key(&id) {
+            return;
+        }
+        inner.tick = inner.tick.wrapping_add(1);
+        let last_used = inner.tick;
+        inner.entries.insert(
+            id,
+            OpenArchive {
+                archive: Arc::new(Mutex::new(archive)),
+                last_used,
+            },
+        );
+    }
+
+    /// Removes an archive handle from the pool, closing its OS file descriptor once any in-flight
+    /// read finishes.
+    pub(super) fn remove(&self, id: u64) {
+        let removed = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return;
+            };
+            inner.entries.remove(&id)
+        };
+        drop(removed);
+    }
+
+    /// Returns an open archive handle for `pk3`, reopening from disk on a miss and evicting the
+    /// least-recently-used handle if the pool is at capacity.
+    pub(super) fn get_or_open(
+        &self,
+        pk3: &Pk3Layer,
+    ) -> Result<Arc<Mutex<Pk3ZipArchive>>, VfsError> {
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .map_err(|_| VfsError::DownloadProtocol("PK3 archive pool lock poisoned".into()))?;
+            if let Some(entry) = inner.entries.get_mut(&pk3.id) {
+                inner.tick = inner.tick.wrapping_add(1);
+                entry.last_used = inner.tick;
+                return Ok(Arc::clone(&entry.archive));
+            }
+        }
+
+        // Open and parse the central directory outside the pool lock so concurrent reads on other
+        // archives never block on disk I/O.
+        let file = File::open(&pk3.info.path)?;
+        let archive = ZipArchive::new(BufReader::new(file)).map_err(|source| VfsError::Zip {
+            path: pk3.info.path.clone(),
+            source,
+        })?;
+        let opened = Arc::new(Mutex::new(archive));
+
+        let mut evicted: Option<OpenArchive> = None;
+        let chosen = {
+            let mut inner = self
+                .inner
+                .lock()
+                .map_err(|_| VfsError::DownloadProtocol("PK3 archive pool lock poisoned".into()))?;
+            if let Some(existing) = inner.entries.get_mut(&pk3.id) {
+                inner.tick = inner.tick.wrapping_add(1);
+                existing.last_used = inner.tick;
+                Arc::clone(&existing.archive)
+            } else {
+                if inner.entries.len() >= inner.capacity
+                    && let Some(lru_id) = inner
+                        .entries
+                        .iter()
+                        .min_by_key(|&(_, entry)| entry.last_used)
+                        .map(|(&id, _)| id)
+                {
+                    evicted = inner.entries.remove(&lru_id);
+                }
+                inner.tick = inner.tick.wrapping_add(1);
+                let last_used = inner.tick;
+                inner.entries.insert(
+                    pk3.id,
+                    OpenArchive {
+                        archive: Arc::clone(&opened),
+                        last_used,
+                    },
+                );
+                opened
+            }
+        };
+        drop(evicted);
+        Ok(chosen)
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_count(&self) -> usize {
+        self.inner.lock().map(|g| g.entries.len()).unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub(super) fn contains(&self, id: u64) -> bool {
+        self.inner
+            .lock()
+            .map(|g| g.entries.contains_key(&id))
+            .unwrap_or(false)
+    }
+}
+
+/// Interns `normalized` as an `Arc<str>`, reusing an existing allocation from `existing_paths`
+/// when another mounted archive already contains the same normalized VFS path.
+#[inline]
+fn intern_path(existing_paths: &HashSet<Arc<str>>, normalized: String) -> Arc<str> {
+    if let Some(existing) = existing_paths.get(normalized.as_str()) {
+        return Arc::clone(existing);
+    }
+    Arc::from(normalized)
+}
+
 pub(super) fn index_pk3(
     path: &Path,
     game_dir: &str,
@@ -144,7 +318,8 @@ pub(super) fn index_pk3(
     checksum_feed: u32,
     quarantined: bool,
     is_client_managed: bool,
-) -> Result<Pk3Layer, VfsError> {
+    existing_paths: &HashSet<Arc<str>>,
+) -> Result<(Pk3Layer, Option<Pk3ZipArchive>), VfsError> {
     let file = File::open(path)?;
     let archive = ZipArchive::new(BufReader::new(file)).map_err(|source| VfsError::Zip {
         path: path.to_path_buf(),
@@ -208,7 +383,7 @@ pub(super) fn index_pk3(
                 if is_root_module_entry(&normalized) {
                     has_root_module = true;
                 }
-                entries.insert(normalized, i);
+                entries.insert(intern_path(existing_paths, normalized), i);
             }
             Err(err) => {
                 tracing::warn!(
@@ -237,7 +412,8 @@ pub(super) fn index_pk3(
     let is_custom_map_pak = has_map_bsp && !has_root_module && !is_stock;
     let is_stock_base_pak = !quarantined && is_stock;
 
-    Ok(Pk3Layer {
+    let layer = Pk3Layer {
+        id: NEXT_PK3_ID.fetch_add(1, Ordering::Relaxed),
         tier,
         sort_name: file_name.to_ascii_lowercase(),
         info: PakInfo {
@@ -254,14 +430,26 @@ pub(super) fn index_pk3(
         is_client_managed,
         crc_bytes,
         entries,
-        archive: Mutex::new(archive),
         referenced: AtomicBool::new(false),
-    })
+    };
+    // Drop the OS file handle immediately for quarantined `dlcache` archives so hundreds of
+    // cached downloads consume zero file descriptors until explicitly read.
+    let open_archive = if quarantined {
+        drop(archive);
+        None
+    } else {
+        Some(archive)
+    };
+    Ok((layer, open_archive))
 }
 
-pub(super) fn read_pk3_entry(pk3: &Pk3Layer, zip_index: usize) -> Result<Vec<u8>, VfsError> {
-    let mut archive = pk3
-        .archive
+pub(super) fn read_pk3_entry(
+    pool: &ArchivePool,
+    pk3: &Pk3Layer,
+    zip_index: usize,
+) -> Result<Vec<u8>, VfsError> {
+    let handle = pool.get_or_open(pk3)?;
+    let mut archive = handle
         .lock()
         .map_err(|_| VfsError::DownloadProtocol("PK3 archive lock poisoned".into()))?;
     let mut file = archive

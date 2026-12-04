@@ -4,7 +4,7 @@ use std::cmp::Ordering as CmpOrdering;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use crate::error::VfsError;
 use crate::path::{DLCACHE_DIR, validate_game_dir};
@@ -17,7 +17,7 @@ mod read;
 mod scope;
 
 pub use pk3::{MAX_PK3_ENTRY_BYTES, pk3_file_checksum};
-use pk3::{Pk3Layer, index_pk3};
+use pk3::{ArchivePool, MAX_OPEN_PK3_HANDLES, Pk3Layer, index_pk3};
 pub use read::LayerPriority;
 
 /// Configuration for mounting a Wolfenstein: Enemy Territory virtual filesystem.
@@ -121,10 +121,12 @@ impl LayerTier {
 struct DirLayer {
     tier: LayerTier,
     root: PathBuf,
-    /// Lowercase top-level entry name -> on-disk path(s) captured during mount (supporting
-    /// multiple case variants on case-sensitive filesystems), used to skip `fs::read_dir`
-    /// syscalls on loose-file lookup misses.
-    top_level_entries: HashMap<String, Vec<PathBuf>>,
+    /// Normalized lowercase VFS relative path -> on-disk filesystem path, recursively indexed at
+    /// mount time (skipping symlinks, root `.pk3`/`.pk3.tmp`, and root `dlcache/`).
+    files: HashMap<String, PathBuf>,
+    /// Normalized lowercase parent VFS dir (`""` for root) -> sorted immediate lowercase subdir
+    /// names, indexed at mount time.
+    subdirs: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -146,25 +148,40 @@ pub struct Vfs {
     pk3_layers: Vec<Pk3Layer>,
     /// Precomputed unified precedence order indexing into `dir_layers` and `pk3_layers`.
     ordered_layers: Vec<LayerIndex>,
+    /// O(1) lookup of each `dir_layers` entry's rank in `ordered_layers` (`usize::MAX` if absent).
+    ordered_dir_ranks: Vec<usize>,
+    /// O(1) lookup of each `pk3_layers` entry's rank in `ordered_layers` (`usize::MAX` if absent).
+    ordered_pk3_ranks: Vec<usize>,
+    /// Interned set of all normalized VFS paths across all mounted `.pk3` archives (shares
+    /// `Arc<str>` allocations across archives and powers O(1) unfiltered existence checks).
+    all_pk3_paths: HashSet<Arc<str>>,
+    /// Bounded LRU pool of open `.pk3` archive handles (keeps quarantined `dlcache` archives
+    /// closed until read and caps open OS file descriptors).
+    archive_pool: ArchivePool,
     /// Precomputed indices into `pk3_layers` that are active in unpure mode (excludes quarantined
     /// `dlcache` archives and unrelated custom map paks when a map/server scope is active).
     active_pk3_indices: Vec<usize>,
     /// Per-layer active mask in unpure mode (parallel to `pk3_layers`).
     active_pk3_mask: Vec<bool>,
-    /// Merged overlay index mapping normalized VFS path -> winning `(pk3_idx, zip_index)`
+    /// Merged overlay index mapping interned normalized VFS path -> winning `(pk3_idx, zip_index)`
     /// across all currently active unpure `.pk3` archives in precedence order.
-    pk3_index: HashMap<String, (usize, usize)>,
+    pk3_index: HashMap<Arc<str>, (usize, usize)>,
+    /// `true` when `pk3_index` must be rebuilt before unpure reads (skipped while `is_pure`).
+    pk3_index_dirty: bool,
     /// Precomputed indices into `pk3_layers` in `sv_paks` server precedence order that are active
     /// for asset reads (excludes unreferenced custom map paks when `sv_referencedPaks` is set).
     pure_pk3_indices: Vec<usize>,
+    /// O(1) lookup of each `pk3_layers` entry's rank in `pure_pk3_indices` (`usize::MAX` if
+    /// inactive in pure mode).
+    pure_pk3_ranks: Vec<usize>,
     /// Per-layer active mask in pure mode (parallel to `pk3_layers`).
     pure_pk3_mask: Vec<bool>,
     /// All `sv_paks`-authorized `.pk3` indices (including unreferenced map paks), used so server
     /// map discovery (e.g. Call Vote -> Map) still sees every map hosted by the server.
     pure_all_pk3_indices: Vec<usize>,
-    /// Merged overlay index mapping normalized VFS path -> winning `(pk3_idx, zip_index)`
+    /// Merged overlay index mapping interned normalized VFS path -> winning `(pk3_idx, zip_index)`
     /// across active `sv_paks`-authorized `.pk3` archives in server precedence order.
-    pure_pk3_index: HashMap<String, (usize, usize)>,
+    pure_pk3_index: HashMap<Arc<str>, (usize, usize)>,
     /// Server-announced `sv_referencedPaks` used to activate referenced `dlcache` paks and filter
     /// unrelated custom map paks on `sv_pure 0` servers and demos.
     server_referenced_paks: Vec<i32>,
@@ -212,6 +229,8 @@ impl Vfs {
 
         let mut dir_layers = Vec::new();
         let mut pk3_layers = Vec::new();
+        let mut all_pk3_paths: HashSet<Arc<str>> = HashSet::new();
+        let archive_pool = ArchivePool::new(MAX_OPEN_PK3_HANDLES);
         let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
         let mut seen_paks: HashSet<PathBuf> = HashSet::new();
 
@@ -232,26 +251,12 @@ impl Vfs {
                 return Ok(());
             }
 
-            let mut top_level_entries: HashMap<String, Vec<PathBuf>> = HashMap::new();
-            let mut pk3_paths = Vec::new();
-            for entry in fs::read_dir(&game_path)? {
-                let entry = entry?;
-                let path = entry.path();
-                if let Some(name) = entry.file_name().to_str() {
-                    top_level_entries
-                        .entry(name.to_ascii_lowercase())
-                        .or_default()
-                        .push(path.clone());
-                }
-                if is_pk3_file(&path) {
-                    pk3_paths.push(path);
-                }
-            }
-
+            let loose_index = loose::index_loose_dir(&game_path)?;
             dir_layers.push(DirLayer {
                 tier: dir_tier,
                 root: game_path.clone(),
-                top_level_entries,
+                files: loose_index.files,
+                subdirs: loose_index.subdirs,
             });
 
             let mut index_paks = |mut paths: Vec<PathBuf>, quarantined: bool| {
@@ -261,8 +266,22 @@ impl Vfs {
                     if !seen_paks.insert(canonical_or_owned(&pk3_path)) {
                         continue;
                     }
-                    match index_pk3(&pk3_path, game_name, pk3_tier, 0, quarantined, false) {
-                        Ok(layer) => pk3_layers.push(layer),
+                    match index_pk3(
+                        &pk3_path,
+                        game_name,
+                        pk3_tier,
+                        0,
+                        quarantined,
+                        false,
+                        &all_pk3_paths,
+                    ) {
+                        Ok((layer, open_archive)) => {
+                            register_pk3_paths(&mut all_pk3_paths, &layer);
+                            if let Some(archive) = open_archive {
+                                archive_pool.insert_if_room(layer.id, archive);
+                            }
+                            pk3_layers.push(layer);
+                        }
                         Err(err) => tracing::warn!(
                             path = %pk3_path.display(),
                             error = %err,
@@ -272,7 +291,7 @@ impl Vfs {
                     }
                 }
             };
-            index_paks(pk3_paths, false);
+            index_paks(loose_index.pk3_paths, false);
 
             // Index quarantined autodownloads under `<homepath>/<game>/dlcache/` without
             // activating them in unpure / menu sessions (`ET:Legacy 2.77+` container isolation).
@@ -347,10 +366,28 @@ impl Vfs {
             let group: Result<Vec<_>, _> = paths
                 .iter()
                 .filter(|path| seen_paks.insert(canonical_or_owned(path)))
-                .map(|path| index_pk3(path, "etmain", LayerTier::HomeEtmainPk3, 0, false, true))
+                .map(|path| {
+                    index_pk3(
+                        path,
+                        "etmain",
+                        LayerTier::HomeEtmainPk3,
+                        0,
+                        false,
+                        true,
+                        &all_pk3_paths,
+                    )
+                })
                 .collect();
             match group {
-                Ok(group) => pk3_layers.extend(group),
+                Ok(group) => {
+                    for (layer, open_archive) in group {
+                        register_pk3_paths(&mut all_pk3_paths, &layer);
+                        if let Some(archive) = open_archive {
+                            archive_pool.insert_if_room(layer.id, archive);
+                        }
+                        pk3_layers.push(layer);
+                    }
+                }
                 Err(err) => tracing::warn!(%err, "skipping unreadable client-managed PK3 group"),
             }
         }
@@ -360,10 +397,16 @@ impl Vfs {
             dir_layers,
             pk3_layers,
             ordered_layers: Vec::new(),
+            ordered_dir_ranks: Vec::new(),
+            ordered_pk3_ranks: Vec::new(),
+            all_pk3_paths,
+            archive_pool,
             active_pk3_indices: Vec::new(),
             active_pk3_mask: Vec::new(),
             pk3_index: HashMap::new(),
+            pk3_index_dirty: true,
             pure_pk3_indices: Vec::new(),
+            pure_pk3_ranks: Vec::new(),
             pure_pk3_mask: Vec::new(),
             pure_all_pk3_indices: Vec::new(),
             pure_pk3_index: HashMap::new(),
@@ -397,17 +440,54 @@ impl Vfs {
             .map(|p| p.checksum_feed())
             .unwrap_or_default();
 
-        let layer = index_pk3(path, &game_dir, tier, checksum_feed, quarantined, false)?;
+        let (layer, open_archive) = index_pk3(
+            path,
+            &game_dir,
+            tier,
+            checksum_feed,
+            quarantined,
+            false,
+            &self.all_pk3_paths,
+        )?;
         let info = layer.info.clone();
 
         let target_canon = canonical_or_owned(path);
-        self.pk3_layers
-            .retain(|existing| canonical_or_owned(&existing.info.path) != target_canon);
+        let mut replaced = false;
+        self.pk3_layers.retain(|existing| {
+            let keep = canonical_or_owned(&existing.info.path) != target_canon;
+            if !keep {
+                replaced = true;
+                self.archive_pool.remove(existing.id);
+            }
+            keep
+        });
+        if let Some(archive) = open_archive {
+            self.archive_pool.insert_if_room(layer.id, archive);
+        }
+        if !replaced {
+            register_pk3_paths(&mut self.all_pk3_paths, &layer);
+        }
         self.pk3_layers.push(layer);
+        if replaced {
+            self.rebuild_all_pk3_paths();
+        }
         self.sort_layers();
         self.rebuild_pure_pk3_indices();
+        self.evict_inactive_quarantined_handles();
 
         Ok(info)
+    }
+
+    fn rebuild_all_pk3_paths(&mut self) {
+        let total = self
+            .pk3_layers
+            .iter()
+            .fold(0usize, |acc, pk3| acc.saturating_add(pk3.entries.len()));
+        let mut paths = HashSet::with_capacity(total);
+        for pk3 in &self.pk3_layers {
+            register_pk3_paths(&mut paths, pk3);
+        }
+        self.all_pk3_paths = paths;
     }
 
     fn sort_layers(&mut self) {
@@ -432,6 +512,21 @@ impl Vfs {
         // each PK3 tier.
         layers.sort_by_key(|(tier, _)| *tier);
         self.ordered_layers = layers.into_iter().map(|(_, layer)| layer).collect();
+
+        self.ordered_dir_ranks.clear();
+        self.ordered_dir_ranks
+            .resize(self.dir_layers.len(), usize::MAX);
+        self.ordered_pk3_ranks.clear();
+        self.ordered_pk3_ranks
+            .resize(self.pk3_layers.len(), usize::MAX);
+        for (rank, &layer) in self.ordered_layers.iter().enumerate() {
+            match layer {
+                LayerIndex::Dir(idx) => self.ordered_dir_ranks[idx] = rank,
+                LayerIndex::Pk3(idx) => self.ordered_pk3_ranks[idx] = rank,
+            }
+        }
+
+        self.pk3_index_dirty = true;
         self.rebuild_active_pk3_indices();
     }
 
@@ -504,7 +599,15 @@ impl Vfs {
     }
 }
 
-fn is_pk3_file(path: &Path) -> bool {
+fn register_pk3_paths(all_paths: &mut HashSet<Arc<str>>, layer: &Pk3Layer) {
+    for path in layer.entries.keys() {
+        if !all_paths.contains(path) {
+            all_paths.insert(Arc::clone(path));
+        }
+    }
+}
+
+pub(super) fn is_pk3_file(path: &Path) -> bool {
     path.is_file()
         && path
             .extension()

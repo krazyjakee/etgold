@@ -1,81 +1,246 @@
-//! Case-insensitive loose-file lookup and directory walking.
+//! Case-insensitive loose-file indexing, lookup, and directory walking.
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::error::VfsError;
+use crate::path::DLCACHE_DIR;
 
 use super::DirLayer;
+use super::list::matches_dir_and_ext;
 
-/// Resolve a normalized lowercase VFS path inside a loose directory, falling back to
-/// case-insensitive component matching on case-sensitive filesystems.
-pub(super) fn resolve_loose_file(dir: &DirLayer, normalized_path: &str) -> Option<PathBuf> {
-    let mut segments = normalized_path.split('/');
-    let first_segment = segments.next()?;
-    let Some(candidates) = dir.top_level_entries.get(first_segment) else {
-        // `base_path` directories are read-only, while runtime loose writes in `home_path`
-        // read back through VFS are `.cfg` scripts (`writeconfig`). Skip the `PathBuf`
-        // allocation and `stat` syscall whenever the top-level entry did not exist at mount.
-        if dir.tier.is_home_dir() && normalized_path.ends_with(".cfg") {
-            let direct = dir.root.join(normalized_path);
-            if direct.is_file() {
-                return Some(direct);
-            }
-        }
-        return None;
-    };
+/// Maximum directory nesting depth visited when indexing or walking loose directories.
+const MAX_LOOSE_WALK_DEPTH: usize = 32;
 
-    let direct = dir.root.join(normalized_path);
-    if direct.is_file() {
-        return Some(direct);
-    }
+/// Result of recursively scanning a loose game directory root at mount time.
+pub(super) struct LooseDirIndex {
+    pub(super) files: HashMap<String, PathBuf>,
+    pub(super) subdirs: HashMap<String, Vec<String>>,
+    pub(super) pk3_paths: Vec<PathBuf>,
+}
 
-    let rest_segments: Vec<&str> = segments.collect();
+/// Recursively indexes loose files and subdirectories beneath `game_path` at mount time while
+/// collecting top-level `.pk3` archive paths.
+///
+/// - Top-level `.pk3` files (including symlinks to `.pk3` files) are collected into `pk3_paths`.
+/// - Loose indexing skips symlinks (preventing symlink cycles), top-level `dlcache/`, and
+///   top-level `.pk3` / `.pk3.tmp` files.
+/// - Recursion depth is capped at [`MAX_LOOSE_WALK_DEPTH`], and unreadable subdirectories are
+///   skipped with a warning rather than aborting mount or panicking.
+pub(super) fn index_loose_dir(game_path: &Path) -> Result<LooseDirIndex, std::io::Error> {
+    let mut files: HashMap<String, PathBuf> = HashMap::new();
+    let mut subdirs_sets: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut pk3_paths: Vec<PathBuf> = Vec::new();
 
-    for top_path in candidates {
-        let mut current = top_path.clone();
-        let mut matched = true;
-        for (idx, segment) in rest_segments.iter().enumerate() {
-            let is_last = idx + 1 == rest_segments.len();
-            let exact = current.join(segment);
-            if (is_last && exact.is_file()) || (!is_last && exact.is_dir()) {
-                current = exact;
+    for entry in fs::read_dir(game_path)? {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                tracing::warn!(
+                    dir = %game_path.display(),
+                    error = %err,
+                    "skipping unreadable directory entry during loose VFS index"
+                );
                 continue;
             }
-            if !current.is_dir() {
-                matched = false;
-                break;
-            }
-            let Ok(entries) = fs::read_dir(&current) else {
-                matched = false;
-                break;
-            };
-            let mut found = None;
-            for entry in entries.flatten() {
-                if let Some(name) = entry.file_name().to_str()
-                    && name.eq_ignore_ascii_case(segment)
-                {
-                    let p = entry.path();
-                    if (is_last && p.is_file()) || (!is_last && p.is_dir()) {
-                        found = Some(p);
-                        break;
-                    }
-                }
-            }
-            if let Some(p) = found {
-                current = p;
-            } else {
-                matched = false;
-                break;
-            }
+        };
+        let path = entry.path();
+        if super::is_pk3_file(&path) {
+            pk3_paths.push(path);
+            continue;
         }
-        if matched && current.is_file() {
-            return Some(current);
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let lower_name = name.to_ascii_lowercase();
+        if file_type.is_dir() {
+            if lower_name == DLCACHE_DIR {
+                continue;
+            }
+            subdirs_sets
+                .entry(String::new())
+                .or_default()
+                .insert(lower_name.clone());
+            walk_index_loose_dir(&path, &lower_name, 1, &mut files, &mut subdirs_sets);
+        } else if file_type.is_file() {
+            if lower_name.ends_with(".pk3") || lower_name.ends_with(".pk3.tmp") {
+                continue;
+            }
+            insert_loose_file(&mut files, lower_name, path);
         }
     }
 
+    let subdirs = subdirs_sets
+        .into_iter()
+        .map(|(parent, children)| (parent, children.into_iter().collect()))
+        .collect();
+    Ok(LooseDirIndex {
+        files,
+        subdirs,
+        pk3_paths,
+    })
+}
+
+fn walk_index_loose_dir(
+    disk_dir: &Path,
+    vfs_prefix: &str,
+    depth: usize,
+    files: &mut HashMap<String, PathBuf>,
+    subdirs: &mut HashMap<String, BTreeSet<String>>,
+) {
+    if depth >= MAX_LOOSE_WALK_DEPTH {
+        tracing::warn!(
+            dir = %disk_dir.display(),
+            max_depth = MAX_LOOSE_WALK_DEPTH,
+            "skipping loose directory indexing beyond maximum recursion depth"
+        );
+        return;
+    }
+    let entries = match fs::read_dir(disk_dir) {
+        Ok(entries) => entries,
+        Err(err) => {
+            tracing::warn!(
+                dir = %disk_dir.display(),
+                error = %err,
+                "skipping unreadable loose subdirectory during VFS mount"
+            );
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let lower_name = name.to_ascii_lowercase();
+        let vfs_path = format!("{vfs_prefix}/{lower_name}");
+        let path = entry.path();
+        if file_type.is_dir() {
+            subdirs
+                .entry(vfs_prefix.to_owned())
+                .or_default()
+                .insert(lower_name);
+            walk_index_loose_dir(&path, &vfs_path, depth + 1, files, subdirs);
+        } else if file_type.is_file() {
+            insert_loose_file(files, vfs_path, path);
+        }
+    }
+}
+
+fn insert_loose_file(files: &mut HashMap<String, PathBuf>, vfs_path: String, path: PathBuf) {
+    match files.entry(vfs_path) {
+        std::collections::hash_map::Entry::Vacant(slot) => {
+            slot.insert(path);
+        }
+        std::collections::hash_map::Entry::Occupied(mut slot) => {
+            // Deterministic tie-breaking if a case-sensitive filesystem has two entries differing
+            // only in ASCII case: prefer exact lowercase filename match, then lexicographical path.
+            let replace = {
+                let key = slot.key();
+                let new_exact = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| key.ends_with(n));
+                let old_exact = slot
+                    .get()
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| key.ends_with(n));
+                (new_exact && !old_exact) || (new_exact == old_exact && path < *slot.get())
+            };
+            if replace {
+                slot.insert(path);
+            }
+        }
+    }
+}
+
+/// Returns `true` for root-level `.pk3`/`.pk3.tmp` archives and quarantined `dlcache/` paths that
+/// must never resolve as loose VFS files.
+#[inline]
+fn is_excluded_loose_path(normalized_path: &str) -> bool {
+    if !normalized_path.contains('/')
+        && (normalized_path.ends_with(".pk3") || normalized_path.ends_with(".pk3.tmp"))
+    {
+        return true;
+    }
+    normalized_path == DLCACHE_DIR
+        || normalized_path
+            .strip_prefix(DLCACHE_DIR)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Resolve a normalized lowercase VFS path inside a loose directory layer.
+///
+/// Queries the mount-time recursive index in `O(1)` with zero syscalls. Non-home directories
+/// (`base_path`) are read-only and never invoke `stat` or `fs::read_dir` on misses; only
+/// `fs_homepath` directories fall back to live filesystem lookups for runtime-written files
+/// (such as `.cfg` scripts written by `writeconfig`).
+pub(super) fn resolve_loose_file<'a>(
+    dir: &'a DirLayer,
+    normalized_path: &str,
+) -> Option<Cow<'a, Path>> {
+    if let Some(path) = dir.files.get(normalized_path) {
+        return Some(Cow::Borrowed(path.as_path()));
+    }
+    if !dir.tier.is_home_dir() || is_excluded_loose_path(normalized_path) {
+        return None;
+    }
+    let direct = dir.root.join(normalized_path);
+    if direct.is_file() {
+        return Some(Cow::Owned(direct));
+    }
+    if normalized_path.ends_with(".cfg")
+        && let Some(found) = resolve_loose_file_ci(&dir.root, normalized_path)
+    {
+        return Some(Cow::Owned(found));
+    }
     None
+}
+
+fn resolve_loose_file_ci(root: &Path, normalized_path: &str) -> Option<PathBuf> {
+    let mut current = root.to_path_buf();
+    let mut segments = normalized_path.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        let is_last = segments.peek().is_none();
+        let exact = current.join(segment);
+        if (is_last && exact.is_file()) || (!is_last && exact.is_dir()) {
+            current = exact;
+            continue;
+        }
+        if !current.is_dir() {
+            return None;
+        }
+        let entries = fs::read_dir(&current).ok()?;
+        let mut found = None;
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str()
+                && name.eq_ignore_ascii_case(segment)
+            {
+                let p = entry.path();
+                if (is_last && p.is_file()) || (!is_last && p.is_dir()) {
+                    found = Some(p);
+                    break;
+                }
+            }
+        }
+        current = found?;
+    }
+    current.is_file().then_some(current)
 }
 
 /// Resolve a normalized VFS directory inside a loose directory root (case-insensitively).
@@ -107,32 +272,49 @@ fn resolve_loose_dir(root: &Path, norm_dir: &str) -> Option<PathBuf> {
     current.is_dir().then_some(current)
 }
 
-/// Maximum directory nesting depth visited when listing loose files.
-const MAX_LOOSE_WALK_DEPTH: usize = 32;
-
 pub(super) fn collect_loose_dir_files(
-    root: &Path,
+    dir: &DirLayer,
     norm_dir: &str,
     norm_ext: Option<&str>,
     recursive: bool,
     out: &mut BTreeSet<String>,
-) -> Result<(), VfsError> {
-    let Some(start_dir) = resolve_loose_dir(root, norm_dir) else {
-        return Ok(());
+) {
+    if !dir.tier.is_home_dir() {
+        for path in dir.files.keys() {
+            if matches_dir_and_ext(path, norm_dir, norm_ext, recursive) {
+                out.insert(path.clone());
+            }
+        }
+        return;
+    }
+    let Some(start_dir) = resolve_loose_dir(&dir.root, norm_dir) else {
+        return;
     };
-    walk_loose_dir(&start_dir, norm_dir, norm_ext, recursive, 0, out)
+    walk_loose_dir(&start_dir, norm_dir, norm_ext, recursive, 0, out);
 }
 
-pub(super) fn collect_loose_subdirs(
-    root: &Path,
-    norm_dir: &str,
-    out: &mut BTreeSet<String>,
-) -> Result<(), VfsError> {
-    let Some(start_dir) = resolve_loose_dir(root, norm_dir) else {
-        return Ok(());
+pub(super) fn collect_loose_subdirs(dir: &DirLayer, norm_dir: &str, out: &mut BTreeSet<String>) {
+    if !dir.tier.is_home_dir() {
+        if let Some(children) = dir.subdirs.get(norm_dir) {
+            out.extend(children.iter().cloned());
+        }
+        return;
+    }
+    let Some(start_dir) = resolve_loose_dir(&dir.root, norm_dir) else {
+        return;
     };
-    for entry in fs::read_dir(&start_dir)? {
-        let entry = entry?;
+    let entries = match fs::read_dir(&start_dir) {
+        Ok(entries) => entries,
+        Err(err) => {
+            tracing::warn!(
+                dir = %start_dir.display(),
+                error = %err,
+                "skipping unreadable loose directory during subdir listing"
+            );
+            return;
+        }
+    };
+    for entry in entries.flatten() {
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
@@ -144,12 +326,11 @@ pub(super) fn collect_loose_subdirs(
             continue;
         };
         let lower_name = name.to_ascii_lowercase();
-        if norm_dir.is_empty() && lower_name == crate::path::DLCACHE_DIR {
+        if norm_dir.is_empty() && lower_name == DLCACHE_DIR {
             continue;
         }
         out.insert(lower_name);
     }
-    Ok(())
 }
 
 fn walk_loose_dir(
@@ -159,17 +340,27 @@ fn walk_loose_dir(
     recursive: bool,
     depth: usize,
     out: &mut BTreeSet<String>,
-) -> Result<(), VfsError> {
+) {
     if depth >= MAX_LOOSE_WALK_DEPTH {
         tracing::warn!(
             dir = %disk_dir.display(),
             max_depth = MAX_LOOSE_WALK_DEPTH,
             "skipping loose directory walk beyond maximum recursion depth"
         );
-        return Ok(());
+        return;
     }
-    for entry in fs::read_dir(disk_dir)? {
-        let entry = entry?;
+    let entries = match fs::read_dir(disk_dir) {
+        Ok(entries) => entries,
+        Err(err) => {
+            tracing::warn!(
+                dir = %disk_dir.display(),
+                error = %err,
+                "skipping unreadable loose directory during VFS listing"
+            );
+            return;
+        }
+    };
+    for entry in entries.flatten() {
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
@@ -177,7 +368,8 @@ fn walk_loose_dir(
             continue;
         }
         let path = entry.path();
-        let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
             continue;
         };
         let lower_name = name.to_ascii_lowercase();
@@ -188,8 +380,11 @@ fn walk_loose_dir(
         };
 
         if file_type.is_dir() {
+            if vfs_prefix.is_empty() && vfs_path == DLCACHE_DIR {
+                continue;
+            }
             if recursive {
-                walk_loose_dir(&path, &vfs_path, norm_ext, true, depth + 1, out)?;
+                walk_loose_dir(&path, &vfs_path, norm_ext, true, depth + 1, out);
             }
         } else if file_type.is_file() {
             if vfs_prefix.is_empty()
@@ -205,5 +400,4 @@ fn walk_loose_dir(
             out.insert(vfs_path);
         }
     }
-    Ok(())
 }

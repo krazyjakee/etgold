@@ -22,12 +22,12 @@ impl Vfs {
                     continue;
                 }
                 collect_loose_dir_files(
-                    &dir_layer.root,
+                    dir_layer,
                     &norm_dir,
                     norm_ext.as_deref(),
                     false,
                     &mut results,
-                )?;
+                );
             }
         }
 
@@ -37,7 +37,7 @@ impl Vfs {
             }
             results.extend(
                 pk3.matching_entries(&norm_dir, norm_ext.as_deref(), false)
-                    .cloned(),
+                    .map(str::to_owned),
             );
         }
 
@@ -82,7 +82,7 @@ impl Vfs {
         }
 
         for dir_layer in &self.dir_layers {
-            collect_loose_subdirs(&dir_layer.root, &norm_dir, &mut results)?;
+            collect_loose_subdirs(dir_layer, &norm_dir, &mut results);
         }
 
         for &idx in &self.active_pk3_indices {
@@ -133,19 +133,31 @@ impl Vfs {
         if self.is_pure {
             for &idx in &self.pure_all_pk3_indices {
                 let pk3 = &self.pk3_layers[idx];
-                results.extend(pk3.matching_entries("maps", Some(".bsp"), false).cloned());
-                results.extend(pk3.matching_entries("maps", Some(".egw"), false).cloned());
+                results.extend(
+                    pk3.matching_entries("maps", Some(".bsp"), false)
+                        .map(str::to_owned),
+                );
+                results.extend(
+                    pk3.matching_entries("maps", Some(".egw"), false)
+                        .map(str::to_owned),
+                );
             }
             return Ok(results.into_iter().collect());
         }
 
         for dir_layer in &self.dir_layers {
-            collect_loose_dir_files(&dir_layer.root, "maps", Some(".bsp"), false, &mut results)?;
-            collect_loose_dir_files(&dir_layer.root, "maps", Some(".egw"), false, &mut results)?;
+            collect_loose_dir_files(dir_layer, "maps", Some(".bsp"), false, &mut results);
+            collect_loose_dir_files(dir_layer, "maps", Some(".egw"), false, &mut results);
         }
         for pk3 in &self.pk3_layers {
-            results.extend(pk3.matching_entries("maps", Some(".bsp"), false).cloned());
-            results.extend(pk3.matching_entries("maps", Some(".egw"), false).cloned());
+            results.extend(
+                pk3.matching_entries("maps", Some(".bsp"), false)
+                    .map(str::to_owned),
+            );
+            results.extend(
+                pk3.matching_entries("maps", Some(".egw"), false)
+                    .map(str::to_owned),
+            );
         }
         Ok(results.into_iter().collect())
     }
@@ -168,16 +180,22 @@ impl Vfs {
         if self.is_pure {
             for &idx in &self.pure_all_pk3_indices {
                 let pk3 = &self.pk3_layers[idx];
-                results.extend(pk3.matching_entries(&norm_dir, ext, false).cloned());
+                results.extend(
+                    pk3.matching_entries(&norm_dir, ext, false)
+                        .map(str::to_owned),
+                );
             }
             return Ok(results.into_iter().collect());
         }
 
         for dir_layer in &self.dir_layers {
-            collect_loose_dir_files(&dir_layer.root, &norm_dir, ext, false, &mut results)?;
+            collect_loose_dir_files(dir_layer, &norm_dir, ext, false, &mut results);
         }
         for pk3 in &self.pk3_layers {
-            results.extend(pk3.matching_entries(&norm_dir, ext, false).cloned());
+            results.extend(
+                pk3.matching_entries(&norm_dir, ext, false)
+                    .map(str::to_owned),
+            );
         }
         Ok(results.into_iter().collect())
     }
@@ -199,8 +217,10 @@ impl Vfs {
             for &idx in &self.pure_pk3_indices {
                 let pk3 = &self.pk3_layers[idx];
                 for path in pk3.entries_in_archive_order(&norm_dir, norm_ext.as_deref()) {
-                    if seen.insert(path.clone()) {
-                        out.push(path.clone());
+                    if !seen.contains(path) {
+                        let owned = path.to_owned();
+                        seen.insert(owned.clone());
+                        out.push(owned);
                     }
                 }
             }
@@ -212,14 +232,15 @@ impl Vfs {
                 LayerIndex::Dir(idx) => {
                     let mut files = BTreeSet::new();
                     collect_loose_dir_files(
-                        &self.dir_layers[idx].root,
+                        &self.dir_layers[idx],
                         &norm_dir,
                         norm_ext.as_deref(),
                         false,
                         &mut files,
-                    )?;
+                    );
                     for path in files {
-                        if seen.insert(path.clone()) {
+                        if !seen.contains(&path) {
+                            seen.insert(path.clone());
                             out.push(path);
                         }
                     }
@@ -230,8 +251,10 @@ impl Vfs {
                     }
                     let pk3 = &self.pk3_layers[idx];
                     for path in pk3.entries_in_archive_order(&norm_dir, norm_ext.as_deref()) {
-                        if seen.insert(path.clone()) {
-                            out.push(path.clone());
+                        if !seen.contains(path) {
+                            let owned = path.to_owned();
+                            seen.insert(owned.clone());
+                            out.push(owned);
                         }
                     }
                 }
@@ -254,18 +277,24 @@ impl Vfs {
         if self.is_pure {
             for &idx in &self.pure_pk3_indices {
                 let pk3 = &self.pk3_layers[idx];
-                results.extend(pk3.matching_entries(&norm_dir, ext, recursive).cloned());
+                results.extend(
+                    pk3.matching_entries(&norm_dir, ext, recursive)
+                        .map(str::to_owned),
+                );
             }
             return Ok(results.into_iter().collect());
         }
 
         for dir_layer in &self.dir_layers {
-            collect_loose_dir_files(&dir_layer.root, &norm_dir, ext, recursive, &mut results)?;
+            collect_loose_dir_files(dir_layer, &norm_dir, ext, recursive, &mut results);
         }
 
         for &idx in &self.active_pk3_indices {
             let pk3 = &self.pk3_layers[idx];
-            results.extend(pk3.matching_entries(&norm_dir, ext, recursive).cloned());
+            results.extend(
+                pk3.matching_entries(&norm_dir, ext, recursive)
+                    .map(str::to_owned),
+            );
         }
 
         Ok(results.into_iter().collect())
@@ -278,9 +307,10 @@ impl Pk3Layer {
         dir: &'a str,
         ext: Option<&'a str>,
         recursive: bool,
-    ) -> impl Iterator<Item = &'a String> {
+    ) -> impl Iterator<Item = &'a str> {
         self.entries
             .keys()
+            .map(AsRef::<str>::as_ref)
             .filter(move |path| matches_dir_and_ext(path, dir, ext, recursive))
     }
 
@@ -291,12 +321,12 @@ impl Pk3Layer {
     }
 
     /// Entries directly inside `dir` (with extension `ext`) in central-directory order.
-    fn entries_in_archive_order(&self, dir: &str, ext: Option<&str>) -> Vec<&String> {
-        let mut entries: Vec<(&String, usize)> = self
+    fn entries_in_archive_order(&self, dir: &str, ext: Option<&str>) -> Vec<&str> {
+        let mut entries: Vec<(&str, usize)> = self
             .entries
             .iter()
             .filter(|(path, _)| matches_dir_and_ext(path, dir, ext, false))
-            .map(|(path, &zip_index)| (path, zip_index))
+            .map(|(path, &zip_index)| (path.as_ref(), zip_index))
             .collect();
         entries.sort_by_key(|&(_, zip_index)| zip_index);
         entries.into_iter().map(|(path, _)| path).collect()
@@ -316,7 +346,7 @@ fn normalize_extension(ext: Option<&str>) -> Option<String> {
     }
 }
 
-fn matches_dir_and_ext(
+pub(super) fn matches_dir_and_ext(
     normalized_path: &str,
     norm_dir: &str,
     norm_ext: Option<&str>,
