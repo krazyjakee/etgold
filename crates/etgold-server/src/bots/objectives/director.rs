@@ -320,7 +320,9 @@ impl TerritoryStrategicDirector {
 
             if choose_attack {
                 let sector = if let Some(hq_sector) = enemy_hq_priority {
-                    if enemy_hq_capping || attack_sectors.len() == 1 || !atk_cursor.is_multiple_of(4)
+                    if enemy_hq_capping
+                        || attack_sectors.len() == 1
+                        || !atk_cursor.is_multiple_of(4)
                     {
                         hq_sector
                     } else {

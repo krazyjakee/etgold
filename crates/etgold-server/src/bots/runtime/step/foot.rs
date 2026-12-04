@@ -295,11 +295,7 @@ impl BotRuntime {
                     .iter()
                     .find(|v| v.entity_num == ride.vehicle_entity)
                     .map_or(ride.approach_pos, |v| v.move_state.origin);
-                goal_override = Some(if clear {
-                    ride.approach_pos
-                } else {
-                    veh_origin
-                });
+                goal_override = Some(if clear { ride.approach_pos } else { veh_origin });
                 direct_goal = clear;
                 if ride.in_enter_reach && activate_pulse {
                     class_activate = true;
