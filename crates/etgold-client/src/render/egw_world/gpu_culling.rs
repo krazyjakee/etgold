@@ -31,6 +31,21 @@ pub struct EgwGpuOcclusionApplied {
     pub added_depth_prepass: bool,
 }
 
+/// Transient marker attached for one frame whenever [`sync_egw_gpu_occlusion_system`] toggles
+/// [`NoIndirectDrawing`] on an active [`Camera3d`] (#139).
+///
+/// Bevy 0.20's `get_or_create_work_item_buffer` initializes `PreprocessWorkItemBuffers::Direct`
+/// vs `PreprocessWorkItemBuffers::Indirect` per `RetainedViewEntity` only on `Entry::Vacant` and
+/// never swaps an occupied entry when `NoIndirectDrawing` changes at runtime. Leaving the camera
+/// active across the flip causes `early_gpu_preprocess` to bind a stale 5-entry `Direct` bind
+/// group to the 12-entry `early_gpu_occlusion_culling_preprocess` compute pipeline (or vice versa
+/// on exit), triggering a wgpu bind-group layout validation crash. Deactivating the camera for
+/// one frame lets `extract_cameras` drop its `ExtractedView` and `delete_old_work_item_buffers`
+/// evict the stale work-item buffers (including directional shadow cascades) before the next
+/// frame recreates them with the matching layout.
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EgwIndirectTransitionPending;
+
 /// Whether `.egw` GPU indirect drawing and Hi-Z occlusion culling should be enabled on `tier`
 /// given [`EGW_GPU_OCCLUSION_ENV`] (`"0"` / `"false"` / `"off"` disable it).
 #[must_use]
@@ -50,14 +65,16 @@ pub fn sync_egw_gpu_occlusion_system(
     loaded: Res<crate::render::LoadedMapAssets>,
     hw_profile: Option<Res<HardwareProfileState>>,
     mut state: ResMut<EgwWorldRenderState>,
-    cameras: Query<
+    mut cameras: Query<
         (
             Entity,
+            &mut Camera,
             Has<NoIndirectDrawing>,
             Has<DepthPrepass>,
             Has<DeferredPrepass>,
             Has<OcclusionCulling>,
             Option<&EgwGpuOcclusionApplied>,
+            Has<EgwIndirectTransitionPending>,
         ),
         (
             With<Camera3d>,
@@ -65,18 +82,33 @@ pub fn sync_egw_gpu_occlusion_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
+    mut meshes: Query<&mut Mesh3d, Without<Camera3d>>,
 ) {
     let tier = hw_profile.as_deref().map(|hp| hp.recommendation.tier);
     let env_val = std::env::var(EGW_GPU_OCCLUSION_ENV).ok();
     let want_egw_gpu = loaded.egw.is_some() && gpu_occlusion_supported(tier, env_val.as_deref());
 
     let mut any_enabled = false;
-    for (entity, has_no_indirect, has_depth, has_deferred, has_occlusion, applied) in &cameras {
+    let mut entering_indirect = false;
+    for (
+        entity,
+        mut camera,
+        has_no_indirect,
+        has_depth,
+        has_deferred,
+        has_occlusion,
+        applied,
+        pending_reactivate,
+    ) in &mut cameras
+    {
         let allow = want_egw_gpu && !has_deferred;
+        let mut flipped_indirect = false;
         if allow {
             any_enabled = true;
             if has_no_indirect {
                 commands.entity(entity).remove::<NoIndirectDrawing>();
+                flipped_indirect = true;
+                entering_indirect = true;
             }
             if !has_occlusion {
                 commands.entity(entity).insert(OcclusionCulling);
@@ -94,6 +126,7 @@ pub fn sync_egw_gpu_occlusion_system(
         } else if let Some(applied) = applied {
             if !has_no_indirect {
                 commands.entity(entity).insert(NoIndirectDrawing);
+                flipped_indirect = true;
             }
             if has_occlusion {
                 commands.entity(entity).remove::<OcclusionCulling>();
@@ -102,6 +135,30 @@ pub fn sync_egw_gpu_occlusion_system(
                 commands.entity(entity).remove::<DepthPrepass>();
             }
             commands.entity(entity).remove::<EgwGpuOcclusionApplied>();
+        }
+
+        if flipped_indirect {
+            if camera.is_active {
+                camera.is_active = false;
+                if !pending_reactivate {
+                    commands.entity(entity).insert(EgwIndirectTransitionPending);
+                }
+            }
+        } else if pending_reactivate {
+            commands
+                .entity(entity)
+                .remove::<EgwIndirectTransitionPending>();
+            if !camera.is_active {
+                camera.is_active = true;
+            }
+        }
+    }
+
+    if entering_indirect {
+        // Re-extract already-spawned meshes while `any_gpu_culling == true` so Bevy populates
+        // `MeshCullingDataBuffer` for every live mesh before indirect drawing resumes next frame.
+        for mut mesh in &mut meshes {
+            mesh.set_changed();
         }
     }
 
@@ -178,6 +235,21 @@ mod tests {
             .world_mut()
             .spawn((Camera3d::default(), NoIndirectDrawing, DeferredPrepass))
             .id();
+        let inactive_cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                Camera {
+                    is_active: false,
+                    ..default()
+                },
+                NoIndirectDrawing,
+            ))
+            .id();
+        let mesh_ent = app
+            .world_mut()
+            .spawn(Mesh3d(Handle::<Mesh>::default()))
+            .id();
 
         app.update();
         assert!(
@@ -186,8 +258,12 @@ mod tests {
                 .gpu_occlusion_enabled
         );
         assert!(app.world().get::<NoIndirectDrawing>(cam).is_some());
+        assert!(app.world().get::<Camera>(cam).unwrap().is_active);
 
-        // Enter an .egw world: non-deferred cameras switch to GPU indirect + Hi-Z occlusion.
+        // Enter an .egw world: non-deferred active cameras drop `NoIndirectDrawing` and pause for
+        // one frame (`EgwIndirectTransitionPending`) so Bevy evicts stale `Direct` work-item
+        // buffers before recreating `IndirectOcclusionCulling` bind groups (#139).
+        let before_enter = app.world().read_change_tick();
         app.world_mut().resource_mut::<LoadedMapAssets>().egw = Some(dummy_egw());
         app.update();
 
@@ -199,12 +275,51 @@ mod tests {
         assert!(app.world().get::<NoIndirectDrawing>(cam).is_none());
         assert!(app.world().get::<OcclusionCulling>(cam).is_some());
         assert!(app.world().get::<DepthPrepass>(cam).is_some());
+        assert!(
+            app.world()
+                .get::<EgwIndirectTransitionPending>(cam)
+                .is_some()
+        );
+        assert!(!app.world().get::<Camera>(cam).unwrap().is_active);
         assert!(app.world().get::<OcclusionCulling>(prepass_cam).is_some());
-        // DeferredPrepass camera is never given OcclusionCulling.
+        assert!(!app.world().get::<Camera>(prepass_cam).unwrap().is_active);
+        // DeferredPrepass camera is never given OcclusionCulling and never pauses.
         assert!(app.world().get::<OcclusionCulling>(deferred_cam).is_none());
         assert!(app.world().get::<NoIndirectDrawing>(deferred_cam).is_some());
+        assert!(app.world().get::<Camera>(deferred_cam).unwrap().is_active);
+        // Already-inactive cameras do not schedule reactivation.
+        assert!(
+            app.world()
+                .get::<EgwIndirectTransitionPending>(inactive_cam)
+                .is_none()
+        );
+        assert!(!app.world().get::<Camera>(inactive_cam).unwrap().is_active);
+        // Existing meshes were marked changed so `MeshCullingDataBuffer` is populated.
+        let mesh_ref = app
+            .world()
+            .entity(mesh_ent)
+            .get_ref::<Mesh3d>()
+            .expect("mesh");
+        assert!(
+            mesh_ref
+                .last_changed()
+                .is_newer_than(before_enter, app.world().read_change_tick())
+        );
 
-        // Leave the .egw world: original components restored, pre-existing DepthPrepass kept.
+        // Next frame: active cameras resume with fresh indirect work-item buffers; inactive stays
+        // inactive.
+        app.update();
+        assert!(
+            app.world()
+                .get::<EgwIndirectTransitionPending>(cam)
+                .is_none()
+        );
+        assert!(app.world().get::<Camera>(cam).unwrap().is_active);
+        assert!(app.world().get::<Camera>(prepass_cam).unwrap().is_active);
+        assert!(!app.world().get::<Camera>(inactive_cam).unwrap().is_active);
+
+        // Leave the .egw world: original components restored, active cameras pause one frame to
+        // evict stale `Indirect` work-item buffers, then reactivate on the following frame.
         app.world_mut().resource_mut::<LoadedMapAssets>().egw = None;
         app.update();
 
@@ -218,5 +333,20 @@ mod tests {
         assert!(app.world().get::<DepthPrepass>(cam).is_none());
         assert!(app.world().get::<NoIndirectDrawing>(prepass_cam).is_some());
         assert!(app.world().get::<DepthPrepass>(prepass_cam).is_some());
+        assert!(!app.world().get::<Camera>(cam).unwrap().is_active);
+        assert!(
+            app.world()
+                .get::<EgwIndirectTransitionPending>(cam)
+                .is_some()
+        );
+
+        app.update();
+        assert!(app.world().get::<Camera>(cam).unwrap().is_active);
+        assert!(app.world().get::<Camera>(prepass_cam).unwrap().is_active);
+        assert!(
+            app.world()
+                .get::<EgwIndirectTransitionPending>(cam)
+                .is_none()
+        );
     }
 }

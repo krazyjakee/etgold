@@ -123,8 +123,8 @@ pub use server_msg::{
     MAX_CLIENT_RELIABLE_COMMANDS_PER_PACKET, ServerOobRequest, build_challenge_response,
     build_connect_response, build_master_heartbeat, build_oob_error_dialog, build_oob_print_reply,
     build_server_message, build_server_message_into, encode_server_message, parse_client_message,
-    parse_server_oob_packet, write_download_error, write_download_www_redirect,
-    write_server_command,
+    parse_client_message_into, parse_server_oob_packet, write_download_error,
+    write_download_www_redirect, write_server_command,
 };
 pub use snapshot::{
     DL_FLAG_DISCON, DL_FLAG_URL, DLTYPE_WWW, DownloadBlock, DownloadMessage, Gamestate,

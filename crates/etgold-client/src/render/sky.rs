@@ -106,22 +106,68 @@ pub const SKY_PORTAL_SCENE_LAYER: usize = 23;
 /// Render layer of the multiview PIP cameras' sky.
 pub const SKY_MULTIVIEW_LAYER: usize = 25;
 
-/// Half extent of the camera-following sky cube (inside the infinite reverse-Z frustum and
-/// beyond any stock map's playable distance).
+/// Half extent of the camera-following sky cube on stock IBSP maps (inside the infinite reverse-Z
+/// frustum and beyond any stock map's playable distance).
 const SKY_CUBE_HALF_EXTENT: f32 = 24_000.0;
 
+/// Minimum half extent of the camera-following sky cube on `.egw` open-world maps (#139).
+/// Exceeds [`super::freecam::MAX_WORLD_CAMERA_FAR`] (`131_072`) so elevated overview cameras
+/// on 49k+ maps (e.g. Iron Valley `(-24000, -20000, 6000) -> (0, 0, 0)`) never have distant
+/// terrain occluded by the sky cube inside Bevy's infinite reverse-Z frustum.
+pub(crate) const EGW_SKY_CUBE_HALF_EXTENT: f32 = 140_000.0;
+
 /// Minimum view distance of [`SKY_FLAG_RADIAL`] sky-face vertices (inside the sky cube, whose
-/// nearest point is [`SKY_CUBE_HALF_EXTENT`] away). Mirrored in `q3_sky.wgsl`.
+/// nearest point is at least [`SKY_CUBE_HALF_EXTENT`] away). Mirrored in `q3_sky.wgsl`.
 pub const SKY_FACE_RADIUS: f32 = SKY_CUBE_HALF_EXTENT * 0.95;
 
 /// View distance of [`SKY_FLAG_VIEW_CENTRED`] cube corners (its face centres stay beyond any
 /// stock map's extent). Mirrored in `q3_sky.wgsl`.
 const SKY_VIEW_RADIUS: f32 = 200_000.0;
 
-// Face skies stay in front of the cube; the view-centred cube's face centres
-// (`SKY_VIEW_RADIUS / sqrt(3)`) stay beyond any map coordinate.
+// Face skies stay in front of the cube; the `.egw` sky cube stays behind the max camera far
+// clip plane; the view-centred cube's face centres (`SKY_VIEW_RADIUS / sqrt(3)`) stay beyond
+// any stock map coordinate.
 const _: () = assert!(SKY_FACE_RADIUS < SKY_CUBE_HALF_EXTENT);
+const _: () = assert!(EGW_SKY_CUBE_HALF_EXTENT > super::freecam::MAX_WORLD_CAMERA_FAR);
 const _: () = assert!(SKY_VIEW_RADIUS * 0.57 > 65_536.0);
+
+/// Resolves the half extent of the camera-following sky cube for the active map and camera far
+/// plane (#139).
+///
+/// Stock IBSP maps keep [`SKY_CUBE_HALF_EXTENT`] (`24_000`). Large `.egw` worlds (and any view
+/// whose far clip plane exceeds [`super::freecam::DEFAULT_CAMERA_FAR`]) expand the sky cube
+/// behind the farthest visible world geometry so distant terrain is never clipped.
+#[must_use]
+pub(crate) fn sky_cube_half_extent(
+    loaded_map: Option<&LoadedMapAssets>,
+    camera_far: Option<f32>,
+) -> f32 {
+    let is_egw = loaded_map.is_some_and(|m| m.egw.is_some());
+    let far_margin = camera_far
+        .filter(|f| f.is_finite() && *f > 0.0)
+        .map_or(0.0, |f| f * 1.1);
+    if is_egw {
+        let world_diag_margin = loaded_map
+            .and_then(|m| m.egw.as_deref())
+            .map_or(0.0, |egw| {
+                let mins = glam::Vec3::from_array(egw.manifest.world_mins);
+                let maxs = glam::Vec3::from_array(egw.manifest.world_maxs);
+                let span = (maxs - mins).abs();
+                if span.is_finite() {
+                    span.length() * 1.15
+                } else {
+                    0.0
+                }
+            });
+        EGW_SKY_CUBE_HALF_EXTENT
+            .max(far_margin)
+            .max(world_diag_margin)
+    } else if camera_far.is_some_and(|f| f.is_finite() && f > super::freecam::DEFAULT_CAMERA_FAR) {
+        SKY_CUBE_HALF_EXTENT.max(far_margin)
+    } else {
+        SKY_CUBE_HALF_EXTENT
+    }
+}
 
 /// Which camera draws a [`SkySurface`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,6 +359,7 @@ pub fn spawn_map_sky_system(
     let multiview = sky_materials.add(multiview_material);
     let mesh = meshes.add(inward_cube_mesh());
 
+    let cube_half_extent = sky_cube_half_extent(Some(&loaded_map), None);
     for (view, handle, layer) in [
         (SkyView::Main, main.clone(), SKY_MAIN_LAYER),
         (SkyView::Portal, portal.clone(), SKY_PORTAL_LAYER),
@@ -322,7 +369,7 @@ pub fn spawn_map_sky_system(
         let scale = if view == SkyView::Multiview {
             1.0
         } else {
-            SKY_CUBE_HALF_EXTENT
+            cube_half_extent
         };
         commands.spawn((
             Name::new(match view {
@@ -506,7 +553,7 @@ pub fn update_sky_system(
     map_fog: Option<Res<crate::vfx::MapFogSettings>>,
     fog_state: Option<Res<super::fog::GlobalFogState>>,
     main_cameras: Query<
-        &Transform,
+        (&Transform, Option<&Projection>),
         (
             With<Camera3d>,
             Without<SkyPortalCamera>,
@@ -521,7 +568,16 @@ pub fn update_sky_system(
     mut materials: ResMut<Assets<SkyMaterial>>,
 ) {
     let elapsed = super::PresentationClock::resolve_elapsed_secs(clock.as_deref(), &time);
-    let main_pos = main_cameras.iter().next().map(|t| t.translation);
+    let (main_pos, main_far) = main_cameras
+        .iter()
+        .next()
+        .map_or((None, None), |(t, proj)| {
+            (
+                Some(t.translation),
+                proj.and_then(super::freecam::perspective_far),
+            )
+        });
+    let main_cube_scale = Vec3::splat(sky_cube_half_extent(loaded_map.as_deref(), main_far));
     let portal_pos = portal_cameras.iter().next().map(|t| t.translation);
     let portal_active = state.portal_camera.is_some() && state.portal_target.is_some();
 
@@ -583,6 +639,9 @@ pub fn update_sky_system(
             && transform.translation != pos
         {
             transform.translation = pos;
+        }
+        if main_view && surface.follow_camera && transform.scale != main_cube_scale {
+            transform.scale = main_cube_scale;
         }
 
         let Some(mat_ref) = materials.get(&material.0) else {
@@ -789,5 +848,127 @@ fn set_flag(flags: &mut u32, flag: u32, on: bool) {
         *flags |= flag;
     } else {
         *flags &= !flag;
+    }
+}
+
+#[cfg(test)]
+mod egw_sky_extent_tests {
+    use etgold_bsp::{EGW_FORMAT_VERSION, EgwManifest, EgwSunLight};
+
+    use super::*;
+    use crate::render::coords::et_to_bevy_pos;
+    use crate::render::egw_world::EgwWorldAssets;
+    use crate::render::freecam::{DEFAULT_CAMERA_FAR, world_camera_far};
+
+    fn iron_valley_loaded_map() -> LoadedMapAssets {
+        let egw = Arc::new(EgwWorldAssets {
+            manifest: EgwManifest {
+                version: EGW_FORMAT_VERSION,
+                name: "iron_valley".to_owned(),
+                world_mins: [-24_576.0, -24_576.0, -1_024.0],
+                world_maxs: [24_576.0, 24_576.0, 4_096.0],
+                navmesh_path: None,
+                entity_string: String::new(),
+                territory_links: Vec::new(),
+                interior_lightmaps: Vec::new(),
+                sun: EgwSunLight::default(),
+                probe_volume: None,
+                command_map: None,
+                tiles: Vec::new(),
+                instances: Vec::new(),
+                collision_brushes: Vec::new(),
+                inline_models: Vec::new(),
+                portal_areas: Vec::new(),
+                bsp_prefabs: Vec::new(),
+                territories: Vec::new(),
+                materials: Vec::new(),
+            },
+            tiles: Vec::new(),
+        });
+        LoadedMapAssets {
+            map_name: Some("iron_valley".to_owned()),
+            egw: Some(egw),
+            ..default()
+        }
+    }
+
+    #[test]
+    fn sky_cube_half_extent_preserves_bsp_and_clears_iron_valley_overview() {
+        // Classic IBSP maps keep the original 24,000-unit half extent.
+        let bsp_loaded = LoadedMapAssets::default();
+        assert_eq!(
+            sky_cube_half_extent(Some(&bsp_loaded), Some(DEFAULT_CAMERA_FAR)),
+            SKY_CUBE_HALF_EXTENT
+        );
+
+        // Iron Valley 49k map viewed from overview camera (-24000, -20000, 6000) -> (0, 0, 0).
+        let loaded = iron_valley_loaded_map();
+        let mins = glam::Vec3::new(-24_576.0, -24_576.0, -1_024.0);
+        let maxs = glam::Vec3::new(24_576.0, 24_576.0, 4_096.0);
+        let far = world_camera_far(mins, maxs);
+        let half_extent = sky_cube_half_extent(Some(&loaded), Some(far));
+
+        let overview_cam = glam::Vec3::new(-24_000.0, -20_000.0, 6_000.0);
+        let farthest_corner = glam::Vec3::new(24_576.0, 24_576.0, -1_024.0);
+        let dist_to_far_corner = (farthest_corner - overview_cam).length();
+        assert!(
+            half_extent > dist_to_far_corner,
+            "sky cube half extent {half_extent} <= far corner distance {dist_to_far_corner}"
+        );
+        assert!(
+            half_extent > far,
+            "sky cube half extent {half_extent} must stay behind camera far plane {far}"
+        );
+    }
+
+    #[test]
+    fn update_sky_system_centers_and_scales_cube_for_iron_valley_overview_camera() {
+        let mut app = App::new();
+        let loaded = iron_valley_loaded_map();
+        let far = world_camera_far(
+            glam::Vec3::new(-24_576.0, -24_576.0, -1_024.0),
+            glam::Vec3::new(24_576.0, 24_576.0, 4_096.0),
+        );
+        app.init_resource::<Time>()
+            .init_resource::<RenderCvarState>()
+            .init_resource::<SkyRenderState>()
+            .init_resource::<Assets<SkyMaterial>>()
+            .insert_resource(loaded)
+            .add_systems(Update, update_sky_system);
+
+        let cam_pos = et_to_bevy_pos(glam::Vec3::new(-24_000.0, -20_000.0, 6_000.0));
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Transform::from_translation(cam_pos),
+            Projection::Perspective(PerspectiveProjection { far, ..default() }),
+        ));
+
+        let mat = app
+            .world_mut()
+            .resource_mut::<Assets<SkyMaterial>>()
+            .add(SkyMaterial::default());
+        let sky_ent = app
+            .world_mut()
+            .spawn((
+                SkySurface {
+                    view: SkyView::Main,
+                    follow_camera: true,
+                    stages: Vec::new(),
+                    anim_frames: Vec::new(),
+                },
+                Transform::from_scale(Vec3::splat(SKY_CUBE_HALF_EXTENT)),
+                MeshMaterial3d(mat),
+            ))
+            .id();
+
+        app.update();
+
+        let tf = app.world().get::<Transform>(sky_ent).expect("sky transform");
+        assert_eq!(tf.translation, cam_pos);
+        assert!(
+            tf.scale.x >= EGW_SKY_CUBE_HALF_EXTENT,
+            "main sky cube scale {:?} must expand past Iron Valley overview bounds",
+            tf.scale
+        );
     }
 }
