@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use bevy::ecs::change_detection::Tick;
 use bevy::ecs::system::SystemChangeTick;
+use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use etgold_cgame::{
@@ -64,6 +65,12 @@ pub use self::connection::{
 
 /// Seconds allowed for the renderer to load the server's map before giving up.
 pub const MAP_LOAD_TIMEOUT_SECS: f64 = 60.0;
+
+/// Seconds without a gamestate after `donedl` before asking the server again.
+pub const DONEDL_RESEND_SECS: f64 = 5.0;
+
+/// `donedl` resends before giving up on a server that never answers with a gamestate.
+pub const DONEDL_MAX_RESENDS: u32 = 3;
 
 /// Client-side phase of a live connection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -111,6 +118,17 @@ pub struct LinkState {
     /// [`net_frame_system`] (`CL_Connect_f`: `Cvar_Set("password", ...)`), so the userinfo
     /// rebuilt from cvars keeps carrying it (#233).
     pub pending_password: Option<String>,
+    /// Instant [`net_receive_system`] drained the socket this frame; [`net_frame_system`] runs
+    /// the server clock from it, like `cls.realtime` sampled after `Com_EventLoop`.
+    /// `Time<Real>` can be far older than the packets: with pipelined rendering the frame
+    /// limiter pins it before the render-thread sync, so a long render stall paired that stale
+    /// time with fresh snapshots, pushed `serverTimeDelta` ahead by the stall, and ETGold
+    /// servers dropped the client for speedhacking.
+    pub net_realtime: Option<Instant>,
+    /// Realtime (seconds) of the last `donedl` whose gamestate has not arrived yet.
+    pub donedl_sent_secs: Option<f64>,
+    /// `donedl` resends since the download batch completed.
+    pub donedl_resends: u32,
 }
 
 impl LinkState {
@@ -292,6 +310,7 @@ pub fn net_receive_system(
             debug!(%err, "net poll error");
             Vec::new()
         });
+        session.link.net_realtime = Some(Instant::now());
 
         // 3. Route events.
         for event in events {
@@ -475,6 +494,28 @@ pub fn net_receive_system(
         {
             let _ = net.disconnect();
             dropped = Some("Could not load the server's map (missing .pk3?)".to_owned());
+        }
+
+        // `donedl` goes out once; if the server drops it (or its gamestate is lost), ask again
+        // instead of leaving the download screen up forever.
+        if dropped.is_none()
+            && session.link.phase == LinkPhase::Downloading
+            && !session.download.is_active()
+            && let Some(sent) = session.link.donedl_sent_secs
+            && now_secs - sent > DONEDL_RESEND_SECS
+        {
+            if session.link.donedl_resends >= DONEDL_MAX_RESENDS {
+                let _ = net.disconnect();
+                dropped = Some("Server sent no game state after the download".to_owned());
+            } else {
+                session.link.donedl_resends += 1;
+                warn!(
+                    attempt = session.link.donedl_resends,
+                    "no gamestate after donedl; asking again"
+                );
+                let _ = net.queue_reliable_command("donedl");
+                session.link.donedl_sent_secs = Some(now_secs);
+            }
         }
     }
 
@@ -713,7 +754,10 @@ pub fn net_frame_system(
     let tick_msec =
         crate::input::pacing::tick_interval_msec(cvars.0.get_i32("com_maxfps").unwrap_or(125))
             as i32;
-    let elapsed_ms_f64 = time.elapsed_secs_f64() * 1000.0;
+    // `cls.realtime`: never older than the snapshots just parsed (see `LinkState::net_realtime`).
+    let sampled = session.link.net_realtime.take().unwrap_or_else(Instant::now);
+    let origin = time.first_update().unwrap_or_else(|| time.startup());
+    let elapsed_ms_f64 = sampled.saturating_duration_since(origin).as_secs_f64() * 1000.0;
     let realtime_ms = elapsed_ms_f64.floor() as i32;
     let sub_ms = (elapsed_ms_f64 - elapsed_ms_f64.floor()).clamp(0.0, 0.9999) as f32;
     // `com_timescale` (`CVAR_CHEAT`: forced back to 1 unless the server allows cheats, #252).

@@ -1445,6 +1445,7 @@ mod tests {
             splat_path: None,
             surface_flags: 0,
             material_layers: Vec::new(),
+            layer_surface_flags: Vec::new(),
         };
         let data = EgwHeightfieldTileData {
             width: res,
@@ -1459,6 +1460,7 @@ mod tests {
             world_mins: [-4096.0, -4096.0, -512.0],
             world_maxs: [4096.0, 4096.0, 2048.0],
             navmesh_path: None,
+            grass_mask_path: None,
             entity_string: String::new(),
             territory_links: Vec::new(),
             interior_lightmaps: Vec::new(),
@@ -1473,6 +1475,7 @@ mod tests {
             bsp_prefabs: Vec::new(),
             territories: Vec::new(),
             materials: Vec::new(),
+            grass_layers: Vec::new(),
         };
         let world = etgold_physics::EgwCollisionWorld::from_manifest(
             &manifest,

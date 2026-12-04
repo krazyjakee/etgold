@@ -517,6 +517,7 @@ mod egw_tests {
             world_mins: [-8192.0, -8192.0, -256.0],
             world_maxs: [8192.0, 8192.0, 2048.0],
             navmesh_path: None,
+            grass_mask_path: None,
             entity_string: "{\n\"classname\" \"worldspawn\"\n}\n".to_owned(),
             territory_links: Vec::new(),
             interior_lightmaps: Vec::new(),
@@ -535,6 +536,7 @@ mod egw_tests {
             bsp_prefabs: Vec::new(),
             territories: Vec::new(),
             materials: Vec::new(),
+            grass_layers: Vec::new(),
         }
     }
 

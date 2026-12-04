@@ -717,6 +717,98 @@ pub(super) struct Field {
     pub(super) plowed: bool,
 }
 
+/// Artillery shell crater carved into contested open ground.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Crater {
+    pub(super) center: Vec2,
+    pub(super) radius: f32,
+    pub(super) depth: f32,
+}
+
+/// Winding tributary drainage swales providing cross-country infantry defilade toward the river.
+struct Gully {
+    a: Vec2,
+    b: Vec2,
+    width: f32,
+    depth: f32,
+    phase: f32,
+}
+
+const GULLIES: [Gully; 6] = [
+    // West-central valley swale draining east toward Millford river bend
+    Gully {
+        a: Vec2::new(-12_200.0, 3_800.0),
+        b: Vec2::new(-2_200.0, 2_600.0),
+        width: 280.0,
+        depth: 58.0,
+        phase: 0.4,
+    },
+    // South-west flank gully between Kesselfeld and river
+    Gully {
+        a: Vec2::new(-9_600.0, -4_200.0),
+        b: Vec2::new(-2_000.0, -2_800.0),
+        width: 270.0,
+        depth: 54.0,
+        phase: 1.9,
+    },
+    // East-central valley swale draining west toward Millford
+    Gully {
+        a: Vec2::new(12_200.0, -3_800.0),
+        b: Vec2::new(2_600.0, -2_500.0),
+        width: 280.0,
+        depth: 58.0,
+        phase: 3.1,
+    },
+    // North-east flank gully between Hollow Farm and Radar Hill
+    Gully {
+        a: Vec2::new(9_600.0, 4_200.0),
+        b: Vec2::new(2_200.0, 3_000.0),
+        width: 270.0,
+        depth: 54.0,
+        phase: 4.5,
+    },
+    // Radar Hill southern draw
+    Gully {
+        a: Vec2::new(4_800.0, 11_400.0),
+        b: Vec2::new(600.0, 9_600.0),
+        width: 250.0,
+        depth: 48.0,
+        phase: 2.4,
+    },
+    // Hill 214 northern draw above Rail Depot
+    Gully {
+        a: Vec2::new(-6_200.0, -13_800.0),
+        b: Vec2::new(-1_200.0, -11_200.0),
+        width: 260.0,
+        depth: 50.0,
+        phase: 5.2,
+    },
+];
+
+/// Normalized `[0, 1]` drainage swale weight at world `(x, y)` (before road/pad masking).
+pub(super) fn gully_weight(x: f32, y: f32) -> f32 {
+    let p = Vec2::new(x, y);
+    let mut best = 0.0_f32;
+    for g in &GULLIES {
+        let ab = g.b - g.a;
+        let len = ab.length().max(1.0);
+        let dir = ab / len;
+        let perp = dir.perp();
+        let rel = p - g.a;
+        let s = rel.dot(dir);
+        if s < -g.width || s > len + g.width {
+            continue;
+        }
+        let t = (s / len).clamp(0.0, 1.0);
+        let end_fade = smoothstep(0.0, 0.14, t) * (1.0 - smoothstep(0.86, 1.0, t));
+        let meander = 240.0 * (t * std::f32::consts::TAU * 1.5 + g.phase).sin();
+        let lat = (rel.dot(perp) - meander).abs();
+        let profile = 1.0 - smoothstep(g.width * 0.25, g.width, lat);
+        best = best.max(profile * end_fade * (g.depth / 58.0));
+    }
+    best
+}
+
 /// Fully synthesised Iron Valley terrain and layout.
 pub(super) struct Terrain {
     pub(super) height: Grid,
@@ -733,6 +825,7 @@ pub(super) struct Terrain {
     pub(super) plots: Vec<Plot>,
     pub(super) obstacles: Vec<Obb>,
     pub(super) fields: Vec<Field>,
+    pub(super) craters: Vec<Crater>,
 }
 
 fn for_each_cell_in(center: Vec2, reach: f32, mut f: impl FnMut(usize, usize, f32, f32)) {
@@ -1013,6 +1106,7 @@ pub(super) fn build_terrain() -> Terrain {
         plots: Vec::new(),
         obstacles: Vec::new(),
         fields: Vec::new(),
+        craters: Vec::new(),
     };
 
     // 6. Building plots along roads, then flatten them.
@@ -1047,6 +1141,7 @@ pub(super) fn build_terrain() -> Terrain {
         plot.z = lo - 2.0;
     }
     terrain.fields = place_fields(&terrain);
+    apply_micro_terrain(&mut terrain);
 
     // 7. Clamp and quantise to the stored 16-bit samples so every later query matches the
     //    collision heightfield exactly.
@@ -1226,11 +1321,20 @@ fn place_all_plots(t: &mut Terrain) {
             .push(place(PropKind::Bunker, 1_300.0, 650.0, yaw_front));
         t.plots
             .push(place(PropKind::Bunker, 1_300.0, -650.0, yaw_front));
-        // Motor sheds: doors face the plateau centre.
+        // Concrete 3-bay HQ motor-pool garages (concept art 01): open bays face the plateau centre.
+        for x in [-440.0f32, -1_000.0] {
+            t.plots.push(place(PropKind::HqGarage, x, 2_440.0, 0.0));
+            t.plots.push(place(PropKind::HqGarage, x, -2_440.0, 180.0));
+        }
+        // HQ communications radio mast behind the spawn area (clear of the central highway).
         t.plots
-            .push(place(PropKind::Warehouse, -700.0, 2_300.0, 0.0));
+            .push(place(PropKind::RadioMast, -1_320.0, 760.0 * face, 0.0));
+        // Camo-netted supply shelters flanking the central approach road behind the bunkers.
+        let canopy_yaw = if face > 0.0 { 180.0 } else { 0.0 };
         t.plots
-            .push(place(PropKind::Warehouse, -700.0, -2_300.0, 180.0));
+            .push(place(PropKind::CamoNetCanopy, 820.0, 940.0, canopy_yaw));
+        t.plots
+            .push(place(PropKind::CamoNetCanopy, 820.0, -940.0, canopy_yaw));
         for (x, y) in [
             (1_480.0, 2_520.0),
             (1_480.0, -2_520.0),
@@ -1247,13 +1351,17 @@ fn place_all_plots(t: &mut Terrain) {
     t.obstacles.extend(hq_revetments());
     let radar = site("radar_hill").center;
     // Radar Hill summit compound (concept art 03, 06): two bunkers overlooking the valley &
-    // river to the south/south-west, flanking watchtowers, perimeter sandbags, and the central
-    // radar dish placed behind them by `dressing.rs`.
+    // river to the south/south-west, flanking watchtowers, perimeter sandbags, central
+    // Würzburg-Riese radar dish, tall lattice radio mast, and camo-netted supply shelters.
     for (dx, dy, kind, yaw) in [
         (-420.0, -180.0, PropKind::Bunker, 15.0),
         (420.0, -210.0, PropKind::Bunker, -20.0),
         (-680.0, 220.0, PropKind::Watchtower, 0.0),
         (680.0, 200.0, PropKind::Watchtower, 0.0),
+        (0.0, 220.0, PropKind::RadarDishLarge, 245.0),
+        (250.0, 250.0, PropKind::RadioMast, 0.0),
+        (-520.0, 420.0, PropKind::CamoNetCanopy, -35.0),
+        (590.0, -20.0, PropKind::CamoNetCanopy, 180.0),
         (-160.0, -640.0, PropKind::Sandbags, 0.0),
         (160.0, -640.0, PropKind::Sandbags, 0.0),
         (-660.0, -260.0, PropKind::Sandbags, 90.0),
@@ -1269,14 +1377,17 @@ fn place_all_plots(t: &mut Terrain) {
     }
     let depot = site("rail_depot").center;
     // Rail Depot compound (concept art 04, 07): three warehouses facing the central gravel yard
-    // and loading platform, twin rail tracks along the east edge, entrance bunker + watchtowers.
+    // and loading platform, twin rail tracks along the east edge, entrance bunker, watchtowers,
+    // communications mast, and field supply canopy.
     for (dx, dy, kind, yaw) in [
         (-860.0, -520.0, PropKind::Warehouse, 90.0),
         (-860.0, 460.0, PropKind::Warehouse, 90.0),
-        (80.0, 820.0, PropKind::Warehouse, 0.0),
+        (-80.0, 820.0, PropKind::Warehouse, 0.0),
         (-1_260.0, -30.0, PropKind::Bunker, 90.0),
         (-1_360.0, -860.0, PropKind::Watchtower, 0.0),
         (1_160.0, 840.0, PropKind::Watchtower, 0.0),
+        (-1_340.0, 380.0, PropKind::RadioMast, 0.0),
+        (-240.0, -960.0, PropKind::CamoNetCanopy, 90.0),
         (-960.0, -20.0, PropKind::Sandbags, 90.0),
     ] {
         t.plots.push(Plot {
@@ -1559,4 +1670,123 @@ fn place_fields(t: &Terrain) -> Vec<Field> {
         }
     }
     out
+}
+
+/// Carve drainage swales, field bocage embankments, and battlefield shell craters strictly clear
+/// of roads, pads, bridges, buildings, and the river channel.
+fn apply_micro_terrain(t: &mut Terrain) {
+    // 1. Drainage swales (cross-country infantry defilade trenches)
+    for iy in 0..GRID_N {
+        let y = grid_coord(iy);
+        for ix in 0..GRID_N {
+            let x = grid_coord(ix);
+            let gw = gully_weight(x, y);
+            if gw <= 0.001 {
+                continue;
+            }
+            let i = iy * GRID_N + ix;
+            let road_guard = smoothstep(220.0, 540.0, t.road_clear.data[i]);
+            let pad_guard = 1.0 - smoothstep(0.02, 0.25, t.pad.data[i]);
+            let river_guard = 1.0 - river_carve_weight(x, y);
+            let mask = road_guard * pad_guard * river_guard;
+            if mask <= 0.001 {
+                continue;
+            }
+            let target_drop = 54.0 * gw * mask;
+            let min_floor = RIVER_WATER_Z + 18.0;
+            t.height.data[i] = (t.height.data[i] - target_drop).max(min_floor);
+        }
+    }
+
+    // 2. Low bocage earthen embankments hugging outer edges of select fields
+    for (idx, field) in t.fields.iter().enumerate() {
+        if !idx.is_multiple_of(2) {
+            continue;
+        }
+        let reach = field.obb.half.length() + 140.0;
+        for_each_cell_in(field.obb.c, reach, |ix, iy, x, y| {
+            let p = Vec2::new(x, y);
+            let d = p - field.obb.c;
+            let lx = d.dot(field.obb.u).abs() - field.obb.half.x;
+            let ly = d.dot(field.obb.u.perp()).abs() - field.obb.half.y;
+            let edge_d = lx.max(ly);
+            if !(-20.0..=110.0).contains(&edge_d) || lx > 110.0 || ly > 110.0 {
+                return;
+            }
+            let i = iy * GRID_N + ix;
+            let road_guard = smoothstep(200.0, 420.0, t.road_clear.data[i]);
+            let pad_guard = 1.0 - smoothstep(0.05, 0.30, t.pad.data[i]);
+            let river_guard = 1.0 - smoothstep(0.0, 0.15, river_carve_weight(x, y));
+            let bank = (1.0 - smoothstep(18.0, 95.0, (edge_d - 28.0).abs())) * 34.0;
+            t.height.data[i] += bank * road_guard * pad_guard * river_guard;
+        });
+    }
+
+    // 3. Artillery shell craters in contested mid-valley corridors
+    let mut rng = SplitMix64::new(0x0c4a_7e45);
+    let zones = [
+        (Vec2::new(-3_800.0, 1_400.0), 2_200.0, 9),
+        (Vec2::new(-3_800.0, -1_400.0), 2_200.0, 9),
+        (Vec2::new(3_800.0, 1_400.0), 2_200.0, 9),
+        (Vec2::new(3_800.0, -1_400.0), 2_200.0, 9),
+        (Vec2::new(1_200.0, 12_200.0), 1_600.0, 7),
+        (Vec2::new(-5_800.0, -12_800.0), 1_600.0, 7),
+        (Vec2::new(-7_600.0, 6_600.0), 1_600.0, 6),
+        (Vec2::new(7_600.0, -6_600.0), 1_600.0, 6),
+    ];
+    let mut craters = Vec::new();
+    for (zone_c, zone_r, target_count) in zones {
+        let mut placed = 0usize;
+        for _ in 0..target_count * 8 {
+            if placed >= target_count {
+                break;
+            }
+            let ang = rng.range(0.0, std::f32::consts::TAU);
+            let dist = rng.range(180.0, zone_r);
+            let c = zone_c + Vec2::new(ang.cos(), ang.sin()) * dist;
+            let rad = rng.range(130.0, 225.0);
+            let depth = rng.range(30.0, 50.0);
+            let ok = c.x.abs() < HALF - 1_200.0
+                && c.y.abs() < HALF - 1_200.0
+                && t.road_clear.sample(c.x, c.y) >= rad + 180.0
+                && t.pad.sample(c.x, c.y) < 0.05
+                && river_carve_weight(c.x, c.y) < 0.01
+                && (c.x - river_x(c.y)).abs() >= 480.0 + rad
+                && t.height.sample(c.x, c.y) >= RIVER_WATER_Z + 80.0
+                && t.height.normal(c.x, c.y).z >= 0.86
+                && !t.plots.iter().any(|pl| pl.obb().contains(c, rad + 140.0))
+                && !t.obstacles.iter().any(|o| o.contains(c, rad + 120.0))
+                && !t.fields.iter().any(|f| f.obb.contains(c, rad + 120.0))
+                && !t.bridges.iter().any(|b| {
+                    let mid = (b.a + b.b) * 0.5;
+                    (c - mid).length() < (b.b - b.a).length() * 0.5 + rad + 360.0
+                })
+                && !craters
+                    .iter()
+                    .any(|prev: &Crater| (prev.center - c).length() < prev.radius + rad + 80.0);
+            if !ok {
+                continue;
+            }
+            craters.push(Crater {
+                center: c,
+                radius: rad,
+                depth,
+            });
+            placed += 1;
+        }
+    }
+
+    for cr in &craters {
+        for_each_cell_in(cr.center, cr.radius * 1.35 + CELL, |ix, iy, x, y| {
+            let d = (Vec2::new(x, y) - cr.center).length() / cr.radius;
+            if d >= 1.35 {
+                return;
+            }
+            let i = iy * GRID_N + ix;
+            let rim = (-((d - 0.98) / 0.16).powi(2)).exp() * (cr.depth * 0.30);
+            let bowl = (1.0 - smoothstep(0.15, 0.92, d)) * cr.depth;
+            t.height.data[i] = (t.height.data[i] - bowl + rim).max(RIVER_WATER_Z + 12.0);
+        });
+    }
+    t.craters = craters;
 }

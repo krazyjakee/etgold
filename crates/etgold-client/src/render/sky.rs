@@ -873,6 +873,7 @@ mod egw_sky_extent_tests {
                 world_mins: [-24_576.0, -24_576.0, -1_024.0],
                 world_maxs: [24_576.0, 24_576.0, 4_096.0],
                 navmesh_path: None,
+                grass_mask_path: None,
                 entity_string: String::new(),
                 territory_links: Vec::new(),
                 interior_lightmaps: Vec::new(),
@@ -887,6 +888,7 @@ mod egw_sky_extent_tests {
                 bsp_prefabs: Vec::new(),
                 territories: Vec::new(),
                 materials: Vec::new(),
+                grass_layers: Vec::new(),
             },
             tiles: Vec::new(),
         });

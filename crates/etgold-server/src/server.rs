@@ -1265,6 +1265,27 @@ impl GameEngineBridge for ServerState {
     }
 
     fn set_configstring(&mut self, index: u16, value: &str) {
+        fn send_cs(state: &mut ServerState, text: &str) {
+            for (slot_idx, slot) in state.clients.iter_mut().enumerate() {
+                if let Some(client) = slot.as_mut()
+                    && client.gamestate_sent
+                    && matches!(
+                        client.state,
+                        ClientSlotState::Connected
+                            | ClientSlotState::Primed
+                            | ClientSlotState::Active
+                    )
+                    && let Err(reason) = client.queue_server_command(text)
+                {
+                    tracing::warn!(
+                        client_num = slot_idx,
+                        %reason,
+                        "queuing client drop after server command overflow"
+                    );
+                    state.pending_drops.push((slot_idx, reason.to_owned()));
+                }
+            }
+        }
         if self.world.set_configstring(index, value) {
             let escaped = value.replace('"', "");
             let cmd = format!("cs {index} \"{escaped}\"");
@@ -1273,7 +1294,7 @@ impl GameEngineBridge for ServerState {
             const MAX_CS_CMD_BYTES: usize = 1000;
             const MAX_BCS_CHUNK_BYTES: usize = 960;
             if cmd.len() < MAX_CS_CMD_BYTES {
-                self.send_server_command(-1, &cmd);
+                send_cs(self, &cmd);
             } else {
                 let mut chunks: Vec<&str> = Vec::new();
                 let mut start = 0;
@@ -1293,8 +1314,8 @@ impl GameEngineBridge for ServerState {
                     start = end;
                 }
                 if chunks.len() == 1 {
-                    self.send_server_command(-1, &format!("bcs0 {index} \"{}\"", chunks[0]));
-                    self.send_server_command(-1, &format!("bcs2 {index} \"\""));
+                    send_cs(self, &format!("bcs0 {index} \"{}\"", chunks[0]));
+                    send_cs(self, &format!("bcs2 {index} \"\""));
                 } else {
                     for (i, chunk) in chunks.iter().enumerate() {
                         let op = if i == 0 {
@@ -1304,7 +1325,7 @@ impl GameEngineBridge for ServerState {
                         } else {
                             "bcs1"
                         };
-                        self.send_server_command(-1, &format!("{op} {index} \"{chunk}\""));
+                        send_cs(self, &format!("{op} {index} \"{chunk}\""));
                     }
                 }
             }
@@ -4420,6 +4441,27 @@ impl DedicatedServer {
         }
     }
 
+    /// Sends the `donedl` gamestates deferred by [`Self::execute_client_command`] once the
+    /// client's staged fragments have drained and the resend interval has passed. Runs before any
+    /// datagram of this frame is batched, so the gamestate keeps its Netchan order.
+    fn send_requested_gamestates(&mut self, now: Instant) {
+        for slot_idx in 0..self.state.clients.len() {
+            let Some(client) = self.state.clients[slot_idx].as_mut() else {
+                continue;
+            };
+            if !client.gamestate_requested
+                || !ServerState::is_live_client_state(client.state)
+                || client.has_unsent_fragments()
+                || !client.can_resend_gamestate(now, GAMESTATE_RESEND_INTERVAL)
+            {
+                continue;
+            }
+            // Answered (or failed to build) once; a failure must not retry every frame.
+            client.gamestate_requested = false;
+            self.send_gamestate_to_client(slot_idx, now);
+        }
+    }
+
     fn execute_client_command(
         &mut self,
         slot_idx: usize,
@@ -4524,13 +4566,18 @@ impl DedicatedServer {
                 .as_mut()
                 .is_some_and(|client| client.download.take().is_some());
             if cmd.eq_ignore_ascii_case("donedl") {
-                let can_send = had_download
-                    || self.state.clients[slot_idx].as_ref().is_some_and(|c| {
-                        !c.has_unsent_fragments()
-                            && c.can_resend_gamestate(now, GAMESTATE_RESEND_INTERVAL)
-                    });
-                if can_send {
+                // `SV_DoneDownload_f` always answers with a gamestate, and the client asks only
+                // once. Behind staged fragments (or within the resend interval) defer it to
+                // `send_requested_gamestates` instead of dropping it, which left the client on
+                // the download screen forever.
+                let send_now = self.state.clients[slot_idx].as_ref().is_some_and(|c| {
+                    !c.has_unsent_fragments()
+                        && (had_download || c.can_resend_gamestate(now, GAMESTATE_RESEND_INTERVAL))
+                });
+                if send_now {
                     self.send_gamestate_to_client(slot_idx, now);
+                } else if let Some(client) = self.state.clients[slot_idx].as_mut() {
+                    client.gamestate_requested = true;
                 }
             }
             return;
@@ -4973,6 +5020,9 @@ impl DedicatedServer {
         now: Instant,
         snapshot_entries: &[SnapshotEntityEntry],
     ) {
+        // 0. Deferred `donedl` gamestates whose fragments drained last frame.
+        self.send_requested_gamestates(now);
+
         // 1. Drain staged paced Netchan fragments first per client rate budget (#66, #80).
         let client_slots = self.state.clients.len();
         for slot_idx in 0..client_slots {
@@ -5014,10 +5064,13 @@ impl DedicatedServer {
         for slot_idx in 0..client_slots {
             let Some((client_state, profile, outgoing_seq, reliable_seq, dl_msg, streaming)) =
                 self.state.clients[slot_idx].as_mut().and_then(|client| {
+                    // A deferred gamestate goes first: starting another (possibly fragmented)
+                    // message would keep `unsent_fragments` set and starve it.
                     if !matches!(
                         client.state,
                         ClientSlotState::Primed | ClientSlotState::Active
                     ) || client.has_unsent_fragments()
+                        || client.gamestate_requested
                     {
                         return None;
                     }
@@ -8373,6 +8426,56 @@ mod tests {
     }
 
     #[test]
+    fn donedl_gamestate_is_deferred_not_dropped() {
+        let mut server = DedicatedServer::bind(test_server_config()).expect("bind");
+        server
+            .load_map_with_world(
+                &MapDescriptor::classic("oasis"),
+                Box::new(IbspCollisionWorld::empty()),
+            )
+            .unwrap();
+        let t0 = Instant::now();
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40003);
+        let mut client = ServerClient::new_connected(0, addr, 2225, 1237, InfoString::new(), t0);
+        client.state = ClientSlotState::Primed;
+        client.mark_gamestate_sent(1, t0);
+        server.state.clients[0] = Some(client);
+        fn client(server: &DedicatedServer) -> &ServerClient {
+            server.state.clients[0].as_ref().unwrap()
+        }
+
+        // A fragmented snapshot is still being paced out when `donedl` arrives.
+        let t1 = t0 + GAMESTATE_RESEND_INTERVAL * 5;
+        server.state.clients[0].as_mut().unwrap().netchan.unsent_fragments = true;
+        server.execute_client_command(0, "donedl", false, t1);
+        assert!(client(&server).gamestate_requested, "donedl must not be dropped");
+        assert_eq!(client(&server).last_gamestate_sent_at, Some(t0));
+
+        // Fragments drained: the next frame answers it.
+        server.state.clients[0].as_mut().unwrap().netchan.unsent_fragments = false;
+        server.send_client_messages(t1);
+        assert!(!client(&server).gamestate_requested);
+        assert_eq!(client(&server).last_gamestate_sent_at, Some(t1));
+
+        // A repeat within the resend interval waits, and holds back snapshots until it is sent.
+        server.state.clients[0].as_mut().unwrap().netchan.unsent_fragments = false;
+        server.execute_client_command(0, "donedl", false, t1);
+        assert!(client(&server).gamestate_requested);
+        let seq = client(&server).netchan.outgoing_sequence;
+        server.send_client_messages(t1);
+        assert_eq!(
+            client(&server).netchan.outgoing_sequence,
+            seq,
+            "no snapshot may go out ahead of the requested gamestate"
+        );
+        let t2 = t1 + GAMESTATE_RESEND_INTERVAL;
+        server.state.clients[0].as_mut().unwrap().netchan.unsent_fragments = false;
+        server.send_client_messages(t2);
+        assert!(!client(&server).gamestate_requested);
+        assert_eq!(client(&server).last_gamestate_sent_at, Some(t2));
+    }
+
+    #[test]
     fn wwwdl_commands_and_protocol_hardening_work() {
         let root =
             std::env::temp_dir().join(format!("etgold-server-wwwdl-test-{}", std::process::id()));
@@ -9686,6 +9789,7 @@ mod tests {
             world_mins: [-4096.0, -4096.0, -256.0],
             world_maxs: [4096.0, 4096.0, 1024.0],
             navmesh_path: None,
+            grass_mask_path: None,
             entity_string: concat!(
                 "{\n\"classname\" \"worldspawn\"\n}\n",
                 "{\n\"classname\" \"territory_capture_point\"\n\"region_id\" \"mid\"\n",
@@ -9730,6 +9834,7 @@ mod tests {
                 },
             ],
             materials: Vec::new(),
+            grass_layers: Vec::new(),
         };
         let manifest_text = manifest.to_manifest_string().expect("serialize egw");
         fs::write(maps_dir.join("valley_front.egw"), manifest_text).unwrap();
@@ -10021,6 +10126,7 @@ mod tests {
             world_mins: [-4096.0, -4096.0, -512.0],
             world_maxs: [4096.0, 4096.0, 2048.0],
             navmesh_path: None,
+            grass_mask_path: None,
             entity_string: entity_lump.to_owned(),
             territory_links: vec![
                 ("axis_hq".to_owned(), "mid".to_owned()),
@@ -10068,6 +10174,7 @@ mod tests {
                 },
             ],
             materials: Vec::new(),
+            grass_layers: Vec::new(),
         };
         fs::write(
             maps_dir.join("frontline_bridge.egw"),

@@ -281,6 +281,12 @@ pub struct WorldSpec {
     /// Declarative foliage and prop scatter rules (`[[world.scatter]]`).
     #[serde(default)]
     pub scatter: Vec<WorldScatterSpec>,
+    /// Optional VFS path to a world-aligned grass mask (`R`=growth, `G`=edge, `B`=moisture).
+    #[serde(default)]
+    pub grass_mask: Option<String>,
+    /// Procedural GPU grass / ground-cover layers (`[[world.grass]]`).
+    #[serde(default)]
+    pub grass: Vec<WorldGrassSpec>,
     /// Optional playable-area boundary enforcement (`[world.bounds]`, #150).
     #[serde(default)]
     pub bounds: Option<WorldBoundsConfig>,
@@ -652,6 +658,169 @@ pub struct WorldScatterPropSpec {
     pub gameplay_occluder: bool,
 }
 
+fn default_world_grass_density() -> f32 {
+    4.0
+}
+fn default_world_grass_min_z() -> f32 {
+    -etgold_bsp::EGW_HARD_COORD_BOUND
+}
+fn default_world_grass_max_z() -> f32 {
+    etgold_bsp::EGW_HARD_COORD_BOUND
+}
+fn default_world_grass_min_normal_z() -> f32 {
+    0.75
+}
+fn default_world_grass_max_normal_z() -> f32 {
+    1.0
+}
+fn default_world_grass_width_range() -> [f32; 2] {
+    [24.0, 42.0]
+}
+fn default_world_grass_height_range() -> [f32; 2] {
+    [16.0, 28.0]
+}
+fn default_world_grass_patch_scale() -> f32 {
+    1200.0
+}
+fn default_world_grass_patch_threshold() -> f32 {
+    -0.25
+}
+fn default_world_grass_max_distance() -> f32 {
+    3600.0
+}
+fn default_world_grass_tint() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
+}
+fn default_world_grass_wind_strength() -> f32 {
+    1.0
+}
+fn default_world_grass_cards() -> u32 {
+    etgold_bsp::egw::DEFAULT_EGW_GRASS_CARDS
+}
+fn default_world_grass_alpha_cutoff() -> f32 {
+    etgold_bsp::egw::DEFAULT_EGW_GRASS_ALPHA_CUTOFF
+}
+fn default_world_grass_roughness() -> f32 {
+    etgold_bsp::egw::DEFAULT_EGW_GRASS_ROUGHNESS
+}
+fn default_world_grass_base_shade() -> f32 {
+    etgold_bsp::egw::DEFAULT_EGW_GRASS_BASE_SHADE
+}
+fn default_world_grass_fade_start() -> f32 {
+    etgold_bsp::egw::DEFAULT_EGW_GRASS_FADE_START
+}
+
+/// `[[world.grass]]` procedural GPU ground-grass / ground-plant layer specification.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldGrassSpec {
+    /// Logical layer name (`"meadow_grass"`, `"river_reeds"`, ...).
+    pub name: String,
+    /// VFS texture or Q3 shader path (`"models/foliage/grassfoliage1"`, ...).
+    pub texture: String,
+    /// Affinity per terrain material name (`{ "terrain/grass" = 1.0, "terrain/dirt" = 0.2 }`),
+    /// matched against tile `material_layers` so splat channel order never matters. Unlisted
+    /// materials get `0`; empty = grow on every terrain material.
+    #[serde(default)]
+    pub material_weights: BTreeMap<String, f32>,
+    /// Target clumps per `128 × 128` Quake-unit cell at full weight.
+    #[serde(default = "default_world_grass_density")]
+    pub density: f32,
+    /// Minimum Z elevation in native id Tech 3 Z-up space.
+    #[serde(default = "default_world_grass_min_z")]
+    pub min_z: f32,
+    /// Maximum Z elevation in native id Tech 3 Z-up space.
+    #[serde(default = "default_world_grass_max_z")]
+    pub max_z: f32,
+    /// Minimum terrain normal `z` (`cos(max_slope)`).
+    #[serde(default = "default_world_grass_min_normal_z")]
+    pub min_normal_z: f32,
+    /// Maximum terrain normal `z`.
+    #[serde(default = "default_world_grass_max_normal_z")]
+    pub max_normal_z: f32,
+    /// Minimum/maximum clump width in Quake units.
+    #[serde(default = "default_world_grass_width_range")]
+    pub width_range: [f32; 2],
+    /// Minimum/maximum clump height in Quake units.
+    #[serde(default = "default_world_grass_height_range")]
+    pub height_range: [f32; 2],
+    /// World-space patch noise scale in Quake units.
+    #[serde(default = "default_world_grass_patch_scale")]
+    pub patch_scale: f32,
+    /// Noise threshold in `[-1, 1]` above which patches form.
+    #[serde(default = "default_world_grass_patch_threshold")]
+    pub patch_threshold: f32,
+    /// Edge/verge bias from `grass_mask` G channel or splat transitions.
+    #[serde(default)]
+    pub edge_bias: f32,
+    /// Moisture/shelter bias from `grass_mask` B channel.
+    #[serde(default)]
+    pub moisture_bias: f32,
+    /// Maximum draw distance in Quake units.
+    #[serde(default = "default_world_grass_max_distance")]
+    pub max_distance: f32,
+    /// Base tint RGB (`[0..1+]`).
+    #[serde(default = "default_world_grass_tint")]
+    pub tint_base: [f32; 3],
+    /// Tip tint RGB (`[0..1+]`).
+    #[serde(default = "default_world_grass_tint")]
+    pub tint_tip: [f32; 3],
+    /// GPU wind sway strength multiplier.
+    #[serde(default = "default_world_grass_wind_strength")]
+    pub wind_strength: f32,
+    /// Deterministic layer seed offset.
+    #[serde(default)]
+    pub seed: u64,
+    /// Crossed alpha cards per clump (`1` = single card, `2` = X, `3` = star, `4` = dense).
+    #[serde(default = "default_world_grass_cards")]
+    pub cards: u32,
+    /// Alpha-test cutoff for the card texture (`0.15..=0.95`).
+    #[serde(default = "default_world_grass_alpha_cutoff")]
+    pub alpha_cutoff: f32,
+    /// PBR perceptual roughness (`0..=1`).
+    #[serde(default = "default_world_grass_roughness")]
+    pub roughness: f32,
+    /// Brightness at the clump base, faking ground occlusion (`0..=1`, `1` = none).
+    #[serde(default = "default_world_grass_base_shade")]
+    pub base_shade: f32,
+    /// Fraction of `max_distance` where clumps start sinking into the ground (`0..1`).
+    #[serde(default = "default_world_grass_fade_start")]
+    pub fade_start: f32,
+}
+
+impl WorldGrassSpec {
+    /// The `.egw` manifest layer this `[[world.grass]]` entry compiles to.
+    #[must_use]
+    pub fn to_egw_layer(&self) -> etgold_bsp::EgwGrassLayer {
+        etgold_bsp::EgwGrassLayer {
+            name: self.name.clone(),
+            texture_path: self.texture.clone(),
+            density: self.density,
+            min_z: self.min_z,
+            max_z: self.max_z,
+            min_normal_z: self.min_normal_z,
+            max_normal_z: self.max_normal_z,
+            width_range: self.width_range,
+            height_range: self.height_range,
+            patch_scale: self.patch_scale,
+            patch_threshold: self.patch_threshold,
+            edge_bias: self.edge_bias,
+            moisture_bias: self.moisture_bias,
+            max_distance: self.max_distance,
+            tint_base: self.tint_base,
+            tint_tip: self.tint_tip,
+            wind_strength: self.wind_strength,
+            seed: self.seed,
+            cards: self.cards,
+            alpha_cutoff: self.alpha_cutoff,
+            roughness: self.roughness,
+            base_shade: self.base_shade,
+            fade_start: self.fade_start,
+            material_weights: self.material_weights.clone(),
+        }
+    }
+}
+
 impl Manifest {
     /// Parses and validates a manifest.
     ///
@@ -883,7 +1052,55 @@ fn validate_world(world: &WorldSpec) -> Result<(), String> {
     validate_world_materials(&world.materials)?;
     validate_world_instances(&world.instances)?;
     validate_world_scatter(&world.scatter)?;
+    validate_world_grass(world)?;
     validate_world_territories(world)?;
+    Ok(())
+}
+
+/// `[[world.grass]]`: value ranges (shared with the `.egw` validator) and `material_weights`
+/// names that must exist among the world's terrain materials (catches typos at build time).
+fn validate_world_grass(world: &WorldSpec) -> Result<(), String> {
+    if world.grass.len() > etgold_bsp::MAX_EGW_GRASS_LAYERS {
+        return Err(format!(
+            "[[world.grass]] count {} exceeds limit ({})",
+            world.grass.len(),
+            etgold_bsp::MAX_EGW_GRASS_LAYERS
+        ));
+    }
+    let known: BTreeSet<&str> = world
+        .materials
+        .iter()
+        .map(|m| m.name.as_str())
+        .chain(
+            world
+                .heightmap
+                .iter()
+                .flat_map(|hm| hm.material_layers.iter().map(String::as_str)),
+        )
+        .chain(
+            world
+                .tiles
+                .iter()
+                .flat_map(|t| t.material_layers.iter().map(String::as_str)),
+        )
+        .collect();
+    for (i, spec) in world.grass.iter().enumerate() {
+        let at = |msg: String| format!("[[world.grass]] #{} ({}): {msg}", i + 1, spec.name);
+        spec.to_egw_layer()
+            .validate(i)
+            .map_err(|e| at(e.to_string()))?;
+        if known.is_empty() {
+            continue;
+        }
+        for name in spec.material_weights.keys() {
+            if !known.contains(name.as_str()) {
+                let list = known.iter().copied().collect::<Vec<_>>().join(", ");
+                return Err(at(format!(
+                    "material_weights names unknown terrain material '{name}' (known: {list})"
+                )));
+            }
+        }
+    }
     Ok(())
 }
 

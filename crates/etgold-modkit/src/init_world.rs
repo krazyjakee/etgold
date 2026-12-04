@@ -480,6 +480,8 @@ mod tests {
             sun: EgwSunLight::default(),
             command_map: None,
             materials: Vec::new(),
+            grass_mask_path: None,
+            grass_layers: Vec::new(),
             generate_preview_glb: false,
             model_sources: BTreeMap::new(),
             model_search_dirs: Vec::new(),

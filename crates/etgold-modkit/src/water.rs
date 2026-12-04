@@ -469,6 +469,7 @@ mod tests {
             world_mins: [-4096.0, -4096.0, -1024.0],
             world_maxs: [4096.0, 4096.0, 2048.0],
             navmesh_path: None,
+            grass_mask_path: None,
             entity_string: String::new(),
             territory_links: Vec::new(),
             interior_lightmaps: Vec::new(),
@@ -483,6 +484,7 @@ mod tests {
             bsp_prefabs: Vec::new(),
             territories: Vec::new(),
             materials: Vec::new(),
+            grass_layers: Vec::new(),
         }
     }
 

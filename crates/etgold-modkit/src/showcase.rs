@@ -34,7 +34,9 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use etgold_bsp::{EgwCommandMap, EgwInstance, EgwLodEntry, EgwMaterialRef, EgwSunLight};
+use etgold_bsp::{
+    EgwCommandMap, EgwGrassLayer, EgwInstance, EgwLodEntry, EgwMaterialRef, EgwSunLight,
+};
 use etgold_physics::{SURF_GRASS, SURF_GRAVEL};
 use glam::{Vec2, Vec3};
 
@@ -66,6 +68,7 @@ pub const IRON_VALLEY_MIN_Z: f32 = -512.0;
 pub const IRON_VALLEY_MAX_Z: f32 = 3_584.0;
 
 const COMMAND_MAP_PATH: &str = "levelshots/iron_valley_cc.tga";
+const GRASS_MAP_PATH: &str = "maps/iron_valley/grass_map.tga";
 /// Stock surfaces of the world brushes `(top / bottom, sides)` (#138).
 const BRIDGE_DECK: (&str, &str) = (
     "textures/assault_rock/concrete_m02",
@@ -87,7 +90,6 @@ const PLATFORM: (&str, &str) = (
     "textures/miltary_wall/concrete_c05",
     "textures/miltary_wall/concrete_c05",
 );
-const RAIL_TRACK: (&str, &str) = (stock::RAIL_TOP, stock::RAIL_SIDE);
 
 const IRON_VALLEY_ARENA_SCRIPT: &str = "{\n\
     map             \"iron_valley\"\n\
@@ -117,15 +119,21 @@ pub fn iron_valley_height(x: f32, y: f32) -> f32 {
 }
 
 /// Compile the original 128-player **Iron Valley** showcase world (`.egw`) and all bundled
-/// heightfields, splat maps, textures, command map, original `.glb` props, vehicle models, and
+/// heightfields, splat maps, textures, command map, authored `.glb` props, vehicle models, and
 /// `.arena` metadata.
 pub fn compile_iron_valley() -> Result<CompiledWorld, String> {
+    compile_iron_valley_from(None)
+}
+
+/// Compile **Iron Valley** while preferring authored props under `<pack_dir>/props/` when given.
+pub fn compile_iron_valley_from(pack_dir: Option<&Path>) -> Result<CompiledWorld, String> {
     let t = iron_valley_terrain();
     let mut layout = Layout::default();
     build_map_source(t, &mut layout);
     let scattered = scatter::scatter(t, &layout.keep_out);
     let mut instances = build_instances(t, &scattered);
-    // Stock pak0 set dressing (sandbag walls, supply stands, wire, debris, wrecks, ...).
+    // Authored site dressing (rail depot, cargo, palisades, signposts, farm fences) + stock pak0
+    // set dressing (sandbag walls, supply stands, wire, debris, wrecks, ...).
     instances.extend(dressing::stock_dressing(t, &layout.keep_out));
     tracing::info!(
         plots = t.plots.len(),
@@ -136,8 +144,8 @@ pub fn compile_iron_valley() -> Result<CompiledWorld, String> {
         "iron_valley layout"
     );
 
-    let prop_glbs = props::build_prop_glbs()?;
-    // Generated props carry their own `col_*` nodes; stock models get compile-time-only hull
+    let prop_glbs = props::load_prop_glbs(pack_dir)?;
+    // Authored props carry their own `col_*` nodes; stock models get compile-time-only hull
     // `.glb`s keyed by their pak0 path (never packaged).
     let mut model_sources: BTreeMap<String, Vec<u8>> = prop_glbs.iter().cloned().collect();
     model_sources.extend(stock::collision_sources()?);
@@ -195,6 +203,9 @@ pub fn compile_iron_valley() -> Result<CompiledWorld, String> {
             fallback_path: tex.shader.to_owned(),
             normal_ktx2_path: None,
             normal_fallback_path: None,
+            orm_ktx2_path: None,
+            orm_fallback_path: None,
+            surface_flags: 0,
         })
         .collect();
 
@@ -217,6 +228,8 @@ pub fn compile_iron_valley() -> Result<CompiledWorld, String> {
             world_maxs_xy: [IRON_VALLEY_HALF_EXTENT, IRON_VALLEY_HALF_EXTENT],
         }),
         materials,
+        grass_mask_path: Some(GRASS_MAP_PATH.to_owned()),
+        grass_layers: iron_valley_grass_layers(pack_dir)?,
         generate_preview_glb: false,
         model_sources,
         model_search_dirs: Vec::new(),
@@ -238,10 +251,78 @@ pub fn compile_iron_valley() -> Result<CompiledWorld, String> {
     compiled.extra_files.extend(prop_glbs);
     compiled.extra_files.extend(splats);
     compiled.extra_files.push((
+        GRASS_MAP_PATH.to_owned(),
+        textures::build_grass_map(t),
+    ));
+    compiled.extra_files.push((
         COMMAND_MAP_PATH.to_owned(),
         textures::build_command_map(t, &scattered),
     ));
     Ok(compiled)
+}
+
+/// Iron Valley ground cover, authored as `[[world.grass]]` data (not code) in
+/// `maps/iron_valley/grass.toml` so the showcase uses the same schema, conversion and validation
+/// as community `pack.toml` worlds.
+const IRON_VALLEY_GRASS_TOML: &str = include_str!("../../../maps/iron_valley/grass.toml");
+
+/// `grass.toml` root: only the `[[world.grass]]` array of a `pack.toml`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrassFile {
+    world: GrassFileWorld,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrassFileWorld {
+    #[serde(default)]
+    grass: Vec<crate::manifest::WorldGrassSpec>,
+}
+
+/// Parse Iron Valley's grass layers, preferring `<pack_dir>/grass.toml` over the embedded copy.
+fn iron_valley_grass_layers(pack_dir: Option<&Path>) -> Result<Vec<EgwGrassLayer>, String> {
+    let override_path = pack_dir
+        .map(|dir| dir.join("grass.toml"))
+        .filter(|p| p.is_file());
+    let (origin, text) = match &override_path {
+        Some(path) => (
+            path.display().to_string(),
+            std::fs::read_to_string(path)
+                .map_err(|e| format!("read {}: {e}", path.display()))?,
+        ),
+        None => (
+            "maps/iron_valley/grass.toml".to_owned(),
+            IRON_VALLEY_GRASS_TOML.to_owned(),
+        ),
+    };
+    let file: GrassFile = toml::from_str(&text).map_err(|e| format!("{origin}: {e}"))?;
+    let known: Vec<&str> = textures::LAYERS.iter().map(|(name, _)| *name).collect();
+    file.world
+        .grass
+        .iter()
+        .enumerate()
+        .map(|(i, spec)| {
+            let layer = spec.to_egw_layer();
+            layer
+                .validate(i)
+                .map_err(|e| format!("{origin} [[world.grass]] #{}: {e}", i + 1))?;
+            if let Some(unknown) = layer
+                .material_weights
+                .keys()
+                .find(|name| !known.contains(&name.as_str()))
+            {
+                return Err(format!(
+                    "{origin} [[world.grass]] #{} ({}): unknown terrain material '{unknown}' \
+                     (known: {})",
+                    i + 1,
+                    layer.name,
+                    known.join(", ")
+                ));
+            }
+            Ok(layer)
+        })
+        .collect()
 }
 
 /// Build the `iron_valley.pk3` showcase archive in `out_dir` and return the written path.
@@ -817,7 +898,8 @@ fn build_map_source(t: &Terrain, layout: &mut Layout) {
             );
         }
     }
-    // HQ vehicle revetments, Rail Depot loading platform + access ramps, and twin rail tracks.
+    // HQ vehicle revetments and Rail Depot loading platform + access ramps (twin rail tracks are
+    // placed as modular `rail_track.glb` instances by `dressing::stock_dressing`).
     for obb in terrain::hq_revetments() {
         push_ground_wall(t, out, &obb, 96.0, REVETMENT);
     }
@@ -830,9 +912,6 @@ fn build_map_source(t: &Terrain, layout: &mut Layout) {
             0.0,
         );
         push_ground_wall(t, out, &ramp, 20.0, PLATFORM);
-    }
-    for track in terrain::depot_rail_tracks() {
-        push_ground_wall(t, out, &track, 18.0, RAIL_TRACK);
     }
 
     // River water surface volume (CONTENTS_WATER, animated `textures/liquids_sd/siwa_water`).
@@ -1165,18 +1244,29 @@ mod tests {
             surfaces.faces.len()
         );
 
-        // Bundled GLBs: 4 vehicle + 18 generated props (LOD0) + 17 LOD1; sandbag walls are the
+        // Bundled GLBs: 4 vehicle + 39 authored props (LOD0) + 39 LOD1; sandbag walls use the
         // stock model.
         let glbs: Vec<_> = compiled
             .extra_files
             .iter()
             .filter(|(p, _)| p.ends_with(".glb"))
             .collect();
-        assert_eq!(glbs.len(), 4 + 18 + 17);
+        assert_eq!(glbs.len(), 4 + 39 + 39);
         for (path, bytes) in glbs {
             let scene = GlbScene::from_bytes(bytes, &GlbLimits::runtime_prop())
                 .unwrap_or_else(|e| panic!("invalid bundled GLB {path}: {e}"));
             assert!(!scene.primitives.is_empty());
+        }
+        // Every authored Iron Valley prop must be placed at least once on the map.
+        for kind in PropKind::ALL
+            .into_iter()
+            .filter(|k| k.stock_model().is_none())
+        {
+            let expected = kind.path();
+            assert!(
+                instances.iter().any(|i| i.model_path == expected),
+                "authored prop not placed: {expected}"
+            );
         }
         // Every generated model, splat and the command map is bundled; stock models and
         // textures are not, and no image other than splats / the command map ships.
@@ -1211,7 +1301,9 @@ mod tests {
         for path in &files {
             if path.ends_with(".tga") || path.ends_with(".jpg") {
                 assert!(
-                    path.starts_with("maps/iron_valley/splat_") || *path == COMMAND_MAP_PATH,
+                    path.starts_with("maps/iron_valley/splat_")
+                        || *path == COMMAND_MAP_PATH
+                        || *path == GRASS_MAP_PATH,
                     "unexpected bundled image {path}"
                 );
             }

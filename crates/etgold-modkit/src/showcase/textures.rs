@@ -14,9 +14,11 @@ use image::{Rgba, RgbaImage};
 
 use super::IRON_VALLEY_HALF_EXTENT as HALF;
 use super::props::PropKind;
-use super::scatter::Scattered;
+use super::scatter::{Scattered, forest_mask};
 use super::stock::{self, StockTex};
-use super::terrain::{Field, RIVER_WATER_Z, Terrain, depot_rail_tracks, river_carve_weight};
+use super::terrain::{
+    Crater, Field, RIVER_WATER_Z, Terrain, depot_rail_tracks, gully_weight, river_carve_weight,
+};
 use crate::noise::{fbm, smoothstep};
 use crate::texture::encode_tga;
 
@@ -29,6 +31,8 @@ pub(super) const LAYERS: [(&str, StockTex); 4] = [
 ];
 /// Side of every per-tile splat map.
 pub(super) const SPLAT_SIZE: u32 = 512;
+/// Side of the world-aligned grass density/edge/moisture mask.
+pub(super) const GRASS_MAP_SIZE: u32 = 512;
 /// Side of the command map image.
 pub(super) const COMMAND_MAP_SIZE: u32 = 1024;
 
@@ -64,17 +68,26 @@ fn field_weight(fields: &[&Field], p: Vec2) -> Option<(bool, f32)> {
 }
 
 /// Normalised layer weights `[dirt, grass, rock, gravel]` at world `(x, y)`.
-pub(super) fn splat_weights(t: &Terrain, fields: &[&Field], x: f32, y: f32) -> [f32; 4] {
+pub(super) fn splat_weights(
+    t: &Terrain,
+    fields: &[&Field],
+    craters: &[&Crater],
+    x: f32,
+    y: f32,
+) -> [f32; 4] {
     let h = t.height.sample(x, y);
     let nz = t.height.normal(x, y).z;
     let n1 = fbm(x / 900.0, y / 900.0, 3, 0.5, 41);
     let n2 = fbm(x / 260.0, y / 260.0, 2, 0.5, 42);
+    let forest = forest_mask(x, y);
 
     // Craggy grey Alpine rock on steep cliffs (Radar Hill, HQ bluffs, Westbrook ridge, mountain
     // rim) and high peaks.
     let mut rock = smoothstep(0.925, 0.76, nz) * 2.4 + smoothstep(1_350.0, 2_150.0, h) * 1.4;
     rock += smoothstep(0.22, 0.52, n1) * smoothstep(0.96, 0.85, nz) * 0.75;
-    let mut dirt = 0.08 + 0.32 * smoothstep(0.08, 0.50, n1 + 0.35 * n2);
+    let mut dirt = 0.08
+        + 0.32 * smoothstep(0.08, 0.50, n1 + 0.35 * n2)
+        + 0.28 * smoothstep(0.18, 0.55, forest);
     let mut grass = 1.15 - 0.80 * smoothstep(1_250.0, 2_050.0, h);
     let mut gravel = 0.0;
 
@@ -97,6 +110,26 @@ pub(super) fn splat_weights(t: &Terrain, fields: &[&Field], x: f32, y: f32) -> [
         grass *= 1.0 - smoothstep(0.08, 0.45, cw);
     }
 
+    // Drainage swales: damp earthy floor with washed gravel in the trough.
+    let gw = gully_weight(x, y) * smoothstep(180.0, 480.0, t.road_clear.sample(x, y));
+    if gw > 0.01 {
+        dirt += gw * 1.35;
+        gravel += gw * 0.40;
+        grass *= 1.0 - 0.55 * gw;
+    }
+
+    // Shell craters: blast-churned soil and exposed rock fragments.
+    let p2 = Vec2::new(x, y);
+    for cr in craters {
+        let d = (p2 - cr.center).length() / cr.radius;
+        if d < 1.28 {
+            let blast = 1.0 - smoothstep(0.55, 1.25, d);
+            dirt += blast * 3.4;
+            rock += blast * 0.75;
+            grass *= 1.0 - 0.88 * blast;
+        }
+    }
+
     // Flattened site pads (HQ motor pools, Rail Depot yard, Radar summit, village squares):
     // packed military/town gravel with worn dirt patches.
     let pad = t.pad.sample(x, y) * (1.0 - core);
@@ -107,7 +140,7 @@ pub(super) fn splat_weights(t: &Terrain, fields: &[&Field], x: f32, y: f32) -> [
     }
 
     // Rectangular plowed dark-brown soil fields & mown pasture plots (concept art 01, 03, 04).
-    if let Some((plowed, stripe)) = field_weight(fields, Vec2::new(x, y)) {
+    if let Some((plowed, stripe)) = field_weight(fields, p2) {
         if plowed {
             dirt += 4.8 * (0.72 + 0.28 * stripe);
             gravel += 0.22 * stripe;
@@ -143,17 +176,109 @@ pub(super) fn build_splat(t: &Terrain, origin: Vec2, tile_size: f32) -> Vec<u8> 
                 && f.obb.c.y - r <= origin.y + tile_size
         })
         .collect();
+    let craters: Vec<&Crater> = t
+        .craters
+        .iter()
+        .filter(|c| {
+            let r = c.radius * 1.4 + margin;
+            c.center.x + r >= origin.x
+                && c.center.x - r <= origin.x + tile_size
+                && c.center.y + r >= origin.y
+                && c.center.y - r <= origin.y + tile_size
+        })
+        .collect();
     let texel = tile_size / SPLAT_SIZE as f32;
     let img = RgbaImage::from_fn(SPLAT_SIZE, SPLAT_SIZE, |sx, sy| {
         let x = origin.x + (sx as f32 + 0.5) * texel;
         let y = origin.y + (sy as f32 + 0.5) * texel;
-        let w = splat_weights(t, &fields, x, y);
+        let w = splat_weights(t, &fields, &craters, x, y);
         // Quantise so channels sum to exactly 255.
         let mut q = w.map(|v| (v * 255.0).floor() as i32);
         let rest = 255 - q.iter().sum::<i32>();
         let max_i = (0..4).max_by(|&a, &b| w[a].total_cmp(&w[b])).unwrap_or(1);
         q[max_i] += rest;
         Rgba(q.map(|v| v.clamp(0, 255) as u8))
+    });
+    encode_tga(&img)
+}
+
+/// World-aligned grass mask TGA (`R` = growth, `G` = edge/verge/skirt, `B` = moisture/shelter).
+pub(super) fn build_grass_map(t: &Terrain) -> Vec<u8> {
+    let texel = (2.0 * HALF) / GRASS_MAP_SIZE as f32;
+    let img = RgbaImage::from_fn(GRASS_MAP_SIZE, GRASS_MAP_SIZE, |sx, sy| {
+        let x = -HALF + (sx as f32 + 0.5) * texel;
+        let y = -HALF + (sy as f32 + 0.5) * texel;
+        let p = Vec2::new(x, y);
+        let h = t.height.sample(x, y);
+        let nz = t.height.normal(x, y).z;
+        let rc = t.road_clear.sample(x, y);
+        let pad = t.pad.sample(x, y);
+        let cw = river_carve_weight(x, y);
+        let gw = gully_weight(x, y);
+        let forest = forest_mask(x, y);
+
+        let mut growth = 1.0_f32;
+        // Keep roads, paved/gravel HQ & depot pads, river water/shingle, buildings, and bridges clear.
+        growth *= smoothstep(28.0, 88.0, rc);
+        growth *= 1.0 - smoothstep(0.18, 0.45, pad);
+        growth *= 1.0 - smoothstep(0.08, 0.34, cw);
+        growth *= smoothstep(RIVER_WATER_Z + 8.0, RIVER_WATER_Z + 34.0, h);
+        if t.plots.iter().any(|pl| pl.obb().contains(p, 28.0))
+            || t.obstacles.iter().any(|o| o.contains(p, 24.0))
+            || t.bridges.iter().any(|b| {
+                let mid = (b.a + b.b) * 0.5;
+                (p - mid).length() < (b.b - b.a).length() * 0.5 + 80.0
+            })
+        {
+            growth = 0.0;
+        }
+
+        let mut edge = 0.0_f32;
+        if (24.0..=240.0).contains(&rc) {
+            edge = edge.max(1.0 - smoothstep(80.0, 240.0, (rc - 90.0).abs()));
+        }
+        if t.plots.iter().any(|pl| {
+            !pl.obb().contains(p, 16.0) && pl.obb().contains(p, 160.0)
+        }) {
+            edge = edge.max(0.85);
+        }
+        for f in &t.fields {
+            let d = p - f.obb.c;
+            let lx = d.dot(f.obb.u).abs() - f.obb.half.x;
+            let ly = d.dot(f.obb.u.perp()).abs() - f.obb.half.y;
+            let ed = lx.max(ly);
+            if ed <= 130.0 && lx <= 130.0 && ly <= 130.0 {
+                if ed < -36.0 {
+                    // Field interior: bare soil if plowed, trimmed turf if pasture.
+                    growth *= if f.plowed { 0.05 } else { 0.72 };
+                } else {
+                    // Field fence / bocage border: dense verge weeds & wildflowers.
+                    edge = edge.max(1.0 - smoothstep(20.0, 130.0, ed.abs()));
+                }
+            }
+        }
+        for cr in &t.craters {
+            let d = (p - cr.center).length() / cr.radius;
+            if d < 1.3 {
+                if d < 0.75 {
+                    growth *= 0.08;
+                } else {
+                    edge = edge.max(1.0 - smoothstep(0.05, 0.32, (d - 0.98).abs()));
+                }
+            }
+        }
+        // Steep rock-to-grass transition skirt.
+        edge = edge.max(smoothstep(0.95, 0.87, nz) * smoothstep(0.70, 0.84, nz) * 0.8);
+
+        let river_moist =
+            smoothstep(0.01, 0.14, cw) * (1.0 - smoothstep(0.28, 0.50, cw)) * 0.95;
+        let ridge_dry = smoothstep(700.0, 1_500.0, h) * 0.40;
+        let moisture = (0.40 + 0.45 * gw + 0.35 * smoothstep(0.15, 0.55, forest) + river_moist
+            - ridge_dry)
+            .clamp(0.05, 1.0);
+
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Rgba([q(growth), q(edge), q(moisture), 255])
     });
     encode_tga(&img)
 }
@@ -170,6 +295,7 @@ pub(super) fn build_command_map(t: &Terrain, props: &[Scattered]) -> Vec<u8> {
     let size = COMMAND_MAP_SIZE;
     let px_world = 2.0 * HALF / size as f32;
     let fields: Vec<&Field> = t.fields.iter().collect();
+    let craters: Vec<&Crater> = t.craters.iter().collect();
     let light = Vec3::new(-0.55, 0.6, 0.75).normalize();
     let world_of = |px: f32, py: f32| Vec2::new(-HALF + px * px_world, HALF - py * px_world);
     let pixel_of = |p: Vec2| Vec2::new((p.x + HALF) / px_world, (HALF - p.y) / px_world);
@@ -177,7 +303,7 @@ pub(super) fn build_command_map(t: &Terrain, props: &[Scattered]) -> Vec<u8> {
 
     let mut img = RgbaImage::from_fn(size, size, |px, py| {
         let p = world_of(px as f32 + 0.5, py as f32 + 0.5);
-        let w = splat_weights(t, &fields, p.x, p.y);
+        let w = splat_weights(t, &fields, &craters, p.x, p.y);
         let mut c = [0.0f32; 3];
         for (wi, pal) in w.iter().zip(palette.iter()) {
             for (ck, pk) in c.iter_mut().zip(pal) {
@@ -264,7 +390,9 @@ pub(super) fn build_command_map(t: &Terrain, props: &[Scattered]) -> Vec<u8> {
                 PropKind::House | PropKind::Church => [0.48, 0.50, 0.50],
                 PropKind::Farmhouse => [0.60, 0.54, 0.48],
                 PropKind::Cottage | PropKind::Barn => [0.30, 0.25, 0.24],
-                PropKind::Bunker => [0.50, 0.50, 0.53],
+                PropKind::Bunker | PropKind::HqGarage => [0.50, 0.50, 0.53],
+                PropKind::RadarDishLarge | PropKind::RadioMast => [0.36, 0.40, 0.44],
+                PropKind::CamoNetCanopy => [0.24, 0.30, 0.18],
                 PropKind::Watchtower | PropKind::Sandbags => [0.42, 0.34, 0.24],
                 _ => [0.40, 0.42, 0.43],
             };

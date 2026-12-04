@@ -274,6 +274,7 @@ mod tests {
                     splat_path: None,
                     surface_flags: 0,
                     material_layers: Vec::new(),
+                    layer_surface_flags: Vec::new(),
                 });
             }
         }
@@ -283,6 +284,7 @@ mod tests {
             world_mins: [-half, -half, -512.0],
             world_maxs: [half, half, 4096.0],
             navmesh_path: None,
+            grass_mask_path: None,
             entity_string: String::new(),
             territory_links: Vec::new(),
             interior_lightmaps: Vec::new(),
@@ -297,6 +299,7 @@ mod tests {
             bsp_prefabs: Vec::new(),
             territories: Vec::new(),
             materials: Vec::new(),
+            grass_layers: Vec::new(),
         }
     }
 

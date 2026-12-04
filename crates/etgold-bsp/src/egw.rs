@@ -4,6 +4,7 @@
 //! Z-up `f32`** Quake units (`glam::Vec3`) across all coordinates, bounds, tiles, brushes,
 //! instances, and heightfield normals.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use etgold_vfs::{Vfs, normalize_vfs_path};
@@ -79,8 +80,11 @@ const MAX_EGW_INTERIOR_LIGHTMAPS: usize = 2048;
 /// Maximum number of material references accepted per manifest.
 const MAX_EGW_MATERIALS: usize = 8192;
 
+/// Maximum number of procedural GPU grass layers accepted per `.egw` manifest.
+pub const MAX_EGW_GRASS_LAYERS: usize = 32;
+
 /// Maximum number of terrain splat material layers per tile.
-const MAX_EGW_MATERIAL_LAYERS_PER_TILE: usize = 16;
+pub const MAX_EGW_MATERIAL_LAYERS_PER_TILE: usize = 16;
 
 /// Errors returned while loading, parsing, validating, or serializing `.egw` manifests and `EHF1`
 /// heightfield tiles.
@@ -137,6 +141,10 @@ pub struct EgwManifest {
     /// Optional VFS path to a navigation mesh asset.
     #[serde(default)]
     pub navmesh_path: Option<String>,
+    /// Optional VFS path to a world-aligned grass density/edge/moisture mask (`R`=growth, `G`=edge,
+    /// `B`=moisture).
+    #[serde(default)]
+    pub grass_mask_path: Option<String>,
     /// Raw id Tech 3 entity definition block (same format as IBSP Lump 0).
     #[serde(default)]
     pub entity_string: String,
@@ -179,6 +187,9 @@ pub struct EgwManifest {
     /// Material definitions supporting KTX2 (BC7/BC5) with TGA/PNG/JPG fallbacks.
     #[serde(default)]
     pub materials: Vec<EgwMaterialRef>,
+    /// Procedural GPU-instanced ground grass and ground-cover layers.
+    #[serde(default)]
+    pub grass_layers: Vec<EgwGrassLayer>,
 }
 
 /// Metadata for a single terrain heightfield tile in an [`EgwManifest`].
@@ -205,6 +216,12 @@ pub struct EgwHeightfieldTile {
     /// Ordered material names referenced by the splat map channels.
     #[serde(default)]
     pub material_layers: Vec<String>,
+    /// Optional per-splat-layer id Tech 3 `SURF_*` flags (`0..material_layers.len()`).
+    ///
+    /// When omitted or empty, terrain collisions inherit [`EgwMaterialRef::surface_flags`] (when
+    /// any referenced layer specifies non-zero flags) or fall back to [`Self::surface_flags`].
+    #[serde(default)]
+    pub layer_surface_flags: Vec<u32>,
 }
 
 /// Instanced static model placement in native Z-up world coordinates.
@@ -393,6 +410,205 @@ pub struct EgwMaterialRef {
     /// Optional VFS path to TGA/PNG/JPG fallback normal map texture.
     #[serde(default)]
     pub normal_fallback_path: Option<String>,
+    /// Optional VFS path to BC7/KTX2 packed ORM (`R = AO`, `G = roughness`, `B = metallic`) map.
+    #[serde(default)]
+    pub orm_ktx2_path: Option<String>,
+    /// Optional VFS path to TGA/PNG/JPG fallback packed ORM or grayscale roughness (`_r`) map.
+    #[serde(default)]
+    pub orm_fallback_path: Option<String>,
+    /// Optional id Tech 3 `SURF_*` flags applied when this material is sampled as a terrain layer.
+    #[serde(default)]
+    pub surface_flags: u32,
+}
+
+/// Maximum `material_weights` entries per grass layer.
+pub const MAX_EGW_GRASS_MATERIAL_WEIGHTS: usize = 64;
+/// Maximum crossed alpha cards per grass clump.
+pub const MAX_EGW_GRASS_CARDS: u32 = 4;
+/// Default crossed alpha cards per grass clump (a 3-card star).
+pub const DEFAULT_EGW_GRASS_CARDS: u32 = 3;
+/// Default grass alpha-test cutoff.
+pub const DEFAULT_EGW_GRASS_ALPHA_CUTOFF: f32 = 0.32;
+/// Lowest grass alpha cutoff the grass shader honours.
+pub const MIN_EGW_GRASS_ALPHA_CUTOFF: f32 = 0.15;
+/// Default grass perceptual roughness.
+pub const DEFAULT_EGW_GRASS_ROUGHNESS: f32 = 0.90;
+/// Default grass clump-base brightness multiplier (fake ground occlusion).
+pub const DEFAULT_EGW_GRASS_BASE_SHADE: f32 = 0.62;
+/// Default fraction of `max_distance` where grass starts sinking/fading out.
+pub const DEFAULT_EGW_GRASS_FADE_START: f32 = 0.62;
+
+fn default_grass_density() -> f32 {
+    4.0
+}
+fn default_grass_min_z() -> f32 {
+    -EGW_HARD_COORD_BOUND
+}
+fn default_grass_max_z() -> f32 {
+    EGW_HARD_COORD_BOUND
+}
+fn default_grass_min_normal_z() -> f32 {
+    0.75
+}
+fn default_grass_max_normal_z() -> f32 {
+    1.0
+}
+fn default_grass_width_range() -> [f32; 2] {
+    [24.0, 42.0]
+}
+fn default_grass_height_range() -> [f32; 2] {
+    [16.0, 28.0]
+}
+fn default_grass_patch_scale() -> f32 {
+    1200.0
+}
+fn default_grass_patch_threshold() -> f32 {
+    -0.25
+}
+fn default_grass_max_distance() -> f32 {
+    3600.0
+}
+fn default_grass_tint() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
+}
+fn default_grass_wind_strength() -> f32 {
+    1.0
+}
+fn default_grass_cards() -> u32 {
+    DEFAULT_EGW_GRASS_CARDS
+}
+fn default_grass_alpha_cutoff() -> f32 {
+    DEFAULT_EGW_GRASS_ALPHA_CUTOFF
+}
+fn default_grass_roughness() -> f32 {
+    DEFAULT_EGW_GRASS_ROUGHNESS
+}
+fn default_grass_base_shade() -> f32 {
+    DEFAULT_EGW_GRASS_BASE_SHADE
+}
+fn default_grass_fade_start() -> f32 {
+    DEFAULT_EGW_GRASS_FADE_START
+}
+
+/// Procedural GPU-instanced ground grass / plant layer rendered over `.egw` terrain tiles.
+///
+/// Placement is driven entirely by map data: terrain material names, elevation/slope bounds,
+/// noise patches and the optional world `grass_mask_path`. The client assumes nothing about which
+/// splat channel holds which material.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EgwGrassLayer {
+    /// Logical layer name (`"meadow_grass"`, `"alpine_heather"`, `"river_reeds"`, ...).
+    pub name: String,
+    /// VFS texture or Q3 shader path (`"models/foliage/grassfoliage1"`, ...).
+    pub texture_path: String,
+    /// Target clumps per `128 × 128` Quake-unit cell at full weight.
+    #[serde(default = "default_grass_density")]
+    pub density: f32,
+    /// Minimum Z elevation in native id Tech 3 Z-up space.
+    #[serde(default = "default_grass_min_z")]
+    pub min_z: f32,
+    /// Maximum Z elevation in native id Tech 3 Z-up space.
+    #[serde(default = "default_grass_max_z")]
+    pub max_z: f32,
+    /// Minimum terrain surface normal `z` (`cos(max_slope)`).
+    #[serde(default = "default_grass_min_normal_z")]
+    pub min_normal_z: f32,
+    /// Maximum terrain surface normal `z`.
+    #[serde(default = "default_grass_max_normal_z")]
+    pub max_normal_z: f32,
+    /// Minimum/maximum clump width in Quake units.
+    #[serde(default = "default_grass_width_range")]
+    pub width_range: [f32; 2],
+    /// Minimum/maximum clump height in Quake units.
+    #[serde(default = "default_grass_height_range")]
+    pub height_range: [f32; 2],
+    /// World-space noise patch scale in Quake units.
+    #[serde(default = "default_grass_patch_scale")]
+    pub patch_scale: f32,
+    /// Noise threshold in `[-1, 1]` above which patches form (`-1.0` = everywhere).
+    #[serde(default = "default_grass_patch_threshold")]
+    pub patch_threshold: f32,
+    /// Edge/verge boost from the `G` channel of `grass_mask_path` (or splat transitions).
+    #[serde(default)]
+    pub edge_bias: f32,
+    /// Moisture/shelter bias from the `B` channel (`> 0` riverbanks/hollows, `< 0` dry ridges).
+    #[serde(default)]
+    pub moisture_bias: f32,
+    /// Maximum draw distance in Quake units (clamped by client hardware tier).
+    #[serde(default = "default_grass_max_distance")]
+    pub max_distance: f32,
+    /// Linear/sRGB tint multiplied at blade base (`[r, g, b]`).
+    #[serde(default = "default_grass_tint")]
+    pub tint_base: [f32; 3],
+    /// Linear/sRGB tint multiplied at blade tip (`[r, g, b]`).
+    #[serde(default = "default_grass_tint")]
+    pub tint_tip: [f32; 3],
+    /// GPU wind sway strength multiplier (`1.0` = standard foliage sway).
+    #[serde(default = "default_grass_wind_strength")]
+    pub wind_strength: f32,
+    /// Deterministic layer seed offset for clump jitter & variant variation.
+    #[serde(default)]
+    pub seed: u64,
+    /// Crossed alpha cards per clump (`1` = single card, `2` = X, `3` = star, `4` = dense star).
+    #[serde(default = "default_grass_cards")]
+    pub cards: u32,
+    /// Alpha-test cutoff for the card texture (`0.15..=0.95`).
+    #[serde(default = "default_grass_alpha_cutoff")]
+    pub alpha_cutoff: f32,
+    /// PBR perceptual roughness (`0..=1`).
+    #[serde(default = "default_grass_roughness")]
+    pub roughness: f32,
+    /// Brightness multiplier at the clump base, faking ground occlusion (`0..=1`, `1` = none).
+    #[serde(default = "default_grass_base_shade")]
+    pub base_shade: f32,
+    /// Fraction of `max_distance` where clumps start sinking into the ground (`0..1`).
+    #[serde(default = "default_grass_fade_start")]
+    pub fade_start: f32,
+    /// Affinity per terrain material name, e.g. `{ "terrain/grass" = 1.0, "terrain/dirt" = 0.2 }`.
+    ///
+    /// Names refer to the tile's `material_layers` (or the manifest `materials` order when a tile
+    /// lists none), so the splat channel order is irrelevant. Materials not listed get `0`.
+    /// Empty = grow on every terrain material.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub material_weights: BTreeMap<String, f32>,
+}
+
+impl EgwGrassLayer {
+    /// Layer with `name`/`texture_path` and every other field at its schema default.
+    #[must_use]
+    pub fn with_defaults(name: impl Into<String>, texture_path: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            texture_path: texture_path.into(),
+            density: default_grass_density(),
+            min_z: default_grass_min_z(),
+            max_z: default_grass_max_z(),
+            min_normal_z: default_grass_min_normal_z(),
+            max_normal_z: default_grass_max_normal_z(),
+            width_range: default_grass_width_range(),
+            height_range: default_grass_height_range(),
+            patch_scale: default_grass_patch_scale(),
+            patch_threshold: default_grass_patch_threshold(),
+            edge_bias: 0.0,
+            moisture_bias: 0.0,
+            max_distance: default_grass_max_distance(),
+            tint_base: default_grass_tint(),
+            tint_tip: default_grass_tint(),
+            wind_strength: default_grass_wind_strength(),
+            seed: 0,
+            cards: default_grass_cards(),
+            alpha_cutoff: default_grass_alpha_cutoff(),
+            roughness: default_grass_roughness(),
+            base_shade: default_grass_base_shade(),
+            fade_start: default_grass_fade_start(),
+            material_weights: BTreeMap::new(),
+        }
+    }
+
+    /// Validate this layer as `grass_layers[idx]` (same rules as [`EgwManifest::validate`]).
+    pub fn validate(&self, idx: usize) -> Result<(), EgwError> {
+        validate_grass_layer(idx, self)
+    }
 }
 
 /// Supported `.egwsurf` brush-surface companion schema version.
@@ -822,6 +1038,123 @@ impl EgwManifest {
         })
     }
 
+    /// Resolve effective per-splat-layer `SURF_*` flags for `tile` (#153).
+    ///
+    /// Returns an empty `Vec` when neither `tile.layer_surface_flags` nor any referenced
+    /// [`EgwMaterialRef::surface_flags`] specifies per-layer flags, signalling callers to use
+    /// `tile.surface_flags` uniformly.
+    ///
+    /// When per-layer flags are present:
+    /// - Explicit `tile.layer_surface_flags[i]` takes precedence (including `0` for default
+    ///   stone/concrete footsteps).
+    /// - Remaining channels inherit [`EgwMaterialRef::surface_flags`] from the material named by
+    ///   `tile.material_layers[i]` (or `self.materials[i]` when `tile.material_layers` is empty).
+    #[must_use]
+    pub fn resolve_tile_layer_surface_flags(&self, tile: &EgwHeightfieldTile) -> Vec<u32> {
+        let mat_flags: Vec<u32> = if tile.material_layers.is_empty() {
+            self.materials
+                .iter()
+                .take(MAX_EGW_MATERIAL_LAYERS_PER_TILE)
+                .map(|m| m.surface_flags)
+                .collect()
+        } else {
+            tile.material_layers
+                .iter()
+                .take(MAX_EGW_MATERIAL_LAYERS_PER_TILE)
+                .map(|name| {
+                    self.materials
+                        .iter()
+                        .find(|m| m.name == *name)
+                        .map_or(0, |m| m.surface_flags)
+                })
+                .collect()
+        };
+
+        let has_material_flags = mat_flags.iter().any(|&f| f != 0);
+        if tile.layer_surface_flags.is_empty() && !has_material_flags {
+            return Vec::new();
+        }
+
+        let mat_len = if has_material_flags {
+            mat_flags.len()
+        } else {
+            0
+        };
+        let len = tile
+            .layer_surface_flags
+            .len()
+            .max(mat_len)
+            .min(MAX_EGW_MATERIAL_LAYERS_PER_TILE);
+        let mut resolved = Vec::with_capacity(len);
+        for i in 0..len {
+            if let Some(&flags) = tile.layer_surface_flags.get(i) {
+                resolved.push(flags);
+            } else if has_material_flags {
+                resolved.push(mat_flags.get(i).copied().unwrap_or(tile.surface_flags));
+            } else {
+                resolved.push(tile.surface_flags);
+            }
+        }
+        resolved
+    }
+
+    /// Terrain material names bound to `tile`'s splat channels `R, G, B, A` (at most 4).
+    ///
+    /// Mirrors the terrain renderer: channel `i` is `tile.material_layers[i]`, or
+    /// `self.materials[i]` when the tile lists none.
+    #[must_use]
+    pub fn tile_splat_channel_materials<'a>(
+        &'a self,
+        tile: &'a EgwHeightfieldTile,
+    ) -> Vec<&'a str> {
+        if tile.material_layers.is_empty() {
+            self.materials
+                .iter()
+                .take(4)
+                .map(|m| m.name.as_str())
+                .collect()
+        } else {
+            tile.material_layers
+                .iter()
+                .take(4)
+                .map(String::as_str)
+                .collect()
+        }
+    }
+
+    /// Number of splat channels the terrain renderer blends on `tile` (`1..=4`).
+    #[must_use]
+    pub fn tile_splat_channel_count(&self, tile: &EgwHeightfieldTile) -> usize {
+        self.tile_splat_channel_materials(tile).len().clamp(1, 4)
+    }
+
+    /// Per-splat-channel affinity of grass `layer` on `tile`, resolved by terrain material name.
+    ///
+    /// Channels beyond [`Self::tile_splat_channel_count`] get `0`. An empty
+    /// [`EgwGrassLayer::material_weights`] grows on every blended channel (`1.0`).
+    #[must_use]
+    pub fn grass_channel_weights(
+        &self,
+        layer: &EgwGrassLayer,
+        tile: &EgwHeightfieldTile,
+    ) -> [f32; 4] {
+        let names = self.tile_splat_channel_materials(tile);
+        let active = names.len().clamp(1, 4);
+        std::array::from_fn(|i| {
+            if i >= active {
+                0.0
+            } else if layer.material_weights.is_empty() {
+                1.0
+            } else {
+                names
+                    .get(i)
+                    .and_then(|name| layer.material_weights.get(*name))
+                    .copied()
+                    .unwrap_or(0.0)
+            }
+        })
+    }
+
     /// Validate all structural, numeric, cap, and path safety invariants on this manifest.
     pub fn validate(&self) -> Result<(), EgwError> {
         if self.version != EGW_FORMAT_VERSION {
@@ -848,6 +1181,9 @@ impl EgwManifest {
 
         if let Some(navmesh) = &self.navmesh_path {
             validate_vfs_path("navmesh_path", navmesh)?;
+        }
+        if let Some(grass_mask) = &self.grass_mask_path {
+            validate_vfs_path("grass_mask_path", grass_mask)?;
         }
 
         if self.tiles.len() > MAX_EGW_TILES {
@@ -974,6 +1310,16 @@ impl EgwManifest {
         }
         for (idx, mat) in self.materials.iter().enumerate() {
             validate_material(idx, mat)?;
+        }
+
+        if self.grass_layers.len() > MAX_EGW_GRASS_LAYERS {
+            return Err(EgwError::LimitExceeded(format!(
+                "grass_layers count {} exceeds limit ({MAX_EGW_GRASS_LAYERS})",
+                self.grass_layers.len()
+            )));
+        }
+        for (idx, layer) in self.grass_layers.iter().enumerate() {
+            validate_grass_layer(idx, layer)?;
         }
 
         Ok(())
@@ -1197,6 +1543,12 @@ fn validate_tile(idx: usize, tile: &EgwHeightfieldTile) -> Result<(), EgwError> 
             )));
         }
     }
+    if tile.layer_surface_flags.len() > MAX_EGW_MATERIAL_LAYERS_PER_TILE {
+        return Err(EgwError::LimitExceeded(format!(
+            "tiles[{idx}].layer_surface_flags {} exceeds limit ({MAX_EGW_MATERIAL_LAYERS_PER_TILE})",
+            tile.layer_surface_flags.len()
+        )));
+    }
     Ok(())
 }
 
@@ -1302,6 +1654,123 @@ fn validate_material(idx: usize, mat: &EgwMaterialRef) -> Result<(), EgwError> {
     if let Some(p) = &mat.normal_fallback_path {
         validate_vfs_path(Field(base, "normal_fallback_path"), p)?;
     }
+    if let Some(p) = &mat.orm_ktx2_path {
+        validate_vfs_path(Field(base, "orm_ktx2_path"), p)?;
+    }
+    if let Some(p) = &mat.orm_fallback_path {
+        validate_vfs_path(Field(base, "orm_fallback_path"), p)?;
+    }
+    Ok(())
+}
+
+fn validate_grass_layer(idx: usize, layer: &EgwGrassLayer) -> Result<(), EgwError> {
+    if layer.name.trim().is_empty() {
+        return Err(EgwError::Parse(format!(
+            "grass_layers[{idx}].name must not be empty"
+        )));
+    }
+    let base = Indexed("grass_layers", idx);
+    validate_vfs_path(Field(base, "texture_path"), &layer.texture_path)?;
+    if !layer.density.is_finite() || layer.density < 0.0 || layer.density > 64.0 {
+        return Err(EgwError::OutOfBounds(format!(
+            "grass_layers[{idx}].density must be finite in [0, 64], got {}",
+            layer.density
+        )));
+    }
+    if !layer.min_z.is_finite() || !layer.max_z.is_finite() || layer.min_z > layer.max_z {
+        return Err(EgwError::OutOfBounds(format!(
+            "grass_layers[{idx}] elevation bounds [{}, {}] are invalid",
+            layer.min_z, layer.max_z
+        )));
+    }
+    if !layer.min_normal_z.is_finite()
+        || !layer.max_normal_z.is_finite()
+        || layer.min_normal_z > layer.max_normal_z
+        || layer.min_normal_z < -1.0
+        || layer.max_normal_z > 1.0
+    {
+        return Err(EgwError::OutOfBounds(format!(
+            "grass_layers[{idx}] normal_z bounds [{}, {}] are invalid",
+            layer.min_normal_z, layer.max_normal_z
+        )));
+    }
+    for (label, range) in [
+        ("width_range", layer.width_range),
+        ("height_range", layer.height_range),
+    ] {
+        if !range[0].is_finite()
+            || !range[1].is_finite()
+            || range[0] <= 0.0
+            || range[0] > range[1]
+        {
+            return Err(EgwError::OutOfBounds(format!(
+                "grass_layers[{idx}].{label} {range:?} is invalid"
+            )));
+        }
+    }
+    if !layer.patch_scale.is_finite() || layer.patch_scale <= 0.0 {
+        return Err(EgwError::OutOfBounds(format!(
+            "grass_layers[{idx}].patch_scale must be finite and positive"
+        )));
+    }
+    if !layer.max_distance.is_finite() || layer.max_distance <= 0.0 {
+        return Err(EgwError::OutOfBounds(format!(
+            "grass_layers[{idx}].max_distance must be finite and positive"
+        )));
+    }
+    if !layer.wind_strength.is_finite() || layer.wind_strength < 0.0 {
+        return Err(EgwError::OutOfBounds(format!(
+            "grass_layers[{idx}].wind_strength must be finite and non-negative"
+        )));
+    }
+    if !layer.edge_bias.is_finite()
+        || !layer.moisture_bias.is_finite()
+        || !layer.patch_threshold.is_finite()
+    {
+        return Err(EgwError::OutOfBounds(format!(
+            "grass_layers[{idx}] contains invalid biases"
+        )));
+    }
+    if layer.material_weights.len() > MAX_EGW_GRASS_MATERIAL_WEIGHTS {
+        return Err(EgwError::LimitExceeded(format!(
+            "grass_layers[{idx}].material_weights count {} exceeds limit \
+             ({MAX_EGW_GRASS_MATERIAL_WEIGHTS})",
+            layer.material_weights.len()
+        )));
+    }
+    for (name, weight) in &layer.material_weights {
+        if name.trim().is_empty() || !weight.is_finite() || *weight < 0.0 {
+            return Err(EgwError::OutOfBounds(format!(
+                "grass_layers[{idx}].material_weights[{name:?}] = {weight} is invalid \
+                 (needs a material name and a finite weight >= 0)"
+            )));
+        }
+    }
+    if !(1..=MAX_EGW_GRASS_CARDS).contains(&layer.cards) {
+        return Err(EgwError::OutOfBounds(format!(
+            "grass_layers[{idx}].cards must be in 1..={MAX_EGW_GRASS_CARDS}, got {}",
+            layer.cards
+        )));
+    }
+    for (label, value, lo, hi) in [
+        (
+            "alpha_cutoff",
+            layer.alpha_cutoff,
+            MIN_EGW_GRASS_ALPHA_CUTOFF,
+            0.95,
+        ),
+        ("roughness", layer.roughness, 0.0, 1.0),
+        ("base_shade", layer.base_shade, 0.0, 1.0),
+        ("fade_start", layer.fade_start, 0.0, 0.99),
+    ] {
+        if !value.is_finite() || !(lo..=hi).contains(&value) {
+            return Err(EgwError::OutOfBounds(format!(
+                "grass_layers[{idx}].{label} must be in [{lo}, {hi}], got {value}"
+            )));
+        }
+    }
+    validate_vec3_finite(Field(base, "tint_base"), layer.tint_base)?;
+    validate_vec3_finite(Field(base, "tint_tip"), layer.tint_tip)?;
     Ok(())
 }
 
@@ -1458,6 +1927,7 @@ mod tests {
             world_mins: [-16_384.0, -16_384.0, -512.0],
             world_maxs: [16_384.0, 16_384.0, 4_096.0],
             navmesh_path: Some("maps/test_valley.nav".to_owned()),
+            grass_mask_path: Some("maps/test_valley/grass_mask.tga".to_owned()),
             entity_string: "{\n\"classname\" \"worldspawn\"\n}\n".to_owned(),
             territory_links: vec![("hq_allies".to_owned(), "bridge".to_owned())],
             interior_lightmaps: vec!["maps/test_valley/lm_0000.tga".to_owned()],
@@ -1483,6 +1953,7 @@ mod tests {
                 splat_path: Some("maps/test_valley/tile_0_0_splat.png".to_owned()),
                 surface_flags: 0x0010_0000,
                 material_layers: vec!["grass".to_owned(), "rock".to_owned()],
+                layer_surface_flags: vec![0x0008_0000, 0x0100_0000],
             }],
             instances: vec![EgwInstance {
                 model_path: "models/mapobjects/barn.glb".to_owned(),
@@ -1570,8 +2041,70 @@ mod tests {
                 fallback_path: "textures/terrain/grass.tga".to_owned(),
                 normal_ktx2_path: Some("textures/terrain/grass_n.ktx2".to_owned()),
                 normal_fallback_path: Some("textures/terrain/grass_n.png".to_owned()),
+                orm_ktx2_path: Some("textures/terrain/grass_orm.ktx2".to_owned()),
+                orm_fallback_path: Some("textures/terrain/grass_orm.png".to_owned()),
+                surface_flags: 0x0008_0000,
+            }],
+            grass_layers: vec![EgwGrassLayer {
+                min_z: -128.0,
+                max_z: 1024.0,
+                edge_bias: 0.25,
+                seed: 42,
+                cards: 2,
+                material_weights: BTreeMap::from([("grass".to_owned(), 1.0)]),
+                ..EgwGrassLayer::with_defaults("meadow", "models/foliage/grassfoliage1")
             }],
         }
+    }
+
+    #[test]
+    fn grass_weights_resolve_by_material_name_not_channel_order() {
+        let manifest = sample_manifest();
+        let mut tile = manifest.tiles[0].clone();
+        let layer = &manifest.grass_layers[0];
+        // `grass` is channel R here, then moved to channel B: affinity follows the name.
+        assert_eq!(
+            manifest.grass_channel_weights(layer, &tile),
+            [1.0, 0.0, 0.0, 0.0]
+        );
+        tile.material_layers = vec!["snow".to_owned(), "rock".to_owned(), "grass".to_owned()];
+        assert_eq!(
+            manifest.grass_channel_weights(layer, &tile),
+            [0.0, 0.0, 1.0, 0.0]
+        );
+        assert_eq!(manifest.tile_splat_channel_count(&tile), 3);
+
+        // Empty weights grow on every channel the terrain actually blends.
+        let anywhere = EgwGrassLayer::with_defaults("anywhere", "models/foliage/grassfoliage1");
+        assert_eq!(
+            manifest.grass_channel_weights(&anywhere, &tile),
+            [1.0, 1.0, 1.0, 0.0]
+        );
+
+        // Tiles without `material_layers` bind channels to the manifest `materials` order.
+        tile.material_layers.clear();
+        assert_eq!(manifest.tile_splat_channel_materials(&tile), vec!["grass"]);
+        assert_eq!(
+            manifest.grass_channel_weights(layer, &tile),
+            [1.0, 0.0, 0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_grass_layer_look_and_weights() {
+        let mut bad_cards = sample_manifest();
+        bad_cards.grass_layers[0].cards = 0;
+        assert!(bad_cards.validate().is_err());
+
+        let mut bad_cutoff = sample_manifest();
+        bad_cutoff.grass_layers[0].alpha_cutoff = 0.01;
+        assert!(bad_cutoff.validate().is_err());
+
+        let mut bad_weight = sample_manifest();
+        bad_weight.grass_layers[0]
+            .material_weights
+            .insert("rock".to_owned(), -1.0);
+        assert!(bad_weight.validate().is_err());
     }
 
     #[test]
@@ -1813,5 +2346,123 @@ mod tests {
             EgwSurfaceTable::parse(&" ".repeat(MAX_EGW_SURFACE_BYTES + 1)),
             Err(EgwError::TooLarge)
         ));
+    }
+
+    #[test]
+    fn parses_legacy_manifest_without_layer_surface_flags_or_orm_paths() {
+        let legacy_toml = r#"
+version = 1
+name = "legacy_valley"
+world_mins = [-4096.0, -4096.0, -128.0]
+world_maxs = [4096.0, 4096.0, 1024.0]
+
+[[tiles]]
+origin_xy = [-4096.0, -4096.0]
+tile_size = 8192.0
+resolution = 17
+min_z = -64.0
+max_z = 512.0
+height_path = "maps/legacy_valley/tile_0.ehf"
+splat_path = "maps/legacy_valley/tile_0_splat.png"
+surface_flags = 524288
+material_layers = ["grass", "rock"]
+
+[[materials]]
+name = "grass"
+fallback_path = "textures/terrain/grass.tga"
+"#;
+        let parsed = EgwManifest::parse(legacy_toml).expect("legacy manifest must still parse");
+        assert!(parsed.tiles[0].layer_surface_flags.is_empty());
+        assert_eq!(parsed.materials[0].surface_flags, 0);
+        assert!(parsed.materials[0].orm_ktx2_path.is_none());
+        assert!(parsed.materials[0].orm_fallback_path.is_none());
+        let resolved = parsed.resolve_tile_layer_surface_flags(&parsed.tiles[0]);
+        assert!(resolved.is_empty());
+    }
+
+    #[test]
+    fn validates_layer_surface_flags_and_material_orm_paths() {
+        let mut too_many = sample_manifest();
+        too_many.tiles[0].layer_surface_flags = vec![0; MAX_EGW_MATERIAL_LAYERS_PER_TILE + 1];
+        let err = too_many.validate();
+        assert!(matches!(err, Err(EgwError::LimitExceeded(_))));
+
+        let mut bad_orm_ktx2 = sample_manifest();
+        bad_orm_ktx2.materials[0].orm_ktx2_path = Some("../escape_orm.ktx2".to_owned());
+        let err = bad_orm_ktx2.validate();
+        assert!(matches!(err, Err(EgwError::Parse(_))));
+
+        let mut bad_orm_fallback = sample_manifest();
+        bad_orm_fallback.materials[0].orm_fallback_path = Some("/abs/orm.png".to_owned());
+        let err = bad_orm_fallback.validate();
+        assert!(matches!(err, Err(EgwError::Parse(_))));
+    }
+
+    #[test]
+    fn resolves_tile_layer_surface_flags_with_explicit_material_and_fallback_precedence() {
+        const GRASS: u32 = 0x0008_0000;
+        const GRAVEL: u32 = 0x0010_0000;
+        const SNOW: u32 = 0x0040_0000;
+
+        let mut manifest = sample_manifest();
+        manifest.materials = vec![
+            EgwMaterialRef {
+                name: "grass".to_owned(),
+                ktx2_path: None,
+                fallback_path: "textures/terrain/grass.tga".to_owned(),
+                normal_ktx2_path: None,
+                normal_fallback_path: None,
+                orm_ktx2_path: None,
+                orm_fallback_path: None,
+                surface_flags: GRASS,
+            },
+            EgwMaterialRef {
+                name: "rock".to_owned(),
+                ktx2_path: None,
+                fallback_path: "textures/terrain/rock.tga".to_owned(),
+                normal_ktx2_path: None,
+                normal_fallback_path: None,
+                orm_ktx2_path: None,
+                orm_fallback_path: None,
+                surface_flags: 0,
+            },
+            EgwMaterialRef {
+                name: "snow".to_owned(),
+                ktx2_path: None,
+                fallback_path: "textures/terrain/snow.tga".to_owned(),
+                normal_ktx2_path: None,
+                normal_fallback_path: None,
+                orm_ktx2_path: None,
+                orm_fallback_path: None,
+                surface_flags: SNOW,
+            },
+        ];
+        manifest.tiles[0].material_layers =
+            vec!["grass".to_owned(), "rock".to_owned(), "snow".to_owned()];
+
+        // 1. Inherit material surface flags when tile.layer_surface_flags is empty (preserving `0`
+        //    for rock so it stays FOOTSTEP_NORMAL).
+        manifest.tiles[0].layer_surface_flags.clear();
+        assert_eq!(
+            manifest.resolve_tile_layer_surface_flags(&manifest.tiles[0]),
+            vec![GRASS, 0, SNOW]
+        );
+
+        // 2. Explicit tile.layer_surface_flags overrides matching indices (including explicit `0`),
+        //    while remaining channels inherit from materials.
+        manifest.tiles[0].layer_surface_flags = vec![GRAVEL, 0];
+        assert_eq!(
+            manifest.resolve_tile_layer_surface_flags(&manifest.tiles[0]),
+            vec![GRAVEL, 0, SNOW]
+        );
+
+        // 3. When neither tile nor materials declare per-layer flags, returns empty so callers fall
+        //    back to `tile.surface_flags`.
+        manifest.tiles[0].layer_surface_flags.clear();
+        for mat in &mut manifest.materials {
+            mat.surface_flags = 0;
+        }
+        let resolved = manifest.resolve_tile_layer_surface_flags(&manifest.tiles[0]);
+        assert!(resolved.is_empty());
     }
 }

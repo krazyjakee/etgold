@@ -35,6 +35,7 @@ use crate::render::presets::{RenderSettings, VisualPreset};
 
 pub mod atmosphere;
 pub mod gpu_culling;
+pub mod grass;
 pub mod impostor;
 pub mod lod;
 pub mod props;
@@ -729,10 +730,25 @@ pub fn load_egw_world(
             });
         match decoded {
             Ok(data) => {
-                colliders.push(etgold_physics::EgwHeightfieldData::new(
-                    tile.clone(),
-                    data.clone(),
-                ));
+                let mut entry = etgold_physics::EgwHeightfieldData::new(tile.clone(), data.clone());
+                let layer_flags = manifest.resolve_tile_layer_surface_flags(tile);
+                if !layer_flags.is_empty()
+                    && let Some(splat_path) = tile.splat_path.as_deref()
+                    && let Some(splat) = load_egw_rgba_image(vfs, splat_path)
+                {
+                    let active_layers = if tile.material_layers.is_empty() {
+                        manifest.materials.len().max(layer_flags.len()).clamp(1, 4)
+                    } else {
+                        tile.material_layers.len().clamp(1, 4)
+                    };
+                    entry = entry.with_rgba_splat(
+                        splat.width(),
+                        splat.height(),
+                        splat.as_raw(),
+                        active_layers,
+                    );
+                }
+                colliders.push(entry);
                 tiles.push((tile.clone(), data));
             }
             Err(err) => {
@@ -1223,6 +1239,30 @@ struct LoadedEgwMaterial {
     diffuse_rgba: Option<image::RgbaImage>,
     diffuse_tex: Option<Handle<Image>>,
     normal_tex: Option<Handle<Image>>,
+    orm_tex: Option<Handle<Image>>,
+}
+
+fn load_egw_sidecar_rgba(
+    vfs: &etgold_vfs::Vfs,
+    base_paths: &[&str],
+    suffix: &str,
+) -> Option<image::RgbaImage> {
+    for &base in base_paths {
+        for candidate in terrain_material::derive_sidecar_candidates(base, suffix) {
+            if let Some(rgba) = load_egw_rgba_image(vfs, &candidate) {
+                return Some(rgba);
+            }
+        }
+    }
+    None
+}
+
+fn is_standalone_roughness_path(path: &str) -> bool {
+    let normalized = path.trim().replace('\\', "/");
+    let file = normalized.rsplit('/').next().unwrap_or(&normalized);
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    let bytes = stem.as_bytes();
+    bytes.len() >= 2 && bytes[bytes.len() - 2..].eq_ignore_ascii_case(b"_r")
 }
 
 fn load_egw_rgba_image(vfs: &etgold_vfs::Vfs, path: &str) -> Option<image::RgbaImage> {
@@ -1265,9 +1305,10 @@ fn load_egw_materials(
     let mut out = HashMap::with_capacity(refs.len());
     for mat_ref in refs {
         // Image path, extension-less stock texture, or Q3 shader name (#138).
+        let shader_img = stock::shader_image_path(&vfs_res.shaders, &mat_ref.fallback_path);
         let diffuse_rgba = load_egw_rgba_image(vfs, &mat_ref.fallback_path).or_else(|| {
-            stock::shader_image_path(&vfs_res.shaders, &mat_ref.fallback_path)
-                .and_then(|p| load_egw_rgba_image(vfs, &p))
+            let path = shader_img.as_deref()?;
+            load_egw_rgba_image(vfs, path)
         });
         if diffuse_rgba.is_none()
             && let Some(ktx2_path) = mat_ref.ktx2_path.as_deref()
@@ -1284,13 +1325,38 @@ fn load_egw_materials(
             .clone()
             .map(|rgba| images.add(build_egw_image(rgba, TextureFormat::Rgba8UnormSrgb, true)));
 
+        let mut sidecar_bases = Vec::with_capacity(2);
+        sidecar_bases.push(mat_ref.fallback_path.as_str());
+        if let Some(shader_path) = shader_img.as_deref() {
+            sidecar_bases.push(shader_path);
+        }
+
         let normal_tex = mat_ref
             .normal_fallback_path
             .as_deref()
             .and_then(|p| load_egw_rgba_image(vfs, p))
+            .or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_n"))
             .map(|rgba| images.add(build_egw_image(rgba, TextureFormat::Rgba8Unorm, true)));
 
-        if diffuse_rgba.is_none() && normal_tex.is_none() {
+        let (explicit_orm, explicit_rough) = match mat_ref.orm_fallback_path.as_deref() {
+            Some(path) => match load_egw_rgba_image(vfs, path) {
+                Some(img) if is_standalone_roughness_path(path) => (None, Some(img)),
+                Some(img) => (Some(img), None),
+                None => (None, None),
+            },
+            None => (None, None),
+        };
+        let orm_rgba = explicit_orm.or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_orm"));
+        let rough_rgba =
+            explicit_rough.or_else(|| load_egw_sidecar_rgba(vfs, &sidecar_bases, "_r"));
+        let orm_tex = terrain_material::compose_terrain_orm_rgba(
+            orm_rgba.as_ref(),
+            rough_rgba.as_ref(),
+            terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
+        )
+        .map(|rgba| images.add(build_egw_image(rgba, TextureFormat::Rgba8Unorm, true)));
+
+        if diffuse_rgba.is_none() && normal_tex.is_none() && orm_tex.is_none() {
             // Keep entry only if any image decoded; otherwise callers fall back cleanly.
             continue;
         }
@@ -1300,6 +1366,7 @@ fn load_egw_materials(
                 diffuse_rgba,
                 diffuse_tex,
                 normal_tex,
+                orm_tex,
             },
         );
     }
@@ -1464,6 +1531,12 @@ struct TerrainGpuContext<'a> {
     materials: &'a mut Assets<terrain_material::EgwTerrainMaterial>,
     /// 1×1 white repeating texture bound for splat channels without a layer texture.
     white: Handle<Image>,
+    /// 1×1 repeating flat normal fallback for layers without a `_n` normal map (#153).
+    flat_normal: Handle<Image>,
+    /// 1×1 repeating default ORM fallback for layers without `_r` / `_orm` sidecars (#153).
+    default_orm: Handle<Image>,
+    /// Whether per-layer normal and ORM maps are active on the current hardware tier (#153).
+    pbr_maps: bool,
 }
 
 /// Resolve the material of `tile`: the GPU splat material when available (splat map + at least
@@ -1539,6 +1612,39 @@ fn resolve_tile_material(
                     },
                 )
             });
+            let mut has_layer_normal = [false; 4];
+            let normals: [Option<Handle<Image>>; 4] = std::array::from_fn(|i| {
+                let tex = if gpu.pbr_maps {
+                    channels
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .and_then(|m| m.normal_tex.clone())
+                } else {
+                    None
+                };
+                has_layer_normal[i] = tex.is_some();
+                Some(tex.unwrap_or_else(|| gpu.flat_normal.clone()))
+            });
+            let mut has_layer_orm = [false; 4];
+            let orms: [Option<Handle<Image>>; 4] = std::array::from_fn(|i| {
+                let tex = if gpu.pbr_maps {
+                    channels
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .and_then(|m| m.orm_tex.clone())
+                } else {
+                    None
+                };
+                has_layer_orm[i] = tex.is_some();
+                Some(tex.unwrap_or_else(|| gpu.default_orm.clone()))
+            });
+            let pbr_flags = terrain_material::pack_terrain_pbr_flags(
+                has_layer_normal,
+                has_layer_orm,
+                gpu.pbr_maps,
+            );
             let layer_units = tile.tile_size / default_repeat;
             let layer_units = if layer_units.is_finite() && layer_units > 1.0 {
                 layer_units
@@ -1546,6 +1652,8 @@ fn resolve_tile_material(
                 384.0
             };
             let [layer0, layer1, layer2, layer3] = layers;
+            let [normal0, normal1, normal2, normal3] = normals;
+            let [orm0, orm1, orm2, orm3] = orms;
             let height_data = images.add(terrain_quadtree::build_tile_terrain_data_image(
                 tile,
                 tile_data,
@@ -1555,11 +1663,9 @@ fn resolve_tile_material(
             let mat = gpu.materials.add(terrain_material::EgwTerrainMaterial {
                 base: StandardMaterial {
                     base_color: Color::WHITE,
-                    normal_map_texture: normal_handle,
-                    // Mesh UVs stay in tile space for the splat map; the layer normal map tiles
-                    // at the same world scale as the albedo layers.
-                    uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(default_repeat)),
-                    perceptual_roughness: 0.93,
+                    // Per-layer normal maps are blended inside `egw_terrain.wgsl` (#153).
+                    normal_map_texture: None,
+                    perceptual_roughness: terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
                     reflectance: 0.18,
                     // GPU-displaced CDLOD patches wind CCW upward (+Y) with no skirts, so hardware
                     // backface culling cuts terrain rasterization overhead in half (#139).
@@ -1575,7 +1681,7 @@ fn resolve_tile_material(
                             channels.len().max(1) as f32,
                             terrain_material::EGW_TERRAIN_COARSE_MIX,
                             quadtree_split_scale,
-                            0.0,
+                            pbr_flags,
                         ),
                         tile_bounds: Vec4::new(
                             tile.origin_xy[0],
@@ -1596,6 +1702,14 @@ fn resolve_tile_material(
                     layer2,
                     layer3,
                     height_data: Some(height_data),
+                    normal0,
+                    normal1,
+                    normal2,
+                    normal3,
+                    orm0,
+                    orm1,
+                    orm2,
+                    orm3,
                 },
             });
             return (TileMaterial::Splat(mat), style);
@@ -1708,10 +1822,17 @@ fn apply_egw_sun_light(
         amb.affects_lightmapped_meshes = false;
     }
 
+    // Tighter shadow biases on `.egw` worlds prevent Peter Panning (detached shadows) on small
+    // grounded props like sandbags, crates, fuel drums, and fence posts across far CSM cascades.
+    const EGW_SHADOW_DEPTH_BIAS: f32 = 0.15;
+    const EGW_SHADOW_NORMAL_BIAS: f32 = 0.65;
+
     if let Some((mut dl, mut tf, mut meta)) = existing_suns.iter_mut().next() {
         dl.color = sun_color;
         dl.illuminance = illuminance;
         dl.shadow_maps_enabled = profile.directional_shadows;
+        dl.shadow_depth_bias = EGW_SHADOW_DEPTH_BIAS;
+        dl.shadow_normal_bias = EGW_SHADOW_NORMAL_BIAS;
         *tf = sun_transform;
         meta.base_illuminance = base_illuminance;
     } else {
@@ -1726,8 +1847,8 @@ fn apply_egw_sun_light(
                 illuminance,
                 shadow_maps_enabled: profile.directional_shadows,
                 affects_lightmapped_mesh_diffuse: false,
-                shadow_depth_bias: 0.4,
-                shadow_normal_bias: 2.5,
+                shadow_depth_bias: EGW_SHADOW_DEPTH_BIAS,
+                shadow_normal_bias: EGW_SHADOW_NORMAL_BIAS,
                 ..default()
             },
             cascade_config,
@@ -2045,6 +2166,7 @@ pub fn spawn_egw_world_system(
             .ok()
             .as_deref(),
     );
+    let pbr_maps = terrain_material::terrain_pbr_maps_enabled(tier);
     let mut gpu_ctx = terrain_materials
         .as_deref_mut()
         .filter(|_| gpu_terrain)
@@ -2055,6 +2177,11 @@ pub fn spawn_egw_world_system(
                 TextureFormat::Rgba8UnormSrgb,
                 true,
             )),
+            flat_normal: images.add(terrain_material::build_flat_normal_image()),
+            default_orm: images.add(terrain_material::build_default_orm_image(
+                terrain_material::EGW_TERRAIN_DEFAULT_ROUGHNESS,
+            )),
+            pbr_maps,
         });
     let bake_max_dim = if tier == Some(HardwareTier::Software) {
         512
@@ -3226,6 +3353,7 @@ mod tests {
             splat_path: None,
             surface_flags: 0,
             material_layers: Vec::new(),
+            layer_surface_flags: Vec::new(),
         };
         let data = EgwHeightfieldTileData {
             width: 9,
@@ -3463,6 +3591,7 @@ mod tests {
             splat_path: None,
             surface_flags: 0,
             material_layers: Vec::new(),
+            layer_surface_flags: Vec::new(),
         };
         let data = EgwHeightfieldTileData {
             width: 9,
@@ -3559,6 +3688,7 @@ mod tests {
             world_mins: [-32_768.0, -32_768.0, -512.0],
             world_maxs: [32_768.0, 32_768.0, 4_096.0],
             navmesh_path: None,
+            grass_mask_path: None,
             entity_string: String::new(),
             territory_links: Vec::new(),
             interior_lightmaps: Vec::new(),
@@ -3573,6 +3703,7 @@ mod tests {
             bsp_prefabs: Vec::new(),
             territories: Vec::new(),
             materials: Vec::new(),
+            grass_layers: Vec::new(),
         }
     }
 
@@ -3612,6 +3743,7 @@ mod tests {
                 splat_path: None,
                 surface_flags: 0,
                 material_layers: Vec::new(),
+                layer_surface_flags: Vec::new(),
             };
             let data = EgwHeightfieldTileData {
                 width: 9,
@@ -4141,6 +4273,7 @@ mod tests {
             splat_path: Some("maps/test/tile_0_splat.png".to_owned()),
             surface_flags: 0,
             material_layers: vec!["terrain/dirt".to_owned()],
+            layer_surface_flags: Vec::new(),
         };
         let tile1 = EgwHeightfieldTile {
             origin_xy: [1024.0, 0.0],
@@ -4152,6 +4285,7 @@ mod tests {
             splat_path: None,
             surface_flags: 0,
             material_layers: vec!["terrain/missing".to_owned()],
+            layer_surface_flags: Vec::new(),
         };
         let data = EgwHeightfieldTileData {
             width: 5,
@@ -4167,6 +4301,9 @@ mod tests {
             fallback_path: "textures/test/dirt.png".to_owned(),
             normal_ktx2_path: None,
             normal_fallback_path: Some("textures/test/dirt_n.png".to_owned()),
+            orm_ktx2_path: None,
+            orm_fallback_path: None,
+            surface_flags: 0,
         }];
         let egw_assets = std::sync::Arc::new(EgwWorldAssets {
             manifest,
@@ -4300,6 +4437,173 @@ mod tests {
         let expected_rot =
             crate::render::vehicles::et_model_angles_to_bevy_quat(Vec3::new(0.0, 90.0, 0.0));
         assert!(tf.rotation.angle_between(expected_rot) < 1e-4);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn egw_world_wires_per_layer_surface_flags_and_terrain_pbr_maps() {
+        use etgold_physics::{CollisionWorld, MASK_SOLID, SURF_GRASS, SURF_GRAVEL, SURF_SNOW};
+
+        let root = temp_vfs_dir("terrain_pbr_surf");
+        let etmain = root.join("etmain");
+        std::fs::create_dir_all(etmain.join("maps/pbr_map")).expect("create map dir");
+
+        let mut splat = image::RgbaImage::new(4, 4);
+        for y in 0..4 {
+            for x in 0..4 {
+                let px = if x < 2 {
+                    image::Rgba([255, 0, 0, 0])
+                } else {
+                    image::Rgba([0, 255, 0, 0])
+                };
+                splat.put_pixel(x, y, px);
+            }
+        }
+        write_png_file(&etmain.join("maps/pbr_map/tile_0_splat.png"), &splat);
+        write_png_file(
+            &etmain.join("textures/pbr/grass.png"),
+            &image::RgbaImage::from_pixel(4, 4, image::Rgba([80, 140, 60, 255])),
+        );
+        write_png_file(
+            &etmain.join("textures/pbr/grass_n.png"),
+            &image::RgbaImage::from_pixel(4, 4, image::Rgba([140, 128, 250, 255])),
+        );
+        write_png_file(
+            &etmain.join("textures/pbr/grass_orm.png"),
+            &image::RgbaImage::from_pixel(4, 4, image::Rgba([210, 190, 0, 255])),
+        );
+        write_png_file(
+            &etmain.join("textures/pbr/snow.png"),
+            &image::RgbaImage::from_pixel(4, 4, image::Rgba([235, 240, 248, 255])),
+        );
+        write_png_file(
+            &etmain.join("textures/pbr/snow_r.png"),
+            &image::RgbaImage::from_pixel(4, 4, image::Rgba([120, 120, 120, 255])),
+        );
+
+        let tile = EgwHeightfieldTile {
+            origin_xy: [0.0, 0.0],
+            tile_size: 1024.0,
+            resolution: 9,
+            min_z: 0.0,
+            max_z: 128.0,
+            height_path: "maps/pbr_map/tile_0.ehf".to_owned(),
+            splat_path: Some("maps/pbr_map/tile_0_splat.png".to_owned()),
+            surface_flags: SURF_GRAVEL,
+            material_layers: vec!["grass".to_owned(), "snow".to_owned()],
+            layer_surface_flags: Vec::new(),
+        };
+        let data = EgwHeightfieldTileData {
+            width: 9,
+            height: 9,
+            min_z: 0.0,
+            max_z: 128.0,
+            samples: vec![0; 81],
+        };
+        std::fs::write(etmain.join(&tile.height_path), data.encode_ehf()).expect("write ehf");
+
+        let mut manifest = test_manifest(vec![tile], Vec::new());
+        manifest.materials = vec![
+            EgwMaterialRef {
+                name: "grass".to_owned(),
+                ktx2_path: None,
+                fallback_path: "textures/pbr/grass.png".to_owned(),
+                normal_ktx2_path: None,
+                normal_fallback_path: None,
+                orm_ktx2_path: None,
+                orm_fallback_path: None,
+                surface_flags: SURF_GRASS,
+            },
+            EgwMaterialRef {
+                name: "snow".to_owned(),
+                ktx2_path: None,
+                fallback_path: "textures/pbr/snow.png".to_owned(),
+                normal_ktx2_path: None,
+                normal_fallback_path: None,
+                orm_ktx2_path: None,
+                orm_fallback_path: None,
+                surface_flags: SURF_SNOW,
+            },
+        ];
+        std::fs::write(
+            etmain.join("maps/pbr_map.egw"),
+            manifest.to_manifest_string().expect("serialize egw"),
+        )
+        .expect("write egw");
+
+        let vfs = std::sync::Arc::new(
+            etgold_vfs::Vfs::mount(etgold_vfs::VfsConfig::new(&root, &root, "etmain"))
+                .expect("mount vfs"),
+        );
+
+        // 1. `load_egw_world` wires splat weights into `EgwCollisionWorld` for per-layer SURF_*.
+        let (egw_assets, world) = load_egw_world(&vfs, "pbr_map").expect("load_egw_world");
+        let grass_hit = world.box_trace(
+            Vec3::new(256.0, 512.0, 64.0),
+            Vec3::new(256.0, 512.0, -32.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0,
+            MASK_SOLID,
+        );
+        let snow_hit = world.box_trace(
+            Vec3::new(768.0, 512.0, 64.0),
+            Vec3::new(768.0, 512.0, -32.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0,
+            MASK_SOLID,
+        );
+        assert_eq!(grass_hit.surface_flags, SURF_GRASS);
+        assert_eq!(snow_hit.surface_flags, SURF_SNOW);
+
+        // 2. On High tier, GPU splat material discovers `_n`, `_orm`, and `_r` sidecars and sets
+        //    per-layer PBR bits (layer 0 normal + layer 0/1 ORM => 0b0011_0001).
+        let egw_assets = std::sync::Arc::new(egw_assets);
+        let spawn_for_tier = |tier: HardwareTier| -> terrain_material::EgwTerrainMaterial {
+            let default_hp = HardwareProfileState::default();
+            let hp = HardwareProfileState {
+                recommendation: crate::hardware_profile::HardwareRecommendation {
+                    tier,
+                    ..default_hp.recommendation
+                },
+                ..default_hp
+            };
+            let mut app = App::new();
+            app.init_resource::<Assets<Mesh>>()
+                .init_resource::<Assets<StandardMaterial>>()
+                .init_resource::<Assets<Image>>()
+                .init_resource::<Assets<terrain_material::EgwTerrainMaterial>>()
+                .init_resource::<Assets<impostor::EgwImpostorMaterial>>()
+                .init_resource::<EgwWorldRenderState>()
+                .init_resource::<ClearColor>()
+                .insert_resource(hp)
+                .insert_resource(crate::render::MapVfsResource {
+                    vfs: std::sync::Arc::clone(&vfs),
+                    shaders: std::sync::Arc::new(etgold_shader::ShaderLibrary::default()),
+                })
+                .insert_resource(crate::render::LoadedMapAssets {
+                    egw: Some(std::sync::Arc::clone(&egw_assets)),
+                    ..Default::default()
+                })
+                .add_systems(Update, spawn_egw_world_system);
+            app.update();
+            let mats = app
+                .world()
+                .resource::<Assets<terrain_material::EgwTerrainMaterial>>();
+            let (_, mat) = mats.iter().next().expect("terrain splat material");
+            mat.clone()
+        };
+
+        let high_mat = spawn_for_tier(HardwareTier::High);
+        assert!(high_mat.base.normal_map_texture.is_none());
+        assert_eq!(high_mat.extension.params.info.w as u32, 0b0011_0001);
+
+        // 3. On Low tier, per-layer PBR sampling stays disabled (`info.w == 0`).
+        let low_mat = spawn_for_tier(HardwareTier::Low);
+        assert!(low_mat.base.normal_map_texture.is_none());
+        assert_eq!(low_mat.extension.params.info.w, 0.0);
 
         let _ = std::fs::remove_dir_all(&root);
     }

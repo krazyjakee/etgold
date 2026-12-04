@@ -339,6 +339,7 @@ mod tests {
             world_mins: [-1024.0, -1024.0, -64.0],
             world_maxs: [1024.0, 1024.0, 512.0],
             navmesh_path: None,
+            grass_mask_path: None,
             entity_string: "{\n\"classname\" \"worldspawn\"\n}\n".to_owned(),
             territory_links: Vec::new(),
             interior_lightmaps: Vec::new(),
@@ -353,6 +354,7 @@ mod tests {
             bsp_prefabs: Vec::new(),
             territories: Vec::new(),
             materials: Vec::new(),
+            grass_layers: Vec::new(),
         };
         fs::write(
             maps_dir.join("quiet_valley.egw"),

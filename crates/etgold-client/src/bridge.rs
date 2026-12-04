@@ -278,6 +278,8 @@ fn download_frame_system(
         } else if let Some(net) = session.net.as_mut() {
             info!("downloads complete; requesting the gamestate");
             let _ = net.queue_reliable_command("donedl");
+            session.link.donedl_sent_secs = Some(time.elapsed_secs_f64());
+            session.link.donedl_resends = 0;
         }
     }
 }

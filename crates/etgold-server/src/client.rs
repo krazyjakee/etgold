@@ -101,6 +101,10 @@ pub struct ServerClient {
     pub gamestate_message_num: Option<i32>,
     /// Timestamp when the last `svc_gamestate` was transmitted (for resend rate limiting, #66).
     pub last_gamestate_sent_at: Option<Instant>,
+    /// `true` while a `donedl` gamestate waits for staged Netchan fragments to drain or for the
+    /// resend interval to pass (`SV_Netchan_Transmit` queues it rather than dropping it). The
+    /// client sends `donedl` once, so the request must survive until it is answered.
+    pub gamestate_requested: bool,
     /// Timestamp of the last accepted `userinfo` update broadcast (for spam throttling, #66).
     pub last_userinfo_broadcast_at: Option<Instant>,
     /// Timestamp of the last accepted `say` / `say_team` chat command (for spam throttling, #66).
@@ -182,6 +186,7 @@ impl ServerClient {
             gamestate_sent: false,
             gamestate_message_num: None,
             last_gamestate_sent_at: None,
+            gamestate_requested: false,
             last_userinfo_broadcast_at: None,
             last_say_at: None,
             next_fragment_send_at: now,
@@ -571,6 +576,7 @@ impl ServerClient {
         }
         if gamestate.is_some() {
             self.gamestate_sent = true;
+            self.gamestate_requested = false;
             self.gamestate_message_num = Some(outgoing_seq);
             if let Some(ts) = now {
                 self.last_gamestate_sent_at = Some(ts);
@@ -696,6 +702,7 @@ impl ServerClient {
         self.gamestate_sent = false;
         self.gamestate_message_num = None;
         self.last_gamestate_sent_at = None;
+        self.gamestate_requested = false;
         self.pure_verified = false;
         self.delta_message = -1;
         self.force_no_delta = true;

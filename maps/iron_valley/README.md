@@ -8,11 +8,13 @@ Wolfenstein: Enemy Territory map (#138).
 **Assets.** ETGold clients always mount the stock `pak0.pk3`, so Iron Valley *references* stock
 W:ET textures, shaders, models and the sky by VFS path and ships **only original data**:
 terrain heightfields, splat maps, the command map, entity / brush layout, collision, and
-procedural prop geometry (`.glb`) whose glTF material *names* are stock shader paths. No
-`pak0.pk3` file (image, model or shader) is copied into the pack, and building the pack never
-reads `pak0.pk3` (stock texture sizes, colours and model bounds are hard-coded in
-`crates/etgold-modkit/src/showcase/stock.rs`). Everything is generated deterministically by
-`etgold_modkit::showcase`.
+34 authored Blender static prop `.glb` pairs (LOD0 + LOD1) under
+[`maps/iron_valley/props/`](./props/README.md) whose stock materials reference W:ET shaders by
+VFS name (with 100% original embedded PBR textures only where needed, such as `camo_net_canopy`,
+`tarp_cargo_stack`, and `tree_slim`). No `pak0.pk3` file (image, model or shader) is copied into
+the pack, and building the pack never reads `pak0.pk3` (stock terrain averages and model bounds
+are hard-coded in `crates/etgold-modkit/src/showcase/stock.rs`). Everything is assembled
+deterministically by `etgold_modkit::showcase`.
 
 ## Layout Overview
 
@@ -35,15 +37,15 @@ reads `pak0.pk3` (stock texture sizes, colours and model bounds are hard-coded i
 
   | Territory | Centre (x, y) | Contents |
   |-----------|---------------|----------|
-  | `axis_hq` (Axis HQ) | `(-19,456, 0)` | elevated plateau, 64 `team_CTF_redspawn`, 3 tank + 3 truck pads |
+  | `axis_hq` (Axis HQ) | `(-19,456, 0)` | elevated plateau, 4 concrete `hq_garage` motor shelters, radio mast, camo canopies, rear timber palisade, bunkers, watchtowers, 64 `team_CTF_redspawn`, 3 tank + 3 truck pads |
   | `westbrook` | `(-11,200, 8,600)` | church + 8 village buildings around square, capture point A (`r=440`), 12 forward spawns |
-  | `kesselfeld` | `(-11,400, -8,400)` | farmhouse, barns, orchard, plowed fields, capture point A (`r=420`), 12 forward spawns |
-  | `radar_hill` | `(2,800, 15,400)` | craggy summit bunkers, watchtowers, centered radar dish, capture point A (`r=460`), 12 forward spawns |
-  | `millford` | `(-960, 200)` / `(1,489, -200)` | two-bank bridgehead town, points A & B (`r=420`), 24 forward spawns |
-  | `rail_depot` | `(-4,000, -15,400)` | gravel yard beside south bend, warehouses, ramped loading platform, twin rail tracks, bunker, towers, capture point A (`r=480`), 11 forward spawns |
-  | `hollow_farm` | `(11,400, 8,400)` | farmhouse, barns, orchard, plowed fields, capture point A (`r=420`), 12 forward spawns |
+  | `kesselfeld` | `(-11,400, -8,400)` | farmhouse, barns, orchard, fenced plowed fields, capture point A (`r=420`), 12 forward spawns |
+  | `radar_hill` | `(2,800, 15,400)` | craggy summit bunkers, watchtowers, giant `radar_dish_large` + `radio_mast`, camo canopies, capture point A (`r=460`), 12 forward spawns |
+  | `millford` | `(-960, 200)` / `(1,489, -200)` | two-bank bridgehead town, square crates/signposts, points A & B (`r=420`), 24 forward spawns |
+  | `rail_depot` | `(-4,000, -15,400)` | gravel yard beside south bend, warehouses, freight-loaded platform, twin `rail_track` sidings with buffer stops, boxcars, gondolas & flatcar, timber palisade, bunker, towers, radio mast, capture point A (`r=480`), 11 forward spawns |
+  | `hollow_farm` | `(11,400, 8,400)` | farmhouse, barns, orchard, fenced plowed fields, capture point A (`r=420`), 12 forward spawns |
   | `eastvale` | `(11,200, -8,600)` | church + 8 village buildings around square, capture point A (`r=440`), 12 forward spawns |
-  | `allies_hq` (Allies HQ) | `(19,456, 0)` | elevated plateau, 64 `team_CTF_bluespawn`, 3 tank + 3 truck pads |
+  | `allies_hq` (Allies HQ) | `(19,456, 0)` | elevated plateau, 4 concrete `hq_garage` motor shelters, radio mast, camo canopies, rear timber palisade, bunkers, watchtowers, 64 `team_CTF_bluespawn`, 3 tank + 3 truck pads |
 
   Links: each HQ ↔ its village, farm and `millford`; every village / farm ↔ `millford`;
   `radar_hill` ↔ `westbrook`, `hollow_farm`, `millford`; `rail_depot` ↔ `kesselfeld`,
@@ -52,20 +54,21 @@ reads `pak0.pk3` (stock texture sizes, colours and model bounds are hard-coded i
   `info_player_deathmatch` forward spawns flanking every capture site (95 total across the 7
   contested sectors, all clear of roads, buildings and water and strictly inside their owning
   territory AABBs), plus an intermission camera overlooking Millford Crossing.
-- **Props:** ~2,600 trees in noise-masked groves, woodland, tree lines and orchards; ~600
-  boulders on slopes, ridges and the rim; ~640 bushes; ~80 structures. Trees are ET-style
-  crossed leaf cards (`models/mapobjects/tree_temperate_sd/leaves_temperate1..3`, alpha-tested
-  through their stock shaders) around a `trunk_temperate` trunk; bushes use
-  `leaves_temperate2` / `plants_sd/grass_green1` cards; rocks wear
-  `rocks_sd/rock_temperate2_big`. Trees, rocks and bushes reference an LOD1 via `lod_models`;
-  buildings are HLOD-clustered per site and marked `gameplay_occluder`. Authored Blender prop sources and `.glb` assets live under
-  [`maps/iron_valley/props/`](./props/README.md).
+- **Props:** All 34 authored Blender prop archetypes under [`maps/iron_valley/props/`](./props/README.md)
+  (LOD0 + LOD1) are bundled and placed across the valley: ~2,600 trees (`tree_tall`, `tree_wide`,
+  `tree_round`, `tree_large`, `tree_slim`), ~600 boulders (`rock_boulder`, `rock_slab`, `rock_mossy`),
+  ~600 bushes (`bush_round`, `bush_low`), enterable buildings (`house`, `cottage`, `farmhouse`,
+  `barn`, `warehouse`, `church`, `hq_garage`), fortifications (`bunker`, `watchtower`,
+  `radar_dish_large`, `radio_mast`, `camo_net_canopy`, `timber_palisade`), Rail Depot rolling stock
+  and tracks (`rail_track`, `rail_buffer_stop`, `rail_boxcar`, `rail_gondola`, `rail_flatcar`), and
+  military/rural dressing (`tarp_cargo_stack`, `supply_crate`, `fuel_drum`, `road_signpost`,
+  `timber_log_pile`, `wooden_fence`). Every authored prop references its `_lod1.glb` via
+  `lod_models`; buildings and boxcars are HLOD-clustered per site and marked `gameplay_occluder`.
 - **Set dressing (stock models):** `miltary_trim/sandbag1_45.md3` sandbag walls,
-  `dragon_teeth_wils.md3` lines and `supplystands/stand_ammo` / `stand_health` at both HQs,
-  `barbwire.mdc` and a `pak75_sd/pak75.md3` at the bunkers, the Radar map's
-  `portable_radar_sd` dish on Radar Hill, `debris/rubble*` / `brick6` against village walls,
-  `furniture/barrel/barrel_a.mdc`, `spool_sd/spool.md3` and burnt-out
-  `blitz_sd/blitzbody_damaged` lorries in farm and depot yards.
+  `dragon_teeth_wils.md3` lines, `supplystands/stand_ammo` / `stand_health`, and portable
+  `portable_radar_sd` field stations at both HQs, `barbwire.mdc` and `pak75_sd/pak75.md3` at the
+  bunkers, `debris/rubble*` / `brick6` against village walls, `furniture/barrel/barrel_a.mdc`,
+  `spool_sd/spool.md3` and burnt-out `blitz_sd/blitzbody_damaged` lorries in farm and depot yards.
 - **Terrain textures:** stock temperate set aligned with the Iron Valley concept art, by name:
   `temperate_sd/dirt3` (plowed soil, road shoulders, earthy riverbanks), `grass_dense1` (meadows
   and pastures), `rock_grayvar` (craggy cliffs on Radar Hill, HQ bluffs, Westbrook ridge and the

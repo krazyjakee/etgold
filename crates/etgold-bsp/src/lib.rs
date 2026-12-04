@@ -14,11 +14,13 @@ pub mod types;
 pub use egw::{
     EGW_FORMAT_VERSION, EGW_HARD_COORD_BOUND, EGW_RECOMMENDED_COORD_BOUND,
     EGW_SURFACE_FORMAT_VERSION, EHF_MAGIC, EgwBrushFace, EgwBrushPlane, EgwBspPrefab,
-    EgwCollisionBrush, EgwCommandMap, EgwError, EgwHeightfieldTile, EgwHeightfieldTileData,
-    EgwInlineModel, EgwInstance, EgwLodEntry, EgwManifest, EgwMaterialRef, EgwPortalArea,
-    EgwProbeVolume, EgwSunLight, EgwSurfaceTable, EgwTerritoryRegion, MAX_EGW_BRUSHES,
-    MAX_EGW_INLINE_MODELS, MAX_EGW_INSTANCES, MAX_EGW_LODS_PER_INSTANCE, MAX_EGW_MANIFEST_BYTES,
-    MAX_EGW_PLANES_PER_BRUSH, MAX_EGW_PORTAL_AREAS, MAX_EGW_PREFABS, MAX_EGW_PROBE_CELLS,
+    EgwCollisionBrush, EgwCommandMap, EgwError, EgwGrassLayer, EgwHeightfieldTile,
+    EgwHeightfieldTileData, EgwInlineModel, EgwInstance, EgwLodEntry, EgwManifest, EgwMaterialRef,
+    EgwPortalArea, EgwProbeVolume, EgwSunLight, EgwSurfaceTable, EgwTerritoryRegion,
+    MAX_EGW_BRUSHES, MAX_EGW_GRASS_LAYERS, MAX_EGW_INLINE_MODELS, MAX_EGW_INSTANCES,
+    MAX_EGW_LODS_PER_INSTANCE, MAX_EGW_MANIFEST_BYTES,
+    MAX_EGW_MATERIAL_LAYERS_PER_TILE, MAX_EGW_PLANES_PER_BRUSH, MAX_EGW_PORTAL_AREAS,
+    MAX_EGW_PREFABS, MAX_EGW_PROBE_CELLS,
     MAX_EGW_SHADER_NAME_LEN, MAX_EGW_SURFACE_BYTES, MAX_EGW_SURFACE_FACES, MAX_EGW_TERRITORIES,
     MAX_EGW_TILE_RESOLUTION, MAX_EGW_TILES,
 };

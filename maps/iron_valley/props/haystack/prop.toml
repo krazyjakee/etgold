@@ -1,0 +1,30 @@
+# ETGold prop manifest for Iron Valley: haystack
+
+[prop]
+map = "iron_valley"
+name = "haystack"
+category = "cover"
+solid = true
+has_lod1 = true
+wind_sway = false
+dimensions_et = [144.0, 144.0, 112.0]
+forward_axis = "+X"
+description = "Traditional European rural conical weathered golden straw haystack around a protruding central wooden pole with tied rope collar and grounded skirt at Z=-6u, solid tactical farm cover."
+
+[[material]]
+slot = "straw_body"
+name = "haystack_straw"
+source = "original"
+albedo = "textures/straw_albedo.png"
+normal = "textures/straw_n.png"
+orm = "textures/straw_orm.png"
+roughness = 0.92
+metallic = 0.0
+
+[[material]]
+slot = "center_pole"
+source = "vfs"
+vfs_path = "models/mapobjects/tree_temperate_sd/trunk_temperate"
+fallback_srgb = [0.1179, 0.0993, 0.0761]
+roughness = 0.92
+metallic = 0.0

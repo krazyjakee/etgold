@@ -32,6 +32,7 @@ pub(crate) struct GeoAccum {
 
 impl GeoAccum {
     /// Accumulator whose UVs are box-projected at `units` Quake units per texture repeat.
+    #[allow(dead_code)]
     pub(crate) fn with_uv_scale(units: Vec2) -> Self {
         Self {
             uv_scale: Some(units.max(Vec2::splat(1.0))),
@@ -58,6 +59,7 @@ impl GeoAccum {
 
     /// Append one quad (id Tech 3 corners, counter-clockwise seen from the front) with explicit
     /// UVs and per-corner normals.
+    #[allow(dead_code)]
     pub(crate) fn push_quad_uv(
         &mut self,
         corners_et: [Vec3; 4],
@@ -144,6 +146,7 @@ impl GeoAccum {
 
     /// Append flat-shaded triangles (`tris` index `verts`, counter-clockwise seen from outside in
     /// id Tech 3 space). Every triangle gets its own vertices and face normal.
+    #[allow(dead_code)]
     pub(crate) fn push_flat(&mut self, verts_et: &[Vec3], tris: &[[u32; 3]]) {
         for tri in tris {
             let (Some(&a), Some(&b), Some(&c)) = (
@@ -170,6 +173,7 @@ impl GeoAccum {
     }
 
     /// Append smooth-shaded triangles sharing `verts` (area-weighted averaged vertex normals).
+    #[allow(dead_code)]
     pub(crate) fn push_smooth(&mut self, verts_et: &[Vec3], tris: &[[u32; 3]]) {
         let mut acc = vec![Vec3::ZERO; verts_et.len()];
         for tri in tris {
@@ -200,12 +204,14 @@ impl GeoAccum {
 
     /// Append an oriented box: `center` plus `half.x * axes[0]`, `half.y * axes[1]`,
     /// `half.z * axes[2]` (a right-handed orthonormal basis).
+    #[allow(dead_code)]
     pub(crate) fn push_oriented_box(&mut self, center: Vec3, axes: [Vec3; 3], half: Vec3) {
         let (verts, tris) = oriented_box_mesh(center, axes, half);
         self.push_flat(&verts, &tris);
     }
 
     /// Append a flat-sided frustum (cylinder / cone) around the vertical axis through `base`.
+    #[allow(dead_code)]
     pub(crate) fn push_frustum(&mut self, spec: Frustum) {
         let (verts, tris) = frustum_mesh(spec);
         if spec.smooth {
@@ -221,6 +227,7 @@ fn planar_uv(p: Vec3) -> [f32; 2] {
 }
 
 /// Vertical frustum (cylinder, cone or truncated cone) description in id Tech 3 space.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Frustum {
     /// Centre of the bottom ring.
@@ -244,6 +251,7 @@ pub(crate) struct Frustum {
 }
 
 /// Vertices and counter-clockwise triangles of a [`Frustum`].
+#[allow(dead_code)]
 pub(crate) fn frustum_mesh(f: Frustum) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     let seg = f.segments.clamp(3, 64);
     let mut verts = Vec::with_capacity(seg as usize * 2 + 2);
@@ -323,6 +331,7 @@ pub(crate) fn oriented_box_mesh(
 }
 
 /// Unit icosphere (`subdiv` midpoint subdivisions of an icosahedron), counter-clockwise outward.
+#[allow(dead_code)]
 pub(crate) fn icosphere(subdiv: u32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     let t = (1.0 + 5.0f32.sqrt()) * 0.5;
     let mut verts: Vec<Vec3> = [

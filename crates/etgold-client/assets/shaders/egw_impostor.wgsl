@@ -174,6 +174,29 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     return out;
 }
 
+@if(PREPASS_PIPELINE && !PREPASS_FRAGMENT)
+@fragment
+fn fragment(in: VertexOutput) {
+@if(VISIBILITY_RANGE_DITHER) {
+    pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+}
+@if(VERTEX_COLORS) {
+    if in.color.a < 0.999 && in.color.a <= bayer4x4(in.position.xy) {
+        discard;
+    }
+}
+
+    var atlas_uv = vec2<f32>(0.5, 0.5);
+@if(VERTEX_UVS_A) {
+    atlas_uv = in.uv;
+}
+    let albedo_sample = textureSample(egw_impostor_albedo, egw_impostor_sampler, atlas_uv);
+    let cutoff = max(egw_impostor.atlas_params.z, 0.05);
+    if albedo_sample.a < cutoff {
+        discard;
+    }
+}
+
 @if(!PREPASS_PIPELINE || PREPASS_FRAGMENT)
 @fragment
 fn fragment(

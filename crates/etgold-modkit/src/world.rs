@@ -22,10 +22,10 @@ use std::path::{Path, PathBuf};
 
 use etgold_bsp::{
     EGW_FORMAT_VERSION, EGW_HARD_COORD_BOUND, EGW_SURFACE_FORMAT_VERSION, EgwBrushFace,
-    EgwBrushPlane, EgwCollisionBrush, EgwCommandMap, EgwHeightfieldTile, EgwHeightfieldTileData,
-    EgwInlineModel, EgwInstance, EgwLodEntry, EgwManifest, EgwMaterialRef, EgwProbeVolume,
-    EgwSunLight, EgwSurfaceTable, EgwTerritoryRegion, MAX_EGW_BRUSHES, MAX_EGW_INSTANCES,
-    MAX_EGW_PLANES_PER_BRUSH, MAX_EGW_TERRITORIES,
+    EgwBrushPlane, EgwCollisionBrush, EgwCommandMap, EgwGrassLayer, EgwHeightfieldTile,
+    EgwHeightfieldTileData, EgwInlineModel, EgwInstance, EgwLodEntry, EgwManifest, EgwMaterialRef,
+    EgwProbeVolume, EgwSunLight, EgwSurfaceTable, EgwTerritoryRegion, MAX_EGW_BRUSHES,
+    MAX_EGW_INSTANCES, MAX_EGW_PLANES_PER_BRUSH, MAX_EGW_TERRITORIES,
 };
 use etgold_physics::{CONTENTS_SOLID, CONTENTS_WATER, SURF_GRASS, SURF_GRAVEL};
 use glam::Vec3;
@@ -78,6 +78,10 @@ pub struct WorldCompileInput {
     pub command_map: Option<EgwCommandMap>,
     /// Material references (KTX2 BC7/BC5 + TGA/PNG/JPG fallback).
     pub materials: Vec<EgwMaterialRef>,
+    /// Optional VFS path to world-aligned RGBA grass mask (`R`=growth, `G`=edge, `B`=moisture).
+    pub grass_mask_path: Option<String>,
+    /// Procedural GPU grass layers rendered over heightfield tiles.
+    pub grass_layers: Vec<EgwGrassLayer>,
     /// Whether to emit a TrenchBroom terrain preview `.glb` covering all heightfield tiles.
     pub generate_preview_glb: bool,
     /// Prop `.glb` bytes available at compile time, keyed by VFS path (e.g. generated models
@@ -438,6 +442,7 @@ pub(crate) fn compile_world_with_territories(
             splat_path: hf.splat_path.clone(),
             surface_flags: hf.surface_flags,
             material_layers: hf.material_layers.clone(),
+            layer_surface_flags: Vec::new(),
         });
     }
 
@@ -499,6 +504,7 @@ pub(crate) fn compile_world_with_territories(
         world_mins: world_mins.to_array(),
         world_maxs: world_maxs.to_array(),
         navmesh_path: None,
+        grass_mask_path: input.grass_mask_path.clone(),
         entity_string: entity_blocks.join("\n"),
         territory_links,
         interior_lightmaps: Vec::new(),
@@ -513,6 +519,7 @@ pub(crate) fn compile_world_with_territories(
         bsp_prefabs: Vec::new(),
         territories,
         materials: input.materials.clone(),
+        grass_layers: input.grass_layers.clone(),
     };
 
     let manifest_toml = manifest
@@ -700,7 +707,7 @@ pub fn build_builtin_world(
     }
     let compiled = match name {
         "tank_arena" => compile_tank_arena(),
-        "iron_valley" => crate::showcase::compile_iron_valley(),
+        "iron_valley" => crate::showcase::compile_iron_valley_from(Some(pack_dir)),
         _ => return None,
     };
     Some(
@@ -779,6 +786,9 @@ pub fn compile_tank_arena() -> Result<CompiledWorld, String> {
                 fallback_path: "textures/tank_arena/dirt.tga".to_owned(),
                 normal_ktx2_path: Some("textures/tank_arena/dirt_n.ktx2".to_owned()),
                 normal_fallback_path: Some("textures/tank_arena/dirt_n.tga".to_owned()),
+                orm_ktx2_path: None,
+                orm_fallback_path: None,
+                surface_flags: 0,
             },
             EgwMaterialRef {
                 name: "terrain/tank_arena_grass".to_owned(),
@@ -786,8 +796,13 @@ pub fn compile_tank_arena() -> Result<CompiledWorld, String> {
                 fallback_path: "textures/tank_arena/grass.tga".to_owned(),
                 normal_ktx2_path: None,
                 normal_fallback_path: None,
+                orm_ktx2_path: None,
+                orm_fallback_path: None,
+                surface_flags: 0,
             },
         ],
+        grass_mask_path: None,
+        grass_layers: Vec::new(),
         generate_preview_glb: true,
         model_sources: BTreeMap::new(),
         model_search_dirs: Vec::new(),
@@ -1766,6 +1781,8 @@ mod tests {
             sun: EgwSunLight::default(),
             command_map: None,
             materials: Vec::new(),
+            grass_mask_path: None,
+            grass_layers: Vec::new(),
             generate_preview_glb: false,
             model_sources: BTreeMap::new(),
             model_search_dirs: Vec::new(),

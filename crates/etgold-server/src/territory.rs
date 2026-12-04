@@ -2349,7 +2349,7 @@ impl TerritoryEngine {
     /// Unused slots in the reserved range are emitted as empty strings `""` so incremental
     /// configstring updates cleanly clear stale chunks on map transitions or shrinking lists.
     #[must_use]
-    pub fn encode_configstrings(&self, server_time_ms: i32) -> Vec<(u16, String)> {
+    pub fn encode_configstrings(&self, _server_time_ms: i32) -> Vec<(u16, String)> {
         let mut out = Vec::with_capacity(
             1 + MAX_TERRITORY_REGION_SLOTS
                 + MAX_TERRITORY_LINK_SLOTS
@@ -2421,11 +2421,7 @@ impl TerritoryEngine {
         for region in &self.regions {
             for pt in &region.capture_points {
                 let rate10 = encode_rate10(pt.rate_pct_per_sec);
-                let stamp = if pt.last_update_ms != 0 {
-                    pt.last_update_ms
-                } else {
-                    server_time_ms
-                };
+                let stamp = pt.last_update_ms;
                 cap_records.push(format!(
                     "{},{},{},{},{},{},{},{},{},{},{},{}",
                     region.index,
@@ -4056,6 +4052,7 @@ mod tests {
             world_mins: [-4096.0, -4096.0, -256.0],
             world_maxs: [4096.0, 4096.0, 1024.0],
             navmesh_path: None,
+            grass_mask_path: None,
             entity_string: concat!(
                 "{\n\"classname\" \"territory_capture_point\"\n\"region_id\" \"mid\"\n",
                 "\"point_name\" \"A\"\n\"origin\" \"0 0 64\"\n\"radius\" \"200\"\n}\n",
@@ -4101,6 +4098,7 @@ mod tests {
                 },
             ],
             materials: Vec::new(),
+            grass_layers: Vec::new(),
         };
 
         let engine = TerritoryEngine::from_egw_manifest(

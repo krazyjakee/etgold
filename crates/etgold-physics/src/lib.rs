@@ -70,7 +70,10 @@ pub use contents::{
     SURF_RUBBLE, SURF_SKIP, SURF_SKY, SURF_SLICK, SURF_SNOW, SURF_SPLASH, SURF_WOOD,
     SURFACE_CLIP_EPSILON,
 };
-pub use egw_collision::{EgwBspPrefabCollider, EgwCollisionWorld, EgwHeightfieldData};
+pub use egw_collision::{
+    ESL_MAGIC, EgwBspPrefabCollider, EgwCollisionWorld, EgwHeightfieldData, EgwTileSplatLayers,
+    MAX_SPLAT_LAYER_DIM,
+};
 pub use pmove::{
     Buttons, ChargeTimes, CompositeWorld, DT_BACK, DT_FORWARD, DynamicEntityCollider,
     EXTENDEDPRONE_TIME, EntityFlags, ForcedWeaponSelect, GroundState, HOLDBREATHTIME, INV_BINOCS,

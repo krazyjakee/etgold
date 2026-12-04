@@ -189,6 +189,16 @@ pub struct BakedImpostorAtlas {
     pub cell_px: u32,
 }
 
+/// Convert a linear RGB channel `[0, 1]` to sRGB for storage in an `Rgba8UnormSrgb` atlas.
+fn linear_to_srgb_channel(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.003_130_8 {
+        12.92 * v
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
 fn srgb_for_primitive(scene: &GlbScene, prim: &GlbPrimitive) -> Vec3 {
     let factor = prim
         .material
@@ -196,7 +206,15 @@ fn srgb_for_primitive(scene: &GlbScene, prim: &GlbPrimitive) -> Vec3 {
         .map_or([1.0; 4], |m| m.base_color_factor);
     let c = Vec3::new(factor[0], factor[1], factor[2]);
     if c.is_finite() {
-        c.clamp(Vec3::ZERO, Vec3::ONE)
+        // glTF 2.0 `baseColorFactor` is linear RGB; encode to sRGB before writing into the
+        // `Rgba8UnormSrgb` impostor atlas (avoiding double-gamma darkening into pitch black),
+        // with a mild lift matching W:ET's stock foliage/architecture brightness.
+        let lifted = (c * 1.45).clamp(Vec3::ZERO, Vec3::ONE);
+        Vec3::new(
+            linear_to_srgb_channel(lifted.x),
+            linear_to_srgb_channel(lifted.y),
+            linear_to_srgb_channel(lifted.z),
+        )
     } else {
         Vec3::ONE
     }

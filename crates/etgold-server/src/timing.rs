@@ -389,7 +389,8 @@ impl ClientTimingGuard {
                 .min(i64::from(MAX_SINGLE_CMD_MSEC));
             self.antiwarp_budget_ms = (self.antiwarp_budget_ms - initial_delta).max(0);
             self.set_clock_offset_ns(initial_skew.saturating_mul(NS_PER_MS));
-            self.awaiting_late_join_resync = initial_skew < -MAX_INITIAL_CLOCK_SKEW_MS;
+            self.awaiting_late_join_resync =
+                initial_skew < -i64::from(SPEEDHACK_DRIFT_LIMIT_MS / 2);
             self.last_raw_cmd_time_ms = Some(cmd.server_time);
             self.last_effective_cmd_time_ms = Some(cmd.server_time);
             self.accumulated_cmd_time_ms = initial_delta;
@@ -406,9 +407,11 @@ impl ClientTimingGuard {
         let measured_offset_ms = i64::from(cmd.server_time.wrapping_sub(server_time_ms));
         let measured_offset_ns = measured_offset_ms.saturating_mul(NS_PER_MS);
 
-        // One-time bounded re-anchor when a late-joiner who initially sent pre-snapshot timestamps
-        // near 0 receives their first snapshot and snaps `cmd.server_time` to `level_time_ms`.
-        if self.awaiting_late_join_resync && measured_offset_ms.abs() <= MAX_INITIAL_CLOCK_SKEW_MS {
+        // One-time bounded re-anchor when a joining or post-load client whose initial commands
+        // arrived behind `level_time_ms` receives its snapshot and aligns with `level_time_ms`.
+        if self.awaiting_late_join_resync
+            && measured_offset_ms.abs() <= i64::from(SPEEDHACK_DRIFT_LIMIT_MS)
+        {
             self.awaiting_late_join_resync = false;
             self.set_clock_offset_ns(measured_offset_ns);
             let max_allowed = self.antiwarp_budget_ms.min(i64::from(MAX_SINGLE_CMD_MSEC));
