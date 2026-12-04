@@ -1445,3 +1445,42 @@ fn evaluate_batch_with_mtu_into_reuses_recycled_entity_vec_capacity() {
     assert_eq!(out[0].entities.as_ptr(), original_ptr);
     assert!(out[0].entities.capacity() >= 64);
 }
+
+#[test]
+fn carried_moving_player_state_extrapolates_once_and_then_stays_identical() {
+    use super::mtu::{CARRY_EXTRAPOLATE_MS, extrapolated_carry_state};
+    use etgold_net::TrajectoryType;
+
+    let mut state = EntityState {
+        number: 3,
+        ..EntityState::default()
+    };
+    state.pos.tr_type = TrajectoryType::Interpolate;
+    state.pos.tr_type_raw = TrajectoryType::Interpolate.as_i32();
+    state.pos.tr_base = Vec3::new(100.0, 0.0, 0.0);
+    state.pos.tr_delta = Vec3::new(320.0, 0.0, 0.0);
+
+    let carried = extrapolated_carry_state(&state, 1000).expect("moving player extrapolates");
+    assert_eq!(carried.pos.tr_type, TrajectoryType::LinearStop);
+    assert_eq!(carried.pos.tr_type_raw, TrajectoryType::LinearStop.as_i32());
+    assert_eq!(carried.pos.tr_time, 1000);
+    assert_eq!(carried.pos.tr_duration, CARRY_EXTRAPOLATE_MS);
+    assert_eq!(carried.pos.tr_base, state.pos.tr_base);
+    // Already converted: later carries stay byte-identical.
+    assert!(extrapolated_carry_state(&carried, 1050).is_none());
+
+    // `g_smoothClients` 50 ms window is extended but keeps the game's own `trTime`.
+    let mut smooth = state;
+    smooth.pos.tr_type = TrajectoryType::LinearStop;
+    smooth.pos.tr_type_raw = TrajectoryType::LinearStop.as_i32();
+    smooth.pos.tr_time = 950;
+    smooth.pos.tr_duration = 50;
+    let extended = extrapolated_carry_state(&smooth, 1000).expect("short window extends");
+    assert_eq!(extended.pos.tr_time, 950);
+    assert_eq!(extended.pos.tr_duration, CARRY_EXTRAPOLATE_MS);
+
+    // Stationary players are carried unchanged.
+    let mut idle = state;
+    idle.pos.tr_delta = Vec3::ZERO;
+    assert!(extrapolated_carry_state(&idle, 1000).is_none());
+}

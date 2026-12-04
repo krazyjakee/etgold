@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use etgold_net::{
-    EntityState, FRAGMENT_SIZE, MsgWriter, ProtocolProfile, Snapshot, write_delta_entity,
+    EntityState, FRAGMENT_SIZE, MsgWriter, ProtocolProfile, Snapshot, TrajectoryType,
+    write_delta_entity,
 };
 use glam::Vec3;
 
@@ -84,6 +85,39 @@ pub fn remaining_mtu_budget(
     mtu_payload_limit
         .saturating_sub(reserve_trailer_bytes)
         .saturating_sub(writer.len())
+}
+
+/// Longest a carried-forward player state keeps extrapolating (ms) before clients hold it.
+///
+/// Covers the slowest throttled player cadence (every 3 ticks at 20 Hz) plus one tick of MTU
+/// budget deferral, bounding the visible correction when a distant player turns or stops.
+pub const CARRY_EXTRAPOLATE_MS: i32 = 250;
+
+/// Turn a player state about to be carried forward unchanged from a snapshot at `fresh_time_ms`
+/// into a bounded `TR_LINEAR_STOP` extrapolation, so clients keep it moving at its last velocity
+/// instead of freezing until its next throttled fresh update and then jumping.
+///
+/// `TR_INTERPOLATE` states start extrapolating at `fresh_time_ms`; `TR_LINEAR_STOP` states
+/// (`g_smoothClients`, already timed by the game) only get their 50 ms window extended. Returns
+/// `None` for stationary, non-finite or other trajectory types, and for states already converted,
+/// so repeated carries stay byte-identical (0 delta bits).
+#[must_use]
+pub fn extrapolated_carry_state(state: &EntityState, fresh_time_ms: i32) -> Option<EntityState> {
+    let pos = &state.pos;
+    if !pos.tr_base.is_finite() || !pos.tr_delta.is_finite() || pos.tr_delta.length_squared() < 1.0
+    {
+        return None;
+    }
+    let mut out = *state;
+    match pos.tr_type {
+        TrajectoryType::Interpolate => out.pos.tr_time = fresh_time_ms,
+        TrajectoryType::LinearStop if pos.tr_duration < CARRY_EXTRAPOLATE_MS => {}
+        _ => return None,
+    }
+    out.pos.tr_type = TrajectoryType::LinearStop;
+    out.pos.tr_type_raw = TrajectoryType::LinearStop.as_i32();
+    out.pos.tr_duration = CARRY_EXTRAPOLATE_MS;
+    Some(out)
 }
 
 /// Measure the exact Protocol 84 bitstream cost (in bits) of delta-encoding `new_state` relative
@@ -177,7 +211,10 @@ pub(super) fn merge_carry_forward_entities(
             let state = fresh_slice[fresh_idx];
             entities.push(state);
             updated_count += 1;
-            if emitted_enemies.binary_search(&state.number).is_ok() {
+            // Deferred enemies can appear here as re-timed extrapolated carries.
+            if emitted_enemies.binary_search(&state.number).is_ok()
+                || deferred_enemies.binary_search(&state.number).is_ok()
+            {
                 visible_enemies.push(state.number);
             }
             fresh_idx += 1;

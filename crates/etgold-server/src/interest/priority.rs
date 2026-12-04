@@ -14,7 +14,7 @@ use super::los::{
 };
 use super::mtu::{
     AssembledSnapshotEntities, DELTA_MEASURE_BUFFER_BYTES, DynamicMtuBudget,
-    measure_delta_entity_bits, merge_carry_forward_entities,
+    extrapolated_carry_state, measure_delta_entity_bits, merge_carry_forward_entities,
 };
 
 /// Distance (Quake units) within which relevant entities accumulate priority to emit every tick
@@ -22,11 +22,16 @@ use super::mtu::{
 pub const NEAR_ENTITY_DISTANCE: f32 = 1024.0;
 
 /// Distance (Quake units) at or beyond which entities are throttled to the lowest priority cadence
-/// (every 4–10 ticks = 2–5 Hz).
+/// (every 4–10 ticks = 2–5 Hz; players and vehicles never drop below every 3 ticks).
 pub const FAR_ENTITY_DISTANCE: f32 = 4096.0;
 
 /// Priority threshold at or above which an entity is eligible to be packed into the next snapshot.
 const PRIORITY_SEND_THRESHOLD: f32 = 1.0;
+
+/// Minimum per-tick priority for players and vehicles beyond [`NEAR_ENTITY_DISTANCE`]: keeps
+/// distant combatants at >= ~6.7 Hz (every 3 ticks at 20 Hz) so carry-forward extrapolation
+/// ([`super::mtu::CARRY_EXTRAPOLATE_MS`]) only has to bridge short gaps.
+const FAR_PLAYER_MIN_INCREMENT: f32 = 0.34;
 
 /// Upper cap on accumulated priority so temporarily budget-starved entities stay bounded.
 const MAX_ACCUMULATED_PRIORITY: f32 = 16.0;
@@ -263,13 +268,13 @@ fn entity_priority_increment(distance: f32, is_player: bool, is_visible_enemy: b
         if distance <= NEAR_ENTITY_DISTANCE {
             base + 2.0
         } else {
-            base * 1.25
+            (base * 1.25).max(FAR_PLAYER_MIN_INCREMENT)
         }
     } else if is_player {
         if distance <= NEAR_ENTITY_DISTANCE {
             base + 0.5
         } else {
-            base * 1.1
+            (base * 1.1).max(FAR_PLAYER_MIN_INCREMENT)
         }
     } else {
         base
@@ -757,6 +762,57 @@ pub(super) fn evaluate_observer_with_dynamic_mtu_inner(
     }
 
     updated_entities.sort_by_key(|e| e.number);
+
+    // Relevant moving players not refreshed this tick would be carried forward byte-identical
+    // from `old_snap` and freeze on clients until their next throttled update, then jump (distant
+    // players visibly stutter). Re-time each such carry once as a bounded `TR_LINEAR_STOP`
+    // extrapolation; the change is measured against the MTU budget like any other delta, and later
+    // carries of the converted state stay identical (0 bits).
+    if let (Some(old), Some(old_ents)) = (budget.old_snap, old_ents_opt) {
+        let fresh_count = updated_entities.len();
+        for old_state in old_ents {
+            let num = old_state.number;
+            if updated_entities.len() >= budget.max_entities {
+                break;
+            }
+            if scratch.relevant_nums.binary_search(&num).is_err()
+                || updated_entities[..fresh_count]
+                    .binary_search_by_key(&num, |e| e.number)
+                    .is_ok()
+            {
+                continue;
+            }
+            let is_player = grid
+                .entity_index(num)
+                .and_then(|idx| entities.get(idx))
+                .is_some_and(|e| e.state.number == num && e.is_player);
+            if !is_player {
+                continue;
+            }
+            let Some(extrapolated) = extrapolated_carry_state(old_state, old.server_time) else {
+                continue;
+            };
+            let Some(delta_bits) = measure_delta_entity_bits(
+                &mut scratch.delta_writer,
+                old_state,
+                &extrapolated,
+                false,
+                budget.profile,
+            ) else {
+                continue;
+            };
+            if delta_bits > available_bits {
+                continue;
+            }
+            available_bits -= delta_bits;
+            used_delta_bits += delta_bits;
+            updated_entities.push(extrapolated);
+        }
+        if updated_entities.len() > fresh_count {
+            updated_entities.sort_by_key(|e| e.number);
+        }
+    }
+
     emitted_enemies.sort_unstable();
     emitted_enemies.dedup();
 
