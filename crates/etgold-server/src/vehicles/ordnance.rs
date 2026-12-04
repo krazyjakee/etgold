@@ -884,10 +884,7 @@ pub(super) fn step_body(
         if let Some(t) = best {
             let pos = *origin + dir * t;
             *origin = pos;
-            return Motion::Impact {
-                pos,
-                normal: -dir,
-            };
+            return Motion::Impact { pos, normal: -dir };
         }
     }
 
