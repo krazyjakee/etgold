@@ -514,10 +514,10 @@ impl NativeTierSettings {
         use crate::hardware_profile::HardwareTier;
 
         let (throttle, freeze, max_smooth, impostors) = match tier {
-            HardwareTier::High => (4096.0, 8192.0, 16, false),
-            HardwareTier::Mid => (3072.0, 6144.0, 12, false),
-            HardwareTier::Low => (1536.0, 3072.0, 6, true),
-            HardwareTier::Software => (1024.0, 2048.0, 4, true),
+            HardwareTier::High => (4096.0, 24_576.0, 16, false),
+            HardwareTier::Mid => (3072.0, 16_384.0, 12, false),
+            HardwareTier::Low => (2048.0, 6144.0, 6, true),
+            HardwareTier::Software => (1536.0, 4096.0, 4, true),
         };
         Self {
             tier,

@@ -869,6 +869,11 @@ pub fn pm_weapon(
         ps.ext.weap_recoil_pitch = 0.25 * ps.ext.random() * 0.15;
     }
 
+    // Snapshot the pre-shot `aimSpreadScale` before applying this shot's recoil spike so
+    // server hitscan (`Bullet_Fire` / `CalcMuzzlePoints`) uses the settled spread the player
+    // aimed with rather than the post-fire kick (which clamps scoped rifles to 255).
+    ps.ext.fire_aim_spread_scale = ps.aim_spread_scale;
+
     // Add the recoil amount to the aimSpreadScale.
     if wd.kind & WEAPON_TYPE_SMG != 0 {
         aim_spread_scale_add += ps.ext.rand() % 10;

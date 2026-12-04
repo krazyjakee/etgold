@@ -821,18 +821,16 @@ impl NativeVehicleGameHost {
         world: &dyn CollisionWorld,
     ) {
         let weapon = shot.weapon;
-        let Some((eye, angles, aim_spread, airborne, braced)) =
-            self.players.get(&client_num).map(|p| {
-                (
-                    p.pm_ps.origin + Vec3::new(0.0, 0.0, p.pm_ps.view_height as f32),
-                    p.pm_ps.view_angles,
-                    p.pm_ps.aim_spread_scale,
-                    p.pm_ps.ground_entity_num == ENTITYNUM_NONE,
-                    p.pm_ps.pm_flags.contains(PmFlags::DUCKED)
-                        || p.pm_ps.eflags.contains(EntityFlags::PRONE),
-                )
-            })
-        else {
+        let aim_spread = shot.aim_spread;
+        let Some((eye, angles, airborne, braced)) = self.players.get(&client_num).map(|p| {
+            (
+                p.pm_ps.origin + Vec3::new(0.0, 0.0, p.pm_ps.view_height as f32),
+                p.pm_ps.view_angles,
+                p.pm_ps.ground_entity_num == ENTITYNUM_NONE,
+                p.pm_ps.pm_flags.contains(PmFlags::DUCKED)
+                    || p.pm_ps.eflags.contains(EntityFlags::PRONE),
+            )
+        }) else {
             return;
         };
         if !eye.is_finite() || !angles.is_finite() {

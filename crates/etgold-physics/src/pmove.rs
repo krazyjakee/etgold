@@ -153,6 +153,11 @@ pub struct PmoveExt {
     /// not exist there, so [`GameProfile::Etmain`] prediction keeps it here.
     #[serde(default = "default_ext_air_left")]
     pub air_left: i32,
+    /// Pre-recoil `ps.aim_spread_scale` captured by `pm_weapon` at the moment a shot fires,
+    /// before `3 * aim_spread_scale_add` is added for the next shot's kick (matches ET's
+    /// `client->currentAimSpreadScale` used by `Bullet_Fire` / `CalcMuzzlePoints`).
+    #[serde(default)]
+    pub fire_aim_spread_scale: i32,
 }
 
 fn default_ext_sprint_time() -> f32 {
@@ -189,6 +194,7 @@ impl Default for PmoveExt {
             centerangles: Vec3::ZERO,
             sprint_time: default_ext_sprint_time(),
             air_left: default_ext_air_left(),
+            fire_aim_spread_scale: 0,
         }
     }
 }

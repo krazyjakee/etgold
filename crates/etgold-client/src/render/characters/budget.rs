@@ -341,6 +341,11 @@ impl RigView {
     }
 }
 
+/// Baseline `1 / tan(fov_y / 2)` for standard 90° Hor+ FOV (`tan(fov_y / 2) = 0.75` at every
+/// aspect ratio). Narrower zoomed FOVs (scopes, binoculars) produce a larger `proj_y` and
+/// divide animation LOD distance by the optical magnification factor.
+const BASE_HOR_PLUS_PROJ_Y: f32 = 4.0 / 3.0;
+
 /// The main (non-portal, non-multiview) camera used for character culling and LOD.
 pub(super) struct MainCameraView<'a> {
     pub(super) position: Vec3,
@@ -363,6 +368,27 @@ impl<'a> MainCameraView<'a> {
             },
             frustum,
         }
+    }
+
+    /// Optical zoom magnification relative to standard 90° Hor+ FOV (`>= 1.0`).
+    #[inline]
+    pub(super) fn zoom_magnification(&self) -> f32 {
+        if self.proj_y.is_finite() && self.proj_y > BASE_HOR_PLUS_PROJ_Y {
+            self.proj_y / BASE_HOR_PLUS_PROJ_Y
+        } else {
+            1.0
+        }
+    }
+
+    /// Zoom-compensated distance (Quake units) for animation LOD: looking through a sniper
+    /// scope or binoculars shrinks effective distance by the optical magnification so distant
+    /// targets animate cleanly instead of freezing or dropping to coarse cadence.
+    #[inline]
+    pub(super) fn effective_distance(&self, world_dist: f32) -> f32 {
+        if !world_dist.is_finite() || world_dist < 0.0 {
+            return world_dist;
+        }
+        world_dist / self.zoom_magnification()
     }
 
     /// Returns `true` if a Bevy-space bounding sphere intersects the main camera frustum.
@@ -700,5 +726,35 @@ mod anim_lod_tests {
             false,
         );
         assert_eq!(throttled.backlerp_steps, THROTTLED_ANIM_BACKLERP_STEPS);
+    }
+
+    #[test]
+    fn scoped_zoom_shrinks_effective_anim_lod_distance() {
+        let frustum = Frustum::default();
+        let unzoomed = MainCameraView {
+            position: Vec3::ZERO,
+            forward: Vec3::NEG_Z,
+            proj_y: BASE_HOR_PLUS_PROJ_Y,
+            frustum: &frustum,
+        };
+        assert!((unzoomed.zoom_magnification() - 1.0).abs() < 1e-5);
+        assert!((unzoomed.effective_distance(8000.0) - 8000.0).abs() < 1e-3);
+
+        // Sniper 20° Hor+ FOV (`tan(fov_y / 2) = 0.75 * tan(10°) ≈ 0.13225`, ~5.67x zoom).
+        let scoped = MainCameraView {
+            position: Vec3::ZERO,
+            forward: Vec3::NEG_Z,
+            proj_y: 1.0 / (0.75 * 10.0_f32.to_radians().tan()),
+            frustum: &frustum,
+        };
+        assert!(scoped.zoom_magnification() > 5.0);
+        let eff = scoped.effective_distance(8000.0);
+        assert!(
+            eff < 1500.0,
+            "expected zoomed effective distance < 1500, got {eff}"
+        );
+        let low = CharacterAnimLodBudget::from_tier(HardwareTier::Low);
+        assert_eq!(low.classify_distance(8000.0), CharacterAnimLod::Frozen);
+        assert_eq!(low.classify_distance(eff), CharacterAnimLod::Full);
     }
 }

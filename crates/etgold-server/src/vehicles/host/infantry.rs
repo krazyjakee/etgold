@@ -735,6 +735,7 @@ impl NativeVehicleGameHost {
                         event,
                         parm,
                         fuse_ms: player.pm_ps.grenade_time_left,
+                        aim_spread: player.pm_ps.ext.fire_aim_spread_scale,
                     });
                 }
             }

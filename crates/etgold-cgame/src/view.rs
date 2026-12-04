@@ -481,20 +481,21 @@ impl ViewState {
     }
 
     /// `CG_ZoomSway`: scoped aim sway that settles with `aimSpreadScale`.
-    fn zoom_sway(&self, snap: &PlayerState, time: i32) -> Vec3 {
+    fn zoom_sway(&self, ps: &PlayerState, time: i32) -> Vec3 {
         if self.zoom_val == 0.0
             || self.zoomed_binoc
-            || eflags(snap).intersects(EntityFlags::MG42_ACTIVE | EntityFlags::AAGUN_ACTIVE)
+            || eflags(ps).intersects(EntityFlags::MG42_ACTIVE | EntityFlags::AAGUN_ACTIVE)
         {
             return Vec3::ZERO;
         }
-        let spread = snap.aim_spread_scale as f32 / 255.0;
-        let t = time as f32 / 1000.0 * 2.0 * PI;
+        let spread = ps.aim_spread_scale as f32 / 255.0;
+        let seconds = f64::from(time) / 1000.0;
+        let pitch_phase = seconds * f64::from(ZOOM_PITCH_FREQUENCY) * std::f64::consts::TAU;
+        let yaw_phase = seconds * f64::from(ZOOM_YAW_FREQUENCY) * std::f64::consts::TAU;
         Vec3::new(
             (ZOOM_PITCH_AMPLITUDE * spread).max(ZOOM_PITCH_MIN_AMPLITUDE)
-                * (t * ZOOM_PITCH_FREQUENCY).sin(),
-            (ZOOM_YAW_AMPLITUDE * spread).max(ZOOM_YAW_MIN_AMPLITUDE)
-                * (t * ZOOM_YAW_FREQUENCY).sin(),
+                * pitch_phase.sin() as f32,
+            (ZOOM_YAW_AMPLITUDE * spread).max(ZOOM_YAW_MIN_AMPLITUDE) * yaw_phase.sin() as f32,
             0.0,
         )
     }
@@ -602,7 +603,8 @@ impl ViewState {
                 input.sub_ms,
             );
             origin.z += self.step_and_land_offset_sub(input.time, input.sub_ms);
-            angles = offset_angles + self.zoom_sway(snap, input.time);
+            self.update_zoom(input, third_person);
+            angles = offset_angles + self.zoom_sway(ps, input.time);
             // Lean: `PM_UpdateLean` already traced and clamped `leanf`; the view rolls by
             // `leanf / 2` and moves `leanf` along the rolled right vector, which also lowers the
             // eye on the arc.

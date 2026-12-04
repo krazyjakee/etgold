@@ -66,9 +66,8 @@ deterministically by `etgold_modkit::showcase`.
   customs yard, depot yard or radar revetments) around a capture point set off the carriageway,
   an outer ring of building backs, garden walls and palisades with vehicle and footpath gates,
   a dozen or more pieces of hard cover around the capture point, and furnished interiors.
-- **Small-population layout:** `radar_hill` and `rail_depot`, their four links and their capture
-  points carry `min_players "20"`. Below 20 players at match start they drop out of the lattice,
-  so small servers fight over the 7-region core (HQ – village/farm – Millford).
+- **Full 9-sector lattice:** all sectors including `radar_hill` and `rail_depot`, their links,
+  capture points, and objectives are always active regardless of player count.
 - **Strongpoints:** six minor fortified positions on the long hops (Lindenhöhe Outpost,
   Feldkreuz Strongpoint, Hohlweg Bunker, Eastvale Knoll, North Bridgehead, Rail Cutting), each on
   a flat pad facing its threat axis, with a sandbag arc and wings, an MG42 behind the bags and a
@@ -125,7 +124,6 @@ slots, never from fixed world coordinates (keys: `docs/modding/world-authoring.m
     `command_post_unbuilt.glb`) in Westbrook, Kesselfeld, Hollow Farm, Eastvale and on both
     Millford banks.
   - `millford_bridge`: the central highway bridge span, effect `bridge` (see `river.rs`).
-  Radar Hill and Rail Depot objectives carry the flank sectors' `min_players "20"`.
 - **MG42s:** 1–2 per compound at the compound's MG nests, one per strongpoint, two per HQ
   (21 in total, under the 48-gun cap).
 - **Cabinets:** `misc_cabinet_health` / `misc_cabinet_supply` pairs at the HQs, strongpoints,

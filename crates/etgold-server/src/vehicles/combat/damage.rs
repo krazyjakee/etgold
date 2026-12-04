@@ -175,6 +175,8 @@ pub(in crate::vehicles) struct FiredShot {
     pub event: i32,
     pub parm: i32,
     pub fuse_ms: i32,
+    /// Pre-fire `aimSpreadScale` captured before `pm_weapon` added the shot's recoil spike.
+    pub aim_spread: i32,
 }
 
 /// `vectoangles` of the damage direction as `(damagePitch, damageYaw)` bytes.

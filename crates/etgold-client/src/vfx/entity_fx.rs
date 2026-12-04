@@ -492,6 +492,7 @@ pub fn sync_entity_fx_system(
                     tf.translation = d.pos;
                     tf.rotation = rotation;
                 }
+                let has_plume = plume.is_some();
                 if let Some(mut plume) = plume {
                     plume.center = d.pos;
                     if d.radius > 0.0 {
@@ -503,13 +504,18 @@ pub fn sync_entity_fx_system(
                     plume.duration_sec = plume.elapsed_sec + COVERT_SMOKE_FADE_OUT_SEC + 0.5;
                 }
                 if let Some(mut smoke) = sorted_smoke {
-                    let next_rate = (d.rate * density).max(0.0);
-                    if d.rate > 0.0 && (smoke.rate - next_rate).abs() > 1e-3 {
-                        smoke.rate = next_rate;
-                    }
-                    let should_emit = d.rate > 0.0;
-                    if smoke.active != should_emit {
-                        smoke.active = should_emit;
+                    // Plume-driven smoke (`CovertSmoke`, `BurningWreck`) has `d.rate == 0.0`;
+                    // its rate is set by `smoke_fairness_spec` at spawn and its `active` flag is
+                    // driven by `smoke::tick_smoke_plumes`, so never disable it here.
+                    if !has_plume {
+                        let next_rate = (d.rate * density).max(0.0);
+                        if d.rate > 0.0 && (smoke.rate - next_rate).abs() > 1e-3 {
+                            smoke.rate = next_rate;
+                        }
+                        let should_emit = d.rate > 0.0;
+                        if smoke.active != should_emit {
+                            smoke.active = should_emit;
+                        }
                     }
                     if d.kind == EntityFxKind::MarkerSmoke {
                         // Spread this frame's puffs back along the path the emitter just flew.
