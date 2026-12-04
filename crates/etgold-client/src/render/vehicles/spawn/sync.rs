@@ -304,11 +304,24 @@ pub fn sync_vehicle_entities_system(
         let Some(def_id) = decode_vehicle_def_id(&net) else {
             continue;
         };
-        let Some(def) = registry.get(def_id) else {
-            continue;
-        };
-        let Some(spec) = registry.get_spec(def_id) else {
-            continue;
+        let (def, spec) = match (registry.get(def_id), registry.get_spec(def_id)) {
+            (Some(def), Some(spec)) => (def, spec),
+            _ => {
+                let fallback_id = VehicleDefId::TRANSPORT_TRUCK;
+                let (Some(def), Some(spec)) =
+                    (registry.get(fallback_id), registry.get_spec(fallback_id))
+                else {
+                    continue;
+                };
+                if !assets.spawned.contains_key(&net.entity_num) {
+                    tracing::warn!(
+                        entity = net.entity_num,
+                        def_id = def_id.0,
+                        "vehicle def_id missing from client registry; rendering transport truck fallback"
+                    );
+                }
+                (def, spec)
+            }
         };
         let vtype = fallback_vehicle_type_for_spec(spec);
         if ent.origin.is_finite() && ent.angles.is_finite() {
@@ -590,7 +603,12 @@ pub fn sync_vehicle_entities_system(
             {
                 if top_mg_gun.is_some() {
                     // Stock `mg42nest` yaws independently while the gun child pitches.
-                    let rel_mg_yaw = shortest_deg_delta(net.turret_yaw, net.top_mg_yaw);
+                    let mg_base_yaw = if rig.top_mg_on_hull {
+                        net.hull_angles.y
+                    } else {
+                        net.turret_yaw
+                    };
+                    let rel_mg_yaw = shortest_deg_delta(mg_base_yaw, net.top_mg_yaw);
                     let next = Transform {
                         rotation: Quat::from_rotation_y(rel_mg_yaw.to_radians()),
                         ..*tf

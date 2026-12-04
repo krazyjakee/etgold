@@ -38,21 +38,21 @@ use crate::vehicles::vehicle_state::{
 /// fire never starves projectiles, packs and obituaries.
 const HIT_EVENT_POOL_RESERVE: usize = 96;
 
-/// Minimum spacing (ms) between two horn blasts from one vehicle (#180), so held or spammed
-/// `+attack` can't drone it.
-pub(in crate::vehicles) const VEHICLE_HORN_COOLDOWN_MS: i32 = 1_500;
+/// Minimum duration (ms) of a single horn tap (#180), so a brief `+attack` press or a single-tick
+/// bot passenger call plays a distinct audible honk across several 50 ms snapshots.
+pub(in crate::vehicles) const VEHICLE_HORN_TAP_MS: i32 = 450;
 
-/// How long (ms) the networked `VEHICLE_FLAG_HORN` stays up after a blast. Clients play the horn
-/// on the flag's rising edge; spanning several 50 ms snapshots means one dropped snapshot can't
-/// swallow it, and staying well under the cooldown keeps consecutive blasts distinct edges.
-pub(in crate::vehicles) const VEHICLE_HORN_FLAG_MS: i32 = 600;
+/// Extension window (ms) refreshed on every tick while the driver holds `+attack` (#180). Spans
+/// several 50 ms snapshots so a dropped snapshot never breaks the looping horn, while releasing
+/// `+attack` stops the horn promptly.
+pub(in crate::vehicles) const VEHICLE_HORN_HOLD_MS: i32 = 200;
 
 impl NativeVehicleGameHost {
     /// Sound `vehicle_idx`'s horn: `+attack` from a seat with no weapon (the driver seat of an
-    /// unarmed vehicle), for humans and bot drivers calling passengers alike (#180). The blast
-    /// reaches every client through the vehicle entity's `VEHICLE_FLAG_HORN`, and each plays the
-    /// vehicle definition's horn sound at the hull. Returns `true` when a new blast started
-    /// (`false` on cooldown or for a wreck / dormant pad).
+    /// unarmed vehicle), for humans and bot drivers calling passengers alike (#180). Holding
+    /// `+attack` keeps `VEHICLE_FLAG_HORN` raised continuously so clients loop the horn sound until
+    /// released; a brief tap holds the flag for at least [`VEHICLE_HORN_TAP_MS`]. Returns `true`
+    /// while the horn is active (`false` for a wreck / dormant pad).
     pub(in crate::vehicles) fn sound_vehicle_horn(
         &mut self,
         vehicle_idx: usize,
@@ -64,14 +64,16 @@ impl NativeVehicleGameHost {
         if v.dormant || v.is_destroyed() {
             return false;
         }
-        // A ready time further out than one cooldown is left over from before a level-time
-        // reset (map restart): ignore it rather than muting the horn.
-        let wait = v.horn_ready_time.saturating_sub(level_time);
-        if wait > 0 && wait <= VEHICLE_HORN_COOLDOWN_MS {
-            return false;
+        // Guard against stale timestamps left over from before a level-time reset (map restart).
+        let remaining = v.horn_until_ms.saturating_sub(level_time);
+        if remaining <= 0 || remaining > VEHICLE_HORN_TAP_MS {
+            v.horn_until_ms = level_time.saturating_add(VEHICLE_HORN_TAP_MS);
+        } else {
+            v.horn_until_ms = v
+                .horn_until_ms
+                .max(level_time.saturating_add(VEHICLE_HORN_HOLD_MS));
         }
-        v.horn_ready_time = level_time.saturating_add(VEHICLE_HORN_COOLDOWN_MS);
-        v.horn_until_ms = level_time.saturating_add(VEHICLE_HORN_FLAG_MS);
+        v.horn_ready_time = level_time;
         true
     }
 
@@ -262,6 +264,36 @@ impl NativeVehicleGameHost {
             level_time,
             world,
         );
+    }
+
+    pub(in crate::vehicles) fn reload_passenger_weapon(
+        &mut self,
+        client_num: i32,
+        server_time: i32,
+    ) {
+        let Some(p) = self.players.get_mut(&client_num) else {
+            return;
+        };
+        if server_time < p.next_personal_fire_ms {
+            return;
+        }
+        let wd = weapon_entry(p.pm_ps.weapon);
+        if !wd.use_ammo || wd.max_clip <= 0 {
+            return;
+        }
+        let clip = weapon_slot(wd.clip_index);
+        let reserve = weapon_slot(wd.ammo_index);
+        let need = wd.max_clip.saturating_sub(p.pm_ps.ammoclip[clip]).max(0);
+        let take = need.min(p.pm_ps.ammo[reserve].max(0));
+        if take <= 0 {
+            return;
+        }
+        p.pm_ps.ammo[reserve] -= take;
+        p.pm_ps.ammoclip[clip] += take;
+        p.wire_ps.ammo[reserve] = clamp_i16(p.pm_ps.ammo[reserve]);
+        p.wire_ps.ammoclip[clip] = clamp_i16(p.pm_ps.ammoclip[clip]);
+        p.next_personal_fire_ms =
+            server_time.saturating_add(wd.reload_time.max(PASSENGER_WEAPON_INTERVAL_MS));
     }
 
     #[allow(clippy::too_many_arguments)]

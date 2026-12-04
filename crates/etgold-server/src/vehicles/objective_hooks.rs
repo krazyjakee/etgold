@@ -608,9 +608,11 @@ impl NativeVehicleGameHost {
     }
 
     /// Health / ammo cabinets (`heal_touch` / `ammo_touch`, once per second): every living,
-    /// on-foot player in range of an allowed cabinet with stock left gets up to `healrate` health
-    /// (capped at max health) and `ammorate` magic-ammo clips, drawn from the cabinet's pool, with
-    /// the stock `EV_ITEM_PICKUP` sound. Finite pools regenerate (`trigger_*_think`).
+    /// on-foot player in range of a stocked cabinet (not in a cut-off territory region) gets up to
+    /// `healrate` health (capped at max health) and `ammorate` magic-ammo clips, drawn from the
+    /// cabinet's pool, with the stock `EV_ITEM_PICKUP` sound. Matches stock W:ET where any living
+    /// player touching a stocked stand can draw from it (including neutral/contested sectors).
+    /// Finite pools regenerate (`trigger_*_think`).
     fn tick_cabinets(&mut self, level_time: i32) {
         if self.objectives.cabinets().is_empty() {
             return;
@@ -620,28 +622,23 @@ impl NativeVehicleGameHost {
             return;
         }
         self.objective_host.next_cabinet_ms = level_time.saturating_add(CABINET_TICK_MS);
-        let cabinets: Vec<(bool, Vec3, f32, Option<EntityTeam>, i32)> = self
+        let cabinets: Vec<(bool, Vec3, f32, bool, i32)> = self
             .objectives
             .cabinets()
             .iter()
             .map(|c| {
-                let team = c
-                    .team
-                    .map(|rule| self.objectives.resolve_team(rule, c.region_id.as_deref()));
-                (c.health, c.origin, c.radius, team, c.rate)
+                let cut_off = self.objectives.cabinet_cut_off(c);
+                (c.health, c.origin, c.radius, cut_off, c.rate)
             })
             .collect();
         let mut cids: Vec<i32> = self.players.keys().copied().collect();
         cids.sort_unstable();
         for cid in cids {
-            if !self.client_supplied(cid) {
-                continue;
-            }
-            let Some((origin, team)) = self
+            let Some(origin) = self
                 .players
                 .get(&cid)
                 .filter(|p| !p.spectator && p.health > 0 && p.seat.is_none())
-                .map(|p| (p.pm_ps.origin, p.team))
+                .map(|p| p.pm_ps.origin)
             else {
                 continue;
             };
@@ -652,10 +649,10 @@ impl NativeVehicleGameHost {
                 cabinets
                     .iter()
                     .enumerate()
-                    .find(|&(i, &(h, at, r, cab_team, rate))| {
+                    .find(|&(i, &(h, at, r, cut_off, rate))| {
                         h == health
+                            && !cut_off
                             && rate > 0
-                            && cab_team.is_none_or(|t| t == team)
                             && at.distance_squared(origin) <= r * r
                             && objectives.cabinets()[i].available() >= if h { 1 } else { rate }
                     })

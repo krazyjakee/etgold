@@ -1075,6 +1075,16 @@ pub(super) fn emit_entities(t: &Terrain, plan: &GameplayPlan, out: &mut String) 
             ("team", c.team.to_owned()),
             ("static_stand", "1".to_owned()),
         ];
+        match c.kind {
+            CabinetKind::Health => {
+                props.push(("healtotal", "400".to_owned()));
+                props.push(("healrate", "20".to_owned()));
+            }
+            CabinetKind::Supply => {
+                props.push(("ammototal", "20".to_owned()));
+                props.push(("ammorate", "1".to_owned()));
+            }
+        }
         if let Some(region) = c.region {
             props.push(("region_id", region.to_owned()));
         }

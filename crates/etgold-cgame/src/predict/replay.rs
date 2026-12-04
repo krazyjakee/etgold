@@ -231,11 +231,10 @@ impl PredictionState {
                     ps.origin = pose.origin;
                     ps.velocity = seated.state.velocity;
                 }
-                let (pitch_min, pitch_max) = seated
-                    .spec
-                    .seats
-                    .get(usize::from(seated.seat_index))
-                    .map_or((-89.0, 89.0), |s| (s.pitch_min_deg, s.pitch_max_deg));
+                let seat_spec = seated.spec.seats.get(usize::from(seated.seat_index));
+                let (pitch_min, pitch_max) =
+                    seat_spec.map_or((-89.0, 89.0), |s| (s.pitch_min_deg, s.pitch_max_deg));
+                let can_use_weapon = seat_spec.is_some_and(|s| s.can_fire_personal_weapon);
                 // Step every unacked command through the seat's pitch clamp + delta rebase in
                 // order (matching the server's per-command clamp) so scrolling past the turret or
                 // gun elevation stops never accumulates invisible dead space.
@@ -247,6 +246,16 @@ impl PredictionState {
                         pitch_min,
                         pitch_max,
                     );
+                    if can_use_weapon {
+                        let req = i32::from(cmd.weapon);
+                        if req > 0
+                            && req != ps.weapon
+                            && etgold_physics::owns_weapon(ps.weapons, req)
+                        {
+                            ps.weapon = req;
+                            ps.next_weapon = req;
+                        }
+                    }
                 }
                 let simulated = self.vehicle_predictor.last_vmove_steps;
                 if seated.predicted {

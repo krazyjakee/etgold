@@ -260,9 +260,14 @@ pub fn sync_join_flow_lifecycle_system(
         join_flow.on_server_command(cmd);
     }
 
+    let server_id = session
+        .as_deref()
+        .and_then(|s| s.net.as_ref())
+        .map_or(0, NetClient::server_id);
     let snapshot = JoinFlowSnapshot {
         screen: *screen.get(),
         connection,
+        server_id,
         demo_active,
         match_ready,
         intermission,
